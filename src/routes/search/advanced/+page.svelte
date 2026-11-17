@@ -143,19 +143,25 @@
   <meta name="robots" content="noindex" />
 </svelte:head>
 
-<div class="max-w-2xl w-full mx-auto px-4 lg:px-0">
+<div class="max-w-2xl w-full mx-auto px-4 lg:px-0 h-full flex flex-col">
   <a
     href="/search"
-    class="inline-flex items-center gap-1.5 text-sm font-medium mt-4 mb-2 hover:opacity-80"
+    class="inline-flex items-center gap-1.5 text-sm font-medium mt-4 mb-2 hover:opacity-80 flex-shrink-0"
     style="color: var(--color-text-secondary);"
   >
     <ArrowLeftIcon size={16} weight="bold" />
     <span>Back to search</span>
   </a>
 
-  <h1 class="text-xl font-bold mb-4" style="color: var(--color-text-primary);">Advanced search</h1>
+  <h1 class="text-xl font-bold mb-4 flex-shrink-0" style="color: var(--color-text-primary);">Advanced search</h1>
 
-  <form class="flex flex-col gap-4 mb-8" on:submit|preventDefault={runAdvanced}>
+  <!-- The form stays put: only the results area scrolls, so the reader
+       tunes filters against what they already see. -->
+  <div
+    class="flex-shrink-0 -mx-4 px-4 pt-2 pb-4 mb-4"
+    style="background-color: var(--color-bg-primary); border-bottom: 1px solid var(--color-input-border);"
+  >
+  <form class="flex flex-col gap-4" on:submit|preventDefault={runAdvanced}>
     <label class="flex flex-col gap-1">
       <span
         class="text-xs font-semibold uppercase tracking-wider"
@@ -234,7 +240,9 @@
       {searching ? 'Searching…' : 'Search notes'}
     </button>
   </form>
+  </div>
 
+  <div class="flex-1 overflow-y-auto min-h-0 -mx-4 px-4 pb-10">
   {#if searching && results.length === 0}
     <div class="flex justify-center items-center py-12">
       <PanLoader />
@@ -288,4 +296,5 @@
       </div>
     {/if}
   {/if}
+  </div>
 </div>
