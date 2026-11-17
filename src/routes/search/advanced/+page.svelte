@@ -33,7 +33,7 @@
   let excludeInput = '';
 
   let results: NDKEvent[] = [];
-  let recipeResults: { title: string; naddr: string }[] = [];
+  let recipeResults: { title: string; naddr: string; image: string | null }[] = [];
   let searching = false;
   let searchedFor = '';
   let ranOnce = false;
@@ -399,6 +399,19 @@
               {#each recipeResults as recipe (recipe.naddr)}
                 <li>
                   <a href="/recipe/{recipe.naddr}" class="search-row">
+                    {#if recipe.image}
+                      <img
+                        src={recipe.image}
+                        alt=""
+                        class="w-12 h-12 rounded-lg object-cover flex-shrink-0"
+                        loading="lazy"
+                      />
+                    {:else}
+                      <span
+                        class="w-12 h-12 rounded-lg flex items-center justify-center flex-shrink-0 text-lg"
+                        style="background-color: var(--color-input-bg);"
+                        aria-hidden="true">🍳</span>
+                    {/if}
                     <span class="font-medium text-[15px] truncate" style="color: var(--color-text-primary);">
                       {recipe.title}
                     </span>

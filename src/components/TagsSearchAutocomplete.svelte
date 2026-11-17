@@ -44,7 +44,7 @@
   // Multi-type search state
   let searchResults: {
     tags: recipeTagSimple[];
-    recipes: { title: string; naddr: string; author: string }[];
+    recipes: { title: string; naddr: string; author: string; image?: string | null }[];
     users: { name: string; npub: string; picture?: string }[];
     notes: { id: string; pubkey: string; snippet: string; createdAt: number }[];
     note: { id: string; preview?: string } | null;
@@ -644,9 +644,22 @@
           <!-- svelte-ignore a11y-no-noninteractive-element-interactions -->
           <li
             on:click={() => selectRecipe(recipe.naddr)}
-            class="cursor-pointer px-3 py-2 hover:bg-accent-gray"
+            class="cursor-pointer px-3 py-2 hover:bg-accent-gray flex items-center gap-2"
           >
-            {recipe.title}
+            {#if recipe.image}
+              <img
+                src={recipe.image}
+                alt=""
+                class="w-9 h-9 rounded-lg object-cover flex-shrink-0"
+                loading="lazy"
+              />
+            {:else}
+              <span
+                class="w-9 h-9 rounded-lg flex items-center justify-center flex-shrink-0 text-base"
+                style="background-color: var(--color-input-bg);"
+                aria-hidden="true">🍳</span>
+            {/if}
+            <span class="truncate">{recipe.title}</span>
           </li>
         {/each}
       {/if}
