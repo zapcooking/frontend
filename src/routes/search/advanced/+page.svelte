@@ -34,6 +34,7 @@
 
   let results: NDKEvent[] = [];
   let recipeResults: { title: string; naddr: string; image: string | null }[] = [];
+  let showAllRecipes = false;
   let searching = false;
   let searchedFor = '';
   let ranOnce = false;
@@ -134,6 +135,8 @@
     searchedFor = q;
     ranOnce = true;
     results = [];
+    recipeResults = [];
+    showAllRecipes = false;
 
     try {
       for (const url of [SEARCH_RELAY]) {
@@ -389,36 +392,48 @@
       </div>
 
       <!-- Recipes: the rail panel — visible beside the notes from lg,
-           stacked below on phones, its own scroll for long lists. -->
+           stacked below on phones. The pictures lead; a quiet disclosure
+           expands the full list, the way the wallet folds its details. -->
       <aside class="mt-10 lg:mt-0 lg:w-72 lg:flex-shrink-0">
         <RailCard panel title="Recipes ({recipeResults.length})">
           {#if recipeResults.length === 0}
             <p class="text-sm text-caption">No recipes matched.</p>
           {:else}
-            <ul class="search-list recipe-rail-list">
-              {#each recipeResults as recipe (recipe.naddr)}
-                <li>
-                  <a href="/recipe/{recipe.naddr}" class="search-row">
-                    {#if recipe.image}
-                      <img
-                        src={recipe.image}
-                        alt=""
-                        class="w-12 h-12 rounded-lg object-cover flex-shrink-0"
-                        loading="lazy"
-                      />
-                    {:else}
-                      <span
-                        class="w-12 h-12 rounded-lg flex items-center justify-center flex-shrink-0 text-lg"
-                        style="background-color: var(--color-input-bg);"
-                        aria-hidden="true">🍳</span>
-                    {/if}
-                    <span class="font-medium text-[15px] truncate" style="color: var(--color-text-primary);">
-                      {recipe.title}
-                    </span>
-                  </a>
-                </li>
+            <div class="flex flex-col gap-4">
+              {#each (showAllRecipes ? recipeResults : recipeResults.slice(0, 4)) as recipe (recipe.naddr)}
+                <a
+                  href="/recipe/{recipe.naddr}"
+                  class="block rounded-xl overflow-hidden border transition-colors hover:opacity-90"
+                  style="border-color: var(--color-input-border); background-color: var(--color-bg-secondary);"
+                >
+                  {#if recipe.image}
+                    <img
+                      src={recipe.image}
+                      alt=""
+                      class="w-full aspect-[4/3] object-cover block"
+                      loading="lazy"
+                    />
+                  {:else}
+                    <span
+                      class="w-full aspect-[4/3] flex items-center justify-center text-3xl block"
+                      style="background-color: var(--color-input-bg);"
+                      aria-hidden="true">🍳</span>
+                  {/if}
+                  <span class="block px-3 py-2.5 text-sm font-medium leading-snug" style="color: var(--color-text-primary);">
+                    {recipe.title}
+                  </span>
+                </a>
               {/each}
-            </ul>
+            </div>
+            {#if recipeResults.length > 4}
+              <button
+                type="button"
+                class="mt-3 text-sm text-caption hover:text-primary transition-colors cursor-pointer"
+                on:click={() => (showAllRecipes = !showAllRecipes)}
+              >
+                {showAllRecipes ? 'Show fewer' : `Show all ${recipeResults.length} recipes`}
+              </button>
+            {/if}
           {/if}
         </RailCard>
       </aside>
@@ -427,24 +442,5 @@
   </div>
 </div>
 
-<style>
-  .search-list {
-    display: flex;
-    flex-direction: column;
-    gap: 0.25rem;
-  }
-  .search-row {
-    display: flex;
-    align-items: center;
-    padding: 0.375rem 0.5rem;
-    border-radius: 0.75rem;
-    transition: background-color 140ms ease;
-  }
-  .search-row:hover {
-    background-color: var(--color-input-bg);
-  }
-  .recipe-rail-list {
-    max-height: 30rem;
-    overflow-y: auto;
-  }
-</style>
+
+

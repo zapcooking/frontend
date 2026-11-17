@@ -179,6 +179,8 @@
   // ── Recipes: tagged recipe events only, never general long-form articles ──
   let recipeResults: RecipeSearchResult[] = [];
   let recipesLoading = false;
+  let showAllRecipes = false;
+  $: if (query) showAllRecipes = false;
   const recipeSearch = createRecipeSearch<NDKEvent>({
     connect: preconnectRelays,
     subscribe: (filters, onEvent, onComplete) => {
@@ -375,36 +377,47 @@
         {/if}
       </RailCard>
 
-      <RailCard panel title="Recipes">
+      <RailCard panel title="Recipes ({recipeResults.length})">
         {#if recipesLoading && recipeResults.length === 0}
           <p class="text-sm text-caption text-center py-2">…</p>
         {:else if recipeResults.length === 0}
           <p class="text-sm text-caption">No recipes matched.</p>
         {:else}
-          <ul class="search-list">
-            {#each recipeResults as recipe (recipe.naddr)}
-              <li>
-                <a href="/recipe/{recipe.naddr}" class="search-row">
-                  {#if recipe.image}
-                    <img
-                      src={recipe.image}
-                      alt=""
-                      class="w-12 h-12 rounded-lg object-cover flex-shrink-0"
-                      loading="lazy"
-                    />
-                  {:else}
-                    <span
-                      class="w-12 h-12 rounded-lg flex items-center justify-center flex-shrink-0 text-lg"
-                      style="background-color: var(--color-input-bg);"
-                      aria-hidden="true">🍳</span>
-                  {/if}
-                  <span class="font-medium text-[15px] truncate" style="color: var(--color-text-primary);">
-                    {recipe.title}
-                  </span>
-                </a>
-              </li>
+          <div class="flex flex-col gap-4">
+            {#each (showAllRecipes ? recipeResults : recipeResults.slice(0, 4)) as recipe (recipe.naddr)}
+              <a
+                href="/recipe/{recipe.naddr}"
+                class="block rounded-xl overflow-hidden border transition-colors hover:opacity-90"
+                style="border-color: var(--color-input-border); background-color: var(--color-bg-secondary);"
+              >
+                {#if recipe.image}
+                  <img
+                    src={recipe.image}
+                    alt=""
+                    class="w-full aspect-[4/3] object-cover block"
+                    loading="lazy"
+                  />
+                {:else}
+                  <span
+                    class="w-full aspect-[4/3] flex items-center justify-center text-3xl block"
+                    style="background-color: var(--color-input-bg);"
+                    aria-hidden="true">🍳</span>
+                {/if}
+                <span class="block px-3 py-2.5 text-sm font-medium leading-snug" style="color: var(--color-text-primary);">
+                  {recipe.title}
+                </span>
+              </a>
             {/each}
-          </ul>
+          </div>
+          {#if recipeResults.length > 4}
+            <button
+              type="button"
+              class="mt-3 text-sm text-caption hover:text-primary transition-colors cursor-pointer"
+              on:click={() => (showAllRecipes = !showAllRecipes)}
+            >
+              {showAllRecipes ? 'Show fewer' : `Show all ${recipeResults.length} recipes`}
+            </button>
+          {/if}
         {/if}
       </RailCard>
 
