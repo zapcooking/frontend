@@ -11,7 +11,9 @@
   import { get } from 'svelte/store';
   import { ndk } from '$lib/nostr';
   import { SEARCH_RELAY, HOUSE_OBSERVER } from '$lib/nameSearch';
+  import { onMount } from 'svelte';
   import { page } from '$app/stores';
+  import { goto } from '$app/navigation';
   import ArrowLeftIcon from 'phosphor-svelte/lib/ArrowLeft';
   import Avatar from '../../../components/Avatar.svelte';
   import CustomName from '../../../components/CustomName.svelte';
@@ -31,7 +33,12 @@
   let searchedFor = '';
   let ranOnce = false;
 
-  $: words = ($page.url.searchParams.get('q') || '').trim();
+  // The ?q param seeds the form once on arrival. After that the form owns
+  // the value: a reactive derivation from the URL would reset the field
+  // under the reader's cursor on every page update.
+  onMount(() => {
+    words = ($page.url.searchParams.get('q') || '').trim();
+  });
 
   /** npub or bare hex → hex pubkey; anything else passes through as-is. */
   function authorHex(input: string): string | null {
@@ -81,6 +88,14 @@
   async function runAdvanced() {
     const q = composeQuery();
     if (!q || !$ndk) return;
+    // Keep the URL honest: the edited words become the shared ?q, without
+    // triggering a navigation that would reset the form.
+    const params = new URLSearchParams($page.url.searchParams);
+    params.set('q', words.trim());
+    await goto(`/search/advanced?${params.toString()}`, {
+      keepFocus: true,
+      noScroll: true
+    });
     searching = true;
     searchedFor = q;
     ranOnce = true;
