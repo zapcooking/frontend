@@ -21,7 +21,8 @@
   import PollDisplay from '../../components/PollDisplay.svelte';
   import NoteActionBar from '../../components/NoteActionBar.svelte';
   import PostActionsMenu from '../../components/PostActionsMenu.svelte';
-  import PanLoader from '../../components/PanLoader.svelte';
+  import PanLoader from '../../components/PanLoader.svelte';  import RailCard from '../../components/RailCard.svelte';
+
   import ArrowLeftIcon from 'phosphor-svelte/lib/ArrowLeft';
 
   // NIP-50 full-text search relays (same pair the header dropdown uses;
@@ -32,19 +33,6 @@
   const SEARCH_TIMEOUT_MS = 6000;
 
   $: query = ($page.url.searchParams.get('q') || '').trim();
-  $: type = (['posts', 'users', 'recipes'] as const).includes(
-    $page.url.searchParams.get('type') as 'posts'
-  )
-    ? ($page.url.searchParams.get('type') as 'posts' | 'users' | 'recipes')
-    : 'posts';
-
-  function switchType(next: string) {
-    if (next !== 'posts' && next !== 'users' && next !== 'recipes') return;
-    if (next === type) return;
-    const params = new URLSearchParams($page.url.searchParams);
-    params.set('type', next);
-    goto(`/search?${params.toString()}`, { keepFocus: true, noScroll: true });
-  }
 
   // ── Posts (NIP-50 kind 1/1068) ─────────────────────────────────────
   let results: NDKEvent[] = [];
@@ -257,11 +245,6 @@
 
   $: visibleResults = results.filter((e) => !$mutedPubkeys.has(e.author?.hexpubkey || e.pubkey));
 
-  $: tabs = [
-    { id: 'posts', label: 'Notes', count: visibleResults.length, active: loading },
-    { id: 'users', label: 'Users', count: userResults.length, active: usersLoading },
-    { id: 'recipes', label: 'Recipes', count: recipeResults.length, active: recipesLoading }
-  ];
 </script>
 
 <svelte:head>
@@ -292,178 +275,133 @@
     </a>
   </div>
 
-  <div class="lg:hidden flex gap-1 mb-4 border-b" style="border-color: var(--color-input-border);" role="tablist">
-    {#each tabs as tab (tab.id)}
-      <button
-        type="button"
-        role="tab"
-        aria-selected={type === tab.id}
-        on:click={() => switchType(tab.id)}
-        class="px-3 py-2 text-sm font-medium transition-colors border-b-2 -mb-px {type === tab.id
-          ? 'border-primary'
-          : 'border-transparent hover:opacity-80'}"
-        style="color: {type === tab.id ? 'var(--color-text-primary)' : 'var(--color-text-caption)'};"
-      >
-        {tab.label}
-        <span class="ml-1 text-xs opacity-70">
-          {#if tab.active}…{:else}{tab.count}{/if}
-        </span>
-      </button>
-    {/each}
-  </div>
-
-  <!-- Desktop: three side-by-side columns, one per type. Phones keep
-       the tab bar above and show only the active section. -->
-  <div class="lg:grid lg:grid-cols-3 lg:gap-6 lg:items-start">
-    <section class="min-w-0 {type !== 'posts' ? 'hidden' : ''} lg:block">
-      <h2 class="hidden lg:flex items-center justify-between text-xs font-semibold uppercase tracking-wider mb-3 pb-2 border-b" style="color: var(--color-text-caption); border-color: var(--color-input-border);">
+  <div class="flex flex-col lg:flex-row lg:gap-8 lg:items-start">
+    <!-- Notes: the main results column, read like the feed. -->
+    <div class="min-w-0 flex-1">
+      <h2 class="text-xs font-semibold uppercase tracking-wider mb-3 pb-2 border-b flex items-center justify-between" style="color: var(--color-text-caption); border-color: var(--color-input-border);">
         Notes
         <span class="normal-case tracking-normal">{#if loading}…{:else}{visibleResults.length}{/if}</span>
       </h2>
-    {#if loading && visibleResults.length === 0}
-      <div class="flex justify-center items-center page-loader">
-        <PanLoader />
-      </div>
-    {:else if visibleResults.length === 0}
-      <div class="flex flex-col items-center py-16 gap-2">
-        <p class="text-sm font-medium" style="color: var(--color-text-primary);">
-          No posts found{query ? ` for “${query}”` : ''}
-        </p>
-        <p class="text-xs" style="color: var(--color-text-caption);">
-          Try a different keyword, or the Users and Recipes tabs.
-        </p>
-      </div>
-    {:else}
-      <div class="flex flex-col gap-4 pb-16">
-        {#each visibleResults as post (post.id)}
-          <article
-            class="rounded-2xl border p-4 transition-colors"
-            style="border-color: var(--color-input-border); background-color: var(--color-bg-secondary);"
-          >
-            <div class="flex items-center justify-between gap-3 mb-2">
-              <div class="flex items-center gap-3 min-w-0">
-                <a
-                  href="/user/{nip19.npubEncode(post.author?.hexpubkey || post.pubkey)}"
-                  class="flex-shrink-0"
-                >
-                  <Avatar pubkey={post.author?.hexpubkey || post.pubkey} size={32} />
-                </a>
-                <div class="flex flex-col min-w-0">
+      {#if loading && visibleResults.length === 0}
+        <div class="flex justify-center items-center page-loader">
+          <PanLoader />
+        </div>
+      {:else if visibleResults.length === 0}
+        <div class="flex flex-col items-center py-12 gap-2">
+          <p class="text-sm font-medium" style="color: var(--color-text-primary);">
+            No notes found{query ? ` for “${query}”` : ''}
+          </p>
+          <p class="text-xs" style="color: var(--color-text-caption);">
+            Try a different keyword, or the People and Recipes panels.
+          </p>
+        </div>
+      {:else}
+        <div class="flex flex-col gap-4">
+          {#each visibleResults as post (post.id)}
+            <article
+              class="rounded-2xl border p-4 transition-colors"
+              style="border-color: var(--color-input-border); background-color: var(--color-bg-secondary);"
+            >
+              <div class="flex items-center justify-between gap-3 mb-2">
+                <div class="flex items-center gap-3 min-w-0">
                   <a
                     href="/user/{nip19.npubEncode(post.author?.hexpubkey || post.pubkey)}"
-                    class="font-semibold text-[15px] transition-colors username-link truncate min-w-0"
-                    style="color: var(--color-text-primary)"
+                    class="flex-shrink-0"
                   >
-                    <CustomName pubkey={post.author?.hexpubkey || post.pubkey} />
+                    <Avatar pubkey={post.author?.hexpubkey || post.pubkey} size={36} />
                   </a>
-                  <span class="text-xs" style="color: var(--color-caption)">
-                    {post.created_at ? formatTimeAgo(post.created_at) : ''}
-                  </span>
+                  <div class="flex items-center gap-2 min-w-0">
+                    <a
+                      href="/user/{nip19.npubEncode(post.author?.hexpubkey || post.pubkey)}"
+                      class="font-semibold text-sm truncate hover:underline"
+                      style="color: var(--color-text-primary);"
+                    >
+                      <CustomName pubkey={post.author?.hexpubkey || post.pubkey} />
+                    </a>
+                    <span class="text-xs whitespace-nowrap" style="color: var(--color-caption);">
+                      {post.created_at ? formatTimeAgo(post.created_at) : ''}
+                    </span>
+                  </div>
                 </div>
               </div>
-              <PostActionsMenu event={post} />
-            </div>
-            <a href={eventPath(post)} class="block">
-              <div class="text-[14px] leading-normal" style="color: var(--color-text-primary);">
-                {#if post.kind === 1068}
-                  <PollDisplay event={post} />
-                {:else}
-                  <NoteContent content={post.content} event={post} showNostrEmbeds={false} />
-                {/if}
+              <div
+                class="leading-normal text-[14px]"
+                style="color: var(--color-text-primary);"
+              >
+                <NoteContent content={post.content} showNostrEmbeds={false} />
               </div>
-            </a>
-            <div class="mt-2">
-              <NoteActionBar event={post} showCheffy={false} />
-            </div>
-          </article>
-        {/each}
-      </div>
-    {/if}
-    </section>
+            </article>
+          {/each}
+        </div>
+      {/if}
+    </div>
 
-    <section class="min-w-0 {type !== 'users' ? 'hidden' : ''} lg:block">
-      <h2 class="hidden lg:flex items-center justify-between text-xs font-semibold uppercase tracking-wider mb-3 pb-2 border-b" style="color: var(--color-text-caption); border-color: var(--color-input-border);">
-        Users
-        <span class="normal-case tracking-normal">{#if usersLoading}…{:else}{userResults.length}{/if}</span>
-      </h2>
-    {#if usersLoading && userResults.length === 0}
-      <div class="flex justify-center items-center page-loader">
-        <PanLoader />
-      </div>
-    {:else if userResults.length === 0}
-      <div class="flex flex-col items-center py-16 gap-2">
-        <p class="text-sm font-medium" style="color: var(--color-text-primary);">
-          No users found{query ? ` for “${query}”` : ''}
-        </p>
-      </div>
-    {:else}
-      <div class="flex flex-col gap-2 pb-16">
-        {#each userResults as user (user.npub)}
-          <a
-            href="/user/{user.npub}"
-            class="flex items-center gap-3 rounded-2xl border p-3 transition-colors hover:bg-accent-gray"
-            style="border-color: var(--color-input-border);"
-          >
-            {#if user.picture}
-              <img
-                src={user.picture}
-                alt=""
-                class="w-10 h-10 rounded-full object-cover flex-shrink-0"
-                loading="lazy"
-              />
-            {:else}
-              <div class="flex-shrink-0"><Avatar pubkey={user.pubkey} size={40} /></div>
-            {/if}
-            <div class="flex flex-col min-w-0">
-              <span class="font-semibold text-[15px] truncate" style="color: var(--color-text-primary);">
-                {getDisplayName(user)}
-              </span>
-              {#if user.nip05}
-                <span class="text-xs truncate" style="color: var(--color-text-caption);">
-                  {user.nip05}
-                </span>
-              {:else}
-                <span class="text-xs truncate font-mono" style="color: var(--color-text-caption);">
-                  {user.npub.slice(0, 16)}…
-                </span>
-              {/if}
-            </div>
-          </a>
-        {/each}
-      </div>
-    {/if}
-    </section>
+    <!-- People and Recipes: the discovery-style rail. -->
+    <aside class="flex flex-col gap-6 mt-10 lg:mt-0 lg:w-72 lg:flex-shrink-0">
+      <RailCard panel title="People">
+        {#if usersLoading && userResults.length === 0}
+          <p class="text-sm text-caption text-center py-2">…</p>
+        {:else if userResults.length === 0}
+          <p class="text-sm text-caption">No people matched.</p>
+        {:else}
+          <ul class="search-list">
+            {#each userResults as user (user.npub)}
+              <li>
+                <a href="/user/{user.npub}" class="search-row">
+                  {#if user.picture}
+                    <img
+                      src={user.picture}
+                      alt=""
+                      class="w-10 h-10 rounded-full object-cover flex-shrink-0"
+                      loading="lazy"
+                    />
+                  {:else}
+                    <span class="flex-shrink-0"><Avatar pubkey={user.pubkey} size={40} /></span>
+                  {/if}
+                  <span class="min-w-0">
+                    <span class="block truncate search-row-name">
+                      {getDisplayName(user)}
+                    </span>
+                    {#if user.nip05}
+                      <span class="block truncate search-row-sub">{user.nip05}</span>
+                    {:else}
+                      <span class="block truncate search-row-sub font-mono">{user.npub.slice(0, 16)}…</span>
+                    {/if}
+                  </span>
+                </a>
+              </li>
+            {/each}
+          </ul>
+        {/if}
+      </RailCard>
 
-    <section class="min-w-0 {type !== 'recipes' ? 'hidden' : ''} lg:block">
-      <h2 class="hidden lg:flex items-center justify-between text-xs font-semibold uppercase tracking-wider mb-3 pb-2 border-b" style="color: var(--color-text-caption); border-color: var(--color-input-border);">
-        Recipes
-        <span class="normal-case tracking-normal">{#if recipesLoading}…{:else}{recipeResults.length}{/if}</span>
-      </h2>
-    {#if recipesLoading && recipeResults.length === 0}
-      <div class="flex justify-center items-center page-loader">
-        <PanLoader />
-      </div>
-    {:else if recipeResults.length === 0}
-      <div class="flex flex-col items-center py-16 gap-2">
-        <p class="text-sm font-medium" style="color: var(--color-text-primary);">
-          No recipes found{query ? ` for “${query}”` : ''}
-        </p>
-      </div>
-    {:else}
-      <div class="flex flex-col gap-2 pb-16">
-        {#each recipeResults as recipe (recipe.naddr)}
-          <a
-            href="/recipe/{recipe.naddr}"
-            class="flex items-center gap-3 rounded-2xl border p-3 transition-colors hover:bg-accent-gray"
-            style="border-color: var(--color-input-border);"
-          >
-            <span class="font-medium text-[15px] truncate" style="color: var(--color-text-primary);">
-              {recipe.title}
-            </span>
-          </a>
-        {/each}
-      </div>
-    {/if}
-    </section>
+      <RailCard panel title="Recipes">
+        {#if recipesLoading && recipeResults.length === 0}
+          <p class="text-sm text-caption text-center py-2">…</p>
+        {:else if recipeResults.length === 0}
+          <p class="text-sm text-caption">No recipes matched.</p>
+        {:else}
+          <ul class="search-list">
+            {#each recipeResults as recipe (recipe.naddr)}
+              <li>
+                <a href="/recipe/{recipe.naddr}" class="search-row">
+                  <span class="font-medium text-[15px] truncate" style="color: var(--color-text-primary);">
+                    {recipe.title}
+                  </span>
+                </a>
+              </li>
+            {/each}
+          </ul>
+        {/if}
+      </RailCard>
+
+      <a
+        href="/search/advanced{query ? `?q=${encodeURIComponent(query)}` : ''}"
+        class="text-sm font-medium hover:underline"
+        style="color: var(--color-text-caption);"
+      >
+        Advanced search
+      </a>
+    </aside>
   </div>
 </div>
