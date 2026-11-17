@@ -44,8 +44,17 @@
   let excludeInput = '';
 
   let results: NDKEvent[] = [];
-  let recipeResults: { title: string; naddr: string; image: string | null }[] = [];
+  let recipeResults: {
+    title: string;
+    naddr: string;
+    image: string | null;
+    author: string;
+  }[] = [];
   let showAllRecipes = false;
+  // The relay drops unsupported key:value instructions silently (from:
+  // among them — verified live), so author scoping happens here, after
+  // the results arrive.
+  let fromPubkey: string | null = null;
   let searching = false;
   let searchedFor = '';
   let ranOnce = false;
@@ -159,8 +168,8 @@
       v.replace(/[\u0000-\u001f\u007f]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, cap);
     const w = safe(words, 64);
     if (w) parts.push(w);
-    const from = pickedFrom?.pubkey ?? authorHex(fromInput);
-    if (from) parts.push(`from:${from}`);
+    // from: is deliberately NOT composed — the relay drops the key
+    // silently, and author scoping happens client-side in runAdvanced.
     const since = dateToUnix(sinceDate, false);
     if (since) parts.push(`since:${since}`);
     const until = dateToUnix(untilDate, true);
@@ -174,6 +183,7 @@
   }
 
   async function runAdvanced() {
+    fromPubkey = pickedFrom?.pubkey ?? authorHex(fromInput);
     const q = composeQuery();
     if (!q || !$ndk) return;
     // Keep the URL honest: the edited words become the shared ?q, without
@@ -219,6 +229,7 @@
       sub.on('event', (event: NDKEvent) => {
         if (searchedFor !== q) return;
         if (!event.id || seen.has(event.id)) return;
+        if (fromPubkey && event.pubkey !== fromPubkey) return;
         seen.add(event.id);
         if (event.kind === 1 || event.kind === 1111) {
           results = [...results, event].sort((a, b) => (b.created_at || 0) - (a.created_at || 0));
@@ -226,7 +237,7 @@
         }
         const recipe = recipeSearchResult(event);
         if (recipe && !recipeResults.some((r) => r.naddr === recipe.naddr)) {
-          recipeResults = [...recipeResults, recipe];
+          recipeResults = [...recipeResults, { ...recipe, author: event.pubkey }];
         }
       });
       sub.on('eose', finish);
