@@ -14,6 +14,7 @@
   import { recipeSearchFilters, recipeSearchResult } from '$lib/recipeSearch';
   import RailCard from '../../../components/RailCard.svelte';
   import { onMount, onDestroy } from 'svelte';
+  import { browser } from '$app/environment';
   import { page } from '$app/stores';
   import CaretDownIcon from 'phosphor-svelte/lib/CaretDown';
   import { goto } from '$app/navigation';
@@ -61,6 +62,7 @@
     return () => scroller?.removeEventListener('scroll', onScroll);
   });
   onDestroy(() => {
+    if (!browser) return;
     const scroller = document.getElementById('app-scroll');
     scroller?.removeEventListener('scroll', onScroll);
   });
