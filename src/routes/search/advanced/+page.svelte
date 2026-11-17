@@ -11,6 +11,7 @@
   import { get } from 'svelte/store';
   import { ndk } from '$lib/nostr';
   import { SEARCH_RELAY, HOUSE_OBSERVER } from '$lib/nameSearch';
+  import { recipeSearchFilters, recipeSearchResult } from '$lib/recipeSearch';
   import { onMount } from 'svelte';
   import { page } from '$app/stores';
   import { goto } from '$app/navigation';
@@ -29,6 +30,7 @@
   let excludeInput = '';
 
   let results: NDKEvent[] = [];
+  let recipeResults: { title: string; naddr: string }[] = [];
   let searching = false;
   let searchedFor = '';
   let ranOnce = false;
@@ -112,12 +114,14 @@
       }
 
       const relaySet = NDKRelaySet.fromRelayUrls([SEARCH_RELAY], $ndk, false);
-      const filter = {
-        kinds: [1] as any,
-        search: `${q} observer:${HOUSE_OBSERVER}`,
-        limit: RESULT_CAP
-      };
-      const sub = $ndk.subscribe(filter, { closeOnEose: true, groupable: false }, relaySet);
+      // The composed instructions (from/since/until/excludes) apply to
+      // notes AND recipes alike — one observer-marked search string each.
+      const qWithObserver = `${q} observer:${HOUSE_OBSERVER}`;
+      const filter = [
+        { kinds: [1] as any, search: qWithObserver, limit: RESULT_CAP },
+        ...recipeSearchFilters(q, RESULT_CAP).map((f) => ({ ...f, search: qWithObserver }))
+      ];
+      const sub = $ndk.subscribe(filter as any, { closeOnEose: true, groupable: false }, relaySet);
 
       const seen = new Set<string>();
       const finish = () => {
@@ -128,7 +132,14 @@
         if (searchedFor !== q) return;
         if (!event.id || seen.has(event.id)) return;
         seen.add(event.id);
-        results = [...results, event].sort((a, b) => (b.created_at || 0) - (a.created_at || 0));
+        if (event.kind === 1) {
+          results = [...results, event].sort((a, b) => (b.created_at || 0) - (a.created_at || 0));
+          return;
+        }
+        const recipe = recipeSearchResult(event);
+        if (recipe && !recipeResults.some((r) => r.naddr === recipe.naddr)) {
+          recipeResults = [...recipeResults, recipe];
+        }
       });
       sub.on('eose', finish);
       setTimeout(finish, 6000);
@@ -271,11 +282,11 @@
       <span class="ml-1 normal-case tracking-normal">{results.length}</span>
     </h2>
     {#if results.length === 0}
-      <p class="text-sm py-8 text-center" style="color: var(--color-text-caption);">
+      <p class="text-sm pb-6" style="color: var(--color-text-caption);">
         No notes matched those filters.
       </p>
     {:else}
-      <div class="flex flex-col gap-4 pb-16">
+      <div class="flex flex-col gap-4 pb-6">
         {#each results as note (note.id)}
           <article
             class="rounded-2xl border p-4 transition-colors"
@@ -310,6 +321,45 @@
         {/each}
       </div>
     {/if}
+
+    {#if recipeResults.length > 0}
+      <h2
+        class="text-sm font-semibold uppercase tracking-wider mt-8 mb-3 pb-2 border-b"
+        style="color: var(--color-text-caption); border-color: var(--color-input-border);"
+      >
+        Recipes
+        <span class="ml-1 normal-case tracking-normal">{recipeResults.length}</span>
+      </h2>
+      <ul class="search-list">
+        {#each recipeResults as recipe (recipe.naddr)}
+          <li>
+            <a href="/recipe/{recipe.naddr}" class="search-row">
+              <span class="font-medium text-[15px] truncate" style="color: var(--color-text-primary);">
+                {recipe.title}
+              </span>
+            </a>
+          </li>
+        {/each}
+      </ul>
+    {/if}
   {/if}
   </div>
 </div>
+
+<style>
+  .search-list {
+    display: flex;
+    flex-direction: column;
+    gap: 0.25rem;
+  }
+  .search-row {
+    display: flex;
+    align-items: center;
+    padding: 0.375rem 0.5rem;
+    border-radius: 0.75rem;
+    transition: background-color 140ms ease;
+  }
+  .search-row:hover {
+    background-color: var(--color-input-bg);
+  }
+</style>
