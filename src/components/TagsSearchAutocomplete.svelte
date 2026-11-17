@@ -46,8 +46,9 @@
     tags: recipeTagSimple[];
     recipes: { title: string; naddr: string; author: string }[];
     users: { name: string; npub: string; picture?: string }[];
+    notes: { id: string; pubkey: string; snippet: string; createdAt: number }[];
     note: { id: string; preview?: string } | null;
-  } = { tags: [], recipes: [], users: [], note: null };
+  } = { tags: [], recipes: [], users: [], notes: [], note: null };
   let isSearching = false;
   let searchTimeout: ReturnType<typeof setTimeout>;
 
@@ -86,7 +87,7 @@
 
     // If query is empty or only whitespace, reset state
     if (normalizedQuery.length === 0) {
-      searchResults = { tags: [], recipes: [], users: [], note: null };
+      searchResults = { tags: [], recipes: [], users: [], notes: [], note: null };
       showAutocomplete = false;
       cancelNetworkSearch();
       return;
@@ -95,7 +96,7 @@
     // A mis-pasted secret key must not become a relay query: NIP-50 sends
     // the term verbatim, so one keystroke of bad luck would publish it.
     if (isSecretKeyInput(rawQuery)) {
-      searchResults = { tags: [], recipes: [], users: [], note: null };
+      searchResults = { tags: [], recipes: [], users: [], notes: [], note: null };
       showAutocomplete = false;
       cancelNetworkSearch();
       return;
@@ -112,6 +113,7 @@
           .slice(0, 5),
         recipes: [],
         users: [],
+        notes: [],
         note: null
       };
       showAutocomplete = true;
@@ -324,7 +326,7 @@
   function selectTag(title: string) {
     action(title);
     tagquery = '';
-    searchResults = { tags: [], recipes: [], users: [], note: null };
+    searchResults = { tags: [], recipes: [], users: [], notes: [], note: null };
     showAutocomplete = false;
   }
 
@@ -343,7 +345,7 @@
     // Navigate to recipe
     navigate(`/recipe/${naddr}`);
     tagquery = '';
-    searchResults = { tags: [], recipes: [], users: [], note: null };
+    searchResults = { tags: [], recipes: [], users: [], notes: [], note: null };
     showAutocomplete = false;
   }
 
@@ -351,7 +353,7 @@
     // Navigate to user profile
     navigate(`/user/${npub}`);
     tagquery = '';
-    searchResults = { tags: [], recipes: [], users: [], note: null };
+    searchResults = { tags: [], recipes: [], users: [], notes: [], note: null };
     showAutocomplete = false;
   }
 
@@ -359,7 +361,7 @@
     // Navigate to note
     navigate(`/${noteId}`);
     tagquery = '';
-    searchResults = { tags: [], recipes: [], users: [], note: null };
+    searchResults = { tags: [], recipes: [], users: [], notes: [], note: null };
     showAutocomplete = false;
   }
 
@@ -371,7 +373,7 @@
       /* not an event id — nothing to navigate to */
     }
     tagquery = '';
-    searchResults = { tags: [], recipes: [], users: [], note: null };
+    searchResults = { tags: [], recipes: [], users: [], notes: [], note: null };
     showAutocomplete = false;
   }
 
@@ -417,13 +419,35 @@
     if (!cleaned) return;
     for (const url of NIP50_SEARCH_RELAYS) {
       const relaySet = NDKRelaySet.fromRelayUrls([url], ndkInstance, false);
-      const filter = { ...recipeSearchFilters(cleaned, 50), search: searchFor(url, cleaned) };
-      const sub = ndkInstance.subscribe(filter, { closeOnEose: true }, relaySet);
+      const search = searchFor(url, cleaned);
+      const recipeFilter = { ...recipeSearchFilters(cleaned, 50), search };
+      const noteFilter = { kinds: [1], search, limit: 6 };
+      const sub = ndkInstance.subscribe(
+        [recipeFilter, noteFilter] as any,
+        { closeOnEose: true },
+        relaySet
+      );
       networkSearchSubs.push(sub);
 
       sub.on('event', (event: NDKEvent) => {
         if (thisVersion !== networkSearchVersion) return;
         if (isBlockedFromReads(event)) return;
+
+        // Notes: kind-1 posts, newest-first, one snippet line each.
+        if (event.kind === 1) {
+          const snippet = (event.content || '').replace(/\s+/g, ' ').trim().slice(0, 90);
+          if (!snippet) return;
+          const existing = searchResults.notes ?? [];
+          if (existing.some((n) => n.id === event.id)) return;
+          searchResults = {
+            ...searchResults,
+            notes: [...existing, { id: event.id, pubkey: event.pubkey, snippet, createdAt: event.created_at || 0 }]
+              .sort((a, b) => b.createdAt - a.createdAt)
+              .slice(0, 5)
+          };
+          return;
+        }
+
         const recipe = recipeSearchResult(event);
         if (!recipe || searchResults.recipes.some((r) => r.naddr === recipe.naddr)) return;
         searchResults.recipes = [...searchResults.recipes, recipe].slice(0, 8);
@@ -449,7 +473,7 @@
 
   onMount(() => {
     // Initialize empty search results
-    searchResults = { tags: [], recipes: [], users: [], note: null };
+    searchResults = { tags: [], recipes: [], users: [], notes: [], note: null };
 
     // Recipe cache preload (and its relay subscription) is only needed by
     // the search bars; tag pickers complete from the static tag list and
@@ -491,7 +515,7 @@
         if (onSubmitQuery) {
           const q = tagquery.trim();
           tagquery = '';
-          searchResults = { tags: [], recipes: [], users: [], note: null };
+          searchResults = { tags: [], recipes: [], users: [], notes: [], note: null };
           showAutocomplete = false;
           onSubmitQuery(q);
           return;
@@ -516,7 +540,7 @@
         // Fallback: treat as tag search if no results
         action(tagquery.trim());
         tagquery = '';
-        searchResults = { tags: [], recipes: [], users: [], note: null };
+        searchResults = { tags: [], recipes: [], users: [], notes: [], note: null };
       }
     }}
   >
@@ -627,6 +651,25 @@
         {/each}
       {/if}
 
+      {#if (searchResults.notes?.length ?? 0) > 0}
+        <li
+          class="px-3 py-1.5 text-xs font-semibold text-caption bg-accent-gray border-b border-t"
+          style="border-color: var(--color-input-border)"
+        >
+          📝 Notes
+        </li>
+        {#each searchResults.notes.slice(0, 5) as note (note.id)}
+          <!-- svelte-ignore a11y-click-events-have-key-events -->
+          <!-- svelte-ignore a11y-no-noninteractive-element-interactions -->
+          <li
+            on:click={() => selectNote(note.id)}
+            class="cursor-pointer px-3 py-2 hover:bg-accent-gray"
+          >
+            <span class="block truncate">{note.snippet}</span>
+          </li>
+        {/each}
+      {/if}
+
       {#if recipeCacheLoading}
         <li class="px-3 py-2 text-sm text-caption text-center">⏳ Loading recipes for search...</li>
       {/if}
@@ -635,7 +678,7 @@
         <li class="px-3 py-2 text-sm text-caption text-center">Searching...</li>
       {/if}
 
-      {#if !recipeCacheLoading && !isSearching && !searchResults.note && searchResults.tags.length === 0 && searchResults.recipes.length === 0 && searchResults.users.length === 0 && tagquery.length > 0}
+      {#if !recipeCacheLoading && !isSearching && !searchResults.note && searchResults.tags.length === 0 && searchResults.recipes.length === 0 && searchResults.users.length === 0 && (searchResults.notes?.length ?? 0) === 0 && tagquery.length > 0}
         <li class="px-3 py-2 text-sm text-caption text-center">
           {#if isTagPicker}
             Press Enter to add "{tagquery}" as a tag
