@@ -12,6 +12,11 @@
   import { ndk } from '$lib/nostr';
   import { SEARCH_RELAY, HOUSE_OBSERVER } from '$lib/nameSearch';
   import { recipeSearchFilters, recipeSearchResult } from '$lib/recipeSearch';
+  import {
+    searchProfiles,
+    getDisplayName,
+    type SearchProfile
+  } from '$lib/profileSearchService';
   import RailCard from '../../../components/RailCard.svelte';
   import { onMount, onDestroy } from 'svelte';
   import { browser } from '$app/environment';
@@ -28,6 +33,12 @@
 
   let words = '';
   let fromInput = '';
+  let pickedFrom: SearchProfile | null = null;
+  let fromSuggestions: SearchProfile[] = [];
+  let fromOpen = false;
+  let suggestTimer: ReturnType<typeof setTimeout> | null = null;
+  let suppressSuggest = false;
+  let moreOptions = false;
   let sinceDate = '';
   let untilDate = '';
   let excludeInput = '';
@@ -91,6 +102,48 @@
     return null;
   }
 
+  // Typing in the From field suggests usernames (nobody types hex keys).
+  // Pasting an npub or hex key still works: searchProfiles resolves it,
+  // and composeQuery falls back to authorHex either way.
+  function onFromInput() {
+    if (suppressSuggest) {
+      suppressSuggest = false;
+      return;
+    }
+    pickedFrom = null;
+    if (suggestTimer) clearTimeout(suggestTimer);
+    const v = fromInput.trim();
+    if (authorHex(v)) {
+      fromOpen = false;
+      fromSuggestions = [];
+      return;
+    }
+    if (v.length < 2) {
+      fromOpen = false;
+      fromSuggestions = [];
+      return;
+    }
+    suggestTimer = setTimeout(async () => {
+      const profiles = await searchProfiles(v, 5, {});
+      if (fromInput.trim() !== v) return; // superseded while fetching
+      fromSuggestions = profiles;
+      fromOpen = profiles.length > 0;
+    }, 250);
+  }
+
+  function pickFrom(profile: SearchProfile) {
+    suppressSuggest = true;
+    pickedFrom = profile;
+    fromInput = getDisplayName(profile);
+    fromOpen = false;
+    fromSuggestions = [];
+  }
+
+  function onFromBlur() {
+    // Let a suggestion's click land before closing.
+    setTimeout(() => (fromOpen = false), 150);
+  }
+
   /** Date input (yyyy-mm-dd) → unix seconds at local midnight/end. */
   function dateToUnix(value: string, endOfDay: boolean): number | null {
     if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return null;
@@ -106,7 +159,7 @@
       v.replace(/[\u0000-\u001f\u007f]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, cap);
     const w = safe(words, 64);
     if (w) parts.push(w);
-    const from = authorHex(fromInput);
+    const from = pickedFrom?.pubkey ?? authorHex(fromInput);
     if (from) parts.push(`from:${from}`);
     const since = dateToUnix(sinceDate, false);
     if (since) parts.push(`since:${since}`);
@@ -265,60 +318,115 @@
       />
     </label>
 
-    <label class="flex flex-col gap-1">
-      <span
-        class="text-xs font-semibold uppercase tracking-wider"
-        style="color: var(--color-text-caption);">From (npub or hex)</span
-      >
-      <input
-        type="text"
-        bind:value={fromInput}
-        placeholder="optional — npub or hex pubkey"
-        class="px-3 py-2.5 rounded-lg border bg-transparent text-sm font-mono"
-        style="border-color: var(--color-input-border); color: var(--color-text-primary);"
-      />
-    </label>
-
-    <div class="grid grid-cols-2 gap-3">
+    <div class="relative flex flex-col gap-1">
       <label class="flex flex-col gap-1">
         <span
           class="text-xs font-semibold uppercase tracking-wider"
-          style="color: var(--color-text-caption);">Since</span
+          style="color: var(--color-text-caption);">From</span
         >
         <input
-          type="date"
-          bind:value={sinceDate}
+          type="text"
+          bind:value={fromInput}
+          on:input={onFromInput}
+          on:focus={() => (fromOpen = fromSuggestions.length > 0)}
+          on:blur={onFromBlur}
+          placeholder="optional — start typing a username"
+          autocomplete="off"
           class="px-3 py-2.5 rounded-lg border bg-transparent text-sm"
           style="border-color: var(--color-input-border); color: var(--color-text-primary);"
         />
       </label>
-      <label class="flex flex-col gap-1">
-        <span
-          class="text-xs font-semibold uppercase tracking-wider"
-          style="color: var(--color-text-caption);">Until</span
+      {#if fromOpen && fromSuggestions.length > 0}
+        <div
+          class="absolute top-full left-0 right-0 z-20 mt-1 rounded-lg border shadow-lg overflow-hidden"
+          style="border-color: var(--color-input-border); background-color: var(--color-bg-primary);"
         >
-        <input
-          type="date"
-          bind:value={untilDate}
-          class="px-3 py-2.5 rounded-lg border bg-transparent text-sm"
-          style="border-color: var(--color-input-border); color: var(--color-text-primary);"
-        />
-      </label>
+          {#each fromSuggestions as profile (profile.pubkey)}
+            <button
+              type="button"
+              class="w-full flex items-center gap-2.5 px-3 py-2 hover:bg-accent-gray text-left"
+              on:click|preventDefault={() => pickFrom(profile)}
+              on:mousedown|preventDefault={() => pickFrom(profile)}
+            >
+              {#if profile.picture}
+                <img
+                  src={profile.picture}
+                  alt=""
+                  class="w-8 h-8 rounded-full object-cover flex-shrink-0"
+                  loading="lazy"
+                />
+              {:else}
+                <span class="flex-shrink-0"
+                  ><Avatar pubkey={profile.pubkey} size={32}
+                /></span>
+              {/if}
+              <span class="min-w-0">
+                <span
+                  class="block truncate text-sm font-semibold"
+                  style="color: var(--color-text-primary);">{getDisplayName(profile)}</span
+                >
+                {#if profile.nip05}
+                  <span class="block truncate text-xs" style="color: var(--color-caption);"
+                    >{profile.nip05}</span
+                  >
+                {/if}
+              </span>
+            </button>
+          {/each}
+        </div>
+      {/if}
     </div>
 
-    <label class="flex flex-col gap-1">
-      <span
-        class="text-xs font-semibold uppercase tracking-wider"
-        style="color: var(--color-text-caption);">Exclude words</span
-      >
-      <input
-        type="text"
-        bind:value={excludeInput}
-        placeholder="optional — separated by spaces"
-        class="px-3 py-2.5 rounded-lg border bg-transparent text-[15px]"
-        style="border-color: var(--color-input-border); color: var(--color-text-primary);"
-      />
-    </label>
+    <button
+      type="button"
+      class="self-start text-sm text-caption hover:text-primary transition-colors cursor-pointer flex items-center gap-1"
+      on:click={() => (moreOptions = !moreOptions)}
+    >
+      {moreOptions ? 'Fewer options' : 'More options'}
+    </button>
+
+    {#if moreOptions}
+      <div class="grid grid-cols-2 gap-3">
+        <label class="flex flex-col gap-1">
+          <span
+            class="text-xs font-semibold uppercase tracking-wider"
+            style="color: var(--color-text-caption);">Since</span
+          >
+          <input
+            type="date"
+            bind:value={sinceDate}
+            class="px-3 py-2.5 rounded-lg border bg-transparent text-sm"
+            style="border-color: var(--color-input-border); color: var(--color-text-primary);"
+          />
+        </label>
+        <label class="flex flex-col gap-1">
+          <span
+            class="text-xs font-semibold uppercase tracking-wider"
+            style="color: var(--color-text-caption);">Until</span
+          >
+          <input
+            type="date"
+            bind:value={untilDate}
+            class="px-3 py-2.5 rounded-lg border bg-transparent text-sm"
+            style="border-color: var(--color-input-border); color: var(--color-text-primary);"
+          />
+        </label>
+      </div>
+
+      <label class="flex flex-col gap-1">
+        <span
+          class="text-xs font-semibold uppercase tracking-wider"
+          style="color: var(--color-text-caption);">Exclude words</span
+        >
+        <input
+          type="text"
+          bind:value={excludeInput}
+          placeholder="optional — separated by spaces"
+          class="px-3 py-2.5 rounded-lg border bg-transparent text-[15px]"
+          style="border-color: var(--color-input-border); color: var(--color-text-primary);"
+        />
+      </label>
+    {/if}
 
     <button
       type="submit"
