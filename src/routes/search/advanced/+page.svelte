@@ -143,7 +143,7 @@
   <meta name="robots" content="noindex" />
 </svelte:head>
 
-<div class="max-w-2xl w-full mx-auto px-4 lg:px-0 h-full flex flex-col">
+<div class="max-w-2xl w-full mx-auto px-4 lg:px-0 h-[100dvh] flex flex-col overflow-hidden">
   <a
     href="/search"
     class="inline-flex items-center gap-1.5 text-sm font-medium mt-4 mb-2 hover:opacity-80 flex-shrink-0"
@@ -159,7 +159,7 @@
        tunes filters against what they already see. -->
   <div
     class="flex-shrink-0 -mx-4 px-4 pt-2 pb-4 mb-4"
-    style="background-color: var(--color-bg-primary); border-bottom: 1px solid var(--color-input-border);"
+    style="background-color: var(--color-bg-primary); border-bottom: 1px solid var(--color-input-border); backdrop-filter: blur(14px);"
   >
   <form class="flex flex-col gap-4" on:submit|preventDefault={runAdvanced}>
     <label class="flex flex-col gap-1">
