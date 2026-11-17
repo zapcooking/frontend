@@ -685,8 +685,20 @@
           {:else if !recipeCacheLoaded}
             ⏳ Loading recipes...
           {:else}
-            No results found
+            No results found — try advanced search
           {/if}
+        </li>
+      {/if}
+
+      {#if !isTagPicker && tagquery.trim().length > 0}
+        <!-- svelte-ignore a11y-click-events-have-key-events -->
+        <!-- svelte-ignore a11y-no-noninteractive-element-interactions -->
+        <li
+          on:click={() => navigate(`/search/advanced?q=${encodeURIComponent(tagquery.trim())}`)}
+          class="cursor-pointer px-3 py-2 text-sm text-caption hover:bg-accent-gray border-t"
+          style="border-color: var(--color-input-border)"
+        >
+          ⚙️ Advanced search for “{tagquery.trim()}”
         </li>
       {/if}
     </ul>
