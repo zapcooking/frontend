@@ -12,6 +12,7 @@
   import { ndk } from '$lib/nostr';
   import { SEARCH_RELAY, HOUSE_OBSERVER } from '$lib/nameSearch';
   import { recipeSearchFilters, recipeSearchResult } from '$lib/recipeSearch';
+  import RailCard from '../../../components/RailCard.svelte';
   import { onMount } from 'svelte';
   import { page } from '$app/stores';
   import { goto } from '$app/navigation';
@@ -274,74 +275,81 @@
       <PanLoader />
     </div>
   {:else if ranOnce}
-    <h2
-      class="text-sm font-semibold uppercase tracking-wider mb-3 pb-2 border-b"
-      style="color: var(--color-text-caption); border-color: var(--color-input-border);"
-    >
-      Notes
-      <span class="ml-1 normal-case tracking-normal">{results.length}</span>
-    </h2>
-    {#if results.length === 0}
-      <p class="text-sm pb-6" style="color: var(--color-text-caption);">
-        No notes matched those filters.
-      </p>
-    {:else}
-      <div class="flex flex-col gap-4 pb-6">
-        {#each results as note (note.id)}
-          <article
-            class="rounded-2xl border p-4 transition-colors"
-            style="border-color: var(--color-input-border); background-color: var(--color-bg-secondary);"
-          >
-            <div class="flex items-center justify-between gap-3 mb-2">
-              <div class="flex items-center gap-3 min-w-0">
-                <a
-                  href="/user/{nip19.npubEncode(note.author?.hexpubkey || note.pubkey)}"
-                  class="flex-shrink-0"
-                >
-                  <Avatar pubkey={note.author?.hexpubkey || note.pubkey} size={32} />
-                </a>
-                <div class="flex items-center gap-2 min-w-0">
-                  <a
-                    href="/user/{nip19.npubEncode(note.author?.hexpubkey || note.pubkey)}"
-                    class="font-semibold text-sm truncate hover:underline"
-                    style="color: var(--color-text-primary);"
-                  >
-                    <CustomName pubkey={note.author?.hexpubkey || note.pubkey} />
-                  </a>
-                  <span class="text-xs whitespace-nowrap" style="color: var(--color-caption);">
-                    {note.created_at ? formatTimeAgo(note.created_at) : ''}
-                  </span>
+    <div class="flex flex-col lg:flex-row lg:gap-8 lg:items-start">
+      <!-- Notes: the main column — a hundred of these must not bury the
+           recipes, which live in their own always-visible rail. -->
+      <div class="min-w-0 flex-1">
+        <h2
+          class="text-xs font-semibold uppercase tracking-wider mb-3 pb-2 border-b flex items-center justify-between"
+          style="color: var(--color-text-caption); border-color: var(--color-input-border);"
+        >
+          Notes
+          <span class="normal-case tracking-normal">{results.length}</span>
+        </h2>
+        {#if results.length === 0}
+          <p class="text-sm pb-6" style="color: var(--color-text-caption);">
+            No notes matched those filters.
+          </p>
+        {:else}
+          <div class="flex flex-col gap-4">
+            {#each results as note (note.id)}
+              <article
+                class="rounded-2xl border p-4 transition-colors"
+                style="border-color: var(--color-input-border); background-color: var(--color-bg-secondary);"
+              >
+                <div class="flex items-center justify-between gap-3 mb-2">
+                  <div class="flex items-center gap-3 min-w-0">
+                    <a
+                      href="/user/{nip19.npubEncode(note.author?.hexpubkey || note.pubkey)}"
+                      class="flex-shrink-0"
+                    >
+                      <Avatar pubkey={note.author?.hexpubkey || note.pubkey} size={32} />
+                    </a>
+                    <div class="flex items-center gap-2 min-w-0">
+                      <a
+                        href="/user/{nip19.npubEncode(note.author?.hexpubkey || note.pubkey)}"
+                        class="font-semibold text-sm truncate hover:underline"
+                        style="color: var(--color-text-primary);"
+                      >
+                        <CustomName pubkey={note.author?.hexpubkey || note.pubkey} />
+                      </a>
+                      <span class="text-xs whitespace-nowrap" style="color: var(--color-caption);">
+                        {note.created_at ? formatTimeAgo(note.created_at) : ''}
+                      </span>
+                    </div>
+                  </div>
                 </div>
-              </div>
-            </div>
-            <div class="leading-normal text-[14px]" style="color: var(--color-text-primary);">
-              <NoteContent content={note.content} showNostrEmbeds={false} />
-            </div>
-          </article>
-        {/each}
+                <div class="leading-normal text-[14px]" style="color: var(--color-text-primary);">
+                  <NoteContent content={note.content} showNostrEmbeds={false} />
+                </div>
+              </article>
+            {/each}
+          </div>
+        {/if}
       </div>
-    {/if}
 
-    {#if recipeResults.length > 0}
-      <h2
-        class="text-sm font-semibold uppercase tracking-wider mt-8 mb-3 pb-2 border-b"
-        style="color: var(--color-text-caption); border-color: var(--color-input-border);"
-      >
-        Recipes
-        <span class="ml-1 normal-case tracking-normal">{recipeResults.length}</span>
-      </h2>
-      <ul class="search-list">
-        {#each recipeResults as recipe (recipe.naddr)}
-          <li>
-            <a href="/recipe/{recipe.naddr}" class="search-row">
-              <span class="font-medium text-[15px] truncate" style="color: var(--color-text-primary);">
-                {recipe.title}
-              </span>
-            </a>
-          </li>
-        {/each}
-      </ul>
-    {/if}
+      <!-- Recipes: the rail panel — visible beside the notes from lg,
+           stacked below on phones, its own scroll for long lists. -->
+      <aside class="mt-10 lg:mt-0 lg:w-72 lg:flex-shrink-0">
+        <RailCard panel title="Recipes ({recipeResults.length})">
+          {#if recipeResults.length === 0}
+            <p class="text-sm text-caption">No recipes matched.</p>
+          {:else}
+            <ul class="search-list recipe-rail-list">
+              {#each recipeResults as recipe (recipe.naddr)}
+                <li>
+                  <a href="/recipe/{recipe.naddr}" class="search-row">
+                    <span class="font-medium text-[15px] truncate" style="color: var(--color-text-primary);">
+                      {recipe.title}
+                    </span>
+                  </a>
+                </li>
+              {/each}
+            </ul>
+          {/if}
+        </RailCard>
+      </aside>
+    </div>
   {/if}
   </div>
 </div>
@@ -361,5 +369,9 @@
   }
   .search-row:hover {
     background-color: var(--color-input-bg);
+  }
+  .recipe-rail-list {
+    max-height: 30rem;
+    overflow-y: auto;
   }
 </style>
