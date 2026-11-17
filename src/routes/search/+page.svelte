@@ -7,6 +7,7 @@
   import { ndk } from '$lib/nostr';
   import { mutedPubkeys } from '$lib/muteListStore';
   import { NDKRelaySet, type NDKEvent, type NDKSubscription } from '@nostr-dev-kit/ndk';
+  import { cleanQuery, searchFor } from '$lib/nameSearch';
   import { isHiddenRecipeEvent } from '$lib/consts';
   import { isBlockedFromReads } from '$lib/reads/moderationClient';
   import { createRecipeSearch, type RecipeSearchResult } from '$lib/recipeSearch';
@@ -25,7 +26,7 @@
 
   // NIP-50 full-text search relays (same pair the header dropdown uses;
   // both verified answering {kinds:[1], search} REQs).
-  const SEARCH_RELAYS = ['wss://search.nos.today', 'wss://search.nostrarchives.com'];
+  const SEARCH_RELAYS = ['wss://search.brainstorm.world', 'wss://search.nos.today'];
   const RESULT_LIMIT = 100;
   const RECIPE_LIMIT = 25;
   const SEARCH_TIMEOUT_MS = 6000;
@@ -62,7 +63,10 @@
     flushTimer = null;
     if (pending.length === 0) return;
     // Two relays fanned in answer out of order — keep the feed newest-first.
-    results = [...results, ...pending].sort((a, b) => (b.created_at || 0) - (a.created_at || 0));
+    // Brainstorm ignores limit for short and prefix queries: cap client-side.
+    results = [...results, ...pending]
+      .sort((a, b) => (b.created_at || 0) - (a.created_at || 0))
+      .slice(0, RESULT_LIMIT);
     pending = [];
   }
 
@@ -112,29 +116,16 @@
     await preconnectRelays();
     if (searchedFor !== q) return; // superseded by a newer query
 
+    // One subscription per relay: the Brainstorm filter carries the
+    // observer token, the other relay's must not (it would match the
+    // token as literal words). Clean what was typed for both.
+    const cleaned = cleanQuery(q);
+    if (!cleaned) {
+      loading = false;
+      return;
+    }
     try {
-      const relaySet = NDKRelaySet.fromRelayUrls(SEARCH_RELAYS, $ndk, false);
-      sub = $ndk.subscribe(
-        { kinds: [1, 1068] as any, search: q, limit: RESULT_LIMIT },
-        { closeOnEose: true, groupable: false },
-        relaySet
-      );
-
-      sub.on('event', (event: NDKEvent) => {
-        if (searchedFor !== q) return;
-        if (!event.id || seen.has(event.id)) return;
-        if (isHiddenRecipeEvent(event)) return;
-        // Polls carry their question in content; everything else must
-        // read as prose — search relays index JSON payloads and data
-        // walls that render as garbage otherwise.
-        if (event.kind !== 1068 && !isHumanReadablePostContent(event.content)) return;
-        seen.add(event.id);
-        pending.push(event);
-        if (flushTimer === null) {
-          flushTimer = setTimeout(flushPending, 150);
-        }
-      });
-
+      const subs: any[] = [];
       const finish = () => {
         if (searchedFor !== q) return;
         if (flushTimer) {
@@ -144,7 +135,34 @@
         flushPending();
         loading = false;
       };
-      sub.on('eose', finish);
+      for (const url of SEARCH_RELAYS) {
+        const relaySet = NDKRelaySet.fromRelayUrls([url], $ndk, false);
+        const filter = {
+          kinds: [1, 1068] as any,
+          search: searchFor(url, cleaned),
+          limit: RESULT_LIMIT
+        };
+        const s = $ndk.subscribe(filter, { closeOnEose: true, groupable: false }, relaySet);
+        subs.push(s);
+
+        s.on('event', (event: NDKEvent) => {
+          if (searchedFor !== q) return;
+          if (!event.id || seen.has(event.id)) return;
+          if (isHiddenRecipeEvent(event)) return;
+          // Polls carry their question in content; everything else must
+          // read as prose — search relays index JSON payloads and data
+          // walls that render as garbage otherwise.
+          if (event.kind !== 1068 && !isHumanReadablePostContent(event.content)) return;
+          seen.add(event.id);
+          pending.push(event);
+          if (flushTimer === null) {
+            flushTimer = setTimeout(flushPending, 150);
+          }
+        });
+
+        s.on('eose', finish);
+      }
+
       timeoutHandle = setTimeout(finish, SEARCH_TIMEOUT_MS);
     } catch {
       loading = false;

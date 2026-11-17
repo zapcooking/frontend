@@ -13,6 +13,7 @@
   import { eventIdPath } from '$lib/utils/eventUrl';
   import { feedCacheService } from '$lib/feedCache';
   import { isBlockedFromReads } from '$lib/reads/moderationClient';
+  import { cleanQuery, searchFor } from '$lib/nameSearch';
   import { recipeSearchFilters, recipeSearchResult } from '$lib/recipeSearch';
 
   export let placeholderString: string;
@@ -56,8 +57,8 @@
   // NIP-50 full-text search relays. Both index kind-1 posts; results are
   // fanned in from both and deduped, so one being slow or down doesn't
   // blank the Posts section (verified answering {kinds:[1], search} REQs).
-  const NIP50_SEARCH_RELAYS = ['wss://search.nos.today', 'wss://search.nostrarchives.com'];
-  let networkSearchSub: any = null;
+  const NIP50_SEARCH_RELAYS = ['wss://search.brainstorm.world', 'wss://search.nos.today'];
+  let networkSearchSubs: any[] = [];
   let networkSearchVersion = 0;
   let networkSearchTimeout: ReturnType<typeof setTimeout> | null = null;
   // Subscriptions still open for the current query — keeps "No results
@@ -376,10 +377,10 @@
 
   function cancelNetworkSearch() {
     networkSearchVersion++;
-    if (networkSearchSub) {
-      try { networkSearchSub.stop(); } catch { /* ignore */ }
-      networkSearchSub = null;
+    for (const s of networkSearchSubs) {
+      try { s.stop(); } catch { /* ignore */ }
     }
+    networkSearchSubs = [];
     if (networkSearchTimeout) {
       clearTimeout(networkSearchTimeout);
       networkSearchTimeout = null;
@@ -405,41 +406,43 @@
 
     if (thisVersion !== networkSearchVersion) return;
 
-    const relaySet = NDKRelaySet.fromRelayUrls(NIP50_SEARCH_RELAYS, ndkInstance, false);
-    const sub = ndkInstance.subscribe(
-      // #t constrains the search to actual recipes at the source — a bare
-      // kinds:[30023] + search matches ANY longform article (fiction,
-      // spam) containing the query, which is what filled the section with
-      // non-recipes.
-      recipeSearchFilters(query, 50),
-      { closeOnEose: true },
-      relaySet
-    );
-    networkSearchSub = sub;
+    // One subscription per relay: Brainstorm needs the observer token in
+    // its search string, and other NIP-50 relays would match that token
+    // as literal words — so the two filters differ (nameSearch.searchFor).
+    // Clean what the user typed first: key:value words and a leading dash
+    // are relay instructions too.
+    const cleaned = cleanQuery(query);
+    if (!cleaned) return;
+    for (const url of NIP50_SEARCH_RELAYS) {
+      const relaySet = NDKRelaySet.fromRelayUrls([url], ndkInstance, false);
+      const filter = { ...recipeSearchFilters(cleaned, 50), search: searchFor(url, cleaned) };
+      const sub = ndkInstance.subscribe(filter, { closeOnEose: true }, relaySet);
+      networkSearchSubs.push(sub);
 
-    sub.on('event', (event: NDKEvent) => {
-      if (thisVersion !== networkSearchVersion) return;
-      if (isBlockedFromReads(event)) return;
-      const recipe = recipeSearchResult(event);
-      if (!recipe || searchResults.recipes.some((r) => r.naddr === recipe.naddr)) return;
-      searchResults.recipes = [...searchResults.recipes, recipe].slice(0, 8);
-      searchResults = searchResults;
-    });
+      sub.on('event', (event: NDKEvent) => {
+        if (thisVersion !== networkSearchVersion) return;
+        if (isBlockedFromReads(event)) return;
+        const recipe = recipeSearchResult(event);
+        if (!recipe || searchResults.recipes.some((r) => r.naddr === recipe.naddr)) return;
+        searchResults.recipes = [...searchResults.recipes, recipe].slice(0, 8);
+        searchResults = searchResults;
+      });
 
-    const cleanup = () => {
-      if (thisVersion !== networkSearchVersion) return;
-      networkSearchVersion++;
-      if (networkSearchTimeout) { clearTimeout(networkSearchTimeout); networkSearchTimeout = null; }
-      if (networkSearchSub === sub) networkSearchSub = null;
-    };
+      const cleanup = () => {
+        if (thisVersion !== networkSearchVersion) return;
+        networkSearchVersion++;
+        if (networkSearchTimeout) { clearTimeout(networkSearchTimeout); networkSearchTimeout = null; }
+        networkSearchSubs = networkSearchSubs.filter((s) => s !== sub);
+      };
 
-    sub.on('eose', cleanup);
+      sub.on('eose', cleanup);
 
-    // Hard 5s timeout — matches Android app behaviour
-    networkSearchTimeout = setTimeout(() => {
-      cleanup();
-      try { sub.stop(); } catch { /* ignore */ }
-    }, 5000);
+      // Hard 5s timeout — matches Android app behaviour
+      networkSearchTimeout = setTimeout(() => {
+        cleanup();
+        try { sub.stop(); } catch { /* ignore */ }
+      }, 5000);
+    }
   }
 
   onMount(() => {
