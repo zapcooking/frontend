@@ -258,7 +258,7 @@
   $: visibleResults = results.filter((e) => !$mutedPubkeys.has(e.author?.hexpubkey || e.pubkey));
 
   $: tabs = [
-    { id: 'posts', label: 'Posts', count: visibleResults.length, active: loading },
+    { id: 'posts', label: 'Notes', count: visibleResults.length, active: loading },
     { id: 'users', label: 'Users', count: userResults.length, active: usersLoading },
     { id: 'recipes', label: 'Recipes', count: recipeResults.length, active: recipesLoading }
   ];
@@ -279,11 +279,20 @@
     <span>Back</span>
   </a>
 
-  <h1 class="text-xl font-bold mb-3" style="color: var(--color-text-primary);">
-    Results{query ? ` for “${query}”` : ''}
-  </h1>
+  <div class="flex items-center justify-between mb-3">
+    <h1 class="text-xl font-bold" style="color: var(--color-text-primary);">
+      Results{query ? ` for “${query}”` : ''}
+    </h1>
+    <a
+      href="/search/advanced{query ? `?q=${encodeURIComponent(query)}` : ''}"
+      class="text-sm font-medium hover:underline"
+      style="color: var(--color-text-caption);"
+    >
+      Advanced
+    </a>
+  </div>
 
-  <div class="flex gap-1 mb-4 border-b" style="border-color: var(--color-input-border);" role="tablist">
+  <div class="lg:hidden flex gap-1 mb-4 border-b" style="border-color: var(--color-input-border);" role="tablist">
     {#each tabs as tab (tab.id)}
       <button
         type="button"
@@ -303,7 +312,14 @@
     {/each}
   </div>
 
-  {#if type === 'posts'}
+  <!-- Desktop: three side-by-side columns, one per type. Phones keep
+       the tab bar above and show only the active section. -->
+  <div class="lg:grid lg:grid-cols-3 lg:gap-6 lg:items-start">
+    <section class="min-w-0 {type !== 'posts' ? 'hidden' : ''} lg:block">
+      <h2 class="hidden lg:flex items-center justify-between text-xs font-semibold uppercase tracking-wider mb-3 pb-2 border-b" style="color: var(--color-text-caption); border-color: var(--color-input-border);">
+        Notes
+        <span class="normal-case tracking-normal">{#if loading}…{:else}{visibleResults.length}{/if}</span>
+      </h2>
     {#if loading && visibleResults.length === 0}
       <div class="flex justify-center items-center page-loader">
         <PanLoader />
@@ -363,7 +379,13 @@
         {/each}
       </div>
     {/if}
-  {:else if type === 'users'}
+    </section>
+
+    <section class="min-w-0 {type !== 'users' ? 'hidden' : ''} lg:block">
+      <h2 class="hidden lg:flex items-center justify-between text-xs font-semibold uppercase tracking-wider mb-3 pb-2 border-b" style="color: var(--color-text-caption); border-color: var(--color-input-border);">
+        Users
+        <span class="normal-case tracking-normal">{#if usersLoading}…{:else}{userResults.length}{/if}</span>
+      </h2>
     {#if usersLoading && userResults.length === 0}
       <div class="flex justify-center items-center page-loader">
         <PanLoader />
@@ -410,7 +432,13 @@
         {/each}
       </div>
     {/if}
-  {:else if type === 'recipes'}
+    </section>
+
+    <section class="min-w-0 {type !== 'recipes' ? 'hidden' : ''} lg:block">
+      <h2 class="hidden lg:flex items-center justify-between text-xs font-semibold uppercase tracking-wider mb-3 pb-2 border-b" style="color: var(--color-text-caption); border-color: var(--color-input-border);">
+        Recipes
+        <span class="normal-case tracking-normal">{#if recipesLoading}…{:else}{recipeResults.length}{/if}</span>
+      </h2>
     {#if recipesLoading && recipeResults.length === 0}
       <div class="flex justify-center items-center page-loader">
         <PanLoader />
@@ -436,5 +464,6 @@
         {/each}
       </div>
     {/if}
-  {/if}
+    </section>
+  </div>
 </div>
