@@ -691,14 +691,22 @@
       {/if}
 
       {#if !isTagPicker && tagquery.trim().length > 0}
-        <!-- svelte-ignore a11y-click-events-have-key-events -->
-        <!-- svelte-ignore a11y-no-noninteractive-element-interactions -->
+        <!-- Sticky footer row: pinned to the visible bottom of the list,
+             so the hand-off to the advanced page stays reachable however
+             long the results are. -->
         <li
-          on:click={() => navigate(`/search/advanced?q=${encodeURIComponent(tagquery.trim())}`)}
-          class="cursor-pointer px-3 py-2 text-sm text-caption hover:bg-accent-gray border-t"
+          class="sticky bottom-0 bg-input border-t px-3 py-1.5"
           style="border-color: var(--color-input-border)"
         >
-          ⚙️ Advanced search for “{tagquery.trim()}”
+          <!-- svelte-ignore a11y-click-events-have-key-events -->
+          <!-- svelte-ignore a11y-no-noninteractive-element-interactions -->
+          <button
+            type="button"
+            class="w-full text-left text-sm text-caption hover:text-primary transition-colors cursor-pointer"
+            on:click={() => navigate(`/search/advanced?q=${encodeURIComponent(tagquery.trim())}`)}
+          >
+            ⚙️ Advanced search for “{tagquery.trim()}”
+          </button>
         </li>
       {/if}
     </ul>
