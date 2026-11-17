@@ -13,8 +13,9 @@
   import { SEARCH_RELAY, HOUSE_OBSERVER } from '$lib/nameSearch';
   import { recipeSearchFilters, recipeSearchResult } from '$lib/recipeSearch';
   import RailCard from '../../../components/RailCard.svelte';
-  import { onMount } from 'svelte';
+  import { onMount, onDestroy } from 'svelte';
   import { page } from '$app/stores';
+  import CaretDownIcon from 'phosphor-svelte/lib/CaretDown';
   import { goto } from '$app/navigation';
   import ArrowLeftIcon from 'phosphor-svelte/lib/ArrowLeft';
   import Avatar from '../../../components/Avatar.svelte';
@@ -35,6 +36,34 @@
   let searching = false;
   let searchedFor = '';
   let ranOnce = false;
+  // Scrolled into the results, the form minimizes to one line pinned at
+  // the top; the chevron re-expands it in place until the next scroll.
+  let minimized = false;
+  let advancedPinned = false;
+  let lastScrollTop = 0;
+
+  function onScroll() {
+    const scroller = document.getElementById('app-scroll');
+    const top = scroller ? scroller.scrollTop : 0;
+    const goingDown = top > lastScrollTop;
+    lastScrollTop = top;
+    if (top < 80) {
+      minimized = false;
+      advancedPinned = false;
+    } else if (goingDown || top > 260) {
+      minimized = !advancedPinned;
+    }
+  }
+
+  onMount(() => {
+    const scroller = document.getElementById('app-scroll');
+    scroller?.addEventListener('scroll', onScroll, { passive: true });
+    return () => scroller?.removeEventListener('scroll', onScroll);
+  });
+  onDestroy(() => {
+    const scroller = document.getElementById('app-scroll');
+    scroller?.removeEventListener('scroll', onScroll);
+  });
 
   // The ?q param seeds the form once on arrival. After that the form owns
   // the value: a reactive derivation from the URL would reset the field
@@ -170,7 +199,7 @@
   <meta name="robots" content="noindex" />
 </svelte:head>
 
-<div class="max-w-2xl w-full mx-auto px-4 lg:px-0 h-[100dvh] flex flex-col overflow-hidden">
+<div class="max-w-2xl w-full mx-auto px-4 lg:px-0">
   <a
     href="/search"
     class="inline-flex items-center gap-1.5 text-sm font-medium mt-4 mb-2 hover:opacity-80 flex-shrink-0"
@@ -182,12 +211,40 @@
 
   <h1 class="text-xl font-bold mb-4 flex-shrink-0" style="color: var(--color-text-primary);">Advanced search</h1>
 
-  <!-- The form stays put: only the results area scrolls, so the reader
-       tunes filters against what they already see. -->
+  <!-- Sticky while scrolling results. Past the fold it minimizes to one
+       compact line pinned at the top — the full form comes back at the
+       top of the page or on the chevron — so long result lists read like
+       the feed instead of scrolling inside a frame. -->
   <div
-    class="flex-shrink-0 -mx-4 px-4 pt-2 pb-4 mb-4"
-    style="background-color: var(--color-bg-primary); border-bottom: 1px solid var(--color-input-border); backdrop-filter: blur(14px);"
+    class="sticky z-10 -mx-4 px-4 pt-2 pb-3 mb-4"
+    style="position: sticky; top: calc(var(--header-h) + 2px); background-color: var(--color-bg-primary); border-bottom: 1px solid var(--color-input-border); backdrop-filter: blur(14px);"
   >
+  {#if minimized}
+    <form class="flex items-center gap-2" on:submit|preventDefault={runAdvanced}>
+      <input
+        type="text"
+        bind:value={words}
+        placeholder="search notes…"
+        class="flex-1 min-w-0 px-3 py-2 rounded-lg border bg-transparent text-sm"
+        style="border-color: var(--color-input-border); color: var(--color-text-primary);"
+      />
+      <button
+        type="submit"
+        class="px-3 py-2 rounded-lg text-sm font-semibold flex-shrink-0"
+        style="background-color: var(--color-primary); color: var(--color-bg-primary);"
+      >
+        Search
+      </button>
+      <button
+        type="button"
+        class="p-2 rounded-lg text-caption hover:bg-accent-gray flex-shrink-0"
+        aria-label="Expand full advanced search"
+        on:click|preventDefault={() => (advancedPinned = true)}
+      >
+        <CaretDownIcon size={16} weight="bold" />
+      </button>
+    </form>
+  {:else}
   <form class="flex flex-col gap-4" on:submit|preventDefault={runAdvanced}>
     <label class="flex flex-col gap-1">
       <span
@@ -267,9 +324,10 @@
       {searching ? 'Searching…' : 'Search notes'}
     </button>
   </form>
+  {/if}
   </div>
 
-  <div class="flex-1 overflow-y-auto min-h-0 -mx-4 px-4 pb-10">
+  <div class="-mx-4 px-4 pb-10">
   {#if searching && results.length === 0}
     <div class="flex justify-center items-center py-12">
       <PanLoader />
