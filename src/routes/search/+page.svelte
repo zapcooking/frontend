@@ -280,7 +280,7 @@
   <div class="flex flex-col lg:flex-row lg:gap-8 lg:items-start">
     <!-- Notes: the main results column, read like the feed. -->
     <div class="min-w-0 flex-1">
-      <h2 class="text-xs font-semibold uppercase tracking-wider mb-3 pb-2 border-b flex items-center justify-between" style="color: var(--color-text-caption); border-color: var(--color-input-border);">
+      <h2 class="section-title mb-3 pb-2 border-b flex items-center justify-between" style="color: var(--color-text-caption); border-color: var(--color-input-border);">
         Notes
         <span class="normal-case tracking-normal">{#if loading}…{:else}{visibleResults.length}{/if}</span>
       </h2>
@@ -431,3 +431,15 @@
     </aside>
   </div>
 </div>
+
+<style>
+  /* Match the RailCard title exactly — a global h2 rule otherwise wins
+     over the utility classes. */
+  .section-title {
+    font-size: 0.75rem;
+    font-weight: 600;
+    letter-spacing: 0.04em;
+    text-transform: uppercase;
+    color: var(--color-caption);
+  }
+</style>
