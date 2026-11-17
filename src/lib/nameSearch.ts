@@ -2,8 +2,8 @@
  * Name search over Brainstorm's NIP-50 search relay
  * (wss://search.brainstorm.world, software: NosFabrica/vespa-relay).
  *
- * Replaces the Nostr Archives HTTP API as the second, independent name
- * index beside Primal. The relay ranks through a web of trust: a query
+ * The name index beside Primal's cache (which still serves the feed and
+ * profile pages). The relay ranks through a web of trust: a query
  * must name an observer pubkey, authors below its trust floor are
  * dropped, and new or unscored accounts do not appear. We always send
  * the relay's own house observer, so nothing about the person typing —

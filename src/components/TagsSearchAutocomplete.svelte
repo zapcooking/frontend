@@ -57,7 +57,7 @@
   // NIP-50 full-text search relays. Both index kind-1 posts; results are
   // fanned in from both and deduped, so one being slow or down doesn't
   // blank the Posts section (verified answering {kinds:[1], search} REQs).
-  const NIP50_SEARCH_RELAYS = ['wss://search.brainstorm.world', 'wss://search.nos.today'];
+  const NIP50_SEARCH_RELAYS = ['wss://search.brainstorm.world'];
   let networkSearchSubs: any[] = [];
   let networkSearchVersion = 0;
   let networkSearchTimeout: ReturnType<typeof setTimeout> | null = null;
@@ -76,7 +76,7 @@
     runSearchFor(tagquery.trim());
   }
 
-  // The search pipeline, callable directly — the Nostr Archives consent
+  // The search pipeline, callable directly — the search-relay consent
   // ask re-runs it after a decision without a synthetic input event.
   function runSearchFor(rawQuery: string) {
     const normalizedQuery = rawQuery.toLowerCase();
@@ -287,7 +287,7 @@
   async function searchUsers(query: string) {
     const thisVersion = ++userSearchVersion;
     try {
-      // Paint each index (Primal, Nostr Archives) as it answers, then the
+      // Paint each index (Primal, Brainstorm) as it answers, then the
       // final ranked merge; a newer search discards this one's results.
       const paintUsers = (profiles: SearchProfile[]) => {
         if (thisVersion !== userSearchVersion) return;
@@ -406,7 +406,9 @@
 
     if (thisVersion !== networkSearchVersion) return;
 
-    // One subscription per relay: Brainstorm needs the observer token in
+    // Brainstorm's search filter carries the observer token; the loop
+    // stays per-relay so another NIP-50 relay can join the list without
+    // receiving the token.
     // its search string, and other NIP-50 relays would match that token
     // as literal words — so the two filters differ (nameSearch.searchFor).
     // Clean what the user typed first: key:value words and a leading dash

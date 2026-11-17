@@ -26,7 +26,7 @@
 
   // NIP-50 full-text search relays (same pair the header dropdown uses;
   // both verified answering {kinds:[1], search} REQs).
-  const SEARCH_RELAYS = ['wss://search.brainstorm.world', 'wss://search.nos.today'];
+  const SEARCH_RELAYS = ['wss://search.brainstorm.world'];
   const RESULT_LIMIT = 100;
   const RECIPE_LIMIT = 25;
   const SEARCH_TIMEOUT_MS = 6000;
