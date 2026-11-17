@@ -118,7 +118,7 @@
       // notes AND recipes alike — one observer-marked search string each.
       const qWithObserver = `${q} observer:${HOUSE_OBSERVER}`;
       const filter = [
-        { kinds: [1] as any, search: qWithObserver, limit: RESULT_CAP },
+        { kinds: [1, 1111] as any, search: qWithObserver, limit: RESULT_CAP },
         ...recipeSearchFilters(q, RESULT_CAP).map((f) => ({ ...f, search: qWithObserver }))
       ];
       const sub = $ndk.subscribe(filter as any, { closeOnEose: true, groupable: false }, relaySet);
@@ -132,7 +132,7 @@
         if (searchedFor !== q) return;
         if (!event.id || seen.has(event.id)) return;
         seen.add(event.id);
-        if (event.kind === 1) {
+        if (event.kind === 1 || event.kind === 1111) {
           results = [...results, event].sort((a, b) => (b.created_at || 0) - (a.created_at || 0));
           return;
         }

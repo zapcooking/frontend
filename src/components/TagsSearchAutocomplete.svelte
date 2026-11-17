@@ -421,7 +421,7 @@
       const relaySet = NDKRelaySet.fromRelayUrls([url], ndkInstance, false);
       const search = searchFor(url, cleaned);
       const recipeFilter = { ...recipeSearchFilters(cleaned, 50), search };
-      const noteFilter = { kinds: [1], search, limit: 6 };
+      const noteFilter = { kinds: [1, 1111], search, limit: 6 };
       const sub = ndkInstance.subscribe(
         [recipeFilter, noteFilter] as any,
         { closeOnEose: true },
@@ -434,7 +434,7 @@
         if (isBlockedFromReads(event)) return;
 
         // Notes: kind-1 posts, newest-first, one snippet line each.
-        if (event.kind === 1) {
+        if (event.kind === 1 || event.kind === 1111) {
           const snippet = (event.content || '').replace(/\s+/g, ' ').trim().slice(0, 90);
           if (!snippet) return;
           const existing = searchResults.notes ?? [];

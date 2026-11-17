@@ -126,7 +126,7 @@
       for (const url of SEARCH_RELAYS) {
         const relaySet = NDKRelaySet.fromRelayUrls([url], $ndk, false);
         const filter = {
-          kinds: [1, 1068] as any,
+          kinds: [1, 1068, 1111] as any,
           search: searchFor(url, cleaned),
           limit: RESULT_LIMIT
         };
