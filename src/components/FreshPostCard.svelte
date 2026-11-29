@@ -17,6 +17,7 @@
   import { nip19 } from 'nostr-tools';
   import { ndk } from '$lib/nostr';
   import { isReply, getParentNoteId, fetchReplyContext } from '$lib/replyContext';
+  import VideoEmbedCard from './VideoEmbedCard.svelte';
   import { stripQuotedNoteReferences } from '$lib/feed/noteContent';
   import { eventToArticleData } from '$lib/articleUtils';
   import { optimizeImageUrl, getOptimalFormat } from '$lib/imageOptimizer';
@@ -108,8 +109,11 @@
   $: parentId = reply ? getParentNoteId(event) : null;
   $: quoted = kind === 'note' && !reply ? getQuotedNote(raw) : null;
   $: quotedId = quoted?.id ?? null;
+  $: quotedAddress = quoted?.address ?? null;
   $: text =
-    kind === 'note' ? contentWithoutMedia(quotedId ? safeStrip(raw.content) : raw.content) : '';
+    kind === 'note'
+      ? contentWithoutMedia(quotedId || quotedAddress ? safeStrip(raw.content) : raw.content)
+      : '';
   $: article = kind === 'article' ? eventToArticleData(event, true) : null;
   $: boxData = box && kind === 'recipe' ? recipeBoxData(raw) : null;
   let heroFailed = false;
@@ -301,7 +305,16 @@
       </div>
     {/if}
 
-    {#if quotedId}
+    {#if quotedAddress}
+      <!-- NIP-18 address quote (kind:pubkey:d): an addressable video —
+           fetched by coordinate and rendered as a player card. -->
+      <div class="mb-3">
+        <VideoEmbedCard
+          coordinate={quotedAddress}
+          relayHints={quoted?.relayHint ? [quoted.relayHint] : []}
+        />
+      </div>
+    {:else if quotedId}
       {@const href = noteHref(quotedId, quoted?.relayHint)}
       {#if href}
         {#await fetchReplyContext($ndk, quotedId)}

@@ -6,6 +6,7 @@
   import type { NDKEvent } from '@nostr-dev-kit/ndk';
   import { ndk } from '$lib/nostr';
   import { GATED_RECIPE_KIND, RECIPE_TAGS } from '$lib/consts';
+  import { VIDEO_KINDS } from '$lib/nip71';
   import ProfileLink from './ProfileLink.svelte';
   import NoteEmbed from './NoteEmbed.svelte';
   import NofferButton from './clink/NofferButton.svelte';
@@ -369,6 +370,12 @@
     }
     if (decoded.type !== 'naddr') return;
     const { kind, pubkey, identifier } = decoded.data;
+    // NIP-71 video lives on the generic note page (it renders video kinds
+    // itself) — no fetch needed here, the kind says so.
+    if (VIDEO_KINDS.includes(kind)) {
+      goto(`/${clean}`);
+      return;
+    }
     if (kind === GATED_RECIPE_KIND) {
       goto(`/recipe/${clean}`);
       return;

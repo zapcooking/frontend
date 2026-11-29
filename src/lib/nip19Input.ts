@@ -28,6 +28,11 @@ export type Nip19Target =
  * which is a recipe OR an article and can only be told apart by reading the
  * event — goes to the recipe page, which hands an article on to `/r/` once it
  * has loaded it (see `routeForLoadedAddress` in `$lib/addressRoute`).
+ *
+ * NIP-71 video (21/22/34235/34236) goes to the generic `/{naddr}` note page,
+ * which renders video kinds itself (player, title, hashtag chips) — Jumble's
+ * shape, and the plan's URL question ("`/v/{naddr}` vs the generic
+ * `/{naddr}`") is settled on the generic path for that reason.
  */
 export function addressPath(kind: number, naddr: string): string {
   switch (kind) {
@@ -37,6 +42,11 @@ export function addressPath(kind: number, naddr: string): string {
       return `/pack/${naddr}`;
     case 30001: // categorized bookmark list / cookbook
       return `/my-kitchen/${naddr}`;
+    case 21: // NIP-71 video
+    case 22: // NIP-71 short
+    case 34235: // addressable video (diVine)
+    case 34236: // addressable short (diVine)
+      return `/${naddr}`;
     default:
       return `/recipe/${naddr}`;
   }
@@ -49,7 +59,10 @@ export function addressPath(kind: number, naddr: string): string {
  * arrive with arbitrary case from copy buttons.
  */
 export function stripNostrPrefix(input: string): string {
-  return (input || '').trim().replace(/^(?:web\+)?nostr:\/{0,2}/i, '').trim();
+  return (input || '')
+    .trim()
+    .replace(/^(?:web\+)?nostr:\/{0,2}/i, '')
+    .trim();
 }
 
 /**
