@@ -19,6 +19,7 @@
 
   $: meta = parseVideoEvent(event);
   $: isShort = meta?.isShort ?? false;
+  $: isPortraitDim = !!(meta?.dim && meta.dim.h > meta.dim.w);
   $: currentVariant =
     meta?.variants[Math.min(variantIndex, Math.max((meta?.variants.length ?? 1) - 1, 0))] ?? null;
   $: aspect =
@@ -33,7 +34,7 @@
 </script>
 
 {#if currentVariant}
-  <div class="video-player-frame" style="aspect-ratio: {aspect};">
+  <div class="video-player-frame" style="aspect-ratio: {aspect};" class:portrait={isPortraitDim}>
     {#if meta?.contentWarning && !warningDismissed}
       <div class="video-warning-cover">
         <p class="text-sm font-medium mb-2">{meta.contentWarning}</p>
@@ -58,9 +59,11 @@
 <style>
   /* Aspect-ratio comes from the imeta dim (inline style); this frame keeps
      the 16:9 fallback shape, contains the source, and hosts the
-     content-warning cover. On sm+ the box caps at 40vh like Jumble's — a
-     9:16 short at full column width would tower over the page — and
-     centers at its dim-derived width. */
+     content-warning cover. A portrait short is phone-format media: on sm+
+     it renders at a phone-like width, centered in the column (height
+     follows the dim ratio — a 9:16 at full column width towers over the
+     page, a 40vh height cap shrinks it to a stamp). Landscape videos are
+     untouched and fill the column. */
   .video-player-frame {
     position: relative;
     width: 100%;
@@ -71,9 +74,8 @@
   }
 
   @media (min-width: 640px) {
-    .video-player-frame {
-      width: auto;
-      height: 40vh;
+    .video-player-frame.portrait {
+      width: 360px;
       max-width: 100%;
     }
   }
