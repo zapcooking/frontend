@@ -58,13 +58,24 @@
 <style>
   /* Aspect-ratio comes from the imeta dim (inline style); this frame keeps
      the 16:9 fallback shape, contains the source, and hosts the
-     content-warning cover. */
+     content-warning cover. On sm+ the box caps at 40vh like Jumble's — a
+     9:16 short at full column width would tower over the page — and
+     centers at its dim-derived width. */
   .video-player-frame {
     position: relative;
     width: 100%;
     border-radius: 0.75rem;
     overflow: hidden;
     background: #000;
+    margin-inline: auto;
+  }
+
+  @media (min-width: 640px) {
+    .video-player-frame {
+      width: auto;
+      height: 40vh;
+      max-width: 100%;
+    }
   }
 
   .video-player-frame video {
