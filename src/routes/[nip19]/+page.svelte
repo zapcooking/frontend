@@ -46,6 +46,9 @@
   import PersonRow from '../../components/PersonRow.svelte';
   import { requireAuth } from '$lib/auth/requireAuth';
 import { eventPath } from '$lib/utils/eventUrl';
+import { VIDEO_KINDS, isVideoKind, parseVideoEvent } from '$lib/nip71';
+import { fetchVideoByCoordinate } from '$lib/videoFetch';
+import VideoNoteBody from '../../components/VideoNoteBody.svelte';
 
   let decoded: any = null;
   let event: NDKEvent | null = null;
@@ -117,11 +120,22 @@ import { eventPath } from '$lib/utils/eventUrl';
       .catch(() => {});
   }
 
-  $: ogTitle = authorName ? `${authorName} on zap.cooking` : 'Note on zap.cooking';
+  $: isVideoEvent = !!event && isVideoKind(event.kind);
+  $: videoMeta = event && isVideoKind(event.kind) ? parseVideoEvent(event) : null;
+  $: ogTitle = authorName
+    ? `${authorName} on zap.cooking`
+    : videoMeta?.title
+      ? `${videoMeta.title} on zap.cooking`
+      : 'Note on zap.cooking';
   $: ogDescription = event
     ? cleanNoteContent(event.content)
     : 'A note shared on zap.cooking - Food is Open Source';
-  $: ogImage = (event && extractFirstImageUrl(event.content)) || 'https://zap.cooking/social-share.png';
+  // A video's poster outranks a URL scraped from the (usually empty)
+  // content — diVine events carry the whole story in imeta.
+  $: ogImage =
+    videoMeta?.poster ||
+    (event && extractFirstImageUrl(event.content)) ||
+    'https://zap.cooking/social-share.png';
   $: ogCreatedAt = event?.created_at ?? null;
 
   // Thread hierarchy
@@ -425,6 +439,35 @@ import { eventPath } from '$lib/utils/eventUrl';
       // is null for a bare hex event id, so guard it.
       if (decoded?.type === 'naddr' && (decoded as nip19.DecodedNaddr).data.kind === 30311) {
         goto(`/live/${nip19Id}`);
+        return;
+      }
+
+      // NIP-71 video naddr: fetch by coordinate through the video relay
+      // ladder (naddr hints first, the app pool next, diVine's relay joined
+      // on the retry), then render as a video below. Addressable videos
+      // never resolve by id, so the nevent path underneath can't serve them.
+      if (
+        decoded?.type === 'naddr' &&
+        VIDEO_KINDS.includes((decoded as nip19.DecodedNaddr).data.kind)
+      ) {
+        if (!$ndk) {
+          error = true;
+          loading = false;
+          return;
+        }
+        const naddrData = (decoded as nip19.DecodedNaddr).data;
+        const hints = (naddrData.relays ?? [])
+          .filter((r: string) => r.startsWith('wss://'))
+          .slice(0, 3);
+        const got = await fetchVideoByCoordinate($ndk, naddrData, hints);
+        if (got) {
+          event = got;
+          fetchParentThread(got);
+          fetchReplies(got.id);
+        } else {
+          error = true;
+        }
+        loading = false;
         return;
       }
 
@@ -1082,6 +1125,10 @@ import { eventPath } from '$lib/utils/eventUrl';
       <div class="text-[17px] leading-normal mb-2" style="color: var(--color-text-primary)">
         {#if event.kind === 1068}
           <PollDisplay {event} />
+        {:else if isVideoEvent}
+          <!-- NIP-71 video: title, content, hashtag chips, player —
+               the same order the reference client (Jumble) renders. -->
+          <VideoNoteBody {event} />
         {:else}
           <NoteContent content={event.content} {event} />
         {/if}
