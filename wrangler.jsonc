@@ -101,7 +101,11 @@
     // creates (<prefix><session id>). Production and preview share one
     // Cloudflare account; the sweep's orphan check deletes only inputs
     // carrying its own prefix, so the two must differ.
-    "LIVE_INPUT_PREFIX": "zc-live-"
+    "LIVE_INPUT_PREFIX": "zc-live-",
+    // "Get the app" banner (src/components/AppBanner.svelte). Off in
+    // production until the acceptance gates pass on preview; turning it
+    // on is a one-line change here.
+    "PUBLIC_APP_BANNER_ENABLED": "false"
   },
   "env": {
     "preview": {
@@ -111,7 +115,9 @@
         // vars is non-inheritable, like the bindings below: repeat it here.
         "CF_STREAM_ACCOUNT_ID": "2d2f9386809ef6f9cda581aa16dff31c",
         "LIVE_GUEST_CAP": "200",
-        "LIVE_INPUT_PREFIX": "zc-live-preview-"
+        "LIVE_INPUT_PREFIX": "zc-live-preview-",
+        // On for previews, so the banner can be checked before production.
+        "PUBLIC_APP_BANNER_ENABLED": "true"
       },
       "kv_namespaces": [
         {
