@@ -15,6 +15,15 @@ import { nip19 } from 'nostr-tools';
 
 vi.mock('$app/environment', () => ({ browser: true }));
 
+// The user-change guard (#1042) wipes account data when a bunker signs in a
+// different account; its IndexedDB step pulls in publishQueue →
+// connectionMonitor, whose browser-only auto-start then fires a timer
+// against this file's stub `window` (no addEventListener) and fails the run
+// with an unhandled error. Stub them like authManager.sync.test.ts does.
+vi.mock('$lib/groupCacheStorage', () => ({ groupCache: { clearAll: vi.fn() } }));
+vi.mock('$lib/publishQueue', () => ({ publishQueue: { clearQueue: vi.fn() } }));
+vi.mock('$lib/offlineStorage', () => ({ offlineStorage: { clearAll: vi.fn() } }));
+
 vi.mock('@nostr-dev-kit/ndk', () => {
   const signers: any[] = [];
   const calls: any[] = [];
