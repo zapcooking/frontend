@@ -105,7 +105,7 @@
     // "Get the app" banner (src/components/AppBanner.svelte). Off in
     // production until the acceptance gates pass on preview; turning it
     // on is a one-line change here.
-    "PUBLIC_APP_BANNER_ENABLED": "false"
+    "PUBLIC_APP_BANNER_ENABLED": "true"
   },
   "env": {
     "preview": {
