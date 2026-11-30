@@ -7,13 +7,14 @@
 import { optimizeImageUrl, imageRoute } from '$lib/imageOptimizer';
 import type { LandingData } from './landingData.server';
 import { EDITORIAL_SUPPORTING_LINE } from './editorialConfig';
+import { PLAY_STORE_URL } from '$lib/appStores';
 
 export const SITE = 'https://zap.cooking';
 export const LANDING_CANONICAL = `${SITE}/explore`;
 const DEFAULT_IMAGE = `${SITE}/social-share.png`;
 
-/** The Android app (there is no iOS App Store listing). */
-export const ANDROID_APP_URL = 'https://play.google.com/store/apps/details?id=cooking.zap.app';
+/** The Android app's listing, from the shared store constants. */
+export const ANDROID_APP_URL = PLAY_STORE_URL;
 
 export interface LandingMeta {
 	title: string;

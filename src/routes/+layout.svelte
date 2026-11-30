@@ -30,6 +30,7 @@
   import VaultUnlockOutcomeDialog from '../components/VaultUnlockOutcomeDialog.svelte';
   import CookPlusDiscoveryModal from '../components/CookPlusDiscoveryModal.svelte';
   import CookPlusPromoBar from '../components/CookPlusPromoBar.svelte';
+  import AppBanner from '../components/AppBanner.svelte';
   import { loginOverlayOpen } from '$lib/stores/loginOverlay';
   import { syncSignedIn } from '$lib/auth/requireAuth';
   import { bottomDockOccupied } from '$lib/stores/bottomDock';
@@ -757,6 +758,7 @@
       {#if !kitchenMode}
         <CookPlusDiscoveryModal membershipEnabled={data.membershipEnabled === 'true'} />
         <CookPlusPromoBar membershipEnabled={data.membershipEnabled === 'true'} />
+        <AppBanner enabled={data.appBannerEnabled === 'true'} />
       {/if}
       <ToastContainer />
       <PendingIndicator />

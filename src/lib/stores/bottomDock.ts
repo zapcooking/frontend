@@ -24,3 +24,11 @@ export function setBottomDockClaim(owner: string, occupied: boolean): void {
     return next;
   });
 }
+
+/**
+ * True while any bar other than `owner` holds a claim. For a bar that
+ * gives way to the others instead of stacking with them.
+ */
+export function bottomDockOccupiedByOther(owner: string) {
+  return derived(owners, (set) => [...set].some((name) => name !== owner));
+}
