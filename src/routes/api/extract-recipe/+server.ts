@@ -17,14 +17,17 @@
  *                            of /public's cap.
  *   - type: 'image'|'text' — requires active membership (any tier).
  *                            Identity is proven via NIP-98 HTTP Auth
- *                            (kind-27235 Authorization header). Legacy
- *                            body-pubkey auth remains behind
- *                            EXTRACT_LEGACY_AUTH for rollout compatibility.
+ *                            (kind-27235 Authorization header); a
+ *                            missing or invalid header is always 401.
+ *                            The legacy body-pubkey fallback
+ *                            (EXTRACT_LEGACY_AUTH) has been removed —
+ *                            a pubkey is public information and proved
+ *                            nothing.
  *
  * The "pubkey optional" part: for URL imports `pubkey` is no longer
  * required in the request body. The field is still accepted so existing
- * callers (souschef page) don't need a simultaneous change, but its
- * presence is no longer load-bearing for URL.
+ * callers (souschef page) don't need a simultaneous change, but it is
+ * ignored — identity comes solely from the NIP-98 signature.
  *
  * Response shape is unchanged from prior versions.
  */
@@ -74,7 +77,7 @@ export const POST: RequestHandler = async ({ request, getClientAddress, platform
       );
     }
 
-    const { type, imageData, url, pubkey, textData } = body ?? {};
+    const { type, imageData, url, textData } = body ?? {};
 
     if (type !== 'image' && type !== 'url' && type !== 'text') {
       return json(
@@ -101,22 +104,13 @@ export const POST: RequestHandler = async ({ request, getClientAddress, platform
         }
         authPubkey = verification.pubkey;
       } else {
-        const legacyAuth = platform?.env?.EXTRACT_LEGACY_AUTH || env.EXTRACT_LEGACY_AUTH;
-        if (legacyAuth?.toLowerCase() === 'true') {
-          console.log('extract-recipe: legacy body-pubkey auth used');
-          if (typeof pubkey !== 'string' || pubkey.trim().length === 0) {
-            return json(
-              { success: false, error: 'Authentication required for AI recipe extraction' },
-              { status: 401 }
-            );
-          }
-          authPubkey = pubkey.trim();
-        } else {
-          return json(
-            { success: false, error: 'Authentication required for AI recipe extraction' },
-            { status: 401 }
-          );
-        }
+        // No Authorization header at all → always 401. The legacy
+        // body-pubkey fallback (EXTRACT_LEGACY_AUTH) is gone: a pubkey
+        // is public information, so it authenticated nothing.
+        return json(
+          { success: false, error: 'Authentication required for AI recipe extraction' },
+          { status: 401 }
+        );
       }
 
       const MEMBERSHIP_ENABLED =

@@ -39,6 +39,7 @@ import {
   migrateLegacyMnemonic
 } from './storage';
 import { logger } from '$lib/logger';
+import { validateMnemonic } from './validateMnemonic';
 import {
   hasEncryptionSupport as _hasEncryptionSupport,
   getBestEncryptionMethod as _getBestEncryptionMethod,
@@ -69,31 +70,6 @@ async function getBip39(): Promise<{ generateMnemonic: (strength?: number) => st
   }
   const bip39 = await import('bip39');
   return bip39;
-}
-
-/**
- * Validate mnemonic format (basic validation matching primal-web-spark)
- * Checks word count and format without full BIP39 checksum validation
- */
-function validateMnemonic(mnemonic: string): boolean {
-  // Basic validation: check word count (should be 12, 15, 18, 21, or 24 words)
-  const words = mnemonic.trim().split(/\s+/);
-  const validWordCounts = [12, 15, 18, 21, 24];
-
-  if (!validWordCounts.includes(words.length)) {
-    logger.warn('[Spark] Invalid mnemonic word count', 'spark', words.length);
-    return false;
-  }
-
-  // Check that all words are lowercase alphabetic
-  for (const word of words) {
-    if (!/^[a-z]+$/.test(word)) {
-      logger.warn('[Spark] Invalid mnemonic word:', word);
-      return false;
-    }
-  }
-
-  return true;
 }
 
 // --- Writable Stores for Reactivity ---
