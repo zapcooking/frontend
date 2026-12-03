@@ -13,12 +13,6 @@
  * body hash, and that the signing pubkey is in ADMIN_PUBKEYS. See
  * src/lib/nip98.server.ts for verifier details.
  *
- * The companion read endpoint /api/admin/nourish-flags still uses
- * the older `x-admin-pubkey` header pattern pending a follow-up
- * migration — read endpoints leak info at worst, whereas this write
- * endpoint spends LLM credit and signs pantry events under the
- * service pubkey, so the auth models diverge for now.
- *
  * Request body:
  *   {
  *     recipePubkey: string,    // hex-64
