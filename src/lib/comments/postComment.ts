@@ -22,7 +22,8 @@ import { NDKEvent, type NDKRelay } from '@nostr-dev-kit/ndk';
 import { buildNip22CommentTags, buildNip22CommentReplyTags } from '$lib/tagUtils';
 import { addClientTagToEvent } from '$lib/nip89';
 import { isAddressableRoot } from '$lib/commentFilters';
-import { buildInboxAwareRelaySet } from '$lib/nip65Routing';
+import { buildInboxAwareRelaySet, resolveAuthorRelayHints } from '$lib/nip65Routing';
+import { lookupRelayHint, observedEventRelays, replyHintAuthors } from '$lib/relayHints';
 
 export type SigningStrategy = 'explicit-with-timeout' | 'implicit';
 
@@ -196,33 +197,6 @@ export async function postComment(
     );
   }
 
-  // The effective NIP-22 reply target: the explicit replyTo comment, or
-  // the parent itself when composing at the top of a comment's thread
-  // (the thread page wires parentEvent to the focused comment with no
-  // replyTo). Its root scope (`E`/`A`/`I` + `K`/`P`) carries forward into
-  // the reply verbatim; a target without a root scope falls back to a
-  // NIP-10 kind-1 reply rather than publishing an unscoped comment.
-  const commentTarget: NDKEvent | undefined =
-    replyTo?.kind === 1111
-      ? replyTo
-      : !replyTo && parentEvent.kind === 1111
-        ? parentEvent
-        : undefined;
-  const commentReplyTags = commentTarget
-    ? buildNip22CommentReplyTags({
-        id: commentTarget.id,
-        pubkey: commentTarget.pubkey,
-        kind: commentTarget.kind,
-        tags: commentTarget.tags as string[][]
-      })
-    : null;
-
-  const ev = new NDKEvent(ndk);
-  ev.kind = contentKind ?? deriveKind(parentEvent, commentReplyTags);
-  ev.content = content;
-
-  // Kind 1111 iff commentReplyTags — one derivation feeds both lines above
-  // and the tag assignment below, so they can never disagree.
   const rootInput = {
     kind: parentEvent.kind ?? 1,
     pubkey: parentEvent.author?.pubkey || parentEvent.pubkey,
@@ -232,12 +206,66 @@ export async function postComment(
   const parentInput = replyTo
     ? {
         id: replyTo.id,
-        pubkey: replyTo.pubkey,
+        pubkey: replyTo.author?.pubkey || replyTo.pubkey,
         kind: replyTo.kind,
         tags: replyTo.tags as string[][]
       }
     : undefined;
-  const baseTags = commentReplyTags ?? buildNip22CommentTags(rootInput, parentInput);
+
+  // Resolve NIP-65 write-relay hints for the referenced root & parent authors
+  // (bounded at INBOX_LOOKUP_TIMEOUT_MS so a slow relay never stalls posting).
+  // Observed NDK relays serve as fallback only when an author has no NIP-65
+  // write relay list.
+  const observedFallbacks = new Map<string, string[]>();
+  const recordObserved = (ev: NDKEvent | undefined, pubkey: string | undefined) => {
+    if (!ev || !pubkey) return;
+    const urls = observedEventRelays(ev);
+    if (urls.length === 0) return;
+    const existing = observedFallbacks.get(pubkey);
+    observedFallbacks.set(pubkey, existing ? [...existing, ...urls] : urls);
+  };
+  recordObserved(parentEvent, rootInput.pubkey);
+  recordObserved(replyTo, parentInput?.pubkey);
+
+  const hintAuthors = replyHintAuthors(rootInput, parentInput);
+  const hints = await resolveAuthorRelayHints(hintAuthors, observedFallbacks);
+
+  // The effective NIP-22 reply target: the explicit replyTo comment, or
+  // the parent itself when composing at the top of a comment's thread
+  // (the thread page wires parentEvent to the focused comment with no
+  // replyTo). Its root scope (`E`/`A`/`I` + `K`/`P`) carries forward into
+  // the reply (with valid wss:// hints preserved and missing hints backfilled);
+  // a target without a root scope falls back to a NIP-10 kind-1 reply rather
+  // than publishing an unscoped comment.
+  const commentTarget: NDKEvent | undefined =
+    replyTo?.kind === 1111
+      ? replyTo
+      : !replyTo && parentEvent.kind === 1111
+        ? parentEvent
+        : undefined;
+  const commentTargetPubkey = commentTarget
+    ? commentTarget.author?.pubkey || commentTarget.pubkey
+    : '';
+  const commentReplyTags = commentTarget
+    ? buildNip22CommentReplyTags(
+        {
+          id: commentTarget.id,
+          pubkey: commentTargetPubkey,
+          kind: commentTarget.kind,
+          tags: commentTarget.tags as string[][]
+        },
+        lookupRelayHint(hints, commentTargetPubkey),
+        hints
+      )
+    : null;
+
+  const ev = new NDKEvent(ndk);
+  ev.kind = contentKind ?? deriveKind(parentEvent, commentReplyTags);
+  ev.content = content;
+
+  // Kind 1111 iff commentReplyTags — one derivation feeds both lines above
+  // and the tag assignment below, so they can never disagree.
+  const baseTags = commentReplyTags ?? buildNip22CommentTags(rootInput, parentInput, hints);
   ev.tags = mergeExtraTags(baseTags, extraTags);
   addClientTagToEvent(ev);
 

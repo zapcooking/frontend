@@ -11,6 +11,14 @@ import { ndk, ndkConnected } from './nostr';
 import { get } from 'svelte/store';
 import type { NDKFilter } from '@nostr-dev-kit/ndk';
 import { markOnce } from './perf/explorePerf';
+import {
+  isHex64,
+  keepOrLookupRelayHint,
+  lookupRelayHint,
+  sanitizeRelayHint,
+  type RelayHintMap
+} from './relayHints';
+import { parseCoordinate } from './coordinate';
 
 /**
  * Normalize a tag name using aliases
@@ -212,7 +220,8 @@ export function getTagByName(name: string): recipeTagSimple | undefined {
  */
 export function buildNip22CommentTags(
   event: { kind: number; pubkey: string; id: string; tags: string[][] },
-  parentEvent?: { id: string; pubkey: string; tags: string[][] }
+  parentEvent?: { id: string; pubkey: string; tags: string[][] },
+  hints?: RelayHintMap | null
 ): string[][] {
   // NIP-22 addressable-root structure applies when the root is an
   // addressable event (parameterized replaceable, kind range 30000–39999
@@ -222,7 +231,28 @@ export function buildNip22CommentTags(
   const hasDTag = event.tags.some((tag) => tag[0] === 'd');
   const isAddressable = event.kind >= 30000 && event.kind < 40000 && hasDTag;
   if (!isAddressable) {
-    // For non-addressable content, use standard NIP-10 structure
+    // NIP-10: each `e` tag carries a relay hint (3rd slot) and the
+    // referenced note's author pubkey (5th slot, omitted only when the
+    // root author is unknown) so outbox-aware readers can locate the note
+    // even when a relay hint misses.
+    const nip10ETag = (
+      id: string,
+      relay: string,
+      marker: 'root' | 'reply',
+      pubkey: string
+    ): string[] => (pubkey ? ['e', id, relay, marker, pubkey] : ['e', id, relay, marker]);
+
+    const pushUniqueP = (tags: string[][], pubkey: string | undefined) => {
+      if (!pubkey) return;
+      if (!tags.some((t) => t[0] === 'p' && t[1] === pubkey)) {
+        tags.push(['p', pubkey]);
+      }
+    };
+
+    const eventExistingRoot = event.tags.find(
+      (t) => t[0] === 'e' && t[3] === 'root' && t[1] && t[1] !== event.id
+    );
+
     if (parentEvent) {
       // Reply to a comment — NIP-10 requires root + reply markers,
       // plus p tags for both root author and parent author.
@@ -232,21 +262,57 @@ export function buildNip22CommentTags(
       // The current implementation only forwards root + parent pubkeys,
       // which under-notifies on deep threads. Fixing widens notification
       // traffic (visible behavior change) so it belongs in its own commit.
-      const tags: string[][] = [
-        ['e', event.id, '', 'root'],
-        ['e', parentEvent.id, '', 'reply'],
-        ['p', event.pubkey]
-      ];
-      if (parentEvent.pubkey !== event.pubkey) {
-        tags.push(['p', parentEvent.pubkey]);
+      if (eventExistingRoot) {
+        // The caller's `event` fallback was itself a mid-thread reply
+        // (e.g. thread root wasn't loaded). Preserve its root tag's id,
+        // valid wss:// relay hint, and 5th-slot author pubkey.
+        const rootId = eventExistingRoot[1];
+        const rootAuthor = isHex64(eventExistingRoot[4]) ? eventExistingRoot[4] : '';
+        const rootRelay = keepOrLookupRelayHint(eventExistingRoot[2], rootAuthor, hints);
+        const parentRelay = lookupRelayHint(hints, parentEvent.pubkey);
+        const tags: string[][] = [
+          nip10ETag(rootId, rootRelay, 'root', rootAuthor),
+          nip10ETag(parentEvent.id, parentRelay, 'reply', parentEvent.pubkey)
+        ];
+        pushUniqueP(tags, rootAuthor);
+        pushUniqueP(tags, event.pubkey);
+        pushUniqueP(tags, parentEvent.pubkey);
+        return tags;
       }
+
+      const parentRootTag = parentEvent.tags.find(
+        (t) => t[0] === 'e' && t[3] === 'root' && t[1] === event.id
+      );
+      const rootRelay = keepOrLookupRelayHint(parentRootTag?.[2], event.pubkey, hints);
+      const parentRelay = lookupRelayHint(hints, parentEvent.pubkey);
+      const tags: string[][] = [
+        nip10ETag(event.id, rootRelay, 'root', event.pubkey),
+        nip10ETag(parentEvent.id, parentRelay, 'reply', parentEvent.pubkey)
+      ];
+      pushUniqueP(tags, event.pubkey);
+      pushUniqueP(tags, parentEvent.pubkey);
+      return tags;
+    } else if (eventExistingRoot) {
+      // Single-arg reply to a note that is already a reply (e.g. feed card):
+      // preserve the original thread root (id, valid relay hint, author) and
+      // mark the answered note as `reply`.
+      const rootId = eventExistingRoot[1];
+      const rootAuthor = isHex64(eventExistingRoot[4]) ? eventExistingRoot[4] : '';
+      const rootRelay = keepOrLookupRelayHint(eventExistingRoot[2], rootAuthor, hints);
+      const parentRelay = lookupRelayHint(hints, event.pubkey);
+      const tags: string[][] = [
+        nip10ETag(rootId, rootRelay, 'root', rootAuthor),
+        nip10ETag(event.id, parentRelay, 'reply', event.pubkey)
+      ];
+      pushUniqueP(tags, rootAuthor);
+      pushUniqueP(tags, event.pubkey);
       return tags;
     } else {
       // Direct reply to the root — NIP-10: single "root" marker
-      return [
-        ['e', event.id, '', 'root'],
-        ['p', event.pubkey]
-      ];
+      const rootRelay = lookupRelayHint(hints, event.pubkey);
+      const tags: string[][] = [nip10ETag(event.id, rootRelay, 'root', event.pubkey)];
+      pushUniqueP(tags, event.pubkey);
+      return tags;
     }
   }
 
@@ -255,54 +321,64 @@ export function buildNip22CommentTags(
 
   if (!dTag) {
     // Fallback if no d tag - use simple e-tag structure
+    const rootRelay = lookupRelayHint(hints, event.pubkey);
     if (parentEvent) {
+      const parentRelay = lookupRelayHint(hints, parentEvent.pubkey);
       return [
-        ['e', event.id, '', event.pubkey],
-        ['e', parentEvent.id, '', parentEvent.pubkey],
+        ['e', event.id, rootRelay, event.pubkey],
+        ['e', parentEvent.id, parentRelay, parentEvent.pubkey],
         ['p', event.pubkey],
         ['p', parentEvent.pubkey]
       ];
     } else {
       return [
-        ['e', event.id, '', event.pubkey],
+        ['e', event.id, rootRelay, event.pubkey],
         ['p', event.pubkey]
       ];
     }
   }
 
   const addressTag = `${event.kind}:${event.pubkey}:${dTag}`;
-  const relayHint = event.tags.find((t) => t[0] === 'relay')?.[1] || '';
+  const explicitRelay = sanitizeRelayHint(event.tags.find((t) => t[0] === 'relay')?.[1]);
+  const rootRelay = explicitRelay || lookupRelayHint(hints, event.pubkey);
 
   if (parentEvent) {
     // Nested reply to a comment — preserve root scope, update parent scope
     const parentATag = parentEvent.tags.find((t) => t[0] === 'A' || t[0] === 'a');
     const parentKTag = parentEvent.tags.find((t) => t[0] === 'K');
     const parentPTag = parentEvent.tags.find((t) => t[0] === 'P');
+    const parentRelay = lookupRelayHint(hints, parentEvent.pubkey);
 
     if (parentATag && parentKTag && parentPTag) {
-      // Parent has proper NIP-22 structure — inherit root scope
+      // Parent has proper NIP-22 structure — inherit root scope, keeping any
+      // valid wss:// relay hint the parent carried before falling back to
+      // author write-relay hints.
+      const inheritedARelay =
+        keepOrLookupRelayHint(parentATag[2], parentPTag[1], hints) || rootRelay;
+      const inheritedPRelay =
+        keepOrLookupRelayHint(parentPTag[2], parentPTag[1], hints) || inheritedARelay;
       // NIP-22: A/a tags get 3 elements (no pubkey), E/e tags get 4 (with pubkey)
       return [
         // Root scope (uppercase) — inherited from parent
-        ['A', parentATag[1], relayHint],
+        ['A', parentATag[1], inheritedARelay],
         ['K', parentKTag[1]],
-        ['P', parentPTag[1], relayHint],
+        ['P', parentPTag[1], inheritedPRelay],
         // Parent scope (lowercase) — points to the comment being replied to
-        ['e', parentEvent.id, relayHint, parentEvent.pubkey],
+        ['e', parentEvent.id, parentRelay, parentEvent.pubkey],
         ['k', '1111'],
-        ['p', parentEvent.pubkey, relayHint]
+        ['p', parentEvent.pubkey, parentRelay]
       ];
     } else {
       // Parent doesn't have proper NIP-22 structure — build from scratch
       return [
         // Root scope (uppercase)
-        ['A', addressTag, relayHint],
+        ['A', addressTag, rootRelay],
         ['K', String(event.kind)],
-        ['P', event.pubkey, relayHint],
+        ['P', event.pubkey, rootRelay],
         // Parent scope (lowercase) — points to the comment being replied to
-        ['e', parentEvent.id, relayHint, parentEvent.pubkey],
+        ['e', parentEvent.id, parentRelay, parentEvent.pubkey],
         ['k', '1111'],
-        ['p', parentEvent.pubkey, relayHint]
+        ['p', parentEvent.pubkey, parentRelay]
       ];
     }
   } else {
@@ -310,18 +386,18 @@ export function buildNip22CommentTags(
     // NIP-22: A/a tags get 3 elements (no pubkey)
     const tags: string[][] = [
       // Root scope (uppercase)
-      ['A', addressTag, relayHint],
+      ['A', addressTag, rootRelay],
       ['K', String(event.kind)],
-      ['P', event.pubkey, relayHint],
+      ['P', event.pubkey, rootRelay],
       // Parent scope (lowercase) — same as root for top-level
-      ['a', addressTag, relayHint],
+      ['a', addressTag, rootRelay],
       ['k', String(event.kind)],
-      ['p', event.pubkey, relayHint]
+      ['p', event.pubkey, rootRelay]
     ];
     // For top-level comments on addressable events, also include an e tag
     // referencing the root event's id (per NIP-22 spec example)
     if (event.id) {
-      tags.push(['e', event.id, relayHint, event.pubkey]);
+      tags.push(['e', event.id, rootRelay, event.pubkey]);
     }
     return tags;
   }
@@ -338,11 +414,15 @@ export interface Nip22CommentTarget {
 /**
  * Tags for replying to a NIP-22 comment, whatever the thread's root kind.
  *
- * Copies the parent comment's uppercase root scope verbatim — the first
- * non-empty tag of each name in `E`/`A`/`I`, plus `K` and `P`, in the
- * parent's own order — then appends the reply scope pointing at the
- * parent: lowercase `e`/`k`/`p`. The `e` tag's fourth element is the
- * parent AUTHOR's pubkey, not a NIP-10 marker.
+ * Copies the parent comment's uppercase root scope — the first non-empty tag
+ * of each name in `E`/`A`/`I`, plus `K` and `P`, in the parent's own order —
+ * then appends the reply scope pointing at the parent: lowercase `e`/`k`/`p`.
+ * The `e` tag's fourth element is the parent AUTHOR's pubkey, not a NIP-10
+ * marker.
+ *
+ * When `hints` is supplied, any valid `wss://` relay hint already carried on
+ * uppercase `E`/`A` root tags is preserved, while missing or non-`wss://`
+ * relay slots are backfilled from the root author's resolved write relay.
  *
  * Returns null when the parent comment carries none of `E`/`A`/`I` — an
  * unscoped comment can't be threaded by anyone, so the caller falls back
@@ -355,7 +435,8 @@ export interface Nip22CommentTarget {
  */
 export function buildNip22CommentReplyTags(
   parent: Nip22CommentTarget,
-  relayHint = ''
+  relayHint = '',
+  hints?: RelayHintMap | null
 ): string[][] | null {
   const ROOT_SCOPE_NAMES = new Set(['E', 'A', 'I', 'K', 'P']);
   const seenNames = new Set<string>();
@@ -373,9 +454,36 @@ export function buildNip22CommentReplyTags(
     seenNames.has('E') || seenNames.has('A') || seenNames.has('I');
   if (!hasRootAddress) return null;
 
+  if (hints) {
+    const pTag = rootScope.find((t) => t[0] === 'P');
+    const eTag = rootScope.find((t) => t[0] === 'E');
+    const aTag = rootScope.find((t) => t[0] === 'A');
+    const rootAuthor =
+      (pTag && isHex64(pTag[1]) ? pTag[1] : '') ||
+      (eTag && isHex64(eTag[3]) ? eTag[3] : '') ||
+      (aTag ? parseCoordinate(aTag[1])?.pubkey ?? '' : '');
+
+    for (let i = 0; i < rootScope.length; i++) {
+      const tag = rootScope[i];
+      if (tag[0] === 'E') {
+        const author = isHex64(tag[3]) ? tag[3] : rootAuthor;
+        const hint = keepOrLookupRelayHint(tag[2], author, hints);
+        rootScope[i] = author ? ['E', tag[1], hint, author] : ['E', tag[1], hint];
+      } else if (tag[0] === 'A') {
+        const aAuthor = parseCoordinate(tag[1])?.pubkey || rootAuthor;
+        const hint = keepOrLookupRelayHint(tag[2], aAuthor, hints);
+        if (hint || tag.length >= 3) {
+          rootScope[i] = ['A', tag[1], hint];
+        }
+      }
+    }
+  }
+
+  const parentRelay = sanitizeRelayHint(relayHint) || lookupRelayHint(hints, parent.pubkey);
+
   return [
     ...rootScope,
-    ['e', parent.id, relayHint, parent.pubkey],
+    ['e', parent.id, parentRelay, parent.pubkey],
     ['k', '1111'],
     ['p', parent.pubkey]
   ];
