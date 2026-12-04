@@ -37,6 +37,7 @@ import { relayPage } from './relayPage';
 import { goLiveAddress, isEventTarget } from './target';
 import { getThreadRootId } from '$lib/thread/replyParent';
 import { isLiveWatchMessage } from '$lib/live/liveNote';
+import { sanitizeRelayHint } from '$lib/relayHints';
 import type { EventVerifier, NostrEventLike } from './types';
 
 export const CHAT_KIND = 1311;
@@ -170,7 +171,8 @@ export function chatTemplate(
   content: string,
   reply?: { id: string; pubkey: string } | null,
   decode?: (encoded: string) => { type: string; data: Record<string, unknown> },
-  rootAuthor?: string | null
+  rootAuthor?: string | null,
+  relay?: string | null
 ): ChatTemplate {
   const text = typeof content === 'string' ? content.trim() : '';
   const scope = typeof target === 'string' ? null : target;
@@ -184,25 +186,26 @@ export function chatTemplate(
   ) {
     throw new Error('Invalid chat message');
   }
+  const hint = sanitizeRelayHint(relay);
   const tags: string[][] = note
     ? [
-        ['e', address, '', 'root'],
+        ['e', address, hint, 'root', rootAuthor as string],
         ['p', rootAuthor as string]
       ]
     : scope
       ? [
-          ['a', address],
+          hint ? ['a', address, hint] : ['a', address],
           ['p', scope.host]
         ]
-      : [['a', address]];
+      : [hint ? ['a', address, hint] : ['a', address]];
   if (
     reply &&
     ID_RE.test(reply.id) &&
     ID_RE.test(reply.pubkey) &&
     !tags.some((t) => t[0] === 'e' && t[1] === reply.id)
   ) {
-    if (note) tags.push(['e', reply.id, '', 'reply']);
-    else tags.push(['e', reply.id]);
+    if (note) tags.push(['e', reply.id, hint, 'reply', reply.pubkey]);
+    else tags.push(hint ? ['e', reply.id, hint] : ['e', reply.id]);
     if (!tags.some((t) => t[0] === 'p' && t[1] === reply.pubkey)) tags.push(['p', reply.pubkey]);
   }
   for (const pubkey of mentionPubkeys(text, decode)) {

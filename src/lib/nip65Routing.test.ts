@@ -34,7 +34,9 @@ import {
   listRelaySet,
   resolveAuthorPubkey,
   outboxRelaySet,
-  waitForConnected
+  waitForConnected,
+  resolveAuthorRelayHint,
+  resolveAuthorRelayHints
 } from './nip65Routing';
 
 const event = (tags: string[][], pubkey = ME, kind?: number) => ({ tags, pubkey, kind }) as never;
@@ -353,5 +355,47 @@ describe('waitForConnected (publish waits for the chosen relays)', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+});
+
+describe('resolveAuthorRelayHint / resolveAuthorRelayHints', () => {
+  it('picks the author’s first valid public wss:// write relay', async () => {
+    expect(await resolveAuthorRelayHint(THEM)).toBe('wss://their-outbox.example');
+  });
+
+  it('skips pantry, ws://, and malformed write relays in favor of the next valid wss:// relay', async () => {
+    lists.set(THEM, {
+      read: ['wss://relay.primal.net'],
+      write: [
+        'wss://pantry.zap.cooking',
+        'ws://insecure.example',
+        'http://not-ws.example',
+        'wss://good.outbox.example'
+      ]
+    });
+    expect(await resolveAuthorRelayHint(THEM)).toBe('wss://good.outbox.example');
+  });
+
+  it('falls back to observed fallbackUrls only when the author has no valid write relay', async () => {
+    const UNKNOWN = 'c'.repeat(64);
+    expect(
+      await resolveAuthorRelayHint(UNKNOWN, ['wss://pantry.zap.cooking', 'wss://observed.example'])
+    ).toBe('wss://observed.example');
+    expect(await resolveAuthorRelayHint(THEM, ['wss://observed.example'])).toBe(
+      'wss://their-outbox.example'
+    );
+  });
+
+  it('batch-resolves hints into a null-prototype map with fallback support', async () => {
+    const UNKNOWN = 'c'.repeat(64);
+    const hints = await resolveAuthorRelayHints(
+      [ME, THEM, UNKNOWN, 'not-a-pubkey'],
+      new Map([[UNKNOWN, ['wss://fallback.example']]])
+    );
+    expect(Object.getPrototypeOf(hints)).toBeNull();
+    expect(hints[ME]).toBe('wss://pyramid.fiatjaf.com');
+    expect(hints[THEM]).toBe('wss://their-outbox.example');
+    expect(hints[UNKNOWN]).toBe('wss://fallback.example');
+    expect(hints['constructor']).toBeUndefined();
   });
 });

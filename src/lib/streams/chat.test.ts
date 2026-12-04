@@ -49,6 +49,30 @@ describe('chatTemplate', () => {
     expect(tpl.tags).toContainEqual(['p', HOST]);
   });
 
+  it('carries a validated wss:// relay hint on a and e tags, dropping hostile or private urls', () => {
+    const reply = { id: '2'.repeat(64), pubkey: HOST };
+    const tpl = chatTemplate(ADDRESS, 'nice', reply, undefined, null, 'wss://chat.example');
+    expect(tpl.tags.slice(0, 3)).toEqual([
+      ['a', ADDRESS, 'wss://chat.example'],
+      ['e', reply.id, 'wss://chat.example'],
+      ['p', HOST]
+    ]);
+    for (const bad of [
+      'http://chat.example',
+      'ws://chat.example',
+      'wss://a b',
+      'wss://x"<y>',
+      'javascript:alert(1)',
+      'wss://pantry.zap.cooking'
+    ]) {
+      const clean = chatTemplate(ADDRESS, 'nice', reply, undefined, null, bad);
+      expect(clean.tags.slice(0, 2)).toEqual([
+        ['a', ADDRESS],
+        ['e', reply.id]
+      ]);
+    }
+  });
+
   it('adds mention p tags from nostr entities', () => {
     const npub = nip19.npubEncode(MENTIONED);
     const tpl = chatTemplate(ADDRESS, `hey nostr:${npub} look at this`);
@@ -128,28 +152,35 @@ describe('note chat (Go live "Live now" note)', () => {
   const reply = (overrides: Partial<NostrEventLike> = {}, tags: string[][] = []) =>
     chatEvent({ kind: 1, tags: [['e', NOTE, '', 'root'], ['p', HOST], ...tags], ...overrides }, []);
 
-  it('builds a NIP-10 reply to the note, tagging its author', () => {
+  it('builds a NIP-10 reply to the note, tagging its author and optional relay hint', () => {
     const tpl = chatTemplate(NOTE, 'looks great', null, undefined, HOST);
     expect(tpl.kind).toBe(1);
     expect(tpl.tags).toEqual([
-      ['e', NOTE, '', 'root'],
+      ['e', NOTE, '', 'root', HOST],
       ['p', HOST]
     ]);
     expect(tpl.tags.some((t) => t[0] === 'a')).toBe(false);
+
+    const withRelay = chatTemplate(NOTE, 'looks great', null, undefined, HOST, 'wss://chat.example');
+    expect(withRelay.tags).toEqual([
+      ['e', NOTE, 'wss://chat.example', 'root', HOST],
+      ['p', HOST]
+    ]);
   });
 
-  it('marks a reply to a message as "reply" and tags its author once', () => {
+  it('marks a reply to a message as "reply" with author pubkey and optional relay hint', () => {
     const tpl = chatTemplate(
       NOTE,
       'agreed',
       { id: '2'.repeat(64), pubkey: STREAMER },
       undefined,
-      HOST
+      HOST,
+      'wss://chat.example'
     );
     expect(tpl.tags).toEqual([
-      ['e', NOTE, '', 'root'],
+      ['e', NOTE, 'wss://chat.example', 'root', HOST],
       ['p', HOST],
-      ['e', '2'.repeat(64), '', 'reply'],
+      ['e', '2'.repeat(64), 'wss://chat.example', 'reply', STREAMER],
       ['p', STREAMER]
     ]);
   });

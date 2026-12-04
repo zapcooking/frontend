@@ -20,6 +20,9 @@
   import { eventIdPath } from '$lib/utils/eventUrl';
   import NoteContent from './NoteContent.svelte';
   import { addClientTagToEvent } from '$lib/nip89';
+  import { resolveAuthorRelayHint } from '$lib/nip65Routing';
+  import { relayListCache } from '$lib/relayListCache';
+  import { observedEventRelays } from '$lib/relayHints';
   import { buildHashtagTags, MAX_HASHTAGS } from '$lib/hashtags';
   import {
     SUGGESTED_HASHTAGS,
@@ -378,6 +381,9 @@
     showMediaMenu = false;
   }
   let quotedNote: { nevent: string; event: NDKEventType } | null = null;
+  $: if (quotedNote?.event?.pubkey) {
+    relayListCache.prefetch([quotedNote.event.pubkey]);
+  }
   let showGifPicker = false;
 
   // ── Proof of work ─────────────────────────────────────────────
@@ -1038,10 +1044,22 @@
       // media URLs in draft order — never text the editor holds.
       let postContent = composeNoteContent(content, media);
 
+      let quoteHint = '';
       if (quotedNote) {
+        quoteHint = await resolveAuthorRelayHint(
+          quotedNote.event.pubkey,
+          observedEventRelays(quotedNote.event)
+        );
+        const nevent = quoteHint
+          ? nip19.neventEncode({
+              id: quotedNote.event.id,
+              author: quotedNote.event.pubkey,
+              relays: [quoteHint]
+            })
+          : quotedNote.nevent;
         postContent = postContent
-          ? `${postContent}\n\nnostr:${quotedNote.nevent}`
-          : `nostr:${quotedNote.nevent}`;
+          ? `${postContent}\n\nnostr:${nevent}`
+          : `nostr:${nevent}`;
       }
 
       postContent = mentionCtrl.replacePlainMentions(postContent);
@@ -1058,9 +1076,9 @@
 
       if (quotedNote) {
         const quotedPubkey = quotedNote.event.pubkey;
-        event.tags.push(['q', quotedNote.event.id]);
+        event.tags.push(['q', quotedNote.event.id, quoteHint, quotedPubkey]);
         if (!event.tags.some((t) => t[0] === 'p' && t[1] === quotedPubkey)) {
-          event.tags.push(['p', quotedPubkey]);
+          event.tags.push(quoteHint ? ['p', quotedPubkey, quoteHint] : ['p', quotedPubkey]);
         }
       }
 
