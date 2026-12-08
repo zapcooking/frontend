@@ -216,7 +216,8 @@ describe('entry-point visibility gating (image detection)', () => {
 // ---------------------------------------------------------------------------
 
 vi.mock('$lib/nip65Routing', () => ({
-  buildInboxAwareRelaySet: vi.fn(async () => undefined)
+  buildInboxAwareRelaySet: vi.fn(async () => undefined),
+  resolveAuthorRelayHints: vi.fn(async () => ({}))
 }));
 
 // postComment → tagUtils imports $lib/nostr, which pulls $app/environment

@@ -32,6 +32,7 @@
   import { page } from '$app/stores';
   import { goto } from '$app/navigation';
   import { ndk, userPublickey } from '$lib/nostr';
+  import { firstValidRelayHint } from '$lib/relayHints';
   import { signNip98AuthHeader } from '$lib/nip98';
   import { requireAuth } from '$lib/auth/requireAuth';
   import { goLiveAccess, LIVE_ACCESS_NOTE_MAX, LIVE_MEMBERSHIP_PATH } from '$lib/live/config';
@@ -485,7 +486,17 @@
   ): Promise<NDKEvent | null> {
     const scope = goLiveChatScope(hostPubkey, forSession.id);
     if (!scope) return null;
-    const event = new NDKEvent($ndk, chatTemplate(scope, liveWatchMessageText(watchUrl)) as never);
+    const event = new NDKEvent(
+      $ndk,
+      chatTemplate(
+        scope,
+        liveWatchMessageText(watchUrl),
+        null,
+        undefined,
+        null,
+        firstValidRelayHint(goLiveChatRelays())
+      ) as never
+    );
     // Timed: a slow or failed signature ends this stream's repeats.
     await watchRepeats.timed(forSession.id, () => event.sign());
     return event;

@@ -1,10 +1,12 @@
 <script lang="ts">
   import { outboxRelaySet } from '$lib/outboxPublish';
   import { onMount } from 'svelte';
-  import { ndk, userPublickey } from '$lib/nostr';
+  import { ndk, userPublickey, getCurrentRelays } from '$lib/nostr';
   import { NDKEvent } from '@nostr-dev-kit/ndk';
   import { nip19 } from 'nostr-tools';
   import { addClientTagToEvent } from '$lib/nip89';
+  import { getOwnWriteRelays, resolveAuthorRelayHint } from '$lib/nip65Routing';
+  import { firstValidRelayHint, observedEventRelays } from '$lib/relayHints';
   import RepeatIcon from 'phosphor-svelte/lib/Repeat';
   import ChatIcon from 'phosphor-svelte/lib/Chat';
   import { clickOutside } from '$lib/clickOutside';
@@ -66,10 +68,13 @@
       repostEvent.kind = 6;
       repostEvent.content = JSON.stringify(event.rawEvent());
 
-      // NIP-18: e tag MUST include a relay URL as its third entry
-      const relayUrl = event.relay?.url
-        || event.onRelays?.[0]?.url
-        || '';
+      // NIP-18: e tag MUST include a relay URL as its third entry. Prefer the
+      // original author's NIP-65 write relay (where the note is likeliest to
+      // live), falling back to the observed relay, our own write relay, and
+      // the app's public relay list.
+      const relayUrl =
+        (await resolveAuthorRelayHint(event.pubkey, observedEventRelays(event))) ||
+        firstValidRelayHint([...(await getOwnWriteRelays($userPublickey)), ...getCurrentRelays()]);
       repostEvent.tags = [
         ['e', event.id, relayUrl],
         ['p', event.pubkey]

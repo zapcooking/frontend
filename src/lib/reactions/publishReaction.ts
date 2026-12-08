@@ -3,7 +3,8 @@ import { NDKEvent } from '@nostr-dev-kit/ndk';
 import type { TargetType } from '$lib/types/reactions';
 import { addClientTagToEvent } from '$lib/nip89';
 import { getAuthManager } from '$lib/authManager';
-import { buildInboxAwareRelaySet } from '$lib/nip65Routing';
+import { buildInboxAwareRelaySet, resolveAuthorRelayHint } from '$lib/nip65Routing';
+import { observedEventRelays, sanitizeRelayHint } from '$lib/relayHints';
 
 export interface PublishReactionOptions {
   ndk: NDK;
@@ -12,19 +13,50 @@ export interface PublishReactionOptions {
   targetType: TargetType;
 }
 
+export interface ReactionTarget {
+  id: string;
+  kind?: number;
+  pubkey: string;
+  author?: { hexpubkey?: string };
+  tags: string[][];
+}
+
 /**
- * Build the appropriate tag for a reaction based on target type
+ * Build NIP-25 reaction tags for a target event.
+ *
+ * Includes a validated public `wss://` relay hint and the target author's
+ * pubkey on `e` (`['e', id, hint, pubkey]`), the hint on `p` when present
+ * (`['p', pubkey, hint]`), `a` with hint when reacting to an addressable
+ * recipe/article, and `k` carrying the target kind.
  */
-function buildTargetTag(event: NDKEvent, targetType: TargetType): string[] {
+export function buildReactionTags(
+  event: ReactionTarget,
+  targetType: TargetType,
+  relayHint = ''
+): string[][] {
+  const pubkey = event.author?.hexpubkey || event.pubkey;
+  const hint = sanitizeRelayHint(relayHint);
+  const pTag = hint ? ['p', pubkey, hint] : ['p', pubkey];
+  const tags: string[][] = [];
+
   if (targetType === 'recipe') {
-    // Recipes use 'a' tag with format: kind:pubkey:d-tag
     const dTag = event.tags.find((t) => t[0] === 'd')?.[1];
-    const pubkey = event.author?.hexpubkey || event.pubkey;
-    return ['a', `${event.kind}:${pubkey}:${dTag}`];
+    const address = `${event.kind}:${pubkey}:${dTag}`;
+    tags.push(hint ? ['a', address, hint] : ['a', address]);
+    if (event.id) {
+      tags.push(['e', event.id, hint, pubkey]);
+    }
+    tags.push(pTag);
   } else {
-    // Notes and comments use 'e' tag with event ID
-    return ['e', event.id, '', 'reply'];
+    tags.push(['e', event.id, hint, pubkey]);
+    tags.push(pTag);
   }
+
+  if (event.kind !== undefined) {
+    tags.push(['k', String(event.kind)]);
+  }
+
+  return tags;
 }
 
 /**
@@ -48,13 +80,13 @@ export async function publishReaction(
       await authManager.ensureNip46SignerReady();
     }
 
+    const targetPubkey = targetEvent.author?.hexpubkey || targetEvent.pubkey;
+    const hint = await resolveAuthorRelayHint(targetPubkey, observedEventRelays(targetEvent));
+
     const reactionEvent = new NDKEvent(ndk);
     reactionEvent.kind = 7;
     reactionEvent.content = emoji;
-    reactionEvent.tags = [
-      buildTargetTag(targetEvent, targetType),
-      ['p', targetEvent.author?.hexpubkey || targetEvent.pubkey]
-    ];
+    reactionEvent.tags = buildReactionTags(targetEvent, targetType, hint);
 
     // Add NIP-89 client tag
     addClientTagToEvent(reactionEvent);
