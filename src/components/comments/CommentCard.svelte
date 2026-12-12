@@ -314,7 +314,7 @@
               on:fail={() => (plateImageFailed = true)}
             />
           {:else}
-            <NoteContent content={event.content} />
+            <NoteContent content={event.content} {event} />
           {/if}
         </div>
 

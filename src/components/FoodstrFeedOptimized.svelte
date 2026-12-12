@@ -5635,7 +5635,7 @@
                         class="text-sm leading-relaxed mb-3"
                         style="color: var(--color-text-primary)"
                       >
-                        <NoteContent content={cleanContent} />
+                        <NoteContent content={cleanContent} {event} />
                       </div>
                     {/if}
                   {:else if getContentWithoutMedia(event.content)}
@@ -5644,7 +5644,7 @@
                       class="text-sm leading-relaxed mb-3"
                       style="color: var(--color-text-primary)"
                     >
-                      <NoteContent content={cleanContent} />
+                      <NoteContent content={cleanContent} {event} />
                     </div>
                   {/if}
 

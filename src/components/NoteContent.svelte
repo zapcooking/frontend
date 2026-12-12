@@ -684,7 +684,7 @@
         </button>
       {/if}
     {:else if part.type === 'lightning'}
-      <LightningInvoiceCard invoice={part.invoice} />
+      <LightningInvoiceCard invoice={part.invoice} {event} />
     {/if}
   {/each}
 
