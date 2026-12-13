@@ -102,6 +102,12 @@ are optional env vars, read from the Cloudflare runtime binding first, then
 An override that doesn't parse **fails closed** (`not_configured`, the key name is
 logged). Phase 1 sets none of these in any environment.
 
+### Model-specific request bodies
+
+The OpenAI adapter shapes the body per model (`openAiModelProfile`). The defaults get the
+Phase 1 body unchanged. `gpt-6-luna` gets `max_completion_tokens`, `reasoning_effort:
+"none"` and no `temperature`. See [luna.md](./luna.md).
+
 ## Known limitations
 
 - **Disconnect cancellation is wired but inert in production today.** Paid note review,

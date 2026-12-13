@@ -3,7 +3,8 @@ import {
   OPENAI_CHAT_COMPLETIONS_URL,
   buildOpenAiBody,
   classifyOpenAiError,
-  createOpenAiAdapter
+  createOpenAiAdapter,
+  openAiModelProfile
 } from './openai';
 import type { ProviderCall } from '../types';
 
@@ -77,6 +78,86 @@ describe('request body (wire compatibility with the pre-Phase-1 routes)', () => 
 
   it('omits temperature when the caller does', () => {
     expect('temperature' in JSON.parse(buildOpenAiBody(call({ temperature: undefined })))).toBe(false);
+  });
+
+  it('the default models keep the exact legacy body, byte for byte', () => {
+    for (const model of ['gpt-4.1-mini', 'gpt-4o-mini']) {
+      expect(buildOpenAiBody(call({ model }))).toBe(
+        JSON.stringify({ model, messages: [{ role: 'user', content: 'hi' }], max_tokens: 500, temperature: 0.3 })
+      );
+    }
+  });
+});
+
+describe('gpt-6-luna request body', () => {
+  const luna = (patch: Partial<ProviderCall> = {}) =>
+    JSON.parse(buildOpenAiBody(call({ model: 'gpt-6-luna', ...patch })));
+
+  it('uses max_completion_tokens and reasoning_effort "none"; never max_tokens', () => {
+    expect(luna()).toEqual({
+      model: 'gpt-6-luna',
+      messages: [{ role: 'user', content: 'hi' }],
+      max_completion_tokens: 500,
+      reasoning_effort: 'none'
+    });
+  });
+
+  it('drops a legacy temperature (Luna sampling support is unverified)', () => {
+    for (const temperature of [0, 0.3, 0.4, 0.7, 1]) {
+      const body = luna({ temperature });
+      expect('temperature' in body).toBe(false);
+    }
+    const body = luna();
+    for (const key of ['top_p', 'presence_penalty', 'frequency_penalty', 'logprobs', 'top_logprobs', 'logit_bias', 'n', 'max_tokens']) {
+      expect(key in body).toBe(false);
+    }
+  });
+
+  it('keeps strict json_schema and json_object response formats unchanged', () => {
+    const schema = { type: 'object', properties: { a: { type: 'string' } }, required: ['a'], additionalProperties: false };
+    expect(luna({ responseFormat: { type: 'json_schema', name: 'plan', schema, strict: true } }).response_format).toEqual({
+      type: 'json_schema',
+      json_schema: { name: 'plan', strict: true, schema }
+    });
+    expect(luna({ responseFormat: { type: 'json_object' } }).response_format).toEqual({ type: 'json_object' });
+  });
+
+  it('keeps image parts (with detail) unchanged', () => {
+    const body = luna({
+      messages: [
+        {
+          role: 'user',
+          content: [
+            { type: 'text', text: 'what is this' },
+            { type: 'image', url: 'data:image/png;base64,AAA', detail: 'low' }
+          ]
+        }
+      ]
+    });
+    expect(body.messages[0].content).toEqual([
+      { type: 'text', text: 'what is this' },
+      { type: 'image_url', image_url: { url: 'data:image/png;base64,AAA', detail: 'low' } }
+    ]);
+  });
+
+  it('recognizes Luna and its dated snapshots only', () => {
+    expect(openAiModelProfile('gpt-6-luna').family).toBe('luna');
+    expect(openAiModelProfile('gpt-6-luna-2026-11-20').family).toBe('luna');
+    for (const model of ['gpt-4.1-mini', 'gpt-4o-mini', 'gpt-6-lunar', 'gpt-6-luna-mini', 'gpt-6-sol', 'xgpt-6-luna']) {
+      expect(openAiModelProfile(model).family).toBe('legacy');
+    }
+  });
+
+  it('the adapter sends the Luna body on the wire', async () => {
+    const fetchImpl = vi.fn(async () =>
+      new Response(JSON.stringify({ choices: [{ message: { content: 'ok' } }] }), { status: 200 })
+    );
+    const outcome = await createOpenAiAdapter(fetchImpl as unknown as typeof fetch).send(call({ model: 'gpt-6-luna' }));
+    expect(outcome.ok).toBe(true);
+    const sent = JSON.parse(String((fetchImpl.mock.calls[0] as unknown[] as [string, RequestInit])[1].body));
+    expect(sent.max_completion_tokens).toBe(500);
+    expect(sent.reasoning_effort).toBe('none');
+    expect('max_tokens' in sent).toBe(false);
   });
 });
 
