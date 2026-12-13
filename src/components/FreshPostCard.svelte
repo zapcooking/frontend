@@ -389,9 +389,9 @@
 
   <div class="flex items-center justify-between flex-wrap gap-2 py-1" use:lazy={raw.id}>
     <!-- Order mirrors the iOS bar: reply · heart · repost · zap. -->
-    <div class="flex items-center gap-9 flex-shrink-0">
+    <div class="flex items-center gap-8 flex-shrink-0">
       {#if visible}
-        <div class="hover:bg-accent-gray rounded-full p-1.5 transition-colors">
+        <div class="post-action-btn">
           <NoteTotalComments
             {event}
             onComment={async () => {
@@ -403,14 +403,14 @@
             }}
           />
         </div>
-        <div class="hover:bg-accent-gray rounded-full p-1.5 transition-colors">
+        <div class="post-action-btn">
           <NoteTotalLikes {event} />
         </div>
-        <div class="hover:bg-accent-gray rounded-full p-1.5 transition-colors">
+        <div class="post-action-btn">
           <NoteRepost {event} />
         </div>
         {#if zapOffered}
-          <div class="hover:bg-amber-50/50 rounded-full p-1 transition-colors">
+          <div class="post-action-btn">
             <NoteTotalZaps {event} onZapClick={() => dispatch('zap', event)} showPills={false} />
           </div>
         {/if}
@@ -428,7 +428,9 @@
       <div class="ml-auto flex items-center gap-0.5">
         {#if kind === 'note'}
           <!-- Bookmark — same list the thread page and iOS write. -->
-          <NoteBookmark {event} />
+          <div class="post-action-btn post-action-btn--icon">
+            <NoteBookmark {event} />
+          </div>
         {/if}
         <PostEngagementToggle {expanded} on:toggle={() => dispatch('toggleEngagement', raw.id)} />
       </div>

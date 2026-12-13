@@ -86,7 +86,7 @@
 </script>
 
 <button
-  class="flex gap-1.5 hover:bg-input rounded px-0.5 transition duration-300 cursor-pointer self-center"
+  class="flex items-center gap-1.5 cursor-pointer self-center"
   on:click={() => {
     // Scroll to comments section
     const commentsSection = document.getElementById('comments-section');
@@ -105,5 +105,5 @@
   title="View comments"
 >
   <CommentIcon size={24} class="text-caption" />
-  {#if loading}...{:else}{totalCommentAmount}{/if}
+  <span class="text-caption">{#if loading}...{:else}{totalCommentAmount}{/if}</span>
 </button>

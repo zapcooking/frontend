@@ -86,20 +86,16 @@
   let isCompact: boolean;
   let isFull: boolean;
   let canShowEngagementDetails: boolean;
-  let iconWrapClass: string;
-  let zapWrapClass: string;
+  let actionWrapClass: string;
+  let iconOnlyWrapClass: string;
 
   $: isCompact = variant === 'compact';
   $: isFull = variant === 'full';
   $: canShowEngagementDetails = showEngagementDetails ?? !isCompact;
-  $: iconWrapClass = isFull
-    ? 'hover:bg-accent-gray rounded-full p-1.5 transition-colors'
-    : isCompact
-      ? 'rounded p-0.5 transition-colors'
-      : 'hover:bg-accent-gray rounded px-1 py-0.5 transition-colors';
-  $: zapWrapClass = isFull
-    ? 'hover:bg-accent-gray rounded-full p-1 transition-colors'
-    : iconWrapClass;
+  $: actionWrapClass = isCompact ? 'post-action-btn post-action-btn--compact' : 'post-action-btn';
+  $: iconOnlyWrapClass = isCompact
+    ? 'post-action-btn post-action-btn--compact post-action-btn--icon'
+    : 'post-action-btn post-action-btn--icon';
 </script>
 
 <div class="note-action-bar" class:compact={isCompact} class:full={isFull}>
@@ -120,34 +116,34 @@
          reply · heart · repost · zap, then bookmark + cheffy + details
          chevron pinned to the far right. -->
     {#if showComments}
-      <div class={iconWrapClass}>
+      <div class={actionWrapClass}>
         <NoteTotalComments {event} onComment={onCommentClick} />
       </div>
     {/if}
 
-    <div class={iconWrapClass}>
+    <div class={actionWrapClass}>
       <NoteTotalLikes {event} />
     </div>
 
     {#if showRepost}
-      <div class={iconWrapClass}>
+      <div class={actionWrapClass}>
         <NoteRepost {event} />
       </div>
     {/if}
 
     {#if zapOffered}
-      <div class={zapWrapClass}>
+      <div class={actionWrapClass}>
         <NoteTotalZaps {event} onZapClick={openZapModal} />
       </div>
     {/if}
 
     <!-- Bookmark + (cheffy) + details chevron pin to the far right. -->
     <div class="trailing-actions">
-      <div class={iconWrapClass}>
+      <div class={iconOnlyWrapClass}>
         <NoteBookmark {event} />
       </div>
       {#if !isCompact && showCheffy}
-        <CheffyNoteReviewTrigger {event} wrapClass={iconWrapClass} />
+        <CheffyNoteReviewTrigger {event} wrapClass={iconOnlyWrapClass} />
       {/if}
       {#if canShowEngagementDetails}
         <PostEngagementToggle

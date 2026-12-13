@@ -980,12 +980,18 @@
         <RecipeReactionPills {event} />
         <TopZappers {event} refreshKey={zapRefreshKey} />
         <div class="flex items-center justify-between">
-          <div class="flex gap-6">
-            <TotalLikes {event} />
-            <TotalComments {event} />
-            <NoteRepost {event} />
+          <div class="flex items-center gap-4">
+            <div class="post-action-btn">
+              <TotalLikes {event} />
+            </div>
+            <div class="post-action-btn">
+              <TotalComments {event} />
+            </div>
+            <div class="post-action-btn">
+              <NoteRepost {event} />
+            </div>
             <button
-              class="{authorCanReceiveZaps
+              class="post-action-btn {authorCanReceiveZaps
                 ? 'cursor-pointer'
                 : 'cursor-not-allowed opacity-50'} {isZapping ? 'cursor-wait' : ''}"
               on:click={handleZapClick}
@@ -1012,7 +1018,7 @@
           <!-- 3-dot menu for recipe actions -->
           <div class="relative">
             <button
-              class="cursor-pointer hover:bg-input rounded p-1 transition duration-300"
+              class="post-action-btn post-action-btn--icon cursor-pointer"
               on:click={() => (menuOpen = !menuOpen)}
               aria-label="Recipe options"
               title="Options"
