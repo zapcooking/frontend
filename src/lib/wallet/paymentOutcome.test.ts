@@ -72,4 +72,23 @@ describe('errors', () => {
       error: NO_WALLET_MESSAGE
     });
   });
+  it("carries the wallet's own error code, and nothing else's", () => {
+    const refusal = fromError(Object.assign(new Error('Payment failed'), { code: 'ALREADY_PAID' }));
+    expect(refusal).toEqual({ success: false, status: 'failed', error: 'Payment failed', code: 'ALREADY_PAID' });
+    expect(fromError(Object.assign(new Error('NWC request timeout'), { code: 'OTHER' }))).toEqual({
+      success: false,
+      status: 'pending',
+      error: PENDING_MESSAGE,
+      code: 'OTHER'
+    });
+    // No code, a non-string one (a DOMException's), an empty one: left off.
+    for (const err of [new Error('x'), Object.assign(new Error('x'), { code: 13 }), Object.assign(new Error('x'), { code: '' }), 'timeout']) {
+      expect(fromError(err).code).toBeUndefined();
+    }
+    expect(fromError(Object.assign(new Error('x'), { code: 13 }))).toEqual({
+      success: false,
+      status: 'failed',
+      error: 'x'
+    });
+  });
 });

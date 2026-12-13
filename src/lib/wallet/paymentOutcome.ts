@@ -20,6 +20,8 @@ export interface PaymentResult {
   status: PaymentStatus;
   preimage?: string;
   error?: string;
+  /** The wallet's own error code when it sent one (NIP-47 `error.code`). */
+  code?: string;
 }
 
 export const NO_WALLET_MESSAGE = 'No wallet connected';
@@ -81,10 +83,13 @@ export function fromPreimage(preimage: unknown): PaymentResult {
 
 /**
  * An error thrown mid-payment. A timeout means the payment may still go
- * through, so it's pending, never failed.
+ * through, so it's pending, never failed. The wallet's own error code
+ * (a string `code` on the error, as the NWC client sets it) rides along.
  */
 export function fromError(err: unknown): PaymentResult {
   const msg = err instanceof Error ? err.message : String(err ?? '');
-  if (/timed? ?out|timeout/i.test(msg)) return pending();
-  return failed(msg || 'Payment failed');
+  const raw = (err as { code?: unknown } | null)?.code;
+  const code = typeof raw === 'string' && raw ? { code: raw } : {};
+  if (/timed? ?out|timeout/i.test(msg)) return { ...pending(), ...code };
+  return { ...failed(msg || 'Payment failed'), ...code };
 }

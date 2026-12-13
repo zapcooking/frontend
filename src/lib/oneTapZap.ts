@@ -57,18 +57,24 @@ export interface OneTapZapResult {
   status?: PaymentStatus | 'prepare';
 }
 
+export interface SendZapOptions {
+  /**
+   * `addressTag` targets an addressable event (a NIP-53 stream): the zap
+   * request carries the `a`/`k` tags instead of `e`, and the note-engagement
+   * optimistic cache (keyed by event id) is skipped.
+   */
+  addressTag?: string;
+}
+
 /**
  * Send a one-tap zap to an event or user
  *
  * @param target - NDKEvent or NDKUser to zap
- * @param options - `addressTag` targets an addressable event (a NIP-53
- *   stream): the zap request carries the `a`/`k` tags instead of `e`, and
- *   the note-engagement optimistic cache (keyed by event id) is skipped.
  * @returns Result with success status and amount or error
  */
 export async function sendOneTapZap(
   target: NDKEvent | NDKUser,
-  options?: { addressTag?: string }
+  options?: SendZapOptions
 ): Promise<OneTapZapResult> {
   console.log('[OneTapZap] sendOneTapZap called with target:', target);
 
@@ -82,63 +88,93 @@ export async function sendOneTapZap(
     return { success: false, error: 'One-tap zap not available' };
   }
 
+  return sendZapAmount(target, get(oneTapZapAmount), {
+    ...options,
+    comment: get(defaultZapMessage)
+  });
+}
+
+/**
+ * Zap an event or user an explicit number of sats through the in-app path.
+ *
+ * The one-tap flow with the amount chosen by the caller, for a zap that is
+ * not the stored one-tap amount (the invoice card's "Zap N sats instead").
+ * The one-tap setting is not consulted; a wallet that can pay on this site
+ * is (in-app or WebLN).
+ *
+ * @param target - NDKEvent or NDKUser to zap
+ * @param amount - sats to send
+ * @param options - `comment` is the zap message (empty sends none)
+ * @returns Result with success status and amount or error
+ */
+export async function sendZapAmount(
+  target: NDKEvent | NDKUser,
+  amount: number,
+  options?: SendZapOptions & { comment?: string }
+): Promise<OneTapZapResult> {
+  console.log('[ZapAmount] called with target:', target);
+
+  if (!browser) {
+    console.log('[ZapAmount] Not in browser');
+    return { success: false, error: 'Not in browser' };
+  }
+
   const ndkInstance = get(ndk);
   if (!ndkInstance) {
-    console.log('[OneTapZap] NDK not initialized');
+    console.log('[ZapAmount] NDK not initialized');
     return { success: false, error: 'NDK not initialized' };
   }
 
   const wallet = get(activeWallet);
   // Nothing usable on this site (e.g. a preview domain): say so at once.
-  if (!wallet || walletAvailability() === 'none') {
+  if (walletAvailability() === 'none') {
     return { success: false, status: 'unavailable', error: NO_WALLET_MESSAGE };
   }
 
-    const amount = get(oneTapZapAmount);
-    const message = get(defaultZapMessage);
-    const currentUserPubkey = get(userPublickey);
-    console.log('[OneTapZap] Amount:', amount, 'sats, Wallet kind:', wallet.kind);
+  const message = options?.comment ?? '';
+  const currentUserPubkey = get(userPublickey);
+  console.log('[ZapAmount] Amount:', amount, 'sats, Wallet kind:', wallet?.kind);
 
-    // Determine recipient pubkey and event ID
-    let recipientPubkey: string;
-    let eventId: string | undefined;
-    const addressTag = options?.addressTag;
+  // Determine recipient pubkey and event ID
+  let recipientPubkey: string;
+  let eventId: string | undefined;
+  const addressTag = options?.addressTag;
 
-    if (target instanceof NDKUser) {
-      recipientPubkey = target.pubkey;
-      eventId = undefined;
-      console.log('[OneTapZap] Target is NDKUser, pubkey:', recipientPubkey);
-    } else if (target && target.author) {
-      recipientPubkey = target.author?.hexpubkey || target.pubkey;
-      eventId = addressTag ? undefined : target.id;
-      console.log('[OneTapZap] Target is NDKEvent, pubkey:', recipientPubkey, 'eventId:', eventId);
-    } else {
-      console.log('[OneTapZap] Invalid target');
-      return { success: false, error: 'Invalid target for zap' };
+  if (target instanceof NDKUser) {
+    recipientPubkey = target.pubkey;
+    eventId = undefined;
+    console.log('[ZapAmount] Target is NDKUser, pubkey:', recipientPubkey);
+  } else if (target && target.author) {
+    recipientPubkey = target.author?.hexpubkey || target.pubkey;
+    eventId = addressTag ? undefined : target.id;
+    console.log('[ZapAmount] Target is NDKEvent, pubkey:', recipientPubkey, 'eventId:', eventId);
+  } else {
+    console.log('[ZapAmount] Invalid target');
+    return { success: false, error: 'Invalid target for zap' };
+  }
+
+  // Track whether we've applied the optimistic update so the catch
+  // block knows whether to revert. We defer the optimistic update until
+  // AFTER createZap succeeds — that call is what fetches the
+  // recipient's LNURL endpoint and gets back an invoice. If the
+  // recipient has no lud16 / lud06, or the LNURL provider errors,
+  // createZap throws BEFORE any optimistic count would be applied, so
+  // the note never shows a phantom zap that never actually happened.
+  let optimisticApplied = false;
+  const amountMillisats = amount * 1000;
+
+  try {
+    // Connect first, so a wallet that can't connect here fails fast and
+    // never shows an optimistic zap.
+    if (!(await ensurePaymentWalletReady())) {
+      return { success: false, status: 'unavailable', error: NO_WALLET_MESSAGE };
     }
 
-    // Track whether we've applied the optimistic update so the catch
-    // block knows whether to revert. We defer the optimistic update until
-    // AFTER createZap succeeds — that call is what fetches the
-    // recipient's LNURL endpoint and gets back an invoice. If the
-    // recipient has no lud16 / lud06, or the LNURL provider errors,
-    // createZap throws BEFORE any optimistic count would be applied, so
-    // the note never shows a phantom zap that never actually happened.
-    let optimisticApplied = false;
-    const amountMillisats = amount * 1000;
-
-    try {
-      // Connect first, so a wallet that can't connect here fails fast and
-      // never shows an optimistic zap.
-      if (!(await ensurePaymentWalletReady())) {
-        return { success: false, status: 'unavailable', error: NO_WALLET_MESSAGE };
-      }
-
-      const zapManager = new ZapManager(ndkInstance);
+    const zapManager = new ZapManager(ndkInstance);
 
     // Create the zap invoice. Throws if the recipient isn't zappable
     // (no lud16 / lud06, LNURL endpoint unreachable, etc.).
-    console.log('[OneTapZap] Creating zap invoice...');
+    console.log('[ZapAmount] Creating zap invoice...');
     const zapResult = await zapManager.createZap(
       recipientPubkey,
       amountMillisats, // Convert to millisats
@@ -147,7 +183,7 @@ export async function sendOneTapZap(
       undefined,
       { addressTag }
     );
-    console.log('[OneTapZap] Zap invoice created:', zapResult.invoice?.substring(0, 50) + '...');
+    console.log('[ZapAmount] Zap invoice created:', zapResult.invoice?.substring(0, 50) + '...');
 
     // LNURL succeeded → recipient is zappable → apply the optimistic
     // update so the UI shows immediate feedback while payment processes.
@@ -155,18 +191,18 @@ export async function sendOneTapZap(
     if (eventId && currentUserPubkey) {
       optimisticZapUpdate(eventId, amountMillisats, currentUserPubkey, message || undefined);
       optimisticApplied = true;
-      console.log('[OneTapZap] Optimistic update applied for event:', eventId, 'amount:', amount, 'sats');
+      console.log('[ZapAmount] Optimistic update applied for event:', eventId, 'amount:', amount, 'sats');
     }
 
     // Send the payment
-    console.log('[OneTapZap] Sending payment...');
+    console.log('[ZapAmount] Sending payment...');
     const paymentResult = await sendPayment(zapResult.invoice, {
       amount,
       description: message || `Zap to ${recipientPubkey.substring(0, 8)}...`,
       comment: message || undefined,
       pubkey: recipientPubkey
     });
-    console.log('[OneTapZap] Payment result:', paymentResult);
+    console.log('[ZapAmount] Payment result:', paymentResult);
 
     if (paymentResult.status !== 'completed') {
       // Not confirmed (failed, pending, or no wallet) — revert the
@@ -196,7 +232,7 @@ export async function sendOneTapZap(
       revertOptimisticZap(eventId, amountMillisats, currentUserPubkey);
     }
     const errorMessage = e instanceof Error ? e.message : 'Unknown error';
-    console.error('[OneTapZap] Failed:', errorMessage, e);
+    console.error('[ZapAmount] Failed:', errorMessage, e);
     // Before the payment (invoice step) nothing was paid; sendPayment never
     // throws, so anything caught here is a preparation failure.
     return { success: false, status: 'prepare', error: errorMessage };

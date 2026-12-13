@@ -301,7 +301,7 @@
       <PollDisplay {event} />
     {:else if text}
       <div class="text-sm leading-relaxed mb-3" style="color: var(--color-text-primary)">
-        <NoteContent content={text} />
+        <NoteContent content={text} {event} />
       </div>
     {/if}
 
