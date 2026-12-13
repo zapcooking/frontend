@@ -40,16 +40,16 @@ resolves configuration, makes at most one provider request, and reports how it w
 | Guarantee | How |
 |---|---|
 | Explicit provider routing | The feature's configured provider is used or the call fails `not_configured`. There is no fallback list, so a request can never be re-routed to a provider with weaker privacy. |
-| At most one provider request | No retries anywhere in the client or adapter. The only second call in the codebase is meal-plan's `json_schema → json_object` fallback, now limited to an `invalid_request` (HTTP 400/404/422) rejection. |
+| At most one provider request | No retries anywhere in the client or adapter. The only second call in the codebase is meal-plan's `json_schema → json_object` fallback, limited to an explicit `response_format_rejected` (HTTP 400 whose structured `param` is `response_format`, or a known schema error `code`). Unknown model, context length, temperature, rate limit, 5xx, network, timeout and cancellation are never retried. The retry inherits the first attempt's absolute `deadlineAt` and signal; if the budget is spent or the caller has gone, no second request is made. |
 | Always a timeout | Feature default (below), `AI_<FEATURE>_TIMEOUT_MS`, or `request.timeoutMs`. Raced against the provider call, so even an adapter that ignores its signal cannot hold a request past the deadline. |
-| Cancellation | `request.signal`; distinguished from timeout (`cancelled` vs `timeout`). |
+| Cancellation | `request.signal`; distinguished from timeout (`cancelled` vs `timeout`). A completion that arrives after the caller's signal aborted is still `cancelled`, so a route never charges for a reply nobody receives. |
 | Safe failure | Returns `{ ok: false, error: AiError }`; never throws for provider trouble, so a route's catch-all can't leak a message or skip accounting cleanup. |
 | No content in logs | See [privacy.md](./privacy.md). |
 
 ### Normalized error categories
 
 `not_configured`, `disabled`, `timeout`, `cancelled`, `rate_limited`, `auth`,
-`invalid_request`, `image_unreadable`, `upstream`, `network`, `empty_response`,
+`invalid_request`, `response_format_rejected`, `image_unreadable`, `upstream`, `network`, `empty_response`,
 `invalid_output`. Each route maps categories onto the exact responses it returned
 before Phase 1 (see call-site table).
 
@@ -90,8 +90,8 @@ are optional env vars, read from the Cloudflare runtime binding first, then
 | Variable | Effect |
 |---|---|
 | `OPENAI_API_KEY` | Provider credential (unchanged name). Missing → `not_configured` (routes keep their old 500). |
-| `AI_DISABLED=true` | Every AI feature off → routes answer 503. |
-| `AI_<FEATURE>_DISABLED=true` | One feature off. |
+| `AI_DISABLED=true\|false` | `true`: every AI feature off → routes answer 503. `false`/unset: no effect. |
+| `AI_<FEATURE>_DISABLED=true\|false` | One feature off. Only `true`/`false` (case-insensitive); any other value fails closed as a config error. |
 | `AI_<FEATURE>_MODEL` | Model override, `[A-Za-z0-9._:/-]`, ≤100 chars. |
 | `AI_<FEATURE>_PROVIDER` | Provider override. Only `openai` exists. |
 | `AI_<FEATURE>_TIMEOUT_MS` | 1000–300000. |
@@ -104,10 +104,15 @@ logged). Phase 1 sets none of these in any environment.
 
 ## Known limitations
 
-- **Request-level cancellation is not wired.** The client supports `signal`, but routes
-  do not pass `request.signal`: its behavior under the SvelteKit dev server and the
-  Cloudflare adapter needs verifying first. A client disconnect today lets the provider
-  call finish (as before Phase 1).
+- **Disconnect cancellation is wired but inert in production today.** Paid note review,
+  Cheffy chat (trials) and meal-plan pass `request.signal`; a cancelled call aborts the
+  provider request, and routes check the signal again before spending a credit or a
+  trial. Tests prove this locally with synthetic signals. But on Cloudflare Workers,
+  `request.signal` only fires on client disconnect with the `enable_request_signal`
+  compatibility flag or a compatibility date ≥ 2026-11-17; this project pins
+  `2025-01-01` with neither, so in production the signal never aborts and behavior is
+  unchanged from before. Enabling it is a production config change, out of scope for
+  this PR. (The SvelteKit node adapter likewise aborts it only before the body is read.)
 - **No cross-isolate duplicate suppression.** Protection is structural (one call, no
   retries, trial request IDs). Coalescing identical in-flight prompts across users was
   rejected: sharing a response between users would itself be a privacy leak.

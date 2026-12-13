@@ -23,6 +23,12 @@ export type AiErrorCategory =
   | 'auth'
   /** The provider rejected the request shape (HTTP 400/404/422). */
   | 'invalid_request'
+  /**
+   * The provider explicitly rejected the requested structured-output
+   * format (the JSON schema / response_format), and nothing else. The
+   * only failure a caller may answer with a simpler format retry.
+   */
+  | 'response_format_rejected'
   /** The provider could not fetch or decode the image. */
   | 'image_unreadable'
   /** Provider 5xx or an unreadable success body. */

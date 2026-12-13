@@ -144,6 +144,13 @@ for (const c of FEATURE_CASES) describe(c.id, () => {
     expect(providerCalls()).toBe(0);
   });
 
+  it('malformed disable switch: fails closed (500, config error) before any provider call', async () => {
+    const { res } = await run(c, 'success', memberEnv({ [featureEnvKey(c.feature, 'DISABLED')]: 'yes' }));
+    expect(res.status).toBe(500);
+    expect(providerCalls()).toBe(0);
+    expect(logs.some((l) => l.includes(`key=${featureEnvKey(c.feature, 'DISABLED')}`))).toBe(true);
+  });
+
   it('missing credential: 500 before any provider call', async () => {
     const env = memberEnv();
     delete env.OPENAI_API_KEY;
@@ -188,12 +195,208 @@ describe('meal-plan json_schema fallback (the one deliberate second call)', () =
     expectNoMarkersLogged();
   });
 
-  it('does NOT retry after a 5xx, rate limit, network error or timeout', async () => {
-    for (const mode of ['upstream-500', 'rate-limit', 'network'] as const) {
+  it('does NOT retry after any other failure: model, context length, temperature, 5xx, rate limit, network, timeout', async () => {
+    const modes: ProviderMode[] = [
+      'model-400',
+      'context-400',
+      'temperature-400',
+      'upstream-500',
+      'rate-limit',
+      'network',
+      'hang'
+    ];
+    for (const mode of modes) {
       fetchSpy.mockReset();
       const { res } = await run(mealPlan, mode);
       expect(res.status).toBe(500);
       expect(providerCalls()).toBe(1);
     }
+    expectNoMarkersLogged();
+  });
+
+  it('the retry shares the first attempt\'s deadline (no fresh budget)', async () => {
+    // Date too: the shared deadline is computed from Date.now().
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+    let n = 0;
+    fetchSpy.mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
+      n++;
+      if (n === 1) {
+        // The schema rejection arrives after 1.5s of a 2s budget...
+        await new Promise((r) => setTimeout(r, 1500));
+        return providerFetch('schema-400', mealPlan.goodOutput)(input, init);
+      }
+      // ...and the retry hangs: it must be cut off at the ORIGINAL 2s.
+      return providerFetch('hang', mealPlan.goodOutput)(input, init);
+    });
+    const { POST } = await mealPlan.load();
+    let settled = false;
+    const pending = Promise.resolve(
+      POST(makeEvent(mealPlan, memberEnv({ AI_MEAL_PLAN_TIMEOUT_MS: '2000' })))
+    ).then((r) => {
+      settled = true;
+      return r;
+    });
+    await vi.advanceTimersByTimeAsync(1999);
+    expect(providerCalls()).toBe(2);
+    expect(settled).toBe(false);
+    await vi.advanceTimersByTimeAsync(2);
+    const res = await pending;
+    expect(res.status).toBe(500);
+    expect(logs.some((l) => l.includes('feature=meal-plan') && l.includes('outcome=timeout'))).toBe(true);
+  });
+
+  it('skips the retry when the budget is already spent', async () => {
+    // Date too: the shared deadline is computed from Date.now().
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+    fetchSpy.mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
+      // A slow provider that ignores its abort signal and would only
+      // deliver the schema rejection at 1.5s, past the 1s budget.
+      await new Promise((r) => setTimeout(r, 1500));
+      return providerFetch('schema-400', mealPlan.goodOutput)(input, init);
+    });
+    const { POST } = await mealPlan.load();
+    const pending = Promise.resolve(POST(makeEvent(mealPlan, memberEnv({ AI_MEAL_PLAN_TIMEOUT_MS: '1000' }))));
+    await vi.advanceTimersByTimeAsync(2000);
+    const res = await pending;
+    expect(res.status).toBe(500);
+    expect(providerCalls()).toBe(1);
+  });
+
+  it('skips the retry when the request was cancelled', async () => {
+    const controller = new AbortController();
+    fetchSpy.mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
+      // The client disconnects while the (rejecting) first call is in flight.
+      controller.abort();
+      return providerFetch('schema-400', mealPlan.goodOutput)(input, init);
+    });
+    const { POST } = await mealPlan.load();
+    const event = makeEvent(mealPlan, memberEnv());
+    const request = new Request(event.request, { signal: controller.signal });
+    const res = await POST({ ...event, request });
+    expect(res.status).toBe(500);
+    expect(providerCalls()).toBe(1);
+  });
+});
+
+// ─── Logging paths beyond the model call ──────────────────────────────
+
+/** A relay that accepts every EVENT (and AUTH) with OK — no network. */
+class FakeRelaySocket {
+  static urls: string[] = [];
+  onopen: (() => void) | null = null;
+  onmessage: ((msg: { data: string }) => void) | null = null;
+  onerror: (() => void) | null = null;
+  onclose: (() => void) | null = null;
+  constructor(url: string) {
+    FakeRelaySocket.urls.push(url);
+    queueMicrotask(() => this.onopen?.());
+  }
+  send(raw: string) {
+    const [type, payload] = JSON.parse(raw);
+    if (type === 'EVENT' || type === 'AUTH') {
+      queueMicrotask(() => this.onmessage?.({ data: JSON.stringify(['OK', payload.id, true, '']) }));
+    }
+  }
+  close() {}
+}
+
+describe('recipe import: failed URL fetches log no hostname, URL or exception text', () => {
+  const publicCase = FEATURE_CASES.find((c) => c.id === 'recipe-extract (url, public)')!;
+  const failures: [string, () => Response | Promise<Response>][] = [
+    ['upstream 403', () => new Response(`blocked ${MARK.upstream}`, { status: 403 })],
+    ['upstream 404', () => new Response('', { status: 404 })],
+    [
+      'network failure',
+      () => {
+        throw new TypeError(`getaddrinfo ENOTFOUND ${MARK.host}`);
+      }
+    ]
+  ];
+  for (const [label, page] of failures) {
+    it(label, async () => {
+      fetchSpy.mockImplementation(async (input: RequestInfo | URL) => {
+        if (String(input).startsWith('https://api.openai.com/')) throw new Error('unreachable');
+        return page();
+      });
+      const { POST } = await publicCase.load();
+      const event = makeEvent(publicCase, memberEnv());
+      const request = new Request(event.request.url, {
+        method: 'POST',
+        body: JSON.stringify({ url: `https://${MARK.host}/${MARK.url}?token=${MARK.prompt}` })
+      });
+      const res = await POST({ ...event, request });
+      // Mobile contract: URL-fetch failures stay 400 with a code.
+      expect(res.status).toBe(400);
+      expect(typeof (await res.json()).code).toBe('string');
+      expect(providerCalls()).toBe(0);
+      expectNoMarkersLogged();
+      const line = logs.find((l) => l.includes('[parseRecipe] URL fetch failed'));
+      expect(line).toBeDefined();
+      if (label.startsWith('upstream')) expect(line).toContain('upstreamStatus');
+    });
+  }
+});
+
+describe('Nourish publishing: the real publisher, mocked relay I/O', () => {
+  const scoreCase = FEATURE_CASES.find((c) => c.id === 'nourish-score')!;
+  const publishBody = () => ({
+    ...(scoreCase.body() as Record<string, unknown>),
+    recipePubkey: MARK.recipePubkey,
+    recipeDTag: MARK.recipeId,
+    contentHash: 'c'.repeat(64),
+    title: 'Stew',
+    reason: MARK.reason
+  });
+  // A throwaway service key (hex). Synthetic; signs only fake relay traffic.
+  const SERVICE_KEY = '1'.repeat(64);
+
+  beforeEach(() => {
+    FakeRelaySocket.urls = [];
+    vi.stubGlobal('WebSocket', FakeRelaySocket);
+  });
+
+  async function post(load: () => Promise<{ POST: (e: any) => Response | Promise<Response> }>, url: string) {
+    fetchSpy.mockImplementation(providerFetch('success', scoreCase.goodOutput));
+    const { POST } = await load();
+    const request = new Request(url, {
+      method: 'POST',
+      headers: { authorization: 'Nostr synthetic' },
+      body: JSON.stringify(publishBody())
+    });
+    return POST({ request, platform: { env: memberEnv({ NOTIFICATION_PRIVATE_KEY: SERVICE_KEY }) } });
+  }
+
+  it('user scoring: publishes through the relay sockets, logs no recipe identifiers', async () => {
+    const res = await post(scoreCase.load, 'https://zap.cooking/api/nourish');
+    expect(res.status).toBe(200);
+    expect(FakeRelaySocket.urls.length).toBeGreaterThan(0); // the real publisher ran
+    expect(logs.some((l) => l.includes('[Nourish Publisher] Published to'))).toBe(true);
+    expectNoMarkersLogged();
+  });
+
+  it('admin rescore: generic action/outcome only — no admin pubkey, target or reason', async () => {
+    const res = await post(
+      () => import('../../../routes/api/admin/nourish/rescore/+server'),
+      'https://zap.cooking/api/admin/nourish/rescore'
+    );
+    expect(res.status).toBe(200);
+    expect(FakeRelaySocket.urls.length).toBeGreaterThan(0);
+    expect(logs.some((l) => l.includes('[Nourish Rescore] action=rescore outcome=started'))).toBe(true);
+    expect(logs.some((l) => l.includes('[Nourish Rescore] action=rescore outcome=published'))).toBe(true);
+    expectNoMarkersLogged();
+  });
+
+  it('publisher failure (relay socket throws) logs no identifiers or exception text', async () => {
+    vi.stubGlobal(
+      'WebSocket',
+      class {
+        constructor(url: string) {
+          throw new Error(`connect failed ${url} ${MARK.recipeId}`);
+        }
+      }
+    );
+    const res = await post(scoreCase.load, 'https://zap.cooking/api/nourish');
+    expect(res.status).toBe(200); // publish is best-effort on the user route
+    expectNoMarkersLogged();
   });
 });

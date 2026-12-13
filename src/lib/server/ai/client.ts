@@ -166,7 +166,15 @@ export function createAiClient(platform?: AiPlatformLike, options: AiClientOptio
 
       if (request.signal?.aborted) return fail('cancelled', baseMeta());
 
-      const timeoutMs = request.timeoutMs ?? prepared.config.timeoutMs;
+      // One absolute deadline per logical request. A follow-up attempt
+      // inherits the first attempt's deadline instead of a fresh budget.
+      const ownDeadline = started + (request.timeoutMs ?? prepared.config.timeoutMs);
+      const deadlineAt =
+        typeof request.deadlineAt === 'number' ? Math.min(request.deadlineAt, ownDeadline) : ownDeadline;
+      const timeoutMs = deadlineAt - now();
+      const withDeadline = (): AiCallMeta => ({ ...baseMeta(), deadlineAt });
+      if (timeoutMs <= 0) return fail('timeout', withDeadline());
+
       const controller = new AbortController();
       let timedOut = false;
       let rejectAbort: (reason: unknown) => void = () => {};
@@ -211,13 +219,17 @@ export function createAiClient(platform?: AiPlatformLike, options: AiClientOptio
         request.signal?.removeEventListener('abort', onCallerAbort);
       }
 
-      if (controller.signal.aborted && (!outcome.ok || timedOut)) {
-        return fail(timedOut ? 'timeout' : 'cancelled', baseMeta(), outcome);
+      // Timed out, or the caller cancelled. A completion that arrives after
+      // the caller cancelled is still a cancellation: the caller has gone,
+      // so the route must not treat it as a success (and must not charge).
+      if (timedOut) return fail('timeout', withDeadline(), outcome);
+      if (request.signal?.aborted || controller.signal.aborted) {
+        return fail('cancelled', withDeadline(), outcome);
       }
-      if (!outcome.ok) return fail(outcome.category, baseMeta(), outcome);
+      if (!outcome.ok) return fail(outcome.category, withDeadline(), outcome);
 
       const meta: AiCallMeta = {
-        ...baseMeta(),
+        ...withDeadline(),
         httpStatus: outcome.httpStatus,
         ttfbMs: outcome.ttfbMs,
         requestChars: outcome.requestChars

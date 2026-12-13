@@ -23,16 +23,18 @@ import { generateJson, type AiClient, type AiMessage } from '$lib/server/ai';
 
 /**
  * Typed failure thrown inside the URL-fetch path. `code` drives the
- * client-facing response; `message` is the server-log detail and must
- * only ever contain upstream status + hostname — never response bodies
- * or full URLs (Workers Observability is already over-logged).
+ * client-facing response. Only `code` and `upstreamStatus` are ever
+ * logged. `message` is a fixed developer description and never contains
+ * the submitted URL or its hostname (a site a member imports from is
+ * their data, not ours to log).
  */
 export class ExtractError extends Error {
   constructor(
     public readonly code: ExtractErrorCode,
-    logDetail: string
+    description: string,
+    public readonly upstreamStatus?: number
   ) {
-    super(logDetail);
+    super(description);
     this.name = 'ExtractError';
   }
 }
@@ -220,8 +222,8 @@ async function fetchUrlContent(
       });
     } catch {
       // DNS failure, connection refused, TLS error — the site, not the
-      // caller. Log hostname only, never the full URL.
-      throw new ExtractError('SOURCE_UNAVAILABLE', `network failure reaching ${parsed.url.hostname}`);
+      // caller. Nothing about the URL is logged.
+      throw new ExtractError('SOURCE_UNAVAILABLE', 'network failure reaching source');
     }
 
     // 3xx with a Location header → revalidate and loop. Workers
@@ -232,7 +234,8 @@ async function fetchUrlContent(
       if (!location) {
         throw new ExtractError(
           'SOURCE_UNAVAILABLE',
-          `redirect without Location (${response.status}) from ${parsed.url.hostname}`
+          'redirect without Location',
+          response.status
         );
       }
       // Resolve relative Location against the current URL before
@@ -243,7 +246,8 @@ async function fetchUrlContent(
       } catch {
         throw new ExtractError(
           'SOURCE_UNAVAILABLE',
-          `invalid redirect Location from ${parsed.url.hostname}`
+          'invalid redirect Location',
+          response.status
         );
       }
       continue;
@@ -252,7 +256,8 @@ async function fetchUrlContent(
     if (!response.ok) {
       throw new ExtractError(
         upstreamStatusToCode(response.status),
-        `upstream ${response.status} from ${parsed.url.hostname}`
+        'upstream error status',
+        response.status
       );
     }
 
@@ -426,15 +431,17 @@ export async function parseRecipe(ai: AiClient, input: ParseInput): Promise<Pars
     try {
       urlContent = await fetchUrlContent(input.url);
     } catch (err) {
-      // The client gets the mapped code + neutral copy; the underlying
-      // reason (upstream status + hostname only) stays server-side.
+      // The client gets the mapped code + neutral copy. The log gets the
+      // normalized code and the upstream HTTP status when there is one:
+      // never the URL, its hostname, or an exception message.
       // Status is pinned to 400 — Android/iOS branch on the numeric
       // status and only body-parse in their 400 branch; re-taxonomy is
       // a separate mobile-coordinated change.
       const code = err instanceof ExtractError ? err.code : 'SOURCE_UNAVAILABLE';
+      const upstreamStatus = err instanceof ExtractError ? err.upstreamStatus : undefined;
       console.warn('[parseRecipe] URL fetch failed', {
         code,
-        detail: err instanceof Error ? err.message : 'unknown'
+        ...(upstreamStatus === undefined ? {} : { upstreamStatus })
       });
       return { ok: false, status: 400, error: EXTRACT_ERROR_FALLBACK[code], code };
     }

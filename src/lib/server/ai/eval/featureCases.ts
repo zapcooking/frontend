@@ -23,6 +23,12 @@ export const MARK = {
   output: 'ZCPRIV-OUTPUT-7f3a',
   upstream: 'ZCPRIV-UPSTREAM-7f3a',
   key: 'sk-ZCPRIV-KEY-7f3a',
+  // A hostname a member submitted for import.
+  host: 'zcpriv-host-7f3a.example',
+  // A recipe identifier (d-tag) and a free-text admin reason.
+  recipeId: 'zcpriv-recipe-dtag-7f3a',
+  recipePubkey: '7f3b'.repeat(16),
+  reason: 'ZCPRIV-ADMIN-REASON-7f3a',
   // A pubkey-shaped marker: the verified identity the mocks hand back.
   pubkey: '7f3a'.repeat(16)
 } as const;
@@ -304,6 +310,9 @@ export type ProviderMode =
   | 'upstream-500'
   | 'image-400'
   | 'schema-400'
+  | 'model-400'
+  | 'context-400'
+  | 'temperature-400'
   | 'rate-limit'
   | 'malformed'
   | 'empty'
@@ -344,8 +353,8 @@ export function providerFetch(
     if (!url.startsWith('https://api.openai.com/')) {
       return new Response(SYNTHETIC_PAGE, { status: 200, headers: { 'content-type': 'text/html' } });
     }
-    const upstreamError = (message: string, code = 'server_error') => ({
-      error: { message: `${MARK.upstream} ${message}`, code }
+    const upstreamError = (message: string, code: string | null = 'server_error', param: string | null = null) => ({
+      error: { message: `${MARK.upstream} ${message}`, type: 'invalid_request_error', code, param }
     });
     switch (mode) {
       case 'success':
@@ -354,8 +363,31 @@ export function providerFetch(
         return jsonResponse(500, upstreamError(`failed on "${MARK.prompt}"`));
       case 'image-400':
         return jsonResponse(400, upstreamError(`Error while downloading https://img.example/${MARK.url}.jpg`, 'invalid_image_url'));
+      // Shaped like OpenAI's real errors: the structured `param` / `code`
+      // fields are what the adapter classifies on.
       case 'schema-400':
-        return jsonResponse(400, upstreamError('Invalid schema for response_format', 'invalid_request_error'));
+        return jsonResponse(
+          400,
+          upstreamError("Invalid schema for response_format 'generated_meal_plan'", null, 'response_format')
+        );
+      case 'model-400':
+        return jsonResponse(400, upstreamError('The model `gpt-x` does not exist', 'model_not_found', 'model'));
+      case 'context-400':
+        // Mentions json_schema in the text on purpose: the structured
+        // fields must win over the message.
+        return jsonResponse(
+          400,
+          upstreamError(
+            "This model's maximum context length is 128000 tokens (json_schema included)",
+            'context_length_exceeded',
+            'messages'
+          )
+        );
+      case 'temperature-400':
+        return jsonResponse(
+          400,
+          upstreamError("Unsupported value: 'temperature' does not support 0.4", 'unsupported_value', 'temperature')
+        );
       case 'rate-limit':
         return jsonResponse(429, upstreamError('Rate limit reached', 'rate_limit_exceeded'));
       case 'malformed':

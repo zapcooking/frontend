@@ -29,6 +29,7 @@ import type {
 } from './types';
 import { computeMacrosAndLabels } from './macros';
 import { generateJson, type AiClient } from '$lib/server/ai';
+import { hasValidCoreScores } from './scoreSheet';
 
 // ─── Prompt template (v4) ───────────────────────────────────
 
@@ -345,11 +346,11 @@ export async function runScoringPipeline(
 		return { ok: false, status: 500, error: 'Failed to analyze recipe. Please try again.' };
 	}
 
-	// Only a JSON object can be a score sheet. `null`, a bare number or
-	// an array used to fall through to all-zero scores (or a TypeError);
-	// treat them as the unparseable output they are, so nothing all-zero
-	// is ever published.
-	if (!result.value || typeof result.value !== 'object' || Array.isArray(result.value)) {
+	// A score sheet needs all eight core dimensions with real scores
+	// (0 included). `{}`, an unrelated object or a partial sheet used to
+	// clamp to zeros and publish; it is now the parse error it is, and
+	// callers (user compute, admin rescore) never reach the publisher.
+	if (!hasValidCoreScores(result.value)) {
 		return { ok: false, status: 500, error: 'Failed to parse analysis. Please try again.' };
 	}
 	// `any` as before: every field below is read defensively.

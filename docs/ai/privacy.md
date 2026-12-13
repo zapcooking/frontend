@@ -63,11 +63,15 @@ it holds no reference to the request, response or provider body.
 
 ### What was kept (and why; see founder decisions)
 
-- `parseRecipe` URL-fetch failures log **upstream status + hostname** (never path, query or
-  body). An earlier deliberate decision, pinned by a test; useful for "which sites block
-  us". The hostname is part of a user-supplied URL, so this needs a founder call.
-- `/api/admin/nourish/rescore` logs the **admin's pubkey, the target d-tag and the reason**:
-  an admin audit trail, not user content.
+- `parseRecipe` URL-fetch failures log the **normalized error code and upstream HTTP
+  status** only. (Phase 1 review removed the hostname and the exception message: the
+  hostname is part of a member-submitted URL.)
+- `/api/admin/nourish/rescore` logs a **generic action and outcome** (`action=rescore
+  outcome=started|published|publish_failed`, macros yes/omitted, label count). Review
+  removed the admin pubkey, recipe d-tag and free-text reason; there is no restricted
+  audit log in the codebase to move them to, and none was built.
+- The Nourish publisher logs **relay success counts** only, and failures via
+  `safeErrorSummary` (no recipe identifiers, no exception objects).
 - NIP-98 rejection **reason codes**, KV-binding warnings, meal-plan validation **codes**,
   Nourish macro-omission **reasons**: fixed strings, no user data.
 

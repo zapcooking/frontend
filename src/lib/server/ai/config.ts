@@ -10,8 +10,10 @@
  * first, then `$env/dynamic/private`, the same precedence the routes
  * always used for OPENAI_API_KEY):
  *
- *   AI_DISABLED=true                  every AI feature off
- *   AI_<FEATURE>_DISABLED=true        one feature off
+ *   AI_DISABLED=true|false            every AI feature off / no-op
+ *   AI_<FEATURE>_DISABLED=true|false  one feature off / no-op
+ *     (only `true` or `false`, case-insensitive; any other non-empty
+ *     value is a configuration error and fails closed)
  *   AI_<FEATURE>_MODEL=<model id>     model override
  *   AI_<FEATURE>_PROVIDER=<provider>  provider override (only "openai" exists)
  *   AI_<FEATURE>_TIMEOUT_MS=<ms>      timeout override, 1000–300000
@@ -86,8 +88,17 @@ export function featureEnvKey(feature: AiFeature, suffix: string): string {
   return `AI_${feature.toUpperCase().replace(/-/g, '_')}_${suffix}`;
 }
 
-function isTrue(value: string | undefined): boolean {
-  return value?.trim().toLowerCase() === 'true';
+/**
+ * A disable switch: unset/empty → not disabled; `true` / `false`
+ * (case-insensitive) → as written; anything else → invalid. An operator
+ * who typed `yes`, `1` or `off` meant *something*, and guessing which
+ * could leave a feature on that they meant to switch off.
+ */
+function readSwitch(value: string | undefined): 'on' | 'off' | 'invalid' {
+  const v = value?.trim().toLowerCase();
+  if (!v || v === 'false') return 'off';
+  if (v === 'true') return 'on';
+  return 'invalid';
 }
 
 export type ConfigResolution =
@@ -102,8 +113,10 @@ export function resolveFeatureConfig(feature: AiFeature, read: AiEnvReader): Con
   const defaults = AI_FEATURE_DEFAULTS[feature];
   if (!defaults) return { ok: false, category: 'not_configured' };
 
-  if (isTrue(read('AI_DISABLED')) || isTrue(read(featureEnvKey(feature, 'DISABLED')))) {
-    return { ok: false, category: 'disabled' };
+  for (const key of ['AI_DISABLED', featureEnvKey(feature, 'DISABLED')]) {
+    const state = readSwitch(read(key));
+    if (state === 'invalid') return { ok: false, category: 'not_configured', invalidKey: key };
+    if (state === 'on') return { ok: false, category: 'disabled' };
   }
 
   let provider = defaults.provider;

@@ -37,6 +37,7 @@ import { json, type RequestHandler } from '@sveltejs/kit';
 import { NOURISH_CACHE_VERSION, NOURISH_PROMPT_VERSION, computeOverallScore } from '$lib/nourish/types';
 import { authenticateNourish, requireMembership } from '../membershipCheck';
 import { createAiClient, generateJson, safeErrorSummary, type AiMessage } from '$lib/server/ai';
+import { hasValidCoreScores } from '$lib/nourish/scoreSheet';
 
 const SCAN_PROMPT = `You are a food analysis assistant for a cooking platform. Analyze the following food description and return nine food scores: eight Nourish health dimensions, and one Audience appeal dimension.
 
@@ -298,8 +299,9 @@ export const POST: RequestHandler = async ({ request, platform }) => {
 			);
 		}
 
-		// Only an object is a score sheet (see scoringEngine.server.ts).
-		if (!result.value || typeof result.value !== 'object' || Array.isArray(result.value)) {
+		// All eight core dimensions with real scores, or it's unparseable
+		// (see $lib/nourish/scoreSheet.ts).
+		if (!hasValidCoreScores(result.value)) {
 			return json(
 				{ success: false, error: 'Failed to parse analysis. Please try again.' },
 				{ status: 500 }

@@ -85,7 +85,20 @@ describe('error classification', () => {
     [400, { error: { code: 'invalid_image_format', message: 'x' } }, 'image_unreadable'],
     [400, { error: { message: 'Error while downloading https://private.example/a.jpg' } }, 'image_unreadable'],
     [400, { error: { message: 'Invalid image data' } }, 'image_unreadable'],
-    [400, { error: { message: 'Invalid schema for response_format' } }, 'invalid_request'],
+    // Explicit structured-output rejections (structured fields first).
+    [400, { error: { message: 'Invalid schema', param: 'response_format', code: null } }, 'response_format_rejected'],
+    [400, { error: { message: 'x', param: 'response_format.json_schema.schema' } }, 'response_format_rejected'],
+    [400, { error: { message: 'x', code: 'invalid_json_schema' } }, 'response_format_rejected'],
+    // Message fallback only when the provider sent neither param nor code.
+    [400, { error: { message: "Invalid schema for response_format 'plan'" } }, 'response_format_rejected'],
+    // Everything else stays invalid_request — never a retry trigger.
+    [400, { error: { message: 'model gpt-x not found', param: 'model', code: 'model_not_found' } }, 'invalid_request'],
+    [400, { error: { message: 'max context length (json_schema)', param: 'messages', code: 'context_length_exceeded' } }, 'invalid_request'],
+    [400, { error: { message: 'context_length_exceeded with response_format', code: 'context_length_exceeded' } }, 'invalid_request'],
+    [400, { error: { message: "response_format does not support temperature", param: 'temperature', code: 'unsupported_value' } }, 'invalid_request'],
+    [400, { error: { message: 'Invalid schema for response_format' }, unrelated: true }, 'response_format_rejected'],
+    [422, { error: { message: 'x', param: 'response_format' } }, 'invalid_request'],
+    [400, { error: { message: 'bad request' } }, 'invalid_request'],
     [404, { error: { message: 'model not found' } }, 'invalid_request'],
     [401, {}, 'auth'],
     [403, null, 'auth'],

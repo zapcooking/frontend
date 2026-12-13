@@ -72,6 +72,13 @@ export interface AiRequest {
   responseFormat?: AiResponseFormat;
   /** Overrides the feature's configured timeout for this one call. */
   timeoutMs?: number;
+  /**
+   * Absolute deadline (epoch ms) shared with an earlier attempt. A
+   * follow-up call (e.g. meal-plan's json_object retry) passes the first
+   * call's `meta.deadlineAt`, so both attempts together never exceed the
+   * original budget. If it has already passed, no request is made.
+   */
+  deadlineAt?: number;
   /** Caller cancellation (e.g. the client disconnected). */
   signal?: AbortSignal;
 }
@@ -93,6 +100,8 @@ export interface AiCallMeta {
   provider?: AiProviderId;
   model?: string;
   durationMs: number;
+  /** The absolute deadline this call ran under (epoch ms). */
+  deadlineAt?: number;
   /** Time until the provider's response headers arrived (non-streaming). */
   ttfbMs?: number;
   /** Size of the serialized provider request body, in characters. */

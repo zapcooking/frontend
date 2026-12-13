@@ -237,8 +237,11 @@ export const POST: RequestHandler = async ({ request, platform }) => {
     }
 
     const isComment = mode === 'comment';
+    // `request.signal`: a disconnect mid-inference aborts the provider
+    // call and comes back `cancelled`, which never reaches spendCredit.
     const result = await ai.generate({
       feature: 'note-review',
+      signal: request.signal,
       messages: [
         {
           role: 'system',
@@ -326,6 +329,12 @@ export const POST: RequestHandler = async ({ request, platform }) => {
 
     // Spend a purchased credit only on a successful draft — NOT_FOOD,
     // IMAGE_UNREADABLE, and API failures all return before this line.
+    // The member disconnected after the draft was generated: nobody will
+    // see it, so nobody pays for it.
+    if (request.signal.aborted) {
+      return json({ ok: false, error: 'Request cancelled.' }, { status: 499 });
+    }
+
     let creditsRemaining: number | undefined;
     if (creditGranted) {
       try {

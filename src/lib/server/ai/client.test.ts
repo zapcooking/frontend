@@ -288,3 +288,60 @@ describe('logging', () => {
     expect(a.meta.requestId).not.toBe(b.meta.requestId);
   });
 });
+
+describe('shared deadline', () => {
+  it('a deadline that has already passed makes no provider request', async () => {
+    const { adapter, send } = fakeAdapter(async () => ok());
+    const result = await client({ OPENAI_API_KEY: 'k' }, adapter).generate({
+      ...REQ,
+      deadlineAt: Date.now() - 1
+    });
+    expect(!result.ok && result.error.category).toBe('timeout');
+    expect(send).not.toHaveBeenCalled();
+  });
+
+  it('an inherited deadline shortens the budget below the feature default', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+    const { adapter } = fakeAdapter(() => new Promise<ProviderOutcome>(() => {}));
+    let settled = false;
+    const pending = client({ OPENAI_API_KEY: 'k' }, adapter)
+      .generate({ ...REQ, deadlineAt: Date.now() + 500 })
+      .then((r) => {
+        settled = true;
+        return r;
+      });
+    await vi.advanceTimersByTimeAsync(499);
+    expect(settled).toBe(false);
+    await vi.advanceTimersByTimeAsync(2);
+    const result = await pending;
+    expect(!result.ok && result.error.category).toBe('timeout');
+  });
+
+  it('reports the deadline it ran under, for a follow-up attempt to inherit', async () => {
+    const { adapter } = fakeAdapter(async () => ({ ok: false, category: 'response_format_rejected', requestChars: 1 }));
+    const before = Date.now();
+    const result = await client({ OPENAI_API_KEY: 'k' }, adapter).generate(REQ);
+    expect(result.meta.deadlineAt).toBeGreaterThanOrEqual(before + 45_000);
+    expect(result.meta.deadlineAt).toBeLessThanOrEqual(Date.now() + 45_000);
+  });
+});
+
+describe('cancellation race', () => {
+  it('a completion that arrives after the caller cancelled is reported as cancelled', async () => {
+    const controller = new AbortController();
+    const { adapter } = fakeAdapter(async (call) => {
+      // The provider finishes, but only after the caller has gone (an
+      // adapter that ignores its signal; the race can't pre-empt it in
+      // the same tick).
+      controller.abort();
+      expect(call.signal.aborted).toBe(true);
+      return ok('LATE');
+    });
+    const result = await client({ OPENAI_API_KEY: 'k' }, adapter).generate({
+      ...REQ,
+      signal: controller.signal
+    });
+    expect(result.ok).toBe(false);
+    if (!result.ok) expect(result.error.category).toBe('cancelled');
+  });
+});

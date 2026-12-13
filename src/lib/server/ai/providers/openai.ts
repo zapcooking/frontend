@@ -72,12 +72,40 @@ export function buildOpenAiBody(call: Omit<ProviderCall, 'credential' | 'signal'
 // relied on, moved here unchanged.
 const IMAGE_ERROR_MESSAGE_RE = /downloading|image_url|unsupported image|invalid image/i;
 
+// Structured codes OpenAI uses for a schema / response_format rejection.
+const RESPONSE_FORMAT_CODES = new Set([
+  'invalid_json_schema',
+  'invalid_schema',
+  'json_schema_invalid',
+  'response_format_unsupported',
+  'unsupported_response_format'
+]);
+
+/**
+ * Is this 400 an explicit rejection of the requested output format, and
+ * only that? Decided from the structured `param` / `code` fields. The
+ * message is consulted only when the provider sent neither, and then
+ * only for an unambiguous `response_format` / `json_schema` mention.
+ * An error that names any OTHER parameter (model, messages, temperature,
+ * max_tokens…) is never a format rejection, whatever its message says.
+ */
+function isResponseFormatRejection(code: string, param: string, message: string): boolean {
+  if (param) return param === 'response_format' || param.startsWith('response_format.');
+  if (code) return RESPONSE_FORMAT_CODES.has(code);
+  return /\b(response_format|json_schema)\b/.test(message);
+}
+
 /** Map a non-2xx response to a category. Reads, never retains, the body. */
 export function classifyOpenAiError(status: number | undefined, body: unknown): AiErrorCategory {
-  const err = (body as { error?: { code?: unknown; message?: unknown } } | null)?.error;
+  const err = (body as { error?: { code?: unknown; message?: unknown; param?: unknown } } | null)
+    ?.error;
   const code = typeof err?.code === 'string' ? err.code : '';
   const message = typeof err?.message === 'string' ? err.message : '';
+  const param = typeof err?.param === 'string' ? err.param : '';
   if (code.includes('image') || IMAGE_ERROR_MESSAGE_RE.test(message)) return 'image_unreadable';
+  if (status === 400 && isResponseFormatRejection(code, param, message)) {
+    return 'response_format_rejected';
+  }
   if (status === 401 || status === 403) return 'auth';
   if (status === 429) return 'rate_limited';
   if (status === 408) return 'timeout';

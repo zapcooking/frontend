@@ -255,8 +255,13 @@ export const POST: RequestHandler = async ({ request, platform }) => {
     // One provider call (45s feature timeout, no retry). A failure here
     // leaves `completed` false, so the finally block releases any trial
     // reservation — a failed or timed-out reply never spends a sample.
+    // `request.signal`: if the client disconnects mid-inference the
+    // provider call is aborted and the result is `cancelled`, so the
+    // trial reservation is released below. (Fires on Cloudflare only
+    // with request-signal support enabled; see docs/ai/architecture.md.)
     const result = await ai.generate({
       feature: 'cheffy-chat',
+      signal: request.signal,
       messages,
       // Previews stay useful but intentionally lighter than full depth.
       maxOutputTokens: experienceGranted ? EXPERIENCE_MAX_TOKENS : 2048,
@@ -277,6 +282,12 @@ export const POST: RequestHandler = async ({ request, platform }) => {
         { ok: false, error: 'Cheffy went quiet for a second. Please try again.' },
         { status: 500 }
       );
+    }
+
+    // Gone before we could answer: don't spend a sample on a reply nobody
+    // receives. `completed` stays false, so `finally` releases it.
+    if (request.signal.aborted) {
+      return json({ ok: false, error: 'Request cancelled.' }, { status: 499 });
     }
 
     let trial: { remaining: number; limit: number } | undefined;

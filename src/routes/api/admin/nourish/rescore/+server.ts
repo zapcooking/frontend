@@ -22,7 +22,7 @@
  *     tags: string[],
  *     servings: string,
  *     contentHash: string,     // hex-64 — admin UI computes client-side
- *     reason?: string          // optional admin note, logged but not persisted
+ *     reason?: string          // optional admin note; accepted, not logged or persisted
  *   }
  *
  * Success response:
@@ -100,8 +100,8 @@ export const POST: RequestHandler = async ({ request, platform }) => {
 			ingredients,
 			tags,
 			servings,
-			contentHash,
-			reason
+			contentHash
+			// `reason` (optional admin note) is accepted and ignored.
 		} = body ?? {};
 
 		// Request validation. Admin endpoint requires the publish
@@ -128,15 +128,11 @@ export const POST: RequestHandler = async ({ request, platform }) => {
 			);
 		}
 
-		// Optional audit-trail context; logged, not persisted. Keeps the
-		// happy-path admin action greppable in Workers logs.
-		if (typeof reason === 'string' && reason.length > 0) {
-			console.log(
-				`[Nourish Rescore] admin=${auth.pubkey} target=${recipeDTag.trim()} reason=${reason.slice(0, 200)}`
-			);
-		} else {
-			console.log(`[Nourish Rescore] admin=${auth.pubkey} target=${recipeDTag.trim()}`);
-		}
+		// Standard logs record the action only. No admin pubkey, recipe
+		// target or free-text reason: there is no restricted audit sink in
+		// this codebase, and general Workers logs are not one. (The admin
+		// signature is still verified above; accountability lives there.)
+		console.log('[Nourish Rescore] action=rescore outcome=started');
 
 		// Run the shared scoring pipeline — same implementation as the
 		// user compute endpoint.
@@ -186,7 +182,7 @@ export const POST: RequestHandler = async ({ request, platform }) => {
 				updatedAt
 			});
 			console.log(
-				`[Nourish Rescore] publish ${published ? 'succeeded' : 'failed'} for ${recipeDTag.trim()} macros=${macros ? 'yes' : 'omitted'} labels=${labels.length}`
+				`[Nourish Rescore] action=rescore outcome=${published ? 'published' : 'publish_failed'} macros=${macros ? 'yes' : 'omitted'} labels=${labels.length}`
 			);
 		} catch (err) {
 			console.error('[Nourish Rescore] publish error:', safeErrorSummary(err));

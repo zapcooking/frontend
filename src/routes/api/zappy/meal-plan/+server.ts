@@ -210,6 +210,7 @@ async function generatePlan(
     days: string[];
     slots: string[];
     candidateAs: string[];
+    signal?: AbortSignal;
   }
 ): Promise<{ ok: true; plan: unknown } | { ok: false; error: string }> {
   const messages: AiMessage[] = [
@@ -217,7 +218,13 @@ async function generatePlan(
     { role: 'user', content: opts.userPrompt }
   ];
   const schema = jsonSchemaFor(opts.days, opts.slots, opts.candidateAs);
-  const base = { feature: 'meal-plan' as const, messages, maxOutputTokens: MAX_TOKENS, temperature: 0.4 };
+  const base = {
+    feature: 'meal-plan' as const,
+    messages,
+    maxOutputTokens: MAX_TOKENS,
+    temperature: 0.4,
+    signal: opts.signal
+  };
 
   let result = await generateJson(ai, {
     ...base,
@@ -228,13 +235,20 @@ async function generatePlan(
       schema: schema.schema
     }
   });
-  // Fall back to json_object ONLY when the provider rejected the request
-  // shape (the strict schema). Phase 1 narrowed this from "any non-OK":
-  // retrying after a timeout, rate limit or 5xx was a second paid call
-  // that was likely to fail the same way.
-  if (!result.ok && result.error.category === 'invalid_request') {
+  // Fall back to json_object ONLY when the provider explicitly rejected
+  // the schema / response_format. Any other failure — unknown model,
+  // context length, bad temperature, rate limit, 5xx, network, timeout,
+  // cancellation — is answered once, never retried: a second paid call
+  // would fail the same way. The retry shares the first attempt's
+  // deadline (`deadlineAt`) and signal, and the client makes no request
+  // at all if that budget is spent or the caller has gone.
+  if (!result.ok && result.error.category === 'response_format_rejected') {
     console.warn('[Cheffy meal-plan] json_schema rejected, falling back to json_object');
-    result = await generateJson(ai, { ...base, responseFormat: { type: 'json_object' } });
+    result = await generateJson(ai, {
+      ...base,
+      responseFormat: { type: 'json_object' },
+      deadlineAt: result.meta.deadlineAt
+    });
   }
 
   if (!result.ok) {
@@ -350,7 +364,8 @@ export const POST: RequestHandler = async ({ request, getClientAddress, platform
       userPrompt: buildUserPrompt(generationRequest),
       days: [...new Set(targets.map((t) => t.day))],
       slots: targetSlots,
-      candidateAs: generationRequest.candidates.map((c) => c.a)
+      candidateAs: generationRequest.candidates.map((c) => c.a),
+      signal: request.signal
     });
     if (!result.ok) {
       return json({ ok: false, error: result.error }, { status: 500 });

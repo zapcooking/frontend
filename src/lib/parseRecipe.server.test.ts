@@ -219,13 +219,16 @@ describe('parseRecipe URL error taxonomy (status frozen at 400, code varies)', (
     expect(openAiCalls).toHaveLength(0);
   });
 
-  it('logs upstream status + hostname only — no path, no body', async () => {
+  it('logs the normalized code + upstream status only — no hostname, path or body', async () => {
+    // Phase 1 review: the hostname is part of a member-submitted URL, so
+    // it no longer reaches the logs (this test used to require it).
     mockTarget(() => new Response('SECRET-UPSTREAM-BODY', { status: 403 }));
     await parseRecipe(AI, { type: 'url', url: 'https://example.com/secret-path?token=abc' });
     expect(warnSpy).toHaveBeenCalledTimes(1);
     const logged = JSON.stringify(warnSpy.mock.calls[0]);
-    expect(logged).toContain('example.com');
+    expect(logged).toContain('SOURCE_BLOCKED');
     expect(logged).toContain('403');
+    expect(logged).not.toContain('example.com');
     expect(logged).not.toContain('secret-path');
     expect(logged).not.toContain('token=abc');
     expect(logged).not.toContain('SECRET-UPSTREAM-BODY');

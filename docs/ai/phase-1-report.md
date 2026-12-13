@@ -69,17 +69,29 @@ integrations exist in the repo (full inventory in [architecture.md](./architectu
 
 ### Intentional behavior changes (all on failure paths)
 
-1. **Meal-plan fallback** retries with `json_object` only after an `invalid_request`
-   (400/404/422). Before, it retried after any non-OK response, including timeouts, 429s
-   and 5xx: a second paid call likely to fail the same way.
+1. **Meal-plan fallback** retries with `json_object` only after an explicit
+   `response_format_rejected` (classified from OpenAI's structured `error.param` /
+   `error.code`; the upstream body is never logged). Unknown model, context length,
+   temperature, 429, 5xx, network, timeout and cancellation make exactly one call. Both
+   attempts share one absolute deadline; no retry if it's spent or the caller has gone.
+   Before, it retried after any non-OK response.
 2. **New timeouts** on the eight features that had none (30–90s).
-3. **Nourish (score and scan):** a model output that parses but isn't a JSON object (`null`,
-   a number, an array) is now "Failed to parse analysis" (500). Before, it either threw or
-   produced **all-zero scores that were published**.
+3. **Nourish (score, scan, admin rescore):** output must contain all eight core
+   dimensions, each with a finite score in 0–10 (0 is valid), before an overall score is
+   computed (`$lib/nourish/scoreSheet.ts`). `{}`, unrelated objects, partial sheets,
+   string or out-of-range scores, `null`, numbers and arrays are now "Failed to parse
+   analysis" (500) and never reach the publisher. Before, they produced **all-zero
+   scores that were published**.
 4. **Network/timeout errors** in pantry scan, meal plan, ask-photo, note-review and Nourish scan
    now return the route's normal "couldn't analyze" message rather than the raw exception
    text (e.g. `fetch failed`). Status codes are unchanged.
-5. **Disabled feature → 503** (new switch; no effect unless set).
+5. **Disabled feature → 503** (new switch; no effect unless set). Disable switches accept
+   only `true`/`false`; any other value is a config error and fails closed (500).
+6. **Disconnects:** note review, Cheffy chat and meal-plan pass `request.signal`; a
+   cancelled call (including a completion that lands after the cancel) answers 499/500
+   without spending a credit or trial. Inert on Cloudflare today (see §9).
+7. **Logs:** recipe-import failures log code + upstream status only; Nourish publisher and
+   admin rescore logs carry no recipe identifiers, admin pubkey or reason.
 6. Logging changes listed in [privacy.md](./privacy.md).
 
 ## 5. Privacy improvements
@@ -177,9 +189,10 @@ involved. After deploy, AI can be switched off without a code change with
 | Confidential inference (Tinfoil) | ⚠️ needs an attestation-verifying adapter and open-weight quality re-baseline |
 | Self-hosted / llama.cpp | ⚠️ needs a host allow-list design (deliberately not added) |
 | Client-side / on-device inference | ⚠️ types are reusable; no browser client yet |
-| Request cancellation on disconnect | ⚠️ supported by the client; route wiring needs runtime verification |
+| Request cancellation on disconnect | ⚠️ wired in routes and tested locally; inert on Cloudflare until `enable_request_signal` (or compat date ≥ 2026-11-17) is adopted |
 
-Recommended Phase 2 order: (1) wire `request.signal` after verifying it on Workers;
+Recommended Phase 2 order: (1) decide on enabling `enable_request_signal` (a production
+compatibility change; verify on a preview first);
 (2) enforce JSON-schema validation for meal-plan; (3) grocery-tag migration (separate
 PR, [privacy.md](./privacy.md)); (4) a Tinfoil adapter behind a per-feature flag, starting
 with a text-only feature (cookbook-intro or Nourish scan), with an approved synthetic-data
@@ -191,9 +204,10 @@ benchmark.
    Nourish score 90s; cookbook-intro 30s). Keep, or tune?
 2. **Meal-plan fallback narrowed** to schema rejections only (fewer duplicate paid calls).
 3. **Nourish non-object outputs** now fail instead of publishing all-zero scores.
-4. **Hostname logging on recipe-URL fetch failures** (kept; test-pinned earlier decision,
-   but a hostname is part of a user-supplied URL). Keep or drop?
-5. **Admin rescore audit line** logs the admin pubkey + target + reason (kept). Keep?
+4. **Hostname logging on recipe-URL fetch failures**: dropped in review (code + status
+   only). Loses "which sites block us" diagnostics.
+5. **Admin rescore audit line**: reduced to action/outcome in review. If admin
+   accountability is needed, it needs a restricted audit sink (not built).
 6. **Dropped the public-import success log** (`ipHash` + `urlHost`); its `TODO(analytics)`
    would have built a per-user trail. OK to leave it dropped?
 7. **Disabled feature → HTTP 503** with each route's existing copy. Mobile apps treat it

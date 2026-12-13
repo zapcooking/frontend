@@ -108,9 +108,36 @@ describe('disable switches', () => {
     }
   });
 
-  it('only "true" disables', () => {
-    const r = resolveFeatureConfig('cheffy-chat', reader({ AI_CHEFFY_CHAT_DISABLED: 'yes' }));
-    expect(r.ok).toBe(true);
+  it('"false" (any case) leaves the feature on', () => {
+    for (const value of ['false', 'FALSE', ' False ']) {
+      expect(resolveFeatureConfig('cheffy-chat', reader({ AI_CHEFFY_CHAT_DISABLED: value })).ok).toBe(true);
+      expect(resolveFeatureConfig('cheffy-chat', reader({ AI_DISABLED: value })).ok).toBe(true);
+    }
+  });
+
+  it('a malformed per-feature switch fails closed as a configuration error', () => {
+    for (const value of ['yes', '1', 'off', 'disabled', 'truee']) {
+      expect(resolveFeatureConfig('cheffy-chat', reader({ AI_CHEFFY_CHAT_DISABLED: value }))).toEqual({
+        ok: false,
+        category: 'not_configured',
+        invalidKey: 'AI_CHEFFY_CHAT_DISABLED'
+      });
+    }
+  });
+
+  it('a malformed global switch fails every feature closed', () => {
+    for (const feature of AI_FEATURES) {
+      expect(resolveFeatureConfig(feature, reader({ AI_DISABLED: '1' }))).toEqual({
+        ok: false,
+        category: 'not_configured',
+        invalidKey: 'AI_DISABLED'
+      });
+    }
+  });
+
+  it('timeout defaults are unchanged by the switch parsing', () => {
+    const r = resolveFeatureConfig('nourish-score', reader({ AI_NOURISH_SCORE_DISABLED: 'false' }));
+    expect(r.ok && r.config.timeoutMs).toBe(90_000);
   });
 
   it('disable wins over an invalid override (no noisy config error)', () => {
