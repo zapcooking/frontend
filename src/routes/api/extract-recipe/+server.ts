@@ -38,6 +38,7 @@ import { parseRecipe, type ParseInput } from '$lib/parseRecipe.server';
 import { EXTRACT_ERROR_FALLBACK } from '$lib/extractErrors';
 import { checkPerIpRateLimit } from '$lib/ipRateLimit.server';
 import { verifyNip98 } from '$lib/nip98.server';
+import { createAiClient, safeErrorSummary } from '$lib/server/ai';
 
 // URL imports on this endpoint share the same per-IP cap as the public
 // sibling so a caller can't route around /public/'s rate limit by
@@ -48,12 +49,13 @@ const URL_PER_DAY = 30;
 
 export const POST: RequestHandler = async ({ request, getClientAddress, platform }) => {
   try {
-    const OPENAI_API_KEY = platform?.env?.OPENAI_API_KEY || env.OPENAI_API_KEY;
-    if (!OPENAI_API_KEY) {
-      console.error('[Extract Recipe] OPENAI_API_KEY not configured');
+    const ai = createAiClient(platform);
+    const unavailable = ai.check('recipe-extract');
+    if (unavailable) {
+      console.error(`[Extract Recipe] AI unavailable (${unavailable.category})`);
       return json(
         { success: false, error: EXTRACT_ERROR_FALLBACK.INTERNAL, code: 'INTERNAL' },
-        { status: 500 }
+        { status: unavailable.category === 'disabled' ? 503 : 500 }
       );
     }
 
@@ -128,7 +130,7 @@ export const POST: RequestHandler = async ({ request, getClientAddress, platform
               );
             }
           } catch (err) {
-            console.error('[Extract Recipe] Error checking membership:', err);
+            console.error('[Extract Recipe] Error checking membership:', safeErrorSummary(err));
             // Fail open on membership-API outage — better than stranding
             // legitimate paid members.
           }
@@ -191,7 +193,7 @@ export const POST: RequestHandler = async ({ request, getClientAddress, platform
       input = { type: 'text', textData };
     }
 
-    const result = await parseRecipe(OPENAI_API_KEY, input);
+    const result = await parseRecipe(ai, input);
     if (!result.ok) {
       return json(
         { success: false, error: result.error, code: result.code },
@@ -203,7 +205,7 @@ export const POST: RequestHandler = async ({ request, getClientAddress, platform
   } catch (err) {
     // Full detail stays server-side; the client never sees a raw
     // exception message.
-    console.error('[Extract Recipe] Error:', err);
+    console.error('[Extract Recipe] Error:', safeErrorSummary(err));
     return json(
       { success: false, error: EXTRACT_ERROR_FALLBACK.INTERNAL, code: 'INTERNAL' },
       { status: 500 }

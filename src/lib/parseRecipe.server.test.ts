@@ -19,8 +19,10 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { parseRecipe, MAX_TEXT_INPUT_CHARS, MAX_URL_CHARS } from '$lib/parseRecipe.server';
 import { EXTRACT_ERROR_FALLBACK, type ExtractErrorCode } from '$lib/extractErrors';
+import { createAiClient } from '$lib/server/ai';
 
-const KEY = 'test-openai-key';
+// parseRecipe takes an AI client now (Phase 1); the key travels in its env.
+const AI = createAiClient({ env: { OPENAI_API_KEY: 'test-openai-key' } });
 const TARGET = 'https://example.com/recipes/tacos';
 
 const fetchMock = vi.fn();
@@ -62,7 +64,7 @@ function mockTarget(responder: (url: string) => Response | Promise<Response>) {
 }
 
 async function expectUrlFailure(url: string, code: ExtractErrorCode) {
-  const result = await parseRecipe(KEY, { type: 'url', url });
+  const result = await parseRecipe(AI, { type: 'url', url });
   expect(result.ok).toBe(false);
   if (result.ok) throw new Error('unreachable');
   // Status frozen at 400 for the whole URL-fetch family (mobile contract).
@@ -210,20 +212,23 @@ describe('parseRecipe URL error taxonomy (status frozen at 400, code varies)', (
 
   it('never calls OpenAI when the URL fetch fails', async () => {
     mockTarget(() => new Response('', { status: 403 }));
-    await parseRecipe(KEY, { type: 'url', url: TARGET });
+    await parseRecipe(AI, { type: 'url', url: TARGET });
     const openAiCalls = fetchMock.mock.calls.filter((call: unknown[]) =>
       String(call[0]).includes('api.openai.com')
     );
     expect(openAiCalls).toHaveLength(0);
   });
 
-  it('logs upstream status + hostname only — no path, no body', async () => {
+  it('logs the normalized code + upstream status only — no hostname, path or body', async () => {
+    // Phase 1 review: the hostname is part of a member-submitted URL, so
+    // it no longer reaches the logs (this test used to require it).
     mockTarget(() => new Response('SECRET-UPSTREAM-BODY', { status: 403 }));
-    await parseRecipe(KEY, { type: 'url', url: 'https://example.com/secret-path?token=abc' });
+    await parseRecipe(AI, { type: 'url', url: 'https://example.com/secret-path?token=abc' });
     expect(warnSpy).toHaveBeenCalledTimes(1);
     const logged = JSON.stringify(warnSpy.mock.calls[0]);
-    expect(logged).toContain('example.com');
+    expect(logged).toContain('SOURCE_BLOCKED');
     expect(logged).toContain('403');
+    expect(logged).not.toContain('example.com');
     expect(logged).not.toContain('secret-path');
     expect(logged).not.toContain('token=abc');
     expect(logged).not.toContain('SECRET-UPSTREAM-BODY');
@@ -268,12 +273,12 @@ describe('parseRecipe hop-0 guard rejections are client fault codes', () => {
 
 describe('parseRecipe input validation codes (status 400, unchanged)', () => {
   it('empty text → INVALID_REQUEST', async () => {
-    const result = await parseRecipe(KEY, { type: 'text', textData: '   ' });
+    const result = await parseRecipe(AI, { type: 'text', textData: '   ' });
     expect(result).toMatchObject({ ok: false, status: 400, code: 'INVALID_REQUEST' });
   });
 
   it('over-long text → TEXT_TOO_LONG', async () => {
-    const result = await parseRecipe(KEY, {
+    const result = await parseRecipe(AI, {
       type: 'text',
       textData: 'x'.repeat(MAX_TEXT_INPUT_CHARS + 1)
     });
@@ -281,12 +286,12 @@ describe('parseRecipe input validation codes (status 400, unchanged)', () => {
   });
 
   it('empty imageData → INVALID_REQUEST', async () => {
-    const result = await parseRecipe(KEY, { type: 'image', imageData: '' });
+    const result = await parseRecipe(AI, { type: 'image', imageData: '' });
     expect(result).toMatchObject({ ok: false, status: 400, code: 'INVALID_REQUEST' });
   });
 
   it('empty url → INVALID_REQUEST', async () => {
-    const result = await parseRecipe(KEY, { type: 'url', url: '' });
+    const result = await parseRecipe(AI, { type: 'url', url: '' });
     expect(result).toMatchObject({ ok: false, status: 400, code: 'INVALID_REQUEST' });
   });
 });
@@ -300,7 +305,7 @@ describe('parseRecipe AI failures (status 500, unchanged) → AI_UNAVAILABLE', (
   }
 
   async function expectAiUnavailable() {
-    const result = await parseRecipe(KEY, { type: 'url', url: TARGET });
+    const result = await parseRecipe(AI, { type: 'url', url: TARGET });
     expect(result.ok).toBe(false);
     if (result.ok) throw new Error('unreachable');
     expect(result.status).toBe(500);
@@ -346,7 +351,7 @@ describe('parseRecipe AI failures (status 500, unchanged) → AI_UNAVAILABLE', (
 describe('parseRecipe success path', () => {
   it('URL → fetch → OpenAI → normalized recipe', async () => {
     mockTarget(() => htmlResponse());
-    const result = await parseRecipe(KEY, { type: 'url', url: TARGET });
+    const result = await parseRecipe(AI, { type: 'url', url: TARGET });
     expect(result.ok).toBe(true);
     if (!result.ok) throw new Error('unreachable');
     expect(result.recipe.title).toBe('Tacos');

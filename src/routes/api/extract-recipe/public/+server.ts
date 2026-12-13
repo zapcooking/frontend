@@ -31,22 +31,23 @@
  */
 
 import { json, type RequestHandler } from '@sveltejs/kit';
-import { env } from '$env/dynamic/private';
 import { parseRecipe, MAX_URL_CHARS } from '$lib/parseRecipe.server';
 import { checkPerIpRateLimit } from '$lib/ipRateLimit.server';
 import { EXTRACT_ERROR_FALLBACK } from '$lib/extractErrors';
+import { createAiClient, safeErrorSummary } from '$lib/server/ai';
 
 const PER_HOUR = 8;
 const PER_DAY = 30;
 
 export const POST: RequestHandler = async ({ request, getClientAddress, platform }) => {
   try {
-    const OPENAI_API_KEY = platform?.env?.OPENAI_API_KEY || env.OPENAI_API_KEY;
-    if (!OPENAI_API_KEY) {
-      console.error('[extract-recipe.public] OPENAI_API_KEY not configured');
+    const ai = createAiClient(platform);
+    const unavailable = ai.check('recipe-extract');
+    if (unavailable) {
+      console.error(`[extract-recipe.public] AI unavailable (${unavailable.category})`);
       return json(
         { success: false, error: EXTRACT_ERROR_FALLBACK.INTERNAL, code: 'INTERNAL' },
-        { status: 500 }
+        { status: unavailable.category === 'disabled' ? 503 : 500 }
       );
     }
 
@@ -90,7 +91,7 @@ export const POST: RequestHandler = async ({ request, getClientAddress, platform
       return json(rl.body, { status: 429 });
     }
 
-    const result = await parseRecipe(OPENAI_API_KEY, { type: 'url', url });
+    const result = await parseRecipe(ai, { type: 'url', url });
     if (!result.ok) {
       return json(
         { success: false, error: result.error, code: result.code },
@@ -98,28 +99,18 @@ export const POST: RequestHandler = async ({ request, getClientAddress, platform
       );
     }
 
-    // TODO(analytics): emit `anon_import_success` with { ipHash: rl.ipHash, urlHost }.
-    console.log('[extract-recipe.public] ok', {
-      ipHash: rl.ipHash.slice(0, 8),
-      urlHost: safeHost(url)
-    });
+    // Phase 1 privacy: no per-success log. The old line paired an IP
+    // hash with the imported site's hostname — a pseudonymous per-user
+    // trail. The client's `[ai]` line already counts successes.
 
     return json({ success: true, recipe: result.recipe });
   } catch (err) {
     // Full detail stays server-side; the client never sees a raw
     // exception message.
-    console.error('[extract-recipe.public] error:', err);
+    console.error('[extract-recipe.public] error:', safeErrorSummary(err));
     return json(
       { success: false, error: EXTRACT_ERROR_FALLBACK.INTERNAL, code: 'INTERNAL' },
       { status: 500 }
     );
   }
 };
-
-function safeHost(raw: string): string {
-  try {
-    return new URL(raw).hostname;
-  } catch {
-    return 'unknown';
-  }
-}
