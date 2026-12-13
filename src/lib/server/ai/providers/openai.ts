@@ -3,7 +3,8 @@
  *
  * Builds the same request bodies the routes used to build inline
  * (`model`, `messages`, `max_tokens`, `temperature`, `response_format`),
- * so moving a route onto the client changes nothing on the wire.
+ * so moving a route onto the client changes nothing on the wire. Luna
+ * (gpt-6-luna) gets its own body shape; see `openAiModelProfile`.
  *
  * The provider's error body is read ONLY to classify the failure. Its
  * text is never returned, stored or logged — OpenAI error messages can
@@ -54,16 +55,64 @@ function toOpenAiResponseFormat(format: AiResponseFormat | undefined): unknown {
   };
 }
 
+/**
+ * How a model wants its Chat Completions body shaped.
+ *
+ * - `legacy` (gpt-4.1-mini, gpt-4o-mini and anything unrecognized): the
+ *   exact body Phase 1 pinned — `max_tokens`, `temperature` forwarded.
+ * - `luna` (gpt-6-luna and its snapshots): a reasoning model.
+ *   `max_completion_tokens` (the reference deprecates `max_tokens` in its
+ *   favor and counts reasoning tokens against it), `reasoning_effort:
+ *   "none"` (the documented default is `medium`, which would add latency
+ *   and hidden reasoning tokens to every call), and NO sampling
+ *   parameters. OpenAI's Luna model page and the Chat Completions
+ *   reference do not state that Luna accepts `temperature` (or top_p /
+ *   penalties), with or without `reasoning_effort: "none"`; third-party
+ *   reports conflict. A legacy route's temperature is therefore dropped,
+ *   not forwarded, until a preview smoke test confirms acceptance (see
+ *   docs/ai/luna.md). Flip `forwardsTemperature` only on that evidence.
+ */
+export interface OpenAiModelProfile {
+  family: 'legacy' | 'luna';
+  tokenParam: 'max_tokens' | 'max_completion_tokens';
+  reasoningEffort?: 'none';
+  forwardsTemperature: boolean;
+}
+
+const LEGACY_PROFILE: OpenAiModelProfile = {
+  family: 'legacy',
+  tokenParam: 'max_tokens',
+  forwardsTemperature: true
+};
+
+const LUNA_PROFILE: OpenAiModelProfile = {
+  family: 'luna',
+  tokenParam: 'max_completion_tokens',
+  reasoningEffort: 'none',
+  forwardsTemperature: false
+};
+
+/** `gpt-6-luna`, or a dated snapshot `gpt-6-luna-YYYY-MM-DD`. */
+const LUNA_MODEL_RE = /^gpt-6-luna(-\d{4}-\d{2}-\d{2})?$/;
+
+export function openAiModelProfile(model: string): OpenAiModelProfile {
+  return LUNA_MODEL_RE.test(model) ? LUNA_PROFILE : LEGACY_PROFILE;
+}
+
 export function buildOpenAiBody(call: Omit<ProviderCall, 'credential' | 'signal'>): string {
   const responseFormat = toOpenAiResponseFormat(call.responseFormat);
+  const profile = openAiModelProfile(call.model);
+  const forwardTemperature = profile.forwardsTemperature && call.temperature !== undefined;
+  // Key order matches the Phase 1 body for legacy models (pinned by tests).
   return JSON.stringify({
     model: call.model,
     messages: call.messages.map((m: AiMessage) => ({
       role: m.role,
       content: toOpenAiContent(m.content)
     })),
-    max_tokens: call.maxOutputTokens,
-    ...(call.temperature === undefined ? {} : { temperature: call.temperature }),
+    [profile.tokenParam]: call.maxOutputTokens,
+    ...(profile.reasoningEffort ? { reasoning_effort: profile.reasoningEffort } : {}),
+    ...(forwardTemperature ? { temperature: call.temperature } : {}),
     ...(responseFormat === undefined ? {} : { response_format: responseFormat })
   });
 }

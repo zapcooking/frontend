@@ -6,7 +6,9 @@
  */
 export const PRICE_PER_MILLION_TOKENS: Record<string, { input: number; output: number }> = {
   'gpt-4.1-mini': { input: 0.4, output: 1.6 },
-  'gpt-4o-mini': { input: 0.15, output: 0.6 }
+  'gpt-4o-mini': { input: 0.15, output: 0.6 },
+  // From OpenAI's gpt-6-luna model page, read 2026-12-13.
+  'gpt-6-luna': { input: 0.1, output: 0.5 }
 };
 
 export function estimateCostUsd(

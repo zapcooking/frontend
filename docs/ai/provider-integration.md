@@ -7,7 +7,7 @@ and for the everyday changes (model, timeout, kill switch) that need no code at 
 
 | Task | Do this |
 |---|---|
-| Change one feature's model | Set `AI_<FEATURE>_MODEL` (Cloudflare Pages env var, or `.env` locally). Or edit `AI_FEATURE_DEFAULTS` in `src/lib/server/ai/config.ts` (one line). |
+| Change one feature's model | Set `AI_<FEATURE>_MODEL`: a plain var, so in `wrangler.jsonc` (`env.preview.vars` for preview/staging, top-level `vars` for production; never the Pages dashboard, which holds secrets only), or `.env` locally. Or edit `AI_FEATURE_DEFAULTS` in `src/lib/server/ai/config.ts` (one line). For gpt-6-luna, follow [luna.md](./luna.md). |
 | Switch a feature off | `AI_<FEATURE>_DISABLED=true` → that route answers 503 before any work. |
 | Switch all AI off | `AI_DISABLED=true`. |
 | Loosen or tighten a timeout | `AI_<FEATURE>_TIMEOUT_MS` (1000–300000). |
