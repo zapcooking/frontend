@@ -2,7 +2,7 @@
  * Cheffy Fridge Scanner API (route kept at /api/zappy/scan for
  * backwards-compatibility; the public feature is "Cheffy").
  *
- * Uses OpenAI GPT-4 Vision to analyze fridge/pantry images and detect ingredients.
+ * Uses the `pantry-scan` AI feature (default model gpt-4o-mini, vision) to analyze fridge/pantry images and detect ingredients.
  * Included with any active membership (Cook+, Pro Kitchen, Founders).
  *
  * POST /api/zappy/scan
@@ -42,7 +42,7 @@
 
 import { json, type RequestHandler } from '@sveltejs/kit';
 import { env } from '$env/dynamic/private';
-import { CHEFFY_VISION_MODEL } from '$lib/cheffyPrompt.server';
+import { createAiClient, safeErrorSummary } from '$lib/server/ai';
 import { verifyNip98 } from '$lib/nip98.server';
 import { checkPerIpRateLimit } from '$lib/ipRateLimit.server';
 import { SCAN_RATE_LIMIT_LINE } from '$lib/cheffy';
@@ -71,10 +71,14 @@ If no food items are clearly visible, respond with an empty array: []`;
 
 export const POST: RequestHandler = async ({ request, getClientAddress, platform }) => {
   try {
-    // Check for OpenAI API key
-    const OPENAI_API_KEY = (platform?.env as any)?.OPENAI_API_KEY || env.OPENAI_API_KEY;
-    if (!OPENAI_API_KEY) {
-      return json({ ok: false, error: 'OpenAI API key not configured' }, { status: 500 });
+    // AI configured and switched on? (Was: OPENAI_API_KEY present.)
+    const ai = createAiClient(platform);
+    const unavailable = ai.check('pantry-scan');
+    if (unavailable) {
+      return json(
+        { ok: false, error: 'OpenAI API key not configured' },
+        { status: unavailable.category === 'disabled' ? 503 : 500 }
+      );
     }
 
     // Read the body ONCE as raw bytes — the same bytes feed the NIP-98
@@ -148,7 +152,7 @@ export const POST: RequestHandler = async ({ request, getClientAddress, platform
             );
           }
         } catch (err) {
-          console.error('[Zappy Scan] Error checking membership:', err);
+          console.error('[Zappy Scan] Error checking membership:', safeErrorSummary(err));
           // Fail open ONLY for membership-service outages. An
           // unauthenticated caller never gets this far — the 401 above
           // is not subject to this.
@@ -223,49 +227,34 @@ export const POST: RequestHandler = async ({ request, getClientAddress, platform
       mimeType = 'image/webp';
     }
 
-    // Call OpenAI Vision API
-    const openaiResponse = await fetch('https://api.openai.com/v1/chat/completions', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${OPENAI_API_KEY}`
-      },
-      body: JSON.stringify({
-        model: CHEFFY_VISION_MODEL,
-        messages: [
-          {
-            role: 'user',
-            content: [
-              {
-                type: 'text',
-                text: SCAN_PROMPT
-              },
-              {
-                type: 'image_url',
-                image_url: {
-                  url: `data:${mimeType};base64,${image}`,
-                  detail: 'low' // Use low detail for faster/cheaper processing
-                }
-              }
-            ]
-          }
-        ],
-        max_tokens: 500,
-        temperature: 0.3 // Lower temperature for more consistent results
-      })
+    // Vision call (one request, feature timeout, no retry)
+    const result = await ai.generate({
+      feature: 'pantry-scan',
+      messages: [
+        {
+          role: 'user',
+          content: [
+            { type: 'text', text: SCAN_PROMPT },
+            {
+              type: 'image',
+              url: `data:${mimeType};base64,${image}`,
+              detail: 'low' // Use low detail for faster/cheaper processing
+            }
+          ]
+        }
+      ],
+      maxOutputTokens: 500,
+      temperature: 0.3 // Lower temperature for more consistent results
     });
 
-    if (!openaiResponse.ok) {
-      const errorData = await openaiResponse.json().catch(() => ({}));
-      console.error('[Zappy Scan] OpenAI API error:', errorData);
+    if (!result.ok && result.error.category !== 'empty_response') {
       return json(
         { ok: false, error: 'Failed to analyze image. Please try again.' },
         { status: 500 }
       );
     }
 
-    const openaiData = await openaiResponse.json();
-    const content = openaiData.choices?.[0]?.message?.content;
+    const content = result.ok ? result.text : '';
 
     if (!content) {
       return json({ ok: false, error: 'No response from AI. Please try again.' }, { status: 500 });
@@ -294,7 +283,11 @@ export const POST: RequestHandler = async ({ request, getClientAddress, platform
       // Remove duplicates
       ingredients = [...new Set(ingredients)];
     } catch (parseErr) {
-      console.error('[Zappy Scan] Failed to parse ingredients:', parseErr, content);
+      // Length only: the model's output is the user's pantry.
+      console.error('[Zappy Scan] Failed to parse ingredients', {
+        error: safeErrorSummary(parseErr),
+        length: content.length
+      });
       return json(
         { ok: false, error: 'Failed to parse detected ingredients. Please try again.' },
         { status: 500 }
@@ -306,7 +299,7 @@ export const POST: RequestHandler = async ({ request, getClientAddress, platform
       ingredients
     });
   } catch (error: any) {
-    console.error('[Zappy Scan] Error:', error);
+    console.error('[Zappy Scan] Error:', safeErrorSummary(error));
     return json(
       { ok: false, error: error.message || 'An unexpected error occurred' },
       { status: 500 }

@@ -15,6 +15,13 @@ import { json, type RequestHandler } from '@sveltejs/kit';
 import { env } from '$env/dynamic/private';
 import { verifyNip98 } from '$lib/nip98.server';
 import { checkPerIpRateLimit } from '$lib/ipRateLimit.server';
+import {
+  createAiClient,
+  generateJson,
+  safeErrorSummary,
+  type AiClient,
+  type AiMessage
+} from '$lib/server/ai';
 import { CHEFFY_VOICE_BLOCK } from '$lib/cheffyPrompt.server';
 import { DAY_KEYS, SLOT_KEYS, type MealPlanDayKey } from '$lib/mealplan/schema';
 import {
@@ -196,68 +203,61 @@ function jsonSchemaFor(days: string[], slots: string[], candidateAs: string[]) {
   };
 }
 
-async function callOpenAi(opts: {
-  apiKey: string;
-  userPrompt: string;
-  days: string[];
-  slots: string[];
-  candidateAs: string[];
-}): Promise<{ ok: true; plan: unknown } | { ok: false; error: string }> {
-  const messages = [
+async function generatePlan(
+  ai: AiClient,
+  opts: {
+    userPrompt: string;
+    days: string[];
+    slots: string[];
+    candidateAs: string[];
+  }
+): Promise<{ ok: true; plan: unknown } | { ok: false; error: string }> {
+  const messages: AiMessage[] = [
     { role: 'system', content: MEAL_PLAN_SYSTEM },
     { role: 'user', content: opts.userPrompt }
   ];
   const schema = jsonSchemaFor(opts.days, opts.slots, opts.candidateAs);
+  const base = { feature: 'meal-plan' as const, messages, maxOutputTokens: MAX_TOKENS, temperature: 0.4 };
 
-  const attempt = async (responseFormat: unknown) => {
-    const openaiResponse = await fetch('https://api.openai.com/v1/chat/completions', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${opts.apiKey}`
-      },
-      body: JSON.stringify({
-        model: 'gpt-4.1-mini',
-        messages,
-        max_tokens: MAX_TOKENS,
-        temperature: 0.4,
-        response_format: responseFormat
-      })
-    });
-    return openaiResponse;
-  };
-
-  let openaiResponse = await attempt({ type: 'json_schema', json_schema: schema });
-  if (!openaiResponse.ok) {
-    const firstErr = await openaiResponse.json().catch(() => ({}));
-    console.warn('[Cheffy meal-plan] json_schema rejected, falling back to json_object', firstErr);
-    openaiResponse = await attempt({ type: 'json_object' });
+  let result = await generateJson(ai, {
+    ...base,
+    responseFormat: {
+      type: 'json_schema',
+      name: schema.name,
+      strict: schema.strict,
+      schema: schema.schema
+    }
+  });
+  // Fall back to json_object ONLY when the provider rejected the request
+  // shape (the strict schema). Phase 1 narrowed this from "any non-OK":
+  // retrying after a timeout, rate limit or 5xx was a second paid call
+  // that was likely to fail the same way.
+  if (!result.ok && result.error.category === 'invalid_request') {
+    console.warn('[Cheffy meal-plan] json_schema rejected, falling back to json_object');
+    result = await generateJson(ai, { ...base, responseFormat: { type: 'json_object' } });
   }
 
-  if (!openaiResponse.ok) {
-    const errorData = await openaiResponse.json().catch(() => ({}));
-    console.error('[Cheffy meal-plan] OpenAI API error:', errorData);
+  if (!result.ok) {
+    if (result.error.category === 'empty_response') {
+      return { ok: false, error: 'Cheffy went quiet for a second. Please try again.' };
+    }
+    if (result.error.category === 'invalid_output') {
+      return { ok: false, error: 'Cheffy returned a plan that could not be read. Please try again.' };
+    }
     return { ok: false, error: 'Cheffy could not finish that plan. Please try again.' };
   }
-
-  const openaiData = await openaiResponse.json();
-  const output = openaiData.choices?.[0]?.message?.content;
-  if (!output || typeof output !== 'string') {
-    return { ok: false, error: 'Cheffy went quiet for a second. Please try again.' };
-  }
-
-  try {
-    return { ok: true, plan: JSON.parse(output) };
-  } catch {
-    return { ok: false, error: 'Cheffy returned a plan that could not be read. Please try again.' };
-  }
+  return { ok: true, plan: result.value };
 }
 
 export const POST: RequestHandler = async ({ request, getClientAddress, platform }) => {
   try {
-    const OPENAI_API_KEY = (platform?.env as any)?.OPENAI_API_KEY || env.OPENAI_API_KEY;
-    if (!OPENAI_API_KEY) {
-      return json({ ok: false, error: 'OpenAI API key not configured' }, { status: 500 });
+    const ai = createAiClient(platform);
+    const unavailable = ai.check('meal-plan');
+    if (unavailable) {
+      return json(
+        { ok: false, error: 'OpenAI API key not configured' },
+        { status: unavailable.category === 'disabled' ? 503 : 500 }
+      );
     }
 
     let bodyBytes: Uint8Array;
@@ -300,7 +300,7 @@ export const POST: RequestHandler = async ({ request, getClientAddress, platform
             );
           }
         } catch (err) {
-          console.error('[Cheffy meal-plan] Error checking membership:', err);
+          console.error('[Cheffy meal-plan] Error checking membership:', safeErrorSummary(err));
           // Fail open for membership-service outages, matching Cheffy chat/scan.
           // Unauthenticated callers never get this far (401 above).
         }
@@ -346,8 +346,7 @@ export const POST: RequestHandler = async ({ request, getClientAddress, platform
     }
     const generationRequest = { ...parsed.request, candidates: restricted };
 
-    const result = await callOpenAi({
-      apiKey: OPENAI_API_KEY,
+    const result = await generatePlan(ai, {
       userPrompt: buildUserPrompt(generationRequest),
       days: [...new Set(targets.map((t) => t.day))],
       slots: targetSlots,
@@ -365,7 +364,7 @@ export const POST: RequestHandler = async ({ request, getClientAddress, platform
 
     return json({ ok: true, plan: validated.plan });
   } catch (error: unknown) {
-    console.error('[Cheffy meal-plan] Error:', error);
+    console.error('[Cheffy meal-plan] Error:', safeErrorSummary(error));
     const message = error instanceof Error ? error.message : 'An unexpected error occurred';
     return json({ ok: false, error: message }, { status: 500 });
   }

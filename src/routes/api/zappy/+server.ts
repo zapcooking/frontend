@@ -3,7 +3,8 @@
  * public feature is "Cheffy"; the internal endpoint name is unchanged so
  * no env vars, analytics, or deployed routes break).
  *
- * Uses OpenAI gpt-4.1-mini to power Cheffy, Zap Cooking's kitchen
+ * Uses the `cheffy-chat` AI feature (default model gpt-4.1-mini; see
+ * $lib/server/ai/config.ts) to power Cheffy, Zap Cooking's kitchen
  * companion. Included with any active membership (Cook+, Pro Kitchen, Founders).
  *
  * POST /api/zappy
@@ -32,6 +33,7 @@
 
 import { json, type RequestHandler } from '@sveltejs/kit';
 import { env } from '$env/dynamic/private';
+import { createAiClient, safeErrorSummary, type AiMessage } from '$lib/server/ai';
 // Cheffy's personality and rules live in the shared prompt module (also
 // consumed by /api/zappy/note-review) — edit voice there, not here.
 import { SYSTEM_INSTRUCTION, FORMAT_SYSTEM_INSTRUCTION } from '$lib/cheffyPrompt.server';
@@ -65,12 +67,13 @@ export const POST: RequestHandler = async ({ request, platform }) => {
   let reservation: { db: TrialDatabase; pubkey: string; requestId: string } | null = null;
   let completed = false;
   try {
-    // Check for OpenAI API key
-    const OPENAI_API_KEY = (platform?.env as any)?.OPENAI_API_KEY || env.OPENAI_API_KEY;
-    if (!OPENAI_API_KEY) {
+    // AI configured and switched on? (Was: OPENAI_API_KEY present.)
+    const ai = createAiClient(platform);
+    const unavailable = ai.check('cheffy-chat');
+    if (unavailable) {
       return json(
         { ok: false, error: 'Cheffy is temporarily unavailable. Please try again later.' },
-        { status: 500 }
+        { status: unavailable.category === 'disabled' ? 503 : 500 }
       );
     }
 
@@ -199,7 +202,7 @@ export const POST: RequestHandler = async ({ request, platform }) => {
     const systemInstruction = isFormatMode ? FORMAT_SYSTEM_INSTRUCTION : SYSTEM_INSTRUCTION;
 
     // Assemble messages: system + prior turns + this turn.
-    const messages = [
+    const messages: AiMessage[] = [
       { role: 'system', content: systemInstruction },
       ...history,
       { role: 'user', content: userPrompt }
@@ -249,36 +252,27 @@ export const POST: RequestHandler = async ({ request, platform }) => {
       reservation = { db, pubkey: authPubkey, requestId: body.trialRequestId };
     }
 
-    // Call OpenAI API
-    const openaiResponse = await fetch('https://api.openai.com/v1/chat/completions', {
-      method: 'POST',
-      signal: AbortSignal.timeout(45000),
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${OPENAI_API_KEY}`
-      },
-      body: JSON.stringify({
-        model: 'gpt-4.1-mini',
-        messages,
-        // Previews stay useful but intentionally lighter than full depth.
-        max_tokens: experienceGranted ? EXPERIENCE_MAX_TOKENS : 2048,
-        temperature: isFormatMode ? 0.3 : 0.8
-      })
+    // One provider call (45s feature timeout, no retry). A failure here
+    // leaves `completed` false, so the finally block releases any trial
+    // reservation — a failed or timed-out reply never spends a sample.
+    const result = await ai.generate({
+      feature: 'cheffy-chat',
+      messages,
+      // Previews stay useful but intentionally lighter than full depth.
+      maxOutputTokens: experienceGranted ? EXPERIENCE_MAX_TOKENS : 2048,
+      temperature: isFormatMode ? 0.3 : 0.8
     });
 
-    if (!openaiResponse.ok) {
-      const errorData = await openaiResponse.json().catch(() => ({}));
-      console.error('[Cheffy] OpenAI API error:', errorData);
+    if (!result.ok && result.error.category !== 'empty_response') {
       return json(
         { ok: false, error: 'Cheffy could not finish that one. Please try again.' },
         { status: 500 }
       );
     }
 
-    const openaiData = await openaiResponse.json();
-    const output = openaiData.choices?.[0]?.message?.content;
+    const output = result.ok ? result.text : '';
 
-    if (typeof output !== 'string' || !output.trim()) {
+    if (!output.trim()) {
       return json(
         { ok: false, error: 'Cheffy went quiet for a second. Please try again.' },
         { status: 500 }
@@ -300,7 +294,7 @@ export const POST: RequestHandler = async ({ request, platform }) => {
       { headers: { 'cache-control': 'private, no-store' } }
     );
   } catch (error: any) {
-    console.error('[Cheffy] Error:', error);
+    console.error('[Cheffy] Error:', safeErrorSummary(error));
     return json(
       { ok: false, error: 'Cheffy could not finish that one. Please try again.' },
       { status: 500 }

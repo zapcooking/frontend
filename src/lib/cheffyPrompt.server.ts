@@ -8,14 +8,22 @@
  *
  * Consumers:
  *   - /api/zappy            — chat (SYSTEM_INSTRUCTION, FORMAT_SYSTEM_INSTRUCTION)
- *   - /api/zappy/scan       — CHEFFY_VISION_MODEL
- *   - /api/zappy/note-review — note-photo comment/recipe prompts + model
- *   - /api/zappy/ask-photo  — "ask about a photo" prompt + model
+ *   - /api/zappy/note-review — note-photo comment/recipe prompts
+ *   - /api/zappy/ask-photo  — "ask about a photo" prompt
+ *   - /api/zappy/meal-plan  — CHEFFY_VOICE_BLOCK
+ *
+ * Models are not chosen here: see $lib/server/ai/config.ts.
  */
+
+import { OPENAI_VISION_MODEL } from '$lib/server/ai/config';
 
 // Vision-capable model shared by the Cheffy vision endpoints (scan,
 // note-review, ask-photo). Chat uses gpt-4.1-mini separately.
-export const CHEFFY_VISION_MODEL = 'gpt-4o-mini';
+//
+// Phase 1: the model is chosen per feature in $lib/server/ai/config.ts
+// (and can be overridden by env). This constant now mirrors that default
+// for existing importers; it no longer decides anything on its own.
+export const CHEFFY_VISION_MODEL = OPENAI_VISION_MODEL;
 
 // ---------------------------------------------------------------------------
 // Shared voice blocks

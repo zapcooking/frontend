@@ -34,9 +34,9 @@
  */
 
 import { json, type RequestHandler } from '@sveltejs/kit';
-import { env } from '$env/dynamic/private';
 import { NOURISH_CACHE_VERSION, NOURISH_PROMPT_VERSION, computeOverallScore } from '$lib/nourish/types';
 import { authenticateNourish, requireMembership } from '../membershipCheck';
+import { createAiClient, generateJson, safeErrorSummary, type AiMessage } from '$lib/server/ai';
 
 const SCAN_PROMPT = `You are a food analysis assistant for a cooking platform. Analyze the following food description and return nine food scores: eight Nourish health dimensions, and one Audience appeal dimension.
 
@@ -192,9 +192,13 @@ function validateContribution(c: unknown): 'gut' | 'protein' | 'realFood' | 'neu
 
 export const POST: RequestHandler = async ({ request, platform }) => {
 	try {
-		const OPENAI_API_KEY = (platform?.env as any)?.OPENAI_API_KEY || env.OPENAI_API_KEY;
-		if (!OPENAI_API_KEY) {
-			return json({ success: false, error: 'OpenAI API key not configured' }, { status: 500 });
+		const ai = createAiClient(platform);
+		const unavailable = ai.check('nourish-scan');
+		if (unavailable) {
+			return json(
+				{ success: false, error: 'OpenAI API key not configured' },
+				{ status: unavailable.category === 'disabled' ? 503 : 500 }
+			);
 		}
 
 		// Read the body ONCE as bytes: the NIP-98 payload hash is computed over
@@ -241,12 +245,12 @@ export const POST: RequestHandler = async ({ request, platform }) => {
 		const membershipError = await requireMembership(auth.pubkey, platform);
 		if (membershipError) return membershipError;
 
-		// Build messages for OpenAI
-		let messages: any[];
+		// Build messages for the model
+		let messages: AiMessage[];
 
 		if (hasImage) {
 			// Vision mode: send image (with optional text context)
-			const userContent: any[] = [
+			const userContent: AiMessage['content'] = [
 				{
 					type: 'text',
 					text: hasText
@@ -254,10 +258,8 @@ export const POST: RequestHandler = async ({ request, platform }) => {
 						: 'Analyze this food image and identify the ingredients and dish.'
 				},
 				{
-					type: 'image_url',
-					image_url: {
-						url: imageData.startsWith('data:') ? imageData : `data:image/jpeg;base64,${imageData}`
-					}
+					type: 'image',
+					url: imageData.startsWith('data:') ? imageData : `data:image/jpeg;base64,${imageData}`
 				}
 			];
 			messages = [
@@ -270,51 +272,40 @@ export const POST: RequestHandler = async ({ request, platform }) => {
 			messages = [{ role: 'system', content: prompt }];
 		}
 
-		// Call OpenAI
-		const openaiResponse = await fetch('https://api.openai.com/v1/chat/completions', {
-			method: 'POST',
-			headers: {
-				'Content-Type': 'application/json',
-				Authorization: `Bearer ${OPENAI_API_KEY}`
-			},
-			body: JSON.stringify({
-				model: 'gpt-4o-mini',
-				messages,
-				max_tokens: 2000,
-				temperature: 0.3
-			})
-		});
+		// One AI call; fences stripped and JSON parsed by the helper.
+		const result = await generateJson(
+			ai,
+			{ feature: 'nourish-scan', messages, maxOutputTokens: 2000, temperature: 0.3 },
+			{ stripFences: true }
+		);
 
-		if (!openaiResponse.ok) {
-			console.error('[Nourish Scan] OpenAI error:', await openaiResponse.json().catch(() => ({})));
+		if (!result.ok) {
+			if (result.error.category === 'empty_response') {
+				return json(
+					{ success: false, error: 'No response from AI. Please try again.' },
+					{ status: 500 }
+				);
+			}
+			if (result.error.category === 'invalid_output') {
+				return json(
+					{ success: false, error: 'Failed to parse analysis. Please try again.' },
+					{ status: 500 }
+				);
+			}
 			return json(
 				{ success: false, error: 'Failed to analyze. Please try again.' },
 				{ status: 500 }
 			);
 		}
 
-		const openaiData = await openaiResponse.json();
-		const content = openaiData.choices?.[0]?.message?.content;
-
-		if (!content) {
-			return json(
-				{ success: false, error: 'No response from AI. Please try again.' },
-				{ status: 500 }
-			);
-		}
-
-		// Parse response
-		let parsed;
-		try {
-			const clean = content.replace(/```json\n?/g, '').replace(/```\n?/g, '').trim();
-			parsed = JSON.parse(clean);
-		} catch {
-			console.error('[Nourish Scan] Failed to parse:', content);
+		// Only an object is a score sheet (see scoringEngine.server.ts).
+		if (!result.value || typeof result.value !== 'object' || Array.isArray(result.value)) {
 			return json(
 				{ success: false, error: 'Failed to parse analysis. Please try again.' },
 				{ status: 500 }
 			);
 		}
+		const parsed: any = result.value;
 
 		// Normalize scores defensively. SCAN_PROMPT already requests the
 		// full current schema (8 Nourish dimensions + kidFriendly), but
@@ -438,7 +429,7 @@ export const POST: RequestHandler = async ({ request, platform }) => {
 			createdAt: Math.floor(Date.now() / 1000)
 		});
 	} catch (error: any) {
-		console.error('[Nourish Scan] Error:', error);
+		console.error('[Nourish Scan] Error:', safeErrorSummary(error));
 		return json(
 			{ success: false, error: error.message || 'An unexpected error occurred' },
 			{ status: 500 }

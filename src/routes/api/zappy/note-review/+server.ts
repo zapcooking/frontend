@@ -14,10 +14,10 @@
  *
  * Body:
  * {
- *   imageUrl: string,          // https image URL from the note (OpenAI fetches it — we never do)
+ *   imageUrl: string,          // https image URL from the note (the AI provider fetches it — we never do)
  *   mode: "comment" | "recipe",
  *   noteText?: string,         // note content for context; untrusted, capped
- *   noteId?: string            // event id hex, logging only
+ *   noteId?: string            // event id hex; accepted, no longer logged (Phase 1 privacy)
  * }
  * (A stale `experience: true` field from pre-Phase-5 clients is
  * silently ignored — the preview system was removed for this endpoint.)
@@ -49,8 +49,8 @@ import { verifyNip98 } from '$lib/nip98.server';
 import { checkPerIpRateLimit } from '$lib/ipRateLimit.server';
 import { isImageUrl } from '$lib/imageUrls';
 import { getCreditBalance, spendCredit } from '$lib/noteReviewCredits.server';
+import { createAiClient, safeErrorSummary } from '$lib/server/ai';
 import {
-  CHEFFY_VISION_MODEL,
   NOTE_REVIEW_COMMENT_INSTRUCTION,
   NOTE_REVIEW_RECIPE_INSTRUCTION,
   NOT_FOOD_PREFIX,
@@ -75,9 +75,13 @@ const RECIPE_MAX_TOKENS = 1200;
 
 export const POST: RequestHandler = async ({ request, platform }) => {
   try {
-    const OPENAI_API_KEY = (platform?.env as any)?.OPENAI_API_KEY || env.OPENAI_API_KEY;
-    if (!OPENAI_API_KEY) {
-      return json({ ok: false, error: 'OpenAI API key not configured' }, { status: 500 });
+    const ai = createAiClient(platform);
+    const unavailable = ai.check('note-review');
+    if (unavailable) {
+      return json(
+        { ok: false, error: 'OpenAI API key not configured' },
+        { status: unavailable.category === 'disabled' ? 503 : 500 }
+      );
     }
 
     // Read the body ONCE as raw bytes — the same bytes feed the NIP-98
@@ -96,7 +100,10 @@ export const POST: RequestHandler = async ({ request, platform }) => {
       return json({ ok: false, error: 'Invalid JSON body' }, { status: 400 });
     }
 
-    const { imageUrl, mode, noteText, noteId } = body ?? {};
+    // `noteId` is still accepted from older clients but deliberately
+    // unused: it used to be logged next to failures, which tied a
+    // member's activity to a specific note.
+    const { imageUrl, mode, noteText } = body ?? {};
 
     if (mode !== 'comment' && mode !== 'recipe') {
       return json(
@@ -133,16 +140,12 @@ export const POST: RequestHandler = async ({ request, platform }) => {
     const contextText =
       typeof noteText === 'string' ? noteText.trim().slice(0, NOTE_TEXT_MAX_CHARS) : undefined;
 
-    // Logging key only — never load-bearing for auth or gating.
-    const logNoteId =
-      typeof noteId === 'string' && /^[0-9a-f]{64}$/i.test(noteId) ? noteId : 'unknown';
-
     // NIP-98: proves key control and binds the header to this exact
     // body. Uniform 401 regardless of failure reason (no info leak);
     // the reason is logged for greppable diagnostics.
     const verification = await verifyNip98(request, { bodyBytes });
     if (!verification.ok) {
-      console.warn(`[Note Review] NIP-98 rejected (${verification.reason}) note=${logNoteId}`);
+      console.warn(`[Note Review] NIP-98 rejected (${verification.reason})`);
       return json({ ok: false, error: 'Authentication required' }, { status: 401 });
     }
     const authPubkey = verification.pubkey;
@@ -172,7 +175,7 @@ export const POST: RequestHandler = async ({ request, platform }) => {
         const { hasActiveMembership } = await import('$lib/membershipApi.server');
         isMember = await hasActiveMembership(authPubkey, API_SECRET);
       } catch (err) {
-        console.error('[Note Review] Membership check failed (failing closed):', err);
+        console.error('[Note Review] Membership check failed (failing closed):', safeErrorSummary(err));
         return json(
           {
             ok: false,
@@ -234,55 +237,41 @@ export const POST: RequestHandler = async ({ request, platform }) => {
     }
 
     const isComment = mode === 'comment';
-    const openaiResponse = await fetch('https://api.openai.com/v1/chat/completions', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${OPENAI_API_KEY}`
-      },
-      body: JSON.stringify({
-        model: CHEFFY_VISION_MODEL,
-        messages: [
-          {
-            role: 'system',
-            content: isComment ? NOTE_REVIEW_COMMENT_INSTRUCTION : NOTE_REVIEW_RECIPE_INSTRUCTION
-          },
-          {
-            role: 'user',
-            content: [
-              { type: 'text', text: buildNoteReviewUserText(contextText, mode) },
-              {
-                type: 'image_url',
-                image_url: {
-                  url: imageUrl,
-                  // Scanner precedent: cheaper, plenty for a feed photo.
-                  // First quality knob if recipe-mode drafts feel
-                  // underspecified: raise detail before touching prompts
-                  // or token caps.
-                  detail: 'low'
-                }
-              }
-            ]
-          }
-        ],
-        max_tokens: isComment ? COMMENT_MAX_TOKENS : RECIPE_MAX_TOKENS,
-        // Comments want personality; recipes want structural discipline.
-        temperature: isComment ? 0.8 : 0.4
-      })
+    const result = await ai.generate({
+      feature: 'note-review',
+      messages: [
+        {
+          role: 'system',
+          content: isComment ? NOTE_REVIEW_COMMENT_INSTRUCTION : NOTE_REVIEW_RECIPE_INSTRUCTION
+        },
+        {
+          role: 'user',
+          content: [
+            { type: 'text', text: buildNoteReviewUserText(contextText, mode) },
+            {
+              type: 'image',
+              url: imageUrl,
+              // Scanner precedent: cheaper, plenty for a feed photo.
+              // First quality knob if recipe-mode drafts feel
+              // underspecified: raise detail before touching prompts
+              // or token caps.
+              detail: 'low'
+            }
+          ]
+        }
+      ],
+      maxOutputTokens: isComment ? COMMENT_MAX_TOKENS : RECIPE_MAX_TOKENS,
+      // Comments want personality; recipes want structural discipline.
+      temperature: isComment ? 0.8 : 0.4
     });
 
-    if (!openaiResponse.ok) {
-      const errorData: any = await openaiResponse.json().catch(() => ({}));
-      const errCode = errorData?.error?.code || '';
-      const errMessage = errorData?.error?.message || '';
-      // OpenAI couldn't fetch or decode the image (dead link, hotlink-
-      // blocked host, not actually an image). Typed so the client can
-      // render Cheffy's "couldn't get a good look" dead-end.
-      if (
-        errCode.includes('image') ||
-        /downloading|image_url|unsupported image|invalid image/i.test(errMessage)
-      ) {
-        console.warn(`[Note Review] Image unreadable note=${logNoteId}: ${errCode} ${errMessage}`);
+    if (!result.ok && result.error.category !== 'empty_response') {
+      // The provider couldn't fetch or decode the image (dead link,
+      // hotlink-blocked host, not actually an image). Typed so the client
+      // can render Cheffy's "couldn't get a good look" dead-end. Neither
+      // the URL nor the provider's message is logged.
+      if (result.error.category === 'image_unreadable') {
+        console.warn('[Note Review] Image unreadable');
         return json(
           {
             ok: false,
@@ -292,15 +281,13 @@ export const POST: RequestHandler = async ({ request, platform }) => {
           { status: 422 }
         );
       }
-      console.error('[Note Review] OpenAI API error:', errorData);
       return json(
         { ok: false, error: 'Cheffy could not finish that one. Please try again.' },
         { status: 500 }
       );
     }
 
-    const openaiData = await openaiResponse.json();
-    const output: string | undefined = openaiData.choices?.[0]?.message?.content;
+    const output = result.ok ? result.text : '';
 
     // Both modes publish as a plain-text feed reply, so markdown the
     // model reached for anyway is stripped here — the prompt asks, this
@@ -344,9 +331,12 @@ export const POST: RequestHandler = async ({ request, platform }) => {
       try {
         creditsRemaining = await spendCredit(platform?.env?.GATED_CONTENT, authPubkey);
       } catch (err) {
-        // Fail open: the draft exists and the OpenAI call is already
+        // Fail open: the draft exists and the AI call is already
         // paid for — an uncharged draft beats a 500 that drops it.
-        console.error('[Note Review] spendCredit failed (fail-open, uncharged draft):', err);
+        console.error(
+          '[Note Review] spendCredit failed (fail-open, uncharged draft):',
+          safeErrorSummary(err)
+        );
       }
     }
 
@@ -359,7 +349,7 @@ export const POST: RequestHandler = async ({ request, platform }) => {
       ...(creditGranted ? { creditsRemaining } : {})
     });
   } catch (error: any) {
-    console.error('[Note Review] Error:', error);
+    console.error('[Note Review] Error:', safeErrorSummary(error));
     return json(
       { ok: false, error: error.message || 'An unexpected error occurred' },
       { status: 500 }
