@@ -18,6 +18,7 @@
       <a href="/about" class="hover:text-primary transition-colors">About</a>
       <a href="/founders" class="hover:text-primary transition-colors">Founders</a>
       <a href="/sponsors" class="hover:text-primary transition-colors">Sponsors</a>
+      <a href="/brand" class="hover:text-primary transition-colors">Brand</a>
       <a
         href="https://github.com/zapcooking/frontend/issues/new"
         target="_blank"

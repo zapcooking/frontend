@@ -292,7 +292,8 @@
   // full-width; explore's magazine caps at 1280px).
   const FOOTER_BOUNDS: Record<string, string> = {
     '/recipes': '100%',
-    '/explore': 'min(1280px, 100%)'
+    '/explore': 'min(1280px, 100%)',
+    '/brand': 'min(1080px, 100%)'
   };
   $: footerMaxWidth = FOOTER_BOUNDS[$page.url.pathname] ?? '42rem';
 
