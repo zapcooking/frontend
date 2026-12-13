@@ -5796,24 +5796,24 @@
                     use:lazyLoadAction={event.id}
                   >
                     <!-- Order mirrors the iOS bar: reply · heart · repost · zap. -->
-                    <div class="flex items-center gap-9 flex-shrink-0">
+                    <div class="flex items-center gap-8 flex-shrink-0">
                       {#if visibleNotes.has(event.id)}
-                        <div class="hover:bg-accent-gray rounded-full p-1.5 transition-colors">
+                        <div class="post-action-btn">
                           <NoteTotalComments
                             {event}
                             onComment={() => openReplyModal(event)}
                           />
                         </div>
 
-                        <div class="hover:bg-accent-gray rounded-full p-1.5 transition-colors">
+                        <div class="post-action-btn">
                           <NoteTotalLikes {event} />
                         </div>
 
-                        <div class="hover:bg-accent-gray rounded-full p-1.5 transition-colors">
+                        <div class="post-action-btn">
                           <NoteRepost {event} />
                         </div>
 
-                        <div class="hover:bg-amber-50/50 rounded-full p-1 transition-colors">
+                        <div class="post-action-btn">
                           <NoteTotalZaps
                             {event}
                             onZapClick={() => openZapModal(event)}
@@ -5830,7 +5830,9 @@
 
                     {#if visibleNotes.has(event.id)}
                       <div class="ml-auto flex items-center gap-0.5">
-                        <NoteBookmark {event} />
+                        <div class="post-action-btn post-action-btn--icon">
+                          <NoteBookmark {event} />
+                        </div>
                         <PostEngagementToggle
                           expanded={expandedEngagements.has(event.id)}
                           on:toggle={() => toggleEngagementDrawer(event.id)}

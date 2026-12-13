@@ -38,7 +38,7 @@
   .engagement-toggle:hover,
   .engagement-toggle:focus-visible {
     color: var(--color-text-primary);
-    background: var(--color-hover-bg);
+    background: color-mix(in srgb, var(--color-text-primary) 9%, transparent);
   }
 
   .engagement-toggle:focus-visible {

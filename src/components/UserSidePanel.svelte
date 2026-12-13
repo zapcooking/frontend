@@ -232,7 +232,7 @@
               style="color: var(--color-text-primary);"
             >
               <UserIcon size={22} />
-              <span class="font-medium">Profile</span>
+              <span class="font-medium">My Profile and Posts</span>
             </button>
           </li>
           {#if SHOW_PRO_FEATURES}

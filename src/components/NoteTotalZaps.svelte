@@ -292,12 +292,9 @@
 {:else if onlyPills && ($store.loading || $store.zaps.topZappers.length === 0)}
   <!-- Pills-only slot: nothing when loading or no zappers -->
 {:else if $store.loading}
-  <div
-    class="flex items-center gap-1.5 rounded px-0.5 transition duration-300"
-    style="color: var(--color-text-primary)"
-  >
+  <div class="flex items-center gap-1.5">
     <button
-      class="rounded p-1 select-none touch-none"
+      class="inline-flex items-center select-none touch-none cursor-pointer"
       style="touch-action: manipulation; -webkit-tap-highlight-color: transparent;"
       on:mousedown={handlePressStart}
       on:mouseup={handlePressEnd}
@@ -314,7 +311,7 @@
         ? `Zap ${getOneTapAmount()} sats (hold for custom amount)`
         : 'Send a zap'}
     >
-      <LightningIcon size={20} class="text-[var(--color-text-secondary)]" weight="regular" />
+      <LightningIcon size={20} class="text-caption" weight="regular" />
     </button>
     <span class="text-caption opacity-0">0</span>
   </div>
@@ -383,7 +380,7 @@
       <span class="bolt-sparkle-wrap">
         <LightningIcon
           size={18}
-          class="{isZapping || totalSats > 0 ? 'text-[var(--color-warning)]' : 'text-[var(--color-text-secondary)]'} {isZapping
+          class="{isZapping || totalSats > 0 ? 'text-[var(--color-warning)]' : 'text-caption'} {isZapping
             ? 'animate-pulse'
             : ''} {boltShimmer ? 'bolt-shimmer' : ''}"
           weight={isZapping || $store.zaps.userZapped ? 'fill' : 'regular'}
@@ -431,13 +428,10 @@
   </div>
 {:else}
   <!-- Default format: Lightning icon + count -->
-  <div
-    class="flex items-center gap-1.5 rounded px-0.5 transition duration-300"
-    style="color: var(--color-text-primary)"
-  >
+  <div class="flex items-center gap-1.5">
     <!-- Zap Icon Button -->
     <button
-      class="rounded p-1 transition-colors select-none touch-none"
+      class="inline-flex items-center select-none touch-none cursor-pointer"
       class:opacity-50={isZapping}
       class:cursor-wait={isZapping}
       style="touch-action: manipulation; -webkit-tap-highlight-color: transparent;"
@@ -460,10 +454,10 @@
       <!-- Instant feedback on tap (see comment in the pill variant above). -->
       <span class="bolt-sparkle-wrap">
         <LightningIcon
-          size={24}
+          size={20}
           class="{isZapping || $store.zaps.totalAmount > 0
             ? 'text-[var(--color-warning)]'
-            : 'text-[var(--color-text-secondary)]'} {isZapping ? 'animate-pulse' : ''} {boltShimmer
+            : 'text-caption'} {isZapping ? 'animate-pulse' : ''} {boltShimmer
             ? 'bolt-shimmer'
             : ''}"
           weight={isZapping || $store.zaps.userZapped ? 'fill' : 'regular'}
@@ -483,9 +477,7 @@
 
     <!-- Count Button - Opens ZappersListModal -->
     <button
-      class="hover:bg-input rounded px-1 transition-colors text-[var(--color-text-secondary)] {$store.zaps.count > 0
-        ? 'cursor-pointer'
-        : ''}"
+      class="text-caption {$store.zaps.count > 0 ? 'cursor-pointer hover:underline' : ''}"
       on:click={handleCountClick}
       disabled={$store.zaps.count === 0}
       title={$store.zaps.count > 0

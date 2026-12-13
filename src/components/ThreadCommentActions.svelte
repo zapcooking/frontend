@@ -221,22 +221,22 @@
     display: flex;
     align-items: center;
     gap: 0.25rem;
-    padding: 0.25rem 0.375rem;
-    border-radius: 0.25rem;
+    padding: 0.25rem 0.5rem;
+    border-radius: 9999px;
     transition:
-      background-color 0.15s,
-      color 0.15s;
+      background-color 150ms ease,
+      color 150ms ease;
     cursor: pointer;
-    color: var(--color-text-secondary);
+    color: var(--color-caption);
   }
 
   .action-btn:hover {
-    background-color: var(--color-light-input-bg, var(--color-input));
+    background-color: color-mix(in srgb, var(--color-text-primary) 9%, transparent);
     color: var(--color-text-primary);
   }
 
   .compact .action-btn {
-    padding: 0.125rem 0.25rem;
+    padding: 0.1875rem 0.375rem;
   }
 
   :global(.action-btn .icon) {
