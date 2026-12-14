@@ -96,6 +96,7 @@
   import { scrollActiveSurfaceToTop } from '$lib/activeScrollSurface';
   import { loadThemeUnlocks } from '$lib/stores/themeUnlocks';
   import { kitchenProfileFlag } from '$lib/stores/kitchenProfile';
+  import { sousChefCookFlag } from '$lib/souschef/cook/flag';
 
   // ── Lazy-loaded overlays ──────────────────────────────────────────
   // Heavy overlay components load on first open instead of shipping in
@@ -275,6 +276,8 @@
   $: data;
   // Cooking preferences beta: off unless PUBLIC_KITCHEN_PROFILE_ENABLED is 'true'.
   $: kitchenProfileFlag.set(data?.kitchenProfileEnabled === 'true');
+  // Sous Chef cooking: off unless PUBLIC_SOUS_CHEF_COOK_ENABLED is 'true'.
+  $: sousChefCookFlag.set(data?.sousChefCookEnabled === 'true');
 
   // Site-wide meta tag defaults
   const siteUrl = 'https://zap.cooking';

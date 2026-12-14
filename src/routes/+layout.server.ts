@@ -13,6 +13,9 @@ export const load: LayoutServerLoad = async () => {
     appBannerEnabled: env.PUBLIC_APP_BANNER_ENABLED || 'false',
     // Cooking preferences beta (My Kitchen → Preferences, Cheffy, planner,
     // Nourish). Off unless PUBLIC_KITCHEN_PROFILE_ENABLED is 'true'.
-    kitchenProfileEnabled: env.PUBLIC_KITCHEN_PROFILE_ENABLED || 'false'
+    kitchenProfileEnabled: env.PUBLIC_KITCHEN_PROFILE_ENABLED || 'false',
+    // Sous Chef cooking (Prep and Cook views, "Cook with Sous Chef" on the
+    // recipe page and planned meals). Off unless PUBLIC_SOUS_CHEF_COOK_ENABLED is 'true'.
+    sousChefCookEnabled: env.PUBLIC_SOUS_CHEF_COOK_ENABLED || 'false'
   };
 };
