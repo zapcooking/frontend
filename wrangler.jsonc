@@ -86,6 +86,7 @@
     ]
   },
   "vars": {
+	"AI_CHEFFY_CHAT_MODEL": "gpt-6-luna",	
     // Class-1 image hosts (see CF_ORIGINS in src/lib/imageOptimizer.ts) go
     // through /cdn-cgi/image/ on the zap.cooking zone.
     "PUBLIC_IMAGE_RESIZER": "cloudflare",
