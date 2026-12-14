@@ -34,6 +34,45 @@ export interface DietaryGoal {
   id: DietaryGoalId;
   /** Optional strict limit on Nourish's estimated total carbs per serving, in grams. */
   maxCarbsPerServing?: number;
+  /**
+   * `true`: "at most N g" (≤ N). Absent: "under N g" (< N). Kept only with
+   * a limit; older entries without it read as "under", as they always did.
+   */
+  carbLimitAtMost?: true;
+}
+
+/** A total-carb limit as the cook said it: "under 20 g" is < 20, "at most 20 g" is ≤ 20. */
+export interface CarbLimitPhrase {
+  grams: number;
+  atMost: boolean;
+}
+
+const CARB_LIMIT_PHRASE =
+  /(?:\b(under|below|less than|fewer than|no more than|not more than|at most|max(?:imum)?|up to)\s+|(<=|≤|<)\s*)(\d{1,3})\s*(?:g|grams?)\b[^.!?\n]{0,20}?\bcarbs?\b|\b(\d{1,3})\s*(?:g|grams?)\s+(?:of\s+)?(?:total\s+)?carbs?\b/i;
+const STRICT_WORDS = new Set(['under', 'below', 'less than', 'fewer than', '<']);
+
+/**
+ * The first total-carb limit in `text`, with its operator. A bare
+ * "20g carbs" names a cap without "under", so it reads as "at most".
+ * Net carbs are the caller's concern (not a total-carb limit).
+ */
+export function parseCarbLimitPhrase(text: string): CarbLimitPhrase | undefined {
+  const m = String(text || '').match(CARB_LIMIT_PHRASE);
+  if (!m) return undefined;
+  const grams = sanitizeCarbLimit(Number(m[3] ?? m[4]));
+  if (grams === undefined) return undefined;
+  const op = (m[1] ?? m[2] ?? '').toLowerCase();
+  return { grams, atMost: !STRICT_WORDS.has(op) };
+}
+
+/** Is `grams` within the limit? "under" is <, "at most" is ≤. */
+export function withinCarbLimit(grams: number, limit: CarbLimitPhrase): boolean {
+  return limit.atMost ? grams <= limit.grams : grams < limit.grams;
+}
+
+/** "under 20 g" / "at most 20 g". */
+export function carbLimitWords(limit: CarbLimitPhrase): string {
+  return `${limit.atMost ? 'at most' : 'under'} ${limit.grams} g`;
 }
 
 export const KITCHEN_PROFILE_FIELDS = [
@@ -95,7 +134,10 @@ export function sanitizeDietaryGoal(v: unknown): DietaryGoal | undefined {
   if (!(DIETARY_GOAL_IDS as readonly unknown[]).includes(src.id)) return undefined;
   const goal: DietaryGoal = { id: src.id as DietaryGoalId };
   const limit = sanitizeCarbLimit(src.maxCarbsPerServing);
-  if (limit !== undefined) goal.maxCarbsPerServing = limit;
+  if (limit !== undefined) {
+    goal.maxCarbsPerServing = limit;
+    if (src.carbLimitAtMost === true) goal.carbLimitAtMost = true;
+  }
   return goal;
 }
 
@@ -167,7 +209,7 @@ export function formatKitchenProfileValue(
 export function formatDietaryGoal(goal: DietaryGoal): string {
   const base = 'Keto-friendly';
   return goal.maxCarbsPerServing !== undefined
-    ? `${base}, under ${goal.maxCarbsPerServing} g total carbs per serving`
+    ? `${base}, ${carbLimitWords({ grams: goal.maxCarbsPerServing, atMost: goal.carbLimitAtMost === true })} total carbs per serving`
     : base;
 }
 

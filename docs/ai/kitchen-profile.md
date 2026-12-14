@@ -183,8 +183,10 @@ the history sent with later messages. "Ask Cheffy in chat instead" sends it the 
 **Values.** Servings and weeknight time come from the request if it names them ("for 6",
 "within 30 minutes"), otherwise from saved preferences. A request value applies to this
 draft only; the saved value stays. A total-carb limit ("under 20g carbs") comes from the
-request, otherwise from a saved dietary goal. Servings are shown on each meal. Grocery
-quantities are not scaled. Weekend asks roll to next week.
+request, otherwise from a saved dietary goal. "Under N g" means < N and "at most N g" (also
+"no more than", "max", "≤", or a bare "N g carbs") means ≤ N. The operator is kept on the saved
+goal (`carbLimitAtMost`) and can be changed in the draft form and in Preferences. Weekend asks
+roll to next week.
 
 **Discovery and ranking are local.** Candidates are the cook's saved recipes plus the
 community catalog, all real naddr addresses (`discover.ts`). Nourish is only read: the
@@ -198,10 +200,14 @@ device cache first, then published kind-30078 analyses from the Nourish service 
   missing.
 - An estimate is usable only if it is not `rough`, servings were parsed, and its content
   hash matches the current recipe.
-- With a strict limit, only a usable estimate at or under the limit is a match. A tag alone
-  is not enough.
-- Without a limit, a usable estimate under 20 g is a match. With no usable estimate, an
-  author tag is a match. A usable estimate of 20 g or more is over, whatever the tag says.
+- Only a usable estimate makes a match, checked against the cook's limit or, without one,
+  the default filter shown as "Under 20 g estimated total carbs per serving" (< 20). Grams are
+  compared as displayed (whole grams).
+- Matches are the only recipes that fill slots automatically.
+- An author-tagged recipe without a usable estimate is an **unverified option**. It's listed
+  with its evidence, never auto-filled, and never a strict-limit match. The cook can pick one
+  for an open dinner, and it is then labeled "Unverified" in the draft.
+- A usable estimate that misses the bar is over, whatever the tag says.
 - Recipes tagged breakfast, dessert, snack or drink are skipped unless also tagged dinner or
   main. Recipes over the time limit are skipped and counted.
 - Net carbs are not used. If the cook mentions them, the card and the draft say that limits
@@ -216,7 +222,16 @@ recipe plus a day-note line describing the swap.
 kept, and each gap is explained: already planned, day already past, or not enough matches.
 
 **Two approvals.** "Add N dinners to the planner" uses `applyGeneratedPlan(…, 'fill-empty')`
-and re-checks occupancy. Grocery additions are a separate preview and button. The preview
+and re-checks occupancy. Grocery additions are a separate preview and button.
+
+**Grocery amounts and servings.** The preview reuses the recipe page's `scaleIngredientLine` to
+scale each dinner from its yield (parsed with Nourish's `parseServings`) to the planned servings.
+A scaled line is used only when the grocery parser reads the same ingredient and an amount from
+it, so ranges like "2-3 cloves" keep their original amount. Before approval, each dinner shows
+its planned servings and recipe yield. If the yield is unknown or a range, or no serving count is
+set, amounts stay as written. Every item carrying an unscaled amount is labeled "unscaled" in the
+preview. The label is not stored on the grocery list, whose format is shared with the mobile
+apps. The preview
 uses `buildGrocerySnapshot`, so pantry items stay off. Additions are merged into the week's
 list, or create one if none exists. They use non-plan occurrence ids (`keto-draft:<day>`) so
 the plan-sync hook leaves them alone.
@@ -231,7 +246,7 @@ with Cheffy, an "Add it to this plan" button turns on the Keto chip and says tha
 it to OpenAI. The goal is never applied automatically.
 
 Known carb-data gaps: estimates can be missing, rough, stale after an edit, or based on an
-assumed serving count. Published analyses may lag. Tags are unverified. Adaptations have no
+assumed serving count. Author-tagged recipes without usable estimates are only unverified options. Published analyses may lag. Tags are unverified. Adaptations have no
 estimate. Net carbs aren't modeled. Recipes outside the catalog page aren't searched.
 
 ## Nourish

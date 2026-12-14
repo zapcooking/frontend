@@ -34,6 +34,8 @@
   let hasGoal = false;
   let keepGoal = false;
   let carbLimit: string | number | null = '';
+  /** "Under" (<) or "At most" (≤). */
+  let carbAtMost = false;
   let error: string | null = null;
   let status: string | null = null;
   let loadedFrom: unknown = null;
@@ -57,6 +59,7 @@
       $savedKitchenProfile.dietaryGoal?.maxCarbsPerServing !== undefined
         ? String($savedKitchenProfile.dietaryGoal.maxCarbsPerServing)
         : '';
+    carbAtMost = $savedKitchenProfile.dietaryGoal?.carbLimitAtMost === true;
   }
 
   $: empty = isKitchenProfileEmpty($savedKitchenProfile);
@@ -96,7 +99,8 @@
         (keepGoal
           ? saveKitchenProfileField('dietaryGoal', {
               id: 'keto',
-              ...(cv !== undefined ? { maxCarbsPerServing: cv } : {})
+              ...(cv !== undefined ? { maxCarbsPerServing: cv } : {}),
+              ...(cv !== undefined && carbAtMost ? { carbLimitAtMost: true as const } : {})
             })
           : clearKitchenProfileFieldValue('dietaryGoal')));
     status = ok ? 'Saved on this device.' : null;
@@ -172,20 +176,31 @@
               >Strict carb limit (optional)</span
             >
             <span class="text-xs text-caption"
-              >Grams of total carbs per serving, as estimated by Nourish. Net carbs aren’t
-              supported.</span
+              >Grams of total carbs per serving, as estimated by Nourish. “Under” means less than
+              the number; “At most” includes it. Net carbs aren’t supported.</span
             >
-            <input
-              class="input w-40"
-              type="number"
-              inputmode="numeric"
-              min={CARB_LIMIT_MIN}
-              max={CARB_LIMIT_MAX}
-              step="1"
-              placeholder="e.g. 20"
-              bind:value={carbLimit}
-              name="maxCarbsPerServing"
-            />
+            <span class="flex gap-2">
+              <select
+                class="input text-sm"
+                bind:value={carbAtMost}
+                aria-label="Carb limit comparison"
+                name="carbLimitAtMost"
+              >
+                <option value={false}>Under</option>
+                <option value={true}>At most</option>
+              </select>
+              <input
+                class="input w-40"
+                type="number"
+                inputmode="numeric"
+                min={CARB_LIMIT_MIN}
+                max={CARB_LIMIT_MAX}
+                step="1"
+                placeholder="e.g. 20"
+                bind:value={carbLimit}
+                name="maxCarbsPerServing"
+              />
+            </span>
           </label>
         {/if}
       </fieldset>

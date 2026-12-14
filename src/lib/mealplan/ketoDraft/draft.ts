@@ -4,7 +4,7 @@
  * Inputs: real recipes (saved + community catalog, each with its
  * coordinate), the evidence for each (author tag, Nourish carb estimate),
  * the draft settings and the week's current plan. Output: a draft that
- * fills open Monday–Friday dinner slots with matches, keeps every meal
+ * fills open Monday–Friday dinner slots with matches only, keeps every meal
  * already planned, and explains each slot it leaves alone.
  *
  * Nothing here calls an AI provider, computes a Nourish score, or writes
@@ -15,7 +15,15 @@ import { isRecipeCoordinate, totalActiveMinutes } from '../generation';
 import { DAY_KEYS, type MealPlan, type MealPlanDayKey } from '../schema';
 import { isRecipeEligibleForSlot } from '../slotEligibility';
 import { ketoAdaptation, type KetoAdaptation } from './adaptations';
-import { classifyKetoFit, usableCarbs, type KetoEvidence, type KetoFit } from './evidence';
+import {
+  carbBarFor,
+  carbBarWords,
+  classifyKetoFit,
+  usableCarbs,
+  type CarbBar,
+  type KetoEvidence,
+  type KetoFit
+} from './evidence';
 import type { KetoDraftSettings } from './request';
 
 export type RecipeOrigin = 'saved' | 'community';
@@ -49,9 +57,13 @@ export interface DraftMeal {
   title: string;
   origin: RecipeOrigin;
   image?: string;
-  /** `match`: drafted on evidence. `adaptation`: the cook chose a swapped version. */
-  kind: 'match' | 'adaptation';
-  /** For a match: its evidence. For an adaptation: null (the original's estimate doesn't apply). */
+  /**
+   * `match`: drafted on a usable estimate. `unverified`: an author-tagged
+   * recipe with no usable estimate that the cook picked for this slot.
+   * `adaptation`: the cook chose a swapped version.
+   */
+  kind: 'match' | 'unverified' | 'adaptation';
+  /** For a match or unverified pick: its evidence. For an adaptation: null (the original's estimate doesn't apply). */
   evidence: KetoEvidence | null;
   adaptation?: KetoAdaptation;
   minutes: number | null;
@@ -77,7 +89,9 @@ export interface KetoDraft {
   gaps: DraftGap[];
   /** All matches in rank order (drafted ones included). */
   matches: RankedCandidate[];
-  /** Shown with their evidence, never drafted. */
+  /** Author-tagged, no usable estimate: unverified options the cook can pick. Never auto-filled. */
+  tagged: RankedCandidate[];
+  /** No tag and no usable estimate. Shown with their evidence, never offered. */
   unverified: RankedCandidate[];
   over: RankedCandidate[];
   /** Non-matches a cook can choose to adapt for a gap. Never drafted automatically. */
@@ -158,11 +172,17 @@ export function mergeCandidates(groups: KetoCandidateInput[][]): KetoCandidateIn
   return [...byA.values()];
 }
 
+/** The cook's limit as a bar, or null when none is set (the default applies). */
+export function carbLimitBar(settings: Pick<KetoDraftSettings, 'carbLimit'>): CarbBar | null {
+  const l = settings.carbLimit;
+  return l ? { grams: l.value, atMost: l.atMost === true } : null;
+}
+
 export function rankKetoCandidates(
   candidates: readonly KetoCandidateInput[],
   settings: Pick<KetoDraftSettings, 'maxMinutes' | 'carbLimit'>
 ): { ranked: RankedCandidate[]; overTime: number } {
-  const limit = settings.carbLimit?.value ?? null;
+  const limit = carbLimitBar(settings);
   const maxMinutes = settings.maxMinutes?.value ?? null;
   let overTime = 0;
   const ranked: RankedCandidate[] = [];
@@ -203,11 +223,13 @@ export function buildKetoDraft(input: {
 }): KetoDraft {
   const { settings, plan } = input;
   const { ranked, overTime } = rankKetoCandidates(input.candidates, settings);
+  // Only matches fill slots. Tagged recipes are offered, never auto-filled.
   const matches = ranked.filter((c) => c.fit === 'match');
+  const tagged = ranked.filter((c) => c.fit === 'tagged');
   const unverified = ranked.filter((c) => c.fit === 'unverified');
   const over = ranked.filter((c) => c.fit === 'over');
   const adaptations: AdaptationIdea[] = [];
-  for (const c of [...over, ...unverified]) {
+  for (const c of [...over, ...tagged, ...unverified]) {
     const adaptation = ketoAdaptation(c.ingredients);
     if (adaptation) adaptations.push({ ...c, adaptation });
   }
@@ -237,7 +259,7 @@ export function buildKetoDraft(input: {
     meals.push(mealFromMatch(day, pick));
   }
 
-  return { meals, gaps, matches, unverified, over, adaptations, overTime, openSlots };
+  return { meals, gaps, matches, tagged, unverified, over, adaptations, overTime, openSlots };
 }
 
 export function mealFromMatch(day: MealPlanDayKey, c: RankedCandidate): DraftMeal {
@@ -254,6 +276,14 @@ export function mealFromMatch(day: MealPlanDayKey, c: RankedCandidate): DraftMea
   if (c.image) meal.image = c.image;
   if (c.servings) meal.servings = c.servings;
   return meal;
+}
+
+/**
+ * An author-tagged recipe without a usable estimate, picked by the cook for
+ * a slot. Labeled unverified; it never counts as a match.
+ */
+export function mealFromUnverified(day: MealPlanDayKey, c: RankedCandidate): DraftMeal {
+  return { ...mealFromMatch(day, c), kind: 'unverified' };
 }
 
 /** An adaptation the cook chose for a slot. Carries no carb evidence. */
@@ -303,7 +333,13 @@ export function dayName(day: MealPlanDayKey): string {
 /** Why a slot was left alone. Copy is tested. */
 export function gapMessage(
   gap: DraftGap,
-  ctx: { carbLimit: number | null; matchCount: number; openSlots: number; adaptationCount: number }
+  ctx: {
+    carbLimit: CarbBar | null;
+    matchCount: number;
+    openSlots: number;
+    adaptationCount: number;
+    unverifiedOptionCount?: number;
+  }
 ): string {
   const day = DAY_NAMES[gap.day];
   if (gap.reason === 'occupied') {
@@ -311,11 +347,13 @@ export function gapMessage(
   }
   if (gap.reason === 'past') return `${day} has already passed this week, so it’s left as it is.`;
   const found = `${ctx.matchCount} ${ctx.matchCount === 1 ? 'match' : 'matches'} for ${ctx.openSlots} open ${ctx.openSlots === 1 ? 'dinner' : 'dinners'}`;
-  const why =
-    ctx.carbLimit !== null
-      ? `Not enough recipes have a usable Nourish estimate within ${ctx.carbLimit} g total carbs per serving (${found}).`
-      : `Not enough recipes are tagged keto by their author or estimated under 20 g total carbs per serving (${found}).`;
-  const adapt =
-    ctx.adaptationCount > 0 ? ' You can pick an adaptation instead; it won’t count as a match.' : '';
-  return `${day} is still open. ${why}${adapt}`;
+  const why = `Not enough recipes have a usable Nourish estimate ${carbBarWords(carbBarFor(ctx.carbLimit))} total carbs per serving (${found}).`;
+  const options = [
+    (ctx.unverifiedOptionCount ?? 0) > 0 ? 'an unverified option' : null,
+    ctx.adaptationCount > 0 ? 'an adaptation' : null
+  ].filter(Boolean);
+  const pick = options.length
+    ? ` You can pick ${options.join(' or ')} instead; ${options.length > 1 ? 'neither counts' : 'it won’t count'} as a match.`
+    : '';
+  return `${day} is still open. ${why}${pick}`;
 }

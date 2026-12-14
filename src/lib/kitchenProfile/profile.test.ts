@@ -128,6 +128,17 @@ describe('dietary goal (keto dinner drafts)', () => {
       dietaryGoal: { id: 'keto' }
     });
     expect(sanitizeKitchenProfile({ dietaryGoal: { id: 'carnivore' } })).toEqual({});
+    expect(
+      sanitizeKitchenProfile({ dietaryGoal: { id: 'keto', maxCarbsPerServing: 20, carbLimitAtMost: true } })
+    ).toEqual({ dietaryGoal: { id: 'keto', maxCarbsPerServing: 20, carbLimitAtMost: true } });
+    // The operator needs a limit, and only `true` is kept (absent = "under").
+    expect(sanitizeKitchenProfile({ dietaryGoal: { id: 'keto', carbLimitAtMost: true } })).toEqual({ dietaryGoal: { id: 'keto' } });
+    expect(
+      sanitizeKitchenProfile({ dietaryGoal: { id: 'keto', maxCarbsPerServing: 20, carbLimitAtMost: 'yes' } })
+    ).toEqual({ dietaryGoal: { id: 'keto', maxCarbsPerServing: 20 } });
+    expect(formatKitchenProfileValue('dietaryGoal', { id: 'keto', maxCarbsPerServing: 20, carbLimitAtMost: true })).toBe(
+      'Keto-friendly, at most 20 g total carbs per serving'
+    );
     expect(sanitizeKitchenProfile({ dietaryGoal: 'keto' })).toEqual({});
     expect(formatKitchenProfileValue('dietaryGoal', { id: 'keto', maxCarbsPerServing: 20 })).toBe(
       'Keto-friendly, under 20 g total carbs per serving'

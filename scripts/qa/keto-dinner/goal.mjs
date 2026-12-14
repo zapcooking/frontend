@@ -187,6 +187,9 @@ try {
     await page.keyboard.press('Enter');
     await page.getByTestId('keto-draft-handoff').waitFor({ timeout: 10000 });
     if (await page.getByTestId('cheffy-remember-card').count()) throw new Error('Remember card offered');
+    const label = await page.getByTestId('keto-draft-default-filter').innerText();
+    log.push('     ' + label);
+    if (!label.includes('Under 20 g estimated total carbs per serving')) throw new Error('default filter label');
   });
   await step('cheffy: an explicit ask offers to remember the goal; Save', async () => {
     await page.locator('#cheffy-input').fill('Please remember that I eat keto, under 20g carbs per serving');

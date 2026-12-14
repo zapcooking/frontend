@@ -33,18 +33,23 @@
     buildKetoDraft,
     dayName,
     gapMessage,
+    carbLimitBar,
     mealFromAdaptation,
     mealFromMatch,
+    mealFromUnverified,
     nextUnusedMatch,
     type DraftMeal,
     type KetoDraft
   } from '$lib/mealplan/ketoDraft/draft';
-  import { evidenceLines } from '$lib/mealplan/ketoDraft/evidence';
+  import { DEFAULT_CARB_FILTER_LABEL, carbBarWords, evidenceLines } from '$lib/mealplan/ketoDraft/evidence';
   import { ADAPTATION_CARB_NOTE, adaptationSummary } from '$lib/mealplan/ketoDraft/adaptations';
   import {
     draftGroceryRows,
+    hasUnscaledAmount,
     notesWithAdaptation,
-    placeableMeals
+    placeableMeals,
+    scalingMessage,
+    type MealScaling
   } from '$lib/mealplan/ketoDraft/approval';
   import {
     defaultKetoDiscoveryDeps,
@@ -81,12 +86,15 @@
   // Form values (strings or numbers from number inputs) and who set them.
   let form: Record<Field, string | number | null> = { servings: '', maxMinutes: '', carbLimit: '' };
   let edited: Record<Field, boolean> = { servings: false, maxMinutes: false, carbLimit: false };
+  /** The carb limit's operator: "under" (<) or "at most" (≤). */
+  let carbAtMost = false;
   let days: MealPlanDayKey[] = [];
   let error: string | null = null;
   let draft: KetoDraft | null = null;
   let meals: DraftMeal[] = [];
   let removedDays: MealPlanDayKey[] = [];
   let adaptationChoice: Partial<Record<MealPlanDayKey, string>> = {};
+  let unverifiedChoice: Partial<Record<MealPlanDayKey, string>> = {};
   let planStatus: string | null = null;
   let planApplied = false;
   let grocery: GrocerySnapshot | null = null;
@@ -94,6 +102,8 @@
   let groceryStatus: string | null = null;
   let groceryApplied = false;
   let groceryLoading = false;
+  let groceryScaling: MealScaling[] = [];
+  let groceryUnscaled: Set<string> = new Set();
 
   let wasOpen = false;
   $: {
@@ -108,6 +118,7 @@
     meals = [];
     removedDays = [];
     adaptationChoice = {};
+    unverifiedChoice = {};
     planStatus = null;
     planApplied = false;
     clearGrocery();
@@ -119,11 +130,14 @@
       maxMinutes: base?.maxMinutes ? String(base.maxMinutes.value) : '',
       carbLimit: base?.carbLimit ? String(base.carbLimit.value) : ''
     };
+    carbAtMost = base?.carbLimit?.atMost === true;
     days = base ? [...base.days] : [];
   }
 
   function clearGrocery() {
     grocery = null;
+    groceryScaling = [];
+    groceryUnscaled = new Set();
     groceryFor = '';
     groceryStatus = null;
     groceryApplied = false;
@@ -191,7 +205,19 @@
       error = 'Pick at least one weekday.';
       return;
     }
-    settings = { ...base, servings, maxMinutes, carbLimit, days: base.days.filter((d) => days.includes(d)) };
+    const carbValue =
+      carbLimit === null
+        ? null
+        : carbLimit.from === 'saved' && base.carbLimit?.atMost === carbAtMost
+          ? { ...carbLimit, atMost: carbAtMost }
+          : { value: carbLimit.value, from: 'request' as const, atMost: carbAtMost };
+    settings = {
+      ...base,
+      servings,
+      maxMinutes,
+      carbLimit: carbValue,
+      days: base.days.filter((d) => days.includes(d))
+    };
     step = 'working';
     try {
       const n = get(ndk);
@@ -244,18 +270,31 @@
     clearGrocery();
   }
 
+  function addUnverified(day: MealPlanDayKey) {
+    const a = unverifiedChoice[day];
+    const c = draft?.tagged.find((x) => x.a === a);
+    if (!c) return;
+    meals = [...meals.filter((m) => m.day !== day), mealFromUnverified(day, c)].sort(
+      (x, y) => order(x.day) - order(y.day)
+    );
+    removedDays = removedDays.filter((d) => d !== day);
+    clearGrocery();
+  }
+
   const ORDER: MealPlanDayKey[] = ['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun'];
   function order(d: MealPlanDayKey) {
     return ORDER.indexOf(d);
   }
 
   $: usedAs = new Set(meals.map((m) => m.a));
-  $: carbLimitValue = settings?.carbLimit?.value ?? null;
+  $: carbBar = settings ? carbLimitBar(settings) : null;
+  $: availableTagged = draft ? draft.tagged.filter((x) => !usedAs.has(x.a)) : [];
   $: gapCtx = {
-    carbLimit: carbLimitValue,
+    carbLimit: carbBar,
     matchCount: draft?.matches.length ?? 0,
     openSlots: draft?.openSlots ?? 0,
-    adaptationCount: draft?.adaptations.length ?? 0
+    adaptationCount: draft?.adaptations.length ?? 0,
+    unverifiedOptionCount: draft?.tagged.length ?? 0
   };
   $: visibleGaps = draft
     ? draft.gaps.filter((g) => !meals.some((m) => m.day === g.day))
@@ -317,7 +356,10 @@
       if (!get(groceryInitialized)) await groceryStore.load();
       if (!get(pantryInitialized)) await pantryStore.load();
       const lines = await loadRecipeLinesByATag([...new Set(meals.map((m) => m.a))]);
-      const rows = draftGroceryRows(meals, lines, currentPlan(settings.weekId));
+      const built = draftGroceryRows(meals, lines, currentPlan(settings.weekId), settings.servings?.value ?? null);
+      const rows = built.rows;
+      groceryScaling = built.scaling;
+      groceryUnscaled = built.unscaled;
       const existing = groceryStore.findListForWeek(settings.weekId);
       grocery = buildGrocerySnapshot(rows, get(pantryItems), {
         pantryOverrides: existing?.pantryOverrides,
@@ -446,18 +488,27 @@
         </label>
         <label class="flex flex-col gap-1 text-sm">
           <span class="font-medium" style="color: var(--color-text-primary);">Strict carb limit (g total carbs per serving)</span>
-          <input type="number" min={CARB_LIMIT_MIN} max={CARB_LIMIT_MAX} class="input w-full"
-            value={form.carbLimit ?? ''} on:input={(e) => onInput('carbLimit', e)} placeholder="Optional" data-testid="keto-carb-limit" />
+          <span class="flex gap-2">
+            <select class="input text-sm" bind:value={carbAtMost} aria-label="Carb limit comparison" data-testid="keto-carb-op">
+              <option value={false}>Under</option>
+              <option value={true}>At most</option>
+            </select>
+            <input type="number" min={CARB_LIMIT_MIN} max={CARB_LIMIT_MAX} class="input w-full"
+              value={form.carbLimit ?? ''} on:input={(e) => onInput('carbLimit', e)} placeholder="Optional" data-testid="keto-carb-limit" />
+          </span>
         </label>
       </div>
 
       <ul class="text-xs text-caption flex flex-col gap-0.5" data-testid="keto-form-sources">
         {#each sourceLines as line}<li>{line}</li>{/each}
         <li>Changes here apply to this draft only. Your saved preferences don’t change.</li>
+        <li data-testid="keto-form-default-filter">
+          Without a limit, the filter is: {DEFAULT_CARB_FILTER_LABEL}.
+        </li>
         <li>
-          With a strict limit, only recipes with a usable Nourish estimate within it count as matches.
-          Without one, a match is a recipe tagged keto by its author or estimated under 20 g total carbs
-          per serving.
+          Only recipes with a usable Nourish estimate count as matches and fill open dinners. “Under” means
+          less than the number; “At most” includes it. Recipes tagged keto by their author without a usable
+          estimate are shown as unverified options you can pick yourself.
         </li>
       </ul>
 
@@ -479,6 +530,16 @@
           ? `, cooking for ${settings.servings.value}`
           : ''}. Nothing is added until you approve it.
       </p>
+      <p class="text-xs text-caption" data-testid="keto-carb-filter">
+        {#if carbBar && settings.carbLimit}
+          Carb filter: {carbBarWords(carbBar).replace(/^./, (c) => c.toUpperCase())} estimated total carbs per serving ({settings
+            .carbLimit.from === 'saved'
+            ? 'from your dietary goal'
+            : 'this week only'}).
+        {:else}
+          Carb filter: {DEFAULT_CARB_FILTER_LABEL}.
+        {/if}
+      </p>
 
       {#each meals as meal (meal.day)}
         <div class="flex flex-col gap-1 rounded-xl px-3 py-2" style="border: 1px solid var(--color-input-border);" data-testid="keto-meal-{meal.day}">
@@ -493,7 +554,7 @@
               <p class="text-xs text-caption">
                 {meal.origin === 'saved' ? 'Your saved recipe' : 'Community recipe'}{meal.minutes !== null
                   ? ` · about ${meal.minutes} min`
-                  : ' · time not listed'}{meal.servings ? ` · recipe serves ${meal.servings}` : ''}
+                  : ' · time not listed'}{meal.servings ? ` · recipe serves ${meal.servings}` : ' · yield not listed'}
               </p>
             </div>
             <span
@@ -501,7 +562,7 @@
               style="border: 1px solid var(--color-input-border);"
               data-testid="keto-meal-{meal.day}-kind"
             >
-              {meal.kind === 'adaptation' ? 'Adaptation' : 'Match'}
+              {meal.kind === 'adaptation' ? 'Adaptation' : meal.kind === 'unverified' ? 'Unverified' : 'Match'}
             </span>
           </div>
           <ul class="text-xs text-caption flex flex-col gap-0.5" data-testid="keto-meal-{meal.day}-evidence">
@@ -509,7 +570,8 @@
               <li>{adaptationSummary(meal.adaptation)}</li>
               <li>{ADAPTATION_CARB_NOTE}</li>
             {:else if meal.evidence}
-              {#each evidenceLines(meal.evidence, carbLimitValue) as line}<li>{line}</li>{/each}
+              {#each evidenceLines(meal.evidence, carbBar) as line}<li>{line}</li>{/each}
+              {#if meal.kind === 'unverified'}<li>You picked this. It isn’t a match.</li>{/if}
             {/if}
           </ul>
           {#if !planApplied}
@@ -546,7 +608,42 @@
             {/each}
             <p class="text-xs text-caption">{ADAPTATION_CARB_NOTE}</p>
           {/if}
+          {#if !planApplied && openDays.length && availableTagged.length}
+            {#each openDays as day (day)}
+              <div class="flex flex-wrap items-center gap-2 text-sm">
+                <label for="unverified-{day}" class="text-caption">{dayName(day)}: use an unverified option</label>
+                <select id="unverified-{day}" class="input text-sm" bind:value={unverifiedChoice[day]}>
+                  <option value={undefined}>Choose…</option>
+                  {#each availableTagged.slice(0, 12) as c (c.a)}
+                    <option value={c.a}>{c.title}</option>
+                  {/each}
+                </select>
+                <button type="button" class="text-sm font-medium underline" on:click={() => addUnverified(day)}>Add</button>
+              </div>
+            {/each}
+          {/if}
         </div>
+      {/if}
+
+      {#if draft.tagged.length}
+        <section class="flex flex-col gap-1" data-testid="keto-unverified-options">
+          <p class="text-sm font-semibold" style="color: var(--color-text-primary);">
+            Unverified options ({draft.tagged.length})
+          </p>
+          <p class="text-xs text-caption">
+            Tagged keto by their author, but without a usable Nourish estimate. They’re never filled in for you
+            and never count as matches; pick one for an open dinner if you like.
+          </p>
+          <ul class="text-xs text-caption flex flex-col gap-2">
+            {#each draft.tagged.slice(0, 15) as c (c.a)}
+              <li data-testid="keto-unverified-option">
+                <span class="font-medium" style="color: var(--color-text-primary);">{c.title}</span>
+                ({c.origin === 'saved' ? 'saved' : 'community'}){usedAs.has(c.a) ? ' · in this draft' : ''}:
+                {evidenceLines(c.evidence, carbBar).join(' ')}
+              </li>
+            {/each}
+          </ul>
+        </section>
       {/if}
 
       {#if draft.overTime > 0}
@@ -559,13 +656,13 @@
       {#if draft.unverified.length || draft.over.length}
         <details class="text-xs text-caption" data-testid="keto-not-matched">
           <summary class="cursor-pointer">
-            Not matched: {draft.unverified.length} without enough evidence, {draft.over.length} over the carb bar
+            Not matched: {draft.unverified.length} without keto evidence, {draft.over.length} over the carb filter
           </summary>
           <ul class="flex flex-col gap-2 mt-2">
             {#each [...draft.unverified, ...draft.over].slice(0, 15) as c (c.a)}
               <li>
                 <span class="font-medium" style="color: var(--color-text-primary);">{c.title}</span>
-                ({c.origin === 'saved' ? 'saved' : 'community'}): {evidenceLines(c.evidence, carbLimitValue).join(' ')}
+                ({c.origin === 'saved' ? 'saved' : 'community'}): {evidenceLines(c.evidence, carbBar).join(' ')}
               </li>
             {/each}
           </ul>
@@ -606,9 +703,32 @@
             </button>
           </div>
         {:else}
+          <ul class="text-xs flex flex-col gap-0.5" data-testid="keto-grocery-scaling">
+            {#each groceryScaling as sc (sc.day)}
+              <li
+                class={sc.status === 'scaled' || sc.status === 'same' ? 'text-caption' : ''}
+                style={sc.status === 'scaled' || sc.status === 'same' ? '' : 'color: var(--color-text-primary);'}
+                data-testid="keto-grocery-scaling-{sc.day}"
+              >
+                {scalingMessage(sc)}
+              </li>
+            {/each}
+          </ul>
+          {#if grocery.toBuy.some((item) => hasUnscaledAmount(item, groceryUnscaled))}
+            <p class="text-xs font-medium" style="color: var(--color-text-primary);" data-testid="keto-grocery-unscaled-note">
+              Amounts marked “unscaled” are as written in the recipe, not adjusted to {settings.servings
+                ? `${settings.servings.value} servings`
+                : 'a serving count'}. Check them before you shop.
+            </p>
+          {/if}
           <ul class="text-sm flex flex-col gap-0.5" data-testid="keto-grocery-items">
             {#each grocery.toBuy as item (item.normalizedName)}
-              <li style="color: var(--color-text-primary);">{item.quantity ? `${item.quantity} ` : ''}{item.name}</li>
+              <li style="color: var(--color-text-primary);">
+                {item.quantity ? `${item.quantity} ` : ''}{item.name}{#if item.quantity && hasUnscaledAmount(item, groceryUnscaled)}{' '}<span
+                    class="text-xs font-semibold text-caption"
+                    data-testid="keto-grocery-unscaled">· unscaled</span
+                  >{/if}
+              </li>
             {/each}
           </ul>
           {#if grocery.inPantry.length}

@@ -14,9 +14,10 @@
  * part of this: Nourish estimates total carbs only.
  */
 
+import { carbLimitWords, withinCarbLimit } from '$lib/kitchenProfile/profile';
 import type { NourishMacros } from '$lib/nourish/types';
 
-/** Nourish's own low-carb bucket (`carbs:under20`): the default bar when no limit is set. */
+/** Nourish's own low-carb bucket (`carbs:under20`): the default bar (< 20 g) when no limit is set. */
 export const KETO_DEFAULT_CARBS = 20;
 
 const KETO_TAGS = new Set([
@@ -91,44 +92,62 @@ export function usableCarbs(e: KetoEvidence): number | null {
 }
 
 /**
- * - `match`: shown as a match and can be drafted.
- * - `over`: a usable estimate is above the bar. Not drafted.
- * - `unverified`: not enough evidence to call it a match. Not drafted.
+ * - `match`: a usable estimate meets the bar. Shown as a match; can be auto-filled.
+ * - `over`: a usable estimate misses the bar. Not drafted.
+ * - `tagged`: the author tagged it keto, but there's no usable estimate.
+ *   Shown as an unverified option the cook can pick for a slot. Never
+ *   auto-filled and never a match, with or without a strict limit.
+ * - `unverified`: no tag and no usable estimate. Listed, not offered.
  */
-export type KetoFit = 'match' | 'over' | 'unverified';
+export type KetoFit = 'match' | 'over' | 'tagged' | 'unverified';
 
 export interface KetoFitResult {
   fit: KetoFit;
-  /** What the match rests on. */
+  /** What the result rests on. */
   basis: 'estimate' | 'tag' | null;
 }
 
+/** The bar a usable estimate is checked against. */
+export interface CarbBar {
+  grams: number;
+  /** "at most" (≤). False: "under" (<). */
+  atMost: boolean;
+}
+
+/** With no limit set: under Nourish's 20 g low-carb bucket. */
+export const DEFAULT_CARB_BAR: CarbBar = { grams: KETO_DEFAULT_CARBS, atMost: false };
+export const DEFAULT_CARB_FILTER_LABEL = 'Under 20 g estimated total carbs per serving';
+
+/** The cook's limit, or the default bar. */
+export function carbBarFor(limit: CarbBar | null | undefined): CarbBar {
+  return limit ?? DEFAULT_CARB_BAR;
+}
+
+/** "under 20 g" (<) / "at most 20 g" (≤). */
+export function carbBarWords(bar: CarbBar): string {
+  return carbLimitWords(bar);
+}
+
 /**
- * With a strict limit, only a usable estimate within it is a match: a tag
- * alone, a rough estimate or a missing one is `unverified`. Without a limit,
- * a usable estimate under Nourish's 20 g bucket is a match, and so is the
- * author's tag when there's no usable estimate; a usable estimate at or
- * above 20 g is `over`, whatever the tag says.
+ * Only a usable estimate decides a match, against the cook's limit or the
+ * default "under 20 g". "Under" is <, "at most" is ≤; the estimate is
+ * compared as shown (whole grams). An author tag never makes a match.
  */
-export function classifyKetoFit(e: KetoEvidence, carbLimit?: number | null): KetoFitResult {
+export function classifyKetoFit(e: KetoEvidence, limit?: CarbBar | null): KetoFitResult {
   const grams = usableCarbs(e);
-  if (typeof carbLimit === 'number') {
-    if (grams === null) return { fit: 'unverified', basis: null };
-    return grams <= carbLimit ? { fit: 'match', basis: 'estimate' } : { fit: 'over', basis: null };
-  }
   if (grams !== null) {
-    return grams < KETO_DEFAULT_CARBS
+    return withinCarbLimit(grams, carbBarFor(limit))
       ? { fit: 'match', basis: 'estimate' }
-      : { fit: 'over', basis: null };
+      : { fit: 'over', basis: 'estimate' };
   }
-  return e.authorTag ? { fit: 'match', basis: 'tag' } : { fit: 'unverified', basis: null };
+  return e.authorTag ? { fit: 'tagged', basis: 'tag' } : { fit: 'unverified', basis: null };
 }
 
 /**
  * What the draft says about a recipe: every piece of evidence that exists,
  * and plainly what's missing. Copy is tested.
  */
-export function evidenceLines(e: KetoEvidence, carbLimit?: number | null): string[] {
+export function evidenceLines(e: KetoEvidence, limit?: CarbBar | null): string[] {
   const lines: string[] = [];
   if (e.authorTag) lines.push(`The author tagged it “${e.authorTag}” (not checked by Zap Cooking).`);
   const c = e.carbs;
@@ -149,13 +168,15 @@ export function evidenceLines(e: KetoEvidence, carbLimit?: number | null): strin
   } else {
     lines.push(`Nourish estimates about ${c.grams} g total carbs per serving.`);
   }
-  const fit = classifyKetoFit(e, carbLimit);
-  if (typeof carbLimit === 'number') {
-    if (fit.fit === 'match') lines.push(`Within your ${carbLimit} g limit.`);
-    else if (fit.fit === 'over') lines.push(`Over your ${carbLimit} g limit.`);
-    else lines.push(`Not checked against your ${carbLimit} g limit: no usable carb estimate.`);
-  } else if (fit.fit === 'over') {
-    lines.push(`That’s more than a typical keto dinner (under ${KETO_DEFAULT_CARBS} g).`);
+  const fit = classifyKetoFit(e, limit);
+  const bar = carbBarWords(carbBarFor(limit));
+  const whose = limit ? 'your limit' : 'the default';
+  if (fit.fit === 'match') lines.push(`Meets ${whose}: ${bar} total carbs per serving.`);
+  else if (fit.fit === 'over') lines.push(`Doesn’t meet ${whose}: ${bar} total carbs per serving.`);
+  else if (fit.fit === 'tagged') {
+    lines.push(`Unverified: not checked against ${whose} (${bar}) without a usable estimate, so it’s never filled in for you.`);
+  } else {
+    lines.push(`Not checked against ${whose} (${bar}): no usable carb estimate.`);
   }
   return lines;
 }

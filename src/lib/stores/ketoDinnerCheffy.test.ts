@@ -147,6 +147,10 @@ describe('remembering the dietary goal: only on an explicit ask', () => {
     expect(detectRememberSuggestions('Remember I keep low carb, under 20g carbs per meal')).toEqual([
       { field: 'dietaryGoal', value: { id: 'keto', maxCarbsPerServing: 20 } }
     ]);
+    // "At most" includes the number; "under" doesn't.
+    expect(detectRememberSuggestions('Remember that I eat keto, at most 25g carbs')).toEqual([
+      { field: 'dietaryGoal', value: { id: 'keto', maxCarbsPerServing: 25, carbLimitAtMost: true } }
+    ]);
     // Net carbs aren't supported: the goal is offered without a limit.
     expect(detectRememberSuggestions('Save keto as my goal, 20g net carbs')).toEqual([
       { field: 'dietaryGoal', value: { id: 'keto' } }
@@ -231,7 +235,10 @@ describe('sending the saved goal to the AI provider needs its own opt-in', () =>
       dietaryGoal: { id: 'keto' }
     });
     const note = cheffyProfileSystemNote({ dietaryGoal: { id: 'keto', maxCarbsPerServing: 20 } });
-    expect(note).toContain('about 20 g total carbs per serving or less');
+    expect(note).toContain('under about 20 g total carbs per serving');
+    expect(
+      cheffyProfileSystemNote({ dietaryGoal: { id: 'keto', maxCarbsPerServing: 20, carbLimitAtMost: true } })
+    ).toContain('at most about 20 g total carbs per serving');
     expect(note).toContain('rough estimates');
   });
 });

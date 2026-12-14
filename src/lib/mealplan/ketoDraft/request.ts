@@ -12,7 +12,8 @@
  */
 
 import {
-  sanitizeCarbLimit,
+  carbLimitWords,
+  parseCarbLimitPhrase,
   sanitizeHouseholdServings,
   sanitizeWeeknightMinutes,
   type KitchenProfile
@@ -27,6 +28,8 @@ export interface KetoDinnerAsk {
   maxMinutes?: number;
   /** Strict limit on total carbs per serving, grams. */
   carbLimit?: number;
+  /** "at most N g" (≤). Absent: "under N g" (<). */
+  carbLimitAtMost?: true;
   /** The message gave a net-carb number, which isn't supported (not used as a limit). */
   netCarbsMentioned: boolean;
 }
@@ -62,8 +65,6 @@ const MINUTES =
   /\b(?:under|within|in|less than|no more than|at most|max(?:imum)?|up to)\s+(\d{1,3})\s*(?:min|mins|minutes)\b|\b(\d{1,3})[- ]minute\b/i;
 const HOUR = /\b(?:under|within|in|less than|no more than|at most|up to)\s+(?:an|one) hour\b/i;
 const HALF_HOUR = /\b(?:under|within|in|less than|no more than|at most|up to)\s+half an hour\b/i;
-const CARBS =
-  /\b(?:under|below|less than|no more than|at most|max(?:imum)?|up to)\s+(\d{1,3})\s*(?:g|grams?)\b[^.!?\n]{0,20}?\bcarbs?\b|\b(\d{1,3})\s*(?:g|grams?)\s+(?:of\s+)?(?:total\s+)?carbs?\b/i;
 const NET_CARBS = /\bnet[- ]?carbs?\b/i;
 
 function toNumber(token: string | undefined): number | undefined {
@@ -106,9 +107,11 @@ export function parseKetoDinnerRequest(message: string): KetoDinnerAsk | null {
 
   // A carb number is a total-carb limit only when the message isn't about net carbs.
   if (!ask.netCarbsMentioned) {
-    const c = text.match(CARBS);
-    const limit = c ? sanitizeCarbLimit(Number(c[1] ?? c[2])) : undefined;
-    if (limit !== undefined) ask.carbLimit = limit;
+    const limit = parseCarbLimitPhrase(text);
+    if (limit) {
+      ask.carbLimit = limit.grams;
+      if (limit.atMost) ask.carbLimitAtMost = true;
+    }
   }
   return ask;
 }
@@ -121,6 +124,11 @@ export interface DraftValue {
   from: DraftValueSource;
 }
 
+/** The carb limit with its operator: "under" is <, "at most" is ≤. */
+export interface CarbLimitValue extends DraftValue {
+  atMost: boolean;
+}
+
 export interface KetoDraftSettings {
   weekId: string;
   /** Weekdays to draft (Monday–Friday that haven't passed). */
@@ -131,7 +139,7 @@ export interface KetoDraftSettings {
   rolledToNextWeek: boolean;
   servings: DraftValue | null;
   maxMinutes: DraftValue | null;
-  carbLimit: DraftValue | null;
+  carbLimit: CarbLimitValue | null;
   netCarbsMentioned: boolean;
 }
 
@@ -144,6 +152,15 @@ function dayKeyOf(date: Date): MealPlanDayKey {
 function pick(request: number | undefined, saved: number | undefined): DraftValue | null {
   if (request !== undefined) return { value: request, from: 'request' };
   if (saved !== undefined) return { value: saved, from: 'saved' };
+  return null;
+}
+
+function pickCarbLimit(ask: KetoDinnerAsk, profile: KitchenProfile | null | undefined): CarbLimitValue | null {
+  if (ask.carbLimit !== undefined) return { value: ask.carbLimit, from: 'request', atMost: ask.carbLimitAtMost === true };
+  const goal = profile?.dietaryGoal;
+  if (goal?.maxCarbsPerServing !== undefined) {
+    return { value: goal.maxCarbsPerServing, from: 'saved', atMost: goal.carbLimitAtMost === true };
+  }
   return null;
 }
 
@@ -179,7 +196,7 @@ export function resolveKetoDraftSettings(
     rolledToNextWeek,
     servings: pick(ask.servings, profile?.householdServings),
     maxMinutes: pick(ask.maxMinutes, profile?.weeknightMaxMinutes),
-    carbLimit: pick(ask.carbLimit, profile?.dietaryGoal?.maxCarbsPerServing),
+    carbLimit: pickCarbLimit(ask, profile),
     netCarbsMentioned: ask.netCarbsMentioned
   };
 }
@@ -196,7 +213,7 @@ export function describeDraftValue(
       ? `${v.value} ${v.value === 1 ? 'serving' : 'servings'}`
       : label === 'maxMinutes'
         ? `under ${v.value} minutes`
-        : `under ${v.value} g total carbs per serving`;
+        : `${carbLimitWords({ grams: v.value, atMost: (v as CarbLimitValue).atMost === true })} total carbs per serving`;
   if (v.from === 'saved') return `${text} (from your preferences)`;
   return saved !== undefined && saved !== v.value
     ? `${text} (this week only; your saved value ${label === 'servings' ? saved : label === 'maxMinutes' ? `${saved} min` : `${saved} g`} stays)`

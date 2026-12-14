@@ -18,6 +18,7 @@
     type KetoDinnerAsk
   } from '$lib/mealplan/ketoDraft/request';
   import { dayName } from '$lib/mealplan/ketoDraft/draft';
+  import { DEFAULT_CARB_FILTER_LABEL } from '$lib/mealplan/ketoDraft/evidence';
 
   export let ask: KetoDinnerAsk;
   /** Disable the buttons (e.g. while Cheffy is busy). */
@@ -64,9 +65,9 @@
     </ul>
   {/if}
   {#if !settings.carbLimit}
-    <p class="text-xs text-caption">
-      No carb limit: matches are recipes tagged keto by their author or with a Nourish estimate under
-      20 g total carbs per serving. You can set a strict limit in the draft.
+    <p class="text-xs text-caption" data-testid="keto-draft-default-filter">
+      Carb filter: {DEFAULT_CARB_FILTER_LABEL}. Recipes tagged keto by their author without a usable
+      estimate are shown as unverified options you can pick. You can set a strict limit in the draft.
     </p>
   {/if}
   {#if settings.netCarbsMentioned}

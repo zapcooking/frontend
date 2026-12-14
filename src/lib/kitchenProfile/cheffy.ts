@@ -13,7 +13,7 @@
 
 import {
   sameKitchenProfileValue,
-  sanitizeCarbLimit,
+  parseCarbLimitPhrase,
   sanitizeDietaryGoal,
   sanitizeHouseholdServings,
   sanitizeWeeknightMinutes,
@@ -237,7 +237,7 @@ export function cheffyProfileSystemNote(p: CheffyProfilePayload): string {
   if (p.dietaryGoal?.id === 'keto') {
     lines.push(
       p.dietaryGoal.maxCarbsPerServing !== undefined
-        ? `- Dietary goal: keto-friendly (low-carb) recipes, aiming for about ${p.dietaryGoal.maxCarbsPerServing} g total carbs per serving or less. Any carb figures you give are rough estimates; don't present them as exact or make medical claims.`
+        ? `- Dietary goal: keto-friendly (low-carb) recipes, aiming for ${p.dietaryGoal.carbLimitAtMost ? 'at most' : 'under'} about ${p.dietaryGoal.maxCarbsPerServing} g total carbs per serving. Any carb figures you give are rough estimates; don't present them as exact or make medical claims.`
         : "- Dietary goal: keto-friendly (low-carb) recipes. Any carb figures you give are rough estimates; don't present them as exact or make medical claims."
     );
   }
@@ -310,8 +310,8 @@ const REMEMBER_DIET = [
   )
 ];
 const NOT_REMEMBER = /\b(?:don'?t|do not|never|no need to|stop)\s+(?:remember|save|note|keep)\b/i;
-const CARB_LIMIT_IN_CLAUSE =
-  /\b(?:under|below|less than|no more than|at most|max(?:imum)?|up to)\s+(\d{1,3})\s*(?:g|grams?)\b[^.!?\n]{0,20}?\bcarbs?\b|\b(\d{1,3})\s*(?:g|grams?)\s+(?:of\s+)?(?:total\s+)?carbs?\b/i;
+/** Any carb number; `parseCarbLimitPhrase` reads the value and its operator. */
+const CARB_LIMIT_IN_CLAUSE = /\d{1,3}\s*(?:g|grams?)\b[^.!?\n]{0,20}?\bcarbs?\b/i;
 const NET_CARBS = /\bnet[- ]carbs?\b/i;
 
 /**
@@ -324,10 +324,12 @@ export function detectDietaryGoalRemember(clause: string): DietaryGoal | undefin
   if (!clause || NOT_REMEMBER.test(clause)) return undefined;
   if (!REMEMBER_DIET.some((re) => re.test(clause))) return undefined;
   if (NET_CARBS.test(clause)) return { id: 'keto' };
-  const m = clause.match(CARB_LIMIT_IN_CLAUSE);
-  if (!m) return { id: 'keto' };
-  const limit = sanitizeCarbLimit(Number(m[1] ?? m[2]));
-  return limit === undefined ? undefined : { id: 'keto', maxCarbsPerServing: limit };
+  if (!CARB_LIMIT_IN_CLAUSE.test(clause)) return { id: 'keto' };
+  const limit = parseCarbLimitPhrase(clause);
+  if (!limit) return undefined;
+  const goal: DietaryGoal = { id: 'keto', maxCarbsPerServing: limit.grams };
+  if (limit.atMost) goal.carbLimitAtMost = true;
+  return goal;
 }
 
 /** True when the cook's message mentions net carbs (not supported: total carbs only). */
