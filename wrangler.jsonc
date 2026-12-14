@@ -105,8 +105,7 @@
     // "Get the app" banner (src/components/AppBanner.svelte). Off in
     // production until the acceptance gates pass on preview; turning it
     // on is a one-line change here.
-    "PUBLIC_APP_BANNER_ENABLED": "true",
-    "AI_CHEFFY_CHAT_MODEL": "gpt-6-luna"
+    "PUBLIC_APP_BANNER_ENABLED": "true"
   },
   "env": {
     "preview": {
@@ -118,7 +117,9 @@
         "LIVE_GUEST_CAP": "200",
         "LIVE_INPUT_PREFIX": "zc-live-preview-",
         // On for previews, so the banner can be checked before production.
-        "PUBLIC_APP_BANNER_ENABLED": "true"
+        "PUBLIC_APP_BANNER_ENABLED": "true",
+        // Branch-only Luna preview for Cheffy chat (docs/ai/luna.md). Never merge.
+        "AI_CHEFFY_CHAT_MODEL": "gpt-6-luna"
       },
       "kv_namespaces": [
         {
