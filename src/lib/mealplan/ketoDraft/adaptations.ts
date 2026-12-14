@@ -138,3 +138,69 @@ export function adaptIngredientLines(lines: readonly string[], a: KetoAdaptation
 export function adaptationDayNote(title: string, a: KetoAdaptation): string {
   return `Keto adaptation for ${title}: ${a.swaps.map(describeSwap).join('; ')}. Carbs not estimated for this version.`;
 }
+
+/** The table rule for a swap, or null when the pair isn't one this module makes. */
+function ruleForSwap(s: IngredientSwap): SwapRule | null {
+  return RULES.find((r) => r.from === s.from && r.to === s.to) ?? null;
+}
+
+/** Is this one of the table's swaps (the only ones the app can have approved)? */
+export function isTableSwap(s: IngredientSwap): boolean {
+  return ruleForSwap(s) !== null;
+}
+
+/** Does this text (an ingredient line or a step) mention the swapped-out ingredient? */
+export function swapMentionedIn(s: IngredientSwap, text: string): boolean {
+  const rule = ruleForSwap(s);
+  if (!rule || !text) return false;
+  return rule.match.test(text) && !(rule.unless && rule.unless.test(text));
+}
+
+/**
+ * One ingredient line with the approved swaps applied, the same way as
+ * `adaptIngredientLines`: the first matching table rule decides, a swapped
+ * line keeps its amount, a "leave it out" line is dropped.
+ */
+export function adaptIngredientLine(
+  line: string,
+  swaps: readonly IngredientSwap[]
+): { line: string; swap: IngredientSwap | null; dropped: boolean } {
+  const rule = ruleFor(line || '');
+  const swap = rule ? swaps.find((s) => s.from === rule.from && s.to === rule.to) ?? null : null;
+  if (!rule || !swap) return { line, swap: null, dropped: false };
+  if (!rule.to) return { line, swap, dropped: true };
+  return { line: line.replace(rule.match, rule.to), swap, dropped: false };
+}
+
+const DAY_NOTE_LINE = /^Keto adaptation for (.+): ((?:swap the|leave out the) .+)\. Carbs not estimated for this version\.$/;
+
+function parseSwapPhrase(phrase: string): IngredientSwap | null {
+  const swapMatch = phrase.match(/^swap the (.+) for (.+)$/);
+  const candidate: IngredientSwap | null = swapMatch
+    ? { from: swapMatch[1], to: swapMatch[2] }
+    : phrase.startsWith('leave out the ')
+      ? { from: phrase.slice('leave out the '.length), to: null }
+      : null;
+  return candidate && ruleForSwap(candidate) ? candidate : null;
+}
+
+/**
+ * The swaps the cook approved for `title`, read back from the day note that
+ * `adaptationDayNote` wrote (the meal-plan schema has no slot field for
+ * them). Only exact lines for this title count, and only swaps from the
+ * table above; anything else in the notes is ignored. Null when none.
+ */
+export function approvedAdaptationFromDayNotes(
+  notes: string | undefined,
+  title: string | undefined
+): KetoAdaptation | null {
+  const wanted = (title || '').trim();
+  if (!notes || !wanted) return null;
+  for (const raw of notes.split('\n')) {
+    const m = raw.trim().match(DAY_NOTE_LINE);
+    if (!m || m[1] !== wanted) continue;
+    const swaps = m[2].split('; ').map(parseSwapPhrase);
+    if (swaps.length && swaps.every((s): s is IngredientSwap => s !== null)) return { swaps };
+  }
+  return null;
+}

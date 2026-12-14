@@ -36,7 +36,11 @@
   import CheffyPlanModal from '../../../components/planner/CheffyPlanModal.svelte';
   import WeeknightLimitSuggestion from '../../../components/kitchenProfile/WeeknightLimitSuggestion.svelte';
   import KetoDinnerDraftModal from '../../../components/planner/KetoDinnerDraftModal.svelte';
+  import { sousChefCookFlag } from '$lib/souschef/cook/flag';
+  import { contextFromPlannedSlot } from '$lib/souschef/cook/context';
+  import { openSousChefCooking } from '$lib/souschef/cook/open';
   import {
+    activeKitchenProfile,
     kitchenProfileFlag,
     recordDeliberateDinnerPick,
     withdrawDeliberateDinnerPick
@@ -144,6 +148,28 @@
       withdrawDeliberateDinnerPick({ weekId, day: editorDay, slot: editorSlot });
     }
     editorOpen = false;
+  }
+
+  // ── Sous Chef cooking (flag off by default) ──
+  // Opens the planned recipe with the planned servings (household servings
+  // from cooking preferences, when set) and the swaps approved for it in the
+  // day's notes. Reads the plan only; nothing in it is changed.
+  $: editorCookContext =
+    $sousChefCookFlag && editorMode === 'slot' && editorExisting?.type === 'recipe' && weekPlan
+      ? contextFromPlannedSlot({
+          week: $plannerCurrentWeekId,
+          day: editorDay,
+          slot: editorSlot,
+          planDay: weekPlan.days[editorDay],
+          titles: [resolvedMeta.get(editorExisting.a)?.title],
+          plannedServings: $activeKitchenProfile.householdServings ?? null
+        })
+      : null;
+
+  function cookPlannedMeal() {
+    if (!editorCookContext) return;
+    editorOpen = false;
+    openSousChefCooking(editorCookContext);
   }
 
   // ── Recipe picker (PR10) — fills the slot editor's seam ──
@@ -657,6 +683,16 @@
         <p class="text-sm" style="color: var(--color-text-primary);">
           {resolvedMeta.get(editorExisting.a)?.title || editorExisting.title || 'Recipe'}
         </p>
+        {#if editorCookContext}
+          <button
+            type="button"
+            on:click={cookPlannedMeal}
+            class="w-full flex items-center justify-center gap-2 px-4 py-2.5 rounded-full text-sm font-medium text-on-action bg-gradient-to-r from-action to-action hover:from-action-hover hover:to-action-hover transition-all"
+            data-testid="cook-planned-with-souschef"
+          >
+            Cook with Sous Chef
+          </button>
+        {/if}
         <div class="flex gap-2 justify-end flex-wrap">
           <button
             type="button"
