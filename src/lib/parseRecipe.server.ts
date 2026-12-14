@@ -4,7 +4,8 @@
  *   - POST /api/extract-recipe/public  (anon, url only)
  *
  * Extracts a normalized recipe from an image (base64), a URL, or raw
- * pasted text by round-tripping through OpenAI (gpt-4o-mini). Callers
+ * pasted text by round-tripping through the `recipe-extract` AI feature
+ * (default model gpt-4o-mini; see $lib/server/ai/config.ts). Callers
  * supply the input via a discriminated `ParseInput` and receive a
  * discriminated `ParseResult`.
  *
@@ -18,19 +19,22 @@
 
 import { EXTRACT_ERROR_FALLBACK, type ExtractErrorCode } from '$lib/extractErrors';
 import { parsePublicUrl } from '$lib/urlGuard.server';
+import { generateJson, type AiClient, type AiMessage } from '$lib/server/ai';
 
 /**
  * Typed failure thrown inside the URL-fetch path. `code` drives the
- * client-facing response; `message` is the server-log detail and must
- * only ever contain upstream status + hostname — never response bodies
- * or full URLs (Workers Observability is already over-logged).
+ * client-facing response. Only `code` and `upstreamStatus` are ever
+ * logged. `message` is a fixed developer description and never contains
+ * the submitted URL or its hostname (a site a member imports from is
+ * their data, not ours to log).
  */
 export class ExtractError extends Error {
   constructor(
     public readonly code: ExtractErrorCode,
-    logDetail: string
+    description: string,
+    public readonly upstreamStatus?: number
   ) {
-    super(logDetail);
+    super(description);
     this.name = 'ExtractError';
   }
 }
@@ -218,8 +222,8 @@ async function fetchUrlContent(
       });
     } catch {
       // DNS failure, connection refused, TLS error — the site, not the
-      // caller. Log hostname only, never the full URL.
-      throw new ExtractError('SOURCE_UNAVAILABLE', `network failure reaching ${parsed.url.hostname}`);
+      // caller. Nothing about the URL is logged.
+      throw new ExtractError('SOURCE_UNAVAILABLE', 'network failure reaching source');
     }
 
     // 3xx with a Location header → revalidate and loop. Workers
@@ -230,7 +234,8 @@ async function fetchUrlContent(
       if (!location) {
         throw new ExtractError(
           'SOURCE_UNAVAILABLE',
-          `redirect without Location (${response.status}) from ${parsed.url.hostname}`
+          'redirect without Location',
+          response.status
         );
       }
       // Resolve relative Location against the current URL before
@@ -241,7 +246,8 @@ async function fetchUrlContent(
       } catch {
         throw new ExtractError(
           'SOURCE_UNAVAILABLE',
-          `invalid redirect Location from ${parsed.url.hostname}`
+          'invalid redirect Location',
+          response.status
         );
       }
       continue;
@@ -250,7 +256,8 @@ async function fetchUrlContent(
     if (!response.ok) {
       throw new ExtractError(
         upstreamStatusToCode(response.status),
-        `upstream ${response.status} from ${parsed.url.hostname}`
+        'upstream error status',
+        response.status
       );
     }
 
@@ -356,72 +363,14 @@ function normalizeRecipe(raw: Record<string, unknown>): NormalizedRecipe {
   };
 }
 
-type ChatMessage =
-  | { role: 'system' | 'user' | 'assistant'; content: string }
-  | {
-      role: 'user';
-      content: Array<
-        | { type: 'text'; text: string }
-        | { type: 'image_url'; image_url: { url: string } }
-      >;
-    };
-
-async function callOpenAI(
-  openAiKey: string,
-  messages: ChatMessage[]
-): Promise<
-  | { ok: true; content: string }
-  | { ok: false; status: number; error: string; code: ExtractErrorCode }
-> {
-  const aiUnavailable = {
-    ok: false as const,
-    status: 500,
-    error: EXTRACT_ERROR_FALLBACK.AI_UNAVAILABLE,
-    code: 'AI_UNAVAILABLE' as const
-  };
-
-  let openaiResponse: Response;
-  try {
-    openaiResponse = await fetch('https://api.openai.com/v1/chat/completions', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${openAiKey}`
-      },
-      body: JSON.stringify({
-        model: 'gpt-4o-mini',
-        messages,
-        max_tokens: 4096,
-        temperature: 0.3
-      })
-    });
-  } catch {
-    console.error('[parseRecipe] OpenAI request failed (network)');
-    return aiUnavailable;
-  }
-
-  if (!openaiResponse.ok) {
-    // Status only — never log the response body.
-    console.error('[parseRecipe] OpenAI API error', { status: openaiResponse.status });
-    return aiUnavailable;
-  }
-
-  const data = await openaiResponse.json().catch(() => null);
-  const content = data?.choices?.[0]?.message?.content;
-  if (!content) {
-    console.error('[parseRecipe] OpenAI returned no content');
-    return aiUnavailable;
-  }
-  return { ok: true, content };
-}
 
 /**
  * Run the full extraction pipeline for a single input. Returns a
  * discriminated result; the HTTP handler maps `status` to the response
  * code directly.
  */
-export async function parseRecipe(openAiKey: string, input: ParseInput): Promise<ParseResult> {
-  const messages: ChatMessage[] = [{ role: 'system', content: EXTRACTION_PROMPT }];
+export async function parseRecipe(ai: AiClient, input: ParseInput): Promise<ParseResult> {
+  const messages: AiMessage[] = [{ role: 'system', content: EXTRACTION_PROMPT }];
 
   if (input.type === 'image') {
     if (!input.imageData) {
@@ -437,12 +386,10 @@ export async function parseRecipe(openAiKey: string, input: ParseInput): Promise
       content: [
         { type: 'text', text: 'Extract the recipe information from this image:' },
         {
-          type: 'image_url',
-          image_url: {
-            url: input.imageData.startsWith('data:')
-              ? input.imageData
-              : `data:image/jpeg;base64,${input.imageData}`
-          }
+          type: 'image',
+          url: input.imageData.startsWith('data:')
+            ? input.imageData
+            : `data:image/jpeg;base64,${input.imageData}`
         }
       ]
     });
@@ -484,15 +431,17 @@ export async function parseRecipe(openAiKey: string, input: ParseInput): Promise
     try {
       urlContent = await fetchUrlContent(input.url);
     } catch (err) {
-      // The client gets the mapped code + neutral copy; the underlying
-      // reason (upstream status + hostname only) stays server-side.
+      // The client gets the mapped code + neutral copy. The log gets the
+      // normalized code and the upstream HTTP status when there is one:
+      // never the URL, its hostname, or an exception message.
       // Status is pinned to 400 — Android/iOS branch on the numeric
       // status and only body-parse in their 400 branch; re-taxonomy is
       // a separate mobile-coordinated change.
       const code = err instanceof ExtractError ? err.code : 'SOURCE_UNAVAILABLE';
+      const upstreamStatus = err instanceof ExtractError ? err.upstreamStatus : undefined;
       console.warn('[parseRecipe] URL fetch failed', {
         code,
-        detail: err instanceof Error ? err.message : 'unknown'
+        ...(upstreamStatus === undefined ? {} : { upstreamStatus })
       });
       return { ok: false, status: 400, error: EXTRACT_ERROR_FALLBACK[code], code };
     }
@@ -504,27 +453,33 @@ export async function parseRecipe(openAiKey: string, input: ParseInput): Promise
     });
   }
 
-  const openaiResult = await callOpenAI(openAiKey, messages);
-  if (!openaiResult.ok) return openaiResult;
+  // One call, fences stripped, JSON parsed. Every failure — not
+  // configured, timeout, provider error, empty or unparseable output —
+  // is the same AI_UNAVAILABLE the endpoints always returned. The
+  // client logs status + category only; nothing here logs content.
+  const result = await generateJson(
+    ai,
+    { feature: 'recipe-extract', messages, maxOutputTokens: 4096, temperature: 0.3 },
+    { stripFences: true }
+  );
+  const aiUnavailable = {
+    ok: false as const,
+    status: 500,
+    error: EXTRACT_ERROR_FALLBACK.AI_UNAVAILABLE,
+    code: 'AI_UNAVAILABLE' as const
+  };
+  if (!result.ok) {
+    console.error('[parseRecipe] AI request failed', { category: result.error.category });
+    return aiUnavailable;
+  }
 
   let recipe: NormalizedRecipe;
   try {
-    const cleanContent = openaiResult.content
-      .replace(/```json\n?/g, '')
-      .replace(/```\n?/g, '')
-      .trim();
-    recipe = normalizeRecipe(JSON.parse(cleanContent));
+    recipe = normalizeRecipe(result.value as Record<string, unknown>);
   } catch {
-    // Length only — the AI response is a response body; never log it.
-    console.error('[parseRecipe] Failed to parse AI response', {
-      length: openaiResult.content.length
-    });
-    return {
-      ok: false,
-      status: 500,
-      error: EXTRACT_ERROR_FALLBACK.AI_UNAVAILABLE,
-      code: 'AI_UNAVAILABLE'
-    };
+    // `null` or a non-object parsed fine but is not a recipe.
+    console.error('[parseRecipe] AI response was not a recipe object');
+    return aiUnavailable;
   }
 
   return { ok: true, recipe };

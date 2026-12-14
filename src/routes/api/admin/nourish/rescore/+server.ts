@@ -22,7 +22,7 @@
  *     tags: string[],
  *     servings: string,
  *     contentHash: string,     // hex-64 — admin UI computes client-side
- *     reason?: string          // optional admin note, logged but not persisted
+ *     reason?: string          // optional admin note; accepted, not logged or persisted
  *   }
  *
  * Success response:
@@ -54,6 +54,7 @@ import { json, type RequestHandler } from '@sveltejs/kit';
 import { env } from '$env/dynamic/private';
 import { NOURISH_PROMPT_VERSION } from '$lib/nourish/types';
 import { runScoringPipeline } from '$lib/nourish/scoringEngine.server';
+import { createAiClient, safeErrorSummary } from '$lib/server/ai';
 import { ADMIN_PUBKEYS } from '$lib/adminAuth';
 import { verifyNip98 } from '$lib/nip98.server';
 
@@ -77,9 +78,13 @@ export const POST: RequestHandler = async ({ request, platform }) => {
 	}
 
 	try {
-		const OPENAI_API_KEY = (platform?.env as any)?.OPENAI_API_KEY || env.OPENAI_API_KEY;
-		if (!OPENAI_API_KEY) {
-			return json({ success: false, error: 'OpenAI API key not configured' }, { status: 500 });
+		const ai = createAiClient(platform);
+		const unavailable = ai.check('nourish-score');
+		if (unavailable) {
+			return json(
+				{ success: false, error: 'OpenAI API key not configured' },
+				{ status: unavailable.category === 'disabled' ? 503 : 500 }
+			);
 		}
 
 		let body: any;
@@ -95,8 +100,8 @@ export const POST: RequestHandler = async ({ request, platform }) => {
 			ingredients,
 			tags,
 			servings,
-			contentHash,
-			reason
+			contentHash
+			// `reason` (optional admin note) is accepted and ignored.
 		} = body ?? {};
 
 		// Request validation. Admin endpoint requires the publish
@@ -123,19 +128,15 @@ export const POST: RequestHandler = async ({ request, platform }) => {
 			);
 		}
 
-		// Optional audit-trail context; logged, not persisted. Keeps the
-		// happy-path admin action greppable in Workers logs.
-		if (typeof reason === 'string' && reason.length > 0) {
-			console.log(
-				`[Nourish Rescore] admin=${auth.pubkey} target=${recipeDTag.trim()} reason=${reason.slice(0, 200)}`
-			);
-		} else {
-			console.log(`[Nourish Rescore] admin=${auth.pubkey} target=${recipeDTag.trim()}`);
-		}
+		// Standard logs record the action only. No admin pubkey, recipe
+		// target or free-text reason: there is no restricted audit sink in
+		// this codebase, and general Workers logs are not one. (The admin
+		// signature is still verified above; accountability lives there.)
+		console.log('[Nourish Rescore] action=rescore outcome=started');
 
 		// Run the shared scoring pipeline — same implementation as the
 		// user compute endpoint.
-		const pipelineResult = await runScoringPipeline(OPENAI_API_KEY, {
+		const pipelineResult = await runScoringPipeline(ai, {
 			title: typeof title === 'string' ? title : '',
 			ingredients,
 			tags: Array.isArray(tags) ? tags : [],
@@ -181,10 +182,10 @@ export const POST: RequestHandler = async ({ request, platform }) => {
 				updatedAt
 			});
 			console.log(
-				`[Nourish Rescore] publish ${published ? 'succeeded' : 'failed'} for ${recipeDTag.trim()} macros=${macros ? 'yes' : 'omitted'} labels=${labels.length}`
+				`[Nourish Rescore] action=rescore outcome=${published ? 'published' : 'publish_failed'} macros=${macros ? 'yes' : 'omitted'} labels=${labels.length}`
 			);
 		} catch (err) {
-			console.error('[Nourish Rescore] publish error:', err);
+			console.error('[Nourish Rescore] publish error:', safeErrorSummary(err));
 			return json({ success: false, error: 'Publish failed' }, { status: 500 });
 		}
 
@@ -214,7 +215,7 @@ export const POST: RequestHandler = async ({ request, platform }) => {
 			published
 		});
 	} catch (error: any) {
-		console.error('[Nourish Rescore] Error:', error);
+		console.error('[Nourish Rescore] Error:', safeErrorSummary(error));
 		return json(
 			{ success: false, error: error.message || 'An unexpected error occurred' },
 			{ status: 500 }

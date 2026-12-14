@@ -381,8 +381,12 @@ export function parseMarkdownForEditing(markdown: string): MarkdownTemplate {
     servings: ''
   };
 
-  // Extract Chef's notes
-  const chefNotesMatch = markdown.match(/## Chef's notes\s*\n([\s\S]*?)(?=\n## |$)/i);
+  // Extract Chef's notes. Cheffy's prompt template spells the heading
+  // `## Chef's notes (optional)`, and models sometimes copy it verbatim;
+  // accept that exact form as well as the plain heading (nothing else).
+  const chefNotesMatch = markdown.match(
+    /## Chef's notes(?:\s*\(optional\))?\s*\n([\s\S]*?)(?=\n## |$)/i
+  );
   if (chefNotesMatch) {
     template.chefNotes = chefNotesMatch[1].trim();
   }

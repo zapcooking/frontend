@@ -36,14 +36,19 @@
 import { json, type RequestHandler } from '@sveltejs/kit';
 import { env } from '$env/dynamic/private';
 import { verifyNip98 } from '$lib/nip98.server';
+import { createAiClient, safeErrorSummary } from '$lib/server/ai';
 
 const MAX_INTRO_TOKENS = 220;
 const HEX64_RE = /^[0-9a-fA-F]{64}$/;
 
 export const POST: RequestHandler = async ({ request, platform }) => {
-	const OPENAI_API_KEY = platform?.env?.OPENAI_API_KEY || env.OPENAI_API_KEY;
-	if (!OPENAI_API_KEY) {
-		return json({ success: false, error: 'OpenAI API key not configured' }, { status: 500 });
+	const ai = createAiClient(platform);
+	const unavailable = ai.check('cookbook-intro');
+	if (unavailable) {
+		return json(
+			{ success: false, error: 'OpenAI API key not configured' },
+			{ status: unavailable.category === 'disabled' ? 503 : 500 }
+		);
 	}
 
 	// Body read ONCE as bytes: NIP-98 binds the signature to this exact
@@ -118,7 +123,7 @@ export const POST: RequestHandler = async ({ request, platform }) => {
 				);
 			}
 		} catch (err) {
-			console.error('[cookbook-intro] membership check failed', err);
+			console.error('[cookbook-intro] membership check failed', safeErrorSummary(err));
 			// Fail open on membership-API *outage* (transient network
 			// errors etc.) — same convention as /api/extract-recipe. The
 			// distinction matters: a misconfigured secret is admin error
@@ -138,54 +143,44 @@ export const POST: RequestHandler = async ({ request, platform }) => {
 		.join('\n\n');
 
 	try {
-		const res = await fetch('https://api.openai.com/v1/chat/completions', {
-			method: 'POST',
-			headers: {
-				'Content-Type': 'application/json',
-				Authorization: `Bearer ${OPENAI_API_KEY}`
-			},
-			body: JSON.stringify({
-				model: 'gpt-4o-mini',
-				temperature: 0.6,
-				max_tokens: MAX_INTRO_TOKENS,
-				messages: [
-					{
-						role: 'system',
-						content: [
-							'You write short, warm, cookbook-style introductions for personal recipe collections.',
-							'Rules:',
-							'- Tone: warm, humble, natural. Not marketing copy.',
-							'- ≈80-130 words, two short paragraphs.',
-							'- Plain text only. No markdown headers. No emojis. No exclamation marks.',
-							"- Use the existing description as the basis when one is provided — don't override the curator's voice.",
-							"- Don't invent facts about specific recipes you weren't given.",
-							"- Don't promise anything (e.g. 'these are the best…').",
-							'- It is fine to say very little if there is little to say.'
-						].join('\n')
-					},
-					{
-						role: 'user',
-						content: userMsg
-					}
-				]
-			})
+		const result = await ai.generate({
+			feature: 'cookbook-intro',
+			temperature: 0.6,
+			maxOutputTokens: MAX_INTRO_TOKENS,
+			messages: [
+				{
+					role: 'system',
+					content: [
+						'You write short, warm, cookbook-style introductions for personal recipe collections.',
+						'Rules:',
+						'- Tone: warm, humble, natural. Not marketing copy.',
+						'- ≈80-130 words, two short paragraphs.',
+						'- Plain text only. No markdown headers. No emojis. No exclamation marks.',
+						"- Use the existing description as the basis when one is provided — don't override the curator's voice.",
+						"- Don't invent facts about specific recipes you weren't given.",
+						"- Don't promise anything (e.g. 'these are the best…').",
+						'- It is fine to say very little if there is little to say.'
+					].join('\n')
+				},
+				{
+					role: 'user',
+					content: userMsg
+				}
+			]
 		});
 
-		if (!res.ok) {
-			console.error('[cookbook-intro] openai non-2xx', res.status);
+		if (!result.ok && result.error.category !== 'empty_response') {
+			// The client's `[ai]` line already carries status + category.
 			return json({ success: false, error: 'AI request failed' }, { status: 502 });
 		}
 
-		const data = (await res.json()) as {
-			choices?: { message?: { content?: string } }[];
-		};
-		const intro = data.choices?.[0]?.message?.content?.trim() || '';
+		const intro = result.ok ? result.text.trim() : '';
 		if (!intro) {
 			return json({ success: false, error: 'No content returned' }, { status: 502 });
 		}
 		return json({ success: true, introduction: intro });
 	} catch (err) {
-		console.error('[cookbook-intro] error', err);
+		console.error('[cookbook-intro] error', safeErrorSummary(err));
 		return json({ success: false, error: 'AI request failed' }, { status: 502 });
 	}
 };

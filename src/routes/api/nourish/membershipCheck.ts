@@ -6,6 +6,7 @@
 import { json } from '@sveltejs/kit';
 import { env } from '$env/dynamic/private';
 import { verifyNip98 } from '$lib/nip98.server';
+import { safeErrorSummary } from '$lib/server/ai';
 
 /** Is the membership gate on for this deployment? */
 export function isMembershipEnabled(platform: any): boolean {
@@ -75,7 +76,7 @@ export async function requireMembership(
 			);
 		}
 	} catch (err) {
-		console.error('[Nourish] Error checking membership:', err);
+		console.error('[Nourish] Error checking membership:', safeErrorSummary(err));
 		return json(
 			{ success: false, error: 'Unable to verify membership at this time' },
 			{ status: 500 }

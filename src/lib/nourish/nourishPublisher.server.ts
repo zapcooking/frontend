@@ -23,6 +23,7 @@ import {
 	type NourishLabel
 } from './types';
 import { buildNourishDTag } from './nourishRelay';
+import { safeErrorSummary } from '$lib/server/ai/privacy';
 
 /** Public relays — no AUTH. Primary index store today (see Phase 0 §0.5). */
 const PUBLIC_PUBLISH_RELAYS = [
@@ -359,15 +360,16 @@ export async function publishNourishEvent(opts: {
 		);
 
 		const successCount = results.filter(Boolean).length;
+		// Counts only: no recipe identifier (d-tag, pubkey, event id).
 		console.log(
-			`[Nourish Publisher] Published to ${successCount}/${PUBLISH_RELAYS.length} relays for ${input.recipeDTag}`
+			`[Nourish Publisher] Published to ${successCount}/${PUBLISH_RELAYS.length} relays`
 		);
 
 		// Success if ANY relay accepted — public relays remain the primary
 		// store; pantry may fail if membership/AUTH isn't ready yet.
 		return successCount > 0;
 	} catch (err) {
-		console.error('[Nourish Publisher] Failed:', err);
+		console.error('[Nourish Publisher] Failed:', safeErrorSummary(err));
 		return false;
 	}
 }
