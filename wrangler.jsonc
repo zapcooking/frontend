@@ -105,7 +105,10 @@
     // "Get the app" banner (src/components/AppBanner.svelte). Off in
     // production until the acceptance gates pass on preview; turning it
     // on is a one-line change here.
-    "PUBLIC_APP_BANNER_ENABLED": "true"
+    "PUBLIC_APP_BANNER_ENABLED": "true",
+    // Cheffy chat runs on gpt-6-luna in production (docs/ai/luna.md).
+    // Delete this line to roll back to the default (gpt-4.1-mini).
+    "AI_CHEFFY_CHAT_MODEL": "gpt-6-luna"
   },
   "env": {
     "preview": {
@@ -119,7 +122,16 @@
         // On for previews, so the banner can be checked before production.
         "PUBLIC_APP_BANNER_ENABLED": "true",
         // Branch-only Luna preview for Cheffy chat (docs/ai/luna.md). Never merge.
-        "AI_CHEFFY_CHAT_MODEL": "gpt-6-luna"
+        "AI_CHEFFY_CHAT_MODEL": "gpt-6-luna",
+        // Branch-only Luna preview for the remaining eight AI features. Never merge.
+        "AI_MEAL_PLAN_MODEL": "gpt-6-luna",
+        "AI_PANTRY_SCAN_MODEL": "gpt-6-luna",
+        "AI_PHOTO_ASK_MODEL": "gpt-6-luna",
+        "AI_NOTE_REVIEW_MODEL": "gpt-6-luna",
+        "AI_RECIPE_EXTRACT_MODEL": "gpt-6-luna",
+        "AI_COOKBOOK_INTRO_MODEL": "gpt-6-luna",
+        "AI_NOURISH_SCORE_MODEL": "gpt-6-luna",
+        "AI_NOURISH_SCAN_MODEL": "gpt-6-luna"
       },
       "kv_namespaces": [
         {
