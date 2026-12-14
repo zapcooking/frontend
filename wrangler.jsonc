@@ -132,7 +132,9 @@
         // On for previews, so the banner can be checked before production.
         "PUBLIC_APP_BANNER_ENABLED": "true",
         // Cooking preferences beta: on for previews only (off in production).
-        "PUBLIC_KITCHEN_PROFILE_ENABLED": "true"
+        "PUBLIC_KITCHEN_PROFILE_ENABLED": "true",
+        // Sous Chef cooking: on ONLY on the souschef-cook-preview branch. Never merge this branch.
+        "PUBLIC_SOUS_CHEF_COOK_ENABLED": "true"
       },
       "kv_namespaces": [
         {
