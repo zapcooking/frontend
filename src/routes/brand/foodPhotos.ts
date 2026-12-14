@@ -192,3 +192,24 @@ export function writeCachedPhotos(storage: Pick<Storage, 'setItem'> | undefined,
     /* storage full or blocked: the cache is a nicety */
   }
 }
+
+/**
+ * One step of a cascade toward `target` (a deal with no repeats): slot `i`
+ * takes its target photo, and any other slot already showing that photo
+ * (left over from the previous set) jumps to its own target too, repeating
+ * until no photo shows twice. Every changed slot ends on its target, so the
+ * chain stops, and the last step leaves exactly `target`.
+ */
+export function cascadeStep(slots: string[], target: string[], i: number): string[] {
+  const next = slots.slice();
+  const queue = [i];
+  while (queue.length) {
+    const k = queue.shift()!;
+    if (next[k] === target[k]) continue;
+    next[k] = target[k];
+    next.forEach((u, j) => {
+      if (j !== k && u === target[k] && next[j] !== target[j]) queue.push(j);
+    });
+  }
+  return next;
+}

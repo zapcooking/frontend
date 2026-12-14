@@ -40,10 +40,16 @@
   const sized = (url: string) => (/^https?:\/\//.test(url) ? optimizeImageUrl(url, { width: 400 }) : url);
 
   async function show(url: string) {
-    const target = url && sized(url);
-    if (!target || target === layers[front]) return;
+    let target = url && sized(url);
+    if (!target || target === layers[front] || url === layers[front]) return;
     pending = url;
-    const ok = await preload(target);
+    let ok = await preload(target);
+    // The resizer isn't on every deploy (Cloudflare's /cdn-cgi/image only runs
+    // on Cloudflare), so a failed resized copy falls back to the original.
+    if (!ok && target !== url && !destroyed && pending === url) {
+      target = url;
+      ok = await preload(url);
+    }
     if (destroyed || pending !== url) return;
     if (!ok) {
       dispatch('failed', url);

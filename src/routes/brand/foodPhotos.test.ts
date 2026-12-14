@@ -39,7 +39,7 @@ describe('pickPhotos', () => {
   });
 });
 
-import { dealDeck, swapOne } from './foodPhotos';
+import { cascadeStep, dealDeck, swapOne } from './foodPhotos';
 
 describe('deck', () => {
   const pool = ['p0', 'p1', 'p2', 'p3', 'p4', 'p5'];
@@ -62,5 +62,18 @@ describe('deck', () => {
   it('leaves the deck alone when the pool has nothing new', () => {
     const deck = dealDeck(['only'], 2);
     expect(swapOne(deck, ['only'], () => 0)).toBe(deck);
+  });
+
+  it('cascades from an overlapping set without ever showing a photo twice', () => {
+    // The cached set and the fresh one share photos, in different slots.
+    const old = ['a', 'b', 'c', 'd', 'e', 'f'];
+    const target = ['f', 'x', 'a', 'y', 'b', 'z'];
+    let slots = old;
+    for (let i = 0; i < target.length; i++) {
+      slots = cascadeStep(slots, target, i);
+      expect(new Set(slots).size).toBe(slots.length);
+      expect(slots[i]).toBe(target[i]);
+    }
+    expect(slots).toEqual(target);
   });
 });

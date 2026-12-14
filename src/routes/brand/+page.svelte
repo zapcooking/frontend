@@ -17,6 +17,7 @@
   import { page } from '$app/stores';
   import FoodTile from './FoodTile.svelte';
   import {
+    cascadeStep,
     dealDeck,
     fetchFoodPhotos,
     readCachedPhotos,
@@ -168,30 +169,34 @@
   };
   const randomSlot = (n: number) => Math.floor(Math.random() * n);
 
-  /** Bring in a new photo set as a quick cascade, one tile after another. */
+  // A new photo set cascades in one tile after another, never showing a photo
+  // twice on the way (see cascadeStep). Each cascade cancels the one before it
+  // (the cached set and the fresh one can arrive close together) and ends by
+  // setting the full dealt deck. The swap ticker waits until it's done so it
+  // can't drop in a photo the cascade is about to place elsewhere.
+  const CASCADE_STEP = 90;
+  let generation = 0;
+  let cascadeEnds = 0;
+
+  function cascade(target: Deck, get: () => Deck, set: (d: Deck) => void, gen: number) {
+    target.slots.forEach((_, i) =>
+      later(() => {
+        if (gen !== generation) return;
+        set({ slots: cascadeStep(get().slots, target.slots, i), cursor: target.cursor });
+      }, i * CASCADE_STEP)
+    );
+    later(() => {
+      if (gen === generation) set({ slots: target.slots.slice(), cursor: target.cursor });
+    }, target.slots.length * CASCADE_STEP);
+  }
+
   function usePool(next: string[]) {
     pool = next;
-    const collageTarget = dealDeck(next, COLLAGE_TILES, 0);
-    const phoneTarget = dealDeck(next, PHONE_TILES, COLLAGE_TILES);
-    const heroTarget = dealDeck(next, HERO_TILES, COLLAGE_TILES + PHONE_TILES);
-    collageTarget.slots.forEach((url, i) =>
-      later(() => {
-        collageDeck.slots[i] = url;
-        collageDeck = { slots: collageDeck.slots, cursor: collageTarget.cursor };
-      }, i * 90)
-    );
-    phoneTarget.slots.forEach((url, i) =>
-      later(() => {
-        phoneDeck.slots[i] = url;
-        phoneDeck = { slots: phoneDeck.slots, cursor: phoneTarget.cursor };
-      }, i * 90)
-    );
-    heroTarget.slots.forEach((url, i) =>
-      later(() => {
-        heroDeck.slots[i] = url;
-        heroDeck = { slots: heroDeck.slots, cursor: heroTarget.cursor };
-      }, i * 90)
-    );
+    const gen = ++generation;
+    cascadeEnds = Date.now() + Math.max(COLLAGE_TILES, HERO_TILES) * CASCADE_STEP + 200;
+    cascade(dealDeck(next, COLLAGE_TILES, 0), () => collageDeck, (d) => (collageDeck = d), gen);
+    cascade(dealDeck(next, PHONE_TILES, COLLAGE_TILES), () => phoneDeck, (d) => (phoneDeck = d), gen);
+    cascade(dealDeck(next, HERO_TILES, COLLAGE_TILES + PHONE_TILES), () => heroDeck, (d) => (heroDeck = d), gen);
   }
 
   /** A photo that won't load leaves the pool, and its tile gets the next one. */
@@ -213,7 +218,7 @@
     const ticker = reduceMotion
       ? undefined
       : setInterval(() => {
-          if (document.hidden) return;
+          if (document.hidden || Date.now() < cascadeEnds) return;
           tick++;
           collageDeck = swapOne(collageDeck, pool, randomSlot);
           if (tick % 2 === 0) phoneDeck = swapOne(phoneDeck, pool, randomSlot);
