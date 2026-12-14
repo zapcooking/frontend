@@ -4,6 +4,7 @@
   import { userPublickey } from '$lib/nostr';
   import { kitchenProfileFlag } from '$lib/stores/kitchenProfile';
   import KitchenProfileEditor from '../../../components/kitchenProfile/KitchenProfileEditor.svelte';
+  import WhatCheffyRemembers from '../../../components/kitchenProfile/WhatCheffyRemembers.svelte';
   import SlidersIcon from 'phosphor-svelte/lib/SlidersHorizontal';
 
   onMount(() => {
@@ -38,6 +39,7 @@
   {#if !$kitchenProfileFlag}
     <p class="text-sm text-caption">Cooking preferences aren't available yet.</p>
   {:else if $userPublickey}
+    <WhatCheffyRemembers />
     <KitchenProfileEditor />
   {/if}
 </div>

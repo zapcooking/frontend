@@ -34,6 +34,11 @@
   import Modal from '../../../components/Modal.svelte';
   import RecipePickerModal from '../../../components/RecipePickerModal.svelte';
   import CheffyPlanModal from '../../../components/planner/CheffyPlanModal.svelte';
+  import WeeknightLimitSuggestion from '../../../components/kitchenProfile/WeeknightLimitSuggestion.svelte';
+  import {
+    recordDeliberateDinnerPick,
+    withdrawDeliberateDinnerPick
+  } from '$lib/stores/kitchenProfile';
   import { groceryStore } from '$lib/stores/groceryStore';
   import {
     collectWeekRecipeOccurrences,
@@ -110,10 +115,16 @@
     const weekId = $plannerCurrentWeekId;
     if (editorMode === 'slot') {
       const text = editorText.trim();
+      // A note in the slot, or clearing it, takes back any recipe pick that
+      // counted toward the weeknight-limit suggestion (no-op otherwise).
       if (text) {
-        plannerStore.setSlot(weekId, editorDay, editorSlot, { type: 'text', text });
+        if (plannerStore.setSlot(weekId, editorDay, editorSlot, { type: 'text', text })) {
+          withdrawDeliberateDinnerPick({ weekId, day: editorDay, slot: editorSlot });
+        }
       } else if (editorExisting) {
-        plannerStore.clearSlot(weekId, editorDay, editorSlot);
+        if (plannerStore.clearSlot(weekId, editorDay, editorSlot)) {
+          withdrawDeliberateDinnerPick({ weekId, day: editorDay, slot: editorSlot });
+        }
       }
     } else if (editorMode === 'day-notes') {
       plannerStore.setDayNotes(weekId, editorDay, editorText.trim());
@@ -124,7 +135,10 @@
   }
 
   function clearEditorSlot() {
-    plannerStore.clearSlot($plannerCurrentWeekId, editorDay, editorSlot);
+    const weekId = $plannerCurrentWeekId;
+    if (plannerStore.clearSlot(weekId, editorDay, editorSlot)) {
+      withdrawDeliberateDinnerPick({ weekId, day: editorDay, slot: editorSlot });
+    }
     editorOpen = false;
   }
 
@@ -139,12 +153,26 @@
     pickerOpen = true;
   }
 
-  function handleRecipePicked(e: CustomEvent<{ a: string; title: string }>) {
-    plannerStore.setSlot($plannerCurrentWeekId, editorDay, editorSlot, {
+  function handleRecipePicked(
+    e: CustomEvent<{ a: string; title: string; minutes?: number | null }>
+  ) {
+    const placed = plannerStore.setSlot($plannerCurrentWeekId, editorDay, editorSlot, {
       type: 'recipe',
       a: e.detail.a,
       title: e.detail.title
     });
+    // Cooking preferences beta: the cook picked this recipe themselves, so it
+    // may count toward suggesting a weeknight time limit. Only the slot key
+    // and total minutes are kept, and only for Mon–Fri dinners (no-op when
+    // the flag is off). Plans Cheffy generated never reach this path.
+    if (placed) {
+      recordDeliberateDinnerPick({
+        weekId: $plannerCurrentWeekId,
+        day: editorDay,
+        slot: editorSlot,
+        minutes: e.detail.minutes
+      });
+    }
     pickerOpen = false;
   }
 
@@ -406,6 +434,9 @@
         {/if}
       </div>
     </div>
+
+    <!-- Cooking preferences beta: renders nothing unless there's a suggestion. -->
+    <WeeknightLimitSuggestion />
 
     {#if $plannerError}
       <p class="text-sm text-red-500">{$plannerError}</p>

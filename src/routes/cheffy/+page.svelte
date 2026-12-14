@@ -193,6 +193,11 @@
   // The cook's own latest text message: the only input "Remember this" reads.
   $: lastUserMessage =
     [...thread].reverse().find((m) => m.role === 'user' && m.kind === 'text')?.content ?? '';
+  // The cook's earlier messages in this chat: a one-time request there keeps
+  // winning over saved preferences until Start over.
+  $: earlierUserMessages = thread
+    .filter((m) => m.role === 'user' && m.kind === 'text' && m.content.trim())
+    .map((m) => m.content);
   let attachedPhotoUrl = '';
   // Preview URLs handed to thread bubbles; released on Start over.
   let photoPreviewUrls: string[] = [];
@@ -335,7 +340,13 @@
       // Account ownership is required for paid chat and the durable free sample.
       // Cooking preferences beta: only applicable fields, only when the cook
       // turned it on; the key is absent otherwise (flag off → unchanged body).
-      const kitchenProfile = cheffyProfileForRequest(promptForApi, mode);
+      // A one-time request earlier in this chat ("for 6 tonight") keeps winning
+      // over the saved value until the chat is cleared.
+      const kitchenProfile = cheffyProfileForRequest(
+        promptForApi,
+        mode,
+        apiHistory.filter((m) => m.role === 'user').map((m) => m.content)
+      );
       const bodyString = JSON.stringify({
         prompt: promptForApi,
         mode,
@@ -1215,6 +1226,7 @@
               (detectedIngredients.length ? `I have: ${detectedIngredients.join(', ')}` : '')}
             mode="chat"
             surpriseMe
+            earlierMessages={earlierUserMessages}
           />
         {/if}
         <!-- Input -->

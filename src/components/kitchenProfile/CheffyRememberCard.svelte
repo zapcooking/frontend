@@ -4,7 +4,9 @@
    *
    * Reads only the cook's own last message (never Cheffy's reply), shows
    * the exact value it would save, and saves only on a tap, through the
-   * same store function the My Kitchen editor uses.
+   * same store function the My Kitchen editor uses. One-time requests
+   * ("for 6 tonight") are never offered: they win for this chat only.
+   * A save is recorded as learned from Cheffy (source and day, no text).
    */
   import { userPublickey } from '$lib/nostr';
   import {
@@ -40,7 +42,7 @@
       : [];
 
   function save(s: RememberSuggestion) {
-    failed = !saveKitchenProfileField(s.field, s.value);
+    failed = !saveKitchenProfileField(s.field, s.value, 'cheffy');
     if (!failed) {
       savedFor = message;
       savedLabel = `${KITCHEN_PROFILE_LABELS[s.field]}: ${formatKitchenProfileValue(s.field, s.value)}`;
@@ -60,7 +62,7 @@
       <div class="flex flex-wrap items-center gap-2">
         <span class="flex-1 min-w-[12rem]">
           {#if offer.current === undefined}
-            Remember this? <strong>{KITCHEN_PROFILE_LABELS[offer.field]}:</strong>
+            Remember this for future chats and plans? <strong>{KITCHEN_PROFILE_LABELS[offer.field]}:</strong>
             {formatKitchenProfileValue(offer.field, offer.value)}
           {:else}
             Replace your saved <strong>{KITCHEN_PROFILE_LABELS[offer.field]}</strong>
@@ -87,8 +89,8 @@
     {/if}
     {#if savedLabel}
       <p class="text-xs" role="status" style="color: var(--color-caption);">
-        Saved to your cooking preferences: {savedLabel}.
-        <a href="/my-kitchen/preferences" class="underline">Edit or remove in My Kitchen</a>
+        Cheffy will remember: {savedLabel}.
+        <a href="/my-kitchen/preferences" class="underline">See what Cheffy remembers</a>
       </p>
     {/if}
     {#if failed}

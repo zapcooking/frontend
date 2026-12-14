@@ -6,7 +6,8 @@ import {
   detectRememberSuggestions,
   messageOverrides,
   parseCheffyProfilePayload,
-  pendingRememberSuggestions
+  pendingRememberSuggestions,
+  preferenceStatementKind
 } from './cheffy';
 import type { KitchenProfile } from './profile';
 
@@ -214,5 +215,87 @@ describe('"Remember this" detection (cook messages only)', () => {
     expect(pendingRememberSuggestions({}, s)).toEqual([
       { field: 'weeknightMaxMinutes', value: 25, current: undefined }
     ]);
+  });
+});
+
+describe('lasting preferences vs one-time requests', () => {
+  it('classifies the statement', () => {
+    for (const msg of [
+      'We usually cook for 4',
+      "We're a family of 5",
+      'From now on keep weeknight dinners under 30 minutes',
+      'Keep weeknight dinners under 25 minutes'
+    ]) {
+      expect(preferenceStatementKind(msg), msg).toBe('lasting');
+    }
+    for (const msg of [
+      'Dinner for 6 tonight',
+      'I cook for 8 this weekend',
+      'Just for tonight, keep weeknight dinners under 15 minutes',
+      'Next week keep weeknight dinners under 20 minutes'
+    ]) {
+      expect(preferenceStatementKind(msg), msg).toBe('one-time');
+    }
+    // A standing habit stated alongside tonight's plan is still lasting.
+    expect(preferenceStatementKind('We usually cook for 4, what should we make tonight?')).toBe('lasting');
+  });
+
+  it('one-time requests are never offered for saving', () => {
+    expect(detectRememberSuggestions('I cook for 8 this weekend')).toEqual([]);
+    expect(detectRememberSuggestions('Just for tonight, keep weeknight dinners under 15 minutes')).toEqual([]);
+    expect(detectRememberSuggestions('We usually cook for 4, what should we make tonight?')).toEqual([
+      { field: 'householdServings', value: 4 }
+    ]);
+    expect(detectRememberSuggestions('From now on, plan for 3 people')).toEqual([
+      { field: 'householdServings', value: 3 }
+    ]);
+  });
+
+  it('a one-time request keeps winning for the rest of the chat', () => {
+    const earlier = ['Dinner for 6 tonight please'];
+    const next = cheffyProfileApplicability(FULL, {
+      prompt: 'Something with chicken for dinner?',
+      mode: 'chat',
+      earlierMessages: earlier
+    });
+    expect(next.applies).toEqual(['weeknightMaxMinutes', 'pantryFirst']);
+    expect(next.overridden).toEqual(['householdServings']);
+    expect(next.chatOnly).toEqual(['householdServings']);
+    // Surprise me in the same chat follows it too.
+    const surprise = cheffyProfileApplicability(FULL, { prompt: '', mode: 'hungry', earlierMessages: earlier });
+    expect(surprise.applies).toEqual(['pantryFirst']);
+    // A new chat (no earlier messages) uses the saved value again.
+    expect(
+      cheffyProfileApplicability(FULL, { prompt: 'Something with chicken for dinner?', mode: 'chat' }).applies
+    ).toEqual(['householdServings', 'weeknightMaxMinutes', 'pantryFirst']);
+  });
+
+  it('format mode ignores chat overrides and sends nothing', () => {
+    const r = cheffyProfileApplicability(FULL, {
+      prompt: 'Dinner recipe: ...',
+      mode: 'format',
+      earlierMessages: ['dinner for 6']
+    });
+    expect(r).toEqual({ applies: [], overridden: [], chatOnly: [] });
+  });
+});
+
+describe('each remembered value is judged by its own clause (PR #1067 review)', () => {
+  it("a household habit doesn't make a one-time time limit lasting", () => {
+    expect(
+      detectRememberSuggestions('We usually cook for 4. Just for tonight, keep weeknight dinners under 15 minutes')
+    ).toEqual([{ field: 'householdServings', value: 4 }]);
+    expect(
+      detectRememberSuggestions('We usually cook for 4 but just for tonight keep weeknight dinners under 15 minutes')
+    ).toEqual([{ field: 'householdServings', value: 4 }]);
+  });
+
+  it('a lasting clause after a one-time one is still offered', () => {
+    expect(detectRememberSuggestions('Dinner for 6 tonight. We usually cook for 4')).toEqual([
+      { field: 'householdServings', value: 4 }
+    ]);
+    expect(
+      detectRememberSuggestions('Tonight is for guests; from now on keep weeknight dinners under 30 minutes')
+    ).toEqual([{ field: 'weeknightMaxMinutes', value: 30 }]);
   });
 });

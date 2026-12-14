@@ -215,6 +215,11 @@
   $: lastUserMessage =
     [...$cheffyThread].reverse().find((m) => m.role === 'user' && m.kind === 'text')?.content ??
     '';
+  // The cook's earlier messages in this chat: a one-time request there keeps
+  // winning over saved preferences until Start over.
+  $: earlierUserMessages = $cheffyThread
+    .filter((m) => m.role === 'user' && m.kind === 'text' && m.content.trim())
+    .map((m) => m.content);
   let attachedPhotoUrl = '';
 
   function clearAttachedPhoto() {
@@ -738,7 +743,12 @@
           <!-- Cooking preferences beta (renders nothing while the flag is off). -->
           <CheffyRememberCard message={lastUserMessage} />
           {#if !attachedPhoto}
-            <CheffyProfileControl compact prompt={$cheffyDraft} mode="chat" />
+            <CheffyProfileControl
+              compact
+              prompt={$cheffyDraft}
+              mode="chat"
+              earlierMessages={earlierUserMessages}
+            />
           {/if}
           <div class="composer-row">
             {#if !inExperience}
