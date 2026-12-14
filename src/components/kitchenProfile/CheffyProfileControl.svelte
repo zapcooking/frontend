@@ -6,6 +6,7 @@
    * be sent and which the message overrides. Rendered only while the
    * flag is on and someone is signed in.
    */
+  import { parseKetoDinnerRequest } from '$lib/mealplan/ketoDraft/request';
   import { userPublickey } from '$lib/nostr';
   import {
     activeKitchenProfile,
@@ -40,6 +41,7 @@
   export let earlierMessages: string[] = [];
 
   $: visible = $kitchenProfileFlag && Boolean($userPublickey);
+  $: localDraft = mode === 'chat' && Boolean(parseKetoDinnerRequest(prompt));
   $: empty = isKitchenProfileEmpty($activeKitchenProfile);
   $: applicability = cheffyProfileApplicability($activeKitchenProfile, {
     prompt,
@@ -70,8 +72,7 @@
   >
     {#if empty}
       <p>
-        <a href="/my-kitchen/preferences" class="underline">Add cooking preferences</a> so Cheffy can
-        size and time recipes for you.
+        <a href="/my-kitchen/preferences" class="underline">Add cooking preferences</a>
       </p>
     {:else}
       <label class="inline-flex items-center gap-2 cursor-pointer">
@@ -94,43 +95,36 @@
         </label>
       {/if}
       {#if $cheffyUsesProfile}
-        {#if applicability.applies.length > 0}
+        {#if localDraft}
+          <p>Matched on this device.</p>
+        {:else if applicability.applies.length > 0}
           <p data-testid="cheffy-profile-applies">
-            Sent to our AI provider (OpenAI) with this message:
+            Shared with this message:
             {applicability.applies.map(describe).join(' · ')}
           </p>
-        {:else if prompt.trim() || mode === 'hungry'}
-          <p>None of your preferences apply to this message, so none are sent.</p>
-        {:else}
-          <p>Preferences that fit your next message are sent with it to our AI provider (OpenAI).</p>
         {/if}
-        {#if applicability.withheld.length > 0}
+        {#if !localDraft && applicability.withheld.length > 0}
           <p data-testid="cheffy-profile-withheld">
-            Not sent: your dietary goal ({formatKitchenProfileValue('dietaryGoal', $activeKitchenProfile.dietaryGoal)}).
-            Turn on “Also share my dietary goal” to send it with recipe requests.
+            Dietary goal isn’t shared.
           </p>
         {/if}
-        {#if nowOverridden.length > 0}
+        {#if !localDraft && nowOverridden.length > 0}
           <p data-testid="cheffy-profile-overridden">
-            Your message takes precedence over: {nowOverridden
+            Using your request for: {nowOverridden
               .map((f) => KITCHEN_PROFILE_LABELS[f])
               .join(', ')}
           </p>
         {/if}
-        {#if applicability.chatOnly.length > 0}
+        {#if !localDraft && applicability.chatOnly.length > 0}
           <p data-testid="cheffy-profile-chat-only">
-            For this chat only, what you asked earlier wins over your saved {applicability.chatOnly
+            Using this chat’s {applicability.chatOnly
               .map((f) => KITCHEN_PROFILE_LABELS[f])
-              .join(', ')}. Your saved preferences don't change; Start over to use them again.
+              .join(', ')}.
           </p>
         {/if}
-        {#if surpriseMe}
+        {#if surpriseMe && surpriseApplies.length > 0}
           <p data-testid="cheffy-profile-surprise">
-            {#if surpriseApplies.length > 0}
-              Surprise me ignores your draft and sends: {surpriseApplies.map(describe).join(' · ')}
-            {:else}
-              Surprise me sends none of your preferences.
-            {/if}
+            Shared with Surprise me: {surpriseApplies.map(describe).join(' · ')}
           </p>
         {/if}
       {/if}

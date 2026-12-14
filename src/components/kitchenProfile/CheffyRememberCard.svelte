@@ -82,8 +82,7 @@
     {/each}
     {#if offers.some((o) => o.field === 'dietaryGoal')}
       <p class="text-xs" style="color: var(--color-caption);" data-testid="cheffy-remember-goal-note">
-        Your dietary goal is used for keto dinner drafts on this device. Cheffy only sends it to our AI
-        provider if you also turn on “Share my dietary goal”.{mentionsNetCarbs(message)
+        Saved for dinner drafts. Sharing with chat is optional.{mentionsNetCarbs(message)
           ? ' Net carbs aren’t supported (Nourish estimates total carbs only), so no carb limit is included.'
           : ''}
       </p>

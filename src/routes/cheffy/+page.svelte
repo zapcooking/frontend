@@ -31,9 +31,6 @@
   import Modal from '../../components/Modal.svelte';
   import CheffyIcon, { type CheffyExpression } from '../../components/icons/CheffyIcon.svelte';
   import CheffyAvatar from '../../components/CheffyAvatar.svelte';
-  import CheffyStarterPrompts, {
-    type StarterPrompt
-  } from '../../components/CheffyStarterPrompts.svelte';
   import { parseMarkdown, parseMarkdownForEditing } from '$lib/parser';
   import { saveDraft } from '$lib/draftStore';
   import {
@@ -555,11 +552,6 @@
     photoPreviewUrls = [];
   }
 
-  function onStarter(e: CustomEvent<StarterPrompt>) {
-    const p = e.detail;
-    send(p.prompt, p.mode === 'hungry' ? 'hungry' : 'chat');
-  }
-
   function onComposerKeydown(e: KeyboardEvent) {
     if (e.key === 'Enter' && !e.shiftKey) {
       e.preventDefault();
@@ -1036,20 +1028,8 @@
     {#if !hasMembership}<p class="text-caption" role="status">
         {trialRemaining} of {CHEFFY_TRIAL_LIMIT} free messages left. Cook+ keeps the conversation going.
       </p>{/if}
-    <p class="text-caption -mt-2">
-      Ask a question, bounce around an idea, or tell Cheffy what you have.
-    </p>
 
-    <!-- Conversation / empty intro -->
-    {#if thread.length === 0}
-      <div class="intro-block">
-        <p class="intro-line">New here? Tap a starter, or just tell me what you're working with.</p>
-        <CheffyStarterPrompts
-          on:select={onStarter}
-          disabled={loading || (!hasMembership && (trialRemaining ?? 0) <= 0)}
-        />
-      </div>
-    {:else}
+    {#if thread.length > 0}
       <div class="thread" bind:this={threadEl}>
         {#each thread as m (m.id)}
           {#if m.role === 'user'}
@@ -1279,15 +1259,6 @@
 
         <!-- Cooking preferences beta (renders nothing while the flag is off). -->
         <CheffyRememberCard message={lastUserMessage} />
-        {#if !attachedPhoto}
-          <CheffyProfileControl
-            prompt={input.trim() ||
-              (detectedIngredients.length ? `I have: ${detectedIngredients.join(', ')}` : '')}
-            mode="chat"
-            surpriseMe
-            earlierMessages={earlierUserMessages}
-          />
-        {/if}
         <!-- Input -->
         <div class="relative">
           <label for="cheffy-input" class="sr-only">Message Cheffy</label>
@@ -1360,10 +1331,9 @@
         />
 
         <!-- Actions -->
-        <div class="flex flex-col-reverse sm:flex-row gap-3">
+        <div class="flex flex-wrap items-center justify-end gap-2">
           <Button
             variant="outline"
-            class="w-full sm:flex-[2] py-3"
             disabled={loading}
             on:click={() => send('', 'hungry')}
           >
@@ -1372,7 +1342,6 @@
           </Button>
           <Button
             variant="primary"
-            class="w-full sm:flex-[3] py-3"
             disabled={!canSend}
             on:click={submitComposer}
           >
@@ -1386,12 +1355,17 @@
           </Button>
         </div>
 
-        <div class="flex items-center justify-between gap-2 min-h-[1.25rem]">
-          {#if thread.length === 0 && !input.trim()}
-            <p class="text-xs text-caption">Ask anything, or try Surprise me.</p>
-          {:else}
-            <span></span>
-          {/if}
+        {#if !attachedPhoto}
+          <CheffyProfileControl
+            prompt={input.trim() ||
+              (detectedIngredients.length ? `I have: ${detectedIngredients.join(', ')}` : '')}
+            mode="chat"
+            surpriseMe
+            earlierMessages={earlierUserMessages}
+          />
+        {/if}
+
+        <div class="flex items-center justify-end">
           {#if thread.length > 0}
             <button type="button" class="start-over-btn" on:click={startOver} disabled={loading}>
               <TrashIcon size={13} />
@@ -1539,16 +1513,6 @@
     color: var(--color-caption);
     background-color: color-mix(in srgb, var(--color-primary) 8%, transparent);
     border: 1px solid color-mix(in srgb, var(--color-primary) 18%, transparent);
-  }
-
-  .intro-block {
-    display: flex;
-    flex-direction: column;
-    gap: 16px;
-  }
-  .intro-line {
-    font-size: 0.95rem;
-    color: var(--color-text-primary);
   }
 
   /* ── Conversation thread ─────────────────────────────────── */
