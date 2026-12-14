@@ -20,8 +20,8 @@ import { parseCoordinate, formatCoordinate } from '$lib/coordinate';
 import { parseServings } from '$lib/nourish/servings';
 import type { MealPlanDay, MealPlanDayKey, MealSlotKey } from '$lib/mealplan/schema';
 import {
-  approvedAdaptationFromDayNotes,
   isTableSwap,
+  matchAdaptationNote,
   swapMentionedIn,
   type IngredientSwap
 } from '$lib/mealplan/ketoDraft/adaptations';
@@ -30,7 +30,28 @@ export const COOK_CONTEXT_VERSION = 1;
 /** Only public recipes; gated recipes (35000) aren't readable here. */
 export const COOKABLE_RECIPE_KIND = 30023;
 
-export type ServingsSource = 'recipe' | 'selected' | 'planned';
+/**
+ * Where the serving count came from, as the page labels it:
+ * - `session`: selected by the cook for this cook (on the recipe page's
+ *   ingredient list, or on the Sous Chef page);
+ * - `household`: household servings from cooking preferences;
+ * - `recipe-yield`: the recipe's own yield.
+ */
+export type ServingsSource = 'session' | 'household' | 'recipe-yield';
+
+export const SERVINGS_SOURCE_LABEL: Record<ServingsSource, string> = {
+  session: 'selected for this session',
+  household: 'household preference',
+  'recipe-yield': 'recipe yield'
+};
+
+/**
+ * How the planned meal's swap note matched:
+ * - `none`: no adaptation line for this recipe that day;
+ * - `matched`: one line, reliably tied to this recipe; its swaps are carried;
+ * - `unreliable`: a line names this recipe but can't be tied to it reliably; nothing carried.
+ */
+export type SwapNoteMatch = 'none' | 'matched' | 'unreliable';
 
 export type CookOrigin =
   { kind: 'recipe' } | { kind: 'plan'; week: string; day: MealPlanDayKey; slot: MealSlotKey };
@@ -44,6 +65,7 @@ export interface CookingContext {
   servingsSource: ServingsSource;
   /** Substitutions the cook explicitly approved. */
   swaps: IngredientSwap[];
+  swapNote: SwapNoteMatch;
   origin: CookOrigin;
 }
 
@@ -83,8 +105,9 @@ export function contextFromRecipePage(input: {
     v: COOK_CONTEXT_VERSION,
     recipe,
     servings: selected ?? fixedYield,
-    servingsSource: selected ? 'selected' : 'recipe',
+    servingsSource: selected ? 'session' : 'recipe-yield',
     swaps: [],
+    swapNote: 'none',
     origin: { kind: 'recipe' }
   };
 }
@@ -94,26 +117,40 @@ export function contextFromRecipePage(input: {
  * the planned servings (household servings from cooking preferences, when
  * the cook set them), and the swaps approved for this recipe in the day's
  * notes. Null for an empty slot, a text entry or a recipe Sous Chef can't open.
+ *
+ * Swaps are carried only when the note is reliably this recipe's: the keto
+ * draft writes the slot's title and the note line from the same value, so
+ * the line must name the slot's stored title, be the only such line, and no
+ * other recipe slot that day may share the title. The page also drops them
+ * unless every swap matches one of the loaded recipe's ingredients.
  */
 export function contextFromPlannedSlot(input: {
   week: string;
   day: MealPlanDayKey;
   slot: MealSlotKey;
   planDay: MealPlanDay | undefined;
-  /** Title shown for the slot (resolved title first, then the slot's own). */
-  titles: Array<string | undefined>;
   plannedServings?: number | null;
 }): CookingContext | null {
   const entry = input.planDay?.slots?.[input.slot];
   if (!entry || entry.type !== 'recipe') return null;
   const recipe = cookableCoordinate(entry.a);
   if (!recipe) return null;
-  let swaps: IngredientSwap[] = [];
-  for (const title of [...input.titles, entry.title]) {
-    const found = approvedAdaptationFromDayNotes(input.planDay?.notes, title);
-    if (found) {
-      swaps = found.swaps;
-      break;
+  const title = typeof entry.title === 'string' ? entry.title.trim() : '';
+  const match = matchAdaptationNote(input.planDay?.notes, title);
+  let swapNote: SwapNoteMatch = match.status;
+  let swaps: IngredientSwap[] = match.status === 'matched' ? match.adaptation.swaps : [];
+  if (match.status === 'matched') {
+    const sharesTitle = Object.entries(input.planDay?.slots ?? {}).some(
+      ([key, other]) =>
+        key !== input.slot &&
+        other?.type === 'recipe' &&
+        other.a !== entry.a &&
+        typeof other.title === 'string' &&
+        other.title.trim() === title
+    );
+    if (sharesTitle) {
+      swapNote = 'unreliable';
+      swaps = [];
     }
   }
   const planned = validServings(input.plannedServings ?? null);
@@ -121,8 +158,9 @@ export function contextFromPlannedSlot(input: {
     v: COOK_CONTEXT_VERSION,
     recipe,
     servings: planned,
-    servingsSource: planned ? 'planned' : 'recipe',
+    servingsSource: planned ? 'household' : 'recipe-yield',
     swaps,
+    swapNote,
     origin: { kind: 'plan', week: input.week, day: input.day, slot: input.slot }
   };
 }
@@ -152,7 +190,9 @@ export function parseCookingContext(raw: unknown): CookingContext | null {
   const servings = raw.servings === null ? null : validServings(raw.servings);
   if (raw.servings !== null && servings === null) return null;
   const source = raw.servingsSource;
-  if (source !== 'recipe' && source !== 'selected' && source !== 'planned') return null;
+  if (source !== 'session' && source !== 'household' && source !== 'recipe-yield') return null;
+  const swapNote = raw.swapNote;
+  if (swapNote !== 'none' && swapNote !== 'matched' && swapNote !== 'unreliable') return null;
   if (!Array.isArray(raw.swaps)) return null;
   const swaps: IngredientSwap[] = [];
   for (const s of raw.swaps) {
@@ -182,7 +222,16 @@ export function parseCookingContext(raw: unknown): CookingContext | null {
       slot: o.slot as MealSlotKey
     };
   } else return null;
-  return { v: COOK_CONTEXT_VERSION, recipe, servings, servingsSource: source, swaps, origin };
+  if (swapNote !== 'matched' && swaps.length) return null;
+  return {
+    v: COOK_CONTEXT_VERSION,
+    recipe,
+    servings,
+    servingsSource: source,
+    swaps,
+    swapNote,
+    origin
+  };
 }
 
 // ── Session storage (this tab only) ──

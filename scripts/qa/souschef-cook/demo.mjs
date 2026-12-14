@@ -92,6 +92,10 @@ const plan = {
   schemaVersion: 1,
   week,
   days: {
+    thu: {
+      slots: { dinner: { type: 'recipe', a: A, title: TITLE } },
+      notes: `${dayNote}\nKeto adaptation for Garlic Chicken Rice Bowls: leave out the sugar. Carbs not estimated for this version.`
+    },
     wed: {
       slots: { dinner: { type: 'recipe', a: A, title: TITLE } },
       notes: `Shop after work.\n${dayNote}`
@@ -230,6 +234,37 @@ const expectText = async (sel, re) => {
 };
 const shot = (n) => page.screenshot({ path: `${OUT}/${n}.png`, fullPage: true });
 
+const FLAG_OFF = process.env.COOK_FLAG === 'off';
+if (FLAG_OFF) {
+  // The same build served without PUBLIC_SOUS_CHEF_COOK_ENABLED: both buttons stay hidden.
+  await step('flag off: no button on the recipe page', async () => {
+    await page.goto(`${BASE}/recipe/${naddr}`);
+    await page.locator('#ingredients-section').waitFor({ timeout: 20000 });
+    await page.waitForTimeout(1500);
+    if (await page.getByTestId('cook-with-souschef').count()) throw new Error('button shown');
+    await shot('off-1-recipe');
+  });
+  await step('flag off: no button on the planned dinner', async () => {
+    await page.goto(`${BASE}/my-kitchen/planner`);
+    await page
+      .getByRole('button', { name: 'Wednesday Dinner', exact: true })
+      .click({ timeout: 20000 });
+    await page.getByRole('button', { name: 'Replace recipe' }).waitFor({ timeout: 10000 });
+    if (await page.getByTestId('cook-planned-with-souschef').count())
+      throw new Error('button shown');
+    await page.waitForTimeout(600); // let the sheet finish opening
+    await shot('off-2-planner-sheet');
+  });
+  await step('flag off: cook page says not available', async () => {
+    await page.goto(`${BASE}/souschef/cook?recipe=${encodeURIComponent(A)}`);
+    await expectText('[data-testid=souschef-cook]', /isn’t available yet/);
+  });
+  await ctx.close();
+  await browser.close();
+  console.log(log.join('\n'));
+  process.exit(failed ? 1 : 0);
+}
+
 // 1. Recipe page → Sous Chef
 await step('recipe page opens Sous Chef', async () => {
   await page.goto(`${BASE}/recipe/${naddr}`);
@@ -237,6 +272,7 @@ await step('recipe page opens Sous Chef', async () => {
   await page.waitForURL(/\/souschef\/cook\?recipe=/);
   await expectText('[data-testid=cook-title]', /Garlic Chicken Rice Bowls/);
   await expectText('[data-testid=cook-scaling]', /serves 4\. Amounts are as written/);
+  await expectText('[data-testid=cook-servings-label]', /^4 servings · recipe yield$/);
   await expectText('[data-testid=cook-first]', /Start with step 1: Preheat the oven/);
   await expectText('[data-testid=cook-read-ahead]', /^Step 2 · Marinate:/);
   if (await page.getByTestId('cook-adaptation').count())
@@ -246,6 +282,16 @@ await step('recipe page opens Sous Chef', async () => {
   if ([...url.searchParams.keys()].sort().join() !== 'recipe,s')
     throw new Error('extra URL params: ' + url.search);
   await shot('1-direct-prep');
+});
+await step('servings adjustable for the session, labeled, and reset', async () => {
+  await page.getByTestId('cook-servings-plus').click();
+  await expectText('[data-testid=cook-servings-label]', /^5 servings · selected for this session$/);
+  await expectText('[data-testid=cook-scaling]', /scaled to 5 servings/);
+  await page.reload();
+  await expectText('[data-testid=cook-servings-label]', /^5 servings · selected for this session$/);
+  await shot('1b-direct-servings-session');
+  await page.getByTestId('cook-servings-reset').click();
+  await expectText('[data-testid=cook-servings-label]', /^4 servings · recipe yield$/);
 });
 await step('Cook view: forward and back, order kept', async () => {
   await page.getByTestId('cook-start').click();
@@ -277,6 +323,7 @@ await step('planned dinner opens Sous Chef with servings and swaps', async () =>
   await expectText('[data-testid=cook-title]', /Garlic Chicken Rice Bowls/);
   await expectText('header', /From your meal plan · Wednesday dinner/i);
   await expectText('[data-testid=cook-servings]', /^6$/);
+  await expectText('[data-testid=cook-servings-label]', /^6 servings · household preference$/);
   await expectText(
     '[data-testid=cook-scaling]',
     /scaled to 6 servings\. 1 amount stays as written/
@@ -317,6 +364,31 @@ await step('planned Cook view: swap beside the original step', async () => {
     throw new Error('step 4 should not need review');
   await page.getByTestId('cook-back').click();
   await shot('4-planned-cook-step3');
+  // Servings stay adjustable while cooking.
+  await page.getByTestId('cook-servings-plus').click();
+  await expectText('[data-testid=cook-servings-label]', /^7 servings · selected for this session$/);
+  await expectText('[data-testid=cook-step-count]', /Step 3 of 5/);
+});
+await step('planned dinner with an unreliable swap note carries no swaps', async () => {
+  await page.goto(`${BASE}/my-kitchen/planner`);
+  await page
+    .getByRole('button', { name: 'Thursday Dinner', exact: true })
+    .click({ timeout: 20000 });
+  await page.getByTestId('cook-planned-with-souschef').click();
+  await page.waitForURL(/\/souschef\/cook\?recipe=/);
+  await expectText(
+    '[data-testid=cook-swap-unmatched]',
+    /couldn’t match reliably.*no swaps were carried over/
+  );
+  if (await page.getByTestId('cook-adaptation').count()) throw new Error('adaptation shown');
+  await expectText('[data-testid=cook-ingredients]', /1 ½ cup jasmine rice/);
+  await page.getByTestId('cook-tab-cook').click();
+  await page.getByTestId('cook-next').click();
+  await page.getByTestId('cook-next').click();
+  if (await page.getByTestId('cook-step-review').count())
+    throw new Error('review shown without swaps');
+  await page.getByTestId('cook-tab-prep').click();
+  await shot('4b-planned-unmatched-note');
 });
 
 // 3. Missing recipe

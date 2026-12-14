@@ -19,13 +19,20 @@ import { loadRecipeForCooking, readNourishEvidence, type RecipeLoadDeps } from '
 import {
   buildCookSession,
   ingredientPrep,
+  adjustServings,
   scalingMessage,
+  servingsView,
   stepAfter,
   stepReviewMessage,
   type CookSession
 } from './session';
 import { stepTimes } from './prep';
-import { approvedAdaptationFromDayNotes } from '$lib/mealplan/ketoDraft/adaptations';
+import {
+  adaptationDayNote,
+  approvedAdaptationFromDayNotes,
+  matchAdaptationNote
+} from '$lib/mealplan/ketoDraft/adaptations';
+import type { MealPlanDay } from '$lib/mealplan/schema';
 import {
   FIXTURE_A,
   FIXTURE_D,
@@ -76,8 +83,9 @@ describe('recipe opened directly', () => {
       v: 1,
       recipe: FIXTURE_A,
       servings: 4,
-      servingsSource: 'recipe',
+      servingsSource: 'recipe-yield',
       swaps: [],
+      swapNote: 'none',
       origin: { kind: 'recipe' }
     });
     expect(cookHref(ctx!, 'abc123def456')).toBe(
@@ -105,7 +113,7 @@ describe('recipe opened directly', () => {
       recipeServings: '4',
       scale: 2
     });
-    expect(ctx).toMatchObject({ servings: 8, servingsSource: 'selected' });
+    expect(ctx).toMatchObject({ servings: 8, servingsSource: 'session' });
   });
 
   it('keeps amounts as written when the yield is unknown or a range', () => {
@@ -117,7 +125,7 @@ describe('recipe opened directly', () => {
         recipeServings,
         scale: 2
       });
-      expect(ctx?.servingsSource).toBe('recipe');
+      expect(ctx?.servingsSource).toBe('recipe-yield');
     }
   });
 
@@ -151,7 +159,6 @@ describe('planned dinner with a serving change and an approved swap', () => {
         day: 'wed',
         slot: 'dinner',
         planDay: plan.days.wed,
-        titles: [FIXTURE_TITLE],
         plannedServings
       })
     };
@@ -163,11 +170,12 @@ describe('planned dinner with a serving change and an approved swap', () => {
       v: 1,
       recipe: FIXTURE_A,
       servings: 6,
-      servingsSource: 'planned',
+      servingsSource: 'household',
       swaps: [
         { from: 'rice', to: 'cauliflower rice' },
         { from: 'sugar', to: null }
       ],
+      swapNote: 'matched',
       origin: { kind: 'plan', week: '2026-W51', day: 'wed', slot: 'dinner' }
     });
   });
@@ -236,7 +244,6 @@ describe('planned dinner with a serving change and an approved swap', () => {
       day: 'wed',
       slot: 'dinner',
       planDay: plan.days.wed,
-      titles: [],
       plannedServings: 6
     });
     expect(JSON.stringify(plan)).toBe(before);
@@ -250,11 +257,11 @@ describe('planned dinner with a serving change and an approved swap', () => {
       week: plan.week,
       day: 'wed',
       slot: 'dinner',
-      planDay: plan.days.wed,
-      titles: [FIXTURE_TITLE]
+      planDay: plan.days.wed
     });
     expect(ctx?.swaps).toEqual([]);
-    expect(ctx?.servingsSource).toBe('recipe');
+    expect(ctx?.servingsSource).toBe('recipe-yield');
+    expect(ctx?.swapNote).toBe('none');
     expect(
       approvedAdaptationFromDayNotes(
         'Keto adaptation for X: swap the rice for pizza. Carbs not estimated for this version.',
@@ -264,7 +271,7 @@ describe('planned dinner with a serving change and an approved swap', () => {
   });
 
   it('opens nothing for a text entry or an empty slot', () => {
-    const base = { week: '2026-W51', day: 'wed' as const, slot: 'dinner' as const, titles: [] };
+    const base = { week: '2026-W51', day: 'wed' as const, slot: 'dinner' as const };
     expect(
       contextFromPlannedSlot({
         ...base,
@@ -425,5 +432,159 @@ describe('nourish evidence', () => {
         hash: async () => 'h'
       })
     ).toBeNull();
+  });
+});
+
+describe('swap note matching (carry a swap only when reliably this recipe’s)', () => {
+  const rice = { swaps: [{ from: 'rice', to: 'cauliflower rice' }] };
+  const sugar = { swaps: [{ from: 'sugar', to: null }] };
+  const open = (planDay: MealPlanDay) =>
+    contextFromPlannedSlot({ week: '2026-W51', day: 'wed', slot: 'dinner', planDay });
+  const dinner = { type: 'recipe' as const, a: FIXTURE_A, title: FIXTURE_TITLE };
+
+  it('matches one line for the slot’s stored title', () => {
+    const ctx = open({ slots: { dinner }, notes: adaptationDayNote(FIXTURE_TITLE, rice) });
+    expect(ctx).toMatchObject({ swapNote: 'matched', swaps: rice.swaps });
+  });
+
+  it('ignores a repeated identical line', () => {
+    const line = adaptationDayNote(FIXTURE_TITLE, rice);
+    expect(open({ slots: { dinner }, notes: `${line}\n${line}` })).toMatchObject({
+      swapNote: 'matched'
+    });
+  });
+
+  it('carries nothing when two different lines name the recipe', () => {
+    const notes = `${adaptationDayNote(FIXTURE_TITLE, rice)}\n${adaptationDayNote(FIXTURE_TITLE, sugar)}`;
+    expect(open({ slots: { dinner }, notes })).toMatchObject({ swapNote: 'unreliable', swaps: [] });
+  });
+
+  it('carries nothing when another recipe that day has the same title', () => {
+    const lunch = {
+      type: 'recipe' as const,
+      a: `30023:${'b'.repeat(64)}:other`,
+      title: FIXTURE_TITLE
+    };
+    const ctx = open({ slots: { dinner, lunch }, notes: adaptationDayNote(FIXTURE_TITLE, rice) });
+    expect(ctx).toMatchObject({ swapNote: 'unreliable', swaps: [] });
+  });
+
+  it('still carries when the same recipe is in another slot', () => {
+    const lunch = { ...dinner };
+    expect(
+      open({ slots: { dinner, lunch }, notes: adaptationDayNote(FIXTURE_TITLE, rice) })
+    ).toMatchObject({
+      swapNote: 'matched'
+    });
+  });
+
+  it('carries nothing when the slot has no stored title', () => {
+    const ctx = open({
+      slots: { dinner: { type: 'recipe', a: FIXTURE_A } },
+      notes: adaptationDayNote(FIXTURE_TITLE, rice)
+    });
+    expect(ctx).toMatchObject({ swapNote: 'none', swaps: [] });
+  });
+
+  it('treats a line for this title with a swap outside the table as unreliable', () => {
+    const notes = `Keto adaptation for ${FIXTURE_TITLE}: swap the rice for pizza. Carbs not estimated for this version.`;
+    expect(matchAdaptationNote(notes, FIXTURE_TITLE)).toEqual({ status: 'unreliable' });
+    expect(open({ slots: { dinner }, notes })).toMatchObject({ swapNote: 'unreliable', swaps: [] });
+  });
+
+  it('drops every swap when one does not match the loaded recipe’s ingredients', async () => {
+    const ctx = open({
+      slots: { dinner },
+      notes: adaptationDayNote(FIXTURE_TITLE, {
+        swaps: [...rice.swaps, { from: 'pasta', to: 'zucchini noodles' }]
+      })
+    })!;
+    expect(ctx.swaps).toHaveLength(2);
+    const s = await openInSousChef(ctx);
+    expect(s.swapsDropped).toBe(true);
+    expect(s.swaps).toEqual([]);
+    expect(s.stepsToReview).toEqual([]);
+    expect(s.ingredients.every((i) => i.swap === null && i.display === i.original)).toBe(true);
+  });
+
+  it('rejects a stored context that carries swaps without a matched note', () => {
+    const ctx = open({ slots: { dinner }, notes: adaptationDayNote(FIXTURE_TITLE, rice) })!;
+    expect(parseCookingContext({ ...ctx, swapNote: 'unreliable' })).toBeNull();
+    expect(parseCookingContext(ctx)).toEqual(ctx);
+  });
+});
+
+describe('servings for the session', () => {
+  it('labels the source: recipe yield, household preference, selected for this session', () => {
+    expect(
+      servingsView(
+        { servings: 4, servingsSource: 'recipe-yield' },
+        { servings: 4, changed: false },
+        '4'
+      ).label
+    ).toBe('4 servings · recipe yield');
+    expect(
+      servingsView(
+        { servings: 6, servingsSource: 'household' },
+        { servings: 6, changed: false },
+        '4'
+      ).label
+    ).toBe('6 servings · household preference');
+    expect(
+      servingsView(
+        { servings: 6, servingsSource: 'household' },
+        { servings: 7, changed: true },
+        '4'
+      ).label
+    ).toBe('7 servings · selected for this session');
+    expect(
+      servingsView({ servings: 8, servingsSource: 'session' }, { servings: 8, changed: false }, '4')
+        .label
+    ).toBe('8 servings · selected for this session');
+  });
+
+  it('shows the yield as written when it is a range or missing', () => {
+    expect(
+      servingsView(
+        { servings: null, servingsSource: 'recipe-yield' },
+        { servings: null, changed: false },
+        '4-6'
+      )
+    ).toEqual({
+      count: null,
+      source: 'recipe-yield',
+      label: 'Serves 4-6 · recipe yield'
+    });
+    expect(
+      servingsView(
+        { servings: null, servingsSource: 'recipe-yield' },
+        { servings: null, changed: false },
+        null
+      ).label
+    ).toBe('Servings not stated · recipe yield');
+  });
+
+  it('adjusts up and down from any starting point, within 1–100', () => {
+    expect(adjustServings(4, 1, '4')).toBe(5);
+    expect(adjustServings(1, -1, '4')).toBe(1);
+    expect(adjustServings(100, 1, '4')).toBe(100);
+    expect(adjustServings(null, 1, '4-6')).toBe(5);
+    expect(adjustServings(null, 1, null)).toBe(1);
+    expect(adjustServings(null, -1, null)).toBeNull();
+  });
+
+  it('scales to servings changed during the session', async () => {
+    const ctx = contextFromRecipePage({
+      kind: 30023,
+      pubkey: FIXTURE_PUBKEY,
+      identifier: FIXTURE_D,
+      recipeServings: '4'
+    })!;
+    const loaded = await loadRecipeForCooking(ctx.recipe, recipeDeps(fixtureRecipeEvent()));
+    if (loaded.status !== 'ok') throw new Error(loaded.status);
+    const built = buildCookSession(loaded.recipe, { ...ctx, servings: adjustServings(4, 4, '4') });
+    if (built.status !== 'ok') throw new Error(built.status);
+    expect(built.session.factor).toBe(2);
+    expect(built.session.ingredients[0].display).toBe('4 lb chicken thighs, cubed');
   });
 });

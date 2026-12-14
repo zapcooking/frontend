@@ -22,7 +22,13 @@ import {
   swapMentionedIn,
   type IngredientSwap
 } from '$lib/mealplan/ketoDraft/adaptations';
-import { applicableSwaps, type CookingContext } from './context';
+import {
+  applicableSwaps,
+  SERVINGS_SOURCE_LABEL,
+  validServings,
+  type CookingContext,
+  type ServingsSource
+} from './context';
 import {
   equipmentFor,
   leadTimeSteps,
@@ -88,8 +94,12 @@ export interface CookSession {
   leadTime: LeadTimeStep[];
   /** Approved swaps that apply to this recipe. */
   swaps: IngredientSwap[];
-  /** Approved swaps the recipe has no ingredient for (shown, not applied). */
-  unmatchedSwaps: IngredientSwap[];
+  /**
+   * True when the context carried swaps but not every one matches this
+   * recipe's ingredients, so none were applied: the note can't be tied to
+   * this recipe reliably.
+   */
+  swapsDropped: boolean;
   /** Step numbers that mention a swapped ingredient. */
   stepsToReview: number[];
 }
@@ -120,8 +130,9 @@ export function buildCookSession(
 
   const details = extractRecipeDetails(recipe.content || '');
   const { mode, factor } = scalingFor(details.servings, ctx.servings);
-  const swaps = applicableSwaps(ctx.swaps, lines);
-  const unmatchedSwaps = ctx.swaps.filter((s) => !swaps.includes(s));
+  const fitting = applicableSwaps(ctx.swaps, lines);
+  const swapsDropped = fitting.length !== ctx.swaps.length;
+  const swaps = swapsDropped ? [] : fitting;
 
   const ingredients: CookIngredient[] = lines.map((original) => {
     const hasAmount = Boolean(parseIngredient(original).quantity);
@@ -164,7 +175,7 @@ export function buildCookSession(
       equipment: equipmentFor(cookSteps),
       leadTime: leadTimeSteps(cookSteps),
       swaps,
-      unmatchedSwaps,
+      swapsDropped,
       stepsToReview: cookSteps.filter((s) => s.swaps.length > 0).map((s) => s.number)
     }
   };
@@ -176,6 +187,50 @@ export function ingredientPrep(session: CookSession): Array<{ line: string; prep
     .filter((i) => !i.leftOut)
     .map((i) => ({ line: i.display, prep: prepNotesFor(i.display) }))
     .filter((i) => i.prep.length > 0);
+}
+
+// ── Servings for the session ──
+
+export interface ServingsView {
+  /** Servings being cooked, or null when none is set and the recipe states no single yield. */
+  count: number | null;
+  source: ServingsSource;
+  /** "6 servings · household preference" */
+  label: string;
+}
+
+/**
+ * What the servings control shows. Once the cook changes servings on the
+ * page, the source is "selected for this session" until they reset it.
+ */
+export function servingsView(
+  ctx: Pick<CookingContext, 'servings' | 'servingsSource'>,
+  session: { servings: number | null; changed: boolean },
+  recipeYield: string | null
+): ServingsView {
+  const source: ServingsSource = session.changed ? 'session' : ctx.servingsSource;
+  const y = parseServings(recipeYield);
+  const fixed = y.parsed && (y.lo === undefined || y.lo === y.hi) ? y.n : null;
+  const count = session.servings ?? (source === 'recipe-yield' ? fixed : null);
+  const head =
+    count !== null
+      ? `${count} ${count === 1 ? 'serving' : 'servings'}`
+      : recipeYield?.trim()
+        ? `Serves ${recipeYield.trim()}`
+        : 'Servings not stated';
+  return { count, source, label: `${head} · ${SERVINGS_SOURCE_LABEL[source]}` };
+}
+
+/** The next serving count when the cook taps − or +; null start begins at the recipe's lower yield or 1. */
+export function adjustServings(
+  current: number | null,
+  delta: number,
+  recipeYield: string | null
+): number | null {
+  const y = parseServings(recipeYield);
+  const start = current ?? (y.parsed ? (y.lo ?? y.n) : null);
+  if (start === null) return delta > 0 ? 1 : null;
+  return validServings(start + delta) ?? start;
 }
 
 /** Step index after moving `delta` steps, kept within the recipe's steps. */
@@ -220,6 +275,9 @@ export function stepReviewMessage(swaps: readonly IngredientSwap[]): string {
   const names = swaps.map((s) => s.from).join(' and ');
   return `This step was written for the ${names}. Sous Chef can’t tell whether the swap changes the method or timing, so check this step before you cook it.`;
 }
+
+export const SWAP_NOTE_UNMATCHED =
+  'Your meal plan has a swap note for this day that Sous Chef couldn’t match reliably to this recipe, so no swaps were carried over. The note is unchanged.';
 
 export const SWAPPED_AMOUNT_NOTE =
   'Amount carried over from the original; not checked for the swap.';

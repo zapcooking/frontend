@@ -161,7 +161,6 @@
           day: editorDay,
           slot: editorSlot,
           planDay: weekPlan.days[editorDay],
-          titles: [resolvedMeta.get(editorExisting.a)?.title],
           plannedServings: $activeKitchenProfile.householdServings ?? null
         })
       : null;

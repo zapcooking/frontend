@@ -32,15 +32,16 @@
   import {
     buildCookSession,
     ingredientPrep,
-    scalingFor,
     scalingMessage,
+    servingsView,
+    adjustServings,
+    SWAP_NOTE_UNMATCHED,
     stepAfter,
     stepReviewMessage,
     swapLabel,
     SWAPPED_AMOUNT_NOTE,
     type CookSessionResult
   } from '$lib/souschef/cook/session';
-  import { parseServings } from '$lib/nourish/servings';
   import { setBottomDockClaim } from '$lib/stores/bottomDock';
   import { extractRecipeDetails } from '$lib/parser';
   import PanLoader from '../../../components/PanLoader.svelte';
@@ -76,6 +77,8 @@
   let stepIndex = 0;
   /** Servings for this session; starts from the context. */
   let servings: number | null = null;
+  /** True once the cook changes servings on this page (label: selected for this session). */
+  let servingsChanged = false;
 
   const STATE_PREFIX = 'zc.sousChef.cookState.v1:';
 
@@ -91,8 +94,9 @@
         v: COOK_CONTEXT_VERSION,
         recipe: recipeParam,
         servings: null,
-        servingsSource: 'recipe',
+        servingsSource: 'recipe-yield',
         swaps: [],
+        swapNote: 'none',
         origin: { kind: 'recipe' }
       };
     }
@@ -114,8 +118,10 @@
       const raw = JSON.parse(sessionStorage.getItem(STATE_PREFIX + sessionId) || 'null');
       if (raw?.view === 'cook' || raw?.view === 'prep') view = raw.view;
       if (Number.isInteger(raw?.step) && raw.step >= 0) stepIndex = raw.step;
-      if (raw && 'servings' in raw)
+      if (raw?.servingsChanged === true) {
+        servingsChanged = true;
         servings = raw.servings === null ? null : validServings(raw.servings);
+      }
     } catch {
       /* Storage off or corrupt: start fresh. */
     }
@@ -125,7 +131,7 @@
     try {
       sessionStorage.setItem(
         STATE_PREFIX + sessionId,
-        JSON.stringify({ view, step: stepIndex, servings })
+        JSON.stringify({ view, step: stepIndex, servings, servingsChanged })
       );
     } catch {
       /* Session state is a convenience. */
@@ -160,10 +166,9 @@
   $: prepList = session ? ingredientPrep(session) : [];
   $: laterLeadTime = session ? session.leadTime.filter((l) => l.step > 1) : [];
   $: recipeYield = recipe ? extractRecipeDetails(recipe.content).servings : null;
-  $: canScale = recipe
-    ? ['as-written', 'scaled'].includes(scalingFor(recipeYield, null).mode)
-    : false;
-  $: yieldN = parseServings(recipeYield).n;
+  $: servingsInfo = ctx
+    ? servingsView(ctx, { servings, changed: servingsChanged }, recipeYield)
+    : null;
 
   $: recipeHref = recipe
     ? `/recipe/${nip19.naddrEncode({ kind: 30023, pubkey: recipe.pubkey, identifier: recipe.identifier })}`
@@ -172,19 +177,16 @@
     ctx?.origin.kind === 'plan'
       ? `From your meal plan · ${DAY_LABELS[ctx.origin.day]} ${ctx.origin.slot}`
       : 'From the recipe';
-  $: servingsNote =
-    ctx && servings !== null && servings === ctx.servings
-      ? ctx.servingsSource === 'planned'
-        ? 'planned'
-        : ctx.servingsSource === 'selected'
-          ? 'selected on the recipe page'
-          : ''
-      : servings !== null && ctx && servings !== ctx.servings
-        ? 'changed for this cook'
-        : '';
+  function stepServings(delta: number) {
+    const next = adjustServings(servingsInfo?.count ?? null, delta, recipeYield);
+    if (next === null || next === servingsInfo?.count) return;
+    servings = next;
+    servingsChanged = true;
+  }
 
-  function setServings(n: number | null) {
-    servings = n === null ? null : (validServings(n) ?? servings);
+  function resetServings() {
+    servings = ctx?.servings ?? null;
+    servingsChanged = false;
   }
 
   function go(delta: number) {
@@ -314,11 +316,60 @@
         </p>
       </section>
     {/if}
-    {#if session.unmatchedSwaps.length > 0}
-      <p class="cook-note" data-testid="cook-unmatched-swaps">
-        Not applied: {session.unmatchedSwaps.map(swapLabel).join('; ')}. This recipe’s ingredients
-        don’t include it.
-      </p>
+    {#if session.swapsDropped || ctx?.swapNote === 'unreliable'}
+      <p class="cook-note" data-testid="cook-swap-unmatched">{SWAP_NOTE_UNMATCHED}</p>
+    {/if}
+
+    <!-- Servings: adjustable in both views, for this session only -->
+    {#if servingsInfo}
+      <section class="cook-card" aria-label="Servings" data-testid="cook-servings-card">
+        <div class="flex items-center justify-between gap-3 flex-wrap">
+          <div class="flex flex-col">
+            <h2 class="font-semibold">Servings</h2>
+            <span class="text-xs text-caption" data-testid="cook-servings-label"
+              >{servingsInfo.label}</span
+            >
+          </div>
+          <div class="flex items-center gap-2">
+            <button
+              type="button"
+              class="cook-step-btn"
+              aria-label="Fewer servings"
+              disabled={servingsInfo.count === null || servingsInfo.count <= 1}
+              on:click={() => stepServings(-1)}
+              data-testid="cook-servings-minus">−</button
+            >
+            <span
+              class="font-semibold tabular-nums min-w-[1.5rem] text-center"
+              data-testid="cook-servings">{servingsInfo.count ?? '—'}</span
+            >
+            <button
+              type="button"
+              class="cook-step-btn"
+              aria-label="More servings"
+              on:click={() => stepServings(1)}
+              data-testid="cook-servings-plus">+</button
+            >
+          </div>
+        </div>
+        {#if servingsChanged}
+          <button
+            type="button"
+            class="cook-link text-xs"
+            on:click={resetServings}
+            data-testid="cook-servings-reset"
+          >
+            Back to {ctx?.servingsSource === 'household'
+              ? 'household preference'
+              : ctx?.servingsSource === 'session'
+                ? 'the servings you picked on the recipe page'
+                : 'recipe yield'}
+          </button>
+        {/if}
+        {#if view === 'prep'}
+          <p class="text-sm" data-testid="cook-scaling">{scalingMessage(session, servings)}</p>
+        {/if}
+      </section>
     {/if}
 
     <!-- View switch -->
@@ -348,37 +399,6 @@
     </div>
 
     {#if view === 'prep'}
-      <!-- Servings -->
-      <section class="cook-card" aria-label="Servings">
-        <div class="flex items-center justify-between gap-3 flex-wrap">
-          <h2 class="font-semibold">Servings</h2>
-          {#if canScale}
-            <div class="flex items-center gap-2">
-              <button
-                type="button"
-                class="cook-step-btn"
-                aria-label="Fewer servings"
-                disabled={(servings ?? yieldN) <= 1}
-                on:click={() => setServings((servings ?? yieldN) - 1)}>−</button
-              >
-              <span class="font-semibold tabular-nums" data-testid="cook-servings"
-                >{servings ?? yieldN}</span
-              >
-              <button
-                type="button"
-                class="cook-step-btn"
-                aria-label="More servings"
-                on:click={() => setServings((servings ?? yieldN) + 1)}>+</button
-              >
-            </div>
-          {/if}
-        </div>
-        {#if servingsNote}<p class="text-xs text-caption">
-            {servings} servings, {servingsNote}.
-          </p>{/if}
-        <p class="text-sm" data-testid="cook-scaling">{scalingMessage(session, servings)}</p>
-      </section>
-
       <!-- What to do first -->
       <section class="cook-card" aria-label="What to do first" data-testid="cook-first">
         <h2 class="font-semibold">What to do first</h2>

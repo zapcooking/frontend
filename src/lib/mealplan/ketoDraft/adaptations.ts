@@ -166,13 +166,14 @@ export function adaptIngredientLine(
   swaps: readonly IngredientSwap[]
 ): { line: string; swap: IngredientSwap | null; dropped: boolean } {
   const rule = ruleFor(line || '');
-  const swap = rule ? swaps.find((s) => s.from === rule.from && s.to === rule.to) ?? null : null;
+  const swap = rule ? (swaps.find((s) => s.from === rule.from && s.to === rule.to) ?? null) : null;
   if (!rule || !swap) return { line, swap: null, dropped: false };
   if (!rule.to) return { line, swap, dropped: true };
   return { line: line.replace(rule.match, rule.to), swap, dropped: false };
 }
 
-const DAY_NOTE_LINE = /^Keto adaptation for (.+): ((?:swap the|leave out the) .+)\. Carbs not estimated for this version\.$/;
+const DAY_NOTE_LINE =
+  /^Keto adaptation for (.+): ((?:swap the|leave out the) .+)\. Carbs not estimated for this version\.$/;
 
 function parseSwapPhrase(phrase: string): IngredientSwap | null {
   const swapMatch = phrase.match(/^swap the (.+) for (.+)$/);
@@ -184,23 +185,43 @@ function parseSwapPhrase(phrase: string): IngredientSwap | null {
   return candidate && ruleForSwap(candidate) ? candidate : null;
 }
 
+export type AdaptationNoteMatch =
+  | { status: 'none' }
+  | { status: 'matched'; adaptation: KetoAdaptation }
+  /** A line names this title but can't be trusted: two different lines, or swaps not from the table. */
+  | { status: 'unreliable' };
+
 /**
  * The swaps the cook approved for `title`, read back from the day note that
  * `adaptationDayNote` wrote (the meal-plan schema has no slot field for
- * them). Only exact lines for this title count, and only swaps from the
- * table above; anything else in the notes is ignored. Null when none.
+ * them). Only exact lines for this title count, and only when there is one
+ * such line (repeats of the same line are fine) whose swaps all come from
+ * the table above. Anything else in the notes is ignored.
  */
+export function matchAdaptationNote(
+  notes: string | undefined,
+  title: string | undefined
+): AdaptationNoteMatch {
+  const wanted = (title || '').trim();
+  if (!notes || !wanted) return { status: 'none' };
+  const lines = new Set<string>();
+  for (const raw of notes.split('\n')) {
+    const m = raw.trim().match(DAY_NOTE_LINE);
+    if (m && m[1] === wanted) lines.add(m[2]);
+  }
+  if (lines.size === 0) return { status: 'none' };
+  if (lines.size > 1) return { status: 'unreliable' };
+  const swaps = [...lines][0].split('; ').map(parseSwapPhrase);
+  if (!swaps.length || !swaps.every((s): s is IngredientSwap => s !== null))
+    return { status: 'unreliable' };
+  return { status: 'matched', adaptation: { swaps } };
+}
+
+/** The approved adaptation for `title` when the day note matches it reliably, else null. */
 export function approvedAdaptationFromDayNotes(
   notes: string | undefined,
   title: string | undefined
 ): KetoAdaptation | null {
-  const wanted = (title || '').trim();
-  if (!notes || !wanted) return null;
-  for (const raw of notes.split('\n')) {
-    const m = raw.trim().match(DAY_NOTE_LINE);
-    if (!m || m[1] !== wanted) continue;
-    const swaps = m[2].split('; ').map(parseSwapPhrase);
-    if (swaps.length && swaps.every((s): s is IngredientSwap => s !== null)) return { swaps };
-  }
-  return null;
+  const m = matchAdaptationNote(notes, title);
+  return m.status === 'matched' ? m.adaptation : null;
 }
