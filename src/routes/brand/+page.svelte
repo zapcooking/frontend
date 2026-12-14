@@ -148,10 +148,14 @@
   const COLLAGE_TILES = COLLAGE_COLS * 4;
   const PHONE_COLS = 3;
   const PHONE_TILES = PHONE_COLS * 4;
+  // The intro opens on the same live grid: eight columns by three rows behind
+  // the title (four columns on phones, CSS hides the extras).
+  const HERO_TILES = 8 * 3;
 
   let pool = savedPhotos;
   let collageDeck: Deck = dealDeck(pool, COLLAGE_TILES, 0);
   let phoneDeck: Deck = dealDeck(pool, PHONE_TILES, 5);
+  let heroDeck: Deck = dealDeck(pool, HERO_TILES, 12);
   let liveState: 'loading' | 'live' | 'cached' | 'saved' = 'loading';
 
   const timers = new Set<ReturnType<typeof setTimeout>>();
@@ -169,6 +173,7 @@
     pool = next;
     const collageTarget = dealDeck(next, COLLAGE_TILES, 0);
     const phoneTarget = dealDeck(next, PHONE_TILES, COLLAGE_TILES);
+    const heroTarget = dealDeck(next, HERO_TILES, COLLAGE_TILES + PHONE_TILES);
     collageTarget.slots.forEach((url, i) =>
       later(() => {
         collageDeck.slots[i] = url;
@@ -181,12 +186,19 @@
         phoneDeck = { slots: phoneDeck.slots, cursor: phoneTarget.cursor };
       }, i * 90)
     );
+    heroTarget.slots.forEach((url, i) =>
+      later(() => {
+        heroDeck.slots[i] = url;
+        heroDeck = { slots: heroDeck.slots, cursor: heroTarget.cursor };
+      }, i * 90)
+    );
   }
 
   /** A photo that won't load leaves the pool, and its tile gets the next one. */
-  function dropPhoto(which: 'collage' | 'phone', slot: number, url: string) {
+  function dropPhoto(which: 'collage' | 'phone' | 'hero', slot: number, url: string) {
     pool = pool.filter((u) => u !== url);
     if (which === 'collage') collageDeck = swapOne(collageDeck, pool, () => slot);
+    else if (which === 'hero') heroDeck = swapOne(heroDeck, pool, () => slot);
     else phoneDeck = swapOne(phoneDeck, pool, () => slot);
   }
 
@@ -205,6 +217,7 @@
           tick++;
           collageDeck = swapOne(collageDeck, pool, randomSlot);
           if (tick % 2 === 0) phoneDeck = swapOne(phoneDeck, pool, randomSlot);
+          else heroDeck = swapOne(heroDeck, pool, randomSlot);
         }, 1200);
 
     fetchFoodPhotos()
@@ -302,6 +315,13 @@
 
 <main class="brand" aria-labelledby="brand-heading">
   <header class="hero">
+    <ul class="hero-tiles" role="list" aria-hidden="true">
+      {#each Array(HERO_TILES) as _, i (i)}
+        <li>
+          <FoodTile src={heroDeck.slots[i]} on:failed={(e) => dropPhoto('hero', i, e.detail)} />
+        </li>
+      {/each}
+    </ul>
     <img class="hero-logo" src="/brand/wordmark-white.svg" alt="Zap Cooking" width="917" height="123" />
     <div class="hero-copy">
       <p class="eyebrow eyebrow-on-dark">Brand guidelines</p>
@@ -891,23 +911,63 @@
     margin: 0;
   }
 
-  /* Hero */
+  /* Hero: the intro opens on the live collage, faded into Night under the title. */
   .hero {
+    position: relative;
+    overflow: hidden;
     display: flex;
     flex-direction: column;
-    align-items: flex-start;
-    gap: 28px;
-    padding: 32px 24px;
+    align-items: center;
+    gap: 20px;
+    padding: 0 20px 36px;
     border-radius: 20px;
     background: var(--ground);
     color: var(--paper);
+    text-align: center;
   }
-  :global(html.dark) .hero {
-    padding: 16px 0 8px;
+  .hero-tiles {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 5px;
+    width: calc(100% + 40px);
+    margin: 0 -20px -34%;
+    padding: 0;
+    list-style: none;
+  }
+  /* Phones: four columns by three rows. */
+  .hero-tiles li:nth-child(n + 13) {
+    display: none;
+  }
+  .hero::before {
+    /* Fade the lower rows into Night so the title reads. */
+    content: '';
+    position: absolute;
+    inset: 0;
+    z-index: 1;
+    background: linear-gradient(
+      to bottom,
+      transparent 0%,
+      transparent 18%,
+      color-mix(in srgb, var(--ground) 70%, transparent) 38%,
+      color-mix(in srgb, var(--ground) 94%, transparent) 54%,
+      var(--ground) 66%
+    );
+    pointer-events: none;
+  }
+  .hero-logo,
+  .hero-copy {
+    position: relative;
+    z-index: 2;
   }
   .hero-logo {
-    width: min(240px, 70%);
+    width: min(300px, 76%);
     height: auto;
+    filter: drop-shadow(0 2px 14px rgba(19, 24, 39, 0.7));
+  }
+  .hero-copy {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
   }
   .hero h1 {
     /* app.css colors every h1 with the theme's text color; the hero is always Night. */
@@ -926,17 +986,29 @@
     line-height: 1.5;
     opacity: 0.85;
   }
+  @media (min-width: 700px) {
+    .hero-tiles {
+      grid-template-columns: repeat(8, minmax(0, 1fr));
+      gap: 6px;
+      margin-bottom: -17%;
+    }
+    .hero-tiles li:nth-child(n + 13) {
+      display: block;
+    }
+  }
   @media (min-width: 900px) {
     .hero {
-      gap: 36px;
-      padding: 56px;
+      gap: 24px;
+      padding: 0 56px 56px;
       border-radius: 24px;
     }
-    :global(html.dark) .hero {
-      padding: 24px 0 8px;
+    .hero-tiles {
+      width: calc(100% + 112px);
+      margin-left: -56px;
+      margin-right: -56px;
     }
     .hero-logo {
-      width: 300px;
+      width: 420px;
     }
     .lede {
       font-size: 18px;
