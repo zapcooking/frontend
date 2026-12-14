@@ -94,7 +94,7 @@
 
   const brandColors: Swatch[] = [
     { name: 'Chili', hex: '#FF0C1C', role: 'Gradient start. Small accents only.' },
-    { name: 'Zap Amber', hex: '#FFAA00', role: 'Gradient end. Small accents only.' },
+    { name: 'Maize', hex: '#FFAA00', role: 'Gradient end. Small accents only.' },
     { name: 'Ink', hex: '#000000', role: 'Logo outline and wordmark on light.' },
     { name: 'Paper', hex: '#FFFFFF', role: 'Logo outline and wordmark on dark, the bolt, and the pan’s inside.' },
     { name: 'Night', hex: '#131827', role: 'Primary dark background.' }
@@ -121,7 +121,7 @@
     { label: 'Accent on Paper', fg: '#A73108', bg: '#FFFFFF' },
     { label: 'Accent on Text (dark theme)', fg: '#FFB18B', bg: '#111827' },
     { label: 'Paper on Night', fg: '#FFFFFF', bg: '#131827' },
-    { label: 'Ink on Zap Amber', fg: '#000000', bg: '#FFAA00' },
+    { label: 'Ink on Maize', fg: '#000000', bg: '#FFAA00' },
     { label: 'Paper on Chili', fg: '#FFFFFF', bg: '#FF0C1C' }
   ].map((p) => {
     const ratio = contrastRatio(p.fg, p.bg);
@@ -474,7 +474,7 @@
       <p class="eyebrow">02</p>
       <h2 id="color-heading">Color</h2>
       <p class="chapter-intro">
-        Fire on a dark stove. The flame gradient lives in the mark, Ink, Paper and Night carry the
+        Fire on a dark grill. The flame gradient lives in the mark, Ink, Paper and Night carry the
         layouts, and purple belongs to social.
       </p>
     </header>
@@ -483,7 +483,7 @@
       <h3>Brand colors</h3>
       <div class="flame">
         <p class="flame-name">Flame gradient</p>
-        <p class="flame-spec">Chili #FF0C1C → Zap Amber #FFAA00 · the fill inside the pan</p>
+        <p class="flame-spec">Chili #FF0C1C → Maize #FFAA00 · the fill inside the pan</p>
       </div>
       <ul class="swatches swatches-5" role="list">
         {#each brandColors as c (c.name)}
@@ -599,7 +599,7 @@
         </li>
         <li>Purples are for social backgrounds only, not the product UI.</li>
         <li>
-          Don’t put Paper text on Chili or Zap Amber at body sizes. Use Ink on Amber, or move the
+          Don’t put Paper text on Chili or Maize at body sizes. Use Ink on Maize, or move the
           text onto Night.
         </li>
       </ul>
