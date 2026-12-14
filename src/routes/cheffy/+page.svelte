@@ -5,6 +5,9 @@
   import { ndk, userPublickey } from '$lib/nostr';
   import { CHEFFY_TRIAL_LIMIT, CHEFFY_TRIAL_PROMPT_CHARS } from '$lib/cheffyTrial';
   import { loadCheffyTrial } from '$lib/cheffyTrialClient';
+  import { cheffyProfileForRequest } from '$lib/stores/kitchenProfile';
+  import CheffyProfileControl from '../../components/kitchenProfile/CheffyProfileControl.svelte';
+  import CheffyRememberCard from '../../components/kitchenProfile/CheffyRememberCard.svelte';
   import { signNip98AuthHeader } from '$lib/nip98';
   import {
     askAboutPhoto,
@@ -187,6 +190,9 @@
   // showing an ingredient list and a held photo at the same time.
   let photoInput: HTMLInputElement;
   let attachedPhoto: File | null = null;
+  // The cook's own latest text message: the only input "Remember this" reads.
+  $: lastUserMessage =
+    [...thread].reverse().find((m) => m.role === 'user' && m.kind === 'text')?.content ?? '';
   let attachedPhotoUrl = '';
   // Preview URLs handed to thread bubbles; released on Start over.
   let photoPreviewUrls: string[] = [];
@@ -327,11 +333,15 @@
 
     try {
       // Account ownership is required for paid chat and the durable free sample.
+      // Cooking preferences beta: only applicable fields, only when the cook
+      // turned it on; the key is absent otherwise (flag off → unchanged body).
+      const kitchenProfile = cheffyProfileForRequest(promptForApi, mode);
       const bodyString = JSON.stringify({
         prompt: promptForApi,
         mode,
         messages: apiHistory,
-        ...(!hasMembership ? { experience: true, trialRequestId } : {})
+        ...(!hasMembership ? { experience: true, trialRequestId } : {}),
+        ...(kitchenProfile ? { kitchenProfile } : {})
       });
       if (!$userPublickey) throw new Error('Sign in to use your free Cheffy messages.');
       const headers: Record<string, string> = {
@@ -1197,6 +1207,16 @@
           </div>
         {/if}
 
+        <!-- Cooking preferences beta (renders nothing while the flag is off). -->
+        <CheffyRememberCard message={lastUserMessage} />
+        {#if !attachedPhoto}
+          <CheffyProfileControl
+            prompt={input.trim() ||
+              (detectedIngredients.length ? `I have: ${detectedIngredients.join(', ')}` : '')}
+            mode="chat"
+            surpriseMe
+          />
+        {/if}
         <!-- Input -->
         <div class="relative">
           <label for="cheffy-input" class="sr-only">Message Cheffy</label>

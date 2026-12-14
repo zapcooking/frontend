@@ -15,6 +15,7 @@ import { ndk, userPublickey } from '$lib/nostr';
 import { signNip98AuthHeader } from '$lib/nip98';
 import { CHEFFY_TRIAL_LIMIT } from '$lib/cheffyTrial';
 import { loadCheffyTrial } from '$lib/cheffyTrialClient';
+import { cheffyProfileForRequest } from '$lib/stores/kitchenProfile';
 import {
   pickLine,
   looksLikeStructuredRecipe,
@@ -217,11 +218,15 @@ async function dispatchTurn(
 
   try {
     // Every message proves account ownership; trial retries retain their request id.
+    // Cooking preferences beta: only applicable fields, only when the cook
+    // turned it on; the key is absent otherwise (flag off → unchanged body).
+    const kitchenProfile = cheffyProfileForRequest(promptForApi, mode);
     const bodyString = JSON.stringify({
       prompt: promptForApi,
       mode,
       messages: apiHistory,
-      ...(isExperience ? { experience: true, trialRequestId } : {})
+      ...(isExperience ? { experience: true, trialRequestId } : {}),
+      ...(kitchenProfile ? { kitchenProfile } : {})
     });
     if (!get(userPublickey)) throw new Error('Sign in to use your free Cheffy messages.');
     const headers: Record<string, string> = {

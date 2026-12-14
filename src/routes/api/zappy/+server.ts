@@ -16,7 +16,12 @@
  *   // Optional prior turns for session multi-turn conversation. Not
  *   // persisted server-side; the client passes the live thread each
  *   // request. Ignored for "format" (single-shot reformatting).
- *   messages?: { role: "user" | "assistant"; content: string }[]
+ *   messages?: { role: "user" | "assistant"; content: string }[],
+ *   // Optional, beta (PUBLIC_KITCHEN_PROFILE_ENABLED): the saved cooking
+ *   // preferences that apply to this message, chosen on the device. Only
+ *   // validated numbers / a boolean are used; ignored for "format" and
+ *   // whenever the flag is off. Never stored or logged.
+ *   kitchenProfile?: { householdServings?: number; weeknightMaxMinutes?: number; pantryFirst?: true }
  * }
  *
  * Returns:
@@ -33,6 +38,8 @@
 
 import { json, type RequestHandler } from '@sveltejs/kit';
 import { env } from '$env/dynamic/private';
+import { env as publicEnv } from '$env/dynamic/public';
+import { cheffyProfileSystemNote, parseCheffyProfilePayload } from '$lib/kitchenProfile/cheffy';
 import { createAiClient, safeErrorSummary, type AiMessage } from '$lib/server/ai';
 // Cheffy's personality and rules live in the shared prompt module (also
 // consumed by /api/zappy/note-review) — edit voice there, not here.
@@ -201,9 +208,20 @@ export const POST: RequestHandler = async ({ request, platform }) => {
         : prompt;
     const systemInstruction = isFormatMode ? FORMAT_SYSTEM_INSTRUCTION : SYSTEM_INSTRUCTION;
 
+    // Cooking preferences beta: a strictly validated, structured note the
+    // client attaches only when the cook turned it on. Off with the flag.
+    // Same flag the root layout reads (a plain var in wrangler.jsonc).
+    const kitchenProfile =
+      !isFormatMode && publicEnv.PUBLIC_KITCHEN_PROFILE_ENABLED === 'true'
+        ? parseCheffyProfilePayload(body.kitchenProfile)
+        : null;
+
     // Assemble messages: system + prior turns + this turn.
     const messages: AiMessage[] = [
       { role: 'system', content: systemInstruction },
+      ...(kitchenProfile
+        ? [{ role: 'system' as const, content: cheffyProfileSystemNote(kitchenProfile) }]
+        : []),
       ...history,
       { role: 'user', content: userPrompt }
     ];

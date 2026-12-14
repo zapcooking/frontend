@@ -95,6 +95,7 @@
   import { refreshActiveEngagement, clearAllEngagementCaches } from '$lib/engagementCache';
   import { scrollActiveSurfaceToTop } from '$lib/activeScrollSurface';
   import { loadThemeUnlocks } from '$lib/stores/themeUnlocks';
+  import { kitchenProfileFlag } from '$lib/stores/kitchenProfile';
 
   // ── Lazy-loaded overlays ──────────────────────────────────────────
   // Heavy overlay components load on first open instead of shipping in
@@ -272,6 +273,8 @@
   export let data: LayoutData = {} as LayoutData;
   // Also reference it to satisfy svelte-check (it can be unused in markup)
   $: data;
+  // Cooking preferences beta: off unless PUBLIC_KITCHEN_PROFILE_ENABLED is 'true'.
+  $: kitchenProfileFlag.set(data?.kitchenProfileEnabled === 'true');
 
   // Site-wide meta tag defaults
   const siteUrl = 'https://zap.cooking';
