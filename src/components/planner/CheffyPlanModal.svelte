@@ -59,8 +59,10 @@
   import { THINKING_LINES, pickLine } from '$lib/cheffy';
   import { activeKitchenProfile } from '$lib/stores/kitchenProfile';
   import {
+    maxMinutesForSelection,
     plannerDefaultsFromProfile,
     plannerFieldsFromProfile,
+    type MaxMinutesSource,
     type PlannerProfileDefaults
   } from '$lib/kitchenProfile/planner';
   import Modal from '../Modal.svelte';
@@ -108,6 +110,8 @@
   let styles: PreferenceStyleId[] = [];
   // Number inputs: Svelte's bind:value hands back a number (or null) once edited.
   let maxMinutes: string | number | null = '';
+  // 'profile' until the cook edits Max time for this plan (typing or clearing).
+  let maxMinutesSource: MaxMinutesSource = 'profile';
   let servings: string | number | null = '';
   let excludeText = '';
   let notes = '';
@@ -170,11 +174,31 @@
   // statement above this point would keep the pre-reset value until the
   // next change (the pantry chip could show on while the request is off).
   $: prioritizePantry = planningPreferences.usePantry;
+  // The saved weeknight dinner limit fills Max time only while every
+  // selected slot is a Monday–Friday dinner, and follows slot changes until
+  // the cook edits the field. A cook-entered or cleared value is kept.
+  $: if (maxMinutesSource === 'profile') {
+    maxMinutes = maxMinutesForSelection(
+      profileDefaults,
+      { days, mealSlots },
+      { value: '', source: 'profile' }
+    );
+  }
   $: profileHints = plannerFieldsFromProfile(profileDefaults, {
     servings,
     maxMinutes,
+    maxMinutesSource,
     manualUsePantry: planningPreferences.usePantry
   });
+
+  // One handler sets the owner and the value together. With bind:value plus a
+  // separate on:input, Svelte flushed the profile sync between the two and
+  // the cook's first keystroke was overwritten by the prefill.
+  function onMaxMinutesInput(e: Event) {
+    const raw = (e.currentTarget as HTMLInputElement).value;
+    maxMinutesSource = 'cook';
+    maxMinutes = raw === '' ? null : Number(raw);
+  }
 
   function resetForm() {
     step = 'form';
@@ -184,7 +208,9 @@
     // Saved cooking preferences prefill; anything the cook sets below wins
     // for this plan and is never written back to the profile.
     profileDefaults = plannerDefaultsFromProfile(get(activeKitchenProfile));
-    maxMinutes = profileDefaults.maxMinutes;
+    // Filled (or left empty) by the reactive statement below from the selection.
+    maxMinutesSource = 'profile';
+    maxMinutes = '';
     servings = profileDefaults.servings;
     excludeText = '';
     notes = '';
@@ -597,8 +623,10 @@
                   h === 'servings'
                     ? `serves ${servings}`
                     : h === 'maxMinutes'
-                      ? `up to ${maxMinutes} minutes (your weeknight dinner limit, applied to every meal in this plan)`
-                      : 'recipes that use your pantry are ranked first on this device (your pantry list isn’t sent)'
+                      ? `up to ${maxMinutes} minutes (your weeknight dinner limit; this plan is weeknight dinners only)`
+                      : h === 'maxMinutesNotApplied'
+                        ? `your ${profileDefaults.maxMinutes}-minute weeknight dinner limit isn’t applied, because this plan includes weekend days or other meals (Max time is unset)`
+                        : 'recipes that use your pantry are ranked first on this device (your pantry list isn’t sent)'
                 )
                 .join(' · ')}. Change any of them for just this plan.
               <a href="/my-kitchen/preferences" class="underline" on:click={close}>Edit preferences</a>
@@ -718,7 +746,8 @@
             min="5"
             max="480"
             step="5"
-            bind:value={maxMinutes}
+            value={maxMinutes ?? ''}
+            on:input={onMaxMinutesInput}
             placeholder="Minutes (optional)"
             class="input w-full"
           />

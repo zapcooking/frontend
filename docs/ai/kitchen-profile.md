@@ -71,8 +71,8 @@ Nothing else is recognized: no diets, health conditions or other traits.
 
 ## Meal Planner
 
-"Plan with Cheffy" prefills Servings and Maximum cooking time from the profile and shows
-which values came from it. Anything the cook changes applies to that plan only and is
+"Plan with Cheffy" prefills Servings from the profile, prefills Maximum cooking time only
+for weeknight-dinner plans (below), and shows which values came from it. Anything the cook changes applies to that plan only and is
 never written back. The meal-plan payload and the grocery contract are unchanged.
 Request assembly lives in `src/lib/mealplan/planRequest.ts` (`assemblePlanRequest`).
 
@@ -87,8 +87,16 @@ Request assembly lives in `src/lib/mealplan/planRequest.ts` (`assemblePlanReques
   it always has, and the form now says so when it's on: "Use My Pantry sends your pantry
   ingredient names to our AI provider (OpenAI) for this plan." That line is shown with or
   without the beta flag, because it describes existing behavior.
-- The weeknight limit fills the planner's single max-time field, which applies to every
-  meal in that plan. The note says so.
+- **The weeknight dinner limit fills Max time only when every selected slot is a
+  Monday–Friday dinner** (dinner is the only meal slot and no Saturday or Sunday is selected).
+  The planner has one max-time field for the whole plan, so for mixed plans, weekend dinners
+  or any non-dinner slot, Max time stays unset and the note says the limit isn't applied.
+  The modal opens with all seven days selected, so the limit appears once the cook narrows
+  the plan to weeknights. Until the cook edits Max time, the value follows slot changes (it
+  fills or clears as the selection changes). Once the cook types a value or clears the
+  field, that choice is kept for the plan, whatever the slots. Nothing is written back to
+  the profile. Logic: `isWeeknightDinnerSelection` / `maxMinutesForSelection` in
+  `src/lib/kitchenProfile/planner.ts`.
 
 ## Nourish
 

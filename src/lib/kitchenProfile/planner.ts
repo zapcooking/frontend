@@ -1,7 +1,8 @@
 /**
  * Cooking preferences → "Plan with Cheffy" form defaults.
  *
- * The profile prefills the planner's servings and max-minutes inputs, and
+ * The profile prefills the planner's servings input, prefills max minutes
+ * only for weeknight-dinner plans (see `maxMinutesForSelection`), and
  * a saved "pantry first" preference turns on **local** pantry ranking
  * (see `$lib/mealplan/planRequest`). It never switches on the Use My
  * Pantry chip, which is the manual, per-plan choice that sends pantry
@@ -11,6 +12,7 @@
  */
 
 import type { KitchenProfile } from './profile';
+import type { MealPlanDayKey, MealSlotKey } from '$lib/mealplan/schema';
 
 export interface PlannerProfileDefaults {
   /** Form string for the servings input ('' = leave empty). */
@@ -32,7 +34,54 @@ export function plannerDefaultsFromProfile(
   };
 }
 
-export type PlannerProfileHint = 'servings' | 'maxMinutes' | 'pantryRanking';
+const WEEKNIGHTS: readonly MealPlanDayKey[] = ['mon', 'tue', 'wed', 'thu', 'fri'];
+
+/**
+ * True when every selected slot is a Monday–Friday dinner: dinner is the
+ * only meal slot and no weekend day is selected. The saved limit is a
+ * weeknight dinner limit, and the planner has one max-time field for the
+ * whole plan, so any other slot in the plan means the limit doesn't fit.
+ */
+export function isWeeknightDinnerSelection(
+  days: readonly MealPlanDayKey[],
+  mealSlots: readonly MealSlotKey[]
+): boolean {
+  return (
+    days.length > 0 &&
+    mealSlots.length > 0 &&
+    mealSlots.every((s) => s === 'dinner') &&
+    days.every((d) => WEEKNIGHTS.includes(d))
+  );
+}
+
+/**
+ * Who owns the max-time input for this plan. It starts as `'profile'` when
+ * the modal opens; any edit by the cook (typing, changing, clearing) makes
+ * it `'cook'` for the rest of the plan.
+ */
+export type MaxMinutesSource = 'profile' | 'cook';
+
+/**
+ * The max-time value after the selection changes. A cook-owned value is
+ * returned unchanged (including a cleared one). A profile-owned value is
+ * the saved limit for weeknight-dinner selections and '' otherwise.
+ * Nothing here writes back to the profile.
+ */
+export function maxMinutesForSelection(
+  defaults: PlannerProfileDefaults,
+  selection: { days: readonly MealPlanDayKey[]; mealSlots: readonly MealSlotKey[] },
+  current: { value: string | number | null; source: MaxMinutesSource }
+): string | number | null {
+  if (current.source === 'cook') return current.value;
+  return isWeeknightDinnerSelection(selection.days, selection.mealSlots) ? defaults.maxMinutes : '';
+}
+
+/**
+ * - `maxMinutes`: the saved weeknight limit fills Max time for this plan.
+ * - `maxMinutesNotApplied`: a limit is saved but the plan isn't weeknight
+ *   dinners only, so Max time was left unset.
+ */
+export type PlannerProfileHint = 'servings' | 'maxMinutes' | 'maxMinutesNotApplied' | 'pantryRanking';
 
 /**
  * Which form values still come from the saved preferences. A field the
@@ -43,13 +92,18 @@ export type PlannerProfileHint = 'servings' | 'maxMinutes' | 'pantryRanking';
 export function plannerFieldsFromProfile(
   defaults: PlannerProfileDefaults,
   // Number inputs bound with bind:value hand back numbers (or null), not strings.
-  form: { servings: unknown; maxMinutes: unknown; manualUsePantry: boolean }
+  form: {
+    servings: unknown;
+    maxMinutes: unknown;
+    maxMinutesSource: MaxMinutesSource;
+    manualUsePantry: boolean;
+  }
 ): PlannerProfileHint[] {
   const out: PlannerProfileHint[] = [];
   const text = (v: unknown) => (v == null ? '' : String(v).trim());
   if (defaults.servings && text(form.servings) === defaults.servings) out.push('servings');
-  if (defaults.maxMinutes && text(form.maxMinutes) === defaults.maxMinutes) {
-    out.push('maxMinutes');
+  if (defaults.maxMinutes && form.maxMinutesSource === 'profile') {
+    out.push(text(form.maxMinutes) === defaults.maxMinutes ? 'maxMinutes' : 'maxMinutesNotApplied');
   }
   if (defaults.pantryFirst && !form.manualUsePantry) out.push('pantryRanking');
   return out;
