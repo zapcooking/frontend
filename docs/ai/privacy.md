@@ -90,7 +90,7 @@ It also asserts the client never receives the provider's raw error text.
 
 Behind `PUBLIC_KITCHEN_PROFILE_ENABLED` (off by default). The profile is stored on the
 device only. Cheffy sends at most three structured values (household servings, weeknight
-time limit, pantry-first boolean), and only those that apply to the message, when the cook
+time limit, pantry-first boolean), plus the dietary goal under its own opt-in (below), and only those that apply to the message, when the cook
 turns the toggle on. Pantry contents are never part of it.
 
 Organic memory (same flag) keeps, on the device only, how each saved preference was learned
@@ -98,6 +98,11 @@ Organic memory (same flag) keeps, on the device only, how each saved preference 
 recent weeknight dinners the cook picked in the planner. No recipe names, message text or
 transcripts. Nothing is saved without a tap, and none of it is sent. See
 [kitchen-profile.md](./kitchen-profile.md).
+
+Keto dinner drafts (same flag) are matched on the device and send nothing to the AI
+provider. A saved dietary goal is a fourth profile value. Cheffy sends it only when the cook
+turns on its separate "Also share my dietary goal" opt-in, and Plan with Cheffy asks before
+adding it to a plan request.
 
 ## Known privacy issue: plaintext recipe references on grocery lists
 

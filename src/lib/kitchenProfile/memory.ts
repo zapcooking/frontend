@@ -12,7 +12,9 @@ export const KITCHEN_PROFILE_SCOPES: Record<KitchenProfileField, string> = {
   weeknightMaxMinutes:
     'Dinners only: Cheffy requests about dinner or tonight (when you turn on “Use my cooking preferences”), and meal plans made only of Monday–Friday dinners.',
   pantryFirst:
-    'Recipe ideas in Cheffy (when you turn on “Use my cooking preferences”) and meal-plan ranking on this device. Your pantry list is never sent with it.'
+    'Recipe ideas in Cheffy (when you turn on “Use my cooking preferences”) and meal-plan ranking on this device. Your pantry list is never sent with it.',
+  dietaryGoal:
+    'Keto dinner drafts in the Meal Planner, matched on this device. Cheffy sends it only when you also turn on “Share my dietary goal”, and Plan with Cheffy asks first. Carb figures are Nourish estimates of total carbs, not net carbs.'
 };
 
 function formatDay(day: string): string {

@@ -13,11 +13,14 @@
     clearKitchenProfile
   } from '$lib/stores/kitchenProfile';
   import {
+    CARB_LIMIT_MAX,
+    CARB_LIMIT_MIN,
     HOUSEHOLD_SERVINGS_MAX,
     HOUSEHOLD_SERVINGS_MIN,
     WEEKNIGHT_MINUTES_MAX,
     WEEKNIGHT_MINUTES_MIN,
     isKitchenProfileEmpty,
+    sanitizeCarbLimit,
     sanitizeHouseholdServings,
     sanitizeWeeknightMinutes
   } from '$lib/kitchenProfile/profile';
@@ -26,6 +29,13 @@
   let servings: string | number | null = '';
   let minutes: string | number | null = '';
   let pantryFirst = false;
+  // Dietary goal: only editable once the cook has saved one (by asking
+  // Cheffy to remember it). The editor never offers a diet on its own.
+  let hasGoal = false;
+  let keepGoal = false;
+  let carbLimit: string | number | null = '';
+  /** "Under" (<) or "At most" (≤). */
+  let carbAtMost = false;
   let error: string | null = null;
   let status: string | null = null;
   let loadedFrom: unknown = null;
@@ -43,6 +53,13 @@
         ? String($savedKitchenProfile.weeknightMaxMinutes)
         : '';
     pantryFirst = $savedKitchenProfile.pantryFirst === true;
+    hasGoal = $savedKitchenProfile.dietaryGoal !== undefined;
+    keepGoal = hasGoal;
+    carbLimit =
+      $savedKitchenProfile.dietaryGoal?.maxCarbsPerServing !== undefined
+        ? String($savedKitchenProfile.dietaryGoal.maxCarbsPerServing)
+        : '';
+    carbAtMost = $savedKitchenProfile.dietaryGoal?.carbLimitAtMost === true;
   }
 
   $: empty = isKitchenProfileEmpty($savedKitchenProfile);
@@ -62,6 +79,12 @@
       error = `Weeknight dinner time must be a whole number of minutes from ${WEEKNIGHT_MINUTES_MIN} to ${WEEKNIGHT_MINUTES_MAX}.`;
       return;
     }
+    const c = carbLimit == null ? '' : String(carbLimit).trim();
+    const cv = c ? sanitizeCarbLimit(Number(c)) : undefined;
+    if (keepGoal && c && (cv === undefined || !/^\d+$/.test(c))) {
+      error = `The carb limit must be a whole number of grams from ${CARB_LIMIT_MIN} to ${CARB_LIMIT_MAX}.`;
+      return;
+    }
     const ok =
       (sv === undefined
         ? clearKitchenProfileFieldValue('householdServings')
@@ -71,7 +94,15 @@
         : saveKitchenProfileField('weeknightMaxMinutes', mv)) &&
       (pantryFirst
         ? saveKitchenProfileField('pantryFirst', true)
-        : clearKitchenProfileFieldValue('pantryFirst'));
+        : clearKitchenProfileFieldValue('pantryFirst')) &&
+      (!hasGoal ||
+        (keepGoal
+          ? saveKitchenProfileField('dietaryGoal', {
+              id: 'keto',
+              ...(cv !== undefined ? { maxCarbsPerServing: cv } : {}),
+              ...(cv !== undefined && carbAtMost ? { carbLimitAtMost: true as const } : {})
+            })
+          : clearKitchenProfileFieldValue('dietaryGoal')));
     status = ok ? 'Saved on this device.' : null;
     if (!ok) error = "Couldn't save on this device. Check that site storage is allowed.";
   }
@@ -130,6 +161,50 @@
         Prefer recipes that use ingredients already in my pantry
       </span>
     </label>
+
+    {#if hasGoal}
+      <fieldset class="flex flex-col gap-2" data-testid="profile-dietary-goal">
+        <label class="flex items-start gap-2">
+          <input type="checkbox" class="mt-1" bind:checked={keepGoal} name="dietaryGoal" />
+          <span class="text-sm" style="color: var(--color-text-primary)">
+            Dietary goal: keto-friendly
+          </span>
+        </label>
+        {#if keepGoal}
+          <label class="flex flex-col gap-1 pl-6">
+            <span class="text-sm font-medium" style="color: var(--color-text-primary)"
+              >Strict carb limit (optional)</span
+            >
+            <span class="text-xs text-caption"
+              >Grams of total carbs per serving, as estimated by Nourish. “Under” means less than
+              the number; “At most” includes it. Net carbs aren’t supported.</span
+            >
+            <span class="flex gap-2">
+              <select
+                class="input text-sm"
+                bind:value={carbAtMost}
+                aria-label="Carb limit comparison"
+                name="carbLimitAtMost"
+              >
+                <option value={false}>Under</option>
+                <option value={true}>At most</option>
+              </select>
+              <input
+                class="input w-40"
+                type="number"
+                inputmode="numeric"
+                min={CARB_LIMIT_MIN}
+                max={CARB_LIMIT_MAX}
+                step="1"
+                placeholder="e.g. 20"
+                bind:value={carbLimit}
+                name="maxCarbsPerServing"
+              />
+            </span>
+          </label>
+        {/if}
+      </fieldset>
+    {/if}
 
     {#if error}
       <p class="text-sm text-red-500" role="alert">{error}</p>

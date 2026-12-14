@@ -9,8 +9,10 @@
   import { userPublickey } from '$lib/nostr';
   import {
     activeKitchenProfile,
+    cheffySharesDietaryGoal,
     cheffyUsesProfile,
     kitchenProfileFlag,
+    setCheffySharesDietaryGoal,
     setCheffyUsesProfile
   } from '$lib/stores/kitchenProfile';
   import {
@@ -42,13 +44,15 @@
   $: applicability = cheffyProfileApplicability($activeKitchenProfile, {
     prompt,
     mode,
-    earlierMessages
+    earlierMessages,
+    shareDietaryGoal: $cheffySharesDietaryGoal
   });
   $: surpriseApplies = surpriseMe
     ? cheffyProfileApplicability($activeKitchenProfile, {
         prompt: '',
         mode: 'hungry',
-        earlierMessages
+        earlierMessages,
+        shareDietaryGoal: $cheffySharesDietaryGoal
       }).applies
     : [];
   $: nowOverridden = applicability.overridden.filter((f) => !applicability.chatOnly.includes(f));
@@ -78,6 +82,17 @@
         />
         <span style="color: var(--color-text-primary);">Use my cooking preferences</span>
       </label>
+      {#if $cheffyUsesProfile && $activeKitchenProfile.dietaryGoal}
+        <!-- The goal is closer to health data: its own opt-in, off by default. -->
+        <label class="inline-flex items-center gap-2 cursor-pointer pl-5" data-testid="cheffy-goal-toggle">
+          <input
+            type="checkbox"
+            checked={$cheffySharesDietaryGoal}
+            on:change={(e) => setCheffySharesDietaryGoal(e.currentTarget.checked)}
+          />
+          <span style="color: var(--color-text-primary);">Also share my dietary goal</span>
+        </label>
+      {/if}
       {#if $cheffyUsesProfile}
         {#if applicability.applies.length > 0}
           <p data-testid="cheffy-profile-applies">
@@ -88,6 +103,12 @@
           <p>None of your preferences apply to this message, so none are sent.</p>
         {:else}
           <p>Preferences that fit your next message are sent with it to our AI provider (OpenAI).</p>
+        {/if}
+        {#if applicability.withheld.length > 0}
+          <p data-testid="cheffy-profile-withheld">
+            Not sent: your dietary goal ({formatKitchenProfileValue('dietaryGoal', $activeKitchenProfile.dietaryGoal)}).
+            Turn on “Also share my dietary goal” to send it with recipe requests.
+          </p>
         {/if}
         {#if nowOverridden.length > 0}
           <p data-testid="cheffy-profile-overridden">

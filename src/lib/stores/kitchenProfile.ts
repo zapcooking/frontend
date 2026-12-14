@@ -26,6 +26,7 @@ import {
   kitchenProfileStorageKey,
   localDay,
   readKitchenMemory,
+  sameKitchenProfileValue,
   setKitchenProfileField,
   writeKitchenProfile,
   type KitchenMemorySource,
@@ -148,7 +149,7 @@ export function saveKitchenProfileField(
   const { profile, meta } = get(state);
   const next = setKitchenProfileField(profile, field, value);
   const nextMeta = { ...meta };
-  if (next[field] !== undefined && next[field] !== profile[field]) {
+  if (next[field] !== undefined && !sameKitchenProfileValue(next[field], profile[field])) {
     nextMeta[field] = { source, on: localDay() };
   }
   return commit(next, nextMeta);
@@ -163,6 +164,9 @@ export function clearKitchenProfileFieldValue(field: KitchenProfileField): boole
   const nextMeta = { ...meta };
   delete nextMeta[field];
   const ok = commit(clearKitchenProfileField(profile, field), nextMeta);
+  // Forgetting the goal also withdraws consent to share it: saving a goal
+  // again later must not start sending it without a fresh opt-in.
+  if (ok && field === 'dietaryGoal') setCheffySharesDietaryGoal(false);
   // Only when a saved limit is actually being forgotten: the editor clears
   // empty fields on every Save, which must not wipe picks toward a suggestion.
   const forgettingLimit = field === 'weeknightMaxMinutes' && profile.weeknightMaxMinutes !== undefined;
@@ -179,6 +183,7 @@ export function clearKitchenProfile(): boolean {
 
 /** Forget everything Cheffy remembers on this device for this account: preferences, notes, picks, dismissals. */
 export function forgetKitchenMemory(): boolean {
+  setCheffySharesDietaryGoal(false);
   return clearKitchenProfile() && commitSignals(emptySignals());
 }
 
@@ -276,6 +281,49 @@ export function setCheffyUsesProfile(on: boolean): void {
   toggleState.set(on);
 }
 
+// ── "Share my dietary goal" (separate opt-in, per account, this device) ──
+//
+// The goal is closer to health data than servings or time, so turning on
+// "Use my cooking preferences" is not enough to send it: the cook turns
+// this on separately. Off by default; forgetting the goal turns it off.
+
+const GOAL_TOGGLE_PREFIX = 'zc.kitchenProfile.cheffyGoalToggle.v1:';
+
+function goalToggleKey(pubkey: string): string | null {
+  const key = kitchenProfileStorageKey(pubkey);
+  return key ? GOAL_TOGGLE_PREFIX + pubkey : null;
+}
+
+const goalToggleState = writable(false);
+userPublickey.subscribe((pk) => {
+  const key = goalToggleKey(normalize(pk));
+  let on = false;
+  try {
+    on = Boolean(key && storage()?.getItem(key) === '1');
+  } catch {
+    on = false;
+  }
+  goalToggleState.set(on);
+});
+
+/** Only meaningful while the flag and "Use my cooking preferences" are on. */
+export const cheffySharesDietaryGoal: Readable<boolean> = derived(
+  [goalToggleState, cheffyUsesProfile],
+  ([$on, $uses]) => $uses && $on
+);
+
+export function setCheffySharesDietaryGoal(on: boolean): void {
+  const key = goalToggleKey(normalize(get(userPublickey)));
+  if (!key) return;
+  try {
+    if (on) storage()?.setItem(key, '1');
+    else storage()?.removeItem(key);
+  } catch {
+    // private mode: keep it for this session only
+  }
+  goalToggleState.set(on);
+}
+
 // ── Cheffy request helper ─────────────────────────────────────────
 
 /**
@@ -292,6 +340,11 @@ export function cheffyProfileForRequest(
 ): CheffyProfilePayload | undefined {
   if (!get(cheffyUsesProfile)) return undefined;
   const profile = get(activeKitchenProfile);
-  const { applies } = cheffyProfileApplicability(profile, { prompt, mode, earlierMessages });
+  const { applies } = cheffyProfileApplicability(profile, {
+    prompt,
+    mode,
+    earlierMessages,
+    shareDietaryGoal: get(cheffySharesDietaryGoal)
+  });
   return buildCheffyProfilePayload(profile, applies);
 }

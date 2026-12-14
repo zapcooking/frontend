@@ -5,7 +5,9 @@
   import { ndk, userPublickey } from '$lib/nostr';
   import { CHEFFY_TRIAL_LIMIT, CHEFFY_TRIAL_PROMPT_CHARS } from '$lib/cheffyTrial';
   import { loadCheffyTrial } from '$lib/cheffyTrialClient';
-  import { cheffyProfileForRequest } from '$lib/stores/kitchenProfile';
+  import { cheffyProfileForRequest, kitchenProfileFlag } from '$lib/stores/kitchenProfile';
+  import { parseKetoDinnerRequest, type KetoDinnerAsk } from '$lib/mealplan/ketoDraft/request';
+  import KetoDraftHandoffCard from '../../components/kitchenProfile/KetoDraftHandoffCard.svelte';
   import CheffyProfileControl from '../../components/kitchenProfile/CheffyProfileControl.svelte';
   import CheffyRememberCard from '../../components/kitchenProfile/CheffyRememberCard.svelte';
   import { signNip98AuthHeader } from '$lib/nip98';
@@ -103,7 +105,7 @@
 
   // ── Conversation state ───────────────────────────────────────
   type ChatRole = 'user' | 'cheffy';
-  type ChatKind = 'text' | 'recipe' | 'pending' | 'error';
+  type ChatKind = 'text' | 'recipe' | 'pending' | 'error' | 'plan-draft';
   interface ChatMessage {
     id: string;
     role: ChatRole;
@@ -125,6 +127,14 @@
      * ChatMessage.retryable in stores/cheffyChat.ts.
      */
     retryable?: boolean;
+    /**
+     * Cooking preferences beta: a "keto-friendly dinners this week" ask
+     * handled on the device (kind 'plan-draft'). Both bubbles are
+     * `localOnly`, so buildHistory never sends them. Same contract as
+     * ChatMessage.ask / localOnly in stores/cheffyChat.ts.
+     */
+    ask?: KetoDinnerAsk;
+    localOnly?: boolean;
   }
 
   let thread: ChatMessage[] = [];
@@ -287,7 +297,7 @@
   // (used by retry, which re-sends that turn as the fresh prompt).
   function buildHistory(excludeTrailingUser = false) {
     const api = thread
-      .filter((m) => (m.kind === 'text' || m.kind === 'recipe') && m.content.trim())
+      .filter((m) => (m.kind === 'text' || m.kind === 'recipe') && !m.localOnly && m.content.trim())
       .map((m) => ({
         role: m.role === 'cheffy' ? ('assistant' as const) : ('user' as const),
         content: m.content
@@ -422,7 +432,11 @@
     }
   }
 
-  async function send(content: string, mode: 'chat' | 'hungry' = 'chat') {
+  async function send(
+    content: string,
+    mode: 'chat' | 'hungry' = 'chat',
+    opts: { skipPlanDraft?: boolean } = {}
+  ) {
     if (loading || !$userPublickey || (!hasMembership && (trialRemaining ?? 0) <= 0)) return;
     let text = content.trim();
     if (mode !== 'hungry' && !text && detectedIngredients.length > 0) {
@@ -430,6 +444,35 @@
     }
     if (mode !== 'hungry' && !text) return;
     scanError = '';
+
+    // Cooking preferences beta: "keto-friendly dinners this week" is
+    // answered on the device with a planner draft. No API call, no trial
+    // message used; "Ask Cheffy in chat instead" sends it normally.
+    const ask =
+      mode === 'chat' && !opts.skipPlanDraft && $kitchenProfileFlag
+        ? parseKetoDinnerRequest(text)
+        : null;
+    if (ask) {
+      thread = [
+        ...thread,
+        { id: nextId(), role: 'user', content: text, kind: 'text', localOnly: true },
+        {
+          id: nextId(),
+          role: 'cheffy',
+          content: '',
+          kind: 'plan-draft',
+          ask,
+          localOnly: true,
+          expression: 'happy'
+        }
+      ];
+      input = '';
+      detectedIngredients = [];
+      showIngredientInput = false;
+      announce = 'Cheffy offered a keto dinner draft for your Meal Planner.';
+      await scrollAfterTurn();
+      return;
+    }
 
     const apiHistory = buildHistory();
     const display = mode === 'hungry' ? 'Surprise me 🎲' : text;
@@ -454,6 +497,14 @@
       mode === 'hungry' || looksLikeRecipeRequest(text),
       lastTurn.trialRequestId
     );
+  }
+
+  async function chatInsteadOfPlanDraft(draftId: string) {
+    const i = thread.findIndex((m) => m.id === draftId && m.kind === 'plan-draft');
+    const userMsg = i > 0 && thread[i - 1].localOnly ? thread[i - 1] : null;
+    if (!userMsg) return;
+    thread = thread.filter((m) => m.id !== draftId && m.id !== userMsg.id);
+    await send(userMsg.content, 'chat', { skipPlanDraft: true });
   }
 
   async function retryLast() {
@@ -1049,6 +1100,14 @@
                         Try again
                       </button>
                     {/if}
+                  </div>
+                {:else if m.kind === 'plan-draft' && m.ask}
+                  <div class="cheffy-text">
+                    <KetoDraftHandoffCard
+                      ask={m.ask}
+                      disabled={loading}
+                      on:chat={() => chatInsteadOfPlanDraft(m.id)}
+                    />
                   </div>
                 {:else if m.kind === 'recipe'}
                   <article class="recipe-card">

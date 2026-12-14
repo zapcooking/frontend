@@ -15,7 +15,8 @@ import { ndk, userPublickey } from '$lib/nostr';
 import { signNip98AuthHeader } from '$lib/nip98';
 import { CHEFFY_TRIAL_LIMIT } from '$lib/cheffyTrial';
 import { loadCheffyTrial } from '$lib/cheffyTrialClient';
-import { cheffyProfileForRequest } from '$lib/stores/kitchenProfile';
+import { cheffyProfileForRequest, kitchenProfileFlag } from '$lib/stores/kitchenProfile';
+import { parseKetoDinnerRequest, type KetoDinnerAsk } from '$lib/mealplan/ketoDraft/request';
 import {
   pickLine,
   looksLikeStructuredRecipe,
@@ -27,7 +28,7 @@ import {
 import { askAboutPhoto, fileToBase64, isPhotoAskRetryable } from '$lib/photoAsk';
 
 export type ChatRole = 'user' | 'cheffy';
-export type ChatKind = 'text' | 'recipe' | 'pending' | 'error';
+export type ChatKind = 'text' | 'recipe' | 'pending' | 'error' | 'plan-draft';
 
 export interface ChatMessage {
   id: string;
@@ -50,6 +51,13 @@ export interface ChatMessage {
    * silently truncate a base64 image into a corrupt fragment).
    */
   imagePreview?: string;
+  /**
+   * Cooking preferences beta: a "keto-friendly dinners this week" ask that
+   * was handled on the device (kind 'plan-draft' reply). Both bubbles are
+   * `localOnly`, so `buildHistory` never sends them to /api/zappy.
+   */
+  ask?: KetoDinnerAsk;
+  localOnly?: boolean;
   /**
    * For an 'error' bubble: may the member press "Try again"?
    *
@@ -168,7 +176,7 @@ export function toggleCheffy() {
 // (retry re-sends it as the fresh prompt).
 function buildHistory(excludeTrailingUser = false) {
   const api = get(cheffyThread)
-    .filter((m) => (m.kind === 'text' || m.kind === 'recipe') && m.content.trim())
+    .filter((m) => (m.kind === 'text' || m.kind === 'recipe') && !m.localOnly && m.content.trim())
     .map((m) => ({
       role: m.role === 'cheffy' ? ('assistant' as const) : ('user' as const),
       content: m.content
@@ -319,7 +327,11 @@ async function dispatchTurn(
   }
 }
 
-export async function sendCheffy(content: string, mode: 'chat' | 'hungry' = 'chat') {
+export async function sendCheffy(
+  content: string,
+  mode: 'chat' | 'hungry' = 'chat',
+  opts: { skipPlanDraft?: boolean } = {}
+) {
   if (get(cheffyLoading) || !get(userPublickey)) return;
   if (
     get(cheffyExperienceMode) &&
@@ -328,6 +340,23 @@ export async function sendCheffy(content: string, mode: 'chat' | 'hungry' = 'cha
     return;
   const text = content.trim();
   if (mode !== 'hungry' && !text) return;
+
+  // Cooking preferences beta: "keto-friendly dinners this week" is answered
+  // on the device with a planner draft. No API call, no trial message used.
+  const ask =
+    mode === 'chat' && !opts.skipPlanDraft && get(kitchenProfileFlag)
+      ? parseKetoDinnerRequest(text)
+      : null;
+  if (ask) {
+    cheffyThread.update((t) => [
+      ...t,
+      { id: nextId(), role: 'user', content: text, kind: 'text', localOnly: true },
+      { id: nextId(), role: 'cheffy', content: '', kind: 'plan-draft', ask, localOnly: true, expression: 'happy' }
+    ]);
+    cheffyStarted.set(true);
+    cheffyDraft.set('');
+    return;
+  }
 
   const apiHistory = buildHistory();
   const display = mode === 'hungry' ? 'Surprise me 🎲' : text;
@@ -351,6 +380,20 @@ export async function sendCheffy(content: string, mode: 'chat' | 'hungry' = 'cha
     mode === 'hungry' || looksLikeRecipeRequest(text),
     lastTurn.trialRequestId
   );
+}
+
+/**
+ * "Ask Cheffy in chat instead" on a plan-draft reply: drop the local
+ * exchange and send the cook's message as a normal chat turn.
+ */
+export async function chatInsteadOfPlanDraft(draftMessageId: string) {
+  const thread = get(cheffyThread);
+  const i = thread.findIndex((m) => m.id === draftMessageId && m.kind === 'plan-draft');
+  if (i < 0) return;
+  const userMsg = i > 0 && thread[i - 1].role === 'user' && thread[i - 1].localOnly ? thread[i - 1] : null;
+  if (!userMsg) return;
+  cheffyThread.set(thread.filter((m) => m.id !== draftMessageId && m.id !== userMsg.id));
+  await sendCheffy(userMsg.content, 'chat', { skipPlanDraft: true });
 }
 
 // ── Ask about a photo ───────────────────────────────────────────

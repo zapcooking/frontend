@@ -20,6 +20,7 @@
   } from '$lib/kitchenProfile/profile';
   import {
     detectRememberSuggestions,
+    mentionsNetCarbs,
     pendingRememberSuggestions,
     type RememberSuggestion
   } from '$lib/kitchenProfile/cheffy';
@@ -79,6 +80,14 @@
         </button>
       </div>
     {/each}
+    {#if offers.some((o) => o.field === 'dietaryGoal')}
+      <p class="text-xs" style="color: var(--color-caption);" data-testid="cheffy-remember-goal-note">
+        Your dietary goal is used for keto dinner drafts on this device. Cheffy only sends it to our AI
+        provider if you also turn on “Share my dietary goal”.{mentionsNetCarbs(message)
+          ? ' Net carbs aren’t supported (Nourish estimates total carbs only), so no carb limit is included.'
+          : ''}
+      </p>
+    {/if}
     {#if offers.length > 0}
       <div class="flex items-center gap-3 text-xs" style="color: var(--color-caption);">
         <span>Saved on this device only.</span>

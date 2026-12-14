@@ -22,11 +22,64 @@ export const HOUSEHOLD_SERVINGS_MIN = 1;
 export const HOUSEHOLD_SERVINGS_MAX = 24;
 export const WEEKNIGHT_MINUTES_MIN = 5;
 export const WEEKNIGHT_MINUTES_MAX = 240;
+/** Strict total-carb limit, grams per serving. Total carbs only: no net carbs. */
+export const CARB_LIMIT_MIN = 5;
+export const CARB_LIMIT_MAX = 100;
+
+/** The only dietary goal the beta knows. Saved only when the cook explicitly asks. */
+export const DIETARY_GOAL_IDS = ['keto'] as const;
+export type DietaryGoalId = (typeof DIETARY_GOAL_IDS)[number];
+
+export interface DietaryGoal {
+  id: DietaryGoalId;
+  /** Optional strict limit on Nourish's estimated total carbs per serving, in grams. */
+  maxCarbsPerServing?: number;
+  /**
+   * `true`: "at most N g" (≤ N). Absent: "under N g" (< N). Kept only with
+   * a limit; older entries without it read as "under", as they always did.
+   */
+  carbLimitAtMost?: true;
+}
+
+/** A total-carb limit as the cook said it: "under 20 g" is < 20, "at most 20 g" is ≤ 20. */
+export interface CarbLimitPhrase {
+  grams: number;
+  atMost: boolean;
+}
+
+const CARB_LIMIT_PHRASE =
+  /(?:\b(under|below|less than|fewer than|no more than|not more than|at most|max(?:imum)?|up to)\s+|(<=|≤|<)\s*)(\d{1,3})\s*(?:g|grams?)\b[^.!?\n]{0,20}?\bcarbs?\b|\b(\d{1,3})\s*(?:g|grams?)\s+(?:of\s+)?(?:total\s+)?carbs?\b/i;
+const STRICT_WORDS = new Set(['under', 'below', 'less than', 'fewer than', '<']);
+
+/**
+ * The first total-carb limit in `text`, with its operator. A bare
+ * "20g carbs" names a cap without "under", so it reads as "at most".
+ * Net carbs are the caller's concern (not a total-carb limit).
+ */
+export function parseCarbLimitPhrase(text: string): CarbLimitPhrase | undefined {
+  const m = String(text || '').match(CARB_LIMIT_PHRASE);
+  if (!m) return undefined;
+  const grams = sanitizeCarbLimit(Number(m[3] ?? m[4]));
+  if (grams === undefined) return undefined;
+  const op = (m[1] ?? m[2] ?? '').toLowerCase();
+  return { grams, atMost: !STRICT_WORDS.has(op) };
+}
+
+/** Is `grams` within the limit? "under" is <, "at most" is ≤. */
+export function withinCarbLimit(grams: number, limit: CarbLimitPhrase): boolean {
+  return limit.atMost ? grams <= limit.grams : grams < limit.grams;
+}
+
+/** "under 20 g" / "at most 20 g". */
+export function carbLimitWords(limit: CarbLimitPhrase): string {
+  return `${limit.atMost ? 'at most' : 'under'} ${limit.grams} g`;
+}
 
 export const KITCHEN_PROFILE_FIELDS = [
   'householdServings',
   'weeknightMaxMinutes',
-  'pantryFirst'
+  'pantryFirst',
+  'dietaryGoal'
 ] as const;
 export type KitchenProfileField = (typeof KITCHEN_PROFILE_FIELDS)[number];
 
@@ -37,12 +90,19 @@ export interface KitchenProfile {
   weeknightMaxMinutes?: number;
   /** Prefer recipes that use what is already in the pantry. Only `true` is stored. */
   pantryFirst?: true;
+  /**
+   * A dietary goal (keto-friendly), saved only on the cook's explicit
+   * request. Closer to health data than the other fields: Cheffy sends it
+   * only behind its own opt-in, and the planner asks before sending it.
+   */
+  dietaryGoal?: DietaryGoal;
 }
 
 export const KITCHEN_PROFILE_LABELS: Record<KitchenProfileField, string> = {
   householdServings: 'Household servings',
   weeknightMaxMinutes: 'Weeknight dinners',
-  pantryFirst: 'Pantry first'
+  pantryFirst: 'Pantry first',
+  dietaryGoal: 'Dietary goal'
 };
 
 export function emptyKitchenProfile(): KitchenProfile {
@@ -63,6 +123,31 @@ export function sanitizeWeeknightMinutes(v: unknown): number | undefined {
   return intInRange(v, WEEKNIGHT_MINUTES_MIN, WEEKNIGHT_MINUTES_MAX);
 }
 
+export function sanitizeCarbLimit(v: unknown): number | undefined {
+  return intInRange(v, CARB_LIMIT_MIN, CARB_LIMIT_MAX);
+}
+
+/** Known goal id, optional in-range carb limit; anything else is dropped. */
+export function sanitizeDietaryGoal(v: unknown): DietaryGoal | undefined {
+  if (!v || typeof v !== 'object' || Array.isArray(v)) return undefined;
+  const src = v as Record<string, unknown>;
+  if (!(DIETARY_GOAL_IDS as readonly unknown[]).includes(src.id)) return undefined;
+  const goal: DietaryGoal = { id: src.id as DietaryGoalId };
+  const limit = sanitizeCarbLimit(src.maxCarbsPerServing);
+  if (limit !== undefined) {
+    goal.maxCarbsPerServing = limit;
+    if (src.carbLimitAtMost === true) goal.carbLimitAtMost = true;
+  }
+  return goal;
+}
+
+/** Value equality for profile fields (the goal is an object). */
+export function sameKitchenProfileValue(a: unknown, b: unknown): boolean {
+  if (a === b) return true;
+  if (!a || !b || typeof a !== 'object' || typeof b !== 'object') return false;
+  return JSON.stringify(a) === JSON.stringify(b);
+}
+
 /**
  * Keep only known fields with valid values. Anything else (unknown keys,
  * out-of-range numbers, strings, `pantryFirst: false`) is dropped, so a
@@ -77,6 +162,8 @@ export function sanitizeKitchenProfile(raw: unknown): KitchenProfile {
   const minutes = sanitizeWeeknightMinutes(src.weeknightMaxMinutes);
   if (minutes !== undefined) out.weeknightMaxMinutes = minutes;
   if (src.pantryFirst === true) out.pantryFirst = true;
+  const goal = sanitizeDietaryGoal(src.dietaryGoal);
+  if (goal) out.dietaryGoal = goal;
   return out;
 }
 
@@ -114,7 +201,16 @@ export function formatKitchenProfileValue(
       return `Under ${value} minutes`;
     case 'pantryFirst':
       return 'Use what I already have';
+    case 'dietaryGoal':
+      return formatDietaryGoal(value as DietaryGoal);
   }
+}
+
+export function formatDietaryGoal(goal: DietaryGoal): string {
+  const base = 'Keto-friendly';
+  return goal.maxCarbsPerServing !== undefined
+    ? `${base}, ${carbLimitWords({ grams: goal.maxCarbsPerServing, atMost: goal.carbLimitAtMost === true })} total carbs per serving`
+    : base;
 }
 
 // ── How each preference was learned ─────────────────────────────

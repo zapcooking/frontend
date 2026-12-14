@@ -19,9 +19,11 @@
  *   messages?: { role: "user" | "assistant"; content: string }[],
  *   // Optional, beta (PUBLIC_KITCHEN_PROFILE_ENABLED): the saved cooking
  *   // preferences that apply to this message, chosen on the device. Only
- *   // validated numbers / a boolean are used; ignored for "format" and
- *   // whenever the flag is off. Never stored or logged.
- *   kitchenProfile?: { householdServings?: number; weeknightMaxMinutes?: number; pantryFirst?: true }
+ *   // validated numbers / a boolean / a known goal id are used; ignored
+ *   // for "format" and whenever the flag is off. Never stored or logged.
+ *   // `dietaryGoal` is present only with the cook's separate opt-in.
+ *   kitchenProfile?: { householdServings?: number; weeknightMaxMinutes?: number; pantryFirst?: true;
+ *     dietaryGoal?: { id: "keto"; maxCarbsPerServing?: number } }
  * }
  *
  * Returns:

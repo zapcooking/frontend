@@ -170,6 +170,85 @@ Request assembly lives in `src/lib/mealplan/planRequest.ts` (`assemblePlanReques
   the profile. Logic: `isWeeknightDinnerSelection` / `maxMinutesForSelection` in
   `src/lib/kitchenProfile/planner.ts`.
 
+## Keto-friendly dinner drafts
+
+Same flag. A cook asks Cheffy (full page or floating messenger) for something like
+"keto-friendly dinners this week". `parseKetoDinnerRequest` (`src/lib/mealplan/ketoDraft/request.ts`)
+needs a keto word, a dinners word and a week phrase. Cheffy then answers **locally**: no
+`/api/zappy` call, no trial message, and both bubbles are `localOnly`, so they are left out of
+the history sent with later messages. "Ask Cheffy in chat instead" sends it the normal way.
+"Open draft in Meal Planner" passes the parsed ask to the planner through an in-memory store
+(`ketoDraftHandoff`), not the URL.
+
+**Values.** Servings and weeknight time come from the request if it names them ("for 6",
+"within 30 minutes"), otherwise from saved preferences. A request value applies to this
+draft only; the saved value stays. A total-carb limit ("under 20g carbs") comes from the
+request, otherwise from a saved dietary goal. "Under N g" means < N and "at most N g" (also
+"no more than", "max", "≤", or a bare "N g carbs") means ≤ N. The operator is kept on the saved
+goal (`carbLimitAtMost`) and can be changed in the draft form and in Preferences. Weekend asks
+roll to next week.
+
+**Discovery and ranking are local.** Candidates are the cook's saved recipes plus the
+community catalog, all real naddr addresses (`discover.ts`). Nourish is only read: the
+device cache first, then published kind-30078 analyses from the Nourish service key
+(prompt version `'4'`, newest wins). No scoring requests, no cache writes.
+
+**Evidence and match rules** (`evidence.ts`):
+
+- Each suggestion shows what is known: the author's keto or low-carb tag ("not checked by
+  Zap Cooking"), Nourish's estimated **total** carbs per serving, or that nutrition data is
+  missing.
+- An estimate is usable only if it is not `rough`, servings were parsed, and its content
+  hash matches the current recipe.
+- Only a usable estimate makes a match, checked against the cook's limit or, without one,
+  the default filter shown as "Under 20 g estimated total carbs per serving" (< 20). Grams are
+  compared as displayed (whole grams).
+- Matches are the only recipes that fill slots automatically.
+- An author-tagged recipe without a usable estimate is an **unverified option**. It's listed
+  with its evidence, never auto-filled, and never a strict-limit match. The cook can pick one
+  for an open dinner, and it is then labeled "Unverified" in the draft.
+- A usable estimate that misses the bar is over, whatever the tag says.
+- Recipes tagged breakfast, dessert, snack or drink are skipped unless also tagged dinner or
+  main. Recipes over the time limit are skipped and counted.
+- Net carbs are not used. If the cook mentions them, the card and the draft say that limits
+  are on total carbs.
+
+**Adaptations** (`adaptations.ts`) are swaps from a fixed table, such as rice to cauliflower
+rice. They are never drafted automatically. They are labeled "Adaptation", carry no carb
+estimate (the original's does not apply), and are written to the planner as the original
+recipe plus a day-note line describing the swap.
+
+**Drafting.** Monday to Friday dinner slots that are empty get matches. Occupied slots are
+kept, and each gap is explained: already planned, day already past, or not enough matches.
+
+**Two approvals.** "Add N dinners to the planner" uses `applyGeneratedPlan(…, 'fill-empty')`
+and re-checks occupancy. Grocery additions are a separate preview and button.
+
+**Grocery amounts and servings.** The preview reuses the recipe page's `scaleIngredientLine` to
+scale each dinner from its yield (parsed with Nourish's `parseServings`) to the planned servings.
+A scaled line is used only when the grocery parser reads the same ingredient and an amount from
+it, so ranges like "2-3 cloves" keep their original amount. Before approval, each dinner shows
+its planned servings and recipe yield. If the yield is unknown or a range, or no serving count is
+set, amounts stay as written. Every item carrying an unscaled amount is labeled "unscaled" in the
+preview. The label is not stored on the grocery list, whose format is shared with the mobile
+apps. The preview
+uses `buildGrocerySnapshot`, so pantry items stay off. Additions are merged into the week's
+list, or create one if none exists. They use non-plan occurrence ids (`keto-draft:<day>`) so
+the plan-sync hook leaves them alone.
+
+**Dietary goal memory.** `dietaryGoal {id:'keto', maxCarbsPerServing?}` is a fourth profile
+field. Cheffy offers to remember it only when the message has an explicit remember or save
+verb and a lasting statement ("remember that I eat keto"), never for a one-time ask. It is
+editable and forgettable in My Kitchen → What Cheffy remembers, and the row appears only
+once a goal is saved. Sending it to the AI provider needs its own opt-in: in Cheffy chat,
+"Also share my dietary goal", off by default and reset when the goal is forgotten. In Plan
+with Cheffy, an "Add it to this plan" button turns on the Keto chip and says that this sends
+it to OpenAI. The goal is never applied automatically.
+
+Known carb-data gaps: estimates can be missing, rough, stale after an edit, or based on an
+assumed serving count. Author-tagged recipes without usable estimates are only unverified options. Published analyses may lag. Tags are unverified. Adaptations have no
+estimate. Net carbs aren't modeled. Recipes outside the catalog page aren't searched.
+
 ## Nourish
 
 When household servings is 2 or more and the score has v4 macros, the result card adds
