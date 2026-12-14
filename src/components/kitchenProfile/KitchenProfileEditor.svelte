@@ -238,9 +238,7 @@
       Cooking's servers don't keep a copy.
     </p>
     <p>
-      Used by the Meal Planner and Nourish on this device. Cheffy sends them to our AI provider
-      (OpenAI) only when you turn on “Use my cooking preferences”, and then only the ones that apply
-      to your message.
+      You can choose what to share with Cheffy in chat.
     </p>
   </section>
 </div>

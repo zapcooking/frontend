@@ -227,6 +227,10 @@
       if (weekReadOnly(settings.weekId)) {
         throw new Error('That week can’t be edited here, so no draft was made.');
       }
+      const plan = currentPlan(settings.weekId);
+      if (buildKetoDraft({ settings, candidates: [], plan }).openSlots === 0) {
+        throw new Error('These dinners are already planned. Try a different week or choose an open day.');
+      }
       const profile = get(activeKitchenProfile);
       if (profile.pantryFirst && !get(pantryInitialized)) await pantryStore.load();
       const candidates = await discoverKetoCandidates({
@@ -432,7 +436,7 @@
       <p class="text-sm font-medium" style="color: var(--color-text-primary);">
         Checking your saved recipes and community recipes…
       </p>
-      <p class="text-xs text-caption">Matching on this device. Nothing is sent to an AI provider.</p>
+      <p class="text-xs text-caption">Matching on this device.</p>
     </div>
   {:else if step === 'form'}
     <form class="flex flex-col gap-4" on:submit|preventDefault={findDinners} data-testid="keto-draft-form">
@@ -526,9 +530,13 @@
   {:else if draft}
     <div class="flex flex-col gap-4" data-testid="keto-draft-review">
       <p class="text-sm" style="color: var(--color-text-primary);">
-        {meals.length} {meals.length === 1 ? 'dinner' : 'dinners'} drafted for {weekDisplayRange(settings.weekId)}{settings.servings
-          ? `, cooking for ${settings.servings.value}`
-          : ''}. Nothing is added until you approve it.
+        {#if draft.openSlots === 0}
+          These dinners are already planned. Try a different week or choose an open day.
+        {:else}
+          {meals.length} {meals.length === 1 ? 'dinner' : 'dinners'} drafted for {weekDisplayRange(settings.weekId)}{settings.servings
+            ? `, cooking for ${settings.servings.value}`
+            : ''}. Nothing is added until you approve it.
+        {/if}
       </p>
       <p class="text-xs text-caption" data-testid="keto-carb-filter">
         {#if carbBar && settings.carbLimit}

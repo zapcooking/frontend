@@ -77,8 +77,7 @@
     </p>
   {/if}
   <p class="text-xs text-caption">
-    Matched on this device. Nothing about this is sent to our AI provider. You review the draft
-    before anything is added to your plan or grocery list.
+    Matched on this device. Review before adding to your plan or grocery list.
   </p>
   <div class="flex flex-wrap gap-2">
     <button

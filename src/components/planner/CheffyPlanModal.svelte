@@ -642,9 +642,7 @@
              on the existing Keto chip (the carb limit itself isn't sent). -->
         <div class="text-xs text-caption flex flex-wrap items-center gap-x-2" data-testid="planner-goal-ask">
           <span>
-            You saved a dietary goal ({formatDietaryGoal($activeKitchenProfile.dietaryGoal)}). It isn’t
-            used here unless you add it, and adding it sends “Keto” to our AI provider (OpenAI) with this
-            plan.
+            Share your saved dietary goal ({formatDietaryGoal($activeKitchenProfile.dietaryGoal)}) for this plan?
           </span>
           <button type="button" class="underline font-medium" on:click={() => toggleStyle('keto')}>
             Add it to this plan
@@ -678,8 +676,7 @@
           <!-- True with or without the cooking-preferences beta: this chip is
                the only planner path that sends pantry contents. -->
           <p class="text-xs text-caption" data-testid="planner-pantry-disclosure">
-            Use My Pantry sends your pantry ingredient names to our AI provider (OpenAI) for this
-            plan.
+            Shares pantry ingredient names for this plan.
           </p>
         {/if}
       </fieldset>
