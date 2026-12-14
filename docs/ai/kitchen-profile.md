@@ -80,7 +80,9 @@ The card offers only **lasting** statements. A **one-time** request ("dinner for
 tonight", "I cook for 8 this weekend", "just for tonight…") is never offered
 (`preferenceStatementKind`): a one-time marker (tonight, today, this week/weekend, next
 week, for now…) wins unless the cook also states a habit (usually, always, from now on,
-family of…).
+family of…). Each value is judged by **its own clause** (`preferenceClauses`: sentences,
+semicolons, new lines and "but"; commas don't split). So "We usually cook for 4. Just for
+tonight, keep weeknight dinners under 15 minutes" offers the household size only.
 
 ### One-time requests win for the current chat
 
@@ -119,8 +121,10 @@ Remembers view show "Keep weeknight dinners under N minutes?" with a reason, for
 days." Save stores it (source `suggestion`); Not for me dismisses it.
 
 - **What counts:** a recipe the cook chose with the planner's recipe picker for a
-  Monday–Friday dinner slot, when its total time is known (`prep_time`/`cook_time` tags or
-  the recipe's Details section). Plans Cheffy generated (`applyGeneratedPlan`) and anything
+  Monday–Friday dinner slot, when its total time is known. Prep and cook time each come from
+  the `prep_time`/`cook_time` tag, else from the recipe's Details section, so a prep-only tag
+  can't hide a long cook time. Clearing that slot, writing a note in it, or replacing the
+  recipe with one whose time is unknown takes the pick back. Plans Cheffy generated (`applyGeneratedPlan`) and anything
   Cheffy suggested in chat never count.
 - **When it suggests** (`weeknightLimitSuggestion`): at least 3 picks of 40 minutes or less in
   the last 45 days, those quick picks are at least 75% of the timed weeknight dinner picks,
@@ -129,9 +133,11 @@ days." Save stores it (source `suggestion`); Not for me dismisses it.
 - **What's kept** (`zc.kitchenProfile.signals.v1:<hex pubkey>`): per weeknight dinner slot,
   `{ slot: "2026-W51:tue", minutes: 25, on: "2026-12-14" }`, at most 20 entries, none
   older than 45 days. Re-picking a slot replaces its entry. No recipe names or
-  coordinates. Picks are recorded only while a suggestion is possible (flag on, signed in,
+  coordinates. Expired picks are deleted from storage when the account loads, not just
+  hidden. Picks are recorded only while a suggestion is possible (flag on, signed in,
   no limit saved, not dismissed). Accepting or dismissing drops them, and so does forgetting
-  the weeknight limit. A dismissal is kept as a date until Forget everything.
+  a saved weeknight limit. Saving Preferences with the limit left blank does not. A
+  dismissal is kept as a date until Forget everything.
 - **Never sent.** Notes and signals are read only by the device. Cheffy requests still carry
   only the applicable fields of the profile.
 

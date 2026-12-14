@@ -93,10 +93,26 @@ export function isWeeknightDinnerSlot(day: string, slot: string): boolean {
 }
 
 /**
- * Add one deliberate pick. Ignored (signals returned unchanged) for
- * non-weeknight-dinner slots and recipes with no known time. A pick for a
- * slot that already has one replaces it, so swapping recipes back and forth
- * doesn't inflate the count.
+ * Remove the pick kept for one slot (the cook cleared it, wrote a note
+ * there, or replaced the recipe with one whose time is unknown). Returns
+ * the same object when there was nothing to remove.
+ */
+export function withdrawWeeknightDinnerPick(
+  signals: KitchenSignals,
+  at: { weekId: string; day: string },
+  today: string = localDay()
+): KitchenSignals {
+  const slot = `${at.weekId}:${at.day}`;
+  if (!signals.picks.some((p) => p.slot === slot)) return signals;
+  return sanitizeSignals({ ...signals, picks: signals.picks.filter((p) => p.slot !== slot) }, today);
+}
+
+/**
+ * Add one deliberate pick. Non-weeknight-dinner slots are ignored (signals
+ * returned unchanged). A pick for a slot that already has one replaces it,
+ * so swapping recipes back and forth doesn't inflate the count; replacing
+ * it with a recipe whose time is unknown removes the old pick without
+ * recording a new one.
  */
 export function recordWeeknightDinnerPick(
   signals: KitchenSignals,
@@ -104,9 +120,11 @@ export function recordWeeknightDinnerPick(
   today: string = localDay()
 ): KitchenSignals {
   if (!isWeeknightDinnerSlot(pick.day, pick.slot)) return signals;
-  if (pick.minutes == null || !Number.isFinite(pick.minutes) || pick.minutes <= 0) return signals;
   const slot = `${pick.weekId}:${pick.day}`;
   if (!SLOT_KEY.test(slot)) return signals;
+  if (pick.minutes == null || !Number.isFinite(pick.minutes) || pick.minutes <= 0) {
+    return withdrawWeeknightDinnerPick(signals, pick, today);
+  }
   return sanitizeSignals(
     {
       ...signals,
@@ -187,6 +205,30 @@ export function readKitchenSignals(
   } catch {
     return emptySignals();
   }
+}
+
+/**
+ * Read, and write back if anything expired or was invalid, so picks older
+ * than the window are deleted from the device, not just hidden. An entry
+ * left empty is removed.
+ */
+export function readAndPruneKitchenSignals(
+  storage: ProfileStorage | null | undefined,
+  pubkey: string | null | undefined,
+  today: string = localDay()
+): KitchenSignals {
+  const signals = readKitchenSignals(storage, pubkey, today);
+  const key = kitchenSignalsStorageKey(pubkey);
+  if (!storage || !key) return signals;
+  try {
+    const raw = storage.getItem(key);
+    if (raw === null) return signals;
+    const clean = JSON.stringify({ v: SIGNALS_SCHEMA_VERSION, ...signals });
+    if (raw !== clean) writeKitchenSignals(storage, pubkey, signals, today);
+  } catch {
+    // storage unavailable: nothing to prune
+  }
+  return signals;
 }
 
 /** Empty signals remove the entry. Returns false on failure. */

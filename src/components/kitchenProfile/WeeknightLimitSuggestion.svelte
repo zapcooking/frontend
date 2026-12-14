@@ -6,20 +6,34 @@
    * limit saved, not dismissed, enough quick weeknight dinner picks. Says
    * why, saves only on Save, and Not for me stops it.
    */
+  import { userPublickey } from '$lib/nostr';
   import {
     acceptWeeknightSuggestion,
     dismissWeeknightSuggestion,
+    savedKitchenProfile,
     weeknightSuggestion
   } from '$lib/stores/kitchenProfile';
   import { weeknightSuggestionReason } from '$lib/kitchenProfile/signals';
 
-  let saved: number | null = null;
+  /** The limit this card just saved, and for which account. */
+  let saved: { pubkey: string; minutes: number } | null = null;
   let failed = false;
 
+  // The confirmation only describes what's still true: same account, and
+  // that limit still saved. Forgetting it, Forget everything or switching
+  // accounts drops it for good.
+  $: if (
+    saved &&
+    (saved.pubkey !== $userPublickey || $savedKitchenProfile.weeknightMaxMinutes !== saved.minutes)
+  ) {
+    saved = null;
+  }
+
   function accept() {
-    const minutes = $weeknightSuggestion?.minutes ?? null;
+    const minutes = $weeknightSuggestion?.minutes;
+    const pubkey = $userPublickey;
     failed = !acceptWeeknightSuggestion();
-    if (!failed) saved = minutes;
+    if (!failed && minutes !== undefined && pubkey) saved = { pubkey, minutes };
   }
 </script>
 
@@ -59,9 +73,14 @@
       <p class="text-xs text-red-500" role="alert">Couldn't save on this device.</p>
     {/if}
   </div>
-{:else if saved !== null}
-  <p class="text-xs" role="status" style="color: var(--color-caption);">
-    Saved: weeknight dinners under {saved} minutes.
+{:else if saved}
+  <p
+    class="text-xs"
+    role="status"
+    style="color: var(--color-caption);"
+    data-testid="weeknight-limit-saved"
+  >
+    Saved: weeknight dinners under {saved.minutes} minutes.
     <a href="/my-kitchen/preferences" class="underline">See what Cheffy remembers</a>
   </p>
 {/if}

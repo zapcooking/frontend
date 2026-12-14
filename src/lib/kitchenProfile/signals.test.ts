@@ -3,6 +3,8 @@ import {
   MAX_PICKS,
   emptySignals,
   kitchenSignalsStorageKey,
+  readAndPruneKitchenSignals,
+  withdrawWeeknightDinnerPick,
   readKitchenSignals,
   recordWeeknightDinnerPick,
   sanitizeSignals,
@@ -134,5 +136,47 @@ describe('storage is per account', () => {
     writeKitchenSignals(st, PK, picks(['2026-W51:mon', 20]), TODAY);
     writeKitchenSignals(st, PK, emptySignals(), TODAY);
     expect(st.m.size).toBe(0);
+  });
+});
+
+describe('PR #1067 review: replaced, withdrawn and expired picks', () => {
+  it('replacing a timed pick with an untimed recipe removes the old pick', () => {
+    let s = picks(['2026-W50:mon', 20], ['2026-W50:wed', 30], ['2026-W51:tue', 25]);
+    expect(weeknightLimitSuggestion({}, s)).not.toBeNull();
+    s = recordWeeknightDinnerPick(s, { weekId: '2026-W51', day: 'tue', slot: 'dinner', minutes: null }, TODAY);
+    expect(s.picks.map((p) => p.slot)).toEqual(['2026-W50:mon', '2026-W50:wed']);
+    expect(weeknightLimitSuggestion({}, s)).toBeNull();
+  });
+
+  it('withdrawing a slot removes only that pick; unknown slots are a no-op', () => {
+    const s = picks(['2026-W50:mon', 20], ['2026-W50:wed', 30]);
+    expect(withdrawWeeknightDinnerPick(s, { weekId: '2026-W50', day: 'mon' }, TODAY).picks).toEqual([
+      { slot: '2026-W50:wed', minutes: 30, on: TODAY }
+    ]);
+    expect(withdrawWeeknightDinnerPick(s, { weekId: '2026-W50', day: 'fri' }, TODAY)).toBe(s);
+  });
+
+  it('expired picks are deleted from storage on read, and an emptied entry is removed', () => {
+    const st = memStorage();
+    const key = kitchenSignalsStorageKey(PK)!;
+    st.setItem(key, JSON.stringify({ v: 1, picks: [
+      { slot: '2026-W40:mon', minutes: 20, on: '2026-10-01' },
+      { slot: '2026-W51:mon', minutes: 25, on: TODAY }
+    ] }));
+    expect(readAndPruneKitchenSignals(st, PK, TODAY).picks).toHaveLength(1);
+    expect(JSON.parse(st.getItem(key)!).picks).toEqual([{ slot: '2026-W51:mon', minutes: 25, on: TODAY }]);
+    readAndPruneKitchenSignals(st, PK, '2027-03-01');
+    expect(st.m.has(key)).toBe(false);
+  });
+
+  it('an entry with nothing expired is left byte-for-byte as is', () => {
+    const st = memStorage();
+    writeKitchenSignals(st, PK, picks(['2026-W51:mon', 20]), TODAY);
+    const before = st.getItem(kitchenSignalsStorageKey(PK)!);
+    let writes = 0;
+    const counting = { ...st, setItem: (k: string, v: string) => { writes++; st.setItem(k, v); } };
+    readAndPruneKitchenSignals(counting, PK, TODAY);
+    expect(writes).toBe(0);
+    expect(st.getItem(kitchenSignalsStorageKey(PK)!)).toBe(before);
   });
 });

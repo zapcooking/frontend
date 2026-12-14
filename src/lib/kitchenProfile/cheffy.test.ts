@@ -279,3 +279,23 @@ describe('lasting preferences vs one-time requests', () => {
     expect(r).toEqual({ applies: [], overridden: [], chatOnly: [] });
   });
 });
+
+describe('each remembered value is judged by its own clause (PR #1067 review)', () => {
+  it("a household habit doesn't make a one-time time limit lasting", () => {
+    expect(
+      detectRememberSuggestions('We usually cook for 4. Just for tonight, keep weeknight dinners under 15 minutes')
+    ).toEqual([{ field: 'householdServings', value: 4 }]);
+    expect(
+      detectRememberSuggestions('We usually cook for 4 but just for tonight keep weeknight dinners under 15 minutes')
+    ).toEqual([{ field: 'householdServings', value: 4 }]);
+  });
+
+  it('a lasting clause after a one-time one is still offered', () => {
+    expect(detectRememberSuggestions('Dinner for 6 tonight. We usually cook for 4')).toEqual([
+      { field: 'householdServings', value: 4 }
+    ]);
+    expect(
+      detectRememberSuggestions('Tonight is for guests; from now on keep weeknight dinners under 30 minutes')
+    ).toEqual([{ field: 'weeknightMaxMinutes', value: 30 }]);
+  });
+});

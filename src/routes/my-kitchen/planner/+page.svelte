@@ -35,7 +35,10 @@
   import RecipePickerModal from '../../../components/RecipePickerModal.svelte';
   import CheffyPlanModal from '../../../components/planner/CheffyPlanModal.svelte';
   import WeeknightLimitSuggestion from '../../../components/kitchenProfile/WeeknightLimitSuggestion.svelte';
-  import { recordDeliberateDinnerPick } from '$lib/stores/kitchenProfile';
+  import {
+    recordDeliberateDinnerPick,
+    withdrawDeliberateDinnerPick
+  } from '$lib/stores/kitchenProfile';
   import { groceryStore } from '$lib/stores/groceryStore';
   import {
     collectWeekRecipeOccurrences,
@@ -112,10 +115,16 @@
     const weekId = $plannerCurrentWeekId;
     if (editorMode === 'slot') {
       const text = editorText.trim();
+      // A note in the slot, or clearing it, takes back any recipe pick that
+      // counted toward the weeknight-limit suggestion (no-op otherwise).
       if (text) {
-        plannerStore.setSlot(weekId, editorDay, editorSlot, { type: 'text', text });
+        if (plannerStore.setSlot(weekId, editorDay, editorSlot, { type: 'text', text })) {
+          withdrawDeliberateDinnerPick({ weekId, day: editorDay, slot: editorSlot });
+        }
       } else if (editorExisting) {
-        plannerStore.clearSlot(weekId, editorDay, editorSlot);
+        if (plannerStore.clearSlot(weekId, editorDay, editorSlot)) {
+          withdrawDeliberateDinnerPick({ weekId, day: editorDay, slot: editorSlot });
+        }
       }
     } else if (editorMode === 'day-notes') {
       plannerStore.setDayNotes(weekId, editorDay, editorText.trim());
@@ -126,7 +135,10 @@
   }
 
   function clearEditorSlot() {
-    plannerStore.clearSlot($plannerCurrentWeekId, editorDay, editorSlot);
+    const weekId = $plannerCurrentWeekId;
+    if (plannerStore.clearSlot(weekId, editorDay, editorSlot)) {
+      withdrawDeliberateDinnerPick({ weekId, day: editorDay, slot: editorSlot });
+    }
     editorOpen = false;
   }
 

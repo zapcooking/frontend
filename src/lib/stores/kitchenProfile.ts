@@ -36,8 +36,9 @@ import {
 } from '$lib/kitchenProfile/profile';
 import {
   emptySignals,
-  readKitchenSignals,
+  readAndPruneKitchenSignals,
   recordWeeknightDinnerPick,
+  withdrawWeeknightDinnerPick,
   weeknightLimitSuggestion,
   writeKitchenSignals,
   type KitchenSignals,
@@ -76,7 +77,7 @@ function emptyState(pubkey = ''): ProfileState {
 function readState(pubkey: string): ProfileState {
   if (!pubkey) return emptyState();
   const { profile, meta } = readKitchenMemory(storage(), pubkey);
-  return { pubkey, profile, meta, signals: readKitchenSignals(storage(), pubkey) };
+  return { pubkey, profile, meta, signals: readAndPruneKitchenSignals(storage(), pubkey) };
 }
 
 const state = writable<ProfileState>(emptyState());
@@ -162,7 +163,10 @@ export function clearKitchenProfileFieldValue(field: KitchenProfileField): boole
   const nextMeta = { ...meta };
   delete nextMeta[field];
   const ok = commit(clearKitchenProfileField(profile, field), nextMeta);
-  if (ok && field === 'weeknightMaxMinutes' && signals.picks.length) {
+  // Only when a saved limit is actually being forgotten: the editor clears
+  // empty fields on every Save, which must not wipe picks toward a suggestion.
+  const forgettingLimit = field === 'weeknightMaxMinutes' && profile.weeknightMaxMinutes !== undefined;
+  if (ok && forgettingLimit && signals.picks.length) {
     commitSignals({ ...signals, picks: [] });
   }
   return ok;
@@ -204,6 +208,18 @@ export function recordDeliberateDinnerPick(pick: {
     return false;
   }
   const next = recordWeeknightDinnerPick(signals, pick);
+  return next === signals ? false : commitSignals(next);
+}
+
+/**
+ * The cook took a weeknight dinner pick back: cleared the slot or put a
+ * note there. Its kept pick (if any) is removed. Safe to call for any slot.
+ */
+export function withdrawDeliberateDinnerPick(at: { weekId: string; day: string; slot: string }): boolean {
+  if (at.slot !== 'dinner') return false;
+  const { pubkey, signals } = get(state);
+  if (!pubkey) return false;
+  const next = withdrawWeeknightDinnerPick(signals, at);
   return next === signals ? false : commitSignals(next);
 }
 

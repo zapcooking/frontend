@@ -254,3 +254,38 @@ describe('account switching', () => {
     expect(get(ks.weeknightSuggestion)).toMatchObject({ minutes: 30 });
   });
 });
+
+describe('PR #1067 review: picks survive unrelated saves; withdrawn picks; pruning on load', () => {
+  it('saving Preferences with the limit left blank keeps the picks and the suggestion', () => {
+    userPublickey.set(ALICE);
+    pickQuickDinners();
+    // What the editor's Save does with servings set and the limit blank.
+    ks.saveKitchenProfileField('householdServings', 3);
+    ks.clearKitchenProfileFieldValue('weeknightMaxMinutes');
+    expect(get(ks.kitchenSignals).picks).toHaveLength(3);
+    expect(get(ks.weeknightSuggestion)).toMatchObject({ minutes: 30 });
+  });
+
+  it('clearing or replacing a picked weeknight dinner takes its pick back', () => {
+    userPublickey.set(ALICE);
+    pickQuickDinners();
+    expect(ks.withdrawDeliberateDinnerPick({ weekId: '2026-W50', day: 'mon', slot: 'dinner' })).toBe(true);
+    expect(get(ks.weeknightSuggestion)).toBeNull();
+    ks.recordDeliberateDinnerPick({ weekId: '2026-W50', day: 'mon', slot: 'dinner', minutes: 20 });
+    expect(get(ks.weeknightSuggestion)).not.toBeNull();
+    // Replaced with a recipe whose time is unknown.
+    ks.recordDeliberateDinnerPick({ weekId: '2026-W50', day: 'wed', slot: 'dinner', minutes: null });
+    expect(get(ks.kitchenSignals).picks.map((p) => p.slot).sort()).toEqual(['2026-W50:mon', '2026-W51:tue']);
+    expect(get(ks.weeknightSuggestion)).toBeNull();
+  });
+
+  it('expired picks are removed from storage when the account loads', () => {
+    store.set(
+      'zc.kitchenProfile.signals.v1:' + ALICE,
+      JSON.stringify({ v: 1, picks: [{ slot: '2026-W30:mon', minutes: 20, on: '2026-07-20' }] })
+    );
+    userPublickey.set(ALICE);
+    expect(get(ks.kitchenSignals).picks).toEqual([]);
+    expect(store.has('zc.kitchenProfile.signals.v1:' + ALICE)).toBe(false);
+  });
+});

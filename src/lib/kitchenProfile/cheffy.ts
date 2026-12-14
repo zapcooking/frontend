@@ -280,31 +280,57 @@ export function preferenceStatementKind(text: string): PreferenceStatementKind {
 }
 
 /**
+ * Split a message into clauses: sentences, semicolons, new lines, and
+ * "but". Commas stay inside a clause, so "Just for tonight, keep weeknight
+ * dinners under 15 minutes" is one (one-time) clause.
+ */
+export function preferenceClauses(text: string): string[] {
+  return (text || '')
+    .split(/[.!?;\n]+|\bbut\b/i)
+    .map((c) => c.trim())
+    .filter(Boolean);
+}
+
+/**
  * At most one suggestion per supported field, read from what the cook
- * typed. Values outside the profile's bounds are not suggested, and
- * nothing is suggested for a one-time request.
+ * typed. Values outside the profile's bounds are not suggested. Each value
+ * is judged by its own clause: "We usually cook for 4. Just for tonight,
+ * keep dinners under 15 minutes" offers the household size, not the
+ * one-time time limit.
  */
 export function detectRememberSuggestions(prompt: string): RememberSuggestion[] {
-  const text = prompt || '';
+  const lasting = preferenceClauses(prompt).filter(
+    (c) => preferenceStatementKind(c) === 'lasting'
+  );
   const out: RememberSuggestion[] = [];
-  if (preferenceStatementKind(text) === 'one-time') return out;
-  for (const re of REMEMBER_TIME) {
-    const m = text.match(re);
-    const minutes = m ? sanitizeWeeknightMinutes(Number(m[1])) : undefined;
-    if (minutes !== undefined) {
-      out.push({ field: 'weeknightMaxMinutes', value: minutes });
-      break;
+  const first = <T>(read: (clause: string) => T | undefined): T | undefined => {
+    for (const clause of lasting) {
+      const v = read(clause);
+      if (v !== undefined) return v;
     }
-  }
-  for (const re of REMEMBER_SERVINGS) {
-    const m = text.match(re);
-    const n = m ? sanitizeHouseholdServings(toNumber(m[1])) : undefined;
-    if (n !== undefined) {
-      out.push({ field: 'householdServings', value: n });
-      break;
+    return undefined;
+  };
+  const minutes = first((clause) => {
+    for (const re of REMEMBER_TIME) {
+      const m = clause.match(re);
+      const v = m ? sanitizeWeeknightMinutes(Number(m[1])) : undefined;
+      if (v !== undefined) return v;
     }
+    return undefined;
+  });
+  if (minutes !== undefined) out.push({ field: 'weeknightMaxMinutes', value: minutes });
+  const servings = first((clause) => {
+    for (const re of REMEMBER_SERVINGS) {
+      const m = clause.match(re);
+      const v = m ? sanitizeHouseholdServings(toNumber(m[1])) : undefined;
+      if (v !== undefined) return v;
+    }
+    return undefined;
+  });
+  if (servings !== undefined) out.push({ field: 'householdServings', value: servings });
+  if (first((clause) => (REMEMBER_PANTRY.test(clause) ? true : undefined))) {
+    out.push({ field: 'pantryFirst', value: true });
   }
-  if (REMEMBER_PANTRY.test(text)) out.push({ field: 'pantryFirst', value: true });
   return out;
 }
 

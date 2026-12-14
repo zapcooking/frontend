@@ -91,3 +91,20 @@ describe('recipe total minutes', () => {
     expect(recipeTotalMinutes({})).toBeNull();
   });
 });
+
+describe('recipe minutes fill each part separately (PR #1067 review)', () => {
+  it('a prep-only tag does not hide a long cook time in Details', () => {
+    expect(
+      recipeTotalMinutes({
+        tags: [['prep_time', '10 min']],
+        content: '## Details\n- ⏲️ Prep time: 10 min\n- 🍳 Cook time: 1 hour\n\n## Ingredients\n- 1 egg\n'
+      })
+    ).toBe(70);
+    expect(
+      recipeTotalMinutes({
+        cookTime: '45 min',
+        content: '## Details\n- ⏲️ Prep time: 15 min\n\n## Ingredients\n- 1 egg\n'
+      })
+    ).toBe(60);
+  });
+});
