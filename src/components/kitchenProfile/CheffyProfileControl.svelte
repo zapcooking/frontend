@@ -34,13 +34,24 @@
    * the draft, so it gets its own line describing exactly what it sends.
    */
   export let surpriseMe = false;
+  /** The cook's earlier messages in this chat (one-time requests there keep winning). */
+  export let earlierMessages: string[] = [];
 
   $: visible = $kitchenProfileFlag && Boolean($userPublickey);
   $: empty = isKitchenProfileEmpty($activeKitchenProfile);
-  $: applicability = cheffyProfileApplicability($activeKitchenProfile, { prompt, mode });
+  $: applicability = cheffyProfileApplicability($activeKitchenProfile, {
+    prompt,
+    mode,
+    earlierMessages
+  });
   $: surpriseApplies = surpriseMe
-    ? cheffyProfileApplicability($activeKitchenProfile, { prompt: '', mode: 'hungry' }).applies
+    ? cheffyProfileApplicability($activeKitchenProfile, {
+        prompt: '',
+        mode: 'hungry',
+        earlierMessages
+      }).applies
     : [];
+  $: nowOverridden = applicability.overridden.filter((f) => !applicability.chatOnly.includes(f));
 
   function describe(field: KitchenProfileField): string {
     return `${KITCHEN_PROFILE_LABELS[field]}: ${formatKitchenProfileValue(field, $activeKitchenProfile[field])}`;
@@ -78,11 +89,18 @@
         {:else}
           <p>Preferences that fit your next message are sent with it to our AI provider (OpenAI).</p>
         {/if}
-        {#if applicability.overridden.length > 0}
+        {#if nowOverridden.length > 0}
           <p data-testid="cheffy-profile-overridden">
-            Your message takes precedence over: {applicability.overridden
+            Your message takes precedence over: {nowOverridden
               .map((f) => KITCHEN_PROFILE_LABELS[f])
               .join(', ')}
+          </p>
+        {/if}
+        {#if applicability.chatOnly.length > 0}
+          <p data-testid="cheffy-profile-chat-only">
+            For this chat only, what you asked earlier wins over your saved {applicability.chatOnly
+              .map((f) => KITCHEN_PROFILE_LABELS[f])
+              .join(', ')}. Your saved preferences don't change; Start over to use them again.
           </p>
         {/if}
         {#if surpriseMe}

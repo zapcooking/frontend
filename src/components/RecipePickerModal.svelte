@@ -29,16 +29,18 @@
   import { fetchMyAuthoredRecipeEvents } from '$lib/myRecipesPack';
   import { getImageOrPlaceholder } from '$lib/placeholderImages';
   import { portal } from './grocery/AddToListModal.svelte';
+  import { recipeTotalMinutes } from '$lib/kitchenProfile/recipeMinutes';
 
   export let open = false;
 
   const dispatch = createEventDispatcher<{
     close: void;
-    select: { a: string; title: string };
+    /** `minutes`: total prep + cook time when known (null otherwise). Additive. */
+    select: { a: string; title: string; minutes: number | null };
   }>();
 
   type PickerTab = 'saved' | 'published';
-  type PickerRow = { a: string; title: string; image: string };
+  type PickerRow = { a: string; title: string; image: string; minutes: number | null };
 
   let tab: PickerTab = 'saved';
   let search = '';
@@ -95,7 +97,13 @@
       rows.set(c.id, {
         a: c.id,
         title: c.title,
-        image: getImageOrPlaceholder(c.image || '', c.id)
+        image: getImageOrPlaceholder(c.image || '', c.id),
+        minutes: recipeTotalMinutes({
+          tags: c.eventTags,
+          prepTime: c.prepTime,
+          cookTime: c.cookTime,
+          content: c.content
+        })
       });
     }
     const missing = aTags.filter((a) => !rows.has(a));
@@ -118,7 +126,8 @@
                 image: getImageOrPlaceholder(
                   e.tags?.find((t) => t[0] === 'image')?.[1] || '',
                   e.id || identifier
-                )
+                ),
+                minutes: recipeTotalMinutes({ tags: e.tags, content: e.content })
               });
               try {
                 await offlineStorage.saveRecipeFromEvent(e);
@@ -172,7 +181,8 @@
           image: getImageOrPlaceholder(
             e.tags.find((t) => t[0] === 'image')?.[1] || '',
             e.id || dTag
-          )
+          ),
+          minutes: recipeTotalMinutes({ tags: e.tags, content: e.content })
         };
       });
       for (const e of events) {
@@ -194,7 +204,7 @@
 
   function confirmSelection() {
     if (!selectedRow) return;
-    dispatch('select', { a: selectedRow.a, title: selectedRow.title });
+    dispatch('select', { a: selectedRow.a, title: selectedRow.title, minutes: selectedRow.minutes });
   }
 
   function setTab(t: PickerTab) {

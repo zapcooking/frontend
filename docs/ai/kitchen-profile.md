@@ -1,4 +1,4 @@
-# Cooking preferences (kitchen profile), Phase 1 beta
+# Cooking preferences (kitchen profile), beta
 
 Status: **behind `PUBLIC_KITCHEN_PROFILE_ENABLED`, off by default.** No environment sets
 it. Production model settings are unchanged.
@@ -21,8 +21,10 @@ Every field is optional. Code: `src/lib/kitchenProfile/` (pure, unit-tested) and
   the entry.
 - The Cheffy toggle ("Use my cooking preferences") is stored per account as
   `zc.kitchenProfile.cheffyToggle.v1:<hex pubkey>`. It is off by default.
-- There is no relay event, no server copy, no sync, no transcript storage and no
-  automatic learning. Cheffy conversations are not read to build the profile.
+- There is no relay event, no server copy, no sync and no transcript storage. Nothing is
+  learned automatically: every saved value comes from the cook's own tap (Preferences,
+  "Remember this" or an accepted suggestion). See "Organic memory" below for what is kept
+  alongside the profile.
 - **Account switch:** the store rereads synchronously when `userPublickey` changes, so it
   never holds the previous account's values. **Sign-out:** features read an empty
   profile, and saves are refused. The signed-out account's entry stays on the device under
@@ -73,6 +75,65 @@ minutes", "we're a family of four" or "I prefer to use what I already have". A c
 the exact value, and the current value when it would overwrite one. Saving takes a tap
 and goes through `saveKitchenProfileField`, the same function the My Kitchen editor uses.
 Nothing else is recognized: no diets, health conditions or other traits.
+
+The card offers only **lasting** statements. A **one-time** request ("dinner for 6
+tonight", "I cook for 8 this weekend", "just for tonight…") is never offered
+(`preferenceStatementKind`): a one-time marker (tonight, today, this week/weekend, next
+week, for now…) wins unless the cook also states a habit (usually, always, from now on,
+family of…).
+
+### One-time requests win for the current chat
+
+`cheffyProfileApplicability` also takes the cook's earlier messages in the chat. A field
+any of them overrides ("for 6", "in 45 minutes", "I'll go shopping") stays out of every
+later request in that chat, Surprise me included, and the control says "For this chat
+only, what you asked earlier wins over your saved …". It's derived from the thread on
+screen, so Start over (or a new chat) uses the saved values again. Nothing about it is
+stored, and the saved preference never changes.
+
+## Organic memory: "What Cheffy remembers"
+
+My Kitchen → Preferences opens with **What Cheffy remembers**. The profile is still the only
+source of truth, and the editor below it is where values change. For each saved preference
+the view shows:
+
+- **the value**, with Edit (jumps to the editor) and Forget;
+- **scope**, where it's used (`KITCHEN_PROFILE_SCOPES`), for example "Dinners only: Cheffy
+  requests about dinner or tonight…, and meal plans made only of Monday–Friday dinners";
+- **how it was learned** (`learnedFrom`): set in Preferences, told to Cheffy and confirmed
+  with Remember, or an accepted suggestion, with the day. Entries saved before this shipped
+  say so.
+
+Below the list there's **Forget everything**: preferences, notes, picks and the dismissal.
+
+**Stored next to the profile** in the same entry (still `v: 1`; older builds ignore it):
+`meta: { <field>: { source: "preferences" | "cheffy" | "suggestion", on: "YYYY-MM-DD" } }`.
+A note exists only for a saved field. It's updated only when the value changes, so
+re-saving the editor unchanged keeps "learned from Cheffy". No message text is stored.
+
+### Suggestion prototype: weeknight time limit
+
+After **repeated, deliberate picks** of quick weeknight dinners, the planner page and the
+Remembers view show "Keep weeknight dinners under N minutes?" with a reason, for example
+"You picked 3 weeknight dinners that take 20–30 minutes for your meal plans in the last 45
+days." Save stores it (source `suggestion`); Not for me dismisses it.
+
+- **What counts:** a recipe the cook chose with the planner's recipe picker for a
+  Monday–Friday dinner slot, when its total time is known (`prep_time`/`cook_time` tags or
+  the recipe's Details section). Plans Cheffy generated (`applyGeneratedPlan`) and anything
+  Cheffy suggested in chat never count.
+- **When it suggests** (`weeknightLimitSuggestion`): at least 3 picks of 40 minutes or less in
+  the last 45 days, those quick picks are at least 75% of the timed weeknight dinner picks,
+  no limit is saved, and the cook hasn't dismissed it. The value is the slowest quick pick
+  rounded up to 5 minutes. A saved limit is never replaced by a suggestion.
+- **What's kept** (`zc.kitchenProfile.signals.v1:<hex pubkey>`): per weeknight dinner slot,
+  `{ slot: "2026-W51:tue", minutes: 25, on: "2026-12-14" }`, at most 20 entries, none
+  older than 45 days. Re-picking a slot replaces its entry. No recipe names or
+  coordinates. Picks are recorded only while a suggestion is possible (flag on, signed in,
+  no limit saved, not dismissed). Accepting or dismissing drops them, and so does forgetting
+  the weeknight limit. A dismissal is kept as a date until Forget everything.
+- **Never sent.** Notes and signals are read only by the device. Cheffy requests still carry
+  only the applicable fields of the profile.
 
 ## Meal Planner
 

@@ -91,7 +91,12 @@ It also asserts the client never receives the provider's raw error text.
 Behind `PUBLIC_KITCHEN_PROFILE_ENABLED` (off by default). The profile is stored on the
 device only. Cheffy sends at most three structured values (household servings, weeknight
 time limit, pantry-first boolean), and only those that apply to the message, when the cook
-turns the toggle on. Pantry contents are never part of it. See
+turns the toggle on. Pantry contents are never part of it.
+
+Organic memory (same flag) keeps, on the device only, how each saved preference was learned
+(source and day) and, for the weeknight-limit suggestion, the slot key and total minutes of
+recent weeknight dinners the cook picked in the planner. No recipe names, message text or
+transcripts. Nothing is saved without a tap, and none of it is sent. See
 [kitchen-profile.md](./kitchen-profile.md).
 
 ## Known privacy issue: plaintext recipe references on grocery lists

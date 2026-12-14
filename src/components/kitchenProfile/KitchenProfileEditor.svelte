@@ -15,14 +15,11 @@
   import {
     HOUSEHOLD_SERVINGS_MAX,
     HOUSEHOLD_SERVINGS_MIN,
-    KITCHEN_PROFILE_LABELS,
     WEEKNIGHT_MINUTES_MAX,
     WEEKNIGHT_MINUTES_MIN,
-    formatKitchenProfileValue,
     isKitchenProfileEmpty,
     sanitizeHouseholdServings,
-    sanitizeWeeknightMinutes,
-    type KitchenProfileField
+    sanitizeWeeknightMinutes
   } from '$lib/kitchenProfile/profile';
 
   // Number inputs: Svelte hands back a number (or null) once edited.
@@ -49,8 +46,6 @@
   }
 
   $: empty = isKitchenProfileEmpty($savedKitchenProfile);
-
-  const FIELDS: KitchenProfileField[] = ['householdServings', 'weeknightMaxMinutes', 'pantryFirst'];
 
   function save() {
     error = null;
@@ -81,13 +76,6 @@
     if (!ok) error = "Couldn't save on this device. Check that site storage is allowed.";
   }
 
-  function clearField(field: KitchenProfileField) {
-    error = null;
-    status = clearKitchenProfileFieldValue(field)
-      ? `${KITCHEN_PROFILE_LABELS[field]} cleared.`
-      : null;
-  }
-
   function clearAll() {
     error = null;
     status = clearKitchenProfile() ? 'All cooking preferences cleared.' : null;
@@ -95,40 +83,11 @@
 </script>
 
 <div class="flex flex-col gap-6" data-testid="kitchen-profile-editor">
-  <section class="flex flex-col gap-2">
-    <h2 class="text-xs font-semibold uppercase tracking-wide" style="color: var(--color-caption);">
-      Saved now
-    </h2>
-    {#if empty}
-      <p class="text-sm text-caption">No cooking preferences saved yet. Every field is optional.</p>
-    {:else}
-      <ul class="flex flex-col gap-2">
-        {#each FIELDS as field (field)}
-          {#if $savedKitchenProfile[field] !== undefined}
-            <li
-              class="flex items-center justify-between gap-3 px-3 py-2 rounded-xl"
-              style="border: 1px solid var(--color-input-border); background-color: var(--color-input-bg);"
-            >
-              <span class="text-sm" style="color: var(--color-text-primary)">
-                <span class="font-medium">{KITCHEN_PROFILE_LABELS[field]}:</span>
-                {formatKitchenProfileValue(field, $savedKitchenProfile[field])}
-              </span>
-              <button
-                type="button"
-                class="text-sm font-medium text-caption hover:underline"
-                aria-label={`Clear ${KITCHEN_PROFILE_LABELS[field]}`}
-                on:click={() => clearField(field)}
-              >
-                Clear
-              </button>
-            </li>
-          {/if}
-        {/each}
-      </ul>
-    {/if}
-  </section>
-
-  <form class="flex flex-col gap-4" on:submit|preventDefault={save}>
+  <!-- Saved values, scopes and Forget live in "What Cheffy remembers" above. -->
+  <h2 class="text-xs font-semibold uppercase tracking-wide" style="color: var(--color-caption);">
+    Edit preferences
+  </h2>
+  <form class="flex flex-col gap-4" id="kitchen-profile-form" on:submit|preventDefault={save}>
     <label class="flex flex-col gap-1">
       <span class="text-sm font-medium" style="color: var(--color-text-primary)"
         >Household servings</span

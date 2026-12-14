@@ -6,9 +6,13 @@
  * unit-tested; `$lib/stores/kitchenProfile` wires it to the signed-in account.
  *
  * Where it lives: this device only, in localStorage under a key that
- * includes the account's hex pubkey. No relay sync, no server copy, no
- * learning from chats. Every field is optional; an empty profile is
- * stored as no profile at all.
+ * includes the account's hex pubkey. No relay sync, no server copy. Every
+ * field is optional; an empty profile is stored as no profile at all.
+ *
+ * Organic memory (beta): next to the profile, each saved field keeps a
+ * small structured note of how it was learned (`KitchenProfileMeta`): the
+ * source and the day. Never message text. The profile is still the only
+ * thing any feature reads or sends; the note is for "What Cheffy remembers".
  */
 
 export const KITCHEN_PROFILE_SCHEMA_VERSION = 1;
@@ -113,6 +117,57 @@ export function formatKitchenProfileValue(
   }
 }
 
+// ── How each preference was learned ─────────────────────────────
+
+/**
+ * - `preferences`: typed in My Kitchen → Preferences.
+ * - `cheffy`: confirmed with "Remember this" after the cook said it in Cheffy.
+ * - `suggestion`: accepted a suggestion based on the cook's own picks.
+ */
+export const KITCHEN_MEMORY_SOURCES = ['preferences', 'cheffy', 'suggestion'] as const;
+export type KitchenMemorySource = (typeof KITCHEN_MEMORY_SOURCES)[number];
+
+export interface KitchenMemoryNote {
+  source: KitchenMemorySource;
+  /** Local calendar day it was saved, YYYY-MM-DD. Day precision is enough. */
+  on: string;
+}
+
+export type KitchenProfileMeta = Partial<Record<KitchenProfileField, KitchenMemoryNote>>;
+
+const DAY = /^\d{4}-\d{2}-\d{2}$/;
+
+/** YYYY-MM-DD in local time. */
+export function localDay(now: Date = new Date()): string {
+  const y = now.getFullYear();
+  const m = String(now.getMonth() + 1).padStart(2, '0');
+  const d = String(now.getDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
+
+/** Keep notes only for fields that are actually saved, with known sources and valid days. */
+export function sanitizeKitchenProfileMeta(raw: unknown, profile: KitchenProfile): KitchenProfileMeta {
+  const out: KitchenProfileMeta = {};
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return out;
+  const src = raw as Record<string, unknown>;
+  for (const field of KITCHEN_PROFILE_FIELDS) {
+    if (profile[field] === undefined) continue;
+    const note = src[field] as Record<string, unknown> | undefined;
+    if (!note || typeof note !== 'object') continue;
+    const source = note.source;
+    const on = note.on;
+    if (
+      typeof source === 'string' &&
+      (KITCHEN_MEMORY_SOURCES as readonly string[]).includes(source) &&
+      typeof on === 'string' &&
+      DAY.test(on)
+    ) {
+      out[field] = { source: source as KitchenMemorySource, on };
+    }
+  }
+  return out;
+}
+
 // ── Storage (this device, per account) ───────────────────────────
 
 const STORAGE_PREFIX = 'zc.kitchenProfile.v1:';
@@ -132,9 +187,42 @@ export function kitchenProfileStorageKey(pubkey: string | null | undefined): str
   return HEX_PUBKEY.test(pk) ? STORAGE_PREFIX + pk : null;
 }
 
+/**
+ * Stored shape. `meta` is additive (schema stays v1): builds from before
+ * organic memory read `profile` and ignore it.
+ */
 interface StoredProfile {
   v: number;
   profile: KitchenProfile;
+  meta?: KitchenProfileMeta;
+}
+
+export interface KitchenMemory {
+  profile: KitchenProfile;
+  meta: KitchenProfileMeta;
+}
+
+/** Profile plus how each field was learned. Safe when storage is missing, throws, or holds junk. */
+export function readKitchenMemory(
+  storage: ProfileStorage | null | undefined,
+  pubkey: string | null | undefined
+): KitchenMemory {
+  const empty = { profile: emptyKitchenProfile(), meta: {} };
+  const key = kitchenProfileStorageKey(pubkey);
+  if (!storage || !key) return empty;
+  try {
+    const raw = storage.getItem(key);
+    if (!raw) return empty;
+    const parsed = JSON.parse(raw) as Partial<StoredProfile>;
+    // A newer schema written by a later build: don't guess at it.
+    if (typeof parsed?.v !== 'number' || parsed.v > KITCHEN_PROFILE_SCHEMA_VERSION) {
+      return empty;
+    }
+    const profile = sanitizeKitchenProfile(parsed.profile);
+    return { profile, meta: sanitizeKitchenProfileMeta(parsed.meta, profile) };
+  } catch {
+    return empty;
+  }
 }
 
 /** Safe when storage is missing, throws, or holds junk. */
@@ -142,36 +230,29 @@ export function readKitchenProfile(
   storage: ProfileStorage | null | undefined,
   pubkey: string | null | undefined
 ): KitchenProfile {
-  const key = kitchenProfileStorageKey(pubkey);
-  if (!storage || !key) return emptyKitchenProfile();
-  try {
-    const raw = storage.getItem(key);
-    if (!raw) return emptyKitchenProfile();
-    const parsed = JSON.parse(raw) as Partial<StoredProfile>;
-    // A newer schema written by a later build: don't guess at it.
-    if (typeof parsed?.v !== 'number' || parsed.v > KITCHEN_PROFILE_SCHEMA_VERSION) {
-      return emptyKitchenProfile();
-    }
-    return sanitizeKitchenProfile(parsed.profile);
-  } catch {
-    return emptyKitchenProfile();
-  }
+  return readKitchenMemory(storage, pubkey).profile;
 }
 
-/** Writes the sanitized profile; an empty profile removes the entry. Returns false on failure. */
+/**
+ * Writes the sanitized profile (and notes for saved fields only); an empty
+ * profile removes the entry. Returns false on failure.
+ */
 export function writeKitchenProfile(
   storage: ProfileStorage | null | undefined,
   pubkey: string | null | undefined,
-  profile: KitchenProfile
+  profile: KitchenProfile,
+  meta: KitchenProfileMeta = {}
 ): boolean {
   const key = kitchenProfileStorageKey(pubkey);
   if (!storage || !key) return false;
   const clean = sanitizeKitchenProfile(profile);
+  const cleanMeta = sanitizeKitchenProfileMeta(meta, clean);
   try {
     if (isKitchenProfileEmpty(clean)) {
       storage.removeItem(key);
     } else {
       const stored: StoredProfile = { v: KITCHEN_PROFILE_SCHEMA_VERSION, profile: clean };
+      if (Object.keys(cleanMeta).length) stored.meta = cleanMeta;
       storage.setItem(key, JSON.stringify(stored));
     }
     return true;

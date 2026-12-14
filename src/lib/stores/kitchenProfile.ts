@@ -10,6 +10,11 @@
  *   no other account reads that key.
  * - Flag off (`PUBLIC_KITCHEN_PROFILE_ENABLED` ≠ 'true') → every consumer
  *   reads an empty profile and the beta UI is hidden.
+ *
+ * Organic memory (beta): each save records how the value was learned
+ * (`KitchenProfileMeta`), and the weeknight-limit suggestion keeps a small
+ * per-account signal (`$lib/kitchenProfile/signals`). Both are read and
+ * cleared together with the profile, on this device only.
  */
 
 import { browser } from '$app/environment';
@@ -19,13 +24,25 @@ import {
   clearKitchenProfileField,
   emptyKitchenProfile,
   kitchenProfileStorageKey,
-  readKitchenProfile,
+  localDay,
+  readKitchenMemory,
   setKitchenProfileField,
   writeKitchenProfile,
+  type KitchenMemorySource,
   type KitchenProfile,
   type KitchenProfileField,
+  type KitchenProfileMeta,
   type ProfileStorage
 } from '$lib/kitchenProfile/profile';
+import {
+  emptySignals,
+  readKitchenSignals,
+  recordWeeknightDinnerPick,
+  weeknightLimitSuggestion,
+  writeKitchenSignals,
+  type KitchenSignals,
+  type WeeknightLimitSuggestion
+} from '$lib/kitchenProfile/signals';
 import {
   buildCheffyProfilePayload,
   cheffyProfileApplicability,
@@ -48,9 +65,21 @@ function storage(): ProfileStorage | null {
 interface ProfileState {
   pubkey: string;
   profile: KitchenProfile;
+  meta: KitchenProfileMeta;
+  signals: KitchenSignals;
 }
 
-const state = writable<ProfileState>({ pubkey: '', profile: emptyKitchenProfile() });
+function emptyState(pubkey = ''): ProfileState {
+  return { pubkey, profile: emptyKitchenProfile(), meta: {}, signals: emptySignals() };
+}
+
+function readState(pubkey: string): ProfileState {
+  if (!pubkey) return emptyState();
+  const { profile, meta } = readKitchenMemory(storage(), pubkey);
+  return { pubkey, profile, meta, signals: readKitchenSignals(storage(), pubkey) };
+}
+
+const state = writable<ProfileState>(emptyState());
 
 function normalize(pk: string | null | undefined): string {
   return String(pk ?? '')
@@ -64,7 +93,7 @@ function bindAccount(): void {
   bound = true;
   userPublickey.subscribe((pk) => {
     const pubkey = normalize(pk);
-    state.set({ pubkey, profile: pubkey ? readKitchenProfile(storage(), pubkey) : {} });
+    state.set(readState(pubkey));
   });
 }
 bindAccount();
@@ -78,30 +107,118 @@ export const activeKitchenProfile: Readable<KitchenProfile> = derived(
   ([$s, $flag]) => ($flag && $s.pubkey ? $s.profile : emptyKitchenProfile())
 );
 
-function commit(next: KitchenProfile): boolean {
+/** How each saved preference was learned, for the signed-in account. */
+export const kitchenProfileMeta: Readable<KitchenProfileMeta> = derived(state, ($s) => $s.meta);
+
+/** The suggestion signal kept for the signed-in account (for the review screen). */
+export const kitchenSignals: Readable<KitchenSignals> = derived(state, ($s) => $s.signals);
+
+function commit(next: KitchenProfile, meta: KitchenProfileMeta): boolean {
   const { pubkey } = get(state);
   if (!kitchenProfileStorageKey(pubkey)) return false;
   // Write first; if the account changed meanwhile the key is the old one's,
   // and the visible state is only updated for the current account.
-  const ok = writeKitchenProfile(storage(), pubkey, next);
+  const ok = writeKitchenProfile(storage(), pubkey, next, meta);
   if (!ok) return false;
-  state.update((s) =>
-    s.pubkey === pubkey ? { pubkey, profile: readKitchenProfile(storage(), pubkey) } : s
-  );
+  state.update((s) => (s.pubkey === pubkey ? readState(pubkey) : s));
   return true;
 }
 
-/** Shared save path for the My Kitchen editor and Cheffy's "Remember this". */
-export function saveKitchenProfileField(field: KitchenProfileField, value: unknown): boolean {
-  return commit(setKitchenProfileField(get(state).profile, field, value));
+function commitSignals(next: KitchenSignals): boolean {
+  const { pubkey } = get(state);
+  if (!kitchenProfileStorageKey(pubkey)) return false;
+  const ok = writeKitchenSignals(storage(), pubkey, next);
+  if (!ok) return false;
+  state.update((s) => (s.pubkey === pubkey ? readState(pubkey) : s));
+  return true;
 }
 
+/**
+ * Shared save path for the My Kitchen editor, Cheffy's "Remember this" and
+ * an accepted suggestion. `source` records how the value was learned; it
+ * only changes when the value does, so re-saving the editor with the same
+ * values keeps "learned from Cheffy" intact.
+ */
+export function saveKitchenProfileField(
+  field: KitchenProfileField,
+  value: unknown,
+  source: KitchenMemorySource = 'preferences'
+): boolean {
+  const { profile, meta } = get(state);
+  const next = setKitchenProfileField(profile, field, value);
+  const nextMeta = { ...meta };
+  if (next[field] !== undefined && next[field] !== profile[field]) {
+    nextMeta[field] = { source, on: localDay() };
+  }
+  return commit(next, nextMeta);
+}
+
+/**
+ * Forget one preference: the value and how it was learned. Forgetting the
+ * weeknight limit also drops the picks kept for suggesting one.
+ */
 export function clearKitchenProfileFieldValue(field: KitchenProfileField): boolean {
-  return commit(clearKitchenProfileField(get(state).profile, field));
+  const { profile, meta, signals } = get(state);
+  const nextMeta = { ...meta };
+  delete nextMeta[field];
+  const ok = commit(clearKitchenProfileField(profile, field), nextMeta);
+  if (ok && field === 'weeknightMaxMinutes' && signals.picks.length) {
+    commitSignals({ ...signals, picks: [] });
+  }
+  return ok;
 }
 
+/** Clear all saved preferences (the editor's "Clear all"). */
 export function clearKitchenProfile(): boolean {
-  return commit(emptyKitchenProfile());
+  return commit(emptyKitchenProfile(), {});
+}
+
+/** Forget everything Cheffy remembers on this device for this account: preferences, notes, picks, dismissals. */
+export function forgetKitchenMemory(): boolean {
+  return clearKitchenProfile() && commitSignals(emptySignals());
+}
+
+// ── Weeknight limit suggestion (prototype) ────────────────────────
+
+/** The current suggestion, or null. Always null when the flag is off or nobody is signed in. */
+export const weeknightSuggestion: Readable<WeeknightLimitSuggestion | null> = derived(
+  [state, kitchenProfileFlag],
+  ([$s, $flag]) => ($flag && $s.pubkey ? weeknightLimitSuggestion($s.profile, $s.signals) : null)
+);
+
+/**
+ * Record a recipe the cook picked themselves for a planner slot. Kept only
+ * while a suggestion could still be made (flag on, signed in, no weeknight
+ * limit saved, not dismissed) and only for Monday–Friday dinners with a
+ * known time. Never call this for plans Cheffy generated.
+ */
+export function recordDeliberateDinnerPick(pick: {
+  weekId: string;
+  day: string;
+  slot: string;
+  minutes: number | null | undefined;
+}): boolean {
+  if (!get(kitchenProfileFlag)) return false;
+  const { pubkey, profile, signals } = get(state);
+  if (!pubkey || profile.weeknightMaxMinutes !== undefined || signals.dismissedWeeknightLimit) {
+    return false;
+  }
+  const next = recordWeeknightDinnerPick(signals, pick);
+  return next === signals ? false : commitSignals(next);
+}
+
+/** Save the suggested limit (only on the cook's tap). The picks are no longer needed. */
+export function acceptWeeknightSuggestion(): boolean {
+  const suggestion = get(weeknightSuggestion);
+  if (!suggestion) return false;
+  const ok = saveKitchenProfileField('weeknightMaxMinutes', suggestion.minutes, 'suggestion');
+  if (ok) commitSignals({ ...get(state).signals, picks: [] });
+  return ok;
+}
+
+/** Stop suggesting a weeknight limit and drop the picks kept for it. */
+export function dismissWeeknightSuggestion(): boolean {
+  return commitSignals({ picks: [], dismissedWeeknightLimit: localDay() });
 }
 
 // ── Cheffy "Use my cooking preferences" toggle (per account, this device) ──
@@ -153,10 +270,12 @@ export function setCheffyUsesProfile(on: boolean): void {
  */
 export function cheffyProfileForRequest(
   prompt: string,
-  mode: CheffyProfileMode
+  mode: CheffyProfileMode,
+  /** The cook's earlier messages in this chat: a one-time request there keeps winning. */
+  earlierMessages: readonly string[] = []
 ): CheffyProfilePayload | undefined {
   if (!get(cheffyUsesProfile)) return undefined;
   const profile = get(activeKitchenProfile);
-  const { applies } = cheffyProfileApplicability(profile, { prompt, mode });
+  const { applies } = cheffyProfileApplicability(profile, { prompt, mode, earlierMessages });
   return buildCheffyProfilePayload(profile, applies);
 }

@@ -30,8 +30,13 @@ export interface CheffyProfilePayload {
 export interface CheffyProfileApplicability {
   /** Set, relevant and not overridden: these are sent. */
   applies: KitchenProfileField[];
-  /** Set and relevant, but the message asks for something else. Not sent. */
+  /** Set and relevant, but this message or an earlier one in the chat asks for something else. Not sent. */
   overridden: KitchenProfileField[];
+  /**
+   * The subset of `overridden` that comes only from an earlier message in
+   * this chat: a one-time request keeps winning until the chat is cleared.
+   */
+  chatOnly: KitchenProfileField[];
 }
 
 // ── Relevance ────────────────────────────────────────────────────
@@ -74,6 +79,17 @@ const TIME_OVERRIDE =
 const PANTRY_OVERRIDE =
   /\b(?:(?:i'?ll|we'?ll|happy to|going) (?:go )?shop(?:ping)?|buy whatever|special occasion|don'?t (?:worry|care) about (?:my |the )?pantry|ignore (?:my |the )?pantry)\b/i;
 
+/**
+ * Fields overridden by the cook's earlier messages in the current chat.
+ * Derived from the thread on screen, so it resets with "Start over" and is
+ * never stored.
+ */
+export function chatOverrides(earlierMessages: readonly string[] | undefined): Set<KitchenProfileField> {
+  const out = new Set<KitchenProfileField>();
+  for (const m of earlierMessages ?? []) for (const f of messageOverrides(m)) out.add(f);
+  return out;
+}
+
 export function messageOverrides(prompt: string): Set<KitchenProfileField> {
   const out = new Set<KitchenProfileField>();
   const text = prompt || '';
@@ -96,7 +112,12 @@ export function messageOverrides(prompt: string): Set<KitchenProfileField> {
  */
 export function cheffyProfileApplicability(
   profile: KitchenProfile,
-  input: { prompt: string; mode: CheffyProfileMode }
+  input: {
+    prompt: string;
+    mode: CheffyProfileMode;
+    /** The cook's own earlier messages in this chat (oldest first). */
+    earlierMessages?: readonly string[];
+  }
 ): CheffyProfileApplicability {
   const relevant: KitchenProfileField[] = [];
   const prompt = input.prompt || '';
@@ -116,10 +137,14 @@ export function cheffyProfileApplicability(
     }
     if (recipeish && profile.pantryFirst) relevant.push('pantryFirst');
   }
-  const overrides = overridesFor(input.mode, prompt);
+  const now = overridesFor(input.mode, prompt);
+  const earlier =
+    input.mode === 'format' ? new Set<KitchenProfileField>() : chatOverrides(input.earlierMessages);
+  const overridden = (f: KitchenProfileField) => now.has(f) || earlier.has(f);
   return {
-    applies: relevant.filter((f) => !overrides.has(f)),
-    overridden: relevant.filter((f) => overrides.has(f))
+    applies: relevant.filter((f) => !overridden(f)),
+    overridden: relevant.filter(overridden),
+    chatOnly: relevant.filter((f) => earlier.has(f) && !now.has(f))
   };
 }
 
@@ -228,18 +253,41 @@ const REMEMBER_TIME = [
 const REMEMBER_SERVINGS = [
   new RegExp(`\\b(?:we(?:'re| are) a (?:family|household) of|household of|family of)\\s+${NUM}\\b`, 'i'),
   new RegExp(`\\b(?:i|we) (?:usually |always |normally )?cook for\\s+${NUM}\\b`, 'i'),
-  new RegExp(`\\bthere (?:are|is) ${NUM} of us\\b`, 'i')
+  new RegExp(`\\bthere (?:are|is) ${NUM} of us\\b`, 'i'),
+  new RegExp(
+    `\\b(?:from now on|going forward|always|usually)\\b[^.!?\\n]{0,30}?\\bfor\\s+${NUM}\\s+(?:people|of us|servings)\\b`,
+    'i'
+  )
 ];
 const REMEMBER_PANTRY =
   /\b(?:i|we) (?:like|prefer|want) (?:to )?(?:use|cook with|cooking with|using) (?:what(?:'s| is| i| we)?|ingredients) (?:i |we )?(?:already )?(?:have|in (?:my|our|the) pantry)\b|\bpantry[- ]first\b|\b(?:use|cook from) (?:my|our) pantry (?:first|when (?:i|we) can)\b/i;
 
+// One-time vs lasting. "Dinner for 6 tonight" is a one-time request: it
+// wins for this chat and is never offered for saving. A lasting statement
+// ("we usually cook for 4", "from now on keep weeknight dinners under 30
+// minutes") can be offered. A one-time marker wins unless the cook also
+// says it's a standing habit.
+const ONE_TIME_MARKER =
+  /\b(?:tonight|today|tomorrow|this (?:time|once|week|weekend|evening|morning|one time|party|occasion)|just (?:this once|for tonight|for today|for now)|for now|for this (?:party|dinner|meal|occasion|recipe)|next (?:week|weekend))\b/i;
+const LASTING_MARKER =
+  /\b(?:always|usually|normally|generally|typically|from now on|going forward|in general|most nights|every (?:night|day|week|weeknight|weekday)|(?:family|household) of)\b/i;
+
+export type PreferenceStatementKind = 'lasting' | 'one-time';
+
+/** `one-time` when the message reads as a request for this occasion only. */
+export function preferenceStatementKind(text: string): PreferenceStatementKind {
+  return ONE_TIME_MARKER.test(text || '') && !LASTING_MARKER.test(text || '') ? 'one-time' : 'lasting';
+}
+
 /**
  * At most one suggestion per supported field, read from what the cook
- * typed. Values outside the profile's bounds are not suggested.
+ * typed. Values outside the profile's bounds are not suggested, and
+ * nothing is suggested for a one-time request.
  */
 export function detectRememberSuggestions(prompt: string): RememberSuggestion[] {
   const text = prompt || '';
   const out: RememberSuggestion[] = [];
+  if (preferenceStatementKind(text) === 'one-time') return out;
   for (const re of REMEMBER_TIME) {
     const m = text.match(re);
     const minutes = m ? sanitizeWeeknightMinutes(Number(m[1])) : undefined;
