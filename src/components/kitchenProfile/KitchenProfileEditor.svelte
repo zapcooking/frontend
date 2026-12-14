@@ -158,7 +158,7 @@
         inputmode="numeric"
         min={WEEKNIGHT_MINUTES_MIN}
         max={WEEKNIGHT_MINUTES_MAX}
-        step="5"
+        step="1"
         placeholder="e.g. 30"
         bind:value={minutes}
         name="weeknightMaxMinutes"

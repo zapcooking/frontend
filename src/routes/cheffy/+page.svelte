@@ -1214,6 +1214,7 @@
             prompt={input.trim() ||
               (detectedIngredients.length ? `I have: ${detectedIngredients.join(', ')}` : '')}
             mode="chat"
+            surpriseMe
           />
         {/if}
         <!-- Input -->

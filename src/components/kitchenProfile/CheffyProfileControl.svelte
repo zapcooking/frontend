@@ -29,10 +29,18 @@
   export let mode: CheffyProfileMode = 'chat';
   /** Tighter layout for the floating messenger. */
   export let compact = false;
+  /**
+   * The page also offers Surprise me, which sends in hungry mode and ignores
+   * the draft, so it gets its own line describing exactly what it sends.
+   */
+  export let surpriseMe = false;
 
   $: visible = $kitchenProfileFlag && Boolean($userPublickey);
   $: empty = isKitchenProfileEmpty($activeKitchenProfile);
   $: applicability = cheffyProfileApplicability($activeKitchenProfile, { prompt, mode });
+  $: surpriseApplies = surpriseMe
+    ? cheffyProfileApplicability($activeKitchenProfile, { prompt: '', mode: 'hungry' }).applies
+    : [];
 
   function describe(field: KitchenProfileField): string {
     return `${KITCHEN_PROFILE_LABELS[field]}: ${formatKitchenProfileValue(field, $activeKitchenProfile[field])}`;
@@ -75,6 +83,15 @@
             Your message takes precedence over: {applicability.overridden
               .map((f) => KITCHEN_PROFILE_LABELS[f])
               .join(', ')}
+          </p>
+        {/if}
+        {#if surpriseMe}
+          <p data-testid="cheffy-profile-surprise">
+            {#if surpriseApplies.length > 0}
+              Surprise me ignores your draft and sends: {surpriseApplies.map(describe).join(' · ')}
+            {:else}
+              Surprise me sends none of your preferences.
+            {/if}
           </p>
         {/if}
       {/if}

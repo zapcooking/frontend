@@ -37,6 +37,35 @@ describe('which saved fields apply to a message', () => {
     expect(r.payload).toBeUndefined();
   });
 
+  it('technique questions with cooking words send nothing (PR #1065 review)', () => {
+    for (const msg of [
+      'How do I cook rice?',
+      'How do I safely reheat dinner?',
+      'How long should I cook chicken thighs?',
+      'Why is my bread dense?',
+      'Can I make the sauce ahead?',
+      'What is the best way to cook salmon?'
+    ]) {
+      const r = payloadFor(msg);
+      expect(r.applies, msg).toEqual([]);
+      expect(r.payload, msg).toBeUndefined();
+    }
+  });
+
+  it('a question that also asks for a recipe or idea still gets preferences', () => {
+    expect(payloadFor('Can you suggest a quick dinner for tonight?').applies).toEqual([
+      'householdServings',
+      'weeknightMaxMinutes',
+      'pantryFirst'
+    ]);
+    expect(payloadFor('What should I make for dinner tonight?').applies).toEqual([
+      'householdServings',
+      'weeknightMaxMinutes',
+      'pantryFirst'
+    ]);
+    expect(payloadFor('How about a dinner recipe?').payload?.householdServings).toBe(4);
+  });
+
   it('format mode never carries preferences', () => {
     expect(payloadFor('Dinner recipe: ...', 'format').payload).toBeUndefined();
   });
@@ -89,6 +118,19 @@ describe('one-off instructions take precedence', () => {
 
   it('shopping intent overrides pantry-first', () => {
     expect(messageOverrides("I'll go shopping, give me a dinner recipe").has('pantryFirst')).toBe(true);
+  });
+
+  it('a duration after "for" is a time, not a head count (PR #1065 review)', () => {
+    const r = payloadFor('Give me a dinner recipe that cooks for 20 minutes');
+    expect(r.overridden).toEqual(['weeknightMaxMinutes']);
+    expect(r.payload).toEqual({ householdServings: 4, pantryFirst: true });
+    for (const msg of ['roast it for 2 hours', 'simmer for about 10 mins', 'bake for 1 h']) {
+      expect(messageOverrides(msg).has('householdServings'), msg).toBe(false);
+    }
+    // Genuine serving counts still override.
+    for (const msg of ['dinner for 4', 'dinner for four tonight', 'dinner for 6 people']) {
+      expect(messageOverrides(msg).has('householdServings'), msg).toBe(true);
+    }
   });
 
   it('unrelated numbers do not override', () => {

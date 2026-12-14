@@ -40,9 +40,14 @@ When, and only when, the cook has turned on "Use my cooking preferences":
 1. The client works out which saved fields apply to *this* message
    (`cheffyProfileApplicability`):
    - servings and pantry-first: recipe or meal requests, including "I have: …" lists and Surprise Me;
-   - the weeknight time limit: messages about dinner, tonight or a weeknight (not Surprise Me);
-   - nothing: cooking questions that aren't recipe requests, and format mode.
-2. Fields the message overrides are dropped: a serving count ("for 6", "serves two"),
+   - the weeknight time limit: recipe requests about dinner, tonight or a weeknight (not Surprise Me);
+   - nothing: format mode, and cooking or technique questions ("How do I cook rice?",
+     "How do I safely reheat dinner?") unless they also ask for a recipe or idea
+     ("Can you suggest a quick dinner?").
+   On `/cheffy` the control also has a separate line for Surprise me, which sends in
+   hungry mode and ignores the draft, so it can show what that button sends.
+2. Fields the message overrides are dropped: a serving count ("for 6", "serves two";
+   "for 20 minutes" is a time, not a serving count),
    a time ("in 45 minutes", "slow cooker"), or shopping intent ("I'll go shopping").
 3. The request carries an optional `kitchenProfile` object with only those fields,
    for example `{ "householdServings": 3, "pantryFirst": true }`. It holds numbers and a

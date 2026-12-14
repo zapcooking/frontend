@@ -39,14 +39,30 @@ export interface CheffyProfileApplicability {
 const RECIPE_REQUEST =
   /\b(recipes?|cook|cooking|make|making|dinners?|suppers?|lunch(?:es)?|breakfasts?|brunch|meals?|dish(?:es)?|ideas?|tonight|suggest|plan|menu|what should (?:i|we) (?:eat|have|make))\b/i;
 const DINNER_REQUEST = /\b(dinners?|suppers?|tonight|weeknights?)\b/i;
+// Technique / how-to questions ("How do I cook rice?", "How do I safely
+// reheat dinner?", "Why is my bread dense?") mention cooking words but
+// aren't asking for a recipe, so they get no preferences…
+const TECHNIQUE_QUESTION =
+  /^\s*(?:how\b|why\b|when\b|is it\b|is this\b|are\b|can (?:i|you)\b|could i\b|should (?:i|we)\b|do (?:i|we|you)\b|does\b|what(?:'s| is| are) (?:the|a|an)\b|what temp)/i;
+// …unless they also ask for a recipe or idea outright ("How about a dinner
+// recipe for tonight?", "Can you suggest a quick dinner?").
+const EXPLICIT_RECIPE_ASK =
+  /\b(?:recipes?|ideas?|suggest(?:ions?)?|recommend(?:ations?)?|meal plan|menu|what (?:should|can|could) (?:i|we) (?:eat|have|make|cook)|give me|make me|how about)\b/i;
+
+function isRecipeRequest(prompt: string): boolean {
+  if (!RECIPE_REQUEST.test(prompt)) return false;
+  return !TECHNIQUE_QUESTION.test(prompt) || EXPLICIT_RECIPE_ASK.test(prompt);
+}
 
 // ── One-off overrides in the message ─────────────────────────────
 
 const NUMBER_WORDS =
   '(?:\\d+|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|a dozen)';
+// A number followed by a time unit is a duration ("cooks for 20 minutes"), not a head count.
+const NOT_TIME_UNIT = '(?!\\s*(?:min|mins|minutes?|hours?|hrs?|h|secs?|seconds?)\\b)';
 const SERVINGS_OVERRIDE = new RegExp(
   [
-    `\\b(?:for|serves?|serving|feeds?|feeding)\\s+(?:about\\s+|around\\s+)?${NUMBER_WORDS}\\b`,
+    `\\b(?:for|serves?|serving|feeds?|feeding)\\s+(?:about\\s+|around\\s+)?${NUMBER_WORDS}\\b${NOT_TIME_UNIT}`,
     `\\b${NUMBER_WORDS}\\s+(?:people|persons|servings|portions|guests|adults|kids)\\b`,
     `\\bjust (?:me|myself)\\b`,
     `\\b(?:for a crowd|for a party|potluck|double (?:the )?batch|meal prep)\\b`
@@ -75,7 +91,8 @@ export function messageOverrides(prompt: string): Set<KitchenProfileField> {
  *   weeknight-dinner time limit stays out.
  * - chat: servings and pantry-first for recipe or meal requests, the time
  *   limit only when the message is about dinner / tonight / a weeknight.
- *   A cooking question ("how long do I boil an egg?") gets nothing.
+ *   A cooking or technique question ("how long do I boil an egg?", "how do
+ *   I cook rice?") gets nothing unless it also asks for a recipe or idea.
  */
 export function cheffyProfileApplicability(
   profile: KitchenProfile,
@@ -86,9 +103,15 @@ export function cheffyProfileApplicability(
   if (input.mode !== 'format') {
     const hungry = input.mode === 'hungry';
     // "I have: eggs, rice" is the ingredient-list request Cheffy already treats as a recipe ask.
-    const recipeish = hungry || RECIPE_REQUEST.test(prompt) || /\bi have:?\s/i.test(prompt);
+    const ingredientList = /\bi have:?\s/i.test(prompt);
+    const recipeish = hungry || ingredientList || isRecipeRequest(prompt);
     if (recipeish && profile.householdServings !== undefined) relevant.push('householdServings');
-    if (!hungry && DINNER_REQUEST.test(prompt) && profile.weeknightMaxMinutes !== undefined) {
+    if (
+      !hungry &&
+      recipeish &&
+      DINNER_REQUEST.test(prompt) &&
+      profile.weeknightMaxMinutes !== undefined
+    ) {
       relevant.push('weeknightMaxMinutes');
     }
     if (recipeish && profile.pantryFirst) relevant.push('pantryFirst');
