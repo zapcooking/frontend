@@ -21,6 +21,7 @@ import { browser } from '$app/environment';
 import { derived, get, writable, type Readable } from 'svelte/store';
 import { userPublickey } from '$lib/nostr';
 import {
+  KITCHEN_PROFILE_FIELDS,
   clearKitchenProfileField,
   emptyKitchenProfile,
   kitchenProfileStorageKey,
@@ -29,6 +30,7 @@ import {
   sameKitchenProfileValue,
   setKitchenProfileField,
   writeKitchenProfile,
+  type KitchenMemoryNote,
   type KitchenMemorySource,
   type KitchenProfile,
   type KitchenProfileField,
@@ -45,6 +47,7 @@ import {
   type KitchenSignals,
   type WeeknightLimitSuggestion
 } from '$lib/kitchenProfile/signals';
+import { pendingAutoMemory, type AutoMemoryField } from '$lib/kitchenProfile/autoMemory';
 import {
   buildCheffyProfilePayload,
   cheffyProfileApplicability,
@@ -115,13 +118,34 @@ export const kitchenProfileMeta: Readable<KitchenProfileMeta> = derived(state, (
 /** The suggestion signal kept for the signed-in account (for the review screen). */
 export const kitchenSignals: Readable<KitchenSignals> = derived(state, ($s) => $s.signals);
 
+// Every write that changes a field bumps that field's revision (per
+// account, this tab). An automatic-memory Undo only applies while the
+// revision it recorded is still current, so an older Undo can never
+// overwrite a newer change, even one that happens to store the same value.
+const revisions = new Map<string, number>();
+function revisionKey(pubkey: string, field: KitchenProfileField): string {
+  return `${pubkey}:${field}`;
+}
+function fieldRevision(pubkey: string, field: KitchenProfileField): number {
+  return revisions.get(revisionKey(pubkey, field)) ?? 0;
+}
+
 function commit(next: KitchenProfile, meta: KitchenProfileMeta): boolean {
-  const { pubkey } = get(state);
+  const { pubkey, profile: before, meta: beforeMeta } = get(state);
   if (!kitchenProfileStorageKey(pubkey)) return false;
   // Write first; if the account changed meanwhile the key is the old one's,
   // and the visible state is only updated for the current account.
   const ok = writeKitchenProfile(storage(), pubkey, next, meta);
   if (!ok) return false;
+  const after = readKitchenMemory(storage(), pubkey);
+  for (const field of KITCHEN_PROFILE_FIELDS) {
+    if (
+      !sameKitchenProfileValue(before[field], after.profile[field]) ||
+      !sameKitchenProfileValue(beforeMeta[field], after.meta[field])
+    ) {
+      revisions.set(revisionKey(pubkey, field), fieldRevision(pubkey, field) + 1);
+    }
+  }
   state.update((s) => (s.pubkey === pubkey ? readState(pubkey) : s));
   return true;
 }
@@ -347,4 +371,193 @@ export function cheffyProfileForRequest(
     shareDietaryGoal: get(cheffySharesDietaryGoal)
   });
   return buildCheffyProfilePayload(profile, applies);
+}
+
+// ── Automatic memory (household size, weeknight dinner limit) ────────
+//
+// On by default while the beta flag is on; the cook can turn it off in
+// My Kitchen → Preferences. Per account, this device. Stored as one small
+// JSON value: `off` when turned off, and whether the one-time note that
+// explains it near the composer was dismissed or has done its job.
+
+const AUTO_PREFIX = 'zc.kitchenProfile.autoMemory.v1:';
+
+interface AutoMemorySettings {
+  off?: true;
+  /** The explanation near the composer: dismissed, or retired by the first automatic save. */
+  introDone?: true;
+}
+
+function autoKey(pubkey: string): string | null {
+  const key = kitchenProfileStorageKey(pubkey);
+  return key ? AUTO_PREFIX + pubkey : null;
+}
+
+function readAutoSettings(pubkey: string): AutoMemorySettings {
+  const key = autoKey(pubkey);
+  if (!key) return {};
+  try {
+    const raw = JSON.parse(storage()?.getItem(key) ?? 'null');
+    if (!raw || typeof raw !== 'object') return {};
+    const out: AutoMemorySettings = {};
+    if (raw.off === true) out.off = true;
+    if (raw.introDone === true) out.introDone = true;
+    return out;
+  } catch {
+    return {};
+  }
+}
+
+const autoState = writable<{ pubkey: string; settings: AutoMemorySettings }>({
+  pubkey: '',
+  settings: {}
+});
+userPublickey.subscribe((pk) => {
+  const pubkey = normalize(pk);
+  autoState.set({ pubkey, settings: readAutoSettings(pubkey) });
+});
+
+function writeAutoSettings(next: AutoMemorySettings): void {
+  const pubkey = normalize(get(userPublickey));
+  const key = autoKey(pubkey);
+  if (!key) return;
+  try {
+    if (next.off || next.introDone) storage()?.setItem(key, JSON.stringify(next));
+    else storage()?.removeItem(key);
+  } catch {
+    // private mode: keep it for this session only
+  }
+  autoState.set({ pubkey, settings: next });
+}
+
+/** The setting itself (for the toggle), regardless of the flag. On unless turned off. */
+export const autoMemorySetting: Readable<boolean> = derived(autoState, ($a) => !$a.settings.off);
+
+/** Automatic memory is running: flag on, signed in, setting on. */
+export const cheffyAutoMemory: Readable<boolean> = derived(
+  [autoState, kitchenProfileFlag],
+  ([$a, $flag]) => $flag && Boolean(kitchenProfileStorageKey($a.pubkey)) && !$a.settings.off
+);
+
+/** Show the one-time explanation near the composer. */
+export const autoMemoryIntroVisible: Readable<boolean> = derived(
+  [autoState, cheffyAutoMemory],
+  ([$a, $on]) => $on && !$a.settings.introDone
+);
+
+export function setAutoMemory(on: boolean): void {
+  const { settings } = get(autoState);
+  const next = { ...settings };
+  if (on) delete next.off;
+  else next.off = true;
+  writeAutoSettings(next);
+}
+
+export function dismissAutoMemoryIntro(): void {
+  writeAutoSettings({ ...get(autoState).settings, introDone: true });
+}
+
+/** One field's saved state: value plus how it was learned. */
+export interface FieldSnapshot {
+  value?: number;
+  note?: KitchenMemoryNote;
+}
+
+export interface AutoMemoryEntry {
+  field: AutoMemoryField;
+  before: FieldSnapshot;
+  after: { value: number; note: KitchenMemoryNote };
+  /** The field's revision right after this save. Undo needs it to still be current. */
+  revision: number;
+}
+
+/** What one message changed, for the inline notice and its Undo. */
+export interface AutoMemoryChange {
+  pubkey: string;
+  entries: AutoMemoryEntry[];
+}
+
+/**
+ * Save what the cook's own message clearly states about household size and
+ * weeknight dinner limits. Runs on the device only; returns null when
+ * nothing changed (off, signed out, nothing clear, or the same as saved).
+ */
+export function rememberFromCheffyMessage(message: string): AutoMemoryChange | null {
+  if (!get(cheffyAutoMemory)) return null;
+  const { pubkey, profile, meta } = get(state);
+  if (!kitchenProfileStorageKey(pubkey)) return null;
+  const pending = pendingAutoMemory(profile, message);
+  if (!pending.length) return null;
+  const note: KitchenMemoryNote = { source: 'cheffy-auto', on: localDay() };
+  let next = profile;
+  const nextMeta = { ...meta };
+  for (const v of pending) {
+    next = setKitchenProfileField(next, v.field, v.value);
+    nextMeta[v.field] = note;
+  }
+  if (!commit(next, nextMeta)) return null;
+  // The first automatic save retires the explanation; the notice takes over.
+  if (!get(autoState).settings.introDone) dismissAutoMemoryIntro();
+  return {
+    pubkey,
+    entries: pending.map((v) => ({
+      field: v.field,
+      before: {
+        ...(profile[v.field] !== undefined ? { value: profile[v.field] as number } : {}),
+        ...(meta[v.field] ? { note: meta[v.field] } : {})
+      },
+      after: { value: v.value, note },
+      revision: fieldRevision(pubkey, v.field)
+    }))
+  };
+}
+
+/** Can this change still be undone? Same account, and nothing changed those fields since. */
+export function canUndoAutoMemory(change: AutoMemoryChange | null): boolean {
+  if (!change) return false;
+  const { pubkey } = get(state);
+  if (pubkey !== change.pubkey) return false;
+  const stored = readKitchenMemory(storage(), pubkey);
+  return change.entries.some((e) => entryIsCurrent(e, pubkey, stored));
+}
+
+function entryIsCurrent(
+  e: AutoMemoryEntry,
+  pubkey: string,
+  stored: { profile: KitchenProfile; meta: KitchenProfileMeta }
+): boolean {
+  return (
+    fieldRevision(pubkey, e.field) === e.revision &&
+    sameKitchenProfileValue(stored.profile[e.field], e.after.value) &&
+    sameKitchenProfileValue(stored.meta[e.field], e.after.note)
+  );
+}
+
+export type UndoAutoMemoryResult = 'undone' | 'stale' | 'failed';
+
+/**
+ * Put back what was saved before this change: the previous value and how
+ * it was learned, or nothing if there was no value. Only fields this
+ * change still owns are touched; a field changed since (by the cook, a
+ * newer message, or another Undo) is left as it is.
+ */
+export function undoAutoMemory(change: AutoMemoryChange): UndoAutoMemoryResult {
+  const { pubkey } = get(state);
+  if (pubkey !== change.pubkey || !kitchenProfileStorageKey(pubkey)) return 'stale';
+  const stored = readKitchenMemory(storage(), pubkey);
+  const current = change.entries.filter((e) => entryIsCurrent(e, pubkey, stored));
+  if (!current.length) return 'stale';
+  let next = stored.profile;
+  const nextMeta = { ...stored.meta };
+  for (const e of current) {
+    if (e.before.value === undefined) {
+      next = clearKitchenProfileField(next, e.field);
+      delete nextMeta[e.field];
+    } else {
+      next = setKitchenProfileField(next, e.field, e.before.value);
+      if (e.before.note) nextMeta[e.field] = e.before.note;
+      else delete nextMeta[e.field];
+    }
+  }
+  return commit(next, nextMeta) ? 'undone' : 'failed';
 }

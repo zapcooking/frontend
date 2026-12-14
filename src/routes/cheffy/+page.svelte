@@ -5,11 +5,17 @@
   import { ndk, userPublickey } from '$lib/nostr';
   import { CHEFFY_TRIAL_LIMIT, CHEFFY_TRIAL_PROMPT_CHARS } from '$lib/cheffyTrial';
   import { loadCheffyTrial } from '$lib/cheffyTrialClient';
-  import { cheffyProfileForRequest, kitchenProfileFlag } from '$lib/stores/kitchenProfile';
+  import {
+    cheffyProfileForRequest,
+    kitchenProfileFlag,
+    rememberFromCheffyMessage,
+    type AutoMemoryChange
+  } from '$lib/stores/kitchenProfile';
   import { parseKetoDinnerRequest, type KetoDinnerAsk } from '$lib/mealplan/ketoDraft/request';
   import KetoDraftHandoffCard from '../../components/kitchenProfile/KetoDraftHandoffCard.svelte';
   import CheffyProfileControl from '../../components/kitchenProfile/CheffyProfileControl.svelte';
   import CheffyRememberCard from '../../components/kitchenProfile/CheffyRememberCard.svelte';
+  import CheffyMemoryNotice from '../../components/kitchenProfile/CheffyMemoryNotice.svelte';
   import { signNip98AuthHeader } from '$lib/nip98';
   import {
     askAboutPhoto,
@@ -155,6 +161,8 @@
   // ── Composer state ───────────────────────────────────────────
   let input = '';
   let conversationAccount = '';
+  // What automatic memory saved from the cook's latest message (notice + Undo).
+  let memoryChange: AutoMemoryChange | null = null;
   $: if (normalizedPk !== conversationAccount) {
     conversationAccount = normalizedPk;
     thread = [];
@@ -163,6 +171,7 @@
     loading = false;
     trialRemaining = null;
     trialAccount = '';
+    memoryChange = null;
   }
   let promptEl: HTMLTextAreaElement;
 
@@ -442,6 +451,13 @@
     if (mode !== 'hungry' && !text) return;
     scanError = '';
 
+    // Automatic memory: only what the cook typed (not a scanned ingredient
+    // list), on this device. A plan-draft message re-sent as chat was
+    // already read the first time.
+    if (mode === 'chat' && !opts.skipPlanDraft) {
+      memoryChange = rememberFromCheffyMessage(content.trim());
+    }
+
     // Cooking preferences beta: "keto-friendly dinners this week" is
     // answered on the device with a planner draft. No API call, no trial
     // message used; "Ask Cheffy in chat instead" sends it normally.
@@ -536,6 +552,7 @@
     detectedIngredients = [];
     scanError = '';
     lastTurn = null;
+    memoryChange = null;
     announce = 'Conversation cleared.';
   }
 
@@ -1258,7 +1275,11 @@
         {/if}
 
         <!-- Cooking preferences beta (renders nothing while the flag is off). -->
-        <CheffyRememberCard message={lastUserMessage} />
+        <CheffyMemoryNotice change={memoryChange} />
+        <CheffyRememberCard
+          message={lastUserMessage}
+          skipFields={memoryChange?.entries.map((e) => e.field) ?? []}
+        />
         <!-- Input -->
         <div class="relative">
           <label for="cheffy-input" class="sr-only">Message Cheffy</label>

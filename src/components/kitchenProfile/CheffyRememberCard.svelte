@@ -27,6 +27,11 @@
 
   /** The cook's most recent message. */
   export let message = '';
+  /**
+   * Fields automatic memory already handled for this message (saved, or
+   * saved and undone). Not offered again here: Undo means "don't save".
+   */
+  export let skipFields: readonly string[] = [];
 
   let dismissedFor: string | null = null;
   let savedLabel: string | null = null;
@@ -39,7 +44,9 @@
   }
   $: offers =
     $kitchenProfileFlag && $userPublickey && message && message !== dismissedFor
-      ? pendingRememberSuggestions($savedKitchenProfile, detectRememberSuggestions(message))
+      ? pendingRememberSuggestions($savedKitchenProfile, detectRememberSuggestions(message)).filter(
+          (s) => !skipFields.includes(s.field)
+        )
       : [];
 
   function save(s: RememberSuggestion) {

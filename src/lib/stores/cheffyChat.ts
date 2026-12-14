@@ -15,7 +15,12 @@ import { ndk, userPublickey } from '$lib/nostr';
 import { signNip98AuthHeader } from '$lib/nip98';
 import { CHEFFY_TRIAL_LIMIT } from '$lib/cheffyTrial';
 import { loadCheffyTrial } from '$lib/cheffyTrialClient';
-import { cheffyProfileForRequest, kitchenProfileFlag } from '$lib/stores/kitchenProfile';
+import {
+  cheffyProfileForRequest,
+  kitchenProfileFlag,
+  rememberFromCheffyMessage,
+  type AutoMemoryChange
+} from '$lib/stores/kitchenProfile';
 import { parseKetoDinnerRequest, type KetoDinnerAsk } from '$lib/mealplan/ketoDraft/request';
 import {
   pickLine,
@@ -80,6 +85,8 @@ export const cheffyStarted = writable(false);
 export const cheffyDraft = writable('');
 /** sr-only live-region status string. */
 export const cheffyAnnounce = writable('');
+/** What automatic memory saved from the cook's latest message (for the notice and Undo). */
+export const cheffyMemoryChange = writable<AutoMemoryChange | null>(null);
 
 const HINT_KEY = 'zapcooking:cheffy-hint-seen';
 /** First-time launcher hint ("Need dinner help?"). Persisted once seen. */
@@ -341,6 +348,12 @@ export async function sendCheffy(
   const text = content.trim();
   if (mode !== 'hungry' && !text) return;
 
+  // Automatic memory: only the cook's own typed message, on this device.
+  // A plan-draft message re-sent as chat was already read the first time.
+  if (mode === 'chat' && !opts.skipPlanDraft) {
+    cheffyMemoryChange.set(rememberFromCheffyMessage(text));
+  }
+
   // Cooking preferences beta: "keto-friendly dinners this week" is answered
   // on the device with a planner draft. No API call, no trial message used.
   const ask =
@@ -570,6 +583,7 @@ export async function retryCheffy() {
 export function startOverCheffy() {
   if (get(cheffyLoading)) return;
   releasePhotoPreviews();
+  cheffyMemoryChange.set(null);
   cheffyThread.set([]);
   cheffyDraft.set('');
   cheffyStarted.set(false);
@@ -592,6 +606,7 @@ userPublickey.subscribe((account) => {
     cheffyThread.set([]);
     cheffyDraft.set('');
     cheffyLoading.set(false);
+    cheffyMemoryChange.set(null);
     lastTurn = null;
   }
   trialAccount = account;

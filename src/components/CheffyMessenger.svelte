@@ -27,6 +27,7 @@
   import {
     cheffyOpen,
     cheffyThread,
+    cheffyMemoryChange,
     cheffyLoading,
     cheffyDraft,
     cheffyAnnounce,
@@ -66,6 +67,7 @@
   import ScanIcon from 'phosphor-svelte/lib/Scan';
   import CheffyProfileControl from './kitchenProfile/CheffyProfileControl.svelte';
   import CheffyRememberCard from './kitchenProfile/CheffyRememberCard.svelte';
+  import CheffyMemoryNotice from './kitchenProfile/CheffyMemoryNotice.svelte';
   import KetoDraftHandoffCard from './kitchenProfile/KetoDraftHandoffCard.svelte';
 
   // ── Membership / sign-in gating (mirrors the /cheffy page) ──────
@@ -752,7 +754,11 @@
             </div>
           {/if}
           <!-- Cooking preferences beta (renders nothing while the flag is off). -->
-          <CheffyRememberCard message={lastUserMessage} />
+          <CheffyMemoryNotice compact change={$cheffyMemoryChange} />
+          <CheffyRememberCard
+            message={lastUserMessage}
+            skipFields={$cheffyMemoryChange?.entries.map((e) => e.field) ?? []}
+          />
           {#if !attachedPhoto}
             <CheffyProfileControl
               compact

@@ -21,10 +21,14 @@ Every field is optional. Code: `src/lib/kitchenProfile/` (pure, unit-tested) and
   the entry.
 - The Cheffy toggle ("Use my cooking preferences") is stored per account as
   `zc.kitchenProfile.cheffyToggle.v1:<hex pubkey>`. It is off by default.
-- There is no relay event, no server copy, no sync and no transcript storage. Nothing is
-  learned automatically: every saved value comes from the cook's own tap (Preferences,
-  "Remember this" or an accepted suggestion). See "Organic memory" below for what is kept
-  alongside the profile.
+- There is no relay event, no server copy, no sync and no transcript storage. Household
+  size and the weeknight dinner limit can be learned automatically from the cook's own
+  Cheffy messages, on the device (see "Automatic memory" below; the cook can turn it off).
+  Everything else comes from the cook's own tap (Preferences, "Remember this" or an
+  accepted suggestion). See "Organic memory" below for what is kept alongside the profile.
+- The automatic-memory setting and its one-time explanation are stored per account as
+  `zc.kitchenProfile.autoMemory.v1:<hex pubkey>` (`{ off?: true, introDone?: true }`;
+  absent = on, explanation not yet retired).
 - **Account switch:** the store rereads synchronously when `userPublickey` changes, so it
   never holds the previous account's values. **Sign-out:** features read an empty
   profile, and saves are refused. The signed-out account's entry stays on the device under
@@ -109,9 +113,52 @@ the view shows:
 Below the list there's **Forget everything**: preferences, notes, picks and the dismissal.
 
 **Stored next to the profile** in the same entry (still `v: 1`; older builds ignore it):
-`meta: { <field>: { source: "preferences" | "cheffy" | "suggestion", on: "YYYY-MM-DD" } }`.
+`meta: { <field>: { source: "preferences" | "cheffy" | "suggestion" | "cheffy-auto", on: "YYYY-MM-DD" } }`.
+Builds from before automatic memory don't know `cheffy-auto`: they drop that note (the
+value stays) and show "Saved before Cheffy kept track…".
 A note exists only for a saved field. It's updated only when the value changes, so
 re-saving the editor unchanged keeps "learned from Cheffy". No message text is stored.
+
+### Automatic memory (household size and weeknight dinner limit)
+
+On by default while the beta flag is on; **Automatically remember cooking preferences**
+under What Cheffy remembers turns it off (per account, this device). Off stops automatic
+saves only: saved entries stay editable and forgettable, and the Remember card keeps
+working as before.
+
+- **Input:** only the text the cook typed and sent, in both `/cheffy` and the floating
+  messenger (one shared store function, `rememberFromCheffyMessage`). Never Cheffy's
+  replies, a scanned ingredient list, Surprise me, photo questions, or a plan-draft message
+  re-sent as chat. Messages over 400 characters (usually pasted text) are skipped. It runs
+  before the request and needs no network.
+- **Fields:** `householdServings` and `weeknightMaxMinutes` only, with the same bounds as
+  the editor. Dietary goals and pantry-first stay on the tap-to-confirm card.
+- **Detector** (`$lib/kitchenProfile/autoMemory.ts`): reuses the Remember card's patterns,
+  then skips any clause that is a question (`?` or a question opening), a hypothetical or
+  condition (if, when, might, maybe…), a negation ("no more than 30 minutes" is a limit,
+  not a negation), past tense, quoted or reported speech, about someone else, without a
+  first-person subject, approximate or a range ("3 or 4", "about 4", "30ish"), or one-time
+  (`preferenceStatementKind`). A head count tied to an occasion ("for 8 on Sundays") is
+  skipped. If a field also appears in a skipped clause, or with two different values, it
+  is left alone. A value equal to the saved one changes nothing (no write, no note).
+- **Stored:** the value and `{ source: "cheffy-auto", on }`. No message text.
+- **Shown:** before the first automatic save, one dismissible line near the composer:
+  "Cheffy can remember how you like to cook. Manage memory." It goes away when dismissed or
+  after the first automatic save. Each change then shows one compact line with the actual
+  value, for example "Updated: cooking for 3 (was 4) · Undo · Manage memory".
+- **Undo** restores the previous value and its note, or removes the entry if there was
+  none. Each field keeps a revision (per account, per tab) that every write bumps; Undo
+  applies only while the revision it recorded is still current and the stored value and
+  note still match, so an older Undo never overwrites a newer change (a later message, an
+  edit in Preferences, another Undo), even one that stored the same value again. The
+  Remember card doesn't re-offer a field automatic memory handled for that message.
+- **Sharing is unchanged:** an automatic save never turns on "Use my cooking preferences"
+  or the separate dietary-goal opt-in.
+- **Planner:** when saved servings or the weeknight limit filled the plan form, the plan
+  preview says so: "Planned for 4 · Weeknight dinners under 30 min." (`plannerProfileSummary`).
+
+Browser walkthrough: `scripts/qa/auto-memory/demo.mjs` (`AUTO_MEMORY_PLAYWRIGHT_MODULE`,
+`AUTO_MEMORY_VIEWPORT=phone`).
 
 ### Suggestion prototype: weeknight time limit
 

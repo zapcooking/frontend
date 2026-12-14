@@ -8,6 +8,8 @@
    * place to change values.
    */
   import {
+    autoMemorySetting,
+    setAutoMemory,
     clearKitchenProfileFieldValue,
     forgetKitchenMemory,
     kitchenProfileMeta,
@@ -48,8 +50,31 @@
       What Cheffy remembers
     </h2>
     <p class="text-xs text-caption">
-      Only what you confirmed. Kept on this device for this account. Cheffy never saves anything
-      on its own, and one-time requests (“for 6 tonight”) are never remembered.
+      Kept on this device for this account. One-time requests (“for 6 tonight”) are never
+      remembered.
+    </p>
+  </div>
+
+  <div class="flex flex-col gap-1" data-testid="auto-memory-setting">
+    <label class="inline-flex items-start gap-2 cursor-pointer">
+      <input
+        type="checkbox"
+        class="mt-0.5"
+        checked={$autoMemorySetting}
+        on:change={(e) => setAutoMemory(e.currentTarget.checked)}
+      />
+      <span class="text-sm" style="color: var(--color-text-primary);">
+        Automatically remember cooking preferences
+      </span>
+    </label>
+    <p class="text-xs text-caption pl-6">
+      {#if $autoMemorySetting}
+        When you tell Cheffy how many you usually cook for or how long weeknight dinners can take,
+        it remembers and shows you, with Undo. Dietary goals are saved only when you ask.
+      {:else}
+        Off. Cheffy offers to remember and saves only when you tap. What’s below stays until you
+        change or forget it.
+      {/if}
     </p>
   </div>
 
