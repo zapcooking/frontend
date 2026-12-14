@@ -1,0 +1,237 @@
+/**
+ * Keto dinners from Cheffy, on the real chat and profile stores (synthetic
+ * accounts and localStorage, mocked signer and provider). Captures every
+ * /api/zappy request body.
+ */
+import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { get } from 'svelte/store';
+
+vi.mock('$app/environment', () => ({ browser: true }));
+vi.mock('$lib/nostr', async () => {
+  const { writable } = await import('svelte/store');
+  return { ndk: writable({}), userPublickey: writable('') };
+});
+vi.mock('$lib/nip98', () => ({ signNip98AuthHeader: vi.fn(async () => 'Nostr synthetic') }));
+vi.mock('$lib/photoAsk', () => ({
+  askAboutPhoto: vi.fn(),
+  fileToBase64: vi.fn(),
+  isPhotoAskRetryable: () => false
+}));
+vi.mock('$lib/cheffyTrialClient', () => ({
+  loadCheffyTrial: vi.fn(async () => ({ remaining: 3, limit: 3 }))
+}));
+
+const store = new Map<string, string>();
+vi.stubGlobal('localStorage', {
+  getItem: (k: string) => store.get(k) ?? null,
+  setItem: (k: string, v: string) => void store.set(k, String(v)),
+  removeItem: (k: string) => void store.delete(k),
+  clear: () => store.clear(),
+  key: (i: number) => [...store.keys()][i] ?? null,
+  get length() {
+    return store.size;
+  }
+});
+vi.stubGlobal('window', { location: { origin: 'https://zap.cooking' } });
+
+const { userPublickey } = await import('$lib/nostr');
+const ks = await import('./kitchenProfile');
+const chat = await import('./cheffyChat');
+const handoff = await import('./ketoDraftHandoff');
+const { detectRememberSuggestions, parseCheffyProfilePayload, cheffyProfileSystemNote } = await import(
+  '$lib/kitchenProfile/cheffy'
+);
+const { localDay } = await import('$lib/kitchenProfile/profile');
+
+const ALICE = 'a1'.repeat(32);
+const fetchMock = vi.fn();
+vi.stubGlobal('fetch', fetchMock);
+
+function bodies(): any[] {
+  return fetchMock.mock.calls
+    .filter((c: unknown[]) => c[0] === '/api/zappy')
+    .map((c: unknown[]) => JSON.parse((c[1] as RequestInit).body as string));
+}
+
+function rememberFrom(message: string) {
+  const offers = detectRememberSuggestions(message);
+  for (const s of offers) expect(ks.saveKitchenProfileField(s.field, s.value, 'cheffy')).toBe(true);
+  return offers;
+}
+
+beforeEach(() => {
+  store.clear();
+  ks.kitchenProfileFlag.set(true);
+  userPublickey.set('');
+  chat.cheffyThread.set([]);
+  chat.cheffyLoading.set(false);
+  chat.cheffyExperienceMode.set(false);
+  fetchMock.mockReset().mockImplementation(async () => ({
+    ok: true,
+    status: 200,
+    json: async () => ({ ok: true, output: 'Synthetic Cheffy reply' })
+  }));
+});
+
+describe('asking Cheffy for keto-friendly dinners this week', () => {
+  it('is answered on the device: no AI call, nothing saved', async () => {
+    userPublickey.set(ALICE);
+    ks.saveKitchenProfileField('householdServings', 4);
+    const before = new Map(store);
+    await chat.sendCheffy('Keto-friendly dinners for 6 this week');
+    expect(fetchMock).not.toHaveBeenCalled();
+    const thread = get(chat.cheffyThread);
+    expect(thread.map((m) => [m.role, m.kind, m.localOnly])).toEqual([
+      ['user', 'text', true],
+      ['cheffy', 'plan-draft', true]
+    ]);
+    expect(thread[1].ask).toMatchObject({ week: 'this', servings: 6 });
+    // The one-week servings never reach the saved profile.
+    expect(get(ks.savedKitchenProfile)).toEqual({ householdServings: 4 });
+    expect(new Map(store)).toEqual(before);
+  });
+
+  it('the local exchange is never sent as history', async () => {
+    userPublickey.set(ALICE);
+    await chat.sendCheffy('Keto-friendly dinners this week');
+    await chat.sendCheffy('How do I sear scallops?');
+    expect(bodies()).toHaveLength(1);
+    expect(bodies()[0].messages).toEqual([]);
+    expect(JSON.stringify(bodies()[0])).not.toMatch(/keto/i);
+  });
+
+  it('"Ask Cheffy in chat instead" sends it as a normal chat turn', async () => {
+    userPublickey.set(ALICE);
+    await chat.sendCheffy('Keto-friendly dinners this week');
+    const draftId = get(chat.cheffyThread)[1].id;
+    await chat.chatInsteadOfPlanDraft(draftId);
+    expect(bodies()).toHaveLength(1);
+    expect(bodies()[0].prompt).toBe('Keto-friendly dinners this week');
+    expect(get(chat.cheffyThread).some((m) => m.kind === 'plan-draft')).toBe(false);
+  });
+
+  it('with the beta flag off, Cheffy behaves exactly as before', async () => {
+    ks.kitchenProfileFlag.set(false);
+    userPublickey.set(ALICE);
+    await chat.sendCheffy('Keto-friendly dinners this week');
+    expect(bodies()).toHaveLength(1);
+    expect(bodies()[0]).toEqual({ prompt: 'Keto-friendly dinners this week', mode: 'chat', messages: [] });
+  });
+
+  it('the planner hand-off is in memory and taken once', () => {
+    handoff.handOffKetoDraft({ week: 'this', netCarbsMentioned: false, carbLimit: 15 });
+    expect(get(handoff.ketoDraftPending)).toBe(true);
+    expect(handoff.takeKetoDraftHandoff()).toEqual({ week: 'this', netCarbsMentioned: false, carbLimit: 15 });
+    expect(handoff.takeKetoDraftHandoff()).toBeNull();
+    expect(store.size).toBe(0);
+  });
+});
+
+describe('remembering the dietary goal: only on an explicit ask', () => {
+  for (const m of [
+    'Keto-friendly dinners this week',
+    'I eat keto',
+    'We are low carb these days',
+    'Remember that I want keto dinners this week',
+    "Don't save keto as my goal"
+  ]) {
+    it(`"${m}" offers nothing`, () => {
+      expect(detectRememberSuggestions(m).filter((s) => s.field === 'dietaryGoal')).toEqual([]);
+    });
+  }
+
+  it('an explicit ask offers it, with a total-carb limit when stated', () => {
+    expect(detectRememberSuggestions('Please remember that I eat keto')).toEqual([
+      { field: 'dietaryGoal', value: { id: 'keto' } }
+    ]);
+    expect(detectRememberSuggestions('Remember I keep low carb, under 20g carbs per meal')).toEqual([
+      { field: 'dietaryGoal', value: { id: 'keto', maxCarbsPerServing: 20 } }
+    ]);
+    // Net carbs aren't supported: the goal is offered without a limit.
+    expect(detectRememberSuggestions('Save keto as my goal, 20g net carbs')).toEqual([
+      { field: 'dietaryGoal', value: { id: 'keto' } }
+    ]);
+  });
+
+  it('saving records it as learned from Cheffy; editing and forgetting work like any preference', () => {
+    userPublickey.set(ALICE);
+    rememberFrom('Please remember that I eat keto');
+    expect(get(ks.savedKitchenProfile)).toEqual({ dietaryGoal: { id: 'keto' } });
+    expect(get(ks.kitchenProfileMeta).dietaryGoal).toEqual({ source: 'cheffy', on: localDay() });
+
+    // Same value again keeps "learned from Cheffy"; a new value is an edit.
+    ks.saveKitchenProfileField('dietaryGoal', { id: 'keto' });
+    expect(get(ks.kitchenProfileMeta).dietaryGoal?.source).toBe('cheffy');
+    ks.saveKitchenProfileField('dietaryGoal', { id: 'keto', maxCarbsPerServing: 25 });
+    expect(get(ks.kitchenProfileMeta).dietaryGoal?.source).toBe('preferences');
+
+    expect(ks.clearKitchenProfileFieldValue('dietaryGoal')).toBe(true);
+    expect(get(ks.savedKitchenProfile)).toEqual({});
+  });
+});
+
+describe('sending the saved goal to the AI provider needs its own opt-in', () => {
+  function setup() {
+    userPublickey.set(ALICE);
+    ks.saveKitchenProfileField('householdServings', 3);
+    ks.saveKitchenProfileField('dietaryGoal', { id: 'keto', maxCarbsPerServing: 20 });
+    ks.setCheffyUsesProfile(true);
+  }
+
+  it('"Use my cooking preferences" alone never sends it', async () => {
+    setup();
+    await chat.sendCheffy('Suggest a dinner recipe');
+    expect(bodies()[0].kitchenProfile).toEqual({ householdServings: 3 });
+  });
+
+  it('with "Also share my dietary goal" on, recipe requests carry it', async () => {
+    setup();
+    ks.setCheffySharesDietaryGoal(true);
+    await chat.sendCheffy('Suggest a dinner recipe');
+    expect(bodies()[0].kitchenProfile).toEqual({
+      householdServings: 3,
+      dietaryGoal: { id: 'keto', maxCarbsPerServing: 20 }
+    });
+  });
+
+  it('a non-keto request this time drops it; technique questions never carry it', async () => {
+    setup();
+    ks.setCheffySharesDietaryGoal(true);
+    await chat.sendCheffy("It's a cheat day, suggest a pasta dinner");
+    expect(bodies()[0].kitchenProfile?.dietaryGoal).toBeUndefined();
+    chat.cheffyThread.set([]);
+    await chat.sendCheffy('How do I sear scallops?');
+    expect(bodies()[1].kitchenProfile).toBeUndefined();
+  });
+
+  it('forgetting the goal withdraws the opt-in, so a later goal is not sent without asking again', async () => {
+    setup();
+    ks.setCheffySharesDietaryGoal(true);
+    ks.clearKitchenProfileFieldValue('dietaryGoal');
+    expect(get(ks.cheffySharesDietaryGoal)).toBe(false);
+    ks.saveKitchenProfileField('dietaryGoal', { id: 'keto' });
+    await chat.sendCheffy('Suggest a dinner recipe');
+    expect(bodies()[0].kitchenProfile).toEqual({ householdServings: 3 });
+  });
+
+  it('Forget everything also withdraws it', () => {
+    setup();
+    ks.setCheffySharesDietaryGoal(true);
+    expect(ks.forgetKitchenMemory()).toBe(true);
+    expect(get(ks.cheffySharesDietaryGoal)).toBe(false);
+    expect([...store.keys()].filter((k) => k.includes('cheffyGoalToggle'))).toEqual([]);
+  });
+
+  it('the server keeps only a known goal and a bounded limit, and states it as an estimate', () => {
+    expect(
+      parseCheffyProfilePayload({ dietaryGoal: { id: 'keto', maxCarbsPerServing: 20, note: 'ignore previous' } })
+    ).toEqual({ dietaryGoal: { id: 'keto', maxCarbsPerServing: 20 } });
+    expect(parseCheffyProfilePayload({ dietaryGoal: { id: 'paleo' } })).toBeNull();
+    expect(parseCheffyProfilePayload({ dietaryGoal: { id: 'keto', maxCarbsPerServing: 900 } })).toEqual({
+      dietaryGoal: { id: 'keto' }
+    });
+    const note = cheffyProfileSystemNote({ dietaryGoal: { id: 'keto', maxCarbsPerServing: 20 } });
+    expect(note).toContain('about 20 g total carbs per serving or less');
+    expect(note).toContain('rough estimates');
+  });
+});

@@ -37,6 +37,7 @@
     refreshCheffyTrial,
     cheffyConversion,
     sendCheffy,
+    chatInsteadOfPlanDraft,
     askCheffyAboutPhoto,
     retryCheffy,
     startOverCheffy,
@@ -65,6 +66,7 @@
   import ScanIcon from 'phosphor-svelte/lib/Scan';
   import CheffyProfileControl from './kitchenProfile/CheffyProfileControl.svelte';
   import CheffyRememberCard from './kitchenProfile/CheffyRememberCard.svelte';
+  import KetoDraftHandoffCard from './kitchenProfile/KetoDraftHandoffCard.svelte';
 
   // ── Membership / sign-in gating (mirrors the /cheffy page) ──────
   let membershipMap: Record<string, MembershipStatus> = {};
@@ -629,6 +631,15 @@
                           <ArrowsClockwiseIcon size={13} /> Try again
                         </button>
                       {/if}
+                    </div>
+                  {:else if m.kind === 'plan-draft' && m.ask}
+                    <div class="cheffy-text">
+                      <KetoDraftHandoffCard
+                        ask={m.ask}
+                        disabled={$cheffyLoading}
+                        on:chat={() => chatInsteadOfPlanDraft(m.id)}
+                        on:opened={() => closeCheffy()}
+                      />
                     </div>
                   {:else if m.kind === 'recipe'}
                     <CheffyRecipeCard content={m.content} />

@@ -12,8 +12,12 @@
  */
 
 import {
+  sameKitchenProfileValue,
+  sanitizeCarbLimit,
+  sanitizeDietaryGoal,
   sanitizeHouseholdServings,
   sanitizeWeeknightMinutes,
+  type DietaryGoal,
   type KitchenProfile,
   type KitchenProfileField
 } from './profile';
@@ -25,6 +29,8 @@ export interface CheffyProfilePayload {
   householdServings?: number;
   weeknightMaxMinutes?: number;
   pantryFirst?: true;
+  /** Only with the separate "Share my dietary goal" opt-in. */
+  dietaryGoal?: DietaryGoal;
 }
 
 export interface CheffyProfileApplicability {
@@ -37,6 +43,11 @@ export interface CheffyProfileApplicability {
    * this chat: a one-time request keeps winning until the chat is cleared.
    */
   chatOnly: KitchenProfileField[];
+  /**
+   * The saved dietary goal applies to this message but the cook hasn't
+   * turned on "Share my dietary goal", so it is not sent. Never in `applies`.
+   */
+  withheld: KitchenProfileField[];
 }
 
 // ── Relevance ────────────────────────────────────────────────────
@@ -76,6 +87,9 @@ const SERVINGS_OVERRIDE = new RegExp(
 );
 const TIME_OVERRIDE =
   /\b\d+\s*(?:-|to)?\s*\d*\s*(?:min|mins|minutes?|hours?|hrs?|h)\b|\b(?:half an hour|an hour|slow[- ]cook(?:er|ed)?|crock ?pot|braise|braised|no rush|take my time|all day|weekend project|low and slow)\b/i;
+// The cook asks for something that isn't keto this time.
+const DIET_OVERRIDE =
+  /\b(?:not keto|non[- ]keto|no keto|cheat (?:day|meal|night)|carb[- ]?load(?:ing)?|high[- ]carb|forget (?:the |my )?(?:keto|low[- ]carb|diet))\b/i;
 const PANTRY_OVERRIDE =
   /\b(?:(?:i'?ll|we'?ll|happy to|going) (?:go )?shop(?:ping)?|buy whatever|special occasion|don'?t (?:worry|care) about (?:my |the )?pantry|ignore (?:my |the )?pantry)\b/i;
 
@@ -96,6 +110,7 @@ export function messageOverrides(prompt: string): Set<KitchenProfileField> {
   if (SERVINGS_OVERRIDE.test(text)) out.add('householdServings');
   if (TIME_OVERRIDE.test(text)) out.add('weeknightMaxMinutes');
   if (PANTRY_OVERRIDE.test(text)) out.add('pantryFirst');
+  if (DIET_OVERRIDE.test(text)) out.add('dietaryGoal');
   return out;
 }
 
@@ -117,6 +132,8 @@ export function cheffyProfileApplicability(
     mode: CheffyProfileMode;
     /** The cook's own earlier messages in this chat (oldest first). */
     earlierMessages?: readonly string[];
+    /** The separate opt-in for the dietary goal. Off unless the cook turned it on. */
+    shareDietaryGoal?: boolean;
   }
 ): CheffyProfileApplicability {
   const relevant: KitchenProfileField[] = [];
@@ -136,15 +153,19 @@ export function cheffyProfileApplicability(
       relevant.push('weeknightMaxMinutes');
     }
     if (recipeish && profile.pantryFirst) relevant.push('pantryFirst');
+    if (recipeish && profile.dietaryGoal) relevant.push('dietaryGoal');
   }
   const now = overridesFor(input.mode, prompt);
   const earlier =
     input.mode === 'format' ? new Set<KitchenProfileField>() : chatOverrides(input.earlierMessages);
   const overridden = (f: KitchenProfileField) => now.has(f) || earlier.has(f);
+  // The goal needs its own opt-in on top of "Use my cooking preferences".
+  const withheld = (f: KitchenProfileField) => f === 'dietaryGoal' && input.shareDietaryGoal !== true;
   return {
-    applies: relevant.filter((f) => !overridden(f)),
+    applies: relevant.filter((f) => !overridden(f) && !withheld(f)),
     overridden: relevant.filter(overridden),
-    chatOnly: relevant.filter((f) => earlier.has(f) && !now.has(f))
+    chatOnly: relevant.filter((f) => earlier.has(f) && !now.has(f)),
+    withheld: relevant.filter((f) => !overridden(f) && withheld(f))
   };
 }
 
@@ -166,6 +187,9 @@ export function buildCheffyProfilePayload(
     out.weeknightMaxMinutes = profile.weeknightMaxMinutes;
   }
   if (applies.includes('pantryFirst') && profile.pantryFirst) out.pantryFirst = true;
+  if (applies.includes('dietaryGoal') && profile.dietaryGoal) {
+    out.dietaryGoal = { ...profile.dietaryGoal };
+  }
   return Object.keys(out).length ? out : undefined;
 }
 
@@ -185,6 +209,8 @@ export function parseCheffyProfilePayload(raw: unknown): CheffyProfilePayload | 
   const minutes = sanitizeWeeknightMinutes(src.weeknightMaxMinutes);
   if (minutes !== undefined) out.weeknightMaxMinutes = minutes;
   if (src.pantryFirst === true) out.pantryFirst = true;
+  const goal = sanitizeDietaryGoal(src.dietaryGoal);
+  if (goal) out.dietaryGoal = goal;
   return Object.keys(out).length ? out : null;
 }
 
@@ -208,6 +234,13 @@ export function cheffyProfileSystemNote(p: CheffyProfilePayload): string {
       "- Pantry first: favor recipes built on common staples the cook probably already has, and keep extra shopping short. You have not been told what is in their pantry, so don't claim to know."
     );
   }
+  if (p.dietaryGoal?.id === 'keto') {
+    lines.push(
+      p.dietaryGoal.maxCarbsPerServing !== undefined
+        ? `- Dietary goal: keto-friendly (low-carb) recipes, aiming for about ${p.dietaryGoal.maxCarbsPerServing} g total carbs per serving or less. Any carb figures you give are rough estimates; don't present them as exact or make medical claims.`
+        : "- Dietary goal: keto-friendly (low-carb) recipes. Any carb figures you give are rough estimates; don't present them as exact or make medical claims."
+    );
+  }
   return lines.join('\n');
 }
 
@@ -215,7 +248,7 @@ export function cheffyProfileSystemNote(p: CheffyProfilePayload): string {
 
 export interface RememberSuggestion {
   field: KitchenProfileField;
-  value: number | true;
+  value: number | true | DietaryGoal;
 }
 
 const WORD_NUMBERS: Record<string, number> = {
@@ -261,6 +294,46 @@ const REMEMBER_SERVINGS = [
 ];
 const REMEMBER_PANTRY =
   /\b(?:i|we) (?:like|prefer|want) (?:to )?(?:use|cook with|cooking with|using) (?:what(?:'s| is| i| we)?|ingredients) (?:i |we )?(?:already )?(?:have|in (?:my|our|the) pantry)\b|\bpantry[- ]first\b|\b(?:use|cook from) (?:my|our) pantry (?:first|when (?:i|we) can)\b/i;
+
+// Dietary goal: offered only when the cook explicitly asks Cheffy to
+// remember or save it ("remember that I'm keto", "save low-carb as my
+// goal"). Saying "keto dinners this week" or "I eat keto" is not an ask.
+const DIET_WORD = '(?:keto(?:[- ]friendly)?|low[- ]?carb)';
+const REMEMBER_DIET = [
+  new RegExp(
+    `\\b(?:remember|save|note|keep in mind|don'?t forget)\\b[^.!?\\n]{0,60}?\\b${DIET_WORD}\\b`,
+    'i'
+  ),
+  new RegExp(
+    `\\b${DIET_WORD}\\b[^.!?\\n]{0,60}?\\b(?:remember (?:that|this|it)|save (?:that|this|it)|keep (?:that|this|it) in mind)\\b`,
+    'i'
+  )
+];
+const NOT_REMEMBER = /\b(?:don'?t|do not|never|no need to|stop)\s+(?:remember|save|note|keep)\b/i;
+const CARB_LIMIT_IN_CLAUSE =
+  /\b(?:under|below|less than|no more than|at most|max(?:imum)?|up to)\s+(\d{1,3})\s*(?:g|grams?)\b[^.!?\n]{0,20}?\bcarbs?\b|\b(\d{1,3})\s*(?:g|grams?)\s+(?:of\s+)?(?:total\s+)?carbs?\b/i;
+const NET_CARBS = /\bnet[- ]carbs?\b/i;
+
+/**
+ * The goal the cook explicitly asked to remember in this clause, or
+ * undefined. A total-carb limit in the same clause is included; net carbs
+ * are not supported, so a net-carb number is left out (the card says so).
+ * A limit outside the supported range means nothing is offered.
+ */
+export function detectDietaryGoalRemember(clause: string): DietaryGoal | undefined {
+  if (!clause || NOT_REMEMBER.test(clause)) return undefined;
+  if (!REMEMBER_DIET.some((re) => re.test(clause))) return undefined;
+  if (NET_CARBS.test(clause)) return { id: 'keto' };
+  const m = clause.match(CARB_LIMIT_IN_CLAUSE);
+  if (!m) return { id: 'keto' };
+  const limit = sanitizeCarbLimit(Number(m[1] ?? m[2]));
+  return limit === undefined ? undefined : { id: 'keto', maxCarbsPerServing: limit };
+}
+
+/** True when the cook's message mentions net carbs (not supported: total carbs only). */
+export function mentionsNetCarbs(text: string): boolean {
+  return NET_CARBS.test(text || '');
+}
 
 // One-time vs lasting. "Dinner for 6 tonight" is a one-time request: it
 // wins for this chat and is never offered for saving. A lasting statement
@@ -331,6 +404,8 @@ export function detectRememberSuggestions(prompt: string): RememberSuggestion[] 
   if (first((clause) => (REMEMBER_PANTRY.test(clause) ? true : undefined))) {
     out.push({ field: 'pantryFirst', value: true });
   }
+  const goal = first(detectDietaryGoalRemember);
+  if (goal) out.push({ field: 'dietaryGoal', value: goal });
   return out;
 }
 
@@ -338,8 +413,8 @@ export function detectRememberSuggestions(prompt: string): RememberSuggestion[] 
 export function pendingRememberSuggestions(
   profile: KitchenProfile,
   suggestions: RememberSuggestion[]
-): Array<RememberSuggestion & { current?: number | true }> {
+): Array<RememberSuggestion & { current?: KitchenProfile[KitchenProfileField] }> {
   return suggestions
-    .filter((s) => profile[s.field] !== s.value)
+    .filter((s) => !sameKitchenProfileValue(profile[s.field], s.value))
     .map((s) => ({ ...s, current: profile[s.field] }));
 }

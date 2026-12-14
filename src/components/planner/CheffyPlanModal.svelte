@@ -58,6 +58,7 @@
   import { pantryStore, pantryItems, pantryInitialized } from '$lib/stores/pantryStore';
   import { THINKING_LINES, pickLine } from '$lib/cheffy';
   import { activeKitchenProfile } from '$lib/stores/kitchenProfile';
+  import { formatDietaryGoal } from '$lib/kitchenProfile/profile';
   import {
     maxMinutesForSelection,
     plannerDefaultsFromProfile,
@@ -632,6 +633,22 @@
               <a href="/my-kitchen/preferences" class="underline" on:click={close}>Edit preferences</a>
             </p>
           {/if}
+        </div>
+      {/if}
+
+      {#if $activeKitchenProfile.dietaryGoal && !styles.includes('keto')}
+        <!-- Cooking preferences beta: a saved dietary goal is never sent on
+             its own. The cook adds it to this plan with a tap, which turns
+             on the existing Keto chip (the carb limit itself isn't sent). -->
+        <div class="text-xs text-caption flex flex-wrap items-center gap-x-2" data-testid="planner-goal-ask">
+          <span>
+            You saved a dietary goal ({formatDietaryGoal($activeKitchenProfile.dietaryGoal)}). It isn’t
+            used here unless you add it, and adding it sends “Keto” to our AI provider (OpenAI) with this
+            plan.
+          </span>
+          <button type="button" class="underline font-medium" on:click={() => toggleStyle('keto')}>
+            Add it to this plan
+          </button>
         </div>
       {/if}
 

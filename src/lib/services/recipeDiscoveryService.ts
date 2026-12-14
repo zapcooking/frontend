@@ -40,6 +40,12 @@ const META_TAG_SKIP = new Set([RECIPE_TAG_PREFIX_NEW, RECIPE_TAG_PREFIX_LEGACY])
 
 export interface DiscoveredRecipe extends RecipeCandidate {
   image?: string;
+  /**
+   * Recipe markdown as discovered, device-only. Used to check that a
+   * Nourish estimate was made for this version (content hash). Never put
+   * on the wire: `toWireCandidate` copies named fields only.
+   */
+  content?: string;
 }
 
 function hasValidRecipeMarkdown(content: string | undefined): boolean {
@@ -127,6 +133,7 @@ export function candidateFromEvent(event: NDKEvent): DiscoveredRecipe | null {
     ingredients: ingredientsFromEvent(event),
     image: tagValue(event, 'image')
   };
+  if (event.content) candidate.content = event.content;
   const prep = tagValue(event, 'prep_time') || details?.prepTime || undefined;
   const cook = tagValue(event, 'cook_time') || details?.cookTime || undefined;
   const servings = tagValue(event, 'servings') || details?.servings || undefined;
@@ -158,6 +165,7 @@ export function candidateFromCached(recipe: CachedRecipe): DiscoveredRecipe | nu
     ingredients,
     image: recipe.image
   };
+  if (recipe.content) candidate.content = recipe.content;
   const prep = recipe.prepTime || details?.prepTime || undefined;
   const cook = recipe.cookTime || details?.cookTime || undefined;
   const servings = recipe.servings || details?.servings || undefined;

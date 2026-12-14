@@ -35,10 +35,14 @@
   import RecipePickerModal from '../../../components/RecipePickerModal.svelte';
   import CheffyPlanModal from '../../../components/planner/CheffyPlanModal.svelte';
   import WeeknightLimitSuggestion from '../../../components/kitchenProfile/WeeknightLimitSuggestion.svelte';
+  import KetoDinnerDraftModal from '../../../components/planner/KetoDinnerDraftModal.svelte';
   import {
+    kitchenProfileFlag,
     recordDeliberateDinnerPick,
     withdrawDeliberateDinnerPick
   } from '$lib/stores/kitchenProfile';
+  import { ketoDraftPending, takeKetoDraftHandoff } from '$lib/stores/ketoDraftHandoff';
+  import type { KetoDinnerAsk } from '$lib/mealplan/ketoDraft/request';
   import { groceryStore } from '$lib/stores/groceryStore';
   import {
     collectWeekRecipeOccurrences,
@@ -351,6 +355,19 @@
   onDestroy(() => {
     plannerStore.saveNow();
   });
+
+  // Cooking preferences beta: a keto dinner draft handed off from Cheffy
+  // (in memory, never in the URL). Also works when the planner is already
+  // open and the floating messenger hands one off.
+  let ketoDraftOpen = false;
+  let ketoDraftAsk: KetoDinnerAsk | null = null;
+  $: if ($ketoDraftPending && $userPublickey) {
+    const ask = takeKetoDraftHandoff();
+    if (ask && $kitchenProfileFlag) {
+      ketoDraftAsk = ask;
+      ketoDraftOpen = true;
+    }
+  }
 </script>
 
 <svelte:head>
@@ -722,6 +739,14 @@
   {initialPrioritizePantry}
   on:close={() => {
     initialPrioritizePantry = false;
+  }}
+/>
+
+<KetoDinnerDraftModal
+  bind:open={ketoDraftOpen}
+  ask={ketoDraftAsk}
+  on:close={() => {
+    ketoDraftAsk = null;
   }}
 />
 

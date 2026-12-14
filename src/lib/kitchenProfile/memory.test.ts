@@ -71,11 +71,14 @@ describe('"What Cheffy remembers" copy', () => {
 
   it('every field has a scope', () => {
     expect(Object.keys(KITCHEN_PROFILE_SCOPES).sort()).toEqual([
+      'dietaryGoal',
       'householdServings',
       'pantryFirst',
       'weeknightMaxMinutes'
     ]);
     expect(KITCHEN_PROFILE_SCOPES.pantryFirst).toMatch(/pantry list is never sent/);
+    expect(KITCHEN_PROFILE_SCOPES.dietaryGoal).toMatch(/Share my dietary goal/);
+    expect(KITCHEN_PROFILE_SCOPES.dietaryGoal).toMatch(/not net carbs/);
   });
 });
 

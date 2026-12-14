@@ -117,3 +117,28 @@ describe('per-account device storage', () => {
     expect(writeKitchenProfile(throwing, A, { householdServings: 2 })).toBe(false);
   });
 });
+
+describe('dietary goal (keto dinner drafts)', () => {
+  it('keeps only a known goal and an in-range total-carb limit', async () => {
+    const { sanitizeKitchenProfile, formatKitchenProfileValue } = await import('./profile');
+    expect(sanitizeKitchenProfile({ dietaryGoal: { id: 'keto', maxCarbsPerServing: 20 } })).toEqual({
+      dietaryGoal: { id: 'keto', maxCarbsPerServing: 20 }
+    });
+    expect(sanitizeKitchenProfile({ dietaryGoal: { id: 'keto', maxCarbsPerServing: 3, netCarbs: 10 } })).toEqual({
+      dietaryGoal: { id: 'keto' }
+    });
+    expect(sanitizeKitchenProfile({ dietaryGoal: { id: 'carnivore' } })).toEqual({});
+    expect(sanitizeKitchenProfile({ dietaryGoal: 'keto' })).toEqual({});
+    expect(formatKitchenProfileValue('dietaryGoal', { id: 'keto', maxCarbsPerServing: 20 })).toBe(
+      'Keto-friendly, under 20 g total carbs per serving'
+    );
+  });
+
+  it('entries written before the goal existed still read the same', async () => {
+    const { readKitchenMemory } = await import('./profile');
+    const pk = 'ab'.repeat(32);
+    const mem = new Map([[`zc.kitchenProfile.v1:${pk}`, JSON.stringify({ v: 1, profile: { householdServings: 2 } })]]);
+    const storage = { getItem: (k: string) => mem.get(k) ?? null, setItem: () => {}, removeItem: () => {} };
+    expect(readKitchenMemory(storage, pk)).toEqual({ profile: { householdServings: 2 }, meta: {} });
+  });
+});
