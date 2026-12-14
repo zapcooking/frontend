@@ -27,9 +27,10 @@ Every field is optional. Code: `src/lib/kitchenProfile/` (pure, unit-tested) and
   never holds the previous account's values. **Sign-out:** features read an empty
   profile, and saves are refused. The signed-out account's entry stays on the device under
   its own key, so it is there when that account signs back in. Explicit logout does not
-  delete it (see open question 1 in the PR).
-- The Meal Planner and Nourish use the profile entirely on the device (form defaults and
-  display math). They send nothing new.
+  delete it. Cooks remove it with the clear controls in My Kitchen → Preferences.
+- The Meal Planner and Nourish use the profile entirely on the device (form defaults, local
+  ranking and display math). They send nothing new. In particular, the saved pantry-first
+  preference never sends pantry names.
 
 ## What Cheffy sends to the current provider
 
@@ -70,19 +71,24 @@ Nothing else is recognized: no diets, health conditions or other traits.
 
 ## Meal Planner
 
-"Plan with Cheffy" prefills Servings, Maximum cooking time and **Use My Pantry** from the
-profile, and shows which values came from it. Anything the cook changes applies to that
-plan only and is never written back. The existing local ranking does the rest
-(`filterRecipeCandidates`: time filter, pantry-match ordering). The meal-plan payload,
-`MealPlanGenerationRequest` and the grocery contract are unchanged.
+"Plan with Cheffy" prefills Servings and Maximum cooking time from the profile and shows
+which values came from it. Anything the cook changes applies to that plan only and is
+never written back. The meal-plan payload and the grocery contract are unchanged.
+Request assembly lives in `src/lib/mealplan/planRequest.ts` (`assemblePlanRequest`).
 
+- **Saved "pantry first" ranks on this device only.** Recipes that use the cook's pantry
+  decide which candidates make the capped list (48) and in what order. The request carries
+  none of it: no `pantryIngredients`, no `prioritizePantry`, no `usePantry` mode, and each
+  candidate's `pantry` match (it names what the cook has) is removed before sending. An
+  empty pantry just means no pantry ranking. It never turns on the Use My Pantry chip.
+  `planRequest.test.ts` checks this through the client, the meal-plan route and the
+  captured provider request.
+- **Use My Pantry (the chip) is the manual, per-plan way to send pantry names.** It works as
+  it always has, and the form now says so when it's on: "Use My Pantry sends your pantry
+  ingredient names to our AI provider (OpenAI) for this plan." That line is shown with or
+  without the beta flag, because it describes existing behavior.
 - The weeknight limit fills the planner's single max-time field, which applies to every
   meal in that plan. The note says so.
-- A profile-sourced "Use My Pantry" never blocks a plan. With an empty pantry it is
-  skipped for that plan, with a note. Turning it on still sends pantry names to the
-  meal-plan model, as the chip always has. This is the existing planner behavior.
-- A profile-sourced pantry chip is not copied into the older device setting
-  `zap.cheffy.planningModes`.
 
 ## Nourish
 

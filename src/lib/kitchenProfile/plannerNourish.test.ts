@@ -6,27 +6,35 @@ import type { NourishMacros } from '$lib/nourish/types';
 
 describe('planner defaults from the profile', () => {
   it('empty profile → the form starts exactly as before', () => {
-    expect(plannerDefaultsFromProfile({})).toEqual({ servings: '', maxMinutes: '', usePantry: false });
-    expect(plannerDefaultsFromProfile(null)).toEqual({ servings: '', maxMinutes: '', usePantry: false });
+    expect(plannerDefaultsFromProfile({})).toEqual({ servings: '', maxMinutes: '', pantryFirst: false });
+    expect(plannerDefaultsFromProfile(null)).toEqual({ servings: '', maxMinutes: '', pantryFirst: false });
   });
 
-  it('prefills servings, max minutes and Use My Pantry', () => {
+  it('prefills servings and max minutes; pantry first is a ranking hint, not the chip', () => {
     expect(
       plannerDefaultsFromProfile({ householdServings: 3, weeknightMaxMinutes: 25, pantryFirst: true })
-    ).toEqual({ servings: '3', maxMinutes: '25', usePantry: true });
+    ).toEqual({ servings: '3', maxMinutes: '25', pantryFirst: true });
+  });
+
+  it('pantry ranking is attributed to preferences until the cook turns on Use My Pantry', () => {
+    const d = plannerDefaultsFromProfile({ pantryFirst: true });
+    expect(plannerFieldsFromProfile(d, { servings: '', maxMinutes: '', manualUsePantry: false })).toEqual([
+      'pantryRanking'
+    ]);
+    expect(plannerFieldsFromProfile(d, { servings: '', maxMinutes: '', manualUsePantry: true })).toEqual([]);
   });
 
   it('a value the cook changed for this plan is no longer attributed to the profile', () => {
     const d = plannerDefaultsFromProfile({ householdServings: 3, weeknightMaxMinutes: 25 });
-    expect(plannerFieldsFromProfile(d, { servings: '3', maxMinutes: '25', usePantry: false })).toEqual([
+    expect(plannerFieldsFromProfile(d, { servings: '3', maxMinutes: '25', manualUsePantry: false })).toEqual([
       'servings',
       'maxMinutes'
     ]);
     // Svelte number inputs hand back numbers once edited.
-    expect(plannerFieldsFromProfile(d, { servings: 6, maxMinutes: 25, usePantry: false })).toEqual([
+    expect(plannerFieldsFromProfile(d, { servings: 6, maxMinutes: 25, manualUsePantry: false })).toEqual([
       'maxMinutes'
     ]);
-    expect(plannerFieldsFromProfile(d, { servings: null, maxMinutes: '', usePantry: false })).toEqual(
+    expect(plannerFieldsFromProfile(d, { servings: null, maxMinutes: '', manualUsePantry: false })).toEqual(
       []
     );
   });
@@ -51,7 +59,7 @@ describe('profile values drive the existing local ranking', () => {
     const d = plannerDefaultsFromProfile({ weeknightMaxMinutes: 25, pantryFirst: true });
     const out = filterRecipeCandidates(candidates, {
       maxMinutes: Number(d.maxMinutes),
-      prioritizePantry: d.usePantry,
+      prioritizePantry: d.pantryFirst,
       mealSlots: ['dinner']
     });
     expect(out.map((c) => c.a)).toEqual(['30023:x:pantry', '30023:x:quick']);

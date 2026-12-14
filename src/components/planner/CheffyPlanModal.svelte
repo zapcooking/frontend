@@ -4,7 +4,7 @@
    * planner. Discovers real Zap Cooking recipes, asks Cheffy to arrange
    * them, then previews before a single plannerStore.applyGeneratedPlan.
    */
-  import { createEventDispatcher, onDestroy, tick } from 'svelte';
+  import { createEventDispatcher, onDestroy } from 'svelte';
   import { get } from 'svelte/store';
   import { goto } from '$app/navigation';
   import { ndk, userPublickey } from '$lib/nostr';
@@ -18,7 +18,6 @@
   import { DAY_KEYS, SLOT_KEYS, type MealPlanDayKey, type MealSlotKey } from '$lib/mealplan/schema';
   import {
     PREFERENCE_STYLES,
-    filterRecipeCandidates,
     occupiedSlotSet,
     parseExcludeIngredientsInput,
     resolveTargetSlots,
@@ -34,7 +33,6 @@
   import {
     PLANNING_MODES,
     familiarCoordinatesFromSources,
-    hasEnabledPlanningMode,
     loadPlanningModes,
     savePlanningModes,
     summarizePlanningModeFeedback,
@@ -55,7 +53,8 @@
     toWireCandidate,
     type DiscoveredRecipe
   } from '$lib/services/recipeDiscoveryService';
-  import { matchRecipeToPantry, weakPantryPlanNote } from '$lib/pantry/matching';
+  import { weakPantryPlanNote } from '$lib/pantry/matching';
+  import { assemblePlanRequest } from '$lib/mealplan/planRequest';
   import { pantryStore, pantryItems, pantryInitialized } from '$lib/stores/pantryStore';
   import { THINKING_LINES, pickLine } from '$lib/cheffy';
   import { activeKitchenProfile } from '$lib/stores/kitchenProfile';
@@ -130,10 +129,6 @@
   // (all '' / false) when the flag is off or no preference is saved, so the
   // form starts exactly as before.
   let profileDefaults: PlannerProfileDefaults = plannerDefaultsFromProfile(null);
-  // "Use My Pantry" is on only because of the saved preference (the cook
-  // hasn't touched that chip for this plan).
-  let pantryFromProfile = false;
-  let profileNote: string | null = null;
 
   const unsubMembership = membershipStatusMap.subscribe((v) => {
     membershipMap = v;
@@ -178,7 +173,7 @@
   $: profileHints = plannerFieldsFromProfile(profileDefaults, {
     servings,
     maxMinutes,
-    usePantry: pantryFromProfile && planningPreferences.usePantry
+    manualUsePantry: planningPreferences.usePantry
   });
 
   function resetForm() {
@@ -199,11 +194,6 @@
     if (initialPrioritizePantry) {
       planningPreferences = { ...planningPreferences, usePantry: true };
     }
-    pantryFromProfile = profileDefaults.usePantry && !planningPreferences.usePantry;
-    if (pantryFromProfile) {
-      planningPreferences = { ...planningPreferences, usePantry: true };
-    }
-    profileNote = null;
     error = null;
     coverageNote = null;
     pantryNote = null;
@@ -245,13 +235,7 @@
 
   function toggleMode(key: PlanningModeKey) {
     planningPreferences = togglePlanningMode(planningPreferences, key);
-    if (key === 'usePantry') pantryFromProfile = false;
-    // Remembered planning modes are a separate, older device setting: a
-    // pantry chip that is on only because of the cooking profile is not
-    // copied into it.
-    savePlanningModes(
-      pantryFromProfile ? { ...planningPreferences, usePantry: false } : planningPreferences
-    );
+    savePlanningModes(planningPreferences);
   }
 
   function numberField(v: string | number | null): number | undefined {
@@ -281,22 +265,12 @@
     return familiarCoordinatesFromSources({ savedAs: saved, plannedAs: planned });
   }
 
+  /** Wire candidates before pantry matching (assemblePlanRequest owns that). */
   function wireCandidates() {
     const attachNourish = planningPreferences.healthy || planningPreferences.highProtein;
     return discovered.map((recipe) => {
-      let wire = toWireCandidate(recipe);
-      if (prioritizePantry && $pantryItems.length > 0) {
-        const match = matchRecipeToPantry(wire.ingredients, $pantryItems);
-        wire.pantry = {
-          matchedCount: match.matchedCount,
-          totalCount: match.totalIngredients,
-          matchRatio: match.matchRatio,
-          matchedIngredients: match.matchedIngredients,
-          missingIngredients: match.missingIngredients
-        };
-      }
-      if (attachNourish) wire = attachCachedNourish(wire);
-      return wire;
+      const wire = toWireCandidate(recipe);
+      return attachNourish ? attachCachedNourish(wire) : wire;
     });
   }
 
@@ -309,56 +283,48 @@
     const familiarCoordinates = planningPreferences.adventurous
       ? collectFamiliarCoordinates()
       : [];
-    const filtered = filterRecipeCandidates(wireCandidates(), {
-      maxMinutes: max && Number.isFinite(max) && max > 0 ? max : undefined,
-      excludeIngredients: parseExcludeIngredientsInput(excludeText),
-      styles,
-      mealSlots,
-      prioritizePantry,
-      planningPreferences,
-      familiarCoordinates: familiarCoordinates.length ? familiarCoordinates : undefined,
-      excludeCoordinates: overrides.excludeCoordinates
-    });
-    if (filtered.length === 0) return null;
-    return {
-      weekId,
-      days,
-      mealSlots,
-      preferences: {
-        styles,
-        maxMinutes: max && Number.isFinite(max) && max > 0 ? max : undefined,
-        servings: serv && Number.isFinite(serv) && serv > 0 ? serv : undefined,
-        excludeIngredients: parseExcludeIngredientsInput(excludeText),
-        notes: notes.trim() || undefined
+    // Pantry rules (manual Use My Pantry sends names; the saved preference
+    // only ranks on this device) live in assemblePlanRequest, unit-tested.
+    const request = assemblePlanRequest({
+      base: {
+        weekId,
+        days,
+        mealSlots,
+        preferences: {
+          styles,
+          maxMinutes: max && Number.isFinite(max) && max > 0 ? max : undefined,
+          servings: serv && Number.isFinite(serv) && serv > 0 ? serv : undefined,
+          excludeIngredients: parseExcludeIngredientsInput(excludeText),
+          notes: notes.trim() || undefined
+        },
+        strategy,
+        familiarCoordinates: familiarCoordinates.length ? familiarCoordinates : undefined,
+        occupiedSlots
       },
-      strategy,
-      planningPreferences: hasEnabledPlanningMode(planningPreferences)
-        ? planningPreferences
-        : undefined,
-      prioritizePantry: prioritizePantry || undefined,
-      pantryIngredients: prioritizePantry
-        ? $pantryItems.map((item) => item.name).slice(0, 80)
-        : undefined,
-      familiarCoordinates: familiarCoordinates.length ? familiarCoordinates : undefined,
-      candidates: filtered,
-      occupiedSlots,
-      ...overrides
-    };
+      candidates: wireCandidates(),
+      planningPreferences,
+      filter: {
+        maxMinutes: max && Number.isFinite(max) && max > 0 ? max : undefined,
+        excludeIngredients: parseExcludeIngredientsInput(excludeText),
+        styles,
+        mealSlots,
+        familiarCoordinates: familiarCoordinates.length ? familiarCoordinates : undefined,
+        excludeCoordinates: overrides.excludeCoordinates
+      },
+      savedPantryFirst: profileDefaults.pantryFirst,
+      pantryItems: $pantryItems
+    });
+    if (!request) return null;
+    return { ...request, ...overrides };
   }
 
   async function generate(opts: { swap?: GeneratedMeal; regenerate?: boolean } = {}) {
     if (readOnly) return;
     error = null;
-    if (pantryFromProfile && planningPreferences.usePantry) {
-      // A saved "pantry first" preference never blocks a plan: with an
-      // empty pantry it simply doesn't apply this time.
-      if (!$pantryInitialized) await pantryStore.load();
-      if ($pantryItems.length === 0) {
-        planningPreferences = { ...planningPreferences, usePantry: false };
-        pantryFromProfile = false;
-        profileNote = 'Your pantry is empty, so this plan skips your pantry-first preference.';
-        await tick();
-      }
+    // Saved "pantry first" ranks on this device, so it needs the pantry
+    // loaded; an empty pantry just means no pantry ranking (never an error).
+    if (profileDefaults.pantryFirst && !prioritizePantry && !$pantryInitialized) {
+      await pantryStore.load();
     }
     if (prioritizePantry) {
       if (!$pantryInitialized) {
@@ -572,9 +538,6 @@
     {#if coverageNote}
       <p class="text-sm text-caption">{coverageNote}</p>
     {/if}
-    {#if profileNote}
-      <p class="text-sm text-caption">{profileNote}</p>
-    {/if}
     {#if pantryNote}
       <p class="text-sm text-caption">{pantryNote}</p>
     {/if}
@@ -624,7 +587,7 @@
         {/if}
       {/if}
 
-      {#if profileHints.length > 0 || profileNote}
+      {#if profileHints.length > 0}
         <div class="text-xs text-caption flex flex-col gap-1" data-testid="planner-profile-note">
           {#if profileHints.length > 0}
             <p>
@@ -635,14 +598,11 @@
                     ? `serves ${servings}`
                     : h === 'maxMinutes'
                       ? `up to ${maxMinutes} minutes (your weeknight dinner limit, applied to every meal in this plan)`
-                      : 'Use My Pantry'
+                      : 'recipes that use your pantry are ranked first on this device (your pantry list isn’t sent)'
                 )
                 .join(' · ')}. Change any of them for just this plan.
               <a href="/my-kitchen/preferences" class="underline" on:click={close}>Edit preferences</a>
             </p>
-          {/if}
-          {#if profileNote}
-            <p>{profileNote}</p>
           {/if}
         </div>
       {/if}
@@ -669,6 +629,14 @@
             </button>
           {/each}
         </div>
+        {#if planningPreferences.usePantry}
+          <!-- True with or without the cooking-preferences beta: this chip is
+               the only planner path that sends pantry contents. -->
+          <p class="text-xs text-caption" data-testid="planner-pantry-disclosure">
+            Use My Pantry sends your pantry ingredient names to our AI provider (OpenAI) for this
+            plan.
+          </p>
+        {/if}
       </fieldset>
 
       <fieldset class="flex flex-col gap-2">

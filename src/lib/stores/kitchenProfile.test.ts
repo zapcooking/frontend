@@ -94,7 +94,7 @@ describe('cooking preferences across Cheffy, planner and Nourish', () => {
     expect(plannerDefaultsFromProfile(get(ks.activeKitchenProfile))).toEqual({
       servings: '3',
       maxMinutes: '25',
-      usePantry: true
+      pantryFirst: true
     });
     // Nourish: household view of the existing estimate.
     expect(
@@ -135,7 +135,7 @@ describe('cooking preferences across Cheffy, planner and Nourish', () => {
     expect(plannerDefaultsFromProfile(get(ks.activeKitchenProfile))).toEqual({
       servings: '',
       maxMinutes: '',
-      usePantry: false
+      pantryFirst: false
     });
   });
 
@@ -181,7 +181,7 @@ describe('cooking preferences across Cheffy, planner and Nourish', () => {
     expect(plannerDefaultsFromProfile(get(ks.activeKitchenProfile))).toEqual({
       servings: '',
       maxMinutes: '',
-      usePantry: false
+      pantryFirst: false
     });
     expect(householdMacrosView(macros, get(ks.activeKitchenProfile).householdServings)).toBeNull();
     const body = await sendAndCapture('What should I make for dinner tonight?');
