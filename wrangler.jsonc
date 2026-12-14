@@ -130,7 +130,9 @@
         "LIVE_GUEST_CAP": "200",
         "LIVE_INPUT_PREFIX": "zc-live-preview-",
         // On for previews, so the banner can be checked before production.
-        "PUBLIC_APP_BANNER_ENABLED": "true"
+        "PUBLIC_APP_BANNER_ENABLED": "true",
+        // Temporary preview branch only: cooking preferences beta on (off in production).
+        "PUBLIC_KITCHEN_PROFILE_ENABLED": "true"
       },
       "kv_namespaces": [
         {
