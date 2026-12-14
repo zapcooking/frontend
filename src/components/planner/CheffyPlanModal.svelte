@@ -4,7 +4,7 @@
    * planner. Discovers real Zap Cooking recipes, asks Cheffy to arrange
    * them, then previews before a single plannerStore.applyGeneratedPlan.
    */
-  import { createEventDispatcher, onDestroy } from 'svelte';
+  import { createEventDispatcher, onDestroy, tick } from 'svelte';
   import { get } from 'svelte/store';
   import { goto } from '$app/navigation';
   import { ndk, userPublickey } from '$lib/nostr';
@@ -58,6 +58,12 @@
   import { matchRecipeToPantry, weakPantryPlanNote } from '$lib/pantry/matching';
   import { pantryStore, pantryItems, pantryInitialized } from '$lib/stores/pantryStore';
   import { THINKING_LINES, pickLine } from '$lib/cheffy';
+  import { activeKitchenProfile } from '$lib/stores/kitchenProfile';
+  import {
+    plannerDefaultsFromProfile,
+    plannerFieldsFromProfile,
+    type PlannerProfileDefaults
+  } from '$lib/kitchenProfile/planner';
   import Modal from '../Modal.svelte';
   import Button from '../Button.svelte';
   import CheffyAvatar from '../CheffyAvatar.svelte';
@@ -101,8 +107,9 @@
   let mealSlots: MealSlotKey[] = ['dinner'];
   let days: MealPlanDayKey[] = [...DAY_KEYS];
   let styles: PreferenceStyleId[] = [];
-  let maxMinutes = '';
-  let servings = '';
+  // Number inputs: Svelte's bind:value hands back a number (or null) once edited.
+  let maxMinutes: string | number | null = '';
+  let servings: string | number | null = '';
   let excludeText = '';
   let notes = '';
   let source: RecipeSource = 'all';
@@ -119,6 +126,14 @@
   let applying = false;
   let regenerating = false;
   let membershipMap: Record<string, MembershipStatus> = {};
+  // Cooking preferences beta: what the profile prefilled at open. Empty
+  // (all '' / false) when the flag is off or no preference is saved, so the
+  // form starts exactly as before.
+  let profileDefaults: PlannerProfileDefaults = plannerDefaultsFromProfile(null);
+  // "Use My Pantry" is on only because of the saved preference (the cook
+  // hasn't touched that chip for this plan).
+  let pantryFromProfile = false;
+  let profileNote: string | null = null;
 
   const unsubMembership = membershipStatusMap.subscribe((v) => {
     membershipMap = v;
@@ -142,7 +157,6 @@
     strategy,
     occupiedSlots
   }).length;
-  $: prioritizePantry = planningPreferences.usePantry;
 
   let wasOpen = false;
   $: {
@@ -156,13 +170,27 @@
     wasOpen = open;
   }
 
+  // Declared after the open/reset block on purpose: resetForm() assigns
+  // through a function call, which Svelte doesn't use for ordering, so a
+  // statement above this point would keep the pre-reset value until the
+  // next change (the pantry chip could show on while the request is off).
+  $: prioritizePantry = planningPreferences.usePantry;
+  $: profileHints = plannerFieldsFromProfile(profileDefaults, {
+    servings,
+    maxMinutes,
+    usePantry: pantryFromProfile && planningPreferences.usePantry
+  });
+
   function resetForm() {
     step = 'form';
     mealSlots = ['dinner'];
     days = [...DAY_KEYS];
     styles = [];
-    maxMinutes = '';
-    servings = '';
+    // Saved cooking preferences prefill; anything the cook sets below wins
+    // for this plan and is never written back to the profile.
+    profileDefaults = plannerDefaultsFromProfile(get(activeKitchenProfile));
+    maxMinutes = profileDefaults.maxMinutes;
+    servings = profileDefaults.servings;
     excludeText = '';
     notes = '';
     source = 'all';
@@ -171,6 +199,11 @@
     if (initialPrioritizePantry) {
       planningPreferences = { ...planningPreferences, usePantry: true };
     }
+    pantryFromProfile = profileDefaults.usePantry && !planningPreferences.usePantry;
+    if (pantryFromProfile) {
+      planningPreferences = { ...planningPreferences, usePantry: true };
+    }
+    profileNote = null;
     error = null;
     coverageNote = null;
     pantryNote = null;
@@ -212,7 +245,20 @@
 
   function toggleMode(key: PlanningModeKey) {
     planningPreferences = togglePlanningMode(planningPreferences, key);
-    savePlanningModes(planningPreferences);
+    if (key === 'usePantry') pantryFromProfile = false;
+    // Remembered planning modes are a separate, older device setting: a
+    // pantry chip that is on only because of the cooking profile is not
+    // copied into it.
+    savePlanningModes(
+      pantryFromProfile ? { ...planningPreferences, usePantry: false } : planningPreferences
+    );
+  }
+
+  function numberField(v: string | number | null): number | undefined {
+    const text = v == null ? '' : String(v).trim();
+    if (!text) return undefined;
+    const n = Number(text);
+    return Number.isFinite(n) && n > 0 ? n : undefined;
   }
 
   function collectFamiliarCoordinates(): string[] {
@@ -258,8 +304,8 @@
     overrides: Partial<MealPlanGenerationRequest> = {}
   ): MealPlanGenerationRequest | null {
     if (!$ndk || !$userPublickey) return null;
-    const max = maxMinutes.trim() ? Number(maxMinutes) : undefined;
-    const serv = servings.trim() ? Number(servings) : undefined;
+    const max = numberField(maxMinutes);
+    const serv = numberField(servings);
     const familiarCoordinates = planningPreferences.adventurous
       ? collectFamiliarCoordinates()
       : [];
@@ -303,6 +349,17 @@
   async function generate(opts: { swap?: GeneratedMeal; regenerate?: boolean } = {}) {
     if (readOnly) return;
     error = null;
+    if (pantryFromProfile && planningPreferences.usePantry) {
+      // A saved "pantry first" preference never blocks a plan: with an
+      // empty pantry it simply doesn't apply this time.
+      if (!$pantryInitialized) await pantryStore.load();
+      if ($pantryItems.length === 0) {
+        planningPreferences = { ...planningPreferences, usePantry: false };
+        pantryFromProfile = false;
+        profileNote = 'Your pantry is empty, so this plan skips your pantry-first preference.';
+        await tick();
+      }
+    }
     if (prioritizePantry) {
       if (!$pantryInitialized) {
         await pantryStore.load();
@@ -515,6 +572,9 @@
     {#if coverageNote}
       <p class="text-sm text-caption">{coverageNote}</p>
     {/if}
+    {#if profileNote}
+      <p class="text-sm text-caption">{profileNote}</p>
+    {/if}
     {#if pantryNote}
       <p class="text-sm text-caption">{pantryNote}</p>
     {/if}
@@ -562,6 +622,29 @@
             Add ingredients to your pantry
           </a>
         {/if}
+      {/if}
+
+      {#if profileHints.length > 0 || profileNote}
+        <div class="text-xs text-caption flex flex-col gap-1" data-testid="planner-profile-note">
+          {#if profileHints.length > 0}
+            <p>
+              From your cooking preferences:
+              {profileHints
+                .map((h) =>
+                  h === 'servings'
+                    ? `serves ${servings}`
+                    : h === 'maxMinutes'
+                      ? `up to ${maxMinutes} minutes (your weeknight dinner limit, applied to every meal in this plan)`
+                      : 'Use My Pantry'
+                )
+                .join(' · ')}. Change any of them for just this plan.
+              <a href="/my-kitchen/preferences" class="underline" on:click={close}>Edit preferences</a>
+            </p>
+          {/if}
+          {#if profileNote}
+            <p>{profileNote}</p>
+          {/if}
+        </div>
       {/if}
 
       <fieldset class="flex flex-col gap-2">

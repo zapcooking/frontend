@@ -63,6 +63,8 @@
   import LinkIcon from 'phosphor-svelte/lib/LinkSimple';
   import ClipboardIcon from 'phosphor-svelte/lib/ClipboardText';
   import ScanIcon from 'phosphor-svelte/lib/Scan';
+  import CheffyProfileControl from './kitchenProfile/CheffyProfileControl.svelte';
+  import CheffyRememberCard from './kitchenProfile/CheffyRememberCard.svelte';
 
   // ── Membership / sign-in gating (mirrors the /cheffy page) ──────
   let membershipMap: Record<string, MembershipStatus> = {};
@@ -209,6 +211,10 @@
   // thread bubble; this one belongs to the composer chip and is released
   // the moment the chip goes away.
   let attachedPhoto: File | null = null;
+  // The cook's own latest text message: the only input "Remember this" reads.
+  $: lastUserMessage =
+    [...$cheffyThread].reverse().find((m) => m.role === 'user' && m.kind === 'text')?.content ??
+    '';
   let attachedPhotoUrl = '';
 
   function clearAttachedPhoto() {
@@ -728,6 +734,11 @@
                 onSelect={handleSuggestion}
               />
             </div>
+          {/if}
+          <!-- Cooking preferences beta (renders nothing while the flag is off). -->
+          <CheffyRememberCard message={lastUserMessage} />
+          {#if !attachedPhoto}
+            <CheffyProfileControl compact prompt={$cheffyDraft} mode="chat" />
           {/if}
           <div class="composer-row">
             {#if !inExperience}

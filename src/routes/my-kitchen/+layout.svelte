@@ -12,8 +12,10 @@
   import BasketIcon from 'phosphor-svelte/lib/Basket';
   import LeafIcon from 'phosphor-svelte/lib/Leaf';
   import ClockCountdownIcon from 'phosphor-svelte/lib/ClockCountdown';
+  import SlidersIcon from 'phosphor-svelte/lib/SlidersHorizontal';
+  import { kitchenProfileFlag } from '$lib/stores/kitchenProfile';
 
-  const sections = [
+  const baseSections = [
     {
       href: '/my-kitchen',
       label: 'Recipes',
@@ -54,6 +56,15 @@
       match: (p: string) => p.startsWith('/my-kitchen/scheduled')
     }
   ];
+
+  // Cooking preferences beta: only listed while PUBLIC_KITCHEN_PROFILE_ENABLED is on.
+  const preferencesSection = {
+    href: '/my-kitchen/preferences',
+    label: 'Preferences',
+    icon: SlidersIcon,
+    match: (p: string) => p.startsWith('/my-kitchen/preferences')
+  };
+  $: sections = $kitchenProfileFlag ? [...baseSections, preferencesSection] : baseSections;
 </script>
 
 <div class="flex flex-col gap-4">

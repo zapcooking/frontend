@@ -1,0 +1,248 @@
+/**
+ * Cooking preferences in Cheffy chat.
+ *
+ * Client side: decide which saved fields apply to the message being sent,
+ * drop any the message itself overrides, and build the minimal structured
+ * payload. Server side: validate that payload strictly and turn it into
+ * one system note. Both halves live here (pure, no I/O, no server-only
+ * imports) so the tests can prove the two agree.
+ *
+ * Nothing here reads model output. "Remember this" suggestions come only
+ * from the cook's own message, and saving one always takes a tap.
+ */
+
+import {
+  sanitizeHouseholdServings,
+  sanitizeWeeknightMinutes,
+  type KitchenProfile,
+  type KitchenProfileField
+} from './profile';
+
+export type CheffyProfileMode = 'chat' | 'prompt' | 'hungry' | 'format';
+
+/** The wire shape: only fields that apply to this message. */
+export interface CheffyProfilePayload {
+  householdServings?: number;
+  weeknightMaxMinutes?: number;
+  pantryFirst?: true;
+}
+
+export interface CheffyProfileApplicability {
+  /** Set, relevant and not overridden: these are sent. */
+  applies: KitchenProfileField[];
+  /** Set and relevant, but the message asks for something else. Not sent. */
+  overridden: KitchenProfileField[];
+}
+
+// ── Relevance ────────────────────────────────────────────────────
+
+const RECIPE_REQUEST =
+  /\b(recipes?|cook|cooking|make|making|dinners?|suppers?|lunch(?:es)?|breakfasts?|brunch|meals?|dish(?:es)?|ideas?|tonight|suggest|plan|menu|what should (?:i|we) (?:eat|have|make))\b/i;
+const DINNER_REQUEST = /\b(dinners?|suppers?|tonight|weeknights?)\b/i;
+
+// ── One-off overrides in the message ─────────────────────────────
+
+const NUMBER_WORDS =
+  '(?:\\d+|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|a dozen)';
+const SERVINGS_OVERRIDE = new RegExp(
+  [
+    `\\b(?:for|serves?|serving|feeds?|feeding)\\s+(?:about\\s+|around\\s+)?${NUMBER_WORDS}\\b`,
+    `\\b${NUMBER_WORDS}\\s+(?:people|persons|servings|portions|guests|adults|kids)\\b`,
+    `\\bjust (?:me|myself)\\b`,
+    `\\b(?:for a crowd|for a party|potluck|double (?:the )?batch|meal prep)\\b`
+  ].join('|'),
+  'i'
+);
+const TIME_OVERRIDE =
+  /\b\d+\s*(?:-|to)?\s*\d*\s*(?:min|mins|minutes?|hours?|hrs?|h)\b|\b(?:half an hour|an hour|slow[- ]cook(?:er|ed)?|crock ?pot|braise|braised|no rush|take my time|all day|weekend project|low and slow)\b/i;
+const PANTRY_OVERRIDE =
+  /\b(?:(?:i'?ll|we'?ll|happy to|going) (?:go )?shop(?:ping)?|buy whatever|special occasion|don'?t (?:worry|care) about (?:my |the )?pantry|ignore (?:my |the )?pantry)\b/i;
+
+export function messageOverrides(prompt: string): Set<KitchenProfileField> {
+  const out = new Set<KitchenProfileField>();
+  const text = prompt || '';
+  if (SERVINGS_OVERRIDE.test(text)) out.add('householdServings');
+  if (TIME_OVERRIDE.test(text)) out.add('weeknightMaxMinutes');
+  if (PANTRY_OVERRIDE.test(text)) out.add('pantryFirst');
+  return out;
+}
+
+/**
+ * Which saved fields matter for this message.
+ *
+ * - format mode (reformat a pasted recipe): none.
+ * - Surprise Me: servings and pantry-first; it may not be a dinner, so the
+ *   weeknight-dinner time limit stays out.
+ * - chat: servings and pantry-first for recipe or meal requests, the time
+ *   limit only when the message is about dinner / tonight / a weeknight.
+ *   A cooking question ("how long do I boil an egg?") gets nothing.
+ */
+export function cheffyProfileApplicability(
+  profile: KitchenProfile,
+  input: { prompt: string; mode: CheffyProfileMode }
+): CheffyProfileApplicability {
+  const relevant: KitchenProfileField[] = [];
+  const prompt = input.prompt || '';
+  if (input.mode !== 'format') {
+    const hungry = input.mode === 'hungry';
+    // "I have: eggs, rice" is the ingredient-list request Cheffy already treats as a recipe ask.
+    const recipeish = hungry || RECIPE_REQUEST.test(prompt) || /\bi have:?\s/i.test(prompt);
+    if (recipeish && profile.householdServings !== undefined) relevant.push('householdServings');
+    if (!hungry && DINNER_REQUEST.test(prompt) && profile.weeknightMaxMinutes !== undefined) {
+      relevant.push('weeknightMaxMinutes');
+    }
+    if (recipeish && profile.pantryFirst) relevant.push('pantryFirst');
+  }
+  const overrides = overridesFor(input.mode, prompt);
+  return {
+    applies: relevant.filter((f) => !overrides.has(f)),
+    overridden: relevant.filter((f) => overrides.has(f))
+  };
+}
+
+function overridesFor(mode: CheffyProfileMode, prompt: string): Set<KitchenProfileField> {
+  // Surprise Me sends a fixed server-side prompt; nothing the cook typed applies.
+  return mode === 'hungry' ? new Set() : messageOverrides(prompt);
+}
+
+/** Only the applicable fields. `undefined` when nothing applies, so the key is left out. */
+export function buildCheffyProfilePayload(
+  profile: KitchenProfile,
+  applies: readonly KitchenProfileField[]
+): CheffyProfilePayload | undefined {
+  const out: CheffyProfilePayload = {};
+  if (applies.includes('householdServings') && profile.householdServings !== undefined) {
+    out.householdServings = profile.householdServings;
+  }
+  if (applies.includes('weeknightMaxMinutes') && profile.weeknightMaxMinutes !== undefined) {
+    out.weeknightMaxMinutes = profile.weeknightMaxMinutes;
+  }
+  if (applies.includes('pantryFirst') && profile.pantryFirst) out.pantryFirst = true;
+  return Object.keys(out).length ? out : undefined;
+}
+
+// ── Server side ──────────────────────────────────────────────────
+
+/**
+ * Strict parse of the request field. Unknown keys are dropped, invalid
+ * values are dropped, nothing free-text ever survives. `null` when nothing
+ * usable is left.
+ */
+export function parseCheffyProfilePayload(raw: unknown): CheffyProfilePayload | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const src = raw as Record<string, unknown>;
+  const out: CheffyProfilePayload = {};
+  const servings = sanitizeHouseholdServings(src.householdServings);
+  if (servings !== undefined) out.householdServings = servings;
+  const minutes = sanitizeWeeknightMinutes(src.weeknightMaxMinutes);
+  if (minutes !== undefined) out.weeknightMaxMinutes = minutes;
+  if (src.pantryFirst === true) out.pantryFirst = true;
+  return Object.keys(out).length ? out : null;
+}
+
+/** One system note, built only from validated numbers and a boolean. */
+export function cheffyProfileSystemNote(p: CheffyProfilePayload): string {
+  const lines = [
+    "The cook chose to share these saved cooking preferences. Treat them as defaults. Anything the cook says in this conversation wins over them. Don't list them back unless it helps."
+  ];
+  if (p.householdServings !== undefined) {
+    lines.push(
+      `- Household: size recipes for ${p.householdServings} ${p.householdServings === 1 ? 'serving' : 'servings'}.`
+    );
+  }
+  if (p.weeknightMaxMinutes !== undefined) {
+    lines.push(
+      `- Weeknight dinners: keep total time to about ${p.weeknightMaxMinutes} minutes or less.`
+    );
+  }
+  if (p.pantryFirst) {
+    lines.push(
+      "- Pantry first: favor recipes built on common staples the cook probably already has, and keep extra shopping short. You have not been told what is in their pantry, so don't claim to know."
+    );
+  }
+  return lines.join('\n');
+}
+
+// ── "Remember this" (from the cook's own message only) ───────────
+
+export interface RememberSuggestion {
+  field: KitchenProfileField;
+  value: number | true;
+}
+
+const WORD_NUMBERS: Record<string, number> = {
+  one: 1,
+  two: 2,
+  three: 3,
+  four: 4,
+  five: 5,
+  six: 6,
+  seven: 7,
+  eight: 8,
+  nine: 9,
+  ten: 10,
+  eleven: 11,
+  twelve: 12
+};
+
+function toNumber(token: string): number | undefined {
+  const t = token.toLowerCase();
+  if (/^\d+$/.test(t)) return Number(t);
+  return WORD_NUMBERS[t];
+}
+
+const NUM = '(\\d+|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve)';
+const REMEMBER_TIME = [
+  new RegExp(
+    `\\bweeknight(?:s| dinners?| meals?)?\\b[^.!?\\n]{0,40}?\\b(?:under|within|less than|no more than|at most|max(?:imum)?|in)\\s+(\\d{1,3})\\s*(?:min|mins|minutes)\\b`,
+    'i'
+  ),
+  new RegExp(
+    `\\b(?:under|within|less than|no more than|at most|max(?:imum)?|in)\\s+(\\d{1,3})\\s*(?:min|mins|minutes)\\b[^.!?\\n]{0,30}?\\bweeknights?\\b`,
+    'i'
+  )
+];
+const REMEMBER_SERVINGS = [
+  new RegExp(`\\b(?:we(?:'re| are) a (?:family|household) of|household of|family of)\\s+${NUM}\\b`, 'i'),
+  new RegExp(`\\b(?:i|we) (?:usually |always |normally )?cook for\\s+${NUM}\\b`, 'i'),
+  new RegExp(`\\bthere (?:are|is) ${NUM} of us\\b`, 'i')
+];
+const REMEMBER_PANTRY =
+  /\b(?:i|we) (?:like|prefer|want) (?:to )?(?:use|cook with|cooking with|using) (?:what(?:'s| is| i| we)?|ingredients) (?:i |we )?(?:already )?(?:have|in (?:my|our|the) pantry)\b|\bpantry[- ]first\b|\b(?:use|cook from) (?:my|our) pantry (?:first|when (?:i|we) can)\b/i;
+
+/**
+ * At most one suggestion per supported field, read from what the cook
+ * typed. Values outside the profile's bounds are not suggested.
+ */
+export function detectRememberSuggestions(prompt: string): RememberSuggestion[] {
+  const text = prompt || '';
+  const out: RememberSuggestion[] = [];
+  for (const re of REMEMBER_TIME) {
+    const m = text.match(re);
+    const minutes = m ? sanitizeWeeknightMinutes(Number(m[1])) : undefined;
+    if (minutes !== undefined) {
+      out.push({ field: 'weeknightMaxMinutes', value: minutes });
+      break;
+    }
+  }
+  for (const re of REMEMBER_SERVINGS) {
+    const m = text.match(re);
+    const n = m ? sanitizeHouseholdServings(toNumber(m[1])) : undefined;
+    if (n !== undefined) {
+      out.push({ field: 'householdServings', value: n });
+      break;
+    }
+  }
+  if (REMEMBER_PANTRY.test(text)) out.push({ field: 'pantryFirst', value: true });
+  return out;
+}
+
+/** Suggestions that would change the saved profile (new or different value). */
+export function pendingRememberSuggestions(
+  profile: KitchenProfile,
+  suggestions: RememberSuggestion[]
+): Array<RememberSuggestion & { current?: number | true }> {
+  return suggestions
+    .filter((s) => profile[s.field] !== s.value)
+    .map((s) => ({ ...s, current: profile[s.field] }));
+}

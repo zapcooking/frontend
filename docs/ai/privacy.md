@@ -86,6 +86,14 @@ network error, timeout), captures every console call serialized as a log pipelin
 during development (re-adding one old-style log line) confirmed the suite catches it.
 It also asserts the client never receives the provider's raw error text.
 
+## Cooking preferences (beta)
+
+Behind `PUBLIC_KITCHEN_PROFILE_ENABLED` (off by default). The profile is stored on the
+device only. Cheffy sends at most three structured values (household servings, weeknight
+time limit, pantry-first boolean), and only those that apply to the message, when the cook
+turns the toggle on. Pantry contents are never part of it. See
+[kitchen-profile.md](./kitchen-profile.md).
+
 ## Known privacy issue: plaintext recipe references on grocery lists
 
 **Not changed in Phase 1** (no Nostr event contract changes are in scope). Recorded here

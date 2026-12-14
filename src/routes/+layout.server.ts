@@ -10,6 +10,9 @@ export const load: LayoutServerLoad = async () => {
     // "Get the app" banner: off unless PUBLIC_APP_BANNER_ENABLED is 'true'.
     // The value is a plain var in wrangler.jsonc (one per environment),
     // read per request, so switching it is a one-line config change.
-    appBannerEnabled: env.PUBLIC_APP_BANNER_ENABLED || 'false'
+    appBannerEnabled: env.PUBLIC_APP_BANNER_ENABLED || 'false',
+    // Cooking preferences beta (My Kitchen → Preferences, Cheffy, planner,
+    // Nourish). Off unless PUBLIC_KITCHEN_PROFILE_ENABLED is 'true'.
+    kitchenProfileEnabled: env.PUBLIC_KITCHEN_PROFILE_ENABLED || 'false'
   };
 };
