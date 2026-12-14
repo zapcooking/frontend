@@ -315,6 +315,7 @@
     $page.url.pathname.startsWith('/recipe/') ||
     $page.url.pathname.startsWith('/r/') ||
     $page.url.pathname.startsWith('/pack/') ||
+    $page.url.pathname === '/brand' ||
     pathSegment.startsWith('note1') ||
     pathSegment.startsWith('nevent1') ||
     /^[0-9a-f]{64}$/.test(pathSegment);

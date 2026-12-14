@@ -1,19 +1,43 @@
 <!--
   Brand guidelines — the web edition of the "Zap Cooking — Brand" Figma
   file. Artwork in /static/brand is exported from that file's master
-  components; the wordmark and horizontal logo started as the files the app
-  ships at the root of /static. The collage tiles are cut from the profile
-  banner: real posts from cooks on Nostr.
+  components; the wordmark started as the files the app ships at the root of
+  /static. The 2023–2026 lockups (pan inside or above the name) are retired
+  and live only on the Figma file's Archive page. The collage tiles are live: recent #foodstr
+  posts and recipe covers fetched from relays on each visit, the same way the
+  mobile apps' start screen fills its grid. Until they arrive (or if every
+  relay fails) the tiles show 28 saved community photos, enough that no tile
+  repeats.
 
   The tiles use fixed brand colors on purpose (a logo shown "on dark" is
   on Night in either theme); everything around them follows the theme.
 -->
 <script lang="ts">
-  import { onDestroy } from 'svelte';
+  import { onDestroy, onMount } from 'svelte';
+  import { page } from '$app/stores';
+  import FoodTile from './FoodTile.svelte';
+  import {
+    dealDeck,
+    fetchFoodPhotos,
+    readCachedPhotos,
+    swapOne,
+    writeCachedPhotos,
+    type Deck
+  } from './foodPhotos';
   import { copyToClipboard } from '$lib/clipboard';
   import { contrastRatio, contrastGrade } from './contrast';
 
-  const TAGLINE = 'Food is open source.';
+  const TAGLINE = 'Food is Open Source';
+
+  // This page's own link preview. The layout skips its generic tags for /brand
+  // (see hasCustomOgTags) so these are the only ones scrapers see. The image is
+  // served from whichever host rendered the page, so previews work on the fork's
+  // deployment as well as on zap.cooking.
+  const META_TITLE = 'Brand guidelines - Zap Cooking';
+  const META_DESCRIPTION =
+    'The Zap Cooking logo, colors, typography and community collage, with downloads and guidance for using them.';
+  const CANONICAL = 'https://zap.cooking/brand';
+  $: ogImage = `${$page.url.origin}/brand/og-brand.jpg`;
 
   type Bg = 'paper' | 'night' | 'grape' | 'grape-deep';
   type Variant = { name: string; file: string; bg: Bg; note: string };
@@ -27,29 +51,9 @@
 
   const logoGroups: LogoGroup[] = [
     {
-      id: 'primary',
-      title: 'Primary logo',
-      desc: 'The stacked logo is the primary signature. Use it wherever there is room: splash screens, about pages, merch, presentations.',
-      size: 'wide',
-      variants: [
-        { name: 'On light backgrounds', file: 'logo-stacked-black.svg', bg: 'paper', note: 'Black outline and wordmark' },
-        { name: 'On dark backgrounds', file: 'logo-stacked-white.svg', bg: 'night', note: 'White outline and wordmark' }
-      ]
-    },
-    {
-      id: 'horizontal',
-      title: 'Horizontal logo',
-      desc: 'For headers, footers and wide spaces where height is limited.',
-      size: 'wide',
-      variants: [
-        { name: 'On light backgrounds', file: 'logo-horizontal-black.svg', bg: 'paper', note: 'Black outline and wordmark' },
-        { name: 'On dark backgrounds', file: 'logo-horizontal-white.svg', bg: 'night', note: 'White outline and wordmark' }
-      ]
-    },
-    {
       id: 'wordmark',
       title: 'Wordmark',
-      desc: 'The name on its own, as it appears in the app header. The orange dot is part of the name.',
+      desc: 'The primary logo. Use it wherever the name appears: the app header, splash screens, about pages, merch and presentations. The orange dot is part of the name.',
       size: 'wide',
       variants: [
         { name: 'On light backgrounds', file: 'wordmark-black.svg', bg: 'paper', note: 'Black letters' },
@@ -67,15 +71,13 @@
       ]
     },
     {
-      id: 'small',
-      title: 'Round mark & compact lockup',
-      desc: 'The round mark drops the handle for circular crops and very small sizes. The compact lockup tucks a small wordmark under the handle for square slots.',
+      id: 'round',
+      title: 'Round mark',
+      desc: 'The round mark drops the handle for circular crops and very small sizes.',
       size: 'small',
       variants: [
         { name: 'Round mark, black', file: 'round-mark-black.svg', bg: 'paper', note: 'Light backgrounds' },
-        { name: 'Round mark, white', file: 'round-mark-white.svg', bg: 'night', note: 'Dark backgrounds' },
-        { name: 'Compact, black', file: 'logo-compact-black.svg', bg: 'paper', note: 'Light backgrounds' },
-        { name: 'Compact, white', file: 'logo-compact-white.svg', bg: 'night', note: 'Dark backgrounds' }
+        { name: 'Round mark, white', file: 'round-mark-white.svg', bg: 'night', note: 'Dark backgrounds' }
       ]
     },
     {
@@ -93,8 +95,8 @@
     { name: 'Chili', hex: '#FF0C1C', role: 'Gradient start. Small accents only.' },
     { name: 'Zap Amber', hex: '#FFAA00', role: 'Gradient end. Small accents only.' },
     { name: 'Ink', hex: '#000000', role: 'Logo outline and wordmark on light.' },
-    { name: 'Paper', hex: '#FFFFFF', role: 'The bolt, the pan’s inside, and the logo on dark.' },
-    { name: 'Night', hex: '#131827', role: 'Primary dark background and the collage ground.' }
+    { name: 'Paper', hex: '#FFFFFF', role: 'Logo outline and wordmark on dark, the bolt, and the pan’s inside.' },
+    { name: 'Night', hex: '#131827', role: 'Primary dark background.' }
   ];
 
   const socialColors: Swatch[] = [
@@ -126,18 +128,100 @@
   });
 
   const typeScale = [
-    { name: 'Display XL', spec: 'Geologica Bold · 96 px · 100% · −2%', cls: 'ts-display-xl', sample: 'Zap it.' },
-    { name: 'Display L', spec: 'Geologica Bold · 56 px · 105% · −1.5%', cls: 'ts-display-l', sample: 'Cooking right now' },
+    { name: 'Display XL', spec: 'Geologica Bold · 96 px · 100% · −2%', cls: 'ts-display-xl', sample: 'Cook it. Zap it.' },
+    { name: 'Display L', spec: 'Geologica Bold · 56 px · 105% · −1.5%', cls: 'ts-display-l', sample: 'Recipes from friends' },
     { name: 'Display M', spec: 'Geologica Bold · 32 px · 115% · −1%', cls: 'ts-display-m', sample: 'Weeknight shakshuka' },
     { name: 'Tagline', spec: 'Geologica Bold · 60 px · 110% · −1%', cls: 'ts-tagline', sample: TAGLINE },
     { name: 'Heading S', spec: 'Albert Sans Bold · 20 px · 130%', cls: 'ts-heading-s', sample: 'Ingredients' },
-    { name: 'Body L', spec: 'Albert Sans Regular · 20 px · 150%', cls: 'ts-body-l', sample: 'See what cooks around the world are making tonight, tip the ones who inspire you, and share your own.' },
+    { name: 'Body L', spec: 'Albert Sans Regular · 20 px · 150%', cls: 'ts-body-l', sample: 'Share recipes with friends, tip the cooks you love, and keep your kitchen notes yours.' },
     { name: 'Body M', spec: 'Albert Sans Regular · 16 px · 150%', cls: 'ts-body-m', sample: 'Warm the oil over medium heat, add the onions, and cook until soft and golden, about eight minutes.' },
-    { name: 'Label', spec: 'Albert Sans SemiBold · 13 px · +8% · caps', cls: 'ts-label', sample: '25 min · Serves 4' }
+    { name: 'Label', spec: 'Albert Sans SemiBold · 13 px · 130% · +8% · caps', cls: 'ts-label', sample: '25 min · Serves 4' }
   ];
 
-  // Twelve real posts from cooks on Nostr, cut from the profile banner.
-  const collage = Array.from({ length: 12 }, (_, i) => `/brand/collage/tile-${String(i + 1).padStart(2, '0')}.jpg`);
+  // 28 recent #foodstr posts from cooks on Nostr, saved so the grid starts
+  // full: shown until the live photos arrive, and kept if no relay answers.
+  // There are more of them than collage tiles, so no photo shows twice.
+  const savedPhotos = Array.from({ length: 28 }, (_, i) => `/brand/collage/tile-${String(i + 1).padStart(2, '0')}.jpg`);
+  // Three clear rows plus a fourth that fades under the wordmark: six columns on
+  // wider screens, four on phones (CSS hides the extras).
+  const COLLAGE_COLS = 6;
+  const COLLAGE_TILES = COLLAGE_COLS * 4;
+  const PHONE_COLS = 3;
+  const PHONE_TILES = PHONE_COLS * 4;
+
+  let pool = savedPhotos;
+  let collageDeck: Deck = dealDeck(pool, COLLAGE_TILES, 0);
+  let phoneDeck: Deck = dealDeck(pool, PHONE_TILES, 5);
+  let liveState: 'loading' | 'live' | 'cached' | 'saved' = 'loading';
+
+  const timers = new Set<ReturnType<typeof setTimeout>>();
+  const later = (fn: () => void, ms: number) => {
+    const t = setTimeout(() => {
+      timers.delete(t);
+      fn();
+    }, ms);
+    timers.add(t);
+  };
+  const randomSlot = (n: number) => Math.floor(Math.random() * n);
+
+  /** Bring in a new photo set as a quick cascade, one tile after another. */
+  function usePool(next: string[]) {
+    pool = next;
+    const collageTarget = dealDeck(next, COLLAGE_TILES, 0);
+    const phoneTarget = dealDeck(next, PHONE_TILES, COLLAGE_TILES);
+    collageTarget.slots.forEach((url, i) =>
+      later(() => {
+        collageDeck.slots[i] = url;
+        collageDeck = { slots: collageDeck.slots, cursor: collageTarget.cursor };
+      }, i * 90)
+    );
+    phoneTarget.slots.forEach((url, i) =>
+      later(() => {
+        phoneDeck.slots[i] = url;
+        phoneDeck = { slots: phoneDeck.slots, cursor: phoneTarget.cursor };
+      }, i * 90)
+    );
+  }
+
+  /** A photo that won't load leaves the pool, and its tile gets the next one. */
+  function dropPhoto(which: 'collage' | 'phone', slot: number, url: string) {
+    pool = pool.filter((u) => u !== url);
+    if (which === 'collage') collageDeck = swapOne(collageDeck, pool, () => slot);
+    else phoneDeck = swapOne(phoneDeck, pool, () => slot);
+  }
+
+  onMount(() => {
+    const cached = readCachedPhotos(localStorage);
+    // A set smaller than the grid would repeat tiles, so it isn't used.
+    if (cached.length > COLLAGE_TILES) usePool(cached);
+
+    // One tile at a time, never the whole grid: the rule this page sets out.
+    const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    let tick = 0;
+    const ticker = reduceMotion
+      ? undefined
+      : setInterval(() => {
+          if (document.hidden) return;
+          tick++;
+          collageDeck = swapOne(collageDeck, pool, randomSlot);
+          if (tick % 2 === 0) phoneDeck = swapOne(phoneDeck, pool, randomSlot);
+        }, 1200);
+
+    fetchFoodPhotos()
+      .catch(() => [])
+      .then((fresh) => {
+        if (fresh.length > COLLAGE_TILES) {
+          writeCachedPhotos(localStorage, fresh);
+          usePool(fresh);
+          liveState = 'live';
+        } else {
+          liveState = cached.length > COLLAGE_TILES ? 'cached' : 'saved';
+        }
+      });
+
+    return () => clearInterval(ticker);
+  });
+  onDestroy(() => timers.forEach((t) => clearTimeout(t)));
 
   const photoRules = [
     {
@@ -192,12 +276,21 @@
 </script>
 
 <svelte:head>
-  <title>Brand guidelines - zap.cooking</title>
-  <meta
-    name="description"
-    content="The Zap Cooking logo, colors, typography and community collage, with downloads and guidance for using them."
-  />
-  <link rel="canonical" href="https://zap.cooking/brand" />
+  <title>{META_TITLE}</title>
+  <meta name="description" content={META_DESCRIPTION} />
+  <link rel="canonical" href={CANONICAL} />
+  <meta property="og:title" content={META_TITLE} />
+  <meta property="og:description" content={META_DESCRIPTION} />
+  <meta property="og:type" content="website" />
+  <meta property="og:url" content={CANONICAL} />
+  <meta property="og:image" content={ogImage} />
+  <meta property="og:image:width" content="1200" />
+  <meta property="og:image:height" content="630" />
+  <meta property="og:image:alt" content="Zap Cooking brand: the wordmark over a collage of community food photos" />
+  <meta name="twitter:card" content="summary_large_image" />
+  <meta name="twitter:title" content={META_TITLE} />
+  <meta name="twitter:description" content={META_DESCRIPTION} />
+  <meta name="twitter:image" content={ogImage} />
   <link
     rel="preload"
     href="/fonts/geologica-700-latin.woff2"
@@ -209,7 +302,7 @@
 
 <main class="brand" aria-labelledby="brand-heading">
   <header class="hero">
-    <img class="hero-logo" src="/brand/logo-stacked-white.svg" alt="Zap Cooking" width="320" height="178" />
+    <img class="hero-logo" src="/brand/wordmark-white.svg" alt="Zap Cooking" width="917" height="123" />
     <div class="hero-copy">
       <p class="eyebrow eyebrow-on-dark">Brand guidelines</p>
       <h1 id="brand-heading">{TAGLINE}</h1>
@@ -233,9 +326,10 @@
       <p class="eyebrow">01</p>
       <h2 id="logo-heading">Logo</h2>
       <p class="chapter-intro">
-        The mark is a cast-iron pan holding a lightning bolt: cooking, powered by zaps. Use the
-        black versions on light backgrounds and the white versions on dark ones. The bolt is
-        always white, and when the ring is black the inside of the pan is white too.
+        The Zap Cooking mark is a cast-iron pan holding a lightning bolt: cooking, powered by zaps.
+        The wordmark is the primary logo; the pan stands alone as the app icon and round mark. The
+        2023–2026 lockups that set the pan inside or above the name are phased out for new work from
+        2027. The bolt is always white, and when the ring is black the inside of the pan is white too.
       </p>
     </header>
 
@@ -270,7 +364,7 @@
       <div class="rules">
         <div class="tile tile-paper clear-space-tile">
           <div class="clear-space-zone">
-            <img src="/brand/logo-horizontal-black.svg" alt="Horizontal logo inside its clear-space zone" loading="lazy" />
+            <img src="/brand/wordmark-black.svg" alt="Wordmark inside its clear-space zone" loading="lazy" />
           </div>
         </div>
         <dl class="rule-list">
@@ -283,16 +377,13 @@
           </div>
           <div>
             <dt>Minimum size</dt>
-            <dd>
-              Horizontal logo: 120 px wide on screen, 30 mm in print. Wordmark: 96 px wide. App
-              icon: 24 px. Below 24 px, use the round mark.
-            </dd>
+            <dd>Wordmark: 96 px wide. App icon: 24 px. Below 24 px, use the round mark.</dd>
           </div>
           <div>
             <dt>Backgrounds</dt>
             <dd>
-              On photos, place the logo over a calm, dark area or a Night scrim so the outline stays
-              readable.
+              Black versions on light backgrounds, white versions on dark ones. On photos, place the
+              logo over a calm, dark area or a Night scrim.
             </dd>
           </div>
         </dl>
@@ -320,7 +411,7 @@
         <li class="card">
           <div class="tile tile-paper tile-small dont">
             <span class="dont-badge" aria-hidden="true">×</span>
-            <img class="dont-rotate" src="/brand/logo-horizontal-black.svg" alt="" loading="lazy" />
+            <img class="dont-rotate" src="/brand/wordmark-black.svg" alt="" loading="lazy" />
           </div>
           <p class="card-title">Don’t rotate or skew it</p>
         </li>
@@ -334,7 +425,7 @@
         <li class="card">
           <div class="tile tile-paper tile-small dont">
             <span class="dont-badge" aria-hidden="true">×</span>
-            <img class="dont-effect" src="/brand/logo-horizontal-black.svg" alt="" loading="lazy" />
+            <img class="dont-effect" src="/brand/wordmark-black.svg" alt="" loading="lazy" />
           </div>
           <p class="card-title">Don’t add shadows, outlines or effects</p>
         </li>
@@ -394,7 +485,7 @@
 
     <div class="block">
       <h3>Social purples</h3>
-      <p class="block-desc">Backgrounds for profile pictures and social posts. Not used in the app itself.</p>
+      <p class="block-desc">Backgrounds for profile pictures and social posts. Not used in the product UI.</p>
       <ul class="swatches swatches-4" role="list">
         <li>
           <div class="chip chip-glow" role="img" aria-label="Grape glow radial gradient"></div>
@@ -427,8 +518,11 @@
     </div>
 
     <div class="block">
-      <h3>In the app</h3>
-      <p class="block-desc">The colors the Zap Cooking app uses for buttons, links, text and surfaces.</p>
+      <h3>Product UI</h3>
+      <p class="block-desc">
+        The app’s own tokens, mirrored from <code>src/lib/themes/palettes.css</code>. Change them in
+        code first, then update this guide to match.
+      </p>
       <ul class="swatches swatches-4" role="list">
         {#each productColors as c (c.name)}
           <li>
@@ -455,8 +549,8 @@
     <div class="block">
       <h3>Contrast</h3>
       <p class="block-desc">
-        WCAG 2 contrast for the common pairings. AA needs 4.5:1 for body text and 3:1 for large text
-        and icons.
+        WCAG 2 contrast, calculated from the hex values. AA needs 4.5:1 for body text and 3:1 for
+        large text and icons.
       </p>
       <ul class="grid grid-square" role="list">
         {#each contrastPairs as p (p.label)}
@@ -478,9 +572,9 @@
           Ink, Paper and Night carry most layouts. The flame gradient is for the mark and small
           accents, never large backgrounds or body text.
         </li>
-        <li>Purples are for social backgrounds only, not the app.</li>
+        <li>Purples are for social backgrounds only, not the product UI.</li>
         <li>
-          Don’t put white text on Chili or Zap Amber at body sizes. Use Ink on Amber, or move the
+          Don’t put Paper text on Chili or Zap Amber at body sizes. Use Ink on Amber, or move the
           text onto Night.
         </li>
       </ul>
@@ -515,7 +609,7 @@
           <div class="face-text">
             <p class="eyebrow">Text & UI</p>
             <p class="face-name">Albert Sans</p>
-            <p class="card-note">The app’s interface and body copy, from 100 to 900 weight.</p>
+            <p class="card-note">Product UI and body copy. Self-hosted as a variable font (100–900) in the app.</p>
             <a class="face-link" href="https://fonts.google.com/specimen/Albert+Sans" target="_blank" rel="noopener noreferrer">Google Fonts · OFL</a>
           </div>
         </li>
@@ -534,7 +628,10 @@
     <div class="block">
       <h3>The wordmark is artwork</h3>
       <p class="block-desc">
-        ZAP.COOKING is custom lettering, not a font. Always use the wordmark file. Never type it out.
+        ZAP.COOKING is lettered in
+        <a href="https://blambot.com/products/whoopass" target="_blank" rel="noopener noreferrer">Whoopass</a>
+        by Blambot, used under a Blambot basic commercial license. Always use the wordmark file.
+        Never type it out.
       </p>
       <div class="tile tile-night wordmark-tile">
         <img src="/brand/wordmark-white.svg" alt="The Zap Cooking wordmark" loading="lazy" />
@@ -559,8 +656,7 @@
     <div class="block">
       <h3>Tagline</h3>
       <p class="block-desc">
-        Recipes, like code, belong to everyone who cooks them. Set the tagline in Geologica Bold,
-        in sentence case, and keep the full stop.
+        Set in Geologica Bold. “{TAGLINE}” replaced “Food. Friends. Freedom.” in December 2026.
       </p>
       <div class="grid grid-wide">
         <div class="tile tile-paper tagline-tile"><p class="ts-tagline">{TAGLINE}</p></div>
@@ -586,11 +682,14 @@
       <p class="block-desc">
         A grid of real dishes from real cooks on Nostr, set on Night. It is the face of the
         community: on the profile banner, in the app, and anywhere Zap Cooking introduces itself.
+        The tiles below are live, pulled from recent posts the way the app’s start screen is.
       </p>
       <div class="collage">
         <ul class="collage-grid" role="list">
-          {#each collage as src (src)}
-            <li><img {src} alt="" width="156" height="156" loading="lazy" decoding="async" /></li>
+          {#each Array(COLLAGE_TILES) as _, i (i)}
+            <li>
+              <FoodTile src={collageDeck.slots[i]} on:failed={(e) => dropPhoto('collage', i, e.detail)} />
+            </li>
           {/each}
         </ul>
         <div class="collage-lockup">
@@ -598,6 +697,19 @@
           <p>{TAGLINE}</p>
         </div>
       </div>
+      <p class="live-status" aria-live="polite">
+        <span class="live-dot" class:live-dot-off={liveState !== 'live'} aria-hidden="true"></span>
+        {#if liveState === 'live'}
+          Live from Nostr: recent #foodstr posts and recipe covers, {pool.length} photos from cooks
+          around the world.
+        {:else if liveState === 'loading'}
+          Fetching recent posts from Nostr…
+        {:else if liveState === 'cached'}
+          Relays didn’t answer, so these are the photos from your last visit.
+        {:else}
+          Relays didn’t answer, so these are saved photos from cooks on Nostr.
+        {/if}
+      </p>
     </div>
 
     <div class="block">
@@ -612,8 +724,8 @@
             <p class="phone-eyebrow"><span class="live-dot" aria-hidden="true"></span>Cooking now</p>
             <p class="phone-title">Around the world on Nostr</p>
             <div class="phone-grid">
-              {#each collage.slice(0, 6) as src (src)}
-                <img {src} alt="" loading="lazy" decoding="async" />
+              {#each Array(PHONE_TILES) as _, i (i)}
+                <FoodTile src={phoneDeck.slots[i]} on:failed={(e) => dropPhoto('phone', i, e.detail)} />
               {/each}
             </div>
           </div>
@@ -649,8 +761,8 @@
           <div>
             <dt>Live</dt>
             <dd>
-              In the app, tiles can come straight from recent posts. Swap in new ones one at a time
-              with a gentle crossfade, never by reshuffling the whole grid.
+              Tiles come straight from recent posts, like the ones on this page. Swap in new ones
+              one at a time with a gentle crossfade, never by reshuffling the whole grid.
             </dd>
           </div>
         </dl>
@@ -687,7 +799,7 @@
     <div class="block">
       <h3>Profile pictures</h3>
       <p class="block-desc">
-        Square 800 × 800 artwork. Most platforms crop to a circle, so the mark stays centered.
+        Square 800 × 800 artwork. Most platforms crop to a circle, so the mark stays centered with room around the handle.
       </p>
       <ul class="grid grid-avatars" role="list">
         {#each avatars as a (a.file)}
@@ -714,22 +826,12 @@
       <ul class="grid grid-wide" role="list">
         <li class="card">
           <div class="media">
-            <img class="preview" src="/brand/share-card-dark.png" alt={`Dark link preview: the wordmark over “${TAGLINE}”`} width="1200" height="675" loading="lazy" />
-            <a class="dl" href="/brand/share-card-dark.png" download aria-label="Download the dark link preview (PNG)">PNG</a>
+            <img class="preview" src="/brand/share-card-dark.png" alt={`Link preview: the wordmark over “${TAGLINE}”`} width="1200" height="675" loading="lazy" />
+            <a class="dl" href="/brand/share-card-dark.png" download aria-label="Download the link preview (PNG)">PNG</a>
           </div>
           <div class="card-meta">
-            <p class="card-title">Night</p>
-            <p class="card-note">Primary</p>
-          </div>
-        </li>
-        <li class="card">
-          <div class="media">
-            <img class="preview" src="/brand/share-card-light.png" alt={`Light link preview: the horizontal logo over “${TAGLINE}”`} width="1200" height="675" loading="lazy" />
-            <a class="dl" href="/brand/share-card-light.png" download aria-label="Download the light link preview (PNG)">PNG</a>
-          </div>
-          <div class="card-meta">
-            <p class="card-title">Paper</p>
-            <p class="card-note">Alternate</p>
+            <p class="card-title">Night (current)</p>
+            <p class="card-note">Ships as static/social-share.png</p>
           </div>
         </li>
       </ul>
@@ -738,7 +840,7 @@
     <div class="block">
       <h3>Profile banner</h3>
       <p class="block-desc">
-        1500 × 500 header image for Nostr profiles and other social accounts, built from the
+        Header image for Nostr profiles and other social accounts, 1500 × 500, built from the
         community collage. Avatars overlap the lower left on most clients, so keep that corner quiet.
       </p>
       <div class="card">
@@ -747,7 +849,7 @@
           <a class="dl" href="/brand/banner.jpg" download aria-label="Download the profile banner (JPG)">JPG</a>
         </div>
         <div class="card-meta">
-          <p class="card-title">Community collage</p>
+          <p class="card-title">Recipe collage banner</p>
           <p class="card-note">1500 × 500</p>
         </div>
       </div>
@@ -770,6 +872,10 @@
   .brand {
     --night: #131827;
     --paper: #ffffff;
+    /* Night panels in the light theme. In the dark theme the app's own background
+       is a near-identical navy, so the panels take the page color instead of
+       sitting beside it as a second, almost-matching blue. */
+    --ground: var(--night);
     --display: 'Geologica', 'Albert Sans', ui-sans-serif, system-ui, sans-serif;
     --hairline: var(--color-input-border);
     max-width: 1080px;
@@ -777,6 +883,9 @@
     padding: 8px 0 48px;
     color: var(--color-text-primary);
     font-family: 'Albert Sans', ui-sans-serif, system-ui, sans-serif;
+  }
+  :global(html.dark) .brand {
+    --ground: var(--color-bg-primary);
   }
   .brand p {
     margin: 0;
@@ -787,14 +896,17 @@
     display: flex;
     flex-direction: column;
     align-items: flex-start;
-    gap: 24px;
+    gap: 28px;
     padding: 32px 24px;
     border-radius: 20px;
-    background: var(--night);
+    background: var(--ground);
     color: var(--paper);
   }
+  :global(html.dark) .hero {
+    padding: 16px 0 8px;
+  }
   .hero-logo {
-    width: min(180px, 55%);
+    width: min(240px, 70%);
     height: auto;
   }
   .hero h1 {
@@ -816,15 +928,15 @@
   }
   @media (min-width: 900px) {
     .hero {
-      flex-direction: row;
-      align-items: center;
-      gap: 56px;
+      gap: 36px;
       padding: 56px;
       border-radius: 24px;
     }
+    :global(html.dark) .hero {
+      padding: 24px 0 8px;
+    }
     .hero-logo {
       width: 300px;
-      flex: none;
     }
     .lede {
       font-size: 18px;
@@ -935,6 +1047,14 @@
     line-height: 1.5;
     color: var(--color-text-secondary);
   }
+  .block-desc a {
+    color: var(--color-text-primary);
+    text-decoration: underline;
+    text-underline-offset: 3px;
+  }
+  .block-desc a:hover {
+    color: var(--color-primary);
+  }
   .block h3 + .rules,
   .block h3 + .flame,
   .block h3 + .scale,
@@ -1043,8 +1163,8 @@
     box-shadow: inset 0 0 0 1px #e5e7eb;
   }
   .tile-night {
-    background: var(--night);
-    box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.08);
+    background: var(--ground);
+    box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.14);
   }
   .tile-grape {
     background: #9e00ff;
@@ -1417,7 +1537,7 @@
     font-weight: 700;
   }
   .ts-display-xl {
-    font-size: clamp(44px, 8vw, 96px);
+    font-size: clamp(40px, 6.4vw, 80px);
     line-height: 1;
     letter-spacing: -0.02em;
   }
@@ -1477,7 +1597,11 @@
     overflow: hidden;
     padding: 8px;
     border-radius: 18px;
-    background: var(--night);
+    background: var(--ground);
+  }
+  :global(html.dark) .collage {
+    padding: 0;
+    border-radius: 0;
   }
   .collage-grid {
     display: grid;
@@ -1487,27 +1611,28 @@
     padding: 0;
     list-style: none;
   }
-  .collage-grid img {
-    display: block;
-    width: 100%;
-    height: auto;
-    aspect-ratio: 1;
-    object-fit: cover;
-    border-radius: 8%;
+  /* Phones show four columns, so four rows is the first sixteen tiles. */
+  .collage-grid li:nth-child(n + 17) {
+    display: none;
   }
   .collage::after {
     /* Fade the lower rows into Night so the lockup reads. */
     content: '';
     position: absolute;
-    inset: 25% 0 0 0;
-    background: linear-gradient(to bottom, rgba(19, 24, 39, 0) 0%, rgba(19, 24, 39, 0.86) 55%, #131827 100%);
+    inset: 66% 0 0 0;
+    background: linear-gradient(
+      to bottom,
+      transparent 0%,
+      color-mix(in srgb, var(--ground) 86%, transparent) 45%,
+      var(--ground) 100%
+    );
     pointer-events: none;
   }
   .collage-lockup {
     position: absolute;
     left: 0;
     right: 0;
-    bottom: 7%;
+    bottom: 5%;
     z-index: 1;
     display: flex;
     flex-direction: column;
@@ -1530,6 +1655,22 @@
       grid-template-columns: repeat(6, minmax(0, 1fr));
       gap: 6px;
     }
+    .collage-grid li:nth-child(n + 17) {
+      display: block;
+    }
+  }
+  .live-status {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin-top: 12px !important;
+    font-size: 14px;
+    line-height: 1.4;
+    color: var(--color-text-secondary);
+  }
+  .live-dot-off {
+    background: var(--color-text-secondary) !important;
+    box-shadow: none !important;
   }
 
   .tile-system {
@@ -1548,7 +1689,7 @@
     width: min(100%, 320px);
     padding: 14px;
     border-radius: 36px;
-    background: #0b0f1a;
+    background: #000;
     box-shadow: inset 0 0 0 2px rgba(255, 255, 255, 0.12), 0 12px 32px rgba(17, 24, 39, 0.25);
   }
   .phone-card {
@@ -1568,6 +1709,7 @@
     color: #ffb18b;
   }
   .live-dot {
+    flex: none;
     width: 8px;
     height: 8px;
     border-radius: 50%;
@@ -1586,13 +1728,6 @@
     grid-template-columns: repeat(3, minmax(0, 1fr));
     gap: 4px;
   }
-  .phone-grid img {
-    display: block;
-    width: 100%;
-    aspect-ratio: 1;
-    object-fit: cover;
-    border-radius: 8%;
-  }
 
   .principles {
     display: grid;
@@ -1605,6 +1740,9 @@
     .principles {
       grid-template-columns: repeat(2, minmax(0, 1fr));
       gap: 16px;
+    }
+    .principles li:last-child:nth-child(odd) {
+      grid-column: 1 / -1;
     }
   }
   .principles li {
@@ -1627,8 +1765,8 @@
     width: 32px;
     height: 32px;
     border-radius: 50%;
-    background: var(--night);
-    color: #fff;
+    background: var(--color-text-primary);
+    color: var(--color-bg-primary);
     font-family: var(--display);
     font-weight: 700;
     font-size: 15px;
