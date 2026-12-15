@@ -13,7 +13,8 @@ import type { DecryptedMessage } from '$lib/nip17';
 import {
 	subscribeToGiftWraps,
 	fetchHistoricalMessages,
-	decryptNip04Event
+	decryptNip04Event,
+	getDMRelays
 } from '$lib/nip17';
 import { hasEncryptionSupport, getBestEncryptionMethod } from '$lib/encryptionService';
 
@@ -264,11 +265,29 @@ export async function initMessageSubscription(ndkInstance: NDK, userPubkey: stri
 	const bestMethod = getBestEncryptionMethod();
 
 	try {
+		// Resolve the user's kind:10050 DM relays (bounded wait so offline relays don't stall startup)
+		let dmRelays: string[] = [];
+		if (bestMethod === 'nip44') {
+			try {
+				dmRelays = await Promise.race([
+					getDMRelays(ndkInstance, userPubkey),
+					new Promise<string[]>((resolve) => setTimeout(() => resolve([]), 3000))
+				]);
+			} catch {
+				dmRelays = [];
+			}
+		}
+
 		// 1. Start NIP-17 gift wrap subscription (if NIP-44 is available)
 		if (bestMethod === 'nip44') {
-			activeSub = subscribeToGiftWraps(ndkInstance, userPubkey, (message) => {
-				addMessage(message, userPubkey);
-			});
+			activeSub = subscribeToGiftWraps(
+				ndkInstance,
+				userPubkey,
+				(message) => {
+					addMessage(message, userPubkey);
+				},
+				{ relayUrls: dmRelays }
+			);
 		}
 
 		// 2. Start NIP-04 kind 4 subscription (received + sent)
@@ -311,12 +330,18 @@ export async function initMessageSubscription(ndkInstance: NDK, userPubkey: stri
 		const historicalPromises: Promise<void>[] = [];
 		const historyBatcher = createHistoryBatcher(userPubkey);
 
-		// NIP-17 historical
+		// NIP-17 historical (uses unwrapCache + kind:10050 DM relays, deduplicating with live sub)
 		if (bestMethod === 'nip44') {
 			historicalPromises.push(
-				fetchHistoricalMessages(ndkInstance, userPubkey, (message) => {
-					historyBatcher.add(message);
-				}).then(() => {})
+				fetchHistoricalMessages(
+					ndkInstance,
+					userPubkey,
+					(message) => {
+						historyBatcher.add(message);
+					},
+					undefined,
+					dmRelays
+				).then(() => {})
 			);
 		}
 

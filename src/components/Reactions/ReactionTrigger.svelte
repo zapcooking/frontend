@@ -11,8 +11,12 @@
     markEventAsProcessed,
     trackOptimisticReaction,
     clearOptimisticReaction,
-    loadOwnReactions
+    loadOwnReactions,
+    recordOwnReactionEventId,
+    getOwnReactionEventId,
+    clearOwnReactionEventId
   } from '$lib/engagementCache';
+  import { publishDeletionById } from '$lib/eventDeletion';
   import EmojiReactionPicker from './EmojiReactionPicker.svelte';
   import FullEmojiPicker from './FullEmojiPicker.svelte';
   import HeartIcon from 'phosphor-svelte/lib/Heart';
@@ -55,6 +59,48 @@
     showPicker = !showPicker;
   }
 
+  function applyLocalUnreact(emoji: string) {
+    store.update((s) => {
+      const updated = { ...s };
+      updated.reactions.userReactions.delete(emoji);
+      updated.reactions.count = Math.max(0, updated.reactions.count - 1);
+
+      const group = updated.reactions.groups.find((g) => g.emoji === emoji);
+      if (group) {
+        group.count = Math.max(0, group.count - 1);
+        group.userReacted = false;
+        if (group.count === 0) {
+          updated.reactions.groups = updated.reactions.groups.filter((g) => g.emoji !== emoji);
+        }
+      }
+
+      updated.reactions.userReacted = updated.reactions.userReactions.size > 0;
+      return updated;
+    });
+  }
+
+  function applyLocalReact(emoji: string) {
+    store.update((s) => {
+      const updated = { ...s };
+      updated.reactions.userReactions.add(emoji);
+      updated.reactions.count++;
+      updated.reactions.userReacted = true;
+
+      const existingGroup = updated.reactions.groups.find((g) => g.emoji === emoji);
+      if (existingGroup) {
+        existingGroup.count++;
+        existingGroup.userReacted = true;
+      } else {
+        updated.reactions.groups = [
+          { emoji, count: 1, userReacted: true },
+          ...updated.reactions.groups
+        ];
+      }
+
+      return updated;
+    });
+  }
+
   async function handleReaction(emoji: string) {
     showPicker = false;
     showFullPicker = false;
@@ -68,74 +114,61 @@
 
     const wasReacted = $store.reactions.userReactions.has(emoji);
 
-    if (!wasReacted) {
-      // Register the pending reaction with engagementCache BEFORE the
-      // optimistic store update, and before any await. When the relay
-      // echoes the just-published event back through the shared
-      // subscription, processReaction will find this entry via
-      // `optimisticReactions.has(...)` and skip its own `count++`,
-      // leaving only the optimistic +1 that happens below. Without this
-      // pre-registration the echo double-counts. Matches the pattern
-      // already used by ReactionPills.svelte.
-      trackOptimisticReaction(event.id, emoji, $userPublickey);
-
-      // Optimistic update
-      store.update((s) => {
-        const updated = { ...s };
-        updated.reactions.userReactions.add(emoji);
-        updated.reactions.count++;
-        updated.reactions.userReacted = true;
-
-        const existingGroup = updated.reactions.groups.find((g) => g.emoji === emoji);
-        if (existingGroup) {
-          existingGroup.count++;
-          existingGroup.userReacted = true;
-        } else {
-          updated.reactions.groups = [
-            { emoji, count: 1, userReacted: true },
-            ...updated.reactions.groups
-          ];
-        }
-
-        return updated;
-      });
-
-      const result = await publishReaction({
-        ndk: $ndk,
-        targetEvent: event,
-        emoji,
-        targetType
-      });
-
-      if (result?.id) {
-        // Secondary protection — also mark by event id so the subscription's
-        // `processed.has(event.id)` short-circuit fires first, covering the
-        // case where content normalization drift (e.g. `+` vs `❤️` mapping)
-        // would make the optimistic-emoji key miss.
-        markEventAsProcessed(event.id, result.id);
-      } else {
-        // Publish failed — clear the optimistic tracking so a retry can
-        // re-register cleanly, and roll back the optimistic store update.
-        clearOptimisticReaction(event.id, emoji, $userPublickey);
-
-        store.update((s) => {
-          const updated = { ...s };
-          updated.reactions.userReactions.delete(emoji);
-          updated.reactions.count--;
-
-          const group = updated.reactions.groups.find((g) => g.emoji === emoji);
-          if (group) {
-            group.count--;
-            group.userReacted = false;
-            if (group.count === 0) {
-              updated.reactions.groups = updated.reactions.groups.filter((g) => g.emoji !== emoji);
+    if (wasReacted) {
+      // Unreact via NIP-09 kind:5 deletion targeting the user's kind:7 reaction
+      let reactionId = getOwnReactionEventId(event.id, emoji);
+      if (!reactionId) {
+        try {
+          const ownReactions = await $ndk.fetchEvents({
+            kinds: [7],
+            authors: [$userPublickey],
+            '#e': [event.id]
+          });
+          for (const ev of ownReactions) {
+            const norm = ev.content === '+' || ev.content === '' ? '❤️' : ev.content;
+            if (norm === emoji && ev.id) {
+              reactionId = ev.id;
+              break;
             }
           }
-
-          updated.reactions.userReacted = updated.reactions.userReactions.size > 0;
-          return updated;
-        });
+        } catch {
+          // Best-effort lookup
+        }
       }
+
+      applyLocalUnreact(emoji);
+      clearOwnReactionEventId(event.id, emoji);
+
+      if (reactionId) {
+        try {
+          await publishDeletionById($ndk, reactionId, 7);
+        } catch (err) {
+          console.error('Error unreacting:', err);
+          applyLocalReact(emoji);
+          recordOwnReactionEventId(event.id, emoji, reactionId);
+        }
+      }
+      return;
+    }
+
+    // Register the pending reaction with engagementCache BEFORE the
+    // optimistic store update, and before any await.
+    trackOptimisticReaction(event.id, emoji, $userPublickey);
+    applyLocalReact(emoji);
+
+    const result = await publishReaction({
+      ndk: $ndk,
+      targetEvent: event,
+      emoji,
+      targetType
+    });
+
+    if (result?.id) {
+      markEventAsProcessed(event.id, result.id);
+      recordOwnReactionEventId(event.id, emoji, result.id);
+    } else {
+      clearOptimisticReaction(event.id, emoji, $userPublickey);
+      applyLocalUnreact(emoji);
     }
   }
 </script>
