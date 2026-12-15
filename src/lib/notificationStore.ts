@@ -9,7 +9,8 @@ import {
   isPlatedNotificationHidden,
   platedNotificationData,
   platedRecipeLookups,
-  type PlatedNotificationData
+  type PlatedNotificationData,
+  type PlatedRecipeLookup
 } from '$lib/plated/notification';
 import type { MuteList } from '$lib/muteFilter';
 import { getReplyParentId, getThreadRootId } from '$lib/thread/replyParent';
@@ -182,6 +183,27 @@ function isNotificationInMutedThread(muteList: MuteList | null, n: Notification)
 export const notificationsLoading = writable(false);
 
 /**
+ * The notifications in `list` that are shown, under one set of rules for every caller: the
+ * activity charts' week-long history goes through here too, so they count what the list
+ * would show and a muted or spam author cannot draw a peak.
+ */
+export function visibleFrom(
+  list: Notification[],
+  muted: ReadonlySet<string>,
+  muteList: MuteList | null,
+  lookups: ReadonlyMap<string, PlatedRecipeLookup>,
+  spamHidden: ReadonlySet<string>
+): Notification[] {
+  const byAuthor = list.filter(
+    (n) =>
+      (!n.fromPubkey || (!muted.has(n.fromPubkey) && !spamHidden.has(n.fromPubkey))) &&
+      !isNotificationInMutedThread(muteList, n)
+  );
+  if (!byAuthor.some((n) => n.plated)) return byAuthor;
+  return byAuthor.filter((n) => !isPlatedNotificationHidden(n, lookups, muteList, isBlockedReadsPointerClient));
+}
+
+/**
  * Notifications with muted users excluded, plates that the full mute list or site
  * moderation hides (plates only — $lib/plated/notification), and authors the nspam
  * judge has scored as known spammers (sidecar's method: an author whose bundle of
@@ -197,19 +219,14 @@ export const visibleNotifications = derived(
     platedRecipeLookups,
     nspamHiddenAuthors
   ],
-  ([$notifications, $mutedPubkeys, $muteState, _moderationVersion, $lookups, $spamHidden]) => {
-    const byAuthor = $notifications.filter(
-      (n) =>
-        (!n.fromPubkey ||
-          (!$mutedPubkeys.has(n.fromPubkey) && !$spamHidden.has(n.fromPubkey))) &&
-        !isNotificationInMutedThread($muteState.muteList, n)
-    );
-    if (!byAuthor.some((n) => n.plated)) return byAuthor;
-    return byAuthor.filter(
-      (n) =>
-        !isPlatedNotificationHidden(n, $lookups, $muteState.muteList, isBlockedReadsPointerClient)
-    );
-  }
+  ([$notifications, $mutedPubkeys, $muteState, _moderationVersion, $lookups, $spamHidden]) =>
+    visibleFrom(
+      $notifications,
+      $mutedPubkeys,
+      $muteState.muteList,
+      $lookups,
+      $spamHidden
+    )
 );
 
 export const unreadCount = derived(
@@ -397,7 +414,7 @@ function isRelevantKind1(event: NDKEvent, userPubkey: string): boolean {
  * back to the pool untouched when no inbox list is available, so
  * coverage never shrinks below the old behavior.
  */
-async function buildSubscriptionRelaySet(
+export async function buildSubscriptionRelaySet(
   ndk: NDK,
   userPubkey: string
 ): Promise<NDKRelaySet | null> {
@@ -801,7 +818,12 @@ function threadIdsOf(event: NDKEvent): string[] | undefined {
   return ids.length > 0 ? [...new Set(ids)] : undefined;
 }
 
-function parseNotification(event: NDKEvent, userPubkey: string): Notification | null {
+/**
+ * One Nostr event as the list shows it, or null when it is not a notification (a self-zap,
+ * an unknown kind). Exported for the activity charts' backfill, which reads its week of
+ * history through the same parse so its counts agree with the list's.
+ */
+export function parseNotification(event: NDKEvent, userPubkey: string): Notification | null {
   const baseNotification = {
     id: event.id,
     fromPubkey: event.pubkey,
