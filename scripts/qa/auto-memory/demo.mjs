@@ -228,14 +228,19 @@ try {
       'I cook for two every Tuesday.',
       'If we cook for six, how much rice?',
       'I usually cook for 2 to 4 people.',
-      'Do we usually cook for 5?'
+      'Do we usually cook for 5?',
+      "I usually cook for four. Please don't save this.",
+      "Don't remember this: I usually cook for six.",
+      "I usually cook for four, but don't remember that.",
+      'I usually cook for 1.5 hours.',
+      'I usually cook for 2.5 hours on Sundays.'
     ]) {
       await sayOnPage(m);
       await expectNoNotice(m);
       if (await card().count()) throw new Error(`card offered for "${m}": ${await text(card())}`);
     }
     if ((await stored()) !== before) throw new Error('profile changed');
-    log.push('     6 messages: no notice, no card, profile unchanged');
+    log.push('     11 messages: no notice, no card, profile unchanged');
   });
 
   await step('cheffy: temporary overrides apply to that message only', async () => {
@@ -313,7 +318,10 @@ try {
     await page.locator('input[name="householdServings"]').fill('5');
     await page.getByRole('button', { name: 'Save preferences' }).click();
     await page.waitForTimeout(300);
-    log.push('     after Edit: ' + (await text(page.getByTestId('memory-householdServings'))).split(' | ')[0]);
+    log.push('     after Edit: ' + (await text(page.getByTestId('memory-householdServings'))).split(' | ')[0] +
+      ' · form says: ' + ((await page.getByTestId('kitchen-profile-editor').getByRole('status').count()) ? await text(page.getByTestId('kitchen-profile-editor').getByRole('status').first()) : '-') +
+      ' · stored: ' + JSON.stringify(JSON.parse(await stored()).profile));
+    if (JSON.parse(await stored()).profile.householdServings !== 5) throw new Error('edit not saved');
     await page.getByRole('button', { name: 'Forget Dietary goal' }).click();
     await page.waitForTimeout(300);
     log.push('     after Forget goal: ' + (await stored()));
@@ -374,6 +382,101 @@ try {
       await page.keyboard.press('Escape');
     });
   }
+
+  // Two tabs, same account and origin: real localStorage sharing and real storage events.
+  // Tab A = `page`, tab B = `tabB`.
+  const tabB = await ctx.newPage();
+  if (PHONE) await tabB.setViewportSize({ width: 390, height: 844 });
+  const sayIn = async (p, message) => {
+    await p.locator('#cheffy-input').fill(message);
+    await p.keyboard.press('Enter');
+    await p.waitForTimeout(900);
+  };
+  const openPrefs = async (p) => {
+    await p.goto(BASE + '/my-kitchen/preferences');
+    await p.getByTestId('auto-memory-setting').waitFor({ timeout: 20000 });
+  };
+  const openChat = async (p) => {
+    await p.goto(BASE + '/cheffy');
+    await p.locator('#cheffy-input').waitFor({ timeout: 20000 });
+  };
+
+  await step('two tabs: automatic memory turned off in tab A is respected by tab B', async () => {
+    await openChat(tabB);
+    await openPrefs(page);
+    await page.getByTestId('auto-memory-setting').getByRole('checkbox').uncheck();
+    await tabB.waitForTimeout(300);
+    const before = await stored();
+    await sayIn(tabB, 'We’re a household of seven now');
+    const n = tabB.getByTestId('cheffy-memory-notice');
+    if (await n.count()) throw new Error('tab B saved after A turned it off: ' + (await text(n)));
+    if ((await stored()) !== before) throw new Error('profile changed');
+    const setting = await page.evaluate((pk) => localStorage.getItem(`zc.kitchenProfile.autoMemory.v1:${pk}`), alicePk);
+    log.push('     tab B: no save; card: ' + ((await tabB.getByTestId('cheffy-remember-card').count()) ? await text(tabB.getByTestId('cheffy-remember-card')) : 'none') + '; setting stored: ' + setting);
+    if (!setting?.includes('"off":true')) throw new Error('setting reactivated');
+    await page.getByTestId('auto-memory-setting').getByRole('checkbox').check();
+  });
+
+  await step('two tabs: goal forgotten in tab A is no longer sent by tab B; tab B edit keeps it forgotten', async () => {
+    // Tab B saves the goal and opts in to sharing it.
+    await openChat(tabB);
+    await sayIn(tabB, 'I eat keto.');
+    await tabB.getByTestId('cheffy-remember-card').getByRole('button', { name: 'Save' }).click();
+    await tabB.getByLabel('Use my cooking preferences').check();
+    await tabB.getByTestId('cheffy-goal-toggle').locator('input').check();
+    let calls = zappy.length;
+    await sayIn(tabB, 'Suggest a dinner recipe');
+    log.push('     before forget, tab B sent: ' + JSON.stringify(zappy.slice(calls).map((b) => b.kitchenProfile ?? null)));
+    // A third tab holds Preferences open with the goal, to be edited later (stale form).
+    const tabC = await ctx.newPage();
+    await openPrefs(tabC);
+    // Tab A forgets the goal.
+    await openPrefs(page);
+    await page.getByRole('button', { name: 'Forget Dietary goal' }).click();
+    await tabB.waitForTimeout(300);
+    log.push('     tab B goal toggle after forget: ' + (await tabB.getByTestId('cheffy-goal-toggle').count()));
+    calls = zappy.length;
+    await sayIn(tabB, 'Suggest another dinner recipe');
+    const sent = zappy.slice(calls).map((b) => b.kitchenProfile ?? null);
+    log.push('     after forget, tab B sent: ' + JSON.stringify(sent));
+    if (JSON.stringify(sent).includes('keto')) throw new Error('forgotten goal sent');
+    // The Preferences tab opened before the forget changes household servings.
+    await tabC.locator('input[name="householdServings"]').fill('6');
+    await tabC.getByRole('button', { name: 'Save preferences' }).click();
+    await tabC.waitForTimeout(300);
+    const after = JSON.parse(await stored());
+    log.push('     after tab C saved servings: ' + JSON.stringify(after.profile));
+    if (after.profile.dietaryGoal || after.profile.householdServings !== 6) throw new Error('goal resurrected or edit lost');
+    if (await page.evaluate((pk) => localStorage.getItem(`zc.kitchenProfile.cheffyGoalToggle.v1:${pk}`), alicePk)) throw new Error('consent kept');
+    await tabB.getByLabel('Use my cooking preferences').uncheck();
+    await tabC.close();
+  });
+
+  await step('two tabs: Undo in tab B respects a newer edit in tab A', async () => {
+    await openChat(tabB);
+    await sayIn(tabB, 'We’re a household of eight now');
+    const n = tabB.getByTestId('cheffy-memory-notice');
+    log.push('     tab B notice: ' + (await text(n)));
+    await openPrefs(page);
+    await page.locator('input[name="householdServings"]').fill('8');
+    await page.getByRole('button', { name: 'Save preferences' }).click();
+    await page.waitForTimeout(300);
+    log.push('     same value re-saved in tab A; tab B notice: ' + (await text(n)));
+    await page.locator('input[name="householdServings"]').fill('9');
+    await page.getByRole('button', { name: 'Save preferences' }).click();
+    await tabB.waitForTimeout(400);
+    const undo = n.getByRole('button', { name: 'Undo' });
+    log.push('     after tab A edit to 9, tab B notice: ' + (await text(n)));
+    if (await undo.count()) {
+      await undo.click();
+      await tabB.waitForTimeout(300);
+    }
+    const servings = JSON.parse(await stored()).profile.householdServings;
+    log.push('     stored servings: ' + servings);
+    if (servings !== 9) throw new Error('Undo overwrote the newer edit');
+    await tabB.screenshot({ path: `${OUT}/${SHOT}c1-two-tabs-undo.png` });
+    await tabB.close();
+  });
 
   await step('switch account: nothing of Alice’s memory or pending Undo is visible to Bob', async () => {
     const aliceBefore = await stored();

@@ -131,44 +131,118 @@ export const kitchenProfileMeta: Readable<KitchenProfileMeta> = derived(state, (
 /** The suggestion signal kept for the signed-in account (for the review screen). */
 export const kitchenSignals: Readable<KitchenSignals> = derived(state, ($s) => $s.signals);
 
-// Every write that changes a field bumps that field's revision (per
-// account, this tab). An automatic-memory Undo only applies while the
-// revision it recorded is still current, so an older Undo can never
-// overwrite a newer change, even one that happens to store the same value.
-const revisions = new Map<string, number>();
-function revisionKey(pubkey: string, field: KitchenProfileField): string {
-  return `${pubkey}:${field}`;
+// ── Staying current across tabs ───────────────────────────────────
+//
+// Every tab of this origin shares the same localStorage. Another tab can
+// forget a preference, withdraw consent or turn automatic memory off at any
+// time, so this tab never writes from, or shares, a remembered copy:
+// - every write starts from what is stored now (`current()`), and
+// - request payloads are built from what is stored now
+//   (`refreshKitchenProfile()` first), and
+// - `storage` events (and focus) refresh the stores, so the UI follows.
+
+function sameState(a: ProfileState, b: ProfileState): boolean {
+  return (
+    a.pubkey === b.pubkey &&
+    JSON.stringify([a.profile, a.meta, a.signals]) === JSON.stringify([b.profile, b.meta, b.signals])
+  );
 }
-function fieldRevision(pubkey: string, field: KitchenProfileField): number {
-  return revisions.get(revisionKey(pubkey, field)) ?? 0;
+
+/** The signed-in account's stored state, read now (the store is updated to match). */
+function current(): ProfileState {
+  const pubkey = normalize(get(userPublickey));
+  const fresh = readState(pubkey);
+  if (!sameState(get(state), fresh)) state.set(fresh);
+  return fresh;
+}
+
+// Every write that changes a field gives it a new revision: a random token,
+// stored per account (tokens only, no values) so every tab sees it. An
+// automatic-memory Undo only applies while the revision it recorded is
+// still current, so an older Undo, in this tab or another, can never
+// overwrite a newer change, even one that happens to store the same value.
+// Random rather than counted, so forgetting everything can remove them
+// without an old Undo ever matching a later save.
+const REVISIONS_PREFIX = 'zc.kitchenProfile.revisions.v1:';
+/** This tab's own revisions, used when storage can't be written (private mode). */
+const memoryRevisions = new Map<string, string>();
+
+function newRevision(): string {
+  try {
+    return crypto.randomUUID();
+  } catch {
+    return `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
+  }
+}
+
+function readRevisions(pubkey: string): Partial<Record<KitchenProfileField, string>> {
+  if (!kitchenProfileStorageKey(pubkey)) return {};
+  try {
+    const raw = JSON.parse(storage()?.getItem(REVISIONS_PREFIX + pubkey) ?? 'null');
+    const out: Partial<Record<KitchenProfileField, string>> = {};
+    for (const field of KITCHEN_PROFILE_FIELDS) {
+      const t = raw?.[field];
+      if (typeof t === 'string' && t.length <= 64) out[field] = t;
+    }
+    return out;
+  } catch {
+    return {};
+  }
+}
+
+function fieldRevision(pubkey: string, field: KitchenProfileField): string {
+  return readRevisions(pubkey)[field] ?? memoryRevisions.get(`${pubkey}:${field}`) ?? '';
+}
+
+function bumpRevisions(pubkey: string, fields: KitchenProfileField[]): void {
+  if (!fields.length) return;
+  const next = readRevisions(pubkey);
+  for (const field of fields) {
+    const t = newRevision();
+    next[field] = t;
+    memoryRevisions.set(`${pubkey}:${field}`, t);
+  }
+  try {
+    storage()?.setItem(REVISIONS_PREFIX + pubkey, JSON.stringify(next));
+  } catch {
+    // private mode: this tab's own revisions still guard its Undo
+  }
+}
+
+function forgetRevisions(pubkey: string): void {
+  for (const field of KITCHEN_PROFILE_FIELDS) memoryRevisions.set(`${pubkey}:${field}`, newRevision());
+  try {
+    storage()?.removeItem(REVISIONS_PREFIX + pubkey);
+  } catch {
+    // nothing stored
+  }
 }
 
 function commit(next: KitchenProfile, meta: KitchenProfileMeta): boolean {
-  const { pubkey, profile: before, meta: beforeMeta } = get(state);
+  const pubkey = normalize(get(userPublickey));
   if (!kitchenProfileStorageKey(pubkey)) return false;
-  // Write first; if the account changed meanwhile the key is the old one's,
-  // and the visible state is only updated for the current account.
+  const before = readKitchenMemory(storage(), pubkey);
   const ok = writeKitchenProfile(storage(), pubkey, next, meta);
   if (!ok) return false;
   const after = readKitchenMemory(storage(), pubkey);
-  for (const field of KITCHEN_PROFILE_FIELDS) {
-    if (
-      !sameKitchenProfileValue(before[field], after.profile[field]) ||
-      !sameKitchenProfileValue(beforeMeta[field], after.meta[field])
-    ) {
-      revisions.set(revisionKey(pubkey, field), fieldRevision(pubkey, field) + 1);
-    }
-  }
-  state.update((s) => (s.pubkey === pubkey ? readState(pubkey) : s));
+  bumpRevisions(
+    pubkey,
+    KITCHEN_PROFILE_FIELDS.filter(
+      (field) =>
+        !sameKitchenProfileValue(before.profile[field], after.profile[field]) ||
+        !sameKitchenProfileValue(before.meta[field], after.meta[field])
+    )
+  );
+  current();
   return true;
 }
 
 function commitSignals(next: KitchenSignals): boolean {
-  const { pubkey } = get(state);
+  const pubkey = normalize(get(userPublickey));
   if (!kitchenProfileStorageKey(pubkey)) return false;
   const ok = writeKitchenSignals(storage(), pubkey, next);
   if (!ok) return false;
-  state.update((s) => (s.pubkey === pubkey ? readState(pubkey) : s));
+  current();
   return true;
 }
 
@@ -181,9 +255,17 @@ function commitSignals(next: KitchenSignals): boolean {
 export function saveKitchenProfileField(
   field: KitchenProfileField,
   value: unknown,
-  source: KitchenMemorySource = 'preferences'
+  source: KitchenMemorySource = 'preferences',
+  opts: {
+    /**
+     * Only change a value that is still saved: an edit of a preference that
+     * was forgotten meanwhile (say, in another tab) must not bring it back.
+     */
+    onlyIfSaved?: boolean;
+  } = {}
 ): boolean {
-  const { profile, meta } = get(state);
+  const { profile, meta } = current();
+  if (opts.onlyIfSaved && profile[field] === undefined) return true;
   const next = setKitchenProfileField(profile, field, value);
   const nextMeta = { ...meta };
   if (next[field] !== undefined && !sameKitchenProfileValue(next[field], profile[field])) {
@@ -197,7 +279,7 @@ export function saveKitchenProfileField(
  * weeknight limit also drops the picks kept for suggesting one.
  */
 export function clearKitchenProfileFieldValue(field: KitchenProfileField): boolean {
-  const { profile, meta, signals } = get(state);
+  const { profile, meta, signals } = current();
   const nextMeta = { ...meta };
   delete nextMeta[field];
   const ok = commit(clearKitchenProfileField(profile, field), nextMeta);
@@ -221,7 +303,9 @@ export function clearKitchenProfile(): boolean {
 /** Forget everything Cheffy remembers on this device for this account: preferences, notes, picks, dismissals. */
 export function forgetKitchenMemory(): boolean {
   setCheffySharesDietaryGoal(false);
-  return clearKitchenProfile() && commitSignals(emptySignals());
+  const ok = clearKitchenProfile() && commitSignals(emptySignals());
+  if (ok) forgetRevisions(normalize(get(userPublickey)));
+  return ok;
 }
 
 // ── Weeknight limit suggestion (prototype) ────────────────────────
@@ -245,7 +329,7 @@ export function recordDeliberateDinnerPick(pick: {
   minutes: number | null | undefined;
 }): boolean {
   if (!get(kitchenProfileFlag)) return false;
-  const { pubkey, profile, signals } = get(state);
+  const { pubkey, profile, signals } = current();
   if (!pubkey || profile.weeknightMaxMinutes !== undefined || signals.dismissedWeeknightLimit) {
     return false;
   }
@@ -259,7 +343,7 @@ export function recordDeliberateDinnerPick(pick: {
  */
 export function withdrawDeliberateDinnerPick(at: { weekId: string; day: string; slot: string }): boolean {
   if (at.slot !== 'dinner') return false;
-  const { pubkey, signals } = get(state);
+  const { pubkey, signals } = current();
   if (!pubkey) return false;
   const next = withdrawWeeknightDinnerPick(signals, at);
   return next === signals ? false : commitSignals(next);
@@ -267,10 +351,11 @@ export function withdrawDeliberateDinnerPick(at: { weekId: string; day: string; 
 
 /** Save the suggested limit (only on the cook's tap). The picks are no longer needed. */
 export function acceptWeeknightSuggestion(): boolean {
+  current();
   const suggestion = get(weeknightSuggestion);
   if (!suggestion) return false;
   const ok = saveKitchenProfileField('weeknightMaxMinutes', suggestion.minutes, 'suggestion');
-  if (ok) commitSignals({ ...get(state).signals, picks: [] });
+  if (ok) commitSignals({ ...current().signals, picks: [] });
   return ok;
 }
 
@@ -288,17 +373,16 @@ function toggleKey(pubkey: string): string | null {
   return key ? TOGGLE_PREFIX + pubkey : null;
 }
 
-const toggleState = writable(false);
-userPublickey.subscribe((pk) => {
-  const key = toggleKey(normalize(pk));
-  let on = false;
+function readFlag(key: string | null): boolean {
   try {
-    on = Boolean(key && storage()?.getItem(key) === '1');
+    return Boolean(key && storage()?.getItem(key) === '1');
   } catch {
-    on = false;
+    return false;
   }
-  toggleState.set(on);
-});
+}
+
+const toggleState = writable(false);
+userPublickey.subscribe((pk) => toggleState.set(readFlag(toggleKey(normalize(pk)))));
 
 /** Off by default. Only meaningful while the flag is on. */
 export const cheffyUsesProfile: Readable<boolean> = derived(
@@ -332,16 +416,7 @@ function goalToggleKey(pubkey: string): string | null {
 }
 
 const goalToggleState = writable(false);
-userPublickey.subscribe((pk) => {
-  const key = goalToggleKey(normalize(pk));
-  let on = false;
-  try {
-    on = Boolean(key && storage()?.getItem(key) === '1');
-  } catch {
-    on = false;
-  }
-  goalToggleState.set(on);
-});
+userPublickey.subscribe((pk) => goalToggleState.set(readFlag(goalToggleKey(normalize(pk)))));
 
 /** Only meaningful while the flag and "Use my cooking preferences" are on. */
 export const cheffySharesDietaryGoal: Readable<boolean> = derived(
@@ -352,6 +427,12 @@ export const cheffySharesDietaryGoal: Readable<boolean> = derived(
 export function setCheffySharesDietaryGoal(on: boolean): void {
   const key = goalToggleKey(normalize(get(userPublickey)));
   if (!key) return;
+  // Consent is for a saved goal: a goal forgotten meanwhile (in another
+  // tab) can't be shared by a stale toggle.
+  if (on && current().profile.dietaryGoal === undefined) {
+    goalToggleState.set(readFlag(key));
+    return;
+  }
   try {
     if (on) storage()?.setItem(key, '1');
     else storage()?.removeItem(key);
@@ -375,6 +456,9 @@ export function cheffyProfileForRequest(
   /** The cook's earlier messages in this chat: a one-time request there keeps winning. */
   earlierMessages: readonly string[] = []
 ): CheffyProfilePayload | undefined {
+  // Built from what is stored now: another tab may have forgotten a
+  // preference or withdrawn consent since this one last looked.
+  refreshKitchenProfile();
   if (!get(cheffyUsesProfile)) return undefined;
   const profile = get(activeKitchenProfile);
   const { applies } = cheffyProfileApplicability(profile, {
@@ -430,10 +514,17 @@ userPublickey.subscribe((pk) => {
   autoState.set({ pubkey, settings: readAutoSettings(pubkey) });
 });
 
-function writeAutoSettings(next: AutoMemorySettings): void {
+/** Change one setting on top of what is stored now (another tab may have changed the other). */
+function writeAutoSettings(patch: { off?: boolean; introDone?: boolean }): void {
   const pubkey = normalize(get(userPublickey));
   const key = autoKey(pubkey);
   if (!key) return;
+  const next: AutoMemorySettings = { ...readAutoSettings(pubkey) };
+  if (patch.off !== undefined) {
+    if (patch.off) next.off = true;
+    else delete next.off;
+  }
+  if (patch.introDone) next.introDone = true;
   try {
     if (next.off || next.introDone) storage()?.setItem(key, JSON.stringify(next));
     else storage()?.removeItem(key);
@@ -459,15 +550,53 @@ export const autoMemoryIntroVisible: Readable<boolean> = derived(
 );
 
 export function setAutoMemory(on: boolean): void {
-  const { settings } = get(autoState);
-  const next = { ...settings };
-  if (on) delete next.off;
-  else next.off = true;
-  writeAutoSettings(next);
+  writeAutoSettings({ off: !on });
 }
 
 export function dismissAutoMemoryIntro(): void {
-  writeAutoSettings({ ...get(autoState).settings, introDone: true });
+  writeAutoSettings({ introDone: true });
+}
+
+/**
+ * Re-read everything this account has stored on this device: preferences,
+ * notes, picks, sharing opt-ins and the automatic-memory setting. Called
+ * before writes and payloads, and when another tab changes storage.
+ */
+export function refreshKitchenProfile(): void {
+  const pubkey = normalize(get(userPublickey));
+  current();
+  const uses = readFlag(toggleKey(pubkey));
+  if (get(toggleState) !== uses) toggleState.set(uses);
+  const goal = readFlag(goalToggleKey(pubkey));
+  if (get(goalToggleState) !== goal) goalToggleState.set(goal);
+  const settings = readAutoSettings(pubkey);
+  const a = get(autoState);
+  if (a.pubkey !== pubkey || JSON.stringify(a.settings) !== JSON.stringify(settings)) {
+    autoState.set({ pubkey, settings });
+  }
+}
+
+/** Refresh when another tab changes this account's storage. Returns a stop function. */
+export function watchOtherTabs(target: {
+  addEventListener: (type: string, fn: (e: { key?: string | null }) => void) => void;
+  removeEventListener: (type: string, fn: (e: { key?: string | null }) => void) => void;
+}): () => void {
+  const onStorage = (e: { key?: string | null }) => {
+    // key null: storage was cleared.
+    if (e.key == null || e.key.startsWith('zc.kitchenProfile.')) refreshKitchenProfile();
+  };
+  // Focus is a backstop for browsers that throttle storage events in background tabs.
+  const onFocus = () => refreshKitchenProfile();
+  target.addEventListener('storage', onStorage);
+  target.addEventListener('focus', onFocus);
+  return () => {
+    target.removeEventListener('storage', onStorage);
+    target.removeEventListener('focus', onFocus);
+  };
+}
+
+if (browser && typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+  watchOtherTabs(window as unknown as Parameters<typeof watchOtherTabs>[0]);
 }
 
 /** One field's saved state: value plus how it was learned. */
@@ -481,7 +610,7 @@ export interface AutoMemoryEntry {
   before: FieldSnapshot;
   after: { value: number; note: KitchenMemoryNote };
   /** The field's revision right after this save. Undo needs it to still be current. */
-  revision: number;
+  revision: string;
 }
 
 /** What one message changed, for the inline notice and its Undo. */
@@ -500,8 +629,10 @@ export function rememberFromCheffyMessage(
   /** The account the message was sent from. Nothing is saved if another account is active now. */
   expectedPubkey?: string
 ): AutoMemoryChange | null {
+  // The setting may have been turned off in another tab: read it now.
+  refreshKitchenProfile();
   if (!get(cheffyAutoMemory)) return null;
-  const { pubkey, profile, meta } = get(state);
+  const { pubkey, profile, meta } = current();
   if (!kitchenProfileStorageKey(pubkey)) return null;
   if (expectedPubkey !== undefined && normalize(expectedPubkey) !== pubkey) return null;
   const pending = pendingAutoMemory(profile, message);
@@ -515,7 +646,7 @@ export function rememberFromCheffyMessage(
   }
   if (!commit(next, nextMeta)) return null;
   // The first automatic save retires the explanation; the notice takes over.
-  if (!get(autoState).settings.introDone) dismissAutoMemoryIntro();
+  if (!readAutoSettings(pubkey).introDone) dismissAutoMemoryIntro();
   return {
     pubkey,
     entries: pending.map((v) => ({
@@ -533,7 +664,7 @@ export function rememberFromCheffyMessage(
 /** Can this change still be undone? Same account, and nothing changed those fields since. */
 export function canUndoAutoMemory(change: AutoMemoryChange | null): boolean {
   if (!change) return false;
-  const { pubkey } = get(state);
+  const pubkey = normalize(get(userPublickey));
   if (pubkey !== change.pubkey) return false;
   const stored = readKitchenMemory(storage(), pubkey);
   return change.entries.some((e) => entryIsCurrent(e, pubkey, stored));
@@ -560,7 +691,7 @@ export type UndoAutoMemoryResult = 'undone' | 'stale' | 'failed';
  * newer message, or another Undo) is left as it is.
  */
 export function undoAutoMemory(change: AutoMemoryChange): UndoAutoMemoryResult {
-  const { pubkey } = get(state);
+  const pubkey = normalize(get(userPublickey));
   if (pubkey !== change.pubkey || !kitchenProfileStorageKey(pubkey)) return 'stale';
   const stored = readKitchenMemory(storage(), pubkey);
   const current = change.entries.filter((e) => entryIsCurrent(e, pubkey, stored));

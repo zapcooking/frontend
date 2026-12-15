@@ -29,6 +29,14 @@ Every field is optional. Code: `src/lib/kitchenProfile/` (pure, unit-tested) and
 - The automatic-memory setting (only with `PUBLIC_CHEFFY_AUTO_MEMORY_ENABLED`) and its one-time explanation are stored per account as
   `zc.kitchenProfile.autoMemory.v1:<hex pubkey>` (`{ off?: true, introDone?: true }`;
   absent = on, explanation not yet retired).
+- Undo revisions are stored per account as `zc.kitchenProfile.revisions.v1:<hex pubkey>`:
+  one random token per field, no values. Forget everything removes them.
+- **Several tabs:** all tabs share this storage. Writes start from what is stored now,
+  Cheffy request payloads are built from what is stored now, and `storage` events (plus
+  window focus) refresh the stores, so a preference forgotten, consent withdrawn or
+  automatic memory turned off in one tab holds in every tab. The Preferences editor writes
+  only the fields the cook changed, never re-adds a forgotten goal, and keeps an in-progress
+  edit when another tab changes a different field. Tests: `kitchenProfileTabs.test.ts`.
 - **Account switch:** the store rereads synchronously when `userPublickey` changes, so it
   never holds the previous account's values. **Sign-out:** features read an empty
   profile, and saves are refused. The signed-out account's entry stays on the device under
@@ -158,6 +166,12 @@ rules, so the card never offers what automatic memory would refuse:
   "I usually cook for four, but tonight it's just two" reads 4. "I cook for 2 people
   tonight and usually 4" reads 4 through a narrow rule: a habit half ("usually 4") right
   after a household-size mention in the same first-person sentence.
+- An explicit refusal anywhere in the message ("Please don't save this", "Don't remember
+  this: …", "…but don't remember that", "no need to remember") means nothing from that
+  message is saved or offered, for any field. "I don't remember…" (the cook forgetting)
+  is not a refusal.
+- A number with a decimal point ("1.5 hours", "2,5") is never a count, and the point
+  doesn't end a sentence.
 - When in doubt the field is left alone: if it also appears in a doubtful clause, in a
   clause with no owner ("Weeknight dinners under 30 minutes."), or with two different
   values. One-time and day-specific clauses don't cast doubt on a lasting one.
@@ -178,9 +192,10 @@ change: "Remembered · Cooking for 4 · Undo", "Updated · Weeknight dinners und
 Undo". A repeated statement changes nothing and shows nothing.
 
 **Undo** restores the previous value and its note, or removes the entry if there was
-none. Each field keeps a revision (per account, per tab) that every write bumps; Undo
-applies only while its revision is current and the stored value and note still match, so
-it can't overwrite a later message, an edit, a Forget or another Undo.
+none. Every write gives each changed field a new stored revision (shared by all tabs);
+Undo applies only while its revision is current and the stored value and note still
+match, so it can't overwrite a later message, an edit, a Forget or another Undo, in this
+tab or another.
 
 **Session safety (#1066).** Automatic memory runs only after `sessionReadyFor` confirms
 the restored session is the account that typed the message, and not for a conversation

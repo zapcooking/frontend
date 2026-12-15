@@ -447,3 +447,27 @@ describe('PR #1072 review', () => {
   });
 });
 
+describe('PR #1072 second review', () => {
+  it('an explicit refusal anywhere in the message saves nothing and offers no card', async () => {
+    userPublickey.set(ALICE);
+    for (const m of [
+      "I usually cook for four. Please don't save this.",
+      "Don't remember this: I usually cook for six.",
+      "I usually cook for four, but don't remember that."
+    ]) {
+      expect(await say(m), m).toBeNull();
+      expect(detectRememberSuggestions(m), m).toEqual([]);
+    }
+    expect(get(ks.savedKitchenProfile)).toEqual({});
+  });
+
+  it('decimal durations save nothing and offer no card', async () => {
+    userPublickey.set(ALICE);
+    for (const m of ['I usually cook for 1.5 hours.', 'I usually cook for 2.5 hours on Sundays.']) {
+      expect(await say(m), m).toBeNull();
+      expect(detectRememberSuggestions(m), m).toEqual([]);
+    }
+    expect(get(ks.savedKitchenProfile)).toEqual({});
+  });
+});
+
