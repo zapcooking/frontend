@@ -482,10 +482,15 @@ export interface AutoMemoryChange {
  * weeknight dinner limits. Runs on the device only; returns null when
  * nothing changed (off, signed out, nothing clear, or the same as saved).
  */
-export function rememberFromCheffyMessage(message: string): AutoMemoryChange | null {
+export function rememberFromCheffyMessage(
+  message: string,
+  /** The account the message was sent from. Nothing is saved if another account is active now. */
+  expectedPubkey?: string
+): AutoMemoryChange | null {
   if (!get(cheffyAutoMemory)) return null;
   const { pubkey, profile, meta } = get(state);
   if (!kitchenProfileStorageKey(pubkey)) return null;
+  if (expectedPubkey !== undefined && normalize(expectedPubkey) !== pubkey) return null;
   const pending = pendingAutoMemory(profile, message);
   if (!pending.length) return null;
   const note: KitchenMemoryNote = { source: 'cheffy-auto', on: localDay() };

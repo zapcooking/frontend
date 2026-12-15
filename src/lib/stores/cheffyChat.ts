@@ -13,6 +13,8 @@ import { writable, derived, get } from 'svelte/store';
 import { browser } from '$app/environment';
 import { ndk, userPublickey } from '$lib/nostr';
 import { signNip98AuthHeader } from '$lib/nip98';
+import { sessionReadyFor, type SessionCheck } from '$lib/auth/sessionReady';
+import { holdUnsentCheffyMessage, takeHeldCheffyMessage } from '$lib/cheffyHeldMessage';
 import { CHEFFY_TRIAL_LIMIT } from '$lib/cheffyTrial';
 import { loadCheffyTrial } from '$lib/cheffyTrialClient';
 import {
@@ -87,6 +89,27 @@ export const cheffyDraft = writable('');
 export const cheffyAnnounce = writable('');
 /** What automatic memory saved from the cook's latest message (for the notice and Undo). */
 export const cheffyMemoryChange = writable<AutoMemoryChange | null>(null);
+// Bumped whenever the conversation is cleared (Start over, account change):
+// work started for an earlier conversation must not land in it.
+let conversationEpoch = 0;
+// The message waiting for the session to settle (#1066), if any.
+let waitingFor: { account: string; text: string } | null = null;
+
+// #1066: the messenger is usable while the stored session is still being
+// restored. Nothing is signed, and nothing is remembered for the account,
+// until the restore has settled on this same account.
+function sessionProblem(check: SessionCheck): string | null {
+  if (check === 'ready') return null;
+  return check === 'signed-out'
+    ? 'Sign in to send this message.'
+    : 'You’re signed in as a different account now. Send it again from this one.';
+}
+
+async function rememberWhenSignedIn(text: string, account: string, epoch: number) {
+  if ((await sessionReadyFor(account)) !== 'ready') return;
+  if (account !== get(userPublickey) || epoch !== conversationEpoch) return;
+  cheffyMemoryChange.set(rememberFromCheffyMessage(text, account));
+}
 
 const HINT_KEY = 'zapcooking:cheffy-hint-seen';
 /** First-time launcher hint ("Need dinner help?"). Persisted once seen. */
@@ -232,6 +255,11 @@ async function dispatchTurn(
   ]);
 
   try {
+    if (promptForApi.trim()) waitingFor = { account, text: promptForApi };
+    const problem = sessionProblem(await sessionReadyFor(account));
+    if (account !== get(userPublickey)) return;
+    waitingFor = null;
+    if (problem) throw new Error(problem);
     // Every message proves account ownership; trial retries retain their request id.
     // Cooking preferences beta: only applicable fields, only when the cook
     // turned it on; the key is absent otherwise (flag off → unchanged body).
@@ -351,7 +379,8 @@ export async function sendCheffy(
   // Automatic memory: only the cook's own typed message, on this device.
   // A plan-draft message re-sent as chat was already read the first time.
   if (mode === 'chat' && !opts.skipPlanDraft) {
-    cheffyMemoryChange.set(rememberFromCheffyMessage(text));
+    cheffyMemoryChange.set(null);
+    void rememberWhenSignedIn(text, get(userPublickey), conversationEpoch);
   }
 
   // Cooking preferences beta: "keto-friendly dinners this week" is answered
@@ -507,7 +536,14 @@ async function dispatchPhotoTurn(file: File, text: string) {
     cheffyAnnounce.set('Cheffy hit a snag.');
   };
 
+  const account = get(userPublickey);
   try {
+    const problem = sessionProblem(await sessionReadyFor(account));
+    if (account !== get(userPublickey)) return;
+    if (problem) {
+      settleError(problem, 'SIGN_IN');
+      return;
+    }
     const imageBase64 = await fileToBase64(file);
     const result = await askAboutPhoto({ ndk: get(ndk), imageBase64, question: text });
 
@@ -584,6 +620,7 @@ export function startOverCheffy() {
   if (get(cheffyLoading)) return;
   releasePhotoPreviews();
   cheffyMemoryChange.set(null);
+  conversationEpoch++;
   cheffyThread.set([]);
   cheffyDraft.set('');
   cheffyStarted.set(false);
@@ -599,6 +636,12 @@ export function startOverCheffy() {
 // Account changes cannot inherit another account's usage hint or conversation.
 userPublickey.subscribe((account) => {
   if (trialAccount && trialAccount !== account) {
+    // The restore signed this account out before its message was sent:
+    // hold the text instead of losing it with the thread.
+    if (waitingFor && waitingFor.account === trialAccount) {
+      holdUnsentCheffyMessage(waitingFor.account, waitingFor.text);
+    }
+    waitingFor = null;
     cheffyExperienceCount.set(0);
     cheffyTrialStatus.set('idle');
     cheffyExperienceMode.set(false);
@@ -607,7 +650,11 @@ userPublickey.subscribe((account) => {
     cheffyDraft.set('');
     cheffyLoading.set(false);
     cheffyMemoryChange.set(null);
+    conversationEpoch++;
     lastTurn = null;
   }
+  // Back as the account that typed it: put the unsent message back.
+  const held = account ? takeHeldCheffyMessage(account) : null;
+  if (held) cheffyDraft.set(held);
   trialAccount = account;
 });

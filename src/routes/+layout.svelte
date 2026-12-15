@@ -487,8 +487,13 @@
         } else {
           // A settled unauthenticated state must never keep a pubkey around
           // (locked vault, failed NIP-07 restore): clear it before the
-          // transition guard below.
-          userPublickey.set('');
+          // transition guard below. The isLoading ping while a NIP-07 or
+          // NIP-46 session restores is not settled: clearing there flipped
+          // the pubkey to '' and back, and every per-account screen reset as
+          // if the account had switched (issue #1066: Cheffy's first message
+          // vanished). A failed restore ends with isLoading false and still
+          // clears it.
+          if (!state.isLoading) userPublickey.set('');
           // Logout cleanup only on a genuine authenticated → logged-out
           // transition. Intermediate unauthenticated states (the isLoading
           // ping while a NIP-07/NIP-46 session restores on refresh) must
