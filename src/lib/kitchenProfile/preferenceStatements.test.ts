@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { readPreferenceStatements } from './preferenceStatements';
+import { readPreferenceStatements, refusesMemory } from './preferenceStatements';
 import { detectAutoMemory } from './autoMemory';
 import { detectRememberSuggestions } from './cheffy';
 
@@ -151,6 +151,64 @@ describe('dietary goals: natural statements are offered, never inferred beyond k
     expect(readPreferenceStatements('I eat keto', { naturalDiet: false })).toEqual([]);
     expect(readPreferenceStatements('Remember that I eat keto', { naturalDiet: false })).toEqual([
       { field: 'dietaryGoal', value: { id: 'keto' } }
+    ]);
+  });
+});
+
+describe('PR #1072 second review: an explicit refusal covers the whole message', () => {
+  for (const m of [
+    "I usually cook for four. Please don't save this.",
+    "Don't remember this: I usually cook for six.",
+    "I usually cook for four, but don't remember that.",
+    'I usually cook for four. No need to remember that.',
+    'We’re a household of three now, don’t store that',
+    "I eat keto, but don't save it",
+    "Don't add this to your memory. I try to keep weeknight dinners under 30 minutes.",
+    'Never remember this. We usually cook for 4'
+  ]) {
+    it(`“${m}” → no automatic save, no card`, () => {
+      expect(read(m)).toEqual([]);
+      expect(detectRememberSuggestions(m)).toEqual([]);
+      expect(detectRememberSuggestions(m, { naturalDiet: false })).toEqual([]);
+      expect(detectAutoMemory(m)).toEqual([]);
+      expect(refusesMemory(m)).toBe(true);
+    });
+  }
+
+  it('“don’t forget” and “I don’t remember” are not refusals', () => {
+    expect(refusesMemory("Don't forget I usually cook for four")).toBe(false);
+    // Not a refusal, but its "don't" still counts as a negation: conservative, nothing saved.
+    expect(read("Don't forget I usually cook for four")).toEqual([]);
+    expect(refusesMemory("I don't remember the recipe. I usually cook for four.")).toBe(false);
+    expect(read("I don't remember the recipe. I usually cook for four.")).toEqual([
+      { field: 'householdServings', value: 4 }
+    ]);
+  });
+});
+
+describe('PR #1072 second review: decimals are never a household size', () => {
+  for (const m of [
+    'I usually cook for 1.5 hours.',
+    'I usually cook for 2.5 hours on Sundays.',
+    'I usually cook for 1.5 hours',
+    'I usually cook for 1,5 hours.',
+    'I usually cook for 2.5.',
+    'We usually cook for 3.5 people',
+    'I usually cook for 0.5 hours. Thanks!',
+    'Weeknight dinners: I keep them under 22.5 minutes'
+  ]) {
+    it(`“${m}” → nothing`, () => {
+      expect(read(m)).toEqual([]);
+      expect(detectRememberSuggestions(m)).toEqual([]);
+    });
+  }
+
+  it('a decimal elsewhere does not break sentence splitting', () => {
+    expect(read('I bought 2.5 lbs of rice. I usually cook for four.')).toEqual([
+      { field: 'householdServings', value: 4 }
+    ]);
+    expect(read('I usually cook for 4. I eat 1.5 cups of rice.')).toEqual([
+      { field: 'householdServings', value: 4 }
     ]);
   });
 });

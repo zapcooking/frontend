@@ -57,8 +57,10 @@ const WORD_NUMBERS: Record<string, number> = {
   eleven: 11,
   twelve: 12
 };
-const NUM = '(\\d{1,3}|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve)';
-const ANY_NUM = '(?:\\d+|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve)';
+const NUM =
+  '((?<![\\d.,])\\d{1,3}(?![.,]?\\d)|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve)';
+const ANY_NUM =
+  '(?:(?<![\\d.,])\\d+(?![.,]\\d)|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve)';
 
 function toNumber(token: string): number | undefined {
   const t = token.toLowerCase();
@@ -133,9 +135,37 @@ function clauseVerdict(clause: string, inQuestion: boolean): Verdict {
   return 'ok';
 }
 
-/** Sentences with their end punctuation, so questions can be told apart. */
+/**
+ * Sentences with their end punctuation, so questions can be told apart. A
+ * point between digits ("1.5 hours") is part of a number, not a sentence end.
+ */
 function sentences(text: string): string[] {
-  return text.match(/[^.!?\n]+[.!?]*/g) ?? [];
+  return text.match(/(?:[^.!?\n]|(?<=\d)\.(?=\d))+[.!?]*/g) ?? [];
+}
+
+/**
+ * An explicit ask not to save, anywhere in the message: "please don't save
+ * this", "don't remember this: …", "…but don't remember that", "no need to
+ * remember". It wins over every statement in the message. "Don't forget"
+ * asks the opposite, and "I don't remember…" is the cook forgetting, not an
+ * instruction, so neither counts.
+ */
+const MEMORY_VERB = '(?:save|remember|store|memori[sz]e|record|note)';
+const REFUSAL = new RegExp(
+  [
+    `(?<!\\b(?:i|we)\\s)(?<!\\b(?:i|we)\\s(?:just|really|honestly|truly)\\s)\\b(?:do not|don'?t|dont|never|please don'?t|pls don'?t)\\s+(?:ever\\s+)?${MEMORY_VERB}\\b`,
+    `\\b(?:no need|not necessary|there'?s no need)\\s+to\\s+${MEMORY_VERB}\\b`,
+    `\\b(?:you\\s+)?(?:shouldn'?t|should not|mustn'?t|must not|needn'?t)\\s+${MEMORY_VERB}\\b`,
+    `\\bnot\\s+(?:something\\s+)?(?:for you\\s+)?to\\s+${MEMORY_VERB}\\b`,
+    `\\b(?:don'?t|do not|never)\\s+(?:add|put|keep)\\s+(?:this|that|it)\\s+(?:in|to|into)\\s+(?:your\\s+|my\\s+)?(?:memory|preferences|profile)\\b`,
+    `\\b(?:don'?t|do not|never)\\s+(?:make|set)\\s+(?:this|that|it)\\s+(?:my|the|a)\\s+default\\b`
+  ].join('|'),
+  'i'
+);
+
+/** True when the message asks Cheffy not to save anything from it. */
+export function refusesMemory(message: string): boolean {
+  return REFUSAL.test(normalize(message || ''));
 }
 
 // Clauses: semicolons and colons, "but", and "and"/"although" when a habit
@@ -208,7 +238,7 @@ const SERVINGS_MENTION = new RegExp(
 // ── Weeknight dinner limit ───────────────────────────────────────
 
 const LIMIT = '(?:under|within|less than|no more than|not more than|at most|max(?:imum)?|in)';
-const MINUTES = '(\\d{1,3})\\s*(?:min|mins|minutes)\\b';
+const MINUTES = '((?<![\\d.,])\\d{1,3}(?![.,]?\\d))\\s*(?:min|mins|minutes)\\b';
 const WEEKNIGHT = [
   new RegExp(
     `\\bweeknight(?:s| dinners?| meals?)?\\b[^.!?\\n]{0,40}?\\b${LIMIT}\\s+${MINUTES}`,
@@ -338,6 +368,8 @@ export function readPreferenceStatements(
   const natural = opts.naturalDiet !== false;
   const text = normalize(message);
   if (!text || text.length > PREFERENCE_MESSAGE_MAX_CHARS) return [];
+  // "Please don't save this" covers the whole message, card included.
+  if (REFUSAL.test(text)) return [];
   const found = new Map<PreferenceStatementField, string[]>();
   const doubt = new Set<PreferenceStatementField>();
   const keep = (field: PreferenceStatementField, value: unknown) => {
