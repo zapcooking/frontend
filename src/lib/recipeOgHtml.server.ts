@@ -94,7 +94,7 @@ export function shouldHideOg(
 }
 
 /** Generic article card when a `/reads/` event can't be resolved. */
-const FALLBACK_ARTICLE_OG: RecipeOgMeta = {
+export const FALLBACK_ARTICLE_OG: RecipeOgMeta = {
   pageTitle: 'Article - zap.cooking',
   ogTitle: 'An article on Zap Cooking',
   description: 'A long-form article shared on zap.cooking - Food is Open Source',
