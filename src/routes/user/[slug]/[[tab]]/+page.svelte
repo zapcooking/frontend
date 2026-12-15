@@ -8,7 +8,7 @@
   import { nip19 } from 'nostr-tools';
   import ZapModal from '../../../../components/ZapModal.svelte';
   import Feed from '../../../../components/Feed.svelte';
-  import { validateMarkdownTemplate } from '$lib/parser';
+  import { validateMarkdownTemplate } from '$lib/recipeValidator';
   import { buildPoolRelaySet } from '$lib/eventFetch';
   import { goto } from '$app/navigation';
   import { page } from '$app/stores';

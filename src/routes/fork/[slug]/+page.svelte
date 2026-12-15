@@ -1,7 +1,7 @@
 <script lang="ts">
   import TagsComboBox from '../../../components/TagsComboBox.svelte';
   import { ndk, userPublickey } from '$lib/nostr';
-  import { createMarkdown, validateMarkdownTemplate } from '$lib/parser';
+  import { createMarkdown, validateMarkdownTemplate } from '$lib/recipeValidator';
   import { NDKEvent } from '@nostr-dev-kit/ndk';
   import { buildImetaTagWithAlt, imetaAltByUrl, imetaTagsByUrl, withImetaAlt } from '$lib/feed/imeta';
   import { recipeTags, type recipeTagSimple, isHiddenRecipeEvent } from '$lib/consts';

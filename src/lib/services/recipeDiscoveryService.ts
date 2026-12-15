@@ -18,7 +18,7 @@ import {
 } from '$lib/consts';
 import { fetchMyAuthoredRecipeEvents } from '$lib/myRecipesPack';
 import { offlineStorage, type CachedRecipe } from '$lib/offlineStorage';
-import { extractRecipeDetails, validateMarkdownTemplate } from '$lib/parser';
+import { extractRecipeDetails, validateMarkdownTemplate } from '$lib/recipeValidator';
 import { parseIngredientsFromRecipe } from '$lib/utils/ingredientParser';
 import { cookbookStore, cookbookLists } from '$lib/stores/cookbookStore';
 import { get } from 'svelte/store';

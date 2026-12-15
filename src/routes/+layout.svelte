@@ -16,19 +16,17 @@
   import Footer from '../components/Footer.svelte';
   import CreateMenuButton from '../components/CreateMenuButton.svelte';
   import ScrollToTopButton from '../components/ScrollToTopButton.svelte';
-  import PostModal from '../components/PostModal.svelte';
   import DraftDock from '../components/comments/DraftDock.svelte';
-  import WalletModal from '../components/wallet/WalletModal.svelte';
   import ToastContainer from '../components/ToastContainer.svelte';
-  import StreamDock from '../components/streams/StreamDock.svelte';
   import PendingIndicator from '../components/PendingIndicator.svelte';
   import MiningIndicator from '../components/MiningIndicator.svelte';
-  import LoginOverlay from '../components/LoginOverlay.svelte';
-  import ProfilePreviewModal from '../components/ProfilePreviewModal.svelte';
-  import { openProfilePreview } from '$lib/stores/profilePreview';
+  import {
+    openProfilePreview,
+    profilePreviewPubkey,
+    closeProfilePreview
+  } from '$lib/stores/profilePreview';
   import AccountNudgeController from '../components/AccountNudgeController.svelte';
   import VaultUnlockOutcomeDialog from '../components/VaultUnlockOutcomeDialog.svelte';
-  import CookPlusDiscoveryModal from '../components/CookPlusDiscoveryModal.svelte';
   import CookPlusPromoBar from '../components/CookPlusPromoBar.svelte';
   import AppBanner from '../components/AppBanner.svelte';
   import { loginOverlayOpen } from '$lib/stores/loginOverlay';
@@ -59,7 +57,9 @@
     rememberActiveWallet,
     autoRestoreWalletAtLogin,
     evaluateWalletSetupState,
-    walletSetupCheckPending
+    walletSetupCheckPending,
+    walletModalOpen,
+    closeWallet
   } from '$lib/wallet';
   import {
     disconnectWallet as disconnectSparkWallet,
@@ -79,13 +79,12 @@
   import { createLazyLoader, bindLazyLoaderToOpenState } from '$lib/lazyComponentLoader';
   import { trackLoadingPendingOp } from '$lib/lazyLoadFeedback';
   import { isCheffyRoute, cheffyMessengerWanted } from '$lib/cheffyRoutes';
-  import CookingToolsWidget from '../components/CookingToolsWidget.svelte';
+  import { cookingToolsOpen, cookingToolsStore } from '$lib/stores/cookingToolsWidget';
+  import { streamPlayer, stopStream } from '$lib/stores/streamPlayer';
   import UserSidePanel from '../components/UserSidePanel.svelte';
   import MobileNavDrawer from '../components/MobileNavDrawer.svelte';
   import MobileSearchOverlay from '../components/MobileSearchOverlay.svelte';
   import { cheffyOpen, closeCheffy } from '$lib/stores/cheffyChat';
-  // Import sync service to initialize offline sync functionality
-  import '$lib/syncService';
   // Import platform detection to initialize early
   import { detectPlatform } from '$lib/platform';
   // Startup coordination — defer non-critical services until feed renders
@@ -135,13 +134,87 @@
     cheffyOpen
   );
 
+  // Heavy modal/dock overlays deferred off the critical root layout chunk:
+  const walletModalLoader = createLazyLoader(
+    () => import('../components/wallet/WalletModal.svelte'),
+    { enabled: browser, label: 'wallet-modal' }
+  );
+
+  const postModalLoader = createLazyLoader(
+    () => import('../components/PostModal.svelte'),
+    { enabled: browser, label: 'post-modal' }
+  );
+
+  const streamDockLoader = createLazyLoader(
+    () => import('../components/streams/StreamDock.svelte'),
+    { enabled: browser, label: 'stream-dock' }
+  );
+  const streamDockRequested = derived(streamPlayer, ($s) => Boolean($s.item));
+
+  const loginOverlayLoader = createLazyLoader(
+    () => import('../components/LoginOverlay.svelte'),
+    { enabled: browser, label: 'login-overlay' }
+  );
+
+  const profilePreviewLoader = createLazyLoader(
+    () => import('../components/ProfilePreviewModal.svelte'),
+    { enabled: browser, label: 'profile-preview' }
+  );
+  const profilePreviewRequested = derived(profilePreviewPubkey, ($pk) => Boolean($pk));
+
+  const cookingToolsLoader = createLazyLoader(
+    () => import('../components/CookingToolsWidget.svelte'),
+    { enabled: browser, label: 'cooking-tools' }
+  );
+
+  const cookPlusDiscoveryLoader = createLazyLoader(
+    () => import('../components/CookPlusDiscoveryModal.svelte'),
+    { enabled: browser, label: 'cook-plus-discovery' }
+  );
+  const cookPlusDiscoveryRequested = derived(
+    [userPublickey, feedInitialLoadDone],
+    ([$pk, $done]) => Boolean($pk) && $done
+  );
+
   onMount(() => {
     const cleanups = [
       bindLazyLoaderToOpenState(longformEditorLoader, longformEditorOpen),
       trackLoadingPendingOp(longformEditorLoader, longformEditorOpen, 'Loading editor…'),
       bindLazyLoaderToOpenState(cheffyMessengerLoader, cheffyMessengerRequested),
-      trackLoadingPendingOp(cheffyMessengerLoader, cheffyMessengerRequested, 'Loading Cheffy…')
+      trackLoadingPendingOp(cheffyMessengerLoader, cheffyMessengerRequested, 'Loading Cheffy…'),
+      bindLazyLoaderToOpenState(walletModalLoader, walletModalOpen),
+      trackLoadingPendingOp(walletModalLoader, walletModalOpen, 'Loading wallet…'),
+      bindLazyLoaderToOpenState(postModalLoader, postComposerOpen),
+      trackLoadingPendingOp(postModalLoader, postComposerOpen, 'Loading composer…'),
+      bindLazyLoaderToOpenState(streamDockLoader, streamDockRequested),
+      bindLazyLoaderToOpenState(loginOverlayLoader, loginOverlayOpen),
+      trackLoadingPendingOp(loginOverlayLoader, loginOverlayOpen, 'Loading sign-in…'),
+      bindLazyLoaderToOpenState(profilePreviewLoader, profilePreviewRequested),
+      bindLazyLoaderToOpenState(cookingToolsLoader, cookingToolsOpen),
+      bindLazyLoaderToOpenState(cookPlusDiscoveryLoader, cookPlusDiscoveryRequested),
+      // Connect Spark WASM on demand the moment the user opens the wallet modal
+      walletModalOpen.subscribe((open) => {
+        if (open) void initializeWalletManager({ deferSpark: false });
+      })
     ];
+
+    // Defer offline sync service initialization until after initial paint
+    const scheduleIdle = (fn: () => void, fallbackMs: number) => {
+      if (typeof window !== 'undefined' && 'requestIdleCallback' in window) {
+        const id = (window as any).requestIdleCallback(fn, { timeout: fallbackMs });
+        return () => (window as any).cancelIdleCallback(id);
+      }
+      const id = setTimeout(fn, fallbackMs);
+      return () => clearTimeout(id);
+    };
+    cleanups.push(
+      scheduleIdle(() => {
+        import('$lib/syncService').catch((err) =>
+          console.warn('[layout] Deferred syncService load failed:', err)
+        );
+      }, 1500)
+    );
+
     return () => {
       for (const cleanup of cleanups) cleanup();
     };
@@ -541,8 +614,16 @@
         wasAuthenticated = isAuthenticatedNow;
       });
 
-      // Initialize wallet manager to restore saved wallets
-      initializeWalletManager();
+      // Initialize wallet manager on idle to restore lightweight wallets (NWC/WebLN)
+      // while deferring the ~5 MB gz Breez Spark WASM until wallet/zap interaction.
+      if (browser && 'requestIdleCallback' in window) {
+        (window as any).requestIdleCallback(
+          () => void initializeWalletManager({ deferSpark: true }),
+          { timeout: 2000 }
+        );
+      } else {
+        setTimeout(() => void initializeWalletManager({ deferSpark: true }), 1500);
+      }
 
       // Remember the active wallet whenever it changes so the next login
       // can auto-restore it from the Nostr backups (logout wipes the
@@ -720,8 +801,20 @@
       {#if !kitchenMode && !$page.url.pathname.startsWith('/messages') && !$page.url.pathname.startsWith('/groups') && !$bottomDockOccupied}
         <ScrollToTopButton />
       {/if}
-      {#if !kitchenMode}<BottomNav />
-        <CookingToolsWidget />{/if}
+      {#if !kitchenMode}
+        <BottomNav />
+        {#if $cookingToolsLoader.component}
+          <svelte:component this={$cookingToolsLoader.component} />
+        {:else if $cookingToolsOpen && $cookingToolsLoader.status === 'failed'}
+          <LazyLoadErrorDialog
+            title="Couldn't load cooking tools"
+            message="The cooking tools panel didn't download. Check your connection and try again."
+            error={$cookingToolsLoader.error}
+            onRetry={cookingToolsLoader.retry}
+            onClose={() => cookingToolsStore.close()}
+          />
+        {/if}
+      {/if}
       {#if showCheffy && $cheffyMessengerLoader.component}
         <!-- The floating launcher was retired (A2); Cheffy opens from the
              header Intelligence menu's "Ask Cheffy" item. The messenger
@@ -739,8 +832,28 @@
       <MobileNavDrawer />
       <UserSidePanel />
       <MobileSearchOverlay />
-      <ProfilePreviewModal />
-      <PostModal bind:open={$postComposerOpen} />
+      {#if $profilePreviewLoader.component}
+        <svelte:component this={$profilePreviewLoader.component} />
+      {:else if $profilePreviewRequested && $profilePreviewLoader.status === 'failed'}
+        <LazyLoadErrorDialog
+          title="Couldn't load profile"
+          message="The profile preview didn't download. Check your connection and try again."
+          error={$profilePreviewLoader.error}
+          onRetry={profilePreviewLoader.retry}
+          onClose={closeProfilePreview}
+        />
+      {/if}
+      {#if $postModalLoader.component}
+        <svelte:component this={$postModalLoader.component} bind:open={$postComposerOpen} />
+      {:else if $postComposerOpen && $postModalLoader.status === 'failed'}
+        <LazyLoadErrorDialog
+          title="Couldn't load post composer"
+          message="The post composer didn't download. Check your connection and try again."
+          error={$postModalLoader.error}
+          onRetry={postModalLoader.retry}
+          onClose={() => postComposerOpen.set(false)}
+        />
+      {/if}
       <DraftDock />
       {#if $longformEditorLoader.component}
         <svelte:component this={$longformEditorLoader.component} />
@@ -751,9 +864,27 @@
           onClose={closeEditor}
         />
       {/if}
-      <WalletModal />
-      {#if $loginOverlayOpen}
-        <LoginOverlay />
+      {#if $walletModalLoader.component}
+        <svelte:component this={$walletModalLoader.component} />
+      {:else if $walletModalOpen && $walletModalLoader.status === 'failed'}
+        <LazyLoadErrorDialog
+          title="Couldn't load wallet"
+          message="The wallet interface didn't download. Check your connection and try again."
+          error={$walletModalLoader.error}
+          onRetry={walletModalLoader.retry}
+          onClose={closeWallet}
+        />
+      {/if}
+      {#if $loginOverlayOpen && $loginOverlayLoader.component}
+        <svelte:component this={$loginOverlayLoader.component} />
+      {:else if $loginOverlayOpen && $loginOverlayLoader.status === 'failed'}
+        <LazyLoadErrorDialog
+          title="Couldn't load sign-in"
+          message="The sign-in dialog didn't download. Check your connection and try again."
+          error={$loginOverlayLoader.error}
+          onRetry={loginOverlayLoader.retry}
+          onClose={() => loginOverlayOpen.set(false)}
+        />
       {/if}
       {#if authManager}
         <!-- The passkey/backup nudge shows only in Settings and Notifications
@@ -762,14 +893,29 @@
         <VaultUnlockOutcomeDialog />
       {/if}
       {#if !kitchenMode}
-        <CookPlusDiscoveryModal membershipEnabled={data.membershipEnabled === 'true'} />
+        {#if $cookPlusDiscoveryLoader.component}
+          <svelte:component
+            this={$cookPlusDiscoveryLoader.component}
+            membershipEnabled={data.membershipEnabled === 'true'}
+          />
+        {/if}
         <CookPlusPromoBar membershipEnabled={data.membershipEnabled === 'true'} />
         <AppBanner enabled={data.appBannerEnabled === 'true'} />
       {/if}
       <ToastContainer />
       <PendingIndicator />
       <MiningIndicator />
-      <StreamDock />
+      {#if $streamDockLoader.component}
+        <svelte:component this={$streamDockLoader.component} />
+      {:else if $streamDockRequested && $streamDockLoader.status === 'failed'}
+        <LazyLoadErrorDialog
+          title="Couldn't load stream player"
+          message="The stream player didn't download. Check your connection and try again."
+          error={$streamDockLoader.error}
+          onRetry={streamDockLoader.retry}
+          onClose={stopStream}
+        />
+      {/if}
     </div>
   </div>
 </ErrorBoundary>

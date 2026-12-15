@@ -4,7 +4,7 @@
   import RecipeErrorBoundary from './RecipeErrorBoundary.svelte';
   import RecipeCardSkeleton from './RecipeCardSkeleton.svelte';
   import { getImageOrPlaceholder } from '$lib/placeholderImages';
-  import { lazyLoad } from '$lib/lazyLoad';
+  import { responsiveImg } from '$lib/landing/responsiveImg';
   import { hideImagelessRecipesSetting, hasRecipeImage } from '$lib/recipeImageFilterSettings';
 
   export let event: NDKEvent;
@@ -20,12 +20,12 @@
 
   let link = '';
   let imageUrl = '';
-  let optimizedImageUrl = '';
   let isLoading = true;
-  // Set when the cover image fails to load (or a nostr.build URL turns out to
-  // be the CDN's 404 art). Combined with the "hide recipes without images"
-  // setting this removes the card from the grid instead of showing a blank
-  // tile; with the setting off the usual magnifier placeholder shows.
+  let imageLoaded = false;
+  let fellBackToRaw = false;
+  // Set when the cover image fails to load. Combined with the "hide recipes
+  // without images" setting this removes the card from the grid instead of
+  // showing a blank tile; with the setting off the placeholder shows.
   let imageBroken = false;
 
   // With the setting on, cards with no usable image tag never render (Feed
@@ -51,17 +51,25 @@
     }
   }
 
-  // Simplified image URL computation with placeholder fallback
+  // Image URL computation with placeholder fallback
   $: {
     if (event) {
       const rawImageUrl = event.tags.find((e) => e[0] == 'image')?.[1] || '';
-      // Use placeholder if no image, with event ID as seed for consistency
-      imageUrl = getImageOrPlaceholder(rawImageUrl, event.id);
-
-      // Use original image URL for faster loading (skip optimization for now)
-      optimizedImageUrl = imageUrl;
+      const nextUrl = getImageOrPlaceholder(rawImageUrl, event.id);
+      if (nextUrl !== imageUrl) {
+        imageUrl = nextUrl;
+        imageLoaded = false;
+        imageBroken = false;
+        fellBackToRaw = false;
+      }
     }
   }
+
+  $: imgProps = fellBackToRaw
+    ? { src: imageUrl, srcset: undefined, sizes: undefined }
+    : variant === 'feed'
+      ? responsiveImg(imageUrl, [480, 720, 960], '(max-width: 640px) 100vw, 640px')
+      : responsiveImg(imageUrl, [240, 360, 480], '(max-width: 640px) 45vw, 160px');
 
   // Simple title computation
   $: title =
@@ -72,6 +80,19 @@
   // Set loading to false once we have the event data
   $: if (event && isLoading) {
     isLoading = false;
+  }
+
+  function handleImageLoad() {
+    imageLoaded = true;
+  }
+
+  function handleImageError() {
+    if (!fellBackToRaw && imgProps.src !== imageUrl) {
+      fellBackToRaw = true;
+      return;
+    }
+    imageBroken = true;
+    imageLoaded = true;
   }
 </script>
 
@@ -91,14 +112,16 @@
       <div
         class="relative image-container image-placeholder {variant === 'feed' ? 'feed-hero' : ''}"
       >
-        <div
-          use:lazyLoad={{
-            url: optimizedImageUrl,
-            onError: () => {
-              imageBroken = true;
-            }
-          }}
-          class="absolute inset-0 image {variant === 'grid'
+        <img
+          src={imgProps.src}
+          srcset={imgProps.srcset}
+          sizes={imgProps.sizes}
+          alt={title || 'Recipe cover'}
+          loading="lazy"
+          decoding="async"
+          on:load={handleImageLoad}
+          on:error={handleImageError}
+          class="absolute inset-0 image {imageLoaded ? 'image-loaded' : ''} {variant === 'grid'
             ? 'hover:scale-105 transition-transform duration-700 ease-in-out'
             : ''}"
         />
@@ -132,11 +155,11 @@
     max-height: none;
   }
   .image {
-    @apply w-full h-full cursor-pointer object-cover bg-cover bg-center;
+    @apply w-full h-full cursor-pointer object-cover;
     opacity: 0;
     transition: opacity 0.3s ease-in;
   }
-  .image:global(.image-loaded) {
+  .image.image-loaded {
     opacity: 1;
   }
 </style>

@@ -4,7 +4,7 @@
  * markdown. `null` when unknown: an unknown time is never counted.
  */
 import { totalActiveMinutes } from '$lib/mealplan/generation';
-import { parseMarkdownForEditing } from '$lib/parser';
+import { parseMarkdownForEditing } from '$lib/recipeValidator';
 
 export function recipeTotalMinutes(recipe: {
   tags?: string[][];

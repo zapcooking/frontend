@@ -102,6 +102,10 @@
   import { contextFromRecipePage } from '$lib/souschef/cook/context';
   import { openSousChefCooking } from '$lib/souschef/cook/open';
   import CookingPotIcon from 'phosphor-svelte/lib/CookingPot';
+  import { responsiveImg } from '$lib/landing/responsiveImg';
+  import { retryOriginal } from '$lib/imageRetry';
+
+  let heroFallbackUrls = new Set<string>();
 
   export let event: NDKEvent;
   export let naddr: string = '';
@@ -777,36 +781,49 @@
 
 <svelte:window on:keydown={handleImageModalKeydown} />
 
-<ZapModal bind:open={zapModal} {event} on:zap-complete={handleZapComplete} />
+{#if zapModal}
+  <ZapModal bind:open={zapModal} {event} on:zap-complete={handleZapComplete} />
+{/if}
 
-<ShareModal
-  bind:open={shareModal}
-  url={shareUrl}
-  vanityUrl={vanityShareUrl}
-  title={recipeTitle}
-  imageUrl={recipeImage}
-/>
-<ReportArticleModal
-  bind:open={reportOpen}
-  pubkey={event.pubkey}
-  eventId={event.id}
-  naddr={computedNaddr}
-/>
+{#if shareModal}
+  <ShareModal
+    bind:open={shareModal}
+    url={shareUrl}
+    vanityUrl={vanityShareUrl}
+    title={recipeTitle}
+    imageUrl={recipeImage}
+  />
+{/if}
+
+{#if reportOpen}
+  <ReportArticleModal
+    bind:open={reportOpen}
+    pubkey={event.pubkey}
+    eventId={event.id}
+    naddr={computedNaddr}
+  />
+{/if}
 
 <!-- Add to Grocery List Modal -->
-<AddToListModal bind:open={groceryModal} recipeEvent={event} />
+{#if groceryModal}
+  <AddToListModal bind:open={groceryModal} recipeEvent={event} />
+{/if}
 
 <!-- Print Recipe Modal -->
-<PrintRecipeModal
-  bind:open={printModalOpen}
-  {event}
-  images={uniqueImages.map((img) => img[1])}
-  {recipeDetails}
-  {directionsPhases}
-/>
+{#if printModalOpen}
+  <PrintRecipeModal
+    bind:open={printModalOpen}
+    {event}
+    images={uniqueImages.map((img) => img[1])}
+    {recipeDetails}
+    {directionsPhases}
+  />
+{/if}
 
 <!-- Nourish Modal -->
-<NourishModal bind:open={nourishModalOpen} {event} {hasMembership} />
+{#if nourishModalOpen}
+  <NourishModal bind:open={nourishModalOpen} {event} {hasMembership} />
+{/if}
 
 <!-- Image description (NIP-92 alt text) -->
 {#if altDialogOpen}
@@ -822,24 +839,26 @@
 {/if}
 
 <!-- Delete Confirmation Modal -->
-<Modal bind:open={deleteConfirmOpen} noHeader>
-  <div class="flex flex-col gap-3">
-    <h2 class="text-xl font-semibold" style="color: var(--color-text-primary);">Delete Recipe?</h2>
-    <p class="text-sm" style="color: var(--color-text-secondary);">
-      Are you sure you want to delete this recipe? This action cannot be undone.
-    </p>
-    <div class="flex gap-3 justify-end">
-      <Button primary={false} on:click={() => (deleteConfirmOpen = false)}>Cancel</Button>
-      <button
-        class="text-white rounded-full whitespace-nowrap flex items-center justify-center gap-2 px-4 py-2.5 font-semibold transition duration-300 bg-red-600 hover:bg-red-700 disabled:bg-red-600/50"
-        on:click={handleDelete}
-        disabled={isDeleting}
-      >
-        {isDeleting ? 'Deleting...' : 'Delete'}
-      </button>
+{#if deleteConfirmOpen}
+  <Modal bind:open={deleteConfirmOpen} noHeader>
+    <div class="flex flex-col gap-3">
+      <h2 class="text-xl font-semibold" style="color: var(--color-text-primary);">Delete Recipe?</h2>
+      <p class="text-sm" style="color: var(--color-text-secondary);">
+        Are you sure you want to delete this recipe? This action cannot be undone.
+      </p>
+      <div class="flex gap-3 justify-end">
+        <Button primary={false} on:click={() => (deleteConfirmOpen = false)}>Cancel</Button>
+        <button
+          class="text-white rounded-full whitespace-nowrap flex items-center justify-center gap-2 px-4 py-2.5 font-semibold transition duration-300 bg-red-600 hover:bg-red-700 disabled:bg-red-600/50"
+          on:click={handleDelete}
+          disabled={isDeleting}
+        >
+          {isDeleting ? 'Deleting...' : 'Delete'}
+        </button>
+      </div>
     </div>
-  </div>
-</Modal>
+  </Modal>
+{/if}
 
 <!-- No mx-auto: the reading column is left-anchored at the same content
      margin as the feed on desktop (the layout's px-4/lg:pl-[26px]), which
@@ -892,6 +911,9 @@
             aria-label="Recipe images"
           >
             {#each uniqueImages as image, i}
+              {@const heroImg = heroFallbackUrls.has(image[1])
+                ? { src: image[1], srcset: undefined, sizes: undefined }
+                : responsiveImg(image[1], [480, 800, 1200], '(max-width: 768px) 100vw, 768px')}
               <div
                 class="recipe-carousel-slide relative flex-shrink-0 w-full min-w-full snap-center flex items-center justify-center"
               >
@@ -908,10 +930,22 @@
                 >
                   <img
                     class="rounded-3xl aspect-video object-cover w-full"
-                    src={image[1]}
+                    src={heroImg.src}
+                    srcset={heroImg.srcset}
+                    sizes={heroImg.sizes}
                     alt={imageAltByUrl.get(image[1]) || `${isActualRecipe ? 'Recipe' : 'Article'} image ${i + 1}`}
                     loading={i === 0 ? 'eager' : 'lazy'}
+                    fetchpriority={i === 0 ? 'high' : undefined}
                     decoding="async"
+                    on:error={(e) => {
+                      const img = e.currentTarget;
+                      if (
+                        img instanceof HTMLImageElement &&
+                        retryOriginal(heroFallbackUrls, img.currentSrc || img.src, image[1])
+                      ) {
+                        heroFallbackUrls = new Set(heroFallbackUrls);
+                      }
+                    }}
                   />
                 </button>
                 {#if imageAltByUrl.get(image[1])}

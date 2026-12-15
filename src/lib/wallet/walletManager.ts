@@ -1219,14 +1219,25 @@ export async function getPaymentHistory(
 
 let isInitialized = false;
 let initializationPromise: Promise<void> | null = null;
+let sparkDeferred = false;
 let sparkPaymentDebugLogged = false;
+
+export interface InitializeWalletOptions {
+  /**
+   * Skip eagerly downloading/initializing the Breez Spark WASM (~5 MB gz)
+   * on passive page boot. Cached balance stays visible via localStorage;
+   * Spark connects on demand when the user opens the wallet modal, refreshes
+   * balance, or initiates a zap/payment.
+   */
+  deferSpark?: boolean;
+}
 
 /**
  * Connect the active wallet and refresh its balance. Safe to re-run —
  * ensureWalletConnected-style checks inside each branch (or
  * sparkInitialized) prevent duplicate connections.
  */
-async function restoreActiveWallet(): Promise<void> {
+async function restoreActiveWallet(options: InitializeWalletOptions = {}): Promise<void> {
   const active = get(wallets).find((w) => w.active);
   if (!active) return;
 
@@ -1241,6 +1252,11 @@ async function restoreActiveWallet(): Promise<void> {
         await connectNwc(active.data);
         break;
       case 4:
+        if (options.deferSpark) {
+          sparkDeferred = true;
+          return;
+        }
+        sparkDeferred = false;
         if (get(sparkInitialized)) break;
         const apiKey = import.meta.env.VITE_BREEZ_API_KEY;
         const pubkey = get(userPublickey);
@@ -1258,18 +1274,28 @@ async function restoreActiveWallet(): Promise<void> {
 if (typeof window !== 'undefined') {
   walletsDecrypted.subscribe(() => {
     if (isInitialized) {
-      void restoreActiveWallet();
+      void restoreActiveWallet({ deferSpark: sparkDeferred });
     }
   });
 }
 
-export async function initializeWalletManager(): Promise<void> {
-  if (isInitialized) return;
+export async function initializeWalletManager(
+  options: InitializeWalletOptions = {}
+): Promise<void> {
+  const deferSpark = options.deferSpark ?? false;
+  if (isInitialized) {
+    // If initial boot deferred Spark WASM and the caller now needs it
+    // (e.g. user opened WalletModal), connect Spark on demand.
+    if (!deferSpark && sparkDeferred) {
+      await restoreActiveWallet({ deferSpark: false });
+    }
+    return;
+  }
   if (initializationPromise) return initializationPromise;
 
   initializationPromise = (async () => {
     await ndkReady;
-    await restoreActiveWallet();
+    await restoreActiveWallet({ deferSpark });
     isInitialized = true;
   })();
 

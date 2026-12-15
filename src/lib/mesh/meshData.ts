@@ -1,7 +1,7 @@
 import { ndk, ndkConnected } from '$lib/nostr';
 import { get } from 'svelte/store';
 import type { NDKEvent, NDKFilter } from '@nostr-dev-kit/ndk';
-import { validateMarkdownTemplate } from '$lib/parser';
+import { validateMarkdownTemplate } from '$lib/recipeValidator';
 import {
   RECIPE_TAGS,
   RECIPE_TAG_PREFIX_NEW,

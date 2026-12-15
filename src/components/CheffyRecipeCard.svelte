@@ -8,7 +8,7 @@
    * horizontal scroll.
    */
   import { goto } from '$app/navigation';
-  import { parseMarkdownForEditing } from '$lib/parser';
+  import { parseMarkdownForEditing } from '$lib/recipeValidator';
   import { saveDraft } from '$lib/draftStore';
   import { closeCheffy } from '$lib/stores/cheffyChat';
   import CaretDownIcon from 'phosphor-svelte/lib/CaretDown';
