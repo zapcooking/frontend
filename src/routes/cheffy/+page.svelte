@@ -194,7 +194,7 @@
     // The restore signed this account out before its message was sent:
     // hold the text instead of losing it with the thread.
     if (waitingFor && waitingFor.account === conversationAccount) {
-      holdUnsentCheffyMessage(waitingFor.account, waitingFor.text);
+      holdUnsentCheffyMessage(waitingFor.account, waitingFor.text, 'page');
     }
     waitingFor = null;
     conversationAccount = normalizedPk;
@@ -207,7 +207,7 @@
     memoryChange = null;
     conversationEpoch++;
     // Back as the account that typed it: put the unsent message back.
-    const held = takeHeldCheffyMessage(normalizedPk);
+    const held = takeHeldCheffyMessage(normalizedPk, 'page');
     if (held) input = held;
   }
   let promptEl: HTMLTextAreaElement;

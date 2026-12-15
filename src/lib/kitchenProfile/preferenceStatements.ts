@@ -146,7 +146,8 @@ function sentences(text: string): string[] {
 /**
  * An explicit ask not to save, anywhere in the message: "please don't save
  * this", "don't remember this: …", "…but don't remember that", "no need to
- * remember". It wins over every statement in the message. "Don't forget"
+ * remember", "I don't want you to remember this", "I'd rather you didn't
+ * save that". It wins over every statement in the message. "Don't forget"
  * asks the opposite, and "I don't remember…" is the cook forgetting, not an
  * instruction, so neither counts.
  */
@@ -158,7 +159,13 @@ const REFUSAL = new RegExp(
     `\\b(?:you\\s+)?(?:shouldn'?t|should not|mustn'?t|must not|needn'?t)\\s+${MEMORY_VERB}\\b`,
     `\\bnot\\s+(?:something\\s+)?(?:for you\\s+)?to\\s+${MEMORY_VERB}\\b`,
     `\\b(?:don'?t|do not|never)\\s+(?:add|put|keep)\\s+(?:this|that|it)\\s+(?:in|to|into)\\s+(?:your\\s+|my\\s+)?(?:memory|preferences|profile)\\b`,
-    `\\b(?:don'?t|do not|never)\\s+(?:make|set)\\s+(?:this|that|it)\\s+(?:my|the|a)\\s+default\\b`
+    `\\b(?:don'?t|do not|never)\\s+(?:make|set)\\s+(?:this|that|it)\\s+(?:my|the|a)\\s+default\\b`,
+    // "I don't want you to remember this", "we don't need Cheffy to save it"
+    `\\b(?:i|we)\\s+(?:really\\s+)?(?:do not|don'?t|dont)\\s+(?:really\\s+)?(?:want|need|wish)\\s+(?:you|cheffy|it|this|that)\\s+to\\s+(?:ever\\s+)?${MEMORY_VERB}\\b`,
+    // "I don't want this remembered", "we don't want that saved"
+    `\\b(?:i|we)\\s+(?:do not|don'?t|dont)\\s+want\\s+(?:this|that|it)\\s+(?:remembered|saved|stored|recorded|noted|memori[sz]ed)\\b`,
+    // "I'd rather you didn't remember this", "I would prefer not to save it"
+    `\\b(?:i'?d|i would|we'?d|we would)\\s+(?:rather|prefer)\\s+(?:that\\s+)?(?:you\\s+|cheffy\\s+)?(?:not|didn'?t|did not)\\s+(?:to\\s+)?${MEMORY_VERB}\\b`
   ].join('|'),
   'i'
 );
@@ -168,11 +175,13 @@ export function refusesMemory(message: string): boolean {
   return REFUSAL.test(normalize(message || ''));
 }
 
-// Clauses: semicolons and colons, "but", and "and"/"although" when a habit
-// word follows ("…tonight and usually 4"). Commas stay inside a clause, so
-// "Just for tonight, keep weeknight dinners under 15 minutes" is one clause.
+// Clauses: semicolons, "but", and "and"/"although" when a habit word
+// follows ("…tonight and usually 4"). Commas and colons stay inside a
+// clause, so "Just for tonight, keep weeknight dinners under 15 minutes",
+// "Tonight: I cook for four" and "My mom said: I usually cook for six"
+// each keep the context that governs them.
 const CLAUSE_SPLIT =
-  /[;:]|\bbut\b|\b(?:and|although|though|while|whereas)\b(?=\s+(?:(?:i|we)\s+)?(?:usually|normally|generally|typically|always|most nights|otherwise|in general)\b)/i;
+  /;|\bbut\b|\b(?:and|although|though|while|whereas)\b(?=\s+(?:(?:i|we)\s+)?(?:usually|normally|generally|typically|always|most nights|otherwise|in general)\b)/i;
 
 function clauses(sentence: string): string[] {
   return sentence
@@ -221,12 +230,31 @@ const SERVINGS_ELLIPSIS = new RegExp(
   'i'
 );
 
-function servingsIn(clause: string): number | undefined {
-  for (const re of SERVINGS) {
-    const m = normalize(clause).match(re);
-    if (m) return sanitizeHouseholdServings(toNumber(m[1]));
+/** Two different values stated in one clause: the field isn't read from the message. */
+const CONFLICT = Symbol('conflict');
+type ClauseValue<T> = T | undefined | typeof CONFLICT;
+
+/**
+ * Every value the patterns find in the clause, not just the first: "we
+ * usually cook for 4, we usually cook for 6" is a conflict, and so is a
+ * second value outside the profile's bounds.
+ */
+function allValuesIn(
+  clause: string,
+  patterns: RegExp[],
+  toValue: (token: string) => number | undefined
+): ClauseValue<number> {
+  const c = normalize(clause);
+  const values = new Set<number | undefined>();
+  for (const re of patterns) {
+    for (const m of c.matchAll(new RegExp(re.source, 'gi'))) values.add(toValue(m[1]));
   }
-  return undefined;
+  if (values.size > 1) return CONFLICT;
+  return values.size ? [...values][0] : undefined;
+}
+
+function servingsIn(clause: string): ClauseValue<number> {
+  return allValuesIn(clause, SERVINGS, (t) => sanitizeHouseholdServings(toNumber(t)));
 }
 
 /** True when the clause names a number of people at all, valid or not. */
@@ -249,12 +277,8 @@ const WEEKNIGHT = [
 const WEEKNIGHT_MENTION =
   /\bweeknights?\b[^.!?\n]{0,40}?\b\d{1,3}\s*(?:min|mins|minutes)\b|\b\d{1,3}\s*(?:min|mins|minutes)\b[^.!?\n]{0,30}?\bweeknights?\b/i;
 
-function minutesIn(clause: string): number | undefined {
-  for (const re of WEEKNIGHT) {
-    const m = normalize(clause).match(re);
-    if (m) return sanitizeWeeknightMinutes(Number(m[1]));
-  }
-  return undefined;
+function minutesIn(clause: string): ClauseValue<number> {
+  return allValuesIn(clause, WEEKNIGHT, (t) => sanitizeWeeknightMinutes(Number(t)));
 }
 
 // ── Pantry first ─────────────────────────────────────────────────
@@ -398,7 +422,7 @@ export function readPreferenceStatements(
       for (const field of FIELDS) {
         if (!mentions(field, clause)) continue;
         const value = read(field, clause, natural);
-        if (verdict === 'doubtful') {
+        if (verdict === 'doubtful' || value === CONFLICT) {
           doubt.add(field);
           continue;
         }

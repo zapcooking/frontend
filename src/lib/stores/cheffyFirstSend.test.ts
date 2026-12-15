@@ -198,4 +198,34 @@ describe('first message while the session restores (#1066)', () => {
     userPublickey.set(ALICE);
     expect(get(chat.cheffyDraft)).toBe('');
   });
+  it('a message held by the /cheffy page is not taken by the messenger, open or closed', async () => {
+    const { hasHeldCheffyMessage, holdUnsentCheffyMessage, takeHeldCheffyMessage } = await import(
+      '$lib/cheffyHeldMessage'
+    );
+    chat.cheffyDraft.set('');
+    userPublickey.set('');
+    // The page's restore failed and signed the cook out before its message was sent.
+    holdUnsentCheffyMessage(ALICE, 'I usually cook for six', 'page');
+    // Same account signs in: the messenger store hears it first.
+    userPublickey.set(ALICE);
+    expect(get(chat.cheffyDraft)).toBe('');
+    expect(get(hasHeldCheffyMessage)).toBe(true);
+    // The page's composer gets it back, once.
+    expect(takeHeldCheffyMessage(ALICE, 'page')).toBe('I usually cook for six');
+    expect(get(hasHeldCheffyMessage)).toBe(false);
+    expect(takeHeldCheffyMessage(ALICE, 'page')).toBeNull();
+  });
+
+  it('a message held by the /cheffy page is still dropped when another account signs in', async () => {
+    const { hasHeldCheffyMessage, holdUnsentCheffyMessage, takeHeldCheffyMessage } = await import(
+      '$lib/cheffyHeldMessage'
+    );
+    userPublickey.set('');
+    holdUnsentCheffyMessage(ALICE, 'I usually cook for six', 'page');
+    userPublickey.set(BOB);
+    expect(get(chat.cheffyDraft)).toBe('');
+    expect(get(hasHeldCheffyMessage)).toBe(false);
+    userPublickey.set(ALICE);
+    expect(takeHeldCheffyMessage(ALICE, 'page')).toBeNull();
+  });
 });

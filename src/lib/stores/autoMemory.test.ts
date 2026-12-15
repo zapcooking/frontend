@@ -235,6 +235,26 @@ describe('Undo', () => {
     expect(get(ks.savedKitchenProfile)).toEqual({ householdServings: 6 });
   });
 
+  it('an older Undo never removes the same value saved again explicitly (PR #1072 third review)', async () => {
+    userPublickey.set(ALICE);
+    const change = (await say('I usually cook for four'))!;
+    // A stale editor (or the card) explicitly saves the value already stored.
+    expect(ks.saveKitchenProfileField('householdServings', 4, 'preferences')).toBe(true);
+    expect(get(ks.savedKitchenProfile)).toEqual({ householdServings: 4 });
+    expect(ks.canUndoAutoMemory(change)).toBe(false);
+    expect(ks.undoAutoMemory(change)).toBe('stale');
+    expect(get(ks.savedKitchenProfile)).toEqual({ householdServings: 4 });
+  });
+
+  it('the same automatic statement again leaves the first Undo working', async () => {
+    userPublickey.set(ALICE);
+    const change = (await say('I usually cook for four'))!;
+    expect(await say('We usually cook for 4')).toBeNull();
+    expect(ks.canUndoAutoMemory(change)).toBe(true);
+    expect(ks.undoAutoMemory(change)).toBe('undone');
+    expect(get(ks.savedKitchenProfile)).toEqual({});
+  });
+
   it('undoes only the fields it still owns', async () => {
     userPublickey.set(ALICE);
     const change = (await say(

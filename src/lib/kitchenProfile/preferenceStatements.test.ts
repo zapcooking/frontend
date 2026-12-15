@@ -212,3 +212,67 @@ describe('PR #1072 second review: decimals are never a household size', () => {
     ]);
   });
 });
+
+describe('PR #1072 third review: refusals, colons and conflicting values', () => {
+  for (const m of [
+    "I usually cook for four. I don't want you to remember this.",
+    'I usually cook for four. I don’t want you to remember this.',
+    "We don't need Cheffy to save that. We usually cook for 4",
+    "I don't want this remembered. I usually cook for four",
+    "I'd rather you didn't save that. We usually cook for 4",
+    'I would prefer not to store this: I keep weeknight dinners under 30 minutes'
+  ]) {
+    it(`“${m}” is a refusal: no automatic save, no card`, () => {
+      expect(refusesMemory(m)).toBe(true);
+      expect(read(m)).toEqual([]);
+      expect(detectRememberSuggestions(m)).toEqual([]);
+      expect(detectAutoMemory(m)).toEqual([]);
+    });
+  }
+
+  it('“I don’t remember the recipe” is still not a refusal', () => {
+    expect(refusesMemory("I don't remember the recipe. I usually cook for four.")).toBe(false);
+    expect(refusesMemory("I don't want you to forget the salt")).toBe(false);
+    expect(read("I don't remember the recipe. I usually cook for four.")).toEqual([
+      { field: 'householdServings', value: 4 }
+    ]);
+  });
+
+  for (const m of [
+    'Tonight: I cook for four.',
+    'This week: we cook for 2',
+    'My mom said: I usually cook for six.',
+    'Fridays: I keep weeknight dinners under 15 minutes'
+  ]) {
+    it(`“${m}” keeps the context before the colon → nothing`, () => {
+      expect(read(m)).toEqual([]);
+      expect(detectRememberSuggestions(m)).toEqual([]);
+      expect(detectAutoMemory(m)).toEqual([]);
+    });
+  }
+
+  it('a plain lead-in before a colon still reads', () => {
+    expect(read('Quick note: I usually cook for four.')).toEqual([
+      { field: 'householdServings', value: 4 }
+    ]);
+  });
+
+  for (const m of [
+    'We usually cook for 4, we usually cook for 6.',
+    'We usually cook for 4, we usually cook for 60.',
+    'I cook for 2, we are a family of 5',
+    'I keep weeknight dinners under 30 minutes, I keep weeknight dinners under 45 minutes.'
+  ]) {
+    it(`“${m}” states two values in one clause → nothing`, () => {
+      expect(read(m)).toEqual([]);
+      expect(detectRememberSuggestions(m)).toEqual([]);
+      expect(detectAutoMemory(m)).toEqual([]);
+    });
+  }
+
+  it('the same value stated twice still reads', () => {
+    expect(read('We usually cook for 4, we usually cook for four.')).toEqual([
+      { field: 'householdServings', value: 4 }
+    ]);
+  });
+});

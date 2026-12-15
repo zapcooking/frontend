@@ -639,7 +639,7 @@ userPublickey.subscribe((account) => {
     // The restore signed this account out before its message was sent:
     // hold the text instead of losing it with the thread.
     if (waitingFor && waitingFor.account === trialAccount) {
-      holdUnsentCheffyMessage(waitingFor.account, waitingFor.text);
+      holdUnsentCheffyMessage(waitingFor.account, waitingFor.text, 'messenger');
     }
     waitingFor = null;
     cheffyExperienceCount.set(0);
@@ -654,7 +654,7 @@ userPublickey.subscribe((account) => {
     lastTurn = null;
   }
   // Back as the account that typed it: put the unsent message back.
-  const held = account ? takeHeldCheffyMessage(account) : null;
+  const held = account ? takeHeldCheffyMessage(account, 'messenger') : null;
   if (held) cheffyDraft.set(held);
   trialAccount = account;
 });

@@ -218,7 +218,12 @@ function forgetRevisions(pubkey: string): void {
   }
 }
 
-function commit(next: KitchenProfile, meta: KitchenProfileMeta): boolean {
+function commit(
+  next: KitchenProfile,
+  meta: KitchenProfileMeta,
+  /** Fields to give a new revision even if they stored the same value (an explicit save). */
+  alsoRevise: KitchenProfileField[] = []
+): boolean {
   const pubkey = normalize(get(userPublickey));
   if (!kitchenProfileStorageKey(pubkey)) return false;
   const before = readKitchenMemory(storage(), pubkey);
@@ -237,6 +242,7 @@ function commit(next: KitchenProfile, meta: KitchenProfileMeta): boolean {
     pubkey,
     KITCHEN_PROFILE_FIELDS.filter(
       (field) =>
+        alsoRevise.includes(field) ||
         !sameKitchenProfileValue(before.profile[field], after.profile[field]) ||
         !sameKitchenProfileValue(before.meta[field], after.meta[field])
     )
@@ -279,7 +285,10 @@ export function saveKitchenProfileField(
   if (next[field] !== undefined && !sameKitchenProfileValue(next[field], profile[field])) {
     nextMeta[field] = { source, on: localDay() };
   }
-  return commit(next, nextMeta);
+  // The cook chose this value, even if it is the one already saved: an
+  // earlier automatic save's Undo must no longer remove it. (A repeated
+  // automatic statement doesn't come through here and stays a no-op.)
+  return commit(next, nextMeta, next[field] !== undefined ? [field] : []);
 }
 
 /**
