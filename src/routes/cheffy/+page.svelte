@@ -5,12 +5,24 @@
   import { ndk, userPublickey } from '$lib/nostr';
   import { CHEFFY_TRIAL_LIMIT, CHEFFY_TRIAL_PROMPT_CHARS } from '$lib/cheffyTrial';
   import { loadCheffyTrial } from '$lib/cheffyTrialClient';
-  import { cheffyProfileForRequest, kitchenProfileFlag } from '$lib/stores/kitchenProfile';
+  import {
+    cheffyProfileForRequest,
+    kitchenProfileFlag,
+    rememberFromCheffyMessage,
+    type AutoMemoryChange
+  } from '$lib/stores/kitchenProfile';
   import { parseKetoDinnerRequest, type KetoDinnerAsk } from '$lib/mealplan/ketoDraft/request';
   import KetoDraftHandoffCard from '../../components/kitchenProfile/KetoDraftHandoffCard.svelte';
   import CheffyProfileControl from '../../components/kitchenProfile/CheffyProfileControl.svelte';
   import CheffyRememberCard from '../../components/kitchenProfile/CheffyRememberCard.svelte';
+  import CheffyMemoryNotice from '../../components/kitchenProfile/CheffyMemoryNotice.svelte';
   import { signNip98AuthHeader } from '$lib/nip98';
+  import { sessionReadyFor, type SessionCheck } from '$lib/auth/sessionReady';
+  import {
+    hasHeldCheffyMessage,
+    holdUnsentCheffyMessage,
+    takeHeldCheffyMessage
+  } from '$lib/cheffyHeldMessage';
   import {
     askAboutPhoto,
     fileToBase64,
@@ -155,7 +167,36 @@
   // ── Composer state ───────────────────────────────────────────
   let input = '';
   let conversationAccount = '';
+  // What automatic memory saved from the cook's latest message (notice + Undo).
+  let memoryChange: AutoMemoryChange | null = null;
+  // Bumped whenever the conversation is cleared (Start over, account
+  // change): work started for an earlier conversation must not land in it.
+  let conversationEpoch = 0;
+  // The message waiting for the session to settle (#1066), if any.
+  let waitingFor: { account: string; text: string } | null = null;
+
+  // #1066: the composer is usable while the stored session is still being
+  // restored. Nothing is signed, and nothing is remembered for the account,
+  // until the restore has settled on this same account.
+  function sessionProblem(check: SessionCheck): string | null {
+    if (check === 'ready') return null;
+    return check === 'signed-out'
+      ? 'Sign in to send this message.'
+      : 'You’re signed in as a different account now. Send it again from this one.';
+  }
+
+  async function rememberWhenSignedIn(text: string, account: string, epoch: number) {
+    if ((await sessionReadyFor(account)) !== 'ready') return;
+    if (account !== normalizedPk || epoch !== conversationEpoch) return;
+    memoryChange = rememberFromCheffyMessage(text, account);
+  }
   $: if (normalizedPk !== conversationAccount) {
+    // The restore signed this account out before its message was sent:
+    // hold the text instead of losing it with the thread.
+    if (waitingFor && waitingFor.account === conversationAccount) {
+      holdUnsentCheffyMessage(waitingFor.account, waitingFor.text, 'page');
+    }
+    waitingFor = null;
     conversationAccount = normalizedPk;
     thread = [];
     input = '';
@@ -163,6 +204,11 @@
     loading = false;
     trialRemaining = null;
     trialAccount = '';
+    memoryChange = null;
+    conversationEpoch++;
+    // Back as the account that typed it: put the unsent message back.
+    const held = takeHeldCheffyMessage(normalizedPk, 'page');
+    if (held) input = held;
   }
   let promptEl: HTMLTextAreaElement;
 
@@ -344,6 +390,11 @@
     await scrollAfterTurn();
 
     try {
+      if (promptForApi.trim()) waitingFor = { account, text: promptForApi };
+      const problem = sessionProblem(await sessionReadyFor(account));
+      if (account !== normalizedPk) return;
+      waitingFor = null;
+      if (problem) throw new Error(problem);
       // Account ownership is required for paid chat and the durable free sample.
       // Cooking preferences beta: only applicable fields, only when the cook
       // turned it on; the key is absent otherwise (flag off → unchanged body).
@@ -442,6 +493,14 @@
     if (mode !== 'hungry' && !text) return;
     scanError = '';
 
+    // Automatic memory: only what the cook typed (not a scanned ingredient
+    // list), on this device, once the session is confirmed as this account.
+    // A plan-draft message re-sent as chat was already read the first time.
+    if (mode === 'chat' && !opts.skipPlanDraft) {
+      memoryChange = null;
+      void rememberWhenSignedIn(content.trim(), normalizedPk, conversationEpoch);
+    }
+
     // Cooking preferences beta: "keto-friendly dinners this week" is
     // answered on the device with a planner draft. No API call, no trial
     // message used; "Ask Cheffy in chat instead" sends it normally.
@@ -536,6 +595,8 @@
     detectedIngredients = [];
     scanError = '';
     lastTurn = null;
+    memoryChange = null;
+    conversationEpoch++;
     announce = 'Conversation cleared.';
   }
 
@@ -906,7 +967,14 @@
       announce = 'Cheffy hit a snag.';
     };
 
+    const account = normalizedPk;
     try {
+      const problem = sessionProblem(await sessionReadyFor(account));
+      if (account !== normalizedPk) return;
+      if (problem) {
+        settleError(problem, 'SIGN_IN');
+        return;
+      }
       const imageBase64 = await fileToBase64(file);
       const result = await askAboutPhoto({ ndk: $ndk, imageBase64, question: text });
 
@@ -1014,6 +1082,11 @@
         Ask a cooking question, use what you have, or get help with dinner. Your free messages stay
         with your account.
       </p>
+      {#if $hasHeldCheffyMessage}
+        <p class="text-sm" role="status" data-testid="cheffy-held-message">
+          Your message wasn’t sent. Sign in to send it.
+        </p>
+      {/if}
       <Button on:click={() => goto('/login?redirect=/cheffy')}>Sign in to try Cheffy</Button>
       <a href="/login?join=1&redirect=/cheffy" class="underline">Create a free account</a>
     </div>
@@ -1258,7 +1331,11 @@
         {/if}
 
         <!-- Cooking preferences beta (renders nothing while the flag is off). -->
-        <CheffyRememberCard message={lastUserMessage} />
+        <CheffyMemoryNotice change={memoryChange} />
+        <CheffyRememberCard
+          message={lastUserMessage}
+          skipFields={memoryChange?.entries.map((e) => e.field) ?? []}
+        />
         <!-- Input -->
         <div class="relative">
           <label for="cheffy-input" class="sr-only">Message Cheffy</label>

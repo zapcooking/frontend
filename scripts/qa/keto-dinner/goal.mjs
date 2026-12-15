@@ -199,7 +199,9 @@ try {
     log.push('     card: ' + (await card.innerText()).replace(/\n+/g, ' | '));
     await page.screenshot({ path: `${OUT}/b1-remember-card.png` });
     await card.getByRole('button', { name: 'Save' }).click();
-    await page.getByText('Cheffy will remember').waitFor();
+    // Legacy card ("Cheffy will remember …") or, with automatic memory's flag on, the compact one ("Saved · …").
+    await card.getByRole('status').waitFor();
+    log.push('     saved: ' + (await card.getByRole('status').innerText()));
     log.push('     zappy bodies so far: ' + zappyBodies.map((b) => JSON.stringify(JSON.parse(b).kitchenProfile ?? null)).join(' ; '));
   });
   await step('cheffy: goal is withheld until its own opt-in', async () => {

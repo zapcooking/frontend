@@ -21,10 +21,22 @@ Every field is optional. Code: `src/lib/kitchenProfile/` (pure, unit-tested) and
   the entry.
 - The Cheffy toggle ("Use my cooking preferences") is stored per account as
   `zc.kitchenProfile.cheffyToggle.v1:<hex pubkey>`. It is off by default.
-- There is no relay event, no server copy, no sync and no transcript storage. Nothing is
-  learned automatically: every saved value comes from the cook's own tap (Preferences,
-  "Remember this" or an accepted suggestion). See "Organic memory" below for what is kept
-  alongside the profile.
+- There is no relay event, no server copy, no sync and no transcript storage. Household
+  size and the weeknight dinner limit can be learned automatically from the cook's own
+  Cheffy messages, on the device (see "Automatic memory" below; the cook can turn it off).
+  Everything else comes from the cook's own tap (Preferences, "Remember this" or an
+  accepted suggestion). See "Organic memory" below for what is kept alongside the profile.
+- The automatic-memory setting (only with `PUBLIC_CHEFFY_AUTO_MEMORY_ENABLED`) and its one-time explanation are stored per account as
+  `zc.kitchenProfile.autoMemory.v1:<hex pubkey>` (`{ off?: true, introDone?: true }`;
+  absent = on, explanation not yet retired).
+- Undo revisions are stored per account as `zc.kitchenProfile.revisions.v1:<hex pubkey>`:
+  one random token per field, no values. Forget everything removes them.
+- **Several tabs:** all tabs share this storage. Writes start from what is stored now,
+  Cheffy request payloads are built from what is stored now, and `storage` events (plus
+  window focus) refresh the stores, so a preference forgotten, consent withdrawn or
+  automatic memory turned off in one tab holds in every tab. The Preferences editor writes
+  only the fields the cook changed, never re-adds a forgotten goal, and keeps an in-progress
+  edit when another tab changes a different field. Tests: `kitchenProfileTabs.test.ts`.
 - **Account switch:** the store rereads synchronously when `userPublickey` changes, so it
   never holds the previous account's values. **Sign-out:** features read an empty
   profile, and saves are refused. The signed-out account's entry stays on the device under
@@ -109,9 +121,93 @@ the view shows:
 Below the list there's **Forget everything**: preferences, notes, picks and the dismissal.
 
 **Stored next to the profile** in the same entry (still `v: 1`; older builds ignore it):
-`meta: { <field>: { source: "preferences" | "cheffy" | "suggestion", on: "YYYY-MM-DD" } }`.
+`meta: { <field>: { source: "preferences" | "cheffy" | "suggestion" | "cheffy-auto", on: "YYYY-MM-DD" } }`.
+Builds from before automatic memory don't know `cheffy-auto`: they drop that note (the
+value stays) and show "Saved before Cheffy kept track…".
 A note exists only for a saved field. It's updated only when the value changes, so
 re-saving the editor unchanged keeps "learned from Cheffy". No message text is stored.
+
+### Automatic memory (household size and weeknight dinner limit)
+
+**Flags.** Needs both `PUBLIC_KITCHEN_PROFILE_ENABLED` and
+`PUBLIC_CHEFFY_AUTO_MEMORY_ENABLED` (`'true'` only; missing or any other value is off).
+`wrangler.jsonc`: false in production, true in `env.preview.vars`. With the new flag off,
+Cheffy behaves exactly as before automatic memory: no note, no automatic saves, the
+original "Remember this" card, and dietary goals only on an explicit "remember … keto".
+
+**Setting.** On by default while both flags are on; **Automatically remember cooking
+preferences** under What Cheffy remembers turns it off (per account, this device). Off
+stops automatic saves only: saved entries stay editable and forgettable, and the card
+offers household size and weeknight limits for a tap instead.
+
+**One reader for both paths** (`$lib/kitchenProfile/preferenceStatements.ts`,
+`readPreferenceStatements`). Automatic memory and the confirmation card use the same
+rules, so the card never offers what automatic memory would refuse:
+
+- Only text the cook typed and sent, in `/cheffy` and the floating messenger. Never
+  Cheffy's replies, a scanned ingredient list, Surprise me, photo questions, a plan-draft
+  message re-sent as chat, or messages over 400 characters (usually pasted text).
+- Household size needs a first-person statement ("I usually cook for four", "we're a
+  household of three", "our family is 5", "there are 6 of us") or a standing instruction
+  ("from now on, plan for 3 people"). After the number only a word for people may follow
+  ("people", "of us", "servings"), then the end of the clause, a comma or a habit word. So
+  durations ("cook for 15 minutes"), amounts ("2 lbs"), ranges ("2 to 4 people") and
+  guests ("8 guests") never read as a household size.
+- Weeknight limit: "weeknight" plus a limit word (under, within, no more than, in…) and
+  minutes. "I cook for 10 minutes on weeknights" is not a limit.
+- A clause is skipped when it is a question (a `?` sentence or a question opening), a
+  hypothetical or condition (if, when, might, maybe, thinking about…), a negation ("no more
+  than 30 minutes" is a limit, not a negation), past tense, quoted or reported, about
+  someone else (my mom, my husband, they…), approximate or a range, one-time (tonight,
+  this week…; this wins over "usually" in the same clause), or tied to a day or occasion
+  (every Tuesday, weekends, guests, holidays…; day-specific preferences are not
+  supported yet).
+- Clauses split on sentences, `;`/`:`, "but", and "and/although" before a habit word. So
+  "I usually cook for four, but tonight it's just two" reads 4. "I cook for 2 people
+  tonight and usually 4" reads 4 through a narrow rule: a habit half ("usually 4") right
+  after a household-size mention in the same first-person sentence.
+- An explicit refusal anywhere in the message ("Please don't save this", "Don't remember
+  this: …", "…but don't remember that", "no need to remember") means nothing from that
+  message is saved or offered, for any field. "I don't remember…" (the cook forgetting)
+  is not a refusal.
+- A number with a decimal point ("1.5 hours", "2,5") is never a count, and the point
+  doesn't end a sentence.
+- When in doubt the field is left alone: if it also appears in a doubtful clause, in a
+  clause with no owner ("Weeknight dinners under 30 minutes."), or with two different
+  values. One-time and day-specific clauses don't cast doubt on a lasting one.
+
+**Dietary goals** are never saved automatically. With the flag on, natural statements
+("I eat keto", "I'm following a low-carb diet", "I'm trying to eat keto", "we're low
+carb") offer a compact card: "Save keto-friendly as a dietary goal? [Save] [Just this
+time]", with a total-carb limit when stated. Keto-friendly is the only goal; nothing else
+(vegan, allergies, conditions) is read. "Keto dinners this week" stays temporary. Saving
+never turns on "Use my cooking preferences" or the separate dietary-goal opt-in.
+
+**Stored:** the value and `{ source: "cheffy-auto", on }` (automatic) or `"cheffy"`
+(tapped Save). No message text, nothing logged.
+
+**Shown:** before the first automatic save, one dismissible line near the composer:
+"Cheffy can remember how you like to cook. Manage memory." Then one compact line per
+change: "Remembered · Cooking for 4 · Undo", "Updated · Weeknight dinners under 30 min ·
+Undo". A repeated statement changes nothing and shows nothing.
+
+**Undo** restores the previous value and its note, or removes the entry if there was
+none. Every write gives each changed field a new stored revision (shared by all tabs);
+Undo applies only while its revision is current and the stored value and note still
+match, so it can't overwrite a later message, an edit, a Forget or another Undo, in this
+tab or another.
+
+**Session safety (#1066).** Automatic memory runs only after `sessionReadyFor` confirms
+the restored session is the account that typed the message, and not for a conversation
+cleared meanwhile; `rememberFromCheffyMessage` also refuses a message for an account that
+isn't active.
+
+**Planner:** when saved servings or the weeknight limit filled the plan form, the preview
+says "Planned for 4 · Weeknight dinners under 30 min." (`plannerProfileSummary`).
+
+Browser walkthroughs: `scripts/qa/auto-memory/demo.mjs` (`AUTO_MEMORY_PLAYWRIGHT_MODULE`,
+`AUTO_MEMORY_VIEWPORT=phone`, `AUTO_MEMORY_FLAG=off`) and
+`scripts/qa/cheffy-first-send/repro.mjs` (#1066).
 
 ### Suggestion prototype: weeknight time limit
 

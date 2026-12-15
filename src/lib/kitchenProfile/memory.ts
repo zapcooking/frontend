@@ -37,5 +37,7 @@ export function learnedFrom(note: KitchenMemoryNote | undefined): string {
       return `You told Cheffy and tapped Remember on ${on}. The chat itself isn't kept.`;
     case 'suggestion':
       return `You accepted a suggestion based on your own weeknight dinner picks on ${on}.`;
+    case 'cheffy-auto':
+      return `You told Cheffy on ${on}, and Cheffy remembered it automatically. The chat itself isn't kept.`;
   }
 }
