@@ -19,14 +19,18 @@
   import { get } from 'svelte/store';
   import { getEngagementStore } from '$lib/engagementCache';
   import EyeSlashIcon from 'phosphor-svelte/lib/EyeSlash';
-  import { userPublickey } from '$lib/nostr';
+  import { userPublickey, ndk } from '$lib/nostr';
   import { muteListStore } from '$lib/muteListStore';
   import { setEventMuted, setPubkeyMuted } from '$lib/muteToggle';
   import { getReplyParentId, getThreadRootId } from '$lib/thread/replyParent';
   import { showToast } from '$lib/toast';
   import { rebroadcastEvent } from '$lib/rebroadcast';
   import { eventRef } from '$lib/utils/eventUrl';
+  import { togglePinNote, userPinnedNoteIds } from '$lib/pinnedNotes';
   import BroadcastIcon from 'phosphor-svelte/lib/Broadcast';
+  import CodeIcon from 'phosphor-svelte/lib/Code';
+  import PushPinIcon from 'phosphor-svelte/lib/PushPin';
+  import EventInspectorModal from './EventInspectorModal.svelte';
 
   export let event: NDKEvent;
 
@@ -251,6 +255,30 @@
     }
   }
 
+  // ── Inspect Raw JSON & Pin Note (NIP-51 kind:10001) ─────────────────────
+  let inspectorOpen = false;
+  let pinning = false;
+  $: isPinned = Boolean(event?.id && $userPinnedNoteIds.has(event.id.toLowerCase()));
+
+  function handleInspectJson() {
+    closeMenu();
+    inspectorOpen = true;
+  }
+
+  async function handleTogglePin() {
+    closeMenu();
+    if (!$userPublickey || !$ndk || pinning || !event?.id) return;
+    pinning = true;
+    try {
+      const pinned = await togglePinNote($ndk, $userPublickey, event.id);
+      showToast('info', pinned ? 'Pinned to your profile' : 'Unpinned from your profile');
+    } catch (err: any) {
+      showToast('error', err?.message || 'Failed to update pinned notes.');
+    } finally {
+      pinning = false;
+    }
+  }
+
   // ── Mute section ──────────────────────────────────────────────
   // Three scopes from one menu: the author (pubkey mute), the whole
   // conversation (the thread root as an `e` mute), or this note and its
@@ -428,6 +456,25 @@
           <span>Copy JSON</span>
         {/if}
       </button>
+      <button
+        on:click={handleInspectJson}
+        class="w-full px-4 py-2 text-left text-sm hover:bg-accent-gray flex items-center gap-2"
+        style="color: var(--color-text-primary);"
+      >
+        <CodeIcon size={16} class="text-caption" />
+        <span>Inspect Raw JSON</span>
+      </button>
+      {#if isOwnNote && event?.kind === 1}
+        <button
+          on:click={handleTogglePin}
+          disabled={pinning}
+          class="w-full px-4 py-2 text-left text-sm hover:bg-accent-gray flex items-center gap-2 disabled:opacity-50"
+          style="color: var(--color-text-primary);"
+        >
+          <PushPinIcon size={16} class="text-caption" />
+          <span>{isPinned ? 'Unpin from profile' : 'Pin to profile'}</span>
+        </button>
+      {/if}
       {#if cheffyImageUrls.length > 0}
         <button
           on:click={handleAskCheffy}
@@ -506,4 +553,8 @@
 
 {#if cheffyOpen}
   <CheffyNoteReview bind:open={cheffyOpen} {event} imageUrls={cheffyImageUrls} />
+{/if}
+
+{#if inspectorOpen}
+  <EventInspectorModal bind:open={inspectorOpen} {event} />
 {/if}

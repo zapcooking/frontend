@@ -24,6 +24,7 @@
   import PendingIndicator from '../components/PendingIndicator.svelte';
   import MiningIndicator from '../components/MiningIndicator.svelte';
   import LoginOverlay from '../components/LoginOverlay.svelte';
+  import CommandPaletteModal from '../components/CommandPaletteModal.svelte';
   import ProfilePreviewModal from '../components/ProfilePreviewModal.svelte';
   import { openProfilePreview } from '$lib/stores/profilePreview';
   import AccountNudgeController from '../components/AccountNudgeController.svelte';
@@ -752,6 +753,7 @@
         />
       {/if}
       <WalletModal />
+      <CommandPaletteModal />
       {#if $loginOverlayOpen}
         <LoginOverlay />
       {/if}
