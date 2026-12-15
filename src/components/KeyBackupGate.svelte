@@ -20,6 +20,7 @@
   import { hexToBytes } from '$lib/passkeyVaultCrypto';
   import { backupGateSatisfied, downloadKeysBackupFile } from '$lib/keyBackupGate';
   import { markBackupSaved } from '$lib/accountNudge';
+  import { encryptPrivateKeyNip49, MIN_NIP49_PASSWORD_LENGTH } from '$lib/nip49';
 
   /** Session private key, 64-char hex. */
   export let nsecHex: string;
@@ -36,6 +37,14 @@
   let acknowledged = false;
   let wasSatisfied = false;
 
+  // NIP-49 encrypted export state
+  let showNip49 = false;
+  let nip49Password = '';
+  let nip49Confirm = '';
+  let nip49Result = '';
+  let nip49Error = '';
+  let nip49Encrypting = false;
+
   // Saves are per KEY, not per component lifetime. The prompt and Settings
   // stay mounted across session changes and signup can regenerate its key,
   // so a backup of key A must never satisfy the gate for key B: every
@@ -48,6 +57,10 @@
     downloaded = false;
     copiedVerified = false;
     acknowledged = false;
+    nip49Password = '';
+    nip49Confirm = '';
+    nip49Result = '';
+    nip49Error = '';
   }
 
   $: nsec = nsecHex ? nip19.nsecEncode(hexToBytes(nsecHex)) : '';
@@ -94,6 +107,54 @@
 
   function download() {
     if (downloadKeysBackupFile(nsec, npub)) downloaded = true;
+  }
+
+  async function generateNip49() {
+    nip49Error = '';
+    nip49Result = '';
+    if (nip49Password.length < MIN_NIP49_PASSWORD_LENGTH) {
+      nip49Error = `Passphrase must be at least ${MIN_NIP49_PASSWORD_LENGTH} characters.`;
+      return;
+    }
+    if (nip49Password !== nip49Confirm) {
+      nip49Error = 'Passphrases do not match.';
+      return;
+    }
+    nip49Encrypting = true;
+    try {
+      // Yield one frame so the button reflects busy state during scrypt derivation
+      await new Promise((r) => setTimeout(r, 20));
+      nip49Result = encryptPrivateKeyNip49(nsecHex, nip49Password);
+    } catch (err) {
+      nip49Error = err instanceof Error ? err.message : 'Encryption failed.';
+    } finally {
+      nip49Encrypting = false;
+    }
+  }
+
+  async function copyNip49() {
+    if (nip49Result && (await copyToClipboard(nip49Result))) {
+      copiedVerified = true;
+    }
+  }
+
+  function downloadNip49() {
+    if (!browser || !nip49Result) return;
+    try {
+      const content = `Zap Cooking — Encrypted Nostr Key Backup (NIP-49)\n==================================================\n\nPublic Key (npub):\n${npub}\n\nEncrypted Private Key (ncryptsec1 — requires your passphrase to unlock):\n${nip49Result}\n\nGenerated: ${new Date().toISOString()}\n`;
+      const blob = new Blob([content], { type: 'text/plain' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `zapcooking-encrypted-key-${npub.slice(0, 12)}.txt`;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      URL.revokeObjectURL(url);
+      downloaded = true;
+    } catch {
+      showToast('error', 'Could not download encrypted backup file.');
+    }
   }
 </script>
 
@@ -179,6 +240,80 @@
   <div class="bg-input border rounded-lg p-3" style="border-color: var(--color-input-border)">
     <p class="text-sm text-caption">Download a backup file with your keys and safety notes.</p>
     <Button on:click={download} primary={true} class="w-full mt-3">Download backup file</Button>
+  </div>
+
+  <!-- NIP-49 Password-Encrypted Export -->
+  <div class="bg-input border rounded-lg p-3" style="border-color: var(--color-input-border)">
+    <div class="flex items-center justify-between gap-2">
+      <div>
+        <p class="text-sm font-medium" style="color: var(--color-text-primary)">
+          Encrypted key export (NIP-49)
+        </p>
+        <p class="text-xs text-caption">
+          Protect your key with a passphrase (ncryptsec1…) for safer cloud or paper storage.
+        </p>
+      </div>
+      <button
+        type="button"
+        on:click={() => (showNip49 = !showNip49)}
+        class="text-xs text-primary hover:underline shrink-0"
+      >
+        {showNip49 ? 'Hide' : 'Encrypt'}
+      </button>
+    </div>
+
+    {#if showNip49}
+      <div class="mt-3 flex flex-col gap-2">
+        <input
+          type="password"
+          bind:value={nip49Password}
+          placeholder="Passphrase (min {MIN_NIP49_PASSWORD_LENGTH} characters)"
+          class="input text-sm"
+          autocomplete="new-password"
+        />
+        <input
+          type="password"
+          bind:value={nip49Confirm}
+          placeholder="Confirm passphrase"
+          class="input text-sm"
+          autocomplete="new-password"
+        />
+        {#if nip49Error}
+          <p class="text-xs text-red-500">{nip49Error}</p>
+        {/if}
+        <Button on:click={generateNip49} primary={false} disabled={nip49Encrypting}>
+          {nip49Encrypting ? 'Encrypting…' : 'Generate ncryptsec1'}
+        </Button>
+
+        {#if nip49Result}
+          <textarea
+            readonly
+            value={nip49Result}
+            rows="3"
+            class="input text-xs font-mono p-2 mt-1"
+            aria-label="Encrypted private key (ncryptsec1)"
+          ></textarea>
+          <div class="flex gap-2">
+            <button
+              type="button"
+              on:click={copyNip49}
+              class="flex-1 px-3 py-2 bg-accent-gray hover:opacity-80 rounded-lg text-xs font-medium"
+              style="color: var(--color-text-primary)"
+            >
+              Copy ncryptsec
+            </button>
+            <button
+              type="button"
+              on:click={downloadNip49}
+              class="flex-1 px-3 py-2 bg-accent-gray hover:opacity-80 rounded-lg text-xs font-medium"
+              style="color: var(--color-text-primary)"
+            >
+              Download encrypted file
+            </button>
+          </div>
+        {/if}
+      </div>
+    {/if}
   </div>
 
   {#if allowAcknowledge}

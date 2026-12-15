@@ -19,14 +19,21 @@
   import { get } from 'svelte/store';
   import { getEngagementStore } from '$lib/engagementCache';
   import EyeSlashIcon from 'phosphor-svelte/lib/EyeSlash';
-  import { userPublickey } from '$lib/nostr';
+  import { ndk, userPublickey } from '$lib/nostr';
   import { muteListStore } from '$lib/muteListStore';
   import { setEventMuted, setPubkeyMuted } from '$lib/muteToggle';
   import { getReplyParentId, getThreadRootId } from '$lib/thread/replyParent';
   import { showToast } from '$lib/toast';
   import { rebroadcastEvent } from '$lib/rebroadcast';
   import { eventRef } from '$lib/utils/eventUrl';
+  import { publishEventDeletion } from '$lib/eventDeletion';
+  import { translateNoteInline } from '$lib/noteTranslationStore';
   import BroadcastIcon from 'phosphor-svelte/lib/Broadcast';
+  import TrashIcon from 'phosphor-svelte/lib/Trash';
+  import FlagIcon from 'phosphor-svelte/lib/Flag';
+  import TranslateIcon from 'phosphor-svelte/lib/Translate';
+  import Modal from './Modal.svelte';
+  import ReportEventModal from './ReportEventModal.svelte';
 
   export let event: NDKEvent;
 
@@ -47,6 +54,8 @@
     downloadImage: { event: NDKEvent; engagementData: any };
     /** Open the share modal for this note. */
     share: { url: string; event: NDKEvent };
+    /** Fired after NIP-09 deletion succeeds. */
+    deleted: { eventId: string };
   }>();
 
   let menuOpen = false;
@@ -261,6 +270,9 @@
   // Labels flip Mute/Unmute from the store state.
 
   let muting = false;
+  let deleteConfirmOpen = false;
+  let deleting = false;
+  let reportModalOpen = false;
 
   $: authorPubkey = event?.author?.hexpubkey || event?.pubkey || '';
   $: isOwnNote = Boolean($userPublickey) && authorPubkey === $userPublickey;
@@ -278,6 +290,37 @@
   // "Mute note and replies" only adds information on a mid-thread note —
   // on a top-level note it would be the thread mute under another name.
   $: isTopLevelNote = event ? getReplyParentId(event) === null : true;
+
+  function handleTranslate() {
+    closeMenu();
+    if (!event?.id || !event?.content?.trim()) return;
+    void translateNoteInline(event.id, event.content);
+  }
+
+  function handleOpenDelete() {
+    closeMenu();
+    deleteConfirmOpen = true;
+  }
+
+  async function confirmDelete() {
+    if (!event?.id || deleting) return;
+    deleting = true;
+    try {
+      await publishEventDeletion($ndk, event);
+      showToast('info', 'Deletion request published (NIP-09)');
+      dispatch('deleted', { eventId: event.id });
+      deleteConfirmOpen = false;
+    } catch (err: any) {
+      showToast('error', err?.message || "Couldn't delete note, please try again.");
+    } finally {
+      deleting = false;
+    }
+  }
+
+  function handleOpenReport() {
+    closeMenu();
+    reportModalOpen = true;
+  }
 
   async function handleMuteUser() {
     closeMenu();
@@ -428,6 +471,16 @@
           <span>Copy JSON</span>
         {/if}
       </button>
+      {#if event?.content?.trim()}
+        <button
+          on:click={handleTranslate}
+          class="w-full px-4 py-2 text-left text-sm hover:bg-accent-gray flex items-center gap-2"
+          style="color: var(--color-text-primary);"
+        >
+          <TranslateIcon size={16} class="text-caption" />
+          <span>Translate note</span>
+        </button>
+      {/if}
       {#if cheffyImageUrls.length > 0}
         <button
           on:click={handleAskCheffy}
@@ -435,9 +488,6 @@
           style="color: var(--color-text-primary);"
         >
           <CheffyIcon size={16} mono class="text-caption" />
-          <!-- nowrap: this is the menu's longest label; the menu is
-               min-w sized, so letting it set the width beats a
-               three-line wrap against single-line neighbors. -->
           <span class="whitespace-nowrap">Ask Cheffy about this photo</span>
         </button>
       {/if}
@@ -486,6 +536,23 @@
             <span>{noteMuted ? 'Unmute note' : 'Mute note and replies'}</span>
           </button>
         {/if}
+        {#if isOwnNote}
+          <button
+            on:click={handleOpenDelete}
+            class="w-full px-4 py-2 text-left text-sm hover:bg-red-500/10 flex items-center gap-2 text-red-500"
+          >
+            <TrashIcon size={16} />
+            <span>Delete note</span>
+          </button>
+        {:else}
+          <button
+            on:click={handleOpenReport}
+            class="w-full px-4 py-2 text-left text-sm hover:bg-red-500/10 flex items-center gap-2 text-red-500"
+          >
+            <FlagIcon size={16} />
+            <span>Report note</span>
+          </button>
+        {/if}
       {/if}
       {#if engagementData}
         <button
@@ -506,4 +573,38 @@
 
 {#if cheffyOpen}
   <CheffyNoteReview bind:open={cheffyOpen} {event} imageUrls={cheffyImageUrls} />
+{/if}
+
+{#if deleteConfirmOpen}
+  <Modal bind:open={deleteConfirmOpen} compact>
+    <h1 slot="title">Delete note?</h1>
+    <div class="flex flex-col gap-4">
+      <p class="text-sm text-caption">
+        This publishes a Nostr deletion request (NIP-09 kind 5) to your relays. Supporting relays
+        will remove the note, though relays are not strictly required to honor deletion requests.
+      </p>
+      <div class="flex justify-end gap-2">
+        <button
+          type="button"
+          class="px-4 py-2 rounded-lg text-sm bg-input hover:bg-accent-gray"
+          style="color: var(--color-text-primary);"
+          on:click={() => (deleteConfirmOpen = false)}
+        >
+          Cancel
+        </button>
+        <button
+          type="button"
+          disabled={deleting}
+          on:click={confirmDelete}
+          class="px-4 py-2 rounded-lg text-sm bg-red-600 hover:bg-red-700 text-white disabled:opacity-50"
+        >
+          {deleting ? 'Deleting…' : 'Delete'}
+        </button>
+      </div>
+    </div>
+  </Modal>
+{/if}
+
+{#if reportModalOpen}
+  <ReportEventModal bind:open={reportModalOpen} {event} />
 {/if}

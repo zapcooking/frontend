@@ -25,6 +25,14 @@
   import MediaLightbox from './MediaLightbox.svelte';
   import LightningInvoiceCard from './LightningInvoiceCard.svelte';
   import QuotesIcon from 'phosphor-svelte/lib/Quotes';
+  import WarningIcon from 'phosphor-svelte/lib/Warning';
+  import { getContentWarning } from '$lib/contentWarning';
+  import { deletedEventIds } from '$lib/eventDeletion';
+  import {
+    noteTranslations,
+    toggleNoteTranslationOriginal,
+    clearNoteTranslation
+  } from '$lib/noteTranslationStore';
 
   export let content: string;
   export let className: string = '';
@@ -36,6 +44,15 @@
   export let event: NDKEvent | undefined = undefined;
 
   let isExpanded: boolean = false;
+  let cwRevealed = false;
+  let lastCwEventId = '';
+  $: if ((event?.id || '') !== lastCwEventId) {
+    lastCwEventId = event?.id || '';
+    cwRevealed = false;
+  }
+  $: contentWarning = getContentWarning(event);
+  $: isDeletedLocally = Boolean(event?.id && $deletedEventIds.has(event.id));
+  $: translationState = event?.id ? $noteTranslations.get(event.id) : undefined;
 
   // Image modal state — navigation, keyboard, and swipe live inside
   // MediaLightbox.
@@ -545,6 +562,100 @@
      trailing image) on every note. Per-span pre-wrap keeps the author's real
      newlines while letting the container collapse template whitespace. -->
 <div class="break-words note-content {className} w-full">
+  {#if isDeletedLocally}
+    <p class="text-sm italic text-caption py-2">This note was deleted.</p>
+  {:else}
+    {#if contentWarning !== null && !cwRevealed}
+      <div
+        class="rounded-xl p-3.5 border flex items-center justify-between gap-3 my-1"
+        style="background-color: var(--color-input-bg); border-color: var(--color-input-border);"
+      >
+        <div class="flex items-start gap-2 min-w-0">
+          <WarningIcon size={18} class="text-amber-500 shrink-0 mt-0.5" weight="fill" />
+          <div class="min-w-0">
+            <p class="text-sm font-medium" style="color: var(--color-text-primary);">
+              Content Warning{contentWarning ? `: ${contentWarning}` : ''}
+            </p>
+            <p class="text-xs text-caption">Marked sensitive by the author (NIP-36)</p>
+          </div>
+        </div>
+        <button
+          type="button"
+          on:click|stopPropagation={() => (cwRevealed = true)}
+          class="px-3 py-1.5 rounded-lg text-xs font-medium bg-accent-gray hover:opacity-80 shrink-0"
+          style="color: var(--color-text-primary);"
+        >
+          Show
+        </button>
+      </div>
+    {:else}
+      {#if contentWarning !== null}
+        <div class="flex items-center justify-between gap-2 text-xs text-amber-600 dark:text-amber-400 mb-1.5">
+          <span class="inline-flex items-center gap-1">
+            <WarningIcon size={13} weight="fill" />
+            CW{contentWarning ? `: ${contentWarning}` : ''}
+          </span>
+          <button
+            type="button"
+            on:click|stopPropagation={() => (cwRevealed = false)}
+            class="underline hover:opacity-80"
+          >
+            Hide
+          </button>
+        </div>
+      {/if}
+
+      {#if translationState && event?.id}
+        <div
+          class="mb-2 p-2.5 rounded-lg border text-sm"
+          style="background-color: var(--color-input-bg); border-color: var(--color-input-border);"
+        >
+          {#if translationState.status === 'loading'}
+            <p class="text-xs text-caption">Translating…</p>
+          {:else if translationState.status === 'error'}
+            <div class="flex items-center justify-between gap-2 text-xs text-red-500">
+              <span>Could not translate: {translationState.error}</span>
+              <button
+                type="button"
+                class="underline"
+                on:click|stopPropagation={() => event?.id && clearNoteTranslation(event.id)}
+              >
+                Dismiss
+              </button>
+            </div>
+          {:else if translationState.status === 'done'}
+            <div class="flex items-center justify-between gap-2 text-[11px] text-caption mb-1">
+              <span>
+                Translated{translationState.sourceLang ? ` from ${translationState.sourceLang.toUpperCase()}` : ''}
+                → {(translationState.targetLang || 'en').toUpperCase()}
+              </span>
+              <div class="flex items-center gap-2">
+                <button
+                  type="button"
+                  class="text-primary hover:underline"
+                  on:click|stopPropagation={() => event?.id && toggleNoteTranslationOriginal(event.id)}
+                >
+                  {translationState.showingOriginal ? 'Show translation' : 'Show original'}
+                </button>
+                <button
+                  type="button"
+                  class="hover:underline"
+                  on:click|stopPropagation={() => event?.id && clearNoteTranslation(event.id)}
+                >
+                  ×
+                </button>
+              </div>
+            </div>
+            {#if !translationState.showingOriginal && translationState.text}
+              <p class="whitespace-pre-wrap break-words" style="color: var(--color-text-primary);">
+                {translationState.text}
+              </p>
+            {/if}
+          {/if}
+        </div>
+      {/if}
+
+      {#if !translationState || translationState.status !== 'done' || translationState.showingOriginal}
   <div class="note-content-body" class:collapsed={shouldCollapse && !isExpanded}>
   {#each renderParts as part, i}
     {#if part.type === 'text'}<span class="whitespace-pre-wrap break-words">{part.content}</span>
@@ -717,6 +828,9 @@
         </svg>
       </button>
     </div>
+  {/if}
+      {/if}
+    {/if}
   {/if}
 </div>
 

@@ -82,6 +82,10 @@
   import { get } from 'svelte/store';
   import MembershipBadge from '../../components/MembershipBadge.svelte';
   import type { MembershipTier } from '$lib/membershipStore';
+  import Nip65RelayEditor from '../../components/settings/Nip65RelayEditor.svelte';
+  import BlossomServerManager from '../../components/settings/BlossomServerManager.svelte';
+  import DmRelayManager from '../../components/settings/DmRelayManager.svelte';
+  import { wotSpamSettings, updateWotSpamSettings } from '$lib/wotFilterSettings';
 
   // Web of Trust state
   let wotProvider: TrustProvider | null = null;
@@ -1014,109 +1018,14 @@
     <!-- Relays Section -->
     <Accordion title="Relays" open={false}>
       <div class="flex flex-col gap-6">
-        <!-- NIP-65 Announced Relays -->
-        <div>
-          <div class="flex items-center gap-2 mb-2">
-            <BroadcastIcon size={18} class="text-primary" />
-            <p class="text-sm font-medium" style="color: var(--color-text-primary)">
-              Your Announced Relays (NIP-65)
-            </p>
-          </div>
-          <p class="text-xs text-caption mb-3">
-            These are your publicly announced relay preferences from your kind:10002 event.
+        <!-- Writable NIP-65 Announced Relays (kind:10002) -->
+        {#if $userPublickey}
+          <Nip65RelayEditor />
+        {:else}
+          <p class="text-xs text-caption">
+            Sign in to view and publish your NIP-65 relay list (kind 10002).
           </p>
-
-          {#if loadingNip65}
-            <div class="text-sm text-caption italic">Loading...</div>
-          {:else if nip65Relays.readWrite.length === 0 && nip65Relays.writeOnly.length === 0 && nip65Relays.readOnly.length === 0}
-            <div class="bg-secondary p-3 rounded-lg text-sm text-caption italic">
-              No NIP-65 relay list found. Your relay preferences aren't published yet.
-            </div>
-          {:else}
-            {#if nip65Relays.lastUpdated}
-              <div class="text-xs text-caption mb-3">
-                Last updated: {new Date(nip65Relays.lastUpdated).toLocaleString()}
-              </div>
-            {/if}
-
-            <div class="flex flex-col gap-3">
-              {#if nip65Relays.readWrite.length > 0}
-                <div>
-                  <p class="text-xs font-medium text-caption mb-1.5">
-                    Read & Write ({nip65Relays.readWrite.length})
-                  </p>
-                  <div class="flex flex-col gap-1">
-                    {#each nip65Relays.readWrite as relay}
-                      <div class="flex items-center gap-2 bg-secondary px-3 py-2 rounded-lg">
-                        <CircleIcon
-                          size={8}
-                          weight="fill"
-                          class={connectedRelaySet.has(normalizeRelayUrl(relay))
-                            ? 'text-green-500'
-                            : 'text-caption'}
-                        />
-                        <span
-                          class="text-xs font-mono truncate"
-                          style="color: var(--color-text-primary)">{relay}</span
-                        >
-                      </div>
-                    {/each}
-                  </div>
-                </div>
-              {/if}
-
-              {#if nip65Relays.writeOnly.length > 0}
-                <div>
-                  <p class="text-xs font-medium text-caption mb-1.5">
-                    Write Only ({nip65Relays.writeOnly.length})
-                  </p>
-                  <div class="flex flex-col gap-1">
-                    {#each nip65Relays.writeOnly as relay}
-                      <div class="flex items-center gap-2 bg-secondary px-3 py-2 rounded-lg">
-                        <CircleIcon
-                          size={8}
-                          weight="fill"
-                          class={connectedRelaySet.has(normalizeRelayUrl(relay))
-                            ? 'text-green-500'
-                            : 'text-caption'}
-                        />
-                        <span
-                          class="text-xs font-mono truncate"
-                          style="color: var(--color-text-primary)">{relay}</span
-                        >
-                      </div>
-                    {/each}
-                  </div>
-                </div>
-              {/if}
-
-              {#if nip65Relays.readOnly.length > 0}
-                <div>
-                  <p class="text-xs font-medium text-caption mb-1.5">
-                    Read Only ({nip65Relays.readOnly.length})
-                  </p>
-                  <div class="flex flex-col gap-1">
-                    {#each nip65Relays.readOnly as relay}
-                      <div class="flex items-center gap-2 bg-secondary px-3 py-2 rounded-lg">
-                        <CircleIcon
-                          size={8}
-                          weight="fill"
-                          class={connectedRelaySet.has(normalizeRelayUrl(relay))
-                            ? 'text-green-500'
-                            : 'text-caption'}
-                        />
-                        <span
-                          class="text-xs font-mono truncate"
-                          style="color: var(--color-text-primary)">{relay}</span
-                        >
-                      </div>
-                    {/each}
-                  </div>
-                </div>
-              {/if}
-            </div>
-          {/if}
-        </div>
+        {/if}
 
         <!-- Manual Relay Configuration -->
         <div class="border-t border-[var(--color-input-border)] pt-4">
@@ -1701,8 +1610,84 @@
             </p>
           {/if}
         {/if}
+
+        <!-- Local Spam & WoT Filtering Controls -->
+        <div class="pt-4 mt-2 border-t flex flex-col gap-3" style="border-color: var(--color-input-border);">
+          <p class="text-xs font-semibold uppercase tracking-wide text-caption">
+            Spam &amp; Feed Filtering
+          </p>
+
+          <label class="flex items-start justify-between gap-3 cursor-pointer">
+            <div>
+              <span class="block text-sm font-medium" style="color: var(--color-text-primary);">
+                Hide stranger reply spam (nspam)
+              </span>
+              <span class="block text-xs text-caption">
+                Runs a local classifier on stranger replies and notifications. People you follow are never hidden.
+              </span>
+            </div>
+            <input
+              type="checkbox"
+              checked={$wotSpamSettings.nspamEnabled}
+              on:change={(e) =>
+                updateWotSpamSettings({ nspamEnabled: e.currentTarget.checked })}
+              class="mt-1 cursor-pointer"
+            />
+          </label>
+
+          <label class="flex items-start justify-between gap-3 cursor-pointer">
+            <div>
+              <span class="block text-sm font-medium" style="color: var(--color-text-primary);">
+                Web of Trust feed &amp; reply filter
+              </span>
+              <span class="block text-xs text-caption">
+                Deprioritize accounts below your minimum Web of Trust score in replies and discovery surfaces.
+              </span>
+            </div>
+            <input
+              type="checkbox"
+              checked={$wotSpamSettings.wotFilterEnabled}
+              on:change={(e) =>
+                updateWotSpamSettings({ wotFilterEnabled: e.currentTarget.checked })}
+              class="mt-1 cursor-pointer"
+            />
+          </label>
+
+          {#if $wotSpamSettings.wotFilterEnabled}
+            <div class="flex flex-col gap-1 pl-1">
+              <div class="flex items-center justify-between text-xs">
+                <span class="text-caption">Minimum trust score</span>
+                <span class="font-medium" style="color: var(--color-text-primary);">
+                  {$wotSpamSettings.wotMinScore}
+                </span>
+              </div>
+              <input
+                type="range"
+                min="0"
+                max="100"
+                step="5"
+                value={$wotSpamSettings.wotMinScore}
+                on:input={(e) =>
+                  updateWotSpamSettings({ wotMinScore: Number(e.currentTarget.value) })}
+                class="w-full"
+              />
+            </div>
+          {/if}
+        </div>
       </div>
     </Accordion>
+
+    {#if $userPublickey}
+      <!-- Blossom Media Servers (BUD-03 / BUD-04) -->
+      <Accordion title="Blossom Media Servers" open={false}>
+        <BlossomServerManager />
+      </Accordion>
+
+      <!-- Direct Message Relays (NIP-17 kind:10050) -->
+      <Accordion title="Direct Message Relays (NIP-17)" open={false}>
+        <DmRelayManager />
+      </Accordion>
+    {/if}
 
     <!-- Data Recovery (Lazarus): relay-history recovery of clobbered lists -->
     <Accordion title="Data Recovery" open={false}>

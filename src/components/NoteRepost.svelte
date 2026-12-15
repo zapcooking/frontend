@@ -15,8 +15,12 @@
     fetchEngagement,
     markEventAsProcessed,
     trackOptimisticRepost,
-    clearOptimisticRepost
+    clearOptimisticRepost,
+    recordOwnRepostEventId,
+    getOwnRepostEvent,
+    clearOwnRepostEventId
   } from '$lib/engagementCache';
+  import { publishDeletionById } from '$lib/eventDeletion';
   import { openComposerWithQuote } from '$lib/postComposerStore';
 
   export let event: NDKEvent;
@@ -25,16 +29,55 @@
   let showMenu = false;
 
   onMount(() => {
-    // Always fetch engagement data - fetchEngagement will check cache freshness
-    // Batch fetch may be in progress, but individual fetch ensures counts load
     fetchEngagement($ndk, event, $userPublickey);
   });
+
+  async function unrepost() {
+    showMenu = false;
+    if (!$userPublickey || !$ndk.signer) return;
+
+    let own = getOwnRepostEvent(event.id);
+    if (!own) {
+      try {
+        const found = await $ndk.fetchEvents({
+          kinds: [6, 16],
+          authors: [$userPublickey],
+          '#e': [event.id]
+        });
+        const first = Array.from(found)[0];
+        if (first?.id) {
+          own = { id: first.id, kind: first.kind ?? 6 };
+        }
+      } catch {
+        // best-effort lookup
+      }
+    }
+
+    store.update((s) => ({
+      ...s,
+      reposts: { count: Math.max(0, s.reposts.count - 1), userReposted: false }
+    }));
+    clearOwnRepostEventId(event.id);
+
+    if (own) {
+      try {
+        await publishDeletionById($ndk, own.id, own.kind);
+      } catch (error) {
+        console.error('Error undoing repost:', error);
+        store.update((s) => ({
+          ...s,
+          reposts: { count: s.reposts.count + 1, userReposted: true }
+        }));
+        recordOwnRepostEventId(event.id, own.id, own.kind);
+      }
+    }
+  }
 
   async function repost() {
     showMenu = false;
 
     if ($store.reposts.userReposted) {
-      console.log('Already reposted');
+      await unrepost();
       return;
     }
 
@@ -46,68 +89,54 @@
     let repostEvent: NDKEvent | null = null;
 
     try {
-      console.log('Creating repost for:', event.id);
-
-      // Register the pending repost with engagementCache BEFORE the optimistic
-      // store update, and before any await. When the relay echoes the just-
-      // published kind-6 back through the shared subscription, processRepost
-      // will find this entry via `optimisticReposts.has(...)` and skip its own
-      // `count++`, leaving only the optimistic +1 below. Without this
-      // pre-registration the echo double-counts. Matches the reaction pattern
-      // in ReactionTrigger.svelte.
       trackOptimisticRepost(event.id, $userPublickey);
 
-      // Optimistic update
       store.update((s) => ({
         ...s,
         reposts: { count: s.reposts.count + 1, userReposted: true }
       }));
 
-      // Create kind 6 repost event (NIP-18)
+      // NIP-18: kind 6 for kind 1 text notes, kind 16 generic repost for all other kinds
+      const targetKind = event.kind ?? 1;
+      const isGeneric = targetKind !== 1;
       repostEvent = new NDKEvent($ndk);
-      repostEvent.kind = 6;
+      repostEvent.kind = isGeneric ? 16 : 6;
       repostEvent.content = JSON.stringify(event.rawEvent());
 
-      // NIP-18: e tag MUST include a relay URL as its third entry. Prefer the
-      // original author's NIP-65 write relay (where the note is likeliest to
-      // live), falling back to the observed relay, our own write relay, and
-      // the app's public relay list.
       const relayUrl =
         (await resolveAuthorRelayHint(event.pubkey, observedEventRelays(event))) ||
         firstValidRelayHint([...(await getOwnWriteRelays($userPublickey)), ...getCurrentRelays()]);
-      repostEvent.tags = [
+
+      const tags: string[][] = [
         ['e', event.id, relayUrl],
         ['p', event.pubkey]
       ];
+      if (isGeneric) {
+        tags.push(['k', String(targetKind)]);
+        if (targetKind >= 30000 && targetKind < 40000) {
+          const dTag = event.tags.find((t) => t[0] === 'd')?.[1];
+          if (dTag !== undefined) {
+            tags.push(['a', `${targetKind}:${event.pubkey}:${dTag}`, relayUrl]);
+          }
+        }
+      }
+      repostEvent.tags = tags;
 
-      // Add NIP-89 client tag
       addClientTagToEvent(repostEvent);
 
       await repostEvent.sign();
-      console.log('Repost event signed:', repostEvent.id);
-
       await repostEvent.publish(await outboxRelaySet(repostEvent, 'engagement'));
-      console.log('Successfully reposted');
 
-      // Secondary protection — mark by event id AFTER publish succeeds so the
-      // subscription's `processed.has(event.id)` short-circuit fires on any
-      // later re-delivery (e.g. subscription restart). The pre-await
-      // trackOptimisticRepost above is the primary defense against the
-      // pre-publish-resolve echo race, matching the pattern in
-      // ReactionTrigger.svelte. Marking only on success also avoids a
-      // dangling mark on partial-publish-fail (rollback in catch block) that
-      // would silence the echo from relays that did accept the event.
       if (repostEvent.id) {
         markEventAsProcessed(event.id, repostEvent.id);
+        recordOwnRepostEventId(event.id, repostEvent.id, repostEvent.kind);
       }
     } catch (error) {
       console.error('Error reposting:', error);
-      // Revert optimistic update + clear the optimistic-repost tracking so
-      // a retry can re-register cleanly.
       clearOptimisticRepost(event.id, $userPublickey);
       store.update((s) => ({
         ...s,
-        reposts: { count: s.reposts.count - 1, userReposted: false }
+        reposts: { count: Math.max(0, s.reposts.count - 1), userReposted: false }
       }));
     }
   }
@@ -120,16 +149,13 @@
       return;
     }
 
-    // Create nevent identifier for the note
     const nevent = nip19.neventEncode({
       id: event.id,
       author: event.pubkey
     });
 
-    // Open the post composer modal with the quoted note
     openComposerWithQuote(nevent, event);
 
-    // Also dispatch event for inline composer compatibility
     window.dispatchEvent(
       new CustomEvent('quote-note', {
         detail: { nevent, event }
@@ -161,24 +187,22 @@
 
   {#if showMenu}
     <div
-      class="absolute bottom-full left-0 mb-2 bg-input rounded-lg shadow-lg py-1 z-50 min-w-[120px]"
+      class="absolute bottom-full left-0 mb-2 bg-input rounded-lg shadow-lg py-1 z-50 min-w-[140px]"
       style="border: 1px solid var(--color-input-border); color: var(--color-text-primary);"
       use:clickOutside
       on:click_outside={() => (showMenu = false)}
     >
       <button
         on:click={repost}
-        class="w-full px-4 py-2 text-left text-sm hover:bg-accent-gray flex items-center gap-2"
+        class="w-full px-4 py-2 text-left text-sm hover:bg-accent-gray flex items-center gap-2 whitespace-nowrap"
       >
-        <RepeatIcon size={16} class="text-caption" />
-        Repost
+        <RepeatIcon size={16} class={$store.reposts.userReposted ? 'text-green-500' : 'text-caption'} />
+        {$store.reposts.userReposted ? 'Undo Repost' : 'Repost'}
       </button>
       <button
         on:click={quote}
         class="w-full px-4 py-2 text-left text-sm hover:bg-accent-gray flex items-center gap-2"
       >
-        <!-- Same bubble glyph as the action row's comment button (Chat),
-             not a raw emoji — the menu matches the bar's icon language. -->
         <ChatIcon size={16} class="text-caption" />
         Quote
       </button>
