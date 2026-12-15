@@ -3,6 +3,7 @@
   import ReactionTrigger from './Reactions/ReactionTrigger.svelte';
 
   export let event: NDKEvent;
+  export let autoFetch = true;
 </script>
 
-<ReactionTrigger {event} targetType="note" />
+<ReactionTrigger {event} targetType="note" {autoFetch} />
