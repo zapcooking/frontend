@@ -6,7 +6,9 @@
   import BroadcastIcon from 'phosphor-svelte/lib/Broadcast';
   import ClockIcon from 'phosphor-svelte/lib/Clock';
   import LightningIcon from 'phosphor-svelte/lib/Lightning';
+  import QuotesIcon from 'phosphor-svelte/lib/Quotes';
   import SmileyIcon from 'phosphor-svelte/lib/Smiley';
+  import { nip19 } from 'nostr-tools';
   import { ndk } from '$lib/nostr';
   import { formatCompactTime, formatSats } from '$lib/utils';
   import { kindCaption } from '$lib/eventKindLabel';
@@ -26,6 +28,7 @@
     reactions: [],
     zaps: [],
     reposts: [],
+    quotes: [],
     relays: []
   });
 
@@ -89,6 +92,7 @@
     details.reactions.length > 0 ||
     details.zaps.length > 0 ||
     details.reposts.length > 0 ||
+    details.quotes.length > 0 ||
     details.relays.length > 0;
   $: if (event.id !== activeEventId) reset(event.id);
   $: if (open && !attempted && event.id) {
@@ -158,6 +162,41 @@
             <div class="people-grid">
               {#each details.reposts as pubkey (pubkey)}
                 <PostEngagementPerson {pubkey} />
+              {/each}
+            </div>
+          </section>
+        {/if}
+
+        {#if details.quotes.length > 0}
+          <section class="detail-section" aria-labelledby={`quotes-${event.id}`}>
+            <h3 id={`quotes-${event.id}`} class="section-heading">
+              <QuotesIcon size={18} weight="bold" />
+              <span>Quotes</span>
+              <span class="section-count">{details.quotes.length}</span>
+            </h3>
+            <div class="detail-list">
+              {#each details.quotes as quote (quote.id)}
+                <a
+                  href={`/${nip19.noteEncode(quote.id)}`}
+                  class="block rounded-lg p-2 transition-colors hover:opacity-85"
+                  style="background-color: var(--color-input-bg);"
+                >
+                  <PostEngagementPerson pubkey={quote.pubkey} size={24}>
+                    {#if quote.timestamp > 0}
+                      <span class="text-xs" style="color: var(--color-caption);">
+                        {formatCompactTime(quote.timestamp)}
+                      </span>
+                    {/if}
+                  </PostEngagementPerson>
+                  {#if quote.content}
+                    <p
+                      class="text-xs mt-1 line-clamp-3 break-words"
+                      style="color: var(--color-text-primary);"
+                    >
+                      {quote.content}
+                    </p>
+                  {/if}
+                </a>
               {/each}
             </div>
           </section>

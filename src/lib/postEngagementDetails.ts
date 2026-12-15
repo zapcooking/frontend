@@ -24,10 +24,18 @@ export interface ZapDetail {
   comment?: string;
 }
 
+export interface QuoteDetail {
+  id: string;
+  pubkey: string;
+  content: string;
+  timestamp: number;
+}
+
 export interface PostEngagementDetails {
   reactions: ReactionDetailGroup[];
   zaps: ZapDetail[];
   reposts: string[];
+  quotes: QuoteDetail[];
   relays: string[];
 }
 
@@ -89,9 +97,26 @@ export function aggregatePostEngagementEvents(
   const reactions = new Map<string, Set<string>>();
   const reposts = new Set<string>();
   const zaps = new Map<string, ZapDetail>();
+  const quotes = new Map<string, QuoteDetail>();
 
   for (const event of events) {
     if (!event.id) continue;
+
+    // Kind 1 quote notes reference the target via NIP-18 `q` tag
+    if (event.kind === 1) {
+      const quotesTarget =
+        !targetEventId ||
+        (event.tags || []).some((t) => t[0] === 'q' && t[1] === targetEventId);
+      if (quotesTarget) {
+        quotes.set(event.id, {
+          id: event.id,
+          pubkey: event.pubkey,
+          content: (event.content || '').trim(),
+          timestamp: event.created_at || 0
+        });
+      }
+      continue;
+    }
 
     // Engagement events can carry thread-context e-tags ([root,
     // intermediary, target]); only the effective target's note gets the
@@ -121,6 +146,7 @@ export function aggregatePostEngagementEvents(
       (a, b) => b.amount - a.amount || b.timestamp - a.timestamp
     ),
     reposts: Array.from(reposts),
+    quotes: Array.from(quotes.values()).sort((a, b) => b.timestamp - a.timestamp),
     relays: Array.from(new Set(Array.from(relayUrls, normalizeRelayUrl).filter(Boolean))).sort(
       (a, b) => a.localeCompare(b)
     )
@@ -193,7 +219,11 @@ export async function loadPostEngagementDetails(
   emitUpdate();
 
   const relaySet = NDKRelaySet.fromRelayUrls(Array.from(relayUrls), ndk, true);
-  const filters = [{ ids: [targetEvent.id] }, { kinds: [7, 6, 16, 9735], '#e': [targetEvent.id] }];
+  const filters = [
+    { ids: [targetEvent.id] },
+    { kinds: [7, 6, 16, 9735], '#e': [targetEvent.id] },
+    { kinds: [1], '#q': [targetEvent.id], limit: 50 }
+  ];
 
   return new Promise<PostEngagementDetails>((resolve) => {
     const sub = ndk.subscribe(
@@ -225,7 +255,11 @@ export async function loadPostEngagementDetails(
     sub.on('event', (event, relay) => {
       if (event.id === targetEvent.id) {
         recordRelay(relay);
-      } else if (event.id && engagementTargetsNote(event.tags, event.kind, targetEvent.id)) {
+      } else if (
+        event.id &&
+        ((event.kind === 1 && (event.tags || []).some((t) => t[0] === 'q' && t[1] === targetEvent.id)) ||
+          engagementTargetsNote(event.tags, event.kind, targetEvent.id))
+      ) {
         events.set(event.id, event);
       }
       emitUpdate();

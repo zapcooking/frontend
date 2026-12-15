@@ -104,4 +104,18 @@ describe('aggregatePostEngagementEvents', () => {
       { emoji: '🤙', pubkeys: ['alice'] }
     ]);
   });
+
+  it('aggregates kind:1 quote notes matching the #q tag newest first', () => {
+    const target = 'target'.padEnd(64, '9');
+    const other = 'other'.padEnd(64, '8');
+    const q1 = event('q1', 1, 'alice', 'Great recipe!', [['q', target]], 100);
+    const q2 = event('q2', 1, 'bob', 'Trying this tonight', [['q', target]], 200);
+    const unrelated = event('q3', 1, 'carol', 'Unrelated', [['q', other]], 300);
+
+    const details = aggregatePostEngagementEvents([q1, q2, unrelated], [], target);
+    expect(details.quotes).toEqual([
+      { id: 'q2', pubkey: 'bob', content: 'Trying this tonight', timestamp: 200 },
+      { id: 'q1', pubkey: 'alice', content: 'Great recipe!', timestamp: 100 }
+    ]);
+  });
 });

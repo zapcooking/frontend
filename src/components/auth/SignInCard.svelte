@@ -45,6 +45,7 @@
     PasskeyNotReadyError
   } from '$lib/passkeySync';
   import KeyBackupGate from '../KeyBackupGate.svelte';
+  import { getSavedAccounts, type SavedAccount } from '$lib/accounts';
   import { nip19 } from 'nostr-tools';
 
   /**
@@ -66,6 +67,10 @@
   let nsecModal = false;
   let bunkerModal = false;
   let nip46UniversalModal = false;
+  let npubModal = false;
+  let npubInput = '';
+  let npubError = '';
+  let savedAccounts: SavedAccount[] = browser ? getSavedAccounts() : [];
   // An ncryptsec paste (NIP-49) reveals the password field; nsec and hex
   // keys sign in directly.
   $: isNcryptsec = classifyPrivateKeyInput(nsecInput) === 'ncryptsec';
@@ -538,11 +543,31 @@
     }
   }
 
+  async function loginReadOnly(overrideNpub?: string) {
+    if (!authManager || typeof authManager.authenticateReadOnly !== 'function') return;
+    const raw = (overrideNpub ?? npubInput).trim();
+    if (!raw) {
+      npubError = 'Enter an npub1..., nprofile1..., or 64-char hex public key.';
+      return;
+    }
+    npubError = '';
+    try {
+      await authManager.authenticateReadOnly(raw);
+      savedAccounts = getSavedAccounts();
+      modalCleanup();
+    } catch (err) {
+      npubError = err instanceof Error ? err.message : 'Invalid npub or public key.';
+    }
+  }
+
   // Closes whichever method sheet is open and resets its form.
   function modalCleanup() {
     nsecModal = false;
     bunkerModal = false;
     nip46UniversalModal = false;
+    npubModal = false;
+    npubInput = '';
+    npubError = '';
     googleModal = false;
     googleStep = 'signin';
     googleSub = null;
@@ -1076,6 +1101,15 @@
         <span class="signin-tile-sub">Paste nsec</span>
       </button>
 
+      <button type="button" on:click={() => (npubModal = true)} disabled={authState.isLoading} aria-label="Browse in read-only mode with an npub" class="signin-tile">
+        <svg class="signin-tile-icon" width="22" height="22" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+          <path d="M2 12s3.5-6 10-6 10 6 10 6-3.5 6-10 6-10-6-10-6Z" stroke="currentColor" stroke-width="1.6" />
+          <circle cx="12" cy="12" r="2.5" stroke="currentColor" stroke-width="1.6" />
+        </svg>
+        <span class="signin-tile-title">Read-Only</span>
+        <span class="signin-tile-sub">Browse npub</span>
+      </button>
+
       {#if googleBackupEnabled}
         <button type="button" on:click={openGoogleModal} disabled={authState.isLoading} class="signin-tile">
           <svg class="signin-tile-icon" width="22" height="22" viewBox="0 0 24 24" aria-hidden="true">
@@ -1090,6 +1124,54 @@
       {/if}
     </div>
     {/if}
+
+<!-- Read-Only npub & Account Switcher Modal -->
+<Modal bind:open={npubModal} cleanup={modalCleanup} compact>
+  <span slot="title">Browse Read-Only (npub)</span>
+  <div class="flex flex-col gap-3">
+    <p class="text-xs text-caption">
+      Browse feeds, follows, and bookmarks for any Nostr public key without entering a private key.
+      Publishing and zaps require signing in later.
+    </p>
+    <input
+      bind:value={npubInput}
+      placeholder="npub1... or hex pubkey"
+      class="input block w-full text-sm p-2.5"
+      on:keydown={(e) => {
+        if (e.key === 'Enter') void loginReadOnly();
+      }}
+    />
+    {#if npubError}
+      <p class="text-xs" style="color: var(--color-danger, #ef4444)">{npubError}</p>
+    {/if}
+    <Button on:click={() => loginReadOnly()} primary={true} disabled={!npubInput.trim()}>
+      Browse as npub
+    </Button>
+
+    {#if savedAccounts.length > 0}
+      <div class="pt-3 mt-1" style="border-top: 1px solid var(--color-input-border);">
+        <p class="text-xs font-semibold mb-2" style="color: var(--color-caption);">
+          Recent accounts on this device
+        </p>
+        <div class="flex flex-col gap-1.5 max-h-40 overflow-y-auto">
+          {#each savedAccounts as acc (acc.pubkey)}
+            <button
+              type="button"
+              on:click={() => loginReadOnly(acc.npub)}
+              class="flex items-center justify-between gap-2 px-2.5 py-2 rounded-lg text-left text-xs hover:opacity-85 cursor-pointer"
+              style="background-color: var(--color-input-bg); color: var(--color-text-primary);"
+            >
+              <span class="font-mono truncate">{acc.npub.slice(0, 22)}…</span>
+              <span class="text-[10px] uppercase px-1.5 py-0.5 rounded" style="background-color: var(--color-bg-secondary); color: var(--color-caption);">
+                {acc.method}
+              </span>
+            </button>
+          {/each}
+        </div>
+      </div>
+    {/if}
+  </div>
+</Modal>
 
     <p class="signin-join">
       New to Zap Cooking?

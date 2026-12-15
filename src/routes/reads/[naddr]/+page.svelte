@@ -6,6 +6,7 @@
   import { nip19 } from 'nostr-tools';
   import { onMount } from 'svelte';
   import Recipe from '../../../components/Recipe/Recipe.svelte';
+  import HighlightsBar from '../../../components/HighlightsBar.svelte';
   import PanLoader from '../../../components/PanLoader.svelte';
   import ShareModal from '../../../components/ShareModal.svelte';
   import RightRail from '../../../components/RightRail.svelte';
@@ -310,9 +311,18 @@
     </a>
   </div>
 {:else if event}
+  {@const dTag = event.tags.find((t) => t[0] === 'd')?.[1] || ''}
   <div class="reads-page-layout">
     <div class="reads-main flex-1 min-w-0">
       <Recipe {event} />
+      {#if dTag}
+        <HighlightsBar
+          addressTag={`${event.kind || 30023}:${event.pubkey}:${dTag}`}
+          eventId={event.id}
+          authorPubkey={event.pubkey}
+          sourceUrl={browser ? window.location.href : undefined}
+        />
+      {/if}
     </div>
     {#if moreArticles.length > 0 || moreRecipes.length > 0}
       <RightRail>
