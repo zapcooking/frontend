@@ -263,4 +263,45 @@ describe('ConnectionManager.waitForRelayQuorum', () => {
     // NEW semantics: gate opened at 3-of-5 (relay3 included) — e-target found.
     expect(newResult).toContain('e-target');
   });
+
+  it('measures real handshake latency on relay:connect instead of 0ms', async () => {
+    const { ndk, pool } = makeFakeNdk(urls(1));
+    manager = new ConnectionManager(ndk);
+
+    await vi.advanceTimersByTimeAsync(250);
+    connectRelay(pool, 'wss://relay1.test');
+
+    const health = manager.getRelayHealth().find((r) => r.url === 'wss://relay1.test');
+    expect(health?.responseTime).toBeGreaterThanOrEqual(250);
+    expect(manager.getConnectionMetrics().averageResponseTime).toBeGreaterThanOrEqual(250);
+  });
+
+  it('probes relays with kind:0 + closeOnEose and cancels initial probe timer on destroy()', async () => {
+    const { NDKRelaySet } = await import('@nostr-dev-kit/ndk');
+    const relaySetSpy = vi
+      .spyOn(NDKRelaySet, 'fromRelayUrls')
+      .mockReturnValue({} as never);
+    const { ndk } = makeFakeNdk(urls(1));
+    const fetchEventsSpy = vi.fn().mockResolvedValue(new Set());
+    (ndk as unknown as { fetchEvents: typeof fetchEventsSpy }).fetchEvents = fetchEventsSpy;
+
+    try {
+      // Destroy before 5s -> probe must NOT run
+      manager = new ConnectionManager(ndk);
+      manager.destroy();
+      await vi.advanceTimersByTimeAsync(6000);
+      expect(fetchEventsSpy).not.toHaveBeenCalled();
+
+      // Fresh manager -> probe runs at 5s with universal kind:0 filter + closeOnEose
+      manager = new ConnectionManager(ndk);
+      await vi.advanceTimersByTimeAsync(5000);
+      expect(fetchEventsSpy).toHaveBeenCalledWith(
+        { kinds: [0], limit: 1 },
+        { closeOnEose: true },
+        expect.anything()
+      );
+    } finally {
+      relaySetSpy.mockRestore();
+    }
+  });
 });
