@@ -53,7 +53,7 @@ const AUTO = { source: 'cheffy-auto', on: TODAY };
 const fetchMock = vi.fn();
 vi.stubGlobal('fetch', fetchMock);
 
-function bodies(): any[] {
+function bodies(): Array<{ kitchenProfile?: Record<string, unknown> }> {
   return fetchMock.mock.calls
     .filter((c: unknown[]) => c[0] === '/api/zappy')
     .map((c: unknown[]) => JSON.parse((c[1] as RequestInit).body as string));
@@ -67,6 +67,7 @@ async function say(message: string) {
 beforeEach(() => {
   store.clear();
   ks.kitchenProfileFlag.set(true);
+  ks.cheffyAutoMemoryFlag.set(true);
   userPublickey.set('');
   chat.cheffyThread.set([]);
   chat.cheffyLoading.set(false);
@@ -373,3 +374,76 @@ describe('dietary goals stay on the explicit confirmation path', () => {
     expect(bodies()[0].kitchenProfile).toBeUndefined();
   });
 });
+
+describe('PR #1072 review', () => {
+  it('Undo cannot bring back a preference the cook forgot', async () => {
+    userPublickey.set(ALICE);
+    const change = (await say('I usually cook for four'))!;
+    expect(ks.clearKitchenProfileFieldValue('householdServings')).toBe(true);
+    expect(ks.canUndoAutoMemory(change)).toBe(false);
+    expect(ks.undoAutoMemory(change)).toBe('stale');
+    expect(get(ks.savedKitchenProfile)).toEqual({});
+  });
+
+  it('Undo of an update cannot overwrite a later Forget', async () => {
+    userPublickey.set(ALICE);
+    ks.saveKitchenProfileField('householdServings', 4, 'preferences');
+    const change = (await say('We’re a household of three now'))!;
+    ks.clearKitchenProfileFieldValue('householdServings');
+    expect(ks.undoAutoMemory(change)).toBe('stale');
+    expect(get(ks.savedKitchenProfile)).toEqual({});
+  });
+
+  it('repeating a saved statement produces no second notice', async () => {
+    userPublickey.set(ALICE);
+    expect(await say('I usually cook for four')).not.toBeNull();
+    expect(await say('I usually cook for four')).toBeNull();
+    expect(await say('We usually cook for 4 people')).toBeNull();
+  });
+
+  it('the reported misreadings never save anything', async () => {
+    userPublickey.set(ALICE);
+    for (const m of [
+      'I usually cook for 15 minutes.',
+      'I cook for 10 minutes on weeknights.',
+      'I cook for two every Tuesday.',
+      'If we cook for six, how much rice?',
+      'I usually cook for 2 to 4 people.'
+    ]) {
+      expect(await say(m)).toBeNull();
+    }
+    expect(get(ks.savedKitchenProfile)).toEqual({});
+    await say("I usually cook for four, but tonight it's just two.");
+    expect(get(ks.savedKitchenProfile)).toEqual({ householdServings: 4 });
+  });
+
+  it('PUBLIC_CHEFFY_AUTO_MEMORY_ENABLED off: no automatic saves, no note; the rest of cooking preferences works', async () => {
+    userPublickey.set(ALICE);
+    ks.cheffyAutoMemoryFlag.set(false);
+    expect(get(ks.cheffyAutoMemoryAvailable)).toBe(false);
+    expect(get(ks.cheffyAutoMemory)).toBe(false);
+    expect(get(ks.autoMemoryIntroVisible)).toBe(false);
+    expect(await say('I usually cook for four')).toBeNull();
+    expect(get(ks.savedKitchenProfile)).toEqual({});
+    // Manual saves, sharing and the planner profile are untouched by this flag.
+    expect(ks.saveKitchenProfileField('householdServings', 4, 'cheffy')).toBe(true);
+    expect(get(ks.activeKitchenProfile)).toEqual({ householdServings: 4 });
+    ks.setCheffyUsesProfile(true);
+    expect(get(ks.cheffyUsesProfile)).toBe(true);
+  });
+
+  it('kitchen profile flag off turns automatic memory off even with its own flag on', () => {
+    userPublickey.set(ALICE);
+    ks.kitchenProfileFlag.set(false);
+    ks.cheffyAutoMemoryFlag.set(true);
+    expect(get(ks.cheffyAutoMemoryAvailable)).toBe(false);
+    expect(ks.rememberFromCheffyMessage('I usually cook for four')).toBeNull();
+  });
+
+  it('a message for another account is never saved', () => {
+    userPublickey.set(ALICE);
+    expect(ks.rememberFromCheffyMessage('I usually cook for four', BOB)).toBeNull();
+    expect(get(ks.savedKitchenProfile)).toEqual({});
+  });
+});
+

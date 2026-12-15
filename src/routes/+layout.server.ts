@@ -16,6 +16,9 @@ export const load: LayoutServerLoad = async () => {
     kitchenProfileEnabled: env.PUBLIC_KITCHEN_PROFILE_ENABLED || 'false',
     // Sous Chef cooking (Prep and Cook views, "Cook with Sous Chef" on the
     // recipe page and planned meals). Off unless PUBLIC_SOUS_CHEF_COOK_ENABLED is 'true'.
-    sousChefCookEnabled: env.PUBLIC_SOUS_CHEF_COOK_ENABLED || 'false'
+    sousChefCookEnabled: env.PUBLIC_SOUS_CHEF_COOK_ENABLED || 'false',
+    // Cheffy automatic cooking memory (needs the cooking preferences flag
+    // too). Off unless PUBLIC_CHEFFY_AUTO_MEMORY_ENABLED is 'true'.
+    cheffyAutoMemoryEnabled: env.PUBLIC_CHEFFY_AUTO_MEMORY_ENABLED || 'false'
   };
 };

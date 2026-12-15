@@ -66,6 +66,7 @@ const kinds = () => get(chat.cheffyThread).map((m) => `${m.role}:${m.kind}`);
 beforeEach(() => {
   store.clear();
   ks.kitchenProfileFlag.set(true);
+  ks.cheffyAutoMemoryFlag.set(true);
   rearm();
   userPublickey.set('');
   chat.cheffyThread.set([]);

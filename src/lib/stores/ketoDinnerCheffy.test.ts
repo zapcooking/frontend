@@ -129,7 +129,7 @@ describe('asking Cheffy for keto-friendly dinners this week', () => {
   });
 });
 
-describe('remembering the dietary goal: only on an explicit ask', () => {
+describe('remembering the dietary goal: automatic memory flag off (explicit ask only)', () => {
   for (const m of [
     'Keto-friendly dinners this week',
     'I eat keto',
@@ -138,7 +138,35 @@ describe('remembering the dietary goal: only on an explicit ask', () => {
     "Don't save keto as my goal"
   ]) {
     it(`"${m}" offers nothing`, () => {
-      expect(detectRememberSuggestions(m).filter((s) => s.field === 'dietaryGoal')).toEqual([]);
+      expect(
+        detectRememberSuggestions(m, { naturalDiet: false }).filter((s) => s.field === 'dietaryGoal')
+      ).toEqual([]);
+    });
+  }
+});
+
+describe('remembering the dietary goal: natural statements (automatic memory flag on)', () => {
+  for (const m of ['I eat keto.', "I'm following a low-carb diet.", "I'm trying to eat keto.", 'We are low carb these days']) {
+    it(`"${m}" offers keto-friendly (to confirm, never saved on its own)`, () => {
+      expect(detectRememberSuggestions(m)).toEqual([{ field: 'dietaryGoal', value: { id: 'keto' } }]);
+    });
+  }
+  for (const m of [
+    'Keto-friendly dinners this week',
+    'Remember that I want keto dinners this week',
+    "Don't save keto as my goal",
+    "I'm not keto",
+    'I used to eat keto',
+    'My husband eats keto',
+    'Should I eat keto?',
+    "I'm thinking about going keto",
+    "I'm eating keto this week",
+    "I'm vegan",
+    "I'm allergic to peanuts",
+    "I'm diabetic"
+  ]) {
+    it(`"${m}" offers nothing`, () => {
+      expect(detectRememberSuggestions(m)).toEqual([]);
     });
   }
 

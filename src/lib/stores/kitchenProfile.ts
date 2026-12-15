@@ -58,6 +58,19 @@ import {
 /** Set once by the root layout from PUBLIC_KITCHEN_PROFILE_ENABLED. Off by default. */
 export const kitchenProfileFlag = writable(false);
 
+/**
+ * Set by the root layout from PUBLIC_CHEFFY_AUTO_MEMORY_ENABLED. Off by
+ * default; automatic memory also needs `kitchenProfileFlag`. Off: the
+ * manual "Remember this" card works exactly as before.
+ */
+export const cheffyAutoMemoryFlag = writable(false);
+
+/** Both flags on: the automatic-memory experience is available. */
+export const cheffyAutoMemoryAvailable: Readable<boolean> = derived(
+  [kitchenProfileFlag, cheffyAutoMemoryFlag],
+  ([$profile, $auto]) => $profile && $auto
+);
+
 function storage(): ProfileStorage | null {
   if (!browser) return null;
   try {
@@ -433,9 +446,9 @@ function writeAutoSettings(next: AutoMemorySettings): void {
 /** The setting itself (for the toggle), regardless of the flag. On unless turned off. */
 export const autoMemorySetting: Readable<boolean> = derived(autoState, ($a) => !$a.settings.off);
 
-/** Automatic memory is running: flag on, signed in, setting on. */
+/** Automatic memory is running: both flags on, signed in, setting on. */
 export const cheffyAutoMemory: Readable<boolean> = derived(
-  [autoState, kitchenProfileFlag],
+  [autoState, cheffyAutoMemoryAvailable],
   ([$a, $flag]) => $flag && Boolean(kitchenProfileStorageKey($a.pubkey)) && !$a.settings.off
 );
 

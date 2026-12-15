@@ -11,9 +11,9 @@
  * from the cook's own message, and saving one always takes a tap.
  */
 
+import { readPreferenceStatements } from './preferenceStatements';
 import {
   sameKitchenProfileValue,
-  parseCarbLimitPhrase,
   sanitizeDietaryGoal,
   sanitizeHouseholdServings,
   sanitizeWeeknightMinutes,
@@ -251,97 +251,10 @@ export interface RememberSuggestion {
   value: number | true | DietaryGoal;
 }
 
-const WORD_NUMBERS: Record<string, number> = {
-  one: 1,
-  two: 2,
-  three: 3,
-  four: 4,
-  five: 5,
-  six: 6,
-  seven: 7,
-  eight: 8,
-  nine: 9,
-  ten: 10,
-  eleven: 11,
-  twelve: 12
-};
+export { mentionsNetCarbs } from './preferenceStatements';
 
-function toNumber(token: string): number | undefined {
-  const t = token.toLowerCase();
-  if (/^\d+$/.test(t)) return Number(t);
-  return WORD_NUMBERS[t];
-}
-
-const NUM = '(\\d+|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve)';
-const REMEMBER_TIME = [
-  new RegExp(
-    `\\bweeknight(?:s| dinners?| meals?)?\\b[^.!?\\n]{0,40}?\\b(?:under|within|less than|no more than|at most|max(?:imum)?|in)\\s+(\\d{1,3})\\s*(?:min|mins|minutes)\\b`,
-    'i'
-  ),
-  new RegExp(
-    `\\b(?:under|within|less than|no more than|at most|max(?:imum)?|in)\\s+(\\d{1,3})\\s*(?:min|mins|minutes)\\b[^.!?\\n]{0,30}?\\bweeknights?\\b`,
-    'i'
-  )
-];
-const REMEMBER_SERVINGS = [
-  new RegExp(`\\b(?:we(?:'re| are) a (?:family|household) of|household of|family of)\\s+${NUM}\\b`, 'i'),
-  new RegExp(`\\b(?:i|we) (?:usually |always |normally )?cook for\\s+${NUM}\\b`, 'i'),
-  new RegExp(`\\bthere (?:are|is) ${NUM} of us\\b`, 'i'),
-  new RegExp(
-    `\\b(?:from now on|going forward|always|usually)\\b[^.!?\\n]{0,30}?\\bfor\\s+${NUM}\\s+(?:people|of us|servings)\\b`,
-    'i'
-  )
-];
-const REMEMBER_PANTRY =
-  /\b(?:i|we) (?:like|prefer|want) (?:to )?(?:use|cook with|cooking with|using) (?:what(?:'s| is| i| we)?|ingredients) (?:i |we )?(?:already )?(?:have|in (?:my|our|the) pantry)\b|\bpantry[- ]first\b|\b(?:use|cook from) (?:my|our) pantry (?:first|when (?:i|we) can)\b/i;
-
-// Dietary goal: offered only when the cook explicitly asks Cheffy to
-// remember or save it ("remember that I'm keto", "save low-carb as my
-// goal"). Saying "keto dinners this week" or "I eat keto" is not an ask.
-const DIET_WORD = '(?:keto(?:[- ]friendly)?|low[- ]?carb)';
-const REMEMBER_DIET = [
-  new RegExp(
-    `\\b(?:remember|save|note|keep in mind|don'?t forget)\\b[^.!?\\n]{0,60}?\\b${DIET_WORD}\\b`,
-    'i'
-  ),
-  new RegExp(
-    `\\b${DIET_WORD}\\b[^.!?\\n]{0,60}?\\b(?:remember (?:that|this|it)|save (?:that|this|it)|keep (?:that|this|it) in mind)\\b`,
-    'i'
-  )
-];
-const NOT_REMEMBER = /\b(?:don'?t|do not|never|no need to|stop)\s+(?:remember|save|note|keep)\b/i;
-/** Any carb number; `parseCarbLimitPhrase` reads the value and its operator. */
-const CARB_LIMIT_IN_CLAUSE = /\d{1,3}\s*(?:g|grams?)\b[^.!?\n]{0,20}?\bcarbs?\b/i;
-const NET_CARBS = /\bnet[- ]carbs?\b/i;
-
-/**
- * The goal the cook explicitly asked to remember in this clause, or
- * undefined. A total-carb limit in the same clause is included; net carbs
- * are not supported, so a net-carb number is left out (the card says so).
- * A limit outside the supported range means nothing is offered.
- */
-export function detectDietaryGoalRemember(clause: string): DietaryGoal | undefined {
-  if (!clause || NOT_REMEMBER.test(clause)) return undefined;
-  if (!REMEMBER_DIET.some((re) => re.test(clause))) return undefined;
-  if (NET_CARBS.test(clause)) return { id: 'keto' };
-  if (!CARB_LIMIT_IN_CLAUSE.test(clause)) return { id: 'keto' };
-  const limit = parseCarbLimitPhrase(clause);
-  if (!limit) return undefined;
-  const goal: DietaryGoal = { id: 'keto', maxCarbsPerServing: limit.grams };
-  if (limit.atMost) goal.carbLimitAtMost = true;
-  return goal;
-}
-
-/** True when the cook's message mentions net carbs (not supported: total carbs only). */
-export function mentionsNetCarbs(text: string): boolean {
-  return NET_CARBS.test(text || '');
-}
-
-// One-time vs lasting. "Dinner for 6 tonight" is a one-time request: it
-// wins for this chat and is never offered for saving. A lasting statement
-// ("we usually cook for 4", "from now on keep weeknight dinners under 30
-// minutes") can be offered. A one-time marker wins unless the cook also
-// says it's a standing habit.
+// One-time vs lasting, used to describe a whole message. The readers in
+// `preferenceStatements.ts` judge each clause on their own and are stricter.
 const ONE_TIME_MARKER =
   /\b(?:tonight|today|tomorrow|this (?:time|once|week|weekend|evening|morning|one time|party|occasion)|just (?:this once|for tonight|for today|for now)|for now|for this (?:party|dinner|meal|occasion|recipe)|next (?:week|weekend))\b/i;
 const LASTING_MARKER =
@@ -355,60 +268,16 @@ export function preferenceStatementKind(text: string): PreferenceStatementKind {
 }
 
 /**
- * Split a message into clauses: sentences, semicolons, new lines, and
- * "but". Commas stay inside a clause, so "Just for tonight, keep weeknight
- * dinners under 15 minutes" is one (one-time) clause.
+ * Lasting preferences the cook stated clearly in their own message, with
+ * the same rules automatic memory uses (`readPreferenceStatements`):
+ * questions, hypotheticals, negations, durations, ranges, one-time and
+ * day-specific requests are never offered.
  */
-export function preferenceClauses(text: string): string[] {
-  return (text || '')
-    .split(/[.!?;\n]+|\bbut\b/i)
-    .map((c) => c.trim())
-    .filter(Boolean);
-}
-
-/**
- * At most one suggestion per supported field, read from what the cook
- * typed. Values outside the profile's bounds are not suggested. Each value
- * is judged by its own clause: "We usually cook for 4. Just for tonight,
- * keep dinners under 15 minutes" offers the household size, not the
- * one-time time limit.
- */
-export function detectRememberSuggestions(prompt: string): RememberSuggestion[] {
-  const lasting = preferenceClauses(prompt).filter(
-    (c) => preferenceStatementKind(c) === 'lasting'
-  );
-  const out: RememberSuggestion[] = [];
-  const first = <T>(read: (clause: string) => T | undefined): T | undefined => {
-    for (const clause of lasting) {
-      const v = read(clause);
-      if (v !== undefined) return v;
-    }
-    return undefined;
-  };
-  const minutes = first((clause) => {
-    for (const re of REMEMBER_TIME) {
-      const m = clause.match(re);
-      const v = m ? sanitizeWeeknightMinutes(Number(m[1])) : undefined;
-      if (v !== undefined) return v;
-    }
-    return undefined;
-  });
-  if (minutes !== undefined) out.push({ field: 'weeknightMaxMinutes', value: minutes });
-  const servings = first((clause) => {
-    for (const re of REMEMBER_SERVINGS) {
-      const m = clause.match(re);
-      const v = m ? sanitizeHouseholdServings(toNumber(m[1])) : undefined;
-      if (v !== undefined) return v;
-    }
-    return undefined;
-  });
-  if (servings !== undefined) out.push({ field: 'householdServings', value: servings });
-  if (first((clause) => (REMEMBER_PANTRY.test(clause) ? true : undefined))) {
-    out.push({ field: 'pantryFirst', value: true });
-  }
-  const goal = first(detectDietaryGoalRemember);
-  if (goal) out.push({ field: 'dietaryGoal', value: goal });
-  return out;
+export function detectRememberSuggestions(
+  prompt: string,
+  opts: { naturalDiet?: boolean } = {}
+): RememberSuggestion[] {
+  return readPreferenceStatements(prompt, opts);
 }
 
 /** Suggestions that would change the saved profile (new or different value). */

@@ -95,7 +95,7 @@
   import { refreshActiveEngagement, clearAllEngagementCaches } from '$lib/engagementCache';
   import { scrollActiveSurfaceToTop } from '$lib/activeScrollSurface';
   import { loadThemeUnlocks } from '$lib/stores/themeUnlocks';
-  import { kitchenProfileFlag } from '$lib/stores/kitchenProfile';
+  import { cheffyAutoMemoryFlag, kitchenProfileFlag } from '$lib/stores/kitchenProfile';
   import { sousChefCookFlag } from '$lib/souschef/cook/flag';
 
   // ── Lazy-loaded overlays ──────────────────────────────────────────
@@ -276,6 +276,9 @@
   $: data;
   // Cooking preferences beta: off unless PUBLIC_KITCHEN_PROFILE_ENABLED is 'true'.
   $: kitchenProfileFlag.set(data?.kitchenProfileEnabled === 'true');
+  // Cheffy automatic memory: off unless PUBLIC_CHEFFY_AUTO_MEMORY_ENABLED is
+  // 'true' (any other or missing value is off), and only with the flag above.
+  $: cheffyAutoMemoryFlag.set(data?.cheffyAutoMemoryEnabled === 'true');
   // Sous Chef cooking: off unless PUBLIC_SOUS_CHEF_COOK_ENABLED is 'true'.
   $: sousChefCookFlag.set(data?.sousChefCookEnabled === 'true');
 

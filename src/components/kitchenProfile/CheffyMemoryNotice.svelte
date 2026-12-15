@@ -46,24 +46,15 @@
     c: AutoMemoryChange | null,
     isUndone: boolean,
     stale: AutoMemoryChange | null,
+    // eslint-disable-next-line @typescript-eslint/no-unused-vars
     ..._deps: unknown[]
   ): boolean {
     return c !== null && !isUndone && stale !== c && canUndoAutoMemory(c);
   }
+  const cap = (t: string) => t.charAt(0).toUpperCase() + t.slice(1);
   $: summary = shown
-    ? shown.entries
-        .map((e) =>
-          e.before.value !== undefined
-            ? `${autoMemoryPhrase(e.field, e.after.value)} (was ${e.before.value})`
-            : autoMemoryPhrase(e.field, e.after.value)
-        )
-        .join(' · ')
+    ? shown.entries.map((e) => cap(autoMemoryPhrase(e.field, e.after.value))).join(' · ')
     : '';
-  $: restored = shown
-    ? shown.entries
-        .filter((e) => e.before.value !== undefined)
-        .map((e) => autoMemoryPhrase(e.field, e.before.value as number))
-    : [];
   $: updated = shown?.entries.some((e) => e.before.value !== undefined) ?? false;
 
   function undo() {
@@ -82,19 +73,17 @@
     data-testid="cheffy-memory-notice"
   >
     {#if undone}
-      <span>
-        {restored.length ? `Undone. Back to ${restored.join(' · ')}.` : 'Undone. Cheffy won’t remember that.'}
-      </span>
+      <span>Undone</span>
     {:else}
       <span style="color: var(--color-text-primary);">
-        {updated ? 'Updated' : 'Remembered'}: {summary}
+        {updated ? 'Updated' : 'Remembered'} · {summary}
       </span>
       {#if undoable}
+        <span aria-hidden="true">·</span>
         <button type="button" class="underline font-medium" on:click={undo}>Undo</button>
       {:else if staleFor === shown}
-        <span>Changed since, so nothing was undone.</span>
+        <span>· Changed since</span>
       {/if}
-      <a href="/my-kitchen/preferences" class="underline">Manage memory</a>
     {/if}
   </p>
 {:else if $autoMemoryIntroVisible}

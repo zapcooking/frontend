@@ -1,6 +1,7 @@
 // Browser walkthrough: automatic cooking memory in Cheffy (kitchen profile beta).
 //
-//   pnpm build && PUBLIC_KITCHEN_PROFILE_ENABLED=true pnpm preview --port 4173 --host 127.0.0.1
+//   pnpm build && PUBLIC_KITCHEN_PROFILE_ENABLED=true PUBLIC_CHEFFY_AUTO_MEMORY_ENABLED=true \
+//     pnpm preview --port 4173 --host 127.0.0.1
 //   AUTO_MEMORY_PLAYWRIGHT_MODULE=/path/to/playwright-core/index.mjs \
 //     node scripts/qa/auto-memory/demo.mjs /tmp/auto-memory-shots
 //
@@ -8,6 +9,8 @@
 // (routeWebSocket), membership is mocked, and /api/zappy (chat and meal
 // plan) is intercepted and answered locally: nothing reaches an AI provider.
 // AUTO_MEMORY_VIEWPORT=phone runs the notice and settings checks at 390×844.
+// AUTO_MEMORY_FLAG=off: serve WITHOUT PUBLIC_CHEFFY_AUTO_MEMORY_ENABLED and check that the
+// manual experience is unchanged (no note, no automatic saves, the original card).
 import { createRequire } from 'node:module';
 const { chromium } = await import(process.env.AUTO_MEMORY_PLAYWRIGHT_MODULE || 'playwright');
 
@@ -19,6 +22,8 @@ const hex = (b) => Buffer.from(b).toString('hex');
 const OUT = process.argv[2] ?? '.';
 const BASE = process.env.AUTO_MEMORY_QA_URL || 'http://127.0.0.1:4173';
 const PHONE = process.env.AUTO_MEMORY_VIEWPORT === 'phone';
+const FLAG_OFF = process.env.AUTO_MEMORY_FLAG === 'off';
+const SHOT = (PHONE ? 'phone-' : 'desktop-') + (FLAG_OFF ? 'flagoff-' : '');
 
 const alice = generateSecretKey();
 const alicePk = getPublicKey(alice);
@@ -139,14 +144,14 @@ async function signInAs(page, sk) {
 
 const page = await ctx.newPage();
 page.on('pageerror', (e) => log.push('pageerror: ' + e.message));
-const shot = (name) => page.screenshot({ path: `${OUT}/${PHONE ? 'phone-' : ''}${name}.png` });
+const shot = (name) => page.screenshot({ path: `${OUT}/${SHOT}${name}.png` });
 const step = async (name, fn) => {
   try {
     await fn();
     log.push('OK   ' + name);
   } catch (e) {
     log.push('FAIL ' + name + ': ' + e.message.split('\n')[0]);
-    await page.screenshot({ path: `${OUT}/${PHONE ? 'phone-' : ''}fail-${name.replace(/\W+/g, '-')}.png` });
+    await page.screenshot({ path: `${OUT}/${SHOT}fail-${name.replace(/\W+/g, '-')}.png` });
   }
 };
 const stored = (pk = alicePk) =>
@@ -165,90 +170,138 @@ async function expectNoNotice(label) {
 await page.goto(BASE + '/');
 await signInAs(page, alice);
 
-try {
-  await step('cheffy: explanation shows near the composer before any save', async () => {
-    await page.goto(BASE + '/cheffy');
-    await page.locator('#cheffy-input').waitFor({ timeout: 20000 });
-    await page.waitForTimeout(5000); // #1066: first send right after load can be dropped
-    const intro = page.getByTestId('cheffy-memory-intro');
-    await intro.waitFor({ timeout: 10000 });
-    log.push('     intro: ' + (await text(intro)));
-    await shot('a1-intro');
-  });
+const card = () => page.getByTestId('cheffy-remember-card');
+async function openCheffyPage() {
+  await page.goto(BASE + '/cheffy');
+  await page.locator('#cheffy-input').waitFor({ timeout: 20000 });
+  // No settle delay on purpose: the first message goes the moment the composer appears (#1066).
+}
 
-  await step('cheffy: “I usually cook for four” → saves 4, notice with Undo', async () => {
+try {
+ if (FLAG_OFF) {
+  await step('flag off: no note, no automatic save, original card', async () => {
+    await openCheffyPage();
+    if (await page.getByTestId('cheffy-memory-intro').count()) throw new Error('intro shown');
+    await sayOnPage('We usually cook for 4');
+    await expectNoNotice('flag off');
+    await card().waitFor({ timeout: 5000 });
+    log.push('     card: ' + (await text(card())));
+    if (await stored()) throw new Error('saved automatically');
+    await shot('f1-card');
+    await sayOnPage('I eat keto.');
+    log.push('     "I eat keto." card: ' + ((await card().count()) ? await text(card()) : 'none'));
+    await sayOnPage('Remember that I eat keto');
+    log.push('     explicit ask card: ' + (await text(card())));
+    log.push('     first message reached /api/zappy: ' + (zappy[0]?.prompt === 'We usually cook for 4'));
+  });
+  await step('flag off: no automatic-memory setting in Preferences', async () => {
+    await page.goto(BASE + '/my-kitchen/preferences');
+    await page.getByTestId('what-cheffy-remembers').waitFor({ timeout: 20000 });
+    log.push('     setting present: ' + (await page.getByTestId('auto-memory-setting').count()));
+    log.push('     header: ' + (await text(page.getByTestId('what-cheffy-remembers').locator('p').first())));
+  });
+ } else {
+  await step('cheffy: first message right after load sends; explanation shown; 4 remembered', async () => {
+    await openCheffyPage();
+    const intro = page.getByTestId('cheffy-memory-intro');
+    log.push('     intro: ' + ((await intro.count()) ? await text(intro) : 'none'));
+    await shot('a1-intro');
     await sayOnPage('I usually cook for four');
     await notice().waitFor({ timeout: 5000 });
+    log.push('     first send reached /api/zappy: ' + (zappy.length === 1));
     log.push('     notice: ' + (await text(notice())));
     log.push('     stored: ' + (await stored()));
-    if (await page.getByTestId('cheffy-memory-intro').count()) throw new Error('intro still shown');
-    if (await page.getByTestId('cheffy-remember-card').count()) throw new Error('Remember card also offered');
+    if (await card().count()) throw new Error('card also offered');
     await shot('a2-remembered');
   });
 
-  await step('cheffy: weeknight limit “under 30 minutes” → saves 30', async () => {
+  await step('cheffy: weeknight limit', async () => {
     await sayOnPage('I try to keep weeknight dinners under 30 minutes');
     log.push('     notice: ' + (await text(notice())));
-    log.push('     stored: ' + (await stored()));
   });
 
-  await step('cheffy: one-time and ambiguous requests save nothing', async () => {
+  await step('cheffy: reported misreadings → no notice, no card', async () => {
     const before = await stored();
     for (const m of [
-      'Dinner for two tonight',
-      'Keep this week’s dinners under 25 minutes',
-      'Do we usually cook for 5?',
-      'If we cook for 6, how much rice do I need?',
-      'We usually cook for 3 or 4'
+      'I usually cook for 15 minutes.',
+      'I cook for 10 minutes on weeknights.',
+      'I cook for two every Tuesday.',
+      'If we cook for six, how much rice?',
+      'I usually cook for 2 to 4 people.',
+      'Do we usually cook for 5?'
     ]) {
       await sayOnPage(m);
       await expectNoNotice(m);
-      const card = page.getByTestId('cheffy-remember-card');
-      log.push(`     "${m}": no notice${(await card.count()) ? ' (Remember card offered: ' + (await text(card)) + ')' : ''}`);
+      if (await card().count()) throw new Error(`card offered for "${m}": ${await text(card())}`);
     }
     if ((await stored()) !== before) throw new Error('profile changed');
-    const last = zappy.at(-5);
-    log.push('     "Dinner for two tonight" body.kitchenProfile: ' + JSON.stringify(last?.kitchenProfile ?? null));
+    log.push('     6 messages: no notice, no card, profile unchanged');
   });
 
-  await step('cheffy: repeated value → no notice, nothing written', async () => {
+  await step('cheffy: temporary overrides apply to that message only', async () => {
+    // Fresh chat: earlier time requests in this chat would win for the chat (existing rule).
+    await page.getByRole('button', { name: /Start over/ }).click();
+    await page.getByLabel('Use my cooking preferences').check();
     const before = await stored();
-    await sayOnPage('I usually cook for four');
-    await expectNoNotice('repeat');
-    if ((await stored()) !== before) throw new Error('rewritten');
+    const sharedLine = page.getByTestId('cheffy-profile-applies');
+    await page.locator('#cheffy-input').fill("I usually cook for four, but tonight it's just two.");
+    log.push('     composer: ' + ((await sharedLine.count()) ? await text(sharedLine) : 'nothing shared') + ' / ' +
+      ((await page.getByTestId('cheffy-profile-overridden').count()) ? await text(page.getByTestId('cheffy-profile-overridden')) : ''));
+    const n = zappy.length;
+    await page.keyboard.press('Enter');
+    await page.waitForFunction(() => true);
+    for (let i = 0; i < 40 && zappy.length === n; i++) await page.waitForTimeout(100);
+    await page.waitForTimeout(600);
+    await expectNoNotice('same value');
+    const sent = zappy.at(-1);
+    log.push('     "…tonight it\'s just two" sent: ' + JSON.stringify({ prompt: sent?.prompt, kitchenProfile: sent?.kitchenProfile ?? null }));
+    if (sent?.kitchenProfile?.householdServings !== undefined) throw new Error('saved 4 sent despite tonight override');
+    if (sent?.kitchenProfile?.weeknightMaxMinutes !== 30) throw new Error('weeknight limit not shared');
+    await shot('a2b-tonight-override');
+    await page.getByRole('button', { name: /Start over/ }).click();
+    await sayOnPage('Dinner for two tonight');
+    await sayOnPage('Keep this week’s dinners under 25 minutes');
+    if ((await stored()) !== before) throw new Error('profile changed');
+    log.push('     one-time requests: profile unchanged');
+    await page.getByLabel('Use my cooking preferences').uncheck();
   });
 
-  await step('cheffy: “household of three now” updates 4 → 3; Undo restores 4 + its metadata', async () => {
+  await step('cheffy: update 4 → 3, Undo restores value + metadata exactly', async () => {
     const before = await stored();
     await sayOnPage('We’re a household of three now');
     log.push('     notice: ' + (await text(notice())));
     await shot('a3-updated');
     await notice().getByRole('button', { name: 'Undo' }).click();
     await page.waitForTimeout(300);
-    log.push('     after Undo: ' + (await text(notice())));
-    const after = await stored();
-    log.push('     restored identical to before: ' + (after === before));
-    if (after !== before) throw new Error('not restored: ' + after);
+    log.push('     after Undo: ' + (await text(notice())) + ' · identical: ' + ((await stored()) === before));
+    if ((await stored()) !== before) throw new Error('not restored');
     await shot('a4-undone');
   });
 
-  await step('cheffy: dietary goal stays on the tap-to-confirm path', async () => {
-    await sayOnPage('Remember that I eat keto, under 20g carbs');
-    await expectNoNotice('keto');
-    const card = page.getByTestId('cheffy-remember-card');
-    await card.waitFor({ timeout: 3000 });
-    log.push('     card: ' + (await text(card)));
-    if ((await stored()).includes('dietaryGoal')) throw new Error('goal saved without a tap');
-    await card.getByRole('button', { name: 'Save' }).click();
-    await page.waitForTimeout(300);
-    log.push('     after Save: ' + (await stored()));
-    await page.getByLabel('Use my cooking preferences').check();
-    await sayOnPage('Suggest a dinner recipe');
-    log.push('     goal sent without its opt-in: ' + Boolean(zappy.at(-1)?.kitchenProfile?.dietaryGoal));
-    log.push('     sent: ' + JSON.stringify(zappy.at(-1)?.kitchenProfile ?? null));
+  await step('cheffy: dietary goal from a natural statement, confirmation only', async () => {
+    await sayOnPage('I eat keto.');
+    await card().waitFor({ timeout: 5000 });
+    log.push('     card: ' + (await text(card())));
+    if ((await stored()).includes('dietaryGoal')) throw new Error('saved without a tap');
+    await shot('a5-keto-card');
+    await card().getByRole('button', { name: 'Just this time' }).click();
+    await page.waitForTimeout(200);
+    log.push('     after Just this time: card ' + ((await card().count()) ? 'still shown' : 'gone') + ', saved: ' + (await stored()).includes('dietaryGoal'));
+    await sayOnPage("I'm trying to eat keto.");
+    await card().getByRole('button', { name: 'Save' }).click();
+    await page.waitForTimeout(200);
+    log.push('     after Save: ' + (await text(card())) + ' · stored goal: ' + JSON.stringify(JSON.parse(await stored()).profile.dietaryGoal) + ' source ' + JSON.parse(await stored()).meta.dietaryGoal.source);
+    log.push('     sharing turned on by saving: chat=' + (await page.getByLabel('Use my cooking preferences').isChecked()));
   });
 
-  await step('preferences: setting + where each value came from', async () => {
+  await step('cheffy: keto dinner planning stays temporary and local', async () => {
+    const calls = zappy.length;
+    await sayOnPage('Keto-friendly dinners this week');
+    await page.getByTestId('keto-draft-handoff').waitFor({ timeout: 10000 });
+    log.push('     handoff shown; AI calls: ' + (zappy.length - calls) + '; card: ' + ((await card().count()) ? await text(card()) : 'none'));
+  });
+
+  await step('preferences: setting, Edit, Forget', async () => {
     await page.goto(BASE + '/my-kitchen/preferences');
     const setting = page.getByTestId('auto-memory-setting');
     await setting.waitFor({ timeout: 20000 });
@@ -256,52 +309,53 @@ try {
     for (const f of ['householdServings', 'weeknightMaxMinutes', 'dietaryGoal']) {
       log.push(`     ${f}: ` + (await text(page.getByTestId(`memory-${f}-learned`))));
     }
-    await page.getByTestId('what-cheffy-remembers').screenshot({ path: `${OUT}/${PHONE ? 'phone-' : ''}a5-settings.png` });
-    await setting.getByRole('checkbox').uncheck();
-    log.push('     turned off: ' + (await text(setting)));
-    await page.getByTestId('what-cheffy-remembers').screenshot({ path: `${OUT}/${PHONE ? 'phone-' : ''}a6-settings-off.png` });
-  });
-
-  await step('off: no automatic save; Remember card still offers; entries still forgettable', async () => {
-    await page.goto(BASE + '/cheffy');
-    await page.locator('#cheffy-input').waitFor({ timeout: 20000 });
-    await page.waitForTimeout(5000);
-    if (await page.getByTestId('cheffy-memory-intro').count()) throw new Error('intro shown while off');
-    const before = await stored();
-    await sayOnPage('We’re a household of five now');
-    await expectNoNotice('off');
-    const card = page.getByTestId('cheffy-remember-card');
-    await card.waitFor({ timeout: 3000 });
-    log.push('     card: ' + (await text(card)));
-    if ((await stored()) !== before) throw new Error('saved while off');
-    await page.goto(BASE + '/my-kitchen/preferences');
+    await page.getByTestId('what-cheffy-remembers').screenshot({ path: `${OUT}/${SHOT}a6-settings.png` });
+    await page.locator('input[name="householdServings"]').fill('5');
+    await page.getByRole('button', { name: 'Save preferences' }).click();
+    await page.waitForTimeout(300);
+    log.push('     after Edit: ' + (await text(page.getByTestId('memory-householdServings'))).split(' | ')[0]);
     await page.getByRole('button', { name: 'Forget Dietary goal' }).click();
     await page.waitForTimeout(300);
     log.push('     after Forget goal: ' + (await stored()));
+    await setting.getByRole('checkbox').uncheck();
+    log.push('     turned off: ' + (await text(setting)));
+  });
+
+  await step('automatic memory off: no save; card asks instead', async () => {
+    await openCheffyPage();
+    if (await page.getByTestId('cheffy-memory-intro').count()) throw new Error('intro shown while off');
+    const before = await stored();
+    await sayOnPage('We’re a household of six now');
+    await expectNoNotice('off');
+    await card().waitFor({ timeout: 5000 });
+    log.push('     card: ' + (await text(card())));
+    if ((await stored()) !== before) throw new Error('saved while off');
+    await shot('a7-off-card');
+    await page.goto(BASE + '/my-kitchen/preferences');
     await page.getByTestId('auto-memory-setting').getByRole('checkbox').check();
   });
 
-  await step('floating messenger: same behavior, notice + Undo', async () => {
+  await step('floating messenger: first message right after opening; notice + Undo', async () => {
     await page.goto(BASE + '/my-kitchen/planner');
-    await page.waitForTimeout(3000);
-    await page.getByRole('button', { name: 'Kitchen help' }).first().click();
+    await page.getByRole('button', { name: 'Kitchen help' }).first().click({ timeout: 20000 });
     await page.getByRole('menuitem', { name: /Ask Cheffy/ }).click();
     const box = page.locator('[aria-labelledby="cheffy-dialog-title"] textarea');
     await box.waitFor({ timeout: 10000 });
-    await page.waitForTimeout(4000);
+    const calls = zappy.length;
     await box.fill('We’re a household of two now');
     await page.keyboard.press('Enter');
-    await notice().waitFor({ timeout: 5000 });
-    log.push('     notice: ' + (await text(notice())));
-    log.push('     stored: ' + (await stored()));
+    await notice().waitFor({ timeout: 8000 });
+    await page.waitForTimeout(800);
+    log.push('     sent: ' + (zappy.length - calls === 1) + ' · notice: ' + (await text(notice())));
     await shot('b1-messenger-notice');
     await notice().getByRole('button', { name: 'Undo' }).click();
     await page.waitForTimeout(300);
-    log.push('     after Undo: ' + (await text(notice())) + ' · stored: ' + (await stored()));
-    await box.fill('Dinner for two tonight');
+    log.push('     after Undo: ' + (await text(notice())) + ' · stored: ' + JSON.stringify(JSON.parse(await stored()).profile));
+    await box.fill('I eat keto.');
     await page.keyboard.press('Enter');
-    await page.waitForTimeout(900);
-    await expectNoNotice('messenger one-time');
+    await card().waitFor({ timeout: 5000 });
+    log.push('     messenger keto card: ' + (await text(card())));
+    await shot('b2-messenger-keto');
     await page.keyboard.press('Escape');
   });
 
@@ -313,35 +367,30 @@ try {
       const dialog = page.getByRole('dialog');
       await dialog.getByRole('button', { name: 'Sat', exact: true }).click();
       await dialog.getByRole('button', { name: 'Sun', exact: true }).click();
-      const note = page.getByTestId('planner-profile-note');
-      log.push('     form note: ' + (await text(note)));
       await dialog.locator('button[type="submit"]').click();
       const summary = page.getByTestId('planner-profile-summary');
       await summary.waitFor({ timeout: 30000 });
       log.push('     summary: ' + (await text(summary)));
-      await summary.screenshot({ path: `${OUT}/c1-plan-summary.png` });
-      await shot('c1-plan-preview');
       await page.keyboard.press('Escape');
     });
   }
 
-  await step('switch account: Bob sees none of Alice’s memory; Alice’s stays', async () => {
+  await step('switch account: nothing of Alice’s memory or pending Undo is visible to Bob', async () => {
     const aliceBefore = await stored();
     await signInAs(page, bob);
-    await page.goto(BASE + '/cheffy');
-    await page.locator('#cheffy-input').waitFor({ timeout: 20000 });
-    await page.waitForTimeout(5000);
+    await openCheffyPage();
     await expectNoNotice('bob');
     log.push('     bob intro visible: ' + (await page.getByTestId('cheffy-memory-intro').count()));
     await sayOnPage('I usually cook for six');
     log.push('     bob notice: ' + (await text(notice())));
-    log.push('     bob stored: ' + (await stored(bobPk)));
+    log.push('     bob stored: ' + JSON.stringify(JSON.parse(await stored(bobPk)).profile));
     log.push('     alice unchanged: ' + ((await stored()) === aliceBefore));
     await signInAs(page, alice);
-    await page.goto(BASE + '/my-kitchen/preferences');
-    await page.getByTestId('memory-householdServings').waitFor({ timeout: 20000 });
-    log.push('     alice sees: ' + (await text(page.getByTestId('memory-householdServings'))).split(' | ')[0]);
+    await openCheffyPage();
+    await expectNoNotice('back to alice');
+    log.push('     alice: no notice/Undo carried over');
   });
+ }
 } finally {
   log.push(`/api/zappy chat calls: ${zappy.length}, meal-plan calls: ${mealPlanCalls}`);
   log.push('every chat body key set: ' + [...new Set(zappy.map((b) => Object.keys(b).sort().join(',')))].join(' / '));

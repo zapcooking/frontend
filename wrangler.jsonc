@@ -108,6 +108,9 @@
     "PUBLIC_APP_BANNER_ENABLED": "true",
     "PUBLIC_KITCHEN_PROFILE_ENABLED": "true",
     "PUBLIC_SOUS_CHEF_COOK_ENABLED": "true",
+    // Cheffy automatic cooking memory (docs/ai/kitchen-profile.md). Off in
+    // production; on for previews. Turning it on is a one-line change here.
+    "PUBLIC_CHEFFY_AUTO_MEMORY_ENABLED": "false",
     // Cheffy chat runs on gpt-6-luna in production (docs/ai/luna.md).
     // Delete this line to roll back to the default (gpt-4.1-mini).
     "AI_CHEFFY_CHAT_MODEL": "gpt-6-luna",
@@ -134,7 +137,8 @@
         // On for previews, so the banner can be checked before production.
         "PUBLIC_APP_BANNER_ENABLED": "true",
         "PUBLIC_KITCHEN_PROFILE_ENABLED": "true",
-        "PUBLIC_SOUS_CHEF_COOK_ENABLED": "true"
+        "PUBLIC_SOUS_CHEF_COOK_ENABLED": "true",
+        "PUBLIC_CHEFFY_AUTO_MEMORY_ENABLED": "true"
       },
       "kv_namespaces": [
         {
