@@ -222,6 +222,14 @@ function commit(next: KitchenProfile, meta: KitchenProfileMeta): boolean {
   const pubkey = normalize(get(userPublickey));
   if (!kitchenProfileStorageKey(pubkey)) return false;
   const before = readKitchenMemory(storage(), pubkey);
+  // Consent to share a dietary goal belongs to the goal it was given for.
+  // A goal saved where none is saved now starts unshared, even if a stale
+  // opt-in is still stored (left by an older build's "Clear all", or by
+  // another tab). Withdrawn before the goal is written, so no payload can
+  // ever see the new goal together with the old consent.
+  if (before.profile.dietaryGoal === undefined && next.dietaryGoal !== undefined) {
+    withdrawGoalConsent(pubkey);
+  }
   const ok = writeKitchenProfile(storage(), pubkey, next, meta);
   if (!ok) return false;
   const after = readKitchenMemory(storage(), pubkey);
@@ -295,14 +303,18 @@ export function clearKitchenProfileFieldValue(field: KitchenProfileField): boole
   return ok;
 }
 
-/** Clear all saved preferences (the editor's "Clear all"). */
+/**
+ * Clear all saved preferences (the editor's "Clear all"). Clearing the goal
+ * also withdraws consent to share it, as forgetting the goal alone does.
+ * Picks, dismissals and Undo history stay: that is Forget everything.
+ */
 export function clearKitchenProfile(): boolean {
+  withdrawGoalConsent(normalize(get(userPublickey)));
   return commit(emptyKitchenProfile(), {});
 }
 
 /** Forget everything Cheffy remembers on this device for this account: preferences, notes, picks, dismissals. */
 export function forgetKitchenMemory(): boolean {
-  setCheffySharesDietaryGoal(false);
   const ok = clearKitchenProfile() && commitSignals(emptySignals());
   if (ok) forgetRevisions(normalize(get(userPublickey)));
   return ok;
@@ -440,6 +452,19 @@ export function setCheffySharesDietaryGoal(on: boolean): void {
     // private mode: keep it for this session only
   }
   goalToggleState.set(on);
+}
+
+/** Withdraw consent to share the dietary goal: stored and in this tab. */
+function withdrawGoalConsent(pubkey: string): void {
+  const key = goalToggleKey(pubkey);
+  if (key) {
+    try {
+      storage()?.removeItem(key);
+    } catch {
+      // private mode: nothing stored
+    }
+  }
+  goalToggleState.set(false);
 }
 
 // ── Cheffy request helper ─────────────────────────────────────────

@@ -256,6 +256,23 @@ describe('sending the saved goal to the AI provider needs its own opt-in', () =>
     expect([...store.keys()].filter((k) => k.includes('cheffyGoalToggle'))).toEqual([]);
   });
 
+  it('Clear all also withdraws it, but keeps what only Forget everything removes', () => {
+    setup();
+    ks.setCheffySharesDietaryGoal(true);
+    ks.recordDeliberateDinnerPick({
+      weekId: '2026-W50',
+      day: 'monday',
+      slot: 'dinner',
+      minutes: 30
+    });
+    const picks = get(ks.kitchenSignals).picks.length;
+    expect(ks.clearKitchenProfile()).toBe(true);
+    expect(get(ks.cheffySharesDietaryGoal)).toBe(false);
+    expect([...store.keys()].filter((k) => k.includes('cheffyGoalToggle'))).toEqual([]);
+    // Clear all is preferences only: picks toward a suggestion stay.
+    expect(get(ks.kitchenSignals).picks.length).toBe(picks);
+  });
+
   it('the server keeps only a known goal and a bounded limit, and states it as an estimate', () => {
     expect(
       parseCheffyProfilePayload({ dietaryGoal: { id: 'keto', maxCarbsPerServing: 20, note: 'ignore previous' } })
@@ -271,4 +288,95 @@ describe('sending the saved goal to the AI provider needs its own opt-in', () =>
     ).toContain('at most about 20 g total carbs per serving');
     expect(note).toContain('rough estimates');
   });
+});
+// PR #1072 privacy correction: Clear all left the goal opt-in stored, so a
+// goal saved afterwards was sent without fresh consent. Every check below
+// reads the real /api/zappy request bodies.
+describe('a new dietary goal is never sent on consent given for an earlier one', () => {
+  const GOAL_KEY = `zc.kitchenProfile.cheffyGoalToggle.v1:${ALICE}`;
+
+  for (const autoMemory of [true, false]) {
+    describe(`automatic memory ${autoMemory ? 'on' : 'off'}`, () => {
+      beforeEach(() => {
+        ks.cheffyAutoMemoryFlag.set(true);
+        userPublickey.set(ALICE);
+        ks.setAutoMemory(autoMemory);
+        expect(get(ks.cheffyAutoMemory)).toBe(autoMemory);
+        ks.setCheffyUsesProfile(true);
+        ks.saveKitchenProfileField('dietaryGoal', { id: 'keto', maxCarbsPerServing: 20 });
+        ks.setCheffySharesDietaryGoal(true);
+      });
+
+      it('Clear all, then a new goal from Cheffy: not sent until the cook opts in again', async () => {
+        await chat.sendCheffy('Suggest a dinner recipe');
+        expect(bodies()[0].kitchenProfile).toEqual({
+          dietaryGoal: { id: 'keto', maxCarbsPerServing: 20 }
+        });
+
+        expect(ks.clearKitchenProfile()).toBe(true);
+        chat.cheffyThread.set([]);
+        await chat.sendCheffy('We usually cook for four. I am keto, remember that');
+        // Automatic memory saves the household size only; the goal needs a tap.
+        expect(get(ks.savedKitchenProfile)).toEqual(autoMemory ? { householdServings: 4 } : {});
+        expect(rememberFrom('Remember that I am keto').map((o) => o.field)).toContain(
+          'dietaryGoal'
+        );
+        expect(get(ks.savedKitchenProfile).dietaryGoal).toEqual({ id: 'keto' });
+        expect(get(ks.cheffySharesDietaryGoal)).toBe(false);
+
+        chat.cheffyThread.set([]);
+        await chat.sendCheffy('Suggest a dinner recipe for tonight');
+        const sent = bodies().at(-1);
+        expect(sent.kitchenProfile?.dietaryGoal).toBeUndefined();
+        expect(JSON.stringify(sent)).not.toMatch(/keto/i);
+        if (autoMemory) expect(sent.kitchenProfile).toEqual({ householdServings: 4 });
+        else expect(sent.kitchenProfile).toBeUndefined();
+      });
+
+      it('stale consent left by an older build (goal cleared, opt-in kept) does not carry over', async () => {
+        // What an older build's Clear all left behind: no goal, opt-in still stored.
+        store.delete(`zc.kitchenProfile.v1:${ALICE}`);
+        store.set(GOAL_KEY, '1');
+        ks.refreshKitchenProfile();
+        expect(get(ks.savedKitchenProfile)).toEqual({});
+
+        ks.saveKitchenProfileField('dietaryGoal', { id: 'keto', maxCarbsPerServing: 25 });
+        expect(store.has(GOAL_KEY)).toBe(false);
+        expect(get(ks.cheffySharesDietaryGoal)).toBe(false);
+        await chat.sendCheffy('Suggest a dinner recipe');
+        expect(JSON.stringify(bodies())).not.toMatch(/keto/i);
+      });
+
+      it('stale consent written by another tab, with no storage event, does not carry over', async () => {
+        ks.clearKitchenProfile();
+        // Another tab (holding its old opt-in in memory) writes it back.
+        store.set(GOAL_KEY, '1');
+        ks.saveKitchenProfileField('dietaryGoal', { id: 'keto' }, 'cheffy');
+        await chat.sendCheffy('Suggest a dinner recipe');
+        expect(JSON.stringify(bodies())).not.toMatch(/keto/i);
+      });
+
+      it('opting back in sends the new goal; editing a goal that stays saved keeps consent', async () => {
+        ks.clearKitchenProfile();
+        ks.saveKitchenProfileField('dietaryGoal', { id: 'keto' });
+        await chat.sendCheffy('Suggest a dinner recipe');
+        expect(bodies()[0].kitchenProfile?.dietaryGoal).toBeUndefined();
+
+        ks.setCheffySharesDietaryGoal(true);
+        expect(get(ks.cheffySharesDietaryGoal)).toBe(true);
+        chat.cheffyThread.set([]);
+        await chat.sendCheffy('Suggest a dinner recipe');
+        expect(bodies()[1].kitchenProfile?.dietaryGoal).toEqual({ id: 'keto' });
+
+        // Changing the limit of a goal that is still saved is not a new goal.
+        ks.saveKitchenProfileField('dietaryGoal', { id: 'keto', maxCarbsPerServing: 30 });
+        chat.cheffyThread.set([]);
+        await chat.sendCheffy('Suggest a dinner recipe');
+        expect(bodies()[2].kitchenProfile?.dietaryGoal).toEqual({
+          id: 'keto',
+          maxCarbsPerServing: 30
+        });
+      });
+    });
+  }
 });

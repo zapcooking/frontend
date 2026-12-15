@@ -142,6 +142,38 @@ describe('a dietary goal forgotten in another tab', () => {
   });
 });
 
+describe('Clear all in one tab while another holds the opt-in', () => {
+  beforeEach(() => {
+    A.ks.saveKitchenProfileField('dietaryGoal', KETO);
+    A.ks.setCheffyUsesProfile(true);
+    A.ks.setCheffySharesDietaryGoal(true);
+    B.ks.refreshKitchenProfile();
+    expect(get(B.ks.cheffySharesDietaryGoal)).toBe(true);
+    A.ks.clearKitchenProfile();
+  });
+
+  it('a goal saved in tab B (no storage event) is not shared on the old opt-in', () => {
+    // B still believes the cook opted in.
+    expect(get(B.ks.cheffySharesDietaryGoal)).toBe(true);
+    B.ks.saveKitchenProfileField('dietaryGoal', { id: 'keto' }, 'cheffy');
+    expect(get(B.ks.cheffySharesDietaryGoal)).toBe(false);
+    expect(B.ks.cheffyProfileForRequest('Suggest a dinner recipe', 'chat')).toBeUndefined();
+    expect(A.ks.cheffyProfileForRequest('Suggest a dinner recipe', 'chat')).toBeUndefined();
+  });
+
+  it('a stale opt-in rewritten by tab B is withdrawn when tab A saves a new goal', () => {
+    // B's toggle refuses (no goal saved), but even a stored "1" can't carry over.
+    store.set(`zc.kitchenProfile.cheffyGoalToggle.v1:${ALICE}`, '1');
+    A.ks.saveKitchenProfileField('dietaryGoal', KETO);
+    expect(B.ks.cheffyProfileForRequest('Suggest a dinner recipe', 'chat')).toBeUndefined();
+    // A fresh opt-in in either tab works.
+    B.ks.setCheffySharesDietaryGoal(true);
+    expect(A.ks.cheffyProfileForRequest('Suggest a dinner recipe', 'chat')).toEqual({
+      dietaryGoal: KETO
+    });
+  });
+});
+
 describe('Undo respects newer changes made in another tab', () => {
   it('an edit in tab B, even to the same value, stops tab A’s Undo', () => {
     const change = A.ks.rememberFromCheffyMessage('I usually cook for four', ALICE)!;
