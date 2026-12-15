@@ -97,6 +97,18 @@
   import { loadThemeUnlocks } from '$lib/stores/themeUnlocks';
   import { kitchenProfileFlag } from '$lib/stores/kitchenProfile';
   import { sousChefCookFlag } from '$lib/souschef/cook/flag';
+  import { unreadCount as unreadNotificationCount } from '$lib/notificationStore';
+  import { totalUnreadCount as unreadMessageCount } from '$lib/stores/messages';
+
+  // Browser tab unread badge: "(N) Page Title" when unread notifications or DMs exist
+  $: totalUnreadBadge = ($unreadNotificationCount || 0) + ($unreadMessageCount || 0);
+  $: if (browser && typeof document !== 'undefined') {
+    const cleanTitle = (document.title || 'Zap Cooking').replace(/^\(\d+\+?\)\s+/, '');
+    document.title =
+      totalUnreadBadge > 0
+        ? `(${totalUnreadBadge > 99 ? '99+' : totalUnreadBadge}) ${cleanTitle}`
+        : cleanTitle;
+  }
 
   // ── Lazy-loaded overlays ──────────────────────────────────────────
   // Heavy overlay components load on first open instead of shipping in

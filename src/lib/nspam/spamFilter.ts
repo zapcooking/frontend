@@ -24,6 +24,7 @@ import {
   getFollowedPubkeys,
   loadFollowListProfiles
 } from '$lib/followListCache';
+import { wotSpamSettings } from '$lib/wotFilterSettings';
 
 /** A note with the fields the judge keys and scores on. NDKEvent satisfies this. */
 export interface JudgeableEvent extends ScorableNote {
@@ -62,8 +63,9 @@ const EMPTY: ReadonlySet<string> = new Set();
  * dependency so a re-read that changes the set re-runs this, not just the first read.
  */
 export const nspamHiddenAuthors = derived(
-  [nspamSpammers, followPubkeysReady, followListSize],
-  ([$spammers, $followsReady]) => {
+  [nspamSpammers, followPubkeysReady, followListSize, wotSpamSettings],
+  ([$spammers, $followsReady, , $settings]) => {
+    if (!$settings.nspamEnabled) return EMPTY;
     if ($spammers.size === 0) return EMPTY;
     if (!$followsReady) return EMPTY;
     const followed = getFollowedPubkeys();
