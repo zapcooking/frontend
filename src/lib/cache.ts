@@ -17,11 +17,12 @@ export interface CacheConfig {
 export class CacheManager {
   private static instance: CacheManager;
   private db: IDBDatabase | null = null;
+  private dbReady: Promise<IDBDatabase | null>;
   private dbName = 'ZapCookingCache';
   private dbVersion = 1;
 
   private constructor() {
-    this.initIndexedDB();
+    this.dbReady = this.initIndexedDB().catch(() => null);
   }
 
   static getInstance(): CacheManager {
@@ -31,28 +32,32 @@ export class CacheManager {
     return CacheManager.instance;
   }
 
-  private async initIndexedDB(): Promise<void> {
-    if (typeof window === 'undefined') return;
+  private async initIndexedDB(): Promise<IDBDatabase | null> {
+    if (typeof window === 'undefined' || typeof indexedDB === 'undefined') return null;
 
-    return new Promise((resolve, reject) => {
-      const request = indexedDB.open(this.dbName, this.dbVersion);
+    return new Promise((resolve) => {
+      try {
+        const request = indexedDB.open(this.dbName, this.dbVersion);
 
-      request.onerror = () => reject(request.error);
-      request.onsuccess = () => {
-        this.db = request.result;
-        resolve();
-      };
+        request.onerror = () => resolve(null);
+        request.onsuccess = () => {
+          this.db = request.result;
+          resolve(this.db);
+        };
 
-      request.onupgradeneeded = (event) => {
-        const db = (event.target as IDBOpenDBRequest).result;
-        
-        // Create object store for cache
-        if (!db.objectStoreNames.contains('cache')) {
-          const store = db.createObjectStore('cache', { keyPath: 'key' });
-          store.createIndex('timestamp', 'timestamp', { unique: false });
-          store.createIndex('expiresAt', 'expiresAt', { unique: false });
-        }
-      };
+        request.onupgradeneeded = (event) => {
+          const db = (event.target as IDBOpenDBRequest).result;
+          
+          // Create object store for cache
+          if (!db.objectStoreNames.contains('cache')) {
+            const store = db.createObjectStore('cache', { keyPath: 'key' });
+            store.createIndex('timestamp', 'timestamp', { unique: false });
+            store.createIndex('expiresAt', 'expiresAt', { unique: false });
+          }
+        };
+      } catch {
+        resolve(null);
+      }
     });
   }
 
@@ -67,7 +72,8 @@ export class CacheManager {
       version: config.version || '1.0'
     };
 
-    if (config.useIndexedDB && this.db) {
+    const db = config.useIndexedDB ? await this.dbReady : null;
+    if (config.useIndexedDB && db) {
       await this.setIndexedDB(config.key, cacheItem);
     } else {
       this.setLocalStorage(config.key, cacheItem);
@@ -80,7 +86,8 @@ export class CacheManager {
   async get<T>(config: CacheConfig): Promise<T | null> {
     let cacheItem: CacheItem<T> | null = null;
 
-    if (config.useIndexedDB && this.db) {
+    const db = config.useIndexedDB ? await this.dbReady : null;
+    if (config.useIndexedDB && db) {
       cacheItem = await this.getIndexedDB<T>(config.key);
     } else {
       cacheItem = this.getLocalStorage<T>(config.key);
@@ -111,7 +118,8 @@ export class CacheManager {
    * Delete from cache
    */
   async delete(key: string): Promise<void> {
-    if (this.db) {
+    const db = await this.dbReady;
+    if (db) {
       await this.deleteIndexedDB(key);
     }
     this.deleteLocalStorage(key);
@@ -121,7 +129,8 @@ export class CacheManager {
    * Clear all cache
    */
   async clear(): Promise<void> {
-    if (this.db) {
+    const db = await this.dbReady;
+    if (db) {
       await this.clearIndexedDB();
     }
     this.clearLocalStorage();
@@ -131,7 +140,8 @@ export class CacheManager {
    * Get cache info (size, age, etc.)
    */
   async getInfo(): Promise<{ size: number; items: number }> {
-    if (this.db) {
+    const db = await this.dbReady;
+    if (db) {
       return this.getIndexedDBInfo();
     }
     return this.getLocalStorageInfo();

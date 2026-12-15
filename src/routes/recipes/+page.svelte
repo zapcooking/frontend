@@ -28,6 +28,7 @@
   // previous load fires during the next load while `loaded` is still false
   // after the reset and forces `loaded=true` prematurely.
   let loadTimeout: ReturnType<typeof setTimeout> | null = null;
+  let batchFlushTimer: ReturnType<typeof setTimeout> | null = null;
 
   type TabType = 'recent';
   let activeTab: TabType = 'recent';
@@ -170,6 +171,10 @@
       clearTimeout(loadTimeout);
       loadTimeout = null;
     }
+    if (batchFlushTimer) {
+      clearTimeout(batchFlushTimer);
+      batchFlushTimer = null;
+    }
 
     // Invalidate any in-flight pagination so its results don't bleed
     // into this fresh load. Reset exhaustion + spinner so the sentinel
@@ -182,35 +187,21 @@
     const startGeneration = getCurrentRelayGeneration();
 
     try {
-      // Wait for NDK to connect before subscribing. Mirrors /polls' pattern.
-      // On SvelteKit client-side nav from another tab, NDK may already be
-      // connected — this is a near no-op in that case.
-      try {
-        await ensureNdkConnected();
-      } catch {
-        console.warn('[Recent] NDK connection timed out, trying anyway');
-      }
-
-      if (!$ndk) {
-        console.warn('NDK not available, skipping subscription');
-        loaded = true;
-        return;
-      }
-      
       // Stop existing subscription if any
       if (subscription) {
         subscription.stop();
         subscription = null;
       }
-      
-      // Check cache first (unless skipping for refresh)
+
+      // Check cache FIRST — before awaiting NDK WebSocket connections — so
+      // returning visitors paint immediately from IndexedDB.
       if (!skipCache) {
         try {
           const cached = await feedCacheService.getCachedFeed({
             filter: cacheFilter,
             backgroundRefresh: true // Will refresh in background if stale
           });
-          
+
           if (cached && cached.length > 0) {
             // Check generation hasn't changed during cache fetch
             if (getCurrentRelayGeneration() !== startGeneration) {
@@ -227,16 +218,42 @@
           console.warn('Cache read failed, falling back to network:', cacheError);
         }
       }
-      
+
+      // Wait for NDK to connect before subscribing. Mirrors /polls' pattern.
+      // On SvelteKit client-side nav from another tab, NDK may already be
+      // connected — this is a near no-op in that case.
+      try {
+        await ensureNdkConnected();
+      } catch {
+        console.warn('[Recent] NDK connection timed out, trying anyway');
+      }
+
+      if (!$ndk) {
+        console.warn('NDK not available, skipping subscription');
+        loaded = true;
+        return;
+      }
+
       // Reset state for network fetch
       events = [];
       loaded = false;
-      
-      // Reduced limit from 256 to 100 for faster EOSE
+
+      // Reduced limit from 256 to 100 for faster EOSE; closeOnEose prevents
+      // leaking an open subscription after the initial page finishes.
       let filter: NDKFilter = { limit: 100, kinds: [30023], '#t': RECIPE_TAGS };
-      subscription = $ndk.subscribe(filter);
-      
+      subscription = $ndk.subscribe(filter, { closeOnEose: true });
+
       const fetchedEvents: NDKEvent[] = [];
+      const seenIds = new Set<string>();
+
+      const flushFetched = () => {
+        if (batchFlushTimer) {
+          clearTimeout(batchFlushTimer);
+          batchFlushTimer = null;
+        }
+        if (getCurrentRelayGeneration() !== startGeneration) return;
+        events = [...fetchedEvents];
+      };
 
       subscription.on('event', (event: NDKEvent) => {
         // Ignore events from old relay generation (prevents stale data on relay switch)
@@ -244,19 +261,21 @@
           console.log('🚫 Ignoring event from old relay generation');
           return;
         }
-        
-        if (isDisplayableRecipe(event)) {
-          fetchedEvents.push(event);
-          events = [...fetchedEvents];
 
-          // Progressive paint on FIRST valid event (was: >= 12). The old
-          // threshold left the page stuck on skeleton if fewer than 12
-          // recipes arrived before EOSE, or if EOSE fired during NDK's
-          // cache-replay window and was lost to the race with handler
-          // attach on SvelteKit client-side nav.
+        if (!event.id || seenIds.has(event.id)) return;
+        if (isDisplayableRecipe(event)) {
+          seenIds.add(event.id);
+          fetchedEvents.push(event);
+
+          // Progressive paint on FIRST valid event (was: >= 12), then batch
+          // subsequent incoming events every 100ms instead of re-sorting &
+          // re-rendering the entire recipe grid on every single event.
           if (!loaded) {
             loaded = true;
+            flushFetched();
             console.log(`🚀 First paint: ${fetchedEvents.length} recipes in ${(performance.now() - perfStart).toFixed(0)}ms`);
+          } else if (!batchFlushTimer) {
+            batchFlushTimer = setTimeout(flushFetched, 100);
           }
         }
       });
@@ -268,6 +287,7 @@
           return;
         }
 
+        flushFetched();
         loaded = true;
         console.log(`📡 Network load complete: ${fetchedEvents.length} recipes in ${(performance.now() - perfStart).toFixed(0)}ms`);
 
@@ -292,6 +312,7 @@
       // onDestroy can cancel it.
       loadTimeout = setTimeout(() => {
         loadTimeout = null;
+        flushFetched();
         if (!loaded) {
           console.warn(`[Recent] Load timeout after 10s with ${fetchedEvents.length} events, forcing loaded=true`);
           loaded = true;
@@ -490,6 +511,10 @@
     if (loadTimeout) {
       clearTimeout(loadTimeout);
       loadTimeout = null;
+    }
+    if (batchFlushTimer) {
+      clearTimeout(batchFlushTimer);
+      batchFlushTimer = null;
     }
     // Detach the lazy-load observer so it doesn't fire callbacks
     // against a destroyed component on SPA back-nav.
