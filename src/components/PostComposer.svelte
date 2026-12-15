@@ -8,6 +8,16 @@
   import GifIcon from 'phosphor-svelte/lib/Gif';
   import ChartBarHorizontalIcon from 'phosphor-svelte/lib/ChartBarHorizontal';
   import HammerIcon from 'phosphor-svelte/lib/Hammer';
+  import ListPlusIcon from 'phosphor-svelte/lib/ListPlus';
+  import FloppyDiskIcon from 'phosphor-svelte/lib/FloppyDisk';
+  import TrashIcon from 'phosphor-svelte/lib/Trash';
+  import {
+    buildThreadReplyTags,
+    saveNoteDraft,
+    loadNoteDrafts,
+    deleteNoteDraft,
+    type ShortNoteDraft
+  } from '$lib/noteDrafts';
   import GifPicker from './GifPicker.svelte';
   import PollCreator from './PollCreator.svelte';
   import { buildPollTags, buildZapPollTags, type PollConfig, type ZapPollConfig } from '$lib/polls';
@@ -752,12 +762,80 @@
    * way immediately, but the only copy of what the reader typed must
    * survive a stopped mine or a failed publish.
    */
+  // ── Multi-Post Thread Composer & NIP-37 Encrypted Drafts ──────────────────
+  let threadPosts: string[] = [];
+  let showDraftsMenu = false;
+  let savedDrafts: ShortNoteDraft[] = [];
+  let loadingDrafts = false;
+  let savingDraft = false;
+
+  function addThreadPost() {
+    if (threadPosts.length >= 9) return;
+    threadPosts = [...threadPosts, ''];
+  }
+
+  function removeThreadPost(index: number) {
+    threadPosts = threadPosts.filter((_, i) => i !== index);
+  }
+
+  async function toggleDraftsMenu() {
+    showDraftsMenu = !showDraftsMenu;
+    if (showDraftsMenu) {
+      loadingDrafts = true;
+      try {
+        savedDrafts = await loadNoteDrafts($ndk, $userPublickey);
+      } finally {
+        loadingDrafts = false;
+      }
+    }
+  }
+
+  async function handleSaveNip37Draft() {
+    const primary = composerEl ? mentionCtrl.extractText() : content;
+    const allPosts = [primary, ...threadPosts].filter((p, idx) => idx === 0 || p.trim().length > 0);
+    if (!allPosts.some((p) => p.trim().length > 0)) {
+      showToast('info', 'Write something before saving a draft.');
+      return;
+    }
+    savingDraft = true;
+    try {
+      const saved = await saveNoteDraft($ndk, $userPublickey, {
+        id: `note-${Date.now()}`,
+        posts: allPosts
+      });
+      savedDrafts = [saved, ...savedDrafts.filter((d) => d.id !== saved.id)];
+      showToast('success', saved.encrypted ? 'Encrypted draft saved (NIP-37)' : 'Draft saved');
+    } catch {
+      showToast('error', 'Failed to save draft');
+    } finally {
+      savingDraft = false;
+    }
+  }
+
+  function applySavedDraft(draft: ShortNoteDraft) {
+    const [first, ...rest] = draft.posts;
+    content = first || '';
+    lastRenderedContent = content;
+    if (composerEl) {
+      composerEl.textContent = content;
+    }
+    threadPosts = rest;
+    showDraftsMenu = false;
+  }
+
+  async function handleDeleteSavedDraft(draftId: string) {
+    await deleteNoteDraft($ndk, $userPublickey, draftId);
+    savedDrafts = savedDrafts.filter((d) => d.id !== draftId);
+  }
+
   function resetComposerState(keepDraft = false) {
     if (!keepDraft) {
       try { localStorage.removeItem(DRAFT_KEY); } catch (_) {}
     }
     content = '';
     lastRenderedContent = '';
+    threadPosts = [];
+    showDraftsMenu = false;
     error = '';
     showPreview = false;
     draftSaved = false;
@@ -1127,6 +1205,8 @@
       // One route out, chosen in $lib/composerSchedule: the scheduler when
       // a publish time is set, otherwise the miner or the publish queue. A
       // scheduled note never reaches the other two, pass or fail.
+      const pendingThreadFollowUps = threadPosts.map((t) => t.trim()).filter(Boolean);
+
       const submitted = await submitComposedNote(
         { event, scheduledAt, powBits, relayMode, rescheduling },
         {
@@ -1226,8 +1306,41 @@
       console.log('[PostComposer] Publish result:', result);
 
       if (result.success) {
+        // Sequentially publish any connected thread follow-up posts using NIP-10 root/reply tags
+        let publishedThreadCount = 1;
+        if (pendingThreadFollowUps.length > 0 && event.id) {
+          const rootId = event.id;
+          let prevId = rootId;
+          for (const segmentText of pendingThreadFollowUps) {
+            try {
+              const followUp = new NDKEvent($ndk);
+              followUp.kind = 1;
+              followUp.content = segmentText;
+              followUp.tags = [
+                ...buildThreadReplyTags(rootId, prevId, $userPublickey),
+                ...buildHashtagTags(segmentText)
+              ];
+              addClientTagToEvent(followUp);
+              const followRes = await publishQueue.publishWithRetry(followUp, relayMode);
+              if (followRes.success && followUp.id) {
+                prevId = followUp.id;
+                publishedThreadCount += 1;
+              } else {
+                break;
+              }
+            } catch {
+              break;
+            }
+          }
+        }
+
         const noteLink = event.id ? eventIdPath(event.id) : null;
-        showToast('success', 'Note published', 12000, noteLink ? { label: 'View', href: noteLink } : undefined);
+        showToast(
+          'success',
+          publishedThreadCount > 1 ? `Thread published (${publishedThreadCount} posts)` : 'Note published',
+          12000,
+          noteLink ? { label: 'View', href: noteLink } : undefined
+        );
         if (variant !== 'modal') {
           resetComposerState();
           isComposerOpen = false;
@@ -1732,6 +1845,37 @@
                 </div>
               {/if}
 
+              {#if threadPosts.length > 0}
+                <div class="mt-3 flex flex-col gap-2">
+                  {#each threadPosts as _, idx}
+                    <div
+                      class="rounded-lg p-2.5 flex flex-col gap-1.5"
+                      style="background-color: var(--color-bg-primary); border: 1px solid var(--color-input-border);"
+                    >
+                      <div class="flex items-center justify-between text-xs" style="color: var(--color-caption);">
+                        <span class="font-medium">Thread post {idx + 2} of {threadPosts.length + 1}</span>
+                        <button
+                          type="button"
+                          on:click={() => removeThreadPost(idx)}
+                          class="hover:text-red-500 cursor-pointer"
+                          aria-label="Remove thread post"
+                        >
+                          Remove
+                        </button>
+                      </div>
+                      <textarea
+                        bind:value={threadPosts[idx]}
+                        rows="2"
+                        placeholder="Continue your thread..."
+                        class="w-full bg-transparent outline-none text-sm resize-y"
+                        style="color: var(--color-text-primary);"
+                        disabled={posting}
+                      ></textarea>
+                    </div>
+                  {/each}
+                </div>
+              {/if}
+
             </div>
           </div>
         </div>
@@ -1797,6 +1941,87 @@
               <button on:click={() => (showPollCreator = true)} class="tool-btn" class:opacity-50={posting || showCountdown} disabled={posting || showCountdown} title="Create poll">
                 <ChartBarHorizontalIcon size={20} class={pollConfig || zapPollConfig ? 'text-primary' : 'text-caption'} />
               </button>
+
+              <button
+                type="button"
+                on:click={addThreadPost}
+                class="tool-btn"
+                class:opacity-50={posting || showCountdown || threadPosts.length >= 9}
+                disabled={posting || showCountdown || threadPosts.length >= 9}
+                title="Add another post to create a thread"
+                aria-label="Add thread post"
+              >
+                <ListPlusIcon size={20} class={threadPosts.length > 0 ? 'text-primary' : 'text-caption'} />
+              </button>
+
+              <div class="relative" use:clickOutside on:click_outside={() => (showDraftsMenu = false)}>
+                <button
+                  type="button"
+                  on:click={toggleDraftsMenu}
+                  class="tool-btn"
+                  class:opacity-50={posting || showCountdown}
+                  disabled={posting || showCountdown}
+                  title="Save or load encrypted drafts (NIP-37)"
+                  aria-label="Encrypted drafts"
+                >
+                  <FloppyDiskIcon size={20} class={showDraftsMenu ? 'text-primary' : 'text-caption'} />
+                </button>
+                {#if showDraftsMenu}
+                  <div
+                    class="absolute left-0 bottom-full mb-2 w-72 rounded-xl shadow-lg p-3 z-50 flex flex-col gap-2"
+                    style="background-color: var(--color-bg-secondary); border: 1px solid var(--color-input-border);"
+                  >
+                    <div class="flex items-center justify-between gap-2">
+                      <span class="text-xs font-semibold" style="color: var(--color-text-primary);">
+                        Drafts (NIP-37)
+                      </span>
+                      <button
+                        type="button"
+                        on:click={handleSaveNip37Draft}
+                        disabled={savingDraft}
+                        class="text-xs font-medium px-2.5 py-1 rounded-lg cursor-pointer disabled:opacity-50"
+                        style="background-color: var(--color-primary); color: #ffffff;"
+                      >
+                        {savingDraft ? 'Saving...' : 'Save current'}
+                      </button>
+                    </div>
+                    {#if loadingDrafts}
+                      <p class="text-xs py-2" style="color: var(--color-caption);">Loading drafts...</p>
+                    {:else if savedDrafts.length === 0}
+                      <p class="text-xs py-2" style="color: var(--color-caption);">No saved drafts yet.</p>
+                    {:else}
+                      <div class="flex flex-col gap-1 max-h-48 overflow-y-auto">
+                        {#each savedDrafts as d (d.id)}
+                          <div
+                            class="flex items-center justify-between gap-2 px-2 py-1.5 rounded-lg text-xs"
+                            style="background-color: var(--color-input-bg);"
+                          >
+                            <button
+                              type="button"
+                              on:click={() => applySavedDraft(d)}
+                              class="text-left flex-1 min-w-0 truncate cursor-pointer"
+                              style="color: var(--color-text-primary);"
+                            >
+                              {d.posts[0]?.slice(0, 48) || 'Empty draft'}
+                              {#if d.posts.length > 1}
+                                <span style="color: var(--color-caption);"> ({d.posts.length} posts)</span>
+                              {/if}
+                            </button>
+                            <button
+                              type="button"
+                              on:click={() => handleDeleteSavedDraft(d.id)}
+                              class="text-caption hover:text-red-500 cursor-pointer shrink-0"
+                              aria-label="Delete draft"
+                            >
+                              <TrashIcon size={14} />
+                            </button>
+                          </div>
+                        {/each}
+                      </div>
+                    {/if}
+                  </div>
+                {/if}
+              </div>
 
               <!-- Proof of work for this note. The bits ride on the glyph
                    rather than in a tooltip: what one more tap costs should be

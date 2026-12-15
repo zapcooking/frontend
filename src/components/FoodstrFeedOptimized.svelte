@@ -21,6 +21,7 @@
   import { validateMarkdownTemplate } from '$lib/parser';
   import { RECIPE_TAGS } from '$lib/consts';
   import { isBlockedFromReads } from '$lib/reads/moderationClient';
+  import { eventHasMedia } from '$lib/nip68';
   import { buildPoolRelaySet } from '$lib/eventFetch';
   import {
     ndk,
@@ -168,6 +169,8 @@
   // When `authorPubkey` is set, restrict to top-level notes or replies only.
   // 'all' (default) preserves the prior behavior for any other call sites.
   export let authorScope: 'all' | 'top-level' | 'replies' = 'all';
+  export let mediaOnly: boolean = false;
+  export let searchQuery: string = '';
 
   // Empty feeds greet with a random food emoji instead of a warning icon.
   // Picked once per component instance.
@@ -1565,6 +1568,22 @@
     if (!foodFilterActive) return true;
     return shouldIncludeEvent(event);
   }
+
+  $: normalizedSearchQuery = searchQuery.trim().toLowerCase();
+  $: visibleFeedEvents = events.filter((ev) => {
+    if (mediaOnly && !eventHasMedia(ev)) return false;
+    if (normalizedSearchQuery) {
+      const text = (ev.content || '').toLowerCase();
+      const tagMatch = (ev.tags || []).some(
+        (t) =>
+          (t[0] === 't' || t[0] === 'title') &&
+          typeof t[1] === 'string' &&
+          t[1].toLowerCase().includes(normalizedSearchQuery)
+      );
+      if (!text.includes(normalizedSearchQuery) && !tagMatch) return false;
+    }
+    return true;
+  });
 
   /**
    * Set the "Only Food" toggle and reload. Shared by the switch above the feed
@@ -5432,7 +5451,7 @@
       </div>
     {:else}
       <div class="space-y-3 w-full">
-        {#each events as event, eventIndex (event.id)}
+        {#each visibleFeedEvents as event, eventIndex (event.id)}
           <div
             use:renderZoneAction={event.id}
             class="feed-post-wrapper"

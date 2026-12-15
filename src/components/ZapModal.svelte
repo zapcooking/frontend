@@ -8,6 +8,7 @@
   import { onMount, createEventDispatcher } from 'svelte';
   import { get } from 'svelte/store';
   import { ZapManager } from '$lib/zapManager';
+  import { parseZapSplitTags, allocateZapSplitAmounts } from '$lib/zapSplits';
   import { lightningService } from '$lib/lightningService';
   import { hapticSuccess } from '$lib/haptics';
 
@@ -295,12 +296,23 @@
     return tags.length ? tags : undefined;
   }
 
+  let zapAnonymously = false;
+
+  $: splitRecipients =
+    event && !(event instanceof NDKUser) && Array.isArray(event.tags)
+      ? parseZapSplitTags(event.tags)
+      : [];
+  $: hasActiveSplits = splitRecipients.length >= 2;
+  $: splitAllocations = hasActiveSplits
+    ? allocateZapSplitAmounts(Number(amount) || 0, splitRecipients)
+    : [];
+
   async function submitZap() {
     // If user has an in-app wallet, use it directly
     if (hasInAppWallet) {
       await submitWithInAppWallet();
     } else {
-      await submitWithExternalWallet();
+      await submitWithExternalWallet(zapAnonymously);
     }
   }
 
@@ -348,12 +360,68 @@
     startPendingTimeout();
     const requestTags = zapRequestTags();
 
+    // NIP-57 Zap Splits: pay each allocated recipient when 2+ split recipients exist
+    if (hasActiveSplits && splitAllocations.length >= 2 && !isPollMode) {
+      try {
+        if (!zapManager) throw new Error('Zap manager not initialized. Please try again.');
+        zapStep = 'connecting your wallet';
+        await ensurePaymentWalletReady();
+
+        let sentTotal = 0;
+        let sentCount = 0;
+        for (const alloc of splitAllocations) {
+          if (timedOut) break;
+          zapStep = 'getting the invoice';
+          const zap = await zapManager.createZap(
+            alloc.pubkey,
+            alloc.amountSats * 1000,
+            message,
+            eventId,
+            requestTags,
+            { anonymous: zapAnonymously, addressTag }
+          );
+          zapStep = 'sending the payment';
+          const res = await sendPayment(zap.invoice, {
+            amount: alloc.amountSats,
+            description: message || `Split zap (${alloc.percentage}%)`,
+            comment: message || undefined,
+            pubkey: alloc.pubkey
+          });
+          if (res.success) {
+            sentTotal += alloc.amountSats;
+            sentCount += 1;
+          }
+        }
+        clearPendingTimeout();
+        isSendingInApp = false;
+        if (sendingOpId) { removePendingOp(sendingOpId); sendingOpId = null; }
+        if (sentCount > 0) {
+          dispatch('zap-complete', { amount: sentTotal, pollOptionId, comment: message || undefined });
+          hapticSuccess();
+          showToast(
+            'success',
+            `⚡ Split ${sentTotal.toLocaleString()} sats across ${sentCount} recipient${sentCount === 1 ? '' : 's'}`
+          );
+          open = false;
+        } else {
+          reportError('None of the split zap recipients could be paid.');
+        }
+      } catch (e) {
+        clearPendingTimeout();
+        isSendingInApp = false;
+        if (sendingOpId) { removePendingOp(sendingOpId); sendingOpId = null; }
+        reportError(e instanceof Error ? e.message : 'Split zap failed.');
+      }
+      return;
+    }
+
     const outcome = await runInAppZap({
       availability: walletAvailability,
       ensureReady: ensurePaymentWalletReady,
       createInvoice: async () => {
         if (!zapManager) throw new Error('Zap manager not initialized. Please try again.');
         const zap = await zapManager.createZap(recipientPubkey, amount * 1000, message, eventId, requestTags, {
+          anonymous: zapAnonymously,
           addressTag
         });
         return zap.invoice;
@@ -589,6 +657,31 @@
             </div>
             <p class="text-xs text-caption mt-1">Scan QR code or connect wallet</p>
           </div>
+        {/if}
+        {#if hasActiveSplits && splitAllocations.length >= 2 && !isPollMode}
+          <div
+            class="p-2.5 rounded-xl text-xs"
+            style="background: rgba(245, 158, 11, 0.08); border: 1px solid rgba(245, 158, 11, 0.25); color: var(--color-text-primary);"
+          >
+            <div class="font-semibold mb-1">
+              ⚡ NIP-57 Zap Split ({splitAllocations.length} recipients)
+            </div>
+            <div class="flex flex-wrap gap-x-3 gap-y-0.5 text-caption">
+              {#each splitAllocations as alloc (alloc.pubkey)}
+                <span>{alloc.pubkey.slice(0, 8)}…: {alloc.amountSats} sats ({alloc.percentage}%)</span>
+              {/each}
+            </div>
+          </div>
+        {/if}
+        {#if allowAnonymous && !isPollMode}
+          <label class="flex items-center gap-2 px-1 text-xs cursor-pointer" style="color: var(--color-caption);">
+            <input
+              type="checkbox"
+              bind:checked={zapAnonymously}
+              class="rounded border-gray-300 text-primary focus:ring-primary"
+            />
+            <span>Zap anonymously (hide my Nostr identity on the public receipt)</span>
+          </label>
         {/if}
         <Button class="w-full py-3 text-lg" on:click={submitZap} disabled={isSendingInApp || isCreatingInvoice || (pollMinSats != null && amount < pollMinSats) || (pollMaxSats != null && pollMaxSats > 0 && amount > pollMaxSats)}>
           {#if isSendingInApp}

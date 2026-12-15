@@ -15,6 +15,7 @@ import { fetchNip46UserPubkey, sendNip46Rpc } from './nip46Rpc';
 import { clearAccountData, clearAccountDataForUserChange } from './sessionCleanup';
 import { markFreshAccount } from './savedList';
 import { Nip44LocalSigner } from './nip44LocalSigner';
+import { normalizeNpubToHex, upsertSavedAccount } from './accounts';
 import {
   getVaultRecord,
   saveVaultRecord,
@@ -111,7 +112,8 @@ export interface AuthState {
   // 'passkey' = an nsec session whose key lives ONLY in memory, restored by
   // unlocking the passkey vault (nostrcooking_vault_v1) instead of plaintext
   // localStorage. Same signer type as 'privateKey' underneath.
-  authMethod: 'nip07' | 'privateKey' | 'anonymous' | 'nip46' | 'passkey' | null;
+  // 'readonly' = npub-only browsing session without signing capability.
+  authMethod: 'nip07' | 'privateKey' | 'anonymous' | 'nip46' | 'passkey' | 'readonly' | null;
   isLoading: boolean;
   error: string | null;
   // NIP-46 auth-challenge URL surfaced when a popup blocker prevents us
@@ -259,6 +261,17 @@ export class AuthManager {
       const storedAuthMethod = localStorage.getItem('nostrcooking_authMethod');
       const storedNip46 = localStorage.getItem('nostrcooking_nip46');
 
+      // Restore read-only npub browsing session (no signer required)
+      if (storedAuthMethod === 'readonly' && storedPublicKey) {
+        try {
+          await this.authenticateReadOnly(storedPublicKey);
+          return;
+        } catch (error) {
+          console.error('Failed to restore read-only session:', error);
+          this.clearStorage();
+        }
+      }
+
       // Try to restore NIP-46 connection
       if (storedAuthMethod === 'nip46' && storedNip46 && storedPublicKey) {
         try {
@@ -387,6 +400,7 @@ export class AuthManager {
       });
 
       localStorage.setItem('nostrcooking_loggedInPublicKey', publicKey);
+      upsertSavedAccount(publicKey, 'nip07');
     } catch (error) {
       console.error('NIP-07 authentication failed:', error);
       this.updateState({
@@ -399,6 +413,35 @@ export class AuthManager {
       });
       throw error;
     }
+  }
+
+  // Authenticate in read-only mode using an npub, nprofile, or hex pubkey.
+  // Sets userPublickey/profile context without attaching a signing key.
+  async authenticateReadOnly(npubOrHex: string): Promise<void> {
+    if (!browser || !this.ndk) {
+      throw new Error('Authentication not available');
+    }
+    const hex = normalizeNpubToHex(npubOrHex);
+    if (!hex) {
+      throw new Error('Invalid npub or hex public key');
+    }
+
+    this.ndk.signer = undefined;
+    const user = this.ndk.getUser({ pubkey: hex });
+
+    this.updateState({
+      isAuthenticated: true,
+      user,
+      publicKey: hex,
+      authMethod: 'readonly',
+      isLoading: false,
+      error: null
+    });
+
+    localStorage.setItem('nostrcooking_loggedInPublicKey', hex);
+    localStorage.setItem('nostrcooking_authMethod', 'readonly');
+    localStorage.removeItem('nostrcooking_privateKey');
+    upsertSavedAccount(hex, 'readonly');
   }
 
   // Authenticate with private key.

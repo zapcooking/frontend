@@ -24,6 +24,8 @@
   import { imetaAltByUrl, parseImeta } from '$lib/feed/imeta';
   import MediaLightbox from './MediaLightbox.svelte';
   import LightningInvoiceCard from './LightningInvoiceCard.svelte';
+  import Nip68PictureCard from './Nip68PictureCard.svelte';
+  import { parseHighlightEvent } from '$lib/highlights';
   import QuotesIcon from 'phosphor-svelte/lib/Quotes';
 
   export let content: string;
@@ -545,6 +547,37 @@
      trailing image) on every note. Per-span pre-wrap keeps the author's real
      newlines while letting the container collapse template whitespace. -->
 <div class="break-words note-content {className} w-full">
+  {#if event?.kind === 20}
+    <Nip68PictureCard {event} />
+  {:else if event?.kind === 9802}
+    {@const hl = parseHighlightEvent(event)}
+    {#if hl}
+      <div
+        class="rounded-xl p-3.5 my-1"
+        style="background-color: var(--color-input-bg); border-left: 3px solid #f59e0b;"
+      >
+        <blockquote class="text-sm italic leading-relaxed" style="color: var(--color-text-primary);">
+          “{hl.content}”
+        </blockquote>
+        {#if hl.comment}
+          <p class="text-sm mt-2" style="color: var(--color-text-secondary);">
+            {hl.comment}
+          </p>
+        {/if}
+        {#if hl.sourceUrl}
+          <a
+            href={hl.sourceUrl}
+            target="_blank"
+            rel="noopener noreferrer"
+            class="text-xs mt-2 inline-block hover:underline"
+            style="color: var(--color-primary);"
+          >
+            Source ↗
+          </a>
+        {/if}
+      </div>
+    {/if}
+  {:else}
   <div class="note-content-body" class:collapsed={shouldCollapse && !isExpanded}>
   {#each renderParts as part, i}
     {#if part.type === 'text'}<span class="whitespace-pre-wrap break-words">{part.content}</span>
@@ -717,6 +750,7 @@
         </svg>
       </button>
     </div>
+  {/if}
   {/if}
 </div>
 

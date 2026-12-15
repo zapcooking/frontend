@@ -37,12 +37,17 @@
   import ProfileDrafts from '../../../../components/ProfileDrafts.svelte';
   import Modal from '../../../../components/Modal.svelte';
   import FoodstrFeedOptimized from '../../../../components/FoodstrFeedOptimized.svelte';
+  import FollowersModal from '../../../../components/FollowersModal.svelte';
+  import NoteContent from '../../../../components/NoteContent.svelte';
   import ShareMyRecipesAction from '../../../../components/ShareMyRecipesAction.svelte';
   import FloppyDiskIcon from 'phosphor-svelte/lib/FloppyDisk';
   import PlayIcon from 'phosphor-svelte/lib/Play';
+  import PushPinIcon from 'phosphor-svelte/lib/PushPin';
+  import MagnifyingGlassIcon from 'phosphor-svelte/lib/MagnifyingGlass';
   import { onMount, onDestroy } from 'svelte';
   import { RECIPE_TAGS, isHiddenRecipeEvent } from '$lib/consts';
   import { foodFilterSetting } from '$lib/foodFilterSettings';
+  import { fetchPinnedNoteIds, userPinnedNoteIds } from '$lib/pinnedNotes';
   import RecipeCard from '../../../../components/RecipeCard.svelte';
   import { withoutMuted } from '$lib/muteFilter';
   import ArticleFeed from '../../../../components/ArticleFeed.svelte';
@@ -166,6 +171,60 @@
   let repliesSentinel: HTMLElement;
   let foodstrFeedComponent: FoodstrFeedOptimized;
   let foodstrRepliesFeedComponent: FoodstrFeedOptimized;
+
+  // Phase 4: Followers modal, profile search, and NIP-51 pinned notes (kind:10001)
+  let followersModalOpen = false;
+  let profileSearchQuery = '';
+  let pinnedNotes: NDKEvent[] = [];
+  let pinnedLoadedFor = '';
+
+  async function loadPinnedNotesForProfile(targetPubkey: string) {
+    if (!targetPubkey || !$ndk) return;
+    pinnedLoadedFor = targetPubkey;
+    pinnedNotes = [];
+    try {
+      const ids = await fetchPinnedNoteIds($ndk, targetPubkey);
+      if (targetPubkey === $userPublickey) {
+        userPinnedNoteIds.set(new Set(ids));
+      }
+      if (ids.length === 0) return;
+      const fetched = await Promise.race([
+        $ndk.fetchEvents({ ids: ids.slice(0, 5), kinds: [1] }),
+        new Promise<Set<NDKEvent>>((resolve) => setTimeout(() => resolve(new Set()), 3500))
+      ]);
+      const byId = new Map<string, NDKEvent>();
+      for (const ev of fetched) {
+        if (ev.id) byId.set(ev.id.toLowerCase(), ev);
+      }
+      if (pinnedLoadedFor === targetPubkey) {
+        pinnedNotes = ids.map((id) => byId.get(id)).filter((e): e is NDKEvent => Boolean(e));
+      }
+    } catch {
+      // Ignore pinned note fetch errors
+    }
+  }
+
+  $: if (browser && hexpubkey && hexpubkey !== pinnedLoadedFor && $ndk) {
+    profileSearchQuery = '';
+    void loadPinnedNotesForProfile(hexpubkey);
+  }
+
+  $: filteredRecipeEvents = profileSearchQuery.trim()
+    ? events.filter((ev) => {
+        const q = profileSearchQuery.trim().toLowerCase();
+        const title = (ev.tags.find((t) => t[0] === 'title')?.[1] || '').toLowerCase();
+        const summary = (ev.tags.find((t) => t[0] === 'summary')?.[1] || '').toLowerCase();
+        const tagMatch = ev.tags.some(
+          (t) => t[0] === 't' && typeof t[1] === 'string' && t[1].toLowerCase().includes(q)
+        );
+        return (
+          title.includes(q) ||
+          summary.includes(q) ||
+          (ev.content || '').toLowerCase().includes(q) ||
+          tagMatch
+        );
+      })
+    : events;
 
   // Posts feed resolved to nothing: preview the author's recipes and
   // reads under the empty state so the section is never a dead end.
@@ -1786,12 +1845,17 @@
         >
         <span>Following</span>
       </button>
-      <div class="flex items-center gap-1.5 text-sm" style="color: var(--color-text-secondary)">
+      <button
+        type="button"
+        on:click={() => (followersModalOpen = true)}
+        class="flex items-center gap-1.5 text-sm transition-colors hover:opacity-70 cursor-pointer"
+        style="color: var(--color-text-secondary)"
+      >
         <span class="font-semibold" style="color: var(--color-text-primary)"
           >{profileStats.followers_count.toLocaleString()}</span
         >
         <span>Followers</span>
-      </div>
+      </button>
       {#if $userPublickey === hexpubkey}
         <button
           on:click={() => (followRecoveryModal = true)}
@@ -1962,6 +2026,25 @@
     </div>
   </div>
 
+  <!-- Profile Search (recipes, posts, replies) -->
+  {#if activeTab === 'recipes' || activeTab === 'posts' || activeTab === 'replies'}
+    <div class="mb-4 max-w-md">
+      <div
+        class="flex items-center gap-2 px-3 py-1.5 rounded-full text-sm"
+        style="background-color: var(--color-input-bg); border: 1px solid var(--color-input-border);"
+      >
+        <MagnifyingGlassIcon size={15} style="color: var(--color-caption);" />
+        <input
+          type="search"
+          bind:value={profileSearchQuery}
+          placeholder={`Search ${activeTab}...`}
+          class="w-full bg-transparent outline-none text-sm"
+          style="color: var(--color-text-primary);"
+        />
+      </div>
+    </div>
+  {/if}
+
   <!-- Tab Content -->
   {#if activeTab === 'recipes'}
     {#if hexpubkey && $mutedPubkeys.has(hexpubkey)}
@@ -2006,7 +2089,7 @@
           />
         </div>
       {/if}
-      <Feed {events} {loaded} isProfileView={true} isOwnProfile={$userPublickey === hexpubkey} />
+      <Feed events={filteredRecipeEvents} {loaded} isProfileView={true} isOwnProfile={$userPublickey === hexpubkey} />
       {#if hasMoreRecipes}
         <div bind:this={recipeSentinel} class="py-4 text-center">
           {#if loadingMoreRecipes}
@@ -2017,11 +2100,29 @@
     {/if}
   {:else if activeTab === 'posts'}
     <div class="max-w-2xl w-full mx-auto">
+      {#if pinnedNotes.length > 0 && !profileSearchQuery.trim()}
+        <section class="mb-4 flex flex-col gap-2">
+          <div class="flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wide" style="color: var(--color-caption);">
+            <PushPinIcon size={14} weight="fill" />
+            <span>Pinned</span>
+          </div>
+          {#each pinnedNotes as pinned (pinned.id)}
+            <a
+              href={`/${nip19.noteEncode(pinned.id)}`}
+              class="block rounded-xl p-3.5 transition-colors hover:opacity-90"
+              style="background-color: var(--color-input-bg); border: 1px solid var(--color-input-border);"
+            >
+              <NoteContent content={pinned.content} event={pinned} maxLength={400} />
+            </a>
+          {/each}
+        </section>
+      {/if}
       <FoodstrFeedOptimized
         bind:this={foodstrFeedComponent}
         bind:authorFeedEmpty={postsFeedEmpty}
         authorPubkey={hexpubkey}
         authorScope="top-level"
+        searchQuery={profileSearchQuery}
         authorHasRecipes={loaded && events.length > 0}
         hideFoodToggle={true}
         on:view-reads={goToReads}
@@ -2087,6 +2188,7 @@
         bind:this={foodstrRepliesFeedComponent}
         authorPubkey={hexpubkey}
         authorScope="replies"
+        searchQuery={profileSearchQuery}
         hideFoodToggle={true}
         on:view-reads={goToReads}
       />
@@ -2333,6 +2435,10 @@
     <CheckIcon size={16} weight="bold" class="text-green-500" />
     <span>npub copied</span>
   </div>
+{/if}
+
+{#if hexpubkey}
+  <FollowersModal bind:open={followersModalOpen} pubkey={hexpubkey} />
 {/if}
 
 <style>
