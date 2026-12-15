@@ -1,5 +1,6 @@
 import { NDKEvent } from '@nostr-dev-kit/ndk';
 import type NDK from '@nostr-dev-kit/ndk';
+import { stripFormDataImages, stripImageExif } from './imageExif';
 
 const NOSTR_BUILD_URL = 'https://nostr.build/api/v2/upload/files';
 const MAX_IMAGE_SIZE = 5 * 1024 * 1024; // 5MB
@@ -119,12 +120,17 @@ export async function uploadToNostrBuild(ndk: NDK, body: FormData, opts: { url?:
   }
 
   const url = opts.url ?? NOSTR_BUILD_URL;
+  const sanitizedBody = await stripFormDataImages(body);
 
   await warmSigner(ndk);
 
   const attempt = async () => {
     const authorization = await buildAuthHeader(ndk, url);
-    return fetch(url, { method: 'POST', body, headers: { Authorization: authorization } });
+    return fetch(url, {
+      method: 'POST',
+      body: sanitizedBody,
+      headers: { Authorization: authorization }
+    });
   };
 
   let response = await attempt();
@@ -149,7 +155,8 @@ export async function uploadToNostrBuild(ndk: NDK, body: FormData, opts: { url?:
 
 /**
  * Upload an image file, returning the URL on success.
- * Tries the user's Blossom servers (kind:10063) first; falls back to nostr.build.
+ * Strips EXIF/GPS metadata client-side, then tries the user's Blossom servers
+ * (kind:10063) first; falls back to nostr.build.
  * Throws on validation failure or upload error.
  */
 export async function uploadImage(ndk: NDK, file: File): Promise<string> {
@@ -157,13 +164,15 @@ export async function uploadImage(ndk: NDK, file: File): Promise<string> {
     throw new Error('Image must be less than 5MB');
   }
 
+  const sanitizedFile = await stripImageExif(file);
+
   if (ndk.signer) {
     try {
       const { fetchBlossomServers, uploadWithBlossom } = await import('./blossomUpload');
       const user = await ndk.signer.user();
       const servers = await fetchBlossomServers(ndk, user.pubkey);
       if (servers.length > 0) {
-        return await uploadWithBlossom(ndk, file, servers);
+        return await uploadWithBlossom(ndk, sanitizedFile, servers);
       }
     } catch (e) {
       console.warn('[Upload] Blossom failed, falling back to nostr.build:', e);
@@ -171,7 +180,7 @@ export async function uploadImage(ndk: NDK, file: File): Promise<string> {
   }
 
   const body = new FormData();
-  body.append('file[]', file);
+  body.append('file[]', sanitizedFile);
   const result = await uploadToNostrBuild(ndk, body);
 
   if (result?.data?.[0]?.url) {

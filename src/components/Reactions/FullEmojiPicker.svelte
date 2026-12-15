@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { createEventDispatcher, onMount, onDestroy } from 'svelte';
+  import { createEventDispatcher, onMount } from 'svelte';
   import { browser } from '$app/environment';
   import { fade } from 'svelte/transition';
 
@@ -11,7 +11,6 @@
     close: void;
   }>();
 
-  let pickerElement: HTMLElement | null = null;
   let pickerLoaded = false;
   let containerEl: HTMLElement;
   let pickerStyle = '';
@@ -58,11 +57,20 @@
     updatePosition();
   }
 
-  function handleEmojiClick(event: any) {
-    const emoji = event.detail?.unicode;
+  function handleEmojiClick(event: Event) {
+    const emoji = (event as CustomEvent<{ unicode?: string }>).detail?.unicode;
     if (emoji) {
       dispatch('select', { emoji });
     }
+  }
+
+  function bindEmojiClick(node: HTMLElement) {
+    node.addEventListener('emoji-click', handleEmojiClick);
+    return {
+      destroy() {
+        node.removeEventListener('emoji-click', handleEmojiClick);
+      }
+    };
   }
 
   function handleBackdropClick(e: MouseEvent | TouchEvent) {
@@ -75,19 +83,6 @@
   function handleBackdropTouch(e: TouchEvent) {
     // Delegate to the main backdrop handler to avoid duplicated logic
     handleBackdropClick(e);
-  }
-
-  // Set up emoji click listener once when picker is loaded
-  $: if (pickerElement && pickerLoaded && open) {
-    const handleClick = (event: any) => {
-      const emoji = event.detail?.unicode;
-      if (emoji) {
-        dispatch('select', { emoji });
-      }
-    };
-    pickerElement.addEventListener('emoji-click', handleClick);
-
-    // Cleanup function is handled by portal destroy
   }
 
   // Portal action to move element to body
@@ -128,7 +123,7 @@
         class="fixed z-[1001] rounded-2xl shadow-xl overflow-hidden pointer-events-auto"
         style="{pickerStyle} border: 1px solid var(--color-input-border);"
       >
-        <emoji-picker bind:this={pickerElement}></emoji-picker>
+        <emoji-picker use:bindEmojiClick></emoji-picker>
       </div>
     {/if}
   </div>
