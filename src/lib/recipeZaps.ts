@@ -11,7 +11,7 @@
 
 import { get } from 'svelte/store';
 import { ndk } from '$lib/nostr';
-import type { NDKEvent, NDKFilter } from '@nostr-dev-kit/ndk';
+import { NDKRelaySet, type NDKEvent, type NDKFilter } from '@nostr-dev-kit/ndk';
 import { extractZapAmountSats } from '$lib/zapAmount';
 
 // Active aggregator relays with strong kind:9735 zap receipt coverage
@@ -87,7 +87,6 @@ export async function fetchZapTally(
     if (!$ndk) return tally;
 
     try {
-      const { NDKRelaySet } = await import('@nostr-dev-kit/ndk');
       const relaySet = NDKRelaySet.fromRelayUrls(ZAP_AGGREGATOR_RELAYS, $ndk, true);
       const filters: NDKFilter[] = [{ kinds: [9735], '#e': [eventId], limit }];
       if (aTag) {

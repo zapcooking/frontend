@@ -46,10 +46,15 @@ describe('recipeZaps', () => {
 
   it('returns zapIds, includes #a filter when aTag is provided, and deduplicates concurrent callers', async () => {
     let resolveFetch!: (val: Set<unknown>) => void;
+    let markFetchStarted!: () => void;
+    const fetchStarted = new Promise<void>((resolve) => {
+      markFetchStarted = resolve;
+    });
     mockFetchEvents.mockImplementationOnce(
       () =>
         new Promise((resolve) => {
           resolveFetch = resolve;
+          markFetchStarted();
         })
     );
 
@@ -58,8 +63,7 @@ describe('recipeZaps', () => {
     const p1 = fetchZapTally('ev-1', 500, 6000, aTag);
     const p2 = fetchZapTally('ev-1', 500, 6000, aTag);
 
-    // Wait a microtask for dynamic import of NDKRelaySet
-    await new Promise((r) => setTimeout(r, 0));
+    await fetchStarted;
 
     resolveFetch(
       new Set([

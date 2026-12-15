@@ -25,7 +25,7 @@ describe('rebroadcastRelayUrls', () => {
     const urls = rebroadcastRelayUrls(fakeNdk(['wss://pool.one']));
     const keys = urls.map(normalizeRelayUrl);
     expect(keys).toContain(normalizeRelayUrl('wss://pool.one'));
-    for (const std of ['wss://nos.lol', 'wss://purplepag.es', 'wss://relay.primal.net', 'wss://nostr.wine']) {
+    for (const std of ['wss://nos.lol', 'wss://relay.nostr.net', 'wss://relay.primal.net', 'wss://nostr.wine']) {
       expect(keys).toContain(normalizeRelayUrl(std));
     }
     expect(keys.indexOf(normalizeRelayUrl('wss://pool.one'))).toBe(0);

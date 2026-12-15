@@ -16,7 +16,7 @@ export function serializeEventForCache(event: NDKEvent | NostrEvent): NostrEvent
   return {
     id: event.id,
     pubkey: event.pubkey,
-    created_at: event.created_at,
+    created_at: event.created_at ?? 0,
     kind: event.kind,
     tags: Array.isArray(event.tags) ? event.tags.map((t) => [...t]) : [],
     content: event.content ?? '',

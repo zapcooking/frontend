@@ -295,11 +295,10 @@ describe('ConnectionManager.waitForRelayQuorum', () => {
       // Fresh manager -> probe runs at 5s with universal kind:0 filter + closeOnEose
       manager = new ConnectionManager(ndk);
       await vi.advanceTimersByTimeAsync(5000);
-      expect(fetchEventsSpy).toHaveBeenCalledWith(
-        { kinds: [0], limit: 1 },
-        { closeOnEose: true },
-        expect.anything()
-      );
+      expect(fetchEventsSpy).toHaveBeenCalledTimes(1);
+      expect(fetchEventsSpy.mock.calls[0][0]).toEqual({ kinds: [0], limit: 1 });
+      expect(fetchEventsSpy.mock.calls[0][1]).toEqual({ closeOnEose: true });
+      expect(fetchEventsSpy.mock.calls[0][2]).toBeDefined();
     } finally {
       relaySetSpy.mockRestore();
     }
