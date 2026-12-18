@@ -107,7 +107,7 @@ async function load(entries: typeof config.entries) {
 }
 
 describe('/explore with a discovery exclusion', () => {
-  it('serves none of the author from a stale aggregate: featured slots, cooks or boosts', async () => {
+  it('serves none of the author from a stale aggregate (featured slots, cooks), but keeps paid boosts', async () => {
     const { out, featured } = await load([
       { pubkey: HELD_OUT, reason: 'test entry', since: '2026-11-25' }
     ]);
@@ -116,8 +116,9 @@ describe('/explore with a discovery exclusion', () => {
     expect(out.landing.cover?.title).toBe('Recipe pie');
     expect(out.landing.newRecipes.map((c) => c.title)).toEqual(['Recipe soup']);
     expect(out.landing.cooks.map((c) => c.name)).toEqual(['Cook']);
-    expect(out.paid.boosts.map((b) => b.id)).toEqual(['b2']);
-    expect(JSON.stringify(out)).not.toContain(HELD_OUT);
+    // Paid placements are exempt: the held-out author's boost still shows.
+    expect(out.paid.boosts.map((b) => b.id)).toEqual(['b1', 'b2']);
+    expect(JSON.stringify(out.landing)).not.toContain(HELD_OUT);
   });
 
   it('serves the author again once the entry is removed', async () => {

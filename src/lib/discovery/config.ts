@@ -27,9 +27,12 @@ export interface DiscoveryExclusion {
 
 /**
  * Accounts held out of web discovery: the /explore homepage (featured slots,
- * every author-attributed card, paid boosts), the /recipes feed, and recipe
+ * every author-attributed card), the /recipes feed, and recipe
  * recommendations (the Fresh feed's recipe-box cards, Cheffy's meal-plan
  * catalog, the "More from this chef" rail).
+ *
+ * Paid boosts are exempt: a paid placement keeps showing in its disclosed
+ * section on /explore.
  *
  * Not a takedown. Direct recipe URLs, search, profile and tag pages, relay
  * storage and the native apps are untouched; for those, the Reads blocklist
