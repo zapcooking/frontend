@@ -24,6 +24,8 @@ import type { KeeperRequest } from './request';
 import { strictTotalMinutes } from './time';
 
 const RELAY_TIMEOUT_MS = 8000;
+/** Extra wait for slower relays, only while a wanted recipe is still missing. */
+const MISSING_GRACE_MS = 3000;
 const ADDRESSES_PER_REQUEST = 20;
 export const MAX_OTHER_RECIPES = 3;
 /** Extra community picks to check, in case some are gone or no longer fit. */
@@ -208,6 +210,9 @@ export function keeperFallbackTitle(a: string): string {
  * Newest version of each address across the connected relays. Skips the
  * NDK cache on purpose: a cached copy can't show that a recipe was edited or
  * deleted. Resolves with what arrived when relays are slow.
+ *
+ * NDK's `eose` fires once about half the relays have answered, so a recipe held
+ * by a slower one would look missing: keep listening a little longer for those.
  */
 export async function fetchCurrentRecipes(
   ndk: NDK,
@@ -232,12 +237,16 @@ export async function fetchCurrentRecipes(
               authors: [...new Set(parts.map((c) => c.pubkey))],
               '#d': [...new Set(parts.map((c) => c.identifier))]
             },
-            { closeOnEose: true, cacheUsage: NDKSubscriptionCacheUsage.ONLY_RELAY },
+            { closeOnEose: false, cacheUsage: NDKSubscriptionCacheUsage.ONLY_RELAY },
             buildPoolRelaySet(ndk),
             false
           );
+          let answered = false;
+          let grace: ReturnType<typeof setTimeout> | undefined;
+          const complete = () => chunk.every((a) => out.has(a));
           const done = () => {
             clearTimeout(timer);
+            clearTimeout(grace);
             sub.stop();
             resolve();
           };
@@ -248,8 +257,13 @@ export async function fetchCurrentRecipes(
             if (!a || !wanted.has(a)) return;
             const seen = out.get(a);
             if (!seen || (seen.created_at ?? 0) < (event.created_at ?? 0)) out.set(a, event);
+            if (answered && complete()) done();
           });
-          sub.on('eose', done);
+          sub.on('eose', () => {
+            answered = true;
+            if (complete()) done();
+            else grace ??= setTimeout(done, MISSING_GRACE_MS);
+          });
           void sub.start();
         })
     )
