@@ -50,7 +50,11 @@ import type { MealPlan } from '$lib/mealplan/schema';
 export interface GroceryStoreState {
   lists: GroceryList[];
   loading: boolean;
+  /** Every list has been loaded at least once. */
   initialized: boolean;
+  /** The last load couldn't confirm it found every list. */
+  loadFailed: boolean;
+  /** Why the last save failed. */
   error: string | null;
   saving: boolean;
   lastSaved: number | null;
@@ -101,6 +105,7 @@ function createGroceryStore() {
     lists: [],
     loading: false,
     initialized: false,
+    loadFailed: false,
     error: null,
     saving: false,
     lastSaved: null
@@ -112,6 +117,14 @@ function createGroceryStore() {
   // Pending saves queue (for lists being saved)
   const pendingSaves = new Set<string>();
 
+  // Lists with an edit that hasn't been saved. A load must not undo it.
+  const unsaved = new Set<string>();
+
+  function markSaved(listId: string): void {
+    // A waiting timer means it was edited again during the save.
+    if (!saveTimers.has(listId)) unsaved.delete(listId);
+  }
+
   // Debounce delay in milliseconds
   const SAVE_DEBOUNCE_MS = 2000;
 
@@ -122,6 +135,7 @@ function createGroceryStore() {
    * Schedule a debounced save for a list
    */
   function scheduleSave(listId: string): void {
+    unsaved.add(listId);
     // Clear existing timer for this list
     const existingTimer = saveTimers.get(listId);
     if (existingTimer) {
@@ -156,6 +170,7 @@ function createGroceryStore() {
       
       if (currentList) {
         await saveGroceryList(currentList);
+        markSaved(listId);
         update(s => ({ 
           ...s, 
           lastSaved: Date.now(),
@@ -207,11 +222,32 @@ function createGroceryStore() {
     saveTimers.clear();
   }
 
+  /** What to show after a load: what was found, plus anything it can't speak for. */
+  function mergeLoaded(
+    current: GroceryList[],
+    found: GroceryList[],
+    before: ReadonlySet<string>,
+    complete: boolean
+  ): GroceryList[] {
+    const byId = new Map(found.map((list) => [list.id, list]));
+    const keep = current.filter((list) => {
+      if (unsaved.has(list.id)) return true;
+      const loaded = byId.get(list.id);
+      if (loaded) return list.updatedAt > loaded.updatedAt;
+      // Only a complete load can show a list was deleted elsewhere, and only
+      // if the list was here before the load started.
+      return !complete || !before.has(list.id);
+    });
+    for (const list of keep) byId.set(list.id, list);
+    return [...byId.values()].sort((a, b) => b.updatedAt - a.updatedAt);
+  }
+
   return {
     subscribe,
 
     /**
-     * Load all grocery lists from Nostr
+     * Load all grocery lists from Nostr. When relays don't answer, the lists
+     * already here stay and `loadFailed` is set.
      */
     async load(): Promise<void> {
       if (!browser) return;
@@ -228,29 +264,25 @@ function createGroceryStore() {
       }
 
       update(s => ({ ...s, loading: true, error: null }));
+      const before = new Set(get({ subscribe }).lists.map((list) => list.id));
 
+      let result: Awaited<ReturnType<typeof fetchGroceryLists>> = { lists: [], complete: false };
       try {
-        const listEvents = await fetchGroceryLists();
-        const lists = listEvents.map(le => le.list);
-
-        update(s => ({
-          ...s,
-          lists,
-          loading: false,
-          initialized: true,
-          error: null
-        }));
-
-        console.log(`[GroceryStore] Loaded ${lists.length} grocery lists`);
+        result = await fetchGroceryLists();
       } catch (error) {
         console.error('[GroceryStore] Failed to load lists:', error);
-        update(s => ({
-          ...s,
-          loading: false,
-          initialized: true,
-          error: error instanceof Error ? error.message : 'Failed to load lists'
-        }));
       }
+      // Signed out or switched account meanwhile: these aren't this cook's lists.
+      if (get(userPublickey) !== pubkey) return;
+
+      const found = result.lists.map((entry) => entry.list);
+      update(s => ({
+        ...s,
+        lists: mergeLoaded(s.lists, found, before, result.complete),
+        loading: false,
+        initialized: s.initialized || result.complete,
+        loadFailed: !result.complete
+      }));
     },
 
     /**
@@ -275,7 +307,9 @@ function createGroceryStore() {
 
       // Save to Nostr (immediately, no debounce for new lists)
       try {
+        unsaved.add(newList.id);
         await saveGroceryList(newList);
+        markSaved(newList.id);
         update(s => ({ ...s, lastSaved: Date.now() }));
       } catch (error) {
         console.error('[GroceryStore] Failed to save new list:', error);
@@ -340,6 +374,7 @@ function createGroceryStore() {
 
       try {
         await deleteGroceryLists(uniqueIds);
+        for (const listId of uniqueIds) unsaved.delete(listId);
         return true;
       } catch (error) {
         console.error('[GroceryStore] Failed to delete lists:', error);
@@ -705,7 +740,9 @@ function createGroceryStore() {
       }));
 
       try {
+        unsaved.add(populated.id);
         await saveGroceryList(populated);
+        markSaved(populated.id);
         update((s) => ({ ...s, lastSaved: Date.now() }));
       } catch (error) {
         console.error('[GroceryStore] Failed to save week grocery list:', error);
@@ -768,10 +805,12 @@ function createGroceryStore() {
     clear(): void {
       clearAllTimers();
       pendingSaves.clear();
+      unsaved.clear();
       set({
         lists: [],
         loading: false,
         initialized: false,
+        loadFailed: false,
         error: null,
         saving: false,
         lastSaved: null
@@ -790,11 +829,14 @@ function createGroceryStore() {
       }
 
       // Subscribe to pubkey changes to clear store on logout
+      let previous = get(userPublickey);
       pubkeyUnsubscribe = userPublickey.subscribe(pubkey => {
-        if (!pubkey) {
-          // User logged out - clear the store
+        // Logged out, or switched account. Loads keep the lists that are
+        // here, so another cook's must not be.
+        if (!pubkey || (previous && pubkey !== previous)) {
           this.clear();
         }
+        previous = pubkey;
       });
 
       registerMealPlanGrocerySync((weekId, plan) => {
@@ -855,6 +897,11 @@ export const groceryError = derived(groceryStore, $store => $store.error);
  * Derived store: initialized state
  */
 export const groceryInitialized = derived(groceryStore, $store => $store.initialized);
+
+/**
+ * Derived store: the last load couldn't confirm it found every list
+ */
+export const groceryLoadFailed = derived(groceryStore, $store => $store.loadFailed);
 
 /**
  * Derived store: total item count across all lists

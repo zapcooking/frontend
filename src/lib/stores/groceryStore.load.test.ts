@@ -6,7 +6,8 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { get } from 'svelte/store';
 import NDK, { NDKPrivateKeySigner } from '@nostr-dev-kit/ndk';
 import { finalizeEvent, generateSecretKey, getPublicKey } from 'nostr-tools';
-import { WebSocketServer, type WebSocket as Socket } from 'ws';
+// @ts-expect-error ws ships no types
+import { WebSocketServer } from 'ws';
 import type { AddressInfo } from 'net';
 
 const h = vi.hoisted(() => ({ writeRelays: [] as string[] }));
@@ -34,6 +35,8 @@ const setPubkey = (userPublickey as unknown as { set(v: string): void }).set;
 
 type StoredEvent = ReturnType<typeof finalizeEvent>;
 
+type Socket = { send(text: string): void; on(type: 'message', fn: (data: unknown) => void): void };
+
 /** A relay that answers newest first, up to `cap` events per request. */
 class TestRelay {
   events: StoredEvent[] = [];
@@ -44,7 +47,7 @@ class TestRelay {
   private server = new WebSocketServer({ port: 0, host: '127.0.0.1' });
 
   constructor() {
-    this.server.on('connection', (socket) =>
+    this.server.on('connection', (socket: Socket) =>
       socket.on('message', (data) => this.handle(socket, JSON.parse(String(data))))
     );
   }
@@ -81,10 +84,7 @@ const me = getPublicKey(secret);
 const T0 = 1_760_000_000;
 
 function record(d: string, createdAt: number, content: string): StoredEvent {
-  return finalizeEvent(
-    { kind: 30078, created_at: createdAt, tags: [['d', d]], content },
-    secret
-  );
+  return finalizeEvent({ kind: 30078, created_at: createdAt, tags: [['d', d]], content }, secret);
 }
 const listEvent = (id: string, createdAt: number, title = id) =>
   record(
@@ -118,11 +118,16 @@ async function useRelays(urls: string[]) {
 }
 
 const state = () => get(groceryStore) as any;
-const ids = () => state().lists.map((l: { id: string }) => l.id).sort();
+const ids = () =>
+  state()
+    .lists.map((l: { id: string }) => l.id)
+    .sort();
 
 /** Runs `work` with timers sped up: for relays that never answer. */
 async function withoutWaiting(work: () => Promise<unknown>) {
-  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date'] });
+  vi.useFakeTimers({
+    toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date']
+  });
   let done = false;
   const running = work().finally(() => (done = true));
   while (!done) {
@@ -163,6 +168,27 @@ describe('loading every list', () => {
     await groceryStore.load();
     expect(state().lists).toHaveLength(130);
   });
+
+  it('keeps going when the relay sends fewer than it was asked for', async () => {
+    const [relay] = await signIn();
+    relay.cap = 20;
+    // Several records share each second, so pages end partway through one.
+    relay.events = Array.from({ length: 95 }, (_, i) => listEvent(`l${i}`, T0 + Math.floor(i / 7)));
+    await groceryStore.load();
+    expect(state().lists).toHaveLength(95);
+    expect(state().loadFailed).toBe(false);
+  });
+
+  it('combines relays, using the newest version of each list', async () => {
+    const [one, two] = await signIn(2);
+    // Each relay is ahead on one list, so neither's answer arriving last is enough.
+    one.events = [listEvent('a', T0, 'old'), listEvent('b', T0 + 9, 'new'), listEvent('c', T0)];
+    two.events = [listEvent('a', T0 + 9, 'new'), listEvent('b', T0, 'old'), listEvent('d', T0)];
+    await groceryStore.load();
+    expect(ids()).toEqual(['a', 'b', 'c', 'd']);
+    const titles = state().lists.map((l: { title: string }) => l.title);
+    expect(titles.filter((t: string) => t === 'new')).toHaveLength(2);
+  });
 });
 
 describe('when relays do not answer', () => {
@@ -183,6 +209,78 @@ describe('when relays do not answer', () => {
     await withoutWaiting(() => groceryStore.load());
     expect(ids()).toEqual(['a']);
     expect(state().loadFailed).toBe(true);
+
+    // Trying again once the relay answers clears the failure.
+    relay.silent = false;
+    await groceryStore.load();
+    expect(state()).toMatchObject({ loadFailed: false, initialized: true });
+    expect(ids()).toEqual(['a']);
+  });
+
+  it('shows the lists it found, and that some may be missing', async () => {
+    const [one, two, three] = await signIn(3);
+    one.events = [listEvent('a', T0)];
+    two.silent = three.silent = true;
+    await withoutWaiting(() => groceryStore.load());
+    expect(ids()).toEqual(['a']);
+    expect(state()).toMatchObject({ loadFailed: true, initialized: false });
+  });
+
+  it('is fine when half the relays answer', async () => {
+    const [one, two] = await signIn(2);
+    one.events = [listEvent('a', T0)];
+    two.silent = true;
+    await withoutWaiting(() => groceryStore.load());
+    expect(ids()).toEqual(['a']);
+    expect(state()).toMatchObject({ loadFailed: false, initialized: true });
+  });
+
+  it('fails when the relay cannot be reached', async () => {
+    const [relay] = await signIn();
+    relay.close();
+    await vi.waitFor(() => expect(client.pool.connectedRelays()).toHaveLength(0));
+    await withoutWaiting(() => groceryStore.load());
+    expect(state()).toMatchObject({ loadFailed: true, initialized: false });
+  });
+});
+
+describe('lists already on screen', () => {
+  it('removes one deleted elsewhere, once a load is complete', async () => {
+    const [relay] = await signIn();
+    relay.events = [listEvent('a', T0), listEvent('b', T0)];
+    await groceryStore.load();
+    relay.events = [listEvent('a', T0)];
+    await groceryStore.load();
+    expect(ids()).toEqual(['a']);
+  });
+
+  it('keeps an edit that is not saved yet', async () => {
+    const [relay] = await signIn();
+    // Dated ahead of this device's clock, so dates alone would drop the edit.
+    relay.events = [listEvent('a', Math.floor(Date.now() / 1000) + 60, 'before')];
+    await groceryStore.load();
+    groceryStore.updateList('a', { title: 'after' });
+    await groceryStore.load();
+    expect(state().lists[0].title).toBe('after');
+  });
+
+  it('keeps a list made while loading', async () => {
+    const [relay] = await signIn();
+    relay.events = [listEvent('a', T0)];
+    const loading = groceryStore.load();
+    const made = await groceryStore.addList('Made meanwhile');
+    await loading;
+    expect(ids()).toEqual(['a', made.id].sort());
+  });
+
+  it('drops them when another account signs in, and ignores a load from before', async () => {
+    const [relay] = await signIn();
+    relay.events = [listEvent('a', T0)];
+    await groceryStore.load();
+    const late = groceryStore.load();
+    setPubkey('b'.repeat(64));
+    await late;
+    expect(state()).toMatchObject({ lists: [], loading: false, initialized: false });
   });
 });
 

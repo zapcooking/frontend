@@ -18,6 +18,7 @@ import { ndk, userPublickey, ndkReady } from '$lib/nostr';
 import { NDKEvent, NDKRelaySet, type NDKFilter } from '@nostr-dev-kit/ndk';
 import { encrypt, decrypt, detectEncryptionMethod, type EncryptionMethod } from '$lib/encryptionService';
 import { getOutboxRelays, getInboxRelays } from '$lib/relayListCache';
+import { readOwnRecords } from '$lib/services/ownRecords';
 import { CLIENT_TAG_IDENTIFIER } from '$lib/consts';
 import {
   canonicalizeGroceryCategory,
@@ -284,88 +285,39 @@ function extractRecipeLinks(event: NDKEvent): string[] {
 // FETCH OPERATIONS
 // ═══════════════════════════════════════════════════════════════
 
-/**
- * Fetch and decrypt all grocery lists for the current user
- */
-export async function fetchGroceryLists(): Promise<GroceryListEvent[]> {
-  if (!browser) {
-    return [];
-  }
+export interface GroceryListsResult {
+  lists: GroceryListEvent[];
+  /** False when relays didn't answer well enough to say these are all of them. */
+  complete: boolean;
+}
 
+/**
+ * Fetch all of the current user's grocery lists, most recently updated first.
+ */
+export async function fetchGroceryLists(): Promise<GroceryListsResult> {
   const pubkey = get(userPublickey);
   const ndkInstance = get(ndk);
 
-  if (!pubkey || !ndkInstance) {
-    console.warn('[GroceryService] Not logged in or NDK not available');
-    return [];
+  if (!browser || !pubkey || !ndkInstance) {
+    return { lists: [], complete: false };
   }
 
-  // Wait for NDK to be ready
   await ndkReady;
 
-  // Build filter for grocery list events
-  // Note: We can't filter by #client tag as relays don't support multi-letter tag filtering
-  // We'll filter locally after fetching
-  const filter: NDKFilter = {
-    kinds: [GROCERY_KIND],
-    authors: [pubkey],
-    limit: 100
-  };
+  const { events, complete } = await readOwnRecords(ndkInstance, pubkey, GROCERY_KIND);
 
-  console.log('[GroceryService] Fetching grocery lists with filter:', filter);
-  
-  try {
-    // Fetch events with timeout - closeOnEose ensures we don't hang waiting forever
-    const fetchPromise = ndkInstance.fetchEvents(filter, {
-      closeOnEose: true
-    });
-    
-    // Add timeout to prevent hanging
-    const timeoutPromise = new Promise<Set<NDKEvent>>((resolve) => {
-      setTimeout(() => {
-        console.log('[GroceryService] Fetch timed out, returning empty set');
-        resolve(new Set());
-      }, 10000); // 10 second timeout
-    });
-    
-    const events = await Promise.race([fetchPromise, timeoutPromise]);
-
-    console.log(`[GroceryService] Received ${events.size} events from relays`);
-
-    const lists: GroceryListEvent[] = [];
-    
-    for (const event of events) {
-      const dTag = event.tags.find(t => t[0] === 'd')?.[1];
-
-      // Require the grocery- d-tag prefix so pantry / mealplan kind-30078
-      // events are not decrypted as grocery lists.
-      const isOurEvent = dTag?.startsWith(GROCERY_D_TAG_PREFIX);
-      
-      if (!isOurEvent) {
-        console.log('[GroceryService] Skipping non-grocery event:', dTag);
-        continue;
-      }
-      
-      try {
-        const listEvent = await decryptGroceryEvent(event, pubkey);
-        if (listEvent) {
-          lists.push(listEvent);
-        }
-      } catch (error) {
-        console.warn('[GroceryService] Failed to decrypt grocery list:', error);
-        // Continue with other lists even if one fails
-      }
-    }
-
-    // Sort by updatedAt (most recent first)
-    lists.sort((a, b) => b.list.updatedAt - a.list.updatedAt);
-    
-    console.log(`[GroceryService] Fetched ${lists.length} grocery lists`);
-    return lists;
-  } catch (error) {
-    console.error('[GroceryService] Failed to fetch grocery lists:', error);
-    throw error;
+  const lists: GroceryListEvent[] = [];
+  for (const event of events) {
+    // Pantry, meal-plan and settings records share this kind.
+    if (!event.tags.find((t) => t[0] === 'd')?.[1]?.startsWith(GROCERY_D_TAG_PREFIX)) continue;
+    // Null, already logged, when it can't be read. Keep going with the rest.
+    const listEvent = await decryptGroceryEvent(event, pubkey);
+    if (listEvent) lists.push(listEvent);
   }
+
+  lists.sort((a, b) => b.list.updatedAt - a.list.updatedAt);
+  console.log(`[GroceryService] Fetched ${lists.length} grocery lists`, { complete });
+  return { lists, complete };
 }
 
 /**

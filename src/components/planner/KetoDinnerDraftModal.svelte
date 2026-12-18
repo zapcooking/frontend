@@ -358,6 +358,8 @@
     groceryStatus = null;
     try {
       if (!get(groceryInitialized)) await groceryStore.load();
+      // Without every list, this week's could be missed and made twice.
+      if (!get(groceryInitialized)) throw new Error('Grocery lists not loaded');
       if (!get(pantryInitialized)) await pantryStore.load();
       const lines = await loadRecipeLinesByATag([...new Set(meals.map((m) => m.a))]);
       const built = draftGroceryRows(meals, lines, currentPlan(settings.weekId), settings.servings?.value ?? null);
