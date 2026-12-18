@@ -36,6 +36,8 @@ import type { SnapshotList } from '$lib/grocery/requirements';
 export interface DinnerChangeDeps {
   /** The signed-in account now. */
   account(): string;
+  /** Waits for earlier planner edits to reach the grocery lists. */
+  settleSync(): Promise<void>;
   /** Saves this device's pending edits. False when one still isn't saved. */
   settlePlan(weekId: string): Promise<boolean>;
   settleList(listId: string): Promise<boolean>;
@@ -88,6 +90,7 @@ export async function readLatest(
   weekId: string,
   listId: string | null
 ): Promise<Latest | null> {
+  await deps.settleSync();
   const id = listId ?? deps.knownListId(weekId);
   const settled = await Promise.all([deps.settlePlan(weekId), id ? deps.settleList(id) : true]);
   if (settled.includes(false)) return null;
@@ -162,8 +165,12 @@ export type ApprovalResult =
   | { status: 'saved'; groceries: number; listId: string | null }
   | { status: 'unconfirmed' }
   | { status: 'changed'; review: DinnerReview }
+  /** Checked: the old dinner, or the old groceries, are still there. */
   | { status: 'dinner-not-saved' }
   | { status: 'groceries-not-saved' }
+  /** The save may have worked: relays couldn't be read again to find out. */
+  | { status: 'dinner-unconfirmed' }
+  | { status: 'groceries-unconfirmed' }
   /** Another account is signed in now: nothing more is saved. */
   | { status: 'account-changed' };
 
@@ -224,8 +231,13 @@ async function approveOnce(
       // A relay may have taken it without its answer reaching us.
       const check = await deps.readPlan(weekId);
       if (switched()) return { status: 'account-changed' };
-      if (check.status !== 'ok' || !sameDinner(dinnerOf(check.plan, day), newDinnerSlot(next))) {
-        return { status: 'dinner-not-saved' };
+      if (check.status !== 'ok' || check.createdAt < latest.planVersion) {
+        return { status: 'dinner-unconfirmed' };
+      }
+      const found = dinnerOf(check.plan, day);
+      if (!sameDinner(found, newDinnerSlot(next))) {
+        // Any other dinner came from somewhere else, perhaps after this save.
+        return { status: sameDinner(found, dinner) ? 'dinner-not-saved' : 'dinner-unconfirmed' };
       }
       deps.adoptPlan(weekId, check.plan, check.createdAt);
     }
@@ -251,7 +263,10 @@ async function approveOnce(
     if (switched()) return { status: 'account-changed' };
     const check = await deps.readList(list.id);
     if (switched()) return { status: 'account-changed' };
-    if (!check || !alreadyApplied(deps.toSnapshot(check.list), review, on)) {
+    if (!check || check.createdAt < latest.listVersion) {
+      return { status: 'groceries-unconfirmed' };
+    }
+    if (!alreadyApplied(deps.toSnapshot(check.list), review, on)) {
       return { status: 'groceries-not-saved' };
     }
     deps.adoptList(check.list, check.createdAt);

@@ -71,7 +71,9 @@ export function stayingText(item: StayingItem): string {
     case 'checked':
       return `${name}. Already checked off.`;
     case 'same-amount':
-      return `${name}. Both dinners need the same amount.`;
+      return item.quantity
+        ? `${name}. The new dinner needs it too, and the amount stays the same.`
+        : `${name}. The new dinner needs it too.`;
     case 'no-sources': {
       const needs =
         item.needs === null ? '' : ` The new dinner needs ${item.needs ? item.needs : 'it'}.`;
@@ -81,13 +83,31 @@ export function stayingText(item: StayingItem): string {
 }
 
 /**
- * The message for a result that ends or pauses the change. `dinnerSaved`: an
- * earlier attempt already saved the dinner, so only groceries are left.
+ * What earlier attempts in this screen left behind. `dinner-saved`: only
+ * groceries are left. The `unsure` ones may or may not have been saved.
  */
+export type Progress = 'none' | 'dinner-unsure' | 'dinner-saved' | 'groceries-unsure';
+
+export function progressAfter(before: Progress, status: ApprovalResult['status']): Progress {
+  switch (status) {
+    case 'dinner-unconfirmed':
+      return 'dinner-unsure';
+    case 'groceries-unconfirmed':
+      return 'groceries-unsure';
+    case 'dinner-not-saved':
+      return 'none';
+    case 'groceries-not-saved':
+      return 'dinner-saved';
+    default:
+      return before;
+  }
+}
+
+/** The message for a result that ends or pauses the change. `before`: what earlier attempts left. */
 export function resultText(
   review: DinnerReview,
   result: Exclude<ApprovalResult, { status: 'changed' | 'account-changed' }>,
-  dinnerSaved = false
+  before: Progress = 'none'
 ): string {
   const day = DAY_NAMES[review.day];
   switch (result.status) {
@@ -100,10 +120,23 @@ export function resultText(
         : `${day}’s dinner is changed. Your grocery list is the same.`;
     case 'dinner-not-saved':
       return 'Couldn’t save. Nothing was changed.';
-    case 'unconfirmed':
-      if (!dinnerSaved) return COULDNT_CHECK;
-    // falls through
+    case 'dinner-unconfirmed':
+      return `Couldn’t confirm that ${day}’s dinner was saved. Try again to check.`;
     case 'groceries-not-saved':
       return `${day}’s dinner is changed, but your groceries weren’t updated.`;
+    case 'groceries-unconfirmed':
+      return `${day}’s dinner is changed, but your grocery update couldn’t be confirmed. Try again to check.`;
+    case 'unconfirmed':
+      // This attempt saved nothing, but an earlier one may have.
+      switch (before) {
+        case 'none':
+          return COULDNT_CHECK;
+        case 'dinner-unsure':
+          return resultText(review, { status: 'dinner-unconfirmed' });
+        case 'dinner-saved':
+          return resultText(review, { status: 'groceries-not-saved' });
+        case 'groceries-unsure':
+          return resultText(review, { status: 'groceries-unconfirmed' });
+      }
   }
 }

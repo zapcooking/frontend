@@ -232,7 +232,7 @@ function createPlannerStore() {
       }
     }));
     scheduleSave(weekId);
-    notifyMealPlanMutated(weekId, nextPlan);
+    notifyMealPlanMutated(weekId, nextPlan, weekState.plan);
     return true;
   }
 
@@ -389,6 +389,7 @@ function createPlannerStore() {
         saveTimers.delete(weekId);
       }
 
+      const deleted = get({ subscribe }).weeks[weekId];
       try {
         await deleteMealPlan(weekId);
         update((s) => ({
@@ -403,7 +404,11 @@ function createPlannerStore() {
           },
           error: null
         }));
-        notifyMealPlanMutated(weekId, createEmptyMealPlan(weekId));
+        notifyMealPlanMutated(
+          weekId,
+          createEmptyMealPlan(weekId),
+          deleted?.status === 'ok' ? deleted.plan : undefined
+        );
       } catch (error) {
         console.error('[PlannerStore] Failed to delete week:', error);
         update((s) => ({

@@ -91,7 +91,7 @@ const { dinnerChangesFlag } = await import('./flag');
 const { dinnerChangeDeps } = await import('./deps');
 const { approve, openReview } = await import('./save');
 const { rowsOnAtStart, carryChoices } = await import('./review');
-const { resultText, rowText, stayingText } = await import('./copy');
+const { progressAfter, resultText, rowText, stayingText } = await import('./copy');
 const { buildGrocerySnapshot } = await import('$lib/grocery/requirements');
 const { rowsFromRecipeLines } = await import('$lib/mealplan/groceryGeneration');
 const { parseIngredient } = await import('$lib/utils/ingredientParser');
@@ -241,14 +241,20 @@ const without = (review: DinnerReview, name: string) =>
 /** Text of each row, without the order inside a group. */
 const texts = (review: DinnerReview) => review.rows.map((r) => `${r.group} ${rowText(r)}`).sort();
 
+/** What the grocery list page does when it opens: a sync with no planner edit behind it. */
+async function openList() {
+  await plannerStore.ensureWeek(WEEK);
+  const week = get(plannerStore).weeks[WEEK];
+  if (week.status === 'ok') groceryStore.syncMealPlanSources(WEEK, week.plan);
+  await groceryStore.settle('list1');
+}
+
 /** A later edit to Thursday in the planner, then opening the grocery list. */
 async function laterEdits() {
   plannerStore.setSlot(WEEK, 'thu', 'dinner', { type: 'text', text: 'Eating out' });
   await plannerStore.settle(WEEK);
   await groceryStore.settle('list1');
-  const week = get(plannerStore).weeks[WEEK];
-  if (week.status === 'ok') groceryStore.syncMealPlanSources(WEEK, week.plan);
-  await groceryStore.settle('list1');
+  await openList();
 }
 
 async function reload() {
@@ -473,6 +479,33 @@ describe('changing one dinner', () => {
     expect(texts(await open())).toContain('change Onions: 3 → 4');
   });
 
+  it('says an item stays only when the new dinner needs it', async () => {
+    const l = list();
+    const source = (day: string, name: string) => ({
+      recipeId: address(name),
+      occurrenceId: `${day}:dinner`,
+      quantity: '',
+      originalName: 'salt'
+    });
+    l.items.push({
+      ...l.items[0],
+      id: 'salt',
+      name: 'Salt',
+      quantity: '',
+      unit: undefined,
+      normalizedName: 'salt',
+      sources: [source('tue', 'cod'), source('thu', 'soup')]
+    });
+    await start(plan(), l);
+    expect((await open()).staying).toEqual([]);
+    next = { ...beef, lines: ['3 carrots', 'salt', '2 onions'] };
+    const review = await open();
+    expect(review.staying.map(stayingText).sort()).toEqual([
+      'Onions: 3. The new dinner needs it too, and the amount stays the same.',
+      'Salt. The new dinner needs it too.'
+    ]);
+  });
+
   it('shows pantry matches without a checkbox', async () => {
     (pantryItems as any).set([
       { name: 'green beans', normalizedName: 'green bean', quantity: '', unit: '', isStaple: false }
@@ -618,6 +651,169 @@ describe('saving', () => {
     expect(relay.published).toHaveLength(2);
   });
 
+  describe('13: the groceries don’t save and the cook closes', () => {
+    /** Harissa turned off, the dinner saved, the groceries refused, then closed. */
+    async function failAndClose() {
+      const l: any = list();
+      l.pantryCovered = [
+        {
+          name: 'Butter',
+          normalizedName: 'butter',
+          quantity: '1 stick',
+          category: 'dairy',
+          sources: [
+            {
+              recipeId: address('cod'),
+              recipeTitle: 'Cod',
+              occurrenceId: 'tue:dinner',
+              quantity: '1 stick',
+              originalName: 'butter'
+            }
+          ]
+        }
+      ];
+      await start(plan(), l);
+      const before = savedList();
+      const review = await open();
+      relay.failures.push('ok', 'refuse');
+      expect((await go(review, without(review, 'harissa'))).status).toBe('groceries-not-saved');
+      expect(tue().a).toBe(beef.a);
+      return { before, review };
+    }
+    const amounts = () => savedList().items.map((i: any) => `${i.name} ${i.quantity}`);
+    const oldDinner = ['Cod 1 lb', 'Harissa 2 tbsp'];
+
+    it('every old-dinner row stays after editing Thursday, opening the list and reloading', async () => {
+      await failAndClose();
+      for (const again of [laterEdits, reload, openList, laterEdits, openList]) {
+        await again();
+        for (const row of oldDinner) expect(amounts()).toContain(row);
+        // The old dinner's 2 stay. Only Thursday's 1, which the cook took off the plan, goes.
+        expect(amounts()).toContain('Onions 2');
+        expect(savedList().pantryCovered).toHaveLength(1);
+      }
+      expect(amounts()).toEqual(['Cod 1 lb', 'Harissa 2 tbsp', 'Onions 2', 'Coffee 1 bag']);
+    });
+
+    it('only opening the list or reloading changes and saves nothing', async () => {
+      const { before } = await failAndClose();
+      const saves = relay.published.length;
+      await openList();
+      await reload();
+      await openList();
+      expect(savedList()).toEqual(before);
+      expect(relay.published).toHaveLength(saves);
+    });
+
+    it('holds when Thursday is edited before the lists are loaded', async () => {
+      await failAndClose();
+      plannerStore.clear();
+      groceryStore.clear();
+      await plannerStore.ensureWeek(WEEK);
+      plannerStore.setSlot(WEEK, 'thu', 'dinner', { type: 'text', text: 'Eating out' });
+      await groceryStore.settleSync();
+      await groceryStore.settle('list1');
+      expect(amounts()).toEqual(['Cod 1 lb', 'Harissa 2 tbsp', 'Onions 2', 'Coffee 1 bag']);
+    });
+
+    it('a later change to that dinner offers to remove them, and then they go', async () => {
+      await failAndClose();
+      await laterEdits();
+      await reload();
+      next = { a: address('pie'), title: 'Pie', servings: '4', lines: ['1 pie crust'] };
+      const review = await open();
+      expect(texts(review).filter((t) => t.startsWith('remove'))).toEqual([
+        'remove Cod: 1 lb',
+        'remove Harissa: 2 tbsp',
+        'remove Onions: 2'
+      ]);
+      await go(review);
+      expect(amounts().some((a: string) => /cod|harissa|onion/i.test(a))).toBe(false);
+    });
+  });
+
+  it('13: the save can’t be confirmed either way: says so until a check succeeds', async () => {
+    await start();
+    const review = await open();
+    const unsure = 'Couldn’t confirm that Tuesday’s dinner was saved. Try again to check.';
+    const offline = () => void (relay.online = false);
+    relay.failures.push('lost-answer');
+    relay.beforePublish = offline;
+    let result: any = await go(review);
+    expect(resultText(review, result)).toBe(unsure);
+    let progress = progressAfter('none', result.status);
+    // Still offline: "Nothing was changed" could be false.
+    result = await go(review);
+    expect(result.status).toBe('unconfirmed');
+    expect(resultText(review, result, progress)).toBe(unsure);
+
+    relay.online = true;
+    const groceriesUnsure =
+      'Tuesday’s dinner is changed, but your grocery update couldn’t be confirmed. Try again to check.';
+    relay.failures.push('lost-answer');
+    result = await go(review);
+    expect(resultText(review, result, progress)).toBe(groceriesUnsure);
+    progress = progressAfter(progress, result.status);
+    result = await go(review);
+    expect(resultText(review, result, progress)).toBe(groceriesUnsure);
+
+    relay.online = true;
+    relay.beforePublish = null;
+    expect((await go(review)).status).toBe('saved');
+    expect(relay.published).toHaveLength(2);
+  });
+
+  it('13: a check that only finds an older version doesn’t count as finding the old dinner', async () => {
+    await start();
+    const review = await open();
+    relay.failures.push('refuse');
+    relay.beforePublish = () => void (relay.events.get(PLAN)!.created_at = 999);
+    expect((await go(review)).status).toBe('dinner-unconfirmed');
+
+    relay.reset();
+    plannerStore.clear();
+    groceryStore.clear();
+    await start();
+    relay.failures.push('ok', 'refuse');
+    relay.beforePublish = () => void (relay.events.get(LIST)!.created_at = 999);
+    expect((await go(await open())).status).toBe('groceries-unconfirmed');
+  });
+
+  it('13: a third dinner found by the check isn’t reported as “nothing was changed”', async () => {
+    await start();
+    const review = await open();
+    relay.failures.push('refuse');
+    relay.beforePublish = () =>
+      relay.edit(PLAN, (p) => (p.days.tue.slots.dinner = recipe('pie', 'Pie')));
+    expect((await go(review)).status).toBe('dinner-unconfirmed');
+    relay.beforePublish = null;
+    expect((await go(review)).status).toBe('changed');
+  });
+
+  it('waits for an earlier planner edit to reach the list before reviewing', async () => {
+    seed(PLAN, plan());
+    seed(LIST, list());
+    await plannerStore.ensureWeek(WEEK);
+    plannerStore.setSlot(WEEK, 'thu', 'dinner', { type: 'text', text: 'Eating out' });
+    const review = await open();
+    expect(texts(review)).toContain('change Onions: 2 → 1');
+    expect((await go(review)).status).toBe('saved');
+    expect(savedList().items.some((i: any) => i.name === 'Carrots')).toBe(false);
+  });
+
+  it('loads the lists once when a page asks while a planner edit is loading them', async () => {
+    seed(PLAN, plan());
+    seed(LIST, list());
+    await plannerStore.ensureWeek(WEEK);
+    const ndk = get((await import('$lib/nostr')).ndk) as any;
+    const fetches = vi.spyOn(ndk, 'fetchEvents');
+    plannerStore.clearSlot(WEEK, 'thu', 'dinner');
+    await Promise.all([groceryStore.load(), groceryStore.settleSync()]);
+    expect(fetches).toHaveBeenCalledTimes(1);
+    await openList();
+    expect(item('carrots')).toBeUndefined();
+  });
+
   const endState = async (
     run: (review: DinnerReview, on: Set<string>) => Promise<ApprovalResult[]>
   ) => {
@@ -678,7 +874,7 @@ describe('saving', () => {
     const review = await open();
     relay.failures.push('lost-answer');
     relay.beforePublish = () => void (relay.online = false);
-    expect((await go(review)).status).toBe('dinner-not-saved');
+    expect((await go(review)).status).toBe('dinner-unconfirmed');
     relay.beforePublish = null;
     relay.online = true;
     expect((await go(review)).status).toBe('saved');
@@ -822,4 +1018,26 @@ describe('19: flag off', () => {
     await plannerStore.settle(WEEK);
     expect(relay.published).toHaveLength(count + 1);
   });
+
+  for (const flag of [true, false]) {
+    it(`flag ${flag}: an edit made before the lists load reaches them`, async () => {
+      dinnerChangesFlag.set(flag);
+      seed(PLAN, plan());
+      seed(LIST, list());
+      await plannerStore.ensureWeek(WEEK);
+      plannerStore.clearSlot(WEEK, 'thu', 'dinner');
+      plannerStore.clearSlot(WEEK, 'tue', 'dinner');
+      // A meal put back before the lists arrive keeps its groceries.
+      plannerStore.setSlot(WEEK, 'tue', 'dinner', recipe('cod', 'Cod') as any);
+      await groceryStore.settleSync();
+      if (!flag) await groceryStore.load();
+      await openList();
+      expect(savedList().items.map((i: any) => `${i.name} ${i.quantity}`)).toEqual([
+        'Cod 1 lb',
+        'Harissa 2 tbsp',
+        'Onions 2',
+        'Coffee 1 bag'
+      ]);
+    });
+  }
 });

@@ -339,12 +339,15 @@ export function buildReview(input: ReviewInput): DinnerReview {
       rows.push({ ...row, group: 'remove', after: null });
     } else if (compareQuantities(after.quantity, item.quantity) === 0) {
       base.repointed.set(item.id, { ...after, quantity: item.quantity, unit: item.unit });
-      base.staying.push({
-        name: item.name,
-        quantity: item.quantity,
-        reason: 'same-amount',
-        needs: null
-      });
+      // Without a need, another meal keeps the item as it is: nothing to say.
+      if (need) {
+        base.staying.push({
+          name: item.name,
+          quantity: item.quantity,
+          reason: 'same-amount',
+          needs: null
+        });
+      }
     } else {
       rows.push({ ...row, group: 'change', after });
     }
