@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount, onDestroy } from 'svelte';
+  import { afterUpdate, onMount, onDestroy } from 'svelte';
   import { goto } from '$app/navigation';
   import { mobileSearchOpen } from '$lib/stores/mobileSearch';
   import { recipeTags, type recipeTagSimple, RECIPE_TAGS } from '$lib/consts';
@@ -35,6 +35,7 @@
   let inputFocused = false;
 
   let inputEl: HTMLInputElement;
+  let rootEl: HTMLDivElement | undefined;
 
   // Auto-focus on mount for mobile overlays where HTML autofocus is unreliable
   $: if (autofocus && inputEl) {
@@ -62,11 +63,17 @@
   let networkSearchSubs: any[] = [];
   let networkSearchVersion = 0;
   let networkSearchTimeout: ReturnType<typeof setTimeout> | null = null;
-  // Subscriptions still open for the current query — keeps "No results
-  // found" from flashing while post results stream in.
+  // Keeps "No results found" from flashing while post results stream in.
+  let isNetworkSearching = false;
 
   // Recipe cache for fast client-side search
-  let recipeCache: Array<{ title: string; summary: string; naddr: string; author: string }> = [];
+  let recipeCache: Array<{
+    title: string;
+    summary: string;
+    naddr: string;
+    author: string;
+    image: string | null;
+  }> = [];
   let recipeCacheLoaded = false;
   let recipeCacheLoading = false;
   let recipeSubscription: any = null;
@@ -82,8 +89,11 @@
   function runSearchFor(rawQuery: string) {
     const normalizedQuery = rawQuery.toLowerCase();
 
-    // Clear previous timeout
+    // Clear previous timeout, and drop the previous query's notes: they
+    // stream in and merge, so stale ones would hold the slots.
     if (searchTimeout) clearTimeout(searchTimeout);
+    cancelNetworkSearch();
+    searchResults.notes = [];
 
     // If query is empty or only whitespace, reset state
     if (normalizedQuery.length === 0) {
@@ -280,7 +290,8 @@
     searchResults.recipes = filtered.map((recipe) => ({
       title: recipe.title,
       naddr: recipe.naddr,
-      author: recipe.author
+      author: recipe.author,
+      image: recipe.image
     }));
 
     searchResults = searchResults;
@@ -317,11 +328,36 @@
 
   function handleInputBlur() {
     inputFocused = false;
+  }
+
+  // Close once focus has left the widget, not just the input: the dropdown
+  // holds buttons that have to be reachable with Tab.
+  function handleFocusOut() {
     // Delay to allow click events to propagate
     setTimeout(() => {
+      if (rootEl?.contains(document.activeElement)) return;
       showAutocomplete = false;
     }, 200);
   }
+
+  // A newer note can push the focused row out of the list. The reader didn't
+  // leave, so hand focus back to the input instead of dropping it.
+  let lastFocused: HTMLElement | null = null;
+  afterUpdate(() => {
+    if (!showAutocomplete || !lastFocused || lastFocused.isConnected) return;
+    lastFocused = null;
+    if (document.activeElement === document.body) inputEl?.focus();
+  });
+
+  // A search bar's dropdown stays open for any text, since its footer always
+  // offers the advanced page. Two exceptions: a secret key, which must not be
+  // put in that link, and a profile or address, which submitting opens.
+  function offersDropdown(query: string): boolean {
+    if (!query || isSecretKeyInput(query)) return false;
+    const target = parseNip19Input(query);
+    return !target || target.kind === 'note';
+  }
+  $: dropdownAvailable = isTagPicker || offersDropdown(tagquery.trim());
 
   function selectTag(title: string) {
     action(title);
@@ -379,6 +415,7 @@
 
   function cancelNetworkSearch() {
     networkSearchVersion++;
+    isNetworkSearching = false;
     for (const s of networkSearchSubs) {
       try { s.stop(); } catch { /* ignore */ }
     }
@@ -396,6 +433,12 @@
     const ndkInstance = get(ndk);
     if (!ndkInstance) return;
 
+    // Clean what the user typed first: key:value words and a leading dash
+    // are relay instructions too.
+    const cleaned = cleanQuery(query);
+    if (!cleaned) return;
+    isNetworkSearching = true;
+
     // Pre-connect so the first REQ doesn't miss the relays
     await Promise.all(
       NIP50_SEARCH_RELAYS.map(async (url) => {
@@ -410,20 +453,14 @@
 
     // Brainstorm's search filter carries the observer token; the loop
     // stays per-relay so another NIP-50 relay can join the list without
-    // receiving the token.
-    // its search string, and other NIP-50 relays would match that token
-    // as literal words — so the two filters differ (nameSearch.searchFor).
-    // Clean what the user typed first: key:value words and a leading dash
-    // are relay instructions too.
-    const cleaned = cleanQuery(query);
-    if (!cleaned) return;
+    // receiving the token, which it would match as literal words.
     for (const url of NIP50_SEARCH_RELAYS) {
       const relaySet = NDKRelaySet.fromRelayUrls([url], ndkInstance, false);
       const search = searchFor(url, cleaned);
-      const recipeFilter = { ...recipeSearchFilters(cleaned, 50), search };
+      const recipeFilters = recipeSearchFilters(cleaned, 50).map((f) => ({ ...f, search }));
       const noteFilter = { kinds: [1, 1111], search, limit: 6 };
       const sub = ndkInstance.subscribe(
-        [recipeFilter, noteFilter] as any,
+        [...recipeFilters, noteFilter] as any,
         { closeOnEose: true },
         relaySet
       );
@@ -457,6 +494,7 @@
       const cleanup = () => {
         if (thisVersion !== networkSearchVersion) return;
         networkSearchVersion++;
+        isNetworkSearching = false;
         if (networkSearchTimeout) { clearTimeout(networkSearchTimeout); networkSearchTimeout = null; }
         networkSearchSubs = networkSearchSubs.filter((s) => s !== sub);
       };
@@ -491,7 +529,12 @@
   });
 </script>
 
-<div class="relative flex-1 print:hidden">
+<div
+  class="relative flex-1 print:hidden"
+  bind:this={rootEl}
+  on:focusin={(e) => (lastFocused = e.target instanceof HTMLElement ? e.target : null)}
+  on:focusout={handleFocusOut}
+>
   <form
     class="flex"
     on:submit|preventDefault={() => {
@@ -558,7 +601,7 @@
     <input type="submit" class="hidden" />
   </form>
 
-  {#if showAutocomplete && (isTagPicker || searchResults.note || searchResults.tags.length > 0 || searchResults.recipes.length > 0 || searchResults.users.length > 0 || isSearching)}
+  {#if showAutocomplete && dropdownAvailable}
     <!--
       Section order: Users and Tags first. Typing a name is a people
       lookup first; post full-text matches buried the user rows — and on
@@ -672,13 +715,14 @@
           📝 Notes
         </li>
         {#each searchResults.notes.slice(0, 5) as note (note.id)}
-          <!-- svelte-ignore a11y-click-events-have-key-events -->
-          <!-- svelte-ignore a11y-no-noninteractive-element-interactions -->
-          <li
-            on:click={() => selectNote(note.id)}
-            class="cursor-pointer px-3 py-2 hover:bg-accent-gray"
-          >
-            <span class="block truncate">{note.snippet}</span>
+          <li>
+            <button
+              type="button"
+              on:click={() => selectNote(note.id)}
+              class="block w-full truncate text-left cursor-pointer px-3 py-2 hover:bg-accent-gray focus-visible:bg-accent-gray"
+            >
+              {note.snippet}
+            </button>
           </li>
         {/each}
       {/if}
@@ -687,11 +731,11 @@
         <li class="px-3 py-2 text-sm text-caption text-center">⏳ Loading recipes for search...</li>
       {/if}
 
-      {#if isSearching}
+      {#if isSearching || isNetworkSearching}
         <li class="px-3 py-2 text-sm text-caption text-center">Searching...</li>
       {/if}
 
-      {#if !recipeCacheLoading && !isSearching && !searchResults.note && searchResults.tags.length === 0 && searchResults.recipes.length === 0 && searchResults.users.length === 0 && (searchResults.notes?.length ?? 0) === 0 && tagquery.length > 0}
+      {#if !recipeCacheLoading && !isSearching && !isNetworkSearching && !searchResults.note && searchResults.tags.length === 0 && searchResults.recipes.length === 0 && searchResults.users.length === 0 && (searchResults.notes?.length ?? 0) === 0 && tagquery.length > 0}
         <li class="px-3 py-2 text-sm text-caption text-center">
           {#if isTagPicker}
             Press Enter to add "{tagquery}" as a tag

@@ -57,6 +57,17 @@ describe('recipe-only search results', () => {
     expect(recipeSearchResult({ ...recipe(), pubkey: 'bad' })).toBeNull();
     expect(recipeSearchResult({ ...recipe(), tags: [['t', 'zapcooking']] })).toBeNull();
   });
+  it('picks the cover by declared MIME type, not only by how the URL looks', () => {
+    const withImeta = (...slots: string[]) => {
+      const event = recipe();
+      return recipeSearchResult({ ...event, tags: [...event.tags, ['imeta', ...slots]] })!.image;
+    };
+    const opaque = 'https://cdn.example.com/opaque-id';
+    expect(withImeta(`url ${opaque}`, 'm image/jpeg')).toBe(opaque);
+    expect(withImeta(`url ${opaque}`, 'm video/mp4')).toBeNull();
+    expect(withImeta(`url ${opaque}`)).toBeNull();
+    expect(withImeta('url https://example.com/soup.jpg')).toBe('https://example.com/soup.jpg');
+  });
   it('constrains generic long-form at the relay as well as in the response filter', () => {
     expect(recipeSearchFilters('soup', 25)).toEqual([
       { kinds: [30023], search: 'soup', '#t': ['zapcooking', 'nostrcooking'], limit: 25 },

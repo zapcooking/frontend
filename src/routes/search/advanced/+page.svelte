@@ -3,15 +3,18 @@
    * Advanced search: a standalone form for the NIP-50 relay instructions
    * the plain widget deliberately hides — author scoping, date bounds,
    * excluded words. Runs on-page against the search relay (Brainstorm)
-   * and renders notes; the composed string carries the instructions, so
-   * it never passes through cleanQuery's stripping.
+   * and renders notes and recipes; see $lib/advancedSearch for how the
+   * form becomes relay filters.
    */
   import { nip19 } from 'nostr-tools';
-  import { NDKRelaySet, type NDKEvent } from '@nostr-dev-kit/ndk';
-  import { get } from 'svelte/store';
+  import { NDKRelaySet, type NDKEvent, type NDKSubscription } from '@nostr-dev-kit/ndk';
   import { ndk } from '$lib/nostr';
-  import { SEARCH_RELAY, HOUSE_OBSERVER } from '$lib/nameSearch';
-  import { recipeSearchFilters, recipeSearchResult } from '$lib/recipeSearch';
+  import { SEARCH_RELAY } from '$lib/nameSearch';
+  import { recipeSearchResult, type RecipeSearchResult } from '$lib/recipeSearch';
+  import { advancedSearchFilters, containsSecretKey } from '$lib/advancedSearch';
+  import { mutedPubkeys } from '$lib/muteListStore';
+  import { isBlockedFromReads } from '$lib/reads/moderationClient';
+  import { eventPath } from '$lib/utils/eventUrl';
   import {
     searchProfiles,
     getDisplayName,
@@ -30,6 +33,7 @@
   import PanLoader from '../../../components/PanLoader.svelte';
 
   const RESULT_CAP = 100;
+  const SEARCH_TIMEOUT_MS = 6000;
 
   let words = '';
   let fromInput = '';
@@ -37,26 +41,15 @@
   let fromSuggestions: SearchProfile[] = [];
   let fromOpen = false;
   let suggestTimer: ReturnType<typeof setTimeout> | null = null;
-  let suppressSuggest = false;
   let moreOptions = false;
   let sinceDate = '';
   let untilDate = '';
   let excludeInput = '';
 
   let results: NDKEvent[] = [];
-  let recipeResults: {
-    title: string;
-    naddr: string;
-    image: string | null;
-    author: string;
-  }[] = [];
+  let recipeResults: RecipeSearchResult[] = [];
   let showAllRecipes = false;
-  // The relay drops unsupported key:value instructions silently (from:
-  // among them — verified live), so author scoping happens here, after
-  // the results arrive.
-  let fromPubkey: string | null = null;
   let searching = false;
-  let searchedFor = '';
   let ranOnce = false;
   // Scrolled into the results, the form minimizes to one line pinned at
   // the top; the chevron re-expands it in place until the next scroll.
@@ -88,12 +81,34 @@
     scroller?.removeEventListener('scroll', onScroll);
   });
 
-  // The ?q param seeds the form once on arrival. After that the form owns
-  // the value: a reactive derivation from the URL would reset the field
-  // under the reader's cursor on every page update.
-  onMount(() => {
-    words = ($page.url.searchParams.get('q') || '').trim();
-  });
+  // ?q seeds Words whenever the parameter itself changes — arrival, the
+  // header's advanced link, Back/Forward (the component is reused between
+  // them). Other page updates leave the reader's edits alone. Results from
+  // the previous query are dropped rather than shown under the new words.
+  let urlQuery: string | null = null;
+  $: if (browser) syncFromUrl(($page.url.searchParams.get('q') || '').trim());
+
+  function syncFromUrl(q: string) {
+    if (q === urlQuery) return;
+    urlQuery = q;
+    stopSearch();
+    clearResults();
+    ranOnce = false;
+    if (containsSecretKey(q)) {
+      // Scrub a secret key from the address bar and this history entry.
+      words = '';
+      const params = new URLSearchParams($page.url.searchParams);
+      params.delete('q');
+      const rest = params.toString();
+      goto(`/search/advanced${rest ? `?${rest}` : ''}`, {
+        replaceState: true,
+        keepFocus: true,
+        noScroll: true
+      });
+      return;
+    }
+    words = q;
+  }
 
   /** npub or bare hex → hex pubkey; anything else passes through as-is. */
   function authorHex(input: string): string | null {
@@ -113,12 +128,8 @@
 
   // Typing in the From field suggests usernames (nobody types hex keys).
   // Pasting an npub or hex key still works: searchProfiles resolves it,
-  // and composeQuery falls back to authorHex either way.
+  // and runAdvanced falls back to authorHex either way.
   function onFromInput() {
-    if (suppressSuggest) {
-      suppressSuggest = false;
-      return;
-    }
     pickedFrom = null;
     if (suggestTimer) clearTimeout(suggestTimer);
     const v = fromInput.trim();
@@ -127,7 +138,7 @@
       fromSuggestions = [];
       return;
     }
-    if (v.length < 2) {
+    if (v.length < 2 || containsSecretKey(v)) {
       fromOpen = false;
       fromSuggestions = [];
       return;
@@ -141,7 +152,7 @@
   }
 
   function pickFrom(profile: SearchProfile) {
-    suppressSuggest = true;
+    if (suggestTimer) clearTimeout(suggestTimer);
     pickedFrom = profile;
     fromInput = getDisplayName(profile);
     fromOpen = false;
@@ -153,99 +164,112 @@
     setTimeout(() => (fromOpen = false), 150);
   }
 
-  /** Date input (yyyy-mm-dd) → unix seconds at local midnight/end. */
-  function dateToUnix(value: string, endOfDay: boolean): number | null {
-    if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return null;
-    const d = new Date(value + 'T00:00:00');
-    if (Number.isNaN(d.getTime())) return null;
-    return endOfDay ? Math.floor(d.getTime() / 1000) + 86_399 : Math.floor(d.getTime() / 1000);
-  }
+  let generation = 0;
+  let activeSub: NDKSubscription | null = null;
+  let activeTimer: ReturnType<typeof setTimeout> | null = null;
 
-  /** The NIP-50 instruction string, composed from the form. */
-  function composeQuery(): string | null {
-    const parts: string[] = [];
-    const safe = (v: string, cap: number) =>
-      v.replace(/[\u0000-\u001f\u007f]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, cap);
-    const w = safe(words, 64);
-    if (w) parts.push(w);
-    // from: is deliberately NOT composed — the relay drops the key
-    // silently, and author scoping happens client-side in runAdvanced.
-    const since = dateToUnix(sinceDate, false);
-    if (since) parts.push(`since:${since}`);
-    const until = dateToUnix(untilDate, true);
-    if (until) parts.push(`until:${until}`);
-    for (const word of excludeInput.split(/[\s,]+/)) {
-      const ex = safe(word, 32);
-      if (ex && !ex.startsWith('-')) parts.push(`-${ex}`);
+  /** End the current run; its late callbacks are ignored from here on. */
+  function stopSearch() {
+    generation++;
+    if (activeTimer) clearTimeout(activeTimer);
+    activeTimer = null;
+    try {
+      activeSub?.stop();
+    } catch {
+      /* already closed */
     }
-    if (parts.length === 0) return null;
-    return parts.join(' ').slice(0, 256);
+    activeSub = null;
+    searching = false;
   }
 
-  async function runAdvanced() {
-    fromPubkey = pickedFrom?.pubkey ?? authorHex(fromInput);
-    const q = composeQuery();
-    if (!q || !$ndk) return;
-    // Keep the URL honest: the edited words become the shared ?q, without
-    // triggering a navigation that would reset the form.
-    const params = new URLSearchParams($page.url.searchParams);
-    params.set('q', words.trim());
-    await goto(`/search/advanced?${params.toString()}`, {
-      keepFocus: true,
-      noScroll: true
-    });
-    searching = true;
-    searchedFor = q;
-    ranOnce = true;
+  function clearResults() {
     results = [];
     recipeResults = [];
     showAllRecipes = false;
+  }
+
+  async function runAdvanced() {
+    // A pasted secret key must reach neither the relay nor the URL.
+    if (containsSecretKey(words, fromInput, excludeInput)) return;
+    const author = pickedFrom?.pubkey ?? authorHex(fromInput);
+    const filters = advancedSearchFilters(
+      { words, exclude: excludeInput, since: sinceDate, until: untilDate, author },
+      RESULT_CAP
+    );
+    if (!filters || !$ndk) return;
+
+    stopSearch();
+    const current = generation;
+    clearResults();
+    searching = true;
+    ranOnce = true;
+    // Includes connection time, so an unreachable relay can't hold the spinner.
+    activeTimer = setTimeout(() => {
+      if (current === generation) stopSearch();
+    }, SEARCH_TIMEOUT_MS);
 
     try {
-      for (const url of [SEARCH_RELAY]) {
-        try {
-          const relay = $ndk.pool.getRelay(url, true, true);
-          if (relay.connectivity?.status !== 1) await relay.connect();
-        } catch {
-          /* one relay being down shouldn't kill the search */
-        }
+      // Keep the URL honest: the edited words become the shared ?q. Marked as
+      // seen first, so the URL change doesn't re-seed the form.
+      const q = words.trim();
+      urlQuery = q;
+      const params = new URLSearchParams($page.url.searchParams);
+      if (q) params.set('q', q);
+      else params.delete('q');
+      const search = params.toString();
+      await goto(`/search/advanced${search ? `?${search}` : ''}`, {
+        keepFocus: true,
+        noScroll: true
+      });
+      if (current !== generation) return;
+
+      try {
+        const relay = $ndk.pool.getRelay(SEARCH_RELAY, true, true);
+        if (relay.connectivity?.status !== 1) await relay.connect();
+      } catch {
+        /* the subscription below retries; the timer bounds the wait */
       }
+      if (current !== generation) return;
 
       const relaySet = NDKRelaySet.fromRelayUrls([SEARCH_RELAY], $ndk, false);
-      // The composed instructions (from/since/until/excludes) apply to
-      // notes AND recipes alike — one observer-marked search string each.
-      const qWithObserver = `${q} observer:${HOUSE_OBSERVER}`;
-      const filter = [
-        { kinds: [1, 1111] as any, search: qWithObserver, limit: RESULT_CAP },
-        ...recipeSearchFilters(q, RESULT_CAP).map((f) => ({ ...f, search: qWithObserver }))
-      ];
-      const sub = $ndk.subscribe(filter as any, { closeOnEose: true, groupable: false }, relaySet);
+      const sub = $ndk.subscribe(filters, { closeOnEose: true, groupable: false }, relaySet);
+      activeSub = sub;
 
       const seen = new Set<string>();
-      const finish = () => {
-        searching = false;
-        sub.stop();
-      };
       sub.on('event', (event: NDKEvent) => {
-        if (searchedFor !== q) return;
+        if (current !== generation) return;
         if (!event.id || seen.has(event.id)) return;
-        if (fromPubkey && event.pubkey !== fromPubkey) return;
+        if (author && event.pubkey !== author) return;
+        if (isBlockedFromReads(event)) return;
         seen.add(event.id);
+        // The relay ignores `limit` for short and prefix queries: cap here.
         if (event.kind === 1 || event.kind === 1111) {
-          results = [...results, event].sort((a, b) => (b.created_at || 0) - (a.created_at || 0));
+          results = [...results, event]
+            .sort((a, b) => (b.created_at || 0) - (a.created_at || 0))
+            .slice(0, RESULT_CAP);
           return;
         }
+        if (recipeResults.length >= RESULT_CAP) return;
         const recipe = recipeSearchResult(event);
         if (recipe && !recipeResults.some((r) => r.naddr === recipe.naddr)) {
-          recipeResults = [...recipeResults, { ...recipe, author: event.pubkey }];
+          recipeResults = [...recipeResults, recipe];
         }
       });
-      sub.on('eose', finish);
-      setTimeout(finish, 6000);
+      sub.on('eose', () => {
+        if (current === generation) stopSearch();
+      });
     } catch {
-      searching = false;
+      if (current === generation) stopSearch();
     }
   }
+
+  onDestroy(() => {
+    if (suggestTimer) clearTimeout(suggestTimer);
+    stopSearch();
+  });
+
+  $: visibleResults = results.filter((e) => !$mutedPubkeys.has(e.pubkey));
+  $: visibleRecipes = recipeResults.filter((r) => !$mutedPubkeys.has(r.author));
 
   function formatTimeAgo(timestamp: number): string {
     const seconds = Math.floor(Date.now() / 1000 - timestamp);
@@ -308,7 +332,10 @@
         type="button"
         class="p-2 rounded-lg text-caption hover:bg-accent-gray flex-shrink-0"
         aria-label="Expand full advanced search"
-        on:click|preventDefault={() => (advancedPinned = true)}
+        on:click|preventDefault={() => {
+          advancedPinned = true;
+          minimized = false;
+        }}
       >
         <CaretDownIcon size={16} weight="bold" />
       </button>
@@ -368,7 +395,7 @@
                 />
               {:else}
                 <span class="flex-shrink-0"
-                  ><Avatar pubkey={profile.pubkey} size={32}
+                  ><Avatar pubkey={profile.pubkey} size={32} interactive={false}
                 /></span>
               {/if}
               <span class="min-w-0">
@@ -452,7 +479,7 @@
   </div>
 
   <div class="-mx-4 px-4 pb-10">
-  {#if searching && results.length === 0}
+  {#if searching && visibleResults.length === 0}
     <div class="flex justify-center items-center py-12">
       <PanLoader />
     </div>
@@ -466,15 +493,15 @@
           style="color: var(--color-text-caption); border-color: var(--color-input-border);"
         >
           Notes
-          <span class="normal-case tracking-normal">{results.length}</span>
+          <span class="normal-case tracking-normal">{visibleResults.length}</span>
         </h2>
-        {#if results.length === 0}
+        {#if visibleResults.length === 0}
           <p class="text-sm pb-6" style="color: var(--color-text-caption);">
             No notes matched those filters.
           </p>
         {:else}
           <div class="flex flex-col gap-4">
-            {#each results as note (note.id)}
+            {#each visibleResults as note (note.id)}
               <article
                 class="rounded-2xl border p-4 transition-colors"
                 style="border-color: var(--color-input-border); background-color: var(--color-bg-secondary);"
@@ -485,7 +512,11 @@
                       href="/user/{nip19.npubEncode(note.author?.hexpubkey || note.pubkey)}"
                       class="flex-shrink-0"
                     >
-                      <Avatar pubkey={note.author?.hexpubkey || note.pubkey} size={32} />
+                      <Avatar
+                        pubkey={note.author?.hexpubkey || note.pubkey}
+                        size={32}
+                        interactive={false}
+                      />
                     </a>
                     <div class="flex items-center gap-2 min-w-0">
                       <a
@@ -495,14 +526,19 @@
                       >
                         <CustomName pubkey={note.author?.hexpubkey || note.pubkey} />
                       </a>
-                      <span class="text-xs whitespace-nowrap" style="color: var(--color-caption);">
-                        {note.created_at ? formatTimeAgo(note.created_at) : ''}
-                      </span>
+                      <a
+                        href={eventPath(note)}
+                        class="text-xs whitespace-nowrap hover:underline"
+                        style="color: var(--color-caption);"
+                        aria-label="Open note"
+                      >
+                        {note.created_at ? formatTimeAgo(note.created_at) : 'Open'}
+                      </a>
                     </div>
                   </div>
                 </div>
                 <div class="leading-normal text-[14px]" style="color: var(--color-text-primary);">
-                  <NoteContent content={note.content} showNostrEmbeds={false} />
+                  <NoteContent content={note.content} event={note} showNostrEmbeds={false} />
                 </div>
               </article>
             {/each}
@@ -514,12 +550,12 @@
            stacked below on phones. The pictures lead; a quiet disclosure
            expands the full list, the way the wallet folds its details. -->
       <aside class="mt-10 lg:mt-0 lg:w-72 lg:flex-shrink-0">
-        <RailCard panel title="Recipes ({recipeResults.length})">
-          {#if recipeResults.length === 0}
+        <RailCard panel title="Recipes ({visibleRecipes.length})">
+          {#if visibleRecipes.length === 0}
             <p class="text-sm text-caption">No recipes matched.</p>
           {:else}
             <div class="flex flex-col gap-4">
-              {#each (showAllRecipes ? recipeResults : recipeResults.slice(0, 4)) as recipe (recipe.naddr)}
+              {#each (showAllRecipes ? visibleRecipes : visibleRecipes.slice(0, 4)) as recipe (recipe.naddr)}
                 <a
                   href="/recipe/{recipe.naddr}"
                   class="block rounded-xl overflow-hidden border transition-colors hover:opacity-90"
@@ -544,13 +580,13 @@
                 </a>
               {/each}
             </div>
-            {#if recipeResults.length > 4}
+            {#if visibleRecipes.length > 4}
               <button
                 type="button"
                 class="mt-3 text-sm text-caption hover:text-primary transition-colors cursor-pointer"
                 on:click={() => (showAllRecipes = !showAllRecipes)}
               >
-                {showAllRecipes ? 'Show fewer' : `Show all ${recipeResults.length} recipes`}
+                {showAllRecipes ? 'Show fewer' : `Show all ${visibleRecipes.length} recipes`}
               </button>
             {/if}
           {/if}

@@ -37,7 +37,13 @@ export function recipeSearchResult(event: RecipeSearchEvent): RecipeSearchResult
   // without either still render (a neutral placeholder keeps the row).
   let image: string | null = null;
   const media = parseImeta(event as any);
-  const candidate = media.find((m) => m.url && isImageUrl(m.url))?.url;
+  // A declared MIME type settles it; `image/*` is parseImeta's guess for an
+  // unknown URL, so that one still has to look like an image.
+  const candidate = media.find(
+    (m) =>
+      /^https?:\/\/\S+$/i.test(m.url) &&
+      ((/^image\//i.test(m.mime) && m.mime !== 'image/*') || isImageUrl(m.url))
+  )?.url;
   if (candidate) {
     image = candidate;
   } else {
