@@ -31,3 +31,16 @@ describe('combineQuantities', () => {
     expect(combineQuantities(['3 cloves', '1 head']).display).toBe('3 cloves + 1 head');
   });
 });
+
+describe('compareQuantities', () => {
+  it('compares amounts of one kind, and says when it can’t', async () => {
+    const { compareQuantities } = await import('./units');
+    expect(compareQuantities('3', '2')).toBe(1);
+    expect(compareQuantities('8 oz', '1 lb')).toBe(-1);
+    expect(compareQuantities('16 oz', '1 lb')).toBe(0);
+    expect(compareQuantities('to taste', 'To taste')).toBe(0);
+    expect(compareQuantities('3 cloves', '1 head')).toBeNull();
+    expect(compareQuantities('3 cloves + 1 head', '3 cloves')).toBeNull();
+    expect(compareQuantities('', '2')).toBeNull();
+  });
+});

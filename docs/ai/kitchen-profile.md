@@ -221,7 +221,8 @@ days." Save stores it (source `suggestion`); Not for me dismisses it.
   Monday–Friday dinner slot, when its total time is known. Prep and cook time each come from
   the `prep_time`/`cook_time` tag, else from the recipe's Details section, so a prep-only tag
   can't hide a long cook time. Clearing that slot, writing a note in it, or replacing the
-  recipe with one whose time is unknown takes the pick back. Plans Cheffy generated (`applyGeneratedPlan`) and anything
+  recipe with one whose time is unknown takes the pick back. In [Dinner changes](../dinner-changes.md),
+  **Choose my own** counts the same way and a suggestion doesn't; picks change only once the dinner is saved. Plans Cheffy generated (`applyGeneratedPlan`) and anything
   Cheffy suggested in chat never count.
 - **When it suggests** (`weeknightLimitSuggestion`): at least 3 picks of 40 minutes or less in
   the last 45 days, those quick picks are at least 75% of the timed weeknight dinner picks,

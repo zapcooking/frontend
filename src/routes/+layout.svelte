@@ -98,6 +98,7 @@
   import { cheffyAutoMemoryFlag, kitchenProfileFlag } from '$lib/stores/kitchenProfile';
   import { sousChefCookFlag } from '$lib/souschef/cook/flag';
   import { keepersFlag } from '$lib/stores/keepers';
+  import { dinnerChangesFlag } from '$lib/mealplan/dinnerChange/flag';
 
   // ── Lazy-loaded overlays ──────────────────────────────────────────
   // Heavy overlay components load on first open instead of shipping in
@@ -210,6 +211,8 @@
   $: sousChefCookFlag.set(data?.sousChefCookEnabled === 'true');
   // Keepers: off unless PUBLIC_KEEPERS_ENABLED is 'true', and only with Sous Chef cooking.
   $: keepersFlag.set(data?.keepersEnabled === 'true' && data?.sousChefCookEnabled === 'true');
+  // Dinner changes: off unless PUBLIC_DINNER_CHANGES_ENABLED is 'true'.
+  $: dinnerChangesFlag.set(data?.dinnerChangesEnabled === 'true');
 
   // Site-wide meta tag defaults
   const siteUrl = 'https://zap.cooking';
