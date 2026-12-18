@@ -468,6 +468,26 @@ if (FLAG_OFF) {
     await shot('5-for-two');
   });
 
+  await step('18 nothing typed: scaled to the saved household of 2', async () => {
+    const household = (n) =>
+      page.evaluate(
+        ([key, n]) =>
+          localStorage.setItem(key, JSON.stringify({ v: 1, profile: { householdServings: n } })),
+        [`zc.kitchenProfile.v1:${mePk}`, n]
+      );
+    await household(2);
+    try {
+      await toReview();
+      const text = await modalText();
+      check(/Groceries for 2/.test(text), text);
+      check(/Beef: 1\/2 lb/.test(text), text);
+      check(!/Sous Chef will/.test(text), text);
+      await shot('11-household-of-2');
+    } finally {
+      await household(4);
+    }
+  });
+
   await step('12 relays don’t answer: nothing saved, then Try again works', async () => {
     await toReview();
     silent = true;

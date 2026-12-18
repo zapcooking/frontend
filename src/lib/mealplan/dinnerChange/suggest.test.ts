@@ -98,12 +98,15 @@ describe('17: which days', () => {
 });
 
 describe('18: what Sous Chef opens at', () => {
-  const line = (
+  const reviewed = (
     servings: string | null,
     household: number | null,
     asked: number | null,
     { on = true, a = address('beef') } = {}
   ) => {
+    // The modal's own route to the serving count: what was typed, with the saved profile.
+    const profile = household === null ? {} : { householdServings: household };
+    const request = parseDinnerRequest(asked === null ? '' : `for ${asked}`, profile, 'tue');
     const review = buildReview({
       weekId: '2026-W51',
       day: 'tue',
@@ -111,11 +114,19 @@ describe('18: what Sous Chef opens at', () => {
       list: { id: 'l', title: 'L', items: [], recipeLinks: [], createdAt: 1, updatedAt: 1 },
       replaced: null,
       next: { a, title: 'Beef', servings, lines: ['1 lb beef'] },
-      planned: asked ?? household,
+      planned: request.servings?.value ?? null,
       pantry: []
     });
-    return sousChefServings(review, household, on);
+    return { review, opensAt: sousChefServings(review, household, on) };
   };
+  const line = (...args: Parameters<typeof reviewed>) => reviewed(...args).opensAt;
+
+  it('nothing typed: groceries are for the saved household, as Sous Chef’s are', () => {
+    const { review, opensAt } = reviewed('4', 2, null);
+    expect(review.scaling).toMatchObject({ status: 'scaled', planned: 2 });
+    expect(review.rows.map((row) => [row.name, row.to])).toEqual([['Beef', '1/2 lb']]);
+    expect(opensAt).toBeNull();
+  });
 
   it('is said whenever it differs from the groceries', () => {
     expect(line('4', 4, 2)).toBe(4);
