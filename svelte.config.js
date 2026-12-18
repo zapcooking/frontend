@@ -29,7 +29,7 @@ const cspReportOnly = {
   'default-src': ['self'],
   // SvelteKit hashes the inline script IT injects (hydration), but not
   // the ones in src/app.html — those are ours to declare. Order here:
-  // theme bootstrap, fetch interceptor, JSON-LD.
+  // theme bootstrap, fetch interceptor, load recovery, JSON-LD.
   //
   // These are content hashes: editing app.html invalidates them. That
   // silent-breakage risk is why csp.test.ts recomputes them from
@@ -43,6 +43,7 @@ const cspReportOnly = {
     'self',
     'sha256-a1viY4NXOMi0VmqfCKuKNNeUceU1Z3JZoeXoe98ysC0=',
     'sha256-O1WCjsIYQjIDYZDkln/ClIQsHZwGqAgth96xr5mS/Q8=',
+    'sha256-uH89+BxYh25BMcgYZHEkEzT5HAQfrdyMjrVHqSLTPJo=',
     'sha256-gXQRzOfEF9ICX1ARzegNXE7MR/gA6nlSg8mmiPpqMao='
   ],
   'style-src': ['self', 'unsafe-inline'],
