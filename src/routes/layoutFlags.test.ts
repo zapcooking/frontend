@@ -1,7 +1,7 @@
 /**
- * PUBLIC_CHEFFY_AUTO_MEMORY_ENABLED reaches the page as a string; the root
- * layout turns it on only for exactly 'true'. Missing or any other value: off.
- * wrangler.jsonc keeps it false in production and true for previews.
+ * These flags reach the page as strings; the root layout turns each on only
+ * for exactly 'true'. Missing or any other value: off. wrangler.jsonc keeps
+ * automatic memory off in production and on for previews, and Keepers on in both.
  */
 import { describe, it, expect, vi } from 'vitest';
 import { readFileSync } from 'node:fs';
@@ -42,5 +42,35 @@ describe('PUBLIC_CHEFFY_AUTO_MEMORY_ENABLED', () => {
     expect(src.indexOf('"PUBLIC_CHEFFY_AUTO_MEMORY_ENABLED": "true"')).toBeGreaterThan(
       src.indexOf('"preview"')
     );
+  });
+});
+
+describe('PUBLIC_KEEPERS_ENABLED', () => {
+  async function servedKeepers(value: string | undefined) {
+    env.PUBLIC_KEEPERS_ENABLED = value;
+    const data = (await (load as unknown as () => Promise<Record<string, string>>)()) ?? {};
+    // The layout's rule: `data.keepersEnabled === 'true'`.
+    return data.keepersEnabled === 'true';
+  }
+
+  it('on only for "true"', async () => {
+    expect(await servedKeepers('true')).toBe(true);
+    for (const v of [undefined, '', 'false', 'TRUE', '1', 'yes', ' true']) {
+      expect(await servedKeepers(v), String(v)).toBe(false);
+    }
+  });
+
+  it('wrangler.jsonc: on in production and previews, with the Sous Chef flag it needs', () => {
+    const src = readFileSync('wrangler.jsonc', 'utf8');
+    const preview = src.indexOf('"preview"');
+    for (const name of ['PUBLIC_KEEPERS_ENABLED', 'PUBLIC_SOUS_CHEF_COOK_ENABLED']) {
+      const found = [...src.matchAll(new RegExp(`"${name}":\\s*"(\\w+)"`, 'g'))];
+      expect(
+        found.map((m) => m[1]),
+        name
+      ).toEqual(['true', 'true']);
+      expect(found[0].index, name).toBeLessThan(preview);
+      expect(found[1].index, name).toBeGreaterThan(preview);
+    }
   });
 });

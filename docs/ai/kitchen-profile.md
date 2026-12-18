@@ -1,7 +1,8 @@
 # Cooking preferences (kitchen profile), beta
 
-Status: **behind `PUBLIC_KITCHEN_PROFILE_ENABLED`, off by default.** No environment sets
-it. Production model settings are unchanged.
+Status: **on in production and previews** (`PUBLIC_KITCHEN_PROFILE_ENABLED` is `"true"` in
+`wrangler.jsonc`). Where the variable is missing or has any other value, it is off.
+Automatic memory has its own flag and is off in production (see "Automatic memory").
 
 One small, editable profile shared by Cheffy, the Meal Planner and Nourish:
 
