@@ -8,12 +8,14 @@
  */
 
 /**
- * At most this many recipes per author (Nostr pubkey) in the opening of the
- * default recipe feed (/recipes). Set it to 3 to tighten the cap.
+ * At most this many recipes per author (Nostr pubkey) in each block of
+ * RECIPE_FEED_CAP_WINDOW cards in the default recipe feed (/recipes), from
+ * the top down. Over-cap recipes move to the next block; nothing is dropped.
+ * Set it to 3 to tighten the cap.
  */
 export const RECIPE_FEED_AUTHOR_CAP = 4;
 
-/** How many leading results the cap applies to. */
+/** The block size the cap applies to (every block, not just the first). */
 export const RECIPE_FEED_CAP_WINDOW = 20;
 
 export interface DiscoveryExclusion {
@@ -46,14 +48,7 @@ export interface DiscoveryExclusion {
  * Entries are matched by pubkey only. An entry that is not 64 hex characters
  * is ignored (and fails `exclusion.test.ts`).
  */
-export const DISCOVERY_EXCLUSIONS: readonly DiscoveryExclusion[] = [
-  {
-    // npub1ufmpper5zn5peh7pztseatd5uccylsxtphakkjlwqpsua5tfd86spdlm32
-    pubkey: 'e27610e47414e81cdfc112e19eadb4e6304fc0cb0dfb6b4bee0061ced16969f5',
-    reason:
-      'Temporary, pending review of source and permissions: reported as an unofficial ' +
-      'NYT Cooking archiver. On 2026-11-25 it authored 230 of the 500 newest recipes on ' +
-      'feed.zap.cooking, every one with an `r` tag on cooking.nytimes.com.',
-    since: '2026-11-25'
-  }
-];
+// Empty: no account is held out. A prolific author is spread through the
+// feed by RECIPE_FEED_AUTHOR_CAP instead. Add an entry only to remove an
+// account from discovery entirely.
+export const DISCOVERY_EXCLUSIONS: readonly DiscoveryExclusion[] = [];

@@ -84,12 +84,49 @@ describe('splitOpening', () => {
 });
 
 describe('arrangeFeed', () => {
-  it('follows a full opening with everything else, deferred recipes included', () => {
+  /** Every block of `window` cards, from the top. */
+  const blocks = (items: R[], window = 20) =>
+    Array.from({ length: Math.ceil(items.length / window) }, (_, i) =>
+      items.slice(i * window, (i + 1) * window)
+    );
+
+  it('caps every block of twenty, not just the first', () => {
+    const { visible } = arrangeFeed(DOMINATED, authorOf);
+    expect(visible.length).toBeGreaterThan(20);
+    for (const block of blocks(visible)) {
+      for (const author of new Set(block.map(authorOf))) {
+        expect(count(block, author)).toBeLessThanOrEqual(4);
+      }
+    }
+    // Uncapped, the second block would also be mostly one author.
+    expect(count(DOMINATED.slice(20, 40), 'D')).toBeGreaterThan(4);
+  });
+
+  it('holds over-cap recipes for later blocks while more can load', () => {
     const { visible, held } = arrangeFeed(DOMINATED, authorOf);
+    expect(held).toBeGreaterThan(0);
+    expect(visible.length + held).toBe(DOMINATED.length);
+  });
+
+  it('keeps the account in the feed: every recipe shows once the source is exhausted', () => {
+    const { visible, held } = arrangeFeed(DOMINATED, authorOf, { sourceExhausted: true });
     expect(held).toBe(0);
     expect(visible).toHaveLength(DOMINATED.length);
-    expect(count(visible.slice(0, 20), 'D')).toBe(4);
+    expect(new Set(ids(visible))).toEqual(new Set(ids(DOMINATED)));
     expect(count(visible, 'D')).toBe(count(DOMINATED, 'D'));
+    // Spread: four in the first block. Only after the other cooks run out does
+    // the rest of the dominant author's catalog follow, in one tail.
+    expect(count(visible.slice(0, 20), 'D')).toBe(4);
+    const tail = visible.slice(visible.findLastIndex((r) => r.author !== 'D') + 1);
+    expect(tail.length).toBeGreaterThan(0);
+    expect(tail.every((r) => r.author === 'D')).toBe(true);
+  });
+
+  it('keeps the ranking within each author', () => {
+    const { visible } = arrangeFeed(DOMINATED, authorOf, { sourceExhausted: true });
+    for (const author of 'Dabcdefghi') {
+      expect(ranksAscend(visible.filter((r) => r.author === author))).toBe(true);
+    }
   });
 
   it('shows a shorter opening when a small catalog cannot fill twenty slots', () => {
@@ -162,7 +199,27 @@ describe('the cap across page boundaries', () => {
     }
   });
 
-  it('never reshuffles what is already on screen once the opening is full', () => {
+  it('never reshuffles what is already on screen as more pages load', () => {
+    for (const pageSizes of [[25, 10], [5], [7], [3, 11, 2], [1]]) {
+      const steps = paginate(DOMINATED, pageSizes);
+      for (let i = 1; i < steps.length; i++) {
+        expect(ids(steps[i].slice(0, steps[i - 1].length))).toEqual(ids(steps[i - 1]));
+      }
+    }
+  });
+
+  it('caps every block at every step of load more, until the source runs out', () => {
+    for (const pageSizes of [[5], [7], [3, 11, 2], [1]]) {
+      // The last step is the exhausted one, where the held tail is released.
+      for (const visible of paginate(DOMINATED, pageSizes).slice(0, -1)) {
+        for (let at = 0; at < visible.length; at += 20) {
+          expect(count(visible.slice(at, at + 20), 'D')).toBeLessThanOrEqual(4);
+        }
+      }
+    }
+  });
+
+  it('keeps an existing order stable with a first page of 25', () => {
     const steps = paginate(DOMINATED, [25, 10]);
     for (let i = 1; i < steps.length; i++) {
       expect(ids(steps[i].slice(0, steps[i - 1].length))).toEqual(ids(steps[i - 1]));
