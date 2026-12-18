@@ -38,7 +38,8 @@ const manyRecords = [
 const browser = await playwright[process.env.BROWSER || 'chromium'].launch();
 let failed = 0;
 
-async function step(name, events, run) {
+// With no relay list, the app uses its default relays.
+async function step(name, events, run, relayLists = [relayList]) {
   const context = await browser.newContext({
     serviceWorkers: 'block',
     viewport: { width: 390, height: 844 }
@@ -51,15 +52,20 @@ async function step(name, events, run) {
     [me, Buffer.from(secret).toString('hex')]
   );
   // `silent`: connected, but the saved records never come.
-  const relays = { events, silent: false };
+  // `down`: hosts that stay silent about them. `refusing`: hosts that never have any.
+  const relays = { events, silent: false, down: [] };
+  const refusing = ['purplepag.es', 'nostr.wine'];
   await context.routeWebSocket(/.*/, (ws) => {
+    const host = new URL(ws.url()).host;
+    const stored = () => (refusing.includes(host) ? [] : relays.events);
     ws.onMessage((raw) => {
       const [type, id, ...filters] = JSON.parse(String(raw));
       if (type === 'EVENT') return ws.send(JSON.stringify(['OK', id.id, true, '']));
       if (type !== 'REQ') return;
-      if (relays.silent && filters.some((f) => f.kinds?.includes(30078))) return;
+      const silent = relays.silent || relays.down.includes(host);
+      if (silent && filters.some((f) => f.kinds?.includes(30078))) return;
       for (const f of filters) {
-        [relayList, ...relays.events]
+        [...relayLists, ...stored()]
           .filter((e) => f.kinds?.includes(e.kind) && f.authors?.includes(e.pubkey))
           .filter((e) => !f['#d'] || f['#d'].includes(e.tags[0][1]))
           .filter((e) => e.created_at <= (f.until ?? Infinity))
@@ -131,7 +137,29 @@ await Promise.all([
     await page.goto(`${BASE}/my-kitchen/grocery`);
     await shows(page, EMPTY);
     await hides(page, FAILED);
-  })
+  }),
+  step(
+    'default relays, both that store lists silent: not called empty',
+    manyRecords,
+    async (page, relays) => {
+      relays.down = ['nos.lol', 'relay.primal.net'];
+      await page.goto(`${BASE}/my-kitchen/grocery`);
+      await shows(page, FAILED);
+      await hides(page, EMPTY);
+    },
+    []
+  ),
+  step(
+    'default relays, new cook, one that stores lists silent: normal empty state',
+    [],
+    async (page, relays) => {
+      relays.down = ['nos.lol'];
+      await page.goto(`${BASE}/my-kitchen/grocery`);
+      await shows(page, EMPTY);
+      await hides(page, FAILED);
+    },
+    []
+  )
 ]);
 
 await browser.close();

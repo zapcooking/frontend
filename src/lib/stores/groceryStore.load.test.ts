@@ -43,7 +43,12 @@ class TestRelay {
   cap = 500;
   /** Connected, but never answers. */
   silent = false;
-  requests = 0;
+  /** Refuses saves. */
+  refuses = false;
+  /** Sends records after 1 second, and says it's finished after 5. */
+  slow = false;
+  /** Sends records, but never says it's finished. */
+  stalls = false;
   private server = new WebSocketServer({ port: 0, host: '127.0.0.1' });
 
   constructor() {
@@ -63,19 +68,31 @@ class TestRelay {
     if (this.silent) return;
     if (type === 'EVENT') {
       const event = id as StoredEvent;
+      if (this.refuses) {
+        socket.send(JSON.stringify(['OK', event.id, false, 'blocked: not allowed']));
+        return;
+      }
       this.events.push(event);
       socket.send(JSON.stringify(['OK', event.id, true, '']));
       return;
     }
     if (type !== 'REQ') return;
-    this.requests += 1;
     const found = this.events
       .filter((e) => !filter.kinds || filter.kinds.includes(e.kind))
       .filter((e) => filter.until === undefined || e.created_at <= filter.until)
       .sort((a, b) => b.created_at - a.created_at)
       .slice(0, Math.min(filter.limit ?? this.cap, this.cap));
-    for (const event of found) socket.send(JSON.stringify(['EVENT', id, event]));
-    socket.send(JSON.stringify(['EOSE', id]));
+    const sendFound = () => {
+      for (const event of found) socket.send(JSON.stringify(['EVENT', id, event]));
+    };
+    const finish = () => socket.send(JSON.stringify(['EOSE', id]));
+    if (this.slow) {
+      setTimeout(sendFound, 1000);
+      setTimeout(finish, 5000);
+    } else {
+      sendFound();
+      if (!this.stalls) finish();
+    }
   }
 }
 
@@ -290,4 +307,78 @@ it('shows the normal empty state for an account with no lists', async () => {
   await groceryStore.load();
   expect(state()).toMatchObject({ lists: [], initialized: true, loading: false, error: null });
   expect(state().loadFailed).toBeFalsy();
+});
+
+describe('when two of the four write relays never store lists', () => {
+  async function setup() {
+    const [storeA, storeB, emptyA, emptyB] = await signIn(4);
+    storeA.events = [listEvent('dinner', T0)];
+    storeB.events = [listEvent('dinner', T0)];
+    void emptyA;
+    void emptyB;
+    return { storeA, storeB };
+  }
+  it('first load while both storing relays are silent', async () => {
+    const { storeA, storeB } = await setup();
+    storeA.silent = storeB.silent = true;
+    await withoutWaiting(() => groceryStore.load());
+    expect({ ids: ids(), init: state().initialized, failed: state().loadFailed }).toEqual({
+      ids: [],
+      init: false,
+      failed: true
+    });
+  });
+  it('reload while both storing relays are silent', async () => {
+    const { storeA, storeB } = await setup();
+    await groceryStore.load();
+    expect(ids()).toEqual(['dinner']);
+    storeA.silent = storeB.silent = true;
+    await withoutWaiting(() => groceryStore.load());
+    expect({ ids: ids(), failed: state().loadFailed }).toEqual({ ids: ['dinner'], failed: true });
+  });
+  it('control: one storing relay answers', async () => {
+    const { storeA } = await setup();
+    storeA.silent = true;
+    await withoutWaiting(() => groceryStore.load());
+    expect(ids()).toEqual(['dinner']);
+  });
+});
+
+it('never clears saved lists when no relay that answered has any records', async () => {
+  const [storing, empty] = await signIn(2);
+  storing.events = [listEvent('a', T0)];
+  await groceryStore.load();
+  // Even when every relay answers.
+  storing.events = [];
+  empty.events = [];
+  await groceryStore.load();
+  expect(ids()).toEqual(['a']);
+  expect(state().loadFailed).toBe(true);
+});
+
+it('waits for a slow relay once it starts sending records the others lack', async () => {
+  const [, , slow] = await signIn(3);
+  slow.events = [listEvent('a', T0), listEvent('b', T0 + 1)];
+  slow.slow = true;
+  await withoutWaiting(() => groceryStore.load());
+  expect(ids()).toEqual(['a', 'b']);
+  expect(state()).toMatchObject({ loadFailed: false, initialized: true });
+});
+
+it('lets a new cook carry on when their first list could not be saved', async () => {
+  const [relay] = await signIn();
+  relay.refuses = true;
+  const made = await groceryStore.addList('First list');
+  await groceryStore.load();
+  expect(ids()).toEqual([made.id]);
+  expect(state()).toMatchObject({ loadFailed: false, initialized: true });
+});
+
+it('shows lists from a relay that stops partway, with the notice', async () => {
+  const [relay] = await signIn();
+  relay.events = [listEvent('a', T0)];
+  relay.stalls = true;
+  await withoutWaiting(() => groceryStore.load());
+  expect(ids()).toEqual(['a']);
+  expect(state()).toMatchObject({ loadFailed: true, initialized: false });
 });

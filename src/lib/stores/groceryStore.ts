@@ -266,7 +266,11 @@ function createGroceryStore() {
       update(s => ({ ...s, loading: true, error: null }));
       const before = new Set(get({ subscribe }).lists.map((list) => list.id));
 
-      let result: Awaited<ReturnType<typeof fetchGroceryLists>> = { lists: [], complete: false };
+      let result: Awaited<ReturnType<typeof fetchGroceryLists>> = {
+        lists: [],
+        complete: false,
+        foundRecords: false
+      };
       try {
         result = await fetchGroceryLists();
       } catch (error) {
@@ -276,12 +280,16 @@ function createGroceryStore() {
       if (get(userPublickey) !== pubkey) return;
 
       const found = result.lists.map((entry) => entry.list);
+      // A saved list is on screen, so relays holding nothing at all from this
+      // cook aren't the ones that store it.
+      const contradicted = !result.foundRecords && [...before].some((id) => !unsaved.has(id));
+      const complete = result.complete && !contradicted;
       update(s => ({
         ...s,
-        lists: mergeLoaded(s.lists, found, before, result.complete),
+        lists: mergeLoaded(s.lists, found, before, complete),
         loading: false,
-        initialized: s.initialized || result.complete,
-        loadFailed: !result.complete
+        initialized: s.initialized || complete,
+        loadFailed: !complete
       }));
     },
 

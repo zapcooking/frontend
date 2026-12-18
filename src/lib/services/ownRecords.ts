@@ -15,6 +15,8 @@ import {
   type NDKFilter,
   type NDKRelay
 } from '@nostr-dev-kit/ndk';
+import { standardRelays } from '$lib/consts';
+import { NON_LIST_RELAYS, outboxKey } from '$lib/outboxRelays';
 import { getOutboxRelays } from '$lib/relayListCache';
 
 /** Asked for per page. Relays may send fewer. */
@@ -31,11 +33,47 @@ const DOWN_GRACE_MS = 1000;
 export interface OwnRecords {
   /** The newest version of each record found, even when the read isn't complete. */
   events: NDKEvent[];
-  /**
-   * True when at least half the cook's write relays were read to the end.
-   * Apps save to all of them, so any one of them should hold everything.
-   */
+  /** Whether that is all of them. See `isComplete`. */
   complete: boolean;
+}
+
+/** How far one write relay has been read. */
+export interface RelayRead {
+  url: string;
+  /** Read all the way back. */
+  done: boolean;
+  /** It sent at least one of the cook's records. */
+  found: boolean;
+}
+
+/** Refuse these records, so having none proves nothing. nostr.wine takes them from paying members. */
+const REFUSE = new Set(NON_LIST_RELAYS.map(outboxKey));
+/** The app's default relays that do store them. */
+const STORE = new Set(standardRelays.map(outboxKey).filter((url) => !REFUSE.has(url)));
+
+/**
+ * Can these reads be trusted to have found every record?
+ *
+ * Apps save to all of the cook's write relays, so one relay that stores them
+ * should hold everything. But some relays refuse these records, and they
+ * answer "nothing" just like a relay whose cook has none.
+ *
+ * - Records were found: a relay that has none evidently doesn't store them, so
+ *   it doesn't count. Half of the rest must be read to the end.
+ * - Nothing was found: more than half must say so, or exactly half when one of
+ *   them is a default relay known to store these records.
+ */
+export function isComplete(reads: readonly RelayRead[]): boolean {
+  const mayStore = reads.filter((r) => r.found || !REFUSE.has(outboxKey(r.url)));
+  if (mayStore.some((r) => r.found)) {
+    const counted = mayStore.filter((r) => r.found || !r.done);
+    const done = counted.filter((r) => r.done);
+    return done.length > 0 && done.length * 2 >= counted.length;
+  }
+  const counted = mayStore.length ? mayStore : reads;
+  const done = counted.filter((r) => r.done);
+  if (done.length * 2 > counted.length) return true;
+  return done.length * 2 === counted.length && done.some((r) => STORE.has(outboxKey(r.url)));
 }
 
 function isNewer(a: NDKEvent, b: NDKEvent | undefined): boolean {
@@ -50,7 +88,8 @@ function readPage(
   ndk: NDK,
   relay: NDKRelay,
   filter: NDKFilter,
-  signal: AbortSignal
+  signal: AbortSignal,
+  onEvent: (event: NDKEvent) => void
 ): Promise<NDKEvent[] | null> {
   return new Promise((resolve) => {
     const events: NDKEvent[] = [];
@@ -75,6 +114,7 @@ function readPage(
       clearTimeout(timer);
       timer = setTimeout(stop, SILENT_MS);
       events.push(event);
+      onEvent(event);
     });
     sub.on('eose', () => finish(events));
     sub.on('closed', stop);
@@ -104,15 +144,22 @@ export async function readOwnRecords(ndk: NDK, pubkey: string, kind: number): Pr
   }
 
   /** True when the relay was read all the way back. */
-  async function readAll(relay: NDKRelay): Promise<boolean> {
+  async function readAll(relay: NDKRelay, read: RelayRead): Promise<boolean> {
     if (!(await connected(relay))) return false;
     const seen = new Set<string>();
+    // As each one arrives, so a page that never finishes still counts.
+    const keep = (event: NDKEvent) => {
+      if (event.pubkey !== pubkey) return;
+      read.found = true;
+      const d = event.tags.find((t) => t[0] === 'd')?.[1];
+      if (d && isNewer(event, newest.get(d))) newest.set(d, event);
+    };
     let largest = 0;
     let until: number | undefined;
     for (let page = 0; page < MAX_PAGES; page++) {
       const filter: NDKFilter = { kinds: [kind], authors: [pubkey], limit: PAGE_SIZE };
       if (until !== undefined) filter.until = until;
-      const events = await readPage(ndk, relay, filter, signal);
+      const events = await readPage(ndk, relay, filter, signal, keep);
       if (!events) return false;
       if (!events.length) return true;
 
@@ -120,11 +167,8 @@ export async function readOwnRecords(ndk: NDK, pubkey: string, kind: number): Pr
       let foundNew = false;
       for (const event of events) {
         oldest = Math.min(oldest, event.created_at ?? 0);
-        if (seen.has(event.id)) continue;
+        if (!seen.has(event.id)) foundNew = true;
         seen.add(event.id);
-        foundNew = true;
-        const d = event.tags.find((t) => t[0] === 'd')?.[1];
-        if (d && event.pubkey === pubkey && isNewer(event, newest.get(d))) newest.set(d, event);
       }
       // A smaller page than the relay is able to send is its last.
       if (events.length < largest) return true;
@@ -136,23 +180,32 @@ export async function readOwnRecords(ndk: NDK, pubkey: string, kind: number): Pr
     return false;
   }
 
-  let read = 0;
+  const reads = relays.map((relay) => ({ url: relay.url, done: false, found: false }));
   await new Promise<void>((resolve) => {
     const pending = new Set(relays);
-    for (const relay of relays) {
-      void readAll(relay)
+    let grace: ReturnType<typeof setTimeout> | undefined;
+    const check = () => {
+      if (!pending.size) return resolve();
+      if (grace || !isComplete(reads)) return;
+      // Enough is known. Give the rest a moment, then look again: one of them
+      // may have started sending records since.
+      const wait = [...pending].some(isConnected) ? SLOW_GRACE_MS : DOWN_GRACE_MS;
+      grace = setTimeout(() => {
+        grace = undefined;
+        if (isComplete(reads)) resolve();
+      }, wait);
+    };
+    relays.forEach((relay, i) => {
+      void readAll(relay, reads[i])
         .catch(() => false)
-        .then((ok) => {
+        .then((done) => {
+          reads[i].done = done;
           pending.delete(relay);
-          if (ok) read += 1;
-          if (!pending.size) resolve();
-          else if (read * 2 >= relays.length) {
-            setTimeout(resolve, [...pending].some(isConnected) ? SLOW_GRACE_MS : DOWN_GRACE_MS);
-          }
+          check();
         });
-    }
+    });
   });
-  const result = { events: [...newest.values()], complete: read > 0 && read * 2 >= relays.length };
+  const result = { events: [...newest.values()], complete: isComplete(reads) };
   stopped.abort();
   return result;
 }

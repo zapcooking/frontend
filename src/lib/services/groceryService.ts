@@ -289,6 +289,8 @@ export interface GroceryListsResult {
   lists: GroceryListEvent[];
   /** False when relays didn't answer well enough to say these are all of them. */
   complete: boolean;
+  /** False when no relay had anything saved by this cook, of any sort. */
+  foundRecords: boolean;
 }
 
 /**
@@ -299,7 +301,7 @@ export async function fetchGroceryLists(): Promise<GroceryListsResult> {
   const ndkInstance = get(ndk);
 
   if (!browser || !pubkey || !ndkInstance) {
-    return { lists: [], complete: false };
+    return { lists: [], complete: false, foundRecords: false };
   }
 
   await ndkReady;
@@ -317,7 +319,7 @@ export async function fetchGroceryLists(): Promise<GroceryListsResult> {
 
   lists.sort((a, b) => b.list.updatedAt - a.list.updatedAt);
   console.log(`[GroceryService] Fetched ${lists.length} grocery lists`, { complete });
-  return { lists, complete };
+  return { lists, complete, foundRecords: events.length > 0 };
 }
 
 /**
