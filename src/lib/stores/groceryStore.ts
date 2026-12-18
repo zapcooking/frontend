@@ -31,9 +31,11 @@ import { groceryConsolidationKey } from '$lib/grocery/consolidation';
 import {
   applySnapshotToList,
   dropStaleSourcesFromList,
+  liveMealPlanSourceKeys,
   mergeRequirementsIntoList,
   movePantryCoveredToList,
   removeGroceryItemFromList,
+  removedMealPlanSourceKeys,
   returnOverrideToPantry,
   syncListWithPlan,
   type GrocerySnapshot,
@@ -122,6 +124,26 @@ function createGroceryStore() {
   let pubkeyUnsubscribe: (() => void) | null = null;
 
   const tracker = createSaveTracker();
+
+  // Dinner changes: a load in progress, and meals taken off a plan before the lists were loaded.
+  let loading: Promise<void> | null = null;
+  const removedEarly = new Map<string, { plan: MealPlan; removed: Set<string> }>();
+  let earlySync: Promise<void> = Promise.resolve();
+
+  function dropRemoved(weekId: string, plan: MealPlan, removed: ReadonlySet<string>): void {
+    update((s) => {
+      let changed = false;
+      const lists = s.lists.map((list) => {
+        if (list.sourceWeekId !== weekId) return list;
+        const synced = syncListWithPlan(toSnapshot(list), plan, removed);
+        if (!synced) return list;
+        changed = true;
+        scheduleSave(list.id);
+        return fromSnapshot(synced, list);
+      });
+      return changed ? { ...s, lists } : s;
+    });
+  }
 
   /** One save. With Dinner changes on, it's always dated after the version it replaces. */
   function publish(list: GroceryList): Promise<void> {
@@ -251,6 +273,18 @@ function createGroceryStore() {
      * Load all grocery lists from Nostr
      */
     async load(): Promise<void> {
+      if (!get(dinnerChangesFlag)) return this.fetchLists();
+      // A second fetch finishing later would undo what the first one's lists were edited to.
+      if (!loading) {
+        const started = this.fetchLists().finally(() => {
+          if (loading === started) loading = null;
+        });
+        loading = started;
+      }
+      return loading;
+    },
+
+    async fetchLists(): Promise<void> {
       if (!browser) return;
 
       const pubkey = get(userPublickey);
@@ -783,20 +817,36 @@ function createGroceryStore() {
 
     /**
      * Recalculate recipe-derived quantities after the meal plan changes.
-     * Manual items are not touched.
+     * Manual items are not touched. With Dinner changes on, only the meals
+     * the edit took off the plan (`before`) lose their items, so opening a
+     * list, with no edit behind it, removes nothing.
      */
-    syncMealPlanSources(weekId: string, plan: MealPlan): void {
+    syncMealPlanSources(weekId: string, plan: MealPlan, before?: MealPlan): void {
+      if (get(dinnerChangesFlag)) {
+        const removed = before ? removedMealPlanSourceKeys(before, plan) : new Set<string>();
+        const early = removedEarly.get(weekId);
+        if (get({ subscribe }).initialized) {
+          if (removed.size) dropRemoved(weekId, plan, removed);
+          return;
+        }
+        if (!removed.size && !early) return;
+        // The lists aren't loaded yet, so load them and then drop what this edit removed.
+        const all = new Set([...(early?.removed ?? []), ...removed]);
+        for (const key of liveMealPlanSourceKeys(plan)) all.delete(key);
+        removedEarly.set(weekId, { plan, removed: all });
+        if (!early) {
+          earlySync = this.load().then(() => {
+            const waiting = removedEarly.get(weekId);
+            removedEarly.delete(weekId);
+            if (waiting) dropRemoved(weekId, waiting.plan, waiting.removed);
+          });
+        }
+        return;
+      }
       update((s) => {
         let changed = false;
         const lists = s.lists.map((list) => {
           if (list.sourceWeekId !== weekId) return list;
-          if (get(dinnerChangesFlag)) {
-            const synced = syncListWithPlan(toSnapshot(list), plan);
-            if (!synced) return list;
-            changed = true;
-            scheduleSave(list.id);
-            return fromSnapshot(synced, list);
-          }
           const next = fromSnapshot(dropStaleSourcesFromList(toSnapshot(list), plan), list);
           changed = true;
           scheduleSave(list.id);
@@ -807,6 +857,9 @@ function createGroceryStore() {
     },
 
     // ── Dinner changes ──
+
+    /** Waits for planner edits made before the lists were loaded to reach them. */
+    settleSync: (): Promise<void> => earlySync,
 
     /** Save any pending edit to this list now. False when it couldn't be saved. */
     async settle(listId: string): Promise<boolean> {
@@ -850,6 +903,9 @@ function createGroceryStore() {
       clearAllTimers();
       pendingSaves.clear();
       tracker.clear();
+      loading = null;
+      removedEarly.clear();
+      earlySync = Promise.resolve();
       set({
         lists: [],
         loading: false,
@@ -879,8 +935,8 @@ function createGroceryStore() {
         }
       });
 
-      registerMealPlanGrocerySync((weekId, plan) => {
-        this.syncMealPlanSources(weekId, plan);
+      registerMealPlanGrocerySync((weekId, plan, before) => {
+        this.syncMealPlanSources(weekId, plan, before);
       });
     },
 

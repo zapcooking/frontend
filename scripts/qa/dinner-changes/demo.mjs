@@ -154,6 +154,7 @@ const LIST = 'grocery-qa1';
 
 let events = [];
 let silent = false; // relays accept the request for our own lists but never answer
+let silentAfterRefusal = false;
 let refuse = null; // refuse publishes with this d tag prefix
 const published = [];
 // Each reset is dated after the last step: the browser remembers versions it has seen, and the app
@@ -186,7 +187,7 @@ function reset() {
       seededAt
     )
   ];
-  silent = false;
+  silent = silentAfterRefusal = false;
   refuse = null;
   published.length = 0;
 }
@@ -254,6 +255,7 @@ await ctx.routeWebSocket(/^wss?:\/\//, (ws) => {
     } else if (msg[0] === 'EVENT') {
       const ev = msg[1];
       if (refuse && tagOf(ev)?.startsWith(refuse)) {
+        silent ||= silentAfterRefusal;
         ws.send(JSON.stringify(['OK', ev.id, false, 'blocked: QA']));
         return;
       }
@@ -518,6 +520,45 @@ if (FLAG_OFF) {
       .waitFor();
   });
 
+  await step('13 groceries refused, closed, Thursday edited, list opened: rows stay', async () => {
+    await toReview();
+    await modal.getByRole('checkbox', { name: 'Remove Harissa, 2 tbsp' }).uncheck();
+    refuse = 'grocery-';
+    await button('Change dinner and update 5 groceries').click();
+    await says('Tuesday’s dinner is changed, but your groceries weren’t updated.');
+    await button('Close').click();
+    await modal.waitFor({ state: 'detached' });
+    refuse = null;
+    // A fresh page, so this edit is made before the grocery lists are loaded.
+    await openSlot('Thursday Dinner');
+    await page.getByRole('button', { name: 'Remove from slot' }).click();
+    const saved = () => ownSaves().some((e) => tagOf(e) === LIST);
+    for (let i = 0; i < 60 && !saved(); i++) await page.waitForTimeout(250);
+    check(saved(), 'Thursday’s groceries were not updated');
+    for (let i = 0; i < 2; i++) {
+      await page.goto(`${BASE}/my-kitchen/grocery/qa1`);
+      await page.getByText('Harissa').first().waitFor({ timeout: 25000 });
+      await page.waitForTimeout(3000); // longer than the store's save delay
+      const shown = payload(LIST).items.map((x) => `${x.name} ${x.quantity}`);
+      check(shown.join() === 'Onions 2,Cod 1 lb,Harissa 2 tbsp,Coffee 1 bag', shown.join());
+    }
+    await shot('9-rows-stay');
+  });
+
+  await step('13 the save can’t be confirmed: says so, then Try again finds out', async () => {
+    await toReview();
+    refuse = 'mealplan-';
+    silentAfterRefusal = true;
+    await button('Change dinner and update 6 groceries').click();
+    await says('Couldn’t confirm that Tuesday’s dinner was saved. Try again to check.');
+    check(!/Nothing was changed/.test(await modalText()), await modalText());
+    await shot('10-unconfirmed');
+    refuse = null;
+    silent = silentAfterRefusal = false;
+    await button('Try again').click();
+    await says('Tuesday’s dinner is changed, and 6 groceries are updated.');
+  });
+
   await step('14 a double tap saves once', async () => {
     await toReview();
     await button('Change dinner and update 6 groceries').dblclick();
@@ -530,10 +571,7 @@ if (FLAG_OFF) {
     await button('Choose my own').click();
     await page.getByRole('tab', { name: 'Published' }).click();
     await page.getByRole('option', { name: /My Beef Stew/ }).click({ timeout: 25000 });
-    await page
-      .getByRole('button', { name: /^(Add|Choose|Select|Use)( recipe)?/ })
-      .last()
-      .click();
+    await page.getByRole('button', { name: 'Choose', exact: true }).last().click();
     await says('Nothing changes until you approve it.');
     check(!(await picks()).includes(week), 'pick before saving: ' + (await picks()));
     await button('Change dinner only').click();

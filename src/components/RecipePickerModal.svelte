@@ -32,6 +32,7 @@
   import { recipeTotalMinutes } from '$lib/kitchenProfile/recipeMinutes';
 
   export let open = false;
+  export let selectLabel = 'Add to slot';
 
   const dispatch = createEventDispatcher<{
     close: void;
@@ -370,7 +371,7 @@
               on:click={confirmSelection}
               class="px-4 py-2 rounded-full text-sm font-medium text-on-action bg-gradient-to-r from-action to-action hover:from-action-hover hover:to-action-hover transition-all disabled:opacity-50 disabled:cursor-not-allowed"
             >
-              Add to slot
+              {selectLabel}
             </button>
           </div>
         </div>

@@ -27,6 +27,7 @@ async function exclusive<T>(name: string, run: () => Promise<T>): Promise<T> {
 export function dinnerChangeDeps(): DinnerChangeDeps {
   return {
     account: () => get(userPublickey) || '',
+    settleSync: () => groceryStore.settleSync(),
     settlePlan: (weekId) => plannerStore.settle(weekId),
     settleList: (listId) => groceryStore.settle(listId),
     hasUnsavedEdit: (weekId, listId) =>

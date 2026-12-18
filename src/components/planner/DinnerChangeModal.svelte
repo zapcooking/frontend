@@ -37,10 +37,12 @@
     UNREADABLE,
     dinnerName,
     groceryCount,
+    progressAfter,
     resultText,
     rowLabel,
     rowText,
-    stayingText
+    stayingText,
+    type Progress
   } from '$lib/mealplan/dinnerChange/copy';
   import { scalingMessage } from '$lib/mealplan/ketoDraft/approval';
   import type { MealPlanDayKey, MealSlot } from '$lib/mealplan/schema';
@@ -85,6 +87,7 @@
   // ── Step 1 ──
   let ask = '';
   let request: KeeperRequest | null = null;
+  let anyKeepers = false;
   let savedKeepers = 0;
   let mine: KeeperLookup | null = null;
   let others: FoundRecipe[] | null = null;
@@ -99,12 +102,9 @@
     mine = null;
     others = null;
     request = parseDinnerRequest(ask, get(activeKitchenProfile), day);
-    const found = findSuggestions(
-      $keepersFlag ? refreshKeepers() : [],
-      request,
-      plan,
-      keeperDeps(get(ndk), account)
-    );
+    const keepers = $keepersFlag ? refreshKeepers() : [];
+    anyKeepers = keepers.length > 0;
+    const found = findSuggestions(keepers, request, plan, keeperDeps(get(ndk), account));
     savedKeepers = found.saved;
     void found.keepers.then((r) => current() && (mine = r));
     void found.others
@@ -116,7 +116,9 @@
   }
 
   function keepersHeading(r: KeeperLookup, total: number): string {
-    if (!total) return 'No other Keepers to suggest.';
+    if (!total) {
+      return anyKeepers ? 'No other Keepers to suggest.' : 'You haven’t saved any Keepers yet.';
+    }
     if (r.matches.length) return 'Your Keepers';
     return r.notLoaded === total
       ? 'Couldn’t load your Keepers right now.'
@@ -124,7 +126,7 @@
   }
 
   const timeText = (minutes: number | null) =>
-    minutes === null ? 'Its total time isn’t stated.' : `It takes ${minutesText(minutes)}.`;
+    minutes === null ? 'Its total time isn’t clear.' : `It takes ${minutesText(minutes)}.`;
 
   // ── Step 2 ──
   let pick: Pick | null = null;
@@ -136,8 +138,9 @@
   /** The last attempt didn't finish; `Try again` repeats it. */
   let failure = '';
   let lastOn: ReadonlySet<string> = new Set();
-  /** An earlier attempt saved the dinner, so only groceries are left. */
-  let dinnerSaved = false;
+  /** What earlier attempts saved, or may have. */
+  let progress: Progress = 'none';
+  $: dinnerSaved = progress === 'dinner-saved' || progress === 'groceries-unsure';
   let doneText = '';
   let doneListId: string | null = null;
   let headingEl: HTMLElement | null = null;
@@ -193,7 +196,7 @@
       return;
     }
     notice = sameDinner(review.replaced, currentDinner) ? '' : REVIEW_CHANGED;
-    dinnerSaved = review.dinnerSaved;
+    progress = review.dinnerSaved ? 'dinner-saved' : 'none';
     on = rowsOnAtStart(review);
     step = 'review';
     void focusHeading();
@@ -221,13 +224,19 @@
         review: reviewed,
         on: lastOn,
         onDinnerSaved: () => {
-          dinnerSaved = true;
+          if (progress !== 'groceries-unsure') progress = 'dinner-saved';
           updatePicks();
         }
       });
     } catch (err) {
       console.error('[Dinner changes] Approval failed', err);
-      result = { status: dinnerSaved ? 'groceries-not-saved' : 'unconfirmed' };
+      // It may have stopped after a save.
+      result = {
+        status:
+          progress === 'dinner-saved' || progress === 'groceries-unsure'
+            ? 'groceries-unconfirmed'
+            : 'dinner-unconfirmed'
+      };
     }
     saving = false;
     if (closed) return;
@@ -237,7 +246,7 @@
       case 'changed':
         on = carryChoices(reviewed, on, result.review);
         review = result.review;
-        dinnerSaved = review.dinnerSaved;
+        progress = review.dinnerSaved ? 'dinner-saved' : 'none';
         notice = REVIEW_CHANGED;
         return focusHeading();
       case 'saved':
@@ -246,7 +255,8 @@
         step = 'done';
         return focusHeading();
       default:
-        failure = resultText(reviewed, result, dinnerSaved);
+        failure = resultText(reviewed, result, progress);
+        progress = progressAfter(progress, result.status);
     }
   }
 
@@ -401,7 +411,7 @@
     {:else if step === 'review' && review}
       <div bind:this={headingEl} tabindex="-1" class="flex flex-col gap-1 outline-none">
         {#if notice}<p role="alert" class="font-semibold">{notice}</p>{/if}
-        {#if !dinnerSaved}<p>Nothing changes until you approve it.</p>{/if}
+        {#if progress === 'none'}<p>Nothing changes until you approve it.</p>{/if}
       </div>
 
       <section
@@ -492,7 +502,7 @@
       {#if failure}<p role="alert" class="font-semibold">{failure}</p>{/if}
       <div class="flex flex-wrap justify-end gap-2" data-testid="dinner-change-actions">
         <Button primary={false} disabled={saving} on:click={close}
-          >{dinnerSaved ? 'Close' : 'Cancel'}</Button
+          >{progress === 'none' ? 'Cancel' : 'Close'}</Button
         >
         {#if failure}
           <Button primary disabled={saving} on:click={() => save(lastOn)}>Try again</Button>
@@ -527,6 +537,7 @@
 
 <RecipePickerModal
   open={pickerOpen}
+  selectLabel="Choose"
   on:close={() => (pickerOpen = false)}
   on:select={(e) => {
     pickerOpen = false;
