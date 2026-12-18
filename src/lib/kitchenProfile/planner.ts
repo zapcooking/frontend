@@ -108,3 +108,22 @@ export function plannerFieldsFromProfile(
   if (defaults.pantryFirst && !form.manualUsePantry) out.push('pantryRanking');
   return out;
 }
+
+/**
+ * One line for the plan preview when saved preferences shaped the plan:
+ * "Planned for 4 · Weeknight dinners under 30 min." Only fields still
+ * coming from the preferences (a value the cook changed for this plan is
+ * theirs, not the profile's). Null when none did.
+ */
+export function plannerProfileSummary(
+  hints: readonly PlannerProfileHint[],
+  form: { servings: unknown; maxMinutes: unknown }
+): string | null {
+  const parts: string[] = [];
+  const text = (v: unknown) => (v == null ? '' : String(v).trim());
+  if (hints.includes('servings') && text(form.servings)) parts.push(`Planned for ${text(form.servings)}`);
+  if (hints.includes('maxMinutes') && text(form.maxMinutes)) {
+    parts.push(`Weeknight dinners under ${text(form.maxMinutes)} min`);
+  }
+  return parts.length ? `${parts.join(' · ')}.` : null;
+}
