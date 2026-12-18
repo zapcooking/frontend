@@ -277,68 +277,82 @@ export function applySnapshotToList(list: SnapshotList, snapshot: GrocerySnapsho
   };
 }
 
+/** Fold new sources into a recipe row and recombine its quantity. */
+function mergeSourcesIntoItem(
+  existing: SnapshotListItem,
+  req: GroceryRequirement,
+  added: GroceryItemSource[]
+): SnapshotListItem {
+  const sourceMap = new Map((existing.sources || []).map((s) => [grocerySourceKey(s), s]));
+  for (const source of added) sourceMap.set(grocerySourceKey(source), source);
+  const sources = [...sourceMap.values()];
+  const recombined = recombineFromSources(req.name, req.normalizedName, sources, req.category);
+  return {
+    ...existing,
+    name: recombined.name,
+    quantity: recombined.quantity,
+    unit: recombined.unit,
+    category: recombined.category,
+    sources,
+    recipeId: sources[0]?.recipeId,
+    origin: 'recipe',
+    pantryOverride: existing.pantryOverride || req.pantryOverride,
+    checked: shouldPreserveChecked(existing, {
+      quantity: recombined.quantity,
+      unit: recombined.unit,
+      sources
+    })
+  };
+}
+
 /**
- * Merge recipe requirements into a list without dropping unrelated
- * recipe items. Same occurrence+recipe sources replace rather than add.
+ * Merge recipe requirements into a list. Never removes a row, even when
+ * several share an ingredient name. Same occurrence+recipe sources
+ * replace rather than add.
+ *
+ * A recipe row without `sources` (older lists, or lists saved by Android)
+ * can't be recombined: its quantity would be recalculated from the new
+ * recipe alone. It is left as is and the requirement gets its own row.
  */
 export function mergeRequirementsIntoList(
   list: SnapshotList,
   requirements: GroceryRequirement[],
   pantryCovered: GroceryRequirement[] = []
 ): SnapshotList {
-  const items = [...list.items];
-  const recipeItems = items.filter((item) => !isManualGroceryItem(item));
-  const manual = items.filter((item) => isManualGroceryItem(item));
-  const byKey = new Map(recipeItems.map((item) => [recipeItemKey(item), item]));
-  // A list can hold two rows for one ingredient; the map keeps the last, so carry the others.
-  const duplicates = recipeItems.filter((item) => byKey.get(recipeItemKey(item)) !== item);
+  const nextRecipe = list.items.filter((item) => !isManualGroceryItem(item));
+  const manual = list.items.filter((item) => isManualGroceryItem(item));
 
   for (const req of requirements) {
-    const existing = byKey.get(req.normalizedName);
-    if (!existing) {
-      const created = itemFromRequirement(req);
-      byKey.set(req.normalizedName, created);
+    const targets = nextRecipe.filter(
+      (item) => item.sources?.length && recipeItemKey(item) === req.normalizedName
+    );
+    if (!targets.length || !req.sources.length) {
+      nextRecipe.push(itemFromRequirement(req));
       continue;
     }
-    const sourceMap = new Map(
-      (existing.sources || []).map((s) => [grocerySourceKey(s), s])
-    );
+    // Update a source in the row that already holds it, so re-adding a
+    // recipe can't count it twice when two rows share a name.
+    const addedByRow = new Map<SnapshotListItem, GroceryItemSource[]>();
     for (const source of req.sources) {
-      sourceMap.set(grocerySourceKey(source), source);
+      const key = grocerySourceKey(source);
+      const target =
+        targets.find((item) => item.sources?.some((s) => grocerySourceKey(s) === key)) ||
+        targets[0];
+      addedByRow.set(target, [...(addedByRow.get(target) || []), source]);
     }
-    const sources = [...sourceMap.values()];
-    const recombined = recombineFromSources(
-      req.name,
-      req.normalizedName,
-      sources,
-      req.category
-    );
-    byKey.set(req.normalizedName, {
-      ...existing,
-      name: recombined.name,
-      quantity: recombined.quantity,
-      unit: recombined.unit,
-      category: recombined.category,
-      sources,
-      recipeId: sources[0]?.recipeId,
-      origin: 'recipe',
-      pantryOverride: existing.pantryOverride || req.pantryOverride,
-      checked: shouldPreserveChecked(existing, {
-        quantity: recombined.quantity,
-        unit: recombined.unit,
-        sources
-      })
-    });
+    for (const [target, added] of addedByRow) {
+      nextRecipe[nextRecipe.indexOf(target)] = mergeSourcesIntoItem(target, req, added);
+    }
   }
 
+  const keysOnList = new Set(nextRecipe.map(recipeItemKey));
   const covered = [...(list.pantryCovered || [])];
   for (const item of pantryCovered) {
-    const alreadyOnList = byKey.has(item.normalizedName);
+    const alreadyOnList = keysOnList.has(item.normalizedName);
     const alreadyCovered = covered.some((c) => c.normalizedName === item.normalizedName);
     if (!alreadyOnList && !alreadyCovered) covered.push(item);
   }
 
-  const nextRecipe = [...duplicates, ...byKey.values()];
   const recipeLinks = [
     ...new Set([
       ...list.recipeLinks,
@@ -563,9 +577,10 @@ export function movePantryCoveredToList(
     []
   );
 
+  // Rows the merge didn't touch keep their identity, so this skips other
+  // rows with the same name.
   const added =
-    merged.items.find((item) => (item.normalizedName || groceryConsolidationKey(item.name)) === key) ||
-    null;
+    merged.items.find((item) => !list.items.includes(item) && recipeItemKey(item) === key) || null;
 
   return { list: { ...merged, pantryOverrides: overrides }, added };
 }
