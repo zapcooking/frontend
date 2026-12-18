@@ -66,6 +66,9 @@ describe('"What Cheffy remembers" copy', () => {
     );
     expect(learnedFrom({ source: 'preferences', on: '2026-12-14' })).toMatch(/^You set this in Preferences/);
     expect(learnedFrom({ source: 'suggestion', on: '2026-12-14' })).toMatch(/your own weeknight dinner picks/);
+    expect(learnedFrom({ source: 'cheffy-auto', on: '2026-12-14' })).toMatch(
+      /^You told Cheffy on .*remembered it automatically\. The chat itself isn't kept\.$/
+    );
     expect(learnedFrom(undefined)).toMatch(/^Saved before/);
   });
 

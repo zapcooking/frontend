@@ -201,9 +201,20 @@ export class AuthManager {
   // session's own signer (see getSignerSwap).
   private signerSwap: { signer: unknown; depth: number } | null = null;
 
+  // Settles when the restore of the stored session (started by the
+  // constructor) has finished, signed in or not. `$userPublickey` is seeded
+  // from localStorage before this, so it can't tell "restoring" from
+  // "signed in"; code that needs the signer waits on this instead.
+  private restored: Promise<void>;
+
   constructor(ndk: any) {
     this.ndk = ndk;
-    this.initializeFromStorage();
+    this.restored = this.initializeFromStorage().catch(() => {});
+  }
+
+  /** Resolves once the stored session's restore has finished (success or not). Never rejects. */
+  whenRestored(): Promise<void> {
+    return this.restored;
   }
 
   // Subscribe to auth state changes
@@ -2370,10 +2381,23 @@ export class AuthManager {
 
 // Global auth manager instance
 let authManager: AuthManager | null = null;
+let resolveCreated: (m: AuthManager) => void = () => {};
+const created = new Promise<AuthManager>((resolve) => {
+  resolveCreated = resolve;
+});
+
+/**
+ * The auth manager, once the root layout has created it. Pages render (and
+ * can be used) before that, so a caller that needs the session waits here.
+ */
+export function whenAuthManagerCreated(): Promise<AuthManager> {
+  return created;
+}
 
 export function createAuthManager(ndk: any): AuthManager {
   if (!authManager) {
     authManager = new AuthManager(ndk);
+    resolveCreated(authManager);
   } else {
     // Update NDK instance if it has changed
     authManager['ndk'] = ndk;

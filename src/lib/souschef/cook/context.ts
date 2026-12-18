@@ -54,7 +54,9 @@ export const SERVINGS_SOURCE_LABEL: Record<ServingsSource, string> = {
 export type SwapNoteMatch = 'none' | 'matched' | 'unreliable';
 
 export type CookOrigin =
-  { kind: 'recipe' } | { kind: 'plan'; week: string; day: MealPlanDayKey; slot: MealSlotKey };
+  | { kind: 'recipe' }
+  | { kind: 'cheffy' }
+  | { kind: 'plan'; week: string; day: MealPlanDayKey; slot: MealSlotKey };
 
 export interface CookingContext {
   v: typeof COOK_CONTEXT_VERSION;
@@ -109,6 +111,35 @@ export function contextFromRecipePage(input: {
     swaps: [],
     swapNote: 'none',
     origin: { kind: 'recipe' }
+  };
+}
+
+/**
+ * A recipe Cheffy found (Find a dinner) → Sous Chef. The request's serving
+ * count wins, then saved household servings, then the recipe's own yield.
+ */
+export function contextFromSuggestion(input: {
+  a: string;
+  recipeServings: string | null | undefined;
+  servings: { value: number; from: 'request' | 'saved' } | null;
+}): CookingContext | null {
+  const recipe = cookableCoordinate(input.a);
+  if (!recipe) return null;
+  const chosen = validServings(input.servings?.value);
+  const y = parseServings(input.recipeServings);
+  const fixedYield = y.parsed && (y.lo === undefined || y.lo === y.hi) ? y.n : null;
+  return {
+    v: COOK_CONTEXT_VERSION,
+    recipe,
+    servings: chosen ?? fixedYield,
+    servingsSource: !chosen
+      ? 'recipe-yield'
+      : input.servings?.from === 'request'
+        ? 'session'
+        : 'household',
+    swaps: [],
+    swapNote: 'none',
+    origin: { kind: 'cheffy' }
   };
 }
 
@@ -206,6 +237,7 @@ export function parseCookingContext(raw: unknown): CookingContext | null {
   const o = raw.origin;
   let origin: CookOrigin;
   if (isRecord(o) && o.kind === 'recipe') origin = { kind: 'recipe' };
+  else if (isRecord(o) && o.kind === 'cheffy') origin = { kind: 'cheffy' };
   else if (
     isRecord(o) &&
     o.kind === 'plan' &&

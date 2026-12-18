@@ -37,6 +37,8 @@ const mocks = vi.hoisted(() => {
   };
 });
 
+// The stored session has settled as the signed-in account (see #1066 tests).
+vi.mock('$lib/auth/sessionReady', () => ({ sessionReadyFor: vi.fn(async () => 'ready') }));
 vi.mock('$lib/nip98', () => ({ signNip98AuthHeader: vi.fn().mockResolvedValue('Nostr signed') }));
 vi.mock('$app/environment', () => ({ browser: true }));
 vi.mock('$lib/nostr', async () => {
@@ -307,6 +309,8 @@ describe('turn hygiene', () => {
 
     const first = askCheffyAboutPhoto(PHOTO, 'what is this?');
     await askCheffyAboutPhoto(PHOTO, 'and this?');
+    // The first turn waits for the session check (#1066) before asking.
+    await new Promise((r) => setTimeout(r, 0));
     expect(mocks.askAboutPhoto).toHaveBeenCalledTimes(1);
 
     release({ ok: true, output: 'Ribollita.' });

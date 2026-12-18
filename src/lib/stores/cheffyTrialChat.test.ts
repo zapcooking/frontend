@@ -6,6 +6,8 @@ vi.mock('$lib/nostr', async () => {
   const { writable } = await import('svelte/store');
   return { ndk: writable({}), userPublickey: writable('') };
 });
+// The stored session has settled as the signed-in account (see #1066 tests).
+vi.mock('$lib/auth/sessionReady', () => ({ sessionReadyFor: vi.fn(async () => 'ready') }));
 vi.mock('$lib/nip98', () => ({ signNip98AuthHeader: vi.fn() }));
 vi.mock('$lib/cheffyTrialClient', () => ({ loadCheffyTrial: vi.fn() }));
 vi.mock('$lib/photoAsk', () => ({

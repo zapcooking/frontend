@@ -95,8 +95,9 @@
   import { refreshActiveEngagement, clearAllEngagementCaches } from '$lib/engagementCache';
   import { scrollActiveSurfaceToTop } from '$lib/activeScrollSurface';
   import { loadThemeUnlocks } from '$lib/stores/themeUnlocks';
-  import { kitchenProfileFlag } from '$lib/stores/kitchenProfile';
+  import { cheffyAutoMemoryFlag, kitchenProfileFlag } from '$lib/stores/kitchenProfile';
   import { sousChefCookFlag } from '$lib/souschef/cook/flag';
+  import { keepersFlag } from '$lib/stores/keepers';
 
   // ── Lazy-loaded overlays ──────────────────────────────────────────
   // Heavy overlay components load on first open instead of shipping in
@@ -276,8 +277,13 @@
   $: data;
   // Cooking preferences beta: off unless PUBLIC_KITCHEN_PROFILE_ENABLED is 'true'.
   $: kitchenProfileFlag.set(data?.kitchenProfileEnabled === 'true');
+  // Cheffy automatic memory: off unless PUBLIC_CHEFFY_AUTO_MEMORY_ENABLED is
+  // 'true' (any other or missing value is off), and only with the flag above.
+  $: cheffyAutoMemoryFlag.set(data?.cheffyAutoMemoryEnabled === 'true');
   // Sous Chef cooking: off unless PUBLIC_SOUS_CHEF_COOK_ENABLED is 'true'.
   $: sousChefCookFlag.set(data?.sousChefCookEnabled === 'true');
+  // Keepers: off unless PUBLIC_KEEPERS_ENABLED is 'true', and only with Sous Chef cooking.
+  $: keepersFlag.set(data?.keepersEnabled === 'true' && data?.sousChefCookEnabled === 'true');
 
   // Site-wide meta tag defaults
   const siteUrl = 'https://zap.cooking';
@@ -487,8 +493,13 @@
         } else {
           // A settled unauthenticated state must never keep a pubkey around
           // (locked vault, failed NIP-07 restore): clear it before the
-          // transition guard below.
-          userPublickey.set('');
+          // transition guard below. The isLoading ping while a NIP-07 or
+          // NIP-46 session restores is not settled: clearing there flipped
+          // the pubkey to '' and back, and every per-account screen reset as
+          // if the account had switched (issue #1066: Cheffy's first message
+          // vanished). A failed restore ends with isLoading false and still
+          // clears it.
+          if (!state.isLoading) userPublickey.set('');
           // Logout cleanup only on a genuine authenticated → logged-out
           // transition. Intermediate unauthenticated states (the isLoading
           // ping while a NIP-07/NIP-46 session restores on refresh) must
