@@ -22,10 +22,7 @@
     isKitchenProfileEmpty,
     type KitchenProfileField
   } from '$lib/kitchenProfile/profile';
-  import {
-    cheffyProfileApplicability,
-    type CheffyProfileMode
-  } from '$lib/kitchenProfile/cheffy';
+  import { cheffyProfileApplicability, type CheffyProfileMode } from '$lib/kitchenProfile/cheffy';
 
   /** The draft message, live. */
   export let prompt = '';
@@ -39,9 +36,11 @@
   export let surpriseMe = false;
   /** The cook's earlier messages in this chat (one-time requests there keep winning). */
   export let earlierMessages: string[] = [];
+  /** The page will answer this draft itself, on the device (Keepers). */
+  export let answeredOnDevice = false;
 
   $: visible = $kitchenProfileFlag && Boolean($userPublickey);
-  $: localDraft = mode === 'chat' && Boolean(parseKetoDinnerRequest(prompt));
+  $: localDraft = answeredOnDevice || (mode === 'chat' && Boolean(parseKetoDinnerRequest(prompt)));
   $: empty = isKitchenProfileEmpty($activeKitchenProfile);
   $: applicability = cheffyProfileApplicability($activeKitchenProfile, {
     prompt,
@@ -85,7 +84,10 @@
       </label>
       {#if $cheffyUsesProfile && $activeKitchenProfile.dietaryGoal}
         <!-- The goal is closer to health data: its own opt-in, off by default. -->
-        <label class="inline-flex items-center gap-2 cursor-pointer pl-5" data-testid="cheffy-goal-toggle">
+        <label
+          class="inline-flex items-center gap-2 cursor-pointer pl-5"
+          data-testid="cheffy-goal-toggle"
+        >
           <input
             type="checkbox"
             checked={$cheffySharesDietaryGoal}
@@ -104,15 +106,11 @@
           </p>
         {/if}
         {#if !localDraft && applicability.withheld.length > 0}
-          <p data-testid="cheffy-profile-withheld">
-            Dietary goal isn’t shared.
-          </p>
+          <p data-testid="cheffy-profile-withheld">Dietary goal isn’t shared.</p>
         {/if}
         {#if !localDraft && nowOverridden.length > 0}
           <p data-testid="cheffy-profile-overridden">
-            Using your request for: {nowOverridden
-              .map((f) => KITCHEN_PROFILE_LABELS[f])
-              .join(', ')}
+            Using your request for: {nowOverridden.map((f) => KITCHEN_PROFILE_LABELS[f]).join(', ')}
           </p>
         {/if}
         {#if !localDraft && applicability.chatOnly.length > 0}

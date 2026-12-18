@@ -12,7 +12,10 @@
   import { browser } from '$app/environment';
   import { page } from '$app/stores';
   import { nip19 } from 'nostr-tools';
-  import { ndk } from '$lib/nostr';
+  import { ndk, userPublickey } from '$lib/nostr';
+  import { keepersFlag } from '$lib/stores/keepers';
+  import { mealTotal } from '$lib/keepers/mealNutrition';
+  import KeeperEndCard from '../../../components/keepers/KeeperEndCard.svelte';
   import { sousChefCookFlag } from '$lib/souschef/cook/flag';
   import {
     COOK_CONTEXT_VERSION,
@@ -149,7 +152,9 @@
     if (result.status !== 'ok') return;
     recipe = result.recipe;
     try {
-      nourish = await readNourishEvidence(result.recipe, nourishReadDeps($ndk));
+      nourish = await readNourishEvidence(result.recipe, nourishReadDeps($ndk), {
+        preferCurrent: $keepersFlag
+      });
     } catch {
       nourish = null;
     }
@@ -176,7 +181,22 @@
   $: originLabel =
     ctx?.origin.kind === 'plan'
       ? `From your meal plan · ${DAY_LABELS[ctx.origin.day]} ${ctx.origin.slot}`
-      : 'From the recipe';
+      : ctx?.origin.kind === 'cheffy'
+        ? 'Found with Cheffy'
+        : 'From the recipe';
+  $: doneHref = ctx?.origin.kind === 'plan' ? '/my-kitchen/planner' : recipeHref;
+  $: account = String($userPublickey || '')
+    .trim()
+    .toLowerCase();
+  $: mealSwapped = Boolean(
+    session && (session.swaps.length || session.swapsDropped || ctx?.swapNote === 'unreliable')
+  );
+  $: total = mealTotal({
+    macros: nourish?.macros ?? null,
+    recipeYield,
+    servings: servingsInfo?.count ?? null,
+    swapped: mealSwapped
+  });
   function stepServings(delta: number) {
     const next = adjustServings(servingsInfo?.count ?? null, delta, recipeYield);
     if (next === null || next === servingsInfo?.count) return;
@@ -362,7 +382,9 @@
             Back to {ctx?.servingsSource === 'household'
               ? 'household preference'
               : ctx?.servingsSource === 'session'
-                ? 'the servings you picked on the recipe page'
+                ? ctx.origin.kind === 'cheffy'
+                  ? 'the servings you asked for'
+                  : 'the servings you picked on the recipe page'
                 : 'recipe yield'}
           </button>
         {/if}
@@ -485,29 +507,51 @@
           <LeafIcon size={18} /> Nourish (original recipe)
         </h2>
         {#if nourish}
-          {#if nourish.scores}
-            <p class="text-sm">
-              Overall {nourish.scores.overall.score}/10 · {nourish.scores.overall.label}
+          {#if $keepersFlag && !nourish.current}
+            <p class="text-sm" data-testid="cook-nourish-outdated">
+              This recipe changed after Nourish estimated it, so there’s no current estimate.
             </p>
-          {/if}
-          {#if nourish.macros}
-            <p class="text-sm">
-              Per serving of the original: {Math.round(nourish.macros.perServing.kcal)} kcal ·
-              {Math.round(nourish.macros.perServing.protein_g)} g protein ·
-              {Math.round(nourish.macros.perServing.carbs_g)} g carbs ·
-              {Math.round(nourish.macros.perServing.fat_g)} g fat (estimate)
-            </p>
-          {/if}
-          <p class="text-xs text-caption">
-            {#if !nourish.current}This analysis may describe an earlier version of the recipe.{/if}
-            Per-serving figures don’t change with the servings you cook.
-            {#if session.swaps.length}
-              <strong
-                >They describe the original recipe, not your adapted dish, which hasn’t been
-                estimated.</strong
-              >
+          {:else}
+            {#if nourish.scores}
+              <p class="text-sm">
+                Overall {nourish.scores.overall.score}/10 · {nourish.scores.overall.label}
+              </p>
             {/if}
-          </p>
+            {#if nourish.macros && $keepersFlag}
+              {@const rough = nourish.macros.confidence === 'rough' ? 'rough estimate' : 'estimate'}
+              <p class="text-sm" data-testid="cook-per-serving">
+                {session.swaps.length ? 'Original recipe, per serving' : 'Per serving'} ({rough}):
+                {Math.round(nourish.macros.perServing.kcal)} kcal ·
+                {Math.round(nourish.macros.perServing.protein_g)} g protein ·
+                {Math.round(nourish.macros.perServing.carbs_g)} g carbs ·
+                {Math.round(nourish.macros.perServing.fat_g)} g fat
+              </p>
+              {#if total}
+                <p class="text-sm" data-testid="cook-meal-total">
+                  This meal, {total.servings}
+                  {total.servings === 1 ? 'serving' : 'servings'} ({rough}): {total.kcal} kcal ·
+                  {total.protein_g} g protein · {total.carbs_g} g carbs · {total.fat_g} g fat
+                </p>
+              {/if}
+            {:else if nourish.macros}
+              <p class="text-sm">
+                Per serving of the original: {Math.round(nourish.macros.perServing.kcal)} kcal ·
+                {Math.round(nourish.macros.perServing.protein_g)} g protein ·
+                {Math.round(nourish.macros.perServing.carbs_g)} g carbs ·
+                {Math.round(nourish.macros.perServing.fat_g)} g fat (estimate)
+              </p>
+            {/if}
+            <p class="text-xs text-caption">
+              {#if !nourish.current}This analysis may describe an earlier version of the recipe.{/if}
+              Per-serving figures don’t change with the servings you cook.
+              {#if session.swaps.length}
+                <strong
+                  >They describe the original recipe, not your adapted dish, which hasn’t been
+                  estimated.</strong
+                >
+              {/if}
+            </p>
+          {/if}
         {:else if nourishChecked}
           <p class="text-sm text-caption">No Nourish analysis for this recipe yet.</p>
         {:else}
@@ -580,20 +624,23 @@
             >
               Next <CaretRightIcon size={18} />
             </button>
-          {:else}
-            <a
-              class="cook-primary"
-              href={ctx?.origin.kind === 'plan' ? '/my-kitchen/planner' : recipeHref}
-              data-testid="cook-done">Done</a
-            >
+          {:else if !($keepersFlag && account)}
+            <a class="cook-primary" href={doneHref} data-testid="cook-done">Done</a>
           {/if}
         </div>
       </section>
+      {#if $keepersFlag && account && ctx && recipe && stepIndex === session.steps.length - 1}
+        <!-- Re-created when the account changes, so a save can't cross accounts. -->
+        {#key account}
+          <KeeperEndCard pubkey={account} a={ctx.recipe} content={recipe.content} {doneHref} />
+        {/key}
+      {/if}
     {/if}
 
     <p class="text-xs text-caption" data-testid="cook-local-note">
       Changes here stay in this tab. Your recipe, meal plan, grocery list and preferences aren’t
-      changed.
+      changed.{#if $keepersFlag && account}{' '}Make again saves this recipe to your Keepers on this
+        device.{/if}
     </p>
   {/if}
 </div>

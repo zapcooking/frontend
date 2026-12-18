@@ -110,7 +110,11 @@ export interface NourishReadDeps {
 
 export async function readNourishEvidence(
   recipe: Pick<LoadedRecipe, 'pubkey' | 'identifier' | 'content'>,
-  deps: NourishReadDeps
+  deps: NourishReadDeps,
+  opts: {
+    /** When this device's analysis is for other recipe text, look for a published one that matches. */
+    preferCurrent?: boolean;
+  } = {}
 ): Promise<NourishEvidence | null> {
   let source: NourishEvidence['source'] = 'device';
   let stored = deps.readDevice(recipe.pubkey, recipe.identifier);
@@ -125,8 +129,16 @@ export async function readNourishEvidence(
   if (!stored || (!stored.scores && !stored.macros)) return null;
   let current = false;
   try {
-    current =
-      Boolean(stored.contentHash) && stored.contentHash === (await deps.hash(recipe.content));
+    const hash = await deps.hash(recipe.content);
+    current = Boolean(stored.contentHash) && stored.contentHash === hash;
+    if (!current && opts.preferCurrent && source === 'device') {
+      const published = await deps.fetchPublished(recipe.pubkey, recipe.identifier);
+      if (published?.contentHash === hash && (published.scores || published.macros)) {
+        stored = published;
+        source = 'nourish';
+        current = true;
+      }
+    }
   } catch {
     current = false;
   }

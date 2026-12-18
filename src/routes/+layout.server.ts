@@ -19,6 +19,10 @@ export const load: LayoutServerLoad = async () => {
     sousChefCookEnabled: env.PUBLIC_SOUS_CHEF_COOK_ENABLED || 'false',
     // Cheffy automatic cooking memory (needs the cooking preferences flag
     // too). Off unless PUBLIC_CHEFFY_AUTO_MEMORY_ENABLED is 'true'.
-    cheffyAutoMemoryEnabled: env.PUBLIC_CHEFFY_AUTO_MEMORY_ENABLED || 'false'
+    cheffyAutoMemoryEnabled: env.PUBLIC_CHEFFY_AUTO_MEMORY_ENABLED || 'false',
+    // Keepers ("Make again" in Sous Chef, Find a dinner in Cheffy, My Kitchen →
+    // Keepers). Needs the Sous Chef cooking flag too. Off unless
+    // PUBLIC_KEEPERS_ENABLED is 'true'.
+    keepersEnabled: env.PUBLIC_KEEPERS_ENABLED || 'false'
   };
 };
