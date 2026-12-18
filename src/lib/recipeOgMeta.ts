@@ -14,6 +14,8 @@
  * bundle (bundle OOM was the original disease behind the #454 500s).
  */
 
+import { structuredContentText } from './structuredLongform';
+
 export interface OgEventLike {
   tags: string[][];
   content: string;
@@ -80,6 +82,10 @@ export function capRecipeDescription(d: string): string {
 function deriveLongDescription(event: OgEventLike): string {
   const summary = findTag(event, 'summary');
   if (summary) return summary;
+
+  // JSON long-form content (venue listings) describes itself, never as raw JSON
+  const structured = structuredContentText(event.content || '');
+  if (structured !== null) return structured || 'An article shared on zap.cooking';
 
   if (event.content) {
     const title = findTag(event, 'title') || '';

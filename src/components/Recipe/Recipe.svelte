@@ -102,6 +102,7 @@
   import { contextFromRecipePage } from '$lib/souschef/cook/context';
   import { openSousChefCooking } from '$lib/souschef/cook/open';
   import CookingPotIcon from 'phosphor-svelte/lib/CookingPot';
+  import { structuredContentMarkdown } from '$lib/structuredLongform';
 
   export let event: NDKEvent;
   export let naddr: string = '';
@@ -712,8 +713,15 @@
 
   // Split markdown into parts: before Directions and after Directions
   // Also remove the Details section since it's now shown in the OverviewCard
+  // JSON long-form content (venue listings) renders as markdown, not raw JSON
+  $: bodyContent =
+    structuredContentMarkdown(
+      event.content,
+      uniqueImages.map((tag) => tag[1])
+    ) ?? event.content;
+
   $: {
-    const content = event.content;
+    const content = bodyContent;
     const directionsIndex = content.indexOf('## Directions');
     let beforeDirections = '';
 
