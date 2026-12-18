@@ -142,7 +142,8 @@
         "PUBLIC_KITCHEN_PROFILE_ENABLED": "true",
         "PUBLIC_SOUS_CHEF_COOK_ENABLED": "true",
         "PUBLIC_CHEFFY_AUTO_MEMORY_ENABLED": "true",
-        "PUBLIC_KEEPERS_ENABLED": "true"
+        "PUBLIC_KEEPERS_ENABLED": "true",
+        "PUBLIC_DINNER_CHANGES_ENABLED": "true"
       },
       "kv_namespaces": [
         {
