@@ -7,7 +7,7 @@
   import { ndk } from '$lib/nostr';
   import { mutedPubkeys } from '$lib/muteListStore';
   import { NDKRelaySet, type NDKEvent, type NDKSubscription } from '@nostr-dev-kit/ndk';
-  import { cleanQuery, searchFor } from '$lib/nameSearch';
+  import { cleanQuery, searchFor, SEARCH_RELAY } from '$lib/nameSearch';
   import { isHiddenRecipeEvent } from '$lib/consts';
   import { isBlockedFromReads } from '$lib/reads/moderationClient';
   import { createRecipeSearch, type RecipeSearchResult } from '$lib/recipeSearch';
@@ -19,15 +19,14 @@
   import CustomName from '../../components/CustomName.svelte';
   import NoteContent from '../../components/NoteContent.svelte';
   import PollDisplay from '../../components/PollDisplay.svelte';
-  import NoteActionBar from '../../components/NoteActionBar.svelte';
-  import PostActionsMenu from '../../components/PostActionsMenu.svelte';
-  import PanLoader from '../../components/PanLoader.svelte';  import RailCard from '../../components/RailCard.svelte';
+  import PanLoader from '../../components/PanLoader.svelte';
+  import RailCard from '../../components/RailCard.svelte';
 
   import ArrowLeftIcon from 'phosphor-svelte/lib/ArrowLeft';
 
   // NIP-50 full-text search relays (same pair the header dropdown uses;
   // both verified answering {kinds:[1], search} REQs).
-  const SEARCH_RELAYS = ['wss://search.brainstorm.world'];
+  const SEARCH_RELAYS = [SEARCH_RELAY];
   const RESULT_LIMIT = 100;
   const RECIPE_LIMIT = 25;
   const SEARCH_TIMEOUT_MS = 6000;
@@ -38,7 +37,7 @@
   let results: NDKEvent[] = [];
   let loading = false;
   let searchedFor = '';
-  let sub: NDKSubscription | null = null;
+  let subs: NDKSubscription[] = [];
   let timeoutHandle: ReturnType<typeof setTimeout> | null = null;
   const seen = new Set<string>();
 
@@ -59,14 +58,14 @@
   }
 
   function stopSearch() {
-    if (sub) {
+    for (const s of subs) {
       try {
-        sub.stop();
+        s.stop();
       } catch {
         /* repeated stop can throw */
       }
-      sub = null;
     }
+    subs = [];
     if (timeoutHandle) {
       clearTimeout(timeoutHandle);
       timeoutHandle = null;
@@ -96,9 +95,10 @@
     seen.clear();
     results = [];
     pending = [];
+    searchedFor = q;
+    loading = false;
     if (!q || !$ndk) return;
 
-    searchedFor = q;
     loading = true;
 
     await preconnectRelays();
@@ -113,7 +113,6 @@
       return;
     }
     try {
-      const subs: any[] = [];
       const finish = () => {
         if (searchedFor !== q) return;
         if (flushTimer) {
@@ -185,7 +184,9 @@
     connect: preconnectRelays,
     subscribe: (filters, onEvent, onComplete) => {
       const relaySet = NDKRelaySet.fromRelayUrls(SEARCH_RELAYS, $ndk, false);
-      const subscription = $ndk.subscribe(filters, { closeOnEose: true, groupable: false }, relaySet);
+      // The relay refuses a search that names no observer.
+      const observed = filters.map((f) => ({ ...f, search: searchFor(SEARCH_RELAY, f.search ?? '') }));
+      const subscription = $ndk.subscribe(observed, { closeOnEose: true, groupable: false }, relaySet);
       subscription.on('event', onEvent);
       subscription.on('eose', onComplete);
       return subscription;
@@ -223,11 +224,12 @@
     } else {
       runSearch(query);
       runUserSearch(query);
-      recipeSearch.run(query);
+      recipeSearch.run(cleanQuery(query)); // an empty query asks nothing
     }
   }
 
   onDestroy(() => {
+    searchedFor = ''; // a search still connecting must not subscribe
     stopSearch();
     recipeSearch.stop();
   });
@@ -310,7 +312,7 @@
                     href="/user/{nip19.npubEncode(post.author?.hexpubkey || post.pubkey)}"
                     class="flex-shrink-0"
                   >
-                    <Avatar pubkey={post.author?.hexpubkey || post.pubkey} size={36} />
+                    <Avatar pubkey={post.author?.hexpubkey || post.pubkey} size={36} interactive={false} />
                   </a>
                   <div class="flex items-center gap-2 min-w-0">
                     <a
@@ -320,9 +322,14 @@
                     >
                       <CustomName pubkey={post.author?.hexpubkey || post.pubkey} />
                     </a>
-                    <span class="text-xs whitespace-nowrap" style="color: var(--color-caption);">
-                      {post.created_at ? formatTimeAgo(post.created_at) : ''}
-                    </span>
+                    <a
+                      href={eventPath(post)}
+                      class="text-xs whitespace-nowrap hover:underline"
+                      style="color: var(--color-caption);"
+                      aria-label="Open note"
+                    >
+                      {post.created_at ? formatTimeAgo(post.created_at) : 'Open'}
+                    </a>
                   </div>
                 </div>
               </div>
@@ -330,7 +337,11 @@
                 class="leading-normal text-[14px]"
                 style="color: var(--color-text-primary);"
               >
-                <NoteContent content={post.content} showNostrEmbeds={false} />
+                {#if post.kind === 1068}
+                  <PollDisplay event={post} />
+                {:else}
+                  <NoteContent content={post.content} event={post} showNostrEmbeds={false} />
+                {/if}
               </div>
             </article>
           {/each}
@@ -358,7 +369,7 @@
                       loading="lazy"
                     />
                   {:else}
-                    <span class="flex-shrink-0"><Avatar pubkey={user.pubkey} size={40} /></span>
+                    <span class="flex-shrink-0"><Avatar pubkey={user.pubkey} size={40} interactive={false} /></span>
                   {/if}
                   <span class="min-w-0">
                     <span class="block truncate search-row-name">
