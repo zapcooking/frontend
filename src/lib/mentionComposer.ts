@@ -496,8 +496,8 @@ export class MentionComposerController {
 		const cache = getProfileCache();
 
 		// Sort + paint the current match set — called after the local cache
-		// AND after each index resolves, so a fast answer (Nostr Archives
-		// typically ~200ms) paints without waiting for the slowest index.
+		// AND after each index resolves, so a fast answer (the name
+		// index typically ~200ms) paints without waiting for the slowest index.
 		// The seq guard drops paints from a query that has since been
 		// superseded by a newer keystroke.
 		const paint = () => {
@@ -558,7 +558,7 @@ export class MentionComposerController {
 				// THREE INDEPENDENT INDEXES, RUN IN PARALLEL AND ISOLATED.
 				// These used to await one another inside one try block: a
 				// hanging NDK relay search (fetchEvents has no timeout of
-				// its own) held the Nostr Archives merge hostage, and a
+				// its own) held the name-index merge hostage, and a
 				// Primal throw skipped it entirely — the dropdown showed
 				// only local cache matches while the right user sat in an
 				// index that had already answered. Whatever resolves,
@@ -567,7 +567,7 @@ export class MentionComposerController {
 				const tasks: Promise<void>[] = [];
 
 				if (shouldSearchPrimal) {
-					// Both global name indexes (Primal + Nostr Archives) come
+					// Both global name indexes (Primal + the search relay) come
 					// through searchProfiles, which queries each once and
 					// reports each answer as it lands.
 					const mergeProfiles = (profiles: SearchProfile[]) => {
