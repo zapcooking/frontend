@@ -6,6 +6,7 @@
   import { CHEFFY_TRIAL_LIMIT, CHEFFY_TRIAL_PROMPT_CHARS } from '$lib/cheffyTrial';
   import { loadCheffyTrial } from '$lib/cheffyTrialClient';
   import {
+    activeKitchenProfile,
     cheffyProfileForRequest,
     kitchenProfileFlag,
     rememberFromCheffyMessage,
@@ -13,6 +14,9 @@
   } from '$lib/stores/kitchenProfile';
   import { parseKetoDinnerRequest, type KetoDinnerAsk } from '$lib/mealplan/ketoDraft/request';
   import KetoDraftHandoffCard from '../../components/kitchenProfile/KetoDraftHandoffCard.svelte';
+  import KeeperResults from '../../components/keepers/KeeperResults.svelte';
+  import { asksForKeepers, parseKeeperRequest, type KeeperRequest } from '$lib/keepers/request';
+  import { keepersFlag } from '$lib/stores/keepers';
   import CheffyProfileControl from '../../components/kitchenProfile/CheffyProfileControl.svelte';
   import CheffyRememberCard from '../../components/kitchenProfile/CheffyRememberCard.svelte';
   import CheffyMemoryNotice from '../../components/kitchenProfile/CheffyMemoryNotice.svelte';
@@ -69,6 +73,7 @@
   import Checkmark from 'phosphor-svelte/lib/CheckFat';
   import CameraIcon from 'phosphor-svelte/lib/Camera';
   import ImageIcon from 'phosphor-svelte/lib/Image';
+  import ForkKnifeIcon from 'phosphor-svelte/lib/ForkKnife';
   import ShuffleIcon from 'phosphor-svelte/lib/Shuffle';
   import PaperPlaneIcon from 'phosphor-svelte/lib/PaperPlaneTilt';
   import XIcon from 'phosphor-svelte/lib/X';
@@ -114,7 +119,7 @@
 
   // ── Conversation state ───────────────────────────────────────
   type ChatRole = 'user' | 'cheffy';
-  type ChatKind = 'text' | 'recipe' | 'pending' | 'error' | 'plan-draft';
+  type ChatKind = 'text' | 'recipe' | 'pending' | 'error' | 'plan-draft' | 'keepers';
   interface ChatMessage {
     id: string;
     role: ChatRole;
@@ -144,6 +149,8 @@
      */
     ask?: KetoDinnerAsk;
     localOnly?: boolean;
+    /** Find a dinner, or a typed question about past favorites (kind 'keepers'). Also `localOnly`. */
+    keeperRequest?: KeeperRequest;
   }
 
   let thread: ChatMessage[] = [];
@@ -249,7 +256,14 @@
   // The cook's earlier messages in this chat: a one-time request there keeps
   // winning over saved preferences until Start over.
   $: earlierUserMessages = thread
-    .filter((m) => m.role === 'user' && m.kind === 'text' && m.content.trim())
+    // A Find a dinner request never reaches Cheffy, so it doesn't override anything there.
+    .filter(
+      (m, i) =>
+        m.role === 'user' &&
+        m.kind === 'text' &&
+        m.content.trim() &&
+        thread[i + 1]?.kind !== 'keepers'
+    )
     .map((m) => m.content);
   let attachedPhotoUrl = '';
   // Preview URLs handed to thread bubbles; released on Start over.
@@ -483,7 +497,7 @@
   async function send(
     content: string,
     mode: 'chat' | 'hungry' = 'chat',
-    opts: { skipPlanDraft?: boolean } = {}
+    opts: { skipPlanDraft?: boolean; skipKeepers?: boolean } = {}
   ) {
     if (loading || !$userPublickey || (!hasMembership && (trialRemaining ?? 0) <= 0)) return;
     let text = content.trim();
@@ -492,6 +506,12 @@
     }
     if (mode !== 'hungry' && !text) return;
     scanError = '';
+
+    // Keepers: "a quick dinner we liked" is answered on the device.
+    if (mode === 'chat' && !opts.skipKeepers && $keepersFlag && asksForKeepers(content)) {
+      await answerFromKeepers(content.trim(), {});
+      return;
+    }
 
     // Automatic memory: only what the cook typed (not a scanned ingredient
     // list), on this device, once the session is confirmed as this account.
@@ -553,6 +573,49 @@
       mode === 'hungry' || looksLikeRecipeRequest(text),
       lastTurn.trialRequestId
     );
+  }
+
+  /**
+   * Keepers: answered on the device. No API call, no trial message, and
+   * nothing in the request is remembered; both bubbles are `localOnly`.
+   */
+  async function answerFromKeepers(text: string, opts: { dinnerByDefault?: boolean }) {
+    thread = [
+      ...thread,
+      {
+        id: nextId(),
+        role: 'user',
+        content: text || 'Find a dinner',
+        kind: 'text',
+        localOnly: true
+      },
+      {
+        id: nextId(),
+        role: 'cheffy',
+        content: '',
+        kind: 'keepers',
+        keeperRequest: parseKeeperRequest(text, $activeKitchenProfile, opts),
+        localOnly: true,
+        expression: 'happy'
+      }
+    ];
+    input = '';
+    memoryChange = null;
+    announce = 'Cheffy is looking for recipes.';
+    await scrollAfterTurn();
+  }
+
+  async function findDinner() {
+    if (loading || !$userPublickey) return;
+    await answerFromKeepers(input.trim(), { dinnerByDefault: true });
+  }
+
+  async function chatInsteadOfKeepers(replyId: string) {
+    const i = thread.findIndex((m) => m.id === replyId && m.kind === 'keepers');
+    const userMsg = i > 0 && thread[i - 1].localOnly ? thread[i - 1] : null;
+    if (loading || !userMsg) return;
+    thread = thread.filter((m) => m.id !== replyId && m.id !== userMsg.id);
+    await send(userMsg.content, 'chat', { skipKeepers: true });
   }
 
   async function chatInsteadOfPlanDraft(draftId: string) {
@@ -1162,6 +1225,15 @@
                       on:chat={() => chatInsteadOfPlanDraft(m.id)}
                     />
                   </div>
+                {:else if m.kind === 'keepers' && m.keeperRequest}
+                  <div class="cheffy-text">
+                    <KeeperResults
+                      request={m.keeperRequest}
+                      disabled={loading}
+                      on:settled={(e) => (announce = e.detail)}
+                      on:chat={() => chatInsteadOfKeepers(m.id)}
+                    />
+                  </div>
                 {:else if m.kind === 'recipe'}
                   <article class="recipe-card">
                     <div class="recipe-card-body prose dark:prose-invert max-w-none">
@@ -1409,19 +1481,17 @@
 
         <!-- Actions -->
         <div class="flex flex-wrap items-center justify-end gap-2">
-          <Button
-            variant="outline"
-            disabled={loading}
-            on:click={() => send('', 'hungry')}
-          >
+          <Button variant="outline" disabled={loading} on:click={() => send('', 'hungry')}>
             <ShuffleIcon size={18} weight="fill" />
             Surprise me
           </Button>
-          <Button
-            variant="primary"
-            disabled={!canSend}
-            on:click={submitComposer}
-          >
+          {#if $keepersFlag}
+            <Button variant="outline" disabled={loading} on:click={findDinner}>
+              <ForkKnifeIcon size={18} weight="fill" />
+              Find a dinner
+            </Button>
+          {/if}
+          <Button variant="primary" disabled={!canSend} on:click={submitComposer}>
             {#if loading}
               <ArrowsClockwiseIcon size={18} class="animate-spin" />
               Cooking…
@@ -1439,6 +1509,7 @@
             mode="chat"
             surpriseMe
             earlierMessages={earlierUserMessages}
+            answeredOnDevice={$keepersFlag && asksForKeepers(input)}
           />
         {/if}
 

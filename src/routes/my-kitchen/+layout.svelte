@@ -13,7 +13,9 @@
   import LeafIcon from 'phosphor-svelte/lib/Leaf';
   import ClockCountdownIcon from 'phosphor-svelte/lib/ClockCountdown';
   import SlidersIcon from 'phosphor-svelte/lib/SlidersHorizontal';
+  import HeartIcon from 'phosphor-svelte/lib/Heart';
   import { kitchenProfileFlag } from '$lib/stores/kitchenProfile';
+  import { keepersFlag } from '$lib/stores/keepers';
 
   const baseSections = [
     {
@@ -64,7 +66,18 @@
     icon: SlidersIcon,
     match: (p: string) => p.startsWith('/my-kitchen/preferences')
   };
-  $: sections = $kitchenProfileFlag ? [...baseSections, preferencesSection] : baseSections;
+  // Only listed while PUBLIC_KEEPERS_ENABLED is on.
+  const keepersSection = {
+    href: '/my-kitchen/keepers',
+    label: 'Keepers',
+    icon: HeartIcon,
+    match: (p: string) => p.startsWith('/my-kitchen/keepers')
+  };
+  $: sections = [
+    ...baseSections,
+    ...($keepersFlag ? [keepersSection] : []),
+    ...($kitchenProfileFlag ? [preferencesSection] : [])
+  ];
 </script>
 
 <div class="flex flex-col gap-4">
