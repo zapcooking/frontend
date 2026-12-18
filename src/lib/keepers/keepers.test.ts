@@ -1,11 +1,18 @@
-import { describe, it, expect, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { DiscoveredRecipe } from '$lib/services/recipeDiscoveryService';
 import { contextFromSuggestion, parseCookingContext } from '$lib/souschef/cook/context';
 import { readNourishEvidence, type NourishReadDeps } from '$lib/souschef/cook/load';
 import { computeContentHash } from '$lib/nourish/nourishRelay';
 import type { NourishMacros } from '$lib/nourish/types';
 import { candidateFromEvent } from '$lib/services/recipeDiscoveryService';
-import { findKeepers, findOtherRecipes, loadKeeperList, type KeeperDeps } from './find';
+import type NDK from '@nostr-dev-kit/ndk';
+import {
+  fetchCurrentRecipes,
+  findKeepers,
+  findOtherRecipes,
+  loadKeeperList,
+  type KeeperDeps
+} from './find';
 import { mealTotal } from './mealNutrition';
 import { asksForKeepers, describeKeeperRequest, parseKeeperRequest } from './request';
 import { minutesText, strictMinutes, strictTotalMinutes } from './time';
@@ -312,6 +319,51 @@ describe('finding Keepers', () => {
   it('at most three other recipes', async () => {
     const many = ['a', 'b', 'c', 'd', 'e'].map((d) => recipe(d, { prep: '1 min', cook: '1 min' }));
     expect(await findOtherRecipes([], request, deps(many))).toHaveLength(3);
+  });
+});
+
+describe('reading recipes from relays', () => {
+  const a = `30023:${'a'.repeat(64)}:late`;
+  const event = {
+    kind: 30023,
+    pubkey: 'a'.repeat(64),
+    content: 'x',
+    created_at: 1,
+    tags: [['d', 'late']]
+  };
+  function fakeNdk() {
+    const on: Record<string, (e?: unknown) => void> = {};
+    const stop = vi.fn();
+    const ndk = {
+      subscribe: () => ({ on: (k: string, f: () => void) => (on[k] = f), stop, start() {} })
+    };
+    return { ndk: ndk as unknown as NDK, emit: (k: string, e?: unknown) => on[k](e), stop };
+  }
+  beforeEach(() => void vi.useFakeTimers());
+  afterEach(() => void vi.useRealTimers());
+
+  it('keeps a recipe that a slower relay sends after NDK says the rest are done', async () => {
+    const f = fakeNdk();
+    const read = fetchCurrentRecipes(f.ndk, [a]);
+    f.emit('eose');
+    await vi.advanceTimersByTimeAsync(1500);
+    expect(f.stop).not.toHaveBeenCalled();
+    f.emit('event', event);
+    expect([...(await read).keys()]).toEqual([a]);
+    expect(f.stop).toHaveBeenCalledTimes(1);
+  });
+  it('finishes at once when everything has arrived, and gives up on a missing one', async () => {
+    const found = fakeNdk();
+    const read = fetchCurrentRecipes(found.ndk, [a]);
+    found.emit('event', event);
+    found.emit('eose');
+    expect((await read).size).toBe(1);
+    const missing = fakeNdk();
+    const none = fetchCurrentRecipes(missing.ndk, [a]);
+    missing.emit('eose');
+    await vi.advanceTimersByTimeAsync(3000);
+    expect((await none).size).toBe(0);
+    expect(missing.stop).toHaveBeenCalledTimes(1);
   });
 });
 

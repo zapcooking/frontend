@@ -108,6 +108,7 @@ const planEvent = finalizeEvent(
 
 const START = [A, B, C, PREP_ONLY, NO_TIME, planEvent];
 let events = [...START];
+let lateRelay = null; // 'pick', then the one relay that has recipe A, and sends it late
 let silent = false; // relays accept the request but never answer it
 
 function matches(ev, f) {
@@ -134,6 +135,7 @@ const ctx = await browser.newContext({
   isMobile: true
 });
 await ctx.routeWebSocket(/^wss?:\/\//, (ws) => {
+  const url = ws.url();
   ws.onMessage((raw) => {
     let msg;
     try {
@@ -144,6 +146,19 @@ await ctx.routeWebSocket(/^wss?:\/\//, (ws) => {
     if (msg[0] === 'REQ') {
       const [, sub, ...filters] = msg;
       if (silent && filters.some((f) => f.kinds?.includes(30023))) return;
+      const byAddress = filters.some(
+        (f) => f.kinds?.includes(30023) && f['#d']?.includes('soy-chicken-rice')
+      );
+      if (lateRelay && byAddress) {
+        if (lateRelay === 'pick') lateRelay = url;
+        if (lateRelay === url) {
+          setTimeout(() => {
+            ws.send(JSON.stringify(['EVENT', sub, A]));
+            ws.send(JSON.stringify(['EOSE', sub]));
+          }, 1500);
+        } else ws.send(JSON.stringify(['EOSE', sub]));
+        return;
+      }
       for (const ev of events) {
         if (filters.some((f) => matches(ev, f))) ws.send(JSON.stringify(['EVENT', sub, ev]));
       }
@@ -281,8 +296,11 @@ async function makeAgain(d) {
 /** The app's own Log out, from the side panel, without leaving the page first. */
 async function signOutInPage() {
   await page.getByRole('button', { name: 'Open user menu' }).click();
+  // Log out reloads the page itself: wait for that, or the next navigation collides with it.
+  const reloaded = page.waitForEvent('load', { timeout: 30000 });
   await page.getByRole('button', { name: 'Log out' }).click();
   await id('keeper-card').waitFor({ state: 'detached', timeout: 15000 });
+  await reloaded;
   await page.waitForFunction(() => !localStorage.getItem('nostrcooking_privateKey'));
 }
 async function removeInKitchen() {
@@ -543,6 +561,12 @@ if (FLAG_OFF) {
     check(!/You marked/.test(r.all), r.all);
     silent = false;
     check((await stored()) === before, 'storage changed');
+  });
+
+  await step('12 a Keeper held only by a slower relay is still found', async () => {
+    lateRelay = 'pick';
+    const r = await ask(R).finally(() => (lateRelay = null));
+    check(/A Soy Chicken Rice You marked this/.test(r.keepers), r.keepers);
   });
 
   await step('6 removing in My Kitchen returns to the first result', async () => {
