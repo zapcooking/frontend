@@ -138,7 +138,8 @@
         "PUBLIC_APP_BANNER_ENABLED": "true",
         "PUBLIC_KITCHEN_PROFILE_ENABLED": "true",
         "PUBLIC_SOUS_CHEF_COOK_ENABLED": "true",
-        "PUBLIC_CHEFFY_AUTO_MEMORY_ENABLED": "true"
+        "PUBLIC_CHEFFY_AUTO_MEMORY_ENABLED": "true",
+        "PUBLIC_KEEPERS_ENABLED": "true"
       },
       "kv_namespaces": [
         {
