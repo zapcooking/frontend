@@ -1,5 +1,6 @@
 // Browser check: grocery lists when there are many records, when relays don't
-// answer, and when there are no lists (#1089).
+// answer, and when there are no lists (#1089). Also that checking an item keeps
+// what another app saved (docs/grocery-contract.md).
 //
 //   pnpm build && pnpm preview --port 4173 --host 127.0.0.1
 //   PLAYWRIGHT_MODULE=/path/to/playwright-core/index.mjs node scripts/qa/grocery-load/demo.mjs
@@ -15,15 +16,20 @@ const secret = generateSecretKey();
 const me = getPublicKey(secret);
 const key = nip44.getConversationKey(secret, me);
 const T0 = Math.floor(Date.now() / 1000) - 100_000;
+/** Saved by a device whose clock is ten minutes ahead. */
+const AHEAD = T0 + 100_600;
 
 const sign = (kind, created_at, tags, content) =>
   finalizeEvent({ kind, created_at, tags, content }, secret);
-const list = (id, at, title) =>
+const list = (id, at, title, extra = {}) =>
   sign(
     30078,
     at,
     [['d', `grocery-${id}`]],
-    nip44.encrypt(JSON.stringify({ id, title, items: [], createdAt: at, updatedAt: at }), key)
+    nip44.encrypt(
+      JSON.stringify({ id, title, items: [], createdAt: at, updatedAt: at, ...extra }),
+      key
+    )
   );
 const relayList = sign(10002, T0, [['r', 'wss://nos.lol']], '');
 const others = Array.from({ length: 150 }, (_, i) =>
@@ -54,13 +60,17 @@ async function step(name, events, run, relayLists = [relayList]) {
   // `silent`: connected, but the saved records never come.
   // `down`: hosts that stay silent about them. `refusing`: hosts that never have any.
   const relays = { events, silent: false, down: [] };
+  relays.saved = new Promise((resolve) => (relays.onSave = resolve));
   const refusing = ['purplepag.es', 'nostr.wine'];
   await context.routeWebSocket(/.*/, (ws) => {
     const host = new URL(ws.url()).host;
     const stored = () => (refusing.includes(host) ? [] : relays.events);
     ws.onMessage((raw) => {
       const [type, id, ...filters] = JSON.parse(String(raw));
-      if (type === 'EVENT') return ws.send(JSON.stringify(['OK', id.id, true, '']));
+      if (type === 'EVENT') {
+        if (id.kind === 30078) relays.onSave(id);
+        return ws.send(JSON.stringify(['OK', id.id, true, '']));
+      }
       if (type !== 'REQ') return;
       const silent = relays.silent || relays.down.includes(host);
       if (silent && filters.some((f) => f.kinds?.includes(30078))) return;
@@ -159,6 +169,36 @@ await Promise.all([
       await hides(page, FAILED);
     },
     []
+  ),
+  step(
+    'checking an item keeps unknown fields and saves a later version',
+    [
+      list('shared', AHEAD, 'Shared list', {
+        items: [{ id: 'i1', name: 'Flour', quantity: '2 cups', futureItem: 1 }],
+        recipeLinks: ['30023:p:bread'],
+        futureList: 2
+      })
+    ],
+    async (page, relays) => {
+      await page.goto(`${BASE}/my-kitchen/grocery/shared`);
+      await page.getByRole('button', { name: 'Check item' }).first().click();
+      let timer;
+      const late = new Promise((_, reject) => {
+        timer = setTimeout(() => reject(new Error('nothing was saved')), 30000);
+      });
+      const event = await Promise.race([relays.saved, late]).finally(() => clearTimeout(timer));
+      const body = JSON.parse(nip44.decrypt(event.content, key));
+      const got = JSON.stringify([
+        body.items[0].checked,
+        body.items[0].futureItem,
+        body.futureList,
+        body.recipeLinks,
+        event.tags.filter((t) => t[0] === 'a').map((t) => t[1]),
+        event.created_at - AHEAD
+      ]);
+      const want = '[true,1,2,["30023:p:bread"],["30023:p:bread"],1]';
+      if (got !== want) throw new Error(`saved ${got}, expected ${want}`);
+    }
   )
 ]);
 

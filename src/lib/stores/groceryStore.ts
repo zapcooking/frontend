@@ -31,6 +31,7 @@ import { groceryConsolidationKey } from '$lib/grocery/consolidation';
 import {
   applySnapshotToList,
   dropStaleSourcesFromList,
+  editGroceryItem,
   mergeRequirementsIntoList,
   movePantryCoveredToList,
   removeGroceryItemFromList,
@@ -39,6 +40,7 @@ import {
   type GroceryRequirement,
   type SnapshotList
 } from '$lib/grocery/requirements';
+import { unknownFields } from '$lib/grocery/unknownFields';
 import { registerMealPlanGrocerySync } from '$lib/grocery/hooks';
 import { weekDisplayRange } from '$lib/mealplan/week';
 import type { MealPlan } from '$lib/mealplan/schema';
@@ -60,10 +62,11 @@ export interface GroceryStoreState {
   lastSaved: number | null;
 }
 
-function toSnapshot(list: GroceryList): SnapshotList {
+export function toSnapshot(list: GroceryList): SnapshotList {
   return {
     ...list,
     pantryCovered: list.pantryCovered?.map((item) => ({
+      ...unknownFields('pantryCovered', item),
       name: item.name,
       quantity: item.quantity,
       normalizedName: item.normalizedName || groceryConsolidationKey(item.name),
@@ -81,7 +84,7 @@ function toSnapshot(list: GroceryList): SnapshotList {
   };
 }
 
-function fromSnapshot(snapshot: SnapshotList, previous: GroceryList): GroceryList {
+export function fromSnapshot(snapshot: SnapshotList, previous: GroceryList): GroceryList {
   return {
     ...previous,
     ...snapshot,
@@ -510,7 +513,7 @@ function createGroceryStore() {
           
           const items = list.items.map(item => {
             if (item.id !== itemId) return item;
-            return { ...item, ...updates };
+            return editGroceryItem<GroceryItem>(item, updates);
           });
           
           const updatedList: GroceryList = {
