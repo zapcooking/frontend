@@ -15,6 +15,7 @@ import {
   bolt11ReceiveRequest,
   buildSendPaymentRequest,
   claimDepositRequest,
+  lnurlPrepareProblem,
   onchainSendRequest,
   payRequestOf,
   prepareLnurlRequest,
@@ -23,6 +24,8 @@ import {
   sparkAddressReceiveRequest
 } from './sdkRequests';
 export { buildSendPaymentRequest } from './sdkRequests';
+import { waitForSparkPayment, type SparkPaymentLike } from './paymentWait';
+import { BREEZ_COMPLETION_TIMEOUT_SECS } from '$lib/wallet/paymentOutcome';
 import { browser } from '$app/environment';
 import { writable, get } from 'svelte/store';
 import type { NDKEvent } from '@nostr-dev-kit/ndk';
@@ -36,6 +39,7 @@ import {
   migrateLegacyMnemonic
 } from './storage';
 import { logger } from '$lib/logger';
+import { validateMnemonic } from './validateMnemonic';
 import {
   hasEncryptionSupport as _hasEncryptionSupport,
   getBestEncryptionMethod as _getBestEncryptionMethod,
@@ -52,6 +56,7 @@ import { sha256 } from '@noble/hashes/sha2.js';
 import { bytesToHex } from '@noble/hashes/utils.js';
 import { fetchSparkBackupEvents } from './backupEventFetch';
 import { settleLegacySparkBackup } from '$lib/wallet/legacyBackupNotice';
+import { onAccountDataReset } from '$lib/sessionCleanup';
 
 /**
  * Dynamically import bip39 with Buffer polyfill
@@ -65,31 +70,6 @@ async function getBip39(): Promise<{ generateMnemonic: (strength?: number) => st
   }
   const bip39 = await import('bip39');
   return bip39;
-}
-
-/**
- * Validate mnemonic format (basic validation matching primal-web-spark)
- * Checks word count and format without full BIP39 checksum validation
- */
-function validateMnemonic(mnemonic: string): boolean {
-  // Basic validation: check word count (should be 12, 15, 18, 21, or 24 words)
-  const words = mnemonic.trim().split(/\s+/);
-  const validWordCounts = [12, 15, 18, 21, 24];
-
-  if (!validWordCounts.includes(words.length)) {
-    logger.warn('[Spark] Invalid mnemonic word count', 'spark', words.length);
-    return false;
-  }
-
-  // Check that all words are lowercase alphabetic
-  for (const word of words) {
-    if (!/^[a-z]+$/.test(word)) {
-      logger.warn('[Spark] Invalid mnemonic word:', word);
-      return false;
-    }
-  }
-
-  return true;
 }
 
 // --- Writable Stores for Reactivity ---
@@ -610,6 +590,17 @@ export async function disconnectWallet(): Promise<void> {
   }
 }
 
+// The Spark SDK session, balances and lightning address belong to one
+// account. Registered so any account wipe (logout, NIP-46 disconnect, a
+// different pubkey authenticating) tears the SDK down — otherwise a
+// switched Nostr account inherits the previous one's lightning address
+// and a balance that can never sync, since the mnemonic is encrypted
+// per pubkey. disconnectWallet's store resets also remove the
+// spark_lightning_address localStorage key via the store subscription.
+onAccountDataReset(() => {
+  void disconnectWallet();
+});
+
 /**
  * Sends a payment via the Spark wallet.
  * @param destination The BOLT11 invoice, LNURL, or Lightning address.
@@ -628,16 +619,30 @@ export async function sendPayment(
     sparkLoading.set(true);
     const parsedInput = await _sdkInstance.parse(destination);
 
-    // Lightning address / LNURL: pay through the LNURL flow.
+    // Lightning address / LNURL: pay through the LNURL flow. The recipient
+    // gets exactly `amountSats`; the fee is on top (see prepareLnurlRequest).
     const payRequest = payRequestOf(parsedInput);
     if (payRequest) {
       if (!amountSats) throw new Error('Amount is required for Lightning address payments');
       const prepareResponse = await _sdkInstance.prepareLnurlPay(
         prepareLnurlRequest(payRequest, amountSats, comment)
       );
-      const payment = await _sdkInstance.lnurlPay({ prepareResponse });
+      logger.info('[Spark] LNURL pay prepared', 'spark', {
+        requestedSats: amountSats,
+        invoiceMsat: prepareResponse.invoiceDetails?.amountMsat,
+        feeSats: prepareResponse.feeSats,
+        feePolicy: prepareResponse.feePolicy
+      });
+      // Never send a payment that would short-change the recipient.
+      const problem = lnurlPrepareProblem(prepareResponse, amountSats);
+      if (problem) throw new Error(problem);
+
+      const response = await _sdkInstance.lnurlPay({ prepareResponse });
+      // lnurlPay returns while the payment is still in flight; wait for the
+      // outcome as bolt11 sends do, so a settled payment isn't left pending.
+      const payment = await waitForSettled(response.payment as unknown as SparkPaymentLike);
       await refreshBalanceInternal();
-      return payment;
+      return { ...response, payment };
     }
 
     // Invoices and addresses: the SDK takes a tagged PaymentRequest, not the
@@ -656,6 +661,44 @@ export async function sendPayment(
   } finally {
     sparkLoading.set(false);
   }
+}
+
+/** Wait for an in-flight payment's outcome through the SDK's own events. */
+function waitForSettled(payment: SparkPaymentLike): Promise<SparkPaymentLike> {
+  const sdk = _sdkInstance;
+  return waitForSparkPayment(
+    payment,
+    {
+      onEvent: (callback) => onSparkEvent(callback),
+      getPayment: async (paymentId) =>
+        sdk
+          ? ((await sdk.getPayment({ paymentId })).payment as unknown as SparkPaymentLike)
+          : null
+    },
+    BREEZ_COMPLETION_TIMEOUT_SECS * 1000
+  );
+}
+
+/**
+ * Quote a Lightning-address / LNURL payment without sending it: what the
+ * recipient gets, the fee on top, and the total that leaves the wallet.
+ * Returns null for any other destination.
+ */
+export async function quoteLnurlPayment(
+  destination: string,
+  amountSats: number
+): Promise<{ recipientSats: number; feeSats: number; totalSats: number } | null> {
+  if (!_sdkInstance || !amountSats || amountSats <= 0) return null;
+  const payRequest = payRequestOf(await _sdkInstance.parse(destination));
+  if (!payRequest) return null;
+  const prepared = await _sdkInstance.prepareLnurlPay(
+    prepareLnurlRequest(payRequest, amountSats)
+  );
+  const problem = lnurlPrepareProblem(prepared, amountSats);
+  if (problem) throw new Error(problem);
+  const recipientSats = Math.floor(amountSats);
+  const feeSats = Number(prepared.feeSats);
+  return { recipientSats, feeSats, totalSats: recipientSats + feeSats };
 }
 
 /**

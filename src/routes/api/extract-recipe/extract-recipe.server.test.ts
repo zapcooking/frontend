@@ -56,7 +56,6 @@ beforeEach(() => {
   env.OPENAI_API_KEY = 'test-openai-key';
   env.MEMBERSHIP_ENABLED = 'true';
   env.RELAY_API_SECRET = 'test-relay-secret';
-  delete env.EXTRACT_LEGACY_AUTH;
 
   hasActiveMembership.mockReset();
   hasActiveMembership.mockImplementation(async (pubkey: string) => pubkey === memberPubkey);
@@ -141,7 +140,7 @@ describe('POST /api/extract-recipe auth', () => {
     expect(data.error).toMatch(/Premium membership required/);
   });
 
-  it('image + no header + EXTRACT_LEGACY_AUTH off → 401', async () => {
+  it('image + no header → 401 (legacy body-pubkey auth removed)', async () => {
     const body = {
       type: 'image',
       imageData: 'data:image/jpeg;base64,abc',
@@ -150,12 +149,15 @@ describe('POST /api/extract-recipe auth', () => {
     const response = await invokePost({ body });
 
     expect(response.status).toBe(401);
+    expect(hasActiveMembership).not.toHaveBeenCalled();
     expect(parseRecipe).not.toHaveBeenCalled();
   });
 
-  it('image + no header + EXTRACT_LEGACY_AUTH on → 200 via legacy path', async () => {
+  it('image + no header → 401 even when EXTRACT_LEGACY_AUTH is set (fallback is gone)', async () => {
+    // The flag no longer exists in code; setting the env var must have
+    // no effect. This pins the removal so the fallback can't silently
+    // return via a stale prod var.
     env.EXTRACT_LEGACY_AUTH = 'true';
-    const logSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
 
     try {
       const body = {
@@ -165,11 +167,10 @@ describe('POST /api/extract-recipe auth', () => {
       };
       const response = await invokePost({ body });
 
-      expect(response.status).toBe(200);
-      expect(logSpy).toHaveBeenCalledWith('extract-recipe: legacy body-pubkey auth used');
-      expect(hasActiveMembership).toHaveBeenCalledWith(memberPubkey, 'test-relay-secret');
+      expect(response.status).toBe(401);
+      expect(hasActiveMembership).not.toHaveBeenCalled();
+      expect(parseRecipe).not.toHaveBeenCalled();
     } finally {
-      logSpy.mockRestore();
       delete env.EXTRACT_LEGACY_AUTH;
     }
   });

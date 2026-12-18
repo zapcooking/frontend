@@ -76,6 +76,9 @@
   import { optimizeImageUrl, getOptimalFormat } from '$lib/imageOptimizer';
   import { stripQuotedNoteReferences } from '$lib/feed/noteContent';
   import { imetaAltByUrl, parseImeta } from '$lib/feed/imeta';
+  import { parseCoordinate } from '$lib/coordinate';
+  import { isAddressableVideoKind } from '$lib/nip71';
+  import VideoEmbedCard from './VideoEmbedCard.svelte';
   import { compressedCacheManager } from '$lib/compressedCache';
   import FeedErrorBoundary from './FeedErrorBoundary.svelte';
   import FeedPostSkeleton from './FeedPostSkeleton.svelte';
@@ -1213,15 +1216,27 @@
   }
 
   // Extract the first quoted note ID from content (for quote reposts)
-  function getQuotedNote(event: NDKEvent): { id: string; hint?: string } | null {
+  function getQuotedNote(
+    event: NDKEvent
+  ): { id?: string; address?: { kind: number; pubkey: string; identifier: string }; hint?: string } | null {
     try {
       if (!event) return null;
 
       // First check for q tag (NIP-18 style quote repost); its relay hint
-      // rides along so the embed link can carry it.
+      // rides along so the embed link can carry it. A q tag may also hold
+      // an ADDRESS (`kind:pubkey:d`) — how clients quote addressable
+      // videos, diVine's 3423x included. Video coordinates come back as
+      // `address` for the embed card; any other coordinate falls through
+      // to the content scan, as before.
       if (Array.isArray(event.tags)) {
         const qTag = event.tags.find((tag) => Array.isArray(tag) && tag[0] === 'q');
         const qRef = qTag?.[1] ? String(qTag[1]) : '';
+        const qHint =
+          typeof qTag?.[2] === 'string' && qTag[2].startsWith('wss://') ? qTag[2] : undefined;
+        const coordinate = parseCoordinate(qRef);
+        if (coordinate && isAddressableVideoKind(coordinate.kind)) {
+          return { address: coordinate, hint: qHint };
+        }
         const qId = qRef ? decodeToEventIdHex(qRef) : null;
         if (qId) return { id: qId, hint: eventTagRelayHint(event, qId) };
       }
@@ -5620,7 +5635,7 @@
                         class="text-sm leading-relaxed mb-3"
                         style="color: var(--color-text-primary)"
                       >
-                        <NoteContent content={cleanContent} />
+                        <NoteContent content={cleanContent} {event} />
                       </div>
                     {/if}
                   {:else if getContentWithoutMedia(event.content)}
@@ -5629,14 +5644,24 @@
                       class="text-sm leading-relaxed mb-3"
                       style="color: var(--color-text-primary)"
                     >
-                      <NoteContent content={cleanContent} />
+                      <NoteContent content={cleanContent} {event} />
                     </div>
                   {/if}
 
                   <!-- Quoted note embed (appears below user's content) -->
                   {#if hasQuotedNote(event)}
                     {@const quoted = getQuotedNote(event)}
-                    {#if quoted}
+                    {#if quoted && quoted.address}
+                      <!-- NIP-18 address quote (kind:pubkey:d): an
+                           addressable video — fetch it by coordinate and
+                           render the player card. -->
+                      <div class="mb-3">
+                        <VideoEmbedCard
+                          coordinate={quoted.address}
+                          relayHints={quoted.hint ? [quoted.hint] : []}
+                        />
+                      </div>
+                    {:else if quoted && quoted.id}
                       {@const quotedHref = noteHrefFromEventId(quoted.id, quoted.hint)}
                       {#if quotedHref}
                         {#await resolveReplyContext(quoted.id)}
@@ -5752,7 +5777,8 @@
                     </div>
                   {/if}
 
-                  <!-- Zap pills row: above action icons to avoid cutoff on the right -->
+                  <!-- Zap pills row: above action icons to avoid cutoff on the right.
+                       NoteTotalZaps hides itself when the author has no lud16. -->
                   {#if visibleNotes.has(event.id)}
                     <div class="px-2 sm:px-0">
                       <NoteTotalZaps
@@ -5770,24 +5796,24 @@
                     use:lazyLoadAction={event.id}
                   >
                     <!-- Order mirrors the iOS bar: reply · heart · repost · zap. -->
-                    <div class="flex items-center gap-9 flex-shrink-0">
+                    <div class="flex items-center gap-8 flex-shrink-0">
                       {#if visibleNotes.has(event.id)}
-                        <div class="hover:bg-accent-gray rounded-full p-1.5 transition-colors">
+                        <div class="post-action-btn">
                           <NoteTotalComments
                             {event}
                             onComment={() => openReplyModal(event)}
                           />
                         </div>
 
-                        <div class="hover:bg-accent-gray rounded-full p-1.5 transition-colors">
+                        <div class="post-action-btn">
                           <NoteTotalLikes {event} />
                         </div>
 
-                        <div class="hover:bg-accent-gray rounded-full p-1.5 transition-colors">
+                        <div class="post-action-btn">
                           <NoteRepost {event} />
                         </div>
 
-                        <div class="hover:bg-amber-50/50 rounded-full p-1 transition-colors">
+                        <div class="post-action-btn">
                           <NoteTotalZaps
                             {event}
                             onZapClick={() => openZapModal(event)}
@@ -5804,7 +5830,9 @@
 
                     {#if visibleNotes.has(event.id)}
                       <div class="ml-auto flex items-center gap-0.5">
-                        <NoteBookmark {event} />
+                        <div class="post-action-btn post-action-btn--icon">
+                          <NoteBookmark {event} />
+                        </div>
                         <PostEngagementToggle
                           expanded={expandedEngagements.has(event.id)}
                           on:toggle={() => toggleEngagementDrawer(event.id)}

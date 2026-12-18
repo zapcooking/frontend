@@ -388,7 +388,11 @@ async function executeNip47Request(
 				const response = JSON.parse(decryptedContent)
 
 				if (response.error) {
-					reject(new Error(response.error.message || 'NWC error'))
+					// The wallet's own code (NIP-47 error.code) stays on the
+					// error, so a caller can tell what kind of no it was without
+					// matching on wording that differs by wallet.
+					const refusal = new Error(response.error.message || 'NWC error')
+					reject(response.error.code ? Object.assign(refusal, { code: response.error.code }) : refusal)
 				} else {
 					resolve(response.result)
 				}

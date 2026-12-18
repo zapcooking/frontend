@@ -30,6 +30,7 @@
   import VaultUnlockOutcomeDialog from '../components/VaultUnlockOutcomeDialog.svelte';
   import CookPlusDiscoveryModal from '../components/CookPlusDiscoveryModal.svelte';
   import CookPlusPromoBar from '../components/CookPlusPromoBar.svelte';
+  import AppBanner from '../components/AppBanner.svelte';
   import { loginOverlayOpen } from '$lib/stores/loginOverlay';
   import { syncSignedIn } from '$lib/auth/requireAuth';
   import { bottomDockOccupied } from '$lib/stores/bottomDock';
@@ -94,6 +95,8 @@
   import { refreshActiveEngagement, clearAllEngagementCaches } from '$lib/engagementCache';
   import { scrollActiveSurfaceToTop } from '$lib/activeScrollSurface';
   import { loadThemeUnlocks } from '$lib/stores/themeUnlocks';
+  import { cheffyAutoMemoryFlag, kitchenProfileFlag } from '$lib/stores/kitchenProfile';
+  import { sousChefCookFlag } from '$lib/souschef/cook/flag';
 
   // ── Lazy-loaded overlays ──────────────────────────────────────────
   // Heavy overlay components load on first open instead of shipping in
@@ -271,6 +274,13 @@
   export let data: LayoutData = {} as LayoutData;
   // Also reference it to satisfy svelte-check (it can be unused in markup)
   $: data;
+  // Cooking preferences beta: off unless PUBLIC_KITCHEN_PROFILE_ENABLED is 'true'.
+  $: kitchenProfileFlag.set(data?.kitchenProfileEnabled === 'true');
+  // Cheffy automatic memory: off unless PUBLIC_CHEFFY_AUTO_MEMORY_ENABLED is
+  // 'true' (any other or missing value is off), and only with the flag above.
+  $: cheffyAutoMemoryFlag.set(data?.cheffyAutoMemoryEnabled === 'true');
+  // Sous Chef cooking: off unless PUBLIC_SOUS_CHEF_COOK_ENABLED is 'true'.
+  $: sousChefCookFlag.set(data?.sousChefCookEnabled === 'true');
 
   // Site-wide meta tag defaults
   const siteUrl = 'https://zap.cooking';
@@ -283,6 +293,17 @@
 
   // Cheffy’s Table owns its compact HUD; shared authentication stays mounted.
   $: kitchenMode = $page.url.pathname.replace(/\/$/, '') === '/cheffys-table';
+
+  // The footer (its top rule included) must match the page's content bounds —
+  // never wider than the widest section, never stopping short of it. Most
+  // pages live on the standard 42rem column; pages that run wider declare it
+  // here and the footer follows (recipes' card grid is deliberately
+  // full-width; explore's magazine caps at 1280px).
+  const FOOTER_BOUNDS: Record<string, string> = {
+    '/recipes': '100%',
+    '/explore': 'min(1280px, 100%)'
+  };
+  $: footerMaxWidth = FOOTER_BOUNDS[$page.url.pathname] ?? '42rem';
 
   // Skip layout OG tags on pages that set their own (recipe pages, note pages,
   // pack pages). When a page provides custom OG tags AND the layout also
@@ -469,8 +490,13 @@
         } else {
           // A settled unauthenticated state must never keep a pubkey around
           // (locked vault, failed NIP-07 restore): clear it before the
-          // transition guard below.
-          userPublickey.set('');
+          // transition guard below. The isLoading ping while a NIP-07 or
+          // NIP-46 session restores is not settled: clearing there flipped
+          // the pubkey to '' and back, and every per-account screen reset as
+          // if the account had switched (issue #1066: Cheffy's first message
+          // vanished). A failed restore ends with isLoading false and still
+          // clears it.
+          if (!state.isLoading) userPublickey.set('');
           // Logout cleanup only on a genuine authenticated → logged-out
           // transition. Intermediate unauthenticated states (the isLoading
           // ping while a NIP-07/NIP-46 session restores on refresh) must
@@ -682,6 +708,7 @@
           $page.url.pathname.startsWith('/groups')
             ? ''
             : 'pb-16 lg:pb-8'}"
+          style="--footer-max: {footerMaxWidth};"
         >
           <!-- Grow the page content so the footer is pushed to the bottom on
                short pages instead of floating mid-viewport. -->
@@ -745,6 +772,7 @@
       {#if !kitchenMode}
         <CookPlusDiscoveryModal membershipEnabled={data.membershipEnabled === 'true'} />
         <CookPlusPromoBar membershipEnabled={data.membershipEnabled === 'true'} />
+        <AppBanner enabled={data.appBannerEnabled === 'true'} />
       {/if}
       <ToastContainer />
       <PendingIndicator />

@@ -229,6 +229,63 @@ h3 {
   background-color: color-mix(in srgb, var(--color-input-bg) 70%, transparent);
 }
 
+/* Unified hover pill for post and recipe action bar controls (reply, react,
+   repost, zap, bookmark, cheffy, activity toggle). Mixing ink into transparent
+   lifts cleanly on every surface (light, dark, sunken cards, and all mood
+   palettes) instead of washing out into an opaque gray blob or vanishing on
+   dark cards. */
+.post-action-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 9999px;
+  padding: 0.375rem 0.5rem;
+  color: var(--color-caption);
+  transition:
+    background-color 150ms ease,
+    color 150ms ease;
+}
+
+.post-action-btn:empty {
+  display: none;
+}
+
+.post-action-btn--icon {
+  padding: 0.375rem;
+}
+
+.post-action-btn--compact {
+  padding: 0.25rem 0.375rem;
+}
+
+.post-action-btn--compact.post-action-btn--icon {
+  padding: 0.25rem;
+}
+
+.post-action-btn:hover,
+button.post-action-btn:focus-visible,
+a.post-action-btn:focus-visible {
+  background-color: color-mix(in srgb, var(--color-text-primary) 9%, transparent);
+  color: var(--color-text-primary);
+}
+
+.post-action-btn:hover > .text-caption,
+.post-action-btn:hover > button .text-caption,
+.post-action-btn:hover > a .text-caption,
+.post-action-btn:hover > div > button .text-caption,
+.post-action-btn:hover > div > button.text-caption,
+.post-action-btn:hover > div > .text-caption,
+button.post-action-btn:focus-visible .text-caption,
+a.post-action-btn:focus-visible .text-caption {
+  color: var(--color-text-primary) !important;
+}
+
+button.post-action-btn:focus-visible,
+a.post-action-btn:focus-visible {
+  outline: 2px solid var(--color-primary);
+  outline-offset: 1px;
+}
+
 .text-caption {
   color: var(--color-caption) !important;
 }

@@ -17,6 +17,7 @@
   import { nip19 } from 'nostr-tools';
   import { ndk } from '$lib/nostr';
   import { isReply, getParentNoteId, fetchReplyContext } from '$lib/replyContext';
+  import VideoEmbedCard from './VideoEmbedCard.svelte';
   import { stripQuotedNoteReferences } from '$lib/feed/noteContent';
   import { eventToArticleData } from '$lib/articleUtils';
   import { optimizeImageUrl, getOptimalFormat } from '$lib/imageOptimizer';
@@ -60,6 +61,8 @@
   import PostEngagementDrawer from './PostEngagementDrawer.svelte';
   import CommentThread from './comments/CommentThread.svelte';
   import { requireAuth } from '$lib/auth/requireAuth';
+  import { profileFor } from '$lib/profileStore';
+  import { canOfferZapToProfile } from '$lib/zapOffer';
 
   export let raw: RelayEvent;
   export let event: NDKEvent;
@@ -93,6 +96,12 @@
   // inline CommentThread below the card remains for expanded reads.
   let replyModalOpen = false;
 
+  // Skip the zap slot (and its hover wrapper) when the note author has no
+  // lightning address — the zap would fail at send. NoteTotalZaps applies
+  // the same gate internally.
+  $: authorProfileState = event.pubkey ? profileFor(event.pubkey) : null;
+  $: zapOffered = canOfferZapToProfile($authorProfileState);
+
   $: kind = postKind(raw);
   $: media = kind === 'note' ? mediaUrls(raw.content) : [];
   $: alts = imetaAltByUrl(event);
@@ -100,8 +109,11 @@
   $: parentId = reply ? getParentNoteId(event) : null;
   $: quoted = kind === 'note' && !reply ? getQuotedNote(raw) : null;
   $: quotedId = quoted?.id ?? null;
+  $: quotedAddress = quoted?.address ?? null;
   $: text =
-    kind === 'note' ? contentWithoutMedia(quotedId ? safeStrip(raw.content) : raw.content) : '';
+    kind === 'note'
+      ? contentWithoutMedia(quotedId || quotedAddress ? safeStrip(raw.content) : raw.content)
+      : '';
   $: article = kind === 'article' ? eventToArticleData(event, true) : null;
   $: boxData = box && kind === 'recipe' ? recipeBoxData(raw) : null;
   let heroFailed = false;
@@ -289,11 +301,20 @@
       <PollDisplay {event} />
     {:else if text}
       <div class="text-sm leading-relaxed mb-3" style="color: var(--color-text-primary)">
-        <NoteContent content={text} />
+        <NoteContent content={text} {event} />
       </div>
     {/if}
 
-    {#if quotedId}
+    {#if quotedAddress}
+      <!-- NIP-18 address quote (kind:pubkey:d): an addressable video —
+           fetched by coordinate and rendered as a player card. -->
+      <div class="mb-3">
+        <VideoEmbedCard
+          coordinate={quotedAddress}
+          relayHints={quoted?.relayHint ? [quoted.relayHint] : []}
+        />
+      </div>
+    {:else if quotedId}
       {@const href = noteHref(quotedId, quoted?.relayHint)}
       {#if href}
         {#await fetchReplyContext($ndk, quotedId)}
@@ -355,20 +376,22 @@
 
   {#if visible}
     <NoteReactionPills {event} />
-    <NoteTotalZaps
-      {event}
-      onZapClick={() => dispatch('zap', event)}
-      showPills={true}
-      onlyPills={true}
-      maxPills={10}
-    />
+    {#if zapOffered}
+      <NoteTotalZaps
+        {event}
+        onZapClick={() => dispatch('zap', event)}
+        showPills={true}
+        onlyPills={true}
+        maxPills={10}
+      />
+    {/if}
   {/if}
 
   <div class="flex items-center justify-between flex-wrap gap-2 py-1" use:lazy={raw.id}>
     <!-- Order mirrors the iOS bar: reply · heart · repost · zap. -->
-    <div class="flex items-center gap-9 flex-shrink-0">
+    <div class="flex items-center gap-8 flex-shrink-0">
       {#if visible}
-        <div class="hover:bg-accent-gray rounded-full p-1.5 transition-colors">
+        <div class="post-action-btn">
           <NoteTotalComments
             {event}
             onComment={async () => {
@@ -380,15 +403,17 @@
             }}
           />
         </div>
-        <div class="hover:bg-accent-gray rounded-full p-1.5 transition-colors">
+        <div class="post-action-btn">
           <NoteTotalLikes {event} />
         </div>
-        <div class="hover:bg-accent-gray rounded-full p-1.5 transition-colors">
+        <div class="post-action-btn">
           <NoteRepost {event} />
         </div>
-        <div class="hover:bg-amber-50/50 rounded-full p-1 transition-colors">
-          <NoteTotalZaps {event} onZapClick={() => dispatch('zap', event)} showPills={false} />
-        </div>
+        {#if zapOffered}
+          <div class="post-action-btn">
+            <NoteTotalZaps {event} onZapClick={() => dispatch('zap', event)} showPills={false} />
+          </div>
+        {/if}
         {#if kind === 'recipe' && !boxData}
           <SaveButton {event} size="sm" variant="ghost" />
         {/if}
@@ -403,7 +428,9 @@
       <div class="ml-auto flex items-center gap-0.5">
         {#if kind === 'note'}
           <!-- Bookmark — same list the thread page and iOS write. -->
-          <NoteBookmark {event} />
+          <div class="post-action-btn post-action-btn--icon">
+            <NoteBookmark {event} />
+          </div>
         {/if}
         <PostEngagementToggle {expanded} on:toggle={() => dispatch('toggleEngagement', raw.id)} />
       </div>

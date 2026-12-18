@@ -39,10 +39,12 @@
     addPendingTransaction,
     updatePendingTransaction,
     removePendingTransaction,
+    reconcilePendingWithHistory,
     transactionsNeedRefresh,
     ensurePendingTransactionsLoaded,
     type Transaction
   } from '$lib/wallet/walletManager';
+  import { sanitizeSatsInput, satsFromInput } from '$lib/wallet/satsInput';
   import { closeWallet as closeWalletModal, walletModalOpen } from '$lib/wallet/walletModalStore';
   import {
     parseNwcUrl,
@@ -87,6 +89,7 @@
     sendOnchain,
     listUnclaimedDeposits,
     claimDeposit,
+    quoteLnurlPayment,
     claimDepositWithNetworkFee,
     refundDeposit,
     stableBalance,
@@ -667,8 +670,44 @@
   let nwcLud16BrantaEncryptedDestination = '';
   let sparkLightningAddressBrantaSecret = '';
   let sparkLightningAddressBrantaEncryptedDestination = '';
-  let sendAmount = 0; // Amount for Lightning address sends
+  // Amount for Lightning-address / on-chain sends: a digits-only text
+  // field, empty until typed (see $lib/wallet/satsInput for why it is no
+  // longer a number input).
+  let sendAmountInput = '';
+  $: sendAmount = satsFromInput(sendAmountInput);
   let sendComment = ''; // Optional message for Lightning address sends
+
+  // Spark Lightning-address fee preview: the recipient gets the amount
+  // entered, the fee is paid on top. Debounced; each quote fetches an
+  // invoice from the recipient's server, so it waits for typing to pause.
+  let lnurlQuote: { recipientSats: number; feeSats: number; totalSats: number } | null = null;
+  let lnurlQuoteError = '';
+  let lnurlQuoteLoading = false;
+  let lnurlQuoteTimer: ReturnType<typeof setTimeout> | null = null;
+  let lnurlQuoteSeq = 0;
+  $: scheduleLnurlQuote(
+    $activeWallet?.kind === 4 && isLightningAddress && !isBtcAddress ? sendInput.trim() : '',
+    sendAmount
+  );
+  function scheduleLnurlQuote(destination: string, amount: number) {
+    if (lnurlQuoteTimer) clearTimeout(lnurlQuoteTimer);
+    const seq = ++lnurlQuoteSeq;
+    lnurlQuote = null;
+    lnurlQuoteError = '';
+    lnurlQuoteLoading = false;
+    if (!destination || !amount || amount <= 0) return;
+    lnurlQuoteTimer = setTimeout(async () => {
+      lnurlQuoteLoading = true;
+      try {
+        const quote = await quoteLnurlPayment(destination, amount);
+        if (seq === lnurlQuoteSeq) lnurlQuote = quote;
+      } catch (e) {
+        if (seq === lnurlQuoteSeq) lnurlQuoteError = e instanceof Error ? e.message : String(e);
+      } finally {
+        if (seq === lnurlQuoteSeq) lnurlQuoteLoading = false;
+      }
+    }, 600);
+  }
   let receiveAmount = 0;
   let customReceiveAmount = '';
   let generatedInvoice = '';
@@ -1263,38 +1302,32 @@
       // forever. Kept in sync with PENDING_TX_TTL_SECS in walletManager.
       const PENDING_MIGRATION_WINDOW_SECS = 30 * 60;
 
-      for (const pendingTx of pending) {
-        if (pendingTx.status === 'completed') {
-          const matchingRealIndex = transactions.findIndex(
-            (tx) =>
-              tx.amount === pendingTx.amount &&
-              tx.type === 'outgoing' &&
-              Math.abs(tx.timestamp - pendingTx.timestamp) < PENDING_MIGRATION_WINDOW_SECS
-          );
-
-          if (matchingRealIndex >= 0) {
-            const matchingReal = transactions[matchingRealIndex];
-            // Transfer description, pubkey, and comment from pending to real transaction
-            transactions[matchingRealIndex] = {
-              ...matchingReal,
-              description: pendingTx.description || matchingReal.description,
-              pubkey: pendingTx.pubkey || matchingReal.pubkey,
-              comment: pendingTx.comment || matchingReal.comment
-            };
-            // Save metadata for persistence (keyed by real transaction ID)
-            saveTransactionMetadata(matchingReal.id, {
-              description: pendingTx.description,
-              pubkey: pendingTx.pubkey,
-              comment: pendingTx.comment
-            });
-            removePendingTransaction(pendingTx.id);
-          } else if (now - pendingTx.timestamp > PENDING_MIGRATION_WINDOW_SECS) {
-            removePendingTransaction(pendingTx.id);
-          }
-        } else if (pendingTx.status === 'pending' && now - pendingTx.timestamp > 1800) {
-          removePendingTransaction(pendingTx.id);
-        }
+      // Rows tied to an SDK payment match by its id (whatever their status,
+      // so a Lightning-address send that settled after returning doesn't
+      // stay at "Sending…"); untied completed rows match by amount.
+      const { migrate, remove } = reconcilePendingWithHistory(
+        pending,
+        transactions,
+        now,
+        PENDING_MIGRATION_WINDOW_SECS
+      );
+      for (const { pending: pendingTx, realIndex } of migrate) {
+        const matchingReal = transactions[realIndex];
+        // Transfer description, pubkey, and comment from pending to real transaction
+        transactions[realIndex] = {
+          ...matchingReal,
+          description: pendingTx.description || matchingReal.description,
+          pubkey: pendingTx.pubkey || matchingReal.pubkey,
+          comment: pendingTx.comment || matchingReal.comment
+        };
+        // Save metadata for persistence (keyed by real transaction ID)
+        saveTransactionMetadata(matchingReal.id, {
+          description: pendingTx.description,
+          pubkey: pendingTx.pubkey,
+          comment: pendingTx.comment
+        });
       }
+      for (const id of remove) removePendingTransaction(id);
 
       // Apply any saved metadata to transactions (description, pubkey, comment)
       transactions = transactions.map((tx) => {
@@ -1427,7 +1460,7 @@
   // Reset send modal state
   function resetSendModal() {
     sendInput = '';
-    sendAmount = 0;
+    sendAmountInput = '';
     sendComment = '';
     sendError = '';
     sendSuccess = '';
@@ -4638,19 +4671,20 @@
                 {#each completedTxs as tx (tx.id)}
                   {@const isOnchainTx = !!tx.txid || !!tx.isOnchain}
                   {@const isConversion = !!tx.conversionFrom}
+                  {@const isSendConversion = isConversion && tx.type === 'outgoing'}
                   <div class="border-b" style="border-color: var(--color-input-border);">
                     <button
                       class="w-full py-4 flex items-center gap-4 text-left"
                       on:click={() => toggleTxDetails(tx.id)}
                     >
                       <div
-                        class="w-10 h-10 rounded-full flex items-center justify-center flex-shrink-0 {isConversion
+                        class="w-10 h-10 rounded-full flex items-center justify-center flex-shrink-0 {isConversion && !isSendConversion
                           ? 'bg-sky-500/20'
                           : tx.type === 'incoming'
                             ? 'bg-green-500/20'
                             : 'bg-primary/20'}"
                       >
-                        {#if isConversion}
+                        {#if isConversion && !isSendConversion}
                           <ArrowsLeftRightIcon size={20} class="text-sky-400" />
                         {:else if tx.type === 'incoming'}
                           <ArrowDownIcon size={20} class="text-[var(--color-success)]" />
@@ -4660,7 +4694,15 @@
                       </div>
                       <div class="flex-1 min-w-0">
                         <div class="font-medium text-primary-color">
-                          {tx.conversionFrom ? `Converted from ${tx.conversionFrom}` : tx.type === 'incoming' ? 'Received' : 'Sent'}
+                          {#if isSendConversion}
+                            Sent
+                          {:else if tx.conversionFrom}
+                            Converted from {tx.conversionFrom}
+                          {:else if tx.type === 'incoming'}
+                            Received
+                          {:else}
+                            Sent
+                          {/if}
                         </div>
                         {#if tx.comment}
                           <div class="text-sm text-caption truncate">
@@ -4673,16 +4715,18 @@
                       </div>
                       <div class="flex items-center gap-2 flex-shrink-0">
                         <div
-                          class="font-semibold text-right {isConversion
-                            ? 'text-sky-400'
-                            : tx.type === 'incoming'
-                              ? 'text-[var(--color-success)]'
-                              : 'text-orange-500'}"
+                          class="font-semibold text-right {isSendConversion
+                            ? 'text-orange-500'
+                            : isConversion
+                              ? 'text-sky-400'
+                              : tx.type === 'incoming'
+                                ? 'text-[var(--color-success)]'
+                                : 'text-orange-500'}"
                         >
                           {#if $balanceVisible}
-                            {isConversion ? '' : tx.type === 'incoming' ? '+' : '-'}{formatTransactionAmount(tx)}
+                            {isSendConversion ? '-' : isConversion ? '' : tx.type === 'incoming' ? '+' : '-'}{formatTransactionAmount(tx)}
                           {:else}
-                            {isConversion ? '' : tx.type === 'incoming' ? '+' : '-'}••• {tx.asset?.ticker || 'sats'}
+                            {isSendConversion ? '-' : isConversion ? '' : tx.type === 'incoming' ? '+' : '-'}••• {tx.asset?.ticker || 'sats'}
                           {/if}
                         </div>
                         <CaretDownIcon
@@ -6072,7 +6116,7 @@
                     type="button"
                     class="text-xs text-primary hover:text-primary font-medium"
                     on:click={() => {
-                      sendAmount = Number($walletBalance);
+                      sendAmountInput = String(Number($walletBalance));
                       sendingMaxBalance = true;
                       // Reset fee quote when amount changes
                       if (onchainFeeQuote) {
@@ -6086,13 +6130,17 @@
                 {/if}
               </div>
               <input
-                type="number"
-                bind:value={sendAmount}
+                type="text"
+                inputmode="numeric"
+                pattern="[0-9]*"
+                autocomplete="off"
+                bind:value={sendAmountInput}
                 placeholder="Enter amount in sats"
                 class="w-full p-3 rounded-lg bg-input border border-input text-primary-color placeholder-caption focus:outline-none focus:ring-2 focus:ring-amber-500"
                 disabled={isSending || isSendingOnchain}
-                min="1"
                 on:input={() => {
+                  // Digits only: no wheel/spinner changes, no stray zero.
+                  sendAmountInput = sanitizeSatsInput(sendAmountInput);
                   // Reset fee quote when amount changes
                   sendingMaxBalance = false;
                   if (onchainFeeQuote) {
@@ -6116,6 +6164,30 @@
                 maxlength="144"
               />
             </div>
+            {#if $activeWallet?.kind === 4 && sendAmount > 0}
+              <div class="text-sm rounded-lg p-3 bg-input border border-input space-y-1">
+                {#if lnurlQuote}
+                  <div class="flex justify-between">
+                    <span class="text-caption">Recipient gets</span>
+                    <span class="text-primary-color">{formatBalance(lnurlQuote.recipientSats)} sats</span>
+                  </div>
+                  <div class="flex justify-between">
+                    <span class="text-caption">Network fee</span>
+                    <span class="text-primary-color">+ {formatBalance(lnurlQuote.feeSats)} sats</span>
+                  </div>
+                  <div class="flex justify-between font-medium">
+                    <span class="text-caption">Total</span>
+                    <span class="text-primary-color">{formatBalance(lnurlQuote.totalSats)} sats</span>
+                  </div>
+                {:else if lnurlQuoteError}
+                  <div class="text-red-500">{lnurlQuoteError}</div>
+                {:else}
+                  <div class="text-caption">
+                    {lnurlQuoteLoading ? 'Checking the fee…' : 'The fee is added on top of the amount.'}
+                  </div>
+                {/if}
+              </div>
+            {/if}
           {/if}
         {/if}
 
@@ -6266,6 +6338,10 @@
               This payment may convert USDB to Bitcoin. The final rate and conversion fee are determined by Spark before settlement.
             </div>
           {/if}
+          <!-- Pinned to the bottom of the scrolling panel, so it never sits
+               below the fold (scrolling down to reach it is how a focused
+               amount field used to lose sats). -->
+          <div class="send-action-bar">
           <button
             class="w-full py-3 px-4 rounded-xl bg-action hover:bg-action-hover disabled:opacity-50 disabled:cursor-not-allowed text-on-action font-medium transition-colors flex items-center justify-center gap-2"
             on:click={handleSend}
@@ -6283,6 +6359,7 @@
               {isNoffer ? 'Pay Offer' : 'Send Payment'}
             {/if}
           </button>
+          </div>
         {/if}
       </div>
     </div>
@@ -7079,6 +7156,26 @@
   /* The inner scrollable area — this is the only element that bounces.
      Horizontal padding matches .balance-frame so transactions sit at
      the same inset as the balance card. */
+  /* The send view's primary button, pinned to the bottom of the scroll
+     container (.wallet-scroll.send-view) with the panel's own background
+     behind it; the negative bottom margin lets it sit over the view's
+     bottom padding instead of floating above it. */
+  .send-action-bar {
+    position: sticky;
+    bottom: -1.5rem;
+    z-index: 1;
+    margin-bottom: -1.5rem;
+    padding: 0.75rem 0 1.5rem;
+    background-color: var(--color-bg-secondary);
+  }
+  @media (min-width: 768px) {
+    /* Matches .wallet-scroll.send-view's 2rem bottom padding at md+. */
+    .send-action-bar {
+      bottom: -2rem;
+      margin-bottom: -2rem;
+      padding-bottom: 2rem;
+    }
+  }
   .wallet-scroll {
     flex: 1 1 0;
     min-height: 0;

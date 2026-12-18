@@ -43,8 +43,8 @@ import { json, type RequestHandler } from '@sveltejs/kit';
 import { env } from '$env/dynamic/private';
 import { verifyNip98 } from '$lib/nip98.server';
 import { checkPerIpRateLimit } from '$lib/ipRateLimit.server';
+import { createAiClient, safeErrorSummary } from '$lib/server/ai';
 import {
-  CHEFFY_VISION_MODEL,
   CHEFFY_PHOTO_ASK_INSTRUCTION,
   PHOTO_ASK_DEFAULT_QUESTION,
   CHEFFY_ALT_TEXT_INSTRUCTION,
@@ -77,9 +77,13 @@ const MAX_TOKENS = 1200;
 
 export const POST: RequestHandler = async ({ request, platform }) => {
   try {
-    const OPENAI_API_KEY = (platform?.env as any)?.OPENAI_API_KEY || env.OPENAI_API_KEY;
-    if (!OPENAI_API_KEY) {
-      return json({ ok: false, error: 'OpenAI API key not configured' }, { status: 500 });
+    const ai = createAiClient(platform);
+    const unavailable = ai.check('photo-ask');
+    if (unavailable) {
+      return json(
+        { ok: false, error: 'OpenAI API key not configured' },
+        { status: unavailable.category === 'disabled' ? 503 : 500 }
+      );
     }
 
     // Read the body ONCE as raw bytes — the same bytes feed the NIP-98
@@ -158,7 +162,7 @@ export const POST: RequestHandler = async ({ request, platform }) => {
         const { hasActiveMembership } = await import('$lib/membershipApi.server');
         isMember = await hasActiveMembership(authPubkey, API_SECRET);
       } catch (err) {
-        console.error('[Photo Ask] Membership check failed (failing closed):', err);
+        console.error('[Photo Ask] Membership check failed (failing closed):', safeErrorSummary(err));
         return json(
           {
             ok: false,
@@ -229,52 +233,38 @@ export const POST: RequestHandler = async ({ request, platform }) => {
       mimeType = 'image/webp';
     }
 
-    const openaiResponse = await fetch('https://api.openai.com/v1/chat/completions', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${OPENAI_API_KEY}`
-      },
-      body: JSON.stringify({
-        model: CHEFFY_VISION_MODEL,
-        messages: [
-          { role: 'system', content: altMode ? CHEFFY_ALT_TEXT_INSTRUCTION : CHEFFY_PHOTO_ASK_INSTRUCTION },
-          {
-            role: 'user',
-            content: [
-              { type: 'text', text: askedQuestion },
-              {
-                type: 'image_url',
-                image_url: {
-                  url: `data:${mimeType};base64,${image}`,
-                  // 'high', unlike scan and note-review. Enumerating jars
-                  // on a shelf works at low detail; identifying a plated
-                  // dish does not, and identifying the dish is the whole
-                  // feature. This is the single knob that moves per-call
-                  // cost — the usage log below is how we measure it.
-                  detail: 'high'
-                }
-              }
-            ]
-          }
-        ],
-        max_tokens: MAX_TOKENS,
-        temperature: altMode ? 0.4 : 0.7
-      })
+    const result = await ai.generate({
+      feature: 'photo-ask',
+      messages: [
+        { role: 'system', content: altMode ? CHEFFY_ALT_TEXT_INSTRUCTION : CHEFFY_PHOTO_ASK_INSTRUCTION },
+        {
+          role: 'user',
+          content: [
+            { type: 'text', text: askedQuestion },
+            {
+              type: 'image',
+              url: `data:${mimeType};base64,${image}`,
+              // 'high', unlike scan and note-review. Enumerating jars
+              // on a shelf works at low detail; identifying a plated
+              // dish does not, and identifying the dish is the whole
+              // feature. This is the single knob that moves per-call
+              // cost — the usage log below is how we measure it.
+              detail: 'high'
+            }
+          ]
+        }
+      ],
+      maxOutputTokens: MAX_TOKENS,
+      temperature: altMode ? 0.4 : 0.7
     });
 
-    if (!openaiResponse.ok) {
-      const errorData: any = await openaiResponse.json().catch(() => ({}));
-      const errCode = errorData?.error?.code || '';
-      const errMessage = errorData?.error?.message || '';
-      // OpenAI couldn't decode the image (corrupt file, unsupported
+    if (!result.ok && result.error.category !== 'empty_response') {
+      // The provider couldn't decode the image (corrupt file, unsupported
       // format that slipped past the client's mime check). Typed so the
       // client can render a friendly dead-end rather than a raw error.
-      if (
-        errCode.includes('image') ||
-        /downloading|image_url|unsupported image|invalid image/i.test(errMessage)
-      ) {
-        console.warn(`[Photo Ask] Image unreadable: ${errCode} ${errMessage}`);
+      // The provider's message is never logged: it can quote the input.
+      if (result.error.category === 'image_unreadable') {
+        console.warn('[Photo Ask] Image unreadable');
         return json(
           {
             ok: false,
@@ -284,15 +274,13 @@ export const POST: RequestHandler = async ({ request, platform }) => {
           { status: 422 }
         );
       }
-      console.error('[Photo Ask] OpenAI API error:', errorData);
       return json(
         { ok: false, error: 'Cheffy could not finish that one. Please try again.' },
         { status: 500 }
       );
     }
 
-    const openaiData = await openaiResponse.json();
-    const output: string | undefined = openaiData.choices?.[0]?.message?.content;
+    const output = result.ok ? result.text : '';
     if (!output || !output.trim()) {
       return json(
         { ok: false, error: 'Cheffy went quiet for a second. Please try again.' },
@@ -305,10 +293,12 @@ export const POST: RequestHandler = async ({ request, platform }) => {
     // usage from day one — week-one logs give a real per-call number
     // instead of an estimate. Deliberately above the NOT_FOOD check: a
     // refusal still spent a vision call and still belongs in the total.
-    if (openaiData.usage) {
-      const u = openaiData.usage;
+    // (The client's `[ai]` line carries the same counts; this line keeps
+    // the established grep target.)
+    if (result.ok && result.usage) {
+      const u = result.usage;
       console.log(
-        `[Photo Ask] usage model=${CHEFFY_VISION_MODEL} detail=high prompt=${u.prompt_tokens} completion=${u.completion_tokens} total=${u.total_tokens}`
+        `[Photo Ask] usage model=${result.meta.model} detail=high prompt=${u.inputTokens} completion=${u.outputTokens} total=${u.totalTokens}`
       );
     }
 
@@ -332,7 +322,7 @@ export const POST: RequestHandler = async ({ request, platform }) => {
 
     return json({ ok: true, output: trimmed });
   } catch (error: any) {
-    console.error('[Photo Ask] Error:', error);
+    console.error('[Photo Ask] Error:', safeErrorSummary(error));
     return json(
       { ok: false, error: error.message || 'An unexpected error occurred' },
       { status: 500 }

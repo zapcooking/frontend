@@ -8,6 +8,7 @@
 -->
 <script lang="ts">
   import Arrow from '../../components/landing/Arrow.svelte';
+  import { APP_STORE_URL, PLAY_STORE_URL, ZAPSTORE_URL } from '$lib/appStores';
 
   const stores = [
     {
@@ -19,7 +20,7 @@
       badgeAlt: 'Download on the App Store',
       badgeHeight: 48,
       cta: 'Download on the App Store',
-      href: 'https://apps.apple.com/us/app/zap-cooking/id6757363819'
+      href: APP_STORE_URL
     },
     {
       id: 'google-play',
@@ -30,7 +31,7 @@
       badgeAlt: 'Get it on Google Play',
       badgeHeight: 48,
       cta: 'Get it on Google Play',
-      href: 'https://play.google.com/store/apps/details?id=cooking.zap.app&hl=en_US'
+      href: PLAY_STORE_URL
     },
     {
       id: 'zapstore',
@@ -41,7 +42,7 @@
       badgeAlt: 'Get it on Zapstore',
       badgeHeight: 48,
       cta: 'Get it on Zapstore',
-      href: 'https://zapstore.dev/apps/cooking.zap.app'
+      href: ZAPSTORE_URL
     }
   ];
 

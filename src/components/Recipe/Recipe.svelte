@@ -98,6 +98,10 @@
   import BroadcastIcon from 'phosphor-svelte/lib/Broadcast';
   import { goLiveAccess, LIVE_MEMBERSHIP_PATH } from '$lib/live/config';
   import { requireAuth } from '$lib/auth/requireAuth';
+  import { sousChefCookFlag } from '$lib/souschef/cook/flag';
+  import { contextFromRecipePage } from '$lib/souschef/cook/context';
+  import { openSousChefCooking } from '$lib/souschef/cook/open';
+  import CookingPotIcon from 'phosphor-svelte/lib/CookingPot';
 
   export let event: NDKEvent;
   export let naddr: string = '';
@@ -193,6 +197,29 @@
 
   // Check if this is an actual recipe (has recipe-related tags) vs a general longform article
   // Only recipes should show "Add to Grocery List"
+  // Sous Chef cooking (flag off by default): public recipes with directions.
+  $: canCookWithSousChef =
+    $sousChefCookFlag && isActualRecipe && event.kind === 30023 && directionsPhases.length > 0;
+
+  function cookWithSousChef() {
+    // The multiplier picked on the ingredient list, as Ingredients.svelte stores it.
+    let scale = 1;
+    try {
+      const n = parseFloat(localStorage.getItem(`recipe_ingredients_scale:${event.id}`) || '1');
+      if (Number.isFinite(n) && n > 0) scale = n;
+    } catch {
+      scale = 1;
+    }
+    const ctx = contextFromRecipePage({
+      kind: event.kind,
+      pubkey: event.pubkey,
+      identifier: event.replaceableDTag(),
+      recipeServings: recipeDetails.servings,
+      scale
+    });
+    if (ctx) openSousChefCooking(ctx);
+  }
+
   $: isActualRecipe =
     event &&
     event.tags.some((tag) => tag[0] === 't' && RECIPE_TAGS.includes(tag[1]?.toLowerCase() || ''));
@@ -980,12 +1007,18 @@
         <RecipeReactionPills {event} />
         <TopZappers {event} refreshKey={zapRefreshKey} />
         <div class="flex items-center justify-between">
-          <div class="flex gap-6">
-            <TotalLikes {event} />
-            <TotalComments {event} />
-            <NoteRepost {event} />
+          <div class="flex items-center gap-4">
+            <div class="post-action-btn">
+              <TotalLikes {event} />
+            </div>
+            <div class="post-action-btn">
+              <TotalComments {event} />
+            </div>
+            <div class="post-action-btn">
+              <NoteRepost {event} />
+            </div>
             <button
-              class="{authorCanReceiveZaps
+              class="post-action-btn {authorCanReceiveZaps
                 ? 'cursor-pointer'
                 : 'cursor-not-allowed opacity-50'} {isZapping ? 'cursor-wait' : ''}"
               on:click={handleZapClick}
@@ -1012,7 +1045,7 @@
           <!-- 3-dot menu for recipe actions -->
           <div class="relative">
             <button
-              class="cursor-pointer hover:bg-input rounded p-1 transition duration-300"
+              class="post-action-btn post-action-btn--icon cursor-pointer"
               on:click={() => (menuOpen = !menuOpen)}
               aria-label="Recipe options"
               title="Options"
@@ -1302,6 +1335,20 @@
 
       <!-- Ingredients with checkboxes — persisted per recipe so checks
            survive reloads while cooking -->
+      {#if canCookWithSousChef}
+        <div class="print:hidden">
+          <button
+            type="button"
+            class="inline-flex items-center gap-2 px-4 py-2 rounded-full text-sm font-semibold bg-action text-on-action hover:bg-action-hover transition-colors"
+            on:click={cookWithSousChef}
+            data-testid="cook-with-souschef"
+          >
+            <CookingPotIcon size={18} />
+            Cook with Sous Chef
+          </button>
+        </div>
+      {/if}
+
       {#if ingredientItems.length > 0}
         <Ingredients items={ingredientItems} recipeId={event.id} />
       {/if}

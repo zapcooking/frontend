@@ -24,6 +24,8 @@
  * read as kind 1311 on that address AND kind 1 replies in the "Live now"
  * note's thread (when the session has a note), so comments made from
  * apps that only reply to the note still show. One event id is one row.
+ * The host's pinned "Watch live on Zap Cooking: <link>" message (posted
+ * for other apps' viewers, see $lib/live/liveNote) is left out here.
  *
  * @see https://nips.nostr.com/53
  */
@@ -34,6 +36,8 @@ import type { Filter } from 'nostr-tools/filter';
 import { relayPage } from './relayPage';
 import { goLiveAddress, isEventTarget } from './target';
 import { getThreadRootId } from '$lib/thread/replyParent';
+import { isLiveWatchMessage } from '$lib/live/liveNote';
+import { sanitizeRelayHint } from '$lib/relayHints';
 import type { EventVerifier, NostrEventLike } from './types';
 
 export const CHAT_KIND = 1311;
@@ -167,7 +171,8 @@ export function chatTemplate(
   content: string,
   reply?: { id: string; pubkey: string } | null,
   decode?: (encoded: string) => { type: string; data: Record<string, unknown> },
-  rootAuthor?: string | null
+  rootAuthor?: string | null,
+  relay?: string | null
 ): ChatTemplate {
   const text = typeof content === 'string' ? content.trim() : '';
   const scope = typeof target === 'string' ? null : target;
@@ -181,25 +186,26 @@ export function chatTemplate(
   ) {
     throw new Error('Invalid chat message');
   }
+  const hint = sanitizeRelayHint(relay);
   const tags: string[][] = note
     ? [
-        ['e', address, '', 'root'],
+        ['e', address, hint, 'root', rootAuthor as string],
         ['p', rootAuthor as string]
       ]
     : scope
       ? [
-          ['a', address],
+          hint ? ['a', address, hint] : ['a', address],
           ['p', scope.host]
         ]
-      : [['a', address]];
+      : [hint ? ['a', address, hint] : ['a', address]];
   if (
     reply &&
     ID_RE.test(reply.id) &&
     ID_RE.test(reply.pubkey) &&
     !tags.some((t) => t[0] === 'e' && t[1] === reply.id)
   ) {
-    if (note) tags.push(['e', reply.id, '', 'reply']);
-    else tags.push(['e', reply.id]);
+    if (note) tags.push(['e', reply.id, hint, 'reply', reply.pubkey]);
+    else tags.push(hint ? ['e', reply.id, hint] : ['e', reply.id]);
     if (!tags.some((t) => t[0] === 'p' && t[1] === reply.pubkey)) tags.push(['p', reply.pubkey]);
   }
   for (const pubkey of mentionPubkeys(text, decode)) {
@@ -226,9 +232,12 @@ export class ChatMessages {
   readonly address: string;
   private readonly chatAddress: string | null;
   private readonly noteId: string | null;
+  /** A Go live scope's host: their pinned watch-link message is not a row. */
+  private readonly host: string | null;
 
   constructor(target: ChatTarget) {
     this.address = typeof target === 'string' ? target : target.address;
+    this.host = typeof target === 'string' ? null : target.host;
     const reads = readsOf(target);
     this.chatAddress = reads.address;
     this.noteId = reads.noteId;
@@ -267,6 +276,7 @@ export class ChatMessages {
       !event ||
       !Array.isArray(event.tags) ||
       !(this.isChat(event) || this.isNoteReply(event)) ||
+      isLiveWatchMessage(event, this.host) ||
       typeof event.content !== 'string' ||
       event.content.length > CHAT_MAX_LEN ||
       !Number.isSafeInteger(event.created_at) ||

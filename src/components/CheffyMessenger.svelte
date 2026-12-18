@@ -27,6 +27,7 @@
   import {
     cheffyOpen,
     cheffyThread,
+    cheffyMemoryChange,
     cheffyLoading,
     cheffyDraft,
     cheffyAnnounce,
@@ -37,6 +38,7 @@
     refreshCheffyTrial,
     cheffyConversion,
     sendCheffy,
+    chatInsteadOfPlanDraft,
     askCheffyAboutPhoto,
     retryCheffy,
     startOverCheffy,
@@ -63,6 +65,11 @@
   import LinkIcon from 'phosphor-svelte/lib/LinkSimple';
   import ClipboardIcon from 'phosphor-svelte/lib/ClipboardText';
   import ScanIcon from 'phosphor-svelte/lib/Scan';
+  import CheffyProfileControl from './kitchenProfile/CheffyProfileControl.svelte';
+  import CheffyRememberCard from './kitchenProfile/CheffyRememberCard.svelte';
+  import CheffyMemoryNotice from './kitchenProfile/CheffyMemoryNotice.svelte';
+  import { hasHeldCheffyMessage } from '$lib/cheffyHeldMessage';
+  import KetoDraftHandoffCard from './kitchenProfile/KetoDraftHandoffCard.svelte';
 
   // ── Membership / sign-in gating (mirrors the /cheffy page) ──────
   let membershipMap: Record<string, MembershipStatus> = {};
@@ -209,6 +216,15 @@
   // thread bubble; this one belongs to the composer chip and is released
   // the moment the chip goes away.
   let attachedPhoto: File | null = null;
+  // The cook's own latest text message: the only input "Remember this" reads.
+  $: lastUserMessage =
+    [...$cheffyThread].reverse().find((m) => m.role === 'user' && m.kind === 'text')?.content ??
+    '';
+  // The cook's earlier messages in this chat: a one-time request there keeps
+  // winning over saved preferences until Start over.
+  $: earlierUserMessages = $cheffyThread
+    .filter((m) => m.role === 'user' && m.kind === 'text' && m.content.trim())
+    .map((m) => m.content);
   let attachedPhotoUrl = '';
 
   function clearAttachedPhoto() {
@@ -535,6 +551,11 @@
         <p>
           Try {CHEFFY_TRIAL_LIMIT} free messages with your free account. Sign in to get started.
         </p>
+        {#if $hasHeldCheffyMessage}
+          <p role="status" data-testid="cheffy-held-message">
+            Your message wasn’t sent. Sign in to send it.
+          </p>
+        {/if}
         <button
           type="button"
           class="primary-btn"
@@ -618,6 +639,15 @@
                           <ArrowsClockwiseIcon size={13} /> Try again
                         </button>
                       {/if}
+                    </div>
+                  {:else if m.kind === 'plan-draft' && m.ask}
+                    <div class="cheffy-text">
+                      <KetoDraftHandoffCard
+                        ask={m.ask}
+                        disabled={$cheffyLoading}
+                        on:chat={() => chatInsteadOfPlanDraft(m.id)}
+                        on:opened={() => closeCheffy()}
+                      />
                     </div>
                   {:else if m.kind === 'recipe'}
                     <CheffyRecipeCard content={m.content} />
@@ -728,6 +758,20 @@
                 onSelect={handleSuggestion}
               />
             </div>
+          {/if}
+          <!-- Cooking preferences beta (renders nothing while the flag is off). -->
+          <CheffyMemoryNotice compact change={$cheffyMemoryChange} />
+          <CheffyRememberCard
+            message={lastUserMessage}
+            skipFields={$cheffyMemoryChange?.entries.map((e) => e.field) ?? []}
+          />
+          {#if !attachedPhoto}
+            <CheffyProfileControl
+              compact
+              prompt={$cheffyDraft}
+              mode="chat"
+              earlierMessages={earlierUserMessages}
+            />
           {/if}
           <div class="composer-row">
             {#if !inExperience}

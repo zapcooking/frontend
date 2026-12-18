@@ -13,8 +13,17 @@ import { writable, derived, get } from 'svelte/store';
 import { browser } from '$app/environment';
 import { ndk, userPublickey } from '$lib/nostr';
 import { signNip98AuthHeader } from '$lib/nip98';
+import { sessionReadyFor, type SessionCheck } from '$lib/auth/sessionReady';
+import { holdUnsentCheffyMessage, takeHeldCheffyMessage } from '$lib/cheffyHeldMessage';
 import { CHEFFY_TRIAL_LIMIT } from '$lib/cheffyTrial';
 import { loadCheffyTrial } from '$lib/cheffyTrialClient';
+import {
+  cheffyProfileForRequest,
+  kitchenProfileFlag,
+  rememberFromCheffyMessage,
+  type AutoMemoryChange
+} from '$lib/stores/kitchenProfile';
+import { parseKetoDinnerRequest, type KetoDinnerAsk } from '$lib/mealplan/ketoDraft/request';
 import {
   pickLine,
   looksLikeStructuredRecipe,
@@ -26,7 +35,7 @@ import {
 import { askAboutPhoto, fileToBase64, isPhotoAskRetryable } from '$lib/photoAsk';
 
 export type ChatRole = 'user' | 'cheffy';
-export type ChatKind = 'text' | 'recipe' | 'pending' | 'error';
+export type ChatKind = 'text' | 'recipe' | 'pending' | 'error' | 'plan-draft';
 
 export interface ChatMessage {
   id: string;
@@ -50,6 +59,13 @@ export interface ChatMessage {
    */
   imagePreview?: string;
   /**
+   * Cooking preferences beta: a "keto-friendly dinners this week" ask that
+   * was handled on the device (kind 'plan-draft' reply). Both bubbles are
+   * `localOnly`, so `buildHistory` never sends them to /api/zappy.
+   */
+  ask?: KetoDinnerAsk;
+  localOnly?: boolean;
+  /**
    * For an 'error' bubble: may the member press "Try again"?
    *
    * Undefined means yes — the chat error path never sets it, so its
@@ -71,6 +87,29 @@ export const cheffyStarted = writable(false);
 export const cheffyDraft = writable('');
 /** sr-only live-region status string. */
 export const cheffyAnnounce = writable('');
+/** What automatic memory saved from the cook's latest message (for the notice and Undo). */
+export const cheffyMemoryChange = writable<AutoMemoryChange | null>(null);
+// Bumped whenever the conversation is cleared (Start over, account change):
+// work started for an earlier conversation must not land in it.
+let conversationEpoch = 0;
+// The message waiting for the session to settle (#1066), if any.
+let waitingFor: { account: string; text: string } | null = null;
+
+// #1066: the messenger is usable while the stored session is still being
+// restored. Nothing is signed, and nothing is remembered for the account,
+// until the restore has settled on this same account.
+function sessionProblem(check: SessionCheck): string | null {
+  if (check === 'ready') return null;
+  return check === 'signed-out'
+    ? 'Sign in to send this message.'
+    : 'You’re signed in as a different account now. Send it again from this one.';
+}
+
+async function rememberWhenSignedIn(text: string, account: string, epoch: number) {
+  if ((await sessionReadyFor(account)) !== 'ready') return;
+  if (account !== get(userPublickey) || epoch !== conversationEpoch) return;
+  cheffyMemoryChange.set(rememberFromCheffyMessage(text, account));
+}
 
 const HINT_KEY = 'zapcooking:cheffy-hint-seen';
 /** First-time launcher hint ("Need dinner help?"). Persisted once seen. */
@@ -167,7 +206,7 @@ export function toggleCheffy() {
 // (retry re-sends it as the fresh prompt).
 function buildHistory(excludeTrailingUser = false) {
   const api = get(cheffyThread)
-    .filter((m) => (m.kind === 'text' || m.kind === 'recipe') && m.content.trim())
+    .filter((m) => (m.kind === 'text' || m.kind === 'recipe') && !m.localOnly && m.content.trim())
     .map((m) => ({
       role: m.role === 'cheffy' ? ('assistant' as const) : ('user' as const),
       content: m.content
@@ -216,12 +255,27 @@ async function dispatchTurn(
   ]);
 
   try {
+    if (promptForApi.trim()) waitingFor = { account, text: promptForApi };
+    const problem = sessionProblem(await sessionReadyFor(account));
+    if (account !== get(userPublickey)) return;
+    waitingFor = null;
+    if (problem) throw new Error(problem);
     // Every message proves account ownership; trial retries retain their request id.
+    // Cooking preferences beta: only applicable fields, only when the cook
+    // turned it on; the key is absent otherwise (flag off → unchanged body).
+    // A one-time request earlier in this chat ("for 6 tonight") keeps winning
+    // over the saved value until the chat is cleared.
+    const kitchenProfile = cheffyProfileForRequest(
+      promptForApi,
+      mode,
+      apiHistory.filter((m) => m.role === 'user').map((m) => m.content)
+    );
     const bodyString = JSON.stringify({
       prompt: promptForApi,
       mode,
       messages: apiHistory,
-      ...(isExperience ? { experience: true, trialRequestId } : {})
+      ...(isExperience ? { experience: true, trialRequestId } : {}),
+      ...(kitchenProfile ? { kitchenProfile } : {})
     });
     if (!get(userPublickey)) throw new Error('Sign in to use your free Cheffy messages.');
     const headers: Record<string, string> = {
@@ -308,7 +362,11 @@ async function dispatchTurn(
   }
 }
 
-export async function sendCheffy(content: string, mode: 'chat' | 'hungry' = 'chat') {
+export async function sendCheffy(
+  content: string,
+  mode: 'chat' | 'hungry' = 'chat',
+  opts: { skipPlanDraft?: boolean } = {}
+) {
   if (get(cheffyLoading) || !get(userPublickey)) return;
   if (
     get(cheffyExperienceMode) &&
@@ -317,6 +375,30 @@ export async function sendCheffy(content: string, mode: 'chat' | 'hungry' = 'cha
     return;
   const text = content.trim();
   if (mode !== 'hungry' && !text) return;
+
+  // Automatic memory: only the cook's own typed message, on this device.
+  // A plan-draft message re-sent as chat was already read the first time.
+  if (mode === 'chat' && !opts.skipPlanDraft) {
+    cheffyMemoryChange.set(null);
+    void rememberWhenSignedIn(text, get(userPublickey), conversationEpoch);
+  }
+
+  // Cooking preferences beta: "keto-friendly dinners this week" is answered
+  // on the device with a planner draft. No API call, no trial message used.
+  const ask =
+    mode === 'chat' && !opts.skipPlanDraft && get(kitchenProfileFlag)
+      ? parseKetoDinnerRequest(text)
+      : null;
+  if (ask) {
+    cheffyThread.update((t) => [
+      ...t,
+      { id: nextId(), role: 'user', content: text, kind: 'text', localOnly: true },
+      { id: nextId(), role: 'cheffy', content: '', kind: 'plan-draft', ask, localOnly: true, expression: 'happy' }
+    ]);
+    cheffyStarted.set(true);
+    cheffyDraft.set('');
+    return;
+  }
 
   const apiHistory = buildHistory();
   const display = mode === 'hungry' ? 'Surprise me 🎲' : text;
@@ -340,6 +422,20 @@ export async function sendCheffy(content: string, mode: 'chat' | 'hungry' = 'cha
     mode === 'hungry' || looksLikeRecipeRequest(text),
     lastTurn.trialRequestId
   );
+}
+
+/**
+ * "Ask Cheffy in chat instead" on a plan-draft reply: drop the local
+ * exchange and send the cook's message as a normal chat turn.
+ */
+export async function chatInsteadOfPlanDraft(draftMessageId: string) {
+  const thread = get(cheffyThread);
+  const i = thread.findIndex((m) => m.id === draftMessageId && m.kind === 'plan-draft');
+  if (i < 0) return;
+  const userMsg = i > 0 && thread[i - 1].role === 'user' && thread[i - 1].localOnly ? thread[i - 1] : null;
+  if (!userMsg) return;
+  cheffyThread.set(thread.filter((m) => m.id !== draftMessageId && m.id !== userMsg.id));
+  await sendCheffy(userMsg.content, 'chat', { skipPlanDraft: true });
 }
 
 // ── Ask about a photo ───────────────────────────────────────────
@@ -440,7 +536,14 @@ async function dispatchPhotoTurn(file: File, text: string) {
     cheffyAnnounce.set('Cheffy hit a snag.');
   };
 
+  const account = get(userPublickey);
   try {
+    const problem = sessionProblem(await sessionReadyFor(account));
+    if (account !== get(userPublickey)) return;
+    if (problem) {
+      settleError(problem, 'SIGN_IN');
+      return;
+    }
     const imageBase64 = await fileToBase64(file);
     const result = await askAboutPhoto({ ndk: get(ndk), imageBase64, question: text });
 
@@ -516,6 +619,8 @@ export async function retryCheffy() {
 export function startOverCheffy() {
   if (get(cheffyLoading)) return;
   releasePhotoPreviews();
+  cheffyMemoryChange.set(null);
+  conversationEpoch++;
   cheffyThread.set([]);
   cheffyDraft.set('');
   cheffyStarted.set(false);
@@ -531,6 +636,12 @@ export function startOverCheffy() {
 // Account changes cannot inherit another account's usage hint or conversation.
 userPublickey.subscribe((account) => {
   if (trialAccount && trialAccount !== account) {
+    // The restore signed this account out before its message was sent:
+    // hold the text instead of losing it with the thread.
+    if (waitingFor && waitingFor.account === trialAccount) {
+      holdUnsentCheffyMessage(waitingFor.account, waitingFor.text, 'messenger');
+    }
+    waitingFor = null;
     cheffyExperienceCount.set(0);
     cheffyTrialStatus.set('idle');
     cheffyExperienceMode.set(false);
@@ -538,7 +649,12 @@ userPublickey.subscribe((account) => {
     cheffyThread.set([]);
     cheffyDraft.set('');
     cheffyLoading.set(false);
+    cheffyMemoryChange.set(null);
+    conversationEpoch++;
     lastTurn = null;
   }
+  // Back as the account that typed it: put the unsent message back.
+  const held = account ? takeHeldCheffyMessage(account, 'messenger') : null;
+  if (held) cheffyDraft.set(held);
   trialAccount = account;
 });

@@ -6,6 +6,19 @@ export const ssr = true;
 export const load: LayoutServerLoad = async () => {
   // Pass PUBLIC_MEMBERSHIP_ENABLED to client for UI gating
   return {
-    membershipEnabled: env.PUBLIC_MEMBERSHIP_ENABLED || 'false'
+    membershipEnabled: env.PUBLIC_MEMBERSHIP_ENABLED || 'false',
+    // "Get the app" banner: off unless PUBLIC_APP_BANNER_ENABLED is 'true'.
+    // The value is a plain var in wrangler.jsonc (one per environment),
+    // read per request, so switching it is a one-line config change.
+    appBannerEnabled: env.PUBLIC_APP_BANNER_ENABLED || 'false',
+    // Cooking preferences beta (My Kitchen → Preferences, Cheffy, planner,
+    // Nourish). Off unless PUBLIC_KITCHEN_PROFILE_ENABLED is 'true'.
+    kitchenProfileEnabled: env.PUBLIC_KITCHEN_PROFILE_ENABLED || 'false',
+    // Sous Chef cooking (Prep and Cook views, "Cook with Sous Chef" on the
+    // recipe page and planned meals). Off unless PUBLIC_SOUS_CHEF_COOK_ENABLED is 'true'.
+    sousChefCookEnabled: env.PUBLIC_SOUS_CHEF_COOK_ENABLED || 'false',
+    // Cheffy automatic cooking memory (needs the cooking preferences flag
+    // too). Off unless PUBLIC_CHEFFY_AUTO_MEMORY_ENABLED is 'true'.
+    cheffyAutoMemoryEnabled: env.PUBLIC_CHEFFY_AUTO_MEMORY_ENABLED || 'false'
   };
 };

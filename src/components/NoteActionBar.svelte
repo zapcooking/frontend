@@ -11,6 +11,8 @@
   import ZapModal from './ZapModal.svelte';
   import { ndk, userPublickey } from '$lib/nostr';
   import { fetchEngagement, optimisticZapUpdate, markSelfZapCompleted } from '$lib/engagementCache';
+  import { profileFor } from '$lib/profileStore';
+  import { canOfferZapToProfile } from '$lib/zapOffer';
 
   export let event: NDKEvent;
 
@@ -45,6 +47,12 @@
   let engagementOpen = false;
   let engagementEventId = event.id;
 
+  // Same gate NoteTotalZaps applies internally: skip the zap slot (and
+  // its hover wrapper) entirely when the author has no lud16, so no
+  // empty box is left in the row.
+  $: authorProfileState = event.pubkey ? profileFor(event.pubkey) : null;
+  $: zapOffered = canOfferZapToProfile($authorProfileState);
+
   $: if (event.id !== engagementEventId) {
     engagementEventId = event.id;
     engagementOpen = false;
@@ -78,24 +86,20 @@
   let isCompact: boolean;
   let isFull: boolean;
   let canShowEngagementDetails: boolean;
-  let iconWrapClass: string;
-  let zapWrapClass: string;
+  let actionWrapClass: string;
+  let iconOnlyWrapClass: string;
 
   $: isCompact = variant === 'compact';
   $: isFull = variant === 'full';
   $: canShowEngagementDetails = showEngagementDetails ?? !isCompact;
-  $: iconWrapClass = isFull
-    ? 'hover:bg-accent-gray rounded-full p-1.5 transition-colors'
-    : isCompact
-      ? 'rounded p-0.5 transition-colors'
-      : 'hover:bg-accent-gray rounded px-1 py-0.5 transition-colors';
-  $: zapWrapClass = isFull
-    ? 'hover:bg-amber-50/50 rounded-full p-1 transition-colors'
-    : iconWrapClass;
+  $: actionWrapClass = isCompact ? 'post-action-btn post-action-btn--compact' : 'post-action-btn';
+  $: iconOnlyWrapClass = isCompact
+    ? 'post-action-btn post-action-btn--compact post-action-btn--icon'
+    : 'post-action-btn post-action-btn--icon';
 </script>
 
 <div class="note-action-bar" class:compact={isCompact} class:full={isFull}>
-  {#if showZapPills}
+  {#if showZapPills && zapOffered}
     <div class="zap-pills-row">
       <NoteTotalZaps
         {event}
@@ -112,32 +116,34 @@
          reply · heart · repost · zap, then bookmark + cheffy + details
          chevron pinned to the far right. -->
     {#if showComments}
-      <div class={iconWrapClass}>
+      <div class={actionWrapClass}>
         <NoteTotalComments {event} onComment={onCommentClick} />
       </div>
     {/if}
 
-    <div class={iconWrapClass}>
+    <div class={actionWrapClass}>
       <NoteTotalLikes {event} />
     </div>
 
     {#if showRepost}
-      <div class={iconWrapClass}>
+      <div class={actionWrapClass}>
         <NoteRepost {event} />
       </div>
     {/if}
 
-    <div class={zapWrapClass}>
-      <NoteTotalZaps {event} onZapClick={openZapModal} />
-    </div>
+    {#if zapOffered}
+      <div class={actionWrapClass}>
+        <NoteTotalZaps {event} onZapClick={openZapModal} />
+      </div>
+    {/if}
 
     <!-- Bookmark + (cheffy) + details chevron pin to the far right. -->
     <div class="trailing-actions">
-      <div class={iconWrapClass}>
+      <div class={iconOnlyWrapClass}>
         <NoteBookmark {event} />
       </div>
       {#if !isCompact && showCheffy}
-        <CheffyNoteReviewTrigger {event} wrapClass={iconWrapClass} />
+        <CheffyNoteReviewTrigger {event} wrapClass={iconOnlyWrapClass} />
       {/if}
       {#if canShowEngagementDetails}
         <PostEngagementToggle

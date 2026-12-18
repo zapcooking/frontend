@@ -40,7 +40,7 @@
 
 <button
   type="button"
-  class="flex items-center gap-1.5 hover:bg-input rounded px-0.5 transition duration-300 cursor-pointer"
+  class="flex items-center justify-center cursor-pointer"
   on:click={toggle}
   title={!$userPublickey
     ? 'Save note'

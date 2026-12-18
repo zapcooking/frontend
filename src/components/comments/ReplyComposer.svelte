@@ -49,6 +49,8 @@
 	import { findTrackedUrls, type TrackedUrlHit } from '$lib/trackingParams';
 	import { isVideoUrl } from '$lib/feed/imeta';
 	import { postComment as postCommentLib } from '$lib/comments/postComment';
+	import { relayListCache } from '$lib/relayListCache';
+	import { replyHintAuthors } from '$lib/relayHints';
 	import {
 		saveReplyDraft,
 		getReplyDraft,
@@ -480,6 +482,15 @@
 	// Preload follow list when user is logged in (for mention autocomplete).
 	$: if ($userPublickey) {
 		mentionCtrl.preloadFollowList();
+	}
+
+	// Warm NIP-65 write-relay hints for the referenced root/parent authors
+	// while the member types so Reply submission resolves hints from memory.
+	$: {
+		const authors = replyHintAuthors(parentEvent, replyTo);
+		if (authors.length > 0) {
+			relayListCache.prefetch(authors);
+		}
 	}
 
 	onMount(() => {

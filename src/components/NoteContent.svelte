@@ -6,6 +6,7 @@
   import type { NDKEvent } from '@nostr-dev-kit/ndk';
   import { ndk } from '$lib/nostr';
   import { GATED_RECIPE_KIND, RECIPE_TAGS } from '$lib/consts';
+  import { VIDEO_KINDS } from '$lib/nip71';
   import ProfileLink from './ProfileLink.svelte';
   import NoteEmbed from './NoteEmbed.svelte';
   import NofferButton from './clink/NofferButton.svelte';
@@ -246,7 +247,7 @@
   }
 
   // Parse content and create clickable links for URLs, hashtags, and nostr references
-  function parseContent(text: string) {
+  function parseContent(text: string, tags?: string[][]) {
     const hashtagRegex = /#[\w]+/g;
 
     const parts = [];
@@ -316,6 +317,40 @@
           data: match.data,
           key: `nostr-${keyCounter++}`
         });
+      } else if (match.type === 'legacy-mention') {
+        // Legacy NIP-08 mention: `#[N]` points at tags[N] — the pre-NIP-27
+        // convention (Damus-era 2023 clients) older notes still use, e.g.
+        // badge posts listing people as #[1]…#[39]. A resolvable p tag
+        // re-enters the pipeline as an ordinary npub part (profile link);
+        // an e tag as a note part (embed). Anything else — out of range,
+        // malformed, t-tags — stays literal text.
+        const tag = tags?.[match.tagIndex ?? -1];
+        const value = tag?.[1];
+        if (tag?.[0] === 'p' && value) {
+          const npub = nip19.npubEncode(value);
+          parts.push({
+            type: 'nostr',
+            content: npub,
+            prefix: 'npub1',
+            data: npub.slice('npub1'.length),
+            key: `nostr-${keyCounter++}`
+          });
+        } else if (tag?.[0] === 'e' && value) {
+          const note = nip19.noteEncode(value);
+          parts.push({
+            type: 'nostr',
+            content: note,
+            prefix: 'note1',
+            data: note.slice('note1'.length),
+            key: `nostr-${keyCounter++}`
+          });
+        } else {
+          parts.push({
+            type: 'text',
+            content: match.content,
+            key: `text-${keyCounter++}`
+          });
+        }
       }
 
       lastIndex = match.index + match.content.length;
@@ -369,6 +404,12 @@
     }
     if (decoded.type !== 'naddr') return;
     const { kind, pubkey, identifier } = decoded.data;
+    // NIP-71 video lives on the generic note page (it renders video kinds
+    // itself) — no fetch needed here, the kind says so.
+    if (VIDEO_KINDS.includes(kind)) {
+      goto(`/${clean}`);
+      return;
+    }
     if (kind === GATED_RECIPE_KIND) {
       goto(`/recipe/${clean}`);
       return;
@@ -397,7 +438,7 @@
   // Truncation lives in $lib/noteTruncate so it's unit-testable and shares
   // the scanner as its source of truth for what counts as a linkable token.
   $: displayContent = shouldCollapse && !isExpanded ? truncateAtUrlBoundary(content, maxLength) : content;
-  $: finalParsedContent = splitLightningInvoices(parseContent(displayContent));
+  $: finalParsedContent = splitLightningInvoices(parseContent(displayContent, event?.tags));
   // Whitespace, including zero-width / BOM characters that String.trim() leaves
   // behind but that still occupy a line box under white-space: pre-wrap.
   const WHITESPACE_ONLY = /^[\s\u200B\u200C\u200D\u2060\uFEFF]*$/;
@@ -643,7 +684,7 @@
         </button>
       {/if}
     {:else if part.type === 'lightning'}
-      <LightningInvoiceCard invoice={part.invoice} />
+      <LightningInvoiceCard invoice={part.invoice} {event} />
     {/if}
   {/each}
 

@@ -36,6 +36,7 @@ import {
   isGroupEvent,
   PANTRY_URL
 } from '$lib/outboxRelays';
+import { firstValidRelayHint, type RelayHintMap } from '$lib/relayHints';
 
 const HEX64_RE = /^[0-9a-fA-F]{64}$/;
 
@@ -143,6 +144,57 @@ export async function getOwnWriteRelays(pubkey: string | undefined): Promise<str
   if (!pubkey || !HEX64_RE.test(pubkey)) return [];
   const list = await bounded(relayListCache.get(pubkey), null);
   return Array.isArray(list?.write) ? list!.write : [];
+}
+
+/**
+ * Resolve one author's first valid public `wss://` write relay (their NIP-65
+ * outbox — where notes they authored can be found), bounded at
+ * INBOX_LOOKUP_TIMEOUT_MS so a slow relay never stalls posting. Falls back
+ * to `fallbackUrls` (e.g. the relay we observed the event on) when the author
+ * has no valid write relay.
+ */
+export async function resolveAuthorRelayHint(
+  pubkey: string | undefined,
+  fallbackUrls?: readonly unknown[]
+): Promise<string> {
+  if (pubkey && HEX64_RE.test(pubkey)) {
+    const list = await bounded(relayListCache.get(pubkey), null);
+    const writeHint = firstValidRelayHint(list?.write);
+    if (writeHint) return writeHint;
+  }
+  return firstValidRelayHint(fallbackUrls);
+}
+
+/**
+ * Resolve a pubkey -> write-relay hint map for a batch of authors (e.g. root
+ * and parent authors of a reply or comment), bounded at
+ * INBOX_LOOKUP_TIMEOUT_MS. Uses a null-prototype object so lookups never
+ * collide with Object.prototype keys.
+ */
+export async function resolveAuthorRelayHints(
+  pubkeys: readonly string[],
+  fallbacks?: ReadonlyMap<string, readonly unknown[]>
+): Promise<RelayHintMap> {
+  const valid = [...new Set(pubkeys.filter((pk) => HEX64_RE.test(pk)))];
+  const hints: RelayHintMap = Object.create(null);
+  if (valid.length > 0) {
+    const lists = await bounded(
+      relayListCache.getMany(valid),
+      new Map<string, { write?: string[] }>()
+    );
+    for (const pk of valid) {
+      const writeHint = firstValidRelayHint(lists.get(pk)?.write);
+      if (writeHint) hints[pk] = writeHint;
+    }
+  }
+  if (fallbacks) {
+    for (const [pk, urls] of fallbacks) {
+      if (!HEX64_RE.test(pk) || hints[pk]) continue;
+      const fb = firstValidRelayHint(urls);
+      if (fb) hints[pk] = fb;
+    }
+  }
+  return hints;
 }
 
 /**

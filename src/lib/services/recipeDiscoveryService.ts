@@ -22,6 +22,7 @@ import { extractRecipeDetails, validateMarkdownTemplate } from '$lib/parser';
 import { parseIngredientsFromRecipe } from '$lib/utils/ingredientParser';
 import { cookbookStore, cookbookLists } from '$lib/stores/cookbookStore';
 import { get } from 'svelte/store';
+import { isDiscoveryExcluded } from '$lib/discovery/exclusion';
 import {
   MAX_INGREDIENTS_PER_CANDIDATE,
   MAX_TAGS_PER_CANDIDATE,
@@ -40,6 +41,12 @@ const META_TAG_SKIP = new Set([RECIPE_TAG_PREFIX_NEW, RECIPE_TAG_PREFIX_LEGACY])
 
 export interface DiscoveredRecipe extends RecipeCandidate {
   image?: string;
+  /**
+   * Recipe markdown as discovered, device-only. Used to check that a
+   * Nourish estimate was made for this version (content hash). Never put
+   * on the wire: `toWireCandidate` copies named fields only.
+   */
+  content?: string;
 }
 
 function hasValidRecipeMarkdown(content: string | undefined): boolean {
@@ -127,6 +134,7 @@ export function candidateFromEvent(event: NDKEvent): DiscoveredRecipe | null {
     ingredients: ingredientsFromEvent(event),
     image: tagValue(event, 'image')
   };
+  if (event.content) candidate.content = event.content;
   const prep = tagValue(event, 'prep_time') || details?.prepTime || undefined;
   const cook = tagValue(event, 'cook_time') || details?.cookTime || undefined;
   const servings = tagValue(event, 'servings') || details?.servings || undefined;
@@ -158,6 +166,7 @@ export function candidateFromCached(recipe: CachedRecipe): DiscoveredRecipe | nu
     ingredients,
     image: recipe.image
   };
+  if (recipe.content) candidate.content = recipe.content;
   const prep = recipe.prepTime || details?.prepTime || undefined;
   const cook = recipe.cookTime || details?.cookTime || undefined;
   const servings = recipe.servings || details?.servings || undefined;
@@ -263,6 +272,10 @@ async function fetchExploreRecipeEvents(ndk: NDK, limit = EXPLORE_LIMIT): Promis
     };
     const timeout = setTimeout(finish, EXPLORE_TIMEOUT_MS);
     subscription.on('event', (event: NDKEvent) => {
+      // The public catalog is a recommendation surface: authors held out of
+      // discovery ($lib/discovery/config) aren't offered. A member's own and
+      // saved recipes (the other sources) are their choice and unaffected.
+      if (isDiscoveryExcluded(event.pubkey)) return;
       // Same markdown gate Explore / My Recipes use so Cheffy only
       // sees parseable Zap Cooking recipes, not arbitrary kind:30023.
       if (!hasValidRecipeMarkdown(event.content)) return;

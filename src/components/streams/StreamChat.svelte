@@ -30,6 +30,7 @@
   import Avatar from '../Avatar.svelte';
   import PaperPlaneTiltIcon from 'phosphor-svelte/lib/PaperPlaneTilt';
   import { ndk } from '$lib/nostr';
+  import { firstValidRelayHint } from '$lib/relayHints';
   import { mutedPubkeys } from '$lib/muteListStore';
   import { extractZapAmountSats } from '$lib/zapAmount';
   import { openProfilePreview } from '$lib/stores/profilePreview';
@@ -716,7 +717,10 @@
       const template = chatTemplate(
         chatTarget,
         text,
-        replyTo ? { id: replyTo.id, pubkey: replyTo.pubkey } : null
+        replyTo ? { id: replyTo.id, pubkey: replyTo.pubkey } : null,
+        undefined,
+        undefined,
+        firstValidRelayHint(sources)
       );
       const event = new NDKEvent(ndkInstance, template as never);
       await event.sign();

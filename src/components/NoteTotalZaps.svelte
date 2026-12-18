@@ -10,12 +10,22 @@
   import { showToast } from '$lib/toast';
   import { PENDING_MESSAGE } from '$lib/wallet/paymentOutcome';
   import CustomAvatar from './CustomAvatar.svelte';
+  import { profileFor } from '$lib/profileStore';
+  import { canOfferZapToProfile } from '$lib/zapOffer';
 
   export let event: NDKEvent;
   export let onZapClick: (() => void) | undefined = undefined; // Callback for zap button click (fallback when one-tap not available)
   export let showPills: boolean = false; // Whether to show zapper pills (pill format with pfp + amount)
   export let maxPills: number = 3; // Maximum number of zapper pills to show
   export let onlyPills: boolean = false; // When true with showPills, render only the pills row (for layout above action icons)
+
+  // Zap-offer gate: a zap needs the recipient's lightning address (lud16).
+  // While the author's profile hasn't resolved, or resolves without one,
+  // hide the whole affordance — bolt AND count (matches iOS) — instead of
+  // offering a tap that always fails at send time. Offer-gating only: the
+  // zap send path (zapManager) is unchanged.
+  $: profileState = event.pubkey ? profileFor(event.pubkey) : null;
+  $: zapOffered = canOfferZapToProfile($profileState);
 
   const store = getEngagementStore(event.id);
   let showZappersModal = false;
@@ -276,15 +286,15 @@
   $: totalSats = Math.floor($store.zaps.totalAmount / 1000);
 </script>
 
-{#if onlyPills && ($store.loading || $store.zaps.topZappers.length === 0)}
+{#if !zapOffered}
+  <!-- Author has no lightning address (or profile still resolving): a zap
+       would fail at send, so nothing renders — no bolt, no count. -->
+{:else if onlyPills && ($store.loading || $store.zaps.topZappers.length === 0)}
   <!-- Pills-only slot: nothing when loading or no zappers -->
 {:else if $store.loading}
-  <div
-    class="flex items-center gap-1.5 rounded px-0.5 transition duration-300"
-    style="color: var(--color-text-primary)"
-  >
+  <div class="flex items-center gap-1.5">
     <button
-      class="rounded p-1 select-none touch-none"
+      class="inline-flex items-center select-none touch-none cursor-pointer"
       style="touch-action: manipulation; -webkit-tap-highlight-color: transparent;"
       on:mousedown={handlePressStart}
       on:mouseup={handlePressEnd}
@@ -418,13 +428,10 @@
   </div>
 {:else}
   <!-- Default format: Lightning icon + count -->
-  <div
-    class="flex items-center gap-1.5 rounded px-0.5 transition duration-300"
-    style="color: var(--color-text-primary)"
-  >
+  <div class="flex items-center gap-1.5">
     <!-- Zap Icon Button -->
     <button
-      class="rounded p-1 transition-colors select-none touch-none"
+      class="inline-flex items-center select-none touch-none cursor-pointer"
       class:opacity-50={isZapping}
       class:cursor-wait={isZapping}
       style="touch-action: manipulation; -webkit-tap-highlight-color: transparent;"
@@ -447,7 +454,7 @@
       <!-- Instant feedback on tap (see comment in the pill variant above). -->
       <span class="bolt-sparkle-wrap">
         <LightningIcon
-          size={24}
+          size={20}
           class="{isZapping || $store.zaps.totalAmount > 0
             ? 'text-[var(--color-warning)]'
             : 'text-caption'} {isZapping ? 'animate-pulse' : ''} {boltShimmer
@@ -470,9 +477,7 @@
 
     <!-- Count Button - Opens ZappersListModal -->
     <button
-      class="hover:bg-input rounded px-1 transition-colors text-caption {$store.zaps.count > 0
-        ? 'cursor-pointer'
-        : ''}"
+      class="text-caption {$store.zaps.count > 0 ? 'cursor-pointer hover:underline' : ''}"
       on:click={handleCountClick}
       disabled={$store.zaps.count === 0}
       title={$store.zaps.count > 0

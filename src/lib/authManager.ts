@@ -12,7 +12,7 @@ import { nip19, getPublicKey, generateSecretKey } from 'nostr-tools';
 import * as nip44 from 'nostr-tools/nip44';
 import * as nip04 from 'nostr-tools/nip04';
 import { fetchNip46UserPubkey, sendNip46Rpc } from './nip46Rpc';
-import { clearAccountData } from './sessionCleanup';
+import { clearAccountData, clearAccountDataForUserChange } from './sessionCleanup';
 import { markFreshAccount } from './savedList';
 import { Nip44LocalSigner } from './nip44LocalSigner';
 import {
@@ -201,9 +201,20 @@ export class AuthManager {
   // session's own signer (see getSignerSwap).
   private signerSwap: { signer: unknown; depth: number } | null = null;
 
+  // Settles when the restore of the stored session (started by the
+  // constructor) has finished, signed in or not. `$userPublickey` is seeded
+  // from localStorage before this, so it can't tell "restoring" from
+  // "signed in"; code that needs the signer waits on this instead.
+  private restored: Promise<void>;
+
   constructor(ndk: any) {
     this.ndk = ndk;
-    this.initializeFromStorage();
+    this.restored = this.initializeFromStorage().catch(() => {});
+  }
+
+  /** Resolves once the stored session's restore has finished (success or not). Never rejects. */
+  whenRestored(): Promise<void> {
+    return this.restored;
   }
 
   // Subscribe to auth state changes
@@ -222,6 +233,17 @@ export class AuthManager {
   // Update auth state and notify listeners
   private updateState(updates: Partial<AuthState>) {
     this.authState = { ...this.authState, ...updates };
+
+    // A session actually authenticating (restore or interactive sign-in)
+    // with a pubkey this device last saw under a different account means
+    // the previous account's data is still here without its owner — wipe
+    // it BEFORE any listener renders the new session. Restore failures
+    // and locked-vault browsing never produce isAuthenticated + publicKey,
+    // so they cannot reach this (see sessionCleanup for the gate list).
+    if (this.authState.isAuthenticated && this.authState.publicKey) {
+      clearAccountDataForUserChange(this.authState.publicKey);
+    }
+
     this.listeners.forEach((listener) => listener(this.authState));
 
     // Update NDK instance with new signer if authenticated
@@ -2359,10 +2381,23 @@ export class AuthManager {
 
 // Global auth manager instance
 let authManager: AuthManager | null = null;
+let resolveCreated: (m: AuthManager) => void = () => {};
+const created = new Promise<AuthManager>((resolve) => {
+  resolveCreated = resolve;
+});
+
+/**
+ * The auth manager, once the root layout has created it. Pages render (and
+ * can be used) before that, so a caller that needs the session waits here.
+ */
+export function whenAuthManagerCreated(): Promise<AuthManager> {
+  return created;
+}
 
 export function createAuthManager(ndk: any): AuthManager {
   if (!authManager) {
     authManager = new AuthManager(ndk);
+    resolveCreated(authManager);
   } else {
     // Update NDK instance if it has changed
     authManager['ndk'] = ndk;

@@ -1,6 +1,8 @@
 import { nip19 } from 'nostr-tools';
 import { RECIPE_TAGS } from '$lib/consts';
 import { isEventMutedBy, type MuteList } from '$lib/muteFilter';
+import { parseCoordinate } from '$lib/coordinate';
+import { isAddressableVideoKind } from '$lib/nip71';
 import { FREE_WINDOW_SECONDS, type RelayEvent } from './relay';
 import { eventIdPath, parseEventRef } from '$lib/utils/eventUrl';
 
@@ -172,10 +174,7 @@ export function decodeToEventIdHex(input: string): string | null {
 
 /** `/nevent1…` for a note id — hint from `relayHint` (e.g. a `q` tag's
  *  third element) when offered. Null when `id` isn't an event id. */
-export function noteHref(
-  id: string | null | undefined,
-  relayHint?: string | null
-): string | null {
+export function noteHref(id: string | null | undefined, relayHint?: string | null): string | null {
   const hex = id ? normalizeEventIdHex(id) : null;
   if (!hex) return null;
   try {
@@ -187,14 +186,38 @@ export function noteHref(
 
 /** The quoted note: a `q` tag first, then the first `nostr:note1/nevent1`
  *  in the text. The `q` tag's relay hint (or the nevent's first wss://
- *  relay) rides along when present. */
-export function getQuotedNote(
-  e: Pick<RelayEvent, 'tags' | 'content'>
-): { id: string; relayHint?: string } | null {
+ *  relay) rides along when present.
+ *
+ * A `q` tag may also hold a NIP-18 coordinate (`kind:pubkey:d`) instead of
+ * an event id — how clients quote addressable videos, diVine's 3423x
+ * included. Coordinates for addressable VIDEO kinds come back as
+ * `address`; the quote slot renders them with the video embed card. Any
+ * other coordinate (a recipe, an article) returns null so the content scan
+ * runs as before and the inline `nostr:naddr` embed keeps rendering it —
+ * only the video path can fetch-and-render by bare address today.
+ */
+export interface QuotedNoteRef {
+  /** The quoted event's id, when the quote names an event. */
+  id?: string;
+  /** The quoted event's address, when the `q` tag holds an
+   *  addressable-video coordinate. */
+  address?: { kind: number; pubkey: string; identifier: string };
+  /** The q tag's / nevent's relay hint, when offered. */
+  relayHint?: string;
+}
+
+export function getQuotedNote(e: Pick<RelayEvent, 'tags' | 'content'>): QuotedNoteRef | null {
   try {
     const q = e.tags.find((t) => Array.isArray(t) && t[0] === 'q');
-    const qId = q?.[1] ? decodeToEventIdHex(String(q[1])) : null;
     const qHint = typeof q?.[2] === 'string' && q[2].startsWith('wss://') ? q[2] : undefined;
+    const qRef = q?.[1] ? String(q[1]) : null;
+    const coordinate = qRef ? parseCoordinate(qRef) : null;
+    // An addressable-video coordinate: the quote slot fetches and renders
+    // it as a video card (the one kind a bare address can resolve today).
+    if (coordinate && isAddressableVideoKind(coordinate.kind)) {
+      return { address: coordinate, relayHint: qHint };
+    }
+    const qId = qRef ? decodeToEventIdHex(qRef) : null;
     if (qId) return { id: qId, relayHint: qHint };
     if (!e.content) return null;
     const match = e.content.match(

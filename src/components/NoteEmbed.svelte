@@ -20,6 +20,9 @@
   import { parseClientTag } from '$lib/clientTag';
   import { CLIENT_TAG_IDENTIFIER, RECIPE_TAGS } from '$lib/consts';
   import { eventPath } from '$lib/utils/eventUrl';
+  import { isVideoKind, isAddressableVideoKind } from '$lib/nip71';
+  import { fetchVideoByCoordinate } from '$lib/videoFetch';
+  import VideoEmbedCard from './VideoEmbedCard.svelte';
 
   export let nostrString: string;
   export let boostAmount: number = 0; // Optional boost amount in sats (passed from parent)
@@ -31,7 +34,8 @@
   let loading = true;
   let error = false;
   let eventId = '';
-  let naddrData: { identifier: string; pubkey: string; kind: number } | null = null;
+  let naddrData: { identifier: string; pubkey: string; kind: number; relays: string[] } | null =
+    null;
   let fetchedBoostAmount = 0; // Fetched from zap receipts if not provided
   let boostFetchDone = false; // Prevent multiple boost fetches
 
@@ -75,7 +79,8 @@
           naddrData = {
             identifier: decoded.data.identifier,
             pubkey: decoded.data.pubkey,
-            kind: decoded.data.kind || 30023
+            kind: decoded.data.kind || 30023,
+            relays: (decoded.data.relays ?? []).filter((r) => r.startsWith('wss://')).slice(0, 3)
           };
           eventId = '';
         }
@@ -106,6 +111,27 @@
   async function fetchEvent() {
     if (!$ndk || (!eventId && !naddrData) || fetching || event) return;
     fetching = true;
+
+    // Addressable video (34235/34236): fetch through the NIP-71 relay
+    // ladder — naddr hints first, app pool next, diVine's relay on the
+    // retry. The default pool alone misses diVine's videos entirely.
+    if (naddrData && isAddressableVideoKind(naddrData.kind)) {
+      try {
+        const got = await fetchVideoByCoordinate($ndk, naddrData, naddrData.relays);
+        if (got && !isHiddenRecipeEvent(got)) {
+          event = got;
+          loading = false;
+          fetching = false;
+          return;
+        }
+      } catch (err) {
+        console.error('Failed to fetch embedded video:', err);
+      }
+      error = true;
+      loading = false;
+      fetching = false;
+      return;
+    }
 
     try {
       let filter: any;
@@ -484,6 +510,11 @@
       <span class="parent-quote-author">Failed to load note</span>
     </div>
   </div>
+{:else if event && isVideoKind(event.kind)}
+  <!-- NIP-71 video: a compact player card (poster, play affordance,
+       duration, SHORT/VIDEO badge, title, author), not the note frame —
+       the card owns its own navigation to the video page. -->
+  <VideoEmbedCard {event} />
 {:else if event}
   <div
     class="parent-quote-embed my-2 cursor-pointer hover:opacity-90 transition-opacity"

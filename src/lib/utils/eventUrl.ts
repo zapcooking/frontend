@@ -10,6 +10,7 @@
  */
 
 import { nip19 } from 'nostr-tools';
+import { addressPath } from '../nip19Input';
 
 /** The slice of NDKEvent (or a plain relay event) these builders read. */
 export interface EventRefSource {
@@ -136,4 +137,27 @@ export function eventPath(evt: EventRefSource): string {
 /** Thread-page path for a bare id (hex or NIP-19 ref) + optional hints. */
 export function eventIdPath(id: string, extraHints?: (string | null | undefined)[] | null): string {
   return `/${eventIdRef(id, extraHints)}`;
+}
+
+/**
+ * Page path for an addressable event named by its NIP-33 coordinate
+ * (`kind:pubkey:d` — an `a`/`q` tag value): naddr-encode and route by kind
+ * through the same table every addressable pointer uses. Null when the
+ * coordinate can't encode.
+ */
+export function coordinateHref(coordinate: {
+  kind: number;
+  pubkey: string;
+  identifier: string;
+}): string | null {
+  try {
+    const naddr = nip19.naddrEncode({
+      kind: coordinate.kind,
+      pubkey: coordinate.pubkey,
+      identifier: coordinate.identifier
+    });
+    return addressPath(coordinate.kind, naddr);
+  } catch {
+    return null;
+  }
 }

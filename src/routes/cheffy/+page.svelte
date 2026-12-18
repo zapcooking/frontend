@@ -5,7 +5,24 @@
   import { ndk, userPublickey } from '$lib/nostr';
   import { CHEFFY_TRIAL_LIMIT, CHEFFY_TRIAL_PROMPT_CHARS } from '$lib/cheffyTrial';
   import { loadCheffyTrial } from '$lib/cheffyTrialClient';
+  import {
+    cheffyProfileForRequest,
+    kitchenProfileFlag,
+    rememberFromCheffyMessage,
+    type AutoMemoryChange
+  } from '$lib/stores/kitchenProfile';
+  import { parseKetoDinnerRequest, type KetoDinnerAsk } from '$lib/mealplan/ketoDraft/request';
+  import KetoDraftHandoffCard from '../../components/kitchenProfile/KetoDraftHandoffCard.svelte';
+  import CheffyProfileControl from '../../components/kitchenProfile/CheffyProfileControl.svelte';
+  import CheffyRememberCard from '../../components/kitchenProfile/CheffyRememberCard.svelte';
+  import CheffyMemoryNotice from '../../components/kitchenProfile/CheffyMemoryNotice.svelte';
   import { signNip98AuthHeader } from '$lib/nip98';
+  import { sessionReadyFor, type SessionCheck } from '$lib/auth/sessionReady';
+  import {
+    hasHeldCheffyMessage,
+    holdUnsentCheffyMessage,
+    takeHeldCheffyMessage
+  } from '$lib/cheffyHeldMessage';
   import {
     askAboutPhoto,
     fileToBase64,
@@ -26,9 +43,6 @@
   import Modal from '../../components/Modal.svelte';
   import CheffyIcon, { type CheffyExpression } from '../../components/icons/CheffyIcon.svelte';
   import CheffyAvatar from '../../components/CheffyAvatar.svelte';
-  import CheffyStarterPrompts, {
-    type StarterPrompt
-  } from '../../components/CheffyStarterPrompts.svelte';
   import { parseMarkdown, parseMarkdownForEditing } from '$lib/parser';
   import { saveDraft } from '$lib/draftStore';
   import {
@@ -100,7 +114,7 @@
 
   // ── Conversation state ───────────────────────────────────────
   type ChatRole = 'user' | 'cheffy';
-  type ChatKind = 'text' | 'recipe' | 'pending' | 'error';
+  type ChatKind = 'text' | 'recipe' | 'pending' | 'error' | 'plan-draft';
   interface ChatMessage {
     id: string;
     role: ChatRole;
@@ -122,6 +136,14 @@
      * ChatMessage.retryable in stores/cheffyChat.ts.
      */
     retryable?: boolean;
+    /**
+     * Cooking preferences beta: a "keto-friendly dinners this week" ask
+     * handled on the device (kind 'plan-draft'). Both bubbles are
+     * `localOnly`, so buildHistory never sends them. Same contract as
+     * ChatMessage.ask / localOnly in stores/cheffyChat.ts.
+     */
+    ask?: KetoDinnerAsk;
+    localOnly?: boolean;
   }
 
   let thread: ChatMessage[] = [];
@@ -145,7 +167,36 @@
   // ── Composer state ───────────────────────────────────────────
   let input = '';
   let conversationAccount = '';
+  // What automatic memory saved from the cook's latest message (notice + Undo).
+  let memoryChange: AutoMemoryChange | null = null;
+  // Bumped whenever the conversation is cleared (Start over, account
+  // change): work started for an earlier conversation must not land in it.
+  let conversationEpoch = 0;
+  // The message waiting for the session to settle (#1066), if any.
+  let waitingFor: { account: string; text: string } | null = null;
+
+  // #1066: the composer is usable while the stored session is still being
+  // restored. Nothing is signed, and nothing is remembered for the account,
+  // until the restore has settled on this same account.
+  function sessionProblem(check: SessionCheck): string | null {
+    if (check === 'ready') return null;
+    return check === 'signed-out'
+      ? 'Sign in to send this message.'
+      : 'You’re signed in as a different account now. Send it again from this one.';
+  }
+
+  async function rememberWhenSignedIn(text: string, account: string, epoch: number) {
+    if ((await sessionReadyFor(account)) !== 'ready') return;
+    if (account !== normalizedPk || epoch !== conversationEpoch) return;
+    memoryChange = rememberFromCheffyMessage(text, account);
+  }
   $: if (normalizedPk !== conversationAccount) {
+    // The restore signed this account out before its message was sent:
+    // hold the text instead of losing it with the thread.
+    if (waitingFor && waitingFor.account === conversationAccount) {
+      holdUnsentCheffyMessage(waitingFor.account, waitingFor.text, 'page');
+    }
+    waitingFor = null;
     conversationAccount = normalizedPk;
     thread = [];
     input = '';
@@ -153,6 +204,11 @@
     loading = false;
     trialRemaining = null;
     trialAccount = '';
+    memoryChange = null;
+    conversationEpoch++;
+    // Back as the account that typed it: put the unsent message back.
+    const held = takeHeldCheffyMessage(normalizedPk, 'page');
+    if (held) input = held;
   }
   let promptEl: HTMLTextAreaElement;
 
@@ -187,6 +243,14 @@
   // showing an ingredient list and a held photo at the same time.
   let photoInput: HTMLInputElement;
   let attachedPhoto: File | null = null;
+  // The cook's own latest text message: the only input "Remember this" reads.
+  $: lastUserMessage =
+    [...thread].reverse().find((m) => m.role === 'user' && m.kind === 'text')?.content ?? '';
+  // The cook's earlier messages in this chat: a one-time request there keeps
+  // winning over saved preferences until Start over.
+  $: earlierUserMessages = thread
+    .filter((m) => m.role === 'user' && m.kind === 'text' && m.content.trim())
+    .map((m) => m.content);
   let attachedPhotoUrl = '';
   // Preview URLs handed to thread bubbles; released on Start over.
   let photoPreviewUrls: string[] = [];
@@ -276,7 +340,7 @@
   // (used by retry, which re-sends that turn as the fresh prompt).
   function buildHistory(excludeTrailingUser = false) {
     const api = thread
-      .filter((m) => (m.kind === 'text' || m.kind === 'recipe') && m.content.trim())
+      .filter((m) => (m.kind === 'text' || m.kind === 'recipe') && !m.localOnly && m.content.trim())
       .map((m) => ({
         role: m.role === 'cheffy' ? ('assistant' as const) : ('user' as const),
         content: m.content
@@ -326,12 +390,27 @@
     await scrollAfterTurn();
 
     try {
+      if (promptForApi.trim()) waitingFor = { account, text: promptForApi };
+      const problem = sessionProblem(await sessionReadyFor(account));
+      if (account !== normalizedPk) return;
+      waitingFor = null;
+      if (problem) throw new Error(problem);
       // Account ownership is required for paid chat and the durable free sample.
+      // Cooking preferences beta: only applicable fields, only when the cook
+      // turned it on; the key is absent otherwise (flag off → unchanged body).
+      // A one-time request earlier in this chat ("for 6 tonight") keeps winning
+      // over the saved value until the chat is cleared.
+      const kitchenProfile = cheffyProfileForRequest(
+        promptForApi,
+        mode,
+        apiHistory.filter((m) => m.role === 'user').map((m) => m.content)
+      );
       const bodyString = JSON.stringify({
         prompt: promptForApi,
         mode,
         messages: apiHistory,
-        ...(!hasMembership ? { experience: true, trialRequestId } : {})
+        ...(!hasMembership ? { experience: true, trialRequestId } : {}),
+        ...(kitchenProfile ? { kitchenProfile } : {})
       });
       if (!$userPublickey) throw new Error('Sign in to use your free Cheffy messages.');
       const headers: Record<string, string> = {
@@ -401,7 +480,11 @@
     }
   }
 
-  async function send(content: string, mode: 'chat' | 'hungry' = 'chat') {
+  async function send(
+    content: string,
+    mode: 'chat' | 'hungry' = 'chat',
+    opts: { skipPlanDraft?: boolean } = {}
+  ) {
     if (loading || !$userPublickey || (!hasMembership && (trialRemaining ?? 0) <= 0)) return;
     let text = content.trim();
     if (mode !== 'hungry' && !text && detectedIngredients.length > 0) {
@@ -409,6 +492,43 @@
     }
     if (mode !== 'hungry' && !text) return;
     scanError = '';
+
+    // Automatic memory: only what the cook typed (not a scanned ingredient
+    // list), on this device, once the session is confirmed as this account.
+    // A plan-draft message re-sent as chat was already read the first time.
+    if (mode === 'chat' && !opts.skipPlanDraft) {
+      memoryChange = null;
+      void rememberWhenSignedIn(content.trim(), normalizedPk, conversationEpoch);
+    }
+
+    // Cooking preferences beta: "keto-friendly dinners this week" is
+    // answered on the device with a planner draft. No API call, no trial
+    // message used; "Ask Cheffy in chat instead" sends it normally.
+    const ask =
+      mode === 'chat' && !opts.skipPlanDraft && $kitchenProfileFlag
+        ? parseKetoDinnerRequest(text)
+        : null;
+    if (ask) {
+      thread = [
+        ...thread,
+        { id: nextId(), role: 'user', content: text, kind: 'text', localOnly: true },
+        {
+          id: nextId(),
+          role: 'cheffy',
+          content: '',
+          kind: 'plan-draft',
+          ask,
+          localOnly: true,
+          expression: 'happy'
+        }
+      ];
+      input = '';
+      detectedIngredients = [];
+      showIngredientInput = false;
+      announce = 'Cheffy offered a keto dinner draft for your Meal Planner.';
+      await scrollAfterTurn();
+      return;
+    }
 
     const apiHistory = buildHistory();
     const display = mode === 'hungry' ? 'Surprise me 🎲' : text;
@@ -433,6 +553,14 @@
       mode === 'hungry' || looksLikeRecipeRequest(text),
       lastTurn.trialRequestId
     );
+  }
+
+  async function chatInsteadOfPlanDraft(draftId: string) {
+    const i = thread.findIndex((m) => m.id === draftId && m.kind === 'plan-draft');
+    const userMsg = i > 0 && thread[i - 1].localOnly ? thread[i - 1] : null;
+    if (!userMsg) return;
+    thread = thread.filter((m) => m.id !== draftId && m.id !== userMsg.id);
+    await send(userMsg.content, 'chat', { skipPlanDraft: true });
   }
 
   async function retryLast() {
@@ -467,6 +595,8 @@
     detectedIngredients = [];
     scanError = '';
     lastTurn = null;
+    memoryChange = null;
+    conversationEpoch++;
     announce = 'Conversation cleared.';
   }
 
@@ -481,11 +611,6 @@
       }
     }
     photoPreviewUrls = [];
-  }
-
-  function onStarter(e: CustomEvent<StarterPrompt>) {
-    const p = e.detail;
-    send(p.prompt, p.mode === 'hungry' ? 'hungry' : 'chat');
   }
 
   function onComposerKeydown(e: KeyboardEvent) {
@@ -842,7 +967,14 @@
       announce = 'Cheffy hit a snag.';
     };
 
+    const account = normalizedPk;
     try {
+      const problem = sessionProblem(await sessionReadyFor(account));
+      if (account !== normalizedPk) return;
+      if (problem) {
+        settleError(problem, 'SIGN_IN');
+        return;
+      }
       const imageBase64 = await fileToBase64(file);
       const result = await askAboutPhoto({ ndk: $ndk, imageBase64, question: text });
 
@@ -950,6 +1082,11 @@
         Ask a cooking question, use what you have, or get help with dinner. Your free messages stay
         with your account.
       </p>
+      {#if $hasHeldCheffyMessage}
+        <p class="text-sm" role="status" data-testid="cheffy-held-message">
+          Your message wasn’t sent. Sign in to send it.
+        </p>
+      {/if}
       <Button on:click={() => goto('/login?redirect=/cheffy')}>Sign in to try Cheffy</Button>
       <a href="/login?join=1&redirect=/cheffy" class="underline">Create a free account</a>
     </div>
@@ -964,20 +1101,8 @@
     {#if !hasMembership}<p class="text-caption" role="status">
         {trialRemaining} of {CHEFFY_TRIAL_LIMIT} free messages left. Cook+ keeps the conversation going.
       </p>{/if}
-    <p class="text-caption -mt-2">
-      Ask a question, bounce around an idea, or tell Cheffy what you have.
-    </p>
 
-    <!-- Conversation / empty intro -->
-    {#if thread.length === 0}
-      <div class="intro-block">
-        <p class="intro-line">New here? Tap a starter, or just tell me what you're working with.</p>
-        <CheffyStarterPrompts
-          on:select={onStarter}
-          disabled={loading || (!hasMembership && (trialRemaining ?? 0) <= 0)}
-        />
-      </div>
-    {:else}
+    {#if thread.length > 0}
       <div class="thread" bind:this={threadEl}>
         {#each thread as m (m.id)}
           {#if m.role === 'user'}
@@ -1028,6 +1153,14 @@
                         Try again
                       </button>
                     {/if}
+                  </div>
+                {:else if m.kind === 'plan-draft' && m.ask}
+                  <div class="cheffy-text">
+                    <KetoDraftHandoffCard
+                      ask={m.ask}
+                      disabled={loading}
+                      on:chat={() => chatInsteadOfPlanDraft(m.id)}
+                    />
                   </div>
                 {:else if m.kind === 'recipe'}
                   <article class="recipe-card">
@@ -1197,6 +1330,12 @@
           </div>
         {/if}
 
+        <!-- Cooking preferences beta (renders nothing while the flag is off). -->
+        <CheffyMemoryNotice change={memoryChange} />
+        <CheffyRememberCard
+          message={lastUserMessage}
+          skipFields={memoryChange?.entries.map((e) => e.field) ?? []}
+        />
         <!-- Input -->
         <div class="relative">
           <label for="cheffy-input" class="sr-only">Message Cheffy</label>
@@ -1269,10 +1408,9 @@
         />
 
         <!-- Actions -->
-        <div class="flex flex-col-reverse sm:flex-row gap-3">
+        <div class="flex flex-wrap items-center justify-end gap-2">
           <Button
             variant="outline"
-            class="w-full sm:flex-[2] py-3"
             disabled={loading}
             on:click={() => send('', 'hungry')}
           >
@@ -1281,7 +1419,6 @@
           </Button>
           <Button
             variant="primary"
-            class="w-full sm:flex-[3] py-3"
             disabled={!canSend}
             on:click={submitComposer}
           >
@@ -1295,12 +1432,17 @@
           </Button>
         </div>
 
-        <div class="flex items-center justify-between gap-2 min-h-[1.25rem]">
-          {#if thread.length === 0 && !input.trim()}
-            <p class="text-xs text-caption">Ask anything, or try Surprise me.</p>
-          {:else}
-            <span></span>
-          {/if}
+        {#if !attachedPhoto}
+          <CheffyProfileControl
+            prompt={input.trim() ||
+              (detectedIngredients.length ? `I have: ${detectedIngredients.join(', ')}` : '')}
+            mode="chat"
+            surpriseMe
+            earlierMessages={earlierUserMessages}
+          />
+        {/if}
+
+        <div class="flex items-center justify-end">
           {#if thread.length > 0}
             <button type="button" class="start-over-btn" on:click={startOver} disabled={loading}>
               <TrashIcon size={13} />
@@ -1448,16 +1590,6 @@
     color: var(--color-caption);
     background-color: color-mix(in srgb, var(--color-primary) 8%, transparent);
     border: 1px solid color-mix(in srgb, var(--color-primary) 18%, transparent);
-  }
-
-  .intro-block {
-    display: flex;
-    flex-direction: column;
-    gap: 16px;
-  }
-  .intro-line {
-    font-size: 0.95rem;
-    color: var(--color-text-primary);
   }
 
   /* ── Conversation thread ─────────────────────────────────── */

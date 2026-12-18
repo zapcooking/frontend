@@ -17,6 +17,7 @@
    */
 
   import NourishDimensionTile from './NourishDimensionTile.svelte';
+  import NourishHouseholdNote from './NourishHouseholdNote.svelte';
   import LeafIcon from 'phosphor-svelte/lib/Leaf';
   import ArrowUpIcon from 'phosphor-svelte/lib/ArrowUp';
   import SparkleIcon from 'phosphor-svelte/lib/Sparkle';
@@ -355,6 +356,8 @@
         </div>
       </div>
     </div>
+    <!-- Cooking preferences beta: household view of the same estimate. -->
+    <NourishHouseholdNote {macros} />
   {/if}
 
   <!-- Nourish Profile — 2-column tile grid. 8 tiles land as 4 full rows. -->

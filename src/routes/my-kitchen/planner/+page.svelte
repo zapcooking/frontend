@@ -34,6 +34,19 @@
   import Modal from '../../../components/Modal.svelte';
   import RecipePickerModal from '../../../components/RecipePickerModal.svelte';
   import CheffyPlanModal from '../../../components/planner/CheffyPlanModal.svelte';
+  import WeeknightLimitSuggestion from '../../../components/kitchenProfile/WeeknightLimitSuggestion.svelte';
+  import KetoDinnerDraftModal from '../../../components/planner/KetoDinnerDraftModal.svelte';
+  import { sousChefCookFlag } from '$lib/souschef/cook/flag';
+  import { contextFromPlannedSlot } from '$lib/souschef/cook/context';
+  import { openSousChefCooking } from '$lib/souschef/cook/open';
+  import {
+    activeKitchenProfile,
+    kitchenProfileFlag,
+    recordDeliberateDinnerPick,
+    withdrawDeliberateDinnerPick
+  } from '$lib/stores/kitchenProfile';
+  import { ketoDraftPending, takeKetoDraftHandoff } from '$lib/stores/ketoDraftHandoff';
+  import type { KetoDinnerAsk } from '$lib/mealplan/ketoDraft/request';
   import { groceryStore } from '$lib/stores/groceryStore';
   import {
     collectWeekRecipeOccurrences,
@@ -110,10 +123,16 @@
     const weekId = $plannerCurrentWeekId;
     if (editorMode === 'slot') {
       const text = editorText.trim();
+      // A note in the slot, or clearing it, takes back any recipe pick that
+      // counted toward the weeknight-limit suggestion (no-op otherwise).
       if (text) {
-        plannerStore.setSlot(weekId, editorDay, editorSlot, { type: 'text', text });
+        if (plannerStore.setSlot(weekId, editorDay, editorSlot, { type: 'text', text })) {
+          withdrawDeliberateDinnerPick({ weekId, day: editorDay, slot: editorSlot });
+        }
       } else if (editorExisting) {
-        plannerStore.clearSlot(weekId, editorDay, editorSlot);
+        if (plannerStore.clearSlot(weekId, editorDay, editorSlot)) {
+          withdrawDeliberateDinnerPick({ weekId, day: editorDay, slot: editorSlot });
+        }
       }
     } else if (editorMode === 'day-notes') {
       plannerStore.setDayNotes(weekId, editorDay, editorText.trim());
@@ -124,8 +143,32 @@
   }
 
   function clearEditorSlot() {
-    plannerStore.clearSlot($plannerCurrentWeekId, editorDay, editorSlot);
+    const weekId = $plannerCurrentWeekId;
+    if (plannerStore.clearSlot(weekId, editorDay, editorSlot)) {
+      withdrawDeliberateDinnerPick({ weekId, day: editorDay, slot: editorSlot });
+    }
     editorOpen = false;
+  }
+
+  // ── Sous Chef cooking (flag off by default) ──
+  // Opens the planned recipe with the planned servings (household servings
+  // from cooking preferences, when set) and the swaps approved for it in the
+  // day's notes. Reads the plan only; nothing in it is changed.
+  $: editorCookContext =
+    $sousChefCookFlag && editorMode === 'slot' && editorExisting?.type === 'recipe' && weekPlan
+      ? contextFromPlannedSlot({
+          week: $plannerCurrentWeekId,
+          day: editorDay,
+          slot: editorSlot,
+          planDay: weekPlan.days[editorDay],
+          plannedServings: $activeKitchenProfile.householdServings ?? null
+        })
+      : null;
+
+  function cookPlannedMeal() {
+    if (!editorCookContext) return;
+    editorOpen = false;
+    openSousChefCooking(editorCookContext);
   }
 
   // ── Recipe picker (PR10) — fills the slot editor's seam ──
@@ -139,12 +182,26 @@
     pickerOpen = true;
   }
 
-  function handleRecipePicked(e: CustomEvent<{ a: string; title: string }>) {
-    plannerStore.setSlot($plannerCurrentWeekId, editorDay, editorSlot, {
+  function handleRecipePicked(
+    e: CustomEvent<{ a: string; title: string; minutes?: number | null }>
+  ) {
+    const placed = plannerStore.setSlot($plannerCurrentWeekId, editorDay, editorSlot, {
       type: 'recipe',
       a: e.detail.a,
       title: e.detail.title
     });
+    // Cooking preferences beta: the cook picked this recipe themselves, so it
+    // may count toward suggesting a weeknight time limit. Only the slot key
+    // and total minutes are kept, and only for Mon–Fri dinners (no-op when
+    // the flag is off). Plans Cheffy generated never reach this path.
+    if (placed) {
+      recordDeliberateDinnerPick({
+        weekId: $plannerCurrentWeekId,
+        day: editorDay,
+        slot: editorSlot,
+        minutes: e.detail.minutes
+      });
+    }
     pickerOpen = false;
   }
 
@@ -323,6 +380,19 @@
   onDestroy(() => {
     plannerStore.saveNow();
   });
+
+  // Cooking preferences beta: a keto dinner draft handed off from Cheffy
+  // (in memory, never in the URL). Also works when the planner is already
+  // open and the floating messenger hands one off.
+  let ketoDraftOpen = false;
+  let ketoDraftAsk: KetoDinnerAsk | null = null;
+  $: if ($ketoDraftPending && $userPublickey) {
+    const ask = takeKetoDraftHandoff();
+    if (ask && $kitchenProfileFlag) {
+      ketoDraftAsk = ask;
+      ketoDraftOpen = true;
+    }
+  }
 </script>
 
 <svelte:head>
@@ -406,6 +476,9 @@
         {/if}
       </div>
     </div>
+
+    <!-- Cooking preferences beta: renders nothing unless there's a suggestion. -->
+    <WeeknightLimitSuggestion />
 
     {#if $plannerError}
       <p class="text-sm text-red-500">{$plannerError}</p>
@@ -609,6 +682,16 @@
         <p class="text-sm" style="color: var(--color-text-primary);">
           {resolvedMeta.get(editorExisting.a)?.title || editorExisting.title || 'Recipe'}
         </p>
+        {#if editorCookContext}
+          <button
+            type="button"
+            on:click={cookPlannedMeal}
+            class="w-full flex items-center justify-center gap-2 px-4 py-2.5 rounded-full text-sm font-medium text-on-action bg-gradient-to-r from-action to-action hover:from-action-hover hover:to-action-hover transition-all"
+            data-testid="cook-planned-with-souschef"
+          >
+            Cook with Sous Chef
+          </button>
+        {/if}
         <div class="flex gap-2 justify-end flex-wrap">
           <button
             type="button"
@@ -691,6 +774,14 @@
   {initialPrioritizePantry}
   on:close={() => {
     initialPrioritizePantry = false;
+  }}
+/>
+
+<KetoDinnerDraftModal
+  bind:open={ketoDraftOpen}
+  ask={ketoDraftAsk}
+  on:close={() => {
+    ketoDraftAsk = null;
   }}
 />
 

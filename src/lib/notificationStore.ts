@@ -9,11 +9,13 @@ import {
   isPlatedNotificationHidden,
   platedNotificationData,
   platedRecipeLookups,
-  type PlatedNotificationData
+  type PlatedNotificationData,
+  type PlatedRecipeLookup
 } from '$lib/plated/notification';
 import type { MuteList } from '$lib/muteFilter';
 import { getReplyParentId, getThreadRootId } from '$lib/thread/replyParent';
 import { isHellthread } from '$lib/notificationUtils';
+import { judgeReplies, nspamHiddenAuthors, warmNspam } from '$lib/nspam/spamFilter';
 import { decode as decodeBolt11 } from '@gandlaf21/bolt11-decode';
 import { extractZapAmountSats } from '$lib/zapAmount';
 
@@ -181,24 +183,50 @@ function isNotificationInMutedThread(muteList: MuteList | null, n: Notification)
 export const notificationsLoading = writable(false);
 
 /**
- * Notifications with muted users excluded, and plates that the full mute
- * list or site moderation hides (plates only — $lib/plated/notification).
+ * The notifications in `list` that are shown, under one set of rules for every caller: the
+ * activity charts' week-long history goes through here too, so they count what the list
+ * would show and a muted or spam author cannot draw a peak.
+ */
+export function visibleFrom(
+  list: Notification[],
+  muted: ReadonlySet<string>,
+  muteList: MuteList | null,
+  lookups: ReadonlyMap<string, PlatedRecipeLookup>,
+  spamHidden: ReadonlySet<string>
+): Notification[] {
+  const byAuthor = list.filter(
+    (n) =>
+      (!n.fromPubkey || (!muted.has(n.fromPubkey) && !spamHidden.has(n.fromPubkey))) &&
+      !isNotificationInMutedThread(muteList, n)
+  );
+  if (!byAuthor.some((n) => n.plated)) return byAuthor;
+  return byAuthor.filter((n) => !isPlatedNotificationHidden(n, lookups, muteList, isBlockedReadsPointerClient));
+}
+
+/**
+ * Notifications with muted users excluded, plates that the full mute list or site
+ * moderation hides (plates only — $lib/plated/notification), and authors the nspam
+ * judge has scored as known spammers (sidecar's method: an author whose bundle of
+ * newest replies the model scores >= 0.9; anyone you follow is never hidden).
  * Components should use this for display; raw `notifications` is for persistence/dedup only.
  */
 export const visibleNotifications = derived(
-  [notifications, mutedPubkeys, muteListStore, readsModerationVersion, platedRecipeLookups],
-  ([$notifications, $mutedPubkeys, $muteState, _moderationVersion, $lookups]) => {
-    const byAuthor = $notifications.filter(
-      (n) =>
-        (!n.fromPubkey || !$mutedPubkeys.has(n.fromPubkey)) &&
-        !isNotificationInMutedThread($muteState.muteList, n)
-    );
-    if (!byAuthor.some((n) => n.plated)) return byAuthor;
-    return byAuthor.filter(
-      (n) =>
-        !isPlatedNotificationHidden(n, $lookups, $muteState.muteList, isBlockedReadsPointerClient)
-    );
-  }
+  [
+    notifications,
+    mutedPubkeys,
+    muteListStore,
+    readsModerationVersion,
+    platedRecipeLookups,
+    nspamHiddenAuthors
+  ],
+  ([$notifications, $mutedPubkeys, $muteState, _moderationVersion, $lookups, $spamHidden]) =>
+    visibleFrom(
+      $notifications,
+      $mutedPubkeys,
+      $muteState.muteList,
+      $lookups,
+      $spamHidden
+    )
 );
 
 export const unreadCount = derived(
@@ -386,7 +414,7 @@ function isRelevantKind1(event: NDKEvent, userPubkey: string): boolean {
  * back to the pool untouched when no inbox list is available, so
  * coverage never shrinks below the old behavior.
  */
-async function buildSubscriptionRelaySet(
+export async function buildSubscriptionRelaySet(
   ndk: NDK,
   userPubkey: string
 ): Promise<NDKRelaySet | null> {
@@ -464,6 +492,10 @@ export async function subscribeToNotifications(
     relaySet ?? undefined
   );
 
+  // The reply-spam model loads in the background, the way the trust set warms
+  // in Sidecar's bell: notifications read as they always did until it lands.
+  warmNspam();
+
   // Buffer events received before EOSE so we can insert them in one
   // addBulk() call (one sort + one localStorage write) instead of doing
   // a full sort + localStorage write for every individual event.
@@ -513,6 +545,11 @@ export async function subscribeToNotifications(
     // in a thread must not notify unless it actually replies to, quotes,
     // or mentions us.
     if (event.kind === 1 && !isRelevantKind1(event, userPubkey)) return;
+
+    // Sidecar's second opinion on strangers: this reply joins its author's bundle and
+    // re-scores it. A verdict never blocks THIS event here — hiding happens in
+    // visibleNotifications, reactively, when the bundle crosses the threshold.
+    if (event.kind === 1) judgeReplies([event]);
 
     const notification = parseNotification(event, userPubkey);
     if (!notification) return;
@@ -781,7 +818,12 @@ function threadIdsOf(event: NDKEvent): string[] | undefined {
   return ids.length > 0 ? [...new Set(ids)] : undefined;
 }
 
-function parseNotification(event: NDKEvent, userPubkey: string): Notification | null {
+/**
+ * One Nostr event as the list shows it, or null when it is not a notification (a self-zap,
+ * an unknown kind). Exported for the activity charts' backfill, which reads its week of
+ * history through the same parse so its counts agree with the list's.
+ */
+export function parseNotification(event: NDKEvent, userPubkey: string): Notification | null {
   const baseNotification = {
     id: event.id,
     fromPubkey: event.pubkey,
@@ -939,6 +981,8 @@ async function sendLocalNotificationForNostrEvent(notification: Notification): P
   try {
     await muteListStore.load();
     if (isNotificationMuted(notification)) return;
+    // A known spammer doesn't get to buzz your phone either.
+    if (get(nspamHiddenAuthors).has(notification.fromPubkey)) return;
 
     const { checkNotificationPermissions, sendImmediateNotification } = await import(
       '$lib/native/notifications'
