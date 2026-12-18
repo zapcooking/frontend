@@ -1,0 +1,59 @@
+/** Connects Dinner changes to the real stores, relays and account. */
+import { get } from 'svelte/store';
+import { userPublickey } from '$lib/nostr';
+import { fromSnapshot, groceryStore, toSnapshot } from '$lib/stores/groceryStore';
+import { pantryInitialized, pantryItems, pantryStore } from '$lib/stores/pantryStore';
+import { plannerStore } from '$lib/stores/plannerStore';
+import {
+  readCurrentGroceryList,
+  readCurrentGroceryLists,
+  saveGroceryList
+} from '$lib/services/groceryService';
+import { readCurrentMealPlan, saveMealPlan } from '$lib/services/plannerService';
+import type { DinnerChangeDeps } from './save';
+
+/** Approvals waiting in this tab, for browsers without `navigator.locks`. */
+const queues = new Map<string, Promise<unknown>>();
+
+async function exclusive<T>(name: string, run: () => Promise<T>): Promise<T> {
+  if (typeof navigator !== 'undefined' && navigator.locks) {
+    return (await navigator.locks.request(name, run)) as T;
+  }
+  const turn = (queues.get(name) ?? Promise.resolve()).then(run, run);
+  queues.set(name, turn);
+  return turn;
+}
+
+export function dinnerChangeDeps(): DinnerChangeDeps {
+  return {
+    account: () => get(userPublickey) || '',
+    settlePlan: (weekId) => plannerStore.settle(weekId),
+    settleList: (listId) => groceryStore.settle(listId),
+    hasUnsavedEdit: (weekId, listId) =>
+      plannerStore.hasUnsavedEdit(weekId) ||
+      (listId !== null && groceryStore.hasUnsavedEdit(listId)),
+    readPlan: readCurrentMealPlan,
+    readList: readCurrentGroceryList,
+    readLists: readCurrentGroceryLists,
+    knownPlanVersion: (weekId) => plannerStore.knownVersion(weekId),
+    knownListVersion: (listId) => groceryStore.knownVersion(listId),
+    knownListId: (weekId) => groceryStore.findListForWeek(weekId)?.id ?? null,
+    async savePlan(plan, after, pubkey) {
+      const event = await saveMealPlan(plan, { after, pubkey });
+      return event.created_at ?? after + 1;
+    },
+    async saveList(list, after, pubkey) {
+      const event = await saveGroceryList(list, { after, pubkey });
+      return event?.created_at ?? after + 1;
+    },
+    adoptPlan: (weekId, plan, createdAt) => plannerStore.adopt(weekId, plan, createdAt),
+    adoptList: (list, createdAt) => groceryStore.adopt(list, createdAt),
+    toSnapshot,
+    fromSnapshot,
+    async pantry() {
+      if (!get(pantryInitialized)) await pantryStore.load();
+      return get(pantryItems);
+    },
+    exclusive
+  };
+}

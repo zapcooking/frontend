@@ -35,6 +35,7 @@ import {
   movePantryCoveredToList,
   removeGroceryItemFromList,
   returnOverrideToPantry,
+  syncListWithPlan,
   type GrocerySnapshot,
   type GroceryRequirement,
   type SnapshotList
@@ -42,6 +43,8 @@ import {
 import { registerMealPlanGrocerySync } from '$lib/grocery/hooks';
 import { weekDisplayRange } from '$lib/mealplan/week';
 import type { MealPlan } from '$lib/mealplan/schema';
+import { dinnerChangesFlag } from '$lib/mealplan/dinnerChange/flag';
+import { createSaveTracker } from './saveTracker';
 
 // ═══════════════════════════════════════════════════════════════
 // TYPES
@@ -56,7 +59,7 @@ export interface GroceryStoreState {
   lastSaved: number | null;
 }
 
-function toSnapshot(list: GroceryList): SnapshotList {
+export function toSnapshot(list: GroceryList): SnapshotList {
   return {
     ...list,
     pantryCovered: list.pantryCovered?.map((item) => ({
@@ -77,7 +80,7 @@ function toSnapshot(list: GroceryList): SnapshotList {
   };
 }
 
-function fromSnapshot(snapshot: SnapshotList, previous: GroceryList): GroceryList {
+export function fromSnapshot(snapshot: SnapshotList, previous: GroceryList): GroceryList {
   return {
     ...previous,
     ...snapshot,
@@ -118,10 +121,23 @@ function createGroceryStore() {
   // Track if we're subscribed to pubkey changes
   let pubkeyUnsubscribe: (() => void) | null = null;
 
+  const tracker = createSaveTracker();
+
+  /** One save. With Dinner changes on, it's always dated after the version it replaces. */
+  function publish(list: GroceryList): Promise<void> {
+    return tracker.run(list.id, async () => {
+      const event = get(dinnerChangesFlag)
+        ? await saveGroceryList(list, { after: tracker.version(list.id) })
+        : await saveGroceryList(list);
+      return event?.created_at;
+    });
+  }
+
   /**
    * Schedule a debounced save for a list
    */
   function scheduleSave(listId: string): void {
+    tracker.edited(listId);
     // Clear existing timer for this list
     const existingTimer = saveTimers.get(listId);
     if (existingTimer) {
@@ -140,7 +156,11 @@ function createGroceryStore() {
   /**
    * Actually perform the save to Nostr
    */
-  async function performSave(listId: string): Promise<void> {
+  function performSave(listId: string): Promise<void> {
+    return tracker.track(listId, saveList(listId));
+  }
+
+  async function saveList(listId: string): Promise<void> {
     // Don't save if already saving this list
     if (pendingSaves.has(listId)) {
       return;
@@ -155,7 +175,7 @@ function createGroceryStore() {
       const currentList = currentState.lists.find(l => l.id === listId);
       
       if (currentList) {
-        await saveGroceryList(currentList);
+        await publish(currentList);
         update(s => ({ 
           ...s, 
           lastSaved: Date.now(),
@@ -207,6 +227,23 @@ function createGroceryStore() {
     saveTimers.clear();
   }
 
+  /** Lists Dinner changes put in place, when they're newer than what a fetch returned. */
+  function keepAdopted(
+    fetched: GroceryList[],
+    current: GroceryList[],
+    before: ReadonlyMap<string, number>,
+    fetchedAt: ReadonlyMap<string, number>
+  ): GroceryList[] {
+    const newer = current.filter(
+      (l) =>
+        tracker.adoptions(l.id) !== (before.get(l.id) ?? 0) ||
+        (tracker.adoptions(l.id) > 0 && (fetchedAt.get(l.id) ?? 0) < tracker.version(l.id))
+    );
+    if (!newer.length) return fetched;
+    const ids = new Set(newer.map((l) => l.id));
+    return [...newer, ...fetched.filter((l) => !ids.has(l.id))];
+  }
+
   return {
     subscribe,
 
@@ -230,12 +267,17 @@ function createGroceryStore() {
       update(s => ({ ...s, loading: true, error: null }));
 
       try {
+        const before = new Map(
+          get({ subscribe }).lists.map((l) => [l.id, tracker.adoptions(l.id)])
+        );
         const listEvents = await fetchGroceryLists();
+        const fetchedAt = new Map(listEvents.map((le) => [le.list.id, le.event?.created_at ?? 0]));
+        for (const [id, createdAt] of fetchedAt) tracker.sawVersion(id, createdAt);
         const lists = listEvents.map(le => le.list);
 
         update(s => ({
           ...s,
-          lists,
+          lists: keepAdopted(lists, s.lists, before, fetchedAt),
           loading: false,
           initialized: true,
           error: null
@@ -275,7 +317,8 @@ function createGroceryStore() {
 
       // Save to Nostr (immediately, no debounce for new lists)
       try {
-        await saveGroceryList(newList);
+        tracker.edited(newList.id);
+        await tracker.track(newList.id, publish(newList));
         update(s => ({ ...s, lastSaved: Date.now() }));
       } catch (error) {
         console.error('[GroceryStore] Failed to save new list:', error);
@@ -705,7 +748,8 @@ function createGroceryStore() {
       }));
 
       try {
-        await saveGroceryList(populated);
+        tracker.edited(populated.id);
+        await tracker.track(populated.id, publish(populated));
         update((s) => ({ ...s, lastSaved: Date.now() }));
       } catch (error) {
         console.error('[GroceryStore] Failed to save week grocery list:', error);
@@ -746,6 +790,13 @@ function createGroceryStore() {
         let changed = false;
         const lists = s.lists.map((list) => {
           if (list.sourceWeekId !== weekId) return list;
+          if (get(dinnerChangesFlag)) {
+            const synced = syncListWithPlan(toSnapshot(list), plan);
+            if (!synced) return list;
+            changed = true;
+            scheduleSave(list.id);
+            return fromSnapshot(synced, list);
+          }
           const next = fromSnapshot(dropStaleSourcesFromList(toSnapshot(list), plan), list);
           changed = true;
           scheduleSave(list.id);
@@ -753,6 +804,36 @@ function createGroceryStore() {
         });
         return changed ? { ...s, lists } : s;
       });
+    },
+
+    // ── Dinner changes ──
+
+    /** Save any pending edit to this list now. False when it couldn't be saved. */
+    async settle(listId: string): Promise<boolean> {
+      const timer = saveTimers.get(listId);
+      if (timer) {
+        clearTimeout(timer);
+        saveTimers.delete(listId);
+      }
+      return tracker.settle(listId, () => performSave(listId));
+    },
+
+    /** Does this list have an edit that isn't saved? */
+    hasUnsavedEdit: (listId: string): boolean => tracker.isDirty(listId),
+
+    /** Date (seconds) of the newest version of this list seen here, or 0. */
+    knownVersion: (listId: string): number => tracker.version(listId),
+
+    /** Show a version already on relays, without saving anything. */
+    adopt(list: GroceryList, createdAt: number): void {
+      tracker.adopted(list.id);
+      tracker.sawVersion(list.id, createdAt);
+      update((s) => ({
+        ...s,
+        lists: s.lists.some((l) => l.id === list.id)
+          ? s.lists.map((l) => (l.id === list.id ? list : l))
+          : [list, ...s.lists]
+      }));
     },
 
     /**
@@ -768,6 +849,7 @@ function createGroceryStore() {
     clear(): void {
       clearAllTimers();
       pendingSaves.clear();
+      tracker.clear();
       set({
         lists: [],
         loading: false,
