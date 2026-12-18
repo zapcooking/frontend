@@ -1,5 +1,10 @@
 import type { HandleClientError } from '@sveltejs/kit';
 
+// The files that start the app have loaded. From here the load recovery in
+// app.html listens only for Vite's own event.
+if (typeof window !== 'undefined') {
+  (window as Window & { __zcAppLoaded?: boolean }).__zcAppLoaded = true;
+}
 
 // Service Worker registration and dev cleanup.
 //
@@ -25,22 +30,25 @@ if (typeof window !== 'undefined' && 'serviceWorker' in navigator) {
     });
   } else {
     // Register service worker for all builds (static and web) to enable offline asset caching
-    navigator.serviceWorker.register('/sw.js')
-    .then(reg => {
-      
-      // Check for updates periodically (every hour)
-      setInterval(() => {
-        reg.update();
-      }, 60 * 60 * 1000);
-      
-      // Check for updates when the page becomes visible again
-      document.addEventListener('visibilitychange', () => {
-        if (!document.hidden) {
-          reg.update();
-        }
-      });
-    })
-    .catch(err => console.error('[hooks.client.ts] Service Worker registration failed:', err));
+    navigator.serviceWorker
+      .register('/sw.js')
+      .then((reg) => {
+        // Check for updates periodically (every hour)
+        setInterval(
+          () => {
+            reg.update();
+          },
+          60 * 60 * 1000
+        );
+
+        // Check for updates when the page becomes visible again
+        document.addEventListener('visibilitychange', () => {
+          if (!document.hidden) {
+            reg.update();
+          }
+        });
+      })
+      .catch((err) => console.error('[hooks.client.ts] Service Worker registration failed:', err));
   }
 }
 
@@ -51,7 +59,8 @@ if (typeof window !== 'undefined' && 'serviceWorker' in navigator) {
 if (typeof window !== 'undefined') {
   const originalFetch = window.fetch;
   window.fetch = async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
-    const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+    const url =
+      typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
 
     if (url.includes('__data.json')) {
       const protocol = window.location.protocol;
@@ -92,7 +101,7 @@ if (typeof window !== 'undefined') {
   window.addEventListener('unhandledrejection', (event) => {
     // Log the error but prevent it from causing a page reload
     console.error('[hooks.client.ts] Unhandled promise rejection caught:', event.reason);
-    
+
     // Check if it's a known non-critical error that we can safely ignore
     const reason = event.reason;
     if (reason instanceof Error) {
@@ -105,12 +114,15 @@ if (typeof window !== 'undefined') {
         reason.message.includes('Failed to fetch') ||
         reason.message.includes('relay')
       ) {
-        console.warn('[hooks.client.ts] Ignoring non-critical error during relay operations:', reason.message);
+        console.warn(
+          '[hooks.client.ts] Ignoring non-critical error during relay operations:',
+          reason.message
+        );
         event.preventDefault(); // Prevent the error from propagating
         return;
       }
     }
-    
+
     // For other errors, log them but don't prevent default behavior
     // The ErrorBoundary will handle displaying them to the user
   });
@@ -124,7 +136,7 @@ export const handleError: HandleClientError = ({ error, event }) => {
       code: 'STATIC_BUILD'
     };
   }
-  
+
   // Silently handle "Cannot read properties of null" errors from SvelteKit data parsing
   if (error instanceof Error && error.message.includes('Cannot read properties of null')) {
     return {
@@ -132,9 +144,8 @@ export const handleError: HandleClientError = ({ error, event }) => {
       code: 'DATA_UNAVAILABLE'
     };
   }
-  
+
   return {
     message: error instanceof Error ? error.message : 'An unexpected error occurred'
   };
 };
-
