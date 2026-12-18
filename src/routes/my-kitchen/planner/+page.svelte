@@ -35,6 +35,9 @@
   import RecipePickerModal from '../../../components/RecipePickerModal.svelte';
   import CheffyPlanModal from '../../../components/planner/CheffyPlanModal.svelte';
   import WeeknightLimitSuggestion from '../../../components/kitchenProfile/WeeknightLimitSuggestion.svelte';
+  import DinnerChangeModal from '../../../components/planner/DinnerChangeModal.svelte';
+  import { dinnerChangesFlag } from '$lib/mealplan/dinnerChange/flag';
+  import { isTodayOrLater } from '$lib/mealplan/dinnerChange/suggest';
   import KetoDinnerDraftModal from '../../../components/planner/KetoDinnerDraftModal.svelte';
   import { sousChefCookFlag } from '$lib/souschef/cook/flag';
   import { contextFromPlannedSlot } from '$lib/souschef/cook/context';
@@ -169,6 +172,25 @@
     if (!editorCookContext) return;
     editorOpen = false;
     openSousChefCooking(editorCookContext);
+  }
+
+  // ── Dinner changes (flag off by default) ──
+  // For a planned dinner today or later, "Change this dinner" takes the place
+  // of "Replace recipe". It saves nothing until the cook approves a review.
+  let dinnerChangeOpen = false;
+  let dinnerChangeWeek = '';
+  $: canChangeDinner =
+    $dinnerChangesFlag &&
+    editorMode === 'slot' &&
+    editorSlot === 'dinner' &&
+    editorExisting !== null &&
+    !isReadOnly &&
+    isTodayOrLater($plannerCurrentWeekId, editorDay);
+
+  function openDinnerChange() {
+    dinnerChangeWeek = $plannerCurrentWeekId;
+    editorOpen = false;
+    dinnerChangeOpen = true;
   }
 
   // ── Recipe picker (PR10) — fills the slot editor's seam ──
@@ -706,15 +728,19 @@
             Remove from slot
           </button>
           <Button on:click={() => (editorOpen = false)}>Cancel</Button>
-          <Button primary on:click={openRecipePicker}>Replace recipe</Button>
+          {#if canChangeDinner}
+            <Button primary on:click={openDinnerChange}>Change this dinner</Button>
+          {:else}
+            <Button primary on:click={openRecipePicker}>Replace recipe</Button>
+          {/if}
         </div>
       {:else}
         <button
           type="button"
-          on:click={openRecipePicker}
+          on:click={canChangeDinner ? openDinnerChange : openRecipePicker}
           class="w-full flex items-center justify-center gap-2 px-4 py-2.5 rounded-full text-sm font-medium text-on-action bg-gradient-to-r from-action to-action hover:from-action-hover hover:to-action-hover transition-all"
         >
-          Add recipe
+          {canChangeDinner ? 'Change this dinner' : 'Add recipe'}
         </button>
         <div class="flex items-center gap-3 text-xs text-caption">
           <span class="flex-1 border-t" style="border-color: var(--color-input-border);"></span>
@@ -770,6 +796,14 @@
   on:close={() => (pickerOpen = false)}
   on:select={handleRecipePicked}
 />
+
+{#if dinnerChangeOpen}
+  <DinnerChangeModal
+    weekId={dinnerChangeWeek}
+    day={editorDay}
+    on:close={() => (dinnerChangeOpen = false)}
+  />
+{/if}
 
 <CheffyPlanModal
   bind:open={cheffyPlanOpen}

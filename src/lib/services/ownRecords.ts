@@ -83,14 +83,14 @@ function isNewer(a: NDKEvent, b: NDKEvent | undefined): boolean {
   return at > bt || (at === bt && a.id < b.id);
 }
 
-/** One request to one relay. Null when it refused, went quiet or was stopped. */
+/** One request to one relay: what it sent, or why it didn't finish. */
 function readPage(
   ndk: NDK,
   relay: NDKRelay,
   filter: NDKFilter,
   signal: AbortSignal,
   onEvent: (event: NDKEvent) => void
-): Promise<NDKEvent[] | null> {
+): Promise<NDKEvent[] | 'silent' | 'stopped'> {
   return new Promise((resolve) => {
     const events: NDKEvent[] = [];
     const sub = ndk.subscribe(
@@ -99,20 +99,21 @@ function readPage(
       new NDKRelaySet(new Set([relay]), ndk),
       false
     );
-    const finish = (result: NDKEvent[] | null) => {
+    const finish = (result: NDKEvent[] | 'silent' | 'stopped') => {
       clearTimeout(timer);
       signal.removeEventListener('abort', stop);
       sub.stop();
       resolve(result);
     };
-    const stop = () => finish(null);
-    let timer = setTimeout(stop, SILENT_MS);
+    const stop = () => finish('stopped');
+    const silent = () => finish('silent');
+    let timer = setTimeout(silent, SILENT_MS);
     signal.addEventListener('abort', stop);
     sub.on('event', (event: NDKEvent, from?: NDKRelay) => {
       // No relay: our own save echoed locally, which no relay may have accepted.
       if (!from) return;
       clearTimeout(timer);
-      timer = setTimeout(stop, SILENT_MS);
+      timer = setTimeout(silent, SILENT_MS);
       events.push(event);
       onEvent(event);
     });
@@ -122,7 +123,16 @@ function readPage(
   });
 }
 
-export async function readOwnRecords(ndk: NDK, pubkey: string, kind: number): Promise<OwnRecords> {
+/**
+ * `everyRelay`: for checking before a save. Waits for every connected relay,
+ * and isn't complete if one goes quiet: it may hold something the others don't.
+ */
+export async function readOwnRecords(
+  ndk: NDK,
+  pubkey: string,
+  kind: number,
+  { everyRelay = false } = {}
+): Promise<OwnRecords> {
   const newest = new Map<string, NDKEvent>();
   const outbox = await getOutboxRelays(pubkey);
   const urls = outbox.length ? outbox : (ndk.explicitRelayUrls ?? []);
@@ -132,6 +142,7 @@ export async function readOwnRecords(ndk: NDK, pubkey: string, kind: number): Pr
   const relays = [...NDKRelaySet.fromRelayUrls(urls, ndk).relays];
   const stopped = new AbortController();
   const { signal } = stopped;
+  let wentQuiet = false;
   const isConnected = (relay: NDKRelay) => relay.status >= NDKRelayStatus.CONNECTED;
 
   async function connected(relay: NDKRelay): Promise<boolean> {
@@ -160,7 +171,8 @@ export async function readOwnRecords(ndk: NDK, pubkey: string, kind: number): Pr
       const filter: NDKFilter = { kinds: [kind], authors: [pubkey], limit: PAGE_SIZE };
       if (until !== undefined) filter.until = until;
       const events = await readPage(ndk, relay, filter, signal, keep);
-      if (!events) return false;
+      if (events === 'silent') wentQuiet = true;
+      if (typeof events === 'string') return false;
       if (!events.length) return true;
 
       let oldest = Infinity;
@@ -187,12 +199,16 @@ export async function readOwnRecords(ndk: NDK, pubkey: string, kind: number): Pr
     const check = () => {
       if (!pending.size) return resolve();
       if (grace || !isComplete(reads)) return;
+      if (everyRelay && [...pending].some(isConnected)) return;
       // Enough is known. Give the rest a moment, then look again: one of them
       // may have started sending records since.
       const wait = [...pending].some(isConnected) ? SLOW_GRACE_MS : DOWN_GRACE_MS;
       grace = setTimeout(() => {
         grace = undefined;
-        if (isComplete(reads)) resolve();
+        if (!isComplete(reads)) return;
+        // One may have connected since.
+        if (everyRelay && [...pending].some(isConnected)) return;
+        resolve();
       }, wait);
     };
     relays.forEach((relay, i) => {
@@ -205,7 +221,7 @@ export async function readOwnRecords(ndk: NDK, pubkey: string, kind: number): Pr
         });
     });
   });
-  const result = { events: [...newest.values()], complete: isComplete(reads) };
+  const result = { events: [...newest.values()], complete: isComplete(reads) && !(everyRelay && wentQuiet) };
   stopped.abort();
   return result;
 }

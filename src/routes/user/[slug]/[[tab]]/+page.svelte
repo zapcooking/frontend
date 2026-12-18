@@ -54,6 +54,7 @@
   import MuteListEditor from '../../../../components/MuteListEditor.svelte';
   import ProfileSheet from '../../../../components/ProfileSheet.svelte';
   import { normalizeAltBreaks } from '$lib/feed/imeta';
+  import { readableLongformText } from '$lib/structuredLongform';
 
   let hexpubkey: string | undefined = undefined;
   let events: NDKEvent[] = [];
@@ -633,7 +634,8 @@
   }
 
   function cleanArticlePreview(content: string): string {
-    let cleaned = content;
+    // JSON long-form content (venue listings) previews its description, not the JSON
+    let cleaned = readableLongformText(content);
     cleaned = cleaned.replace(/https?:\/\/[^\s]+/g, '');
     cleaned = cleaned.replace(/!\[([^\]]*)\]\([^\)]+\)/g, '');
     cleaned = cleaned.replace(/\[([^\]]+)\]\([^\)]+\)/g, '$1');

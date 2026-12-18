@@ -14,6 +14,7 @@
   import ContentUnavailable from '../../../components/reads/ContentUnavailable.svelte';
   import { RECIPE_TAGS } from '$lib/consts';
   import { validateMarkdownTemplate } from '$lib/parser';
+  import { readableLongformText } from '$lib/structuredLongform';
   import ArrowLeftIcon from 'phosphor-svelte/lib/ArrowLeft';
   import ShareFatIcon from 'phosphor-svelte/lib/ShareFat';
   import { stripTrackingParams } from '$lib/utils/stripTrackingParams';
@@ -188,7 +189,8 @@
     : 'Article';
 
   $: metaTitleBase = event
-    ? event.tags.find((tag) => tag[0] === 'title')?.[1] || event.content.slice(0, 60) + '...'
+    ? event.tags.find((tag) => tag[0] === 'title')?.[1] ||
+      readableLongformText(event.content).slice(0, 60) + '...'
     : 'Article';
 
   $: fullPageTitle = `${pageHeading} - zap.cooking`;
@@ -211,7 +213,7 @@
         
         // Clean and extract from content
         if (event.content) {
-          let text = event.content
+          let text = readableLongformText(event.content)
             .replace(/^#+\s+/gm, '') // Remove markdown headers
             .replace(/\[([^\]]+)\]\([^\)]+\)/g, '$1') // Convert links to text
             .replace(/!\[([^\]]*)\]\([^\)]+\)/g, '') // Remove images

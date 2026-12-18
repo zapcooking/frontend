@@ -74,3 +74,13 @@ describe('PUBLIC_KEEPERS_ENABLED', () => {
     }
   });
 });
+
+describe('PUBLIC_DINNER_CHANGES_ENABLED', () => {
+  it('on only for "true"', async () => {
+    for (const v of ['true', undefined, '', 'false', 'TRUE', '1', ' true']) {
+      env.PUBLIC_DINNER_CHANGES_ENABLED = v;
+      const data = await (load as unknown as () => Promise<Record<string, string>>)();
+      expect(data.dinnerChangesEnabled === 'true', String(v)).toBe(v === 'true');
+    }
+  });
+});

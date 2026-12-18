@@ -22,6 +22,7 @@ import {
   createEmptyList,
   createGroceryItem,
   type GroceryList,
+  type GroceryListEvent,
   type GroceryItem,
   type GroceryCategory,
   type PantryCoveredItem
@@ -31,10 +32,13 @@ import { groceryConsolidationKey } from '$lib/grocery/consolidation';
 import {
   applySnapshotToList,
   dropStaleSourcesFromList,
+  liveMealPlanSourceKeys,
   mergeRequirementsIntoList,
   movePantryCoveredToList,
   removeGroceryItemFromList,
+  removedMealPlanSourceKeys,
   returnOverrideToPantry,
+  syncListWithPlan,
   type GrocerySnapshot,
   type GroceryRequirement,
   type SnapshotList
@@ -42,6 +46,8 @@ import {
 import { registerMealPlanGrocerySync } from '$lib/grocery/hooks';
 import { weekDisplayRange } from '$lib/mealplan/week';
 import type { MealPlan } from '$lib/mealplan/schema';
+import { dinnerChangesFlag } from '$lib/mealplan/dinnerChange/flag';
+import { createSaveTracker } from './saveTracker';
 
 // ═══════════════════════════════════════════════════════════════
 // TYPES
@@ -60,7 +66,7 @@ export interface GroceryStoreState {
   lastSaved: number | null;
 }
 
-function toSnapshot(list: GroceryList): SnapshotList {
+export function toSnapshot(list: GroceryList): SnapshotList {
   return {
     ...list,
     pantryCovered: list.pantryCovered?.map((item) => ({
@@ -81,7 +87,7 @@ function toSnapshot(list: GroceryList): SnapshotList {
   };
 }
 
-function fromSnapshot(snapshot: SnapshotList, previous: GroceryList): GroceryList {
+export function fromSnapshot(snapshot: SnapshotList, previous: GroceryList): GroceryList {
   return {
     ...previous,
     ...snapshot,
@@ -117,25 +123,50 @@ function createGroceryStore() {
   // Pending saves queue (for lists being saved)
   const pendingSaves = new Set<string>();
 
-  // Lists with an edit that hasn't been saved. A load must not undo it.
-  const unsaved = new Set<string>();
-
-  function markSaved(listId: string): void {
-    // A waiting timer means it was edited again during the save.
-    if (!saveTimers.has(listId)) unsaved.delete(listId);
-  }
-
   // Debounce delay in milliseconds
   const SAVE_DEBOUNCE_MS = 2000;
 
   // Track if we're subscribed to pubkey changes
   let pubkeyUnsubscribe: (() => void) | null = null;
 
+  // Unsaved edits, which a load must not undo, and the newest versions seen.
+  const tracker = createSaveTracker();
+
+  // Dinner changes: a load in progress, and meals taken off a plan before the lists were loaded.
+  let loading: Promise<void> | null = null;
+  const removedEarly = new Map<string, { plan: MealPlan; removed: Set<string> }>();
+  let earlySync: Promise<void> = Promise.resolve();
+
+  function dropRemoved(weekId: string, plan: MealPlan, removed: ReadonlySet<string>): void {
+    update((s) => {
+      let changed = false;
+      const lists = s.lists.map((list) => {
+        if (list.sourceWeekId !== weekId) return list;
+        const synced = syncListWithPlan(toSnapshot(list), plan, removed);
+        if (!synced) return list;
+        changed = true;
+        scheduleSave(list.id);
+        return fromSnapshot(synced, list);
+      });
+      return changed ? { ...s, lists } : s;
+    });
+  }
+
+  /** One save. With Dinner changes on, it's always dated after the version it replaces. */
+  function publish(list: GroceryList): Promise<void> {
+    return tracker.run(list.id, async () => {
+      const event = get(dinnerChangesFlag)
+        ? await saveGroceryList(list, { after: tracker.version(list.id) })
+        : await saveGroceryList(list);
+      return event?.created_at;
+    });
+  }
+
   /**
    * Schedule a debounced save for a list
    */
   function scheduleSave(listId: string): void {
-    unsaved.add(listId);
+    tracker.edited(listId);
     // Clear existing timer for this list
     const existingTimer = saveTimers.get(listId);
     if (existingTimer) {
@@ -154,7 +185,11 @@ function createGroceryStore() {
   /**
    * Actually perform the save to Nostr
    */
-  async function performSave(listId: string): Promise<void> {
+  function performSave(listId: string): Promise<void> {
+    return tracker.track(listId, saveList(listId));
+  }
+
+  async function saveList(listId: string): Promise<void> {
     // Don't save if already saving this list
     if (pendingSaves.has(listId)) {
       return;
@@ -169,8 +204,7 @@ function createGroceryStore() {
       const currentList = currentState.lists.find(l => l.id === listId);
       
       if (currentList) {
-        await saveGroceryList(currentList);
-        markSaved(listId);
+        await publish(currentList);
         update(s => ({ 
           ...s, 
           lastSaved: Date.now(),
@@ -225,18 +259,20 @@ function createGroceryStore() {
   /** What to show after a load: what was found, plus anything it can't speak for. */
   function mergeLoaded(
     current: GroceryList[],
-    found: GroceryList[],
-    before: ReadonlySet<string>,
+    found: GroceryListEvent[],
+    before: ReadonlyMap<string, number>,
     complete: boolean
   ): GroceryList[] {
-    const byId = new Map(found.map((list) => [list.id, list]));
-    const keep = current.filter((list) => {
-      if (unsaved.has(list.id)) return true;
-      const loaded = byId.get(list.id);
-      if (loaded) return list.updatedAt > loaded.updatedAt;
+    const byId = new Map(found.map((entry) => [entry.list.id, entry.list]));
+    const foundAt = new Map(found.map((entry) => [entry.list.id, entry.event.created_at ?? 0]));
+    const keep = current.filter(({ id }) => {
+      if (tracker.isDirty(id)) return true;
+      const loadedAt = foundAt.get(id);
+      // Saved, or put in place by Dinner changes, since relays sent this one.
+      if (loadedAt !== undefined) return loadedAt < tracker.version(id);
       // Only a complete load can show a list was deleted elsewhere, and only
-      // if the list was here before the load started.
-      return !complete || !before.has(list.id);
+      // if the list was here, as it is now, before the load started.
+      return !complete || before.get(id) !== tracker.adoptions(id);
     });
     for (const list of keep) byId.set(list.id, list);
     return [...byId.values()].sort((a, b) => b.updatedAt - a.updatedAt);
@@ -250,6 +286,18 @@ function createGroceryStore() {
      * already here stay and `loadFailed` is set.
      */
     async load(): Promise<void> {
+      if (!get(dinnerChangesFlag)) return this.fetchLists();
+      // A second fetch finishing later would undo what the first one's lists were edited to.
+      if (!loading) {
+        const started = this.fetchLists().finally(() => {
+          if (loading === started) loading = null;
+        });
+        loading = started;
+      }
+      return loading;
+    },
+
+    async fetchLists(): Promise<void> {
       if (!browser) return;
 
       const pubkey = get(userPublickey);
@@ -264,7 +312,9 @@ function createGroceryStore() {
       }
 
       update(s => ({ ...s, loading: true, error: null }));
-      const before = new Set(get({ subscribe }).lists.map((list) => list.id));
+      const before = new Map(
+        get({ subscribe }).lists.map((list) => [list.id, tracker.adoptions(list.id)])
+      );
 
       let result: Awaited<ReturnType<typeof fetchGroceryLists>> = {
         lists: [],
@@ -279,18 +329,23 @@ function createGroceryStore() {
       // Signed out or switched account meanwhile: these aren't this cook's lists.
       if (get(userPublickey) !== pubkey) return;
 
-      const found = result.lists.map((entry) => entry.list);
+      for (const { list, event } of result.lists) tracker.sawVersion(list.id, event.created_at);
       // A saved list is on screen, so relays holding nothing at all from this
       // cook aren't the ones that store it.
-      const contradicted = !result.foundRecords && [...before].some((id) => !unsaved.has(id));
+      const contradicted = !result.foundRecords && [...before.keys()].some((id) => !tracker.isDirty(id));
       const complete = result.complete && !contradicted;
       update(s => ({
         ...s,
-        lists: mergeLoaded(s.lists, found, before, complete),
+        lists: mergeLoaded(s.lists, result.lists, before, complete),
         loading: false,
         initialized: s.initialized || complete,
         loadFailed: !complete
       }));
+      // Meals taken off a plan before now. After a failed load they wait for the next one.
+      if (complete) {
+        for (const [weekId, { plan, removed }] of removedEarly) dropRemoved(weekId, plan, removed);
+        removedEarly.clear();
+      }
     },
 
     /**
@@ -315,9 +370,8 @@ function createGroceryStore() {
 
       // Save to Nostr (immediately, no debounce for new lists)
       try {
-        unsaved.add(newList.id);
-        await saveGroceryList(newList);
-        markSaved(newList.id);
+        tracker.edited(newList.id);
+        await tracker.track(newList.id, publish(newList));
         update(s => ({ ...s, lastSaved: Date.now() }));
       } catch (error) {
         console.error('[GroceryStore] Failed to save new list:', error);
@@ -382,7 +436,6 @@ function createGroceryStore() {
 
       try {
         await deleteGroceryLists(uniqueIds);
-        for (const listId of uniqueIds) unsaved.delete(listId);
         return true;
       } catch (error) {
         console.error('[GroceryStore] Failed to delete lists:', error);
@@ -748,9 +801,8 @@ function createGroceryStore() {
       }));
 
       try {
-        unsaved.add(populated.id);
-        await saveGroceryList(populated);
-        markSaved(populated.id);
+        tracker.edited(populated.id);
+        await tracker.track(populated.id, publish(populated));
         update((s) => ({ ...s, lastSaved: Date.now() }));
       } catch (error) {
         console.error('[GroceryStore] Failed to save week grocery list:', error);
@@ -784,9 +836,26 @@ function createGroceryStore() {
 
     /**
      * Recalculate recipe-derived quantities after the meal plan changes.
-     * Manual items are not touched.
+     * Manual items are not touched. With Dinner changes on, only the meals
+     * the edit took off the plan (`before`) lose their items, so opening a
+     * list, with no edit behind it, removes nothing.
      */
-    syncMealPlanSources(weekId: string, plan: MealPlan): void {
+    syncMealPlanSources(weekId: string, plan: MealPlan, before?: MealPlan): void {
+      if (get(dinnerChangesFlag)) {
+        const removed = before ? removedMealPlanSourceKeys(before, plan) : new Set<string>();
+        const early = removedEarly.get(weekId);
+        if (get({ subscribe }).initialized) {
+          if (removed.size) dropRemoved(weekId, plan, removed);
+          return;
+        }
+        if (!removed.size && !early) return;
+        // The lists aren't loaded yet, so load them and then drop what this edit removed.
+        const all = new Set([...(early?.removed ?? []), ...removed]);
+        for (const key of liveMealPlanSourceKeys(plan)) all.delete(key);
+        removedEarly.set(weekId, { plan, removed: all });
+        earlySync = this.load();
+        return;
+      }
       update((s) => {
         let changed = false;
         const lists = s.lists.map((list) => {
@@ -798,6 +867,39 @@ function createGroceryStore() {
         });
         return changed ? { ...s, lists } : s;
       });
+    },
+
+    // ── Dinner changes ──
+
+    /** Waits for planner edits made before the lists were loaded to reach them. */
+    settleSync: (): Promise<void> => earlySync,
+
+    /** Save any pending edit to this list now. False when it couldn't be saved. */
+    async settle(listId: string): Promise<boolean> {
+      const timer = saveTimers.get(listId);
+      if (timer) {
+        clearTimeout(timer);
+        saveTimers.delete(listId);
+      }
+      return tracker.settle(listId, () => performSave(listId));
+    },
+
+    /** Does this list have an edit that isn't saved? */
+    hasUnsavedEdit: (listId: string): boolean => tracker.isDirty(listId),
+
+    /** Date (seconds) of the newest version of this list seen here, or 0. */
+    knownVersion: (listId: string): number => tracker.version(listId),
+
+    /** Show a version already on relays, without saving anything. */
+    adopt(list: GroceryList, createdAt: number): void {
+      tracker.adopted(list.id);
+      tracker.sawVersion(list.id, createdAt);
+      update((s) => ({
+        ...s,
+        lists: s.lists.some((l) => l.id === list.id)
+          ? s.lists.map((l) => (l.id === list.id ? list : l))
+          : [list, ...s.lists]
+      }));
     },
 
     /**
@@ -813,7 +915,10 @@ function createGroceryStore() {
     clear(): void {
       clearAllTimers();
       pendingSaves.clear();
-      unsaved.clear();
+      tracker.clear();
+      loading = null;
+      removedEarly.clear();
+      earlySync = Promise.resolve();
       set({
         lists: [],
         loading: false,
@@ -847,8 +952,8 @@ function createGroceryStore() {
         previous = pubkey;
       });
 
-      registerMealPlanGrocerySync((weekId, plan) => {
-        this.syncMealPlanSources(weekId, plan);
+      registerMealPlanGrocerySync((weekId, plan, before) => {
+        this.syncMealPlanSources(weekId, plan, before);
       });
     },
 
