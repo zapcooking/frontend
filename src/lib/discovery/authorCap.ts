@@ -1,6 +1,6 @@
 /**
- * The opening of the default recipe feed: no author takes more than
- * `cap` of the first `window` results.
+ * Author spread in the default recipe feed: no author takes more than `cap`
+ * of any block of `window` results, from the top of the feed down.
  *
  * Pure, and a function of the whole ranked list loaded so far, so the result
  * is the same however the list arrived (one page or several load-more
@@ -68,28 +68,46 @@ export interface ArrangedFeed<T> {
   /** What to show, in order. */
   visible: T[];
   /**
-   * Deferred items not shown yet: the opening is short and more results may
-   * still arrive to fill it. Load more; they show once it fills or the source
-   * runs out.
+   * Recipes loaded but not shown yet: they are over the cap for the block
+   * still being filled, and wait for the next block (or for the source to run
+   * out). Load more to place them.
    */
   held: number;
 }
 
 /**
- * The feed as shown. A full opening is followed by everything else. A short
- * opening stands alone while more results can still be loaded, so over-cap
- * recipes never pad the first `window` slots; once the source is exhausted
- * (`sourceExhausted`) the deferred recipes follow it, so nothing is lost
- * from a small catalog.
+ * The feed as shown: blocks of `window` cards, each with at most `cap` per
+ * author, all the way down. A recipe over the cap for its block isn't
+ * dropped: it moves to the next block, ahead of anything it outranks.
+ *
+ * The last block may be short while more can be loaded: it shows the recipes
+ * that fit, and holds the over-cap ones for the blocks after it. Once the
+ * source is exhausted (`sourceExhausted`) the held recipes follow in ranking
+ * order, so nothing is lost and a prolific author's catalog is all reachable.
+ *
+ * Stable under load more: results arrive in ranking order (older pages last),
+ * so new items can only extend the last block, never change one already
+ * shown. What is on screen is always a prefix of what comes next.
  */
 export function arrangeFeed<T>(
   ranked: readonly T[],
   authorOf: (item: T) => string,
   options: OpeningOptions & { sourceExhausted?: boolean } = {}
 ): ArrangedFeed<T> {
-  const { opening, rest, deferred, full } = splitOpening(ranked, authorOf, options);
-  if (full || options.sourceExhausted || deferred === 0) {
-    return { visible: [...opening, ...rest], held: 0 };
+  const cap = positiveInt(options.cap, RECIPE_FEED_AUTHOR_CAP);
+  const window = positiveInt(options.window, RECIPE_FEED_CAP_WINDOW);
+  const visible: T[] = [];
+  let queue: readonly T[] = ranked;
+  while (queue.length > 0) {
+    const { opening: block, rest, full } = splitOpening(queue, authorOf, { cap, window });
+    visible.push(...block);
+    if (full) {
+      queue = rest;
+      continue;
+    }
+    // A short block: everything left is over the cap for it.
+    if (options.sourceExhausted) return { visible: [...visible, ...rest], held: 0 };
+    return { visible, held: rest.length };
   }
-  return { visible: opening, held: rest.length };
+  return { visible, held: 0 };
 }

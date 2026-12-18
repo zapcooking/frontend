@@ -12,6 +12,7 @@
   import { hideImagelessRecipesSetting } from '$lib/recipeImageFilterSettings';
   import { isDiscoveryExcluded } from '$lib/discovery/exclusion';
   import { arrangeFeed } from '$lib/discovery/authorCap';
+  import { RECIPE_FEED_CAP_WINDOW } from '$lib/discovery/config';
 
   function isDisplayableRecipe(event: NDKEvent): boolean {
     // Accounts held out of discovery ($lib/discovery/config) never enter the
@@ -179,44 +180,53 @@
 
   $: displayEvents = sortedEvents;
 
-  // ─── Author cap on the opening ───────────────────────────────────
-  // No author takes more than RECIPE_FEED_AUTHOR_CAP of the first
-  // RECIPE_FEED_CAP_WINDOW cards ($lib/discovery/config). Feed applies
-  // `arrange` to the cards it is about to render, so the cap counts what
-  // the reader sees (after mutes and "Images only"). Over-cap recipes are
-  // deferred, not dropped: they follow the opening in ranking order.
+  // ─── Author spread ──────────────────────────────────────────────
+  // No author takes more than RECIPE_FEED_AUTHOR_CAP of any block of
+  // RECIPE_FEED_CAP_WINDOW cards, from the top of the feed down
+  // ($lib/discovery/config). Feed applies `arrange` to the cards it is about
+  // to render, so the cap counts what the reader sees (after mutes and
+  // "Images only"). Over-cap recipes move to the next block, not out of the
+  // feed: a prolific cook shows up all the way down, spread among others.
   //
-  // When the loaded recipes can't fill the opening, the deferred ones are
-  // held back and older pages are fetched to fill it (the opening must not
-  // depend on where a page boundary fell). They are released when the
-  // relays run out, a fetch fails, or OPENING_FILL_MAX_PAGES is spent, so
-  // a small catalog shows a short opening and then everything else.
+  // Recipes over the cap for the block still being filled are held until
+  // more results arrive. While any are held and the end of the feed is on
+  // screen, older pages keep loading (the sentinel alone wouldn't fire again
+  // if a page added nothing visible). Held recipes are released, in ranking
+  // order, when the relays run out, or when the first block can't be filled
+  // (a fetch fails, or OPENING_FILL_MAX_PAGES is spent), so a small catalog
+  // shows a short opening and then everything else.
   const OPENING_FILL_MAX_PAGES = 8;
   let firstPageSettled = false;
   let openingFillPages = 0;
-  let openingFillFailed = false;
+  // Latched: once the first block is given up on, held recipes stay released.
+  let openingGaveUp = false;
   let heldCount = 0;
+  let shownCount = 0;
+  let sentinelInView = false;
 
   $: canPaginate = events.length >= MIN_EVENTS_BEFORE_PAGINATION;
-  $: sourceExhausted =
-    exhausted ||
-    openingFillFailed ||
-    openingFillPages >= OPENING_FILL_MAX_PAGES ||
-    (firstPageSettled && !canPaginate);
+  $: sourceExhausted = exhausted || openingGaveUp || (firstPageSettled && !canPaginate);
+  $: openingShort = shownCount < RECIPE_FEED_CAP_WINDOW;
 
   function makeArrange(release: boolean) {
     return (visible: NDKEvent[]) => {
       const arranged = arrangeFeed(visible, (e) => e.pubkey, { sourceExhausted: release });
       heldCount = arranged.held;
+      shownCount = arranged.visible.length;
       return arranged.visible;
     };
   }
-  $: arrangeOpening = makeArrange(sourceExhausted);
+  $: arrangeFeedCards = makeArrange(sourceExhausted);
 
-  // The sentinel only fires when it scrolls into view, and a short opening
-  // may leave it in view the whole time: keep fetching while cards are held.
-  $: if (heldCount > 0 && firstPageSettled && loaded && !loadingMore && !sourceExhausted) {
-    loadMoreRecipes(true);
+  $: if (
+    heldCount > 0 &&
+    (openingShort || sentinelInView) &&
+    firstPageSettled &&
+    loaded &&
+    !loadingMore &&
+    !sourceExhausted
+  ) {
+    loadMoreRecipes(openingShort);
   }
 
   async function loadRecipes(skipCache = false) {
@@ -238,7 +248,7 @@
     firstPageSettled = false;
     oldestFetched = Infinity;
     openingFillPages = 0;
-    openingFillFailed = false;
+    openingGaveUp = false;
 
     // Capture relay generation at start to detect stale data from relay switches
     const startGeneration = getCurrentRelayGeneration();
@@ -469,8 +479,9 @@
       }
     } catch (err) {
       console.warn('[Recipes] pagination failed:', err);
-      // Don't keep held recipes waiting on a fetch that can't finish.
-      if (localGen === paginationGeneration) openingFillFailed = true;
+      // Don't keep a short opening waiting on a fetch that can't finish.
+      // (Further down, the next scroll simply tries again.)
+      if (fillingOpening && localGen === paginationGeneration) openingGaveUp = true;
     } finally {
       try {
         sub?.stop();
@@ -478,6 +489,15 @@
         // Already stopped from closeOnEose — ignore.
       }
       if (safetyTimeout) clearTimeout(safetyTimeout);
+      // The first block still isn't full after OPENING_FILL_MAX_PAGES:
+      // release what's held rather than keep the feed short.
+      if (
+        fillingOpening &&
+        openingFillPages >= OPENING_FILL_MAX_PAGES &&
+        localGen === paginationGeneration
+      ) {
+        openingGaveUp = true;
+      }
       loadingMore = false;
     }
   }
@@ -497,6 +517,7 @@
     intersectionObserver = new IntersectionObserver(
       (entries) => {
         for (const entry of entries) {
+          sentinelInView = entry.isIntersecting;
           if (entry.isIntersecting) {
             loadMoreRecipes();
           }
@@ -511,6 +532,7 @@
   }
 
   function teardownIntersectionObserver() {
+    sentinelInView = false;
     if (intersectionObserver) {
       intersectionObserver.disconnect();
       intersectionObserver = null;
@@ -700,7 +722,7 @@
       </button>
     </div>
 
-    <Feed events={displayEvents} hideHide={true} {loaded} arrange={arrangeOpening} />
+    <Feed events={displayEvents} hideHide={true} {loaded} arrange={arrangeFeedCards} />
 
     {#if loaded && !exhausted}
       <!-- Sentinel: when this scrolls into view (or within 400px of it)
