@@ -1,4 +1,5 @@
 // Browser check: a new recipe never replaces an old one (#715), and an edit always does.
+// Also: a # in a step never hides or loses the steps after it (#1133).
 //
 //   pnpm build && pnpm preview --port 4173 --host 127.0.0.1
 //   PLAYWRIGHT_MODULE=/path/to/playwright-core/index.mjs node scripts/qa/recipe-address/demo.mjs
@@ -22,7 +23,12 @@ let failed = 0;
 
 const CONTENT =
   '## Details\n\n- ⏲️ Prep time: 5 min\n- 🍳 Cook time: 10 min\n- 🍽️ Servings: 2\n\n## Ingredients\n\n- 2 plums\n- 1 egg\n\n## Directions\n\n1. Stir.\n2. Bake.\n';
-const published = (who, d, title, nameTag) =>
+const HASH_STEPS = ['Mix.', 'Coil fold #1: rest.', 'Coil fold #2: rest.', 'Bake.'];
+const HASH_CONTENT = CONTENT.replace(
+  '1. Stir.\n2. Bake.\n',
+  HASH_STEPS.map((step, i) => `${i + 1}. ${step}\n`).join('')
+);
+const published = (who, d, title, nameTag, content = CONTENT) =>
   finalizeEvent(
     {
       kind: 30023,
@@ -36,7 +42,7 @@ const published = (who, d, title, nameTag) =>
         ['t', 'zapcooking-vegan'],
         ['t', 'zapcooking-qa-special']
       ],
-      content: CONTENT
+      content
     },
     who.secret
   );
@@ -195,6 +201,15 @@ async function edit(d, recipe) {
   await titled(d, tag(recipe, 'title'));
 }
 
+const folds = published(alice, 'folds', 'Folds', 'folds', HASH_CONTENT);
+const twoLists = published(
+  alice,
+  'two-lists',
+  'Two Lists',
+  'two-lists',
+  CONTENT.replace('## Directions', '## Ingredients for the sauce\n\n- 1 cup milk\n\n## Directions')
+);
+const stepsIn = (e) => [...e.content.matchAll(/^\d+\. (.+)$/gm)].map((m) => m[1]);
 const soup = published(alice, 'soup', 'Soup', 'soup');
 /** The same draft in another tab. */
 async function openTab(d, id, title) {
@@ -304,6 +319,62 @@ const steps = [
       equal(titles(d), ['Leek Soup'], 'recipes');
     }
   ],
+  [
+    'a # in a step: the recipe page shows every step',
+    [folds],
+    async (d) => {
+      await d.page.goto(`${BASE}/recipe/${link(folds)}`);
+      for (const step of HASH_STEPS)
+        await d.page.getByText(step, { exact: true }).first().waitFor();
+    }
+  ],
+  [
+    'a # in a step: Edit Recipe keeps every step',
+    [folds],
+    async (d) => {
+      await edit(d, folds);
+      await titleBox(d).fill('New Folds');
+      await publish(d);
+      await done(d);
+      equal(titles(d), ['New Folds'], 'recipes');
+      equal(stepsIn(d.recipes[0]), HASH_STEPS, 'steps');
+    }
+  ],
+  [
+    'a # in a step: the fork page keeps every step',
+    [folds],
+    async (d) => {
+      await d.page.goto(`${BASE}/fork/${link(folds)}`);
+      await titled(d, 'Folds');
+      await titleBox(d).fill('New Folds');
+      await publishFork(d);
+      equal(titles(d), ['New Folds'], 'recipes');
+      equal(stepsIn(d.recipes[0]), HASH_STEPS, 'steps');
+    }
+  ],
+  ...['Edit Recipe', 'the fork page'].map((how) => [
+    `a second list of ingredients: ${how} keeps it`,
+    [twoLists],
+    async (d) => {
+      if (how === 'Edit Recipe') {
+        await edit(d, twoLists);
+        await titleBox(d).fill('New Lists');
+        await publish(d);
+        await done(d);
+      } else {
+        await d.page.goto(`${BASE}/fork/${link(twoLists)}`);
+        await titled(d, 'Two Lists');
+        await titleBox(d).fill('New Lists');
+        await publishFork(d);
+      }
+      equal(titles(d), ['New Lists'], 'recipes');
+      equal(
+        d.recipes[0].content.match(/^(- [^⏲🍳🍽\n]+|#+ Ing.+)$/gmu),
+        ['## Ingredients', '- 2 plums', '- 1 egg', '### Ingredients for the sauce', '- 1 cup milk'],
+        'ingredients'
+      );
+    }
+  ]),
   [
     'not sent yet: the draft stays, then goes once it has been sent',
     [],
