@@ -41,6 +41,8 @@ export {
   walletRestoring
 } from './autoRestore';
 
+export { watchForSparkBackgroundStart } from './sparkBackgroundStart';
+
 // Export manager functions
 export {
   connectWallet,

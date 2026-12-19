@@ -11,7 +11,7 @@
   import { findSourceDuplicate } from '$lib/recipeSource';
   import { membershipStatusMap, queueMembershipLookup, type MembershipStatus } from '$lib/stores/membershipStatus';
   import { recipeTags, RECIPE_TAG_PREFIX_NEW, type recipeTagSimple } from '$lib/consts';
-  import { createMarkdown, validateMarkdownTemplate } from '$lib/parser';
+  import { createMarkdown, validateMarkdownTemplate } from '$lib/recipeValidator';
   import { addClientTagToEvent } from '$lib/nip89';
   import { publishQueue } from '$lib/publishQueue';
   import { nip19 } from 'nostr-tools';

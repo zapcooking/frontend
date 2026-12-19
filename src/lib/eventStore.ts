@@ -195,6 +195,7 @@ export class EventStore {
         
         tx.oncomplete = () => {
           console.debug(`[EventStore] Cached ${cached.length} events`);
+          void this.enforceMaxEvents();
           resolve();
         };
         
@@ -213,6 +214,52 @@ export class EventStore {
       }
     });
   }
+
+  /**
+   * Enforce CONFIG.MAX_CACHED_EVENTS by deleting the oldest cached entries
+   * (ordered by cached_at ascending) when the store grows beyond the cap.
+   */
+  async enforceMaxEvents(maxEvents: number = CONFIG.MAX_CACHED_EVENTS): Promise<number> {
+    const database = await initDB();
+    if (!database) return 0;
+
+    return new Promise((resolve) => {
+      try {
+        const tx = database.transaction(CONFIG.STORE_NAME, 'readwrite');
+        const store = tx.objectStore(CONFIG.STORE_NAME);
+        const countReq = store.count();
+        let evicted = 0;
+
+        countReq.onsuccess = () => {
+          const excess = countReq.result - maxEvents;
+          if (excess <= 0) return;
+
+          const toDelete = Math.min(excess, CONFIG.CLEANUP_BATCH_SIZE);
+          const index = store.index('cached_at');
+          const cursorReq = index.openCursor();
+          cursorReq.onsuccess = () => {
+            const cursor = cursorReq.result;
+            if (cursor && evicted < toDelete) {
+              cursor.delete();
+              evicted++;
+              cursor.continue();
+            }
+          };
+        };
+
+        tx.oncomplete = () => {
+          if (evicted > 0) {
+            console.debug(`[EventStore] Evicted ${evicted} oldest events to stay within cap (${maxEvents})`);
+          }
+          resolve(evicted);
+        };
+        tx.onerror = () => resolve(0);
+      } catch (err) {
+        console.warn('[EventStore] enforceMaxEvents error:', err);
+        resolve(0);
+      }
+    });
+  }
   
   /**
    * Load events from cache with filtering
@@ -223,90 +270,90 @@ export class EventStore {
     if (!database) return [];
     
     const now = Date.now();
+    const authorSet = filter.authors && filter.authors.length > 1 ? new Set(filter.authors) : null;
+    const hashtagSet =
+      filter.hashtags && filter.hashtags.length > 0
+        ? new Set(filter.hashtags.map((h) => h.toLowerCase()))
+        : null;
+    const limit = filter.limit && filter.limit > 0 ? filter.limit : CONFIG.MAX_CACHED_EVENTS;
+
+    const matches = (e: CachedEvent): boolean => {
+      if (e.expires_at <= now) return false;
+      if (filter.kinds && filter.kinds.length > 0 && !filter.kinds.includes(e.kind)) return false;
+      if (authorSet && !authorSet.has(e.author)) return false;
+      if (hashtagSet && !e.hashtags?.some((h) => hashtagSet.has(h))) return false;
+      if (filter.since && e.created_at < filter.since) return false;
+      if (filter.until && e.created_at > filter.until) return false;
+      return true;
+    };
     
     try {
-      return new Promise((resolve) => {
+      const matched: CachedEvent[] = await new Promise((resolve) => {
         const tx = database.transaction(CONFIG.STORE_NAME, 'readonly');
         const store = tx.objectStore(CONFIG.STORE_NAME);
-        
-        // Use index for better performance when possible
-        let request: IDBRequest;
-        
+        const collected: CachedEvent[] = [];
+
         if (filter.authors && filter.authors.length === 1) {
-          // Single author - use index
           const index = store.index('author');
-          request = index.getAll(filter.authors[0]);
-        } else {
-          // Multiple authors or no author filter - full scan
-          request = store.getAll();
+          const request = index.getAll(filter.authors[0]);
+          request.onsuccess = () => {
+            const results: CachedEvent[] = (request.result || []).filter(matches);
+            results.sort((a, b) => b.created_at - a.created_at);
+            resolve(results.slice(0, limit));
+          };
+          request.onerror = () => resolve([]);
+          return;
         }
-        
-        request.onsuccess = () => {
-          let results: CachedEvent[] = request.result || [];
-          
-          // Filter out expired
-          results = results.filter(e => e.expires_at > now);
-          
-          // Apply filters
-          if (filter.kinds && filter.kinds.length > 0) {
-            results = results.filter(e => filter.kinds!.includes(e.kind));
+
+        // Walk the created_at index in reverse (newest first) so we stop as
+        // soon as `limit` matching events are collected instead of loading
+        // the entire object store into memory with store.getAll().
+        const range =
+          filter.since && filter.until
+            ? IDBKeyRange.bound(filter.since, filter.until)
+            : filter.since
+              ? IDBKeyRange.lowerBound(filter.since)
+              : filter.until
+                ? IDBKeyRange.upperBound(filter.until)
+                : null;
+        const index = store.index('created_at');
+        const cursorReq = index.openCursor(range, 'prev');
+
+        cursorReq.onsuccess = () => {
+          const cursor = cursorReq.result;
+          if (!cursor || collected.length >= limit) {
+            resolve(collected);
+            return;
           }
-          
-          if (filter.authors && filter.authors.length > 1) {
-            const authorSet = new Set(filter.authors);
-            results = results.filter(e => authorSet.has(e.author));
+          const value = cursor.value as CachedEvent;
+          if (matches(value)) {
+            collected.push(value);
           }
-          
-          if (filter.hashtags && filter.hashtags.length > 0) {
-            const hashtagSet = new Set(filter.hashtags.map(h => h.toLowerCase()));
-            results = results.filter(e => 
-              e.hashtags?.some(h => hashtagSet.has(h))
-            );
+          if (collected.length >= limit) {
+            resolve(collected);
+            return;
           }
-          
-          if (filter.since) {
-            results = results.filter(e => e.created_at >= filter.since!);
-          }
-          
-          if (filter.until) {
-            results = results.filter(e => e.created_at <= filter.until!);
-          }
-          
-          // Sort by created_at descending (newest first)
-          results.sort((a, b) => b.created_at - a.created_at);
-          
-          // Apply limit
-          if (filter.limit) {
-            results = results.slice(0, filter.limit);
-          }
-          
-          // Convert to NDKEvent objects
-          const ndk = getNdkInstance();
-          const events: NDKEvent[] = [];
-          
-          // Dynamic import to avoid circular dependency
-          import('@nostr-dev-kit/ndk').then(({ NDKEvent }) => {
-            for (const cached of results) {
-              try {
-                const event = new NDKEvent(ndk, cached.event);
-                events.push(event);
-              } catch {
-                // Skip invalid events
-              }
-            }
-            
-            console.debug(`[EventStore] Loaded ${events.length} events from cache`);
-            resolve(events);
-          }).catch(() => {
-            resolve([]);
-          });
+          cursor.continue();
         };
-        
-        request.onerror = () => {
-          console.warn('[EventStore] Load failed:', request.error);
+
+        cursorReq.onerror = () => {
+          console.warn('[EventStore] Load failed:', cursorReq.error);
           resolve([]);
         };
       });
+
+      const ndk = getNdkInstance();
+      const events: NDKEvent[] = [];
+      const { NDKEvent } = await import('@nostr-dev-kit/ndk');
+      for (const cached of matched) {
+        try {
+          events.push(new NDKEvent(ndk, cached.event));
+        } catch {
+          // Skip invalid events
+        }
+      }
+      console.debug(`[EventStore] Loaded ${events.length} events from cache`);
+      return events;
     } catch (err) {
       console.warn('[EventStore] loadEvents error:', err);
       return [];
