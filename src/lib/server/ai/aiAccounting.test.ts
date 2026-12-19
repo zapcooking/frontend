@@ -297,6 +297,21 @@ describe('disconnect during inference', () => {
     expect(mocks.releaseCredit).toHaveBeenCalledTimes(1);
   });
 
+  it('note review: keeps the request going until the credit is given back', async () => {
+    const controller = new AbortController();
+    const { impl } = signalProvider(noteCase.goodOutput, { onStart: () => queueMicrotask(() => controller.abort()) });
+    fetchSpy.mockImplementation(impl);
+    const kept: Promise<unknown>[] = [];
+    const work = NOTE_REVIEW({
+      request: noteRequest(controller.signal),
+      platform: { env: memberEnv({ GATED_CONTENT: {} }), ctx: { waitUntil: (p: Promise<unknown>) => void kept.push(p) } }
+    } as never);
+    expect(kept).toHaveLength(1);
+    await kept[0];
+    expect(mocks.releaseCredit).toHaveBeenCalledTimes(1);
+    await work;
+  });
+
   it('note review: a draft that lands after the cancel is not charged', async () => {
     const controller = new AbortController();
     const { impl, seen } = signalProvider(noteCase.goodOutput, { lateSuccess: true, onStart: () => controller.abort() });

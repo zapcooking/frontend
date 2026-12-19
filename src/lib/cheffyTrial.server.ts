@@ -10,14 +10,23 @@ export interface TrialDatabase {
   };
 }
 
+/**
+ * Longer than a reply can take (the AI stops at 45 seconds). Only matters when the
+ * worker stops before giving the message back: then it's free again after this.
+ */
+const HOLD_MS = 5 * 60 * 1000;
+
 export function validTrialRequestId(value: unknown): value is string {
   return typeof value === 'string' && /^[a-zA-Z0-9_-]{16,100}$/.test(value);
 }
 
 export async function trialRemaining(db: TrialDatabase, pubkey: string): Promise<number> {
   const row = await db
-    .prepare('SELECT COUNT(*) AS used FROM cheffy_trial_turns WHERE pubkey = ?')
-    .bind(pubkey)
+    .prepare(
+      `SELECT COUNT(*) AS used FROM cheffy_trial_turns
+       WHERE pubkey = ? AND (status = 'completed' OR created_at > ?)`
+    )
+    .bind(pubkey, Date.now() - HOLD_MS)
     .first<{ used: number }>();
   return Math.max(0, CHEFFY_TRIAL_LIMIT - Number(row?.used ?? 0));
 }
@@ -28,6 +37,12 @@ export async function reserveTrial(
   pubkey: string,
   requestId: string
 ): Promise<'reserved' | 'pending' | 'completed' | 'exhausted'> {
+  await db
+    .prepare(
+      "DELETE FROM cheffy_trial_turns WHERE pubkey = ? AND status = 'pending' AND created_at <= ?"
+    )
+    .bind(pubkey, Date.now() - HOLD_MS)
+    .run();
   const result = await db
     .prepare(
       `INSERT INTO cheffy_trial_turns (pubkey, request_id, status, created_at)
@@ -71,6 +86,28 @@ export async function releaseTrial(
     )
     .bind(pubkey, requestId)
     .run();
+}
+
+/** Messages a day that one account gets back after leaving before the reply. */
+export const GIVEN_BACK_A_DAY = 3;
+
+/**
+ * Leaving stops the AI call, but it has already cost something. So only a few are
+ * given back; after that a message you leave is used up.
+ */
+export async function releaseAfterLeaving(
+  db: TrialDatabase,
+  pubkey: string,
+  requestId: string
+): Promise<void> {
+  const refused = await countRequest(db, {
+    ip: pubkey,
+    scope: 'cheffy-free-left',
+    perHour: GIVEN_BACK_A_DAY,
+    perDay: GIVEN_BACK_A_DAY
+  });
+  if (refused) await finishTrial(db, pubkey, requestId);
+  else await releaseTrial(db, pubkey, requestId);
 }
 
 /** Room for about 20 new accounts a day behind one address, such as an office or a café. */

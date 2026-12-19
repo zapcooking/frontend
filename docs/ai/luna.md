@@ -89,7 +89,5 @@ run is clean and Seth approves it.
 
 ## Out of scope here
 
-- The Cloudflare request-signal flag (`enable_request_signal`), which goes in a separate
-  change.
 - Tinfoil, self-hosted models and other providers.
 - Any production default or environment change.
