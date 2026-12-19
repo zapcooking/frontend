@@ -16,7 +16,9 @@ const h = vi.hoisted(() => ({
   locked: [] as string[],
   /** How often it was asked to approve a save, and what happens each time. */
   asks: 0,
-  onAsk: (async () => {}) as (ask: number) => Promise<void>
+  onAsk: (async () => {}) as (ask: number) => Promise<void>,
+  /** Runs when a save asks which relays it goes to. */
+  onRelayList: () => {}
 }));
 
 vi.mock('$app/environment', () => ({ browser: true }));
@@ -25,7 +27,10 @@ vi.mock('$lib/nostr', async () => {
   return { ndk: writable(null), userPublickey: writable(''), ndkReady: Promise.resolve() };
 });
 vi.mock('$lib/relayListCache', () => ({
-  getOutboxRelays: async () => h.writeRelays,
+  getOutboxRelays: async () => {
+    h.onRelayList();
+    return h.writeRelays;
+  },
   getInboxRelays: async () => []
 }));
 vi.mock('$lib/encryptionService', () => ({
@@ -109,6 +114,8 @@ class TestRelay {
   cap = 500;
   /** Connected, but never answers. */
   silent = false;
+  /** Answers this many ms late. */
+  slow = 0;
   /** Refuses saves. */
   refuses = false;
   /** Takes saves, and never says so. */
@@ -149,8 +156,12 @@ class TestRelay {
         .sort((a, b) => b.created_at - a.created_at)
         .slice(0, Math.min(filter.limit ?? this.cap, this.cap))
     );
-    for (const event of found) socket.reply(['EVENT', id, event]);
-    socket.reply(['EOSE', id]);
+    const answer = () => {
+      for (const event of found) socket.reply(['EVENT', id, event]);
+      socket.reply(['EOSE', id]);
+    };
+    if (this.slow) setTimeout(answer, this.slow);
+    else answer();
   }
 }
 
@@ -237,6 +248,7 @@ beforeEach(() => {
   h.locked = [];
   h.asks = 0;
   h.onAsk = async () => {};
+  h.onRelayList = () => {};
 });
 
 afterEach(() => {
@@ -373,13 +385,34 @@ describe('every way to change a week', () => {
   });
 });
 
+it('waits for a slow relay that has a newer version', async () => {
+  const [, , slow] = await changedElsewhere({ mon: 'Cod' }, { mon: 'Cod' }, 3);
+  slow.events.push(plan(T0 + 200, { mon: 'Cod', thu: 'Pizza' }));
+  slow.slow = 4000;
+  put('tue', 'Soup');
+  await withoutWaiting(() => plannerStore.saveNow());
+  expect([held(slow), h.asks]).toEqual([{ mon: 'Cod', tue: 'Soup', thu: 'Pizza' }, 1]);
+});
+
+it('a meal saved here and then cleared somewhere else stays cleared', async () => {
+  const [relay] = await signIn();
+  relay.events = [plan(T0, { mon: 'Cod' })];
+  await plannerStore.goToWeek(WEEK);
+  put('tue', 'Soup');
+  await plannerStore.saveNow();
+  relay.events.push(plan(later(), { mon: 'Cod' }));
+  put('wed', 'Rice');
+  await plannerStore.saveNow();
+  expect(held(relay)).toEqual({ mon: 'Cod', wed: 'Rice' });
+});
+
 describe('saved somewhere else while the signer is asking', () => {
   it('drops what was signed, says so, and asks once more', async () => {
     const [relay] = await signIn();
     relay.events = [plan(T0, { mon: 'Cod' })];
     await plannerStore.goToWeek(WEEK);
     const said: unknown[] = [];
-    h.onAsk = async (ask) => {
+    h.onAsk = async (ask: number) => {
       said.push(get(plannerStore.notices)[WEEK]);
       if (ask === 1) relay.events.push(plan(T0 + 100, { mon: 'Cod', thu: 'Pizza' }));
     };
@@ -397,7 +430,7 @@ describe('saved somewhere else while the signer is asking', () => {
     relay.events = [plan(T0, { mon: 'Cod' })];
     await plannerStore.goToWeek(WEEK);
     const theirs: Meals = { mon: 'Cod' };
-    h.onAsk = async (ask) => {
+    h.onAsk = async (ask: number) => {
       if (ask > 2) return;
       theirs[ask === 1 ? 'thu' : 'fri'] = 'Pizza';
       relay.events.push(plan(T0 + 100 * ask, theirs));
@@ -530,6 +563,18 @@ describe('when relays or the signer do not help', () => {
     await pass(31000);
     expect(held(relay)).toEqual({ mon: 'Cod', tue: 'Soup' });
     expect([h.asks, why()]).toEqual([1, undefined]);
+  });
+
+  it('signs again when the week was edited after a save that no relay took', async () => {
+    const [relay] = await open();
+    relay.refuses = true;
+    put('tue', 'Soup');
+    await withoutWaiting(() => plannerStore.saveNow());
+    relay.refuses = false;
+    put('wed', 'Rice');
+    await withoutWaiting(() => plannerStore.saveNow());
+    expect(held(relay)).toEqual({ mon: 'Cod', tue: 'Soup', wed: 'Rice' });
+    expect([h.asks, plannerStore.hasUnsavedEdit(WEEK)]).toEqual([2, false]);
   });
 
   it('is saved when one relay takes it', async () => {
@@ -668,6 +713,9 @@ describe('deleting', () => {
     relay.events = [plan(T0, { mon: 'Cod' })];
     await plannerStore.goToWeek(WEEK);
     await plannerStore.deleteWeek(WEEK);
+    // Deleting it again has nothing to warn about.
+    await plannerStore.deleteWeek(WEEK);
+    expect(get(plannerStore).error).toBeNull();
     put('tue', 'Soup');
     await plannerStore.saveNow();
     expect(held(relay)).toEqual({ tue: 'Soup' });
@@ -716,6 +764,50 @@ describe('two tabs, accounts and weeks', () => {
     expect(shown()).toEqual({ mon: 'Rice' });
     await pass(300_000);
     expect([relay.events.length, h.asks]).toEqual([2, 0]);
+    plannerStore.destroy();
+  });
+
+  it('a signer that signs for another account saves nothing, and is not asked again', async () => {
+    const [relay] = await signIn();
+    await plannerStore.goToWeek(WEEK);
+    client.signer = new NDKPrivateKeySigner(Buffer.from(bob).toString('hex'));
+    put('tue', 'Soup');
+    await plannerStore.saveNow();
+    expect([why(), relay.events]).toEqual(['refused', []]);
+  });
+
+  it('sends nothing once the account changed, even after it was signed', async () => {
+    const [relay] = await signIn();
+    plannerStore.init();
+    await plannerStore.goToWeek(WEEK);
+    put('tue', 'Soup');
+    let lists = 0;
+    // Asked before each of the two checks, and then for sending.
+    h.onRelayList = () => {
+      if (++lists === 3) setPubkey(getPublicKey(bob));
+    };
+    await plannerStore.saveNow();
+    expect([lists, h.asks, relay.events]).toEqual([3, 1, []]);
+    plannerStore.destroy();
+  });
+
+  it("the last account's next try never asks the next account's signer", async () => {
+    const [relay] = await signIn();
+    plannerStore.init();
+    await plannerStore.goToWeek(WEEK);
+    relay.silent = true;
+    put('tue', 'Soup');
+    await withoutWaiting(() => plannerStore.saveNow());
+    relay.silent = false;
+    client.signer = new NDKPrivateKeySigner(Buffer.from(bob).toString('hex'));
+    setPubkey(getPublicKey(bob));
+    await withoutWaiting(() => plannerStore.goToWeek(WEEK));
+    h.onAsk = async () => Promise.reject(new Error('declined'));
+    put('wed', 'Rice');
+    await withoutWaiting(() => plannerStore.saveNow());
+    expect([why(), h.asks]).toEqual(['refused', 1]);
+    await pass(10_000);
+    expect(h.asks).toBe(1);
     plannerStore.destroy();
   });
 

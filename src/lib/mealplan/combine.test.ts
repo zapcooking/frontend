@@ -143,6 +143,9 @@ describe('combinePlans', () => {
     const c = combinePlans(was, mine, newer);
     expect(c.conflicts).toEqual([]);
     expect(c.mine).toEqual({ ...newer, days: { ...newer.days, ...soup } });
+    // Changed on both sides: nobody can be asked about it, so the newer one stays.
+    const both = combinePlans(was, { ...was, color: 'green' } as MealPlan, newer);
+    expect([both.conflicts, both.mine]).toEqual([[], newer]);
     const onlyMine = plan({ mon: dinner(text('Cod'), { mood: 'a' }) }, { color: 'red' });
     combines(plan(), onlyMine, plan(), onlyMine);
   });
