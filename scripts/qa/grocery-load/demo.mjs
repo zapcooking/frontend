@@ -61,7 +61,7 @@ async function step(name, events, run, relayLists = [relayList]) {
   // `down`: hosts that stay silent about them. `refusing`: hosts that never have any.
   const relays = { events, silent: false, down: [] };
   relays.saved = new Promise((resolve) => (relays.onSave = resolve));
-  const refusing = ['purplepag.es', 'nostr.wine'];
+  const refusing = ['relay.nostr.net', 'nostr.wine'];
   await context.routeWebSocket(/.*/, (ws) => {
     const host = new URL(ws.url()).host;
     const stored = () => (refusing.includes(host) ? [] : relays.events);
