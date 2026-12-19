@@ -63,8 +63,11 @@ export async function startMinedPost({
 
   endMiningOp();
 
+  // Once only: by the time it's sent, the draft there may be the next note's.
+  let cleared = false;
   const clearDraft = () => {
-    if (!draftKey) return;
+    if (!draftKey || cleared) return;
+    cleared = true;
     try {
       localStorage.removeItem(draftKey);
     } catch {
