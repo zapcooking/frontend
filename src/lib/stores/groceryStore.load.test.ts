@@ -391,6 +391,70 @@ it('shows lists from a relay that stops partway, with the notice', async () => {
   expect(state()).toMatchObject({ loadFailed: true, initialized: false });
 });
 
+describe('saving', () => {
+  const saved = (relay: TestRelay) => relay.events[relay.events.length - 1];
+
+  it("keeps another app's fields and links, and is dated after the version it replaces", async () => {
+    const [relay] = await signIn();
+    const ahead = Math.floor(Date.now() / 1000) + 600; // This device's clock is behind.
+    const content = {
+      id: 'a',
+      title: 'Dinner',
+      items: [{ id: 'i1', name: 'Flour', quantity: '', futureItem: 1 }],
+      recipeLinks: ['30023:p:bread'],
+      futureList: { keep: true },
+      updatedAt: ahead - 50
+    };
+    relay.events = [record('grocery-a', ahead, JSON.stringify(content))];
+    await groceryStore.load();
+
+    groceryStore.toggleItem('a', 'i1');
+    await groceryStore.saveNow();
+    const first = saved(relay);
+    const body = JSON.parse(first.content);
+    expect(body).toMatchObject({ futureList: { keep: true }, recipeLinks: ['30023:p:bread'] });
+    expect(body.items[0]).toMatchObject({ checked: true, futureItem: 1 });
+    expect(first.tags).toContainEqual(['a', '30023:p:bread']);
+    expect([first.created_at, body.updatedAt]).toEqual([ahead + 1, ahead + 1]);
+
+    // A second save in the same second still replaces the first.
+    groceryStore.toggleItem('a', 'i1');
+    await groceryStore.saveNow();
+    expect(saved(relay).created_at).toBe(ahead + 2);
+
+    // Deleting covers that save too.
+    await groceryStore.deleteList('a');
+    expect([saved(relay).kind, saved(relay).created_at]).toEqual([5, ahead + 2]);
+  });
+
+  it("makes an item whose amount was edited the cook's own", async () => {
+    const [relay] = await signIn();
+    const item = {
+      id: 'i1',
+      name: 'Flour',
+      quantity: '2 cups',
+      unit: 'cup',
+      normalizedName: 'flour',
+      origin: 'recipe',
+      recipeId: '30023:p:bread',
+      sources: [{ recipeId: '30023:p:bread', occurrenceId: 'mon:dinner', quantity: '2 cups' }]
+    };
+    relay.events = [
+      record('grocery-b', T0, JSON.stringify({ id: 'b', title: 'B', items: [item] }))
+    ];
+    await groceryStore.load();
+    groceryStore.updateItem('b', 'i1', { quantity: '5 cups' });
+    await groceryStore.saveNow();
+    const [after] = JSON.parse(saved(relay).content).items;
+    expect(after).toMatchObject({
+      quantity: '5 cups',
+      origin: 'manual',
+      recipeId: '30023:p:bread'
+    });
+    for (const key of ['sources', 'unit', 'normalizedName']) expect(after).not.toHaveProperty(key);
+  });
+});
+
 describe('the read Dinner changes makes before saving', () => {
   const read = async () => {
     let result: Awaited<ReturnType<typeof readCurrentGroceryLists>> = null;
@@ -402,7 +466,8 @@ describe('the read Dinner changes makes before saving', () => {
     const [relay] = await signIn();
     relay.events = [listEvent('week', T0), ...others(520, T0 + 100)];
     expect(await read()).toEqual([['week', T0]]);
-  });
+    // Over 500 signed records: slow on a busy machine.
+  }, 30000);
 
   it("can't be confirmed when a connected relay goes quiet, though a load can", async () => {
     const [one, two] = await signIn(2);

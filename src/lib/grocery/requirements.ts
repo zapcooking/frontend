@@ -20,6 +20,7 @@ import {
   type ConsolidationRow,
   type GroceryItemSource
 } from './consolidation';
+import { unknownFields } from './unknownFields';
 import { DAY_KEYS, SLOT_KEYS, type MealPlan } from '$lib/mealplan/schema';
 
 export type GroceryItemOrigin = 'manual' | 'recipe';
@@ -211,12 +212,25 @@ export function buildGrocerySnapshot(
   };
 }
 
+/** `next`, with what other apps saved on the sources it replaces. */
+function keepSourceFields(
+  next: GroceryItemSource[],
+  previous: GroceryItemSource[] | undefined
+): GroceryItemSource[] {
+  const before = new Map((previous || []).map((s) => [grocerySourceKey(s), s]));
+  return next.map((source) => ({
+    ...unknownFields('source', before.get(grocerySourceKey(source))),
+    ...source
+  }));
+}
+
 export function itemFromRequirement(
   req: GroceryRequirement,
   existing?: SnapshotListItem
 ): SnapshotListItem {
   const now = Math.floor(Date.now() / 1000);
   return {
+    ...unknownFields('item', existing),
     id: existing?.id || createLocalId(),
     name: req.name,
     quantity: req.quantity,
@@ -227,9 +241,26 @@ export function itemFromRequirement(
     normalizedName: req.normalizedName,
     unit: req.unit,
     origin: 'recipe',
-    sources: req.sources,
+    sources: keepSourceFields(req.sources, existing?.sources),
     pantryOverride: req.pantryOverride
   };
+}
+
+/**
+ * A cook's edit to one item. Web can't work a typed amount or a new name back
+ * into per-recipe sources, so the item becomes theirs and no recipe or plan
+ * change touches it. It keeps its `recipeId`. Other edits change nothing else.
+ */
+export function editGroceryItem<T extends SnapshotListItem>(item: T, updates: Partial<T>): T {
+  const next = { ...item, ...updates };
+  if (next.name.trim() === item.name.trim() && next.quantity.trim() === item.quantity.trim()) {
+    return next;
+  }
+  next.origin = 'manual';
+  delete next.sources;
+  delete next.unit;
+  delete next.normalizedName;
+  return next;
 }
 
 function createLocalId(): string {
@@ -284,7 +315,9 @@ function mergeSourcesIntoItem(
   added: GroceryItemSource[]
 ): SnapshotListItem {
   const sourceMap = new Map((existing.sources || []).map((s) => [grocerySourceKey(s), s]));
-  for (const source of added) sourceMap.set(grocerySourceKey(source), source);
+  for (const source of keepSourceFields(added, existing.sources)) {
+    sourceMap.set(grocerySourceKey(source), source);
+  }
   const sources = [...sourceMap.values()];
   const recombined = recombineFromSources(req.name, req.normalizedName, sources, req.category);
   return {
@@ -417,15 +450,14 @@ function dropSourcesFromList(
       nextItems.push(item);
       continue;
     }
-    const sources = (item.sources || []).filter((source) => !isStale(source));
-    if (sources.length === 0) {
-      if (item.recipeId && !item.sources?.length) {
-        // Legacy single-recipeId item: drop when that recipe is gone.
-        const stillLinked = [...liveKeys].some((k) => k.endsWith(`|${item.recipeId}`));
-        if (stillLinked) nextItems.push(item);
-      }
+    if (item.recipeId && !item.sources?.length) {
+      // Saved by an older app, without its sources. Nothing says which meal
+      // it was for, so the plan can't show it's no longer needed.
+      nextItems.push(item);
       continue;
     }
+    const sources = (item.sources || []).filter((source) => !isStale(source));
+    if (sources.length === 0) continue;
     const normalizedName = item.normalizedName || groceryConsolidationKey(item.name);
     const category = canonicalizeGroceryCategory(item.category, item.name);
     const recombined = recombineFromSources(item.name, normalizedName, sources, category);
@@ -467,8 +499,10 @@ function dropSourcesFromList(
     })
     .filter((item): item is GroceryRequirement => item != null);
 
+  const used = new Set(usedRecipeLinks({ items: nextItems }));
+  // Links already saved stay in their order.
   const recipeLinks = [
-    ...new Set(nextItems.flatMap((item) => (item.sources || []).map((s) => s.recipeId).filter(Boolean)))
+    ...new Set([...(list.recipeLinks || []).filter((link) => used.has(link)), ...used])
   ];
 
   const recipeCount = nextItems.filter((item) => !isManualGroceryItem(item)).length;

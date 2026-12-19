@@ -328,6 +328,22 @@ describe('changing one dinner', () => {
     expect(get(groceryStore).lists[0].items).toEqual(items);
   });
 
+  it('keeps fields on the list that this version doesn’t know', async () => {
+    const l: any = { ...list(), futureList: 1 };
+    const onions = l.items.find((i: any) => i.name === 'Onions');
+    onions.futureItem = 2;
+    for (const s of onions.sources) s.futureSource = s.occurrenceId;
+    await start(plan(), l);
+    expect((await go(await open())).status).toBe('saved');
+    expect(savedList().futureList).toBe(1);
+    expect(item('onions')).toMatchObject({ quantity: '2', futureItem: 2 });
+    const kept = (at: string) =>
+      item('onions').sources.find((s: any) => s.occurrenceId === at).futureSource;
+    expect(kept('thu:dinner')).toBe('thu:dinner');
+    // Tuesday's share is another recipe's now.
+    expect(kept('tue:dinner')).toBeUndefined();
+  });
+
   it('3: reviewing saves nothing and leaves both stores alone', async () => {
     await start();
     const before = JSON.stringify([get(plannerStore), get(groceryStore)]);
@@ -1034,7 +1050,7 @@ describe('18: servings', () => {
 
 describe('20: what is saved', () => {
   it('adds no field or tag that isn’t already written today', async () => {
-    await start();
+    await start(plan(), { ...list(), recipeLinks: [address('cod'), address('soup')] });
     const review = await open();
     const keys = (value: any, path = '', out = new Set<string>()): Set<string> => {
       if (Array.isArray(value)) value.forEach((v) => keys(v, `${path}[]`, out));
