@@ -77,10 +77,18 @@ vi.mock('$lib/services/relayRecheck', () => ({
   }
 }));
 vi.mock('$lib/services/ownRecords', () => ({
-  readOwnRecords: vi.fn(async (_ndk: unknown, _pubkey: string, kind: number) => ({
-    events: relay.online ? [...relay.events.values()].filter((e) => e.kind === kind) : [],
-    complete: relay.online
-  }))
+  readOwnRecords: vi.fn(
+    async (_ndk: unknown, _pubkey: string, kind: number, options?: { dTags?: string[] }) => ({
+      events: [...relay.events]
+        .filter(([d]) => !options?.dTags || options.dTags.includes(d))
+        .map(([, event]) => event)
+        .filter((e) => relay.online && e.kind === kind),
+      complete: relay.online,
+      enough: relay.online,
+      silent: [],
+      deletedAt: new Map()
+    })
+  )
 }));
 vi.mock('$lib/stores/pantryStore', async () => {
   const { writable } = await import('svelte/store');
@@ -1078,7 +1086,7 @@ describe('20: what is saved', () => {
 });
 
 describe('19: flag off', () => {
-  it('the automatic sync is main’s: removes a checked item, and always saves', async () => {
+  it('the automatic sync is main’s: removes a checked item', async () => {
     dinnerChangesFlag.set(false);
     const l = list();
     l.items.find((i) => i.name === 'Cod').checked = true;

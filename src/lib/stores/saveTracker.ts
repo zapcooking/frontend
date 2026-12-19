@@ -39,6 +39,15 @@ export function createSaveTracker() {
     /** A local edit was made. */
     edited: (id: string): void => void edits.set(id, (edits.get(id) ?? 0) + 1),
 
+    /** Call the result once the edits made so far are saved, or were there already. */
+    mark(id: string): () => void {
+      const edit = edits.get(id) ?? 0;
+      const startedIn = generation;
+      return () => {
+        if (startedIn === generation) saved.set(id, Math.max(edit, saved.get(id) ?? 0));
+      };
+    },
+
     /** Runs one save. Edits made before it count as saved once it succeeds. */
     async run(id: string, save: () => Promise<number | undefined>): Promise<void> {
       const edit = edits.get(id) ?? 0;

@@ -36,6 +36,9 @@ vi.mock('$lib/encryptionService', () => ({
   }
 }));
 vi.mock('$lib/extensionRestore', () => ({ whenExtensionRestored: async () => {} }));
+vi.mock('$lib/authManager', () => ({
+  getAuthManager: () => ({ getState: () => ({ authMethod: 'nip07' }) })
+}));
 vi.mock('$lib/signerConnected', () => ({ isSignerConnected: () => h.connected }));
 
 import { ndk as ndkStore, userPublickey } from '$lib/nostr';
@@ -43,7 +46,6 @@ import { readCurrentGroceryLists } from '$lib/services/groceryService';
 import { groceryStore, LockedListError } from './groceryStore';
 import { askAgain, noteDecline, type AskAgain } from '$lib/askAgain';
 import { dinnerChangesFlag } from '$lib/mealplan/dinnerChange/flag';
-import { NEWER_LOCKED } from '$lib/grocery/lockedCopy';
 
 const setNdk = (ndkStore as unknown as { set(v: unknown): void }).set;
 const setPubkey = (userPublickey as unknown as { set(v: string): void }).set;
@@ -79,7 +81,7 @@ class TestRelay {
     for (const socket of this.server.clients) socket.terminate();
     this.server.close();
   }
-  private handle(socket: Socket, [type, id, filter]: [string, unknown, any]) {
+  private handle(socket: Socket, [type, id, ...filters]: [string, unknown, ...any[]]) {
     if (this.silent) return;
     if (type === 'EVENT') {
       const event = id as StoredEvent;
@@ -92,11 +94,16 @@ class TestRelay {
       return;
     }
     if (type !== 'REQ') return;
-    const found = this.events
-      .filter((e) => !filter.kinds || filter.kinds.includes(e.kind))
-      .filter((e) => filter.until === undefined || e.created_at <= filter.until)
-      .sort((a, b) => b.created_at - a.created_at)
-      .slice(0, Math.min(filter.limit ?? this.cap, this.cap));
+    const tagged = (e: StoredEvent, name: string, values?: string[]) =>
+      !values || e.tags.some((t) => t[0] === name && values.includes(t[1]));
+    const found = filters.flatMap((filter) =>
+      this.events
+        .filter((e) => !filter.kinds || filter.kinds.includes(e.kind))
+        .filter((e) => tagged(e, 'd', filter['#d']) && tagged(e, 'a', filter['#a']))
+        .filter((e) => filter.until === undefined || e.created_at <= filter.until)
+        .sort((a, b) => b.created_at - a.created_at)
+        .slice(0, Math.min(filter.limit ?? this.cap, this.cap))
+    );
     const sendFound = () => {
       for (const event of found) socket.send(JSON.stringify(['EVENT', id, event]));
     };
@@ -151,6 +158,7 @@ async function useRelays(urls: string[]) {
 
 const saved = (relay: TestRelay) => relay.events[relay.events.length - 1];
 const state = () => get(groceryStore) as any;
+const notice = (id: string) => get(groceryStore.notices)[id];
 const ids = () =>
   state()
     .lists.map((l: { id: string }) => l.id)
@@ -609,16 +617,16 @@ describe('a list that cannot be unlocked', () => {
     await groceryStore.load();
     groceryStore.updateList('a', { title: 'edited' });
     await groceryStore.saveNow();
-    expect(state().error).toBe(NEWER_LOCKED);
+    expect(notice('a')).toEqual({ why: 'locked' });
     expect(relay.events).toHaveLength(1);
 
-    await groceryStore.retryUnsaved('a');
-    expect(state().error).toBe(NEWER_LOCKED);
+    await groceryStore.retrySave('a', askAgain());
+    expect(notice('a')).toEqual({ why: 'locked' });
     expect(relay.events).toHaveLength(1);
 
     relay.events = [listEvent('a', T0 + 5)];
-    await groceryStore.retryUnsaved('a');
-    expect(state().error).toBe(null);
+    await groceryStore.retrySave('a', askAgain());
+    expect(notice('a')).toBeUndefined();
     expect(relay.events).toHaveLength(2);
     expect(JSON.parse(relay.events[1].content).title).toBe('edited');
   });
@@ -935,10 +943,12 @@ describe('deleting lists', () => {
     groceryStore.updateList('party', { notes: 'mine' });
     relay.events.push(lockedParty(T0 + 100));
     await stopped();
+    // Its relay goes quiet about it before the save.
+    relay.events.pop();
     const count = relay.events.length;
     await groceryStore.saveNow();
     expect(relay.events).toHaveLength(count);
-    expect(state().error).toBe(NEWER_LOCKED);
+    expect(notice('party')).toEqual({ why: 'locked' });
   });
 
   it('an edit not yet saved is never saved after the delete', async () => {
@@ -997,6 +1007,21 @@ describe('deleting lists', () => {
     expect(relay.events.filter((e) => e.kind === 30078)).toHaveLength(2);
   });
 
+  it('an edit made while the signer asks about the delete is not saved then', async () => {
+    const [relay] = await signInWithLists();
+    const sign = client.signer!.sign.bind(client.signer);
+    const asks = vi
+      .spyOn(client.signer!, 'sign')
+      .mockImplementationOnce(async (event: Parameters<typeof sign>[0]) => {
+        groceryStore.updateList('party', { notes: 'mine' });
+        await groceryStore.saveNow();
+        return sign(event);
+      });
+    expect(await stopped(['party'])).toBe('deleted');
+    expect(asks).toHaveBeenCalledTimes(1);
+    expect(relay.events.filter((e) => e.kind === 30078)).toHaveLength(2);
+  });
+
   it('waits for a save already under way, and deletes that too', async () => {
     const [relay] = await signInWithLists();
     const sign = client.signer!.sign.bind(client.signer);
@@ -1051,13 +1076,16 @@ describe('deleting lists', () => {
     expect(await stopped()).toBe('deleted');
   });
 
-  it('a newer version behind an unsaved edit has not been seen, so it still stops', async () => {
+  it('a newer version that a load put under an unsaved edit has been seen', async () => {
     const [relay] = await signInWithLists();
-    groceryStore.updateList('party', { notes: 'mine' });
-    relay.events.push(party(T0 + 100));
+    // A list no other test has saved: the last save of each is remembered.
+    relay.events.push(listEvent('seen', T0));
     await groceryStore.load();
-    expect(await stopped(['party'])).toMatchObject({ newer: ['Party'] });
-    expect(await stopped(['party'])).toMatchObject({ newer: ['Party'] });
+    groceryStore.updateList('seen', { notes: 'mine' });
+    relay.events.push(listEvent('seen', T0 + 100));
+    await groceryStore.load();
+    expect(await stopped(['seen'])).toBe('deleted');
+    expect(deletions(relay)[0].created_at).toBe(T0 + 100);
   });
 
   it('one Dinner changes put on screen can be deleted', async () => {
@@ -1131,5 +1159,590 @@ describe('deleting lists', () => {
     );
     expect(await stopped()).toEqual({ why: 'refused' });
     expect(deletions(relay)).toEqual([]);
+  });
+});
+
+describe('saving looks for a newer version first', () => {
+  const food = (name: string, more = {}) => ({
+    id: name,
+    name,
+    quantity: '1',
+    category: 'other',
+    checked: false,
+    addedAt: 1,
+    origin: 'manual',
+    ...more
+  });
+  const withFood = (at: number, items: object[], id = 'shop') =>
+    record(`grocery-${id}`, at, JSON.stringify({ id, title: id, items, recipeLinks: [] }));
+  const LOCKED = (at: number) => record('grocery-shop', at, 'LOCKED');
+  const deletion = (at: number) =>
+    finalizeEvent(
+      { kind: 5, created_at: at, tags: [['a', `30078:${me}:grocery-shop`]], content: '' },
+      secret
+    );
+  const saves = (relay: TestRelay) =>
+    relay.events.filter((e) => e.kind === 30078 && !theirs.has(e.id));
+  /** Saved by another device. */
+  const theirs = new Set<string>();
+  const elsewhere = (relay: TestRelay, ...events: StoredEvent[]) => {
+    events.forEach((e) => theirs.add(e.id));
+    relay.events.push(...events);
+  };
+  const names = (event: StoredEvent) =>
+    JSON.parse(event.content).items.map((i: { name: string; checked: boolean }) =>
+      i.checked ? `${i.name} ✓` : i.name
+    );
+  const onScreen = () =>
+    state()
+      .lists.find((l: { id: string }) => l.id === 'shop')
+      ?.items.map((i: { name: string }) => i.name);
+  const retry = () => groceryStore.retrySave('shop', askAgain());
+
+  async function start(count = 1) {
+    const all = await signIn(count);
+    for (const relay of all) elsewhere(relay, withFood(T0, [food('Milk'), food('Rice')]));
+    await groceryStore.load();
+    return all;
+  }
+  const tickMilk = () => groceryStore.toggleItem('shop', 'Milk');
+  /** Each time the signer is asked, before it answers. */
+  function onSign(run: (time: number) => unknown) {
+    const sign = client.signer!.sign.bind(client.signer);
+    let times = 0;
+    return vi
+      .spyOn(client.signer!, 'sign')
+      .mockImplementation(async (event: Parameters<typeof sign>[0]) => {
+        await run(++times);
+        return sign(event);
+      });
+  }
+
+  it('puts the change on top of one saved somewhere else', async () => {
+    const [relay] = await start();
+    tickMilk();
+    elsewhere(relay, withFood(T0 + 9, [food('Milk'), food('Rice'), food('Eggs')]));
+    await groceryStore.saveNow();
+    expect(saves(relay).map(names)).toEqual([['Milk ✓', 'Rice', 'Eggs']]);
+    expect(onScreen()).toEqual(['Milk', 'Rice', 'Eggs']);
+    expect(notice('shop')).toBeUndefined();
+    expect(groceryStore.hasUnsavedEdit('shop')).toBe(false);
+  });
+
+  it('a delete that stops, with an edit waiting: nothing from either is lost', async () => {
+    const [relay] = await start();
+    tickMilk();
+    groceryStore.addItem('shop', 'Tea');
+    elsewhere(
+      relay,
+      withFood(T0 + 9, [food('Milk'), food('Rice', { quantity: '5' }), food('Eggs')])
+    );
+    const result = await groceryStore.deleteLists(['shop']);
+    expect(result).toMatchObject({ stopped: { newer: ['shop'] } });
+    // The latest is on screen, under the edit, before it's saved.
+    expect(onScreen()).toEqual(['Milk', 'Rice', 'Eggs', 'Tea']);
+    await vi.waitFor(() => expect(saves(relay)).toHaveLength(1), 8000);
+    expect(names(saves(relay)[0])).toEqual(['Milk ✓', 'Rice', 'Eggs', 'Tea']);
+    expect(JSON.parse(saves(relay)[0].content).items[1].quantity).toBe('5');
+    expect(relay.events.filter((e) => e.kind === 5)).toEqual([]);
+  }, 15000);
+
+  it('saves nothing when the newer version already has the change', async () => {
+    const [relay] = await start();
+    tickMilk();
+    elsewhere(relay, withFood(T0 + 9, [food('Milk', { checked: true }), food('Rice')]));
+    await groceryStore.saveNow();
+    expect(saves(relay)).toEqual([]);
+    expect(groceryStore.hasUnsavedEdit('shop')).toBe(false);
+  });
+
+  it('a locked version stops it, even once its relay goes quiet about it', async () => {
+    const [relay] = await start();
+    tickMilk();
+    elsewhere(relay, LOCKED(T0 + 9));
+    await groceryStore.saveNow();
+    expect(notice('shop')).toEqual({ why: 'locked' });
+    relay.events.pop();
+    await retry();
+    expect(notice('shop')).toEqual({ why: 'locked' });
+    expect(saves(relay)).toEqual([]);
+    const tap = askAgain();
+    elsewhere(relay, withFood(T0 + 9, [food('Milk'), food('Eggs')]));
+    h.decrypts = [];
+    await groceryStore.retrySave('shop', tap);
+    expect(h.decrypts[0][1]).toEqual({ again: tap });
+    expect(saves(relay).map(names)).toEqual([['Milk ✓', 'Eggs']]);
+  });
+
+  it('a locked version with the same date counts as newer when its id is lower', async () => {
+    const [relay] = await start();
+    const here = relay.events[0].id;
+    let locked = LOCKED(T0);
+    for (let i = 0; locked.id > here; i++) locked = record('grocery-shop', T0, `LOCKED ${i}`);
+    relay.events = [];
+    elsewhere(relay, locked);
+    tickMilk();
+    await groceryStore.saveNow();
+    expect(notice('shop')).toEqual({ why: 'locked' });
+    expect(saves(relay)).toEqual([]);
+  });
+
+  it('a locked version seen by a load stops the next save too', async () => {
+    const [relay] = await start();
+    elsewhere(relay, LOCKED(T0 + 9));
+    await groceryStore.load();
+    relay.events.pop();
+    tickMilk();
+    await groceryStore.saveNow();
+    expect(notice('shop')).toEqual({ why: 'locked' });
+    expect(saves(relay)).toEqual([]);
+  });
+
+  it('too few relays answer: kept, and saved by the next load that finds them', async () => {
+    const [relay] = await start();
+    relay.silent = true;
+    tickMilk();
+    await withoutWaiting(() => groceryStore.saveNow());
+    expect(notice('shop')).toEqual({ why: 'unconfirmed' });
+    expect(groceryStore.hasUnsavedEdit('shop')).toBe(true);
+    relay.silent = false;
+    await groceryStore.load();
+    await vi.waitFor(() => expect(saves(relay)).toHaveLength(1), 8000);
+    await vi.waitFor(() => expect(notice('shop')).toBeUndefined());
+  }, 20000);
+
+  it('no relay takes the save: kept', async () => {
+    const [relay] = await start();
+    relay.refuses = true;
+    tickMilk();
+    await groceryStore.saveNow();
+    expect(notice('shop')).toEqual({ why: 'unconfirmed' });
+    relay.refuses = false;
+    await retry();
+    expect(saves(relay)).toHaveLength(1);
+  });
+
+  it('a relay that never answers stops only the first save', async () => {
+    const [relay, , quiet] = await start(3);
+    quiet.silent = true;
+    tickMilk();
+    await withoutWaiting(() => groceryStore.saveNow());
+    expect(notice('shop')).toEqual({ why: 'unconfirmed' });
+    await withoutWaiting(retry);
+    expect(notice('shop')).toBeUndefined();
+    expect(saves(relay)).toHaveLength(1);
+  }, 20000);
+
+  it('the signer refuses: kept, and not asked again until the cook acts', async () => {
+    const [relay] = await start();
+    const sign = onSign((time) => {
+      if (time === 1) throw new Error('User rejected the request');
+    });
+    tickMilk();
+    await groceryStore.saveNow();
+    expect(notice('shop')).toEqual({ why: 'refused' });
+    await groceryStore.load();
+    await new Promise((resolve) => setTimeout(resolve, 2500));
+    expect(sign).toHaveBeenCalledTimes(1);
+    await retry();
+    expect(saves(relay)).toHaveLength(1);
+    expect(notice('shop')).toBeUndefined();
+  }, 15000);
+
+  it('changed while the signer was asking: drops that save and asks once more', async () => {
+    const [relay] = await start();
+    let whileAsking;
+    onSign((time) => {
+      if (time === 1) {
+        elsewhere(relay, withFood(T0 + 9, [food('Milk'), food('Rice'), food('Eggs')]));
+      } else whileAsking = notice('shop');
+    });
+    tickMilk();
+    await groceryStore.saveNow();
+    expect(whileAsking).toEqual({ signingAgain: true });
+    expect(saves(relay).map(names)).toEqual([['Milk ✓', 'Rice', 'Eggs']]);
+    expect(notice('shop')).toBeUndefined();
+  });
+
+  it('changed twice: stops, then Try again', async () => {
+    const [relay] = await start();
+    const sign = onSign((time) => {
+      if (time <= 2) elsewhere(relay, withFood(T0 + time, [food('Milk'), food(`Eggs ${time}`)]));
+    });
+    tickMilk();
+    await groceryStore.saveNow();
+    expect(notice('shop')).toEqual({ why: 'changed' });
+    expect([saves(relay).length, sign.mock.calls.length]).toEqual([0, 2]);
+    await retry();
+    expect(saves(relay).map(names)).toEqual([['Milk ✓', 'Eggs 2']]);
+  });
+
+  it('locked while the signer was asking: not saved over', async () => {
+    const [relay] = await start();
+    onSign(() => elsewhere(relay, LOCKED(T0 + 9)));
+    tickMilk();
+    await groceryStore.saveNow();
+    expect(notice('shop')).toEqual({ why: 'locked' });
+    expect(saves(relay)).toEqual([]);
+  });
+
+  it('an edit made during a save is saved after it', async () => {
+    const [relay] = await start();
+    onSign((time) => {
+      if (time === 1) groceryStore.addItem('shop', 'Tea');
+    });
+    tickMilk();
+    await groceryStore.saveNow();
+    expect(saves(relay).map(names)).toEqual([
+      ['Milk ✓', 'Rice'],
+      ['Milk ✓', 'Rice', 'Tea']
+    ]);
+  });
+
+  it('a load during the signing finds a newer version: not saved over', async () => {
+    const [relay] = await start();
+    onSign(async (time) => {
+      if (time > 1) return;
+      elsewhere(relay, withFood(T0 + 9, [food('Milk'), food('Rice'), food('Eggs')]));
+      await groceryStore.load();
+    });
+    tickMilk();
+    await groceryStore.saveNow();
+    expect(saves(relay).map(names)).toEqual([['Milk ✓', 'Rice', 'Eggs']]);
+  });
+
+  it('Try again during a save does not start another', async () => {
+    const [relay] = await start();
+    const sign = onSign((time) => {
+      if (time === 1) void retry();
+    });
+    tickMilk();
+    await groceryStore.saveNow();
+    await groceryStore.saveNow();
+    expect([saves(relay).length, sign.mock.calls.length]).toEqual([1, 1]);
+  });
+
+  it('later changes are measured from the last save', async () => {
+    const [relay] = await start();
+    groceryStore.addItem('shop', 'Tea');
+    await groceryStore.saveNow();
+    const at = saves(relay)[0].created_at;
+    elsewhere(relay, withFood(at + 1, [food('Milk'), food('Rice')]));
+    tickMilk();
+    await groceryStore.saveNow();
+    expect(names(saves(relay).at(-1)!)).toEqual(['Milk ✓', 'Rice']);
+  });
+
+  it('a save that only looked like it failed is what later changes are measured from', async () => {
+    const [relay] = await start();
+    let sentSave!: StoredEvent;
+    relay.refuses = true;
+    const sign = onSign(() => {});
+    groceryStore.addItem('shop', 'Tea');
+    await groceryStore.saveNow();
+    const event = sign.mock.calls[0][0] as unknown as StoredEvent;
+    sentSave = finalizeEvent(
+      { kind: 30078, created_at: event.created_at, tags: event.tags, content: event.content },
+      secret
+    );
+    relay.refuses = false;
+    const tea = JSON.parse(sentSave.content).items[2];
+    // Another device got that save, and added to it.
+    elsewhere(
+      relay,
+      withFood(event.created_at + 1, [food('Milk'), food('Rice'), tea, food('Oil')])
+    );
+    groceryStore.removeItem('shop', tea.id);
+    await groceryStore.saveNow();
+    expect(names(saves(relay).at(-1)!)).toEqual(['Milk', 'Rice', 'Oil']);
+  });
+
+  it('an item removed here but changed there stays, and is named until dismissed', async () => {
+    const [relay] = await start();
+    groceryStore.removeItem('shop', 'Rice');
+    elsewhere(relay, withFood(T0 + 9, [food('Milk'), food('Rice', { quantity: '3' })]));
+    await groceryStore.saveNow();
+    expect(notice('shop')).toEqual({ kept: ['Rice'] });
+    expect(onScreen()).toEqual(['Milk', 'Rice']);
+    expect(saves(relay)).toEqual([]);
+    groceryStore.dismissKept('shop');
+    expect(notice('shop')).toBeUndefined();
+    groceryStore.removeItem('shop', 'Rice');
+    await groceryStore.saveNow();
+    expect(saves(relay).map(names)).toEqual([['Milk']]);
+  });
+
+  it('that message goes with the next edit, and does not come back', async () => {
+    const [relay] = await start();
+    groceryStore.removeItem('shop', 'Rice');
+    elsewhere(relay, withFood(T0 + 9, [food('Milk'), food('Rice', { quantity: '3' })]));
+    await groceryStore.saveNow();
+    expect(notice('shop')).toEqual({ kept: ['Rice'] });
+    tickMilk();
+    expect(notice('shop')).toBeUndefined();
+    await groceryStore.saveNow();
+    expect(notice('shop')).toBeUndefined();
+  });
+
+  it('a load puts unsaved changes on top of a newer version', async () => {
+    const [relay] = await start();
+    tickMilk();
+    elsewhere(relay, withFood(T0 + 9, [food('Milk'), food('Eggs')]));
+    await groceryStore.load();
+    expect(onScreen()).toEqual(['Milk', 'Eggs']);
+    await groceryStore.saveNow();
+    expect(saves(relay).map(names)).toEqual([['Milk ✓', 'Eggs']]);
+  });
+
+  it('measures changes from what Dinner changes put on screen', async () => {
+    const [relay] = await start();
+    elsewhere(relay, withFood(T0 + 5, [food('Milk'), food('Rice'), food('Cod')]));
+    const { list } = (await readCurrentGroceryLists())!.lists[0];
+    groceryStore.adopt(list, T0 + 5);
+    groceryStore.removeItem('shop', 'Cod');
+    elsewhere(relay, withFood(T0 + 9, [food('Milk'), food('Rice'), food('Cod'), food('Oil')]));
+    await groceryStore.saveNow();
+    expect(saves(relay).map(names)).toEqual([['Milk', 'Rice', 'Oil']]);
+  });
+
+  for (const when of ['the check', 'the signing'] as const) {
+    it(`another account signs in during ${when}: nothing is saved or shown`, async () => {
+      const [relay] = await start();
+      tickMilk();
+      if (when === 'the signing') onSign(() => setPubkey('b'.repeat(64)));
+      const saving = groceryStore.saveNow();
+      if (when === 'the check') setPubkey('b'.repeat(64));
+      await saving;
+      expect(saves(relay)).toEqual([]);
+      expect(state()).toMatchObject({ lists: [], saving: false });
+      expect(get(groceryStore.notices)).toEqual({});
+    });
+  }
+
+  it('signing out and in again during the signing drops the edit', async () => {
+    const [relay] = await start();
+    onSign(async () => {
+      groceryStore.clear();
+      await groceryStore.load();
+    });
+    tickMilk();
+    await groceryStore.saveNow();
+    expect(onScreen()).toEqual(['Milk', 'Rice']);
+    expect(saves(relay)).toEqual([]);
+  });
+
+  it('warns before the page closes only while something is unsaved', async () => {
+    const page = new EventTarget();
+    vi.stubGlobal('window', page);
+    const warns = () => {
+      const event = new Event('beforeunload', { cancelable: true });
+      page.dispatchEvent(event);
+      return event.defaultPrevented;
+    };
+    try {
+      const [relay] = await start();
+      expect(warns()).toBe(false);
+      tickMilk();
+      expect(warns()).toBe(true);
+      await groceryStore.saveNow();
+      expect(warns()).toBe(false);
+      // Nor once the list with the unsaved change is gone.
+      relay.events = [deletion(Math.floor(Date.now() / 1000) + 600)];
+      tickMilk();
+      await groceryStore.saveNow();
+      expect(warns()).toBe(true);
+      groceryStore.removeDeleted('shop');
+      expect(warns()).toBe(false);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('opening a week’s list is not an edit', async () => {
+    await start();
+    const week = { ...state().lists[0], sourceWeekId: '2026-W51' };
+    groceryStore.adopt(week, T0);
+    groceryStore.syncMealPlanSources('2026-W51', { days: {} } as never);
+    expect(groceryStore.hasUnsavedEdit('shop')).toBe(false);
+  });
+
+  describe('a list no relay has', () => {
+    it('new: saved at once, without waiting for a relay that never answers', async () => {
+      const [relay, quiet] = await signIn(2);
+      quiet.silent = true;
+      const made = await groceryStore.addList('New');
+      expect(saved(relay).tags[0]).toEqual(['d', `grocery-${made.id}`]);
+      expect(notice(made.id)).toBeUndefined();
+    });
+
+    it('new, and every save failed: the next one just saves', async () => {
+      const [relay] = await signIn();
+      relay.refuses = true;
+      const made = await groceryStore.addList('New');
+      expect(notice(made.id)).toEqual({ why: 'unconfirmed' });
+      relay.refuses = false;
+      await groceryStore.retrySave(made.id, askAgain());
+      expect(relay.events).toHaveLength(1);
+      expect(notice(made.id)).toBeUndefined();
+    });
+
+    it('missing, with no deletion found: saved as usual', async () => {
+      const [relay] = await start();
+      relay.events = others(2, T0);
+      tickMilk();
+      await groceryStore.saveNow();
+      expect(names(saved(relay))).toEqual(['Milk ✓', 'Rice']);
+    });
+  });
+
+  describe('a list deleted on another device', () => {
+    const DELETED = { why: 'deleted' };
+    /** The cook has an unsaved tick, and the list was deleted `after` its version here. */
+    async function startDeleted(after = 9) {
+      const all = await start(2);
+      for (const relay of all) relay.events = [deletion(T0 + after)];
+      tickMilk();
+      await groceryStore.saveNow();
+      return all;
+    }
+
+    it('saves nothing, and keeps the changes until the cook chooses', async () => {
+      const [relay] = await startDeleted();
+      expect(notice('shop')).toEqual(DELETED);
+      expect(relay.events).toHaveLength(1);
+      groceryStore.addItem('shop', 'Tea');
+      await groceryStore.saveNow();
+      expect(notice('shop')).toEqual(DELETED);
+      expect(onScreen()).toEqual(['Milk', 'Rice', 'Tea']);
+      expect(relay.events).toHaveLength(1);
+    });
+
+    it('dated the same as the version here: deleted', async () => {
+      await startDeleted(0);
+      expect(notice('shop')).toEqual(DELETED);
+    });
+
+    it('one relay still has it: still deleted', async () => {
+      const [one, two] = await start(2);
+      one.events.push(deletion(T0 + 9));
+      tickMilk();
+      await groceryStore.saveNow();
+      expect(notice('shop')).toEqual(DELETED);
+      expect([saves(one), saves(two)]).toEqual([[], []]);
+    });
+
+    it('a version newer than the deletion: not deleted', async () => {
+      const [one, two] = await start(2);
+      one.events = [deletion(T0 + 5)];
+      elsewhere(two, withFood(T0 + 9, [food('Milk'), food('Eggs')]));
+      tickMilk();
+      await groceryStore.saveNow();
+      expect(saves(one).map(names)).toEqual([['Milk ✓', 'Eggs']]);
+    });
+
+    it('an old deletion of a list that was saved again: not deleted', async () => {
+      const [one] = await start(2);
+      one.events.push(deletion(T0 - 5));
+      tickMilk();
+      await groceryStore.saveNow();
+      expect(saves(one)).toHaveLength(1);
+    });
+
+    it('an old deletion, and no relay has the list now: not deleted', async () => {
+      const [relay] = await start();
+      relay.events = [deletion(T0 - 5)];
+      tickMilk();
+      await groceryStore.saveNow();
+      expect(saves(relay)).toHaveLength(1);
+    });
+
+    it('a deletion older than a locked version seen here: locked, not deleted', async () => {
+      const [relay] = await start();
+      elsewhere(relay, LOCKED(T0 + 9));
+      await groceryStore.load();
+      relay.events = [deletion(T0 + 5)];
+      tickMilk();
+      await groceryStore.saveNow();
+      expect(notice('shop')).toEqual({ why: 'locked' });
+    });
+
+    it('a deletion of another list, or by someone else, does not count', async () => {
+      const [relay] = await start();
+      const other = generateSecretKey();
+      const tags = [['a', `30078:${me}:grocery-shop`]];
+      relay.events.push(
+        finalizeEvent({ kind: 5, created_at: T0 + 9, tags, content: '' }, other),
+        finalizeEvent(
+          { kind: 5, created_at: T0 + 9, tags: [['a', `30078:${me}:grocery-x`]], content: '' },
+          secret
+        )
+      );
+      tickMilk();
+      await groceryStore.saveNow();
+      expect(saves(relay)).toHaveLength(1);
+    });
+
+    it('deleted while the signer was asking: not saved', async () => {
+      const [relay] = await start();
+      onSign(() => relay.events.push(deletion(T0 + 9)));
+      tickMilk();
+      await groceryStore.saveNow();
+      expect(notice('shop')).toEqual(DELETED);
+      expect(saves(relay)).toEqual([]);
+    });
+
+    it('too few relays answer: not saved, and not called deleted', async () => {
+      const all = await start(2);
+      for (const relay of all) relay.silent = true;
+      tickMilk();
+      await withoutWaiting(() => groceryStore.saveNow());
+      expect(notice('shop')).toEqual({ why: 'unconfirmed' });
+    });
+
+    it('Remove it: takes it off this device and publishes nothing', async () => {
+      const [relay] = await startDeleted();
+      groceryStore.removeDeleted('shop');
+      expect([ids(), notice('shop')]).toEqual([[], undefined]);
+      await groceryStore.saveNow();
+      expect(relay.events).toHaveLength(1);
+      // A relay that missed the deletion can bring it back, without the old changes.
+      elsewhere(relay, withFood(T0, [food('Milk')]));
+      await groceryStore.load();
+      expect(ids()).toEqual(['shop']);
+      expect(groceryStore.hasUnsavedEdit('shop')).toBe(false);
+    });
+
+    it('Remove it does nothing to a list that was not deleted', async () => {
+      await start();
+      groceryStore.removeDeleted('shop');
+      expect(ids()).toEqual(['shop']);
+    });
+
+    it('Keep this list: saves all of it, dated after the deletion', async () => {
+      const ahead = Math.floor(Date.now() / 1000) + 600 - T0;
+      const [relay] = await startDeleted(ahead);
+      await groceryStore.keepDeleted('shop', askAgain());
+      expect(names(saved(relay))).toEqual(['Milk ✓', 'Rice']);
+      expect(saved(relay).created_at).toBe(T0 + ahead + 1);
+      expect(notice('shop')).toBeUndefined();
+      groceryStore.addItem('shop', 'Tea');
+      await groceryStore.saveNow();
+      expect(names(saved(relay))).toEqual(['Milk ✓', 'Rice', 'Tea']);
+    });
+
+    it('Keep this list, and it turns up after all: the changes go on top', async () => {
+      const [relay] = await startDeleted();
+      elsewhere(relay, withFood(T0 + 20, [food('Milk'), food('Eggs')]));
+      await groceryStore.keepDeleted('shop', askAgain());
+      expect(saves(relay).map(names)).toEqual([['Milk ✓', 'Eggs']]);
+    });
+
+    it('Keep this list, and it was deleted again since: asks again', async () => {
+      const [relay] = await startDeleted();
+      relay.events.push(deletion(T0 + 20));
+      await groceryStore.keepDeleted('shop', askAgain());
+      expect(notice('shop')).toEqual(DELETED);
+      expect(saves(relay)).toEqual([]);
+    });
   });
 });

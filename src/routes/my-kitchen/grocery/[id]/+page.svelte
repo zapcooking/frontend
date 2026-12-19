@@ -33,7 +33,7 @@
   import { askAgain, type AskAgain } from '$lib/askAgain';
   import type { DeleteResult } from '$lib/grocery/deleteStopped';
   import GroceryDeleteNotice from '../../../../components/grocery/GroceryDeleteNotice.svelte';
-  import GrocerySaveError from '../../../../components/grocery/GrocerySaveError.svelte';
+  import GrocerySaveNotices from '../../../../components/grocery/GrocerySaveNotices.svelte';
   import GroceryLoadNotice from '../../../../components/grocery/GroceryLoadNotice.svelte';
   import AddItemForm from '../../../../components/grocery/AddItemForm.svelte';
   import CalendarBlankIcon from 'phosphor-svelte/lib/CalendarBlank';
@@ -210,7 +210,7 @@
   </div>
 {:else}
   <div class="flex flex-col gap-4 max-w-2xl">
-    <GrocerySaveError {listId} />
+    <GrocerySaveNotices {listId} />
     {#if stopped}
       <GroceryDeleteNotice
         stopped={stopped.stopped}
