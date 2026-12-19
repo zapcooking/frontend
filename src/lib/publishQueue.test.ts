@@ -17,6 +17,8 @@ const h = vi.hoisted(() => {
     /** Records in the fake IndexedDB. */
     records: new Map<string, any>(),
     isOnline: true,
+    /** Told which draft to delete. */
+    published: vi.fn(),
     onConnect: [] as Array<() => void>,
     onDisconnect: [] as Array<() => void>,
     user: {
@@ -65,6 +67,8 @@ vi.mock('$lib/connectionMonitor', () => ({
   onDisconnect: (cb: () => void) => h.onDisconnect.push(cb),
   isCurrentlyOnline: () => h.isOnline
 }));
+
+vi.mock('$lib/draftStore', () => ({ deletePublishedDraft: h.published }));
 
 /** Just enough IndexedDB for the queue: one store, requests that answer later. */
 function fakeIndexedDb() {
@@ -177,6 +181,7 @@ beforeEach(async () => {
   vi.spyOn(console, 'warn').mockImplementation(() => {});
   vi.spyOn(console, 'error').mockImplementation(() => {});
   h.records.clear();
+  h.published.mockClear();
   h.user.forgetSubscribers();
   h.isOnline = true;
   h.onConnect.length = 0;
@@ -651,5 +656,37 @@ describe('opening the page again', () => {
     held.clear();
     await tick(5000);
     expect(contents()).toEqual(['one', 'two']);
+  });
+});
+
+describe('a recipe published from a draft', () => {
+  const draft = { id: 'draft_1', updatedAt: 5 };
+  const publish = () => finish(queue.publishQueue.publishWithRetry(post('Soup'), 'all', draft));
+
+  it('the draft goes once a later try has sent it, not before', async () => {
+    signIn(alice, ALICE);
+    relaysWork = false;
+    expect(await publish()).toMatchObject({ queued: true });
+    expect(h.published).not.toHaveBeenCalled();
+    relaysWork = true;
+    await tick(60000);
+    expect(contents()).toEqual(['Soup']);
+    expect(h.published.mock.calls).toEqual([[draft]]);
+  });
+
+  it('the draft stays if it never goes out', async () => {
+    signIn(alice, ALICE);
+    relaysWork = false;
+    await publish();
+    await tick(10 * 60000);
+    expect(stored()).toMatchObject([{ status: 'failed' }]);
+    expect(h.published).not.toHaveBeenCalled();
+  });
+
+  it('sent on the first try: the page deletes it', async () => {
+    signIn(alice, ALICE);
+    expect(await publish()).toMatchObject({ success: true });
+    await tick(60000);
+    expect(h.published).not.toHaveBeenCalled();
   });
 });
