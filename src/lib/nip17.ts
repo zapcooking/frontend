@@ -113,6 +113,16 @@ async function getDMRelays(ndkInstance: NDK, pubkey: string): Promise<string[]> 
 }
 
 /**
+ * Whether this person has set up a NIP-17 inbox: a kind 10050 event with at
+ * least one usable relay. False when the lookup fails too. Don't use
+ * getRecipientRelays for this: it falls back to other relays.
+ */
+export async function hasDMInbox(ndkInstance: NDK, pubkey: string): Promise<boolean> {
+	const relays = await getDMRelays(ndkInstance, pubkey);
+	return relays.some((url) => /^wss?:\/\/./i.test(url.trim()));
+}
+
+/**
  * Fetch a user's read relays from their kind 10002 event (NIP-65 fallback).
  */
 async function getReadRelays(ndkInstance: NDK, pubkey: string): Promise<string[]> {
