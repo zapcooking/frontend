@@ -20,6 +20,7 @@
   import { stripTrackingParams } from '$lib/utils/stripTrackingParams';
   import { fetchAuthorContent } from '$lib/authorContent';
   import { fetchEventWithRelayHints } from '$lib/eventFetch';
+  import { openRecipe } from '$lib/openRecipe';
   import { resolveVanityShareUrl as resolveVanityShareUrlFor } from '$lib/vanityUrl';
   import { isBlockedFromReads, isBlockedReadsPointerClient } from '$lib/reads/moderationClient';
 
@@ -109,7 +110,7 @@
         // set (pool + the naddr's bech32 relay hints) routes around the
         // cold-start race where NDK's outbox tracker returns an empty
         // relay set for an unknown author and the REQ is never sent.
-        const e = await fetchEventWithRelayHints(
+        const publicCopy = fetchEventWithRelayHints(
           $ndk,
           {
             '#d': [b.identifier],
@@ -118,30 +119,40 @@
           },
           { hintRelayUrls: b.relays, timeoutMs: 10_000 }
         );
-        // The user may have navigated away while we fetched.
-        if ($page.params.naddr !== slug) return;
-        if (e) {
+        // Also called later if our relay's copy turns out to be newer.
+        const show = (e: NDKEvent) => {
+          // The user may have navigated away while we fetched.
+          if ($page.params.naddr !== slug) return;
+          event = null;
+          error = null;
+          loading = false;
           // Reject recipe-shaped events; anything else is treated as an article
           const hasRecipeTag = e.tags.some(
             (t: string[]) => t[0] === 't' && RECIPE_TAGS.includes(t[1]?.toLowerCase() || '')
           );
           const isRecipeShaped = typeof validateMarkdownTemplate(e.content) !== 'string';
           if (hasRecipeTag || isRecipeShaped) {
-            throw new Error('This is a recipe, not an article');
-          }
-          if (isBlockedFromReads(e)) {
-            blocked = true;
-            loading = false;
-            event = null;
+            error = 'This is a recipe, not an article';
             return;
           }
+          blocked = isBlockedFromReads(e);
+          if (blocked) return;
           event = e;
-          loading = false;
           // Premium share URL: zap.cooking/<handle>/<slug> when the author
           // has a handle that verifies back to their pubkey. Background —
           // the share modal falls back to a minted /s/ code until (or
           // unless) this resolves.
           void resolveVanityShareUrl(e);
+        };
+        const e = await openRecipe(
+          $ndk,
+          { kind: 30023, pubkey: b.pubkey, identifier: b.identifier },
+          publicCopy,
+          show
+        );
+        if ($page.params.naddr !== slug) return;
+        if (e) {
+          show(e);
         } else {
           loading = false;
           error = 'Article not found';

@@ -1,12 +1,12 @@
-// Browser check: recipes that only our own relay (feed.zap.cooking) has open from
-// their link, signed out, and deleted or blocked ones don't come back.
+// Browser check: recipes and articles that only our own relay (feed.zap.cooking) has
+// open from their link, signed out, and deleted or blocked ones don't come back.
 //
 //   pnpm build && pnpm preview --port 4173 --host 127.0.0.1
 //   PLAYWRIGHT_MODULE=/path/to/playwright-core/index.mjs node scripts/qa/own-relay-recipes/demo.mjs
 //   # another host: QA_URL=https://…   Safari's engine: BROWSER=webkit
 //
-// Most steps use faked relays. The last ones read two real recipes from the real
-// relays; anything the page tries to publish there is dropped, and fails the step.
+// Most steps use faked relays. The last ones read real recipes and articles from the
+// real relays; anything the page tries to publish there is dropped, and fails the step.
 import { finalizeEvent, generateSecretKey, getPublicKey, nip19 } from 'nostr-tools';
 
 const playwright = await import(process.env.PLAYWRIGHT_MODULE || 'playwright');
@@ -39,6 +39,16 @@ const recipe = (title, secondsAgo = 500) =>
 const CAKE = recipe('Ours Only Cake');
 const naddr = nip19.naddrEncode({ kind: 30023, pubkey, identifier: 'qa-cake' });
 const coordinate = `30023:${pubkey}:qa-cake`;
+const article = (title, secondsAgo = 500, content = 'Salt first, then wait a day.') =>
+  sign(
+    30023,
+    secondsAgo,
+    [
+      ['d', 'qa-cake'],
+      ['title', title]
+    ],
+    content
+  );
 
 const matches = (e, f) =>
   (!f.kinds || f.kinds.includes(e.kind)) &&
@@ -231,6 +241,66 @@ const steps = [
       await says(page, 'Recipe not found');
     }
   ],
+  [
+    '/reads/ opens an article only our relay has',
+    { relays: { [OURS]: [article('Ours Only Article')] } },
+    async (page) => {
+      await page.goto(`${BASE}/reads/${naddr}`);
+      await title(page, 'Ours Only Article');
+    }
+  ],
+  [
+    '/reads/ shows the newer version our relay has',
+    { relays: { [PUBLIC]: [article('Old Article', 900)], [OURS]: [article('New Article', 100)] } },
+    async (page) => {
+      await page.goto(`${BASE}/reads/${naddr}`);
+      await title(page, 'New Article');
+    }
+  ],
+  [
+    "/reads/ doesn't bring back a deleted article",
+    {
+      relays: { [PUBLIC]: [sign(5, 100, [['a', coordinate]])], [OURS]: [article('Gone Article')] }
+    },
+    async (page) => {
+      await page.goto(`${BASE}/reads/${naddr}`);
+      await says(page, 'Article not found');
+    }
+  ],
+  [
+    '/reads/ says so when one was replaced by "deleted"',
+    {
+      relays: {
+        [PUBLIC]: [article('Old Article', 900)],
+        [OURS]: [article('Gone Article', 100, '')]
+      }
+    },
+    async (page) => {
+      await page.goto(`${BASE}/reads/${naddr}`);
+      await says(page, 'Article Deleted');
+    }
+  ],
+  [
+    '/reads/ keeps a blocked author hidden',
+    { relays: { [OURS]: [article('Blocked Article')] }, blocked: [pubkey] },
+    async (page) => {
+      await page.goto(`${BASE}/reads/${naddr}`);
+      await page
+        .getByText(/Content unavailable|Article not found/i)
+        .first()
+        .waitFor();
+      await page.waitForTimeout(3000);
+      if (await page.getByText('Blocked Article').count()) throw new Error('shown');
+    }
+  ],
+  [
+    "/reads/ doesn't show a recipe from our relay",
+    only,
+    async (page) => {
+      await page.goto(`${BASE}/reads/${naddr}`);
+      await says(page, 'This is a recipe, not an article');
+    }
+  ],
   ...[
     ['Flour Tortillas', '7308f407ffd809eb11a85433c06d73f82cadf64df27883676c2412b094057dcf'],
     ['Plum Cake', '9cba2871b9a447946b3e96c5a9318827769a2dd8e96309c426892e60c025276c']
@@ -245,7 +315,27 @@ const steps = [
         await title(page, name);
       }
     ]);
-  })
+  }),
+  ...[
+    [
+      'Dark Chocolate Under Fire',
+      'kKO3pftIabtgEQ8pLaYcY',
+      'c69b71dc564fdc350acddff929f25d7202ac1470c87488608bd6d98e426ba763'
+    ],
+    [
+      'Paleo-Friendly Jerky Recipe',
+      'Paleo-Friendly-Jerky-Recipe-61r5ez',
+      '0c9e5e17fbdf555ef41daf3c3a196749c848f9c791966f30fae5e4c0480e870b'
+    ]
+  ].map(([name, identifier, author]) => [
+    `real relays, /reads/: ${name}`,
+    {},
+    async (page) => {
+      const link = nip19.naddrEncode({ kind: 30023, pubkey: author, identifier });
+      await page.goto(`${BASE}/reads/${link}`);
+      await title(page, name);
+    }
+  ])
 ];
 while (steps.length) await Promise.all(steps.splice(0, 6).map((s) => step(...s)));
 

@@ -2,7 +2,8 @@
  * Our own relay's copy of a recipe, for the recipes public relays don't have.
  *
  * About one in five recipes on feed.zap.cooking isn't on any relay the app
- * reads by default, so opening its link said "Recipe not found".
+ * reads by default, so opening its link said "Recipe not found". Articles have
+ * the same gap and use this too.
  *
  * - Read over its own socket, never through NDK's pool: a relay added there
  *   stays for 30 seconds and receives whatever is published meanwhile.
