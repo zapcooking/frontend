@@ -234,6 +234,14 @@ interface Stored {
   /** Hash and size of what the server serves, if it says. */
   hash?: string;
   size?: number;
+  type?: string;
+}
+
+/** What the server serves, which can differ: nostr.build turns a MOV into an MP4. */
+export function servedType({ url, type }: Stored, sent: string): string {
+  if (/^video\/[\w.+-]+$/i.test(type ?? '')) return type!.toLowerCase();
+  const ending = /\.(mp4|mov)$/i.exec(new URL(url).pathname)?.[1].toLowerCase();
+  return ending ? (ending === 'mp4' ? 'video/mp4' : 'video/quicktime') : sent;
 }
 
 async function toBlossom(
@@ -254,7 +262,7 @@ async function toBlossom(
   );
   const url = `${server}/upload`;
   const answer = await sendFile('PUT', url, file, { ...auth, 'Content-Type': file.type }, sending);
-  return { url: answer?.url, hash: answer?.sha256, size: answer?.size };
+  return { url: answer?.url, hash: answer?.sha256, size: answer?.size, type: answer?.type };
 }
 
 async function toNostrBuild(ndk: NDK, file: File, sending: Sending): Promise<Stored> {
@@ -276,7 +284,7 @@ async function toNostrBuild(ndk: NDK, file: File, sending: Sending): Promise<Sto
     return attempt();
   });
   const stored = answer?.data?.[0];
-  return { url: stored?.url, hash: stored?.sha256, size: stored?.size };
+  return { url: stored?.url, hash: stored?.sha256, size: stored?.size, type: stored?.mime };
 }
 
 /** Upload a prepared video, then a poster. A poster that fails is left out. */
@@ -307,7 +315,7 @@ export async function uploadBite(
 
   return {
     url: stored.url,
-    mime: file.type,
+    mime: servedType(stored, file.type),
     size: typeof stored.size === 'number' && stored.size > 0 ? stored.size : file.size,
     duration: video.duration,
     dim: video.dim,

@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { PROBLEMS, prepareVideo, sendFile, type Problem } from './upload';
+import { PROBLEMS, prepareVideo, sendFile, servedType, type Problem } from './upload';
 
 vi.mock('$lib/blossomUpload', () => ({ fetchBlossomServers: async () => [] }));
 vi.mock('$lib/mediaUpload', () => ({ uploadImage: async () => '' }));
@@ -76,6 +76,17 @@ describe('checking a video before anything is uploaded', () => {
     expect((await prepareVideo(asFile(lasting(0)), async () => 9)).duration).toBe(9);
     await expect(prepareVideo(asFile(lasting(0)), async () => 90)).rejects.toThrow(PROBLEMS.length);
   });
+});
+
+it('says what type the server serves, not what was sent', () => {
+  const sent = 'video/quicktime';
+  const at = (url: string, type?: string) =>
+    servedType({ url: `https://v.example/${url}`, type }, sent);
+  expect(at('a.mp4')).toBe('video/mp4');
+  expect(at('a.mov')).toBe('video/quicktime');
+  expect(at('a', 'video/mp4')).toBe('video/mp4');
+  expect(at('a.mp4', 'video')).toBe('video/mp4');
+  expect(at('a')).toBe(sent);
 });
 
 describe('sending', () => {
