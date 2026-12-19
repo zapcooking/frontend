@@ -3,7 +3,7 @@
  *
  * GET /api/nip05/name?pubkey=<hex> -> { name: string | null }
  *
- * 503, not cached, when Pantry can't say. 429 for a visitor who asks about many
+ * 503, not cached, when Pantry can't say or the request can't be counted. 429 for a visitor who asks about many
  * accounts, so members' names can't be collected with a script. Only lookups that go
  * to Pantry count. Share links fall back to the ordinary short link.
  */
@@ -11,7 +11,13 @@
 import { json, type RequestHandler } from '@sveltejs/kit';
 import { env } from '$env/dynamic/private';
 import { knownName, lookupName } from '$lib/handleDirectory.server';
-import { checkPerIpRateLimit } from '$lib/ipRateLimit.server';
+import { countRequest } from '$lib/rateCounter.server';
+
+const unavailable = () =>
+  json(
+    { error: "Names can't be checked right now" },
+    { status: 503, headers: { 'Cache-Control': 'no-store' } }
+  );
 
 export const GET: RequestHandler = async ({ url, platform, getClientAddress }) => {
   const pubkey = url.searchParams.get('pubkey')?.toLowerCase() ?? '';
@@ -25,25 +31,21 @@ export const GET: RequestHandler = async ({ url, platform, getClientAddress }) =
     } catch {
       // No client address in some runtimes: they share one allowance.
     }
-    const rate = await checkPerIpRateLimit(platform?.env?.NOURISH_FLAGS, {
+    const refused = await countRequest(platform?.env?.SCHEDULER_DB, {
       ip,
       scope: 'nip05-name',
       perHour: 60,
       perDay: 200
     });
-    if (rate.limited) {
-      return json(rate.body, {
+    if (refused === 'unavailable') return unavailable();
+    if (refused) {
+      return json(refused, {
         status: 429,
-        headers: { 'Cache-Control': 'no-store', 'Retry-After': String(rate.body.retryAfter) }
+        headers: { 'Cache-Control': 'no-store', 'Retry-After': String(refused.retryAfter) }
       });
     }
   }
   const found = await lookupName(pubkey, platform?.env?.RELAY_API_SECRET || env.RELAY_API_SECRET);
-  if (!found.ok) {
-    return json(
-      { error: "Names can't be checked right now" },
-      { status: 503, headers: { 'Cache-Control': 'no-store' } }
-    );
-  }
+  if (!found.ok) return unavailable();
   return json({ name: found.value }, { headers: { 'Cache-Control': 'public, max-age=60' } });
 };

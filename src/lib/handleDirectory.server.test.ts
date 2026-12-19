@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { env } from '../test/envMock';
+import { createRateDatabase } from '../test/rateDatabase';
 import {
   STATIC_NAMES,
   lookupName,
@@ -40,11 +41,7 @@ const fetchMock = vi.fn(async (input: string, init?: RequestInit) => {
 });
 
 let visitor: string;
-let counts: Map<string, string>;
-const kv = {
-  get: async (key: string) => counts.get(key) ?? null,
-  put: async (key: string, value: string) => void counts.set(key, value)
-};
+let counts: ReturnType<typeof createRateDatabase> | undefined;
 
 const none = { ok: true, value: null };
 const ask = (query: string) =>
@@ -52,7 +49,7 @@ const ask = (query: string) =>
 const askName = (pubkey: string) =>
   nameOf({
     url: new URL(`https://zap.cooking/api/nip05/name?pubkey=${pubkey}`),
-    platform: { env: { NOURISH_FLAGS: kv } },
+    platform: { env: { SCHEDULER_DB: counts } },
     getClientAddress: () => visitor
   } as never);
 
@@ -62,7 +59,7 @@ beforeEach(() => {
   resetHandleDirectoryForTests();
   members = { alice: ALICE };
   visitor = '192.0.2.1';
-  counts = new Map();
+  counts = createRateDatabase();
   down = false;
   env.RELAY_API_SECRET = SECRET;
   fetchMock.mockClear();
@@ -216,6 +213,21 @@ describe('GET /api/nip05/name', () => {
 
       visitor = '192.0.2.2';
       expect((await askName(ALICE)).status).toBe(200);
+    });
+
+    it('stops after 60 when they ask 500 at once', async () => {
+      const all = await Promise.all(Array.from({ length: 500 }, (_, i) => askName(account(i))));
+      expect(all.filter((res) => res.status === 200)).toHaveLength(60);
+      expect(all.filter((res) => res.status === 429)).toHaveLength(440);
+      expect(fetchMock).toHaveBeenCalledTimes(60);
+    });
+
+    it('asks nobody when it cannot count', async () => {
+      counts = undefined;
+      const res = await askName(ALICE);
+      expect(res.status).toBe(503);
+      expect(res.headers.get('Cache-Control')).toBe('no-store');
+      expect(fetchMock).not.toHaveBeenCalled();
     });
 
     it('stops after 200 in a day', async () => {

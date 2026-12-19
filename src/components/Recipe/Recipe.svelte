@@ -89,7 +89,6 @@
   import { resolveScore } from '$lib/nourish/scoreResolver';
   import { NOURISH_PROMPT_VERSION } from '$lib/nourish/types';
   import { membershipStatusMap, queueMembershipLookup, type MembershipStatus } from '$lib/stores/membershipStatus';
-  import { resolveVanityShareUrl } from '$lib/vanityUrl';
   import ReportArticleModal from '../reads/ReportArticleModal.svelte';
   import MediaLightbox from '../MediaLightbox.svelte';
   import { proseImageLightbox, proseImageUrls } from '$lib/proseImageLightbox';
@@ -309,15 +308,6 @@
 
   // Construct the canonical recipe URL for sharing (uses short /r/ format)
   $: shareUrl = buildCanonicalRecipeShareUrl(computedNaddr);
-
-  // Premium vanity URL (zap.cooking/<handle>/<slug>) when the author has a
-  // verified handle — preferred by the share modal over the /r/ short URL.
-  let vanityShareUrl = '';
-  $: if (browser && event.pubkey && event.replaceableDTag()) {
-    resolveVanityShareUrl(event.pubkey, event.replaceableDTag()).then((url) => {
-      vanityShareUrl = url;
-    });
-  }
 
   // Get recipe title and image for sharing
   $: recipeTitle =
@@ -699,7 +689,7 @@
 <ShareModal
   bind:open={shareModal}
   url={shareUrl}
-  vanityUrl={vanityShareUrl}
+  post={{ pubkey: event.pubkey, identifier: event.replaceableDTag() }}
   title={recipeTitle}
   imageUrl={recipeImage}
 />
