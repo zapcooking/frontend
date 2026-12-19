@@ -807,17 +807,24 @@
         </label>
       </div>
 
-      <label class="flex flex-col gap-1 text-sm">
-        <span class="font-medium" style="color: var(--color-text-primary);"
-          >Ingredients to avoid</span
-        >
-        <input
-          type="text"
-          bind:value={excludeText}
-          placeholder="e.g. shellfish, peanuts"
-          class="input w-full"
-        />
-      </label>
+      <div class="flex flex-col gap-1 text-sm">
+        <label class="flex flex-col gap-1">
+          <span class="font-medium" style="color: var(--color-text-primary);"
+            >Ingredients to avoid</span
+          >
+          <input
+            type="text"
+            bind:value={excludeText}
+            placeholder="e.g. mushrooms, olives"
+            aria-describedby="cheffy-plan-allergy-warning"
+            class="input w-full"
+          />
+        </label>
+        <!-- The filter only matches the words typed, so this must stay visible. -->
+        <p id="cheffy-plan-allergy-warning" class="text-caption">
+          Cheffy can miss things. If you have an allergy, check every recipe yourself.
+        </p>
+      </div>
 
       <label class="flex flex-col gap-1 text-sm">
         <span class="font-medium" style="color: var(--color-text-primary);">Anything else?</span>
