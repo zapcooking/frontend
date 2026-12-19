@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { finalizeEvent, generateSecretKey, getPublicKey, nip19 } from 'nostr-tools';
 
 // Link preview cards: our relay's copy is used when public relays have none.
@@ -96,7 +96,92 @@ it('a public copy is used without waiting for our relay', async () => {
   expect((await fetchRecipeEventForOg(link))?.tags).toContainEqual(['title', 'Public Plum Cake']);
 });
 
-it('article cards are unchanged: our relay is not asked', async () => {
-  expect(await resolveReadsOgMeta(link)).toBe(FALLBACK_ARTICLE_OG);
-  expect(h.collect).not.toHaveBeenCalled();
+describe('an article only our relay has', () => {
+  it('gets its own card', async () => {
+    expect((await resolveReadsOgMeta(link)).ogTitle).toContain('Plum Cake');
+  });
+
+  it('gets the plain card if its author deleted it', async () => {
+    publicRelays = [signed(5, 200, [['a', `30023:${pubkey}:plum-cake`]])];
+    expect(await resolveReadsOgMeta(link)).toBe(FALLBACK_ARTICLE_OG);
+  });
+
+  it('gets the plain card if we block its author, or a word in it', async () => {
+    const author = { ...DEFAULT_READS_MODERATION, blockedPubkeys: [pubkey] };
+    expect(await resolveReadsOgMeta(link, author)).toBe(FALLBACK_ARTICLE_OG);
+    const word = { ...DEFAULT_READS_MODERATION, denylist: ['plums'] };
+    expect(await resolveReadsOgMeta(link, word)).toBe(FALLBACK_ARTICLE_OG);
+  });
+});
+
+describe('when the 4 seconds run out', () => {
+  beforeEach(() => void vi.useFakeTimers());
+  afterEach(() => void vi.useRealTimers());
+
+  const after = <T>(ms: number, value: T) =>
+    new Promise<T>((resolve) => setTimeout(() => resolve(value), ms));
+  const settle = async <T>(card: Promise<T>) => {
+    let done = false;
+    void card.then(() => (done = true));
+    await vi.advanceTimersByTimeAsync(3999);
+    expect(done).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(done).toBe(true);
+    return card;
+  };
+  /** Ours is newer, and one public relay never answers the deletion check. */
+  const slowCheck = () => {
+    const answer = h.collect.getMockImplementation()!;
+    h.collect.mockImplementation(async (url: string, subs: object, opts: { timeoutMs: number }) => {
+      if (url !== 'wss://nos.lol') return answer(url, subs);
+      const none = Object.fromEntries(Object.keys(subs).map((k) => [k, []]));
+      return after(opts.timeoutMs, { events: none, done: {}, closed: {} });
+    });
+  };
+  const older = (dTag = 'plum-cake') => ({
+    ...plum,
+    created_at: 50,
+    tags: [
+      ['d', dTag],
+      ['title', 'Older Plum Cake']
+    ]
+  });
+
+  for (const [what, resolve] of [
+    ['recipe', resolveRecipeOgMeta],
+    ['article', resolveReadsOgMeta]
+  ] as const) {
+    it(`a ${what} already found on a public relay is used`, async () => {
+      slowCheck();
+      h.race.mockImplementation(() => after(2500, older()));
+      expect((await settle(resolve(link))).ogTitle).toContain('Older Plum Cake');
+    });
+  }
+
+  it('the newer copy is still used when its check finishes in time', async () => {
+    slowCheck();
+    h.race.mockImplementation(() => after(1500, older()));
+    const card = resolveRecipeOgMeta(link);
+    await vi.advanceTimersByTimeAsync(3500);
+    const { ogTitle } = await card;
+    expect(ogTitle).toContain('Plum Cake');
+    expect(ogTitle).not.toContain('Older');
+  });
+
+  it('gets the plain card if nothing was found', async () => {
+    h.race.mockImplementation(() => new Promise(() => {}));
+    h.collect.mockImplementation(() => new Promise(() => {}));
+    expect(await settle(resolveRecipeOgMeta(link))).toBe(FALLBACK_RECIPE_OG);
+  });
+
+  it('a public copy we hide or block still gets the plain card', async () => {
+    slowCheck();
+    h.race.mockImplementation((f: { ids?: string[] }) =>
+      f.ids ? after(100, null) : after(2500, older(`${HIDDEN_RECIPE_DTAG_PREFIXES[0]}x`))
+    );
+    expect(await settle(resolveRecipeOgMeta(plum.id))).toBe(FALLBACK_RECIPE_OG);
+    h.race.mockImplementation(() => after(2500, older()));
+    const lists = { ...DEFAULT_READS_MODERATION, denylist: ['older plum'] };
+    expect(await settle(resolveReadsOgMeta(link, lists))).toBe(FALLBACK_ARTICLE_OG);
+  });
 });

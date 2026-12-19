@@ -1,6 +1,6 @@
 /**
- * Opening a recipe in the browser: the fetch the page already makes, plus our
- * own relay's copy (see ownRelayRecipe.ts), with the recipes we block left out.
+ * Opening a recipe or article in the browser: the fetch the page already makes,
+ * plus our own relay's copy (see ownRelayRecipe.ts), with what we block left out.
  */
 import type NDK from '@nostr-dev-kit/ndk';
 import { NDKEvent } from '@nostr-dev-kit/ndk';
