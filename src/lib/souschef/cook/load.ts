@@ -12,6 +12,7 @@ import { parseCoordinate } from '$lib/coordinate';
 import { isHiddenRecipeCoordinate } from '$lib/consts';
 import { isRecipeLike } from '$lib/addressRoute';
 import { fetchEventWithRelayHints } from '$lib/eventFetch';
+import { openRecipe } from '$lib/openRecipe';
 import { getNourishCache } from '$lib/nourish/cache';
 import { ensurePantryRelaySet } from '$lib/nourish/nourishDiscovery';
 import { buildNourishDTag, computeContentHash, parseNourishEvent } from '$lib/nourish/nourishRelay';
@@ -82,7 +83,12 @@ export async function loadRecipeForCooking(
 
 export function recipeLoadDeps(ndk: NDK): RecipeLoadDeps {
   return {
-    fetchRecipe: (filter) => fetchEventWithRelayHints(ndk, filter, { timeoutMs: 10_000 })
+    fetchRecipe: (filter) =>
+      openRecipe(
+        ndk,
+        { kind: filter.kinds[0], pubkey: filter.authors[0], identifier: filter['#d'][0] },
+        fetchEventWithRelayHints(ndk, filter, { timeoutMs: 10_000 })
+      )
   };
 }
 

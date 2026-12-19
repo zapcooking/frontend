@@ -15,6 +15,7 @@
 import { nip19 } from 'nostr-tools';
 import { raceRelays } from './recipePackOg.server';
 import { GATED_RECIPE_KIND, isHiddenRecipeCoordinate, isHiddenRecipeEvent } from './consts';
+import { ownRelayAddressOf, withOwnRelayCopy, type RecipeAddress } from './ownRelayRecipe';
 import type { OgEventLike } from './recipeOgMeta';
 
 /** Hard ceiling on the whole resolve so a wedged relay can never delay the
@@ -35,7 +36,17 @@ function toOgEvent(evt: unknown): OgEventLike | null {
   };
 }
 
-async function resolveEvent(slug: string): Promise<OgEventLike | null> {
+/** Public relays, plus our own for the recipes they don't have. */
+const fetchAddress = (address: RecipeAddress, ownRelay: boolean) => {
+  const publicCopy = raceRelays({
+    kinds: [address.kind],
+    authors: [address.pubkey],
+    '#d': [address.identifier]
+  });
+  return ownRelay ? withOwnRelayCopy(publicCopy, address, { wrap: (e) => e }) : publicCopy;
+};
+
+async function resolveEvent(slug: string, ownRelay: boolean): Promise<OgEventLike | null> {
   if (slug.startsWith('naddr1')) {
     let decoded;
     try {
@@ -51,17 +62,17 @@ async function resolveEvent(slug: string): Promise<OgEventLike | null> {
     const recipeKind = pointer.kind === GATED_RECIPE_KIND ? GATED_RECIPE_KIND : 30023;
     // Hidden recipes get no OG card — skip the relay race entirely.
     if (isHiddenRecipeCoordinate(recipeKind, pointer.pubkey, pointer.identifier)) return null;
-    const evt = await raceRelays({
-      kinds: [recipeKind],
-      authors: [pointer.pubkey],
-      '#d': [pointer.identifier]
-    });
-    return toOgEvent(evt);
+    const { pubkey, identifier } = pointer;
+    return toOgEvent(await fetchAddress({ kind: recipeKind, pubkey, identifier }, ownRelay));
   }
 
   // Raw hex event id.
   if (!/^[0-9a-f]{64}$/i.test(slug)) return null;
-  const evt = await raceRelays({ ids: [slug] });
+  let evt = await raceRelays({ ids: [slug] });
+  if (!evt && ownRelay) {
+    const address = await ownRelayAddressOf(slug, [30023, GATED_RECIPE_KIND]);
+    if (address) evt = await fetchAddress(address, true);
+  }
   const ogEvent = toOgEvent(evt);
   if (ogEvent && isHiddenRecipeEvent(ogEvent)) return null;
   return ogEvent;
@@ -72,12 +83,15 @@ async function resolveEvent(slug: string): Promise<OgEventLike | null> {
  * RESOLVE_TIMEOUT_MS — returns null on decode failure, timeout, or not-found,
  * letting the caller emit safe fallback meta.
  */
-export async function fetchRecipeEventForOg(slug: string): Promise<OgEventLike | null> {
+export async function fetchRecipeEventForOg(
+  slug: string,
+  { ownRelay = true }: { ownRelay?: boolean } = {}
+): Promise<OgEventLike | null> {
   try {
     const timeout = new Promise<null>((resolve) =>
       setTimeout(() => resolve(null), RESOLVE_TIMEOUT_MS)
     );
-    return await Promise.race([resolveEvent(slug), timeout]);
+    return await Promise.race([resolveEvent(slug, ownRelay), timeout]);
   } catch {
     return null;
   }

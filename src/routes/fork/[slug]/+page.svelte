@@ -19,6 +19,8 @@
   import MarkdownEditor from '../../../components/MarkdownEditor.svelte';
   import { RECIPE_TAG_PREFIX_NEW, RECIPE_TAG_PREFIX_LEGACY } from '$lib/consts';
   import { publishQueue } from '$lib/publishQueue';
+  import { openRecipe } from '$lib/openRecipe';
+  import { ownRelayAddressOf } from '$lib/ownRelayRecipe';
 
   let currentSlug = '';
 
@@ -63,11 +65,18 @@
       if (decoded.type !== 'naddr') return;
       const b = decoded.data;
       identifier = b.identifier;
-      let e = await $ndk.fetchEvent({
+      const publicCopy = $ndk.fetchEvent({
         '#d': [b.identifier],
         authors: [b.pubkey],
         kinds: [30023]
       });
+      // No later, newer copy here: it would replace what the cook has typed.
+      const e = await openRecipe(
+        $ndk,
+        { kind: 30023, pubkey: b.pubkey, identifier: b.identifier },
+        publicCopy
+      );
+      if ($page.params.slug !== slug) return;
       if (e) {
         event = e;
       }
@@ -83,6 +92,13 @@
             pubkey: e.author.hexpubkey
           });
           goto(`/fork/${c}`);
+        }
+      } else {
+        const address = await ownRelayAddressOf(slug, [30023]);
+        if ($page.params.slug !== slug) return;
+        if (address) {
+          goto(`/fork/${nip19.naddrEncode(address)}`, { replaceState: true });
+          return;
         }
       }
     }

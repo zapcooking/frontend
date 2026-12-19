@@ -7,6 +7,7 @@
 import type NDK from '@nostr-dev-kit/ndk';
 import type { NDKEvent } from '@nostr-dev-kit/ndk';
 import { fetchEventWithRelayHints } from '$lib/eventFetch';
+import { openRecipe } from '$lib/openRecipe';
 import type { RecipeCard } from './goLive';
 import { isHiddenRecipeCoordinate, isHiddenRecipeEvent } from '$lib/consts';
 
@@ -34,10 +35,14 @@ export function fetchRecipeEvent(ndk: NDK, a: string | null | undefined): Promis
   const key = `${parsed.kind}:${parsed.pubkey}:${parsed.d}`;
   let pending = cache.get(key);
   if (!pending) {
-    pending = fetchEventWithRelayHints(
+    pending = openRecipe(
       ndk,
-      { kinds: [parsed.kind], authors: [parsed.pubkey], '#d': [parsed.d] },
-      { timeoutMs: TIMEOUT_MS }
+      { kind: parsed.kind, pubkey: parsed.pubkey, identifier: parsed.d },
+      fetchEventWithRelayHints(
+        ndk,
+        { kinds: [parsed.kind], authors: [parsed.pubkey], '#d': [parsed.d] },
+        { timeoutMs: TIMEOUT_MS }
+      )
     )
       .then((e) => (e && !isHiddenRecipeEvent(e) ? e : null))
       .catch(() => null);
