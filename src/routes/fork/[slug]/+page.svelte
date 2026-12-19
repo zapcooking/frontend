@@ -1,7 +1,7 @@
 <script lang="ts">
   import TagsComboBox from '../../../components/TagsComboBox.svelte';
   import { ndk, userPublickey } from '$lib/nostr';
-  import { createMarkdown, validateMarkdownTemplate } from '$lib/parser';
+  import { createMarkdown, parseMarkdownForEditing, validateMarkdownTemplate } from '$lib/parser';
   import { NDKEvent } from '@nostr-dev-kit/ndk';
   import { buildImetaTagWithAlt, imetaAltByUrl, imetaTagsByUrl, withImetaAlt } from '$lib/feed/imeta';
   import { type recipeTagSimple, isHiddenRecipeEvent } from '$lib/consts';
@@ -105,10 +105,11 @@
         pubkey: event.pubkey,
         identifier: event.tagValue('d') ?? ''
       });
-      const va = validateMarkdownTemplate(event.content);
-      if (typeof va == 'string') {
-        resultMessage = `Error loading event to fork, error message: ${va}`;
-      } else if (va) {
+      const problem = validateMarkdownTemplate(event.content);
+      if (typeof problem == 'string') {
+        resultMessage = `Error loading event to fork, error message: ${problem}`;
+      } else {
+        const va = parseMarkdownForEditing(event.content, { keepEveryLine: true });
         let titleTagValue = event.tags.find((e) => e[0] == 'title')?.[1];
         if (titleTagValue) title = titleTagValue;
         let summaryTagValue = event.tags.find((e) => e[0] == 'summary')?.[1];
