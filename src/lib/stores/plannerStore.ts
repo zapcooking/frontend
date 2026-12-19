@@ -10,7 +10,9 @@
  * - Weeks carry the service's discriminated result end-to-end: an
  *   'ok' week (possibly an empty plan) is NEVER conflated with a
  *   'decrypt-failed' week — the UI must be able to render "couldn't
- *   unlock this week".
+ *   unlock this week". Nor with a 'load-failed' one: a week is empty
+ *   only when relays confirm there's no plan for it. A save replaces
+ *   the whole week, so editing one that didn't load would erase it.
  * - Navigation loads the visible week plus both neighbors in ONE
  *   multi-value #d fetch (the shared decrypt queue serializes signer
  *   popups; batching avoids a popup per navigation step). Loaded
@@ -43,11 +45,15 @@ import { createSaveTracker } from './saveTracker';
 
 export type PlannerWeekState =
   | { status: 'ok'; plan: MealPlan; readOnly: boolean }
-  | { status: 'decrypt-failed'; error: string };
+  | { status: 'decrypt-failed'; error: string }
+  /** Relays didn't say whether there's a plan. Can't be edited or synced. */
+  | { status: 'load-failed' };
 
 export interface PlannerStoreState {
   /** Loaded weeks keyed by weekId. An absent key = not loaded yet. */
   weeks: Record<string, PlannerWeekState>;
+  /** Weeks on screen whose last refresh failed, so they may be out of date. */
+  staleWeeks: string[];
   currentWeekId: string;
   loading: boolean;
   initialized: boolean;
@@ -61,6 +67,7 @@ const SAVE_DEBOUNCE_MS = 2000;
 function createPlannerStore() {
   const { subscribe, set, update } = writable<PlannerStoreState>({
     weeks: {},
+    staleWeeks: [],
     currentWeekId: browser ? currentWeekId() : '1970-W01',
     loading: false,
     initialized: false,
@@ -74,6 +81,8 @@ function createPlannerStore() {
   const pendingSaves = new Set<string>();
   let pubkeyUnsubscribe: (() => void) | null = null;
   const tracker = createSaveTracker();
+  /** Goes up when the store is cleared, so a load for the last account is dropped. */
+  let generation = 0;
 
   function scheduleSave(weekId: string): void {
     tracker.edited(weekId);
@@ -97,6 +106,9 @@ function createPlannerStore() {
       return;
     }
 
+    const startedIn = generation;
+    // Weeks are cleared when the account changes, so these belong to this one.
+    const pubkey = get(userPublickey);
     pendingSaves.add(weekId);
     update((s) => ({ ...s, saving: true }));
 
@@ -106,23 +118,24 @@ function createPlannerStore() {
       if (weekState?.status === 'ok' && !weekState.readOnly) {
         await tracker.run(weekId, async () => {
           // With Dinner changes on, a save is always dated after the version it replaces.
-          const event = get(dinnerChangesFlag)
-            ? await saveMealPlan(weekState.plan, { after: tracker.version(weekId) })
-            : await saveMealPlan(weekState.plan);
+          const after = get(dinnerChangesFlag) ? tracker.version(weekId) : undefined;
+          const event = await saveMealPlan(weekState.plan, { pubkey, after });
           return event?.created_at;
         });
+        if (startedIn !== generation) return;
         update((s) => ({ ...s, lastSaved: Date.now(), error: null }));
         console.log('[PlannerStore] Week saved:', weekId);
       }
     } catch (error) {
       console.error('[PlannerStore] Failed to save week:', error);
+      if (startedIn !== generation) return;
       update((s) => ({
         ...s,
         error: error instanceof Error ? error.message : 'Failed to save meal plan'
       }));
     } finally {
-      pendingSaves.delete(weekId);
-      if (pendingSaves.size === 0) {
+      if (startedIn === generation) pendingSaves.delete(weekId);
+      if (startedIn === generation && pendingSaves.size === 0) {
         update((s) => ({ ...s, saving: false }));
       }
     }
@@ -147,7 +160,10 @@ function createPlannerStore() {
   async function loadWeeks(weekIds: string[], force = false): Promise<void> {
     const state = get({ subscribe });
     const targets = weekIds
-      .filter((w) => isValidWeekId(w) && (force || state.weeks[w] === undefined))
+      .filter((w) => {
+        const week = state.weeks[w];
+        return isValidWeekId(w) && (force || !week || week.status === 'load-failed');
+      })
       // Never clobber a week with unsaved local edits: a force-refetch
       // racing the 2s debounce would replace the edited plan with the
       // relay state (possibly absent), and the pending save would then
@@ -155,40 +171,71 @@ function createPlannerStore() {
       .filter((w) => !saveTimers.has(w) && !pendingSaves.has(w));
     if (targets.length === 0) return;
 
+    const startedIn = generation;
     update((s) => ({ ...s, loading: true }));
-    try {
-      const before = new Map(targets.map((w) => [w, tracker.adoptions(w)]));
-      const results = await fetchMealPlans(targets);
-      update((s) => {
-        const weeks = { ...s.weeks };
-        for (const weekId of targets) {
-          const fetchedAt = results.get(weekId)?.event?.created_at ?? 0;
-          // Dinner changes put a newer version in place, maybe while this fetch was under way.
-          if (
-            tracker.adoptions(weekId) !== before.get(weekId) ||
-            (tracker.adoptions(weekId) > 0 && fetchedAt < tracker.version(weekId))
-          ) {
-            continue;
-          }
-          tracker.sawVersion(weekId, fetchedAt);
-          weeks[weekId] = toWeekState(weekId, results.get(weekId));
-        }
-        return { ...s, weeks, error: null };
-      });
-    } catch (error) {
+    const before = new Map(targets.map((w) => [w, tracker.adoptions(w)]));
+    const results = await fetchMealPlans(targets).catch((error) => {
       console.error('[PlannerStore] Failed to load weeks:', error);
-      update((s) => ({
+      return new Map<string, MealPlanFetchResult>(
+        targets.map((w) => [w, { status: 'unavailable', weekId: w }])
+      );
+    });
+    // Signed out, or switched account.
+    if (startedIn !== generation) return;
+
+    update((s) => {
+      const weeks = { ...s.weeks };
+      const staleWeeks = new Set(s.staleWeeks);
+      for (const weekId of targets) {
+        const result = results.get(weekId);
+        const fetchedAt = result?.event?.created_at ?? 0;
+        const onScreen = weeks[weekId];
+        staleWeeks.delete(weekId);
+        // Dinner changes put a newer version in place, maybe while this fetch was under way.
+        if (
+          tracker.adoptions(weekId) !== before.get(weekId) ||
+          (tracker.adoptions(weekId) > 0 && fetchedAt < tracker.version(weekId))
+        ) {
+          continue;
+        }
+        // Edited while this fetch was under way.
+        if (tracker.isDirty(weekId)) continue;
+        // Keep what's here when relays didn't answer, or sent an older version.
+        if (result?.status === 'unavailable') {
+          if (onScreen && onScreen.status !== 'load-failed') staleWeeks.add(weekId);
+          else weeks[weekId] = { status: 'load-failed' };
+          continue;
+        }
+        if (onScreen && fetchedAt < tracker.version(weekId)) continue;
+        // The same version that's on screen, only not unlocked this time.
+        if (
+          onScreen?.status === 'ok' &&
+          result?.status === 'decrypt-failed' &&
+          fetchedAt === tracker.version(weekId)
+        ) {
+          staleWeeks.add(weekId);
+          continue;
+        }
+        tracker.sawVersion(weekId, fetchedAt);
+        weeks[weekId] = toWeekState(weekId, result);
+      }
+      return {
         ...s,
-        error: error instanceof Error ? error.message : 'Failed to load meal plans'
-      }));
-    } finally {
-      update((s) => ({ ...s, loading: false, initialized: true }));
-    }
+        weeks,
+        staleWeeks: [...staleWeeks],
+        error: null,
+        loading: false,
+        initialized: true
+      };
+    });
   }
 
-  function toWeekState(weekId: string, result: MealPlanFetchResult | undefined): PlannerWeekState {
+  function toWeekState(
+    weekId: string,
+    result: Exclude<MealPlanFetchResult, { status: 'unavailable' }> | undefined
+  ): PlannerWeekState {
     if (!result) {
-      // Loaded, nothing on relays: an empty local plan, editable.
+      // Relays confirmed there's nothing: an empty local plan, editable.
       return { status: 'ok', plan: createEmptyMealPlan(weekId), readOnly: false };
     }
     if (result.status === 'decrypt-failed') {
@@ -205,12 +252,12 @@ function createPlannerStore() {
 
   /**
    * Guarded immutable mutation of an editable week's plan. Returns
-   * false (no state change, no save) when the week isn't loaded, is
+   * false (no state change, no save) when the week didn't load, is
    * decrypt-failed, or is read-only.
    */
   function mutatePlan(weekId: string, mutate: (plan: MealPlan) => MealPlan): boolean {
     const weekState = get({ subscribe }).weeks[weekId];
-    if (!weekState) {
+    if (!weekState || weekState.status === 'load-failed') {
       console.warn('[PlannerStore] Mutation rejected — week not loaded:', weekId);
       return false;
     }
@@ -254,10 +301,11 @@ function createPlannerStore() {
       if (pubkeyUnsubscribe) {
         pubkeyUnsubscribe();
       }
+      let previous = get(userPublickey);
       pubkeyUnsubscribe = userPublickey.subscribe((pubkey) => {
-        if (!pubkey) {
-          this.clear();
-        }
+        // Signed out, or switched account.
+        if (!pubkey || (previous && pubkey !== previous)) this.clear();
+        previous = pubkey;
       });
     },
 
@@ -383,13 +431,18 @@ function createPlannerStore() {
 
     /** Delete a week's plan (kind-5) and reset it to an empty editable plan. */
     async deleteWeek(weekId: string): Promise<void> {
+      const deleted = get({ subscribe }).weeks[weekId];
+      if (!deleted || deleted.status === 'load-failed') {
+        console.warn('[PlannerStore] Delete rejected — week not loaded:', weekId);
+        return;
+      }
+
       const timer = saveTimers.get(weekId);
       if (timer) {
         clearTimeout(timer);
         saveTimers.delete(weekId);
       }
 
-      const deleted = get({ subscribe }).weeks[weekId];
       try {
         await deleteMealPlan(weekId);
         update((s) => ({
@@ -452,11 +505,13 @@ function createPlannerStore() {
     },
 
     clear(): void {
+      generation += 1;
       clearAllTimers();
       pendingSaves.clear();
       tracker.clear();
       set({
         weeks: {},
+        staleWeeks: [],
         currentWeekId: browser ? currentWeekId() : '1970-W01',
         loading: false,
         initialized: false,
@@ -501,6 +556,11 @@ export const plannerInitialized = derived(plannerStore, ($s) => $s.initialized);
 export const plannerCurrentWeek = derived(
   plannerStore,
   ($s): PlannerWeekState | undefined => $s.weeks[$s.currentWeekId]
+);
+
+/** The visible week's last refresh failed: it's still shown, but may be out of date. */
+export const plannerCurrentWeekStale = derived(plannerStore, ($s) =>
+  $s.staleWeeks.includes($s.currentWeekId)
 );
 
 export type { MealPlan, MealPlanDayKey, MealSlot, MealSlotKey } from '$lib/mealplan/schema';
