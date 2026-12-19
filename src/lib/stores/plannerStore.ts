@@ -43,6 +43,7 @@ import {
 import { currentWeekId, isValidWeekId, nextWeekId, prevWeekId } from '$lib/mealplan/week';
 import { notifyMealPlanMutated } from '$lib/grocery/hooks';
 import { dinnerChangesFlag } from '$lib/mealplan/dinnerChange/flag';
+import { createLeaveWarning } from './leaveWarning';
 import { createSaveTracker } from './saveTracker';
 
 export type PlannerWeekState =
@@ -80,38 +81,63 @@ function createPlannerStore() {
 
   // Debounce timers for saves (keyed by weekId)
   const saveTimers = new Map<string, ReturnType<typeof setTimeout>>();
-  const pendingSaves = new Set<string>();
+  const pendingSaves = new Map<string, Promise<void>>();
+  /** Edited and due while a save was already under way: save again after it. */
+  const saveAgain = new Set<string>();
   let pubkeyUnsubscribe: (() => void) | null = null;
   const tracker = createSaveTracker();
   /** Goes up when the store is cleared, so a load for the last account is dropped. */
   let generation = 0;
 
+  const unsavedWeeks = () => Object.keys(get({ subscribe }).weeks).filter(tracker.isDirty);
+  // The save may finish while the browser is asking, but it can't be counted on:
+  // a signer may need to approve it.
+  const leaveWarning = createLeaveWarning(
+    () => unsavedWeeks().length > 0,
+    () => void flushPendingSaves()
+  );
+
   function scheduleSave(weekId: string): void {
     tracker.edited(weekId);
-    const existingTimer = saveTimers.get(weekId);
-    if (existingTimer) {
-      clearTimeout(existingTimer);
-    }
-    const timer = setTimeout(async () => {
+    leaveWarning.update();
+    startTimer(weekId);
+  }
+
+  function startTimer(weekId: string): void {
+    clearTimeout(saveTimers.get(weekId));
+    const timer = setTimeout(() => {
       saveTimers.delete(weekId);
-      await performSave(weekId);
+      void performSave(weekId);
     }, SAVE_DEBOUNCE_MS);
     saveTimers.set(weekId, timer);
   }
 
+  /** Save a week now, or straight after the save already under way for it. */
   function performSave(weekId: string): Promise<void> {
-    return tracker.track(weekId, saveWeek(weekId));
+    const running = pendingSaves.get(weekId);
+    if (running) {
+      saveAgain.add(weekId);
+      return running;
+    }
+    const startedIn = generation;
+    const run = (async () => {
+      await saveWeek(weekId, false);
+      while (startedIn === generation && saveAgain.delete(weekId)) {
+        await saveWeek(weekId, true);
+      }
+      if (startedIn !== generation) return;
+      pendingSaves.delete(weekId);
+      if (pendingSaves.size === 0) update((s) => ({ ...s, saving: false }));
+      leaveWarning.update();
+    })();
+    pendingSaves.set(weekId, run);
+    return tracker.track(weekId, run);
   }
 
-  async function saveWeek(weekId: string): Promise<void> {
-    if (pendingSaves.has(weekId)) {
-      return;
-    }
-
+  async function saveWeek(weekId: string, straightAfter: boolean): Promise<void> {
     const startedIn = generation;
     // Weeks are cleared when the account changes, so these belong to this one.
     const pubkey = get(userPublickey);
-    pendingSaves.add(weekId);
     update((s) => ({ ...s, saving: true }));
 
     try {
@@ -120,7 +146,9 @@ function createPlannerStore() {
       if (weekState?.status === 'ok' && !weekState.readOnly) {
         await tracker.run(weekId, async () => {
           // With Dinner changes on, a save is always dated after the version it replaces.
-          const after = get(dinnerChangesFlag) ? tracker.version(weekId) : undefined;
+          // So is one sent straight after another: two in the same second have no order.
+          const dated = get(dinnerChangesFlag) || straightAfter;
+          const after = dated ? tracker.version(weekId) : undefined;
           const event = await saveMealPlan(weekState.plan, { pubkey, after });
           return event?.created_at;
         });
@@ -135,21 +163,28 @@ function createPlannerStore() {
         ...s,
         error: error instanceof Error ? error.message : 'Failed to save meal plan'
       }));
-    } finally {
-      if (startedIn === generation) pendingSaves.delete(weekId);
-      if (startedIn === generation && pendingSaves.size === 0) {
-        update((s) => ({ ...s, saving: false }));
-      }
     }
   }
 
+  /** Save every edit that's waiting. They start together: the page may be closing. */
   async function flushPendingSaves(): Promise<void> {
-    for (const [weekId, timer] of saveTimers) {
-      clearTimeout(timer);
-      saveTimers.delete(weekId);
-      await performSave(weekId);
-    }
+    const waiting = [...saveTimers.keys()];
+    clearAllTimers();
+    await Promise.all(waiting.map(performSave));
   }
+
+  /** The cook asked: also try again with edits whose save failed. */
+  async function saveUnsaved(): Promise<void> {
+    const weeks = new Set([...saveTimers.keys(), ...unsavedWeeks()]);
+    clearAllTimers();
+    await Promise.all([...weeks].map(performSave));
+  }
+
+  /** Switching tab, locking the phone or closing the page. A failed save isn't retried here. */
+  const saveWhenHidden = () => {
+    if (document.visibilityState === 'hidden') void flushPendingSaves();
+  };
+  const saveOnPageHide = () => void flushPendingSaves();
 
   function clearAllTimers(): void {
     for (const timer of saveTimers.values()) {
@@ -309,6 +344,9 @@ function createPlannerStore() {
         if (!pubkey || (previous && pubkey !== previous)) this.clear();
         previous = pubkey;
       });
+      if (typeof document === 'undefined') return;
+      document.addEventListener('visibilitychange', saveWhenHidden);
+      window.addEventListener('pagehide', saveOnPageHide);
     },
 
     /** Load the current week + neighbors (one multi-#d fetch). */
@@ -322,7 +360,7 @@ function createPlannerStore() {
       if (!browser || !get(userPublickey)) return;
       // Flush pending edits first so the refetch reflects them instead
       // of racing them (see the dirty-week guard in loadWeeks).
-      await flushPendingSaves();
+      await saveUnsaved();
       await loadWeeks(neighborhood(get({ subscribe }).currentWeekId), true);
     },
 
@@ -330,7 +368,7 @@ function createPlannerStore() {
     async retry(): Promise<void> {
       if (!browser || !get(userPublickey)) return;
       const tap = { again: askAgain(), weekId: get({ subscribe }).currentWeekId };
-      await flushPendingSaves();
+      await saveUnsaved();
       await loadWeeks(neighborhood(tap.weekId), true, tap);
     },
 
@@ -452,9 +490,12 @@ function createPlannerStore() {
         clearTimeout(timer);
         saveTimers.delete(weekId);
       }
+      const editsGone = tracker.mark(weekId);
 
       try {
         await deleteMealPlan(weekId);
+        editsGone();
+        leaveWarning.update();
         update((s) => ({
           ...s,
           weeks: {
@@ -474,6 +515,8 @@ function createPlannerStore() {
         );
       } catch (error) {
         console.error('[PlannerStore] Failed to delete week:', error);
+        // The week is still here, and so is the edit that was about to be saved.
+        if (timer && tracker.isDirty(weekId)) startTimer(weekId);
         update((s) => ({
           ...s,
           error: error instanceof Error ? error.message : 'Failed to delete meal plan'
@@ -518,7 +561,9 @@ function createPlannerStore() {
       generation += 1;
       clearAllTimers();
       pendingSaves.clear();
+      saveAgain.clear();
       tracker.clear();
+      leaveWarning.stop();
       set({
         weeks: {},
         staleWeeks: [],
@@ -533,6 +578,11 @@ function createPlannerStore() {
 
     destroy(): void {
       clearAllTimers();
+      leaveWarning.stop();
+      if (typeof document !== 'undefined') {
+        document.removeEventListener('visibilitychange', saveWhenHidden);
+        window.removeEventListener('pagehide', saveOnPageHide);
+      }
       if (pubkeyUnsubscribe) {
         pubkeyUnsubscribe();
         pubkeyUnsubscribe = null;

@@ -25,6 +25,7 @@ import {
   type PantryFetchResult
 } from '$lib/services/pantryService';
 import { createSilentRelays } from '$lib/services/silentRelays';
+import { createLeaveWarning } from './leaveWarning';
 import type { AskAgain } from '$lib/askAgain';
 import { baseFor, combinePantries, sentSave, type SentSave } from '$lib/pantry/combine';
 import { normalizeIngredientName, parseQuantityInput } from '$lib/pantry/normalization';
@@ -133,20 +134,14 @@ function createPantryStore() {
 
   const hasUnsavedEdit = () => edits > savedEdits;
 
-  const warnBeforeLeaving = (event: BeforeUnloadEvent) => {
-    event.preventDefault();
-    // Some browsers only ask when this is set.
-    event.returnValue = true;
-  };
+  const leaveWarning = createLeaveWarning(hasUnsavedEdit);
 
   /** Call when an edit is made or saved. Closing or reloading the page would lose the unsaved ones. */
   function noteUnsaved(): void {
     const unsaved = hasUnsavedEdit();
     if (unsaved === get({ subscribe }).unsaved) return;
     update((s) => ({ ...s, unsaved }));
-    if (typeof window === 'undefined') return;
-    if (unsaved) window.addEventListener('beforeunload', warnBeforeLeaving);
-    else window.removeEventListener('beforeunload', warnBeforeLeaving);
+    leaveWarning.update();
   }
 
   function notSaved(why: NotSaved): false {
