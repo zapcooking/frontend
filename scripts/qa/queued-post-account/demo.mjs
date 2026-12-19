@@ -88,9 +88,23 @@ async function device() {
   return d;
 }
 
+/** Close the app. One of its own page loads can get in the way, so that's tried again. */
+async function leaveApp(d) {
+  await until(
+    () =>
+      d.page.goto(`${BASE}/qa-blank`).then(
+        () => true,
+        (e) => {
+          if (!/interrupted by another navigation/.test(e.message)) throw e;
+        }
+      ),
+    'the app closing'
+  );
+}
+
 /** Open the app signed in as `who`, with whatever the last account left in the queue. */
 async function openAs(d, who) {
-  await d.page.goto(`${BASE}/qa-blank`);
+  await leaveApp(d);
   await d.page.evaluate((pubkey) => {
     localStorage.setItem('qa_account', pubkey);
     localStorage.setItem('nostrcooking_loggedInPublicKey', pubkey);
@@ -101,7 +115,7 @@ async function openAs(d, who) {
 
 /** The same, with a remote signer that only starts answering after `wait` ms. */
 async function openWithBunker(d, who, wait) {
-  await d.page.goto(`${BASE}/qa-blank`);
+  await leaveApp(d);
   await d.page.evaluate(
     ([pubkey, info]) => {
       localStorage.removeItem('qa_account');
@@ -268,15 +282,23 @@ await Promise.all([
     await arrived(d, 'salad');
     expectNotes(d, ['salad by Bob']);
   }),
-  step('its author signs in again: it goes out as theirs', async (d) => {
+  step('its author signs in again: it only goes out as theirs', async (d) => {
     await openAs(d, alice);
     await postRefused(d, 'soup');
     await openAs(d, bob);
+    await leaveApp(d);
+    // Each change of account empties the queue, so the post is only still there
+    // if this left before Bob was signed in.
+    const changed = await d.page.evaluate(
+      (pubkey) => localStorage.getItem('nostrcooking_lastUserPubkey') === pubkey,
+      bob.pubkey
+    );
+    if (process.env.VERBOSE) console.log(`     Bob got signed in: ${changed}`);
     await openAs(d, alice);
     await postRefused(d, 'bread');
     d.refusing = false;
     await arrived(d, 'bread');
-    expectNotes(d, ['soup by Alice', 'bread by Alice']);
+    expectNotes(d, changed ? ['bread by Alice'] : ['soup by Alice', 'bread by Alice']);
   }),
   step('signing out: the post goes with the account', async (d) => {
     await openAs(d, alice);
@@ -318,7 +340,7 @@ await Promise.all([
   step('a post queued before authors were saved is not sent', async (d) => {
     await openAs(d, alice);
     await postRefused(d, 'soup');
-    await d.page.goto(`${BASE}/qa-blank`);
+    await leaveApp(d);
     await d.page.evaluate(
       () =>
         new Promise((resolve) => {
@@ -357,7 +379,7 @@ await Promise.all([
   step('the page is opened again: the post goes out once', async (d) => {
     await openAs(d, alice);
     await postRefused(d, 'soup');
-    await d.page.goto(`${BASE}/qa-blank`);
+    await leaveApp(d);
     d.signed = [];
     d.refusing = false;
     await openAs(d, alice);
@@ -367,7 +389,7 @@ await Promise.all([
   step('the page is opened again in two tabs: the post still goes out once', async (d) => {
     await openAs(d, alice);
     await postRefused(d, 'soup');
-    await d.page.goto(`${BASE}/qa-blank`);
+    await leaveApp(d);
     d.signed = [];
     d.refusing = false;
     const other = await d.context.newPage();
@@ -378,7 +400,7 @@ await Promise.all([
   step('opened again with a remote signer that takes 20 seconds: it goes out once', async (d) => {
     await openAs(d, alice);
     await postRefused(d, 'soup');
-    await d.page.goto(`${BASE}/qa-blank`);
+    await leaveApp(d);
     d.signed = [];
     d.refusing = false;
     await openWithBunker(d, alice, 20000);
@@ -388,7 +410,7 @@ await Promise.all([
   step('the page is opened again as someone else: the post is not sent', async (d) => {
     await openAs(d, alice);
     await postRefused(d, 'soup');
-    await d.page.goto(`${BASE}/qa-blank`);
+    await leaveApp(d);
     d.signed = [];
     d.refusing = false;
     await openAs(d, bob);
