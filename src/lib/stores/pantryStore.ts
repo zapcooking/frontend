@@ -5,7 +5,11 @@
  * optimistic local mutations, a single debounced save, and a
  * userPublickey-watcher logout clear.
  *
- * Pantry is one list per user. schemaVersion > 1 is read-only.
+ * Pantry is one list per user, saved as ONE record: every save replaces all of
+ * it. So nothing can be edited or saved until this account's pantry has loaded,
+ * or relays have confirmed there isn't one.
+ *
+ * schemaVersion > 1 is read-only.
  */
 
 import { writable, derived, get } from 'svelte/store';
@@ -24,7 +28,10 @@ import {
 export interface PantryStoreState {
   pantry: Pantry;
   loading: boolean;
+  /** This account's pantry has loaded, or relays confirmed there isn't one. */
   initialized: boolean;
+  /** The last load got no answer. A pantry already on screen stays there. */
+  loadFailed: boolean;
   error: string | null;
   saving: boolean;
   lastSaved: number | null;
@@ -34,65 +41,155 @@ export interface PantryStoreState {
 
 const SAVE_DEBOUNCE_MS = 2000;
 
+const initialState = (): PantryStoreState => ({
+  pantry: createEmptyPantry(),
+  loading: false,
+  initialized: false,
+  loadFailed: false,
+  error: null,
+  saving: false,
+  lastSaved: null,
+  readOnly: false,
+  decryptFailed: false
+});
+
+const isEditable = (s: PantryStoreState) => s.initialized && !s.readOnly && !s.decryptFailed;
+
 function createPantryStore() {
-  const { subscribe, set, update } = writable<PantryStoreState>({
-    pantry: createEmptyPantry(),
-    loading: false,
-    initialized: false,
-    error: null,
-    saving: false,
-    lastSaved: null,
-    readOnly: false,
-    decryptFailed: false
-  });
+  const { subscribe, set, update } = writable<PantryStoreState>(initialState());
 
   let saveTimer: ReturnType<typeof setTimeout> | null = null;
-  let saveInFlight = false;
+  let saving: Promise<void> | null = null;
+  let loading: Promise<void> | null = null;
   let pubkeyUnsubscribe: (() => void) | null = null;
   let lastPubkey: string | null | undefined = undefined;
 
-  function scheduleSave(): void {
-    if (get({ subscribe }).readOnly) return;
+  /** Whose pantry this is. Null until one loads. */
+  let owner: string | null = null;
+  /** Date (seconds) of the newest version seen here. */
+  let version = 0;
+  let edits = 0;
+  let savedEdits = 0;
+  /** Goes up when the store is cleared, so work for the last account is dropped. */
+  let generation = 0;
+
+  const hasUnsavedEdit = () => edits > savedEdits;
+
+  function cancelSaveTimer(): void {
     if (saveTimer) clearTimeout(saveTimer);
-    saveTimer = setTimeout(async () => {
+    saveTimer = null;
+  }
+
+  function scheduleSave(): void {
+    cancelSaveTimer();
+    saveTimer = setTimeout(() => {
       saveTimer = null;
-      await performSave();
+      void saveEdits();
     }, SAVE_DEBOUNCE_MS);
   }
 
-  async function performSave(): Promise<void> {
-    if (saveInFlight) return;
-    const state = get({ subscribe });
-    if (state.readOnly || state.decryptFailed) return;
+  /** Save what's been edited. Publishes nothing when there's no unsaved edit. */
+  function saveEdits(): Promise<void> {
+    // A save already under way picks up edits made since it started.
+    if (saving) return saving;
+    if (!hasUnsavedEdit()) return Promise.resolve();
+    const run = publishEdits().finally(() => {
+      if (saving === run) saving = null;
+    });
+    return (saving = run);
+  }
 
-    saveInFlight = true;
+  async function publishEdits(): Promise<void> {
+    const startedIn = generation;
     update((s) => ({ ...s, saving: true }));
     try {
-      await savePantry(get({ subscribe }).pantry);
-      update((s) => ({ ...s, lastSaved: Date.now(), error: null }));
-      console.log('[PantryStore] Pantry saved');
+      while (hasUnsavedEdit()) {
+        const state = get({ subscribe });
+        if (!isEditable(state) || !owner) break;
+        const edit = edits;
+        const event = await savePantry(state.pantry, { pubkey: owner, after: version });
+        if (startedIn !== generation) return;
+        savedEdits = edit;
+        version = Math.max(version, event.created_at ?? 0);
+        update((s) => ({ ...s, lastSaved: Date.now(), error: null }));
+      }
     } catch (error) {
       console.error('[PantryStore] Failed to save pantry:', error);
+      if (startedIn !== generation) return;
       update((s) => ({
         ...s,
         error: error instanceof Error ? error.message : 'Failed to save pantry'
       }));
     } finally {
-      saveInFlight = false;
-      update((s) => ({ ...s, saving: false }));
+      if (startedIn === generation) update((s) => ({ ...s, saving: false }));
     }
   }
 
   function mutate(mutator: (pantry: Pantry) => Pantry): boolean {
     const state = get({ subscribe });
-    if (state.readOnly || state.decryptFailed) return false;
-    update((s) => ({
-      ...s,
-      pantry: mutator(s.pantry),
-      error: null
-    }));
+    if (!isEditable(state) || !owner || owner !== get(userPublickey)) return false;
+    const pantry = mutator(state.pantry);
+    if (pantry === state.pantry) return true;
+    edits += 1;
+    update((s) => ({ ...s, pantry, error: null }));
     scheduleSave();
     return true;
+  }
+
+  async function loadPantry(pubkey: string): Promise<void> {
+    const startedIn = generation;
+    update((s) => ({ ...s, loading: true }));
+    // So the load brings the edit back, rather than undoing it.
+    cancelSaveTimer();
+    await saveEdits();
+
+    const result = await fetchPantry().catch((error) => {
+      console.error('[PantryStore] Failed to load pantry:', error);
+      return { status: 'unavailable' as const };
+    });
+    // Signed out, or switched account.
+    if (startedIn !== generation) return;
+
+    if (result.status === 'unavailable') {
+      update((s) => ({ ...s, loading: false, loadFailed: true }));
+      return;
+    }
+    if (result.status === 'decrypt-failed') {
+      version = Math.max(version, result.event.created_at ?? 0);
+      update((s) => ({
+        ...s,
+        loading: false,
+        initialized: true,
+        loadFailed: false,
+        error: result.error,
+        decryptFailed: true,
+        readOnly: true
+      }));
+      return;
+    }
+
+    const loaded = result.status === 'ok' ? result.pantry : createEmptyPantry();
+    const loadedVersion = result.status === 'ok' ? (result.event.created_at ?? 0) : 0;
+    // There's a newer pantry that couldn't be unlocked, so this isn't the one to edit.
+    if (get({ subscribe }).decryptFailed && loadedVersion < version) {
+      update((s) => ({ ...s, loading: false }));
+      return;
+    }
+    // Keep what's here if it has an unsaved edit, or relays sent an older one.
+    const keep = hasUnsavedEdit() || loadedVersion < version;
+    version = Math.max(version, loadedVersion);
+    owner = pubkey;
+    update((s) => ({
+      ...s,
+      pantry: keep ? s.pantry : loaded,
+      loading: false,
+      initialized: true,
+      loadFailed: false,
+      error: hasUnsavedEdit() ? s.error : null,
+      readOnly: result.status === 'ok' && result.readOnly,
+      decryptFailed: false
+    }));
+    if (hasUnsavedEdit()) scheduleSave();
   }
 
   function buildItem(
@@ -145,61 +242,15 @@ function createPantryStore() {
       if (!browser) return;
       const pubkey = get(userPublickey);
       if (!pubkey) {
-        update((s) => ({
-          ...s,
-          pantry: createEmptyPantry(),
-          initialized: true,
-          loading: false,
-          error: 'Not logged in',
-          decryptFailed: false,
-          readOnly: false
-        }));
+        this.clear();
         return;
       }
-
-      update((s) => ({ ...s, loading: true, error: null }));
-      try {
-        const result = await fetchPantry();
-        if (result.status === 'ok') {
-          update((s) => ({
-            ...s,
-            pantry: result.pantry,
-            loading: false,
-            initialized: true,
-            error: null,
-            readOnly: result.readOnly,
-            decryptFailed: false
-          }));
-        } else if (result.status === 'decrypt-failed') {
-          update((s) => ({
-            ...s,
-            pantry: createEmptyPantry(),
-            loading: false,
-            initialized: true,
-            error: result.error,
-            decryptFailed: true,
-            readOnly: true
-          }));
-        } else {
-          update((s) => ({
-            ...s,
-            pantry: createEmptyPantry(),
-            loading: false,
-            initialized: true,
-            error: null,
-            decryptFailed: false,
-            readOnly: false
-          }));
-        }
-      } catch (error) {
-        console.error('[PantryStore] Failed to load pantry:', error);
-        update((s) => ({
-          ...s,
-          loading: false,
-          initialized: true,
-          error: error instanceof Error ? error.message : 'Failed to load pantry'
-        }));
-      }
+      if (loading) return loading;
+      const run = loadPantry(pubkey).finally(() => {
+        if (loading === run) loading = null;
+      });
+      loading = run;
+      return run;
     },
 
     async refresh(): Promise<void> {
@@ -312,36 +363,22 @@ function createPantryStore() {
       }));
     },
 
+    /** Save an unsaved edit now, without waiting. Does nothing when there isn't one. */
     async saveNow(): Promise<void> {
-      if (saveTimer) {
-        clearTimeout(saveTimer);
-        saveTimer = null;
-      }
-      await performSave();
+      cancelSaveTimer();
+      await saveEdits();
     },
 
     clear(): void {
-      if (saveTimer) {
-        clearTimeout(saveTimer);
-        saveTimer = null;
-      }
-      set({
-        pantry: createEmptyPantry(),
-        loading: false,
-        initialized: false,
-        error: null,
-        saving: false,
-        lastSaved: null,
-        readOnly: false,
-        decryptFailed: false
-      });
+      cancelSaveTimer();
+      generation += 1;
+      saving = loading = owner = null;
+      version = edits = savedEdits = 0;
+      set(initialState());
     },
 
     destroy(): void {
-      if (saveTimer) {
-        clearTimeout(saveTimer);
-        saveTimer = null;
-      }
+      cancelSaveTimer();
       if (pubkeyUnsubscribe) {
         pubkeyUnsubscribe();
         pubkeyUnsubscribe = null;
@@ -361,5 +398,8 @@ export const pantryLoading = derived(pantryStore, ($s) => $s.loading);
 export const pantrySaving = derived(pantryStore, ($s) => $s.saving);
 export const pantryError = derived(pantryStore, ($s) => $s.error);
 export const pantryInitialized = derived(pantryStore, ($s) => $s.initialized);
+/** The last load got no answer: say so, and never call the pantry empty. */
+export const pantryLoadFailed = derived(pantryStore, ($s) => $s.loadFailed);
+export const pantryEditable = derived(pantryStore, isEditable);
 export const pantryReadOnly = derived(pantryStore, ($s) => $s.readOnly);
 export const pantryDecryptFailed = derived(pantryStore, ($s) => $s.decryptFailed);

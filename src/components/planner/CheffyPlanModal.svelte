@@ -55,7 +55,12 @@
   } from '$lib/services/recipeDiscoveryService';
   import { weakPantryPlanNote } from '$lib/pantry/matching';
   import { assemblePlanRequest } from '$lib/mealplan/planRequest';
-  import { pantryStore, pantryItems, pantryInitialized } from '$lib/stores/pantryStore';
+  import {
+    pantryStore,
+    pantryItems,
+    pantryInitialized,
+    pantryLoadFailed
+  } from '$lib/stores/pantryStore';
   import { THINKING_LINES, pickLine } from '$lib/cheffy';
   import { activeKitchenProfile } from '$lib/stores/kitchenProfile';
   import { formatDietaryGoal } from '$lib/kitchenProfile/profile';
@@ -362,6 +367,11 @@
       if (!$pantryInitialized) {
         await pantryStore.load();
       }
+      if (!$pantryInitialized && $pantryLoadFailed) {
+        error = "Your pantry couldn't be loaded. Check your connection and try again.";
+        if (!opts.swap && !opts.regenerate) step = 'form';
+        return;
+      }
       if ($pantryItems.length === 0) {
         error =
           'Your pantry is empty. Add a few ingredients you already have and Cheffy can build meals around them.';
@@ -621,7 +631,7 @@
     <form class="flex flex-col gap-5" on:submit|preventDefault={handleGenerate}>
       {#if error}
         <p class="text-sm text-[var(--color-danger)]">{error}</p>
-        {#if prioritizePantry && $pantryItems.length === 0}
+        {#if prioritizePantry && $pantryInitialized && $pantryItems.length === 0}
           <a
             href="/my-kitchen/pantry"
             class="text-sm font-medium text-primary hover:underline"
