@@ -11,11 +11,15 @@ const nip37 = vi.hoisted(() => ({
   fetchRemoteDrafts: vi.fn(async (): Promise<any[]> => []),
   publishDraftDebounced: vi.fn(),
   publishDraft: vi.fn(async () => true),
-  deleteDraftRemote: vi.fn(async () => true),
+  deleteDraftRemote: vi.fn(async (): Promise<number | false> => Date.now()),
+  findRemoteDrafts: vi.fn(async () => []),
   isDraftSyncAvailable: vi.fn(() => true),
   cancelPendingPublish: vi.fn()
 }));
 vi.mock('$lib/nip37DraftService', () => nip37);
+vi.mock('$lib/nostr', async () => ({
+  userPublickey: (await import('svelte/store')).writable('a'.repeat(64))
+}));
 
 import {
   saveDraft,
@@ -26,7 +30,8 @@ import {
   type RecipeDraft
 } from './draftStore';
 
-const STORAGE_KEY = 'zapcooking_recipe_drafts';
+const ME = 'a'.repeat(64);
+const STORAGE_KEY = `zapcooking_recipe_drafts:${ME}`;
 
 const emptyFields = {
   title: '',
@@ -72,7 +77,7 @@ describe('recipe draftStore', () => {
     nip37.fetchRemoteDrafts.mockReset().mockResolvedValue([]);
     nip37.publishDraft.mockReset().mockResolvedValue(true);
     nip37.publishDraftDebounced.mockReset();
-    nip37.deleteDraftRemote.mockReset().mockResolvedValue(true);
+    nip37.deleteDraftRemote.mockReset().mockImplementation(async () => Date.now());
     nip37.cancelPendingPublish.mockReset();
     nip37.isDraftSyncAvailable.mockReturnValue(true);
   });
@@ -134,7 +139,7 @@ describe('recipe draftStore', () => {
       expect(get(draftsStore)).toHaveLength(0);
       expect(storedDrafts(storage)).toHaveLength(0);
       expect(nip37.cancelPendingPublish).toHaveBeenCalledWith(draftId);
-      expect(nip37.deleteDraftRemote).toHaveBeenCalledWith(draftId);
+      expect(nip37.deleteDraftRemote).toHaveBeenCalledWith(draftId, 'recipe', ME, 0);
       expect(nip37.publishDraft).not.toHaveBeenCalled();
       expect(nip37.publishDraftDebounced).not.toHaveBeenCalled();
     });
@@ -152,7 +157,7 @@ describe('recipe draftStore', () => {
 
       // Deletion happened at save time, so nothing was left to resurrect;
       // the store may re-fetch the stale event but it was tombstoned already.
-      expect(nip37.deleteDraftRemote).toHaveBeenCalledWith(draftId);
+      expect(nip37.deleteDraftRemote).toHaveBeenCalledWith(draftId, 'recipe', ME, 0);
       expect(nip37.publishDraft).not.toHaveBeenCalled();
     });
 
@@ -251,7 +256,8 @@ describe('recipe draftStore', () => {
 
       const deleted = nip37.deleteDraftRemote.mock.calls.map((c: unknown[]) => c[0]).sort();
       expect(deleted).toEqual(['remote_empty_1', 'remote_empty_2']);
-      expect(nip37.deleteDraftRemote).toHaveBeenCalledWith('remote_empty_1', 'recipe');
+      const call = nip37.deleteDraftRemote.mock.calls.find((c: unknown[]) => c[0] === 'remote_empty_1');
+      expect(call?.slice(0, 3)).toEqual(['remote_empty_1', 'recipe', ME]);
       // Local-only empties are dropped without a relay write
       expect(deleted).not.toContain('local_empty');
 
