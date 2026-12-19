@@ -23,6 +23,9 @@ export function viewportPanel(node: HTMLElement, params: { enabled: boolean }) {
     const vw = window.innerWidth;
     const vh = window.innerHeight;
     node.style.position = 'fixed';
+    // Above page chrome (sticky headers, z-10): a transient popover should
+    // never paint behind the content it escaped the sidebar to overlay.
+    node.style.zIndex = '50';
     node.style.top = `${Math.max(8, Math.min(a.bottom + 8, vh - node.offsetHeight - 8))}px`;
     node.style.left = `${Math.max(8, Math.min(a.left, vw - node.offsetWidth - 8))}px`;
     node.style.right = 'auto';

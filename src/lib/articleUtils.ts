@@ -9,6 +9,7 @@ import { RECIPE_TAGS } from './consts';
 import { validateMarkdownTemplate } from './recipeValidator';
 import { isBlockedFromReads } from './reads/moderationClient';
 import { KNOWN_BROKEN_IMAGE_URL_PATTERNS } from './placeholderImages';
+import { readableLongformText } from './structuredLongform';
 
 // ═══════════════════════════════════════════════════════════════
 // TYPES
@@ -313,7 +314,8 @@ export function getTitle(event: NDKEvent): string {
  * Clean content and generate preview text
  */
 export function generatePreview(content: string, maxLength: number = 180): string {
-  let cleaned = content;
+  // JSON long-form content (venue listings) previews its description, not the JSON
+  let cleaned = readableLongformText(content);
 
   // Remove nostr.news format URLs
   cleaned = cleaned.replace(/https?:\/\/nostr\.news\/[^\s]+\s*/gi, '');

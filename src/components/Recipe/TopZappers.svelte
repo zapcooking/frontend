@@ -17,45 +17,51 @@
 
   let topZappers: ZapperInfo[] = [];
   let loading = true;
+  let mounted = false;
 
   const MAX_VISIBLE = 5;
 
-  async function fetchTopZappers(eventId: string): Promise<ZapperInfo[]> {
-    // Zap receipts come from the aggregator relays via the shared NDK
-    // pool (used to be five dedicated raw WebSockets per mount).
-    const tally = await fetchZapTally(eventId);
+  async function fetchTopZappers(eventId: string, forceRefresh = false): Promise<ZapperInfo[]> {
+    const dTag = event.tags.find((tag) => tag[0] === 'd')?.[1];
+    const authorPubkey = event.author?.hexpubkey || event.pubkey;
+    const aTag = dTag && authorPubkey ? `${event.kind}:${authorPubkey}:${dTag}` : undefined;
+
+    // Shares the in-flight/cached tally with TotalZaps.svelte on initial mount
+    const tally = await fetchZapTally(eventId, 500, 6000, aTag, forceRefresh);
     return Array.from(tally.satsByZapper.entries())
       .map(([pubkey, totalSats]) => ({ pubkey, totalSats }))
       .sort((a, b) => b.totalSats - a.totalSats);
   }
 
-  async function loadTopZappers() {
-    if (!event?.id) return;
+  async function loadTopZappers(forceRefresh = false) {
+    if (!event?.id || !mounted) return;
 
     loading = true;
     topZappers = [];
 
     try {
-      topZappers = await fetchTopZappers(event.id);
+      const result = await fetchTopZappers(event.id, forceRefresh);
+      if (!mounted) return;
+      topZappers = result;
     } catch (error) {
       console.error('Error loading top zappers:', error);
     } finally {
-      loading = false;
+      if (mounted) loading = false;
     }
   }
 
   onMount(() => {
-    loadTopZappers();
+    mounted = true;
+    loadTopZappers(false);
   });
 
-  // Reload when refreshKey changes
-  $: if (refreshKey > 0) {
-    loadTopZappers();
+  // Reload when refreshKey changes (force-bypass short tally cache)
+  $: if (mounted && refreshKey > 0) {
+    loadTopZappers(true);
   }
 
   onDestroy(() => {
-    // Nothing to tear down — the tally fetch runs through the shared
-    // NDK pool with closeOnEose.
+    mounted = false;
   });
 
   $: visibleZappers = topZappers.slice(0, MAX_VISIBLE);

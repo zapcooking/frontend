@@ -16,6 +16,16 @@ export const load: LayoutServerLoad = async () => {
     kitchenProfileEnabled: env.PUBLIC_KITCHEN_PROFILE_ENABLED || 'false',
     // Sous Chef cooking (Prep and Cook views, "Cook with Sous Chef" on the
     // recipe page and planned meals). Off unless PUBLIC_SOUS_CHEF_COOK_ENABLED is 'true'.
-    sousChefCookEnabled: env.PUBLIC_SOUS_CHEF_COOK_ENABLED || 'false'
+    sousChefCookEnabled: env.PUBLIC_SOUS_CHEF_COOK_ENABLED || 'false',
+    // Cheffy automatic cooking memory (needs the cooking preferences flag
+    // too). Off unless PUBLIC_CHEFFY_AUTO_MEMORY_ENABLED is 'true'.
+    cheffyAutoMemoryEnabled: env.PUBLIC_CHEFFY_AUTO_MEMORY_ENABLED || 'false',
+    // Keepers ("Make again" in Sous Chef, Find a dinner in Cheffy, My Kitchen →
+    // Keepers). Needs the Sous Chef cooking flag too. Off unless
+    // PUBLIC_KEEPERS_ENABLED is 'true'.
+    keepersEnabled: env.PUBLIC_KEEPERS_ENABLED || 'false',
+    // Dinner changes (Meal Planner → a planned dinner → Change this dinner).
+    // Off unless PUBLIC_DINNER_CHANGES_ENABLED is 'true'.
+    dinnerChangesEnabled: env.PUBLIC_DINNER_CHANGES_ENABLED || 'false'
   };
 };

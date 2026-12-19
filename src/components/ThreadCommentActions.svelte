@@ -193,13 +193,15 @@
   />
 {/if}
 
-<!-- Full picker -->
-<FullEmojiPicker
-  open={showFullPicker}
-  anchorEl={reactionButtonEl}
-  on:select={(e) => handleReaction(e.detail.emoji)}
-  on:close={() => (showFullPicker = false)}
-/>
+<!-- Full picker (lazy-mounted on demand) -->
+{#if showFullPicker}
+  <FullEmojiPicker
+    open={showFullPicker}
+    anchorEl={reactionButtonEl}
+    on:select={(e) => handleReaction(e.detail.emoji)}
+    on:close={() => (showFullPicker = false)}
+  />
+{/if}
 
 <!-- Zap Modal -->
 {#if zapModalOpen}

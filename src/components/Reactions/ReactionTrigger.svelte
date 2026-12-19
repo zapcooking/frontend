@@ -20,6 +20,8 @@
   export let event: NDKEvent;
   export let targetType: TargetType;
   export let compact = false;
+  /** Set to false when an ancestor feed drives engagement via batchFetchEngagement. */
+  export let autoFetch = true;
 
   const store = getEngagementStore(event.id);
   let buttonEl: HTMLButtonElement;
@@ -27,6 +29,7 @@
   let showFullPicker = false;
 
   onMount(() => {
+    if (!autoFetch) return;
     // Only fetch if we don't have fresh data or it's not already loading
     // This allows feed components to batch fetch without duplication
     const data = $store;
@@ -168,10 +171,12 @@
   />
 {/if}
 
-<!-- Full picker - anchored to button -->
-<FullEmojiPicker
-  open={showFullPicker}
-  anchorEl={buttonEl}
-  on:select={(e) => handleReaction(e.detail.emoji)}
-  on:close={() => (showFullPicker = false)}
-/>
+<!-- Full picker - anchored to button (lazy-mounted on demand) -->
+{#if showFullPicker}
+  <FullEmojiPicker
+    open={showFullPicker}
+    anchorEl={buttonEl}
+    on:select={(e) => handleReaction(e.detail.emoji)}
+    on:close={() => (showFullPicker = false)}
+  />
+{/if}

@@ -6,6 +6,7 @@
   import { ndk, userPublickey } from '$lib/nostr';
   import { NDKEvent } from '@nostr-dev-kit/ndk';
   import { Fetch } from 'hurdak';
+  import { stripImageExif } from '$lib/imageExif';
   import { saveDraft } from '$lib/draftStore';
   import { findSourceDuplicate } from '$lib/recipeSource';
   import { membershipStatusMap, queueMembershipLookup, type MembershipStatus } from '$lib/stores/membershipStatus';
@@ -271,8 +272,9 @@
 
   // Upload image to nostr.build
   async function uploadToNostrBuild(file: File): Promise<string | null> {
+    const sanitized = await stripImageExif(file);
     const body = new FormData();
-    body.append('file[]', file);
+    body.append('file[]', sanitized);
     
     const url = 'https://nostr.build/api/v2/upload/files';
     const template = new NDKEvent($ndk);

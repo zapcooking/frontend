@@ -7,6 +7,7 @@ import { nip19 } from 'nostr-tools';
 import { RECIPE_TAGS, isHiddenRecipeATag } from '$lib/consts';
 import { imageRoute } from '$lib/imageOptimizer';
 import { eventIdPath } from '$lib/utils/eventUrl';
+import { structuredContentText } from '$lib/structuredLongform';
 import type { NostrEvent } from '$lib/relayCollect';
 
 export interface CardAuthor {
@@ -168,7 +169,8 @@ export function longformCard(e: NostrEvent): LongformCard | null {
 	const link = naddr(e, d);
 	if (!title || !image || !link) return null;
 	const recipe = isRecipeEvent(e);
-	const summary = tag(e, 'summary');
+	// JSON long-form content (venue listings) summarizes from its description
+	const summary = tag(e, 'summary') || structuredContentText(e.content) || '';
 	const published = seconds(Number(tag(e, 'published_at')));
 	return {
 		type: recipe ? 'recipe' : 'article',

@@ -1,3 +1,52 @@
+<script context="module" lang="ts">
+  // Shared across all VideoPreview instances so a feed with N videos registers
+  // only ONE set of window listeners instead of 3N, and cleans up cleanly if
+  // all instances unmount before the first user interaction.
+  let globalUserHasInteracted = false;
+  let interactionListenersAttached = false;
+  const interactionCallbacks = new Set<() => void>();
+
+  function onGlobalUserInteraction() {
+    globalUserHasInteracted = true;
+    detachInteractionListeners();
+    const callbacks = Array.from(interactionCallbacks);
+    interactionCallbacks.clear();
+    for (const cb of callbacks) {
+      cb();
+    }
+  }
+
+  function attachInteractionListeners() {
+    if (interactionListenersAttached || typeof window === 'undefined') return;
+    interactionListenersAttached = true;
+    window.addEventListener('click', onGlobalUserInteraction, { once: true, passive: true });
+    window.addEventListener('touchstart', onGlobalUserInteraction, { once: true, passive: true });
+    window.addEventListener('scroll', onGlobalUserInteraction, { once: true, passive: true });
+  }
+
+  function detachInteractionListeners() {
+    if (!interactionListenersAttached || typeof window === 'undefined') return;
+    interactionListenersAttached = false;
+    window.removeEventListener('click', onGlobalUserInteraction);
+    window.removeEventListener('touchstart', onGlobalUserInteraction);
+    window.removeEventListener('scroll', onGlobalUserInteraction);
+  }
+
+  function subscribeUserInteraction(cb: () => void): () => void {
+    if (globalUserHasInteracted) {
+      return () => {};
+    }
+    interactionCallbacks.add(cb);
+    attachInteractionListeners();
+    return () => {
+      interactionCallbacks.delete(cb);
+      if (interactionCallbacks.size === 0) {
+        detachInteractionListeners();
+      }
+    };
+  }
+</script>
+
 <script lang="ts">
   import { onMount, onDestroy } from 'svelte';
   import PlayIcon from 'phosphor-svelte/lib/Play';
@@ -25,7 +74,8 @@
   let isPlaying = false;
   let playTimeout: ReturnType<typeof setTimeout> | null = null;
   let pauseTimeout: ReturnType<typeof setTimeout> | null = null;
-  let userHasInteracted = false; // Track if user has interacted (required for Safari autoplay)
+  let userHasInteracted = globalUserHasInteracted; // Track if user has interacted (required for Safari autoplay)
+  let unsubscribeInteraction: (() => void) | null = null;
 
   // Try to get thumbnail URL for known video hosts
   function getThumbnailUrl(videoUrl: string): string | null {
@@ -222,6 +272,10 @@
 
   // Enable autoplay after user interaction (required for Safari)
   function enableAutoplay() {
+    if (!globalUserHasInteracted) {
+      onGlobalUserInteraction();
+      return;
+    }
     if (!userHasInteracted) {
       userHasInteracted = true;
       // Try to play any videos currently in viewport
@@ -232,19 +286,18 @@
   }
 
   onMount(() => {
-    // Listen for user interaction to enable autoplay (Safari requirement)
-    if (typeof window !== 'undefined') {
-      const enableOnInteraction = () => {
-        enableAutoplay();
-        // Remove listeners after first interaction
-        window.removeEventListener('click', enableOnInteraction);
-        window.removeEventListener('touchstart', enableOnInteraction);
-        window.removeEventListener('scroll', enableOnInteraction);
-      };
-      
-      window.addEventListener('click', enableOnInteraction, { once: true });
-      window.addEventListener('touchstart', enableOnInteraction, { once: true });
-      window.addEventListener('scroll', enableOnInteraction, { once: true });
+    // Subscribe to shared user-interaction detection (Safari autoplay requirement)
+    if (!globalUserHasInteracted) {
+      unsubscribeInteraction = subscribeUserInteraction(() => {
+        if (!userHasInteracted) {
+          userHasInteracted = true;
+          if (isInViewport && autoplayVideo && !showVideo && !isPlaying) {
+            handleViewportChange(true);
+          }
+        }
+      });
+    } else {
+      userHasInteracted = true;
     }
 
     // Use intersection observer for lazy loading and autoplay
@@ -300,6 +353,11 @@
   });
 
   onDestroy(() => {
+    if (unsubscribeInteraction) {
+      unsubscribeInteraction();
+      unsubscribeInteraction = null;
+    }
+
     // Clean up timeouts
     if (playTimeout) {
       clearTimeout(playTimeout);

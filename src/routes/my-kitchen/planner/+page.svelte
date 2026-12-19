@@ -35,6 +35,9 @@
   import RecipePickerModal from '../../../components/RecipePickerModal.svelte';
   import CheffyPlanModal from '../../../components/planner/CheffyPlanModal.svelte';
   import WeeknightLimitSuggestion from '../../../components/kitchenProfile/WeeknightLimitSuggestion.svelte';
+  import DinnerChangeModal from '../../../components/planner/DinnerChangeModal.svelte';
+  import { dinnerChangesFlag } from '$lib/mealplan/dinnerChange/flag';
+  import { isTodayOrLater } from '$lib/mealplan/dinnerChange/suggest';
   import KetoDinnerDraftModal from '../../../components/planner/KetoDinnerDraftModal.svelte';
   import { sousChefCookFlag } from '$lib/souschef/cook/flag';
   import { contextFromPlannedSlot } from '$lib/souschef/cook/context';
@@ -171,6 +174,25 @@
     openSousChefCooking(editorCookContext);
   }
 
+  // ── Dinner changes (flag off by default) ──
+  // For a planned dinner today or later, "Change this dinner" takes the place
+  // of "Replace recipe". It saves nothing until the cook approves a review.
+  let dinnerChangeOpen = false;
+  let dinnerChangeWeek = '';
+  $: canChangeDinner =
+    $dinnerChangesFlag &&
+    editorMode === 'slot' &&
+    editorSlot === 'dinner' &&
+    editorExisting !== null &&
+    !isReadOnly &&
+    isTodayOrLater($plannerCurrentWeekId, editorDay);
+
+  function openDinnerChange() {
+    dinnerChangeWeek = $plannerCurrentWeekId;
+    editorOpen = false;
+    dinnerChangeOpen = true;
+  }
+
   // ── Recipe picker (PR10) — fills the slot editor's seam ──
   let pickerOpen = false;
   let cheffyPlanOpen = false;
@@ -219,14 +241,18 @@
   $: cheffyOccupiedSlots =
     weekPlan && !isReadOnly ? occupiedSlotsFromPlan(weekPlan, [...DAY_KEYS], [...SLOT_KEYS]) : [];
 
+  let generateFailed = false;
+
   function openGenerateConfirm() {
     generationSummary = null;
+    generateFailed = false;
     generateConfirmOpen = true;
   }
 
   async function generateGroceryList() {
     if (!weekPlan || !weekRecipeSlots || generating) return;
     generating = true;
+    generateFailed = false;
     try {
       const result = await generateWeekGrocerySnapshot($plannerCurrentWeekId);
       if (!result) {
@@ -247,6 +273,7 @@
       goto(`/my-kitchen/grocery/${list.id}`);
     } catch (err) {
       console.error('[Planner generate] Generation failed', err);
+      generateFailed = true;
       generationSummary = { itemCount: 0, recipeCount: 0, textSkipped: 0, unresolved: [] };
     } finally {
       generating = false;
@@ -701,15 +728,19 @@
             Remove from slot
           </button>
           <Button on:click={() => (editorOpen = false)}>Cancel</Button>
-          <Button primary on:click={openRecipePicker}>Replace recipe</Button>
+          {#if canChangeDinner}
+            <Button primary on:click={openDinnerChange}>Change this dinner</Button>
+          {:else}
+            <Button primary on:click={openRecipePicker}>Replace recipe</Button>
+          {/if}
         </div>
       {:else}
         <button
           type="button"
-          on:click={openRecipePicker}
+          on:click={canChangeDinner ? openDinnerChange : openRecipePicker}
           class="w-full flex items-center justify-center gap-2 px-4 py-2.5 rounded-full text-sm font-medium text-on-action bg-gradient-to-r from-action to-action hover:from-action-hover hover:to-action-hover transition-all"
         >
-          Add recipe
+          {canChangeDinner ? 'Change this dinner' : 'Add recipe'}
         </button>
         <div class="flex items-center gap-3 text-xs text-caption">
           <span class="flex-1 border-t" style="border-color: var(--color-input-border);"></span>
@@ -766,6 +797,14 @@
   on:select={handleRecipePicked}
 />
 
+{#if dinnerChangeOpen}
+  <DinnerChangeModal
+    weekId={dinnerChangeWeek}
+    day={editorDay}
+    on:close={() => (dinnerChangeOpen = false)}
+  />
+{/if}
+
 <CheffyPlanModal
   bind:open={cheffyPlanOpen}
   weekId={$plannerCurrentWeekId}
@@ -805,6 +844,11 @@
         Duplicate ingredients are combined, pantry items stay off the list unless you add them back,
         and running this again updates the same list instead of doubling it.
       </p>
+      {#if generateFailed}
+        <p class="text-sm text-red-500" role="alert">
+          This week couldn't be added to your groceries. Check your connection and try again.
+        </p>
+      {/if}
       {#if generationSummary && generationSummary.unresolved.length > 0}
         <p class="text-xs text-red-500">
           {generationSummary.unresolved.length}

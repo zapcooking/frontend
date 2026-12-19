@@ -1,8 +1,10 @@
 import { writable, type Writable, get } from 'svelte/store';
 import type { NDKEvent, NDKSubscription } from '@nostr-dev-kit/ndk';
-import NDK, { NDKRelaySet } from '@nostr-dev-kit/ndk';
+import NDK, { NDKRelaySet, NDKRelayStatus } from '@nostr-dev-kit/ndk';
 import { browser } from '$app/environment';
 import { getEngagementCounts, batchFetchFromServerAPI } from './countQuery';
+
+const RELAY_CONNECTED_STATUS = NDKRelayStatus?.CONNECTED ?? 5;
 import { extractZapAmountSats } from './zapAmount';
 import { getEngagementTargetId, engagementTargetsNote } from './engagementTarget';
 import { raiseCount } from './engagementCounts';
@@ -160,9 +162,19 @@ const optimisticReactions = new Map<string, { emoji: string; timestamp: number; 
 // Keyed by `${targetEventId}:${userPubkey}` — NIP-18 is one-per-user-per-target so no emoji
 // distinction is needed.
 const optimisticReposts = new Map<string, { timestamp: number }>();
+// Preserve server batch API counts as a floor until the batch subscription finalizes,
+// so resetting counts before subscription counting doesn't lose server counts on timeout
+// or incomplete relay delivery.
+const serverCountFloors = new Map<
+  string,
+  { reactions: number | null; comments: number | null; reposts: number | null; zaps: number | null }
+>();
 
 const CACHE_KEY_PREFIX = 'engagement_';
 const CACHE_TTL = 24 * 60 * 60 * 1000; // 24 hours - persist across page reloads
+const MAX_CACHED_ENGAGEMENT_ENTRIES = 200;
+const PRUNE_CHECK_INTERVAL_WRITES = 25;
+let cacheWritesSincePrune = 0;
 
 // ═══════════════════════════════════════════════════════════════
 // PERSISTENT SUBSCRIPTION MANAGER
@@ -277,34 +289,80 @@ function loadFromCache(eventId: string): CachedEngagement | null {
   }
 }
 
+function pruneEngagementLocalStorage(maxEntries = MAX_CACHED_ENGAGEMENT_ENTRIES): void {
+  if (!browser) return;
+  try {
+    const now = Date.now();
+    const entries: Array<{ key: string; timestamp: number }> = [];
+    for (const key of Object.keys(localStorage)) {
+      if (!key.startsWith(CACHE_KEY_PREFIX)) continue;
+      const raw = localStorage.getItem(key);
+      if (!raw) continue;
+      try {
+        const parsed = JSON.parse(raw) as { timestamp?: number };
+        const ts = typeof parsed.timestamp === 'number' ? parsed.timestamp : 0;
+        if (now - ts > CACHE_TTL) {
+          localStorage.removeItem(key);
+        } else {
+          entries.push({ key, timestamp: ts });
+        }
+      } catch {
+        localStorage.removeItem(key);
+      }
+    }
+    if (entries.length > maxEntries) {
+      entries.sort((a, b) => a.timestamp - b.timestamp);
+      const excess = entries.length - maxEntries;
+      for (let i = 0; i < excess; i++) {
+        localStorage.removeItem(entries[i].key);
+      }
+    }
+  } catch {
+    // Non-fatal
+  }
+}
+
 // Save to localStorage cache
 function saveToCache(eventId: string, engagement: EngagementData): void {
   if (!browser) return;
   
+  const data: CachedEngagement = {
+    reactions: {
+      count: engagement.reactions.count,
+      groups: engagement.reactions.groups.map(g => ({ 
+        emoji: g.emoji, 
+        count: g.count,
+        userReacted: g.userReacted 
+      })),
+      userReactions: Array.from(engagement.reactions.userReactions) // Store as array for JSON
+    },
+    comments: engagement.comments.count,
+    reposts: engagement.reposts.count,
+    zaps: { 
+      amount: engagement.zaps.totalAmount, 
+      count: engagement.zaps.count,
+      topZappers: engagement.zaps.topZappers // Include top zappers in cache
+    },
+    timestamp: Date.now()
+  };
+
+  const serialized = JSON.stringify(data);
   try {
-    const data: CachedEngagement = {
-      reactions: {
-        count: engagement.reactions.count,
-        groups: engagement.reactions.groups.map(g => ({ 
-          emoji: g.emoji, 
-          count: g.count,
-          userReacted: g.userReacted 
-        })),
-        userReactions: Array.from(engagement.reactions.userReactions) // Store as array for JSON
-      },
-      comments: engagement.comments.count,
-      reposts: engagement.reposts.count,
-      zaps: { 
-        amount: engagement.zaps.totalAmount, 
-        count: engagement.zaps.count,
-        topZappers: engagement.zaps.topZappers // Include top zappers in cache
-      },
-      timestamp: Date.now()
-    };
-    
-    localStorage.setItem(CACHE_KEY_PREFIX + eventId, JSON.stringify(data));
+    localStorage.setItem(CACHE_KEY_PREFIX + eventId, serialized);
+    cacheWritesSincePrune += 1;
+    if (cacheWritesSincePrune >= PRUNE_CHECK_INTERVAL_WRITES) {
+      cacheWritesSincePrune = 0;
+      pruneEngagementLocalStorage();
+    }
   } catch {
-    // Storage quota exceeded or other error - silently fail
+    // Storage quota exceeded: evict older engagement entries and retry once
+    cacheWritesSincePrune = 0;
+    pruneEngagementLocalStorage(Math.floor(MAX_CACHED_ENGAGEMENT_ENTRIES / 2));
+    try {
+      localStorage.setItem(CACHE_KEY_PREFIX + eventId, serialized);
+    } catch {
+      // Still full or unavailable - silently fail
+    }
   }
 }
 
@@ -425,6 +483,17 @@ function flushEngagementEvents(targetEventId: string, mode: 'periodic' | 'comple
       if (sumOfGroups > 0 && sumOfGroups !== updated.reactions.count) {
         updated.reactions.count = sumOfGroups;
       }
+      // Preserve any server-confirmed count floor from batchFetchEngagement
+      // so incomplete relay delivery or a batch timeout cannot drop counts below
+      // what the server API already confirmed.
+      const floor = serverCountFloors.get(targetEventId);
+      if (floor) {
+        serverCountFloors.delete(targetEventId);
+        updated.reactions.count = raiseCount(updated.reactions.count, floor.reactions);
+        updated.comments.count = raiseCount(updated.comments.count, floor.comments);
+        updated.reposts.count = raiseCount(updated.reposts.count, floor.reposts);
+        updated.zaps.count = raiseCount(updated.zaps.count, floor.zaps);
+      }
       updated.loading = false;
       updated.lastFetched = Date.now();
     }
@@ -538,6 +607,22 @@ async function runFetchEngagement(
     return;
   }
   
+  // Reuse an active persistent subscription before kicking off any network work
+  // (including /api/counts fast-path requests).
+  const existingPersistent = persistentSubscriptions.get(eventId);
+  const hasAmountData = currentData.zaps.totalAmount > 0 || currentData.zaps.topZappers.length > 0;
+  const subIsYoung =
+    existingPersistent !== undefined && Date.now() - existingPersistent.createdAt < SUBSCRIPTION_REFRESH_INTERVAL;
+
+  if (existingPersistent && (hasAmountData || subIsYoung)) {
+    // Reuse: we already have amount data (a refresh would find nothing
+    // more), or the subscription is young enough that the zap aggregator
+    // relays have had a fair chance already.
+    existingPersistent.lastActivity = Date.now();
+    store.update(s => ({ ...s, loading: false }));
+    return;
+  }
+
   // Set loading state if not already set
   if (!currentData.loading) {
     store.update(s => ({ ...s, loading: true }));
@@ -587,23 +672,6 @@ async function runFetchEngagement(
     // NIP-45 failed - log for debugging but continue with subscription
     console.debug('[Engagement] NIP-45 COUNT failed for', eventId, err);
   });
-
-  // FULL PATH: Start persistent subscription for real-time engagement updates
-  // Check if we already have a persistent subscription
-  const existingPersistent = persistentSubscriptions.get(eventId);
-  const latestData = get(store);
-  const hasAmountData = latestData.zaps.totalAmount > 0 || latestData.zaps.topZappers.length > 0;
-  const subIsYoung =
-    existingPersistent !== undefined && Date.now() - existingPersistent.createdAt < SUBSCRIPTION_REFRESH_INTERVAL;
-
-  if (existingPersistent && (hasAmountData || subIsYoung)) {
-    // Reuse: we already have amount data (a refresh would find nothing
-    // more), or the subscription is young enough that the zap aggregator
-    // relays have had a fair chance already.
-    existingPersistent.lastActivity = Date.now();
-    store.update(s => ({ ...s, loading: false }));
-    return;
-  }
 
   // If we have a stale subscription but still no amount data, close it
   // and create a fresh one.
@@ -735,7 +803,7 @@ async function runFetchEngagement(
     [...ZAP_AGGREGATOR_RELAYS, ...hintRelays].map(async (url) => {
       try {
         const relay = ndk.pool.getRelay(url, true, true);
-        if (relay.connectivity?.status !== 1) {
+        if ((relay.connectivity?.status ?? 0) < RELAY_CONNECTED_STATUS) {
           await relay.connect();
         }
       } catch {
@@ -1171,8 +1239,9 @@ export function cleanupEngagement(eventId: string): void {
   processedEventIds.delete(eventId);
   processedReactionPairs.delete(eventId);
   
-  // Clear counting in progress flag
+  // Clear counting in progress flag and any pending server count floor
   subscriptionCountingInProgress.delete(eventId);
+  serverCountFloors.delete(eventId);
   
   // Clean up optimistic zaps for this event
   for (const [key] of optimisticZaps.entries()) {
@@ -1414,24 +1483,29 @@ export async function batchFetchEngagement(
     
     if (apiCounts.size > 0) {
       for (const [eventId, counts] of apiCounts) {
-        const store = getEngagementStore(eventId);
-        store.update(s => {
-          // Same rule as the single-note path: a partial answer may raise
-          // a count, never lower one the live subscription already found.
-          const updated = { ...s };
-          updated.reactions.count = raiseCount(updated.reactions.count, counts.reactions);
-          updated.comments.count = raiseCount(updated.comments.count, counts.comments);
-          updated.reposts.count = raiseCount(updated.reposts.count, counts.reposts);
-          updated.zaps.count = raiseCount(updated.zaps.count, counts.zaps);
-          updated.loading = false;
-          updated.lastFetched = Date.now();
-          saveToCache(eventId, updated);
-          return updated;
-        });
+        // Record server counts as a monotonic floor so that if the batch
+        // subscription resets counts for first-time counting and later times
+        // out or gets partial relay delivery, confirmed server counts are never lost.
+        serverCountFloors.set(eventId, counts);
+        if (processedEventIds.has(eventId)) {
+          const store = getEngagementStore(eventId);
+          store.update(s => {
+            // Same rule as the single-note path: a partial answer may raise
+            // a count, never lower one the live subscription already found.
+            const updated = { ...s };
+            updated.reactions.count = raiseCount(updated.reactions.count, counts.reactions);
+            updated.comments.count = raiseCount(updated.comments.count, counts.comments);
+            updated.reposts.count = raiseCount(updated.reposts.count, counts.reposts);
+            updated.zaps.count = raiseCount(updated.zaps.count, counts.zaps);
+            updated.loading = false;
+            updated.lastFetched = Date.now();
+            saveToCache(eventId, updated);
+            return updated;
+          });
+        }
       }
       
-      // If API returned all counts, we're done for the fast path
-      // Still run NDK subscription for user-specific data (userReacted, etc.)
+      // Still run NDK subscription for user-specific data (userReacted, topZappers, etc.)
     }
   } catch {
     // API failed, continue with NDK subscription
@@ -1530,20 +1604,18 @@ export async function batchFetchEngagement(
       toFetch.forEach(id => completeEngagementFetch(id, generations.get(id)!));
     });
     
-    // Timeout fallback
+    // Timeout fallback — also stop the subscription so timed-out batch subs don't leak
     timeoutHandle = setTimeout(() => {
       timeoutHandle = null;
       if (eoseReceived) return;
       eoseReceived = true;
+      sub.stop();
       toFetch.forEach(id => completeEngagementFetch(id, generations.get(id)!));
     }, 10000);
     
   } catch (error) {
     console.error('Error batch fetching engagement:', error);
-    toFetch.forEach(id => {
-      const store = getEngagementStore(id);
-      store.update(s => ({ ...s, loading: false }));
-    });
+    toFetch.forEach(id => completeEngagementFetch(id, generations.get(id)!));
   }
 }
 
@@ -1602,9 +1674,11 @@ export function clearAllEngagementCaches(): void {
   processedEventIds.clear();
   processedReactionPairs.clear();
   subscriptionCountingInProgress.clear();
+  serverCountFloors.clear();
   optimisticZaps.clear();
   optimisticReactions.clear();
   optimisticReposts.clear();
+  cacheWritesSincePrune = 0;
   
   // Clear localStorage cache
   if (browser) {

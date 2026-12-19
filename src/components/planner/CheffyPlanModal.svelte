@@ -63,6 +63,7 @@
     maxMinutesForSelection,
     plannerDefaultsFromProfile,
     plannerFieldsFromProfile,
+    plannerProfileSummary,
     type MaxMinutesSource,
     type PlannerProfileDefaults
   } from '$lib/kitchenProfile/planner';
@@ -125,6 +126,9 @@
   let coverageNote: string | null = null;
   let pantryNote: string | null = null;
   let modeFeedback: PlanModeFeedback | null = null;
+  // "Planned for 4 · Weeknight dinners under 30 min." when saved
+  // preferences shaped this plan (taken when the plan is made).
+  let profileSummary: string | null = null;
   let discovered: DiscoveredRecipe[] = [];
   let swappingKey: string | null = null;
   let applying = false;
@@ -225,6 +229,7 @@
     coverageNote = null;
     pantryNote = null;
     modeFeedback = null;
+    profileSummary = null;
     preview = [];
     discovered = [];
     swappingKey = null;
@@ -431,6 +436,7 @@
           requested: requestedSlots
         });
         pantryNote = prioritizePantry ? weakPantryPlanNote(preview.map((m) => m.pantry)) : null;
+        profileSummary = plannerProfileSummary(profileHints, { servings, maxMinutes });
         modeFeedback = summarizePlanningModeFeedback({
           preferences: planningPreferences,
           meals: preview,
@@ -568,6 +574,12 @@
     {#if pantryNote}
       <p class="text-sm text-caption">{pantryNote}</p>
     {/if}
+    {#if profileSummary && !modeFeedback}
+      <p class="text-sm text-caption" data-testid="planner-profile-summary">
+        {profileSummary}
+        <a href="/my-kitchen/preferences" class="underline" on:click={close}>Edit preferences</a>
+      </p>
+    {/if}
     {#if modeFeedback}
       <div class="flex flex-col gap-0.5">
         <p class="text-sm font-medium" style="color: var(--color-text-primary);">
@@ -575,6 +587,12 @@
         </p>
         {#if modeFeedback.summary}
           <p class="text-sm text-caption">{modeFeedback.summary}</p>
+        {/if}
+        {#if profileSummary}
+          <p class="text-sm text-caption" data-testid="planner-profile-summary">
+            {profileSummary}
+            <a href="/my-kitchen/preferences" class="underline" on:click={close}>Edit preferences</a>
+          </p>
         {/if}
       </div>
     {/if}

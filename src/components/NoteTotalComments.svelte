@@ -14,10 +14,13 @@
   /** When set, the comment button invokes this (opens the reply modal)
    *  instead of toggling the feed's inline thread or navigating. */
   export let onComment: (() => void) | null = null;
+  /** Set to false when an ancestor feed drives engagement via batchFetchEngagement. */
+  export let autoFetch = true;
 
   const store = getEngagementStore(event.id);
 
   onMount(() => {
+    if (!autoFetch) return;
     // Always fetch engagement data - fetchEngagement will check cache freshness
     // Batch fetch may be in progress, but individual fetch ensures counts load
     fetchEngagement($ndk, event, $userPublickey);

@@ -211,7 +211,7 @@ export function buildGrocerySnapshot(
   };
 }
 
-function itemFromRequirement(
+export function itemFromRequirement(
   req: GroceryRequirement,
   existing?: SnapshotListItem
 ): SnapshotListItem {
@@ -236,7 +236,7 @@ function createLocalId(): string {
   return `${Date.now().toString(36)}-${Math.random().toString(36).substring(2, 8)}`;
 }
 
-function recipeItemKey(item: SnapshotListItem): string {
+export function recipeItemKey(item: SnapshotListItem): string {
   return item.normalizedName || groceryConsolidationKey(item.name);
 }
 
@@ -277,66 +277,82 @@ export function applySnapshotToList(list: SnapshotList, snapshot: GrocerySnapsho
   };
 }
 
+/** Fold new sources into a recipe row and recombine its quantity. */
+function mergeSourcesIntoItem(
+  existing: SnapshotListItem,
+  req: GroceryRequirement,
+  added: GroceryItemSource[]
+): SnapshotListItem {
+  const sourceMap = new Map((existing.sources || []).map((s) => [grocerySourceKey(s), s]));
+  for (const source of added) sourceMap.set(grocerySourceKey(source), source);
+  const sources = [...sourceMap.values()];
+  const recombined = recombineFromSources(req.name, req.normalizedName, sources, req.category);
+  return {
+    ...existing,
+    name: recombined.name,
+    quantity: recombined.quantity,
+    unit: recombined.unit,
+    category: recombined.category,
+    sources,
+    recipeId: sources[0]?.recipeId,
+    origin: 'recipe',
+    pantryOverride: existing.pantryOverride || req.pantryOverride,
+    checked: shouldPreserveChecked(existing, {
+      quantity: recombined.quantity,
+      unit: recombined.unit,
+      sources
+    })
+  };
+}
+
 /**
- * Merge recipe requirements into a list without dropping unrelated
- * recipe items. Same occurrence+recipe sources replace rather than add.
+ * Merge recipe requirements into a list. Never removes a row, even when
+ * several share an ingredient name. Same occurrence+recipe sources
+ * replace rather than add.
+ *
+ * A recipe row without `sources` (older lists, or lists saved by Android)
+ * can't be recombined: its quantity would be recalculated from the new
+ * recipe alone. It is left as is and the requirement gets its own row.
  */
 export function mergeRequirementsIntoList(
   list: SnapshotList,
   requirements: GroceryRequirement[],
   pantryCovered: GroceryRequirement[] = []
 ): SnapshotList {
-  const items = [...list.items];
-  const recipeItems = items.filter((item) => !isManualGroceryItem(item));
-  const manual = items.filter((item) => isManualGroceryItem(item));
-  const byKey = new Map(recipeItems.map((item) => [recipeItemKey(item), item]));
+  const nextRecipe = list.items.filter((item) => !isManualGroceryItem(item));
+  const manual = list.items.filter((item) => isManualGroceryItem(item));
 
   for (const req of requirements) {
-    const existing = byKey.get(req.normalizedName);
-    if (!existing) {
-      const created = itemFromRequirement(req);
-      byKey.set(req.normalizedName, created);
+    const targets = nextRecipe.filter(
+      (item) => item.sources?.length && recipeItemKey(item) === req.normalizedName
+    );
+    if (!targets.length || !req.sources.length) {
+      nextRecipe.push(itemFromRequirement(req));
       continue;
     }
-    const sourceMap = new Map(
-      (existing.sources || []).map((s) => [grocerySourceKey(s), s])
-    );
+    // Update a source in the row that already holds it, so re-adding a
+    // recipe can't count it twice when two rows share a name.
+    const addedByRow = new Map<SnapshotListItem, GroceryItemSource[]>();
     for (const source of req.sources) {
-      sourceMap.set(grocerySourceKey(source), source);
+      const key = grocerySourceKey(source);
+      const target =
+        targets.find((item) => item.sources?.some((s) => grocerySourceKey(s) === key)) ||
+        targets[0];
+      addedByRow.set(target, [...(addedByRow.get(target) || []), source]);
     }
-    const sources = [...sourceMap.values()];
-    const recombined = recombineFromSources(
-      req.name,
-      req.normalizedName,
-      sources,
-      req.category
-    );
-    byKey.set(req.normalizedName, {
-      ...existing,
-      name: recombined.name,
-      quantity: recombined.quantity,
-      unit: recombined.unit,
-      category: recombined.category,
-      sources,
-      recipeId: sources[0]?.recipeId,
-      origin: 'recipe',
-      pantryOverride: existing.pantryOverride || req.pantryOverride,
-      checked: shouldPreserveChecked(existing, {
-        quantity: recombined.quantity,
-        unit: recombined.unit,
-        sources
-      })
-    });
+    for (const [target, added] of addedByRow) {
+      nextRecipe[nextRecipe.indexOf(target)] = mergeSourcesIntoItem(target, req, added);
+    }
   }
 
+  const keysOnList = new Set(nextRecipe.map(recipeItemKey));
   const covered = [...(list.pantryCovered || [])];
   for (const item of pantryCovered) {
-    const alreadyOnList = byKey.has(item.normalizedName);
+    const alreadyOnList = keysOnList.has(item.normalizedName);
     const alreadyCovered = covered.some((c) => c.normalizedName === item.normalizedName);
     if (!alreadyOnList && !alreadyCovered) covered.push(item);
   }
 
-  const nextRecipe = [...byKey.values()];
   const recipeLinks = [
     ...new Set([
       ...list.recipeLinks,
@@ -368,14 +384,10 @@ export function liveMealPlanSourceKeys(plan: MealPlan): Set<string> {
   return keys;
 }
 
-function dropStaleFromSources(
-  sources: GroceryItemSource[] | undefined,
-  liveKeys: Set<string>
-): GroceryItemSource[] {
-  return (sources || []).filter((source) => {
-    if (!isMealPlanOccurrence(source.occurrenceId)) return true;
-    return liveKeys.has(grocerySourceKey(source));
-  });
+/** The recipe meals one planner edit took off the plan (or replaced). */
+export function removedMealPlanSourceKeys(before: MealPlan, after: MealPlan): Set<string> {
+  const live = liveMealPlanSourceKeys(after);
+  return new Set([...liveMealPlanSourceKeys(before)].filter((key) => !live.has(key)));
 }
 
 /**
@@ -384,6 +396,20 @@ function dropStaleFromSources(
  */
 export function dropStaleSourcesFromList(list: SnapshotList, plan: MealPlan): SnapshotList {
   const liveKeys = liveMealPlanSourceKeys(plan);
+  return dropSourcesFromList(
+    list,
+    plan,
+    (source) =>
+      isMealPlanOccurrence(source.occurrenceId) && !liveKeys.has(grocerySourceKey(source))
+  );
+}
+
+function dropSourcesFromList(
+  list: SnapshotList,
+  plan: MealPlan,
+  isStale: (source: GroceryItemSource) => boolean
+): SnapshotList {
+  const liveKeys = liveMealPlanSourceKeys(plan);
   const nextItems: SnapshotListItem[] = [];
 
   for (const item of list.items) {
@@ -391,7 +417,7 @@ export function dropStaleSourcesFromList(list: SnapshotList, plan: MealPlan): Sn
       nextItems.push(item);
       continue;
     }
-    const sources = dropStaleFromSources(item.sources, liveKeys);
+    const sources = (item.sources || []).filter((source) => !isStale(source));
     if (sources.length === 0) {
       if (item.recipeId && !item.sources?.length) {
         // Legacy single-recipeId item: drop when that recipe is gone.
@@ -422,7 +448,7 @@ export function dropStaleSourcesFromList(list: SnapshotList, plan: MealPlan): Sn
 
   const pantryCovered = (list.pantryCovered || [])
     .map((covered) => {
-      const sources = dropStaleFromSources(covered.sources, liveKeys);
+      const sources = (covered.sources || []).filter((source) => !isStale(source));
       if (covered.sources?.length && sources.length === 0) return null;
       if (!sources.length) return covered;
       const recombined = recombineFromSources(
@@ -467,6 +493,66 @@ export function dropStaleSourcesFromList(list: SnapshotList, plan: MealPlan): Sn
   };
 }
 
+/**
+ * The automatic sync after a planner edit while Dinner changes is on. It only
+ * drops the shares of `removed`, the meals that edit took off the plan. Other
+ * shares the plan no longer has stay: they can be groceries the cook hasn't
+ * approved removing, left by a dinner change whose grocery save failed.
+ * It also leaves alone:
+ * - checked items;
+ * - items with no source details (the plan can't say what they were for);
+ * - rows that lose nothing, so an amount the cook typed isn't reset.
+ *
+ * Null when nothing changes, so nothing is saved.
+ */
+export function syncListWithPlan(
+  list: SnapshotList,
+  plan: MealPlan,
+  removed: ReadonlySet<string>
+): SnapshotList | null {
+  const isStale = (source: GroceryItemSource) => removed.has(grocerySourceKey(source));
+  const syncs = (item: SnapshotListItem) =>
+    !item.checked && !isManualGroceryItem(item) && (item.sources ?? []).some(isStale);
+
+  const coveredChanges = (list.pantryCovered ?? []).some((c) => c.sources.some(isStale));
+  if (!coveredChanges && !list.items.some(syncs)) return null;
+
+  // Only the rows that sync go through the shared rules; the rest keep their place.
+  const synced = dropSourcesFromList({ ...list, items: list.items.filter(syncs) }, plan, isStale);
+  const syncedById = new Map(synced.items.map((item) => [item.id, item]));
+  const items = list.items.flatMap((item) => {
+    if (!syncs(item)) return [item];
+    const next = syncedById.get(item.id);
+    return next ? [next] : [];
+  });
+  const next = { ...synced, items };
+  return { ...next, recipeLinks: usedRecipeLinks(next), stats: listStats(next) };
+}
+
+/** The list's recipe links that an item or a pantry match still uses. */
+export function usedRecipeLinks(
+  list: Pick<SnapshotList, 'items' | 'pantryCovered'>
+): string[] {
+  const links = [
+    ...list.items.flatMap((item) => [
+      ...(item.sources ?? []).map((s) => s.recipeId),
+      item.recipeId
+    ]),
+    ...(list.pantryCovered ?? []).flatMap((c) => c.sources.map((s) => s.recipeId))
+  ];
+  return [...new Set(links.filter((a): a is string => Boolean(a)))];
+}
+
+/** Recounted totals, or undefined when the list doesn't keep any. */
+export function listStats(
+  list: Pick<SnapshotList, 'items' | 'pantryCovered' | 'stats'>
+): SnapshotList['stats'] {
+  if (!list.stats) return undefined;
+  const addedCount = list.items.filter((item) => !isManualGroceryItem(item)).length;
+  const pantryCoveredCount = list.pantryCovered?.length ?? 0;
+  return { totalIngredients: addedCount + pantryCoveredCount, pantryCoveredCount, addedCount };
+}
+
 export function movePantryCoveredToList(
   list: SnapshotList,
   index: number
@@ -491,9 +577,10 @@ export function movePantryCoveredToList(
     []
   );
 
+  // Rows the merge didn't touch keep their identity, so this skips other
+  // rows with the same name.
   const added =
-    merged.items.find((item) => (item.normalizedName || groceryConsolidationKey(item.name)) === key) ||
-    null;
+    merged.items.find((item) => !list.items.includes(item) && recipeItemKey(item) === key) || null;
 
   return { list: { ...merged, pantryOverrides: overrides }, added };
 }

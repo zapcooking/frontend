@@ -12,6 +12,7 @@
   let subscription: any = null;
   let countFetched = false;
   let eoseReceived = false;
+  let destroyed = false;
 
   onMount(async () => {
     // FAST PATH: Try NIP-45 COUNT query first
@@ -30,6 +31,8 @@
         const result = await fetchCount({ kinds: [1], '#e': [event.id] }, { timeout: 2000 });
         fastCount = result?.count ?? null;
       }
+
+      if (destroyed) return;
       
       if (fastCount !== null) {
         totalCommentAmount = fastCount;
@@ -39,6 +42,8 @@
     } catch {
       // Fast count failed, will fall back to subscription
     }
+
+    if (destroyed) return;
 
     // FULL PATH: Subscribe for accurate count + real-time updates
     const filter = createCommentFilter(event);
@@ -53,7 +58,7 @@
     const processedIds = new Set<string>();
     let eventCount = 0;
     subscription.on('event', (ev: NDKEvent) => {
-      if (!ev.id || processedIds.has(ev.id)) return;
+      if (destroyed || !ev.id || processedIds.has(ev.id)) return;
       // The thread filters include kind-5 deletions (NIP-09) so the page
       // can apply them; a deletion is not a comment to count.
       if (ev.kind === 5) return;
@@ -70,6 +75,7 @@
     });
 
     subscription.on('eose', () => {
+      if (destroyed) return;
       eoseReceived = true;
       loading = false;
       // Subscription count is authoritative after EOSE, even if 0
@@ -79,8 +85,10 @@
   });
 
   onDestroy(() => {
+    destroyed = true;
     if (subscription) {
       subscription.stop();
+      subscription = null;
     }
   });
 </script>

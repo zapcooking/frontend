@@ -75,6 +75,115 @@
       })();
     </script>
 
+    <script>
+      // Recovery when one of the app's own files fails to load: a dropped
+      // connection, or files removed by a new deploy. It lives here because it
+      // has to be listening before the first of those files is requested.
+      //
+      // Reloads by itself at most ONCE per tab session. sessionStorage survives
+      // the reload, so a failure that keeps happening can't loop (#430, #431).
+      // It also never reloads after someone has typed on the page, or while
+      // offline. In those cases it shows a Reload button instead.
+      (function () {
+        var KEY = 'zc:recovery-reload';
+        var typed = false;
+        var reloading = false;
+
+        function onInput() {
+          typed = true;
+        }
+
+        /** Records the failure. True when this page may reload itself now. */
+        function claimReload(message) {
+          try {
+            var saved = sessionStorage.getItem(KEY);
+            var record = null;
+            try {
+              record = JSON.parse(saved);
+            } catch (e) {
+              // Corrupt record: start again.
+            }
+            if (!record || typeof record !== 'object') record = {};
+            var allowed = !record.reloadedAt && !typed && navigator.onLine !== false;
+            record.errors = (typeof record.errors === 'number' ? record.errors : 0) + 1;
+            record.lastError = message;
+            record.lastErrorAt = Date.now();
+            if (allowed) record.reloadedAt = Date.now();
+            sessionStorage.setItem(KEY, JSON.stringify(record));
+            return allowed;
+          } catch (e) {
+            return false; // Without storage nothing stops a loop, so never reload.
+          }
+        }
+
+        function showReloadBar() {
+          if (document.getElementById('zc-load-failed')) return;
+          var bar = document.createElement('div');
+          bar.id = 'zc-load-failed';
+          bar.setAttribute('role', 'alert');
+          bar.style.cssText =
+            'position:fixed;left:50%;transform:translateX(-50%);z-index:2147483647;' +
+            'bottom:calc(80px + env(safe-area-inset-bottom, 0px));box-sizing:border-box;' +
+            'width:calc(100% - 32px);max-width:440px;padding:12px 16px;border-radius:12px;' +
+            'display:flex;align-items:center;gap:12px;background:#1f2937;color:#fff;' +
+            'font:14px/1.4 system-ui,sans-serif;box-shadow:0 4px 16px rgba(0,0,0,.35)';
+          var text = document.createElement('span');
+          text.style.flex = '1';
+          text.textContent = typed
+            ? "Part of this page didn't load. Save or copy anything you've typed, then reload."
+            : "Part of this page didn't load.";
+          bar.appendChild(text);
+          function button(label, name, css, onClick) {
+            var b = document.createElement('button');
+            b.type = 'button';
+            b.textContent = label;
+            if (name) b.setAttribute('aria-label', name);
+            b.style.cssText = 'min-height:44px;min-width:44px;border:0;border-radius:8px;cursor:pointer;font:inherit;' + css;
+            b.onclick = onClick;
+            bar.appendChild(b);
+          }
+          button('Reload', '', 'padding:0 14px;font-weight:600;background:#fff;color:#1f2937', function () {
+            location.reload();
+          });
+          button('\u00d7', 'Dismiss', 'background:transparent;color:#fff;font-size:20px', function () {
+            bar.remove();
+          });
+          // Not in <body>: SvelteKit replaces that when even its error page fails.
+          document.documentElement.appendChild(bar);
+        }
+
+        function recover(event, error) {
+          var message = String((error && error.message) || error || 'unknown load error');
+          // One dropped connection fails several files at once.
+          if (reloading || claimReload(message)) {
+            event.preventDefault();
+            if (!reloading) location.reload();
+            reloading = true;
+            return;
+          }
+          console.warn('[recovery] An app file failed to load; not reloading automatically.', message);
+          showReloadBar();
+        }
+
+        document.addEventListener('input', onInput, true);
+
+        // Every page and component file. Vite puts the error on `payload`.
+        window.addEventListener('vite:preloadError', function (event) {
+          recover(event, event.payload);
+        });
+
+        // The files that start the app load before Vite's event exists.
+        // hooks.client.ts sets the flag once they have.
+        window.addEventListener('unhandledrejection', function (event) {
+          if (window.__zcAppLoaded) return;
+          var message = String((event.reason && event.reason.message) || '');
+          // Chrome and Firefox, then Safari.
+          if (!/dynamically imported module|Importing a module script failed/i.test(message)) return;
+          recover(event, event.reason);
+        });
+      })();
+    </script>
+
     <link rel="icon" href="%sveltekit.assets%/favicon.svg" />
     <!-- Fonts are self-hosted (see @font-face in app.css): no
          render-blocking Google Fonts CSS round trip, and the packaged

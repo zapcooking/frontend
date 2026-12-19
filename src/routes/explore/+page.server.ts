@@ -30,6 +30,8 @@ export const load: PageServerLoad = async ({ platform, setHeaders, url }) => {
     ),
     getLandingPaid(kv)
   ]);
+  // Paid boosts are exempt from discovery exclusions ($lib/discovery/config):
+  // a paid placement keeps showing in its disclosed section.
   const pool = await getLandingData({ cache, waitUntil, moderation });
   const variant = url?.searchParams.get('edition');
   // Keep paid placements in their disclosed section, never repeat them in editorial content.
