@@ -20,11 +20,22 @@ import {
   __resetNoteReviewCreditsForTests
 } from '$lib/noteReviewCredits.server';
 import { CHEFFY_TRY_AGAIN_LINE } from '$lib/cheffy';
+import { createRateDatabase } from '../../../../test/rateDatabase';
 import { POST } from './+server';
+
+let db: ReturnType<typeof createRateDatabase>;
+
+/** The same database, but statements containing `sql` fail. */
+const failing = (sql: string) => ({
+  prepare(statement: string) {
+    if (statement.includes(sql)) throw new Error('database down');
+    return db.prepare(statement);
+  }
+});
 
 /** Seed N purchased credits for PUBKEY via the real (idempotent) path. */
 async function seedCredits(n: number) {
-  for (let i = 0; i < n; i++) await creditInvoicePaid(undefined, `seed-${i}`, PUBKEY);
+  for (let i = 0; i < n; i++) await creditInvoicePaid(db, undefined, `seed-${i}`, PUBKEY);
 }
 
 const mocks = vi.hoisted(() => ({
@@ -77,7 +88,7 @@ function makeEvent(body: unknown, opts: EventOpts = {}) {
           OPENAI_API_KEY: 'test-key',
           MEMBERSHIP_ENABLED: 'true',
           RELAY_API_SECRET: 'secret',
-          SCHEDULER_DB: { db: true }
+          SCHEDULER_DB: db
         });
   return {
     event: { request, cookies, url, platform: { env } } as any,
@@ -97,6 +108,7 @@ async function call(body: unknown, opts: EventOpts = {}) {
 
 beforeEach(() => {
   __resetNoteReviewCreditsForTests();
+  db = createRateDatabase();
   vi.stubGlobal('fetch', fetchMock);
   mocks.verifyNip98.mockReset().mockResolvedValue({ ok: true, pubkey: PUBKEY });
   mocks.hasActiveMembership.mockReset().mockResolvedValue(true);
@@ -188,7 +200,7 @@ describe('membership gate', () => {
     expect(res.status).toBe(200);
     expect(data.creditsRemaining).toBe(1);
     expect(setCookies).toEqual([]); // the preview cookie is gone for good
-    expect(await getCreditBalance(undefined, PUBKEY)).toBe(1);
+    expect(await getCreditBalance(db, undefined, PUBKEY)).toBe(1);
   });
 
   it('403s NOT_MEMBER at zero credits — the client renders this as the payment card', async () => {
@@ -201,24 +213,56 @@ describe('membership gate', () => {
 
   it('fails open when the spend itself fails — the draft is never dropped', async () => {
     mocks.hasActiveMembership.mockResolvedValue(false);
-    // KV that answers the gate read (balance 1) but explodes on the
-    // spend write: the paid-for draft must still be returned.
-    const flakyKv = {
-      get: vi.fn().mockResolvedValue('1'),
-      put: vi.fn().mockRejectedValue(new Error('KV write outage'))
-    };
+    await seedCredits(1);
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {});
     const { res, data } = await call(validBody(), {
       env: {
         OPENAI_API_KEY: 'test-key',
         MEMBERSHIP_ENABLED: 'true',
         RELAY_API_SECRET: 'secret',
-        SCHEDULER_DB: { db: true },
-        GATED_CONTENT: flakyKv
+        SCHEDULER_DB: failing('SET used_at')
       }
     });
+    error.mockRestore();
     expect(res.status).toBe(200);
     expect(data.ok).toBe(true);
     expect(data.creditsRemaining).toBeUndefined(); // uncharged draft, no claim made
+    expect(await getCreditBalance(db, undefined, PUBKEY)).toBe(1);
+  });
+
+  it('two credits pay for exactly two of 20 drafts asked for together', async () => {
+    mocks.hasActiveMembership.mockResolvedValue(false);
+    await seedCredits(2);
+    const all = await Promise.all(Array.from({ length: 20 }, () => call(validBody())));
+    expect(all.filter((c) => c.res.status === 200).length).toBe(2);
+    expect(all.filter((c) => c.data.code === 'NOT_MEMBER').length).toBe(18);
+    // Only the AI calls: vitest's mock of the membership module misses some of 20 imports at once.
+    const drafts = fetchMock.mock.calls.filter((c: unknown[]) =>
+      String(c[0]).includes('api.openai.com')
+    );
+    expect(drafts.length).toBe(2);
+    expect(await getCreditBalance(db, undefined, PUBKEY)).toBe(0);
+  });
+
+  it('503s without calling OpenAI when credits cannot be read or held', async () => {
+    mocks.hasActiveMembership.mockResolvedValue(false);
+    await seedCredits(1);
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+    for (const sql of ['COUNT(*)', 'SET hold = ?']) {
+      const { res, data } = await call(validBody(), {
+        env: {
+          OPENAI_API_KEY: 'test-key',
+          MEMBERSHIP_ENABLED: 'true',
+          RELAY_API_SECRET: 'secret',
+          SCHEDULER_DB: failing(sql)
+        }
+      });
+      expect(res.status).toBe(503);
+      expect(data.code).toBe('TRY_AGAIN');
+    }
+    error.mockRestore();
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(await getCreditBalance(db, undefined, PUBKEY)).toBe(1);
   });
 
   it('never spends a credit on a failed draft (NOT_FOOD)', async () => {
@@ -227,7 +271,7 @@ describe('membership gate', () => {
     fetchMock.mockResolvedValue(openaiOk('NOT_FOOD: A very photogenic cat.'));
     const { res } = await call(validBody({ mode: 'recipe' }));
     expect(res.status).toBe(422);
-    expect(await getCreditBalance(undefined, PUBKEY)).toBe(1); // still spendable
+    expect(await getCreditBalance(db, undefined, PUBKEY)).toBe(1); // still spendable
   });
 
   it('never spends a credit on an OpenAI failure', async () => {
@@ -236,7 +280,7 @@ describe('membership gate', () => {
     fetchMock.mockResolvedValue(openaiError(500, { code: 'server_error', message: 'boom' }));
     const { res } = await call(validBody());
     expect(res.status).toBe(500);
-    expect(await getCreditBalance(undefined, PUBKEY)).toBe(1);
+    expect(await getCreditBalance(db, undefined, PUBKEY)).toBe(1);
   });
 
   it('silently ignores a stale experience flag from pre-Phase-5 clients', async () => {
@@ -282,8 +326,8 @@ describe('membership gate', () => {
 describe('rate limiting', () => {
   it('keys the limit on the verified pubkey with extract-recipe-style caps', async () => {
     await call(validBody());
-    const [db, params] = mocks.countRequest.mock.calls[0];
-    expect(db).toEqual({ db: true });
+    const [usedDb, params] = mocks.countRequest.mock.calls[0];
+    expect(usedDb).toBe(db);
     expect(params).toEqual({ ip: PUBKEY, scope: 'note-review', perHour: 8, perDay: 30 });
   });
 
@@ -292,7 +336,7 @@ describe('rate limiting', () => {
     const { res, data } = await call(validBody());
     expect(res.status).toBe(503);
     expect(data).toEqual({ ok: false, code: 'TRY_AGAIN', error: CHEFFY_TRY_AGAIN_LINE });
-    expect(mocks.countRequest.mock.calls[0][0]).toEqual({ db: true });
+    expect(mocks.countRequest.mock.calls[0][0]).toBe(db);
     expect(fetchMock).not.toHaveBeenCalled();
   });
 

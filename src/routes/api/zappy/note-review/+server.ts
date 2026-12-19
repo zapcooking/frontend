@@ -29,7 +29,7 @@
  *     "MEMBERSHIP_UNAVAILABLE" | "RATE_LIMITED" | "NOT_FOOD" | "IMAGE_UNREADABLE" }
  *
  * Access (Phase 5): members draft free; non-members spend purchased
- * 21-sat credits (GATED_CONTENT ledger, success-only decrement — an
+ * 21-sat credits (held for the draft, used up only on success — an
  * unreadable photo or API failure never consumes a paid credit).
  * Zero credits → 403 NOT_MEMBER, which the client renders as the
  * membership-or-sats payment card.
@@ -49,7 +49,13 @@ import { verifyNip98 } from '$lib/nip98.server';
 import { countRequest } from '$lib/rateCounter.server';
 import { CHEFFY_TRY_AGAIN_LINE } from '$lib/cheffy';
 import { isImageUrl } from '$lib/imageUrls';
-import { getCreditBalance, spendCredit } from '$lib/noteReviewCredits.server';
+import {
+  getCreditBalance,
+  holdCredit,
+  releaseCredit,
+  useCredit,
+  type HeldCredit
+} from '$lib/noteReviewCredits.server';
 import { createAiClient, safeErrorSummary } from '$lib/server/ai';
 import {
   NOTE_REVIEW_COMMENT_INSTRUCTION,
@@ -74,7 +80,16 @@ const PER_DAY = 30;
 const COMMENT_MAX_TOKENS = 600;
 const RECIPE_MAX_TOKENS = 1200;
 
+const NO_CREDIT = {
+  ok: false,
+  code: 'NOT_MEMBER',
+  error: 'Cheffy photo review is available to Cook+ members — or 21 sats a draft.'
+};
+
 export const POST: RequestHandler = async ({ request, platform }) => {
+  const db = platform?.env?.SCHEDULER_DB;
+  // Held while the draft is being made. Given back at the end unless it was used.
+  let credit: HeldCredit | null = null;
   try {
     const ai = createAiClient(platform);
     const unavailable = ai.check('note-review');
@@ -154,7 +169,7 @@ export const POST: RequestHandler = async ({ request, platform }) => {
     // Membership gate (any active membership) with the non-member credit path.
     // FAILS CLOSED on membership-service problems — see header comment
     // and issue #512 before "fixing" this to match the other endpoints.
-    let creditGranted = false;
+    let needsCredit = false;
     const MEMBERSHIP_ENABLED = platform?.env?.MEMBERSHIP_ENABLED || env.MEMBERSHIP_ENABLED;
     if (MEMBERSHIP_ENABLED?.toLowerCase() === 'true') {
       const API_SECRET = platform?.env?.RELAY_API_SECRET || env.RELAY_API_SECRET;
@@ -188,21 +203,20 @@ export const POST: RequestHandler = async ({ request, platform }) => {
       }
 
       if (!isMember) {
-        // Purchased-credit path. Balance is read here but spent ONLY on
-        // a successful draft (bottom of the handler) — nobody pays 21
-        // sats for an error.
-        const balance = await getCreditBalance(platform?.env?.GATED_CONTENT, authPubkey);
-        if (balance <= 0) {
+        // Only checked here, so someone without a credit doesn't use up the
+        // limit below. It's held just before the AI call.
+        try {
+          if ((await getCreditBalance(db, platform?.env?.GATED_CONTENT, authPubkey)) <= 0) {
+            return json(NO_CREDIT, { status: 403 });
+          }
+        } catch (err) {
+          console.error('[Note Review] Could not read credits:', safeErrorSummary(err));
           return json(
-            {
-              ok: false,
-              code: 'NOT_MEMBER',
-              error: 'Cheffy photo review is available to Cook+ members — or 21 sats a draft.'
-            },
-            { status: 403 }
+            { ok: false, code: 'TRY_AGAIN', error: CHEFFY_TRY_AGAIN_LINE },
+            { status: 503 }
           );
         }
-        creditGranted = true;
+        needsCredit = true;
       }
     }
 
@@ -229,9 +243,20 @@ export const POST: RequestHandler = async ({ request, platform }) => {
       );
     }
 
+    if (needsCredit) {
+      try {
+        credit = await holdCredit(db, authPubkey);
+      } catch (err) {
+        console.error('[Note Review] Could not hold a credit:', safeErrorSummary(err));
+        return json({ ok: false, code: 'TRY_AGAIN', error: CHEFFY_TRY_AGAIN_LINE }, { status: 503 });
+      }
+      // Another draft got the last one since the check above.
+      if (!credit) return json(NO_CREDIT, { status: 403 });
+    }
+
     const isComment = mode === 'comment';
     // `request.signal`: a disconnect mid-inference aborts the provider
-    // call and comes back `cancelled`, which never reaches spendCredit.
+    // call and comes back `cancelled`, which never reaches useCredit.
     const result = await ai.generate({
       feature: 'note-review',
       signal: request.signal,
@@ -320,7 +345,7 @@ export const POST: RequestHandler = async ({ request, platform }) => {
       trimmed = line || 'That photo definitely caught my eye.';
     }
 
-    // Spend a purchased credit only on a successful draft — NOT_FOOD,
+    // Use up the held credit only on a successful draft — NOT_FOOD,
     // IMAGE_UNREADABLE, and API failures all return before this line.
     // The member disconnected after the draft was generated: nobody will
     // see it, so nobody pays for it.
@@ -329,16 +354,15 @@ export const POST: RequestHandler = async ({ request, platform }) => {
     }
 
     let creditsRemaining: number | undefined;
-    if (creditGranted) {
+    if (credit) {
       try {
-        creditsRemaining = await spendCredit(platform?.env?.GATED_CONTENT, authPubkey);
+        await useCredit(db, credit);
+        credit = null;
+        creditsRemaining = await getCreditBalance(db, platform?.env?.GATED_CONTENT, authPubkey);
       } catch (err) {
         // Fail open: the draft exists and the AI call is already
         // paid for — an uncharged draft beats a 500 that drops it.
-        console.error(
-          '[Note Review] spendCredit failed (fail-open, uncharged draft):',
-          safeErrorSummary(err)
-        );
+        console.error('[Note Review] Could not use up the credit:', safeErrorSummary(err));
       }
     }
 
@@ -348,7 +372,7 @@ export const POST: RequestHandler = async ({ request, platform }) => {
       ok: true,
       output: trimmed,
       mode,
-      ...(creditGranted ? { creditsRemaining } : {})
+      ...(needsCredit ? { creditsRemaining } : {})
     });
   } catch (error: any) {
     console.error('[Note Review] Error:', safeErrorSummary(error));
@@ -356,5 +380,12 @@ export const POST: RequestHandler = async ({ request, platform }) => {
       { ok: false, error: error.message || 'An unexpected error occurred' },
       { status: 500 }
     );
+  } finally {
+    if (credit) {
+      // If this fails, the credit is free again when the hold runs out.
+      await releaseCredit(db, credit).catch((err) =>
+        console.error('[Note Review] Could not give the credit back:', safeErrorSummary(err))
+      );
+    }
   }
 };
