@@ -21,6 +21,8 @@ const h = vi.hoisted(() => {
     published: vi.fn(),
     onConnect: [] as Array<() => void>,
     onDisconnect: [] as Array<() => void>,
+    /** Asks the relays for an id. */
+    findSent: vi.fn(),
     user: {
       forgetSubscribers: () => subs.clear(),
       set(v: string) {
@@ -69,6 +71,8 @@ vi.mock('$lib/connectionMonitor', () => ({
 }));
 
 vi.mock('$lib/draftStore', () => ({ deletePublishedDraft: h.published }));
+
+vi.mock('$lib/sentLookup', () => ({ findSent: h.findSent }));
 
 /** Just enough IndexedDB for the queue: one store, requests that answer later. */
 function fakeIndexedDb() {
@@ -182,6 +186,7 @@ beforeEach(async () => {
   vi.spyOn(console, 'error').mockImplementation(() => {});
   h.records.clear();
   h.published.mockClear();
+  h.findSent.mockReset().mockResolvedValue({ found: null, answered: true });
   h.user.forgetSubscribers();
   h.isOnline = true;
   h.onConnect.length = 0;
@@ -513,7 +518,7 @@ describe('going offline and coming back', () => {
     relaysWork = true;
     await tick(120000);
     expect(sent).toEqual([]);
-    expect(stored()).toMatchObject([{ retryCount: 3, status: 'failed' }]);
+    expect(stored()).toMatchObject([{ retryCount: 3, status: 'stopped' }]);
   });
 
   it("another account coming back online doesn't send it", async () => {
@@ -661,7 +666,12 @@ describe('opening the page again', () => {
 
 describe('a recipe published from a draft', () => {
   const draft = { id: 'draft_1', updatedAt: 5 };
-  const publish = () => finish(queue.publishQueue.publishWithRetry(post('Soup'), 'all', draft));
+  const publish = () => {
+    const recipe = post('Soup');
+    recipe.kind = 30023;
+    recipe.tags = [['d', 'soup-1']];
+    return finish(queue.publishQueue.publishWithRetry(recipe, 'all', draft));
+  };
 
   it('the draft goes once a later try has sent it, not before', async () => {
     signIn(alice, ALICE);
@@ -678,8 +688,11 @@ describe('a recipe published from a draft', () => {
     signIn(alice, ALICE);
     relaysWork = false;
     await publish();
+    const gaveUp: string[] = [];
+    queue.publishQueue.onRecipeGaveUp((address) => gaveUp.push(address));
     await tick(10 * 60000);
     expect(stored()).toMatchObject([{ status: 'failed' }]);
+    expect(gaveUp).toEqual([`30023:${ALICE}:soup-1`]);
     expect(h.published).not.toHaveBeenCalled();
   });
 
@@ -688,5 +701,360 @@ describe('a recipe published from a draft', () => {
     expect(await publish()).toMatchObject({ success: true });
     await tick(60000);
     expect(h.published).not.toHaveBeenCalled();
+  });
+});
+
+const HOUR = 60 * 60 * 1000;
+const items = () => get(queue.unsentItems);
+/** What the cook was told. `showToast` keeps only the last, so every change is noted. */
+async function watchToasts() {
+  const { toasts } = await import('$lib/toast');
+  const said: string[] = [];
+  toasts.subscribe((list) => list.forEach((t) => said.push(`${t.message}|${t.link?.href ?? ''}`)));
+  return said;
+}
+async function failThreeTimes(content = 'from Alice') {
+  relaysWork = false;
+  await send(post(content));
+  await tick(120000);
+  relaysWork = true;
+}
+const NOT_CONFIRMED =
+  "We couldn't confirm that your post was sent. It's saved in Scheduled.|/my-kitchen/scheduled";
+
+describe('a post that never gets through', () => {
+  it('back after an hour: it goes out once, with its original date', async () => {
+    goOffline();
+    await send(post('from Alice'));
+    const { created_at } = stored()[0].eventData;
+    closeTab();
+    vi.setSystemTime(Date.now() + HOUR);
+    h.isOnline = true;
+    relaysWork = true;
+    await openTab();
+    await tick(120000);
+    expect(contents()).toEqual(['from Alice']);
+    expect(sent[0].created_at).toBe(created_at);
+    expect(stored()).toEqual([]);
+  });
+
+  it('back after 25 hours: not sent, kept, and said once', async () => {
+    goOffline();
+    await send(post('from Alice'));
+    closeTab();
+    vi.setSystemTime(Date.now() + 25 * HOUR);
+    h.isOnline = true;
+    relaysWork = true;
+    await openTab();
+    const said = await watchToasts();
+    await tick(120000);
+    expect(sent).toEqual([]);
+    expect(items()).toMatchObject([{ status: 'stopped', eventData: { content: 'from Alice' } }]);
+    expect(said).toEqual([NOT_CONFIRMED]);
+
+    // Nothing more happens, however often the page is opened.
+    closeTab();
+    await openTab();
+    const saidAgain = await watchToasts();
+    await tick(120000);
+    comeBackOnline();
+    await tick(120000);
+    await send(post('another'));
+    expect(contents()).toEqual(['another']);
+    expect(items()).toHaveLength(1);
+    expect(saidAgain).toEqual([]);
+    expect(h.findSent).toHaveBeenCalledTimes(1);
+  });
+
+  it('a day runs out while the page stays open', async () => {
+    goOffline();
+    await send(post('from Alice'));
+    await tick(25 * HOUR);
+    comeBackOnline();
+    await tick(5000);
+    expect(sent).toEqual([]);
+    expect(items()).toMatchObject([{ status: 'stopped' }]);
+  });
+
+  it('three failed tries: the same, without a reload', async () => {
+    const said = await watchToasts();
+    await failThreeTimes();
+    expect(items()).toMatchObject([{ status: 'stopped', retryCount: 3 }]);
+    expect(said).toEqual([NOT_CONFIRMED]);
+    expect(get(queue.publishQueueState).pending).toBe(0);
+    await tick(HOUR);
+    expect(sent).toEqual([]);
+  });
+
+  it('several together: one message, with the number', async () => {
+    goOffline();
+    await send(post('one'));
+    await send(post('two'));
+    const said = await watchToasts();
+    await tick(25 * HOUR);
+    comeBackOnline();
+    await tick(5000);
+    expect(said).toEqual([
+      "We couldn't confirm that 2 items were sent. They're saved in Scheduled.|/my-kitchen/scheduled"
+    ]);
+    expect(items().map((i) => i.eventData.content)).toEqual(['two', 'one']);
+  });
+
+  it('given up on before this version: shown too', async () => {
+    await failThreeTimes();
+    const [old] = stored();
+    h.records.set(old.id, { ...old, status: 'failed', checked: undefined });
+    closeTab();
+    await openTab();
+    await tick(5000);
+    expect(items()).toMatchObject([{ status: 'stopped' }]);
+  });
+});
+
+describe('a relay that took it without saying so', () => {
+  const found = async () => {
+    const event = post('from Alice');
+    event.created_at = 1;
+    await event.sign(alice);
+    h.findSent.mockResolvedValue({ found: event, answered: true });
+    return event;
+  };
+
+  it('is asked for the id the post would have had, though it was never signed', async () => {
+    goOffline();
+    const event = post('soup for @npub1 #soup nostr:note1 #Dinner', ALICE);
+    h.connect = async () => {
+      throw new Error('no connection');
+    };
+    await send(event);
+    expect(event.sig).toBeFalsy();
+    const { eventData } = stored()[0];
+    await tick(25 * HOUR);
+    h.connect = async () => {};
+    comeBackOnline();
+    await tick(5000);
+
+    const signed = new NDKEvent(h.ndk, structuredClone(eventData) as any);
+    await signed.sign(alice);
+    expect(h.findSent.mock.calls[0].slice(1)).toEqual([signed.id, ['wss://one.example']]);
+  });
+
+  it('is not listed, and the cook is told', async () => {
+    const event = await found();
+    const said = await watchToasts();
+    const heard: string[] = [];
+    queue.publishQueue.onSent((e) => heard.push(e.id!));
+    await failThreeTimes();
+    expect(stored()).toEqual([]);
+    expect(items()).toEqual([]);
+    expect(heard).toEqual([event.id]);
+    const { eventIdPath } = await import('$lib/utils/eventUrl');
+    expect(said).toEqual([`This post was already sent|${eventIdPath(event.id)}`]);
+  });
+
+  it('stopped while offline: looked for once the connection is back', async () => {
+    goOffline();
+    await send(post('from Alice'));
+    closeTab();
+    vi.setSystemTime(Date.now() + 25 * HOUR);
+    await openTab();
+    await tick(5000);
+    expect(items()).toMatchObject([{ status: 'stopped', checked: false }]);
+    expect(h.findSent).not.toHaveBeenCalled();
+    await found();
+    comeBackOnline();
+    await tick(5000);
+    expect(stored()).toEqual([]);
+  });
+
+  it("no answer: it's asked again only when the connection comes back or the page opens", async () => {
+    h.findSent.mockResolvedValue({ found: null, answered: false });
+    const said = await watchToasts();
+    await failThreeTimes();
+    expect(h.findSent).toHaveBeenCalledTimes(1);
+    await queueAlicesPost('another');
+    await tick(120000);
+    expect(h.findSent).toHaveBeenCalledTimes(1);
+    comeBackOnline();
+    await tick(5000);
+    expect(h.findSent).toHaveBeenCalledTimes(2);
+    h.findSent.mockResolvedValue({ found: null, answered: true });
+    comeBackOnline();
+    await tick(5000);
+    expect(items()).toMatchObject([{ checked: true }]);
+    expect(said).toEqual([NOT_CONFIRMED]);
+  });
+
+  it('can be looked for before the signer is back', async () => {
+    await failThreeTimes();
+    h.ndk.signer = undefined;
+    await finish(queue.publishQueue.wasSent(items()[0]));
+    const [before, after] = h.findSent.mock.calls.map((call: unknown[]) => call[1]);
+    expect(after).toBe(before);
+  });
+
+  it('asked again before posting it again', async () => {
+    await failThreeTimes();
+    const [item] = items();
+    expect(await finish(queue.publishQueue.wasSent(item))).toBe(false);
+    expect(items()).toHaveLength(1);
+    await found();
+    expect(await finish(queue.publishQueue.wasSent(item))).toBe(true);
+    expect(stored()).toEqual([]);
+  });
+
+  it('relays that fail to answer at all let the cook carry on', async () => {
+    h.findSent.mockRejectedValue(new Error('broken'));
+    await failThreeTimes();
+    expect(await finish(queue.publishQueue.wasSent(items()[0]))).toBe(false);
+    expect(items()).toHaveLength(1);
+  });
+});
+
+describe('posting a stopped one again', () => {
+  const again = async (content: string) => {
+    const [{ id }] = items();
+    return finish(queue.publishQueue.publishWithRetry(post(content), 'all', undefined, [id]));
+  };
+
+  it('sent: the old one goes', async () => {
+    await failThreeTimes();
+    expect(await again('edited')).toMatchObject({ success: true });
+    await tick();
+    expect(stored()).toEqual([]);
+  });
+
+  it('waiting: the new one takes its place', async () => {
+    await failThreeTimes();
+    relaysWork = false;
+    expect(await again('edited')).toMatchObject({ queued: true });
+    await tick();
+    expect(items().map((i) => i.eventData.content)).toEqual(['edited']);
+  });
+
+  it('refused: the old one stays', async () => {
+    await failThreeTimes();
+    const go = slowConnect();
+    const result = again('edited');
+    await tick();
+    h.user.set('');
+    go();
+    expect(await result).toMatchObject({ success: false, queued: false });
+    expect(stored()).toHaveLength(1);
+  });
+});
+
+describe('removing one', () => {
+  it('waiting: it never goes out', async () => {
+    await queueAlicesPost();
+    expect(await queue.publishQueue.discard(items()[0].id)).toBe(true);
+    await tick(120000);
+    expect(sent).toEqual([]);
+    expect(items()).toEqual([]);
+  });
+
+  it("not while it's being sent", async () => {
+    await queueAlicesPost();
+    const go = slowConnect();
+    await tick(2500);
+    const [{ id }] = items();
+    expect(get(queue.sendingItem)).toBe(id);
+    expect(await queue.publishQueue.discard(id)).toBe(false);
+    go();
+    await tick(5000);
+    expect(contents()).toEqual(['from Alice']);
+    expect(get(queue.sendingItem)).toBe(null);
+  });
+
+  it('not while another tab is sending it', async () => {
+    await failThreeTimes();
+    const asked: string[] = [];
+    vi.stubGlobal('navigator', {
+      locks: {
+        request: async (name: string, _: unknown, run: (lock: unknown) => unknown) => {
+          asked.push(name);
+          return run(null);
+        }
+      }
+    });
+    const [{ id }] = items();
+    expect(await queue.publishQueue.discard(id)).toBe(false);
+    expect(asked).toEqual([`zapcooking-publish-queue:${id}`]);
+    expect(stored()).toHaveLength(1);
+  });
+
+  it('removed while an earlier one is being sent: it still never goes out', async () => {
+    await queueAlicesPost('one');
+    await queueAlicesPost('two');
+    const go = slowConnect();
+    await tick(2500);
+    const other = items().find((i) => i.id !== get(queue.sendingItem))!;
+    expect(await queue.publishQueue.discard(other.id)).toBe(true);
+    go();
+    await tick(120000);
+    expect(sent).toHaveLength(1);
+    expect(contents()).not.toContain(other.eventData.content);
+  });
+});
+
+it('given up on in another tab while an earlier one is being sent: not sent', async () => {
+  await queueAlicesPost('one');
+  await queueAlicesPost('two');
+  const go = slowConnect();
+  await tick(2500);
+  const other = stored().find((p) => p.id !== get(queue.sendingItem));
+  h.records.set(other.id, { ...other, status: 'stopped', checked: true });
+  go();
+  await tick(120000);
+  expect(sent).toHaveLength(1);
+  expect(contents()).not.toContain(other.eventData.content);
+});
+
+describe('what signing out or changing account loses', () => {
+  const recipe = async () => {
+    const event = post('Soup');
+    event.kind = 30023;
+    const worked = relaysWork;
+    relaysWork = false;
+    await send(event);
+    relaysWork = worked;
+  };
+
+  it('a waiting recipe counts, but has no row', async () => {
+    goOffline();
+    await recipe();
+    await send(post('from Alice'));
+    expect(items().map((i) => i.eventData.content)).toEqual(['from Alice']);
+    expect(await queue.publishQueue.countUnsent()).toBe(2);
+    // Recipes are still dropped after 30 minutes: the draft is there.
+    const gaveUp: string[] = [];
+    queue.publishQueue.onRecipeGaveUp((address) => gaveUp.push(address));
+    await tick(HOUR);
+    expect(await queue.publishQueue.countUnsent()).toBe(1);
+    expect(gaveUp).toHaveLength(1);
+  });
+
+  it('a recipe that gave up does not count', async () => {
+    await recipe();
+    relaysWork = false;
+    await tick(120000);
+    expect(stored()).toMatchObject([{ status: 'failed' }]);
+    expect(await queue.publishQueue.countUnsent()).toBe(0);
+  });
+
+  it("another account's are not shown or counted, and only theirs are deleted", async () => {
+    await failThreeTimes();
+    signIn(bob, BOB);
+    expect(items()).toEqual([]);
+    await tick();
+    expect(items()).toEqual([]);
+    expect(await queue.publishQueue.countUnsent()).toBe(0);
+    goOffline();
+    await send(post('from Bob'));
+    // One saved without an author goes too, but nobody can be told whose it was.
+    const [{ pubkey: _, ...unowned }] = stored();
+    h.records.set('unowned', { ...unowned, id: 'unowned' });
+    expect(await queue.publishQueue.clearOthers(BOB)).toBe(1);
+    expect(stored()).toMatchObject([{ pubkey: BOB }]);
   });
 });

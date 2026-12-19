@@ -122,6 +122,11 @@
   });
 
   const stopWatching = [
+    publishQueue.onRecipeGaveUp((gaveUp) => {
+      if (!queued || gaveUp !== address) return;
+      queued = null;
+      resultMessage = "We couldn't confirm that your recipe was sent. It's saved in your drafts.";
+    }),
     beforeDraftOwnerChanges(() => {
       if (initialLoadComplete && !publishedNaddr) runAutoSave();
     }),

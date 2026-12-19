@@ -19,6 +19,7 @@
   import PostModal from '../components/PostModal.svelte';
   import DraftDock from '../components/comments/DraftDock.svelte';
   import WalletModal from '../components/wallet/WalletModal.svelte';
+  import SignOutWarning from '../components/SignOutWarning.svelte';
   import ToastContainer from '../components/ToastContainer.svelte';
   import StreamDock from '../components/streams/StreamDock.svelte';
   import PendingIndicator from '../components/PendingIndicator.svelte';
@@ -706,6 +707,7 @@
         <CookPlusPromoBar membershipEnabled={data.membershipEnabled === 'true'} />
         <AppBanner enabled={data.appBannerEnabled === 'true'} />
       {/if}
+      <SignOutWarning />
       <ToastContainer />
       <PendingIndicator />
       <MiningIndicator />

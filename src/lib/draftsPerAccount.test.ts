@@ -64,7 +64,7 @@ vi.mock('$lib/nostr', async () => {
 });
 // Also cleared when the account changes; not what these tests are about.
 vi.mock('$lib/groupCacheStorage', () => ({ groupCache: { clearAll: async () => {} } }));
-vi.mock('$lib/publishQueue', () => ({ publishQueue: { clearQueue: async () => {} } }));
+vi.mock('$lib/publishQueue', () => ({ publishQueue: { clearQueue: async () => {}, clearOthers: async () => 0 } }));
 vi.mock('$lib/offlineStorage', () => ({ offlineStorage: { clearAll: async () => {} } }));
 vi.mock('$lib/encryptionService', () => ({
   hasEncryptionSupport: () => !h.locked,

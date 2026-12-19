@@ -19,6 +19,7 @@ import { minePowIntoEvent, powCancel, isPowCanceled } from '$lib/powMiner';
 import { startMiningOp, reportMiningBest, markMiningFound, endMiningOp } from '$lib/stores/miningOp';
 import { addPendingOp, removePendingOp } from '$lib/stores/pendingOps';
 import { showToast } from '$lib/toast';
+import { QUEUED_COPY } from '$lib/unsentItems';
 
 export interface MinedPostOptions {
   event: NDKEvent;
@@ -26,13 +27,16 @@ export interface MinedPostOptions {
   relayMode: string;
   /** localStorage key holding the draft, cleared only on success. */
   draftKey?: string;
+  /** Unsent items this post takes the place of. */
+  replaces?: string[];
 }
 
 export async function startMinedPost({
   event,
   bits,
   relayMode,
-  draftKey
+  draftKey,
+  replaces
 }: MinedPostOptions): Promise<void> {
   startMiningOp(bits, powCancel);
 
@@ -61,7 +65,12 @@ export async function startMinedPost({
 
   const opId = addPendingOp('Posting...');
   try {
-    const result = await publishQueue.publishWithRetry(event, relayMode as never);
+    const result = await publishQueue.publishWithRetry(
+      event,
+      relayMode as never,
+      undefined,
+      replaces
+    );
     if (result.success) {
       const noteLink = event.id ? eventIdPath(event.id) : null;
       showToast(
@@ -78,7 +87,7 @@ export async function startMinedPost({
         }
       }
     } else if (result.queued) {
-      showToast('info', 'Note queued — will publish when connection improves', 5000);
+      showToast('info', QUEUED_COPY, 5000);
       if (draftKey) {
         try {
           localStorage.removeItem(draftKey);

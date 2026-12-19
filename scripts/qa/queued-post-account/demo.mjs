@@ -429,6 +429,8 @@ async function signOut(page) {
     return (await buttons.count()) > 1;
   }, 'being asked to confirm');
   await buttons.last().click();
+  // Something is unsent, so it asks once more.
+  await page.getByRole('button', { name: 'Sign out', exact: true }).click();
   await page.waitForURL((url) => url.pathname === '/login');
 }
 
