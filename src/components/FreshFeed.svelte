@@ -1993,6 +1993,7 @@
   isGeneratingImage={generatingShare}
   onGenerateImage={shareEvent ? generateShareImage : null}
   authorPubkey={shareEvent?.pubkey ?? ''}
+  note={shareEvent}
 />
 
 <FreshReportModal
