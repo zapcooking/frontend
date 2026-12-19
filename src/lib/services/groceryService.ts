@@ -29,14 +29,18 @@ import { whenExtensionRestored } from '$lib/extensionRestore';
 import { readOwnRecords } from '$lib/services/ownRecords';
 import type { SilentRelays } from '$lib/services/silentRelays';
 import { readCurrent } from '$lib/services/relayRecheck';
-import type { SaveOptions } from '$lib/services/plannerService';
 import { CLIENT_TAG_IDENTIFIER } from '$lib/consts';
 import {
   canonicalizeGroceryCategory,
   type GroceryCategory
 } from '$lib/grocery/categories';
 import type { GroceryItemSource } from '$lib/grocery/consolidation';
-import type { ConfirmedDelete, ListVersion } from '$lib/grocery/deleteStopped';
+import {
+  isNewerVersion,
+  NO_VERSION,
+  type ConfirmedDelete,
+  type ListVersion
+} from '$lib/grocery/deleteStopped';
 import { unknownFields } from '$lib/grocery/unknownFields';
 
 export type { GroceryCategory } from '$lib/grocery/categories';
@@ -590,85 +594,129 @@ async function decryptGroceryEvent(
 // SAVE OPERATIONS
 // ═══════════════════════════════════════════════════════════════
 
-/**
- * Save (create or update) a grocery list
- * 
- * @param list - The grocery list to save
- * @param options - Optional date floor and account check
- * @returns The saved event, or null on failure
- */
-export async function saveGroceryList(
-  list: GroceryList,
-  options?: SaveOptions
-): Promise<NDKEvent | null> {
-  if (!browser) {
-    throw new Error('Cannot save grocery list on server');
-  }
+/** What relays hold for one list, next to the version the caller has. */
+export type ListCheck =
+  /** Not enough relays answered to know. */
+  | { status: 'unavailable' }
+  /** Nothing newer. It may even be missing: that alone never means it was deleted. */
+  | { status: 'same' }
+  /** The cook deleted it on another device, at this date (seconds). */
+  | { status: 'deleted'; at: number }
+  | { status: 'newer'; list: GroceryList; version: ListVersion }
+  /** There's a newer one, but it couldn't be unlocked. */
+  | { status: 'locked'; version: ListVersion };
 
+/**
+ * Looks for a newer version of a list, and for its deletion, before it's saved.
+ * `known`: date of the newest version known of, if that's later than `have`.
+ * `keptAfter`: the cook chose to keep the list after a deletion of this date.
+ * `again`: the cook tapped Try again, so the signer may be asked once more.
+ */
+export async function checkBeforeSave(
+  listId: string,
+  { have, known, keptAfter }: { have: ListVersion; known: number; keptAfter: number },
+  silentRelays: SilentRelays,
+  again?: AskAgain
+): Promise<ListCheck> {
   const pubkey = get(userPublickey);
   const ndkInstance = get(ndk);
-
-  if (!pubkey) {
-    throw new Error('Not logged in');
+  if (!browser || !pubkey || !ndkInstance) return { status: 'unavailable' };
+  await ndkReady;
+  const dTag = listIdToDTag(listId);
+  const read = await readOwnRecords(ndkInstance, pubkey, GROCERY_KIND, {
+    dTags: [dTag],
+    everyRelay: true,
+    deletions: true
+  });
+  if (!silentRelays.goOn(read, !!again)) return { status: 'unavailable' };
+  const event = read.events.find((e) => e.tags.some((t) => t[0] === 'd' && t[1] === dTag));
+  // Relays apply a deletion to every version up to its date. One of them may have missed it.
+  const deletedAt = read.deletedAt.get(dTag) ?? 0;
+  if (
+    deletedAt > keptAfter &&
+    deletedAt >= Math.max(event?.created_at ?? 0, have.at, known)
+  ) {
+    return { status: 'deleted', at: deletedAt };
   }
-  if (options?.pubkey && options.pubkey !== pubkey) {
+  if (!event) return { status: 'same' };
+  const version = { at: event.created_at ?? 0, id: event.id };
+  if (!isNewerVersion(version, have)) return { status: 'same' };
+  const found = await decryptGroceryEvent(event, pubkey, { again });
+  return found ? { status: 'newer', list: found.list, version } : { status: 'locked', version };
+}
+
+/** The account can change while the signer is asking, or relays are. */
+function checkAccount(event: NDKEvent, pubkey: string): void {
+  if (event.pubkey !== pubkey || get(userPublickey) !== pubkey) {
     throw new Error('The signed-in account changed');
   }
+}
 
-  if (!ndkInstance?.signer) {
-    throw new Error('No signer available. Please log in again.');
-  }
-
+/**
+ * Encrypts and signs a list, and publishes nothing.
+ * `pubkey`: whose list this is. Nothing is signed for anyone else.
+ * `after`: date (seconds) of the version this replaces; the save is dated later.
+ */
+export async function signGroceryList(
+  list: GroceryList,
+  { pubkey, after }: { pubkey: string; after: number }
+): Promise<NDKEvent> {
+  if (!browser) throw new Error('Cannot save grocery list on server');
+  const signedIn = get(userPublickey);
+  if (!signedIn) throw new Error('Not logged in');
+  if (pubkey !== signedIn) throw new Error('The signed-in account changed');
+  const ndkInstance = get(ndk);
+  if (!ndkInstance?.signer) throw new Error('No signer available. Please log in again.');
   await ndkReady;
 
   // Always later than the version it replaces, even if this device's clock is
   // behind: relays keep the newest (contract rule 6).
-  const now = Math.max(Math.floor(Date.now() / 1000), Math.max(newestSeen.get(list.id) ?? 0, options?.after ?? 0) + 1);
+  const now = Math.max(
+    Math.floor(Date.now() / 1000),
+    Math.max(newestSeen.get(list.id) ?? 0, after) + 1
+  );
   const { content, tags } = writeGroceryList({
     ...list,
     updatedAt: now,
     createdAt: list.createdAt || now
   });
+  const { ciphertext } = await encrypt(pubkey, content, 'nip44');
+  const event = new NDKEvent(ndkInstance);
+  event.kind = GROCERY_KIND;
+  event.content = ciphertext;
+  event.tags = tags;
+  event.created_at = now;
+  await event.sign();
+  checkAccount(event, pubkey);
+  return event;
+}
 
-  try {
-    // Encrypt to self (user's own pubkey)
-    const { ciphertext } = await encrypt(pubkey, content, 'nip44');
-
-    // Build the event
-    const event = new NDKEvent(ndkInstance);
-    event.kind = GROCERY_KIND;
-    event.content = ciphertext;
-    
-    event.tags = tags;
-    event.created_at = now;
-
-    // Sign and publish
-    await event.sign();
-    if (options?.pubkey && event.pubkey !== options.pubkey) {
-      throw new Error('The signed-in account changed');
-    }
-    sawVersion(list.id, now);
-    ownSaves.set(list.id, { at: now, id: event.id });
-    
-    // Get user's write relays for publishing
-    const writeRelays = await getOutboxRelays(pubkey);
-    
-    console.log('[GroceryService] Publishing grocery list to relays...', writeRelays.length > 0 ? `(${writeRelays.length} outbox relays)` : '(default relays)');
-    
-    // Publish to user's outbox relays if available, otherwise use default relay set
-    if (writeRelays.length > 0) {
-      const relaySet = NDKRelaySet.fromRelayUrls(writeRelays, ndkInstance);
-      await event.publish(relaySet);
-    } else {
-      await event.publish();
-    }
-    
-    console.log('[GroceryService] Grocery list saved successfully');
-    return event;
-  } catch (error) {
-    console.error('[GroceryService] Failed to save grocery list:', error);
-    throw error;
+/** Publishes a save from `signGroceryList`. Throws when no relay takes it. */
+export async function publishGroceryList(
+  listId: string,
+  event: NDKEvent,
+  pubkey: string
+): Promise<void> {
+  const writeRelays = await getOutboxRelays(pubkey);
+  checkAccount(event, pubkey);
+  const date = event.created_at ?? 0;
+  sawVersion(listId, date);
+  ownSaves.set(listId, { at: date, id: event.id });
+  if (writeRelays.length > 0) {
+    await event.publish(NDKRelaySet.fromRelayUrls(writeRelays, get(ndk)));
+  } else {
+    await event.publish();
   }
+}
+
+/** Saves a list without looking for a newer one: Dinner changes has already done that. */
+export async function saveGroceryList(
+  list: GroceryList,
+  options: { pubkey: string; after: number }
+): Promise<NDKEvent> {
+  const event = await signGroceryList(list, options);
+  await publishGroceryList(list.id, event, options.pubkey);
+  return event;
 }
 
 // ═══════════════════════════════════════════════════════════════
@@ -707,10 +755,9 @@ export async function checkBeforeDelete(
   for (const event of read.events) {
     const listId = dTagToListId(event.tags.find((t) => t[0] === 'd')?.[1] ?? '');
     if (!listId || ownSaves.get(listId)?.id === event.id) continue;
-    const { at, id } = versions.get(listId) ?? { at: 0, id: '' };
     const date = event.created_at ?? 0;
-    // Relays break a tie by the lowest id.
-    if (date < at || (date === at && (!id || event.id >= id))) continue;
+    const found = { at: date, id: event.id };
+    if (!isNewerVersion(found, versions.get(listId) ?? NO_VERSION)) continue;
     if (await decryptGroceryEvent(event, pubkey, { again })) result.newer.push(listId);
     else result.locked.set(listId, date);
   }

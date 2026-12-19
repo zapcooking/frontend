@@ -1,6 +1,6 @@
 <script lang="ts">
-  import { onMount, tick } from 'svelte';
   import XIcon from 'phosphor-svelte/lib/X';
+  import StickyNotices from '../StickyNotices.svelte';
   import { askAgain } from '$lib/askAgain';
   import { nameList } from '$lib/nameList';
   import {
@@ -24,40 +24,13 @@
       "Your pantry changed somewhere else while this was saving, so your changes aren't saved yet. Try again."
   };
 
-  let notice: HTMLDivElement;
-  let height = 0;
-
-  /** Scrolls what's being typed in out from under the notice. */
-  function uncover() {
-    const input = document.activeElement;
-    if (!notice || !input?.closest('#app-scroll input')) return;
-    const under = notice.getBoundingClientRect();
-    const typing = input.getBoundingClientRect();
-    if (typing.top < under.bottom + 8 && typing.bottom > under.top) {
-      document.getElementById('app-scroll')?.scrollBy({ top: typing.top - under.bottom - 8 });
-    }
-  }
-  // It appeared or changed, an input was tapped, or the phone's keyboard opened.
-  $: if (height) void tick().then(uncover);
-  onMount(() => {
-    const later = () => requestAnimationFrame(uncover);
-    const view = window.visualViewport;
-    document.addEventListener('focusin', later);
-    view?.addEventListener('resize', later);
-    return () => {
-      document.removeEventListener('focusin', later);
-      view?.removeEventListener('resize', later);
-    };
-  });
-
   const BOX = 'flex items-center justify-between gap-3 px-4 py-3 rounded-xl border';
   const BUTTON =
     'min-h-[44px] px-4 rounded-full text-sm font-medium transition-all disabled:opacity-50';
 </script>
 
 {#if $pantrySigningAgain || $pantryNotSaved || $pantryKept.length > 0}
-  <!-- Stays below the site header, so it's seen from far down a long pantry. -->
-  <div class="sticky z-20 notices" bind:this={notice} bind:clientHeight={height}>
+  <StickyNotices>
     {#if $pantrySigningAgain}
       <div role="status" class="{BOX} bg-amber-500/10 border-amber-500/30">
         <p class="text-sm" style="color: var(--color-text-primary)">
@@ -105,14 +78,5 @@
         </button>
       </div>
     {/if}
-  </div>
+  </StickyNotices>
 {/if}
-
-<style>
-  .notices {
-    /* The page's scroller is padded by the header's height, so this is just below it. */
-    top: 0;
-    background-color: var(--color-bg-primary);
-    border-radius: 0.75rem;
-  }
-</style>

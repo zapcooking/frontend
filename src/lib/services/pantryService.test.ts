@@ -57,9 +57,16 @@ const all: Read = {
   events: [record],
   complete: true,
   enough: true,
-  silent: []
+  silent: [],
+  deletedAt: new Map()
 };
-const some: Read = { events: [record], complete: false, enough: false, silent: [] };
+const some: Read = {
+  events: [record],
+  complete: false,
+  enough: false,
+  silent: [],
+  deletedAt: new Map()
+};
 
 beforeEach(() => {
   account.set(ALICE);

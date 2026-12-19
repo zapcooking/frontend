@@ -7,7 +7,6 @@
     groceryStore, 
     groceryLists, 
     groceryLoadFailed,
-    groceryError,
     groceryInitialized
   } from '$lib/stores/groceryStore';
   import PlusIcon from 'phosphor-svelte/lib/Plus';
@@ -16,6 +15,7 @@
   import PanLoader from '../../../components/PanLoader.svelte';
   import GroceryListCard from '../../../components/grocery/GroceryListCard.svelte';
   import { askAgain, type AskAgain } from '$lib/askAgain';
+  import { unsavedText } from '$lib/grocery/saveCopy';
   import type { DeleteResult } from '$lib/grocery/deleteStopped';
   import GroceryDeleteNotice from '../../../components/grocery/GroceryDeleteNotice.svelte';
   import GroceryLoadNotice from '../../../components/grocery/GroceryLoadNotice.svelte';
@@ -119,6 +119,9 @@
       ? new Set()
       : new Set($groceryLists.map((list) => list.id));
   }
+
+  const { notices } = groceryStore;
+  $: unsaved = $groceryLists.filter((l) => $notices[l.id]?.why).map((l) => l.title);
 
   let stopped: Extract<DeleteResult, { deleted: false }> | null = null;
 
@@ -244,10 +247,12 @@
     />
   {/if}
 
-  <!-- Error Banner -->
-  {#if $groceryError}
-    <div class="flex items-center gap-3 px-4 py-3 rounded-xl bg-red-500/10 border border-red-500/30">
-      <p class="text-sm" style="color: var(--color-text-primary)">{$groceryError}</p>
+  {#if unsaved.length}
+    <div
+      role="alert"
+      class="flex items-center gap-3 px-4 py-3 rounded-xl bg-red-500/10 border border-red-500/30"
+    >
+      <p class="text-sm" style="color: var(--color-text-primary)">{unsavedText(unsaved)}</p>
     </div>
   {/if}
 

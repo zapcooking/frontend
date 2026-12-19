@@ -7,6 +7,12 @@ export interface ListVersion {
   id: string;
 }
 
+/** Nothing on relays yet. */
+export const NO_VERSION: ListVersion = { at: 0, id: '' };
+/** Decided as relays do: by date, then the lowest id. */
+export const isNewerVersion = (a: ListVersion, b: ListVersion): boolean =>
+  a.at > b.at || (a.at === b.at && !!b.id && a.id < b.id);
+
 /** A delete the cook confirmed: which lists, and the versions they were looking at. */
 export interface ConfirmedDelete {
   ids: readonly string[];

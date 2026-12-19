@@ -20,7 +20,11 @@ const record = { id: 'x', pubkey: ME, created_at: 100, tags: [['d', 'pantry']] }
 /** Each relay sends the record, then says it's done, unless it's one of `quiet`. */
 async function read(quiet: string[], everyRelay: boolean) {
   const ndk = {
-    subscribe: (filter: { until?: number }, _: unknown, set: { relays: Set<{ url: string }> }) => {
+    subscribe: (
+      [filter]: Array<{ until?: number }>,
+      _: unknown,
+      set: { relays: Set<{ url: string }> }
+    ) => {
       const [relay] = set.relays;
       const sub = Object.assign(new EventEmitter(), {
         stop() {},

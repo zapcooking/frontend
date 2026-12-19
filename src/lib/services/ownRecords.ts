@@ -19,6 +19,8 @@ import { standardRelays } from '$lib/consts';
 import { NON_LIST_RELAYS, outboxKey } from '$lib/outboxRelays';
 import { getOutboxRelays } from '$lib/relayListCache';
 
+/** A cook's request to relays to delete their own records (NIP-09). */
+const DELETION = 5;
 /** Asked for per page. Relays may send fewer. */
 const PAGE_SIZE = 500;
 /** Far more than anyone should have: stops a relay that ignores `until`. */
@@ -39,6 +41,8 @@ export interface OwnRecords {
   enough: boolean;
   /** Connected relays that went quiet. */
   silent: string[];
+  /** With `deletions`: date (seconds) of the cook's newest deletion of each record, by d-tag. */
+  deletedAt: Map<string, number>;
 }
 
 /** How far one write relay has been read. */
@@ -91,14 +95,14 @@ function isNewer(a: NDKEvent, b: NDKEvent | undefined): boolean {
 function readPage(
   ndk: NDK,
   relay: NDKRelay,
-  filter: NDKFilter,
+  filters: NDKFilter[],
   signal: AbortSignal,
   onEvent: (event: NDKEvent) => void
 ): Promise<NDKEvent[] | 'silent' | 'stopped'> {
   return new Promise((resolve) => {
     const events: NDKEvent[] = [];
     const sub = ndk.subscribe(
-      filter,
+      filters,
       { closeOnEose: false, groupable: false, cacheUsage: NDKSubscriptionCacheUsage.ONLY_RELAY },
       new NDKRelaySet(new Set([relay]), ndk),
       false
@@ -130,19 +134,27 @@ function readPage(
 /**
  * `everyRelay`: for checking before a save. Waits for every connected relay,
  * and isn't complete if one goes quiet: it may hold something the others don't.
- * `dTags`: read only these records.
+ * `dTags`: read only these records. `deletions`: and the cook's deletions of them.
  */
 export async function readOwnRecords(
   ndk: NDK,
   pubkey: string,
   kind: number,
-  { everyRelay = false, dTags }: { everyRelay?: boolean; dTags?: string[] } = {}
+  {
+    everyRelay = false,
+    dTags,
+    deletions = false
+  }: { everyRelay?: boolean; dTags?: string[]; deletions?: boolean } = {}
 ): Promise<OwnRecords> {
   const newest = new Map<string, NDKEvent>();
+  const deletedAt = new Map<string, number>();
+  const addresses = new Map(dTags?.map((d) => [`${kind}:${pubkey}:${d}`, d]));
   const outbox = await getOutboxRelays(pubkey);
   const urls = outbox.length ? outbox : (ndk.explicitRelayUrls ?? []);
   const offline = typeof navigator !== 'undefined' && navigator.onLine === false;
-  if (offline || !urls.length) return { events: [], complete: false, enough: false, silent: [] };
+  if (offline || !urls.length) {
+    return { events: [], complete: false, enough: false, silent: [], deletedAt };
+  }
 
   const relays = [...NDKRelaySet.fromRelayUrls(urls, ndk).relays];
   const stopped = new AbortController();
@@ -167,16 +179,25 @@ export async function readOwnRecords(
     const keep = (event: NDKEvent) => {
       if (event.pubkey !== pubkey) return;
       read.found = true;
+      if (event.kind === DELETION) {
+        for (const [name, value] of event.tags) {
+          const d = name === 'a' ? addresses.get(value) : undefined;
+          if (d) deletedAt.set(d, Math.max(event.created_at ?? 0, deletedAt.get(d) ?? 0));
+        }
+        return;
+      }
       const d = event.tags.find((t) => t[0] === 'd')?.[1];
       if (d && isNewer(event, newest.get(d))) newest.set(d, event);
     };
     let largest = 0;
     let until: number | undefined;
-    for (let page = 0; page < MAX_PAGES; page++) {
-      const filter: NDKFilter = { kinds: [kind], authors: [pubkey], limit: PAGE_SIZE };
-      if (dTags) filter['#d'] = dTags;
-      if (until !== undefined) filter.until = until;
-      const events = await readPage(ndk, relay, filter, signal, keep);
+    for (let pages = 0; pages < MAX_PAGES; pages++) {
+      const page: NDKFilter = { authors: [pubkey], limit: PAGE_SIZE };
+      if (until !== undefined) page.until = until;
+      const filters: NDKFilter[] = [{ ...page, kinds: [kind] }];
+      if (dTags) filters[0]['#d'] = dTags;
+      if (deletions) filters.push({ ...page, kinds: [DELETION], '#a': [...addresses.keys()] });
+      const events = await readPage(ndk, relay, filters, signal, keep);
       if (events === 'silent') silent.add(relay.url);
       if (typeof events === 'string') return false;
       if (!events.length) return true;
@@ -232,7 +253,8 @@ export async function readOwnRecords(
     events: [...newest.values()],
     complete: enough && !(everyRelay && silent.size > 0),
     enough,
-    silent: [...silent]
+    silent: [...silent],
+    deletedAt
   };
   stopped.abort();
   return result;

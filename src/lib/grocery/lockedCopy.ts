@@ -3,8 +3,6 @@ import { weekDates } from '$lib/mealplan/week';
 
 export const NO_SIGNER =
   "Your grocery lists couldn't be unlocked. Check your signer and try again.";
-export const NEWER_LOCKED =
-  "A newer version of this list couldn't be unlocked, so your change isn't saved. Try again before you leave this page.";
 export const SECOND_LIST = 'If you continue, you could end up with two lists for that week.';
 export const DINNER_ONLY = 'You can still change the dinner. Your groceries will stay as they are.';
 export const REVIEW_LOCKED =
