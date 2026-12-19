@@ -1456,6 +1456,40 @@ describe('saving looks for a newer version first', () => {
     expect(names(saves(relay).at(-1)!)).toEqual(['Milk', 'Rice', 'Oil']);
   });
 
+  it('two saves that looked like they failed, and the first was added to: nothing is lost', async () => {
+    const [relay] = await start();
+    relay.refuses = true;
+    const sign = onSign(() => {});
+    for (const name of ['Eggs', 'Tea']) {
+      groceryStore.addItem('shop', name);
+      await groceryStore.saveNow();
+    }
+    const [first, second] = [0, 1].map((i) => sign.mock.calls[i][0] as unknown as StoredEvent);
+    const eggs = JSON.parse(first.content).items;
+    relay.refuses = false;
+    // Another device got the first one, and added to it.
+    elsewhere(relay, withFood(second.created_at + 1, [...eggs, food('Bread')]));
+    await retry();
+    const all = ['Milk', 'Rice', 'Eggs', 'Bread', 'Tea'];
+    expect(names(saves(relay).at(-1)!)).toEqual(all);
+    expect(onScreen()).toEqual(all);
+    expect(groceryStore.hasUnsavedEdit('shop')).toBe(false);
+  });
+
+  it('an earlier save that went through does not bring back what was removed since', async () => {
+    const [relay] = await start();
+    groceryStore.addItem('shop', 'Eggs');
+    await groceryStore.saveNow();
+    const { created_at: at, content } = saves(relay)[0];
+    const [milk, ...rest] = JSON.parse(content).items;
+    elsewhere(relay, withFood(at + 1, [milk, ...rest, food('Bread')]));
+    await groceryStore.load();
+    groceryStore.removeItem('shop', 'Bread');
+    elsewhere(relay, withFood(at + 2, [{ ...milk, checked: true }, ...rest, food('Bread')]));
+    await groceryStore.saveNow();
+    expect(names(saves(relay).at(-1)!)).toEqual(['Milk ✓', 'Rice', 'Eggs']);
+  });
+
   it('an item removed here but changed there stays, and is named until dismissed', async () => {
     const [relay] = await start();
     groceryStore.removeItem('shop', 'Rice');

@@ -55,7 +55,7 @@ import type { MealPlan } from '$lib/mealplan/schema';
 import { dinnerChangesFlag } from '$lib/mealplan/dinnerChange/flag';
 import { isSignerConnected } from '$lib/signerConnected';
 import { isOver, type AskAgain } from '$lib/askAgain';
-import { baseFor, combineLists, sameList, type SentList } from '$lib/grocery/combine';
+import { baseFor, combineLists, sameList, sentList, type SentList } from '$lib/grocery/combine';
 import { fromSnapshot, toSnapshot } from '$lib/grocery/snapshot';
 import type { ListNotice, NotSaved } from '$lib/grocery/saveCopy';
 import {
@@ -363,7 +363,8 @@ function createGroceryStore() {
         continue;
       }
 
-      sent.set(id, [...(sent.get(id) ?? []), { id: event.id, list }]);
+      const earlier = sent.get(id) ?? [];
+      sent.set(id, [...earlier, sentList({ id: event.id, list }, bases.get(id), earlier)]);
       try {
         await publishGroceryList(id, event, pubkey);
       } catch (error) {

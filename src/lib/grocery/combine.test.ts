@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { GroceryItem, GroceryList } from '$lib/services/groceryService';
-import { baseFor, combineLists } from './combine';
+import { baseFor, combineLists, sentList, type SentList } from './combine';
 
 const address = (name: string) => `30023:p:${name}`;
 const share = (recipe: string, quantity: string, meal = 'mon:dinner') => ({
@@ -424,19 +424,102 @@ describe('removed on one device, changed on the other', () => {
 });
 
 describe('what the newer version was built on', () => {
-  const confirmed = list([typed('Milk')]);
-  const sent = [
-    { id: 'one', list: list([typed('Milk'), typed('Eggs')]) },
-    { id: 'two', list: list([typed('Milk'), typed('Eggs'), typed('Tea')]) }
-  ];
-  const base = (id: string, items: GroceryItem[]) =>
-    baseFor({ id, list: list(items) }, confirmed, sent);
+  const foods = (...names: string[]) => list(names.map((name) => typed(name)));
+  const milk = foods('Milk');
+  /** Saves sent one after the other, with `confirmed` the same throughout. */
+  const send = (confirmed: GroceryList | undefined, ...saves: GroceryList[]) =>
+    saves.reduce<SentList[]>(
+      (sent, save, i) => [...sent, sentList({ id: `save${i + 1}`, list: save }, confirmed, sent)],
+      []
+    );
+  const result = (
+    newer: GroceryList,
+    mine: GroceryList,
+    confirmed: GroceryList | undefined,
+    sent: SentList[],
+    id = 'elsewhere'
+  ) => short(combine(baseFor({ id, list: newer }, confirmed, sent), mine, newer).list);
 
-  it('our own save, or one that has an item only ours had', () => {
-    expect(base('one', [])).toBe(sent[0].list);
-    expect(base('other', [typed('Tea')])).toBe(sent[1].list);
-    expect(base('other', [typed('Eggs')])).toBe(sent[1].list);
-    expect(base('other', [typed('Milk')])).toBe(confirmed);
+  it('each save knows which items were first added in it', () => {
+    const sent = send(milk, foods('Milk', 'Eggs'), foods('Milk', 'Eggs', 'Tea'), foods('Tea'));
+    expect(sent.map((s) => s.added)).toEqual([['Eggs'], ['Tea'], []]);
+    expect(send(undefined, milk)[0].added).toEqual(['Milk']);
+  });
+
+  it('a save that is the newer version itself, even one that added nothing', () => {
+    const ticked = list([typed('Milk', { checked: true })]);
+    const sent = send(milk, foods('Milk', 'Eggs'), ticked);
+    expect(baseFor({ id: 'save2', list: ticked }, milk, sent)).toBe(ticked);
+    expect(baseFor({ id: 'save1', list: sent[0].list }, milk, sent)).toBe(sent[0].list);
+    // Milk was ticked in that save, and unticked here since.
+    expect(result(ticked, milk, milk, sent, 'save2')).toEqual(['Milk 1']);
+    // Also when everything it added is confirmed by now.
+    const confirmed = foods('Milk', 'Eggs', 'Bread');
+    expect(baseFor({ id: 'save1', list: sent[0].list }, confirmed, sent)).toBe(sent[0].list);
+  });
+
+  it('only what was there before: the confirmed version', () => {
+    const sent = send(milk, foods('Milk', 'Eggs'));
+    expect(baseFor({ id: 'elsewhere', list: foods('Milk', 'Oil') }, milk, sent)).toBe(milk);
+  });
+
+  it('an item from before a save, removed there and put back: not one that save added', () => {
+    const sent = send(foods('Milk', 'Bread'), foods('Milk', 'Bread', 'Eggs'));
+    // Bread was removed there, which was taken in here, and then it was put back.
+    const there = foods('Milk', 'Bread');
+    expect(result(there, foods('Milk', 'Eggs'), milk, sent)).toEqual([
+      'Milk 1',
+      'Bread 1',
+      'Eggs 1'
+    ]);
+  });
+
+  describe('two saves that looked like they failed', () => {
+    const [eggs, tea] = [foods('Milk', 'Eggs'), foods('Milk', 'Eggs', 'Tea')];
+    const bread = foods('Milk', 'Eggs', 'Bread');
+
+    it('C21: built on the first: what the second added stays', () => {
+      const all = ['Milk 1', 'Eggs 1', 'Bread 1', 'Tea 1'];
+      expect(result(bread, tea, milk, send(milk, eggs, tea))).toEqual(all);
+    });
+    it('C22: built on the second, and one thing it added was removed: stays removed', () => {
+      const both = foods('Milk', 'Eggs', 'Tea', 'Rice');
+      const there = foods('Milk', 'Eggs', 'Rice');
+      expect(result(there, both, milk, send(milk, eggs, both))).toEqual(short(there));
+    });
+    it('C23: the second was found here before its item was removed: stays removed', () => {
+      const sent = send(milk, eggs, tea);
+      expect(baseFor({ id: 'save2', list: tea }, milk, sent)).toBe(tea);
+      expect(result(eggs, tea, tea, sent)).toEqual(['Milk 1', 'Eggs 1']);
+    });
+    it('C24: built on the first: a tick in the second stays', () => {
+      const ticked = list([typed('Milk', { checked: true }), typed('Eggs')]);
+      const all = ['Milk 1 ✓', 'Eggs 1', 'Bread 1'];
+      expect(result(bread, ticked, milk, send(milk, eggs, ticked))).toEqual(all);
+    });
+    it('C25: and ten more after them, with only the last ten known', () => {
+      const sent = send(milk, eggs, ...Array.from({ length: 11 }, () => tea));
+      const all = ['Milk 1', 'Eggs 1', 'Bread 1', 'Tea 1'];
+      expect(result(bread, tea, milk, sent)).toEqual(all);
+      expect(result(bread, tea, milk, sent.slice(-10))).toEqual(all);
+    });
+  });
+
+  describe('an earlier save that went through, and Bread added there since', () => {
+    const sent = send(milk, foods('Milk', 'Eggs'));
+    const confirmed = foods('Milk', 'Eggs', 'Bread');
+    const ticked = (...more: string[]) =>
+      list([typed('Milk', { checked: true }), ...more.map((name) => typed(name))]);
+    const both = ['Milk 1 ✓', 'Eggs 1'];
+
+    it('C26: Bread removed here, Milk ticked there', () => {
+      const there = ticked('Eggs', 'Bread');
+      expect(result(there, foods('Milk', 'Eggs'), confirmed, sent)).toEqual(both);
+    });
+    it('C27: Milk ticked here, Bread removed there', () => {
+      const here = ticked('Eggs', 'Bread');
+      expect(result(foods('Milk', 'Eggs'), here, confirmed, sent)).toEqual(both);
+    });
   });
 
   it('nothing known: everything here counts as the cook’s', () => {

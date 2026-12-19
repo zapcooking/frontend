@@ -334,12 +334,27 @@ export function combineLists(
 export interface SentList {
   id: string;
   list: GroceryList;
+  /** Ids of the items that were in no version before this one. */
+  added: readonly string[];
+}
+
+/** `save`, with the items first added in it. `confirmed` and `sent` are what came before. */
+export function sentList(
+  save: { id: string; list: GroceryList },
+  confirmed: GroceryList | undefined,
+  sent: readonly SentList[]
+): SentList {
+  const earlier = new Set(
+    [confirmed, ...sent.map((s) => s.list)].flatMap((list) => list?.items.map((i) => i.id) ?? [])
+  );
+  return { ...save, added: save.list.items.map((i) => i.id).filter((id) => !earlier.has(id)) };
 }
 
 /**
  * What the newer version was built on. A save can reach a relay even though it
  * looked like it failed. If the newer version is one of those, or holds an item
- * that only ever existed in one, the cook's changes are the ones made since.
+ * first added in one, the cook's changes are the ones made since. An item in
+ * the confirmed version says nothing: the newer version can have it from there.
  */
 export function baseFor(
   newer: { id: string; list: GroceryList },
@@ -347,10 +362,10 @@ export function baseFor(
   sent: readonly SentList[]
 ): GroceryList {
   const ids = new Set(newer.list.items.map((i) => i.id));
-  const earlier = new Set(confirmed?.items.map((i) => i.id));
+  const known = new Set(confirmed?.items.map((i) => i.id));
   for (const save of [...sent].reverse()) {
     if (save.id === newer.id) return save.list;
-    if (save.list.items.some((i) => !earlier.has(i.id) && ids.has(i.id))) return save.list;
+    if (save.added.some((id) => ids.has(id) && !known.has(id))) return save.list;
   }
   return (
     confirmed ?? {
