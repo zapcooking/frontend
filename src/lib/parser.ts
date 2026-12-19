@@ -366,10 +366,32 @@ interface MarkdownTemplate {
 }
 
 /**
- * Lenient parser for editing - extracts content without strict validation
- * Used when loading recipes for editing to avoid losing data due to format issues
+ * A recipe's text with its sections at `## `, the start of a line. A section ends only
+ * at the next one, so any other `#` inside it is just text.
+ *
+ * Some recipes use smaller headings (`### Directions`). Those count as sections only
+ * when the recipe has no `## Ingredients` or no `## Directions`.
  */
-export function parseMarkdownForEditing(markdown: string): MarkdownTemplate {
+function withSectionHeadings(markdown: string): string {
+  const text = markdown.replace(/^ {1,3}(?=## )/gm, '');
+  if (/^## Ingredients/im.test(text) && /^## Directions/im.test(text)) return text;
+  return text.replace(
+    /^ {0,3}#{3,6} (?=(Chef's notes|Details|Ingredients|Directions|Additional Resources)\s*$)/gim,
+    '## '
+  );
+}
+
+/**
+ * Lenient parser for editing - extracts content without strict validation
+ * Used when loading recipes for editing to avoid losing data due to format issues.
+ *
+ * `keepEveryLine` also keeps smaller headings and very short lines in the two
+ * lists, each as its own item. Use it when the result is published again.
+ */
+export function parseMarkdownForEditing(
+  markdown: string,
+  { keepEveryLine = false } = {}
+): MarkdownTemplate {
   const template: MarkdownTemplate = {
     ingredients: [],
     directions: []
@@ -381,18 +403,20 @@ export function parseMarkdownForEditing(markdown: string): MarkdownTemplate {
     servings: ''
   };
 
+  markdown = withSectionHeadings(markdown);
+
   // Extract Chef's notes. Cheffy's prompt template spells the heading
   // `## Chef's notes (optional)`, and models sometimes copy it verbatim;
   // accept that exact form as well as the plain heading (nothing else).
   const chefNotesMatch = markdown.match(
-    /## Chef's notes(?:\s*\(optional\))?\s*\n([\s\S]*?)(?=\n## |$)/i
+    /(?:^|\n)## Chef's notes(?:\s*\(optional\))?\s*\n([\s\S]*?)(?=\n## |$)/i
   );
   if (chefNotesMatch) {
     template.chefNotes = chefNotesMatch[1].trim();
   }
 
   // Extract Details
-  const detailsMatch = markdown.match(/## Details\s*\n([\s\S]*?)(?=\n## |$)/i);
+  const detailsMatch = markdown.match(/(?:^|\n)## Details\s*\n([\s\S]*?)(?=\n## |$)/i);
   if (detailsMatch) {
     const detailsContent = detailsMatch[1];
     const prepMatch = detailsContent.match(/⏲️ Prep time[:\s]+([^\n]+)/i);
@@ -404,7 +428,7 @@ export function parseMarkdownForEditing(markdown: string): MarkdownTemplate {
   }
 
   // Extract Ingredients - be lenient with format
-  const ingredientsMatch = markdown.match(/## Ingredients\s*\n([\s\S]*?)(?=\n## |$)/i);
+  const ingredientsMatch = markdown.match(/(?:^|\n)## Ingredients\s*\n([\s\S]*?)(?=\n## |$)/i);
   if (ingredientsMatch) {
     const lines = ingredientsMatch[1].split('\n');
     for (const line of lines) {
@@ -413,7 +437,7 @@ export function parseMarkdownForEditing(markdown: string): MarkdownTemplate {
         template.ingredients.push(trimmed.substring(2).trim());
       } else if (trimmed.startsWith('* ')) {
         template.ingredients.push(trimmed.substring(2).trim());
-      } else if (trimmed && !trimmed.startsWith('#')) {
+      } else if (trimmed && (keepEveryLine || !trimmed.startsWith('#'))) {
         // Include non-empty lines that aren't headers
         template.ingredients.push(trimmed);
       }
@@ -421,7 +445,7 @@ export function parseMarkdownForEditing(markdown: string): MarkdownTemplate {
   }
 
   // Extract Directions - be lenient with format
-  const directionsMatch = markdown.match(/## Directions\s*\n([\s\S]*?)(?=\n## |$)/i);
+  const directionsMatch = markdown.match(/(?:^|\n)## Directions\s*\n([\s\S]*?)(?=\n## |$)/i);
   if (directionsMatch) {
     const lines = directionsMatch[1].split('\n');
     for (const line of lines) {
@@ -432,7 +456,10 @@ export function parseMarkdownForEditing(markdown: string): MarkdownTemplate {
         template.directions.push(numberedMatch[2].trim());
       } else if (trimmed.startsWith('- ')) {
         template.directions.push(trimmed.substring(2).trim());
-      } else if (trimmed && !trimmed.startsWith('#') && trimmed.length > 10) {
+      } else if (
+        trimmed &&
+        (keepEveryLine || (!trimmed.startsWith('#') && trimmed.length > 10))
+      ) {
         // Include substantial non-empty lines
         template.directions.push(trimmed);
       }
@@ -440,7 +467,7 @@ export function parseMarkdownForEditing(markdown: string): MarkdownTemplate {
   }
 
   // Extract Additional Resources
-  const additionalMatch = markdown.match(/## Additional Resources\s*\n([\s\S]*?)(?=\n## |$)/i);
+  const additionalMatch = markdown.match(/(?:^|\n)## Additional Resources\s*\n([\s\S]*?)(?=\n## |$)/i);
   if (additionalMatch) {
     template.additionalMarkdown = additionalMatch[1].trim();
   }
@@ -460,23 +487,25 @@ export function validateMarkdownTemplate(markdown: string): MarkdownTemplate | s
     servings: ''
   };
 
-  const sections = markdown.match(/## [A-Za-z\s']+\n[^#]+/g);
+  const sections = withSectionHeadings(markdown)
+    .split(/^(?=## )/m)
+    .filter((section) => /^## [A-Za-z\s']+\n/.test(section));
 
-  if (!sections) {
+  if (sections.length === 0) {
     return 'Sections are missing.';
   }
 
   for (const section of sections) {
     if (section.startsWith("## Chef's notes")) {
-      const chefNotes = section.split("## Chef's notes")[1].trim();
+      const chefNotes = section.slice("## Chef's notes".length).trim();
       if (chefNotes.length > 99999) {
         return "Chef's notes exceed character limit.";
       }
       template.chefNotes = chefNotes;
     } else if (section.startsWith('## Details')) {
-      const detailsLines = section.split('\n').slice(1, -1);
+      const detailsLines = section.split('\n').slice(1);
       for (const line of detailsLines) {
-        const [key, value] = line.split(': ');
+        const [key, value = ''] = line.split(': ');
         if (key === '- ⏲️ Prep time') {
           if (value.length > 999) {
             return 'Prep time exceeds character limit.';
@@ -495,7 +524,7 @@ export function validateMarkdownTemplate(markdown: string): MarkdownTemplate | s
         }
       }
     } else if (section.startsWith('## Ingredients')) {
-      const ingredientsLines = section.split('\n').slice(1, -1);
+      const ingredientsLines = section.split('\n').slice(1);
       for (const line of ingredientsLines) {
         if (line.startsWith('- ')) {
           const ingredient = line.substring(2).trim();
@@ -508,11 +537,15 @@ export function validateMarkdownTemplate(markdown: string): MarkdownTemplate | s
     } else if (section.startsWith('## Directions')) {
       const directionsLines = section.split('\n').slice(1);
       let prevStepNumber = 0;
+      // Loose text and wrong numbering mean this isn't a recipe, but only up to the
+      // first `#`. Recipes have been published with anything after one, so refusing
+      // them now would hide them. That text is kept instead.
+      let strict = true;
       for (const line of directionsLines) {
         if (line.match(/^\d+\./)) {
           // @ts-expect-error i'm not going to mess with this, it's probably fine though.
           const stepNumber = parseInt(line.match(/^\d+/)[0], 10);
-          if (stepNumber !== prevStepNumber + 1) {
+          if (strict && stepNumber !== prevStepNumber + 1) {
             return 'Directions are not in the correct ordered list format.';
           }
           const stepDescription = line.split(/^\d+\./)[1].trim();
@@ -522,11 +555,15 @@ export function validateMarkdownTemplate(markdown: string): MarkdownTemplate | s
           template.directions.push(stepDescription);
           prevStepNumber = stepNumber;
         } else if (line.trim() !== '') {
-          return 'Directions are not in the correct ordered list format.';
+          if (strict && !line.trim().startsWith('#')) {
+            return 'Directions are not in the correct ordered list format.';
+          }
+          template.directions.push(line.trim());
         }
+        if (line.includes('#')) strict = false;
       }
     } else if (section.startsWith('## Additional Resources')) {
-      const additionalMarkdown = section.split('## Additional Resources')[1].trim();
+      const additionalMarkdown = section.slice('## Additional Resources'.length).trim();
       template.additionalMarkdown = additionalMarkdown;
     }
   }
