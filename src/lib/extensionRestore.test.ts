@@ -41,7 +41,8 @@ async function waits(arrives: number | null) {
   if (arrives === 0) appear();
   else if (arrives !== null) setTimeout(appear, arrives);
   const { createAuthManager } = await import('$lib/authManager');
-  const { whenExtensionRestored, isSignerConnected } = await import('./extensionRestore');
+  const { whenExtensionRestored } = await import('./extensionRestore');
+  const { isSignerConnected } = await import('./signerConnected');
   const from = Date.now();
   createAuthManager(new NDK());
   let after = -1;

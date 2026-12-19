@@ -29,10 +29,8 @@ vi.mock('$lib/encryptionService', () => ({
     return text;
   }
 }));
-vi.mock('$lib/extensionRestore', () => ({
-  whenExtensionRestored: async () => {},
-  isSignerConnected: () => h.connected
-}));
+vi.mock('$lib/extensionRestore', () => ({ whenExtensionRestored: async () => {} }));
+vi.mock('$lib/signerConnected', () => ({ isSignerConnected: () => h.connected }));
 
 import { ndk as ndkStore, userPublickey } from '$lib/nostr';
 import { readCurrentGroceryLists } from '$lib/services/groceryService';

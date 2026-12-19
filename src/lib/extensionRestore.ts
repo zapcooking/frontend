@@ -5,7 +5,6 @@
  * plan or grocery lists look missing.
  */
 import { browser } from '$app/environment';
-import { getAuthManager, whenAuthManagerCreated } from '$lib/authManager';
 import { getVaultRecord } from '$lib/passkeyVault';
 
 /** This browser is signed in with an extension, whether or not it has arrived. */
@@ -33,11 +32,6 @@ export const isExtensionMissing = (pubkey: string): boolean => !pubkey && hasSav
  */
 export async function whenExtensionRestored(): Promise<void> {
   if (!hasSavedExtensionSignIn()) return;
+  const { whenAuthManagerCreated } = await import('$lib/authManager');
   await (await whenAuthManagerCreated()).whenRestored();
-}
-
-/** Is this account's signer connected, so that a failed unlock isn't just a missing signer? */
-export function isSignerConnected(pubkey: string): boolean {
-  const state = getAuthManager()?.getState();
-  return !!state?.isAuthenticated && state.publicKey === pubkey;
 }

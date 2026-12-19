@@ -47,7 +47,7 @@ import { registerMealPlanGrocerySync } from '$lib/grocery/hooks';
 import { weekDisplayRange } from '$lib/mealplan/week';
 import type { MealPlan } from '$lib/mealplan/schema';
 import { dinnerChangesFlag } from '$lib/mealplan/dinnerChange/flag';
-import { isSignerConnected } from '$lib/extensionRestore';
+import { isSignerConnected } from '$lib/signerConnected';
 import { NEWER_LOCKED } from '$lib/grocery/lockedCopy';
 import { createSaveTracker } from './saveTracker';
 

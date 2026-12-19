@@ -57,10 +57,8 @@ vi.mock('$lib/encryptionService', () => ({
   },
   detectEncryptionMethod: () => 'nip44'
 }));
-vi.mock('$lib/extensionRestore', () => ({
-  whenExtensionRestored: async () => {},
-  isSignerConnected: () => true
-}));
+vi.mock('$lib/extensionRestore', () => ({ whenExtensionRestored: async () => {} }));
+vi.mock('$lib/signerConnected', () => ({ isSignerConnected: () => true }));
 vi.mock('$lib/services/relayRecheck', () => ({
   readCurrent: async (
     _ndk: unknown,
