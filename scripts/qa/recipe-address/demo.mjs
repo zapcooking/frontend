@@ -1,0 +1,427 @@
+// Browser check: a new recipe never replaces an old one (#715), and an edit always does.
+//
+//   pnpm build && pnpm preview --port 4173 --host 127.0.0.1
+//   PLAYWRIGHT_MODULE=/path/to/playwright-core/index.mjs node scripts/qa/recipe-address/demo.mjs
+//   # another host: QA_URL=https://…   Safari's engine: BROWSER=webkit
+//
+// Two cooks made for the run. Every relay and API is faked, so nothing is published.
+import { finalizeEvent, generateSecretKey, getPublicKey, nip19 } from 'nostr-tools';
+
+const playwright = await import(process.env.PLAYWRIGHT_MODULE || 'playwright');
+const BASE = process.env.QA_URL || 'http://127.0.0.1:4173';
+const cook = () => {
+  const secret = generateSecretKey();
+  return { secret, pubkey: getPublicKey(secret) };
+};
+const alice = cook();
+const bob = cook();
+const browser = await playwright[process.env.BROWSER || 'chromium'].launch({
+  executablePath: process.env.CHROME_PATH || undefined
+});
+let failed = 0;
+
+const CONTENT =
+  '## Details\n\n- ⏲️ Prep time: 5 min\n- 🍳 Cook time: 10 min\n- 🍽️ Servings: 2\n\n## Ingredients\n\n- 2 plums\n- 1 egg\n\n## Directions\n\n1. Stir.\n2. Bake.\n';
+const published = (who, d, title, nameTag) =>
+  finalizeEvent(
+    {
+      kind: 30023,
+      created_at: Math.floor(Date.now() / 1000) - 500,
+      tags: [
+        ['d', d],
+        ['title', title],
+        ['t', 'zapcooking'],
+        ['t', `zapcooking-${nameTag}`],
+        ['image', 'https://image.example/cake.jpg'],
+        ['t', 'zapcooking-vegan'],
+        ['t', 'zapcooking-qa-special']
+      ],
+      content: CONTENT
+    },
+    who.secret
+  );
+const tag = (e, name) => e.tags.find((t) => t[0] === name)?.[1];
+const link = (e) => nip19.naddrEncode({ kind: 30023, pubkey: e.pubkey, identifier: tag(e, 'd') });
+const matches = (e, f) =>
+  (!f.kinds || f.kinds.includes(e.kind)) &&
+  (!f.authors || f.authors.includes(e.pubkey)) &&
+  (!f.ids || f.ids.includes(e.id)) &&
+  Object.entries(f).every(
+    ([k, v]) => k[0] !== '#' || e.tags.some((t) => `#${t[0]}` === k && v.includes(t[1]))
+  );
+
+/** A browser signed in as Alice, with relays that keep one recipe per address, as real ones do. */
+async function device(recipes) {
+  const context = await browser.newContext({
+    serviceWorkers: 'block',
+    viewport: { width: 1280, height: 900 }
+  });
+  context.setDefaultTimeout(20000);
+  const d = { context, recipes: [...recipes], refusing: false };
+  await context.exposeFunction('__sign', (event) => finalizeEvent(event, alice.secret));
+  await context.addInitScript((pubkey) => {
+    localStorage.setItem('nostrcooking_loggedInPublicKey', pubkey);
+    localStorage.setItem('nostrcooking_authMethod', 'nip07');
+    window.nostr = {
+      getPublicKey: async () => pubkey,
+      signEvent: ({ kind, created_at, tags, content }) =>
+        window.__sign({ kind, created_at, tags, content })
+    };
+  }, alice.pubkey);
+  await context.route('**/api/**', (route) => route.fulfill({ status: 503, json: {} }));
+  await context.route('https://image.example/**', (route) =>
+    route.fulfill({
+      contentType: 'image/svg+xml',
+      body: '<svg xmlns="http://www.w3.org/2000/svg"/>'
+    })
+  );
+  await context.route('**/qa-blank', (route) =>
+    route.fulfill({ contentType: 'text/html', body: 'blank' })
+  );
+  await context.routeWebSocket(/.*/, (ws) => {
+    ws.onMessage((raw) => {
+      const [type, body, ...filters] = JSON.parse(String(raw));
+      if (type === 'REQ') {
+        for (const e of d.recipes)
+          if (filters.some((f) => matches(e, f))) ws.send(JSON.stringify(['EVENT', body, e]));
+        ws.send(JSON.stringify(['EOSE', body]));
+      }
+      if (type !== 'EVENT') return;
+      const refuse = body.kind === 30023 && d.refusing;
+      if (body.kind === 30023 && !refuse) {
+        const same = (e) => e.pubkey === body.pubkey && tag(e, 'd') === tag(body, 'd');
+        const old = d.recipes.find(same);
+        if (!old || old.created_at <= body.created_at)
+          d.recipes = [...d.recipes.filter((e) => !same(e)), body];
+      }
+      ws.send(JSON.stringify(['OK', body.id, !refuse, refuse ? 'error: not now' : '']));
+    });
+  });
+  d.page = await context.newPage();
+  return d;
+}
+
+async function until(done, what, ms = 25000) {
+  for (const end = Date.now() + ms; Date.now() < end;) {
+    if (await done()) return;
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  }
+  throw new Error(`never happened: ${what}`);
+}
+const equal = (got, want, what) => {
+  if (JSON.stringify(got) !== JSON.stringify(want))
+    throw new Error(`${what}: ${JSON.stringify(got)}, not ${JSON.stringify(want)}`);
+};
+
+const draftKey = `zapcooking_recipe_drafts:${alice.pubkey}`;
+const drafts = (d) =>
+  d.page.evaluate((key) => JSON.parse(localStorage.getItem(key) || '[]'), draftKey);
+const draft = (id, title, extra = {}) => ({
+  id,
+  title,
+  images: ['https://image.example/cake.jpg'],
+  tags: [{ title: 'Vegan' }],
+  summary: '',
+  chefsnotes: '',
+  preptime: '5 min',
+  cooktime: '10 min',
+  servings: '2',
+  ingredients: ['2 plums'],
+  directions: ['Stir.'],
+  additionalMarkdown: '',
+  createdAt: 1,
+  updatedAt: 1,
+  ...extra
+});
+/** Open these drafts' first one in the editor. */
+async function openDraft(d, ...list) {
+  await d.page.goto(`${BASE}/qa-blank`);
+  await d.page.evaluate(
+    ([key, value]) => localStorage.setItem(key, value),
+    [draftKey, JSON.stringify(list)]
+  );
+  await d.page.goto(`${BASE}/create?draft=${list[0].id}`);
+  await titled(d, list[0].title);
+}
+const titleBox = (d) => d.page.getByPlaceholder('Title', { exact: true });
+const titled = (d, title) =>
+  until(
+    async () => (await titleBox(d).count()) && (await titleBox(d).inputValue()) === title,
+    `the editor showing "${title}"`
+  );
+const publish = (d) => d.page.getByRole('button', { name: 'Publish Recipe' }).click();
+const done = (d) => d.page.getByText('Recipe Published!').waitFor();
+const waiting = (d) => d.page.getByText('Publish queued.').first().waitFor();
+/** Follow a link inside the running app. */
+const visit = (d, path) =>
+  d.page.evaluate((href) => {
+    const a = document.createElement('a');
+    a.href = href;
+    document.body.append(a);
+    a.click();
+    a.remove();
+  }, path);
+/** Alice's recipes on the relays, as "title". */
+const titles = (d, who = alice) =>
+  d.recipes
+    .filter((e) => e.pubkey === who.pubkey)
+    .map((e) => tag(e, 'title'))
+    .sort();
+const categories = (d, title) => {
+  const e = d.recipes.find((r) => tag(r, 'title') === title && r.pubkey === alice.pubkey);
+  const [, name, ...rest] = e.tags.filter((t) => t[0] === 't').map((t) => t[1]);
+  equal(name, `zapcooking-${tag(e, 'd')}`, 'its name tag');
+  return rest.sort();
+};
+async function edit(d, recipe) {
+  await d.page.goto(`${BASE}/recipe/${link(recipe)}`);
+  await d.page
+    .getByRole('heading', { name: tag(recipe, 'title'), exact: true })
+    .first()
+    .waitFor();
+  await until(async () => {
+    const item = d.page.getByText('Edit Recipe', { exact: true });
+    if (!(await item.isVisible()))
+      await d.page
+        .getByRole('button', { name: /more|options|actions/i })
+        .first()
+        .click();
+    return item.click({ timeout: 2000 }).then(
+      () => true,
+      () => false
+    );
+  }, 'the editor opening');
+  await d.page.waitForURL('**/create?draft=*');
+  await titled(d, tag(recipe, 'title'));
+}
+
+const soup = published(alice, 'soup', 'Soup', 'soup');
+const steps = [
+  [
+    'a new recipe with the same title as an old one: both stay',
+    [soup],
+    async (d) => {
+      await openDraft(d, draft('draft_1', 'Soup'));
+      await publish(d);
+      await done(d);
+      equal(titles(d), ['Soup', 'Soup'], 'recipes');
+      equal(await drafts(d), [], 'drafts left');
+      await d.page.getByRole('link', { name: 'View Recipe' }).click();
+      await d.page.getByRole('heading', { name: 'Soup', exact: true }).first().waitFor();
+    }
+  ],
+  ...[
+    ['an ordinary recipe', soup],
+    [
+      'one whose title has a colon',
+      published(alice, 'pasta-quick', 'Pasta: Quick', 'pasta:-quick')
+    ],
+    [
+      "one whose address isn't from its title",
+      published(alice, 'https://x.example/a:b', 'Cake', 'cake')
+    ]
+  ].map(([what, recipe]) => [
+    `editing ${what}, title and all, replaces it and keeps its categories`,
+    [recipe],
+    async (d) => {
+      await edit(d, recipe);
+      await titleBox(d).fill('Something Else');
+      await publish(d);
+      await done(d);
+      equal(titles(d), ['Something Else'], 'recipes');
+      equal(tag(d.recipes[0], 'd'), tag(recipe, 'd'), 'its address');
+      equal(
+        categories(d, 'Something Else'),
+        ['zapcooking-qa-special', 'zapcooking-vegan'],
+        'categories'
+      );
+      equal(await drafts(d), [], 'drafts left');
+    }
+  ]),
+  [
+    "forking another cook's recipe leaves mine with the same address alone",
+    [soup, published(bob, 'soup', 'Bob Soup', 'soup')],
+    async (d) => {
+      await d.page.goto(`${BASE}/fork/${link(d.recipes[1])}`);
+      await titled(d, 'Bob Soup');
+      await publishFork(d);
+      equal(titles(d), ['Bob Soup', 'Soup'], 'recipes');
+      equal(titles(d, bob), ['Bob Soup'], "Bob's recipes");
+    }
+  ],
+  [
+    'forking my own recipe replaces it',
+    [soup],
+    async (d) => {
+      await d.page.goto(`${BASE}/fork/${link(soup)}`);
+      await titled(d, 'Soup');
+      await titleBox(d).fill('Leek Soup');
+      await publishFork(d);
+      equal(titles(d), ['Leek Soup'], 'recipes');
+    }
+  ],
+  [
+    'not sent yet: the draft stays, then goes once it has been sent',
+    [],
+    async (d) => {
+      d.refusing = true;
+      await openDraft(d, draft('draft_1', 'Soup'));
+      await publish(d);
+      await waiting(d);
+      equal((await drafts(d)).length, 1, 'drafts while waiting');
+      if (await d.page.getByText('Recipe Published!').count())
+        throw new Error('said it was published');
+      if (process.env.SHOTS) await d.page.screenshot({ path: `${process.env.SHOTS}/waiting.png` });
+      d.refusing = false;
+      await done(d);
+      equal(titles(d), ['Soup'], 'recipes');
+      equal(await drafts(d), [], 'drafts left');
+    }
+  ],
+  [
+    'not sent, then published again under another title: one recipe',
+    [],
+    async (d) => {
+      d.refusing = true;
+      await openDraft(d, draft('draft_1', 'Soup'));
+      await publish(d);
+      await waiting(d);
+      await titleBox(d).fill('Leek Soup');
+      await d.page.waitForTimeout(1100); // relays go by whole seconds
+      d.refusing = false;
+      await publish(d);
+      await done(d);
+      await d.page.waitForTimeout(8000); // the first one is tried again too
+      equal(titles(d), ['Leek Soup'], 'recipes');
+    }
+  ],
+  [
+    'not sent, then changed: the changes are kept as a draft of that recipe',
+    [],
+    async (d) => {
+      d.refusing = true;
+      await openDraft(d, draft('draft_1', 'Soup'));
+      await publish(d);
+      await waiting(d);
+      await titleBox(d).fill('Leek Soup');
+      await until(async () => (await drafts(d))[0]?.title === 'Leek Soup', 'the change saved');
+      d.refusing = false;
+      await until(() => titles(d).length === 1, 'the first version sent');
+      await d.page.waitForTimeout(1500);
+      equal(
+        (await drafts(d)).map((x) => [x.title, x.address]),
+        [['Leek Soup', `30023:${alice.pubkey}:${tag(d.recipes[0], 'd')}`]],
+        'drafts'
+      );
+      if (await d.page.getByText('Recipe Published!').count())
+        throw new Error('the changes left the screen');
+      await publish(d);
+      await done(d);
+      equal(titles(d), ['Leek Soup'], 'recipes');
+    }
+  ],
+  [
+    'not sent, then "Start fresh" and another recipe: both are published',
+    [],
+    async (d) => {
+      d.refusing = true;
+      await openDraft(d, draft('draft_1', 'Soup'), draft('draft_2', 'Stew'));
+      await publish(d);
+      await waiting(d);
+      await d.page.getByRole('button', { name: 'Start fresh' }).click();
+      await titled(d, '');
+      await visit(d, '/create?draft=draft_2');
+      await titled(d, 'Stew');
+      if (!d.page.url().endsWith('?draft=draft_2')) throw new Error(`at ${d.page.url()}`);
+      d.refusing = false;
+      await publish(d);
+      await done(d);
+      await until(() => titles(d).length === 2, 'both published');
+      equal(titles(d), ['Soup', 'Stew'], 'recipes');
+      await until(async () => !(await drafts(d)).length, 'both drafts gone');
+    }
+  ],
+  [
+    'after publishing, "create" opens an empty page, and that recipe is a new one',
+    [],
+    async (d) => {
+      await openDraft(d, draft('draft_1', 'Soup'));
+      await publish(d);
+      await done(d);
+      await visit(d, '/create');
+      await titled(d, '');
+    }
+  ],
+  [
+    "a draft of another account's recipe is published as a new one",
+    [soup],
+    async (d) => {
+      await openDraft(d, draft('draft_1', 'Bread', { address: `30023:${bob.pubkey}:soup` }));
+      await publish(d);
+      await done(d);
+      equal(titles(d), ['Bread', 'Soup'], 'recipes');
+    }
+  ],
+  [
+    'an imported recipe, not sent and then published again after a reload: one recipe',
+    [soup],
+    async (d) => {
+      const recipe = {
+        ...draft('', 'Soup'),
+        tags: ['Vegan'],
+        imageUrls: ['https://image.example/cake.jpg']
+      };
+      await d.page.goto(`${BASE}/qa-blank`);
+      await d.page.evaluate(
+        (r) =>
+          sessionStorage.setItem(
+            'zapcooking:anon-import-handoff',
+            JSON.stringify({ recipe: r, sourceUrl: 'https://x.example/soup', at: Date.now() })
+          ),
+        recipe
+      );
+      const go = () => d.page.getByRole('button', { name: /publish/i }).first();
+      await d.page.goto(`${BASE}/souschef`);
+      d.refusing = true;
+      await go().click();
+      await waiting(d);
+      await d.page.reload();
+      await go().waitFor();
+      d.refusing = false;
+      await go().click();
+      await d.page.waitForURL('**/recipe/naddr1*');
+      await d.page.waitForTimeout(8000);
+      equal(titles(d), ['Soup', 'Soup'], 'recipes');
+    }
+  ]
+];
+async function publishFork(d) {
+  await d.page.locator('form button[type=submit]').last().click();
+  await d.page.waitForURL('**/recipe/naddr1*');
+}
+
+const only = process.env.ONLY;
+await Promise.all(
+  Array.from({ length: 3 }, async () => {
+    for (let next; (next = steps.shift());) {
+      const [name, recipes, run] = next;
+      if (only && !name.includes(only)) continue;
+      const d = await device(recipes);
+      try {
+        await run(d);
+        console.log(`PASS ${name}`);
+      } catch (e) {
+        failed += 1;
+        console.log(`FAIL ${name}\n     ${String(e.message).split('\n')[0]}`);
+        if (process.env.SHOTS)
+          await d.page.screenshot({
+            path: `${process.env.SHOTS}/${name.replace(/\W+/g, '-')}.png`
+          });
+      } finally {
+        await d.context.close();
+      }
+    }
+  })
+);
+await browser.close();
+process.exit(failed ? 1 : 0);

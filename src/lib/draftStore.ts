@@ -49,6 +49,11 @@ export interface RecipeDraft {
   sourceUrl?: string;
   /** Not uploaded until the cook saves it. See StoredDraft. */
   localOnly?: boolean;
+  /**
+   * Where it's published, as `30023:pubkey:d`: set when editing a published recipe,
+   * or at the first try to publish. See recipeAddress().
+   */
+  address?: string;
   createdAt: number;
   updatedAt: number;
 }
@@ -244,6 +249,7 @@ function normalizeRemoteDraft(remote: RemoteDraft): DraftWithSyncState {
     directions: draft.directions ?? [],
     additionalMarkdown: draft.additionalMarkdown ?? '',
     sourceUrl: draft.sourceUrl,
+    address: draft.address,
     createdAt: draft.createdAt ?? remote.createdAt ?? now,
     updatedAt: draft.updatedAt ?? remote.createdAt ?? now,
     syncStatus: 'synced',
@@ -703,6 +709,26 @@ function forget(draft: DraftWithSyncState): void {
     uploaded: !draft.localOnly,
     remoteAt: onRelays.get(draft.id)
   });
+}
+
+/**
+ * A recipe that was waiting to be sent has been: delete the draft it came from,
+ * unless the cook has changed it since. This can run on any page and in any tab,
+ * so it goes by what's stored, not by what this tab has loaded.
+ */
+export function deletePublishedDraft(sent: { id: string; updatedAt: number }): void {
+  ensureLoaded();
+  const drafts = loadLocalDrafts();
+  if (drafts.find((d) => d.id === sent.id)?.updatedAt !== sent.updatedAt) return;
+  stateStore.update((s) => ({
+    ...s,
+    drafts: drafts.map((d) => {
+      const loaded = s.drafts.find((l) => l.id === d.id);
+      return loaded?.updatedAt === d.updatedAt ? loaded : d;
+    }),
+    syncAvailable: isDraftSyncAvailable()
+  }));
+  deleteDraft(sent.id);
 }
 
 /**
