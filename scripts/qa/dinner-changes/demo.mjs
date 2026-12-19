@@ -232,46 +232,52 @@ const browser = await chromium.launch({
   headless: true,
   executablePath: process.env.CHROME_PATH || undefined
 });
-const ctx = await browser.newContext({
-  viewport: { width: 390, height: 844 },
-  hasTouch: true,
-  isMobile: true
-});
-await ctx.routeWebSocket(/^wss?:\/\//, (ws) => {
-  ws.onMessage((raw) => {
-    let msg;
-    try {
-      msg = JSON.parse(String(raw));
-    } catch {
-      return;
-    }
-    if (msg[0] === 'REQ') {
-      const [, sub, ...filters] = msg;
-      if (silent && filters.some((f) => f.kinds?.includes(30078))) return;
-      for (const ev of events) {
-        if (filters.some((f) => matches(ev, f))) ws.send(JSON.stringify(['EVENT', sub, ev]));
-      }
-      ws.send(JSON.stringify(['EOSE', sub]));
-    } else if (msg[0] === 'EVENT') {
-      const ev = msg[1];
-      if (refuse && tagOf(ev)?.startsWith(refuse)) {
-        silent ||= silentAfterRefusal;
-        ws.send(JSON.stringify(['OK', ev.id, false, 'blocked: QA']));
+/** A phone-sized browser with made-up relays, and no account. */
+async function phone() {
+  const ctx = await browser.newContext({
+    viewport: { width: 390, height: 844 },
+    hasTouch: true,
+    isMobile: true
+  });
+  await ctx.routeWebSocket(/^wss?:\/\//, (ws) => {
+    ws.onMessage((raw) => {
+      let msg;
+      try {
+        msg = JSON.parse(String(raw));
+      } catch {
         return;
       }
-      if (!published.some((p) => p.id === ev.id)) published.push(ev);
-      put(ev);
-      ws.send(JSON.stringify(['OK', ev.id, true, '']));
-    }
+      if (msg[0] === 'REQ') {
+        const [, sub, ...filters] = msg;
+        if (silent && filters.some((f) => f.kinds?.includes(30078))) return;
+        for (const ev of events) {
+          if (filters.some((f) => matches(ev, f))) ws.send(JSON.stringify(['EVENT', sub, ev]));
+        }
+        ws.send(JSON.stringify(['EOSE', sub]));
+      } else if (msg[0] === 'EVENT') {
+        const ev = msg[1];
+        if (refuse && tagOf(ev)?.startsWith(refuse)) {
+          silent ||= silentAfterRefusal;
+          ws.send(JSON.stringify(['OK', ev.id, false, 'blocked: QA']));
+          return;
+        }
+        if (!published.some((p) => p.id === ev.id)) published.push(ev);
+        put(ev);
+        ws.send(JSON.stringify(['OK', ev.id, true, '']));
+      }
+    });
   });
-});
-ctx.on('request', (req) => {
-  const path = new URL(req.url()).pathname;
-  if (path.startsWith('/api/')) apiCalls.push(path);
-});
-await ctx.route('**/api/**', (route) =>
-  route.fulfill({ status: 503, json: { ok: false, error: 'blocked in QA' } })
-);
+  ctx.on('request', (req) => {
+    const path = new URL(req.url()).pathname;
+    if (path.startsWith('/api/')) apiCalls.push(path);
+  });
+  await ctx.route('**/api/**', (route) =>
+    route.fulfill({ status: 503, json: { ok: false, error: 'blocked in QA' } })
+  );
+  return ctx;
+}
+
+const ctx = await phone();
 await ctx.addInitScript(
   ({ pk, sk, hash, a }) => {
     if (localStorage.getItem('__seeded')) return;
@@ -290,8 +296,12 @@ await ctx.addInitScript(
   { pk: mePk, sk: Buffer.from(me).toString('hex'), hash: sha(BEEF.content), a: addr('beef') }
 );
 
-const page = await ctx.newPage();
-page.on('pageerror', (e) => pageErrors.push(e.message));
+async function newPage(from) {
+  const opened = await from.newPage();
+  opened.on('pageerror', (e) => pageErrors.push(e.message));
+  return opened;
+}
+let page = await newPage(ctx);
 const log = [];
 let failed = 0;
 async function step(name, fn) {
@@ -308,7 +318,7 @@ async function step(name, fn) {
 const check = (ok, msg) => {
   if (!ok) throw new Error(msg);
 };
-const modal = page.getByTestId('dinner-change');
+let modal = page.getByTestId('dinner-change');
 const modalText = async () => (await modal.innerText()).replace(/\s+/g, ' ').trim();
 const says = (text) => modal.getByText(text).first().waitFor({ timeout: 25000 });
 const button = (name) => modal.getByRole('button', { name, exact: true });
@@ -662,6 +672,80 @@ if (FLAG_OFF) {
     });
     check(wide <= 1, `sideways by ${wide}px`);
   });
+
+  // A simulated NIP-07 extension. The key stays in this process, and the extension appears a moment
+  // after the page starts, as real ones do. Signing in goes through the real sign-in screen.
+  const used = { signEvent: 0, encrypt: 0, decrypt: 0 };
+  let declineSigning = false;
+  const extension = await phone();
+  await extension.exposeFunction('__qaExtension', (what, arg) => {
+    used[what]++;
+    if (what === 'encrypt') return nip44.encrypt(arg, secret);
+    if (what === 'decrypt') return nip44.decrypt(arg, secret);
+    if (declineSigning) throw new Error('User rejected');
+    return finalizeEvent(arg, me);
+  });
+  await extension.addInitScript((pk) => {
+    const ask = (what, peer, text) => {
+      if (peer !== pk) throw new Error('QA: not this account');
+      return window.__qaExtension(what, text);
+    };
+    setTimeout(() => {
+      window.nostr = {
+        getPublicKey: async () => pk,
+        signEvent: async ({ kind, created_at, tags, content }) =>
+          window.__qaExtension('signEvent', { kind, created_at, tags, content }),
+        nip44: {
+          encrypt: async (peer, text) => ask('encrypt', peer, text),
+          decrypt: async (peer, text) => ask('decrypt', peer, text)
+        }
+      };
+    }, 500);
+  }, mePk);
+  page = await newPage(extension);
+  modal = page.getByTestId('dinner-change');
+
+  await step('NIP-07: sign in with an extension, change a dinner, and open the list', async () => {
+    await page.goto(`${BASE}/login`);
+    await page.waitForFunction(() => window.nostr, null, { timeout: 25000 });
+    await page
+      .getByRole('button', { name: 'Use a Nostr extension', exact: true })
+      .click({ timeout: 25000 });
+    await page.waitForFunction(
+      (pk) => localStorage.getItem('nostrcooking_loggedInPublicKey') === pk,
+      mePk,
+      { timeout: 25000 }
+    );
+    await toReview();
+    await modal.getByRole('checkbox', { name: 'Remove Harissa, 2 tbsp' }).uncheck();
+    await button('Change dinner and update 5 groceries').click();
+    await says('Tuesday’s dinner is changed, and 5 groceries are updated.');
+    check(payload(PLAN).days.tue.slots.dinner.a === addr('beef'), 'dinner not changed');
+    check(ownSaves().length === 2, 'saves: ' + ownSaves().map(tagOf));
+    check(
+      !(await page.evaluate(() => localStorage.getItem('nostrcooking_privateKey'))),
+      'the page holds a private key'
+    );
+    check(used.signEvent >= 2 && used.encrypt >= 2 && used.decrypt >= 2, JSON.stringify(used));
+    await page.goto(`${BASE}/my-kitchen/grocery/qa1`);
+    for (const name of ['Harissa', 'Beef']) {
+      await page.getByText(name).first().waitFor({ timeout: 25000 });
+    }
+    await shot('12-extension-list');
+  });
+
+  await step('NIP-07: signing declined saves nothing, then Try again works', async () => {
+    await toReview();
+    declineSigning = true;
+    await button('Change dinner and update 6 groceries').click();
+    await says('Couldn’t save. Nothing was changed.');
+    check(ownSaves().length === 0, 'published');
+    declineSigning = false;
+    await button('Try again').click();
+    await says('Tuesday’s dinner is changed, and 6 groceries are updated.');
+  });
+  log.push(`     extension calls: ${JSON.stringify(used)}`);
+  await extension.close();
 }
 
 await ctx.close();

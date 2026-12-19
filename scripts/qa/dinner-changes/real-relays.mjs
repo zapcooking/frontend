@@ -19,7 +19,7 @@ const BASE = process.env.DINNER_QA_URL || 'http://127.0.0.1:4173';
 const ROUNDS = Number(process.argv[2] ?? 5);
 const RELAYS = [
   'wss://nos.lol',
-  'wss://purplepag.es',
+  'wss://relay.nostr.net',
   'wss://relay.primal.net',
   'wss://nostr.wine'
 ];

@@ -1,7 +1,20 @@
 # Dinner changes
 
-Status: **behind `PUBLIC_DINNER_CHANGES_ENABLED`, off by default.** On only for exactly `'true'`.
-With it off, the planner, grocery lists and their automatic sync work as before.
+Status: **on in production and previews** (`PUBLIC_DINNER_CHANGES_ENABLED` is `"true"` in
+`wrangler.jsonc`). Where the variable is missing or has any other value, it is off.
+
+## Turning it off
+
+Set `PUBLIC_DINNER_CHANGES_ENABLED` to `"false"` in `vars` in `wrangler.jsonc`, update
+`layoutFlags.test.ts` to match, and deploy. The same line under `env.preview.vars` is for previews.
+**Replace recipe** comes back, and dinners already changed stay changed.
+
+The automatic grocery sync also goes back to how it was: after any planner edit, or when a week's
+list is opened, items for meals no longer on the plan are removed without asking, checked or not. That
+includes items left behind by a dinner change whose groceries didn't save. Rows the cook chose to keep
+stay until Add Week.
+
+## Where it is
 
 Meal Planner → a planned dinner, today or later → **Change this dinner**. The cook picks a
 replacement, reviews what it does to the week and the grocery list, and approves. Nothing is saved
