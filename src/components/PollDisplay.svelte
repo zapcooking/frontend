@@ -109,7 +109,8 @@
       voteEvent.pubkey = $userPublickey;
       voteEvent.created_at = Math.floor(Date.now() / 1000);
 
-      await publishQueue.publishWithRetry(voteEvent, 'all');
+      const result = await publishQueue.publishWithRetry(voteEvent, 'all');
+      if (!result.success && !result.queued) throw new Error(result.error);
 
       voted = true;
       voteHandle?.addLocalVote(voteEvent);
