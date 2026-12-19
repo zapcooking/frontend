@@ -213,7 +213,7 @@ const UNCONFIRMED = "Your changes to this list aren't saved yet";
 const TWICE = 'changed somewhere else while it was saving';
 const REFUSED = "Your signer didn't approve this save";
 const AGAIN = 'your signer will ask you to approve this save again';
-const MISSING = "This list couldn't be found";
+const MISSING = 'This list was deleted somewhere else';
 
 const steps = [
   step('two devices: both changes are kept', async ({ page, relays, open }) => {

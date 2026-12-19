@@ -31,7 +31,7 @@ export const NOT_SAVED: Record<NotSaved, string> = {
   changed:
     "This list changed somewhere else while it was saving, so your changes aren't saved yet. Try again.",
   deleted:
-    "This list couldn't be found, so your changes aren't saved. It may have been deleted somewhere else. If you remove it, your changes will be lost."
+    "This list was deleted somewhere else, so your changes aren't saved. If you remove it, your changes will be lost."
 };
 
 export const SIGNING_AGAIN =

@@ -200,7 +200,12 @@ function createGroceryStore() {
   };
 
   function setNotice(id: string, notice: ListNotice | null): void {
-    notices.update(({ [id]: _, ...rest }) => (notice ? { ...rest, [id]: notice } : rest));
+    notices.update((all) => {
+      const next = { ...all };
+      if (notice) next[id] = notice;
+      else delete next[id];
+      return next;
+    });
   }
   function notSaved(id: string, why: NotSaved): false {
     setNotice(id, { why });
@@ -290,6 +295,15 @@ function createGroceryStore() {
     return true;
   }
 
+  /** Everything here is saved. Say which removed items are back. */
+  function finished(id: string): void {
+    const kept = keptItems.get(id);
+    const names = (listOf(id)?.items ?? []).filter((i) => kept?.has(i.id)).map((i) => i.name);
+    keptItems.delete(id);
+    setNotice(id, names.length ? { kept: names } : null);
+    update((s) => ({ ...s, lastSaved: Date.now() }));
+  }
+
   async function publishEdits(id: string): Promise<void> {
     const startedIn = generation;
     const pubkey = get(userPublickey);
@@ -364,15 +378,7 @@ function createGroceryStore() {
       bases.set(id, list);
       tracker.sawVersion(id, event.created_at);
     }
-    if (!stillHere()) return;
-    // Everything is saved. Say which removed items are back.
-    const kept = keptItems.get(id);
-    const names = listOf(id)!
-      .items.filter((i) => kept?.has(i.id))
-      .map((i) => i.name);
-    keptItems.delete(id);
-    setNotice(id, names.length ? { kept: names } : null);
-    update((s) => ({ ...s, lastSaved: Date.now() }));
+    if (stillHere()) finished(id);
   }
 
   /** Forget everything about a list that's no longer here. */
@@ -496,7 +502,10 @@ function createGroceryStore() {
         const version = { at: event.created_at ?? 0, id: event.id };
         const here = shown.get(list.id);
         if (!here || !tracker.isDirty(list.id) || saving.has(list.id)) continue;
-        if (isNewerVersion(version, here)) takeNewest(list.id, { status: 'newer', list, version });
+        if (!isNewerVersion(version, here)) continue;
+        takeNewest(list.id, { status: 'newer', list, version });
+        // It already had every change made here, so no save will follow.
+        if (!tracker.isDirty(list.id)) finished(list.id);
       }
       update(s => {
         const lists = mergeLoaded(s.lists, result.lists, before, complete);

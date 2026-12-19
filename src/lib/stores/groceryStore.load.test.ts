@@ -1435,13 +1435,12 @@ describe('saving looks for a newer version first', () => {
 
   it('a save that only looked like it failed is what later changes are measured from', async () => {
     const [relay] = await start();
-    let sentSave!: StoredEvent;
     relay.refuses = true;
     const sign = onSign(() => {});
     groceryStore.addItem('shop', 'Tea');
     await groceryStore.saveNow();
     const event = sign.mock.calls[0][0] as unknown as StoredEvent;
-    sentSave = finalizeEvent(
+    const sentSave = finalizeEvent(
       { kind: 30078, created_at: event.created_at, tags: event.tags, content: event.content },
       secret
     );
@@ -1492,6 +1491,34 @@ describe('saving looks for a newer version first', () => {
     expect(onScreen()).toEqual(['Milk', 'Eggs']);
     await groceryStore.saveNow();
     expect(saves(relay).map(names)).toEqual([['Milk ✓', 'Eggs']]);
+  });
+
+  it('a load finds the save that looked like it failed: no longer called unsaved', async () => {
+    const [relay] = await start();
+    relay.refuses = true;
+    const sign = onSign(() => {});
+    tickMilk();
+    await groceryStore.saveNow();
+    expect(notice('shop')).toEqual({ why: 'unconfirmed' });
+    const { created_at, tags, content } = sign.mock.calls[0][0] as unknown as StoredEvent;
+    elsewhere(relay, finalizeEvent({ kind: 30078, created_at, tags, content }, secret));
+    await groceryStore.load();
+    expect(groceryStore.hasUnsavedEdit('shop')).toBe(false);
+    expect(notice('shop')).toBeUndefined();
+  });
+
+  it('a load brings back an item removed here but changed there: named at once', async () => {
+    const [relay] = await start();
+    groceryStore.removeItem('shop', 'Rice');
+    elsewhere(relay, withFood(T0 + 9, [food('Milk'), food('Rice', { quantity: '3' })]));
+    await groceryStore.load();
+    expect(onScreen()).toEqual(['Milk', 'Rice']);
+    expect(notice('shop')).toEqual({ kept: ['Rice'] });
+    // And not again after a later save.
+    tickMilk();
+    await groceryStore.saveNow();
+    expect(notice('shop')).toBeUndefined();
+    expect(saves(relay).map(names)).toEqual([['Milk ✓', 'Rice']]);
   });
 
   it('measures changes from what Dinner changes put on screen', async () => {
