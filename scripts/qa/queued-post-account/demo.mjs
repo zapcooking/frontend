@@ -6,14 +6,14 @@
 //   PLAYWRIGHT_MODULE=/path/to/playwright-core/index.mjs node scripts/qa/queued-post-account/demo.mjs
 //   # another host: QA_URL=https://…   Safari's engine: BROWSER=webkit
 //
-// Two accounts made for the run, held by a pretend extension. Every relay and API
+// Two accounts made for the run, held by a pretend extension, or a pretend remote signer. Every relay and API
 // is faked, so nothing is published.
 //
 // "With a retry on its way" fails without the fix: the next account publishes the post.
 //
 // The queue is sent oldest first, so once a newer post has arrived, an older one
 // that was going to be sent already has been.
-import { finalizeEvent, generateSecretKey, getPublicKey, verifyEvent } from 'nostr-tools';
+import { finalizeEvent, generateSecretKey, getPublicKey, nip44, verifyEvent } from 'nostr-tools';
 
 const playwright = await import(process.env.PLAYWRIGHT_MODULE || 'playwright');
 const BASE = process.env.QA_URL || 'http://127.0.0.1:4173';
@@ -22,6 +22,8 @@ const account = () => {
   return { secret, pubkey: getPublicKey(secret) };
 };
 const alice = account();
+// A remote signer has its own key, separate from the cook's.
+const bunker = account();
 const bob = account();
 const nameOf = (pubkey) =>
   pubkey === alice.pubkey ? 'Alice' : pubkey === bob.pubkey ? 'Bob' : pubkey;
@@ -37,7 +39,15 @@ async function device() {
     viewport: { width: 1280, height: 900 }
   });
   context.setDefaultTimeout(15000);
-  const d = { context, notes: [], offered: [], signed: [], refusing: false, silent: false };
+  const d = {
+    context,
+    notes: [],
+    offered: [],
+    signed: [],
+    bunkerSubs: [],
+    refusing: false,
+    silent: false
+  };
   await context.exposeFunction('__sign', (pubkey, event) => {
     if (event.kind === 1) d.signed.push(event.content);
     return finalizeEvent(event, (pubkey === alice.pubkey ? alice : bob).secret);
@@ -55,9 +65,13 @@ async function device() {
   await context.route('**/api/**', (route) => route.fulfill({ status: 503, json: {} }));
   await context.routeWebSocket(/.*/, (ws) => {
     ws.onMessage((raw) => {
-      const [type, body] = JSON.parse(String(raw));
-      if (type === 'REQ') ws.send(JSON.stringify(['EOSE', body]));
+      const [type, body, ...filters] = JSON.parse(String(raw));
+      if (type === 'REQ') {
+        ws.send(JSON.stringify(['EOSE', body]));
+        if (filters.some((f) => f.kinds?.includes(24133))) d.bunkerSubs.push([ws, body]);
+      }
       if (type !== 'EVENT') return;
+      if (body.kind === 24133) bunkerAsked(d, body);
       if (body.kind !== 1) return ws.send(JSON.stringify(['OK', body.id, true, '']));
       d.offered.push(body);
       if (d.silent) return;
@@ -83,6 +97,63 @@ async function openAs(d, who) {
     localStorage.setItem('nostrcooking_authMethod', 'nip07');
   }, who.pubkey);
   await d.page.goto(`${BASE}/feed`);
+}
+
+/** The same, with a remote signer that only starts answering after `wait` ms. */
+async function openWithBunker(d, who, wait) {
+  await d.page.goto(`${BASE}/qa-blank`);
+  await d.page.evaluate(
+    ([pubkey, info]) => {
+      localStorage.removeItem('qa_account');
+      localStorage.setItem('nostrcooking_loggedInPublicKey', pubkey);
+      localStorage.setItem('nostrcooking_authMethod', 'nip46');
+      localStorage.setItem('nostrcooking_nip46', JSON.stringify(info));
+    },
+    [
+      who.pubkey,
+      {
+        signerPubkey: bunker.pubkey,
+        userPubkey: who.pubkey,
+        relays: ['wss://bunker.example'],
+        connectionString: `bunker://${bunker.pubkey}`,
+        localPrivateKey: Buffer.from(generateSecretKey()).toString('hex')
+      }
+    ]
+  );
+  d.bunkerAwake = Date.now() + wait;
+  await d.page.goto(`${BASE}/feed`);
+}
+
+const seen = new Set();
+async function bunkerAsked(d, request) {
+  if (seen.has(request.id)) return;
+  seen.add(request.id);
+  const key = nip44.getConversationKey(bunker.secret, request.pubkey);
+  const { id, method, params } = JSON.parse(nip44.decrypt(request.content, key));
+  await pause(d.bunkerAwake - Date.now());
+  let result = 'ack';
+  if (method === 'get_public_key') result = alice.pubkey;
+  if (method === 'sign_event') {
+    const { kind, created_at, tags, content } = JSON.parse(params[0]);
+    if (kind === 1) d.signed.push(content);
+    result = JSON.stringify(finalizeEvent({ kind, created_at, tags, content }, alice.secret));
+  }
+  const answer = finalizeEvent(
+    {
+      kind: 24133,
+      created_at: Math.floor(Date.now() / 1000),
+      tags: [['p', request.pubkey]],
+      content: nip44.encrypt(JSON.stringify({ id, result }), key)
+    },
+    bunker.secret
+  );
+  for (const [ws, sub] of d.bunkerSubs) {
+    try {
+      ws.send(JSON.stringify(['EVENT', sub, answer]));
+    } catch {
+      // That page has closed.
+    }
+  }
 }
 
 const queued = (d) =>
@@ -301,6 +372,16 @@ await Promise.all([
     d.refusing = false;
     const other = await d.context.newPage();
     await Promise.all([openAs(d, alice), other.goto(`${BASE}/feed`)]);
+    await sentOnce(d, 'soup');
+    expectNotes(d, ['soup by Alice']);
+  }),
+  step('opened again with a remote signer that takes 20 seconds: it goes out once', async (d) => {
+    await openAs(d, alice);
+    await postRefused(d, 'soup');
+    await d.page.goto(`${BASE}/qa-blank`);
+    d.signed = [];
+    d.refusing = false;
+    await openWithBunker(d, alice, 20000);
     await sentOnce(d, 'soup');
     expectNotes(d, ['soup by Alice']);
   }),

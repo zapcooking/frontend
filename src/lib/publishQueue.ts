@@ -688,6 +688,9 @@ class PublishQueueManager {
         if (lock) await this.sendPending();
         else this.scheduleRetry();
       });
+    } catch (error) {
+      console.warn('[PublishQueue] Processing failed, trying again later:', error);
+      this.scheduleRetry(MAX_RETRY_DELAY);
     } finally {
       this.isProcessing = false;
     }
@@ -710,8 +713,10 @@ class PublishQueueManager {
       const { NDKEvent } = await import('@nostr-dev-kit/ndk');
       const ndkInstance = get(ndk);
 
-      // After a reload, signing back in can take a moment.
-      if (!ndkInstance.signer) {
+      // After a reload the cook is still being signed back in, and a remote signer can
+      // take a while. Until then a try would fail, and count.
+      const { getAuthManager } = await import('$lib/authManager');
+      if (!getAuthManager()?.getState().isAuthenticated) {
         this.scheduleRetry();
         return;
       }

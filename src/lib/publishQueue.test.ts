@@ -12,6 +12,8 @@ const h = vi.hoisted(() => {
     ndk: null as any,
     swap: null as any,
     connect: async () => {},
+    /** False while the stored sign-in is still being restored. */
+    isAuthenticated: true,
     /** Records in the fake IndexedDB. */
     records: new Map<string, any>(),
     isOnline: true,
@@ -44,12 +46,16 @@ vi.mock('$lib/nostr', () => ({
   ensureNdkConnected: () => h.connect(),
   PANTRY_RELAY_URL: 'wss://pantry.example'
 }));
-vi.mock('$lib/authManager', () => ({
-  getAuthManager: () => ({
+vi.mock('$lib/authManager', () => {
+  const manager = {
     ensureNip46SignerReady: async () => true,
-    getSignerSwap: () => h.swap
-  })
-}));
+    getSignerSwap: () => h.swap,
+    getState: () => ({ isAuthenticated: h.isAuthenticated }),
+    // A prompt the cook ignores: nothing may wait for this.
+    whenRestored: () => new Promise<void>(() => {})
+  };
+  return { getAuthManager: () => manager, whenAuthManagerCreated: async () => manager };
+});
 vi.mock('$lib/nip65Routing', () => ({
   unionInboxRelayUrls: async (_event: unknown, urls: string[]) => urls
 }));
@@ -177,6 +183,7 @@ beforeEach(async () => {
   h.onDisconnect.length = 0;
   h.swap = null;
   h.connect = async () => {};
+  h.isAuthenticated = true;
   const debug: any = () => {};
   debug.extend = () => debug;
   h.ndk = {
@@ -533,14 +540,69 @@ describe('opening the page again', () => {
   it('waits for the sign-in to be restored, without using a try', async () => {
     await queueAlicesPost();
     closeTab();
+    h.isAuthenticated = false;
     signIn(null, ALICE);
     await openTab();
     await tick(60000);
     expect(stored()).toMatchObject([{ retryCount: 1 }]);
     expect(sent).toEqual([]);
 
+    h.isAuthenticated = true;
     signIn(alice, ALICE);
     await tick(5000);
+    expect(contents()).toEqual(['from Alice']);
+  });
+
+  it("a restore that never finishes doesn't stop it once the cook signs in again", async () => {
+    await queueAlicesPost();
+    closeTab();
+    h.isAuthenticated = false;
+    signIn(null, ALICE);
+    await openTab();
+    await tick(60000);
+    signIn(null, '');
+    await tick(60000);
+    expect(stored()).toMatchObject([{ retryCount: 1 }]);
+
+    h.isAuthenticated = true;
+    signIn(alice, ALICE);
+    await tick(5000);
+    expect(contents()).toEqual(['from Alice']);
+  });
+
+  it('a remote signer that takes a minute to come back uses no tries', async () => {
+    await queueAlicesPost();
+    closeTab();
+    h.isAuthenticated = false;
+    // Until it has answered, it gives its own key, not the cook's.
+    signIn(NDKPrivateKeySigner.generate(), ALICE);
+    await openTab();
+    await tick(60000);
+    expect(stored()).toMatchObject([{ retryCount: 1, status: 'retrying' }]);
+
+    signIn(alice, ALICE);
+    h.isAuthenticated = true;
+    await tick(5000);
+    expect(contents()).toEqual(['from Alice']);
+    expect(sent[0].pubkey).toBe(ALICE);
+    expect(stored()).toEqual([]);
+  });
+
+  it('tries again later if the lock or storage fails', async () => {
+    let failing = true;
+    vi.stubGlobal('navigator', {
+      locks: {
+        async request(_name: string, _: unknown, run: (lock: unknown) => Promise<void>) {
+          if (failing) throw new Error('no locks');
+          return run({});
+        }
+      }
+    });
+    await queueAlicesPost();
+    await tick(5000);
+    expect(sent).toEqual([]);
+    failing = false;
+    await tick(40000);
     expect(contents()).toEqual(['from Alice']);
   });
 
