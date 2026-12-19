@@ -398,6 +398,19 @@ describe('a newer pantry saved somewhere else', () => {
     expect(asked[1]).toEqual({ again: tap });
   });
 
+  it('a Retry on loading counts for that load only, not for a later edit', async () => {
+    fetchPantry.mockResolvedValue(locked(100));
+    await pantryStore.load();
+    fetchPantry.mockResolvedValue(loaded(['Salt'], 100));
+    await pantryStore.load(askAgain());
+    fetchPantry.mockClear();
+    pantryStore.addItems('Butter');
+    await pantryStore.saveNow();
+    const asked = fetchPantry.mock.calls.map((call: unknown[]) => call[0]) as object[];
+    expect(asked.length).toBeGreaterThan(0);
+    for (const options of asked) expect(options).toMatchObject({ again: undefined });
+  });
+
   it('a check still running can not undo "Use the newer one"', async () => {
     await withButter();
     const newer = loaded(['Beans'], 200);
@@ -701,6 +714,125 @@ describe('a newer pantry saved somewhere else', () => {
       remove('Butter');
       await pantryStore.saveNow();
       expect(published().at(-1)).toEqual(['Salt', 'Rice', 'Beans']);
+    });
+  });
+
+  // Section 5.1 and tests C21 to C27 of the iOS grocery spec, for the pantry.
+  describe('which of our saves the newer pantry was built on', () => {
+    const id = (name: string) => get(pantryStore).pantry.items.find((i) => i.name === name)!.id;
+    const staples = () =>
+      get(pantryStore)
+        .pantry.items.filter((i) => i.isStaple)
+        .map((i) => i.name);
+
+    async function milk() {
+      fetchPantry.mockResolvedValue(loaded(['Milk'], 100));
+      await pantryStore.load();
+    }
+    /** Edits and saves. Returns what was sent. */
+    async function save(edit: () => unknown, fails = true) {
+      if (fails) publishPantry.mockRejectedValueOnce(new Error('timeout'));
+      const before = publishPantry.mock.calls.length;
+      edit();
+      await pantryStore.saveNow();
+      expect(publishPantry).toHaveBeenCalledTimes(before + 1);
+      return publishPantry.mock.calls[before][0] as Signed;
+    }
+    const add = (names: string) => () => pantryStore.addItems(names);
+    /** Another device changed `on` and saved it, and relays now send that. */
+    let at = 1000;
+    function there(on: Pantry, change: (pantry: Pantry) => Pantry['items']) {
+      at += 1;
+      fetchPantry.mockResolvedValue(
+        answer(signed({ ...on, items: change(on) }, at, `theirs-${at}`))
+      );
+    }
+    const plusBread = ({ items }: Pantry) => [
+      ...items,
+      { id: 'bread', name: 'Bread', normalizedName: 'bread', createdAt: 1, updatedAt: 1 }
+    ];
+    const without = (name: string) => (pantry: Pantry) =>
+      pantry.items.filter((i) => i.name !== name);
+    const milkStaple = ({ items }: Pantry) =>
+      items.map((i) => (i.name === 'Milk' ? { ...i, isStaple: true } : i));
+
+    it('C21: the first, so what the second added stays', async () => {
+      await milk();
+      const first = await save(add('Eggs'));
+      await save(add('Tea'));
+      there(first.pantry, plusBread);
+      await pantryStore.saveNow();
+      expect(names()).toEqual(['Milk', 'Eggs', 'Bread', 'Tea']);
+      expect(published().at(-1)).toEqual(['Milk', 'Eggs', 'Bread', 'Tea']);
+    });
+
+    it('C22: the second, so what was removed there stays removed', async () => {
+      await milk();
+      await save(add('Eggs'));
+      const second = await save(add('Tea, Rice'));
+      there(second.pantry, without('Tea'));
+      await pantryStore.saveNow();
+      expect(names()).toEqual(['Milk', 'Eggs', 'Rice']);
+    });
+
+    it('C23: the second, once relays have sent it back', async () => {
+      await milk();
+      await save(add('Eggs'));
+      const second = await save(add('Tea'));
+      fetchPantry.mockResolvedValue(answer(second));
+      // Still unsaved when the next one arrives, so a base has to be chosen.
+      await save(add('Coffee'));
+      there(second.pantry, without('Tea'));
+      await pantryStore.saveNow();
+      expect(names()).toEqual(['Milk', 'Eggs', 'Coffee']);
+    });
+
+    it('C24: the first, so a staple mark in the second stays', async () => {
+      await milk();
+      const first = await save(add('Eggs'));
+      await save(() => pantryStore.toggleStaple(id('Milk')));
+      there(first.pantry, plusBread);
+      await pantryStore.saveNow();
+      expect(names()).toEqual(['Milk', 'Eggs', 'Bread']);
+      expect(staples()).toEqual(['Milk']);
+    });
+
+    it('C25: the first, however many saves came after it', async () => {
+      await milk();
+      const first = await save(add('Eggs'));
+      const more = 'Tea,Lime,Mint,Basil,Thyme,Sage,Dill,Chives,Cumin,Nutmeg,Saffron'.split(',');
+      for (const name of more) await save(add(name));
+      there(first.pantry, plusBread);
+      await pantryStore.saveNow();
+      expect(names()).toEqual(['Milk', 'Eggs', 'Bread', ...more]);
+    });
+
+    /** Nothing fails: Eggs is saved, and Bread from another device is picked up. */
+    async function breadArrived() {
+      await milk();
+      const eggs = await save(add('Eggs'), false);
+      there(eggs.pantry, plusBread);
+      await pantryStore.load();
+      expect(names()).toEqual(['Milk', 'Eggs', 'Bread']);
+      return get(pantryStore).pantry;
+    }
+
+    it('C26: not an old save that worked, so an item removed here stays removed', async () => {
+      const confirmed = await breadArrived();
+      pantryStore.removeItem(id('Bread'));
+      there(confirmed, milkStaple);
+      await pantryStore.saveNow();
+      expect(names()).toEqual(['Milk', 'Eggs']);
+      expect(staples()).toEqual(['Milk']);
+    });
+
+    it('C27: not an old save that worked, so an item removed there stays removed', async () => {
+      const confirmed = await breadArrived();
+      pantryStore.toggleStaple(id('Milk'));
+      there(confirmed, without('Bread'));
+      await pantryStore.saveNow();
+      expect(names()).toEqual(['Milk', 'Eggs']);
+      expect(staples()).toEqual(['Milk']);
     });
   });
 
