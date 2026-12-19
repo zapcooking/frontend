@@ -1,5 +1,6 @@
 // Browser check: a post waiting to be retried only ever goes out under the
-// account that wrote it.
+// account that wrote it, and goes out by itself once the internet is back or the
+// page is opened again.
 //
 //   pnpm build && pnpm preview --port 4173 --host 127.0.0.1
 //   PLAYWRIGHT_MODULE=/path/to/playwright-core/index.mjs node scripts/qa/queued-post-account/demo.mjs
@@ -36,10 +37,11 @@ async function device() {
     viewport: { width: 1280, height: 900 }
   });
   context.setDefaultTimeout(15000);
-  const d = { context, notes: [], offered: [], refusing: false, silent: false };
-  await context.exposeFunction('__sign', (pubkey, event) =>
-    finalizeEvent(event, (pubkey === alice.pubkey ? alice : bob).secret)
-  );
+  const d = { context, notes: [], offered: [], signed: [], refusing: false, silent: false };
+  await context.exposeFunction('__sign', (pubkey, event) => {
+    if (event.kind === 1) d.signed.push(event.content);
+    return finalizeEvent(event, (pubkey === alice.pubkey ? alice : bob).secret);
+  });
   await context.addInitScript(() => {
     // The extension holds whichever account this page was opened as.
     window.__account = localStorage.getItem('qa_account');
@@ -103,7 +105,7 @@ const queued = (d) =>
   );
 
 /** Write a post the relays refuse, and wait until it's in the queue. */
-async function postRefused(d, text) {
+async function postRefused(d, text, { offline = false } = {}) {
   d.refusing = true;
   const { page } = d;
   const box = page.locator('[data-placeholder][contenteditable=true]').first();
@@ -123,6 +125,7 @@ async function postRefused(d, text) {
   }, 'the composer opening');
   await box.click();
   await page.keyboard.type(text);
+  if (offline) await d.context.setOffline(true);
   await page.getByRole('button', { name: 'Post', exact: true }).click();
   await until(
     async () => (await queued(d)).some((p) => p.eventData.content === text),
@@ -151,6 +154,16 @@ function expectNotes(d, wanted) {
     throw new Error(`relays got [${got.join(', ')}], not [${wanted.join(', ')}]`);
   if (!d.notes.every((e) => verifyEvent(e))) throw new Error('a signature is wrong');
 }
+
+/** The relays have `text`, it has left the queue, and nobody was asked to sign it again. */
+async function sentOnce(d, text) {
+  await arrived(d, text);
+  await until(async () => (await queued(d)).length === 0, 'the queue emptied');
+  await pause(5000);
+  const asked = d.signed.filter((content) => content === text).length;
+  if (asked !== 1) throw new Error(`the signer was asked ${asked} times`);
+}
+const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 async function step(name, run) {
   const d = await device();
@@ -257,6 +270,52 @@ await Promise.all([
     d.refusing = false;
     await arrived(d, 'bread');
     expectNotes(d, ['bread by Alice']);
+  }),
+  step('the internet comes back: the post goes out once', async (d) => {
+    await openAs(d, alice);
+    await postRefused(d, 'soup', { offline: true });
+    await pause(6000);
+    const [{ retryCount }] = await queued(d);
+    if (retryCount) throw new Error(`being offline used ${retryCount} of its tries`);
+    d.signed = [];
+    d.refusing = false;
+    await d.context.setOffline(false);
+    await sentOnce(d, 'soup');
+    expectNotes(d, ['soup by Alice']);
+  }),
+  step('the page is opened again: the post goes out once', async (d) => {
+    await openAs(d, alice);
+    await postRefused(d, 'soup');
+    await d.page.goto(`${BASE}/qa-blank`);
+    d.signed = [];
+    d.refusing = false;
+    await openAs(d, alice);
+    await sentOnce(d, 'soup');
+    expectNotes(d, ['soup by Alice']);
+  }),
+  step('the page is opened again in two tabs: the post still goes out once', async (d) => {
+    await openAs(d, alice);
+    await postRefused(d, 'soup');
+    await d.page.goto(`${BASE}/qa-blank`);
+    d.signed = [];
+    d.refusing = false;
+    const other = await d.context.newPage();
+    await Promise.all([openAs(d, alice), other.goto(`${BASE}/feed`)]);
+    await sentOnce(d, 'soup');
+    expectNotes(d, ['soup by Alice']);
+  }),
+  step('the page is opened again as someone else: the post is not sent', async (d) => {
+    await openAs(d, alice);
+    await postRefused(d, 'soup');
+    await d.page.goto(`${BASE}/qa-blank`);
+    d.signed = [];
+    d.refusing = false;
+    await openAs(d, bob);
+    // Another account's queue is emptied once someone new signs in.
+    await until(async () => (await queued(d)).length === 0, 'the queue emptied');
+    await pause(5000);
+    if (d.signed.length) throw new Error(`the signer was asked for ${d.signed}`);
+    expectNotes(d, []);
   })
 ]);
 
