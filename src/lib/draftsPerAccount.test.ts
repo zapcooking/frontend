@@ -694,6 +694,130 @@ describe('recipe drafts', () => {
   });
 });
 
+describe('where a recipe draft is published', () => {
+  const titles = () => get(recipes.draftsStore).map((d) => d.title);
+
+  for (const address of [`30023:${A}:soup-1a2b3c4d`, `30023:${A}:https://example.com/soup`]) {
+    it(`comes along to another device: ${address}`, async () => {
+      await openPage(A);
+      recipes.saveDraft({ ...recipe('Soup'), address });
+      await later();
+      storage.clear(); // another device: only what's on relays
+      await openPage(A);
+      await later();
+      expect(get(recipes.draftsStore)).toMatchObject([{ title: 'Soup', address }]);
+    });
+  }
+
+  it('is chosen at the first save, so a copy on another device has it too', async () => {
+    await openPage(A);
+    const { draft } = recipes.saveDraft(recipe('Soup'));
+    expect(draft!.address).toMatch(new RegExp(`^30023:${A}:soup-[a-z0-9]{10}$`));
+    await later();
+    storage.clear();
+    await openPage(A);
+    await later();
+    expect(get(recipes.draftsStore)).toMatchObject([{ title: 'Soup', address: draft!.address }]);
+  });
+
+  it("is never another cook's", async () => {
+    await openPage(A);
+    const { draft } = recipes.saveDraft({ ...recipe('Soup'), address: `30023:${B}:soup` });
+    expect(draft!.address).toMatch(new RegExp(`^30023:${A}:soup-`));
+  });
+
+  it("a tab that opened the draft before it had one can't erase or change it", async () => {
+    await openPage(A);
+    const { draft } = recipes.saveDraft(recipe('Soup'));
+    const { draftId, draft: renamed } = recipes.saveDraft(recipe('Leek soup'), draft!.id);
+    expect([draftId, renamed!.address]).toEqual([draft!.id, draft!.address]);
+    // Another tab has stored one since.
+    const key = `${RECIPES}:${A}`;
+    const address = `30023:${A}:from-the-other-tab`;
+    const list = JSON.parse(storage.get(key)!);
+    storage.set(key, JSON.stringify([{ ...list[0], address }]));
+    const other = { ...recipe('Onion soup'), address: draft!.address };
+    expect(recipes.saveDraft(other, draft!.id).draft!.address).toBe(address);
+  });
+
+  it("a newer copy from an older version of the app doesn't erase it", async () => {
+    await openPage(A);
+    const { draft } = recipes.saveDraft(recipe('Soup'));
+    await later();
+    const { publishDraft } = await import('$lib/nip37DraftService');
+    const { address: _, ...old } = draft!;
+    await publishDraft({ ...old, title: 'Leek soup', updatedAt: old.updatedAt + 5000 }, A);
+    await openPage(A);
+    await later();
+    expect(get(recipes.draftsStore)).toMatchObject([
+      { title: 'Leek soup', address: draft!.address }
+    ]);
+  });
+
+  for (const newer of ['here', 'on relays']) {
+    it(`a copy without one doesn't hide it: newest ${newer}`, async () => {
+      await openPage(A);
+      const { draft } = recipes.saveDraft(recipe('Soup'));
+      await later();
+      const key = `${RECIPES}:${A}`;
+      const [local] = JSON.parse(storage.get(key)!);
+      // An old copy here, with no address; the relays have one.
+      const updatedAt = local.updatedAt + (newer === 'here' ? 1000 : -1000);
+      storage.set(key, JSON.stringify([{ ...local, address: undefined, updatedAt }]));
+      await openPage(A);
+      await later();
+      expect(get(recipes.draftsStore)).toMatchObject([{ address: draft!.address }]);
+    });
+  }
+
+  it('once sent, the draft is deleted, here and on relays, and the others stay', async () => {
+    await openPage(A);
+    recipes.saveDraft(recipe('Stew'));
+    const { draft } = recipes.saveDraft(recipe('Soup'));
+    await later();
+    recipes.deletePublishedDraft(draft!);
+    await later();
+    expect(titles()).toEqual(['Stew']);
+    expect(
+      sentAs(A)
+        .filter((e) => e.id === draft!.id)
+        .at(-1)
+    ).toMatchObject({ text: '' });
+  });
+
+  it("once sent, a draft changed since isn't deleted", async () => {
+    await openPage(A);
+    const { draft } = recipes.saveDraft(recipe('Soup'));
+    await later();
+    recipes.saveDraft(recipe('Soup with leeks'), draft!.id);
+    recipes.deletePublishedDraft(draft!);
+    expect(titles()).toEqual(['Soup with leeks']);
+  });
+
+  it("goes by what's stored, when another tab changed the drafts", async () => {
+    await openPage(A);
+    const soup = recipes.saveDraft(recipe('Soup')).draft!;
+    const stew = recipes.saveDraft(recipe('Stew')).draft!;
+    const list = JSON.parse(saved(RECIPES, A)!);
+    const changed = list.map((d: { id: string }) =>
+      d.id === soup.id ? { ...d, title: 'Soup with leeks', updatedAt: soup.updatedAt + 1 } : d
+    );
+    storage.set(`${RECIPES}:${A}`, JSON.stringify([...changed, old('draft_3', 'Pie')]));
+    recipes.deletePublishedDraft(soup);
+    recipes.deletePublishedDraft(stew);
+    const left = JSON.parse(saved(RECIPES, A)!).map((d: { title: string }) => d.title);
+    expect(left.sort()).toEqual(['Pie', 'Soup with leeks']);
+  });
+
+  it("never touches another account's drafts", async () => {
+    await openPage(A);
+    const { draft } = recipes.saveDraft(recipe('Soup'));
+    await change(B);
+    recipes.deletePublishedDraft(draft!);
+    expect(saved(RECIPES, A)).toContain('Soup');
+  });
+});
+
 it("a draft deleted while a sync uploads the others isn't uploaded after all", async () => {
   await openPage('');
   storage.set(

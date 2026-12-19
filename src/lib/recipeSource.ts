@@ -8,6 +8,8 @@ export function findSourceDuplicate(
   ndk: NDK,
   pubkey: string,
   raw: string,
+  /** The address being published at: the same recipe, not a duplicate. */
+  ownIdentifier?: string,
   timeoutMs = 2500
 ): Promise<string | null> {
   const url = sourceUrl(raw);
@@ -34,6 +36,7 @@ export function findSourceDuplicate(
           event.pubkey !== pubkey ||
           event.kind !== 30023 ||
           !identifier ||
+          identifier === ownIdentifier ||
           !event.tags.some((t) => t[0] === 'r' && sourceUrl(t[1] || '') === url)
         )
           return;

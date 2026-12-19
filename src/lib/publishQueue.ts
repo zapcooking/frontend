@@ -58,6 +58,8 @@ export interface PendingPublish {
     tags: string[][];
     created_at: number;
   };
+  /** The draft it was published from, as it was then: deleted once this has been sent. */
+  draft?: { id: string; updatedAt: number };
   relayMode: 'all' | 'pantry';
   createdAt: number;
   retryCount: number;
@@ -239,7 +241,8 @@ class PublishQueueManager {
   async queuePublish(
     event: NDKEvent,
     relayMode: PendingPublish['relayMode'],
-    pubkey: string
+    pubkey: string,
+    draft?: PendingPublish['draft']
   ): Promise<string> {
     await this.ready();
 
@@ -254,6 +257,7 @@ class PublishQueueManager {
         tags: event.tags.map((t) => [...t]),
         created_at: event.created_at || Math.floor(Date.now() / 1000)
       },
+      draft,
       relayMode,
       createdAt: Date.now(),
       retryCount: 0,
@@ -393,12 +397,15 @@ class PublishQueueManager {
    * account signs out or is switched first, an unsigned event is refused
    * and nothing is queued.
    *
+   * @param draft the draft it came from, deleted once a background retry sends it.
+   *          On a first-try success that's the caller's to do.
    * @returns true if published successfully on first attempt,
    *          'queued' if queued for retry
    */
   async publishWithRetry(
     event: NDKEvent,
-    relayMode: PendingPublish['relayMode'] = 'all'
+    relayMode: PendingPublish['relayMode'] = 'all',
+    draft?: PendingPublish['draft']
   ): Promise<{ success: boolean; queued: boolean; error?: string }> {
     const author = event.pubkey || get(userPublickey);
     if (!author) return { success: false, queued: false, error: 'Not logged in' };
@@ -425,7 +432,7 @@ class PublishQueueManager {
 
       // Only queue AFTER failure - this prevents ghost items in the queue
       // when relays actually received the post but we timed out waiting for confirmation
-      const queueId = await this.queuePublish(event, relayMode, author);
+      const queueId = await this.queuePublish(event, relayMode, author, draft);
 
       // Update the queued item with error info
       const pending = await this.getPublish(queueId);
@@ -750,6 +757,10 @@ class PublishQueueManager {
           // Success!
           console.log(`[PublishQueue] Successfully published ${item.id}`);
           await this.removePublish(item.id);
+          if (item.draft) {
+            const { deletePublishedDraft } = await import('$lib/draftStore');
+            deletePublishedDraft(item.draft);
+          }
         } catch (error: any) {
           console.warn(`[PublishQueue] Retry failed for ${item.id}:`, error.message);
           if (get(userPublickey) !== author) break;

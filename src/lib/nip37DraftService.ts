@@ -14,6 +14,7 @@
  */
 
 import { sourceUrl as normalizeSourceUrl } from '$lib/anonImport';
+import { parseCoordinate } from '$lib/coordinate';
 import { browser } from '$app/environment';
 import { get } from 'svelte/store';
 import { NDKEvent, NDKRelaySet, type NDKFilter } from '@nostr-dev-kit/ndk';
@@ -303,10 +304,13 @@ export async function setPrivateRelays(relays: string[]): Promise<boolean> {
  * Create encrypted draft content for NIP-37 (recipe)
  * Contains the unsigned recipe event data
  */
-async function encryptDraftContent(draft: RecipeDraft, pubkey: string): Promise<string> {
+export async function encryptDraftContent(draft: RecipeDraft, pubkey: string): Promise<string> {
+  // Whose recipe it is goes with the `d` tag: it may not be this account's.
+  const address = parseCoordinate(draft.address);
   // Create the unsigned event content that would be published as kind 30023
   const unsignedEvent = {
     kind: KIND_RECIPE,
+    ...(address && { pubkey: address.pubkey }),
     content: buildRecipeMarkdown(draft),
     tags: buildRecipeTags(draft),
     created_at: Math.floor(draft.updatedAt / 1000)
@@ -442,6 +446,8 @@ function buildRecipeTags(draft: RecipeDraft): string[][] {
   const tags: string[][] = [];
   const source = normalizeSourceUrl(draft.sourceUrl || '');
   if (source) tags.push(['r', source]);
+  const address = parseCoordinate(draft.address);
+  if (address) tags.push(['d', address.identifier]);
 
   // Title
   if (draft.title) {
@@ -549,7 +555,7 @@ async function parseArticleToDraft(eventData: { kind: number; content: string; t
 /**
  * Parse recipe event data back to draft format
  */
-function parseRecipeToDraft(eventData: { kind: number; content: string; tags: string[][]; created_at?: number }, draftId?: string): RecipeDraft {
+export function parseRecipeToDraft(eventData: { kind: number; pubkey?: string; content: string; tags: string[][]; created_at?: number }, draftId?: string): RecipeDraft {
   const tags = eventData.tags || [];
   const content = eventData.content || '';
 
@@ -559,6 +565,8 @@ function parseRecipeToDraft(eventData: { kind: number; content: string; tags: st
   const preptime = tags.find(t => t[0] === 'preptime')?.[1] || '';
   const cooktime = tags.find(t => t[0] === 'cooktime')?.[1] || '';
   const servings = tags.find(t => t[0] === 'servings')?.[1] || '';
+  const identifier = tags.find(t => t[0] === 'd')?.[1];
+  const address = `30023:${eventData.pubkey}:${identifier}`;
 
   // Extract recipe tags
   const recipeTags = tags
@@ -587,6 +595,7 @@ function parseRecipeToDraft(eventData: { kind: number; content: string; tags: st
     directions: sections.directions,
     additionalMarkdown: sections.additionalMarkdown,
     sourceUrl: normalizeSourceUrl(tags.find(t => t[0] === 'r')?.[1] || '') || undefined,
+    address: identifier && parseCoordinate(address) ? address : undefined,
     createdAt: timestamp,
     updatedAt: timestamp
   };

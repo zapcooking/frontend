@@ -72,12 +72,9 @@
   import { nip19 } from 'nostr-tools';
   import Modal from '../Modal.svelte';
   import AuthorProfile from '../AuthorProfile.svelte';
-  import {
-    recipeTags,
-    type recipeTagSimple,
-    RECIPE_TAGS,
-    RECIPE_TAG_PREFIX_NEW
-  } from '$lib/consts';
+  import { RECIPE_TAGS } from '$lib/consts';
+  import { formatCoordinate } from '$lib/coordinate';
+  import { recipeCategories } from '$lib/recipeAddress';
   import { onMount, onDestroy } from 'svelte';
   import { resolveProfileByPubkey } from '$lib/profileResolver';
   import { buildCanonicalRecipeShareUrl } from '$lib/utils/share';
@@ -449,42 +446,7 @@
       const images = event.getMatchingTags('image').map((t) => t[1]) || [];
       const summary = event.tagValue('summary') || '';
 
-      // Extract tags using same approach as TagLinks component
-      const dTag = event.tags.find((a) => a[0] === 'd')?.[1];
-      const tags: Array<{ title: string; emoji?: string }> = [];
-      let nameTagFound = false;
-
-      event.tags.forEach((t) => {
-        if (t[0] === 't' && t[1]) {
-          const tagValue = t[1];
-          const isLegacyPrefix = tagValue.startsWith('nostrcooking-');
-          const isNewPrefix = tagValue.startsWith(`${RECIPE_TAG_PREFIX_NEW}-`);
-
-          if ((isLegacyPrefix || isNewPrefix) && !nameTagFound) {
-            // First prefixed tag is the name tag - skip it
-            const tagName = isNewPrefix
-              ? tagValue.slice(RECIPE_TAG_PREFIX_NEW.length + 1)
-              : tagValue.slice('nostrcooking-'.length);
-            if (tagName === dTag) {
-              nameTagFound = true;
-            }
-          } else if (isLegacyPrefix || isNewPrefix) {
-            // Extract actual category tags
-            const tagName = isNewPrefix
-              ? tagValue.slice(RECIPE_TAG_PREFIX_NEW.length + 1)
-              : tagValue.slice('nostrcooking-'.length);
-
-            const matchingTag = recipeTags.find(
-              (rt) => rt.title.toLowerCase().replaceAll(' ', '-') === tagName
-            );
-            if (matchingTag) {
-              tags.push(matchingTag);
-            } else {
-              tags.push({ title: tagName.replaceAll('-', ' ') });
-            }
-          }
-        }
-      });
+      const dTag = event.tagValue('d');
 
       // Parse markdown content to extract structured data (use lenient parser for editing)
       const info = parseMarkdownForEditing(event.content);
@@ -492,9 +454,14 @@
       const draftData = {
         title,
         images,
+        // Published again here, so the edit replaces this recipe whatever its title is now.
+        address:
+          dTag && event.kind === 30023
+            ? formatCoordinate({ kind: 30023, pubkey: event.pubkey, identifier: dTag })
+            : undefined,
         // Keep NIP-92 alt text so editing doesn't strip it on republish
         imageAlts: Object.fromEntries(imetaAltByUrl(event)),
-        tags,
+        tags: recipeCategories(event.tags),
         summary,
         chefsnotes: info.chefNotes || '',
         preptime: info.information?.prepTime || '',
