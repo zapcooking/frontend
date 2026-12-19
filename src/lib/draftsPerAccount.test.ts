@@ -1,5 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { get, type Writable } from 'svelte/store';
+// The first article upload loads this, which the tests' pretend clock can't wait for.
+import 'turndown';
 
 // Unfinished posts, recipes and articles belong to the account that wrote them.
 // Real stores and sync service; only the browser's storage, the encryption and
