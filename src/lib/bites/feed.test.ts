@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { getPublicKey } from 'nostr-tools';
 import type { CollectResult, Filter, NostrEvent } from '$lib/relayCollect';
 import { BitesFeed, BITE_SOURCES, PAGE_SIZE, type BitesState } from './feed';
@@ -137,6 +137,32 @@ describe('the Bites feed', () => {
     await f.it.more(1);
     expect(f.ids()).toEqual([e.id]);
     expect(f.get().done).toBe(false);
+  });
+
+  it('a slow relay joining in never takes away a clip already showing', async () => {
+    const showing = [clip({ at: NOW - 100 }), clip({ at: NOW - 200 })];
+    const late = clip({ at: NOW - 10 });
+    const net = relays({ [A]: showing, [B]: [late] });
+    let answer = () => {};
+    const slow = new Promise<void>((go) => (answer = go));
+    const seen: string[][] = [];
+    const it = new BitesFeed({
+      onChange: (s) => seen.push(s.bites.map((b) => b.event.id)),
+      sources: [A, B].map((url) => ({ url, tags: ['foodstr'] })),
+      ask: async (url, subs) => {
+        if (url === B) await slow;
+        return net.ask(url, subs);
+      },
+      now: () => NOW,
+      graceMs: 5
+    });
+    await it.more(2);
+    const ids = showing.map((e) => e.id);
+    expect(seen.at(-1)).toEqual(ids);
+    const before = seen.length;
+    answer();
+    await vi.waitFor(() => expect(seen.at(-1)).toEqual([late.id, ...ids]));
+    for (const list of seen.slice(before)) expect(ids.every((id) => list.includes(id))).toBe(true);
   });
 
   it('tells an empty answer from no answer', async () => {

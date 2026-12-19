@@ -34,6 +34,10 @@
   let dropped = new Set<string>();
   let shown: Bite[] = [];
   let index = 0;
+  /** The list changed and the scroller is about to follow. */
+  let moving = false;
+  /** How far past the clip in view the viewer has swiped. */
+  let between = 0;
   let scroller: HTMLElement | null = null;
   let muted = true;
   let online = true;
@@ -58,22 +62,35 @@
   async function show(next: Bite[]) {
     const previous = shown;
     const height = scroller?.clientHeight ?? 0;
-    const from = height && scroller ? Math.round(scroller.scrollTop / height) : 0;
-    const keys = new Set(next.map((b) => b.key));
-    // The clip in view, or if it left, the one that takes its place.
-    const anchor = previous.slice(from).find((b) => keys.has(b.key));
+    // The scroller hasn't caught up with the last change yet: go by `index`.
+    if (!moving) {
+      const top = height && scroller ? scroller.scrollTop : 0;
+      index = height ? Math.round(top / height) : 0;
+      between = top - index * height;
+    }
+    const from = index;
+    const at = new Map(next.map((b, i) => [b.key, i]));
+    // Stay on the clip in view. If it left, go to the one that takes its place:
+    // the next one still there, or whatever follows the last one before it.
+    const here = previous.slice(from).find((b) => at.has(b.key));
+    const before = previous.slice(0, from).findLast((b) => at.has(b.key));
+    const to = here ? at.get(here.key)! : before ? at.get(before.key)! + 1 : 0;
     shown = next;
-    if (!height || !previous.length) return;
-    const to = anchor ? next.findIndex((b) => b.key === anchor.key) : next.length;
+    index = to;
+    moving = true;
     await tick();
     // `shown` may have changed again while waiting.
-    if (shown !== next || !scroller) return;
-    if (to !== from) scroller.scrollTop += (to - from) * height;
-    index = to;
+    if (shown !== next) return;
+    moving = false;
+    // From the last slide too: the browser would stay snapped to it, and new
+    // clips go in front. Otherwise leave it alone, or it would stop a swipe.
+    if (scroller && height && (to !== from || from >= previous.length))
+      scroller.scrollTop = to * height + between;
   }
 
   function onScroll() {
-    if (scroller?.clientHeight) index = Math.round(scroller.scrollTop / scroller.clientHeight);
+    if (!moving && scroller?.clientHeight)
+      index = Math.round(scroller.scrollTop / scroller.clientHeight);
   }
 
   function step(by: number) {

@@ -83,6 +83,8 @@ export class BitesFeed {
   private seenOn = new Map<string, Set<string>>();
   /** Clip → the version already checked for deletions and newer copies. */
   private checked = new Map<string, string>();
+  /** Once shown, a clip stays, however late a slow relay joins in. */
+  private shown = new Set<string>();
   private checking: Promise<void> = Promise.resolve();
   private working: Promise<void> | null = null;
   private abort = new AbortController();
@@ -249,13 +251,15 @@ export class BitesFeed {
       -Infinity,
       ...this.relays.filter((r) => r.answered && !r.finished && !r.failures).map((r) => r.oldest)
     );
-    return this.candidates()
-      .filter((e) => e.created_at >= reached && this.checked.has(clipKey(e)))
-      .map((event) => ({
-        key: clipKey(event),
-        event,
-        relays: [...(this.seenOn.get(event.id) ?? [])]
-      }));
+    const bites: Bite[] = [];
+    for (const event of this.candidates()) {
+      const key = clipKey(event);
+      if (!this.checked.has(key)) continue;
+      if (event.created_at < reached && !this.shown.has(key)) continue;
+      this.shown.add(key);
+      bites.push({ key, event, relays: [...(this.seenOn.get(event.id) ?? [])] });
+    }
+    return bites;
   }
 
   private check(): Promise<void> {

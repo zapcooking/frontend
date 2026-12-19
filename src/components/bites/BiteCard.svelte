@@ -168,6 +168,7 @@
     font-weight: 600;
   }
   h2 {
+    color: inherit;
     margin-top: 0.5rem;
     font-size: 1.0625rem;
     font-weight: 600;

@@ -9,7 +9,7 @@
   import { onDestroy, onMount } from 'svelte';
   import { get } from 'svelte/store';
   import { goto } from '$app/navigation';
-  import { NDKEvent } from '@nostr-dev-kit/ndk';
+  import { getEventHash, verifyEvent } from 'nostr-tools';
   import FilmStripIcon from 'phosphor-svelte/lib/FilmStrip';
   import ForkKnifeIcon from 'phosphor-svelte/lib/ForkKnife';
   import XIcon from 'phosphor-svelte/lib/X';
@@ -57,7 +57,8 @@
   $: busy = phase === 'uploading' || phase === 'publishing';
   $: hasVideo = !!ready || !!draft.video;
   $: canPost = hasVideo && !!draft.title.trim() && !busy && !checkingVideo;
-  $: preview = previewUrl || draft.video?.url || '';
+  // The time makes Safari show a frame instead of black.
+  $: preview = hasVideo ? `${previewUrl || draft.video?.url}#t=0.001` : '';
 
   function change(changes: Partial<BiteDraft>) {
     draft = { ...draft, ...changes };
@@ -96,17 +97,24 @@
     }
   }
 
+  /**
+   * Straight to the signer. NDKEvent.sign() would turn hashtags and mentions in
+   * the caption into tags, and a hashtag could then keep a Bite out of /bites.
+   */
   async function sign(template: BiteTemplate): Promise<NostrEvent> {
-    const event = new NDKEvent($ndk, { ...template, pubkey: owner });
+    const { signer } = $ndk;
+    if (!signer) throw new Error('not signed in');
+    const unsigned = { ...template, pubkey: owner };
     let timer: ReturnType<typeof setTimeout> | undefined;
-    await Promise.race([
-      event.sign(),
-      new Promise((_, reject) => {
+    const sig = await Promise.race([
+      signer.sign(unsigned),
+      new Promise<never>((_, reject) => {
         timer = setTimeout(() => reject(new Error('signing timed out')), SIGN_MS);
       })
     ]).finally(() => clearTimeout(timer));
-    if (event.pubkey !== owner) throw new Error('signed by another account');
-    return event.rawEvent() as NostrEvent;
+    const event = { ...unsigned, id: getEventHash(unsigned), sig };
+    if (!verifyEvent({ ...event })) throw new Error('signed by another account, or changed');
+    return event;
   }
 
   function wentLive(result: { event: NostrEvent; saved: string[]; of: number }) {
@@ -375,6 +383,19 @@
   }
   progress {
     height: 0.5rem;
-    accent-color: var(--color-primary);
+    overflow: hidden;
+    appearance: none;
+    border: 0;
+    border-radius: 9999px;
+    background: var(--color-input-border);
+  }
+  progress::-webkit-progress-bar {
+    background: var(--color-input-border);
+  }
+  progress::-webkit-progress-value {
+    background: var(--color-primary);
+  }
+  progress::-moz-progress-bar {
+    background: var(--color-primary);
   }
 </style>

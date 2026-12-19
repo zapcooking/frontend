@@ -4,8 +4,8 @@ import { biteHref, findRecipeHref, linkedRecipe } from './links';
 
 const fetchRecipeEvent = vi.hoisted(() => vi.fn());
 vi.mock('$app/environment', () => ({ browser: false }));
-vi.mock('$lib/streams/recipeCard', async (original) => ({
-  ...(await original<typeof import('$lib/streams/recipeCard')>()),
+vi.mock('$lib/streams/recipeCard', async (original: () => Promise<object>) => ({
+  ...(await original()),
   fetchRecipeEvent
 }));
 
