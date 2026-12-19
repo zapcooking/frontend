@@ -1,4 +1,5 @@
 import { CHEFFY_TRIAL_LIMIT } from './cheffyTrial';
+import { countRequest } from './rateCounter.server';
 
 export interface TrialDatabase {
   prepare(sql: string): {
@@ -70,4 +71,25 @@ export async function releaseTrial(
     )
     .bind(pubkey, requestId)
     .run();
+}
+
+/** Room for about 20 new accounts a day behind one address, such as an office or a café. */
+export const FREE_MESSAGES_PER_ADDRESS = { perHour: 30, perDay: 60 };
+/** All free messages together, for a script that changes addresses. */
+export const FREE_MESSAGES_A_DAY = 1000;
+
+/**
+ * Counts a free message before it costs anything. Accounts are free to make, so three
+ * messages each doesn't limit a script. null: go ahead.
+ */
+export async function countFreeMessage(db: TrialDatabase, ip: string) {
+  return (
+    (await countRequest(db, { ip, scope: 'cheffy-free', ...FREE_MESSAGES_PER_ADDRESS })) ??
+    (await countRequest(db, {
+      ip: 'everyone',
+      scope: 'cheffy-free-all',
+      perHour: FREE_MESSAGES_A_DAY,
+      perDay: FREE_MESSAGES_A_DAY
+    }))
+  );
 }

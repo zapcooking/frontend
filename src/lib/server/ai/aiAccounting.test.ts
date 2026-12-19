@@ -54,6 +54,10 @@ async function withTimeoutHandling(mode: ProviderMode, call: () => Promise<Respo
   if (mode !== 'hang') return call();
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
   const pending = call();
+  // The timeout starts with the provider call, after the request is counted.
+  for (let i = 0; i < 1000 && !fetchSpy.mock.calls.length; i++) {
+    await new Promise((resolve) => setImmediate(resolve));
+  }
   await vi.advanceTimersByTimeAsync(1001);
   const res = await pending;
   vi.useRealTimers();

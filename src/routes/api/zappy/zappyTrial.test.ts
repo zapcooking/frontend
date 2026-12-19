@@ -1,6 +1,10 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { createTrialDatabase } from '../../../test/cheffyTrialDatabase';
-import { trialRemaining } from '../../../lib/cheffyTrial.server';
+import {
+  FREE_MESSAGES_A_DAY,
+  FREE_MESSAGES_PER_ADDRESS,
+  trialRemaining
+} from '../../../lib/cheffyTrial.server';
 const mocks = vi.hoisted(() => ({ verify: vi.fn(), member: vi.fn() }));
 vi.mock('$lib/nip98.server', () => ({ verifyNip98: mocks.verify }));
 vi.mock('$lib/membershipApi.server', () => ({ checkMembership: mocks.member }));
@@ -15,8 +19,10 @@ const body = (id: number) => ({
   experience: true,
   trialRequestId: `message-request-${id}`
 });
+let address = '203.0.113.1';
 function event(payload: unknown, database: unknown = db) {
   return {
+    getClientAddress: () => address,
     request: new Request('https://zap.cooking/api/zappy', {
       method: 'POST',
       headers: { authorization: 'Nostr proof', 'content-type': 'application/json' },
@@ -34,6 +40,7 @@ function event(payload: unknown, database: unknown = db) {
 }
 beforeEach(() => {
   db = createTrialDatabase();
+  address = '203.0.113.1';
   mocks.verify.mockReset().mockResolvedValue({ ok: true, pubkey });
   mocks.member
     .mockReset()
@@ -130,5 +137,97 @@ describe('three signed-in text samples', () => {
     expect(await r.json()).toEqual({ remaining: 2, limit: 3 });
     mocks.verify.mockResolvedValue({ ok: false });
     expect((await STATUS(event({}))).status).toBe(401);
+  });
+});
+
+describe('limits on free messages from many accounts', () => {
+  let n = 0;
+  /** One message from a brand-new account. */
+  const newAccount = () => {
+    mocks.verify.mockResolvedValueOnce({ ok: true, pubkey: String(++n).padStart(64, '0') });
+    return POST(event(body(n)));
+  };
+  const many = (count: number, send = newAccount) =>
+    Promise.all(Array.from({ length: count }, send));
+  const ok = (all: Response[]) => all.filter((r) => r.status === 200).length;
+  /** As if this many were already sent today, from other addresses and in earlier hours. */
+  const sentToday = async (count: number) => {
+    address = '198.51.100.9';
+    await newAccount();
+    db.exec(
+      `UPDATE rate_counts SET count = ${count} WHERE key LIKE 'cheffy-free-all:__________:%'`
+    );
+    fetcher.mockClear();
+    address = '203.0.113.1';
+  };
+  afterEach(() => void vi.useRealTimers());
+
+  it('one address gets its hourly limit however many accounts ask at once', async () => {
+    const all = await many(80);
+    expect(ok(all)).toBe(FREE_MESSAGES_PER_ADDRESS.perHour);
+    expect(fetcher).toHaveBeenCalledTimes(FREE_MESSAGES_PER_ADDRESS.perHour);
+    const refused = all.find((r) => r.status === 429)!;
+    const answer = await refused.json();
+    expect(answer.code).toBe('RATE_LIMITED');
+    expect(answer.error).toContain('in an hour');
+    address = '203.0.113.2';
+    expect((await newAccount()).status).toBe(200);
+  });
+
+  it('one address gets its daily limit', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    let sent = 0;
+    for (const hour of ['08', '09', '10']) {
+      vi.setSystemTime(Date.parse(`2026-12-20T${hour}:00:00Z`));
+      sent += ok(await many(40));
+    }
+    expect(sent).toBe(FREE_MESSAGES_PER_ADDRESS.perDay);
+    expect((await (await newAccount()).json()).error).toContain('tomorrow');
+    vi.setSystemTime(Date.parse('2026-12-21T00:00:00Z'));
+    expect((await newAccount()).status).toBe(200);
+  });
+
+  it('the whole site stops at its daily limit, whatever the address', async () => {
+    await sentToday(FREE_MESSAGES_A_DAY - 2);
+    const all = await many(6, () => {
+      address = `203.0.113.${n + 10}`;
+      return newAccount();
+    });
+    expect(ok(all)).toBe(2);
+    expect(fetcher).toHaveBeenCalledTimes(2);
+  });
+
+  it('a refused message is not used up', async () => {
+    await sentToday(FREE_MESSAGES_A_DAY);
+    const refused = await POST(event(body(0)));
+    expect(refused.status).toBe(429);
+    expect((await refused.json()).error).toContain('tomorrow');
+    expect(await trialRemaining(db, pubkey)).toBe(3);
+  });
+
+  it("a message that can't be counted is refused, and not used up", async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    db.exec('DROP TABLE rate_counts');
+    const r = await POST(event(body(0)));
+    expect(r.status).toBe(503);
+    expect((await r.json()).code).toBe('TRY_AGAIN');
+    expect(fetcher).not.toHaveBeenCalled();
+    expect(await trialRemaining(db, pubkey)).toBe(3);
+  });
+
+  it("a fourth message or a repeat doesn't use up the address's limit", async () => {
+    for (let i = 0; i < 3; i++) await POST(event(body(i)));
+    for (let i = 0; i < 40; i++) await POST(event(body(i % 5)));
+    expect(ok(await many(40))).toBe(FREE_MESSAGES_PER_ADDRESS.perHour - 3);
+  });
+
+  it('members are never counted or stopped', async () => {
+    await sentToday(FREE_MESSAGES_A_DAY);
+    mocks.member.mockResolvedValue({ state: 'active' });
+    const all = await many(70, () => POST(event({ prompt: 'Hello', mode: 'chat' })));
+    expect(ok(all)).toBe(70);
+    mocks.member.mockResolvedValue({ state: 'inactive', found: false, reason: 'not-found' });
+    db.exec("DELETE FROM rate_counts WHERE key LIKE 'cheffy-free-all:%'");
+    expect((await newAccount()).status).toBe(200);
   });
 });
