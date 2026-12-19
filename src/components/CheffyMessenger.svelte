@@ -27,6 +27,7 @@
   import {
     cheffyOpen,
     cheffyThread,
+    cheffyMemoryChange,
     cheffyLoading,
     cheffyDraft,
     cheffyAnnounce,
@@ -66,6 +67,8 @@
   import ScanIcon from 'phosphor-svelte/lib/Scan';
   import CheffyProfileControl from './kitchenProfile/CheffyProfileControl.svelte';
   import CheffyRememberCard from './kitchenProfile/CheffyRememberCard.svelte';
+  import CheffyMemoryNotice from './kitchenProfile/CheffyMemoryNotice.svelte';
+  import { hasHeldCheffyMessage } from '$lib/cheffyHeldMessage';
   import KetoDraftHandoffCard from './kitchenProfile/KetoDraftHandoffCard.svelte';
 
   // ── Membership / sign-in gating (mirrors the /cheffy page) ──────
@@ -548,6 +551,11 @@
         <p>
           Try {CHEFFY_TRIAL_LIMIT} free messages with your free account. Sign in to get started.
         </p>
+        {#if $hasHeldCheffyMessage}
+          <p role="status" data-testid="cheffy-held-message">
+            Your message wasn’t sent. Sign in to send it.
+          </p>
+        {/if}
         <button
           type="button"
           class="primary-btn"
@@ -752,7 +760,11 @@
             </div>
           {/if}
           <!-- Cooking preferences beta (renders nothing while the flag is off). -->
-          <CheffyRememberCard message={lastUserMessage} />
+          <CheffyMemoryNotice compact change={$cheffyMemoryChange} />
+          <CheffyRememberCard
+            message={lastUserMessage}
+            skipFields={$cheffyMemoryChange?.entries.map((e) => e.field) ?? []}
+          />
           {#if !attachedPhoto}
             <CheffyProfileControl
               compact

@@ -174,9 +174,11 @@ describe('server parse + system note', () => {
 
 describe('"Remember this" detection (cook messages only)', () => {
   it('reads the supported weeknight time preference', () => {
-    expect(detectRememberSuggestions('Keep weeknight dinners under 25 minutes.')).toEqual([
+    expect(detectRememberSuggestions('I keep weeknight dinners under 25 minutes.')).toEqual([
       { field: 'weeknightMaxMinutes', value: 25 }
     ]);
+    // A bare imperative could be for this chat only (PR #1072 review): not read.
+    expect(detectRememberSuggestions('Keep weeknight dinners under 25 minutes.')).toEqual([]);
     expect(detectRememberSuggestions('I need meals in 30 minutes on weeknights')).toEqual([
       { field: 'weeknightMaxMinutes', value: 30 }
     ]);
@@ -207,7 +209,7 @@ describe('"Remember this" detection (cook messages only)', () => {
   });
 
   it('only offers values that would change the profile, with the current value for overwrite', () => {
-    const s = detectRememberSuggestions('Keep weeknight dinners under 25 minutes');
+    const s = detectRememberSuggestions('I keep weeknight dinners under 25 minutes');
     expect(pendingRememberSuggestions({ weeknightMaxMinutes: 25 }, s)).toEqual([]);
     expect(pendingRememberSuggestions({ weeknightMaxMinutes: 40 }, s)).toEqual([
       { field: 'weeknightMaxMinutes', value: 25, current: 40 }
@@ -243,7 +245,10 @@ describe('lasting preferences vs one-time requests', () => {
   it('one-time requests are never offered for saving', () => {
     expect(detectRememberSuggestions('I cook for 8 this weekend')).toEqual([]);
     expect(detectRememberSuggestions('Just for tonight, keep weeknight dinners under 15 minutes')).toEqual([]);
-    expect(detectRememberSuggestions('We usually cook for 4, what should we make tonight?')).toEqual([
+    // A question sentence is never read (PR #1072 review); the same words as
+    // two sentences are.
+    expect(detectRememberSuggestions('We usually cook for 4, what should we make tonight?')).toEqual([]);
+    expect(detectRememberSuggestions('We usually cook for 4. What should we make tonight?')).toEqual([
       { field: 'householdServings', value: 4 }
     ]);
     expect(detectRememberSuggestions('From now on, plan for 3 people')).toEqual([

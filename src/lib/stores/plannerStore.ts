@@ -38,6 +38,8 @@ import {
 } from '$lib/mealplan/schema';
 import { currentWeekId, isValidWeekId, nextWeekId, prevWeekId } from '$lib/mealplan/week';
 import { notifyMealPlanMutated } from '$lib/grocery/hooks';
+import { dinnerChangesFlag } from '$lib/mealplan/dinnerChange/flag';
+import { createSaveTracker } from './saveTracker';
 
 export type PlannerWeekState =
   | { status: 'ok'; plan: MealPlan; readOnly: boolean }
@@ -71,8 +73,10 @@ function createPlannerStore() {
   const saveTimers = new Map<string, ReturnType<typeof setTimeout>>();
   const pendingSaves = new Set<string>();
   let pubkeyUnsubscribe: (() => void) | null = null;
+  const tracker = createSaveTracker();
 
   function scheduleSave(weekId: string): void {
+    tracker.edited(weekId);
     const existingTimer = saveTimers.get(weekId);
     if (existingTimer) {
       clearTimeout(existingTimer);
@@ -84,7 +88,11 @@ function createPlannerStore() {
     saveTimers.set(weekId, timer);
   }
 
-  async function performSave(weekId: string): Promise<void> {
+  function performSave(weekId: string): Promise<void> {
+    return tracker.track(weekId, saveWeek(weekId));
+  }
+
+  async function saveWeek(weekId: string): Promise<void> {
     if (pendingSaves.has(weekId)) {
       return;
     }
@@ -96,7 +104,13 @@ function createPlannerStore() {
       // Read the LATEST week state (not a captured closure)
       const weekState = get({ subscribe }).weeks[weekId];
       if (weekState?.status === 'ok' && !weekState.readOnly) {
-        await saveMealPlan(weekState.plan);
+        await tracker.run(weekId, async () => {
+          // With Dinner changes on, a save is always dated after the version it replaces.
+          const event = get(dinnerChangesFlag)
+            ? await saveMealPlan(weekState.plan, { after: tracker.version(weekId) })
+            : await saveMealPlan(weekState.plan);
+          return event?.created_at;
+        });
         update((s) => ({ ...s, lastSaved: Date.now(), error: null }));
         console.log('[PlannerStore] Week saved:', weekId);
       }
@@ -143,10 +157,20 @@ function createPlannerStore() {
 
     update((s) => ({ ...s, loading: true }));
     try {
+      const before = new Map(targets.map((w) => [w, tracker.adoptions(w)]));
       const results = await fetchMealPlans(targets);
       update((s) => {
         const weeks = { ...s.weeks };
         for (const weekId of targets) {
+          const fetchedAt = results.get(weekId)?.event?.created_at ?? 0;
+          // Dinner changes put a newer version in place, maybe while this fetch was under way.
+          if (
+            tracker.adoptions(weekId) !== before.get(weekId) ||
+            (tracker.adoptions(weekId) > 0 && fetchedAt < tracker.version(weekId))
+          ) {
+            continue;
+          }
+          tracker.sawVersion(weekId, fetchedAt);
           weeks[weekId] = toWeekState(weekId, results.get(weekId));
         }
         return { ...s, weeks, error: null };
@@ -208,7 +232,7 @@ function createPlannerStore() {
       }
     }));
     scheduleSave(weekId);
-    notifyMealPlanMutated(weekId, nextPlan);
+    notifyMealPlanMutated(weekId, nextPlan, weekState.plan);
     return true;
   }
 
@@ -365,6 +389,7 @@ function createPlannerStore() {
         saveTimers.delete(weekId);
       }
 
+      const deleted = get({ subscribe }).weeks[weekId];
       try {
         await deleteMealPlan(weekId);
         update((s) => ({
@@ -379,7 +404,11 @@ function createPlannerStore() {
           },
           error: null
         }));
-        notifyMealPlanMutated(weekId, createEmptyMealPlan(weekId));
+        notifyMealPlanMutated(
+          weekId,
+          createEmptyMealPlan(weekId),
+          deleted?.status === 'ok' ? deleted.plan : undefined
+        );
       } catch (error) {
         console.error('[PlannerStore] Failed to delete week:', error);
         update((s) => ({
@@ -387,6 +416,34 @@ function createPlannerStore() {
           error: error instanceof Error ? error.message : 'Failed to delete meal plan'
         }));
       }
+    },
+
+    // ── Dinner changes ──
+
+    /** Save any pending edit to this week now. False when it couldn't be saved. */
+    async settle(weekId: string): Promise<boolean> {
+      const timer = saveTimers.get(weekId);
+      if (timer) {
+        clearTimeout(timer);
+        saveTimers.delete(weekId);
+      }
+      return tracker.settle(weekId, () => performSave(weekId));
+    },
+
+    /** Does this week have an edit that isn't saved? */
+    hasUnsavedEdit: (weekId: string): boolean => tracker.isDirty(weekId),
+
+    /** Date (seconds) of the newest version of this week seen here, or 0. */
+    knownVersion: (weekId: string): number => tracker.version(weekId),
+
+    /** Show a version already on relays. Saves nothing, and doesn't sync groceries. */
+    adopt(weekId: string, plan: MealPlan, createdAt: number): void {
+      tracker.adopted(weekId);
+      tracker.sawVersion(weekId, createdAt);
+      update((s) => ({
+        ...s,
+        weeks: { ...s.weeks, [weekId]: { status: 'ok', plan, readOnly: false } }
+      }));
     },
 
     /** Flush all pending debounced saves immediately. */
@@ -397,6 +454,7 @@ function createPlannerStore() {
     clear(): void {
       clearAllTimers();
       pendingSaves.clear();
+      tracker.clear();
       set({
         weeks: {},
         currentWeekId: browser ? currentWeekId() : '1970-W01',

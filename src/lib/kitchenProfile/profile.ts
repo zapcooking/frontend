@@ -219,8 +219,11 @@ export function formatDietaryGoal(goal: DietaryGoal): string {
  * - `preferences`: typed in My Kitchen → Preferences.
  * - `cheffy`: confirmed with "Remember this" after the cook said it in Cheffy.
  * - `suggestion`: accepted a suggestion based on the cook's own picks.
+ * - `cheffy-auto`: the cook said it in Cheffy and automatic memory saved it
+ *   (household size and weeknight dinner limit only; see `autoMemory.ts`).
+ *   Builds from before automatic memory drop this note and keep the value.
  */
-export const KITCHEN_MEMORY_SOURCES = ['preferences', 'cheffy', 'suggestion'] as const;
+export const KITCHEN_MEMORY_SOURCES = ['preferences', 'cheffy', 'suggestion', 'cheffy-auto'] as const;
 export type KitchenMemorySource = (typeof KITCHEN_MEMORY_SOURCES)[number];
 
 export interface KitchenMemoryNote {

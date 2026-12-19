@@ -6,6 +6,7 @@
    * store functions Cheffy's "Remember this" uses. Stored on this device
    * only, for the signed-in account.
    */
+  import { userPublickey } from '$lib/nostr';
   import {
     savedKitchenProfile,
     saveKitchenProfileField,
@@ -22,7 +23,8 @@
     isKitchenProfileEmpty,
     sanitizeCarbLimit,
     sanitizeHouseholdServings,
-    sanitizeWeeknightMinutes
+    sanitizeWeeknightMinutes,
+    type KitchenProfile
   } from '$lib/kitchenProfile/profile';
 
   // Number inputs: Svelte hands back a number (or null) once edited.
@@ -40,26 +42,45 @@
   let status: string | null = null;
   let loadedFrom: unknown = null;
 
-  // Refill the form whenever the saved profile changes (first load,
-  // account switch, a "Remember this" save in Cheffy).
-  $: if ($savedKitchenProfile !== loadedFrom) {
-    loadedFrom = $savedKitchenProfile;
-    servings =
-      $savedKitchenProfile.householdServings !== undefined
-        ? String($savedKitchenProfile.householdServings)
-        : '';
-    minutes =
-      $savedKitchenProfile.weeknightMaxMinutes !== undefined
-        ? String($savedKitchenProfile.weeknightMaxMinutes)
-        : '';
-    pantryFirst = $savedKitchenProfile.pantryFirst === true;
-    hasGoal = $savedKitchenProfile.dietaryGoal !== undefined;
-    keepGoal = hasGoal;
-    carbLimit =
-      $savedKitchenProfile.dietaryGoal?.maxCarbsPerServing !== undefined
-        ? String($savedKitchenProfile.dietaryGoal.maxCarbsPerServing)
-        : '';
-    carbAtMost = $savedKitchenProfile.dietaryGoal?.carbLimitAtMost === true;
+  /** The form values for a saved profile, as strings and booleans. */
+  function formFor(p: KitchenProfile) {
+    return {
+      servings: p.householdServings !== undefined ? String(p.householdServings) : '',
+      minutes: p.weeknightMaxMinutes !== undefined ? String(p.weeknightMaxMinutes) : '',
+      pantryFirst: p.pantryFirst === true,
+      hasGoal: p.dietaryGoal !== undefined,
+      keepGoal: p.dietaryGoal !== undefined,
+      carbLimit: p.dietaryGoal?.maxCarbsPerServing !== undefined ? String(p.dietaryGoal.maxCarbsPerServing) : '',
+      carbAtMost: p.dietaryGoal?.carbLimitAtMost === true
+    };
+  }
+  /** What the form showed when it was last filled from the saved profile. */
+  let shown = formFor({});
+  const text = (v: string | number | null) => (v == null ? '' : String(v).trim());
+
+  // Refill the form whenever the saved profile changes (first load, a save
+  // in Cheffy, or a change in another tab). A field the cook is editing
+  // keeps their edit; the others follow what is saved. Another account
+  // starts from its own saved values and never carries edits over.
+  let loadedAccount: string | null | undefined;
+  $: refill($savedKitchenProfile, $userPublickey);
+
+  function refill(saved: KitchenProfile, account: string | null | undefined) {
+    if (saved === loadedFrom && account === loadedAccount) return;
+    const reset = loadedFrom === null || account !== loadedAccount;
+    loadedFrom = saved;
+    loadedAccount = account;
+    const next = formFor(saved);
+    const untouched = (now: string | boolean, was: string | boolean) => reset || now === was;
+    if (untouched(text(servings), shown.servings)) servings = next.servings;
+    if (untouched(text(minutes), shown.minutes)) minutes = next.minutes;
+    if (untouched(pantryFirst, shown.pantryFirst)) pantryFirst = next.pantryFirst;
+    // A goal forgotten elsewhere is gone here too: the editor never adds one.
+    hasGoal = next.hasGoal;
+    if (!next.hasGoal || untouched(keepGoal, shown.keepGoal)) keepGoal = next.keepGoal;
+    if (!next.hasGoal || untouched(text(carbLimit), shown.carbLimit)) carbLimit = next.carbLimit;
+    if (!next.hasGoal || untouched(carbAtMost, shown.carbAtMost)) carbAtMost = next.carbAtMost;
+    shown = next;
   }
 
   $: empty = isKitchenProfileEmpty($savedKitchenProfile);
@@ -85,23 +106,36 @@
       error = `The carb limit must be a whole number of grams from ${CARB_LIMIT_MIN} to ${CARB_LIMIT_MAX}.`;
       return;
     }
+    // Only fields the cook changed are written, so a form opened before a
+    // change in another tab can't put back what was edited or forgotten there.
+    const goalChanged =
+      keepGoal !== shown.keepGoal || c !== shown.carbLimit || carbAtMost !== shown.carbAtMost;
     const ok =
-      (sv === undefined
-        ? clearKitchenProfileFieldValue('householdServings')
-        : saveKitchenProfileField('householdServings', sv)) &&
-      (mv === undefined
-        ? clearKitchenProfileFieldValue('weeknightMaxMinutes')
-        : saveKitchenProfileField('weeknightMaxMinutes', mv)) &&
-      (pantryFirst
-        ? saveKitchenProfileField('pantryFirst', true)
-        : clearKitchenProfileFieldValue('pantryFirst')) &&
+      (s === shown.servings ||
+        (sv === undefined
+          ? clearKitchenProfileFieldValue('householdServings')
+          : saveKitchenProfileField('householdServings', sv))) &&
+      (m === shown.minutes ||
+        (mv === undefined
+          ? clearKitchenProfileFieldValue('weeknightMaxMinutes')
+          : saveKitchenProfileField('weeknightMaxMinutes', mv))) &&
+      (pantryFirst === shown.pantryFirst ||
+        (pantryFirst
+          ? saveKitchenProfileField('pantryFirst', true)
+          : clearKitchenProfileFieldValue('pantryFirst'))) &&
       (!hasGoal ||
+        !goalChanged ||
         (keepGoal
-          ? saveKitchenProfileField('dietaryGoal', {
-              id: 'keto',
-              ...(cv !== undefined ? { maxCarbsPerServing: cv } : {}),
-              ...(cv !== undefined && carbAtMost ? { carbLimitAtMost: true as const } : {})
-            })
+          ? saveKitchenProfileField(
+              'dietaryGoal',
+              {
+                id: 'keto',
+                ...(cv !== undefined ? { maxCarbsPerServing: cv } : {}),
+                ...(cv !== undefined && carbAtMost ? { carbLimitAtMost: true as const } : {})
+              },
+              'preferences',
+              { onlyIfSaved: true }
+            )
           : clearKitchenProfileFieldValue('dietaryGoal')));
     status = ok ? 'Saved on this device.' : null;
     if (!ok) error = "Couldn't save on this device. Check that site storage is allowed.";

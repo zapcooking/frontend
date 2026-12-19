@@ -1,6 +1,9 @@
 # Sous Chef cooking (Prep and Cook views)
 
-Status: **behind `PUBLIC_SOUS_CHEF_COOK_ENABLED`, off by default.** No environment sets it.
+Status: **on in production and previews** (`PUBLIC_SOUS_CHEF_COOK_ENABLED` is `"true"` in
+`wrangler.jsonc`). Where the variable is missing or has any other value, it is off.
+Keepers ("Make again" at the end of Cook) also needs `PUBLIC_KEEPERS_ENABLED`, which is
+`"true"` in both as well.
 The link import flow on `/souschef` is unchanged.
 
 ## Entry points

@@ -2,7 +2,7 @@
   import { onMount, afterUpdate, createEventDispatcher } from 'svelte';
   import { userPublickey } from '$lib/nostr';
   import { getConversation, setActiveConversation, addMessage } from '$lib/stores/messages';
-  import { sendDirectMessage, sendNip04DirectMessage, isNip17Supported } from '$lib/nip17';
+  import { sendDirectMessage, sendNip04DirectMessage } from '$lib/nip17';
   import MessageBubble from './MessageBubble.svelte';
   import CustomAvatar from '../../../components/CustomAvatar.svelte';
   import CustomName from '../../../components/CustomName.svelte';
@@ -21,7 +21,7 @@
   let sendError = '';
   let scrollContainer: HTMLDivElement;
   let shouldAutoScroll = true;
-  let sendProtocol: 'nip04' | 'nip17' = isNip17Supported().supported ? 'nip17' : 'nip04';
+  let sendProtocol: 'nip04' | 'nip17' = 'nip04';
 
   $: conversation = getConversation(partnerPubkey);
   $: messages = $conversation?.messages || [];

@@ -83,16 +83,13 @@
 	let sendingDm = false;
 	let dmSent = false;
 	let dmError = '';
-	let sendProtocol: 'nip04' | 'nip17' = isNip17Supported().supported ? 'nip17' : 'nip04';
+	let sendProtocol: 'nip04' | 'nip17' = 'nip04';
 	let messageInput: HTMLTextAreaElement;
 
 	// Full details toggle
 	let showFullDetails = false;
 
 	$: nip17Available = isNip17Supported().supported;
-	$: if (!nip17Available && sendProtocol === 'nip17') {
-		sendProtocol = 'nip04';
-	}
 
 	function toggleProtocol() {
 		sendProtocol = sendProtocol === 'nip04' ? 'nip17' : 'nip04';

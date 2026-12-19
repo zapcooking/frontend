@@ -8,11 +8,13 @@ import {
   buildGrocerySnapshot,
   dropStaleSourcesFromList,
   isManualGroceryItem,
+  mergeRequirementsIntoList,
   movePantryCoveredToList,
   removeGroceryItemFromList,
   returnOverrideToPantry,
   unresolvedRecipeSources,
-  type SnapshotList
+  type SnapshotList,
+  type SnapshotListItem
 } from './requirements';
 import type { ConsolidationRow } from './consolidation';
 
@@ -361,5 +363,114 @@ describe('dropStaleSourcesFromList', () => {
     const list = applySnapshotToList(emptyList(), snapshot);
     const next = dropStaleSourcesFromList(list, createEmptyMealPlan('2026-W29'));
     expect(next.items).toHaveLength(0);
+  });
+});
+
+describe('mergeRequirementsIntoList', () => {
+  function flour(id: string, quantity: string, extra: Partial<SnapshotListItem> = {}): SnapshotListItem {
+    return {
+      id,
+      name: 'Flour',
+      quantity,
+      category: 'pantry',
+      checked: false,
+      recipeId: 'bread',
+      addedAt: 1,
+      origin: 'recipe',
+      ...extra
+    };
+  }
+
+  function sourced(id: string, quantity: string, recipeId: string): SnapshotListItem {
+    return flour(id, quantity, {
+      recipeId,
+      normalizedName: 'flour',
+      sources: [{ recipeId, occurrenceId: `recipe:${recipeId}`, quantity }]
+    });
+  }
+
+  function add(list: SnapshotList, name: string, quantity: string, recipeId: string): SnapshotList {
+    const snapshot = buildGrocerySnapshot([row(name, quantity, recipeId, `recipe:${recipeId}`)], []);
+    return mergeRequirementsIntoList(list, snapshot.toBuy, snapshot.inPantry);
+  }
+
+  function quantities(list: SnapshotList, name = 'flour'): string[] {
+    return list.items.filter((i) => i.name.toLowerCase() === name).map((i) => i.quantity);
+  }
+
+  it('gives a new recipe its own row and combines the next recipe into it', () => {
+    const stripped = flour('x', '5 cups', { origin: undefined });
+    const one = add({ ...emptyList(), items: [stripped] }, 'flour', '1 cup', 'cake');
+    expect(quantities(one)).toEqual(['5 cups', '1 cup']);
+    const two = add(one, 'flour', '2 cups', 'pizza');
+    expect(quantities(two)).toEqual(['5 cups', '3 cups']);
+    expect(two.items[0]).toEqual(stripped);
+  });
+
+  it('keeps two same-name rows without sources through matching and unrelated adds', () => {
+    const rows = [
+      flour('x', '3 cups', { checked: true }),
+      flour('y', '1 cup', { recipeId: 'cake' })
+    ];
+    const start: SnapshotList = { ...emptyList(), items: rows };
+
+    const matching = add(start, 'flour', '2 cups', 'pizza');
+    expect(quantities(matching)).toEqual(['3 cups', '1 cup', '2 cups']);
+
+    const unrelated = add(matching, 'salt', '1 tsp', 'soup');
+    expect(quantities(unrelated)).toEqual(['3 cups', '1 cup', '2 cups']);
+    expect(quantities(unrelated, 'salt')).toEqual(['1 tsp']);
+
+    const second = add(unrelated, 'flour', '4 cups', 'pasta');
+    expect(quantities(second)).toEqual(['3 cups', '1 cup', '6 cups']);
+
+    // The original rows are unchanged, including the tick.
+    expect(second.items.slice(0, 2)).toEqual(rows);
+    expect(new Set(second.items.map((i) => i.id)).size).toBe(second.items.length);
+  });
+
+  it('keeps both rows when an unrelated recipe is added first', () => {
+    const items = [flour('x', '3 cups'), flour('y', '1 cup')];
+    const next = add({ ...emptyList(), items }, 'salt', '1 tsp', 'soup');
+    expect(next.items.slice(0, 2)).toEqual(items);
+  });
+
+  it('adds to the row with sources and leaves the one without alone', () => {
+    const items = [sourced('y', '1 cup', 'cake'), flour('x', '5 cups')];
+    const next = add({ ...emptyList(), items }, 'flour', '2 cups', 'pizza');
+    expect(next.items.map((i) => [i.id, i.quantity])).toEqual([
+      ['y', '3 cups'],
+      ['x', '5 cups']
+    ]);
+  });
+
+  it('updates a re-added recipe in the row that already holds it', () => {
+    const items = [sourced('x', '3 cups', 'bread'), sourced('y', '1 cup', 'cake')];
+    const next = add({ ...emptyList(), items }, 'flour', '2 cups', 'cake');
+    expect(next.items.map((i) => [i.id, i.quantity])).toEqual([
+      ['x', '3 cups'],
+      ['y', '2 cups']
+    ]);
+  });
+
+  it('still combines recipes on one row and does not double a repeat add', () => {
+    const one = add(emptyList(), 'flour', '3 cups', 'bread');
+    const two = add(one, 'flour', '1 cup', 'cake');
+    expect(quantities(two)).toEqual(['4 cups']);
+    expect(quantities(add(two, 'flour', '1 cup', 'cake'))).toEqual(['4 cups']);
+  });
+
+  it('returns the new row when a covered item moves onto a list with a same-name row', () => {
+    const covered = buildGrocerySnapshot(
+      [row('flour', '1 cup', 'cake', 'recipe:cake')],
+      [{ name: 'Flour', normalizedName: 'flour' }]
+    ).inPantry;
+    const { list, added } = movePantryCoveredToList(
+      { ...emptyList(), items: [flour('x', '3 cups')], pantryCovered: covered },
+      0
+    );
+    expect(quantities(list)).toEqual(['3 cups', '1 cup']);
+    expect(added?.id).not.toBe('x');
+    expect(added?.quantity).toBe('1 cup');
   });
 });

@@ -62,8 +62,8 @@
      content-warning cover. A portrait short is phone-format media: on sm+
      it renders at a phone-like width, centered in the column (height
      follows the dim ratio — a 9:16 at full column width towers over the
-     page, a 40vh height cap shrinks it to a stamp). Landscape videos are
-     untouched and fill the column. */
+     page, a 40vh height cap shrinks it to a stamp). Landscape videos on
+     sm+ cap at 40vh like Jumble's — width follows the aspect, centered. */
   .video-player-frame {
     position: relative;
     width: 100%;
@@ -74,8 +74,16 @@
   }
 
   @media (min-width: 640px) {
+    /* Landscape caps at 40vh like Jumble's; portraits keep the
+       phone-width box (a 40vh cap shrinks them to a stamp). */
+    .video-player-frame {
+      width: auto;
+      height: 40vh;
+      max-width: 100%;
+    }
     .video-player-frame.portrait {
       width: 360px;
+      height: auto;
       max-width: 100%;
     }
   }
