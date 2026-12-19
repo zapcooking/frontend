@@ -43,7 +43,7 @@ import { askAgain } from '$lib/askAgain';
 import { userPublickey } from '$lib/nostr';
 import { readOwnRecords } from '$lib/services/ownRecords';
 import { createEmptyMealPlan, serializeMealPlan } from '$lib/mealplan/schema';
-import { fetchMealPlans, saveMealPlan } from './plannerService';
+import { fetchMealPlans, publishMealPlan, signMealPlan } from './plannerService';
 
 const account = userPublickey as unknown as ReturnType<typeof writable<string>>;
 const read = vi.mocked(readOwnRecords);
@@ -98,8 +98,13 @@ describe('fetchMealPlans', () => {
   });
 });
 
-it('saveMealPlan publishes nothing when the account changes while the signer is asking', async () => {
-  const save = () => saveMealPlan(createEmptyMealPlan(WEEKS[0]), { pubkey: 'a'.repeat(64) });
+it('publishes nothing when the account changes while the signer is asking', async () => {
+  const pubkey = 'a'.repeat(64);
+  const save = async () =>
+    publishMealPlan(
+      await signMealPlan(createEmptyMealPlan(WEEKS[0]), { pubkey, after: 0 }),
+      pubkey
+    );
   signer = 'b'.repeat(64);
   await expect(save()).rejects.toThrow('account changed');
   expect(published).not.toHaveBeenCalled();
