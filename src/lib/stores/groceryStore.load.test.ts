@@ -149,6 +149,7 @@ async function useRelays(urls: string[]) {
   setPubkey(me);
 }
 
+const saved = (relay: TestRelay) => relay.events[relay.events.length - 1];
 const state = () => get(groceryStore) as any;
 const ids = () =>
   state()
@@ -400,8 +401,6 @@ it('shows lists from a relay that stops partway, with the notice', async () => {
 });
 
 describe('saving', () => {
-  const saved = (relay: TestRelay) => relay.events[relay.events.length - 1];
-
   it("keeps another app's fields and links, and is dated after the version it replaces", async () => {
     const [relay] = await signIn();
     const ahead = Math.floor(Date.now() / 1000) + 600; // This device's clock is behind.
@@ -431,7 +430,7 @@ describe('saving', () => {
     expect(saved(relay).created_at).toBe(ahead + 2);
 
     // Deleting covers that save too.
-    await groceryStore.deleteList('a');
+    expect(await groceryStore.deleteLists(['a'])).toEqual({ deleted: true });
     expect([saved(relay).kind, saved(relay).created_at]).toEqual([5, ahead + 2]);
   });
 
@@ -773,5 +772,219 @@ describe('a list that cannot be unlocked', () => {
     setPubkey(me);
     await groceryStore.load();
     expect(groceryStore.mayBeLocked(WEEK)).toBe(true);
+  });
+});
+
+describe('deleting lists', () => {
+  const deletions = (relay: TestRelay) => relay.events.filter((e) => e.kind === 5);
+  const party = (at: number, title = 'Party') => listEvent('party', at, title);
+  const shop = (at: number, title = 'Weekly shop') => listEvent('shop', at, title);
+  const lockedParty = (at: number) => record('grocery-party', at, 'LOCKED');
+  /** Both lists are on screen. */
+  async function signInWithLists(count = 1) {
+    const all = await signIn(count);
+    for (const relay of all) relay.events = [party(T0), shop(T0 + 50)];
+    await groceryStore.load();
+    expect(ids()).toEqual(['party', 'shop']);
+    return all;
+  }
+  async function stopped(listIds = ['party', 'shop'], retry?: AskAgain) {
+    const last = attempt;
+    attempt = await groceryStore.deleteLists(
+      listIds,
+      retry && last && !last.deleted ? { confirmed: last.confirmed, again: retry } : undefined
+    );
+    return attempt.deleted ? 'deleted' : attempt.stopped;
+  }
+  let attempt: Awaited<ReturnType<typeof groceryStore.deleteLists>> | undefined;
+  beforeEach(() => (attempt = undefined));
+
+  it('signs once, dated at the newest version on screen among them, not now', async () => {
+    const [relay] = await signInWithLists();
+    expect(await stopped()).toBe('deleted');
+    const [deletion, ...rest] = deletions(relay);
+    expect(rest).toEqual([]);
+    expect(deletion.created_at).toBe(T0 + 50);
+    expect(deletion.tags).toEqual([
+      ['a', `30078:${me}:grocery-party`],
+      ['a', `30078:${me}:grocery-shop`]
+    ]);
+    expect(ids()).toEqual([]);
+  });
+
+  it('one was changed somewhere else: deletes none, and shows the latest', async () => {
+    const [relay] = await signInWithLists();
+    relay.events.push(party(T0 + 100, 'Big party'));
+    expect(await stopped()).toEqual({ why: 'lists', newer: ['Party'], locked: [] });
+    expect(deletions(relay)).toEqual([]);
+    expect(ids()).toEqual(['party', 'shop']);
+    expect(state().lists[0].title).toBe('Big party');
+    // A fresh tap is about the version now on screen.
+    expect(await stopped()).toBe('deleted');
+    expect(deletions(relay)[0].created_at).toBe(T0 + 100);
+  });
+
+  it('with the same date, the lowest id is newer', async () => {
+    const [relay] = await signInWithLists();
+    const here = relay.events[0];
+    let other = party(T0, 'Other 0');
+    for (let i = 1; other.id >= here.id; i++) other = party(T0, `Other ${i}`);
+    relay.events = [relay.events[1], other];
+    expect(await stopped(['party'])).toMatchObject({ newer: ['Party'] });
+  });
+
+  it('an older version on a slow relay changes nothing', async () => {
+    const [relay] = await signInWithLists();
+    relay.events = [party(T0 - 100, 'Old'), shop(T0 + 50)];
+    expect(await stopped()).toBe('deleted');
+  });
+
+  it('locked: Try again asks the signer, then shows what it unlocked', async () => {
+    const [relay] = await signInWithLists();
+    relay.events.push(lockedParty(T0 + 100));
+    h.decrypts = [];
+    expect(await stopped()).toEqual({ why: 'lists', newer: [], locked: ['Party'] });
+    expect(h.decrypts.map((call: (typeof h.decrypts)[number]) => call[1]?.again)).toEqual([
+      undefined
+    ]);
+    h.decrypts = [];
+    const tap = askAgain();
+    expect(await stopped([], tap)).toMatchObject({ locked: ['Party'] });
+    expect(h.decrypts.map((call: (typeof h.decrypts)[number]) => call[1]?.again)).toEqual([tap]);
+    relay.events = [party(T0 + 100, 'Big party'), shop(T0 + 50)];
+    expect(await stopped([], askAgain())).toMatchObject({ newer: ['Party'], locked: [] });
+    expect(deletions(relay)).toEqual([]);
+  });
+
+  it('two reasons at once', async () => {
+    const [relay] = await signInWithLists();
+    relay.events.push(lockedParty(T0 + 100), shop(T0 + 100, 'Shop'));
+    expect(await stopped()).toEqual({ why: 'lists', newer: ['Weekly shop'], locked: ['Party'] });
+  });
+
+  it('Try again deletes only what was confirmed, even if a newer one is on screen by then', async () => {
+    const [relay] = await signInWithLists();
+    relay.events.push(lockedParty(T0 + 100));
+    await stopped();
+    relay.events = [party(T0 + 100, 'Big party'), shop(T0 + 50)];
+    await groceryStore.load();
+    expect(state().lists[0].title).toBe('Big party');
+    expect(await stopped([], askAgain())).toMatchObject({ newer: ['Big party'] });
+    expect(deletions(relay)).toEqual([]);
+  });
+
+  it('too few relays answer: deletes nothing, then Try again works', async () => {
+    const [a, b, c] = await signInWithLists(3);
+    for (const relay of [a, b, c]) relay.silent = true;
+    await withoutWaiting(async () => expect(await stopped()).toEqual({ why: 'unchecked' }));
+    await withoutWaiting(async () =>
+      expect(await stopped([], askAgain())).toEqual({ why: 'unchecked' })
+    );
+    expect(ids()).toEqual(['party', 'shop']);
+    for (const relay of [a, b, c]) relay.silent = false;
+    expect(await stopped([], askAgain())).toBe('deleted');
+  }, 20000);
+
+  it('a relay that never answers stops only the first try', async () => {
+    const [a, , c] = await signInWithLists(3);
+    c.silent = true;
+    await withoutWaiting(async () =>
+      expect(await stopped(['party'])).toEqual({ why: 'unchecked' })
+    );
+    await withoutWaiting(async () => expect(await stopped([], askAgain())).toBe('deleted'));
+    expect(deletions(a)).toHaveLength(1);
+    await withoutWaiting(async () => expect(await stopped(['shop'])).toBe('deleted'));
+  }, 20000);
+
+  it('an unsaved edit is kept and still saved when the delete stops', async () => {
+    const [relay] = await signInWithLists();
+    groceryStore.updateList('shop', { notes: 'mine' });
+    relay.events.push(party(T0 + 100));
+    expect(await stopped()).toMatchObject({ newer: ['Party'] });
+    await groceryStore.saveNow();
+    expect(JSON.parse(saved(relay).content)).toMatchObject({ id: 'shop', notes: 'mine' });
+  });
+
+  it("an edit isn't saved over a locked version the delete found", async () => {
+    const [relay] = await signInWithLists();
+    groceryStore.updateList('party', { notes: 'mine' });
+    relay.events.push(lockedParty(T0 + 100));
+    await stopped();
+    const count = relay.events.length;
+    await groceryStore.saveNow();
+    expect(relay.events).toHaveLength(count);
+    expect(state().error).toBe(NEWER_LOCKED);
+  });
+
+  it('an edit not yet saved is never saved after the delete', async () => {
+    const [relay] = await signInWithLists();
+    groceryStore.updateList('party', { notes: 'mine' });
+    expect(await stopped(['party'])).toBe('deleted');
+    await groceryStore.saveNow();
+    expect(relay.events.filter((e) => e.kind === 30078)).toHaveLength(2);
+  });
+
+  it('a save of our own is not "changed somewhere else", and is deleted too', async () => {
+    const [relay] = await signInWithLists();
+    groceryStore.updateList('party', { notes: 'mine' });
+    await groceryStore.saveNow();
+    const own = saved(relay);
+    expect(await stopped()).toBe('deleted');
+    expect(deletions(relay)[0].created_at).toBe(own.created_at);
+  });
+
+  it('the same when that save looked like it failed', async () => {
+    const [relay] = await signInWithLists();
+    relay.refuses = true;
+    groceryStore.updateList('party', { notes: 'mine' });
+    const sign = vi.spyOn(client.signer!, 'sign');
+    await groceryStore.saveNow();
+    const event = sign.mock.calls[0][0] as unknown as StoredEvent;
+    relay.refuses = false;
+    // It had arrived after all.
+    relay.events.push(
+      finalizeEvent(
+        { kind: 30078, created_at: event.created_at, tags: event.tags, content: event.content },
+        secret
+      )
+    );
+    expect(await stopped()).toBe('deleted');
+    expect(deletions(relay)[0].created_at).toBe(event.created_at);
+  });
+
+  it('a list that was never saved is just taken off the screen', async () => {
+    const [relay] = await signIn();
+    await groceryStore.load();
+    const { signer } = client;
+    client.signer = undefined;
+    const { id } = await groceryStore.addList('New');
+    client.signer = signer;
+    expect(await stopped([id])).toBe('deleted');
+    expect(relay.events).toEqual([]);
+    expect(ids()).toEqual([]);
+  });
+
+  it('a refused signature, or no relay taking it, keeps the lists', async () => {
+    const [relay] = await signInWithLists();
+    vi.spyOn(client.signer!, 'sign').mockRejectedValueOnce(new Error('User rejected'));
+    expect(await stopped()).toEqual({ why: 'refused' });
+    relay.refuses = true;
+    expect(await stopped([], askAgain())).toEqual({ why: 'unconfirmed' });
+    expect(ids()).toEqual(['party', 'shop']);
+    relay.refuses = false;
+    expect(await stopped([], askAgain())).toBe('deleted');
+  });
+
+  it('an account switch while the signer asks publishes nothing', async () => {
+    const [relay] = await signInWithLists();
+    const sign = client.signer!.sign.bind(client.signer);
+    vi.spyOn(client.signer!, 'sign').mockImplementationOnce(
+      async (event: Parameters<typeof sign>[0]) => {
+        setPubkey('b'.repeat(64));
+        return sign(event);
+      }
+    );
+    expect(await stopped()).toEqual({ why: 'refused' });
+    expect(deletions(relay)).toEqual([]);
   });
 });

@@ -18,7 +18,9 @@ import { userPublickey } from '$lib/nostr';
 import {
   fetchGroceryLists,
   saveGroceryList,
-  deleteGroceryLists,
+  checkBeforeDelete,
+  publishGroceryDeletion,
+  signGroceryDeletion,
   createEmptyList,
   createGroceryItem,
   type GroceryList,
@@ -53,6 +55,13 @@ import { dinnerChangesFlag } from '$lib/mealplan/dinnerChange/flag';
 import { isSignerConnected } from '$lib/signerConnected';
 import { askAgain, isOver, type AskAgain } from '$lib/askAgain';
 import { NEWER_LOCKED } from '$lib/grocery/lockedCopy';
+import type {
+  ConfirmedDelete,
+  DeleteResult,
+  DeleteStopped,
+  ListVersion
+} from '$lib/grocery/deleteStopped';
+import { createSilentRelays } from '$lib/services/silentRelays';
 import { createSaveTracker } from './saveTracker';
 
 // ═══════════════════════════════════════════════════════════════
@@ -168,6 +177,10 @@ function createGroceryStore() {
   // Unsaved edits, which a load must not undo, and the newest versions seen.
   const tracker = createSaveTracker();
 
+  /** The version each list on screen is built on: what a cook confirms when they delete it. */
+  const shown = new Map<string, ListVersion>();
+  const silentRelays = createSilentRelays();
+
   // Dinner changes: a load in progress, and meals taken off a plan before the lists were loaded.
   let loading: Promise<void> | null = null;
   const removedEarly = new Map<string, { plan: MealPlan; removed: Set<string> }>();
@@ -196,7 +209,11 @@ function createGroceryStore() {
         throw new Error(NEWER_LOCKED);
       }
       const after = get(dinnerChangesFlag) ? tracker.version(list.id) : undefined;
-      const event = await saveGroceryList(list, { pubkey: get(userPublickey), after });
+      const pubkey = get(userPublickey);
+      const event = await saveGroceryList(list, { pubkey, after });
+      if (event && get(userPublickey) === pubkey) {
+        shown.set(list.id, { at: event.created_at ?? 0, id: event.id });
+      }
       return event?.created_at;
     });
   }
@@ -385,6 +402,9 @@ function createGroceryStore() {
       const connected = isSignerConnected(pubkey);
       update(s => {
         const lists = mergeLoaded(s.lists, result.lists, before, complete);
+        for (const { list, event } of result.lists) {
+          if (lists.includes(list)) shown.set(list.id, { at: event.created_at ?? 0, id: event.id });
+        }
         // One on screen stays there, so it isn't missing.
         const missing = [...locked.keys()].filter((id) => !lists.some((l) => l.id === id));
         // The choice was about these lists only: a new one, or one unlocked since, ends it.
@@ -522,43 +542,77 @@ function createGroceryStore() {
     },
 
     /**
-     * Delete one or more grocery lists
+     * Deletes these lists, all or none, but only the versions the cook is
+     * looking at. `retry`: Try again was tapped after a delete was stopped, so it
+     * deletes only what was confirmed then.
      */
-    async deleteLists(listIds: string[]): Promise<boolean> {
-      const uniqueIds = [...new Set(listIds.filter(Boolean))];
-      if (uniqueIds.length === 0) return true;
+    async deleteLists(
+      listIds: readonly string[],
+      retry?: { confirmed: ConfirmedDelete; again: AskAgain }
+    ): Promise<DeleteResult> {
+      const ids = [...new Set((retry?.confirmed.ids ?? listIds).filter(Boolean))];
+      if (!ids.length) return { deleted: true };
+      const pubkey = get(userPublickey);
 
-      for (const listId of uniqueIds) {
-        const timer = saveTimers.get(listId);
-        if (timer) {
-          clearTimeout(timer);
-          saveTimers.delete(listId);
+      // An edit waiting to be saved would bring a list back. One being saved is waited for.
+      const waiting = ids.filter((id) => saveTimers.has(id));
+      for (const id of waiting) {
+        clearTimeout(saveTimers.get(id));
+        saveTimers.delete(id);
+      }
+      await Promise.all(ids.map((id) => tracker.settle(id, async () => {})));
+
+      const title = (id: string) =>
+        get({ subscribe }).lists.find((list) => list.id === id)?.title || 'Grocery List';
+      const confirmed = retry?.confirmed ?? {
+        ids,
+        versions: new Map([...shown].filter(([id]) => ids.includes(id)))
+      };
+      const stop = (stopped: DeleteStopped): DeleteResult => {
+        if (get(userPublickey) === pubkey) waiting.forEach(scheduleSave);
+        return { deleted: false, stopped, confirmed };
+      };
+
+      const found = await checkBeforeDelete(confirmed, silentRelays, retry?.again).catch(
+        (error) => {
+          console.error('[GroceryStore] Failed to check lists before deleting:', error);
+          return null;
         }
+      );
+      if (!found || get(userPublickey) !== pubkey) return stop({ why: 'unchecked' });
+      // So an edit that's still here can't be saved over it.
+      for (const [id, at] of found.locked) locked.set(id, at);
+      if (found.newer.length || found.locked.size) {
+        const stopped: DeleteStopped = {
+          why: 'lists',
+          newer: found.newer.map(title),
+          locked: [...found.locked.keys()].map(title)
+        };
+        // Put the latest version on screen. A load already under way may have missed it.
+        if (found.newer.length) {
+          await loading;
+          await this.load();
+        }
+        return stop(stopped);
       }
 
-      const idSet = new Set(uniqueIds);
-      const previousLists = get({ subscribe }).lists;
-      update(s => ({
-        ...s,
-        lists: s.lists.filter(l => !idSet.has(l.id))
-      }));
-
+      let deletion;
       try {
-        await deleteGroceryLists(uniqueIds);
-        return true;
+        deletion = await signGroceryDeletion(confirmed, pubkey);
       } catch (error) {
-        console.error('[GroceryStore] Failed to delete lists:', error);
-        update(s => ({ ...s, lists: previousLists }));
-        void this.load();
-        return false;
+        console.error('[GroceryStore] Failed to sign the deletion:', error);
+        return stop({ why: 'refused' });
       }
-    },
-
-    /**
-     * Delete a grocery list
-     */
-    async deleteList(listId: string): Promise<boolean> {
-      return this.deleteLists([listId]);
+      try {
+        if (deletion) await publishGroceryDeletion(deletion);
+      } catch (error) {
+        console.error('[GroceryStore] Failed to publish the deletion:', error);
+        return stop({ why: 'unconfirmed' });
+      }
+      if (get(userPublickey) === pubkey) {
+        update((s) => ({ ...s, lists: s.lists.filter((list) => !ids.includes(list.id)) }));
+      }
+      return { deleted: true };
     },
 
     /**
@@ -1005,6 +1059,7 @@ function createGroceryStore() {
     adopt(list: GroceryList, createdAt: number): void {
       tracker.adopted(list.id);
       tracker.sawVersion(list.id, createdAt);
+      shown.set(list.id, { at: createdAt, id: '' });
       update((s) => ({
         ...s,
         lists: s.lists.some((l) => l.id === list.id)
@@ -1027,6 +1082,8 @@ function createGroceryStore() {
       clearAllTimers();
       pendingSaves.clear();
       tracker.clear();
+      shown.clear();
+      silentRelays.clear();
       loading = null;
       locked = new Map();
       askedAgain = false;

@@ -30,7 +30,9 @@
   import Modal from '../../../../components/Modal.svelte';
   import Button from '../../../../components/Button.svelte';
   import SortableGroceryCategory from '../../../../components/grocery/SortableGroceryCategory.svelte';
-  import type { AskAgain } from '$lib/askAgain';
+  import { askAgain, type AskAgain } from '$lib/askAgain';
+  import type { DeleteResult } from '$lib/grocery/deleteStopped';
+  import GroceryDeleteNotice from '../../../../components/grocery/GroceryDeleteNotice.svelte';
   import GrocerySaveError from '../../../../components/grocery/GrocerySaveError.svelte';
   import GroceryLoadNotice from '../../../../components/grocery/GroceryLoadNotice.svelte';
   import AddItemForm from '../../../../components/grocery/AddItemForm.svelte';
@@ -105,15 +107,21 @@
   }
 
   // Delete the list
-  async function deleteList() {
-    if (!list) return;
-    
+  let stopped: Extract<DeleteResult, { deleted: false }> | null = null;
+
+  /** `again`: Try again was tapped, after a delete was stopped. */
+  async function deleteList(again?: AskAgain) {
+    if (!list || isDeleting) return;
+    if (!again) stopped = null;
+
     isDeleting = true;
     try {
-      const success = await groceryStore.deleteList(listId);
-      if (success) {
-        goto('/my-kitchen/grocery');
-      }
+      const result = await groceryStore.deleteLists(
+        [listId],
+        stopped && again ? { confirmed: stopped.confirmed, again } : undefined
+      );
+      if (result.deleted) goto('/my-kitchen/grocery');
+      else stopped = result;
     } catch (error) {
       console.error('Failed to delete list:', error);
     } finally {
@@ -203,6 +211,13 @@
 {:else}
   <div class="flex flex-col gap-4 max-w-2xl">
     <GrocerySaveError {listId} />
+    {#if stopped}
+      <GroceryDeleteNotice
+        stopped={stopped.stopped}
+        retrying={isDeleting}
+        retry={() => deleteList(askAgain())}
+      />
+    {/if}
     <!-- Header -->
     <div class="flex flex-col gap-4">
       <!-- Back link and actions -->
@@ -472,7 +487,7 @@
         Cancel
       </Button>
       <button
-        on:click={deleteList}
+        on:click={() => deleteList()}
         disabled={isDeleting}
         class="px-4 py-2 bg-red-500 hover:bg-red-600 text-white rounded-full font-semibold transition-colors disabled:opacity-50"
       >
