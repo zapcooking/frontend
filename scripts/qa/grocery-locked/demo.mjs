@@ -1,6 +1,7 @@
 // Browser check: a browser extension that arrives after the page, and grocery
-// lists the signer can't unlock. Neither may look like "you have no lists", and
-// Add Week must not make a second list for a week that may already have one.
+// lists the signer can't unlock, or the cook declines to. None may look like "you
+// have no lists", and Add Week must not make a second list for a week that may
+// already have one. After a decline, only Try again or Retry asks the cook again.
 //
 //   pnpm build && pnpm preview --port 4173 --host 127.0.0.1
 //   PLAYWRIGHT_MODULE=/path/to/playwright-core/index.mjs node scripts/qa/grocery-locked/demo.mjs
@@ -85,9 +86,10 @@ let failed = 0;
 
 /**
  * `arrives`: milliseconds until the extension appears, null for never.
- * `locks`: records (by d tag) the extension refuses to unlock.
+ * `locks`: records (by d tag) the extension can't unlock.
+ * `declines`: records the cook declines to unlock when the extension asks.
  */
-async function step(name, { arrives = 0, locks = [], signIn = 'nip07' }, run) {
+async function step(name, { arrives = 0, locks = [], declines = [], signIn = 'nip07' }, run) {
   const context = await browser.newContext({
     serviceWorkers: 'block',
     viewport: { width: 390, height: 844 },
@@ -98,12 +100,17 @@ async function step(name, { arrives = 0, locks = [], signIn = 'nip07' }, run) {
     silent: false,
     refused: 0,
     locks: new Set(locks),
+    declines: new Set(declines),
+    /** Every record the extension was asked to unlock, in order. */
+    asked: [],
     saves: new Map()
   };
   await context.exposeFunction('__qa', (what, arg) => {
     if (what === 'encrypt') return nip44.encrypt(arg, key);
     if (what === 'sign') return finalizeEvent(arg, secret);
     const event = relays.stored.find((e) => e.content === arg);
+    if (event) relays.asked.push(dTag(event));
+    if (event && relays.declines.has(dTag(event))) throw new Error('User rejected the request');
     if (event && relays.locks.has(dTag(event))) {
       relays.refused += 1;
       throw new Error('could not decrypt');
@@ -182,6 +189,9 @@ const EMPTY = 'Your grocery list is empty';
 const tryAgain = (page) => page.getByRole('button', { name: 'Try again' }).click();
 const addWeek = (page) =>
   page.getByRole('dialog').getByRole('button', { name: 'Add Week', exact: true }).click();
+
+const tryAddWeekAgain = (page) =>
+  page.getByRole('dialog').getByRole('button', { name: 'Try again', exact: true }).click();
 
 /** Opens the planner and taps Add Week twice: the button, then the question. */
 async function openAddWeek(page) {
@@ -271,7 +281,8 @@ await step('a locked list: Add Week waits, then finds it', { locks: ['grocery-qa
   await hidden(t.page, /^Continue/);
   await t.shot();
   t.relays.locks.clear();
-  await addWeek(t.page);
+  // Carries on with Add Week by itself.
+  await tryAddWeekAgain(t.page);
   await t.page.waitForURL(/grocery\//, { timeout: 30000 });
   await shows(t.page, 'Coffee');
   check(t.lists().length === 1, 'a second list was made');
@@ -284,7 +295,7 @@ await step(
     const before = t.relays.stored.find((e) => dTag(e) === 'grocery-qa').id;
     await openAddWeek(t.page);
     await shows(t.page, "couldn't be unlocked");
-    await addWeek(t.page);
+    await tryAddWeekAgain(t.page);
     const go = t.page.getByRole('button', { name: 'Continue without it' });
     await go.waitFor({ timeout: 30000 });
     await shows(t.page, 'you could end up with two lists for that week');
@@ -304,18 +315,114 @@ await step(
 await step('relays stop answering: Continue is withdrawn', { locks: ['grocery-qa'] }, async (t) => {
   await openAddWeek(t.page);
   await shows(t.page, "couldn't be unlocked");
-  await addWeek(t.page);
+  await tryAddWeekAgain(t.page);
   await t.page.getByRole('button', { name: 'Continue without it' }).waitFor({ timeout: 30000 });
   t.relays.silent = true;
-  await addWeek(t.page);
-  await t.page.waitForTimeout(1000);
+  await tryAddWeekAgain(t.page);
+  await t.page.getByRole('dialog').getByRole('button', { name: 'Adding…' }).waitFor();
   await t.page
     .getByRole('dialog')
-    .getByRole('button', { name: 'Add Week', exact: true })
+    .getByRole('button', { name: 'Try again', exact: true })
     .waitFor({ timeout: 60000 });
   await hidden(t.page, /^Continue/);
   check(t.relays.saves.size === 0, 'something was saved');
 });
+
+const LIST = 'grocery-qa';
+const PLAN = `mealplan-${THIS}`;
+const count = (t, d) => t.relays.asked.filter((x) => x === d).length;
+const askedTimes = async (t, d, times) => {
+  while (count(t, d) < times) await t.page.waitForTimeout(50);
+  await t.page.waitForTimeout(500);
+  check(count(t, d) === times, `${d} was asked for ${count(t, d)} times, not ${times}`);
+};
+
+await step('one decline: Try again asks once more', { declines: [LIST] }, async (t) => {
+  await t.page.goto(`${BASE}/my-kitchen/grocery`);
+  await shows(t.page, "Your grocery list couldn't be unlocked, so it isn't shown.");
+  await askedTimes(t, LIST, 1);
+  await tryAgain(t.page);
+  await askedTimes(t, LIST, 2);
+  t.relays.declines.clear();
+  await tryAgain(t.page);
+  await shows(t.page, 'This week');
+  await askedTimes(t, LIST, 3);
+});
+
+await step(
+  'a declined list opened by itself: Try again opens it',
+  { declines: [LIST] },
+  async (t) => {
+    await t.page.goto(`${BASE}/my-kitchen/grocery/qa`);
+    await shows(t.page, "couldn't be unlocked");
+    t.relays.declines.clear();
+    await tryAgain(t.page);
+    await shows(t.page, 'Coffee');
+    await askedTimes(t, LIST, 2);
+  }
+);
+
+await step(
+  'two declines in a row: Retry and Try again still ask',
+  { declines: [LIST, PLAN] },
+  async (t) => {
+    await t.page.goto(`${BASE}/my-kitchen/grocery`);
+    await shows(t.page, "couldn't be unlocked");
+    await tryAgain(t.page);
+    await askedTimes(t, LIST, 2);
+    // Inside the app, so the declines aren't forgotten.
+    await t.page.evaluate(() => {
+      const link = document.createElement('a');
+      link.href = '/my-kitchen/planner';
+      document.body.append(link);
+      link.click();
+      link.remove();
+    });
+    await shows(t.page, "Couldn't unlock this week's plan");
+    await askedTimes(t, PLAN, 0);
+    await t.shot();
+    t.relays.declines.delete(PLAN);
+    await t.page.getByRole('button', { name: 'Retry' }).click();
+    await shows(t.page, 'Baked Cod');
+    await askedTimes(t, PLAN, 1);
+    await askedTimes(t, LIST, 2);
+  }
+);
+
+await step('a declined week: Retry asks once', { declines: [PLAN] }, async (t) => {
+  await t.page.goto(`${BASE}/my-kitchen/planner`);
+  await shows(t.page, "Couldn't unlock this week's plan");
+  await askedTimes(t, PLAN, 1);
+  await t.page.getByRole('button', { name: 'Retry' }).click();
+  await askedTimes(t, PLAN, 2);
+  await shows(t.page, "Couldn't unlock this week's plan");
+  t.relays.declines.clear();
+  await t.page.getByRole('button', { name: 'Retry' }).click();
+  await shows(t.page, 'Baked Cod');
+  check(t.relays.saves.size === 0, 'something was saved');
+});
+
+await step(
+  'declined: Continue appears only after being asked again',
+  { declines: [LIST] },
+  async (t) => {
+    await openAddWeek(t.page);
+    await shows(t.page, "couldn't be unlocked");
+    await hidden(t.page, /^Continue/);
+    await askedTimes(t, LIST, 1);
+    await t.shot('before');
+    await tryAddWeekAgain(t.page);
+    await t.page.getByRole('button', { name: 'Continue without it' }).waitFor({ timeout: 30000 });
+    await askedTimes(t, LIST, 2);
+    await t.shot('after');
+    check(t.lists().length === 1, 'a list was made before the cook chose');
+    t.relays.declines.clear();
+    await tryAddWeekAgain(t.page);
+    await t.page.waitForURL(/grocery\//, { timeout: 30000 });
+    await shows(t.page, 'Coffee');
+    check(t.lists().length === 1, 'a second list was made');
+  }
+);
 
 await browser.close();
 console.log(

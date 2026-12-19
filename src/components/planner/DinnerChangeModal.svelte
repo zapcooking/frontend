@@ -59,6 +59,7 @@
   import { REVIEW_LOCKED } from '$lib/grocery/lockedCopy';
   import { plannerStore } from '$lib/stores/plannerStore';
   import { sousChefCookFlag } from '$lib/souschef/cook/flag';
+  import { askAgain, type AskAgain } from '$lib/askAgain';
   import GroceryLockedNotice from '../grocery/GroceryLockedNotice.svelte';
   import Button from '../Button.svelte';
   import Modal from '../Modal.svelte';
@@ -182,7 +183,8 @@
     await prepareReview();
   }
 
-  async function prepareReview() {
+  /** `again`: the cook tapped Try again, so their signer may be asked again. */
+  async function prepareReview(again?: AskAgain) {
     if (!pick || !request) return;
     step = 'checking';
     failure = '';
@@ -191,7 +193,7 @@
     try {
       const next = await loadNewDinner(get(ndk), pick);
       choice = { weekId, day, next, planned: request.servings?.value ?? null };
-      const opened = await openReview(deps, choice);
+      const opened = await openReview(again ? dinnerChangeDeps(again) : deps, choice);
       // Without a store load to back it up, it's only "couldn't check".
       listLocked = opened === 'locked' && $groceryStore.lockedWhy !== null;
       review = opened === 'locked' ? null : opened;
@@ -218,7 +220,7 @@
     failure = '';
   }
 
-  async function save(rows: ReadonlySet<string>) {
+  async function save(rows: ReadonlySet<string>, again?: AskAgain) {
     if (saving || !choice || !review) return;
     saving = true;
     failure = '';
@@ -227,7 +229,7 @@
     const reviewed = review;
     let result: ApprovalResult;
     try {
-      result = await approve(deps, {
+      result = await approve(again ? dinnerChangeDeps(again) : deps, {
         account,
         choice,
         review: reviewed,
@@ -408,7 +410,7 @@
     {:else if step === 'checking'}
       <div bind:this={headingEl} tabindex="-1" class="outline-none">
         {#if listLocked}
-          <GroceryLockedNotice {weekId} action="dinner" on:continue={prepareReview} />
+          <GroceryLockedNotice {weekId} action="dinner" on:continue={() => prepareReview()} />
         {:else if failure}
           <p role="alert">{failure}</p>
         {:else}
@@ -417,7 +419,9 @@
       </div>
       <div class="flex flex-wrap justify-end gap-2">
         <Button primary={false} on:click={close}>Cancel</Button>
-        {#if failure || listLocked}<Button primary on:click={prepareReview}>Try again</Button>{/if}
+        {#if failure || listLocked}<Button primary on:click={() => prepareReview(askAgain())}
+            >Try again</Button
+          >{/if}
       </div>
     {:else if step === 'review' && review}
       <div bind:this={headingEl} tabindex="-1" class="flex flex-col gap-1 outline-none">
@@ -518,7 +522,9 @@
           >{progress === 'none' ? 'Cancel' : 'Close'}</Button
         >
         {#if failure}
-          <Button primary disabled={saving} on:click={() => save(lastOn)}>Try again</Button>
+          <Button primary disabled={saving} on:click={() => save(lastOn, askAgain())}
+            >Try again</Button
+          >
         {:else}
           <button
             type="button"

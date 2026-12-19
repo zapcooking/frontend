@@ -6,6 +6,7 @@
 
 import { parseCoordinate } from '../coordinate';
 import { get } from 'svelte/store';
+import type { AskAgain } from '$lib/askAgain';
 import { ndk } from '$lib/nostr';
 import { isOnline } from '$lib/connectionMonitor';
 import { offlineStorage } from '$lib/offlineStorage';
@@ -84,10 +85,11 @@ export async function loadRecipeLinesByATag(aTags: string[]): Promise<Map<string
 }
 
 export async function generateWeekGrocerySnapshot(
-  weekId: string
+  weekId: string,
+  again?: AskAgain
 ): Promise<WeekGroceryGeneration | null> {
   // Without every list, this week's could be missed and made twice.
-  await groceryStore.readyForWeek(weekId);
+  await groceryStore.readyForWeek(weekId, again);
   if (!get(pantryInitialized)) {
     await pantryStore.load();
   }

@@ -2,6 +2,8 @@
   /** A newer version of the list couldn't be unlocked, so an edit to the older one isn't saved. */
   import { groceryStore } from '$lib/stores/groceryStore';
   import { NEWER_LOCKED } from '$lib/grocery/lockedCopy';
+
+  export let listId: string;
 </script>
 
 {#if $groceryStore.error === NEWER_LOCKED}
@@ -14,7 +16,7 @@
     </p>
     <button
       type="button"
-      on:click={() => groceryStore.retryUnsaved()}
+      on:click={() => groceryStore.retryUnsaved(listId)}
       disabled={$groceryStore.loading}
       class="min-h-[44px] px-4 rounded-full text-sm font-medium transition-all disabled:opacity-50"
       style="color: var(--color-text-primary); border: 1px solid var(--color-input-border);"

@@ -54,6 +54,7 @@
   import { ketoDraftPending, takeKetoDraftHandoff } from '$lib/stores/ketoDraftHandoff';
   import type { KetoDinnerAsk } from '$lib/mealplan/ketoDraft/request';
   import { groceryStore, LockedListError } from '$lib/stores/groceryStore';
+  import { askAgain, type AskAgain } from '$lib/askAgain';
   import GroceryLockedNotice from '../../../components/grocery/GroceryLockedNotice.svelte';
   import {
     collectWeekRecipeOccurrences,
@@ -256,12 +257,13 @@
     generateConfirmOpen = true;
   }
 
-  async function generateGroceryList() {
+  /** `again`: the cook tapped Try again about a locked list. */
+  async function generateGroceryList(again?: AskAgain) {
     if (!weekPlan || !weekRecipeSlots || generating) return;
     generating = true;
     generateFailed = generateLocked = false;
     try {
-      const result = await generateWeekGrocerySnapshot($plannerCurrentWeekId);
+      const result = await generateWeekGrocerySnapshot($plannerCurrentWeekId, again);
       if (!result) {
         generationSummary = { itemCount: 0, recipeCount: 0, textSkipped: 0, unresolved: [] };
         return;
@@ -560,7 +562,7 @@
           Couldn't load this week's plan
         </h2>
         <p class="text-caption max-w-md mb-6">Check your connection and try again.</p>
-        <Button on:click={handleRefresh} disabled={$plannerLoading}>
+        <Button on:click={() => plannerStore.retry()} disabled={$plannerLoading}>
           {$plannerLoading ? 'Loading…' : 'Retry'}
         </Button>
       </div>
@@ -578,7 +580,7 @@
         <p class="text-caption max-w-md mb-6">
           The plan exists but couldn't be decrypted — your signer may have denied the request.
         </p>
-        <Button on:click={handleRefresh}>Retry</Button>
+        <Button on:click={() => plannerStore.retry()}>Retry</Button>
       </div>
     {:else}
       {#if $plannerCurrentWeekStale}
@@ -589,7 +591,7 @@
           <p class="text-sm flex-1 min-w-[12rem]" style="color: var(--color-text-primary)">
             This week couldn't be refreshed. It may be out of date.
           </p>
-          <Button on:click={handleRefresh} disabled={$plannerLoading}>
+          <Button on:click={() => plannerStore.retry()} disabled={$plannerLoading}>
             {$plannerLoading ? 'Loading…' : 'Retry'}
           </Button>
         </div>
@@ -907,7 +909,7 @@
           weekId={$plannerCurrentWeekId}
           action="new-list"
           disabled={generating}
-          on:continue={generateGroceryList}
+          on:continue={() => generateGroceryList()}
         />
       {/if}
       {#if generateFailed}
@@ -927,10 +929,10 @@
         <button
           type="button"
           disabled={generating}
-          on:click={generateGroceryList}
+          on:click={() => generateGroceryList(generateLocked ? askAgain() : undefined)}
           class="px-4 py-2 rounded-full text-sm font-medium text-on-action bg-gradient-to-r from-action to-action hover:from-action-hover hover:to-action-hover transition-all disabled:opacity-50"
         >
-          {generating ? 'Adding…' : 'Add Week'}
+          {generating ? 'Adding…' : generateLocked ? 'Try again' : 'Add Week'}
         </button>
       </div>
     {/if}

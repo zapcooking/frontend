@@ -16,7 +16,14 @@ import { browser } from '$app/environment';
 import { get } from 'svelte/store';
 import { ndk, userPublickey, ndkReady } from '$lib/nostr';
 import { NDKEvent, NDKRelaySet, type NDKFilter } from '@nostr-dev-kit/ndk';
-import { encrypt, decrypt, detectEncryptionMethod, type EncryptionMethod } from '$lib/encryptionService';
+import {
+  encrypt,
+  decrypt,
+  detectEncryptionMethod,
+  type DecryptOptions,
+  type EncryptionMethod
+} from '$lib/encryptionService';
+import type { AskAgain } from '$lib/askAgain';
 import { getOutboxRelays, getInboxRelays } from '$lib/relayListCache';
 import { whenExtensionRestored } from '$lib/extensionRestore';
 import { readOwnRecords } from '$lib/services/ownRecords';
@@ -370,10 +377,17 @@ export interface LockedGroceryList {
   createdAt: number;
 }
 
+/** The cook tapped "Try again", so the signer may be asked again. */
+export interface ListTap {
+  again: AskAgain;
+  /** The one list on that page. Without it, every locked list. */
+  listId?: string;
+}
+
 /**
  * Fetch all of the current user's grocery lists, most recently updated first.
  */
-export async function fetchGroceryLists(): Promise<GroceryListsResult> {
+export async function fetchGroceryLists(tap?: ListTap): Promise<GroceryListsResult> {
   const pubkey = get(userPublickey);
   const ndkInstance = get(ndk);
 
@@ -387,12 +401,22 @@ export async function fetchGroceryLists(): Promise<GroceryListsResult> {
 
   const lists: GroceryListEvent[] = [];
   const locked: LockedGroceryList[] = [];
-  for (const event of events) {
+  const target = tap?.listId && listIdToDTag(tap.listId);
+  const dTagOf = (event: NDKEvent) => event.tags.find((t) => t[0] === 'd')?.[1];
+  // The list the cook is waiting for goes first.
+  const ordered = target
+    ? [...events].sort((a, b) => +(dTagOf(b) === target) - +(dTagOf(a) === target))
+    : events;
+  for (const event of ordered) {
     // Pantry, meal-plan and settings records share this kind.
-    const dTag = event.tags.find((t) => t[0] === 'd')?.[1];
+    const dTag = dTagOf(event);
     if (!dTag?.startsWith(GROCERY_D_TAG_PREFIX)) continue;
     // Null, already logged, when it can't be read. Keep going with the rest.
-    const listEvent = await decryptGroceryEvent(event, pubkey);
+    const listEvent = await decryptGroceryEvent(
+      event,
+      pubkey,
+      tap && (!target || dTag === target ? { again: tap.again } : { alongside: tap.again })
+    );
     if (listEvent) lists.push(listEvent);
     else locked.push({ id: dTagToListId(dTag) || dTag, createdAt: event.created_at ?? 0 });
   }
@@ -455,7 +479,10 @@ export interface CurrentGroceryList {
  * save. Null when it can't be confirmed: relays didn't answer, none returned
  * it, or it couldn't be unlocked. Null never means "there's no such list".
  */
-export async function readCurrentGroceryList(listId: string): Promise<CurrentGroceryList | null> {
+export async function readCurrentGroceryList(
+  listId: string,
+  again?: AskAgain
+): Promise<CurrentGroceryList | null> {
   const pubkey = get(userPublickey);
   const ndkInstance = get(ndk);
   if (!browser || !pubkey || !ndkInstance) return null;
@@ -463,7 +490,7 @@ export async function readCurrentGroceryList(listId: string): Promise<CurrentGro
   const dTag = listIdToDTag(listId);
   const read = await readCurrent(ndkInstance, pubkey, { kinds: [GROCERY_KIND], '#d': [dTag] });
   const event = read.status === 'confirmed' ? read.events.get(dTag) : undefined;
-  const current = event ? await decryptGroceryEvent(event, pubkey) : null;
+  const current = event ? await decryptGroceryEvent(event, pubkey, { again }) : null;
   return current && event ? { list: current.list, createdAt: event.created_at ?? 0 } : null;
 }
 
@@ -472,7 +499,7 @@ export async function readCurrentGroceryList(listId: string): Promise<CurrentGro
  * since one request can miss older lists behind newer records. Null when it
  * can't be confirmed. `locked` counts lists that couldn't be read.
  */
-export async function readCurrentGroceryLists(): Promise<{
+export async function readCurrentGroceryLists(again?: AskAgain): Promise<{
   lists: CurrentGroceryList[];
   locked: number;
 } | null> {
@@ -486,7 +513,7 @@ export async function readCurrentGroceryLists(): Promise<{
   let locked = 0;
   for (const event of read.events) {
     if (!event.tags.find((t) => t[0] === 'd')?.[1]?.startsWith(GROCERY_D_TAG_PREFIX)) continue;
-    const current = await decryptGroceryEvent(event, pubkey);
+    const current = await decryptGroceryEvent(event, pubkey, { again });
     if (current) lists.push({ list: current.list, createdAt: event.created_at ?? 0 });
     else locked++;
   }
@@ -499,7 +526,8 @@ export async function readCurrentGroceryLists(): Promise<{
  */
 async function decryptGroceryEvent(
   event: NDKEvent,
-  pubkey: string
+  pubkey: string,
+  options?: DecryptOptions
 ): Promise<GroceryListEvent | null> {
   // Extract d-tag to get list ID
   const dTag = event.tags.find(t => t[0] === 'd')?.[1];
@@ -527,7 +555,7 @@ async function decryptGroceryEvent(
     await whenExtensionRestored();
 
     // Decrypt content (self-encrypted to own pubkey)
-    const plaintext = await decrypt(pubkey, event.content, method);
+    const plaintext = await decrypt(pubkey, event.content, method, options);
     
     const list = readGroceryList(JSON.parse(plaintext), event, listId);
     sawVersion(list.id, list.updatedAt);
