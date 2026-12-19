@@ -50,6 +50,8 @@ async function device() {
     // Kinds the relays refuse, or take without answering.
     refused: new Set(),
     silent: new Set(),
+    // Nothing gets an answer.
+    down: false,
     events: []
   };
   await context.exposeFunction('__sign', (pubkey, event) => {
@@ -68,7 +70,9 @@ async function device() {
   await context.route('**/api/**', (route) => route.fulfill({ status: 503, json: {} }));
   await context.route(/\/api\/schedule/, (route) => route.fulfill({ json: { items: [] } }));
   await context.routeWebSocket(/.*/, (ws) => {
+    if (d.down) return ws.close();
     ws.onMessage((raw) => {
+      if (d.down) return;
       const [type, body, ...filters] = JSON.parse(String(raw));
       if (type === 'REQ') {
         for (const e of d.events)
@@ -254,7 +258,7 @@ async function postUnsent(d, text, { offline = false } = {}) {
   if (offline) await d.context.setOffline(true);
   await pressPost(d.page);
   await until(
-    async () => (await queued(d)).some((p) => p.eventData.content === text),
+    async () => (await queued(d)).some((p) => p.eventData.content === text && p.lastAttempt),
     `${text} queued`
   );
 }
@@ -316,7 +320,86 @@ const PICTURE = Buffer.from(
   '<svg xmlns="http://www.w3.org/2000/svg" width="72" height="72"><rect width="72" height="72" fill="#c2410c"/></svg>'
 );
 
+/** Write a post and press Post while the relays don't answer at all. */
+async function postUnanswered(d, text) {
+  await openComposer(d.page);
+  await composer(d.page).click();
+  await d.page.keyboard.type(text);
+  // Let the draft save too, so its being cleared is seen.
+  await pause(600);
+  d.down = true;
+  await pressPost(d.page);
+  await until(async () => (await queued(d)).length === 1, 'it being saved');
+}
+const savedDraft = (d) =>
+  d.page.evaluate(() =>
+    JSON.stringify(Object.entries(localStorage).filter(([k]) => k.includes('note_draft')))
+  );
+async function logOut(d) {
+  await d.page.getByRole('button', { name: 'Open user menu' }).first().click();
+  await d.page.getByRole('button', { name: 'Log out' }).click();
+}
+
 const steps = [
+  () =>
+    step('the page is closed during the first try: sent next time, once', async (d) => {
+      await openAs(d, alice);
+      await postUnanswered(d, 'soup');
+      expect(!(await queued(d))[0].lastAttempt, 'the first try was already over');
+      const [{ eventData }] = await queued(d);
+      await leaveApp(d);
+      expect(!(await savedDraft(d)).includes('soup'), 'the draft is still there as well');
+      d.down = false;
+      await openAs(d, alice);
+      await empty(d);
+      await pause(3000);
+      expect(notes(d).length === 1, `${notes(d).length} posts`);
+      expect(notes(d)[0].created_at === eventData.created_at, 'the date changed');
+    }),
+  () =>
+    step(
+      'signing out during the first try warns; until then nothing says it is late',
+      async (d) => {
+        await openAs(d, alice, '/my-kitchen/scheduled');
+        await postUnanswered(d, 'soup');
+        expect((await rows(d).count()) === 0, 'listed as not sent already');
+        await logOut(d);
+        await d.page.getByText('You have 1 unsent item.').waitFor({ timeout: 5000 });
+        expect(!(await queued(d))[0].lastAttempt, 'the first try was already over');
+        await d.page.getByRole('button', { name: 'Stay signed in' }).click();
+        await rows(d).getByText('Waiting to send').waitFor();
+      }
+    ),
+  () =>
+    step("a browser that can't save it: the composer keeps the text until it's sent", async (d) => {
+      await d.context.addInitScript(() => {
+        // On the prototype: WebKit forgets a change made to indexedDB itself.
+        const { open } = IDBFactory.prototype;
+        IDBFactory.prototype.open = function (name, ...rest) {
+          if (name === 'zapcooking-publish-queue') throw new Error('blocked');
+          return open.call(this, name, ...rest);
+        };
+      });
+      await openAs(d, alice);
+      d.refused.add(1);
+      await openComposer(d.page);
+      await composer(d.page).click();
+      await d.page.keyboard.type('soup');
+      await pressPost(d.page);
+      await until(
+        async () => (await d.page.locator('.toast-container').innerText()) !== '',
+        'being told'
+      );
+      const said = await d.page.locator('.toast-container').innerText();
+      expect(!said.includes('try again while'), `promised a retry: ${said}`);
+      expect((await composer(d.page).innerText()).trim() === 'soup', 'the text is gone');
+      await shot(d, '13-could-not-save');
+      d.refused.clear();
+      await pressPost(d.page);
+      await until(() => notes(d).length === 1, 'it being sent');
+      await until(async () => !(await composer(d.page).isVisible()), 'the composer closing');
+      expect(!(await savedDraft(d)).includes('soup'), 'the draft is still there');
+    }),
   () =>
     step('written offline, back an hour later: sent once, with its original date', async (d) => {
       await openAs(d, alice);
@@ -441,7 +524,7 @@ const steps = [
       await composer(d.page).click();
       await d.page.keyboard.type('soup #dinner');
       await pressPost(d.page);
-      await until(async () => (await queued(d)).length === 1, 'it being queued');
+      await until(async () => !!(await queued(d))[0]?.lastAttempt, 'the first try failing');
       await hoursLater(d, 25);
       // The date is part of the id, so put it back.
       await editQueue(d, 'item.eventData.created_at += 25 * 3600');
@@ -574,11 +657,7 @@ const steps = [
   () =>
     step('signing out from the menu warns, and staying keeps everything', async (d) => {
       await stopped(d, alice);
-      const logOut = async () => {
-        await d.page.getByRole('button', { name: 'Open user menu' }).first().click();
-        await d.page.getByRole('button', { name: 'Log out' }).click();
-      };
-      await logOut();
+      await logOut(d);
       await d.page
         .getByText('You have 1 unsent item. Signing out deletes it from this device.')
         .waitFor();
@@ -593,7 +672,7 @@ const steps = [
       await d.page.keyboard.press('Escape');
       await d.page.reload();
       await rows(d).waitFor();
-      await logOut();
+      await logOut(d);
       await d.page.getByRole('button', { name: 'Sign out', exact: true }).click();
       await empty(d);
       await until(
@@ -683,7 +762,7 @@ async function postUnsentSilently(d) {
   await composer(d.page).click();
   await d.page.keyboard.type('soup');
   await pressPost(d.page);
-  await until(async () => (await queued(d)).length === 1, 'it being queued');
+  await until(async () => !!(await queued(d))[0]?.lastAttempt, 'the first try failing');
 }
 
 async function disconnect(page) {

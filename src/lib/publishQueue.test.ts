@@ -79,7 +79,12 @@ function fakeIndexedDb() {
   const request = (work: () => unknown, tx?: any) => {
     const req: any = {};
     queueMicrotask(() => {
-      req.result = structuredClone(work());
+      try {
+        req.result = structuredClone(work());
+      } catch (error) {
+        req.error = error;
+        return req.onerror?.({ target: req });
+      }
       req.onsuccess?.({ target: req });
       queueMicrotask(() => tx?.oncomplete?.());
     });
@@ -247,6 +252,26 @@ function comeBackOnline() {
   h.isOnline = true;
   relaysWork = true;
   h.onConnect.forEach((cb: () => void) => cb());
+}
+
+/** Locks shared by every tab, as in a browser. @returns the names of those held */
+function shareLocks() {
+  const held = new Set<string>();
+  vi.stubGlobal('navigator', {
+    locks: {
+      query: async () => ({ held: [...held].map((name) => ({ name })) }),
+      async request(name: string, _: unknown, run: (lock: unknown) => Promise<void>) {
+        if (held.has(name)) return run(null);
+        held.add(name);
+        try {
+          return await run({ name });
+        } finally {
+          held.delete(name);
+        }
+      }
+    }
+  });
+  return held;
 }
 
 async function queueAlicesPost(content = 'from Alice') {
@@ -627,20 +652,7 @@ describe('opening the page again', () => {
   });
 
   it('in two tabs: only one sends it, and the other takes over if that one fails', async () => {
-    const held = new Set<string>();
-    vi.stubGlobal('navigator', {
-      locks: {
-        async request(name: string, _: unknown, run: (lock: unknown) => Promise<void>) {
-          if (held.has(name)) return run(null);
-          held.add(name);
-          try {
-            return await run({ name });
-          } finally {
-            held.delete(name);
-          }
-        }
-      }
-    });
+    const held = shareLocks();
     await queueAlicesPost('one');
     closeTab();
     await openTab();
@@ -911,6 +923,176 @@ describe('a relay that took it without saying so', () => {
   });
 });
 
+describe('before the first try is over', () => {
+  /** Posts, and stops at the point where the relays are being connected to. */
+  async function startPosting(replaces: string[] = []) {
+    const go = slowConnect();
+    const onSaved = vi.fn();
+    const event = post('from Alice');
+    const result = queue.publishQueue.publishWithRetry(event, 'all', undefined, replaces, onSaved);
+    await tick();
+    return { go, onSaved, event, result };
+  }
+
+  it('is already saved, and the page is told it can let go of the text', async () => {
+    const { go, onSaved, result } = await startPosting();
+    expect(onSaved).toHaveBeenCalledTimes(1);
+    expect(stored()).toMatchObject([{ pubkey: ALICE, eventData: { content: 'from Alice' } }]);
+    go();
+    expect(await finish(result)).toEqual({ success: true, queued: false });
+    expect(stored()).toEqual([]);
+    expect(onSaved).toHaveBeenCalledTimes(1);
+  });
+
+  it('the page closes: it goes out next time, with the date and id it had', async () => {
+    const { event } = await startPosting();
+    const { created_at } = event;
+    closeTab();
+    h.connect = async () => {};
+    await tick(HOUR);
+    await openTab();
+    await tick(5000);
+    expect(contents()).toEqual(['from Alice']);
+    expect(sent[0].created_at).toBe(created_at);
+    await event.sign(alice);
+    expect(sent[0].id).toBe(event.id);
+    expect(stored()).toEqual([]);
+  });
+
+  it('counts if the cook signs out, but is not shown as late', async () => {
+    const { go, result } = await startPosting();
+    expect(await queue.publishQueue.countUnsent()).toBe(1);
+    expect(items()).toEqual([]);
+    expect(get(queue.publishQueueState).pending).toBe(0);
+    relaysWork = false;
+    go();
+    expect(await finish(result)).toMatchObject({ queued: true });
+    expect(items()).toHaveLength(1);
+    expect(get(queue.publishQueueState).pending).toBe(1);
+  });
+
+  it("the queue coming round doesn't send it as well, and it can't be removed", async () => {
+    const { go, result } = await startPosting();
+    const [{ id }] = stored();
+    comeBackOnline();
+    await tick(5000);
+    expect(await queue.publishQueue.discard(id)).toBe(false);
+    go();
+    await finish(result);
+    await tick(60000);
+    expect(contents()).toEqual(['from Alice']);
+  });
+
+  it('signing out, then in again, before it fails: it stays deleted', async () => {
+    const { go, result } = await startPosting();
+    await leaveFor(null, '');
+    signIn(alice, ALICE);
+    relaysWork = false;
+    go();
+    expect(await finish(result)).toMatchObject({ success: false, queued: false });
+    expect(stored()).toEqual([]);
+  });
+
+  it('an older one it takes the place of is gone once it is saved', async () => {
+    await failThreeTimes('old');
+    const [{ id }] = items();
+    const { go, result } = await startPosting([id]);
+    expect(stored().map((p) => p.eventData.content)).toEqual(['from Alice']);
+    go();
+    await finish(result);
+  });
+
+  it("another tab doesn't show it as late, and sends it if that tab closes", async () => {
+    const held = shareLocks();
+    await startPosting();
+    const [item] = stored();
+    closeTab();
+    h.connect = async () => {};
+    await openTab();
+    await tick(500);
+    expect(items()).toEqual([]);
+    await tick(10000);
+    expect(sent).toEqual([]);
+    // That tab is closed, which lets go of its locks.
+    held.delete(`zapcooking-publish-queue:${item.id}`);
+    await tick(40000);
+    expect(contents()).toEqual(['from Alice']);
+    expect(stored()).toEqual([]);
+  });
+
+  it('a tab with nothing to do hears of it, and sends it if the other one closes', async () => {
+    const lock = 'zapcooking-publish-queue:other';
+    const held = shareLocks();
+    held.add(lock);
+    await tick(60000);
+    h.records.set('other', {
+      id: 'other',
+      pubkey: ALICE,
+      eventData: { kind: 1, content: 'other tab', tags: [], created_at: 1000 },
+      relayMode: 'all',
+      createdAt: Date.now(),
+      retryCount: 0,
+      lastAttempt: null,
+      lastError: null,
+      status: 'pending'
+    });
+    const otherTab = new BroadcastChannel('zapcooking-publish-queue');
+    otherTab.postMessage({});
+    for (let i = 0; i < 5; i++) await new Promise((resolve) => setImmediate(resolve));
+    otherTab.close();
+    await tick(1000);
+    expect(items()).toEqual([]);
+    held.delete(lock);
+    await tick(35000);
+    expect(contents()).toEqual(['other tab']);
+  });
+
+  it('signed out before it could be saved: nothing is left on the device', async () => {
+    const result = queue.publishQueue.publishWithRetry(post('from Alice'), 'all');
+    // Emptying the queue is over before the post gets there.
+    signIn(null, '');
+    const go = slowConnect();
+    await tick();
+    expect(stored()).toEqual([]);
+    go();
+    expect(await finish(result)).toMatchObject({ success: false, queued: false });
+  });
+});
+
+describe("a browser that can't save it", () => {
+  for (const how of ['has no storage', 'is full'])
+    it(`${how}: the page is not told it is saved, nor that it will be tried again`, async () => {
+      if (how === 'has no storage') {
+        vi.stubGlobal('indexedDB', undefined);
+        closeTab();
+        await openTab();
+      } else {
+        vi.spyOn(h.records, 'set').mockImplementation(() => {
+          throw new Error('full');
+        });
+      }
+      const onSaved = vi.fn();
+      const send = () =>
+        finish(queue.publishQueue.publishWithRetry(post('x'), 'all', undefined, [], onSaved));
+      relaysWork = false;
+      expect(await send()).toMatchObject({ success: false, queued: false });
+      relaysWork = true;
+      expect(await send()).toEqual({ success: true, queued: false });
+      expect(onSaved).not.toHaveBeenCalled();
+    });
+
+  it('sent anyway: an older one it takes the place of goes', async () => {
+    await failThreeTimes();
+    const [{ id }] = items();
+    vi.spyOn(h.records, 'set').mockImplementation(() => {
+      throw new Error('full');
+    });
+    const work = queue.publishQueue.publishWithRetry(post('edited'), 'all', undefined, [id]);
+    expect(await finish(work)).toMatchObject({ success: true });
+    expect(stored()).toEqual([]);
+  });
+});
+
 describe('posting a stopped one again', () => {
   const again = async (content: string) => {
     const [{ id }] = items();
@@ -932,7 +1114,7 @@ describe('posting a stopped one again', () => {
     expect(items().map((i) => i.eventData.content)).toEqual(['edited']);
   });
 
-  it('refused: the old one stays', async () => {
+  it('refused: one of them stays', async () => {
     await failThreeTimes();
     const go = slowConnect();
     const result = again('edited');
@@ -958,12 +1140,12 @@ describe('removing one', () => {
     const go = slowConnect();
     await tick(2500);
     const [{ id }] = items();
-    expect(get(queue.sendingItem)).toBe(id);
+    expect([...get(queue.sendingItems)]).toEqual([id]);
     expect(await queue.publishQueue.discard(id)).toBe(false);
     go();
     await tick(5000);
     expect(contents()).toEqual(['from Alice']);
-    expect(get(queue.sendingItem)).toBe(null);
+    expect(get(queue.sendingItems).size).toBe(0);
   });
 
   it('not while another tab is sending it', async () => {
@@ -988,7 +1170,7 @@ describe('removing one', () => {
     await queueAlicesPost('two');
     const go = slowConnect();
     await tick(2500);
-    const other = items().find((i) => i.id !== get(queue.sendingItem))!;
+    const other = items().find((i) => !get(queue.sendingItems).has(i.id))!;
     expect(await queue.publishQueue.discard(other.id)).toBe(true);
     go();
     await tick(120000);
@@ -1002,7 +1184,7 @@ it('given up on in another tab while an earlier one is being sent: not sent', as
   await queueAlicesPost('two');
   const go = slowConnect();
   await tick(2500);
-  const other = stored().find((p) => p.id !== get(queue.sendingItem));
+  const other = stored().find((p) => !get(queue.sendingItems).has(p.id));
   h.records.set(other.id, { ...other, status: 'stopped', checked: true });
   go();
   await tick(120000);

@@ -63,13 +63,22 @@ export async function startMinedPost({
 
   endMiningOp();
 
+  const clearDraft = () => {
+    if (!draftKey) return;
+    try {
+      localStorage.removeItem(draftKey);
+    } catch {
+      /* private mode — the draft simply outlives the post */
+    }
+  };
   const opId = addPendingOp('Posting...');
   try {
     const result = await publishQueue.publishWithRetry(
       event,
       relayMode as never,
       undefined,
-      replaces
+      replaces,
+      clearDraft
     );
     if (result.success) {
       const noteLink = event.id ? eventIdPath(event.id) : null;
@@ -79,22 +88,10 @@ export async function startMinedPost({
         12000,
         noteLink ? { label: 'View', href: noteLink } : undefined
       );
-      if (draftKey) {
-        try {
-          localStorage.removeItem(draftKey);
-        } catch {
-          /* private mode — the draft simply outlives the post */
-        }
-      }
+      clearDraft();
     } else if (result.queued) {
       showToast('info', QUEUED_COPY, 5000);
-      if (draftKey) {
-        try {
-          localStorage.removeItem(draftKey);
-        } catch {
-          /* as above */
-        }
-      }
+      clearDraft();
     } else {
       showToast('error', result.error || 'Failed to publish');
     }

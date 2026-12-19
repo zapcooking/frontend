@@ -1037,8 +1037,20 @@
     dispatch('posting', true);
     error = '';
     let opId: string | null = null;
-    // Read now: the modal resets itself before publishing.
+    // Read now: the composer resets itself before publishing.
     const replaces = replacesUnsent ? [replacesUnsent] : [];
+
+    // Once the post is safe on this device: clear and close, so the cook can
+    // carry on. It's sent in the background, and a toast says how that went.
+    let closed = false;
+    const clearAndClose = () => {
+      if (closed) return;
+      closed = true;
+      if (draftTimer) clearTimeout(draftTimer);
+      resetComposerState();
+      if (variant === 'modal') dispatch('close');
+      else isComposerOpen = false;
+    };
 
     try {
       if (composerEl) {
@@ -1174,20 +1186,11 @@
             void startMinedPost({ event: e, bits, relayMode: mode, draftKey: DRAFT_KEY, replaces });
           },
 
-          // For modal: close immediately so the user can keep browsing;
-          // publish runs in the background and surfaces result via toast +
-          // pending indicator.
-          beforePublish: () => {
-            console.log(`[PostComposer] Publishing with relay mode: ${relayMode}`);
-            if (variant === 'modal') {
-              opId = addPendingOp('Posting...');
-              resetComposerState();
-              dispatch('close');
-            }
-          },
-
           // Use the resilient publish queue with automatic retry
-          publish: (e, mode) => publishQueue.publishWithRetry(e, mode, undefined, replaces)
+          publish: (e, mode) => {
+            opId = addPendingOp('Posting...');
+            return publishQueue.publishWithRetry(e, mode, undefined, replaces, clearAndClose);
+          }
         }
       );
 
@@ -1250,17 +1253,11 @@
       if (result.success) {
         const noteLink = event.id ? eventIdPath(event.id) : null;
         showToast('success', 'Note published', 12000, noteLink ? { label: 'View', href: noteLink } : undefined);
-        if (variant !== 'modal') {
-          resetComposerState();
-          isComposerOpen = false;
-        }
+        clearAndClose();
       } else if (result.queued) {
         showToast('info', QUEUED_COPY, 5000);
         console.log('[PostComposer] Post queued for background retry:', result.error);
-        if (variant !== 'modal') {
-          resetComposerState();
-          isComposerOpen = false;
-        }
+        clearAndClose();
       } else {
         if (variant === 'modal') {
           showToast('error', result.error || 'Failed to publish');
@@ -1278,6 +1275,8 @@
       }
     } finally {
       if (opId) removePendingOp(opId);
+      // The spinner took the text box's place. Whatever is left goes into the new one.
+      lastRenderedContent = '';
       posting = false;
       dispatch('posting', false);
     }

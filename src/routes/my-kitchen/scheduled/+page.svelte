@@ -28,7 +28,7 @@
     type ScheduleFailure
   } from '$lib/scheduleClient';
   import { formatScheduleTime } from '$lib/composerSchedule';
-  import { publishQueue, sendingItem, unsentItems, type PendingPublish } from '$lib/publishQueue';
+  import { publishQueue, sendingItems, unsentItems, type PendingPublish } from '$lib/publishQueue';
   import { asScheduledItem, removeQuestion } from '$lib/unsentItems';
   import { groupScheduled, restoreForComposer, hasUnsentDraft } from '$lib/scheduledList';
   import { draftKey, NOTE_DRAFT, readNoteDraft } from '$lib/draftStorage';
@@ -406,7 +406,7 @@
             <UnsentItemCard
               {item}
               {now}
-              sending={$sendingItem === item.id}
+              sending={$sendingItems.has(item.id)}
               busy={busy[item.id]}
               notice={notices[item.id] ?? ''}
               on:remove={(e) => removeUnsent(e.detail)}

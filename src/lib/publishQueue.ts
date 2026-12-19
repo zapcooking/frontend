@@ -108,12 +108,14 @@ export const publishQueueState = writable<PublishQueueState>({
 
 /** The signed-in account's posts, votes and pack deletions that aren't sent yet, newest first. */
 export const unsentItems = writable<PendingPublish[]>([]);
-/** The one being sent right now in this tab. It can't be removed. */
-export const sendingItem = writable<string | null>(null);
+/** Those being sent right now in this tab. They can't be removed. */
+export const sendingItems = writable<ReadonlySet<string>>(new Set());
 
 const TOAST_MS = 12000;
 /** Between tabs: the queue changed, this was sent from it, or it gave up on this recipe. */
 type TabMessage = { sent?: NostrEvent; gaveUp?: string };
+
+const newId = () => `${Date.now()}-${Math.random().toString(36).slice(2, 11)}`;
 
 const ACCOUNT_CHANGED = 'The signed-in account changed';
 
@@ -279,9 +281,14 @@ class PublishQueueManager {
    */
   private async updateQueueState(): Promise<void> {
     const me = get(userPublickey);
-    const mine = await this.getMine();
+    const all = await this.getMine();
+    // Still on its first try: it isn't late yet, so nothing says it's waiting.
+    const trying = all.some((p) => !p.lastAttempt) ? await this.beingSent() : new Set<string>();
+    const mine = all.filter((p) => p.lastAttempt || !trying.has(p.id));
     // Changed meanwhile: that starts this again.
     if (get(userPublickey) !== me) return;
+    // It may be another tab's, and that tab may be closed halfway: look again later.
+    if (mine.length < all.length && !this.retryTimer) this.scheduleRetry(MAX_RETRY_DELAY);
     publishQueueState.update((s) => ({ ...s, pending: mine.filter(isWaiting).length }));
     unsentItems.set(mine.filter((p) => !isRecipe(p) && isUnsent(p)).reverse());
   }
@@ -325,16 +332,16 @@ class PublishQueueManager {
 
   /**
    * Add an event to the publish queue
+   * @returns its id, or null if this browser can't save it
    */
   async queuePublish(
     event: NDKEvent,
     relayMode: PendingPublish['relayMode'],
     pubkey: string,
-    draft?: PendingPublish['draft']
-  ): Promise<string> {
+    draft?: PendingPublish['draft'],
+    id: string = newId()
+  ): Promise<string | null> {
     await this.ready();
-
-    const id = `${Date.now()}-${Math.random().toString(36).substr(2, 9)}`;
 
     const pendingPublish: PendingPublish = {
       id,
@@ -355,9 +362,8 @@ class PublishQueueManager {
     };
 
     if (!this.db) {
-      // If DB not available, just return - we'll try to publish immediately
       console.warn('[PublishQueue] DB not available, skipping queue persistence');
-      return id;
+      return null;
     }
 
     return new Promise((resolve, reject) => {
@@ -488,9 +494,9 @@ class PublishQueueManager {
   /**
    * Publish an event with resilient retry logic
    *
-   * This is the main entry point for publishing events.
-   * It will attempt to publish immediately, and if that fails,
-   * queue the event for background retry.
+   * This is the main entry point for publishing events. The event is saved
+   * first, so closing the page halfway doesn't lose it, then sent. It's removed
+   * once a relay has it; if that fails, it's retried in the background.
    *
    * It only ever goes out under the account that asked for it. If that
    * account signs out or is switched first, an unsigned event is refused
@@ -499,65 +505,88 @@ class PublishQueueManager {
    * @param draft the draft it came from, deleted once a background retry sends it.
    *          On a first-try success that's the caller's to do.
    * @param replaces unsent items this takes the place of: removed once it has been
-   *          sent or is waiting to be.
-   * @returns true if published successfully on first attempt,
-   *          'queued' if queued for retry
+   *          saved or sent.
+   * @param onSaved called once it's safe on this device, before it's sent. Never
+   *          called if the browser can't save it: keep the text until it's sent.
+   * @returns success if published on the first attempt, queued if it will be retried
    */
   async publishWithRetry(
     event: NDKEvent,
     relayMode: PendingPublish['relayMode'] = 'all',
     draft?: PendingPublish['draft'],
-    replaces: string[] = []
+    replaces: string[] = [],
+    onSaved?: () => void
   ): Promise<{ success: boolean; queued: boolean; error?: string }> {
     const author = event.pubkey || get(userPublickey);
     if (!author) return { success: false, queued: false, error: 'Not logged in' };
+    // Every try has to be the same event, so relays keep one.
+    event.created_at ??= Math.floor(Date.now() / 1000);
 
     // Clean up stale items first
     await this.cleanupStaleItems();
-    const stayedOnline = this.watchConnection();
 
-    // Try to publish immediately (DON'T queue first - only queue on failure)
-    try {
-      await this.attemptPublish(event, relayMode, author);
-
-      // Success!
-      for (const id of replaces) await this.removePublish(id);
+    const id = newId();
+    let started = false;
+    const firstTry = async () => {
+      started = true;
+      const saved = await this.save(id, event, relayMode, author, draft);
+      if (saved) {
+        for (const old of replaces) await this.removePublish(old);
+        onSaved?.();
+      }
+      const stayedOnline = this.watchConnection();
+      try {
+        await this.attemptPublish(event, relayMode, author);
+      } catch (error: any) {
+        console.warn('[PublishQueue] Initial publish failed:', error.message);
+        // Signing out or switching account has already emptied the queue.
+        if (get(userPublickey) !== author) {
+          return { success: false, queued: false, error: ACCOUNT_CHANGED };
+        }
+        const item = saved && (await this.getPublish(id));
+        const queued =
+          !!item &&
+          (await this.updatePublish({
+            ...item,
+            status: 'retrying',
+            lastAttempt: Date.now(),
+            lastError: error.message || 'Unknown error',
+            retryCount: stayedOnline() ? 1 : 0
+          }));
+        publishQueueState.update((s) => ({ ...s, lastError: error.message }));
+        return { success: false, queued, error: error.message || 'Failed to publish' };
+      }
+      if (saved) await this.removePublish(id);
+      else for (const old of replaces) await this.removePublish(old);
       return { success: true, queued: false };
-    } catch (error: any) {
-      console.warn('[PublishQueue] Initial publish failed:', error.message);
-      const tries = stayedOnline() ? 1 : 0;
+    };
+    const result = await this.sending(id, firstTry).catch((error) => {
+      if (started) throw error;
+      // No lock to be had in this browser. It's still worth sending.
+      console.warn('[PublishQueue] Sending without a lock:', error);
+      return firstTry();
+    });
 
-      // Signing out or switching account has already emptied the queue.
-      await this.ready();
-      if (get(userPublickey) !== author) {
-        return { success: false, queued: false, error: ACCOUNT_CHANGED };
-      }
+    // Null can't happen: nothing else knows this id.
+    if (result?.queued) this.scheduleRetry();
+    return result ?? { success: false, queued: false, error: 'Failed to publish' };
+  }
 
-      // Only queue AFTER failure - this prevents ghost items in the queue
-      // when relays actually received the post but we timed out waiting for confirmation
-      const queueId = await this.queuePublish(event, relayMode, author, draft);
-
-      // Update the queued item with error info
-      const pending = await this.getPublish(queueId);
-      if (pending) {
-        pending.lastAttempt = Date.now();
-        pending.lastError = error.message || 'Unknown error';
-        pending.status = 'retrying';
-        pending.retryCount = tries;
-        await this.updatePublish(pending);
-      }
-      for (const id of replaces) await this.removePublish(id);
-
-      publishQueueState.update((s) => ({ ...s, lastError: error.message }));
-
-      // Schedule background retry
-      this.scheduleRetry();
-
-      return {
-        success: false,
-        queued: true,
-        error: error.message || 'Failed to publish, will retry in background'
-      };
+  /** Save before the first try. @returns false if it's not on this device. */
+  private async save(
+    id: string,
+    event: NDKEvent,
+    relayMode: PendingPublish['relayMode'],
+    author: string,
+    draft?: PendingPublish['draft']
+  ): Promise<boolean> {
+    // Signed out meanwhile: the queue has been emptied, and stays so.
+    if (get(userPublickey) !== author) return false;
+    try {
+      return !!(await this.queuePublish(event, relayMode, author, draft, id));
+    } catch (error) {
+      console.warn('[PublishQueue] Could not save before sending:', error);
+      return false;
     }
   }
 
@@ -784,6 +813,7 @@ class PublishQueueManager {
     console.log(`[PublishQueue] Scheduling retry in ${delay}ms`);
 
     this.retryTimer = setTimeout(() => {
+      this.retryTimer = null;
       this.processQueue();
     }, delay);
   }
@@ -852,7 +882,7 @@ class PublishQueueManager {
         if (!isCurrentlyOnline()) break;
 
         // Null: the cook is removing it, here or in another tab.
-        const same = await this.withItem(item.id, () => this.sendOne(item.id, author, ndkInstance));
+        const same = await this.sending(item.id, () => this.sendOne(item.id, author, ndkInstance));
         if (same === false) break;
       }
 
@@ -887,7 +917,6 @@ class PublishQueueManager {
     }
 
     const stayedOnline = this.watchConnection();
-    sendingItem.set(id);
     try {
       const event = await this.rebuild(item, ndkInstance);
       await this.attemptPublish(event, item.relayMode, author);
@@ -903,8 +932,6 @@ class PublishQueueManager {
       item.lastAttempt = Date.now();
       item.lastError = error.message || 'Unknown error';
       await this.updatePublish(item);
-    } finally {
-      sendingItem.set(null);
     }
     return true;
   }
@@ -934,10 +961,31 @@ class PublishQueueManager {
   /** Run with an item to ourselves, across tabs. Null if it's taken. */
   private async withItem<T>(id: string, run: () => Promise<T>): Promise<T | null> {
     const { locks } = navigator;
-    if (!locks) return get(sendingItem) === id ? null : run();
+    if (!locks) return get(sendingItems).has(id) ? null : run();
     return locks.request(`${DB_NAME}:${id}`, { ifAvailable: true }, async (lock) =>
       lock ? run() : null
     ) as Promise<T | null>;
+  }
+
+  /** The same, for sending it. */
+  private sending<T>(id: string, run: () => Promise<T>): Promise<T | null> {
+    const mark = (on: boolean) =>
+      sendingItems.update((ids) => new Set(on ? [...ids, id] : [...ids].filter((i) => i !== id)));
+    return this.withItem(id, async () => {
+      mark(true);
+      try {
+        return await run();
+      } finally {
+        mark(false);
+      }
+    });
+  }
+
+  /** Those being sent right now, in any tab. */
+  private async beingSent(): Promise<ReadonlySet<string>> {
+    const held = (await navigator.locks?.query?.())?.held;
+    if (!held) return get(sendingItems);
+    return new Set(held.map((lock) => (lock.name ?? '').slice(DB_NAME.length + 1)));
   }
 
   /**
