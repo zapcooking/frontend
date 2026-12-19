@@ -27,6 +27,7 @@ import type { AskAgain } from '$lib/askAgain';
 import { getOutboxRelays, getInboxRelays } from '$lib/relayListCache';
 import { whenExtensionRestored } from '$lib/extensionRestore';
 import { readOwnRecords } from '$lib/services/ownRecords';
+import type { SilentRelays } from '$lib/services/silentRelays';
 import { readCurrent } from '$lib/services/relayRecheck';
 import type { SaveOptions } from '$lib/services/plannerService';
 import { CLIENT_TAG_IDENTIFIER } from '$lib/consts';
@@ -35,6 +36,7 @@ import {
   type GroceryCategory
 } from '$lib/grocery/categories';
 import type { GroceryItemSource } from '$lib/grocery/consolidation';
+import type { ConfirmedDelete, ListVersion } from '$lib/grocery/deleteStopped';
 import { unknownFields } from '$lib/grocery/unknownFields';
 
 export type { GroceryCategory } from '$lib/grocery/categories';
@@ -353,6 +355,9 @@ export function writeGroceryList(list: GroceryList): { content: string; tags: st
 /** Date (seconds) of the newest version of each list read or saved here. */
 const newestSeen = new Map<string, number>();
 
+/** The last save of each list signed here, whether or not any relay is known to have it. */
+const ownSaves = new Map<string, ListVersion>();
+
 function sawVersion(listId: string, date: number): void {
   newestSeen.set(listId, Math.max(date, newestSeen.get(listId) ?? 0));
 }
@@ -643,6 +648,7 @@ export async function saveGroceryList(
       throw new Error('The signed-in account changed');
     }
     sawVersion(list.id, now);
+    ownSaves.set(list.id, { at: now, id: event.id });
     
     // Get user's write relays for publishing
     const writeRelays = await getOutboxRelays(pubkey);
@@ -669,101 +675,89 @@ export async function saveGroceryList(
 // DELETE OPERATIONS
 // ═══════════════════════════════════════════════════════════════
 
-/**
- * Delete one or more grocery lists by publishing a kind 5 deletion event.
- * NIP-09 allows multiple `a` tags on a single deletion request.
- *
- * @param listIds - List IDs to delete
- * @param eventIds - Optional map of list ID → event ID for `e` tags
- * @returns The deletion event, or null if there is nothing to delete
- */
-export async function deleteGroceryLists(
-  listIds: string[],
-  eventIds?: Record<string, string>
-): Promise<NDKEvent | null> {
-  const uniqueIds = [...new Set(listIds.filter(Boolean))];
-  if (uniqueIds.length === 0) return null;
-
-  if (!browser) {
-    throw new Error('Cannot delete grocery lists on server');
-  }
-
-  const pubkey = get(userPublickey);
-  const ndkInstance = get(ndk);
-
-  if (!pubkey) {
-    throw new Error('Not logged in');
-  }
-
-  if (!ndkInstance?.signer) {
-    throw new Error('No signer available. Please log in again.');
-  }
-
-  await ndkReady;
-
-  try {
-    const deleteEvent = new NDKEvent(ndkInstance);
-    deleteEvent.kind = 5;
-    deleteEvent.content =
-      uniqueIds.length === 1
-        ? 'Deleted grocery list'
-        : `Deleted ${uniqueIds.length} grocery lists`;
-    deleteEvent.tags = uniqueIds.map((listId) => [
-      'a',
-      `${GROCERY_KIND}:${pubkey}:${listIdToDTag(listId)}`
-    ]);
-
-    for (const listId of uniqueIds) {
-      const eventId = eventIds?.[listId];
-      if (eventId) {
-        deleteEvent.tags.push(['e', eventId]);
-      }
-    }
-
-    // A deletion only covers versions up to its own date, and a save can be
-    // dated ahead of this device's clock.
-    deleteEvent.created_at = Math.max(
-      Math.floor(Date.now() / 1000),
-      ...uniqueIds.map((listId) => newestSeen.get(listId) ?? 0)
-    );
-
-    await deleteEvent.sign();
-
-    const writeRelays = await getOutboxRelays(pubkey);
-
-    console.log(
-      '[GroceryService] Publishing deletion event...',
-      writeRelays.length > 0 ? `(${writeRelays.length} outbox relays)` : '(default relays)'
-    );
-
-    if (writeRelays.length > 0) {
-      const relaySet = NDKRelaySet.fromRelayUrls(writeRelays, ndkInstance);
-      await deleteEvent.publish(relaySet);
-    } else {
-      await deleteEvent.publish();
-    }
-
-    console.log('[GroceryService] Grocery list(s) deleted successfully');
-    return deleteEvent;
-  } catch (error) {
-    console.error('[GroceryService] Failed to delete grocery list(s):', error);
-    throw error;
-  }
+/** What relays hold for lists the cook wants to delete. */
+export interface DeleteCheck {
+  /** Ids with a version newer than the one the cook confirmed. */
+  newer: string[];
+  /** The same, with the date of the version that couldn't be unlocked. */
+  locked: Map<string, number>;
 }
 
 /**
- * Delete a grocery list by publishing a kind 5 deletion event
- *
- * @param listId - The ID of the list to delete
- * @param eventId - Optional: the event ID to reference in deletion
- * @returns The deletion event, or null on failure
+ * Looks for newer versions of these lists before they're deleted. Null when
+ * too few relays answered. A save of our own isn't newer: what it holds was on
+ * screen. `again`: the cook tapped Try again, so the signer may be asked once more.
  */
-export async function deleteGroceryList(
-  listId: string,
-  eventId?: string
+export async function checkBeforeDelete(
+  { ids, versions }: ConfirmedDelete,
+  silentRelays: SilentRelays,
+  again?: AskAgain
+): Promise<DeleteCheck | null> {
+  const pubkey = get(userPublickey);
+  const ndkInstance = get(ndk);
+  if (!browser || !pubkey || !ndkInstance) return null;
+  await ndkReady;
+  const read = await readOwnRecords(ndkInstance, pubkey, GROCERY_KIND, {
+    dTags: ids.map(listIdToDTag),
+    everyRelay: true
+  });
+  if (!silentRelays.goOn(read, !!again)) return null;
+
+  const result: DeleteCheck = { newer: [], locked: new Map() };
+  for (const event of read.events) {
+    const listId = dTagToListId(event.tags.find((t) => t[0] === 'd')?.[1] ?? '');
+    if (!listId || ownSaves.get(listId)?.id === event.id) continue;
+    const { at, id } = versions.get(listId) ?? { at: 0, id: '' };
+    const date = event.created_at ?? 0;
+    // Relays break a tie by the lowest id.
+    if (date < at || (date === at && (!id || event.id >= id))) continue;
+    if (await decryptGroceryEvent(event, pubkey, { again })) result.newer.push(listId);
+    else result.locked.set(listId, date);
+  }
+  return result;
+}
+
+/**
+ * Signs one deletion (kind 5) for all these lists, and publishes nothing. Null
+ * when none of them was ever saved. It's dated at the newest version the cook
+ * confirmed, not now, because relays apply a deletion to every version up to its date.
+ */
+export async function signGroceryDeletion(
+  { ids, versions }: ConfirmedDelete,
+  pubkey: string
 ): Promise<NDKEvent | null> {
-  if (!listId) return null;
-  return deleteGroceryLists([listId], eventId ? { [listId]: eventId } : undefined);
+  // A save of our own can have reached a relay even if it looked like it failed.
+  const dates = new Map(
+    ids.map((id) => [id, Math.max(versions.get(id)?.at ?? 0, ownSaves.get(id)?.at ?? 0)])
+  );
+  const saved = ids.filter((id) => dates.get(id));
+  if (!saved.length) return null;
+
+  const ndkInstance = get(ndk);
+  if (!ndkInstance?.signer) throw new Error('No signer available. Please log in again.');
+  await ndkReady;
+  const event = new NDKEvent(ndkInstance);
+  event.kind = 5;
+  event.content =
+    saved.length === 1 ? 'Deleted grocery list' : `Deleted ${saved.length} grocery lists`;
+  event.tags = saved.map((id) => ['a', `${GROCERY_KIND}:${pubkey}:${listIdToDTag(id)}`]);
+  event.created_at = Math.max(...saved.map((id) => dates.get(id)!));
+  await event.sign();
+  if (event.pubkey !== pubkey || get(userPublickey) !== pubkey) {
+    throw new Error('The signed-in account changed');
+  }
+  return event;
+}
+
+/** Publishes a deletion from `signGroceryDeletion`. Throws when no relay takes it. */
+export async function publishGroceryDeletion(event: NDKEvent): Promise<void> {
+  const writeRelays = await getOutboxRelays(event.pubkey);
+  if (get(userPublickey) !== event.pubkey) throw new Error('The signed-in account changed');
+  if (writeRelays.length > 0) {
+    await event.publish(NDKRelaySet.fromRelayUrls(writeRelays, get(ndk)));
+  } else {
+    await event.publish();
+  }
 }
 
 // ═══════════════════════════════════════════════════════════════

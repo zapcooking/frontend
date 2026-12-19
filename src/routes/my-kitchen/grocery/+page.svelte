@@ -15,6 +15,9 @@
   import TrashIcon from 'phosphor-svelte/lib/Trash';
   import PanLoader from '../../../components/PanLoader.svelte';
   import GroceryListCard from '../../../components/grocery/GroceryListCard.svelte';
+  import { askAgain, type AskAgain } from '$lib/askAgain';
+  import type { DeleteResult } from '$lib/grocery/deleteStopped';
+  import GroceryDeleteNotice from '../../../components/grocery/GroceryDeleteNotice.svelte';
   import GroceryLoadNotice from '../../../components/grocery/GroceryLoadNotice.svelte';
   import PullToRefresh from '../../../components/PullToRefresh.svelte';
   import Modal from '../../../components/Modal.svelte';
@@ -39,13 +42,15 @@
     deleteConfirmOpen = false;
   }
 
+  function keepValidSelection() {
+    const validIds = new Set($groceryLists.map((list) => list.id));
+    selectedIds = new Set([...selectedIds].filter((id) => validIds.has(id)));
+  }
+
   async function handleRefresh() {
     try {
       await groceryStore.load();
-      if (isEditing) {
-        const validIds = new Set($groceryLists.map((list) => list.id));
-        selectedIds = new Set([...selectedIds].filter((id) => validIds.has(id)));
-      }
+      if (isEditing) keepValidSelection();
     } finally {
       pullToRefreshEl?.complete();
     }
@@ -94,9 +99,11 @@
     isEditing = false;
     selectedIds = new Set();
     deleteConfirmOpen = false;
+    stopped = null;
   }
 
   function toggleSelect(listId: string) {
+    stopped = null; // It was about the old selection.
     const next = new Set(selectedIds);
     if (next.has(listId)) {
       next.delete(listId);
@@ -107,19 +114,30 @@
   }
 
   function toggleSelectAll() {
+    stopped = null;
     selectedIds = allSelected
       ? new Set()
       : new Set($groceryLists.map((list) => list.id));
   }
 
-  async function deleteSelected() {
+  let stopped: Extract<DeleteResult, { deleted: false }> | null = null;
+
+  /** `again`: Try again was tapped, after a delete was stopped. */
+  async function deleteSelected(again?: AskAgain) {
     if (selectedIds.size === 0 || isDeleting) return;
 
     isDeleting = true;
+    if (!again) stopped = null;
     try {
-      const success = await groceryStore.deleteLists([...selectedIds]);
-      if (success) {
+      const result = await groceryStore.deleteLists(
+        [...selectedIds],
+        stopped && again ? { confirmed: stopped.confirmed, again } : undefined
+      );
+      if (result.deleted) {
         exitEditMode();
+      } else {
+        stopped = result;
+        keepValidSelection();
       }
     } catch (error) {
       console.error('Failed to delete grocery lists:', error);
@@ -218,6 +236,14 @@
     </div>
   {/if}
 
+  {#if stopped}
+    <GroceryDeleteNotice
+      stopped={stopped.stopped}
+      retrying={isDeleting}
+      retry={() => deleteSelected(askAgain())}
+    />
+  {/if}
+
   <!-- Error Banner -->
   {#if $groceryError}
     <div class="flex items-center gap-3 px-4 py-3 rounded-xl bg-red-500/10 border border-red-500/30">
@@ -225,7 +251,7 @@
     </div>
   {/if}
 
-  {#if loadFailed}
+  {#if loadFailed && !stopped}
     <GroceryLoadNotice />
   {/if}
 
@@ -302,7 +328,7 @@
         Cancel
       </Button>
       <button
-        on:click={deleteSelected}
+        on:click={() => deleteSelected()}
         disabled={isDeleting}
         class="px-4 py-2 bg-red-500 hover:bg-red-600 text-white rounded-full font-semibold transition-colors disabled:opacity-50"
       >
