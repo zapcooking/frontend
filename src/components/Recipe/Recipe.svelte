@@ -449,7 +449,7 @@
       const dTag = event.tagValue('d');
 
       // Parse markdown content to extract structured data (use lenient parser for editing)
-      const info = parseMarkdownForEditing(event.content);
+      const info = parseMarkdownForEditing(event.content, { keepEveryLine: true });
 
       const draftData = {
         title,
