@@ -706,7 +706,7 @@ export async function checkBeforeDelete(
   const result: DeleteCheck = { newer: [], locked: new Map() };
   for (const event of read.events) {
     const listId = dTagToListId(event.tags.find((t) => t[0] === 'd')?.[1] ?? '');
-    if (!listId || !ids.includes(listId) || ownSaves.get(listId)?.id === event.id) continue;
+    if (!listId || ownSaves.get(listId)?.id === event.id) continue;
     const { at, id } = versions.get(listId) ?? { at: 0, id: '' };
     const date = event.created_at ?? 0;
     // Relays break a tie by the lowest id.

@@ -952,6 +952,103 @@ describe('deleting lists', () => {
     expect(deletions(relay)[0].created_at).toBe(event.created_at);
   });
 
+  it('only the chosen lists are checked', async () => {
+    const [relay] = await signInWithLists();
+    relay.events.push(shop(T0 + 100));
+    expect(await stopped(['party'])).toBe('deleted');
+  });
+
+  it('a save does not start while the signer asks about the delete', async () => {
+    const [relay] = await signInWithLists();
+    groceryStore.updateList('party', { notes: 'mine' });
+    const sign = client.signer!.sign.bind(client.signer);
+    vi.spyOn(client.signer!, 'sign').mockImplementationOnce(
+      async (event: Parameters<typeof sign>[0]) => {
+        await new Promise((resolve) => setTimeout(resolve, 2300));
+        return sign(event);
+      }
+    );
+    expect(await stopped(['party'])).toBe('deleted');
+    expect(relay.events.filter((e) => e.kind === 30078)).toHaveLength(2);
+  });
+
+  it('waits for a save already under way, and deletes that too', async () => {
+    const [relay] = await signInWithLists();
+    const sign = client.signer!.sign.bind(client.signer);
+    let approve!: () => void;
+    const approved = new Promise<void>((resolve) => (approve = resolve));
+    vi.spyOn(client.signer!, 'sign').mockImplementationOnce(
+      async (event: Parameters<typeof sign>[0]) => {
+        await approved;
+        return sign(event);
+      }
+    );
+    groceryStore.updateList('party', { notes: 'mine' });
+    const saving = groceryStore.saveNow();
+    const deleting = stopped(['party']);
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    approve();
+    await saving;
+    expect(await deleting).toBe('deleted');
+    const own = relay.events.filter((e) => e.kind === 30078).at(-1)!;
+    expect(own.created_at).toBeGreaterThan(T0 + 50);
+    expect(deletions(relay)[0].created_at).toBe(own.created_at);
+  });
+
+  it('an older save of someone else, after one of ours, is not newer', async () => {
+    const [relay] = await signInWithLists();
+    groceryStore.updateList('party', { notes: 'mine' });
+    await groceryStore.saveNow();
+    relay.events = [party(T0 + 100), shop(T0 + 50)];
+    expect(await stopped()).toBe('deleted');
+  });
+
+  it('a newer version behind an unsaved edit has not been seen, so it still stops', async () => {
+    const [relay] = await signInWithLists();
+    groceryStore.updateList('party', { notes: 'mine' });
+    relay.events.push(party(T0 + 100));
+    await groceryStore.load();
+    expect(await stopped(['party'])).toMatchObject({ newer: ['Party'] });
+    expect(await stopped(['party'])).toMatchObject({ newer: ['Party'] });
+  });
+
+  it('one Dinner changes put on screen can be deleted', async () => {
+    const [relay] = await signIn();
+    relay.events = [listEvent('dinner', T0)];
+    await groceryStore.load();
+    relay.events.push(listEvent('dinner', T0 + 100));
+    groceryStore.adopt(state().lists[0], T0 + 100);
+    expect(await stopped(['dinner'])).toBe('deleted');
+    expect(deletions(relay)[0].created_at).toBe(T0 + 100);
+  });
+
+  it('shows the latest even when a load that missed it was under way', async () => {
+    const [relay] = await signInWithLists();
+    (dinnerChangesFlag as unknown as { set(v: boolean): void }).set(true);
+    try {
+      relay.slow = true;
+      const loading = groceryStore.load();
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      relay.slow = false;
+      relay.events.push(party(T0 + 100, 'Big party'));
+      expect(await stopped(['party'])).toMatchObject({ newer: ['Party'] });
+      expect(state().lists.map((l: { title: string }) => l.title)).toContain('Big party');
+      await loading;
+    } finally {
+      (dinnerChangesFlag as unknown as { set(v: boolean): void }).set(false);
+    }
+  }, 15000);
+
+  it('another sign-in forgets which relays were skipped', async () => {
+    const [, , c] = await signInWithLists(3);
+    c.silent = true;
+    await withoutWaiting(async () => void (await stopped(['party'])));
+    await withoutWaiting(async () => expect(await stopped([], askAgain())).toBe('deleted'));
+    groceryStore.clear();
+    await withoutWaiting(() => groceryStore.load());
+    await withoutWaiting(async () => expect(await stopped(['shop'])).toEqual({ why: 'unchecked' }));
+  }, 20000);
+
   it('a list that was never saved is just taken off the screen', async () => {
     const [relay] = await signIn();
     await groceryStore.load();
