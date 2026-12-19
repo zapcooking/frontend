@@ -49,8 +49,12 @@ vi.mock('@nostr-dev-kit/ndk', async (original: () => Promise<object>) => {
   return { ...(await original()), NDKEvent };
 });
 vi.mock('$lib/relayListCache', () => ({ getOutboxRelays: async () => [] }));
+const askSigner = vi.hoisted(() => vi.fn(async () => {}));
 vi.mock('$lib/encryptionService', () => ({
-  encrypt: async (_: string, text: string) => ({ ciphertext: text, method: 'nip44' }),
+  encrypt: async (_: string, text: string) => {
+    await askSigner();
+    return { ciphertext: text, method: 'nip44' };
+  },
   decrypt: async (_: string, text: string) => {
     if (text.startsWith('LOCKED')) throw new Error('denied');
     return text;
@@ -930,6 +934,17 @@ describe('saving', () => {
       relay.events.size
     ];
   };
+
+  it('a meal saved somewhere else while the signer asks is not wiped', async () => {
+    await start();
+    const review = await open();
+    askSigner.mockImplementationOnce(async () => {
+      relay.edit(PLAN, (p) => (p.days.thu.slots.dinner = recipe('pie', 'Pie')));
+    });
+    expect((await go(review)).status).toBe('dinner-not-saved');
+    expect(relay.payload(PLAN).days.thu.slots.dinner.title).toBe('Pie');
+    expect(relay.published).toEqual([]);
+  });
 
   it('14: a double tap, a retry after an unseen success, and two tabs match one approval', async () => {
     const once = await endState(async (r, on) => [await go(r, on)]);
