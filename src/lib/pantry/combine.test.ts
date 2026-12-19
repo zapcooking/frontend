@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { baseFor, combinePantries } from './combine';
+import { baseFor, combinePantries, sentSave } from './combine';
 import { createEmptyPantry, type Pantry, type PantryItem } from './schema';
 
 const item = (id: string, extra: Partial<PantryItem> = {}): PantryItem => ({
@@ -63,8 +63,16 @@ describe('combinePantries', () => {
   it('a save that arrived after all is the base, so undoing it here works', () => {
     const five = pantry({ ...RICE, quantity: 5 });
     const newer = { id: 'own', pantry: five };
-    const base = baseFor(newer, pantry(RICE), [{ id: 'own', pantry: five }]);
+    const base = baseFor(newer, pantry(RICE), [sentSave('own', five, pantry(RICE), [])]);
     expect(combine(base, pantry(RICE), five).pantry.items[0].quantity).toBe(1);
+  });
+
+  it('what was confirmed when a save was sent was not added by it', () => {
+    const milk = item('Milk');
+    const sent = [sentSave('own', pantry(milk, RICE), pantry(milk), [])];
+    // Milk was removed since, and another device has now put it back.
+    const base = baseFor({ id: 'theirs', pantry: pantry(milk) }, pantry(), sent);
+    expect(combine(base, pantry(), pantry(milk)).pantry.items).toEqual([milk]);
   });
 
   it('amount and unit go together, and can be cleared', () => {

@@ -26,7 +26,7 @@ import {
 } from '$lib/services/pantryService';
 import { createSilentRelays } from '$lib/services/silentRelays';
 import type { AskAgain } from '$lib/askAgain';
-import { baseFor, combinePantries, type SentSave } from '$lib/pantry/combine';
+import { baseFor, combinePantries, sentSave, type SentSave } from '$lib/pantry/combine';
 import { normalizeIngredientName, parseQuantityInput } from '$lib/pantry/normalization';
 import {
   createEmptyPantry,
@@ -126,8 +126,6 @@ function createPantryStore() {
   let sent: SentSave[] = [];
   /** Removed here but kept, until the save that says so is done. */
   let kept = new Set<string>();
-  /** The cook tapped Try again: passed to the next read. */
-  let tap: AskAgain | undefined;
   let edits = 0;
   let savedEdits = 0;
   /** Goes up when the store is cleared, so work for the last account is dropped. */
@@ -204,21 +202,22 @@ function createPantryStore() {
     }, SAVE_DEBOUNCE_MS);
   }
 
-  /** Save what's been edited. Publishes nothing when there's no unsaved edit. */
-  function saveEdits(): Promise<void> {
+  /**
+   * Save what's been edited. Publishes nothing when there's no unsaved edit.
+   * `again`: the cook tapped Try again. It's for this save only, never a later one.
+   */
+  function saveEdits(again?: AskAgain): Promise<void> {
     // A save already under way picks up edits made since it started.
     if (saving) return saving;
     if (!hasUnsavedEdit()) return Promise.resolve();
-    const run = publishEdits().finally(() => {
+    const run = publishEdits(again).finally(() => {
       if (saving === run) saving = null;
     });
     return (saving = run);
   }
 
-  async function publishEdits(): Promise<void> {
+  async function publishEdits(again?: AskAgain): Promise<void> {
     const startedIn = generation;
-    const again = tap;
-    tap = undefined;
     update((s) => ({ ...s, saving: true }));
     const read = () =>
       fetchPantry({ beforeSave: silentRelays, have: version.id, again }).catch(
@@ -270,7 +269,7 @@ function createPantryStore() {
           continue;
         }
 
-        sent.push({ id: event.id, pantry });
+        sent.push(sentSave(event.id, pantry, base, sent));
         try {
           await publishPantry(event, owner);
         } catch (error) {
@@ -323,9 +322,8 @@ function createPantryStore() {
     const startedIn = generation;
     update((s) => ({ ...s, loading: true }));
     // So the load brings the edit back, rather than undoing it.
-    tap = again ?? tap;
     cancelSaveTimer();
-    await saveEdits();
+    await saveEdits(again);
 
     const result = await fetchPantry({ again }).catch((error) => {
       console.error('[PantryStore] Failed to load pantry:', error);
@@ -573,8 +571,8 @@ function createPantryStore() {
 
     /** Try again, on changes that weren't saved. */
     async retrySave(again: AskAgain): Promise<void> {
-      tap = again;
-      await this.saveNow();
+      cancelSaveTimer();
+      await saveEdits(again);
     },
 
     /** The cook has read which items were kept. */
@@ -612,7 +610,6 @@ function createPantryStore() {
       cancelSaveTimer();
       generation += 1;
       saving = loading = owner = base = null;
-      tap = undefined;
       version = held = NONE;
       silentRelays.clear();
       sent = [];
