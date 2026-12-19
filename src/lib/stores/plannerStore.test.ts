@@ -743,6 +743,55 @@ describe('closing or hiding the page', () => {
     expect(asks()).toBe(false);
   });
 
+  for (const declined of [false, true]) {
+    it(`an edit sent by the second save is not sent again (first one ${declined ? 'declined' : 'approved'})`, async () => {
+      vi.spyOn(console, 'error').mockImplementation(() => {});
+      const save = slowSave();
+      plan('A');
+      await vi.advanceTimersByTimeAsync(2000);
+      plan('B');
+      await vi.advanceTimersByTimeAsync(2500); // due, behind the save under way
+      plan('C');
+      await vi.advanceTimersByTimeAsync(1000);
+      if (declined) save.refuse(new Error('declined'));
+      else save.finish(100);
+      await vi.advanceTimersByTimeAsync(10000);
+      hide();
+      await settled();
+      expect(sent()).toEqual(['A', 'C']);
+      expect(asks()).toBe(false);
+    });
+  }
+
+  it('an edit made after the second save starts is still saved', async () => {
+    const first = slowSave();
+    plan('A');
+    await vi.advanceTimersByTimeAsync(2000);
+    plan('B');
+    await vi.advanceTimersByTimeAsync(2500);
+    plan('C');
+    const second = slowSave();
+    first.finish(100);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(sent()).toEqual(['A', 'C']);
+    plan('D');
+    await vi.advanceTimersByTimeAsync(500);
+    second.finish(101);
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(sent()).toEqual(['A', 'C']);
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(sent()).toEqual(['A', 'C', 'D']);
+    expect(asks()).toBe(false);
+  });
+
+  it("saving one week leaves another week's timer alone", async () => {
+    plan('A');
+    await vi.advanceTimersByTimeAsync(1000);
+    plan('Curry', W30);
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(sent()).toEqual(['A', 'Curry']);
+  });
+
   it('a second save waiting for the last account is not made for the next one', async () => {
     slowSave();
     plan('Tacos');

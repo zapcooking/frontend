@@ -135,6 +135,9 @@ function createPlannerStore() {
   }
 
   async function saveWeek(weekId: string, straightAfter: boolean): Promise<void> {
+    // This sends the latest edit, so that edit's own timer would only send it again.
+    clearTimeout(saveTimers.get(weekId));
+    saveTimers.delete(weekId);
     const startedIn = generation;
     // Weeks are cleared when the account changes, so these belong to this one.
     const pubkey = get(userPublickey);
