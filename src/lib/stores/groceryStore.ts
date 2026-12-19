@@ -22,6 +22,7 @@ import {
   createEmptyList,
   createGroceryItem,
   type GroceryList,
+  type GroceryListEvent,
   type GroceryItem,
   type GroceryCategory,
   type PantryCoveredItem
@@ -55,7 +56,11 @@ import { createSaveTracker } from './saveTracker';
 export interface GroceryStoreState {
   lists: GroceryList[];
   loading: boolean;
+  /** Every list has been loaded at least once. */
   initialized: boolean;
+  /** The last load couldn't confirm it found every list. */
+  loadFailed: boolean;
+  /** Why the last save failed. */
   error: string | null;
   saving: boolean;
   lastSaved: number | null;
@@ -106,6 +111,7 @@ function createGroceryStore() {
     lists: [],
     loading: false,
     initialized: false,
+    loadFailed: false,
     error: null,
     saving: false,
     lastSaved: null
@@ -123,6 +129,7 @@ function createGroceryStore() {
   // Track if we're subscribed to pubkey changes
   let pubkeyUnsubscribe: (() => void) | null = null;
 
+  // Unsaved edits, which a load must not undo, and the newest versions seen.
   const tracker = createSaveTracker();
 
   // Dinner changes: a load in progress, and meals taken off a plan before the lists were loaded.
@@ -249,28 +256,34 @@ function createGroceryStore() {
     saveTimers.clear();
   }
 
-  /** Lists Dinner changes put in place, when they're newer than what a fetch returned. */
-  function keepAdopted(
-    fetched: GroceryList[],
+  /** What to show after a load: what was found, plus anything it can't speak for. */
+  function mergeLoaded(
     current: GroceryList[],
+    found: GroceryListEvent[],
     before: ReadonlyMap<string, number>,
-    fetchedAt: ReadonlyMap<string, number>
+    complete: boolean
   ): GroceryList[] {
-    const newer = current.filter(
-      (l) =>
-        tracker.adoptions(l.id) !== (before.get(l.id) ?? 0) ||
-        (tracker.adoptions(l.id) > 0 && (fetchedAt.get(l.id) ?? 0) < tracker.version(l.id))
-    );
-    if (!newer.length) return fetched;
-    const ids = new Set(newer.map((l) => l.id));
-    return [...newer, ...fetched.filter((l) => !ids.has(l.id))];
+    const byId = new Map(found.map((entry) => [entry.list.id, entry.list]));
+    const foundAt = new Map(found.map((entry) => [entry.list.id, entry.event.created_at ?? 0]));
+    const keep = current.filter(({ id }) => {
+      if (tracker.isDirty(id)) return true;
+      const loadedAt = foundAt.get(id);
+      // Saved, or put in place by Dinner changes, since relays sent this one.
+      if (loadedAt !== undefined) return loadedAt < tracker.version(id);
+      // Only a complete load can show a list was deleted elsewhere, and only
+      // if the list was here, as it is now, before the load started.
+      return !complete || before.get(id) !== tracker.adoptions(id);
+    });
+    for (const list of keep) byId.set(list.id, list);
+    return [...byId.values()].sort((a, b) => b.updatedAt - a.updatedAt);
   }
 
   return {
     subscribe,
 
     /**
-     * Load all grocery lists from Nostr
+     * Load all grocery lists from Nostr. When relays don't answer, the lists
+     * already here stay and `loadFailed` is set.
      */
     async load(): Promise<void> {
       if (!get(dinnerChangesFlag)) return this.fetchLists();
@@ -299,33 +312,39 @@ function createGroceryStore() {
       }
 
       update(s => ({ ...s, loading: true, error: null }));
+      const before = new Map(
+        get({ subscribe }).lists.map((list) => [list.id, tracker.adoptions(list.id)])
+      );
 
+      let result: Awaited<ReturnType<typeof fetchGroceryLists>> = {
+        lists: [],
+        complete: false,
+        foundRecords: false
+      };
       try {
-        const before = new Map(
-          get({ subscribe }).lists.map((l) => [l.id, tracker.adoptions(l.id)])
-        );
-        const listEvents = await fetchGroceryLists();
-        const fetchedAt = new Map(listEvents.map((le) => [le.list.id, le.event?.created_at ?? 0]));
-        for (const [id, createdAt] of fetchedAt) tracker.sawVersion(id, createdAt);
-        const lists = listEvents.map(le => le.list);
-
-        update(s => ({
-          ...s,
-          lists: keepAdopted(lists, s.lists, before, fetchedAt),
-          loading: false,
-          initialized: true,
-          error: null
-        }));
-
-        console.log(`[GroceryStore] Loaded ${lists.length} grocery lists`);
+        result = await fetchGroceryLists();
       } catch (error) {
         console.error('[GroceryStore] Failed to load lists:', error);
-        update(s => ({
-          ...s,
-          loading: false,
-          initialized: true,
-          error: error instanceof Error ? error.message : 'Failed to load lists'
-        }));
+      }
+      // Signed out or switched account meanwhile: these aren't this cook's lists.
+      if (get(userPublickey) !== pubkey) return;
+
+      for (const { list, event } of result.lists) tracker.sawVersion(list.id, event.created_at);
+      // A saved list is on screen, so relays holding nothing at all from this
+      // cook aren't the ones that store it.
+      const contradicted = !result.foundRecords && [...before.keys()].some((id) => !tracker.isDirty(id));
+      const complete = result.complete && !contradicted;
+      update(s => ({
+        ...s,
+        lists: mergeLoaded(s.lists, result.lists, before, complete),
+        loading: false,
+        initialized: s.initialized || complete,
+        loadFailed: !complete
+      }));
+      // Meals taken off a plan before now. After a failed load they wait for the next one.
+      if (complete) {
+        for (const [weekId, { plan, removed }] of removedEarly) dropRemoved(weekId, plan, removed);
+        removedEarly.clear();
       }
     },
 
@@ -834,13 +853,7 @@ function createGroceryStore() {
         const all = new Set([...(early?.removed ?? []), ...removed]);
         for (const key of liveMealPlanSourceKeys(plan)) all.delete(key);
         removedEarly.set(weekId, { plan, removed: all });
-        if (!early) {
-          earlySync = this.load().then(() => {
-            const waiting = removedEarly.get(weekId);
-            removedEarly.delete(weekId);
-            if (waiting) dropRemoved(weekId, waiting.plan, waiting.removed);
-          });
-        }
+        earlySync = this.load();
         return;
       }
       update((s) => {
@@ -910,6 +923,7 @@ function createGroceryStore() {
         lists: [],
         loading: false,
         initialized: false,
+        loadFailed: false,
         error: null,
         saving: false,
         lastSaved: null
@@ -928,11 +942,14 @@ function createGroceryStore() {
       }
 
       // Subscribe to pubkey changes to clear store on logout
+      let previous = get(userPublickey);
       pubkeyUnsubscribe = userPublickey.subscribe(pubkey => {
-        if (!pubkey) {
-          // User logged out - clear the store
+        // Logged out, or switched account. Loads keep the lists that are
+        // here, so another cook's must not be.
+        if (!pubkey || (previous && pubkey !== previous)) {
           this.clear();
         }
+        previous = pubkey;
       });
 
       registerMealPlanGrocerySync((weekId, plan, before) => {
@@ -993,6 +1010,11 @@ export const groceryError = derived(groceryStore, $store => $store.error);
  * Derived store: initialized state
  */
 export const groceryInitialized = derived(groceryStore, $store => $store.initialized);
+
+/**
+ * Derived store: the last load couldn't confirm it found every list
+ */
+export const groceryLoadFailed = derived(groceryStore, $store => $store.loadFailed);
 
 /**
  * Derived store: total item count across all lists

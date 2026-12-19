@@ -241,14 +241,18 @@
   $: cheffyOccupiedSlots =
     weekPlan && !isReadOnly ? occupiedSlotsFromPlan(weekPlan, [...DAY_KEYS], [...SLOT_KEYS]) : [];
 
+  let generateFailed = false;
+
   function openGenerateConfirm() {
     generationSummary = null;
+    generateFailed = false;
     generateConfirmOpen = true;
   }
 
   async function generateGroceryList() {
     if (!weekPlan || !weekRecipeSlots || generating) return;
     generating = true;
+    generateFailed = false;
     try {
       const result = await generateWeekGrocerySnapshot($plannerCurrentWeekId);
       if (!result) {
@@ -269,6 +273,7 @@
       goto(`/my-kitchen/grocery/${list.id}`);
     } catch (err) {
       console.error('[Planner generate] Generation failed', err);
+      generateFailed = true;
       generationSummary = { itemCount: 0, recipeCount: 0, textSkipped: 0, unresolved: [] };
     } finally {
       generating = false;
@@ -839,6 +844,11 @@
         Duplicate ingredients are combined, pantry items stay off the list unless you add them back,
         and running this again updates the same list instead of doubling it.
       </p>
+      {#if generateFailed}
+        <p class="text-sm text-red-500" role="alert">
+          This week couldn't be added to your groceries. Check your connection and try again.
+        </p>
+      {/if}
       {#if generationSummary && generationSummary.unresolved.length > 0}
         <p class="text-xs text-red-500">
           {generationSummary.unresolved.length}

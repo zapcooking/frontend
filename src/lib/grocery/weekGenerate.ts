@@ -88,6 +88,8 @@ export async function generateWeekGrocerySnapshot(
 ): Promise<WeekGroceryGeneration | null> {
   if (!get(groceryInitialized)) {
     await groceryStore.load();
+    // Without every list, this week's could be missed and made twice.
+    if (!get(groceryInitialized)) throw new Error('Grocery lists not loaded');
   }
   if (!get(pantryInitialized)) {
     await pantryStore.load();

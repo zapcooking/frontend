@@ -9,6 +9,7 @@
     getGroceryList, 
     getGroceryItemsByCategory,
     grocerySaving,
+    groceryLoadFailed,
     groceryInitialized
   } from '$lib/stores/groceryStore';
   import { plannerStore } from '$lib/stores/plannerStore';
@@ -28,6 +29,7 @@
   import Modal from '../../../../components/Modal.svelte';
   import Button from '../../../../components/Button.svelte';
   import SortableGroceryCategory from '../../../../components/grocery/SortableGroceryCategory.svelte';
+  import GroceryLoadNotice from '../../../../components/grocery/GroceryLoadNotice.svelte';
   import AddItemForm from '../../../../components/grocery/AddItemForm.svelte';
   import CalendarBlankIcon from 'phosphor-svelte/lib/CalendarBlank';
   import WarningIcon from 'phosphor-svelte/lib/Warning';
@@ -157,6 +159,10 @@
       return;
     }
     
+    await openList();
+  });
+
+  async function openList() {
     // Only load if not already initialized (to preserve locally created lists)
     if (!$groceryInitialized) {
       await groceryStore.load();
@@ -170,7 +176,7 @@
         groceryStore.syncMealPlanSources(currentList.sourceWeekId, week.plan);
       }
     }
-  });
+  }
 
   onDestroy(() => {
     // Save any pending changes
@@ -182,7 +188,9 @@
   <title>{list?.title || 'Grocery List'} - zap.cooking</title>
 </svelte:head>
 
-{#if !list}
+{#if !list && $groceryLoadFailed}
+  <GroceryLoadNotice retry={openList} />
+{:else if !list}
   <div class="flex justify-center items-center py-16">
     <PanLoader size="md" />
   </div>

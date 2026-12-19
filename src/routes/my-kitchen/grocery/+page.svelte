@@ -5,7 +5,7 @@
   import { 
     groceryStore, 
     groceryLists, 
-    groceryLoading, 
+    groceryLoadFailed,
     groceryError,
     groceryInitialized
   } from '$lib/stores/groceryStore';
@@ -14,6 +14,7 @@
   import TrashIcon from 'phosphor-svelte/lib/Trash';
   import PanLoader from '../../../components/PanLoader.svelte';
   import GroceryListCard from '../../../components/grocery/GroceryListCard.svelte';
+  import GroceryLoadNotice from '../../../components/grocery/GroceryLoadNotice.svelte';
   import PullToRefresh from '../../../components/PullToRefresh.svelte';
   import Modal from '../../../components/Modal.svelte';
   import Button from '../../../components/Button.svelte';
@@ -221,13 +222,17 @@
     </div>
   {/if}
 
+  {#if $groceryLoadFailed}
+    <GroceryLoadNotice />
+  {/if}
+
   <!-- Loading State -->
-  {#if $groceryLoading && !$groceryInitialized}
+  {#if $groceryLists.length === 0 && !$groceryInitialized && !$groceryLoadFailed}
     <div class="flex justify-center items-center py-16">
       <PanLoader size="md" />
     </div>
-  {:else if $groceryLists.length === 0}
-    <!-- Empty State -->
+  {:else if $groceryLists.length === 0 && !$groceryLoadFailed}
+    <!-- Empty State: only once we know there are no lists -->
     <div class="flex flex-col items-center justify-center py-16 px-4">
       <div class="w-20 h-20 rounded-full bg-gradient-to-br from-green-100 to-emerald-100 dark:from-green-900/30 dark:to-emerald-900/30 flex items-center justify-center mb-4">
         <ShoppingCartIcon size={40} weight="regular" class="text-green-500" />

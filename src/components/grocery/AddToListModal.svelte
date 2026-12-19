@@ -11,7 +11,13 @@
   import ShoppingCartIcon from 'phosphor-svelte/lib/ShoppingCart';
   import CaretDownIcon from 'phosphor-svelte/lib/CaretDown';
   import CaretUpIcon from 'phosphor-svelte/lib/CaretUp';
-  import { groceryStore, groceryLists, groceryInitialized } from '$lib/stores/groceryStore';
+  import {
+    groceryStore,
+    groceryLists,
+    groceryInitialized,
+    groceryLoadFailed
+  } from '$lib/stores/groceryStore';
+  import GroceryLoadNotice from './GroceryLoadNotice.svelte';
   import { pantryStore, pantryItems, pantryInitialized } from '$lib/stores/pantryStore';
   import { parseIngredientsFromRecipe, type ParsedIngredient } from '$lib/utils/ingredientParser';
   import { userPublickey } from '$lib/nostr';
@@ -301,7 +307,10 @@
                 Choose a list:
               </p>
               
-              {#if !$groceryInitialized}
+              {#if $groceryLoadFailed}
+                <GroceryLoadNotice />
+              {/if}
+              {#if !$groceryInitialized && !$groceryLoadFailed}
                 <div class="flex items-center justify-center py-4">
                   <SpinnerIcon size={24} class="animate-spin text-caption" />
                 </div>

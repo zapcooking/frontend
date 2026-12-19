@@ -19,7 +19,9 @@ Every approval and every retry does all of this, in order (`save.ts`):
 2. Read the week and the list from relays again (`services/relayRecheck.ts`). Every connected write
    relay must answer, and at least half of all of them. A timeout, a locked event, no plan for the
    week, or a version older than one already seen means **couldn't check**, and nothing is saved. It
-   never means "empty".
+   never means "empty". When it isn't known which list is the week's, every page of the cook's lists
+   is read (`services/ownRecords.ts`), and the same goes: a connected relay that stops answering
+   means **couldn't check**.
 3. Compare with what was reviewed. If that dinner or any grocery row differs, save nothing and show
    the new review.
 4. Save the dinner, from the week just read. Only that slot changes.

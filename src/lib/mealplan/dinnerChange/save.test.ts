@@ -74,6 +74,12 @@ vi.mock('$lib/services/relayRecheck', () => ({
     };
   }
 }));
+vi.mock('$lib/services/ownRecords', () => ({
+  readOwnRecords: vi.fn(async (_ndk: unknown, _pubkey: string, kind: number) => ({
+    events: relay.online ? [...relay.events.values()].filter((e) => e.kind === kind) : [],
+    complete: relay.online
+  }))
+}));
 vi.mock('$lib/stores/pantryStore', async () => {
   const { writable } = await import('svelte/store');
   return {
@@ -805,13 +811,28 @@ describe('saving', () => {
     seed(PLAN, plan());
     seed(LIST, list());
     await plannerStore.ensureWeek(WEEK);
-    const ndk = get((await import('$lib/nostr')).ndk) as any;
-    const fetches = vi.spyOn(ndk, 'fetchEvents');
+    const { readOwnRecords } = await import('$lib/services/ownRecords');
+    const reads = vi.mocked(readOwnRecords).mockClear();
     plannerStore.clearSlot(WEEK, 'thu', 'dinner');
     await Promise.all([groceryStore.load(), groceryStore.settleSync()]);
-    expect(fetches).toHaveBeenCalledTimes(1);
+    expect(reads).toHaveBeenCalledTimes(1);
     await openList();
     expect(item('carrots')).toBeUndefined();
+  });
+
+  it('takes a meal off the list later when the lists couldn’t be loaded at the time', async () => {
+    seed(PLAN, plan());
+    seed(LIST, list());
+    await plannerStore.ensureWeek(WEEK);
+    relay.online = false;
+    plannerStore.clearSlot(WEEK, 'thu', 'dinner');
+    await groceryStore.settleSync();
+    expect(get(groceryStore).loadFailed).toBe(true);
+    relay.online = true;
+    await groceryStore.load();
+    const [shown] = get(groceryStore).lists;
+    expect(shown.items.some((i) => i.name === 'Carrots')).toBe(false);
+    expect(shown.items.some((i) => i.name === 'Coffee')).toBe(true);
   });
 
   const endState = async (
