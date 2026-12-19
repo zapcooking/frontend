@@ -96,6 +96,7 @@ async function step(name, { arrives = 0, locks = [], signIn = 'nip07' }, run) {
   const relays = {
     stored: [...everything],
     silent: false,
+    refused: 0,
     locks: new Set(locks),
     saves: new Map()
   };
@@ -103,7 +104,10 @@ async function step(name, { arrives = 0, locks = [], signIn = 'nip07' }, run) {
     if (what === 'encrypt') return nip44.encrypt(arg, key);
     if (what === 'sign') return finalizeEvent(arg, secret);
     const event = relays.stored.find((e) => e.content === arg);
-    if (event && relays.locks.has(dTag(event))) throw new Error('could not decrypt');
+    if (event && relays.locks.has(dTag(event))) {
+      relays.refused += 1;
+      throw new Error('could not decrypt');
+    }
     return nip44.decrypt(arg, key);
   });
   await context.addInitScript(
@@ -245,7 +249,11 @@ await step('a locked list: the notice, and Try again', { locks: ['grocery-qa'] }
   await shows(t.page, "Your grocery list couldn't be unlocked, so it isn't shown.");
   await hidden(t.page, EMPTY);
   await t.shot();
+  // The notice stays up while it loads, so wait for the signer to be asked again.
+  const asked = t.relays.refused;
   await tryAgain(t.page);
+  while (t.relays.refused === asked) await t.page.waitForTimeout(50);
+  await t.page.getByRole('button', { name: 'Try again', disabled: false }).waitFor();
   await shows(t.page, "Your grocery list couldn't be unlocked, so it isn't shown.");
   await hidden(t.page, /^Continue/);
   t.relays.locks.clear();
