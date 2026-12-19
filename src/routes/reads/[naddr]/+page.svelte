@@ -13,7 +13,7 @@
   import ZapMarkMono from '../../../components/ZapMarkMono.svelte';
   import ContentUnavailable from '../../../components/reads/ContentUnavailable.svelte';
   import { RECIPE_TAGS } from '$lib/consts';
-  import { validateMarkdownTemplate } from '$lib/parser';
+  import { validateMarkdownTemplate } from '$lib/recipeValidator';
   import { readableLongformText } from '$lib/structuredLongform';
   import ArrowLeftIcon from 'phosphor-svelte/lib/ArrowLeft';
   import ShareFatIcon from 'phosphor-svelte/lib/ShareFat';

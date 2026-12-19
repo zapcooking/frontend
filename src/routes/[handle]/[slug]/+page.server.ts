@@ -21,7 +21,7 @@ import { nip19 } from 'nostr-tools';
 import { resolveHandlePubkey } from '$lib/handleDirectory.server';
 import { raceRelays } from '$lib/recipePackOg.server';
 import { RECIPE_TAGS, GATED_RECIPE_KIND } from '$lib/consts';
-import { validateMarkdownTemplate } from '$lib/parser';
+import { validateMarkdownTemplate } from '$lib/recipeValidator';
 
 /** NIP-05 name characters, lowercased. */
 const HANDLE_RE = /^[a-z0-9-_.]{1,30}$/;

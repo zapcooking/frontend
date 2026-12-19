@@ -27,7 +27,7 @@
  */
 
 import type { NDKEvent } from '@nostr-dev-kit/ndk';
-import { extractRecipeDetails, parseMarkdownForEditing } from '$lib/parser';
+import { extractRecipeDetails, parseMarkdownForEditing } from '$lib/recipeValidator';
 import type { CookbookRecipe } from '$lib/cookbookExport';
 
 // ─── Markdown stripping ────────────────────────────────────────────

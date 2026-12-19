@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import { browser } from '$app/environment';
-  import type { DirectionPhase } from '$lib/parser';
+  import type { DirectionPhase } from '$lib/recipeValidator';
 
   export let phases: DirectionPhase[];
   export let recipeId: string = '';

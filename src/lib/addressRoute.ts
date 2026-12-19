@@ -14,7 +14,7 @@
  */
 import { nip19 } from 'nostr-tools';
 import { RECIPE_TAGS } from './consts';
-import { validateMarkdownTemplate } from './parser';
+import { validateMarkdownTemplate } from './recipeValidator';
 import { addressPath } from './nip19Input';
 
 export interface AddressedEvent {
