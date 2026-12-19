@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { combinePantries } from './combine';
+import { baseFor, combinePantries } from './combine';
 import { createEmptyPantry, type Pantry, type PantryItem } from './schema';
 
 const item = (id: string, extra: Partial<PantryItem> = {}): PantryItem => ({
@@ -42,6 +42,29 @@ describe('combinePantries', () => {
       isStaple: true,
       shelf: 'top'
     });
+  });
+
+  it('renamed there and a new amount here: keeps both', () => {
+    const mine = { ...RICE, quantity: 5 };
+    const theirs = { ...RICE, name: 'Basmati', normalizedName: 'basmati' };
+    expect(combine(pantry(RICE), pantry(mine), pantry(theirs)).pantry.items[0]).toMatchObject({
+      name: 'Basmati',
+      quantity: 5
+    });
+  });
+
+  it('in both but not in the base: nothing says the cook changed it, so theirs stays', () => {
+    const theirs = { ...RICE, quantity: 3 };
+    const result = combine(pantry(), pantry(RICE), pantry(theirs));
+    expect(result.pantry.items).toEqual([theirs]);
+    expect(result.changed).toBe(false);
+  });
+
+  it('a save that arrived after all is the base, so undoing it here works', () => {
+    const five = pantry({ ...RICE, quantity: 5 });
+    const newer = { id: 'own', pantry: five };
+    const base = baseFor(newer, pantry(RICE), [{ id: 'own', pantry: five }]);
+    expect(combine(base, pantry(RICE), five).pantry.items[0].quantity).toBe(1);
   });
 
   it('amount and unit go together, and can be cleared', () => {

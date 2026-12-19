@@ -37,6 +37,7 @@ vi.mock('@nostr-dev-kit/ndk', () => ({
   }
 }));
 
+import { askAgain } from '$lib/askAgain';
 import { userPublickey } from '$lib/nostr';
 import { decrypt, encrypt } from '$lib/encryptionService';
 import { readOwnRecords } from '$lib/services/ownRecords';
@@ -87,6 +88,13 @@ describe('fetchPantry', () => {
     expect(decrypt).not.toHaveBeenCalled();
     expect((await fetchPantry({ beforeSave: true, have: 'other' })).status).toBe('ok');
     expect(decrypt).toHaveBeenCalledTimes(1);
+  });
+
+  it('passes a tap on Try again to the signer', async () => {
+    read.mockResolvedValue({ events: [record], complete: true });
+    const again = askAgain();
+    await fetchPantry({ again });
+    expect(vi.mocked(decrypt).mock.calls.at(-1)![3]).toEqual({ again });
   });
 
   it('is never empty when nobody is signed in', async () => {
