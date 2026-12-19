@@ -894,7 +894,7 @@
         {weekRecipeSlots.occurrences.length}
         {weekRecipeSlots.occurrences.length === 1 ? 'meal' : 'meals'}
         ({weekRecipeSlots.aTags.length}
-        {weekRecipeSlots.aTags.length === 1 ? 'recipe' : 'recipes'}){weekRecipeSlots.textCount > 0}
+        {weekRecipeSlots.aTags.length === 1 ? 'recipe' : 'recipes'}){weekRecipeSlots.textCount > 0
           ? ` · ${weekRecipeSlots.textCount} text ${
               weekRecipeSlots.textCount === 1 ? 'entry' : 'entries'
             } skipped`

@@ -108,12 +108,33 @@ export function combinePantries(base: Pantry, mine: Pantry, newer: Pantry): Comb
 export interface SentSave {
   id: string;
   pantry: Pantry;
+  /** Ids of items first added in it: not confirmed then, and in no earlier save. */
+  added: readonly string[];
+}
+
+/** Call when a save is sent. `confirmed` and `sent` are as they were just before it. */
+export function sentSave(
+  id: string,
+  pantry: Pantry,
+  confirmed: Pantry | null,
+  sent: readonly SentSave[]
+): SentSave {
+  const earlier = new Set(
+    [confirmed, ...sent.map((save) => save.pantry)].flatMap((p) => p?.items.map((i) => i.id) ?? [])
+  );
+  return { id, pantry, added: pantry.items.map((i) => i.id).filter((i) => !earlier.has(i)) };
 }
 
 /**
  * What the newer pantry was built on. A save can reach a relay even though it
- * looked like it failed. If the newer pantry is one of those, or holds an item
- * that only ever existed in one, the cook's changes are the ones made since.
+ * looked like it failed. Going back from the latest, it's the first save that is
+ * the newer pantry, or that first added something the newer pantry has. The
+ * cook's changes are the ones made since. When that can't tell two saves apart
+ * it gives the earlier one, so nothing the cook added is dropped.
+ *
+ * An item that's confirmed by now says nothing: every later version has it.
+ *
+ * Grocery lists on web, Android and iOS follow the same rule.
  */
 export function baseFor(
   newer: { id: string; pantry: Pantry },
@@ -121,12 +142,10 @@ export function baseFor(
   sent: readonly SentSave[]
 ): Pantry {
   const known = confirmed ?? createEmptyPantry();
-  const ids = new Set(newer.pantry.items.map((i) => i.id));
-  const earlier = new Set(known.items.map((i) => i.id));
+  const there = new Set(newer.pantry.items.map((i) => i.id));
+  for (const item of known.items) there.delete(item.id);
   for (const save of [...sent].reverse()) {
-    if (save.id === newer.id) return save.pantry;
-    const own = save.pantry.items.filter((i) => !earlier.has(i.id));
-    if (own.some((i) => ids.has(i.id))) return save.pantry;
+    if (save.id === newer.id || save.added.some((id) => there.has(id))) return save.pantry;
   }
   return known;
 }
