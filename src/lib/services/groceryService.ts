@@ -18,6 +18,7 @@ import { ndk, userPublickey, ndkReady } from '$lib/nostr';
 import { NDKEvent, NDKRelaySet, type NDKFilter } from '@nostr-dev-kit/ndk';
 import { encrypt, decrypt, detectEncryptionMethod, type EncryptionMethod } from '$lib/encryptionService';
 import { getOutboxRelays, getInboxRelays } from '$lib/relayListCache';
+import { whenExtensionRestored } from '$lib/extensionRestore';
 import { readOwnRecords } from '$lib/services/ownRecords';
 import { readCurrent } from '$lib/services/relayRecheck';
 import type { SaveOptions } from '$lib/services/plannerService';
@@ -27,6 +28,7 @@ import {
   type GroceryCategory
 } from '$lib/grocery/categories';
 import type { GroceryItemSource } from '$lib/grocery/consolidation';
+import { unknownFields } from '$lib/grocery/unknownFields';
 
 export type { GroceryCategory } from '$lib/grocery/categories';
 export type { GroceryItemSource } from '$lib/grocery/consolidation';
@@ -163,6 +165,7 @@ function sanitizeSources(raw: unknown): GroceryItemSource[] | undefined {
     const occurrenceId = asTrimmed(r.occurrenceId, 80);
     if (!recipeId || !occurrenceId) continue;
     const source: GroceryItemSource = {
+      ...unknownFields('source', r),
       recipeId,
       occurrenceId,
       quantity: asTrimmed(r.quantity, 80) || ''
@@ -184,6 +187,7 @@ function sanitizeGroceryItem(raw: unknown, fallbackNow: number): GroceryItem | n
   if (!id || !name) return null;
   const origin = r.origin === 'manual' || r.origin === 'recipe' ? r.origin : undefined;
   const item: GroceryItem = {
+    ...unknownFields('item', r),
     id,
     name,
     quantity: asTrimmed(r.quantity, 80) || '',
@@ -218,6 +222,7 @@ export function sanitizePantryCovered(raw: unknown): PantryCoveredItem[] | undef
     const name = typeof r.name === 'string' ? r.name.trim().slice(0, 80) : '';
     if (!name) continue;
     const covered: PantryCoveredItem = {
+      ...unknownFields('pantryCovered', r),
       name,
       quantity: typeof r.quantity === 'string' ? r.quantity.trim().slice(0, 40) : ''
     };
@@ -274,13 +279,75 @@ export function sanitizeUnresolvedRecipes(raw: unknown): UnresolvedRecipeSource[
 }
 
 
+const isRecipeLink = (value: unknown): value is string =>
+  typeof value === 'string' && value.startsWith('30023:');
+
 /**
- * Extract recipe links from event tags
+ * A list's recipe links, from the first of these that exists: the encrypted
+ * `recipeLinks`, the visible `a` tags, the items (contract rule 1). An empty
+ * `recipeLinks` means no links.
  */
-function extractRecipeLinks(event: NDKEvent): string[] {
-  return event.tags
-    .filter(tag => tag[0] === 'a' && tag[1]?.startsWith('30023:'))
-    .map(tag => tag[1]);
+function readRecipeLinks(encrypted: unknown, tags: string[][], items: GroceryItem[]): string[] {
+  const tagged = tags.filter((tag) => tag[0] === 'a').map((tag) => tag[1]).filter(isRecipeLink);
+  const links = Array.isArray(encrypted)
+    ? encrypted
+    : tagged.length
+      ? tagged
+      : items.map((item) => item.recipeId);
+  return [...new Set(links.filter(isRecipeLink))];
+}
+
+/** A list as saved: the decrypted content plus the event's tags and date. */
+export function readGroceryList(
+  payload: Record<string, any>,
+  event: { tags: string[][]; created_at?: number },
+  listId: string
+): GroceryList {
+  const now = event.created_at || Math.floor(Date.now() / 1000);
+  const items: GroceryItem[] = [];
+  for (const raw of Array.isArray(payload.items) ? payload.items : []) {
+    const item = sanitizeGroceryItem(raw, now);
+    if (item) items.push(item);
+  }
+
+  return {
+    ...unknownFields('list', payload),
+    id: payload.id || listId,
+    title: payload.title || 'Untitled List',
+    items,
+    recipeLinks: readRecipeLinks(payload.recipeLinks, event.tags, items),
+    notes: payload.notes,
+    pantryCovered: sanitizePantryCovered(payload.pantryCovered),
+    pantryOverrides: sanitizePantryOverrides(payload.pantryOverrides),
+    sourceWeekId:
+      typeof payload.sourceWeekId === 'string' && /^\d{4}-W\d{2}$/.test(payload.sourceWeekId)
+        ? payload.sourceWeekId
+        : undefined,
+    stats: sanitizeStats(payload.stats),
+    unresolvedRecipes: sanitizeUnresolvedRecipes(payload.unresolvedRecipes),
+    createdAt: payload.createdAt || now,
+    updatedAt: Math.max(Number(payload.updatedAt) || 0, now)
+  };
+}
+
+/** What to save: the content to encrypt, and the event's tags. */
+export function writeGroceryList(list: GroceryList): { content: string; tags: string[][] } {
+  return {
+    content: JSON.stringify(list),
+    tags: [
+      ['d', listIdToDTag(list.id)],
+      ['client', CLIENT_TAG_IDENTIFIER],
+      // Visible copies of the links, for older apps. They go in release 2.
+      ...list.recipeLinks.map((link) => ['a', link])
+    ]
+  };
+}
+
+/** Date (seconds) of the newest version of each list read or saved here. */
+const newestSeen = new Map<string, number>();
+
+function sawVersion(listId: string, date: number): void {
+  newestSeen.set(listId, Math.max(date, newestSeen.get(listId) ?? 0));
 }
 
 // ═══════════════════════════════════════════════════════════════
@@ -293,6 +360,14 @@ export interface GroceryListsResult {
   complete: boolean;
   /** False when no relay had anything saved by this cook, of any sort. */
   foundRecords: boolean;
+  /** Lists relays returned that couldn't be unlocked. They exist, so never say they don't. */
+  locked: LockedGroceryList[];
+}
+
+export interface LockedGroceryList {
+  id: string;
+  /** Date (seconds) of the version that couldn't be unlocked. */
+  createdAt: number;
 }
 
 /**
@@ -303,7 +378,7 @@ export async function fetchGroceryLists(): Promise<GroceryListsResult> {
   const ndkInstance = get(ndk);
 
   if (!browser || !pubkey || !ndkInstance) {
-    return { lists: [], complete: false, foundRecords: false };
+    return { lists: [], complete: false, foundRecords: false, locked: [] };
   }
 
   await ndkReady;
@@ -311,17 +386,23 @@ export async function fetchGroceryLists(): Promise<GroceryListsResult> {
   const { events, complete } = await readOwnRecords(ndkInstance, pubkey, GROCERY_KIND);
 
   const lists: GroceryListEvent[] = [];
+  const locked: LockedGroceryList[] = [];
   for (const event of events) {
     // Pantry, meal-plan and settings records share this kind.
-    if (!event.tags.find((t) => t[0] === 'd')?.[1]?.startsWith(GROCERY_D_TAG_PREFIX)) continue;
+    const dTag = event.tags.find((t) => t[0] === 'd')?.[1];
+    if (!dTag?.startsWith(GROCERY_D_TAG_PREFIX)) continue;
     // Null, already logged, when it can't be read. Keep going with the rest.
     const listEvent = await decryptGroceryEvent(event, pubkey);
     if (listEvent) lists.push(listEvent);
+    else locked.push({ id: dTagToListId(dTag) || dTag, createdAt: event.created_at ?? 0 });
   }
 
   lists.sort((a, b) => b.list.updatedAt - a.list.updatedAt);
-  console.log(`[GroceryService] Fetched ${lists.length} grocery lists`, { complete });
-  return { lists, complete, foundRecords: events.length > 0 };
+  console.log(`[GroceryService] Fetched ${lists.length} grocery lists`, {
+    complete,
+    locked: locked.length
+  });
+  return { lists, complete, foundRecords: events.length > 0, locked };
 }
 
 /**
@@ -442,43 +523,14 @@ async function decryptGroceryEvent(
   try {
     // Detect encryption method from ciphertext format
     const method = detectEncryptionMethod(event.content);
-    
+
+    await whenExtensionRestored();
+
     // Decrypt content (self-encrypted to own pubkey)
     const plaintext = await decrypt(pubkey, event.content, method);
     
-    // Parse JSON payload
-    const payload = JSON.parse(plaintext);
-    
-    // Extract recipe links from event tags
-    const recipeLinks = extractRecipeLinks(event);
-
-    const now = event.created_at || Math.floor(Date.now() / 1000);
-    const itemsRaw = Array.isArray(payload.items) ? payload.items : [];
-    const items: GroceryItem[] = [];
-    for (const raw of itemsRaw) {
-      const item = sanitizeGroceryItem(raw, now);
-      if (item) items.push(item);
-    }
-
-    const sourceWeekId =
-      typeof payload.sourceWeekId === 'string' && /^\d{4}-W\d{2}$/.test(payload.sourceWeekId)
-        ? payload.sourceWeekId
-        : undefined;
-
-    const list: GroceryList = {
-      id: payload.id || listId,
-      title: payload.title || 'Untitled List',
-      items,
-      recipeLinks,
-      notes: payload.notes,
-      pantryCovered: sanitizePantryCovered(payload.pantryCovered),
-      pantryOverrides: sanitizePantryOverrides(payload.pantryOverrides),
-      sourceWeekId,
-      stats: sanitizeStats(payload.stats),
-      unresolvedRecipes: sanitizeUnresolvedRecipes(payload.unresolvedRecipes),
-      createdAt: payload.createdAt || now,
-      updatedAt: payload.updatedAt || now
-    };
+    const list = readGroceryList(JSON.parse(plaintext), event, listId);
+    sawVersion(list.id, list.updatedAt);
 
     return {
       list,
@@ -536,55 +588,33 @@ export async function saveGroceryList(
 
   await ndkReady;
 
-  // Update the updatedAt timestamp
-  const now = Math.max(Math.floor(Date.now() / 1000), (options?.after ?? 0) + 1);
-  const listToSave: GroceryList = {
+  // Always later than the version it replaces, even if this device's clock is
+  // behind: relays keep the newest (contract rule 6).
+  const now = Math.max(Math.floor(Date.now() / 1000), Math.max(newestSeen.get(list.id) ?? 0, options?.after ?? 0) + 1);
+  const { content, tags } = writeGroceryList({
     ...list,
     updatedAt: now,
     createdAt: list.createdAt || now
-  };
-
-  // Prepare the encrypted payload
-  const payload = JSON.stringify({
-    id: listToSave.id,
-    title: listToSave.title,
-    items: listToSave.items,
-    notes: listToSave.notes,
-    pantryCovered: listToSave.pantryCovered,
-    pantryOverrides: listToSave.pantryOverrides,
-    sourceWeekId: listToSave.sourceWeekId,
-    stats: listToSave.stats,
-    unresolvedRecipes: listToSave.unresolvedRecipes,
-    createdAt: listToSave.createdAt,
-    updatedAt: listToSave.updatedAt
   });
 
   try {
     // Encrypt to self (user's own pubkey)
-    const { ciphertext } = await encrypt(pubkey, payload, 'nip44');
+    const { ciphertext } = await encrypt(pubkey, content, 'nip44');
 
     // Build the event
     const event = new NDKEvent(ndkInstance);
     event.kind = GROCERY_KIND;
     event.content = ciphertext;
     
-    // Set tags
-    event.tags = [
-      ['d', listIdToDTag(listToSave.id)],
-      ['client', CLIENT_TAG_IDENTIFIER]
-    ];
-
-    // Add recipe link tags
-    for (const recipeLink of listToSave.recipeLinks) {
-      event.tags.push(['a', recipeLink]);
-    }
+    event.tags = tags;
+    event.created_at = now;
 
     // Sign and publish
-    if (options) event.created_at = now;
     await event.sign();
     if (options?.pubkey && event.pubkey !== options.pubkey) {
       throw new Error('The signed-in account changed');
     }
+    sawVersion(list.id, now);
     
     // Get user's write relays for publishing
     const writeRelays = await getOutboxRelays(pubkey);
@@ -661,6 +691,13 @@ export async function deleteGroceryLists(
         deleteEvent.tags.push(['e', eventId]);
       }
     }
+
+    // A deletion only covers versions up to its own date, and a save can be
+    // dated ahead of this device's clock.
+    deleteEvent.created_at = Math.max(
+      Math.floor(Date.now() / 1000),
+      ...uniqueIds.map((listId) => newestSeen.get(listId) ?? 0)
+    );
 
     await deleteEvent.sign();
 

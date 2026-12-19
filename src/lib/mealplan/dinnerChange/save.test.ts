@@ -57,6 +57,8 @@ vi.mock('$lib/encryptionService', () => ({
   },
   detectEncryptionMethod: () => 'nip44'
 }));
+vi.mock('$lib/extensionRestore', () => ({ whenExtensionRestored: async () => {} }));
+vi.mock('$lib/signerConnected', () => ({ isSignerConnected: () => true }));
 vi.mock('$lib/services/relayRecheck', () => ({
   readCurrent: async (
     _ndk: unknown,
@@ -92,7 +94,7 @@ vi.mock('$lib/stores/pantryStore', async () => {
 const { userPublickey } = await import('$lib/nostr');
 const { pantryItems } = await import('$lib/stores/pantryStore');
 const { plannerStore } = await import('$lib/stores/plannerStore');
-const { groceryStore } = await import('$lib/stores/groceryStore');
+const { groceryStore, LockedListError } = await import('$lib/stores/groceryStore');
 const { dinnerChangesFlag } = await import('./flag');
 const { dinnerChangeDeps } = await import('./deps');
 const { approve, openReview } = await import('./save');
@@ -226,7 +228,7 @@ const choice = () => ({ weekId: WEEK, day: 'tue' as const, next, planned });
 
 async function open(): Promise<DinnerReview> {
   const review = await openReview(deps, choice());
-  if (!review) throw new Error('not confirmed');
+  if (!review || review === 'locked') throw new Error('not confirmed');
   return review;
 }
 const go = (
@@ -234,6 +236,12 @@ const go = (
   on: ReadonlySet<string> = rowsOnAtStart(review),
   onDinnerSaved?: () => void
 ) => approve(deps, { account: ME, choice: choice(), review, on, onDinnerSaved });
+
+/** A grocery list, maybe this week's, that the signer can't unlock. */
+function lockAnother() {
+  seed('grocery-other', {});
+  relay.events.get('grocery-other')!.content = 'LOCKED';
+}
 
 const savedList = () => relay.payload(LIST);
 const item = (name: string) => savedList().items.find((i: any) => i.name.toLowerCase() === name);
@@ -318,6 +326,22 @@ describe('changing one dinner', () => {
     expect(relay.published).toHaveLength(2);
     // The stores show what was saved.
     expect(get(groceryStore).lists[0].items).toEqual(items);
+  });
+
+  it('keeps fields on the list that this version doesn’t know', async () => {
+    const l: any = { ...list(), futureList: 1 };
+    const onions = l.items.find((i: any) => i.name === 'Onions');
+    onions.futureItem = 2;
+    for (const s of onions.sources) s.futureSource = s.occurrenceId;
+    await start(plan(), l);
+    expect((await go(await open())).status).toBe('saved');
+    expect(savedList().futureList).toBe(1);
+    expect(item('onions')).toMatchObject({ quantity: '2', futureItem: 2 });
+    const kept = (at: string) =>
+      item('onions').sources.find((s: any) => s.occurrenceId === at).futureSource;
+    expect(kept('thu:dinner')).toBe('thu:dinner');
+    // Tuesday's share is another recipe's now.
+    expect(kept('tue:dinner')).toBeUndefined();
   });
 
   it('3: reviewing saves nothing and leaves both stores alone', async () => {
@@ -604,9 +628,51 @@ describe('checking before saving', () => {
 
   it('12: a list that can’t be unlocked isn’t “no list yet”', async () => {
     await start(plan(), null);
-    seed('grocery-other', {});
-    relay.events.get('grocery-other')!.content = 'LOCKED';
-    expect(await openReview(deps, choice())).toBeNull();
+    lockAnother();
+    expect(await openReview(deps, choice())).toBe('locked');
+  });
+
+  it('12: a locked list doesn’t matter when this week’s was found', async () => {
+    await start();
+    lockAnother();
+    expect((await open()).groceries).toBe('ready');
+  });
+
+  it('continuing without a locked list changes the dinner only, and nothing else', async () => {
+    await start(plan(), null);
+    lockAnother();
+    for (let i = 0; i < 2; i++) {
+      expect(await openReview(deps, choice())).toBe('locked');
+      expect(get(groceryStore).canSkipLocked).toBe(i > 0);
+      groceryStore.noticedLocked();
+    }
+    groceryStore.continueWithoutLocked('dinner', WEEK);
+    const review = await open();
+    expect(review).toMatchObject({ groceries: 'locked', rows: [] });
+    expect((await go(review)).status).toBe('saved');
+    expect(tue().a).toBe(beef.a);
+    expect([...relay.events.keys()].sort()).toEqual(['grocery-other', PLAN]);
+    expect(relay.events.get('grocery-other')!.content).toBe('LOCKED');
+
+    // Add Week is a different question, so it still waits and asks for itself.
+    await expect(groceryStore.readyForWeek(WEEK)).rejects.toBeInstanceOf(LockedListError);
+    expect(groceryStore.mayBeLocked(WEEK)).toBe(true);
+  });
+
+  it('asks again when the locked list turns out to be this week’s', async () => {
+    await start(plan(), null);
+    lockAnother();
+    for (let i = 0; i < 2; i++) {
+      await openReview(deps, choice());
+      groceryStore.noticedLocked();
+    }
+    groceryStore.continueWithoutLocked('dinner', WEEK);
+    const review = await open();
+    seed(LIST, list(), 1001);
+    relay.events.delete('grocery-other');
+    const result = await go(review);
+    expect(result.status).toBe('changed');
+    expect(tue().a).toBe(address('cod'));
   });
 
   it('saves a pending edit first, and stops when that fails', async () => {
@@ -930,10 +996,8 @@ describe('saving', () => {
     };
     expect((await go(review)).status).toBe('account-changed');
     expect(relay.published).toHaveLength(1); // the dinner only
-    const week = get(plannerStore).weeks[WEEK];
-    expect(week.status === 'ok' && week.plan.days.tue!.slots!.dinner).toEqual(
-      plan().days.tue.slots.dinner
-    );
+    // Nothing of the last account's is shown to this one.
+    expect(get(plannerStore).weeks).toEqual({});
   });
 });
 
@@ -986,7 +1050,7 @@ describe('18: servings', () => {
 
 describe('20: what is saved', () => {
   it('adds no field or tag that isn’t already written today', async () => {
-    await start();
+    await start(plan(), { ...list(), recipeLinks: [address('cod'), address('soup')] });
     const review = await open();
     const keys = (value: any, path = '', out = new Set<string>()): Set<string> => {
       if (Array.isArray(value)) value.forEach((v) => keys(v, `${path}[]`, out));

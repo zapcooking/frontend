@@ -32,6 +32,7 @@ import { groceryConsolidationKey } from '$lib/grocery/consolidation';
 import {
   applySnapshotToList,
   dropStaleSourcesFromList,
+  editGroceryItem,
   liveMealPlanSourceKeys,
   mergeRequirementsIntoList,
   movePantryCoveredToList,
@@ -43,10 +44,13 @@ import {
   type GroceryRequirement,
   type SnapshotList
 } from '$lib/grocery/requirements';
+import { unknownFields } from '$lib/grocery/unknownFields';
 import { registerMealPlanGrocerySync } from '$lib/grocery/hooks';
 import { weekDisplayRange } from '$lib/mealplan/week';
 import type { MealPlan } from '$lib/mealplan/schema';
 import { dinnerChangesFlag } from '$lib/mealplan/dinnerChange/flag';
+import { isSignerConnected } from '$lib/signerConnected';
+import { NEWER_LOCKED } from '$lib/grocery/lockedCopy';
 import { createSaveTracker } from './saveTracker';
 
 // ═══════════════════════════════════════════════════════════════
@@ -58,18 +62,38 @@ export interface GroceryStoreState {
   loading: boolean;
   /** Every list has been loaded at least once. */
   initialized: boolean;
-  /** The last load couldn't confirm it found every list. */
+  /** The last load couldn't confirm it found every list, or couldn't unlock some of them. */
   loadFailed: boolean;
+  /** Ids of lists that exist but couldn't be unlocked, so they aren't in `lists`. */
+  locked: string[];
+  /** Why nothing is shown for `locked`. Null when relays didn't answer either. */
+  lockedWhy: 'signer' | 'list' | null;
+  /** Unlocking has failed more than once with the signer connected, so offer to continue. */
+  canSkipLocked: boolean;
   /** Why the last save failed. */
   error: string | null;
   saving: boolean;
   lastSaved: number | null;
 }
 
+/** The week has no list here, but one that couldn't be unlocked may be it. */
+export class LockedListError extends Error {
+  constructor() {
+    super('A grocery list that couldn’t be unlocked may be for this week');
+  }
+}
+
+/**
+ * What a cook can choose to do without a locked list. `new-list` risks a second
+ * list for the week; `dinner` changes a planned dinner and leaves groceries alone.
+ */
+export type WithoutLocked = 'new-list' | 'dinner';
+
 export function toSnapshot(list: GroceryList): SnapshotList {
   return {
     ...list,
     pantryCovered: list.pantryCovered?.map((item) => ({
+      ...unknownFields('pantryCovered', item),
       name: item.name,
       quantity: item.quantity,
       normalizedName: item.normalizedName || groceryConsolidationKey(item.name),
@@ -112,6 +136,9 @@ function createGroceryStore() {
     loading: false,
     initialized: false,
     loadFailed: false,
+    locked: [],
+    lockedWhy: null,
+    canSkipLocked: false,
     error: null,
     saving: false,
     lastSaved: null
@@ -128,6 +155,13 @@ function createGroceryStore() {
 
   // Track if we're subscribed to pubkey changes
   let pubkeyUnsubscribe: (() => void) | null = null;
+
+  /** Locked lists, with the date of the version that couldn't be unlocked. */
+  let locked = new Map<string, number>();
+  /** The cook has seen a notice about them, with the signer connected. */
+  let lockedNoticed = false;
+  /** What the cook chose to do without them: one action, for one week. */
+  const withoutLocked = new Set<string>();
 
   // Unsaved edits, which a load must not undo, and the newest versions seen.
   const tracker = createSaveTracker();
@@ -155,9 +189,12 @@ function createGroceryStore() {
   /** One save. With Dinner changes on, it's always dated after the version it replaces. */
   function publish(list: GroceryList): Promise<void> {
     return tracker.run(list.id, async () => {
-      const event = get(dinnerChangesFlag)
-        ? await saveGroceryList(list, { after: tracker.version(list.id) })
-        : await saveGroceryList(list);
+      // Saving would replace a newer version that nobody has seen.
+      if ((locked.get(list.id) ?? 0) > tracker.version(list.id)) {
+        throw new Error(NEWER_LOCKED);
+      }
+      const after = get(dinnerChangesFlag) ? tracker.version(list.id) : undefined;
+      const event = await saveGroceryList(list, { pubkey: get(userPublickey), after });
       return event?.created_at;
     });
   }
@@ -270,6 +307,7 @@ function createGroceryStore() {
       const loadedAt = foundAt.get(id);
       // Saved, or put in place by Dinner changes, since relays sent this one.
       if (loadedAt !== undefined) return loadedAt < tracker.version(id);
+      if (locked.has(id)) return true;
       // Only a complete load can show a list was deleted elsewhere, and only
       // if the list was here, as it is now, before the load started.
       return !complete || before.get(id) !== tracker.adoptions(id);
@@ -319,7 +357,8 @@ function createGroceryStore() {
       let result: Awaited<ReturnType<typeof fetchGroceryLists>> = {
         lists: [],
         complete: false,
-        foundRecords: false
+        foundRecords: false,
+        locked: []
       };
       try {
         result = await fetchGroceryLists();
@@ -334,17 +373,81 @@ function createGroceryStore() {
       // cook aren't the ones that store it.
       const contradicted = !result.foundRecords && [...before.keys()].some((id) => !tracker.isDirty(id));
       const complete = result.complete && !contradicted;
-      update(s => ({
-        ...s,
-        lists: mergeLoaded(s.lists, result.lists, before, complete),
-        loading: false,
-        initialized: s.initialized || complete,
-        loadFailed: !complete
-      }));
+
+      const unlocked = new Set(result.lists.map((entry) => entry.list.id));
+      // An incomplete load can't show that a locked list is gone.
+      locked = new Map(complete ? [] : [...locked].filter(([id]) => !unlocked.has(id)));
+      for (const { id, createdAt } of result.locked) locked.set(id, createdAt);
+      const connected = isSignerConnected(pubkey);
+      update(s => {
+        const lists = mergeLoaded(s.lists, result.lists, before, complete);
+        // One on screen stays there, so it isn't missing.
+        const missing = [...locked.keys()].filter((id) => !lists.some((l) => l.id === id));
+        // The choice was about these lists only: a new one, or one unlocked since, ends it.
+        if (missing.length !== s.locked.length || missing.some((id) => !s.locked.includes(id))) {
+          withoutLocked.clear();
+          lockedNoticed = false;
+        }
+        return {
+          ...s,
+          lists,
+          loading: false,
+          // Without a signer the lists were never tried, so the next visit loads again.
+          initialized: s.initialized || (complete && (!locked.size || connected)),
+          loadFailed: !complete || locked.size > 0,
+          locked: missing,
+          lockedWhy: !complete || !missing.length ? null : connected ? 'list' : 'signer',
+          canSkipLocked: complete && connected && missing.length > 0 && lockedNoticed
+        };
+      });
       // Meals taken off a plan before now. After a failed load they wait for the next one.
       if (complete) {
         for (const [weekId, { plan, removed }] of removedEarly) dropRemoved(weekId, plan, removed);
         removedEarly.clear();
+      }
+    },
+
+    /** The cook has been told their signer couldn't unlock these, so trying again is their doing. */
+    noticedLocked(): void {
+      if (get({ subscribe }).lockedWhy === 'list') lockedNoticed = true;
+    },
+
+    /**
+     * Do this one thing, for this one week, without the lists that can't be
+     * unlocked. They're never changed. Lasts until the page is reloaded, another
+     * account signs in, or a load finds different ones locked.
+     */
+    continueWithoutLocked(action: WithoutLocked, weekId: string): void {
+      if (get({ subscribe }).canSkipLocked) withoutLocked.add(`${action}:${weekId}`);
+    },
+
+    continuesWithoutLocked: (action: WithoutLocked, weekId: string): boolean =>
+      withoutLocked.has(`${action}:${weekId}`),
+
+    /** No list was found for this week, and one that couldn't be unlocked may be it. */
+    mayBeLocked(weekId: string): boolean {
+      return (
+        get({ subscribe }).locked.length > 0 &&
+        !this.continuesWithoutLocked('new-list', weekId) &&
+        !this.findListForWeek(weekId)
+      );
+    },
+
+    /**
+     * Makes sure it's known whether this week has a list, loading again if
+     * it isn't. Throws when it still can't be: a second one could be made.
+     */
+    async readyForWeek(weekId: string): Promise<void> {
+      if (!get({ subscribe }).initialized || this.mayBeLocked(weekId)) await this.load();
+      if (!get({ subscribe }).initialized) throw new Error('Grocery lists not loaded');
+      if (this.mayBeLocked(weekId)) throw new LockedListError();
+    },
+
+    /** Loads again, then saves edits that couldn't be saved before. */
+    async retryUnsaved(): Promise<void> {
+      await this.load();
+      for (const { id } of get({ subscribe }).lists) {
+        if (tracker.isDirty(id)) await performSave(id);
       }
     },
 
@@ -563,7 +666,7 @@ function createGroceryStore() {
           
           const items = list.items.map(item => {
             if (item.id !== itemId) return item;
-            return { ...item, ...updates };
+            return editGroceryItem<GroceryItem>(item, updates);
           });
           
           const updatedList: GroceryList = {
@@ -788,6 +891,8 @@ function createGroceryStore() {
         return updated || existing;
       }
 
+      if (this.mayBeLocked(weekId)) throw new LockedListError();
+
       const newList = createEmptyList(`Groceries — ${weekDisplayRange(weekId)}`, { sourceWeekId: weekId });
       const populated = fromSnapshot(
         applySnapshotToList(toSnapshot(newList), { ...snapshot, sourceWeekId: weekId }),
@@ -917,6 +1022,9 @@ function createGroceryStore() {
       pendingSaves.clear();
       tracker.clear();
       loading = null;
+      locked = new Map();
+      lockedNoticed = false;
+      withoutLocked.clear();
       removedEarly.clear();
       earlySync = Promise.resolve();
       set({
@@ -924,6 +1032,9 @@ function createGroceryStore() {
         loading: false,
         initialized: false,
         loadFailed: false,
+        locked: [],
+        lockedWhy: null,
+        canSkipLocked: false,
         error: null,
         saving: false,
         lastSaved: null
@@ -1015,6 +1126,9 @@ export const groceryInitialized = derived(groceryStore, $store => $store.initial
  * Derived store: the last load couldn't confirm it found every list
  */
 export const groceryLoadFailed = derived(groceryStore, $store => $store.loadFailed);
+
+/** Lists that exist but couldn't be unlocked. */
+export const groceryLocked = derived(groceryStore, $store => $store.locked);
 
 /**
  * Derived store: total item count across all lists

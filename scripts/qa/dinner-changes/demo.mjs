@@ -622,6 +622,37 @@ if (FLAG_OFF) {
     await page.getByRole('button', { name: 'Change this dinner' }).waitFor();
   });
 
+  await step('a locked grocery list: waits, then changes the dinner only', async () => {
+    events = events.filter((e) => tagOf(e) !== LIST);
+    const other = nip44.getConversationKey(author, mePk);
+    const locked = finalizeEvent(
+      {
+        kind: 30078,
+        created_at: seededAt,
+        tags: [['d', 'grocery-locked']],
+        content: nip44.encrypt('{}', other)
+      },
+      me
+    );
+    events.push(locked);
+    await openChange();
+    await button('Choose Cumin Beef Stir-Fry').click({ timeout: 40000 });
+    await says('Nothing was changed.');
+    check(!(await button('Continue without it').count()), 'offered before trying again');
+    await button('Try again').click();
+    await button('Continue without it').waitFor({ timeout: 25000 });
+    await says('You can still change the dinner.');
+    await shot('locked-1');
+    await button('Continue without it').click();
+    await says('One of your grocery lists is locked');
+    check(!/no grocery list for this week/.test(await modalText()), 'says there is no list');
+    await shot('locked-2');
+    await button('Change dinner only').click();
+    await says('Tuesday’s dinner is changed.');
+    check(payload(PLAN).days.tue.slots.dinner.a === addr('beef'), 'dinner not changed');
+    const lists = events.filter((e) => tagOf(e)?.startsWith('grocery-'));
+    check(lists.length === 1 && lists[0].id === locked.id, 'grocery lists changed');
+  });
   await step('21 keyboard only, named checkboxes, nothing off screen', async () => {
     await toReview();
     const labels = await modal

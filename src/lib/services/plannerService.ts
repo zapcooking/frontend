@@ -19,14 +19,16 @@
 import { browser } from '$app/environment';
 import { get } from 'svelte/store';
 import { ndk, userPublickey, ndkReady } from '$lib/nostr';
-import { NDKEvent, NDKRelaySet, type NDKFilter } from '@nostr-dev-kit/ndk';
+import { NDKEvent, NDKRelaySet } from '@nostr-dev-kit/ndk';
 import {
   encrypt,
   decrypt,
   detectEncryptionMethod,
   type EncryptionMethod
 } from '$lib/encryptionService';
+import { whenExtensionRestored } from '$lib/extensionRestore';
 import { getOutboxRelays } from '$lib/relayListCache';
+import { readOwnRecords } from '$lib/services/ownRecords';
 import { readCurrent } from '$lib/services/relayRecheck';
 import { CLIENT_TAG_IDENTIFIER } from '$lib/consts';
 import { dTagForWeek, weekIdFromDTag } from '$lib/mealplan/week';
@@ -37,7 +39,6 @@ import {
 } from '$lib/mealplan/schema';
 
 const MEALPLAN_KIND = 30078;
-const FETCH_TIMEOUT_MS = 10000;
 
 export type MealPlanFetchResult =
   | {
@@ -54,14 +55,16 @@ export type MealPlanFetchResult =
       weekId: string;
       event: NDKEvent;
       error: string;
-    };
+    }
+  /** Not found, but not enough relays answered to know. Never treat this as an empty week. */
+  | { status: 'unavailable'; weekId: string; event?: undefined };
 
 /**
  * Fetch and decrypt meal plans for a set of week ids.
  *
- * Returns a Map keyed by weekId. An absent key means no plan exists for
- * that week; a present key is either a decrypted plan or an explicit
- * decrypt failure.
+ * Returns a Map keyed by weekId. An absent key means relays confirmed no
+ * plan exists for that week; a present key is a decrypted plan, an explicit
+ * decrypt failure, or a week that couldn't be read.
  */
 export async function fetchMealPlans(weekIds: string[]): Promise<Map<string, MealPlanFetchResult>> {
   const results = new Map<string, MealPlanFetchResult>();
@@ -70,59 +73,38 @@ export async function fetchMealPlans(weekIds: string[]): Promise<Map<string, Mea
     return results;
   }
 
+  const unavailable = () => {
+    for (const weekId of weekIds) {
+      if (!results.has(weekId)) results.set(weekId, { status: 'unavailable', weekId });
+    }
+    return results;
+  };
+
   const pubkey = get(userPublickey);
   const ndkInstance = get(ndk);
 
   if (!pubkey || !ndkInstance) {
     console.warn('[PlannerService] Not logged in or NDK not available');
-    return results;
+    return unavailable();
   }
 
   await ndkReady;
 
   // Deterministic d-tags let us do exact multi-value #d matching —
   // no fetch-all-and-filter (relays can't prefix-match d-tags).
-  const filter: NDKFilter = {
-    kinds: [MEALPLAN_KIND],
-    authors: [pubkey],
-    '#d': weekIds.map(dTagForWeek)
-  };
-
-  try {
-    const fetchPromise = ndkInstance.fetchEvents(filter, { closeOnEose: true });
-    const timeoutPromise = new Promise<Set<NDKEvent>>((resolve) => {
-      setTimeout(() => {
-        console.log('[PlannerService] Fetch timed out, returning empty set');
-        resolve(new Set());
-      }, FETCH_TIMEOUT_MS);
-    });
-
-    const events = await Promise.race([fetchPromise, timeoutPromise]);
-
-    // Replaceable events: relays can still hand back multiple versions
-    // of the same d-tag — keep the newest per week.
-    const newestByWeek = new Map<string, NDKEvent>();
-    for (const event of events) {
-      const dTag = event.tags.find((t) => t[0] === 'd')?.[1];
-      const weekId = dTag ? weekIdFromDTag(dTag) : null;
-      if (!weekId) continue;
-      const existing = newestByWeek.get(weekId);
-      if (existing && (existing.created_at || 0) >= (event.created_at || 0)) continue;
-      newestByWeek.set(weekId, event);
-    }
-
-    for (const [weekId, event] of newestByWeek) {
-      results.set(weekId, await decryptMealPlanEvent(weekId, event, pubkey));
-    }
-
-    return results;
-  } catch (error) {
-    console.error('[PlannerService] Failed to fetch meal plans:', error);
-    throw error;
+  const { events, complete } = await readOwnRecords(ndkInstance, pubkey, MEALPLAN_KIND, {
+    dTags: weekIds.map(dTagForWeek)
+  });
+  for (const event of events) {
+    const dTag = event.tags.find((t) => t[0] === 'd')?.[1];
+    const weekId = dTag ? weekIdFromDTag(dTag) : null;
+    if (!weekId || !weekIds.includes(weekId)) continue;
+    results.set(weekId, await decryptMealPlanEvent(weekId, event, pubkey));
   }
+  return complete ? results : unavailable();
 }
 
-/** Fetch a single week's plan. Null = no plan exists for that week. */
+/** Fetch a single week's plan. Null = relays confirmed no plan exists for that week. */
 export async function fetchMealPlan(weekId: string): Promise<MealPlanFetchResult | null> {
   const results = await fetchMealPlans([weekId]);
   return results.get(weekId) || null;
@@ -139,6 +121,7 @@ async function decryptMealPlanEvent(
 
   try {
     const method = detectEncryptionMethod(event.content);
+    await whenExtensionRestored();
     const plaintext = await decrypt(pubkey, event.content, method);
     const payload = JSON.parse(plaintext);
 

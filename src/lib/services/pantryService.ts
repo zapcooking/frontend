@@ -12,7 +12,7 @@
 import { browser } from '$app/environment';
 import { get } from 'svelte/store';
 import { ndk, userPublickey, ndkReady } from '$lib/nostr';
-import { NDKEvent, NDKRelaySet, type NDKFilter } from '@nostr-dev-kit/ndk';
+import { NDKEvent, NDKRelaySet } from '@nostr-dev-kit/ndk';
 import {
   encrypt,
   decrypt,
@@ -20,6 +20,7 @@ import {
   type EncryptionMethod
 } from '$lib/encryptionService';
 import { getOutboxRelays } from '$lib/relayListCache';
+import { readOwnRecords } from '$lib/services/ownRecords';
 import { CLIENT_TAG_IDENTIFIER } from '$lib/consts';
 import {
   PANTRY_D_TAG,
@@ -29,8 +30,6 @@ import {
   validatePantryPayload,
   type Pantry
 } from '$lib/pantry/schema';
-
-const FETCH_TIMEOUT_MS = 10000;
 
 export type PantryFetchResult =
   | {
@@ -45,60 +44,29 @@ export type PantryFetchResult =
       event: NDKEvent;
       error: string;
     }
-  | {
-      status: 'empty';
-    };
+  /** Relays confirmed this account has no saved pantry. */
+  | { status: 'empty' }
+  /** Not enough relays answered to know. Never treat this as empty. */
+  | { status: 'unavailable' };
 
 export async function fetchPantry(): Promise<PantryFetchResult> {
-  if (!browser) {
-    return { status: 'empty' };
-  }
-
   const pubkey = get(userPublickey);
   const ndkInstance = get(ndk);
 
-  if (!pubkey || !ndkInstance) {
-    console.warn('[PantryService] Not logged in or NDK not available');
-    return { status: 'empty' };
+  if (!browser || !pubkey || !ndkInstance) {
+    return { status: 'unavailable' };
   }
 
   await ndkReady;
 
-  const filter: NDKFilter = {
-    kinds: [PANTRY_KIND],
-    authors: [pubkey],
-    '#d': [PANTRY_D_TAG]
-  };
-
-  try {
-    const fetchPromise = ndkInstance.fetchEvents(filter, { closeOnEose: true });
-    let timeoutId: ReturnType<typeof setTimeout> | undefined;
-    const timeoutPromise = new Promise<Set<NDKEvent>>((resolve) => {
-      timeoutId = setTimeout(() => {
-        console.log('[PantryService] Fetch timed out, returning empty set');
-        resolve(new Set());
-      }, FETCH_TIMEOUT_MS);
-    });
-
-    const events = await Promise.race([fetchPromise, timeoutPromise]);
-    if (timeoutId) clearTimeout(timeoutId);
-    if (events.size === 0) return { status: 'empty' };
-
-    let newest: NDKEvent | null = null;
-    for (const event of events) {
-      const dTag = event.tags.find((t) => t[0] === 'd')?.[1];
-      if (dTag !== PANTRY_D_TAG) continue;
-      if (!newest || (event.created_at || 0) > (newest.created_at || 0)) {
-        newest = event;
-      }
-    }
-
-    if (!newest) return { status: 'empty' };
-    return decryptPantryEvent(newest, pubkey);
-  } catch (error) {
-    console.error('[PantryService] Failed to fetch pantry:', error);
-    throw error;
-  }
+  const { events, complete } = await readOwnRecords(ndkInstance, pubkey, PANTRY_KIND, {
+    dTags: [PANTRY_D_TAG]
+  });
+  const event = events.find((e) => e.tags.some((t) => t[0] === 'd' && t[1] === PANTRY_D_TAG));
+  // A pantry that was found is used even when other relays didn't answer:
+  // otherwise one dead relay on a cook's list could lock them out for good.
+  if (event) return decryptPantryEvent(event, pubkey);
+  return { status: complete ? 'empty' : 'unavailable' };
 }
 
 async function decryptPantryEvent(event: NDKEvent, pubkey: string): Promise<PantryFetchResult> {
@@ -132,7 +100,14 @@ async function decryptPantryEvent(event: NDKEvent, pubkey: string): Promise<Pant
   }
 }
 
-export async function savePantry(pantry: Pantry): Promise<NDKEvent> {
+/**
+ * `pubkey`: whose pantry this is. Nothing is published for anyone else.
+ * `after`: date (seconds) of the version this replaces; the save is dated later.
+ */
+export async function savePantry(
+  pantry: Pantry,
+  options: { pubkey: string; after: number }
+): Promise<NDKEvent> {
   if (!browser) {
     throw new Error('Cannot save pantry on server');
   }
@@ -143,13 +118,16 @@ export async function savePantry(pantry: Pantry): Promise<NDKEvent> {
   if (!pubkey) {
     throw new Error('Not logged in');
   }
+  if (options.pubkey !== pubkey) {
+    throw new Error('The signed-in account changed');
+  }
   if (!ndkInstance?.signer) {
     throw new Error('No signer available. Please log in again.');
   }
 
   await ndkReady;
 
-  const now = Math.floor(Date.now() / 1000);
+  const now = Math.max(Math.floor(Date.now() / 1000), options.after + 1);
   const pantryToSave: Pantry = {
     ...pantry,
     updatedAt: now,
@@ -161,12 +139,17 @@ export async function savePantry(pantry: Pantry): Promise<NDKEvent> {
     const event = new NDKEvent(ndkInstance);
     event.kind = PANTRY_KIND;
     event.content = ciphertext;
+    event.created_at = now;
     event.tags = [
       ['d', PANTRY_D_TAG],
       ['client', CLIENT_TAG_IDENTIFIER]
     ];
 
     await event.sign();
+    // The account can change while the signer is asking.
+    if (event.pubkey !== pubkey || get(userPublickey) !== pubkey) {
+      throw new Error('The signed-in account changed');
+    }
 
     const writeRelays = await getOutboxRelays(pubkey);
     console.log(

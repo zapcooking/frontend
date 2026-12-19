@@ -35,7 +35,13 @@ export function dinnerChangeDeps(): DinnerChangeDeps {
       (listId !== null && groceryStore.hasUnsavedEdit(listId)),
     readPlan: readCurrentMealPlan,
     readList: readCurrentGroceryList,
-    readLists: readCurrentGroceryLists,
+    async readLists() {
+      const read = await readCurrentGroceryLists();
+      // So the store knows which are locked, and whether to offer to continue.
+      if (read?.locked) await groceryStore.load();
+      return read;
+    },
+    continuesWithoutLocked: (weekId) => groceryStore.continuesWithoutLocked('dinner', weekId),
     knownPlanVersion: (weekId) => plannerStore.knownVersion(weekId),
     knownListVersion: (listId) => groceryStore.knownVersion(listId),
     knownListId: (weekId) => groceryStore.findListForWeek(weekId)?.id ?? null,

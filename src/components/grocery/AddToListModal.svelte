@@ -18,7 +18,12 @@
     groceryLoadFailed
   } from '$lib/stores/groceryStore';
   import GroceryLoadNotice from './GroceryLoadNotice.svelte';
-  import { pantryStore, pantryItems, pantryInitialized } from '$lib/stores/pantryStore';
+  import {
+    pantryStore,
+    pantryItems,
+    pantryInitialized,
+    pantryLoadFailed
+  } from '$lib/stores/pantryStore';
   import { parseIngredientsFromRecipe, type ParsedIngredient } from '$lib/utils/ingredientParser';
   import { userPublickey } from '$lib/nostr';
   import { buildGrocerySnapshot } from '$lib/mealplan/groceryGeneration';
@@ -100,7 +105,8 @@
     : { toBuy: [], inPantry: [], stats: { totalIngredients: 0, pantryCoveredCount: 0, addedCount: 0 }, recipeLinks: [] };
 
   $: toBuyCount = snapshot.toBuy.length;
-  $: pantryReady = !$userPublickey || $pantryInitialized;
+  // If the pantry couldn't be loaded, the list just has everything on it.
+  $: pantryReady = !$userPublickey || $pantryInitialized || $pantryLoadFailed;
 
   function toggleIncludeFromPantry(normalizedName: string) {
     const next = new Set(includeFromPantry);

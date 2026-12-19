@@ -126,12 +126,13 @@ function readPage(
 /**
  * `everyRelay`: for checking before a save. Waits for every connected relay,
  * and isn't complete if one goes quiet: it may hold something the others don't.
+ * `dTags`: read only these records.
  */
 export async function readOwnRecords(
   ndk: NDK,
   pubkey: string,
   kind: number,
-  { everyRelay = false } = {}
+  { everyRelay = false, dTags }: { everyRelay?: boolean; dTags?: string[] } = {}
 ): Promise<OwnRecords> {
   const newest = new Map<string, NDKEvent>();
   const outbox = await getOutboxRelays(pubkey);
@@ -169,6 +170,7 @@ export async function readOwnRecords(
     let until: number | undefined;
     for (let page = 0; page < MAX_PAGES; page++) {
       const filter: NDKFilter = { kinds: [kind], authors: [pubkey], limit: PAGE_SIZE };
+      if (dTags) filter['#d'] = dTags;
       if (until !== undefined) filter.until = until;
       const events = await readPage(ndk, relay, filter, signal, keep);
       if (events === 'silent') wentQuiet = true;
@@ -221,7 +223,10 @@ export async function readOwnRecords(
         });
     });
   });
-  const result = { events: [...newest.values()], complete: isComplete(reads) && !(everyRelay && wentQuiet) };
+  const result = {
+    events: [...newest.values()],
+    complete: isComplete(reads) && !(everyRelay && wentQuiet)
+  };
   stopped.abort();
   return result;
 }

@@ -112,7 +112,8 @@ export function resultText(
   const day = DAY_NAMES[review.day];
   switch (result.status) {
     case 'saved':
-      if (review.groceries === 'no-list') return `${day}’s dinner is changed.`;
+      if (review.groceries === 'no-list' || review.groceries === 'locked')
+        return `${day}’s dinner is changed.`;
       return result.groceries
         ? `${day}’s dinner is changed, and ${groceryCount(result.groceries)} ${
             result.groceries === 1 ? 'is' : 'are'

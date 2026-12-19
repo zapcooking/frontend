@@ -2,6 +2,7 @@
   import { goto } from '$app/navigation';
   import { onMount, onDestroy } from 'svelte';
   import { userPublickey } from '$lib/nostr';
+  import { isExtensionMissing } from '$lib/extensionRestore';
   import { 
     groceryStore, 
     groceryLists, 
@@ -49,6 +50,8 @@
       pullToRefreshEl?.complete();
     }
   }
+
+  $: loadFailed = $groceryLoadFailed || isExtensionMissing($userPublickey);
 
   onMount(async () => {
     if (!$userPublickey) {
@@ -222,16 +225,16 @@
     </div>
   {/if}
 
-  {#if $groceryLoadFailed}
+  {#if loadFailed}
     <GroceryLoadNotice />
   {/if}
 
   <!-- Loading State -->
-  {#if $groceryLists.length === 0 && !$groceryInitialized && !$groceryLoadFailed}
+  {#if $groceryLists.length === 0 && !$groceryInitialized && !loadFailed}
     <div class="flex justify-center items-center py-16">
       <PanLoader size="md" />
     </div>
-  {:else if $groceryLists.length === 0 && !$groceryLoadFailed}
+  {:else if $groceryLists.length === 0 && !loadFailed}
     <!-- Empty State: only once we know there are no lists -->
     <div class="flex flex-col items-center justify-center py-16 px-4">
       <div class="w-20 h-20 rounded-full bg-gradient-to-br from-green-100 to-emerald-100 dark:from-green-900/30 dark:to-emerald-900/30 flex items-center justify-center mb-4">

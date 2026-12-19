@@ -55,8 +55,11 @@
     recordDeliberateDinnerPick,
     withdrawDeliberateDinnerPick
   } from '$lib/stores/kitchenProfile';
+  import { groceryStore } from '$lib/stores/groceryStore';
+  import { REVIEW_LOCKED } from '$lib/grocery/lockedCopy';
   import { plannerStore } from '$lib/stores/plannerStore';
   import { sousChefCookFlag } from '$lib/souschef/cook/flag';
+  import GroceryLockedNotice from '../grocery/GroceryLockedNotice.svelte';
   import Button from '../Button.svelte';
   import Modal from '../Modal.svelte';
   import RecipePickerModal from '../RecipePickerModal.svelte';
@@ -137,6 +140,8 @@
   let saving = false;
   /** The last attempt didn't finish; `Try again` repeats it. */
   let failure = '';
+  /** A list that couldn't be unlocked may be this week's. */
+  let listLocked = false;
   let lastOn: ReadonlySet<string> = new Set();
   /** What earlier attempts saved, or may have. */
   let progress: Progress = 'none';
@@ -181,18 +186,22 @@
     if (!pick || !request) return;
     step = 'checking';
     failure = '';
+    listLocked = false;
     void focusHeading();
     try {
       const next = await loadNewDinner(get(ndk), pick);
       choice = { weekId, day, next, planned: request.servings?.value ?? null };
-      review = await openReview(deps, choice);
+      const opened = await openReview(deps, choice);
+      // Without a store load to back it up, it's only "couldn't check".
+      listLocked = opened === 'locked' && $groceryStore.lockedWhy !== null;
+      review = opened === 'locked' ? null : opened;
     } catch (err) {
       console.error('[Dinner changes] Preparing the review failed', err);
       review = null;
     }
     if (closed) return;
     if (!review) {
-      failure = COULDNT_CHECK;
+      if (!listLocked) failure = COULDNT_CHECK;
       return;
     }
     notice = sameDinner(review.replaced, currentDinner) ? '' : REVIEW_CHANGED;
@@ -398,7 +407,9 @@
       </div>
     {:else if step === 'checking'}
       <div bind:this={headingEl} tabindex="-1" class="outline-none">
-        {#if failure}
+        {#if listLocked}
+          <GroceryLockedNotice {weekId} action="dinner" on:continue={prepareReview} />
+        {:else if failure}
           <p role="alert">{failure}</p>
         {:else}
           <p role="status">Checking your plan and grocery list…</p>
@@ -406,7 +417,7 @@
       </div>
       <div class="flex flex-wrap justify-end gap-2">
         <Button primary={false} on:click={close}>Cancel</Button>
-        {#if failure}<Button primary on:click={prepareReview}>Try again</Button>{/if}
+        {#if failure || listLocked}<Button primary on:click={prepareReview}>Try again</Button>{/if}
       </div>
     {:else if step === 'review' && review}
       <div bind:this={headingEl} tabindex="-1" class="flex flex-col gap-1 outline-none">
@@ -444,6 +455,8 @@
         </h3>
         {#if review.groceries === 'no-list'}
           <p>{NO_LIST}</p>
+        {:else if review.groceries === 'locked'}
+          <p>{REVIEW_LOCKED}</p>
         {:else if review.groceries === 'unreadable'}
           <p>{UNREADABLE}</p>
         {:else}
