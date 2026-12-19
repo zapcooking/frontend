@@ -1,4 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { get } from 'svelte/store';
 
 const m = vi.hoisted(() => ({
   wallets: [] as Array<{ id: number; kind: number; data: string; name: string; active: boolean }>,
@@ -125,6 +126,28 @@ describe('initializeWalletManager deferSpark option', () => {
 
     await initializeWalletManager({ deferSpark: true });
     expect(m.connectNwc).toHaveBeenCalledTimes(1);
+    expect(m.connectSpark).not.toHaveBeenCalled();
+  });
+
+  it('connects Spark and refreshes the balance when asked during startup', async () => {
+    const { initializeWalletManager } = await import('./walletManager');
+    const { walletBalance } = await import('./walletStore');
+
+    const startup = initializeWalletManager({ deferSpark: true });
+    const opened = initializeWalletManager({ deferSpark: false });
+    await Promise.all([startup, opened]);
+
+    expect(m.connectSpark).toHaveBeenCalledTimes(1);
+    expect(m.refreshSparkBalance).toHaveBeenCalledTimes(1);
+    expect(get(walletBalance)).toBe(12345);
+  });
+
+  it('leaves Spark off when both startup calls defer it', async () => {
+    const { initializeWalletManager } = await import('./walletManager');
+    await Promise.all([
+      initializeWalletManager({ deferSpark: true }),
+      initializeWalletManager({ deferSpark: true })
+    ]);
     expect(m.connectSpark).not.toHaveBeenCalled();
   });
 });

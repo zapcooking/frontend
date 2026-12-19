@@ -138,6 +138,32 @@ let _wasmInitialized = false;
 let _currentPubkey: string | null = null;
 let _eventListenerId: string | null = null;
 
+// Every connection uses the same storage, so only one may run at a time.
+interface ConnectAttempt {
+  pubkey: string;
+  mnemonic: string;
+  /** Logged out, disconnected or replaced by another wallet while connecting. */
+  cancelled: boolean;
+  done: Promise<boolean>;
+}
+let _attempt: ConnectAttempt | null = null;
+// Goes up on every disconnect, so work started before it can tell.
+let _session = 0;
+let _stored: { pubkey: string; session: number; done: Promise<boolean> } | null = null;
+let _closing: Promise<void> = Promise.resolve();
+
+/**
+ * The connection was interrupted, not refused. Thrown rather than returned as
+ * false: after a false, the create and restore paths delete the saved recovery
+ * phrase, which is still good here.
+ */
+export class SparkConnectCancelledError extends Error {
+  constructor() {
+    super('Wallet connection was interrupted');
+    this.name = 'SparkConnectCancelledError';
+  }
+}
+
 // --- Event Callback System ---
 type SparkEventCallback = (event: any) => void;
 const _eventCallbacks: SparkEventCallback[] = [];
@@ -182,10 +208,12 @@ async function initWasm(): Promise<void> {
  * Must be called immediately after SDK connect
  */
 async function setupEventListener(): Promise<void> {
-  if (!_sdkInstance) return;
+  const sdk = _sdkInstance;
+  if (!sdk) return;
 
   const listener = {
     onEvent: (event: any) => {
+      if (_sdkInstance !== sdk) return;
       if (event.type === 'paymentSucceeded' && event.payment) {
         recentSparkPayments.update((payments) => {
           if (!payments.find((p) => p.id === event.payment.id)) {
@@ -223,13 +251,17 @@ async function setupEventListener(): Promise<void> {
     }
   };
 
-  _eventListenerId = await _sdkInstance.addEventListener(listener);
+  const id = await sdk.addEventListener(listener);
+  if (_sdkInstance === sdk) _eventListenerId = id;
 }
 
 async function refreshBalanceInternal(): Promise<void> {
-  if (!_sdkInstance) return;
+  const sdk = _sdkInstance;
+  if (!sdk) return;
   try {
-    const info = await _sdkInstance.getInfo({ ensureSynced: false });
+    const info = await sdk.getInfo({ ensureSynced: false });
+    // Closed or replaced while waiting: this balance is another session's.
+    if (_sdkInstance !== sdk) return;
     const balanceValue = info.balanceSats ?? 0;
     walletBalance.set(BigInt(balanceValue));
     const tokenBalances = info.tokenBalances;
@@ -242,9 +274,10 @@ async function refreshBalanceInternal(): Promise<void> {
     const usdb = balances.find((entry: any) => entry?.tokenMetadata?.identifier === USDB_TOKEN_IDENTIFIER);
     let active = false;
     try {
-      const settings = await _sdkInstance.getUserSettings();
+      const settings = await sdk.getUserSettings();
       active = settings?.stableBalanceActiveLabel === 'USDB';
     } catch {}
+    if (_sdkInstance !== sdk) return;
     stableBalance.set({
       active,
       label: usdb?.tokenMetadata?.ticker || 'USDB',
@@ -342,10 +375,12 @@ function withTimeout<T>(promise: Promise<T>, timeoutMs: number, operation: strin
  * Fetch lightning address from the SDK (internal helper)
  */
 async function fetchLightningAddress(): Promise<void> {
-  if (!_sdkInstance) return;
+  const sdk = _sdkInstance;
+  if (!sdk) return;
 
   try {
-    const addr = await _sdkInstance.getLightningAddress();
+    const addr = await sdk.getLightningAddress();
+    if (_sdkInstance !== sdk) return;
     const address = extractLightningAddressString(addr);
     if (address) {
       lightningAddress.set(address);
@@ -360,10 +395,13 @@ async function fetchLightningAddress(): Promise<void> {
 /**
  * Initializes the Breez SDK and connects the wallet.
  * Simplified following jumble-spark pattern.
+ * Overlapping calls for the same wallet share one connection. A call for
+ * another wallet replaces the one in progress, once that has closed.
  * @param pubkey The user's Nostr public key (hex string).
  * @param mnemonic The BIP39 mnemonic phrase.
  * @param apiKey The Breez API key.
- * @returns True if initialization was successful, false otherwise.
+ * @returns True if initialization was successful, false if it failed.
+ * @throws SparkConnectCancelledError if it was interrupted.
  */
 export async function initializeSdk(
   pubkey: string,
@@ -372,17 +410,56 @@ export async function initializeSdk(
 ): Promise<boolean> {
   if (!browser) return false;
 
-  // Already initialized for this pubkey
-  if (_currentPubkey === pubkey && _sdkInstance) {
+  const cleanMnemonic = mnemonic.trim().toLowerCase().replace(/\s+/g, ' ');
+
+  const previous = _attempt;
+  if (previous) {
+    if (
+      !previous.cancelled &&
+      previous.pubkey === pubkey &&
+      previous.mnemonic === cleanMnemonic
+    ) {
+      return previous.done;
+    }
+    previous.cancelled = true;
+  } else if (_currentPubkey === pubkey && _sdkInstance) {
     logger.info('[Spark] SDK already initialized for this pubkey');
     return true;
   }
 
+  const attempt: ConnectAttempt = {
+    pubkey,
+    mnemonic: cleanMnemonic,
+    cancelled: false,
+    done: Promise.resolve(false)
+  };
+  _attempt = attempt;
+  sparkLoading.set(true);
+  attempt.done = (async () => {
+    try {
+      // Bounded: connecting gives up after 20 seconds.
+      await previous?.done.catch(() => {});
+      return await connectSdk(attempt, apiKey);
+    } finally {
+      if (_attempt === attempt) _attempt = null;
+      if (!attempt.cancelled) sparkLoading.set(false);
+    }
+  })();
+  return attempt.done;
+}
+
+function stopIfCancelled(attempt: ConnectAttempt): void {
+  if (attempt.cancelled) throw new SparkConnectCancelledError();
+}
+
+async function connectSdk(attempt: ConnectAttempt, apiKey: string): Promise<boolean> {
+  let sdk: BreezSdk | null = null;
+  let inUse = false;
   try {
-    sparkLoading.set(true);
+    stopIfCancelled(attempt);
 
     // Disconnect any existing connection
-    await disconnectWallet();
+    await closeSdk();
 
     // Initialize WASM
     await initWasm();
@@ -447,25 +524,33 @@ export async function initializeSdk(
       )
     );
 
-    const cleanMnemonic = mnemonic.trim().toLowerCase().replace(/\s+/g, ' ');
+    stopIfCancelled(attempt);
 
-    _sdkInstance = await withTimeout(
-      connect({
-        config,
-        seed: { type: 'mnemonic', mnemonic: cleanMnemonic },
-        storageDir: 'zapcooking-spark'
-      }),
-      20000,
-      'SDK connect'
-    );
+    const connecting = connect({
+      config,
+      seed: { type: 'mnemonic', mnemonic: attempt.mnemonic },
+      storageDir: 'zapcooking-spark'
+    });
+    try {
+      sdk = await withTimeout(connecting, 20000, 'SDK connect');
+    } catch (error) {
+      // After a timeout it can still finish; don't leave that one running.
+      connecting.then((late) => closeQuietly(late)).catch(() => {});
+      throw error;
+    }
+    stopIfCancelled(attempt);
 
-    breezSdk.set(_sdkInstance);
-    _currentPubkey = pubkey;
+    _sdkInstance = sdk;
+    inUse = true;
+    breezSdk.set(sdk);
+    _currentPubkey = attempt.pubkey;
 
     await setupEventListener();
+    stopIfCancelled(attempt);
 
     // Get cached balance immediately (without waiting for sync)
     await refreshBalanceInternal();
+    stopIfCancelled(attempt);
 
     // Mark as initialized - UI can show now!
     walletInitialized.set(true);
@@ -475,15 +560,18 @@ export async function initializeSdk(
     // After sync completes, refresh balance and notify listeners
     sparkSyncing.set(true);
 
+    const connected = sdk;
+
     // Timeout to clear syncing state if SDK hangs (max 20 seconds)
     const syncTimeout = setTimeout(() => {
       logger.warn('[Spark] Sync timeout - clearing syncing state');
-      sparkSyncing.set(false);
+      if (_sdkInstance === connected) sparkSyncing.set(false);
     }, 20000);
 
-    _sdkInstance
+    connected
       .syncWallet({})
       .then(() => {
+        if (_sdkInstance !== connected) return;
         logger.info('[Spark] Background sync completed');
         refreshBalanceInternal();
         // Notify listeners that sync completed (triggers transaction refresh)
@@ -498,7 +586,7 @@ export async function initializeSdk(
       })
       .finally(() => {
         clearTimeout(syncTimeout);
-        sparkSyncing.set(false);
+        if (_sdkInstance === connected) sparkSyncing.set(false);
       });
 
     // Fetch lightning address in background - don't await
@@ -506,14 +594,12 @@ export async function initializeSdk(
 
     return true;
   } catch (error) {
+    // Connected but never put in use, so closeSdk doesn't know about it.
+    if (sdk && !inUse) await closeQuietly(sdk);
+    await closeSdk();
+    if (attempt.cancelled) throw new SparkConnectCancelledError();
     logger.error('[Spark] Failed to initialize SDK:', String(error));
-    breezSdk.set(null);
-    walletInitialized.set(false);
-    _sdkInstance = null;
-    _currentPubkey = null;
     return false;
-  } finally {
-    sparkLoading.set(false);
   }
 }
 
@@ -549,7 +635,23 @@ export async function createAndConnectWallet(pubkey: string, apiKey: string): Pr
  * @returns True if the wallet was successfully connected, false otherwise.
  */
 export async function connectWallet(pubkey: string, apiKey: string): Promise<boolean> {
+  // Reading the phrase can ask the signer, so overlapping calls share that too.
+  if (_stored?.pubkey === pubkey && _stored.session === _session) return _stored.done;
+
+  const stored = { pubkey, session: _session, done: connectStoredWallet(pubkey, apiKey) };
+  _stored = stored;
+  try {
+    return await stored.done;
+  } finally {
+    if (_stored === stored) _stored = null;
+  }
+}
+
+async function connectStoredWallet(pubkey: string, apiKey: string): Promise<boolean> {
+  const session = _session;
   const mnemonic = await loadMnemonic(pubkey);
+  // Logged out while the phrase was being read: don't connect that account.
+  if (session !== _session) throw new SparkConnectCancelledError();
   if (!mnemonic) {
     logger.warn('[Spark] No mnemonic found in local storage for this pubkey');
     return false;
@@ -564,30 +666,50 @@ export async function connectWallet(pubkey: string, apiKey: string): Promise<boo
   return initializeSdk(pubkey, mnemonic, apiKey);
 }
 
+/** Close the wallet, including one that is still connecting. */
 export async function disconnectWallet(): Promise<void> {
-  try {
-    if (_sdkInstance) {
-      if (_eventListenerId) {
-        try {
-          await _sdkInstance.removeEventListener(_eventListenerId);
-        } catch {}
-        _eventListenerId = null;
-      }
-      try {
-        await _sdkInstance.disconnect();
-      } catch {}
-    }
-  } finally {
-    breezSdk.set(null);
-    lightningAddress.set(null);
-    walletBalance.set(null);
-    stableBalance.set({ active: false, label: 'USDB', balance: 0n, decimals: 6 });
-    walletInitialized.set(false);
-    sparkSyncing.set(false);
-    _sdkInstance = null;
-    _currentPubkey = null;
-    _eventListenerId = null;
+  _session++;
+  if (_attempt) {
+    _attempt.cancelled = true;
+    sparkLoading.set(false);
   }
+  await closeSdk();
+}
+
+/** Never throws, and gives up on an SDK that won't close, so the next wallet can connect. */
+async function closeQuietly(sdk: BreezSdk, listenerId: string | null = null): Promise<void> {
+  const close = async () => {
+    if (listenerId) await sdk.removeEventListener(listenerId).catch(() => {});
+    await sdk.disconnect();
+  };
+  await withTimeout(close(), 10000, 'SDK disconnect').catch(() => {});
+}
+
+/**
+ * Close the current SDK. State is cleared before waiting, so a slow close
+ * can't wipe the wallet that connects after it.
+ */
+async function closeSdk(): Promise<void> {
+  const sdk = _sdkInstance;
+  const listenerId = _eventListenerId;
+  _sdkInstance = null;
+  _currentPubkey = null;
+  _eventListenerId = null;
+  breezSdk.set(null);
+  lightningAddress.set(null);
+  walletBalance.set(null);
+  stableBalance.set({ active: false, label: 'USDB', balance: 0n, decimals: 6 });
+  walletInitialized.set(false);
+  sparkSyncing.set(false);
+
+  if (sdk) {
+    const before = _closing;
+    _closing = (async () => {
+      await before;
+      await closeQuietly(sdk, listenerId);
+    })();
+  }
+  await _closing;
 }
 
 // The Spark SDK session, balances and lightning address belong to one

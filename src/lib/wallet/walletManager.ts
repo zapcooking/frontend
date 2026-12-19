@@ -1291,7 +1291,14 @@ export async function initializeWalletManager(
     }
     return;
   }
-  if (initializationPromise) return initializationPromise;
+  if (initializationPromise) {
+    await initializationPromise;
+    // Startup put Spark off, but this caller needs it now.
+    if (!deferSpark && sparkDeferred) {
+      await restoreActiveWallet({ deferSpark: false });
+    }
+    return;
+  }
 
   initializationPromise = (async () => {
     await ndkReady;
