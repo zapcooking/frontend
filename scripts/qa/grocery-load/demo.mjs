@@ -149,10 +149,10 @@ await Promise.all([
     await hides(page, FAILED);
   }),
   step(
-    'default relays, both that store lists silent: not called empty',
+    'default relays, every one that stores lists silent: not called empty',
     manyRecords,
     async (page, relays) => {
-      relays.down = ['nos.lol', 'relay.primal.net'];
+      relays.down = ['nos.lol', 'relay.primal.net', 'relay.nostr.net'];
       await page.goto(`${BASE}/my-kitchen/grocery`);
       await shows(page, FAILED);
       await hides(page, EMPTY);
