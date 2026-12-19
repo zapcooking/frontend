@@ -88,11 +88,15 @@ export function weekIdFromDTag(dTag: string): string | null {
 export function weekDisplayRange(weekId: string): string {
   const parsed = parseWeekId(weekId);
   if (!parsed) throw new Error(`Invalid week id: ${weekId}`);
+  return `Week ${parsed.week} (${weekDates(weekId)})`;
+}
+
+/** "Dec 21–27" */
+export function weekDates(weekId: string): string {
   const monday = mondayOfWeek(weekId);
   const sunday = addDays(monday, 6);
   const sameMonth = monday.getMonth() === sunday.getMonth();
-  const range = sameMonth
+  return sameMonth
     ? `${format(monday, 'MMM d')}–${format(sunday, 'd')}`
     : `${format(monday, 'MMM d')}–${format(sunday, 'MMM d')}`;
-  return `Week ${parsed.week} (${range})`;
 }

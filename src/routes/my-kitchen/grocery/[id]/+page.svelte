@@ -4,6 +4,7 @@
   import { onMount, onDestroy } from 'svelte';
   import { get } from 'svelte/store';
   import { userPublickey } from '$lib/nostr';
+  import { isExtensionMissing } from '$lib/extensionRestore';
   import { 
     groceryStore, 
     getGroceryList, 
@@ -29,6 +30,7 @@
   import Modal from '../../../../components/Modal.svelte';
   import Button from '../../../../components/Button.svelte';
   import SortableGroceryCategory from '../../../../components/grocery/SortableGroceryCategory.svelte';
+  import GrocerySaveError from '../../../../components/grocery/GrocerySaveError.svelte';
   import GroceryLoadNotice from '../../../../components/grocery/GroceryLoadNotice.svelte';
   import AddItemForm from '../../../../components/grocery/AddItemForm.svelte';
   import CalendarBlankIcon from 'phosphor-svelte/lib/CalendarBlank';
@@ -188,7 +190,7 @@
   <title>{list?.title || 'Grocery List'} - zap.cooking</title>
 </svelte:head>
 
-{#if !list && $groceryLoadFailed}
+{#if !list && ($groceryLoadFailed || isExtensionMissing($userPublickey))}
   <GroceryLoadNotice retry={openList} />
 {:else if !list}
   <div class="flex justify-center items-center py-16">
@@ -196,6 +198,7 @@
   </div>
 {:else}
   <div class="flex flex-col gap-4 max-w-2xl">
+    <GrocerySaveError />
     <!-- Header -->
     <div class="flex flex-col gap-4">
       <!-- Back link and actions -->

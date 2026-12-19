@@ -10,7 +10,7 @@ import { finalizeEvent, generateSecretKey, getPublicKey } from 'nostr-tools';
 import { WebSocketServer } from 'ws';
 import type { AddressInfo } from 'net';
 
-const h = vi.hoisted(() => ({ writeRelays: [] as string[] }));
+const h = vi.hoisted(() => ({ writeRelays: [] as string[], connected: true }));
 
 vi.mock('$app/environment', () => ({ browser: true }));
 vi.mock('$lib/nostr', async () => {
@@ -24,12 +24,20 @@ vi.mock('$lib/relayListCache', () => ({
 vi.mock('$lib/encryptionService', () => ({
   detectEncryptionMethod: () => 'nip44',
   encrypt: async (_to: string, text: string) => ({ ciphertext: text }),
-  decrypt: async (_from: string, text: string) => text
+  decrypt: async (_from: string, text: string) => {
+    if (text.startsWith('LOCKED') || !h.connected) throw new Error('denied');
+    return text;
+  }
+}));
+vi.mock('$lib/extensionRestore', () => ({
+  whenExtensionRestored: async () => {},
+  isSignerConnected: () => h.connected
 }));
 
 import { ndk as ndkStore, userPublickey } from '$lib/nostr';
 import { readCurrentGroceryLists } from '$lib/services/groceryService';
-import { groceryStore } from './groceryStore';
+import { groceryStore, LockedListError } from './groceryStore';
+import { NEWER_LOCKED } from '$lib/grocery/lockedCopy';
 
 const setNdk = (ndkStore as unknown as { set(v: unknown): void }).set;
 const setPubkey = (userPublickey as unknown as { set(v: string): void }).set;
@@ -161,6 +169,7 @@ beforeEach(() => {
   vi.spyOn(console, 'warn').mockImplementation(() => {});
   vi.spyOn(console, 'error').mockImplementation(() => {});
   groceryStore.clear();
+  h.connected = true;
 });
 
 afterEach(() => {
@@ -459,5 +468,196 @@ describe('a list Dinner changes put in place', () => {
     relay.events = [listEvent('a', T0 + 6, 'newer')];
     await groceryStore.load();
     expect(state().lists[0].title).toBe('newer');
+  });
+});
+
+describe('a list that cannot be unlocked', () => {
+  const WEEK = '2026-W52';
+  const OTHER_WEEK = '2026-W53';
+  const lockedEvent = (id: string, createdAt: number) =>
+    record(`grocery-${id}`, createdAt, 'LOCKED');
+  const weekEvent = (id: string, createdAt: number) =>
+    record(
+      `grocery-${id}`,
+      createdAt,
+      JSON.stringify({
+        id,
+        title: id,
+        items: [],
+        sourceWeekId: WEEK,
+        createdAt,
+        updatedAt: createdAt
+      })
+    );
+  const snapshot = {
+    sourceWeekId: WEEK,
+    toBuy: [],
+    inPantry: [],
+    recipeLinks: [],
+    stats: { planned: 0, toBuy: 0, pantryCovered: 0 }
+  } as any;
+  /** What tapping Add Week does, as far as lists go. */
+  const addWeek = async (weekId = WEEK) => {
+    await groceryStore.readyForWeek(weekId);
+    return groceryStore.applyOrCreateWeekList(weekId, { ...snapshot, sourceWeekId: weekId });
+  };
+  const blocked = async (weekId = WEEK) => {
+    const error = await addWeek(weekId).catch((e) => e);
+    expect(error).toBeInstanceOf(LockedListError);
+    // What the notice does once it's on screen.
+    groceryStore.noticedLocked();
+  };
+  const dTags = (relay: TestRelay) => relay.events.map((e) => e.tags[0][1]).sort();
+
+  it('is not the same as having no lists', async () => {
+    const [relay] = await signIn();
+    relay.events = [lockedEvent('a', T0)];
+    await groceryStore.load();
+    expect(state()).toMatchObject({
+      lists: [],
+      locked: ['a'],
+      lockedWhy: 'list',
+      loadFailed: true
+    });
+  });
+
+  it('shows the ones it could unlock, and keeps one already on screen', async () => {
+    const [relay] = await signIn();
+    relay.events = [listEvent('a', T0), listEvent('b', T0)];
+    await groceryStore.load();
+    relay.events = [listEvent('a', T0), lockedEvent('b', T0 + 5), lockedEvent('c', T0)];
+    await groceryStore.load();
+    expect(ids()).toEqual(['a', 'b']);
+    expect(state()).toMatchObject({ locked: ['c'], loadFailed: true });
+  });
+
+  it('does not let an edit replace a newer version, until that one is unlocked', async () => {
+    const [relay] = await signIn();
+    relay.events = [listEvent('a', T0)];
+    await groceryStore.load();
+    relay.events = [lockedEvent('a', T0 + 5)];
+    await groceryStore.load();
+    groceryStore.updateList('a', { title: 'edited' });
+    await groceryStore.saveNow();
+    expect(state().error).toBe(NEWER_LOCKED);
+    expect(relay.events).toHaveLength(1);
+
+    await groceryStore.retryUnsaved();
+    expect(state().error).toBe(NEWER_LOCKED);
+    expect(relay.events).toHaveLength(1);
+
+    relay.events = [listEvent('a', T0 + 5)];
+    await groceryStore.retryUnsaved();
+    expect(state().error).toBe(null);
+    expect(relay.events).toHaveLength(2);
+    expect(JSON.parse(relay.events[1].content).title).toBe('edited');
+  });
+
+  it('Add Week updates the week it found, even with another list locked', async () => {
+    const [relay] = await signIn();
+    relay.events = [weekEvent('mine', T0), lockedEvent('x', T0)];
+    await groceryStore.load();
+    expect((await addWeek()).id).toBe('mine');
+    expect(state().lists).toHaveLength(1);
+  });
+
+  it('Add Week waits when none was found, and makes no second list', async () => {
+    const [relay] = await signIn();
+    relay.events = [lockedEvent('x', T0)];
+    await groceryStore.load();
+    await blocked();
+    expect(dTags(relay)).toEqual(['grocery-x']);
+
+    // Unlocked on the next try: it was this week's list all along.
+    relay.events = [weekEvent('x', T0)];
+    expect((await addWeek()).id).toBe('x');
+    expect(state()).toMatchObject({ locked: [], loadFailed: false });
+  });
+
+  it('offers to continue only after trying again has failed', async () => {
+    const [relay] = await signIn();
+    relay.events = [lockedEvent('x', T0)];
+    await groceryStore.load();
+    await blocked();
+    expect(state().canSkipLocked).toBe(false);
+    groceryStore.continueWithoutLocked('new-list', WEEK);
+    await blocked();
+    expect(state().canSkipLocked).toBe(true);
+
+    groceryStore.continueWithoutLocked('new-list', WEEK);
+    const made = await addWeek();
+    expect(dTags(relay)).toEqual([`grocery-${made.id}`, 'grocery-x'].sort());
+    expect(relay.events.find((e) => e.tags[0][1] === 'grocery-x')!.content).toBe('LOCKED');
+    // It's still missing, and the choice was for that week only.
+    expect(state()).toMatchObject({ locked: ['x'], loadFailed: true });
+    await blocked(OTHER_WEEK);
+  });
+
+  it('never offers it while the signer is not connected', async () => {
+    const [relay] = await signIn();
+    relay.events = [weekEvent('x', T0)];
+    h.connected = false;
+    await groceryStore.load();
+    groceryStore.noticedLocked();
+    expect(state()).toMatchObject({ lockedWhy: 'signer', initialized: false, loadFailed: true });
+    for (let i = 0; i < 3; i++) {
+      await expect(addWeek()).rejects.toThrow();
+      groceryStore.noticedLocked();
+      expect(state().canSkipLocked).toBe(false);
+    }
+    h.connected = true;
+    expect((await addWeek()).id).toBe('x');
+  });
+
+  it('withdraws it when the signer disconnects', async () => {
+    const [relay] = await signIn();
+    relay.events = [lockedEvent('x', T0)];
+    await groceryStore.load();
+    await blocked();
+    await blocked();
+    expect(state().canSkipLocked).toBe(true);
+    h.connected = false;
+    await groceryStore.load();
+    expect(state()).toMatchObject({ canSkipLocked: false, lockedWhy: 'signer' });
+  });
+
+  it('never offers it when relays do not answer', async () => {
+    const [relay] = await signIn();
+    relay.events = [lockedEvent('x', T0)];
+    await groceryStore.load();
+    await blocked();
+    await blocked();
+    relay.silent = true;
+    await withoutWaiting(() => groceryStore.load());
+    expect(state()).toMatchObject({ canSkipLocked: false, lockedWhy: null, locked: ['x'] });
+    groceryStore.continueWithoutLocked('new-list', WEEK);
+    expect(groceryStore.mayBeLocked(WEEK)).toBe(true);
+  });
+
+  it('forgets the choice when a different list is locked, or another account signs in', async () => {
+    const [relay] = await signIn();
+    relay.events = [lockedEvent('x', T0)];
+    const choose = async () => {
+      await groceryStore.load();
+      await blocked();
+      await blocked();
+      groceryStore.continueWithoutLocked('new-list', WEEK);
+      expect(groceryStore.mayBeLocked(WEEK)).toBe(false);
+    };
+    await choose();
+    // The same one again: the choice holds.
+    await groceryStore.load();
+    expect(groceryStore.mayBeLocked(WEEK)).toBe(false);
+    relay.events.push(lockedEvent('y', T0));
+    await groceryStore.load();
+    expect(groceryStore.mayBeLocked(WEEK)).toBe(true);
+    expect(state().canSkipLocked).toBe(false);
+
+    relay.events = [lockedEvent('x', T0)];
+    await choose();
+    setPubkey('b'.repeat(64));
+    setPubkey(me);
+    await groceryStore.load();
+    expect(groceryStore.mayBeLocked(WEEK)).toBe(true);
   });
 });

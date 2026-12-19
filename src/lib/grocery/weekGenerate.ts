@@ -10,7 +10,7 @@ import { ndk } from '$lib/nostr';
 import { isOnline } from '$lib/connectionMonitor';
 import { offlineStorage } from '$lib/offlineStorage';
 import { parseIngredientsFromRecipe } from '$lib/utils/ingredientParser';
-import { groceryStore, groceryInitialized } from '$lib/stores/groceryStore';
+import { groceryStore } from '$lib/stores/groceryStore';
 import { plannerStore } from '$lib/stores/plannerStore';
 import { pantryStore, pantryItems, pantryInitialized } from '$lib/stores/pantryStore';
 import {
@@ -86,11 +86,8 @@ export async function loadRecipeLinesByATag(aTags: string[]): Promise<Map<string
 export async function generateWeekGrocerySnapshot(
   weekId: string
 ): Promise<WeekGroceryGeneration | null> {
-  if (!get(groceryInitialized)) {
-    await groceryStore.load();
-    // Without every list, this week's could be missed and made twice.
-    if (!get(groceryInitialized)) throw new Error('Grocery lists not loaded');
-  }
+  // Without every list, this week's could be missed and made twice.
+  await groceryStore.readyForWeek(weekId);
   if (!get(pantryInitialized)) {
     await pantryStore.load();
   }

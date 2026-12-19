@@ -12,6 +12,7 @@
   import { page } from '$app/stores';
   import { onMount, onDestroy, tick } from 'svelte';
   import { userPublickey, ndk } from '$lib/nostr';
+  import { isExtensionMissing } from '$lib/extensionRestore';
   import { isOnline } from '$lib/connectionMonitor';
   import { offlineStorage } from '$lib/offlineStorage';
   import {
@@ -50,7 +51,8 @@
   } from '$lib/stores/kitchenProfile';
   import { ketoDraftPending, takeKetoDraftHandoff } from '$lib/stores/ketoDraftHandoff';
   import type { KetoDinnerAsk } from '$lib/mealplan/ketoDraft/request';
-  import { groceryStore } from '$lib/stores/groceryStore';
+  import { groceryStore, LockedListError } from '$lib/stores/groceryStore';
+  import GroceryLockedNotice from '../../../components/grocery/GroceryLockedNotice.svelte';
   import {
     collectWeekRecipeOccurrences,
     groceryListTitle
@@ -242,17 +244,19 @@
     weekPlan && !isReadOnly ? occupiedSlotsFromPlan(weekPlan, [...DAY_KEYS], [...SLOT_KEYS]) : [];
 
   let generateFailed = false;
+  /** Stopped because a list that couldn't be unlocked may be this week's. */
+  let generateLocked = false;
 
   function openGenerateConfirm() {
     generationSummary = null;
-    generateFailed = false;
+    generateFailed = generateLocked = false;
     generateConfirmOpen = true;
   }
 
   async function generateGroceryList() {
     if (!weekPlan || !weekRecipeSlots || generating) return;
     generating = true;
-    generateFailed = false;
+    generateFailed = generateLocked = false;
     try {
       const result = await generateWeekGrocerySnapshot($plannerCurrentWeekId);
       if (!result) {
@@ -273,7 +277,11 @@
       goto(`/my-kitchen/grocery/${list.id}`);
     } catch (err) {
       console.error('[Planner generate] Generation failed', err);
-      generateFailed = true;
+      if (err instanceof LockedListError || $groceryStore.lockedWhy === 'signer') {
+        generateLocked = true;
+      } else {
+        generateFailed = true;
+      }
       generationSummary = { itemCount: 0, recipeCount: 0, textSkipped: 0, unresolved: [] };
     } finally {
       generating = false;
@@ -511,7 +519,19 @@
       <p class="text-sm text-red-500">{$plannerError}</p>
     {/if}
 
-    {#if !weekState}
+    {#if isExtensionMissing($userPublickey)}
+      <!-- The extension never arrived: the plan is still there -->
+      <div
+        class="flex flex-col items-center justify-center py-16 px-4 text-center"
+        role="alert"
+      >
+        <h2 class="text-xl font-semibold mb-2" style="color: var(--color-text-primary)">
+          Couldn't unlock this week's plan
+        </h2>
+        <p class="text-caption max-w-md mb-6">Check your signer and try again.</p>
+        <Button on:click={() => location.reload()}>Retry</Button>
+      </div>
+    {:else if !weekState}
       <!-- Loading -->
       <div class="grid gap-3 grid-cols-1 lg:grid-cols-7" aria-label="Loading meal plan">
         {#each Array(7) as _}
@@ -844,6 +864,14 @@
         Duplicate ingredients are combined, pantry items stay off the list unless you add them back,
         and running this again updates the same list instead of doubling it.
       </p>
+      {#if generateLocked}
+        <GroceryLockedNotice
+          weekId={$plannerCurrentWeekId}
+          action="new-list"
+          disabled={generating}
+          on:continue={generateGroceryList}
+        />
+      {/if}
       {#if generateFailed}
         <p class="text-sm text-red-500" role="alert">
           This week couldn't be added to your groceries. Check your connection and try again.

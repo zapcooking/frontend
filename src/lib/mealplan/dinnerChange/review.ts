@@ -96,7 +96,7 @@ export interface DinnerReview {
   dinnerSaved: boolean;
   hasNote: boolean;
   /** `ready`: groceries can change. Otherwise only the dinner can. */
-  groceries: 'ready' | 'no-list' | 'unreadable';
+  groceries: 'ready' | 'no-list' | 'locked' | 'unreadable';
   listId: string | null;
   rows: ReviewRow[];
   staying: StayingItem[];
@@ -241,6 +241,8 @@ export interface ReviewInput {
   day: MealPlanDayKey;
   plan: MealPlan;
   list: SnapshotList | null;
+  /** No list was found, but one that couldn't be unlocked may be it. */
+  listLocked?: boolean;
   /** The dinner being replaced. */
   replaced: MealSlot | null;
   next: NewDinner;
@@ -250,7 +252,7 @@ export interface ReviewInput {
 }
 
 export function buildReview(input: ReviewInput): DinnerReview {
-  const { weekId, day, plan, list, replaced, next, planned, pantry } = input;
+  const { weekId, day, plan, list, listLocked, replaced, next, planned, pantry } = input;
   const readable = Boolean(next.lines?.length);
   const { needs, scaling } = readable
     ? needsFor(day, next, next.lines ?? [], planned)
@@ -262,7 +264,13 @@ export function buildReview(input: ReviewInput): DinnerReview {
     next,
     dinnerSaved: sameDinner(plan.days[day]?.slots?.dinner, newDinnerSlot(next)),
     hasNote: Boolean(plan.days[day]?.notes?.trim()),
-    groceries: !list ? 'no-list' : readable && needs.length ? 'ready' : 'unreadable',
+    groceries: !list
+      ? listLocked
+        ? 'locked'
+        : 'no-list'
+      : readable && needs.length
+        ? 'ready'
+        : 'unreadable',
     listId: list?.id ?? null,
     rows: [],
     staying: [],
@@ -558,7 +566,7 @@ export function alreadyApplied(
   review: DinnerReview,
   on: ReadonlySet<string>
 ): boolean {
-  if (!list) return review.groceries === 'no-list';
+  if (!list) return review.groceries === 'no-list' || review.groceries === 'locked';
   const occurrenceId = dinnerOccurrence(review.day);
   const { a } = review.next;
   const keysOf = (item: SnapshotListItem | null | undefined) =>

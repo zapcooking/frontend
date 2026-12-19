@@ -57,6 +57,8 @@ export interface DinnerChangeDeps {
   adoptPlan(weekId: string, plan: MealPlan, createdAt: number): void;
   adoptList(list: GroceryList, createdAt: number): void;
   toSnapshot(list: GroceryList): SnapshotList;
+  /** The cook chose to change this week's dinners without a locked list. */
+  continuesWithoutLocked(weekId: string): boolean;
   fromSnapshot(snapshot: SnapshotList, previous: GroceryList): GroceryList;
   pantry(): Promise<PantryRows>;
   /** Runs one approval at a time across tabs. */
@@ -68,6 +70,8 @@ export interface Latest {
   planVersion: number;
   list: GroceryList | null;
   listVersion: number;
+  /** No list was found, but one that couldn't be unlocked may be it. */
+  listLocked: boolean;
 }
 
 export function listForWeek(
@@ -83,13 +87,14 @@ export function listForWeek(
 /**
  * The week and its grocery list as relays have them now, or null when that
  * can't be confirmed. `listId` is the list the review was made from: if it
- * can't be found again, that's not confirmed either.
+ * can't be found again, that's not confirmed either. 'locked' when a list
+ * that couldn't be unlocked may be this week's.
  */
 export async function readLatest(
   deps: DinnerChangeDeps,
   weekId: string,
   listId: string | null
-): Promise<Latest | null> {
+): Promise<Latest | 'locked' | null> {
   await deps.settleSync();
   const id = listId ?? deps.knownListId(weekId);
   const settled = await Promise.all([deps.settlePlan(weekId), id ? deps.settleList(id) : true]);
@@ -102,6 +107,7 @@ export async function readLatest(
   if (week.status !== 'ok' || week.createdAt < deps.knownPlanVersion(weekId)) return null;
 
   let current = byId;
+  let listLocked = false;
   if (!current) {
     if (listId) return null;
     const all = await deps.readLists();
@@ -111,8 +117,8 @@ export async function readLatest(
       weekId
     );
     current = all.lists.find((l) => l.list === found) ?? null;
-    // One of the lists that couldn't be unlocked may be this week's.
-    if (!current && all.locked > 0) return null;
+    listLocked = !current && all.locked > 0;
+    if (listLocked && !deps.continuesWithoutLocked(weekId)) return 'locked';
   }
   if (current && current.createdAt < deps.knownListVersion(current.list.id)) return null;
   if (deps.hasUnsavedEdit(weekId, current?.list.id ?? null)) return null;
@@ -120,7 +126,8 @@ export async function readLatest(
     plan: week.plan,
     planVersion: week.createdAt,
     list: current?.list ?? null,
-    listVersion: current?.createdAt ?? 0
+    listVersion: current?.createdAt ?? 0,
+    listLocked
   };
 }
 
@@ -141,18 +148,19 @@ async function reviewLatest(
     ...choice,
     plan: latest.plan,
     list: latest.list ? deps.toSnapshot(latest.list) : null,
+    listLocked: latest.listLocked,
     replaced,
     pantry: await deps.pantry()
   });
 }
 
-/** The review to show first. Null when the current versions can't be confirmed. */
+/** The review to show first. Null when the current versions can't be confirmed. See `readLatest`. */
 export async function openReview(
   deps: DinnerChangeDeps,
   choice: DinnerChoice
-): Promise<DinnerReview | null> {
+): Promise<DinnerReview | 'locked' | null> {
   const latest = await readLatest(deps, choice.weekId, null);
-  if (!latest) return null;
+  if (!latest || latest === 'locked') return latest;
   return reviewLatest(deps, latest, choice, dinnerOf(latest.plan, choice.day));
 }
 
@@ -201,7 +209,7 @@ async function approveOnce(
 
   const latest = await readLatest(deps, weekId, review.listId);
   if (switched()) return { status: 'account-changed' };
-  if (!latest) return { status: 'unconfirmed' };
+  if (!latest || latest === 'locked') return { status: 'unconfirmed' };
 
   const dinner = dinnerOf(latest.plan, day);
   // Already there: an earlier attempt worked after all, or another tab did it.
