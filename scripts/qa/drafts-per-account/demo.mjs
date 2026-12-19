@@ -8,6 +8,7 @@
 // Two accounts made for the run, held by a pretend extension. Every relay and API
 // is faked, so nothing is published.
 import { finalizeEvent, generateSecretKey, getPublicKey, nip19, nip44 } from 'nostr-tools';
+import { goTo } from '../lib/goTo.mjs';
 
 const playwright = await import(process.env.PLAYWRIGHT_MODULE || 'playwright');
 const BASE = process.env.QA_URL || 'http://127.0.0.1:4173';
@@ -89,7 +90,7 @@ const uploaded = (d, who) =>
 /** Open `path` with the extension, and the saved session, switched to `who`. */
 async function openAs(d, who, path, storage = {}) {
   await d.page.waitForLoadState();
-  await d.page.goto(`${BASE}/qa-blank`);
+  await goTo(d.page, `${BASE}/qa-blank`);
   await d.page.evaluate(
     ([pubkey, extra]) => {
       localStorage.setItem('qa_account', pubkey);
@@ -99,7 +100,7 @@ async function openAs(d, who, path, storage = {}) {
     },
     [who.pubkey, storage]
   );
-  await d.page.goto(`${BASE}${path}`);
+  await goTo(d.page, `${BASE}${path}`);
 }
 
 /** Go to `path` inside the running app, with no reload. */
@@ -500,7 +501,7 @@ for (const kind of ['recipe', 'article'])
       await until(() => uploaded(d, alice).some((t) => t.includes('Alice secret')), 'an upload');
       const id = d.uploads[0].tags.find((t) => t[0] === 'd')[1];
       // As this browser was before: one list, with no author.
-      await page.goto(`${BASE}/qa-blank`);
+      await goTo(page, `${BASE}/qa-blank`);
       await page.evaluate(
         ([base, pubkey]) => {
           localStorage.setItem(base, localStorage.getItem(`${base}:${pubkey}`));

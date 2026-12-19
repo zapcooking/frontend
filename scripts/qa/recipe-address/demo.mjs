@@ -7,6 +7,7 @@
 //
 // Two cooks made for the run. Every relay and API is faked, so nothing is published.
 import { finalizeEvent, generateSecretKey, getPublicKey, nip19 } from 'nostr-tools';
+import { goTo } from '../lib/goTo.mjs';
 
 const playwright = await import(process.env.PLAYWRIGHT_MODULE || 'playwright');
 const BASE = process.env.QA_URL || 'http://127.0.0.1:4173';
@@ -141,12 +142,12 @@ const draft = (id, title, extra = {}) => ({
 });
 /** Open these drafts' first one in the editor. */
 async function openDraft(d, ...list) {
-  await d.page.goto(`${BASE}/qa-blank`);
+  await goTo(d.page, `${BASE}/qa-blank`);
   await d.page.evaluate(
     ([key, value]) => localStorage.setItem(key, value),
     [draftKey, JSON.stringify(list)]
   );
-  await d.page.goto(`${BASE}/create?draft=${list[0].id}`);
+  await goTo(d.page, `${BASE}/create?draft=${list[0].id}`);
   await titled(d, list[0].title);
 }
 const titleBox = (d) => d.page.getByPlaceholder('Title', { exact: true });
@@ -180,7 +181,7 @@ const categories = (d, title) => {
   return rest.sort();
 };
 async function edit(d, recipe) {
-  await d.page.goto(`${BASE}/recipe/${link(recipe)}`);
+  await goTo(d.page, `${BASE}/recipe/${link(recipe)}`);
   await d.page
     .getByRole('heading', { name: tag(recipe, 'title'), exact: true })
     .first()
@@ -214,7 +215,7 @@ const soup = published(alice, 'soup', 'Soup', 'soup');
 /** The same draft in another tab. */
 async function openTab(d, id, title) {
   const tab = { ...d, page: await d.context.newPage() };
-  await tab.page.goto(`${BASE}/create?draft=${id}`);
+  await goTo(tab.page, `${BASE}/create?draft=${id}`);
   await titled(tab, title);
   return tab;
 }
@@ -301,7 +302,7 @@ const steps = [
     "forking another cook's recipe leaves mine with the same address alone",
     [soup, published(bob, 'soup', 'Bob Soup', 'soup')],
     async (d) => {
-      await d.page.goto(`${BASE}/fork/${link(d.recipes[1])}`);
+      await goTo(d.page, `${BASE}/fork/${link(d.recipes[1])}`);
       await titled(d, 'Bob Soup');
       await publishFork(d);
       equal(titles(d), ['Bob Soup', 'Soup'], 'recipes');
@@ -312,7 +313,7 @@ const steps = [
     'forking my own recipe replaces it',
     [soup],
     async (d) => {
-      await d.page.goto(`${BASE}/fork/${link(soup)}`);
+      await goTo(d.page, `${BASE}/fork/${link(soup)}`);
       await titled(d, 'Soup');
       await titleBox(d).fill('Leek Soup');
       await publishFork(d);
@@ -323,7 +324,7 @@ const steps = [
     'a # in a step: the recipe page shows every step',
     [folds],
     async (d) => {
-      await d.page.goto(`${BASE}/recipe/${link(folds)}`);
+      await goTo(d.page, `${BASE}/recipe/${link(folds)}`);
       for (const step of HASH_STEPS)
         await d.page.getByText(step, { exact: true }).first().waitFor();
     }
@@ -344,7 +345,7 @@ const steps = [
     'a # in a step: the fork page keeps every step',
     [folds],
     async (d) => {
-      await d.page.goto(`${BASE}/fork/${link(folds)}`);
+      await goTo(d.page, `${BASE}/fork/${link(folds)}`);
       await titled(d, 'Folds');
       await titleBox(d).fill('New Folds');
       await publishFork(d);
@@ -362,7 +363,7 @@ const steps = [
         await publish(d);
         await done(d);
       } else {
-        await d.page.goto(`${BASE}/fork/${link(twoLists)}`);
+        await goTo(d.page, `${BASE}/fork/${link(twoLists)}`);
         await titled(d, 'Two Lists');
         await titleBox(d).fill('New Lists');
         await publishFork(d);
@@ -486,7 +487,7 @@ const steps = [
         tags: ['Vegan'],
         imageUrls: ['https://image.example/cake.jpg']
       };
-      await d.page.goto(`${BASE}/qa-blank`);
+      await goTo(d.page, `${BASE}/qa-blank`);
       await d.page.evaluate(
         (r) =>
           sessionStorage.setItem(
@@ -496,7 +497,7 @@ const steps = [
         recipe
       );
       const go = () => d.page.getByRole('button', { name: /publish/i }).first();
-      await d.page.goto(`${BASE}/souschef`);
+      await goTo(d.page, `${BASE}/souschef`);
       d.refusing = true;
       await go().click();
       await waiting(d);
