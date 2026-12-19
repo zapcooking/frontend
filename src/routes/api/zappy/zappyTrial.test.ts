@@ -188,6 +188,7 @@ describe('limits on free messages from many accounts', () => {
   });
 
   it('the whole site stops at its daily limit, whatever the address', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
     await sentToday(FREE_MESSAGES_A_DAY - 2);
     const all = await many(6, () => {
       address = `203.0.113.${n + 10}`;
@@ -195,6 +196,14 @@ describe('limits on free messages from many accounts', () => {
     });
     expect(ok(all)).toBe(2);
     expect(fetcher).toHaveBeenCalledTimes(2);
+    // Logged so we notice, with nothing about who asked.
+    const line = "[Cheffy] the site's 1000 free messages for today are used up";
+    expect(warn.mock.calls).toEqual(Array(4).fill([line]));
+    warn.mockClear();
+    db.exec("DELETE FROM rate_counts WHERE key LIKE 'cheffy-free-all:%'");
+    address = '203.0.113.99';
+    expect(ok(await many(40))).toBe(FREE_MESSAGES_PER_ADDRESS.perHour);
+    expect(warn).not.toHaveBeenCalled();
   });
 
   it('a refused message is not used up', async () => {

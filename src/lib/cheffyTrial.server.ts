@@ -83,13 +83,20 @@ export const FREE_MESSAGES_A_DAY = 1000;
  * messages each doesn't limit a script. null: go ahead.
  */
 export async function countFreeMessage(db: TrialDatabase, ip: string) {
-  return (
-    (await countRequest(db, { ip, scope: 'cheffy-free', ...FREE_MESSAGES_PER_ADDRESS })) ??
-    (await countRequest(db, {
-      ip: 'everyone',
-      scope: 'cheffy-free-all',
-      perHour: FREE_MESSAGES_A_DAY,
-      perDay: FREE_MESSAGES_A_DAY
-    }))
-  );
+  const refused = await countRequest(db, {
+    ip,
+    scope: 'cheffy-free',
+    ...FREE_MESSAGES_PER_ADDRESS
+  });
+  if (refused) return refused;
+  const site = await countRequest(db, {
+    ip: 'everyone',
+    scope: 'cheffy-free-all',
+    perHour: FREE_MESSAGES_A_DAY,
+    perDay: FREE_MESSAGES_A_DAY
+  });
+  if (site && site !== 'unavailable') {
+    console.warn(`[Cheffy] the site's ${FREE_MESSAGES_A_DAY} free messages for today are used up`);
+  }
+  return site;
 }
