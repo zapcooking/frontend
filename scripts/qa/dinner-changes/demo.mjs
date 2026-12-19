@@ -673,8 +673,9 @@ if (FLAG_OFF) {
     check(wide <= 1, `sideways by ${wide}px`);
   });
 
-  // A simulated NIP-07 extension. The key stays in this process, and the extension appears a moment
-  // after the page starts, as real ones do. Signing in goes through the real sign-in screen.
+  // A simulated NIP-07 extension. The key stays in this process, and signing in goes through the real
+  // sign-in screen. The extension is there from the start: on a cold load, the planner doesn't wait
+  // for one that appears later, and shows "Couldn't unlock this week's plan" until Retry.
   const used = { signEvent: 0, encrypt: 0, decrypt: 0 };
   let declineSigning = false;
   const extension = await phone();
@@ -690,17 +691,15 @@ if (FLAG_OFF) {
       if (peer !== pk) throw new Error('QA: not this account');
       return window.__qaExtension(what, text);
     };
-    setTimeout(() => {
-      window.nostr = {
-        getPublicKey: async () => pk,
-        signEvent: async ({ kind, created_at, tags, content }) =>
-          window.__qaExtension('signEvent', { kind, created_at, tags, content }),
-        nip44: {
-          encrypt: async (peer, text) => ask('encrypt', peer, text),
-          decrypt: async (peer, text) => ask('decrypt', peer, text)
-        }
-      };
-    }, 500);
+    window.nostr = {
+      getPublicKey: async () => pk,
+      signEvent: async ({ kind, created_at, tags, content }) =>
+        window.__qaExtension('signEvent', { kind, created_at, tags, content }),
+      nip44: {
+        encrypt: async (peer, text) => ask('encrypt', peer, text),
+        decrypt: async (peer, text) => ask('decrypt', peer, text)
+      }
+    };
   }, mePk);
   page = await newPage(extension);
   modal = page.getByTestId('dinner-change');
