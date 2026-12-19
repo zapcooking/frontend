@@ -23,12 +23,14 @@
 
 import { writable, derived, get } from 'svelte/store';
 import { browser } from '$app/environment';
+import { askAgain } from '$lib/askAgain';
 import { userPublickey } from '$lib/nostr';
 import {
   fetchMealPlans,
   saveMealPlan,
   deleteMealPlan,
-  type MealPlanFetchResult
+  type MealPlanFetchResult,
+  type WeekTap
 } from '$lib/services/plannerService';
 import {
   createEmptyMealPlan,
@@ -157,7 +159,7 @@ function createPlannerStore() {
   }
 
   /** Fetch the given weeks in one multi-#d call, skipping loaded ones. */
-  async function loadWeeks(weekIds: string[], force = false): Promise<void> {
+  async function loadWeeks(weekIds: string[], force = false, tap?: WeekTap): Promise<void> {
     const state = get({ subscribe });
     const targets = weekIds
       .filter((w) => {
@@ -174,7 +176,7 @@ function createPlannerStore() {
     const startedIn = generation;
     update((s) => ({ ...s, loading: true }));
     const before = new Map(targets.map((w) => [w, tracker.adoptions(w)]));
-    const results = await fetchMealPlans(targets).catch((error) => {
+    const results = await fetchMealPlans(targets, tap).catch((error) => {
       console.error('[PlannerStore] Failed to load weeks:', error);
       return new Map<string, MealPlanFetchResult>(
         targets.map((w) => [w, { status: 'unavailable', weekId: w }])
@@ -322,6 +324,14 @@ function createPlannerStore() {
       // of racing them (see the dirty-week guard in loadWeeks).
       await flushPendingSaves();
       await loadWeeks(neighborhood(get({ subscribe }).currentWeekId), true);
+    },
+
+    /** The cook tapped Retry: refresh, and let their signer be asked again about this week. */
+    async retry(): Promise<void> {
+      if (!browser || !get(userPublickey)) return;
+      const tap = { again: askAgain(), weekId: get({ subscribe }).currentWeekId };
+      await flushPendingSaves();
+      await loadWeeks(neighborhood(tap.weekId), true, tap);
     },
 
     /** Navigate to a week; loads it (+ neighbors) unless already loaded. */

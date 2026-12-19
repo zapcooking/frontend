@@ -24,8 +24,10 @@ import {
   encrypt,
   decrypt,
   detectEncryptionMethod,
+  type DecryptOptions,
   type EncryptionMethod
 } from '$lib/encryptionService';
+import type { AskAgain } from '$lib/askAgain';
 import { whenExtensionRestored } from '$lib/extensionRestore';
 import { getOutboxRelays } from '$lib/relayListCache';
 import { readOwnRecords } from '$lib/services/ownRecords';
@@ -59,6 +61,12 @@ export type MealPlanFetchResult =
   /** Not found, but not enough relays answered to know. Never treat this as an empty week. */
   | { status: 'unavailable'; weekId: string; event?: undefined };
 
+/** The cook tapped "Retry", so the signer may be asked again about the week on screen. */
+export interface WeekTap {
+  again: AskAgain;
+  weekId: string;
+}
+
 /**
  * Fetch and decrypt meal plans for a set of week ids.
  *
@@ -66,7 +74,10 @@ export type MealPlanFetchResult =
  * plan exists for that week; a present key is a decrypted plan, an explicit
  * decrypt failure, or a week that couldn't be read.
  */
-export async function fetchMealPlans(weekIds: string[]): Promise<Map<string, MealPlanFetchResult>> {
+export async function fetchMealPlans(
+  weekIds: string[],
+  tap?: WeekTap
+): Promise<Map<string, MealPlanFetchResult>> {
   const results = new Map<string, MealPlanFetchResult>();
 
   if (!browser || weekIds.length === 0) {
@@ -95,11 +106,20 @@ export async function fetchMealPlans(weekIds: string[]): Promise<Map<string, Mea
   const { events, complete } = await readOwnRecords(ndkInstance, pubkey, MEALPLAN_KIND, {
     dTags: weekIds.map(dTagForWeek)
   });
+  const found = new Map<string, NDKEvent>();
   for (const event of events) {
     const dTag = event.tags.find((t) => t[0] === 'd')?.[1];
     const weekId = dTag ? weekIdFromDTag(dTag) : null;
-    if (!weekId || !weekIds.includes(weekId)) continue;
-    results.set(weekId, await decryptMealPlanEvent(weekId, event, pubkey));
+    if (weekId && weekIds.includes(weekId)) found.set(weekId, event);
+  }
+  const read = async (weekId: string, options?: DecryptOptions) => {
+    const event = found.get(weekId);
+    if (event) results.set(weekId, await decryptMealPlanEvent(weekId, event, pubkey, options));
+  };
+  // The week the cook is waiting for goes first.
+  if (tap) await read(tap.weekId, { again: tap.again });
+  for (const weekId of found.keys()) {
+    if (!results.has(weekId)) await read(weekId, tap && { alongside: tap.again });
   }
   return complete ? results : unavailable();
 }
@@ -113,7 +133,8 @@ export async function fetchMealPlan(weekId: string): Promise<MealPlanFetchResult
 async function decryptMealPlanEvent(
   weekId: string,
   event: NDKEvent,
-  pubkey: string
+  pubkey: string,
+  options?: DecryptOptions
 ): Promise<MealPlanFetchResult> {
   if (!event.content) {
     return { status: 'decrypt-failed', weekId, event, error: 'Event missing content' };
@@ -122,7 +143,7 @@ async function decryptMealPlanEvent(
   try {
     const method = detectEncryptionMethod(event.content);
     await whenExtensionRestored();
-    const plaintext = await decrypt(pubkey, event.content, method);
+    const plaintext = await decrypt(pubkey, event.content, method, options);
     const payload = JSON.parse(plaintext);
 
     const validated = validateMealPlanPayload(payload, weekId);
@@ -160,7 +181,10 @@ export type CurrentMealPlan =
   | { status: 'unconfirmed' };
 
 /** The week's current version, straight from relays, for checking before a save. */
-export async function readCurrentMealPlan(weekId: string): Promise<CurrentMealPlan> {
+export async function readCurrentMealPlan(
+  weekId: string,
+  again?: AskAgain
+): Promise<CurrentMealPlan> {
   const pubkey = get(userPublickey);
   const ndkInstance = get(ndk);
   if (!browser || !pubkey || !ndkInstance) return { status: 'unconfirmed' };
@@ -169,7 +193,7 @@ export async function readCurrentMealPlan(weekId: string): Promise<CurrentMealPl
   const read = await readCurrent(ndkInstance, pubkey, { kinds: [MEALPLAN_KIND], '#d': [dTag] });
   const event = read.status === 'confirmed' ? read.events.get(dTag) : undefined;
   if (!event) return { status: 'unconfirmed' };
-  const result = await decryptMealPlanEvent(weekId, event, pubkey);
+  const result = await decryptMealPlanEvent(weekId, event, pubkey, { again });
   if (result.status !== 'ok' || result.readOnly) return { status: 'unconfirmed' };
   return { status: 'ok', plan: result.plan, createdAt: event.created_at ?? 0 };
 }

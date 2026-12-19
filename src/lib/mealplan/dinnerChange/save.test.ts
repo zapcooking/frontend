@@ -97,6 +97,7 @@ const { plannerStore } = await import('$lib/stores/plannerStore');
 const { groceryStore, LockedListError } = await import('$lib/stores/groceryStore');
 const { dinnerChangesFlag } = await import('./flag');
 const { dinnerChangeDeps } = await import('./deps');
+const { askAgain } = await import('$lib/askAgain');
 const { approve, openReview } = await import('./save');
 const { rowsOnAtStart, carryChoices } = await import('./review');
 const { progressAfter, resultText, rowText, stayingText } = await import('./copy');
@@ -642,9 +643,8 @@ describe('checking before saving', () => {
     await start(plan(), null);
     lockAnother();
     for (let i = 0; i < 2; i++) {
-      expect(await openReview(deps, choice())).toBe('locked');
+      expect(await openReview(i ? dinnerChangeDeps(askAgain()) : deps, choice())).toBe('locked');
       expect(get(groceryStore).canSkipLocked).toBe(i > 0);
-      groceryStore.noticedLocked();
     }
     groceryStore.continueWithoutLocked('dinner', WEEK);
     const review = await open();
@@ -663,8 +663,7 @@ describe('checking before saving', () => {
     await start(plan(), null);
     lockAnother();
     for (let i = 0; i < 2; i++) {
-      await openReview(deps, choice());
-      groceryStore.noticedLocked();
+      await openReview(i ? dinnerChangeDeps(askAgain()) : deps, choice());
     }
     groceryStore.continueWithoutLocked('dinner', WEEK);
     const review = await open();

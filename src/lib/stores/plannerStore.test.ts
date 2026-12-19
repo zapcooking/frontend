@@ -77,6 +77,18 @@ describe('prefetch batching and no-refetch', () => {
     expect(fetchMealPlans).not.toHaveBeenCalled();
   });
 
+  it('only Retry lets the signer be asked again', async () => {
+    await plannerStore.goToWeek(W29);
+    await plannerStore.refresh();
+    expect(fetchMealPlans.mock.calls.map((call: unknown[]) => call[1])).toEqual([
+      undefined,
+      undefined
+    ]);
+    await plannerStore.retry();
+    expect(fetchMealPlans.mock.calls[2][1]).toMatchObject({ weekId: W29 });
+    expect(fetchMealPlans.mock.calls[2][1]?.again).toBeTruthy();
+  });
+
   it('refresh() force-refetches the neighborhood', async () => {
     await plannerStore.goToWeek(W29);
     fetchMealPlans.mockClear();

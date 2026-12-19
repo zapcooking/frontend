@@ -15,6 +15,7 @@
   import { parseCoordinate } from '$lib/coordinate';
   import { plannerStore } from '$lib/stores/plannerStore';
   import { groceryStore, LockedListError } from '$lib/stores/groceryStore';
+  import { askAgain, type AskAgain } from '$lib/askAgain';
   import GroceryLockedNotice from '../grocery/GroceryLockedNotice.svelte';
   import { pantryStore, pantryItems, pantryInitialized } from '$lib/stores/pantryStore';
   import { activeKitchenProfile } from '$lib/stores/kitchenProfile';
@@ -360,14 +361,15 @@
   }
 
   // ── Approval 2: groceries ─────────────────────────────────────
-  async function previewGroceries() {
+  /** `again`: the cook tapped Try again about a locked list. */
+  async function previewGroceries(again?: AskAgain) {
     if (!settings || meals.length === 0) return;
     groceryLoading = true;
     groceryStatus = null;
     groceryLocked = false;
     try {
       // Without every list, this week's could be missed and made twice.
-      await groceryStore.readyForWeek(settings.weekId);
+      await groceryStore.readyForWeek(settings.weekId, again);
       if (!get(pantryInitialized)) await pantryStore.load();
       const lines = await loadRecipeLinesByATag([...new Set(meals.map((m) => m.a))]);
       const built = draftGroceryRows(meals, lines, currentPlan(settings.weekId), settings.servings?.value ?? null);
@@ -726,7 +728,7 @@
             weekId={settings.weekId}
             action="new-list"
             disabled={groceryLoading}
-            on:continue={previewGroceries}
+            on:continue={() => previewGroceries()}
           />
         {/if}
         {#if groceryStatus}<p class="text-sm" role="status" style="color: var(--color-text-primary);">{groceryStatus}</p>{/if}
@@ -734,8 +736,8 @@
           <div>
             <button type="button" class="px-4 py-2 rounded-full text-sm font-medium border disabled:opacity-50"
               style="border-color: var(--color-input-border); color: var(--color-text-primary);"
-              disabled={meals.length === 0 || groceryLoading} on:click={previewGroceries}>
-              {groceryLoading ? 'Working it out…' : 'Review grocery additions'}
+              disabled={meals.length === 0 || groceryLoading} on:click={() => previewGroceries(groceryLocked ? askAgain() : undefined)}>
+              {groceryLoading ? 'Working it out…' : groceryLocked ? 'Try again' : 'Review grocery additions'}
             </button>
           </div>
         {:else}
