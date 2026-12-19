@@ -260,7 +260,7 @@ export async function resolveReadsOgMeta(
   let meta: RecipeOgMeta = FALLBACK_ARTICLE_OG;
   try {
     if (shouldHideOg(slug, null, lists)) return meta;
-    const event = await fetchRecipeEventForOg(slug, { ownRelay: false });
+    const event = await fetchRecipeEventForOg(slug);
     if (event && !shouldHideOg(slug, event, lists)) meta = getRecipeOgMeta(event);
   } catch {
     /* keep fallback meta */
