@@ -456,4 +456,22 @@ describe('a week that did not load', () => {
     await load;
     expect(get(plannerStore).weeks).toEqual({});
   });
+
+  it('a save waiting on the signer is refused for, and unseen by, the next account', async () => {
+    plannerStore.init();
+    fetchMealPlans.mockResolvedValueOnce(new Map([[W29, loaded(W29)]]) as any);
+    await plannerStore.goToWeek(W29);
+    let refuse!: (error: Error) => void;
+    saveMealPlan.mockReturnValueOnce(new Promise((_, reject) => (refuse = reject)));
+    plannerStore.setSlot(W29, 'tue', 'dinner', TACOS);
+    const save = plannerStore.saveNow();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(saveMealPlan.mock.calls[0][1]).toEqual({ pubkey: 'a'.repeat(64), after: undefined });
+
+    mockPubkey.set('b'.repeat(64));
+    refuse(new Error('The signed-in account changed'));
+    await save;
+    expect(get(plannerStore)).toMatchObject({ weeks: {}, error: null, saving: false });
+    expect(saveMealPlan).toHaveBeenCalledTimes(1);
+  });
 });

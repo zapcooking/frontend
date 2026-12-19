@@ -106,6 +106,9 @@ function createPlannerStore() {
       return;
     }
 
+    const startedIn = generation;
+    // Weeks are cleared when the account changes, so these belong to this one.
+    const pubkey = get(userPublickey);
     pendingSaves.add(weekId);
     update((s) => ({ ...s, saving: true }));
 
@@ -115,23 +118,24 @@ function createPlannerStore() {
       if (weekState?.status === 'ok' && !weekState.readOnly) {
         await tracker.run(weekId, async () => {
           // With Dinner changes on, a save is always dated after the version it replaces.
-          const event = get(dinnerChangesFlag)
-            ? await saveMealPlan(weekState.plan, { after: tracker.version(weekId) })
-            : await saveMealPlan(weekState.plan);
+          const after = get(dinnerChangesFlag) ? tracker.version(weekId) : undefined;
+          const event = await saveMealPlan(weekState.plan, { pubkey, after });
           return event?.created_at;
         });
+        if (startedIn !== generation) return;
         update((s) => ({ ...s, lastSaved: Date.now(), error: null }));
         console.log('[PlannerStore] Week saved:', weekId);
       }
     } catch (error) {
       console.error('[PlannerStore] Failed to save week:', error);
+      if (startedIn !== generation) return;
       update((s) => ({
         ...s,
         error: error instanceof Error ? error.message : 'Failed to save meal plan'
       }));
     } finally {
-      pendingSaves.delete(weekId);
-      if (pendingSaves.size === 0) {
+      if (startedIn === generation) pendingSaves.delete(weekId);
+      if (startedIn === generation && pendingSaves.size === 0) {
         update((s) => ({ ...s, saving: false }));
       }
     }

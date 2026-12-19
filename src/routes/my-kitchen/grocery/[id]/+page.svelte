@@ -129,10 +129,12 @@
   }
 
   let retryingUnresolved = false;
+  let retryUnresolvedFailed = false;
 
   async function retryUnresolvedRecipes() {
     if (!list?.sourceWeekId || !list.unresolvedRecipes?.length || retryingUnresolved) return;
     retryingUnresolved = true;
+    retryUnresolvedFailed = false;
     try {
       const result = await generateWeekGrocerySnapshot(list.sourceWeekId);
       if (result) {
@@ -141,6 +143,7 @@
       }
     } catch (error) {
       console.error('[Grocery] Failed to retry unresolved recipes', error);
+      retryUnresolvedFailed = true;
     } finally {
       retryingUnresolved = false;
     }
@@ -338,6 +341,11 @@
             {list.unresolvedRecipes.length === 1 ? 'recipe' : 'recipes'}
             couldn't be loaded while building this grocery list.
           </p>
+          {#if retryUnresolvedFailed}
+            <p class="text-xs text-red-500 mt-1" role="alert">
+              That didn't work. Check your connection and try again.
+            </p>
+          {/if}
         </div>
         <button
           type="button"
