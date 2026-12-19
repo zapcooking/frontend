@@ -76,317 +76,311 @@ const MAX_HISTORY_MESSAGE_CHARS = 4000;
 const EXPERIENCE_MAX_HISTORY = 6;
 const EXPERIENCE_MAX_TOKENS = 700;
 
-export const POST: RequestHandler = finishAfterLeaving(
-  async ({ request, platform, getClientAddress }) => {
-    let reservation: { db: TrialDatabase; pubkey: string; requestId: string } | null = null;
-    let completed = false;
-    let askedAi = false;
-    try {
-      // AI configured and switched on? (Was: OPENAI_API_KEY present.)
-      const ai = createAiClient(platform);
-      const unavailable = ai.check('cheffy-chat');
-      if (unavailable) {
-        return json(
-          { ok: false, error: 'Cheffy is temporarily unavailable. Please try again later.' },
-          { status: unavailable.category === 'disabled' ? 503 : 500 }
-        );
-      }
-
-      // Read the body ONCE as bytes: NIP-98 hashes the exact payload, and
-      // request.json() here would consume the stream before verifyNip98 sees
-      // it. Same pattern as /api/zappy/scan.
-      let bodyBytes: Uint8Array;
-      try {
-        bodyBytes = new Uint8Array(await request.arrayBuffer());
-      } catch {
-        return json({ ok: false, error: 'Invalid request body' }, { status: 400 });
-      }
-
-      let body: any;
-      try {
-        body = JSON.parse(new TextDecoder().decode(bodyBytes));
-      } catch {
-        return json({ ok: false, error: 'Invalid request body' }, { status: 400 });
-      }
-
-      const { prompt, mode = 'prompt' } = body;
-      const isExperience = body.experience === true;
-
-      // Every trial belongs to a verified account. Body identity is ignored.
-      const verification = await verifyNip98(request, { bodyBytes });
-      if (!verification.ok) {
-        return json(
-          { ok: false, code: 'SIGN_IN_REQUIRED', error: 'Sign in to try Cheffy.' },
-          { status: 401 }
-        );
-      }
-      const authPubkey = verification.pubkey;
-
-      // Validate mode. "chat" and "prompt" are aliases for the
-      // conversational path; "prompt" is kept for any older callers.
-      const supportedModes = ['prompt', 'chat', 'hungry', 'format'];
-      if (!supportedModes.includes(mode)) {
-        return json({ ok: false, error: 'Invalid mode' }, { status: 400 });
-      }
-
-      const isFormatMode = mode === 'format';
-      const isHungry = mode === 'hungry';
-
-      // Validate request (hungry supplies its own prompt server-side)
-      if (!isHungry && (!prompt || typeof prompt !== 'string')) {
-        return json(
-          { ok: false, error: isFormatMode ? 'Recipe text is required' : 'Message is required' },
-          { status: 400 }
-        );
-      }
-
-      let experienceGranted = false;
-      const MEMBERSHIP_ENABLED = platform?.env?.MEMBERSHIP_ENABLED || env.MEMBERSHIP_ENABLED;
-      const API_SECRET = platform?.env?.RELAY_API_SECRET || env.RELAY_API_SECRET;
-      if (MEMBERSHIP_ENABLED?.toLowerCase() !== 'true' || !API_SECRET) {
-        return json(
-          { ok: false, error: 'Cheffy access could not be checked. Please try again later.' },
-          { status: 503 }
-        );
-      }
-      // The boolean helper treats an outage as false; use the tri-state result
-      // so unknown membership cannot consume samples or grant paid access.
-      const membership = await checkMembership(authPubkey, API_SECRET);
-      if (membership.state === 'unknown') {
-        return json(
-          { ok: false, error: 'Cheffy access could not be checked. Please try again later.' },
-          { status: 503 }
-        );
-      }
-      if (membership.state !== 'active') {
-        if (!isExperience || !['chat', 'prompt', 'hungry'].includes(mode)) {
-          return json(
-            {
-              ok: false,
-              error: 'Cheffy is available to Cook+ members. Try your free text messages first.'
-            },
-            { status: 403 }
-          );
-        }
-        if (!validTrialRequestId(body.trialRequestId)) {
-          return json({ ok: false, error: 'Refresh and try your message again.' }, { status: 400 });
-        }
-        experienceGranted = true;
-      }
-
-      // Limit prompt length. Experience previews are capped tighter; format
-      // mode allows longer input for pasted recipes.
-      const maxPromptLength = experienceGranted
-        ? CHEFFY_TRIAL_PROMPT_CHARS
-        : isFormatMode
-          ? 10000
-          : 2000;
-      if (prompt && prompt.length > maxPromptLength) {
-        return json(
-          { ok: false, error: `Input is too long (max ${maxPromptLength} characters)` },
-          { status: 400 }
-        );
-      }
-
-      // Sanitize optional conversation history (ignored for format mode).
-      // The preview keeps a short window so Cheffy can follow the chat.
-      let history: { role: 'user' | 'assistant'; content: string }[] = [];
-      if (!isFormatMode && Array.isArray(body.messages)) {
-        const turnLimit = experienceGranted ? EXPERIENCE_MAX_HISTORY : MAX_HISTORY_TURNS;
-        history = body.messages
-          .filter(
-            (m: any) =>
-              m &&
-              (m.role === 'user' || m.role === 'assistant') &&
-              typeof m.content === 'string' &&
-              m.content.trim().length > 0
-          )
-          .slice(-turnLimit)
-          .map((m: any) => ({
-            role: m.role,
-            content: String(m.content).slice(0, MAX_HISTORY_MESSAGE_CHARS)
-          }));
-      }
-
-      // Determine the user prompt and system instruction based on mode
-      const userPrompt = isHungry
-        ? HUNGRY_PROMPT
-        : isFormatMode
-          ? `Please reformat this recipe:\n\n${prompt}`
-          : prompt;
-      const systemInstruction = isFormatMode ? FORMAT_SYSTEM_INSTRUCTION : SYSTEM_INSTRUCTION;
-
-      // Cooking preferences beta: a strictly validated, structured note the
-      // client attaches only when the cook turned it on. Off with the flag.
-      // Same flag the root layout reads (a plain var in wrangler.jsonc).
-      const kitchenProfile =
-        !isFormatMode && publicEnv.PUBLIC_KITCHEN_PROFILE_ENABLED === 'true'
-          ? parseCheffyProfilePayload(body.kitchenProfile)
-          : null;
-
-      // Assemble messages: system + prior turns + this turn.
-      const messages: AiMessage[] = [
-        { role: 'system', content: systemInstruction },
-        ...(kitchenProfile
-          ? [{ role: 'system' as const, content: cheffyProfileSystemNote(kitchenProfile) }]
-          : []),
-        ...history,
-        { role: 'user', content: userPrompt }
-      ];
-
-      if (experienceGranted) {
-        const db = platform?.env?.SCHEDULER_DB;
-        if (!db)
-          return json(
-            {
-              ok: false,
-              error: 'Free samples are temporarily unavailable. Please try again later.'
-            },
-            { status: 503 }
-          );
-        let result: Awaited<ReturnType<typeof reserveTrial>>;
-        try {
-          result = await reserveTrial(db, authPubkey, body.trialRequestId);
-        } catch {
-          return json(
-            {
-              ok: false,
-              error: 'Free samples are temporarily unavailable. Please try again later.'
-            },
-            { status: 503 }
-          );
-        }
-        if (result === 'exhausted') {
-          return json(
-            {
-              ok: false,
-              code: 'CHEFFY_EXPERIENCE_USED',
-              error:
-                'You have used your three free messages. Join Cook+ to keep cooking with Cheffy.',
-              trial: { remaining: 0, limit: CHEFFY_TRIAL_LIMIT }
-            },
-            { status: 429 }
-          );
-        }
-        if (result !== 'reserved') {
-          return json(
-            {
-              ok: false,
-              code: result === 'pending' ? 'TRIAL_REQUEST_IN_PROGRESS' : 'TRIAL_REQUEST_COMPLETED',
-              error:
-                result === 'pending'
-                  ? 'That message is still being answered. Please wait before trying again.'
-                  : 'That message was already answered. Start a new message to continue.'
-            },
-            { status: 409 }
-          );
-        }
-        reservation = { db, pubkey: authPubkey, requestId: body.trialRequestId };
-
-        // Counted after reserving, so a fourth message or a repeat doesn't use up the
-        // address's limit. A refusal gives the sample back (the finally block).
-        let ip = '127.0.0.1';
-        try {
-          ip = getClientAddress();
-        } catch {
-          // Local dev / missing CF headers.
-        }
-        const refused = await countFreeMessage(db, ip);
-        if (refused === 'unavailable') {
-          return json(
-            {
-              ok: false,
-              code: 'TRY_AGAIN',
-              error: "Cheffy can't take that on right now. Please try again shortly."
-            },
-            { status: 503 }
-          );
-        }
-        if (refused) {
-          return json(
-            {
-              ok: false,
-              code: 'RATE_LIMITED',
-              error:
-                refused.scope === 'per-hour'
-                  ? 'Cheffy is getting a lot of free messages right now. Please try again in an hour.'
-                  : "Cheffy's free messages are used up for today. Please try again tomorrow.",
-              retryAfter: refused.retryAfter
-            },
-            { status: 429 }
-          );
-        }
-      }
-
-      // One provider call (45s feature timeout, no retry). A failure here
-      // leaves `completed` false, so the finally block releases any trial
-      // reservation — a failed or timed-out reply never spends a sample.
-      // `request.signal`: if the client disconnects mid-inference the
-      // provider call is aborted and the result is `cancelled`, so the
-      // trial reservation is released below, a few times a day. (Fires on Cloudflare
-      // because of enable_request_signal; see docs/ai/architecture.md.)
-      askedAi = true;
-      const result = await ai.generate({
-        feature: 'cheffy-chat',
-        signal: request.signal,
-        messages,
-        // Previews stay useful but intentionally lighter than full depth.
-        maxOutputTokens: experienceGranted ? EXPERIENCE_MAX_TOKENS : 2048,
-        temperature: isFormatMode ? 0.3 : 0.8
-      });
-
-      if (!result.ok && result.error.category !== 'empty_response') {
-        return json(
-          { ok: false, error: 'Cheffy could not finish that one. Please try again.' },
-          { status: 500 }
-        );
-      }
-
-      const output = result.ok ? result.text : '';
-
-      if (!output.trim()) {
-        return json(
-          { ok: false, error: 'Cheffy went quiet for a second. Please try again.' },
-          { status: 500 }
-        );
-      }
-
-      // Gone before we could answer: don't spend a sample on a reply nobody
-      // receives. `completed` stays false, so `finally` releases it.
-      if (request.signal.aborted) {
-        return json({ ok: false, error: 'Request cancelled.' }, { status: 499 });
-      }
-
-      let trial: { remaining: number; limit: number } | undefined;
-      if (reservation) {
-        const remaining = await finishTrial(
-          reservation.db,
-          reservation.pubkey,
-          reservation.requestId
-        );
-        completed = true;
-        trial = { remaining, limit: CHEFFY_TRIAL_LIMIT };
-      }
+const reply: RequestHandler = async ({ request, platform, getClientAddress }) => {
+  let reservation: { db: TrialDatabase; pubkey: string; requestId: string } | null = null;
+  let completed = false;
+  let askedAi = false;
+  try {
+    // AI configured and switched on? (Was: OPENAI_API_KEY present.)
+    const ai = createAiClient(platform);
+    const unavailable = ai.check('cheffy-chat');
+    if (unavailable) {
       return json(
-        { ok: true, output: output.trim(), ...(trial ? { trial } : {}) },
-        { headers: { 'cache-control': 'private, no-store' } }
+        { ok: false, error: 'Cheffy is temporarily unavailable. Please try again later.' },
+        { status: unavailable.category === 'disabled' ? 503 : 500 }
       );
-    } catch (error: any) {
-      console.error('[Cheffy] Error:', safeErrorSummary(error));
+    }
+
+    // Read the body ONCE as bytes: NIP-98 hashes the exact payload, and
+    // request.json() here would consume the stream before verifyNip98 sees
+    // it. Same pattern as /api/zappy/scan.
+    let bodyBytes: Uint8Array;
+    try {
+      bodyBytes = new Uint8Array(await request.arrayBuffer());
+    } catch {
+      return json({ ok: false, error: 'Invalid request body' }, { status: 400 });
+    }
+
+    let body: any;
+    try {
+      body = JSON.parse(new TextDecoder().decode(bodyBytes));
+    } catch {
+      return json({ ok: false, error: 'Invalid request body' }, { status: 400 });
+    }
+
+    const { prompt, mode = 'prompt' } = body;
+    const isExperience = body.experience === true;
+
+    // Every trial belongs to a verified account. Body identity is ignored.
+    const verification = await verifyNip98(request, { bodyBytes });
+    if (!verification.ok) {
+      return json(
+        { ok: false, code: 'SIGN_IN_REQUIRED', error: 'Sign in to try Cheffy.' },
+        { status: 401 }
+      );
+    }
+    const authPubkey = verification.pubkey;
+
+    // Validate mode. "chat" and "prompt" are aliases for the
+    // conversational path; "prompt" is kept for any older callers.
+    const supportedModes = ['prompt', 'chat', 'hungry', 'format'];
+    if (!supportedModes.includes(mode)) {
+      return json({ ok: false, error: 'Invalid mode' }, { status: 400 });
+    }
+
+    const isFormatMode = mode === 'format';
+    const isHungry = mode === 'hungry';
+
+    // Validate request (hungry supplies its own prompt server-side)
+    if (!isHungry && (!prompt || typeof prompt !== 'string')) {
+      return json(
+        { ok: false, error: isFormatMode ? 'Recipe text is required' : 'Message is required' },
+        { status: 400 }
+      );
+    }
+
+    let experienceGranted = false;
+    const MEMBERSHIP_ENABLED = platform?.env?.MEMBERSHIP_ENABLED || env.MEMBERSHIP_ENABLED;
+    const API_SECRET = platform?.env?.RELAY_API_SECRET || env.RELAY_API_SECRET;
+    if (MEMBERSHIP_ENABLED?.toLowerCase() !== 'true' || !API_SECRET) {
+      return json(
+        { ok: false, error: 'Cheffy access could not be checked. Please try again later.' },
+        { status: 503 }
+      );
+    }
+    // The boolean helper treats an outage as false; use the tri-state result
+    // so unknown membership cannot consume samples or grant paid access.
+    const membership = await checkMembership(authPubkey, API_SECRET);
+    if (membership.state === 'unknown') {
+      return json(
+        { ok: false, error: 'Cheffy access could not be checked. Please try again later.' },
+        { status: 503 }
+      );
+    }
+    if (membership.state !== 'active') {
+      if (!isExperience || !['chat', 'prompt', 'hungry'].includes(mode)) {
+        return json(
+          {
+            ok: false,
+            error: 'Cheffy is available to Cook+ members. Try your free text messages first.'
+          },
+          { status: 403 }
+        );
+      }
+      if (!validTrialRequestId(body.trialRequestId)) {
+        return json({ ok: false, error: 'Refresh and try your message again.' }, { status: 400 });
+      }
+      experienceGranted = true;
+    }
+
+    // Limit prompt length. Experience previews are capped tighter; format
+    // mode allows longer input for pasted recipes.
+    const maxPromptLength = experienceGranted
+      ? CHEFFY_TRIAL_PROMPT_CHARS
+      : isFormatMode
+        ? 10000
+        : 2000;
+    if (prompt && prompt.length > maxPromptLength) {
+      return json(
+        { ok: false, error: `Input is too long (max ${maxPromptLength} characters)` },
+        { status: 400 }
+      );
+    }
+
+    // Sanitize optional conversation history (ignored for format mode).
+    // The preview keeps a short window so Cheffy can follow the chat.
+    let history: { role: 'user' | 'assistant'; content: string }[] = [];
+    if (!isFormatMode && Array.isArray(body.messages)) {
+      const turnLimit = experienceGranted ? EXPERIENCE_MAX_HISTORY : MAX_HISTORY_TURNS;
+      history = body.messages
+        .filter(
+          (m: any) =>
+            m &&
+            (m.role === 'user' || m.role === 'assistant') &&
+            typeof m.content === 'string' &&
+            m.content.trim().length > 0
+        )
+        .slice(-turnLimit)
+        .map((m: any) => ({
+          role: m.role,
+          content: String(m.content).slice(0, MAX_HISTORY_MESSAGE_CHARS)
+        }));
+    }
+
+    // Determine the user prompt and system instruction based on mode
+    const userPrompt = isHungry
+      ? HUNGRY_PROMPT
+      : isFormatMode
+        ? `Please reformat this recipe:\n\n${prompt}`
+        : prompt;
+    const systemInstruction = isFormatMode ? FORMAT_SYSTEM_INSTRUCTION : SYSTEM_INSTRUCTION;
+
+    // Cooking preferences beta: a strictly validated, structured note the
+    // client attaches only when the cook turned it on. Off with the flag.
+    // Same flag the root layout reads (a plain var in wrangler.jsonc).
+    const kitchenProfile =
+      !isFormatMode && publicEnv.PUBLIC_KITCHEN_PROFILE_ENABLED === 'true'
+        ? parseCheffyProfilePayload(body.kitchenProfile)
+        : null;
+
+    // Assemble messages: system + prior turns + this turn.
+    const messages: AiMessage[] = [
+      { role: 'system', content: systemInstruction },
+      ...(kitchenProfile
+        ? [{ role: 'system' as const, content: cheffyProfileSystemNote(kitchenProfile) }]
+        : []),
+      ...history,
+      { role: 'user', content: userPrompt }
+    ];
+
+    if (experienceGranted) {
+      const db = platform?.env?.SCHEDULER_DB;
+      if (!db)
+        return json(
+          { ok: false, error: 'Free samples are temporarily unavailable. Please try again later.' },
+          { status: 503 }
+        );
+      let result: Awaited<ReturnType<typeof reserveTrial>>;
+      try {
+        result = await reserveTrial(db, authPubkey, body.trialRequestId);
+      } catch {
+        return json(
+          { ok: false, error: 'Free samples are temporarily unavailable. Please try again later.' },
+          { status: 503 }
+        );
+      }
+      if (result === 'exhausted') {
+        return json(
+          {
+            ok: false,
+            code: 'CHEFFY_EXPERIENCE_USED',
+            error:
+              'You have used your three free messages. Join Cook+ to keep cooking with Cheffy.',
+            trial: { remaining: 0, limit: CHEFFY_TRIAL_LIMIT }
+          },
+          { status: 429 }
+        );
+      }
+      if (result !== 'reserved') {
+        return json(
+          {
+            ok: false,
+            code: result === 'pending' ? 'TRIAL_REQUEST_IN_PROGRESS' : 'TRIAL_REQUEST_COMPLETED',
+            error:
+              result === 'pending'
+                ? 'That message is still being answered. Please wait before trying again.'
+                : 'That message was already answered. Start a new message to continue.'
+          },
+          { status: 409 }
+        );
+      }
+      reservation = { db, pubkey: authPubkey, requestId: body.trialRequestId };
+
+      // Counted after reserving, so a fourth message or a repeat doesn't use up the
+      // address's limit. A refusal gives the sample back (the finally block).
+      let ip = '127.0.0.1';
+      try {
+        ip = getClientAddress();
+      } catch {
+        // Local dev / missing CF headers.
+      }
+      const refused = await countFreeMessage(db, ip);
+      if (refused === 'unavailable') {
+        return json(
+          {
+            ok: false,
+            code: 'TRY_AGAIN',
+            error: "Cheffy can't take that on right now. Please try again shortly."
+          },
+          { status: 503 }
+        );
+      }
+      if (refused) {
+        return json(
+          {
+            ok: false,
+            code: 'RATE_LIMITED',
+            error:
+              refused.scope === 'per-hour'
+                ? 'Cheffy is getting a lot of free messages right now. Please try again in an hour.'
+                : "Cheffy's free messages are used up for today. Please try again tomorrow.",
+            retryAfter: refused.retryAfter
+          },
+          { status: 429 }
+        );
+      }
+    }
+
+    // One provider call (45s feature timeout, no retry). A failure here
+    // leaves `completed` false, so the finally block releases any trial
+    // reservation — a failed or timed-out reply never spends a sample.
+    // `request.signal`: if the client disconnects mid-inference the
+    // provider call is aborted and the result is `cancelled`, so the
+    // trial reservation is released below, a few times a day. (Fires on Cloudflare
+    // because of enable_request_signal; see docs/ai/architecture.md.)
+    askedAi = true;
+    const result = await ai.generate({
+      feature: 'cheffy-chat',
+      signal: request.signal,
+      messages,
+      // Previews stay useful but intentionally lighter than full depth.
+      maxOutputTokens: experienceGranted ? EXPERIENCE_MAX_TOKENS : 2048,
+      temperature: isFormatMode ? 0.3 : 0.8
+    });
+
+    if (!result.ok && result.error.category !== 'empty_response') {
       return json(
         { ok: false, error: 'Cheffy could not finish that one. Please try again.' },
         { status: 500 }
       );
-    } finally {
-      if (reservation && !completed) {
-        try {
-          const { db, pubkey, requestId } = reservation;
-          if (askedAi && request.signal.aborted) await releaseAfterLeaving(db, pubkey, requestId);
-          else await releaseTrial(db, pubkey, requestId);
-        } catch {
-          console.error('[Cheffy] Could not release a failed trial reservation');
-        }
+    }
+
+    const output = result.ok ? result.text : '';
+
+    if (!output.trim()) {
+      return json(
+        { ok: false, error: 'Cheffy went quiet for a second. Please try again.' },
+        { status: 500 }
+      );
+    }
+
+    // Gone before we could answer: don't spend a sample on a reply nobody
+    // receives. `completed` stays false, so `finally` releases it.
+    if (request.signal.aborted) {
+      return json({ ok: false, error: 'Request cancelled.' }, { status: 499 });
+    }
+
+    let trial: { remaining: number; limit: number } | undefined;
+    if (reservation) {
+      const remaining = await finishTrial(
+        reservation.db,
+        reservation.pubkey,
+        reservation.requestId
+      );
+      completed = true;
+      trial = { remaining, limit: CHEFFY_TRIAL_LIMIT };
+    }
+    return json(
+      { ok: true, output: output.trim(), ...(trial ? { trial } : {}) },
+      { headers: { 'cache-control': 'private, no-store' } }
+    );
+  } catch (error: any) {
+    console.error('[Cheffy] Error:', safeErrorSummary(error));
+    return json(
+      { ok: false, error: 'Cheffy could not finish that one. Please try again.' },
+      { status: 500 }
+    );
+  } finally {
+    if (reservation && !completed) {
+      try {
+        const { db, pubkey, requestId } = reservation;
+        if (askedAi && request.signal.aborted) await releaseAfterLeaving(db, pubkey, requestId);
+        else await releaseTrial(db, pubkey, requestId);
+      } catch {
+        console.error('[Cheffy] Could not release a failed trial reservation');
       }
     }
   }
-);
+};
+
+export const POST = finishAfterLeaving(reply);

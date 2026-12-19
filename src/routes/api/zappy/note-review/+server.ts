@@ -87,7 +87,7 @@ const NO_CREDIT = {
   error: 'Cheffy photo review is available to Cook+ members — or 21 sats a draft.'
 };
 
-export const POST: RequestHandler = finishAfterLeaving(async ({ request, platform }) => {
+const draft: RequestHandler = async ({ request, platform }) => {
   const db = platform?.env?.SCHEDULER_DB;
   // Held while the draft is being made. Given back at the end unless it was used.
   let credit: HeldCredit | null = null;
@@ -389,4 +389,6 @@ export const POST: RequestHandler = finishAfterLeaving(async ({ request, platfor
       );
     }
   }
-});
+};
+
+export const POST = finishAfterLeaving(draft);
