@@ -14,6 +14,7 @@
 // The queue is sent oldest first, so once a newer post has arrived, an older one
 // that was going to be sent already has been.
 import { finalizeEvent, generateSecretKey, getPublicKey, nip44, verifyEvent } from 'nostr-tools';
+import { goTo } from '../lib/goTo.mjs';
 
 const playwright = await import(process.env.PLAYWRIGHT_MODULE || 'playwright');
 const BASE = process.env.QA_URL || 'http://127.0.0.1:4173';
@@ -88,19 +89,8 @@ async function device() {
   return d;
 }
 
-/** Close the app. One of its own page loads can get in the way, so that's tried again. */
-async function leaveApp(d) {
-  await until(
-    () =>
-      d.page.goto(`${BASE}/qa-blank`).then(
-        () => true,
-        (e) => {
-          if (!/interrupted by another navigation/.test(e.message)) throw e;
-        }
-      ),
-    'the app closing'
-  );
-}
+/** Close the app. */
+const leaveApp = (d) => goTo(d.page, `${BASE}/qa-blank`);
 
 /** Open the app signed in as `who`, with whatever the last account left in the queue. */
 async function openAs(d, who) {
@@ -110,7 +100,7 @@ async function openAs(d, who) {
     localStorage.setItem('nostrcooking_loggedInPublicKey', pubkey);
     localStorage.setItem('nostrcooking_authMethod', 'nip07');
   }, who.pubkey);
-  await d.page.goto(`${BASE}/feed`);
+  await goTo(d.page, `${BASE}/feed`);
 }
 
 /** The same, with a remote signer that only starts answering after `wait` ms. */
@@ -135,7 +125,7 @@ async function openWithBunker(d, who, wait) {
     ]
   );
   d.bunkerAwake = Date.now() + wait;
-  await d.page.goto(`${BASE}/feed`);
+  await goTo(d.page, `${BASE}/feed`);
 }
 
 const seen = new Set();
@@ -303,7 +293,7 @@ await Promise.all([
   step('signing out: the post goes with the account', async (d) => {
     await openAs(d, alice);
     await postRefused(d, 'soup');
-    await d.page.goto(`${BASE}/settings#security`);
+    await goTo(d.page, `${BASE}/settings#security`);
     await signOut(d.page);
     await until(async () => (await queued(d)).length === 0, 'the queue emptied');
     await openAs(d, bob);
@@ -393,7 +383,7 @@ await Promise.all([
     d.signed = [];
     d.refusing = false;
     const other = await d.context.newPage();
-    await Promise.all([openAs(d, alice), other.goto(`${BASE}/feed`)]);
+    await Promise.all([openAs(d, alice), goTo(other, `${BASE}/feed`)]);
     await sentOnce(d, 'soup');
     expectNotes(d, ['soup by Alice']);
   }),
