@@ -1,7 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { get, type Writable } from 'svelte/store';
-// The first article upload loads this, which the tests' pretend clock can't wait for.
-import 'turndown';
 
 // Unfinished posts, recipes and articles belong to the account that wrote them.
 // Real stores and sync service; only the browser's storage, the encryption and
@@ -145,9 +143,18 @@ async function change(who: string) {
   await settle();
 }
 
-const settle = () => vi.advanceTimersByTimeAsync(100);
+/**
+ * Move the pretend clock on. Uploading an article loads a library, which takes real
+ * time: wait for that too, then let what was waiting for it finish.
+ */
+async function pass(ms: number) {
+  await vi.advanceTimersByTimeAsync(ms);
+  await vi.dynamicImportSettled();
+  await vi.advanceTimersByTimeAsync(100);
+}
+const settle = () => pass(100);
 /** Past the wait before an upload, and past a whole round of automatic syncing. */
-const later = () => vi.advanceTimersByTimeAsync(6 * 60 * 1000);
+const later = () => pass(6 * 60 * 1000);
 
 const kinds = {
   recipe: {
