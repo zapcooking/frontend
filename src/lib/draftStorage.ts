@@ -74,14 +74,20 @@ function parseList<T>(raw: string | null): T[] {
   return Array.isArray(parsed) ? parsed : [];
 }
 
-export function loadDraftList<T extends StoredDraft>(base: string, owner: string): T[] {
-  if (!browser) return [];
-  let list: T[] = [];
+/** `owner`'s list, just as it's saved. */
+export function readDraftList<T>(base: string, owner: string): T[] {
   try {
-    list = parseList<T>(read(draftKey(base, owner)));
+    return parseList<T>(read(draftKey(base, owner)));
   } catch (error) {
     console.error('[Drafts] Could not read drafts:', error);
+    return [];
   }
+}
+
+/** `owner`'s drafts, taking in any that go to them. */
+export function loadDraftList<T extends StoredDraft>(base: string, owner: string): T[] {
+  if (!browser) return [];
+  let list = readDraftList<T>(base, owner);
   for (const from of unclaimed(base, owner)) {
     try {
       const raw = read(from);

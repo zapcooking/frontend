@@ -25,6 +25,7 @@ import {
 import { hasRecipeDraftContent } from '$lib/draftContent';
 import { draftKey, loadDraftList, saveDraftList, RECIPE_DRAFTS } from '$lib/draftStorage';
 import { draftOwner, onDraftOwnerChange } from '$lib/draftOwner';
+import { deleteFromRelays, withoutDeleted } from '$lib/draftDeletions';
 
 // ═══════════════════════════════════════════════════════════════
 // TYPES
@@ -94,8 +95,8 @@ const stateStore = writable<DraftStoreState>({
 // The account whose drafts are in `stateStore`; null until they're first needed.
 let loadedFor: string | null = null;
 
-// Drafts this account has on relays, as of the last sync.
-let onRelays: ReadonlySet<string> = new Set();
+// Drafts this account has on relays, as of the last sync, and their dates there.
+let onRelays: ReadonlyMap<string, number> = new Map();
 
 // Auto-sync timer
 let autoSyncTimer: ReturnType<typeof setInterval> | null = null;
@@ -275,15 +276,16 @@ function partitionEmptyDrafts<T extends RecipeDraft>(drafts: T[]): { kept: T[]; 
  */
 function sweepEmptyDrafts(
   drafts: DraftWithSyncState[],
-  remoteIds: ReadonlySet<string> = new Set()
+  remote: ReadonlyMap<string, number> = new Map()
 ): DraftWithSyncState[] {
   const { kept, empties } = partitionEmptyDrafts(drafts);
   if (empties.length === 0) return drafts;
 
   for (const draft of empties) {
     cancelPendingPublish(draft.id);
-    if (remoteIds.has(draft.id)) {
-      deleteDraftRemote(draft.id, 'recipe').catch((e) => {
+    const remoteAt = remote.get(draft.id);
+    if (remoteAt !== undefined) {
+      deleteDraftRemote(draft.id, 'recipe', get(draftOwner), remoteAt).catch((e) => {
         console.error(`[DraftStore] Failed to remove empty draft ${draft.id} from remote:`, e);
       });
     }
@@ -304,7 +306,7 @@ export function initializeDraftStore(): void {
   if (!browser) return;
 
   loadedFor = get(draftOwner);
-  onRelays = new Set();
+  onRelays = new Map();
   const rawLocalDrafts = loadLocalDrafts();
   const localDrafts = sweepEmptyDrafts(rawLocalDrafts);
   if (localDrafts.length !== rawLocalDrafts.length) {
@@ -337,7 +339,7 @@ export function initializeDraftStore(): void {
 function ensureLoaded(): void {
   if (!browser || loadedFor === get(draftOwner)) return;
   loadedFor = get(draftOwner);
-  onRelays = new Set();
+  onRelays = new Map();
   stateStore.set({
     drafts: loadLocalDrafts(),
     isLoading: false,
@@ -400,11 +402,12 @@ export async function syncDrafts(): Promise<void> {
   try {
     // Fetch remote drafts. Relays hold recipe AND article drafts under the
     // same kind; only recipe drafts belong in this store.
-    const allRemote = await fetchRemoteDrafts();
+    const fetched = await fetchRemoteDrafts();
     // Someone else is signed in by now: these aren't theirs.
     if (get(draftOwner) !== owner) return;
+    const allRemote = withoutDeleted(fetched, owner);
     const remoteDrafts = allRemote.filter((d) => d.draftType === 'recipe');
-    const remoteIds = new Set(remoteDrafts.map((d) => d.id));
+    onRelays = new Map(remoteDrafts.map((d) => [d.id, d.createdAt]));
 
     // Local copies of remote *article* drafts are leftovers from when this
     // store merged every draft type. They must never be published back as
@@ -413,10 +416,8 @@ export async function syncDrafts(): Promise<void> {
     const articleIds = new Set(allRemote.filter((d) => d.draftType === 'article').map((d) => d.id));
     const localDrafts = loadLocalDrafts().filter((d) => !articleIds.has(d.id));
 
-    onRelays = remoteIds;
-
     // Merge, then sweep anything content-less on either side
-    const merged = sweepEmptyDrafts(mergeDrafts(localDrafts, remoteDrafts), remoteIds);
+    const merged = sweepEmptyDrafts(mergeDrafts(localDrafts, remoteDrafts), onRelays);
 
     // Save merged drafts locally
     saveLocalDrafts(merged);
@@ -424,7 +425,9 @@ export async function syncDrafts(): Promise<void> {
     stateStore.update((s) => ({ ...s, drafts: merged }));
 
     // Publish any local-only drafts to remote
-    for (const draft of merged.filter((d) => d.syncStatus === 'local' && !d.localOnly)) {
+    for (const { id } of merged) {
+      const draft = toUpload(id);
+      if (!draft) continue;
       const success = await publishDraft(draft, owner).catch(() => false);
       if (get(draftOwner) !== owner) return;
       markSynced(draft, success);
@@ -452,6 +455,12 @@ export async function syncDrafts(): Promise<void> {
       syncError: errorMessage
     }));
   }
+}
+
+/** The draft as it is now, if it's still here and waiting to be uploaded. */
+function toUpload(id: string): DraftWithSyncState | undefined {
+  const draft = get(stateStore).drafts.find((d) => d.id === id);
+  return draft?.syncStatus === 'local' && !draft.localOnly ? draft : undefined;
 }
 
 /** Note how an upload of `sent` went, unless the cook has changed it since. */
@@ -667,9 +676,6 @@ export function deleteDraft(id: string): boolean {
 
   if (index === -1) return false;
 
-  // Cancel any pending remote publish
-  cancelPendingPublish(id);
-
   const drafts = [...state.drafts];
   const [deleted] = drafts.splice(index, 1);
 
@@ -682,15 +688,21 @@ export function deleteDraft(id: string): boolean {
     drafts
   }));
 
-  // Delete from remote (fire and forget). One that was never uploaded may be
-  // someone else's: don't put its id on relays under this account.
-  if (state.syncAvailable && (!deleted.localOnly || onRelays.has(id))) {
-    deleteDraftRemote(id).catch((e) => {
-      console.error(`[DraftStore] Failed to delete draft ${id} from remote:`, e);
-    });
-  }
+  // Delete from remote (fire and forget)
+  forget(deleted);
 
   return true;
+}
+
+/**
+ * Delete from relays a draft that's gone from here. One that was never uploaded
+ * may be someone else's, so its id only goes there if the draft is there.
+ */
+function forget(draft: DraftWithSyncState): void {
+  void deleteFromRelays(draft.id, 'recipe', {
+    uploaded: !draft.localOnly,
+    remoteAt: onRelays.get(draft.id)
+  });
 }
 
 /**
@@ -709,11 +721,6 @@ export function clearAllDrafts(): void {
   ensureLoaded();
   const state = get(stateStore);
 
-  // Cancel all pending publishes
-  for (const draft of state.drafts) {
-    cancelPendingPublish(draft.id);
-  }
-
   localStorage.removeItem(draftKey(RECIPE_DRAFTS, get(draftOwner)));
 
   stateStore.update((s) => ({
@@ -722,11 +729,7 @@ export function clearAllDrafts(): void {
   }));
 
   // Delete all from remote (fire and forget)
-  if (state.syncAvailable) {
-    for (const draft of state.drafts.filter((d) => !d.localOnly || onRelays.has(d.id))) {
-      deleteDraftRemote(draft.id).catch(console.error);
-    }
-  }
+  state.drafts.forEach(forget);
 }
 
 // ═══════════════════════════════════════════════════════════════
@@ -757,8 +760,9 @@ export async function migrateLocalDraftsToRemote(): Promise<{ migrated: number; 
   let migrated = 0;
   let failed = 0;
 
-  for (const draft of state.drafts) {
-    if (draft.syncStatus !== 'local' || draft.localOnly || !hasRecipeDraftContent(draft)) continue;
+  for (const { id } of state.drafts) {
+    const draft = toUpload(id);
+    if (!draft || !hasRecipeDraftContent(draft)) continue;
     const success = await publishDraft(draft, owner).catch(() => false);
     if (get(draftOwner) !== owner) return { migrated, failed };
     markSynced(draft, success);
@@ -834,11 +838,11 @@ export async function forceRefreshFromRemote(): Promise<void> {
   }));
 
   try {
-    const allRemote = await fetchRemoteDrafts();
+    const fetched = await fetchRemoteDrafts();
     if (get(draftOwner) !== owner) return;
+    const allRemote = withoutDeleted(fetched, owner);
     const remoteDrafts = allRemote.filter((r) => r.draftType === 'recipe');
-    const remoteIds = new Set(remoteDrafts.map((r) => r.id));
-    onRelays = remoteIds;
+    onRelays = new Map(remoteDrafts.map((r) => [r.id, r.createdAt]));
 
     // Convert remote drafts to local format, sweeping content-less ones
     const known = new Set(allRemote.map((r) => r.id));
@@ -847,7 +851,7 @@ export async function forceRefreshFromRemote(): Promise<void> {
         ...remoteDrafts.map((r) => normalizeRemoteDraft(r)),
         ...loadLocalDrafts().filter((d) => !known.has(d.id))
       ],
-      remoteIds
+      onRelays
     );
 
     // Sort by most recently updated

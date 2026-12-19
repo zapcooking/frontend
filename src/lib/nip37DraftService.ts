@@ -100,6 +100,12 @@ const publishDebounceTimers = new Map<string, ReturnType<typeof setTimeout>>();
 // migration (#897) can tell its fetched copy has been superseded.
 const lastDraftWriteAt = new Map<string, number>();
 
+// What the author last wanted for each draft id, and the date (in seconds) last
+// put on it. Signing can be slow: an upload must not land on top of a deletion
+// made meanwhile, or the other way around, and the last one must count as newest.
+const wanted = new Map<string, 'uploaded' | 'deleted'>();
+const lastDate = new Map<string, number>();
+
 // In-memory cache of private relay list
 let cachedPrivateRelays: PrivateRelayList | null = null;
 
@@ -110,11 +116,24 @@ let fetchInProgress: { pubkey: string; drafts: Promise<RemoteDraft[]> } | null =
  * Sign as `pubkey`, or throw if another account is signed in by now: getting here
  * takes a while, and a draft must never go out under anyone but its author.
  */
-async function signAs(event: NDKEvent, pubkey: string): Promise<void> {
+async function signAs(
+  event: NDKEvent,
+  pubkey: string,
+  draft?: { id: string; want: 'uploaded' | 'deleted'; after?: number }
+): Promise<void> {
   const signer = getNdkInstance().signer;
   if (!signer) throw new Error('No signer');
   const signedIn = (await signer.user()).pubkey;
   if (signedIn !== pubkey || get(userPublickey) !== pubkey) throw new Error('Account changed');
+  if (draft) {
+    if (wanted.get(draft.id) !== draft.want) throw new Error(`No longer to be ${draft.want}`);
+    event.created_at = Math.max(
+      Math.floor(Date.now() / 1000),
+      (lastDate.get(draft.id) ?? 0) + 1,
+      (draft.after ?? 0) + 1
+    );
+    lastDate.set(draft.id, event.created_at);
+  }
   // Passed in, so an account signing in now can't sign this.
   await event.sign(signer);
 }
@@ -796,6 +815,37 @@ export async function fetchRemoteDrafts(): Promise<RemoteDraft[]> {
 }
 
 /**
+ * Which drafts relays have for `pubkey`, and from when. Nothing is decrypted, so
+ * the signer isn't asked for anything. Relays that didn't answer are left out.
+ */
+export async function findRemoteDrafts(
+  pubkey: string
+): Promise<Pick<RemoteDraft, 'id' | 'draftType' | 'createdAt'>[]> {
+  try {
+    await ndkReady;
+    const ndkInstance = getNdkInstance();
+    const relaySet = NDKRelaySet.fromRelayUrls(await getPrivateRelays(pubkey), ndkInstance);
+    const events = await Promise.race([
+      ndkInstance.fetchEvents({ kinds: [KIND_DRAFT_WRAP], authors: [pubkey] }, {}, relaySet),
+      new Promise<never>((_, reject) =>
+        setTimeout(() => reject(new Error('Timeout')), NETWORK_TIMEOUT_MS)
+      )
+    ]);
+    const tag = (event: NDKEvent, name: string) => event.tags.find((t) => t[0] === name)?.[1];
+    return [...events]
+      .filter((event) => event.content.trim())
+      .map((event) => ({
+        id: tag(event, 'd') ?? '',
+        draftType: tag(event, 'draft-type') === 'article' ? 'article' : 'recipe',
+        createdAt: (event.created_at ?? 0) * 1000
+      }));
+  } catch (e) {
+    console.error('[NIP-37] Failed to look for drafts:', e);
+    return [];
+  }
+}
+
+/**
  * Re-encrypt legacy-decrypted draft wraps (#897) under the session key and
  * republish them. The original plaintext and tags (d, k, draft-type,
  * expiration) are kept exactly — rebuilding through publishDraft would
@@ -888,6 +938,7 @@ export async function publishDraft(draft: RecipeDraft, author: string): Promise<
     return false;
   }
   lastDraftWriteAt.set(draft.id, Date.now());
+  wanted.set(draft.id, 'uploaded');
 
   try {
     await ndkReady;
@@ -912,7 +963,7 @@ export async function publishDraft(draft: RecipeDraft, author: string): Promise<
     ];
 
     // Sign the event
-    await signAs(event, pubkey);
+    await signAs(event, pubkey, { id: draft.id, want: 'uploaded' });
 
     // Get private relays
     const relays = await getPrivateRelays(pubkey);
@@ -980,6 +1031,7 @@ export async function publishArticleDraft(draft: ArticleDraft, author: string): 
     return false;
   }
   lastDraftWriteAt.set(draft.id, Date.now());
+  wanted.set(draft.id, 'uploaded');
 
   try {
     await ndkReady;
@@ -1004,7 +1056,7 @@ export async function publishArticleDraft(draft: ArticleDraft, author: string): 
     ];
 
     // Sign the event
-    await signAs(event, pubkey);
+    await signAs(event, pubkey, { id: draft.id, want: 'uploaded' });
 
     // Get private relays
     const relays = await getPrivateRelays(pubkey);
@@ -1026,16 +1078,24 @@ export async function publishArticleDraft(draft: ArticleDraft, author: string): 
 /**
  * Delete a draft from remote relays
  * Per NIP-37, this is done by publishing an event with empty content
+ * @param remoteAt - The date (ms) of the copy there, if known: the deletion has to be newer
+ * @returns The deletion's date (ms) once a relay has taken it, or false
  */
-export async function deleteDraftRemote(draftId: string, draftType: 'recipe' | 'article' = 'recipe'): Promise<boolean> {
+export async function deleteDraftRemote(
+  draftId: string,
+  draftType: 'recipe' | 'article',
+  author: string,
+  remoteAt: number = 0
+): Promise<number | false> {
   if (!browser) return false;
 
-  const pubkey = get(userPublickey);
-  if (!pubkey) {
-    console.error('[NIP-37] Cannot delete draft: not logged in');
+  const pubkey = author;
+  if (!pubkey || get(userPublickey) !== pubkey) {
+    console.error('[NIP-37] Cannot delete draft: its author is not logged in');
     return false;
   }
   lastDraftWriteAt.set(draftId, Date.now());
+  wanted.set(draftId, 'deleted');
 
   try {
     await ndkReady;
@@ -1052,7 +1112,11 @@ export async function deleteDraftRemote(draftId: string, draftType: 'recipe' | '
     ];
 
     // Sign the event
-    await signAs(event, pubkey);
+    await signAs(event, pubkey, {
+      id: draftId,
+      want: 'deleted',
+      after: Math.floor(remoteAt / 1000)
+    });
 
     // Get private relays
     const relays = await getPrivateRelays(pubkey);
@@ -1062,7 +1126,7 @@ export async function deleteDraftRemote(draftId: string, draftType: 'recipe' | '
     await event.publish(relaySet);
 
     console.log(`[NIP-37] Draft deleted: ${draftId}`);
-    return true;
+    return (event.created_at ?? 0) * 1000;
   } catch (e) {
     console.error('[NIP-37] Failed to delete draft:', e);
     return false;

@@ -14,17 +14,29 @@ const NOTE = 'zapcooking_note_draft';
 interface Faked {
   account: Writable<string>;
   /** Everything sent to a relay. */
-  sent: { pubkey: string; id: string; text: string; relays: string[] }[];
+  sent: { pubkey: string; id: string; text: string; relays: string[]; created_at: number }[];
   /** Runs just before something is signed. */
   beforeSign: null | (() => void);
   /** Holds back what relays answer. */
   fetching: Promise<void>;
+  /** How long the signer takes, in ms. */
+  signing: number;
+  /** The session isn't restored yet. */
+  locked: boolean;
+  /** No relay is connected yet, so nothing is found. */
+  connecting: boolean;
+  /** No relay takes anything. */
+  refusing: boolean;
 }
 const h: Faked = vi.hoisted(() => ({
   account: null as never,
   sent: [],
   beforeSign: null,
-  fetching: Promise.resolve()
+  fetching: Promise.resolve(),
+  signing: 0,
+  locked: false,
+  connecting: false,
+  refusing: false
 }));
 
 vi.mock('$app/environment', () => ({ browser: true }));
@@ -40,9 +52,11 @@ vi.mock('$lib/nostr', async () => {
     },
     fetchEvents: async (filter: { kinds: number[]; authors: string[] }) => {
       await h.fetching;
-      const newest = new Map<string, unknown>();
+      if (h.connecting) return new Set();
+      const newest = new Map<string, Faked['sent'][number]>();
       for (const e of h.sent)
-        if (filter.kinds.includes(31234) && filter.authors.includes(e.pubkey)) newest.set(e.id, e);
+        if (filter.kinds.includes(31234) && filter.authors.includes(e.pubkey))
+          if (e.created_at > (newest.get(e.id)?.created_at ?? -1)) newest.set(e.id, e);
       return new Set(newest.values());
     }
   };
@@ -53,7 +67,7 @@ vi.mock('$lib/groupCacheStorage', () => ({ groupCache: { clearAll: async () => {
 vi.mock('$lib/publishQueue', () => ({ publishQueue: { clearQueue: async () => {} } }));
 vi.mock('$lib/offlineStorage', () => ({ offlineStorage: { clearAll: async () => {} } }));
 vi.mock('$lib/encryptionService', () => ({
-  hasEncryptionSupport: () => true,
+  hasEncryptionSupport: () => !h.locked,
   detectEncryptionMethod: () => 'nip44',
   encrypt: async (_: string, ciphertext: string) => ({ ciphertext }),
   decryptWithSource: async (_: string, plaintext: string) => ({ plaintext, source: 'session' }),
@@ -69,10 +83,14 @@ vi.mock('@nostr-dev-kit/ndk', async () => ({
     content = '';
     tags: string[][] = [];
     pubkey = '';
+    created_at = 0;
     async sign() {
       this.pubkey = get(h.account);
+      this.created_at ||= Math.floor(Date.now() / 1000);
+      if (h.signing) await new Promise((resolve) => setTimeout(resolve, h.signing));
     }
     async publish(relays: string[]) {
+      if (h.refusing) throw new Error('Not enough relays received the event');
       h.sent.push({
         pubkey: this.pubkey,
         id: this.tags[0][1],
@@ -80,7 +98,7 @@ vi.mock('@nostr-dev-kit/ndk', async () => ({
         relays,
         content: this.content,
         tags: this.tags,
-        created_at: Math.floor(Date.now() / 1000)
+        created_at: this.created_at
       } as never);
     }
   }
@@ -116,9 +134,11 @@ let notes: typeof import('./draftStorage');
 let owner: typeof import('./draftOwner');
 
 /** Load the page, signed in as `who`, or '' for nobody. */
-async function openPage(who: string) {
+async function openPage(who: string, { recipePage = true } = {}) {
   vi.resetModules();
+  const now = Date.now();
   vi.clearAllTimers();
+  vi.setSystemTime(now); // clearing timers also turns the clock back
   if (who) storage.set('nostrcooking_loggedInPublicKey', who);
   else storage.delete('nostrcooking_loggedInPublicKey');
   // As in the app: whose the old drafts are is noted before anyone signs in.
@@ -130,7 +150,7 @@ async function openPage(who: string) {
   owner = await import('./draftOwner');
   recipes = await import('./draftStore');
   articles = await import('../components/reads/articleDraftStore');
-  recipes.initializeDraftStore();
+  if (recipePage) recipes.initializeDraftStore(); // this one syncs every 5 minutes
   await settle();
 }
 
@@ -199,6 +219,10 @@ beforeEach(async () => {
   h.sent = [];
   h.beforeSign = null;
   h.fetching = Promise.resolve();
+  h.signing = 0;
+  h.refusing = false;
+  h.locked = false;
+  h.connecting = false;
 });
 
 for (const kind of ['recipe', 'article'] as const) {
@@ -316,6 +340,220 @@ for (const kind of ['recipe', 'article'] as const) {
       await later();
       for (const e of h.sent) expect(e.relays).toEqual([`wss://${e.pubkey.slice(0, 4)}.example`]);
       expect(sentAs(B).length).toBeGreaterThan(0);
+    });
+
+    describe('once deleted', () => {
+      /** What the relays have for the draft now: '' is a deletion. */
+      const onRelays = (id: string) =>
+        h.sent.filter((e) => e.id === id).sort((a, b) => b.created_at - a.created_at)[0]?.text;
+      const rounds = async () => {
+        for (let i = 0; i < 3; i++) {
+          await k.sync();
+          await later();
+        }
+      };
+      /** A synced draft, in this browser as it was before drafts had an author. */
+      async function fromBefore() {
+        await openPage(A);
+        const id = k.write('Soup');
+        await later();
+        expect(onRelays(id)).toContain('Soup');
+        storage.set(k.key, saved(k.key, A)!);
+        storage.delete(`${k.key}:${A}`);
+        storage.set('nostrcooking_lastUserPubkey', A);
+        return id;
+      }
+
+      for (const when of ['before the first sync has answered', 'after relays failed to answer'])
+        it(`stay deleted: ${when}`, async () => {
+          const id = await fromBefore();
+          let answer = () => {};
+          h.fetching = new Promise<void>((resolve, reject) => {
+            answer = when.startsWith('before') ? resolve : () => reject(new Error('offline'));
+          });
+          h.fetching.catch(() => {});
+          await openPage(A);
+          if (when.startsWith('after')) {
+            answer();
+            await settle();
+          }
+          expect(k.titles()).toEqual(['Soup']);
+          k.remove(id);
+          await settle();
+          if (when.startsWith('before')) answer();
+          else h.fetching = Promise.resolve();
+          await rounds();
+          expect(k.titles()).toEqual([]);
+          expect(onRelays(id)).toBe('');
+        });
+
+      it('are sent after a reload, by their author only, until a relay takes them', async () => {
+        await openPage(A);
+        const id = k.write('Soup');
+        await later();
+        h.refusing = true;
+        k.remove(id);
+        await rounds();
+        expect(onRelays(id)).toContain('Soup');
+        expect(k.titles()).toEqual([]);
+
+        h.refusing = false;
+        await openPage(B);
+        await rounds();
+        expect(sentAs(B)).toEqual([]);
+
+        await openPage(A);
+        expect(k.titles()).toEqual([]);
+        await rounds();
+        expect(onRelays(id)).toBe('');
+        const sent = h.sent.length;
+        await openPage(A);
+        await rounds();
+        expect(h.sent).toHaveLength(sent);
+        expect(storage.get(`zapcooking_deleted_drafts:${A}`)).toBe('[]');
+      });
+
+      it('are found and sent without a sync, once the session is restored', async () => {
+        const id = await fromBefore();
+        h.locked = true;
+        await openPage(A, { recipePage: false });
+        k.remove(id);
+        await settle();
+        h.locked = false;
+        h.connecting = true;
+        await pass(6000);
+        expect(onRelays(id)).toContain('Soup');
+        h.connecting = false;
+        await pass(6000);
+        expect(onRelays(id)).toBe('');
+      });
+
+      it('left from last time are sent when their author signs in, without a sync', async () => {
+        await openPage(A);
+        const id = k.write('Soup');
+        await later();
+        h.refusing = true;
+        k.remove(id);
+        await settle();
+        h.refusing = false;
+        await openPage('');
+        await later();
+        expect(onRelays(id)).toContain('Soup');
+        h.account.set(A);
+        await settle();
+        expect(onRelays(id)).toBe('');
+      });
+
+      it('are looked for again after each deletion, however long the page has been open', async () => {
+        await openPage(A);
+        const ids = [k.write('Soup'), k.write('Stew')];
+        await later();
+        storage.set(k.key, saved(k.key, A)!);
+        storage.delete(`${k.key}:${A}`);
+        storage.set('nostrcooking_lastUserPubkey', A);
+        await openPage(A, { recipePage: false });
+        h.connecting = true;
+        k.remove(ids[0]);
+        for (let i = 0; i < 4; i++) await later();
+        k.remove(ids[1]);
+        await settle();
+        h.connecting = false;
+        await pass(6000);
+        expect(ids.map(onRelays)).toEqual(['', '']);
+      });
+
+      it('are tried again later if no relay takes them, without a sync', async () => {
+        await openPage(A, { recipePage: false });
+        const id = k.write('Soup');
+        await later();
+        h.refusing = true;
+        k.remove(id);
+        await settle();
+        h.refusing = false;
+        await later();
+        expect(onRelays(id)).toBe('');
+      });
+
+      it("aren't sent if another device already deleted it", async () => {
+        await openPage(A);
+        const id = k.write('Soup');
+        await later();
+        h.refusing = true;
+        k.remove(id);
+        await settle();
+        const last = h.sent.filter((e) => e.id === id).pop()!;
+        h.sent.push({ ...last, text: '', content: '', created_at: last.created_at + 1 } as never);
+        h.refusing = false;
+        const sent = h.sent.length;
+        await openPage(A);
+        await rounds();
+        expect(h.sent).toHaveLength(sent);
+      });
+
+      it('are tried a few times, not for as long as the page is open', async () => {
+        await openPage(A);
+        const id = k.write('Soup');
+        await later();
+        h.refusing = true;
+        let asked = 0;
+        k.remove(id);
+        h.beforeSign = () => void asked++;
+        for (let i = 0; i < 8; i++) await later();
+        expect(asked).toBe(3);
+        expect(k.titles()).toEqual([]);
+      });
+
+      it('in the same second as the upload, the deletion is the newer one', async () => {
+        await openPage(A);
+        vi.setSystemTime(Math.ceil(Date.now() / 1000) * 1000);
+        const id =
+          kind === 'recipe'
+            ? recipes.saveDraft(recipe('Soup'), undefined, true).draftId!
+            : k.write('Soup');
+        await settle();
+        expect(onRelays(id)).toContain('Soup');
+        k.remove(id);
+        await settle();
+        expect(onRelays(id)).toBe('');
+      });
+
+      it('just after saving, the waiting upload is stopped', async () => {
+        await openPage(A);
+        const id = k.write('Soup');
+        await settle();
+        k.remove(id);
+        await rounds();
+        expect(onRelays(id) ?? '').toBe('');
+        expect(k.titles()).toEqual([]);
+      });
+
+      it('an upload the signer is slow to sign is older than the deletion', async () => {
+        await openPage(A);
+        h.signing = 20_000;
+        const id = k.write('Soup');
+        await vi.advanceTimersByTimeAsync(10_000);
+        k.remove(id);
+        await rounds();
+        expect(onRelays(id)).toBe('');
+        expect(k.titles()).toEqual([]);
+      });
+
+      it('come back if another device changed them afterwards', async () => {
+        await openPage(A);
+        const id = k.write('Soup');
+        await later();
+        h.refusing = true;
+        k.remove(id);
+        await settle();
+        const last = h.sent.filter((e) => e.id === id).pop()!;
+        const text = last.text.replaceAll('Soup', 'Stew');
+        const created_at = Math.floor(Date.now() / 1000) + 60;
+        h.sent.push({ ...last, text, content: text, created_at } as never);
+        h.refusing = false;
+        await rounds();
+        expect(k.titles()).toEqual(['Stew']);
+        expect(onRelays(id)).toContain('Stew');
+      });
     });
 
     describe('from before drafts had an author', () => {
@@ -451,12 +689,50 @@ describe('recipe drafts', () => {
     await change(A);
     expect(get(recipes.draftsStore).map((d) => d.title)).toEqual(['Soup with leeks']);
     // The older one was uploaded, not this one.
-    expect(get(recipes.draftsStore)[0].syncStatus).not.toBe('synced');
+    expect(recipes.getDraftWithSyncState('draft_1')?.syncStatus).not.toBe('synced');
     expect(saved(RECIPES, A)).toContain('leeks');
   });
 });
 
+it("a draft deleted while a sync uploads the others isn't uploaded after all", async () => {
+  await openPage('');
+  storage.set(
+    `${RECIPES}:${A}`,
+    JSON.stringify([old('draft_1', 'Soup'), old('draft_2', 'Stew'), old('draft_3', 'Pie')])
+  );
+  let first = true;
+  h.beforeSign = () => {
+    if (first) for (const id of ['draft_2', 'draft_3']) recipes.deleteDraft(id);
+    first = false;
+  };
+  await change(A);
+  await later();
+  await recipes.syncDrafts();
+  await later();
+  expect(h.sent.filter((e) => e.text).map((e) => e.id)).toEqual(['draft_1']);
+  expect(get(recipes.draftsStore).map((d) => d.title)).toEqual(['Soup']);
+});
+
 describe('article drafts', () => {
+  it('one emptied and then written again is kept', async () => {
+    await openPage(A);
+    const id = kinds.article.write('Soup');
+    await later();
+    h.refusing = true;
+    kinds.article.edit(id, '');
+    await settle();
+    expect(get(articles.drafts)).toEqual([]);
+    h.refusing = false;
+    articles.saveDraft({ ...get(articles.pendingDraft)!, title: 'Stew' });
+    expect(storage.get(`zapcooking_deleted_drafts:${A}`)).toBe('[]');
+    await later();
+    await articles.syncDraftsFromRemote();
+    await later();
+    expect(kinds.article.titles()).toEqual(['Stew']);
+    const last = h.sent.sort((a, b) => a.created_at - b.created_at).pop()!;
+    expect(last.text).toContain('Stew');
+  });
+
   it('an open editor closes for another account, but not for someone signing in', async () => {
     await openPage('');
     articles.openNewDraft();

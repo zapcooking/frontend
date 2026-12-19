@@ -56,9 +56,11 @@ async function device() {
   });
   await context.route('**/api/**', (route) => route.fulfill({ status: 503, json: {} }));
   await context.routeWebSocket(/.*/, (ws) => {
-    ws.onMessage((raw) => {
+    ws.onMessage(async (raw) => {
       const [type, body, ...filters] = JSON.parse(String(raw));
       if (type === 'REQ') {
+        if (d.slow && filters.some((f) => f.kinds?.includes(31234)))
+          await new Promise((resolve) => setTimeout(resolve, d.slow));
         for (const e of d.uploads)
           if (filters.some((f) => f.kinds?.includes(31234) && f.authors?.includes(e.pubkey)))
             ws.send(JSON.stringify(['EVENT', body, e]));
@@ -484,6 +486,47 @@ steps.push([
     if ((await title.inputValue()) !== 'Alice secret') throw new Error(`at ${d.page.url()}`);
   }
 ]);
+for (const kind of ['recipe', 'article'])
+  steps.push([
+    `${kind}: one synced before this, deleted before relays have answered, stays deleted`,
+    async (d) => {
+      const { page } = d;
+      await openAs(d, alice, '/feed');
+      await KINDS[kind].write(d, 'Alice secret');
+      await until(() => uploaded(d, alice).some((t) => t.includes('Alice secret')), 'an upload');
+      const id = d.uploads[0].tags.find((t) => t[0] === 'd')[1];
+      // As this browser was before: one list, with no author.
+      await page.goto(`${BASE}/qa-blank`);
+      await page.evaluate(
+        ([base, pubkey]) => {
+          localStorage.setItem(base, localStorage.getItem(`${base}:${pubkey}`));
+          localStorage.removeItem(`${base}:${pubkey}`);
+          localStorage.setItem('nostrcooking_lastUserPubkey', pubkey);
+        },
+        [`zapcooking_${kind}_drafts`, alice.pubkey]
+      );
+      d.slow = 4000;
+      await openAs(d, alice, KINDS[kind].path(alice));
+      const shown = page.getByText('Alice secret').first();
+      await shown.waitFor();
+      if (kind === 'recipe') page.on('dialog', (dialog) => dialog.accept());
+      await page.getByTitle('Delete draft').first().click();
+      if (kind === 'article')
+        await page.getByRole('button', { name: 'Delete', exact: true }).click();
+      await shown.waitFor({ state: 'detached' });
+      const newest = () =>
+        d.uploads
+          .filter((e) => e.tags.some((t) => t[0] === 'd' && t[1] === id))
+          .sort((a, b) => b.created_at - a.created_at)[0];
+      await until(() => newest().content === '', 'the deletion reaching the relay');
+      await page.waitForTimeout(5000);
+      if (await shown.count()) throw new Error('it came back');
+      await openAs(d, alice, KINDS[kind].path(alice));
+      await page.getByText(KINDS[kind].empty).waitFor();
+      await page.waitForTimeout(6000);
+      if (await shown.count()) throw new Error('it came back after a reload');
+    }
+  ]);
 const only = process.env.ONLY;
 const wanted = steps.filter(([name]) => !only || name.includes(only));
 while (wanted.length) await Promise.all(wanted.splice(0, 4).map((s) => step(...s)));
