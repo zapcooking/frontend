@@ -81,6 +81,7 @@
   import { trackLoadingPendingOp } from '$lib/lazyLoadFeedback';
   import { isCheffyRoute, cheffyMessengerWanted } from '$lib/cheffyRoutes';
   import { cookingToolsOpen, cookingToolsStore } from '$lib/stores/cookingToolsWidget';
+  import { loadTimers, timerNeedsRinging } from '$lib/timerStore';
   import { streamPlayer, stopStream } from '$lib/stores/streamPlayer';
   import UserSidePanel from '../components/UserSidePanel.svelte';
   import MobileNavDrawer from '../components/MobileNavDrawer.svelte';
@@ -170,6 +171,12 @@
     () => import('../components/CookingToolsWidget.svelte'),
     { enabled: browser, label: 'cooking-tools' }
   );
+  // The panel is also what rings timers: one saved before a reload has to ring
+  // without the panel being opened.
+  const cookingToolsRequested = derived(
+    [cookingToolsOpen, timerNeedsRinging],
+    ([$open, $ringing]) => $open || $ringing
+  );
 
   const cookPlusDiscoveryLoader = createLazyLoader(
     () => import('../components/CookPlusDiscoveryModal.svelte'),
@@ -194,7 +201,7 @@
       bindLazyLoaderToOpenState(loginOverlayLoader, loginOverlayOpen),
       trackLoadingPendingOp(loginOverlayLoader, loginOverlayOpen, 'Loading sign-in…'),
       bindLazyLoaderToOpenState(profilePreviewLoader, profilePreviewRequested),
-      bindLazyLoaderToOpenState(cookingToolsLoader, cookingToolsOpen),
+      bindLazyLoaderToOpenState(cookingToolsLoader, cookingToolsRequested),
       bindLazyLoaderToOpenState(cookPlusDiscoveryLoader, cookPlusDiscoveryRequested),
       // Connect Spark WASM on demand the moment the user opens the wallet modal
       walletModalOpen.subscribe((open) => {
@@ -202,6 +209,7 @@
       }),
       watchForSparkBackgroundStart()
     ];
+    void loadTimers();
 
     // Defer offline sync service initialization until after initial paint
     const scheduleIdle = (fn: () => void, fallbackMs: number) => {
