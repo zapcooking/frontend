@@ -7,7 +7,9 @@
  *
  * Pantry is one list per user, saved as ONE record: every save replaces all of
  * it. So nothing can be edited or saved until this account's pantry has loaded,
- * or relays have confirmed there isn't one.
+ * or relays have confirmed there isn't one. And every save first looks for a
+ * newer pantry, saved somewhere else: the cook's changes go on top of it, or
+ * stay here as not saved.
  *
  * schemaVersion > 1 is read-only.
  */
@@ -15,7 +17,15 @@
 import { writable, derived, get } from 'svelte/store';
 import { browser } from '$app/environment';
 import { userPublickey } from '$lib/nostr';
-import { fetchPantry, savePantry } from '$lib/services/pantryService';
+import {
+  fetchPantry,
+  publishPantry,
+  signPantry,
+  signerAsks,
+  type PantryFetchResult
+} from '$lib/services/pantryService';
+import type { AskAgain } from '$lib/askAgain';
+import { baseFor, combinePantries, type SentSave } from '$lib/pantry/combine';
 import { normalizeIngredientName, parseQuantityInput } from '$lib/pantry/normalization';
 import {
   createEmptyPantry,
@@ -24,6 +34,17 @@ import {
   type Pantry,
   type PantryItem
 } from '$lib/pantry/schema';
+
+/** Why the cook's changes stay here, unsaved. */
+export type NotSaved =
+  /** A newer pantry couldn't be unlocked. */
+  | 'locked'
+  /** Too few relays answered, or none took the save. */
+  | 'unconfirmed'
+  /** A newer app changed the pantry: these changes can't go on top of it. */
+  | 'newer-app'
+  /** It changed somewhere else twice while this was saving. */
+  | 'changed';
 
 export interface PantryStoreState {
   pantry: Pantry;
@@ -37,6 +58,13 @@ export interface PantryStoreState {
   lastSaved: number | null;
   readOnly: boolean;
   decryptFailed: boolean;
+  /** There are changes that no finished save included. */
+  unsaved: boolean;
+  notSaved: NotSaved | null;
+  /** The pantry changed during the save, so the signer is asking about it again. */
+  signingAgain: boolean;
+  /** Names of items removed here that the last save kept: they were changed somewhere else. */
+  kept: string[];
 }
 
 const SAVE_DEBOUNCE_MS = 2000;
@@ -50,8 +78,25 @@ const initialState = (): PantryStoreState => ({
   saving: false,
   lastSaved: null,
   readOnly: false,
-  decryptFailed: false
+  decryptFailed: false,
+  unsaved: false,
+  notSaved: null,
+  signingAgain: false,
+  kept: []
 });
+
+type Loaded = Extract<PantryFetchResult, { status: 'ok' }>;
+/** Which of two versions is newer is decided as relays do: by date, then the lowest id. */
+interface Version {
+  at: number;
+  id: string;
+}
+const NONE: Version = { at: 0, id: '' };
+const versionOf = (event: { created_at?: number; id: string }): Version => ({
+  at: event.created_at ?? 0,
+  id: event.id
+});
+const isNewer = (a: Version, b: Version) => a.at > b.at || (a.at === b.at && a.id < b.id);
 
 const isEditable = (s: PantryStoreState) => s.initialized && !s.readOnly && !s.decryptFailed;
 
@@ -66,14 +111,78 @@ function createPantryStore() {
 
   /** Whose pantry this is. Null until one loads. */
   let owner: string | null = null;
-  /** Date (seconds) of the newest version seen here. */
-  let version = 0;
+  /** The version the pantry here is built on, and what it held. */
+  let version = NONE;
+  let base: Pantry | null = null;
+  /** A newer version that couldn't be unlocked. */
+  let lockedVersion = NONE;
+  /** One from a newer app, for `useNewer`. */
+  let fromNewerApp: Loaded | null = null;
+  /** Saves sent this session. One can reach a relay even when it looked like it failed. */
+  let sent: SentSave[] = [];
+  /** Removed here but kept, until the save that says so is done. */
+  let kept = new Set<string>();
+  /** The cook tapped Try again: passed to the next read. */
+  let tap: AskAgain | undefined;
   let edits = 0;
   let savedEdits = 0;
   /** Goes up when the store is cleared, so work for the last account is dropped. */
   let generation = 0;
 
   const hasUnsavedEdit = () => edits > savedEdits;
+
+  const warnBeforeLeaving = (event: BeforeUnloadEvent) => {
+    event.preventDefault();
+    // Some browsers only ask when this is set.
+    event.returnValue = true;
+  };
+
+  /** Call when an edit is made or saved. Closing or reloading the page would lose the unsaved ones. */
+  function noteUnsaved(): void {
+    const unsaved = hasUnsavedEdit();
+    if (unsaved === get({ subscribe }).unsaved) return;
+    update((s) => ({ ...s, unsaved }));
+    if (typeof window === 'undefined') return;
+    if (unsaved) window.addEventListener('beforeunload', warnBeforeLeaving);
+    else window.removeEventListener('beforeunload', warnBeforeLeaving);
+  }
+
+  function notSaved(why: NotSaved): false {
+    update((s) => ({ ...s, notSaved: why }));
+    return false;
+  }
+
+  /**
+   * Take in what relays have now. False when the cook's changes can't go on top of
+   * it, and so can't be saved.
+   */
+  function takeNewest(result: PantryFetchResult): boolean {
+    if (result.status === 'unavailable') return notSaved('unconfirmed');
+    if (result.status === 'empty' || result.status === 'same') return true;
+    const found = versionOf(result.event);
+    if (!isNewer(found, version)) return true;
+    if (result.status === 'decrypt-failed') {
+      lockedVersion = found;
+      return notSaved('locked');
+    }
+    if (result.readOnly) {
+      fromNewerApp = result;
+      return notSaved('newer-app');
+    }
+    const mine = get({ subscribe }).pantry;
+    const combined = combinePantries(
+      baseFor({ id: found.id, pantry: result.pantry }, base, sent),
+      mine,
+      result.pantry
+    );
+    for (const item of combined.kept) kept.add(item.id);
+    version = found;
+    base = result.pantry;
+    if (!combined.changed) savedEdits = edits;
+    update((s) => ({ ...s, pantry: combined.pantry }));
+    noteUnsaved();
+    return true;
+  }
 
   function cancelSaveTimer(): void {
     if (saveTimer) clearTimeout(saveTimer);
@@ -101,28 +210,98 @@ function createPantryStore() {
 
   async function publishEdits(): Promise<void> {
     const startedIn = generation;
+    const again = tap;
+    tap = undefined;
     update((s) => ({ ...s, saving: true }));
+    const read = () =>
+      fetchPantry({ beforeSave: true, have: version.id, again }).catch(
+        (error): PantryFetchResult => {
+          console.error('[PantryStore] Failed to check for a newer pantry:', error);
+          return { status: 'unavailable' };
+        }
+      );
     try {
+      let newest: PantryFetchResult | null = null;
+      let changedMeanwhile = 0;
       while (hasUnsavedEdit()) {
-        const state = get({ subscribe });
-        if (!isEditable(state) || !owner) break;
-        const edit = edits;
-        const event = await savePantry(state.pantry, { pubkey: owner, after: version });
+        if (!isEditable(get({ subscribe })) || !owner) return;
+        newest ??= await read();
         if (startedIn !== generation) return;
+        if (!takeNewest(newest)) return;
+        newest = null;
+        // Everything changed here was already there.
+        if (!hasUnsavedEdit()) break;
+
+        const edit = edits;
+        const { pantry } = get({ subscribe });
+        const event = await signPantry(pantry, {
+          pubkey: owner,
+          after: Math.max(version.at, lockedVersion.at)
+        });
+        if (startedIn !== generation) return;
+        update((s) => ({ ...s, signingAgain: false }));
+
+        // A signer can take minutes, and one may have been saved somewhere else since.
+        const check = await read();
+        if (startedIn !== generation) return;
+        if (check.status === 'unavailable') return void notSaved('unconfirmed');
+        if (
+          check.status !== 'empty' &&
+          check.status !== 'same' &&
+          isNewer(versionOf(check.event), version)
+        ) {
+          // Drop what was signed and start from the newer one, but only once.
+          if (++changedMeanwhile === 2) return void notSaved('changed');
+          newest = check;
+          if (check.status === 'ok' && !check.readOnly && signerAsks()) {
+            update((s) => ({ ...s, signingAgain: true }));
+          }
+          continue;
+        }
+
+        sent.push({ id: event.id, pantry });
+        try {
+          await publishPantry(event, owner);
+        } catch (error) {
+          console.error('[PantryStore] Failed to publish pantry:', error);
+          if (startedIn === generation) notSaved('unconfirmed');
+          return;
+        }
+        if (startedIn !== generation) return;
+        changedMeanwhile = 0;
         savedEdits = edit;
-        version = Math.max(version, event.created_at ?? 0);
-        update((s) => ({ ...s, lastSaved: Date.now(), error: null }));
+        version = versionOf(event);
+        base = pantry;
+        noteUnsaved();
       }
+      finished();
     } catch (error) {
       console.error('[PantryStore] Failed to save pantry:', error);
       if (startedIn !== generation) return;
       update((s) => ({
         ...s,
+        notSaved: null,
         error: error instanceof Error ? error.message : 'Failed to save pantry'
       }));
     } finally {
-      if (startedIn === generation) update((s) => ({ ...s, saving: false }));
+      if (startedIn === generation) update((s) => ({ ...s, saving: false, signingAgain: false }));
     }
+  }
+
+  /** Everything is saved. Say which removed items are back. */
+  function finished(): void {
+    const { items } = get({ subscribe }).pantry;
+    const names = items.filter((i) => kept.has(i.id)).map((i) => i.name);
+    kept = new Set();
+    update((s) => ({
+      ...s,
+      lastSaved: Date.now(),
+      // Relays answered just before this.
+      loadFailed: false,
+      error: null,
+      notSaved: null,
+      kept: names.length ? names : s.kept
+    }));
   }
 
   function mutate(mutator: (pantry: Pantry) => Pantry): boolean {
@@ -131,31 +310,43 @@ function createPantryStore() {
     const pantry = mutator(state.pantry);
     if (pantry === state.pantry) return true;
     edits += 1;
-    update((s) => ({ ...s, pantry, error: null }));
+    update((s) => ({ ...s, pantry, error: null, kept: [] }));
+    noteUnsaved();
     scheduleSave();
     return true;
   }
 
-  async function loadPantry(pubkey: string): Promise<void> {
+  async function loadPantry(pubkey: string, again?: AskAgain): Promise<void> {
     const startedIn = generation;
     update((s) => ({ ...s, loading: true }));
     // So the load brings the edit back, rather than undoing it.
+    tap = again ?? tap;
     cancelSaveTimer();
     await saveEdits();
 
-    const result = await fetchPantry().catch((error) => {
+    const result = await fetchPantry({ again }).catch((error) => {
       console.error('[PantryStore] Failed to load pantry:', error);
       return { status: 'unavailable' as const };
     });
     // Signed out, or switched account.
     if (startedIn !== generation) return;
 
-    if (result.status === 'unavailable') {
+    // A load never says which version it has, so 'same' can't happen here.
+    if (result.status === 'unavailable' || result.status === 'same') {
       update((s) => ({ ...s, loading: false, loadFailed: true }));
       return;
     }
+    const found = result.status === 'empty' ? NONE : versionOf(result.event);
+    if (hasUnsavedEdit()) {
+      // The save just before this couldn't finish. What's here stays, on top of anything newer.
+      const ready = takeNewest(result);
+      update((s) => ({ ...s, loading: false, loadFailed: false }));
+      if (ready && hasUnsavedEdit()) scheduleSave();
+      else if (ready) finished();
+      return;
+    }
     if (result.status === 'decrypt-failed') {
-      version = Math.max(version, result.event.created_at ?? 0);
+      if (isNewer(found, lockedVersion)) lockedVersion = found;
       update((s) => ({
         ...s,
         loading: false,
@@ -168,16 +359,18 @@ function createPantryStore() {
       return;
     }
 
-    const loaded = result.status === 'ok' ? result.pantry : createEmptyPantry();
-    const loadedVersion = result.status === 'ok' ? (result.event.created_at ?? 0) : 0;
     // There's a newer pantry that couldn't be unlocked, so this isn't the one to edit.
-    if (get({ subscribe }).decryptFailed && loadedVersion < version) {
+    if (get({ subscribe }).decryptFailed && isNewer(lockedVersion, found)) {
       update((s) => ({ ...s, loading: false }));
       return;
     }
-    // Keep what's here if it has an unsaved edit, or relays sent an older one.
-    const keep = hasUnsavedEdit() || loadedVersion < version;
-    version = Math.max(version, loadedVersion);
+    const loaded = result.status === 'ok' ? result.pantry : createEmptyPantry();
+    // Keep what's here if relays sent an older one.
+    const keep = isNewer(version, found);
+    if (!keep) {
+      version = found;
+      base = loaded;
+    }
     owner = pubkey;
     update((s) => ({
       ...s,
@@ -185,11 +378,11 @@ function createPantryStore() {
       loading: false,
       initialized: true,
       loadFailed: false,
-      error: hasUnsavedEdit() ? s.error : null,
-      readOnly: result.status === 'ok' && result.readOnly,
+      error: null,
+      notSaved: null,
+      readOnly: keep ? s.readOnly && !s.decryptFailed : result.status === 'ok' && result.readOnly,
       decryptFailed: false
     }));
-    if (hasUnsavedEdit()) scheduleSave();
   }
 
   function buildItem(
@@ -219,6 +412,11 @@ function createPantryStore() {
 
     init(): void {
       if (!browser) return;
+      if (typeof window !== 'undefined') {
+        window.addEventListener('online', () => {
+          if (hasUnsavedEdit()) void this.saveNow();
+        });
+      }
       if (pubkeyUnsubscribe) pubkeyUnsubscribe();
       pubkeyUnsubscribe = userPublickey.subscribe((pubkey) => {
         const next = pubkey || null;
@@ -238,7 +436,8 @@ function createPantryStore() {
       });
     },
 
-    async load(): Promise<void> {
+    /** `again`: the cook tapped Try again, so their signer may be asked once more. */
+    async load(again?: AskAgain): Promise<void> {
       if (!browser) return;
       const pubkey = get(userPublickey);
       if (!pubkey) {
@@ -246,7 +445,7 @@ function createPantryStore() {
         return;
       }
       if (loading) return loading;
-      const run = loadPantry(pubkey).finally(() => {
+      const run = loadPantry(pubkey, again).finally(() => {
         if (loading === run) loading = null;
       });
       loading = run;
@@ -369,11 +568,48 @@ function createPantryStore() {
       await saveEdits();
     },
 
+    /** Try again, on changes that weren't saved. */
+    async retrySave(again: AskAgain): Promise<void> {
+      tap = again;
+      await this.saveNow();
+    },
+
+    /** Use the pantry from a newer app. The cook's unsaved changes are dropped. */
+    useNewer(): void {
+      const newer = fromNewerApp;
+      if (!newer || get({ subscribe }).notSaved !== 'newer-app') return;
+      cancelSaveTimer();
+      // So a save under way can't finish with the changes that were just dropped.
+      generation += 1;
+      saving = loading = null;
+      savedEdits = edits;
+      version = versionOf(newer.event);
+      base = newer.pantry;
+      fromNewerApp = null;
+      kept = new Set();
+      update((s) => ({
+        ...s,
+        pantry: newer.pantry,
+        readOnly: true,
+        loading: false,
+        saving: false,
+        signingAgain: false,
+        notSaved: null,
+        error: null
+      }));
+      noteUnsaved();
+    },
+
     clear(): void {
       cancelSaveTimer();
       generation += 1;
-      saving = loading = owner = null;
-      version = edits = savedEdits = 0;
+      saving = loading = owner = base = fromNewerApp = null;
+      tap = undefined;
+      version = lockedVersion = NONE;
+      sent = [];
+      kept = new Set();
+      edits = savedEdits = 0;
+      noteUnsaved();
       set(initialState());
     },
 
@@ -403,3 +639,6 @@ export const pantryLoadFailed = derived(pantryStore, ($s) => $s.loadFailed);
 export const pantryEditable = derived(pantryStore, isEditable);
 export const pantryReadOnly = derived(pantryStore, ($s) => $s.readOnly);
 export const pantryDecryptFailed = derived(pantryStore, ($s) => $s.decryptFailed);
+export const pantryNotSaved = derived(pantryStore, ($s) => $s.notSaved);
+export const pantrySigningAgain = derived(pantryStore, ($s) => $s.signingAgain);
+export const pantryKept = derived(pantryStore, ($s) => $s.kept);

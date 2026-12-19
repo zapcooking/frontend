@@ -12,22 +12,38 @@ vi.mock('$lib/nostr', async () => {
 
 vi.mock('$lib/services/pantryService', () => ({
   fetchPantry: vi.fn(),
-  savePantry: vi.fn()
+  signPantry: vi.fn(),
+  publishPantry: vi.fn(),
+  signerAsks: vi.fn()
 }));
 
 import { userPublickey } from '$lib/nostr';
 import * as pantryService from '$lib/services/pantryService';
+import { askAgain } from '$lib/askAgain';
 import { pantryStore } from './pantryStore';
 
 const mockPubkey = userPublickey as unknown as ReturnType<typeof writable<string>>;
 const fetchPantry = vi.mocked(pantryService.fetchPantry);
-const savePantry = vi.mocked(pantryService.savePantry);
+const signPantry = vi.mocked(pantryService.signPantry);
+const publishPantry = vi.mocked(pantryService.publishPantry);
+const signerAsks = vi.mocked(pantryService.signerAsks);
 
 const ALICE = 'a'.repeat(64);
 const BOB = 'b'.repeat(64);
 /** A saved or loaded record. The date is in seconds. */
-const saved = (created_at = 100) => ({ created_at }) as NDKEvent;
-const stubEvent = saved();
+const saved = (created_at = 100, id = `saved-${created_at}`) => ({ created_at, id }) as NDKEvent;
+/** What a signed save says, so a test can have relays send it back. */
+type Signed = NDKEvent & { pantry: Pantry };
+type SignOptions = Parameters<typeof pantryService.signPantry>[1];
+const signed = (pantry: Pantry, created_at: number, id: string) =>
+  ({ created_at, id, pantry }) as unknown as Signed;
+const answer = ({ pantry, ...event }: Signed): pantryService.PantryFetchResult => ({
+  status: 'ok',
+  pantry,
+  readOnly: false,
+  event: event as unknown as NDKEvent,
+  encryptionMethod: 'nip44'
+});
 
 const loaded = (names: string[], created_at = 100): pantryService.PantryFetchResult => ({
   status: 'ok',
@@ -46,8 +62,8 @@ const loaded = (names: string[], created_at = 100): pantryService.PantryFetchRes
   encryptionMethod: 'nip44'
 });
 const names = () => get(pantryStore).pantry.items.map((i) => i.name);
-const published = () =>
-  savePantry.mock.calls.map(([pantry]: [Pantry, ...unknown[]]) => pantry.items.map((i) => i.name));
+const inEvent = (event: unknown) => (event as Signed).pantry.items.map((i) => i.name);
+const published = () => publishPantry.mock.calls.map((call: unknown[]) => inEvent(call[0]));
 /** A promise the test settles itself. */
 function later<T>() {
   let resolve!: (value: T) => void;
@@ -59,7 +75,14 @@ function later<T>() {
 beforeEach(() => {
   vi.useFakeTimers();
   fetchPantry.mockReset().mockResolvedValue({ status: 'empty' });
-  savePantry.mockReset().mockResolvedValue(stubEvent);
+  let count = 0;
+  signPantry
+    .mockReset()
+    .mockImplementation(async (pantry: Pantry, { after }: SignOptions) =>
+      signed(pantry, after + 1, `own-${++count}`)
+    );
+  publishPantry.mockReset().mockResolvedValue();
+  signerAsks.mockReset().mockReturnValue(false);
   mockPubkey.set('a'.repeat(64));
   pantryStore.clear();
 });
@@ -81,16 +104,9 @@ describe('pantry persistence', () => {
     expect(afterAdd[1].unit).toBe('lb');
 
     await vi.advanceTimersByTimeAsync(2000);
-    expect(savePantry).toHaveBeenCalledTimes(1);
+    expect(publishPantry).toHaveBeenCalledTimes(1);
 
-    const saved = savePantry.mock.calls[0][0];
-    fetchPantry.mockResolvedValue({
-      status: 'ok',
-      pantry: saved,
-      readOnly: false,
-      event: stubEvent,
-      encryptionMethod: 'nip44'
-    });
+    fetchPantry.mockResolvedValue(answer(publishPantry.mock.calls[0][0] as Signed));
 
     pantryStore.clear();
     await pantryStore.load();
@@ -134,14 +150,14 @@ describe('pantry persistence', () => {
       status: 'ok',
       pantry: { ...createEmptyPantry(), schemaVersion: 2 },
       readOnly: true,
-      event: stubEvent,
+      event: saved(),
       encryptionMethod: 'nip44'
     });
     await pantryStore.load();
     expect(pantryStore.addItems('Eggs')).toEqual([]);
     expect(get(pantryStore).pantry.items).toHaveLength(0);
     await vi.advanceTimersByTimeAsync(2000);
-    expect(savePantry).not.toHaveBeenCalled();
+    expect(publishPantry).not.toHaveBeenCalled();
   });
 
   it('marks pantry staples and does not duplicate them', async () => {
@@ -167,7 +183,7 @@ describe('an unloaded pantry is never saved', () => {
     await vi.advanceTimersByTimeAsync(5000);
     answer.resolve(loaded(['Salt']));
     await load;
-    expect(savePantry).not.toHaveBeenCalled();
+    expect(publishPantry).not.toHaveBeenCalled();
     expect(names()).toEqual(['Salt']);
   });
 
@@ -183,7 +199,7 @@ describe('an unloaded pantry is never saved', () => {
       expect(pantryStore.addItems('Butter')).toEqual([]);
       await pantryStore.saveNow();
       await vi.advanceTimersByTimeAsync(5000);
-      expect(savePantry).not.toHaveBeenCalled();
+      expect(publishPantry).not.toHaveBeenCalled();
 
       fetchPantry.mockResolvedValue(loaded(['Salt', 'Rice']));
       await pantryStore.load();
@@ -200,7 +216,7 @@ describe('an unloaded pantry is never saved', () => {
       await pantryStore.refresh();
       expect(names()).toEqual(['Salt', 'Rice']);
       expect(get(pantryStore).loadFailed).toBe(true);
-      expect(savePantry).not.toHaveBeenCalled();
+      expect(publishPantry).not.toHaveBeenCalled();
     });
   }
 
@@ -216,7 +232,7 @@ describe('an unloaded pantry is never saved', () => {
     expect(names()).toEqual(['Salt']);
     expect(pantryStore.addItems('Butter')).toEqual([]);
     await pantryStore.saveNow();
-    expect(savePantry).not.toHaveBeenCalled();
+    expect(publishPantry).not.toHaveBeenCalled();
   });
 
   it('a pantry that could not be unlocked is not forgotten when relays stop sending it', async () => {
@@ -240,7 +256,7 @@ describe('an unloaded pantry is never saved', () => {
   it('a new cook can start once relays confirm there is no pantry', async () => {
     await pantryStore.load();
     await pantryStore.saveNow();
-    expect(savePantry).not.toHaveBeenCalled();
+    expect(publishPantry).not.toHaveBeenCalled();
     pantryStore.addItems('Butter');
     await pantryStore.saveNow();
     expect(published()).toEqual([['Butter']]);
@@ -253,7 +269,7 @@ describe('only edits are saved', () => {
     await pantryStore.load();
     await pantryStore.saveNow();
     await vi.advanceTimersByTimeAsync(5000);
-    expect(savePantry).not.toHaveBeenCalled();
+    expect(publishPantry).not.toHaveBeenCalled();
   });
 
   it('an edit just before leaving is saved once', async () => {
@@ -264,42 +280,325 @@ describe('only edits are saved', () => {
     await pantryStore.saveNow();
     await vi.advanceTimersByTimeAsync(5000);
     expect(published()).toEqual([['Salt', 'Butter']]);
-    expect(savePantry.mock.calls[0][1]).toEqual({ pubkey: ALICE, after: 500 });
+    expect(signPantry.mock.calls[0][1]).toEqual({ pubkey: ALICE, after: 500 });
   });
 
   it('an edit made while another save is under way is saved too', async () => {
     await pantryStore.load();
     const first = later<NDKEvent>();
-    savePantry.mockReturnValueOnce(first.promise);
+    signPantry.mockReturnValueOnce(first.promise);
     pantryStore.addItems('Salt');
+    const salt = get(pantryStore).pantry;
     const leaving = pantryStore.saveNow();
+    await vi.advanceTimersByTimeAsync(0);
     pantryStore.addItems('Butter');
     const leavingAgain = pantryStore.saveNow();
-    first.resolve(saved(700));
+    first.resolve(signed(salt, 700, 'own-first'));
     await Promise.all([leaving, leavingAgain]);
     expect(published()).toEqual([['Salt'], ['Salt', 'Butter']]);
-    expect(savePantry.mock.calls[1][1]).toEqual({ pubkey: ALICE, after: 700 });
+    expect(signPantry.mock.calls[1][1]).toEqual({ pubkey: ALICE, after: 700 });
   });
 
   it('a failed save is tried again on leaving', async () => {
     await pantryStore.load();
-    savePantry.mockRejectedValueOnce(new Error('relays refused'));
+    publishPantry.mockRejectedValueOnce(new Error('relays refused'));
     pantryStore.addItems('Salt');
     await vi.advanceTimersByTimeAsync(2000);
-    expect(get(pantryStore).error).toBe('relays refused');
+    expect(get(pantryStore)).toMatchObject({ notSaved: 'unconfirmed', unsaved: true });
     await pantryStore.saveNow();
     expect(published()).toEqual([['Salt'], ['Salt']]);
-    expect(get(pantryStore).error).toBeNull();
+    expect(get(pantryStore)).toMatchObject({ notSaved: null, unsaved: false, error: null });
   });
 
   it('a refresh saves the edit first, and an older answer does not undo it', async () => {
     fetchPantry.mockResolvedValue(loaded(['Salt'], 500));
     await pantryStore.load();
-    savePantry.mockResolvedValue(saved(600));
     pantryStore.addItems('Butter');
     await pantryStore.refresh();
     expect(published()).toEqual([['Salt', 'Butter']]);
     expect(names()).toEqual(['Salt', 'Butter']);
+  });
+});
+
+describe('a newer pantry saved somewhere else', () => {
+  /** Salt and Rice are loaded, and "Butter" is added but not saved. */
+  async function withButter() {
+    fetchPantry.mockResolvedValue(loaded(['Salt', 'Rice'], 100));
+    await pantryStore.load();
+    pantryStore.addItems('Butter');
+  }
+  const state = () => get(pantryStore);
+  const locked = (at: number): pantryService.PantryFetchResult => ({
+    status: 'decrypt-failed',
+    event: saved(at),
+    error: 'denied'
+  });
+
+  it('keeps both changes, and saves once', async () => {
+    await withButter();
+    fetchPantry.mockResolvedValue(loaded(['Salt', 'Rice', 'Beans'], 200));
+    await pantryStore.saveNow();
+    expect(published()).toEqual([['Salt', 'Rice', 'Beans', 'Butter']]);
+    expect(signPantry.mock.calls[0][1].after).toBe(200);
+    expect(state()).toMatchObject({ unsaved: false, notSaved: null, kept: [] });
+  });
+
+  it('says which version it has, so a signer is not asked to unlock it again', async () => {
+    await withButter();
+    await pantryStore.saveNow();
+    expect(
+      fetchPantry.mock.calls.slice(1).map((call: unknown[]) => (call[0] as { have: string }).have)
+    ).toEqual(['saved-100', 'saved-100']);
+    fetchPantry.mockResolvedValue({ status: 'same' });
+    pantryStore.addItems('Tea');
+    await pantryStore.saveNow();
+    expect(fetchPantry.mock.calls.at(-1)![0]!.have).toBe('own-1');
+    expect(published().at(-1)).toEqual(['Salt', 'Rice', 'Butter', 'Tea']);
+  });
+
+  it('with the same date, the lowest id is newer', async () => {
+    await withButter();
+    const tied = loaded(['Salt', 'Rice', 'Beans'], 100);
+    if (tied.status === 'ok') tied.event = saved(100, 'aaa');
+    fetchPantry.mockResolvedValue(tied);
+    await pantryStore.saveNow();
+    expect(published()).toEqual([['Salt', 'Rice', 'Beans', 'Butter']]);
+  });
+
+  it('saves nothing when the change is already there', async () => {
+    fetchPantry.mockResolvedValue(loaded(['Salt', 'Rice'], 100));
+    await pantryStore.load();
+    pantryStore.removeItem('Rice');
+    fetchPantry.mockResolvedValue(loaded(['Salt'], 200));
+    await pantryStore.saveNow();
+    expect(signPantry).not.toHaveBeenCalled();
+    expect(names()).toEqual(['Salt']);
+    expect(state().unsaved).toBe(false);
+  });
+
+  it('too few relays answer: nothing is signed, and the next try saves it', async () => {
+    await withButter();
+    fetchPantry.mockResolvedValue({ status: 'unavailable' });
+    await pantryStore.saveNow();
+    expect(signPantry).not.toHaveBeenCalled();
+    expect(state()).toMatchObject({ notSaved: 'unconfirmed', unsaved: true });
+    expect(names()).toContain('Butter');
+    fetchPantry.mockResolvedValue(loaded(['Salt', 'Rice'], 100));
+    await pantryStore.saveNow();
+    expect(published()).toEqual([['Salt', 'Rice', 'Butter']]);
+    expect(state()).toMatchObject({ notSaved: null, unsaved: false });
+  });
+
+  it('locked: nothing is signed, and Try again passes the tap on once', async () => {
+    await withButter();
+    fetchPantry.mockResolvedValue(locked(200));
+    await pantryStore.saveNow();
+    expect(state()).toMatchObject({ notSaved: 'locked', decryptFailed: false, unsaved: true });
+    expect(signPantry).not.toHaveBeenCalled();
+    expect(fetchPantry.mock.calls.at(-1)![0]).toMatchObject({ beforeSave: true, again: undefined });
+
+    const tap = askAgain();
+    fetchPantry.mockResolvedValue(loaded(['Salt', 'Beans'], 200));
+    await pantryStore.retrySave(tap);
+    expect(fetchPantry.mock.calls.at(-1)![0]).toMatchObject({ beforeSave: true, again: tap });
+    expect(published()).toEqual([['Salt', 'Beans', 'Butter']]);
+    pantryStore.addItems('Tea');
+    await pantryStore.saveNow();
+    expect(fetchPantry.mock.calls.at(-1)![0]!.again).toBeUndefined();
+  });
+
+  it('a newer app changed it: nothing is saved until the cook uses that one', async () => {
+    await withButter();
+    const newer = loaded(['Salt', 'Beans'], 200);
+    if (newer.status === 'ok') newer.readOnly = true;
+    fetchPantry.mockResolvedValue(newer);
+    await pantryStore.saveNow();
+    await pantryStore.retrySave(askAgain());
+    expect(state().notSaved).toBe('newer-app');
+    expect(names()).toContain('Butter');
+    pantryStore.useNewer();
+    expect(names()).toEqual(['Salt', 'Beans']);
+    expect(state()).toMatchObject({ readOnly: true, unsaved: false, notSaved: null });
+    expect(pantryStore.addItems('Tea')).toEqual([]);
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(signPantry).not.toHaveBeenCalled();
+  });
+
+  it('a refresh puts an unsaved change on top of the newer pantry', async () => {
+    await withButter();
+    fetchPantry.mockResolvedValueOnce({ status: 'unavailable' });
+    fetchPantry.mockResolvedValue(loaded(['Salt', 'Beans'], 200));
+    await pantryStore.refresh();
+    expect(names()).toEqual(['Salt', 'Beans', 'Butter']);
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(published()).toEqual([['Salt', 'Beans', 'Butter']]);
+  });
+
+  it('a refresh that finds it locked keeps the change', async () => {
+    await withButter();
+    fetchPantry.mockResolvedValue(locked(200));
+    await pantryStore.refresh();
+    expect(names()).toContain('Butter');
+    expect(state()).toMatchObject({ notSaved: 'locked', decryptFailed: false, unsaved: true });
+  });
+
+  it('says which removed item is still there, after the save', async () => {
+    fetchPantry.mockResolvedValue(loaded(['Salt', 'Rice'], 100));
+    await pantryStore.load();
+    pantryStore.removeItem('Rice');
+    pantryStore.addItems('Butter');
+    const newer = loaded(['Salt', 'Rice'], 200);
+    if (newer.status === 'ok') newer.pantry.items[1].quantity = 3;
+    fetchPantry.mockResolvedValue(newer);
+    publishPantry.mockRejectedValueOnce(new Error('offline'));
+    await pantryStore.saveNow();
+    expect(state().kept).toEqual([]);
+    await pantryStore.saveNow();
+    expect(state().kept).toEqual(['Rice']);
+    pantryStore.removeItem('Rice');
+    expect(state().kept).toEqual([]);
+    fetchPantry.mockResolvedValue(answer(publishPantry.mock.calls.at(-1)![0] as Signed));
+    await pantryStore.saveNow();
+    expect(published().at(-1)).toEqual(['Salt', 'Butter']);
+  });
+
+  describe('while the signer asks', () => {
+    it('drops that save, combines again and asks once more', async () => {
+      signerAsks.mockReturnValue(true);
+      await withButter();
+      const second = later<NDKEvent>();
+      signPantry.mockImplementationOnce(async (pantry: Pantry) => {
+        fetchPantry.mockResolvedValue(loaded(['Salt', 'Rice', 'Beans'], 200));
+        return signed(pantry, 150, 'dropped');
+      });
+      signPantry.mockReturnValueOnce(second.promise);
+      const saving = pantryStore.saveNow();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(signPantry).toHaveBeenCalledTimes(2);
+      expect(state().signingAgain).toBe(true);
+      expect(publishPantry).not.toHaveBeenCalled();
+      second.resolve(signed(signPantry.mock.calls[1][0], 201, 'own-second'));
+      await saving;
+      expect(published()).toEqual([['Salt', 'Rice', 'Beans', 'Butter']]);
+      expect(state()).toMatchObject({ signingAgain: false, notSaved: null });
+    });
+
+    it('stops when it happens twice, and Try again saves it', async () => {
+      await withButter();
+      const own = signPantry.getMockImplementation()!;
+      let at = 200;
+      signPantry.mockImplementation(async (pantry: Pantry, options: SignOptions) => {
+        fetchPantry.mockResolvedValue(loaded(['Salt', 'Rice', `From ${at}`], (at += 100)));
+        return own(pantry, options);
+      });
+      await pantryStore.saveNow();
+      expect(signPantry).toHaveBeenCalledTimes(2);
+      expect(publishPantry).not.toHaveBeenCalled();
+      expect(state()).toMatchObject({ notSaved: 'changed', unsaved: true, signingAgain: false });
+      signPantry.mockImplementation(own);
+      await pantryStore.retrySave(askAgain());
+      expect(published()).toEqual([['Salt', 'Rice', 'From 300', 'Butter']]);
+    });
+
+    it('publishes nothing when relays stop answering', async () => {
+      await withButter();
+      signPantry.mockImplementationOnce(async (pantry: Pantry) => {
+        fetchPantry.mockResolvedValue({ status: 'unavailable' });
+        return signed(pantry, 150, 'own');
+      });
+      await pantryStore.saveNow();
+      expect(publishPantry).not.toHaveBeenCalled();
+      expect(state().notSaved).toBe('unconfirmed');
+    });
+  });
+
+  describe('a save that looked like it failed', () => {
+    /** "Butter" was sent and a relay has it, but the app was told it failed. */
+    async function butterArrived() {
+      await withButter();
+      publishPantry.mockRejectedValueOnce(new Error('timeout'));
+      await pantryStore.saveNow();
+      return publishPantry.mock.calls[0][0] as Signed;
+    }
+    const remove = (name: string) =>
+      pantryStore.removeItem(get(pantryStore).pantry.items.find((i) => i.name === name)!.id);
+
+    it('an item added, sent and removed here stays removed', async () => {
+      const event = await butterArrived();
+      fetchPantry.mockResolvedValue(answer(event));
+      remove('Butter');
+      await pantryStore.saveNow();
+      expect(published().at(-1)).toEqual(['Salt', 'Rice']);
+      expect(get(pantryStore).kept).toEqual([]);
+    });
+
+    it('also when another device has saved on top of it', async () => {
+      const event = await butterArrived();
+      const theirs = loaded(['Beans'], 900);
+      if (theirs.status === 'ok') {
+        theirs.pantry.items = [...event.pantry.items, ...theirs.pantry.items];
+      }
+      fetchPantry.mockResolvedValue(theirs);
+      remove('Butter');
+      await pantryStore.saveNow();
+      expect(published().at(-1)).toEqual(['Salt', 'Rice', 'Beans']);
+    });
+  });
+
+  it('an account switch during the second check publishes nothing', async () => {
+    pantryStore.init();
+    await withButter();
+    const check = later<pantryService.PantryFetchResult>();
+    signPantry.mockImplementationOnce(async (pantry: Pantry) => {
+      fetchPantry.mockReturnValueOnce(check.promise);
+      return signed(pantry, 150, 'own');
+    });
+    const saving = pantryStore.saveNow();
+    await vi.advanceTimersByTimeAsync(0);
+    fetchPantry.mockResolvedValue(loaded(['Tea'], 50));
+    mockPubkey.set(BOB);
+    check.resolve(loaded(['Salt', 'Rice'], 100));
+    await saving;
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(publishPantry).not.toHaveBeenCalled();
+    expect(names()).toEqual(['Tea']);
+    pantryStore.destroy();
+  });
+
+  it('warns before closing or reloading only while something is unsaved', async () => {
+    const page = new EventTarget();
+    vi.stubGlobal('window', page);
+    const asks = () => !page.dispatchEvent(new Event('beforeunload', { cancelable: true }));
+    try {
+      await withButter();
+      expect(asks()).toBe(true);
+      await pantryStore.saveNow();
+      expect(asks()).toBe(false);
+      pantryStore.addItems('Tea');
+      expect(asks()).toBe(true);
+      pantryStore.clear();
+      expect(asks()).toBe(false);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('tries again when the connection comes back', async () => {
+    const page = new EventTarget();
+    vi.stubGlobal('window', page);
+    try {
+      pantryStore.init();
+      await withButter();
+      fetchPantry.mockResolvedValue({ status: 'unavailable' });
+      await pantryStore.saveNow();
+      fetchPantry.mockResolvedValue(loaded(['Salt', 'Rice'], 100));
+      page.dispatchEvent(new Event('online'));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(published()).toEqual([['Salt', 'Rice', 'Butter']]);
+    } finally {
+      pantryStore.destroy();
+      vi.unstubAllGlobals();
+    }
   });
 });
 
@@ -319,7 +618,7 @@ describe('switching accounts', () => {
     mockPubkey.set(BOB);
     await pantryStore.saveNow();
     await vi.advanceTimersByTimeAsync(5000);
-    expect(savePantry).not.toHaveBeenCalled();
+    expect(publishPantry).not.toHaveBeenCalled();
     expect(names()).toEqual([]);
   });
 
@@ -336,12 +635,14 @@ describe('switching accounts', () => {
   });
 
   it('a save under way for the last account does not touch the new one', async () => {
-    fetchPantry.mockResolvedValueOnce(loaded(['Salt']));
+    fetchPantry.mockResolvedValue(loaded(['Salt']));
     await pantryStore.load();
     const alices = later<NDKEvent>();
-    savePantry.mockReturnValueOnce(alices.promise);
+    signPantry.mockReturnValueOnce(alices.promise);
     pantryStore.addItems('Butter');
     void pantryStore.saveNow();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(signPantry).toHaveBeenCalledTimes(1);
     fetchPantry.mockResolvedValue(loaded(['Rice'], 50));
     mockPubkey.set(BOB);
     await vi.advanceTimersByTimeAsync(0);
@@ -349,10 +650,8 @@ describe('switching accounts', () => {
     await vi.advanceTimersByTimeAsync(5000);
     pantryStore.addItems('Beans');
     await pantryStore.saveNow();
-    expect(savePantry).toHaveBeenLastCalledWith(get(pantryStore).pantry, {
-      pubkey: BOB,
-      after: 50
-    });
+    expect(signPantry.mock.calls.at(-1)![1]).toEqual({ pubkey: BOB, after: 50 });
+    expect(published()).toEqual([['Rice', 'Beans']]);
     expect(names()).toEqual(['Rice', 'Beans']);
   });
 });

@@ -1,5 +1,6 @@
 <script lang="ts">
   import { goto } from '$app/navigation';
+  import { askAgain } from '$lib/askAgain';
   import { onMount, onDestroy } from 'svelte';
   import { userPublickey } from '$lib/nostr';
   import {
@@ -10,6 +11,7 @@
     pantryInitialized,
     pantryLoadFailed,
     pantryEditable,
+    pantryNotSaved,
     pantrySaving,
     pantryReadOnly,
     pantryDecryptFailed
@@ -18,6 +20,7 @@
   import { groupPantryItems } from '$lib/pantry/categories';
   import { missingCommonStaples } from '$lib/pantry/catalog';
   import PantryEditor from '../../../components/pantry/PantryEditor.svelte';
+  import PantrySaveNotices from '../../../components/pantry/PantrySaveNotices.svelte';
   import PantryItem from '../../../components/pantry/PantryItem.svelte';
   import PanLoader from '../../../components/PanLoader.svelte';
   import PullToRefresh from '../../../components/PullToRefresh.svelte';
@@ -116,7 +119,8 @@
       </div>
     </div>
 
-    {#if $pantryLoadFailed || $pantryError}
+    <PantrySaveNotices />
+    {#if !$pantryNotSaved && ($pantryLoadFailed || $pantryError)}
       <div
         role="alert"
         class="flex flex-wrap items-center justify-between gap-3 px-4 py-3 rounded-xl bg-red-500/10 border border-red-500/30"
@@ -135,12 +139,23 @@
         {#if $pantryLoadFailed || $pantryDecryptFailed}
           <button
             type="button"
-            on:click={() => pantryStore.load()}
+            on:click={() => pantryStore.load(askAgain())}
             disabled={$pantryLoading}
             class="min-h-[44px] px-4 rounded-full text-sm font-medium transition-all disabled:opacity-50"
             style="color: var(--color-text-primary); border: 1px solid var(--color-input-border);"
           >
             {$pantryLoading ? 'Loading…' : 'Retry'}
+          </button>
+        {:else if $pantryStore.unsaved}
+          <!-- The signer refused, or couldn't be reached. -->
+          <button
+            type="button"
+            on:click={() => pantryStore.retrySave(askAgain())}
+            disabled={$pantrySaving}
+            class="min-h-[44px] px-4 rounded-full text-sm font-medium transition-all disabled:opacity-50"
+            style="color: var(--color-text-primary); border: 1px solid var(--color-input-border);"
+          >
+            Try again
           </button>
         {/if}
       </div>
