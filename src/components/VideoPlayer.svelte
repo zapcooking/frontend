@@ -12,7 +12,7 @@
    * start it without a tap, and `unplayable` when no URL works, nothing has
    * loaded in LOAD_TIMEOUT_MS, or the video is longer than a Bite.
    */
-  import { createEventDispatcher, onDestroy } from 'svelte';
+  import { createEventDispatcher, onDestroy, tick } from 'svelte';
   import { tooLong } from '$lib/bites/rules';
   import { parseVideoEvent, type VideoMeta } from '$lib/nip71';
   import type { NDKEvent } from '@nostr-dev-kit/ndk';
@@ -47,10 +47,14 @@
   $: aspect =
     meta?.dim && meta.dim.w > 0 && meta.dim.h > 0 ? `${meta.dim.w} / ${meta.dim.h}` : '16 / 9';
 
-  function handleVideoError() {
+  async function handleVideoError() {
     if (meta && variantIndex < meta.variants.length - 1) {
       variantIndex += 1;
       videoEl?.load();
+      if (!feed) return;
+      // Loading another URL leaves it paused.
+      await tick();
+      if (active && !blocked && !stopped) void start();
     } else if (feed && navigator.onLine) {
       dispatch('unplayable');
     }
@@ -62,7 +66,8 @@
     clearTimeout(loadTimer);
     if (!active || blocked || !videoEl || videoEl.readyState > 0) return;
     loadTimer = setTimeout(() => {
-      if (active && !blocked && videoEl?.readyState === 0 && navigator.onLine) dispatch('unplayable');
+      if (active && !blocked && videoEl?.readyState === 0 && navigator.onLine)
+        dispatch('unplayable');
     }, LOAD_TIMEOUT_MS);
   }
 

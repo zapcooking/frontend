@@ -165,6 +165,37 @@ describe('posting a Bite ends with exactly one post', () => {
     expect(w.posts.size).toBe(1);
   });
 
+  it('when the app closes while the poster is uploading', async () => {
+    const w = world();
+    let closed = false;
+    w.stopped = () => closed;
+    let finish: (url: string) => void = () => {};
+    const poster = vi.fn(() => new Promise<string>((go) => (finish = go)));
+    const posting = postBite(fresh(), { ...w.steps, poster });
+    await vi.waitFor(() => expect(poster).toHaveBeenCalled());
+    expect(w.draft?.video).toEqual(video);
+    closed = true;
+    const left = (w.draft = { ...w.draft!, title: 'Changed after coming back' });
+    finish('https://v.example/a.jpg');
+    expect(await posting).toEqual({ status: 'stopped' });
+    expect(w.draft).toBe(left);
+    closed = false;
+    expect(await postBite(w.draft!, w.steps)).toMatchObject({ status: 'live' });
+    expect([w.uploads, w.posts.size]).toEqual([1, 1]);
+  });
+
+  it('with its poster, or without one that failed', async () => {
+    for (const [poster, image] of [
+      [async () => 'https://v.example/a.jpg', 'image https://v.example/a.jpg'],
+      [async () => Promise.reject(new Error('no')), undefined]
+    ] as const) {
+      const w = world();
+      expect(await postBite(fresh(), { ...w.steps, poster })).toMatchObject({ status: 'live' });
+      const imeta = w.sent[0].tags.find((t) => t[0] === 'imeta')!;
+      expect(imeta.find((s) => s.startsWith('image '))).toBe(image);
+    }
+  });
+
   it('nothing is sent when the account changes while signing', async () => {
     const w = world();
     let changed = false;

@@ -22,8 +22,8 @@ Kind **34236** (NIP-71, addressable short video), one event per clip.
 
 - `x` is the hash of the file the server **serves**. If the server changed the file, or doesn't say,
   leave it out.
-- MP4 or MOV, up to 60 seconds and 50 MB. Remove location data before the first byte is uploaded. If
-  that can't be done and checked, don't upload the file.
+- MP4 or MOV, up to 60 seconds and 50 MB. Remove location data before the first byte is uploaded,
+  and anything in the file you don't recognise. If that can't be done and checked, don't upload it.
 - **Publish to** `wss://nos.lol`, `wss://relay.nostr.net` and `wss://relay.primal.net`. It's live when
   one of them confirms it.
 - **Retries:** send the same signed event again. If the creator changed something, or the relays say
@@ -86,6 +86,8 @@ A clip that doesn't belong here still opens by its link, behind its content warn
 2. Keep the newest version per `kind:pubkey:d`, and apply the rules to that one only. If it no longer
    qualifies, the clip is out: don't fall back to an older version.
 3. For one creator, the same `x` or the same video URL is one clip. Keep the 34236 copy over the 22.
+   If the creator deleted the 34236, or its newest version has a `content-warning`, the 22 is out too.
+   Relays can't look up a video URL, so ask them for the 34236 events of the kind 22 clip's creator.
 4. Ask the same relays for the creator's own kind 5 events. An `e` tag takes down that event; an `a`
    tag takes down versions dated at or before the request.
 

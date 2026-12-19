@@ -119,6 +119,56 @@ describe('the Bites feed', () => {
     expect(f.ids()).toEqual([stays.id]);
   });
 
+  describe('a kind 22 clip and its 34236 copy', () => {
+    const url = 'https://v.example/same.mp4';
+    const old = clip({ kind: 22, url, at: NOW - 300 });
+    const copy = clip({ d: 'copy', url, at: NOW - 200 });
+    const gone = (key = ana) =>
+      sign(key, {
+        kind: 5,
+        created_at: NOW,
+        tags: [['a', `34236:${getPublicKey(ana)}:copy`]],
+        content: ''
+      });
+    const warned = (o = {}) =>
+      clip({ d: 'copy', url, at: NOW - 100, tags: [['content-warning', '']], ...o });
+    const shown = async (...held: NostrEvent[][]) => {
+      const f = feed(Object.fromEntries([A, B, C].map((r, i) => [r, held[i] ?? []])));
+      await f.it.more(5);
+      return f.ids();
+    };
+    it('shows the copy, or the 22 when there is none', async () => {
+      expect(await shown([old], [copy])).toEqual([copy.id]);
+      expect(await shown([old])).toEqual([old.id]);
+    });
+    it('hides both when the copy is deleted', async () => {
+      expect(await shown([old], [copy], [gone()])).toEqual([]);
+    });
+    it('hides both when the newest version of the copy has a content warning', async () => {
+      expect(await shown([old], [copy], [warned()])).toEqual([]);
+      // Without a cooking tag, or with the clip uploaded again.
+      expect(await shown([old], [], [warned({ t: [] })])).toEqual([]);
+      expect(await shown([old], [copy], [warned({ url: 'https://v.example/b.mp4' })])).toEqual([]);
+    });
+    it('finds a deleted copy that only the check before showing turns up', async () => {
+      const quiet = clip({ d: 'copy', url, at: NOW - 200, t: ['holiday'] });
+      expect(await shown([old], [quiet], [gone()])).toEqual([]);
+      expect(await shown([old], [quiet])).toEqual([old.id]);
+    });
+    it("is not touched by someone else's copy, warning or deletion", async () => {
+      expect(await shown([old], [warned({ key: ben })], [gone(ben)])).toEqual([old.id]);
+      expect(await shown([old], [copy], [gone(ben)])).toEqual([copy.id]);
+      const forged = { ...warned(), content: 'changed' };
+      expect(await shown([old], [copy], [forged])).toEqual([copy.id]);
+    });
+    it('is not touched by a warning since removed, or on another clip', async () => {
+      const cleared = clip({ d: 'copy', url, at: NOW - 50 });
+      expect(await shown([old], [warned()], [cleared])).toEqual([cleared.id]);
+      const other = { d: 'other', url: 'https://v.example/other.mp4' };
+      expect(await shown([old], [warned(other)])).toEqual([old.id]);
+    });
+  });
+
   it('pages each relay on its own and keeps the order', async () => {
     const all = Array.from({ length: 30 }, (_, i) => clip({ at: NOW - i * 10 }));
     const f = feed({ [A]: all.filter((_, i) => i % 2), [B]: all.filter((_, i) => i % 2 === 0) }, 4);

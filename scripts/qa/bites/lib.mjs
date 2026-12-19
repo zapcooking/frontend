@@ -24,6 +24,8 @@ export async function startWeb(files) {
     files,
     /** 'works' | 'fails' | 'stalls' | bytes per second */
     uploads: 'works',
+    /** 'works' | 'never' (taken, but never answered) */
+    posters: 'works',
     /** Uploads the server took, and every one that was started. */
     uploaded: [],
     started: 0,
@@ -52,6 +54,7 @@ export async function startWeb(files) {
       const start = body.indexOf('\r\n\r\n') + 4;
       const bytes = body.subarray(start, body.lastIndexOf('\r\n--'));
       const type = /content-type: (\S+)/i.exec(body.subarray(0, start).toString())[1];
+      if (type.startsWith('image') && web.posters === 'never') return void (web.posterAsked = true);
       const name = `/up${web.uploaded.length}.${type.startsWith('image') ? 'jpg' : 'mov'}`;
       files[name] = bytes;
       web.uploaded.push({ name, type, bytes });

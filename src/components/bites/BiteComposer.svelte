@@ -25,10 +25,16 @@
     saveBiteDraft,
     type BiteDraft
   } from '$lib/bites/draft';
-  import type { BiteTemplate } from '$lib/bites/event';
+  import { isUpToDate, type BiteTemplate } from '$lib/bites/event';
   import { biteHref } from '$lib/bites/links';
   import { BITE_PUBLISH_RELAYS, findBite, postBite } from '$lib/bites/post';
-  import { VideoProblem, prepareVideo, uploadBite, type ReadyVideo } from '$lib/bites/upload';
+  import {
+    VideoProblem,
+    prepareVideo,
+    uploadBite,
+    uploadPoster,
+    type ReadyVideo
+  } from '$lib/bites/upload';
   import type { NostrEvent } from '$lib/relayCollect';
   import Button from '../Button.svelte';
   import Modal from '../Modal.svelte';
@@ -132,6 +138,7 @@
     phase = draft.video ? 'publishing' : 'uploading';
     const result = await postBite(draft, {
       upload: () => uploadBite($ndk, ready!, { signal, onProgress: (part) => (progress = part) }),
+      poster: () => uploadPoster($ndk, ready!.file, signal),
       sign,
       save: (next) => {
         draft = next;
@@ -166,10 +173,12 @@
 
   onMount(async () => {
     // Sent last time, with the answer lost or the app closed: look before asking.
+    // If it was changed since, the change still has to be posted over it.
     const { signed } = draft;
-    if (!signed) return;
+    if (!signed || !isUpToDate(draft)) return;
     const found = await findBite(signed.id);
-    if (found.length && !closed && phase === 'editing' && draft.signed?.id === signed.id)
+    const same = draft.signed?.id === signed.id && isUpToDate(draft);
+    if (found.length && !closed && phase === 'editing' && same)
       wentLive({ event: signed, saved: found, of: BITE_PUBLISH_RELAYS.length });
   });
   onDestroy(() => {

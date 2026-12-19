@@ -7,6 +7,8 @@
  *   GRACE_MS once one relay has answered, and late answers are added after.
  * - Before a clip is shown, the same relays are asked for a newer version (a
  *   newer one may have lost its cooking tag) and for the creator's deletion.
+ * - A kind 22 clip goes when its creator's 34236 copy of the same video was
+ *   deleted or got a content warning, so those copies are looked for too.
  */
 import { verifyEvent } from 'nostr-tools';
 import { DIVINE_VIDEO_RELAY, KIND_ADDRESSABLE_SHORT, KIND_VIDEO_SHORT, dTagOf } from '$lib/nip71';
@@ -15,7 +17,9 @@ import {
   COOKING_TAGS,
   MAX_FUTURE_SECONDS,
   clipKey,
+  hasWarning,
   isDeletedBy,
+  isSameVideo,
   newestFirst,
   whyNotABite,
   withoutRepeats
@@ -40,6 +44,8 @@ export const PAGE_TIMEOUT_MS = 8000;
 export const GRACE_MS = 1500;
 const CHECK_TIMEOUT_MS = 4000;
 const CHECK_BATCH = 20;
+/** Relays can't be asked for a video URL, only for what its creator posted. */
+const MAX_COPIES = 200;
 const MAX_FAILURES = 2;
 
 export interface Bite {
@@ -235,13 +241,35 @@ export class BitesFeed {
     for (const versions of this.versions.values()) {
       // Signatures are slow to check: skip clips no version of which could show.
       if (!versions.some((e) => !whyNotABite(e, now))) continue;
-      const newest = [...versions].sort(newestFirst).find((e) => this.isGenuine(e));
-      if (!newest || whyNotABite(newest, now)) continue;
-      const deletions = this.deletions.get(newest.pubkey) ?? [];
-      if (deletions.some((d) => isDeletedBy(d, newest) && this.isGenuine(d))) continue;
+      const newest = this.newest(versions);
+      if (!newest || whyNotABite(newest, now) || this.isDeleted(newest)) continue;
+      if (this.copiesOf(newest).some((c) => hasWarning(c) || this.isDeleted(c))) continue;
       found.push(newest);
     }
     return withoutRepeats(found);
+  }
+
+  private newest(versions: NostrEvent[]): NostrEvent | undefined {
+    return [...versions].sort(newestFirst).find((e) => this.isGenuine(e));
+  }
+
+  private isDeleted(event: NostrEvent): boolean {
+    const deletions = this.deletions.get(event.pubkey) ?? [];
+    return deletions.some((d) => isDeletedBy(d, event) && this.isGenuine(d));
+  }
+
+  /** For a kind 22 clip: the newest version of its creator's 34236 copies. */
+  private copiesOf(event: NostrEvent): NostrEvent[] {
+    if (event.kind !== KIND_VIDEO_SHORT) return [];
+    const copies: NostrEvent[] = [];
+    for (const versions of this.versions.values()) {
+      if (versions[0].kind !== KIND_ADDRESSABLE_SHORT || versions[0].pubkey !== event.pubkey)
+        continue;
+      // Any version: the newest may have a new upload of the same clip.
+      if (!versions.some((v) => isSameVideo(v, event) && this.isGenuine(v))) continue;
+      copies.push(this.newest(versions)!);
+    }
+    return copies;
   }
 
   private visible(): Bite[] {
@@ -255,7 +283,10 @@ export class BitesFeed {
     for (const event of this.candidates()) {
       const key = clipKey(event);
       if (!this.checked.has(key)) continue;
-      if (event.created_at < reached && !this.shown.has(key)) continue;
+      if (!this.shown.has(key)) {
+        if (event.created_at < reached) continue;
+        if (this.copiesOf(event).some((c) => !this.checked.has(clipKey(c)))) continue;
+      }
       this.shown.add(key);
       bites.push({ key, event, relays: [...(this.seenOn.get(event.id) ?? [])] });
     }
@@ -265,7 +296,8 @@ export class BitesFeed {
   private check(): Promise<void> {
     this.checking = this.checking.then(async () => {
       for (;;) {
-        const batch = this.candidates()
+        const clips = this.candidates();
+        const batch = [...new Set([...clips, ...clips.flatMap((e) => this.copiesOf(e))])]
           .filter((e) => this.checked.get(clipKey(e)) !== e.id)
           .slice(0, CHECK_BATCH);
         if (!batch.length || this.abort.signal.aborted) return;
@@ -290,6 +322,13 @@ export class BitesFeed {
         '#d': addressable.map((e) => dTagOf(e.tags))
       };
     }
+    const others = batch.filter((e) => e.kind === KIND_VIDEO_SHORT).map((e) => e.pubkey);
+    if (others.length)
+      subs.copies = {
+        kinds: [KIND_ADDRESSABLE_SHORT],
+        authors: [...new Set(others)],
+        limit: MAX_COPIES
+      };
     let late = false;
     let first: () => void = () => {};
     const answered = new Promise<void>((resolve) => (first = resolve));

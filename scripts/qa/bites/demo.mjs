@@ -421,6 +421,28 @@ const steps = {
     }
   },
 
+  async 'feed: a clip whose first address is gone plays from its second'() {
+    const second = ['imeta', 'url https://media.example/1.mp4', 'm video/mp4', 'dim 540x960'];
+    const d = await device({
+      events: [
+        clip('/gone.mp4', 10, { title: 'Two addresses', tags: [second] }),
+        clip('/gone.mp4?2', 20, { title: 'Two more', tags: [second], by: ben })
+      ]
+    });
+    const { page } = d;
+    try {
+      await page.goto(`${BASE}/bites`);
+      await playing(page, '/1.mp4');
+      await showing(page, 'Two addresses');
+      await next(page);
+      await playing(page, '/1.mp4');
+      await showing(page, 'Two more');
+      must((await look(page)).videos.filter((v) => v.playing).length === 1, 'two clips playing');
+    } finally {
+      await d.close();
+    }
+  },
+
   async 'feed: relays that never answer hold nothing back'() {
     const d = await device({
       events: feedClips.slice(0, 1),
@@ -650,6 +672,52 @@ const steps = {
       must(d.web.started === uploads, 'the video was uploaded again');
       must(d.signed.filter((k) => k === 34236).length === signed, 'it was signed again');
       await onePost(d);
+    } finally {
+      await d.close();
+    }
+  },
+
+  async 'post: closed while the poster uploads, then changed after a lost answer: one post'() {
+    const d = await device({ as: me });
+    const { page } = d;
+    const box = dialog(page);
+    const post = box.getByRole('button', { name: 'Post', exact: true });
+    const live = page.getByText('Your Bite is live.');
+    try {
+      await page.goto(`${BASE}/bites`);
+      await openComposer(page);
+      await chooseVideo(page, mine);
+      await box.getByLabel('Title').fill('First title');
+      d.web.posters = 'never';
+      await post.click();
+      await until(() => d.web.posterAsked, 'the poster upload');
+      await page.reload();
+      await openComposer(page, 'Finish your Bite');
+      await box.getByRole('button', { name: 'Change video' }).waitFor({ timeout: 3000 });
+      must(d.published.length === 0, 'it was published');
+
+      // Every relay refuses it, and one turns out to have it once the app is closed.
+      for (const u of PUBLISH) d.net.set(u, { accepts: [] });
+      await post.click();
+      await box.getByText("your Bite wasn't published. Try again.").waitFor({ timeout: 40000 });
+      must(d.web.uploaded.filter((f) => f.type.startsWith('video')).length === 1, 'sent again');
+      const first = newest(d);
+      await box.getByLabel('Title').fill('Second title');
+      await page.reload();
+      for (const u of PUBLISH) d.net.set(u, {});
+      await d.net.seed(first, [PUBLISH[0]]);
+      await openComposer(page, 'Finish your Bite');
+      await pause(7000);
+      must(!(await live.isVisible()), 'says the change is live');
+      must((await box.getByLabel('Title').inputValue()) === 'Second title', 'the change is gone');
+      await post.click();
+      await live.waitFor();
+      await onePost(d);
+      const [now] = await held(d, PUBLISH[0], first);
+      must(
+        now.tags.some((t) => t[0] === 'title' && t[1] === 'Second title'),
+        'the old title is still published'
+      );
     } finally {
       await d.close();
     }

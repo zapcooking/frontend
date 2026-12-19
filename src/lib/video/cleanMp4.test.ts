@@ -91,8 +91,129 @@ describe('cleaning an MP4', () => {
   });
 });
 
+const refused = (b: Uint8Array) => expect(() => clean(b)).toThrow(UncleanableVideo);
+
+describe('boxes it does not know', () => {
+  const place = latin('+40.6892-074.0445/');
+  /** plain.mp4 with a box added inside the first box at this path. */
+  function inside(path: string[], extra: number[]): Uint8Array {
+    const out = new Uint8Array([...mp4, ...extra]);
+    const view = new DataView(out.buffer);
+    let at = 0;
+    let end = mp4.length;
+    const open: number[] = [];
+    for (const type of path) {
+      // A size of 1 means the real one follows the type.
+      while (text(out.slice(at + 4, at + 8)) !== type)
+        at += view.getUint32(at) === 1 ? view.getUint32(at + 12) : view.getUint32(at);
+      open.push(at);
+      end = at + view.getUint32(at);
+      at += 8;
+    }
+    out.copyWithin(end + extra.length, end, mp4.length);
+    out.set(extra, end);
+    for (const box of open) view.setUint32(box, view.getUint32(box) + extra.length);
+    return out;
+  }
+  const paths = ['moov', 'moov trak', 'moov trak mdia', 'moov trak mdia minf'];
+  for (const path of [...paths, 'moov trak mdia minf stbl', 'moov trak mdia minf dinf'])
+    for (const type of ['gps ', 'udta', 'wide'])
+      it(`removes ${type.trim()} from ${path}`, () => {
+        const dirty = inside(path.split(' '), box(type, place));
+        const out = clean(dirty);
+        expect(text(dirty)).toContain('40.6892');
+        expect(text(out)).not.toContain('40.6892');
+        expect(out.length).toBe(dirty.length);
+      });
+  it('removes what is in a top-level wide box', () => {
+    expect(text(clean(new Uint8Array([...mp4, ...box('wide', place)])))).not.toContain('40.6892');
+  });
+  it('removes a track link that lists anything but tracks', () => {
+    const link = (body: number[]) => inside(['moov', 'trak'], box('tref', box('gps ', body)));
+    expect(text(clean(link([...place, 0, 0])))).not.toContain('40.6892');
+    expect(text(clean(link(u32(1))))).toContain('gps ');
+  });
+  it('refuses coordinates in a box that has to stay', () => {
+    const out = new Uint8Array(mp4);
+    // The picture's description: players need it, so it isn't taken apart.
+    out.set(place, text(out).indexOf('stsd') + 24);
+    refused(out);
+  });
+});
+
+describe('sound whose samples are all one size', () => {
+  const zeros = (n: number) => Array(n).fill(0);
+  const u16 = (n: number) => [n >>> 8, n & 255];
+  const place = latin('+40.6892-074.0445/');
+  const sound = Array.from({ length: 48 }, (_, i) => i + 1);
+  interface Sound {
+    type?: string;
+    /** What the size table says. */
+    size: number;
+    count: number;
+    version?: number;
+    channels?: number;
+    more?: number[];
+  }
+  /** plain.mp4 with a sound track, its 48 bytes followed by a location. */
+  function withSound(s: Sound): Uint8Array {
+    const moov = text(mp4).lastIndexOf('moov') - 4;
+    const description = box(s.type ?? 'sowt', [
+      ...[...zeros(6), ...u16(1), ...u16(s.version ?? 0), ...zeros(6)],
+      ...[...u16(s.channels ?? 2), ...u16(16), ...zeros(4), ...u16(48000), 0, 0],
+      ...(s.more ?? [])
+    ]);
+    const one = (type: string, ...body: number[]) =>
+      box(type, [...zeros(4), ...u32(1), ...body.flatMap(u32)]);
+    const tables = [
+      ...box('stsd', [...zeros(4), ...u32(1), ...description]),
+      ...one('stts', s.count, 1),
+      ...one('stsc', 1, s.count, 1),
+      ...box('stsz', [...zeros(4), ...u32(s.size), ...u32(s.count)]),
+      ...one('stco', moov + 8)
+    ];
+    const track = box('trak', [
+      ...box('tkhd', [0, 0, 0, 7, ...zeros(8), ...u32(9), ...zeros(68)]),
+      ...box('mdia', [
+        ...box('mdhd', [...zeros(12), ...u32(48000), ...u32(s.count), ...zeros(4)]),
+        ...box('hdlr', [...zeros(8), ...latin('soun'), ...zeros(13)]),
+        ...box('minf', box('stbl', tables))
+      ])
+    ]);
+    const media = box('mdat', [...sound, ...place]);
+    return inMovie(new Uint8Array([...mp4.slice(0, moov), ...media, ...mp4.slice(moov)]), track);
+  }
+  const v1 = (perPacket: number, perFrame: number) => [perPacket, 2, perFrame, 2].flatMap(u32);
+  const v2 = (bytes: number) => [...zeros(28), ...u32(bytes), ...u32(1)];
+  for (const [name, s] of [
+    ['real sizes', { size: 4, count: 12 }],
+    ['size 1 standing for a whole frame', { size: 1, count: 12 }],
+    ['bytes as samples', { type: 'alaw', channels: 1, size: 1, count: 48 }],
+    ['a version 1 description', { size: 1, count: 12, version: 1, more: v1(1, 4) }],
+    [
+      'packets of compressed sound',
+      { type: 'ima4', size: 1, count: 128, version: 1, more: v1(64, 24) }
+    ],
+    ['a version 2 description', { type: 'lpcm', size: 4, count: 12, version: 2, more: v2(4) }],
+    ['a type only the size table explains', { type: 'ipcm', size: 4, count: 12 }]
+  ] as [string, Sound][])
+    it(`clears what is after it, and keeps all of it: ${name}`, () => {
+      const dirty = withSound(s);
+      const out = clean(dirty);
+      expect(text(dirty)).toContain('40.6892');
+      expect(text(out)).not.toContain('40.6892');
+      const at = text(mp4).lastIndexOf('moov') + 4;
+      expect([...out.slice(at, at + 48)]).toEqual(sound);
+    });
+  for (const [name, s] of [
+    ['a type we do not know, with size 1', { type: 'abcd', size: 1, count: 48 }],
+    ['sizes that disagree', { size: 3, count: 16 }],
+    ['half a packet', { type: 'ima4', size: 1, count: 100, version: 1, more: v1(64, 24) }]
+  ] as [string, Sound][])
+    it(`refuses ${name}`, () => refused(withSound(s)));
+});
+
 describe('what it refuses', () => {
-  const refused = (b: Uint8Array) => expect(() => clean(b)).toThrow(UncleanableVideo);
   it('damaged files, wherever they are cut', () => {
     for (const part of [0, 0.1, 0.4, 0.7, 0.95])
       refused(mov.slice(0, Math.floor(mov.length * part)));

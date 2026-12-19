@@ -287,7 +287,7 @@ async function toNostrBuild(ndk: NDK, file: File, sending: Sending): Promise<Sto
   return { url: stored?.url, hash: stored?.sha256, size: stored?.size, type: stored?.mime };
 }
 
-/** Upload a prepared video, then a poster. A poster that fails is left out. */
+/** Upload a prepared video. Its poster is separate, so the video can be kept first. */
 export async function uploadBite(
   ndk: NDK,
   video: ReadyVideo,
@@ -319,12 +319,12 @@ export async function uploadBite(
     size: typeof stored.size === 'number' && stored.size > 0 ? stored.size : file.size,
     duration: video.duration,
     dim: video.dim,
-    hash: stored.hash?.toLowerCase() === hash ? hash : undefined,
-    poster: await uploadPoster(ndk, file, sending.signal)
+    hash: stored.hash?.toLowerCase() === hash ? hash : undefined
   };
 }
 
-async function uploadPoster(ndk: NDK, video: File, signal: AbortSignal) {
+/** Take a still and upload it. One that fails is left out. */
+export async function uploadPoster(ndk: NDK, video: File, signal: AbortSignal) {
   try {
     const poster = await takePoster(video);
     if (!poster || signal.aborted) return undefined;

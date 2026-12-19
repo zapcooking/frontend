@@ -61,6 +61,8 @@ export function videoVariants(event: ClipEvent): VideoVariant[] {
   );
 }
 
+export const hasWarning = (event: ClipEvent) => event.tags.some((t) => t[0] === 'content-warning');
+
 /** Why a clip is left out of /bites, or null if it belongs. */
 export function whyNotABite(
   event: ClipEvent,
@@ -79,12 +81,7 @@ export function whyNotABite(
 
   const title = event.tags.find((t) => t[0] === 'title')?.[1] ?? '';
   const words = `${title} ${event.content}`.toLowerCase().split(/[^a-z]+/);
-  if (
-    event.tags.some((t) => t[0] === 'content-warning') ||
-    has(ADULT_TAGS) ||
-    words.some((w) => ADULT_WORDS.has(w))
-  )
-    return 'adult';
+  if (hasWarning(event) || has(ADULT_TAGS) || words.some((w) => ADULT_WORDS.has(w))) return 'adult';
 
   if (tags.size > MAX_TAGS) return 'too many tags';
   const seconds = parseVideoEvent(event)?.duration;
@@ -106,6 +103,11 @@ function sameVideoKeys(event: ClipEvent): string[] {
     .filter((s) => s.startsWith('x '))
     .map((s) => s.slice(2).trim().toLowerCase());
   return [...hashes, ...videoVariants(event).map((v) => v.url)].map((k) => `${event.pubkey} ${k}`);
+}
+
+export function isSameVideo(a: ClipEvent, b: ClipEvent): boolean {
+  const keys = sameVideoKeys(a);
+  return sameVideoKeys(b).some((k) => keys.includes(k));
 }
 
 export const newestFirst = (a: ClipEvent, b: ClipEvent) =>

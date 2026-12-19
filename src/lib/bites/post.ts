@@ -36,6 +36,8 @@ export type PostResult =
 
 export interface PostSteps {
   upload: () => Promise<UploadedVideo>;
+  /** Its poster's URL, if one can be made. The video is already safe by then. */
+  poster?: () => Promise<string | undefined>;
   sign: (template: BiteTemplate) => Promise<NostrEvent>;
   /** Keep the draft. Called after every step that changes it. */
   save: (draft: BiteDraft) => void;
@@ -99,6 +101,9 @@ async function run(draft: BiteDraft, steps: PostSteps): Promise<PostResult> {
       const video = await steps.upload();
       keep({ video });
       if (stopped()) return { status: 'stopped' };
+      const poster = await steps.poster?.().catch(() => undefined);
+      if (stopped()) return { status: 'stopped' };
+      if (poster) keep({ video: { ...video, poster } });
     } catch (error) {
       console.error('[Bites] Upload failed:', error);
       return { status: stopped() ? 'stopped' : 'upload-failed' };

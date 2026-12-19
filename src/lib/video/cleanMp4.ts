@@ -10,11 +10,12 @@
  *             3GPP `loci`, Apple `com.apple.quicktime.location.*`, XMP)
  *             every track that isn't video or sound, with its samples (GPS is
  *             recorded as timed metadata, sometimes as subtitles)
+ *             every box we don't know, at any level
  *             leftover bytes no remaining track uses
- *   refused   anything this can't read in full, fragmented files, and files
- *             where the check afterwards still finds a location
+ *   refused   anything this can't read in full or can't account for, fragmented
+ *             files, and files where the check afterwards still finds a location
  *
- * Not covered: data a camera hides inside the encoded picture itself.
+ * Not covered: data a camera hides inside the encoded picture or sound itself.
  */
 export class UncleanableVideo extends Error {}
 
@@ -39,10 +40,24 @@ const fail = (why: string): never => {
   throw new UncleanableVideo(why);
 };
 
-/** Boxes whose contents are only more boxes. */
-const CONTAINERS = new Set(['moov', 'trak', 'mdia', 'minf', 'stbl', 'edts', 'dinf', 'tref']);
-const REMOVED = new Set(['udta', 'meta', 'uuid']);
-const TOP_LEVEL = new Set(['ftyp', 'moov', 'mdat', 'free', 'skip', 'wide', 'pnot', 'pdin']);
+const names = (list: string) => new Set(list.split(' '));
+/**
+ * What stays, by the box it's in ('' is the file itself). Everything else goes:
+ * any box can hold a location, so one we don't know can't be left in.
+ */
+const KEPT_BOXES: Record<string, Set<string>> = {
+  '': names('ftyp moov mdat'),
+  moov: names('mvhd iods trak'),
+  trak: names('tkhd tapt edts tref mdia'),
+  tapt: names('clef prof enof'),
+  edts: names('elst'),
+  mdia: names('mdhd hdlr elng minf'),
+  minf: names('vmhd smhd hdlr dinf stbl'),
+  dinf: names('dref'),
+  stbl: names(
+    'stsd stts ctts cslg stss stps stsz stsc stco co64 sdtp sbgp sgpd csgp subs saiz saio padb stdp'
+  )
+};
 const KEPT_TRACKS = new Set(['vide', 'soun']);
 
 class File4 {
@@ -107,8 +122,6 @@ interface Track {
   id: number;
   handler: string;
   samples: Range[];
-  /** False for old QuickTime sound, whose sizes aren't in bytes. */
-  exact: boolean;
   dim?: { w: number; h: number };
 }
 
@@ -130,7 +143,7 @@ function readTrack(file: File4, box: Box): Track {
     box,
     id: file.view.getUint32(tkhd.body + (long ? 20 : 12)),
     handler,
-    ...samplesOf(file, tables, handler)
+    samples: samplesOf(file, tables, handler)
   };
   if (handler === 'vide') {
     const matrix = tkhd.body + (long ? 52 : 40);
@@ -142,8 +155,57 @@ function readTrack(file: File4, box: Box): Track {
   return track;
 }
 
+/** Uncompressed sound, with the bits per channel where the type settles it. */
+const PCM: Record<string, number | null> = {
+  'raw ': null,
+  twos: null,
+  sowt: null,
+  lpcm: null,
+  in24: 24,
+  in32: 32,
+  fl32: 32,
+  fl64: 64,
+  ulaw: 8,
+  alaw: 8
+};
+
+/**
+ * The bytes a run of sound samples takes, when the size table gives one size
+ * for all. QuickTime often writes 1 there, whatever the real size is, and puts
+ * that in the sound's description. Guessing wrong would leave other data in or
+ * cut the sound, so if the two don't add up the file is refused.
+ */
+function soundBytes(file: File4, tables: Box[], same: number) {
+  const { view } = file;
+  const stsd = child(tables, 'stsd') ?? fail('no stsd');
+  const entries = file.boxes(stsd.body + 8, stsd.end);
+  return (description: number, count: number): number => {
+    const { type, body, end } = entries[description - 1] ?? fail('no such sound description');
+    const version = view.getUint16(body + 8);
+    const pcm = type in PCM;
+    let frames = 1;
+    let bytes = 0;
+    if (version === 2 && end - body >= 64) {
+      bytes = view.getUint32(body + 56);
+      frames = view.getUint32(body + 60);
+    } else if (version === 1 && end - body >= 44) {
+      frames = view.getUint32(body + 28);
+      bytes = view.getUint32(body + 36);
+    }
+    if (pcm && version < 2 && !(frames && bytes)) {
+      frames = 1;
+      bytes = (view.getUint16(body + 16) * (PCM[type] ?? view.getUint16(body + 18))) / 8;
+    }
+    const described = frames > 0 && bytes > 0 && Number.isInteger(bytes);
+    if (same !== 1 && (!pcm || !described)) return count * same;
+    if (!described || (same !== 1 && same * frames !== bytes) || count % frames)
+      return fail('sound of unknown size');
+    return (count / frames) * bytes;
+  };
+}
+
 /** Where a track's samples are in the file. */
-function samplesOf(file: File4, tables: Box[], handler: string) {
+function samplesOf(file: File4, tables: Box[], handler: string): Range[] {
   const { view } = file;
   const stsz = child(tables, 'stsz') ?? fail('no stsz');
   if (stsz.end - stsz.body < 12) fail('short stsz');
@@ -151,6 +213,7 @@ function samplesOf(file: File4, tables: Box[], handler: string) {
   const count = view.getUint32(stsz.body + 8);
   if (!same && stsz.body + 12 + count * 4 > stsz.end) fail('short stsz');
   const sizeOf = (i: number) => same || view.getUint32(stsz.body + 12 + i * 4);
+  const soundOf = handler === 'soun' && same && count ? soundBytes(file, tables, same) : null;
 
   const co64 = child(tables, 'co64');
   const chunks = file.table(co64 ?? child(tables, 'stco'), co64 ? 8 : 4);
@@ -166,12 +229,16 @@ function samplesOf(file: File4, tables: Box[], handler: string) {
       const at = chunks.at(chunk - 1);
       const start = co64 ? file.u64(at) : view.getUint32(at);
       let end = start;
-      for (let n = 0; n < perChunk && sample < count; n++) end += sizeOf(sample++);
+      if (soundOf) {
+        const here = Math.min(perChunk, count - sample);
+        end += soundOf(view.getUint32(runs.at(run) + 8), here);
+        sample += here;
+      } else for (let n = 0; n < perChunk && sample < count; n++) end += sizeOf(sample++);
       samples.push([start, end]);
     }
   }
   if (sample !== count) fail('samples missing');
-  return { samples, exact: !same || handler !== 'soun' };
+  return samples;
 }
 
 /** Sorted, with overlaps and neighbours joined. */
@@ -201,12 +268,30 @@ function gaps(box: Box, ranges: Range[]): Range[] {
   return out;
 }
 
-/** Every box outside the media data, at any level we look into. */
-function* walk(file: File4, boxes: Box[]): Generator<Box> {
+const isFree = (box: Box) => box.type === 'free' || box.type === 'skip';
+
+/** Every box, at any level we look into, and whether it may stay. */
+function* walk(
+  file: File4,
+  tracks: Set<number>,
+  parent = '',
+  boxes = file.boxes(0, file.bytes.length)
+): Generator<{ box: Box; keep: boolean }> {
   for (const box of boxes) {
-    yield box;
-    if (CONTAINERS.has(box.type)) yield* walk(file, file.boxes(box.body, box.end));
+    // In `tref` the type says what the link is for. It may only list tracks.
+    const keep =
+      parent === 'tref' ? linksOnly(file, box, tracks) : !!KEPT_BOXES[parent]?.has(box.type);
+    yield { box, keep };
+    if (keep && parent !== 'tref' && (box.type in KEPT_BOXES || box.type === 'tref'))
+      yield* walk(file, tracks, box.type, file.boxes(box.body, box.end));
   }
+}
+
+function linksOnly(file: File4, link: Box, tracks: Set<number>): boolean {
+  if ((link.end - link.body) % 4) return false;
+  for (let at = link.body; at < link.end; at += 4)
+    if (!tracks.has(file.view.getUint32(at))) return false;
+  return true;
 }
 
 const isEmpty = (file: File4, [start, end]: Range) => {
@@ -225,6 +310,8 @@ const LOCATION_TEXT = [
   '$GNGGA',
   '$GNRMC'
 ];
+/** Coordinates as phones write them: +40.6892-074.0445 */
+const COORDINATES = /[+-]\d{2,6}\.\d{2,}[+-]\d{3,7}\.\d{2,}/;
 /** Too short to look for inside picture data: they turn up by chance. */
 const LOCATION_CODES = ['\u00a9xyz', 'loci', 'GPS5', 'GPS9', 'GPSU'];
 
@@ -240,22 +327,26 @@ function contains(bytes: Uint8Array, text: string): boolean {
 function check(file: File4): void {
   const top = file.boxes(0, file.bytes.length);
   const media = top.filter((b) => b.type === 'mdat');
-  for (const box of walk(file, top)) {
-    if (REMOVED.has(box.type)) fail(`${box.type} is still there`);
-    if ((box.type === 'free' || box.type === 'skip') && !isEmpty(file, [box.body, box.end]))
-      fail('free space is not empty');
-  }
   const moov = child(top, 'moov') ?? fail('no moov');
   const tracks = file
     .boxes(moov.body, moov.end)
     .filter((b) => b.type === 'trak')
     .map((b) => readTrack(file, b));
   if (tracks.some((t) => !KEPT_TRACKS.has(t.handler))) fail('a data track is still there');
+  for (const { box, keep } of walk(file, new Set(tracks.map((t) => t.id)))) {
+    if (isFree(box)) {
+      if (!isEmpty(file, [box.body, box.end])) fail('free space is not empty');
+    } else if (!keep) fail(`${box.type} is still there`);
+  }
+  const used = joined(tracks.flatMap((t) => t.samples));
+  for (const box of media)
+    if (!gaps(box, used).every((gap) => isEmpty(file, gap))) fail('media data no track uses');
   for (const text of LOCATION_TEXT) if (contains(file.bytes, text)) fail(`found ${text}`);
   let at = 0;
   for (const box of [...media, { start: file.bytes.length, end: 0 }]) {
     const headers = file.bytes.subarray(at, box.start);
     for (const code of LOCATION_CODES) if (contains(headers, code)) fail(`found ${code}`);
+    if (COORDINATES.test(new TextDecoder('latin1').decode(headers))) fail('found coordinates');
     at = box.end;
   }
 }
@@ -289,9 +380,8 @@ export function cleanMp4(source: ArrayBuffer): CleanVideo {
       if (used.some(([s, e]) => start < e && s < end)) fail('tracks share data');
       file.bytes.fill(0, start, end);
     }
-    if (kept.every((t) => t.exact))
-      for (const box of media)
-        for (const [start, end] of gaps(box, used)) file.bytes.fill(0, start, end);
+    for (const box of media)
+      for (const [start, end] of gaps(box, used)) file.bytes.fill(0, start, end);
 
     const mvhd = child(inMovie, 'mvhd') ?? fail('no mvhd');
     const long = file.bytes[mvhd.body] === 1;
@@ -300,23 +390,10 @@ export function cleanMp4(source: ArrayBuffer): CleanVideo {
     const units = long ? file.u64(mvhd.body + 24) : file.view.getUint32(mvhd.body + 16);
     const duration = scale && units && units !== 0xffffffff ? units / scale : undefined;
 
-    const gone = new Set(unwanted.map((t) => t.id));
     for (const track of unwanted) file.blank(track.box);
-    for (const track of kept) {
-      for (const tref of file.boxes(track.box.body, track.box.end).filter((b) => b.type === 'tref'))
-        for (const ref of file.boxes(tref.body, tref.end))
-          for (let at = ref.body; at + 4 <= ref.end; at += 4)
-            if (gone.has(file.view.getUint32(at))) {
-              file.blank(ref);
-              break;
-            }
-    }
     // Listed first: blanking a box changes what the walk would find inside it.
-    for (const box of [...walk(file, file.boxes(0, file.bytes.length))]) {
-      const unknown = top.some((b) => b.start === box.start) && !TOP_LEVEL.has(box.type);
-      if (REMOVED.has(box.type) || unknown || box.type === 'free' || box.type === 'skip')
-        file.blank(box);
-    }
+    for (const { box, keep } of [...walk(file, new Set(kept.map((t) => t.id)))])
+      if (!keep) file.blank(box);
     check(file);
     return { bytes: file.bytes, duration, dim: picture.dim };
   } catch (error) {
