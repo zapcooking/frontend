@@ -41,7 +41,7 @@ const fetchMock = vi.fn(async (input: string, init?: RequestInit) => {
 });
 
 let visitor: string;
-let counts: ReturnType<typeof createRateDatabase> | undefined;
+let counts: ReturnType<typeof createRateDatabase>;
 
 const none = { ok: true, value: null };
 const ask = (query: string) =>
@@ -223,7 +223,10 @@ describe('GET /api/nip05/name', () => {
     });
 
     it('asks nobody when it cannot count', async () => {
-      counts = undefined;
+      const broken = () => {
+        throw new Error('down');
+      };
+      counts = { prepare: broken, rows: broken };
       const res = await askName(ALICE);
       expect(res.status).toBe(503);
       expect(res.headers.get('Cache-Control')).toBe('no-store');
