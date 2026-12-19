@@ -42,7 +42,10 @@ vi.mock('$lib/encryptionService', () => ({
 vi.mock('$lib/spark/validateMnemonic', () => ({ validateMnemonic: () => true }));
 vi.mock('$lib/spark/storage', () => ({
   hasStoredMnemonic: (pubkey: string) => h.phrases.has(pubkey),
-  saveMnemonic: async (pubkey: string, phrase: string) => void h.phrases.set(pubkey, phrase),
+  replaceMnemonic: async (pubkey: string, phrase: string) => {
+    h.phrases.set(pubkey, phrase);
+    return () => void h.phrases.delete(pubkey);
+  },
   loadMnemonic: async (pubkey: string) => h.phrases.get(pubkey) ?? null,
   deleteMnemonic: (pubkey: string) => void h.phrases.delete(pubkey),
   hasMnemonic: (pubkey: string) => h.phrases.has(pubkey),

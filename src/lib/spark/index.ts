@@ -30,7 +30,7 @@ import { browser } from '$app/environment';
 import { writable, get } from 'svelte/store';
 import type { NDKEvent } from '@nostr-dev-kit/ndk';
 import {
-  saveMnemonic,
+  replaceMnemonic,
   loadMnemonic,
   hasMnemonic,
   deleteMnemonic,
@@ -604,6 +604,27 @@ async function connectSdk(attempt: ConnectAttempt, apiKey: string): Promise<bool
 }
 
 /**
+ * Save a new or restored phrase, then connect it. If it can't connect, the
+ * phrase saved before it is put back.
+ * @param session `_session` from when the member asked for this. Reading and
+ * encrypting a phrase can wait on a signer, and a logout meanwhile must not be
+ * followed by the phrase being saved or its wallet connecting.
+ * @throws SparkConnectCancelledError if that happened.
+ */
+async function saveAndConnect(
+  pubkey: string,
+  mnemonic: string,
+  apiKey: string,
+  session: number
+): Promise<boolean> {
+  const undo = await replaceMnemonic(pubkey, mnemonic, () => session === _session);
+  if (!undo) throw new SparkConnectCancelledError();
+  const connected = await initializeSdk(pubkey, mnemonic, apiKey);
+  if (!connected) undo();
+  return connected;
+}
+
+/**
  * Creates a new BIP39 mnemonic, saves it securely, and connects the wallet.
  * @param pubkey The user's Nostr public key (hex string).
  * @param apiKey The Breez API key.
@@ -611,19 +632,12 @@ async function connectSdk(attempt: ConnectAttempt, apiKey: string): Promise<bool
  * @throws Error if wallet creation or connection fails.
  */
 export async function createAndConnectWallet(pubkey: string, apiKey: string): Promise<string> {
+  const session = _session;
   const { generateMnemonic } = await getBip39();
   const newMnemonic = generateMnemonic(128); // 12 words, 128-bit entropy
 
-  // Save the mnemonic first
-  await saveMnemonic(pubkey, newMnemonic);
-
-  // Try to initialize
-  const connected = await initializeSdk(pubkey, newMnemonic, apiKey);
-  if (!connected) {
-    // Clean up if connection fails
-    deleteMnemonic(pubkey);
-    throw new Error('Failed to connect new wallet after creation.');
-  }
+  const connected = await saveAndConnect(pubkey, newMnemonic, apiKey, session);
+  if (!connected) throw new Error('Failed to connect new wallet after creation.');
 
   return newMnemonic;
 }
@@ -1611,6 +1625,7 @@ export async function restoreFromMnemonic(
   apiKey: string
 ): Promise<boolean> {
   if (!browser) return false;
+  const session = _session;
 
   try {
     sparkLoading.set(true);
@@ -1630,15 +1645,8 @@ export async function restoreFromMnemonic(
       throw new Error('Invalid mnemonic phrase');
     }
 
-    // Save the mnemonic
-    await saveMnemonic(pubkey, mnemonic);
-
-    // Initialize SDK with the mnemonic
-    const success = await initializeSdk(pubkey, mnemonic, apiKey);
-    if (!success) {
-      deleteMnemonic(pubkey);
-      throw new Error('Failed to initialize SDK with mnemonic');
-    }
+    const success = await saveAndConnect(pubkey, mnemonic, apiKey, session);
+    if (!success) throw new Error('Failed to initialize SDK with mnemonic');
 
     // Explicitly fetch the lightning address for this wallet
     try {
@@ -1647,6 +1655,9 @@ export async function restoreFromMnemonic(
     } catch (e) {
       logger.warn('[Spark] Could not fetch lightning address after restore:', String(e));
     }
+
+    // The caller lists the wallet next: not after a logout.
+    if (session !== _session) throw new SparkConnectCancelledError();
 
     logger.info('[Spark] Wallet restored from mnemonic');
     return true;
@@ -1689,6 +1700,7 @@ export async function restoreFromBackup(
   decryptFn: (ciphertext: string, senderPubkey: string) => Promise<string>
 ): Promise<boolean> {
   if (!browser) return false;
+  const session = _session;
 
   try {
     sparkLoading.set(true);
@@ -1732,15 +1744,8 @@ export async function restoreFromBackup(
       throw new Error('Decrypted mnemonic is invalid');
     }
 
-    // Save the mnemonic
-    await saveMnemonic(pubkey, mnemonic);
-
-    // Initialize SDK with the mnemonic
-    const success = await initializeSdk(pubkey, mnemonic, apiKey);
-    if (!success) {
-      deleteMnemonic(pubkey);
-      throw new Error('Failed to initialize SDK with mnemonic');
-    }
+    const success = await saveAndConnect(pubkey, mnemonic, apiKey, session);
+    if (!success) throw new Error('Failed to initialize SDK with mnemonic');
 
     // Explicitly fetch the lightning address for this wallet
     try {
@@ -1749,6 +1754,9 @@ export async function restoreFromBackup(
     } catch (e) {
       logger.warn('[Spark] Could not fetch lightning address after restore:', String(e));
     }
+
+    // The caller lists the wallet next: not after a logout.
+    if (session !== _session) throw new SparkConnectCancelledError();
 
     logger.info('[Spark] Wallet restored from backup');
     return true;
@@ -2058,6 +2066,7 @@ export async function restoreSparkBackup(
   backup: SparkBackupEntry
 ): Promise<string | null> {
   if (!browser) return null;
+  const session = _session;
 
   // Check that we have decryption support
   if (!hasEncryptionSupport()) {
@@ -2107,15 +2116,9 @@ export async function restoreSparkBackup(
     );
   }
 
-  await saveMnemonic(pubkey, normalizedMnemonic);
-
   logger.info('[Spark] Initializing wallet from Nostr backup...');
-  const success = await initializeSdk(pubkey, normalizedMnemonic, apiKey);
-
-  if (!success) {
-    deleteMnemonic(pubkey);
-    throw new Error('Failed to initialize wallet from backup');
-  }
+  const success = await saveAndConnect(pubkey, normalizedMnemonic, apiKey, session);
+  if (!success) throw new Error('Failed to initialize wallet from backup');
 
   try {
     const addr = await getLightningAddress();
@@ -2131,6 +2134,9 @@ export async function restoreSparkBackup(
   await settleLegacySparkBackup(getSparkWalletId(normalizedMnemonic), source, () =>
     backupWalletToNostr(pubkey)
   );
+
+  // The caller lists the wallet next: not after a logout.
+  if (session !== _session) throw new SparkConnectCancelledError();
 
   logger.info('[Spark] Wallet restored from Nostr backup successfully');
   return normalizedMnemonic;

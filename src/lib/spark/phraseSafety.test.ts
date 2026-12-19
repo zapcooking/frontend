@@ -1,0 +1,288 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { get } from 'svelte/store';
+import type { SparkBackupEntry } from './index';
+
+/**
+ * The saved recovery phrase, with the real storage and session code:
+ * - logging out must not be followed by a late write that puts it back;
+ * - a create or restore that can't connect must not lose the one already saved.
+ */
+
+const h = vi.hoisted(() => ({
+  holdDecrypt: null as null | Promise<void>,
+  holdEncrypt: null as null | Promise<void>,
+  holdConnect: null as null | Promise<void>,
+  connectError: null as null | Error,
+  holdAddress: null as null | Promise<void>,
+  source: 'session',
+  blocker: null as null | string,
+  connects: [] as string[],
+  open: [] as string[],
+  seals: 0
+}));
+
+vi.mock('$app/environment', () => ({ browser: true, dev: false }));
+vi.mock('$lib/logger', () => ({
+  logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() }
+}));
+// "enc:<n>:<pubkey>:<phrase>"; like a real signer, no two ciphertexts match.
+vi.mock('$lib/encryptionService', () => ({
+  hasEncryptionSupport: () => true,
+  getBestEncryptionMethod: () => 'nip44',
+  detectEncryptionMethod: () => 'nip44',
+  getNostrBackupBlocker: () => h.blocker,
+  noteLegacyMigration: vi.fn(),
+  encrypt: async (pubkey: string, text: string) => {
+    await h.holdEncrypt;
+    h.seals += 1;
+    return { ciphertext: `enc:${h.seals}:${pubkey}:${text}`, method: 'nip44' };
+  },
+  decryptWithSource: async (_: string, ciphertext: string) => {
+    await h.holdDecrypt;
+    return { plaintext: ciphertext.split(':')[3], source: h.source };
+  }
+}));
+vi.mock('$lib/wallet/legacyBackupNotice', () => ({ settleLegacySparkBackup: vi.fn() }));
+vi.mock('./backupEventFetch', () => ({ fetchSparkBackupEvents: vi.fn() }));
+vi.mock('./validateMnemonic', () => ({ validateMnemonic: () => true }));
+vi.mock('@breeztech/breez-sdk-spark/web', () => ({
+  default: async () => {},
+  defaultConfig: () => ({}),
+  connect: async ({ seed }: { seed: { mnemonic: string } }) => {
+    h.connects.push(seed.mnemonic);
+    await h.holdConnect;
+    if (h.connectError) throw h.connectError;
+    h.open.push(seed.mnemonic);
+    return {
+      addEventListener: async () => 'listener',
+      removeEventListener: async () => {},
+      disconnect: async () => void h.open.splice(h.open.indexOf(seed.mnemonic), 1),
+      getInfo: async () => ({ balanceSats: 1, tokenBalances: new Map() }),
+      getUserSettings: async () => ({}),
+      syncWallet: async () => ({}),
+      getLightningAddress: async () => {
+        await h.holdAddress;
+        return null;
+      }
+    };
+  }
+}));
+
+const ALICE = 'a'.repeat(64);
+const OLD = Array(12).fill('old').join(' ');
+const NEW = Array(12).fill('new').join(' ');
+
+let spark: typeof import('./index');
+let storage: typeof import('./storage');
+let disk: Map<string, string>;
+
+function hold() {
+  let release!: () => void;
+  const promise = new Promise<void>((r) => (release = r));
+  return { promise, release };
+}
+async function settle() {
+  for (let i = 0; i < 3; i++) {
+    await vi.dynamicImportSettled();
+    await new Promise((r) => setTimeout(r, 0));
+  }
+}
+const backup = (phrase: string) =>
+  ({ dTag: 'd', createdAt: 1, content: `enc:0:${ALICE}:${phrase}` }) as SparkBackupEntry;
+/** What the layout does on logout. */
+function logOut() {
+  void spark.disconnectWallet();
+  spark.clearAllSparkWallets();
+}
+const phrasesOnDisk = () => [...disk].filter(([k]) => k.startsWith('spark_wallet_'));
+
+/** Every way a phrase gets saved. */
+const ways: [string, () => Promise<unknown>][] = [
+  ['restoring a Nostr backup', () => spark.restoreSparkBackup(ALICE, 'key', backup(NEW))],
+  ['restoring a typed phrase', () => spark.restoreFromMnemonic(ALICE, NEW, 'key')],
+  [
+    'restoring a backup file',
+    () =>
+      spark.restoreFromBackup(
+        ALICE,
+        {
+          version: 2,
+          type: 'spark-wallet-backup',
+          pubkey: ALICE,
+          encryptedMnemonic: 'x',
+          createdAt: 1
+        },
+        'key',
+        async () => {
+          await h.holdDecrypt;
+          return NEW;
+        }
+      )
+  ],
+  ['creating a wallet', () => spark.createAndConnectWallet(ALICE, 'key')]
+];
+
+beforeEach(async () => {
+  vi.resetModules();
+  Object.assign(h, {
+    holdDecrypt: null,
+    holdEncrypt: null,
+    holdConnect: null,
+    holdAddress: null,
+    connectError: null,
+    source: 'session',
+    blocker: null,
+    connects: [],
+    open: [],
+    seals: 0
+  });
+  disk = new Map();
+  vi.stubGlobal('localStorage', {
+    getItem: (k: string) => disk.get(k) ?? null,
+    setItem: (k: string, v: string) => void disk.set(k, v),
+    removeItem: (k: string) => void disk.delete(k),
+    key: (i: number) => [...disk.keys()][i] ?? null,
+    get length() {
+      return disk.size;
+    }
+  });
+  vi.stubGlobal('window', { location: { hostname: 'localhost' } });
+  vi.spyOn(console, 'log').mockImplementation(() => {});
+  spark = await import('./index');
+  storage = await import('./storage');
+});
+afterEach(() => {
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
+});
+
+describe('logging out', () => {
+  async function logOutDuring(gate: 'holdDecrypt' | 'holdEncrypt', run: () => Promise<unknown>) {
+    const waiting = hold();
+    h[gate] = waiting.promise;
+    const result = run().then(
+      () => 'finished',
+      (e) => e.name
+    );
+    await settle();
+    logOut();
+    waiting.release();
+    expect(await result).toBe('SparkConnectCancelledError');
+    await settle();
+    expect(phrasesOnDisk()).toEqual([]);
+    expect(h.connects).toEqual([]);
+    expect(get(spark.walletInitialized)).toBe(false);
+  }
+
+  for (const [name, run] of ways) {
+    it(`while ${name}, as the phrase is being encrypted, leaves nothing behind`, () =>
+      logOutDuring('holdEncrypt', run));
+  }
+  for (const [name, run] of ways.filter(([, r]) => r === ways[0][1] || r === ways[2][1])) {
+    it(`while ${name}, as the backup is being decrypted, leaves nothing behind`, () =>
+      logOutDuring('holdDecrypt', run));
+  }
+
+  it('just after a restore connected does not report a restored wallet', async () => {
+    const { settleLegacySparkBackup } = await import('$lib/wallet/legacyBackupNotice');
+    vi.mocked(settleLegacySparkBackup).mockImplementationOnce(async () => logOut());
+    await expect(spark.restoreSparkBackup(ALICE, 'key', backup(NEW))).rejects.toMatchObject({
+      name: 'SparkConnectCancelledError'
+    });
+    expect(phrasesOnDisk()).toEqual([]);
+  });
+
+  for (const [name, run] of ways.slice(0, 3)) {
+    it(`just after ${name} connected does not report a wallet`, async () => {
+      const address = hold();
+      h.holdAddress = address.promise;
+      const result = run().then(
+        () => 'finished',
+        (e) => e.name
+      );
+      await vi.waitFor(() => expect(get(spark.walletInitialized)).toBe(true));
+      await settle();
+      logOut();
+      address.release();
+      expect(await result).toBe('SparkConnectCancelledError');
+      expect(phrasesOnDisk()).toEqual([]);
+    });
+  }
+
+  for (const blocker of [null, 'nip46']) {
+    it(`while an old phrase is being re-encrypted does not save it again (${blocker ?? 'local'})`, async () => {
+      await storage.saveMnemonic(ALICE, OLD);
+      h.source = 'legacy';
+      h.blocker = blocker;
+      for (const gate of ['holdDecrypt', 'holdEncrypt'] as const) {
+        const waiting = hold();
+        h[gate] = waiting.promise;
+        const reading = storage.loadMnemonic(ALICE);
+        await settle();
+        spark.clearAllSparkWallets();
+        waiting.release();
+        await reading;
+        expect(phrasesOnDisk()).toEqual([]);
+        h[gate] = null;
+        await storage.saveMnemonic(ALICE, OLD);
+      }
+    });
+  }
+});
+
+describe('a create or restore that cannot connect', () => {
+  it('keeps the phrase when restoring the same one while a start is failing', async () => {
+    await storage.saveMnemonic(ALICE, OLD);
+    const connect = hold();
+    h.holdConnect = connect.promise;
+    const background = spark.connectWallet(ALICE, 'key');
+    await settle();
+    const restoring = spark.restoreSparkBackup(ALICE, 'key', backup(OLD));
+    const failed = expect(restoring).rejects.toThrow('Failed to initialize');
+    await settle();
+    h.connectError = new Error('offline');
+    connect.release();
+    expect(await background).toBe(false);
+    await failed;
+    expect(await storage.loadMnemonic(ALICE)).toBe(OLD);
+  });
+
+  for (const [name, run] of ways) {
+    it(`${name}: puts back the phrase saved before`, async () => {
+      await storage.saveMnemonic(ALICE, OLD);
+      const before = phrasesOnDisk();
+      h.connectError = new Error('offline');
+      await expect(run()).rejects.toThrow('Failed to');
+      expect(phrasesOnDisk()).toEqual(before);
+    });
+
+    it(`${name}: leaves nothing when there was none`, async () => {
+      h.connectError = new Error('offline');
+      await expect(run()).rejects.toThrow('Failed to');
+      expect(phrasesOnDisk()).toEqual([]);
+    });
+  }
+
+  it('puts back the older copy kept for a remote signer too', async () => {
+    disk.set(`spark_wallet_${ALICE}`, 'record');
+    disk.set(`spark_wallet_legacy_${ALICE}`, 'older copy');
+    const before = phrasesOnDisk();
+    h.connectError = new Error('offline');
+    await expect(spark.restoreFromMnemonic(ALICE, NEW, 'key')).rejects.toThrow('Failed to');
+    expect(phrasesOnDisk().sort()).toEqual(before.sort());
+  });
+
+  it('does not undo a phrase saved since', async () => {
+    const connect = hold();
+    h.holdConnect = connect.promise;
+    const restoring = expect(spark.restoreSparkBackup(ALICE, 'key', backup(OLD))).rejects.toThrow(
+      'Failed to initialize'
+    );
+    await settle();
+    await storage.saveMnemonic(ALICE, NEW);
+    h.connectError = new Error('offline');
+    connect.release();
+    await restoring;
+    expect(await storage.loadMnemonic(ALICE)).toBe(NEW);
+  });
+});
