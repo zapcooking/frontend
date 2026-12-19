@@ -73,6 +73,7 @@
     rememberStartSectionAtSignIn
   } from '$lib/startSectionSettings';
   import { postComposerOpen } from '$lib/postComposerStore';
+  import { biteComposerOpen } from '$lib/bites/composerStore';
   import { longformEditorOpen, closeEditor } from '../components/reads/articleDraftStore';
   import LongformEditorLoadError from '../components/reads/LongformEditorLoadError.svelte';
   import LazyLoadErrorDialog from '../components/LazyLoadErrorDialog.svelte';
@@ -121,6 +122,13 @@
     { enabled: browser, label: 'longform-editor' }
   );
 
+  // Bite composer. What's being posted is saved per account ($lib/bites/draft),
+  // so a failed import loses nothing.
+  const biteComposerLoader = createLazyLoader(
+    () => import('../components/bites/BiteComposer.svelte'),
+    { enabled: browser, label: 'bite-composer' }
+  );
+
   // Cheffy messenger: markdown-it. Wanted only while all three hold —
   // browser (loader is inert during SSR), route eligibility (the same
   // isCheffyRoute predicate as showCheffy) and $cheffyOpen. Opening Cheffy
@@ -142,6 +150,8 @@
     const cleanups = [
       bindLazyLoaderToOpenState(longformEditorLoader, longformEditorOpen),
       trackLoadingPendingOp(longformEditorLoader, longformEditorOpen, 'Loading editor…'),
+      bindLazyLoaderToOpenState(biteComposerLoader, biteComposerOpen),
+      trackLoadingPendingOp(biteComposerLoader, biteComposerOpen, 'Loading editor…'),
       bindLazyLoaderToOpenState(cheffyMessengerLoader, cheffyMessengerRequested),
       trackLoadingPendingOp(cheffyMessengerLoader, cheffyMessengerRequested, 'Loading Cheffy…')
     ];
@@ -689,6 +699,17 @@
           error={$longformEditorLoader.error}
           onRetry={longformEditorLoader.retry}
           onClose={closeEditor}
+        />
+      {/if}
+      {#if $biteComposerOpen && $biteComposerLoader.component}
+        <svelte:component this={$biteComposerLoader.component} />
+      {:else if $biteComposerOpen && $biteComposerLoader.status === 'failed'}
+        <LazyLoadErrorDialog
+          title="Couldn't load the editor"
+          message="The Bite editor didn't download. Check your connection and try again. If this keeps happening, reload the page."
+          error={$biteComposerLoader.error}
+          onRetry={biteComposerLoader.retry}
+          onClose={() => biteComposerOpen.set(false)}
         />
       {/if}
       <WalletModal />
