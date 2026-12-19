@@ -173,9 +173,14 @@ function createPlannerStore() {
     await Promise.all(waiting.map(performSave));
   }
 
-  /** The cook asked: also try again with edits whose save failed. */
+  /**
+   * The cook asked: also try again with edits whose save failed. A week that's
+   * still saving is left alone unless it has a newer edit, or the signer would be
+   * asked for the same change twice.
+   */
   async function saveUnsaved(): Promise<void> {
-    const weeks = new Set([...saveTimers.keys(), ...unsavedWeeks()]);
+    const failed = unsavedWeeks().filter((weekId) => !pendingSaves.has(weekId));
+    const weeks = new Set([...saveTimers.keys(), ...failed]);
     clearAllTimers();
     await Promise.all([...weeks].map(performSave));
   }

@@ -1,10 +1,11 @@
 // Browser check (#555): a planner change must not be lost when the page closes
 // before the 2 second save. It's saved as the page is hidden, and the browser
-// asks before leaving while a change still isn't saved.
+// asks before leaving while a change still isn't saved. Refreshing or tapping
+// Retry during a save doesn't ask the signer for the same change again.
 //
 //   pnpm build && pnpm preview --port 4173 --host 127.0.0.1
 //   PLAYWRIGHT_MODULE=/path/to/playwright-core/index.mjs node scripts/qa/planner-close/demo.mjs
-//   # another host: QA_URL=https://…
+//   # another host: QA_URL=https://…   Safari's engine: BROWSER=webkit
 //
 // Signs in with a key made for the run, in a stand-in browser extension whose
 // approvals can be held back. Every relay is faked, so nothing is published.
@@ -18,7 +19,7 @@ const key = nip44.getConversationKey(secret, me);
 const dTag = (event) => event.tags.find((t) => t[0] === 'd')?.[1];
 const EMPTY = 'Nothing planned this week';
 
-const browser = await playwright.chromium.launch({
+const browser = await playwright[process.env.BROWSER || 'chromium'].launch({
   executablePath: process.env.CHROME_PATH || undefined
 });
 const check = (ok, message) => {
@@ -34,11 +35,15 @@ async function step(name, run) {
     t.held = false;
     t.waiting.splice(0).forEach((go) => go());
   };
+  t.decline = () => {
+    t.held = false;
+    t.waiting.splice(0).forEach((go) => go('declined'));
+  };
   await context.exposeFunction('__sign', async (event) => {
     if (event.kind === 30078) {
       t.asked += 1;
       if (t.refuse) return null;
-      if (t.held) await new Promise((go) => t.waiting.push(go));
+      if (t.held && (await new Promise((go) => t.waiting.push(go)))) return null;
     }
     return finalizeEvent(event, secret);
   });
@@ -69,6 +74,7 @@ async function step(name, run) {
         return ws.send(JSON.stringify(['OK', id.id, true, '']));
       }
       if (type !== 'REQ') return;
+      if (t.down && filters.some((f) => f.kinds?.includes(30078))) return;
       for (const f of filters) {
         t.events
           .filter((e) => f.kinds?.includes(e.kind) && f.authors?.includes(e.pubkey))
@@ -107,6 +113,22 @@ async function step(name, run) {
     }
     throw new Error(`${what}; saved: ${JSON.stringify(t.lunches())}`);
   };
+  // Pulling the page down, as on a phone.
+  t.pull = () =>
+    t.page.evaluate(() => {
+      const el = document.querySelector('[aria-label="Next week"]');
+      // The planner scrolls to today, and only a page at its top can be pulled.
+      for (let up = el; up; up = up.parentElement) up.scrollTo({ top: 0, behavior: 'instant' });
+      const touch = (type, clientY) => {
+        const touches = [{ clientX: 100, clientY }];
+        el.dispatchEvent(
+          Object.assign(new Event(type, { bubbles: true, cancelable: true }), { touches })
+        );
+      };
+      touch('touchstart', 100);
+      touch('touchmove', 400);
+      touch('touchend', 400);
+    });
   // Closing a tab the way a person does, so the browser may ask.
   t.close = () => t.page.close({ runBeforeUnload: true });
   try {
@@ -183,6 +205,51 @@ await Promise.all([
     await t.close();
     await t.until('not asked', () => t.dialogs.length);
     check(t.asked === 1, `the signer was asked ${t.asked} times`);
+  }),
+  step('refreshing during a save asks the signer once', async (t) => {
+    await t.open();
+    t.held = true;
+    await t.lunch('Tacos');
+    await t.until('the signer was not asked', () => t.asked === 1);
+    await t.pull();
+    await t.page.waitForTimeout(1000);
+    t.approve();
+    await t.page.waitForTimeout(3000);
+    check(t.lunches().join() === 'Tacos', `saved: ${t.lunches()}`);
+    check(t.asked === 1, `the signer was asked ${t.asked} times`);
+  }),
+  step('Retry on another week during a save asks the signer once', async (t) => {
+    await t.open();
+    t.held = true;
+    await t.lunch('Tacos');
+    await t.until('the signer was not asked', () => t.asked === 1);
+    t.down = true;
+    const next = t.page.getByRole('button', { name: 'Next week' });
+    const retry = t.page.getByRole('button', { name: 'Retry' });
+    for (let i = 0; i < 4 && !(await retry.isVisible()); i += 1) {
+      await next.click();
+      await retry.waitFor({ timeout: 20000 }).catch(() => {});
+    }
+    t.down = false;
+    await retry.click();
+    await t.page.getByText(EMPTY).first().waitFor({ timeout: 30000 });
+    t.approve();
+    await t.page.waitForTimeout(3000);
+    check(t.lunches().join() === 'Tacos', `saved: ${t.lunches()}`);
+    check(t.asked === 1, `the signer was asked ${t.asked} times`);
+  }),
+  step('refreshing during a save that is then declined: the next refresh saves it', async (t) => {
+    await t.open();
+    t.held = true;
+    await t.lunch('Tacos');
+    await t.until('the signer was not asked', () => t.asked === 1);
+    await t.pull();
+    t.decline();
+    await t.page.waitForTimeout(3000);
+    check(t.asked === 1, `the signer was asked ${t.asked} times before the second refresh`);
+    await t.pull();
+    await t.until('the second refresh did not save it', () => t.lunches().join() === 'Tacos');
+    check(t.asked === 2, `the signer was asked ${t.asked} times`);
   })
 ]);
 
