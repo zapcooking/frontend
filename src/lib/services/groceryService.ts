@@ -19,6 +19,8 @@ import { NDKEvent, NDKRelaySet, type NDKFilter } from '@nostr-dev-kit/ndk';
 import { encrypt, decrypt, detectEncryptionMethod, type EncryptionMethod } from '$lib/encryptionService';
 import { getOutboxRelays, getInboxRelays } from '$lib/relayListCache';
 import { readOwnRecords } from '$lib/services/ownRecords';
+import { readCurrent } from '$lib/services/relayRecheck';
+import type { SaveOptions } from '$lib/services/plannerService';
 import { CLIENT_TAG_IDENTIFIER } from '$lib/consts';
 import {
   canonicalizeGroceryCategory,
@@ -428,6 +430,55 @@ export async function fetchGroceryList(listId: string): Promise<GroceryListEvent
   }
 }
 
+export interface CurrentGroceryList {
+  list: GroceryList;
+  createdAt: number;
+}
+
+/**
+ * One list's current version, straight from relays, for checking before a
+ * save. Null when it can't be confirmed: relays didn't answer, none returned
+ * it, or it couldn't be unlocked. Null never means "there's no such list".
+ */
+export async function readCurrentGroceryList(listId: string): Promise<CurrentGroceryList | null> {
+  const pubkey = get(userPublickey);
+  const ndkInstance = get(ndk);
+  if (!browser || !pubkey || !ndkInstance) return null;
+  await ndkReady;
+  const dTag = listIdToDTag(listId);
+  const read = await readCurrent(ndkInstance, pubkey, { kinds: [GROCERY_KIND], '#d': [dTag] });
+  const event = read.status === 'confirmed' ? read.events.get(dTag) : undefined;
+  const current = event ? await decryptGroceryEvent(event, pubkey) : null;
+  return current && event ? { list: current.list, createdAt: event.created_at ?? 0 } : null;
+}
+
+/**
+ * Every list's current version, most recently updated first. Reads every page,
+ * since one request can miss older lists behind newer records. Null when it
+ * can't be confirmed. `locked` counts lists that couldn't be read.
+ */
+export async function readCurrentGroceryLists(): Promise<{
+  lists: CurrentGroceryList[];
+  locked: number;
+} | null> {
+  const pubkey = get(userPublickey);
+  const ndkInstance = get(ndk);
+  if (!browser || !pubkey || !ndkInstance) return null;
+  await ndkReady;
+  const read = await readOwnRecords(ndkInstance, pubkey, GROCERY_KIND, { everyRelay: true });
+  if (!read.complete) return null;
+  const lists: CurrentGroceryList[] = [];
+  let locked = 0;
+  for (const event of read.events) {
+    if (!event.tags.find((t) => t[0] === 'd')?.[1]?.startsWith(GROCERY_D_TAG_PREFIX)) continue;
+    const current = await decryptGroceryEvent(event, pubkey);
+    if (current) lists.push({ list: current.list, createdAt: event.created_at ?? 0 });
+    else locked++;
+  }
+  lists.sort((a, b) => b.list.updatedAt - a.list.updatedAt);
+  return { lists, locked };
+}
+
 /**
  * Decrypt a grocery list event
  */
@@ -493,9 +544,13 @@ async function decryptGroceryEvent(
  * Save (create or update) a grocery list
  * 
  * @param list - The grocery list to save
+ * @param options - Optional date floor and account check
  * @returns The saved event, or null on failure
  */
-export async function saveGroceryList(list: GroceryList): Promise<NDKEvent | null> {
+export async function saveGroceryList(
+  list: GroceryList,
+  options?: SaveOptions
+): Promise<NDKEvent | null> {
   if (!browser) {
     throw new Error('Cannot save grocery list on server');
   }
@@ -506,6 +561,9 @@ export async function saveGroceryList(list: GroceryList): Promise<NDKEvent | nul
   if (!pubkey) {
     throw new Error('Not logged in');
   }
+  if (options?.pubkey && options.pubkey !== pubkey) {
+    throw new Error('The signed-in account changed');
+  }
 
   if (!ndkInstance?.signer) {
     throw new Error('No signer available. Please log in again.');
@@ -515,7 +573,7 @@ export async function saveGroceryList(list: GroceryList): Promise<NDKEvent | nul
 
   // Always later than the version it replaces, even if this device's clock is
   // behind: relays keep the newest (contract rule 6).
-  const now = Math.max(Math.floor(Date.now() / 1000), (newestSeen.get(list.id) ?? 0) + 1);
+  const now = Math.max(Math.floor(Date.now() / 1000), Math.max(newestSeen.get(list.id) ?? 0, options?.after ?? 0) + 1);
   const { content, tags } = writeGroceryList({
     ...list,
     updatedAt: now,
@@ -536,6 +594,9 @@ export async function saveGroceryList(list: GroceryList): Promise<NDKEvent | nul
 
     // Sign and publish
     await event.sign();
+    if (options?.pubkey && event.pubkey !== options.pubkey) {
+      throw new Error('The signed-in account changed');
+    }
     sawVersion(list.id, now);
     
     // Get user's write relays for publishing

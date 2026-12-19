@@ -98,6 +98,7 @@
   import { cheffyAutoMemoryFlag, kitchenProfileFlag } from '$lib/stores/kitchenProfile';
   import { sousChefCookFlag } from '$lib/souschef/cook/flag';
   import { keepersFlag } from '$lib/stores/keepers';
+  import { dinnerChangesFlag } from '$lib/mealplan/dinnerChange/flag';
 
   // ── Lazy-loaded overlays ──────────────────────────────────────────
   // Heavy overlay components load on first open instead of shipping in
@@ -105,11 +106,12 @@
   // $lib/lazyComponentLoader): one import attempt in flight, no automatic
   // retries, and a failed import surfaces an error dialog with Retry/Close
   // instead of latching shut. A failed chunk import also dispatches
-  // vite:preloadError, which the recovery handler below turns into at most
-  // one reload per session; the dialogs are what users see once that
-  // reload has been used (or didn't help). Once loaded, a component stays
-  // mounted for the session (each renders nothing while closed) so later
-  // opens are instant and close transitions keep working.
+  // vite:preloadError, which the load recovery in app.html turns into at most
+  // one reload per session; the dialogs are what users see once that reload
+  // has been used, or when they have typed something it would have lost.
+  // Once loaded, a component stays mounted for the session (each renders
+  // nothing while closed) so later opens are instant and close transitions
+  // keep working.
 
   // Longform editor: the TipTap/ProseMirror stack. The selected draft lives
   // in articleDraftStore, so a retry only re-imports the chunk and never
@@ -167,25 +169,6 @@
     }
   });
 
-  // Recovery for chunk-load failures (stale deploy assets): reload AT MOST
-  // ONCE per browser session. The previous design re-armed after 10s of
-  // health, which produced a reload roughly every 10s on clients where the
-  // failure recurs indefinitely (e.g. iOS Safari with a content blocker or
-  // poisoned HTML cache). sessionStorage survives reloads in the same tab,
-  // so a recovery reload that didn't fix the problem can never repeat —
-  // further failures are only counted and logged.
-  const RECOVERY_RELOAD_KEY = 'zc:recovery-reload';
-
-  interface RecoveryReloadRecord {
-    /** Set when the one recovery reload of this session was triggered. */
-    reloadedAt?: number;
-    /** Total vite:preloadError events this session, including suppressed ones. */
-    errors: number;
-    /** Message of the most recent preload error (failing chunk URL when available). */
-    lastError?: string;
-    lastErrorAt?: number;
-  }
-
   onMount(() => {
     // Avatar clicks open the compact profile preview instead of
     // navigating away. Capture phase so this runs before per-site
@@ -210,63 +193,7 @@
     };
     document.addEventListener('click', onAvatarClick, true);
 
-    const readRecord = (): RecoveryReloadRecord => {
-      try {
-        const parsed = JSON.parse(sessionStorage.getItem(RECOVERY_RELOAD_KEY) ?? '');
-        if (parsed && typeof parsed === 'object') {
-          const rec = parsed as Partial<RecoveryReloadRecord>;
-          return { ...rec, errors: typeof rec.errors === 'number' ? rec.errors : 0 };
-        }
-      } catch {
-        // Missing or corrupt record — start fresh.
-      }
-      return { errors: 0 };
-    };
-
-    const onPreloadError = (event: Event) => {
-      // Vite attaches the underlying error as `payload` on the event.
-      const payload = (event as Event & { payload?: unknown }).payload;
-      const message =
-        payload instanceof Error ? payload.message : String(payload ?? 'unknown preload error');
-
-      const record = readRecord();
-      record.errors += 1;
-      record.lastError = message;
-      record.lastErrorAt = Date.now();
-
-      if (record.reloadedAt) {
-        // Already used this session's one recovery reload — never reload
-        // again. Persist the counter for diagnostics and let the failure
-        // surface normally (SvelteKit error handling / console).
-        try {
-          sessionStorage.setItem(RECOVERY_RELOAD_KEY, JSON.stringify(record));
-        } catch {
-          // ignore storage errors
-        }
-        console.warn(
-          `[recovery] Chunk preload failed again after recovery reload (error #${record.errors}); suppressing further reloads.`,
-          message
-        );
-        return;
-      }
-
-      record.reloadedAt = Date.now();
-      try {
-        // sessionStorage writes are synchronous — the record is durably in
-        // place before reload() below, so the post-reload page always sees
-        // reloadedAt and cannot reload a second time.
-        sessionStorage.setItem(RECOVERY_RELOAD_KEY, JSON.stringify(record));
-      } catch {
-        // No storage means no loop protection — never reload in that case.
-        return;
-      }
-      event.preventDefault();
-      location.reload();
-    };
-    window.addEventListener('vite:preloadError', onPreloadError);
-
     return () => {
-      window.removeEventListener('vite:preloadError', onPreloadError);
       document.removeEventListener('click', onAvatarClick, true);
     };
   });
@@ -284,6 +211,8 @@
   $: sousChefCookFlag.set(data?.sousChefCookEnabled === 'true');
   // Keepers: off unless PUBLIC_KEEPERS_ENABLED is 'true', and only with Sous Chef cooking.
   $: keepersFlag.set(data?.keepersEnabled === 'true' && data?.sousChefCookEnabled === 'true');
+  // Dinner changes: off unless PUBLIC_DINNER_CHANGES_ENABLED is 'true'.
+  $: dinnerChangesFlag.set(data?.dinnerChangesEnabled === 'true');
 
   // Site-wide meta tag defaults
   const siteUrl = 'https://zap.cooking';

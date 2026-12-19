@@ -23,6 +23,9 @@ export const load: LayoutServerLoad = async () => {
     // Keepers ("Make again" in Sous Chef, Find a dinner in Cheffy, My Kitchen →
     // Keepers). Needs the Sous Chef cooking flag too. Off unless
     // PUBLIC_KEEPERS_ENABLED is 'true'.
-    keepersEnabled: env.PUBLIC_KEEPERS_ENABLED || 'false'
+    keepersEnabled: env.PUBLIC_KEEPERS_ENABLED || 'false',
+    // Dinner changes (Meal Planner → a planned dinner → Change this dinner).
+    // Off unless PUBLIC_DINNER_CHANGES_ENABLED is 'true'.
+    dinnerChangesEnabled: env.PUBLIC_DINNER_CHANGES_ENABLED || 'false'
   };
 };

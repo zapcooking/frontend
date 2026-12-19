@@ -311,3 +311,20 @@ export function combineQuantities(quantityTexts: string[]): CombinedQuantity {
   }
   return { display, parts: combinedParts };
 }
+
+/**
+ * -1, 0 or 1 for `a` against `b`, or null when they can't be compared
+ * ("3 cloves" and "1 head", or an amount with no number).
+ */
+export function compareQuantities(a: string, b: string): number | null {
+  if (a.trim().toLowerCase() === b.trim().toLowerCase()) return 0;
+  // Only the first part of "3 cloves + 1 head" would be read.
+  if (a.includes(' + ') || b.includes(' + ')) return null;
+  const x = parseGroceryQuantity(a);
+  const y = parseGroceryQuantity(b);
+  if (!x || !y || !canConvert(x, y)) return null;
+  const p = toBase(x);
+  const q = toBase(y);
+  if (p === null || q === null) return null;
+  return Math.abs(p - q) < 1e-6 * Math.max(1, p, q) ? 0 : Math.sign(p - q);
+}

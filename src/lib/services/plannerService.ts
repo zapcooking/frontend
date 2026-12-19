@@ -27,6 +27,7 @@ import {
   type EncryptionMethod
 } from '$lib/encryptionService';
 import { getOutboxRelays } from '$lib/relayListCache';
+import { readCurrent } from '$lib/services/relayRecheck';
 import { CLIENT_TAG_IDENTIFIER } from '$lib/consts';
 import { dTagForWeek, weekIdFromDTag } from '$lib/mealplan/week';
 import {
@@ -166,6 +167,38 @@ async function decryptMealPlanEvent(
   }
 }
 
+export type CurrentMealPlan =
+  | { status: 'ok'; plan: MealPlan; createdAt: number }
+  /**
+   * The current version can't be confirmed or can't be edited here: relays
+   * didn't answer, none returned this week, it couldn't be unlocked, or a
+   * newer app made it. Never read this as an empty week.
+   */
+  | { status: 'unconfirmed' };
+
+/** The week's current version, straight from relays, for checking before a save. */
+export async function readCurrentMealPlan(weekId: string): Promise<CurrentMealPlan> {
+  const pubkey = get(userPublickey);
+  const ndkInstance = get(ndk);
+  if (!browser || !pubkey || !ndkInstance) return { status: 'unconfirmed' };
+  await ndkReady;
+  const dTag = dTagForWeek(weekId);
+  const read = await readCurrent(ndkInstance, pubkey, { kinds: [MEALPLAN_KIND], '#d': [dTag] });
+  const event = read.status === 'confirmed' ? read.events.get(dTag) : undefined;
+  if (!event) return { status: 'unconfirmed' };
+  const result = await decryptMealPlanEvent(weekId, event, pubkey);
+  if (result.status !== 'ok' || result.readOnly) return { status: 'unconfirmed' };
+  return { status: 'ok', plan: result.plan, createdAt: event.created_at ?? 0 };
+}
+
+/** Optional checks for a save. Without them, saving works as it always has. */
+export interface SaveOptions {
+  /** Date the event later than this (seconds), so it always replaces that version. */
+  after?: number;
+  /** Refuse to save as any other account. */
+  pubkey?: string;
+}
+
 /**
  * Save (create or replace) a week's meal plan.
  *
@@ -173,7 +206,7 @@ async function decryptMealPlanEvent(
  * produce ciphertext a later session cannot decrypt; matching grocery,
  * we write anyway.
  */
-export async function saveMealPlan(plan: MealPlan): Promise<NDKEvent> {
+export async function saveMealPlan(plan: MealPlan, options?: SaveOptions): Promise<NDKEvent> {
   if (!browser) {
     throw new Error('Cannot save meal plan on server');
   }
@@ -184,6 +217,9 @@ export async function saveMealPlan(plan: MealPlan): Promise<NDKEvent> {
   if (!pubkey) {
     throw new Error('Not logged in');
   }
+  if (options?.pubkey && options.pubkey !== pubkey) {
+    throw new Error('The signed-in account changed');
+  }
 
   if (!ndkInstance?.signer) {
     throw new Error('No signer available. Please log in again.');
@@ -191,7 +227,7 @@ export async function saveMealPlan(plan: MealPlan): Promise<NDKEvent> {
 
   await ndkReady;
 
-  const now = Math.floor(Date.now() / 1000);
+  const now = Math.max(Math.floor(Date.now() / 1000), (options?.after ?? 0) + 1);
   const planToSave: MealPlan = {
     ...plan,
     updatedAt: now,
@@ -210,8 +246,12 @@ export async function saveMealPlan(plan: MealPlan): Promise<NDKEvent> {
       ['d', dTagForWeek(planToSave.week)],
       ['client', CLIENT_TAG_IDENTIFIER]
     ];
+    if (options) event.created_at = now;
 
     await event.sign();
+    if (options?.pubkey && event.pubkey !== options.pubkey) {
+      throw new Error('The signed-in account changed');
+    }
 
     const writeRelays = await getOutboxRelays(pubkey);
 

@@ -28,6 +28,7 @@ vi.mock('$lib/encryptionService', () => ({
 }));
 
 import { ndk as ndkStore, userPublickey } from '$lib/nostr';
+import { readCurrentGroceryLists } from '$lib/services/groceryService';
 import { groceryStore } from './groceryStore';
 
 const setNdk = (ndkStore as unknown as { set(v: unknown): void }).set;
@@ -444,5 +445,83 @@ describe('saving', () => {
       recipeId: '30023:p:bread'
     });
     for (const key of ['sources', 'unit', 'normalizedName']) expect(after).not.toHaveProperty(key);
+  });
+});
+
+describe('the read Dinner changes makes before saving', () => {
+  const read = async () => {
+    let result: Awaited<ReturnType<typeof readCurrentGroceryLists>> = null;
+    await withoutWaiting(async () => (result = await readCurrentGroceryLists()));
+    return (result as any)?.lists.map((l: any) => [l.list.id, l.createdAt]) ?? null;
+  };
+
+  it('finds a list older than the newest 500 records', async () => {
+    const [relay] = await signIn();
+    relay.events = [listEvent('week', T0), ...others(520, T0 + 100)];
+    expect(await read()).toEqual([['week', T0]]);
+  });
+
+  it("can't be confirmed when a connected relay goes quiet, though a load can", async () => {
+    const [one, two] = await signIn(2);
+    one.events = others(3, T0);
+    two.silent = true;
+    expect(await read()).toBe(null);
+    await withoutWaiting(() => groceryStore.load());
+    expect(state().loadFailed).toBe(false);
+  });
+
+  it('waits for a slow relay', async () => {
+    const [one, slow] = await signIn(2);
+    one.events = [listEvent('week', T0)];
+    slow.events = [listEvent('week', T0 + 9)];
+    slow.slow = true;
+    expect(await read()).toEqual([['week', T0 + 9]]);
+  });
+
+  it("doesn't need a relay that can't be reached", async () => {
+    const [one, two] = await signIn(2);
+    one.events = [listEvent('week', T0)];
+    two.close();
+    await vi.waitFor(() => expect(client.pool.connectedRelays()).toHaveLength(1));
+    expect(await read()).toEqual([['week', T0]]);
+  });
+});
+
+describe('a list Dinner changes put in place', () => {
+  const list = async (title: string) => {
+    const relay = relays[0];
+    relay.events = [listEvent('a', T0 + 5, title)];
+    const result = await readCurrentGroceryLists();
+    return result!.lists[0].list;
+  };
+
+  it('stays when relays still send the version before it', async () => {
+    const [relay] = await signIn();
+    const checked = await list('checked');
+    relay.events = [listEvent('a', T0, 'before')];
+    await groceryStore.load();
+    // Dated by its event: the list itself may carry an older date.
+    groceryStore.adopt({ ...checked, updatedAt: T0 - 5 }, T0 + 5);
+    await groceryStore.load();
+    expect(state().lists[0].title).toBe('checked');
+  });
+
+  it('stays when a load that started earlier finds nothing', async () => {
+    const [relay] = await signIn();
+    const checked = await list('checked');
+    await groceryStore.load();
+    relay.events = others(1, T0);
+    const loading = groceryStore.load();
+    groceryStore.adopt(checked, T0 + 5);
+    await loading;
+    expect(ids()).toEqual(['a']);
+  });
+
+  it('gives way to a newer version', async () => {
+    const [relay] = await signIn();
+    groceryStore.adopt(await list('checked'), T0 + 5);
+    relay.events = [listEvent('a', T0 + 6, 'newer')];
+    await groceryStore.load();
+    expect(state().lists[0].title).toBe('newer');
   });
 });
