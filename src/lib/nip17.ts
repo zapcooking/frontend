@@ -13,6 +13,7 @@
 import { get } from 'svelte/store';
 import { ndk, userPublickey } from '$lib/nostr';
 import { encrypt, decrypt, getBestEncryptionMethod } from '$lib/encryptionService';
+import { getAuthManager } from '$lib/authManager';
 import { generateSecretKey, getPublicKey, finalizeEvent, getEventHash, type VerifiedEvent } from 'nostr-tools';
 import * as nip44 from 'nostr-tools/nip44';
 import type NDK from '@nostr-dev-kit/ndk';
@@ -68,10 +69,22 @@ export interface DecryptedMessage {
 // ═══════════════════════════════════════════════════════════════
 
 /**
+ * getBestEncryptionMethod() says 'nip44' for any signer, even an extension that
+ * only offers NIP-04, so ask the extension itself.
+ */
+function isExtensionWithoutNip44(): boolean {
+	if (getAuthManager()?.getState().authMethod !== 'nip07') return false;
+	return typeof (window as any).nostr?.nip44?.encrypt !== 'function';
+}
+
+/**
  * Check if the current signer supports NIP-17 messaging (requires NIP-44).
+ * A remote signer can't be checked ahead of time, so it counts as supported and
+ * createSeal stops the send if it turns out not to be.
  */
 export function isNip17Supported(): { supported: boolean; reason?: string } {
-	const method = getBestEncryptionMethod();
+	const best = getBestEncryptionMethod();
+	const method = best === 'nip44' && isExtensionWithoutNip44() ? 'nip04' : best;
 	if (method === 'nip44') {
 		return { supported: true };
 	}
@@ -185,9 +198,17 @@ function createRumor(
 	return rumor;
 }
 
+/** Shown to the sender when their login can't make a NIP-17 message. */
+export const PRIVATE_FORMAT_FAILED =
+	"Your message wasn't sent because your login couldn't encrypt it in the private format. " +
+	'Try again, or switch to 04 to send it in the older, less private format.';
+
 /**
  * Create a kind 13 seal: encrypts the rumor with NIP-44, signed by the sender.
  * Uses the NDK signer (works with NIP-07, NIP-46, nsec).
+ *
+ * encrypt() falls back to NIP-04 when the signer refuses NIP-44. A seal made
+ * that way can't be opened and nobody gets an error, so it must never be sent.
  */
 async function createSeal(
 	rumor: Record<string, unknown>,
@@ -196,11 +217,15 @@ async function createSeal(
 	const ndkInstance = get(ndk);
 
 	// Encrypt the rumor JSON to the recipient using the sender's key
-	const { ciphertext } = await encrypt(recipientPubkey, JSON.stringify(rumor), 'nip44');
+	const sealed = await encrypt(recipientPubkey, JSON.stringify(rumor), 'nip44').catch((e) => {
+		console.warn('[NIP-17] Could not encrypt the seal:', e);
+		return null;
+	});
+	if (sealed?.method !== 'nip44') throw new Error(PRIVATE_FORMAT_FAILED);
 
 	const sealEvent = new NDKEvent(ndkInstance);
 	sealEvent.kind = 13;
-	sealEvent.content = ciphertext;
+	sealEvent.content = sealed.ciphertext;
 	sealEvent.created_at = randomTimestamp();
 	sealEvent.tags = []; // Seal MUST have empty tags per NIP-59
 
