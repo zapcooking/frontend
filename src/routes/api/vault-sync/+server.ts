@@ -26,6 +26,12 @@
  * then confirm it with their own key: the protection there is that
  * credential ids never leave the client except to this server.
  *
+ * When requests can't be counted (the counter's database is down), only an
+ * assertion that verifies against an existing entry's STORED key may save.
+ * Anything that creates an entry, or replaces its key, needs no real passkey,
+ * so the limits are what stops someone filling the storage. Every other save
+ * then gets the same "try again", so it doesn't say whether an entry exists.
+ *
  * Privacy (R2 ruling): KV is keyed by sha256(credentialId) only; the
  * pubkey↔credentialId linkage exists only inside the opaque value; request
  * bodies and blob contents are never logged (pinned by test).
@@ -50,19 +56,23 @@ import {
   UNCONFIRMED_TTL_S,
   type VaultSyncEntry
 } from '$lib/server/vaultSync/blob.server';
-import { checkPerIpRateLimit } from '$lib/ipRateLimit.server';
+import { countRequest } from '$lib/rateCounter.server';
+
+/** The app keeps the upload pending and retries it at the next unlock. */
+const tryAgain = () => json({ error: 'try_again' }, { status: 503 });
 
 export const PUT: RequestHandler = async ({ request, platform, getClientAddress }) => {
   const env = getEnv(platform);
   if (!env) return json({ error: 'not_configured' }, { status: 503 });
 
-  const limited = await checkPerIpRateLimit(env.kv, {
+  const refused = await countRequest(platform?.env?.SCHEDULER_DB, {
     ip: getClientAddress(),
     scope: 'vault-sync-upload',
     perHour: 10,
     perDay: 40
   });
-  if (limited.limited) return json(limited.body, { status: 429 });
+  const uncounted = refused === 'unavailable';
+  if (refused && !uncounted) return json(refused, { status: 429 });
 
   let body: any;
   try {
@@ -86,18 +96,20 @@ export const PUT: RequestHandler = async ({ request, platform, getClientAddress 
     const credentialId: string = (viaAssertion ? body.assertion : body.registration).credentialId;
     const kvKey = await sha256Hex(b64urlToBytes(credentialId));
     const existing = (await env.kv.get(kvKey, 'json')) as VaultSyncEntry | null;
+    if (uncounted && (viaRegistration || !existing)) return tryAgain();
 
     if (viaRegistration) {
       // Registration only ever creates an entry, unconfirmed.
       if (existing) return uniform404();
       if (!submittedKey) return json({ error: 'bad_request' }, { status: 400 });
-      const registerLimited = await checkPerIpRateLimit(env.kv, {
+      const registerRefused = await countRequest(platform?.env?.SCHEDULER_DB, {
         ip: getClientAddress(),
         scope: 'vault-sync-register',
         perHour: 5,
         perDay: 20
       });
-      if (registerLimited.limited) return json(registerLimited.body, { status: 429 });
+      if (registerRefused === 'unavailable') return tryAgain();
+      if (registerRefused) return json(registerRefused, { status: 429 });
       const verified = await checkRegistration(env, body.registration);
       validateBlob(body.blob, credentialId);
       const entry: VaultSyncEntry = {
@@ -120,7 +132,9 @@ export const PUT: RequestHandler = async ({ request, platform, getClientAddress 
     const candidates: Array<{ spki: string; alg: number }> = [];
     if (existing) {
       candidates.push({ spki: existing.credentialPublicKey, alg: existing.alg });
-      if (existing.unconfirmed && submittedKey) candidates.push({ spki: body.spki, alg: body.alg });
+      if (existing.unconfirmed && submittedKey && !uncounted) {
+        candidates.push({ spki: body.spki, alg: body.alg });
+      }
     } else {
       if (!submittedKey) return json({ error: 'bad_request' }, { status: 400 });
       candidates.push({ spki: body.spki, alg: body.alg });
@@ -147,6 +161,6 @@ export const PUT: RequestHandler = async ({ request, platform, getClientAddress 
     return json({ ok: true, unconfirmed });
   } catch {
     // Auth-shaped or shape-validation failure — uniform, no detail, no logs.
-    return uniform404();
+    return uncounted ? tryAgain() : uniform404();
   }
 };

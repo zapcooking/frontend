@@ -29,7 +29,7 @@ import {
 } from '$lib/server/vaultSync/common.server';
 import { b64urlToBytes } from '$lib/server/vaultSync/webauthn.server';
 import { ENTRY_TTL_S, type VaultSyncEntry } from '$lib/server/vaultSync/blob.server';
-import { checkPerIpRateLimit } from '$lib/ipRateLimit.server';
+import { countRequest } from '$lib/rateCounter.server';
 
 interface VerifiedRequest {
   env: VaultSyncEnv;
@@ -89,13 +89,15 @@ export const POST: RequestHandler = async ({ request, platform, params, getClien
   if (!env) return json({ error: 'not_configured' }, { status: 503 });
 
   // Fetch is the abuse target (Gate 2 addition 1) — tightest bucket.
-  const limited = await checkPerIpRateLimit(env.kv, {
+  // If it can't be counted, it's allowed: the passkey check below still protects the
+  // copy, and refusing would stop people signing in on a new device.
+  const refused = await countRequest(platform?.env?.SCHEDULER_DB, {
     ip: getClientAddress(),
     scope: 'vault-sync-fetch',
     perHour: 20,
     perDay: 60
   });
-  if (limited.limited) return json(limited.body, { status: 429 });
+  if (refused && refused !== 'unavailable') return json(refused, { status: 429 });
 
   const result = await verifyRequest(request, platform, params.credentialIdHash);
   if (result === 'bad_request') return json({ error: 'bad_request' }, { status: 400 });
@@ -123,13 +125,14 @@ export const DELETE: RequestHandler = async ({ request, platform, params, getCli
   const env = getEnv(platform);
   if (!env) return json({ error: 'not_configured' }, { status: 503 });
 
-  const limited = await checkPerIpRateLimit(env.kv, {
+  // Allowed when it can't be counted, like the fetch above.
+  const refused = await countRequest(platform?.env?.SCHEDULER_DB, {
     ip: getClientAddress(),
     scope: 'vault-sync-delete',
     perHour: 10,
     perDay: 30
   });
-  if (limited.limited) return json(limited.body, { status: 429 });
+  if (refused && refused !== 'unavailable') return json(refused, { status: 429 });
 
   const result = await verifyRequest(request, platform, params.credentialIdHash);
   if (result === 'bad_request') return json({ error: 'bad_request' }, { status: 400 });

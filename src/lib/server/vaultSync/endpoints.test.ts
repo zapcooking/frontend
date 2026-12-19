@@ -2,6 +2,7 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import fixture from '../../../test/fixtures/vault-sync-v1.json';
 import { issueChallenge } from './challenge.server';
 import { b64urlToBytes } from './webauthn.server';
+import { createRateDatabase } from '../../../test/rateDatabase';
 import { POST as challengePOST } from '../../../routes/api/vault-sync/challenge/+server';
 import { PUT as uploadPUT } from '../../../routes/api/vault-sync/+server';
 import {
@@ -123,7 +124,13 @@ beforeEach(() => {
   clientIp = '203.0.113.5';
   store = new Map();
   kv = makeKv();
-  platform = { env: { VAULT_SYNC: kv, VAULT_SYNC_CHALLENGE_SECRET: SECRET } };
+  platform = {
+    env: {
+      VAULT_SYNC: kv,
+      VAULT_SYNC_CHALLENGE_SECRET: SECRET,
+      SCHEDULER_DB: createRateDatabase()
+    }
+  };
 });
 
 describe('POST /api/vault-sync/challenge', () => {
@@ -706,6 +713,157 @@ describe('rate limiting', () => {
     }
     expect(last!.status).toBe(429);
     expect((await last!.json()).error).toBe('rate_limited');
+  });
+});
+
+describe('many requests at once, from one connection', () => {
+  const hash = 'ab'.repeat(32);
+  const request = (method = 'POST') => new Request('https://zap.cooking', { method, body: '{}' });
+  const limits: [string, number, () => unknown][] = [
+    ['challenge', 30, () => challengePOST(event(request()))],
+    ['fetch', 20, () => fetchPOST(event(request(), { credentialIdHash: hash }))],
+    ['save', 10, () => uploadPUT(event(request('PUT')))],
+    ['delete', 10, () => deleteDELETE(event(request('DELETE'), { credentialIdHash: hash }))]
+  ];
+  for (const [name, limit, send] of limits) {
+    it(`${name}: ${limit} get through and the rest are refused`, async () => {
+      const all = (await Promise.all(Array.from({ length: 60 }, send))) as Response[];
+      expect(all.filter((res) => res.status !== 429)).toHaveLength(limit);
+      // Nothing about limits goes in the storage that holds the copies.
+      expect([...store.keys()]).toEqual([]);
+    });
+  }
+
+  it('first saves during sign-up: 5 get through', async () => {
+    const bodies = await Promise.all(Array.from({ length: 9 }, () => mintRegistration()));
+    const all = await Promise.all(bodies.map((body) => registrationUpload(body)));
+    expect(all.filter((res) => res.status !== 429)).toHaveLength(5);
+  });
+});
+
+describe("when requests can't be counted", () => {
+  const tryAgain = async (res: Response) => {
+    expect(res.status).toBe(503);
+    expect(await res.json()).toEqual({ error: 'try_again' });
+  };
+  const stopCounting = () => {
+    platform.env.SCHEDULER_DB = {
+      prepare() {
+        throw new Error('database down');
+      }
+    };
+  };
+  const open = async (assertion: unknown, method = 'POST') =>
+    (method === 'POST' ? fetchPOST : deleteDELETE)(
+      event(
+        new Request('https://zap.cooking', { method, body: JSON.stringify({ assertion }) }),
+        { credentialIdHash: await credentialIdHash() }
+      )
+    ) as Promise<Response>;
+  const save = async (assertion: unknown, extra = {}) =>
+    (await uploadPUT(
+      event(
+        putRequest({
+          blob: fixture.blob,
+          spki: fixture.spkiB64url,
+          alg: fixture.alg,
+          assertion,
+          ...extra
+        })
+      )
+    )) as Response;
+
+  beforeEach(() => void vi.spyOn(console, 'error').mockImplementation(() => {}));
+  afterEach(() => void vi.restoreAllMocks());
+
+  it('the right passkey still signs in on a new device, from the challenge on', async () => {
+    await uploadFixtureBlob();
+    stopCounting();
+    const res = await challengePOST(event(new Request('https://zap.cooking', { method: 'POST' })));
+    expect(res.status).toBe(200);
+    const { challenge } = await res.json();
+    const opened = await open(await mintAssertion({ challenge }));
+    expect(opened.status).toBe(200);
+    expect((await opened.json()).blob).toBe(fixture.blob);
+  });
+
+  it('a wrong passkey still opens and deletes nothing', async () => {
+    await uploadFixtureBlob();
+    const before = store.get(await credentialIdHash());
+    stopCounting();
+    expect((await open(await mintAssertion({ wrongKey: true }))).status).toBe(404);
+    expect((await open(await mintAssertion({ wrongKey: true }), 'DELETE')).status).toBe(404);
+    expect(store.get(await credentialIdHash())).toEqual(before);
+  });
+
+  it('the right passkey still deletes its copy', async () => {
+    await uploadFixtureBlob();
+    stopCounting();
+    expect((await open(await mintAssertion(), 'DELETE')).status).toBe(200);
+    expect(store.has(await credentialIdHash())).toBe(false);
+  });
+
+  it('the stored passkey can update its copy', async () => {
+    await uploadFixtureBlob();
+    const changed = JSON.stringify({ ...JSON.parse(fixture.blob), label: 'changed' });
+    stopCounting();
+    expect((await save(await mintAssertion(), { blob: changed })).status).toBe(200);
+    expect(JSON.parse(store.get(await credentialIdHash())!.value).blob).toBe(changed);
+  });
+
+  it('a first save is refused, with a passkey check or from sign-up, and stores nothing', async () => {
+    stopCounting();
+    await tryAgain(await save(await mintAssertion()));
+    await tryAgain(await registrationUpload(await mintRegistration()));
+    expect([...store.keys()]).toEqual([]);
+  });
+
+  it('the same passkey check works once counting is back', async () => {
+    const db = platform.env.SCHEDULER_DB;
+    const assertion = await mintAssertion();
+    stopCounting();
+    await tryAgain(await save(assertion));
+    platform.env.SCHEDULER_DB = db;
+    expect((await save(assertion)).status).toBe(200);
+  });
+
+  it('a save with another key leaves the copy untouched, confirmed or not', async () => {
+    for (const unconfirmed of [false, true]) {
+      await uploadFixtureBlob();
+      const key = await credentialIdHash();
+      const entry = JSON.parse(store.get(key)!.value);
+      // Not confirmed and registered with a key that never verifies: normally the
+      // submitted key could replace it.
+      if (unconfirmed) Object.assign(entry, { unconfirmed, credentialPublicKey: 'AAAA' });
+      store.set(key, { value: JSON.stringify(entry), ttl: 1 });
+      const before = store.get(key);
+      const db = platform.env.SCHEDULER_DB;
+      stopCounting();
+      await tryAgain(await save(await mintAssertion({ wrongKey: !unconfirmed })));
+      await tryAgain(await registrationUpload(await mintRegistration()));
+      expect(store.get(key)).toEqual(before);
+      platform.env.SCHEDULER_DB = db;
+      store.clear();
+    }
+  });
+
+  it('sign-up is refused when only its own count fails', async () => {
+    const db = platform.env.SCHEDULER_DB;
+    platform.env.SCHEDULER_DB = {
+      prepare: (sql: string) => {
+        const real = db.prepare(sql);
+        return {
+          bind: (...values: unknown[]) => {
+            if (values.some((v) => String(v).startsWith('vault-sync-register'))) {
+              throw new Error('database down');
+            }
+            return real.bind(...values);
+          }
+        };
+      }
+    };
+    await tryAgain(await registrationUpload(await mintRegistration()));
+    expect([...store.keys()]).toEqual([]);
   });
 });
 
