@@ -473,6 +473,10 @@
             </li>
             <li>
               <span class="checkmark">✓</span>
+              <span class="feature-text">Nourish - See how a recipe or meal scores for real food, gut health, protein and more</span>
+            </li>
+            <li>
+              <span class="checkmark">✓</span>
               <span class="feature-text">Cheffy - Kitchen Companion, 300 messages a month</span>
             </li>
             <li>
