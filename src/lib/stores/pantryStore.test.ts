@@ -516,12 +516,21 @@ describe('a newer pantry saved somewhere else', () => {
   }
 
   it('a locked one found by a load while the signer asks is not replaced', async () => {
-    await withButter();
+    fetchPantry.mockResolvedValue(loaded(['Salt', 'Rice'], 100));
+    await pantryStore.load();
+    const reading = later<pantryService.PantryFetchResult>();
+    fetchPantry.mockReturnValueOnce(reading.promise);
+    const refreshing = pantryStore.refresh();
+    await vi.advanceTimersByTimeAsync(0);
     const signing = later<NDKEvent>();
     signPantry.mockReturnValueOnce(signing.promise);
+    pantryStore.addItems('Butter');
     const saving = pantryStore.saveNow();
     await vi.advanceTimersByTimeAsync(0);
-    fetchPantry.mockResolvedValue(locked(200));
+    reading.resolve(locked(200));
+    await refreshing;
+    // The check after signing doesn't see it: its relay is quiet by then.
+    fetchPantry.mockResolvedValue({ status: 'same' });
     signing.resolve(signed(createEmptyPantry(), 150, 'own'));
     await saving;
     expect(publishPantry).not.toHaveBeenCalled();
