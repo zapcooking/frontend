@@ -2,6 +2,7 @@
   import { parseCoordinate } from '$lib/coordinate';
   import { outboxRelaySet } from '$lib/outboxPublish';
   import { goto } from '$app/navigation';
+  import { signInPath } from '$lib/auth/signInReturn';
   import { page } from '$app/stores';
   import { ndk, userPublickey } from '$lib/nostr';
   import { NDKEvent } from '@nostr-dev-kit/ndk';
@@ -23,7 +24,7 @@
   }
 
   onMount(() => {
-    if ($userPublickey == '') goto('/login');
+    if ($userPublickey == '') goto(signInPath());
   });
 
   let title = '';

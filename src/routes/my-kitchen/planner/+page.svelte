@@ -9,6 +9,7 @@
    */
   import { parseCoordinate } from '$lib/coordinate';
   import { goto } from '$app/navigation';
+  import { signInPath } from '$lib/auth/signInReturn';
   import { page } from '$app/stores';
   import { onMount, onDestroy, tick } from 'svelte';
   import { userPublickey, ndk } from '$lib/nostr';
@@ -404,7 +405,7 @@
 
   onMount(async () => {
     if (!$userPublickey) {
-      goto('/login');
+      goto(signInPath());
       return;
     }
     await plannerStore.load();

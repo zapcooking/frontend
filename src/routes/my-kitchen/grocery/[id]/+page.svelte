@@ -1,6 +1,7 @@
 <script lang="ts">
   import { page } from '$app/stores';
   import { goto } from '$app/navigation';
+  import { signInPath } from '$lib/auth/signInReturn';
   import { onMount, onDestroy } from 'svelte';
   import { get } from 'svelte/store';
   import { userPublickey } from '$lib/nostr';
@@ -169,7 +170,7 @@
 
   onMount(async () => {
     if (!$userPublickey) {
-      goto('/login');
+      goto(signInPath());
       return;
     }
     

@@ -13,6 +13,7 @@
   import { writable, type Writable } from 'svelte/store';
   import { nip19 } from 'nostr-tools';
   import { goto } from '$app/navigation';
+  import { signInPath } from '$lib/auth/signInReturn';
   import MediaUploader from '../../../components/MediaUploader.svelte';
   import Button from '../../../components/Button.svelte';
   import MarkdownEditor from '../../../components/MarkdownEditor.svelte';
@@ -22,7 +23,10 @@
   let currentSlug = '';
 
   onMount(() => {
-    if ($userPublickey == '') goto('/login');
+    if ($userPublickey == '') {
+      goto(signInPath());
+      return;
+    }
     if ($page.params.slug) {
       currentSlug = $page.params.slug;
       loadData();
