@@ -196,7 +196,51 @@ async function edit(d, recipe) {
 }
 
 const soup = published(alice, 'soup', 'Soup', 'soup');
+/** The same draft in another tab. */
+async function openTab(d, id, title) {
+  const tab = { ...d, page: await d.context.newPage() };
+  await tab.page.goto(`${BASE}/create?draft=${id}`);
+  await titled(tab, title);
+  return tab;
+}
+
 const steps = [
+  [
+    'one draft open in two tabs, saved before drafts had addresses, published in both: one recipe',
+    [],
+    async (d) => {
+      await openDraft(d, draft('draft_1', 'Soup'));
+      const two = await openTab(d, 'draft_1', 'Soup');
+      await publish(d);
+      await done(d);
+      await publish(two);
+      await done(two);
+      equal(titles(d), ['Soup'], 'recipes');
+    }
+  ],
+  [
+    'waiting to be sent in one tab, changed in another that was open before: one recipe',
+    [],
+    async (d) => {
+      await openDraft(d, draft('draft_1', 'Soup'));
+      const two = await openTab(d, 'draft_1', 'Soup');
+      d.refusing = true;
+      await titleBox(two).fill('Leek Soup');
+      await publish(d);
+      await waiting(d);
+      // Offline, it isn't tried again, so it can't run out of tries first.
+      await d.context.setOffline(true);
+      await until(async () => (await drafts(d))[0]?.title === 'Leek Soup', 'the other tab saving');
+      d.refusing = false;
+      await d.context.setOffline(false);
+      await until(() => d.recipes.length === 1, 'the first version being sent', 60000);
+      await two.page.reload();
+      await titled(two, 'Leek Soup');
+      await publish(two);
+      await done(two);
+      equal(titles(d), ['Leek Soup'], 'recipes');
+    }
+  ],
   [
     'a new recipe with the same title as an old one: both stay',
     [soup],

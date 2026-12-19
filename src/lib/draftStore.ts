@@ -25,6 +25,7 @@ import {
 import { hasRecipeDraftContent } from '$lib/draftContent';
 import { draftKey, loadDraftList, saveDraftList, RECIPE_DRAFTS } from '$lib/draftStorage';
 import { draftOwner, onDraftOwnerChange } from '$lib/draftOwner';
+import { recipeAddress } from '$lib/recipeAddress';
 import { deleteFromRelays, withoutDeleted } from '$lib/draftDeletions';
 
 // ═══════════════════════════════════════════════════════════════
@@ -50,8 +51,9 @@ export interface RecipeDraft {
   /** Not uploaded until the cook saves it. See StoredDraft. */
   localOnly?: boolean;
   /**
-   * Where it's published, as `30023:pubkey:d`: set when editing a published recipe,
-   * or at the first try to publish. See recipeAddress().
+   * Where it's published, as `30023:pubkey:d`: the recipe being edited, or one chosen
+   * when the draft is first saved, so every copy of it has the same. Drafts saved
+   * before this was have none. See recipeAddress().
    */
   address?: string;
   createdAt: number;
@@ -221,11 +223,15 @@ function mergeDrafts(
       // Local is newer - needs sync
       merged.set(local.id, {
         ...local,
+        // A copy from before drafts had addresses must not lose it.
+        address: local.address ?? existing.address,
         syncStatus: 'local',
         lastSyncedAt: existing.lastSyncedAt
       });
+    } else {
+      // Keep the remote version (it's newer or same)
+      merged.set(local.id, { ...existing, address: existing.address ?? local.address });
     }
-    // Otherwise keep the remote version (it's newer or same)
   }
 
   // Sort by most recently updated
@@ -617,6 +623,17 @@ export function saveDraft(
       syncStatus: state.syncAvailable ? 'syncing' : 'local'
     };
     drafts.unshift(savedDraft);
+  }
+
+  // The stored address wins: another tab may have set it after this one loaded the draft.
+  if (owner) {
+    const stored = loadLocalDrafts().find((d) => d.id === draftId)?.address;
+    savedDraft.address = recipeAddress(
+      stored ?? draft.address,
+      owner,
+      draft.title,
+      draftId
+    ).address;
   }
 
   // Sort by most recently updated

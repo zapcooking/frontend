@@ -19,6 +19,17 @@ describe('where a recipe is published', () => {
     expect(recipeAddress(first.address, A, 'Leek Soup')).toEqual(first);
   });
 
+  it('every copy of one draft gets the same, and other drafts get another', () => {
+    const id = 'draft_1797707526123_k3j9x2a';
+    const { identifier } = recipeAddress(undefined, A, 'Soup', id);
+    expect(identifier).toBe('soup-123k3j9x2a');
+    expect(recipeAddress(undefined, A, 'Soup', id).identifier).toBe(identifier);
+    expect(recipeAddress(undefined, A, 'Soup', id.replace('k3', 'k4')).identifier).not.toBe(
+      identifier
+    );
+    expect(recipeAddress(`30023:${A}:stew`, A, 'Soup', id).identifier).toBe('stew');
+  });
+
   for (const identifier of ['soup', 'pasta:-weeknight', 'https://example.com/a?b=c:d', 'Süppe']) {
     it(`an edit keeps the address it already has: ${identifier}`, () => {
       const address = `30023:${A}:${identifier}`;

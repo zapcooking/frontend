@@ -26,19 +26,33 @@ function randomSuffix(): string {
   return out;
 }
 
+/** The random part of a draft's id. Every copy of the draft has it, in any tab or on any device. */
+const draftSuffix = (draftId: string) =>
+  draftId
+    .toLowerCase()
+    .replace(/[^a-z0-9]/g, '')
+    .slice(-10);
+
 /**
  * The address to publish at: the one this recipe already has if it's the signed-in
  * cook's own, otherwise a new one no other recipe has. Keep the result and pass it
  * back next time, so publishing again replaces this recipe rather than adding another.
+ *
+ * @param draftId the draft it comes from: two copies of a draft that has no address
+ *          yet then get the same one.
  */
 export function recipeAddress(
   existing: string | undefined,
   pubkey: string,
-  title: string
+  title: string,
+  draftId = ''
 ): { address: string; identifier: string } {
   const own = ownIdentifier(existing, pubkey);
   const identifier =
-    own ?? [newRecipeIdentifier(title.trim()), randomSuffix()].filter(Boolean).join('-');
+    own ??
+    [newRecipeIdentifier(title.trim()), draftSuffix(draftId) || randomSuffix()]
+      .filter(Boolean)
+      .join('-');
   return { identifier, address: formatCoordinate({ kind: KIND, pubkey, identifier }) };
 }
 

@@ -60,8 +60,8 @@
   let duplicateRecipeHref: string | null = null;
   let disablePublishButton = false;
   let currentDraftId: string | null = null;
-  // Where this recipe is published: from the draft when editing one, otherwise set at
-  // the first try to publish. Kept, so trying again doesn't make a second recipe.
+  // Where this recipe is published: from its draft, or set at the first try to publish
+  // if that comes first. Kept, so trying again doesn't make a second recipe.
   let address: string | undefined;
 
   // Post-publish state
@@ -250,6 +250,7 @@
       window.history.replaceState({}, '', url.toString());
     }
     currentDraftId = draftId;
+    address = saveResult.draft.address;
     lastSavedSignature = signatureAtSave;
     // No isSavingDraft toggle and no status message — keep auto-save silent
     // so it doesn't mutate UI that's in the user's field of view.
@@ -287,7 +288,8 @@
       directionsArray.set(draft.directions);
       additionalMarkdown = draft.additionalMarkdown;
       sourceUrl = normalizeSourceUrl(draft.sourceUrl || '');
-      address = draft.address;
+      // One saved before drafts had addresses gets the same here as in any other tab.
+      address = recipeAddress(draft.address, $userPublickey, draft.title, draftId).address;
       draftSaveMessage = 'Draft loaded';
       setTimeout(() => {
         draftSaveMessage = '';
@@ -363,6 +365,7 @@
       return;
     }
     currentDraftId = draftId;
+    address = saveResult.draft.address;
 
     // Update URL to include draft ID (without navigation)
     if (browser) {
