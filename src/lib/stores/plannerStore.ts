@@ -135,6 +135,9 @@ function createPlannerStore() {
   }
 
   async function saveWeek(weekId: string, straightAfter: boolean): Promise<void> {
+    // This sends the latest edit, so that edit's own timer would only send it again.
+    clearTimeout(saveTimers.get(weekId));
+    saveTimers.delete(weekId);
     const startedIn = generation;
     // Weeks are cleared when the account changes, so these belong to this one.
     const pubkey = get(userPublickey);
@@ -173,9 +176,14 @@ function createPlannerStore() {
     await Promise.all(waiting.map(performSave));
   }
 
-  /** The cook asked: also try again with edits whose save failed. */
+  /**
+   * The cook asked: also try again with edits whose save failed. A week that's
+   * still saving is left alone unless it has a newer edit, or the signer would be
+   * asked for the same change twice.
+   */
   async function saveUnsaved(): Promise<void> {
-    const weeks = new Set([...saveTimers.keys(), ...unsavedWeeks()]);
+    const failed = unsavedWeeks().filter((weekId) => !pendingSaves.has(weekId));
+    const weeks = new Set([...saveTimers.keys(), ...failed]);
     clearAllTimers();
     await Promise.all([...weeks].map(performSave));
   }
