@@ -1,0 +1,96 @@
+# Bites contract (v1)
+
+A Bite is a short cooking video. Web shows them at `/bites`. Android and iOS should read and publish
+them the same way. Web code: `src/lib/bites/`. Change this file and `rules.ts` together.
+
+## Publishing
+
+Kind **34236** (NIP-71, addressable short video), one event per clip.
+
+| Field          | Value                                                                       |
+| -------------- | --------------------------------------------------------------------------- |
+| `content`      | the caption, or empty. Hashtags in it stay text                             |
+| `d`            | random, made once with the draft and kept through every retry               |
+| `title`        | 1 to 100 characters                                                         |
+| `published_at` | unix seconds, as text, of the first signing. Kept if it's signed again      |
+| `alt`          | `Cooking video: {title}`                                                    |
+| `duration`     | seconds                                                                     |
+| `imeta`        | one: `url`, `m`, `dim`, `size`, `duration`, plus `x` and `image` when known |
+| `t`            | `zapcooking` and `foodstr`                                                  |
+| `a`            | the linked recipe, if there is one (below)                                  |
+| `client`       | `Zap Cooking` and our handler address                                       |
+
+- `x` is the hash of the file the server **serves**. If the server changed the file, or doesn't say,
+  leave it out.
+- MP4 or MOV, up to 60 seconds and 50 MB. Remove location data before the first byte is uploaded. If
+  that can't be done and checked, don't upload the file.
+- **Publish to** `wss://nos.lol`, `wss://relay.nostr.net` and `wss://relay.primal.net`. It's live when
+  one of them confirms it.
+- **Retries:** send the same signed event again. If the creator changed something, or the relays say
+  it's too old, sign again with the same `d` and a later `created_at`, so it replaces the first. Before
+  saying it failed, look for the event id on those relays: the confirmation may have been lost.
+
+### Recipe link
+
+```json
+["a", "30023:<author pubkey>:<recipe d>", "<relay hint>"]
+```
+
+Use the first `a` tag starting `30023:` and ignore the others (diVine uses `a` for series and for
+other clips). Fetch it, and show **View recipe** only if it's a recipe Zap Cooking shows. If it isn't
+found, show no button and no error, and look again the next time the clip is in view.
+
+## Reading
+
+Kinds **22** and **34236**.
+
+| Relay                      | `#t`                                                   |
+| -------------------------- | ------------------------------------------------------ |
+| `wss://nos.lol`            | the cooking list                                       |
+| `wss://relay.nostr.net`    | the cooking list                                       |
+| `wss://relay.primal.net`   | the cooking list                                       |
+| `wss://nostr.wine`         | the cooking list                                       |
+| `wss://relay.divine.video` | `foodstr` alone. Asked for several, it returns nothing |
+
+Page each relay separately with `until`, newest first. Relays compare tags exactly, so a clip tagged
+only `Foodstr` isn't found.
+
+### Which clips belong
+
+All of these, comparing tags in lower case:
+
+1. Kind 22 or 34236, a valid signature, and at least one `https` video URL in `imeta`.
+2. A `t` tag from the **cooking list**: `foodstr zapcooking cookstr cooking homecooking homecook
+recipe recipes baking breadbaking sourdough bbq grilling mealprep fermentation cookingtips
+cookingvideo`
+3. No `t` tag from the **off-topic list**: `comedy funny meme memes memestr goblin ufc sports
+localsports news newspaper media politics`
+4. Not adult:
+   - no `content-warning` tag, whatever it says;
+   - no `t` tag from `nsfw porn gayporn sex nude nudity xxx hentai anal blowjob cum cumshot fellatio
+pussy tits breasts`;
+   - none of `nsfw porn xxx hentai blowjob cumshot` as a whole word in the title or caption.
+5. 15 or fewer different `t` tags.
+6. 60 seconds or shorter, rounded to the nearest second. If the event doesn't say, check when the
+   video loads.
+7. Not on the hidden list (`src/lib/bites/hidden.ts`), and not dated more than 10 minutes ahead.
+
+`food`, `foodie` and `chef` alone never qualify a clip: on our relays those tags bring in unlabelled
+porn and comedy. A recipe link alone doesn't qualify one either.
+
+A clip that doesn't belong here still opens by its link, behind its content warning if it has one.
+
+### Versions, copies and deletions
+
+1. Check signatures first.
+2. Keep the newest version per `kind:pubkey:d`, and apply the rules to that one only. If it no longer
+   qualifies, the clip is out: don't fall back to an older version.
+3. For one creator, the same `x` or the same video URL is one clip. Keep the 34236 copy over the 22.
+4. Ask the same relays for the creator's own kind 5 events. An `e` tag takes down that event; an `a`
+   tag takes down versions dated at or before the request.
+
+The signed-in viewer's mutes apply on top.
+
+## Links
+
+`/{naddr}` for kind 34236 and `/{nevent}` for kind 22, with relay hints.

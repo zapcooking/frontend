@@ -46,9 +46,16 @@
   import PersonRow from '../../components/PersonRow.svelte';
   import { requireAuth } from '$lib/auth/requireAuth';
 import { eventPath } from '$lib/utils/eventUrl';
-import { VIDEO_KINDS, isVideoKind, parseVideoEvent } from '$lib/nip71';
+import {
+  KIND_ADDRESSABLE_SHORT,
+  KIND_VIDEO_SHORT,
+  VIDEO_KINDS,
+  isVideoKind,
+  parseVideoEvent
+} from '$lib/nip71';
 import { fetchVideoByCoordinate } from '$lib/videoFetch';
 import VideoNoteBody from '../../components/VideoNoteBody.svelte';
+import BiteRecipeLink from '../../components/bites/BiteRecipeLink.svelte';
 
   let decoded: any = null;
   let event: NDKEvent | null = null;
@@ -1129,6 +1136,12 @@ import VideoNoteBody from '../../components/VideoNoteBody.svelte';
           <!-- NIP-71 video: title, content, hashtag chips, player —
                the same order the reference client (Jumble) renders. -->
           <VideoNoteBody {event} />
+          <div class="mt-3 flex flex-wrap items-center gap-x-4 gap-y-2">
+            <BiteRecipeLink tags={event.tags} />
+            {#if event.kind === KIND_VIDEO_SHORT || event.kind === KIND_ADDRESSABLE_SHORT}
+              <a href="/bites" class="text-sm font-medium text-primary hover:underline">More Bites</a>
+            {/if}
+          </div>
         {:else}
           <NoteContent content={event.content} {event} />
         {/if}
