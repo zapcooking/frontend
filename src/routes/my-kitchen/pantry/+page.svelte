@@ -8,6 +8,8 @@
     pantryLoading,
     pantryError,
     pantryInitialized,
+    pantryLoadFailed,
+    pantryEditable,
     pantrySaving,
     pantryReadOnly,
     pantryDecryptFailed
@@ -102,7 +104,7 @@
             <span>Saving…</span>
           </div>
         {/if}
-        {#if $pantryItems.length > 0 && !$pantryReadOnly}
+        {#if $pantryItems.length > 0 && $pantryEditable}
           <a
             href="/my-kitchen/planner?planWithPantry=1"
             class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-sm font-medium text-on-action bg-gradient-to-r from-action to-action hover:from-action-hover hover:to-action-hover transition-all"
@@ -114,17 +116,33 @@
       </div>
     </div>
 
-    {#if $pantryError}
+    {#if $pantryLoadFailed || $pantryError}
       <div
-        class="flex items-center gap-3 px-4 py-3 rounded-xl bg-red-500/10 border border-red-500/30"
+        role="alert"
+        class="flex flex-wrap items-center justify-between gap-3 px-4 py-3 rounded-xl bg-red-500/10 border border-red-500/30"
       >
-        <p class="text-sm" style="color: var(--color-text-primary)">
+        <p class="text-sm flex-1 min-w-[12rem]" style="color: var(--color-text-primary)">
           {#if $pantryDecryptFailed}
             Couldn't unlock your pantry. Check your signer and try again.
+          {:else if $pantryLoadFailed && $pantryInitialized}
+            Your pantry couldn't be refreshed. It may be out of date.
+          {:else if $pantryLoadFailed}
+            Your pantry couldn't be loaded. Check your connection and try again.
           {:else}
             {$pantryError}
           {/if}
         </p>
+        {#if $pantryLoadFailed || $pantryDecryptFailed}
+          <button
+            type="button"
+            on:click={() => pantryStore.load()}
+            disabled={$pantryLoading}
+            class="min-h-[44px] px-4 rounded-full text-sm font-medium transition-all disabled:opacity-50"
+            style="color: var(--color-text-primary); border: 1px solid var(--color-input-border);"
+          >
+            {$pantryLoading ? 'Loading…' : 'Retry'}
+          </button>
+        {/if}
       </div>
     {/if}
 
@@ -134,14 +152,16 @@
       </p>
     {/if}
 
-    {#if $pantryLoading && !$pantryInitialized}
-      <div class="flex justify-center items-center py-16">
-        <PanLoader size="md" />
-      </div>
-    {:else}
-      <PantryEditor bind:this={editor} disabled={$pantryReadOnly} />
+    {#if !$pantryInitialized}
+      {#if !$pantryLoadFailed}
+        <div class="flex justify-center items-center py-16">
+          <PanLoader size="md" />
+        </div>
+      {/if}
+    {:else if !$pantryDecryptFailed || $pantryItems.length > 0}
+      <PantryEditor bind:this={editor} disabled={!$pantryEditable} />
 
-      {#if stapleSuggestions.length > 0 && !$pantryReadOnly}
+      {#if stapleSuggestions.length > 0 && $pantryEditable}
         <div class="flex flex-col gap-2">
           <p class="text-xs font-medium text-caption flex items-center gap-1.5">
             <StarIcon size={12} weight="fill" class="text-amber-500" />
@@ -208,7 +228,7 @@
               </h2>
               <ul class="flex flex-col gap-2">
                 {#each group.items as item (item.id)}
-                  <PantryItem {item} disabled={$pantryReadOnly} />
+                  <PantryItem {item} disabled={!$pantryEditable} />
                 {/each}
               </ul>
             </section>
