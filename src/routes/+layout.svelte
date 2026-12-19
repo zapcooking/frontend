@@ -52,6 +52,7 @@
   import { theme, exploreStyle } from '$lib/themeStore';
   import {
     initializeWalletManager,
+    watchForSparkBackgroundStart,
     clearAllWallets,
     activeWallet,
     rememberActiveWallet,
@@ -198,7 +199,8 @@
       // Connect Spark WASM on demand the moment the user opens the wallet modal
       walletModalOpen.subscribe((open) => {
         if (open) void initializeWalletManager({ deferSpark: false });
-      })
+      }),
+      watchForSparkBackgroundStart()
     ];
 
     // Defer offline sync service initialization until after initial paint
@@ -555,7 +557,7 @@
       });
 
       // Initialize wallet manager on idle to restore lightweight wallets (NWC/WebLN)
-      // while deferring the ~5 MB gz Breez Spark WASM until wallet/zap interaction.
+      // while leaving the ~5 MB gz Breez Spark WASM for watchForSparkBackgroundStart.
       if (browser && 'requestIdleCallback' in window) {
         (window as any).requestIdleCallback(
           () => void initializeWalletManager({ deferSpark: true }),

@@ -88,7 +88,9 @@ vi.mock('$lib/spark', async () => {
     listPayments: vi.fn(async () => []),
     refreshBalance: m.refreshSparkBalance,
     receivePayment: vi.fn(),
-    recentSparkPayments: writable([])
+    recentSparkPayments: writable([]),
+    sparkSyncing: writable(false),
+    onSparkEvent: vi.fn()
   };
 });
 

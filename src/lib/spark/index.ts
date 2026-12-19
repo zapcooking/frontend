@@ -663,6 +663,10 @@ async function connectStoredWallet(pubkey: string, apiKey: string): Promise<bool
     return false;
   }
 
+  // Another phrase started connecting while this one was being read: it was
+  // just created or restored, so it replaces this one, not the reverse.
+  if (_attempt && !_attempt.cancelled && _attempt.pubkey === pubkey) return _attempt.done;
+
   return initializeSdk(pubkey, mnemonic, apiKey);
 }
 

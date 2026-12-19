@@ -242,6 +242,21 @@ describe('connecting the Spark wallet', () => {
     expect(open()).toEqual(['restored seed']);
   });
 
+  it('a phrase saved while the old one is being read wins', async () => {
+    const phrase = hold();
+    const connect = hold();
+    h.holdPhrase = phrase.promise;
+    h.holdConnect = connect.promise;
+    const stored = spark.connectWallet(ALICE, 'key');
+    const restored = spark.initializeSdk(ALICE, 'restored seed', 'key');
+    phrase.release();
+    await settle();
+    connect.release();
+    expect(await Promise.all([stored, restored])).toEqual([true, true]);
+    expect(open()).toEqual(['restored seed']);
+    expect(h.sdks).toHaveLength(1);
+  });
+
   it('a slow close does not wipe the wallet that connects after it', async () => {
     await spark.connectWallet(ALICE, 'key');
     const close = hold();
