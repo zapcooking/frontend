@@ -39,12 +39,15 @@ afterEach(() => {
   }
 });
 
-function standIn(mode: StandIn, notes: Event[]) {
+async function standIn(mode: StandIn, notes: Event[]) {
   const store = new Map(notes.map((n) => [n.id, n]));
   const log: string[] = [];
-  const wss = new WebSocketServer({ port: 0 });
+  // On 127.0.0.1, and reached there. Listening everywhere, macOS can give out a port
+  // another program already has on 127.0.0.1, and "localhost" may reach that one.
+  const wss = new WebSocketServer({ port: 0, host: '127.0.0.1' });
+  await new Promise((resolve) => wss.once('listening', resolve));
   servers.push(wss);
-  const url = () => `ws://localhost:${(wss.address() as { port: number }).port}`;
+  const url = () => `ws://127.0.0.1:${(wss.address() as { port: number }).port}`;
 
   wss.on('connection', (ws) => {
     let authed = '';
@@ -124,7 +127,7 @@ const noteBy = (key: Uint8Array, content = 'scheduled test note') =>
   finalizeEvent({ kind: 1, created_at: Math.floor(Date.now() / 1000), tags: [], content }, key);
 
 const fast = { stepTimeoutMs: 400, goneCheckIntervalMs: 5 };
-function run(relay: ReturnType<typeof standIn>, note: Event, expected: Event | null = note, key = sk) {
+function run(relay: Awaited<ReturnType<typeof standIn>>, note: Event, expected: Event | null = note, key = sk) {
   const steps: string[] = [];
   const done = readDeleteConfirm(relay.url(), key, note.id, expected, {
     ...fast,
@@ -136,7 +139,7 @@ function run(relay: ReturnType<typeof standIn>, note: Event, expected: Event | n
 describe('read, delete, confirm gone', () => {
   it('lazy challenge (deployed pantry): the REQ is sent first, auth follows the refusal, then it is resent', async () => {
     const note = noteBy(sk);
-    const relay = standIn({ challenge: 'lazy' }, [note]);
+    const relay = await standIn({ challenge: 'lazy' }, [note]);
     const { steps, done } = run(relay, note);
     await done;
 
@@ -149,7 +152,7 @@ describe('read, delete, confirm gone', () => {
 
   it('lazy challenge with CLOSED arriving before the AUTH frame', async () => {
     const note = noteBy(sk);
-    const relay = standIn({ challenge: 'lazy', closedBeforeChallenge: true }, [note]);
+    const relay = await standIn({ challenge: 'lazy', closedBeforeChallenge: true }, [note]);
     await run(relay, note).done;
     expect(relay.store.size).toBe(0);
     expect(relay.log).toEqual(['req-needs-auth', 'auth-ok', 'req-served', 'delete-accepted', 'req-served']);
@@ -157,7 +160,7 @@ describe('read, delete, confirm gone', () => {
 
   it('challenge on connect: answered before the first REQ, so nothing is refused', async () => {
     const note = noteBy(sk);
-    const relay = standIn({ challenge: 'on-connect' }, [note]);
+    const relay = await standIn({ challenge: 'on-connect' }, [note]);
     // Let the challenge land before the script's first request.
     const { done } = run(relay, note);
     await done;
@@ -168,7 +171,7 @@ describe('read, delete, confirm gone', () => {
 
   it('a relay that asks for no auth at all still works, and says so', async () => {
     const note = noteBy(sk);
-    const relay = standIn({ challenge: 'open' }, [note]);
+    const relay = await standIn({ challenge: 'open' }, [note]);
     const { steps, done } = run(relay, note);
     await done;
     expect(relay.store.size).toBe(0);
@@ -178,7 +181,7 @@ describe('read, delete, confirm gone', () => {
 
   it('cleanup form (no expected event): the kind comes from what the relay returns', async () => {
     const note = noteBy(sk);
-    const relay = standIn({ challenge: 'lazy' }, [note]);
+    const relay = await standIn({ challenge: 'lazy' }, [note]);
     const { steps, done } = run(relay, note, null);
     await done;
     expect(relay.store.size).toBe(0);
@@ -188,7 +191,7 @@ describe('read, delete, confirm gone', () => {
   it('only the asked-for note is deleted', async () => {
     const note = noteBy(sk, 'delete me');
     const keep = noteBy(sk, 'keep me');
-    const relay = standIn({ challenge: 'lazy' }, [note, keep]);
+    const relay = await standIn({ challenge: 'lazy' }, [note, keep]);
     await run(relay, note).done;
     expect([...relay.store.keys()]).toEqual([keep.id]);
   });
@@ -197,14 +200,14 @@ describe('read, delete, confirm gone', () => {
 describe('failures are reported, never passed off as success', () => {
   it('the note is not there', async () => {
     const note = noteBy(sk);
-    const relay = standIn({ challenge: 'lazy' }, []);
-    await expect(run(relay, note).done).rejects.toThrow(/is not on ws:\/\/localhost:\d+ for pubkey/);
+    const relay = await standIn({ challenge: 'lazy' }, []);
+    await expect(run(relay, note).done).rejects.toThrow(/is not on ws:\/\/127\.0\.0\.1:\d+ for pubkey/);
     expect(relay.log).not.toContain('delete-accepted');
   });
 
   it('the key is not the author: nothing is found and nothing is deleted', async () => {
     const note = noteBy(sk);
-    const relay = standIn({ challenge: 'lazy' }, [note]);
+    const relay = await standIn({ challenge: 'lazy' }, [note]);
     await expect(run(relay, note, null, otherSk).done).rejects.toThrow(/belongs to a different key/);
     expect(relay.store.size).toBe(1);
     expect(relay.log).not.toContain('delete-accepted');
@@ -212,20 +215,20 @@ describe('failures are reported, never passed off as success', () => {
 
   it('the relay accepts the kind 5 but keeps serving the note', async () => {
     const note = noteBy(sk);
-    const relay = standIn({ challenge: 'lazy', ignoreDelete: true }, [note]);
+    const relay = await standIn({ challenge: 'lazy', ignoreDelete: true }, [note]);
     await expect(run(relay, note).done).rejects.toThrow(/accepted the kind 5 but still serves event/);
     expect(relay.store.size).toBe(1);
   });
 
   it('the relay refuses our AUTH', async () => {
     const note = noteBy(sk);
-    const relay = standIn({ challenge: 'lazy', refuseAuth: true }, [note]);
+    const relay = await standIn({ challenge: 'lazy', refuseAuth: true }, [note]);
     await expect(run(relay, note).done).rejects.toThrow(/refused AUTH: restricted: auth refused/);
   });
 
   it('the relay demands auth but never sends a challenge', async () => {
     const note = noteBy(sk);
-    const relay = standIn({ challenge: 'never' }, [note]);
+    const relay = await standIn({ challenge: 'never' }, [note]);
     await expect(
       readDeleteConfirm(relay.url(), sk, note.id, note, { ...fast, onStep: () => {} })
     ).rejects.toThrow(/asked for auth \("auth-required: please authenticate"\) but sent no AUTH challenge/);
@@ -233,7 +236,7 @@ describe('failures are reported, never passed off as success', () => {
 
   it('the relay returns a note with different content than was scheduled', async () => {
     const note = noteBy(sk);
-    const relay = standIn({ challenge: 'lazy' }, [note]);
+    const relay = await standIn({ challenge: 'lazy' }, [note]);
     const tampered = { ...note, content: 'something else' };
     await expect(run(relay, note, tampered).done).rejects.toThrow(/different event than the one scheduled/);
     expect(relay.store.size).toBe(1);
@@ -249,7 +252,7 @@ describe('publishing before any read (the EVENT is what meets the auth wall)', (
 
   it('OK false "auth-required:" with a challenge: authenticates and sends the event again', async () => {
     const note = noteBy(sk);
-    const relay = standIn({ challenge: 'lazy', deleteAsksForAuth: true }, [note]);
+    const relay = await standIn({ challenge: 'lazy', deleteAsksForAuth: true }, [note]);
     const session = new RelaySession(relay.url(), sk, 400);
     await session.open();
     await session.publish(deletionOf(note));
@@ -261,7 +264,7 @@ describe('publishing before any read (the EVENT is what meets the auth wall)', (
 
   it('refused with no challenge on offer: fails with the relay reason and says it was not authenticated', async () => {
     const note = noteBy(sk);
-    const relay = standIn({ challenge: 'lazy' }, [note]);
+    const relay = await standIn({ challenge: 'lazy' }, [note]);
     const session = new RelaySession(relay.url(), sk, 400);
     await session.open();
     await expect(session.publish(deletionOf(note))).rejects.toThrow(

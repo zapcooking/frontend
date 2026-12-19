@@ -1,14 +1,16 @@
 /**
  * Loading grocery lists (#1089): real NDK, store and service against small
- * in-process relays. Only sign-in, the relay list and encryption are faked.
+ * relays in memory. Only the network, sign-in, the relay list and encryption
+ * are faked.
+ *
+ * The relays don't use real sockets: `withoutWaiting` moves the clock on without
+ * knowing about replies still on their way, so on a busy machine a real relay
+ * could be given up on before its answer arrived.
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { get } from 'svelte/store';
 import NDK, { NDKPrivateKeySigner } from '@nostr-dev-kit/ndk';
 import { finalizeEvent, generateSecretKey, getPublicKey } from 'nostr-tools';
-// @ts-expect-error ws ships no types
-import { WebSocketServer } from 'ws';
-import type { AddressInfo } from 'net';
 
 const h = vi.hoisted(() => ({
   writeRelays: [] as string[],
@@ -52,7 +54,56 @@ const setPubkey = (userPublickey as unknown as { set(v: string): void }).set;
 
 type StoredEvent = ReturnType<typeof finalizeEvent>;
 
-type Socket = { send(text: string): void; on(type: 'message', fn: (data: unknown) => void): void };
+/** Relays that can be reached, by address. */
+const reachable = new Map<string, TestRelay>();
+
+/** The browser's WebSocket, connected to a TestRelay. Everything arrives a turn later, in order. */
+class TestSocket {
+  static readonly OPEN = 1;
+  readyState = 0;
+  onopen?: () => void;
+  onmessage?: (message: { data: string }) => void;
+  onerror?: (error: Error) => void;
+  onclose?: () => void;
+  private relay?: TestRelay;
+
+  constructor(url: string) {
+    setImmediate(() => {
+      if (this.readyState !== 0) return;
+      this.relay = reachable.get(new URL(url).host);
+      if (!this.relay) {
+        this.onerror?.(new Error('connection refused'));
+        return this.close();
+      }
+      this.relay.sockets.add(this);
+      this.readyState = TestSocket.OPEN;
+      this.onopen?.();
+    });
+  }
+  /** From the app to the relay. */
+  send(text: string) {
+    setImmediate(() => {
+      if (this.readyState === TestSocket.OPEN) this.relay!.handle(this, JSON.parse(text));
+    });
+  }
+  /** From the relay to the app. */
+  reply(message: unknown[]) {
+    const data = JSON.stringify(message);
+    setImmediate(() => {
+      if (this.readyState === TestSocket.OPEN) this.onmessage?.({ data });
+    });
+  }
+  close() {
+    if (this.readyState > TestSocket.OPEN) return;
+    this.readyState = 3;
+    this.relay?.sockets.delete(this);
+    setImmediate(() => this.onclose?.());
+  }
+}
+// Not vi.stubGlobal: a test that clears its own stubs would bring back the real one.
+globalThis.WebSocket = TestSocket as unknown as typeof WebSocket;
+
+let relayCount = 0;
 
 /** A relay that answers newest first, up to `cap` events per request. */
 class TestRelay {
@@ -66,31 +117,29 @@ class TestRelay {
   slow = false;
   /** Sends records, but never says it's finished. */
   stalls = false;
-  private server = new WebSocketServer({ port: 0, host: '127.0.0.1' });
+  sockets = new Set<TestSocket>();
+  private host = `relay${++relayCount}.test`;
 
   constructor() {
-    this.server.on('connection', (socket: Socket) =>
-      socket.on('message', (data) => this.handle(socket, JSON.parse(String(data))))
-    );
+    reachable.set(this.host, this);
   }
   get url() {
-    return `ws://127.0.0.1:${(this.server.address() as AddressInfo).port}`;
+    return `ws://${this.host}`;
   }
-  ready = () => new Promise<void>((resolve) => this.server.once('listening', () => resolve()));
   close() {
-    for (const socket of this.server.clients) socket.terminate();
-    this.server.close();
+    reachable.delete(this.host);
+    for (const socket of [...this.sockets]) socket.close();
   }
-  private handle(socket: Socket, [type, id, ...filters]: [string, unknown, ...any[]]) {
+  handle(socket: TestSocket, [type, id, ...filters]: [string, unknown, ...any[]]) {
     if (this.silent) return;
     if (type === 'EVENT') {
       const event = id as StoredEvent;
       if (this.refuses) {
-        socket.send(JSON.stringify(['OK', event.id, false, 'blocked: not allowed']));
+        socket.reply(['OK', event.id, false, 'blocked: not allowed']);
         return;
       }
       this.events.push(event);
-      socket.send(JSON.stringify(['OK', event.id, true, '']));
+      socket.reply(['OK', event.id, true, '']);
       return;
     }
     if (type !== 'REQ') return;
@@ -105,9 +154,9 @@ class TestRelay {
         .slice(0, Math.min(filter.limit ?? this.cap, this.cap))
     );
     const sendFound = () => {
-      for (const event of found) socket.send(JSON.stringify(['EVENT', id, event]));
+      for (const event of found) socket.reply(['EVENT', id, event]);
     };
-    const finish = () => socket.send(JSON.stringify(['EOSE', id]));
+    const finish = () => socket.reply(['EOSE', id]);
     if (this.slow) {
       setTimeout(sendFound, 1000);
       setTimeout(finish, 5000);
@@ -140,7 +189,6 @@ let client: NDK;
 /** Connect as a cook whose write relays are `count` new test relays. */
 async function signIn(count = 1): Promise<TestRelay[]> {
   relays = Array.from({ length: count }, () => new TestRelay());
-  await Promise.all(relays.map((r) => r.ready()));
   await useRelays(relays.map((r) => r.url));
   return relays;
 }
