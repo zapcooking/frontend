@@ -124,6 +124,48 @@ describe('sections the app does not know', () => {
   });
 });
 
+describe('Details lines the form has no field for', () => {
+  const rest = '\n## Ingredients\n\n- egg\n\n\n## Directions\n\n1. Bake.\n';
+  const total = '- ⏱️ Total time: $& 1 hour';
+  const full = `\n## Details\n\n- ⏲️ Prep time: 5 min\n- 🍳 Cook time: 10 min\n${total}\n- 🍽️ Servings: 2\n${rest}`;
+
+  it('come back as they were, where they were', () => {
+    expect(save(edit(full))).toBe(full);
+    const noOthers = `\n## Details\n\n${total}\n- 🍽️ Yield: 2 cups\n${rest}`;
+    expect(save(edit(noOthers))).toBe(noOthers);
+  });
+
+  it('stay when the times change or are emptied', () => {
+    const r = edit(full);
+    r.information = { prepTime: '', cookTime: '', servings: '' };
+    expect(save(r)).toBe(`\n## Details\n\n${total}\n${rest}`);
+    r.information = { prepTime: '', cookTime: '2 hours', servings: '' };
+    expect(save(r)).toContain(`- 🍳 Cook time: 2 hours\n${total}\n`);
+  });
+
+  it('keep text around them, and a second Details section', () => {
+    const out = save(
+      edit(
+        `## Details\n\nOverview.\n\n* ⏲️ Prep time: 5 min\nServes many.\n${rest}\n## Details for two\n\n- half\n`
+      )
+    );
+    for (const text of ['Overview.', 'Serves many.', '### Details for two\n\n- half'])
+      expect(out.split(text)).toHaveLength(2);
+    expect(out).not.toMatch(/^[-*]\s*$/m);
+    expect(save(edit(out))).toBe(out);
+  });
+
+  it('add nothing when there are none', () => {
+    expect(edit(full.replace(`${total}\n`, '')).otherSections).toBeUndefined();
+  });
+
+  it('are in a synced draft', async () => {
+    const { otherSections } = edit(full);
+    const event = JSON.parse(await encryptDraftContent(draft({ otherSections }), 'a'.repeat(64)));
+    expect(parseRecipeToDraft(event).otherSections).toEqual(otherSections);
+  });
+});
+
 const draft = (extra: Partial<RecipeDraft> = {}): RecipeDraft => ({
   id: 'draft_1',
   title: 'Cake',

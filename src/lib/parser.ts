@@ -384,6 +384,8 @@ export interface OtherSection {
   /** The section it comes after, or '' at the start of the recipe. */
   after: SectionName | '';
   text: string;
+  /** Lines inside that section, such as "Total time" in Details, not a part after it. */
+  inside?: true;
 }
 
 /**
@@ -492,10 +494,12 @@ export function parseMarkdownForEditing(
 
   // Extract Details
   const details = read('Details');
+  const timesAndServings: (RegExpMatchArray | null)[] = [];
   if (details) {
     const prepMatch = details.match(/⏲️ Prep time[:\s]+([^\n]+)/i);
     const cookMatch = details.match(/🍳 Cook time[:\s]+([^\n]+)/i);
     const servingsMatch = details.match(/🍽️ Servings[:\s]+([^\n]+)/i);
+    timesAndServings.push(prepMatch, cookMatch, servingsMatch);
     if (prepMatch) template.information.prepTime = prepMatch[1].trim();
     if (cookMatch) template.information.cookTime = cookMatch[1].trim();
     if (servingsMatch) template.information.servings = servingsMatch[1].trim();
@@ -545,6 +549,13 @@ export function parseMarkdownForEditing(
 
   if (keepEveryLine) {
     const others: OtherSection[] = [];
+    const detailLines = timesAndServings
+      .reduce((rest, match) => (match ? rest.replace(match[0], () => '') : rest), details ?? '')
+      .split('\n')
+      .filter((line) => !/^\s*[-*]\s*$/.test(line))
+      .join('\n')
+      .trim();
+    if (detailLines) others.push({ after: 'Details', text: detailLines, inside: true });
     let after: OtherSection['after'] = '';
     for (const { name, text } of sections) {
       if (name) after = name;
@@ -668,9 +679,14 @@ export function createMarkdown(
 ) {
   const othersAfter = (name: OtherSection['after']) =>
     otherSections
-      .filter(({ after }) => after === name)
+      .filter(({ after, inside }) => after === name && !inside)
       .map(({ text }) => `\n${text}\n`)
       .join('');
+
+  const detailLines = otherSections
+    .filter(({ after, inside }) => after === 'Details' && inside)
+    .map(({ text }) => `${text}\n`)
+    .join('');
 
   // A smaller heading among the items goes back as a heading, not as an item.
   ingredients = ingredients.replace(/^- (?=#{3,6} )/gm, '');
@@ -690,7 +706,7 @@ ${chefsnotes}
   }
   template += othersAfter("Chef's notes");
 
-  if (preptime !== '' || cooktime !== '' || servings !== '') {
+  if (preptime !== '' || cooktime !== '' || servings !== '' || detailLines) {
     template += `
 ## Details
 
@@ -704,6 +720,9 @@ ${chefsnotes}
       template += `- 🍳 Cook time: ${cooktime}
 `;
     }
+
+    // Where nearly every recipe has its total time.
+    template += detailLines;
 
     if (servings !== '') {
       template += `- 🍽️ Servings: ${servings}
