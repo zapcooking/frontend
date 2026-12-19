@@ -4,6 +4,7 @@
 //   pnpm build && pnpm preview --port 4173 --host 127.0.0.1
 //   PLAYWRIGHT_MODULE=/path/to/playwright-core/index.mjs node scripts/qa/planner-save/demo.mjs
 //   # another host: QA_URL=https://…   screenshots: SHOTS=/some/folder   Safari's engine: BROWSER=webkit
+//   # one step: ONLY='every relay refuses'   how many at once: AT_ONCE=1
 //
 // Signs in with keys made for the run, held by a pretend extension. Every relay
 // is faked in the browser, so nothing is published.
@@ -159,7 +160,8 @@ async function holds(relays, meals) {
   }
 }
 
-async function step(name, run) {
+const step = (name, run) => ({ name, run });
+async function runStep({ name, run }) {
   const relays = newRelays();
   const devices = [];
   const open = async (who) => {
@@ -301,7 +303,12 @@ const steps = [
     check(sorted(held(s.relays)) === sorted({ mon: 'Cod' }), "Alice's week changed");
   })
 ];
-await Promise.all(steps);
+// A few at a time: every step opens up to two browsers, and a busy computer makes them slow.
+const waiting = steps.filter((s) => s.name.includes(process.env.ONLY || ''));
+const worker = async () => {
+  for (let next; (next = waiting.shift());) await runStep(next);
+};
+await Promise.all(Array.from({ length: Number(process.env.AT_ONCE) || 3 }, worker));
 await browser.close();
 console.log(failed ? `${failed} failed` : 'All passed');
 process.exit(failed ? 1 : 0);
