@@ -260,6 +260,17 @@ const steps = [
     await saved(relays, ['Salt, Rice, Butter', 'Salt, Butter']);
     await gone(page, '“Rice” is still');
   }),
+  step('kept item, dismissed', async ({ page, relays }) => {
+    relays.take(theirs(now - 100, [item('Oil')], { quantity: 3, unit: 'kg' }));
+    await page.getByRole('button', { name: 'Remove Rice' }).click();
+    await shows(page, '“Rice” is still in your pantry');
+    const size = await page.getByRole('button', { name: 'Dismiss' }).boundingBox();
+    check(size.width >= 44 && size.height >= 44, `Dismiss is ${size.width} × ${size.height}`);
+    await tap(page, 'Dismiss');
+    await gone(page, '“Rice” is still');
+    await shows(page, 'Oil');
+    check(relays.saves.length === 0, 'dismissing saved something');
+  }),
   step('locked, Try again', async ({ page, relays, signer, shot }) => {
     signer.declines = true;
     relays.take(theirs(now - 100, [item('Beans')]));

@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onMount, tick } from 'svelte';
+  import XIcon from 'phosphor-svelte/lib/X';
   import { askAgain } from '$lib/askAgain';
   import { nameList } from '$lib/nameList';
   import {
@@ -49,7 +50,7 @@
     };
   });
 
-  const BOX = 'flex flex-wrap items-center justify-between gap-3 px-4 py-3 rounded-xl border';
+  const BOX = 'flex items-center justify-between gap-3 px-4 py-3 rounded-xl border';
   const BUTTON =
     'min-h-[44px] px-4 rounded-full text-sm font-medium transition-all disabled:opacity-50';
 </script>
@@ -65,7 +66,7 @@
         </p>
       </div>
     {:else if $pantryNotSaved}
-      <div role="alert" class="{BOX} bg-red-500/10 border-red-500/30">
+      <div role="alert" class="{BOX} flex-wrap bg-red-500/10 border-red-500/30">
         <p class="text-sm flex-1 min-w-[12rem]" style="color: var(--color-text-primary)">
           {WHY[$pantryNotSaved]}
         </p>
@@ -84,7 +85,7 @@
       </div>
     {:else if $pantryKept.length > 0}
       <div role="status" class="{BOX} bg-amber-500/10 border-amber-500/30">
-        <p class="text-sm" style="color: var(--color-text-primary)">
+        <p class="text-sm flex-1 min-w-0" style="color: var(--color-text-primary)">
           {#if $pantryKept.length === 1}
             {nameList($pantryKept)} is still in your pantry, because it was changed somewhere else. You
             can remove it again.
@@ -93,6 +94,15 @@
             You can remove them again.
           {/if}
         </p>
+        <button
+          type="button"
+          aria-label="Dismiss"
+          on:click={() => pantryStore.dismissKept()}
+          class="w-11 h-11 -my-2 -mr-3 flex-shrink-0 flex items-center justify-center rounded-full"
+          style="color: var(--color-text-primary)"
+        >
+          <XIcon size={18} weight="bold" />
+        </button>
       </div>
     {/if}
   </div>

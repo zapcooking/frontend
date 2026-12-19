@@ -594,6 +594,8 @@ describe('a newer pantry saved somewhere else', () => {
     expect(state().kept).toEqual([]);
     await pantryStore.saveNow();
     expect(state().kept).toEqual(['Rice']);
+    pantryStore.dismissKept();
+    expect(state()).toMatchObject({ kept: [], unsaved: false });
     pantryStore.removeItem('Rice');
     expect(state().kept).toEqual([]);
     fetchPantry.mockResolvedValue(answer(publishPantry.mock.calls.at(-1)![0] as Signed));

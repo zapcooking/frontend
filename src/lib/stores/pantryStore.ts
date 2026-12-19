@@ -577,6 +577,11 @@ function createPantryStore() {
       await this.saveNow();
     },
 
+    /** The cook has read which items were kept. */
+    dismissKept(): void {
+      update((s) => ({ ...s, kept: [] }));
+    },
+
     /** Use the pantry from a newer app. The cook's unsaved changes are dropped. */
     useNewer(): void {
       const newer = held.loaded;
