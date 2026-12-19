@@ -5919,6 +5919,7 @@
   authorPubkey={shareModalEvent
     ? getAuthorKey(shareModalEvent)
     : ''}
+  note={shareModalEvent}
 />
 
 <!-- Image generation loading overlay -->

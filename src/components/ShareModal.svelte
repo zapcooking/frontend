@@ -19,6 +19,7 @@
     buildRichShareText,
     socialShareUrls
   } from '$lib/utils/share';
+  import type { NDKEvent } from '@nostr-dev-kit/ndk';
   import { resolveHandleForPubkey, resolveVanityShareUrl } from '$lib/vanityUrl';
 
   export let open = false;
@@ -37,6 +38,8 @@
    * verified zap.cooking handle, the minted short link is namespaced
    * under it (zap.cooking/<handle>/<code>) instead of /s/<code>. */
   export let authorPubkey = '';
+  /** The note being shared, if it is one: a link under its author's name needs it. */
+  export let note: NDKEvent | null = null;
 
   let copied = false;
   let copyTimeout: ReturnType<typeof setTimeout> | null = null;
@@ -219,7 +222,7 @@
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           url: asked,
-          ...(namespace ? { namespace, authorPubkey } : {})
+          ...(namespace ? { namespace, authorPubkey, note: note?.rawEvent() } : {})
         })
       });
       const data = await res.json();
