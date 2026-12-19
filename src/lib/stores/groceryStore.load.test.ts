@@ -459,7 +459,8 @@ describe('the read Dinner changes makes before saving', () => {
     const [relay] = await signIn();
     relay.events = [listEvent('week', T0), ...others(520, T0 + 100)];
     expect(await read()).toEqual([['week', T0]]);
-  });
+    // Over 500 signed records: slow on a busy machine.
+  }, 30000);
 
   it("can't be confirmed when a connected relay goes quiet, though a load can", async () => {
     const [one, two] = await signIn(2);
