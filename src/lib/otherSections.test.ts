@@ -203,6 +203,30 @@ describe('a synced draft', () => {
     expect(await sync(draft(parts))).toMatchObject({ ...parts, directions: ['Bake.'] });
   });
 
+  it("does not take headings in the notes for the recipe's own lists", async () => {
+    for (const [heading, line] of [
+      ['## Ingredients (Spices)', '- cardamom'],
+      ['## Steps to prepare ahead', '1. Crush the spices.']
+    ]) {
+      const chefsnotes = `Tips.\n\n${heading}\n\n${line}`;
+      const lists = { ingredients: ['milk', 'tea'], directions: ['Boil.', 'Strain.'] };
+      const mine = draft({ chefsnotes, ...lists, additionalMarkdown: chefsnotes });
+      expect(await sync(mine)).toMatchObject({
+        chefsnotes,
+        ...lists,
+        additionalMarkdown: chefsnotes
+      });
+      // Also when another app has changed the text, so the exact copy isn't used.
+      const changed = await sync(mine, (e) => (e.content = e.content.replace('milk', 'oat milk')));
+      expect(changed).toMatchObject({
+        ingredients: ['oat milk', 'tea'],
+        directions: lists.directions
+      });
+      expect(changed.chefsnotes).toContain(line);
+      expect(changed.additionalMarkdown.trim()).toBe(chefsnotes);
+    }
+  });
+
   it("with its text changed by another app shows that app's version", async () => {
     const otherSections = [{ after: 'Directions' as const, text: NOTES }];
     const mine = draft({
@@ -224,6 +248,25 @@ describe('a synced draft', () => {
       // The text never had these, so no other app can have changed them.
       expect(r.otherSections).toEqual(otherSections);
     }
+  });
+
+  it('with a broken list in the copy uses the text', async () => {
+    for (const bad of ['egg', [1], null]) {
+      const r = await sync(draft(), (e) => {
+        e.tags.find(([name]) => name === 'zapcooking-exact')![1] = JSON.stringify({
+          ingredients: bad,
+          directions: bad
+        });
+      });
+      expect(r).toMatchObject({ ingredients: ['egg'], directions: ['Bake.'] });
+    }
+  });
+
+  it('from before the resources had a heading is read as before', () => {
+    const content = '## Directions\n1. Bake.\n\n## Link\nhttps://x.example';
+    expect(parseRecipeToDraft({ kind: 30023, content, tags: [] }).additionalMarkdown).toBe(
+      '## Link\nhttps://x.example'
+    );
   });
 
   it('from an older version or another app is read as before', async () => {

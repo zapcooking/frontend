@@ -154,7 +154,8 @@
         if (va.information?.prepTime) preptime = va.information.prepTime;
         if (va.information?.servings) servings = va.information.servings;
         if (va.additionalMarkdown) additionalMarkdown = va.additionalMarkdown;
-        otherSections = va.otherSections;
+        // The form can't show these, so somebody else's don't come along unseen.
+        otherSections = event.pubkey === $userPublickey ? va.otherSections : undefined;
       }
     }
   }
@@ -188,7 +189,7 @@
   let directionsArray: Writable<string[]> = writable([]);
   let directions = ``;
   let additionalMarkdown = '';
-  // Parts of the recipe this form has no field for. Published as they were.
+  // Parts of my own recipe that this form has no field for. Published as they were.
   let otherSections: OtherSection[] | undefined;
 
   let resultMessage = ' ';

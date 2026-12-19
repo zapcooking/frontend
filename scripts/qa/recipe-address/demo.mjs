@@ -408,6 +408,19 @@ const steps = [
     }
   ]),
   [
+    "forking another cook's recipe leaves out the sections the form can't show",
+    [published(bob, 'notes-cake', 'Notes Cake', 'notes-cake', NOTES_CONTENT)],
+    async (d) => {
+      await d.page.goto(`${BASE}/fork/${link(d.recipes[0])}`);
+      await titled(d, 'Notes Cake');
+      await publishFork(d);
+      const mine = d.recipes.find((e) => e.pubkey === alice.pubkey);
+      equal(stepsIn(mine), ['Stir.', 'Bake.'], 'steps');
+      for (const text of ['# Notes Cake', 'Storage', 'Two days.', 'First line.'])
+        if (mine.content.includes(text)) throw new Error(`"${text}" came along`);
+    }
+  ],
+  [
     'not sent yet: the draft stays, then goes once it has been sent',
     [],
     async (d) => {

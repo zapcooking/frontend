@@ -394,6 +394,9 @@ async function decryptDraftContent(
   }
 }
 
+const EXACT_TAG = 'zapcooking-exact';
+const ADDITIONAL_HEADING = '## Additional Resources';
+
 /**
  * Build recipe markdown from draft
  */
@@ -409,7 +412,8 @@ function buildRecipeMarkdown(draft: RecipeDraft): string {
   // Chef's notes
   if (draft.chefsnotes) {
     parts.push("## Chef's Notes");
-    parts.push(draft.chefsnotes);
+    // A heading the cook typed here must not look like the start of a list.
+    parts.push(draft.chefsnotes.replace(/^([ \t]*)## /gm, '$1### '));
     parts.push('');
   }
 
@@ -437,43 +441,44 @@ function buildRecipeMarkdown(draft: RecipeDraft): string {
 
   // Additional markdown
   if (draft.additionalMarkdown) {
+    parts.push(ADDITIONAL_HEADING);
     parts.push(draft.additionalMarkdown);
   }
 
   return parts.join('\n');
 }
 
-const EXACT_TAG = 'zapcooking-exact';
 const textHash = (text: string) => bytesToHex(sha256(new TextEncoder().encode(text)));
+
+const isText = (value: unknown): value is string => typeof value === 'string';
+const isTextList = (value: unknown): value is string[] =>
+  Array.isArray(value) && value.every(isText);
 
 /**
  * The parts buildRecipeTags kept exactly. Empty for a draft from another app or an older
- * one. If another app has changed the text since, its notes and resources are the ones to
- * use. The other sections were never in that text, so they can't be out of date.
+ * one. If another app has changed the text since, the text is what to use. The other
+ * sections were never in it, so they can't be out of date.
  */
-function exactParts(
-  tags: string[][],
-  content: string
-): Partial<Pick<RecipeDraft, 'chefsnotes' | 'additionalMarkdown' | 'otherSections'>> {
+function exactParts(tags: string[][], content: string): Partial<RecipeDraft> {
+  const [, json = '{}', hash] = tags.find((t) => t[0] === EXACT_TAG) ?? [];
+  const exact: Partial<RecipeDraft> = {};
   try {
-    const [, json = '{}', hash] = tags.find((t) => t[0] === EXACT_TAG) ?? [];
     const kept = JSON.parse(json);
-    const current = hash === textHash(content);
-    return {
-      ...(current && typeof kept?.chefsnotes === 'string' && { chefsnotes: kept.chefsnotes }),
-      ...(current && typeof kept?.additionalMarkdown === 'string' && {
-        additionalMarkdown: kept.additionalMarkdown
-      }),
-      ...(Array.isArray(kept?.otherSections) && {
-        otherSections: kept.otherSections.filter(
-          (s: Partial<OtherSection> | null) =>
-            typeof s?.after === 'string' && typeof s.text === 'string'
-        )
-      })
-    };
+    if (hash === textHash(content)) {
+      if (isText(kept?.chefsnotes)) exact.chefsnotes = kept.chefsnotes;
+      if (isTextList(kept?.ingredients)) exact.ingredients = kept.ingredients;
+      if (isTextList(kept?.directions)) exact.directions = kept.directions;
+      if (isText(kept?.additionalMarkdown)) exact.additionalMarkdown = kept.additionalMarkdown;
+    }
+    if (Array.isArray(kept?.otherSections)) {
+      exact.otherSections = kept.otherSections.filter(
+        (s: Partial<OtherSection> | null) => isText(s?.after) && isText(s.text)
+      );
+    }
   } catch {
-    return {};
+    // Not readable: the text has the rest.
   }
+  return exact;
 }
 
 /**
@@ -514,13 +519,12 @@ function buildRecipeTags(draft: RecipeDraft, content: string): string[][] {
     tags.push(['servings', draft.servings]);
   }
 
-  // The text above is for other apps. It can't say where these parts belong, and loses
-  // blank lines, so web also keeps them exactly. Encrypted like the rest.
-  const { chefsnotes, additionalMarkdown, otherSections } = draft;
-  if (chefsnotes || additionalMarkdown || otherSections?.length) {
-    const exact = JSON.stringify({ chefsnotes, additionalMarkdown, otherSections });
-    tags.push([EXACT_TAG, exact, textHash(content)]);
-  }
+  // The text is for other apps. It can't say where every part belongs, loses blank lines,
+  // and has the cook's own headings in the notes one size smaller. So web also keeps the parts
+  // exactly. Encrypted like the rest.
+  const { chefsnotes, ingredients, directions, additionalMarkdown, otherSections } = draft;
+  const exact = { chefsnotes, ingredients, directions, additionalMarkdown, otherSections };
+  tags.push([EXACT_TAG, JSON.stringify(exact), textHash(content)]);
 
   return tags;
 }
@@ -676,7 +680,10 @@ function parseRecipeContent(content: string): {
     const lowerLine = line.toLowerCase().trim();
 
     // Detect section headers
-    if (lowerLine.startsWith("## chef's notes") || lowerLine.startsWith('## chefs notes')) {
+    if (line === ADDITIONAL_HEADING) {
+      additionalStart = i + 1;
+      break;
+    } else if (lowerLine.startsWith("## chef's notes") || lowerLine.startsWith('## chefs notes')) {
       currentSection = 'chefsnotes';
       continue;
     } else if (lowerLine.startsWith('## ingredients')) {
@@ -686,7 +693,7 @@ function parseRecipeContent(content: string): {
       currentSection = 'directions';
       continue;
     } else if (lowerLine.startsWith('## ') && currentSection === 'directions') {
-      // Any other ## header after directions is additional content
+      // Drafts from before that heading: any other ## header after directions
       additionalStart = i;
       break;
     }
