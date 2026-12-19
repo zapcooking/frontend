@@ -450,6 +450,8 @@ describe('recipe drafts', () => {
     };
     await change(A);
     expect(get(recipes.draftsStore).map((d) => d.title)).toEqual(['Soup with leeks']);
+    // The older one was uploaded, not this one.
+    expect(get(recipes.draftsStore)[0].syncStatus).not.toBe('synced');
     expect(saved(RECIPES, A)).toContain('leeks');
   });
 });
