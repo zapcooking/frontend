@@ -22,6 +22,7 @@ const STALL_MS = 30_000;
 const ANSWER_MS = 120_000;
 const SIGN_MS = 60_000;
 const POSTER_MS = 30_000;
+const LEAVING_MS = 1000;
 const POSTER_EDGE = 720;
 
 export const PROBLEMS = {
@@ -336,6 +337,9 @@ export async function uploadPoster(ndk: NDK, video: File, signal: AbortSignal) {
     return url && /^https:\/\//.test(url) ? url : undefined;
   } catch (error) {
     console.warn('[Bites] No poster:', error);
+    // Safari fails open requests just before the page goes. Wait for that, or the
+    // Bite would be published as its creator leaves.
+    await new Promise((go) => setTimeout(go, LEAVING_MS));
     return undefined;
   }
 }

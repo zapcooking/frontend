@@ -188,6 +188,9 @@
   });
 </script>
 
+<!-- Closing the page stops it, as leaving the composer does. -->
+<svelte:window on:beforeunload={() => stop.abort()} on:pagehide={() => stop.abort()} />
+
 <Modal open cleanup={close} locked={busy} suspended={picking} autoHeight fullScreenMobile>
   <span slot="title">{saved && phase !== 'live' ? 'Finish your Bite' : 'Post a Bite'}</span>
 
