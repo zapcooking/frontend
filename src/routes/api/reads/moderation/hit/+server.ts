@@ -13,7 +13,8 @@
  */
 
 import { json, type RequestHandler } from '@sveltejs/kit';
-import { checkPerIpRateLimit } from '$lib/ipRateLimit.server';
+import { dailyIpHash } from '$lib/ipRateLimit.server';
+import { countRequest } from '$lib/rateCounter.server';
 import {
 	addBlockedPubkey,
 	loadReadsModerationLists,
@@ -31,17 +32,17 @@ function clientIp(getClientAddress: () => string): string {
 }
 
 export const POST: RequestHandler = async ({ request, getClientAddress, platform }) => {
-	const kv = platform?.env?.GATED_CONTENT ?? platform?.env?.NOURISH_FLAGS;
 	const ip = clientIp(getClientAddress);
 
-	const limited = await checkPerIpRateLimit(kv, {
+	const refused = await countRequest(platform?.env?.SCHEDULER_DB, {
 		ip,
 		scope: 'reads-mod-hit',
 		perHour: 60,
 		perDay: 200
 	});
-	if (limited.limited) {
-		return json(limited.body, { status: 429 });
+	// It also needs a signed article that matches, so one that can't be counted goes on.
+	if (refused && refused !== 'unavailable') {
+		return json(refused, { status: 429 });
 	}
 
 	let body: Record<string, unknown>;
@@ -73,7 +74,7 @@ export const POST: RequestHandler = async ({ request, getClientAddress, platform
 			matchedTerm: result.matchedTerm,
 			field: result.field
 		},
-		limited.ipHash
+		await dailyIpHash(platform?.env?.GATED_CONTENT ?? platform?.env?.NOURISH_FLAGS, ip)
 	);
 
 	if (!recorded.duplicate) {

@@ -36,7 +36,8 @@
  */
 import { json, type RequestHandler } from '@sveltejs/kit';
 import { ADMIN_PUBKEYS } from '$lib/adminAuth';
-import { checkPerIpRateLimit } from '$lib/ipRateLimit.server';
+import { dailyIpHash } from '$lib/ipRateLimit.server';
+import { countRequest } from '$lib/rateCounter.server';
 import {
   LIVE_REPORT_DETAILS_MAX,
   isLiveReportReason,
@@ -99,7 +100,7 @@ export const POST: RequestHandler = async ({ request, params, getClientAddress, 
       }
     }
 
-    // Per-IP limit. Its daily-salted hash, keyed with the secret, is the
+    // Per-IP limit. The address's daily-salted hash, keyed with the secret, is the
     // reporter's identity (one report per reporter per target); the salt
     // still rotates daily. No usable address (or no KV): the report is
     // taken under a one-off 'unverified:' id that matches nothing.
@@ -111,15 +112,20 @@ export const POST: RequestHandler = async ({ request, params, getClientAddress, 
     }
     let reporterHash = '';
     if (ip) {
-      const kv = platform?.env?.GATED_CONTENT ?? platform?.env?.NOURISH_FLAGS;
-      const limited = await checkPerIpRateLimit(kv, {
+      const refused = await countRequest(db, {
         ip,
         scope: liveReportRateScope(readLiveEnv(platform, 'LIVE_INPUT_PREFIX')),
         perHour: 8,
         perDay: 20
       });
-      if (limited.limited) return json(limited.body, { status: 429, headers: NO_STORE });
-      reporterHash = limited.ipHash;
+      // Every report messages the admins, so one that can't be counted is refused.
+      // The form then asks the reporter to email support.
+      if (refused === 'unavailable') {
+        return json({ error: 'not_stored' }, { status: 503, headers: NO_STORE });
+      }
+      if (refused) return json(refused, { status: 429, headers: NO_STORE });
+      const kv = platform?.env?.GATED_CONTENT ?? platform?.env?.NOURISH_FLAGS;
+      reporterHash = await dailyIpHash(kv, ip);
     }
 
     const alertDeps = {

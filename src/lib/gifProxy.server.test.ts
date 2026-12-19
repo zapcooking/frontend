@@ -1,22 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { env } from '$env/dynamic/private';
+import { createRateDatabase } from '../test/rateDatabase';
 import { GIF_PER_HOUR, proxyGifRequest } from './gifProxy.server';
 
-/** An in-memory KV with the shape checkPerIpRateLimit uses. */
-function memKv() {
-	const m = new Map<string, string>();
-	return {
-		m,
-		async get(k: string) {
-			return m.get(k) ?? null;
-		},
-		async put(k: string, v: string) {
-			m.set(k, v);
-		}
-	};
-}
-
-const ctx = (kv = memKv(), ip = '203.0.113.7') => ({ ip, kv });
+const ctx = (db = createRateDatabase(), ip = '203.0.113.7') => ({ ip, db });
 const params = (q: Record<string, string>) => new URLSearchParams(q);
 
 let fetchMock: ReturnType<typeof vi.fn>;
@@ -108,9 +95,9 @@ describe('proxyGifRequest: the upstream call', () => {
 					init.signal!.addEventListener('abort', () => reject(new DOMException('aborted', 'AbortError')))
 				)
 		);
-		// No KV: the limiter is skipped, so the upstream call starts without
+		// No database: nothing is counted in development, so the upstream call starts without
 		// real-clock work (crypto) that fake timers can't drive.
-		const p = status(proxyGifRequest('search', params({ q: 'pie' }), { ip: '203.0.113.7', kv: undefined }));
+		const p = status(proxyGifRequest('search', params({ q: 'pie' }), { ip: '203.0.113.7', db: undefined }));
 		while (!fetchMock.mock.calls.length) await Promise.resolve();
 		await vi.advanceTimersByTimeAsync(7999);
 		expect(fetchMock.mock.calls.length).toBe(1);
@@ -139,23 +126,31 @@ describe('proxyGifRequest: the upstream call', () => {
 
 describe('proxyGifRequest: per-IP rate limit', () => {
 	it(`after ${GIF_PER_HOUR} upstream requests in an hour, 429 without calling upstream`, async () => {
-		const kv = memKv();
+		const db = createRateDatabase();
 		for (let i = 0; i < GIF_PER_HOUR; i++) {
-			expect((await proxyGifRequest('search', params({ q: `q${i}` }), ctx(kv))).status).toBe(200);
+			expect((await proxyGifRequest('search', params({ q: `q${i}` }), ctx(db))).status).toBe(200);
 		}
 		fetchMock.mockClear();
-		const res = await proxyGifRequest('suggest', params({ q: 'pie' }), ctx(kv)); // one bucket for both
+		const res = await proxyGifRequest('suggest', params({ q: 'pie' }), ctx(db)); // one bucket for both
 		expect(res.status).toBe(429);
 		expect(res.headers.get('Cache-Control')).toBe('no-store');
 		expect(Number(res.headers.get('Retry-After'))).toBeGreaterThan(0);
 		expect(fetchMock).not.toHaveBeenCalled();
 		// Another IP is unaffected.
-		expect((await proxyGifRequest('search', params({ q: 'pie' }), ctx(kv, '198.51.100.9'))).status).toBe(200);
+		expect((await proxyGifRequest('search', params({ q: 'pie' }), ctx(db, '198.51.100.9'))).status).toBe(200);
+	});
+
+	it('503 without calling upstream when the request cannot be counted', async () => {
+		vi.spyOn(console, 'error').mockImplementation(() => {});
+		const down = { prepare: () => { throw new Error('down'); } };
+		const request = proxyGifRequest('search', params({ q: 'pie' }), { ip: '203.0.113.7', db: down });
+		expect(await status(request)).toBe(503);
+		expect(fetchMock).not.toHaveBeenCalled();
 	});
 
 	it('invalid input never counts against the caller', async () => {
-		const kv = memKv();
-		await status(proxyGifRequest('search', params({}), ctx(kv)));
-		expect(kv.m.size).toBe(0);
+		const db = createRateDatabase();
+		await status(proxyGifRequest('search', params({}), ctx(db)));
+		expect(db.rows('rate_counts')).toEqual([]);
 	});
 });

@@ -19,7 +19,7 @@ import { json, type RequestHandler } from '@sveltejs/kit';
 import type { ShortenedURL } from '$lib/shortlinks/types';
 import { generateShortCode, isValidShortCode, normalizeShortCode } from '$lib/shortlinks/code';
 import { parseUrlOrNaddr } from '$lib/shortlinks/parse.server';
-import { checkPerIpRateLimit } from '$lib/ipRateLimit.server';
+import { countRequest } from '$lib/rateCounter.server';
 
 const SITE_ORIGIN = 'https://zap.cooking';
 /** One year. Long enough that a shared link keeps working; short enough to bound KV growth. */
@@ -140,14 +140,15 @@ export const POST: RequestHandler = async ({ request, platform, getClientAddress
     // No client address (some runtimes) — fall through to the loopback
     // bucket rather than failing the request.
   }
-  const rate = await checkPerIpRateLimit(platform?.env?.NOURISH_FLAGS, {
+  const refused = await countRequest(platform?.env?.SCHEDULER_DB, {
     ip,
     scope: 'shorten',
     perHour: 10,
     perDay: 50
   });
-  if (rate.limited) {
-    return json({ success: false, ...rate.body }, { status: 429 });
+  // A link costs next to nothing, so one that can't be counted is still made.
+  if (refused && refused !== 'unavailable') {
+    return json({ success: false, ...refused }, { status: 429 });
   }
 
   let body: {

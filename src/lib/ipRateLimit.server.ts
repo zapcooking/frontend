@@ -66,6 +66,17 @@ async function getTodaySalt(kv: IpRateLimitKV): Promise<string> {
   return salt;
 }
 
+/** The address's hash for today, or a word that isn't a hash when it can't be made. */
+export async function dailyIpHash(kv: IpRateLimitKV | undefined, ip: string): Promise<string> {
+  if (!kv) return 'no-kv';
+  try {
+    return await sha256Hex(`${ip}:${await getTodaySalt(kv)}`);
+  } catch (err) {
+    console.warn('[ipRateLimit] KV error — no hash:', err);
+    return 'kv-error';
+  }
+}
+
 export interface IpRateLimitParams {
   ip: string;
   scope: string;

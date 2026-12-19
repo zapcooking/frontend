@@ -200,8 +200,9 @@ describe('POST /api/live/<id>/report', () => {
     const keys = [...kv.data.keys()];
     expect(keys).toContain(`live:preview:alert:${SESSION}`);
     expect(keys).not.toContain(`live:alert:${SESSION}`);
-    expect(keys.some((k) => k.startsWith('rl:live-preview-report:'))).toBe(true);
-    expect(keys.some((k) => k.startsWith('rl:live-report:'))).toBe(false);
+    const counts = db.raw.prepare('SELECT key FROM rate_counts').all();
+    expect(counts).toHaveLength(2);
+    for (const { key } of counts) expect(key).toMatch(/^live-preview-report:/);
     // A production throttle does not hold back a preview alert.
     env.LIVE_INPUT_PREFIX = undefined;
     kv.data.delete(`live:preview:alert:${SESSION}`);
@@ -387,6 +388,15 @@ describe('POST /api/live/<id>/report', () => {
       ).status;
     }
     expect(last).toBe(429);
+  });
+
+  it('refuses a report it cannot count, without messaging the admins', async () => {
+    db.raw.exec('DROP TABLE rate_counts');
+    const res = await post({ reason: 'child_safety' });
+    expect(res.status).toBe(503);
+    expect(await res.json()).toEqual({ error: 'not_stored' });
+    expect(count('live_reports')).toBe(0);
+    expect(mocks.publish).not.toHaveBeenCalled();
   });
 
   it('never ends a stream by itself, however many report it', async () => {
