@@ -376,7 +376,7 @@ const steps = [
       }
       equal(titles(d), ['New Lists'], 'recipes');
       equal(
-        d.recipes[0].content.match(/^(- [^⏲🍳🍽]+|#+ Ing.+)$/gm),
+        d.recipes[0].content.match(/^(- [^⏲🍳🍽\n]+|#+ Ing.+)$/gmu),
         ['## Ingredients', '- 2 plums', '- 1 egg', '### Ingredients for the sauce', '- 1 cup milk'],
         'ingredients'
       );
