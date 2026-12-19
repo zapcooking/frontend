@@ -365,28 +365,86 @@ interface MarkdownTemplate {
   additionalMarkdown?: string;
 }
 
+const SECTION_NAMES = [
+  "Chef's notes",
+  'Details',
+  'Ingredients',
+  'Directions',
+  'Additional Resources'
+] as const;
+type SectionName = (typeof SECTION_NAMES)[number];
+
 /**
  * A recipe's text with its sections at `## `, the start of a line. A section ends only
  * at the next one, so any other `#` inside it is just text.
  *
- * Some recipes use smaller headings (`### Directions`). Those count as sections only
- * when the recipe has no `## Ingredients` or no `## Directions`.
+ * Some recipes use smaller or indented headings (`### Directions`). Those count as
+ * sections only when the recipe has no `## Ingredients` or no `## Directions`, and
+ * only for a name that has no `## ` heading of its own.
  */
 function withSectionHeadings(markdown: string): string {
   const text = markdown.replace(/^ {1,3}(?=## )/gm, '');
-  if (/^## Ingredients/im.test(text) && /^## Directions/im.test(text)) return text;
-  return text.replace(
-    /^ {0,3}#{3,6} (?=(Chef's notes|Details|Ingredients|Directions|Additional Resources)\s*$)/gim,
-    '## '
+  const has = (name: string) => new RegExp(`^## ${name}`, 'im').test(text);
+  if (has('Ingredients') && has('Directions')) return text;
+  return SECTION_NAMES.filter((name) => !has(name)).reduce(
+    (result, name) =>
+      result.replace(new RegExp(`^[ \\t]*#{2,6} (?=${name}[A-Za-z ']*$)`, 'gim'), '## '),
+    text
   );
+}
+
+interface RecipeSection {
+  /** The text of the `## ` line, or empty for what comes before the first one. */
+  heading: string;
+  body: string;
+  /** The section the app takes it for. Its heading may say more: "Ingredients for the sauce". */
+  name?: SectionName;
+  /** The heading is just that name. */
+  plain: boolean;
+}
+
+function splitSections(markdown: string): RecipeSection[] {
+  const sections = withSectionHeadings(markdown)
+    .split(/^(?=## )/m)
+    .map((part): RecipeSection => {
+      if (!part.startsWith('## ')) return { heading: '', body: part, plain: false };
+      const end = part.indexOf('\n');
+      const heading = (end < 0 ? part : part.slice(0, end)).slice(3).trim();
+      // Cheffy's prompt template spells one heading `## Chef's notes (optional)`, and
+      // models sometimes copy it verbatim.
+      const title = heading.replace(/^(Chef's notes)\s*\(optional\)$/i, '$1').toLowerCase();
+      const name = /^[a-z\s']+$/.test(title)
+        ? SECTION_NAMES.find((n) => title.startsWith(n.toLowerCase()))
+        : undefined;
+      return {
+        heading,
+        body: end < 0 ? '' : part.slice(end + 1),
+        name,
+        plain: title === name?.toLowerCase()
+      };
+    });
+
+  // Cooks type `## ` headings of their own in the two free-text fields. Right after one
+  // of those, a heading the app doesn't know is still part of it.
+  return sections.filter(({ heading, body, name }, i) => {
+    let before = i - 1;
+    while (before >= 0 && sections[before].heading && !sections[before].name) before--;
+    const field = sections[before];
+    if (!heading || name || !field) return true;
+    if (field.name !== "Chef's notes" && field.name !== 'Additional Resources') return true;
+    field.body = `${field.body.trimEnd()}\n\n## ${heading}\n${body}`;
+    return false;
+  });
 }
 
 /**
  * Lenient parser for editing - extracts content without strict validation
  * Used when loading recipes for editing to avoid losing data due to format issues.
  *
- * `keepEveryLine` also keeps smaller headings and very short lines in the two
- * lists, each as its own item. Use it when the result is published again.
+ * `keepEveryLine` keeps everything the recipe page shows: smaller headings and very
+ * short lines in the two lists, each as its own item, and every section with a known
+ * name. Repeated ones are joined, with a longer heading kept as a smaller one. Use it
+ * when the result is published again. Without it, only the first plain one is read.
  */
 export function parseMarkdownForEditing(
   markdown: string,
@@ -403,34 +461,34 @@ export function parseMarkdownForEditing(
     servings: ''
   };
 
-  markdown = withSectionHeadings(markdown);
+  const sections = splitSections(markdown);
+  const read = (name: SectionName): string | undefined => {
+    let found = sections.filter((section) => section.name === name);
+    if (!keepEveryLine) found = found.filter((section) => section.plain).slice(0, 1);
+    if (found.length === 0) return undefined;
+    return found
+      .map(({ heading, body, plain }) => (plain ? body : `### ${heading}\n${body}`).trim())
+      .filter(Boolean)
+      .join('\n\n');
+  };
 
-  // Extract Chef's notes. Cheffy's prompt template spells the heading
-  // `## Chef's notes (optional)`, and models sometimes copy it verbatim;
-  // accept that exact form as well as the plain heading (nothing else).
-  const chefNotesMatch = markdown.match(
-    /(?:^|\n)## Chef's notes(?:\s*\(optional\))?\s*\n([\s\S]*?)(?=\n## |$)/i
-  );
-  if (chefNotesMatch) {
-    template.chefNotes = chefNotesMatch[1].trim();
-  }
+  template.chefNotes = read("Chef's notes");
 
   // Extract Details
-  const detailsMatch = markdown.match(/(?:^|\n)## Details\s*\n([\s\S]*?)(?=\n## |$)/i);
-  if (detailsMatch) {
-    const detailsContent = detailsMatch[1];
-    const prepMatch = detailsContent.match(/⏲️ Prep time[:\s]+([^\n]+)/i);
-    const cookMatch = detailsContent.match(/🍳 Cook time[:\s]+([^\n]+)/i);
-    const servingsMatch = detailsContent.match(/🍽️ Servings[:\s]+([^\n]+)/i);
+  const details = read('Details');
+  if (details) {
+    const prepMatch = details.match(/⏲️ Prep time[:\s]+([^\n]+)/i);
+    const cookMatch = details.match(/🍳 Cook time[:\s]+([^\n]+)/i);
+    const servingsMatch = details.match(/🍽️ Servings[:\s]+([^\n]+)/i);
     if (prepMatch) template.information.prepTime = prepMatch[1].trim();
     if (cookMatch) template.information.cookTime = cookMatch[1].trim();
     if (servingsMatch) template.information.servings = servingsMatch[1].trim();
   }
 
   // Extract Ingredients - be lenient with format
-  const ingredientsMatch = markdown.match(/(?:^|\n)## Ingredients\s*\n([\s\S]*?)(?=\n## |$)/i);
-  if (ingredientsMatch) {
-    const lines = ingredientsMatch[1].split('\n');
+  const ingredients = read('Ingredients');
+  if (ingredients) {
+    const lines = ingredients.split('\n');
     for (const line of lines) {
       const trimmed = line.trim();
       if (trimmed.startsWith('- ')) {
@@ -445,9 +503,9 @@ export function parseMarkdownForEditing(
   }
 
   // Extract Directions - be lenient with format
-  const directionsMatch = markdown.match(/(?:^|\n)## Directions\s*\n([\s\S]*?)(?=\n## |$)/i);
-  if (directionsMatch) {
-    const lines = directionsMatch[1].split('\n');
+  const directions = read('Directions');
+  if (directions) {
+    const lines = directions.split('\n');
     for (const line of lines) {
       const trimmed = line.trim();
       // Match numbered steps (1. 2. etc)
@@ -467,10 +525,7 @@ export function parseMarkdownForEditing(
   }
 
   // Extract Additional Resources
-  const additionalMatch = markdown.match(/(?:^|\n)## Additional Resources\s*\n([\s\S]*?)(?=\n## |$)/i);
-  if (additionalMatch) {
-    template.additionalMarkdown = additionalMatch[1].trim();
-  }
+  template.additionalMarkdown = read('Additional Resources');
 
   return template;
 }
@@ -584,6 +639,13 @@ export function createMarkdown(
   directions: string,
   additionalMarkdown: string
 ) {
+  // A smaller heading among the items goes back as a heading, not as an item.
+  ingredients = ingredients.replace(/^- (?=#{3,6} )/gm, '');
+  let step = 0;
+  directions = directions.replace(/^\d+\. (#{3,6} )?/gm, (_, heading) =>
+    heading ? heading : `${++step}. `
+  );
+
   let template: string = ``;
 
   if (chefsnotes !== '') {

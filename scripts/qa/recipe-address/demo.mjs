@@ -202,6 +202,13 @@ async function edit(d, recipe) {
 }
 
 const folds = published(alice, 'folds', 'Folds', 'folds', HASH_CONTENT);
+const twoLists = published(
+  alice,
+  'two-lists',
+  'Two Lists',
+  'two-lists',
+  CONTENT.replace('## Directions', '## Ingredients for the sauce\n\n- 1 cup milk\n\n## Directions')
+);
 const stepsIn = (e) => [...e.content.matchAll(/^\d+\. (.+)$/gm)].map((m) => m[1]);
 const soup = published(alice, 'soup', 'Soup', 'soup');
 /** The same draft in another tab. */
@@ -345,6 +352,29 @@ const steps = [
       equal(stepsIn(d.recipes[0]), HASH_STEPS, 'steps');
     }
   ],
+  ...['Edit Recipe', 'the fork page'].map((how) => [
+    `a second list of ingredients: ${how} keeps it`,
+    [twoLists],
+    async (d) => {
+      if (how === 'Edit Recipe') {
+        await edit(d, twoLists);
+        await titleBox(d).fill('New Lists');
+        await publish(d);
+        await done(d);
+      } else {
+        await d.page.goto(`${BASE}/fork/${link(twoLists)}`);
+        await titled(d, 'Two Lists');
+        await titleBox(d).fill('New Lists');
+        await publishFork(d);
+      }
+      equal(titles(d), ['New Lists'], 'recipes');
+      equal(
+        d.recipes[0].content.match(/^(- [^⏲🍳🍽]+|#+ Ing.+)$/gm),
+        ['## Ingredients', '- 2 plums', '- 1 egg', '### Ingredients for the sauce', '- 1 cup milk'],
+        'ingredients'
+      );
+    }
+  ]),
   [
     'not sent yet: the draft stays, then goes once it has been sent',
     [],
