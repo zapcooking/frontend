@@ -1,21 +1,25 @@
 // Service Worker to intercept __data.json requests and cache app assets for offline support
 // This handles requests that Capacitor's native layer can't serve and enables offline functionality
 
-// v3: one-time reset of the previously unbounded cache; going forward
-// the static-asset cache is capped (see MAX_STATIC_CACHE_ENTRIES).
-const CACHE_NAME = 'zapcooking-v3';
+// v4: split content-hashed /_app/immutable/* chunks into their own Cache-First
+// store so repeat visits don't stall on network-first JS fetches, while keeping
+// non-hashed static assets in a separate bounded store and excluding mutable
+// deploy/control files (version.json, appearance.js, sw.js) and /cdn-cgi/image/.
+const IMMUTABLE_CACHE_NAME = 'zapcooking-immutable-v4';
+const STATIC_CACHE_NAME = 'zapcooking-static-v4';
+const CURRENT_CACHES = new Set([IMMUTABLE_CACHE_NAME, STATIC_CACHE_NAME]);
 const APP_ORIGIN = self.location.origin;
 
-// The cache-first static-asset store (images, fonts) grows without
-// bound otherwise — until this file's CACHE_NAME is manually bumped,
-// which is not a quota strategy. Entries beyond the cap are evicted
-// oldest-first (Cache keys iterate in insertion order).
+// Bound both caches so neither grows without limit across deploys or browsing
+// sessions. Entries beyond the cap are evicted oldest-first (Cache keys iterate
+// in insertion order).
+const MAX_IMMUTABLE_CACHE_ENTRIES = 600;
 const MAX_STATIC_CACHE_ENTRIES = 400;
 
-async function trimStaticCache(cache) {
+async function trimCache(cache, maxEntries) {
   try {
     const keys = await cache.keys();
-    const excess = keys.length - MAX_STATIC_CACHE_ENTRIES;
+    const excess = keys.length - maxEntries;
     if (excess > 0) {
       for (const key of keys.slice(0, excess)) {
         await cache.delete(key);
@@ -26,9 +30,10 @@ async function trimStaticCache(cache) {
   }
 }
 
-// Assets that should be cached (app code, styles, fonts, etc.)
-const ASSET_PATTERNS = [
-  /\/_app\//,           // SvelteKit app code
+// Same-origin pathname patterns for assets that should be cached
+const ASSET_PATH_PATTERNS = [
+  /^\/_app\//,          // SvelteKit app bundles & styles
+  /^\/models\/.*\.bin$/,// ML/spam filter binaries (e.g. /models/nspam.bin)
   /\.js$/,              // JavaScript files
   /\.css$/,             // CSS files
   /\.woff2?$/,          // Web fonts
@@ -39,53 +44,69 @@ const ASSET_PATTERNS = [
   /\.svg$/,             // SVG images
   /\.webp$/,            // WebP images
   /\.ico$/,             // Favicons
-  /\/static\//,         // Static assets
+  /^\/static\//,        // Static assets
 ];
 
-// URLs that should NOT be cached (API calls, external resources)
-const EXCLUDE_PATTERNS = [
-  /\/api\//,            // API endpoints
-  /wss?:\/\//,          // WebSocket connections
-  /https?:\/\/.*\.lightspark\.com/,  // External APIs
-  /https?:\/\/.*\.breez\.technology/, // External APIs
-  /https?:\/\/.*nostr\./,            // External Nostr relays
+// Pathname patterns that must NOT be cached by the SW
+const EXCLUDE_PATH_PATTERNS = [
+  /^\/api\//,           // API endpoints
+  /^\/cdn-cgi\/image\//,// Cloudflare image transforms (high-cardinality feed photos)
+  /^\/_app\/version\.json$/, // SvelteKit deploy version check
+  /^\/appearance\.js$/, // Stable-URL theme bootstrap script (must revalidate)
+  /^\/sw\.js$/,         // Service worker script itself
   /\.br$/,              // Brotli compressed files (let browser handle)
   /\.gz$/,              // Gzip compressed files (let browser handle)
 ];
 
-function shouldCache(request) {
+function classifyCacheRequest(request) {
   // Don't cache non-GET requests
   if (request.method && request.method !== 'GET') {
-    return false;
+    return null;
   }
 
   const urlString = request.url || (typeof request === 'string' ? request : request.toString());
-  
-  // Only cache same-origin requests
+
+  let urlObj;
   try {
-    const urlObj = new URL(urlString);
+    urlObj = new URL(urlString);
     if (urlObj.origin !== APP_ORIGIN) {
-      return false;
+      return null;
     }
   } catch (e) {
-    return false;
+    return null;
   }
-  
-  // Check exclusion patterns first
-  for (const pattern of EXCLUDE_PATTERNS) {
-    if (pattern.test(urlString)) {
-      return false;
+
+  const pathname = urlObj.pathname;
+
+  for (const pattern of EXCLUDE_PATH_PATTERNS) {
+    if (pattern.test(pathname)) {
+      return null;
     }
   }
-  
-  // Check if it matches asset patterns
-  for (const pattern of ASSET_PATTERNS) {
-    if (pattern.test(urlString)) {
-      return true;
+
+  let matched = false;
+  for (const pattern of ASSET_PATH_PATTERNS) {
+    if (pattern.test(pathname)) {
+      matched = true;
+      break;
     }
   }
-  
-  return false;
+  if (!matched) {
+    return null;
+  }
+
+  // Content-hashed SvelteKit build chunks are immutable forever -> Cache-First
+  if (pathname.startsWith('/_app/immutable/')) {
+    return 'immutable';
+  }
+
+  // Non-immutable app code (e.g. non-hashed JS or /_app/ runtime files) -> Network-First
+  if (pathname.startsWith('/_app/') || pathname.endsWith('.js')) {
+    return 'network-first';
+  }
+
+  // Static assets (fonts, icons, images, /models/*.bin, CSS) -> Cache-First
+  return 'static';
 }
 
 // Empty SvelteKit devalue payload for __data.json requests in packaged
@@ -122,7 +143,7 @@ self.addEventListener('activate', (event) => {
     caches.keys().then((cacheNames) => {
       return Promise.all(
         cacheNames.map((cacheName) => {
-          if (cacheName !== CACHE_NAME) {
+          if (!CURRENT_CACHES.has(cacheName)) {
             console.log('[SW] Deleting old cache:', cacheName);
             return caches.delete(cacheName);
           }
@@ -136,7 +157,7 @@ self.addEventListener('activate', (event) => {
 
 self.addEventListener('fetch', (event) => {
   const url = event.request.url;
-  
+
   // __data.json exists only on the SSR web deployment. Serve the real
   // response whenever the network provides one; fall back to the mock
   // when it doesn't (packaged static builds have no server — a fetch
@@ -158,73 +179,104 @@ self.addEventListener('fetch', (event) => {
     );
     return;
   }
-  
-  // Cache app assets (JS modules, CSS, fonts, etc.)
-  if (shouldCache(event.request)) {
-    // Use network-first strategy for app code to ensure users get latest updates
-    // Especially important for Safari which aggressively caches
-    const isAppCode = url.includes('/_app/') || url.includes('.js');
-    
+
+  const strategy = classifyCacheRequest(event.request);
+  if (!strategy) {
+    // Let the browser handle API calls, external resources, and excluded URLs directly
+    return;
+  }
+
+  if (strategy === 'immutable') {
+    // Cache-First for content-hashed /_app/immutable/* bundles
     event.respondWith(
-      caches.open(CACHE_NAME).then((cache) => {
-        if (isAppCode) {
-          // Network-first for app code - always try network first
+      caches.open(IMMUTABLE_CACHE_NAME).then((cache) =>
+        cache.match(event.request).then((cachedResponse) => {
+          if (cachedResponse) {
+            return cachedResponse;
+          }
+
           return fetch(event.request)
             .then((networkResponse) => {
-              // Only cache successful responses
               if (networkResponse.status === 200) {
                 const responseClone = networkResponse.clone();
-                cache.put(event.request, responseClone);
+                cache
+                  .put(event.request, responseClone)
+                  .then(() => trimCache(cache, MAX_IMMUTABLE_CACHE_ENTRIES));
               }
               return networkResponse;
             })
             .catch((error) => {
-              // Network failed - try cache as fallback
-              console.warn('[SW] Network failed, trying cache:', url, error);
-              return cache.match(event.request).then((cachedResponse) => {
-                if (cachedResponse) {
-                  return cachedResponse;
-                }
-                // No cache either - return error
-                return new Response(null, {
-                  status: 404,
-                  statusText: 'Not Found'
-                });
+              console.warn('[SW] Failed to fetch immutable asset:', url, error);
+              return new Response(null, {
+                status: 404,
+                statusText: 'Not Found'
               });
             });
-        } else {
-          // Cache-first for static assets (images, fonts, etc.)
-          return cache.match(event.request).then((cachedResponse) => {
-            if (cachedResponse) {
-              return cachedResponse;
-            }
-            
-            // Try to fetch from network and cache it
-            return fetch(event.request)
-              .then((networkResponse) => {
-                if (networkResponse.status === 200) {
-                  const responseClone = networkResponse.clone();
-                  cache
-                    .put(event.request, responseClone)
-                    .then(() => trimStaticCache(cache));
-                }
-                return networkResponse;
-              })
-              .catch((error) => {
-                console.warn('[SW] Failed to fetch and not in cache:', url, error);
-                return new Response(null, {
-                  status: 404,
-                  statusText: 'Not Found'
-                });
-              });
-          });
-        }
-      })
+        })
+      )
     );
     return;
   }
-  
-  // For all other requests (API calls, external resources), let the browser handle them
-  // Don't intercept - this avoids fetch errors and unhandled promise rejections
+
+  if (strategy === 'network-first') {
+    // Network-First for non-immutable app JS
+    event.respondWith(
+      caches.open(STATIC_CACHE_NAME).then((cache) =>
+        fetch(event.request)
+          .then((networkResponse) => {
+            if (networkResponse.status === 200) {
+              const responseClone = networkResponse.clone();
+              cache
+                .put(event.request, responseClone)
+                .then(() => trimCache(cache, MAX_STATIC_CACHE_ENTRIES));
+            }
+            return networkResponse;
+          })
+          .catch((error) => {
+            console.warn('[SW] Network failed, trying cache:', url, error);
+            return cache.match(event.request).then((cachedResponse) => {
+              if (cachedResponse) {
+                return cachedResponse;
+              }
+              return new Response(null, {
+                status: 404,
+                statusText: 'Not Found'
+              });
+            });
+          })
+      )
+    );
+    return;
+  }
+
+  // Cache-First for static assets (fonts, images, /models/*.bin, CSS)
+  event.respondWith(
+    caches.open(STATIC_CACHE_NAME).then((cache) =>
+      cache.match(event.request).then((cachedResponse) => {
+        if (cachedResponse) {
+          return cachedResponse;
+        }
+
+        return fetch(event.request)
+          .then((networkResponse) => {
+            if (networkResponse.status === 200) {
+              const responseClone = networkResponse.clone();
+              cache
+                .put(event.request, responseClone)
+                .then(() => trimCache(cache, MAX_STATIC_CACHE_ENTRIES));
+            }
+            return networkResponse;
+          })
+          .catch((error) => {
+            console.warn('[SW] Failed to fetch and not in cache:', url, error);
+            return new Response(null, {
+              status: 404,
+              statusText: 'Not Found'
+            });
+          });
+      })
+    )
+  );
 });
+
 

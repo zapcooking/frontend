@@ -11,7 +11,8 @@ import { get } from 'svelte/store';
 vi.mock('$app/environment', () => ({ browser: true }));
 vi.mock('@nostr-dev-kit/ndk', () => ({
   default: class NDK {},
-  NDKRelaySet: { fromRelayUrls: () => ({}) }
+  NDKRelaySet: { fromRelayUrls: () => ({}) },
+  NDKRelayStatus: { DISCONNECTED: 1, CONNECTING: 4, CONNECTED: 5, AUTHENTICATED: 8 }
 }));
 vi.mock('./countQuery', () => ({
   getEngagementCounts: vi.fn(async () => null),

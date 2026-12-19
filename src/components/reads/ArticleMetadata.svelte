@@ -3,6 +3,7 @@
 	import { NDKEvent } from '@nostr-dev-kit/ndk';
 	import { Fetch } from 'hurdak';
 	import { isImageUrl } from '$lib/imageUrls';
+	import { stripImageExif } from '$lib/imageExif';
 	import XIcon from 'phosphor-svelte/lib/X';
 	import ImageIcon from 'phosphor-svelte/lib/Image';
 	import UploadIcon from 'phosphor-svelte/lib/UploadSimple';
@@ -32,8 +33,9 @@
 			throw new Error('Please sign in to upload images');
 		}
 
+		const sanitized = await stripImageExif(file);
 		const body = new FormData();
-		body.append('file[]', file);
+		body.append('file[]', sanitized);
 
 		const url = 'https://nostr.build/api/v2/upload/files';
 		const template = new NDKEvent($ndk);

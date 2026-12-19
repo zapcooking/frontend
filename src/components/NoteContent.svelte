@@ -431,8 +431,6 @@
     goto(isRecipe ? `/recipe/${clean}` : `/reads/${clean}`);
   }
 
-  $: parsedContent = parseContent(content);
-
   // Check if content should be collapsed
   $: shouldCollapse = collapsible && content.length > maxLength;
   // Truncation lives in $lib/noteTruncate so it's unit-testable and shares
@@ -546,7 +544,7 @@
      newlines while letting the container collapse template whitespace. -->
 <div class="break-words note-content {className} w-full">
   <div class="note-content-body" class:collapsed={shouldCollapse && !isExpanded}>
-  {#each renderParts as part, i}
+  {#each renderParts as part, i (part.key)}
     {#if part.type === 'text'}<span class="whitespace-pre-wrap break-words">{part.content}</span>
     {:else if part.type === 'media-gallery'}
       <!-- Single photos fill the column; consecutive media URLs render

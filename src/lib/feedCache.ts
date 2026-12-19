@@ -1,10 +1,35 @@
 import { cacheManager, FEED_CACHE_CONFIG, createCacheKey } from './cache';
-import type { NDKEvent } from '@nostr-dev-kit/ndk';
+import { NDKEvent, type NostrEvent } from '@nostr-dev-kit/ndk';
+import { get } from 'svelte/store';
+import { ndk } from './nostr';
 
 export interface FeedCacheData {
-  events: NDKEvent[];
+  events: NostrEvent[];
   lastFetched: number;
   filter: any;
+}
+
+export function serializeEventForCache(event: NDKEvent | NostrEvent): NostrEvent {
+  if (typeof (event as NDKEvent).rawEvent === 'function') {
+    return (event as NDKEvent).rawEvent();
+  }
+  return {
+    id: event.id,
+    pubkey: event.pubkey,
+    created_at: event.created_at ?? 0,
+    kind: event.kind,
+    tags: Array.isArray(event.tags) ? event.tags.map((t) => [...t]) : [],
+    content: event.content ?? '',
+    sig: event.sig
+  };
+}
+
+export function hydrateCachedEvent(raw: NostrEvent | NDKEvent): NDKEvent {
+  if (raw instanceof NDKEvent) {
+    return raw;
+  }
+  const $ndk = get(ndk);
+  return new NDKEvent($ndk, raw);
 }
 
 export interface FeedCacheOptions {
@@ -27,7 +52,7 @@ export class FeedCacheService {
   }
 
   /**
-   * Get cached feed data
+   * Get cached feed data (rehydrated into NDKEvent instances)
    */
   async getCachedFeed(options: FeedCacheOptions): Promise<NDKEvent[] | null> {
     const cacheKey = createCacheKey('feed_events', options.filter);
@@ -39,7 +64,7 @@ export class FeedCacheService {
 
     const cachedData = await cacheManager.get<FeedCacheData>(config);
     
-    if (!cachedData) {
+    if (!cachedData || !Array.isArray(cachedData.events)) {
       return null;
     }
 
@@ -52,11 +77,12 @@ export class FeedCacheService {
       this.refreshInBackground(options);
     }
 
-    return cachedData.events;
+    return cachedData.events.map(hydrateCachedEvent);
   }
 
   /**
-   * Cache feed data
+   * Cache feed data (serialized as plain NostrEvent objects so IndexedDB
+   * structured clone and JSON.stringify never fail on NDK circular refs)
    */
   async setCachedFeed(events: NDKEvent[], options: FeedCacheOptions): Promise<void> {
     const cacheKey = createCacheKey('feed_events', options.filter);
@@ -67,7 +93,7 @@ export class FeedCacheService {
     };
 
     const cacheData: FeedCacheData = {
-      events,
+      events: events.map(serializeEventForCache),
       lastFetched: Date.now(),
       filter: options.filter
     };

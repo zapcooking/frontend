@@ -40,6 +40,8 @@ export class ConnectionManager {
   
   private relayHealth = new Map<string, RelayHealth>();
   private heartbeatIntervals = new Map<string, NodeJS.Timeout>();
+  private connectAttemptStarts = new Map<string, number>();
+  private healthCheckInitTimer: ReturnType<typeof setTimeout> | null = null;
   private connectionMetrics: ConnectionMetrics = {
     totalConnections: 0,
     successfulConnections: 0,
@@ -91,7 +93,9 @@ export class ConnectionManager {
       console.log('🔧 Using default relays:', defaultRelays);
     }
 
+    const initNow = Date.now();
     relayUrls.forEach(url => {
+      this.connectAttemptStarts.set(url, initNow);
       this.relayHealth.set(url, {
         status: 'disconnected',
         lastSeen: 0,
@@ -107,7 +111,10 @@ export class ConnectionManager {
     // Run health checks in BACKGROUND after a 5s delay to avoid competing
     // with feed subscriptions during the critical startup window.
     // Relays are usable as soon as WebSocket connects.
-    setTimeout(() => this.runBackgroundHealthChecks(), 5000);
+    this.healthCheckInitTimer = setTimeout(() => {
+      this.healthCheckInitTimer = null;
+      this.runBackgroundHealthChecks();
+    }, 5000);
   }
 
   /**
@@ -125,13 +132,16 @@ export class ConnectionManager {
         // Bail if destroyed during iteration
         if (this.destroyed) return;
         
+        let timeoutId: ReturnType<typeof setTimeout> | null = null;
         try {
           const startTime = Date.now();
-          const testFilter = { kinds: [1], limit: 1 };
+          // Kind 0 is accepted by both general relays AND outbox/profile relays
+          // like purplepag.es (which rejects kind 1).
+          const testFilter = { kinds: [0], limit: 1 };
           
-          const timeoutPromise = new Promise((_, reject) => 
-            setTimeout(() => reject(new Error('Health check timeout')), 5000)
-          );
+          const timeoutPromise = new Promise((_, reject) => {
+            timeoutId = setTimeout(() => reject(new Error('Health check timeout')), 5000);
+          });
 
           const relay_set = NDKRelaySet.fromRelayUrls([url], this.ndkRef, true);
           
@@ -139,7 +149,7 @@ export class ConnectionManager {
           if (this.destroyed) return;
           
           await Promise.race([
-            this.ndkRef.fetchEvents(testFilter, undefined, relay_set),
+            this.ndkRef.fetchEvents(testFilter, { closeOnEose: true }, relay_set),
             timeoutPromise
           ]);
           
@@ -169,6 +179,8 @@ export class ConnectionManager {
           if (health && health.status === 'disconnected') {
             health.failures++;
           }
+        } finally {
+          if (timeoutId !== null) clearTimeout(timeoutId);
         }
       })
     ).then(() => {
@@ -197,22 +209,28 @@ export class ConnectionManager {
     if (this.destroyed) return;
     
     const url = relay.url;
-    const startTime = Date.now();
+    const now = Date.now();
+    const attemptStart = this.connectAttemptStarts.get(url);
+    this.connectAttemptStarts.delete(url);
+    const measuredLatency =
+      attemptStart !== undefined ? Math.max(1, now - attemptStart) : undefined;
     
     console.log(`✅ Connected to ${url}`);
     
     const health = this.relayHealth.get(url);
     if (health) {
       health.status = 'connected';
-      health.lastSeen = Date.now();
+      health.lastSeen = now;
       health.failures = 0;
-      health.responseTime = Date.now() - startTime;
+      if (measuredLatency !== undefined) {
+        health.responseTime = measuredLatency;
+      }
       
       // Reset circuit breaker on successful connection
       health.circuitBreaker.state = 'closed';
       health.circuitBreaker.failures = 0;
       
-      this.updateMetrics(true, health.responseTime);
+      this.updateMetrics(true, measuredLatency);
     }
     
     // Start heartbeat for this relay
@@ -256,6 +274,7 @@ export class ConnectionManager {
             console.log(`🔄 Attempting reconnection to ${url}`);
             const relayInstance = this.ndkRef.pool.relays.get(url);
             if (relayInstance) {
+              this.connectAttemptStarts.set(url, Date.now());
               relayInstance.connect();
             } else {
               console.warn(`⚠️ Relay instance for ${url} not found in pool. Cannot attempt reconnection.`);
@@ -557,6 +576,12 @@ export class ConnectionManager {
     
     console.log('🧹 Destroying ConnectionManager...');
     
+    // Cancel pending initial health check timer
+    if (this.healthCheckInitTimer) {
+      clearTimeout(this.healthCheckInitTimer);
+      this.healthCheckInitTimer = null;
+    }
+
     // Clear all heartbeats
     this.heartbeatIntervals.forEach((interval) => {
       clearInterval(interval);
@@ -565,6 +590,7 @@ export class ConnectionManager {
     
     // Clear health tracking
     this.relayHealth.clear();
+    this.connectAttemptStarts.clear();
     
     // Reset metrics
     this.connectionMetrics = {

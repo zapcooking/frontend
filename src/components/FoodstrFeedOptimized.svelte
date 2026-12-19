@@ -5156,8 +5156,13 @@
           // Preload in batches of 20 for better performance
           for (let i = 0; i < toPreload.length; i += 20) {
             const batch = toPreload.slice(i, i + 20);
-            await batchFetchEngagement($ndk, batch, $userPublickey);
             batch.forEach((id) => lastBatchedIds.add(id));
+            try {
+              await batchFetchEngagement($ndk, batch, $userPublickey);
+            } catch (err) {
+              batch.forEach((id) => lastBatchedIds.delete(id));
+              throw err;
+            }
             // Small delay between batches to avoid overwhelming
             if (i + 20 < toPreload.length) {
               await new Promise((resolve) => setTimeout(resolve, 50));
@@ -5187,11 +5192,11 @@
         .filter(Boolean) as string[];
 
       if (eventIds.length > 0) {
+        eventIds.forEach((id) => lastBatchedIds.add(id));
         try {
           await batchFetchEngagement($ndk, eventIds, $userPublickey);
-          // Track what we've batched
-          eventIds.forEach((id) => lastBatchedIds.add(id));
         } catch (err) {
+          eventIds.forEach((id) => lastBatchedIds.delete(id));
           console.error('[Feed] Batch engagement fetch error:', err);
         }
       }
@@ -5773,7 +5778,7 @@
                   <!-- Reaction pills row -->
                   {#if visibleNotes.has(event.id)}
                     <div class="px-2 sm:px-0">
-                      <NoteReactionPills {event} />
+                      <NoteReactionPills {event} autoFetch={false} />
                     </div>
                   {/if}
 
@@ -5787,6 +5792,7 @@
                         showPills={true}
                         onlyPills={true}
                         maxPills={10}
+                        autoFetch={false}
                       />
                     </div>
                   {/if}
@@ -5802,15 +5808,16 @@
                           <NoteTotalComments
                             {event}
                             onComment={() => openReplyModal(event)}
+                            autoFetch={false}
                           />
                         </div>
 
                         <div class="post-action-btn">
-                          <NoteTotalLikes {event} />
+                          <NoteTotalLikes {event} autoFetch={false} />
                         </div>
 
                         <div class="post-action-btn">
-                          <NoteRepost {event} />
+                          <NoteRepost {event} autoFetch={false} />
                         </div>
 
                         <div class="post-action-btn">
@@ -5818,6 +5825,7 @@
                             {event}
                             onZapClick={() => openZapModal(event)}
                             showPills={false}
+                            autoFetch={false}
                           />
                         </div>
                       {:else}
