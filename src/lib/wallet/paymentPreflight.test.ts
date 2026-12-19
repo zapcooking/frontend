@@ -81,7 +81,12 @@ describe('preflightPayment', () => {
     let open = true;
     m.onConnect = () => (open = false);
     expect(await preflightPayment(1000, () => open)).toBe('cancelled');
+    // Not 'no-wallet': that opens Bitcoin Connect.
     open = true;
+    m.connects = false;
+    expect(await preflightPayment(1000, () => open)).toBe('cancelled');
+    open = true;
+    m.connects = true;
     m.onConnect = () => {};
     m.refresh.mockImplementation(async () => {
       open = false;
