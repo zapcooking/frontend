@@ -6,7 +6,7 @@
   import TagsComboBox from '../../components/TagsComboBox.svelte';
   import StringComboBox from '../../components/StringComboBox.svelte';
   import { ndk, userPublickey } from '$lib/nostr';
-  import { createMarkdown, validateMarkdownTemplate } from '$lib/parser';
+  import { createMarkdown, validateMarkdownTemplate, type OtherSection } from '$lib/parser';
   import { NDKEvent } from '@nostr-dev-kit/ndk';
   import { buildImetaTagWithAlt } from '$lib/feed/imeta';
   import type { recipeTagSimple } from '$lib/consts';
@@ -54,6 +54,8 @@
   let directionsArray: Writable<string[]> = writable([]);
   let directions = ``;
   let additionalMarkdown = '';
+  // Parts of the recipe being edited that this form has no field for. Published as they were.
+  let otherSections: OtherSection[] | undefined;
   let sourceUrl = '';
 
   let resultMessage = ' ';
@@ -143,6 +145,7 @@
   function clearForm() {
     title = summary = chefsnotes = preptime = cooktime = servings = '';
     additionalMarkdown = sourceUrl = '';
+    otherSections = undefined;
     images.set([]);
     imageAlts.set({});
     selectedTags.set([]);
@@ -206,6 +209,7 @@
       ingredients: $ingredientsArray,
       directions: $directionsArray,
       additionalMarkdown,
+      otherSections,
       sourceUrl: sourceUrl || undefined,
       address
     };
@@ -287,6 +291,7 @@
       ingredientsArray.set(draft.ingredients);
       directionsArray.set(draft.directions);
       additionalMarkdown = draft.additionalMarkdown;
+      otherSections = draft.otherSections;
       sourceUrl = normalizeSourceUrl(draft.sourceUrl || '');
       // One saved before drafts had addresses gets the same here as in any other tab.
       address = recipeAddress(draft.address, $userPublickey, draft.title, draftId).address;
@@ -469,7 +474,8 @@
         servings,
         ingredients,
         directions,
-        withSourceAttribution(additionalMarkdown, sourceUrl)
+        withSourceAttribution(additionalMarkdown, sourceUrl),
+        otherSections
       );
       const va = validateMarkdownTemplate(md);
       if (typeof va == 'string') {

@@ -1,0 +1,208 @@
+/**
+ * Parts of a recipe the edit forms have no field for, such as `## Notes`: they come
+ * back from an edit, a draft and its synced copy as they were, and where they were (#1137).
+ */
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+
+vi.mock('$app/environment', () => ({ browser: false, building: false, dev: false, version: 't' }));
+vi.mock('$lib/nostr', async () => {
+  const { writable, readable } = await import('svelte/store');
+  return {
+    userPublickey: writable('a'.repeat(64)),
+    ndk: writable(null),
+    ndkReady: Promise.resolve(),
+    ndkConnected: readable(false),
+    getNdkInstance: () => null
+  };
+});
+vi.mock('$lib/encryptionService', () => ({
+  encrypt: vi.fn(async (_: string, plaintext: string) => ({ ciphertext: plaintext }))
+}));
+
+import { createMarkdown, parseMarkdownForEditing, validateMarkdownTemplate } from './parser';
+import { encryptDraftContent, parseRecipeToDraft } from './nip37DraftService';
+import { mergeDrafts, type RecipeDraft } from './draftStore';
+
+const edit = (markdown: string) => parseMarkdownForEditing(markdown, { keepEveryLine: true });
+const save = (r: ReturnType<typeof edit>) =>
+  createMarkdown(
+    r.chefNotes ?? '',
+    r.information?.prepTime ?? '',
+    r.information?.cookTime ?? '',
+    r.information?.servings ?? '',
+    r.ingredients.map((i) => `- ${i}\n`).join(''),
+    r.directions.map((d, i) => `${i + 1}. ${d}\n`).join(''),
+    r.additionalMarkdown ?? '',
+    r.otherSections
+  );
+const NOTES = '## Notes\n\nFirst line.\n\n  - kept *as is*\n1) odd';
+const RECIPE = `# Cake
+
+A line first.
+
+## Details
+
+- 🍳 Cook time: 10 min
+
+## Storage
+
+Two days.
+
+## Ingredients
+
+- egg
+
+## Equipment
+
+- pan
+
+## Directions
+
+1. Bake.
+
+${NOTES}
+
+## Wine
+
+Red.
+
+## Additional Resources
+
+https://x.example
+`;
+
+describe('sections the app does not know', () => {
+  it('come back from an edit word for word, each where it was', () => {
+    const r = edit(RECIPE);
+    expect(r.otherSections).toEqual([
+      { after: '', text: '# Cake\n\nA line first.' },
+      { after: 'Details', text: '## Storage\n\nTwo days.' },
+      { after: 'Ingredients', text: '## Equipment\n\n- pan' },
+      { after: 'Directions', text: NOTES },
+      { after: 'Directions', text: '## Wine\n\nRed.' }
+    ]);
+    expect(save(r).trim().replace(/\n+/g, '\n')).toBe(RECIPE.trim().replace(/\n+/g, '\n'));
+    expect(save(r)).toContain(NOTES);
+    expect(save(edit(save(r)))).toBe(save(r));
+    expect(typeof validateMarkdownTemplate(save(r))).toBe('object');
+  });
+
+  it('stay in place when the section before them is emptied in the form', () => {
+    const r = { ...edit(RECIPE), information: undefined, ingredients: [] } as unknown as ReturnType<
+      typeof edit
+    >;
+    expect(save(r).match(/^#+ .*$/gm)).toEqual([
+      '# Cake',
+      '## Storage',
+      '## Equipment',
+      '## Directions',
+      '## Notes',
+      '## Wine',
+      '## Additional Resources'
+    ]);
+  });
+
+  it('are written out wherever they say they go', () => {
+    for (const after of ["Chef's notes", 'Additional Resources'] as const)
+      expect(createMarkdown('', '', '', '', '', '', '', [{ after, text: NOTES }])).toContain(NOTES);
+  });
+
+  it('after the two free-text fields stay part of that text, once', () => {
+    for (const name of ["Chef's notes", 'Additional Resources']) {
+      const out = save(
+        edit(`## ${name}\n\nText.\n\n## Extra\n\nMore.\n\n## Directions\n\n1. Bake.\n`)
+      );
+      expect(out.match(/## Extra\n\nMore\./g)).toHaveLength(1);
+    }
+  });
+
+  it('are not returned when they would not be saved, or when there are none', () => {
+    expect(parseMarkdownForEditing(RECIPE).otherSections).toBeUndefined();
+    expect(
+      edit('## Ingredients\n- egg\n\n## Directions\n1. Bake.\n').otherSections
+    ).toBeUndefined();
+  });
+});
+
+const draft = (extra: Partial<RecipeDraft> = {}): RecipeDraft => ({
+  id: 'draft_1',
+  title: 'Cake',
+  images: [],
+  tags: [],
+  summary: '',
+  chefsnotes: '',
+  preptime: '',
+  cooktime: '',
+  servings: '',
+  ingredients: ['egg'],
+  directions: ['Bake.'],
+  additionalMarkdown: '',
+  createdAt: 1000,
+  updatedAt: 1000,
+  ...extra
+});
+
+describe('a synced draft', () => {
+  const sync = async (d: RecipeDraft, change = (_: { tags: string[][] }) => {}) => {
+    const event = JSON.parse(await encryptDraftContent(d, 'a'.repeat(64)));
+    change(event);
+    return parseRecipeToDraft(event, d.id);
+  };
+
+  it('keeps these parts exactly', async () => {
+    const parts = {
+      chefsnotes: 'One.\n\n## Tip\n\nTwo.',
+      additionalMarkdown: 'https://x.example\n\nNo heading.',
+      otherSections: [{ after: 'Directions' as const, text: NOTES }]
+    };
+    expect(await sync(draft(parts))).toMatchObject({ ...parts, directions: ['Bake.'] });
+  });
+
+  it('from an older version or another app is read as before', async () => {
+    const without = (e: { tags: string[][] }) => {
+      e.tags = e.tags.filter(([name]) => name !== 'zapcooking-exact');
+    };
+    const r = await sync(draft({ chefsnotes: 'One.' }), without);
+    expect(r.chefsnotes).toBe('One.');
+    expect(r.otherSections).toBeUndefined();
+  });
+
+  it('with a broken copy of them still opens', async () => {
+    for (const value of [
+      '{',
+      'null',
+      '{"chefsnotes":1,"otherSections":[null,{"after":"Details"}]}'
+    ]) {
+      const r = await sync(draft({ chefsnotes: 'One.' }), (e) => {
+        e.tags.find(([name]) => name === 'zapcooking-exact')![1] = value;
+      });
+      expect(r.chefsnotes).toBe('One.');
+      expect(r.otherSections ?? []).toEqual([]);
+    }
+  });
+
+  it('that has lost them does not take them from this device', () => {
+    const otherSections = [{ after: 'Directions' as const, text: NOTES }];
+    const mine = (updatedAt: number, extra = {}) => draft({ updatedAt, ...extra });
+    for (const [local, remote] of [
+      [mine(1000, { otherSections }), mine(9000)],
+      [mine(9000, { otherSections }), mine(1000)],
+      [mine(9000), mine(1000, { otherSections })]
+    ]) {
+      const [merged] = mergeDrafts(
+        [{ ...local, syncStatus: 'local' }],
+        [
+          {
+            id: remote.id,
+            draft: remote,
+            eventId: 'e',
+            draftType: 'recipe',
+            createdAt: remote.updatedAt,
+            expiresAt: null
+          }
+        ]
+      );
+      expect(merged.otherSections).toEqual(otherSections);
+    }
+  });
+});

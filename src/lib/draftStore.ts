@@ -26,6 +26,7 @@ import { hasRecipeDraftContent } from '$lib/draftContent';
 import { draftKey, loadDraftList, saveDraftList, RECIPE_DRAFTS } from '$lib/draftStorage';
 import { draftOwner, onDraftOwnerChange } from '$lib/draftOwner';
 import { recipeAddress } from '$lib/recipeAddress';
+import type { OtherSection } from '$lib/parser';
 import { deleteFromRelays, withoutDeleted } from '$lib/draftDeletions';
 
 // ═══════════════════════════════════════════════════════════════
@@ -47,6 +48,8 @@ export interface RecipeDraft {
   ingredients: string[];
   directions: string[];
   additionalMarkdown: string;
+  /** Parts of the edited recipe that the form has no field for. The cook can't see or change them here. */
+  otherSections?: OtherSection[];
   sourceUrl?: string;
   /** Not uploaded until the cook saves it. See StoredDraft. */
   localOnly?: boolean;
@@ -198,7 +201,7 @@ function saveSyncState(state: { lastSyncAt: number | null }): void {
  * - Remote drafts are marked as synced
  * - Local-only drafts are marked for sync
  */
-function mergeDrafts(
+export function mergeDrafts(
   localDrafts: DraftWithSyncState[],
   remoteDrafts: RemoteDraft[]
 ): DraftWithSyncState[] {
@@ -223,14 +226,19 @@ function mergeDrafts(
       // Local is newer - needs sync
       merged.set(local.id, {
         ...local,
-        // A copy from before drafts had addresses must not lose it.
+        // A copy from before drafts had these, or from another app, must not lose them.
         address: local.address ?? existing.address,
+        otherSections: local.otherSections ?? existing.otherSections,
         syncStatus: 'local',
         lastSyncedAt: existing.lastSyncedAt
       });
     } else {
       // Keep the remote version (it's newer or same)
-      merged.set(local.id, { ...existing, address: existing.address ?? local.address });
+      merged.set(local.id, {
+        ...existing,
+        address: existing.address ?? local.address,
+        otherSections: existing.otherSections ?? local.otherSections
+      });
     }
   }
 
@@ -254,6 +262,7 @@ function normalizeRemoteDraft(remote: RemoteDraft): DraftWithSyncState {
     ingredients: draft.ingredients ?? [],
     directions: draft.directions ?? [],
     additionalMarkdown: draft.additionalMarkdown ?? '',
+    otherSections: draft.otherSections,
     sourceUrl: draft.sourceUrl,
     address: draft.address,
     createdAt: draft.createdAt ?? remote.createdAt ?? now,

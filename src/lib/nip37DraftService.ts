@@ -29,6 +29,7 @@ import {
 } from '$lib/encryptionService';
 import { getOutboxRelays } from '$lib/relayListCache';
 import type { RecipeDraft } from '$lib/draftStore';
+import type { OtherSection } from '$lib/parser';
 import type { ArticleDraft } from '$lib/articleEditor';
 import { hasRecipeDraftContent, hasArticleDraftContent } from '$lib/draftContent';
 // NOTE: turndown and $lib/parser (markdown-it) are imported lazily inside
@@ -439,6 +440,31 @@ function buildRecipeMarkdown(draft: RecipeDraft): string {
   return parts.join('\n');
 }
 
+const EXACT_TAG = 'zapcooking-exact';
+
+/** The parts buildRecipeTags kept exactly. Empty for a draft from another app or an older one. */
+function exactParts(
+  tags: string[][]
+): Partial<Pick<RecipeDraft, 'chefsnotes' | 'additionalMarkdown' | 'otherSections'>> {
+  try {
+    const kept = JSON.parse(tags.find((t) => t[0] === EXACT_TAG)?.[1] ?? '{}');
+    return {
+      ...(typeof kept?.chefsnotes === 'string' && { chefsnotes: kept.chefsnotes }),
+      ...(typeof kept?.additionalMarkdown === 'string' && {
+        additionalMarkdown: kept.additionalMarkdown
+      }),
+      ...(Array.isArray(kept?.otherSections) && {
+        otherSections: kept.otherSections.filter(
+          (s: Partial<OtherSection> | null) =>
+            typeof s?.after === 'string' && typeof s.text === 'string'
+        )
+      })
+    };
+  } catch {
+    return {};
+  }
+}
+
 /**
  * Build recipe tags from draft
  */
@@ -475,6 +501,13 @@ function buildRecipeTags(draft: RecipeDraft): string[][] {
   }
   if (draft.servings) {
     tags.push(['servings', draft.servings]);
+  }
+
+  // The text above is for other apps. It can't say where these parts belong, and loses
+  // blank lines, so web also keeps them exactly. Encrypted like the rest.
+  const { chefsnotes, additionalMarkdown, otherSections } = draft;
+  if (chefsnotes || additionalMarkdown || otherSections?.length) {
+    tags.push([EXACT_TAG, JSON.stringify({ chefsnotes, additionalMarkdown, otherSections })]);
   }
 
   return tags;
@@ -594,6 +627,7 @@ export function parseRecipeToDraft(eventData: { kind: number; pubkey?: string; c
     ingredients: sections.ingredients,
     directions: sections.directions,
     additionalMarkdown: sections.additionalMarkdown,
+    ...exactParts(tags),
     sourceUrl: normalizeSourceUrl(tags.find(t => t[0] === 'r')?.[1] || '') || undefined,
     address: identifier && parseCoordinate(address) ? address : undefined,
     createdAt: timestamp,

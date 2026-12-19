@@ -1,7 +1,12 @@
 <script lang="ts">
   import TagsComboBox from '../../../components/TagsComboBox.svelte';
   import { ndk, userPublickey } from '$lib/nostr';
-  import { createMarkdown, parseMarkdownForEditing, validateMarkdownTemplate } from '$lib/parser';
+  import {
+    createMarkdown,
+    parseMarkdownForEditing,
+    validateMarkdownTemplate,
+    type OtherSection
+  } from '$lib/parser';
   import { NDKEvent } from '@nostr-dev-kit/ndk';
   import { buildImetaTagWithAlt, imetaAltByUrl, imetaTagsByUrl, withImetaAlt } from '$lib/feed/imeta';
   import { type recipeTagSimple, isHiddenRecipeEvent } from '$lib/consts';
@@ -149,6 +154,7 @@
         if (va.information?.prepTime) preptime = va.information.prepTime;
         if (va.information?.servings) servings = va.information.servings;
         if (va.additionalMarkdown) additionalMarkdown = va.additionalMarkdown;
+        otherSections = va.otherSections;
       }
     }
   }
@@ -182,6 +188,8 @@
   let directionsArray: Writable<string[]> = writable([]);
   let directions = ``;
   let additionalMarkdown = '';
+  // Parts of the recipe this form has no field for. Published as they were.
+  let otherSections: OtherSection[] | undefined;
 
   let resultMessage = ' ';
   let disablePublishButton = false;
@@ -196,7 +204,8 @@
         servings,
         ingredients,
         directions,
-        additionalMarkdown
+        additionalMarkdown,
+        otherSections
       );
       const va = validateMarkdownTemplate(md);
       if (typeof va == 'string') {
@@ -245,7 +254,8 @@
         servings,
         ingredients,
         directions,
-        additionalMarkdown
+        additionalMarkdown,
+        otherSections
       );
       const va = validateMarkdownTemplate(md);
       if (typeof va == 'string') {
