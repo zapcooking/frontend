@@ -1,7 +1,8 @@
 /**
  * These flags reach the page as strings; the root layout turns each on only
  * for exactly 'true'. Missing or any other value: off. wrangler.jsonc keeps
- * automatic memory off in production and on for previews, and Keepers on in both.
+ * automatic memory off in production and on for previews, and Keepers and Dinner
+ * changes on in both.
  */
 import { describe, it, expect, vi } from 'vitest';
 import { readFileSync } from 'node:fs';
@@ -82,5 +83,14 @@ describe('PUBLIC_DINNER_CHANGES_ENABLED', () => {
       const data = await (load as unknown as () => Promise<Record<string, string>>)();
       expect(data.dinnerChangesEnabled === 'true', String(v)).toBe(v === 'true');
     }
+  });
+
+  it('wrangler.jsonc: on in production and previews', () => {
+    const src = readFileSync('wrangler.jsonc', 'utf8');
+    const preview = src.indexOf('"preview"');
+    const found = [...src.matchAll(/"PUBLIC_DINNER_CHANGES_ENABLED":\s*"(\w+)"/g)];
+    expect(found.map((m) => m[1])).toEqual(['true', 'true']);
+    expect(found[0].index).toBeLessThan(preview);
+    expect(found[1].index).toBeGreaterThan(preview);
   });
 });
