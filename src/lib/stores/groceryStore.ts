@@ -23,6 +23,7 @@ import {
   createGroceryItem,
   type GroceryList,
   type GroceryListEvent,
+  type ListTap,
   type GroceryItem,
   type GroceryCategory,
   type PantryCoveredItem
@@ -50,6 +51,7 @@ import { weekDisplayRange } from '$lib/mealplan/week';
 import type { MealPlan } from '$lib/mealplan/schema';
 import { dinnerChangesFlag } from '$lib/mealplan/dinnerChange/flag';
 import { isSignerConnected } from '$lib/signerConnected';
+import { askAgain, isOver, type AskAgain } from '$lib/askAgain';
 import { NEWER_LOCKED } from '$lib/grocery/lockedCopy';
 import { createSaveTracker } from './saveTracker';
 
@@ -68,7 +70,7 @@ export interface GroceryStoreState {
   locked: string[];
   /** Why nothing is shown for `locked`. Null when relays didn't answer either. */
   lockedWhy: 'signer' | 'list' | null;
-  /** Unlocking has failed more than once with the signer connected, so offer to continue. */
+  /** The cook tapped Try again and the signer still didn't unlock these, so offer to continue. */
   canSkipLocked: boolean;
   /** Why the last save failed. */
   error: string | null;
@@ -158,8 +160,8 @@ function createGroceryStore() {
 
   /** Locked lists, with the date of the version that couldn't be unlocked. */
   let locked = new Map<string, number>();
-  /** The cook has seen a notice about them, with the signer connected. */
-  let lockedNoticed = false;
+  /** Try again was tapped for all of them, with the signer connected. */
+  let askedAgain = false;
   /** What the cook chose to do without them: one action, for one week. */
   const withoutLocked = new Set<string>();
 
@@ -321,13 +323,15 @@ function createGroceryStore() {
 
     /**
      * Load all grocery lists from Nostr. When relays don't answer, the lists
-     * already here stay and `loadFailed` is set.
+     * already here stay and `loadFailed` is set. `tap`: the cook tapped Try again.
      */
-    async load(): Promise<void> {
-      if (!get(dinnerChangesFlag)) return this.fetchLists();
+    async load(tap?: ListTap): Promise<void> {
+      if (!get(dinnerChangesFlag)) return this.fetchLists(tap);
+      // The one in progress won't ask the signer again, so a tap needs its own.
+      while (tap && loading) await loading;
       // A second fetch finishing later would undo what the first one's lists were edited to.
       if (!loading) {
-        const started = this.fetchLists().finally(() => {
+        const started = this.fetchLists(tap).finally(() => {
           if (loading === started) loading = null;
         });
         loading = started;
@@ -335,7 +339,7 @@ function createGroceryStore() {
       return loading;
     },
 
-    async fetchLists(): Promise<void> {
+    async fetchLists(tap?: ListTap): Promise<void> {
       if (!browser) return;
 
       const pubkey = get(userPublickey);
@@ -361,7 +365,7 @@ function createGroceryStore() {
         locked: []
       };
       try {
-        result = await fetchGroceryLists();
+        result = await fetchGroceryLists(tap);
       } catch (error) {
         console.error('[GroceryStore] Failed to load lists:', error);
       }
@@ -386,7 +390,11 @@ function createGroceryStore() {
         // The choice was about these lists only: a new one, or one unlocked since, ends it.
         if (missing.length !== s.locked.length || missing.some((id) => !s.locked.includes(id))) {
           withoutLocked.clear();
-          lockedNoticed = false;
+          askedAgain = false;
+        }
+        // Not if it ended, because something else was declined, before it asked about any.
+        if (tap && !tap.listId && complete && connected && (tap.again.asked.size || !isOver(tap.again))) {
+          askedAgain = true;
         }
         return {
           ...s,
@@ -397,7 +405,7 @@ function createGroceryStore() {
           loadFailed: !complete || locked.size > 0,
           locked: missing,
           lockedWhy: !complete || !missing.length ? null : connected ? 'list' : 'signer',
-          canSkipLocked: complete && connected && missing.length > 0 && lockedNoticed
+          canSkipLocked: complete && connected && missing.length > 0 && askedAgain
         };
       });
       // Meals taken off a plan before now. After a failed load they wait for the next one.
@@ -405,11 +413,6 @@ function createGroceryStore() {
         for (const [weekId, { plan, removed }] of removedEarly) dropRemoved(weekId, plan, removed);
         removedEarly.clear();
       }
-    },
-
-    /** The cook has been told their signer couldn't unlock these, so trying again is their doing. */
-    noticedLocked(): void {
-      if (get({ subscribe }).lockedWhy === 'list') lockedNoticed = true;
     },
 
     /**
@@ -436,16 +439,19 @@ function createGroceryStore() {
     /**
      * Makes sure it's known whether this week has a list, loading again if
      * it isn't. Throws when it still can't be: a second one could be made.
+     * `again`: the cook tapped Try again.
      */
-    async readyForWeek(weekId: string): Promise<void> {
-      if (!get({ subscribe }).initialized || this.mayBeLocked(weekId)) await this.load();
+    async readyForWeek(weekId: string, again?: AskAgain): Promise<void> {
+      if (!get({ subscribe }).initialized || this.mayBeLocked(weekId)) {
+        await this.load(again && { again });
+      }
       if (!get({ subscribe }).initialized) throw new Error('Grocery lists not loaded');
       if (this.mayBeLocked(weekId)) throw new LockedListError();
     },
 
-    /** Loads again, then saves edits that couldn't be saved before. */
-    async retryUnsaved(): Promise<void> {
-      await this.load();
+    /** Try again, on a list whose edit wasn't saved: loads again, then saves what it can. */
+    async retryUnsaved(listId: string): Promise<void> {
+      await this.load({ again: askAgain(), listId });
       for (const { id } of get({ subscribe }).lists) {
         if (tracker.isDirty(id)) await performSave(id);
       }
@@ -1023,7 +1029,7 @@ function createGroceryStore() {
       tracker.clear();
       loading = null;
       locked = new Map();
-      lockedNoticed = false;
+      askedAgain = false;
       withoutLocked.clear();
       removedEarly.clear();
       earlySync = Promise.resolve();

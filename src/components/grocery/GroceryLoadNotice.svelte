@@ -1,16 +1,16 @@
 <script lang="ts">
   /** Shown when grocery lists couldn't be loaded or unlocked, instead of "you have none". */
+  import { askAgain, type AskAgain } from '$lib/askAgain';
   import { isExtensionMissing } from '$lib/extensionRestore';
   import { userPublickey } from '$lib/nostr';
   import { NO_SIGNER, lockedText } from '$lib/grocery/lockedCopy';
   import { groceryStore, groceryLists, groceryLoading } from '$lib/stores/groceryStore';
 
-  /** Loads the lists again. */
-  export let retry: () => unknown = () => groceryStore.load();
+  /** Loads the lists again. Called from a tap, so the signer may be asked again. */
+  export let retry: (again: AskAgain) => unknown = (again) => groceryStore.load({ again });
 
   $: ({ lockedWhy, locked } = $groceryStore);
   $: extensionMissing = isExtensionMissing($userPublickey);
-  $: if (lockedWhy) groceryStore.noticedLocked();
 </script>
 
 <div
@@ -28,7 +28,7 @@
   </p>
   <button
     type="button"
-    on:click={() => (extensionMissing ? location.reload() : retry())}
+    on:click={() => (extensionMissing ? location.reload() : retry(askAgain()))}
     disabled={$groceryLoading}
     class="min-h-[44px] px-4 rounded-full text-sm font-medium transition-all disabled:opacity-50"
     style="color: var(--color-text-primary); border: 1px solid var(--color-input-border);"

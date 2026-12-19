@@ -1,5 +1,6 @@
 /** Connects Dinner changes to the real stores, relays and account. */
 import { get } from 'svelte/store';
+import type { AskAgain } from '$lib/askAgain';
 import { userPublickey } from '$lib/nostr';
 import { fromSnapshot, groceryStore, toSnapshot } from '$lib/stores/groceryStore';
 import { pantryInitialized, pantryItems, pantryStore } from '$lib/stores/pantryStore';
@@ -24,7 +25,8 @@ async function exclusive<T>(name: string, run: () => Promise<T>): Promise<T> {
   return turn;
 }
 
-export function dinnerChangeDeps(): DinnerChangeDeps {
+/** `again`: the cook tapped Try again, so their signer may be asked again. */
+export function dinnerChangeDeps(again?: AskAgain): DinnerChangeDeps {
   return {
     account: () => get(userPublickey) || '',
     settleSync: () => groceryStore.settleSync(),
@@ -33,12 +35,12 @@ export function dinnerChangeDeps(): DinnerChangeDeps {
     hasUnsavedEdit: (weekId, listId) =>
       plannerStore.hasUnsavedEdit(weekId) ||
       (listId !== null && groceryStore.hasUnsavedEdit(listId)),
-    readPlan: readCurrentMealPlan,
-    readList: readCurrentGroceryList,
+    readPlan: (weekId) => readCurrentMealPlan(weekId, again),
+    readList: (listId) => readCurrentGroceryList(listId, again),
     async readLists() {
-      const read = await readCurrentGroceryLists();
+      const read = await readCurrentGroceryLists(again);
       // So the store knows which are locked, and whether to offer to continue.
-      if (read?.locked) await groceryStore.load();
+      if (read?.locked) await groceryStore.load(again && { again });
       return read;
     },
     continuesWithoutLocked: (weekId) => groceryStore.continuesWithoutLocked('dinner', weekId),

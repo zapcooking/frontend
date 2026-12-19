@@ -3,6 +3,7 @@
   import { userPublickey } from '$lib/nostr';
   import { getConversation, setActiveConversation, addMessage } from '$lib/stores/messages';
   import { sendDirectMessage, sendNip04DirectMessage } from '$lib/nip17';
+  import { createDmProtocol } from '$lib/dmProtocol';
   import MessageBubble from './MessageBubble.svelte';
   import CustomAvatar from '../../../components/CustomAvatar.svelte';
   import CustomName from '../../../components/CustomName.svelte';
@@ -21,7 +22,8 @@
   let sendError = '';
   let scrollContainer: HTMLDivElement;
   let shouldAutoScroll = true;
-  let sendProtocol: 'nip04' | 'nip17' = 'nip04';
+  const sendProtocol = createDmProtocol();
+  $: sendProtocol.start(partnerPubkey, $userPublickey);
 
   $: conversation = getConversation(partnerPubkey);
   $: messages = $conversation?.messages || [];
@@ -58,10 +60,6 @@
     shouldAutoScroll = scrollHeight - scrollTop - clientHeight < 100;
   }
 
-  function toggleProtocol() {
-    sendProtocol = sendProtocol === 'nip04' ? 'nip17' : 'nip04';
-  }
-
   async function handleSend() {
     const text = messageInput.trim();
     if (!text || sending) return;
@@ -71,7 +69,7 @@
 
     try {
       const msg =
-        sendProtocol === 'nip04'
+        $sendProtocol === 'nip04'
           ? await sendNip04DirectMessage(partnerPubkey, text)
           : await sendDirectMessage(partnerPubkey, text);
       addMessage(msg, $userPublickey);
@@ -153,7 +151,7 @@
     <!-- Protocol row -->
     <div class="flex items-center justify-between mb-3 px-0.5 transition-all duration-200">
       <div class="flex items-center gap-1.5">
-        {#if sendProtocol === 'nip17'}
+        {#if $sendProtocol === 'nip17'}
           <LockSimpleIcon
             class="w-3 h-3 flex-shrink-0"
             weight="bold"
@@ -175,29 +173,30 @@
           style="color: var(--color-caption); opacity: 0.7;">NIP</span
         >
         <button
-          on:click={toggleProtocol}
+          on:click={sendProtocol.toggle}
           class="relative flex items-center w-[72px] h-7 rounded-full cursor-pointer transition-colors duration-200"
-          style={sendProtocol === 'nip17'
+          style={$sendProtocol === 'nip17'
             ? 'background-color: rgba(124, 58, 237, 0.25);'
             : 'background-color: rgba(249, 115, 22, 0.18);'}
-          title={sendProtocol === 'nip17'
+          title={$sendProtocol === 'nip17'
             ? 'More private (less compatible)'
             : 'More compatible (less private)'}
         >
           <span
             class="absolute top-0.5 h-6 w-9 rounded-full transition-all duration-200 shadow-sm"
-            style="left: {sendProtocol === 'nip17' ? '33px' : '2px'};
-							background-color: {sendProtocol === 'nip17'
+            style="left: {$sendProtocol === 'nip17' ? '33px' : '2px'};
+							background-color: {$sendProtocol === 'nip17'
               ? 'rgba(124, 58, 237, 0.9)'
               : 'rgba(249, 115, 22, 0.9)'};"
           ></span>
           <span
             class="relative z-10 w-1/2 text-center text-[9px] font-semibold transition-colors duration-200"
-            style="color: {sendProtocol === 'nip04' ? '#fff' : 'rgba(249, 115, 22, 0.6)'};">04</span
+            style="color: {$sendProtocol === 'nip04' ? '#fff' : 'rgba(249, 115, 22, 0.6)'};"
+            >04</span
           >
           <span
             class="relative z-10 w-1/2 text-center text-[9px] font-semibold transition-colors duration-200"
-            style="color: {sendProtocol === 'nip17' ? '#fff' : 'rgba(167, 139, 250, 0.6)'};"
+            style="color: {$sendProtocol === 'nip17' ? '#fff' : 'rgba(167, 139, 250, 0.6)'};"
             >17</span
           >
         </button>
@@ -211,10 +210,10 @@
         placeholder="Type a message..."
         rows="1"
         class="message-input input flex-1 resize-none text-sm min-h-[42px] max-h-32 transition-colors duration-200"
-        style="background-color: var(--color-input-bg); border-radius: 0.75rem 0 0 0.75rem; border: 1px solid {sendProtocol ===
+        style="background-color: var(--color-input-bg); border-radius: 0.75rem 0 0 0.75rem; border: 1px solid {$sendProtocol ===
         'nip17'
           ? 'rgba(124, 58, 237, 0.35)'
-          : 'rgba(249, 115, 22, 0.35)'}; border-right: none; --msg-focus-color: {sendProtocol ===
+          : 'rgba(249, 115, 22, 0.35)'}; border-right: none; --msg-focus-color: {$sendProtocol ===
         'nip17'
           ? 'rgba(124, 58, 237, 0.8)'
           : 'rgba(249, 115, 22, 0.8)'};"

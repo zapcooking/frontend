@@ -10,7 +10,12 @@ import { finalizeEvent, generateSecretKey, getPublicKey } from 'nostr-tools';
 import { WebSocketServer } from 'ws';
 import type { AddressInfo } from 'net';
 
-const h = vi.hoisted(() => ({ writeRelays: [] as string[], connected: true }));
+const h = vi.hoisted(() => ({
+  writeRelays: [] as string[],
+  connected: true,
+  /** Each text the signer was to unlock, with the options. */
+  decrypts: [] as Array<[string, { again?: unknown; alongside?: unknown } | undefined]>
+}));
 
 vi.mock('$app/environment', () => ({ browser: true }));
 vi.mock('$lib/nostr', async () => {
@@ -24,7 +29,8 @@ vi.mock('$lib/relayListCache', () => ({
 vi.mock('$lib/encryptionService', () => ({
   detectEncryptionMethod: () => 'nip44',
   encrypt: async (_to: string, text: string) => ({ ciphertext: text }),
-  decrypt: async (_from: string, text: string) => {
+  decrypt: async (_from: string, text: string, _method: string, options?: object) => {
+    h.decrypts.push([text, options]);
     if (text.startsWith('LOCKED') || !h.connected) throw new Error('denied');
     return text;
   }
@@ -35,6 +41,8 @@ vi.mock('$lib/signerConnected', () => ({ isSignerConnected: () => h.connected })
 import { ndk as ndkStore, userPublickey } from '$lib/nostr';
 import { readCurrentGroceryLists } from '$lib/services/groceryService';
 import { groceryStore, LockedListError } from './groceryStore';
+import { askAgain, noteDecline, type AskAgain } from '$lib/askAgain';
+import { dinnerChangesFlag } from '$lib/mealplan/dinnerChange/flag';
 import { NEWER_LOCKED } from '$lib/grocery/lockedCopy';
 
 const setNdk = (ndkStore as unknown as { set(v: unknown): void }).set;
@@ -560,16 +568,16 @@ describe('a list that cannot be unlocked', () => {
     stats: { planned: 0, toBuy: 0, pantryCovered: 0 }
   } as any;
   /** What tapping Add Week does, as far as lists go. */
-  const addWeek = async (weekId = WEEK) => {
-    await groceryStore.readyForWeek(weekId);
+  const addWeek = async (weekId = WEEK, again?: AskAgain) => {
+    await groceryStore.readyForWeek(weekId, again);
     return groceryStore.applyOrCreateWeekList(weekId, { ...snapshot, sourceWeekId: weekId });
   };
-  const blocked = async (weekId = WEEK) => {
-    const error = await addWeek(weekId).catch((e) => e);
+  const blocked = async (weekId = WEEK, again?: AskAgain) => {
+    const error = await addWeek(weekId, again).catch((e) => e);
     expect(error).toBeInstanceOf(LockedListError);
-    // What the notice does once it's on screen.
-    groceryStore.noticedLocked();
   };
+  /** Try again, in the notice that Add Week was blocked by. */
+  const stillBlocked = () => blocked(WEEK, askAgain());
   const dTags = (relay: TestRelay) => relay.events.map((e) => e.tags[0][1]).sort();
 
   it('is not the same as having no lists', async () => {
@@ -605,12 +613,12 @@ describe('a list that cannot be unlocked', () => {
     expect(state().error).toBe(NEWER_LOCKED);
     expect(relay.events).toHaveLength(1);
 
-    await groceryStore.retryUnsaved();
+    await groceryStore.retryUnsaved('a');
     expect(state().error).toBe(NEWER_LOCKED);
     expect(relay.events).toHaveLength(1);
 
     relay.events = [listEvent('a', T0 + 5)];
-    await groceryStore.retryUnsaved();
+    await groceryStore.retryUnsaved('a');
     expect(state().error).toBe(null);
     expect(relay.events).toHaveLength(2);
     expect(JSON.parse(relay.events[1].content).title).toBe('edited');
@@ -644,7 +652,14 @@ describe('a list that cannot be unlocked', () => {
     await blocked();
     expect(state().canSkipLocked).toBe(false);
     groceryStore.continueWithoutLocked('new-list', WEEK);
+    // Loading again by itself isn't trying again, however often it happens.
     await blocked();
+    await groceryStore.load();
+    expect(state().canSkipLocked).toBe(false);
+    // Nor is trying one list on its own page.
+    await groceryStore.load({ again: askAgain(), listId: 'x' });
+    expect(state().canSkipLocked).toBe(false);
+    await stillBlocked();
     expect(state().canSkipLocked).toBe(true);
 
     groceryStore.continueWithoutLocked('new-list', WEEK);
@@ -656,16 +671,52 @@ describe('a list that cannot be unlocked', () => {
     await blocked(OTHER_WEEK);
   });
 
+  it('Try again on one list asks about that one, first, and not about the others', async () => {
+    const [relay] = await signIn();
+    relay.events = [record('grocery-x', T0 + 5, 'LOCKED x'), record('grocery-y', T0, 'LOCKED y')];
+    const again = askAgain();
+    h.decrypts = [];
+    await groceryStore.load({ again, listId: 'y' });
+    expect(h.decrypts).toEqual([
+      ['LOCKED y', { again }],
+      ['LOCKED x', { alongside: again }]
+    ]);
+    h.decrypts = [];
+    await groceryStore.load({ again });
+    expect(h.decrypts.map((call: unknown[]) => call[1])).toEqual([{ again }, { again }]);
+  });
+
+  it('Try again during another load asks once that load has finished', async () => {
+    const [relay] = await signIn();
+    relay.events = [lockedEvent('x', T0)];
+    h.decrypts = [];
+    dinnerChangesFlag.set(true); // where a load joins the one under way
+    const again = askAgain();
+    const background = groceryStore.load();
+    await groceryStore.load({ again });
+    await background;
+    dinnerChangesFlag.set(false);
+    expect(h.decrypts.map((call: unknown[]) => call[1])).toEqual([undefined, { again }]);
+  });
+
+  it('does not offer it when a decline elsewhere ended the try before it asked', async () => {
+    const [relay] = await signIn();
+    relay.events = [lockedEvent('x', T0)];
+    await groceryStore.load();
+    const again = askAgain();
+    noteDecline();
+    await blocked(WEEK, again);
+    expect(state().canSkipLocked).toBe(false);
+  });
+
   it('never offers it while the signer is not connected', async () => {
     const [relay] = await signIn();
     relay.events = [weekEvent('x', T0)];
     h.connected = false;
     await groceryStore.load();
-    groceryStore.noticedLocked();
     expect(state()).toMatchObject({ lockedWhy: 'signer', initialized: false, loadFailed: true });
     for (let i = 0; i < 3; i++) {
-      await expect(addWeek()).rejects.toThrow();
-      groceryStore.noticedLocked();
+      await expect(addWeek(WEEK, askAgain())).rejects.toThrow();
       expect(state().canSkipLocked).toBe(false);
     }
     h.connected = true;
@@ -677,7 +728,7 @@ describe('a list that cannot be unlocked', () => {
     relay.events = [lockedEvent('x', T0)];
     await groceryStore.load();
     await blocked();
-    await blocked();
+    await stillBlocked();
     expect(state().canSkipLocked).toBe(true);
     h.connected = false;
     await groceryStore.load();
@@ -689,7 +740,7 @@ describe('a list that cannot be unlocked', () => {
     relay.events = [lockedEvent('x', T0)];
     await groceryStore.load();
     await blocked();
-    await blocked();
+    await stillBlocked();
     relay.silent = true;
     await withoutWaiting(() => groceryStore.load());
     expect(state()).toMatchObject({ canSkipLocked: false, lockedWhy: null, locked: ['x'] });
@@ -703,7 +754,7 @@ describe('a list that cannot be unlocked', () => {
     const choose = async () => {
       await groceryStore.load();
       await blocked();
-      await blocked();
+      await stillBlocked();
       groceryStore.continueWithoutLocked('new-list', WEEK);
       expect(groceryStore.mayBeLocked(WEEK)).toBe(false);
     };

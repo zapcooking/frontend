@@ -1,10 +1,10 @@
 <script lang="ts">
   /**
    * Shown where a locked grocery list stops something from being done for a
-   * week. The button that does it also tries again; once that has failed with
+   * week. The button that does it becomes Try again; once that has failed with
    * the signer connected, the cook can continue without the locked list.
    */
-  import { createEventDispatcher, onMount } from 'svelte';
+  import { createEventDispatcher } from 'svelte';
   import { groceryStore, type WithoutLocked } from '$lib/stores/groceryStore';
   import {
     DINNER_ONLY,
@@ -24,8 +24,6 @@
     $groceryStore.lockedWhy === 'signer'
       ? NO_SIGNER
       : lockedForWeekText($groceryStore.locked.length, weekId);
-
-  onMount(() => groceryStore.noticedLocked());
 
   function proceed() {
     groceryStore.continueWithoutLocked(action, weekId);
