@@ -1,5 +1,6 @@
 <script lang="ts">
   import { goto } from '$app/navigation';
+  import { signInPath } from '$lib/auth/signInReturn';
   import { onMount, onDestroy } from 'svelte';
   import { userPublickey } from '$lib/nostr';
   import { isExtensionMissing } from '$lib/extensionRestore';
@@ -60,7 +61,7 @@
 
   onMount(async () => {
     if (!$userPublickey) {
-      goto('/login');
+      goto(signInPath());
       return;
     }
     

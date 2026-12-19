@@ -12,6 +12,7 @@
   import type { recipeTagSimple } from '$lib/consts';
   import { browser } from '$app/environment';
   import { goto } from '$app/navigation';
+  import { signInPath } from '$lib/auth/signInReturn';
   import { page } from '$app/stores';
   import { nip19 } from 'nostr-tools';
   import MediaUploader from '../../components/MediaUploader.svelte';
@@ -76,7 +77,10 @@
   const AUTO_SAVE_DEBOUNCE_MS = 2000;
 
   onMount(async () => {
-    if ($userPublickey == '') goto('/login');
+    if ($userPublickey == '') {
+      goto(signInPath());
+      return;
+    }
 
     // Initialize draft store
     initializeDraftStore();
