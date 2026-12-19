@@ -107,13 +107,16 @@ async function visit(page, path) {
   const there = new URL(path, BASE);
   // Nothing happens if the app isn't running yet, so press again.
   await until(async () => {
-    await page.evaluate((href) => {
-      const link = document.createElement('a');
-      link.href = href;
-      document.body.append(link);
-      link.click();
-      link.remove();
-    }, path);
+    // Or there's no page yet, while it's still loading.
+    await page
+      .evaluate((href) => {
+        const link = document.createElement('a');
+        link.href = href;
+        document.body.append(link);
+        link.click();
+        link.remove();
+      }, path)
+      .catch(() => {});
     return page
       .waitForURL((url) => url.pathname === there.pathname, { timeout: 3000 })
       .then(
