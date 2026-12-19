@@ -32,7 +32,7 @@ const STALE_ITEM_AGE = 30 * 60 * 1000; // 30 minutes - auto-cleanup stale items
 // + capping. See $lib/nip65Routing for the algorithm details.
 import { unionInboxRelayUrls } from '$lib/nip65Routing';
 import { normalizeRelayUrl } from '$lib/relayListCache';
-import { PANTRY_RELAY_URL } from '$lib/nostr';
+import { PANTRY_RELAY_URL, userPublickey } from '$lib/nostr';
 
 /**
  * Kinds mirrored to pantry.zap.cooking on every `'all'`-mode publish.
@@ -50,6 +50,8 @@ const PANTRY_MIRROR_KINDS = new Set([30023]);
  */
 export interface PendingPublish {
   id: string;
+  /** Who wrote it. Missing on posts queued before this was saved: those are never sent. */
+  pubkey?: string;
   eventData: {
     kind: number;
     content: string;
@@ -78,6 +80,8 @@ export const publishQueueState = writable<PublishQueueState>({
   retrying: false,
   lastError: null
 });
+
+const ACCOUNT_CHANGED = 'The signed-in account changed';
 
 /**
  * Publish Queue Manager
@@ -113,6 +117,15 @@ class PublishQueueManager {
       onConnect(() => {
         console.log('[PublishQueue] Connection restored, processing queue');
         this.processQueue();
+      });
+
+      // A post waits for its own author: show and retry only theirs.
+      let last = get(userPublickey);
+      userPublickey.subscribe((pubkey) => {
+        if (pubkey === last) return;
+        last = pubkey;
+        this.updateQueueState();
+        if (pubkey) this.scheduleRetry();
       });
     } else {
       this.dbReadyResolve();
@@ -211,49 +224,25 @@ class PublishQueueManager {
    * Update the queue state store
    */
   private async updateQueueState(): Promise<void> {
-    const pending = await this.getPendingCount();
+    const pending = (await this.getPendingPublishes()).length;
     publishQueueState.update((s) => ({ ...s, pending }));
-  }
-
-  /**
-   * Get count of pending publishes
-   */
-  private async getPendingCount(): Promise<number> {
-    await this.ready();
-    if (!this.db) return 0;
-
-    return new Promise((resolve, reject) => {
-      const transaction = this.db!.transaction([QUEUE_STORE], 'readonly');
-      const store = transaction.objectStore(QUEUE_STORE);
-      const index = store.index('status');
-
-      // Count pending and retrying items
-      let count = 0;
-      const pendingRequest = index.count(IDBKeyRange.only('pending'));
-      const retryingRequest = index.count(IDBKeyRange.only('retrying'));
-
-      pendingRequest.onsuccess = () => {
-        count += pendingRequest.result;
-      };
-      retryingRequest.onsuccess = () => {
-        count += retryingRequest.result;
-        resolve(count);
-      };
-
-      transaction.onerror = () => reject(transaction.error);
-    });
   }
 
   /**
    * Add an event to the publish queue
    */
-  async queuePublish(event: NDKEvent, relayMode: PendingPublish['relayMode']): Promise<string> {
+  async queuePublish(
+    event: NDKEvent,
+    relayMode: PendingPublish['relayMode'],
+    pubkey: string
+  ): Promise<string> {
     await this.ready();
 
     const id = `${Date.now()}-${Math.random().toString(36).substr(2, 9)}`;
 
     const pendingPublish: PendingPublish = {
       id,
+      pubkey,
       eventData: {
         kind: event.kind || 1,
         content: event.content,
@@ -305,7 +294,8 @@ class PublishQueueManager {
   }
 
   /**
-   * Update a pending publish
+   * Update a pending publish. Does nothing once it has been removed, so a
+   * retry that fails after a sign-out can't put it back.
    */
   private async updatePublish(publish: PendingPublish): Promise<void> {
     await this.ready();
@@ -314,13 +304,17 @@ class PublishQueueManager {
     return new Promise((resolve, reject) => {
       const transaction = this.db!.transaction([QUEUE_STORE], 'readwrite');
       const store = transaction.objectStore(QUEUE_STORE);
-      const request = store.put(publish);
-
-      request.onsuccess = () => {
-        this.updateQueueState();
-        resolve();
+      const existing = store.get(publish.id);
+      existing.onerror = () => reject(existing.error);
+      existing.onsuccess = () => {
+        if (!existing.result) return resolve();
+        const request = store.put(publish);
+        request.onsuccess = () => {
+          this.updateQueueState();
+          resolve();
+        };
+        request.onerror = () => reject(request.error);
       };
-      request.onerror = () => reject(request.error);
     });
   }
 
@@ -344,10 +338,15 @@ class PublishQueueManager {
     });
   }
 
-  /**
-   * Get all pending publishes
-   */
+  /** The signed-in account's pending publishes. */
   async getPendingPublishes(): Promise<PendingPublish[]> {
+    const all = await this.getAllPending();
+    const me = get(userPublickey);
+    return me ? all.filter((p) => p.pubkey === me) : [];
+  }
+
+  /** Everyone's, including posts saved without an author. */
+  private async getAllPending(): Promise<PendingPublish[]> {
     await this.ready();
     if (!this.db) return [];
 
@@ -375,6 +374,10 @@ class PublishQueueManager {
    * It will attempt to publish immediately, and if that fails,
    * queue the event for background retry.
    *
+   * It only ever goes out under the account that asked for it. If that
+   * account signs out or is switched first, an unsigned event is refused
+   * and nothing is queued.
+   *
    * @returns true if published successfully on first attempt,
    *          'queued' if queued for retry
    */
@@ -382,21 +385,30 @@ class PublishQueueManager {
     event: NDKEvent,
     relayMode: PendingPublish['relayMode'] = 'all'
   ): Promise<{ success: boolean; queued: boolean; error?: string }> {
+    const author = event.pubkey || get(userPublickey);
+    if (!author) return { success: false, queued: false, error: 'Not logged in' };
+
     // Clean up stale items first
     await this.cleanupStaleItems();
 
     // Try to publish immediately (DON'T queue first - only queue on failure)
     try {
-      await this.attemptPublish(event, relayMode);
+      await this.attemptPublish(event, relayMode, author);
 
       // Success!
       return { success: true, queued: false };
     } catch (error: any) {
       console.warn('[PublishQueue] Initial publish failed:', error.message);
 
+      // Signing out or switching account has already emptied the queue.
+      await this.ready();
+      if (get(userPublickey) !== author) {
+        return { success: false, queued: false, error: ACCOUNT_CHANGED };
+      }
+
       // Only queue AFTER failure - this prevents ghost items in the queue
       // when relays actually received the post but we timed out waiting for confirmation
-      const queueId = await this.queuePublish(event, relayMode);
+      const queueId = await this.queuePublish(event, relayMode, author);
 
       // Update the queued item with error info
       const pending = await this.getPublish(queueId);
@@ -430,7 +442,7 @@ class PublishQueueManager {
     if (!this.db) return;
 
     try {
-      const all = await this.getPendingPublishes();
+      const all = await this.getAllPending();
       const now = Date.now();
       let cleanedCount = 0;
 
@@ -497,7 +509,8 @@ class PublishQueueManager {
    */
   private async attemptPublish(
     event: NDKEvent,
-    relayMode: PendingPublish['relayMode']
+    relayMode: PendingPublish['relayMode'],
+    author: string
   ): Promise<void> {
     const { ndk, ensureNdkConnected } = await import('$lib/nostr');
     const { NDKRelaySet } = await import('@nostr-dev-kit/ndk');
@@ -517,7 +530,15 @@ class PublishQueueManager {
     // Sign the event if not already signed
     if (!event.sig) {
       console.log('[PublishQueue] Signing event...');
-      await event.sign();
+      // An anonymous post puts a throwaway key on ndk.signer for a moment.
+      const swap = authManager?.getSignerSwap();
+      const signer = swap ? (swap.signer as typeof ndkInstance.signer) : ndkInstance.signer;
+      if (!signer) throw new Error('No signer available. Please log in again.');
+      const { pubkey } = await signer.user();
+      // Everything above can take a while, and the account may have changed since.
+      if (pubkey !== author || get(userPublickey) !== author) throw new Error(ACCOUNT_CHANGED);
+      // Passed in, so another account signing in now can't sign this.
+      await event.sign(signer);
     }
 
     console.log(`[PublishQueue] Publishing event (kind ${event.kind}) with mode: ${relayMode}`);
@@ -659,6 +680,10 @@ class PublishQueueManager {
       const ndkInstance = get(ndk);
 
       for (const item of pending) {
+        // Signed out, or switched account, since the last one.
+        const author = item.pubkey;
+        if (!author || get(userPublickey) !== author) break;
+
         // Check if max retries exceeded
         if (item.retryCount >= MAX_RETRIES) {
           console.log(`[PublishQueue] Max retries exceeded for ${item.id}, marking as failed`);
@@ -675,13 +700,14 @@ class PublishQueueManager {
           event.tags = item.eventData.tags;
           event.created_at = item.eventData.created_at;
 
-          await this.attemptPublish(event, item.relayMode);
+          await this.attemptPublish(event, item.relayMode, author);
 
           // Success!
           console.log(`[PublishQueue] Successfully published ${item.id}`);
           await this.removePublish(item.id);
         } catch (error: any) {
           console.warn(`[PublishQueue] Retry failed for ${item.id}:`, error.message);
+          if (get(userPublickey) !== author) break;
 
           item.retryCount++;
           item.lastAttempt = Date.now();
