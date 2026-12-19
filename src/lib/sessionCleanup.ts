@@ -26,12 +26,17 @@
  * pubkey); restore failures and locked-vault browsing never produce
  * that state.
  *
+ * Unfinished posts, recipes and articles are not touched either: they are
+ * kept per account (see draftStorage.ts), for their author to come back to.
+ *
  * The passkey vault record is not touched — logout ends the session but
  * must leave the vault unlockable. Removing it is a separate,
  * unlock-gated settings action.
  */
 import { browser } from '$app/environment';
 import { START_SECTION_COOKIE } from '$lib/startSectionConstants';
+// Notes whose the old drafts are as it loads, before LAST_USER_KEY can change below.
+import '$lib/draftStorage';
 
 /**
  * Exact localStorage keys removed when an account's data is wiped

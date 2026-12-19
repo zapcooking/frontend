@@ -40,6 +40,8 @@
     composerSchedulePreset,
     postComposerOpen
   } from '$lib/postComposerStore';
+  import { draftKey, NOTE_DRAFT, readNoteDraft } from '$lib/draftStorage';
+  import { beforeDraftOwnerChanges, draftOwner, onDraftOwnerChange } from '$lib/draftOwner';
   import { appendPrefill } from '$lib/live/share';
   import { requireAuth, signedIn } from '$lib/auth/requireAuth';
   import { publishQueue, publishQueueState } from '$lib/publishQueue';
@@ -520,7 +522,8 @@
     openSchedulePicker();
   }
 
-  const DRAFT_KEY = 'zapcooking_note_draft';
+  // Each account has its own unfinished post (see $lib/draftStorage).
+  $: DRAFT_KEY = draftKey(NOTE_DRAFT, $draftOwner);
   let draftTimer: ReturnType<typeof setTimeout> | null = null;
   let draftSaved = false;
   let showPreview = false;
@@ -626,7 +629,7 @@
     // Restore saved draft — set content directly so the reactive
     // $: if (composerEl && content !== lastRenderedContent) fires when composerEl binds
     try {
-      const raw = localStorage.getItem(DRAFT_KEY);
+      const raw = readNoteDraft($draftOwner);
       if (raw) {
         const draft = JSON.parse(raw) as {
           content?: string;
@@ -719,7 +722,23 @@
     }
   });
 
+  const stopWatching = [
+    // For the account that wrote it. Only if there is something: an empty
+    // composer mustn't delete a draft it hasn't shown yet.
+    beforeDraftOwnerChanges(() => {
+      if (content.trim() || media.length) flushDraftSave();
+    }),
+    onDraftOwnerChange((from, to) => {
+      if (draftTimer) clearTimeout(draftTimer);
+      draftTimer = null;
+      // Just signed in: go on writing, with the draft now theirs.
+      if (!from) readNoteDraft(to);
+      else resetComposerState(true);
+    })
+  ];
+
   onDestroy(() => {
+    stopWatching.forEach((stop) => stop());
     if (variant === 'inline') {
       window.removeEventListener('quote-note', handleQuoteNote as EventListener);
     }

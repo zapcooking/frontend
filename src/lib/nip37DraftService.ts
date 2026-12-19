@@ -84,6 +84,7 @@ export interface DraftSyncState {
 }
 
 export interface PrivateRelayList {
+  pubkey: string;
   relays: string[];
   updatedAt: number;
 }
@@ -103,7 +104,20 @@ const lastDraftWriteAt = new Map<string, number>();
 let cachedPrivateRelays: PrivateRelayList | null = null;
 
 // Track in-flight fetches
-let fetchInProgress: Promise<RemoteDraft[]> | null = null;
+let fetchInProgress: { pubkey: string; drafts: Promise<RemoteDraft[]> } | null = null;
+
+/**
+ * Sign as `pubkey`, or throw if another account is signed in by now: getting here
+ * takes a while, and a draft must never go out under anyone but its author.
+ */
+async function signAs(event: NDKEvent, pubkey: string): Promise<void> {
+  const signer = getNdkInstance().signer;
+  if (!signer) throw new Error('No signer');
+  const signedIn = (await signer.user()).pubkey;
+  if (signedIn !== pubkey || get(userPublickey) !== pubkey) throw new Error('Account changed');
+  // Passed in, so an account signing in now can't sign this.
+  await event.sign(signer);
+}
 
 // ═══════════════════════════════════════════════════════════════
 // PRIVATE RELAY LIST (KIND 10013)
@@ -117,7 +131,7 @@ export async function getPrivateRelays(pubkey: string): Promise<string[]> {
   if (!browser) return DEFAULT_PRIVATE_RELAYS;
 
   // Return cached if fresh (less than 5 minutes old)
-  if (cachedPrivateRelays && Date.now() - cachedPrivateRelays.updatedAt < 5 * 60 * 1000) {
+  if (cachedPrivateRelays?.pubkey === pubkey && Date.now() - cachedPrivateRelays.updatedAt < 5 * 60 * 1000) {
     return cachedPrivateRelays.relays;
   }
 
@@ -163,7 +177,7 @@ export async function getPrivateRelays(pubkey: string): Promise<string[]> {
           }
 
           if (relays.length > 0) {
-            cachedPrivateRelays = { relays, updatedAt: Date.now() };
+            cachedPrivateRelays = { pubkey, relays, updatedAt: Date.now() };
             console.log('[NIP-37] Found private relay list:', relays);
             // Encrypted under a legacy key (#897): republish under the
             // session key through the normal guarded path.
@@ -183,7 +197,7 @@ export async function getPrivateRelays(pubkey: string): Promise<string[]> {
       const relayTags = event.tags.filter(t => t[0] === 'relay' && t[1]);
       if (relayTags.length > 0) {
         const relays = relayTags.map(t => t[1]);
-        cachedPrivateRelays = { relays, updatedAt: Date.now() };
+        cachedPrivateRelays = { pubkey, relays, updatedAt: Date.now() };
         console.log('[NIP-37] Found private relays from tags:', relays);
         return relays;
       }
@@ -197,7 +211,7 @@ export async function getPrivateRelays(pubkey: string): Promise<string[]> {
     const outboxRelays = await getOutboxRelays(pubkey);
     if (outboxRelays.length > 0) {
       console.log('[NIP-37] Using NIP-65 outbox relays as fallback:', outboxRelays);
-      cachedPrivateRelays = { relays: outboxRelays, updatedAt: Date.now() };
+      cachedPrivateRelays = { pubkey, relays: outboxRelays, updatedAt: Date.now() };
       return outboxRelays;
     }
   } catch (e) {
@@ -241,7 +255,7 @@ export async function setPrivateRelays(relays: string[]): Promise<boolean> {
     event.tags = [];
 
     // Sign and publish to NIP-65 write relays
-    await event.sign();
+    await signAs(event, pubkey);
 
     const writeRelays = await getOutboxRelays(pubkey);
     if (writeRelays.length > 0) {
@@ -252,7 +266,7 @@ export async function setPrivateRelays(relays: string[]): Promise<boolean> {
     }
 
     // Update cache
-    cachedPrivateRelays = { relays, updatedAt: Date.now() };
+    cachedPrivateRelays = { pubkey, relays, updatedAt: Date.now() };
 
     console.log('[NIP-37] Private relay list published');
     return true;
@@ -663,11 +677,13 @@ export async function fetchRemoteDrafts(): Promise<RemoteDraft[]> {
   }
 
   // Dedupe in-flight fetches
-  if (fetchInProgress) {
-    return fetchInProgress;
+  if (fetchInProgress?.pubkey === pubkey) {
+    return fetchInProgress.drafts;
   }
 
-  fetchInProgress = (async () => {
+  const mine = { pubkey, drafts: Promise.resolve<RemoteDraft[]>([]) };
+  fetchInProgress = mine;
+  mine.drafts = (async () => {
     const fetchedAt = Date.now();
     try {
       await ndkReady;
@@ -772,11 +788,11 @@ export async function fetchRemoteDrafts(): Promise<RemoteDraft[]> {
       console.error('[NIP-37] Failed to fetch drafts:', e);
       return [];
     } finally {
-      fetchInProgress = null;
+      if (fetchInProgress === mine) fetchInProgress = null;
     }
   })();
 
-  return fetchInProgress;
+  return mine.drafts;
 }
 
 /**
@@ -812,7 +828,7 @@ async function migrateLegacyDraftWraps(
       wrap.content = ciphertext;
       wrap.tags = event.tags.map((t) => [...t]);
       wrap.created_at = (event.created_at ?? 0) + 1;
-      await wrap.sign();
+      await signAs(wrap, pubkey);
       if (superseded()) continue;
       await wrap.publish(NDKRelaySet.fromRelayUrls(relays, ndkInstance));
       noteLegacyMigration('draft', source);
@@ -829,11 +845,8 @@ async function migrateLegacyDraftWraps(
 /**
  * Publish a draft to remote relays (with debouncing)
  */
-export function publishDraftDebounced(draft: RecipeDraft): void {
-  if (!browser) return;
-
-  const pubkey = get(userPublickey);
-  if (!pubkey || !hasEncryptionSupport()) return;
+export function publishDraftDebounced(draft: RecipeDraft, author: string): void {
+  if (!browser || !author || get(userPublickey) !== author || !hasEncryptionSupport()) return;
 
   // Clear existing timer for this draft
   const existingTimer = publishDebounceTimers.get(draft.id);
@@ -844,7 +857,7 @@ export function publishDraftDebounced(draft: RecipeDraft): void {
   // Set new debounce timer
   const timer = setTimeout(() => {
     publishDebounceTimers.delete(draft.id);
-    publishDraft(draft).catch(e => {
+    publishDraft(draft, author).catch(e => {
       console.error('[NIP-37] Debounced publish failed:', e);
     });
   }, PUBLISH_DEBOUNCE_MS);
@@ -855,12 +868,12 @@ export function publishDraftDebounced(draft: RecipeDraft): void {
 /**
  * Immediately publish a draft to remote relays
  */
-export async function publishDraft(draft: RecipeDraft): Promise<boolean> {
+export async function publishDraft(draft: RecipeDraft, author: string): Promise<boolean> {
   if (!browser) return false;
 
-  const pubkey = get(userPublickey);
-  if (!pubkey) {
-    console.error('[NIP-37] Cannot publish draft: not logged in');
+  const pubkey = author;
+  if (!pubkey || get(userPublickey) !== pubkey) {
+    console.error('[NIP-37] Cannot publish draft: its author is not logged in');
     return false;
   }
 
@@ -899,7 +912,7 @@ export async function publishDraft(draft: RecipeDraft): Promise<boolean> {
     ];
 
     // Sign the event
-    await event.sign();
+    await signAs(event, pubkey);
 
     // Get private relays
     const relays = await getPrivateRelays(pubkey);
@@ -925,11 +938,8 @@ export async function publishDraft(draft: RecipeDraft): Promise<boolean> {
 /**
  * Publish an article draft to remote relays (with debouncing)
  */
-export function publishArticleDraftDebounced(draft: ArticleDraft): void {
-  if (!browser) return;
-
-  const pubkey = get(userPublickey);
-  if (!pubkey || !hasEncryptionSupport()) return;
+export function publishArticleDraftDebounced(draft: ArticleDraft, author: string): void {
+  if (!browser || !author || get(userPublickey) !== author || !hasEncryptionSupport()) return;
 
   // Clear existing timer for this draft
   const existingTimer = publishDebounceTimers.get(draft.id);
@@ -940,7 +950,7 @@ export function publishArticleDraftDebounced(draft: ArticleDraft): void {
   // Set new debounce timer
   const timer = setTimeout(() => {
     publishDebounceTimers.delete(draft.id);
-    publishArticleDraft(draft).catch(e => {
+    publishArticleDraft(draft, author).catch(e => {
       console.error('[NIP-37] Debounced article publish failed:', e);
     });
   }, PUBLISH_DEBOUNCE_MS);
@@ -951,12 +961,12 @@ export function publishArticleDraftDebounced(draft: ArticleDraft): void {
 /**
  * Immediately publish an article draft to remote relays
  */
-export async function publishArticleDraft(draft: ArticleDraft): Promise<boolean> {
+export async function publishArticleDraft(draft: ArticleDraft, author: string): Promise<boolean> {
   if (!browser) return false;
 
-  const pubkey = get(userPublickey);
-  if (!pubkey) {
-    console.error('[NIP-37] Cannot publish article draft: not logged in');
+  const pubkey = author;
+  if (!pubkey || get(userPublickey) !== pubkey) {
+    console.error('[NIP-37] Cannot publish article draft: its author is not logged in');
     return false;
   }
 
@@ -994,7 +1004,7 @@ export async function publishArticleDraft(draft: ArticleDraft): Promise<boolean>
     ];
 
     // Sign the event
-    await event.sign();
+    await signAs(event, pubkey);
 
     // Get private relays
     const relays = await getPrivateRelays(pubkey);
@@ -1042,7 +1052,7 @@ export async function deleteDraftRemote(draftId: string, draftType: 'recipe' | '
     ];
 
     // Sign the event
-    await event.sign();
+    await signAs(event, pubkey);
 
     // Get private relays
     const relays = await getPrivateRelays(pubkey);

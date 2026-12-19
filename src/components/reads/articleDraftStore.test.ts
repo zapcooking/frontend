@@ -27,9 +27,14 @@ const nip37 = vi.hoisted(() => ({
   isDraftSyncAvailable: vi.fn(() => true)
 }));
 vi.mock('$lib/nip37DraftService', () => nip37);
+vi.mock('$lib/nostr', async () => ({
+  userPublickey: (await import('svelte/store')).writable('a'.repeat(64))
+}));
 
 import * as store from './articleDraftStore';
-import { ARTICLE_DRAFT_STORAGE_KEY, type ArticleDraft } from '$lib/articleEditor';
+import type { ArticleDraft } from '$lib/articleEditor';
+
+const ARTICLE_DRAFT_STORAGE_KEY = `zapcooking_article_drafts:${'a'.repeat(64)}`;
 
 function makeArticle(id: string, fields: Partial<ArticleDraft> = {}): ArticleDraft {
   const now = Date.now();

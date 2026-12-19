@@ -16,6 +16,9 @@ const nip37 = vi.hoisted(() => ({
   cancelPendingPublish: vi.fn()
 }));
 vi.mock('$lib/nip37DraftService', () => nip37);
+vi.mock('$lib/nostr', async () => ({
+  userPublickey: (await import('svelte/store')).writable('a'.repeat(64))
+}));
 
 import {
   saveDraft,
@@ -26,7 +29,8 @@ import {
   type RecipeDraft
 } from './draftStore';
 
-const STORAGE_KEY = 'zapcooking_recipe_drafts';
+const ME = 'a'.repeat(64);
+const STORAGE_KEY = `zapcooking_recipe_drafts:${ME}`;
 
 const emptyFields = {
   title: '',
