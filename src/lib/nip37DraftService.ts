@@ -17,6 +17,8 @@ import { sourceUrl as normalizeSourceUrl } from '$lib/anonImport';
 import { parseCoordinate } from '$lib/coordinate';
 import { browser } from '$app/environment';
 import { get } from 'svelte/store';
+import { sha256 } from '@noble/hashes/sha2.js';
+import { bytesToHex } from '@noble/hashes/utils.js';
 import { NDKEvent, NDKRelaySet, type NDKFilter } from '@nostr-dev-kit/ndk';
 import { getNdkInstance, userPublickey, ndkReady } from '$lib/nostr';
 import {
@@ -308,12 +310,13 @@ export async function setPrivateRelays(relays: string[]): Promise<boolean> {
 export async function encryptDraftContent(draft: RecipeDraft, pubkey: string): Promise<string> {
   // Whose recipe it is goes with the `d` tag: it may not be this account's.
   const address = parseCoordinate(draft.address);
+  const content = buildRecipeMarkdown(draft);
   // Create the unsigned event content that would be published as kind 30023
   const unsignedEvent = {
     kind: KIND_RECIPE,
     ...(address && { pubkey: address.pubkey }),
-    content: buildRecipeMarkdown(draft),
-    tags: buildRecipeTags(draft),
+    content,
+    tags: buildRecipeTags(draft, content),
     created_at: Math.floor(draft.updatedAt / 1000)
   };
 
@@ -441,16 +444,24 @@ function buildRecipeMarkdown(draft: RecipeDraft): string {
 }
 
 const EXACT_TAG = 'zapcooking-exact';
+const textHash = (text: string) => bytesToHex(sha256(new TextEncoder().encode(text)));
 
-/** The parts buildRecipeTags kept exactly. Empty for a draft from another app or an older one. */
+/**
+ * The parts buildRecipeTags kept exactly. Empty for a draft from another app or an older
+ * one. If another app has changed the text since, its notes and resources are the ones to
+ * use. The other sections were never in that text, so they can't be out of date.
+ */
 function exactParts(
-  tags: string[][]
+  tags: string[][],
+  content: string
 ): Partial<Pick<RecipeDraft, 'chefsnotes' | 'additionalMarkdown' | 'otherSections'>> {
   try {
-    const kept = JSON.parse(tags.find((t) => t[0] === EXACT_TAG)?.[1] ?? '{}');
+    const [, json = '{}', hash] = tags.find((t) => t[0] === EXACT_TAG) ?? [];
+    const kept = JSON.parse(json);
+    const current = hash === textHash(content);
     return {
-      ...(typeof kept?.chefsnotes === 'string' && { chefsnotes: kept.chefsnotes }),
-      ...(typeof kept?.additionalMarkdown === 'string' && {
+      ...(current && typeof kept?.chefsnotes === 'string' && { chefsnotes: kept.chefsnotes }),
+      ...(current && typeof kept?.additionalMarkdown === 'string' && {
         additionalMarkdown: kept.additionalMarkdown
       }),
       ...(Array.isArray(kept?.otherSections) && {
@@ -468,7 +479,7 @@ function exactParts(
 /**
  * Build recipe tags from draft
  */
-function buildRecipeTags(draft: RecipeDraft): string[][] {
+function buildRecipeTags(draft: RecipeDraft, content: string): string[][] {
   const tags: string[][] = [];
   const source = normalizeSourceUrl(draft.sourceUrl || '');
   if (source) tags.push(['r', source]);
@@ -507,7 +518,8 @@ function buildRecipeTags(draft: RecipeDraft): string[][] {
   // blank lines, so web also keeps them exactly. Encrypted like the rest.
   const { chefsnotes, additionalMarkdown, otherSections } = draft;
   if (chefsnotes || additionalMarkdown || otherSections?.length) {
-    tags.push([EXACT_TAG, JSON.stringify({ chefsnotes, additionalMarkdown, otherSections })]);
+    const exact = JSON.stringify({ chefsnotes, additionalMarkdown, otherSections });
+    tags.push([EXACT_TAG, exact, textHash(content)]);
   }
 
   return tags;
@@ -627,7 +639,7 @@ export function parseRecipeToDraft(eventData: { kind: number; pubkey?: string; c
     ingredients: sections.ingredients,
     directions: sections.directions,
     additionalMarkdown: sections.additionalMarkdown,
-    ...exactParts(tags),
+    ...exactParts(tags, content),
     sourceUrl: normalizeSourceUrl(tags.find(t => t[0] === 'r')?.[1] || '') || undefined,
     address: identifier && parseCoordinate(address) ? address : undefined,
     createdAt: timestamp,

@@ -143,7 +143,10 @@ const draft = (extra: Partial<RecipeDraft> = {}): RecipeDraft => ({
 });
 
 describe('a synced draft', () => {
-  const sync = async (d: RecipeDraft, change = (_: { tags: string[][] }) => {}) => {
+  const sync = async (
+    d: RecipeDraft,
+    change = (_: { content: string; tags: string[][] }) => {}
+  ) => {
     const event = JSON.parse(await encryptDraftContent(d, 'a'.repeat(64)));
     change(event);
     return parseRecipeToDraft(event, d.id);
@@ -156,6 +159,29 @@ describe('a synced draft', () => {
       otherSections: [{ after: 'Directions' as const, text: NOTES }]
     };
     expect(await sync(draft(parts))).toMatchObject({ ...parts, directions: ['Bake.'] });
+  });
+
+  it("with its text changed by another app shows that app's version", async () => {
+    const otherSections = [{ after: 'Directions' as const, text: NOTES }];
+    const mine = draft({
+      chefsnotes: 'Old.',
+      additionalMarkdown: '## Link\n\nOld.',
+      otherSections
+    });
+    for (const [from, to, chefsnotes, additionalMarkdown] of [
+      ["## Chef's Notes\nOld.", "## Chef's Notes\nNew.", 'New.', '## Link\n\nOld.'],
+      ["## Chef's Notes\nOld.\n", '', '', '## Link\n\nOld.'],
+      ['## Link\n\nOld.', '## Link\n\nNew.', 'Old.', '## Link\n\nNew.']
+    ]) {
+      const r = await sync(mine, (e) => {
+        expect(e.content).toContain(from);
+        e.content = e.content.replace(from, to);
+      });
+      expect(r.chefsnotes).toBe(chefsnotes);
+      expect(r.additionalMarkdown.replace(/\n+/g, '\n\n')).toBe(additionalMarkdown);
+      // The text never had these, so no other app can have changed them.
+      expect(r.otherSections).toEqual(otherSections);
+    }
   });
 
   it('from an older version or another app is read as before', async () => {
