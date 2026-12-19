@@ -59,6 +59,7 @@ async function device() {
     ws.onMessage(async (raw) => {
       const [type, body, ...filters] = JSON.parse(String(raw));
       if (type === 'REQ') {
+        if (filters.some((f) => f.kinds?.includes(31234))) d.asked = (d.asked ?? 0) + 1;
         if (d.slow && filters.some((f) => f.kinds?.includes(31234)))
           await new Promise((resolve) => setTimeout(resolve, d.slow));
         for (const e of d.uploads)
@@ -525,6 +526,34 @@ for (const kind of ['recipe', 'article'])
       await page.getByText(KINDS[kind].empty).waitFor();
       await page.waitForTimeout(6000);
       if (await shown.count()) throw new Error('it came back after a reload');
+    }
+  ]);
+for (const kind of ['recipe', 'article'])
+  steps.push([
+    `${kind}: a relay that missed the deletion doesn't bring it back after a reload`,
+    async (d) => {
+      const { page } = d;
+      await openAs(d, alice, '/feed');
+      await KINDS[kind].write(d, 'Alice secret');
+      await until(() => uploaded(d, alice).some((t) => t.includes('Alice secret')), 'an upload');
+      await openAs(d, alice, KINDS[kind].path(alice));
+      const shown = page.getByText('Alice secret').first();
+      await shown.waitFor();
+      if (kind === 'recipe') page.on('dialog', (dialog) => dialog.accept());
+      await page.getByTitle('Delete draft').first().click();
+      if (kind === 'article')
+        await page.getByRole('button', { name: 'Delete', exact: true }).click();
+      await shown.waitFor({ state: 'detached' });
+      await until(() => d.uploads.some((e) => e.content === ''), 'the deletion reaching a relay');
+      await page.waitForTimeout(1000);
+      // Only relays that never got the deletion answer from now on.
+      d.uploads = d.uploads.filter((e) => e.content);
+      d.asked = 0;
+      await openAs(d, alice, KINDS[kind].path(alice));
+      await page.getByText(KINDS[kind].empty).waitFor();
+      await until(() => d.asked, 'the relays being asked for drafts');
+      await page.waitForTimeout(6000);
+      if (await shown.count()) throw new Error('it came back');
     }
   ]);
 const only = process.env.ONLY;
