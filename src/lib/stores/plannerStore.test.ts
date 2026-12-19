@@ -19,7 +19,8 @@ vi.mock('$lib/services/plannerService', () => ({
 
 import { userPublickey } from '$lib/nostr';
 import * as plannerService from '$lib/services/plannerService';
-import { plannerStore } from './plannerStore';
+import { registerMealPlanGrocerySync } from '$lib/grocery/hooks';
+import { plannerCurrentWeekStale, plannerStore } from './plannerStore';
 
 const mockPubkey = userPublickey as unknown as ReturnType<typeof writable<string>>;
 const fetchMealPlans = vi.mocked(plannerService.fetchMealPlans);
@@ -330,5 +331,129 @@ describe('applyGeneratedPlan', () => {
         'fill-empty'
       )
     ).toBe(false);
+  });
+});
+
+// A save replaces the whole week, so a week that didn't load must never look empty.
+describe('a week that did not load', () => {
+  const TACOS = { type: 'text' as const, text: 'Tacos' };
+  const SOUP = { mon: { slots: { dinner: { type: 'text' as const, text: 'Soup' } } } };
+  const loaded = (weekId: string, created_at = 100) =>
+    okResult(weekId, {
+      plan: { ...createEmptyMealPlan(weekId), days: SOUP },
+      event: { created_at }
+    });
+  const unavailable = (...weekIds: string[]) =>
+    new Map(weekIds.map((weekId) => [weekId, { status: 'unavailable', weekId }]));
+  const week = (weekId: string) => get(plannerStore).weeks[weekId] as any;
+  const sync = vi.fn();
+
+  beforeEach(() => {
+    sync.mockReset();
+    registerMealPlanGrocerySync(sync);
+  });
+  afterEach(() => registerMealPlanGrocerySync(null));
+
+  const failures: [string, () => Promise<any>][] = [
+    ['a timeout', async () => unavailable(W28, W29, W30)],
+    ['an error', async () => Promise.reject(new Error('relay down'))]
+  ];
+  for (const [what, fail] of failures) {
+    it(`after ${what}, nothing can edit, save, delete or sync it, until Retry works`, async () => {
+      fetchMealPlans.mockImplementationOnce(fail);
+      await plannerStore.goToWeek(W29);
+      expect(week(W29)).toEqual({ status: 'load-failed' });
+
+      const meal = { day: 'mon' as const, slot: 'dinner' as const, a: '30023:a:b', title: 'T' };
+      expect(plannerStore.setSlot(W29, 'mon', 'dinner', TACOS)).toBe(false);
+      expect(plannerStore.clearSlot(W29, 'mon', 'dinner')).toBe(false);
+      expect(plannerStore.setDayNotes(W29, 'mon', 'x')).toBe(false);
+      expect(plannerStore.setWeekNotes(W29, 'x')).toBe(false);
+      expect(plannerStore.applyGeneratedPlan(W29, [meal], 'replace-selected')).toBe(false);
+      await plannerStore.deleteWeek(W29);
+      await plannerStore.saveNow();
+      await vi.advanceTimersByTimeAsync(3000);
+      expect(saveMealPlan).not.toHaveBeenCalled();
+      expect(deleteMealPlan).not.toHaveBeenCalled();
+      expect(sync).not.toHaveBeenCalled();
+
+      fetchMealPlans.mockResolvedValue(new Map([[W29, loaded(W29)]]) as any);
+      await plannerStore.refresh();
+      expect(plannerStore.setSlot(W29, 'tue', 'dinner', TACOS)).toBe(true);
+      await plannerStore.saveNow();
+      expect(saveMealPlan.mock.calls[0][0].days).toEqual({
+        ...SOUP,
+        tue: { slots: { dinner: TACOS } }
+      });
+    });
+
+    it(`a refresh that ends in ${what} keeps the week on screen`, async () => {
+      fetchMealPlans.mockResolvedValueOnce(new Map([[W29, loaded(W29)]]) as any);
+      await plannerStore.goToWeek(W29);
+      fetchMealPlans.mockImplementationOnce(fail);
+      await plannerStore.refresh();
+      expect(week(W29).plan.days).toEqual(SOUP);
+      expect(get(plannerCurrentWeekStale)).toBe(true);
+      await plannerStore.refresh();
+      expect(get(plannerCurrentWeekStale)).toBe(false);
+    });
+  }
+
+  it('when only some weeks come back, only those can be edited', async () => {
+    fetchMealPlans.mockResolvedValueOnce(
+      new Map<string, any>([[W29, loaded(W29)], ...unavailable(W28, W30)])
+    );
+    await plannerStore.goToWeek(W29);
+    expect([W28, W29, W30].map((w) => week(w).status)).toEqual([
+      'load-failed',
+      'ok',
+      'load-failed'
+    ]);
+    expect(plannerStore.setSlot(W30, 'mon', 'dinner', TACOS)).toBe(false);
+    expect(plannerStore.setSlot(W29, 'tue', 'dinner', TACOS)).toBe(true);
+
+    // Going to a week that didn't load tries it again.
+    fetchMealPlans.mockClear();
+    await plannerStore.goToWeek(W30);
+    expect(fetchMealPlans.mock.calls[0][0]).toEqual([W30, W31]);
+    expect(week(W30).status).toBe('ok');
+  });
+
+  it('an older answer, or none, does not replace a newer week on screen', async () => {
+    fetchMealPlans.mockResolvedValueOnce(new Map([[W29, loaded(W29, 200)]]) as any);
+    await plannerStore.goToWeek(W29);
+    for (const answer of [
+      new Map(),
+      new Map([[W29, okResult(W29, { event: { created_at: 1 } })]])
+    ]) {
+      fetchMealPlans.mockResolvedValueOnce(answer as any);
+      await plannerStore.refresh();
+      expect(week(W29).plan.days).toEqual(SOUP);
+    }
+  });
+
+  it('an edit made during a refresh is not undone by it', async () => {
+    fetchMealPlans.mockResolvedValueOnce(new Map([[W29, loaded(W29)]]) as any);
+    await plannerStore.goToWeek(W29);
+    let answer!: (v: any) => void;
+    fetchMealPlans.mockReturnValueOnce(new Promise((resolve) => (answer = resolve)));
+    const refresh = plannerStore.refresh();
+    await vi.advanceTimersByTimeAsync(0);
+    plannerStore.setSlot(W29, 'tue', 'dinner', TACOS);
+    answer(new Map([[W29, loaded(W29)]]));
+    await refresh;
+    await plannerStore.saveNow();
+    expect(saveMealPlan.mock.calls[0][0].days.tue.slots.dinner).toEqual(TACOS);
+  });
+
+  it('switching accounts clears the weeks and drops a load under way', async () => {
+    plannerStore.init();
+    let answer!: (v: any) => void;
+    fetchMealPlans.mockReturnValueOnce(new Promise((resolve) => (answer = resolve)));
+    const load = plannerStore.goToWeek(W29);
+    mockPubkey.set('b'.repeat(64));
+    answer(new Map([[W29, loaded(W29)]]));
+    await load;
+    expect(get(plannerStore).weeks).toEqual({});
   });
 });

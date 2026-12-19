@@ -97,7 +97,9 @@ export async function generateWeekGrocerySnapshot(
 
   await plannerStore.ensureWeek(weekId);
   const week = get(plannerStore).weeks[weekId];
-  if (!week || week.status !== 'ok') return null;
+  // Never build a list from a week that didn't load: it isn't an empty week.
+  if (!week || week.status === 'load-failed') throw new Error('Meal plan not loaded');
+  if (week.status !== 'ok') return null;
 
   const collected = collectWeekRecipeOccurrences(week.plan);
   const linesByATag = await loadRecipeLinesByATag(collected.aTags);

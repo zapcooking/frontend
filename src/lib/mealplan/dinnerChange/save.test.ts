@@ -930,10 +930,8 @@ describe('saving', () => {
     };
     expect((await go(review)).status).toBe('account-changed');
     expect(relay.published).toHaveLength(1); // the dinner only
-    const week = get(plannerStore).weeks[WEEK];
-    expect(week.status === 'ok' && week.plan.days.tue!.slots!.dinner).toEqual(
-      plan().days.tue.slots.dinner
-    );
+    // Nothing of the last account's is shown to this one.
+    expect(get(plannerStore).weeks).toEqual({});
   });
 });
 

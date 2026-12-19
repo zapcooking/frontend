@@ -18,6 +18,8 @@
     plannerStore,
     plannerCurrentWeekId,
     plannerCurrentWeek,
+    plannerCurrentWeekStale,
+    plannerLoading,
     plannerSaving,
     plannerError
   } from '$lib/stores/plannerStore';
@@ -62,6 +64,7 @@
   import CaretLeftIcon from 'phosphor-svelte/lib/CaretLeft';
   import CaretRightIcon from 'phosphor-svelte/lib/CaretRight';
   import CalendarBlankIcon from 'phosphor-svelte/lib/CalendarBlank';
+  import CloudSlashIcon from 'phosphor-svelte/lib/CloudSlash';
   import LockIcon from 'phosphor-svelte/lib/Lock';
   import PlusIcon from 'phosphor-svelte/lib/Plus';
   import NotePencilIcon from 'phosphor-svelte/lib/NotePencil';
@@ -343,6 +346,7 @@
   $: weekPlan = weekState?.status === 'ok' ? weekState.plan : null;
   $: isReadOnly = weekState?.status === 'ok' && weekState.readOnly;
   $: isDecryptFailed = weekState?.status === 'decrypt-failed';
+  $: isLoadFailed = weekState?.status === 'load-failed';
   $: isViewingCurrentWeek = $plannerCurrentWeekId === currentWeekId();
   $: monday = weekState ? mondayOfWeek($plannerCurrentWeekId) : null;
 
@@ -521,6 +525,25 @@
           ></div>
         {/each}
       </div>
+    {:else if isLoadFailed}
+      <!-- Didn't load: NEVER rendered as an empty week -->
+      <div
+        class="flex flex-col items-center justify-center py-16 px-4 text-center"
+        role="alert"
+      >
+        <div
+          class="w-20 h-20 rounded-full bg-gradient-to-br from-primary/10 to-primary/10 dark:from-primary/30 dark:to-primary/30 flex items-center justify-center mb-4"
+        >
+          <CloudSlashIcon size={40} weight="regular" class="text-primary" />
+        </div>
+        <h2 class="text-xl font-semibold mb-2" style="color: var(--color-text-primary)">
+          Couldn't load this week's plan
+        </h2>
+        <p class="text-caption max-w-md mb-6">Check your connection and try again.</p>
+        <Button on:click={handleRefresh} disabled={$plannerLoading}>
+          {$plannerLoading ? 'Loading…' : 'Retry'}
+        </Button>
+      </div>
     {:else if isDecryptFailed}
       <!-- Decrypt failed: NEVER rendered as an empty week -->
       <div class="flex flex-col items-center justify-center py-16 px-4 text-center">
@@ -538,6 +561,20 @@
         <Button on:click={handleRefresh}>Retry</Button>
       </div>
     {:else}
+      {#if $plannerCurrentWeekStale}
+        <div
+          role="alert"
+          class="flex flex-wrap items-center justify-between gap-3 px-4 py-3 rounded-xl bg-red-500/10 border border-red-500/30"
+        >
+          <p class="text-sm flex-1 min-w-[12rem]" style="color: var(--color-text-primary)">
+            This week couldn't be refreshed. It may be out of date.
+          </p>
+          <Button on:click={handleRefresh} disabled={$plannerLoading}>
+            {$plannerLoading ? 'Loading…' : 'Retry'}
+          </Button>
+        </div>
+      {/if}
+
       {#if isReadOnly}
         <div
           class="flex items-center gap-2 px-4 py-3 rounded-xl text-sm"
@@ -806,12 +843,13 @@
 {/if}
 
 <CheffyPlanModal
-  bind:open={cheffyPlanOpen}
+  open={cheffyPlanOpen && !!weekPlan}
   weekId={$plannerCurrentWeekId}
   occupiedSlots={cheffyOccupiedSlots}
   readOnly={isReadOnly}
   {initialPrioritizePantry}
   on:close={() => {
+    cheffyPlanOpen = false;
     initialPrioritizePantry = false;
   }}
 />

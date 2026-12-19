@@ -224,6 +224,10 @@
       const pk = get(userPublickey);
       if (!n || !pk) throw new Error('Sign in to draft dinners.');
       await plannerStore.goToWeek(settings.weekId);
+      const loadedWeek = get(plannerStore).weeks[settings.weekId];
+      if (!loadedWeek || loadedWeek.status === 'load-failed') {
+        throw new Error('That week couldn’t be loaded. Check your connection and try again.');
+      }
       if (weekReadOnly(settings.weekId)) {
         throw new Error('That week can’t be edited here, so no draft was made.');
       }
