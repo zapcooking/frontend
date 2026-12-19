@@ -196,6 +196,20 @@ await Promise.all([
     const [first, second] = t.events.map((e) => e.created_at);
     check(second > first, 'the second save is not dated after the first');
   }),
+  step('several changes while the signer waits: the last one is asked for once', async (t) => {
+    await t.open();
+    t.held = true;
+    await t.lunch('Tacos');
+    await t.until('the signer was not asked', () => t.asked === 1);
+    await t.lunch('Soup');
+    await t.page.waitForTimeout(2500);
+    await t.lunch('Curry');
+    t.approve();
+    await t.until('the last change was lost', () => t.lunches().includes('Curry'));
+    await t.page.waitForTimeout(3000);
+    check(t.lunches().join() === 'Tacos,Curry', `saved: ${t.lunches()}`);
+    check(t.asked === 2, `the signer was asked ${t.asked} times`);
+  }),
   step('a declined save keeps asking, and the signer is not asked again', async (t) => {
     await t.open();
     t.refuse = true;
