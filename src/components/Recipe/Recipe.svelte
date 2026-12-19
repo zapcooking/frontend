@@ -94,6 +94,8 @@
   import { membershipStatusMap, queueMembershipLookup, type MembershipStatus } from '$lib/stores/membershipStatus';
   import { resolveVanityShareUrl } from '$lib/vanityUrl';
   import ReportArticleModal from '../reads/ReportArticleModal.svelte';
+  import MediaLightbox from '../MediaLightbox.svelte';
+  import { proseImageLightbox, proseImageUrls } from '$lib/proseImageLightbox';
   import { extractIngredientItems, withoutIngredientsSection } from '$lib/recipe/sections';
   import BroadcastIcon from 'phosphor-svelte/lib/Broadcast';
   import { goLiveAccess, LIVE_MEMBERSHIP_PATH } from '$lib/live/config';
@@ -571,82 +573,24 @@
     }
   }
 
-  // Image modal state
+  // Image lightbox: the same MediaLightbox posts use. Cover images and
+  // images in the body share one gallery, so swiping from a body image
+  // can reach the cover and back.
   let imageModalOpen = false;
-  let selectedImageUrl = '';
-  let selectedEventImages: string[] = [];
+  let lightboxImages: { url: string; alt: string }[] = [];
   let selectedImageIndex = 0;
+  let articleEl: HTMLElement;
 
-  // Touch handling for swipe
-  let touchStartX = 0;
-  let touchEndX = 0;
-
-  // Image modal functions
-  function openImageModal(imageUrl: string, allImages: string[], index: number) {
-    selectedImageUrl = imageUrl;
-    selectedEventImages = allImages;
-    selectedImageIndex = index;
+  function openImageModal(imageUrl: string) {
+    const body = articleEl ? proseImageUrls(articleEl) : [];
+    const urls = [...new Set([...uniqueImages.map((img) => img[1]), ...body, imageUrl])];
+    lightboxImages = urls.map((url) => ({ url, alt: imageAltByUrl.get(url) || '' }));
+    selectedImageIndex = Math.max(0, urls.indexOf(imageUrl));
     imageModalOpen = true;
   }
 
   function closeImageModal() {
     imageModalOpen = false;
-    selectedImageUrl = '';
-    selectedEventImages = [];
-    selectedImageIndex = 0;
-  }
-
-  function nextModalImage() {
-    if (selectedEventImages.length === 0) return;
-    selectedImageIndex = (selectedImageIndex + 1) % selectedEventImages.length;
-    selectedImageUrl = selectedEventImages[selectedImageIndex];
-  }
-
-  function prevModalImage() {
-    if (selectedEventImages.length === 0) return;
-    selectedImageIndex =
-      selectedImageIndex === 0 ? selectedEventImages.length - 1 : selectedImageIndex - 1;
-    selectedImageUrl = selectedEventImages[selectedImageIndex];
-  }
-
-  function handleImageModalKeydown(e: KeyboardEvent) {
-    if (!imageModalOpen) return;
-
-    if (e.key === 'Escape') {
-      e.preventDefault();
-      closeImageModal();
-    } else if (e.key === 'ArrowLeft') {
-      e.preventDefault();
-      prevModalImage();
-    } else if (e.key === 'ArrowRight') {
-      e.preventDefault();
-      nextModalImage();
-    }
-  }
-
-  // Touch swipe handling
-  function handleTouchStart(e: TouchEvent) {
-    touchStartX = e.changedTouches[0].screenX;
-  }
-
-  function handleTouchEnd(e: TouchEvent) {
-    touchEndX = e.changedTouches[0].screenX;
-    handleSwipe();
-  }
-
-  function handleSwipe() {
-    const swipeThreshold = 50; // Minimum distance for swipe
-    const diff = touchStartX - touchEndX;
-
-    if (Math.abs(diff) < swipeThreshold) return;
-
-    if (diff > 0) {
-      // Swiped left -> next image
-      nextModalImage();
-    } else {
-      // Swiped right -> previous image
-      prevModalImage();
-    }
   }
 
   /*const firstTag = recipeTags.find(
@@ -783,8 +727,6 @@
     : '';
 </script>
 
-<svelte:window on:keydown={handleImageModalKeydown} />
-
 <ZapModal bind:open={zapModal} {event} on:zap-complete={handleZapComplete} />
 
 <ShareModal
@@ -852,7 +794,7 @@
 <!-- No mx-auto: the reading column is left-anchored at the same content
      margin as the feed on desktop (the layout's px-4/lg:pl-[26px]), which
      centering here used to break. -->
-<article class="max-w-[760px]">
+<article class="max-w-[760px]" bind:this={articleEl}>
   {#if event}
     <div class="flex flex-col gap-6">
       <div class="flex flex-col gap-4">
@@ -904,12 +846,7 @@
                 class="recipe-carousel-slide relative flex-shrink-0 w-full min-w-full snap-center flex items-center justify-center"
               >
                 <button
-                  on:click={() =>
-                    openImageModal(
-                      image[1],
-                      uniqueImages.map((img) => img[1]),
-                      i
-                    )}
+                  on:click={() => openImageModal(image[1])}
                   class="block w-full cursor-pointer rounded-3xl overflow-hidden focus:outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-offset-2"
                   type="button"
                   aria-label={imageAltByUrl.get(image[1]) || `View ${isActualRecipe ? 'recipe' : 'article'} image ${i + 1}`}
@@ -1307,7 +1244,7 @@
 
       <!-- Content before Directions -->
       {#if markdownBeforeDirections}
-        <div class="prose">
+        <div class="prose" use:proseImageLightbox={openImageModal}>
           {#if $translateOption.lang}
             {#await translate($translateOption, parsedBeforeDirections)}
               ...
@@ -1368,7 +1305,7 @@
 
       <!-- Content after Directions -->
       {#if markdownAfterDirections}
-        <div class="prose">
+        <div class="prose" use:proseImageLightbox={openImageModal}>
           {#if $translateOption.lang}
             {#await translate($translateOption, parsedAfterDirections)}
               ...
@@ -1409,105 +1346,13 @@
       {/key}
     </div>
 
-    <!-- Image Lightbox Modal -->
     {#if imageModalOpen}
-      <div
-        class="fixed inset-0 z-50 flex items-center justify-center bg-black bg-opacity-90 p-4"
-        on:click={closeImageModal}
-        on:touchstart={handleTouchStart}
-        on:touchend={handleTouchEnd}
-        role="dialog"
-        aria-modal="true"
-      >
-        <!-- Modal Container -->
-        <div
-          class="relative bg-black rounded-lg max-w-6xl max-h-[95vh] w-full overflow-hidden"
-          on:click|stopPropagation
-        >
-          <!-- Close button -->
-          <button
-            class="absolute top-4 right-4 bg-white/90 hover:bg-white text-gray-800 rounded-full p-2 shadow-md transition z-20"
-            on:click={closeImageModal}
-            aria-label="Close image"
-          >
-            <svg class="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-              <path
-                stroke-linecap="round"
-                stroke-linejoin="round"
-                stroke-width="2"
-                d="M6 18L18 6M6 6l12 12"
-              />
-            </svg>
-          </button>
-
-          <!-- Image counter (if multiple images) -->
-          {#if selectedEventImages.length > 1}
-            <div
-              class="absolute top-4 left-4 bg-black/70 text-white text-sm px-4 py-2 rounded-full z-20"
-            >
-              {selectedImageIndex + 1} / {selectedEventImages.length}
-            </div>
-          {/if}
-
-          <!-- Navigation buttons (if multiple images) - Desktop -->
-          {#if selectedEventImages.length > 1}
-            <button
-              on:click|stopPropagation={prevModalImage}
-              class="hidden md:flex absolute left-4 top-1/2 -translate-y-1/2 bg-white/90 hover:bg-white text-gray-800 rounded-full p-3 shadow-md transition z-20 items-center justify-center"
-              aria-label="Previous image"
-            >
-              <svg class="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                <path
-                  stroke-linecap="round"
-                  stroke-linejoin="round"
-                  stroke-width="2"
-                  d="M15 19l-7-7 7-7"
-                />
-              </svg>
-            </button>
-
-            <button
-              on:click|stopPropagation={nextModalImage}
-              class="hidden md:flex absolute right-4 top-1/2 -translate-y-1/2 bg-white/90 hover:bg-white text-gray-800 rounded-full p-3 shadow-md transition z-20 items-center justify-center"
-              aria-label="Next image"
-            >
-              <svg class="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                <path
-                  stroke-linecap="round"
-                  stroke-linejoin="round"
-                  stroke-width="2"
-                  d="M9 5l7 7-7 7"
-                />
-              </svg>
-            </button>
-          {/if}
-
-          <!-- Swipe indicator for mobile -->
-          {#if selectedEventImages.length > 1}
-            <div
-              class="md:hidden absolute bottom-4 left-1/2 -translate-x-1/2 bg-black/70 text-white text-xs px-4 py-2 rounded-full z-20"
-            >
-              Swipe to navigate
-            </div>
-          {/if}
-
-          <!-- Image -->
-          <img
-            src={selectedImageUrl}
-            alt={imageAltByUrl.get(selectedImageUrl) || `${isActualRecipe ? 'Recipe' : 'Article'} image ${selectedImageIndex + 1}`}
-            class="w-full h-auto max-h-[95vh] object-contain"
-          />
-          {#if imageAltByUrl.get(selectedImageUrl)}
-            <!-- Visible alt text caption (matches the feed lightbox) -->
-            <p
-              role="note"
-              class="absolute bottom-4 left-1/2 -translate-x-1/2 z-20 max-h-[30%] overflow-y-auto w-[min(640px,calc(100%-2rem))] bg-black/70 text-white text-sm leading-snug text-center rounded-xl px-3.5 py-2 whitespace-pre-wrap break-words"
-            >
-              {imageAltByUrl.get(selectedImageUrl)}
-            </p>
-          {/if}
-        </div>
-      </div>
+      <MediaLightbox
+        images={lightboxImages}
+        bind:index={selectedImageIndex}
+        onClose={closeImageModal}
+        ariaLabel={isActualRecipe ? 'Recipe images' : 'Article images'}
+      />
     {/if}
   {:else}
     Loading...
