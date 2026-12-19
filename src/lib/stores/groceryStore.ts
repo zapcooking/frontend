@@ -553,6 +553,13 @@ function createGroceryStore() {
       const ids = [...new Set((retry?.confirmed.ids ?? listIds).filter(Boolean))];
       if (!ids.length) return { deleted: true };
       const pubkey = get(userPublickey);
+      const onScreen = (id: string) => get({ subscribe }).lists.find((list) => list.id === id);
+      // Copied before any waiting, when a load could bring in versions the cook hasn't seen.
+      const confirmed: ConfirmedDelete = retry?.confirmed ?? {
+        ids,
+        versions: new Map([...shown].filter(([id]) => ids.includes(id))),
+        titles: new Map(ids.map((id) => [id, onScreen(id)?.title ?? '']))
+      };
 
       // An edit waiting to be saved would bring a list back. One being saved is waited for.
       const waiting = ids.filter((id) => saveTimers.has(id));
@@ -562,12 +569,9 @@ function createGroceryStore() {
       }
       await Promise.all(ids.map((id) => tracker.settle(id, async () => {})));
 
+      // The name to look for now, or the one the cook chose if it's no longer there.
       const title = (id: string) =>
-        get({ subscribe }).lists.find((list) => list.id === id)?.title || 'Grocery List';
-      const confirmed = retry?.confirmed ?? {
-        ids,
-        versions: new Map([...shown].filter(([id]) => ids.includes(id)))
-      };
+        (onScreen(id)?.title ?? confirmed.titles.get(id)) || 'Grocery List';
       const stop = (stopped: DeleteStopped): DeleteResult => {
         if (get(userPublickey) === pubkey) waiting.forEach(scheduleSave);
         return { deleted: false, stopped, confirmed };
@@ -583,17 +587,16 @@ function createGroceryStore() {
       // So an edit that's still here can't be saved over it.
       for (const [id, at] of found.locked) locked.set(id, at);
       if (found.newer.length || found.locked.size) {
-        const stopped: DeleteStopped = {
-          why: 'lists',
-          newer: found.newer.map(title),
-          locked: [...found.locked.keys()].map(title)
-        };
         // Put the latest version on screen. A load already under way may have missed it.
         if (found.newer.length) {
           await loading;
           await this.load();
         }
-        return stop(stopped);
+        return stop({
+          why: 'lists',
+          newer: found.newer.map(title),
+          locked: [...found.locked.keys()].map(title)
+        });
       }
 
       let deletion;

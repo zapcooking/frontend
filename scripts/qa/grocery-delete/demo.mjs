@@ -186,8 +186,8 @@ await Promise.all([
   step('changed somewhere else', async ({ page, relays, shot }) => {
     relays.put(list('party', 'Big party', T0 + 100, 'Cake'));
     await deleteTwo(page);
-    await shows(page, '“Party” was changed somewhere else.');
-    await shows(page, 'Big party');
+    await shows(page, '“Big party” was changed somewhere else.');
+    await page.getByRole('button', { name: 'Deselect Big party' }).waitFor();
     await nothingDeleted(page, relays);
     await noRetry(page);
     await shot();
@@ -212,8 +212,8 @@ await Promise.all([
     await shot();
     relays.locked.clear();
     await tryAgain(page);
-    await shows(page, '“Weekly shop” was changed somewhere else.');
-    await shows(page, 'Big shop');
+    await shows(page, '“Big shop” was changed somewhere else.');
+    await page.getByRole('button', { name: 'Deselect Big shop' }).waitFor();
     await nothingDeleted(page, relays);
     await noRetry(page);
   }),

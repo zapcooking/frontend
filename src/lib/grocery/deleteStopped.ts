@@ -11,6 +11,8 @@ export interface ListVersion {
 export interface ConfirmedDelete {
   ids: readonly string[];
   versions: ReadonlyMap<string, ListVersion>;
+  /** What each list was called then. */
+  titles: ReadonlyMap<string, string>;
 }
 
 /** Why nothing was deleted, or may not have been. The arrays hold titles. */

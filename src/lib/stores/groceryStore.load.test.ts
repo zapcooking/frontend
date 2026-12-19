@@ -815,7 +815,8 @@ describe('deleting lists', () => {
   it('one was changed somewhere else: deletes none, and shows the latest', async () => {
     const [relay] = await signInWithLists();
     relay.events.push(party(T0 + 100, 'Big party'));
-    expect(await stopped()).toEqual({ why: 'lists', newer: ['Party'], locked: [] });
+    // The name now on screen, so the cook can find it.
+    expect(await stopped()).toEqual({ why: 'lists', newer: ['Big party'], locked: [] });
     expect(deletions(relay)).toEqual([]);
     expect(ids()).toEqual(['party', 'shop']);
     expect(state().lists[0].title).toBe('Big party');
@@ -830,7 +831,7 @@ describe('deleting lists', () => {
     let other = party(T0, 'Other 0');
     for (let i = 1; other.id >= here.id; i++) other = party(T0, `Other ${i}`);
     relay.events = [relay.events[1], other];
-    expect(await stopped(['party'])).toMatchObject({ newer: ['Party'] });
+    expect(await stopped(['party'])).toMatchObject({ newer: [JSON.parse(other.content).title] });
   });
 
   it('an older version on a slow relay changes nothing', async () => {
@@ -852,14 +853,38 @@ describe('deleting lists', () => {
     expect(await stopped([], tap)).toMatchObject({ locked: ['Party'] });
     expect(h.decrypts.map((call: (typeof h.decrypts)[number]) => call[1]?.again)).toEqual([tap]);
     relay.events = [party(T0 + 100, 'Big party'), shop(T0 + 50)];
-    expect(await stopped([], askAgain())).toMatchObject({ newer: ['Party'], locked: [] });
+    expect(await stopped([], askAgain())).toMatchObject({ newer: ['Big party'], locked: [] });
     expect(deletions(relay)).toEqual([]);
   });
 
   it('two reasons at once', async () => {
     const [relay] = await signInWithLists();
     relay.events.push(lockedParty(T0 + 100), shop(T0 + 100, 'Shop'));
-    expect(await stopped()).toEqual({ why: 'lists', newer: ['Weekly shop'], locked: ['Party'] });
+    expect(await stopped()).toEqual({ why: 'lists', newer: ['Shop'], locked: ['Party'] });
+  });
+
+  it('one no longer on screen keeps the name it had when it was chosen', async () => {
+    const [relay] = await signInWithLists();
+    relay.events.push(party(T0 + 100, 'Big party'));
+    const load = groceryStore.load.bind(groceryStore);
+    vi.spyOn(groceryStore, 'load').mockImplementationOnce(async () => {
+      // Deleted on the other device, just after the check.
+      relay.events = [shop(T0 + 50)];
+      await load();
+    });
+    expect(await stopped()).toMatchObject({ newer: ['Party'] });
+    expect(ids()).toEqual(['shop']);
+  });
+
+  it('the same after Try again', async () => {
+    const [relay] = await signInWithLists();
+    relay.events.push(lockedParty(T0 + 100));
+    await stopped();
+    relay.events = [shop(T0 + 50)];
+    await groceryStore.load();
+    expect(ids()).toEqual(['shop']);
+    relay.events.push(lockedParty(T0 + 100));
+    expect(await stopped([], askAgain())).toMatchObject({ locked: ['Party'] });
   });
 
   it('Try again deletes only what was confirmed, even if a newer one is on screen by then', async () => {
@@ -995,6 +1020,29 @@ describe('deleting lists', () => {
     expect(deletions(relay)[0].created_at).toBe(own.created_at);
   });
 
+  it('a newer version loaded while a save waits for the signer has not been confirmed', async () => {
+    const [relay] = await signInWithLists();
+    const sign = client.signer!.sign.bind(client.signer);
+    let approve!: () => void;
+    const approved = new Promise<void>((resolve) => (approve = resolve));
+    vi.spyOn(client.signer!, 'sign').mockImplementationOnce(
+      async (event: Parameters<typeof sign>[0]) => {
+        await approved;
+        return sign(event);
+      }
+    );
+    groceryStore.updateList('party', { notes: 'mine' });
+    const saving = groceryStore.saveNow();
+    const deleting = stopped();
+    relay.events.push(shop(T0 + 100, 'Big shop'));
+    await groceryStore.load();
+    expect(state().lists.map((l: { title: string }) => l.title)).toContain('Big shop');
+    approve();
+    await saving;
+    expect(await deleting).toEqual({ why: 'lists', newer: ['Big shop'], locked: [] });
+    expect(deletions(relay)).toEqual([]);
+  });
+
   it('an older save of someone else, after one of ours, is not newer', async () => {
     const [relay] = await signInWithLists();
     groceryStore.updateList('party', { notes: 'mine' });
@@ -1031,7 +1079,7 @@ describe('deleting lists', () => {
       await new Promise((resolve) => setTimeout(resolve, 100));
       relay.slow = false;
       relay.events.push(party(T0 + 100, 'Big party'));
-      expect(await stopped(['party'])).toMatchObject({ newer: ['Party'] });
+      expect(await stopped(['party'])).toMatchObject({ newer: ['Big party'] });
       expect(state().lists.map((l: { title: string }) => l.title)).toContain('Big party');
       await loading;
     } finally {
