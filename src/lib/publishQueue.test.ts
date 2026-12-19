@@ -12,9 +12,13 @@ const h = vi.hoisted(() => {
     ndk: null as any,
     swap: null as any,
     connect: async () => {},
+    /** False while the stored sign-in is still being restored. */
+    isAuthenticated: true,
     /** Records in the fake IndexedDB. */
     records: new Map<string, any>(),
-    online: [] as Array<() => void>,
+    isOnline: true,
+    onConnect: [] as Array<() => void>,
+    onDisconnect: [] as Array<() => void>,
     user: {
       forgetSubscribers: () => subs.clear(),
       set(v: string) {
@@ -42,19 +46,24 @@ vi.mock('$lib/nostr', () => ({
   ensureNdkConnected: () => h.connect(),
   PANTRY_RELAY_URL: 'wss://pantry.example'
 }));
-vi.mock('$lib/authManager', () => ({
-  getAuthManager: () => ({
+vi.mock('$lib/authManager', () => {
+  const manager = {
     ensureNip46SignerReady: async () => true,
-    getSignerSwap: () => h.swap
-  })
-}));
+    getSignerSwap: () => h.swap,
+    getState: () => ({ isAuthenticated: h.isAuthenticated }),
+    // A prompt the cook ignores: nothing may wait for this.
+    whenRestored: () => new Promise<void>(() => {})
+  };
+  return { getAuthManager: () => manager, whenAuthManagerCreated: async () => manager };
+});
 vi.mock('$lib/nip65Routing', () => ({
   unionInboxRelayUrls: async (_event: unknown, urls: string[]) => urls
 }));
 vi.mock('$lib/relayListCache', () => ({ normalizeRelayUrl: (u: string) => u }));
 vi.mock('$lib/connectionMonitor', () => ({
-  onConnect: (cb: () => void) => h.online.push(cb),
-  isCurrentlyOnline: () => true
+  onConnect: (cb: () => void) => h.onConnect.push(cb),
+  onDisconnect: (cb: () => void) => h.onDisconnect.push(cb),
+  isCurrentlyOnline: () => h.isOnline
 }));
 
 /** Just enough IndexedDB for the queue: one store, requests that answer later. */
@@ -169,9 +178,12 @@ beforeEach(async () => {
   vi.spyOn(console, 'error').mockImplementation(() => {});
   h.records.clear();
   h.user.forgetSubscribers();
-  h.online.length = 0;
+  h.isOnline = true;
+  h.onConnect.length = 0;
+  h.onDisconnect.length = 0;
   h.swap = null;
   h.connect = async () => {};
+  h.isAuthenticated = true;
   const debug: any = () => {};
   debug.extend = () => debug;
   h.ndk = {
@@ -192,11 +204,7 @@ beforeEach(async () => {
   vi.stubGlobal('window', {});
   vi.stubGlobal('indexedDB', fakeIndexedDb());
   signIn(alice, ALICE);
-  vi.resetModules();
-  queue = await import('./publishQueue');
-  // The queue loads these when it first publishes.
-  await Promise.all([import('$lib/nostr'), import('$lib/authManager')]);
-  await queue.publishQueue.ready();
+  await openTab();
 });
 
 afterEach(() => {
@@ -204,6 +212,32 @@ afterEach(() => {
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
 });
+
+/** Loads the queue as a new page would, with whatever is already stored. */
+async function openTab() {
+  vi.resetModules();
+  queue = await import('./publishQueue');
+  // The queue loads these when it first publishes.
+  await Promise.all([import('$lib/nostr'), import('$lib/authManager')]);
+  await queue.publishQueue.ready();
+}
+/** Closes the page: nothing it had scheduled or was listening for happens. */
+function closeTab() {
+  vi.clearAllTimers();
+  h.user.forgetSubscribers();
+  h.onConnect.length = 0;
+  h.onDisconnect.length = 0;
+}
+function goOffline() {
+  h.isOnline = false;
+  relaysWork = false;
+  h.onDisconnect.forEach((cb: () => void) => cb());
+}
+function comeBackOnline() {
+  h.isOnline = true;
+  relaysWork = true;
+  h.onConnect.forEach((cb: () => void) => cb());
+}
 
 async function queueAlicesPost(content = 'from Alice') {
   relaysWork = false;
@@ -244,7 +278,7 @@ describe('a post and its account', () => {
     // Emptying the queue failed: the database was locked.
     signIn(bob, BOB);
     await tick(120000);
-    h.online.forEach((cb: () => void) => cb());
+    h.onConnect.forEach((cb: () => void) => cb());
     await tick(120000);
     expect(sent).toEqual([]);
     expect(get(queue.publishQueueState).pending).toBe(0);
@@ -262,7 +296,7 @@ describe('a post and its account', () => {
     const [old] = stored();
     delete old.pubkey;
     h.records.set(old.id, old);
-    h.online.forEach((cb: () => void) => cb());
+    h.onConnect.forEach((cb: () => void) => cb());
     await tick(120000);
     expect(sent).toEqual([]);
     expect(stored()).toHaveLength(1);
@@ -409,4 +443,213 @@ it('an event already signed is published as it is', async () => {
   const { sig } = event;
   expect(await send(event)).toMatchObject({ success: true });
   expect(sent[0].sig).toBe(sig);
+});
+
+describe('going offline and coming back', () => {
+  it('a post written offline waits without using a try, then goes out once', async () => {
+    goOffline();
+    expect(await send(post('from Alice'))).toMatchObject({ success: false, queued: true });
+    await tick(600000);
+    expect(stored()).toMatchObject([{ retryCount: 0 }]);
+
+    comeBackOnline();
+    await tick(120000);
+    expect(contents()).toEqual(['from Alice']);
+    expect(sent[0].pubkey).toBe(ALICE);
+    expect(stored()).toEqual([]);
+  });
+
+  it('dropping during the first try: it does not count, even if already back', async () => {
+    const go = slowConnect();
+    relaysWork = false;
+    const result = queue.publishQueue.publishWithRetry(post('from Alice'), 'all');
+    await tick();
+    goOffline();
+    h.isOnline = true;
+    go();
+    expect(await finish(result)).toMatchObject({ queued: true });
+    expect(stored()).toMatchObject([{ retryCount: 0 }]);
+  });
+
+  it('written offline and refused just as it came back: the try does not count', async () => {
+    goOffline();
+    const go = slowConnect();
+    const result = queue.publishQueue.publishWithRetry(post('from Alice'), 'all');
+    await tick();
+    h.isOnline = true;
+    go();
+    await finish(result);
+    expect(stored()).toMatchObject([{ retryCount: 0 }]);
+  });
+
+  it("a retry cut off by going offline doesn't count, and nothing more is tried", async () => {
+    await queueAlicesPost('one');
+    await queueAlicesPost('two');
+    const before = stored().map((p) => p.retryCount);
+    const go = slowConnect();
+    await tick(2500);
+    goOffline();
+    const tried = vi.mocked(NDKEvent.prototype.publish).mock.calls.length;
+    go();
+    await tick(120000);
+    expect(stored().map((p) => p.retryCount)).toEqual(before);
+    // Only the one that was under way.
+    expect(vi.mocked(NDKEvent.prototype.publish).mock.calls.length - tried).toBe(1);
+
+    comeBackOnline();
+    await tick(120000);
+    expect(contents().sort()).toEqual(['one', 'two']);
+  });
+
+  it('online, three refusals are still the limit', async () => {
+    await queueAlicesPost();
+    relaysWork = false;
+    await tick(120000);
+    relaysWork = true;
+    await tick(120000);
+    expect(sent).toEqual([]);
+    expect(stored()).toMatchObject([{ retryCount: 3, status: 'failed' }]);
+  });
+
+  it("another account coming back online doesn't send it", async () => {
+    goOffline();
+    await send(post('from Alice'));
+    signIn(bob, BOB);
+    comeBackOnline();
+    await tick(120000);
+    expect(sent).toEqual([]);
+
+    signIn(alice, ALICE);
+    await tick(5000);
+    expect(contents()).toEqual(['from Alice']);
+    expect(sent[0].pubkey).toBe(ALICE);
+  });
+});
+
+describe('opening the page again', () => {
+  it('sends what was left, once', async () => {
+    await queueAlicesPost();
+    closeTab();
+    await openTab();
+    await tick(120000);
+    expect(contents()).toEqual(['from Alice']);
+    expect(sent[0].pubkey).toBe(ALICE);
+    expect(stored()).toEqual([]);
+  });
+
+  it('waits for the sign-in to be restored, without using a try', async () => {
+    await queueAlicesPost();
+    closeTab();
+    h.isAuthenticated = false;
+    signIn(null, ALICE);
+    await openTab();
+    await tick(60000);
+    expect(stored()).toMatchObject([{ retryCount: 1 }]);
+    expect(sent).toEqual([]);
+
+    h.isAuthenticated = true;
+    signIn(alice, ALICE);
+    await tick(5000);
+    expect(contents()).toEqual(['from Alice']);
+  });
+
+  it("a restore that never finishes doesn't stop it once the cook signs in again", async () => {
+    await queueAlicesPost();
+    closeTab();
+    h.isAuthenticated = false;
+    signIn(null, ALICE);
+    await openTab();
+    await tick(60000);
+    signIn(null, '');
+    await tick(60000);
+    expect(stored()).toMatchObject([{ retryCount: 1 }]);
+
+    h.isAuthenticated = true;
+    signIn(alice, ALICE);
+    await tick(5000);
+    expect(contents()).toEqual(['from Alice']);
+  });
+
+  it('a remote signer that takes a minute to come back uses no tries', async () => {
+    await queueAlicesPost();
+    closeTab();
+    h.isAuthenticated = false;
+    // Until it has answered, it gives its own key, not the cook's.
+    signIn(NDKPrivateKeySigner.generate(), ALICE);
+    await openTab();
+    await tick(60000);
+    expect(stored()).toMatchObject([{ retryCount: 1, status: 'retrying' }]);
+
+    signIn(alice, ALICE);
+    h.isAuthenticated = true;
+    await tick(5000);
+    expect(contents()).toEqual(['from Alice']);
+    expect(sent[0].pubkey).toBe(ALICE);
+    expect(stored()).toEqual([]);
+  });
+
+  it('tries again later if the lock or storage fails', async () => {
+    let failing = true;
+    vi.stubGlobal('navigator', {
+      locks: {
+        async request(_name: string, _: unknown, run: (lock: unknown) => Promise<void>) {
+          if (failing) throw new Error('no locks');
+          return run({});
+        }
+      }
+    });
+    await queueAlicesPost();
+    await tick(5000);
+    expect(sent).toEqual([]);
+    failing = false;
+    await tick(40000);
+    expect(contents()).toEqual(['from Alice']);
+  });
+
+  it('as someone else sends nothing', async () => {
+    await queueAlicesPost();
+    closeTab();
+    signIn(bob, BOB);
+    await openTab();
+    await tick(120000);
+    expect(sent).toEqual([]);
+    expect(stored()).toHaveLength(1);
+  });
+
+  it('in two tabs: only one sends it, and the other takes over if that one fails', async () => {
+    const held = new Set<string>();
+    vi.stubGlobal('navigator', {
+      locks: {
+        async request(name: string, _: unknown, run: (lock: unknown) => Promise<void>) {
+          if (held.has(name)) return run(null);
+          held.add(name);
+          try {
+            return await run({ name });
+          } finally {
+            held.delete(name);
+          }
+        }
+      }
+    });
+    await queueAlicesPost('one');
+    closeTab();
+    await openTab();
+    await openTab();
+    const signed = vi.spyOn(NDKEvent.prototype, 'sign');
+    const go = slowConnect();
+    await tick(5000);
+    go();
+    await tick(120000);
+    expect(signed).toHaveBeenCalledTimes(1);
+    expect(contents()).toEqual(['one']);
+
+    // Somewhere else has it: this tab keeps looking until it's free.
+    held.add('zapcooking-publish-queue');
+    await queueAlicesPost('two');
+    await tick(30000);
+    expect(contents()).toEqual(['one']);
+    held.clear();
+    await tick(5000);
+    expect(contents()).toEqual(['one', 'two']);
+  });
 });

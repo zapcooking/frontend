@@ -13,7 +13,7 @@
 
 import { browser } from '$app/environment';
 import { writable, get } from 'svelte/store';
-import { onConnect, isCurrentlyOnline } from '$lib/connectionMonitor';
+import { onConnect, onDisconnect, isCurrentlyOnline } from '$lib/connectionMonitor';
 import type { NDKEvent } from '@nostr-dev-kit/ndk';
 
 // Database configuration
@@ -92,6 +92,8 @@ class PublishQueueManager {
   private dbReadyResolve!: () => void;
   private retryTimer: ReturnType<typeof setTimeout> | null = null;
   private isProcessing = false;
+  /** How many times the connection has been lost. */
+  private drops = 0;
 
   constructor() {
     this.dbReady = new Promise((resolve) => {
@@ -109,14 +111,17 @@ class PublishQueueManager {
         })
         .finally(() => {
           this.dbReadyResolve();
-          // Clean up stale items on startup
-          this.cleanupStaleItems();
+          // Clean up stale items on startup, then retry what an earlier visit left
+          this.cleanupStaleItems().then(() => this.scheduleRetry());
         });
 
       // Register for auto-sync when connection is restored
       onConnect(() => {
         console.log('[PublishQueue] Connection restored, processing queue');
         this.processQueue();
+      });
+      onDisconnect(() => {
+        this.drops += 1;
       });
 
       // A post waits for its own author: show and retry only theirs.
@@ -368,6 +373,16 @@ class PublishQueueManager {
   }
 
   /**
+   * Call before a try. Afterwards, the returned function says whether the
+   * connection held throughout: if not, the try doesn't count.
+   */
+  private watchConnection(): () => boolean {
+    const { drops } = this;
+    const online = isCurrentlyOnline();
+    return () => online && drops === this.drops;
+  }
+
+  /**
    * Publish an event with resilient retry logic
    *
    * This is the main entry point for publishing events.
@@ -390,6 +405,7 @@ class PublishQueueManager {
 
     // Clean up stale items first
     await this.cleanupStaleItems();
+    const stayedOnline = this.watchConnection();
 
     // Try to publish immediately (DON'T queue first - only queue on failure)
     try {
@@ -399,6 +415,7 @@ class PublishQueueManager {
       return { success: true, queued: false };
     } catch (error: any) {
       console.warn('[PublishQueue] Initial publish failed:', error.message);
+      const tries = stayedOnline() ? 1 : 0;
 
       // Signing out or switching account has already emptied the queue.
       await this.ready();
@@ -416,7 +433,7 @@ class PublishQueueManager {
         pending.lastAttempt = Date.now();
         pending.lastError = error.message || 'Unknown error';
         pending.status = 'retrying';
-        pending.retryCount = 1;
+        pending.retryCount = tries;
         await this.updatePublish(pending);
       }
 
@@ -663,6 +680,23 @@ class PublishQueueManager {
     }
 
     this.isProcessing = true;
+    try {
+      // One tab at a time, or each would ask the signer for the same post.
+      const { locks } = navigator;
+      if (!locks) return await this.sendPending();
+      await locks.request(DB_NAME, { ifAvailable: true }, async (lock) => {
+        if (lock) await this.sendPending();
+        else this.scheduleRetry();
+      });
+    } catch (error) {
+      console.warn('[PublishQueue] Processing failed, trying again later:', error);
+      this.scheduleRetry(MAX_RETRY_DELAY);
+    } finally {
+      this.isProcessing = false;
+    }
+  }
+
+  private async sendPending(): Promise<void> {
     publishQueueState.update((s) => ({ ...s, retrying: true }));
 
     try {
@@ -679,10 +713,20 @@ class PublishQueueManager {
       const { NDKEvent } = await import('@nostr-dev-kit/ndk');
       const ndkInstance = get(ndk);
 
+      // After a reload the cook is still being signed back in, and a remote signer can
+      // take a while. Until then a try would fail, and count.
+      const { getAuthManager } = await import('$lib/authManager');
+      if (!getAuthManager()?.getState().isAuthenticated) {
+        this.scheduleRetry();
+        return;
+      }
+
       for (const item of pending) {
         // Signed out, or switched account, since the last one.
         const author = item.pubkey;
         if (!author || get(userPublickey) !== author) break;
+        // Coming back online starts this again.
+        if (!isCurrentlyOnline()) break;
 
         // Check if max retries exceeded
         if (item.retryCount >= MAX_RETRIES) {
@@ -692,6 +736,7 @@ class PublishQueueManager {
           continue;
         }
 
+        const stayedOnline = this.watchConnection();
         try {
           // Reconstruct the event
           const event = new NDKEvent(ndkInstance);
@@ -709,7 +754,7 @@ class PublishQueueManager {
           console.warn(`[PublishQueue] Retry failed for ${item.id}:`, error.message);
           if (get(userPublickey) !== author) break;
 
-          item.retryCount++;
+          if (stayedOnline()) item.retryCount++;
           item.lastAttempt = Date.now();
           item.lastError = error.message || 'Unknown error';
           await this.updatePublish(item);
@@ -725,7 +770,6 @@ class PublishQueueManager {
         this.scheduleRetry(delay);
       }
     } finally {
-      this.isProcessing = false;
       publishQueueState.update((s) => ({ ...s, retrying: false }));
     }
   }

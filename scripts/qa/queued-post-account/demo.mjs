@@ -1,18 +1,19 @@
 // Browser check: a post waiting to be retried only ever goes out under the
-// account that wrote it.
+// account that wrote it, and goes out by itself once the internet is back or the
+// page is opened again.
 //
 //   pnpm build && pnpm preview --port 4173 --host 127.0.0.1
 //   PLAYWRIGHT_MODULE=/path/to/playwright-core/index.mjs node scripts/qa/queued-post-account/demo.mjs
 //   # another host: QA_URL=https://…   Safari's engine: BROWSER=webkit
 //
-// Two accounts made for the run, held by a pretend extension. Every relay and API
+// Two accounts made for the run, held by a pretend extension, or a pretend remote signer. Every relay and API
 // is faked, so nothing is published.
 //
 // "With a retry on its way" fails without the fix: the next account publishes the post.
 //
 // The queue is sent oldest first, so once a newer post has arrived, an older one
 // that was going to be sent already has been.
-import { finalizeEvent, generateSecretKey, getPublicKey, verifyEvent } from 'nostr-tools';
+import { finalizeEvent, generateSecretKey, getPublicKey, nip44, verifyEvent } from 'nostr-tools';
 
 const playwright = await import(process.env.PLAYWRIGHT_MODULE || 'playwright');
 const BASE = process.env.QA_URL || 'http://127.0.0.1:4173';
@@ -21,6 +22,8 @@ const account = () => {
   return { secret, pubkey: getPublicKey(secret) };
 };
 const alice = account();
+// A remote signer has its own key, separate from the cook's.
+const bunker = account();
 const bob = account();
 const nameOf = (pubkey) =>
   pubkey === alice.pubkey ? 'Alice' : pubkey === bob.pubkey ? 'Bob' : pubkey;
@@ -36,10 +39,19 @@ async function device() {
     viewport: { width: 1280, height: 900 }
   });
   context.setDefaultTimeout(15000);
-  const d = { context, notes: [], offered: [], refusing: false, silent: false };
-  await context.exposeFunction('__sign', (pubkey, event) =>
-    finalizeEvent(event, (pubkey === alice.pubkey ? alice : bob).secret)
-  );
+  const d = {
+    context,
+    notes: [],
+    offered: [],
+    signed: [],
+    bunkerSubs: [],
+    refusing: false,
+    silent: false
+  };
+  await context.exposeFunction('__sign', (pubkey, event) => {
+    if (event.kind === 1) d.signed.push(event.content);
+    return finalizeEvent(event, (pubkey === alice.pubkey ? alice : bob).secret);
+  });
   await context.addInitScript(() => {
     // The extension holds whichever account this page was opened as.
     window.__account = localStorage.getItem('qa_account');
@@ -53,9 +65,13 @@ async function device() {
   await context.route('**/api/**', (route) => route.fulfill({ status: 503, json: {} }));
   await context.routeWebSocket(/.*/, (ws) => {
     ws.onMessage((raw) => {
-      const [type, body] = JSON.parse(String(raw));
-      if (type === 'REQ') ws.send(JSON.stringify(['EOSE', body]));
+      const [type, body, ...filters] = JSON.parse(String(raw));
+      if (type === 'REQ') {
+        ws.send(JSON.stringify(['EOSE', body]));
+        if (filters.some((f) => f.kinds?.includes(24133))) d.bunkerSubs.push([ws, body]);
+      }
       if (type !== 'EVENT') return;
+      if (body.kind === 24133) bunkerAsked(d, body);
       if (body.kind !== 1) return ws.send(JSON.stringify(['OK', body.id, true, '']));
       d.offered.push(body);
       if (d.silent) return;
@@ -72,15 +88,86 @@ async function device() {
   return d;
 }
 
+/** Close the app. One of its own page loads can get in the way, so that's tried again. */
+async function leaveApp(d) {
+  await until(
+    () =>
+      d.page.goto(`${BASE}/qa-blank`).then(
+        () => true,
+        (e) => {
+          if (!/interrupted by another navigation/.test(e.message)) throw e;
+        }
+      ),
+    'the app closing'
+  );
+}
+
 /** Open the app signed in as `who`, with whatever the last account left in the queue. */
 async function openAs(d, who) {
-  await d.page.goto(`${BASE}/qa-blank`);
+  await leaveApp(d);
   await d.page.evaluate((pubkey) => {
     localStorage.setItem('qa_account', pubkey);
     localStorage.setItem('nostrcooking_loggedInPublicKey', pubkey);
     localStorage.setItem('nostrcooking_authMethod', 'nip07');
   }, who.pubkey);
   await d.page.goto(`${BASE}/feed`);
+}
+
+/** The same, with a remote signer that only starts answering after `wait` ms. */
+async function openWithBunker(d, who, wait) {
+  await leaveApp(d);
+  await d.page.evaluate(
+    ([pubkey, info]) => {
+      localStorage.removeItem('qa_account');
+      localStorage.setItem('nostrcooking_loggedInPublicKey', pubkey);
+      localStorage.setItem('nostrcooking_authMethod', 'nip46');
+      localStorage.setItem('nostrcooking_nip46', JSON.stringify(info));
+    },
+    [
+      who.pubkey,
+      {
+        signerPubkey: bunker.pubkey,
+        userPubkey: who.pubkey,
+        relays: ['wss://bunker.example'],
+        connectionString: `bunker://${bunker.pubkey}`,
+        localPrivateKey: Buffer.from(generateSecretKey()).toString('hex')
+      }
+    ]
+  );
+  d.bunkerAwake = Date.now() + wait;
+  await d.page.goto(`${BASE}/feed`);
+}
+
+const seen = new Set();
+async function bunkerAsked(d, request) {
+  if (seen.has(request.id)) return;
+  seen.add(request.id);
+  const key = nip44.getConversationKey(bunker.secret, request.pubkey);
+  const { id, method, params } = JSON.parse(nip44.decrypt(request.content, key));
+  await pause(d.bunkerAwake - Date.now());
+  let result = 'ack';
+  if (method === 'get_public_key') result = alice.pubkey;
+  if (method === 'sign_event') {
+    const { kind, created_at, tags, content } = JSON.parse(params[0]);
+    if (kind === 1) d.signed.push(content);
+    result = JSON.stringify(finalizeEvent({ kind, created_at, tags, content }, alice.secret));
+  }
+  const answer = finalizeEvent(
+    {
+      kind: 24133,
+      created_at: Math.floor(Date.now() / 1000),
+      tags: [['p', request.pubkey]],
+      content: nip44.encrypt(JSON.stringify({ id, result }), key)
+    },
+    bunker.secret
+  );
+  for (const [ws, sub] of d.bunkerSubs) {
+    try {
+      ws.send(JSON.stringify(['EVENT', sub, answer]));
+    } catch {
+      // That page has closed.
+    }
+  }
 }
 
 const queued = (d) =>
@@ -103,7 +190,7 @@ const queued = (d) =>
   );
 
 /** Write a post the relays refuse, and wait until it's in the queue. */
-async function postRefused(d, text) {
+async function postRefused(d, text, { offline = false } = {}) {
   d.refusing = true;
   const { page } = d;
   const box = page.locator('[data-placeholder][contenteditable=true]').first();
@@ -123,6 +210,7 @@ async function postRefused(d, text) {
   }, 'the composer opening');
   await box.click();
   await page.keyboard.type(text);
+  if (offline) await d.context.setOffline(true);
   await page.getByRole('button', { name: 'Post', exact: true }).click();
   await until(
     async () => (await queued(d)).some((p) => p.eventData.content === text),
@@ -151,6 +239,16 @@ function expectNotes(d, wanted) {
     throw new Error(`relays got [${got.join(', ')}], not [${wanted.join(', ')}]`);
   if (!d.notes.every((e) => verifyEvent(e))) throw new Error('a signature is wrong');
 }
+
+/** The relays have `text`, it has left the queue, and nobody was asked to sign it again. */
+async function sentOnce(d, text) {
+  await arrived(d, text);
+  await until(async () => (await queued(d)).length === 0, 'the queue emptied');
+  await pause(5000);
+  const asked = d.signed.filter((content) => content === text).length;
+  if (asked !== 1) throw new Error(`the signer was asked ${asked} times`);
+}
+const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 async function step(name, run) {
   const d = await device();
@@ -184,15 +282,23 @@ await Promise.all([
     await arrived(d, 'salad');
     expectNotes(d, ['salad by Bob']);
   }),
-  step('its author signs in again: it goes out as theirs', async (d) => {
+  step('its author signs in again: it only goes out as theirs', async (d) => {
     await openAs(d, alice);
     await postRefused(d, 'soup');
     await openAs(d, bob);
+    await leaveApp(d);
+    // Each change of account empties the queue, so the post is only still there
+    // if this left before Bob was signed in.
+    const changed = await d.page.evaluate(
+      (pubkey) => localStorage.getItem('nostrcooking_lastUserPubkey') === pubkey,
+      bob.pubkey
+    );
+    if (process.env.VERBOSE) console.log(`     Bob got signed in: ${changed}`);
     await openAs(d, alice);
     await postRefused(d, 'bread');
     d.refusing = false;
     await arrived(d, 'bread');
-    expectNotes(d, ['soup by Alice', 'bread by Alice']);
+    expectNotes(d, changed ? ['bread by Alice'] : ['soup by Alice', 'bread by Alice']);
   }),
   step('signing out: the post goes with the account', async (d) => {
     await openAs(d, alice);
@@ -234,7 +340,7 @@ await Promise.all([
   step('a post queued before authors were saved is not sent', async (d) => {
     await openAs(d, alice);
     await postRefused(d, 'soup');
-    await d.page.goto(`${BASE}/qa-blank`);
+    await leaveApp(d);
     await d.page.evaluate(
       () =>
         new Promise((resolve) => {
@@ -257,6 +363,62 @@ await Promise.all([
     d.refusing = false;
     await arrived(d, 'bread');
     expectNotes(d, ['bread by Alice']);
+  }),
+  step('the internet comes back: the post goes out once', async (d) => {
+    await openAs(d, alice);
+    await postRefused(d, 'soup', { offline: true });
+    await pause(6000);
+    const [{ retryCount }] = await queued(d);
+    if (retryCount) throw new Error(`being offline used ${retryCount} of its tries`);
+    d.signed = [];
+    d.refusing = false;
+    await d.context.setOffline(false);
+    await sentOnce(d, 'soup');
+    expectNotes(d, ['soup by Alice']);
+  }),
+  step('the page is opened again: the post goes out once', async (d) => {
+    await openAs(d, alice);
+    await postRefused(d, 'soup');
+    await leaveApp(d);
+    d.signed = [];
+    d.refusing = false;
+    await openAs(d, alice);
+    await sentOnce(d, 'soup');
+    expectNotes(d, ['soup by Alice']);
+  }),
+  step('the page is opened again in two tabs: the post still goes out once', async (d) => {
+    await openAs(d, alice);
+    await postRefused(d, 'soup');
+    await leaveApp(d);
+    d.signed = [];
+    d.refusing = false;
+    const other = await d.context.newPage();
+    await Promise.all([openAs(d, alice), other.goto(`${BASE}/feed`)]);
+    await sentOnce(d, 'soup');
+    expectNotes(d, ['soup by Alice']);
+  }),
+  step('opened again with a remote signer that takes 20 seconds: it goes out once', async (d) => {
+    await openAs(d, alice);
+    await postRefused(d, 'soup');
+    await leaveApp(d);
+    d.signed = [];
+    d.refusing = false;
+    await openWithBunker(d, alice, 20000);
+    await sentOnce(d, 'soup');
+    expectNotes(d, ['soup by Alice']);
+  }),
+  step('the page is opened again as someone else: the post is not sent', async (d) => {
+    await openAs(d, alice);
+    await postRefused(d, 'soup');
+    await leaveApp(d);
+    d.signed = [];
+    d.refusing = false;
+    await openAs(d, bob);
+    // Another account's queue is emptied once someone new signs in.
+    await until(async () => (await queued(d)).length === 0, 'the queue emptied');
+    await pause(5000);
+    if (d.signed.length) throw new Error(`the signer was asked for ${d.signed}`);
+    expectNotes(d, []);
   })
 ]);
 
