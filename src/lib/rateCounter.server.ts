@@ -5,7 +5,6 @@
  * The address itself is never stored, only its hash with a random salt that changes at
  * midnight UTC. Old counts and salts are deleted as new requests come in.
  */
-import { dev } from '$app/environment';
 
 export interface RateDatabase {
   prepare(sql: string): {
@@ -48,7 +47,7 @@ export async function countRequest(
   { ip, scope, perHour, perDay }: RateLimit
 ): Promise<RateLimited | 'unavailable' | null> {
   if (!db) {
-    if (dev) return null;
+    if (import.meta.env.DEV) return null;
     console.error(`[rateCounter] no database: refusing ${scope}`);
     return 'unavailable';
   }
@@ -131,8 +130,9 @@ export function visitorAddress(ip: string): string {
   const ipv4 = address.match(/^::ffff:(\d+\.\d+\.\d+\.\d+)$/)?.[1];
   if (ipv4 || !address.includes(':')) return ipv4 ?? address;
   const [head, tail] = address.split('::');
-  const start = head ? head.split(':') : [];
-  const end = tail ? tail.split(':') : [];
+  const groups = (part = '') => part.split(':').filter(Boolean);
+  const start = groups(head);
+  const end = groups(tail);
   const zeros = tail === undefined ? 0 : Math.max(0, 8 - start.length - end.length);
   return [...start, ...Array(zeros).fill('0'), ...end]
     .slice(0, 4)
