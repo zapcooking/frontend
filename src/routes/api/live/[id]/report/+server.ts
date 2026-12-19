@@ -32,7 +32,8 @@
  * Replies: 400 bad_request, 401 auth_required (a comment report without a
  * valid signature), 404 not_found, 413 too_large, 429 (rate
  * limit), 500 not_configured / internal, 503 not_stored (the reporter
- * hash secret is not set; the admin was DM'd).
+ * hash secret is not set, and the admin was DM'd; or the report couldn't be
+ * counted and isn't urgent, and nobody was).
  */
 import { json, type RequestHandler } from '@sveltejs/kit';
 import { ADMIN_PUBKEYS } from '$lib/adminAuth';
@@ -40,6 +41,7 @@ import { dailyIpHash } from '$lib/ipRateLimit.server';
 import { countRequest } from '$lib/rateCounter.server';
 import {
   LIVE_REPORT_DETAILS_MAX,
+  LIVE_URGENT_REASONS,
   isLiveReportReason,
   liveReportRateScope
 } from '$lib/live/config';
@@ -118,12 +120,14 @@ export const POST: RequestHandler = async ({ request, params, getClientAddress, 
         perHour: 8,
         perDay: 20
       });
-      // Every report messages the admins, so one that can't be counted is refused.
-      // The form then asks the reporter to email support.
+      // Every report messages the admins, so one that can't be counted is refused and
+      // the form asks the reporter to email support. An urgent one goes ahead: extra
+      // messages are better than losing it.
       if (refused === 'unavailable') {
-        return json({ error: 'not_stored' }, { status: 503, headers: NO_STORE });
-      }
-      if (refused) return json(refused, { status: 429, headers: NO_STORE });
+        if (!LIVE_URGENT_REASONS.includes(reason)) {
+          return json({ error: 'not_stored' }, { status: 503, headers: NO_STORE });
+        }
+      } else if (refused) return json(refused, { status: 429, headers: NO_STORE });
       const kv = platform?.env?.GATED_CONTENT ?? platform?.env?.NOURISH_FLAGS;
       reporterHash = await dailyIpHash(kv, ip);
     }

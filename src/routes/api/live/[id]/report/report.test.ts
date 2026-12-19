@@ -390,13 +390,34 @@ describe('POST /api/live/<id>/report', () => {
     expect(last).toBe(429);
   });
 
-  it('refuses a report it cannot count, without messaging the admins', async () => {
-    db.raw.exec('DROP TABLE rate_counts');
-    const res = await post({ reason: 'child_safety' });
-    expect(res.status).toBe(503);
-    expect(await res.json()).toEqual({ error: 'not_stored' });
-    expect(count('live_reports')).toBe(0);
-    expect(mocks.publish).not.toHaveBeenCalled();
+  for (const reason of ['nudity', 'spam', 'other']) {
+    it(`refuses a ${reason} report it cannot count, without messaging the admins`, async () => {
+      db.raw.exec('DROP TABLE rate_counts');
+      const res = await post({ reason });
+      expect(res.status).toBe(503);
+      expect(await res.json()).toEqual({ error: 'not_stored' });
+      expect(count('live_reports')).toBe(0);
+      expect(mocks.publish).not.toHaveBeenCalled();
+    });
+  }
+
+  for (const reason of ['child_safety', 'violence']) {
+    it(`still stores a ${reason} report it cannot count, and messages the admins`, async () => {
+      db.raw.exec('DROP TABLE rate_counts');
+      const res = await post({ reason });
+      expect(res.status).toBe(200);
+      expect(await res.json()).toEqual({ ok: true, duplicate: false });
+      expect(count('live_reports')).toBe(1);
+      expect(mocks.publish).toHaveBeenCalledTimes(DMS);
+    });
+  }
+
+  it('limits urgent reports while they can be counted', async () => {
+    const statuses: number[] = [];
+    for (let i = 0; i < 9; i++) {
+      statuses.push((await post({ reason: 'child_safety' }, { ip: '10.1.1.2' })).status);
+    }
+    expect(statuses).toEqual([...Array(8).fill(200), 429]);
   });
 
   it('never ends a stream by itself, however many report it', async () => {
