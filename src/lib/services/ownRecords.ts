@@ -35,6 +35,10 @@ export interface OwnRecords {
   events: NDKEvent[];
   /** Whether that is all of them. See `isComplete`. */
   complete: boolean;
+  /** The same, whether or not a connected relay went quiet. */
+  enough: boolean;
+  /** Connected relays that went quiet. */
+  silent: string[];
 }
 
 /** How far one write relay has been read. */
@@ -138,12 +142,12 @@ export async function readOwnRecords(
   const outbox = await getOutboxRelays(pubkey);
   const urls = outbox.length ? outbox : (ndk.explicitRelayUrls ?? []);
   const offline = typeof navigator !== 'undefined' && navigator.onLine === false;
-  if (offline || !urls.length) return { events: [], complete: false };
+  if (offline || !urls.length) return { events: [], complete: false, enough: false, silent: [] };
 
   const relays = [...NDKRelaySet.fromRelayUrls(urls, ndk).relays];
   const stopped = new AbortController();
   const { signal } = stopped;
-  let wentQuiet = false;
+  const silent = new Set<string>();
   const isConnected = (relay: NDKRelay) => relay.status >= NDKRelayStatus.CONNECTED;
 
   async function connected(relay: NDKRelay): Promise<boolean> {
@@ -173,7 +177,7 @@ export async function readOwnRecords(
       if (dTags) filter['#d'] = dTags;
       if (until !== undefined) filter.until = until;
       const events = await readPage(ndk, relay, filter, signal, keep);
-      if (events === 'silent') wentQuiet = true;
+      if (events === 'silent') silent.add(relay.url);
       if (typeof events === 'string') return false;
       if (!events.length) return true;
 
@@ -223,9 +227,12 @@ export async function readOwnRecords(
         });
     });
   });
+  const enough = isComplete(reads);
   const result = {
     events: [...newest.values()],
-    complete: isComplete(reads) && !(everyRelay && wentQuiet)
+    complete: enough && !(everyRelay && silent.size > 0),
+    enough,
+    silent: [...silent]
   };
   stopped.abort();
   return result;
