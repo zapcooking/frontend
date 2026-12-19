@@ -634,6 +634,56 @@ describe('closing or hiding the page', () => {
     expect(asks()).toBe(false);
   });
 
+  for (const ask of ['refresh', 'retry'] as const) {
+    it(`${ask} during a save does not ask the signer for the same change again`, async () => {
+      const save = slowSave();
+      plan('Tacos');
+      await vi.advanceTimersByTimeAsync(2000);
+      // It doesn't wait for the signer either.
+      await plannerStore[ask]();
+      await plannerStore[ask]();
+      save.finish(100);
+      await vi.advanceTimersByTimeAsync(5000);
+      expect(sent()).toEqual(['Tacos']);
+      expect(asks()).toBe(false);
+      expect(get(plannerStore).saving).toBe(false);
+    });
+
+    it(`${ask} during a save the cook then declines asks again only when tapped again`, async () => {
+      vi.spyOn(console, 'error').mockImplementation(() => {});
+      const save = slowSave();
+      plan('Tacos');
+      await vi.advanceTimersByTimeAsync(2000);
+      await plannerStore[ask]();
+      save.refuse(new Error('declined'));
+      await vi.advanceTimersByTimeAsync(5000);
+      expect(sent()).toEqual(['Tacos']);
+      expect(asks()).toBe(true);
+
+      await plannerStore[ask]();
+      expect(sent()).toEqual(['Tacos', 'Tacos']);
+      expect(asks()).toBe(false);
+    });
+
+    it(`${ask} during a save still sends a newer edit, and another week's failed one`, async () => {
+      vi.spyOn(console, 'error').mockImplementation(() => {});
+      saveMealPlan.mockRejectedValueOnce(new Error('declined'));
+      plan('Curry', W30);
+      await vi.advanceTimersByTimeAsync(2000);
+      const save = slowSave();
+      plan('Tacos');
+      await vi.advanceTimersByTimeAsync(2000);
+      plan('Soup');
+      const done = plannerStore[ask]();
+      save.finish(100);
+      await done;
+      expect(sent()).toEqual(['Curry', 'Tacos', 'Curry', 'Soup']);
+      await vi.advanceTimersByTimeAsync(5000);
+      expect(sent()).toHaveLength(4);
+      expect(asks()).toBe(false);
+    });
+  }
+
   it('deleting the week leaves nothing to warn about', async () => {
     plan('Tacos');
     await plannerStore.deleteWeek(W29);
@@ -691,6 +741,19 @@ describe('closing or hiding the page', () => {
     expect(sent()).toEqual(['Tacos', 'Curry', 'Dal']);
     expect(saveMealPlan.mock.calls[1][1]).toMatchObject({ pubkey: BOB });
     expect(asks()).toBe(false);
+  });
+
+  it('a second save waiting for the last account is not made for the next one', async () => {
+    slowSave();
+    plan('Tacos');
+    await vi.advanceTimersByTimeAsync(2000);
+    plan('Soup');
+    await vi.advanceTimersByTimeAsync(2000); // due, behind the save under way
+    mockPubkey.set(BOB);
+    await plannerStore.goToWeek(W29);
+    plan('Curry');
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(sent()).toEqual(['Tacos', 'Curry']);
   });
 
   it('signing out drops the edits', async () => {
