@@ -25,11 +25,15 @@ export interface CombinedList {
   changed: boolean;
 }
 
-type Row = Pick<GroceryItem, 'name' | 'quantity' | 'unit' | 'sources'>;
+type Row = Pick<GroceryItem, 'name' | 'quantity' | 'sources'>;
 
 const sameText = (a?: string, b?: string) => (a ?? '').trim() === (b ?? '').trim();
-/** What to buy: a tick only means anything for the amount it was made on. */
-const sameAmount = (a: Row, b: Row) => sameText(a.quantity, b.quantity) && sameText(a.unit, b.unit);
+/**
+ * What to buy, as the cook sees it: a tick only means anything for the amount it was
+ * made on. `unit` isn't compared. The text already has it ("3 cups"), and a rename in
+ * another app drops the field, which would clear a tick for no reason.
+ */
+const sameAmount = (a: Row, b: Row) => sameText(a.quantity, b.quantity);
 const sameSource = (a: GroceryItemSource | undefined, b: GroceryItemSource) =>
   !!a && sameText(a.quantity, b.quantity);
 const bySource = (row: Pick<Row, 'sources'> | undefined) =>
@@ -44,10 +48,16 @@ function newShares(was: Row | undefined, row: Row): GroceryItemSource[] {
 /** An item whose amount the app adds up from recipes. */
 const isAddedUp = (item: GroceryItem) => !isManualGroceryItem(item) && !!item.sources?.length;
 
+const sameRecipe = (a: GroceryItem, b: GroceryItem) => (a.recipeId ?? '') === (b.recipeId ?? '');
+/** The link changed, and not because recipes were added to or taken off its amount. */
+const onlyRecipeChanged = (was: GroceryItem, item: GroceryItem) =>
+  !sameRecipe(was, item) && !newShares(was, item).length && !newShares(item, was).length;
+
 /** Its name, its amount or its recipes changed. A tick, a category or a date isn't a change. */
 const isChanged = (was: GroceryItem, item: GroceryItem) =>
   !sameText(was.name, item.name) ||
   !sameAmount(was, item) ||
+  !sameRecipe(was, item) ||
   newShares(was, item).length > 0 ||
   newShares(item, was).length > 0;
 
@@ -125,6 +135,11 @@ function applyEdit(
     copy(item, mine, ['origin', 'sources', 'unit', 'normalizedName']);
   }
 
+  // With recipes added or taken off, `withSources` has already set the link.
+  const addedUp = isAddedUp(mine) && isAddedUp(was);
+  if (addedUp ? onlyRecipeChanged(was, mine) : !sameRecipe(was, mine)) {
+    copy(item, mine, ['recipeId']);
+  }
   if (was.category !== mine.category) item.category = mine.category;
   if (!!was.pantryOverride !== !!mine.pantryOverride) copy(item, mine, ['pantryOverride']);
   const [tick, other] = was.checked !== mine.checked ? [mine, theirs] : [theirs, mine];
@@ -254,6 +269,7 @@ export function combineLists(
       // Removed there. Only what was added here since comes back.
       const added = newShares(was, now);
       if (added.length) extras.push(withSources(now, added));
+      else if (onlyRecipeChanged(was, now)) items.push(now);
     } else if (isChanged(was, now)) {
       items.push(now);
     }

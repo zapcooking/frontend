@@ -99,6 +99,19 @@ describe('each side’s changes', () => {
     for (const key of ['sources', 'unit', 'normalizedName']) expect(item).not.toHaveProperty(key);
   });
 
+  it('a recipe changed here, on an item changed there', () => {
+    const base = list([
+      typed('a', { recipeId: address('a') }),
+      fromRecipes('o', [share('a', '1')])
+    ]);
+    const link = { recipeId: address('b') };
+    const mine = list([typed('a', link), fromRecipes('o', [share('a', '1')], link)]);
+    const newer = list(base.items.map((i) => ({ ...i, category: 'produce' as const })));
+    expect(combine(base, mine, newer).list.items).toEqual(
+      newer.items.map((i) => ({ ...i, ...link }))
+    );
+  });
+
   it('the same thing typed in on both devices stays as two rows', () => {
     const mine = list([typed('m', { name: 'Eggs' })]);
     const newer = list([typed('n', { name: 'Eggs' })]);
@@ -175,8 +188,17 @@ describe('ticks', () => {
       checked: false
     });
   });
-  it('a changed unit counts too', () => {
-    expect(tick({ unit: 'lb' }, { unit: 'lb', checked: true }, { unit: 'kg' }).checked).toBe(false);
+  it('the unit on its own changes nothing: the amount text already has it', () => {
+    expect(tick({ unit: 'lb' }, { unit: 'lb', checked: true }, { unit: 'kg' }).checked).toBe(true);
+  });
+  it('renamed on one device, ticked on the other: renamed and ticked', () => {
+    // A rename drops `unit` (docs/grocery-contract.md, rule 5).
+    const was = { name: 'Flour', quantity: '3 cups', unit: 'cups' };
+    const renamed = { name: 'Rye flour', quantity: '3 cups' };
+    const ticked = { ...was, checked: true };
+    for (const item of [tick(was, renamed, ticked), tick(was, ticked, renamed)]) {
+      expect(item).toMatchObject({ ...renamed, checked: true });
+    }
   });
   it('ticked there, amount changed here: dropped', () => {
     expect(tick({}, { quantity: '3' }, { checked: true })).toMatchObject({
@@ -348,7 +370,7 @@ describe('removed on one device, changed on the other', () => {
   for (const [what, more] of Object.entries({
     name: { name: 'Rye' },
     amount: { quantity: '2' },
-    unit: { unit: 'kg' }
+    recipe: { recipeId: address('a') }
   })) {
     it(`${what} changed there: kept, and named`, () => {
       const result = combine(list([typed('Rice')]), gone, list([typed('Rice', more)]));
@@ -362,8 +384,27 @@ describe('removed on one device, changed on the other', () => {
     });
   }
 
-  it('a tick, a category or a date alone is not a change', () => {
-    for (const more of [{ checked: true }, { category: 'produce' as const }, { addedAt: 99 }]) {
+  it('only the recipe of an added-up item changed: kept, and comes back', () => {
+    const [was, now] = ['a', 'b'].map((r) =>
+      list([fromRecipes('o', [a], { recipeId: address(r) })])
+    );
+    const there = combine(was, gone, now);
+    expect([there.list.items, keptNames(there.kept)]).toEqual([now.items, ['Onions']]);
+    expect(combine(was, now, gone).list.items).toEqual(now.items);
+  });
+
+  it('a recipe taken off here, which changes its link too: stays gone', () => {
+    const result = combine(list([fromRecipes('o', [a, b])]), list([fromRecipes('o', [b])]), gone);
+    expect(result.list.items).toEqual([]);
+  });
+
+  it('a tick, a category, a unit or a date alone is not a change', () => {
+    for (const more of [
+      { checked: true },
+      { category: 'produce' as const },
+      { unit: 'kg' },
+      { addedAt: 99 }
+    ]) {
       const [was, now] = [list([typed('Rice')]), list([typed('Rice', more)])];
       expect(combine(was, gone, now)).toMatchObject({ list: { items: [] }, kept: [] });
       expect(combine(was, now, gone).list.items).toEqual([]);
