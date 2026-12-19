@@ -25,6 +25,7 @@ import {
 import { hasRecipeDraftContent } from '$lib/draftContent';
 import { draftKey, loadDraftList, saveDraftList, RECIPE_DRAFTS } from '$lib/draftStorage';
 import { draftOwner, onDraftOwnerChange } from '$lib/draftOwner';
+import { recipeAddress } from '$lib/recipeAddress';
 import { deleteFromRelays, withoutDeleted } from '$lib/draftDeletions';
 
 // ═══════════════════════════════════════════════════════════════
@@ -49,6 +50,12 @@ export interface RecipeDraft {
   sourceUrl?: string;
   /** Not uploaded until the cook saves it. See StoredDraft. */
   localOnly?: boolean;
+  /**
+   * Where it's published, as `30023:pubkey:d`: the recipe being edited, or one chosen
+   * when the draft is first saved, so every copy of it has the same. Drafts saved
+   * before this was have none. See recipeAddress().
+   */
+  address?: string;
   createdAt: number;
   updatedAt: number;
 }
@@ -216,11 +223,15 @@ function mergeDrafts(
       // Local is newer - needs sync
       merged.set(local.id, {
         ...local,
+        // A copy from before drafts had addresses must not lose it.
+        address: local.address ?? existing.address,
         syncStatus: 'local',
         lastSyncedAt: existing.lastSyncedAt
       });
+    } else {
+      // Keep the remote version (it's newer or same)
+      merged.set(local.id, { ...existing, address: existing.address ?? local.address });
     }
-    // Otherwise keep the remote version (it's newer or same)
   }
 
   // Sort by most recently updated
@@ -244,6 +255,7 @@ function normalizeRemoteDraft(remote: RemoteDraft): DraftWithSyncState {
     directions: draft.directions ?? [],
     additionalMarkdown: draft.additionalMarkdown ?? '',
     sourceUrl: draft.sourceUrl,
+    address: draft.address,
     createdAt: draft.createdAt ?? remote.createdAt ?? now,
     updatedAt: draft.updatedAt ?? remote.createdAt ?? now,
     syncStatus: 'synced',
@@ -613,6 +625,17 @@ export function saveDraft(
     drafts.unshift(savedDraft);
   }
 
+  // The stored address wins: another tab may have set it after this one loaded the draft.
+  if (owner) {
+    const stored = loadLocalDrafts().find((d) => d.id === draftId)?.address;
+    savedDraft.address = recipeAddress(
+      stored ?? draft.address,
+      owner,
+      draft.title,
+      draftId
+    ).address;
+  }
+
   // Sort by most recently updated
   drafts.sort((a, b) => b.updatedAt - a.updatedAt);
 
@@ -703,6 +726,26 @@ function forget(draft: DraftWithSyncState): void {
     uploaded: !draft.localOnly,
     remoteAt: onRelays.get(draft.id)
   });
+}
+
+/**
+ * A recipe that was waiting to be sent has been: delete the draft it came from,
+ * unless the cook has changed it since. This can run on any page and in any tab,
+ * so it goes by what's stored, not by what this tab has loaded.
+ */
+export function deletePublishedDraft(sent: { id: string; updatedAt: number }): void {
+  ensureLoaded();
+  const drafts = loadLocalDrafts();
+  if (drafts.find((d) => d.id === sent.id)?.updatedAt !== sent.updatedAt) return;
+  stateStore.update((s) => ({
+    ...s,
+    drafts: drafts.map((d) => {
+      const loaded = s.drafts.find((l) => l.id === d.id);
+      return loaded?.updatedAt === d.updatedAt ? loaded : d;
+    }),
+    syncAvailable: isDraftSyncAvailable()
+  }));
+  deleteDraft(sent.id);
 }
 
 /**

@@ -4,7 +4,7 @@
   import { createMarkdown, validateMarkdownTemplate } from '$lib/parser';
   import { NDKEvent } from '@nostr-dev-kit/ndk';
   import { buildImetaTagWithAlt, imetaAltByUrl, imetaTagsByUrl, withImetaAlt } from '$lib/feed/imeta';
-  import { recipeTags, type recipeTagSimple, isHiddenRecipeEvent } from '$lib/consts';
+  import { type recipeTagSimple, isHiddenRecipeEvent } from '$lib/consts';
   import FeedItem from '../../../components/RecipeCard.svelte';
   import { browser } from '$app/environment';
   import { onMount } from 'svelte';
@@ -17,7 +17,9 @@
   import MediaUploader from '../../../components/MediaUploader.svelte';
   import Button from '../../../components/Button.svelte';
   import MarkdownEditor from '../../../components/MarkdownEditor.svelte';
-  import { RECIPE_TAG_PREFIX_NEW, RECIPE_TAG_PREFIX_LEGACY } from '$lib/consts';
+  import { RECIPE_TAG_PREFIX_NEW } from '$lib/consts';
+  import { formatCoordinate } from '$lib/coordinate';
+  import { recipeAddress, recipeCategories, recipeNameTag } from '$lib/recipeAddress';
   import { publishQueue } from '$lib/publishQueue';
   import { openRecipe } from '$lib/openRecipe';
   import { ownRelayAddressOf } from '$lib/ownRelayRecipe';
@@ -42,29 +44,20 @@
   }
 
   let previewEvent: NDKEvent | undefined = undefined;
-  let identifier: string | undefined; // THIS SHOULD ALWAYS BE THERE. IF NOT, VERY BAD!
-
-  function addTag(query: string) {
-    let tag = recipeTags.find(
-      (e) => query.toLowerCase().replaceAll(' ', '-') == e.title.toLowerCase().replaceAll(' ', '-')
-    );
-    if (!tag) {
-      tag = { title: query };
-    }
-    $selectedTags.push(tag);
-    selectedTags = selectedTags;
-  }
+  // The recipe opened here, then where it's published: the cook's own is replaced,
+  // somebody else's gets a new address.
+  let address: string | undefined;
 
   async function loadData() {
     let event: NDKEvent | undefined;
     const slug = $page.params.slug;
     if (!slug) return;
+    address = undefined;
     
     if (slug.startsWith('naddr1')) {
       const decoded = nip19.decode(slug);
       if (decoded.type !== 'naddr') return;
       const b = decoded.data;
-      identifier = b.identifier;
       const publicCopy = $ndk.fetchEvent({
         '#d': [b.identifier],
         authors: [b.pubkey],
@@ -107,6 +100,11 @@
       return;
     }
     if (event) {
+      address = formatCoordinate({
+        kind: 30023,
+        pubkey: event.pubkey,
+        identifier: event.tagValue('d') ?? ''
+      });
       const va = validateMarkdownTemplate(event.content);
       if (typeof va == 'string') {
         resultMessage = `Error loading event to fork, error message: ${va}`;
@@ -130,22 +128,7 @@
           imageAlts.set({});
           sourceImetaTags = new Map();
         }
-        selectedTags.set([]);
-        // Support both legacy (nostrcooking-) and new (zapcooking-) tags when loading
-        let tagTags = event.tags.filter(
-          (e) =>
-            e[0] == 't' &&
-            (e[1].startsWith(`${RECIPE_TAG_PREFIX_LEGACY}-`) || e[1].startsWith(`${RECIPE_TAG_PREFIX_NEW}-`)) &&
-            e[1] !== `${RECIPE_TAG_PREFIX_LEGACY}-${event.tags.find((a) => a[0] == 'd')?.[1]}` &&
-            e[1] !== `${RECIPE_TAG_PREFIX_NEW}-${event.tags.find((a) => a[0] == 'd')?.[1]}`
-        );
-        tagTags.forEach((t) => {
-          // Extract tag name by removing either prefix
-          const tagName = t[1].startsWith(`${RECIPE_TAG_PREFIX_NEW}-`) 
-            ? t[1].slice(RECIPE_TAG_PREFIX_NEW.length + 1)
-            : t[1].slice(RECIPE_TAG_PREFIX_LEGACY.length + 1);
-          addTag(tagName);
-        });
+        selectedTags.set(recipeCategories(event.tags));
         if (va.chefNotes) chefsnotes = va.chefNotes;
         if (va.directions) {
           let i = 0;
@@ -269,17 +252,16 @@
       } else if ($images.length == 0) {
         resultMessage = `Error: No Image Uploaded`;
       } else if (va) {
-        if (identifier == undefined) { // NOT GOOD!
-          identifier = title.toLowerCase().replaceAll(' ', '-');
-        }
+        const place = recipeAddress(address, $userPublickey, title);
+        address = place.address;
 
         const event = new NDKEvent($ndk);
         event.kind = 30023;
         event.content = md;
-        event.tags.push(['d', identifier]);
+        event.tags.push(['d', place.identifier]);
         event.tags.push(['title', title]);
         event.tags.push(['t', RECIPE_TAG_PREFIX_NEW]);
-        event.tags.push(['t', `${RECIPE_TAG_PREFIX_NEW}-${title.toLowerCase().replaceAll(' ', '-')}`]);
+        event.tags.push(recipeNameTag(place.identifier));
         if (summary !== '') {
           event.tags.push(['summary', summary]);
         }
@@ -336,7 +318,7 @@
         }
 
         const naddr = nip19.naddrEncode({
-          identifier: identifier || title.toLowerCase().replaceAll(' ', '-'),
+          identifier: place.identifier,
           pubkey: recipePubkey,
           kind: 30023
         });
