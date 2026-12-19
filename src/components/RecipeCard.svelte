@@ -4,6 +4,7 @@
   import RecipeErrorBoundary from './RecipeErrorBoundary.svelte';
   import RecipeCardSkeleton from './RecipeCardSkeleton.svelte';
   import { getImageOrPlaceholder } from '$lib/placeholderImages';
+  import { isDeadNostrBuildImage } from '$lib/lazyLoad';
   import { responsiveImg } from '$lib/landing/responsiveImg';
   import { hideImagelessRecipesSetting, hasRecipeImage } from '$lib/recipeImageFilterSettings';
 
@@ -23,7 +24,8 @@
   let isLoading = true;
   let imageLoaded = false;
   let fellBackToRaw = false;
-  // Set when the cover image fails to load. Combined with the "hide recipes
+  // Set when the cover image fails to load (or a nostr.build URL turns out to
+  // be the CDN's 404 art). Combined with the "hide recipes
   // without images" setting this removes the card from the grid instead of
   // showing a blank tile; with the setting off the placeholder shows.
   let imageBroken = false;
@@ -82,8 +84,12 @@
     isLoading = false;
   }
 
-  function handleImageLoad() {
+  async function handleImageLoad() {
     imageLoaded = true;
+    const url = imageUrl;
+    const dead = await isDeadNostrBuildImage(url);
+    // The card may have moved on to a different image meanwhile.
+    if (dead && url === imageUrl) imageBroken = true;
   }
 
   function handleImageError() {
@@ -112,19 +118,21 @@
       <div
         class="relative image-container image-placeholder {variant === 'feed' ? 'feed-hero' : ''}"
       >
-        <img
-          src={imgProps.src}
-          srcset={imgProps.srcset}
-          sizes={imgProps.sizes}
-          alt={title || 'Recipe cover'}
-          loading="lazy"
-          decoding="async"
-          on:load={handleImageLoad}
-          on:error={handleImageError}
-          class="absolute inset-0 image {imageLoaded ? 'image-loaded' : ''} {variant === 'grid'
-            ? 'hover:scale-105 transition-transform duration-700 ease-in-out'
-            : ''}"
-        />
+        {#if !imageBroken}
+          <img
+            src={imgProps.src}
+            srcset={imgProps.srcset}
+            sizes={imgProps.sizes}
+            alt={title || 'Recipe cover'}
+            loading="lazy"
+            decoding="async"
+            on:load={handleImageLoad}
+            on:error={handleImageError}
+            class="absolute inset-0 image {imageLoaded ? 'image-loaded' : ''} {variant === 'grid'
+              ? 'hover:scale-105 transition-transform duration-700 ease-in-out'
+              : ''}"
+          />
+        {/if}
       </div>
 
       <h5
