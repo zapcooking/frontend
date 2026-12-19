@@ -26,6 +26,10 @@ import { generateWeekGrocerySnapshot, loadRecipeLinesByATag } from './weekGenera
 
 const P = 'c'.repeat(64);
 
+// Every grocery list has loaded.
+const { groceryStore } = await import('$lib/stores/groceryStore');
+Object.assign(groceryStore, { readyForWeek: async () => {} });
+
 describe('loadRecipeLinesByATag', () => {
   it('fetches recipes whose d-tag contains colons', async () => {
     const colon = `30023:${P}:pasta:-weeknight`;

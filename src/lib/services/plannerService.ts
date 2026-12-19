@@ -26,6 +26,7 @@ import {
   detectEncryptionMethod,
   type EncryptionMethod
 } from '$lib/encryptionService';
+import { whenExtensionRestored } from '$lib/extensionRestore';
 import { getOutboxRelays } from '$lib/relayListCache';
 import { readOwnRecords } from '$lib/services/ownRecords';
 import { readCurrent } from '$lib/services/relayRecheck';
@@ -120,6 +121,7 @@ async function decryptMealPlanEvent(
 
   try {
     const method = detectEncryptionMethod(event.content);
+    await whenExtensionRestored();
     const plaintext = await decrypt(pubkey, event.content, method);
     const payload = JSON.parse(plaintext);
 

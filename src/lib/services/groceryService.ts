@@ -18,6 +18,7 @@ import { ndk, userPublickey, ndkReady } from '$lib/nostr';
 import { NDKEvent, NDKRelaySet, type NDKFilter } from '@nostr-dev-kit/ndk';
 import { encrypt, decrypt, detectEncryptionMethod, type EncryptionMethod } from '$lib/encryptionService';
 import { getOutboxRelays, getInboxRelays } from '$lib/relayListCache';
+import { whenExtensionRestored } from '$lib/extensionRestore';
 import { readOwnRecords } from '$lib/services/ownRecords';
 import { readCurrent } from '$lib/services/relayRecheck';
 import type { SaveOptions } from '$lib/services/plannerService';
@@ -293,6 +294,14 @@ export interface GroceryListsResult {
   complete: boolean;
   /** False when no relay had anything saved by this cook, of any sort. */
   foundRecords: boolean;
+  /** Lists relays returned that couldn't be unlocked. They exist, so never say they don't. */
+  locked: LockedGroceryList[];
+}
+
+export interface LockedGroceryList {
+  id: string;
+  /** Date (seconds) of the version that couldn't be unlocked. */
+  createdAt: number;
 }
 
 /**
@@ -303,7 +312,7 @@ export async function fetchGroceryLists(): Promise<GroceryListsResult> {
   const ndkInstance = get(ndk);
 
   if (!browser || !pubkey || !ndkInstance) {
-    return { lists: [], complete: false, foundRecords: false };
+    return { lists: [], complete: false, foundRecords: false, locked: [] };
   }
 
   await ndkReady;
@@ -311,17 +320,23 @@ export async function fetchGroceryLists(): Promise<GroceryListsResult> {
   const { events, complete } = await readOwnRecords(ndkInstance, pubkey, GROCERY_KIND);
 
   const lists: GroceryListEvent[] = [];
+  const locked: LockedGroceryList[] = [];
   for (const event of events) {
     // Pantry, meal-plan and settings records share this kind.
-    if (!event.tags.find((t) => t[0] === 'd')?.[1]?.startsWith(GROCERY_D_TAG_PREFIX)) continue;
+    const dTag = event.tags.find((t) => t[0] === 'd')?.[1];
+    if (!dTag?.startsWith(GROCERY_D_TAG_PREFIX)) continue;
     // Null, already logged, when it can't be read. Keep going with the rest.
     const listEvent = await decryptGroceryEvent(event, pubkey);
     if (listEvent) lists.push(listEvent);
+    else locked.push({ id: dTagToListId(dTag) || dTag, createdAt: event.created_at ?? 0 });
   }
 
   lists.sort((a, b) => b.list.updatedAt - a.list.updatedAt);
-  console.log(`[GroceryService] Fetched ${lists.length} grocery lists`, { complete });
-  return { lists, complete, foundRecords: events.length > 0 };
+  console.log(`[GroceryService] Fetched ${lists.length} grocery lists`, {
+    complete,
+    locked: locked.length
+  });
+  return { lists, complete, foundRecords: events.length > 0, locked };
 }
 
 /**
@@ -442,7 +457,9 @@ async function decryptGroceryEvent(
   try {
     // Detect encryption method from ciphertext format
     const method = detectEncryptionMethod(event.content);
-    
+
+    await whenExtensionRestored();
+
     // Decrypt content (self-encrypted to own pubkey)
     const plaintext = await decrypt(pubkey, event.content, method);
     

@@ -14,7 +14,8 @@
   import { ndk, userPublickey } from '$lib/nostr';
   import { parseCoordinate } from '$lib/coordinate';
   import { plannerStore } from '$lib/stores/plannerStore';
-  import { groceryStore, groceryInitialized } from '$lib/stores/groceryStore';
+  import { groceryStore, LockedListError } from '$lib/stores/groceryStore';
+  import GroceryLockedNotice from '../grocery/GroceryLockedNotice.svelte';
   import { pantryStore, pantryItems, pantryInitialized } from '$lib/stores/pantryStore';
   import { activeKitchenProfile } from '$lib/stores/kitchenProfile';
   import { loadRecipeLinesByATag } from '$lib/grocery/weekGenerate';
@@ -102,6 +103,8 @@
   let groceryStatus: string | null = null;
   let groceryApplied = false;
   let groceryLoading = false;
+  /** Stopped because a list that couldn't be unlocked may be this week's. */
+  let groceryLocked = false;
   let groceryScaling: MealScaling[] = [];
   let groceryUnscaled: Set<string> = new Set();
 
@@ -140,6 +143,7 @@
     groceryUnscaled = new Set();
     groceryFor = '';
     groceryStatus = null;
+    groceryLocked = false;
     groceryApplied = false;
   }
 
@@ -360,10 +364,10 @@
     if (!settings || meals.length === 0) return;
     groceryLoading = true;
     groceryStatus = null;
+    groceryLocked = false;
     try {
-      if (!get(groceryInitialized)) await groceryStore.load();
       // Without every list, this week's could be missed and made twice.
-      if (!get(groceryInitialized)) throw new Error('Grocery lists not loaded');
+      await groceryStore.readyForWeek(settings.weekId);
       if (!get(pantryInitialized)) await pantryStore.load();
       const lines = await loadRecipeLinesByATag([...new Set(meals.map((m) => m.a))]);
       const built = draftGroceryRows(meals, lines, currentPlan(settings.weekId), settings.servings?.value ?? null);
@@ -382,7 +386,11 @@
       }
     } catch (err) {
       console.warn('[KetoDraft] grocery preview failed', err);
-      groceryStatus = 'Couldn’t work out the groceries. Try again.';
+      if (err instanceof LockedListError || get(groceryStore).lockedWhy === 'signer') {
+        groceryLocked = true;
+      } else {
+        groceryStatus = 'Couldn’t work out the groceries. Try again.';
+      }
     } finally {
       groceryLoading = false;
     }
@@ -393,6 +401,12 @@
     const weekId = settings.weekId;
     let list = groceryStore.findListForWeek(weekId);
     if (!list) {
+      // A list may have turned out to be locked since the preview.
+      if (groceryStore.mayBeLocked(weekId)) {
+        clearGrocery();
+        groceryLocked = true;
+        return;
+      }
       // Creates the week's list only; an existing list is never rebuilt here.
       list = await groceryStore.applyOrCreateWeekList(weekId, {
         toBuy: [],
@@ -707,6 +721,14 @@
           Separate from the meal plan. Ingredients for these dinners only, added to
           “{groceryListTitle(settings.weekId)}”. Pantry items stay off, as with Add Week to Grocery List.
         </p>
+        {#if groceryLocked}
+          <GroceryLockedNotice
+            weekId={settings.weekId}
+            action="new-list"
+            disabled={groceryLoading}
+            on:continue={previewGroceries}
+          />
+        {/if}
         {#if groceryStatus}<p class="text-sm" role="status" style="color: var(--color-text-primary);">{groceryStatus}</p>{/if}
         {#if !grocery || groceryStale}
           <div>
