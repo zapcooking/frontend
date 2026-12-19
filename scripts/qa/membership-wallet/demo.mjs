@@ -157,8 +157,19 @@ async function step(name, { wallet = 'pays', size = [1280, 900], slowFirst = fal
   await context.close();
 }
 
+// WebKit can reload a page that is being left, which cancels the move (#1132).
+const go = async (page, path) => {
+  for (let tries = 1; ; tries++) {
+    try {
+      return await page.goto(`${BASE}${path}`);
+    } catch (error) {
+      if (tries === 3 || !/interrupted by another navigation/.test(error.message)) throw error;
+      await page.waitForLoadState();
+    }
+  }
+};
 const open = async (page, plan, method = 'Bitcoin Lightning', query = '') => {
-  await page.goto(`${BASE}/membership/${plan}-checkout${query}`);
+  await go(page, `/membership/${plan}-checkout${query}`);
   await page.getByText(`${SATS.toLocaleString()} sats`).waitFor();
   await page.getByText(method, { exact: true }).click();
 };
@@ -226,7 +237,7 @@ await step(
     await pendingNotice(page).waitFor();
     ensure(await page.locator('.checkout-button').isDisabled(), 'on after a reload');
     for (const plan of ['pro-kitchen', 'genesis']) {
-      await page.goto(`${BASE}/membership/${plan}-checkout`);
+      await go(page, `/membership/${plan}-checkout`);
       await pendingNotice(page).waitFor();
       ensure(await page.locator('.checkout-button').isDisabled(), `on for ${plan}`);
     }
