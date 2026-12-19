@@ -11,6 +11,7 @@
   import { buildImetaTagWithAlt } from '$lib/feed/imeta';
   import type { recipeTagSimple } from '$lib/consts';
   import { browser } from '$app/environment';
+  import { beforeDraftOwnerChanges, onDraftOwnerChange } from '$lib/draftOwner';
   import { goto } from '$app/navigation';
   import { signInPath } from '$lib/auth/signInReturn';
   import { page } from '$app/stores';
@@ -108,7 +109,42 @@
     initialLoadComplete = true;
   });
 
+  const stopWatching = [
+    beforeDraftOwnerChanges(() => {
+      if (initialLoadComplete && !publishedNaddr) runAutoSave();
+    }),
+    onDraftOwnerChange((from, to) => {
+      if (!initialLoadComplete || !from) return;
+      // Signed out: as when opening this page. The address has the draft's id,
+      // so its author comes back to it.
+      if (!to) goto(signInPath());
+      clearForm();
+      if (to) forgetCurrentDraft();
+      if (autoSaveTimer) clearTimeout(autoSaveTimer);
+      if (draftSignatureTimer) clearTimeout(draftSignatureTimer);
+      autoSaveTimer = draftSignatureTimer = null;
+      recomputeDraftSignature();
+      lastSavedSignature = draftSignature;
+    })
+  ];
+
+  function clearForm() {
+    title = summary = chefsnotes = preptime = cooktime = servings = '';
+    additionalMarkdown = sourceUrl = '';
+    images.set([]);
+    imageAlts.set({});
+    selectedTags.set([]);
+    ingredientsArray.set([]);
+    directionsArray.set([]);
+    publishedNaddr = null;
+    publishedTitle = '';
+    duplicateRecipeHref = null;
+    resultMessage = ' ';
+    currentDraftId = null;
+  }
+
   onDestroy(() => {
+    stopWatching.forEach((stop) => stop());
     if (browser && cancelListenerAttached) {
       window.removeEventListener('create-cancel-requested', handleCancelRequest);
     }

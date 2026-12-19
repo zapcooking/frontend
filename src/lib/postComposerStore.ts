@@ -1,6 +1,7 @@
 import { writable } from 'svelte/store';
 import type { NDKEvent } from '@nostr-dev-kit/ndk';
 import type { ComposerRestore } from './scheduledList';
+import { onDraftOwnerChange } from './draftOwner';
 
 export const postComposerOpen = writable(false);
 
@@ -72,3 +73,15 @@ export function openComposerAt(preset: ComposerSchedulePreset) {
 // anywhere clears it (the composer itself restores the draft from
 // localStorage on open).
 export const noteDraftDocked = writable<{ preview: string } | null>(null);
+
+// Another account: nothing the last one was writing stays on screen. Someone
+// who has just signed in keeps what they were writing.
+onDraftOwnerChange((from) => {
+  if (!from) return;
+  postComposerOpen.set(false);
+  noteDraftDocked.set(null);
+  clearQuotedNote();
+  composerPrefillText.set(null);
+  composerRestore.set(null);
+  composerSchedulePreset.set(null);
+});

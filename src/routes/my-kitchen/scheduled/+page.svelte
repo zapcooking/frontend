@@ -28,7 +28,9 @@
     type ScheduleFailure
   } from '$lib/scheduleClient';
   import { formatScheduleTime } from '$lib/composerSchedule';
-  import { groupScheduled, restoreForComposer, hasUnsentDraft, NOTE_DRAFT_KEY } from '$lib/scheduledList';
+  import { groupScheduled, restoreForComposer, hasUnsentDraft } from '$lib/scheduledList';
+  import { draftKey, NOTE_DRAFT, readNoteDraft } from '$lib/draftStorage';
+  import { draftOwner } from '$lib/draftOwner';
   import {
     SCHEDULED_VIEW_KEY,
     calendarEntries,
@@ -221,7 +223,7 @@
   function reschedule(item: ScheduledItem) {
     const restored = restoreForComposer(item, Math.floor(Date.now() / 1000), { replace: true });
     const lines = [...restored.notRestored];
-    if (hasUnsentDraft(localStorage.getItem(NOTE_DRAFT_KEY))) {
+    if (hasUnsentDraft(readNoteDraft($draftOwner))) {
       lines.push('You have an unsent draft in the composer. It will be replaced by this post.');
     }
     if (lines.length > 0) {
@@ -268,7 +270,7 @@
   function postAgain(item: ScheduledItem) {
     const restored = restoreForComposer(item, Math.floor(Date.now() / 1000));
     const lines = ['Open this post in the composer to send it again?', ...restored.notRestored];
-    if (hasUnsentDraft(localStorage.getItem(NOTE_DRAFT_KEY))) {
+    if (hasUnsentDraft(readNoteDraft($draftOwner))) {
       lines.push('You have an unsent draft in the composer. It will be replaced by this post.');
     }
     if (!confirm(lines.join('\n\n'))) return;
@@ -281,7 +283,7 @@
     // only copy.
     try {
       localStorage.setItem(
-        NOTE_DRAFT_KEY,
+        draftKey(NOTE_DRAFT, $draftOwner),
         JSON.stringify({ ...restored.draft, savedAt: Date.now() })
       );
     } catch (_) {
