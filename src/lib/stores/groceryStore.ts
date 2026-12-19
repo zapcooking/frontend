@@ -68,6 +68,7 @@ import {
 } from '$lib/grocery/deleteStopped';
 import { signerAsks } from '$lib/services/pantryService';
 import { createSilentRelays } from '$lib/services/silentRelays';
+import { createLeaveWarning } from './leaveWarning';
 import { createSaveTracker } from './saveTracker';
 
 // ═══════════════════════════════════════════════════════════════
@@ -192,12 +193,7 @@ function createGroceryStore() {
     update((s) => ({ ...s, lists: s.lists.map((l) => (l.id === list.id ? list : l)) }));
 
   const unsavedLists = () => get({ subscribe }).lists.filter((l) => tracker.isDirty(l.id));
-  const warnBeforeLeaving = (event: BeforeUnloadEvent) => {
-    if (!unsavedLists().length) return;
-    event.preventDefault();
-    // Some browsers only ask when this is set.
-    event.returnValue = true;
-  };
+  const leaveWarning = createLeaveWarning(() => unsavedLists().length > 0);
 
   function setNotice(id: string, notice: ListNotice | null): void {
     notices.update((all) => {
@@ -230,7 +226,7 @@ function createGroceryStore() {
   function scheduleSave(listId: string): void {
     tracker.edited(listId);
     if (get(notices)[listId]?.kept) setNotice(listId, null);
-    if (typeof window !== 'undefined') window.addEventListener('beforeunload', warnBeforeLeaving);
+    leaveWarning.update();
     startTimer(listId);
   }
 
@@ -252,9 +248,7 @@ function createGroceryStore() {
       if (saving.get(id) !== run) return;
       saving.delete(id);
       update((s) => ({ ...s, saving: saving.size > 0 }));
-      if (!unsavedLists().length && typeof window !== 'undefined') {
-        window.removeEventListener('beforeunload', warnBeforeLeaving);
-      }
+      leaveWarning.update();
     });
     saving.set(id, run);
     update((s) => ({ ...s, saving: true }));
@@ -1257,10 +1251,8 @@ function createGroceryStore() {
     destroy(): void {
       clearAllTimers();
       registerMealPlanGrocerySync(null);
-      if (typeof window !== 'undefined') {
-        window.removeEventListener('online', retryUnsaved);
-        window.removeEventListener('beforeunload', warnBeforeLeaving);
-      }
+      if (typeof window !== 'undefined') window.removeEventListener('online', retryUnsaved);
+      leaveWarning.stop();
       if (pubkeyUnsubscribe) {
         pubkeyUnsubscribe();
         pubkeyUnsubscribe = null;
