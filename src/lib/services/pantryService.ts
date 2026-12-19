@@ -23,6 +23,7 @@ import { getAuthManager } from '$lib/authManager';
 import type { AskAgain } from '$lib/askAgain';
 import { getOutboxRelays } from '$lib/relayListCache';
 import { readOwnRecords } from '$lib/services/ownRecords';
+import type { SilentRelays } from '$lib/services/silentRelays';
 import { CLIENT_TAG_IDENTIFIER } from '$lib/consts';
 import {
   PANTRY_D_TAG,
@@ -54,16 +55,20 @@ export type PantryFetchResult =
   | { status: 'unavailable' };
 
 /**
- * `beforeSave`: waits for every connected relay, and one that was found is only
- * the newest when enough of them answered.
+ * `beforeSave`: waits for every connected relay, and stops when one goes silent
+ * or too few answer. It remembers the silent ones the cook has chosen to go on without.
  * `have`: id of the version the caller has.
  * `again`: the cook tapped Try again, so their signer may be asked once more.
  */
 export async function fetchPantry({
-  beforeSave = false,
+  beforeSave,
   have,
   again
-}: { beforeSave?: boolean; have?: string; again?: AskAgain } = {}): Promise<PantryFetchResult> {
+}: {
+  beforeSave?: SilentRelays;
+  have?: string;
+  again?: AskAgain;
+} = {}): Promise<PantryFetchResult> {
   const pubkey = get(userPublickey);
   const ndkInstance = get(ndk);
 
@@ -73,17 +78,17 @@ export async function fetchPantry({
 
   await ndkReady;
 
-  const { events, complete } = await readOwnRecords(ndkInstance, pubkey, PANTRY_KIND, {
+  const read = await readOwnRecords(ndkInstance, pubkey, PANTRY_KIND, {
     dTags: [PANTRY_D_TAG],
-    everyRelay: beforeSave
+    everyRelay: !!beforeSave
   });
-  if (beforeSave && !complete) return { status: 'unavailable' };
-  const event = events.find((e) => e.tags.some((t) => t[0] === 'd' && t[1] === PANTRY_D_TAG));
+  if (beforeSave && !beforeSave.goOn(read, !!again)) return { status: 'unavailable' };
+  const event = read.events.find((e) => e.tags.some((t) => t[0] === 'd' && t[1] === PANTRY_D_TAG));
   if (event && event.id === have) return { status: 'same' };
   // A pantry that was found is used even when other relays didn't answer:
   // otherwise one dead relay on a cook's list could lock them out for good.
   if (event) return decryptPantryEvent(event, pubkey, again);
-  return { status: complete ? 'empty' : 'unavailable' };
+  return { status: beforeSave || read.complete ? 'empty' : 'unavailable' };
 }
 
 async function decryptPantryEvent(

@@ -46,18 +46,23 @@ const START = pantry(
   now - 500,
   ['Salt', 'Rice'].map((n) => item(n))
 );
+const LONG = pantry(
+  now - 500,
+  ['Rice', ...Array.from({ length: 60 }, (_, i) => `Food ${i}`)].map((n) => item(n))
+);
 const theirs = (at, more = [], rice = {}) =>
   pantry(at, [item('Salt'), item('Rice', rice), ...more]);
 
-const browser = await playwright.chromium.launch({
+// BROWSER=webkit runs it in Safari's engine.
+const browser = await playwright[process.env.BROWSER || 'chromium'].launch({
   executablePath: process.env.CHROME_PATH || undefined
 });
 let failed = 0;
 
-const newRelays = () => ({
-  stored: START,
-  /** Connected, but never answers about the pantry. */
-  silent: false,
+const newRelays = (stored) => ({
+  stored,
+  /** Which relays connect but never answer about the pantry. */
+  silent: null,
   saves: [],
   take(event) {
     if (event.created_at > this.stored.created_at) this.stored = event;
@@ -97,6 +102,7 @@ async function device(relays) {
   }, me);
   await context.route('**/api/**', (route) => route.fulfill({ status: 503, json: {} }));
   await context.routeWebSocket(/.*/, (ws) => {
+    const url = ws.url();
     ws.onMessage((raw) => {
       const [type, id, ...filters] = JSON.parse(String(raw));
       if (type === 'EVENT') {
@@ -108,7 +114,7 @@ async function device(relays) {
       }
       if (type !== 'REQ') return;
       const asks = filters.filter((f) => f.kinds?.includes(30078));
-      if (relays.silent && asks.length) return;
+      if (asks.length && relays.silent?.test(url)) return;
       if (asks.some((f) => !f['#d'] || f['#d'].includes('pantry'))) {
         ws.send(JSON.stringify(['EVENT', id, relays.stored]));
       }
@@ -121,8 +127,8 @@ async function device(relays) {
   return { page, signer, context };
 }
 
-async function step(name, run) {
-  const relays = newRelays();
+async function step(name, run, stored = START) {
+  const relays = newRelays(stored);
   const devices = [];
   const open = async () => {
     const d = await device(relays);
@@ -174,6 +180,7 @@ const LOCKED = "A newer version of your pantry couldn't be unlocked";
 const UNCONFIRMED = "Your pantry changes aren't saved yet";
 const NEWER_APP = 'changed in a newer version of Zap Cooking';
 const TWICE = 'changed somewhere else while this was saving';
+const REFUSED = "Your signer didn't approve this save";
 const AGAIN = 'your signer will ask you to approve this save again';
 
 const steps = [
@@ -198,6 +205,15 @@ const steps = [
     relays.take(pantry(now - 100, [item('Salt'), item('Beans')], 2));
     await shows(page, NEWER_APP);
     await shows(page, 'Butter');
+    check(
+      await page.getByPlaceholder(/^Add ingredient/).isDisabled(),
+      'an item can still be added'
+    );
+    for (const name of ['Remove Butter', 'Edit Butter', 'Mark Butter as a staple']) {
+      check(await page.getByRole('button', { name }).isDisabled(), `${name} still works`);
+    }
+    const staples = page.getByRole('button', { name: 'Garlic', exact: true });
+    check((await staples.count()) === 0, 'a staple can still be added');
     await shot(page);
     await tap(page, 'Use the newer one');
     await shows(page, 'Beans');
@@ -257,7 +273,7 @@ const steps = [
     await gone(page, LOCKED);
   }),
   step('no answer, then around the app, Try again', async ({ page, relays, shot }) => {
-    relays.silent = true;
+    relays.silent = /./;
     await tap(page, 'Butter');
     await shows(page, UNCONFIRMED);
     await shot(page);
@@ -267,7 +283,7 @@ const steps = [
     await shows(page, UNCONFIRMED);
     await shows(page, 'Butter');
     await saved(relays, []);
-    relays.silent = false;
+    relays.silent = null;
     await tryAgain(page);
     await saved(relays, ['Salt, Rice, Butter']);
     await gone(page, UNCONFIRMED);
@@ -277,14 +293,67 @@ const steps = [
     async ({ page, relays, signer, shot }) => {
       signer.onSign = async (n) => check(n > 1, 'User rejected the request');
       await tap(page, 'Butter');
-      await shows(page, 'User rejected');
+      await shows(page, REFUSED);
       await saved(relays, []);
       await shot(page);
       await tryAgain(page);
       await saved(relays, ['Salt, Rice, Butter']);
-      await gone(page, 'User rejected');
+      await gone(page, REFUSED);
     }
   ),
+  step(
+    'refused at the bottom of a long pantry',
+    async ({ page, signer, relays, shot }) => {
+      signer.onSign = async () => check(false, 'User rejected the request');
+      const scroller = page.locator('#app-scroll');
+      const notice = page.getByRole('alert').filter({ hasText: REFUSED });
+      const name = page.getByLabel('Edit ingredient name');
+      await scroller.evaluate((el) => el.scrollTo(0, el.scrollHeight));
+      await page
+        .getByRole('button', { name: /^Remove / })
+        .last()
+        .click();
+      await notice.waitFor({ timeout: 45000 });
+      const header = await page.locator('.header-blur').boundingBox();
+      const top = header.y + header.height;
+      const at = (await notice.boundingBox()).y;
+      check(Math.abs(at - top) < 3, `notice at ${at}, header ends at ${top}`);
+      await shot(page);
+
+      // An item just under the notice, then the phone's keyboard takes half the screen.
+      const edit = page.getByRole('button', { name: 'Edit Food 40' });
+      await edit.evaluate((el, y) => {
+        const by = el.getBoundingClientRect().top - y;
+        document.getElementById('app-scroll').scrollBy({ top: by, behavior: 'instant' });
+      }, at + 10);
+      await edit.evaluate((el) => el.click());
+      await page.setViewportSize({ width: 390, height: 460 });
+      await page.waitForFunction(() => {
+        const alert = document.querySelector('.notices')?.getBoundingClientRect();
+        const typing = document.activeElement?.getBoundingClientRect();
+        return alert && typing && typing.top >= alert.bottom && typing.bottom <= innerHeight;
+      });
+      check(await name.isVisible(), 'the item is not being edited');
+      await shot(page, 'editing with the keyboard open');
+      check(relays.saves.length === 0, 'saved');
+    },
+    LONG
+  ),
+  step('a relay that never answers: a tap goes on without it', async ({ page, relays }) => {
+    relays.silent = /nos\.lol/;
+    await tap(page, 'Butter');
+    await shows(page, UNCONFIRMED);
+    await saved(relays, []);
+    await tryAgain(page);
+    await saved(relays, ['Salt, Rice, Butter']);
+    await gone(page, UNCONFIRMED);
+    await tap(page, 'Garlic');
+    await saved(relays, ['Salt, Rice, Butter', 'Salt, Rice, Butter, Garlic']);
+    relays.silent = /relay\.nostr\.net/;
+    await tap(page, 'Black Pepper');
+    await shows(page, UNCONFIRMED);
+    check(relays.saves.length === 2, 'saved without a relay the cook was not told about');
+  }),
   step('a reload warns only while something is unsaved', async ({ page, relays }) => {
     const asked = [];
     page.on('dialog', (d) => {
@@ -294,10 +363,10 @@ const steps = [
     await page.reload();
     await shows(page, 'Rice');
     check(asked.length === 0, 'warned with nothing unsaved');
-    relays.silent = true;
+    relays.silent = /./;
     await tap(page, 'Butter');
     await shows(page, UNCONFIRMED);
-    relays.silent = false;
+    relays.silent = null;
     await page.reload();
     check(asked.join() === 'beforeunload', `asked: ${asked.join() || 'nothing'}`);
     await shows(page, 'Rice');

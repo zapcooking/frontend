@@ -41,6 +41,7 @@ import { askAgain } from '$lib/askAgain';
 import { userPublickey } from '$lib/nostr';
 import { decrypt, encrypt } from '$lib/encryptionService';
 import { readOwnRecords } from '$lib/services/ownRecords';
+import { createSilentRelays } from '$lib/services/silentRelays';
 import { createEmptyPantry, serializePantry } from '$lib/pantry/schema';
 import { fetchPantry, publishPantry, signPantry } from './pantryService';
 
@@ -52,6 +53,13 @@ const record = {
   tags: [['d', 'pantry']],
   content: serializePantry(createEmptyPantry())
 } as unknown as Read['events'][number];
+const all: Read = {
+  events: [record],
+  complete: true,
+  enough: true,
+  silent: []
+};
+const some: Read = { events: [record], complete: false, enough: false, silent: [] };
 
 beforeEach(() => {
   account.set(ALICE);
@@ -61,37 +69,78 @@ beforeEach(() => {
 
 describe('fetchPantry', () => {
   it('is empty only when the relays confirm it', async () => {
-    read.mockResolvedValue({ events: [], complete: true });
+    read.mockResolvedValue({ ...all, events: [] });
     expect(await fetchPantry()).toEqual({ status: 'empty' });
-    read.mockResolvedValue({ events: [], complete: false });
+    read.mockResolvedValue({ ...some, events: [] });
     expect(await fetchPantry()).toEqual({ status: 'unavailable' });
   });
 
   it('uses a pantry it found, even when some relays did not answer', async () => {
-    read.mockResolvedValue({ events: [record], complete: false });
+    read.mockResolvedValue(some);
     expect((await fetchPantry()).status).toBe('ok');
   });
 
   it('before a save, one it found is not enough: the relays must confirm it', async () => {
-    read.mockResolvedValue({ events: [record], complete: false });
-    expect(await fetchPantry({ beforeSave: true })).toEqual({ status: 'unavailable' });
+    const beforeSave = createSilentRelays();
+    read.mockResolvedValue(some);
+    expect(await fetchPantry({ beforeSave })).toEqual({ status: 'unavailable' });
     expect(read.mock.calls.at(-1)![3]).toEqual({ dTags: ['pantry'], everyRelay: true });
-    read.mockResolvedValue({ events: [record], complete: true });
-    expect((await fetchPantry({ beforeSave: true })).status).toBe('ok');
+    read.mockResolvedValue(all);
+    expect((await fetchPantry({ beforeSave })).status).toBe('ok');
+  });
+
+  it('goes on without a silent relay only after a tap, and only with enough others', async () => {
+    const beforeSave = createSilentRelays();
+    const again = askAgain();
+    const quiet = (url: string, rest: Partial<Read> = {}): Read => ({
+      ...all,
+      complete: false,
+      silent: [url],
+      ...rest
+    });
+    const status = async (tap?: typeof again) =>
+      (await fetchPantry({ beforeSave, again: tap })).status;
+
+    read.mockResolvedValue(quiet('a'));
+    expect(await status()).toBe('unavailable');
+    expect(await status()).toBe('unavailable');
+    // Too few others answer: a tap changes nothing.
+    read.mockResolvedValue(quiet('a', { enough: false }));
+    expect(await status(again)).toBe('unavailable');
+    // So the cook hasn't been told about this relay alone yet.
+    read.mockResolvedValue(quiet('a'));
+    expect(await status(again)).toBe('unavailable');
+    expect(await status(again)).toBe('ok');
+    // From now on it's skipped without a tap, but another one isn't.
+    expect(await status()).toBe('ok');
+    read.mockResolvedValue(quiet('b'));
+    expect(await status()).toBe('unavailable');
+    expect(await status(again)).toBe('ok');
+    read.mockResolvedValue(quiet('b', { silent: ['a', 'b'], events: [] }));
+    expect(await status()).toBe('empty');
+    read.mockResolvedValue(quiet('b', { enough: false }));
+    expect(await status()).toBe('unavailable');
+    beforeSave.clear();
+    read.mockResolvedValue(quiet('a'));
+    expect(await status()).toBe('unavailable');
   });
 
   it('never unlocks the version the app already has', async () => {
     const event = { ...record, id: 'mine' } as Read['events'][number];
-    read.mockResolvedValue({ events: [event], complete: true });
+    read.mockResolvedValue({ ...all, events: [event] });
     vi.mocked(decrypt).mockClear();
-    expect(await fetchPantry({ beforeSave: true, have: 'mine' })).toEqual({ status: 'same' });
+    expect(await fetchPantry({ beforeSave: createSilentRelays(), have: 'mine' })).toEqual({
+      status: 'same'
+    });
     expect(decrypt).not.toHaveBeenCalled();
-    expect((await fetchPantry({ beforeSave: true, have: 'other' })).status).toBe('ok');
+    expect((await fetchPantry({ beforeSave: createSilentRelays(), have: 'other' })).status).toBe(
+      'ok'
+    );
     expect(decrypt).toHaveBeenCalledTimes(1);
   });
 
   it('passes a tap on Try again to the signer', async () => {
-    read.mockResolvedValue({ events: [record], complete: true });
+    read.mockResolvedValue(all);
     const again = askAgain();
     await fetchPantry({ again });
     expect(vi.mocked(decrypt).mock.calls.at(-1)![3]).toEqual({ again });
