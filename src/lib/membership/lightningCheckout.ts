@@ -16,7 +16,13 @@ import { PENDING_MESSAGE, type PaymentResult } from '$lib/wallet/paymentOutcome'
  *   - once a wallet has been told to pay, nothing else can be bought (another
  *     plan, or by card) until our server sees the payment, the wallet clearly
  *     says no, or the invoice has expired unpaid;
+ *   - a wallet is only told to pay, and the window only opened, for the invoice
+ *     that's still remembered: another tab may have moved on to another plan,
+ *     or to paying by card;
  *   - before a new invoice, the server is asked about the last one.
+ *
+ * What this can't see is someone paying the window's invoice from another
+ * device and then choosing another plan before that payment has landed.
  *
  * Only our server decides that a membership is paid. What a wallet or the
  * payment window says is never enough.
@@ -46,6 +52,8 @@ export interface PaymentAttempt {
   expiresAt: number;
   /** A wallet was told to pay and hasn't clearly said no. */
   maybeSent: boolean;
+  /** They chose to pay by card instead. Only pressing Pay again brings it back. */
+  withdrawn?: boolean;
 }
 
 export interface CheckoutState {
@@ -89,6 +97,8 @@ export const NO_ANSWER_MESSAGE =
 export const WINDOW_FAILED_MESSAGE =
   "Couldn't open the payment window. Tap again to retry the same invoice.";
 export const CHECK_FAILED_MESSAGE = "Couldn't check your last payment. Please try again.";
+export const REPLACED_MESSAGE =
+  'Another payment was started in a different tab. Please check there first.';
 
 const POLL_MS = 3_000;
 const CHECK_TIMEOUT_MS = 15_000;
@@ -439,7 +449,9 @@ export function createLightningCheckout(
             last.attempt.period === options.period &&
             last.attempt.promoCode === options.promoCode;
           if (sameThing && last.attempt.expiresAt - Date.now() > MIN_TIME_LEFT_MS) {
-            return last.attempt;
+            const again = { ...last.attempt, withdrawn: false };
+            save(again);
+            return again;
           }
           if (last.kind === 'unknown') throw new Error(CHECK_FAILED_MESSAGE);
         }
@@ -498,25 +510,37 @@ export function createLightningCheckout(
       return;
     }
 
-    // Another tab may have just paid with this same invoice.
-    if (load(attempt.pubkey)?.maybeSent) {
-      attempt.maybeSent = true;
-      waitForSent(attempt);
-      return;
-    }
+    let payment: Promise<PaymentResult> | null = null;
+    await oneAtATime(attempt.pubkey, async () => {
+      if (!stillHere()) return;
+      // Another tab may have just paid with this same invoice, or moved on from it.
+      if (!isRemembered(attempt)) return showReplaced(attempt);
+      if (load(attempt.pubkey)?.maybeSent) {
+        attempt.maybeSent = true;
+        waitForSent(attempt);
+        return;
+      }
+      markSent(attempt, true);
+      payment = deps.wallet
+        .pay(attempt.invoice, { amount: attempt.amountSats ?? undefined, description })
+        .catch((e): PaymentResult => ({ success: false, status: 'failed', error: String(e) }))
+        .then((result) => {
+          // Recorded however late it comes, and even if the page is gone.
+          if (clearlyNotPaid(result) && !paidInWindow.has(attempt.invoice)) {
+            markSent(attempt, false);
+          }
+          return result;
+        });
+    });
+    if (payment) await followPayment(payment, attempt, stillHere);
+  }
 
-    markSent(attempt, true);
-    const payment = deps.wallet
-      .pay(attempt.invoice, { amount: attempt.amountSats ?? undefined, description })
-      .catch((e): PaymentResult => ({ success: false, status: 'failed', error: String(e) }))
-      .then((result) => {
-        // Recorded however late it comes, and even if the page is gone.
-        if (clearlyNotPaid(result) && !paidInWindow.has(attempt.invoice)) {
-          markSent(attempt, false);
-        }
-        return result;
-      });
-
+  /** Show what the wallet says. Not under the lock: the answer can take long. */
+  async function followPayment(
+    payment: Promise<PaymentResult>,
+    attempt: PaymentAttempt,
+    stillHere: () => boolean
+  ) {
     const show = (result: PaymentResult | null) => {
       if (!stillHere() || windowOpen || result?.status === 'completed') return;
       if (result && clearlyNotPaid(result)) {
@@ -544,6 +568,19 @@ export function createLightningCheckout(
     }
   }
 
+  /** Nothing has replaced this invoice, in this tab or another. */
+  function isRemembered(attempt: PaymentAttempt): boolean {
+    const last = load(attempt.pubkey);
+    return last?.receiveRequestId === attempt.receiveRequestId && !last.withdrawn;
+  }
+
+  /** Another tab moved on from this invoice: don't pay it, and say why. */
+  function showReplaced(attempt: PaymentAttempt) {
+    const other = load(attempt.pubkey);
+    if (other?.maybeSent) return waitForSent(other);
+    update({ ...IDLE, error: REPLACED_MESSAGE });
+  }
+
   async function openWindow() {
     const attempt = current;
     if (!attempt || confirmed || destroyed) return;
@@ -555,6 +592,15 @@ export function createLightningCheckout(
     windowOpen = true;
     update({ busy: true, waiting: true, error: null, notice: null, offerWindow: false });
     try {
+      const stillGood = await oneAtATime(attempt.pubkey, async () => isRemembered(attempt));
+      if (attempt !== current || confirmed || destroyed) {
+        windowOpen = false;
+        return;
+      }
+      if (!stillGood) {
+        windowOpen = false;
+        return showReplaced(attempt);
+      }
       const handle = await deps.openPaymentWindow({
         invoice: attempt.invoice,
         onPaid: () => {
@@ -620,10 +666,18 @@ export function createLightningCheckout(
     stopPolling();
     current = null;
     update({ ...IDLE, busy: true });
-    const last = await settleLast(pubkey);
-    if (last.kind === 'handled') return false;
-    update(IDLE);
-    return true;
+    return oneAtATime(pubkey, async () => {
+      const last = await settleLast(pubkey);
+      if (last.kind === 'handled') return false;
+      if (last.kind === 'unknown') {
+        update({ ...IDLE, error: CHECK_FAILED_MESSAGE });
+        return false;
+      }
+      // A wallet still connecting in another tab must not pay it as well.
+      if (last.kind === 'unpaid') save({ ...last.attempt, withdrawn: true });
+      update(IDLE);
+      return true;
+    });
   }
 
   return {

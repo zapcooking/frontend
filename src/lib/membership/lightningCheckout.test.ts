@@ -4,6 +4,7 @@ import {
   CHECK_FAILED_MESSAGE,
   EXPIRED_MESSAGE,
   NO_ANSWER_MESSAGE,
+  REPLACED_MESSAGE,
   WINDOW_FAILED_MESSAGE,
   clearlyNotPaid,
   createLightningCheckout,
@@ -544,6 +545,147 @@ describe('membership Lightning checkout', () => {
       await page.pay(yearly);
       expect(w.minted).toHaveLength(1);
     });
+  });
+
+  describe('in two tabs', () => {
+    let last: Promise<unknown>;
+    const locks = {
+      request: (_: string, work: () => Promise<unknown>) => {
+        const mine = last.then(work);
+        last = mine.catch(() => {});
+        return mine;
+      }
+    } as unknown as CheckoutDeps['locks'];
+    const tab = (product: CheckoutProduct = 'cook') => w.page(product, { locks });
+    /** A tab that has pressed Pay, and whose wallet connects when told to. */
+    async function connecting(product: CheckoutProduct = 'cook') {
+      let go = (_: boolean) => {};
+      w.connect = vi.fn(() => new Promise<boolean>((resolve) => (go = resolve)));
+      const page = tab(product);
+      const pressing = page.pay(yearly);
+      await vi.advanceTimersByTimeAsync(0);
+      w.connect = vi.fn(async () => true);
+      return {
+        page,
+        connect: async () => {
+          go(true);
+          await vi.advanceTimersByTimeAsync(0);
+          await pressing;
+        }
+      };
+    }
+    beforeEach(() => (last = Promise.resolve()));
+
+    it("another plan is paid while this tab's wallet connects: it doesn't pay too", async () => {
+      const one = await connecting();
+      await tab('pro').pay(monthly);
+      await one.connect();
+      expect(w.paid).toEqual(['lnbc2']);
+      // It waits for the other payment, rather than offering its own invoice.
+      expect(get(one.page)).toMatchObject({ busy: true, notice: PENDING_MESSAGE });
+      await one.page.openWindow();
+      expect(w.windows.map((x) => x.invoice)).toEqual(['lnbc2']);
+    });
+
+    it('the same, once the other is confirmed', async () => {
+      const one = await connecting();
+      await tab().pay(monthly);
+      w.verify = 'paid';
+      await vi.advanceTimersByTimeAsync(2000); // the other one's own check, not this tab's
+      w.saved.clear();
+      w.verify = 'unpaid';
+      await one.connect();
+      expect(w.paid).toEqual(['lnbc2']);
+      expect(get(one.page)).toMatchObject({
+        busy: false,
+        error: REPLACED_MESSAGE,
+        offerWindow: false
+      });
+    });
+
+    it('both wallets connecting for different plans: only the last one pays', async () => {
+      const one = await connecting();
+      const two = await connecting('pro');
+      await one.connect();
+      expect(w.paid).toEqual([]);
+      expect(get(one.page)).toMatchObject({ busy: false, error: REPLACED_MESSAGE });
+      await two.connect();
+      expect(w.paid).toEqual(['lnbc2']);
+    });
+
+    it('both connecting for the same plan: told to pay once', async () => {
+      const one = await connecting();
+      const two = await connecting();
+      await Promise.all([one.connect(), two.connect()]);
+      expect(w.paid).toEqual(['lnbc1']);
+    });
+
+    it('paying by card in one stops a wallet that is still connecting in the other', async () => {
+      const one = await connecting();
+      const two = tab();
+      expect(await two.clearToPayAnotherWay()).toBe(true);
+      await one.connect();
+      expect(w.paid).toEqual([]);
+      expect(get(one.page)).toMatchObject({ busy: false, error: REPLACED_MESSAGE });
+      // Back from the card page: the same invoice, so there's still only one.
+      await two.pay(yearly);
+      expect(w.paid).toEqual(['lnbc1']);
+      expect(w.minted).toHaveLength(1);
+    });
+
+    it('card in one tab just as the wallet connects in the other: only one goes ahead', async () => {
+      const one = await connecting();
+      const card = tab().clearToPayAnotherWay();
+      void one.connect();
+      await vi.advanceTimersByTimeAsync(0);
+      expect([await card, w.paid.length]).toEqual([true, 0]);
+    });
+
+    it("choosing the card doesn't lose an invoice the other tab is making", async () => {
+      w.canPay = false;
+      await tab().pay(yearly);
+      w.windows[0].onCancelled();
+      const slow = (async () => {
+        await new Promise((resolve) => setTimeout(resolve, 1000));
+        return new Response('{}', { status: 402 });
+      }) as unknown as typeof fetch;
+      const card = w.page('cook', { locks, fetch: slow }).clearToPayAnotherWay();
+      const other = tab().pay(monthly);
+      await vi.advanceTimersByTimeAsync(2000);
+      await Promise.all([card, other]);
+      expect(JSON.parse([...w.saved.values()][0])).toMatchObject({ receiveRequestId: 'req2' });
+    });
+
+    it("doesn't open the window for an invoice another tab moved on from", async () => {
+      w.walletAnswer = () => Promise.resolve(failed('Insufficient balance'));
+      const one = tab();
+      await one.pay(yearly);
+      await tab().pay(monthly);
+      await one.openWindow();
+      expect(w.windows).toEqual([]);
+      expect(get(one)).toMatchObject({ busy: false, error: REPLACED_MESSAGE, offerWindow: false });
+    });
+
+    it('nor after the other tab went to pay by card', async () => {
+      w.walletAnswer = () => Promise.resolve(failed('Insufficient balance'));
+      const one = tab();
+      await one.pay(yearly);
+      await tab().clearToPayAnotherWay();
+      await one.openWindow();
+      expect(w.windows).toEqual([]);
+    });
+  });
+
+  it("doesn't allow the card while our server can't say if the last invoice was paid", async () => {
+    w.canPay = false;
+    const page = w.page();
+    await page.pay(yearly);
+    w.windows[0].onCancelled();
+    w.verify = 'down';
+    expect(await page.clearToPayAnotherWay()).toBe(false);
+    expect(get(page)).toMatchObject({ busy: false, error: CHECK_FAILED_MESSAGE });
+    w.verify = 'unpaid';
+    expect(await page.clearToPayAnotherWay()).toBe(true);
   });
 
   it("shows our server's refusal and makes no new invoice", async () => {

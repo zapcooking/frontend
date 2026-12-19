@@ -20,6 +20,8 @@ const ME = getPublicKey(generateSecretKey());
 // The example invoice from the BOLT 11 specification.
 const INVOICE =
   'lnbc2500u1pvjluezpp5qqqsyqcyq5rqwzqfqqqsyqcyq5rqwzqfqqqsyqcyq5rqwzqfqypqdq5xysxxatsyp3k7enxv4jsxqzpuaztrnwngzn3kdzw5hydlzf03qdgm2hdq27cqv3agm2awhz5se903vruatfhq77w3ls4evs3ch9zw97j25emudupq63nyw24cg27h2rspfj9srp';
+/** The first is real, the rest only need to differ. */
+const invoiceNumber = (n) => (n === 1 ? INVOICE : `${INVOICE}${n}`);
 const SATS = 49_300;
 let failed = 0;
 
@@ -27,7 +29,7 @@ const ensure = (ok, what) => {
   if (!ok) throw new Error(what);
 };
 
-async function step(name, { wallet = 'pays', size = [1280, 900] }, run) {
+async function step(name, { wallet = 'pays', size = [1280, 900], slowFirst = false }, run) {
   const context = await browser.newContext({
     viewport: { width: size[0], height: size[1] },
     // Safari's engine sends requests past the pretend server through the service worker.
@@ -36,7 +38,9 @@ async function step(name, { wallet = 'pays', size = [1280, 900] }, run) {
   context.setDefaultTimeout(20000);
   const walletKey = generateSecretKey();
   const clientKey = generateSecretKey();
-  const s = { wallet, payRequests: 0, minted: [], paid: false, stripe: 0 };
+  const s = { wallet, payRequests: 0, minted: [], paid: false, stripe: 0, paidInvoices: [] };
+  // The first tab's wallet answers only once this is called, if the step asks for that.
+  const slow = slowFirst && new Promise((resolve) => (s.letFirstConnect = resolve));
 
   await context.addInitScript(
     ({ me, nwc }) => {
@@ -67,9 +71,10 @@ async function step(name, { wallet = 'pays', size = [1280, 900] }, run) {
   }, ME);
 
   // Relays: empty, except the wallet's, which answers as the pretend wallet.
-  await context.routeWebSocket(/.*/, (ws) => {
+  const relay = (ready) => async (ws) => {
     const isWallet = ws.url().includes('wallet.test');
     const subs = new Map();
+    if (isWallet) await ready;
     ws.onMessage(async (raw) => {
       const message = JSON.parse(String(raw));
       if (message[0] === 'REQ') {
@@ -84,10 +89,10 @@ async function step(name, { wallet = 'pays', size = [1280, 900] }, run) {
       let answer = { result_type: request.method, result: { balance: 1_000_000_000, methods: [] } };
       if (request.method === 'pay_invoice') {
         s.payRequests++;
-        ensure(request.params.invoice === INVOICE, 'paid another invoice');
+        s.askedFor = request.params.invoice;
         if (s.wallet === 'silent') return;
         if (s.wallet === 'pays') {
-          s.paid = true;
+          s.paidInvoices.push(request.params.invoice);
           answer = { result_type: 'pay_invoice', result: { preimage: 'c'.repeat(64) } };
         } else
           answer = {
@@ -110,17 +115,19 @@ async function step(name, { wallet = 'pays', size = [1280, 900] }, run) {
       for (const [id, filter] of subs)
         if (filter['#e']?.includes(event.id)) ws.send(JSON.stringify(['EVENT', id, reply]));
     });
-  });
+  };
+  await context.routeWebSocket(/.*/, relay());
 
   const page = await context.newPage();
+  if (slow) await page.routeWebSocket(/.*/, relay(slow));
   const json = (route, status, body) => route.fulfill({ status, json: body });
-  await page.route(/bitcoin-price-quote/, (r) =>
+  await context.route(/bitcoin-price-quote/, (r) =>
     json(r, 200, { discountedUsdAmount: 46.55, amountSats: SATS, discountPercent: 5 })
   );
-  await page.route(/create-lightning-invoice/, (r) => {
+  await context.route(/create-lightning-invoice/, (r) => {
     s.minted.push(r.request().postDataJSON());
     return json(r, 200, {
-      invoice: INVOICE,
+      invoice: invoiceNumber(s.minted.length),
       paymentHash: 'hash',
       receiveRequestId: `req-${s.minted.length}`,
       expiresAt: Math.floor(Date.now() / 1000) + 1800,
@@ -128,12 +135,13 @@ async function step(name, { wallet = 'pays', size = [1280, 900] }, run) {
       discountedUsdAmount: 46.55
     });
   });
-  await page.route(/verify-lightning-payment/, (r) =>
-    s.paid
+  await context.route(/verify-lightning-payment/, (r) =>
+    s.paid ||
+    s.paidInvoices.includes(invoiceNumber(+r.request().postDataJSON().receiveRequestId.slice(4)))
       ? json(r, 200, { success: true, verified: true, founderNumber: 7, nip05Username: 'me' })
       : json(r, 402, { error: 'Payment not yet completed' })
   );
-  await page.route(/create(-genesis)?-session/, (r) => {
+  await context.route(/create(-genesis)?-session/, (r) => {
     s.stripe++;
     return json(r, 200, { url: `${BASE}/robots.txt` });
   });
@@ -149,8 +157,8 @@ async function step(name, { wallet = 'pays', size = [1280, 900] }, run) {
   await context.close();
 }
 
-const open = async (page, plan, method = 'Bitcoin Lightning') => {
-  await page.goto(`${BASE}/membership/${plan}-checkout`);
+const open = async (page, plan, method = 'Bitcoin Lightning', query = '') => {
+  await page.goto(`${BASE}/membership/${plan}-checkout${query}`);
   await page.getByText(`${SATS.toLocaleString()} sats`).waitFor();
   await page.getByText(method, { exact: true }).click();
 };
@@ -171,6 +179,7 @@ for (const [plan, tier] of [
     await page.waitForURL(/\/membership\/confirmation/);
     ensure(page.url().includes(`tier=${tier}`), page.url());
     ensure(s.payRequests === 1 && s.minted.length === 1, `${s.payRequests}/${s.minted.length}`);
+    ensure(s.askedFor === INVOICE, 'paid another invoice');
     ensure((await page.locator('bc-modal').count()) === 0, 'the payment window opened');
   });
 
@@ -248,6 +257,42 @@ await step('phone: the offer fits', { wallet: 'refuses', size: [375, 740] }, asy
   );
   ensure(!wide, 'scrolls sideways');
 });
+
+// Two tabs: the first one's wallet is still connecting when the second one pays.
+async function secondTab(page, plan, method, query) {
+  await open(page, 'cook-plus', 'Bitcoin Lightning', '?period=annual');
+  const two = await page.context().newPage();
+  await open(two, plan, method, query);
+  await pay(page);
+  await page.getByText('Waiting for payment').first().waitFor();
+  await pay(two);
+  return two;
+}
+const movedOn = (page) =>
+  page.getByText('Another payment was started in a different tab.').waitFor();
+for (const [what, plan, query] of [
+  ['the other period', 'cook-plus', '?period=monthly'],
+  ['the other plan', 'pro-kitchen', '?period=annual']
+])
+  await step(`two tabs, ${what}: only one is paid`, { slowFirst: true }, async (page, s) => {
+    const two = await secondTab(page, plan, 'Bitcoin Lightning', query);
+    await two.waitForURL(/\/membership\/confirmation/);
+    s.letFirstConnect();
+    await movedOn(page);
+    ensure(s.paidInvoices.join() === invoiceNumber(2), `${s.paidInvoices.length} paid`);
+  });
+
+await step(
+  'two tabs, then the card: the wallet pays nothing',
+  { slowFirst: true },
+  async (page, s) => {
+    const two = await secondTab(page, 'cook-plus', 'Credit Card');
+    await two.waitForURL(/robots\.txt/);
+    s.letFirstConnect();
+    await movedOn(page);
+    ensure(s.stripe === 1 && s.payRequests === 0, `${s.stripe} card, ${s.payRequests} wallet`);
+  }
+);
 
 await browser.close();
 console.log(failed ? `${failed} failed` : 'All passed');
