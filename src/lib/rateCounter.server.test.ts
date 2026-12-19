@@ -1,12 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-const app = vi.hoisted(() => ({ dev: false }));
-vi.mock('$app/environment', () => ({
-  get dev() {
-    return app.dev;
-  }
-}));
-
 import { createRateDatabase } from '../test/rateDatabase';
 import { countRequest, visitorAddress, type RateDatabase } from './rateCounter.server';
 
@@ -19,12 +12,13 @@ const together = (n: number, db: RateDatabase, extra = {}) =>
 const allowed = (results: unknown[]) => results.filter((r) => r === null).length;
 
 beforeEach(() => {
+  vi.stubEnv('DEV', false);
   vi.useFakeTimers({ toFake: ['Date'], now: Date.parse('2026-12-19T10:20:00Z') });
 });
 afterEach(() => {
   vi.useRealTimers();
   vi.restoreAllMocks();
-  app.dev = false;
+  vi.unstubAllEnvs();
 });
 
 describe('counting requests', () => {
@@ -134,7 +128,7 @@ describe('when it cannot count', () => {
   });
 
   it('lets local development through without a database', async () => {
-    app.dev = true;
+    vi.stubEnv('DEV', true);
     expect(await countRequest(undefined, limit())).toBeNull();
   });
 
