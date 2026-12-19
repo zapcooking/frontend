@@ -988,22 +988,24 @@ describe('GET /api/schedule', () => {
 
   it('caps the list at 100 rows and says so with truncated: true', async () => {
     const db = fakeD1();
+    // One clock reading: a second ticking over between two failed this on CI.
+    const firstAt = nowSec() + 3600;
     const key = await importScheduleKey(ENC_KEY);
     const enc = await encryptScheduledEvent(key, JSON.stringify(futureEvent()));
     for (let i = 0; i < 100; i++) {
-      seedRow(db, { publish_at: nowSec() + 3600 + i, ciphertext: enc.ciphertext, iv: enc.iv });
+      seedRow(db, { publish_at: firstAt + i, ciphertext: enc.ciphertext, iv: enc.iv });
     }
     // Exactly at the cap: everything is there, so no flag.
     const full = await list(db);
     expect(full.data.items).toHaveLength(100);
     expect(full.data).not.toHaveProperty('truncated');
 
-    seedRow(db, { publish_at: nowSec() + 3600 + 100, ciphertext: enc.ciphertext, iv: enc.iv });
+    seedRow(db, { publish_at: firstAt + 100, ciphertext: enc.ciphertext, iv: enc.iv });
     const cut = await list(db);
     expect(cut.data.items).toHaveLength(100);
     expect(cut.data.truncated).toBe(true);
     // The row dropped is the oldest publish time, never the newest.
-    expect(cut.data.items[0].publish_at).toBe(nowSec() + 3600 + 100);
+    expect(cut.data.items[0].publish_at).toBe(firstAt + 100);
 
     const filtered = await list(db, { query: '?status=pending' });
     expect(filtered.data.items).toHaveLength(100);
