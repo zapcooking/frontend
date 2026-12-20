@@ -39,6 +39,7 @@
  */
 
 import { json, type RequestHandler } from '@sveltejs/kit';
+import { finishAfterLeaving } from '$lib/finishAfterLeaving.server';
 import { env } from '$env/dynamic/private';
 import { env as publicEnv } from '$env/dynamic/public';
 import { cheffyProfileSystemNote, parseCheffyProfilePayload } from '$lib/kitchenProfile/cheffy';
@@ -53,6 +54,7 @@ import {
   countFreeMessage,
   reserveTrial,
   finishTrial,
+  releaseAfterLeaving,
   releaseTrial,
   validTrialRequestId,
   type TrialDatabase
@@ -74,9 +76,10 @@ const MAX_HISTORY_MESSAGE_CHARS = 4000;
 const EXPERIENCE_MAX_HISTORY = 6;
 const EXPERIENCE_MAX_TOKENS = 700;
 
-export const POST: RequestHandler = async ({ request, platform, getClientAddress }) => {
+const reply: RequestHandler = async ({ request, platform, getClientAddress }) => {
   let reservation: { db: TrialDatabase; pubkey: string; requestId: string } | null = null;
   let completed = false;
+  let askedAi = false;
   try {
     // AI configured and switched on? (Was: OPENAI_API_KEY present.)
     const ai = createAiClient(platform);
@@ -313,8 +316,9 @@ export const POST: RequestHandler = async ({ request, platform, getClientAddress
     // reservation — a failed or timed-out reply never spends a sample.
     // `request.signal`: if the client disconnects mid-inference the
     // provider call is aborted and the result is `cancelled`, so the
-    // trial reservation is released below. (Fires on Cloudflare only
-    // with request-signal support enabled; see docs/ai/architecture.md.)
+    // trial reservation is released below, a few times a day. (Fires on Cloudflare
+    // because of enable_request_signal; see docs/ai/architecture.md.)
+    askedAi = true;
     const result = await ai.generate({
       feature: 'cheffy-chat',
       signal: request.signal,
@@ -369,10 +373,14 @@ export const POST: RequestHandler = async ({ request, platform, getClientAddress
   } finally {
     if (reservation && !completed) {
       try {
-        await releaseTrial(reservation.db, reservation.pubkey, reservation.requestId);
+        const { db, pubkey, requestId } = reservation;
+        if (askedAi && request.signal.aborted) await releaseAfterLeaving(db, pubkey, requestId);
+        else await releaseTrial(db, pubkey, requestId);
       } catch {
         console.error('[Cheffy] Could not release a failed trial reservation');
       }
     }
   }
 };
+
+export const POST = finishAfterLeaving(reply);

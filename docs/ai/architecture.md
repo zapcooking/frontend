@@ -110,15 +110,14 @@ Phase 1 body unchanged. `gpt-6-luna` gets `max_completion_tokens`, `reasoning_ef
 
 ## Known limitations
 
-- **Disconnect cancellation is wired but inert in production today.** Paid note review,
-  Cheffy chat (trials) and meal-plan pass `request.signal`; a cancelled call aborts the
-  provider request, and routes check the signal again before spending a credit or a
-  trial. Tests prove this locally with synthetic signals. But on Cloudflare Workers,
-  `request.signal` only fires on client disconnect with the `enable_request_signal`
-  compatibility flag or a compatibility date ≥ 2026-11-17; this project pins
-  `2025-01-01` with neither, so in production the signal never aborts and behavior is
-  unchanged from before. Enabling it is a production config change, out of scope for
-  this PR. (The SvelteKit node adapter likewise aborts it only before the body is read.)
+- **Leaving stops the AI call, on Cloudflare only.** Photo review, Cheffy chat and meal
+  plans pass `request.signal`, which fires when the visitor leaves because of the
+  `enable_request_signal` flag in `wrangler.jsonc`. The provider call is aborted, and a
+  photo credit or free message is given back. `finishAfterLeaving` keeps the request going
+  for that; if it's cut off anyway, the hold ends after five minutes. Only three free
+  messages a day are given back per account, since the stopped call still cost something.
+  Every attempt also counts toward the request limits. (The SvelteKit node adapter aborts
+  the signal only before the body is read.)
 - **No cross-isolate duplicate suppression.** Protection is structural (one call, no
   retries, trial request IDs). Coalescing identical in-flight prompts across users was
   rejected: sharing a response between users would itself be a privacy leak.
