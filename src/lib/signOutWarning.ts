@@ -38,17 +38,20 @@ const loadPlanner = () =>
     }
   );
 
-/** What the planner would lose. */
-async function plannerLeft(): Promise<{ unsaved: boolean; unopened: number }> {
+/** What an account would lose from the planner. Shows, saves and sends nothing. */
+export async function plannerLeft(
+  pubkey = get(userPublickey)
+): Promise<{ unsaved: boolean; unopened: number }> {
   try {
-    const planner = await loadPlanner();
+    const planner = pubkey === get(userPublickey) ? await loadPlanner() : null;
     if (planner) return await planner.unsent();
-    // It never loaded, so this page has no changes of its own.
-    const kept = await readKept(get(userPublickey), 'planner', parseKeptWeek);
+    // It never loaded, or it's another account's, so this page has no changes of its own.
+    const kept = await readKept(pubkey, 'planner', parseKeptWeek);
     return { unsaved: kept.copies.length > 0, unopened: kept.unopened };
   } catch (error) {
+    // There may be some, so this asks first.
     console.warn('[SignOut] Could not look for unsaved changes:', error);
-    return { unsaved: false, unopened: 0 };
+    return { unsaved: false, unopened: 1 };
   }
 }
 
@@ -67,7 +70,7 @@ export async function okToSignOut(): Promise<boolean> {
       stops.forEach((stop) => stop());
       signOutWarning.set(null);
       // Deleting: no new saves or signer requests, even before the sign-out is done.
-      if (signOut) planner?.clear();
+      if (signOut) planner?.clear(true);
       resolve(signOut);
     }
 

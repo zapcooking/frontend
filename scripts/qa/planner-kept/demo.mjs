@@ -11,6 +11,7 @@
 // faked in the browser, so nothing is published.
 import { finalizeEvent, generateSecretKey, getPublicKey, nip44 } from 'nostr-tools';
 import { goTo } from '../lib/goTo.mjs';
+import { damageKept } from './damageKept.mjs';
 
 const playwright = await import(process.env.PLAYWRIGHT_MODULE || 'playwright');
 const BASE = process.env.QA_URL || 'http://127.0.0.1:4173';
@@ -34,6 +35,8 @@ async function until(test, what, ms = 30000) {
     await pause(50);
   }
 }
+const UNOPENED =
+  "Some unsaved changes on this device couldn't be opened. Signing out deletes them.";
 const tag = (event, name) => event.tags.find((t) => t[0] === name)?.[1];
 const browser = await playwright[process.env.BROWSER || 'chromium'].launch({
   executablePath: process.env.CHROME_PATH || undefined
@@ -494,7 +497,11 @@ const steps = {
     await t.visit();
     await t.meal('Monday', 'Cod');
     await until(() => t.dinners().mon === 'Cod', 'the save');
+    // Nothing can be read, so there may be something: it asks, and still signs out.
     await t.logOut();
+    await t.asks(UNOPENED);
+    await pause(700);
+    await t.button('Delete and sign out').click();
     await t.signedOut();
   },
   'sign out, nothing unsaved: no question, and nothing left': async (t) => {
@@ -624,9 +631,38 @@ const steps = {
     await t.asks(ASK);
     await t.button('Delete and sign out').click();
     await t.signedOut();
-    await t.meal('Thursday', 'Zucchinipie', other);
-    await pause(3000);
+    t.reads = 'ok';
+    // That tab drops its planner once it notices, so this may not find a day to click.
+    other.setDefaultTimeout(2000);
+    await t.meal('Thursday', 'Zucchinipie', other).catch(() => {});
+    await pause(8000);
     await t.nothingLeft('Zucchini');
+    same(t.dinners(), { mon: 'Cod' }, 'on relays');
+  },
+  'sign out: deleting, with a tab opened since the change': async (t) => {
+    await t.start();
+    t.writes = 'refuse';
+    await t.meal('Tuesday', 'Zucchinisoup');
+    await t.keeps(1);
+    const other = await t.newPage();
+    await goTo(other, `${BASE}${PLANNER}`);
+    await t.sees('Cod', other);
+    await pause(1000);
+    t.writes = 'ok';
+    await t.page.bringToFront();
+    await t.logOut();
+    await t.asks(ASK);
+    await pause(700);
+    const asked = t.asked.length;
+    await t.button('Delete and sign out').click();
+    await t.nothingLeft('Zucchini');
+    await pause(3000);
+    same(
+      t.asked.slice(asked).filter((a) => a.what !== 'decrypt'),
+      [],
+      'signer requests after deleting'
+    );
+    same(t.dinners(), { mon: 'Cod' }, 'on relays');
   },
   'sign out: posts unsent too': async (t, shot) => {
     await t.start();
@@ -678,30 +714,22 @@ const steps = {
     await t.meal('Tuesday', 'Soup');
     await t.keeps(1);
     await t.visit(t.anna, '/qa-blank');
-    await t.page.evaluate(
-      (KEPT) =>
-        new Promise((ok) => {
-          const open = indexedDB.open(KEPT);
-          open.onsuccess = () => {
-            const tx = open.result.transaction('copies', 'readwrite');
-            const all = tx.objectStore('copies').getAll();
-            all.onsuccess = () =>
-              all.result.forEach((row) =>
-                tx.objectStore('copies').put({ ...row, data: row.data.slice(1) })
-              );
-            tx.oncomplete = () => (open.result.close(), ok());
-          };
-        }),
-      KEPT
-    );
+    await t.page.evaluate(damageKept, KEPT);
     await t.visit();
     await t.sees('Cod');
     await t.logOut();
-    await t.asks(
-      "Some unsaved changes on this device couldn't be opened. Signing out deletes them."
-    );
+    await t.asks(UNOPENED);
     await pause(300);
     await shot("8 can't be opened");
+    await t.button('Stay signed in').click();
+    await t.question().waitFor({ state: 'detached' });
+    await t.unsentPosts(2);
+    await t.logOut();
+    await t.asks(
+      `You have 2 unsent items, and some unsaved changes on this device couldn't be opened. Signing out now deletes all of these from this device.`
+    );
+    await pause(700);
+    await shot("9 can't be opened, and posts");
     await t.button('Delete and sign out').click();
     await t.nothingLeft();
   }

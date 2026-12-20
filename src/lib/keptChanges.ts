@@ -226,6 +226,8 @@ export function createKeptTab<T>(pubkey: string, kind: KeptKind, parse: Parse<T>
   let writing: Promise<void> | null = null;
   let letGo: (() => void) | null = null;
   let held: Promise<void> | null = null;
+  /** The key this tab's copies were last made with. */
+  let usedKey: string | undefined;
   /** The page is closing, so it doesn't hold on to its copies any more. */
   let leaving = false;
 
@@ -255,6 +257,7 @@ export function createKeptTab<T>(pubkey: string, kind: KeptKind, parse: Parse<T>
       if (!leaving) await hold();
       const key = await keyFor(pubkey);
       if (!key) return;
+      usedKey = key.id;
       const iv = crypto.getRandomValues(new Uint8Array(12));
       const bare = { id, pubkey, kind, tab, keyId: key.id, iv };
       const data = await crypto.subtle.encrypt(
@@ -338,6 +341,20 @@ export function createKeptTab<T>(pubkey: string, kind: KeptKind, parse: Parse<T>
       [...putBack.values()].flat().some((c) => c.id === copy.id && c.stamp === copy.stamp),
 
     /**
+     * Did the cook sign out, or forget this login, in another tab? That deleted what
+     * was kept, so what this tab still has mustn't be sent either.
+     */
+    async wasDeleted(): Promise<boolean> {
+      if (!usedKey || isSignedIn(pubkey)) return false;
+      return (await readKey(pubkey).catch(() => ({ id: usedKey })))?.id !== usedKey;
+    },
+
+    /** Is there anything from another tab or an earlier visit? Opens none of it. */
+    async anyElsewhere(): Promise<boolean> {
+      return usable && (await readRows(pubkey, kind)).some((row) => row.tab !== tab);
+    },
+
+    /**
      * Picks up what closed tabs left. Resolves once those are handed over. Tabs that
      * are still open are waited for after that: one may be this page before a reload.
      */
@@ -349,6 +366,7 @@ export function createKeptTab<T>(pubkey: string, kind: KeptKind, parse: Parse<T>
       await hold();
       const pass = async (from: string) => {
         const rows = await take(from);
+        usedKey ??= rows[0]?.keyId;
         if (!stop.signal.aborted) found((await openRows(pubkey, rows, parse)).copies);
       };
       const open: string[] = [];
@@ -375,11 +393,15 @@ export function createKeptTab<T>(pubkey: string, kind: KeptKind, parse: Parse<T>
     /** The browser brought the page back. */
     back: (): void => void (leaving = false),
 
-    /** The account changed, or the page is done with these. What's being written is finished first. */
-    async end(): Promise<void> {
+    /**
+     * The account changed, or the page is done with these. What's being written is
+     * finished first. `deleting`: they're about to be deleted, so the lock stays until
+     * the page closes, and no other tab can pick them up first.
+     */
+    async end(deleting = false): Promise<void> {
       stop.abort();
       await this.written();
-      release();
+      if (!deleting) release();
     }
   };
 }

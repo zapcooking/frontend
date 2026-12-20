@@ -58,6 +58,22 @@ export function signOutText({ step, posts, unsaved }: SignOutState): string {
   }
 }
 
+/** Added to the "Forget this login" confirmation. Nothing unsent: nothing added. */
+export function forgetText(left: { unsaved: boolean; unopened: number }): string[] {
+  const lines: string[] = [];
+  if (left.unsaved) {
+    lines.push(
+      `Some changes to your ${NAMES.planner} aren't saved yet. Forgetting this login deletes them from this device. To save them, cancel and sign in first.`
+    );
+  }
+  if (left.unopened) {
+    lines.push(
+      "Some unsaved changes on this device couldn't be opened. Forgetting this login deletes them."
+    );
+  }
+  return lines;
+}
+
 /** The button that saves, or null when there's nothing to save. */
 export function saveButton({ step, posts, unopened }: SignOutState): string | null {
   if (step === 'failed') return 'Try again';

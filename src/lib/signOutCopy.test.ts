@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest';
-import { saveButton, signOutButton, signOutText, type SignOutState } from './signOutCopy';
+import { forgetText, saveButton, signOutButton, signOutText, type SignOutState } from './signOutCopy';
 
 const state = (step: SignOutState['step'], posts = 0, unopened = false): SignOutState => ({
   step,
@@ -58,4 +58,15 @@ it('saving, failed, saved and unopened', () => {
     null,
     'Delete and sign out'
   ]);
+});
+
+it('forgetting a login: adds only what it would delete', () => {
+  const unsaved =
+    "Some changes to your meal plan aren't saved yet. Forgetting this login deletes them from this device. To save them, cancel and sign in first.";
+  const unopened =
+    "Some unsaved changes on this device couldn't be opened. Forgetting this login deletes them.";
+  expect(forgetText({ unsaved: false, unopened: 0 })).toEqual([]);
+  expect(forgetText({ unsaved: true, unopened: 0 })).toEqual([unsaved]);
+  expect(forgetText({ unsaved: false, unopened: 2 })).toEqual([unopened]);
+  expect(forgetText({ unsaved: true, unopened: 1 })).toEqual([unsaved, unopened]);
 });

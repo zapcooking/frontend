@@ -18,7 +18,7 @@ vi.mock('$lib/nostr', async () => {
 });
 vi.mock('$lib/publishQueue', () => ({ publishQueue: h.publishQueue }));
 vi.mock('$lib/stores/plannerStore', () => ({ plannerStore: h.planner }));
-import { okToSignOut, signOutWarning } from './signOutWarning';
+import { okToSignOut, plannerLeft, signOutWarning } from './signOutWarning';
 
 const { publishQueue, planner } = h;
 const NOTHING = { unsaved: false, unopened: 0 };
@@ -74,7 +74,11 @@ it('only posts unsent: waits for the answer', async () => {
 it("a queue or planner that can't be read doesn't keep anyone signed in", async () => {
   publishQueue.countUnsent.mockRejectedValue(new Error('locked'));
   planner.unsent.mockRejectedValue(new Error('locked'));
-  expect(await okToSignOut()).toBe(true);
+  // But there may be changes, so it asks before deleting them.
+  const asked = signOut();
+  await reaches('unopened');
+  get(signOutWarning)!.answer(true);
+  await vi.waitFor(() => expect(asked.result).toBe(true));
 });
 
 describe('unsaved meal changes', () => {
@@ -148,7 +152,7 @@ describe('unsaved meal changes', () => {
         get(signOutWarning)!.save();
       }
       get(signOutWarning)!.answer(true);
-      expect(planner.clear).toHaveBeenCalledTimes(1);
+      expect(planner.clear.mock.calls).toEqual([[true]]);
       await vi.waitFor(() => expect(asked.result).toBe(true));
     }
   });
@@ -197,4 +201,10 @@ it("only a copy that can't be opened: asks", async () => {
   planner.unsent.mockResolvedValue({ unsaved: false, unopened: 1 });
   signOut();
   await reaches('unopened');
+});
+
+it('another account than the one shown: this page has nothing of its own to add', async () => {
+  planner.unsent.mockResolvedValue(UNSAVED);
+  expect(await plannerLeft('anna')).toEqual(UNSAVED);
+  expect(await plannerLeft('bea')).toEqual(NOTHING);
 });

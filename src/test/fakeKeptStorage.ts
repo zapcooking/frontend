@@ -6,11 +6,13 @@ type Row = Record<string, any>;
 
 export function fakeKeptStorage() {
   const tables = new Map<string, { keyPath: string; rows: Map<string, Row> }>();
-  /** Set to make every write fail, as when the disk is full. */
+  /** `full`: every write fails, as when the disk is full. `blocked`: nothing can be read either. */
   const state = { full: false, blocked: false };
   let last: Promise<unknown> = Promise.resolve();
 
   function transaction() {
+    // As when the browser closed the connection, and won't open it again.
+    if (state.blocked) throw new DOMException('blocked', 'InvalidStateError');
     const tx: Row = { error: null };
     const queue: (() => void)[] = [];
     tx.objectStore = (name: string) => {
