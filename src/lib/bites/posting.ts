@@ -8,9 +8,10 @@
 import { get } from 'svelte/store';
 import { ndk } from '$lib/nostr';
 import { draftOwner, onDraftOwnerChange } from '$lib/draftOwner';
+import { KIND_ADDRESSABLE_SHORT, dTagOf } from '$lib/nip71';
 import type { NostrEvent } from '$lib/relayCollect';
 import { signAs } from '$lib/signAs';
-import { bitePosting, savedBiteDraft, type BitePosting } from './composerStore';
+import { biteDeleted, bitePosting, savedBiteDraft, type BitePosting } from './composerStore';
 import { isBlank, saveBiteDraft, type BiteDraft } from './draft';
 import { postBite } from './post';
 import { uploadBite, uploadPoster, type ReadyVideo } from './upload';
@@ -135,6 +136,17 @@ export function releaseDraft() {
   last = null;
   bitePosting.set(null);
 }
+
+// Deleted: nothing here may send it again, or say it's live. What's left of its
+// draft is the delete dialog's to decide.
+biteDeleted.subscribe((gone) => {
+  if (!gone) return;
+  const posting = get(bitePosting);
+  const d = posting?.phase === 'live' ? dTagOf(posting.event.tags) : last?.draft.d;
+  const owner = posting?.phase === 'live' ? posting.event.pubkey : last?.owner;
+  const same = (e: NostrEvent) => e.kind === KIND_ADDRESSABLE_SHORT && dTagOf(e.tags) === d;
+  if (d && owner === gone.owner && gone.events.some(same)) releaseDraft();
+});
 
 onDraftOwnerChange((from) => {
   if (!from) return;

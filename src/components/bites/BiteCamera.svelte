@@ -65,7 +65,9 @@
     refused:
       "Zap Cooking can't use your camera. Allow it in your browser settings, or choose a video.",
     busy: 'Another app is using your camera. Close it and try again.',
-    none: "This browser can't record a Bite. Choose a video instead.",
+    none: phone
+      ? "You can't record a Bite here. Use your camera app or choose a video."
+      : "You can't record a Bite here. Choose a video instead.",
     lost: '',
     opening: '',
     ready: '',
@@ -90,17 +92,18 @@
   export const finishShot = () => camera?.stop() ?? Promise.resolve();
 
   // ── The record button ──────────────────────────────────────────
+  /** When it was pressed, not when that was handled: starting the recorder can take a while. */
   let pressedAt = 0;
   function press(event: PointerEvent) {
     if (event.button) return;
     (event.currentTarget as HTMLElement).setPointerCapture?.(event.pointerId);
     if (recording) return void camera?.stop();
+    pressedAt = event.timeStamp;
     start();
-    pressedAt = performance.now();
   }
   function letGo(event: PointerEvent) {
     if (!pressedAt) return;
-    const tapped = event.type === 'pointerup' && performance.now() - pressedAt < TAP_MS;
+    const tapped = event.type === 'pointerup' && event.timeStamp - pressedAt < TAP_MS;
     pressedAt = 0;
     if (!tapped) void camera?.stop();
   }

@@ -8,7 +8,7 @@
 import type { ReadyVideo } from './upload';
 
 export interface Shot {
-  /** Their order. */
+  /** Their order. Never used twice: see nextShotId. */
   id: number;
   blob: Blob;
   seconds: number;
@@ -20,6 +20,8 @@ export interface Clip extends ReadyVideo {
 export interface Media {
   shots: Shot[];
   clip: Clip | null;
+  /** Some of it isn't on this device's disk, and goes when the page closes. */
+  unstored: boolean;
 }
 
 /** As bytes: some Safari versions lose a stored Blob. */
@@ -33,10 +35,17 @@ interface Stored {
 const STORE = 'media';
 const WAIT_MS = 10_000;
 const held = new Map<string, Stored>();
+/** What has something on the disk, as far as this page knows. */
+const onDisk = new Set<string>();
 const CLIP = 'clip';
+const prefixFor = (owner: string, media: string) => `${owner}:${media}:`;
 const keyFor = (owner: string, media: string, name: string | number) =>
-  `${owner}:${media}:${String(name).padStart(6, '0')}`;
+  `${prefixFor(owner, media)}${String(name).padStart(6, '0')}`;
 
+/** By the clock, so a shot this page couldn't read is never written over. */
+export const nextShotId = (shots: Shot[]) => Math.max(Date.now(), (shots.at(-1)?.id ?? 0) + 1);
+
+const NO_ANSWER = new Error('no answer');
 let opened: Promise<IDBDatabase> | null = null;
 function open(): Promise<IDBDatabase> {
   opened ??= new Promise<IDBDatabase>((resolve, reject) => {
@@ -73,7 +82,7 @@ async function transact<T>(
           })
       ),
       new Promise<never>((_, reject) => {
-        timer = setTimeout(() => reject(new Error('no answer')), WAIT_MS);
+        timer = setTimeout(() => reject(NO_ANSWER), WAIT_MS);
       })
     ]);
   } catch (error) {
@@ -92,12 +101,20 @@ function inTurn<T>(step: () => Promise<T>): Promise<T> {
   return next;
 }
 
-const save = (key: string, blob: Blob, about: Pick<Stored, 'shot' | 'clip'>) =>
+const save = (
+  owner: string,
+  media: string,
+  name: string | number,
+  blob: Blob,
+  about: Pick<Stored, 'shot' | 'clip'>
+) =>
   inTurn(async () => {
+    const key = keyFor(owner, media, name);
     const entry: Stored = { bytes: await blob.arrayBuffer(), type: blob.type, ...about };
     try {
       await transact('readwrite', (store) => store.put(entry, key));
       held.delete(key);
+      onDisk.add(prefixFor(owner, media));
       return true;
     } catch (error) {
       console.warn('[Bites] Not stored on this device:', error);
@@ -113,31 +130,49 @@ const remove = (key: string) =>
   });
 
 export const saveShot = (owner: string, media: string, { id, blob, seconds }: Shot) =>
-  save(keyFor(owner, media, id), blob, { shot: { id, seconds } });
+  save(owner, media, id, blob, { shot: { id, seconds } });
 export const removeShot = (owner: string, media: string, id: number) =>
   remove(keyFor(owner, media, id));
 export const saveClip = (owner: string, media: string, { file, ...about }: Clip) =>
-  save(keyFor(owner, media, CLIP), file, { clip: { ...about, name: file.name } });
+  save(owner, media, CLIP, file, { clip: { ...about, name: file.name } });
 export const removeClip = (owner: string, media: string) => remove(keyFor(owner, media, CLIP));
 
+/** Rejects if it couldn't be read: that doesn't mean there's nothing there. */
 export const loadMedia = (owner: string, media: string): Promise<Media> =>
   inTurn(async () => {
-    const range = [`${owner}:${media}:`, `${owner}:${media}:\uffff`] as const;
-    const stored =
-      (await transact<Stored[]>('readonly', (store) =>
-        store.getAll(IDBKeyRange.bound(...range))
-      ).catch(() => [])) ?? [];
-    const mine = [...held].filter(([key]) => key.startsWith(range[0])).map(([, entry]) => entry);
-    const found: Media = { shots: [], clip: null };
+    const prefix = prefixFor(owner, media);
+    const read = () =>
+      transact<Stored[]>('readonly', (store) =>
+        store.getAll(IDBKeyRange.bound(prefix, `${prefix}\uffff`))
+      );
+    const mine = [...held].filter(([key]) => key.startsWith(prefix)).map(([, entry]) => entry);
+    let stored: Stored[] = [];
+    try {
+      // A lost connection works again once it's opened again.
+      stored =
+        (await read().catch((error) => {
+          if (error === NO_ANSWER) throw error;
+          return read();
+        })) ?? [];
+    } catch (error) {
+      // Nothing of it ever reached the disk: what's held is all there is.
+      if (!mine.length || onDisk.has(prefix)) throw error;
+    }
+    if (stored.length) onDisk.add(prefix);
+    const shots = new Map<number, Shot>();
+    let found: Clip | null = null;
     for (const { bytes, type, shot, clip } of [...stored, ...mine]) {
-      if (shot) found.shots.push({ ...shot, blob: new Blob([bytes], { type }) });
+      if (shot) shots.set(shot.id, { ...shot, blob: new Blob([bytes], { type }) });
       if (clip) {
         const { name, ...about } = clip;
-        found.clip = { ...about, file: new File([bytes], name, { type }) };
+        found = { ...about, file: new File([bytes], name, { type }) };
       }
     }
-    found.shots.sort((a, b) => a.id - b.id);
-    return found;
+    return {
+      shots: [...shots.values()].sort((a, b) => a.id - b.id),
+      clip: found,
+      unstored: mine.length > 0
+    };
   });
 
 /** Everything kept for this account. */

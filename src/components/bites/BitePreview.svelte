@@ -1,6 +1,6 @@
 <script lang="ts">
   /** The finished clip, looping, with Post. Nothing has been uploaded yet. */
-  import { createEventDispatcher } from 'svelte';
+  import { createEventDispatcher, onDestroy } from 'svelte';
   import ArrowLeftIcon from 'phosphor-svelte/lib/ArrowLeft';
   import ForkKnifeIcon from 'phosphor-svelte/lib/ForkKnife';
   import SpeakerHighIcon from 'phosphor-svelte/lib/SpeakerHigh';
@@ -28,6 +28,43 @@
     removeRecipe: void;
   }>();
 
+  /**
+   * These buttons are where the camera's were, and work only once the clip has been
+   * here this long. A tap made before then, however late it's let go, was meant for
+   * the camera: it does nothing, and puts this off so that the next one can't either.
+   */
+  const SETTLE_MS = 700;
+  const AGAIN_MS = 350;
+  let settled = false;
+  let pressed = false;
+  let settlesAt = 0;
+  let timer: ReturnType<typeof setTimeout>;
+
+  $: ready = !!src;
+  $: arrive(ready);
+
+  function arrive(here: boolean) {
+    settled = false;
+    clearTimeout(timer);
+    settlesAt = performance.now() + SETTLE_MS;
+    if (here && !pressed) settle(SETTLE_MS);
+  }
+  function settle(ms: number) {
+    clearTimeout(timer);
+    timer = setTimeout(() => (settled = true), ms);
+  }
+  function press() {
+    if (settled) return;
+    pressed = true;
+    clearTimeout(timer);
+  }
+  function letGo() {
+    if (!pressed) return;
+    pressed = false;
+    if (ready) settle(Math.max(settlesAt - performance.now(), AGAIN_MS));
+  }
+  onDestroy(() => clearTimeout(timer));
+
   let video: HTMLVideoElement | null = null;
   let muted = false;
   let unplayable = false;
@@ -51,6 +88,12 @@
     if (!draft.caption) node.focus();
   }
 </script>
+
+<svelte:window
+  on:pointerdown|capture={press}
+  on:pointerup|capture={letGo}
+  on:pointercancel|capture={letGo}
+/>
 
 <div class="preview">
   {#if src}
@@ -113,7 +156,7 @@
     {/if}
     <div class="row">
       {#if !writing}
-        <button type="button" class="chip" on:click={() => (writing = true)}>
+        <button type="button" class="chip" disabled={!settled} on:click={() => (writing = true)}>
           <TextAaIcon size={18} weight="bold" /> Add a caption
         </button>
       {/if}
@@ -124,18 +167,24 @@
           <button
             type="button"
             aria-label="Remove recipe"
+            disabled={!settled}
             on:click={() => dispatch('removeRecipe')}
           >
             <XIcon size={18} weight="bold" />
           </button>
         </span>
       {:else}
-        <button type="button" class="chip" on:click={() => dispatch('pickRecipe')}>
+        <button
+          type="button"
+          class="chip"
+          disabled={!settled}
+          on:click={() => dispatch('pickRecipe')}
+        >
           <ForkKnifeIcon size={18} weight="bold" /> Link a recipe
         </button>
       {/if}
     </div>
-    <Button type="submit" disabled={!src} class="w-full">Post</Button>
+    <Button type="submit" disabled={!settled} class="w-full">Post</Button>
   </form>
 </div>
 
@@ -231,6 +280,10 @@
     font-weight: 600;
     background: rgba(0, 0, 0, 0.6);
     box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.5);
+  }
+  .chip:disabled,
+  .chip :disabled {
+    opacity: 0.5;
   }
   .linked {
     padding-block: 0;

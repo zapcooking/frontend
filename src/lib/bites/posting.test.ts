@@ -27,7 +27,13 @@ vi.mock('./post', () => ({
   }
 }));
 
-import { biteComposerOpen, bitePosting, openBiteComposer, savedBiteDraft } from './composerStore';
+import {
+  biteComposerOpen,
+  biteDeleted,
+  bitePosting,
+  openBiteComposer,
+  savedBiteDraft
+} from './composerStore';
 import { loadBiteDraft, newBiteDraft, saveBiteDraft, type BiteDraft } from './draft';
 import { forgetMedia } from './media';
 import { cancelPosting, releaseDraft, startPosting, tryAgain } from './posting';
@@ -130,6 +136,40 @@ describe('posting in the background', () => {
     expect(h.runs).toBe(1);
     expect(loadBiteDraft('ana')).toEqual(draft);
     expect(loadBiteDraft('ben')).toBe(null);
+  });
+
+  const deletedBite = (d: string, owner = 'ana') =>
+    biteDeleted.set({ owner, events: [{ kind: 34236, tags: [['d', d]] } as any] });
+
+  it('cannot send a deleted Bite again', async () => {
+    h.finish({ status: 'publish-failed' });
+    await settle();
+    deletedBite('another');
+    deletedBite(draft.d, 'ben');
+    expect(get(bitePosting)).toMatchObject({ phase: 'failed' });
+    deletedBite(draft.d);
+    expect(get(bitePosting)).toBe(null);
+    tryAgain('Toast');
+    await settle();
+    expect(h.runs).toBe(1);
+  });
+  it('stops, and changes nothing more, when it is deleted on the way', async () => {
+    deletedBite(draft.d);
+    expect(h.steps.stopped()).toBe(true);
+    saveBiteDraft('ana', null);
+    h.steps.save({ ...draft, video: uploaded });
+    h.finish({ status: 'live', event, saved: ['wss://nos.lol'] });
+    await settle();
+    expect(get(bitePosting)).toBe(null);
+    expect(loadBiteDraft('ana')).toBe(null);
+  });
+  it('does not call a deleted Bite live', async () => {
+    const live = { id: 'e', pubkey: 'ana', tags: [['d', draft.d]] };
+    h.finish({ status: 'live', event: live, saved: ['wss://nos.lol'] });
+    await settle();
+    expect(get(bitePosting)).toMatchObject({ phase: 'live' });
+    deletedBite(draft.d);
+    expect(get(bitePosting)).toBe(null);
   });
 
   it('does not write over a draft that was opened again', async () => {

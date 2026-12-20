@@ -20,6 +20,7 @@
   import { biteTitle, isUpToDate } from '$lib/bites/event';
   import {
     loadMedia,
+    nextShotId,
     removeClip,
     removeShot,
     saveClip,
@@ -44,7 +45,7 @@
   let shots: Shot[] = [];
   let clip: Clip | null = null;
 
-  let screen: 'loading' | 'camera' | 'preview' = 'loading';
+  let screen: 'loading' | 'unread' | 'camera' | 'preview' = 'loading';
   let camera: BiteCamera;
   let root: HTMLElement;
   let clipUrl = '';
@@ -54,9 +55,11 @@
   let picking = false;
   let asking = false;
   /** Something isn't on this device's disk. */
-  let unstored = false;
+  let unstored = !!saved && !keepDraft(owner, saved);
   /** There was a video, and it's gone from this device. */
   let missing = false;
+  /** This device didn't give back what it kept. It may still be there. */
+  let unread = false;
   let closed = false;
   let discarded = false;
   let posted = false;
@@ -65,9 +68,11 @@
 
   $: notes = [
     ...(unstored && (shots.length || clip)
-      ? ["This Bite isn't saved on your phone. Post it before you leave."]
+      ? ["This Bite isn't saved on this device. Post it before you leave."]
       : []),
-    ...(missing && !shots.length && !clip ? ['Choose your video again.'] : [])
+    ...(missing && !shots.length && !clip
+      ? ["Your video isn't on this device anymore. Record or choose another one."]
+      : [])
   ];
   // The time makes Safari show a frame instead of black.
   $: src = clipUrl ? `${clipUrl}#t=0.001` : (draft.video?.url ?? '');
@@ -100,7 +105,8 @@
   }
   /** The shots changed, so a video made from them, or instead of them, is out of date. */
   function dropClip() {
-    if (clip && draft.media) void removeClip(owner, draft.media);
+    // It can be stored and not here: see joinAll.
+    if (draft.media) void removeClip(owner, draft.media);
     setClip(null);
     if (draft.video) change({ video: null });
   }
@@ -108,7 +114,7 @@
   function addShot({ blob, seconds }: { blob: Blob; seconds: number }) {
     if (discarded) return;
     const media = mediaId();
-    const shot = { id: (shots.at(-1)?.id ?? 0) + 1, blob, seconds };
+    const shot = { id: nextShotId(shots), blob, seconds };
     error = '';
     dropClip();
     shots = [...shots, shot];
@@ -134,8 +140,7 @@
 
   async function joinAll() {
     const mine = (join = {});
-    setClip(null);
-    if (draft.video) change({ video: null });
+    dropClip();
     try {
       const { joinShots } = await import('$lib/bites/joinShots');
       const joined = await joinShots(shots.map((shot) => shot.blob));
@@ -166,7 +171,31 @@
   function back() {
     join = {};
     error = '';
-    screen = 'camera';
+    if (unread) void load('camera');
+    else screen = 'camera';
+  }
+
+  async function load(to?: 'camera') {
+    if (draft.media) {
+      screen = 'loading';
+      try {
+        const media = await loadMedia(owner, draft.media);
+        if (closed) return;
+        shots = media.shots;
+        setClip(media.clip);
+        unstored ||= media.unstored;
+        unread = false;
+        missing = !shots.length && !clip && !draft.video;
+      } catch (problem) {
+        if (closed) return;
+        console.error('[Bites] Not read from this device:', problem);
+        unread = true;
+        // An uploaded video can still be posted. Nothing can be added to shots that
+        // aren't known.
+        if (to || !draft.video) return void (screen = 'unread');
+      }
+    }
+    screen = to ?? (clip || draft.video ? 'preview' : 'camera');
   }
 
   const close = () => biteComposerOpen.set(false);
@@ -232,14 +261,8 @@
     document.documentElement.classList.add('bite-composer-open');
     root.focus();
     const { signed } = draft;
-    if (draft.media) {
-      const media = await loadMedia(owner, draft.media);
-      if (closed) return;
-      shots = media.shots;
-      setClip(media.clip);
-      missing = !shots.length && !clip && !draft.video;
-    }
-    screen = clip || draft.video ? 'preview' : 'camera';
+    await load();
+    if (closed) return;
 
     // Sent last time, with the answer lost or the app closed: look before asking.
     // If it was changed since, the change still has to be posted over it.
@@ -300,13 +323,24 @@
         on:pickRecipe={() => (picking = true)}
         on:removeRecipe={() => change({ recipe: null })}
       />
+    {:else if screen === 'unread'}
+      <div class="unread">
+        <p role="alert">We couldn't open your saved Bite. It may still be on this device.</p>
+        <Button on:click={() => load(draft.video ? 'camera' : undefined)}>Try again</Button>
+        <button type="button" class="leave" on:click={askToClose}>Close</button>
+      </div>
     {/if}
 
     {#if asking}
       <div class="ask" role="alertdialog" aria-modal="true" aria-label="Keep this Bite?">
         <div>
           <p>Keep this Bite?</p>
-          <Button on:click={close}>Save draft</Button>
+          {#if unstored}
+            <p class="warning">
+              It isn't saved on this device. Closing or reloading this page will delete it.
+            </p>
+          {/if}
+          <Button on:click={close}>{unstored ? 'Keep for now' : 'Save draft'}</Button>
           <button type="button" class="discard" on:click={discard}>Discard</button>
         </div>
       </div>
@@ -328,6 +362,8 @@
 <style>
   :global(html.bite-composer-open) {
     overflow: hidden;
+    /* Clear of the record button and Post: "Mining..." takes taps. */
+    --pill-bottom: calc(env(safe-area-inset-bottom, 0px) + 9rem);
   }
   .studio {
     position: fixed;
@@ -368,6 +404,26 @@
   }
   .ask p {
     font-size: 1.125rem;
+    font-weight: 600;
+  }
+  .ask .warning {
+    font-size: 0.9375rem;
+    font-weight: 400;
+  }
+  .unread {
+    position: absolute;
+    inset: 0;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 1rem;
+    padding: 2rem;
+    text-align: center;
+  }
+  .leave {
+    min-height: 2.75rem;
+    padding: 0 1.25rem;
     font-weight: 600;
   }
   .discard {

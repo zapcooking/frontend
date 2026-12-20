@@ -97,7 +97,11 @@ async function cameraRefused(): Promise<boolean> {
   }
 }
 
-async function getStream(front: boolean, audio: boolean): Promise<MediaStream> {
+async function getStream(
+  front: boolean,
+  audio: boolean,
+  left: () => boolean
+): Promise<MediaStream> {
   const wanted = front ? 'user' : 'environment';
   const size = { width: { ideal: 1280 }, height: { ideal: 720 } };
   try {
@@ -107,7 +111,8 @@ async function getStream(front: boolean, audio: boolean): Promise<MediaStream> {
     });
   } catch (error) {
     // A computer's camera faces nowhere in particular.
-    if (nameOf(error) !== 'OverconstrainedError' && nameOf(error) !== 'NotFoundError') throw error;
+    const elsewhere = ['OverconstrainedError', 'NotFoundError'].includes(nameOf(error));
+    if (left() || !elsewhere) throw error;
     return navigator.mediaDevices.getUserMedia({ audio, video: { ...size, facingMode: wanted } });
   }
 }
@@ -142,6 +147,7 @@ export class BiteCamera {
   async open(front = this.view.front): Promise<void> {
     this.release();
     const turn = this.turn;
+    const left = () => turn !== this.turn;
     this.show({ state: 'opening', front });
     this.sound ??= new AudioContext();
     if (!this.desk) {
@@ -158,11 +164,11 @@ export class BiteCamera {
     let stream: MediaStream;
     let silent = false;
     try {
-      stream = await getStream(front, true).catch(async (error) => {
-        if (turn !== this.turn || (nameOf(error) === 'NotAllowedError' && (await cameraRefused())))
-          throw error;
+      stream = await getStream(front, true, left).catch(async (error) => {
+        const refused = nameOf(error) === 'NotAllowedError' && (await cameraRefused());
+        if (left() || refused) throw error;
         // It may only be the microphone.
-        const pictureOnly = await getStream(front, false);
+        const pictureOnly = await getStream(front, false, left);
         silent = true;
         return pictureOnly;
       });

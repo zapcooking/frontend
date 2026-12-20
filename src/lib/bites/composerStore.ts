@@ -19,6 +19,9 @@ export const savedBiteDraft = writable(false);
 /** Set by ./posting. One at a time. */
 export const bitePosting = writable<BitePosting | null>(null);
 
+/** The last deletion a relay confirmed, so that ./posting doesn't send the Bite again. */
+export const biteDeleted = writable<{ owner: string; events: NostrEvent[] } | null>(null);
+
 export const isPosting = (posting: BitePosting | null) =>
   posting?.phase === 'uploading' || posting?.phase === 'publishing';
 
