@@ -401,6 +401,18 @@ describe('last good data', () => {
 		expect(d.fresh).toEqual(good.fresh);
 	});
 
+	it('first load: one that comes back partly empty does not undo one that worked', async () => {
+		const clock = () => 1_000_000;
+		let finish = (_: LandingData) => {};
+		const partly = getLandingData({ clock, build: () => new Promise((yes) => (finish = yes)) });
+		await getLandingData({ clock, build: async () => ({ ...emptyLandingData(5), fresh: good.fresh }) });
+		finish({ ...emptyLandingData(5), reads: good.reads });
+		expect((await partly).fresh).toEqual(good.fresh);
+		const next = await getLandingData({ clock });
+		expect(next.fresh).toEqual(good.fresh);
+		expect(next.reads).toEqual(good.reads);
+	});
+
 	it('refreshes once in the background, however many visitors come', async () => {
 		let clock = 1_000_000;
 		const build = vi.fn(async () => ({ ...emptyLandingData(5), fresh: good.fresh }));

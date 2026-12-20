@@ -810,6 +810,8 @@ async function refresh(last: Entry | null, deps: GetDeps): Promise<Entry | null>
 		console.warn('[landing] build failed:', err);
 		next = emptyLandingData(Math.floor(clock() / 1000));
 	}
+	// Another visitor may have finished first. Build on theirs, so a failed load can't undo it.
+	if (memo && (!last || memo.storedAt > last.storedAt)) last = memo;
 	const merged = mergeWithLastGood(next, last?.data ?? null);
 	const stale = merged.stale;
 	const data = moderateLandingData(merged.data, deps.moderation ?? null, Math.floor(clock() / 1000), deps.excluded);

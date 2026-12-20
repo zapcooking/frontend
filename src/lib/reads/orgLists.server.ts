@@ -137,6 +137,8 @@ async function refresh(last: Entry | null, deps: OrgListsDeps): Promise<Entry | 
 	} catch (err) {
 		console.warn('[reads] org lists fetch failed:', err);
 	}
+	// Another visitor may have finished first. Build on theirs, so a failed load can't undo it.
+	if (memo && (!last || memo.storedAt > last.storedAt)) last = memo;
 	const entry: Entry = { v: 1, storedAt: clock(), lists: mergeOrgLists(last?.lists ?? {}, next) };
 	memo = entry;
 	await writeCache(deps.cache ?? null, entry);
