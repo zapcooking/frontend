@@ -1,30 +1,9 @@
 import { env } from '$env/dynamic/private';
 import type { PageServerLoad } from './$types';
-import { nip19 } from 'nostr-tools';
-
-// Fixed order for Genesis Founders (npubs)
-const PRIORITY_FOUNDER_NPUBS = [
-  'npub15u3cqhx6vuj3rywg0ph5mfv009lxja6cyvqn2jagaydukq6zmjwqex05rq', // #1
-  'npub1aeh2zw4elewy5682lxc6xnlqzjnxksq303gwu2npfaxd49vmde6qcq4nwx', // #2
-  'npub1cgcwm56v5hyrrzl5ty4vq4kdud63n5u4czgycdl2r3jshzk55ufqe52ndy', // #3
-  'npub1chakany8dcz93clv4xgcudcvhnfhdyqutprq2yh72daydevv8zasmuhf02', // #4
-  'npub16e3vzr7dk2uepjcnl85nfare3kdapxge08gr42s99n9kg7xs8xhs90y9v6', // #5
-  'npub150eky5egxszxl7dw2kwn6mkmhag7d6e84eyls22dkjrmjsd89qtsqlve3l' // #6
-];
-
-// Convert npubs to hex pubkeys
-const PRIORITY_FOUNDERS = PRIORITY_FOUNDER_NPUBS.map((npub) => {
-  try {
-    const decoded = nip19.decode(npub);
-    return decoded.type === 'npub' ? (decoded.data as string) : null;
-  } catch {
-    console.error('Failed to decode npub:', npub);
-    return null;
-  }
-}).filter(Boolean) as string[];
+import { FIXED_FOUNDERS } from '$lib/fixedFounders.server';
 
 // Fallback data for local development when API secret is not available
-const FALLBACK_FOUNDERS = PRIORITY_FOUNDERS.map((pubkey, idx) => ({
+const FALLBACK_FOUNDERS = FIXED_FOUNDERS.map((pubkey, idx) => ({
   number: idx + 1,
   pubkey: pubkey,
   tier: 'genesis_founder',
@@ -94,7 +73,7 @@ export const load: PageServerLoad = async ({ fetch, platform, setHeaders }) => {
     const otherFoundersList: any[] = [];
 
     for (const member of allFounders) {
-      const priorityIndex = PRIORITY_FOUNDERS.indexOf(member.pubkey);
+      const priorityIndex = FIXED_FOUNDERS.indexOf(member.pubkey);
 
       if (priorityIndex !== -1) {
         priorityFoundersList.push({
@@ -114,11 +93,11 @@ export const load: PageServerLoad = async ({ fetch, platform, setHeaders }) => {
     }
 
     // Also include priority founders not yet in the API
-    for (let i = 0; i < PRIORITY_FOUNDERS.length; i++) {
-      if (!priorityFoundersList.find(f => f.pubkey === PRIORITY_FOUNDERS[i])) {
+    for (let i = 0; i < FIXED_FOUNDERS.length; i++) {
+      if (!priorityFoundersList.find(f => f.pubkey === FIXED_FOUNDERS[i])) {
         priorityFoundersList.push({
           priorityIndex: i,
-          pubkey: PRIORITY_FOUNDERS[i],
+          pubkey: FIXED_FOUNDERS[i],
           tier: 'genesis_founder',
           joined: null
         });

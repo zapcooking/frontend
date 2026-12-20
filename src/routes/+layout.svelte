@@ -102,6 +102,7 @@
   import { sousChefCookFlag } from '$lib/souschef/cook/flag';
   import { keepersFlag } from '$lib/stores/keepers';
   import { dinnerChangesFlag } from '$lib/mealplan/dinnerChange/flag';
+  import { kitchenPagesFlag } from '$lib/stores/kitchenPages';
 
   // ── Lazy-loaded overlays ──────────────────────────────────────────
   // Heavy overlay components load on first open instead of shipping in
@@ -307,6 +308,8 @@
   $: keepersFlag.set(data?.keepersEnabled === 'true' && data?.sousChefCookEnabled === 'true');
   // Dinner changes: off unless PUBLIC_DINNER_CHANGES_ENABLED is 'true'.
   $: dinnerChangesFlag.set(data?.dinnerChangesEnabled === 'true');
+  // Cooks' public pages: off unless KITCHEN_PAGES_ENABLED is 'true'.
+  $: kitchenPagesFlag.set(data?.kitchenPagesEnabled === true);
 
   // Site-wide meta tag defaults
   const siteUrl = 'https://zap.cooking';
@@ -349,6 +352,7 @@
     $page.url.pathname.startsWith('/recipe/') ||
     $page.url.pathname.startsWith('/r/') ||
     $page.url.pathname.startsWith('/pack/') ||
+    !!$page.data.kitchenPage ||
     pathSegment.startsWith('note1') ||
     pathSegment.startsWith('nevent1') ||
     /^[0-9a-f]{64}$/.test(pathSegment);

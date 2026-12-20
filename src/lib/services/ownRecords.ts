@@ -4,7 +4,8 @@
  *
  * Each relay is read separately, page by page. Relays cap how much they send
  * at once, so one request can miss older records; and NDK's own fetch treats
- * about half the relays answering, or none in time, as a finished read.
+ * about half the relays answering, or none in time, as a finished read. A single
+ * record takes one request: saves check it twice, and wait for the slowest relay.
  */
 import type NDK from '@nostr-dev-kit/ndk';
 import {
@@ -201,6 +202,8 @@ export async function readOwnRecords(
       if (events === 'silent') silent.add(relay.url);
       if (typeof events === 'string') return false;
       if (!events.length) return true;
+      // Relays send the newest first, so one finished answer has the newest version of a single record.
+      if (dTags?.length === 1) return true;
 
       let oldest = Infinity;
       let foundNew = false;

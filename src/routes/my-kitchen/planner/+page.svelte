@@ -22,7 +22,6 @@
     plannerCurrentWeek,
     plannerCurrentWeekStale,
     plannerLoading,
-    plannerSaving,
     plannerError
   } from '$lib/stores/plannerStore';
   import {
@@ -467,9 +466,6 @@
         </button>
       </div>
       <div class="flex items-center gap-2">
-        {#if $plannerSaving}
-          <span class="text-xs text-caption">Saving…</span>
-        {/if}
         {#if weekPlan && !isReadOnly && !isDecryptFailed}
           <button
             type="button"

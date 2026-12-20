@@ -66,6 +66,7 @@
     "markdown-it": "^14.3.3",
     "mediabunny": "1.66.8",
     "nostr-tools": "^2.25.2",
+    "parse5": "8.0.1",
     "phosphor-svelte": "^1.5.0",
     "qrcode-generator": "^1.5.2",
     "stripe": "~20.1.0",

@@ -38,7 +38,7 @@
 	import ChartBarHorizontalIcon from 'phosphor-svelte/lib/ChartBarHorizontal';
 	import PollCreator from '../PollCreator.svelte';
 	import { buildPollTags, type PollConfig } from '$lib/polls';
-	import { uploadImage, uploadVideo } from '$lib/mediaUpload';
+	import { uploadImages, uploadVideo } from '$lib/mediaUpload';
 	import {
 		composeNoteContent,
 		imetaTagsForMedia,
@@ -613,10 +613,11 @@
 		uploadingImage = true;
 		uploadError = '';
 		try {
-			for (const file of Array.from(files)) {
-				const url = await uploadImage($ndk, file);
-				media = [...media, { url, isVideo: false }];
-			}
+			await uploadImages(
+				$ndk,
+				Array.from(files),
+				(url) => (media = [...media, { url, isVideo: false }])
+			);
 		} catch (err: unknown) {
 			uploadError = (err as Error)?.message || 'Failed to upload image.';
 		} finally {
@@ -641,11 +642,7 @@
 		uploadingImage = true;
 		uploadError = '';
 		try {
-			const newUrls: string[] = [];
-			for (const file of imageFiles) {
-				newUrls.push(await uploadImage($ndk, file));
-			}
-			media = [...media, ...newUrls.map((url) => ({ url, isVideo: false }))];
+			await uploadImages($ndk, imageFiles, (url) => (media = [...media, { url, isVideo: false }]));
 		} catch (err: unknown) {
 			uploadError = (err as Error)?.message || 'Failed to upload image.';
 		} finally {

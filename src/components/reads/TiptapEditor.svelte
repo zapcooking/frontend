@@ -9,9 +9,7 @@
 	import Mention from '@tiptap/extension-mention';
 	import { mentionSuggestion } from './mentionSuggestion';
 	import { ndk } from '$lib/nostr';
-	import { NDKEvent } from '@nostr-dev-kit/ndk';
-	import { Fetch } from 'hurdak';
-	import { stripImageExif } from '$lib/imageExif';
+	import { uploadToNostrBuild } from '$lib/mediaUpload';
 	import EditorToolbar from './EditorToolbar.svelte';
 
 	export let content: string = '';
@@ -137,51 +135,13 @@
 		editor?.destroy();
 	});
 
-	// Upload image to nostr.build
-	async function uploadToNostrBuild(file: File): Promise<string | null> {
-		const sanitized = await stripImageExif(file);
+	// Upload an image or video to nostr.build. The shared helper takes the
+	// location out of both first.
+	async function uploadFile(file: File): Promise<string | null> {
 		const body = new FormData();
-		body.append('file[]', sanitized);
-
-		const url = 'https://nostr.build/api/v2/upload/files';
-		const template = new NDKEvent($ndk);
-		template.kind = 27235;
-		template.created_at = Math.floor(Date.now() / 1000);
-		template.content = '';
-		template.tags = [
-			['u', url],
-			['method', 'POST']
-		];
-
-		await template.sign();
-
-		const authEvent = {
-			id: template.id,
-			pubkey: template.pubkey,
-			created_at: template.created_at,
-			kind: template.kind,
-			tags: template.tags,
-			content: template.content,
-			sig: template.sig
-		};
-
-		try {
-			const result = await Fetch.fetchJson(url, {
-				body,
-				method: 'POST',
-				headers: {
-					Authorization: `Nostr ${btoa(JSON.stringify(authEvent))}`
-				}
-			});
-
-			if (result && result.data && result.data[0]?.url) {
-				return result.data[0].url;
-			}
-		} catch (error) {
-			console.error('Upload failed:', error);
-			throw error;
-		}
-		return null;
+		body.append('file[]', file);
+		const result = await uploadToNostrBuild($ndk, body);
+		return result?.data?.[0]?.url ?? null;
 	}
 
 	// Handle image file uploads
@@ -194,13 +154,13 @@
 
 		for (const file of files) {
 			try {
-				const imageUrl = await uploadToNostrBuild(file);
+				const imageUrl = await uploadFile(file);
 				if (imageUrl) {
 					editor.chain().focus().setImage({ src: imageUrl }).run();
 				}
 			} catch (error) {
 				console.error('Failed to upload image:', error);
-				uploadError = 'Failed to upload image. Please try again.';
+				uploadError = (error as Error)?.message || 'Failed to upload image. Please try again.';
 			}
 		}
 
@@ -217,7 +177,7 @@
 
 		for (const file of files) {
 			try {
-				const videoUrl = await uploadToNostrBuild(file);
+				const videoUrl = await uploadFile(file);
 				if (videoUrl) {
 					// Insert video as HTML since TipTap doesn't have native video support
 					const videoHtml = `<video src="${videoUrl}" controls class="article-video" style="max-width: 100%; border-radius: 0.5rem; margin: 1rem 0;"></video>`;
@@ -225,7 +185,7 @@
 				}
 			} catch (error) {
 				console.error('Failed to upload video:', error);
-				uploadError = 'Failed to upload video. Please try again.';
+				uploadError = (error as Error)?.message || 'Failed to upload video. Please try again.';
 			}
 		}
 

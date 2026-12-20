@@ -18,6 +18,12 @@ export interface FakeRelay {
 	delayMs?: number;
 	/** Send every match, ignoring the filter's limit (a misbehaving relay). */
 	ignoreLimit?: boolean;
+	/** Send everything it has, whatever was asked (a misbehaving relay). */
+	ignoreFilter?: boolean;
+	/** What it does with an event sent to it. It keeps the ones it accepts. */
+	onEvent?: 'accept' | 'refuse' | 'ignore';
+	/** Events sent to it, accepted or not. */
+	sent?: NostrEvent[];
 }
 
 export const relays = new Map<string, FakeRelay>();
@@ -78,6 +84,18 @@ export class FakeWebSocket {
 	send(raw: string) {
 		const msg = JSON.parse(raw) as unknown[];
 		const r = this.relay!;
+		if (msg[0] === 'EVENT' && r.mode === 'ok') {
+			const event = msg[1] as NostrEvent;
+			(r.sent ??= []).push(event);
+			if (r.onEvent === 'ignore') return;
+			const ok = r.onEvent !== 'refuse';
+			if (ok) r.events.push(event);
+			setTimeout(() => {
+				if (this.closed) return;
+				this.onmessage?.({ data: JSON.stringify(['OK', event.id, ok, ok ? '' : 'blocked']) });
+			}, 0);
+			return;
+		}
 		if (msg[0] !== 'REQ' || r.mode === 'hang') return;
 		const subId = msg[1] as string;
 		const filter = msg[2] as Record<string, unknown>;
@@ -89,7 +107,8 @@ export class FakeWebSocket {
 				return;
 			}
 			const { limit: _limit, ...unlimited } = filter;
-			for (const e of query(r.events, r.ignoreLimit ? unlimited : filter)) {
+			const asked = r.ignoreLimit ? unlimited : filter;
+			for (const e of r.ignoreFilter ? r.events : query(r.events, asked)) {
 				this.onmessage?.({ data: JSON.stringify(['EVENT', subId, e]) });
 			}
 			this.onmessage?.({ data: JSON.stringify(['EOSE', subId]) });

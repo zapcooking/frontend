@@ -166,6 +166,9 @@ importers:
       nostr-tools:
         specifier: ^2.25.2
         version: 2.25.2(typescript@5.9.3)
+      parse5:
+        specifier: 8.0.1
+        version: 8.0.1
       phosphor-svelte:
         specifier: ^1.5.0
         version: 1.5.0(svelte@4.2.20)
@@ -6061,8 +6064,7 @@ snapshots:
 
   entities@4.5.0: {}
 
-  entities@8.1.0:
-    optional: true
+  entities@8.1.0: {}
 
   env-paths@2.2.1: {}
 
@@ -7065,7 +7067,6 @@ snapshots:
   parse5@8.0.1:
     dependencies:
       entities: 8.1.0
-    optional: true
 
   path-browserify@1.0.1: {}
 
