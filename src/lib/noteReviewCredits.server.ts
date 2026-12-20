@@ -1,23 +1,19 @@
 /**
- * Cheffy Note Review — sats credit ledger (server-side, GATED_CONTENT KV).
+ * Cheffy Note Review — bought credits. Non-members pay 21 sats a draft; members
+ * never touch this.
  *
- * Non-members buy drafts at 21 sats each (Phase 5, decision D2:
- * payment-adjacent KV lives beside the membership invoice metadata in
- * GATED_CONTENT, not NOURISH_FLAGS). Members never touch this ledger.
+ * Each credit is a row in D1 (SCHEDULER_DB, migration 0015). A draft holds one
+ * credit while it's being made, then uses it up or gives it back, so one credit
+ * can't pay for two drafts and nobody pays for an error.
  *
- * KV key scheme (no collision with `inv:` / `invhash:` / promo keys):
- *   credit:note-review:{pubkey}      → integer balance (no TTL — paid money)
+ * GATED_CONTENT KV still has the unpaid invoices:
  *   nrcredit:inv:{receiveRequestId}  → CreditInvoiceMetadata JSON (TTL 48h)
- *   nrcredit:done:{receiveRequestId} → '1' idempotency mark (TTL 7d)
- *
- * Concurrency: KV read-then-write is non-atomic. A raced double-spend or
- * double-credit costs ~$0.002 of API budget — accepted and documented in
- * the Phase 5 scope. The idempotency mark makes status-poll spam unable
- * to double-credit in the common (serial) case.
- *
- * Dev fallback: in-memory Maps when no KV is bound, mirroring
- * invoiceMetadataStore.server.ts, so local dev and tests work.
+ * and, from before credits were rows, only ever read now:
+ *   credit:note-review:{pubkey}      → integer balance
+ *   nrcredit:done:{receiveRequestId} → '1', already in that balance (TTL 7d)
  */
+
+import type { RateDatabase } from '$lib/rateCounter.server';
 
 export const NOTE_REVIEW_CREDIT_SATS = 21;
 export const NOTE_REVIEW_CREDIT_BTC = '0.00000021';
@@ -30,7 +26,11 @@ export const CREDIT_INVOICE_EXPIRY_SECONDS = 600;
 // poll observed COMPLETED can still be made whole (resume flow, next
 // modal open) — a short TTL here orphans real money.
 const INVOICE_TTL_SECONDS = 48 * 60 * 60;
-const DONE_TTL_SECONDS = 7 * 24 * 60 * 60;
+/**
+ * Longer than a draft can take (the AI stops at 60 seconds). Only matters when the
+ * worker stops before giving the credit back: then it's free again after this.
+ */
+const HOLD_MS = 5 * 60 * 1000;
 
 export interface CreditInvoiceMetadata {
   pubkey: string;
@@ -52,44 +52,99 @@ const balanceKey = (pubkey: string) => `credit:note-review:${pubkey.toLowerCase(
 const invoiceKey = (id: string) => `nrcredit:inv:${id}`;
 const doneKey = (id: string) => `nrcredit:done:${id}`;
 
-// ── Dev-only in-memory fallback ─────────────────────────────────────
-const memBalances = new Map<string, number>();
+// ── Dev-only in-memory fallback, for invoices ───────────────────────
 const memInvoices = new Map<string, CreditInvoiceMetadata>();
-const memDone = new Set<string>();
 
 /** Test hook — clears the in-memory fallback between tests. */
 export function __resetNoteReviewCreditsForTests(): void {
-  memBalances.clear();
   memInvoices.clear();
-  memDone.clear();
 }
 
-export async function getCreditBalance(kv: CreditKV, pubkey: string): Promise<number> {
-  if (!kv) return memBalances.get(balanceKey(pubkey)) ?? 0;
-  const raw = (await kv.get(balanceKey(pubkey))) as string | null;
-  const n = Number(raw);
-  return Number.isFinite(n) && n > 0 ? Math.floor(n) : 0;
+export type CreditDb = RateDatabase | null | undefined;
+
+/** Refuses rather than guesses: without the table nobody's credits are known. */
+function ledger(db: CreditDb): RateDatabase {
+  if (!db) throw new Error('credit database not bound');
+  return db;
 }
 
-async function setBalance(kv: CreditKV, pubkey: string, balance: number): Promise<void> {
-  const value = String(Math.max(0, balance));
-  if (!kv) {
-    memBalances.set(balanceKey(pubkey), Math.max(0, balance));
-    return;
-  }
-  await kv.put(balanceKey(pubkey), value); // no TTL — paid credits persist
+/** Credits ready to use. One that's paying for a draft right now isn't counted. */
+export async function getCreditBalance(
+  db: CreditDb,
+  kv: CreditKV,
+  pubkey: string
+): Promise<number> {
+  await copyOldCredits(ledger(db), kv, pubkey);
+  const row = await ledger(db)
+    .prepare(
+      `SELECT COUNT(*) AS n FROM note_review_credits
+       WHERE pubkey = ? AND used_at IS NULL AND held_until <= ?`
+    )
+    .bind(pubkey.toLowerCase(), Date.now())
+    .first<{ n: number }>();
+  return row?.n ?? 0;
 }
 
 /**
- * Spend one credit. Call ONLY after a successful draft (success-only
- * decrement is non-negotiable: nobody pays 21 sats for an error).
- * Returns the balance after the spend.
+ * Credits bought before they were rows. The old balance is never written again, so
+ * copying it is safe to repeat: the same credits get the same ids.
  */
-export async function spendCredit(kv: CreditKV, pubkey: string): Promise<number> {
-  const balance = await getCreditBalance(kv, pubkey);
-  const after = Math.max(0, balance - 1);
-  await setBalance(kv, pubkey, after);
-  return after;
+async function copyOldCredits(db: RateDatabase, kv: CreditKV, pubkey: string): Promise<void> {
+  if (!kv) return;
+  const old = Math.floor(Number(await kv.get(balanceKey(pubkey))));
+  if (!(old > 0)) return;
+  await db
+    .prepare(
+      `WITH RECURSIVE numbers (n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM numbers WHERE n < ?)
+       INSERT INTO note_review_credits (id, pubkey, created_at)
+       SELECT 'old:' || ? || ':' || n, ?, ? FROM numbers WHERE true
+       ON CONFLICT (id) DO NOTHING`
+    )
+    .bind(old, pubkey.toLowerCase(), pubkey.toLowerCase(), Date.now())
+    .run();
+}
+
+export interface HeldCredit {
+  id: string;
+  hold: string;
+}
+
+/** Holds one credit for a draft, or returns null when none is free. */
+export async function holdCredit(db: CreditDb, pubkey: string): Promise<HeldCredit | null> {
+  const now = Date.now();
+  const hold = crypto.randomUUID();
+  // Picked and held in one statement, so two requests can't get the same credit.
+  const row = await ledger(db)
+    .prepare(
+      `UPDATE note_review_credits SET hold = ?, held_until = ?
+       WHERE id = (
+         SELECT id FROM note_review_credits
+         WHERE pubkey = ? AND used_at IS NULL AND held_until <= ?
+         ORDER BY created_at LIMIT 1
+       )
+       RETURNING id`
+    )
+    .bind(hold, now + HOLD_MS, pubkey.toLowerCase(), now)
+    .first<{ id: string }>();
+  return row && { id: row.id, hold };
+}
+
+/** Use up a held credit. Call ONLY with a draft in hand: nobody pays for an error. */
+export async function useCredit(db: CreditDb, { id, hold }: HeldCredit): Promise<void> {
+  await ledger(db)
+    .prepare('UPDATE note_review_credits SET used_at = ? WHERE id = ? AND hold = ?')
+    .bind(Date.now(), id, hold)
+    .run();
+}
+
+/** Give a held credit back. Does nothing if a later draft holds it. A used one stays used. */
+export async function releaseCredit(db: CreditDb, { id, hold }: HeldCredit): Promise<void> {
+  await ledger(db)
+    .prepare(
+      'UPDATE note_review_credits SET hold = NULL, held_until = 0 WHERE id = ? AND hold = ?'
+    )
+    .bind(id, hold)
+    .run();
 }
 
 export async function storeCreditInvoice(
@@ -128,28 +183,26 @@ export async function getCreditInvoice(
 }
 
 /**
- * Credit a paid invoice exactly once (idempotency mark on the
- * receive-request id — a status-poll storm can't double-credit).
- * Returns whether this call performed the credit, plus the balance.
+ * Add the credit for a paid invoice. The invoice is the row's id, so checking the
+ * same payment again, or twice at once, can't add another.
  */
 export async function creditInvoicePaid(
+  db: CreditDb,
   kv: CreditKV,
   receiveRequestId: string,
   pubkey: string
 ): Promise<{ credited: boolean; balance: number }> {
-  const alreadyDone = kv
-    ? ((await kv.get(doneKey(receiveRequestId))) as string | null) !== null
-    : memDone.has(doneKey(receiveRequestId));
-  if (alreadyDone) {
-    return { credited: false, balance: await getCreditBalance(kv, pubkey) };
+  let credited = false;
+  // Paid before credits were rows: it's already in the balance that gets copied.
+  if (!kv || (await kv.get(doneKey(receiveRequestId))) === null) {
+    const added = await ledger(db)
+      .prepare(
+        `INSERT INTO note_review_credits (id, pubkey, created_at) VALUES (?, ?, ?)
+         ON CONFLICT (id) DO NOTHING`
+      )
+      .bind(receiveRequestId, pubkey.toLowerCase(), Date.now())
+      .run();
+    credited = added.meta.changes > 0;
   }
-
-  if (kv) {
-    await kv.put(doneKey(receiveRequestId), '1', { expirationTtl: DONE_TTL_SECONDS });
-  } else {
-    memDone.add(doneKey(receiveRequestId));
-  }
-  const balance = (await getCreditBalance(kv, pubkey)) + 1;
-  await setBalance(kv, pubkey, balance);
-  return { credited: true, balance };
+  return { credited, balance: await getCreditBalance(db, kv, pubkey) };
 }

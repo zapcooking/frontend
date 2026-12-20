@@ -23,6 +23,7 @@ import {
   NOTE_REVIEW_CREDIT_BTC,
   NOTE_REVIEW_CREDIT_SATS,
   CREDIT_INVOICE_EXPIRY_SECONDS,
+  getCreditBalance,
   storeCreditInvoice
 } from '$lib/noteReviewCredits.server';
 
@@ -75,7 +76,7 @@ export const POST: RequestHandler = async ({ request, platform }) => {
     const authPubkey = verification.pubkey;
 
     // Per-pubkey cap (rate-limit buckets stay in NOURISH_FLAGS with the
-    // rl: convention; the credit LEDGER lives in GATED_CONTENT).
+    // rl: convention).
     const rlKv = platform?.env?.NOURISH_FLAGS;
     if (!rlKv) {
       // checkPerIpRateLimit fails open silently — be loud so an
@@ -101,6 +102,14 @@ export const POST: RequestHandler = async ({ request, platform }) => {
         { status: 429 }
       );
     }
+
+    // Never sell a credit that couldn't be added. If the credits can't be read,
+    // this throws and no invoice is made.
+    await getCreditBalance(
+      platform?.env?.SCHEDULER_DB,
+      platform?.env?.GATED_CONTENT,
+      authPubkey
+    );
 
     const strikeResponse = await createInvoice(
       NOTE_REVIEW_CREDIT_BTC,
