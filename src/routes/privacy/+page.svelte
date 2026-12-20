@@ -25,7 +25,7 @@
   <h1 class="text-3xl font-bold mb-8" style="color: var(--color-text-primary)">Privacy Policy</h1>
 
   <div class="flex flex-col gap-6 leading-relaxed" style="color: var(--color-text-primary)">
-    <p class="text-sm opacity-75">Last updated: November 18, 2026</p>
+    <p class="text-sm opacity-75">Last updated: December 20, 2026</p>
 
     <p>Zap Cooking LLC ("Zap Cooking," "we," "our," or "us") respects your privacy and is committed to transparency about how information is handled when you use our website, mobile applications, and related services (collectively, the "Service").</p>
 
@@ -87,7 +87,7 @@
 
     <p>The Service stores information on your device — application preferences in the mobile apps, and browser local storage on the website — to keep settings such as your theme, session state, and wallet connection details. This information stays on your device and is not sent to us.</p>
 
-    <p>Some settings are not only local. Your relay list and your mute and block lists are published to Nostr as events signed with your own key, which means they are stored on relays, including ours. Your private key stays on your device unless you use passkey sign-in with “Sign in on other devices” turned on, which stores an encrypted copy with us (section 8). A Google Drive backup you made earlier stays in your own Drive (section 7).</p>
+    <p>Some settings are not only local. Your relay list and your mute and block lists are published to Nostr as events signed with your own key, which means they are stored on relays, including ours. Your private key stays on your device unless an encrypted copy is saved in one of these places: on our servers, if you use passkey sign-in with “Sign in on other devices” turned on (section 8); in your own Google Drive, if you made a Google Drive backup (section 7); or in your iCloud Keychain, if you created your account with Continue with Apple (section 7).</p>
 
     <h3 class="text-xl font-semibold mt-6 mb-3" style="color: var(--color-text-primary)">1.6 What we hold against your public key</h3>
 
@@ -172,7 +172,8 @@
       <li><strong>Blossom media servers.</strong> Images and video you upload are stored on Blossom servers, which are operated independently of Zap Cooking. The default is <code>blossom.primal.net</code>; you can change it in settings. We do not host your media.</li>
       <li><strong>OpenAI.</strong> Content you submit to our AI features is sent to OpenAI for processing. See "AI features" below.</li>
       <li><strong>nostr.build GIFs.</strong> When you search for a GIF in the composer, your typed search term is sent to our server, which forwards it to <code>gifs.nostr.build</code> (our server holds only the API key). GIF previews and picked GIFs load from <code>image.nostr.build</code>. Nothing is sent until you open the GIF picker.</li>
-      <li><strong>Google.</strong> Optional, only if you restore a key from a Google Drive backup. See "Google Drive restore" below.</li>
+      <li><strong>Google.</strong> Optional, only if you create or restore an encrypted key backup in Google Drive. See "Google Drive and iCloud key backups" below.</li>
+      <li><strong>Apple.</strong> Optional, only if you use Continue with Apple in the iPhone app. See "Google Drive and iCloud key backups" below.</li>
       <li><strong>Stripe.</strong> Card payment processing.</li>
       <li><strong>Cloudflare.</strong> Hosting, content delivery, security, and website analytics for zap.cooking, and live video delivery for Go live streams (Cloudflare Stream).</li>
     </ul>
@@ -203,15 +204,31 @@
     <p><strong>OpenAI's handling.</strong> OpenAI processes this content under its API terms. As of the date of this policy, OpenAI states that data submitted through its API is not used to train its models, and that API inputs and outputs are deleted after 30 days unless it is legally required to retain them.</p>
 
     <!-- Section 7 -->
-    <h2 class="text-2xl font-bold mt-8 mb-4" style="color: var(--color-text-primary)">7. Google Drive restore</h2>
+    <h2 class="text-2xl font-bold mt-8 mb-4" style="color: var(--color-text-primary)">7. Google Drive and iCloud key backups</h2>
 
-    <p>Zap Cooking used to offer an optional encrypted backup of your Nostr private key to your own Google Drive. The website no longer creates new backups, but you can still restore a backup you made earlier.</p>
+    <h3 class="text-xl font-semibold mt-6 mb-3" style="color: var(--color-text-primary)">7.1 Google Drive (Android app and website)</h3>
 
-    <p>To restore, you sign in with Google. We read a single value from the sign-in response — the stable identifier Google assigns to your account — which is used only as input to decrypting your backup. <strong>We do not receive, store, or transmit your Google email address, name, or profile information.</strong></p>
+    <p>The Zap Cooking Android app can save an encrypted backup of your Nostr private key to your own Google Drive. This is optional. You can restore that backup in the Android app or on our website. The website no longer creates new backups.</p>
 
-    <p>Your backup is in an application-specific folder in <strong>your own Google Drive</strong>. It was encrypted before it left your device. We cannot read it, and we cannot see any other content in your Drive. The file belongs to you, and deleting it is done through Google Drive — see our <a href="/delete-account" class="text-primary hover:underline">Account and Data Deletion</a> page.</p>
+    <p>To create or restore a backup, you sign in with Google and allow access to Zap Cooking's own folder in your Drive. We use the account ID Google assigns you, together with the PIN you choose, to encrypt and decrypt your backup. This happens on your device.</p>
 
-    <p>If you do not restore from Google Drive, no Google integration occurs.</p>
+    <p>Google's sign-in response can also include your email address, name, and profile picture. <strong>We do not use or save them, and we do not send them or your Google account ID to our servers.</strong></p>
+
+    <p>Your backup is stored in an application-specific folder in <strong>your own Google Drive</strong>. It is encrypted before it leaves your device. We cannot read it, and we cannot see any other content in your Drive. The file belongs to you, and deleting it is done through Google Drive. See our <a href="/delete-account" class="text-primary hover:underline">Account and Data Deletion</a> page.</p>
+
+    <p>If you do not create or restore a Google Drive backup, this Google sign-in does not happen.</p>
+
+    <h3 class="text-xl font-semibold mt-6 mb-3" style="color: var(--color-text-primary)">7.2 iCloud (iPhone app)</h3>
+
+    <p>If you create an account with Continue with Apple in the Zap Cooking iPhone app, the app saves an encrypted backup of your Nostr private key to your iCloud Keychain. This is optional: you can create an account without Apple.</p>
+
+    <p>To create or restore a backup, you sign in with Apple. We use the account ID Apple assigns you, together with the PIN you choose, to encrypt and decrypt your backup. This happens on your device. We do not send your Apple account ID to our servers.</p>
+
+    <p><strong>Name.</strong> The first time you sign in, Apple may share your name. The app uses it to fill in your display name at sign-up. You can change it or remove it. If you keep it, it becomes part of your public Nostr profile.</p>
+
+    <p><strong>Email.</strong> Apple may also share an email address. <strong>We do not use it, save it, or send it to our servers.</strong></p>
+
+    <p>Your backup is encrypted before it is saved to <strong>your own iCloud Keychain</strong>, and we cannot read it. If iCloud Keychain is on, Apple syncs it to your other Apple devices. Logging out of the app does not remove it. Delete Account in the iPhone app can remove it. See our <a href="/delete-account" class="text-primary hover:underline">Account and Data Deletion</a> page.</p>
 
     <!-- Section 8 -->
     <h2 class="text-2xl font-bold mt-8 mb-4" style="color: var(--color-text-primary)">8. Passkey sign-in and encrypted key sync</h2>
