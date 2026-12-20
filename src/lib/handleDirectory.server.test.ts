@@ -96,9 +96,18 @@ describe('name to account', () => {
     expect(await lookupPubkey('alice')).toEqual(none);
   });
 
+  it('works for the next visitor when the first one leaves before the answer', async () => {
+    // Cloudflare drops a visitor's lookup when they leave: it never finishes or fails.
+    fetchMock.mockImplementationOnce(() => new Promise(() => {}));
+    void lookupPubkey('alice');
+    expect(await lookupPubkey('alice')).toEqual({ ok: true, value: ALICE });
+    fetchMock.mockImplementationOnce(() => new Promise(() => {}));
+    void lookupName(ALICE, SECRET);
+    expect(await lookupName(ALICE, SECRET)).toEqual({ ok: true, value: 'alice' });
+  });
+
   it('asks once for many visitors, and again after a while', async () => {
-    await Promise.all([lookupPubkey('alice'), lookupPubkey('alice'), lookupPubkey('alice')]);
-    await lookupPubkey('alice');
+    for (let i = 0; i < 4; i++) await lookupPubkey('alice');
     expect(fetchMock).toHaveBeenCalledTimes(1);
     vi.setSystemTime(Date.now() + 5 * 60_000 + 1);
     await lookupPubkey('alice');
