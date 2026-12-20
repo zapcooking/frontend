@@ -33,6 +33,12 @@
         </a>
       </li>
       <li>
+        <a href="/admin/kitchen-blogs">
+          <span class="title">Blogs to check</span>
+          <span class="desc">Blogs that blocked our check, or that two accounts say are theirs.</span>
+        </a>
+      </li>
+      <li>
         <a href="/admin/promos">
           <span class="title">Cookbook promos</span>
           <span class="desc">Toggle promos on/off, create and disable codes.</span>
