@@ -491,7 +491,9 @@ const steps = {
       const { at } = await look(page);
       for (const size of PHONE ? [{ width: 844, height: 260 }, page.viewportSize()] : []) {
         await page.setViewportSize(size);
-        await until(async () => (await look(page)).at === at, 'the same clip after turning', 5000);
+        // Chrome can still be finishing the scroll.
+        const same = async () => Math.abs((await look(page)).at - at) < 0.02;
+        await until(same, 'the same clip after turning', 5000);
         await controlsFine(`turned to ${size.width} wide`);
         await shot(page, `layout-turned-${size.width}`);
       }
