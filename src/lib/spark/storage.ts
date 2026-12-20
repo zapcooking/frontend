@@ -74,15 +74,66 @@ function decryptV1(pubkey: string, storedDataHex: string): string | null {
  * @param mnemonic The mnemonic string to encrypt and save.
  */
 export async function saveMnemonic(pubkey: string, mnemonic: string): Promise<void> {
-	await writeMnemonicRecord(pubkey, mnemonic)
-	// A new record supersedes any stashed legacy copy (it may be another wallet).
-	localStorage.removeItem(`${LEGACY_STASH_PREFIX}${pubkey}`)
+	await replaceMnemonic(pubkey, mnemonic, () => true)
 }
 
-async function writeMnemonicRecord(pubkey: string, mnemonic: string): Promise<void> {
+async function sealMnemonic(pubkey: string, mnemonic: string): Promise<string> {
 	const { ciphertext } = await encrypt(pubkey, mnemonic)
 	const stored: StoredMnemonicV2 = { version: 2, ciphertext }
-	localStorage.setItem(`${LOCAL_STORAGE_KEY_PREFIX}${pubkey}`, JSON.stringify(stored))
+	return JSON.stringify(stored)
+}
+
+/**
+ * Re-save a record under newer encryption, unless it changed or was wiped (a
+ * logout) while the signer was working: then this must not put it back.
+ * With `stashKey`, the old record is kept there, and written first.
+ */
+async function upgradeMnemonicRecord(
+	pubkey: string,
+	mnemonic: string,
+	raw: string,
+	stashKey?: string
+): Promise<boolean> {
+	const record = await sealMnemonic(pubkey, mnemonic)
+	const key = `${LOCAL_STORAGE_KEY_PREFIX}${pubkey}`
+	if (localStorage.getItem(key) !== raw) return false
+	if (stashKey) localStorage.setItem(stashKey, raw)
+	localStorage.setItem(key, record)
+	return true
+}
+
+/**
+ * Save a phrase that is about to be connected for the first time.
+ *
+ * Returns an undo for when it can't connect. It puts back the phrase this one
+ * replaced, if any: that may be a working wallet's only copy on this device.
+ * It does nothing if the record has changed since.
+ *
+ * Returns null, with nothing saved, if `stillWanted` says no once the signer
+ * has answered (logged out meanwhile).
+ */
+export async function replaceMnemonic(
+	pubkey: string,
+	mnemonic: string,
+	stillWanted: () => boolean
+): Promise<(() => void) | null> {
+	const record = await sealMnemonic(pubkey, mnemonic)
+	if (!stillWanted()) return null
+
+	const key = `${LOCAL_STORAGE_KEY_PREFIX}${pubkey}`
+	const stashKey = `${LEGACY_STASH_PREFIX}${pubkey}`
+	const previous = localStorage.getItem(key)
+	const previousStash = localStorage.getItem(stashKey)
+	localStorage.setItem(key, record)
+	// A new record supersedes any stashed legacy copy (it may be another wallet).
+	localStorage.removeItem(stashKey)
+
+	return () => {
+		if (localStorage.getItem(key) !== record) return
+		if (previous === null) localStorage.removeItem(key)
+		else localStorage.setItem(key, previous)
+		if (previousStash !== null) localStorage.setItem(stashKey, previousStash)
+	}
 }
 
 /**
@@ -136,10 +187,11 @@ export async function loadMnemonic(pubkey: string): Promise<string | null> {
 			// Encrypted under a legacy key (#897): re-save under the session key.
 			// Shape-checked first so a garbage decrypt is never persisted.
 			if (source !== 'session' && /^[a-z]+( [a-z]+){11,23}$/.test(plaintext.trim())) {
-				if (getNostrBackupBlocker() === 'nip46') localStorage.setItem(stashKey, raw)
+				const nip46 = getNostrBackupBlocker() === 'nip46'
 				try {
-					await writeMnemonicRecord(pubkey, plaintext)
-					noteLegacyMigration('saved Spark wallet', source)
+					if (await upgradeMnemonicRecord(pubkey, plaintext, raw, nip46 ? stashKey : undefined)) {
+						noteLegacyMigration('saved Spark wallet', source)
+					}
 				} catch {
 					// Signer unavailable — stays legacy-encrypted until next load
 				}
@@ -160,7 +212,7 @@ export async function loadMnemonic(pubkey: string): Promise<string | null> {
 
 		// Silent migration to V2 (best-effort; if signer unavailable, skip)
 		try {
-			await saveMnemonic(pubkey, mnemonic)
+			await upgradeMnemonicRecord(pubkey, mnemonic, raw)
 		} catch {
 			// Migration failed (signer unavailable) — mnemonic stays in V1 until next load
 		}
@@ -224,10 +276,9 @@ export async function migrateLegacyMnemonic(pubkey: string): Promise<boolean> {
 		return false
 	}
 
-	// saveMnemonic overwrites the key only after encrypt() resolves, so a
+	// The key is overwritten only after encrypt() resolves, so a
 	// signer denial throws here and leaves the V1 record in place.
-	await saveMnemonic(pubkey, mnemonic)
-	return true
+	return upgradeMnemonicRecord(pubkey, mnemonic, raw)
 }
 
 /**
