@@ -18,6 +18,8 @@
   export let error = '';
   /** The shots couldn't be joined: there's nothing to post. */
   export let failed = false;
+  /** A finger or button is down, wherever and whenever that began. */
+  export let pressing = false;
 
   const dispatch = createEventDispatcher<{
     back: void;
@@ -41,6 +43,7 @@
   let timer: ReturnType<typeof setTimeout>;
 
   $: ready = !!src;
+  $: touch(pressing);
   $: arrive(ready);
 
   function arrive(here: boolean) {
@@ -53,17 +56,31 @@
     clearTimeout(timer);
     timer = setTimeout(() => (settled = true), ms);
   }
-  function press() {
-    if (settled) return;
-    pressed = true;
+  function touch(down: boolean) {
+    if (down) {
+      if (settled) return;
+      pressed = true;
+      clearTimeout(timer);
+    } else if (pressed) {
+      pressed = false;
+      if (ready) settle(Math.max(settlesAt - performance.now(), AGAIN_MS));
+    }
+  }
+
+  /** Joining is taking a while. */
+  const SLOW_MS = 5000;
+  let slow = false;
+  let slowTimer: ReturnType<typeof setTimeout>;
+  $: waitFor(!src && !failed);
+  function waitFor(joining: boolean) {
+    slow = false;
+    clearTimeout(slowTimer);
+    if (joining) slowTimer = setTimeout(() => (slow = true), SLOW_MS);
+  }
+  onDestroy(() => {
     clearTimeout(timer);
-  }
-  function letGo() {
-    if (!pressed) return;
-    pressed = false;
-    if (ready) settle(Math.max(settlesAt - performance.now(), AGAIN_MS));
-  }
-  onDestroy(() => clearTimeout(timer));
+    clearTimeout(slowTimer);
+  });
 
   let video: HTMLVideoElement | null = null;
   let muted = false;
@@ -89,12 +106,6 @@
   }
 </script>
 
-<svelte:window
-  on:pointerdown|capture={press}
-  on:pointerup|capture={letGo}
-  on:pointercancel|capture={letGo}
-/>
-
 <div class="preview">
   {#if src}
     {#if unplayable}
@@ -117,7 +128,9 @@
       <Button on:click={() => dispatch('retry')}>Try again</Button>
     </div>
   {:else}
-    <p class="middle" role="status">Getting your Bite ready...</p>
+    <p class="middle" role="status">
+      {slow ? 'Still getting your Bite ready. Keep this page open.' : 'Getting your Bite ready...'}
+    </p>
   {/if}
 
   <div class="top">

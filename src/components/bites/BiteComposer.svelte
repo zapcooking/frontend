@@ -53,6 +53,11 @@
   let joinFailed = false;
   let error = '';
   let picking = false;
+  /**
+   * What's down now. Followed here because a finger can go down on the camera and come up on the
+   * preview: holding record until the time is up does that.
+   */
+  let down: number[] = [];
   let asking = false;
   /** Something isn't on this device's disk. */
   let unstored = !!saved && !keepDraft(owner, saved);
@@ -226,6 +231,8 @@
     }, DOUBLE_TAP_MS);
   }
 
+  const lift = (event: PointerEvent) => (down = down.filter((id) => id !== event.pointerId));
+
   /** Nothing behind this can be reached by keyboard. */
   function keydown(event: KeyboardEvent) {
     if (picking) return;
@@ -281,7 +288,12 @@
   });
 </script>
 
-<svelte:window on:keydown={keydown} />
+<svelte:window
+  on:keydown={keydown}
+  on:pointerdown|capture={(e) => (down = e.isPrimary ? [e.pointerId] : [...down, e.pointerId])}
+  on:pointerup|capture={lift}
+  on:pointercancel|capture={lift}
+/>
 
 <div
   use:portal={document.body}
@@ -316,6 +328,7 @@
         {notes}
         {error}
         failed={joinFailed}
+        pressing={down.length > 0}
         on:back={back}
         on:retry={joinAll}
         on:post={post}

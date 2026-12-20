@@ -14,6 +14,7 @@
     FULL_SECONDS,
     HEIGHT,
     MAX_RECORDED_SECONDS,
+    TAP_MS,
     WIDTH,
     recordingFormat,
     type CameraView
@@ -37,7 +38,6 @@
     choose: File;
   }>();
 
-  const TAP_MS = 300;
   const MIN_SECONDS = 1;
   const CONFIRM_MS = 4000;
 

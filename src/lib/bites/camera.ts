@@ -28,6 +28,8 @@ const SOUND_BITRATE = 128_000;
 const pictureBitrate = () => (/Apple/.test(navigator.vendor) ? 2_500_000 : 4_000_000);
 const STOP_MS = 6000;
 const BLINK_MS = 500;
+/** Let go sooner than this, and it was a tap. */
+export const TAP_MS = 300;
 /** Shorter than this is a slip of the finger. */
 const MIN_SHOT_SECONDS = 0.2;
 
@@ -254,6 +256,8 @@ export class BiteCamera {
 
   private record(recorder: MediaRecorder, maxSeconds: number) {
     const parts: Blob[] = [];
+    const askedAt = performance.now();
+    let held = 0;
     let seconds = 0;
     recorder.ondataavailable = (e) => e.data.size && parts.push(e.data);
     recorder.onstart = () => {
@@ -269,8 +273,9 @@ export class BiteCamera {
         if (this.recorder === recorder) this.recorder = null;
         const blob = new Blob(parts, { type: recorder.mimeType || this.format });
         if (blob.size && seconds >= MIN_SHOT_SECONDS) this.hooks.onShot(blob, seconds);
-        // Too short was the person's doing; nothing at all wasn't.
-        else if (!blob.size) this.hooks.onNoShot();
+        // A slip was the person's doing. Nothing at all wasn't, nor a recorder that
+        // was still starting when they let go.
+        else if (!blob.size || held >= TAP_MS) this.hooks.onNoShot();
         if (this.view.state === 'stopping') this.show({ state: 'ready' });
         done();
       };
@@ -282,6 +287,7 @@ export class BiteCamera {
         finish();
       };
       this.ending = () => {
+        held = performance.now() - askedAt;
         seconds = Math.min(this.elapsed, maxSeconds);
         this.startedAt = 0;
         clearTimeout(this.limit);

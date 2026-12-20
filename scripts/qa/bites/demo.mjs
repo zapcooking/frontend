@@ -1697,6 +1697,28 @@ const steps = {
         await page.mouse.up();
       }
     };
+    // Only Chrome can be sent a finger that stays down.
+    if (ENGINE === 'chromium')
+      for (const [late, side] of [
+        [300, 0.5],
+        [900, 0.85],
+        [1500, 0.5],
+        [1500, 0.85]
+      ])
+        taps[`record held past the 15 seconds, let go ${late} ms after the clip came`] = async ({
+          page,
+          clipHere
+        }) => {
+          const { x, y, width, height } = await record(page).boundingBox();
+          const finger = await page.context().newCDPSession(page);
+          const send = (type, touchPoints) =>
+            finger.send('Input.dispatchTouchEvent', { type, touchPoints });
+          // Low on the button is where Post comes; the middle is Link a recipe.
+          await send('touchStart', [{ x: x + width / 2, y: y + height * side }]);
+          await clipHere();
+          await pause(late);
+          await send('touchEnd', []);
+        };
     for (const [name, tap] of Object.entries(taps)) {
       const d = await device({ as: me });
       const { page } = d;
@@ -1727,7 +1749,8 @@ const steps = {
     for (const [slow, ms] of [
       [0, 700],
       [250, 500],
-      [500, 700]
+      [500, 700],
+      [500, 1500]
     ]) {
       const d = await device({ as: me });
       const { page } = d;
@@ -1750,6 +1773,10 @@ const steps = {
         await Promise.all([down, page.mouse.up()]);
         await pause(1500);
         must((await cameraState(page)) === 'ready', `still recording, ${slow} ms to start`);
+        // Kept, or it says it wasn't.
+        const kept = await shots(page);
+        const said = await dialog(page).getByText("That shot didn't record. Try again.").count();
+        must(kept + said === 1, `${kept} shots, ${said} messages: ${ms} ms, ${slow} to start`);
       } finally {
         await d.close();
       }
@@ -1801,6 +1828,15 @@ const steps = {
         'the second try'
       );
       await problem.waitFor();
+      must((await kept(page)) === 2, 'Try again deleted something');
+      // Closing keeps them too. Only Discard doesn't.
+      await badReads(2);
+      await box.getByRole('button', { name: 'Close' }).click();
+      await box.getByRole('button', { name: 'Save draft' }).click();
+      await box.waitFor({ state: 'hidden' });
+      must((await kept(page)) === 2, 'closing deleted something');
+      await openComposer(page, 'Finish your Bite');
+      await problem.waitFor();
       await box.getByRole('button', { name: 'Try again' }).click();
       await ready(page);
       must((await shots(page)) === 2, 'the shots did not come back');
@@ -1810,6 +1846,56 @@ const steps = {
       await openComposer(page, 'Finish your Bite');
       await ready(page);
       must((await shots(page)) === 3, 'a shot was written over');
+    } finally {
+      await d.close();
+    }
+  },
+
+  async 'camera: joining the shots says so when it is slow, and loses nothing when it fails'() {
+    const d = await device({ as: me });
+    const { page } = d;
+    await pretendCamera(d);
+    const box = dialog(page);
+    const scripts = /\/(_app|src|node_modules)\//;
+    await d.context.addInitScript(() => {
+      for (const name of ['slice', 'stream', 'arrayBuffer']) {
+        const real = Blob.prototype[name];
+        Blob.prototype[name] = function (...args) {
+          if (window.__badShots) throw new DOMException('cannot be read', 'NotReadableError');
+          return real.apply(this, args);
+        };
+      }
+    });
+    try {
+      await page.goto(`${BASE}/bites`);
+      await openComposer(page);
+      await ready(page);
+      await hold(page, 1300);
+      await hold(page, 800);
+      await until(async () => (await kept(page)) === 2, 'two shots stored');
+
+      // What joins them is only fetched now, so holding it back makes it slow.
+      let go;
+      const held = new Promise((done) => (go = done));
+      await page.route(scripts, async (route) => (await held, route.continue()));
+      await box.getByRole('button', { name: 'Next' }).click();
+      const began = Date.now();
+      await box.getByText('Getting your Bite ready...').waitFor();
+      await box.getByText('Still getting your Bite ready. Keep this page open.').waitFor();
+      const after = Date.now() - began;
+      must(after > 4500 && after < 7000, `it said so after ${after} ms`);
+      await shot(page, 'slow');
+      await page.evaluate(() => (window.__badShots = true));
+      go();
+      await box.getByText("We couldn't put your shots together. They're still here.").waitFor();
+      must(await postButton(page).isDisabled(), 'Post with nothing to post');
+      must((await kept(page)) === 2, 'shots are gone from the device');
+      await box.getByRole('button', { name: 'Back' }).click();
+      await ready(page);
+      must((await shots(page)) === 2, 'shots are gone');
+      await page.evaluate(() => (window.__badShots = false));
+      await box.getByRole('button', { name: 'Next' }).click();
+      await canPost(page);
     } finally {
       await d.close();
     }
