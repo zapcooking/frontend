@@ -60,7 +60,7 @@ describe('recipes', () => {
       cook.recipe('old', { publishedAt: 1_400_000_000 }),
       cook.recipe('new', { at: NOW - 50 }),
       cook.recipe('middle', { publishedAt: 1_600_000_000 })
-    ].map(kitchenRecipe);
+    ].map((e) => kitchenRecipe(e)!);
     expect(list.sort(newestFirst).map((r) => r.title)).toEqual([
       'Recipe new',
       'Recipe middle',
@@ -74,7 +74,7 @@ describe('recipes', () => {
       cook.recipe('b', { title: 'Crème brûlée' }),
       cook.recipe('c', { title: 'Soup', tags: [['t', 'Creme']] }),
       cook.recipe('d', { title: 'Toast' })
-    ].map(kitchenRecipe);
+    ].map((e) => kitchenRecipe(e)!);
     const find = (q: string) => searchRecipes(list, q).map((r) => r.title);
     expect(find('CREME')).toEqual(['Crème brûlée', 'Plain cake', 'Soup']);
     expect(find('  cake  fraiche ')).toEqual(['Plain cake']);
@@ -83,7 +83,7 @@ describe('recipes', () => {
   });
 
   it('follow the reader’s mutes: the cook, a word, a tag or one recipe', () => {
-    const recipe = kitchenRecipe(cook.recipe('a', { tags: [['t', 'Dessert']], text: 'cilantro' }));
+    const recipe = kitchenRecipe(cook.recipe('a', { tags: [['t', 'Dessert']], text: 'cilantro' }))!;
     const none = { pubkeys: [], words: [], tags: [], threads: [] };
     const muted = (list: object) => isRecipeMuted({ ...none, ...list }, cook.pubkey, recipe);
     expect(isRecipeMuted(null, cook.pubkey, recipe)).toBe(false);

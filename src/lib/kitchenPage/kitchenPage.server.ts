@@ -3,15 +3,16 @@
  * the cook's own and has a checked signature.
  */
 import { nip19 } from 'nostr-tools';
-import { verifyEvent } from 'nostr-tools/pure';
 import { RECIPE_TAGS, isHiddenRecipeEvent, isTaggedRecipe, standardRelays } from '$lib/consts';
 import { parseCoordinate } from '$lib/coordinate';
-import { packCard } from '$lib/landing/packs';
+import { PACK_TAGS, packCard } from '$lib/landing/packs';
 import { isBlockedReadsPointer } from '$lib/reads/moderation';
 import type { ReadsModerationLists } from '$lib/reads/moderationConfig';
 import { validateMarkdownTemplate } from '$lib/recipeValidator';
 import { collect, type Filter, type NostrEvent } from '$lib/relayCollect';
+import { deletedBy, newestVersions } from './genuine';
 import {
+  ENOUGH_RELAYS,
   MAX_COLLECTIONS,
   MAX_FEATURED,
   PACK_KIND,
@@ -20,15 +21,15 @@ import {
   RECIPES_AT_A_TIME,
   RECIPE_KIND,
   kitchenRecipe,
+  linkTo,
   newestFirst,
   readPageSettings,
   tagValue,
+  type KitchenPack,
   type KitchenPage,
   type KitchenRecipe
 } from './kitchenPage';
 
-/** This many relays must answer before we believe something isn't there. */
-const ENOUGH = 2;
 /**
  * These refuse events from people who aren't their paying members, so not having something
  * says nothing about whether it exists. What they send is used, but they aren't counted.
@@ -43,8 +44,14 @@ const ALL_TIMEOUT_MS = 10_000;
 const FIRST_RECIPES = 60;
 const PAGE_SIZE = 500;
 const MAX_PAGES = 20;
+/** No relay we read caps an answer at fewer than this, so a shorter one is all it has. */
+const SMALLEST_LIMIT = 100;
 /** How long an answer is reused. Answers with something missing aren't. */
 const KEEP_MS = 60_000;
+/** Someone who has just turned their page on shouldn't be told there isn't one. */
+const KEEP_NONE_MS = 5_000;
+/** What a cook looking at their own change will accept. */
+const FRESH_MS = 2_000;
 const MAX_KEPT = 50;
 
 export type Loaded =
@@ -54,7 +61,7 @@ export interface AllRecipes {
   complete: boolean;
 }
 
-const kept = new Map<string, { value: unknown; until: number }>();
+const kept = new Map<string, { value: unknown; at: number; until: number }>();
 
 /**
  * Only answers with nothing missing are reused. Readers never share a read that's still
@@ -63,22 +70,24 @@ const kept = new Map<string, { value: unknown; until: number }>();
  */
 async function reuse<T>(
   key: string,
-  load: () => Promise<{ value: T; whole: boolean }>
+  load: () => Promise<{ value: T; whole: boolean; keepMs?: number }>,
+  maxAgeMs = KEEP_MS
 ): Promise<T> {
-  const known = remembered<T>(key);
+  const known = remembered<T>(key, maxAgeMs);
   if (known) return known;
-  const { value, whole } = await load();
+  const { value, whole, keepMs = KEEP_MS } = await load();
   if (whole) {
     kept.delete(key);
     if (kept.size >= MAX_KEPT) kept.delete(kept.keys().next().value as string);
-    kept.set(key, { value, until: Date.now() + KEEP_MS });
+    const at = Date.now();
+    kept.set(key, { value, at, until: at + keepMs });
   }
   return value;
 }
 
-function remembered<T>(key: string): T | undefined {
+function remembered<T>(key: string, maxAgeMs = KEEP_MS): T | undefined {
   const hit = kept.get(key);
-  return hit && Date.now() < hit.until ? (hit.value as T) : undefined;
+  return hit && Date.now() < Math.min(hit.until, hit.at + maxAgeMs) ? (hit.value as T) : undefined;
 }
 
 export function resetKitchenPagesForTests(): void {
@@ -101,7 +110,7 @@ async function readRelays(
   const reads = await Promise.all(
     standardRelays.map(async (url) => {
       const result = await read(url, stop.signal);
-      if (result.answered && !NOT_COUNTED.includes(url) && ++answered === ENOUGH)
+      if (result.answered && !NOT_COUNTED.includes(url) && ++answered === ENOUGH_RELAYS)
         grace = setTimeout(() => stop.abort(), GRACE_MS);
       return result;
     })
@@ -120,7 +129,7 @@ async function readRelays(
       }
     }
   }
-  return { events, enough: answered >= ENOUGH };
+  return { events, enough: answered >= ENOUGH_RELAYS };
 }
 
 const ask = (subs: Record<string, Filter>, timeoutMs: number) =>
@@ -128,54 +137,6 @@ const ask = (subs: Record<string, Filter>, timeoutMs: number) =>
     const { events, done, closed } = await collect(url, subs, { timeoutMs, signal });
     return { events, answered: Object.keys(subs).every((k) => done[k] && !(k in closed)) };
   });
-
-function genuine(e: NostrEvent): boolean {
-  try {
-    return verifyEvent(e as Parameters<typeof verifyEvent>[0]);
-  } catch {
-    return false;
-  }
-}
-
-/** The newest genuine version at each address. */
-function newestVersions(events: NostrEvent[] = [], kind: number, pubkey: string): NostrEvent[] {
-  const newest = new Map<string, NostrEvent>();
-  const sorted = events
-    .filter((e) => e.kind === kind && e.pubkey === pubkey)
-    .sort((a, b) => b.created_at - a.created_at || (a.id < b.id ? -1 : 1));
-  for (const e of sorted) {
-    const d = kind === 0 ? '' : tagValue(e, 'd');
-    if ((d || kind === 0) && !newest.has(d) && genuine(e)) newest.set(d, e);
-  }
-  return [...newest.values()];
-}
-
-/**
- * Whether the cook asked for this version to be deleted (NIP-09). Checking a signature is
- * slow, so it's only done for deletions that name something on the page.
- */
-function deletedBy(deletions: NostrEvent[] = [], pubkey: string) {
-  const naming = new Map<string, NostrEvent[]>();
-  for (const e of deletions) {
-    if (e.kind !== 5 || e.pubkey !== pubkey) continue;
-    for (const [name, value] of e.tags) {
-      if (name !== 'e' && name !== 'a') continue;
-      const named = naming.get(`${name} ${value}`);
-      if (named) named.push(e);
-      else naming.set(`${name} ${value}`, [e]);
-    }
-  }
-  const checked = new Map<NostrEvent, boolean>();
-  const real = (e: NostrEvent) => {
-    if (!checked.has(e)) checked.set(e, genuine(e));
-    return checked.get(e);
-  };
-  return (e: NostrEvent) =>
-    !!naming.get(`e ${e.id}`)?.some(real) ||
-    !!naming
-      .get(`a ${e.kind}:${e.pubkey}:${tagValue(e, 'd')}`)
-      ?.some((d) => d.created_at >= e.created_at && real(d));
-}
 
 interface ReadDeps {
   pubkey: string;
@@ -199,7 +160,10 @@ function visibleRecipes(
         !isHiddenRecipeEvent(e) &&
         typeof validateMarkdownTemplate(e.content) !== 'string'
     )
-    .map((e) => ({ recipe: kitchenRecipe(e), e }))
+    .flatMap((e) => {
+      const recipe = kitchenRecipe(e);
+      return recipe ? [{ recipe, e }] : [];
+    })
     .filter(
       ({ recipe, e }) =>
         !isBlockedReadsPointer(
@@ -209,6 +173,29 @@ function visibleRecipes(
     )
     .map(({ recipe }) => recipe)
     .sort(newestFirst);
+}
+
+/** Recipe Packs a reader may see, by address. */
+function visiblePacks(
+  pubkey: string,
+  events: NostrEvent[] | undefined,
+  deletions: NostrEvent[] | undefined
+): Map<string, KitchenPack> {
+  const deleted = deletedBy(deletions, pubkey);
+  return new Map(
+    newestVersions(events, PACK_KIND, pubkey)
+      .filter(
+        (e) =>
+          !deleted(e) &&
+          !e.tags.some((t) => t[0] === 'deleted') &&
+          linkTo(PACK_KIND, pubkey, tagValue(e, 'd')) !== null
+      )
+      .flatMap((e) => packCard(e) ?? [])
+      .map(({ coordinate, href, title, image, recipeCount }) => [
+        coordinate,
+        { coordinate, href, title, image, recipeCount }
+      ])
+  );
 }
 
 const recipeFilter = (pubkey: string, limit: number): Filter => ({
@@ -241,9 +228,12 @@ function profileOf(events: NostrEvent[] | undefined, pubkey: string) {
 }
 
 /** The top of the page and the first recipes. It never waits for a long recipe list. */
-export function loadKitchenPage(deps: ReadDeps): Promise<Loaded> {
+export function loadKitchenPage(
+  deps: ReadDeps,
+  { fresh = false }: { fresh?: boolean } = {}
+): Promise<Loaded> {
   const { pubkey } = deps;
-  return reuse(`page:${pubkey}`, async (): Promise<{ value: Loaded; whole: boolean }> => {
+  const load = async (): Promise<{ value: Loaded; whole: boolean; keepMs?: number }> => {
     const { events, enough } = await ask(
       {
         settings: {
@@ -261,10 +251,16 @@ export function loadKitchenPage(deps: ReadDeps): Promise<Loaded> {
     const record = newestVersions(events.settings, PAGE_SETTINGS_KIND, pubkey).find(
       (e) => tagValue(e, 'd') === PAGE_SETTINGS_D
     );
-    if (!record) return { value: { state: enough ? 'none' : 'unknown' }, whole: enough };
+    if (!record)
+      return {
+        value: { state: enough ? 'none' : 'unknown' },
+        whole: enough,
+        keepMs: KEEP_NONE_MS
+      };
     const settings = readPageSettings(record);
     const deleted = deletedBy(events.deletions, pubkey);
-    if (!settings?.on || deleted(record)) return { value: { state: 'none' }, whole: enough };
+    if (!settings?.on || deleted(record))
+      return { value: { state: 'none' }, whole: enough, keepMs: KEEP_NONE_MS };
 
     const newest = visibleRecipes(deps, events.recipes, events.deletions);
     const missing = settings.featured.filter((a) => !newest.some((r) => r.coordinate === a));
@@ -289,12 +285,7 @@ export function loadKitchenPage(deps: ReadDeps): Promise<Loaded> {
         r
       ])
     );
-    const packs = new Map(
-      newestVersions(more.events.packs, PACK_KIND, pubkey)
-        .filter((e) => !deleted(e) && !e.tags.some((t) => t[0] === 'deleted'))
-        .flatMap((e) => packCard(e) ?? [])
-        .map((p) => [p.coordinate, p])
-    );
+    const packs = visiblePacks(pubkey, more.events.packs, events.deletions);
     // The whole list, when someone has just loaded it, has the right order.
     const all = remembered<AllRecipes>(`all:${pubkey}`)?.recipes;
     // Fewer than asked for means a relay had no more to send.
@@ -309,22 +300,15 @@ export function loadKitchenPage(deps: ReadDeps): Promise<Loaded> {
         ...profileOf(events.profile, pubkey),
         // With their text, so a reader's muted words work here too.
         featured: settings.featured.flatMap((a) => byAddress.get(a) ?? []),
-        collections: settings.collections
-          .flatMap((a) => packs.get(a) ?? [])
-          .map(({ coordinate, href, title, image, recipeCount }) => ({
-            coordinate,
-            href,
-            title,
-            image,
-            recipeCount
-          })),
+        collections: settings.collections.flatMap((a) => packs.get(a) ?? []),
         // The full list brings the text. When this already is the full list, nothing else will.
         recipes: complete ? first : first.map(withoutText),
         complete
       }
     };
     return { value, whole: enough && more.enough };
-  });
+  };
+  return reuse(`page:${pubkey}`, load, fresh ? FRESH_MS : KEEP_MS);
 }
 
 /** Every recipe of this cook's, a page at a time from each relay. */
@@ -340,6 +324,8 @@ export function loadAllRecipes(deps: ReadDeps): Promise<AllRecipes> {
         answered
       });
       let until: number | undefined;
+      /** Too many recipes share a moment to ask for the rest of them. */
+      let skipped = false;
       for (let page = 0; page < MAX_PAGES; page++) {
         const subs: Record<string, Filter> = {
           recipes: { ...recipeFilter(pubkey, PAGE_SIZE), ...(until ? { until } : {}) }
@@ -351,7 +337,17 @@ export function loadAllRecipes(deps: ReadDeps): Promise<AllRecipes> {
         for (const e of fresh) got.set(e.id, e);
         if (!r.done.recipes || r.closed.recipes !== undefined) return result(false);
         // Relays cap how much they send at once, so only an answer with nothing new is the end.
-        if (!fresh.length) return result(true);
+        const sent = r.events.recipes;
+        if (!fresh.length) {
+          // Unless all it can send at once are from the same moment: there may be more of
+          // those, and older ones too. Carry on before that moment, and don't claim it's all.
+          const at = sent[0]?.created_at;
+          if (sent.length < SMALLEST_LIMIT || sent.some((e) => e.created_at !== at))
+            return result(!skipped);
+          skipped = true;
+          until = at - 1;
+          continue;
+        }
         until = Math.min(...fresh.map((e) => e.created_at));
       }
       return result(false);
@@ -359,6 +355,23 @@ export function loadAllRecipes(deps: ReadDeps): Promise<AllRecipes> {
     const recipes = visibleRecipes(deps, events.recipes, events.deletions);
     return { value: { recipes, complete: enough }, whole: enough };
   });
+}
+
+/** Every Recipe Pack of this cook's that their page could show, newest first. */
+export async function loadAllPacks({
+  pubkey
+}: ReadDeps): Promise<{ packs: KitchenPack[]; complete: boolean }> {
+  const { events, enough } = await ask(
+    {
+      packs: { kinds: [PACK_KIND], authors: [pubkey], '#t': PACK_TAGS, limit: PAGE_SIZE },
+      deletions: deletionFilter(pubkey)
+    },
+    FIRST_TIMEOUT_MS
+  );
+  return {
+    packs: [...visiblePacks(pubkey, events.packs, events.deletions).values()],
+    complete: enough
+  };
 }
 
 export const profilePath = (pubkey: string) => `/user/${nip19.npubEncode(pubkey)}`;

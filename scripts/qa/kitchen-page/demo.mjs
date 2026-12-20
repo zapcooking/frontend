@@ -35,6 +35,7 @@ const person = () => {
   const sign = (kind, tags, content = '', at = now) =>
     finalizeEvent({ kind, tags, content, created_at: at }, sk);
   return {
+    sk,
     pk,
     profile: (p) => sign(0, [], JSON.stringify(p)),
     settings: (s) =>
@@ -75,6 +76,12 @@ const closed = person();
 const other = person();
 const wordy = person();
 const prose = person();
+/** Has recipes and packs, and no page yet. */
+const maker = person();
+/** The same, for what can go wrong. */
+const unlucky = person();
+/** Has links in the bio. */
+const linker = person();
 /** 31 lines, the fourth of them blank, with links at the top, at the cut and at the end. */
 const LONG_BIO = [
   'I test pages. https://top.example',
@@ -84,6 +91,13 @@ const LONG_BIO = [
   'Fifth line. https://hidden.example',
   ...Array.from({ length: 25 }, (_, i) => `Made-up fact ${i + 1}.`),
   'The very end.'
+].join('\n');
+/** Five lines on a phone with the links written in full, and four once they're shortened. */
+const LINK_BIO = [
+  'One.',
+  'Two.',
+  'Three.',
+  'https://short.example/a-page/about-recipes-12345'
 ].join('\n');
 /** No line breaks: more than four lines on a phone, and fewer on a computer. */
 const PROSE_BIO = 'Made-up words about cooking for a test. '.repeat(6).trim();
@@ -123,6 +137,15 @@ const seeds = [
   prose.profile({ name: 'Pru Prose', about: PROSE_BIO }),
   prose.settings({}),
   ...Array.from({ length: 5 }, (_, i) => prose.recipe(i, undefined, [photo(i)])),
+  ...[maker, unlucky].flatMap((c) => [
+    c.profile({ name: c === maker ? 'Mia Maker' : 'Una Unlucky', about: 'Made up.' }),
+    ...Array.from({ length: 12 }, (_, i) => c.recipe(i, undefined, [photo(i)])),
+    c.pack('first', 'First pack', [c.a(30023, 'dish-1')]),
+    c.pack('second', 'Second pack', [c.a(30023, 'dish-2')])
+  ]),
+  linker.profile({ name: 'Liv Linker', about: LINK_BIO }),
+  linker.settings({}),
+  linker.recipe(0, undefined, [photo(0)]),
   other.profile({ name: 'Oli Other' }),
   other.settings({}),
   other.recipe(0, 'Other dish', [photo(0)])
@@ -137,6 +160,9 @@ const names = {
   cam: closed.pk,
   wes: wordy.pk,
   pru: prose.pk,
+  mia: maker.pk,
+  una: unlucky.pk,
+  liv: linker.pk,
   oli: other.pk
 };
 const control = (relays = 'ok') => writeFileSync(CONTROL, JSON.stringify({ names, relays }));
@@ -167,7 +193,7 @@ async function serve(on) {
         QA_RELAY: relay,
         RELAY_API_SECRET: 'made-up',
         KITCHEN_PAGES_ENABLED: on ? 'true' : 'false',
-        KITCHEN_PAGES_ACCOUNTS: [big, small, bare, closed, wordy, prose]
+        KITCHEN_PAGES_ACCOUNTS: [big, small, bare, closed, wordy, prose, maker, unlucky, linker]
           .map((c) => nip19.npubEncode(c.pk))
           .join()
       }
@@ -435,7 +461,7 @@ const readMore = (page) => page.getByRole('button', { name: 'Read more' });
 const showLess = (page) => page.getByRole('button', { name: 'Show less' });
 const ready = (page) =>
   status(page)
-    .getByText(/^\d+ recipes$/)
+    .getByText(/^\d+ recipes?$/)
     .waitFor();
 /** Where the search box is, and whether the bio's last words and the button can be seen. */
 const layout = (page) =>
@@ -459,7 +485,7 @@ for (const [size, viewport] of [
 ]) {
   const before = {};
   // A page each: WebKit won't leave one whose code is still on its way.
-  for (const n of ['wes', 'pru', 'pat'])
+  for (const n of ['wes', 'pru', 'pat', 'liv'])
     await visit(
       `${size}: before the page's code loads`,
       { viewport, before: (c) => c.route('**/_app/**/*.js', () => {}) },
@@ -472,7 +498,7 @@ for (const [size, viewport] of [
     );
   await visit(`${size}: long bio`, { viewport }, async (page) => {
     const after = {};
-    for (const n of ['wes', 'pru', 'pat']) {
+    for (const n of ['wes', 'pru', 'pat', 'liv']) {
       await goTo(page, `${ON}/kitchen/${n}`);
       await ready(page);
       await page.waitForTimeout(300);
@@ -715,6 +741,251 @@ await visit('switched off', {}, async (page, { asked }) => {
     'switched off: the cook links to the profile, and nothing is asked',
     (await page.locator(`a[href="/user/${nip19.npubEncode(big.pk)}"]`).count()) > 0 &&
       !asked.some((p) => p.startsWith('/api/kitchen-page'))
+  );
+});
+
+// ── My Kitchen → My page ─────────────────────────────────────────
+const signedInAs = (cook) => (c) =>
+  c.addInitScript(
+    ([pk, key]) => {
+      localStorage.setItem('nostrcooking_loggedInPublicKey', pk);
+      localStorage.setItem('nostrcooking_privateKey', key);
+    },
+    [cook.pk, Buffer.from(cook.sk).toString('hex')]
+  );
+/** Every page settings record a browser sends, with the relay it goes to. */
+const records = [];
+net.onFrame((f) => {
+  if (f.dir === 'sent' && f.msg?.[0] === 'EVENT' && f.msg[1].kind === 30078)
+    records.push({ url: new URL(f.url).hostname, event: f.msg[1] });
+});
+const recordsBy = (cook) => records.filter((r) => r.event.pubkey === cook.pk);
+const group = (page, name) => page.getByRole('region', { name });
+const chosenIn = (page, name) => group(page, name).locator('ol .name').allTextContents();
+const focusedLabel = (page) =>
+  page.evaluate(() => document.activeElement?.getAttribute('aria-label') ?? '');
+const myPageTab = (page) =>
+  page.getByRole('navigation', { name: 'My Kitchen sections' }).getByText('My page');
+const saveButton = (page) => page.getByRole('button', { name: 'Save', exact: true });
+
+await visit('My page', { before: signedInAs(maker) }, async (page, { context }) => {
+  await goTo(page, `${ON}/my-kitchen`);
+  await myPageTab(page).click();
+  await page.waitForURL('**/my-kitchen/page');
+  const onSwitch = page.getByRole('switch', { name: 'Page on' });
+  await onSwitch.waitFor();
+  check('a new page starts off', (await onSwitch.getAttribute('aria-checked')) === 'false');
+  check(
+    'there’s no link to view or copy yet',
+    (await page.getByText('View your page').count()) === 0
+  );
+
+  // All of it by keyboard.
+  await onSwitch.focus();
+  await page.keyboard.press('Space');
+  const featured = group(page, 'Featured recipes');
+  await featured.getByRole('button', { name: 'Choose recipes' }).focus();
+  await page.keyboard.press('Enter');
+  for (const n of ['003', '001', '007', '002', '009', '010']) {
+    await featured.getByRole('checkbox', { name: `Made-up dish ${n}` }).focus();
+    await page.keyboard.press('Space');
+  }
+  check(
+    'six at most',
+    (await featured.getByRole('checkbox', { name: 'Made-up dish 011' }).isDisabled()) &&
+      (await featured.getByText('You’ve chosen 6').count()) === 1
+  );
+  await shot(page, 'my-page-choosing');
+  await featured.getByRole('searchbox').fill('dish 011');
+  check('search narrows the list', (await featured.getByRole('checkbox').count()) === 1);
+  await featured.getByRole('button', { name: 'Done' }).click();
+
+  await featured.getByRole('button', { name: 'Move Made-up dish 001 up' }).focus();
+  await page.keyboard.press('Enter');
+  await page.waitForFunction(() =>
+    /dish 001 down$/.test(document.activeElement?.getAttribute('aria-label') ?? '')
+  );
+  check('moved to the top, the focus stays with it', true);
+  await page.keyboard.press('Enter');
+  await page.keyboard.press('Enter');
+  await page.waitForTimeout(100);
+  check(
+    'and moves on down with it',
+    (await focusedLabel(page)) === 'Move Made-up dish 001 down' &&
+      (await chosenIn(page, 'Featured recipes'))
+        .slice(0, 3)
+        .join()
+        .replace(/Made-up dish /g, '') === '003,007,001',
+    [await focusedLabel(page), await chosenIn(page, 'Featured recipes')]
+  );
+  check(
+    'a screen reader hears where it is',
+    (await featured.getByText('Made-up dish 001 is now 3 of 6.').count()) === 1
+  );
+  for (const n of ['002', '009', '010'])
+    await featured.getByRole('button', { name: `Remove Made-up dish ${n}` }).click();
+
+  const packs = group(page, 'Collections');
+  await packs.getByRole('button', { name: 'Choose Recipe Packs' }).click();
+  await packs.getByRole('checkbox', { name: /Second pack/ }).check();
+  await packs.getByRole('checkbox', { name: /First pack/ }).check();
+  await packs.getByRole('button', { name: 'Done' }).click();
+  const wide = await page.evaluate(() => document.documentElement.scrollWidth);
+  check('My page: nothing is wider than a 375 px phone', wide <= 375, wide);
+
+  await saveButton(page).click();
+  await page.getByText('Saved. Your page is on.').waitFor();
+  await shot(page, 'my-page-saved');
+  const sent = recordsBy(maker);
+  check(
+    'one signed record, to the three relays and not Pantry or nostr.wine',
+    new Set(sent.map((r) => r.event.id)).size === 1 &&
+      ['nos.lol', 'relay.nostr.net', 'relay.primal.net'].every((h) =>
+        sent.some((r) => r.url === h)
+      ) &&
+      !sent.some((r) => ['pantry.zap.cooking', 'nostr.wine'].includes(r.url)),
+    sent.map((r) => r.url)
+  );
+
+  // As a reader sees it.
+  await page.getByRole('link', { name: 'View your page' }).click();
+  await page.getByRole('heading', { level: 1, name: 'Mia Maker' }).waitFor();
+  const titles = (name) =>
+    page.locator(`section[aria-labelledby=${name}] .title`).allTextContents();
+  check(
+    'the page has the choices, in order',
+    (await titles('featured')).join() === 'Made-up dish 003,Made-up dish 007,Made-up dish 001' &&
+      (await titles('collections')).join() === 'Second pack,First pack',
+    [await titles('featured'), await titles('collections')]
+  );
+
+  // Coming back later, the saved choices are there. Then turn it off.
+  await goTo(page, `${ON}/my-kitchen/page`);
+  await page.getByRole('link', { name: 'View your page' }).waitFor();
+  await group(page, 'Collections').getByText('First pack').waitFor();
+  check(
+    'coming back shows what was saved',
+    (await chosenIn(page, 'Featured recipes')).length === 3
+  );
+  await onSwitch.click();
+  await saveButton(page).click();
+  await page.getByText('Saved. Your page is off.').waitFor();
+  const last = JSON.parse(recordsBy(maker).at(-1).event.content);
+  check(
+    'turned off, the choices are kept',
+    last.page === 'off' && last.featured.length === 3,
+    last
+  );
+  // A fresh copy can be two seconds old, so ask until it isn't.
+  let closedPage = 0;
+  for (let i = 0; i < 30 && closedPage !== 302; i++) {
+    closedPage = (await fetch(`${ON}/kitchen/mia?fresh`, { redirect: 'manual' })).status;
+    if (closedPage !== 302) await page.waitForTimeout(200);
+  }
+  check('and the page goes to the profile', closedPage === 302, closedPage);
+  await page.reload();
+  await onSwitch.waitFor();
+  check(
+    'a page that’s off has no link to copy',
+    (await page.getByRole('button', { name: 'Copy link' }).count()) === 0
+  );
+
+  // Another device saves while this one is open.
+  await onSwitch.click();
+  await group(page, 'Featured recipes')
+    .getByRole('button', { name: 'Remove Made-up dish 007' })
+    .click();
+  const count = recordsBy(maker).length;
+  const elsewhere = maker.settings({ featured: [maker.a(30023, 'dish-5')] });
+  await net.seed(
+    finalizeEvent(
+      { kind: 30078, tags: elsewhere.tags, content: elsewhere.content, created_at: now + 600 },
+      maker.sk
+    ),
+    ['wss://nos.lol', 'wss://relay.primal.net']
+  );
+  await saveButton(page).click();
+  await page.getByText('Your page was changed on another device').waitFor();
+  await shot(page, 'my-page-other-device');
+  check(
+    'a change from another device isn’t saved over, and mine stay on screen',
+    recordsBy(maker).length === count && (await chosenIn(page, 'Featured recipes')).length === 2
+  );
+  await page.getByRole('button', { name: 'Show the other choices' }).click();
+  check(
+    'the other device’s choices can be shown',
+    (await chosenIn(page, 'Featured recipes')).join().trim() === 'Made-up dish 005',
+    await chosenIn(page, 'Featured recipes')
+  );
+  void context;
+});
+
+await visit('My page, refused', { before: signedInAs(unlucky) }, async (page) => {
+  const refuse = { accepts: [0, 1, 3, 10002] };
+  await goTo(page, `${ON}/my-kitchen/page`);
+  await page.getByRole('switch', { name: 'Page on' }).click();
+  net.set('wss://nos.lol', refuse);
+  net.set('wss://relay.primal.net', refuse);
+  await saveButton(page).click();
+  await page.getByText('Not saved. Too few relays accepted it.').waitFor();
+  check(
+    'a refused save says so and keeps the choices',
+    (await page.getByRole('switch', { name: 'Page on' }).getAttribute('aria-checked')) === 'true'
+  );
+  net.set('wss://nos.lol', {});
+  net.set('wss://relay.primal.net', {});
+  await saveButton(page).click();
+  await page.getByText('Saved. Your page is on.').waitFor();
+  check(
+    'trying again sends the same signed record',
+    new Set(recordsBy(unlucky).map((r) => r.event.id)).size === 1
+  );
+  for (const u of ['wss://nos.lol', 'wss://relay.primal.net']) net.set(u, { dead: true });
+  await page.reload();
+  await page.getByText('We couldn’t load your page settings').waitFor({ timeout: 30000 });
+  check(
+    'settings that can’t be loaded can’t be saved over',
+    (await saveButton(page).count()) === 0
+  );
+  for (const u of ['wss://nos.lol', 'wss://relay.primal.net']) net.set(u, {});
+  await page.getByRole('button', { name: 'Try again' }).click();
+  await page.getByRole('switch', { name: 'Page on' }).waitFor();
+  check('Try again loads them', true);
+
+  // Saved choices stay when the list to choose from can't be loaded.
+  await group(page, 'Featured recipes').getByRole('button', { name: 'Choose recipes' }).click();
+  await group(page, 'Featured recipes').getByRole('checkbox', { name: 'Made-up dish 004' }).check();
+  await saveButton(page).click();
+  await page.getByText('Saved. Your page is on.').waitFor();
+  await page.route('**/choices', (r) => r.fulfill({ status: 500, body: '' }));
+  await page.reload();
+  await page.getByText('Some of your recipes or Recipe Packs couldn’t be loaded.').waitFor();
+  check(
+    'a choice that couldn’t be loaded stays, and says so',
+    (await chosenIn(page, 'Featured recipes')).join() === 'Couldn’t be loaded',
+    await chosenIn(page, 'Featured recipes')
+  );
+  await page.unroute('**/choices');
+  await page.getByRole('button', { name: 'Try again' }).click();
+  await group(page, 'Featured recipes').locator('ol').getByText('Made-up dish 004').waitFor();
+  check('Try again names it', true);
+});
+
+await visit('My page, not for this account', { before: signedInAs(other) }, async (page) => {
+  await goTo(page, `${ON}/my-kitchen`);
+  await page.waitForResponse(/\/editor$/).catch(() => {});
+  check('other accounts don’t get the tab', (await myPageTab(page).count()) === 0);
+  await goTo(page, `${ON}/my-kitchen/page`);
+  await page.getByText('This isn’t available for your account yet.').waitFor();
+  check('and the page says so', (await saveButton(page).count()) === 0);
+});
+await visit('My page, switched off', { before: signedInAs(maker) }, async (page, { asked }) => {
+  await goTo(page, `${OFF}/my-kitchen/page`);
+  await page.getByText('This isn’t available for your account yet.').waitFor();
+  await page.waitForTimeout(1500);
+  check(
+    'switched off: no tab, and nothing is asked',
+    (await myPageTab(page).count()) === 0 && !asked.some((p) => p.startsWith('/api/kitchen-page'))
   );
 });
 

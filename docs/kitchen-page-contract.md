@@ -1,7 +1,8 @@
 # Kitchen page settings (v1)
 
 > **Status: approved by Seth on 2026-12-20.** This is a public Nostr format, so any change to it
-> needs Prep's review and then Seth's approval. For now the website only reads this record.
+> needs Prep's review and then Seth's approval. The website saves
+> it from My Kitchen → My page, which is only there for allowed accounts while pages are on.
 
 A cook's public page is at `zap.cooking/kitchen/<name>`. This record holds what the cook chose for
 it: whether it's on, and which recipes and Recipe Packs lead it. The cook signs it.
