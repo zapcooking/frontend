@@ -33,6 +33,8 @@
 
   export let open = false;
   export let selectLabel = 'Add to slot';
+  /** Opened from inside a Modal, which sits above everything else. */
+  export let overModal = false;
 
   const dispatch = createEventDispatcher<{
     close: void;
@@ -221,7 +223,9 @@
       on:keydown={(e) => e.key === 'Escape' && close()}
       role="presentation"
       transition:blur={{ duration: 250 }}
-      class="fixed top-0 left-0 z-50 w-full h-full backdrop-brightness-50 backdrop-blur"
+      class="fixed top-0 left-0 {overModal
+        ? 'z-[10001]'
+        : 'z-50'} w-full h-full backdrop-brightness-50 backdrop-blur"
     >
       <dialog
         transition:scale={{ duration: 250 }}

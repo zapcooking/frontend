@@ -3,7 +3,7 @@
 declare global {
   namespace svelteHTML {
     interface HTMLAttributes<T> {
-      'on:click_outside'?: (event: CustomEvent<void>) => void;
+      'on:click_outside'?: (event: CustomEvent<MouseEvent>) => void;
     }
   }
 
