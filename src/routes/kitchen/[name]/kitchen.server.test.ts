@@ -13,6 +13,8 @@ const { load } = await import('./+page.server');
 const { load: loadVanity } = await import('../../[handle]/[slug]/+page.server');
 const { GET: whereIs } = await import('../../api/kitchen-page/[pubkey]/+server');
 const { GET: recipes } = await import('../../api/kitchen-page/[pubkey]/recipes/+server');
+const { GET: editor } = await import('../../api/kitchen-page/[pubkey]/editor/+server');
+const { GET: choices } = await import('../../api/kitchen-page/[pubkey]/choices/+server');
 
 const cook = testCook();
 const builtIn = testCook();
@@ -39,9 +41,13 @@ const settle = (run: () => unknown): Promise<Answer> =>
       }
     );
 let headers: Record<string, string> = {};
-const open = (name: string) =>
+const open = (name: string, search = '') =>
   settle(() =>
-    load({ params: { name }, setHeaders: (h: object) => Object.assign(headers, h) } as never)
+    load({
+      params: { name },
+      url: new URL(`https://zap.cooking/kitchen/${name}${search}`),
+      setHeaders: (h: object) => Object.assign(headers, h)
+    } as never)
   );
 const before = (name: string) =>
   settle(() => loadVanity({ params: { handle: 'kitchen', slug: name } }));
@@ -207,5 +213,50 @@ describe('the full recipe list', () => {
       cache: 'no-store',
       body: { complete: false, recipes: [] }
     });
+  });
+});
+
+describe('choosing what the page shows', () => {
+  it('is for allowed accounts only, and works before there is a page', async () => {
+    everywhere([cook.recipe('a'), cook.pack('one', [cook.recipeAddress('a')])]);
+    expect(await api(editor, cook.pubkey)).toEqual({
+      status: 200,
+      cache: 'no-store',
+      body: { allowed: true, name: 'testcook', nameKnown: true }
+    });
+    expect((await api(choices, cook.pubkey)).body).toEqual({
+      recipes: [
+        {
+          coordinate: cook.recipeAddress('a'),
+          title: 'Recipe a',
+          image: 'https://image.example/a.jpg'
+        }
+      ],
+      packs: [{ coordinate: cook.packAddress('one'), title: 'Pack one', recipeCount: 1 }],
+      complete: true
+    });
+    expect((await api(editor, stranger.pubkey)).body.allowed).toBe(false);
+    expect((await api(choices, stranger.pubkey)).status).toBe(404);
+    env.KITCHEN_PAGES_ENABLED = 'false';
+    expect((await api(editor, cook.pubkey)).body.allowed).toBe(false);
+    expect((await api(choices, cook.pubkey)).status).toBe(404);
+  });
+
+  it('tells a missing name from one that couldn’t be checked', async () => {
+    pantry = 'down';
+    expect((await api(editor, cook.pubkey)).body).toEqual({
+      allowed: true,
+      name: null,
+      nameKnown: false
+    });
+    expect((await api(editor, builtIn.pubkey)).body.name).toBe('builtin');
+  });
+
+  it('shows the cook their change when they view the page', async () => {
+    await open('testcook');
+    everywhere([cook.settings({ page: 'off' }, Math.floor(Date.now() / 1000)), cook.recipe('a')]);
+    vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 3000);
+    expect((await open('testcook')).status).toBe(200);
+    expect((await open('testcook', '?fresh')).status).toBe(302);
   });
 });

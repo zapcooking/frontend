@@ -17,7 +17,7 @@ import type { PageServerLoad } from './$types';
 
 const TRY_AGAIN = 'This page can’t be opened right now. Try again in a minute.';
 
-export const load: PageServerLoad = async ({ params, platform, setHeaders }) => {
+export const load: PageServerLoad = async ({ params, platform, setHeaders, url }) => {
   const asBefore = async (): Promise<never> =>
     openVanityLink({ params: { handle: 'kitchen', slug: params.name }, platform });
   if (!kitchenPagesOn(env)) return asBefore();
@@ -31,7 +31,9 @@ export const load: PageServerLoad = async ({ params, platform, setHeaders }) => 
   if (!owner.ok) throw error(503, TRY_AGAIN);
   const pubkey = owner.value as string;
   const moderation = await loadReadsModerationLists(platform?.env?.GATED_CONTENT ?? null);
-  const loaded = await loadKitchenPage({ pubkey, moderation });
+  // "View your page" in My Kitchen asks for this, so a cook sees what they just saved.
+  const fresh = url.searchParams.has('fresh');
+  const loaded = await loadKitchenPage({ pubkey, moderation }, { fresh });
   if (loaded.state === 'unknown') throw error(503, TRY_AGAIN);
   if (loaded.state === 'none') throw redirect(302, profilePath(pubkey));
   if (params.name !== name) throw redirect(302, `/kitchen/${name}`);

@@ -2,10 +2,16 @@
   import { ndk } from '$lib/nostr';
   import { nip19 } from 'nostr-tools';
   import { onMount } from 'svelte';
+  import { browser } from '$app/environment';
   import NofferButton from './clink/NofferButton.svelte';
 
   export let text: string = '';
   export let class_: string = '';
+  /**
+   * Show links in their short form from the first paint, on the server too, so the text
+   * doesn't change length when the page's code loads.
+   */
+  export let early = false;
 
   interface BioSegment {
     type: 'text' | 'url' | 'nostr' | 'noffer';
@@ -151,7 +157,29 @@
     return resolved;
   }
 
+  /** The short form, before any names have been looked up. */
+  function shortForm(input: string): BioSegment[] {
+    return parseText(input).map((seg) => {
+      const decoded = seg.type === 'nostr' ? decodeNostrLink(seg.content) : null;
+      return decoded
+        ? { ...seg, href: `/user/${decoded.npub}`, displayName: truncateNpub(decoded.npub) }
+        : seg;
+    });
+  }
+
+  function showEarly(input: string) {
+    const mine = shortForm(input);
+    segments = mine;
+    loading = false;
+    if (browser && mine.some((s) => s.type === 'nostr'))
+      void resolveNostrSegments(mine.map((s) => ({ ...s }))).then((resolved) => {
+        // Another bio can have taken its place meanwhile.
+        if (segments === mine) segments = resolved;
+      });
+  }
+
   onMount(async () => {
+    if (early) return;
     if (!text) {
       loading = false;
       return;
@@ -166,7 +194,8 @@
   });
 
   // Re-parse when text changes
-  $: if (text) {
+  $: if (early) showEarly(text);
+  else if (text) {
     loading = true;
     const parsed = parseText(text);
     resolveNostrSegments(parsed).then(resolved => {

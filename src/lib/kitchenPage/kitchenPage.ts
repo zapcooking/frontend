@@ -13,6 +13,8 @@ export const RECIPE_KIND = 30023;
 export const PACK_KIND = 30004;
 export const MAX_FEATURED = 6;
 export const MAX_COLLECTIONS = 24;
+/** This many relays must answer before we believe something isn't there. */
+export const ENOUGH_RELAYS = 2;
 /** Recipes in the first response, and added each time the reader asks for more. */
 export const RECIPES_AT_A_TIME = 24;
 
@@ -95,12 +97,24 @@ export function publishedAt(event: { tags: string[][]; created_at: number }): nu
   return Number.isInteger(at) && at > 0 && at <= event.created_at + 86400 ? at : event.created_at;
 }
 
-export function kitchenRecipe(event: NostrEvent): KitchenRecipe {
+/**
+ * The address to link to, or null when it's too long for a link to hold. Those can't be
+ * opened anywhere, and making the link either fails or gives a broken one.
+ */
+export function linkTo(kind: number, pubkey: string, identifier: string): string | null {
+  if (new TextEncoder().encode(identifier).length > 255) return null;
+  return nip19.naddrEncode({ kind, pubkey, identifier });
+}
+
+/** Null when nothing can link to it. */
+export function kitchenRecipe(event: NostrEvent): KitchenRecipe | null {
   const d = tagValue(event, 'd');
+  const naddr = linkTo(event.kind, event.pubkey, d);
+  if (!naddr) return null;
   return {
     coordinate: `${event.kind}:${event.pubkey}:${d}`,
     id: event.id,
-    href: `/recipe/${nip19.naddrEncode({ kind: event.kind, pubkey: event.pubkey, identifier: d })}`,
+    href: `/recipe/${naddr}`,
     title: tagValue(event, 'title') || d,
     image: tagValue(event, 'image'),
     publishedAt: publishedAt(event),
