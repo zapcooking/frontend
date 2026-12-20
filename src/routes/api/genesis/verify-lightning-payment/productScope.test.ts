@@ -95,21 +95,26 @@ describe('genesis verify-lightning-payment product scope', () => {
     });
     fetchMock
       // GET /api/members — no founders yet
-      .mockResolvedValueOnce(new Response(JSON.stringify({ members: [] }), { status: 200 }))
-      // POST /api/members — registration
-      .mockResolvedValueOnce(new Response('{}', { status: 200 }));
+      .mockResolvedValueOnce(new Response(JSON.stringify({ members: [], total: 0 }), { status: 200 }))
+      // POST /api/members — the record
+      .mockResolvedValueOnce(new Response('{}', { status: 200 }))
+      // POST /api/members/:pubkey/renew — the seat
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ member: { subscription_end: '2099-12-20T00:00:00Z' } }), {
+          status: 200
+        })
+      );
 
     const res = await POST(makeEvent({ receiveRequestId: 'rr-genesis', pubkey: PUBKEY }));
 
     expect(res.status).toBe(200);
     const data = await res.json();
     expect(data.verified).toBe(true);
-    expect(data.founderNumber).toBe(1);
+    expect(data.founderNumber).toBe(7);
 
-    const registration = fetchMock.mock.calls[1];
-    expect(registration[0]).toBe('https://pantry.zap.cooking/api/members');
+    const registration = fetchMock.mock.calls[2];
+    expect(registration[0]).toBe(`https://pantry.zap.cooking/api/members/${PUBKEY}/renew`);
     const sent = JSON.parse(registration[1].body);
-    expect(sent.pubkey).toBe(PUBKEY);
-    expect(sent.payment_id).toBe('genesis_1');
+    expect(sent.payment_id).toBe('genesis_7');
   });
 });

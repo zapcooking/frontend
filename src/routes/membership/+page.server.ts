@@ -1,27 +1,6 @@
 import { env } from '$env/dynamic/private';
 import type { PageServerLoad } from './$types';
-import { nip19 } from 'nostr-tools';
-
-// Fixed order for Genesis Founders (npubs)
-const PRIORITY_FOUNDER_NPUBS = [
-  'npub15u3cqhx6vuj3rywg0ph5mfv009lxja6cyvqn2jagaydukq6zmjwqex05rq', // #1
-  'npub1aeh2zw4elewy5682lxc6xnlqzjnxksq303gwu2npfaxd49vmde6qcq4nwx', // #2
-  'npub1cgcwm56v5hyrrzl5ty4vq4kdud63n5u4czgycdl2r3jshzk55ufqe52ndy', // #3
-  'npub1chakany8dcz93clv4xgcudcvhnfhdyqutprq2yh72daydevv8zasmuhf02', // #4
-  'npub16e3vzr7dk2uepjcnl85nfare3kdapxge08gr42s99n9kg7xs8xhs90y9v6', // #5
-  'npub150eky5egxszxl7dw2kwn6mkmhag7d6e84eyls22dkjrmjsd89qtsqlve3l' // #6
-];
-
-// Convert npubs to hex pubkeys
-const PRIORITY_FOUNDERS = PRIORITY_FOUNDER_NPUBS.map(npub => {
-  try {
-    const decoded = nip19.decode(npub);
-    return decoded.type === 'npub' ? decoded.data as string : null;
-  } catch {
-    console.error('Failed to decode npub:', npub);
-    return null;
-  }
-}).filter(Boolean) as string[];
+import { FIXED_FOUNDERS } from '$lib/fixedFounders.server';
 
 export const load: PageServerLoad = async ({ fetch, platform, setHeaders }) => {
   // Never let CDN/browser cache an empty founders payload for SPA navigations.
@@ -79,7 +58,7 @@ export const load: PageServerLoad = async ({ fetch, platform, setHeaders }) => {
     const otherFoundersList: any[] = [];
 
     for (const member of allFounders) {
-      const priorityIndex = PRIORITY_FOUNDERS.indexOf(member.pubkey);
+      const priorityIndex = FIXED_FOUNDERS.indexOf(member.pubkey);
       
       if (priorityIndex !== -1) {
         // Priority founders - store with their priority index for sorting
@@ -100,16 +79,23 @@ export const load: PageServerLoad = async ({ fetch, platform, setHeaders }) => {
       }
     }
 
-    // Sort priority founders by their index (0-4)
+    // Include the ones Pantry has no Founder record for: their seats are taken too.
+    FIXED_FOUNDERS.forEach((pubkey, priorityIndex) => {
+      if (!priorityFoundersList.some((f) => f.pubkey === pubkey)) {
+        priorityFoundersList.push({ priorityIndex, pubkey, tier: 'genesis_founder', joined: null });
+      }
+    });
+
+    // Sort priority founders by their index
     priorityFoundersList.sort((a, b) => a.priorityIndex - b.priorityIndex);
 
     // Sort other founders by their stored number from payment_id (stable ordering)
     otherFoundersList.sort((a, b) => a.originalNumber - b.originalNumber);
 
-    // Build final list: priority founders are #1-5, others keep their stored number
+    // Build final list: priority founders keep their fixed number, others keep their stored number
     const founders = [
-      ...priorityFoundersList.map((f, idx) => ({
-        number: idx + 1, // #1, #2, #3, #4
+      ...priorityFoundersList.map((f) => ({
+        number: f.priorityIndex + 1,
         pubkey: f.pubkey,
         tier: f.tier,
         joined: f.joined
