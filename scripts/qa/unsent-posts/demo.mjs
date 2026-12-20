@@ -8,6 +8,7 @@
 // Two accounts made for the run. Every relay and API is faked, so nothing is
 // published. "25 hours later" is the stored item made 25 hours older.
 import { finalizeEvent, generateSecretKey, getPublicKey, nip19, nip44 } from 'nostr-tools';
+import { goTo } from '../lib/goTo.mjs';
 
 const playwright = await import(process.env.PLAYWRIGHT_MODULE || 'playwright');
 const BASE = process.env.QA_URL || 'http://127.0.0.1:4173';
@@ -97,19 +98,8 @@ async function device() {
   return d;
 }
 
-/** Close the app. One of its own page loads can get in the way, so that's tried again. */
-async function leaveApp(d) {
-  await until(
-    () =>
-      d.page.goto(`${BASE}/qa-blank`).then(
-        () => true,
-        (e) => {
-          if (!/interrupted by another navigation/.test(e.message)) throw e;
-        }
-      ),
-    'the app closing'
-  );
-}
+/** Close the app. */
+const leaveApp = (d) => goTo(d.page, `${BASE}/qa-blank`);
 
 /** Open the app signed in as `who`, with whatever the last account left in the queue. */
 async function openAs(d, who, path = '/feed') {
@@ -119,7 +109,7 @@ async function openAs(d, who, path = '/feed') {
     localStorage.setItem('nostrcooking_loggedInPublicKey', pubkey);
     localStorage.setItem('nostrcooking_authMethod', 'nip07');
   }, who.pubkey);
-  await d.page.goto(`${BASE}${path}`);
+  await goTo(d.page, `${BASE}${path}`);
 }
 
 /** The same, with a remote signer that only starts answering after `wait` ms. */
@@ -144,7 +134,7 @@ async function openWithBunker(d, who, path, wait = 0) {
     ]
   );
   d.bunkerAwake = Date.now() + wait;
-  await d.page.goto(`${BASE}${path}`);
+  await goTo(d.page, `${BASE}${path}`);
 }
 
 const seen = new Set();
@@ -748,7 +738,7 @@ const steps = [
       await stopped(d, alice);
       await rows(d).waitFor();
       const other = await d.context.newPage();
-      await other.goto(`${BASE}/my-kitchen/scheduled`);
+      await goTo(other, `${BASE}/my-kitchen/scheduled`);
       const row = other.locator('article[data-unsent]');
       await row.waitFor();
       d.page.on('dialog', (dialog) => dialog.accept());
