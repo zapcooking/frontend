@@ -212,10 +212,10 @@ const twoLists = published(
   CONTENT.replace('## Directions', '## Ingredients for the sauce\n\n- 1 cup milk\n\n## Directions')
 );
 const NOTES_CONTENT =
-  `# Notes Cake\n\n${CONTENT}`.replace(
-    '## Ingredients',
-    '## Storage\n\nTwo days.\n\n## Ingredients'
-  ) + '\n## Notes\n\nFirst line.\n\n  - kept *as is*\n';
+  `# Notes Cake\n\n${CONTENT}`
+    .replace('- 🍽️', '- ⏱️ Total time: 15 min\n- 🍽️')
+    .replace('## Ingredients', '## Storage\n\nTwo days.\n\n## Ingredients') +
+  '\n## Notes\n\nFirst line.\n\n  - kept *as is*\n';
 const notesCake = published(alice, 'notes-cake', 'Notes Cake', 'notes-cake', NOTES_CONTENT);
 const stepsIn = (e) => [...e.content.matchAll(/^\d+\. (.+)$/gm)].map((m) => m[1]);
 const soup = published(alice, 'soup', 'Soup', 'soup');
