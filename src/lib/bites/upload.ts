@@ -125,7 +125,10 @@ async function playerLength(file: File): Promise<number | undefined> {
 async function takePoster(file: File): Promise<File | null> {
   const { video, loaded, free } = loadVideo(file);
   try {
-    await loaded;
+    // iPhones load no picture until a video plays, and load() alone gives a black
+    // one. It's muted. If the phone won't play it, there's no cover.
+    await Promise.all([loaded, video.play()]);
+    video.pause();
     await new Promise<void>((resolve) => {
       const timer = setTimeout(resolve, 3000);
       video.onseeked = () => {
@@ -142,7 +145,8 @@ async function takePoster(file: File): Promise<File | null> {
     canvas.getContext('2d')?.drawImage(video, 0, 0, canvas.width, canvas.height);
     const blob = await new Promise<Blob | null>((go) => canvas.toBlob(go, 'image/jpeg', 0.8));
     return blob && new File([blob], 'bite.jpg', { type: 'image/jpeg' });
-  } catch {
+  } catch (error) {
+    console.warn('[Bites] No cover:', error);
     return null;
   } finally {
     free();
