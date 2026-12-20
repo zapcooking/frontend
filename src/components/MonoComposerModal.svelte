@@ -22,6 +22,7 @@
     monoRelayMode,
     monoReplyContext,
     monoRecipeDraftId,
+    monoComposerDraftId,
     clearMonoQuotedNote,
     type MonoReplyContext
   } from '$lib/monoComposerStore';
@@ -33,6 +34,7 @@
     setTab(tab: MonoTab): void;
     showDrafts(): void;
     openRecipeDraft?(draftId: string | null): void;
+    openComposerDraft?(draftId: string): void;
   };
 
   let open = false;
@@ -60,6 +62,11 @@
     monoRecipeDraftId.set(null);
     handle.openRecipeDraft?.(req === '__new__' ? null : req);
   }
+  $: if (handle && $monoComposerDraftId) {
+    const req = $monoComposerDraftId;
+    monoComposerDraftId.set(null);
+    handle.openComposerDraft?.(req);
+  }
 
   // "Open on drafts" (the + menu's Drafts): answered once the composer is
   // up, and again for each new ask while it stays open.
@@ -81,6 +88,7 @@
     monoRelayMode.set(null);
     monoReplyContext.set(null);
     monoRecipeDraftId.set(null);
+    monoComposerDraftId.set(null);
     closeMonoComposer();
   }
 
@@ -118,6 +126,7 @@
       const initialRelayMode = get(monoRelayMode);
       const replyContext = get(monoReplyContext);
       const initialRecipeDraftReq = get(monoRecipeDraftId);
+      const initialComposerDraftReq = get(monoComposerDraftId);
       mountedReplyContext = replyContext;
       // Consume one-shot payloads on mount so reopening does not replay them.
       if (initialText !== null) monoPrefillText.set(null);
@@ -125,6 +134,7 @@
       if (initialSchedulePreset !== null) monoSchedulePreset.set(null);
       if (initialRelayMode !== null) monoRelayMode.set(null);
       if (initialRecipeDraftReq !== null) monoRecipeDraftId.set(null);
+      if (initialComposerDraftReq !== null) monoComposerDraftId.set(null);
 
       const mounted = await mountMonoComposer(container, {
         tab: $monoComposerTab,
@@ -138,6 +148,7 @@
         initialRelayMode,
         replyContext,
         initialRecipeDraftId: initialRecipeDraftReq,
+        initialComposerDraftId: initialComposerDraftReq,
         onClose: handleClose,
         onRequestSignIn: () => void handleRequestSignIn(),
         onModalSuspend: (suspended) => {

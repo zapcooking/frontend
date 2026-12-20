@@ -5,10 +5,9 @@ import type { ComposerRestore } from './scheduledList';
 import type { ScheduleRelayMode } from './scheduleClient';
 import { composerDraftCount } from '$lib/composerDrafts';
 import { onDraftOwnerChange } from '$lib/draftOwner';
+import { ARTICLE_DRAFTS, RECIPE_DRAFTS, readDraftList } from '$lib/draftStorage';
 import { replyDraftsStore } from '$lib/replyDraftStore';
-import { draftsStore as recipeDraftsStore } from '$lib/draftStore';
 import {
-  drafts as articleDraftsStore,
   currentDraftId as articleCurrentDraftId,
   createNewDraft as createNewArticleDraft
 } from '../components/reads/articleDraftStore';
@@ -78,6 +77,9 @@ export const monoReplyContext = writable<MonoReplyContext | null>(null);
 /** Specific recipe draft id requested when opening the Recipes tab (`'__new__'` for a blank recipe). */
 export const monoRecipeDraftId = writable<string | null>(null);
 
+/** Specific note or poll draft id requested when opening Monocomposer from /drafts. */
+export const monoComposerDraftId = writable<string | null>(null);
+
 export function openMonoComposer(tab: MonoTab = 'notes') {
   monoReplyContext.set(null);
   monoComposerTab.set(tab);
@@ -88,6 +90,7 @@ export function closeMonoComposer() {
   monoQuotedNote.set(null);
   monoReplyContext.set(null);
   monoRecipeDraftId.set(null);
+  monoComposerDraftId.set(null);
 }
 
 export function openMonoWithQuote(nevent: string, event: NDKEvent) {
@@ -126,8 +129,24 @@ export function openMonoReply(ctx: MonoReplyContext) {
   monoSchedulePreset.set(null);
   monoRelayMode.set(null);
   monoRecipeDraftId.set(null);
+  monoComposerDraftId.set(null);
   monoReplyContext.set(ctx);
   monoComposerTab.set('notes');
+}
+
+/**
+ * Open Monocomposer directly on a specific saved Note or Poll draft by id.
+ */
+export function openMonoNoteDraft(draftId: string, kind: 'note' | 'poll' = 'note') {
+  monoQuotedNote.set(null);
+  monoPrefillText.set(null);
+  monoRestore.set(null);
+  monoSchedulePreset.set(null);
+  monoRelayMode.set(null);
+  monoReplyContext.set(null);
+  monoRecipeDraftId.set(null);
+  monoComposerDraftId.set(draftId);
+  monoComposerTab.set(kind === 'poll' ? 'polls' : 'notes');
 }
 
 /**
@@ -142,6 +161,7 @@ export function openMonoRead(draftId?: string) {
   monoRelayMode.set(null);
   monoReplyContext.set(null);
   monoRecipeDraftId.set(null);
+  monoComposerDraftId.set(null);
   if (draftId) {
     articleCurrentDraftId.set(draftId);
   } else {
@@ -161,6 +181,7 @@ export function openMonoRecipe(draftId?: string) {
   monoSchedulePreset.set(null);
   monoRelayMode.set(null);
   monoReplyContext.set(null);
+  monoComposerDraftId.set(null);
   monoRecipeDraftId.set(draftId || '__new__');
   monoComposerTab.set('recipes');
 }
@@ -191,6 +212,7 @@ onDraftOwnerChange((from) => {
   monoRelayMode.set(null);
   monoReplyContext.set(null);
   monoRecipeDraftId.set(null);
+  monoComposerDraftId.set(null);
 });
 
 /** The single-slot draft list from before drafts had ids; the composer
@@ -212,13 +234,13 @@ export function monoArticleDraftKey(pubkey: string): string {
 }
 
 /** How many saved drafts an account has (notes, polls, replies, reads, and
- *  recipes), read without loading the composer. */
+ *  recipes), read without loading the composer or hydrating remote stores. */
 export function monoDraftCount(pubkey: string): number {
   let n = composerDraftCount(pubkey);
   if (pubkey) {
     n += get(replyDraftsStore).filter((d) => d.pubkey === pubkey).length;
-    n += get(articleDraftsStore).length;
-    n += get(recipeDraftsStore).length;
+    n += readDraftList(ARTICLE_DRAFTS, pubkey).length;
+    n += readDraftList(RECIPE_DRAFTS, pubkey).length;
   }
   return n;
 }

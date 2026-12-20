@@ -53,7 +53,9 @@ import {
   currentDraftId as articleCurrentDraftId,
   deleteDraft as deleteArticleDraft,
   drafts as articleDraftsStore,
-  saveDraft as saveArticleDraft
+  loadDrafts as loadArticleDrafts,
+  saveDraft as saveArticleDraft,
+  syncDraftsFromRemote as syncArticleDrafts
 } from '../../components/reads/articleDraftStore';
 import { nip19 } from 'nostr-tools';
 import { get } from 'svelte/store';
@@ -95,6 +97,7 @@ import { goto } from '$app/navigation';
 import { fetchRemoteImageForMemeify, isRemoteMemeableSlot } from './remoteImage';
 import { cleanComposerMediaFile, wrapComposerWithMediaCleaner } from './cleanComposerMedia';
 import { generateAiAltText } from './aiAlt';
+import { parseLegacyNoteDraft } from './legacyNoteDraftMigration';
 import {
   buildMonoPollEventData,
   pollConfigFromDraft,
@@ -350,6 +353,8 @@ export interface MountOptions {
   replyContext?: MonoReplyContext | null;
   /** Specific recipe draft id to load on boot (`'__new__'` forces a blank recipe). */
   initialRecipeDraftId?: string | null;
+  /** Specific note or poll draft id to load on boot (e.g. from /drafts). */
+  initialComposerDraftId?: string | null;
   /** Pre-loaded recipe state from `/fork/[slug]` (edit or fork of an existing event). */
   initialRecipeState?: RecipeEditorState | null;
   /** Hide the top kind tabs and lock the composer to a single tab (e.g. `/fork/[slug]`). */
@@ -2970,7 +2975,8 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
       syncStatus.textContent = 'Syncing…';
       const [report] = await Promise.all([
         syncDrafts(),
-        syncRecipeDrafts().catch(() => {})
+        syncRecipeDrafts().catch(() => {}),
+        syncArticleDrafts().catch(() => {})
       ]);
       paintDraftsCount();
       if (page.querySelector('.compose-drafts-pane')) paintDraftsPane();
@@ -3404,6 +3410,9 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
       if (latestRecipe) loadRecipeState(recipeStateFromDraft(latestRecipe, me()));
       else loadRecipeState(createEmptyRecipeState());
     }
+    // Hydrate existing article drafts before any legacy migration so we never
+    // overwrite persisted drafts.
+    loadArticleDrafts();
     // One-time migration from prototype ARTICLE_DRAFT_KEY into articleDraftStore.
     const legacyArticle = readLocal<{ title?: string; cover?: string; summary?: string; topics?: string[]; body?: string; at?: number }>(ARTICLE_DRAFT_KEY);
     if (
@@ -3428,15 +3437,56 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
       const fresh = createNewArticleDraft();
       loadArticleDraftIntoForm(fresh);
     }
-    // The tab it opens on gets its own most recent draft: Post opens the
-    // latest note, never a poll left on Polls.
-    editorTab = currentTab === 'polls' ? 'polls' : 'notes';
-    const latest = latestOfKind(kindOfTab(editorTab));
-    activeId = latest ? latest.id : null;
-    if (latest) {
-      editorApi.setText(latest.text);
-      if (latest.kind === 'note') media.push(...latest.media.map((m) => ({ ...m })));
-      pollDraft = latest.poll ? JSON.parse(JSON.stringify(latest.poll)) : null;
+    // One-time non-destructive migration of legacy PostComposer NOTE_DRAFT into
+    // composerDrafts. Never touch active rescheduling payloads or an explicit restore.
+    if (!opts.initialRestore) {
+      const owner = get(draftOwner);
+      const rawLegacyNote = readNoteDraft(owner);
+      if (rawLegacyNote) {
+        const migrated = parseLegacyNoteDraft(rawLegacyNote);
+        if (migrated) {
+          const r = writeDraft(loadDrafts(), loadBlanks(), null, migrated.fields, migrated.updatedAt);
+          if (storeDrafts(r.all, r.blanks)) {
+            try {
+              localStorage.removeItem(draftKey(NOTE_DRAFT, owner));
+            } catch (_) {}
+          }
+        } else {
+          let isRescheduling = false;
+          try {
+            const parsed = JSON.parse(rawLegacyNote);
+            isRescheduling = Boolean(parsed && typeof parsed === 'object' && parsed.rescheduling);
+          } catch (_) {}
+          if (!isRescheduling) {
+            try {
+              localStorage.removeItem(draftKey(NOTE_DRAFT, owner));
+            } catch (_) {}
+          }
+        }
+      }
+    }
+    // Load an explicitly requested Note/Poll draft (e.g. from /drafts), or
+    // otherwise the tab's own most recent draft: Post opens the latest note,
+    // never a poll left on Polls.
+    const requestedDraft = opts.initialComposerDraftId
+      ? loadDrafts()[opts.initialComposerDraftId] || null
+      : null;
+    if (requestedDraft) {
+      editorTab = requestedDraft.kind === 'poll' ? 'polls' : 'notes';
+      currentTab = editorTab;
+      activeId = requestedDraft.id;
+      editorApi.setText(requestedDraft.text);
+      if (requestedDraft.kind === 'note') media.push(...requestedDraft.media.map((m) => ({ ...m })));
+      pollDraft = requestedDraft.poll ? JSON.parse(JSON.stringify(requestedDraft.poll)) : null;
+    } else {
+      editorTab = currentTab === 'polls' ? 'polls' : 'notes';
+      const latest = latestOfKind(kindOfTab(editorTab));
+      activeId = latest ? latest.id : null;
+      if (latest) {
+        editorApi.setText(latest.text);
+        if (latest.kind === 'note') media.push(...latest.media.map((m) => ({ ...m })));
+        pollDraft = latest.poll ? JSON.parse(JSON.stringify(latest.poll)) : null;
+      }
     }
     renderThumbs();
     refreshPostState();
@@ -9008,6 +9058,14 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
       }
       paintPane('recipes', false);
       opts.onTabChange?.('recipes');
+      paintDraftsCount();
+    },
+    /** Load a specific note or poll draft by id from composerDrafts. */
+    openComposerDraft(draftId: string) {
+      closeDraftsPane();
+      const d = loadDrafts()[draftId];
+      if (!d) return;
+      openDraft(d);
       paintDraftsCount();
     },
     /** Immediately persist the active recipe draft (used by /create cancel flow). */
