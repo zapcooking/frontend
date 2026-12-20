@@ -45,7 +45,9 @@ function getShortUrl(code: string): string {
 }
 
 const NAMESPACE_RE = /^[a-z0-9-_.]{1,30}$/;
-const NAMESPACE_TARGET_RE = /^\/(?:note1|nevent1|naddr1|npub1|r\/|reads\/|pack\/)[a-z0-9/?=-]*$/i;
+// One post and nothing after it, so the author check reads the post the link opens.
+const NAMESPACE_TARGET_RE =
+  /^\/(?:(?:r|reads|pack)\/[a-z0-9]+|(?:note1|nevent1|naddr1|npub1)[a-z0-9]+)$/i;
 
 interface NamespacedRecord {
   target: string;

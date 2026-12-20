@@ -3,7 +3,8 @@
  * arrive together can't share a number. Backed by D1 (SCHEDULER_DB, migration 0014).
  *
  * The address itself is never stored, only its hash with a random salt that changes at
- * midnight UTC. Old counts and salts are deleted as new requests come in.
+ * midnight UTC. Old counts and salts are deleted as new requests come in, and every
+ * hour by the cron worker (workers/cron).
  */
 
 export interface RateDatabase {
@@ -86,7 +87,10 @@ export async function countRequest(
 
     if (lastCleaned !== hour) {
       lastCleaned = hour;
-      await deleteOld(db, now);
+      // The request is already counted, so a failure here is only logged.
+      await deleteOldCounts(db, now).catch((err) =>
+        console.warn('[rateCounter] could not delete old counts:', err)
+      );
     }
     return null;
   } catch (err) {
@@ -114,14 +118,10 @@ async function salt(db: RateDatabase, day: string, midnight: number): Promise<st
   return row.salt;
 }
 
-/** The request is already counted, so a failure here is only logged. */
-async function deleteOld(db: RateDatabase, now: number): Promise<void> {
-  try {
-    await db.prepare('DELETE FROM rate_counts WHERE expires_at <= ?').bind(now).run();
-    await db.prepare('DELETE FROM rate_salts WHERE expires_at <= ?').bind(now).run();
-  } catch (err) {
-    console.warn('[rateCounter] could not delete old counts:', err);
-  }
+/** The salt goes first: without it, a count's hash can't be matched to an address. */
+export async function deleteOldCounts(db: RateDatabase, now: number): Promise<void> {
+  await db.prepare('DELETE FROM rate_salts WHERE expires_at <= ?').bind(now).run();
+  await db.prepare('DELETE FROM rate_counts WHERE expires_at <= ?').bind(now).run();
 }
 
 /** One IPv6 connection has a whole /64 of addresses, so the first half stands for it. */

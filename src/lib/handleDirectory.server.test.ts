@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { env } from '../test/envMock';
+import { createRateDatabase } from '../test/rateDatabase';
 import {
   STATIC_NAMES,
   lookupName,
@@ -39,13 +40,17 @@ const fetchMock = vi.fn(async (input: string, init?: RequestInit) => {
   return username ? Response.json({ username }) : new Response('{}', { status: 404 });
 });
 
+let visitor: string;
+let counts: ReturnType<typeof createRateDatabase>;
+
 const none = { ok: true, value: null };
 const ask = (query: string) =>
   nostrJson({ url: new URL(`https://zap.cooking/.well-known/nostr.json${query}`) } as never);
 const askName = (pubkey: string) =>
   nameOf({
     url: new URL(`https://zap.cooking/api/nip05/name?pubkey=${pubkey}`),
-    platform: { env: {} }
+    platform: { env: { SCHEDULER_DB: counts } },
+    getClientAddress: () => visitor
   } as never);
 
 beforeEach(() => {
@@ -53,6 +58,8 @@ beforeEach(() => {
   vi.spyOn(console, 'error').mockImplementation(() => {});
   resetHandleDirectoryForTests();
   members = { alice: ALICE };
+  visitor = '192.0.2.1';
+  counts = createRateDatabase();
   down = false;
   env.RELAY_API_SECRET = SECRET;
   fetchMock.mockClear();
@@ -186,5 +193,66 @@ describe('GET /api/nip05/name', () => {
     const res = await askName(ALICE);
     expect(res.status).toBe(503);
     expect(res.headers.get('Cache-Control')).toBe('no-store');
+  });
+
+  describe('for a visitor who asks about many accounts', () => {
+    const account = (i: number) => i.toString(16).padStart(64, '0');
+    const askMany = async (from: number, to: number) => {
+      for (let i = from; i < to; i++) expect((await askName(account(i))).status).toBe(200);
+    };
+
+    it('stops after 60 in an hour, without asking Pantry', async () => {
+      await askMany(0, 60);
+      fetchMock.mockClear();
+      const res = await askName(ALICE);
+      expect(res.status).toBe(429);
+      expect(res.headers.get('Cache-Control')).toBe('no-store');
+      expect(res.headers.get('Retry-After')).toBe('3600');
+      expect(await res.text()).not.toContain('alice');
+      expect(fetchMock).not.toHaveBeenCalled();
+
+      visitor = '192.0.2.2';
+      expect((await askName(ALICE)).status).toBe(200);
+    });
+
+    it('stops after 60 when they ask 500 at once', async () => {
+      const all = await Promise.all(Array.from({ length: 500 }, (_, i) => askName(account(i))));
+      expect(all.filter((res) => res.status === 200)).toHaveLength(60);
+      expect(all.filter((res) => res.status === 429)).toHaveLength(440);
+      expect(fetchMock).toHaveBeenCalledTimes(60);
+    });
+
+    it('asks nobody when it cannot count', async () => {
+      const broken = () => {
+        throw new Error('down');
+      };
+      counts = { prepare: broken, rows: broken };
+      const res = await askName(ALICE);
+      expect(res.status).toBe(503);
+      expect(res.headers.get('Cache-Control')).toBe('no-store');
+      expect(fetchMock).not.toHaveBeenCalled();
+    });
+
+    it('stops after 200 in a day', async () => {
+      vi.setSystemTime(new Date('2026-12-19T01:00:00Z'));
+      for (let hour = 0; hour < 4; hour++) {
+        await askMany(hour * 50, (hour + 1) * 50);
+        vi.setSystemTime(Date.now() + 3_600_000);
+      }
+      expect((await askName(ALICE)).status).toBe(429);
+      vi.setSystemTime(new Date('2026-12-20T00:00:01Z'));
+      expect((await askName(ALICE)).status).toBe(200);
+    });
+
+    it("doesn't count an answer it already has", async () => {
+      await askName(ALICE);
+      for (let i = 0; i < 70; i++) {
+        expect((await askName(ALICE)).status).toBe(200);
+        expect((await askName(STATIC_NAMES.seth)).status).toBe(200);
+      }
+      await askMany(0, 59);
+      expect((await askName(account(99))).status).toBe(429);
+      expect((await askName(ALICE)).status).toBe(200);
+    });
   });
 });
