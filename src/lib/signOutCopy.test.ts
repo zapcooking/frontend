@@ -1,0 +1,61 @@
+import { expect, it } from 'vitest';
+import { saveButton, signOutButton, signOutText, type SignOutState } from './signOutCopy';
+
+const state = (step: SignOutState['step'], posts = 0, unopened = false): SignOutState => ({
+  step,
+  posts,
+  unopened,
+  unsaved: step === 'ask' || step === 'failed' ? ['planner'] : []
+});
+const all = (s: SignOutState) => [signOutText(s), saveButton(s), signOutButton(s)];
+
+it('only posts: the same question as before', () => {
+  expect(all(state('posts', 2))).toEqual([
+    'You have 2 unsent items. Signing out deletes them from this device.',
+    null,
+    'Sign out'
+  ]);
+});
+
+it('meal changes, with and without posts', () => {
+  expect(all(state('ask'))).toEqual([
+    "Some changes to your meal plan aren't saved yet. Signing out now deletes them from this device.",
+    'Save and sign out',
+    'Delete and sign out'
+  ]);
+  expect(all(state('ask', 2))).toEqual([
+    "You have 2 unsent items, and some changes to your meal plan aren't saved yet. Signing out now deletes all of these from this device.",
+    'Save changes',
+    'Delete and sign out'
+  ]);
+  expect(signOutText(state('ask', 1))).toMatch(/^You have 1 unsent item, and some/);
+});
+
+it('says only "Save changes" when saving cannot end in signing out', () => {
+  expect(saveButton(state('ask', 0, true))).toBe('Save changes');
+});
+
+it('saving, failed, saved and unopened', () => {
+  expect(all(state('saving'))).toEqual([
+    'Saving… Keep Zap Cooking open.',
+    null,
+    'Delete and sign out'
+  ]);
+  expect(all(state('failed'))).toEqual([
+    "Some changes to your meal plan still aren't saved. Try again, or stay signed in and open My Kitchen to see why. Signing out now deletes them from this device.",
+    'Try again',
+    'Delete and sign out'
+  ]);
+  expect(signOutText(state('failed', 2))).toBe(
+    "You have 2 unsent items, and some changes to your meal plan still aren't saved. Try again, or stay signed in and open My Kitchen to see why. Signing out now deletes all of these from this device."
+  );
+  expect(all(state('saved'))).toEqual(['Your changes are saved.', null, 'Sign out']);
+  expect(signOutText(state('saved', 2))).toBe(
+    'Your changes are saved. You have 2 unsent items. Signing out deletes them from this device.'
+  );
+  expect(all(state('unopened', 0, true))).toEqual([
+    "Some unsaved changes on this device couldn't be opened. Signing out deletes them.",
+    null,
+    'Delete and sign out'
+  ]);
+});

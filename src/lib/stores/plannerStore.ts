@@ -23,12 +23,18 @@
  *   version, saved somewhere else, and puts the cook's changes on top of it.
  *   It counts as saved only once a relay takes it. Until then the changes
  *   stay here, and `notices` says why.
+ * - Until then they're also kept in this browser, encrypted ($lib/keptChanges).
+ *   If the page closes first, the next visit puts them back, and they're saved
+ *   by the same rules as if it had never closed.
  */
 
 import { writable, derived, get } from 'svelte/store';
 import { browser } from '$app/environment';
 import { askAgain, type AskAgain } from '$lib/askAgain';
-import { userPublickey } from '$lib/nostr';
+import { whenAuthManagerCreated } from '$lib/authManager';
+import { createKeptTab, readKept, type Copy, type KeptTab } from '$lib/keptChanges';
+import { ndk, userPublickey } from '$lib/nostr';
+import { NDKEvent, type NostrEvent } from '@nostr-dev-kit/ndk';
 import {
   checkMealPlan,
   deleteMealPlan,
@@ -52,6 +58,7 @@ import {
 import { currentWeekId, isValidWeekId, nextWeekId, prevWeekId } from '$lib/mealplan/week';
 import { notifyMealPlanMutated } from '$lib/grocery/hooks';
 import { combinePlans } from '$lib/mealplan/combine';
+import { parseKeptWeek, type KeptWeek } from '$lib/mealplan/keptWeek';
 import type { NotSaved, WeekNotice } from '$lib/mealplan/saveCopy';
 import { isNewerVersion, NO_VERSION, type ListVersion } from '$lib/grocery/deleteStopped';
 import { createLeaveWarning } from './leaveWarning';
@@ -93,6 +100,9 @@ const SAVED_MS = 2000;
 const RESEND_MS = [5000, 15000, 30000, 60000, 120000];
 /** After this, Retry signs the week again: a relay may not want one that old. */
 const SIGNED_KEPT_MS = 600_000;
+/** The planner doesn't wait longer than this for the browser's storage before it loads. */
+const PUT_BACK_MS = 3000;
+const NONE_SENT: KeptWeek['sent'] = [];
 
 /** A save that's signed, and what it holds. */
 interface SignedPlan {
@@ -149,6 +159,16 @@ function createPlannerStore() {
   const retrying = new Set<string>();
   let savedTimer: ReturnType<typeof setTimeout> | undefined;
 
+  /** This account's unsaved weeks, as kept in this browser by this tab. */
+  let kept: KeptTab<KeptWeek> | null = null;
+  /** What was last kept of each, so nothing is written twice. */
+  const lastKept = new Map<string, unknown[]>();
+  /** More kept changes to a week that still has unsaved ones here. Each waits its turn. */
+  const keptWaiting = new Map<string, Copy<KeptWeek>[]>();
+  let puttingBack: Promise<void> | null = null;
+
+  const keptHere = () => (kept ??= createKeptTab(get(userPublickey), 'planner', parseKeptWeek));
+
   const unsavedWeeks = () => Object.keys(get({ subscribe }).weeks).filter(tracker.isDirty);
   // The save may finish while the browser is asking, but it can't be counted on:
   // a signer may need to approve it.
@@ -157,9 +177,43 @@ function createPlannerStore() {
     () => void flushPendingSaves()
   );
 
+  /**
+   * Keep every unsaved week in this browser as it is now, and delete the copies of
+   * the ones a relay has. Cheap to call: it only writes what changed.
+   */
+  function keepUnsaved(): void {
+    if (!get(userPublickey)) return;
+    const unsaved = unsavedWeeks();
+    for (const weekId of unsaved) {
+      const plan = planOf(weekId);
+      if (!plan) continue;
+      const base = bases.get(weekId) ?? null;
+      const have = shown.get(weekId) ?? NO_VERSION;
+      const tries = sent.get(weekId) ?? NONE_SENT;
+      const save = signed.get(weekId);
+      const ready = save?.plan === plan ? save : undefined;
+      const now = [plan, base, have, tries, ready];
+      if (lastKept.get(weekId)?.every((part, i) => part === now[i])) continue;
+      lastKept.set(weekId, now);
+      keptHere().keep(weekId, () => ({
+        plan,
+        base,
+        have,
+        sent: tries,
+        signed: ready ? { event: ready.event.rawEvent() as NostrEvent, at: ready.at } : null
+      }));
+    }
+    for (const weekId of [...lastKept.keys()]) {
+      if (unsaved.includes(weekId)) continue;
+      lastKept.delete(weekId);
+      kept?.keep(weekId, null);
+    }
+  }
+
   /** Call when a week may have started or stopped being unsaved. */
   function unsavedChanged(justSaved: string | null = null): void {
     leaveWarning.update();
+    keepUnsaved();
     const unsaved = unsavedWeeks().sort();
     const hasFailed = (weekId: string) => {
       const notice = get(notices)[weekId];
@@ -260,9 +314,94 @@ function createPlannerStore() {
       if (pendingSaves.size === 0) update((s) => ({ ...s, saving: false }));
       retrying.delete(weekId);
       unsavedChanged(wasUnsaved && !tracker.isDirty(weekId) ? weekId : null);
+      putBackNext(weekId);
     })();
     pendingSaves.set(weekId, run);
     return tracker.track(weekId, run);
+  }
+
+  /**
+   * Put back what closed tabs kept for this account. Resolves once that's on
+   * screen, so it's there before anything loads. Sending comes after.
+   */
+  function putBackKept(): Promise<void> {
+    if (!browser || !get(userPublickey)) return Promise.resolve();
+    if (puttingBack) return puttingBack;
+    const startedIn = generation;
+    const pickedUp = keptHere()
+      .pickUp((copies) => {
+        if (startedIn === generation) copies.forEach(putBack);
+      })
+      .catch((error) => console.warn('[PlannerStore] Could not read kept changes:', error));
+    const longEnough = new Promise<void>((resolve) => setTimeout(resolve, PUT_BACK_MS));
+    return (puttingBack = Promise.race([pickedUp, longEnough]));
+  }
+
+  function putBack(copy: Copy<KeptWeek>): void {
+    const weekId = copy.name;
+    if (tracker.isDirty(weekId) || pendingSaves.has(weekId)) {
+      keptWaiting.set(weekId, [...(keptWaiting.get(weekId) ?? []), copy]);
+      return;
+    }
+    const { plan, base, have, sent: tries, signed: save } = copy.value;
+    const week = get({ subscribe }).weeks[weekId];
+    const loaded = shown.get(weekId);
+    const loadedPlan = bases.get(weekId);
+
+    shown.set(weekId, have);
+    if (base) bases.set(weekId, base);
+    else bases.delete(weekId);
+    sent.set(weekId, tries);
+    if (save) signed.set(weekId, { event: new NDKEvent(get(ndk), save.event), plan, at: save.at });
+    else signed.delete(weekId);
+    tracker.sawVersion(weekId, have.at);
+    tracker.edited(weekId);
+    update((s) => ({
+      ...s,
+      weeks: { ...s.weeks, [weekId]: { status: 'ok', plan, readOnly: false } },
+      staleWeeks: s.staleWeeks.filter((w) => w !== weekId),
+      initialized: true
+    }));
+    keptHere().nowHere(weekId, copy);
+    unsavedChanged();
+
+    // This tab already loaded a newer version: the changes go on top of it.
+    let canSave = true;
+    if (loaded && isNewerVersion(loaded, have)) {
+      if (week?.status === 'decrypt-failed') held.set(weekId, loaded.at);
+      if (week?.status === 'ok') {
+        const version = loaded;
+        const newer = loadedPlan ?? createEmptyMealPlan(weekId);
+        const { readOnly } = week;
+        canSave = takeNewest(weekId, {
+          status: 'newer',
+          plan: newer,
+          version,
+          readOnly,
+          deleted: false
+        });
+        unsavedChanged();
+      }
+    }
+    if (canSave) void saveOnceSignedIn(weekId);
+  }
+
+  /** A page that's just opened may still be getting its signer back. */
+  async function saveOnceSignedIn(weekId: string): Promise<void> {
+    const startedIn = generation;
+    await (await whenAuthManagerCreated()).whenRestored();
+    // Unless it was tried meanwhile: the signer isn't asked twice.
+    if (startedIn !== generation || pendingSaves.has(weekId) || get(notices)[weekId]) return;
+    await performSave(weekId);
+  }
+
+  /** The week is saved, so the next kept changes to it can go on top. */
+  function putBackNext(weekId: string): void {
+    if (tracker.isDirty(weekId) || pendingSaves.has(weekId)) return;
+    const [next, ...rest] = keptWaiting.get(weekId) ?? [];
+    if (rest.length) keptWaiting.set(weekId, rest);
+    else keptWaiting.delete(weekId);
+    if (next) putBack(next);
   }
 
   /** The cook's changes now go on top of `newer`, and `plan` is the two together. */
@@ -373,6 +512,7 @@ function createPlannerStore() {
         }
         if (startedIn !== generation) return;
         signed.set(weekId, save);
+        keepUnsaved();
         if (get(notices)[weekId]?.signingAgain) setNotice(weekId, null);
 
         // A signer can take minutes, and one may have been saved somewhere else since.
@@ -391,6 +531,7 @@ function createPlannerStore() {
       const version = { at: save.event.created_at ?? 0, id: save.event.id };
       const earlier = (sent.get(weekId) ?? []).filter((s) => s.version.id !== version.id);
       sent.set(weekId, [...earlier, { version, plan }]);
+      keepUnsaved();
       try {
         await publishMealPlan(save.event, pubkey);
       } catch (error) {
@@ -437,7 +578,18 @@ function createPlannerStore() {
   const saveWhenHidden = () => {
     if (document.visibilityState === 'hidden') void flushPendingSaves();
   };
-  const saveOnPageHide = () => void flushPendingSaves();
+  const saveOnPageHide = () => {
+    kept?.leave();
+    void flushPendingSaves();
+  };
+  /** Back, to a page the browser had put aside. */
+  const keepAgain = ({ persisted }: PageTransitionEvent) => {
+    if (!persisted) return;
+    kept?.back();
+    // Another tab may have picked them up meanwhile.
+    lastKept.clear();
+    keepUnsaved();
+  };
 
   function clearAllTimers(): void {
     for (const timer of saveTimers.values()) {
@@ -448,6 +600,9 @@ function createPlannerStore() {
 
   /** Fetch the given weeks in one multi-#d call, skipping loaded ones. */
   async function loadWeeks(weekIds: string[], force = false, tap?: WeekTap): Promise<void> {
+    const loadedIn = generation;
+    await putBackKept();
+    if (loadedIn !== generation) return;
     const state = get({ subscribe });
     const targets = weekIds
       .filter((w) => {
@@ -607,7 +762,49 @@ function createPlannerStore() {
       if (typeof document === 'undefined') return;
       document.addEventListener('visibilitychange', saveWhenHidden);
       window.addEventListener('pagehide', saveOnPageHide);
+      window.addEventListener('pageshow', keepAgain);
       window.addEventListener('online', sendUnconfirmed);
+    },
+
+    /** My Kitchen opened: put back what an earlier visit couldn't send, and send it. */
+    putBackKept,
+
+    /**
+     * Before signing out: whether any change isn't saved, kept from an earlier visit or
+     * in another tab included, and how many kept copies can't be opened. Sends nothing.
+     */
+    async unsent(): Promise<{ unsaved: boolean; unopened: number }> {
+      const found = await readKept(get(userPublickey), 'planner', parseKeptWeek).catch((error) => {
+        // Nothing can be told from storage that can't be read at all.
+        console.warn('[PlannerStore] Could not read kept changes:', error);
+        return { copies: [], unopened: 0 };
+      });
+      const elsewhere = found.copies.some((copy) => !kept?.has(copy));
+      return { unsaved: elsewhere || unsavedWeeks().length > 0, unopened: found.unopened };
+    },
+
+    /**
+     * The cook asked to save everything before signing out, so other tabs' changes are
+     * saved from here too. Resolves once each save worked or has a notice saying why not.
+     */
+    async saveEverything(): Promise<void> {
+      const startedIn = generation;
+      await putBackKept();
+      const { copies } = await readKept(get(userPublickey), 'planner', parseKeptWeek);
+      if (startedIn !== generation) return;
+      const waiting = [...keptWaiting.values()].flat();
+      for (const copy of copies) {
+        if (!keptHere().has(copy) && !waiting.some((w) => w.id === copy.id)) putBack(copy);
+      }
+      for (const weekId of [...keptWaiting.keys()]) putBackNext(weekId);
+      for (const weekId of unsavedWeeks()) taps.set(weekId, askAgain());
+      let weeks = unsavedWeeks();
+      while (weeks.length && startedIn === generation) {
+        await saveUnsaved();
+        await Promise.all([...pendingSaves.values()]);
+        // Kept changes whose turn came, and edits made meanwhile.
+        weeks = unsavedWeeks().filter((weekId) => !get(notices)[weekId]);
+      }
     },
 
     /** Load the current week + neighbors (one multi-#d fetch). */
@@ -827,14 +1024,15 @@ function createPlannerStore() {
         stopResending(weekId);
         setNotice(weekId, null);
         editsGone();
-        unsavedChanged();
         putOnScreen(weekId, createEmptyMealPlan(weekId));
+        unsavedChanged();
         update((s) => ({ ...s, error: null }));
         notifyMealPlanMutated(
           weekId,
           createEmptyMealPlan(weekId),
           deleted.status === 'ok' ? deleted.plan : undefined
         );
+        putBackNext(weekId);
       } catch (error) {
         console.error('[PlannerStore] Failed to delete week:', error);
         if (startedIn !== generation) return;
@@ -889,6 +1087,12 @@ function createPlannerStore() {
 
     clear(): void {
       generation += 1;
+      // What's kept stays for this account. Signing out deletes it (sessionCleanup).
+      void kept?.end();
+      kept = null;
+      puttingBack = null;
+      lastKept.clear();
+      keptWaiting.clear();
       clearAllTimers();
       pendingSaves.clear();
       saveAgain.clear();
@@ -922,6 +1126,7 @@ function createPlannerStore() {
       if (typeof document !== 'undefined') {
         document.removeEventListener('visibilitychange', saveWhenHidden);
         window.removeEventListener('pagehide', saveOnPageHide);
+        window.removeEventListener('pageshow', keepAgain);
         window.removeEventListener('online', sendUnconfirmed);
       }
       if (pubkeyUnsubscribe) {

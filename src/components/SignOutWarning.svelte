@@ -1,27 +1,53 @@
 <script lang="ts">
   /** Asked before signing out deletes unsent items. Mounted once, in the root layout. */
+  import { tick } from 'svelte';
   import Modal from './Modal.svelte';
   import { signOutWarning } from '$lib/signOutWarning';
-  import { signOutCopy } from '$lib/unsentItems';
+  import { saveButton, signOutButton, signOutText } from '$lib/signOutCopy';
 
-  $: open = !!$signOutWarning;
-  const stay = () => $signOutWarning?.answer(false);
+  $: question = $signOutWarning;
+  $: saveLabel = question && saveButton(question);
+  $: step = question?.step;
+  const stay = () => question?.answer(false);
+
+  let stayButton: HTMLButtonElement;
+  async function save() {
+    question?.save();
+    // The button that was tapped is gone. Never move on to the one that deletes.
+    await tick();
+    stayButton?.focus();
+  }
 </script>
 
-<Modal {open} cleanup={stay} compact={true}>
+<Modal open={!!question} cleanup={stay} compact={true}>
   <h1 slot="title">Sign out?</h1>
-  {#if $signOutWarning}
-    <p style="color: var(--color-text-primary)">{signOutCopy($signOutWarning.count)}</p>
-    <div class="flex gap-2 pt-3">
-      <button type="button" class="stay" on:click={stay}>Stay signed in</button>
-      <button type="button" class="leave" on:click={() => $signOutWarning?.answer(true)}>
-        Sign out
+  {#if question}
+    <p role="status" style="color: var(--color-text-primary)">{signOutText(question)}</p>
+    <div class="buttons" class:three={step !== 'posts' && step !== 'saved'}>
+      {#if saveLabel}
+        <button type="button" class="filled" on:click={save}>{saveLabel}</button>
+      {/if}
+      <button
+        type="button"
+        class={saveLabel || step === 'saving' ? 'plain' : 'filled'}
+        bind:this={stayButton}
+        on:click={stay}
+      >
+        Stay signed in
+      </button>
+      <button type="button" class="leave" on:click={() => question?.answer(true)}>
+        {signOutButton(question)}
       </button>
     </div>
   {/if}
 </Modal>
 
 <style>
+  .buttons {
+    display: flex;
+    gap: 0.5rem;
+    padding-top: 0.75rem;
+  }
   button {
     flex: 1;
     padding: 0.625rem 1rem;
@@ -29,12 +55,19 @@
     font-weight: 600;
     border-radius: 0.75rem;
   }
-  .stay {
+  .filled {
     color: var(--color-on-action, #fff);
     background: var(--color-action);
   }
-  .stay:hover {
+  .filled:hover {
     background: var(--color-action-hover);
+  }
+  .plain {
+    color: var(--color-text-primary);
+    border: 1px solid var(--color-input-border);
+  }
+  .plain:hover {
+    background: var(--color-input-bg);
   }
   .leave {
     color: #ef4444;
@@ -42,5 +75,13 @@
   }
   .leave:hover {
     background: rgba(239, 68, 68, 0.1);
+  }
+  @media (max-width: 767.98px) {
+    .three {
+      flex-direction: column;
+    }
+    .three button {
+      min-height: 44px;
+    }
   }
 </style>

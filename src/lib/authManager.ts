@@ -1031,6 +1031,7 @@ export class AuthManager {
 
   // Disconnect NIP-46 bunker
   async disconnectNIP46(): Promise<void> {
+    const pubkey = this.signedInPubkey();
     this.nip46Signer = null;
     this.ndk.signer = null;
 
@@ -1045,7 +1046,7 @@ export class AuthManager {
     });
 
     this.clearStorage();
-    await clearAccountData();
+    await clearAccountData(pubkey);
   }
 
   // ============================================================
@@ -2314,8 +2315,18 @@ export class AuthManager {
     }
   }
 
+  // Whose data a logout deletes: a session that never came back is still theirs.
+  private signedInPubkey(): string {
+    return (
+      this.authState.publicKey ||
+      (browser && localStorage.getItem('nostrcooking_loggedInPublicKey')) ||
+      ''
+    );
+  }
+
   // Logout and clear all authentication data
   async logout(): Promise<void> {
+    const pubkey = this.signedInPubkey();
     // Clear NIP-46 signer if present
     if (this.nip46Signer) {
       this.nip46Signer = null;
@@ -2338,7 +2349,7 @@ export class AuthManager {
     // Wallets, cached balances, Spark mnemonics, group/publish/offline
     // databases. Explicit logout only — see sessionCleanup for why this
     // is not part of clearStorage().
-    await clearAccountData();
+    await clearAccountData(pubkey);
     this.ndk.signer = null;
   }
 

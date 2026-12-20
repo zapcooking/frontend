@@ -17,6 +17,12 @@
   import HeartIcon from 'phosphor-svelte/lib/Heart';
   import { kitchenProfileFlag } from '$lib/stores/kitchenProfile';
   import { keepersFlag } from '$lib/stores/keepers';
+  import { browser } from '$app/environment';
+  import { userPublickey } from '$lib/nostr';
+  import { plannerStore } from '$lib/stores/plannerStore';
+
+  // Changes an earlier visit couldn't send are put back and sent from any section.
+  $: if (browser && $userPublickey) void plannerStore.putBackKept();
 
   const baseSections = [
     {
