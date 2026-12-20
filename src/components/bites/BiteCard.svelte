@@ -4,6 +4,7 @@
   import { NDKEvent } from '@nostr-dev-kit/ndk';
   import { nip19 } from 'nostr-tools';
   import FlagIcon from 'phosphor-svelte/lib/Flag';
+  import TrashIcon from 'phosphor-svelte/lib/Trash';
   import SpeakerHighIcon from 'phosphor-svelte/lib/SpeakerHigh';
   import SpeakerSlashIcon from 'phosphor-svelte/lib/SpeakerSlash';
   import { ndk, userPublickey } from '$lib/nostr';
@@ -31,6 +32,7 @@
     mutedByBrowser: void;
     sound: void;
     report: void;
+    delete: void;
   }>();
 
   let expanded = false;
@@ -123,6 +125,18 @@
               >
                 <FlagIcon size={16} class="text-caption" />
                 <span>Report</span>
+              </button>
+            {:else}
+              <button
+                type="button"
+                class="w-full px-4 py-2 text-left text-sm hover:bg-accent-gray flex items-center gap-2 text-red-500"
+                on:click={() => {
+                  close();
+                  dispatch('delete');
+                }}
+              >
+                <TrashIcon size={16} />
+                <span>Delete</span>
               </button>
             {/if}
           </svelte:fragment>

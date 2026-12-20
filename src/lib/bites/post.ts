@@ -11,7 +11,8 @@
  *
  * Not through publishQueue, which gives up on an event after a while.
  */
-import { collect, type NostrEvent } from '$lib/relayCollect';
+import { findEvent } from '$lib/eventDeletion';
+import type { NostrEvent } from '$lib/relayCollect';
 import { publishToRelay } from '$lib/rawPublish';
 import type { BiteDraft, UploadedVideo } from './draft';
 import { biteTemplate, isUpToDate, type BiteTemplate } from './event';
@@ -23,7 +24,6 @@ export const BITE_PUBLISH_RELAYS = [
   'wss://relay.primal.net'
 ];
 const PUBLISH_TIMEOUT_MS = 10_000;
-const FIND_TIMEOUT_MS = 5000;
 
 export interface Sent {
   saved: string[];
@@ -63,15 +63,7 @@ export async function sendBite(event: NostrEvent): Promise<Sent> {
 }
 
 /** The relays that have this exact event. */
-export async function findBite(id: string): Promise<string[]> {
-  const found = await Promise.all(
-    BITE_PUBLISH_RELAYS.map(async (url) => {
-      const { events } = await collect(url, { it: { ids: [id] } }, { timeoutMs: FIND_TIMEOUT_MS });
-      return events.it.some((e) => e.id === id) ? url : null;
-    })
-  );
-  return found.filter((url): url is string => !!url);
-}
+export const findBite = (id: string) => findEvent(id, BITE_PUBLISH_RELAYS);
 
 const TOO_OLD = /too old|too far|created_at|timestamp|in the past|expired/i;
 

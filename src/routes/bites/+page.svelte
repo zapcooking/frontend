@@ -25,6 +25,7 @@
   import Button from '../../components/Button.svelte';
   import FreshReportModal from '../../components/FreshReportModal.svelte';
   import PanLoader from '../../components/PanLoader.svelte';
+  import BiteDeleteModal from '../../components/bites/BiteDeleteModal.svelte';
   import BiteCard from '../../components/bites/BiteCard.svelte';
   import { copyToClipboard, getSiteOrigin } from '$lib/utils/share';
   import { showToast } from '$lib/toast';
@@ -33,7 +34,7 @@
 
   let feed: BitesFeed | null = null;
   let state: BitesState = { bites: [], loading: true, done: false, answered: false };
-  /** Unplayable or reported: left out until the page is reloaded. */
+  /** Unplayable, reported or deleted: left out until the page is reloaded. */
   let dropped = new Set<string>();
   let shown: Bite[] = [];
   let index = 0;
@@ -51,6 +52,8 @@
   let reducedMotion = false;
   let reportOpen = false;
   let reporting: Bite | null = null;
+  let deleteOpen = false;
+  let deleting: Bite | null = null;
 
   $: muteList = $userPublickey ? $muteListStore.muteList : null;
   $: wanted = state.bites.filter(
@@ -222,6 +225,10 @@
           on:mutedByBrowser={() => (muted = true)}
           on:sound={() => (muted = !muted)}
           on:report={() => report(bite)}
+          on:delete={() => {
+            deleting = bite;
+            deleteOpen = true;
+          }}
           on:share={() => copyLink(bite)}
         />
       </div>
@@ -248,6 +255,12 @@
   bind:open={reportOpen}
   post={reporting?.event ?? null}
   on:reported={() => reporting && drop(reporting)}
+/>
+<BiteDeleteModal
+  bind:open={deleteOpen}
+  clip={deleting?.event ?? null}
+  relays={deleting?.relays}
+  on:deleted={({ detail }) => (dropped = new Set([...dropped, ...detail.keys]))}
 />
 
 <style>

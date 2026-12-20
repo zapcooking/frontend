@@ -40,6 +40,29 @@ Use the first `a` tag starting `30023:` and ignore the others (diVine uses `a` f
 other clips). Fetch it, and show **View recipe** only if it's a recipe Zap Cooking shows. If it isn't
 found, show no button and no error, and look again the next time the clip is in view.
 
+## Deleting
+
+One kind **5** event, signed by the creator. Only the creator of a clip is offered this.
+
+| Field        | Value                                                        |
+| ------------ | ------------------------------------------------------------ |
+| `content`    | empty                                                        |
+| `created_at` | now, or the date of the newest version named if that's later |
+| `a`          | `34236:<pubkey>:<d>` for each clip named. None for kind 22   |
+| `e`          | the id of every version found                                |
+| `k`          | each kind named, once                                        |
+
+- **Name the copies too.** First look for the creator's other posts of the same video (same `x` or
+  video URL), kind 22 or 34236, or one of them takes the deleted clip's place. Look for 4 seconds at
+  most, then go on with what was found. Never name another creator's post.
+- **Send it to** every relay under Reading, and to any other the clip was seen on. It's deleted when one
+  of the three relays we publish to confirms it. If none does, look for the event id on them, then say
+  it isn't confirmed and leave the clip where it is. Trying again sends the same signed event. Don't
+  put it in a queue and call it deleted.
+- **A saved draft with the same `d`** would bring the Bite back. Discard it if it still matches what was
+  signed. If it was changed, give it a new `d` and drop the signed event.
+- The video and poster files stay on their server. Say so before deleting.
+
 ## Reading
 
 Kinds **22** and **34236**.
@@ -92,6 +115,10 @@ A clip that doesn't belong here still opens by its link, behind its content warn
    tag takes down versions dated at or before the request.
 
 The signed-in viewer's mutes apply on top.
+
+**Opening one clip by its link:** ask for its creator's kind 5 events as in step 4, because a relay may
+keep serving a deleted clip. If no relay answers, show the clip, and take it down if an answer comes
+late. Don't say a clip was deleted just because it can't be found.
 
 ## Links
 

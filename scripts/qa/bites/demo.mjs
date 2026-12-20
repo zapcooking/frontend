@@ -879,6 +879,211 @@ const steps = {
     }
   },
 
+  async 'delete: only the creator can, it asks first, and its copies go too'() {
+    const mineNow = clip('/0.mp4', 10, { title: 'My plum cake', by: me });
+    const copy = clip('/0.mp4', 90, { title: 'The same on kind 22', by: me, kind: 22 });
+    const theirs = clip('/0.mp4', 95, { title: 'Her own copy', by: ana });
+    const other = clip('/1.mp4', 30, { title: 'Another of mine', by: me });
+    const events = [mineNow, copy, theirs, other];
+    const naddr = nip19.naddrEncode({
+      kind: 34236,
+      pubkey: me.pubkey,
+      identifier: mineNow.tags.find((t) => t[0] === 'd')[1]
+    });
+    const item = (page) => page.getByRole('button', { name: 'Delete', exact: true });
+    // The menu button is there before the app is running.
+    const openMenu = (page, button) =>
+      until(async () => {
+        if (await page.getByText('Copy Link').first().isVisible()) return true;
+        await button.click({ timeout: 2000 }).catch(() => {});
+        return page
+          .getByText('Copy Link')
+          .first()
+          .waitFor({ timeout: 1500 })
+          .then(
+            () => true,
+            () => false
+          );
+      }, 'the menu');
+    for (const as of [undefined, ben]) {
+      const d = await device({ as, events });
+      try {
+        await d.page.goto(`${BASE}/bites`);
+        await playing(d.page, '/0.mp4');
+        await openMenu(d.page, d.page.getByTestId('bite').first().locator('.menu button').first());
+        must(!(await item(d.page).count()), 'someone else is offered Delete in /bites');
+        await d.page.goto(`${BASE}/${naddr}`);
+        const more = d.page.locator('.focused-note [aria-label="More options"]');
+        await more.waitFor();
+        await openMenu(d.page, more);
+        must(!(await item(d.page).count()), 'someone else is offered Delete on the page');
+      } finally {
+        await d.close();
+      }
+    }
+
+    const d = await device({ as: me, events, name: 'delete' });
+    const { page } = d;
+    const sent = [];
+    d.net.onFrame(({ dir, url, msg }) => {
+      if (dir === 'sent' && msg?.[0] === 'EVENT' && msg[1].kind === 5)
+        sent.push({ url, event: msg[1] });
+    });
+    const box = page.getByRole('dialog').filter({ hasText: 'Delete this Bite?' });
+    const ask = async () => {
+      await openMenu(page, page.getByTestId('bite').first().locator('.menu button').first());
+      await item(page).first().click();
+      await box.waitFor();
+    };
+    try {
+      await page.goto(`${BASE}/bites`);
+      await playing(page, '/0.mp4');
+      await ask();
+      await box.getByText('This also deletes 1 other post of the same video.').waitFor();
+      await shot(page, 'delete');
+      await box.getByRole('button', { name: 'Cancel' }).click();
+      await box.waitFor({ state: 'detached' });
+      must(!sent.length && !d.signed.includes(5), 'Cancel sent something');
+
+      // No relay we publish to takes it: the clip is still there.
+      for (const u of PUBLISH) d.net.set(u, { accepts: [34236] });
+      await ask();
+      await box.getByRole('button', { name: 'Delete', exact: true }).dblclick();
+      await box.getByText("We couldn't confirm that your Bite was deleted.").waitFor();
+      await shot(page, 'delete-unconfirmed');
+      await showing(page, 'My plum cake');
+      must(d.signed.filter((k) => k === 5).length === 1, 'signed more than once');
+
+      // One takes it now. The same request is sent.
+      d.net.set(PUBLISH[0], {});
+      await box.getByRole('button', { name: 'Try again' }).click();
+      await page.getByText("Bite deleted. Some servers haven't confirmed").waitFor();
+      await showing(page, 'Another of mine');
+      await playing(page, '/1.mp4');
+      must(new Set(sent.map((s) => s.event.id)).size === 1, 'two deletion requests');
+      const { event } = sent[0];
+      const named = (n) => event.tags.filter((t) => t[0] === n).map((t) => t[1]);
+      must(named('e').sort().join() === [mineNow.id, copy.id].sort().join(), 'wrong events named');
+      must(named('a').join().includes(me.pubkey) && named('a').length === 1, 'wrong address');
+      must(named('k').sort().join() === '22,34236', 'wrong kinds');
+
+      // nos.lol may drop the clip, but the others still serve it and its copy.
+      for (const u of urls.slice(1)) for (const e of [mineNow, copy]) await d.net.seed(e, [u]);
+      await page.reload();
+      await playing(page, '/1.mp4');
+      await page.goto(`${BASE}/${naddr}`);
+      await page.getByText('This Bite was deleted by its creator.').waitFor();
+      await shot(page, 'deleted-link');
+      must(
+        !(await page.locator('.note-page-layout video').count()),
+        'the video is still on the page'
+      );
+    } finally {
+      await d.close();
+    }
+  },
+
+  async "delete: from the clip page, and someone else can't"() {
+    const gone = clip('/0.mp4', 10, { title: 'Page cake', by: me });
+    const address = `34236:${me.pubkey}:${gone.tags.find((t) => t[0] === 'd')[1]}`;
+    const forged = finalizeEvent(
+      {
+        kind: 5,
+        created_at: now,
+        content: '',
+        tags: [
+          ['a', address],
+          ['e', gone.id]
+        ]
+      },
+      ben.secret
+    );
+    const d = await device({ as: me, events: [gone, forged] });
+    const { page } = d;
+    const path = nip19.naddrEncode({
+      kind: 34236,
+      pubkey: me.pubkey,
+      identifier: gone.tags.find((t) => t[0] === 'd')[1]
+    });
+    try {
+      await page.goto(`${BASE}/${path}`);
+      const more = page.locator('.focused-note [aria-label="More options"]');
+      await more.waitFor();
+      const item = page.getByRole('button', { name: 'Delete', exact: true });
+      await until(async () => {
+        if (!(await item.count())) await more.click({ timeout: 2000 }).catch(() => {});
+        return item.first().isVisible();
+      }, 'Delete in the menu');
+      await item.first().click();
+      const box = page.getByRole('dialog').filter({ hasText: 'Delete this Bite?' });
+      await box.getByRole('button', { name: 'Delete', exact: true }).click();
+      await page.getByText('Bite deleted.', { exact: true }).waitFor();
+      await page.getByText('This Bite was deleted.', { exact: true }).waitFor();
+      await page.getByRole('link', { name: 'More Bites' }).click();
+      await page.getByText('No Bites yet').waitFor({ timeout: 40000 });
+      // A clip nobody has isn't called deleted.
+      const none = nip19.naddrEncode({ kind: 34236, pubkey: ana.pubkey, identifier: 'nothing' });
+      await page.goto(`${BASE}/${none}`);
+      await page.getByText('Note not found').waitFor({ timeout: 40000 });
+      must(!(await page.getByText('was deleted').count()), 'a missing clip is called deleted');
+    } finally {
+      await d.close();
+    }
+  },
+
+  async "delete: a draft left from a lost reply can't bring the Bite back"() {
+    for (const changed of [false, true]) {
+      const d = await device({ as: me });
+      const { page } = d;
+      const box = dialog(page);
+      try {
+        await page.goto(`${BASE}/bites`);
+        await openComposer(page);
+        await chooseVideo(page, mine);
+        await box.getByLabel('Title').fill('Lost reply bread');
+        for (const u of PUBLISH) d.net.set(u, { accepts: [] });
+        await box.getByRole('button', { name: 'Post', exact: true }).click();
+        await box.getByText("but your Bite wasn't published").waitFor({ timeout: 40000 });
+        const first = newest(d);
+        if (changed) await box.getByLabel('Title').fill('Changed bread');
+        // One relay had it after all.
+        for (const u of PUBLISH) d.net.set(u, {});
+        await d.net.seed(first, [PUBLISH[0]]);
+        await page.reload();
+        await showing(page, 'Lost reply bread');
+        await until(async () => {
+          await page
+            .getByTestId('bite')
+            .first()
+            .locator('.menu button')
+            .first()
+            .click({ timeout: 2000 })
+            .catch(() => {});
+          return page.getByRole('button', { name: 'Delete', exact: true }).first().isVisible();
+        }, 'the menu');
+        await page.getByRole('button', { name: 'Delete', exact: true }).first().click();
+        await page.getByRole('dialog').getByRole('button', { name: 'Delete', exact: true }).click();
+        await page.getByText('Bite deleted.', { exact: true }).waitFor();
+        if (!changed) {
+          await openComposer(page, 'Post a Bite');
+          await box.getByText('Choose a video').waitFor();
+          continue;
+        }
+        await openComposer(page, 'Finish your Bite');
+        must(
+          (await box.getByLabel('Title').inputValue()) === 'Changed bread',
+          'the change is gone'
+        );
+        await box.getByRole('button', { name: 'Post', exact: true }).click();
+        await page.getByText('Your Bite is live.').waitFor();
+        const d1 = (e) => e.tags.find((t) => t[0] === 'd')[1];
+        must(d1(newest(d)) !== d1(first), 'it used the deleted address');
+      } finally {
+        await d.close();
+      }
+    }
+  },
+
   async 'post: from the post composer, whose draft stays'() {
     const d = await device({ as: me });
     const { page } = d;

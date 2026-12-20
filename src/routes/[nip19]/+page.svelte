@@ -55,6 +55,10 @@ import {
 } from '$lib/nip71';
 import { fetchVideoByCoordinate } from '$lib/videoFetch';
 import VideoNoteBody from '../../components/VideoNoteBody.svelte';
+import { watchForDeletion } from '$lib/bites/remove';
+import type { NostrEvent } from '$lib/relayCollect';
+import TrashIcon from 'phosphor-svelte/lib/Trash';
+import BiteDeleteModal from '../../components/bites/BiteDeleteModal.svelte';
 import BiteRecipeLink from '../../components/bites/BiteRecipeLink.svelte';
 
   let decoded: any = null;
@@ -387,6 +391,37 @@ import BiteRecipeLink from '../../components/bites/BiteRecipeLink.svelte';
       loadingReplies = false;
     }, 5000);
   }
+
+  // ── Bites (short videos) ─────────────────────────────────────────
+  // A relay that keeps a deleted clip would still show it here, so its
+  // creator's deletion is asked for first.
+  let bite: NostrEvent | null = null;
+  let biteRelays: string[] = [];
+  let checkingBite = false;
+  let deletedBite: '' | 'creator' | 'you' = '';
+  let biteDeleteOpen = false;
+  let biteCheck: AbortController | null = null;
+
+  $: isBite = event?.kind === KIND_VIDEO_SHORT || event?.kind === KIND_ADDRESSABLE_SHORT;
+  $: if (browser) void checkBite(isBite ? event : null);
+
+  async function checkBite(shown: NDKEvent | null) {
+    if (bite?.id === shown?.id) return;
+    biteCheck?.abort();
+    deletedBite = '';
+    biteDeleteOpen = false;
+    checkingBite = !!shown;
+    bite = (shown?.rawEvent() as NostrEvent | undefined) ?? null;
+    if (!bite) return;
+    const clip = bite;
+    const check = (biteCheck = new AbortController());
+    biteRelays = [...(decoded?.data?.relays ?? []), ...(shown?.relay ? [shown.relay.url] : [])];
+    await watchForDeletion(clip, biteRelays, () => (deletedBite ||= 'creator'), {
+      signal: check.signal
+    });
+    if (bite === clip) checkingBite = false;
+  }
+  onDestroy(() => biteCheck?.abort());
 
   async function loadEvent(nip19Id: string) {
     decoded = null;
@@ -869,7 +904,7 @@ import BiteRecipeLink from '../../components/bites/BiteRecipeLink.svelte';
 <div class="note-page-layout">
   <div class="max-w-2xl px-4 w-full min-w-0">
   <!-- Back link -->
-  {#if !loading}
+  {#if !loading && !checkingBite}
     <div class="pt-4 pb-2">
       <button
         on:click={backToFeed}
@@ -889,7 +924,7 @@ import BiteRecipeLink from '../../components/bites/BiteRecipeLink.svelte';
     </div>
   {/if}
 
-  {#if loading}
+  {#if loading || checkingBite}
     <div class="py-12 text-center">
       <div class="animate-spin rounded-full h-8 w-8 border-b-2 border-primary mx-auto"></div>
       <p class="mt-4" style="color: var(--color-caption)">Loading note...</p>
@@ -915,6 +950,13 @@ import BiteRecipeLink from '../../components/bites/BiteRecipeLink.svelte';
           <p class="text-sm">The referenced note could not be loaded.</p>
         </div>
       </div>
+    </div>
+  {:else if deletedBite}
+    <div class="py-12 flex flex-col items-center gap-4 text-center" role="status">
+      <p class="text-lg font-medium" style="color: var(--color-text-primary)">
+        {deletedBite === 'you' ? 'This Bite was deleted.' : 'This Bite was deleted by its creator.'}
+      </p>
+      <a href="/bites" class="font-medium text-primary hover:underline">More Bites</a>
     </div>
   {:else if event && $mutedPubkeys.has(event.author?.hexpubkey || event.pubkey)}
     <!-- Muted user content -->
@@ -1127,7 +1169,23 @@ import BiteRecipeLink from '../../components/bites/BiteRecipeLink.svelte';
             </div>
           </div>
         </div>
-        <PostActionsMenu {event} />
+        <PostActionsMenu {event}>
+          <svelte:fragment slot="extra" let:close>
+            {#if isBite && $userPublickey === event.pubkey}
+              <button
+                type="button"
+                class="w-full px-4 py-2 text-left text-sm hover:bg-accent-gray flex items-center gap-2 text-red-500"
+                on:click={() => {
+                  close();
+                  biteDeleteOpen = true;
+                }}
+              >
+                <TrashIcon size={16} />
+                <span>Delete</span>
+              </button>
+            {/if}
+          </svelte:fragment>
+        </PostActionsMenu>
       </div>
       <div class="text-[17px] leading-normal mb-2" style="color: var(--color-text-primary)">
         {#if event.kind === 1068}
@@ -1138,7 +1196,7 @@ import BiteRecipeLink from '../../components/bites/BiteRecipeLink.svelte';
           <VideoNoteBody {event} />
           <div class="mt-3 flex flex-wrap items-center gap-x-4 gap-y-2">
             <BiteRecipeLink tags={event.tags} />
-            {#if event.kind === KIND_VIDEO_SHORT || event.kind === KIND_ADDRESSABLE_SHORT}
+            {#if isBite}
               <a href="/bites" class="text-sm font-medium text-primary hover:underline">More Bites</a>
             {/if}
           </div>
@@ -1274,7 +1332,7 @@ import BiteRecipeLink from '../../components/bites/BiteRecipeLink.svelte';
   {/if}
   </div>
 
-  {#if event && !error && participants.length > 0}
+  {#if event && !error && !checkingBite && !deletedBite && participants.length > 0}
     <RightRail>
       <RailCard title="People in this thread">
         {#each participants as pk (pk)}
@@ -1285,6 +1343,12 @@ import BiteRecipeLink from '../../components/bites/BiteRecipeLink.svelte';
   {/if}
 </div>
 
+<BiteDeleteModal
+  bind:open={biteDeleteOpen}
+  clip={bite}
+  relays={biteRelays}
+  on:deleted={() => (deletedBite = 'you')}
+/>
 
 <style>
  

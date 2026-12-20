@@ -4,9 +4,10 @@ import { buildImetaTag } from '$lib/feed/imeta';
 import { KIND_ADDRESSABLE_SHORT } from '$lib/nip71';
 import { ZAP_COOKING_HANDLER_ADDRESS } from '$lib/nip89';
 import type { NostrEvent } from '$lib/relayCollect';
+import type { EventTemplate } from '$lib/signAs';
 import type { BiteDraft } from './draft';
 
-export type BiteTemplate = Pick<NostrEvent, 'kind' | 'created_at' | 'tags' | 'content'>;
+export type BiteTemplate = EventTemplate;
 
 const RECIPE_HINT = 'wss://nos.lol';
 const seconds = (n: number) => String(Math.round(n * 10) / 10);
