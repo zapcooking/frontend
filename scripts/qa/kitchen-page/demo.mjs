@@ -458,18 +458,18 @@ for (const [size, viewport] of [
   ['computer', DESKTOP]
 ]) {
   const before = {};
-  await visit(
-    `${size}: before the page's code loads`,
-    { viewport, before: (c) => c.route('**/_app/**/*.js', () => {}) },
-    async (page) => {
-      for (const n of ['wes', 'pru', 'pat']) {
+  // A page each: WebKit won't leave one whose code is still on its way.
+  for (const n of ['wes', 'pru', 'pat'])
+    await visit(
+      `${size}: before the page's code loads`,
+      { viewport, before: (c) => c.route('**/_app/**/*.js', () => {}) },
+      async (page) => {
         // Never finished, rather than failed: the site reloads itself when its code fails.
         await page.goto(`${ON}/kitchen/${n}`, { waitUntil: 'domcontentloaded' });
         await page.waitForFunction(() => document.fonts.status === 'loaded');
         before[n] = await layout(page);
       }
-    }
-  );
+    );
   await visit(`${size}: long bio`, { viewport }, async (page) => {
     const after = {};
     for (const n of ['wes', 'pru', 'pat']) {
