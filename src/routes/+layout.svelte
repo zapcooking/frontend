@@ -78,6 +78,7 @@
   } from '$lib/startSectionSettings';
   import { postComposerOpen } from '$lib/postComposerStore';
   import { biteComposerOpen, bitePosting } from '$lib/bites/composerStore';
+  import { monoComposerOpen, closeMonoComposer } from '$lib/monoComposerStore';
   import { longformEditorOpen, closeEditor } from '../components/reads/articleDraftStore';
   import LongformEditorLoadError from '../components/reads/LongformEditorLoadError.svelte';
   import LazyLoadErrorDialog from '../components/LazyLoadErrorDialog.svelte';
@@ -165,6 +166,11 @@
     { enabled: browser, label: 'post-modal' }
   );
 
+  const monoComposerLoader = createLazyLoader(
+    () => import('../components/MonoComposerModal.svelte'),
+    { enabled: browser, label: 'mono-composer' }
+  );
+
   const streamDockLoader = createLazyLoader(
     () => import('../components/streams/StreamDock.svelte'),
     { enabled: browser, label: 'stream-dock' }
@@ -214,6 +220,8 @@
       trackLoadingPendingOp(walletModalLoader, walletModalOpen, 'Loading wallet…'),
       bindLazyLoaderToOpenState(postModalLoader, postComposerOpen),
       trackLoadingPendingOp(postModalLoader, postComposerOpen, 'Loading composer…'),
+      bindLazyLoaderToOpenState(monoComposerLoader, monoComposerOpen),
+      trackLoadingPendingOp(monoComposerLoader, monoComposerOpen, 'Loading composer…'),
       bindLazyLoaderToOpenState(streamDockLoader, streamDockRequested),
       bindLazyLoaderToOpenState(loginOverlayLoader, loginOverlayOpen),
       trackLoadingPendingOp(loginOverlayLoader, loginOverlayOpen, 'Loading sign-in…'),
@@ -777,7 +785,7 @@
       </div>
       <!-- Floating controls yield to a page-owned bottom bar (see
            $lib/stores/bottomDock) so nothing overlaps it. -->
-      {#if !kitchenMode && !$page.url.pathname.startsWith('/messages') && !$page.url.pathname.startsWith('/groups') && !$postComposerOpen && !$bottomDockOccupied}
+      {#if !kitchenMode && !$page.url.pathname.startsWith('/messages') && !$page.url.pathname.startsWith('/groups') && !$postComposerOpen && !$monoComposerOpen && !$bottomDockOccupied}
         <CreateMenuButton variant="floating" />
       {/if}
       {#if !kitchenMode && !$page.url.pathname.startsWith('/messages') && !$page.url.pathname.startsWith('/groups') && !$bottomDockOccupied}
@@ -834,6 +842,17 @@
           error={$postModalLoader.error}
           onRetry={postModalLoader.retry}
           onClose={() => postComposerOpen.set(false)}
+        />
+      {/if}
+      {#if $monoComposerLoader.component}
+        <svelte:component this={$monoComposerLoader.component} />
+      {:else if $monoComposerOpen && $monoComposerLoader.status === 'failed'}
+        <LazyLoadErrorDialog
+          title="Couldn't load composer"
+          message="The composer didn't download. Check your connection and try again."
+          error={$monoComposerLoader.error}
+          onRetry={monoComposerLoader.retry}
+          onClose={closeMonoComposer}
         />
       {/if}
       <DraftDock />

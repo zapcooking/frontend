@@ -1,0 +1,817 @@
+/**
+ * The composer's note and poll drafts: kept on the device as you type,
+ * pushed to the account's draft relays (NIP-37, kind 31234) when the
+ * composer closes, caught up when it next opens, and on "Sync now".
+ * See docs/handoffs/composer-feature-parity.md, slice C5.
+ *
+ * ONE DRAFT, ONE ID, FOR ITS WHOLE LIFE. A draft's id IS its d-tag, and
+ * the local store is keyed by it, so there is never more than one copy of
+ * a draft here and a push always replaces the relay copy rather than
+ * adding one:
+ * - an id is allocated when a draft first has content (never on open,
+ *   never for an empty draft);
+ * - editing, switching tabs, restoring and every push reuse it;
+ * - a draft read from the relays keeps the d-tag it came with;
+ * - posting or emptying a draft removes it here and queues a blank of its
+ *   relay copy (the same d, newer, with nothing in it), so it cannot come
+ *   back from a relay that still holds it.
+ *
+ * Notes go to the relays in Sidecar's shape (k=1, the inner event is the
+ * note that would be published), so the same draft opens in either app.
+ * Polls go as k=1068 with their options; the duration is not resolved
+ * until the poll is posted.
+ *
+ * Pushing is gated on a fingerprint of the content: a draft whose content
+ * has not changed since its last push is never sent again, so opening and
+ * closing the composer sends nothing.
+ */
+
+import { CLIENT_TAG_IDENTIFIER } from './consts';
+import { ZAP_COOKING_HANDLER_ADDRESS } from './nip89';
+
+/** Keyed per account: one account's drafts are never pushed, or shown, as
+ *  another's on a shared device. */
+export const COMPOSER_DRAFTS_KEY = 'zapcooking_composer_drafts_v1';
+/** Relay copies waiting to be blanked: d -> { k, at }. Survives a reload. */
+export const COMPOSER_BLANKS_KEY = 'zapcooking_composer_draft_blanks_v1';
+/** The relay wraps already opened, d → the version seen: each version of a
+ *  draft is decrypted once, not on every open (one signer request each). */
+export const COMPOSER_SEEN_KEY = 'zapcooking_composer_draft_seen_v1';
+
+export const DRAFT_WRAP_KIND = 31234;
+export const NOTE_KIND = 1;
+export const POLL_KIND = 1068;
+const TTL_SECS = 90 * 86400; // NIP-40 expiration, as Sidecar sets it
+const NIP44_MAX_PLAINTEXT = 65535;
+/** Reading the relays' wraps: a page asked for, a page that may have more
+ *  behind it (a relay's own cap can be under the page asked for), and how
+ *  far back to go, as Sidecar reads them. */
+const WRAP_PAGE = 200;
+const WRAP_PAGE_FULL = 50;
+const WRAP_MAX_PAGES = 8;
+/** `a` coordinates per NIP-09 deletion query. */
+const NIP09_CHUNK = 100;
+
+export type DraftKind = 'note' | 'poll';
+
+export interface DraftMedia {
+  url?: string;
+  localId?: string;
+  sourceUrl?: string;
+  name?: string;
+  mime?: string;
+  size?: number;
+  width?: number;
+  height?: number;
+  dim?: string;
+  memed?: boolean;
+  memeRev?: number;
+  quote?: string;
+  isVideo?: boolean;
+  alt?: string;
+  [key: string]: unknown;
+}
+
+export interface PollDraft {
+  options: string[];
+  multiple: boolean;
+  ends?: { kind: string; secs?: number; at?: number };
+}
+
+/** Where the relay copy is: its d-tag, kind, when it was sent, and what. */
+export interface RelayPointer {
+  d: string;
+  k: number;
+  at: number;
+  sum: string;
+}
+
+export interface ComposerDraft {
+  id: string;
+  kind: DraftKind;
+  text: string;
+  media: DraftMedia[];
+  poll: PollDraft | null;
+  createdAt: number;
+  updatedAt: number;
+  relay?: RelayPointer;
+}
+
+export type DraftMap = Record<string, ComposerDraft>;
+export type BlankEntry = { k: number; at: number; queuedAt?: number };
+export type BlankMap = Record<string, BlankEntry>;
+
+/** Newest relay timestamp (unix seconds) covered by a queued blank. */
+export function blankCutoff(b: BlankEntry): number {
+  return Math.max(b.at || 0, b.queuedAt || 0);
+}
+
+// ── content ──────────────────────────────────────────────────────
+
+const trimmed = (s: unknown) => (typeof s === 'string' ? s.trim() : '');
+
+/** True while any attachment is still staged locally in browser IndexedDB. */
+export function hasStagedMedia(media: DraftMedia[] | undefined): boolean {
+  return (media || []).some((m) => !!m && !!m.localId && !m.url);
+}
+
+export function draftHasContent(d: Pick<ComposerDraft, 'text' | 'media' | 'poll'>): boolean {
+  if (trimmed(d.text)) return true;
+  if ((d.media || []).some((m) => m && (m.url || m.quote || m.localId))) return true;
+  return !!d.poll && d.poll.options.some((o) => trimmed(o));
+}
+
+/** A short fingerprint of what a person wrote; the push gate. */
+export function contentSum(d: Pick<ComposerDraft, 'kind' | 'text' | 'media' | 'poll'>): string {
+  const src = JSON.stringify([
+    d.kind,
+    trimmed(d.text),
+    (d.media || []).map((m) => {
+      const ref =
+        (m &&
+          (m.url ||
+            m.quote ||
+            (m.localId ? `local:${m.localId}${m.memeRev ? `:m${m.memeRev}` : ''}` : ''))) ||
+        '';
+      return `${ref}|${(m && m.alt) || ''}`;
+    }),
+    d.poll ? [d.poll.options.map(trimmed), !!d.poll.multiple, d.poll.ends || null] : null
+  ]);
+  let h = 0x811c9dc5;
+  for (let i = 0; i < src.length; i++) {
+    h ^= src.charCodeAt(i);
+    h = Math.imul(h, 0x01000193) >>> 0;
+  }
+  return h.toString(16);
+}
+
+/** Changed since its last push (or never pushed), and worth pushing.
+ *  A draft holding staged local pictures stays in this browser until its
+ *  pictures are uploaded (at Post or via "Upload media now"). */
+export function needsPush(d: ComposerDraft): boolean {
+  return draftHasContent(d) && !hasStagedMedia(d.media) && (!d.relay || d.relay.sum !== contentSum(d));
+}
+
+export function newDraftId(nowMs: number, random: () => number = Math.random): string {
+  const tail = Math.floor(random() * 0xffffff)
+    .toString(16)
+    .padStart(6, '0');
+  return `zapcooking-${Math.floor(nowMs / 1000)}-${tail}`;
+}
+
+// ── the local store (pure: maps in, maps out) ──────────────────────
+
+export interface DraftFields {
+  kind: DraftKind;
+  text: string;
+  media: DraftMedia[];
+  poll: PollDraft | null;
+}
+
+/**
+ * Write what is in the editor to the store.
+ * - With content and no id: allocates the draft's one id.
+ * - With content and an id: updates that draft (the id never changes).
+ * - Emptied: removes the local copy and queues a blank of its relay copy.
+ *   The id is still returned, so the open editor keeps working on the same
+ *   draft: typing again re-creates it under the same id, not a new one.
+ */
+export function writeDraft(
+  all: DraftMap,
+  blanks: BlankMap,
+  id: string | null,
+  fields: DraftFields,
+  nowMs: number,
+  allocate: (nowMs: number) => string = newDraftId
+): { all: DraftMap; blanks: BlankMap; id: string | null } {
+  const nextAll = { ...all };
+  const nextBlanks = { ...blanks };
+  if (!draftHasContent(fields)) {
+    if (id && nextAll[id]) {
+      const gone = nextAll[id];
+      delete nextAll[id];
+      if (gone.relay) {
+        nextBlanks[id] = { k: gone.relay.k, at: gone.relay.at, queuedAt: Math.floor(nowMs / 1000) };
+      }
+    }
+    return { all: nextAll, blanks: nextBlanks, id };
+  }
+  const draftId = id || allocate(nowMs);
+  const prev = nextAll[draftId];
+  // Saving what is already there (opening it, switching tabs, Sync now) is
+  // not an edit: it keeps its time, so an untouched draft is not shown as
+  // "just now" and does not jump to the top of the list.
+  const unchanged = !!prev && contentSum(prev) === contentSum(fields);
+  nextAll[draftId] = {
+    id: draftId,
+    ...fields,
+    createdAt: prev ? prev.createdAt : nowMs,
+    updatedAt: unchanged ? prev.updatedAt : nowMs,
+    ...(prev && prev.relay ? { relay: prev.relay } : {})
+  };
+  // Written again after it was emptied: the queued blank would erase it.
+  delete nextBlanks[draftId];
+  return { all: nextAll, blanks: nextBlanks, id: draftId };
+}
+
+/** A draft posted or deleted: gone here, its relay copy queued to blank. */
+export function removeDraft(
+  all: DraftMap,
+  blanks: BlankMap,
+  id: string,
+  nowMs: number = Date.now()
+): { all: DraftMap; blanks: BlankMap } {
+  const nextAll = { ...all };
+  const nextBlanks = { ...blanks };
+  const gone = nextAll[id];
+  if (gone) {
+    delete nextAll[id];
+    if (gone.relay) {
+      nextBlanks[id] = { k: gone.relay.k, at: gone.relay.at, queuedAt: Math.floor(nowMs / 1000) };
+    }
+  }
+  return { all: nextAll, blanks: nextBlanks };
+}
+
+/** Newest first. */
+export function listDrafts(all: DraftMap): ComposerDraft[] {
+  return Object.values(all).sort((a, b) => b.updatedAt - a.updatedAt);
+}
+
+// ── relay shapes ───────────────────────────────────────────────────
+
+export interface CoreHelpers {
+  /** SidecarCore.draftToEvent: the note a draft would publish, or null. */
+  draftToEvent(draft: unknown, o: Record<string, unknown>): Record<string, unknown> | null;
+  /** SidecarCore.draftFromEvent: { text, media, replyTo? } or null. */
+  draftFromEvent(ev: unknown, selfPubkey: string): { text: string; media: DraftMedia[]; replyTo?: unknown } | null;
+}
+
+/** The inner event: what Post would publish from this draft, unsigned. */
+export function buildInner(
+  d: ComposerDraft,
+  o: { core: CoreHelpers; selfPubkey: string; NT: unknown; nowSecs: number }
+): Record<string, unknown> | null {
+  // The app's client tag, with its NIP-89 handler, as on everything it
+  // publishes.
+  const client = ['client', CLIENT_TAG_IDENTIFIER, ZAP_COOKING_HANDLER_ADDRESS];
+  if (d.kind === 'poll' && d.poll) {
+    const tags: string[][] = [client];
+    d.poll.options.forEach((label, i) => {
+      if (trimmed(label)) tags.push(['option', `o${i + 1}`, label.trim()]);
+    });
+    tags.push(['polltype', d.poll.multiple ? 'multiplechoice' : 'singlechoice']);
+    // The duration as chosen; resolved to endsAt only when it is posted.
+    if (d.poll.ends) tags.push(['zc-ends', JSON.stringify(d.poll.ends)]);
+    return { kind: POLL_KIND, created_at: o.nowSecs, tags, content: trimmed(d.text) };
+  }
+  const inner = o.core.draftToEvent(
+    { text: d.text, media: d.media },
+    { selfPubkey: o.selfPubkey, NT: o.NT, now: o.nowSecs, clientTag: false }
+  );
+  if (!inner) return null;
+  return { ...inner, tags: [client, ...((inner.tags as string[][]) || [])] };
+}
+
+/** The inner event back into a draft's fields; null when it is not one
+ *  this composer can continue (a reply, or something else). */
+export function parseInner(
+  inner: unknown,
+  k: number,
+  o: { core: CoreHelpers; selfPubkey: string }
+): DraftFields | null {
+  if (!inner || typeof inner !== 'object') return null;
+  const ev = inner as { kind?: unknown; content?: unknown; tags?: unknown };
+  if (Number(ev.kind) !== k || typeof ev.content !== 'string' || !Array.isArray(ev.tags)) return null;
+  const tags = (ev.tags as unknown[]).filter(
+    (t): t is string[] => Array.isArray(t) && t.every((x) => typeof x === 'string')
+  );
+  if (k === POLL_KIND) {
+    const options = tags.filter((t) => t[0] === 'option' && t[2]).map((t) => t[2]);
+    while (options.length < 2) options.push('');
+    const type = tags.find((t) => t[0] === 'polltype')?.[1];
+    let ends: PollDraft['ends'];
+    try {
+      const raw = tags.find((t) => t[0] === 'zc-ends')?.[1];
+      if (raw) ends = JSON.parse(raw);
+    } catch {
+      ends = undefined;
+    }
+    return {
+      kind: 'poll',
+      text: ev.content,
+      media: [],
+      poll: { options, multiple: type === 'multiplechoice', ...(ends ? { ends } : {}) }
+    };
+  }
+  if (k !== NOTE_KIND) return null;
+  const note = o.core.draftFromEvent(ev, o.selfPubkey);
+  // A reply is continued from the note it answers, not from here.
+  if (!note || note.replyTo) return null;
+  return { kind: 'note', text: note.text, media: note.media || [], poll: null };
+}
+
+export function wrapTags(d: string, k: number, nowSecs: number): string[][] {
+  return [
+    ['d', d],
+    ['k', String(k)],
+    ['expiration', String(nowSecs + TTL_SECS)]
+  ];
+}
+
+interface WrapEvent {
+  id?: string;
+  pubkey?: string;
+  kind?: number;
+  created_at: number;
+  content: string;
+  tags: string[][];
+}
+
+/**
+ * The wraps that came back, down to the live drafts this composer writes:
+ * the newest copy of each d (judged before anything is dropped, so an
+ * older copy on a slow relay cannot bring back a deleted draft), then
+ * the blanked and the expired dropped, and only k=1 and k=1068 kept.
+ */
+function newestByD(events: WrapEvent[], selfPubkey: string): Map<string, WrapEvent> {
+  const byD = new Map<string, WrapEvent>();
+  for (const ev of events || []) {
+    if (!ev || ev.kind !== DRAFT_WRAP_KIND || ev.pubkey !== selfPubkey || !Array.isArray(ev.tags)) continue;
+    const d = ev.tags.find((t) => t[0] === 'd')?.[1];
+    if (typeof d !== 'string') continue;
+    const cur = byD.get(d);
+    if (!cur || ev.created_at > cur.created_at || (ev.created_at === cur.created_at && (ev.id || '') > (cur.id || ''))) {
+      byD.set(d, ev);
+    }
+  }
+  return byD;
+}
+
+export function liveWraps(events: WrapEvent[], selfPubkey: string, nowSecs: number): WrapEvent[] {
+  const byD = newestByD(events, selfPubkey);
+  const live: WrapEvent[] = [];
+  for (const ev of byD.values()) {
+    if (!ev.content) continue;
+    const exp = Number(ev.tags.find((t) => t[0] === 'expiration')?.[1]);
+    if (exp && exp <= nowSecs) continue;
+    const k = Number(ev.tags.find((t) => t[0] === 'k')?.[1]);
+    if (k !== NOTE_KIND && k !== POLL_KIND) continue;
+    live.push(ev);
+  }
+  return live.sort((a, b) => b.created_at - a.created_at);
+}
+
+/** A draft deleted elsewhere: its d, and when (unix seconds). */
+export interface GoneDraft {
+  d: string;
+  at: number;
+}
+
+/**
+ * The drafts another app deleted, as these wraps show it: the newest copy
+ * of a d is a blank (`content: ""`, NIP-37's delete, whatever its k).
+ * iOS's delete (an encrypted, empty inner note) only shows once opened, so
+ * it is caught at decrypt time instead.
+ */
+export function blankedWraps(events: WrapEvent[], selfPubkey: string): GoneDraft[] {
+  const gone: GoneDraft[] = [];
+  for (const [d, ev] of newestByD(events, selfPubkey)) {
+    if (!ev.content) gone.push({ d, at: ev.created_at });
+  }
+  return gone;
+}
+
+/** Drafts deleted with NIP-09 (kind 5, `a` = 31234:<me>:<d>), newest per d.
+ *  A relay that honors the deletion keeps neither the draft nor its blank,
+ *  so this is the only sign left that it was deleted. */
+export function nip09Deletions(events: WrapEvent[], selfPubkey: string): GoneDraft[] {
+  const prefix = `${DRAFT_WRAP_KIND}:${selfPubkey}:`;
+  const byD = new Map<string, number>();
+  for (const ev of events || []) {
+    if (!ev || ev.kind !== 5 || ev.pubkey !== selfPubkey || !Array.isArray(ev.tags)) continue;
+    for (const t of ev.tags) {
+      if (t[0] !== 'a' || typeof t[1] !== 'string' || !t[1].startsWith(prefix)) continue;
+      const d = t[1].slice(prefix.length);
+      byD.set(d, Math.max(byD.get(d) || 0, ev.created_at));
+    }
+  }
+  return [...byD].map(([d, at]) => ({ d, at }));
+}
+
+/**
+ * Relay drafts into the local store, keyed by d — so a draft is never
+ * here twice. A local copy edited since its last push keeps the local
+ * edit (it goes up on the next push); otherwise the newer relay copy
+ * wins. A d queued for blanking is skipped only when the relay copy is
+ * at or before the queued blank; a newer copy is another app's newer
+ * draft, so the queued blank is dropped and the draft is merged.
+ *
+ * A draft deleted elsewhere (`gone`) after the copy held here is removed
+ * here too — unless it was edited here since its last push, or holds
+ * staged pictures: then the local edit wins and goes up again as before.
+ */
+export function mergeRemote(
+  all: DraftMap,
+  blanks: BlankMap,
+  items: { d: string; k: number; at: number; fields: DraftFields }[],
+  gone: GoneDraft[] = []
+): { all: DraftMap; blanks: BlankMap } {
+  const next = { ...all };
+  const nextBlanks = { ...blanks };
+  for (const it of items) {
+    const queued = nextBlanks[it.d];
+    if (queued) {
+      if (it.at <= blankCutoff(queued)) continue;
+      delete nextBlanks[it.d];
+    }
+    const local = next[it.d];
+    const sum = contentSum(it.fields);
+    if (local) {
+      if (needsPush(local) || hasStagedMedia(local.media)) continue; // local edits and staged pictures win until uploaded/pushed
+      if (local.relay && local.relay.at >= it.at) continue;
+    }
+    next[it.d] = {
+      id: it.d,
+      ...it.fields,
+      createdAt: local ? local.createdAt : it.at * 1000,
+      updatedAt: local && local.updatedAt > it.at * 1000 ? local.updatedAt : it.at * 1000,
+      relay: { d: it.d, k: it.k, at: it.at, sum }
+    };
+  }
+  for (const g of gone) {
+    const local = next[g.d];
+    if (!local || !local.relay) continue; // never on the relays: not the draft that was deleted
+    if (needsPush(local) || hasStagedMedia(local.media)) continue;
+    if (local.relay.at >= g.at) continue; // saved again after the delete
+    delete next[g.d];
+  }
+  return { all: next, blanks: nextBlanks };
+}
+
+// ── persistence ──────────────────────────────────────────────────
+
+function readJson<T>(key: string, fallback: T): T {
+  try {
+    const raw = localStorage.getItem(key);
+    return raw ? (JSON.parse(raw) as T) : fallback;
+  } catch {
+    return fallback;
+  }
+}
+
+// The account whose drafts the store holds; '' is signed out (kept on the
+// device, never synced).
+let scope = '';
+export function useDraftScope(pubkey: string): void {
+  scope = pubkey || '';
+}
+export const draftScope = () => scope;
+const scoped = (key: string, who = scope) => `${key}:${who || 'anon'}`;
+
+export const loadDrafts = (who = scope): DraftMap => readJson<DraftMap>(scoped(COMPOSER_DRAFTS_KEY, who), {});
+export const loadBlanks = (who = scope): BlankMap => readJson<BlankMap>(scoped(COMPOSER_BLANKS_KEY, who), {});
+
+/** A wrap version already opened; `retryAt` set when opening it failed. */
+export type SeenMap = Record<string, { at: number; retryAt?: number }>;
+export const loadSeen = (who = scope): SeenMap => readJson<SeenMap>(scoped(COMPOSER_SEEN_KEY, who), {});
+function storeSeen(seen: SeenMap, who = scope): void {
+  try {
+    localStorage.setItem(scoped(COMPOSER_SEEN_KEY, who), JSON.stringify(seen));
+  } catch {
+    /* storage blocked: the next open asks again */
+  }
+}
+
+/** A wrap that failed to open (signer said no, timed out) is asked again
+ *  after this long, not on every open. */
+const SEEN_RETRY_MS = 24 * 60 * 60 * 1000;
+
+/**
+ * Whether a relay wrap needs the signer to open it. Not when this device
+ * already holds that version (it pushed it, or opened it before), when it
+ * was deleted here (unless a newer copy arrived after the blank was queued),
+ * or when local edits will replace it anyway.
+ */
+export function needsDecrypt(
+  ev: { d: string; at: number },
+  all: DraftMap,
+  blanks: BlankMap,
+  seen: SeenMap,
+  nowMs: number
+): boolean {
+  const queued = blanks[ev.d];
+  if (queued && ev.at <= blankCutoff(queued)) return false;
+  const local = all[ev.d];
+  if (local && (needsPush(local) || hasStagedMedia(local.media) || (local.relay && local.relay.at >= ev.at))) return false;
+  const was = seen[ev.d];
+  if (was && was.at >= ev.at && (!was.retryAt || nowMs < was.retryAt)) return false;
+  return true;
+}
+
+export function storeDrafts(all: DraftMap, blanks: BlankMap, who = scope): boolean {
+  try {
+    localStorage.setItem(scoped(COMPOSER_DRAFTS_KEY, who), JSON.stringify(all));
+    localStorage.setItem(scoped(COMPOSER_BLANKS_KEY, who), JSON.stringify(blanks));
+    return true;
+  } catch {
+    /* storage blocked or full: the draft is still in the editor */
+    return false;
+  }
+}
+
+/** How many saved drafts an account has, read without loading the composer. */
+export function composerDraftCount(pubkey: string): number {
+  return Object.values(loadDrafts(pubkey)).filter((d) => d && draftHasContent(d)).length;
+}
+
+/** Every saved draft across all account scopes in this browser (used to sweep
+ *  orphaned staged-media blobs without deleting another account's staged pictures). */
+export function loadAllScopedDrafts(): DraftMap {
+  const merged: DraftMap = {};
+  try {
+    for (let i = 0; i < localStorage.length; i++) {
+      const key = localStorage.key(i);
+      if (!key) continue;
+      if (key !== COMPOSER_DRAFTS_KEY && !key.startsWith(`${COMPOSER_DRAFTS_KEY}:`)) continue;
+      const raw = JSON.parse(localStorage.getItem(key) || 'null');
+      if (!raw || typeof raw !== 'object') continue;
+      for (const [id, d] of Object.entries(raw as DraftMap)) {
+        if (d && typeof d === 'object') merged[`${key}:${id}`] = d;
+      }
+    }
+  } catch {
+    /* storage blocked */
+  }
+  return merged;
+}
+
+// ── sync ───────────────────────────────────────────────────────────
+
+export interface SyncIO {
+  core: CoreHelpers;
+  NT: unknown;
+  selfPubkey(): string;
+  /** NIP-44 to self. */
+  encrypt(plaintext: string): Promise<string>;
+  decrypt(ciphertext: string): Promise<string>;
+  /** The relays drafts are sent to (the private list). */
+  writeRelays(): Promise<string[]>;
+  /** The relays drafts are read from (private list and write relays). */
+  readRelays(): Promise<string[]>;
+  /** Sign and publish; resolves when at least one relay took it. */
+  publish(relays: string[], event: { kind: number; created_at: number; tags: string[][]; content: string }): Promise<void>;
+  query(relays: string[], filter: Record<string, unknown>): Promise<WrapEvent[]>;
+  now(): number;
+}
+
+export interface SyncReport {
+  pushed: number;
+  blanked: number;
+  pulled: number;
+  /** Local copies dropped because another app deleted the draft. */
+  removed: number;
+  failed: number;
+  /** Wraps the signer was asked to open. */
+  decrypted: number;
+}
+
+/**
+ * One sync: push what changed, read the relays and merge (dropping any
+ * queued blank superseded by a newer relay draft), then blank what is
+ * still queued. Callers share an in-flight sync. Reads and writes the
+ * store itself, so a sync that outlives the composer (one started as it
+ * closed) still lands.
+ */
+export function createDraftSync(io: SyncIO) {
+  let running: Promise<SyncReport> | null = null;
+
+  async function pushOne(d: ComposerDraft): Promise<RelayPointer> {
+    const nowSecs = Math.max(Math.floor(io.now() / 1000), d.relay ? d.relay.at + 1 : 0);
+    const inner = buildInner(d, { core: io.core, selfPubkey: io.selfPubkey(), NT: io.NT, nowSecs });
+    if (!inner) throw new Error('nothing to save');
+    const plaintext = JSON.stringify(inner);
+    if (new TextEncoder().encode(plaintext).length > NIP44_MAX_PLAINTEXT) throw new Error('too long for a relay draft');
+    const k = Number(inner.kind);
+    await io.publish(await io.writeRelays(), {
+      kind: DRAFT_WRAP_KIND,
+      created_at: nowSecs,
+      tags: wrapTags(d.id, k, nowSecs),
+      content: await io.encrypt(plaintext)
+    });
+    return { d: d.id, k, at: nowSecs, sum: contentSum(d) };
+  }
+
+  async function blankOne(d: string, prior: BlankEntry): Promise<void> {
+    const nowSecs = Math.max(Math.floor(io.now() / 1000), blankCutoff(prior) + 1);
+    // Blanked wherever drafts are read from: another client may hold it there.
+    await io.publish(await io.readRelays(), {
+      kind: DRAFT_WRAP_KIND,
+      created_at: nowSecs,
+      tags: wrapTags(d, prior.k, nowSecs),
+      content: ''
+    });
+  }
+
+  /**
+   * Every draft wrap of the account, asked of each relay on its own and
+   * paged, as Sidecar reads them: no `#k` filter (not every relay indexes
+   * it, and blanks of other kinds matter too), and not cut off at one page
+   * when an account holds more wraps and blanks than a relay returns at
+   * once. Throws only when no relay answered.
+   */
+  async function queryDraftWraps(relays: string[], me: string): Promise<WrapEvent[]> {
+    const seenIds = new Set<string>();
+    const events: WrapEvent[] = [];
+    let answered = false;
+    await Promise.all(
+      relays.map(async (url) => {
+        let until: number | null = null;
+        for (let page = 0; page < WRAP_MAX_PAGES; page++) {
+          const filter: Record<string, unknown> = { kinds: [DRAFT_WRAP_KIND], authors: [me], limit: WRAP_PAGE };
+          if (until !== null) filter.until = until;
+          let got: WrapEvent[];
+          try {
+            got = (await io.query([url], filter)) || [];
+          } catch {
+            break;
+          }
+          answered = true;
+          let fresh = 0;
+          for (const ev of got) {
+            if (!ev) continue;
+            const key = ev.id || `${ev.tags?.find((t) => t[0] === 'd')?.[1]}:${ev.created_at}`;
+            if (seenIds.has(key)) continue;
+            seenIds.add(key);
+            events.push(ev);
+            fresh++;
+          }
+          // Short (a relay's own cap can sit under the page size), or nothing
+          // new (one second holding more than a page): done with this relay.
+          if (got.length < WRAP_PAGE_FULL || !fresh) break;
+          until = Math.min(...got.map((ev) => ev.created_at));
+        }
+      })
+    );
+    if (!answered && relays.length) throw new Error('no draft relay answered');
+    return events;
+  }
+
+  /** NIP-09 deletions of the drafts this device holds a relay copy of.
+   *  Best effort: a relay that does not answer leaves the drafts as they are. */
+  async function queryNip09Deletions(relays: string[], me: string, known: DraftMap): Promise<GoneDraft[]> {
+    const coords = Object.values(known)
+      .filter((d) => d && d.relay)
+      .map((d) => `${DRAFT_WRAP_KIND}:${me}:${d.id}`);
+    if (!coords.length || !relays.length) return [];
+    const out: GoneDraft[] = [];
+    for (let i = 0; i < coords.length; i += NIP09_CHUNK) {
+      try {
+        const events = await io.query(relays, { kinds: [5], authors: [me], '#a': coords.slice(i, i + NIP09_CHUNK) });
+        out.push(...nip09Deletions(events || [], me));
+      } catch {
+        /* unanswered: nothing is removed on its account */
+      }
+    }
+    return out;
+  }
+
+  async function run(pull: boolean): Promise<SyncReport> {
+    const report: SyncReport = { pushed: 0, blanked: 0, pulled: 0, removed: 0, failed: 0, decrypted: 0 };
+    // The store and the signer must be the same account, for the whole run.
+    const who = io.selfPubkey();
+    if (!who || who !== scope) return report;
+    const sameAccount = () => io.selfPubkey() === who;
+    const loadDrafts_ = () => loadDrafts(who);
+    const loadBlanks_ = () => loadBlanks(who);
+    const store_ = (all: DraftMap, blanks: BlankMap) => storeDrafts(all, blanks, who);
+
+    for (const d of listDrafts(loadDrafts_()).filter(needsPush)) {
+      try {
+        const ptr = await pushOne(d);
+        if (!sameAccount()) return report;
+        const all = loadDrafts_();
+        // Only if it was not edited while it was going up.
+        if (all[d.id] && contentSum(all[d.id]) === ptr.sum) {
+          all[d.id] = { ...all[d.id], relay: ptr };
+          store_(all, loadBlanks_());
+        }
+        report.pushed++;
+      } catch {
+        report.failed++;
+      }
+    }
+
+    if (pull) {
+      try {
+        const me = who;
+        const relays = await io.readRelays();
+        const events = await queryDraftWraps(relays, me);
+        const items: { d: string; k: number; at: number; fields: DraftFields }[] = [];
+        const supersededBlanks = new Set<string>();
+        const seen = loadSeen(who);
+        const known = loadDrafts_();
+        const knownBlanks = loadBlanks_();
+        const gone: GoneDraft[] = [
+          ...blankedWraps(events, me),
+          ...(await queryNip09Deletions(relays, me, known))
+        ];
+        for (const ev of liveWraps(events, me, Math.floor(io.now() / 1000))) {
+          const d = ev.tags.find((t) => t[0] === 'd')![1];
+          const k = Number(ev.tags.find((t) => t[0] === 'k')![1]);
+          // A live wrap saved after a blank was queued belongs to another
+          // app's newer draft: strike the blank even if decryption is refused.
+          const queued = knownBlanks[d];
+          if (queued && ev.created_at > blankCutoff(queued)) supersededBlanks.add(d);
+          // Every decrypt is a signer request: a version this device has
+          // already opened, or holds itself, is not asked for again.
+          if (!needsDecrypt({ d, at: ev.created_at }, known, knownBlanks, seen, io.now())) continue;
+          report.decrypted++;
+          try {
+            const plain = await io.decrypt(ev.content);
+            seen[d] = { at: ev.created_at };
+            // Another client's way of deleting: nothing inside, or (iOS) an
+            // inner note with nothing in it.
+            if (!plain.trim()) {
+              gone.push({ d, at: ev.created_at });
+              continue;
+            }
+            const fields = parseInner(JSON.parse(plain), k, { core: io.core, selfPubkey: me });
+            if (fields && draftHasContent(fields)) items.push({ d, k, at: ev.created_at, fields });
+            else if (fields) gone.push({ d, at: ev.created_at });
+          } catch {
+            // Unopenable (refused, timed out, not ours to read): left alone,
+            // never overwritten, and asked about again tomorrow, not next open.
+            seen[d] = { at: ev.created_at, retryAt: io.now() + SEEN_RETRY_MS };
+          }
+        }
+        if (!sameAccount()) return report;
+        storeSeen(seen, who);
+        const blanks = loadBlanks_();
+        const before = loadDrafts_();
+        const merged = mergeRemote(before, blanks, items, gone);
+        for (const d of supersededBlanks) {
+          const cur = merged.blanks[d];
+          if (cur && knownBlanks[d] && blankCutoff(cur) <= blankCutoff(knownBlanks[d])) {
+            delete merged.blanks[d];
+          }
+        }
+        report.pulled = Object.keys(merged.all).filter((id) => merged.all[id] !== before[id]).length;
+        report.removed = Object.keys(before).filter((id) => !merged.all[id]).length;
+        store_(merged.all, merged.blanks);
+      } catch {
+        report.failed++;
+      }
+    }
+
+    for (const [d, prior] of Object.entries(loadBlanks_())) {
+      try {
+        await blankOne(d, prior);
+        if (!sameAccount()) return report;
+        const blanks = loadBlanks_();
+        delete blanks[d];
+        store_(loadDrafts_(), blanks);
+        report.blanked++;
+      } catch {
+        report.failed++;
+      }
+    }
+
+    return report;
+  }
+
+  let queued: Promise<SyncReport> | null = null;
+  let queuedPull = false;
+  const start = (pull: boolean) => {
+    const p: Promise<SyncReport> = run(pull).finally(() => {
+      if (running === p) running = null;
+    });
+    running = p;
+    return p;
+  };
+  return {
+    /**
+     * `pull: false` sends what changed and reads nothing: closing the
+     * composer, where the next open reads the relays anyway.
+     *
+     * A sync asked for while one is running may come after that run's
+     * send step (closing the composer during the sync its opening began),
+     * so it is never folded into it: one more run follows, covering every
+     * request made in the meantime.
+     */
+    sync(opts: { pull?: boolean } = {}): Promise<SyncReport> {
+      const pull = opts.pull !== false;
+      if (!running) return start(pull);
+      queuedPull = queuedPull || pull;
+      if (!queued) {
+        queued = running.then(() => {
+          const p = queuedPull;
+          queued = null;
+          queuedPull = false;
+          return start(p);
+        });
+      }
+      return queued;
+    }
+  };
+}

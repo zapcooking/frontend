@@ -1,0 +1,763 @@
+import { describe, it, expect, beforeEach } from 'vitest';
+import * as nostrTools from 'nostr-tools';
+import { ZAP_COOKING_HANDLER_ADDRESS } from './nip89';
+import {
+  writeDraft,
+  removeDraft,
+  draftHasContent,
+  hasStagedMedia,
+  needsPush,
+  needsDecrypt,
+  contentSum,
+  liveWraps,
+  blankedWraps,
+  nip09Deletions,
+  mergeRemote,
+  buildInner,
+  parseInner,
+  createDraftSync,
+  loadDrafts,
+  loadAllScopedDrafts,
+  loadBlanks,
+  storeDrafts,
+  newDraftId,
+  useDraftScope,
+  type CoreHelpers,
+  type DraftFields,
+  type DraftMap,
+  type SyncIO
+} from './composerDrafts';
+
+/**
+ * The composer's drafts. The rule under test above all: one draft, one
+ * id, for its whole life — the store is keyed by the d-tag, so nothing
+ * here can make a second copy of a draft. Sidecar's real composer core
+ * builds and reads the note shape, so drafts round-trip with Sidecar.
+ */
+
+// The core reads window.SidecarI18n and window.NostrTools at load.
+(globalThis as any).window = globalThis;
+await import('./sidecar/sidecar-globals');
+// The vendored core sets window.SidecarCore (composer-core.d.ts types it as a bare module).
+await import('./vendor/sidecar/composer-core.js');
+const core: CoreHelpers = (globalThis as any).SidecarCore;
+
+let store: Map<string, string>;
+beforeEach(() => {
+  store = new Map();
+  (globalThis as any).localStorage = {
+    get length() {
+      return store.size;
+    },
+    key: (i: number) => Array.from(store.keys())[i] ?? null,
+    getItem: (k: string) => (store.has(k) ? store.get(k)! : null),
+    setItem: (k: string, v: string) => void store.set(k, String(v)),
+    removeItem: (k: string) => void store.delete(k)
+  };
+});
+
+const note = (text: string, media: DraftFields['media'] = []): DraftFields => ({
+  kind: 'note',
+  text,
+  media,
+  poll: null
+});
+let seq = 0;
+const ids = () => `zapcooking-1-${String(++seq).padStart(6, '0')}`;
+
+describe('one draft, one id', () => {
+  it('allocates no id for an empty draft', () => {
+    const r = writeDraft({}, {}, null, note('  '), 1000, ids);
+    expect(r.id).toBeNull();
+    expect(r.all).toEqual({});
+  });
+
+  it('allocates one id at first content and keeps it through every edit', () => {
+    let r = writeDraft({}, {}, null, note('S'), 1000, ids);
+    const id = r.id!;
+    for (const t of ['So', 'Sou', 'Soup', 'Soup weather']) r = writeDraft(r.all, r.blanks, r.id, note(t), 2000, ids);
+    expect(r.id).toBe(id);
+    expect(Object.keys(r.all)).toEqual([id]);
+    expect(r.all[id].text).toBe('Soup weather');
+  });
+
+  it('emptying removes the local copy, queues a blank, and retyping reuses the id', () => {
+    let r = writeDraft({}, {}, null, note('Soup'), 1000, ids);
+    const id = r.id!;
+    r.all[id].relay = { d: id, k: 1, at: 5, sum: contentSum(r.all[id]) };
+    r = writeDraft(r.all, r.blanks, id, note(''), 2000, ids);
+    expect(r.all).toEqual({});
+    expect(r.blanks[id]).toEqual({ k: 1, at: 5, queuedAt: 2 });
+    expect(r.id).toBe(id);
+
+    r = writeDraft(r.all, r.blanks, r.id, note('Stew'), 3000, ids);
+    expect(Object.keys(r.all)).toEqual([id]);
+    // Written again: the pending blank would have erased it.
+    expect(r.blanks[id]).toBeUndefined();
+  });
+
+  it('posting removes the draft and queues its relay copy for blanking', () => {
+    const r = writeDraft({}, {}, null, note('Soup'), 1000, ids);
+    r.all[r.id!].relay = { d: r.id!, k: 1, at: 7, sum: 'x' };
+    const after = removeDraft(r.all, r.blanks, r.id!, 9000);
+    expect(after.all).toEqual({});
+    expect(after.blanks).toEqual({ [r.id!]: { k: 1, at: 7, queuedAt: 9 } });
+  });
+
+  it('a draft that never reached the relays leaves nothing to blank', () => {
+    const r = writeDraft({}, {}, null, note('Soup'), 1000, ids);
+    expect(removeDraft(r.all, r.blanks, r.id!).blanks).toEqual({});
+  });
+
+  it('allocates ids of the form zapcooking-<secs>-<hex>', () => {
+    expect(newDraftId(1_792_000_000_123, () => 0.5)).toBe('zapcooking-1792000000-7fffff');
+  });
+});
+
+describe('the push gate', () => {
+  it('pushes a draft never pushed, and again only after it changes', () => {
+    const r = writeDraft({}, {}, null, note('Soup'), 1000, ids);
+    const d = r.all[r.id!];
+    expect(needsPush(d)).toBe(true);
+    d.relay = { d: d.id, k: 1, at: 1, sum: contentSum(d) };
+    expect(needsPush(d)).toBe(false);
+    expect(needsPush({ ...d, text: 'Soup!' })).toBe(true);
+    expect(needsPush({ ...d, text: '  Soup  ' })).toBe(false); // whitespace only
+  });
+});
+
+describe('relay copies', () => {
+  const me = 'a'.repeat(64);
+  const ev = (d: string, at: number, content = 'x', k = '1', extra: string[][] = []) => ({
+    id: `${d}-${at}`,
+    pubkey: me,
+    kind: 31234,
+    created_at: at,
+    content,
+    tags: [['d', d], ['k', k], ...extra]
+  });
+
+  it('keeps the newest copy of each d, so an older copy cannot undo a delete', () => {
+    const live = liveWraps([ev('a', 1, 'old'), ev('a', 2, '')], me, 100);
+    expect(live).toEqual([]);
+  });
+
+  it('drops the expired, other kinds, and other authors', () => {
+    const live = liveWraps(
+      [
+        ev('exp', 1, 'x', '1', [['expiration', '50']]),
+        ev('recipe', 1, 'x', '30023'),
+        { ...ev('them', 1), pubkey: 'b'.repeat(64) },
+        ev('poll', 2, 'x', '1068'),
+        ev('note', 3)
+      ],
+      me,
+      100
+    );
+    expect(live.map((e) => e.tags[0][1])).toEqual(['note', 'poll']);
+  });
+
+  it('merges by d: a draft from the relays is never added twice', () => {
+    const items = [{ d: 'sidecar-1-abc', k: 1, at: 10, fields: note('From Sidecar') }];
+    let all: DraftMap = mergeRemote({}, {}, items).all;
+    all = mergeRemote(all, {}, items).all;
+    expect(Object.keys(all)).toEqual(['sidecar-1-abc']);
+    expect(all['sidecar-1-abc'].relay).toMatchObject({ d: 'sidecar-1-abc', at: 10 });
+  });
+
+  it('a local edit not yet pushed wins over the relay copy', () => {
+    let all = mergeRemote({}, {}, [{ d: 'x', k: 1, at: 10, fields: note('v1') }]).all;
+    all = { ...all, x: { ...all.x, text: 'v1 edited here' } };
+    all = mergeRemote(all, {}, [{ d: 'x', k: 1, at: 20, fields: note('v2 from elsewhere') }]).all;
+    expect(all.x.text).toBe('v1 edited here');
+  });
+
+  it('a draft queued for blanking is not brought back while the relay copy is older or equal', () => {
+    const blanks = { x: { k: 1, at: 9, queuedAt: 15 } };
+    const r = mergeRemote({}, blanks, [{ d: 'x', k: 1, at: 15, fields: note('gone') }]);
+    expect(r.all).toEqual({});
+    expect(r.blanks).toEqual(blanks);
+  });
+
+  it('a newer relay draft under a queued blank d is kept and dropped from the blank queue', () => {
+    const blanks = { x: { k: 1, at: 9, queuedAt: 15 } };
+    const r = mergeRemote({}, blanks, [{ d: 'x', k: 1, at: 20, fields: note('newer from another app') }]);
+    expect(r.all.x.text).toBe('newer from another app');
+    expect(r.blanks).toEqual({});
+  });
+
+  it('storeDrafts returns whether writing to localStorage succeeded', () => {
+    useDraftScope(me);
+    const r = writeDraft({}, {}, null, note('Soup'), 1000, ids);
+    expect(storeDrafts(r.all, r.blanks)).toBe(true);
+    const orig = localStorage.setItem;
+    localStorage.setItem = () => {
+      throw new DOMException('quota', 'QuotaExceededError');
+    };
+    try {
+      expect(storeDrafts(r.all, r.blanks)).toBe(false);
+    } finally {
+      localStorage.setItem = orig;
+    }
+  });
+
+  it('a note round-trips through Sidecar’s shape, with this app’s client tag', () => {
+    const r = writeDraft({}, {}, null, { kind: 'note', text: 'Soup weather', media: [{ url: 'https://x.test/a.jpg' }], poll: null }, 1000, ids);
+    const inner = buildInner(r.all[r.id!], { core, selfPubkey: me, NT: nostrTools, nowSecs: 50 })!;
+    expect(inner.kind).toBe(1);
+    expect(inner.tags).toContainEqual(['client', 'Zap Cooking', ZAP_COOKING_HANDLER_ADDRESS]);
+    expect((inner.tags as string[][]).some((t) => t[0] === 'client' && t[1] === 'Sidecar')).toBe(false);
+    const back = parseInner(JSON.parse(JSON.stringify(inner)), 1, { core, selfPubkey: me });
+    expect(back).toMatchObject({ kind: 'note', text: 'Soup weather' });
+    expect(back!.media.map((m) => m.url)).toEqual(['https://x.test/a.jpg']);
+  });
+
+  it('a poll round-trips with its options and choice type, its end unresolved', () => {
+    const fields: DraftFields = {
+      kind: 'poll',
+      text: 'Best soup?',
+      media: [],
+      poll: { options: ['Pho', 'Ramen'], multiple: true, ends: { kind: 'in', secs: 86400 } }
+    };
+    const r = writeDraft({}, {}, null, fields, 1000, ids);
+    const inner = buildInner(r.all[r.id!], { core, selfPubkey: me, NT: nostrTools, nowSecs: 50 })!;
+    expect(inner.kind).toBe(1068);
+    expect((inner.tags as string[][]).some((t) => t[0] === 'endsAt')).toBe(false);
+    expect(parseInner(inner, 1068, { core, selfPubkey: me })).toEqual(fields);
+  });
+
+  it('a reply draft (another app’s) is not taken in as a note', () => {
+    const reply = { kind: 1, content: 'agreed', tags: [['e', 'f'.repeat(64), '', 'root'], ['p', 'b'.repeat(64)]] };
+    expect(parseInner(reply, 1, { core, selfPubkey: me })).toBeNull();
+  });
+});
+
+describe('sync', () => {
+  const me = 'c'.repeat(64);
+  beforeEach(() => useDraftScope(me));
+  function fakeRelays() {
+    const held: any[] = [];
+    const published: any[] = [];
+    let clock = 1_800_000_000_000;
+    const io: SyncIO = {
+      core: null as unknown as CoreHelpers,
+      NT: nostrTools,
+      selfPubkey: () => me,
+      encrypt: async (p) => 'enc:' + p,
+      decrypt: async (c) => (c.startsWith('enc:') ? c.slice(4) : c),
+      writeRelays: async () => ['wss://private.test'],
+      readRelays: async () => ['wss://private.test', 'wss://write.test'],
+      publish: async (_relays, e) => {
+        const signed = { ...e, id: `ev${published.length}`, pubkey: me };
+        published.push(signed);
+        held.push(signed);
+      },
+      query: async () => held.slice(),
+      now: () => (clock += 1000)
+    };
+    return { io, held, published };
+  }
+
+  it('pushes a changed draft once, and opening and closing again sends nothing', async () => {
+    const { io, published } = fakeRelays();
+    io.core = core;
+    const r = writeDraft({}, {}, null, note('Soup'), 1000, ids);
+    storeDrafts(r.all, r.blanks);
+    const sync = createDraftSync(io);
+
+    expect(await sync.sync()).toMatchObject({ pushed: 1, failed: 0 });
+    expect(published).toHaveLength(1);
+    expect(published[0].tags).toContainEqual(['d', r.id]);
+    expect(published[0].tags).toContainEqual(['k', '1']);
+
+    await sync.sync();
+    await sync.sync();
+    expect(published).toHaveLength(1); // unchanged: never sent again
+    expect(Object.keys(loadDrafts())).toEqual([r.id]); // and never duplicated by the read-back
+  });
+
+  it('an edit pushes again under the same d, replacing the relay copy', async () => {
+    const { io, published } = fakeRelays();
+    io.core = core;
+    let r = writeDraft({}, {}, null, note('Soup'), 1000, ids);
+    storeDrafts(r.all, r.blanks);
+    const sync = createDraftSync(io);
+    await sync.sync();
+
+    r = writeDraft(loadDrafts(), loadBlanks(), r.id, note('Soup weather'), 2000, ids);
+    storeDrafts(r.all, r.blanks);
+    await sync.sync();
+
+    expect(published.map((e) => e.tags.find((t: string[]) => t[0] === 'd')[1])).toEqual([r.id, r.id]);
+    expect(published[1].created_at).toBeGreaterThan(published[0].created_at);
+  });
+
+  it('a posted draft is blanked on the relays and does not come back', async () => {
+    const { io, published } = fakeRelays();
+    io.core = core;
+    const r = writeDraft({}, {}, null, note('Soup'), 1000, ids);
+    storeDrafts(r.all, r.blanks);
+    const sync = createDraftSync(io);
+    await sync.sync();
+
+    const gone = removeDraft(loadDrafts(), loadBlanks(), r.id!);
+    storeDrafts(gone.all, gone.blanks);
+    expect(await sync.sync()).toMatchObject({ blanked: 1 });
+
+    const blank = published[published.length - 1];
+    expect(blank.content).toBe('');
+    expect(blank.tags).toContainEqual(['d', r.id]);
+    expect(loadDrafts()).toEqual({});
+    expect(loadBlanks()).toEqual({});
+  });
+
+  it('does not blank a newer draft another app saved under a queued blank d', async () => {
+    const { io, held, published } = fakeRelays();
+    io.core = core;
+    const r = writeDraft({}, {}, null, note('Soup'), 1000, ids);
+    storeDrafts(r.all, r.blanks);
+    const sync = createDraftSync(io);
+    await sync.sync();
+    const firstAt = published[0].created_at;
+
+    // Deleted here at firstAt + 10, while offline so the blank cannot land.
+    const gone = removeDraft(loadDrafts(), loadBlanks(), r.id!, (firstAt + 10) * 1000);
+    storeDrafts(gone.all, gone.blanks);
+    const origPublish = io.publish;
+    io.publish = async () => {
+      throw new Error('offline');
+    };
+    await sync.sync({ pull: false });
+    expect(loadBlanks()[r.id!]).toBeDefined();
+
+    // Another app saves a newer draft under the same d after the blank was queued.
+    io.publish = origPublish;
+    held.push({
+      id: 'newer-remote',
+      pubkey: me,
+      kind: 31234,
+      created_at: firstAt + 60,
+      content: 'enc:' + JSON.stringify({ kind: 1, content: 'Rewritten elsewhere', tags: [], created_at: firstAt + 60 }),
+      tags: [['d', r.id!], ['k', '1']]
+    });
+
+    const beforePub = published.length;
+    const report = await sync.sync();
+    expect(report.blanked).toBe(0);
+    expect(report.pulled).toBe(1);
+    expect(published).toHaveLength(beforePub); // never blanked
+    expect(loadDrafts()[r.id!].text).toBe('Rewritten elsewhere');
+    expect(loadBlanks()).toEqual({});
+  });
+
+  it("never pushes one account's drafts as another's", async () => {
+    const { io, published } = fakeRelays();
+    io.core = core;
+    useDraftScope('d'.repeat(64)); // the store holds another account's drafts
+    const r = writeDraft({}, {}, null, note('Not yours'), 1000, ids);
+    storeDrafts(r.all, r.blanks);
+    expect(await createDraftSync(io).sync()).toEqual({ pushed: 0, blanked: 0, pulled: 0, removed: 0, failed: 0, decrypted: 0 });
+    expect(published).toEqual([]);
+  });
+
+  it('takes in a Sidecar note draft under its own d, once', async () => {
+    const { io, held } = fakeRelays();
+    io.core = core;
+    held.push({
+      id: 'side1',
+      pubkey: me,
+      kind: 31234,
+      created_at: 1_790_000_000,
+      content: 'enc:' + JSON.stringify({ kind: 1, content: 'From Sidecar', tags: [], created_at: 1 }),
+      tags: [['d', 'sidecar-1790000000-a1b2c3'], ['k', '1']]
+    });
+    const sync = createDraftSync(io);
+    await sync.sync();
+    await sync.sync();
+    const all = loadDrafts();
+    expect(Object.keys(all)).toEqual(['sidecar-1790000000-a1b2c3']);
+    expect(all['sidecar-1790000000-a1b2c3'].text).toBe('From Sidecar');
+  });
+
+  describe('signer requests', () => {
+    const sidecarWrap = (at: number, text: string) => ({
+      id: 'side' + at,
+      pubkey: me,
+      kind: 31234,
+      created_at: at,
+      content: 'enc:' + JSON.stringify({ kind: 1, content: text, tags: [], created_at: 1 }),
+      tags: [['d', 'sidecar-1790000000-a1b2c3'], ['k', '1']]
+    });
+    function counting(io: SyncIO, fail = false) {
+      const asked = { decrypt: 0, query: 0 };
+      const decrypt = io.decrypt;
+      const query = io.query;
+      io.decrypt = async (c) => {
+        asked.decrypt++;
+        if (fail) throw new Error('refused');
+        return decrypt(c);
+      };
+      io.query = async (r, f) => {
+        asked.query++;
+        return query(r, f);
+      };
+      return asked;
+    }
+
+    it('opens a version of a draft once, across reloads', async () => {
+      const { io, held } = fakeRelays();
+      io.core = core;
+      held.push(sidecarWrap(1_790_000_000, 'From Sidecar'));
+      const asked = counting(io);
+      await createDraftSync(io).sync();
+      await createDraftSync(io).sync(); // a reload: a new sync, the same store
+      await createDraftSync(io).sync();
+      expect(asked.decrypt).toBe(1);
+    });
+
+    it('opens a newer version when Sidecar edits it', async () => {
+      const { io, held } = fakeRelays();
+      io.core = core;
+      held.push(sidecarWrap(1_790_000_000, 'From Sidecar'));
+      const asked = counting(io);
+      await createDraftSync(io).sync();
+      held.push(sidecarWrap(1_790_000_500, 'From Sidecar, edited'));
+      await createDraftSync(io).sync();
+      expect(asked.decrypt).toBe(2);
+      expect(loadDrafts()['sidecar-1790000000-a1b2c3'].text).toBe('From Sidecar, edited');
+    });
+
+    it('never asks to open a draft this device pushed', async () => {
+      const { io } = fakeRelays();
+      io.core = core;
+      const r = writeDraft({}, {}, null, note('Soup'), 1000, ids);
+      storeDrafts(r.all, r.blanks);
+      const asked = counting(io);
+      await createDraftSync(io).sync();
+      await createDraftSync(io).sync();
+      expect(asked.decrypt).toBe(0);
+    });
+
+    it('a refused draft is asked about again after a day, not on every open', async () => {
+      const { io, held } = fakeRelays();
+      io.core = core;
+      held.push(sidecarWrap(1_790_000_000, 'From Sidecar'));
+      const asked = counting(io, true);
+      await createDraftSync(io).sync();
+      await createDraftSync(io).sync();
+      expect(asked.decrypt).toBe(1);
+      const now = io.now;
+      io.now = () => now() + 25 * 60 * 60 * 1000;
+      await createDraftSync(io).sync();
+      expect(asked.decrypt).toBe(2);
+    });
+
+    it('a draft saved during a running sync is still sent', async () => {
+      const { io, published } = fakeRelays();
+      io.core = core;
+      const sync = createDraftSync(io);
+      // Every read held until released (one per relay, asked in parallel).
+      const held: (() => void)[] = [];
+      let released = false;
+      const release = () => {
+        released = true;
+        held.splice(0).forEach((ok) => ok());
+      };
+      const query = io.query;
+      io.query = async (r, f) => {
+        if (!released) await new Promise<void>((ok) => held.push(ok));
+        return query(r, f);
+      };
+      const opening = sync.sync(); // nothing to send yet; now reading
+      await new Promise((ok) => setTimeout(ok, 0));
+      const r = writeDraft({}, {}, null, note('Soup'), 1000, ids);
+      storeDrafts(r.all, r.blanks); // typed, then closed, mid-read
+      const closing = sync.sync({ pull: false });
+      release();
+      await opening;
+      await closing;
+      expect(published).toHaveLength(1);
+      expect(published[0].tags).toContainEqual(['d', r.id]);
+    });
+
+    it('closing sends what changed and reads nothing', async () => {
+      const { io, published } = fakeRelays();
+      io.core = core;
+      const r = writeDraft({}, {}, null, note('Soup'), 1000, ids);
+      storeDrafts(r.all, r.blanks);
+      const asked = counting(io);
+      expect(await createDraftSync(io).sync({ pull: false })).toMatchObject({ pushed: 1 });
+      expect(published).toHaveLength(1);
+      expect(asked.query).toBe(0);
+    });
+  });
+
+  describe('staged media', () => {
+    const stagedSlot = (localId = 'staged-1', extra: Record<string, unknown> = {}) => ({
+      localId,
+      isVideo: false,
+      mime: 'image/jpeg',
+      name: 'photo.jpg',
+      ...extra
+    });
+
+    it('detects staged media and treats a staged-only draft as having content', () => {
+      expect(hasStagedMedia([])).toBe(false);
+      expect(hasStagedMedia([{ url: 'https://img.example/a.jpg' }])).toBe(false);
+      expect(hasStagedMedia([stagedSlot()])).toBe(true);
+      expect(hasStagedMedia([{ localId: 'staged-1', url: 'https://img.example/a.jpg' }])).toBe(false);
+
+      expect(draftHasContent({ text: '', media: [stagedSlot()], poll: null })).toBe(true);
+      expect(draftHasContent({ text: '', media: [], poll: null })).toBe(false);
+    });
+
+    it('changes contentSum when memeRev increments on a staged picture', () => {
+      const before = contentSum(note('', [stagedSlot('s1')]));
+      const memed = contentSum(note('', [stagedSlot('s1', { memed: true, memeRev: 1 })]));
+      const rememed = contentSum(note('', [stagedSlot('s1', { memed: true, memeRev: 2 })]));
+      expect(memed).not.toBe(before);
+      expect(rememed).not.toBe(memed);
+    });
+
+    it('keeps staged drafts off relays until their pictures are uploaded', async () => {
+      const { io, published } = fakeRelays();
+      io.core = core;
+      const r = writeDraft({}, {}, null, note('Meme draft', [stagedSlot('s1')]), 1000, ids);
+      storeDrafts(r.all, r.blanks);
+      expect(needsPush(r.all[r.id!])).toBe(false);
+
+      const sync = createDraftSync(io);
+      expect(await sync.sync({ pull: false })).toMatchObject({ pushed: 0, failed: 0 });
+      expect(published).toHaveLength(0);
+
+      // Once the picture uploads (localId replaced by url), sync pushes the draft.
+      const uploaded = writeDraft(
+        loadDrafts(),
+        loadBlanks(),
+        r.id,
+        note('Meme draft', [{ url: 'https://img.example/meme.jpg', isVideo: false }]),
+        2000,
+        ids
+      );
+      storeDrafts(uploaded.all, uploaded.blanks);
+      expect(needsPush(uploaded.all[r.id!])).toBe(true);
+      expect(await sync.sync({ pull: false })).toMatchObject({ pushed: 1, failed: 0 });
+      expect(published).toHaveLength(1);
+    });
+
+    it('protects local staged drafts from being overwritten or decrypted over by remote copies', () => {
+      const r = writeDraft({}, {}, null, note('Local with staged', [stagedSlot('s1')]), 1000, ids);
+      const id = r.id!;
+      const localDraft = {
+        ...r.all[id],
+        relay: { d: id, k: 1, at: 100, sum: 'older-sum' }
+      };
+      const all: DraftMap = { [id]: localDraft };
+
+      expect(needsDecrypt({ d: id, at: 200 }, all, {}, {}, 300_000)).toBe(false);
+      const merged = mergeRemote(all, {}, [
+        { d: id, k: 1, at: 200, fields: note('Remote edit') }
+      ]);
+      expect(merged.all[id].text).toBe('Local with staged');
+      expect(hasStagedMedia(merged.all[id].media)).toBe(true);
+    });
+
+    it('collects drafts across all account scopes for orphan sweeps', () => {
+      const acctA = 'a'.repeat(64);
+      const acctB = 'b'.repeat(64);
+      useDraftScope(acctA);
+      const rA = writeDraft({}, {}, null, note('A', [stagedSlot('a-staged')]), 1000, ids);
+      storeDrafts(rA.all, rA.blanks);
+
+      useDraftScope(acctB);
+      const rB = writeDraft({}, {}, null, note('B', [stagedSlot('b-staged')]), 2000, ids);
+      storeDrafts(rB.all, rB.blanks);
+
+      const combined = loadAllScopedDrafts();
+      const localIds = Object.values(combined).flatMap((d) =>
+        (d.media || []).map((m) => m.localId).filter(Boolean)
+      );
+      expect(localIds).toContain('a-staged');
+      expect(localIds).toContain('b-staged');
+    });
+  });
+});
+
+describe('an untouched draft keeps its time', () => {
+  it('saving the same content again keeps updatedAt; an edit moves it', () => {
+    let r = writeDraft({}, {}, null, note('Soup'), 1000, ids);
+    r = writeDraft(r.all, r.blanks, r.id, note('Soup'), 9000, ids); // opened, Sync now, tab switch
+    expect(r.all[r.id!].updatedAt).toBe(1000);
+    r = writeDraft(r.all, r.blanks, r.id, note('Soup weather'), 12000, ids);
+    expect(r.all[r.id!].updatedAt).toBe(12000);
+  });
+
+  it('a relay draft saved unchanged keeps the time it came with', () => {
+    const merged = mergeRemote({}, {}, [{ d: 'sidecar-1', k: 1, at: 1_790_000_000, fields: note('From Sidecar') }]);
+    const r = writeDraft(merged.all, merged.blanks, 'sidecar-1', note('From Sidecar'), 1_800_000_000_000, ids);
+    expect(r.all['sidecar-1'].updatedAt).toBe(1_790_000_000_000);
+    expect(needsPush(r.all['sidecar-1'])).toBe(false);
+  });
+});
+
+describe('drafts deleted in another app', () => {
+  const pulled = () =>
+    mergeRemote({}, {}, [{ d: 'sidecar-1', k: 1, at: 100, fields: note('From Sidecar') }]);
+
+  it('a deletion newer than the copy held here removes it', () => {
+    const { all } = pulled();
+    expect(mergeRemote(all, {}, [], [{ d: 'sidecar-1', at: 200 }]).all).toEqual({});
+  });
+
+  it('a deletion older than the copy held here leaves it', () => {
+    const { all } = pulled();
+    expect(Object.keys(mergeRemote(all, {}, [], [{ d: 'sidecar-1', at: 50 }]).all)).toEqual(['sidecar-1']);
+  });
+
+  it('a local edit not yet pushed survives the deletion', () => {
+    const { all } = pulled();
+    const edited = writeDraft(all, {}, 'sidecar-1', note('Edited here'), 150_000, ids).all;
+    expect(mergeRemote(edited, {}, [], [{ d: 'sidecar-1', at: 200 }]).all['sidecar-1'].text).toBe('Edited here');
+  });
+
+  it('a draft that never reached the relays is not touched', () => {
+    const r = writeDraft({}, {}, null, note('Local only'), 1000, ids);
+    expect(mergeRemote(r.all, {}, [], [{ d: r.id!, at: 999_999 }]).all).toEqual(r.all);
+  });
+
+  it('reads blanks and NIP-09 deletions from the wraps', () => {
+    const me = 'e'.repeat(64);
+    const w = (d: string, at: number, content: string) => ({
+      id: d + at,
+      pubkey: me,
+      kind: 31234,
+      created_at: at,
+      content,
+      tags: [['d', d], ['k', '1111']]
+    });
+    expect(blankedWraps([w('a', 1, 'x'), w('a', 2, ''), w('b', 2, ''), w('b', 3, 'y')], me)).toEqual([
+      { d: 'a', at: 2 }
+    ]);
+    const del = (at: number, a: string, pubkey = me) => ({
+      id: 'del' + at,
+      pubkey,
+      kind: 5,
+      created_at: at,
+      content: '',
+      tags: [['a', a]]
+    });
+    expect(
+      nip09Deletions(
+        [del(5, `31234:${me}:a`), del(9, `31234:${me}:a`), del(7, `30023:${me}:b`), del(8, `31234:${'f'.repeat(64)}:c`, 'f'.repeat(64))],
+        me
+      )
+    ).toEqual([{ d: 'a', at: 9 }]);
+  });
+});
+
+describe('sync: deletions and reading every wrap', () => {
+  const me = 'c'.repeat(64);
+  beforeEach(() => useDraftScope(me));
+
+  function relays() {
+    const held: any[] = [];
+    const filters: any[] = [];
+    let clock = 1_800_000_000_000;
+    const io: SyncIO = {
+      core,
+      NT: nostrTools,
+      selfPubkey: () => me,
+      encrypt: async (p) => 'enc:' + p,
+      decrypt: async (c) => (c.startsWith('enc:') ? c.slice(4) : c),
+      writeRelays: async () => ['wss://private.test'],
+      readRelays: async () => ['wss://private.test', 'wss://write.test'],
+      publish: async (_r, e) => void held.push({ ...e, id: `pub${held.length}`, pubkey: me }),
+      // A relay as a relay answers: by kind, #a, until, newest first, capped at limit.
+      query: async (r, f: any) => {
+        filters.push({ relays: r, ...f });
+        let out = held.filter((e) => f.kinds.includes(e.kind));
+        if (f['#a']) out = out.filter((e) => e.tags.some((t: string[]) => t[0] === 'a' && f['#a'].includes(t[1])));
+        if (f.until !== undefined) out = out.filter((e) => e.created_at <= f.until);
+        out.sort((a, b) => b.created_at - a.created_at);
+        return f.limit ? out.slice(0, f.limit) : out;
+      },
+      now: () => (clock += 1000)
+    };
+    return { io, held, filters };
+  }
+  const sidecarWrap = (d: string, at: number, content: string) => ({
+    id: `${d}@${at}`,
+    pubkey: me,
+    kind: 31234,
+    created_at: at,
+    content,
+    tags: [['d', d], ['k', '1']]
+  });
+  const sealed = (text: string) => 'enc:' + JSON.stringify({ kind: 1, content: text, tags: [], created_at: 1 });
+
+  async function pulledOnce(held: any[], io: SyncIO) {
+    held.push(sidecarWrap('sidecar-1', 1_790_000_000, sealed('From Sidecar')));
+    const sync = createDraftSync(io);
+    await sync.sync();
+    expect(Object.keys(loadDrafts())).toEqual(['sidecar-1']);
+    return sync;
+  }
+
+  it('a draft Sidecar blanked is removed here', async () => {
+    const { io, held } = relays();
+    const sync = await pulledOnce(held, io);
+    held.push(sidecarWrap('sidecar-1', 1_790_000_100, ''));
+    expect(await sync.sync()).toMatchObject({ removed: 1, blanked: 0 });
+    expect(loadDrafts()).toEqual({});
+  });
+
+  it('a draft iOS deleted (an encrypted, empty inner note) is removed here', async () => {
+    const { io, held } = relays();
+    const sync = await pulledOnce(held, io);
+    held.push(sidecarWrap('sidecar-1', 1_790_000_100, 'enc:' + JSON.stringify({ kind: 1, content: '', tags: [], created_at: 2 })));
+    expect(await sync.sync()).toMatchObject({ removed: 1 });
+    expect(loadDrafts()).toEqual({});
+  });
+
+  it('a draft deleted with NIP-09, gone from the relays entirely, is removed here', async () => {
+    const { io, held } = relays();
+    const sync = await pulledOnce(held, io);
+    held.length = 0; // the relay honored the deletion: neither copy is left
+    held.push({ id: 'k5', pubkey: me, kind: 5, created_at: 1_790_000_100, content: '', tags: [['a', `31234:${me}:sidecar-1`]] });
+    expect(await sync.sync()).toMatchObject({ removed: 1 });
+    expect(loadDrafts()).toEqual({});
+  });
+
+  it('a draft edited here since the deletion is kept, and goes up again', async () => {
+    const { io, held } = relays();
+    const sync = await pulledOnce(held, io);
+    const r = writeDraft(loadDrafts(), loadBlanks(), 'sidecar-1', note('Still writing'), Date.now(), ids);
+    storeDrafts(r.all, r.blanks);
+    held.push(sidecarWrap('sidecar-1', 1_790_000_100, ''));
+    await sync.sync();
+    expect(loadDrafts()['sidecar-1'].text).toBe('Still writing');
+  });
+
+  it('asks each relay on its own, without #k, and pages past the first 200', async () => {
+    const { io, held, filters } = relays();
+    for (let i = 0; i < 260; i++) held.push(sidecarWrap(`old-${i}`, 1_700_000_000 + i, ''));
+    held.push(sidecarWrap('oldest-live', 1_600_000_000, sealed('Way back')));
+    await createDraftSync(io).sync();
+    expect(loadDrafts()['oldest-live']?.text).toBe('Way back');
+    const wrapQueries = filters.filter((f) => f.kinds.includes(31234));
+    expect(wrapQueries.every((f) => f.relays.length === 1 && !('#k' in f))).toBe(true);
+    expect(new Set(wrapQueries.map((f) => f.relays[0]))).toEqual(new Set(['wss://private.test', 'wss://write.test']));
+    expect(wrapQueries.some((f) => f.until !== undefined)).toBe(true);
+  });
+
+  it('one relay failing does not fail the read', async () => {
+    const { io, held } = relays();
+    held.push(sidecarWrap('sidecar-1', 1_790_000_000, sealed('From Sidecar')));
+    const query = io.query;
+    io.query = async (r, f) => {
+      if (r[0] === 'wss://write.test') throw new Error('timeout');
+      return query(r, f);
+    };
+    expect(await createDraftSync(io).sync()).toMatchObject({ failed: 0, pulled: 1 });
+  });
+});

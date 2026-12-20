@@ -15,6 +15,7 @@ import { browser } from '$app/environment';
 import { writable, derived, get, type Readable } from 'svelte/store';
 import {
   fetchRemoteDrafts,
+  fetchRemoteDraftSet,
   publishDraftDebounced,
   publishDraft,
   deleteDraftRemote,
@@ -425,7 +426,7 @@ export async function syncDrafts(): Promise<void> {
   try {
     // Fetch remote drafts. Relays hold recipe AND article drafts under the
     // same kind; only recipe drafts belong in this store.
-    const fetched = await fetchRemoteDrafts();
+    const { drafts: fetched, foreignIds } = await fetchRemoteDraftSet();
     // Someone else is signed in by now: these aren't theirs.
     if (get(draftOwner) !== owner) return;
     const allRemote = withoutDeleted(fetched, owner);
@@ -437,7 +438,12 @@ export async function syncDrafts(): Promise<void> {
     // recipes (same d-tag would replace the article on the relay), so drop
     // them here instead of treating them as local-only.
     const articleIds = new Set(allRemote.filter((d) => d.draftType === 'article').map((d) => d.id));
-    const localDrafts = loadLocalDrafts().filter((d) => !articleIds.has(d.id));
+    // Likewise local copies of OTHER APPS' drafts (Sidecar's notes, under the
+    // same kind): an earlier build read them as untitled recipes. Republished
+    // as a recipe under the same d-tag, the copy would replace that app's
+    // draft on the relays, so it is dropped, and never tombstoned either.
+    const notOurs = new Set(foreignIds);
+    const localDrafts = loadLocalDrafts().filter((d) => !articleIds.has(d.id) && !notOurs.has(d.id));
 
     // Merge, then sweep anything content-less on either side
     const merged = sweepEmptyDrafts(mergeDrafts(localDrafts, remoteDrafts), onRelays);
@@ -447,8 +453,10 @@ export async function syncDrafts(): Promise<void> {
 
     stateStore.update((s) => ({ ...s, drafts: merged }));
 
-    // Publish any local-only drafts to remote
+    // Publish any local-only drafts to remote. Skip local copies the relays
+    // did not return whose id this app did not create (foreign app drafts).
     for (const { id } of merged) {
+      if (!onRelays.has(id) && !isOwnDraftId(id)) continue;
       const draft = toUpload(id);
       if (!draft) continue;
       const success = await publishDraft(draft, owner).catch(() => false);
@@ -543,6 +551,15 @@ export function loadDrafts(): RecipeDraft[] {
 /**
  * Generate a unique ID for a draft
  */
+/**
+ * Every recipe draft this app creates starts with `draft_<digits>` (in production
+ * `draft_<ms>_<random>`). A copy named any other way came from a relay, written by another app.
+ */
+const OWN_DRAFT_ID = /^draft_\d+(?:_[a-z0-9]+)?$/;
+export function isOwnDraftId(id: string): boolean {
+  return OWN_DRAFT_ID.test(id);
+}
+
 function generateDraftId(): string {
   return `draft_${Date.now()}_${Math.random().toString(36).substring(2, 9)}`;
 }

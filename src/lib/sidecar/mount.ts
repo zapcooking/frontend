@@ -1,0 +1,5216 @@
+/**
+ * The Zap Cooking monocomposer: one composer, four tabs — Notes, Polls,
+ * Recipes, Reads — Sidecar's composer structure, this app's order,
+ * palette and icons (the phosphor set the old PostComposer used, single
+ * color, never emoji). The kind tabs and the Write / Preview row are
+ * button tabs — Sidecar's segmented switch — and under them the note editor with
+ * the segment row (camera, GIF, emoji, proof of work, and this app's
+ * relay toggle and schedule), the poll block with its options and runs-
+ * for, the recipe form with cover, times, ingredients, directions,
+ * categories and Review, and the article form with title, cover,
+ * summary, topics and a markdown toolbar.
+ *
+ * Sidecar's composer core (vendor/sidecar/composer-core.js) is mounted
+ * in a plain element, with sidecar-styles.css (7.5k lines written for a
+ * page of its own: :root, *, element rules) fenced to it by CSS @scope —
+ * see scopeCss.ts. It is not a shadow root: Chrome hides a shadow root's
+ * caret from window.getSelection(), which the core reads for mentions,
+ * emoji and pill navigation. zapcooking-theme.css maps the app's palette
+ * onto Sidecar's var names, which is how the palette stays Zap Cooking's.
+ *
+ * Spike v1: Notes and Polls publish (countdown → sign → the chosen
+ * relays, dry-run on ?dry=1). Recipes and Reads are laid out with their
+ * forms and drafts; their publish lands with the longform port.
+ */
+import styles from '$lib/vendor/sidecar/sidecar-styles.css?raw';
+import theme from '$lib/vendor/sidecar/zapcooking-theme.css?raw';
+import memeFonts from '$lib/vendor/sidecar/meme-fonts.css?raw';
+import { NDKEvent } from '@nostr-dev-kit/ndk';
+import { getCurrentRelays, ndk } from '$lib/nostr';
+import { getOutboxRelays, getOutboxRelaysMany } from '$lib/relayListCache';
+import { get } from 'svelte/store';
+import { timerSettings, loadTimerSettings, saveTimerSettings } from '$lib/timerSettings';
+import {
+  formatScheduleTime,
+  fromLocalInputValue,
+  pickerBounds,
+  pickedTimeProblem,
+  submitTimeProblem,
+  toLocalInputValue
+} from '$lib/composerSchedule';
+import { scheduleErrorCopy, scheduleEvent, signForSchedule } from '$lib/scheduleClient';
+// Host services first (they set window.SidecarI18n and window.NostrTools),
+// then the core — the same order compose.html loads them in. The core is a
+// dynamic, client-only import: it reads window at its top level, and the
+// route never renders on the server.
+import { applyAvatar, buildSidecarDeps, composerPool, routeGifSearchThroughApp } from './host';
+import { isScrollbarStyling, scopeStylesheet } from './scopeCss';
+import { fetchRemoteImageForMemeify, isRemoteMemeableSlot } from './remoteImage';
+import { MONO_DRAFTS_LIST_KEY } from '$lib/monoComposerStore';
+import {
+  contentSum,
+  draftHasContent,
+  hasStagedMedia,
+  listDrafts,
+  loadAllScopedDrafts,
+  loadBlanks,
+  loadDrafts,
+  removeDraft,
+  storeDrafts,
+  useDraftScope,
+  writeDraft,
+  type ComposerDraft,
+  type CoreHelpers,
+  type DraftFields,
+  type DraftKind,
+  type DraftMedia,
+  type PollDraft
+} from '$lib/composerDrafts';
+import { composerDraftSync } from '$lib/composerDraftsIO';
+import { showToast } from '$lib/toast';
+import { CLIENT_TAG_IDENTIFIER } from '$lib/consts';
+import { ZAP_COOKING_HANDLER_ADDRESS } from '$lib/nip89';
+import type { ComponentType, SvelteComponent } from 'svelte';
+import PencilSimpleIcon from 'phosphor-svelte/lib/PencilSimple';
+import ChartBarHorizontalIcon from 'phosphor-svelte/lib/ChartBarHorizontal';
+import ForkKnifeIcon from 'phosphor-svelte/lib/ForkKnife';
+import NewspaperIcon from 'phosphor-svelte/lib/Newspaper';
+import ImageIcon from 'phosphor-svelte/lib/Image';
+import GifIcon from 'phosphor-svelte/lib/Gif';
+import SmileyIcon from 'phosphor-svelte/lib/Smiley';
+import GlobeIcon from 'phosphor-svelte/lib/Globe';
+import ClockIcon from 'phosphor-svelte/lib/Clock';
+import CalendarBlankIcon from 'phosphor-svelte/lib/CalendarBlank';
+import FolderSimpleIcon from 'phosphor-svelte/lib/FolderSimple';
+import CloudCheckIcon from 'phosphor-svelte/lib/CloudCheck';
+import CloudArrowUpIcon from 'phosphor-svelte/lib/CloudArrowUp';
+import DeviceMobileIcon from 'phosphor-svelte/lib/DeviceMobile';
+import ArrowsClockwiseIcon from 'phosphor-svelte/lib/ArrowsClockwise';
+import TrashIcon from 'phosphor-svelte/lib/Trash';
+import ArrowLeftIcon from 'phosphor-svelte/lib/ArrowLeft';
+import ArrowRightIcon from 'phosphor-svelte/lib/ArrowRight';
+import XCircleIcon from 'phosphor-svelte/lib/XCircle';
+import CheckIcon from 'phosphor-svelte/lib/Check';
+import XIcon from 'phosphor-svelte/lib/X';
+import CaretDownIcon from 'phosphor-svelte/lib/CaretDown';
+import CaretRightIcon from 'phosphor-svelte/lib/CaretRight';
+import DotsThreeIcon from 'phosphor-svelte/lib/DotsThree';
+import EyeSlashIcon from 'phosphor-svelte/lib/EyeSlash';
+import ShieldIcon from 'phosphor-svelte/lib/Shield';
+import ClipboardIcon from 'phosphor-svelte/lib/Clipboard';
+import PlusIcon from 'phosphor-svelte/lib/Plus';
+import TextBIcon from 'phosphor-svelte/lib/TextB';
+import TextItalicIcon from 'phosphor-svelte/lib/TextItalic';
+import TextHTwoIcon from 'phosphor-svelte/lib/TextHTwo';
+import QuotesIcon from 'phosphor-svelte/lib/Quotes';
+import ListBulletsIcon from 'phosphor-svelte/lib/ListBullets';
+import ListNumbersIcon from 'phosphor-svelte/lib/ListNumbers';
+import CodeIcon from 'phosphor-svelte/lib/Code';
+import { POW_LEVELS, isPowBits, powLevelFor } from '$lib/pow';
+import { minePow, powCancel, isPowCanceled } from '$lib/powMiner';
+import {
+  miningOp,
+  startMiningOp,
+  reportMiningBest,
+  markMiningFound,
+  endMiningOp
+} from '$lib/stores/miningOp';
+import { addPendingOp, removePendingOp } from '$lib/stores/pendingOps';
+
+export const MONO_TABS = [
+  { id: 'notes', label: 'Notes', icon: PencilSimpleIcon },
+  { id: 'polls', label: 'Polls', icon: ChartBarHorizontalIcon },
+  { id: 'recipes', label: 'Recipes', icon: ForkKnifeIcon },
+  { id: 'reads', label: 'Reads', icon: NewspaperIcon }
+] as const;
+
+export type MonoTab = (typeof MONO_TABS)[number]['id'];
+
+// Every icon is a phosphor component rendered into the composer, so the
+// composer wears the same single-color set as the rest of the app. Kept for
+// destroy().
+const mountedIcons: SvelteComponent[] = [];
+function ph(Icon: ComponentType, size = 18, weight?: 'regular' | 'fill' | 'bold'): HTMLElement {
+  const span = document.createElement('span');
+  span.className = 'mono-ico';
+  mountedIcons.push(new Icon({ target: span, props: weight ? { size, weight } : { size } }));
+  return span;
+}
+function iconButton(Icon: ComponentType, title: string, cls = 'tool-btn mono-icon-btn'): HTMLButtonElement {
+  const b = document.createElement('button');
+  b.type = 'button';
+  b.className = cls;
+  b.title = title;
+  b.setAttribute('aria-label', title);
+  b.appendChild(ph(Icon));
+  return b;
+}
+
+type SidecarEvent = Record<string, unknown>;
+type PublishReport = { accepted: string[]; failed: { url: string }[]; total: number };
+
+interface EditorApi {
+  wrap: HTMLElement;
+  editor: HTMLElement;
+  sync(): void;
+  setText(t: string): void;
+  focus(): void;
+  getText(): string;
+  insertText(t: string): void;
+  holdForHttp(action: string): boolean;
+}
+
+interface ComposerController {
+  createMentionEditor(o: Record<string, unknown>): EditorApi;
+  serializeEditor(el: HTMLElement): string;
+  uploadMedia(file: File, pubkey: string, opts?: { pasted?: boolean; info?: Record<string, unknown> }): Promise<string>;
+  stageMedia(file: File, pubkey: string, opts?: { pasted?: boolean }): Promise<DraftMedia>;
+  finalizeMedia(media: DraftMedia[], pubkey: string): Promise<void>;
+  uploadStagedNow(m: DraftMedia, pubkey: string): Promise<void>;
+  checkPastedQuote(q: unknown, revert: () => void): void;
+  buildQuoteBlock(
+    ref: string,
+    ctl: { canUp?: boolean; canDown?: boolean; onUp?: () => void; onDown?: () => void; onRemove?: () => void }
+  ): HTMLElement;
+  showPostCountdown(o: Record<string, unknown>): { stop(): void };
+  renderNotePreview(el: HTMLElement, content: string): void;
+  buildPollEditor(o: Record<string, unknown>): { wrap: HTMLElement; addBtn: HTMLButtonElement; paint(): void };
+  buildEmojiPicker(o: Record<string, unknown>): { wrap: HTMLElement; addBtn: HTMLElement; close(): void };
+  buildGifPicker(o: Record<string, unknown>): { wrap: HTMLElement; addBtn: HTMLElement };
+  newPollDraft(): unknown;
+  pollDraftIsPostable(p: unknown): boolean;
+  buildPollTags(p: unknown, nowSecs: number, relays: string[]): unknown[];
+  POLL_KIND: number;
+}
+
+interface SidecarMemeifyApi {
+  open(opts: Record<string, unknown>): Promise<unknown>;
+}
+
+interface MountOptions {
+  tab?: MonoTab;
+  live?: boolean;
+  /** Inside a modal: the modal is the sheet, so the composer drops its own
+   * card (border, background, padding) and leaves the top-right corner to
+   * the modal's close button. */
+  inModal?: boolean;
+  /** Draw a close button at the end of the head row (the modal's own X is
+   * off, so there is one close button and it sits in the content column). */
+  onClose?: () => void;
+  /** Pause/resume the parent modal's Escape & Tab trap while a stacked overlay
+   * (Memeify) is open above it. */
+  onModalSuspend?: (suspended: boolean) => void;
+  onTabChange?: (tab: MonoTab) => void;
+  /** Dev-only optional reply-to field for kind-1 notes (matching Sidecar's test composer). */
+  devReplyTo?: boolean;
+}
+
+const RECIPE_CATEGORY_CHIPS = ['Turkey', 'Roast', 'Pie', 'Squash', 'Potato', 'Bread', 'Soup'];
+
+
+export async function mountMonoComposer(container: HTMLElement, opts: MountOptions = {}) {
+  const live = !!opts.live;
+  // The core reads window at its own top level, so it loads here, in the
+  // browser, after its globals shim has run.
+  // The Emoji button's table (self.SidecarEmoji) first: the core reads it
+  // when the picker is built, and without it the picker never opens.
+  await import('$lib/vendor/sidecar/emoji-data.js');
+  await import('$lib/vendor/sidecar/composer-core.js');
+  await import('$lib/vendor/sidecar/memeify.js');
+  let currentTab: MonoTab = opts.tab || 'notes';
+  let posting = false;
+  const allRelays = getCurrentRelays();
+  const chosenRelays = new Set<string>(allRelays);
+
+  const deps = buildSidecarDeps(live);
+  const SidecarCore = (window as unknown as {
+    SidecarCore: {
+      installComposer: (d: Record<string, unknown>) => ComposerController & Record<string, unknown>;
+      icon: (name: string) => SVGElement;
+      removeUrlFromEditor: (el: HTMLElement, url: string) => void;
+      urlIsVideo: (url: string) => boolean;
+      quoteEntriesFromPaste: (plain: string, media: unknown[]) => unknown[];
+      takeTrailingQuote: (text: string, media: unknown[]) => { head: string; quotes: DraftMedia[] };
+      linkBareRefs(text: string, NT: unknown): string;
+      proseWithQuotes(prose: string, media: unknown[]): string;
+      noteBodyTags(prose: string, NT: unknown, threadTags: unknown[]): { p: string[][]; q: string[][]; t: string[][] };
+      parseEventRef(text: string, NT: unknown): {
+        id?: string;
+        author?: string;
+        relays?: string[];
+        address?: { kind: number; pubkey: string; identifier: string };
+      } | null;
+      fetchEventRef(
+        ref: unknown,
+        via: {
+          ownRelays: () => string[];
+          outboxOf: (pk: string) => Promise<string[]>;
+          get: (relays: string[], filter: Record<string, unknown>) => Promise<Record<string, unknown> | null>;
+        }
+      ): Promise<{
+        id: string;
+        pubkey: string;
+        kind: number;
+        tags: string[][];
+        content: string;
+        created_at: number;
+      } | null>;
+      replyTags(
+        target: Record<string, unknown>,
+        selfPubkey: string,
+        hints?: Record<string, string>
+      ): { kind: number; tags: string[][] };
+      replyHintAuthors(target: Record<string, unknown>): string[];
+      makeMediaExpandable(box: HTMLElement, body: HTMLElement): void;
+      composeNoteContent: (text: string, media: unknown[]) => string;
+      previewNoteContent: (text: string, media: unknown[]) => string;
+      // On the core itself, not the installed controller: it takes its pool
+      // as an argument rather than reading deps.
+      publishToRelays(o: Record<string, unknown>): Promise<PublishReport>;
+      buildPollEditor(o: Record<string, unknown>): { wrap: HTMLElement; addBtn: HTMLButtonElement; paint(): void };
+      buildEmojiPicker(o: Record<string, unknown>): { wrap: HTMLElement; addBtn: HTMLButtonElement; close(): void };
+      buildGifPicker(o: Record<string, unknown>): { wrap: HTMLElement; addBtn: HTMLButtonElement };
+      newPollDraft(): unknown;
+      pollDraftIsPostable(p: unknown): boolean;
+      buildPollTags(p: unknown, nowSecs: number, relays: string[]): unknown[];
+      POLL_KIND: number;
+      // The strip and its ALT editor, the same builders the core seats under thumbnails.
+      buildAltEditorRow(o: {
+        url?: string; localId?: string; isVideo?: boolean; alt?: string; count?: number;
+        onChange?: (v: string) => void; onSave?: (v: string) => void;
+      }): HTMLElement & { flushPending?: () => void };
+      buildMediaDrawer(
+        getMedia: () => DraftMedia[],
+        opts?: {
+          getText?: () => string;
+          onUploadNow?: (m: DraftMedia) => Promise<void>;
+          onMemeify?: (m: DraftMedia) => void;
+          onMoveQuote?: () => void;
+        }
+      ): { wrap: HTMLElement; drawer: HTMLElement; sync(): void };
+      imetaTagsForMedia(media: unknown[]): string[][];
+      capAltText(s: string): string;
+      normalizeAltBreaks(s: string): string;
+      movePicture(media: unknown[], from: number, to: number): DraftMedia[];
+      moveQuoteEntry(media: unknown[], index: number, dir: number): DraftMedia[];
+      buildAttachmentsLabel(
+        count: number,
+        ctl: {
+          urls?: string[];
+          items?: DraftMedia[];
+          canUp?: boolean;
+          canDown?: boolean;
+          onUp?: () => void;
+          onDown?: () => void;
+          onUploadNow?: (m: DraftMedia) => Promise<void>;
+          onMemeify?: (m: DraftMedia) => void;
+        }
+      ): { label: HTMLElement; list: HTMLElement };
+      canMovePicture(media: unknown[], i: number, dir: number): boolean;
+      pictureCount(media: unknown[]): number;
+      replaceMedia(media: unknown[], next: unknown[]): void;
+      addMedia(media: unknown[], entry: unknown): void;
+      isStagedSlot(m: unknown): boolean;
+      isMemeableSlot(m: unknown): boolean;
+      isStagedUploading(localId?: string): boolean;
+      hasStaged(media: unknown[]): boolean;
+      missingStagedMedia(media: unknown[]): Promise<unknown[]>;
+      fillStagedThumb(el: HTMLImageElement, cell: HTMLElement | null, m: unknown): boolean;
+      markStagedMissing(cell: HTMLElement | null): void;
+      discardStaged(media: unknown[]): Promise<void>;
+      sweepStagedOnce(readDrafts: () => unknown): Promise<number>;
+      readStagedMeme(m: unknown): Promise<Record<string, unknown> | null>;
+      saveStagedMeme(m: unknown, rendered: unknown): Promise<void>;
+      clearStagedMeme(m: unknown): Promise<void>;
+      videoThumbCover(url: string): HTMLElement;
+      primeVideoThumb(el: HTMLVideoElement, cell: HTMLElement): void;
+      readVideoMeta(file: File): Promise<{ mime?: string; dim?: string }>;
+      uploadErrorParts(e: unknown): (Node | string)[];
+      postFingerprint(pubkey: string, draft: Record<string, unknown>, replyTo: unknown): Promise<string>;
+      freshRecentPosts(all: Record<string, number>, now: number): Record<string, number>;
+      relTime(ts: number): string;
+    };
+  }).SidecarCore;
+  const SidecarMemeify = (window as unknown as { SidecarMemeify?: SidecarMemeifyApi }).SidecarMemeify;
+  const composer = SidecarCore.installComposer(deps) as ComposerController;
+  // GIF search goes through the app's proxy and key, as the old picker's did.
+  const releaseGifRoute = routeGifSearchThroughApp();
+
+  // ── skeleton ─────────────────────────────────────────────────
+  const styleEl = document.createElement('style');
+  // The mono layer styles only what this shell adds on top of Sidecar's
+  // own classes: the segment row, the Write/Preview subtabs, the drafts
+  // pane chrome and the footer toggle.
+  const monoStyles = `
+    .tool-btn {
+      background: var(--bg-2, #191a1c); color: var(--text, #fff);
+      border: 1px solid var(--border, #333); border-radius: 10px;
+      padding: 7px 12px; font: inherit; font-size: 13px; cursor: pointer;
+    }
+    .tool-btn:disabled { opacity: 0.45; cursor: default; }
+    .tool-btn:not(:disabled):hover { border-color: var(--border-strong, var(--orange, #ec4700)); }
+    .mono-ico { display: inline-flex; align-items: center; justify-content: center; line-height: 0; }
+    .mono-icon-btn { display: inline-flex; align-items: center; justify-content: center; gap: 6px; color: var(--muted); }
+    .mono-icon-btn:not(:disabled):hover, .mono-icon-btn.on { color: var(--orange); }
+    .compose-actions { display: flex; align-items: center; gap: 6px; }
+    .mono-seg { flex: 0 0 42px; width: 42px; height: 38px; padding: 0; border-radius: 10px; }
+    .mono-more-btn { margin-inline-start: auto; position: relative; }
+    .mono-more-dot {
+      position: absolute; top: 6px; right: 6px; width: 6px; height: 6px;
+      border-radius: 9999px; background: var(--orange); pointer-events: none;
+    }
+    .mono-more-dot[hidden] { display: none; }
+    .mono-opt-chips {
+      display: flex; flex-wrap: wrap; align-items: center; gap: 6px;
+      margin: 2px 0 6px;
+    }
+    .mono-opt-chips:empty, .mono-opt-chips[hidden] { display: none; }
+    .mono-opt-chip {
+      display: inline-flex; align-items: center; gap: 5px;
+      padding: 3px 6px 3px 9px; border-radius: 9999px;
+      border: 1px solid color-mix(in srgb, var(--orange) 42%, var(--border));
+      background: color-mix(in srgb, var(--orange) 11%, transparent);
+      color: var(--text); font-size: 11.5px; font-weight: 600; line-height: 1.2;
+    }
+    .mono-opt-chip-open {
+      appearance: none; border: none; background: transparent; color: inherit;
+      font: inherit; padding: 0; display: inline-flex; align-items: center; gap: 5px;
+      cursor: pointer;
+    }
+    .mono-opt-chip-open .mono-ico { color: var(--orange); }
+    .mono-opt-chip-x {
+      appearance: none; border: none; background: transparent; color: var(--muted);
+      width: 18px; height: 18px; padding: 0; border-radius: 9999px;
+      display: inline-flex; align-items: center; justify-content: center;
+      cursor: pointer; transition: background-color 0.15s, color 0.15s;
+    }
+    .mono-opt-chip-x:hover { background: var(--hover-soft, rgba(255,255,255,0.1)); color: var(--text); }
+    /* More options menu: anchored popover on desktop, iOS-style bottom sheet on mobile. */
+    .mono-more-layer[hidden] { display: none; }
+    .mono-more-layer {
+      position: absolute; inset: 0; pointer-events: none; z-index: 40;
+    }
+    .mono-more-sheet {
+      pointer-events: auto;
+      position: absolute; right: var(--mono-sheet-pad-x, 24px); bottom: 120px;
+      width: min(352px, calc(100% - 24px));
+      background: var(--bg-2, #191a1c);
+      border: 1px solid var(--border-strong, var(--border, #333));
+      border-radius: 16px;
+      box-shadow: 0 16px 40px rgba(0, 0, 0, 0.45);
+      color: var(--text); box-sizing: border-box; overflow: hidden;
+    }
+    .mono-more-grabber { display: none; }
+    .mono-more-head {
+      display: flex; align-items: center; justify-content: space-between; gap: 8px;
+      padding: 13px 16px 11px;
+    }
+    .mono-more-head-left { display: inline-flex; align-items: center; gap: 8px; min-width: 0; }
+    .mono-more-title { font-size: 15px; font-weight: 700; color: var(--text); margin: 0; }
+    .mono-more-icon-btn {
+      appearance: none; width: 28px; height: 28px; padding: 0; border: none; border-radius: 9999px;
+      background: transparent; color: var(--muted, #999);
+      display: inline-flex; align-items: center; justify-content: center;
+      cursor: pointer; transition: background-color 0.15s, color 0.15s;
+    }
+    .mono-more-icon-btn:hover { background: var(--hover-soft, rgba(255,255,255,0.08)); color: var(--text); }
+    .mono-more-list { display: flex; flex-direction: column; }
+    .mono-more-row {
+      display: flex; flex-direction: column;
+      border-top: 1px solid var(--border);
+    }
+    .mono-more-row-main {
+      appearance: none; width: 100%; border: none; background: transparent;
+      display: flex; align-items: center; gap: 13px;
+      padding: 13px 16px; color: var(--text); font: inherit; text-align: left;
+      cursor: pointer; transition: background-color 0.14s;
+    }
+    .mono-more-row-main:hover:not(:disabled) { background: var(--hover-soft, rgba(255,255,255,0.04)); }
+    .mono-more-row-main:disabled { opacity: 0.48; cursor: not-allowed; }
+    .mono-more-row-ico {
+      flex: 0 0 22px; display: inline-flex; align-items: center; justify-content: center;
+      color: var(--muted, #999);
+    }
+    .mono-more-row.is-on .mono-more-row-ico { color: var(--orange); }
+    .mono-more-row-copy { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+    .mono-more-row-label { font-size: 14.5px; font-weight: 500; color: var(--text); line-height: 1.25; }
+    .mono-more-row-sub { font-size: 12px; color: var(--muted, #999); line-height: 1.3; }
+    .mono-more-row-sub.is-accent { color: var(--orange); font-weight: 600; }
+    .mono-more-row-end {
+      flex: 0 0 auto; display: inline-flex; align-items: center; justify-content: center;
+      color: var(--muted, #999);
+    }
+    /* iOS-style pill toggle switch */
+    .mono-switch {
+      position: relative; width: 46px; height: 26px; border-radius: 9999px;
+      background: color-mix(in srgb, var(--muted, #888) 38%, transparent);
+      transition: background-color 0.18s ease; flex-shrink: 0;
+    }
+    .mono-switch::after {
+      content: ''; position: absolute; top: 2px; left: 2px;
+      width: 22px; height: 22px; border-radius: 9999px;
+      background: #fff; box-shadow: 0 1px 3px rgba(0, 0, 0, 0.3);
+      transition: transform 0.18s ease;
+    }
+    .mono-switch.is-on { background: var(--orange, #ec4700); }
+    .mono-switch.is-on::after { transform: translateX(20px); }
+    .mono-more-subrow {
+      display: flex; align-items: center; gap: 6px;
+      padding: 0 16px 12px 51px;
+    }
+    .mono-more-pill {
+      flex: 1; appearance: none; border: 1px solid var(--border);
+      background: var(--velvet-2, rgba(255,255,255,0.04));
+      color: var(--muted, #999); border-radius: 8px;
+      padding: 5px 8px; font: inherit; font-size: 12px; font-weight: 600;
+      cursor: pointer; transition: border-color 0.14s, color 0.14s, background-color 0.14s;
+    }
+    .mono-more-pill:hover { color: var(--text); border-color: var(--border-strong, var(--border)); }
+    .mono-more-pill.on {
+      border-color: var(--orange); color: var(--orange);
+      background: color-mix(in srgb, var(--orange) 12%, transparent);
+    }
+    /* Schedule sub-view inside the More options sheet */
+    .mono-sched-body {
+      border-top: 1px solid var(--border);
+      padding: 14px 16px 16px; display: flex; flex-direction: column; gap: 10px;
+    }
+    .mono-sched-label { font-size: 12px; font-weight: 600; color: var(--muted, #999); }
+    .mono-sched-input {
+      width: 100%; box-sizing: border-box; height: 40px; padding: 0 12px;
+      border-radius: 10px; border: 1px solid var(--border);
+      background: var(--bg, var(--velvet-1)); color: var(--text);
+      font: inherit; font-size: 14px;
+    }
+    .mono-sched-input:focus { outline: none; border-color: var(--orange); }
+    .mono-sched-presets { display: flex; gap: 6px; }
+    .mono-sched-hint { margin: 0; font-size: 12px; color: var(--muted, #999); line-height: 1.35; }
+    .mono-sched-hint.is-err { color: var(--red, #ef4444); }
+    .mono-sched-actions { display: flex; align-items: center; justify-content: flex-end; gap: 8px; margin-top: 2px; }
+    .mono-sched-clear {
+      appearance: none; border: 1px solid var(--border); background: transparent;
+      color: var(--muted, #999); border-radius: 9999px; padding: 7px 14px;
+      font: inherit; font-size: 13px; font-weight: 600; cursor: pointer;
+    }
+    .mono-sched-clear:hover { color: var(--text); border-color: var(--border-strong, var(--border)); }
+    .mono-sched-done {
+      appearance: none; border: none; background: var(--orange, #ec4700); color: #fff;
+      border-radius: 9999px; padding: 7px 18px;
+      font: inherit; font-size: 13px; font-weight: 600; cursor: pointer;
+    }
+    .mono-sched-done:hover { opacity: 0.92; }
+    @media (max-width: 640px) {
+      .mono-more-layer {
+        position: fixed; inset: 0; z-index: 80; pointer-events: auto;
+        background: rgba(0, 0, 0, 0.56);
+        display: flex; align-items: flex-end; justify-content: center;
+      }
+      .mono-more-sheet {
+        position: relative; right: auto !important; left: auto !important; bottom: auto !important;
+        width: 100%; max-width: 540px;
+        border-radius: 22px 22px 0 0; border-bottom: none;
+        padding-bottom: calc(14px + env(safe-area-inset-bottom, 0px));
+        box-shadow: 0 -12px 36px rgba(0, 0, 0, 0.5);
+        animation: mono-sheet-up 0.18s cubic-bezier(0.2, 0.9, 0.3, 1);
+      }
+      .mono-more-grabber {
+        display: block; width: 38px; height: 4px; border-radius: 9999px;
+        background: color-mix(in srgb, var(--muted, #888) 45%, transparent);
+        margin: 9px auto 2px;
+      }
+      @keyframes mono-sheet-up {
+        from { transform: translateY(28px); opacity: 0.7; }
+        to { transform: none; opacity: 1; }
+      }
+    }
+    .gif-picker, .emoji-picker { scroll-margin-bottom: calc(96px + var(--mono-pad-b, 2rem)); }
+    /* The poll's "some clients cannot show polls" line: a footnote, not a
+       warning box. */
+    .poll-editor .kind-warn {
+      margin-top: 6px; padding: 0; background: none; border: 0;
+      color: var(--muted); opacity: 0.8; font-size: 11.5px;
+    }
+    /* No "Remove poll": a poll is its own tab and its own draft here, and
+       leaving the tab is how one stops writing it. */
+    .poll-editor .poll-remove { display: none; }
+    /* Checkboxes as Sidecar draws them: the platform's own box in the
+       accent. A wider input rule set appearance: none and padded them into
+       an empty field, so checked and unchecked looked the same. */
+    input[type="checkbox"] {
+      appearance: auto; -webkit-appearance: checkbox;
+      width: 17px; height: 17px; min-height: 0; padding: 0; margin: 0;
+      border: 0; background: none; box-shadow: none;
+      accent-color: var(--orange); cursor: pointer; flex-shrink: 0;
+    }
+    .mono-pow-bits { font-size: 11px; font-weight: 700; font-variant-numeric: tabular-nums; }
+    .mono-seg.hidden { display: none; }
+    /* An upload in progress stripes the Media button (Sidecar's
+       .compose-add.is-uploading); each file holds its place in the strip
+       as its own picture, grayed, with the word over it. */
+    .mono-seg.is-uploading, .mono-lf-drop.is-uploading, .mono-lf-tool.is-uploading, .mono-thumb-uploading { position: relative; overflow: hidden; cursor: progress; }
+    .mono-seg.is-uploading:disabled, .mono-lf-drop.is-uploading:disabled, .mono-lf-tool.is-uploading:disabled { opacity: 1; }
+    .mono-seg.is-uploading::after, .mono-lf-drop.is-uploading::after, .mono-lf-tool.is-uploading::after {
+      content: ''; position: absolute; inset: 0; pointer-events: none;
+      background: repeating-linear-gradient(-45deg, rgba(var(--accent-rgb), 0.24) 0 8px, transparent 8px 16px);
+      background-size: 22.63px 22.63px;
+      animation: upload-stripes 0.9s linear infinite;
+    }
+    .mono-thumb-uploading { background: var(--bg-2, #191a1c); }
+    .mono-thumb-uploading img { opacity: 0.4; filter: grayscale(1); }
+    .mono-thumb-uploading-label {
+      position: absolute; inset: 0; display: flex; align-items: center; justify-content: center;
+      font-size: 11px; font-weight: 600; color: var(--text); text-shadow: 0 1px 2px rgba(0, 0, 0, 0.6);
+    }
+    .compose-thumb-alt { gap: 3px; }
+    .compose-thumb-meme.is-loading, .compose-media-meme.is-loading { opacity: 0.65; cursor: progress; }
+    .compose-sheet.mono-previewing [data-mono="thumbs"] { display: none; }
+    /* A note's Post button stays in reach however long the note grows: the
+       footer sticks to the bottom of the dialog, which is what scrolls. It
+       hangs down over the dialog's bottom padding (--mono-pad-b) and fills
+       it, so text scrolling under it never shows below the button. */
+    /* And on a phone, where the dialog is the whole screen, the note takes
+       the height there is: the chain from the dialog down to the editor
+       stretches, the editor grows into the spare room, and the footer
+       lands on the bottom edge instead of floating mid-screen. Phones
+       only (Modal's full-screen breakpoint): wider, the dialog sizes to
+       its content and Sidecar's editor height stands. */
+    @media (max-width: 767.98px) {
+      :scope.mono-in-modal:has(.compose-sheet[data-tab="notes"]) { flex: 1 1 auto; display: flex; flex-direction: column; }
+      :scope.mono-in-modal:has(.compose-sheet[data-tab="notes"]) :is(.compose-page, .compose-body) {
+        flex: 1 1 auto; display: flex; flex-direction: column;
+      }
+      :scope.mono-in-modal .compose-sheet[data-tab="notes"] { flex: 1 1 auto; }
+      :scope.mono-in-modal .compose-sheet[data-tab="notes"] [data-mono="slot"]:has(> .compose-editor-wrap) {
+        flex: 1 1 0; min-height: 0; display: flex; flex-direction: column;
+      }
+      /* Grown from zero, not from the text: a long note scrolls inside the
+         editor rather than stretching the dialog past the screen. */
+      :scope.mono-in-modal .compose-sheet[data-tab="notes"] .compose-editor-wrap { flex: 1 1 0; min-height: 0; display: flex; flex-direction: column; }
+      :scope.mono-in-modal .compose-sheet[data-tab="notes"] .compose-editor { flex: 1 1 0; min-height: 160px; max-height: none; }
+    }
+    :scope.mono-in-modal .compose-sheet[data-tab="notes"] .mono-foot {
+      position: sticky; bottom: calc(-1 * var(--mono-pad-b, 2rem)); z-index: 5;
+      margin-bottom: calc(-1 * var(--mono-pad-b, 2rem));
+      padding: 12px 0 var(--mono-pad-b, 2rem);
+      background: var(--color-bg-secondary, #1f2937);
+    }
+    :scope.mono-in-modal .compose-sheet[data-tab="notes"] .mono-foot.is-docked {
+      border-top: 1px solid var(--border);
+    }
+    /* On /compose the page scrolls inside #app-scroll: keep the notes footer
+       pinned along the bottom edge of the card too, clearing the mobile
+       BottomNav below lg. */
+    :scope:not(.mono-in-modal) .compose-sheet[data-tab="notes"] .mono-foot {
+      position: sticky; bottom: var(--bottom-nav-height, 0px); z-index: 5;
+      margin: 0 calc(-1 * var(--mono-sheet-pad-x, 24px)) calc(-1 * var(--mono-sheet-pad-b, 24px));
+      padding: 12px var(--mono-sheet-pad-x, 24px) var(--mono-sheet-pad-b, 24px);
+      background: var(--velvet-1);
+      border-radius: 0 0 var(--mono-card-r, 18px) var(--mono-card-r, 18px);
+    }
+    @media (min-width: 1024px) {
+      :scope:not(.mono-in-modal) .compose-sheet[data-tab="notes"] .mono-foot { bottom: 0; }
+    }
+    :scope:not(.mono-in-modal) .compose-sheet[data-tab="notes"] .mono-foot.is-docked {
+      border-top: 1px solid var(--border);
+      border-radius: 0;
+      box-shadow: 0 -10px 26px rgba(0, 0, 0, 0.25);
+    }
+    .mono-foot-sentinel { height: 0; pointer-events: none; }
+    /* The offer to attach a pasted media URL sticks to the top of the scroll
+       container while the editor wrap is on screen, and leaves with it. The
+       re-vendored core wraps .attach-row inside .attach-slot; sticking the
+       slot keeps it anchored across the full height of .compose-editor-wrap,
+       while background/border/shadow live on .attach-row so a hidden offer
+       leaves zero visual footprint. */
+    .compose-editor-wrap > .attach-slot {
+      position: sticky; top: var(--header-h, 0px); z-index: 4;
+    }
+    :scope.mono-in-modal .compose-editor-wrap > .attach-slot { top: 0; }
+    .compose-editor-wrap > .attach-slot > .attach-row {
+      padding: 6px 8px; border-radius: 10px; border: 1px solid var(--border);
+      background: var(--velvet-1); box-shadow: 0 8px 20px rgba(0, 0, 0, 0.28);
+    }
+    :scope.mono-in-modal .compose-editor-wrap > .attach-slot > .attach-row {
+      background: var(--color-bg-secondary, var(--velvet-1));
+    }
+    .compose-editor.is-empty::before,
+    input::placeholder, textarea::placeholder { color: var(--placeholder); opacity: 1; }
+    .compose-thumb-alt.is-open { outline: 2px solid var(--lav); outline-offset: 1px; }
+    @media (prefers-reduced-motion: reduce) {
+      .mono-seg.is-uploading::after,
+      .mono-lf-drop.is-uploading::after,
+      .mono-lf-tool.is-uploading::after,
+      .mono-dock-tile.is-new { animation: none; }
+    }
+    /* Button tabs: the kind row is Sidecar's segmented switch at full
+       width, the Write / Preview row the same switch, compact. */
+    .compose-modes.mono-kinds { display: flex; align-self: stretch; }
+    .mono-kinds .compose-mode { flex: 1 1 0; justify-content: center; }
+    .compose-mode .mono-ico { color: inherit; }
+    /* Which kind is being written, at a glance, in one color: the others
+       recede (the page's ink at 55%, since this app's muted ink is
+       near-white in the dark themes), and the chosen one is full-strength
+       ink on a raised neutral fill. */
+    .mono-kinds .compose-mode { color: color-mix(in srgb, var(--text) 55%, transparent); transition: color 0.15s, background-color 0.15s; }
+    .mono-kinds .compose-mode:hover:not(.active) { color: var(--text); background: rgba(255, 255, 255, 0.04); }
+    .mono-subrow .compose-tab:not(.active) { color: color-mix(in srgb, var(--text) 55%, transparent); }
+    .mono-subrow .compose-tab:not(.active):hover { color: var(--text); }
+    /* Sidecar's own active tab (a raised fill sitting on a 1px ledge), in
+       the page's ink rather than the accent. */
+    .mono-kinds .compose-mode.active {
+      color: var(--text);
+      background: color-mix(in srgb, var(--text) 12%, transparent);
+      box-shadow: 0 1px 0 var(--border-strong);
+    }
+    /* Write / Preview: underline tabs, Sidecar's own .compose-tabs. */
+    .mono-subrow { display: flex; align-items: flex-end; gap: 10px; border-bottom: 1px solid var(--border); }
+    .mono-subrow .compose-tabs { border-bottom: none; margin: 0 0 -1px; }
+    .mono-relay-pop {
+      position: absolute; z-index: 30;
+      min-width: 220px; max-width: min(320px, calc(100% - 24px));
+      background: var(--bg-2, #191a1c);
+      border: 1px solid var(--border-strong, var(--border, #333));
+      border-radius: 12px; padding: 10px 12px;
+      box-shadow: 0 12px 32px rgba(0, 0, 0, 0.38);
+      color: var(--text); box-sizing: border-box;
+    }
+    .mono-relay-pop[hidden] { display: none; }
+    .mono-relay-pop::before,
+    .mono-relay-pop::after {
+      content: ''; position: absolute; left: var(--caret-x, 50%);
+      transform: translateX(-50%); width: 0; height: 0; pointer-events: none;
+    }
+    .mono-relay-pop::before {
+      bottom: -7px;
+      border-left: 7px solid transparent; border-right: 7px solid transparent;
+      border-top: 7px solid var(--border-strong, var(--border, #333));
+    }
+    .mono-relay-pop::after {
+      bottom: -6px;
+      border-left: 6px solid transparent; border-right: 6px solid transparent;
+      border-top: 6px solid var(--bg-2, #191a1c);
+    }
+    .mono-relay-head {
+      display: flex; align-items: center; justify-content: space-between; gap: 8px;
+      margin-bottom: 6px; padding-bottom: 6px; border-bottom: 1px solid var(--border);
+    }
+    .mono-relay-title { font-size: 12px; font-weight: 600; color: var(--muted, #999); }
+    .mono-relay-close {
+      width: 26px; height: 26px; padding: 0; border: none; border-radius: 9999px;
+      background: transparent; color: var(--muted, #999);
+      display: inline-flex; align-items: center; justify-content: center;
+      cursor: pointer; transition: background-color 0.15s, color 0.15s;
+    }
+    .mono-relay-close:hover { background: var(--hover-soft, rgba(255, 255, 255, 0.08)); color: var(--text); }
+    .mono-relay-list {
+      display: flex; flex-direction: column; gap: 2px;
+      max-height: 220px; overflow-y: auto;
+    }
+    .mono-relay-item {
+      display: flex; gap: 8px; align-items: center;
+      font-size: 12.5px; padding: 4px 2px; cursor: pointer; word-break: break-all;
+    }
+    .mono-relay-empty { font-size: 12px; color: var(--muted, #999); padding: 4px 2px; }
+    /* The footer and the old composer's wide Post bar: Cancel sits beside Post;
+       while the send countdown runs, the bar fills left to right and Cancel
+       turns red to stop the send. */
+    .mono-foot { display: flex; flex-direction: column; gap: 8px; }
+    .mono-foot .error { margin: 0; }
+    .mono-foot .error:empty { display: none; }
+    .mono-action-row { display: flex; align-items: center; gap: 8px; }
+    .mono-dock-strip { display: none; }
+    .mono-foot.has-dock-strip .mono-dock-strip:not(:empty) {
+      display: flex; align-items: center; gap: 6px;
+      flex: 0 1 auto; min-width: 0; overflow-x: auto; scrollbar-width: none;
+    }
+    .mono-dock-tile {
+      position: relative; flex: 0 0 44px; width: 44px; height: 44px;
+      display: grid; place-items: center; overflow: hidden; cursor: pointer;
+      border-radius: min(8px, var(--mono-card-r, 8px));
+      border: 1px solid var(--border);
+      background: var(--velvet-2); color: var(--muted); box-sizing: border-box;
+    }
+    .mono-dock-tile img { width: 100%; height: 100%; object-fit: cover; display: block; }
+    .mono-dock-tile .compose-thumb-vid svg { width: 16px; height: 16px; }
+    .mono-dock-tile .compose-thumb-vid span { font-size: 8px; }
+    .mono-dock-tile.is-quote { font-size: 26px; line-height: 1; font-family: Georgia, serif; }
+    .mono-dock-tile.is-new { animation: mono-dock-tile-in 0.32s cubic-bezier(0.2, 0.9, 0.3, 1.2); }
+    @keyframes mono-dock-tile-in {
+      from { transform: scale(0.6); opacity: 0; }
+      to { transform: none; opacity: 1; }
+    }
+    .mono-dock-tools {
+      display: none;
+      flex: 0 0 44px; width: 44px; height: 44px; padding: 0; border-radius: 9999px;
+      border: 1px solid var(--border);
+      align-items: center; justify-content: center;
+      background: var(--velvet-2, rgba(255, 255, 255, 0.06));
+      color: var(--muted, var(--text)); font: inherit;
+      cursor: pointer;
+      transition: background-color 0.15s, border-color 0.15s, color 0.15s;
+    }
+    .mono-dock-tools:hover {
+      border-color: var(--border-strong, var(--border));
+      color: var(--text);
+    }
+    .mono-foot.is-docked .mono-dock-tools { display: inline-flex; }
+    .mono-cancel {
+      flex: 0 0 44px; width: 44px; height: 44px; padding: 0; border-radius: 9999px;
+      border: 1px solid var(--border);
+      display: inline-flex; align-items: center; justify-content: center;
+      background: var(--velvet-2, rgba(255, 255, 255, 0.06));
+      color: var(--text); font: inherit;
+      cursor: pointer;
+      transition: background-color 0.15s, border-color 0.15s, color 0.15s, opacity 0.15s;
+    }
+    .mono-cancel:hover:not(:disabled) {
+      border-color: var(--border-strong, var(--border));
+      opacity: 0.9;
+    }
+    .mono-cancel:disabled { opacity: 0.45; cursor: not-allowed; }
+    .mono-cancel.mono-cancel--countdown {
+      background: #e53935; border-color: #e53935; color: #fff;
+    }
+    .mono-cancel.mono-cancel--countdown:hover:not(:disabled) {
+      background: #d32f2f; border-color: #d32f2f; opacity: 1;
+    }
+    .mono-cancel[hidden] { display: none; }
+    .mono-post { flex: 1 0 110px; position: relative; overflow: hidden; border: none; border-radius: 9999px;
+      display: inline-grid; place-items: center; min-height: 44px; padding: 0;
+      font: inherit; font-size: 15px; font-weight: 600; color: var(--color-on-action, #fff); white-space: nowrap;
+      background: var(--color-action, var(--orange)); cursor: pointer; transition: opacity 0.15s; }
+    .mono-post:not(:disabled):not(.mono-post--counting):hover { background: var(--color-action-hover, var(--orange)); }
+    .mono-post:disabled { opacity: 0.5; cursor: not-allowed; }
+    .mono-post-fill { position: absolute; inset: 0; width: 0; border-radius: 0; pointer-events: none;
+      background: var(--color-action, var(--orange)); }
+    /* While counting, the unfilled part is the action color at 25% and the fill
+       is the full color, as on the iOS and Android compose bars. The base label
+       uses page ink (clipped to the unfilled track) so light themes stay
+       readable, and a second label in on-action ink is clipped to the fill. */
+    .mono-post--counting {
+      background: color-mix(in srgb, var(--color-action, var(--orange)) 25%, transparent);
+      color: var(--color-text-primary, #fff);
+    }
+    .mono-post--counting .mono-post-fill { width: var(--fill, 0%); }
+    .mono-post-label { position: relative; width: 100%; height: 100%; box-sizing: border-box;
+      display: grid; place-items: center; padding: 0 20px; }
+    .mono-post--counting .mono-post-label:not(.mono-post-label--fill) {
+      clip-path: inset(0 0 0 var(--fill, 0%));
+    }
+    .mono-post-label--fill { display: none; }
+    .mono-post--counting .mono-post-label--fill {
+      position: absolute; inset: 0; display: grid; place-items: center; padding: 0 20px;
+      color: var(--color-on-action, #fff); pointer-events: none;
+      clip-path: inset(0 calc(100% - var(--fill, 0%)) 0 0);
+    }
+    .mono-need { font-size: 12px; color: var(--muted, #999); text-align: right; padding: 2px 4px; }
+    /* The count sits at the right of the Write / Preview bar, on the tabs'
+       baseline. */
+    .mono-count { margin-inline-start: auto; padding-bottom: 7px; font-size: 12px; color: var(--muted, #999);
+      font-variant-numeric: tabular-nums; white-space: nowrap; }
+    .mono-saved { display: inline-flex; align-items: center; gap: 4px; font-size: 12px; color: var(--muted); }
+    .mono-saved-check { color: var(--success); }
+    /* Saved drafts: Sidecar's list — a row is the draft (opens it), with a
+       trash icon beside it; the time and the relay state on one line. */
+    .mono-drafts-pane { display: flex; flex-direction: column; gap: 8px; }
+    /* While the list is open it is the sheet: everything below the header that
+       belongs to writing (including the post type selector) steps aside, untouched. */
+    .compose-sheet.mono-drafts-open > :not(.compose-head):not(.compose-drafts-pane) { display: none !important; }
+    .mono-drafts-back { width: 100%; justify-content: center; margin-top: 4px; color: var(--text); }
+    .mono-drafts-head { display: flex; align-items: center; gap: 8px; }
+    .mono-drafts-title { flex: 1; font-weight: 600; font-size: 14px; }
+    .mono-drafts-head .tool-btn { padding: 6px 10px; font-size: 12.5px; }
+    .mono-drafts-status { margin: 0; font-size: 12px; color: var(--muted); min-height: 0; }
+    .mono-drafts-status:empty { display: none; }
+    .mono-drafts-empty { margin: 4px 0; font-size: 13px; color: var(--muted); }
+    .mono-drafts-list { display: flex; flex-direction: column; gap: 8px; }
+    .mono-drafts-heading { margin: 6px 0 2px; font-size: 12px; font-weight: 600; color: var(--muted); }
+    .mono-drafts-heading:first-child { margin-top: 0; }
+    .mono-draft { display: flex; align-items: stretch; min-width: 0; border-radius: 10px;
+      background: var(--hover-soft); border: 1px solid var(--border); }
+    .mono-draft:hover, .mono-draft.is-current { border-color: var(--gold-soft); }
+    .mono-draft-open { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 3px; text-align: start;
+      padding: 10px 12px; background: none; border: none; cursor: pointer; color: var(--text); font: inherit; }
+    .mono-draft-top { display: flex; align-items: center; gap: 10px; min-width: 0; }
+    .mono-draft-kind { font-size: 13px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .mono-draft-meta { margin-inline-start: auto; flex-shrink: 0; display: inline-flex; align-items: center; gap: 5px;
+      font-size: 12px; color: var(--muted); }
+    .mono-draft-cloud { position: relative; display: inline-flex; }
+    .mono-draft-cloud.is-synced { color: var(--success); }
+    .mono-draft-cloud.is-stale { color: var(--warn, var(--orange)); }
+    .mono-draft-cloud.is-stale::after {
+      content: ''; position: absolute; top: -1px; right: -2px;
+      width: 5px; height: 5px; border-radius: 50%; background: var(--warn, var(--orange));
+    }
+    .mono-draft-snip { font-size: 13px; color: var(--text-2); line-height: 1.45;
+      display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+    .mono-draft-del { border: none; background: none; flex-shrink: 0; padding: 0 12px; }
+    .mono-draft-meta[hidden] { display: none; }
+    .mono-draft.confirming, .mono-draft.confirming:hover { border-color: var(--red); }
+    .mono-draft.confirming .mono-draft-kind, .mono-draft.confirming .mono-draft-del { color: var(--red); }
+    .mono-toolbar { display: flex; gap: 4px; border: 1px solid var(--border); border-radius: 10px; padding: 6px; margin-bottom: 6px; }
+    .mono-toolbar .tool-btn { padding: 6px 9px; }
+    /* Sidecar's compose page owns a whole browser tab and centers the
+       card in the viewport; here it is a block in the app's column, so
+       it flows from the top. */
+    .compose-page, .compose-body { min-height: 0; }
+    .compose-body { padding: 0; }
+    .compose-sheet { margin: 0; }
+    /* Sidecar reserves the head's right edge for its full-size and close
+       controls; neither exists here. */
+    .compose-head { padding-inline-end: 0; }
+    /* Saved drafts and close: one kind of object (44px, borderless, a 24px
+       outline icon in the text color, the app modals' hover) — Sidecar's
+       folder beside its close box — with the draft count in a capsule on
+       the folder's corner. */
+    .mono-drafts, .mono-close { position: relative; flex: none; width: 44px; height: 44px; padding: 0;
+      display: inline-flex; align-items: center; justify-content: center;
+      background: transparent; border: none; border-radius: 9999px; color: var(--text); cursor: pointer;
+      transition: background-color 0.15s ease-out; }
+    .mono-drafts:hover, .mono-close:hover { background-color: rgba(255, 255, 255, 0.06); }
+    .mono-drafts-count { position: absolute; top: 5px; inset-inline-end: 3px; min-width: 15px; height: 15px; padding: 0 4px;
+      box-sizing: border-box; border-radius: 999px; font-size: 10px; font-weight: 700; line-height: 15px;
+      text-align: center; color: #fff; background: var(--orange); }
+    .mono-drafts-count:empty { display: none; }
+    .mono-kinds .compose-mode { min-width: 0; }
+    @media (max-width: 520px) {
+      .compose-sheet { padding: 14px; border-radius: 14px; }
+      .mono-kinds .compose-mode { padding: 7px 4px; gap: 5px; font-size: 12.5px; }
+    }
+    /* In the modal, the modal is the sheet. */
+    /* :scope — inside @scope a selector is matched among the root's
+       descendants unless it names the root itself. */
+    :scope.mono-in-modal .compose-sheet { padding: 0; border: none; background: none; box-shadow: none; border-radius: 0; max-width: none; }
+    /* The folder and, in the modal, the close button end the head row,
+       inside the content column as in Sidecar: the close button's icon
+       lines up with the content's right edge (the buttons are 44px around
+       24px icons, so the row pulls 10px into the padding), the folder in
+       the slot beside it. The row keeps the avatar's height: the 44px
+       targets overhang it above and below. */
+    .compose-head { margin-block: -9px; }
+    .compose-head > .mono-drafts:last-child, .compose-head > .mono-close { margin-inline-end: -10px; }
+    .mono-drafts + .mono-close { margin-inline-start: -6px; }
+    /* Who is posting: a small avatar and name in the top strip, no caption
+       (Sidecar's "Writing as this account" is for its account switcher). */
+    .compose-head { gap: 10px; }
+    .compose-who { gap: 8px; }
+    .compose-av { width: 26px; height: 26px; }
+    .compose-name { font-size: 13.5px; }
+    .compose-editor { min-height: 260px; }
+    .compose-sheet:has(.poll-editor:not(.hidden)) .compose-editor { min-height: 120px; }
+    .compose-sheet.mono-previewing .compose-media-note,
+    .compose-sheet:not([data-tab="notes"]) .compose-media-note { display: none; }
+    /* Memeify overlay mounts on document.body (outside the transformed modal
+       dialog) and joins this @scope via .meme-overlay. Because @scope implicitly
+       matches plain selectors like '.modal-overlay' only against descendants of
+       the scope root, the root '.meme-overlay' itself must receive the fixed
+       overlay layout via ':scope'. 'position: fixed' + 'z-index: 10000' with
+       later DOM order stacks above Modal.svelte (10000) and below toasts (10001). */
+    :scope.modal-overlay.meme-overlay {
+      position: fixed;
+      inset: 0;
+      background: rgba(5, 0, 12, 0.66);
+      backdrop-filter: blur(6px);
+      -webkit-backdrop-filter: blur(6px);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 12px;
+      box-sizing: border-box;
+      z-index: 10000;
+      font-family: var(--font-ui);
+      color: var(--text);
+    }
+    :scope.meme-overlay .modal.meme-modal {
+      max-width: 600px;
+      padding: 20px;
+      gap: 12px;
+    }
+    :scope.meme-overlay .meme-modal .meme-foot {
+      bottom: -20px;
+      margin: 2px -20px -20px;
+      padding: 10px 20px 20px;
+    }
+    /* Keep Memeify's output size readout crisp and neutral instead of red/orange
+       (in zapcooking-theme.css --amber maps to brand orange-red, which is low
+       contrast on dark surfaces when .is-larger is active). */
+    :scope.meme-overlay .meme-size-summary,
+    :scope.meme-overlay .meme-size-summary.is-smaller,
+    :scope.meme-overlay .meme-size-summary.is-larger {
+      color: var(--text);
+      border-color: var(--border);
+    }
+    :scope.meme-overlay .meme-adjust-tools {
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+    :scope.meme-overlay .meme-adjust-tools.hidden { display: none; }
+    :scope.meme-overlay .meme-adjust-grid {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 8px 16px;
+    }
+    :scope.meme-overlay .meme-adjust-row {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      font-size: 12px;
+      color: var(--text-2);
+    }
+    :scope.meme-overlay .meme-adjust-label {
+      min-width: 68px;
+      font-weight: 500;
+      user-select: none;
+      cursor: pointer;
+    }
+    :scope.meme-overlay .meme-adjust-slider {
+      flex: 1 1 auto;
+      min-width: 60px;
+      margin: 0;
+      accent-color: var(--lav);
+      cursor: pointer;
+    }
+    :scope.meme-overlay .meme-adjust-slider:disabled { opacity: 0.4; cursor: not-allowed; }
+    :scope.meme-overlay .meme-adjust-val {
+      min-width: 34px;
+      text-align: end;
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--text);
+      font-variant-numeric: tabular-nums;
+    }
+    :scope.meme-overlay .meme-adjust-tools .meme-color-actions {
+      padding-top: 10px;
+      border-top: 1px solid var(--border);
+      gap: 8px;
+    }
+    :scope.meme-overlay .meme-sepia-tray {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      padding: 10px 12px;
+      border-radius: 10px;
+      background: var(--velvet-2, rgba(255, 255, 255, 0.04));
+      border: 1px solid var(--border);
+    }
+    :scope.meme-overlay .meme-sepia-tray.hidden { display: none; }
+    :scope.meme-overlay .meme-sepia-tray .meme-tone-group {
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: 6px;
+      width: 100%;
+    }
+    :scope.meme-overlay .meme-sepia-tray .meme-tone-btn {
+      justify-content: center;
+      height: 30px;
+      padding: 0 8px;
+      white-space: nowrap;
+    }
+    :scope.meme-overlay .meme-sepia-amt-row {
+      width: 100%;
+    }
+    :scope.meme-overlay .meme-sepia-amt-label { min-width: 60px; }
+    :scope.meme-overlay .meme-sepia-amt-val { min-width: 36px; }
+    @media (max-width: 520px) {
+      :scope.meme-overlay .meme-adjust-grid { grid-template-columns: 1fr; gap: 6px; }
+    }
+    @media (max-width: 420px) {
+      :scope.meme-overlay .meme-sepia-tray .meme-tone-group {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+      }
+    }
+    @media (max-width: 520px) {
+      :scope.meme-overlay .modal.meme-modal { padding: 14px; gap: 10px; }
+      :scope.meme-overlay .meme-modal .meme-foot {
+        bottom: -14px;
+        margin: 2px -14px -14px;
+        padding: 10px 14px 14px;
+      }
+    }
+    /* Dev-only optional reply-to field for kind-1 notes (matches Sidecar's test composer). */
+    .mono-dev-reply {
+      display: flex;
+      flex-direction: column;
+      margin: 0 0 10px;
+      border-radius: 10px;
+      background: var(--velvet-2, rgba(255, 255, 255, 0.03));
+      border: 1px dashed var(--border);
+      overflow: hidden;
+    }
+    .compose-sheet.mono-previewing .mono-dev-reply { display: none; }
+    .mono-dev-reply-toggle {
+      appearance: none;
+      width: 100%;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 7px 10px;
+      border: none;
+      background: transparent;
+      color: var(--ink-2, var(--muted));
+      font: inherit;
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+      text-align: left;
+      transition: color 0.15s, background-color 0.15s;
+    }
+    .mono-dev-reply-toggle:hover {
+      color: var(--ink);
+      background: var(--hover-soft, rgba(255, 255, 255, 0.04));
+    }
+    .mono-dev-reply-title {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+    }
+    .mono-dev-reply-chev {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      transition: transform 0.16s ease;
+      transform: rotate(-90deg);
+    }
+    .mono-dev-reply.is-open .mono-dev-reply-chev {
+      transform: rotate(0deg);
+    }
+    .mono-dev-reply-body {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      padding: 0 10px 10px;
+    }
+    .mono-dev-reply-body[hidden] { display: none; }
+    .mono-dev-pill {
+      font-size: 10.5px;
+      font-weight: 600;
+      letter-spacing: 0.03em;
+      color: var(--accent);
+      border: 1px solid color-mix(in srgb, var(--accent) 40%, transparent);
+      background: color-mix(in srgb, var(--accent) 10%, transparent);
+      border-radius: 999px;
+      padding: 1px 7px;
+      white-space: nowrap;
+    }
+    .mono-dev-reply-row {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+    .mono-dev-reply-input {
+      flex: 1 1 auto;
+      min-width: 0;
+      height: 34px;
+      padding: 0 10px;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      background: var(--bg, var(--velvet-1));
+      color: var(--ink);
+      font: inherit;
+      font-size: 12.5px;
+    }
+    .mono-dev-reply-input:focus {
+      outline: none;
+      border-color: var(--accent);
+    }
+    .mono-dev-reply-btn {
+      flex: none;
+      height: 34px;
+      padding: 0 12px;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      background: var(--velvet-2, transparent);
+      color: var(--ink);
+      font: inherit;
+      font-size: 12.5px;
+      font-weight: 600;
+      cursor: pointer;
+      white-space: nowrap;
+    }
+    .mono-dev-reply-btn:hover:not(:disabled) {
+      border-color: var(--accent);
+      color: var(--accent);
+    }
+    .mono-dev-reply-btn:disabled { opacity: 0.55; cursor: not-allowed; }
+    .mono-dev-reply-hint {
+      margin: 0;
+      font-size: 11.5px;
+      line-height: 1.4;
+      color: var(--muted);
+    }
+    .mono-dev-reply-hint.is-err { color: var(--red, #ef4444); }
+    .mono-reply-target {
+      margin: 0 0 12px;
+    }
+    .mono-reply-target .reply-target-label {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+    .mono-reply-clear {
+      margin-inline-start: auto;
+      appearance: none;
+      border: 1px solid var(--border);
+      background: transparent;
+      color: var(--muted);
+      font: inherit;
+      font-size: 11.5px;
+      font-weight: 600;
+      padding: 2px 9px;
+      border-radius: 999px;
+      cursor: pointer;
+    }
+    .mono-reply-clear:hover {
+      color: var(--ink);
+      border-color: var(--ink-2, var(--muted));
+    }
+    /* Recipes & Reads: boxed title input (smaller display font so the box outline reads clearly)
+       and interactive cover photo/image media picker. */
+    .mono-lf-title {
+      width: 100%;
+      box-sizing: border-box;
+      background: var(--bg-2, #191a1c);
+      border: 1px solid var(--border, #333);
+      border-radius: 10px;
+      color: var(--text, #fff);
+      font-family: var(--font-display, Georgia, serif);
+      font-size: 22px;
+      font-weight: 700;
+      line-height: 1.3;
+      padding: 10px 14px;
+      margin: 4px 0 12px;
+      outline: none;
+      transition: border-color 0.15s ease, box-shadow 0.15s ease;
+    }
+    .mono-lf-title::placeholder {
+      color: var(--muted, #888);
+      font-weight: 500;
+    }
+    .mono-lf-title:focus {
+      border-color: var(--accent, var(--orange, #f97316));
+      box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent, #f97316) 22%, transparent);
+    }
+    .mono-lf-cover-wrap {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      margin: 6px 0 14px;
+    }
+    .mono-lf-drop {
+      appearance: none;
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      width: 100%;
+      box-sizing: border-box;
+      text-align: start;
+      padding: 14px 16px;
+      border: 1.5px dashed var(--border-strong, var(--border, #444));
+      border-radius: 12px;
+      background: var(--bg-2, rgba(255, 255, 255, 0.02));
+      color: var(--muted, #999);
+      font: inherit;
+      cursor: pointer;
+      transition: border-color 0.15s ease, background 0.15s ease, color 0.15s ease;
+    }
+    .mono-lf-drop:hover,
+    .mono-lf-drop.drop-target {
+      border-color: var(--accent, var(--orange, #f97316));
+      background: color-mix(in srgb, var(--accent, #f97316) 7%, var(--bg-2, transparent));
+      color: var(--text);
+    }
+    .mono-lf-drop[hidden] { display: none; }
+    .mono-lf-drop-ico {
+      width: 38px;
+      height: 38px;
+      border-radius: 10px;
+      background: color-mix(in srgb, var(--accent, #f97316) 14%, transparent);
+      color: var(--accent, var(--orange, #f97316));
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      flex-shrink: 0;
+    }
+    .mono-lf-drop-text {
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+      min-width: 0;
+    }
+    .mono-lf-drop-text strong {
+      font-size: 13.5px;
+      font-weight: 600;
+      color: var(--text);
+    }
+    .mono-lf-drop-text span {
+      font-size: 12px;
+      color: var(--muted);
+      line-height: 1.35;
+    }
+    .mono-lf-cover {
+      position: relative;
+      width: 100%;
+      aspect-ratio: 1.91 / 1;
+      border-radius: 12px;
+      overflow: hidden;
+      border: 1px solid var(--border);
+      background: var(--bg-2, #191a1c);
+    }
+    .mono-lf-cover[hidden] { display: none; }
+    .mono-lf-cover.drop-target {
+      outline: 2px dashed var(--accent, #f97316);
+      outline-offset: -2px;
+    }
+    .mono-lf-cover > img {
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+      display: block;
+    }
+    .mono-lf-cover-chip {
+      position: absolute;
+      bottom: 10px;
+      inset-inline-start: 10px;
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      padding: 4px 10px;
+      border-radius: 999px;
+      background: rgba(12, 10, 14, 0.76);
+      backdrop-filter: blur(6px);
+      -webkit-backdrop-filter: blur(6px);
+      color: #fff;
+      font-size: 11.5px;
+      font-weight: 600;
+    }
+    .mono-lf-cover-actions {
+      position: absolute;
+      top: 10px;
+      inset-inline-end: 10px;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+    }
+    .mono-lf-cover-btn {
+      appearance: none;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 4px;
+      height: 30px;
+      padding: 0 10px;
+      border-radius: 999px;
+      border: 1px solid rgba(255, 255, 255, 0.16);
+      background: rgba(12, 10, 14, 0.78);
+      backdrop-filter: blur(6px);
+      -webkit-backdrop-filter: blur(6px);
+      color: #fff;
+      font: inherit;
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    .mono-lf-cover-btn:hover { background: rgba(12, 10, 14, 0.92); }
+    .mono-lf-cover-btn--icon { width: 30px; padding: 0; }
+    .mono-lf-disclose {
+      align-self: flex-start;
+      appearance: none;
+      background: none;
+      border: none;
+      padding: 2px 0;
+      color: var(--muted);
+      font: inherit;
+      font-size: 12px;
+      font-weight: 500;
+      cursor: pointer;
+      text-decoration: underline;
+      text-underline-offset: 2px;
+    }
+    .mono-lf-disclose:hover { color: var(--text); }
+    .mono-lf-disclose[hidden] { display: none; }
+    .mono-lf-url-row {
+      display: flex;
+      gap: 8px;
+      align-items: center;
+    }
+    .mono-lf-url-row[hidden] { display: none; }
+    .mono-lf-url-row input {
+      flex: 1 1 auto;
+      min-width: 0;
+      box-sizing: border-box;
+      background: var(--bg-2, #191a1c);
+      border: 1px solid var(--border, #333);
+      border-radius: 10px;
+      padding: 8px 11px;
+      color: var(--text);
+      font: inherit;
+      font-size: 13px;
+    }
+    .mono-lf-url-add {
+      appearance: none;
+      border: 1px solid var(--border);
+      background: var(--bg-2);
+      color: var(--text);
+      border-radius: 10px;
+      padding: 8px 12px;
+      font: inherit;
+      font-size: 12.5px;
+      font-weight: 600;
+      cursor: pointer;
+      white-space: nowrap;
+    }
+    .mono-lf-url-add:hover { border-color: var(--accent, #f97316); color: var(--accent, #f97316); }
+    .mono-lf-err {
+      font-size: 12px;
+      color: var(--red, #ef4444);
+      line-height: 1.35;
+    }
+    .mono-lf-err:empty { display: none; }
+    @media (max-width: 520px) {
+      .mono-lf-title {
+        font-size: 20px;
+        padding: 9px 12px;
+      }
+    }
+  `;
+  // Defaults (:root, now :scope) land on both .mono-root and .meme-overlay;
+  // [data-theme="zapcooking"] on the page element and Memeify overlay
+  // overrides them with this app's active palette. @font-face declarations
+  // from meme-fonts.css are hoisted out of @scope automatically.
+  styleEl.textContent = scopeStylesheet(
+    memeFonts + '\n' + styles + '\n' + theme + '\n' + monoStyles,
+    '.mono-root, .meme-overlay',
+    isScrollbarStyling
+  );
+  const root = document.createElement('div');
+  root.className = 'mono-root' + (opts.inModal ? ' mono-in-modal' : '');
+  container.append(styleEl, root);
+
+  const page = document.createElement('div');
+  page.className = 'compose-page';
+  page.setAttribute('data-theme', 'zapcooking');
+  root.appendChild(page);
+
+  page.innerHTML = `
+    <div class="compose-body">
+      <main class="compose-sheet">
+        <header class="compose-head">
+          <div class="compose-who">
+            <span class="avatar compose-av" data-mono="avatar"></span>
+            <span class="compose-who-text">
+              <span class="compose-name" data-mono="name">Loading…</span>
+            </span>
+          </div>
+          <span class="mono-saved compose-saved" role="status" aria-live="polite"></span>
+          <button type="button" class="mono-drafts" data-mono="drafts" title="Saved drafts" aria-label="Saved drafts"></button>
+          <button type="button" class="mono-close" data-mono="close" title="${opts.onClose ? 'Close' : 'Save draft and clear'}" aria-label="${opts.onClose ? 'Close' : 'Save draft and clear'}"></button>
+        </header>
+
+        <div class="compose-modes mono-kinds" role="tablist" data-mono="kinds"></div>
+
+        <div class="mono-subrow">
+          <div class="compose-tabs" role="tablist">
+            <button type="button" class="compose-tab active" data-mono="subtab-write">Write</button>
+            <button type="button" class="compose-tab" data-mono="subtab-preview">Preview</button>
+          </div>
+          <span class="mono-count" data-mono="count" aria-live="polite"></span>
+        </div>
+
+        <div data-mono="reply-slot"></div>
+        <div data-mono="slot"></div>
+        <div class="compose-thumbs" data-mono="thumbs"></div>
+
+        <div class="mono-opt-chips" data-mono="opt-chips" hidden></div>
+        <div class="compose-actions" data-mono="actions"></div>
+        <div class="mono-relay-pop" data-mono="relay-popover" role="dialog" aria-label="Post to relays" hidden></div>
+        <div class="mono-more-layer" data-mono="more-layer" hidden>
+          <div class="mono-more-sheet" data-mono="more-sheet" role="dialog" aria-label="More options"></div>
+        </div>
+        <div class="mono-need" data-mono="need" hidden></div>
+
+        <footer class="mono-foot" data-mono="foot">
+          <p class="error" data-mono="err"></p>
+          <div class="mono-action-row">
+            <button type="button" class="mono-dock-tools" data-mono="dock-tools" aria-label="Jump to tools and bottom" title="Jump to tools"></button>
+            <div class="mono-dock-strip" data-mono="dock-strip" aria-hidden="true"></div>
+            <button type="button" class="mono-cancel" data-mono="cancel" aria-label="Cancel" title="${opts.onClose ? 'Save draft and close' : 'Save draft and clear'}"></button>
+            <button type="button" class="mono-post" data-mono="post" disabled>
+              <span class="mono-post-fill" aria-hidden="true"></span>
+              <span class="mono-post-label" data-mono="post-label">Post</span>
+              <span class="mono-post-label mono-post-label--fill" data-mono="post-label-fill" aria-hidden="true"></span>
+            </button>
+          </div>
+        </footer>
+        <div class="mono-foot-sentinel" data-mono="foot-sentinel" aria-hidden="true"></div>
+      </main>
+    </div>`;
+
+  const el = <T extends Element = HTMLElement>(name: string) =>
+    page.querySelector(`[data-mono="${name}"]`) as T;
+  const slotEl = el('slot');
+  const errEl = el<HTMLParagraphElement>('err');
+  const footEl = el<HTMLElement>('foot');
+  const footSentinelEl = el<HTMLElement>('foot-sentinel');
+  const dockToolsBtn = el<HTMLButtonElement>('dock-tools');
+  const dockStripEl = el<HTMLElement>('dock-strip');
+  const postBtn = el<HTMLButtonElement>('post');
+  const savedEl = page.querySelector('.compose-saved') as HTMLElement;
+  const cancelBtn = el<HTMLButtonElement>('cancel');
+  dockToolsBtn.appendChild(ph(CaretDownIcon, 18, 'bold'));
+  cancelBtn.appendChild(ph(XIcon, 18, 'bold'));
+  const postLabel = el('post-label');
+  const postLabelFill = el('post-label-fill');
+  const RECENT_POSTS_KEY = 'zapcooking_recent_posts';
+  const REPEAT_HOLD_MS = 2000;
+  let repeatAsked: string | null = null;
+  let repeatHoldUntil = 0;
+  let repeatHoldTimer: ReturnType<typeof setTimeout> | null = null;
+  interface ReplyTargetEvent {
+    id: string;
+    pubkey: string;
+    kind: number;
+    tags: string[][];
+    content: string;
+    created_at?: number;
+  }
+  const replySlot = el<HTMLElement>('reply-slot');
+  let replyTo: ReplyTargetEvent | null = null;
+  let devReplyInput: HTMLInputElement | null = null;
+  let devReplyBtn: HTMLButtonElement | null = null;
+  let devReplyHintEl: HTMLParagraphElement | null = null;
+  let devReplyLoading = false;
+  let devReplyExpanded = false;
+  let isSensitive = false;
+  let scheduledAt: number | null = null;
+  let moreView: 'main' | 'schedule' = 'main';
+
+  const postLabelText = () =>
+    repeatAsked !== null
+      ? 'Post it again?'
+      : currentTab === 'recipes' || currentTab === 'reads'
+        ? 'Review'
+        : scheduledAt !== null
+          ? 'Schedule'
+          : currentTab === 'notes' && replyTo
+            ? 'Reply'
+            : 'Post';
+  function clearRepeatAsked() {
+    if (repeatAsked === null && !repeatHoldUntil) return;
+    repeatAsked = null;
+    repeatHoldUntil = 0;
+    if (repeatHoldTimer) {
+      clearTimeout(repeatHoldTimer);
+      repeatHoldTimer = null;
+    }
+    if (!posting && countdownRaf === null) postLabel.textContent = postLabelText();
+  }
+  function recentlyPostedAt(fp: string): number {
+    try {
+      const raw = JSON.parse(sessionStorage.getItem(RECENT_POSTS_KEY) || '{}') as Record<string, number>;
+      return SidecarCore.freshRecentPosts(raw, Date.now())[fp] || 0;
+    } catch {
+      return 0;
+    }
+  }
+  function rememberPosted(fp: string) {
+    if (!fp) return;
+    try {
+      const raw = JSON.parse(sessionStorage.getItem(RECENT_POSTS_KEY) || '{}') as Record<string, number>;
+      const all = SidecarCore.freshRecentPosts(raw, Date.now());
+      all[fp] = Date.now();
+      sessionStorage.setItem(RECENT_POSTS_KEY, JSON.stringify(all));
+    } catch {
+      /* sessionStorage blocked: guard is best-effort */
+    }
+  }
+  const thumbsEl = el('thumbs');
+  const optChipsEl = el('opt-chips');
+  const relayPopover = el('relay-popover');
+  const moreLayer = el('more-layer');
+  const moreSheet = el('more-sheet');
+  const actionsEl = el('actions');
+  const needEl = el('need');
+  const countEl = el('count');
+  const subtabPreview = el<HTMLButtonElement>('subtab-preview');
+  const subtabWrite = el<HTMLButtonElement>('subtab-write');
+
+  const kindsEl = el('kinds');
+  for (const t of MONO_TABS) {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'compose-mode' + (t.id === currentTab ? ' active' : '');
+    b.dataset.tab = t.id;
+    b.setAttribute('role', 'tab');
+    b.append(ph(t.icon, 16), document.createTextNode(t.label));
+    kindsEl.appendChild(b);
+  }
+
+  const draftsIcon = ph(FolderSimpleIcon, 24);
+  const draftsCountEl = document.createElement('span');
+  draftsCountEl.className = 'mono-drafts-count';
+  draftsCountEl.setAttribute('aria-hidden', 'true');
+
+  // ── state ────────────────────────────────────────────────────
+  let pollDraft: unknown = null;
+  let showPreview = false;
+  let draftTimer: ReturnType<typeof setTimeout> | null = null;
+  // The attachments, in the order they are appended to the note. Shared with
+  // the drafts and the strip; the core's movers return copies, so it is
+  // rewritten in place (replaceMedia).
+  const media: DraftMedia[] = [];
+  let uploadsInFlight = 0; // files on their way up; Post waits for them
+  const recipeForm: {
+    name: string; cover: string; summary: string; prep: string; cook: string; servings: string;
+    ingredients: string[]; directions: string[]; notes: string; categories: string[]; source: string;
+  } = { name: '', cover: '', summary: '', prep: '', cook: '', servings: '', ingredients: [], directions: [], notes: '', categories: [], source: '' };
+  const articleForm: { title: string; cover: string; summary: string; topics: string[]; body: string } = {
+    title: '', cover: '', summary: '', topics: [], body: ''
+  };
+
+  // ── drafts ───────────────────────────────────────────────────
+  // Notes and polls: composerDrafts.ts — one id per draft for its whole
+  // life, kept on the device as you type, pushed to the account's draft
+  // relays when the composer closes (only what changed), caught up when it
+  // opens, and on Sync now. Recipes and reads keep one draft each on the
+  // device until those tabs publish; they move to the recipe and article
+  // draft stores then.
+  const RECIPE_DRAFT_KEY = 'zapcooking_mono_recipe_draft';
+  const ARTICLE_DRAFT_KEY = 'zapcooking_mono_article_draft';
+  const LEGACY_DRAFT_KEY = 'zapcooking_mono_draft';
+  // The note or poll being written: its draft id, or null before it has
+  // content. Kept while the editor is emptied, so typing again continues the
+  // same draft rather than starting another.
+  let activeId: string | null = null;
+  // NOTES AND POLLS ARE SEPARATE DRAFTS. They share the editor, so it holds
+  // one tab's draft at a time: editorTab says whose, and the other tab's
+  // draft id waits in parked until its tab is opened again. Switching tabs
+  // saves the one being left and brings back the other's own draft (or a
+  // blank one); nothing written on one tab follows to the other.
+  type EditorTab = 'notes' | 'polls';
+  let editorTab: EditorTab = 'notes';
+  const parked: Record<EditorTab, string | null> = { notes: null, polls: null };
+  const kindOfTab = (tab: EditorTab): DraftKind => (tab === 'polls' ? 'poll' : 'note');
+  const me = () => (deps.activePubkey() as string) || '';
+  useDraftScope(me());
+  const draftSync = composerDraftSync(SidecarCore as unknown as CoreHelpers, deps.NT);
+
+  function noteFields(): DraftFields {
+    return {
+      kind: kindOfTab(editorTab),
+      text: editorApi.getText(),
+      // A poll carries no attachments, and a note no poll.
+      media: editorTab === 'polls' ? [] : (media.slice() as DraftMedia[]),
+      poll: editorTab === 'polls' ? (pollDraft as PollDraft | null) || null : null
+    };
+  }
+
+  const recipeHasContent = () =>
+    !!(recipeForm.name.trim() || recipeForm.cover || recipeForm.summary.trim() || recipeForm.ingredients.length ||
+      recipeForm.directions.length || recipeForm.notes.trim());
+  const articleHasContent = () =>
+    !!(articleForm.title.trim() || articleForm.cover || articleForm.body.trim() || articleForm.summary.trim());
+  const currentTabHasContent = () =>
+    currentTab === 'recipes'
+      ? recipeHasContent()
+      : currentTab === 'reads'
+        ? articleHasContent()
+        : draftHasContent(noteFields());
+
+  // Close-toast state: remember whether a close is the post/mine path, and
+  // whether another tab's draft was edited and parked during this session.
+  let closedByPost = false;
+  let tabDirty = false;
+  let parkedDirtyHasContent = false;
+  let parkedSaveFailed = false;
+  // Compact dock strip tracks which media objects have already been seen so
+  // only newly attached items scale in.
+  const dockSeen = new WeakSet<object>();
+
+  function writeLocal(key: string, value: unknown): boolean {
+    try {
+      if (value) localStorage.setItem(key, JSON.stringify({ ...(value as object), at: Date.now() }));
+      else localStorage.removeItem(key);
+      return true;
+    } catch (_) {
+      /* storage blocked or full: the draft is still on screen */
+      return false;
+    }
+  }
+  function readLocal<T>(key: string): (T & { at: number }) | null {
+    try {
+      return JSON.parse(localStorage.getItem(key) || 'null');
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /** Write what is on screen to the device, now. Returns whether storage wrote. */
+  function saveNow(): boolean {
+    if (draftTimer) {
+      clearTimeout(draftTimer);
+      draftTimer = null;
+    }
+    const ok =
+      currentTab === 'recipes'
+        ? recipeHasContent()
+          ? writeLocal(RECIPE_DRAFT_KEY, recipeForm)
+          : tabDirty
+            ? writeLocal(RECIPE_DRAFT_KEY, null)
+            : true
+        : currentTab === 'reads'
+          ? articleHasContent()
+            ? writeLocal(ARTICLE_DRAFT_KEY, articleForm)
+            : tabDirty
+              ? writeLocal(ARTICLE_DRAFT_KEY, null)
+              : true
+          : saveEditor();
+    if (ok) {
+      // A green check, not the drafts folder: "saved" is a state, the folder
+      // is the place drafts are kept.
+      const check = ph(CheckIcon, 13);
+      check.classList.add('mono-saved-check');
+      savedEl.replaceChildren(check, document.createTextNode('Saved'));
+    } else {
+      savedEl.textContent = 'Could not save';
+    }
+    paintDraftsCount();
+    if (page.querySelector('.compose-drafts-pane')) paintDraftsPane();
+    return ok;
+  }
+
+  /** The editor's draft (a note or a poll) to the device. */
+  function saveEditor(): boolean {
+    const r = writeDraft(loadDrafts(), loadBlanks(), activeId, noteFields(), Date.now());
+    activeId = r.id;
+    return storeDrafts(r.all, r.blanks);
+  }
+
+  /** Record a dirty parked draft before leaving the current tab or draft. */
+  function parkCurrentDraft(): boolean {
+    const hadContent = currentTabHasContent();
+    const ok = saveNow();
+    if (tabDirty && hadContent) {
+      parkedDirtyHasContent = true;
+      if (!ok) parkedSaveFailed = true;
+    }
+    tabDirty = false;
+    return ok;
+  }
+
+  /** Put a draft (or nothing) in the editor, as the one being written. */
+  function loadEditor(d: ComposerDraft | null, id: string | null = d ? d.id : null) {
+    closeAltEditor(false);
+    activeId = id;
+    editorApi.setText(d ? d.text : '');
+    media.length = 0;
+    if (d && d.kind === 'note') {
+      media.push(...d.media.map((m) => ({ ...m })));
+      for (const m of media) if (m) dockSeen.add(m);
+    }
+    pollDraft = d && d.poll ? JSON.parse(JSON.stringify(d.poll)) : null;
+    tabDirty = false;
+    clearRepeatAsked();
+    renderThumbs();
+    pollEditor.paint();
+    refreshPostState();
+  }
+
+  const latestOfKind = (kind: DraftKind) => listDrafts(loadDrafts()).find((d) => d.kind === kind) || null;
+
+  /** The editor over to a tab's own draft: the one it was on, else that
+   *  kind's most recent, else a blank one. */
+  function swapEditorTo(tab: EditorTab) {
+    if (tab === editorTab) return;
+    const hadContent = draftHasContent(noteFields());
+    const ok = saveEditor();
+    if (tabDirty && hadContent) {
+      parkedDirtyHasContent = true;
+      if (!ok) parkedSaveFailed = true;
+    }
+    parked[editorTab] = activeId;
+    editorTab = tab;
+    const id = parked[tab];
+    loadEditor(id ? loadDrafts()[id] || null : latestOfKind(kindOfTab(tab)), id || undefined);
+  }
+
+  function draftSaveSoon() {
+    tabDirty = true;
+    clearRepeatAsked();
+    if (draftTimer) clearTimeout(draftTimer);
+    draftTimer = setTimeout(saveNow, 600);
+  }
+
+  /** Drafts pushed and pulled: blanks first, then what changed, then a read. */
+  function syncDrafts() {
+    return draftSync.sync().then((report) => {
+      paintDraftsCount();
+      if (page.querySelector('.compose-drafts-pane')) paintDraftsPane();
+      return report;
+    });
+  }
+
+  function localRows(): { tab: MonoTab; label: string; snippet: string; at: number }[] {
+    const rows: { tab: MonoTab; label: string; snippet: string; at: number }[] = [];
+    const recipe = readLocal<typeof recipeForm>(RECIPE_DRAFT_KEY);
+    if (recipe) rows.push({ tab: 'recipes', label: 'Recipe', snippet: recipe.name || recipe.summary || '', at: recipe.at });
+    const article = readLocal<typeof articleForm>(ARTICLE_DRAFT_KEY);
+    if (article)
+      rows.push({ tab: 'reads', label: 'Article', snippet: article.title || article.summary || article.body.slice(0, 60), at: article.at });
+    return rows;
+  }
+
+  function paintDraftsCount() {
+    const count = listDrafts(loadDrafts()).length + localRows().length;
+    draftsCountEl.textContent = count ? String(count) : '';
+  }
+
+  /** Put a saved note or poll in the editor, as the draft being written. */
+  function openDraft(d: ComposerDraft) {
+    parkCurrentDraft(); // the one on screen stays saved, as its own draft
+    const tab: EditorTab = d.kind === 'poll' ? 'polls' : 'notes';
+    if (tab !== editorTab) {
+      saveEditor();
+      parked[editorTab] = activeId;
+      editorTab = tab;
+    }
+    loadEditor(d);
+    setPane(tab);
+  }
+
+  /** A fresh note, or a fresh poll on Polls: the one on screen is kept. */
+  function startNewDraft() {
+    parkCurrentDraft();
+    const tab: EditorTab = currentTab === 'polls' ? 'polls' : 'notes';
+    swapEditorTo(tab);
+    saveEditor();
+    loadEditor(null);
+    setPane(tab);
+    savedEl.replaceChildren();
+  }
+
+  function relTime(ms: number) {
+    const s = Math.max(0, (Date.now() - ms) / 1000);
+    if (s < 60) return 'just now';
+    if (s < 3600) return `${Math.round(s / 60)}m ago`;
+    if (s < 86400) return `${Math.round(s / 3600)}h ago`;
+    return new Date(ms).toLocaleDateString();
+  }
+
+  // The list takes the writing area's place while it is open, as in
+  // Sidecar: the folder toggles it, and opening a draft, New note or Back
+  // to writing return to the editor.
+  function closeDraftsPane() {
+    page.querySelector('.compose-drafts-pane')?.remove();
+    page.querySelector('.compose-sheet')?.classList.remove('mono-drafts-open');
+    syncDockState();
+  }
+
+  function renderDraftsPane() {
+    if (page.querySelector('.compose-drafts-pane')) {
+      closeDraftsPane();
+      return;
+    }
+    paintDraftsPane();
+  }
+
+  // The row asking "Delete this draft?", by key, and until when. Kept out
+  // here because a sync landing between the two taps repaints the list,
+  // and the second tap must still find the row asking.
+  let armedDelete: { key: string; until: number } | null = null;
+
+  function paintDraftsPane() {
+    let pane = page.querySelector('.compose-drafts-pane') as HTMLElement | null;
+    if (!pane) {
+      pane = document.createElement('div');
+      pane.className = 'compose-drafts-pane mono-drafts-pane';
+      kindsEl.after(pane);
+    }
+    page.querySelector('.compose-sheet')?.classList.add('mono-drafts-open');
+    pane.replaceChildren();
+
+    const head = document.createElement('div');
+    head.className = 'mono-drafts-head';
+    const title = document.createElement('span');
+    title.className = 'mono-drafts-title';
+    title.textContent = 'Saved drafts';
+    const newBtn = document.createElement('button');
+    newBtn.type = 'button';
+    newBtn.className = 'tool-btn mono-icon-btn';
+    newBtn.append(ph(PlusIcon, 16), document.createTextNode(currentTab === 'polls' ? 'New poll' : 'New note'));
+    newBtn.addEventListener('click', () => {
+      startNewDraft();
+      closeDraftsPane();
+    });
+    const syncBtn = document.createElement('button');
+    syncBtn.type = 'button';
+    syncBtn.className = 'tool-btn mono-icon-btn';
+    syncBtn.append(ph(ArrowsClockwiseIcon, 16), document.createTextNode('Sync now'));
+    syncBtn.disabled = !me();
+    syncBtn.title = me() ? 'Send changed drafts to your relays and read theirs' : 'Sign in to sync drafts';
+    syncBtn.addEventListener('click', async () => {
+      saveNow();
+      syncBtn.disabled = true;
+      syncStatus.textContent = 'Syncing…';
+      const report = await syncDrafts();
+      syncStatus.textContent = report.failed
+        ? 'Some drafts could not reach your relays.'
+        : 'Up to date with your relays.';
+      syncBtn.disabled = false;
+    });
+    head.append(title, newBtn, syncBtn);
+    const syncStatus = document.createElement('p');
+    syncStatus.className = 'mono-drafts-status';
+    syncStatus.setAttribute('role', 'status');
+    pane.append(head, syncStatus);
+
+    const notes = listDrafts(loadDrafts());
+    const locals = localRows();
+    if (!notes.length && !locals.length) {
+      const empty = document.createElement('p');
+      empty.className = 'mono-drafts-empty';
+      empty.textContent = 'No saved drafts yet. What you write is saved as you go.';
+      pane.append(empty, backButton());
+      return;
+    }
+
+    const list = document.createElement('div');
+    list.className = 'mono-drafts-list';
+    const addHeading = (text: string) => {
+      const h = document.createElement('h3');
+      h.className = 'mono-drafts-heading';
+      h.textContent = text;
+      list.appendChild(h);
+    };
+    const row = (
+      label: string, snippet: string, at: number, state: 'synced' | 'stale' | 'pending' | 'device',
+      key: string, onOpen: () => void, onDelete: () => void, current: boolean, onRelays = false
+    ) => {
+      const item = document.createElement('div');
+      item.className = 'mono-draft' + (current ? ' is-current' : '');
+      const open = document.createElement('button');
+      open.type = 'button';
+      open.className = 'mono-draft-open';
+      const top = document.createElement('span');
+      top.className = 'mono-draft-top';
+      const kind = document.createElement('span');
+      kind.className = 'mono-draft-kind';
+      kind.textContent = current ? `${label} · writing now` : label;
+      const meta = document.createElement('span');
+      meta.className = 'mono-draft-meta';
+      const cloud =
+        // Clouds are drawn filled app-wide: the outline cloud's check is
+        // too small to read at this size.
+        state === 'synced'
+          ? ph(CloudCheckIcon, 14, 'fill')
+          : state === 'stale' || state === 'pending'
+            ? ph(CloudArrowUpIcon, 14, 'fill')
+            : ph(DeviceMobileIcon, 14);
+      cloud.classList.add('mono-draft-cloud', `is-${state}`);
+      cloud.title =
+        state === 'synced'
+          ? 'On your relays'
+          : state === 'stale'
+            ? 'Changed since you saved it to your relays'
+            : state === 'pending'
+              ? 'Goes to your relays when the composer closes'
+              : 'In this browser only';
+      cloud.setAttribute('aria-label', cloud.title);
+      meta.append(document.createTextNode(relTime(at)), cloud);
+      top.append(kind, meta);
+      const snip = document.createElement('span');
+      snip.className = 'mono-draft-snip';
+      snip.textContent = snippet.trim() || 'Pictures only';
+      open.append(top, snip);
+      const del = iconButton(TrashIcon, onRelays ? 'Delete from your relays' : 'Delete this draft');
+      del.classList.add('mono-draft-del');
+      // Two taps to delete, as Sidecar's list asks: the first turns the row
+      // into the question, the second (on the trash or the row) deletes, and
+      // it settles back on its own after a few seconds. One tap used to
+      // delete outright, relay copy and all, a slip away from opening it.
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const settle = () => {
+        clearTimeout(timer);
+        if (armedDelete?.key === key) armedDelete = null;
+        item.classList.remove('confirming');
+        kind.textContent = current ? `${label} · writing now` : label;
+        meta.hidden = false;
+        snip.textContent = snippet.trim() || 'Pictures only';
+      };
+      const ask = (ms: number) => {
+        item.classList.add('confirming');
+        kind.textContent = onRelays ? 'Delete it from your relays?' : 'Delete this draft?';
+        meta.hidden = true;
+        snip.textContent = 'Tap again to delete';
+        timer = setTimeout(settle, ms);
+      };
+      const confirming = () => item.classList.contains('confirming');
+      const remove = () => {
+        clearTimeout(timer);
+        armedDelete = null;
+        onDelete();
+      };
+      del.addEventListener('click', () => {
+        if (confirming()) return remove();
+        armedDelete = { key, until: Date.now() + 4000 };
+        ask(4000);
+      });
+      open.addEventListener('click', () => (confirming() ? remove() : onOpen()));
+      if (armedDelete?.key === key && armedDelete.until > Date.now()) ask(armedDelete.until - Date.now());
+      item.append(open, del);
+      list.appendChild(item);
+    };
+
+    const signedIn = !!me();
+    const browserNotes = notes.filter((d) => !signedIn || !d.relay);
+    const relayNotes = signedIn ? notes.filter((d) => !!d.relay) : [];
+
+    const addNoteRow = (d: ComposerDraft) => {
+      const state: 'synced' | 'stale' | 'pending' | 'device' = !signedIn
+        ? 'device'
+        : d.relay
+          ? d.relay.sum === contentSum(d)
+            ? 'synced'
+            : 'stale'
+          : hasStagedMedia(d.media)
+            ? 'device'
+            : 'pending';
+      row(
+        d.kind === 'poll' ? 'Poll' : 'Note',
+        d.text || (d.poll ? d.poll.options.filter(Boolean).join(' / ') : ''),
+        d.updatedAt,
+        state,
+        d.id,
+        () => {
+          openDraft(d);
+          closeDraftsPane();
+        },
+        () => {
+          void SidecarCore.discardStaged(d.media);
+          const r = removeDraft(loadDrafts(), loadBlanks(), d.id);
+          storeDrafts(r.all, r.blanks);
+          if (parked.notes === d.id) parked.notes = null;
+          if (parked.polls === d.id) parked.polls = null;
+          if (activeId === d.id) {
+            loadEditor(null);
+            if (currentTab === 'polls') setPane('polls'); // a fresh poll, raised
+          }
+          paintDraftsCount();
+          paintDraftsPane();
+          if (me()) void syncDrafts(); // the relay copy goes now, not at close
+        },
+        d.id === activeId,
+        signedIn && !!d.relay
+      );
+    };
+
+    if (browserNotes.length || locals.length) {
+      addHeading('In this browser');
+      for (const d of browserNotes) addNoteRow(d);
+      for (const l of locals) {
+        row(
+          l.label,
+          l.snippet,
+          l.at,
+          'device',
+          `local:${l.tab}`,
+          () => {
+            if (l.tab === 'recipes') {
+              const saved = readLocal<typeof recipeForm>(RECIPE_DRAFT_KEY);
+              if (saved) Object.assign(recipeForm, saved);
+            } else if (l.tab === 'reads') {
+              const saved = readLocal<typeof articleForm>(ARTICLE_DRAFT_KEY);
+              if (saved) Object.assign(articleForm, saved);
+            }
+            setPane(l.tab);
+            closeDraftsPane();
+          },
+          () => {
+            writeLocal(l.tab === 'recipes' ? RECIPE_DRAFT_KEY : ARTICLE_DRAFT_KEY, null);
+            paintDraftsCount();
+            paintDraftsPane();
+          },
+          false
+        );
+      }
+    }
+    if (relayNotes.length) {
+      addHeading('On your relays');
+      for (const d of relayNotes) addNoteRow(d);
+    }
+    pane.append(list, backButton());
+  }
+
+  function backButton() {
+    const back = document.createElement('button');
+    back.type = 'button';
+    back.className = 'tool-btn mono-icon-btn mono-drafts-back';
+    back.append(ph(PencilSimpleIcon, 16), document.createTextNode('Back to writing'));
+    back.addEventListener('click', () => {
+      closeDraftsPane();
+      editorApi.focus();
+    });
+    return back;
+  }
+
+  /** The note and poll draft from before drafts had ids, and the recipe or
+   *  article that shared its one slot, moved to where they live now. */
+  function migrateLegacyDraft() {
+    const old = readLocal<{ text?: string; media?: DraftMedia[]; poll?: PollDraft; recipe?: unknown; article?: unknown }>(
+      LEGACY_DRAFT_KEY
+    );
+    if (!old) return;
+    if (old.recipe) writeLocal(RECIPE_DRAFT_KEY, old.recipe);
+    else if (old.article) writeLocal(ARTICLE_DRAFT_KEY, old.article);
+    else {
+      const r = writeDraft(loadDrafts(), loadBlanks(), null, {
+        kind: old.poll ? 'poll' : 'note', text: old.text || '', media: old.media || [], poll: old.poll || null
+      }, old.at || Date.now());
+      storeDrafts(r.all, r.blanks);
+    }
+    try {
+      localStorage.removeItem(LEGACY_DRAFT_KEY);
+      localStorage.removeItem(MONO_DRAFTS_LIST_KEY);
+    } catch (_) {}
+  }
+
+  /** On open: the most recent note or poll draft back in the editor, and
+   *  the recipe and article drafts back in their forms. */
+  function restoreSavedDraft() {
+    migrateLegacyDraft();
+    const recipe = readLocal<typeof recipeForm>(RECIPE_DRAFT_KEY);
+    if (recipe) Object.assign(recipeForm, recipe);
+    const article = readLocal<typeof articleForm>(ARTICLE_DRAFT_KEY);
+    if (article) Object.assign(articleForm, article);
+    // The tab it opens on gets its own most recent draft: Post opens the
+    // latest note, never a poll left on Polls.
+    editorTab = currentTab === 'polls' ? 'polls' : 'notes';
+    const latest = latestOfKind(kindOfTab(editorTab));
+    activeId = latest ? latest.id : null;
+    if (latest) {
+      editorApi.setText(latest.text);
+      if (latest.kind === 'note') media.push(...latest.media.map((m) => ({ ...m })));
+      pollDraft = latest.poll ? JSON.parse(JSON.stringify(latest.poll)) : null;
+    }
+    renderThumbs();
+    refreshPostState();
+  }
+
+  // ── media strip ───────────────────────────────────────────────
+  // Sidecar's strip (compose.js renderThumbs), on this app's icons: each
+  // thumb wears the ALT chip (top left), the Memeify pill (bottom left on
+  // staged pictures), the remove disc (top right) and, with more than one
+  // picture, steppers and drag to reorder. The order on the strip is the
+  // order the URLs are appended to the note.
+  let altRow: (HTMLElement & { flushPending?: () => void }) | null = null;
+  let altIndex = -1; // the slot the open row edits, so its own chip shuts it
+
+  async function uploadPictureNow(m: DraftMedia) {
+    errEl.textContent = '';
+    try {
+      await composer.uploadStagedNow(m, me());
+      if (m.url) delete m.sourceUrl;
+    } catch (e) {
+      errEl.replaceChildren(...SidecarCore.uploadErrorParts(e));
+      showToast('error', (e as Error)?.message || 'Could not upload the picture.');
+      throw e;
+    } finally {
+      saveNow();
+    }
+    paintCount();
+    renderThumbs();
+    refreshPostState();
+  }
+
+  // Remote URL slots currently downloading bytes before opening Memeify.
+  const fetchingRemoteMeme = new Set<DraftMedia>();
+
+  async function openMemeifyFor(i: number) {
+    const m = media[i];
+    if (!m || !SidecarMemeify) return;
+    const staged = SidecarCore.isMemeableSlot(m);
+    const remote = !staged && isRemoteMemeableSlot(m);
+    if (!staged && !remote) return;
+    if (staged && SidecarCore.isStagedUploading(m.localId)) return;
+    if (remote && fetchingRemoteMeme.has(m)) return;
+    closeAltEditor();
+
+    let openData: Record<string, unknown>;
+    let fetchedRemote: Awaited<ReturnType<typeof fetchRemoteImageForMemeify>> | null = null;
+    if (staged) {
+      const data = await SidecarCore.readStagedMeme(m);
+      if (!data) {
+        showToast('error', 'This picture is no longer saved in this browser. Remove it, or add it again.');
+        renderThumbs();
+        return;
+      }
+      openData = data;
+    } else {
+      fetchingRemoteMeme.add(m);
+      renderThumbs();
+      try {
+        fetchedRemote = await fetchRemoteImageForMemeify(m.url!);
+      } catch (e) {
+        showToast('error', (e as Error)?.message || 'Could not load this image for editing.');
+        return;
+      } finally {
+        fetchingRemoteMeme.delete(m);
+        renderThumbs();
+      }
+      // Guard against the slot being removed or swapped while downloading.
+      if (media.indexOf(m) < 0) return;
+      openData = {
+        blob: fetchedRemote.blob,
+        mime: fetchedRemote.mime,
+        name: fetchedRemote.name,
+        meme: null
+      };
+    }
+
+    // Memeify appends div.modal-overlay.meme-overlay directly to document.body.
+    // Stamp data-theme="zapcooking" before first paint so zapcooking-theme.css
+    // tokens apply inside @scope (.mono-root, .meme-overlay), and suspend the
+    // parent modal's Escape/Tab trap while Memeify is open above it.
+    const stampOverlay = (node: Node) => {
+      if (node instanceof HTMLElement && node.classList.contains('meme-overlay')) {
+        node.setAttribute('data-theme', 'zapcooking');
+      }
+    };
+    const observer = new MutationObserver((mutations) => {
+      for (const mut of mutations) mut.addedNodes.forEach(stampOverlay);
+    });
+    observer.observe(document.body, { childList: true });
+    opts.onModalSuspend?.(true);
+    try {
+      await SidecarMemeify.open({
+        ...openData,
+        onApply: async (rendered: unknown) => {
+          if (staged) {
+            await SidecarCore.saveStagedMeme(m, rendered);
+          } else if (fetchedRemote) {
+            // Lazy rehost: only stage/rehost the remote image once the user
+            // actually applies edits. Cancel leaves the original URL untouched.
+            const idx = media.indexOf(m);
+            if (idx < 0) return;
+            const nextSlot = await composer.stageMedia(fetchedRemote.file, me());
+            if (SidecarCore.isStagedSlot(nextSlot)) {
+              await SidecarCore.saveStagedMeme(nextSlot, rendered);
+              if (m.alt) nextSlot.alt = m.alt;
+              nextSlot.sourceUrl = m.url;
+              media[idx] = nextSlot;
+            } else {
+              // IndexedDB unavailable: upload the rendered meme directly so
+              // the edited image (not the unedited original) is what lands.
+              const r = rendered as { blob: Blob; mime?: string; name?: string };
+              const renderedMime = r.mime || r.blob.type || fetchedRemote.mime;
+              const renderedFile = new File([r.blob], r.name || fetchedRemote.name, {
+                type: renderedMime
+              });
+              const info: Record<string, unknown> = {};
+              const uploadedUrl = await composer.uploadMedia(renderedFile, me(), { info });
+              media[idx] = {
+                url: uploadedUrl,
+                isVideo: false,
+                ...info,
+                ...(m.alt ? { alt: m.alt } : {})
+              };
+            }
+          }
+          draftSaveSoon();
+          paintCount();
+          renderThumbs();
+          refreshPostState();
+        },
+        onReset: async () => {
+          if (!staged) return;
+          if (m.sourceUrl) {
+            // Reverting a rehosted remote image returns it to its original URL
+            // and frees the local IndexedDB blob so nothing is needlessly re-uploaded.
+            const idx = media.indexOf(m);
+            await SidecarCore.discardStaged([m]);
+            if (idx >= 0) {
+              media[idx] = {
+                url: m.sourceUrl,
+                isVideo: false,
+                ...(m.alt ? { alt: m.alt } : {})
+              };
+            }
+          } else {
+            await SidecarCore.clearStagedMeme(m);
+          }
+          draftSaveSoon();
+          paintCount();
+          renderThumbs();
+          refreshPostState();
+        }
+      });
+    } catch (e) {
+      showToast('error', (e as Error)?.message || 'Could not decode the image.');
+    } finally {
+      observer.disconnect();
+      opts.onModalSuspend?.(false);
+    }
+  }
+
+  function decorateRemoteMemeRows(container: HTMLElement | null) {
+    if (!container || !SidecarMemeify) return;
+    const rows = container.querySelectorAll<HTMLElement>('.compose-media-row:not(.is-staged)');
+    for (const rowEl of rows) {
+      const urlText = rowEl.querySelector('.compose-media-url')?.textContent || '';
+      const slot = media.find((x) => x && x.url === urlText && isRemoteMemeableSlot(x));
+      if (!slot) continue;
+      const busy = fetchingRemoteMeme.has(slot);
+      let btn = rowEl.querySelector<HTMLButtonElement>('.compose-media-meme');
+      if (!btn) {
+        const copyBtn = rowEl.querySelector('.compose-media-copy');
+        btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'compose-media-meme';
+        btn.title = 'Memeify';
+        btn.setAttribute('aria-label', 'Memeify');
+        btn.append(SidecarCore.icon('type'));
+        btn.addEventListener('click', () => {
+          if (btn!.disabled) return;
+          const idx = media.findIndex((x) => x && x.url === urlText && isRemoteMemeableSlot(x));
+          if (idx >= 0) void openMemeifyFor(idx);
+        });
+        if (copyBtn) copyBtn.before(btn);
+        else rowEl.append(btn);
+      }
+      btn.classList.toggle('is-loading', busy);
+      btn.disabled = busy;
+      if (busy) btn.setAttribute('aria-busy', 'true');
+      else btn.removeAttribute('aria-busy');
+    }
+  }
+
+  const mediaDrawer = SidecarCore.buildMediaDrawer(() => media, {
+    getText: () => editorApi.getText(),
+    onUploadNow: uploadPictureNow,
+    onMemeify: (slot) => {
+      const idx = media.indexOf(slot);
+      if (idx >= 0) void openMemeifyFor(idx);
+    },
+    onMoveQuote: () => {
+      const { head, quotes } = SidecarCore.takeTrailingQuote(editorApi.getText(), media);
+      if (!quotes.length) return;
+      editorApi.setText(head);
+      editorApi.sync();
+      media.push(...quotes);
+      draftSaveSoon();
+      paintCount();
+      renderThumbs();
+      refreshPostState();
+    }
+  });
+  const syncMediaDrawer = () => {
+    mediaDrawer.sync();
+    decorateRemoteMemeRows(mediaDrawer.drawer);
+  };
+  thumbsEl.after(mediaDrawer.wrap);
+
+  function closeAltEditor(flush = true) {
+    if (altRow) {
+      // The tail of the description rides along, unless the slot is gone
+      // or moved: flushing into a spliced array would write one image's
+      // words onto another.
+      if (flush && altRow.flushPending) altRow.flushPending();
+      altRow.remove();
+      altRow = null;
+    }
+    altIndex = -1;
+  }
+
+  function openAltEditor(i: number) {
+    const m = media[i];
+    if (!m || (!m.url && !SidecarCore.isStagedSlot(m))) return;
+    if (altRow && altIndex === i) {
+      closeAltEditor();
+      return;
+    }
+    closeAltEditor();
+    altIndex = i;
+    const saveAltInto = (slot: number, value: string) => {
+      const cur = media[slot];
+      if (!cur) return;
+      // Normalized here and again at publish (imetaTagsForMedia), since a
+      // draft can publish without this row ever being opened.
+      const cleaned = SidecarCore.capAltText(SidecarCore.normalizeAltBreaks(value));
+      if (cleaned) cur.alt = cleaned;
+      else delete cur.alt;
+      draftSaveSoon();
+      renderThumbs();
+    };
+    altRow = SidecarCore.buildAltEditorRow({
+      url: m.url,
+      localId: m.localId,
+      isVideo: !!m.isVideo,
+      alt: m.alt,
+      count: 1, // the row edits one picture: "Save description"
+      onChange: (value) => saveAltInto(i, value),
+      onSave: (value) => {
+        closeAltEditor();
+        saveAltInto(i, value);
+      }
+    });
+    mediaDrawer.wrap.after(altRow);
+    (altRow.querySelector('textarea') as HTMLTextAreaElement | null)?.focus();
+  }
+
+  /** The strip's own little buttons, on phosphor glyphs. */
+  function thumbButton(cls: string, title: string, Icon: ComponentType, onclick: () => void) {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = cls;
+    b.title = title;
+    b.setAttribute('aria-label', title);
+    b.append(ph(Icon, 13));
+    b.addEventListener('click', onclick);
+    return b;
+  }
+
+  function reorder(next: DraftMedia[]) {
+    closeAltEditor(); // flush first: the row's slot is about to change places
+    SidecarCore.replaceMedia(media, next);
+    draftSaveSoon();
+    renderThumbs();
+  }
+
+  function renderThumbs() {
+    // A slot the open row was editing may be gone (a draft swapped in, a
+    // post sent): close it without writing anywhere.
+    if (altIndex >= 0 && !media[altIndex]?.url && !SidecarCore.isStagedSlot(media[altIndex])) {
+      closeAltEditor(false);
+    }
+    thumbsEl.innerHTML = '';
+    const pics = SidecarCore.pictureCount(media);
+    let dragFrom = -1;
+    // A PASTED QUOTE IS A BLOCK IN THE STRIP, shown as the note it quotes,
+    // in the strip's order: it posts where it sits, above or below the
+    // pictures. Beside one, the pictures are a block too, with a label and
+    // an arrow of their own (Sidecar's strip, from the same builders).
+    const qi = media.findIndex((m) => m && m.quote);
+    const firstPicture = media.findIndex((m) => m && !m.quote);
+    const lastPicture = media.findLastIndex((m) => m && !m.quote);
+    const moveQuote = (at: number, dir: number) => {
+      closeAltEditor(); // flush first: the row's slot is about to change places
+      reorder(SidecarCore.moveQuoteEntry(media, at, dir));
+    };
+    const picturesGroup =
+      qi >= 0 && pics > 0
+        ? SidecarCore.buildAttachmentsLabel(pics, {
+            items: media.filter((x) => x && !x.quote),
+            onUploadNow: uploadPictureNow,
+            onMemeify: (slot) => {
+              const idx = media.indexOf(slot);
+              if (idx >= 0) void openMemeifyFor(idx);
+            },
+            canUp: qi === 0,
+            canDown: qi > 0,
+            onUp: () => moveQuote(qi, 1),
+            onDown: () => moveQuote(qi, -1)
+          })
+        : null;
+    media.forEach((m, i) => {
+      const ref = m && m.quote;
+      if (ref) {
+        thumbsEl.append(
+          composer.buildQuoteBlock(ref, {
+            canUp: i > 0,
+            canDown: i < media.length - 1,
+            onUp: () => moveQuote(i, -1),
+            onDown: () => moveQuote(i, 1),
+            onRemove: () => {
+              media.splice(i, 1);
+              closeAltEditor(false);
+              draftSaveSoon();
+              renderThumbs();
+              refreshPostState();
+              paintCount();
+            }
+          })
+        );
+        return;
+      }
+      if (!m || (!m.url && !SidecarCore.isStagedSlot(m))) return;
+      if (picturesGroup && i === firstPicture) thumbsEl.append(picturesGroup.label);
+      const cell = document.createElement('div');
+      cell.className = 'compose-thumb';
+      const shown = document.createElement(m.isVideo ? 'video' : 'img') as HTMLImageElement | HTMLVideoElement;
+      if (m.isVideo) {
+        (shown as HTMLVideoElement).preload = 'metadata';
+        (shown as HTMLVideoElement).muted = true;
+      } else {
+        // Media hosts that check the referrer answer some origins with 403.
+        (shown as HTMLImageElement).referrerPolicy = 'no-referrer';
+        (shown as HTMLImageElement).alt = m.alt || '';
+      }
+      if (!SidecarCore.fillStagedThumb(shown as HTMLImageElement, cell, m)) {
+        shown.src = m.url!;
+        shown.addEventListener('error', () => cell.classList.add('is-broken'));
+      } else {
+        shown.addEventListener('error', () => SidecarCore.markStagedMissing(cell));
+      }
+      shown.draggable = false;
+      cell.append(shown);
+      if (m.isVideo && m.url) {
+        cell.append(SidecarCore.videoThumbCover(m.url));
+        SidecarCore.primeVideoThumb(shown as HTMLVideoElement, cell);
+      }
+
+      cell.draggable = pics > 1;
+      cell.addEventListener('dragstart', (e) => {
+        dragFrom = i;
+        cell.classList.add('dragging');
+        if (e.dataTransfer) {
+          e.dataTransfer.effectAllowed = 'move';
+          try { e.dataTransfer.setData('text/plain', String(i)); } catch { /* some browsers refuse */ }
+        }
+      });
+      cell.addEventListener('dragover', (e) => {
+        if (dragFrom === -1 || dragFrom === i) return;
+        e.preventDefault();
+        if (e.dataTransfer) e.dataTransfer.dropEffect = 'move';
+        cell.classList.add('drop-target');
+      });
+      cell.addEventListener('dragleave', () => cell.classList.remove('drop-target'));
+      cell.addEventListener('drop', (e) => {
+        e.preventDefault();
+        cell.classList.remove('drop-target');
+        if (dragFrom === -1 || dragFrom === i) return;
+        const from = dragFrom;
+        dragFrom = -1;
+        reorder(SidecarCore.movePicture(media, from, i));
+      });
+      cell.addEventListener('dragend', () => {
+        dragFrom = -1;
+        cell.classList.remove('dragging');
+        thumbsEl.querySelectorAll('.drop-target').forEach((t) => t.classList.remove('drop-target'));
+      });
+
+      // + ALT until described, a check and ALT once it is: the badge both
+      // apps use, on this app's glyphs.
+      const alt = document.createElement('button');
+      alt.type = 'button';
+      alt.className = 'compose-thumb-alt' + (m.alt ? ' has-alt' : '') + (altIndex === i ? ' is-open' : '');
+      alt.title = m.alt
+        ? m.isVideo ? 'Edit the video description' : 'Edit the image description'
+        : 'Add a description';
+      alt.append(ph(m.alt ? CheckIcon : PlusIcon, 10, 'bold'), document.createTextNode('ALT'));
+      alt.addEventListener('click', () => openAltEditor(i));
+      cell.append(alt);
+
+      if ((SidecarCore.isMemeableSlot(m) || isRemoteMemeableSlot(m)) && SidecarMemeify) {
+        const busy = fetchingRemoteMeme.has(m);
+        const memeLabel = m.memed ? 'Edit meme text' : 'Memeify';
+        const memeBtn = document.createElement('button');
+        memeBtn.type = 'button';
+        memeBtn.className =
+          'compose-thumb-meme' + (m.memed ? ' has-meme' : '') + (busy ? ' is-loading' : '');
+        memeBtn.title = busy ? 'Loading image…' : memeLabel;
+        memeBtn.setAttribute('aria-label', memeLabel);
+        if (busy) {
+          memeBtn.disabled = true;
+          memeBtn.setAttribute('aria-busy', 'true');
+        }
+        const sep = document.createElement('span');
+        sep.className = 'compose-thumb-meme-sep';
+        sep.setAttribute('aria-hidden', 'true');
+        memeBtn.append(SidecarCore.icon('type'), sep, SidecarCore.icon('crop'));
+        memeBtn.addEventListener('click', () => void openMemeifyFor(i));
+        cell.append(memeBtn);
+      }
+
+      // Drag never fires on touch, and a keyboard has none: the steppers
+      // are the reorder both can reach. The ends hide theirs.
+      if (pics > 1) {
+        if (SidecarCore.canMovePicture(media, i, -1))
+          cell.append(thumbButton('compose-thumb-move left', 'Move earlier', ArrowLeftIcon, () =>
+            reorder(SidecarCore.movePicture(media, i, i - 1))));
+        if (SidecarCore.canMovePicture(media, i, 1))
+          cell.append(thumbButton('compose-thumb-move right', 'Move later', ArrowRightIcon, () =>
+            reorder(SidecarCore.movePicture(media, i, i + 1))));
+      }
+      cell.append(thumbButton('compose-thumb-x', 'Remove', TrashIcon, () => {
+        const [gone] = media.splice(i, 1);
+        if (gone) void SidecarCore.discardStaged([gone]);
+        closeAltEditor(false); // the row edits a slot that no longer exists
+        draftSaveSoon();
+        renderThumbs();
+        refreshPostState();
+        paintCount();
+      }));
+      thumbsEl.appendChild(cell);
+      if (picturesGroup && i === lastPicture) {
+        decorateRemoteMemeRows(picturesGroup.list);
+        thumbsEl.append(picturesGroup.list);
+      }
+    });
+    syncMediaDrawer();
+    // The open row follows the drawer it belongs under, but is only moved when
+    // it is out of place: moving a node blurs it, and the autosave repaints the
+    // strip mid-sentence.
+    if (altRow && mediaDrawer.wrap.nextElementSibling !== altRow) mediaDrawer.wrap.after(altRow);
+    paintDockStrip();
+  }
+
+  /** Compact 44px strip inside the sticky footer when the full strip is below view. */
+  function paintDockStrip() {
+    syncDockState();
+    dockStripEl.replaceChildren();
+    const stripShowing = footEl.classList.contains('has-dock-strip');
+    for (const m of media) {
+      if (!m || (!m.quote && !m.url && !SidecarCore.isStagedSlot(m))) continue;
+      const tile = document.createElement('span');
+      tile.className = 'mono-dock-tile' + (m.quote ? ' is-quote' : '');
+      if (m.quote) {
+        tile.textContent = '\u201C';
+      } else if (m.isVideo) {
+        tile.append(SidecarCore.videoThumbCover(m.url || ''));
+      } else {
+        const img = document.createElement('img');
+        img.referrerPolicy = 'no-referrer';
+        img.alt = '';
+        img.draggable = false;
+        if (!SidecarCore.fillStagedThumb(img, null, m) && m.url) img.src = m.url;
+        tile.append(img);
+      }
+      if (stripShowing && !dockSeen.has(m)) tile.classList.add('is-new');
+      dockSeen.add(m);
+      tile.addEventListener('click', () => {
+        const reduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+        thumbsEl.scrollIntoView({ block: 'center', behavior: reduced ? 'auto' : 'smooth' });
+      });
+      dockStripEl.append(tile);
+    }
+  }
+
+  // The strip's placeholders while video files go up: one striped cell per
+  // file, so the space the attachment will take is held from the first moment.
+  function uploadingCell(file: File) {
+    const cell = document.createElement('div');
+    cell.className = 'compose-thumb mono-thumb-uploading';
+    cell.setAttribute('aria-label', `Uploading ${file.name || 'a file'}`);
+    if (file.type.startsWith('image/')) {
+      const im = document.createElement('img');
+      const objectUrl = URL.createObjectURL(file);
+      im.src = objectUrl;
+      im.alt = '';
+      im.addEventListener('load', () => URL.revokeObjectURL(objectUrl), { once: true });
+      im.addEventListener('error', () => URL.revokeObjectURL(objectUrl), { once: true });
+      cell.append(im);
+    }
+    const label = document.createElement('span');
+    label.className = 'mono-thumb-uploading-label';
+    label.textContent = 'Uploading\u2026';
+    cell.append(label);
+    return cell;
+  }
+
+  async function uploadFiles(files: File[], { pasted = false } = {}) {
+    const pubkey = deps.activePubkey() as string;
+    errEl.textContent = '';
+    let added = 0;
+    try {
+      for (const file of files) {
+        // Pictures are prepared and kept in this browser until Post (stageMedia),
+        // so one removed, edited in Memeify, or never posted leaves nothing on Blossom.
+        if (file.type.startsWith('image/')) {
+          SidecarCore.addMedia(media, await composer.stageMedia(file, pubkey, { pasted }));
+          added++;
+          renderThumbs();
+          refreshPostState();
+          paintCount();
+          continue;
+        }
+        // Videos still upload immediately with the striped Media button and placeholder.
+        uploadsInFlight++;
+        segs.camera.classList.add('is-uploading');
+        segs.camera.disabled = true;
+        const placeholder = uploadingCell(file);
+        thumbsEl.append(placeholder);
+        refreshPostState();
+        try {
+          const info: Record<string, unknown> = {};
+          const [url, meta] = await Promise.all([
+            composer.uploadMedia(file, pubkey, { pasted, info }),
+            SidecarCore.readVideoMeta(file)
+          ]);
+          placeholder.remove();
+          SidecarCore.addMedia(media, { url, isVideo: file.type.startsWith('video/'), ...info, ...meta });
+          added++;
+          renderThumbs();
+        } finally {
+          placeholder.remove();
+          uploadsInFlight--;
+          if (!uploadsInFlight) {
+            segs.camera.classList.remove('is-uploading');
+            segs.camera.disabled = false;
+          }
+        }
+      }
+    } catch (e) {
+      errEl.replaceChildren(...SidecarCore.uploadErrorParts(e));
+      showToast('error', (e as Error)?.message || 'Could not attach that file.');
+    } finally {
+      if (added > 0) draftSaveSoon();
+      renderThumbs();
+      refreshPostState();
+      paintCount();
+    }
+  }
+
+  // ── relays: the toggle in the bottom row ─────────────────────
+  function positionRelayPopover() {
+    if (relayPopover.hidden) return;
+    const sheetRect = sheetEl.getBoundingClientRect();
+    const btnRect = segs.relays.getBoundingClientRect();
+    const popWidth = relayPopover.offsetWidth || 240;
+    const bottom = Math.max(8, sheetRect.bottom - btnRect.top + 10);
+    const btnCenterX = btnRect.left - sheetRect.left + btnRect.width / 2;
+    const maxLeft = Math.max(12, sheetRect.width - popWidth - 12);
+    const left = Math.min(Math.max(12, btnCenterX - popWidth / 2), maxLeft);
+    const caretX = Math.min(Math.max(16, btnCenterX - left), Math.max(16, popWidth - 16));
+    relayPopover.style.bottom = `${Math.round(bottom)}px`;
+    relayPopover.style.left = `${Math.round(left)}px`;
+    relayPopover.style.right = 'auto';
+    relayPopover.style.setProperty('--caret-x', `${Math.round(caretX)}px`);
+  }
+
+  function closeRelayPopover(restoreFocus = false) {
+    if (relayPopover.hidden) return;
+    relayPopover.hidden = true;
+    segs.relays.classList.remove('on');
+    segs.relays.setAttribute('aria-expanded', 'false');
+    if (restoreFocus) segs.relays.focus();
+  }
+
+  function renderRelayPopover() {
+    closeMoreOptions();
+    relayPopover.replaceChildren();
+    relayPopover.hidden = false;
+
+    const head = document.createElement('div');
+    head.className = 'mono-relay-head';
+    const title = document.createElement('span');
+    title.className = 'mono-relay-title';
+    title.textContent = 'Post to';
+    const closeBtnEl = document.createElement('button');
+    closeBtnEl.type = 'button';
+    closeBtnEl.className = 'mono-relay-close';
+    closeBtnEl.title = 'Close';
+    closeBtnEl.setAttribute('aria-label', 'Close relay selector');
+    closeBtnEl.append(ph(XIcon, 14, 'bold'));
+    closeBtnEl.addEventListener('click', () => closeRelayPopover(true));
+    head.append(title, closeBtnEl);
+    relayPopover.appendChild(head);
+
+    const list = document.createElement('div');
+    list.className = 'mono-relay-list';
+    if (!allRelays.length) {
+      const empty = document.createElement('div');
+      empty.className = 'mono-relay-empty';
+      empty.textContent = 'No relays configured.';
+      list.appendChild(empty);
+    } else {
+      for (const url of allRelays) {
+        const label = document.createElement('label');
+        label.className = 'mono-relay-item';
+        const box = document.createElement('input');
+        box.type = 'checkbox';
+        box.checked = chosenRelays.has(url);
+        box.onchange = () => {
+          if (box.checked) chosenRelays.add(url);
+          else chosenRelays.delete(url);
+        };
+        label.append(box, document.createTextNode(url));
+        list.appendChild(label);
+      }
+    }
+    relayPopover.appendChild(list);
+
+    segs.relays.classList.add('on');
+    segs.relays.setAttribute('aria-expanded', 'true');
+    positionRelayPopover();
+    requestAnimationFrame(positionRelayPopover);
+  }
+
+  // ── publish: countdown bar → sign → relays ───────────────────
+  const signAuth = (template: Record<string, unknown>) =>
+    deps.call({
+      type: 'SIDECAR_OWNER_SIGN',
+      event: template,
+      expectedPubkey: deps.activePubkey()
+    });
+
+  function doPublish(signed: SidecarEvent) {
+    const NT = deps.NT as { utils: { normalizeURL: (u: string) => string } };
+    const relays = chosenRelays.size ? [...chosenRelays] : allRelays;
+    return SidecarCore.publishToRelays({
+      pool: composerPool(live),
+      relays,
+      signed,
+      params: { onauth: signAuth },
+      normalize: (u: string) => NT.utils.normalizeURL(u)
+    });
+  }
+
+  // The send countdown is the old composer's: the Post button becomes a
+  // wide bar that fills as it counts ("Post now (Ns)" — press it to skip
+  // the wait), a round Cancel button beside it. Its on/off and length are the same
+  // timerSettings the old composer kept, so the choice carries over.
+  // Nothing is signed until the count runs out: a canceled post never
+  // reaches the signer.
+  let countdownRaf: number | null = null;
+  let checkingPost = false;
+  let pendingFingerprint = '';
+
+  function setDevReplyHint(msg: string, isErr = false) {
+    if (!devReplyHintEl) return;
+    devReplyHintEl.textContent = msg;
+    devReplyHintEl.classList.toggle('is-err', isErr);
+  }
+
+  function clearReplyTarget() {
+    replyTo = null;
+    errEl.textContent = '';
+    clearRepeatAsked();
+    paintReplySlot();
+    postLabel.textContent = postLabelText();
+    refreshPostState();
+  }
+
+  async function loadDevReply() {
+    if (devReplyLoading || posting || !devReplyInput) return;
+    const raw = devReplyInput.value.trim();
+    if (!raw) {
+      setDevReplyHint('Paste a kind 1 note ID.');
+      return;
+    }
+    const ref = SidecarCore.parseEventRef(raw, deps.NT);
+    if (!ref || ref.address || !ref.id) {
+      setDevReplyHint('Use a note1…, nevent1… or 64-char hex ID.', true);
+      return;
+    }
+    devReplyLoading = true;
+    if (devReplyBtn) devReplyBtn.disabled = true;
+    setDevReplyHint('Looking for the note…');
+    try {
+      const poolQuery = deps.poolQuerySync as (
+        relays: string[],
+        filter: Record<string, unknown>
+      ) => Promise<Record<string, unknown>[]>;
+      const ev = await SidecarCore.fetchEventRef(ref, {
+        ownRelays: () => getCurrentRelays(),
+        outboxOf: (pk) => getOutboxRelays(pk).catch(() => []),
+        get: async (relays, filter) => {
+          const evs = await poolQuery(relays, filter);
+          return evs[0] ?? null;
+        }
+      });
+      if (!ev) {
+        setDevReplyHint('Note not found on relays.', true);
+        return;
+      }
+      if (ev.kind !== 1) {
+        setDevReplyHint(`Kind ${ev.kind} not supported — kind 1 only.`, true);
+        return;
+      }
+      replyTo = {
+        id: ev.id,
+        pubkey: ev.pubkey,
+        kind: ev.kind,
+        tags: Array.isArray(ev.tags) ? ev.tags : [],
+        content: ev.content || '',
+        created_at: ev.created_at
+      };
+      errEl.textContent = '';
+      clearRepeatAsked();
+      paintReplySlot();
+      postLabel.textContent = postLabelText();
+      refreshPostState();
+      editorApi.focus();
+    } catch (e) {
+      setDevReplyHint(String((e as Error)?.message || 'Could not load that note.'), true);
+    } finally {
+      devReplyLoading = false;
+      if (devReplyBtn) devReplyBtn.disabled = false;
+    }
+  }
+
+  function paintReplySlot() {
+    if (!opts.devReplyTo || currentTab !== 'notes') {
+      replySlot.hidden = true;
+      replySlot.replaceChildren();
+      devReplyInput = null;
+      devReplyBtn = null;
+      devReplyHintEl = null;
+      return;
+    }
+    replySlot.hidden = false;
+    replySlot.replaceChildren();
+    devReplyInput = null;
+    devReplyBtn = null;
+    devReplyHintEl = null;
+
+    if (replyTo) {
+      const target = replyTo;
+      const card = document.createElement('div');
+      card.className = 'reply-target is-open mono-reply-target';
+
+      const labelRow = document.createElement('div');
+      labelRow.className = 'reply-target-label';
+      const labelText = document.createElement('span');
+      labelText.textContent = 'Replying to';
+      const kindBadge = document.createElement('span');
+      kindBadge.className = 'reply-target-kind';
+      kindBadge.textContent = 'Kind 1';
+      const clearBtn = document.createElement('button');
+      clearBtn.type = 'button';
+      clearBtn.className = 'mono-reply-clear';
+      clearBtn.textContent = 'Clear';
+      clearBtn.setAttribute('aria-label', 'Clear reply target');
+      clearBtn.addEventListener('click', clearReplyTarget);
+      labelRow.append(labelText, kindBadge, clearBtn);
+
+      const who = document.createElement('div');
+      who.className = 'reply-target-who';
+      const av = document.createElement('span');
+      av.className = 'avatar reply-target-av';
+      const nameEl = document.createElement('span');
+      nameEl.className = 'reply-target-name';
+
+      const cached = (deps.cachedProfile as (pk: string) => { name?: string; picture?: string } | null)(target.pubkey);
+      const shortPk = target.pubkey ? `${target.pubkey.slice(0, 8)}…${target.pubkey.slice(-4)}` : 'Unknown';
+      applyAvatar(av, cached || undefined);
+      nameEl.textContent = cached?.name || shortPk;
+      who.append(av, nameEl);
+
+      const fetchProfile = deps.fetchPreviewProfile as (
+        pk: string
+      ) => Promise<{ name?: string; picture?: string } | null>;
+      if (target.pubkey && fetchProfile) {
+        void fetchProfile(target.pubkey)
+          .then((profile) => {
+            if (!who.isConnected || !profile) return;
+            applyAvatar(av, profile);
+            if (profile.name) nameEl.textContent = profile.name;
+          })
+          .catch(() => {});
+      }
+
+      const body = document.createElement('div');
+      body.className = 'reply-target-body';
+      const renderNoteText = (composer as unknown as {
+        renderNoteText?: (el: HTMLElement, text: string, cap?: number) => void;
+      }).renderNoteText;
+      if (typeof renderNoteText === 'function') {
+        renderNoteText(body, target.content || '', Infinity);
+      } else {
+        body.textContent = target.content || '';
+      }
+      SidecarCore.makeMediaExpandable(card, body);
+
+      card.append(labelRow, who, body);
+      replySlot.appendChild(card);
+      return;
+    }
+
+    const wrap = document.createElement('div');
+    wrap.className = 'mono-dev-reply' + (devReplyExpanded ? ' is-open' : '');
+
+    const toggleBtn = document.createElement('button');
+    toggleBtn.type = 'button';
+    toggleBtn.className = 'mono-dev-reply-toggle';
+    toggleBtn.setAttribute('data-mono', 'dev-reply-toggle');
+    toggleBtn.setAttribute('aria-expanded', String(devReplyExpanded));
+    toggleBtn.setAttribute('aria-controls', 'mono-dev-reply-body');
+
+    const titleSpan = document.createElement('span');
+    titleSpan.className = 'mono-dev-reply-title';
+    const chev = document.createElement('span');
+    chev.className = 'mono-dev-reply-chev';
+    chev.setAttribute('aria-hidden', 'true');
+    chev.appendChild(ph(CaretDownIcon, 13, 'bold'));
+    const labelText = document.createElement('span');
+    labelText.textContent = 'Reply to';
+    titleSpan.append(chev, labelText);
+
+    const pill = document.createElement('span');
+    pill.className = 'mono-dev-pill';
+    pill.textContent = 'Dev · Kind 1';
+    toggleBtn.append(titleSpan, pill);
+
+    const body = document.createElement('div');
+    body.id = 'mono-dev-reply-body';
+    body.className = 'mono-dev-reply-body';
+    body.hidden = !devReplyExpanded;
+
+    const row = document.createElement('div');
+    row.className = 'mono-dev-reply-row';
+    const input = document.createElement('input');
+    input.type = 'text';
+    input.id = 'mono-dev-reply-input';
+    input.className = 'mono-dev-reply-input';
+    input.placeholder = 'note1…, nevent1… or hex';
+    input.setAttribute('aria-label', 'Reply-to kind 1 note ID');
+    input.autocomplete = 'off';
+    input.spellcheck = false;
+
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'mono-dev-reply-btn';
+    btn.textContent = 'Load';
+    row.append(input, btn);
+
+    const hint = document.createElement('p');
+    hint.className = 'mono-dev-reply-hint';
+    hint.textContent = 'Paste a kind 1 note ID.';
+
+    devReplyInput = input;
+    devReplyBtn = btn;
+    devReplyHintEl = hint;
+
+    toggleBtn.addEventListener('click', () => {
+      devReplyExpanded = !devReplyExpanded;
+      wrap.classList.toggle('is-open', devReplyExpanded);
+      toggleBtn.setAttribute('aria-expanded', String(devReplyExpanded));
+      body.hidden = !devReplyExpanded;
+      if (devReplyExpanded) input.focus();
+      syncDockState();
+    });
+
+    btn.addEventListener('click', () => void loadDevReply());
+    input.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        void loadDevReply();
+      }
+    });
+    input.addEventListener('paste', () => {
+      setTimeout(() => {
+        if (devReplyInput && SidecarCore.parseEventRef(devReplyInput.value, deps.NT)) {
+          void loadDevReply();
+        }
+      }, 0);
+    });
+    input.addEventListener('input', () => {
+      if (!input.value.trim()) {
+        setDevReplyHint('Paste a kind 1 note ID.');
+        errEl.textContent = '';
+      }
+    });
+
+    body.append(row, hint);
+    wrap.append(toggleBtn, body);
+    replySlot.appendChild(wrap);
+  }
+
+  function postValidation(): string | null {
+    if (currentTab !== 'notes' && currentTab !== 'polls')
+      return 'Recipes and Reads go out through Review — that lands with the longform port.';
+    if (currentTab === 'polls' && pollDraft && !SidecarCore.pollDraftIsPostable(pollDraft))
+      return 'A poll needs its question and two filled options.';
+    if (currentTab === 'notes' && devReplyExpanded && devReplyInput && devReplyInput.isConnected && devReplyInput.value.trim() && !replyTo)
+      return 'Load the reply-to note first (press Enter or click Load), or clear the field.';
+    return null;
+  }
+
+  async function uploadStagedFirst(): Promise<boolean> {
+    const n = media.filter((m) => SidecarCore.isStagedSlot(m)).length;
+    posting = true;
+    postLabel.textContent = n === 1 ? 'Uploading picture\u2026' : `Uploading ${n} pictures\u2026`;
+    refreshPostState();
+    errEl.textContent = '';
+    let ok = true;
+    try {
+      await composer.finalizeMedia(media, me());
+      for (const m of media) if (m && m.url) delete m.sourceUrl;
+    } catch (e) {
+      ok = false;
+      const err = e as { uploadFailed?: boolean; stagedMissing?: boolean; message?: string };
+      if (err && (err.uploadFailed || err.stagedMissing)) {
+        errEl.replaceChildren(...SidecarCore.uploadErrorParts(e));
+      } else {
+        errEl.textContent = err?.message || 'Could not upload the pictures.';
+      }
+    } finally {
+      saveNow();
+      renderThumbs();
+      posting = false;
+      postLabel.textContent = postLabelText();
+      refreshPostState();
+      paintCount();
+    }
+    return ok;
+  }
+
+  async function onPost() {
+    if (posting || checkingPost) return;
+    if (repeatAsked !== null && Date.now() < repeatHoldUntil) return;
+    if (countdownRaf !== null) {
+      // Pressing the filling bar is "Post now".
+      stopCountdown();
+      void publishNow(pendingFingerprint);
+      return;
+    }
+    const problem = postValidation();
+    if (problem) {
+      errEl.textContent = problem;
+      return;
+    }
+    // An http:// link holds the first press (createHttpOffer); the next posts it as is.
+    if (editorApi.holdForHttp(postLabelText())) return;
+    // A staged picture missing from IndexedDB stops Post before countdown or upload.
+    if (currentTab === 'notes' && (await SidecarCore.missingStagedMedia(media)).length) {
+      errEl.textContent = 'A picture in this post is no longer saved in this browser. Remove it, or add it again.';
+      renderThumbs();
+      return;
+    }
+    // Ask once before posting the same note again within 15 minutes.
+    checkingPost = true;
+    let fp = '';
+    try {
+      fp = await SidecarCore.postFingerprint(
+        me(),
+        { text: editorApi.getText(), media, poll: currentTab === 'polls' ? pollDraft : null },
+        currentTab === 'notes' ? replyTo : null
+      );
+    } catch {
+      fp = '';
+    } finally {
+      checkingPost = false;
+    }
+    if (fp && repeatAsked !== fp) {
+      const at = recentlyPostedAt(fp);
+      if (at) {
+        repeatAsked = fp;
+        repeatHoldUntil = Date.now() + REPEAT_HOLD_MS;
+        postLabel.textContent = postLabelText();
+        refreshPostState();
+        if (repeatHoldTimer) clearTimeout(repeatHoldTimer);
+        repeatHoldTimer = setTimeout(() => {
+          repeatHoldTimer = null;
+          refreshPostState();
+        }, REPEAT_HOLD_MS + 20);
+        errEl.textContent = `You posted this ${SidecarCore.relTime(at)}.`;
+        return;
+      }
+    }
+    // Staged pictures upload before the countdown so the countdown is the final wait
+    // and any upload failure stays in the editor with uploaded URLs preserved.
+    if (currentTab === 'notes' && SidecarCore.hasStaged(media) && !(await uploadStagedFirst())) return;
+    pendingFingerprint = fp;
+    clearRepeatAsked();
+    errEl.textContent = '';
+    const settings = get(timerSettings);
+    if (scheduledAt === null && settings.postCountdownEnabled && settings.postCountdownSecs > 0) {
+      startCountdown(settings.postCountdownSecs);
+    } else {
+      void publishNow(fp);
+    }
+  }
+
+  function startCountdown(secs: number) {
+    const started = performance.now();
+    cancelBtn.classList.add('mono-cancel--countdown');
+    cancelBtn.setAttribute('aria-label', 'Cancel send');
+    cancelBtn.title = 'Cancel send';
+    postBtn.classList.add('mono-post--counting');
+    const tick = () => {
+      const remaining = Math.max(0, secs - (performance.now() - started) / 1000);
+      postBtn.style.setProperty('--fill', `${(1 - remaining / secs) * 100}%`);
+      const label = `Post now (${Math.ceil(remaining)}s)`;
+      postLabel.textContent = label;
+      postLabelFill.textContent = label;
+      if (remaining <= 0) {
+        stopCountdown();
+        void publishNow(pendingFingerprint);
+        return;
+      }
+      countdownRaf = requestAnimationFrame(tick);
+    };
+    tick();
+    refreshPostState();
+  }
+
+  function stopCountdown() {
+    if (countdownRaf !== null) cancelAnimationFrame(countdownRaf);
+    countdownRaf = null;
+    cancelBtn.classList.remove('mono-cancel--countdown');
+    cancelBtn.setAttribute('aria-label', 'Cancel');
+    cancelBtn.title = opts.onClose ? 'Save draft and close' : 'Save draft and clear';
+    postBtn.classList.remove('mono-post--counting');
+    postBtn.style.removeProperty('--fill');
+    postLabel.textContent = postLabelText();
+    postLabelFill.textContent = '';
+    refreshPostState();
+  }
+
+  async function publishNow(fingerprint = '') {
+    const problem = postValidation();
+    if (problem) {
+      errEl.textContent = problem;
+      return;
+    }
+    const asPoll = currentTab === 'polls' && !!pollDraft;
+    // Fail closed if any staged picture was added after onPost began.
+    if (!asPoll && SidecarCore.hasStaged(media)) {
+      if (!(await uploadStagedFirst())) return;
+      if (SidecarCore.hasStaged(media)) {
+        errEl.textContent = 'A picture in this post could not be uploaded. Try again.';
+        return;
+      }
+    }
+    const scheduleTime = scheduledAt;
+    if (scheduleTime !== null) {
+      const problemNow = submitTimeProblem(scheduleTime, Math.floor(Date.now() / 1000));
+      if (problemNow) {
+        errEl.textContent =
+          problemNow === 'too_soon'
+            ? 'Pick a time at least 5 minutes from now.'
+            : 'Pick a time within the next 90 days.';
+        openMoreOptions('schedule');
+        return;
+      }
+    }
+    // One mine at a time: the miner keeps a single worker, and a second
+    // post would wait unseen behind the first.
+    if (scheduleTime === null && powBits !== null && get(miningOp)) {
+      errEl.textContent = 'Still mining your last post. One at a time.';
+      return;
+    }
+    posting = true;
+    // The button says where the post is; nothing repeats it beside it.
+    // Signing first, since a remote signer can keep it waiting there.
+    postLabel.textContent = 'Signing…';
+    refreshPostState();
+    errEl.textContent = '';
+    const nowSecs = Math.floor(Date.now() / 1000);
+    // A bare npub/nevent becomes its nostr: form first, so it tags and
+    // renders as a reference.
+    const text = SidecarCore.linkBareRefs(composer.serializeEditor(editorApi.editor), deps.NT);
+    let reply: { kind: number; tags: string[][] } | null = null;
+    if (!asPoll && replyTo) {
+      const hints: Record<string, string> = {};
+      try {
+        const hintAuthors = SidecarCore.replyHintAuthors(replyTo as unknown as Record<string, unknown>);
+        if (hintAuthors.length) {
+          const outboxMap = await Promise.race([
+            getOutboxRelaysMany(hintAuthors),
+            new Promise<Map<string, string[]>>((res) => setTimeout(() => res(new Map()), 1500))
+          ]);
+          for (const [pk, urls] of outboxMap) {
+            if (urls && urls[0]) hints[pk] = urls[0];
+          }
+        }
+      } catch {
+        // Relay hints are optional; publish proceeds with empty hint slots if lookup fails.
+      }
+      reply = SidecarCore.replyTags(replyTo as unknown as Record<string, unknown>, me(), hints);
+    }
+    // What the text tags: a p per person mentioned or quoted, a q per quoted
+    // note (including a quote that sits in the attachments), a t per hashtag.
+    const body = SidecarCore.noteBodyTags(
+      SidecarCore.proseWithQuotes(text, asPoll ? [] : media),
+      deps.NT,
+      reply ? reply.tags : []
+    );
+    const template = {
+      kind: asPoll ? SidecarCore.POLL_KIND : reply ? reply.kind : 1,
+      // A poll carries no attachments (the core keeps the two apart); a
+      // note's pictures ride in its content, as the preview shows them.
+      content: asPoll ? text : SidecarCore.composeNoteContent(text, media),
+      created_at: nowSecs,
+      tags: [
+        // The app's own tag, with its NIP-89 handler (as everything else it
+        // publishes): clients show "via Zap Cooking" with its name and logo.
+        ['client', CLIENT_TAG_IDENTIFIER, ZAP_COOKING_HANDLER_ADDRESS],
+        ...(isSensitive ? [['content-warning', '']] : []),
+        ...(reply ? reply.tags : []),
+        ...body.p,
+        ...body.q,
+        ...body.t,
+        ...(asPoll
+          ? SidecarCore.buildPollTags(pollDraft, nowSecs, [...chosenRelays])
+          : // NIP-92: each described picture's words, and what the file says
+            // about itself (type, size), for the client that draws it.
+            SidecarCore.imetaTagsForMedia(media))
+      ]
+    };
+    if (scheduleTime !== null) {
+      const when = formatScheduleTime(scheduleTime, nowSecs);
+      if (!opts.live) {
+        console.info('[monocomposer dry-run schedule]', { ...template, created_at: scheduleTime });
+        showToast('success', `Dry run: would schedule for ${when}`);
+        errEl.textContent = `Dry run: would schedule for ${when}.`;
+        posting = false;
+        postLabel.textContent = postLabelText();
+        refreshPostState();
+        return;
+      }
+      try {
+        const $ndk = get(ndk);
+        const ev = new NDKEvent($ndk);
+        ev.kind = template.kind;
+        ev.content = template.content;
+        ev.tags = template.tags as string[][];
+        const signedRes = await signForSchedule(ev, scheduleTime);
+        if (!signedRes.ok) {
+          errEl.textContent = scheduleErrorCopy(signedRes);
+          if (signedRes.code === 'bad_publish_time') openMoreOptions('schedule');
+          return;
+        }
+        postLabel.textContent = 'Scheduling…';
+        const schedRes = await scheduleEvent(signedRes.event, {
+          relayMode: 'all',
+          relays: [...chosenRelays]
+        });
+        if (!schedRes.ok) {
+          errEl.textContent = scheduleErrorCopy(schedRes);
+          if (schedRes.code === 'bad_publish_time') openMoreOptions('schedule');
+          return;
+        }
+        if (draftTimer) {
+          clearTimeout(draftTimer);
+          draftTimer = null;
+        }
+        if (activeId) {
+          const r = removeDraft(loadDrafts(), loadBlanks(), activeId);
+          storeDrafts(r.all, r.blanks);
+          activeId = null;
+          if (me()) void syncDrafts();
+        }
+        editorApi.setText('');
+        media.length = 0;
+        replyTo = null;
+        isSensitive = false;
+        scheduledAt = null;
+        paintReplySlot();
+        paintOptionChips();
+        renderThumbs();
+        paintDraftsCount();
+        savedEl.textContent = '';
+        tabDirty = false;
+        clearRepeatAsked();
+        if (pollDraft) {
+          pollDraft = null;
+          if (currentTab === 'polls') setPane('polls');
+        }
+        if (opts.onClose) {
+          showToast('success', `Scheduled for ${when}`);
+          closedByPost = true;
+          opts.onClose();
+          return;
+        }
+        showToast('success', `Scheduled for ${when}`);
+        errEl.textContent = `Scheduled for ${when}.`;
+      } catch (e) {
+        errEl.textContent = String((e as Error).message || e);
+      } finally {
+        posting = false;
+        postLabel.textContent = postLabelText();
+        refreshPostState();
+      }
+      return;
+    }
+    if (powBits !== null) {
+      handOffToMiner(template, powBits, asPoll, fingerprint);
+      return;
+    }
+    try {
+      const signed = (await signAuth(template)) as SidecarEvent;
+      await actuallyPublish(signed, fingerprint);
+    } catch (e) {
+      errEl.textContent = String((e as Error).message || e);
+      posting = false;
+      postLabel.textContent = postLabelText();
+      refreshPostState();
+    }
+  }
+
+  // ── proof of work: mined in the background ───────────────────
+  // A mine can take the better part of a minute, so the composer does not
+  // wait for it, as the old composer did not: the draft is saved and kept,
+  // the composer clears and closes, and the mine runs on in the app's
+  // mining indicator (with Stop). Mined BEFORE it is signed, since the
+  // signature covers the id; signed exactly as mined (the host signs the
+  // event as built). The draft goes only once the relays have the note: a
+  // stopped mine or a failed publish leaves it to open again.
+  function handOffToMiner(
+    template: Record<string, unknown>,
+    bits: number,
+    wasPoll: boolean,
+    fingerprint: string
+  ) {
+    if (draftTimer) {
+      clearTimeout(draftTimer);
+      draftTimer = null;
+    }
+    saveNow();
+    const draftId = activeId;
+    // The editor lets go of the draft before it clears, so clearing it
+    // writes nothing; the stored copy stays until the note is out.
+    activeId = null;
+    editorApi.setText('');
+    media.length = 0;
+    renderThumbs();
+    if (pollDraft) {
+      pollDraft = null;
+      if (currentTab === 'polls') setPane('polls');
+    }
+    replyTo = null;
+    paintReplySlot();
+    savedEl.textContent = '';
+    tabDirty = false;
+    clearRepeatAsked();
+    posting = false;
+    postLabel.textContent = postLabelText();
+    refreshPostState();
+    paintDraftsCount();
+    void mineAndPost(template, bits, draftId, wasPoll, fingerprint);
+    if (opts.onClose) {
+      closedByPost = true;
+      opts.onClose();
+    }
+  }
+
+  async function mineAndPost(
+    template: Record<string, unknown>,
+    bits: number,
+    draftId: string | null,
+    wasPoll: boolean,
+    fingerprint: string
+  ) {
+    startMiningOp(bits, powCancel);
+    let signed: SidecarEvent;
+    try {
+      const mined = await minePow(
+        {
+          pubkey: deps.activePubkey() as string,
+          created_at: template.created_at as number,
+          kind: template.kind as number,
+          tags: (template.tags as string[][]).map((t) => [...t]),
+          content: template.content as string
+        },
+        bits,
+        (p) => reportMiningBest(p.best)
+      );
+      markMiningFound();
+      // A long mine re-stamps created_at; the mined tags carry the nonce.
+      signed = (await signAuth({
+        ...template,
+        tags: mined.event.tags,
+        created_at: mined.event.created_at
+      })) as SidecarEvent;
+    } catch (e) {
+      endMiningOp();
+      if (isPowCanceled(e)) showToast('info', 'Mining stopped. Your draft is saved.', 5000);
+      else showToast('error', `${String((e as Error).message || e)}. Your draft is saved.`);
+      return;
+    }
+    endMiningOp();
+    const opId = addPendingOp('Posting...');
+    try {
+      const report = await doPublish(signed);
+      if (!report.accepted.length) {
+        showToast('error', 'No relay accepted it. Your draft is saved.');
+        return;
+      }
+      rememberPosted(fingerprint);
+      if (draftId) {
+        const r = removeDraft(loadDrafts(), loadBlanks(), draftId);
+        storeDrafts(r.all, r.blanks);
+        if (me()) void draftSync.sync({ pull: false });
+      }
+      showToast(
+        'success',
+        `${wasPoll ? 'Poll posted' : 'Posted'} with ${bits} bits of proof of work. Sent to ${report.accepted.length} of ${report.total} relays.`
+      );
+    } catch (e) {
+      showToast('error', `${String((e as Error).message || e)}. Your draft is saved.`);
+    } finally {
+      removePendingOp(opId);
+      // The drafts badge, if the composer is still on screen.
+      if (root.isConnected) paintDraftsCount();
+    }
+  }
+
+  async function actuallyPublish(signed: SidecarEvent, fingerprint = '') {
+    postLabel.textContent = 'Posting…';
+    try {
+      const report = await doPublish(signed);
+      if (!report.accepted.length) {
+        errEl.textContent = 'No relay accepted it. It is still saved as a draft.';
+        return;
+      }
+      rememberPosted(fingerprint);
+      // Posted: the draft is done. Removed here and its relay copy blanked
+      // now, before the editor is cleared, so the clearing writes nothing.
+      if (draftTimer) {
+        clearTimeout(draftTimer);
+        draftTimer = null;
+      }
+      if (activeId) {
+        const r = removeDraft(loadDrafts(), loadBlanks(), activeId);
+        storeDrafts(r.all, r.blanks);
+        activeId = null;
+        if (me()) void syncDrafts();
+      }
+      editorApi.setText('');
+      media.length = 0;
+      replyTo = null;
+      isSensitive = false;
+      scheduledAt = null;
+      paintReplySlot();
+      paintOptionChips();
+      renderThumbs();
+      paintDraftsCount();
+      savedEl.textContent = '';
+      tabDirty = false;
+      clearRepeatAsked();
+      const wasPoll = !!pollDraft;
+      if (pollDraft) {
+        pollDraft = null;
+        if (currentTab === 'polls') setPane('polls');
+      }
+      const sent = `Sent to ${report.accepted.length} of ${report.total} relays.`;
+      if (opts.onClose) {
+        // Posted: the composer's job is done, so it goes, and the word that
+        // it went out stays on the page behind it.
+        showToast('success', `${wasPoll ? 'Poll posted' : 'Posted'}. ${sent}`);
+        closedByPost = true;
+        opts.onClose();
+        return;
+      }
+      errEl.textContent = sent;
+    } catch (e) {
+      errEl.textContent = String((e as Error).message || e);
+    } finally {
+      posting = false;
+      postLabel.textContent = postLabelText();
+      refreshPostState();
+    }
+  }
+
+  // ── the editor (Notes and Polls share it) ────────────────────
+  const editorApi = composer.createMentionEditor({
+    placeholder: 'What are you eating, cooking, or loving?',
+    onChange: () => {
+      draftSaveSoon();
+      refreshPostState();
+      paintCount();
+      syncMediaDrawer();
+    },
+    onAttachUrl: (url: string) => {
+      SidecarCore.removeUrlFromEditor(editorApi.editor, url);
+      if (!media.some((m) => m && m.url === url)) {
+        SidecarCore.addMedia(media, { url, isVideo: SidecarCore.urlIsVideo(url) });
+      }
+      editorApi.sync();
+      renderThumbs();
+      draftSaveSoon();
+    },
+    onNotice: (msg: string) => {
+      if (msg) showToast('error', msg);
+    },
+    onFiles: (files: File[], info?: { pasted?: boolean }) => {
+      const uploadable = files.filter(
+        (f) => f.type.startsWith('image/') || f.type.startsWith('video/')
+      );
+      if (!uploadable.length) return;
+      void uploadFiles(uploadable, { pasted: !!info?.pasted });
+    },
+    onPasteText: (plain: string) => {
+      const quotes = SidecarCore.quoteEntriesFromPaste(plain, media);
+      if (!quotes.length) return false;
+      media.push(...(quotes as { url: string }[]));
+      renderThumbs();
+      draftSaveSoon();
+      paintCount();
+      refreshPostState();
+      // A note no relay shows us does not stay a quote: it goes back into the
+      // text after what was already written (never in place of it), and the
+      // toast says why. As Sidecar does.
+      composer.checkPastedQuote(quotes[0], () => {
+        const at = media.indexOf(quotes[0] as DraftMedia);
+        if (at < 0) return; // already removed or replaced: nothing to undo
+        media.splice(at, 1);
+        closeAltEditor(false);
+        const ref = String((quotes[0] as DraftMedia).quote || plain);
+        const words = editorApi.getText().replace(/\s+$/, '');
+        editorApi.setText(words ? words + '\n\n' + ref : ref);
+        editorApi.sync();
+        draftSaveSoon();
+        paintCount();
+        renderThumbs();
+        refreshPostState();
+        showToast('info', 'Couldn’t find that note, so it was pasted as text.');
+      });
+      return true;
+    }
+  });
+
+  // ── the segment row (the kept icons) ─────────────────────────
+  // Built once, before the poll editor: the core's poll editor paints at
+  // construction and reaches for the media button (a poll and attachments
+  // are one or the other), so that button has to exist already. Each tab
+  // shows its own subset; nothing is rebuilt on a tab switch.
+  const fileInput = document.createElement('input');
+  fileInput.type = 'file';
+  fileInput.accept = 'image/*,video/*';
+  fileInput.multiple = true;
+  fileInput.style.display = 'none';
+  fileInput.addEventListener('change', () => {
+    if (fileInput.files?.length) void uploadFiles(Array.from(fileInput.files));
+    fileInput.value = '';
+  });
+
+  function segment(Icon: ComponentType, title: string, onclick: () => void, disabled = false) {
+    const b = iconButton(Icon, title, 'tool-btn mono-icon-btn mono-seg');
+    b.disabled = disabled;
+    b.addEventListener('click', onclick);
+    return b;
+  }
+  const toggleRelays = () => {
+    if (relayPopover.hidden) renderRelayPopover();
+    else closeRelayPopover();
+  };
+  // An opened picker is brought into view above the pinned Post button
+  // (its scroll-margin clears the footer); on a tall editor it opened out
+  // of sight below it.
+  const revealPicker = (wrap: HTMLElement) =>
+    requestAnimationFrame(() => {
+      if (!wrap.classList.contains('hidden')) wrap.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+    });
+  const segs = {
+    camera: segment(ImageIcon, 'Add a picture or video', () => {
+      closeRelayPopover();
+      closeMoreOptions();
+      fileInput.click();
+    }),
+    gif: segment(GifIcon, 'GIF search', () => {
+      closeRelayPopover();
+      closeMoreOptions();
+      // Below the button row, full width, as Sidecar seats it (inside the
+      // row it was only as wide as its contents).
+      if (gifPicker.wrap.previousElementSibling !== actionsEl) actionsEl.after(gifPicker.wrap);
+      gifPicker.addBtn.click();
+      revealPicker(gifPicker.wrap);
+    }),
+    emoji: segment(SmileyIcon, 'Emoji', () => {
+      closeRelayPopover();
+      closeMoreOptions();
+      // Below the button row, full width, as Sidecar seats it (inside the
+      // row it was only as wide as its contents).
+      if (emojiPicker.wrap.previousElementSibling !== actionsEl) actionsEl.after(emojiPicker.wrap);
+      emojiPicker.addBtn.click();
+      revealPicker(emojiPicker.wrap);
+    }),
+    relays: segment(GlobeIcon, 'Where this posts', toggleRelays),
+    more: segment(DotsThreeIcon, 'More options', () => {
+      if (moreLayer.hidden) openMoreOptions('main');
+      else closeMoreOptions();
+    })
+  };
+  segs.more.classList.add('mono-more-btn');
+  segs.more.setAttribute('data-mono', 'more-btn');
+  segs.more.setAttribute('aria-haspopup', 'dialog');
+  segs.more.setAttribute('aria-expanded', 'false');
+  const moreDotEl = document.createElement('span');
+  moreDotEl.className = 'mono-more-dot';
+  moreDotEl.hidden = true;
+  moreDotEl.setAttribute('aria-hidden', 'true');
+  segs.more.append(moreDotEl);
+
+  const SEGS_BY_TAB: Record<MonoTab, (keyof typeof segs)[]> = {
+    notes: ['camera', 'gif', 'emoji', 'relays', 'more'],
+    polls: ['emoji', 'relays', 'more'],
+    recipes: [],
+    reads: []
+  };
+  actionsEl.append(fileInput, ...Object.values(segs));
+
+  // Proof of work for THIS note: seeded from Settings and never written back.
+  let powBits: number | null = null;
+  let powSettingSeen: number | null | undefined = undefined;
+  void loadTimerSettings();
+
+  function paintOptionChips() {
+    const activePow = scheduledAt === null && powBits !== null;
+    const anyActive = isSensitive || activePow || scheduledAt !== null;
+    moreDotEl.hidden = !anyActive;
+    segs.more.classList.toggle('on', !moreLayer.hidden || anyActive);
+
+    optChipsEl.replaceChildren();
+    if (currentTab !== 'notes' && currentTab !== 'polls') {
+      optChipsEl.hidden = true;
+      return;
+    }
+
+    const addChip = (
+      Icon: ComponentType,
+      label: string,
+      onOpen: () => void,
+      onClear: () => void,
+      clearLabel: string
+    ) => {
+      const chip = document.createElement('span');
+      chip.className = 'mono-opt-chip';
+      const openBtn = document.createElement('button');
+      openBtn.type = 'button';
+      openBtn.className = 'mono-opt-chip-open';
+      openBtn.append(ph(Icon, 13, 'bold'), document.createTextNode(label));
+      openBtn.addEventListener('click', onOpen);
+      const xBtn = document.createElement('button');
+      xBtn.type = 'button';
+      xBtn.className = 'mono-opt-chip-x';
+      xBtn.setAttribute('aria-label', clearLabel);
+      xBtn.title = clearLabel;
+      xBtn.append(ph(XIcon, 11, 'bold'));
+      xBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        onClear();
+      });
+      chip.append(openBtn, xBtn);
+      optChipsEl.appendChild(chip);
+    };
+
+    if (isSensitive) {
+      addChip(
+        EyeSlashIcon,
+        'Sensitive (NSFW)',
+        () => openMoreOptions('main'),
+        () => {
+          isSensitive = false;
+          paintOptionChips();
+          if (!moreLayer.hidden) renderMoreOptions();
+        },
+        'Remove sensitive warning'
+      );
+    }
+    if (activePow && powBits !== null) {
+      addChip(
+        ShieldIcon,
+        `PoW ${powBits}b`,
+        () => openMoreOptions('main'),
+        () => {
+          powBits = null;
+          paintOptionChips();
+          if (!moreLayer.hidden) renderMoreOptions();
+        },
+        'Turn off proof of work'
+      );
+    }
+    if (scheduledAt !== null) {
+      const when = formatScheduleTime(scheduledAt, Math.floor(Date.now() / 1000));
+      addChip(
+        CalendarBlankIcon,
+        when,
+        () => openMoreOptions('schedule'),
+        () => {
+          scheduledAt = null;
+          postLabel.textContent = postLabelText();
+          paintOptionChips();
+          if (!moreLayer.hidden) renderMoreOptions();
+        },
+        'Clear schedule'
+      );
+    }
+
+    optChipsEl.hidden = optChipsEl.childElementCount === 0;
+  }
+
+  async function pasteImageFromClipboard() {
+    closeMoreOptions();
+    if (!navigator.clipboard || typeof navigator.clipboard.read !== 'function') {
+      showToast('error', 'Clipboard image paste is not supported in this browser.');
+      return;
+    }
+    try {
+      const items = await navigator.clipboard.read();
+      const files: File[] = [];
+      for (const item of items) {
+        const imgType = item.types.find((t) => t.startsWith('image/'));
+        if (!imgType) continue;
+        const blob = await item.getType(imgType);
+        const ext = imgType.split('/')[1]?.replace(/[^a-z0-9]/gi, '') || 'png';
+        files.push(new File([blob], `clipboard-${Date.now()}.${ext}`, { type: imgType }));
+      }
+      if (!files.length) {
+        showToast('error', 'No image found on clipboard.');
+        return;
+      }
+      await uploadFiles(files, { pasted: true });
+    } catch {
+      showToast('error', 'Could not read an image from clipboard.');
+    }
+  }
+
+  function positionMorePopover() {
+    if (moreLayer.hidden) return;
+    if (window.matchMedia('(max-width: 640px)').matches) {
+      moreSheet.style.removeProperty('bottom');
+      moreSheet.style.removeProperty('right');
+      return;
+    }
+    const sheetRect = sheetEl.getBoundingClientRect();
+    const btnRect = segs.more.getBoundingClientRect();
+    const bottom = Math.max(12, sheetRect.bottom - btnRect.top + 10);
+    const right = Math.max(12, sheetRect.right - btnRect.right);
+    moreSheet.style.bottom = `${Math.round(bottom)}px`;
+    moreSheet.style.right = `${Math.round(right)}px`;
+  }
+
+  function closeMoreOptions(restoreFocus = false) {
+    if (moreLayer.hidden) return;
+    moreLayer.hidden = true;
+    moreView = 'main';
+    segs.more.setAttribute('aria-expanded', 'false');
+    paintOptionChips();
+    if (restoreFocus) segs.more.focus();
+  }
+
+  function openMoreOptions(view: 'main' | 'schedule' = 'main') {
+    closeRelayPopover();
+    moreView = view;
+    moreLayer.hidden = false;
+    segs.more.setAttribute('aria-expanded', 'true');
+    renderMoreOptions();
+    paintOptionChips();
+    positionMorePopover();
+    requestAnimationFrame(positionMorePopover);
+  }
+
+  function renderMoreOptions() {
+    moreSheet.replaceChildren();
+
+    const grabber = document.createElement('div');
+    grabber.className = 'mono-more-grabber';
+    grabber.setAttribute('aria-hidden', 'true');
+    moreSheet.appendChild(grabber);
+
+    const head = document.createElement('div');
+    head.className = 'mono-more-head';
+    const headLeft = document.createElement('div');
+    headLeft.className = 'mono-more-head-left';
+
+    if (moreView === 'schedule') {
+      const backBtn = document.createElement('button');
+      backBtn.type = 'button';
+      backBtn.className = 'mono-more-icon-btn';
+      backBtn.setAttribute('aria-label', 'Back to More options');
+      backBtn.append(ph(ArrowLeftIcon, 16, 'bold'));
+      backBtn.addEventListener('click', () => {
+        moreView = 'main';
+        renderMoreOptions();
+        positionMorePopover();
+      });
+      headLeft.appendChild(backBtn);
+    }
+
+    const title = document.createElement('h3');
+    title.className = 'mono-more-title';
+    title.textContent = moreView === 'schedule' ? 'Schedule post' : 'More options';
+    headLeft.appendChild(title);
+
+    const closeBtnEl = document.createElement('button');
+    closeBtnEl.type = 'button';
+    closeBtnEl.className = 'mono-more-icon-btn';
+    closeBtnEl.setAttribute('aria-label', 'Close menu');
+    closeBtnEl.append(ph(XIcon, 15, 'bold'));
+    closeBtnEl.addEventListener('click', () => closeMoreOptions(true));
+
+    head.append(headLeft, closeBtnEl);
+    moreSheet.appendChild(head);
+
+    if (moreView === 'schedule') {
+      const nowSecs = Math.floor(Date.now() / 1000);
+      const bounds = pickerBounds(nowSecs);
+      const initialAt = scheduledAt ?? Math.ceil((nowSecs + 3600) / 300) * 300;
+
+      const body = document.createElement('div');
+      body.className = 'mono-sched-body';
+
+      const lbl = document.createElement('label');
+      lbl.className = 'mono-sched-label';
+      lbl.htmlFor = 'mono-sched-input';
+      lbl.textContent = 'Post at';
+
+      const input = document.createElement('input');
+      input.id = 'mono-sched-input';
+      input.className = 'mono-sched-input';
+      input.type = 'datetime-local';
+      input.min = toLocalInputValue(bounds.min);
+      input.max = toLocalInputValue(bounds.max);
+      input.value = toLocalInputValue(Math.min(Math.max(initialAt, bounds.min), bounds.max));
+
+      const presets = document.createElement('div');
+      presets.className = 'mono-sched-presets';
+      const in1h = Math.ceil((nowSecs + 3600) / 60) * 60;
+      const tmrw = new Date((nowSecs + 86400) * 1000);
+      tmrw.setHours(9, 0, 0, 0);
+      const tmrw9 = Math.floor(tmrw.getTime() / 1000);
+      for (const [text, ts] of [
+        ['In 1 hour', in1h],
+        ['Tomorrow 9 AM', tmrw9]
+      ] as [string, number][]) {
+        const pb = document.createElement('button');
+        pb.type = 'button';
+        pb.className = 'mono-more-pill';
+        pb.textContent = text;
+        pb.addEventListener('click', () => {
+          input.value = toLocalInputValue(ts);
+          validate(true);
+        });
+        presets.appendChild(pb);
+      }
+
+      const hint = document.createElement('p');
+      hint.className = 'mono-sched-hint';
+      hint.textContent = 'Your local time. 5 minutes to 90 days ahead.';
+
+      const validate = (quiet = false): number | null => {
+        const picked = fromLocalInputValue(input.value);
+        if (picked === null) {
+          if (!quiet) {
+            hint.textContent = 'Choose a valid date and time.';
+            hint.classList.add('is-err');
+          }
+          return null;
+        }
+        const prob = pickedTimeProblem(picked, Math.floor(Date.now() / 1000));
+        if (prob === 'too_soon') {
+          hint.textContent = 'Pick a time at least 5 minutes from now.';
+          hint.classList.add('is-err');
+          return null;
+        }
+        if (prob === 'too_far') {
+          hint.textContent = 'Pick a time within the next 90 days.';
+          hint.classList.add('is-err');
+          return null;
+        }
+        hint.textContent = `Will post ${formatScheduleTime(picked, Math.floor(Date.now() / 1000))}.`;
+        hint.classList.remove('is-err');
+        return picked;
+      };
+
+      input.addEventListener('input', () => validate(true));
+      input.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter') {
+          e.preventDefault();
+          const picked = validate();
+          if (picked !== null) {
+            scheduledAt = picked;
+            postLabel.textContent = postLabelText();
+            closeMoreOptions(true);
+          }
+        }
+      });
+
+      const footer = document.createElement('div');
+      footer.className = 'mono-sched-actions';
+      if (scheduledAt !== null) {
+        const clearBtn = document.createElement('button');
+        clearBtn.type = 'button';
+        clearBtn.className = 'mono-sched-clear';
+        clearBtn.textContent = 'Clear';
+        clearBtn.addEventListener('click', () => {
+          scheduledAt = null;
+          postLabel.textContent = postLabelText();
+          closeMoreOptions(true);
+        });
+        footer.appendChild(clearBtn);
+      }
+      const doneBtn = document.createElement('button');
+      doneBtn.type = 'button';
+      doneBtn.className = 'mono-sched-done';
+      doneBtn.textContent = 'Done';
+      doneBtn.addEventListener('click', () => {
+        const picked = validate();
+        if (picked === null) return;
+        scheduledAt = picked;
+        postLabel.textContent = postLabelText();
+        closeMoreOptions(true);
+      });
+      footer.appendChild(doneBtn);
+
+      body.append(lbl, input, presets, hint, footer);
+      moreSheet.appendChild(body);
+      return;
+    }
+
+    const list = document.createElement('div');
+    list.className = 'mono-more-list';
+
+    const makeRow = (rowOpts: {
+      icon: ComponentType;
+      label: string;
+      sub?: string;
+      subAccent?: boolean;
+      kind: 'chevron' | 'switch';
+      checked?: boolean;
+      disabled?: boolean;
+      testId: string;
+      onClick: () => void;
+    }) => {
+      const row = document.createElement('div');
+      row.className = 'mono-more-row' + (rowOpts.checked ? ' is-on' : '');
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'mono-more-row-main';
+      btn.setAttribute('data-mono', rowOpts.testId);
+      if (rowOpts.kind === 'switch') {
+        btn.setAttribute('role', 'switch');
+        btn.setAttribute('aria-checked', String(!!rowOpts.checked));
+      }
+      if (rowOpts.disabled) btn.disabled = true;
+
+      const ico = document.createElement('span');
+      ico.className = 'mono-more-row-ico';
+      ico.append(ph(rowOpts.icon, 20));
+
+      const copy = document.createElement('span');
+      copy.className = 'mono-more-row-copy';
+      const lbl = document.createElement('span');
+      lbl.className = 'mono-more-row-label';
+      lbl.textContent = rowOpts.label;
+      copy.appendChild(lbl);
+      if (rowOpts.sub) {
+        const sub = document.createElement('span');
+        sub.className = 'mono-more-row-sub' + (rowOpts.subAccent ? ' is-accent' : '');
+        sub.textContent = rowOpts.sub;
+        copy.appendChild(sub);
+      }
+
+      const end = document.createElement('span');
+      end.className = 'mono-more-row-end';
+      if (rowOpts.kind === 'switch') {
+        const sw = document.createElement('span');
+        sw.className = 'mono-switch' + (rowOpts.checked ? ' is-on' : '');
+        sw.setAttribute('aria-hidden', 'true');
+        end.appendChild(sw);
+      } else {
+        end.append(ph(CaretRightIcon, 16, 'bold'));
+      }
+
+      btn.append(ico, copy, end);
+      btn.addEventListener('click', rowOpts.onClick);
+      row.appendChild(btn);
+      return row;
+    };
+
+    // 1. Paste image from clipboard (Notes only)
+    if (currentTab === 'notes') {
+      list.appendChild(
+        makeRow({
+          icon: ClipboardIcon,
+          label: 'Paste image from clipboard',
+          kind: 'chevron',
+          testId: 'more-paste-img',
+          onClick: () => void pasteImageFromClipboard()
+        })
+      );
+    }
+
+    // 2. Mark as sensitive (NSFW / NIP-36 content-warning)
+    list.appendChild(
+      makeRow({
+        icon: EyeSlashIcon,
+        label: 'Mark as sensitive',
+        sub: isSensitive ? 'Adds NSFW content warning tag' : undefined,
+        subAccent: isSensitive,
+        kind: 'switch',
+        checked: isSensitive,
+        testId: 'more-nsfw',
+        onClick: () => {
+          isSensitive = !isSensitive;
+          paintOptionChips();
+          renderMoreOptions();
+        }
+      })
+    );
+
+    // 3. Proof of work (toggle + difficulty pills)
+    const powDisabled = scheduledAt !== null;
+    const powOn = !powDisabled && powBits !== null;
+    const powRow = makeRow({
+      icon: ShieldIcon,
+      label: 'Proof of work',
+      sub: powDisabled
+        ? 'Off while a schedule time is set.'
+        : powOn && powBits !== null
+          ? `${powBits} bits · ${powLevelFor(powBits).cost}`
+          : 'Mine proof of work into this note.',
+      kind: 'switch',
+      checked: powOn,
+      disabled: powDisabled,
+      testId: 'more-pow',
+      onClick: () => {
+        if (powDisabled) return;
+        powBits = powBits !== null ? null : (powSettingSeen ?? 16);
+        paintOptionChips();
+        renderMoreOptions();
+        positionMorePopover();
+      }
+    });
+    if (powOn && powBits !== null) {
+      const subRow = document.createElement('div');
+      subRow.className = 'mono-more-subrow';
+      for (const lvl of POW_LEVELS) {
+        const b = document.createElement('button');
+        b.type = 'button';
+        b.className = 'mono-more-pill' + (powBits === lvl.bits ? ' on' : '');
+        b.textContent = `${lvl.bits}`;
+        b.title = `${lvl.bits} bits · ${lvl.cost}`;
+        b.addEventListener('click', () => {
+          powBits = lvl.bits;
+          paintOptionChips();
+          renderMoreOptions();
+        });
+        subRow.appendChild(b);
+      }
+      powRow.appendChild(subRow);
+    }
+    list.appendChild(powRow);
+
+    // 4. Schedule post
+    const schedSub =
+      scheduledAt !== null ? formatScheduleTime(scheduledAt, Math.floor(Date.now() / 1000)) : undefined;
+    list.appendChild(
+      makeRow({
+        icon: CalendarBlankIcon,
+        label: 'Schedule post',
+        sub: schedSub,
+        subAccent: scheduledAt !== null,
+        kind: 'chevron',
+        checked: scheduledAt !== null,
+        testId: 'more-schedule',
+        onClick: () => {
+          moreView = 'schedule';
+          renderMoreOptions();
+          positionMorePopover();
+        }
+      })
+    );
+
+    // 5. Send countdown (toggle + seconds pills)
+    const tSettings = get(timerSettings);
+    const timerRow = makeRow({
+      icon: ClockIcon,
+      label: 'Send countdown',
+      sub: tSettings.postCountdownEnabled
+        ? `Wait ${tSettings.postCountdownSecs}s before sending`
+        : 'Brief undo window before posting',
+      kind: 'switch',
+      checked: tSettings.postCountdownEnabled,
+      testId: 'more-countdown',
+      onClick: () => {
+        const cur = get(timerSettings);
+        void saveTimerSettings({ ...cur, postCountdownEnabled: !cur.postCountdownEnabled });
+        renderMoreOptions();
+        positionMorePopover();
+      }
+    });
+    if (tSettings.postCountdownEnabled) {
+      const subRow = document.createElement('div');
+      subRow.className = 'mono-more-subrow';
+      for (const secs of [5, 10, 15, 30]) {
+        const b = document.createElement('button');
+        b.type = 'button';
+        b.className = 'mono-more-pill' + (tSettings.postCountdownSecs === secs ? ' on' : '');
+        b.textContent = `${secs}s`;
+        b.addEventListener('click', () => {
+          void saveTimerSettings({ ...get(timerSettings), postCountdownSecs: secs });
+          renderMoreOptions();
+        });
+        subRow.appendChild(b);
+      }
+      timerRow.appendChild(subRow);
+    }
+    list.appendChild(timerRow);
+
+    moreSheet.appendChild(list);
+  }
+
+  moreLayer.addEventListener('click', (e) => {
+    if (e.target === moreLayer) closeMoreOptions(true);
+  });
+
+  const unsubPow = timerSettings.subscribe((t) => {
+    const fromSettings = isPowBits(t.powBits) ? t.powBits : null;
+    if (fromSettings !== powSettingSeen) {
+      powSettingSeen = fromSettings;
+      powBits = fromSettings;
+    }
+    paintOptionChips();
+    if (!moreLayer.hidden && moreView === 'main') renderMoreOptions();
+  });
+
+  function paintSegments() {
+    const shown = SEGS_BY_TAB[currentTab];
+    for (const [name, b] of Object.entries(segs)) {
+      b.style.display = shown.includes(name as keyof typeof segs) ? '' : 'none';
+    }
+    actionsEl.style.display = shown.length ? '' : 'none';
+    closeMoreOptions();
+    paintOptionChips();
+  }
+
+  // ── polls: the same draft, raised on the Polls tab ──────────
+  const pollEditor = SidecarCore.buildPollEditor({
+    poll: () => pollDraft,
+    setPoll: (p: unknown) => {
+      pollDraft = p;
+    },
+    changed: () => {
+      draftSaveSoon();
+      refreshPostState();
+    },
+    isReply: () => false,
+    hasMedia: () => media.length > 0,
+    mediaBtn: () => segs.camera,
+    gif: () => null
+  });
+
+  // ── emoji and GIF pickers (the core's own) ───────────────────
+  const emojiPicker = SidecarCore.buildEmojiPicker({
+    onPick: (ch: string) => editorApi.insertText(ch),
+    onClose: () => editorApi.focus()
+  });
+  const gifPicker = SidecarCore.buildGifPicker({
+    onPick: (gif: { url: string; title?: string }) => {
+      if (!media.some((m) => m.url === gif.url)) SidecarCore.addMedia(media, { url: gif.url, isVideo: false });
+      renderThumbs();
+      draftSaveSoon();
+    }
+  });
+
+  // ── recipes and reads: the forms ─────────────────────────────
+  function field(labelText: string, input: HTMLElement): HTMLElement {
+    const wrap = document.createElement('div');
+    wrap.style.cssText = 'margin:10px 0';
+    const label = document.createElement('div');
+    label.textContent = labelText;
+    label.style.cssText = 'font-size:12px;font-weight:600;color:var(--muted,#999);margin-bottom:4px';
+    wrap.append(label, input);
+    return wrap;
+  }
+
+  function textInput(placeholder: string, value: string, oninput: (v: string) => void): HTMLInputElement {
+    const input = document.createElement('input');
+    input.type = 'text';
+    input.placeholder = placeholder;
+    input.value = value;
+    input.style.cssText =
+      'width:100%;box-sizing:border-box;background:var(--bg-2,#191a1c);border:1px solid var(--border,#333);border-radius:10px;padding:10px 12px;color:var(--text,#fff);font:inherit';
+    input.addEventListener('input', () => {
+      oninput(input.value);
+      draftSaveSoon();
+    });
+    return input;
+  }
+
+  function areaInput(placeholder: string, value: string, oninput: (v: string) => void, rows = 3): HTMLTextAreaElement {
+    const area = document.createElement('textarea');
+    area.placeholder = placeholder;
+    area.rows = rows;
+    area.value = value;
+    area.style.cssText =
+      'width:100%;box-sizing:border-box;background:var(--bg-2,#191a1c);border:1px solid var(--border,#333);border-radius:10px;padding:10px 12px;color:var(--text,#fff);font:inherit;resize:vertical';
+    area.addEventListener('input', () => {
+      oninput(area.value);
+      draftSaveSoon();
+    });
+    return area;
+  }
+
+  function coverPicker(optsCover: {
+    kind: 'photo' | 'image';
+    getUrl: () => string;
+    setUrl: (url: string) => void;
+  }): HTMLElement {
+    const { kind, getUrl, setUrl } = optsCover;
+    const labelNoun = kind === 'photo' ? 'cover photo' : 'cover image';
+    const badgeText = kind === 'photo' ? 'Cover photo' : 'Cover image';
+    const wrap = document.createElement('div');
+    wrap.className = 'mono-lf-cover-wrap';
+
+    const fileInput = document.createElement('input');
+    fileInput.type = 'file';
+    fileInput.accept = 'image/*';
+    fileInput.hidden = true;
+
+    const dropBtn = document.createElement('button');
+    dropBtn.type = 'button';
+    dropBtn.className = 'mono-lf-drop';
+    const ico = document.createElement('span');
+    ico.className = 'mono-lf-drop-ico';
+    ico.appendChild(ph(ImageIcon, 20));
+    const textCol = document.createElement('span');
+    textCol.className = 'mono-lf-drop-text';
+    const strong = document.createElement('strong');
+    strong.textContent = `Add a ${labelNoun}`;
+    const sub = document.createElement('span');
+    sub.textContent = 'Click to upload or drop an image — shown at the top and in link previews';
+    textCol.append(strong, sub);
+    dropBtn.append(ico, textCol);
+
+    const coverBox = document.createElement('div');
+    coverBox.className = 'mono-lf-cover';
+    coverBox.hidden = true;
+
+    const urlToggle = document.createElement('button');
+    urlToggle.type = 'button';
+    urlToggle.className = 'mono-lf-disclose';
+    urlToggle.textContent = 'Or paste an image URL';
+
+    const urlRow = document.createElement('div');
+    urlRow.className = 'mono-lf-url-row';
+    urlRow.hidden = true;
+    const urlInput = document.createElement('input');
+    urlInput.type = 'url';
+    urlInput.placeholder = 'https://…';
+    urlInput.setAttribute('aria-label', `Paste ${labelNoun} URL`);
+    const urlAdd = document.createElement('button');
+    urlAdd.type = 'button';
+    urlAdd.className = 'mono-lf-url-add';
+    urlAdd.textContent = 'Use link';
+    urlRow.append(urlInput, urlAdd);
+
+    const coverErr = document.createElement('div');
+    coverErr.className = 'mono-lf-err';
+    coverErr.setAttribute('role', 'status');
+
+    let busy = false;
+
+    const paint = () => {
+      const current = getUrl().trim();
+      if (current) {
+        dropBtn.hidden = true;
+        urlToggle.hidden = true;
+        urlRow.hidden = true;
+        coverBox.hidden = false;
+        coverBox.replaceChildren();
+        const img = document.createElement('img');
+        img.src = current;
+        img.alt = badgeText;
+        img.decoding = 'async';
+        const chip = document.createElement('span');
+        chip.className = 'mono-lf-cover-chip';
+        chip.append(ph(ImageIcon, 13), document.createTextNode(badgeText));
+        const actions = document.createElement('div');
+        actions.className = 'mono-lf-cover-actions';
+        const replaceBtn = document.createElement('button');
+        replaceBtn.type = 'button';
+        replaceBtn.className = 'mono-lf-cover-btn';
+        replaceBtn.textContent = busy ? 'Uploading…' : 'Replace';
+        replaceBtn.disabled = busy;
+        replaceBtn.addEventListener('click', () => fileInput.click());
+        const removeBtn = document.createElement('button');
+        removeBtn.type = 'button';
+        removeBtn.className = 'mono-lf-cover-btn mono-lf-cover-btn--icon';
+        removeBtn.title = `Remove ${labelNoun}`;
+        removeBtn.setAttribute('aria-label', `Remove ${labelNoun}`);
+        removeBtn.disabled = busy;
+        removeBtn.appendChild(ph(XIcon, 14));
+        removeBtn.addEventListener('click', () => {
+          coverErr.textContent = '';
+          setUrl('');
+          draftSaveSoon();
+          paintNeed();
+          refreshPostState();
+          paint();
+        });
+        actions.append(replaceBtn, removeBtn);
+        coverBox.append(img, chip, actions);
+      } else {
+        coverBox.hidden = true;
+        coverBox.replaceChildren();
+        dropBtn.hidden = false;
+        dropBtn.disabled = busy;
+        dropBtn.classList.toggle('is-uploading', busy);
+        strong.textContent = busy ? `Uploading ${labelNoun}…` : `Add a ${labelNoun}`;
+        sub.textContent = busy
+          ? 'Sending to your media server'
+          : 'Click to upload or drop an image — shown at the top and in link previews';
+        urlToggle.hidden = busy;
+      }
+    };
+
+    async function handleFile(file: File | null | undefined) {
+      if (!file || busy) return;
+      if (!file.type.startsWith('image/')) {
+        coverErr.textContent = 'Please choose an image file.';
+        return;
+      }
+      const pubkey = me();
+      if (!pubkey) {
+        coverErr.textContent = 'Sign in to upload a cover image.';
+        return;
+      }
+      coverErr.textContent = '';
+      busy = true;
+      uploadsInFlight++;
+      refreshPostState();
+      paint();
+      try {
+        const info: Record<string, unknown> = {};
+        const url = await composer.uploadMedia(file, pubkey, { info });
+        setUrl(url);
+        urlInput.value = '';
+        urlRow.hidden = true;
+        draftSaveSoon();
+        paintNeed();
+      } catch (e) {
+        coverErr.replaceChildren(...SidecarCore.uploadErrorParts(e));
+        showToast('error', (e as Error)?.message || `Could not upload ${labelNoun}.`);
+      } finally {
+        busy = false;
+        uploadsInFlight = Math.max(0, uploadsInFlight - 1);
+        refreshPostState();
+        paint();
+      }
+    }
+
+    const bindDrop = (target: HTMLElement) => {
+      target.addEventListener('dragover', (e) => {
+        if (!e.dataTransfer?.types?.includes('Files')) return;
+        e.preventDefault();
+        target.classList.add('drop-target');
+      });
+      target.addEventListener('dragleave', () => target.classList.remove('drop-target'));
+      target.addEventListener('drop', (e) => {
+        e.preventDefault();
+        target.classList.remove('drop-target');
+        const f = e.dataTransfer?.files?.[0];
+        if (f) void handleFile(f);
+      });
+    };
+    bindDrop(dropBtn);
+    bindDrop(coverBox);
+
+    dropBtn.addEventListener('click', () => fileInput.click());
+    fileInput.addEventListener('change', () => {
+      const f = fileInput.files?.[0];
+      fileInput.value = '';
+      if (f) void handleFile(f);
+    });
+
+    urlToggle.addEventListener('click', () => {
+      urlRow.hidden = !urlRow.hidden;
+      if (!urlRow.hidden) urlInput.focus();
+    });
+    const commitUrl = () => {
+      const raw = urlInput.value.trim();
+      if (!raw) return;
+      if (!/^https?:\/\/\S+$/i.test(raw)) {
+        coverErr.textContent = 'Enter a valid http:// or https:// image URL.';
+        return;
+      }
+      coverErr.textContent = '';
+      setUrl(raw);
+      urlInput.value = '';
+      urlRow.hidden = true;
+      draftSaveSoon();
+      paintNeed();
+      refreshPostState();
+      paint();
+    };
+    urlAdd.addEventListener('click', commitUrl);
+    urlInput.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        commitUrl();
+      }
+    });
+
+    paint();
+    wrap.append(coverBox, dropBtn, urlToggle, urlRow, coverErr, fileInput);
+    return wrap;
+  }
+
+  function buildRecipePane(): HTMLElement {
+    const pane = document.createElement('div');
+    const title = document.createElement('input');
+    title.type = 'text';
+    title.className = 'mono-lf-title';
+    title.placeholder = 'Recipe name';
+    title.setAttribute('aria-label', 'Recipe name');
+    title.value = recipeForm.name;
+    title.addEventListener('input', () => {
+      recipeForm.name = title.value;
+      draftSaveSoon();
+      paintNeed();
+    });
+    pane.appendChild(title);
+    pane.appendChild(coverPicker({
+      kind: 'photo',
+      getUrl: () => recipeForm.cover,
+      setUrl: (url) => { recipeForm.cover = url; }
+    }));
+    pane.appendChild(field('Summary', areaInput('What makes this one worth making', recipeForm.summary, (v) => (recipeForm.summary = v))));
+    const times = document.createElement('div');
+    times.style.cssText = 'display:flex;gap:10px';
+    times.append(
+      field('Prep time', textInput('20 min', recipeForm.prep, (v) => (recipeForm.prep = v))),
+      field('Cook time', textInput('1 hr', recipeForm.cook, (v) => (recipeForm.cook = v))),
+      field('Servings', textInput('6', recipeForm.servings, (v) => (recipeForm.servings = v)))
+    );
+    times.querySelectorAll(':scope > div').forEach((d) => ((d as HTMLElement).style.flex = '1'));
+    pane.appendChild(times);
+    const listField = (
+      labelText: string, placeholder: string, items: string[],
+      set: (v: string[]) => void, itemHint: string
+    ) => {
+      const wrap = document.createElement('div');
+      wrap.style.cssText = 'margin:10px 0';
+      const row = document.createElement('div');
+      row.style.cssText = 'display:flex;gap:8px';
+      const input = textInput(placeholder, '', () => {});
+      const add = iconButton(PlusIcon, 'Add');
+      add.addEventListener('click', () => {
+        const v = input.value.trim();
+        if (!v) return;
+        items.push(v);
+        set(items);
+        input.value = '';
+        paintItems();
+        draftSaveSoon();
+        paintNeed();
+      });
+      row.append(input, add);
+      const listEl = document.createElement('div');
+      const paintItems = () => {
+        listEl.innerHTML = '';
+        items.forEach((item, i) => {
+          const line = document.createElement('div');
+          line.style.cssText = 'display:flex;gap:8px;align-items:center;padding:3px 0;font-size:13px';
+          const num = document.createElement('span');
+          num.textContent = labelText === 'Ingredients' ? `${i + 1}.` : `${i + 1}.`;
+          num.style.cssText = 'color:var(--muted,#999);min-width:20px';
+          const body = document.createElement('span');
+          body.style.cssText = 'flex:1';
+          body.textContent = item;
+          const x = iconButton(XIcon, 'Remove');
+          x.addEventListener('click', () => {
+            items.splice(i, 1);
+            set(items);
+            paintItems();
+            draftSaveSoon();
+            paintNeed();
+          });
+          line.append(num, body, x);
+          listEl.appendChild(line);
+        });
+      };
+      paintItems();
+      wrap.append(field(labelText, row), listEl);
+      void itemHint;
+      return wrap;
+    };
+    pane.appendChild(listField('Ingredients', '2 cups flour', recipeForm.ingredients, (v) => (recipeForm.ingredients = v), ''));
+    pane.appendChild(listField('Directions', 'Describe the next step', recipeForm.directions, (v) => (recipeForm.directions = v), ''));
+    pane.appendChild(field('Chef’s notes', areaInput('Tips, substitutions, the story behind it', recipeForm.notes, (v) => (recipeForm.notes = v), 4)));
+    const catWrap = document.createElement('div');
+    catWrap.style.cssText = 'margin:10px 0';
+    const catInput = textInput('Add a category', '', () => {});
+    catInput.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' && catInput.value.trim()) {
+        recipeForm.categories.push(catInput.value.trim());
+        catInput.value = '';
+        draftSaveSoon();
+        paintNeed();
+      }
+    });
+    const chips = document.createElement('div');
+    chips.style.cssText = 'display:flex;flex-wrap:wrap;gap:6px;margin-top:6px';
+    for (const name of RECIPE_CATEGORY_CHIPS) {
+      const chip = document.createElement('button');
+      chip.type = 'button';
+      chip.className = 'tool-btn';
+      chip.textContent = name;
+      chip.addEventListener('click', () => {
+        if (!recipeForm.categories.includes(name)) recipeForm.categories.push(name);
+        draftSaveSoon();
+        paintNeed();
+      });
+      chips.appendChild(chip);
+    }
+    catWrap.append(field('Categories', catInput), chips);
+    pane.appendChild(catWrap);
+    return pane;
+  }
+
+  function buildReadsPane(): HTMLElement {
+    const pane = document.createElement('div');
+    const title = document.createElement('input');
+    title.type = 'text';
+    title.className = 'mono-lf-title';
+    title.placeholder = 'Article title';
+    title.setAttribute('aria-label', 'Article title');
+    title.value = articleForm.title;
+    title.addEventListener('input', () => {
+      articleForm.title = title.value;
+      draftSaveSoon();
+      paintNeed();
+      refreshPostState();
+    });
+    pane.appendChild(title);
+    pane.appendChild(coverPicker({
+      kind: 'image',
+      getUrl: () => articleForm.cover,
+      setUrl: (url) => { articleForm.cover = url; }
+    }));
+    pane.appendChild(field('Summary', areaInput('A sentence or two that readers see before they open it', articleForm.summary, (v) => (articleForm.summary = v))));
+    pane.appendChild(field('Topics', textInput('Add a topic', '', (v) => {
+      if (v.endsWith(' ') && v.trim()) {
+        articleForm.topics.push(v.trim().replace(/^#/, ''));
+        articleForm.topics = [...new Set(articleForm.topics)];
+        v = '';
+      }
+      articleForm.body ||= articleForm.body;
+    })));
+    const toolbar = document.createElement('div');
+    toolbar.className = 'mono-toolbar';
+    const body = areaInput('Write your article. Markdown works: **bold**, ## headings, > quotes.', articleForm.body, (v) => {
+      articleForm.body = v;
+      paintCount();
+      paintNeed();
+      draftSaveSoon();
+    }, 14);
+    body.style.minHeight = '280px';
+    const wrapSelection = (before: string, after = before) => {
+      const at = body.selectionStart ?? body.value.length;
+      const end = body.selectionEnd ?? at;
+      body.value = body.value.slice(0, at) + before + body.value.slice(at, end) + after + body.value.slice(end);
+      body.focus();
+      articleForm.body = body.value;
+      paintCount();
+      paintNeed();
+      draftSaveSoon();
+    };
+    for (const [Icon, label, before, after] of [
+      [TextBIcon, 'Bold', '**', '**'],
+      [TextItalicIcon, 'Italic', '_', '_'],
+      [TextHTwoIcon, 'Heading', '## ', ''],
+      [QuotesIcon, 'Quote', '> ', ''],
+      [ListBulletsIcon, 'Bulleted list', '- ', ''],
+      [ListNumbersIcon, 'Numbered list', '1. ', ''],
+      [CodeIcon, 'Code', '`', '`']
+    ] as [ComponentType, string, string, string][]) {
+      const b = iconButton(Icon, label);
+      b.addEventListener('click', () => wrapSelection(before, after));
+      toolbar.appendChild(b);
+    }
+
+    // Inline image upload via the same media port used by Notes & cover pickers.
+    const bodyFileInput = document.createElement('input');
+    bodyFileInput.type = 'file';
+    bodyFileInput.accept = 'image/*';
+    bodyFileInput.multiple = true;
+    bodyFileInput.hidden = true;
+    const imgToolBtn = iconButton(ImageIcon, 'Upload image', 'tool-btn mono-icon-btn mono-lf-tool');
+    let bodyUploads = 0;
+
+    async function uploadInlineImage(file: File) {
+      if (!file.type.startsWith('image/')) return;
+      const pubkey = me();
+      if (!pubkey) {
+        showToast('error', 'Sign in to upload images.');
+        return;
+      }
+      const safeName = (file.name || 'image').replace(/[\[\]()\r\n]/g, '');
+      const token = `![Uploading ${safeName}…]()`;
+      const at = body.selectionStart ?? body.value.length;
+      const end = body.selectionEnd ?? at;
+      const before = body.value.slice(0, at);
+      const after = body.value.slice(end);
+      const lead = !before ? '' : before.endsWith('\n\n') ? '' : before.endsWith('\n') ? '\n' : '\n\n';
+      const trail = !after ? '\n\n' : after.startsWith('\n\n') ? '' : after.startsWith('\n') ? '\n' : '\n\n';
+      const block = `${lead}${token}${trail}`;
+      body.value = before + block + after;
+      const nextPos = before.length + block.length;
+      body.setSelectionRange(nextPos, nextPos);
+      articleForm.body = body.value;
+      paintCount();
+      paintNeed();
+      draftSaveSoon();
+
+      bodyUploads++;
+      uploadsInFlight++;
+      imgToolBtn.classList.add('is-uploading');
+      refreshPostState();
+      try {
+        const info: Record<string, unknown> = {};
+        const url = await composer.uploadMedia(file, pubkey, { info });
+        body.value = body.value.replace(token, `![](${url})`);
+        articleForm.body = body.value;
+        paintCount();
+        paintNeed();
+        draftSaveSoon();
+      } catch (e) {
+        body.value = body.value.replace(block, lead && trail ? '\n' : '').replace(token, '');
+        articleForm.body = body.value;
+        errEl.replaceChildren(...SidecarCore.uploadErrorParts(e));
+        showToast('error', (e as Error)?.message || 'Could not upload image.');
+        paintCount();
+        paintNeed();
+      } finally {
+        bodyUploads = Math.max(0, bodyUploads - 1);
+        uploadsInFlight = Math.max(0, uploadsInFlight - 1);
+        if (!bodyUploads) imgToolBtn.classList.remove('is-uploading');
+        refreshPostState();
+      }
+    }
+
+    imgToolBtn.addEventListener('click', () => bodyFileInput.click());
+    bodyFileInput.addEventListener('change', () => {
+      const files = Array.from(bodyFileInput.files || []);
+      bodyFileInput.value = '';
+      for (const f of files) void uploadInlineImage(f);
+    });
+    body.addEventListener('paste', (e) => {
+      const files = Array.from(e.clipboardData?.files || []).filter((f) => f.type.startsWith('image/'));
+      if (!files.length) return;
+      e.preventDefault();
+      for (const f of files) void uploadInlineImage(f);
+    });
+    body.addEventListener('dragover', (e) => {
+      if (e.dataTransfer?.types?.includes('Files')) e.preventDefault();
+    });
+    body.addEventListener('drop', (e) => {
+      const files = Array.from(e.dataTransfer?.files || []).filter((f) => f.type.startsWith('image/'));
+      if (!files.length) return;
+      e.preventDefault();
+      for (const f of files) void uploadInlineImage(f);
+    });
+
+    toolbar.appendChild(imgToolBtn);
+    pane.append(toolbar, bodyFileInput, body);
+    return pane;
+  }
+
+  // ── paint per-tab extras (need hint, count) ──────────────────
+  function paintNeed() {
+    if (currentTab === 'recipes') {
+      const missing: string[] = [];
+      if (!recipeForm.name.trim()) missing.push('a name');
+      if (!recipeForm.cover) missing.push('a photo');
+      if (!recipeForm.ingredients.length) missing.push('ingredients');
+      if (!recipeForm.directions.length) missing.push('directions');
+      if (!recipeForm.categories.length) missing.push('a category');
+      needEl.hidden = false;
+      needEl.textContent = missing.length ? `Still needed: ${missing.join(', ')}` : '';
+    } else if (currentTab === 'reads') {
+      const missing: string[] = [];
+      if (!articleForm.title.trim()) missing.push('a title');
+      if (!articleForm.body.trim()) missing.push('the article itself');
+      needEl.hidden = false;
+      needEl.textContent = missing.length ? `Still needed: ${missing.join(' and ')}` : '';
+    } else {
+      needEl.hidden = true;
+      needEl.textContent = '';
+    }
+  }
+
+  function paintCount() {
+    if (currentTab === 'reads') {
+      const words = (articleForm.body.match(/\S+/g) || []).length;
+      countEl.textContent = `${words} words · ${Math.max(1, Math.ceil(words / 220))} min read`;
+    } else if (currentTab === 'notes' || currentTab === 'polls') {
+      countEl.textContent = String(editorApi.getText().length);
+    } else {
+      countEl.textContent = '';
+    }
+  }
+
+  // ── tabs and panes ───────────────────────────────────────────
+
+  function setPreview(which: 'write' | 'preview') {
+    showPreview = which === 'preview';
+    // The preview draws the attachments full size, so the strip of small
+    // ones (and a description being written) steps aside until Write.
+    if (showPreview) closeAltEditor();
+    sheetEl.classList.toggle('mono-previewing', showPreview);
+    subtabWrite.classList.toggle('active', !showPreview);
+    subtabPreview.classList.toggle('active', showPreview);
+    slotEl.innerHTML = '';
+    slotEl.classList.remove('hidden');
+    if (showPreview) {
+      const preview = document.createElement('div');
+      preview.className = 'compose-preview compose-preview-lg';
+      preview.style.cssText = 'min-height:240px';
+      if (currentTab === 'notes' || currentTab === 'polls') {
+        // Into a .preview-body, as Sidecar does: its preview rules (mentions in
+        // the accent, bold) are written against that box.
+        const body = document.createElement('div');
+        body.className = 'preview-body';
+        preview.appendChild(body);
+        composer.renderNotePreview(body, SidecarCore.previewNoteContent(editorApi.getText(), media));
+      } else {
+        const note = document.createElement('p');
+        note.style.cssText = 'color:var(--muted,#999);font-size:13px;padding:12px 4px';
+        note.textContent = 'Preview lands with the longform port.';
+        preview.appendChild(note);
+      }
+      slotEl.appendChild(preview);
+      syncDockState();
+      return;
+    }
+    setPane(currentTab, true);
+  }
+
+  // Sidecar's stylesheet keys the note-only parts (the poll block among
+  // them) off the sheet's data-mode, so the sheet carries Sidecar's name
+  // for the tab's kind.
+  const SHEET_MODE: Record<MonoTab, string> = { notes: 'note', polls: 'note', recipes: 'recipe', reads: 'article' };
+  const sheetEl = page.querySelector('.compose-sheet') as HTMLElement;
+
+  // The tab change is reported at the END, after the pane is built. A
+  // listener may answer by calling setTab, and building a pane can run
+  // Svelte's flush synchronously (each icon is a component, and creating
+  // one flushes pending updates) — reported first, that answer ran in the
+  // middle of the build and the recipe form was drawn twice.
+  function setPane(tab: MonoTab, keepPreview = false) {
+    // A save still waiting (or dirty content on the tab being left) is
+    // written before switching away.
+    if (tab !== currentTab) parkCurrentDraft();
+    else if (draftTimer) saveNow();
+    paintPane(tab, keepPreview);
+    opts.onTabChange?.(tab);
+  }
+
+  function paintPane(tab: MonoTab, keepPreview: boolean) {
+    // Notes and Polls each bring back their own draft.
+    if (tab === 'notes' || tab === 'polls') swapEditorTo(tab);
+    currentTab = tab;
+    sheetEl.dataset.mode = SHEET_MODE[tab];
+    sheetEl.dataset.tab = tab; // the mono layer's own per-tab rules
+    kindsEl.querySelectorAll<HTMLButtonElement>('.compose-mode').forEach((b) => {
+      b.classList.toggle('active', b.dataset.tab === tab);
+    });
+    if (countdownRaf !== null) stopCountdown();
+    clearRepeatAsked();
+    closeRelayPopover();
+    errEl.textContent = '';
+    postLabel.textContent = postLabelText();
+    paintReplySlot();
+    paintSegments();
+    paintNeed();
+    paintCount();
+    if (showPreview && !keepPreview) {
+      setPreview('preview');
+      return;
+    }
+    slotEl.innerHTML = '';
+    slotEl.classList.remove('hidden');
+    if (tab === 'notes' || tab === 'polls') {
+      slotEl.appendChild(editorApi.wrap);
+      if (tab === 'polls') {
+        if (!pollDraft) pollEditor.addBtn.click(); // Sidecar's own raise-the-poll path
+        // A poll already in hand (a draft restored, the tab left and come
+        // back to) is drawn as it is: the editor only fills itself when one
+        // is raised, so without this it stood empty.
+        else pollEditor.paint();
+        slotEl.appendChild(pollEditor.wrap);
+        pollEditor.wrap.classList.remove('hidden');
+      }
+      editorApi.focus();
+      refreshPostState();
+      syncDockState();
+      return;
+    }
+    if (tab === 'recipes') {
+      slotEl.appendChild(buildRecipePane());
+      postBtn.disabled = false;
+      syncDockState();
+      return;
+    }
+    if (tab === 'reads') {
+      slotEl.appendChild(buildReadsPane());
+      postBtn.disabled = false;
+      syncDockState();
+      return;
+    }
+  }
+
+  subtabWrite.addEventListener('click', () => setPreview('write'));
+  subtabPreview.addEventListener('click', () => setPreview('preview'));
+  kindsEl.querySelectorAll<HTMLButtonElement>('.compose-mode').forEach((b) => {
+    b.addEventListener('click', () => {
+      showPreview = false;
+      sheetEl.classList.remove('mono-previewing');
+      subtabWrite.classList.add('active');
+      subtabPreview.classList.remove('active');
+      setPane((b.dataset.tab || 'notes') as MonoTab);
+    });
+  });
+
+  // ── post button state ────────────────────────────────────────
+  function refreshPostState() {
+    cancelBtn.disabled = posting;
+    if (currentTab === 'recipes' || currentTab === 'reads') {
+      postBtn.disabled = posting;
+      return;
+    }
+    const hasBody = !!editorApi.getText().trim() || media.length > 0;
+    const pollOk = currentTab !== 'polls' || !pollDraft || SidecarCore.pollDraftIsPostable(pollDraft);
+    const repeatHold = repeatAsked !== null && Date.now() < repeatHoldUntil;
+    // A post sent mid-upload would leave the file behind.
+    postBtn.disabled = posting || uploadsInFlight > 0 || !hasBody || !pollOk || repeatHold;
+  }
+
+  function saveAndClearComposer() {
+    closeRelayPopover();
+    closeMoreOptions();
+    closeDraftsPane();
+    if (countdownRaf !== null) stopCountdown();
+    if (showPreview) setPreview('write');
+    errEl.textContent = '';
+
+    if (currentTab === 'notes' || currentTab === 'polls') {
+      const hadContent = draftHasContent(noteFields());
+      let savedOk = false;
+      if (hadContent) {
+        savedOk = saveNow();
+        if (me()) void syncDrafts();
+      }
+      parked[editorTab] = null;
+      replyTo = null;
+      isSensitive = false;
+      scheduledAt = null;
+      paintReplySlot();
+      paintOptionChips();
+      loadEditor(null);
+      if (currentTab === 'polls') {
+        pollEditor.addBtn.click();
+        pollEditor.paint();
+      }
+      if (hadContent) {
+        if (savedOk) {
+          const check = ph(CheckIcon, 13);
+          check.classList.add('mono-saved-check');
+          savedEl.replaceChildren(check, document.createTextNode('Draft saved'));
+          showToast('success', 'Draft saved');
+        } else {
+          savedEl.textContent = 'Could not save';
+        }
+      } else {
+        savedEl.replaceChildren();
+      }
+      paintCount();
+      paintDraftsCount();
+      syncDockState();
+      editorApi.focus();
+      return;
+    }
+
+    if (currentTab === 'recipes') {
+      const hadContent = recipeHasContent();
+      if (hadContent) {
+        const ok = saveNow();
+        if (ok) showToast('success', 'Draft saved');
+      }
+      recipeForm.name = '';
+      recipeForm.cover = '';
+      recipeForm.summary = '';
+      recipeForm.prep = '';
+      recipeForm.cook = '';
+      recipeForm.servings = '';
+      recipeForm.ingredients = [];
+      recipeForm.directions = [];
+      recipeForm.notes = '';
+      recipeForm.categories = [];
+      recipeForm.source = '';
+      tabDirty = false;
+      paintPane('recipes', false);
+      if (hadContent) {
+        const check = ph(CheckIcon, 13);
+        check.classList.add('mono-saved-check');
+        savedEl.replaceChildren(check, document.createTextNode('Draft saved'));
+      } else {
+        savedEl.replaceChildren();
+      }
+      paintDraftsCount();
+      return;
+    }
+
+    if (currentTab === 'reads') {
+      const hadContent = articleHasContent();
+      if (hadContent) {
+        const ok = saveNow();
+        if (ok) showToast('success', 'Draft saved');
+      }
+      articleForm.title = '';
+      articleForm.cover = '';
+      articleForm.summary = '';
+      articleForm.topics = [];
+      articleForm.body = '';
+      tabDirty = false;
+      paintPane('reads', false);
+      if (hadContent) {
+        const check = ph(CheckIcon, 13);
+        check.classList.add('mono-saved-check');
+        savedEl.replaceChildren(check, document.createTextNode('Draft saved'));
+      } else {
+        savedEl.replaceChildren();
+      }
+      paintDraftsCount();
+    }
+  }
+
+  dockToolsBtn.addEventListener('click', () => {
+    const behavior: ScrollBehavior = window.matchMedia('(prefers-reduced-motion: reduce)').matches
+      ? 'auto'
+      : 'smooth';
+    sheetEl.scrollIntoView({ block: 'end', behavior });
+  });
+  postBtn.addEventListener('click', () => void onPost());
+  cancelBtn.addEventListener('click', () => {
+    if (countdownRaf !== null) stopCountdown();
+    else if (opts.onClose) opts.onClose();
+    else saveAndClearComposer();
+  });
+
+  // ── drafts button + pane ─────────────────────────────────────
+  const draftsBtn = el<HTMLButtonElement>('drafts');
+  draftsBtn.append(draftsIcon, draftsCountEl);
+  draftsBtn.addEventListener('click', () => {
+    closeRelayPopover();
+    renderDraftsPane();
+  });
+  const closeBtn = page.querySelector<HTMLButtonElement>('[data-mono="close"]');
+  if (closeBtn) {
+    closeBtn.appendChild(ph(XCircleIcon, 24));
+    closeBtn.addEventListener('click', () => {
+      if (opts.onClose) opts.onClose();
+      else saveAndClearComposer();
+    });
+  }
+
+  segs.relays.setAttribute('aria-haspopup', 'dialog');
+  segs.relays.setAttribute('aria-expanded', 'false');
+  const onRelayPointerDown = (e: PointerEvent) => {
+    const target = e.target as Node | null;
+    if (!relayPopover.hidden && (!target || (!relayPopover.contains(target) && !segs.relays.contains(target)))) {
+      closeRelayPopover();
+    }
+    if (!moreLayer.hidden && (!target || (!moreSheet.contains(target) && !segs.more.contains(target)))) {
+      closeMoreOptions();
+    }
+  };
+  const onRelayKeyDown = (e: KeyboardEvent) => {
+    if (e.key === 'Escape' && !moreLayer.hidden) {
+      e.preventDefault();
+      e.stopPropagation();
+      closeMoreOptions(true);
+      return;
+    }
+    if (e.key === 'Escape' && !relayPopover.hidden) {
+      e.preventDefault();
+      e.stopPropagation();
+      closeRelayPopover(true);
+    }
+  };
+  document.addEventListener('pointerdown', onRelayPointerDown, true);
+  document.addEventListener('keydown', onRelayKeyDown, true);
+
+  // ── who is writing ───────────────────────────────────────────
+  (async () => {
+    const pubkey = deps.activePubkey() as string;
+    if (!pubkey) {
+      el('name').textContent = 'Not signed in';
+      return;
+    }
+    const nameEl = el('name');
+    nameEl.textContent = pubkey.slice(0, 10) + '…';
+    const profile = (await (deps.fetchPreviewProfile as (pk: string) => Promise<{ name: string; picture?: string } | null>)(pubkey));
+    if (!profile) return;
+    nameEl.textContent = profile.name;
+    applyAvatar(el('avatar'), profile);
+  })();
+
+  // ── sticky footer, compact dock strip, and caret clearance ───
+  const dialogEl = root.closest('dialog');
+  const scrollRoot: HTMLElement | null = opts.inModal
+    ? dialogEl
+    : (root.closest('#app-scroll') as HTMLElement | null);
+  let thumbsIntersecting = true;
+  let caretTimer: ReturnType<typeof setTimeout> | null = null;
+  let dockRaf: number | null = null;
+
+  function readLayoutMetrics() {
+    if (dialogEl) {
+      const cs = getComputedStyle(dialogEl);
+      root.style.setProperty('--mono-pad-b', cs.paddingBottom);
+      root.style.setProperty('--mono-card-r', cs.borderTopLeftRadius);
+    } else {
+      const cs = getComputedStyle(sheetEl);
+      root.style.setProperty('--mono-sheet-pad-x', cs.paddingLeft);
+      root.style.setProperty('--mono-sheet-pad-b', cs.paddingBottom);
+      root.style.setProperty('--mono-card-r', cs.borderTopLeftRadius);
+    }
+  }
+
+  function syncDockState() {
+    const notesActive =
+      currentTab === 'notes' && !showPreview && !page.querySelector('.compose-drafts-pane');
+    if (!notesActive) {
+      footEl.classList.remove('is-docked', 'has-dock-strip');
+      return;
+    }
+    const footRect = footEl.getBoundingClientRect();
+    const sentinelRect = footSentinelEl.getBoundingClientRect();
+    const docked = footRect.height > 0 && sentinelRect.top > footRect.bottom + 2;
+    footEl.classList.toggle('is-docked', docked);
+
+    let showStrip = false;
+    if (media.length > 0 && footRect.height > 0) {
+      const thumbsRect = thumbsEl.getBoundingClientRect();
+      const rootBottom = scrollRoot ? scrollRoot.getBoundingClientRect().bottom : window.innerHeight;
+      const belowViewport = !thumbsIntersecting && thumbsRect.top >= rootBottom - 2;
+      const behindFooter = docked && thumbsRect.top >= footRect.top - 4;
+      showStrip = belowViewport || behindFooter;
+    }
+    footEl.classList.toggle('has-dock-strip', showStrip);
+  }
+
+  // Keep the line being typed above the sticky footer: browsers only scroll
+  // the caret clear of the scrollport edge, not past a sticky bar inside it.
+  function keepCaretClear() {
+    if (currentTab !== 'notes' || showPreview || !footEl.classList.contains('is-docked')) return;
+    const sel = window.getSelection();
+    if (!sel || !sel.rangeCount || !sel.isCollapsed) return;
+    if (!editorApi.editor.contains(sel.anchorNode)) return;
+    const range = sel.getRangeAt(0);
+    let r = range.getBoundingClientRect();
+    if (!r.height) {
+      const n = range.startContainer;
+      const node =
+        n.nodeType === 1
+          ? (n.childNodes[range.startOffset]?.nodeType === 1
+              ? (n.childNodes[range.startOffset] as Element)
+              : (n as Element))
+          : n.parentElement;
+      if (node) r = node.getBoundingClientRect();
+    }
+    if (!r.height) return;
+    const limit = footEl.getBoundingClientRect().top - 12;
+    if (r.bottom > limit) {
+      const delta = Math.ceil(r.bottom - limit);
+      if (scrollRoot) scrollRoot.scrollBy(0, delta);
+      else window.scrollBy(0, delta);
+    }
+  }
+
+  const onResize = () => {
+    readLayoutMetrics();
+    syncDockState();
+    positionRelayPopover();
+    positionMorePopover();
+  };
+  const onScroll = () => syncDockState();
+  const onSelectionChange = () => {
+    if (caretTimer) clearTimeout(caretTimer);
+    caretTimer = setTimeout(keepCaretClear, 0);
+  };
+  const scrollTarget: HTMLElement | Window = scrollRoot || window;
+  readLayoutMetrics();
+  window.addEventListener('resize', onResize);
+  scrollTarget.addEventListener('scroll', onScroll, { passive: true });
+  document.addEventListener('selectionchange', onSelectionChange);
+
+  const thumbsObserver =
+    typeof IntersectionObserver !== 'undefined'
+      ? new IntersectionObserver(
+          (entries) => {
+            const entry = entries[entries.length - 1];
+            if (entry) thumbsIntersecting = entry.isIntersecting;
+            syncDockState();
+          },
+          { root: scrollRoot, threshold: 0 }
+        )
+      : null;
+  thumbsObserver?.observe(thumbsEl);
+
+  const sheetObserver =
+    typeof ResizeObserver !== 'undefined'
+      ? new ResizeObserver(() => {
+          if (dockRaf !== null) return;
+          dockRaf = requestAnimationFrame(() => {
+            dockRaf = null;
+            syncDockState();
+            keepCaretClear();
+            positionRelayPopover();
+            positionMorePopover();
+          });
+        })
+      : null;
+  sheetObserver?.observe(sheetEl);
+
+  // ── boot ─────────────────────────────────────────────────────
+  restoreSavedDraft();
+  void SidecarCore.sweepStagedOnce(() => loadAllScopedDrafts());
+  // The draft on screen is a poll (options filled in): it opens where it
+  // was being written, not on Notes with its poll out of sight.
+  setPane(currentTab);
+  // Catch-up: a draft changed since its last push (the tab was killed, the
+  // phone backgrounded it) goes up now, and the relays' drafts come in.
+  if (me()) void syncDrafts();
+  paintDraftsCount();
+  syncDockState();
+
+  return {
+    destroy() {
+      // Closing is the push: what is on screen is saved, then what changed
+      // goes to the relays (the sync outlives the composer).
+      if (!closedByPost) {
+        const hadDraft = currentTabHasContent() || parkedDirtyHasContent;
+        const ok = saveNow();
+        if (hadDraft) {
+          if (ok && !parkedSaveFailed) showToast('success', 'Draft saved');
+          else showToast('error', 'Could not save the draft');
+        }
+      }
+      // Send only: the next open reads the relays, and every read can mean
+      // signer requests.
+      if (me()) void draftSync.sync({ pull: false });
+      if (countdownRaf !== null) cancelAnimationFrame(countdownRaf);
+      if (repeatHoldTimer) clearTimeout(repeatHoldTimer);
+      if (caretTimer) clearTimeout(caretTimer);
+      if (dockRaf !== null) cancelAnimationFrame(dockRaf);
+      thumbsObserver?.disconnect();
+      sheetObserver?.disconnect();
+      scrollTarget.removeEventListener('scroll', onScroll);
+      document.removeEventListener('selectionchange', onSelectionChange);
+      document.removeEventListener('pointerdown', onRelayPointerDown, true);
+      document.removeEventListener('keydown', onRelayKeyDown, true);
+      unsubPow();
+      releaseGifRoute();
+      window.removeEventListener('resize', onResize);
+      mountedIcons.splice(0).forEach((c) => c.$destroy());
+      // Tear down any open Memeify overlay before removing its scoped stylesheet
+      // so programmatic unmount/navigation cannot strand an unstyled overlay.
+      for (const overlay of document.querySelectorAll<HTMLElement>('.modal-overlay.meme-overlay')) {
+        const closeBtn = overlay.querySelector<HTMLButtonElement>('.modal-x');
+        if (closeBtn) closeBtn.click();
+        if (overlay.isConnected) overlay.remove();
+      }
+      root.remove();
+      styleEl.remove();
+    },
+    /** Open the saved drafts list (opens, never toggles it shut). */
+    showDrafts() {
+      if (!page.querySelector('.compose-drafts-pane')) renderDraftsPane();
+    },
+    setTab(tab: MonoTab) {
+      closeDraftsPane();
+      // Already there: nothing to rebuild (the modal echoes back the tab
+      // the composer just reported).
+      if (tab === currentTab) return;
+      setPane(tab);
+    }
+  };
+}
