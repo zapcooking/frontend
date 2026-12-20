@@ -66,3 +66,43 @@ export function conflictText(conflicts: readonly Spot[]): string {
   const were = conflicts[0].slot ? 'was' : 'were';
   return `${spotName(conflicts[0])} ${were} changed here and somewhere else, so your changes to this week aren't saved yet. Choose which version to keep. All other changes will be kept.`;
 }
+
+/** The short status that stays in view while scrolling. `here`: it's about the week on screen. */
+export const SAVE_STATUS = {
+  saving: {
+    here: 'Saving… Keep Zap Cooking open.',
+    elsewhere: 'Saving meal plan… Keep Zap Cooking open.'
+  },
+  failed: { here: 'Not saved yet.', elsewhere: 'Meal plan not saved yet.' },
+  saved: { here: 'Saved', elsewhere: 'Meal plan saved' }
+} as const;
+export const VIEW = 'View';
+
+export interface StatusLine {
+  text: string;
+  /** Tapping it goes to this week, to see why. */
+  view?: string;
+}
+
+/**
+ * The one line to show, or null. `onScreen`: the week the cook is looking at, or
+ * null outside the planner. A failure comes first, since it needs the cook, unless
+ * its full notice is already on screen (`noticeOnScreen`).
+ */
+export function statusLine(
+  status: { saving: string[]; failed: string[]; saved: string | null },
+  onScreen: string | null,
+  noticeOnScreen: boolean
+): StatusLine | null {
+  const place = (here: boolean) => (here ? 'here' : 'elsewhere');
+  const { saving, failed, saved } = status;
+  if (failed.length) {
+    const here = onScreen !== null && failed.includes(onScreen);
+    if (here && noticeOnScreen) return null;
+    return { text: SAVE_STATUS.failed[place(here)], view: here ? onScreen : failed[0] };
+  }
+  if (saving.length) {
+    return { text: SAVE_STATUS.saving[place(onScreen !== null && saving.includes(onScreen))] };
+  }
+  return saved ? { text: SAVE_STATUS.saved[place(saved === onScreen)] } : null;
+}
