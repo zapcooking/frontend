@@ -1,4 +1,5 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest';
+import { get } from 'svelte/store';
 import fixture from '../test/fixtures/vault-v1.json';
 
 /**
@@ -12,6 +13,7 @@ vi.mock('$app/environment', () => ({ browser: true }));
 import {
   signInWithPasskey,
   uploadVault,
+  uploadVaultWithRegistration,
   deleteVaultBlob,
   fetchChallengeSafe,
   syncableKeyEntry,
@@ -19,13 +21,19 @@ import {
   shouldOfferSignupEnrollment,
   shouldShowHybridPointer,
   isUploadPending,
+  uploadPending,
   setUploadPending,
   SyncSignInError,
   PasskeyNotReadyError,
   PASSKEY_NOT_READY_MESSAGE,
   SYNC_PENDING_KEY
 } from './passkeySync';
-import { VAULT_STORAGE_KEY, type VaultRecord, type AssertionWire } from './passkeyVault';
+import {
+  VAULT_STORAGE_KEY,
+  type VaultRecord,
+  type AssertionWire,
+  type RegistrationWire
+} from './passkeyVault';
 import { hexToBytes, bytesToB64, b64urlToBytes, bytesToB64url } from './passkeyVaultCrypto';
 
 const CRED_ID = fixture.credentialIdB64url;
@@ -213,6 +221,27 @@ describe('uploadVault', () => {
     fetchMock.mockResolvedValue(jsonResponse(500, {}));
     expect(await uploadVault(fixtureRecord(), WIRE)).toBe(false);
     expect(isUploadPending()).toBe(true);
+  });
+
+  it('is pending from the start, so Settings never claims the copy early', async () => {
+    let during: boolean | undefined;
+    fetchMock.mockImplementation(async () => {
+      during = isUploadPending() && get(uploadPending);
+      return jsonResponse(200, { ok: true });
+    });
+    for (const upload of [uploadVault, uploadVaultWithRegistration]) {
+      during = undefined;
+      await upload(fixtureRecord(), WIRE as AssertionWire & RegistrationWire);
+      expect(during).toBe(true);
+      expect(get(uploadPending)).toBe(false);
+    }
+  });
+
+  it("a save refused because it can't be counted is retried at the next unlock", async () => {
+    fetchMock.mockResolvedValue(jsonResponse(503, { error: 'try_again' }));
+    expect(await uploadVault(fixtureRecord(), WIRE)).toBe(false);
+    expect(isUploadPending()).toBe(true);
+    expect(get(uploadPending)).toBe(true);
   });
 
   it('network throw sets the pending flag', async () => {

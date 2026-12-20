@@ -18,7 +18,7 @@
 <script lang="ts">
   import type { NDKEvent } from '@nostr-dev-kit/ndk';
   import RecipeCard from './RecipeCard.svelte';
-  import { validateMarkdownTemplate } from '$lib/parser';
+  import { validateMarkdownTemplate } from '$lib/recipeValidator';
   import { isHiddenRecipeEvent } from '$lib/consts';
   import { muteListStore } from '$lib/muteListStore';
   import { withoutMuted } from '$lib/muteFilter';

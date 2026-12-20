@@ -30,6 +30,7 @@
   import LandingThemePicker from '../../components/landing/LandingThemePicker.svelte';
   import { displayCurrency, SUPPORTED_CURRENCIES, type CurrencyCode } from '$lib/currencyStore';
   import { getAuthManager, type NIP46ConnectionInfo } from '$lib/authManager';
+  import { okToSignOut } from '$lib/signOutWarning';
   import { signNip98AuthHeader } from '$lib/nip98';
   import {
     userPublickey,
@@ -395,6 +396,8 @@
 
   async function disconnectBunker() {
     if (!browser) return;
+    showDisconnectConfirm = false;
+    if (!(await okToSignOut())) return;
     disconnectingBunker = true;
 
     try {
@@ -413,6 +416,8 @@
 
   async function disconnectSession() {
     if (!browser) return;
+    showDisconnectConfirm = false;
+    if (!(await okToSignOut())) return;
     disconnectingSession = true;
     try {
       const authManager = getAuthManager();

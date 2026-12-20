@@ -5,6 +5,7 @@ import { profileCacheManager } from './profileCache';
 import { ndk } from './nostr';
 import { signNip98AuthHeader } from './nip98';
 import { updateOwnKind0 } from './ownKind0';
+import { isReservedName } from './reservedNames';
 
 /**
  * NIP-05 Service
@@ -194,11 +195,7 @@ export function validateUsername(username: string): { valid: boolean; error?: st
     return { valid: false, error: 'Username can only contain letters, numbers, and underscores' };
   }
   
-  // Reserved usernames
-  // Client-side hint only; the server lists in /api/nip05/claim and
-  // /api/nip05/check-availability are authoritative.
-  const reserved = ['admin', 'api', 'www', 'mail', 'ftp', 'localhost', 'root', 'support', 'help', 'about', 'contact', 'live', 'watch'];
-  if (reserved.includes(trimmed)) {
+  if (isReservedName(trimmed)) {
     return { valid: false, error: 'This username is reserved' };
   }
   

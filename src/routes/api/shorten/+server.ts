@@ -19,7 +19,8 @@ import { json, type RequestHandler } from '@sveltejs/kit';
 import type { ShortenedURL } from '$lib/shortlinks/types';
 import { generateShortCode, isValidShortCode, normalizeShortCode } from '$lib/shortlinks/code';
 import { parseUrlOrNaddr } from '$lib/shortlinks/parse.server';
-import { checkPerIpRateLimit } from '$lib/ipRateLimit.server';
+import { isByAuthor } from '$lib/shortlinks/author.server';
+import { countRequest } from '$lib/rateCounter.server';
 
 const SITE_ORIGIN = 'https://zap.cooking';
 /** One year. Long enough that a shared link keeps working; short enough to bound KV growth. */
@@ -44,7 +45,9 @@ function getShortUrl(code: string): string {
 }
 
 const NAMESPACE_RE = /^[a-z0-9-_.]{1,30}$/;
-const NAMESPACE_TARGET_RE = /^\/(?:note1|nevent1|naddr1|npub1|r\/|reads\/|pack\/)[a-z0-9/?=-]*$/i;
+// One post and nothing after it, so the author check reads the post the link opens.
+const NAMESPACE_TARGET_RE =
+  /^\/(?:(?:r|reads|pack)\/[a-z0-9]+|(?:note1|nevent1|naddr1|npub1)[a-z0-9]+)$/i;
 
 interface NamespacedRecord {
   target: string;
@@ -55,14 +58,15 @@ interface NamespacedRecord {
  * Mint zap.cooking/<handle>/<code> short links (premium members' posts).
  * The handle must be the author's verified zap.cooking handle: the
  * directory (pantry members + static names) must map namespace →
- * authorPubkey. Targets are restricted to internal note/article paths —
+ * authorPubkey, and the target must be that author's. Targets are restricted to internal note/article paths —
  * this endpoint must never become an open redirector.
  */
 async function mintNamespacedShortLink(
   kv: NonNullable<App.Platform['env']>['SHORTLINKS'] | undefined,
   namespace: string,
   authorPubkey: string | undefined,
-  rawUrl: string
+  rawUrl: string,
+  note: unknown
 ): Promise<Response> {
   if (!kv) {
     return json({ success: false, error: 'Short links are not configured' }, { status: 503 });
@@ -95,10 +99,20 @@ async function mintNamespacedShortLink(
     );
   }
 
+  if (!isByAuthor(target, authorPubkey, note)) {
+    return json({ success: false, error: 'That link is not by this author' }, { status: 403 });
+  }
+
   // Verify the handle belongs to this author via the site directory.
-  const { loadHandleDirectory } = await import('$lib/handleDirectory.server');
-  const names = await loadHandleDirectory();
-  if (names[handle] !== authorPubkey) {
+  const { lookupPubkey } = await import('$lib/handleDirectory.server');
+  const owner = await lookupPubkey(handle);
+  if (!owner.ok) {
+    return json(
+      { success: false, error: 'Names can’t be checked right now' },
+      { status: 503 }
+    );
+  }
+  if (owner.value !== authorPubkey) {
     return json(
       { success: false, error: 'This handle does not belong to that author' },
       { status: 403 }
@@ -140,14 +154,15 @@ export const POST: RequestHandler = async ({ request, platform, getClientAddress
     // No client address (some runtimes) — fall through to the loopback
     // bucket rather than failing the request.
   }
-  const rate = await checkPerIpRateLimit(platform?.env?.NOURISH_FLAGS, {
+  const refused = await countRequest(platform?.env?.SCHEDULER_DB, {
     ip,
     scope: 'shorten',
     perHour: 10,
     perDay: 50
   });
-  if (rate.limited) {
-    return json({ success: false, ...rate.body }, { status: 429 });
+  // A link costs next to nothing, so one that can't be counted is still made.
+  if (refused && refused !== 'unavailable') {
+    return json({ success: false, ...refused }, { status: 429 });
   }
 
   let body: {
@@ -161,6 +176,8 @@ export const POST: RequestHandler = async ({ request, platform, getClientAddress
      *  handle namespace. */
     namespace?: string;
     authorPubkey?: string;
+    /** The signed note, when the namespaced link is to a note. */
+    note?: unknown;
   };
   try {
     body = await request.json();
@@ -177,7 +194,7 @@ export const POST: RequestHandler = async ({ request, platform, getClientAddress
   // to a note/post URL. Runs its own validation and storage shape, then
   // returns — the legacy /s/<code> path below is untouched.
   if (body.namespace) {
-    return mintNamespacedShortLink(kv, body.namespace, body.authorPubkey, rawUrl);
+    return mintNamespacedShortLink(kv, body.namespace, body.authorPubkey, rawUrl, body.note);
   }
 
   const parsed = parseUrlOrNaddr(rawUrl);

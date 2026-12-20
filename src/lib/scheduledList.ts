@@ -194,6 +194,8 @@ export interface ComposerRestore {
   openPicker: boolean;
   /** The pending post this one will replace (Reschedule), or null. */
   rescheduling: ReschedulingTarget | null;
+  /** The unsent item this post takes the place of, once it is sent or waiting to be. */
+  replacesUnsent?: string;
 }
 
 export interface RestoredPost {

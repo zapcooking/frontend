@@ -25,6 +25,8 @@
   import { formatDistanceToNow } from 'date-fns';
   import PlayIcon from 'phosphor-svelte/lib/PlayCircle';
   import VideoIcon from 'phosphor-svelte/lib/VideoCamera';
+  import { optimizeImageUrl } from '$lib/imageOptimizer';
+  import { retryOriginal } from '$lib/imageRetry';
 
   /** An event already in hand (embed fetch upstream, quote resolution). */
   export let event: NDKEvent | null = null;
@@ -37,6 +39,7 @@
   let fetched: NDKEvent | null = null;
   let loading = !!(!event && coordinate);
   let missing = false;
+  let posterFallback = new Set<string>();
 
   $: video = event ?? fetched;
   $: meta = video ? parseVideoEvent(video) : null;
@@ -130,7 +133,24 @@
   >
     <div class="video-poster" style="aspect-ratio: {aspect};">
       {#if meta?.poster}
-        <img src={meta.poster} alt={meta?.alt || meta?.title || ''} loading="lazy" />
+        <img
+          src={posterFallback.has(meta.poster)
+            ? meta.poster
+            : optimizeImageUrl(meta.poster, { width: 640 })}
+          alt={meta?.alt || meta?.title || ''}
+          loading="lazy"
+          decoding="async"
+          on:error={(e) => {
+            const img = e.currentTarget;
+            if (
+              img instanceof HTMLImageElement &&
+              meta?.poster &&
+              retryOriginal(posterFallback, img.currentSrc || img.src, meta.poster)
+            ) {
+              posterFallback = new Set(posterFallback);
+            }
+          }}
+        />
       {:else}
         <div class="video-poster-blank"></div>
       {/if}

@@ -1,33 +1,39 @@
 /**
- * NIP-05 nostr.json endpoint
+ * NIP-05 for @zap.cooking names.
  *
- * Serves the NIP-05 mapping file at /.well-known/nostr.json
- * Fetches dynamic NIP-05 mappings from pantry.zap.cooking and merges with static names
+ * GET /.well-known/nostr.json?name=<name> -> { names: { <name>: <pubkey hex> } }
  *
- * GET /.well-known/nostr.json
- *
- * Returns:
- * {
- *   names: {
- *     username: pubkey (hex),
- *     ...
- *   }
- * }
+ * `names` is empty when nobody has the name. If Pantry can't be reached the answer
+ * is a 503 that isn't cached, so it's never mistaken for "no such name". Without
+ * `name`, only the built-in names are listed, never the members'.
  */
 
 import { json, type RequestHandler } from '@sveltejs/kit';
-import { STATIC_NAMES, loadHandleDirectory } from '$lib/handleDirectory.server';
+import { STATIC_NAMES, lookupPubkey } from '$lib/handleDirectory.server';
 
-export const GET: RequestHandler = async ({ setHeaders }) => {
-  // Set CORS headers for NIP-05 compliance
-  setHeaders({
-    'Content-Type': 'application/json',
-    'Access-Control-Allow-Origin': '*',
-    'Cache-Control': 'public, max-age=300' // Cache for 5 minutes
-  });
+const CORS = { 'Access-Control-Allow-Origin': '*' };
 
-  // Static names take precedence over dynamic member names (see
-  // loadHandleDirectory); on pantry failure the static names still serve.
-  const names = await loadHandleDirectory();
-  return json({ names });
+export const GET: RequestHandler = async ({ url }) => {
+  const asked = url.searchParams.get('name');
+  if (!asked) {
+    return json(
+      { names: STATIC_NAMES },
+      { headers: { ...CORS, 'Cache-Control': 'public, max-age=300' } }
+    );
+  }
+
+  const name = asked.trim().toLowerCase();
+  const found = await lookupPubkey(name);
+  if (!found.ok) {
+    return json(
+      { error: "Names can't be checked right now" },
+      { status: 503, headers: { ...CORS, 'Cache-Control': 'no-store' } }
+    );
+  }
+  return json(
+    { names: found.value ? { [name]: found.value } : {} },
+    {
+      headers: { ...CORS, 'Cache-Control': `public, max-age=${found.value ? 300 : 60}` }
+    }
+  );
 };

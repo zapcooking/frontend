@@ -239,6 +239,15 @@ await Promise.all([
     await shows(t.page, 'Baked Cod');
     await t.shot();
     await addLunch(t.page);
+    // A save checks for a newer version first, so it waits until relays answer.
+    await shows(t.page, "Your changes to this week aren't saved yet");
+    check(!t.saved(`mealplan-${THIS}`), 'saved without checking');
+    t.relays.silent = false;
+    const end = Date.now() + 60000;
+    while (!t.saved(`mealplan-${THIS}`)) {
+      check(Date.now() < end, 'never saved');
+      await t.page.waitForTimeout(100);
+    }
     check(isWhole(t.saved(`mealplan-${THIS}`), 'Use the freezer'), 'part of the week was lost');
   }),
   step(

@@ -19,19 +19,28 @@
  *   weeks are not refetched on navigation; refresh() force-refetches.
  * - schemaVersion > 1 weeks are read-only: mutations are rejected at
  *   the store level (mutators return false).
+ * - A save replaces the whole week, so each one first looks for a newer
+ *   version, saved somewhere else, and puts the cook's changes on top of it.
+ *   It counts as saved only once a relay takes it. Until then the changes
+ *   stay here, and `notices` says why.
  */
 
 import { writable, derived, get } from 'svelte/store';
 import { browser } from '$app/environment';
-import { askAgain } from '$lib/askAgain';
+import { askAgain, type AskAgain } from '$lib/askAgain';
 import { userPublickey } from '$lib/nostr';
 import {
-  fetchMealPlans,
-  saveMealPlan,
+  checkMealPlan,
   deleteMealPlan,
+  fetchMealPlans,
+  publishMealPlan,
+  signMealPlan,
   type MealPlanFetchResult,
+  type PlanCheck,
   type WeekTap
 } from '$lib/services/plannerService';
+import { signerAsks } from '$lib/services/pantryService';
+import { createSilentRelays } from '$lib/services/silentRelays';
 import {
   createEmptyMealPlan,
   type MealPlan,
@@ -42,7 +51,9 @@ import {
 } from '$lib/mealplan/schema';
 import { currentWeekId, isValidWeekId, nextWeekId, prevWeekId } from '$lib/mealplan/week';
 import { notifyMealPlanMutated } from '$lib/grocery/hooks';
-import { dinnerChangesFlag } from '$lib/mealplan/dinnerChange/flag';
+import { combinePlans } from '$lib/mealplan/combine';
+import type { NotSaved, WeekNotice } from '$lib/mealplan/saveCopy';
+import { isNewerVersion, NO_VERSION, type ListVersion } from '$lib/grocery/deleteStopped';
 import { createLeaveWarning } from './leaveWarning';
 import { createSaveTracker } from './saveTracker';
 
@@ -66,6 +77,18 @@ export interface PlannerStoreState {
 }
 
 const SAVE_DEBOUNCE_MS = 2000;
+/** Waits before sending again when no relay answered or took a save. */
+const RESEND_MS = [5000, 15000, 30000, 60000, 120000];
+/** After this, Retry signs the week again: a relay may not want one that old. */
+const SIGNED_KEPT_MS = 600_000;
+
+/** A save that's signed, and what it holds. */
+interface SignedPlan {
+  event: Awaited<ReturnType<typeof signMealPlan>>;
+  plan: MealPlan;
+  at: number;
+}
+type NewerPlan = Extract<PlanCheck, { status: 'newer' }>;
 
 function createPlannerStore() {
   const { subscribe, set, update } = writable<PlannerStoreState>({
@@ -86,8 +109,29 @@ function createPlannerStore() {
   const saveAgain = new Set<string>();
   let pubkeyUnsubscribe: (() => void) | null = null;
   const tracker = createSaveTracker();
-  /** Goes up when the store is cleared, so a load for the last account is dropped. */
+  /** Goes up when the store is cleared, so work for the last account is dropped. */
   let generation = 0;
+
+  /** The version each week on screen is built on. */
+  const shown = new Map<string, ListVersion>();
+  /** What that version held. The cook's unsaved changes are the difference from it. */
+  const bases = new Map<string, MealPlan>();
+  /** Date of a newer version that couldn't be unlocked. It still exists if its relay goes quiet. */
+  const held = new Map<string, number>();
+  /** Saves sent since that version. One can reach a relay even when it looked like it failed. */
+  const sent = new Map<string, { version: ListVersion; plan: MealPlan }[]>();
+  /** The last save signed. Sent again while the week stays the same, so the signer isn't asked again. */
+  const signed = new Map<string, SignedPlan>();
+  /** The newer version the cook has to choose about. */
+  const choices = new Map<string, NewerPlan>();
+  /** Date of the last deletion, made here or somewhere else, that's been taken in. */
+  const deletions = new Map<string, number>();
+  /** The next of RESEND_MS, and how many have been used. */
+  const resends = new Map<string, { timer?: ReturnType<typeof setTimeout>; tries: number }>();
+  /** The cook tapped Retry: passed to the next check. */
+  const taps = new Map<string, AskAgain>();
+  const notices = writable<Record<string, WeekNotice>>({});
+  const silentRelays = createSilentRelays();
 
   const unsavedWeeks = () => Object.keys(get({ subscribe }).weeks).filter(tracker.isDirty);
   // The save may finish while the browser is asking, but it can't be counted on:
@@ -97,8 +141,55 @@ function createPlannerStore() {
     () => void flushPendingSaves()
   );
 
+  const planOf = (weekId: string): MealPlan | undefined => {
+    const week = get({ subscribe }).weeks[weekId];
+    return week?.status === 'ok' ? week.plan : undefined;
+  };
+  const putOnScreen = (weekId: string, plan: MealPlan, readOnly = false) =>
+    update((s) => ({
+      ...s,
+      weeks: { ...s.weeks, [weekId]: { status: 'ok', plan, readOnly } }
+    }));
+
+  function setNotice(weekId: string, notice: WeekNotice | null): void {
+    notices.update((all) => {
+      const next = { ...all };
+      if (notice) next[weekId] = notice;
+      else delete next[weekId];
+      return next;
+    });
+  }
+  function notSaved(weekId: string, why: NotSaved): false {
+    setNotice(weekId, { why });
+    if (why === 'unconfirmed') sendLater(weekId);
+    return false;
+  }
+
+  /** Relays can be connected and still too slow, so don't count on a reconnect. */
+  function sendLater(weekId: string): void {
+    const tries = resends.get(weekId)?.tries ?? 0;
+    clearTimeout(resends.get(weekId)?.timer);
+    if (tries >= RESEND_MS.length) return;
+    const timer = setTimeout(() => void performSave(weekId), RESEND_MS[tries]);
+    resends.set(weekId, { timer, tries: tries + 1 });
+  }
+  function stopResending(weekId: string): void {
+    clearTimeout(resends.get(weekId)?.timer);
+    resends.delete(weekId);
+  }
+
+  /** The connection is back. Only for saves that were waiting on relays: never ask a signer again here. */
+  function sendUnconfirmed(): void {
+    for (const weekId of unsavedWeeks()) {
+      if (get(notices)[weekId]?.why !== 'unconfirmed') continue;
+      stopResending(weekId);
+      void performSave(weekId);
+    }
+  }
+
   function scheduleSave(weekId: string): void {
     tracker.edited(weekId);
+    stopResending(weekId);
     leaveWarning.update();
     startTimer(weekId);
   }
@@ -121,9 +212,9 @@ function createPlannerStore() {
     }
     const startedIn = generation;
     const run = (async () => {
-      await saveWeek(weekId, false);
+      await publishEdits(weekId);
       while (startedIn === generation && saveAgain.delete(weekId)) {
-        await saveWeek(weekId, true);
+        await publishEdits(weekId);
       }
       if (startedIn !== generation) return;
       pendingSaves.delete(weekId);
@@ -134,39 +225,151 @@ function createPlannerStore() {
     return tracker.track(weekId, run);
   }
 
-  async function saveWeek(weekId: string, straightAfter: boolean): Promise<void> {
+  /** The cook's changes now go on top of `newer`, and `plan` is the two together. */
+  function accept(weekId: string, newer: NewerPlan, plan: MealPlan, changed: boolean): void {
+    shown.set(weekId, newer.version);
+    bases.set(weekId, newer.plan);
+    if (newer.deleted) deletions.set(weekId, newer.version.at);
+    tracker.sawVersion(weekId, newer.version.at);
+    // Relays have dropped the older ones for this.
+    const later = (sent.get(weekId) ?? []).filter((s) => isNewerVersion(s.version, newer.version));
+    sent.set(weekId, later);
+    signed.delete(weekId);
+    choices.delete(weekId);
+    if (!changed) tracker.mark(weekId)();
+    putOnScreen(weekId, plan, newer.readOnly);
+  }
+
+  const combineWith = (weekId: string, mine: MealPlan, newer: MealPlan) =>
+    combinePlans(
+      bases.get(weekId) ?? createEmptyMealPlan(weekId),
+      mine,
+      newer,
+      (sent.get(weekId) ?? []).map((s) => s.plan)
+    );
+
+  /**
+   * Take in what relays have now. False when the cook's changes can't go on top
+   * of it, and so can't be saved: the notice says why.
+   */
+  function takeNewest(weekId: string, check: PlanCheck): boolean {
+    if (check.status === 'unavailable') return notSaved(weekId, 'unconfirmed');
+    const at = shown.get(weekId)?.at ?? 0;
+    if (check.status === 'locked') {
+      held.set(weekId, Math.max(check.version.at, held.get(weekId) ?? 0));
+      return notSaved(weekId, 'locked');
+    }
+    const foundAt = check.status === 'newer' ? check.version.at : 0;
+    if ((held.get(weekId) ?? 0) > Math.max(at, foundAt)) return notSaved(weekId, 'locked');
+    const mine = planOf(weekId);
+    // The one the cook has to choose about is still there if its relay goes quiet.
+    if (check.status === 'same') check = choices.get(weekId) ?? check;
+    if (check.status === 'same' || !mine) return true;
+    if (check.readOnly) {
+      choices.set(weekId, check);
+      setNotice(weekId, { why: 'newer-app', other: check.plan });
+      return false;
+    }
+    const combined = combineWith(weekId, mine, check.plan);
+    if (combined.conflicts.length) {
+      choices.set(weekId, check);
+      setNotice(weekId, { conflicts: combined.conflicts, other: combined.newer });
+      return false;
+    }
+    accept(weekId, check, combined.mine, combined.mineChanged);
+    return true;
+  }
+
+  /** Save what's been edited so far. Publishes nothing when there's no unsaved edit. */
+  async function publishEdits(weekId: string): Promise<void> {
     // This sends the latest edit, so that edit's own timer would only send it again.
     clearTimeout(saveTimers.get(weekId));
     saveTimers.delete(weekId);
+    if (!tracker.isDirty(weekId)) return;
+    clearTimeout(resends.get(weekId)?.timer);
     const startedIn = generation;
     // Weeks are cleared when the account changes, so these belong to this one.
     const pubkey = get(userPublickey);
+    const again = taps.get(weekId);
+    taps.delete(weekId);
     update((s) => ({ ...s, saving: true }));
 
-    try {
-      // Read the LATEST week state (not a captured closure)
-      const weekState = get({ subscribe }).weeks[weekId];
-      if (weekState?.status === 'ok' && !weekState.readOnly) {
-        await tracker.run(weekId, async () => {
-          // With Dinner changes on, a save is always dated after the version it replaces.
-          // So is one sent straight after another: two in the same second have no order.
-          const dated = get(dinnerChangesFlag) || straightAfter;
-          const after = dated ? tracker.version(weekId) : undefined;
-          const event = await saveMealPlan(weekState.plan, { pubkey, after });
-          return event?.created_at;
-        });
+    const check = (): Promise<PlanCheck> => {
+      const versions = {
+        have: shown.get(weekId) ?? NO_VERSION,
+        known: held.get(weekId) ?? 0,
+        seenDeletion: deletions.get(weekId) ?? 0
+      };
+      return checkMealPlan(weekId, versions, silentRelays, again).catch((error): PlanCheck => {
+        console.error('[PlannerStore] Failed to check for a newer week:', error);
+        return { status: 'unavailable' };
+      });
+    };
+
+    let newest = await check();
+    for (let changedMeanwhile = 0; ;) {
+      if (startedIn !== generation || !takeNewest(weekId, newest)) return;
+      // Everything changed here was already there.
+      if (!tracker.isDirty(weekId)) break;
+
+      const done = tracker.mark(weekId);
+      const plan = planOf(weekId);
+      if (!plan) return;
+      let save = signed.get(weekId);
+      const tooOld = !!again && !!save && Date.now() - save.at > SIGNED_KEPT_MS;
+      if (!save || save.plan !== plan || tooOld) {
+        const replaces = Math.max(
+          shown.get(weekId)?.at ?? 0,
+          held.get(weekId) ?? 0,
+          ...(sent.get(weekId) ?? []).map((s) => s.version.at)
+        );
+        try {
+          const event = await signMealPlan(plan, { pubkey, after: replaces });
+          save = { event, plan, at: Date.now() };
+        } catch (error) {
+          console.error('[PlannerStore] Failed to sign week:', error);
+          if (startedIn === generation) notSaved(weekId, 'refused');
+          return;
+        }
         if (startedIn !== generation) return;
-        update((s) => ({ ...s, lastSaved: Date.now(), error: null }));
-        console.log('[PlannerStore] Week saved:', weekId);
+        signed.set(weekId, save);
+        if (get(notices)[weekId]?.signingAgain) setNotice(weekId, null);
+
+        // A signer can take minutes, and one may have been saved somewhere else since.
+        newest = await check();
+        if (startedIn !== generation) return;
+        if (newest.status !== 'same') {
+          // Drop what was signed and start from the newer one, but only once.
+          if (newest.status === 'newer' && ++changedMeanwhile === 2) {
+            return void notSaved(weekId, 'changed');
+          }
+          if (newest.status === 'newer' && signerAsks()) setNotice(weekId, { signingAgain: true });
+          continue;
+        }
       }
-    } catch (error) {
-      console.error('[PlannerStore] Failed to save week:', error);
+
+      const version = { at: save.event.created_at ?? 0, id: save.event.id };
+      const earlier = (sent.get(weekId) ?? []).filter((s) => s.version.id !== version.id);
+      sent.set(weekId, [...earlier, { version, plan }]);
+      try {
+        await publishMealPlan(save.event, pubkey);
+      } catch (error) {
+        console.error('[PlannerStore] Failed to publish week:', error);
+        if (startedIn === generation) notSaved(weekId, 'unconfirmed');
+        return;
+      }
       if (startedIn !== generation) return;
-      update((s) => ({
-        ...s,
-        error: error instanceof Error ? error.message : 'Failed to save meal plan'
-      }));
+      done();
+      shown.set(weekId, version);
+      bases.set(weekId, plan);
+      sent.delete(weekId);
+      signed.delete(weekId);
+      tracker.sawVersion(weekId, version.at);
+      break;
     }
+    stopResending(weekId);
+    setNotice(weekId, null);
+    update((s) => ({ ...s, lastSaved: Date.now() }));
   }
 
   /** Save every edit that's waiting. They start together: the page may be closing. */
@@ -262,6 +465,9 @@ function createPlannerStore() {
           continue;
         }
         tracker.sawVersion(weekId, fetchedAt);
+        shown.set(weekId, { at: fetchedAt, id: result?.event?.id ?? '' });
+        if (result?.status === 'ok') bases.set(weekId, result.plan);
+        else bases.delete(weekId);
         weeks[weekId] = toWeekState(weekId, result);
       }
       return {
@@ -314,6 +520,10 @@ function createPlannerStore() {
       console.warn('[PlannerStore] Mutation rejected — week is read-only (newer schema):', weekId);
       return false;
     }
+    if (get(notices)[weekId]?.why === 'newer-app') {
+      console.warn('[PlannerStore] Mutation rejected — a newer app changed this week:', weekId);
+      return false;
+    }
 
     const nextPlan = mutate(weekState.plan);
     update((s) => ({
@@ -355,6 +565,7 @@ function createPlannerStore() {
       if (typeof document === 'undefined') return;
       document.addEventListener('visibilitychange', saveWhenHidden);
       window.addEventListener('pagehide', saveOnPageHide);
+      window.addEventListener('online', sendUnconfirmed);
     },
 
     /** Load the current week + neighbors (one multi-#d fetch). */
@@ -376,7 +587,9 @@ function createPlannerStore() {
     async retry(): Promise<void> {
       if (!browser || !get(userPublickey)) return;
       const tap = { again: askAgain(), weekId: get({ subscribe }).currentWeekId };
+      taps.set(tap.weekId, tap.again);
       await saveUnsaved();
+      taps.delete(tap.weekId);
       await loadWeeks(neighborhood(tap.weekId), true, tap);
     },
 
@@ -485,7 +698,49 @@ function createPlannerStore() {
       });
     },
 
-    /** Delete a week's plan (kind-5) and reset it to an empty editable plan. */
+    /** What to say about each week's last save, by week id. */
+    notices: { subscribe: notices.subscribe },
+
+    /** Retry, on a week whose changes weren't saved. */
+    async retrySave(weekId: string): Promise<void> {
+      taps.set(weekId, askAgain());
+      stopResending(weekId);
+      await performSave(weekId);
+    },
+
+    /** The cook chose their own version of what both sides changed. The rest of both is kept. */
+    async keepMine(weekId: string): Promise<void> {
+      const newer = choices.get(weekId);
+      const mine = planOf(weekId);
+      if (!newer || !mine || newer.readOnly || pendingSaves.has(weekId)) return;
+      const both = combineWith(weekId, mine, newer.plan);
+      accept(weekId, newer, both.mine, both.mineChanged);
+      setNotice(weekId, null);
+      await performSave(weekId);
+    },
+
+    /**
+     * The cook chose the other version of what both sides changed. The rest of both
+     * is kept, except that nothing can go on top of a newer app's version.
+     */
+    async useOther(weekId: string): Promise<void> {
+      const newer = choices.get(weekId);
+      const mine = planOf(weekId);
+      if (!newer || !mine || pendingSaves.has(weekId)) return;
+      const both = combineWith(weekId, mine, newer.plan);
+      const plan = newer.readOnly ? newer.plan : both.newer;
+      accept(weekId, newer, plan, !newer.readOnly && both.newerChanged);
+      setNotice(weekId, null);
+      // Takes the meals the cook gave up off the grocery list.
+      notifyMealPlanMutated(weekId, plan, mine);
+      leaveWarning.update();
+      await performSave(weekId);
+    },
+
+    /**
+     * Delete a week's plan (kind-5) and reset it to an empty editable plan. Not when
+     * it changed somewhere else: the cook sees that version first.
+     */
     async deleteWeek(weekId: string): Promise<void> {
       const deleted = get({ subscribe }).weeks[weekId];
       if (!deleted || deleted.status === 'load-failed') {
@@ -498,31 +753,45 @@ function createPlannerStore() {
         clearTimeout(timer);
         saveTimers.delete(weekId);
       }
+      const startedIn = generation;
+      const pubkey = get(userPublickey);
+      // One still under way could land after the deletion, and bring the plan back.
+      await pendingSaves.get(weekId);
+      if (startedIn !== generation) return;
       const editsGone = tracker.mark(weekId);
 
       try {
-        await deleteMealPlan(weekId);
+        const have = shown.get(weekId) ?? NO_VERSION;
+        const known = deleted.status === 'ok' ? (held.get(weekId) ?? 0) : 0;
+        const seenDeletion = deletions.get(weekId) ?? 0;
+        const check = await checkMealPlan(weekId, { have, known, seenDeletion }, silentRelays);
+        if (startedIn !== generation) return;
+        if (check.status === 'newer') {
+          if (tracker.isDirty(weekId)) takeNewest(weekId, check);
+          else accept(weekId, check, check.plan, false);
+        }
+        if (check.status !== 'same' || known > have.at) throw new Error('Meal plan not deleted');
+        const at = Math.max(have.at, ...(sent.get(weekId) ?? []).map((s) => s.version.at));
+        // Never saved, so there's nothing on relays to delete.
+        if (at) await deleteMealPlan(weekId, { pubkey, at });
+        if (startedIn !== generation) return;
+        deletions.set(weekId, at);
+        shown.set(weekId, { at, id: '' });
+        for (const map of [bases, sent, signed, choices, held]) map.delete(weekId);
+        stopResending(weekId);
+        setNotice(weekId, null);
         editsGone();
         leaveWarning.update();
-        update((s) => ({
-          ...s,
-          weeks: {
-            ...s.weeks,
-            [weekId]: {
-              status: 'ok',
-              plan: createEmptyMealPlan(weekId),
-              readOnly: false
-            }
-          },
-          error: null
-        }));
+        putOnScreen(weekId, createEmptyMealPlan(weekId));
+        update((s) => ({ ...s, error: null }));
         notifyMealPlanMutated(
           weekId,
           createEmptyMealPlan(weekId),
-          deleted?.status === 'ok' ? deleted.plan : undefined
+          deleted.status === 'ok' ? deleted.plan : undefined
         );
       } catch (error) {
         console.error('[PlannerStore] Failed to delete week:', error);
+        if (startedIn !== generation) return;
         // The week is still here, and so is the edit that was about to be saved.
         if (timer && tracker.isDirty(weekId)) startTimer(weekId);
         update((s) => ({
@@ -553,11 +822,17 @@ function createPlannerStore() {
     /** Show a version already on relays. Saves nothing, and doesn't sync groceries. */
     adopt(weekId: string, plan: MealPlan, createdAt: number): void {
       tracker.adopted(weekId);
-      tracker.sawVersion(weekId, createdAt);
-      update((s) => ({
-        ...s,
-        weeks: { ...s.weeks, [weekId]: { status: 'ok', plan, readOnly: false } }
-      }));
+      const version = { at: createdAt, id: '' };
+      const newer: NewerPlan = {
+        status: 'newer',
+        plan,
+        version,
+        readOnly: false,
+        deleted: false
+      };
+      // Edited since that version was read: the edit goes on top, and is saved as usual.
+      if (tracker.isDirty(weekId)) takeNewest(weekId, newer);
+      else accept(weekId, newer, plan, false);
     },
 
     /** Flush all pending debounced saves immediately. */
@@ -571,6 +846,12 @@ function createPlannerStore() {
       pendingSaves.clear();
       saveAgain.clear();
       tracker.clear();
+      for (const { timer } of resends.values()) clearTimeout(timer);
+      for (const map of [shown, bases, held, sent, signed, choices, deletions, resends, taps]) {
+        map.clear();
+      }
+      silentRelays.clear();
+      notices.set({});
       leaveWarning.stop();
       set({
         weeks: {},
@@ -590,6 +871,7 @@ function createPlannerStore() {
       if (typeof document !== 'undefined') {
         document.removeEventListener('visibilitychange', saveWhenHidden);
         window.removeEventListener('pagehide', saveOnPageHide);
+        window.removeEventListener('online', sendUnconfirmed);
       }
       if (pubkeyUnsubscribe) {
         pubkeyUnsubscribe();

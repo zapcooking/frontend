@@ -1,5 +1,5 @@
 import { nip19 } from 'nostr-tools';
-import { extractRecipeDetails, parseMarkdownForEditing, type RecipeDetails } from '$lib/parser';
+import { extractRecipeDetails, parseMarkdownForEditing, type RecipeDetails } from '$lib/recipeValidator';
 import { publishedAt } from './posts';
 import { TOPIC_NAMESPACE } from './archive';
 import { LABELER_PUBKEY, type RelayEvent } from './relay';

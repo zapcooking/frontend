@@ -13,7 +13,7 @@
   import ZapMarkMono from '../../../components/ZapMarkMono.svelte';
   import ContentUnavailable from '../../../components/reads/ContentUnavailable.svelte';
   import { RECIPE_TAGS } from '$lib/consts';
-  import { validateMarkdownTemplate } from '$lib/parser';
+  import { validateMarkdownTemplate } from '$lib/recipeValidator';
   import { readableLongformText } from '$lib/structuredLongform';
   import ArrowLeftIcon from 'phosphor-svelte/lib/ArrowLeft';
   import ShareFatIcon from 'phosphor-svelte/lib/ShareFat';
@@ -21,7 +21,6 @@
   import { fetchAuthorContent } from '$lib/authorContent';
   import { fetchEventWithRelayHints } from '$lib/eventFetch';
   import { openRecipe } from '$lib/openRecipe';
-  import { resolveVanityShareUrl as resolveVanityShareUrlFor } from '$lib/vanityUrl';
   import { isBlockedFromReads, isBlockedReadsPointerClient } from '$lib/reads/moderationClient';
 
   let event: NDKEvent | null = null;
@@ -138,11 +137,6 @@
           blocked = isBlockedFromReads(e);
           if (blocked) return;
           event = e;
-          // Premium share URL: zap.cooking/<handle>/<slug> when the author
-          // has a handle that verifies back to their pubkey. Background —
-          // the share modal falls back to a minted /s/ code until (or
-          // unless) this resolves.
-          void resolveVanityShareUrl(e);
         };
         const e = await openRecipe(
           $ndk,
@@ -171,24 +165,6 @@
       error = err instanceof Error ? err.message : 'Failed to load article';
       event = null;
     }
-  }
-
-  /**
-   * Resolve the author's @zap.cooking handle (premium NIP-05) from the
-   * site's verified directory and, when the author is in it, expose
-   * zap.cooking/<handle>/<d-tag> as the preferred share URL. The
-   * directory is the source of truth — an author's own profile nip05 may
-   * point elsewhere (e.g. a personal domain) while they still hold a
-   * zap.cooking handle, so the profile is not consulted at all.
-   */
-  let vanityShareUrl = '';
-
-  async function resolveVanityShareUrl(e: NDKEvent) {
-    vanityShareUrl = '';
-    if (!browser) return;
-    const dTag = e.tags.find((t) => t[0] === 'd')?.[1];
-    if (!dTag) return;
-    vanityShareUrl = await resolveVanityShareUrlFor(e.pubkey, dTag);
   }
 
   // OG/meta derived entirely from the client-fetched NDK event, with static
@@ -386,7 +362,10 @@
 <ShareModal
   bind:open={shareModalOpen}
   url={articleShareUrl}
-  vanityUrl={vanityShareUrl}
+  post={event && {
+    pubkey: event.pubkey,
+    identifier: event.tags.find((t) => t[0] === 'd')?.[1] ?? ''
+  }}
   title={fullPageTitle || og_title || 'Article'}
   imageUrl={og_image}
 />

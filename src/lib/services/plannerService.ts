@@ -32,9 +32,12 @@ import { whenExtensionRestored } from '$lib/extensionRestore';
 import { getOutboxRelays } from '$lib/relayListCache';
 import { readOwnRecords } from '$lib/services/ownRecords';
 import { readCurrent } from '$lib/services/relayRecheck';
+import type { SilentRelays } from '$lib/services/silentRelays';
 import { CLIENT_TAG_IDENTIFIER } from '$lib/consts';
 import { dTagForWeek, weekIdFromDTag } from '$lib/mealplan/week';
+import { isNewerVersion, type ListVersion } from '$lib/grocery/deleteStopped';
 import {
+  createEmptyMealPlan,
   serializeMealPlan,
   validateMealPlanPayload,
   type MealPlan
@@ -198,130 +201,153 @@ export async function readCurrentMealPlan(
   return { status: 'ok', plan: result.plan, createdAt: event.created_at ?? 0 };
 }
 
-/** Optional checks for a save. Without them, saving works as it always has. */
-export interface SaveOptions {
-  /** Date the event later than this (seconds), so it always replaces that version. */
-  after?: number;
-  /** Refuse to save as any other account. */
-  pubkey?: string;
+/** What relays hold for one week, next to the version the caller has. */
+export type PlanCheck =
+  /** Not enough relays answered to know. */
+  | { status: 'unavailable' }
+  /** Nothing newer. It may even be missing: that alone never means it was deleted. */
+  | { status: 'same' }
+  | {
+      status: 'newer';
+      plan: MealPlan;
+      version: ListVersion;
+      /** A newer app made it: never write over it. */
+      readOnly: boolean;
+      /** Deleted on another device, so `plan` is empty. */
+      deleted: boolean;
+    }
+  /** There's a newer one, but it couldn't be unlocked. */
+  | { status: 'locked'; version: ListVersion };
+
+/**
+ * Looks for a newer version of a week, and for its deletion, before it's saved or
+ * deleted. `known`: date of the newest version known of, if that's later than `have`.
+ * `seenDeletion`: date of the last deletion already taken in here.
+ * `again`: the cook tapped Retry, so the signer may be asked once more.
+ */
+export async function checkMealPlan(
+  weekId: string,
+  { have, known, seenDeletion }: { have: ListVersion; known: number; seenDeletion: number },
+  silentRelays: SilentRelays,
+  again?: AskAgain
+): Promise<PlanCheck> {
+  const pubkey = get(userPublickey);
+  const ndkInstance = get(ndk);
+  if (!browser || !pubkey || !ndkInstance) return { status: 'unavailable' };
+  await ndkReady;
+  const dTag = dTagForWeek(weekId);
+  const read = await readOwnRecords(ndkInstance, pubkey, MEALPLAN_KIND, {
+    dTags: [dTag],
+    everyRelay: true,
+    deletions: true
+  });
+  if (!silentRelays.goOn(read, !!again)) return { status: 'unavailable' };
+  const event = read.events.find((e) => e.tags.some((t) => t[0] === 'd' && t[1] === dTag));
+  // Relays apply a deletion to every version up to its date. One of them may have missed it.
+  const deletedAt = read.deletedAt.get(dTag) ?? 0;
+  if (deletedAt > seenDeletion && deletedAt >= Math.max(event?.created_at ?? 0, have.at, known)) {
+    return {
+      status: 'newer',
+      plan: createEmptyMealPlan(weekId),
+      version: { at: deletedAt, id: '' },
+      readOnly: false,
+      deleted: true
+    };
+  }
+  if (!event) return { status: 'same' };
+  const version = { at: event.created_at ?? 0, id: event.id };
+  if (!isNewerVersion(version, have)) return { status: 'same' };
+  const found = await decryptMealPlanEvent(weekId, event, pubkey, { again });
+  return found.status === 'ok'
+    ? { status: 'newer', plan: found.plan, version, readOnly: found.readOnly, deleted: false }
+    : { status: 'locked', version };
+}
+
+/** The account can change while the signer is asking, or relays are. */
+function checkAccount(event: NDKEvent, pubkey: string): void {
+  if (event.pubkey !== pubkey || get(userPublickey) !== pubkey) {
+    throw new Error('The signed-in account changed');
+  }
+}
+
+/** Throws when no relay takes it. */
+async function publish(event: NDKEvent, pubkey: string): Promise<void> {
+  const writeRelays = await getOutboxRelays(pubkey);
+  checkAccount(event, pubkey);
+  if (writeRelays.length > 0) {
+    await event.publish(NDKRelaySet.fromRelayUrls(writeRelays, get(ndk)));
+  } else {
+    await event.publish();
+  }
 }
 
 /**
- * Save (create or replace) a week's meal plan.
+ * Encrypts and signs a week, and publishes nothing.
+ * `pubkey`: whose week this is. Nothing is signed for anyone else.
+ * `after`: date (seconds) of the version this replaces. The save is always dated
+ * later, even if this device's clock is behind: relays keep the newest.
  *
  * NIP-46 durability caveat applies (contract doc): remote signers may
  * produce ciphertext a later session cannot decrypt; matching grocery,
  * we write anyway.
  */
-export async function saveMealPlan(plan: MealPlan, options?: SaveOptions): Promise<NDKEvent> {
-  if (!browser) {
-    throw new Error('Cannot save meal plan on server');
-  }
-
-  const pubkey = get(userPublickey);
+export async function signMealPlan(
+  plan: MealPlan,
+  { pubkey, after }: { pubkey: string; after: number }
+): Promise<NDKEvent> {
+  if (!browser) throw new Error('Cannot save meal plan on server');
+  const signedIn = get(userPublickey);
+  if (!signedIn) throw new Error('Not logged in');
+  if (pubkey !== signedIn) throw new Error('The signed-in account changed');
   const ndkInstance = get(ndk);
-
-  if (!pubkey) {
-    throw new Error('Not logged in');
-  }
-  if (options?.pubkey && options.pubkey !== pubkey) {
-    throw new Error('The signed-in account changed');
-  }
-
-  if (!ndkInstance?.signer) {
-    throw new Error('No signer available. Please log in again.');
-  }
-
+  if (!ndkInstance?.signer) throw new Error('No signer available. Please log in again.');
   await ndkReady;
 
-  const now = Math.max(Math.floor(Date.now() / 1000), (options?.after ?? 0) + 1);
-  const planToSave: MealPlan = {
+  const now = Math.max(Math.floor(Date.now() / 1000), after + 1);
+  const content = serializeMealPlan({
     ...plan,
     updatedAt: now,
     createdAt: plan.createdAt || now
-  };
-
-  try {
-    const { ciphertext } = await encrypt(pubkey, serializeMealPlan(planToSave), 'nip44');
-
-    const event = new NDKEvent(ndkInstance);
-    event.kind = MEALPLAN_KIND;
-    event.content = ciphertext;
-    // Contract: d + client tags ONLY — recipe coordinates stay inside
-    // the encrypted payload.
-    event.tags = [
-      ['d', dTagForWeek(planToSave.week)],
-      ['client', CLIENT_TAG_IDENTIFIER]
-    ];
-    if (options) event.created_at = now;
-
-    await event.sign();
-    if (options?.pubkey && event.pubkey !== options.pubkey) {
-      throw new Error('The signed-in account changed');
-    }
-
-    const writeRelays = await getOutboxRelays(pubkey);
-
-    console.log(
-      '[PlannerService] Publishing meal plan...',
-      writeRelays.length > 0 ? `(${writeRelays.length} outbox relays)` : '(default relays)'
-    );
-
-    if (writeRelays.length > 0) {
-      const relaySet = NDKRelaySet.fromRelayUrls(writeRelays, ndkInstance);
-      await event.publish(relaySet);
-    } else {
-      await event.publish();
-    }
-
-    console.log('[PlannerService] Meal plan saved successfully');
-    return event;
-  } catch (error) {
-    console.error('[PlannerService] Failed to save meal plan:', error);
-    throw error;
-  }
+  });
+  const { ciphertext } = await encrypt(pubkey, content, 'nip44');
+  const event = new NDKEvent(ndkInstance);
+  event.kind = MEALPLAN_KIND;
+  event.content = ciphertext;
+  // Contract: d + client tags ONLY — recipe coordinates stay inside
+  // the encrypted payload.
+  event.tags = [
+    ['d', dTagForWeek(plan.week)],
+    ['client', CLIENT_TAG_IDENTIFIER]
+  ];
+  event.created_at = now;
+  await event.sign();
+  checkAccount(event, pubkey);
+  return event;
 }
 
-/** Delete a week's plan via NIP-09 (kind 5). */
-export async function deleteMealPlan(weekId: string, eventId?: string): Promise<NDKEvent | null> {
-  if (!browser) {
-    return null;
-  }
+/** Publishes a save from `signMealPlan`. Throws when no relay takes it. */
+export const publishMealPlan = publish;
 
-  const pubkey = get(userPublickey);
+/**
+ * Deletes a week's plan via NIP-09 (kind 5). Throws when no relay takes it.
+ * `at`: date (seconds) of the newest version the cook has seen, and the date the
+ * deletion gets: relays apply it to every version up to then, and not to a newer one.
+ */
+export async function deleteMealPlan(
+  weekId: string,
+  { pubkey, at }: { pubkey: string; at: number }
+): Promise<void> {
   const ndkInstance = get(ndk);
-
-  if (!pubkey || !ndkInstance?.signer) {
-    throw new Error('Not logged in or no signer available');
-  }
-
+  if (!browser || !ndkInstance?.signer) throw new Error('No signer available');
+  if (get(userPublickey) !== pubkey) throw new Error('The signed-in account changed');
   await ndkReady;
-
-  try {
-    const deleteEvent = new NDKEvent(ndkInstance);
-    deleteEvent.kind = 5;
-    deleteEvent.content = 'Deleted meal plan';
-    deleteEvent.tags = [['a', `${MEALPLAN_KIND}:${pubkey}:${dTagForWeek(weekId)}`]];
-    if (eventId) {
-      deleteEvent.tags.push(['e', eventId]);
-    }
-
-    await deleteEvent.sign();
-
-    const writeRelays = await getOutboxRelays(pubkey);
-    if (writeRelays.length > 0) {
-      const relaySet = NDKRelaySet.fromRelayUrls(writeRelays, ndkInstance);
-      await deleteEvent.publish(relaySet);
-    } else {
-      await deleteEvent.publish();
-    }
-
-    console.log('[PlannerService] Meal plan deleted:', weekId);
-    return deleteEvent;
-  } catch (error) {
-    console.error('[PlannerService] Failed to delete meal plan:', error);
-    throw error;
-  }
+  const event = new NDKEvent(ndkInstance);
+  event.kind = 5;
+  event.content = 'Deleted meal plan';
+  event.tags = [['a', `${MEALPLAN_KIND}:${pubkey}:${dTagForWeek(weekId)}`]];
+  event.created_at = at;
+  await event.sign();
+  await publish(event, pubkey);
 }
 
 export { createEmptyMealPlan } from '$lib/mealplan/schema';

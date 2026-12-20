@@ -13,8 +13,8 @@
  *     be abused for vision/text extraction.
  *   - SSRF/size cap: enforced inside `parseRecipe` (http(s) only, private
  *     IP ranges blocked, 5 MB response cap).
- *   - Per-IP rate limit: 8/hour, 30/day via `NOURISH_FLAGS` KV with the
- *     `extract-url` scope. Trivially bypassable IP rotation is accepted
+ *   - Per-IP rate limit: 8/hour, 30/day, counted in `SCHEDULER_DB`
+ *     ($lib/rateCounter.server) with the `extract-url` scope. Trivially bypassable IP rotation is accepted
  *     — this is a cost-cap, not an abuse shield.
  *
  * Request body:

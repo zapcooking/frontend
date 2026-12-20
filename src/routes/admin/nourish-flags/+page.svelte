@@ -28,7 +28,7 @@
   import { NDKRelaySet, type NDKEvent } from '@nostr-dev-kit/ndk';
   import Modal from '../../../components/Modal.svelte';
   import { computeContentHash, queryNourishEvent } from '$lib/nourish/nourishRelay';
-  import { parseMarkdownForEditing } from '$lib/parser';
+  import { parseMarkdownForEditing } from '$lib/recipeValidator';
   import type { NourishScores } from '$lib/nourish/types';
   import { NOURISH_PROMPT_VERSION } from '$lib/nourish/types';
   import {

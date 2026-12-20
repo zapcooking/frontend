@@ -9,13 +9,13 @@
   import { lightningService } from '$lib/lightningService';
   import { copyToClipboard } from '$lib/utils/share';
   import { COOKBOOK_EXPORT_SATS } from '$lib/cookbookPricing';
-  import { get } from 'svelte/store';
   import {
     sendPayment as walletSendPayment,
     isWalletReady,
     refreshBalance as refreshWalletBalance,
     walletBalance
   } from '$lib/wallet/walletManager';
+  import { preflightPayment } from '$lib/wallet/paymentPreflight';
   import { activeWallet, getActiveWallet } from '$lib/wallet/walletStore';
   import {
     buildCookbookPdf,
@@ -433,17 +433,18 @@
   }
 
   /**
-   * Try paying the active invoice from the user's connected Zap Cooking
-   * wallet — Breez/Spark (kind 4), NWC (kind 3), or WebLN (kind 1).
+   * Try paying the active invoice from the user's own Zap Cooking wallet,
+   * connecting it first if needed — Breez/Spark (kind 4), NWC (kind 3), or WebLN (kind 1).
    * Returns the outcome so the caller can decide whether to fall back
    * to Bitcoin Connect.
    *
    * Outcomes:
-   *  - 'no-wallet'    — no connected wallet or wallet not ready
+   *  - 'no-wallet'    — no wallet, or it couldn't connect
    *                     (caller falls through to Bitcoin Connect)
    *  - 'insufficient' — wallet exists, balance KNOWN, and < priceSats
    *  - 'failed'       — wallet SDK threw mid-payment
    *  - 'success'      — payment sent; server poll will confirm
+   *  - 'cancelled'    — closed or paid another way while connecting
    *
    * Balance pre-check is best-effort. Some WebLN extensions don't
    * expose getBalance and return null — in that case we attempt
@@ -451,36 +452,27 @@
    * (with a translated message). Better to try than to bail early.
    */
   async function tryBuiltInWalletPayment(): Promise<
-    'no-wallet' | 'insufficient' | 'failed' | 'success'
+    'no-wallet' | 'insufficient' | 'failed' | 'success' | 'cancelled'
   > {
-    const active = getActiveWallet();
-    if (!active) return 'no-wallet';
-    if (!isWalletReady()) return 'no-wallet';
-
-    // Pre-flight balance check uses the SERVER-returned invoice amount
-    // (not the client-side priceSats) so a promo expiring between
-    // CTA-render and invoice-create can't get us into a "balance was
-    // enough for the discounted price but not the actual price" mess.
-    // Best-effort: only block when balance is *known* and insufficient.
-    // Refresh once if the cache is cold; tolerate fetch failures (some
-    // WebLN providers don't implement getBalance).
-    let balance = get(walletBalance);
-    if (balance === null) {
-      try {
-        balance = await refreshWalletBalance();
-      } catch (e) {
-        console.warn('[ExportCookbookModal] balance refresh failed', e);
-        // Don't bail — let the SDK try. Worst case we surface a
-        // 'failed' state with the SDK's error message.
-      }
-    }
-    if (balance !== null && balance < invoiceAmountSats) {
-      builtInPayState = 'insufficient';
-      return 'insufficient';
-    }
-
+    const invoiceToPay = invoice;
     builtInPayState = 'attempting';
     builtInPayError = '';
+
+    // Checks against the SERVER-returned invoice amount (not the
+    // client-side priceSats) so a promo expiring between CTA-render and
+    // invoice-create can't get us into a "balance was enough for the
+    // discounted price but not the actual price" mess.
+    const preflight = await preflightPayment(
+      invoiceAmountSats,
+      // Closed, or already paid another way, while the wallet was connecting.
+      () => open && stage === 'invoice' && invoice === invoiceToPay
+    );
+    if (preflight === 'cancelled') return 'cancelled';
+    if (preflight !== 'ready') {
+      builtInPayState = preflight === 'insufficient' ? 'insufficient' : 'idle';
+      return preflight;
+    }
+
     try {
       // For BOLT11 invoices the amount is encoded in the invoice itself.
       // Don't pass an `amount` to walletSendPayment — Spark/Breez forwards

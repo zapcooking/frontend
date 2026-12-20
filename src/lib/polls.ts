@@ -194,6 +194,16 @@ export function countVotes(voteEvents: NDKEvent[], pollType: PollType): PollResu
   return { counts, totalVoters: voters.size, voters, votesByPubkey };
 }
 
+/** The results with one person's vote counted, in place of any they cast before. */
+export function withVote(results: PollResults, pubkey: string, optionIds: string[]): PollResults {
+  const counts = new Map(results.counts);
+  for (const id of results.votesByPubkey.get(pubkey) ?? []) counts.set(id, (counts.get(id) ?? 0) - 1);
+  for (const id of optionIds) counts.set(id, (counts.get(id) ?? 0) + 1);
+  const voters = new Set(results.voters).add(pubkey);
+  const votesByPubkey = new Map(results.votesByPubkey).set(pubkey, optionIds);
+  return { counts, totalVoters: voters.size, voters, votesByPubkey };
+}
+
 // ═══════════════════════════════════════════════════════════════
 // KIND 6969 — ZAP POLLS (Primal convention)
 // ═══════════════════════════════════════════════════════════════

@@ -5,7 +5,7 @@
 	import Button from '../Button.svelte';
 	import LockIcon from 'phosphor-svelte/lib/Lock';
 	import ArrowClockwiseIcon from 'phosphor-svelte/lib/ArrowClockwise';
-	import { parseMarkdownForEditing } from '$lib/parser';
+	import { parseMarkdownForEditing } from '$lib/recipeValidator';
 	import {
 		setNourishScores,
 		clearNourishCache,

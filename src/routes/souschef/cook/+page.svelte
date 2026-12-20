@@ -46,7 +46,7 @@
     type CookSessionResult
   } from '$lib/souschef/cook/session';
   import { setBottomDockClaim } from '$lib/stores/bottomDock';
-  import { extractRecipeDetails } from '$lib/parser';
+  import { extractRecipeDetails } from '$lib/recipeValidator';
   import PanLoader from '../../../components/PanLoader.svelte';
   import CaretLeftIcon from 'phosphor-svelte/lib/CaretLeft';
   import CaretRightIcon from 'phosphor-svelte/lib/CaretRight';

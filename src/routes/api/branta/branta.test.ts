@@ -11,8 +11,8 @@ import {
 import { POST as registerPost } from './register/+server';
 import { POST as verifyPost } from './verify/+server';
 
-const mocks = vi.hoisted(() => ({ checkPerIpRateLimit: vi.fn() }));
-vi.mock('$lib/ipRateLimit.server', () => ({ checkPerIpRateLimit: mocks.checkPerIpRateLimit }));
+const mocks = vi.hoisted(() => ({ countRequest: vi.fn() }));
+vi.mock('$lib/rateCounter.server', () => ({ countRequest: mocks.countRequest }));
 
 const ADDRESS = 'bc1qxy2kgdygjrsqtzq2n0yrf2493p83kkfjhx0wlh';
 const OTHER_ADDRESS = 'bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kygt080';
@@ -67,7 +67,7 @@ beforeEach(() => {
   delete env.BRANTA_API_KEY;
   delete env.BRANTA_ENVIRONMENT;
   storedPayment = undefined;
-  mocks.checkPerIpRateLimit.mockReset().mockResolvedValue({ limited: false });
+  mocks.countRequest.mockReset().mockResolvedValue(null);
   fetchMock
     .mockReset()
     .mockImplementation(async (_input: Parameters<typeof fetch>[0], init?: RequestInit) => {
@@ -342,15 +342,30 @@ for (const handler of [registerPost, verifyPost]) {
     });
 
     it('preserves per-IP rate limits', async () => {
-      mocks.checkPerIpRateLimit.mockResolvedValue({
-        limited: true,
-        body: { error: 'rate_limited' }
-      });
+      mocks.countRequest.mockResolvedValue({ error: 'rate_limited' });
       expect((await post(handler, {})).status).toBe(429);
-      const [binding, options] = mocks.checkPerIpRateLimit.mock.calls[0];
+      const [binding, options] = mocks.countRequest.mock.calls[0];
       expect(binding).toBeUndefined();
       expect(options).toMatchObject({ ip: '203.0.113.7', perHour: 5, perDay: 20 });
       expect(fetchMock).not.toHaveBeenCalled();
     });
   });
 }
+
+describe('when a visitor is over the limit, or the request cannot be counted', () => {
+  it('refuses with 429 or 503 and never calls Branta', async () => {
+    const limited = { error: 'rate_limited', retryAfter: 3600, scope: 'per-hour' };
+    for (const [handler, body] of [
+      [registerPost, { paymentString: ADDRESS }],
+      [verifyPost, { payment: ADDRESS }]
+    ] as const) {
+      mocks.countRequest.mockResolvedValue(limited);
+      const over = await post(handler, body);
+      expect(over.status).toBe(429);
+      expect(await over.json()).toMatchObject(limited);
+      mocks.countRequest.mockResolvedValue('unavailable');
+      expect((await post(handler, body)).status).toBe(503);
+    }
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+});
