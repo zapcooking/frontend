@@ -3,24 +3,18 @@
  * (genesis/complete-payment and genesis/verify-lightning-payment), which check
  * the payment first.
  *
- * Pantry ignores the `subscription_end` a caller sends: access ends
- * `subscription_months` after whatever the member already has. So a lasting
- * seat has to be bought in months.
- *
- * Pantry's renew call adds the time and the Founder number in one step, once per
- * `payment_id`, and makes a cancelled or expired member active again. So a
- * reload, or two checks of one payment at the same moment, can't add a second
- * term; and if it fails, nothing has changed and trying again finishes it. It
- * needs a record to renew, so someone new gets one first, with no time on it.
+ * Pantry adds `subscription_months` to whatever the member already has, so a
+ * lasting seat has to be bought in months. It saves the payment, the time and
+ * the seat together, once per payment.
  */
 
 import { FIXED_FOUNDERS, fixedFounderNumber } from './fixedFounders.server';
-import { renewMember } from './memberRegistration.server';
+import { currentName, sendPayment, type Payment } from './membershipPayments.server';
+import { pantryUrl } from './pantry.server';
 
 /** What our card checkout writes in the Stripe session, and the only tier a Founders payment may have. */
 export const GENESIS_CHECKOUT_TIER = 'genesis_founder';
 
-const MEMBERS_URL = 'https://pantry.zap.cooking/api/members';
 const FOUNDER_SEATS = 21;
 /** Founder access runs through December of this year. */
 const ACCESS_YEAR = 2099;
@@ -34,14 +28,20 @@ interface ListedMember {
 }
 
 export type FounderRegistration =
-  | { outcome: 'registered' | 'already-founder'; founderNumber: number | null }
-  | { outcome: 'sold-out' };
+  | {
+      outcome: 'registered' | 'already-founder';
+      founderNumber: number | null;
+      name: string | null;
+      canChooseName: boolean;
+    }
+  /** Paid, but there is no seat to show for it. A person has to look. */
+  | { outcome: 'held' };
 
 /** Every member. Pantry lists 100 at a time unless asked for more, newest first, which hides early Founders. */
 async function listAllMembers(apiSecret: string): Promise<ListedMember[]> {
   const all: ListedMember[] = [];
   for (;;) {
-    const res = await fetch(`${MEMBERS_URL}?limit=${PAGE_SIZE}&offset=${all.length}`, {
+    const res = await fetch(pantryUrl(`/api/members?limit=${PAGE_SIZE}&offset=${all.length}`), {
       headers: { Authorization: `Bearer ${apiSecret}` }
     });
     if (!res.ok) throw new Error(`Failed to fetch members: ${res.status}`);
@@ -57,7 +57,7 @@ async function listAllMembers(apiSecret: string): Promise<ListedMember[]> {
 }
 
 /** The seat number of a current Founder, or undefined if this isn't one. Null: a Founder without a number. */
-function founderNumberOf(member: ListedMember): number | null | undefined {
+function founderNumberOf(member: Pick<ListedMember, 'status' | 'payment_id'>): number | null | undefined {
   if (member.status === 'cancelled') return undefined;
   const id = member.payment_id?.toLowerCase() ?? '';
   if (!id.startsWith('genesis_') && !id.startsWith('founder')) return undefined;
@@ -75,21 +75,19 @@ function monthsToAccessEnd(currentEnd: string | undefined): number {
   return Math.max(1, months); // Pantry refuses fewer than 1.
 }
 
+/** Throws if it should be tried again. */
 export async function registerFounder(params: {
   pubkey: string;
-  paymentMethod: 'stripe' | 'lightning_strike';
+  payment: Payment;
   apiSecret: string;
 }): Promise<FounderRegistration> {
-  const { paymentMethod, apiSecret } = params;
+  const { payment, apiSecret } = params;
   const pubkey = params.pubkey.toLowerCase(); // Pantry's match is case-sensitive.
 
   const members = await listAllMembers(apiSecret);
   const current = members.find((m) => m.pubkey === pubkey);
-  const currentNumber = current && founderNumberOf(current);
+  const isFounder = current && founderNumberOf(current) !== undefined;
   const fixedNumber = fixedFounderNumber(pubkey);
-  if (currentNumber !== undefined) {
-    return { outcome: 'already-founder', founderNumber: fixedNumber ?? currentNumber };
-  }
 
   // The first numbers belong to fixed accounts even when Pantry has no Founder
   // record for them, so anyone else's starts after those.
@@ -98,42 +96,37 @@ export async function registerFounder(params: {
     ...members.map((m) => founderNumberOf(m) ?? 0)
   );
   const founderNumber = fixedNumber ?? highestTaken + 1;
-  if (founderNumber > FOUNDER_SEATS) return { outcome: 'sold-out' };
+  // Sent even when they have a seat or none are left: Pantry knows whether this
+  // payment already got one, and otherwise puts it on Seth's list.
+  const seat = isFounder
+    ? { founder_id: current.payment_id }
+    : founderNumber > FOUNDER_SEATS
+      ? { hold: 'sold_out' }
+      : { founder_id: `genesis_${founderNumber}` };
 
-  if (!current) {
-    // The answer isn't needed. Pantry refuses to add a member twice, which is fine
-    // when another check of this payment got there first, and the renewal below
-    // fails by itself if there is no record.
-    await fetch(MEMBERS_URL, {
-      method: 'POST',
-      headers: { Authorization: `Bearer ${apiSecret}`, 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        pubkey,
-        subscription_months: 0,
-        tier: 'standard',
-        payment_method: paymentMethod
-      })
-    });
-  }
-
-  // A cancelled Founder can get their old number back. Pantry would take the same
-  // ID for a payment it has already applied, so write the number another way:
-  // every reader takes 07 as 7.
-  const usualId = `genesis_${founderNumber}`;
-  const paymentId = current?.payment_id === usualId ? `genesis_0${founderNumber}` : usualId;
-
-  const result = await renewMember({
+  const result = await sendPayment(
     pubkey,
-    subscriptionMonths: monthsToAccessEnd(current?.subscription_end),
-    paymentId,
+    payment,
+    {
+      product: 'founder',
+      subscription_months: monthsToAccessEnd(current?.subscription_end),
+      ...seat
+    },
     apiSecret
-  });
-  if (result.notFound) throw new Error('Member record missing after it was added');
-  // "Already applied" doesn't prove the access is there. The end date does.
-  const end = result.subscriptionEnd ? new Date(result.subscriptionEnd) : null;
-  if (!end || !(end.getUTCFullYear() >= ACCESS_YEAR)) {
-    throw new Error(`Founder access was not added: ends ${result.subscriptionEnd}`);
+  );
+  if (result.outcome === 'check_subscriptions') throw new Error('Unexpected answer from Pantry');
+  // A payment whose seat was cancelled since then must not look like a seat.
+  if (result.outcome === 'held' || result.founder !== 'current' || !result.member) {
+    return { outcome: 'held' };
+  }
+  const end = new Date(result.member.subscription_end);
+  if (result.outcome === 'applied' && !(end.getUTCFullYear() >= ACCESS_YEAR)) {
+    throw new Error(`Founder access was not added: ends ${result.member.subscription_end}`);
   }
 
-  return { outcome: 'registered', founderNumber };
+  return {
+    outcome: result.outcome === 'applied' && !result.repeated ? 'registered' : 'already-founder',
+    founderNumber: fixedNumber ?? founderNumberOf(result.member) ?? null,
+    ...(await currentName(pubkey, result.ever_had_name, apiSecret))
+  };
 }

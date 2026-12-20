@@ -14,7 +14,8 @@
 
 import { json, type RequestHandler } from '@sveltejs/kit';
 import { env } from '$env/dynamic/private';
-import { GENESIS_CHECKOUT_TIER, registerFounder } from '$lib/founderRegistration.server';
+import { GENESIS_CHECKOUT_TIER, registerFounder, type FounderRegistration } from '$lib/founderRegistration.server';
+import { heldAnswer, registrationFailedAnswer } from '$lib/paymentAnswers.server';
 // autoClaimNip05 not used — NIP-05 claiming is handled by the confirmation page
 
 export const POST: RequestHandler = async ({ request, platform }) => {
@@ -92,15 +93,17 @@ export const POST: RequestHandler = async ({ request, platform }) => {
       return json({ error: 'Payment was refunded' }, { status: 400 });
     }
 
-    const registration = await registerFounder({
-      pubkey,
-      paymentMethod: 'stripe',
-      apiSecret: API_SECRET
-    });
-
-    if (registration.outcome === 'sold-out') {
-      return json({ error: 'All Genesis Founder spots are taken' }, { status: 400 });
+    let registration: FounderRegistration;
+    try {
+      registration = await registerFounder({
+        pubkey,
+        payment: { id: session.id, paidAt: new Date(session.created * 1000), method: 'stripe' },
+        apiSecret: API_SECRET
+      });
+    } catch (error) {
+      return registrationFailedAnswer(error);
     }
+    if (registration.outcome === 'held') return heldAnswer();
 
     // Don't auto-claim NIP-05 here — let the confirmation page
     // show the username chooser so the user can pick their own name or skip
@@ -111,8 +114,9 @@ export const POST: RequestHandler = async ({ request, platform }) => {
         registration.outcome === 'already-founder'
           ? 'Genesis Founder membership already active'
           : 'Genesis Founder membership activated',
-      nip05: null,
-      nip05Username: null
+      nip05: registration.name && `${registration.name}@zap.cooking`,
+      nip05Username: registration.name,
+      canChooseName: registration.canChooseName
     });
 
   } catch (error: any) {

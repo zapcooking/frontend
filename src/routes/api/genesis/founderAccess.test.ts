@@ -2,10 +2,7 @@
  * Buying a Founders seat must give access that lasts, once, under one number.
  *
  * Both payment routes run here against a stand-in for Pantry that behaves like
- * the real one (member-relay `api/index.ts`): it ignores `subscription_end`,
- * adds `subscription_months` to whatever the member already has, lists 100
- * members at a time (newest first), and applies a renewal once per
- * `payment_id`.
+ * the real one (see src/test/fakePantry.ts).
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 
@@ -31,6 +28,7 @@ vi.mock('stripe', () => {
   return { default: StripeStub };
 });
 
+import { FakePantry } from '../../../test/fakePantry';
 import { FIXED_FOUNDERS } from '$lib/fixedFounders.server';
 import { load as foundersPage } from '../../founders/+page.server';
 import { load as membershipPage } from '../../membership/+page.server';
@@ -39,129 +37,8 @@ import { POST as payByLightning } from './verify-lightning-payment/+server';
 import { POST as createCardSession } from '../stripe/create-genesis-session/+server';
 
 const BUYER = 'ab'.repeat(32);
-const NOW = new Date('2026-12-20T12:00:00Z');
-const DAY = 86_400_000;
-
-type Row = {
-  pubkey: string;
-  status: string;
-  tier: string;
-  subscription_end: string;
-  payment_id: string | null;
-  payment_method: string | null;
-  created_at: string;
-};
-
-class FakePantry {
-  rows: Row[] = [];
-  /** Answer the next call to this route with a 500. */
-  failNext: 'add' | 'renew' | null = null;
-  /** Answer renewals with "already applied" and change nothing. */
-  ignoreRenewals = false;
-  /** Hold every list answer until this many have been asked for. */
-  listTogether = 0;
-  waiting: (() => void)[] = [];
-
-  add(row: Partial<Row> & { pubkey: string }) {
-    this.rows.push({
-      status: 'active',
-      tier: 'standard',
-      subscription_end: new Date(Date.now() + 365 * DAY).toISOString(),
-      payment_id: null,
-      payment_method: 'stripe',
-      created_at: new Date(Date.now() - this.rows.length * 1000).toISOString(),
-      ...row
-    });
-  }
-
-  find(pubkey: string) {
-    return this.rows.find((r) => r.pubkey === pubkey);
-  }
-
-  private extended(from: string | null, months: number) {
-    const start = from && new Date(from) > new Date() ? new Date(from) : new Date();
-    start.setMonth(start.getMonth() + months);
-    return start.toISOString();
-  }
-
-  fetch = async (input: string, init: RequestInit = {}) => {
-    const url = new URL(input);
-    const body = init.body ? JSON.parse(String(init.body)) : {};
-    const reply = (data: unknown, status = 200) => new Response(JSON.stringify(data), { status });
-
-    if (url.pathname === '/api/members' && !init.method) {
-      const limit = Number(url.searchParams.get('limit') ?? 100);
-      const offset = Number(url.searchParams.get('offset') ?? 0);
-      const newestFirst = [...this.rows].sort((a, b) => b.created_at.localeCompare(a.created_at));
-      const answer = {
-        members: newestFirst.slice(offset, offset + limit),
-        total: newestFirst.length
-      };
-      const copy = JSON.stringify(answer);
-      if (this.listTogether > 0) {
-        await new Promise<void>((resolve) => {
-          this.waiting.push(resolve);
-          if (this.waiting.length >= this.listTogether) {
-            this.listTogether = 0;
-            this.waiting.forEach((go) => go());
-          }
-        });
-      }
-      return new Response(copy, { status: 200 });
-    }
-
-    if (url.pathname === '/api/members' && init.method === 'POST') {
-      if (this.failNext === 'add') {
-        this.failNext = null;
-        return reply({ error: 'Internal server error' }, 500);
-      }
-      const months = body.subscription_months ?? 12;
-      const row = this.find(body.pubkey);
-      if (row) {
-        row.status = 'active';
-        row.tier = body.tier;
-        row.subscription_end = this.extended(row.subscription_end, months);
-        row.payment_id = body.payment_id ?? row.payment_id;
-        row.payment_method = body.payment_method ?? row.payment_method;
-        return reply({ success: true, action: 'extended', member: row });
-      }
-      // Pantry looks, then inserts. The second of two inserts breaks the unique key.
-      await Promise.resolve();
-      if (this.find(body.pubkey)) return reply({ error: 'Internal server error' }, 500);
-      this.add({
-        pubkey: body.pubkey,
-        tier: body.tier,
-        subscription_end: this.extended(null, months),
-        payment_id: body.payment_id ?? null,
-        payment_method: body.payment_method,
-        created_at: new Date().toISOString()
-      });
-      return reply({ success: true, action: 'created', member: this.find(body.pubkey) }, 201);
-    }
-
-    const renew = url.pathname.match(/^\/api\/members\/([^/]+)\/renew$/);
-    if (renew && init.method === 'POST') {
-      if (this.failNext === 'renew') {
-        this.failNext = null;
-        return reply({ error: 'Internal server error' }, 500);
-      }
-      if (!body.subscription_months || body.subscription_months < 1) {
-        return reply({ error: 'subscription_months must be at least 1' }, 400);
-      }
-      const row = this.find(renew[1]);
-      if (!row) return reply({ error: 'Member not found' }, 404);
-      if (this.ignoreRenewals || (body.payment_id && row.payment_id === body.payment_id)) {
-        return reply({ success: true, action: 'already_applied', member: row });
-      }
-      row.status = 'active';
-      row.subscription_end = this.extended(row.subscription_end, body.subscription_months);
-      row.payment_id = body.payment_id ?? row.payment_id;
-      return reply({ success: true, action: 'renewed', member: row });
-    }
-
-    throw new Error(`Unexpected call: ${init.method ?? 'GET'} ${input}`);
-  };
-}
+/** After PAYMENTS_RECORDED_SINCE, so these count as new payments. */
+const NOW = new Date('2027-01-05T12:00:00Z');
 
 let pantry: FakePantry;
 
@@ -183,8 +60,16 @@ function event(body: unknown, extraEnv: Record<string, string> = {}) {
   } as never;
 }
 
-function paidSession(metadata: Record<string, string>) {
-  mocks.retrieve.mockResolvedValue({ payment_status: 'paid', metadata });
+/** Before payments were recorded. */
+const OLD = new Date('2026-08-01T00:00:00Z');
+
+function paidSession(metadata: Record<string, string>, id = 'cs_1', paid = NOW) {
+  mocks.retrieve.mockResolvedValue({
+    id,
+    created: paid.getTime() / 1000,
+    payment_status: 'paid',
+    metadata
+  });
 }
 
 const ROUTES = [
@@ -320,9 +205,9 @@ for (const { name, buy } of ROUTES) {
           expect(pantry.find(BUYER)).toEqual(before);
         });
 
-        it('can be finished by trying again after the renewal fails', async () => {
-          pantry.failNext = 'renew';
-          expect((await buy()).status).toBe(500);
+        it('can be finished by trying again after Pantry fails', async () => {
+          pantry.failNext = 'error';
+          expect((await buy()).status).toBe(503);
           expect((await (await buy()).json()).founderNumber).toBe(7);
           expectLastingSeat();
         });
@@ -339,17 +224,33 @@ for (const { name, buy } of ROUTES) {
       });
     }
 
-    it('does not report success when Pantry added no time', async () => {
-      pantry.ignoreRenewals = true;
-      expect((await buy()).status).toBe(500);
-    });
-
-    it('knows an existing Founder who is not among the newest 100 members', async () => {
+    it('holds a second payment from a Founder, even one past the newest 100 members', async () => {
       pantry.add({ pubkey: BUYER, payment_id: 'genesis_7', created_at: '2025-01-01T00:00:00Z' });
       for (let i = 0; i < 150; i++) pantry.add({ pubkey: i.toString(16).padStart(64, '0') });
       const before = { ...pantry.find(BUYER) };
-      expect((await (await buy()).json()).founderNumber).toBe(7);
+      const res = await buy();
+      expect(res.status).toBe(409);
+      expect((await res.json()).notice).toEqual({ kind: 'held' });
       expect(pantry.find(BUYER)).toEqual(before);
+    });
+
+    it('does not give a cancelled seat back when its old payment is opened again', async () => {
+      await buy();
+      pantry.find(BUYER)!.status = 'cancelled';
+      const res = await buy();
+      expect(res.status).toBe(409);
+      expect((await res.json()).notice).toEqual({ kind: 'held' });
+      expect(pantry.find(BUYER)?.status).toBe('cancelled');
+    });
+
+    it('keeps the name they have, and does not offer another', async () => {
+      pantry.add({ pubkey: BUYER, payment_id: 'cook_stripe_1' });
+      pantry.names.set(BUYER, 'ana');
+      expect(await (await buy()).json()).toMatchObject({
+        nip05Username: 'ana',
+        canChooseName: false
+      });
+      expect(pantry.claims).toEqual([]);
     });
 
     it('numbers after every Founder, not only the newest 100 members', async () => {
@@ -362,13 +263,15 @@ for (const { name, buy } of ROUTES) {
       expect((await (await buy()).json()).founderNumber).toBe(9);
     });
 
-    for (const step of ['add', 'renew'] as const) {
-      it(`can be finished by trying again after Pantry fails at "${step}"`, async () => {
-        pantry.failNext = step;
-        expect((await buy()).status).toBe(500);
-        expect((await buy()).status).toBe(200);
+    for (const failure of ['error', 'lost'] as const) {
+      it(`can be finished by trying again after Pantry fails (${failure})`, async () => {
+        pantry.failNext = failure;
+        const res = await buy();
+        expect(res.status).toBe(503);
+        expect((await res.json()).notice).toEqual({ kind: 'unconfirmed' });
+        expect((await (await buy()).json()).founderNumber).toBe(7);
         expect(endYear()).toBe(2099);
-        expect(pantry.find(BUYER)?.payment_id).toBe('genesis_7');
+        expect(pantry.payments).toHaveLength(1);
       });
     }
 
@@ -393,17 +296,21 @@ for (const { name, buy } of ROUTES) {
       const [first, , , , , sixth] = FIXED_FOUNDERS;
       pantry.add({ pubkey: 'cd'.repeat(32), payment_id: 'genesis_21' });
       pantry.add({ pubkey: first, payment_id: 'cook_stripe_1' });
-      pantry.add({ pubkey: sixth, payment_id: 'genesis_4' });
       expect((await (await buy(first)).json()).founderNumber).toBe(1);
       expect(endYear(first)).toBe(2099);
+      pantry.add({ pubkey: sixth, payment_id: 'cook_stripe_2' });
+      pantry.payments.length = 0; // The tests reuse one payment id.
       expect((await (await buy(sixth)).json()).founderNumber).toBe(6);
-      expect(pantry.find(sixth)?.payment_id).toBe('genesis_4');
+      expect(pantry.find(sixth)?.payment_id).toBe('genesis_6');
     });
 
-    it('refuses a 22nd seat and writes nothing', async () => {
+    it('puts a payment for a 22nd seat on the list, and gives no seat', async () => {
       pantry.add({ pubkey: 'cd'.repeat(32), payment_id: 'genesis_21' });
-      expect((await buy()).status).toBe(400);
+      const res = await buy();
+      expect(res.status).toBe(409);
+      expect((await res.json()).notice).toEqual({ kind: 'held' });
       expect(pantry.find(BUYER)).toBeUndefined();
+      expect(pantry.payments[0]).toMatchObject({ state: 'held', reason: 'sold_out' });
     });
 
     it('stores an uppercase key as the same member', async () => {
@@ -428,7 +335,7 @@ describe('card checkout and its confirmation agree', () => {
   for (const setting of [undefined, 'genesis-founder', 'genesis_founder']) {
     it(`finishes, once, a payment refused before the fix (GENESIS_TIER: ${setting})`, async () => {
       // What checkout wrote before the fix. Opened again months later.
-      paidSession({ tier: 'genesis_founder', type: 'lifetime', pubkey: BUYER });
+      paidSession({ tier: 'genesis_founder', type: 'lifetime', pubkey: BUYER }, 'cs_old', OLD);
       const reopen = () =>
         payByCard(
           event({ sessionId: 'cs_old', pubkey: BUYER }, setting ? { GENESIS_TIER: setting } : {})
@@ -441,6 +348,16 @@ describe('card checkout and its confirmation agree', () => {
       expect(endYear()).toBe(2099);
     });
   }
+
+  it('shows the seat, and lists nothing, when an old confirmation page is opened again', async () => {
+    pantry.add({ pubkey: BUYER, payment_id: 'genesis_7', subscription_end: '2036-01-01T00:00:00Z' });
+    paidSession({ tier: 'genesis_founder', pubkey: BUYER }, 'cs_old', OLD);
+    const before = { ...pantry.find(BUYER) };
+    const res = await payByCard(event({ sessionId: 'cs_old', pubkey: BUYER }));
+    expect((await res.json()).founderNumber).toBe(7);
+    expect(pantry.find(BUYER)).toEqual(before);
+    expect(pantry.payments[0].state).toBe('no_change');
+  });
 
   it('refuses a payment that was refunded', async () => {
     mocks.retrieve.mockResolvedValue({

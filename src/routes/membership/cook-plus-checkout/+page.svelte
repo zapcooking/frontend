@@ -2,10 +2,13 @@
   import { onMount, onDestroy } from 'svelte';
   import { browser } from '$app/environment';
   import { goto } from '$app/navigation';
-  import { userPublickey } from '$lib/nostr';
+  import { ndk, userPublickey } from '$lib/nostr';
   import { page } from '$app/stores';
   import { activeWallet } from '$lib/wallet/walletStore';
   import { appLightningCheckout, isInAppWallet } from '$lib/membership/appLightningCheckout';
+  import { startCardCheckout } from '$lib/membership/cardCheckout';
+  import { CheckoutStopped, type CheckoutNotice as Notice } from '$lib/membership/checkoutNotice';
+  import CheckoutNotice from '../../../components/membership/CheckoutNotice.svelte';
   import LightningPaymentStatus from '../../../components/membership/LightningPaymentStatus.svelte';
 
   type PaymentMethod = 'stripe' | 'lightning';
@@ -22,6 +25,11 @@
     if (invoice.amountSats !== null) amountSats = invoice.amountSats;
   });
   $: loading = cardLoading || $lightning.busy;
+
+  // Why this account shouldn't pay now. Shown instead of the checkout, and only
+  // to the account it is about.
+  let cardStopped: { pubkey: string; notice: Notice } | null = null;
+  $: stopped = [cardStopped, $lightning.stopped].find((s) => s?.pubkey === $userPublickey);
   $: paysFromWallet = isInAppWallet($activeWallet);
   $: lightning.optionsChanged(selectedPeriod, appliedPromo?.code);
 
@@ -38,9 +46,7 @@
   // because the two paths are different products: card is a Stripe subscription
   // (`mode: 'subscription'` at stripeService.server.ts:96, with a recurring
   // year/month interval at :89-91) and renews on its own; Lightning buys a fixed
-  // term (api/membership/strike-webhook/+server.ts:123 -> registerMember with
-  // paymentMethod 'lightning_strike', which sets subscriptionMonths 12 or 1 at
-  // memberRegistration.server.ts:57-61) with no
+  // term (12 months or 1, see monthsForPeriod in $lib/stripeRenewal) with no
   // subscription behind it, so it lapses. One hardcoded line cannot be true for both.
   // Deliberately no dollar amount here: the price is already on screen in
   // .checkout-price, and stripeService sets `allow_promotion_codes: true`, so a
@@ -191,48 +197,19 @@
       const successUrl = `${baseUrl}/membership/cook-plus-checkout?payment=success&session_id={CHECKOUT_SESSION_ID}`;
       const cancelUrl = `${baseUrl}/membership/cook-plus-checkout?payment=canceled`;
 
-      console.log('[Cook+ Checkout] Creating Stripe session...');
-      const response = await fetch('/api/stripe/create-session', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({
-          tier: 'cook',
-          period: selectedPeriod,
-          successUrl,
-          cancelUrl,
-          customerEmail: undefined,
-          pubkey: $userPublickey,
-        }),
+      window.location.href = await startCardCheckout($ndk, {
+        tier: 'cook',
+        period: selectedPeriod,
+        successUrl,
+        cancelUrl,
+        pubkey: $userPublickey
       });
-
-      if (!response.ok) {
-        let errorMessage = 'Failed to create checkout session';
-        try {
-          const data = await response.json();
-          errorMessage = data.error || errorMessage;
-          if (data.hint) {
-            errorMessage += ` (${data.hint})`;
-          }
-        } catch (parseError) {
-          const text = await response.text();
-          errorMessage = `Server error: ${response.status} ${response.statusText}`;
-          console.error('[Cook+ Checkout] Error response:', text);
-        }
-        throw new Error(errorMessage);
-      }
-
-      const data = await response.json();
-      console.log('[Cook+ Checkout] Session created, redirecting to Stripe...');
-      
-      if (!data.url) {
-        throw new Error('No checkout URL returned from server');
-      }
-
-      window.location.href = data.url;
-      
     } catch (err) {
+      if (err instanceof CheckoutStopped) {
+        cardStopped = { pubkey: $userPublickey, notice: err.notice };
+        cardLoading = false;
+        return;
+      }
       console.error('[Cook+ Checkout] Error:', err);
       error = err instanceof Error ? err.message : 'Failed to start checkout. Please try again.';
       cardLoading = false;
@@ -258,6 +235,13 @@
 
 <div class="checkout-page">
   <div class="checkout-container">
+    {#if stopped}
+      <CheckoutNotice
+        notice={stopped.notice}
+        onRetry={() => lightning.recheck()}
+        retrying={$lightning.busy}
+      />
+    {:else}
     <h1>Join Cook+</h1>
     
     {#if error}
@@ -480,6 +464,7 @@
         {/if}
       </p>
     </div>
+    {/if}
   </div>
 </div>
 

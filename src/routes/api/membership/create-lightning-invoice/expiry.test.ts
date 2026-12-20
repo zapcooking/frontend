@@ -5,11 +5,16 @@ vi.mock('$env/dynamic/private', () => ({ env: { MEMBERSHIP_ENABLED: 'true' } }))
 vi.mock('$lib/bitcoinPrice.server', () => ({ getBitcoinPrice: async () => 100_000 }));
 vi.mock('$lib/strikeService.server', () => ({ createInvoice }));
 
+// Whether they may buy is tested in ../cookPlusPayments.test.ts.
+vi.mock('$lib/checkoutGuard.server', () => ({
+  membershipCheckoutNotice: async () => ({ state: 'clear' })
+}));
+
 import { POST as membership } from './+server';
 import { POST as genesis } from '../../genesis/create-lightning-invoice/+server';
 
 /**
- * The invoice's details are kept for two hours. One paid after that takes the
+ * The invoice's details are kept for a week. One paid after that takes the
  * money and can't be matched to a member, so it must expire well before.
  */
 describe('membership Lightning invoices', () => {

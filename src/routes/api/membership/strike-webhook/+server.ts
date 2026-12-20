@@ -15,7 +15,11 @@
 import { json, type RequestHandler } from '@sveltejs/kit';
 import { env } from '$env/dynamic/private';
 import { handleWebhook, getReceiveRequestReceives } from '$lib/strikeService.server';
-import { registerMember } from '$lib/memberRegistration.server';
+import {
+  PaymentBelongsToAnother,
+  cookPaymentFromInvoice,
+  registerCookPayment
+} from '$lib/membershipPayments.server';
 import { getInvoiceMetadata } from '$lib/invoiceMetadataStore.server';
 
 /**
@@ -130,28 +134,14 @@ export const POST: RequestHandler = async ({ request, platform }) => {
         return json({ received: true, error: 'RELAY_API_SECRET not configured' }, { status: 500 });
       }
 
-      // Register member using shared idempotent logic
+      // If this throws, the 500 below makes Strike send it again (up to 12 times
+      // over about 9 days). Sending a payment twice counts it once.
       try {
-        const result = await registerMember({
-          pubkey: metadata.pubkey,
-          tier: metadata.tier,
-          period: metadata.period,
-          paymentMethod: 'lightning_strike',
-          apiSecret: API_SECRET,
-        });
-
-        if (result.alreadyExists) {
-          console.log('[Strike Webhook] Member already registered (idempotent)');
-        } else {
-          console.log('[Strike Webhook] Member registered successfully:', {
-            subscriptionEnd: result.subscriptionEnd,
-            nip05: result.nip05,
-          });
-        }
-      } catch (regError: any) {
-        console.error('[Strike Webhook] Member registration failed:', regError.message);
-        // Don't throw — webhook should return 200 to prevent Strike retries.
-        // Client-side verify endpoint serves as fallback.
+        const result = await registerCookPayment(cookPaymentFromInvoice(metadata), API_SECRET);
+        console.log('[Strike Webhook] Payment registered:', { receiveRequestId, status: result.status });
+      } catch (regError) {
+        if (!(regError instanceof PaymentBelongsToAnother)) throw regError;
+        console.error('[Strike Webhook] Payment is registered to another account:', receiveRequestId);
       }
 
       return json({ received: true });

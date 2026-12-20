@@ -1,6 +1,7 @@
 import { env } from '$env/dynamic/private';
 import type { PageServerLoad } from './$types';
 import { FIXED_FOUNDERS } from '$lib/fixedFounders.server';
+import { pantryUrl } from '$lib/pantry.server';
 
 // Fallback data for local development when API secret is not available
 const FALLBACK_FOUNDERS = FIXED_FOUNDERS.map((pubkey, idx) => ({
@@ -23,7 +24,7 @@ export const load: PageServerLoad = async ({ fetch, platform, setHeaders }) => {
   }
 
   try {
-    const res = await fetch('https://pantry.zap.cooking/api/members', {
+    const res = await fetch(pantryUrl('/api/members'), {
       headers: {
         Authorization: `Bearer ${API_SECRET}`
       }

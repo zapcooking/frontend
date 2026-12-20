@@ -1,7 +1,7 @@
 /**
  * Complete Membership Payment (Stripe)
  *
- * Verifies Stripe payment and registers member via shared registerMember().
+ * Verifies Stripe payment and registers it with Pantry, which counts it once.
  *
  * POST /api/membership/complete-payment
  *
@@ -14,7 +14,13 @@
 
 import { json, type RequestHandler } from '@sveltejs/kit';
 import { env } from '$env/dynamic/private';
-import { registerMember } from '$lib/memberRegistration.server';
+import {
+  cookPaymentFromSession,
+  registerCookPayment,
+  sessionWasRefunded,
+  type Registration
+} from '$lib/membershipPayments.server';
+import { endedAnswer, heldAnswer, registrationFailedAnswer } from '$lib/paymentAnswers.server';
 
 export const POST: RequestHandler = async ({ request, platform }) => {
   // Membership feature flag guard
@@ -69,38 +75,35 @@ export const POST: RequestHandler = async ({ request, platform }) => {
     }
 
     // Verify pubkey matches session metadata (prevents claiming another user's payment)
-    if (session.metadata?.pubkey && session.metadata.pubkey !== pubkey) {
+    if (session.metadata?.pubkey && session.metadata.pubkey.toLowerCase() !== pubkey.toLowerCase()) {
       return json({ error: 'Pubkey does not match payment session' }, { status: 403 });
     }
 
-    // Extract tier and period from session metadata
-    const tier = session.metadata?.tier;
-    const period = session.metadata?.period;
+    const read = cookPaymentFromSession(session);
+    if ('error' in read) return json({ error: read.error }, { status: 400 });
+    const { payment } = read;
 
-    if (!tier || !['cook', 'pro'].includes(tier)) {
-      return json({ error: 'Invalid tier in payment metadata' }, { status: 400 });
+    let result: Registration;
+    try {
+      // Stripe still calls a refunded session "paid".
+      if (await sessionWasRefunded(stripe, session)) {
+        return json({ error: 'Payment was refunded' }, { status: 400 });
+      }
+      result = await registerCookPayment({ ...payment, pubkey }, API_SECRET, stripe);
+    } catch (error) {
+      return registrationFailedAnswer(error);
     }
-
-    if (!period || !['annual', 'monthly'].includes(period)) {
-      return json({ error: 'Invalid period in payment metadata' }, { status: 400 });
-    }
-
-    // Register member using shared logic
-    const result = await registerMember({
-      pubkey,
-      tier: tier as 'cook' | 'pro',
-      period: period as 'annual' | 'monthly',
-      paymentMethod: 'stripe',
-      apiSecret: API_SECRET,
-    });
+    if (result.status === 'held') return heldAnswer();
+    if (result.status === 'ended') return endedAnswer();
 
     return json({
       success: true,
-      tier,
+      tier: payment.tier,
       subscriptionEnd: result.subscriptionEnd,
-      message: `${tier === 'cook' ? 'Cook+' : 'Pro Kitchen'} membership activated`,
-      nip05: result.nip05,
-      nip05Username: result.nip05Username,
+      message: `${payment.tier === 'cook' ? 'Cook+' : 'Pro Kitchen'} membership activated`,
+      nip05: result.name && `${result.name}@zap.cooking`,
+      nip05Username: result.name,
+      canChooseName: result.canChooseName
     });
 
   } catch (error: any) {

@@ -24,7 +24,7 @@ const OTHER = 'b'.repeat(64);
 const NOW = new Date('2026-12-19T12:00:00Z').getTime();
 const MIN = 60_000;
 
-type Verify = 'unpaid' | 'paid' | 'gone' | 'refused' | 'down';
+type Verify = 'unpaid' | 'paid' | 'gone' | 'refused' | 'down' | 'held' | 'unconfirmed';
 
 /** A pretend server, wallet and payment window; pages (or tabs) share it. */
 function world() {
@@ -37,10 +37,14 @@ function world() {
     canPay: true,
     minted: [] as Array<{ url: string; body: Record<string, unknown> }>,
     asked: [] as Array<Record<string, unknown>>,
+    /** What the server says instead of making an invoice. */
+    mintNotice: null as object | null,
+    authorizations: [] as Array<string | null>,
     /** Invoices the wallet was told to pay. */
     paid: [] as string[],
     windows: [] as Array<{ invoice: string; onPaid: () => void; onCancelled: () => void }>,
     closed: 0,
+    dismissed: 0,
     confirmed: [] as string[],
     connect: vi.fn(async () => true),
     walletAnswer: (): Promise<PaymentResult> => Promise.resolve(completed('c'.repeat(64))),
@@ -58,6 +62,8 @@ function world() {
               headers: { date: new Date(serverNow).toUTCString() }
             });
           if (url.endsWith('create-lightning-invoice')) {
+            w.authorizations.push(new Headers(init.headers).get('Authorization'));
+            if (w.mintNotice) return reply(409, { error: 'no', notice: w.mintNotice });
             w.minted.push({ url, body });
             const n = w.minted.length;
             return reply(200, {
@@ -76,6 +82,8 @@ function world() {
               ? reply(200, { verified: true, founderNumber: 7 })
               : reply(200, { success: true, nip05: 'me@zap.cooking', nip05Username: 'me' });
           }
+          if (w.verify === 'held') return reply(409, { notice: { kind: 'held' } });
+          if (w.verify === 'unconfirmed') return reply(503, { notice: { kind: 'unconfirmed' } });
           if (w.verify === 'refused') return reply(400, { error: 'All spots are taken' });
           return reply(w.verify === 'gone' ? 404 : 402, { error: 'no' });
         }) as unknown as typeof fetch,
@@ -91,7 +99,7 @@ function world() {
         openPaymentWindow: async (params) => {
           w.openWindow?.();
           w.windows.push(params);
-          return { setPaid: () => void w.closed++ };
+          return { setPaid: () => void w.closed++, close: () => void w.dismissed++ };
         },
         onConfirmed: (url) => void w.confirmed.push(url),
         storage: {
@@ -697,6 +705,115 @@ describe('membership Lightning checkout', () => {
     await page.pay({ shownSats: 50_000, description: '' });
     expect(get(page).error).toBe('All spots are taken');
     expect(w.minted).toHaveLength(1);
+  });
+
+  describe('when the member should not pay (again)', () => {
+    const stopped = (kind: string, pubkey = ME) => ({
+      busy: false,
+      waiting: false,
+      error: null,
+      offerWindow: false,
+      stopped: { pubkey, notice: { kind } }
+    });
+
+    for (const kind of ['held', 'unconfirmed'] as const) {
+      for (const how of ['wallet', 'window'] as const) {
+        it(`paid from the ${how}, then ${kind}: says so, and offers no way to pay`, async () => {
+          w.canPay = how === 'wallet';
+          const page = w.page();
+          await page.pay(yearly);
+          w.verify = kind;
+          if (how === 'window') w.windows[0].onPaid();
+          await vi.advanceTimersByTimeAsync(3000);
+          expect(get(page)).toMatchObject(stopped(kind));
+
+          // Closing the window changes nothing, and it stops asking by itself.
+          if (how === 'window') {
+            expect(w.dismissed).toBe(1);
+            w.windows[0].onCancelled();
+          }
+          const asked = w.asked.length;
+          await vi.advanceTimersByTimeAsync(60_000);
+          expect(w.asked).toHaveLength(asked);
+          expect(get(page)).toMatchObject(stopped(kind));
+        });
+      }
+
+      it(`${kind}: a reload says it again, and paying by card is not offered`, async () => {
+        const first = w.page();
+        await first.pay(yearly);
+        w.verify = kind;
+        await vi.advanceTimersByTimeAsync(3000);
+        first.destroy();
+
+        const reloaded = w.page();
+        await reloaded.resume();
+        expect(get(reloaded)).toMatchObject(stopped(kind));
+        const third = w.page();
+        expect(await third.clearToPayAnotherWay()).toBe(false);
+        expect(get(third)).toMatchObject(stopped(kind));
+        expect(w.minted).toHaveLength(1);
+      });
+    }
+
+    it('closes a window that was still opening when the answer came', async () => {
+      w.canPay = false;
+      let opened = () => {};
+      const page = w.page('cook', {
+        openPaymentWindow: () =>
+          new Promise((resolve) => {
+            opened = () =>
+              resolve({ setPaid: () => void w.closed++, close: () => void w.dismissed++ });
+          })
+      });
+      void page.pay(yearly);
+      await vi.advanceTimersByTimeAsync(0);
+      w.verify = 'held';
+      await vi.advanceTimersByTimeAsync(3000);
+      expect(get(page)).toMatchObject(stopped('held'));
+      opened();
+      await vi.advanceTimersByTimeAsync(0);
+      expect([w.dismissed, w.closed]).toEqual([1, 0]);
+    });
+
+    it('trying again asks about the same payment, and finishes it', async () => {
+      const page = w.page();
+      await page.pay(yearly);
+      w.verify = 'unconfirmed';
+      await vi.advanceTimersByTimeAsync(3000);
+
+      w.verify = 'down';
+      await page.recheck();
+      expect(get(page)).toMatchObject(stopped('unconfirmed'));
+
+      w.verify = 'paid';
+      await page.recheck();
+      expect(w.confirmed).toHaveLength(1);
+      expect(new Set(w.asked.map((a) => a.receiveRequestId))).toEqual(new Set(['req1']));
+      expect(w.paid).toEqual(['lnbc1']);
+    });
+
+    it('shows why instead of making an invoice, and only to that account', async () => {
+      w.mintNotice = { kind: 'founder' };
+      const page = w.page();
+      await page.pay(yearly);
+      expect(get(page)).toMatchObject(stopped('founder'));
+      expect(w.paid).toEqual([]);
+      w.pubkey = OTHER;
+      w.mintNotice = null;
+      await page.pay(yearly);
+      expect(get(page).stopped).toBeNull();
+    });
+
+    it('signs the request for Cook+, and still works when they will not sign', async () => {
+      const authorize = vi.fn(async () => 'Nostr abc' as string | null);
+      await w.page('cook', { authorize }).pay(yearly);
+      authorize.mockResolvedValue(null);
+      w.pubkey = OTHER;
+      await w.page('cook', { authorize }).pay(yearly);
+      expect(w.authorizations).toEqual(['Nostr abc', null]);
+      expect(w.minted).toHaveLength(2);
+    });
   });
 
   it('asks our server one question at a time', async () => {

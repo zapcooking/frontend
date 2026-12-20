@@ -1,5 +1,6 @@
 import { writable, type Readable } from 'svelte/store';
 import { PENDING_MESSAGE, type PaymentResult } from '$lib/wallet/paymentOutcome';
+import { CheckoutStopped, noticeFrom, type CheckoutNotice } from './checkoutNotice';
 
 /**
  * Paying for a membership with Lightning: the sequence behind the three
@@ -65,10 +66,17 @@ export interface CheckoutState {
   error: string | null;
   /** Offer the payment window for the same invoice. */
   offerWindow: boolean;
+  /** Show this instead of a way to pay. Only for the account it is about. */
+  stopped: { pubkey: string; notice: CheckoutNotice } | null;
 }
 
 export interface CheckoutDeps {
   fetch: typeof fetch;
+  /**
+   * Signs the invoice request as the member, or null if they can't or won't.
+   * Only a signed request is told that their card already renews.
+   */
+  authorize?: (url: string, body: string) => Promise<string | null>;
   currentPubkey: () => string;
   wallet: {
     canPay: () => boolean;
@@ -82,7 +90,7 @@ export interface CheckoutDeps {
     invoice: string;
     onPaid: () => void;
     onCancelled: () => void;
-  }) => Promise<{ setPaid: (response: { preimage: string }) => void }>;
+  }) => Promise<{ setPaid: (response: { preimage: string }) => void; close: () => void }>;
   /** The server confirmed it: go to the confirmation page. */
   onConfirmed: (url: string) => void;
   /** The invoice's real price, to show in place of the estimate. */
@@ -117,7 +125,8 @@ const IDLE: CheckoutState = {
   waiting: false,
   notice: null,
   error: null,
-  offerWindow: false
+  offerWindow: false,
+  stopped: null
 };
 
 const keyFor = (pubkey: string) => `zapcooking_membership_payment:${pubkey}`;
@@ -153,12 +162,16 @@ type Check =
   | { kind: 'unpaid' }
   /** The server said no for good, e.g. every founder spot is taken. */
   | { kind: 'refused'; message: string }
+  /** It was paid, but there is no membership to show for it. */
+  | { kind: 'stopped'; notice: CheckoutNotice }
   | { kind: 'unknown' };
 
 export interface LightningCheckout extends Readable<CheckoutState> {
   pay: (options: CheckoutOptions) => Promise<void>;
   /** Open the payment window for the invoice we're waiting on. */
   openWindow: () => Promise<void>;
+  /** Paid, but we couldn't confirm the membership: ask about that same payment again. */
+  recheck: () => Promise<void>;
   /** On page load: pick up a payment that was still going through. */
   resume: () => Promise<void>;
   /** Before paying by card: false if a Lightning payment is done or may still land. */
@@ -177,7 +190,7 @@ export function createLightningCheckout(
   let current: PaymentAttempt | null = null;
   let timer: ReturnType<typeof setInterval> | null = null;
   let checking: Promise<Check> | null = null;
-  let closeWindow: ((response: { preimage: string }) => void) | null = null;
+  let paymentWindow: Awaited<ReturnType<CheckoutDeps['openPaymentWindow']>> | null = null;
   let confirmed = false;
   let destroyed = false;
   let windowOpen = false;
@@ -242,12 +255,21 @@ export function createLightningCheckout(
 
   const api = (p: CheckoutProduct) => (p === 'genesis' ? '/api/genesis' : '/api/membership');
 
-  function post(url: string, body: unknown, signal?: AbortSignal) {
+  async function post(
+    url: string,
+    body: unknown,
+    opts: { signal?: AbortSignal; signed?: boolean } = {}
+  ) {
+    const text = JSON.stringify(body);
+    const authorization = opts.signed ? await deps.authorize?.(url, text) : null;
     return deps.fetch(url, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(body),
-      signal
+      headers: {
+        'Content-Type': 'application/json',
+        ...(authorization ? { Authorization: authorization } : {})
+      },
+      body: text,
+      signal: opts.signal
     });
   }
 
@@ -270,13 +292,20 @@ export function createLightningCheckout(
             ? {}
             : { tier: attempt.product, period: attempt.period })
         },
-        abort.signal
+        { signal: abort.signal }
       );
       if (response.ok) {
         const data = await response.json();
         if (!data.success && !data.verified) return { kind: 'unknown' };
         return { kind: 'paid', url: confirmationUrl(attempt.product, data) };
       }
+      const notice = noticeFrom(
+        await response
+          .clone()
+          .json()
+          .catch(() => null)
+      );
+      if (notice) return { kind: 'stopped', notice };
       // 402: not paid yet. 404: the server no longer has it (or, just after it
       // was made, doesn't have it everywhere yet).
       if (response.status === 402 || response.status === 404) return { kind: 'unpaid' };
@@ -293,22 +322,41 @@ export function createLightningCheckout(
 
   function confirmationUrl(
     paidFor: CheckoutProduct,
-    data: { nip05?: string; nip05Username?: string; founderNumber?: number }
+    data: {
+      nip05?: string;
+      nip05Username?: string;
+      founderNumber?: number;
+      canChooseName?: boolean;
+    }
   ): string {
     const params = new URLSearchParams({ payment_method: 'lightning', tier: paidFor });
     if (paidFor === 'genesis') params.set('founder_number', data.founderNumber?.toString() || '');
     if (data.nip05) params.set('nip05', data.nip05);
     if (data.nip05Username) params.set('nip05_username', data.nip05Username);
+    if (data.canChooseName === false) params.set('can_choose_name', 'false');
     return `/membership/confirmation?${params.toString()}`;
   }
 
   async function createInvoice(pubkey: string, options: CheckoutOptions): Promise<PaymentAttempt> {
-    const response = await post(`${api(product)}/create-lightning-invoice`, {
-      pubkey,
-      promoCode: options.promoCode,
-      ...(product === 'genesis' ? {} : { tier: product, period: options.period })
-    });
-    if (!response.ok) throw new Error(await errorOf(response));
+    const response = await post(
+      `${api(product)}/create-lightning-invoice`,
+      {
+        pubkey,
+        promoCode: options.promoCode,
+        ...(product === 'genesis' ? {} : { tier: product, period: options.period })
+      },
+      { signed: product !== 'genesis' }
+    );
+    if (!response.ok) {
+      const notice = noticeFrom(
+        await response
+          .clone()
+          .json()
+          .catch(() => null)
+      );
+      if (notice) throw new CheckoutStopped(notice);
+      throw new Error(await errorOf(response));
+    }
     const data = await response.json();
     if (!data.invoice || !data.receiveRequestId) {
       throw new Error('Failed to create Lightning invoice');
@@ -346,8 +394,19 @@ export function createLightningCheckout(
     confirmed = true;
     stopPolling();
     forget(attempt);
-    closeWindow?.({ preimage: 'strike-confirmed' });
+    paymentWindow?.setPaid({ preimage: 'strike-confirmed' });
     deps.onConfirmed(url);
+  }
+
+  /** Paid, but with no membership yet: no more asking by itself, and no way to pay again. */
+  function stop(attempt: PaymentAttempt, notice: CheckoutNotice) {
+    stopPolling();
+    current = attempt;
+    markSent(attempt, true);
+    windowOpen = false;
+    update({ ...IDLE, stopped: { pubkey: attempt.pubkey, notice } });
+    paymentWindow?.close();
+    paymentWindow = null;
   }
 
   /** Ask the server about the current invoice, one question at a time. */
@@ -368,6 +427,8 @@ export function createLightningCheckout(
     if (attempt !== current || confirmed || destroyed) return;
     if (answer.kind === 'paid') {
       confirm(attempt, answer.url);
+    } else if (answer.kind === 'stopped') {
+      stop(attempt, answer.notice);
     } else if (answer.kind === 'refused') {
       stopPolling();
       update({ ...IDLE, error: answer.message });
@@ -410,6 +471,10 @@ export function createLightningCheckout(
     if (destroyed) return { kind: 'handled' };
     if (answer.kind === 'paid') {
       confirm(attempt, answer.url);
+      return { kind: 'handled' };
+    }
+    if (answer.kind === 'stopped') {
+      stop(attempt, answer.notice);
       return { kind: 'handled' };
     }
     if (answer.kind === 'refused') {
@@ -470,6 +535,10 @@ export function createLightningCheckout(
       }
     } catch (err) {
       if (mine !== press) return;
+      if (err instanceof CheckoutStopped) {
+        update({ ...IDLE, stopped: { pubkey, notice: err.notice } });
+        return;
+      }
       console.error('[Membership checkout] Lightning payment failed:', err);
       update({
         ...IDLE,
@@ -604,14 +673,14 @@ export function createLightningCheckout(
       const handle = await deps.openPaymentWindow({
         invoice: attempt.invoice,
         onPaid: () => {
-          if (confirmed) return;
+          if (confirmed || state.stopped) return;
           paidInWindow.add(attempt.invoice);
           markSent(attempt, true);
           void checkCurrent();
         },
         onCancelled: () => {
           windowOpen = false;
-          if (confirmed || attempt !== current) return;
+          if (confirmed || state.stopped || attempt !== current) return;
           if (attempt.maybeSent) {
             waitForSent(attempt);
           } else {
@@ -625,7 +694,9 @@ export function createLightningCheckout(
           }
         }
       });
-      closeWindow = handle.setPaid;
+      // The server may have answered while the window was still opening.
+      if (state.stopped) return handle.close();
+      paymentWindow = handle;
       if (confirmed) handle.setPaid({ preimage: 'strike-confirmed' });
     } catch (err) {
       windowOpen = false;
@@ -656,7 +727,21 @@ export function createLightningCheckout(
     const answer = await check(attempt);
     if (mine !== press || destroyed || deps.currentPubkey() !== pubkey) return;
     if (answer.kind === 'paid') confirm(attempt, answer.url);
+    else if (answer.kind === 'stopped') stop(attempt, answer.notice);
     else if (answer.kind === 'unpaid' && isOver(attempt)) forget(attempt);
+  }
+
+  async function recheck() {
+    const attempt = current;
+    if (!attempt || !state.stopped || state.busy || confirmed) return;
+    if (deps.currentPubkey() !== attempt.pubkey) return;
+    update({ busy: true });
+    const answer = await check(attempt);
+    if (attempt !== current || destroyed) return;
+    if (answer.kind === 'paid') confirm(attempt, answer.url);
+    else if (answer.kind === 'stopped') stop(attempt, answer.notice);
+    // No better answer. What we know, that it was paid, stays on the page.
+    else update({ busy: false });
   }
 
   async function clearToPayAnotherWay() {
@@ -685,6 +770,7 @@ export function createLightningCheckout(
     pay,
     openWindow,
     resume,
+    recheck,
     clearToPayAnotherWay,
     optionsChanged(period, promoCode) {
       if (!current || state.busy || !state.offerWindow) return;

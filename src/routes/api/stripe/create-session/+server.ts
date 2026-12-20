@@ -11,8 +11,13 @@
  *   period: 'annual' | 'monthly',
  *   successUrl: string,
  *   cancelUrl: string,
+ *   pubkey: string,
  *   customerEmail?: string
  * }
+ *
+ * Requires a NIP-98 `Authorization` header signed by `pubkey`: the answer says
+ * whether that member's card renews. An account that shouldn't pay again gets a
+ * 409 with a `notice` (see $lib/membership/checkoutNotice) and no checkout.
  * 
  * Returns:
  * {
@@ -23,7 +28,11 @@
 
 import { json, type RequestHandler } from '@sveltejs/kit';
 import { createCheckoutSession } from '$lib/stripeService.server';
+import { membershipCheckoutNotice } from '$lib/checkoutGuard.server';
+import { normalizeMemberPubkey } from '$lib/membershipApi.server';
+import { verifyNip98 } from '$lib/nip98.server';
 import { env } from '$env/dynamic/private';
+import { SIGN_AGAIN, TRY_AGAIN } from '$lib/membership/checkoutNotice';
 
 export const POST: RequestHandler = async ({ request, platform }) => {
   // Membership feature flag guard - return 403 when disabled
@@ -33,10 +42,12 @@ export const POST: RequestHandler = async ({ request, platform }) => {
   }
 
   try {
-    const body = await request.json();
-    
+    // Read once: the signature covers these exact bytes.
+    const bodyBytes = new Uint8Array(await request.arrayBuffer());
+    const body = JSON.parse(new TextDecoder().decode(bodyBytes));
+
     // Validate required fields
-    const { tier, period, successUrl, cancelUrl, customerEmail, pubkey } = body;
+    const { tier, period, successUrl, cancelUrl, customerEmail } = body;
     
     if (!tier || !['cook', 'pro'].includes(tier)) {
       return json(
@@ -80,6 +91,21 @@ export const POST: RequestHandler = async ({ request, platform }) => {
         { error: 'Invalid redirect URL format' },
         { status: 400 }
       );
+    }
+
+    // A subscription without an account can't be matched to a member later.
+    const pubkey = normalizeMemberPubkey(body.pubkey);
+    if (!pubkey) return json({ error: 'A valid pubkey is required' }, { status: 400 });
+    const signed = await verifyNip98(request, { expectedPubkey: pubkey, bodyBytes });
+    if (!signed.ok) {
+      console.warn('[Stripe API] NIP-98 rejected:', signed.reason);
+      return json({ error: SIGN_AGAIN }, { status: 403 });
+    }
+
+    const check = await membershipCheckoutNotice(pubkey, platform, { cards: true });
+    if (check.state === 'unknown') return json({ error: TRY_AGAIN }, { status: 503 });
+    if (check.state === 'stop') {
+      return json({ error: 'No checkout needed', notice: check.notice }, { status: 409 });
     }
 
     // Create Stripe checkout session
