@@ -953,6 +953,8 @@ function createPlannerStore() {
      * saved from here too. Resolves once each save worked or has a notice saying why not.
      */
     async saveEverything(): Promise<void> {
+      // Another tab's changes may have been made since: those weren't deleted.
+      await deletedElsewhere();
       const startedIn = generation;
       await putBackKept();
       const auth = await whenRestored();

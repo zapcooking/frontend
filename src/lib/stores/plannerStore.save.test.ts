@@ -1606,6 +1606,26 @@ describe('changes kept in this browser (#1171)', () => {
           expect(held(relay)).toEqual({ mon: 'Cod', tue: 'Soup' });
         });
 
+        it('in another tab: signing out here saves that at the first try', async () => {
+          const relay = await start();
+          put('tue', 'Soup');
+          await plannerStore.saveNow();
+          await gone();
+          await remove();
+          signedInAs.pubkey = A;
+          const second = await secondTab();
+          await second.goToWeek(WEEK);
+          relay.refuses = true;
+          second.setSlot(WEEK, 'wed', 'dinner', { type: 'text', text: 'Rice' });
+          await second.saveNow();
+          await kept();
+          relay.refuses = false;
+          await plannerStore.saveEverything();
+          expect(held(relay)).toEqual({ mon: 'Cod', tue: 'Soup', wed: 'Rice' });
+          expect(await plannerStore.unsent()).toEqual({ unsaved: false, unopened: 0 });
+          second.clear();
+        });
+
         for (const own of [false, true]) {
           it(`while saving another tab’s change to sign out${own ? ', with one of its own' : ''}`, async () => {
             const relay = await start();
