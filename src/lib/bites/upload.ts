@@ -22,6 +22,8 @@ const STALL_MS = 30_000;
 const ANSWER_MS = 120_000;
 const SIGN_MS = 60_000;
 const POSTER_MS = 30_000;
+/** To load the clip, play it and take the still. play() may never answer. */
+const STILL_MS = 10_000;
 const LEAVING_MS = 1000;
 const POSTER_EDGE = 720;
 
@@ -121,34 +123,46 @@ async function playerLength(file: File): Promise<number | undefined> {
   }
 }
 
-/** A still from just after the start, or null. */
-async function takePoster(file: File): Promise<File | null> {
+async function takeStill(video: HTMLVideoElement, loaded: Promise<void>): Promise<File | null> {
+  // iPhones load no picture until a video plays, and load() alone gives a black
+  // one. It's muted. If the phone won't play it, there's no cover.
+  await Promise.all([loaded, video.play()]);
+  video.pause();
+  await new Promise<void>((resolve) => {
+    const timer = setTimeout(resolve, 3000);
+    video.onseeked = () => {
+      clearTimeout(timer);
+      resolve();
+    };
+    video.currentTime = Math.min(0.5, video.duration / 2 || 0);
+  });
+  const scale = Math.min(1, POSTER_EDGE / Math.max(video.videoWidth, video.videoHeight));
+  const canvas = document.createElement('canvas');
+  canvas.width = Math.round(video.videoWidth * scale);
+  canvas.height = Math.round(video.videoHeight * scale);
+  if (!canvas.width || !canvas.height) return null;
+  canvas.getContext('2d')?.drawImage(video, 0, 0, canvas.width, canvas.height);
+  const blob = await new Promise<Blob | null>((go) => canvas.toBlob(go, 'image/jpeg', 0.8));
+  return blob && new File([blob], 'bite.jpg', { type: 'image/jpeg' });
+}
+
+/** A still from just after the start, or null. Ends when stopped, or after STILL_MS. */
+async function takePoster(file: File, signal: AbortSignal): Promise<File | null> {
   const { video, loaded, free } = loadVideo(file);
+  let end: (why: string) => void = () => {};
+  const ended = new Promise<never>((_, reject) => (end = (why) => reject(new Error(why))));
+  const timer = setTimeout(() => end('timed out'), STILL_MS);
+  const stop = () => end('stopped');
+  signal.addEventListener('abort', stop);
   try {
-    // iPhones load no picture until a video plays, and load() alone gives a black
-    // one. It's muted. If the phone won't play it, there's no cover.
-    await Promise.all([loaded, video.play()]);
-    video.pause();
-    await new Promise<void>((resolve) => {
-      const timer = setTimeout(resolve, 3000);
-      video.onseeked = () => {
-        clearTimeout(timer);
-        resolve();
-      };
-      video.currentTime = Math.min(0.5, video.duration / 2 || 0);
-    });
-    const scale = Math.min(1, POSTER_EDGE / Math.max(video.videoWidth, video.videoHeight));
-    const canvas = document.createElement('canvas');
-    canvas.width = Math.round(video.videoWidth * scale);
-    canvas.height = Math.round(video.videoHeight * scale);
-    if (!canvas.width || !canvas.height) return null;
-    canvas.getContext('2d')?.drawImage(video, 0, 0, canvas.width, canvas.height);
-    const blob = await new Promise<Blob | null>((go) => canvas.toBlob(go, 'image/jpeg', 0.8));
-    return blob && new File([blob], 'bite.jpg', { type: 'image/jpeg' });
+    return await Promise.race([takeStill(video, loaded), ended]);
   } catch (error) {
     console.warn('[Bites] No cover:', error);
     return null;
   } finally {
+    clearTimeout(timer);
+    signal.removeEventListener('abort', stop);
+    video.pause();
     free();
   }
 }
@@ -331,7 +345,7 @@ export async function uploadBite(
 /** Take a still and upload it. One that fails is left out. */
 export async function uploadPoster(ndk: NDK, video: File, signal: AbortSignal) {
   try {
-    const poster = await takePoster(video);
+    const poster = await takePoster(video, signal);
     if (!poster || signal.aborted) return undefined;
     let timer: ReturnType<typeof setTimeout> | undefined;
     const url = await Promise.race([

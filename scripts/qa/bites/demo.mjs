@@ -869,17 +869,20 @@ const steps = {
   },
 
   async 'post: the cover, on a phone that loads nothing until a video plays'() {
-    for (const [refuses, recorded] of [
-      [false, false],
-      [false, true],
-      [true, true]
+    // 'silent' and 'cancelled': play() never answers.
+    for (const [phone, recorded] of [
+      ['plays', false],
+      ['plays', true],
+      ['refuses', true],
+      ['silent', true],
+      ['cancelled', true]
     ]) {
       const d = await device({ as: me });
       const { page } = d;
       await pretendCamera(d);
       // What iPhone Safari does with a video that isn't on the page. With Low Power Mode it may
       // refuse to play one at all.
-      await page.addInitScript((refuses) => {
+      await page.addInitScript((phone) => {
         const proto = HTMLMediaElement.prototype;
         const src = Object.getOwnPropertyDescriptor(proto, 'src');
         const play = proto.play;
@@ -893,13 +896,15 @@ const steps = {
         });
         proto.play = function () {
           if (!this.isConnected) window.__offPage.push({ muted: this.muted });
-          if (this.waiting && refuses)
+          const here = !this.waiting;
+          if (!here && phone === 'refuses')
             return Promise.reject(new DOMException('refused', 'NotAllowedError'));
-          if (this.waiting) src.set.call(this, this.waiting);
+          if (!here) src.set.call(this, this.waiting);
           this.waiting = undefined;
+          if (!here && phone !== 'plays') return new Promise(() => {});
           return play.call(this);
         };
-      }, refuses);
+      }, phone);
       try {
         await page.goto(`${BASE}/bites`);
         await openComposer(page);
@@ -911,13 +916,25 @@ const steps = {
         } else await chooseVideo(page, mine);
         const from = Date.now();
         await post(page);
+        if (phone === 'cancelled') {
+          await until(() => page.evaluate(() => window.__offPage.length), 'the cover');
+          await strip(page).getByRole('button', { name: 'Cancel' }).click();
+          await strip(page).waitFor({ state: 'hidden', timeout: 3000 });
+          await pause(1500);
+          must(!d.published.length, 'published after Cancel');
+          await openComposer(page, 'Finish your Bite');
+          await canPost(page);
+          await post(page);
+        }
         await page.getByText('Your Bite is live.').waitFor();
-        must(Date.now() - from < 8000, 'it waited for a cover that never came');
+        const most = phone === 'silent' ? 14000 : 8000;
+        must(Date.now() - from < most, 'it waited for a cover that never came');
         const offPage = await page.evaluate(() => window.__offPage);
         must(offPage.length === 1 && offPage[0].muted, 'sound played');
         const imeta = newest(d).tags.find((t) => t[0] === 'imeta');
         const image = imeta.find((v) => v.startsWith('image '))?.slice(6);
-        if (refuses) {
+        if (phone !== 'plays') {
+          await onePost(d);
           must(!image && d.web.uploaded.length === 1, 'a cover from nowhere');
           continue;
         }
