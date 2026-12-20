@@ -74,7 +74,8 @@ function decryptV1(pubkey: string, storedDataHex: string): string | null {
  * @param mnemonic The mnemonic string to encrypt and save.
  */
 export async function saveMnemonic(pubkey: string, mnemonic: string): Promise<void> {
-	await replaceMnemonic(pubkey, mnemonic, () => true)
+	const save = await prepareMnemonic(pubkey, mnemonic)
+	save()(true)
 }
 
 async function sealMnemonic(pubkey: string, mnemonic: string): Promise<string> {
@@ -102,37 +103,58 @@ async function upgradeMnemonicRecord(
 	return true
 }
 
-/**
- * Save a phrase that is about to be connected for the first time.
- *
- * Returns an undo for when it can't connect. It puts back the phrase this one
- * replaced, if any: that may be a working wallet's only copy on this device.
- * It does nothing if the record has changed since.
- *
- * Returns null, with nothing saved, if `stillWanted` says no once the signer
- * has answered (logged out meanwhile).
- */
-export async function replaceMnemonic(
-	pubkey: string,
-	mnemonic: string,
-	stillWanted: () => boolean
-): Promise<(() => void) | null> {
-	const record = await sealMnemonic(pubkey, mnemonic)
-	if (!stillWanted()) return null
+/** What an account had saved: its record, and the older copy kept beside it. */
+interface SavedPhrase {
+	record: string | null
+	stash: string | null
+}
 
+/**
+ * Records still waiting to connect for the first time, each with what was
+ * saved before it. Restores can overlap, and one that hasn't connected must
+ * not count as what to put back when the next one fails.
+ */
+const unconnected = new Map<string, SavedPhrase>()
+
+/**
+ * Encrypt a phrase that is about to be connected for the first time.
+ *
+ * Nothing is saved until the returned `save` is called. Encrypting can wait
+ * on the signer, so check that the phrase may still be saved right before
+ * calling it; `save` doesn't wait for anything, so nothing can change between.
+ *
+ * `save` returns a function to call once, when connecting is over, saying
+ * whether to keep the phrase. If not, it puts back the last phrase that wasn't
+ * itself still waiting to connect: that may be a working wallet's only copy on
+ * this device. It puts nothing back if the record has changed since.
+ */
+export async function prepareMnemonic(
+	pubkey: string,
+	mnemonic: string
+): Promise<() => (keep: boolean) => void> {
+	const record = await sealMnemonic(pubkey, mnemonic)
+	return () => saveRecord(pubkey, record)
+}
+
+function saveRecord(pubkey: string, record: string): (keep: boolean) => void {
 	const key = `${LOCAL_STORAGE_KEY_PREFIX}${pubkey}`
 	const stashKey = `${LEGACY_STASH_PREFIX}${pubkey}`
-	const previous = localStorage.getItem(key)
-	const previousStash = localStorage.getItem(stashKey)
+	const current = localStorage.getItem(key)
+	const previous = (current !== null && unconnected.get(current)) || {
+		record: current,
+		stash: localStorage.getItem(stashKey)
+	}
+	unconnected.set(record, previous)
 	localStorage.setItem(key, record)
 	// A new record supersedes any stashed legacy copy (it may be another wallet).
 	localStorage.removeItem(stashKey)
 
-	return () => {
-		if (localStorage.getItem(key) !== record) return
-		if (previous === null) localStorage.removeItem(key)
-		else localStorage.setItem(key, previous)
-		if (previousStash !== null) localStorage.setItem(stashKey, previousStash)
+	return (keep) => {
+		unconnected.delete(record)
+		if (keep || localStorage.getItem(key) !== record) return
+		if (previous.record === null) localStorage.removeItem(key)
+		else localStorage.setItem(key, previous.record)
+		if (previous.stash !== null) localStorage.setItem(stashKey, previous.stash)
 	}
 }
 
