@@ -10,7 +10,8 @@
 
 import type NDK from '@nostr-dev-kit/ndk';
 import { signNip98AuthHeader } from './nip98';
-import { PHOTO_SIGN_FAILED_LINE, PHOTO_NETWORK_ERROR_LINE } from './cheffy';
+import { cleanPhotoToSend } from './imageExif';
+import { PHOTO_SIGN_FAILED_LINE, PHOTO_NETWORK_ERROR_LINE, photoFormatLine } from './cheffy';
 
 /** Mirrors the server cap — a longer question just loses its tail. */
 export const QUESTION_MAX_CHARS = 500;
@@ -123,6 +124,19 @@ export async function identifyPhotoFile(file: File): Promise<string | null> {
   }
 }
 
+/**
+ * A picked photo, checked and with its location taken out, ready to attach or
+ * scan. Throws an error whose message is for the person when it can't be used.
+ * This runs before anything is sent, so a refusal never counts against a limit.
+ */
+export async function preparePhoto(file: File): Promise<File> {
+  if (!(await identifyPhotoFile(file))) throw new Error(photoFormatLine(file.type));
+  if (file.size > PHOTO_MAX_BYTES) {
+    throw new Error('That image is a little big — try one under 10MB.');
+  }
+  return cleanPhotoToSend(file, PHOTO_MAX_BYTES);
+}
+
 export type PhotoAskResult =
   | { ok: true; output: string }
   | { ok: false; code?: string; error?: string; status?: number };
@@ -184,13 +198,17 @@ export interface PhotoAskRequestOpts {
  * Single copy on purpose. This existed as three-line duplicates inside
  * CheffyMessenger.svelte and /cheffy/+page.svelte; both now import it
  * from here.
+ *
+ * Everything Cheffy looks at passes through here, so it takes the location out
+ * too. For a photo `preparePhoto` already cleaned, that does nothing.
  */
-export function fileToBase64(file: File): Promise<string> {
+export async function fileToBase64(file: File): Promise<string> {
+  const photo = await cleanPhotoToSend(file, PHOTO_MAX_BYTES);
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
     reader.onload = () => resolve((reader.result as string).split(',')[1]);
     reader.onerror = reject;
-    reader.readAsDataURL(file);
+    reader.readAsDataURL(photo);
   });
 }
 

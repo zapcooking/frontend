@@ -32,9 +32,8 @@
   import {
     askAboutPhoto,
     fileToBase64,
-    identifyPhotoFile,
-    isPhotoAskRetryable,
-    PHOTO_MAX_BYTES
+    preparePhoto,
+    isPhotoAskRetryable
   } from '$lib/photoAsk';
   import { scanFridgePhoto } from '$lib/photoScan';
   import {
@@ -60,7 +59,6 @@
     ZAP_TOAST_LINES,
     ERROR_LINES,
     SCAN_ERROR_LINE,
-    photoFormatLine,
     pickLine,
     looksLikeStructuredRecipe,
     consumeCheffyPrompt
@@ -869,14 +867,13 @@
 
   async function handleFileSelect(event: Event) {
     const inputEl = event.target as HTMLInputElement;
-    const file = inputEl.files?.[0];
-    if (!file) return;
-    if (!(await identifyPhotoFile(file))) {
-      scanError = photoFormatLine(file.type);
-      return;
-    }
-    if (file.size > PHOTO_MAX_BYTES) {
-      scanError = 'That image is a little big — try one under 10MB.';
+    const picked = inputEl.files?.[0];
+    if (!picked) return;
+    let file: File;
+    try {
+      file = await preparePhoto(picked);
+    } catch (err) {
+      scanError = (err as Error).message;
       return;
     }
     isScanning = true;
@@ -936,16 +933,15 @@
 
   async function handlePhotoSelect(event: Event) {
     const inputEl = event.target as HTMLInputElement;
-    const file = inputEl.files?.[0];
+    const picked = inputEl.files?.[0];
     // Reset immediately so re-picking the same file still fires change.
     if (inputEl) inputEl.value = '';
-    if (!file) return;
-    if (!(await identifyPhotoFile(file))) {
-      scanError = photoFormatLine(file.type);
-      return;
-    }
-    if (file.size > PHOTO_MAX_BYTES) {
-      scanError = 'That image is a little big — try one under 10MB.';
+    if (!picked) return;
+    let file: File;
+    try {
+      file = await preparePhoto(picked);
+    } catch (err) {
+      scanError = (err as Error).message;
       return;
     }
     scanError = '';
@@ -1472,7 +1468,7 @@
            ship, so it cannot gate anything: a narrow value greys out rows in
            someone else's file dialog and still admits whatever arrives by
            another route. The format check that does bind is
-           identifyPhotoFile() in the change handlers, which reads the file's
+           preparePhoto() in the change handlers, which reads the file's
            own bytes. Widening this costs nothing and avoids hiding a
            member's camera roll on a platform we have not tested. -->
         <input

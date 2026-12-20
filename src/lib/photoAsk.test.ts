@@ -5,18 +5,21 @@
  * own contract: it never throws, every failure comes back typed, and
  * the bytes it signs are the bytes it sends.
  */
-import { describe, it, expect, vi } from 'vitest';
+import { readFileSync } from 'node:fs';
+import { afterEach, describe, it, expect, vi } from 'vitest';
 import type NDK from '@nostr-dev-kit/ndk';
 import {
   askAboutPhoto,
+  fileToBase64,
   identifyPhotoFile,
   identifyPhotoFormat,
   isPhotoAskRetryable,
+  preparePhoto,
   QUESTION_MAX_CHARS,
   PHOTO_MAX_BYTES,
   PHOTO_SIGNATURE_BYTES
 } from './photoAsk';
-import { PHOTO_SIGN_FAILED_LINE, PHOTO_NETWORK_ERROR_LINE } from './cheffy';
+import { PHOTO_SIGN_FAILED_LINE, PHOTO_NETWORK_ERROR_LINE, photoFormatLine } from './cheffy';
 
 const NDK_STUB = {} as NDK;
 const IMAGE = 'BASE64IMAGEDATA';
@@ -372,5 +375,68 @@ describe('identifyPhotoFile', () => {
   it('handles a file shorter than the signature window', async () => {
     expect(await identifyPhotoFile(fileOf([0xff, 0xd8, 0xff], 'image/jpeg'))).toBe('image/jpeg');
     expect(await identifyPhotoFile(fileOf([], 'image/jpeg'))).toBe(null);
+  });
+});
+
+/** Node can't redraw a photo, so these go through the copier. */
+describe('the location comes out before a photo is sent', () => {
+  const LOCATION = /GPSLat|40\.6892|TestCam/;
+  const NOT_SENT =
+    "We couldn't remove location data from this photo, so it wasn't sent. Try another photo, or a screenshot of this one.";
+  const photo = (name: string, type: string) =>
+    new File(
+      [new Uint8Array(readFileSync(new URL(`./fixtures/photo/${name}`, import.meta.url)))],
+      name,
+      { type }
+    );
+  const damaged = new File([new Uint8Array([0xff, 0xd8, 0xff]), 'GPS 40.6892'], 'a.jpg', {
+    type: 'image/jpeg'
+  });
+
+  afterEach(() => vi.unstubAllGlobals());
+
+  it('cleans each kind Cheffy reads', async () => {
+    for (const [name, type] of [
+      ['gps.jpg', 'image/jpeg'],
+      ['gps.png', 'image/png'],
+      ['gps.webp', 'image/webp'],
+      ['gps-moving.gif', 'image/gif']
+    ]) {
+      const ready = await preparePhoto(photo(name, type));
+      expect(ready.type).toBe(type);
+      expect(Buffer.from(await ready.arrayBuffer()).toString('latin1')).not.toMatch(LOCATION);
+    }
+  });
+
+  it('refuses one it cannot clean, and says it was not sent', async () => {
+    await expect(preparePhoto(damaged)).rejects.toThrow(NOT_SENT);
+    await expect(fileToBase64(damaged)).rejects.toThrow(NOT_SENT);
+  });
+
+  it('still names a format Cheffy does not read, and a photo that is too big', async () => {
+    const heic = new File(['\0\0\0\x18ftypheic'], 'a.heic', { type: 'image/heic' });
+    await expect(preparePhoto(heic)).rejects.toThrow(photoFormatLine('image/heic'));
+    const big = photo('gps.jpg', 'image/jpeg');
+    Object.defineProperty(big, 'size', { value: PHOTO_MAX_BYTES + 1 });
+    await expect(preparePhoto(big)).rejects.toThrow('under 10MB');
+  });
+
+  it('cleans a photo even if nothing did earlier', async () => {
+    vi.stubGlobal(
+      'FileReader',
+      class {
+        result = '';
+        onload = () => {};
+        readAsDataURL(file: File) {
+          void file.arrayBuffer().then((b) => {
+            this.result = `data:${file.type};base64,${Buffer.from(b).toString('base64')}`;
+            this.onload();
+          });
+        }
+      }
+    );
+    const sent = Buffer.from(await fileToBase64(photo('gps.jpg', 'image/jpeg')), 'base64');
+    expect(sent[0]).toBe(0xff);
+    expect(sent.toString('latin1')).not.toMatch(LOCATION);
   });
 });

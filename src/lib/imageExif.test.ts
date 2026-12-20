@@ -47,6 +47,14 @@ describe('imageExif', () => {
       expect([png.name, png.type]).toEqual(['IMG_1.png', 'image/png']);
     });
 
+    it('copies a photo that redrawing would make too big', async () => {
+      browserRedraws();
+      const copied = await stripImageExif(photo('gps.jpg', 'image/jpeg'), 5);
+      expect(await textOf(copied)).not.toMatch(/redrawn|GPSLat|40\.6892|TestCam/);
+      const redrawn = await stripImageExif(photo('gps.jpg', 'image/jpeg'), 7);
+      expect(await textOf(redrawn)).toBe('redrawn');
+    });
+
     it('never redraws a photo that moves', async () => {
       browserRedraws();
       for (const [name, type] of [
