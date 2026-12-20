@@ -743,12 +743,13 @@ const steps = {
   },
 
   async 'post: the cover, on a phone that loads nothing until a video plays'() {
-    for (const refuses of [false, true]) {
+    // 'silent' and 'cancelled': play() never answers.
+    for (const phone of ['plays', 'refuses', 'silent', 'cancelled']) {
       const d = await device({ as: me });
       const { page } = d;
       // What iPhone Safari does with a video that isn't on the page. With Low Power Mode it may
       // refuse to play one at all.
-      await page.addInitScript((refuses) => {
+      await page.addInitScript((phone) => {
         const proto = HTMLMediaElement.prototype;
         const src = Object.getOwnPropertyDescriptor(proto, 'src');
         const play = proto.play;
@@ -762,13 +763,15 @@ const steps = {
         });
         proto.play = function () {
           if (!this.isConnected) window.__offPage.push({ muted: this.muted });
-          if (this.waiting && refuses)
+          const here = !this.waiting;
+          if (!here && phone === 'refuses')
             return Promise.reject(new DOMException('refused', 'NotAllowedError'));
-          if (this.waiting) src.set.call(this, this.waiting);
+          if (!here) src.set.call(this, this.waiting);
           this.waiting = undefined;
+          if (!here && phone !== 'plays') return new Promise(() => {});
           return play.call(this);
         };
-      }, refuses);
+      }, phone);
       try {
         await page.goto(`${BASE}/bites`);
         await openComposer(page);
@@ -776,13 +779,24 @@ const steps = {
         await dialog(page).getByLabel('Title').fill('Covered bread');
         const from = Date.now();
         await dialog(page).getByRole('button', { name: 'Post', exact: true }).click();
+        if (phone === 'cancelled') {
+          await until(() => page.evaluate(() => window.__offPage.length), 'the cover');
+          await dialog(page).getByRole('button', { name: 'Cancel' }).click();
+          const post = dialog(page).getByRole('button', { name: 'Post', exact: true });
+          await post.waitFor({ timeout: 3000 });
+          await pause(1500);
+          must(!d.published.length, 'published after Cancel');
+          await post.click();
+        }
         await page.getByText('Your Bite is live.').waitFor();
-        must(Date.now() - from < 8000, 'it waited for a cover that never came');
+        const most = phone === 'silent' ? 14000 : 8000;
+        must(Date.now() - from < most, 'it waited for a cover that never came');
         const offPage = await page.evaluate(() => window.__offPage);
         must(offPage.length === 1 && offPage[0].muted, 'sound played');
         const imeta = newest(d).tags.find((t) => t[0] === 'imeta');
         const image = imeta.find((v) => v.startsWith('image '))?.slice(6);
-        if (refuses) {
+        if (phone !== 'plays') {
+          await onePost(d);
           must(!image && d.web.uploaded.length === 1, 'a cover from nowhere');
           continue;
         }
