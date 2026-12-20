@@ -6,6 +6,18 @@ import { standardRelays } from '$lib/consts';
 import { loadAllRecipes, loadKitchenPage, resetKitchenPagesForTests } from './kitchenPage.server';
 import { NOW, everywhere, testCook } from './testCook.testutil';
 
+const deletionsChecked = vi.hoisted(() => ({ count: 0 }));
+vi.mock('nostr-tools/pure', async (original: () => Promise<typeof import('nostr-tools/pure')>) => {
+  const real = await original();
+  return {
+    ...real,
+    verifyEvent: (e: Parameters<typeof real.verifyEvent>[0]) => {
+      if (e.kind === 5) deletionsChecked.count += 1;
+      return real.verifyEvent(e);
+    }
+  };
+});
+
 let cook = testCook();
 let moderation = DEFAULT_READS_MODERATION;
 const open = async () => {
@@ -64,6 +76,30 @@ describe('whether a cook has a page', () => {
     expect(await state()).toBe('page');
   });
 
+  it('does not take nostr.wine’s word for it: it refuses records from non-members', async () => {
+    const [nosLol, , primal] = standardRelays;
+    const seed = (mode: 'ok' | 'down') => {
+      everywhere([]);
+      return [nosLol, primal].map((url) => relay(url, [cook.settings(), cook.recipe('a')], mode));
+    };
+    // The relays with the record are late: wait for one of them.
+    for (const r of seed('ok')) r.delayMs = 600;
+    expect(await state()).toBe('page');
+    // They can't be reached: we don't know, and we don't keep that answer.
+    resetKitchenPagesForTests();
+    seed('down');
+    expect(await state()).toBe('unknown');
+    expect((await all()).complete).toBe(false);
+    seed('ok');
+    expect(await state()).toBe('page');
+  });
+
+  it('uses what nostr.wine does have', async () => {
+    everywhere([]);
+    relay('wss://nostr.wine', [cook.settings(), cook.recipe('a')]);
+    expect(await state()).toBe('page');
+  });
+
   it('does not count a relay that refuses to answer', async () => {
     everywhere([], 'closed');
     expect(await state()).toBe('unknown');
@@ -103,7 +139,10 @@ describe('the first response', () => {
       ['Pack one', 1]
     ]);
     expect(titles(page.recipes)).toEqual(['Recipe a', 'Recipe b', 'Recipe c']);
-    expect(page.recipes[0].content).toBeUndefined();
+    // Nothing else is loaded for this cook, so search and muted words need the text now.
+    expect([...page.recipes, ...page.featured].every((r) => r.content?.includes('flour'))).toBe(
+      true
+    );
   });
 
   it('finds a featured recipe that is older than the first ones', async () => {
@@ -117,15 +156,17 @@ describe('the first response', () => {
 
   it('asks for the same few recipes however many the cook has', async () => {
     everywhere([
-      cook.settings(),
+      cook.settings({ featured: [cook.recipeAddress('r1'), cook.recipeAddress('r300')] }),
       ...Array.from({ length: 400 }, (_, i) => cook.recipe(`r${i}`, { at: NOW - i }))
     ]);
     const page = await open();
     expect(page.recipes).toHaveLength(24);
+    expect(page.recipes.every((r) => r.content === undefined)).toBe(true);
+    expect(page.featured.map((r) => r.content?.includes('flour'))).toEqual([true, true]);
     expect(page.complete).toBe(false);
     const asked = reqs().filter((f) => (f.kinds as number[])[0] === 30023);
-    expect(asked).toHaveLength(standardRelays.length);
-    expect(asked.every((f) => f.limit === 60)).toBe(true);
+    // The newest from each relay, and the older featured one by name.
+    expect(asked.map((f) => f.limit)).toEqual([60, 18, 60, 18, 60, 18, 60, 18]);
   });
 
   it('does not wait for a relay that never answers', async () => {
@@ -217,6 +258,28 @@ describe('a relay that sends things nobody asked for', () => {
   });
 });
 
+describe('many old deletions', () => {
+  it('are only checked when they name something on the page', async () => {
+    deletionsChecked.count = 0;
+    everywhere([
+      cook.settings(),
+      cook.recipe('a'),
+      cook.recipe('gone', { at: NOW - 1 }),
+      cook.recipe('gone too', { at: NOW - 1 }),
+      // One deletion for both is checked once.
+      cook.sign(5, [
+        ['a', cook.recipeAddress('gone')],
+        ['a', cook.recipeAddress('gone too')]
+      ]),
+      // Deleted long ago, then published again.
+      cook.sign(5, [['a', cook.recipeAddress('a')]], '', NOW - 1000),
+      ...Array.from({ length: 100 }, (_, i) => cook.sign(5, [['e', String(i).padStart(64, '0')]]))
+    ]);
+    expect(titles((await open()).recipes)).toEqual(['Recipe a']);
+    expect(deletionsChecked.count).toBe(1);
+  });
+});
+
 describe('every recipe', () => {
   it('is read past a relay’s own limit, newest first by published date', async () => {
     const recipes = Array.from({ length: 130 }, (_, i) =>
@@ -259,9 +322,19 @@ describe('every recipe', () => {
     expect([titles(whole.recipes), whole.complete]).toEqual([['Recipe a', 'Recipe b'], true]);
   });
 
-  it('is read once for several readers at the same time', async () => {
+  it('works for the next reader when the first one leaves', async () => {
+    // Cloudflare drops a reader's work when they leave: it never finishes or fails.
+    everywhere([cook.settings(), cook.recipe('a')], 'hang');
+    void open();
+    void all();
+    everywhere([cook.settings(), cook.recipe('a')]);
+    expect(titles((await open()).recipes)).toEqual(['Recipe a']);
+    expect(titles((await all()).recipes)).toEqual(['Recipe a']);
+  });
+
+  it('is read once, then reused', async () => {
     everywhere([cook.recipe('a')]);
-    await Promise.all([all(), all(), all()]);
+    await all();
     const before = reqs().length;
     await all();
     expect(reqs()).toHaveLength(before);

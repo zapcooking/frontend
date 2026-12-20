@@ -33,7 +33,7 @@ export interface KitchenRecipe {
   /** Unix seconds. */
   publishedAt: number;
   tags: string[];
-  /** Left out of the first response to keep it small. */
+  /** Left out of the first response when the full list follows, to keep it small. */
   content?: string;
 }
 

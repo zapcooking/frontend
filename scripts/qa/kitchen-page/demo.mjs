@@ -8,6 +8,7 @@
 //
 // Needs `nak` on PATH (scripts/qa/lib/localRelays.mjs).
 import { spawn } from 'node:child_process';
+import { createServer } from 'node:net';
 import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -88,7 +89,12 @@ const seeds = [
   }),
   big.pack('sweet', 'Sweet things', [big.a(30023, 'dish-1'), big.a(30023, 'dish-2')]),
   ...Array.from({ length: 400 }, (_, i) =>
-    big.recipe(i, undefined, [photo(i)], i === 390 ? 'crème de test' : 'flour')
+    big.recipe(
+      i,
+      undefined,
+      [photo(i)],
+      i === 390 ? 'crème de test' : i === 5 ? 'saffron' : 'flour'
+    )
   ),
   small.profile({ name: 'Sam Small' }),
   small.settings({}),
@@ -116,7 +122,16 @@ control();
 
 // ── The website, with pages on and off ───────────────────────────
 const servers = [];
-async function serve(port, on) {
+/** A port nothing else is using: another check may be running at the same time. */
+const freePort = () =>
+  new Promise((done) => {
+    const s = createServer().listen(0, '127.0.0.1', () => {
+      const { port } = s.address();
+      s.close(() => done(port));
+    });
+  });
+async function serve(on) {
+  const port = await freePort();
   const child = spawn(
     'npx',
     ['vite', 'preview', '--port', String(port), '--strictPort', '--host', '127.0.0.1'],
@@ -155,8 +170,7 @@ process.on('exit', () => {
     }
   }
 });
-const port = Number(process.env.QA_PORT || 4391);
-const [ON, OFF] = await Promise.all([serve(port, true), serve(port + 1, false)]);
+const [ON, OFF] = await Promise.all([serve(true), serve(false)]);
 const browser = await playwright[process.env.BROWSER || 'chromium'].launch({
   executablePath: process.env.CHROME_PATH || undefined
 });
@@ -368,6 +382,9 @@ await visit('no photo', { viewport: { width: 1280, height: 900 } }, async (page)
   const colour = await page.locator('.banner').evaluate((b) => getComputedStyle(b).backgroundImage);
   check('a cook without a banner gets a coloured one', /gradient/.test(colour), colour);
   check('recipes without photos follow the reader’s setting, and the page says so', true);
+  await search(page).fill('flour');
+  await status(page).getByText('19 recipes').waitFor();
+  check('a cook with few recipes: search finds an ingredient', (await cards(page).count()) === 19);
   await goTo(page, `${ON}/kitchen/pat`);
   await status(page).getByText('400 recipes').waitFor();
   await shot(page, 'desktop-top');
@@ -436,26 +453,39 @@ await visit('no recipes', {}, async (page) => {
   check('a cook with none has “No recipes yet”', true);
 });
 
-{
+const signedInWithMutes = async (tags) => {
   const sk = generateSecretKey();
-  const me = getPublicKey(sk);
   await net.seedEverywhere(
-    finalizeEvent({ kind: 10000, created_at: now - 100, content: '', tags: [['p', big.pk]] }, sk)
+    finalizeEvent({ kind: 10000, created_at: now - 100, content: '', tags }, sk)
   );
-  const signedIn = (c) =>
+  return (c) =>
     c.addInitScript(
       ([pk, key]) => {
         localStorage.setItem('nostrcooking_loggedInPublicKey', pk);
         localStorage.setItem('nostrcooking_privateKey', key);
       },
-      [me, Buffer.from(sk).toString('hex')]
+      [getPublicKey(sk), Buffer.from(sk).toString('hex')]
     );
-  await visit('muted', { before: signedIn }, async (page) => {
+};
+await visit('muted', { before: await signedInWithMutes([['p', big.pk]]) }, async (page) => {
+  await goTo(page, `${ON}/kitchen/pat`);
+  await page.getByText('You’ve muted this cook').waitFor();
+  check('a muted cook’s recipes are hidden', (await cards(page).count()) === 0);
+});
+await visit(
+  'muted word',
+  { before: await signedInWithMutes([['word', 'saffron']]) },
+  async (page) => {
     await goTo(page, `${ON}/kitchen/pat`);
-    await page.getByText('You’ve muted this cook').waitFor();
-    check('a muted cook’s recipes are hidden', (await cards(page).count()) === 0);
-  });
-}
+    await status(page).getByText('399 recipes').waitFor();
+    const titles = await page.locator('section[aria-labelledby=featured] .title').allTextContents();
+    check(
+      'a muted word in a recipe’s text hides it from Featured too',
+      JSON.stringify(titles) === JSON.stringify(['Made-up dish 399']),
+      titles
+    );
+  }
+);
 
 await visit('follow', {}, async (page) => {
   const sk = generateSecretKey();
@@ -508,7 +538,7 @@ await visit('switched off', {}, async (page, { asked }) => {
 control('down');
 {
   // Answers are kept for a minute, so use a server that hasn't read anything yet.
-  const fresh = await serve(port + 2, true);
+  const fresh = await serve(true);
   const r = await fetch(`${fresh}/kitchen/sam`);
   check(
     'relays down: a temporary error, not kept',

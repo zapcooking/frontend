@@ -29,6 +29,11 @@ import {
 
 /** This many relays must answer before we believe something isn't there. */
 const ENOUGH = 2;
+/**
+ * These refuse events from people who aren't their paying members, so not having something
+ * says nothing about whether it exists. What they send is used, but they aren't counted.
+ */
+const NOT_COUNTED = ['wss://nostr.wine'];
 /** After that, how long the slower ones have to add something. */
 const GRACE_MS = 300;
 const FIRST_TIMEOUT_MS = 3000;
@@ -50,29 +55,25 @@ export interface AllRecipes {
 }
 
 const kept = new Map<string, { value: unknown; until: number }>();
-const asking = new Map<string, Promise<unknown>>();
 
-/** One read per cook at a time, and only answers with nothing missing are reused. */
+/**
+ * Only answers with nothing missing are reused. Readers never share a read that's still
+ * going: on Cloudflare it stops when the reader who started it leaves, and the others
+ * would wait for nothing.
+ */
 async function reuse<T>(
   key: string,
   load: () => Promise<{ value: T; whole: boolean }>
 ): Promise<T> {
   const known = remembered<T>(key);
   if (known) return known;
-  let pending = asking.get(key) as Promise<T> | undefined;
-  if (!pending) {
-    pending = load()
-      .then(({ value, whole }) => {
-        if (!whole) return value;
-        kept.delete(key);
-        if (kept.size >= MAX_KEPT) kept.delete(kept.keys().next().value as string);
-        kept.set(key, { value, until: Date.now() + KEEP_MS });
-        return value;
-      })
-      .finally(() => asking.delete(key));
-    asking.set(key, pending);
+  const { value, whole } = await load();
+  if (whole) {
+    kept.delete(key);
+    if (kept.size >= MAX_KEPT) kept.delete(kept.keys().next().value as string);
+    kept.set(key, { value, until: Date.now() + KEEP_MS });
   }
-  return pending;
+  return value;
 }
 
 function remembered<T>(key: string): T | undefined {
@@ -82,12 +83,11 @@ function remembered<T>(key: string): T | undefined {
 
 export function resetKitchenPagesForTests(): void {
   kept.clear();
-  asking.clear();
 }
 
 interface RelayRead {
   events: Record<string, NostrEvent[]>;
-  /** The relay answered everything. */
+  /** The relay answered everything it was asked. */
   answered: boolean;
 }
 
@@ -101,7 +101,7 @@ async function readRelays(
   const reads = await Promise.all(
     standardRelays.map(async (url) => {
       const result = await read(url, stop.signal);
-      if (result.answered && ++answered === ENOUGH)
+      if (result.answered && !NOT_COUNTED.includes(url) && ++answered === ENOUGH)
         grace = setTimeout(() => stop.abort(), GRACE_MS);
       return result;
     })
@@ -150,20 +150,31 @@ function newestVersions(events: NostrEvent[] = [], kind: number, pubkey: string)
   return [...newest.values()];
 }
 
-/** Whether the cook asked for this version to be deleted (NIP-09). */
+/**
+ * Whether the cook asked for this version to be deleted (NIP-09). Checking a signature is
+ * slow, so it's only done for deletions that name something on the page.
+ */
 function deletedBy(deletions: NostrEvent[] = [], pubkey: string) {
-  const ids = new Set<string>();
-  const addresses = new Map<string, number>();
+  const naming = new Map<string, NostrEvent[]>();
   for (const e of deletions) {
-    if (e.kind !== 5 || e.pubkey !== pubkey || !genuine(e)) continue;
+    if (e.kind !== 5 || e.pubkey !== pubkey) continue;
     for (const [name, value] of e.tags) {
-      if (name === 'e') ids.add(value);
-      if (name === 'a') addresses.set(value, Math.max(addresses.get(value) ?? 0, e.created_at));
+      if (name !== 'e' && name !== 'a') continue;
+      const named = naming.get(`${name} ${value}`);
+      if (named) named.push(e);
+      else naming.set(`${name} ${value}`, [e]);
     }
   }
+  const checked = new Map<NostrEvent, boolean>();
+  const real = (e: NostrEvent) => {
+    if (!checked.has(e)) checked.set(e, genuine(e));
+    return checked.get(e);
+  };
   return (e: NostrEvent) =>
-    ids.has(e.id) ||
-    (addresses.get(`${e.kind}:${e.pubkey}:${tagValue(e, 'd')}`) ?? -1) >= e.created_at;
+    !!naming.get(`e ${e.id}`)?.some(real) ||
+    !!naming
+      .get(`a ${e.kind}:${e.pubkey}:${tagValue(e, 'd')}`)
+      ?.some((d) => d.created_at >= e.created_at && real(d));
 }
 
 interface ReadDeps {
@@ -289,12 +300,15 @@ export function loadKitchenPage(deps: ReadDeps): Promise<Loaded> {
     // Fewer than asked for means a relay had no more to send.
     const everything = !!all || (enough && (events.recipes?.length ?? 0) < FIRST_RECIPES);
     const list = all ?? newest;
+    const complete = everything && more.enough && list.length <= RECIPES_AT_A_TIME;
+    const first = list.slice(0, RECIPES_AT_A_TIME);
     const value: Loaded = {
       state: 'page',
       page: {
         pubkey,
         ...profileOf(events.profile, pubkey),
-        featured: settings.featured.flatMap((a) => byAddress.get(a) ?? []).map(withoutText),
+        // With their text, so a reader's muted words work here too.
+        featured: settings.featured.flatMap((a) => byAddress.get(a) ?? []),
         collections: settings.collections
           .flatMap((a) => packs.get(a) ?? [])
           .map(({ coordinate, href, title, image, recipeCount }) => ({
@@ -304,8 +318,9 @@ export function loadKitchenPage(deps: ReadDeps): Promise<Loaded> {
             image,
             recipeCount
           })),
-        recipes: list.slice(0, RECIPES_AT_A_TIME).map(withoutText),
-        complete: everything && more.enough && list.length <= RECIPES_AT_A_TIME
+        // The full list brings the text. When this already is the full list, nothing else will.
+        recipes: complete ? first : first.map(withoutText),
+        complete
       }
     };
     return { value, whole: enough && more.enough };

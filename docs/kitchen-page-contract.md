@@ -11,7 +11,7 @@ it: whether it's on, and which recipes and Recipe Packs lead it. The cook signs 
 | kind    | `30078` (NIP-78 application data, replaceable per `d` tag)                |
 | tags    | `["d", "zapcooking-kitchen-page"]` and `["client", "Zap Cooking"]`        |
 | content | Plain JSON, **not encrypted**: everything in it is shown on a public page |
-| relays  | Where the app publishes recipes                                           |
+| relays  | See "Where to save it" below                                              |
 
 ```json
 {
@@ -29,15 +29,25 @@ it: whether it's on, and which recipes and Recipe Packs lead it. The cook signs 
    `30004`), in the order to show them. Both may be empty or missing. With no featured recipes, the
    newest lead.
 3. Only the cook's own recipes and packs count. Ignore the rest, anything past the limits, and
-   anything deleted or hidden.
+   anything deleted or hidden. A pack also needs a title, at least one recipe (an `a` tag for kind
+   `30023` or `35000`), and a `t` tag of `recipe-pack` or `zap-cooking`.
 4. **Readers drop records with a bad signature first,** then take the newest `created_at`. For a tie,
-   take the lowest `id`.
-5. Readers ignore fields they don't know. An app that saves the record keeps them, and doesn't save
+   take the lowest `id`. If that record is empty or can't be read, the cook has no page. Don't go
+   back to an older one.
+5. `schemaVersion` is a whole number; without one, the record can't be read. If it's higher than a
+   reader knows, the reader still uses the fields it knows.
+6. Readers ignore fields they don't know. An app that saves the record keeps them, and doesn't save
    over a record with a higher `schemaVersion` than it knows.
-6. Turn the page off by saving `"page": "off"`, so the choices are kept. A NIP-09 deletion of the
+7. Turn the page off by saving `"page": "off"`, so the choices are kept. A NIP-09 deletion of the
    record also turns it off.
-7. If too few relays answer to tell, that's an error, not "no page". Never save over settings that
-   couldn't be loaded.
+8. If too few relays answer to tell, that's an error, not "no page". Never save over settings that
+   couldn't be loaded. Don't count an empty answer from `nostr.wine`, which refuses records from
+   people who aren't its paying members.
+
+## Where to save it
+
+On the cook's own write relays, plus `wss://nos.lol`, `wss://relay.primal.net` and
+`wss://relay.nostr.net`, which the website reads. Never on Pantry, which is for members only.
 
 The cook's name on zap.cooking and the proof that a blog is theirs stay on our server. They aren't
 in this record, because anyone could sign a claim about themselves.
