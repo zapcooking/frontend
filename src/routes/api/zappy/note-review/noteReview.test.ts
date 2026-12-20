@@ -19,6 +19,7 @@ import {
   getCreditBalance,
   __resetNoteReviewCreditsForTests
 } from '$lib/noteReviewCredits.server';
+import { CHEFFY_TRY_AGAIN_LINE } from '$lib/cheffy';
 import { POST } from './+server';
 
 /** Seed N purchased credits for PUBKEY via the real (idempotent) path. */
@@ -29,12 +30,12 @@ async function seedCredits(n: number) {
 const mocks = vi.hoisted(() => ({
   verifyNip98: vi.fn(),
   hasActiveMembership: vi.fn(),
-  checkPerIpRateLimit: vi.fn()
+  countRequest: vi.fn()
 }));
 
 vi.mock('$lib/nip98.server', () => ({ verifyNip98: mocks.verifyNip98 }));
 vi.mock('$lib/membershipApi.server', () => ({ hasActiveMembership: mocks.hasActiveMembership }));
-vi.mock('$lib/ipRateLimit.server', () => ({ checkPerIpRateLimit: mocks.checkPerIpRateLimit }));
+vi.mock('$lib/rateCounter.server', () => ({ countRequest: mocks.countRequest }));
 
 const PUBKEY = 'a'.repeat(64);
 const IMAGE_URL = 'https://image.nostr.build/dish.jpg';
@@ -76,7 +77,7 @@ function makeEvent(body: unknown, opts: EventOpts = {}) {
           OPENAI_API_KEY: 'test-key',
           MEMBERSHIP_ENABLED: 'true',
           RELAY_API_SECRET: 'secret',
-          NOURISH_FLAGS: { kv: true }
+          SCHEDULER_DB: { db: true }
         });
   return {
     event: { request, cookies, url, platform: { env } } as any,
@@ -99,7 +100,7 @@ beforeEach(() => {
   vi.stubGlobal('fetch', fetchMock);
   mocks.verifyNip98.mockReset().mockResolvedValue({ ok: true, pubkey: PUBKEY });
   mocks.hasActiveMembership.mockReset().mockResolvedValue(true);
-  mocks.checkPerIpRateLimit.mockReset().mockResolvedValue({ limited: false, ipHash: 'h' });
+  mocks.countRequest.mockReset().mockResolvedValue(null);
   fetchMock.mockReset().mockResolvedValue(openaiOk('Those crispy edges are a feature.'));
 });
 
@@ -211,7 +212,7 @@ describe('membership gate', () => {
         OPENAI_API_KEY: 'test-key',
         MEMBERSHIP_ENABLED: 'true',
         RELAY_API_SECRET: 'secret',
-        NOURISH_FLAGS: { kv: true },
+        SCHEDULER_DB: { db: true },
         GATED_CONTENT: flakyKv
       }
     });
@@ -281,37 +282,22 @@ describe('membership gate', () => {
 describe('rate limiting', () => {
   it('keys the limit on the verified pubkey with extract-recipe-style caps', async () => {
     await call(validBody());
-    const [kv, params] = mocks.checkPerIpRateLimit.mock.calls[0];
-    expect(kv).toEqual({ kv: true });
+    const [db, params] = mocks.countRequest.mock.calls[0];
+    expect(db).toEqual({ db: true });
     expect(params).toEqual({ ip: PUBKEY, scope: 'note-review', perHour: 8, perDay: 30 });
   });
 
-  it('warns loudly when the KV binding is absent (helper fails open silently)', async () => {
-    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
-    const { res } = await call(validBody(), {
-      env: {
-        OPENAI_API_KEY: 'test-key',
-        MEMBERSHIP_ENABLED: 'true',
-        RELAY_API_SECRET: 'secret'
-        // no NOURISH_FLAGS
-      }
-    });
-    expect(res.status).toBe(200);
-    // expect.stringContaining doesn't typecheck under svelte-check's TS
-    // setup (same limitation as it.each) — assert on the calls directly.
-    const warned = warnSpy.mock.calls.some((c: unknown[]) =>
-      String(c[0]).includes('NOURISH_FLAGS KV not bound')
-    );
-    expect(warned).toBe(true);
-    warnSpy.mockRestore();
+  it('503s without calling OpenAI when the request cannot be counted', async () => {
+    mocks.countRequest.mockResolvedValue('unavailable');
+    const { res, data } = await call(validBody());
+    expect(res.status).toBe(503);
+    expect(data).toEqual({ ok: false, code: 'TRY_AGAIN', error: CHEFFY_TRY_AGAIN_LINE });
+    expect(mocks.countRequest.mock.calls[0][0]).toEqual({ db: true });
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 
   it('429s RATE_LIMITED when the budget is spent', async () => {
-    mocks.checkPerIpRateLimit.mockResolvedValue({
-      limited: true,
-      ipHash: 'h',
-      body: { error: 'rate_limited', retryAfter: 3600, scope: 'per-hour' }
-    });
+    mocks.countRequest.mockResolvedValue({ error: 'rate_limited', retryAfter: 3600, scope: 'per-hour' });
     const { res, data } = await call(validBody());
     expect(res.status).toBe(429);
     expect(data.code).toBe('RATE_LIMITED');

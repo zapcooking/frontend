@@ -14,7 +14,8 @@
 import { json, type RequestHandler } from '@sveltejs/kit';
 import { env } from '$env/dynamic/private';
 import { verifyNip98 } from '$lib/nip98.server';
-import { checkPerIpRateLimit } from '$lib/ipRateLimit.server';
+import { countRequest } from '$lib/rateCounter.server';
+import { CHEFFY_TRY_AGAIN_LINE } from '$lib/cheffy';
 import {
   createAiClient,
   generateJson,
@@ -327,23 +328,22 @@ export const POST: RequestHandler = async ({ request, getClientAddress, platform
     } catch {
       // Local dev / missing CF headers.
     }
-    const kv = platform?.env?.NOURISH_FLAGS;
-    if (!kv) {
-      console.warn('[Cheffy meal-plan] NOURISH_FLAGS KV not bound — rate limiting is disabled');
-    }
-    const rl = await checkPerIpRateLimit(kv, {
+    const refused = await countRequest(platform?.env?.SCHEDULER_DB, {
       ip,
       scope: 'zappy-meal-plan',
       perHour: PER_HOUR,
       perDay: PER_DAY
     });
-    if (rl.limited) {
+    if (refused === 'unavailable') {
+      return json({ ok: false, code: 'TRY_AGAIN', error: CHEFFY_TRY_AGAIN_LINE }, { status: 503 });
+    }
+    if (refused) {
       return json(
         {
           ok: false,
           code: 'RATE_LIMITED',
           error: 'Cheffy is a little busy. Try again in a bit.',
-          retryAfter: rl.body.retryAfter
+          retryAfter: refused.retryAfter
         },
         { status: 429 }
       );

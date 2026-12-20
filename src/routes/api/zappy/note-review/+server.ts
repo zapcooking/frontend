@@ -46,7 +46,8 @@
 import { json, type RequestHandler } from '@sveltejs/kit';
 import { env } from '$env/dynamic/private';
 import { verifyNip98 } from '$lib/nip98.server';
-import { checkPerIpRateLimit } from '$lib/ipRateLimit.server';
+import { countRequest } from '$lib/rateCounter.server';
+import { CHEFFY_TRY_AGAIN_LINE } from '$lib/cheffy';
 import { isImageUrl } from '$lib/imageUrls';
 import { getCreditBalance, spendCredit } from '$lib/noteReviewCredits.server';
 import { createAiClient, safeErrorSummary } from '$lib/server/ai';
@@ -205,32 +206,24 @@ export const POST: RequestHandler = async ({ request, platform }) => {
       }
     }
 
-    // Per-pubkey rate limit, backed by the NOURISH_FLAGS KV namespace
-    // (the same binding extract-recipe uses). The helper's `ip` param is
-    // just the string that gets salted + hashed into the bucket key — a
-    // verified pubkey is a strictly better identity for it than an IP.
-    // checkPerIpRateLimit fails open silently when no KV is bound; be
-    // loud about it here so a missing binding shows up in logs instead
-    // of quietly unmetering the endpoint.
-    const kv = platform?.env?.NOURISH_FLAGS;
-    if (!kv) {
-      console.warn(
-        '[Note Review] NOURISH_FLAGS KV not bound — note-review rate limiting is disabled'
-      );
-    }
-    const rl = await checkPerIpRateLimit(kv, {
+    // Counted per verified pubkey, a better identity than an IP address.
+    // It's stored as a hash, like an address would be.
+    const refused = await countRequest(platform?.env?.SCHEDULER_DB, {
       ip: authPubkey,
       scope: 'note-review',
       perHour: PER_HOUR,
       perDay: PER_DAY
     });
-    if (rl.limited) {
+    if (refused === 'unavailable') {
+      return json({ ok: false, code: 'TRY_AGAIN', error: CHEFFY_TRY_AGAIN_LINE }, { status: 503 });
+    }
+    if (refused) {
       return json(
         {
           ok: false,
           code: 'RATE_LIMITED',
           error: "Cheffy needs a breather — you've hit the photo-review limit for now.",
-          retryAfter: rl.body.retryAfter
+          retryAfter: refused.retryAfter
         },
         { status: 429 }
       );
