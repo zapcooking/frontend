@@ -742,6 +742,65 @@ const steps = {
     }
   },
 
+  async 'post: the cover, on a phone that loads nothing until a video plays'() {
+    for (const refuses of [false, true]) {
+      const d = await device({ as: me });
+      const { page } = d;
+      // What iPhone Safari does with a video that isn't on the page. With Low Power Mode it may
+      // refuse to play one at all.
+      await page.addInitScript((refuses) => {
+        const proto = HTMLMediaElement.prototype;
+        const src = Object.getOwnPropertyDescriptor(proto, 'src');
+        const play = proto.play;
+        window.__offPage = [];
+        Object.defineProperty(proto, 'src', {
+          ...src,
+          set(url) {
+            if (this.isConnected || !String(url).startsWith('blob:')) src.set.call(this, url);
+            else this.waiting = url;
+          }
+        });
+        proto.play = function () {
+          if (!this.isConnected) window.__offPage.push({ muted: this.muted });
+          if (this.waiting && refuses)
+            return Promise.reject(new DOMException('refused', 'NotAllowedError'));
+          if (this.waiting) src.set.call(this, this.waiting);
+          this.waiting = undefined;
+          return play.call(this);
+        };
+      }, refuses);
+      try {
+        await page.goto(`${BASE}/bites`);
+        await openComposer(page);
+        await chooseVideo(page, mine);
+        await dialog(page).getByLabel('Title').fill('Covered bread');
+        const from = Date.now();
+        await dialog(page).getByRole('button', { name: 'Post', exact: true }).click();
+        await page.getByText('Your Bite is live.').waitFor();
+        must(Date.now() - from < 8000, 'it waited for a cover that never came');
+        const offPage = await page.evaluate(() => window.__offPage);
+        must(offPage.length === 1 && offPage[0].muted, 'sound played');
+        const imeta = newest(d).tags.find((t) => t[0] === 'imeta');
+        const image = imeta.find((v) => v.startsWith('image '))?.slice(6);
+        if (refuses) {
+          must(!image && d.web.uploaded.length === 1, 'a cover from nowhere');
+          continue;
+        }
+        must(image, 'no cover');
+        const light = await page.evaluate(async (url) => {
+          const bitmap = await createImageBitmap(await (await fetch(url)).blob());
+          const canvas = new OffscreenCanvas(bitmap.width, bitmap.height).getContext('2d');
+          canvas.drawImage(bitmap, 0, 0);
+          const { data } = canvas.getImageData(0, 0, bitmap.width, bitmap.height);
+          return Math.max(...data.filter((_, i) => i % 4 !== 3 && i % 101 === 0));
+        }, image);
+        must(light > 60, `the cover is black (${light})`);
+      } finally {
+        await d.close();
+      }
+    }
+  },
+
   async 'post: upload fails, then publishing fails, then the app is closed: still one post'() {
     const d = await device({ as: me, name: 'retry' });
     const { page } = d;
