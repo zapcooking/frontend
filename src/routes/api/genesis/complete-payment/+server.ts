@@ -14,6 +14,7 @@
 
 import { json, type RequestHandler } from '@sveltejs/kit';
 import { env } from '$env/dynamic/private';
+import { GENESIS_CHECKOUT_TIER, registerFounder } from '$lib/founderRegistration.server';
 // autoClaimNip05 not used — NIP-05 claiming is handled by the confirmation page
 
 export const POST: RequestHandler = async ({ request, platform }) => {
@@ -62,120 +63,54 @@ export const POST: RequestHandler = async ({ request, platform }) => {
       typescript: true,
     });
 
-    const session = await stripe.checkout.sessions.retrieve(sessionId);
+    const session = await stripe.checkout.sessions.retrieve(sessionId, {
+      expand: ['payment_intent.latest_charge']
+    });
 
     if (session.payment_status !== 'paid') {
       return json({ error: 'Payment not completed' }, { status: 400 });
     }
 
-    // Verify pubkey matches session metadata (prevents claiming another user's payment)
-    if (session.metadata?.pubkey && session.metadata.pubkey !== pubkey) {
-      return json({ error: 'Pubkey does not match payment session' }, { status: 403 });
-    }
-
-    // Ensure this Checkout Session is for the Genesis Founder tier
-    const EXPECTED_TIER = (platform?.env as any)?.GENESIS_TIER || env.GENESIS_TIER || 'genesis-founder';
-    if (!session.metadata || session.metadata.tier !== EXPECTED_TIER) {
+    // Any other tier is refused: a Cook+ payment must not buy a Founders seat.
+    if (session.metadata?.tier !== GENESIS_CHECKOUT_TIER) {
       return json(
         { error: 'Payment session is not for the Genesis Founder tier' },
         { status: 400 }
       );
     }
-    // Get current founders to determine founder number
-    const membersRes = await fetch('https://pantry.zap.cooking/api/members', {
-      headers: {
-        'Authorization': `Bearer ${API_SECRET}`
-      }
-    });
 
-    if (!membersRes.ok) {
-      console.error('[Genesis Payment] Failed to fetch members:', membersRes.status);
-      throw new Error('Failed to fetch members');
+    // One payment, one account. A session that names nobody could otherwise be
+    // used again for another seat.
+    if (session.metadata.pubkey?.toLowerCase() !== pubkey.toLowerCase()) {
+      return json({ error: 'Pubkey does not match payment session' }, { status: 403 });
     }
 
-    const membersData = await membersRes.json();
-
-    // Check if this pubkey is already an active founder (idempotency)
-    const existingFounder = membersData.members.find((m: any) => {
-      if (m.status === 'cancelled') return false;
-      const pid = m.payment_id?.toLowerCase() || '';
-      return m.pubkey === pubkey && (pid.startsWith('genesis_') || pid.startsWith('founder'));
-    });
-
-    if (existingFounder) {
-      const match = existingFounder.payment_id?.match(/(\d+)$/);
-      const existingNumber = match ? parseInt(match[1], 10) : null;
-      return json({
-        success: true,
-        founderNumber: existingNumber,
-        message: 'Genesis Founder membership already active',
-        nip05: null,
-        nip05Username: null
-      });
+    // Stripe still calls a refunded session "paid".
+    const intent = session.payment_intent;
+    const charge = typeof intent === 'object' ? intent?.latest_charge : null;
+    if (charge && typeof charge === 'object' && charge.refunded) {
+      return json({ error: 'Payment was refunded' }, { status: 400 });
     }
 
-    // Find the highest existing founder number to assign the next one (exclude cancelled)
-    const founders = membersData.members.filter((m: any) => {
-      if (m.status === 'cancelled') return false;
-      const pid = m.payment_id?.toLowerCase() || '';
-      return pid.startsWith('genesis_') || pid.startsWith('founder');
+    const registration = await registerFounder({
+      pubkey,
+      paymentMethod: 'stripe',
+      apiSecret: API_SECRET
     });
 
-    let maxFounderNumber = 0;
-    founders.forEach((m: any) => {
-      const pid = m.payment_id?.toLowerCase() || '';
-      const match = pid.match(/(\d+)$/);
-      if (match) {
-        const num = parseInt(match[1], 10);
-        if (num > maxFounderNumber) maxFounderNumber = num;
-      } else if (pid === 'founder') {
-        maxFounderNumber = Math.max(maxFounderNumber, 1);
-      }
-    });
-
-    const founderNumber = maxFounderNumber + 1;
-
-    if (founderNumber > 21) {
+    if (registration.outcome === 'sold-out') {
       return json({ error: 'All Genesis Founder spots are taken' }, { status: 400 });
-    }
-
-    // Add member to relay API
-    const addMemberRes = await fetch('https://pantry.zap.cooking/api/members', {
-      method: 'POST',
-      headers: {
-        'Authorization': `Bearer ${API_SECRET}`,
-        'Content-Type': 'application/json'
-      },
-      body: JSON.stringify({
-        pubkey,
-        subscription_months: 0,
-        payment_id: `genesis_${founderNumber}`,
-        tier: 'standard',
-        subscription_end: '2099-12-31T23:59:59Z',
-        payment_method: 'stripe'
-      })
-    });
-
-    if (!addMemberRes.ok) {
-      const responseText = await addMemberRes.text().catch(() => '');
-      let errorData: any = {};
-      try {
-        errorData = JSON.parse(responseText);
-      } catch {}
-      if (addMemberRes.status === 409 || errorData.error?.includes('already exists')) {
-        // Member already exists — continue
-      } else {
-        console.error('[Genesis Payment] Add member failed:', addMemberRes.status);
-        throw new Error('Failed to register member');
-      }
     }
 
     // Don't auto-claim NIP-05 here — let the confirmation page
     // show the username chooser so the user can pick their own name or skip
     return json({
       success: true,
-      founderNumber,
-      message: 'Genesis Founder membership activated',
+      founderNumber: registration.founderNumber,
+      message:
+        registration.outcome === 'already-founder'
+          ? 'Genesis Founder membership already active'
+          : 'Genesis Founder membership activated',
       nip05: null,
       nip05Username: null
     });
