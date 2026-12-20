@@ -40,7 +40,7 @@
     align-items: center;
     flex-wrap: wrap;
     gap: 8px 12px;
-    color: var(--explore-masthead-muted, var(--color-text-secondary));
+    color: var(--color-text-secondary);
     font-size: var(--explore-meta, 13px);
     line-height: 1.4;
   }
@@ -74,17 +74,11 @@
     cursor: pointer;
   }
   select:focus-visible {
-    outline: 3px solid var(--explore-picker-focus, var(--color-primary));
+    outline: 3px solid var(--color-primary);
     outline-offset: 4px;
-  }
-  .app-style-picker label {
-    color: var(--color-text-secondary);
   }
   .app-style-picker select {
     border-radius: 8px;
-  }
-  .app-style-picker select:focus-visible {
-    outline-color: var(--color-primary);
   }
   .sr-only {
     position: absolute;

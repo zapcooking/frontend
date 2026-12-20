@@ -168,6 +168,10 @@ export function photoFormatLine(fileType: string): string {
   return "Cheffy doesn't recognize that file — it reads JPG, PNG, and WEBP. Try another photo?";
 }
 
+/** The request couldn't be counted, so Cheffy doesn't start work that costs money. */
+export const CHEFFY_TRY_AGAIN_LINE =
+  "Cheffy can't take that on right now. Please try again shortly.";
+
 /**
  * Error line for a rate-limited ingredient scan.
  *

@@ -11,19 +11,19 @@
  * and above the OpenAI call (a 429 must not cost anything).
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { SCAN_RATE_LIMIT_LINE } from '$lib/cheffy';
+import { CHEFFY_TRY_AGAIN_LINE, SCAN_RATE_LIMIT_LINE } from '$lib/cheffy';
 import { PHOTO_MAX_BYTES } from '$lib/photoAsk';
 import { POST } from './+server';
 
 const mocks = vi.hoisted(() => ({
   verifyNip98: vi.fn(),
   hasActiveMembership: vi.fn(),
-  checkPerIpRateLimit: vi.fn()
+  countRequest: vi.fn()
 }));
 
 vi.mock('$lib/nip98.server', () => ({ verifyNip98: mocks.verifyNip98 }));
 vi.mock('$lib/membershipApi.server', () => ({ hasActiveMembership: mocks.hasActiveMembership }));
-vi.mock('$lib/ipRateLimit.server', () => ({ checkPerIpRateLimit: mocks.checkPerIpRateLimit }));
+vi.mock('$lib/rateCounter.server', () => ({ countRequest: mocks.countRequest }));
 
 const PUBKEY = 'a'.repeat(64);
 const CLIENT_IP = '203.0.113.7';
@@ -56,7 +56,7 @@ function makeEvent(body: unknown, opts: EventOpts = {}) {
           OPENAI_API_KEY: 'test-key',
           MEMBERSHIP_ENABLED: 'true',
           RELAY_API_SECRET: 'secret',
-          NOURISH_FLAGS: { kv: true }
+          SCHEDULER_DB: { db: true }
         });
   return {
     request,
@@ -81,7 +81,7 @@ beforeEach(() => {
   vi.stubGlobal('fetch', fetchMock);
   mocks.verifyNip98.mockReset().mockResolvedValue({ ok: true, pubkey: PUBKEY });
   mocks.hasActiveMembership.mockReset().mockResolvedValue(true);
-  mocks.checkPerIpRateLimit.mockReset().mockResolvedValue({ limited: false, ipHash: 'h' });
+  mocks.countRequest.mockReset().mockResolvedValue(null);
   fetchMock.mockReset().mockResolvedValue(openaiOk('["eggs", "milk"]'));
 });
 
@@ -102,7 +102,7 @@ describe('under the rate limit', () => {
 describe('NIP-98 authentication', () => {
   it('401s when the header is missing or bad, and spends nothing', async () => {
     for (const reason of ['missing-header', 'invalid-signature', 'payload-mismatch']) {
-      mocks.checkPerIpRateLimit.mockClear();
+      mocks.countRequest.mockClear();
       mocks.hasActiveMembership.mockClear();
       fetchMock.mockClear();
       const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
@@ -116,7 +116,7 @@ describe('NIP-98 authentication', () => {
       // an unauthenticated caller costs us nothing and burns nobody's
       // allowance.
       expect(mocks.hasActiveMembership).not.toHaveBeenCalled();
-      expect(mocks.checkPerIpRateLimit).not.toHaveBeenCalled();
+      expect(mocks.countRequest).not.toHaveBeenCalled();
       expect(fetchMock).not.toHaveBeenCalled();
       // Reason is logged, never returned — uniform 401, no info leak.
       expect(String(data.error)).not.toContain(reason);
@@ -150,9 +150,9 @@ describe('NIP-98 authentication', () => {
 describe('rate limiting', () => {
   it('keys the bucket on the client address, not the verified pubkey', async () => {
     await call(validBody());
-    expect(mocks.checkPerIpRateLimit).toHaveBeenCalledTimes(1);
-    const [kv, params] = mocks.checkPerIpRateLimit.mock.calls[0];
-    expect(kv).toEqual({ kv: true });
+    expect(mocks.countRequest).toHaveBeenCalledTimes(1);
+    const [db, params] = mocks.countRequest.mock.calls[0];
+    expect(db).toEqual({ db: true });
     expect(params.ip).toBe(CLIENT_IP);
     expect(params.ip).not.toBe(PUBKEY);
     expect(params.scope).toBe('zappy-scan');
@@ -168,22 +168,18 @@ describe('rate limiting', () => {
     await call(validBody());
     mocks.verifyNip98.mockResolvedValueOnce({ ok: true, pubkey: 'c'.repeat(64) });
     await call(validBody());
-    const ips = mocks.checkPerIpRateLimit.mock.calls.map((c: any[]) => c[1].ip);
+    const ips = mocks.countRequest.mock.calls.map((c: any[]) => c[1].ip);
     expect(ips).toEqual([CLIENT_IP, CLIENT_IP]);
   });
 
   it('falls back to a loopback IP when getClientAddress throws', async () => {
     const { res } = await call(validBody(), { noClientAddress: true });
     expect(res.status).toBe(200);
-    expect(mocks.checkPerIpRateLimit.mock.calls[0][1].ip).toBe('127.0.0.1');
+    expect(mocks.countRequest.mock.calls[0][1].ip).toBe('127.0.0.1');
   });
 
   it('429s over the limit WITHOUT calling OpenAI', async () => {
-    mocks.checkPerIpRateLimit.mockResolvedValue({
-      limited: true,
-      ipHash: 'h',
-      body: { error: 'rate_limited', retryAfter: 3600, scope: 'per-hour' }
-    });
+    mocks.countRequest.mockResolvedValue({ error: 'rate_limited', retryAfter: 3600, scope: 'per-hour' });
     const { res, data } = await call(validBody());
     expect(res.status).toBe(429);
     expect(data.ok).toBe(false);
@@ -194,27 +190,19 @@ describe('rate limiting', () => {
 
   it('sends a human error line, never the raw rate_limited token', async () => {
     // Both callers render `data.error` straight into the scan error UI.
-    mocks.checkPerIpRateLimit.mockResolvedValue({
-      limited: true,
-      ipHash: 'h',
-      body: { error: 'rate_limited', retryAfter: 3600, scope: 'per-hour' }
-    });
+    mocks.countRequest.mockResolvedValue({ error: 'rate_limited', retryAfter: 3600, scope: 'per-hour' });
     const { data } = await call(validBody());
     expect(data.error).toBe(SCAN_RATE_LIMIT_LINE);
     expect(data.error).not.toMatch(/rate_limited/);
   });
 
-  it('warns loudly when no KV is bound instead of silently unmetering', async () => {
-    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
-    await call(validBody(), {
-      env: { OPENAI_API_KEY: 'test-key', MEMBERSHIP_ENABLED: 'false' }
-    });
-    expect(mocks.checkPerIpRateLimit.mock.calls[0][0]).toBeUndefined();
-    // Asserted on the call args rather than expect.stringContaining —
-    // the asymmetric matchers do not typecheck under svelte-check in
-    // this repo (same limitation as it.each; see noteReview.test.ts).
-    expect(warn).toHaveBeenCalledTimes(1);
-    expect(String(warn.mock.calls[0][0])).toContain('NOURISH_FLAGS');
+  it('503s without calling OpenAI when the request cannot be counted', async () => {
+    mocks.countRequest.mockResolvedValue('unavailable');
+    const { res, data } = await call(validBody());
+    expect(res.status).toBe(503);
+    expect(data).toEqual({ ok: false, code: 'TRY_AGAIN', error: CHEFFY_TRY_AGAIN_LINE });
+    expect(mocks.countRequest.mock.calls[0][0]).toEqual({ db: true });
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 });
 
@@ -223,7 +211,7 @@ describe('membership gate is not regressed', () => {
     mocks.hasActiveMembership.mockResolvedValue(false);
     const { res } = await call(validBody());
     expect(res.status).toBe(403);
-    expect(mocks.checkPerIpRateLimit).not.toHaveBeenCalled();
+    expect(mocks.countRequest).not.toHaveBeenCalled();
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
@@ -243,11 +231,11 @@ describe('membership gate is not regressed', () => {
       env: {
         OPENAI_API_KEY: 'test-key',
         MEMBERSHIP_ENABLED: 'false',
-        NOURISH_FLAGS: { kv: true }
+        SCHEDULER_DB: { db: true }
       }
     });
     expect(res.status).toBe(200);
-    expect(mocks.checkPerIpRateLimit).toHaveBeenCalledTimes(1);
+    expect(mocks.countRequest).toHaveBeenCalledTimes(1);
   });
 });
 
@@ -255,7 +243,7 @@ describe('validation still precedes the limiter', () => {
   it('400s on a missing image without spending quota', async () => {
     const { res } = await call(validBody({ image: undefined }));
     expect(res.status).toBe(400);
-    expect(mocks.checkPerIpRateLimit).not.toHaveBeenCalled();
+    expect(mocks.countRequest).not.toHaveBeenCalled();
   });
 
   it('accepts a file at the client cap once base64 has expanded it', async () => {
@@ -278,6 +266,6 @@ describe('validation still precedes the limiter', () => {
   it('500s without an OpenAI key without spending quota', async () => {
     const { res } = await call(validBody(), { env: null });
     expect(res.status).toBe(500);
-    expect(mocks.checkPerIpRateLimit).not.toHaveBeenCalled();
+    expect(mocks.countRequest).not.toHaveBeenCalled();
   });
 });

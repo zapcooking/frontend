@@ -13,9 +13,6 @@ import { POLL_ENDS_AT_TAG, ZAP_POLL_CLOSED_AT_TAG } from './polls';
 import type { ScheduledItem, ScheduleRelayMode } from './scheduleClient';
 import { parseReschedulingTarget, type ReschedulingTarget } from './composerSchedule';
 
-/** The composer's single note draft in localStorage (PostComposer's DRAFT_KEY). */
-export const NOTE_DRAFT_KEY = 'zapcooking_note_draft';
-
 // ── grouping ────────────────────────────────────────────────────────
 
 /** How much sent history the page shows. */
@@ -197,6 +194,8 @@ export interface ComposerRestore {
   openPicker: boolean;
   /** The pending post this one will replace (Reschedule), or null. */
   rescheduling: ReschedulingTarget | null;
+  /** The unsent item this post takes the place of, once it is sent or waiting to be. */
+  replacesUnsent?: string;
 }
 
 export interface RestoredPost {

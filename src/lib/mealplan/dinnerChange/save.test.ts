@@ -49,8 +49,12 @@ vi.mock('@nostr-dev-kit/ndk', async (original: () => Promise<object>) => {
   return { ...(await original()), NDKEvent };
 });
 vi.mock('$lib/relayListCache', () => ({ getOutboxRelays: async () => [] }));
+const askSigner = vi.hoisted(() => vi.fn(async () => {}));
 vi.mock('$lib/encryptionService', () => ({
-  encrypt: async (_: string, text: string) => ({ ciphertext: text, method: 'nip44' }),
+  encrypt: async (_: string, text: string) => {
+    await askSigner();
+    return { ciphertext: text, method: 'nip44' };
+  },
   decrypt: async (_: string, text: string) => {
     if (text.startsWith('LOCKED')) throw new Error('denied');
     return text;
@@ -77,10 +81,18 @@ vi.mock('$lib/services/relayRecheck', () => ({
   }
 }));
 vi.mock('$lib/services/ownRecords', () => ({
-  readOwnRecords: vi.fn(async (_ndk: unknown, _pubkey: string, kind: number) => ({
-    events: relay.online ? [...relay.events.values()].filter((e) => e.kind === kind) : [],
-    complete: relay.online
-  }))
+  readOwnRecords: vi.fn(
+    async (_ndk: unknown, _pubkey: string, kind: number, options?: { dTags?: string[] }) => ({
+      events: [...relay.events]
+        .filter(([d]) => !options?.dTags || options.dTags.includes(d))
+        .map(([, event]) => event)
+        .filter((e) => relay.online && e.kind === kind),
+      complete: relay.online,
+      enough: relay.online,
+      silent: [],
+      deletedAt: new Map()
+    })
+  )
 }));
 vi.mock('$lib/stores/pantryStore', async () => {
   const { writable } = await import('svelte/store');
@@ -923,6 +935,17 @@ describe('saving', () => {
     ];
   };
 
+  it('a meal saved somewhere else while the signer asks is not wiped', async () => {
+    await start();
+    const review = await open();
+    askSigner.mockImplementationOnce(async () => {
+      relay.edit(PLAN, (p) => (p.days.thu.slots.dinner = recipe('pie', 'Pie')));
+    });
+    expect((await go(review)).status).toBe('dinner-not-saved');
+    expect(relay.payload(PLAN).days.thu.slots.dinner.title).toBe('Pie');
+    expect(relay.published).toEqual([]);
+  });
+
   it('14: a double tap, a retry after an unseen success, and two tabs match one approval', async () => {
     const once = await endState(async (r, on) => [await go(r, on)]);
     expect(once[2]).toBe(2);
@@ -1078,7 +1101,7 @@ describe('20: what is saved', () => {
 });
 
 describe('19: flag off', () => {
-  it('the automatic sync is main’s: removes a checked item, and always saves', async () => {
+  it('the automatic sync is main’s: removes a checked item', async () => {
     dinnerChangesFlag.set(false);
     const l = list();
     l.items.find((i) => i.name === 'Cod').checked = true;

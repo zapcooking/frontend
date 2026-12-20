@@ -5,6 +5,8 @@
   import { ndk, userPublickey } from '$lib/nostr';
   import { CHEFFY_TRIAL_LIMIT, CHEFFY_TRIAL_PROMPT_CHARS } from '$lib/cheffyTrial';
   import { loadCheffyTrial } from '$lib/cheffyTrialClient';
+  import { lockedVaultPubkey } from '$lib/auth/lockedVault';
+  import ContinueAsChip from '../../components/ContinueAsChip.svelte';
   import {
     activeKitchenProfile,
     cheffyProfileForRequest,
@@ -105,7 +107,7 @@
     trialAccount = account;
     trialError = '';
     try {
-      const remaining = await loadCheffyTrial($ndk);
+      const remaining = await loadCheffyTrial($ndk, account);
       if (account === normalizedPk) trialRemaining = remaining;
     } catch {
       if (account === normalizedPk)
@@ -1136,6 +1138,16 @@
     <div class="flex flex-col items-center justify-center py-16 gap-4">
       <ArrowsClockwiseIcon size={40} class="animate-spin text-primary" />
       <p class="text-caption">Warming up the kitchen…</p>
+    </div>
+  {:else if $lockedVaultPubkey && !hasMembership}
+    <!-- A cancelled unlock empties $userPublickey, so this comes before the sign-in card. -->
+    <div class="flex flex-col items-center justify-center py-12 gap-5 text-center">
+      <CheffyAvatar size={84} expression="happy" variant="character" />
+      <p>Unlock with your passkey to cook with Cheffy.</p>
+      {#if $hasHeldCheffyMessage}
+        <p class="text-sm" role="status">Your message wasn’t sent. Unlock to send it.</p>
+      {/if}
+      <ContinueAsChip pubkey={$lockedVaultPubkey} />
     </div>
   {:else if !$userPublickey}
     <div class="flex flex-col items-center justify-center py-12 gap-5 text-center">

@@ -15,6 +15,7 @@
 import { nip19 } from 'nostr-tools';
 import { raceRelays } from './recipePackOg.server';
 import { GATED_RECIPE_KIND, isHiddenRecipeCoordinate, isHiddenRecipeEvent } from './consts';
+import { ownRelayAddressOf, withOwnRelayCopy, type RecipeAddress } from './ownRelayRecipe';
 import type { OgEventLike } from './recipeOgMeta';
 
 /** Hard ceiling on the whole resolve so a wedged relay can never delay the
@@ -35,7 +36,20 @@ function toOgEvent(evt: unknown): OgEventLike | null {
   };
 }
 
-async function resolveEvent(slug: string): Promise<OgEventLike | null> {
+/** Public relays, plus our own for the recipes they don't have. */
+const fetchAddress = (address: RecipeAddress, onPublicCopy: (event: unknown) => void) => {
+  const publicCopy = raceRelays({
+    kinds: [address.kind],
+    authors: [address.pubkey],
+    '#d': [address.identifier]
+  }).then((event) => {
+    onPublicCopy(event);
+    return event;
+  });
+  return withOwnRelayCopy(publicCopy, address, { wrap: (e) => e });
+};
+
+async function resolveEvent(slug: string, onPublicCopy: (event: unknown) => void) {
   if (slug.startsWith('naddr1')) {
     let decoded;
     try {
@@ -51,33 +65,33 @@ async function resolveEvent(slug: string): Promise<OgEventLike | null> {
     const recipeKind = pointer.kind === GATED_RECIPE_KIND ? GATED_RECIPE_KIND : 30023;
     // Hidden recipes get no OG card — skip the relay race entirely.
     if (isHiddenRecipeCoordinate(recipeKind, pointer.pubkey, pointer.identifier)) return null;
-    const evt = await raceRelays({
-      kinds: [recipeKind],
-      authors: [pointer.pubkey],
-      '#d': [pointer.identifier]
-    });
-    return toOgEvent(evt);
+    const { pubkey, identifier } = pointer;
+    return fetchAddress({ kind: recipeKind, pubkey, identifier }, onPublicCopy);
   }
 
   // Raw hex event id.
   if (!/^[0-9a-f]{64}$/i.test(slug)) return null;
-  const evt = await raceRelays({ ids: [slug] });
-  const ogEvent = toOgEvent(evt);
-  if (ogEvent && isHiddenRecipeEvent(ogEvent)) return null;
-  return ogEvent;
+  const event = await raceRelays({ ids: [slug] });
+  if (event) return event;
+  const address = await ownRelayAddressOf(slug, [30023, GATED_RECIPE_KIND]);
+  return address ? fetchAddress(address, onPublicCopy) : null;
 }
 
 /**
- * Resolve a recipe event for OG rendering. Never throws and never hangs past
- * RESOLVE_TIMEOUT_MS — returns null on decode failure, timeout, or not-found,
- * letting the caller emit safe fallback meta.
+ * Resolve a recipe or article event for OG rendering. Never throws and never
+ * hangs past RESOLVE_TIMEOUT_MS — returns null on decode failure or not-found,
+ * letting the caller emit safe fallback meta. If time runs out while our relay's
+ * newer copy is still being checked, the public copy is used.
  */
 export async function fetchRecipeEventForOg(slug: string): Promise<OgEventLike | null> {
   try {
-    const timeout = new Promise<null>((resolve) =>
-      setTimeout(() => resolve(null), RESOLVE_TIMEOUT_MS)
+    let publicCopy: unknown = null;
+    const timeout = new Promise<unknown>((resolve) =>
+      setTimeout(() => resolve(publicCopy), RESOLVE_TIMEOUT_MS)
     );
-    return await Promise.race([resolveEvent(slug), timeout]);
+    const found = resolveEvent(slug, (event) => (publicCopy = event));
+    const event = toOgEvent(await Promise.race([found, timeout]));
+    return event && isHiddenRecipeEvent(event) ? null : event;
   } catch {
     return null;
   }

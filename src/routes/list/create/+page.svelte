@@ -1,6 +1,7 @@
 <script lang="ts">
   import { outboxRelaySet } from '$lib/outboxPublish';
   import { goto } from '$app/navigation';
+  import { signInPath } from '$lib/auth/signInReturn';
   import { ndk, userPublickey } from '$lib/nostr';
   import { NDKEvent } from '@nostr-dev-kit/ndk';
   import { nip19 } from 'nostr-tools';
@@ -16,7 +17,7 @@
   let resultMessage = '';
 
   onMount(() => {
-    if ($userPublickey == '') goto('/login');
+    if ($userPublickey == '') goto(signInPath());
   });
 
   let disablePublishButton = false;

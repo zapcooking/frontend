@@ -73,6 +73,7 @@ const USER_SK = '44'.repeat(32);
 const LEFTOVER_SK = '55'.repeat(32);
 const USER_PK = getPublicKey(bytes(USER_SK));
 USER_PK_HOLDER.value = USER_PK;
+fakeNdk.signer = { user: async () => ({ pubkey: USER_PK }) };
 
 const NWC = 'nostr+walletconnect://' + 'ef'.repeat(32) + '?relay=wss://r.example&secret=s';
 
@@ -180,7 +181,7 @@ describe('NIP-37 draft wrap encrypted under a leftover stored nsec', () => {
     const [remote] = await fetchRemoteDrafts();
 
     // draftStore.syncDrafts pushes a newer local edit right after the fetch.
-    await publishDraft({ ...(remote.draft as any), id: 'draft_1', title: 'Soup v2' });
+    await publishDraft({ ...(remote.draft as any), id: 'draft_1', title: 'Soup v2' }, USER_PK);
 
     await new Promise((r) => setTimeout(r, 50));
     expect(published).toHaveLength(1); // only the local edit

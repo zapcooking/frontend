@@ -19,10 +19,11 @@
 
 import { writable, type Readable } from 'svelte/store';
 import { get } from 'svelte/store';
-import type { NDKEvent, NDKSubscription } from '@nostr-dev-kit/ndk';
+import { NDKEvent, type NDKSubscription } from '@nostr-dev-kit/ndk';
 import { ndk } from '$lib/nostr';
 import { countVotes, type PollResults, type PollType } from '$lib/polls';
 import { fetchVoteEventsFromPrimal } from '$lib/primalCache';
+import { publishQueue } from '$lib/publishQueue';
 
 // ═══════════════════════════════════════════════════════════════
 // TYPES
@@ -161,6 +162,12 @@ function routeVoteEvent(event: NDKEvent) {
 // ═══════════════════════════════════════════════════════════════
 // INTERNAL — batch fetching
 // ═══════════════════════════════════════════════════════════════
+
+// A vote that had to wait keeps its original date, so the live subscription
+// doesn't ask for it once it has gone out.
+publishQueue.onSent((event) => {
+  if (event.kind === 1018) routeVoteEvent(new NDKEvent(get(ndk), event));
+});
 
 function scheduleBatchFetch(pollId: string) {
   if (!pendingBatch) {

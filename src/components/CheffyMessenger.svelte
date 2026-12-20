@@ -69,6 +69,8 @@
   import CheffyRememberCard from './kitchenProfile/CheffyRememberCard.svelte';
   import CheffyMemoryNotice from './kitchenProfile/CheffyMemoryNotice.svelte';
   import { hasHeldCheffyMessage } from '$lib/cheffyHeldMessage';
+  import { lockedVaultPubkey } from '$lib/auth/lockedVault';
+  import ContinueAsChip from './ContinueAsChip.svelte';
   import KetoDraftHandoffCard from './kitchenProfile/KetoDraftHandoffCard.svelte';
 
   // ── Membership / sign-in gating (mirrors the /cheffy page) ──────
@@ -543,7 +545,17 @@
       </div>
     </header>
 
-    {#if showSignInGate}
+    {#if $lockedVaultPubkey && !hasMembership}
+      <!-- A cancelled unlock empties $userPublickey, so this comes before the sign-in gate. -->
+      <div class="cheffy-gate">
+        <CheffyAvatar size={72} expression="neutral" variant="character" />
+        <p>Unlock with your passkey to cook with Cheffy.</p>
+        {#if $hasHeldCheffyMessage}
+          <p role="status">Your message wasn’t sent. Unlock to send it.</p>
+        {/if}
+        <ContinueAsChip pubkey={$lockedVaultPubkey} />
+      </div>
+    {:else if showSignInGate}
       <!-- Sign-in gate -->
       <div class="cheffy-gate">
         <CheffyAvatar size={72} expression="neutral" variant="character" />

@@ -1,8 +1,11 @@
 import type NDK from '@nostr-dev-kit/ndk';
+import { whenUnlocked } from './auth/sessionReady';
 import { signNip98AuthHeader } from './nip98';
 import { CHEFFY_TRIAL_LIMIT } from './cheffyTrial';
 
-export async function loadCheffyTrial(ndk: NDK): Promise<number> {
+/** Waits while the account's passkey is locked: the status has to be signed for. */
+export async function loadCheffyTrial(ndk: NDK, account: string): Promise<number> {
+  await whenUnlocked(account);
   const bodyString = '{}';
   const Authorization = await signNip98AuthHeader(ndk, {
     method: 'POST',

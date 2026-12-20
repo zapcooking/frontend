@@ -3,11 +3,7 @@
   import Modal from '../Modal.svelte';
   import Button from '../Button.svelte';
   import { parseMarkdown, type DirectionPhase } from '$lib/parser';
-  import {
-    recipeTags,
-    RECIPE_TAG_PREFIX_NEW,
-    RECIPE_TAG_PREFIX_LEGACY
-  } from '$lib/consts';
+  import { recipeCategories } from '$lib/recipeAddress';
   import XIcon from 'phosphor-svelte/lib/X';
 
   export let open = false;
@@ -59,41 +55,7 @@
   // Extract summary
   $: summary = event.tags.find((t) => t[0] === 'summary')?.[1] || '';
 
-  // Extract tags (same logic as TagLinks)
-  $: recipeCategoryTags = (() => {
-    const tags: Array<{ title: string; emoji?: string }> = [];
-    let nameTagFound = false;
-    const dTag = event.tags.find((a) => a[0] === 'd')?.[1];
-
-    event.tags.forEach((t) => {
-      if (t[0] === 't' && t[1]) {
-        const isLegacyPrefix = t[1].startsWith(`${RECIPE_TAG_PREFIX_LEGACY}-`);
-        const isNewPrefix = t[1].startsWith(`${RECIPE_TAG_PREFIX_NEW}-`);
-
-        if ((isLegacyPrefix || isNewPrefix) && !nameTagFound) {
-          const tagName = isNewPrefix
-            ? t[1].slice(RECIPE_TAG_PREFIX_NEW.length + 1)
-            : t[1].slice(RECIPE_TAG_PREFIX_LEGACY.length + 1);
-          if (tagName === dTag) {
-            nameTagFound = true;
-          }
-        } else if (isLegacyPrefix || isNewPrefix) {
-          const tagName = isNewPrefix
-            ? t[1].slice(RECIPE_TAG_PREFIX_NEW.length + 1)
-            : t[1].slice(RECIPE_TAG_PREFIX_LEGACY.length + 1);
-          const matchingTag = recipeTags.find(
-            (rt) => rt.title.toLowerCase().replaceAll(' ', '-') === tagName
-          );
-          if (matchingTag) {
-            tags.push(matchingTag);
-          } else {
-            tags.push({ title: tagName.replaceAll('-', ' ') });
-          }
-        }
-      }
-    });
-    return tags;
-  })();
+  $: recipeCategoryTags = recipeCategories(event.tags);
 
   // Extract chef's notes and ingredients from event content
   $: chefNotesHtml = (() => {

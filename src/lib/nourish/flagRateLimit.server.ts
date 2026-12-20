@@ -20,6 +20,8 @@
  *   - Same IP across days becomes unlinkable — intentional.
  */
 
+import { countRequest, type RateDatabase } from '$lib/rateCounter.server';
+
 type NourishFlagsKV = {
   get(key: string, type?: 'text' | 'json'): Promise<string | unknown | null>;
   put(
@@ -50,10 +52,6 @@ export const SALT_RETENTION_DAYS = 3;
 
 function utcDay(d = new Date()): string {
   return d.toISOString().slice(0, 10); // YYYY-MM-DD
-}
-
-function utcHour(d = new Date()): string {
-  return d.toISOString().slice(0, 13); // YYYY-MM-DDTHH
 }
 
 function utcMinute(d = new Date()): string {
@@ -119,74 +117,26 @@ export async function hashIp(ip: string, salt: string): Promise<string> {
 }
 
 /**
- * Increment the three rate-limit buckets for `ipHash`. Returns a
- * RateLimitedError object if any tier is exceeded, otherwise null.
- *
- * Read-then-write is not atomic on Cloudflare KV, but the tiers are
- * coarse enough that racing is acceptable — the worst case is one extra
- * request squeezes through per bucket boundary.
+ * Counts this flag, unless the visitor has used up the minute, the hour or the day.
+ * A flag that can't be counted is still taken.
  */
-export async function checkAndIncrementRateLimit(
-  kv: NourishFlagsKV,
-  ipHash: string
+export async function countFlag(
+  db: RateDatabase | undefined,
+  ip: string
 ): Promise<RateLimitedError | null> {
-  const tiers: Array<{
-    scope: RateLimitScope;
-    bucket: string;
-    limit: number;
-    ttlSeconds: number;
-    retryAfter: number;
-  }> = [
-    {
-      scope: 'per-minute',
-      bucket: `rl:min:${ipHash}:${utcMinute()}`,
-      limit: LIMIT_PER_MINUTE,
-      ttlSeconds: 2 * 60,
-      retryAfter: 60
-    },
-    {
-      scope: 'per-hour',
-      bucket: `rl:hr:${ipHash}:${utcHour()}`,
-      limit: LIMIT_PER_HOUR,
-      ttlSeconds: 2 * 60 * 60,
-      retryAfter: 60 * 60
-    },
-    {
-      scope: 'per-day',
-      bucket: `rl:day:${ipHash}:${utcDay()}`,
-      limit: LIMIT_PER_DAY,
-      ttlSeconds: 26 * 60 * 60,
-      retryAfter: 24 * 60 * 60
-    }
-  ];
-
-  // First pass: read all counts. If any tier is already at limit, reject
-  // without bumping anything (fail-closed).
-  for (const tier of tiers) {
-    const raw = (await kv.get(tier.bucket)) as string | null;
-    const count = raw ? parseInt(raw, 10) : 0;
-    if (count >= tier.limit) {
-      return {
-        error: 'rate_limited',
-        retryAfter: tier.retryAfter,
-        scope: tier.scope
-      };
-    }
-  }
-
-  // Second pass: increment all buckets. KV writes are not transactional,
-  // but at this low rate the race-window is practically irrelevant.
-  await Promise.all(
-    tiers.map(async (tier) => {
-      const raw = (await kv.get(tier.bucket)) as string | null;
-      const count = raw ? parseInt(raw, 10) : 0;
-      await kv.put(tier.bucket, String(count + 1), {
-        expirationTtl: tier.ttlSeconds
-      });
-    })
+  const count = (scope: string, perHour: number, perDay: number) =>
+    countRequest(db, { ip, scope, perHour, perDay });
+  // Each minute is its own scope, so its limit holds for that minute only.
+  const minute = await count(
+    `nourish-flag-${utcMinute()}`,
+    LIMIT_PER_MINUTE,
+    LIMIT_PER_MINUTE
   );
-
-  return null;
+  if (minute && minute !== 'unavailable') {
+    return { error: 'rate_limited', retryAfter: 60, scope: 'per-minute' };
+  }
+  const refused = await count('nourish-flag', LIMIT_PER_HOUR, LIMIT_PER_DAY);
+  return refused === 'unavailable' ? null : refused;
 }
 
 /**

@@ -7,10 +7,10 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 
 const mocks = vi.hoisted(() => ({
-  checkPerIpRateLimit: vi.fn()
+  countRequest: vi.fn()
 }));
 
-vi.mock('$lib/ipRateLimit.server', () => ({ checkPerIpRateLimit: mocks.checkPerIpRateLimit }));
+vi.mock('$lib/rateCounter.server', () => ({ countRequest: mocks.countRequest }));
 
 import { POST } from './+server';
 
@@ -34,7 +34,7 @@ function makeEvent(body: unknown, kvOverrides: Record<string, any> = {}) {
         method: 'POST',
         body: JSON.stringify(body)
       }),
-      platform: { env: { SHORTLINKS: kv, NOURISH_FLAGS: { kv: true } } },
+      platform: { env: { SHORTLINKS: kv, SCHEDULER_DB: { db: true } } },
       getClientAddress: () => '203.0.113.7'
     } as any,
     puts
@@ -42,7 +42,7 @@ function makeEvent(body: unknown, kvOverrides: Record<string, any> = {}) {
 }
 
 beforeEach(() => {
-  mocks.checkPerIpRateLimit.mockReset().mockResolvedValue({ limited: false, ipHash: 'h' });
+  mocks.countRequest.mockReset().mockResolvedValue(null);
 });
 
 describe('rate limiting', () => {
@@ -51,16 +51,13 @@ describe('rate limiting', () => {
 
     await POST(event);
 
-    const [, params] = mocks.checkPerIpRateLimit.mock.calls[0];
+    const [db, params] = mocks.countRequest.mock.calls[0];
+    expect(db).toEqual({ db: true });
     expect(params).toMatchObject({ ip: '203.0.113.7', scope: 'shorten', perHour: 10, perDay: 50 });
   });
 
   it('returns 429 and writes nothing when limited', async () => {
-    mocks.checkPerIpRateLimit.mockResolvedValue({
-      limited: true,
-      ipHash: 'h',
-      body: { error: 'rate_limited', retryAfter: 3600, scope: 'per-hour' }
-    });
+    mocks.countRequest.mockResolvedValue({ error: 'rate_limited', retryAfter: 3600, scope: 'per-hour' });
     const { event, puts } = makeEvent({ url: NADDR });
 
     const res = await POST(event);
@@ -69,8 +66,8 @@ describe('rate limiting', () => {
     expect(puts).toHaveLength(0);
   });
 
-  it('still succeeds when no rate-limit KV is bound (helper fails open)', async () => {
-    mocks.checkPerIpRateLimit.mockResolvedValue({ limited: false, ipHash: 'no-kv' });
+  it('still makes the link when the request cannot be counted', async () => {
+    mocks.countRequest.mockResolvedValue('unavailable');
     const { event } = makeEvent({ url: NADDR });
 
     const res = await POST(event);

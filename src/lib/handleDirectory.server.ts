@@ -1,11 +1,11 @@
 /**
  * Server-side zap.cooking handle directory.
  *
- * Premium members get verified @zap.cooking NIP-05 identifiers; the
- * mapping lives in the pantry's nostr.json (dynamic members) plus a few
- * static names. Shared by /.well-known/nostr.json and the vanity-URL
- * routes (`zap.cooking/<handle>/<slug>`), with a short in-isolate cache
- * so vanity resolutions don't hammer the pantry.
+ * Members get @zap.cooking names, which live in Pantry, plus a few static
+ * names kept here. Pantry answers for one name or one account at a time, so
+ * each lookup asks for exactly that and is cached for a short while. Shared
+ * by /.well-known/nostr.json, /api/nip05/name and the vanity-URL routes
+ * (`zap.cooking/<handle>/<slug>`).
  */
 
 // The only source of static names: `static/.well-known/nostr.json` used to
@@ -19,65 +19,101 @@ export const STATIC_NAMES: Record<string, string> = {
   mishroom: 'f6f30bb15f46869271c245e352921fffc1eef5776d286e3e4894e0ae905a1ad5'
 };
 
-const PANTRY_NOSTR_JSON = 'https://pantry.zap.cooking/.well-known/nostr.json';
-const DIRECTORY_TTL_MS = 5 * 60 * 1000;
+const PANTRY = 'https://pantry.zap.cooking';
+const PANTRY_TIMEOUT_MS = 4000;
+const FOUND_TTL_MS = 5 * 60 * 1000;
+/** Short, so a name works soon after it's claimed. */
+const NONE_TTL_MS = 60 * 1000;
+const MAX_CACHED = 1000;
 
-let directory: { names: Record<string, string>; fetchedAt: number } | null = null;
-let directoryInFlight: Promise<Record<string, string>> | null = null;
+const NAME_RE = /^[a-z0-9-_.]{1,30}$/;
+const PUBKEY_RE = /^[0-9a-f]{64}$/;
 
-async function fetchDirectory(): Promise<Record<string, string>> {
-  try {
-    const res = await fetch(PANTRY_NOSTR_JSON, {
-      method: 'GET',
-      headers: { Accept: 'application/json' }
-    });
-    if (!res.ok) return {};
-    const data = await res.json();
-    if (data?.names && typeof data.names === 'object') {
-      return data.names as Record<string, string>;
-    }
-  } catch {
-    // Pantry unreachable — static names still resolve below.
-  }
-  return {};
+/** `value` is null when there is none. `ok: false` means Pantry couldn't say. */
+export type Lookup = { ok: true; value: string | null } | { ok: false };
+
+const cache = new Map<string, { value: string | null; until: number }>();
+const inFlight = new Map<string, Promise<Lookup>>();
+
+function remembered(key: string): Lookup | undefined {
+  const hit = cache.get(key);
+  return hit && Date.now() < hit.until ? { ok: true, value: hit.value } : undefined;
 }
 
-/** Load the merged handle directory (dynamic members + static names). */
-export async function loadHandleDirectory(): Promise<Record<string, string>> {
-  if (directory && Date.now() - directory.fetchedAt < DIRECTORY_TTL_MS) {
-    return directory.names;
-  }
-  if (directoryInFlight) return directoryInFlight;
+/** Ask Pantry once per key at a time, and remember answers but never failures. */
+function cached(key: string, ask: () => Promise<string | null>): Promise<Lookup> {
+  const known = remembered(key);
+  if (known) return Promise.resolve(known);
 
-  directoryInFlight = fetchDirectory().then((dynamic) => {
-    // Static names take precedence, mirroring /.well-known/nostr.json.
-    directory = { names: { ...dynamic, ...STATIC_NAMES }, fetchedAt: Date.now() };
-    directoryInFlight = null;
-    return directory.names;
+  let pending = inFlight.get(key);
+  if (!pending) {
+    pending = ask()
+      .then((value): Lookup => {
+        if (cache.size >= MAX_CACHED) cache.delete(cache.keys().next().value as string);
+        cache.set(key, { value, until: Date.now() + (value ? FOUND_TTL_MS : NONE_TTL_MS) });
+        return { ok: true, value };
+      })
+      .catch((e): Lookup => {
+        console.error('[NIP-05] Pantry lookup failed:', e instanceof Error ? e.message : e);
+        return { ok: false };
+      })
+      .finally(() => inFlight.delete(key));
+    inFlight.set(key, pending);
+  }
+  return pending;
+}
+
+/** The account that has this zap.cooking name. Built-in names win. */
+export async function lookupPubkey(handle: string): Promise<Lookup> {
+  const name = handle.trim().toLowerCase();
+  if (!NAME_RE.test(name)) return { ok: true, value: null };
+  if (Object.hasOwn(STATIC_NAMES, name)) return { ok: true, value: STATIC_NAMES[name] };
+
+  return cached(`name:${name}`, async () => {
+    const res = await fetch(`${PANTRY}/.well-known/nostr.json?name=${encodeURIComponent(name)}`, {
+      headers: { Accept: 'application/json' },
+      signal: AbortSignal.timeout(PANTRY_TIMEOUT_MS)
+    });
+    if (!res.ok) throw new Error(`status ${res.status}`);
+    const names = (await res.json())?.names;
+    if (!names || typeof names !== 'object') throw new Error('no names in the answer');
+    const pubkey = names[name];
+    return typeof pubkey === 'string' && PUBKEY_RE.test(pubkey) ? pubkey : null;
   });
-  return directoryInFlight;
+}
+
+/** What's known about an account's name without asking Pantry, if anything. */
+export function knownName(pubkey: string): Lookup | undefined {
+  const builtIn = Object.entries(STATIC_NAMES).find(([name, pk]) => name !== '_' && pk === pubkey);
+  return builtIn ? { ok: true, value: builtIn[0] } : remembered(`pubkey:${pubkey}`);
 }
 
 /**
- * Resolve a zap.cooking handle (NIP-05 name) to a pubkey. Lowercases the
- * handle (NIP-05 names are case-insensitive by convention). Returns null
- * for unknown handles — never throws.
+ * The zap.cooking name this account has. One account at a time: Pantry's full list
+ * of members' names is never published.
  */
-export async function resolveHandlePubkey(handle: string): Promise<string | null> {
-  const normalized = handle.trim().toLowerCase();
-  if (!normalized) return null;
+export async function lookupName(pubkey: string, apiSecret: string | undefined): Promise<Lookup> {
+  if (!PUBKEY_RE.test(pubkey)) return { ok: true, value: null };
+  const known = knownName(pubkey);
+  if (known) return known;
 
-  // Static names resolve without touching the network.
-  const staticPubkey = STATIC_NAMES[normalized];
-  if (staticPubkey) return staticPubkey;
-
-  const names = await loadHandleDirectory();
-  const pubkey = names[normalized];
-  return typeof pubkey === 'string' && /^[0-9a-f]{64}$/.test(pubkey) ? pubkey : null;
+  return cached(`pubkey:${pubkey}`, async () => {
+    if (!apiSecret) throw new Error('RELAY_API_SECRET not configured');
+    const res = await fetch(`${PANTRY}/api/nip05/${pubkey}`, {
+      headers: { Authorization: `Bearer ${apiSecret}` },
+      signal: AbortSignal.timeout(PANTRY_TIMEOUT_MS)
+    });
+    if (res.status === 404) return null;
+    if (!res.ok) throw new Error(`status ${res.status}`);
+    const name = (await res.json())?.username;
+    if (typeof name !== 'string' || !NAME_RE.test(name)) throw new Error('no name in the answer');
+    // A built-in name belongs to its own account, whatever Pantry has.
+    return Object.hasOwn(STATIC_NAMES, name) ? null : name;
+  });
 }
 
 /** Tests only. */
 export function resetHandleDirectoryForTests(): void {
-  directory = null;
-  directoryInFlight = null;
+  cache.clear();
+  inFlight.clear();
 }

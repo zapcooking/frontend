@@ -2,6 +2,7 @@
 	import { onMount } from 'svelte';
 	import { fetchOwnMembership } from '$lib/membership/ownStatus';
 	import { goto } from '$app/navigation';
+	import { signInPath } from '$lib/auth/signInReturn';
 	import { ndk, userPublickey } from '$lib/nostr';
 	import { fetchKitchenByPubkey, publishKitchen } from '$lib/marketplace/kitchens';
 	import type { Kitchen, KitchenFormData } from '$lib/marketplace/types';
@@ -25,7 +26,7 @@
 
 	onMount(async () => {
 		if (!$userPublickey) {
-			goto('/login');
+			goto(signInPath());
 			return;
 		}
 

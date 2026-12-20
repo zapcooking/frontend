@@ -29,7 +29,7 @@ import { json, type RequestHandler } from '@sveltejs/kit';
 import { env } from '$env/dynamic/private';
 import { getBitcoinPrice } from '$lib/bitcoinPrice.server';
 import { createInvoice as createStrikeInvoice } from '$lib/strikeService.server';
-import { storeInvoiceMetadata } from '$lib/invoiceMetadataStore.server';
+import { LIGHTNING_INVOICE_EXPIRY_SECONDS, storeInvoiceMetadata } from '$lib/invoiceMetadataStore.server';
 import { applyPromo } from '$lib/promoEngine.server';
 
 // Pricing in USD
@@ -159,7 +159,8 @@ export const POST: RequestHandler = async ({ request, platform }) => {
       btcAmount,
       'BTC',
       description,
-      platform
+      platform,
+      LIGHTNING_INVOICE_EXPIRY_SECONDS
     );
     
     // Strike returns invoice nested under bolt11 object
@@ -175,13 +176,13 @@ export const POST: RequestHandler = async ({ request, platform }) => {
     const paymentHash = bolt11Data?.paymentHash || strikeResponse.paymentHash || '';
     const receiveRequestId = strikeResponse.receiveRequestId;
     
-    // Parse expiration from Strike response (if available) or default to 1 hour
+    // Parse expiration from Strike response (if available) or default to what we asked for
     let expiresAt: number;
     const expiresString = bolt11Data?.expires || strikeResponse.expires;
     if (expiresString) {
       expiresAt = Math.floor(new Date(expiresString).getTime() / 1000);
     } else {
-      expiresAt = Math.floor(Date.now() / 1000) + 3600; // 1 hour default
+      expiresAt = Math.floor(Date.now() / 1000) + LIGHTNING_INVOICE_EXPIRY_SECONDS;
     }
     
     console.log('[Membership Lightning] Invoice created:', {

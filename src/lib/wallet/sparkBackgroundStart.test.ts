@@ -17,13 +17,19 @@ const h = vi.hoisted(() => ({
   emit: null as null | ((event: unknown) => void),
   phrases: new Map<string, string>(),
   onLoad: null as null | (() => void),
-  toast: vi.fn()
+  toast: vi.fn(),
+  /** What the SDK did, in order. */
+  sdk: [] as string[],
+  openWindow: vi.fn(),
+  goto: vi.fn()
 }));
 
 vi.mock('$app/environment', () => ({ browser: true, dev: false }));
 vi.mock('$lib/logger', () => ({
   logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() }
 }));
+vi.mock('$app/navigation', () => ({ goto: h.goto }));
+vi.mock('$lib/lightningService', () => ({ lightningService: { launchPayment: h.openWindow } }));
 vi.mock('$lib/toast', () => ({ showToast: h.toast }));
 vi.mock('$lib/nostr', async () => {
   const { writable } = await import('svelte/store');
@@ -61,6 +67,7 @@ vi.mock('@breeztech/breez-sdk-spark/web', () => ({
     await h.holdConnect;
     if (h.connectError) throw h.connectError;
     h.open += 1;
+    h.sdk.push('connected');
     return {
       addEventListener: async (l: { onEvent: (event: unknown) => void }) => {
         h.emit = l.onEvent;
@@ -74,7 +81,14 @@ vi.mock('@breeztech/breez-sdk-spark/web', () => ({
         await h.holdSync;
         if (h.syncError) throw h.syncError;
       },
-      getLightningAddress: async () => null
+      getLightningAddress: async () => null,
+      parse: async () => ({ type: 'bolt11Invoice' }),
+      prepareSendPayment: async () => ({ paymentMethod: { type: 'bolt11Invoice' } }),
+      sendPayment: async () => {
+        h.sdk.push('paid');
+        return { payment: { id: 'p1', status: 'completed', paymentType: 'send' } };
+      },
+      listPayments: async () => ({ payments: [] })
     };
   }
 }));
@@ -142,12 +156,15 @@ beforeEach(async () => {
     syncError: null,
     emit: null,
     onLoad: null,
+    sdk: [],
     phrases: new Map([
       [ALICE, 'alice seed'],
       [BOB, 'bob seed']
     ])
   });
   h.toast.mockClear();
+  h.openWindow.mockReset();
+  h.goto.mockReset();
   const storage = new Map<string, string>();
   vi.stubGlobal('localStorage', {
     getItem: (k: string) => storage.get(k) ?? null,
@@ -280,6 +297,77 @@ describe('sharing the start', () => {
     expect(await paying).toBe(true);
     expect(h.connects).toHaveLength(1);
     expect(h.open).toBe(1);
+  });
+
+  describe('paying for Cook+ from the wallet before it has connected', () => {
+    /** The real checkout and wallet, with a pretend server. */
+    async function checkout() {
+      let paid = false;
+      vi.stubGlobal('fetch', async (url: string) =>
+        url.endsWith('create-lightning-invoice')
+          ? Response.json({ invoice: 'lnbc1cook', receiveRequestId: 'req1', amountSats: 500 })
+          : Response.json({ success: paid }, { status: paid ? 200 : 402 })
+      );
+      const { appLightningCheckout } = await import('$lib/membership/appLightningCheckout');
+      const page = appLightningCheckout('cook', () => {});
+      return {
+        page,
+        pay: () => page.pay({ period: 'annual', shownSats: 500, description: 'Cook+' }),
+        serverSeesIt: () => void (paid = true)
+      };
+    }
+
+    for (const when of ['before the quiet start', 'during the quiet start'] as const) {
+      it(`${when}: connects once, then pays once, with no payment window`, async () => {
+        signIn(ALICE);
+        addWallet();
+        await loadPage();
+        await manager.initializeWalletManager({ deferSpark: true });
+        const connect = hold();
+        h.holdConnect = connect.promise;
+        if (when === 'during the quiet start') await tick(DELAY);
+        expect(h.connects).toHaveLength(when === 'during the quiet start' ? 1 : 0);
+
+        const { page, pay, serverSeesIt } = await checkout();
+        const paying = pay();
+        await tick();
+        expect(h.connects).toHaveLength(1);
+        // The quiet start comes due while the payment is waiting to connect.
+        await tick(DELAY);
+        expect(h.sdk).toEqual([]);
+        expect(get(page).busy).toBe(true);
+
+        connect.release();
+        await tick();
+        await paying;
+        expect(h.sdk).toEqual(['connected', 'paid']);
+        expect(h.connects).toEqual(['alice seed']);
+        expect(h.open).toBe(1);
+
+        serverSeesIt();
+        await tick(3_000);
+        expect(h.goto).toHaveBeenCalledTimes(1);
+        expect(h.openWindow).not.toHaveBeenCalled();
+        expect(h.sdk).toEqual(['connected', 'paid']);
+        page.destroy();
+      });
+    }
+
+    it('offers the payment window when the wallet cannot connect', async () => {
+      vi.spyOn(console, 'error').mockImplementation(() => {});
+      signIn(ALICE);
+      addWallet();
+      await loadPage();
+      await manager.initializeWalletManager({ deferSpark: true });
+      h.connectError = new Error('offline');
+      const { page, pay } = await checkout();
+      const paying = pay();
+      await tick();
+      await paying;
+      expect(h.sdk).toEqual([]);
+      expect(get(page)).toMatchObject({ busy: false, offerWindow: true });
+      page.destroy();
+    });
   });
 
   it('does nothing when the wallet was already opened', async () => {

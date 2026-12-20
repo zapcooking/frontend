@@ -8,6 +8,8 @@ import {
   extractRecipeDetails,
   extractAndGroupDirections
 } from './recipeValidator';
+import * as parser from './parser';
+import * as recipeValidator from './recipeValidator';
 
 const SAMPLE_RECIPE = `## Chef's notes
 
@@ -35,6 +37,12 @@ describe('recipeValidator (zero-dependency module)', () => {
   it('has no static imports of markdown-it, tlds, or dompurify', () => {
     const src = readFileSync(join(process.cwd(), 'src/lib/recipeValidator.ts'), 'utf8');
     expect(src).not.toMatch(/^\s*import\s+/m);
+  });
+
+  it('is the only copy: $lib/parser passes on these same functions', () => {
+    const names = Object.keys(recipeValidator) as (keyof typeof recipeValidator)[];
+    expect(names.length).toBeGreaterThanOrEqual(5);
+    for (const name of names) expect(parser[name], name).toBe(recipeValidator[name]);
   });
 
   it('validates a well-formed recipe markdown template', () => {

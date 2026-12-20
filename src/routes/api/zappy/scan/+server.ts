@@ -44,8 +44,8 @@ import { json, type RequestHandler } from '@sveltejs/kit';
 import { env } from '$env/dynamic/private';
 import { createAiClient, safeErrorSummary } from '$lib/server/ai';
 import { verifyNip98 } from '$lib/nip98.server';
-import { checkPerIpRateLimit } from '$lib/ipRateLimit.server';
-import { SCAN_RATE_LIMIT_LINE } from '$lib/cheffy';
+import { countRequest } from '$lib/rateCounter.server';
+import { CHEFFY_TRY_AGAIN_LINE, SCAN_RATE_LIMIT_LINE } from '$lib/cheffy';
 
 // Same per-IP cap extract-recipe uses for its paid-model path.
 const SCAN_PER_HOUR = 8;
@@ -185,23 +185,19 @@ export const POST: RequestHandler = async ({ request, getClientAddress, platform
     } catch {
       // Local dev / missing CF headers.
     }
-    // checkPerIpRateLimit fails open silently when no KV is bound; be
-    // loud about it here so a missing binding shows up in logs instead
-    // of quietly leaving this endpoint unmetered.
-    const kv = platform?.env?.NOURISH_FLAGS;
-    if (!kv) {
-      console.warn('[Zappy Scan] NOURISH_FLAGS KV not bound — scan rate limiting is disabled');
-    }
-    const rl = await checkPerIpRateLimit(kv, {
+    const refused = await countRequest(platform?.env?.SCHEDULER_DB, {
       ip,
       scope: 'zappy-scan',
       perHour: SCAN_PER_HOUR,
       perDay: SCAN_PER_DAY
     });
-    if (rl.limited) {
+    if (refused === 'unavailable') {
+      return json({ ok: false, code: 'TRY_AGAIN', error: CHEFFY_TRY_AGAIN_LINE }, { status: 503 });
+    }
+    if (refused) {
       // Not the limiter's bare body: both callers render `data.error`
       // straight into the scan error UI (CheffyMessenger.svelte:232,
-      // cheffy/+page.svelte:560), so `rl.body.error` would put the raw
+      // cheffy/+page.svelte:560), so the limiter's `error` would put the raw
       // token `rate_limited` on screen. Same `ok:false` + `code` shape
       // note-review uses for its 429.
       return json(
@@ -209,7 +205,7 @@ export const POST: RequestHandler = async ({ request, getClientAddress, platform
           ok: false,
           code: 'RATE_LIMITED',
           error: SCAN_RATE_LIMIT_LINE,
-          retryAfter: rl.body.retryAfter
+          retryAfter: refused.retryAfter
         },
         { status: 429 }
       );

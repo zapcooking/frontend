@@ -3,7 +3,7 @@
    * DraftDock — minimized drafts as Gmail-style tabs docked along the
    * bottom edge, on every viewport: reply drafts (per-note, from
    * replyDraftStore) and the parked top-level note draft (PostModal's
-   * localStorage draft) each get their own tab.
+   * localStorage draft) each get their own tab. Only the signed-in account's.
    *
    * Tapping a tab restores the draft where it lives: a reply tab routes to
    * the replied-to note's thread and opens that reply box; the note tab
@@ -22,16 +22,16 @@
     draftDockVisible
   } from '$lib/replyDraftStore';
   import { postComposerOpen, noteDraftDocked, clearQuotedNote } from '$lib/postComposerStore';
-
-  const NOTE_DRAFT_KEY = 'zapcooking_note_draft';
+  import { draftKey, NOTE_DRAFT, readNoteDraft } from '$lib/draftStorage';
+  import { draftOwner } from '$lib/draftOwner';
 
   // The note tab covers both park paths: the minimize event (store, with the
   // composer's polished preview) and a plain close, where the draft only
   // persists to localStorage. Never shown while the composer is open — that
   // is the draft's own surface.
-  function storedNoteTab(): { preview: string } | null {
+  function storedNoteTab(owner: string): { preview: string } | null {
     try {
-      const raw = localStorage.getItem(NOTE_DRAFT_KEY);
+      const raw = readNoteDraft(owner);
       if (!raw) return null;
       const parsed = JSON.parse(raw);
       const text = typeof parsed?.content === 'string' ? parsed.content.trim() : '';
@@ -41,8 +41,9 @@
       return null;
     }
   }
-  $: noteTab = $noteDraftDocked ?? (!$postComposerOpen ? storedNoteTab() : null);
-  $: tabCount = $replyDraftsStore.length + (noteTab ? 1 : 0);
+  $: noteTab = $noteDraftDocked ?? (!$postComposerOpen ? storedNoteTab($draftOwner) : null);
+  $: replyDrafts = $replyDraftsStore.filter((d) => d.pubkey === $draftOwner);
+  $: tabCount = replyDrafts.length + (noteTab ? 1 : 0);
   // The back-to-top button shares this bottom zone — it lifts above the
   // docked tabs while any draft waits.
   $: draftDockVisible.set(tabCount > 0);
@@ -68,7 +69,7 @@
   function discardNoteDraft() {
     if (!confirm('Discard this note draft? This cannot be undone.')) return;
     try {
-      localStorage.removeItem(NOTE_DRAFT_KEY);
+      localStorage.removeItem(draftKey(NOTE_DRAFT, $draftOwner));
     } catch {}
     noteDraftDocked.set(null);
     clearQuotedNote();
@@ -83,7 +84,7 @@
     class="fixed z-30 flex items-end gap-1 overflow-x-auto"
     style="left: 0.75rem; right: 0.75rem; bottom: calc(var(--bottom-nav-height, 56px) + env(safe-area-inset-bottom, 0px));"
   >
-    {#each $replyDraftsStore as draft (draft.targetId)}
+    {#each replyDrafts as draft (draft.targetId)}
       <div
         class="flex items-center gap-1.5 pl-2.5 pr-1 py-2 rounded-t-xl cursor-pointer shrink-0 max-w-[11rem]"
         style="background: var(--color-input-bg); border: 1px solid var(--color-input-border); border-bottom: none; box-shadow: 0 -4px 12px rgba(0, 0, 0, 0.25);"

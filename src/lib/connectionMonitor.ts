@@ -63,6 +63,10 @@ export function onDisconnect(callback: ConnectionCallback): () => void {
   };
 }
 
+// Whether the connection was lost and hasn't been confirmed since. The status
+// alone can't say: it's 'checking' on the way back, not 'offline'.
+let lost = browser && !navigator.onLine;
+
 // Debounce timer for reconnection
 let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
 
@@ -74,8 +78,9 @@ function setStatus(newStatus: ConnectionStatus) {
   
   if (currentState.status === newStatus) return;
   
-  const wasOffline = currentState.status === 'offline';
+  const wasOffline = lost;
   const isNowOnline = newStatus === 'online';
+  lost = newStatus === 'offline';
   
   connectionState.update(state => ({
     ...state,

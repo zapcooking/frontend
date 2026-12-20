@@ -1,12 +1,12 @@
 <script lang="ts">
   import { goto } from '$app/navigation';
+  import { askAgain } from '$lib/askAgain';
   import { onMount, onDestroy } from 'svelte';
   import { userPublickey } from '$lib/nostr';
   import {
     pantryStore,
     pantryItems,
     pantryLoading,
-    pantryError,
     pantryInitialized,
     pantryLoadFailed,
     pantryEditable,
@@ -18,6 +18,7 @@
   import { groupPantryItems } from '$lib/pantry/categories';
   import { missingCommonStaples } from '$lib/pantry/catalog';
   import PantryEditor from '../../../components/pantry/PantryEditor.svelte';
+  import PantrySaveNotices from '../../../components/pantry/PantrySaveNotices.svelte';
   import PantryItem from '../../../components/pantry/PantryItem.svelte';
   import PanLoader from '../../../components/PanLoader.svelte';
   import PullToRefresh from '../../../components/PullToRefresh.svelte';
@@ -116,7 +117,8 @@
       </div>
     </div>
 
-    {#if $pantryLoadFailed || $pantryError}
+    <PantrySaveNotices />
+    {#if !$pantryStore.notSaved && ($pantryLoadFailed || $pantryDecryptFailed)}
       <div
         role="alert"
         class="flex flex-wrap items-center justify-between gap-3 px-4 py-3 rounded-xl bg-red-500/10 border border-red-500/30"
@@ -126,23 +128,19 @@
             Couldn't unlock your pantry. Check your signer and try again.
           {:else if $pantryLoadFailed && $pantryInitialized}
             Your pantry couldn't be refreshed. It may be out of date.
-          {:else if $pantryLoadFailed}
-            Your pantry couldn't be loaded. Check your connection and try again.
           {:else}
-            {$pantryError}
+            Your pantry couldn't be loaded. Check your connection and try again.
           {/if}
         </p>
-        {#if $pantryLoadFailed || $pantryDecryptFailed}
-          <button
-            type="button"
-            on:click={() => pantryStore.load()}
-            disabled={$pantryLoading}
-            class="min-h-[44px] px-4 rounded-full text-sm font-medium transition-all disabled:opacity-50"
-            style="color: var(--color-text-primary); border: 1px solid var(--color-input-border);"
-          >
-            {$pantryLoading ? 'Loading…' : 'Retry'}
-          </button>
-        {/if}
+        <button
+          type="button"
+          on:click={() => pantryStore.load(askAgain())}
+          disabled={$pantryLoading}
+          class="min-h-[44px] px-4 rounded-full text-sm font-medium transition-all disabled:opacity-50"
+          style="color: var(--color-text-primary); border: 1px solid var(--color-input-border);"
+        >
+          {$pantryLoading ? 'Loading…' : 'Retry'}
+        </button>
       </div>
     {/if}
 

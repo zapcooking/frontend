@@ -9,6 +9,7 @@
    */
   import { parseCoordinate } from '$lib/coordinate';
   import { goto } from '$app/navigation';
+  import { signInPath } from '$lib/auth/signInReturn';
   import { page } from '$app/stores';
   import { onMount, onDestroy, tick } from 'svelte';
   import { userPublickey, ndk } from '$lib/nostr';
@@ -31,10 +32,12 @@
     type MealSlot,
     type MealSlotKey
   } from '$lib/mealplan/schema';
+  import { DAY_LABELS, SLOT_LABELS } from '$lib/mealplan/saveCopy';
   import { currentWeekId, mondayOfWeek, weekDisplayRange } from '$lib/mealplan/week';
   import { getImageOrPlaceholder } from '$lib/placeholderImages';
   import { lazyLoad } from '$lib/lazyLoad';
   import Modal from '../../../components/Modal.svelte';
+  import PlannerSaveNotice from '../../../components/planner/PlannerSaveNotice.svelte';
   import RecipePickerModal from '../../../components/RecipePickerModal.svelte';
   import CheffyPlanModal from '../../../components/planner/CheffyPlanModal.svelte';
   import WeeknightLimitSuggestion from '../../../components/kitchenProfile/WeeknightLimitSuggestion.svelte';
@@ -56,10 +59,7 @@
   import { groceryStore, LockedListError } from '$lib/stores/groceryStore';
   import { askAgain, type AskAgain } from '$lib/askAgain';
   import GroceryLockedNotice from '../../../components/grocery/GroceryLockedNotice.svelte';
-  import {
-    collectWeekRecipeOccurrences,
-    groceryListTitle
-  } from '$lib/mealplan/groceryGeneration';
+  import { collectWeekRecipeOccurrences, groceryListTitle } from '$lib/mealplan/groceryGeneration';
   import { generateWeekGrocerySnapshot } from '$lib/grocery/weekGenerate';
   import ShoppingCartIcon from 'phosphor-svelte/lib/ShoppingCart';
   import Button from '../../../components/Button.svelte';
@@ -74,22 +74,6 @@
   import CheffyIcon from '../../../components/icons/CheffyIcon.svelte';
   import { occupiedSlotsFromPlan } from '$lib/mealplan/generation';
   import { addDays, format } from 'date-fns';
-
-  const DAY_LABELS: Record<MealPlanDayKey, string> = {
-    mon: 'Monday',
-    tue: 'Tuesday',
-    wed: 'Wednesday',
-    thu: 'Thursday',
-    fri: 'Friday',
-    sat: 'Saturday',
-    sun: 'Sunday'
-  };
-  const SLOT_LABELS: Record<MealSlotKey, string> = {
-    breakfast: 'Breakfast',
-    lunch: 'Lunch',
-    dinner: 'Dinner',
-    snack: 'Snack'
-  };
 
   let pullToRefreshEl: PullToRefresh;
 
@@ -353,8 +337,16 @@
 
   // ── Derived view state ──
   $: weekState = $plannerCurrentWeek;
-  $: weekPlan = weekState?.status === 'ok' ? weekState.plan : null;
-  $: isReadOnly = weekState?.status === 'ok' && weekState.readOnly;
+  $: fromNewerApp = weekState?.status === 'ok' && weekState.readOnly;
+  const { notices: saveNotices } = plannerStore;
+  $: saveNotice = $saveNotices[$plannerCurrentWeekId];
+  // Both sides changed something, and the cook is looking at the other version.
+  let showOther = false;
+  $: if (!saveNotice?.other) showOther = false;
+  $: weekPlan =
+    weekState?.status !== 'ok' ? null : (showOther && saveNotice?.other) || weekState.plan;
+  // Edits can't go on top of a newer app's version, so it takes none while the cook chooses.
+  $: isReadOnly = fromNewerApp || showOther || saveNotice?.why === 'newer-app';
   $: isDecryptFailed = weekState?.status === 'decrypt-failed';
   $: isLoadFailed = weekState?.status === 'load-failed';
   $: isViewingCurrentWeek = $plannerCurrentWeekId === currentWeekId();
@@ -404,7 +396,7 @@
 
   onMount(async () => {
     if (!$userPublickey) {
-      goto('/login');
+      goto(signInPath());
       return;
     }
     await plannerStore.load();
@@ -527,10 +519,7 @@
 
     {#if isExtensionMissing($userPublickey)}
       <!-- The extension never arrived: the plan is still there -->
-      <div
-        class="flex flex-col items-center justify-center py-16 px-4 text-center"
-        role="alert"
-      >
+      <div class="flex flex-col items-center justify-center py-16 px-4 text-center" role="alert">
         <h2 class="text-xl font-semibold mb-2" style="color: var(--color-text-primary)">
           Couldn't unlock this week's plan
         </h2>
@@ -549,10 +538,7 @@
       </div>
     {:else if isLoadFailed}
       <!-- Didn't load: NEVER rendered as an empty week -->
-      <div
-        class="flex flex-col items-center justify-center py-16 px-4 text-center"
-        role="alert"
-      >
+      <div class="flex flex-col items-center justify-center py-16 px-4 text-center" role="alert">
         <div
           class="w-20 h-20 rounded-full bg-gradient-to-br from-primary/10 to-primary/10 dark:from-primary/30 dark:to-primary/30 flex items-center justify-center mb-4"
         >
@@ -597,7 +583,11 @@
         </div>
       {/if}
 
-      {#if isReadOnly}
+      {#key $plannerCurrentWeekId}
+        <PlannerSaveNotice weekId={$plannerCurrentWeekId} bind:showOther />
+      {/key}
+
+      {#if fromNewerApp}
         <div
           class="flex items-center gap-2 px-4 py-3 rounded-xl text-sm"
           style="background-color: var(--color-input-bg); border: 1px solid var(--color-input-border); color: var(--color-text-primary);"

@@ -2,7 +2,8 @@
 import { get } from 'svelte/store';
 import type { AskAgain } from '$lib/askAgain';
 import { userPublickey } from '$lib/nostr';
-import { fromSnapshot, groceryStore, toSnapshot } from '$lib/stores/groceryStore';
+import { fromSnapshot, toSnapshot } from '$lib/grocery/snapshot';
+import { groceryStore } from '$lib/stores/groceryStore';
 import { pantryInitialized, pantryItems, pantryStore } from '$lib/stores/pantryStore';
 import { plannerStore } from '$lib/stores/plannerStore';
 import {
@@ -10,7 +11,13 @@ import {
   readCurrentGroceryLists,
   saveGroceryList
 } from '$lib/services/groceryService';
-import { readCurrentMealPlan, saveMealPlan } from '$lib/services/plannerService';
+import {
+  checkMealPlan,
+  publishMealPlan,
+  readCurrentMealPlan,
+  signMealPlan
+} from '$lib/services/plannerService';
+import { createSilentRelays } from '$lib/services/silentRelays';
 import type { DinnerChangeDeps } from './save';
 
 /** Approvals waiting in this tab, for browsers without `navigator.locks`. */
@@ -48,12 +55,17 @@ export function dinnerChangeDeps(again?: AskAgain): DinnerChangeDeps {
     knownListVersion: (listId) => groceryStore.knownVersion(listId),
     knownListId: (weekId) => groceryStore.findListForWeek(weekId)?.id ?? null,
     async savePlan(plan, after, pubkey) {
-      const event = await saveMealPlan(plan, { after, pubkey });
+      const event = await signMealPlan(plan, { after, pubkey });
+      // A signer can take minutes, and the week may have been saved somewhere else since.
+      const versions = { have: { at: after, id: '' }, known: 0, seenDeletion: 0 };
+      const check = await checkMealPlan(plan.week, versions, createSilentRelays(), again);
+      if (check.status !== 'same') throw new Error('The week may have a newer version');
+      await publishMealPlan(event, pubkey);
       return event.created_at ?? after + 1;
     },
     async saveList(list, after, pubkey) {
       const event = await saveGroceryList(list, { after, pubkey });
-      return event?.created_at ?? after + 1;
+      return event.created_at ?? after + 1;
     },
     adoptPlan: (weekId, plan, createdAt) => plannerStore.adopt(weekId, plan, createdAt),
     adoptList: (list, createdAt) => groceryStore.adopt(list, createdAt),

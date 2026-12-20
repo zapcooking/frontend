@@ -14,8 +14,11 @@
  */
 
 import { sourceUrl as normalizeSourceUrl } from '$lib/anonImport';
+import { parseCoordinate } from '$lib/coordinate';
 import { browser } from '$app/environment';
 import { get } from 'svelte/store';
+import { sha256 } from '@noble/hashes/sha2.js';
+import { bytesToHex } from '@noble/hashes/utils.js';
 import { NDKEvent, NDKRelaySet, type NDKFilter } from '@nostr-dev-kit/ndk';
 import { getNdkInstance, userPublickey, ndkReady } from '$lib/nostr';
 import {
@@ -28,6 +31,7 @@ import {
 } from '$lib/encryptionService';
 import { getOutboxRelays } from '$lib/relayListCache';
 import type { RecipeDraft } from '$lib/draftStore';
+import type { OtherSection } from '$lib/parser';
 import type { ArticleDraft } from '$lib/articleEditor';
 import { hasRecipeDraftContent, hasArticleDraftContent } from '$lib/draftContent';
 // NOTE: turndown and $lib/parser (markdown-it) are imported lazily inside
@@ -84,6 +88,7 @@ export interface DraftSyncState {
 }
 
 export interface PrivateRelayList {
+  pubkey: string;
   relays: string[];
   updatedAt: number;
 }
@@ -99,11 +104,43 @@ const publishDebounceTimers = new Map<string, ReturnType<typeof setTimeout>>();
 // migration (#897) can tell its fetched copy has been superseded.
 const lastDraftWriteAt = new Map<string, number>();
 
+// What the author last wanted for each draft id, and the date (in seconds) last
+// put on it. Signing can be slow: an upload must not land on top of a deletion
+// made meanwhile, or the other way around, and the last one must count as newest.
+const wanted = new Map<string, 'uploaded' | 'deleted'>();
+const lastDate = new Map<string, number>();
+
 // In-memory cache of private relay list
 let cachedPrivateRelays: PrivateRelayList | null = null;
 
 // Track in-flight fetches
-let fetchInProgress: Promise<RemoteDraft[]> | null = null;
+let fetchInProgress: { pubkey: string; drafts: Promise<RemoteDraft[]> } | null = null;
+
+/**
+ * Sign as `pubkey`, or throw if another account is signed in by now: getting here
+ * takes a while, and a draft must never go out under anyone but its author.
+ */
+async function signAs(
+  event: NDKEvent,
+  pubkey: string,
+  draft?: { id: string; want: 'uploaded' | 'deleted'; after?: number }
+): Promise<void> {
+  const signer = getNdkInstance().signer;
+  if (!signer) throw new Error('No signer');
+  const signedIn = (await signer.user()).pubkey;
+  if (signedIn !== pubkey || get(userPublickey) !== pubkey) throw new Error('Account changed');
+  if (draft) {
+    if (wanted.get(draft.id) !== draft.want) throw new Error(`No longer to be ${draft.want}`);
+    event.created_at = Math.max(
+      Math.floor(Date.now() / 1000),
+      (lastDate.get(draft.id) ?? 0) + 1,
+      (draft.after ?? 0) + 1
+    );
+    lastDate.set(draft.id, event.created_at);
+  }
+  // Passed in, so an account signing in now can't sign this.
+  await event.sign(signer);
+}
 
 // ═══════════════════════════════════════════════════════════════
 // PRIVATE RELAY LIST (KIND 10013)
@@ -117,7 +154,7 @@ export async function getPrivateRelays(pubkey: string): Promise<string[]> {
   if (!browser) return DEFAULT_PRIVATE_RELAYS;
 
   // Return cached if fresh (less than 5 minutes old)
-  if (cachedPrivateRelays && Date.now() - cachedPrivateRelays.updatedAt < 5 * 60 * 1000) {
+  if (cachedPrivateRelays?.pubkey === pubkey && Date.now() - cachedPrivateRelays.updatedAt < 5 * 60 * 1000) {
     return cachedPrivateRelays.relays;
   }
 
@@ -163,7 +200,7 @@ export async function getPrivateRelays(pubkey: string): Promise<string[]> {
           }
 
           if (relays.length > 0) {
-            cachedPrivateRelays = { relays, updatedAt: Date.now() };
+            cachedPrivateRelays = { pubkey, relays, updatedAt: Date.now() };
             console.log('[NIP-37] Found private relay list:', relays);
             // Encrypted under a legacy key (#897): republish under the
             // session key through the normal guarded path.
@@ -183,7 +220,7 @@ export async function getPrivateRelays(pubkey: string): Promise<string[]> {
       const relayTags = event.tags.filter(t => t[0] === 'relay' && t[1]);
       if (relayTags.length > 0) {
         const relays = relayTags.map(t => t[1]);
-        cachedPrivateRelays = { relays, updatedAt: Date.now() };
+        cachedPrivateRelays = { pubkey, relays, updatedAt: Date.now() };
         console.log('[NIP-37] Found private relays from tags:', relays);
         return relays;
       }
@@ -197,7 +234,7 @@ export async function getPrivateRelays(pubkey: string): Promise<string[]> {
     const outboxRelays = await getOutboxRelays(pubkey);
     if (outboxRelays.length > 0) {
       console.log('[NIP-37] Using NIP-65 outbox relays as fallback:', outboxRelays);
-      cachedPrivateRelays = { relays: outboxRelays, updatedAt: Date.now() };
+      cachedPrivateRelays = { pubkey, relays: outboxRelays, updatedAt: Date.now() };
       return outboxRelays;
     }
   } catch (e) {
@@ -241,7 +278,7 @@ export async function setPrivateRelays(relays: string[]): Promise<boolean> {
     event.tags = [];
 
     // Sign and publish to NIP-65 write relays
-    await event.sign();
+    await signAs(event, pubkey);
 
     const writeRelays = await getOutboxRelays(pubkey);
     if (writeRelays.length > 0) {
@@ -252,7 +289,7 @@ export async function setPrivateRelays(relays: string[]): Promise<boolean> {
     }
 
     // Update cache
-    cachedPrivateRelays = { relays, updatedAt: Date.now() };
+    cachedPrivateRelays = { pubkey, relays, updatedAt: Date.now() };
 
     console.log('[NIP-37] Private relay list published');
     return true;
@@ -270,12 +307,16 @@ export async function setPrivateRelays(relays: string[]): Promise<boolean> {
  * Create encrypted draft content for NIP-37 (recipe)
  * Contains the unsigned recipe event data
  */
-async function encryptDraftContent(draft: RecipeDraft, pubkey: string): Promise<string> {
+export async function encryptDraftContent(draft: RecipeDraft, pubkey: string): Promise<string> {
+  // Whose recipe it is goes with the `d` tag: it may not be this account's.
+  const address = parseCoordinate(draft.address);
+  const content = buildRecipeMarkdown(draft);
   // Create the unsigned event content that would be published as kind 30023
   const unsignedEvent = {
     kind: KIND_RECIPE,
-    content: buildRecipeMarkdown(draft),
-    tags: buildRecipeTags(draft),
+    ...(address && { pubkey: address.pubkey }),
+    content,
+    tags: buildRecipeTags(draft, content),
     created_at: Math.floor(draft.updatedAt / 1000)
   };
 
@@ -353,6 +394,9 @@ async function decryptDraftContent(
   }
 }
 
+const EXACT_TAG = 'zapcooking-exact';
+const ADDITIONAL_HEADING = '## Additional Resources';
+
 /**
  * Build recipe markdown from draft
  */
@@ -368,7 +412,8 @@ function buildRecipeMarkdown(draft: RecipeDraft): string {
   // Chef's notes
   if (draft.chefsnotes) {
     parts.push("## Chef's Notes");
-    parts.push(draft.chefsnotes);
+    // A heading the cook typed here must not look like the start of a list.
+    parts.push(draft.chefsnotes.replace(/^([ \t]*)## /gm, '$1### '));
     parts.push('');
   }
 
@@ -396,19 +441,55 @@ function buildRecipeMarkdown(draft: RecipeDraft): string {
 
   // Additional markdown
   if (draft.additionalMarkdown) {
+    parts.push(ADDITIONAL_HEADING);
     parts.push(draft.additionalMarkdown);
   }
 
   return parts.join('\n');
 }
 
+const textHash = (text: string) => bytesToHex(sha256(new TextEncoder().encode(text)));
+
+const isText = (value: unknown): value is string => typeof value === 'string';
+const isTextList = (value: unknown): value is string[] =>
+  Array.isArray(value) && value.every(isText);
+
+/**
+ * The parts buildRecipeTags kept exactly. Empty for a draft from another app or an older
+ * one. If another app has changed the text since, the text is what to use. The other
+ * sections were never in it, so they can't be out of date.
+ */
+function exactParts(tags: string[][], content: string): Partial<RecipeDraft> {
+  const [, json = '{}', hash] = tags.find((t) => t[0] === EXACT_TAG) ?? [];
+  const exact: Partial<RecipeDraft> = {};
+  try {
+    const kept = JSON.parse(json);
+    if (hash === textHash(content)) {
+      if (isText(kept?.chefsnotes)) exact.chefsnotes = kept.chefsnotes;
+      if (isTextList(kept?.ingredients)) exact.ingredients = kept.ingredients;
+      if (isTextList(kept?.directions)) exact.directions = kept.directions;
+      if (isText(kept?.additionalMarkdown)) exact.additionalMarkdown = kept.additionalMarkdown;
+    }
+    if (Array.isArray(kept?.otherSections)) {
+      exact.otherSections = kept.otherSections.filter(
+        (s: Partial<OtherSection> | null) => isText(s?.after) && isText(s.text)
+      );
+    }
+  } catch {
+    // Not readable: the text has the rest.
+  }
+  return exact;
+}
+
 /**
  * Build recipe tags from draft
  */
-function buildRecipeTags(draft: RecipeDraft): string[][] {
+function buildRecipeTags(draft: RecipeDraft, content: string): string[][] {
   const tags: string[][] = [];
   const source = normalizeSourceUrl(draft.sourceUrl || '');
   if (source) tags.push(['r', source]);
+  const address = parseCoordinate(draft.address);
+  if (address) tags.push(['d', address.identifier]);
 
   // Title
   if (draft.title) {
@@ -437,6 +518,13 @@ function buildRecipeTags(draft: RecipeDraft): string[][] {
   if (draft.servings) {
     tags.push(['servings', draft.servings]);
   }
+
+  // The text is for other apps. It can't say where every part belongs, loses blank lines,
+  // and has the cook's own headings in the notes one size smaller. So web also keeps the parts
+  // exactly. Encrypted like the rest.
+  const { chefsnotes, ingredients, directions, additionalMarkdown, otherSections } = draft;
+  const exact = { chefsnotes, ingredients, directions, additionalMarkdown, otherSections };
+  tags.push([EXACT_TAG, JSON.stringify(exact), textHash(content)]);
 
   return tags;
 }
@@ -516,7 +604,7 @@ async function parseArticleToDraft(eventData: { kind: number; content: string; t
 /**
  * Parse recipe event data back to draft format
  */
-function parseRecipeToDraft(eventData: { kind: number; content: string; tags: string[][]; created_at?: number }, draftId?: string): RecipeDraft {
+export function parseRecipeToDraft(eventData: { kind: number; pubkey?: string; content: string; tags: string[][]; created_at?: number }, draftId?: string): RecipeDraft {
   const tags = eventData.tags || [];
   const content = eventData.content || '';
 
@@ -526,6 +614,8 @@ function parseRecipeToDraft(eventData: { kind: number; content: string; tags: st
   const preptime = tags.find(t => t[0] === 'preptime')?.[1] || '';
   const cooktime = tags.find(t => t[0] === 'cooktime')?.[1] || '';
   const servings = tags.find(t => t[0] === 'servings')?.[1] || '';
+  const identifier = tags.find(t => t[0] === 'd')?.[1];
+  const address = `30023:${eventData.pubkey}:${identifier}`;
 
   // Extract recipe tags
   const recipeTags = tags
@@ -553,7 +643,9 @@ function parseRecipeToDraft(eventData: { kind: number; content: string; tags: st
     ingredients: sections.ingredients,
     directions: sections.directions,
     additionalMarkdown: sections.additionalMarkdown,
+    ...exactParts(tags, content),
     sourceUrl: normalizeSourceUrl(tags.find(t => t[0] === 'r')?.[1] || '') || undefined,
+    address: identifier && parseCoordinate(address) ? address : undefined,
     createdAt: timestamp,
     updatedAt: timestamp
   };
@@ -588,7 +680,10 @@ function parseRecipeContent(content: string): {
     const lowerLine = line.toLowerCase().trim();
 
     // Detect section headers
-    if (lowerLine.startsWith("## chef's notes") || lowerLine.startsWith('## chefs notes')) {
+    if (line === ADDITIONAL_HEADING) {
+      additionalStart = i + 1;
+      break;
+    } else if (lowerLine.startsWith("## chef's notes") || lowerLine.startsWith('## chefs notes')) {
       currentSection = 'chefsnotes';
       continue;
     } else if (lowerLine.startsWith('## ingredients')) {
@@ -598,7 +693,7 @@ function parseRecipeContent(content: string): {
       currentSection = 'directions';
       continue;
     } else if (lowerLine.startsWith('## ') && currentSection === 'directions') {
-      // Any other ## header after directions is additional content
+      // Drafts from before that heading: any other ## header after directions
       additionalStart = i;
       break;
     }
@@ -663,11 +758,13 @@ export async function fetchRemoteDrafts(): Promise<RemoteDraft[]> {
   }
 
   // Dedupe in-flight fetches
-  if (fetchInProgress) {
-    return fetchInProgress;
+  if (fetchInProgress?.pubkey === pubkey) {
+    return fetchInProgress.drafts;
   }
 
-  fetchInProgress = (async () => {
+  const mine = { pubkey, drafts: Promise.resolve<RemoteDraft[]>([]) };
+  fetchInProgress = mine;
+  mine.drafts = (async () => {
     const fetchedAt = Date.now();
     try {
       await ndkReady;
@@ -772,11 +869,42 @@ export async function fetchRemoteDrafts(): Promise<RemoteDraft[]> {
       console.error('[NIP-37] Failed to fetch drafts:', e);
       return [];
     } finally {
-      fetchInProgress = null;
+      if (fetchInProgress === mine) fetchInProgress = null;
     }
   })();
 
-  return fetchInProgress;
+  return mine.drafts;
+}
+
+/**
+ * Which drafts relays have for `pubkey`, and from when. Nothing is decrypted, so
+ * the signer isn't asked for anything. Relays that didn't answer are left out.
+ */
+export async function findRemoteDrafts(
+  pubkey: string
+): Promise<Pick<RemoteDraft, 'id' | 'draftType' | 'createdAt'>[]> {
+  try {
+    await ndkReady;
+    const ndkInstance = getNdkInstance();
+    const relaySet = NDKRelaySet.fromRelayUrls(await getPrivateRelays(pubkey), ndkInstance);
+    const events = await Promise.race([
+      ndkInstance.fetchEvents({ kinds: [KIND_DRAFT_WRAP], authors: [pubkey] }, {}, relaySet),
+      new Promise<never>((_, reject) =>
+        setTimeout(() => reject(new Error('Timeout')), NETWORK_TIMEOUT_MS)
+      )
+    ]);
+    const tag = (event: NDKEvent, name: string) => event.tags.find((t) => t[0] === name)?.[1];
+    return [...events]
+      .filter((event) => event.content.trim())
+      .map((event) => ({
+        id: tag(event, 'd') ?? '',
+        draftType: tag(event, 'draft-type') === 'article' ? 'article' : 'recipe',
+        createdAt: (event.created_at ?? 0) * 1000
+      }));
+  } catch (e) {
+    console.error('[NIP-37] Failed to look for drafts:', e);
+    return [];
+  }
 }
 
 /**
@@ -812,7 +940,7 @@ async function migrateLegacyDraftWraps(
       wrap.content = ciphertext;
       wrap.tags = event.tags.map((t) => [...t]);
       wrap.created_at = (event.created_at ?? 0) + 1;
-      await wrap.sign();
+      await signAs(wrap, pubkey);
       if (superseded()) continue;
       await wrap.publish(NDKRelaySet.fromRelayUrls(relays, ndkInstance));
       noteLegacyMigration('draft', source);
@@ -829,11 +957,8 @@ async function migrateLegacyDraftWraps(
 /**
  * Publish a draft to remote relays (with debouncing)
  */
-export function publishDraftDebounced(draft: RecipeDraft): void {
-  if (!browser) return;
-
-  const pubkey = get(userPublickey);
-  if (!pubkey || !hasEncryptionSupport()) return;
+export function publishDraftDebounced(draft: RecipeDraft, author: string): void {
+  if (!browser || !author || get(userPublickey) !== author || !hasEncryptionSupport()) return;
 
   // Clear existing timer for this draft
   const existingTimer = publishDebounceTimers.get(draft.id);
@@ -844,7 +969,7 @@ export function publishDraftDebounced(draft: RecipeDraft): void {
   // Set new debounce timer
   const timer = setTimeout(() => {
     publishDebounceTimers.delete(draft.id);
-    publishDraft(draft).catch(e => {
+    publishDraft(draft, author).catch(e => {
       console.error('[NIP-37] Debounced publish failed:', e);
     });
   }, PUBLISH_DEBOUNCE_MS);
@@ -855,12 +980,12 @@ export function publishDraftDebounced(draft: RecipeDraft): void {
 /**
  * Immediately publish a draft to remote relays
  */
-export async function publishDraft(draft: RecipeDraft): Promise<boolean> {
+export async function publishDraft(draft: RecipeDraft, author: string): Promise<boolean> {
   if (!browser) return false;
 
-  const pubkey = get(userPublickey);
-  if (!pubkey) {
-    console.error('[NIP-37] Cannot publish draft: not logged in');
+  const pubkey = author;
+  if (!pubkey || get(userPublickey) !== pubkey) {
+    console.error('[NIP-37] Cannot publish draft: its author is not logged in');
     return false;
   }
 
@@ -875,6 +1000,7 @@ export async function publishDraft(draft: RecipeDraft): Promise<boolean> {
     return false;
   }
   lastDraftWriteAt.set(draft.id, Date.now());
+  wanted.set(draft.id, 'uploaded');
 
   try {
     await ndkReady;
@@ -899,7 +1025,7 @@ export async function publishDraft(draft: RecipeDraft): Promise<boolean> {
     ];
 
     // Sign the event
-    await event.sign();
+    await signAs(event, pubkey, { id: draft.id, want: 'uploaded' });
 
     // Get private relays
     const relays = await getPrivateRelays(pubkey);
@@ -925,11 +1051,8 @@ export async function publishDraft(draft: RecipeDraft): Promise<boolean> {
 /**
  * Publish an article draft to remote relays (with debouncing)
  */
-export function publishArticleDraftDebounced(draft: ArticleDraft): void {
-  if (!browser) return;
-
-  const pubkey = get(userPublickey);
-  if (!pubkey || !hasEncryptionSupport()) return;
+export function publishArticleDraftDebounced(draft: ArticleDraft, author: string): void {
+  if (!browser || !author || get(userPublickey) !== author || !hasEncryptionSupport()) return;
 
   // Clear existing timer for this draft
   const existingTimer = publishDebounceTimers.get(draft.id);
@@ -940,7 +1063,7 @@ export function publishArticleDraftDebounced(draft: ArticleDraft): void {
   // Set new debounce timer
   const timer = setTimeout(() => {
     publishDebounceTimers.delete(draft.id);
-    publishArticleDraft(draft).catch(e => {
+    publishArticleDraft(draft, author).catch(e => {
       console.error('[NIP-37] Debounced article publish failed:', e);
     });
   }, PUBLISH_DEBOUNCE_MS);
@@ -951,12 +1074,12 @@ export function publishArticleDraftDebounced(draft: ArticleDraft): void {
 /**
  * Immediately publish an article draft to remote relays
  */
-export async function publishArticleDraft(draft: ArticleDraft): Promise<boolean> {
+export async function publishArticleDraft(draft: ArticleDraft, author: string): Promise<boolean> {
   if (!browser) return false;
 
-  const pubkey = get(userPublickey);
-  if (!pubkey) {
-    console.error('[NIP-37] Cannot publish article draft: not logged in');
+  const pubkey = author;
+  if (!pubkey || get(userPublickey) !== pubkey) {
+    console.error('[NIP-37] Cannot publish article draft: its author is not logged in');
     return false;
   }
 
@@ -970,6 +1093,7 @@ export async function publishArticleDraft(draft: ArticleDraft): Promise<boolean>
     return false;
   }
   lastDraftWriteAt.set(draft.id, Date.now());
+  wanted.set(draft.id, 'uploaded');
 
   try {
     await ndkReady;
@@ -994,7 +1118,7 @@ export async function publishArticleDraft(draft: ArticleDraft): Promise<boolean>
     ];
 
     // Sign the event
-    await event.sign();
+    await signAs(event, pubkey, { id: draft.id, want: 'uploaded' });
 
     // Get private relays
     const relays = await getPrivateRelays(pubkey);
@@ -1016,16 +1140,24 @@ export async function publishArticleDraft(draft: ArticleDraft): Promise<boolean>
 /**
  * Delete a draft from remote relays
  * Per NIP-37, this is done by publishing an event with empty content
+ * @param remoteAt - The date (ms) of the copy there, if known: the deletion has to be newer
+ * @returns The deletion's date (ms) once a relay has taken it, or false
  */
-export async function deleteDraftRemote(draftId: string, draftType: 'recipe' | 'article' = 'recipe'): Promise<boolean> {
+export async function deleteDraftRemote(
+  draftId: string,
+  draftType: 'recipe' | 'article',
+  author: string,
+  remoteAt: number = 0
+): Promise<number | false> {
   if (!browser) return false;
 
-  const pubkey = get(userPublickey);
-  if (!pubkey) {
-    console.error('[NIP-37] Cannot delete draft: not logged in');
+  const pubkey = author;
+  if (!pubkey || get(userPublickey) !== pubkey) {
+    console.error('[NIP-37] Cannot delete draft: its author is not logged in');
     return false;
   }
   lastDraftWriteAt.set(draftId, Date.now());
+  wanted.set(draftId, 'deleted');
 
   try {
     await ndkReady;
@@ -1042,7 +1174,11 @@ export async function deleteDraftRemote(draftId: string, draftType: 'recipe' | '
     ];
 
     // Sign the event
-    await event.sign();
+    await signAs(event, pubkey, {
+      id: draftId,
+      want: 'deleted',
+      after: Math.floor(remoteAt / 1000)
+    });
 
     // Get private relays
     const relays = await getPrivateRelays(pubkey);
@@ -1052,7 +1188,7 @@ export async function deleteDraftRemote(draftId: string, draftType: 'recipe' | '
     await event.publish(relaySet);
 
     console.log(`[NIP-37] Draft deleted: ${draftId}`);
-    return true;
+    return (event.created_at ?? 0) * 1000;
   } catch (e) {
     console.error('[NIP-37] Failed to delete draft:', e);
     return false;
