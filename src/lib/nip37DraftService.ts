@@ -15,6 +15,7 @@
 
 import { sourceUrl as normalizeSourceUrl } from '$lib/anonImport';
 import { parseCoordinate } from '$lib/coordinate';
+import { recipePublishedAt } from '$lib/recipeAddress';
 import { browser } from '$app/environment';
 import { get } from 'svelte/store';
 import { sha256 } from '@noble/hashes/sha2.js';
@@ -488,6 +489,7 @@ function buildRecipeTags(draft: RecipeDraft, content: string): string[][] {
   const tags: string[][] = [];
   const source = normalizeSourceUrl(draft.sourceUrl || '');
   if (source) tags.push(['r', source]);
+  if (draft.publishedAt) tags.push(['published_at', String(draft.publishedAt)]);
   const address = parseCoordinate(draft.address);
   if (address) tags.push(['d', address.identifier]);
 
@@ -645,6 +647,7 @@ export function parseRecipeToDraft(eventData: { kind: number; pubkey?: string; c
     additionalMarkdown: sections.additionalMarkdown,
     ...exactParts(tags, content),
     sourceUrl: normalizeSourceUrl(tags.find(t => t[0] === 'r')?.[1] || '') || undefined,
+    publishedAt: recipePublishedAt(tags),
     address: identifier && parseCoordinate(address) ? address : undefined,
     createdAt: timestamp,
     updatedAt: timestamp

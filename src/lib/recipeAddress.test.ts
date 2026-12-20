@@ -1,5 +1,11 @@
 import { describe, expect, it, vi } from 'vitest';
-import { recipeAddress, recipeCategories, recipeNameTag } from './recipeAddress';
+import {
+  recipeAddress,
+  recipeCategories,
+  recipeNameTag,
+  recipePublishedAt,
+  recipeSourceUrl
+} from './recipeAddress';
 
 const A = 'a'.repeat(64);
 const B = 'b'.repeat(64);
@@ -125,5 +131,23 @@ describe('the categories on a recipe', () => {
 
   it('ignores tags that are not ours, and empty ones', () => {
     expect(titles('abc', '', 'food', 'zapcooking-', 'zapcooking-vegan')).toEqual(['vegan']);
+  });
+});
+
+describe('what an edit keeps about where a recipe came from', () => {
+  it('its first date, if it has a real one', () => {
+    expect(recipePublishedAt([['published_at', '1425463200']])).toBe(1425463200);
+    for (const bad of ['', '0', '-5', '1.5', 'soon', 'Infinity'])
+      expect(recipePublishedAt([['published_at', bad]])).toBeUndefined();
+    expect(recipePublishedAt([['published_at']])).toBeUndefined();
+    expect(recipePublishedAt([])).toBeUndefined();
+  });
+  it('the page it was imported from, if that is a web address', () => {
+    expect(recipeSourceUrl([['r', 'https://made-up.blog/soup/']])).toBe(
+      'https://made-up.blog/soup/'
+    );
+    expect(recipeSourceUrl([['r', 'javascript:alert(1)']])).toBeUndefined();
+    expect(recipeSourceUrl([['r']])).toBeUndefined();
+    expect(recipeSourceUrl([])).toBeUndefined();
   });
 });

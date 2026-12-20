@@ -74,7 +74,7 @@
   import AuthorProfile from '../AuthorProfile.svelte';
   import { RECIPE_TAGS } from '$lib/consts';
   import { formatCoordinate } from '$lib/coordinate';
-  import { recipeCategories } from '$lib/recipeAddress';
+  import { recipeCategories, recipePublishedAt, recipeSourceUrl } from '$lib/recipeAddress';
   import { onMount, onDestroy } from 'svelte';
   import { resolveProfileByPubkey } from '$lib/profileResolver';
   import { buildCanonicalRecipeShareUrl } from '$lib/utils/share';
@@ -464,7 +464,9 @@
         ingredients: info.ingredients,
         directions: info.directions,
         additionalMarkdown: info.additionalMarkdown || '',
-        otherSections: info.otherSections
+        otherSections: info.otherSections,
+        sourceUrl: recipeSourceUrl(event.tags),
+        publishedAt: recipePublishedAt(event.tags)
       };
 
       // Save draft - returns the saved draft directly, no need to wait

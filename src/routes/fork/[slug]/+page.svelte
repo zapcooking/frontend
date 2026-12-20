@@ -24,7 +24,13 @@
   import MarkdownEditor from '../../../components/MarkdownEditor.svelte';
   import { RECIPE_TAG_PREFIX_NEW } from '$lib/consts';
   import { formatCoordinate } from '$lib/coordinate';
-  import { recipeAddress, recipeCategories, recipeNameTag } from '$lib/recipeAddress';
+  import {
+    recipeAddress,
+    recipeCategories,
+    recipeNameTag,
+    recipePublishedAt,
+    recipeSourceUrl
+  } from '$lib/recipeAddress';
   import { publishQueue } from '$lib/publishQueue';
   import { openRecipe } from '$lib/openRecipe';
   import { ownRelayAddressOf } from '$lib/ownRelayRecipe';
@@ -156,6 +162,10 @@
         if (va.additionalMarkdown) additionalMarkdown = va.additionalMarkdown;
         // The form can't show these, so somebody else's don't come along unseen.
         otherSections = event.pubkey === $userPublickey ? va.otherSections : undefined;
+        // My own recipe keeps its first date and the link it came from. A copy is new.
+        const own = event.pubkey === $userPublickey;
+        publishedAt = own ? recipePublishedAt(event.tags) : undefined;
+        sourceUrl = own ? recipeSourceUrl(event.tags) : undefined;
       }
     }
   }
@@ -191,6 +201,8 @@
   let additionalMarkdown = '';
   // Parts of my own recipe that this form has no field for. Published as they were.
   let otherSections: OtherSection[] | undefined;
+  let publishedAt: number | undefined;
+  let sourceUrl: string | undefined;
 
   let resultMessage = ' ';
   let disablePublishButton = false;
@@ -272,6 +284,8 @@
         event.content = md;
         event.tags.push(['d', place.identifier]);
         event.tags.push(['title', title]);
+        if (sourceUrl) event.tags.push(['r', sourceUrl]);
+        if (publishedAt) event.tags.push(['published_at', String(publishedAt)]);
         event.tags.push(['t', RECIPE_TAG_PREFIX_NEW]);
         event.tags.push(recipeNameTag(place.identifier));
         if (summary !== '') {

@@ -51,6 +51,8 @@ export interface RecipeDraft {
   /** Parts of the edited recipe that the form has no field for. The cook can't see or change them here. */
   otherSections?: OtherSection[];
   sourceUrl?: string;
+  /** When the edited recipe first came out, in Unix seconds. The form doesn't show it. */
+  publishedAt?: number;
   /** Not uploaded until the cook saves it. See StoredDraft. */
   localOnly?: boolean;
   /**

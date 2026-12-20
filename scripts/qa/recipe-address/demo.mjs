@@ -1,6 +1,7 @@
 // Browser check: a new recipe never replaces an old one (#715), and an edit always does.
 // Also: a # in a step never hides or loses the steps after it (#1133), and sections the
-// app has no field for stay where they were (#1137).
+// app has no field for stay where they were (#1137). And an edit keeps the date a recipe
+// first came out and the page it was imported from.
 //
 //   pnpm build && pnpm preview --port 4173 --host 127.0.0.1
 //   PLAYWRIGHT_MODULE=/path/to/playwright-core/index.mjs node scripts/qa/recipe-address/demo.mjs
@@ -225,6 +226,15 @@ const NOTES_CONTENT =
 const notesCake = published(alice, 'notes-cake', 'Notes Cake', 'notes-cake', NOTES_CONTENT);
 const stepsIn = (e) => [...e.content.matchAll(/^\d+\. (.+)$/gm)].map((m) => m[1]);
 const soup = published(alice, 'soup', 'Soup', 'soup');
+const ORIGIN = [
+  ['r', 'https://made-up.blog/plum-cake/'],
+  ['published_at', '1425463200']
+];
+const imported = (who) => {
+  const { kind, created_at, tags, content } = published(who, 'plum', 'Plum Cake', 'plum');
+  return finalizeEvent({ kind, created_at, tags: [...tags, ...ORIGIN], content }, who.secret);
+};
+const origin = (e) => e.tags.filter(([name]) => name === 'r' || name === 'published_at');
 /** The same draft in another tab. */
 async function openTab(d, id, title) {
   const tab = { ...d, page: await d.context.newPage() };
@@ -465,6 +475,56 @@ const steps = [
       equal(plain(d.recipes[0].content), plain(NOTES_CONTENT), 'the recipe');
     }
   ]),
+  ...['Edit Recipe', 'Edit Recipe, after a reload,', 'the fork page'].map((how) => [
+    `an imported recipe: ${how} keeps its first date and original link`,
+    [imported(alice)],
+    async (d) => {
+      const [recipe] = d.recipes;
+      if (how === 'the fork page') {
+        await goTo(d.page, `${BASE}/fork/${link(recipe)}`);
+        await titled(d, 'Plum Cake');
+        await titleBox(d).fill('New Cake');
+        await publishFork(d);
+      } else {
+        await edit(d, recipe);
+        await titleBox(d).fill('New Cake');
+        if (how !== 'Edit Recipe') {
+          await until(async () => (await drafts(d))[0]?.title === 'New Cake', 'the draft saving');
+          await d.page.reload();
+          await titled(d, 'New Cake');
+        }
+        await publish(d);
+        await done(d);
+      }
+      equal(titles(d), ['New Cake'], 'recipes');
+      equal(origin(d.recipes[0]), ORIGIN, 'where it came from');
+    }
+  ]),
+  [
+    "forking another cook's imported recipe: the copy has its own date and no original link",
+    [imported(bob)],
+    async (d) => {
+      await goTo(d.page, `${BASE}/fork/${link(d.recipes[0])}`);
+      await titled(d, 'Plum Cake');
+      await publishFork(d);
+      equal(origin(d.recipes.find((e) => e.pubkey === alice.pubkey)), [], 'where it came from');
+    }
+  ],
+  [
+    'an imported recipe, then "Start fresh" and another: that one has no date or link',
+    [],
+    async (d) => {
+      const from = { sourceUrl: ORIGIN[0][1], publishedAt: Number(ORIGIN[1][1]) };
+      await openDraft(d, draft('draft_1', 'Plum Cake', from), draft('draft_2', 'Stew'));
+      await d.page.getByRole('button', { name: 'Start fresh' }).click();
+      await titled(d, '');
+      await visit(d, '/create?draft=draft_2');
+      await titled(d, 'Stew');
+      await publish(d);
+      await done(d);
+      equal(origin(d.recipes[0]), [], 'where it came from');
+    }
+  ],
   [
     "forking another cook's recipe leaves out the sections the form can't show",
     [published(bob, 'notes-cake', 'Notes Cake', 'notes-cake', NOTES_CONTENT)],
