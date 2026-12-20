@@ -3,7 +3,12 @@ import { FakeWebSocket, relay, relays } from '$lib/landing/fakeRelay.testutil';
 import { DEFAULT_READS_MODERATION } from '$lib/reads/moderationConfig';
 import type { NostrEvent } from '$lib/relayCollect';
 import { standardRelays } from '$lib/consts';
-import { loadAllRecipes, loadKitchenPage, resetKitchenPagesForTests } from './kitchenPage.server';
+import {
+  loadAllPacks,
+  loadAllRecipes,
+  loadKitchenPage,
+  resetKitchenPagesForTests
+} from './kitchenPage.server';
 import { NOW, everywhere, testCook } from './testCook.testutil';
 
 const deletionsChecked = vi.hoisted(() => ({ count: 0 }));
@@ -339,5 +344,94 @@ describe('every recipe', () => {
     await all();
     expect(reqs()).toHaveLength(before);
     expect(reqs().filter((f) => (f.kinds as number[])[0] === 5)).toHaveLength(4);
+  });
+
+  it('says when more share one moment than a relay can send', async () => {
+    // 620 at the same second, and some older: only 500 of the 620 can ever be asked for.
+    const same = Array.from({ length: 620 }, (_, i) => cook.recipe(`s${i}`));
+    const older = [cook.recipe('old', { at: NOW - 50 }), cook.recipe('older', { at: NOW - 60 })];
+    everywhere([...same, ...older]);
+    const list = await all();
+    expect(list.complete).toBe(false);
+    expect(list.recipes).toHaveLength(502);
+    expect(titles(list.recipes).slice(-2)).toEqual(['Recipe old', 'Recipe older']);
+  }, 60_000);
+
+  it('is complete when a whole small import shares one moment', async () => {
+    everywhere(Array.from({ length: 60 }, (_, i) => cook.recipe(`s${i}`)));
+    const list = await all();
+    expect([list.recipes.length, list.complete]).toEqual([60, true]);
+  });
+});
+
+describe('an address too long to link to', () => {
+  it('leaves out that recipe or pack, and nothing else', async () => {
+    const long = 'x'.repeat(6000);
+    // The longest one a link can hold, counted in bytes.
+    const longest = 'é'.repeat(127) + 'x';
+    everywhere([
+      cook.settings({
+        featured: [cook.recipeAddress(long), cook.recipeAddress('a')],
+        collections: [cook.packAddress('y'.repeat(300)), cook.packAddress('one')]
+      }),
+      cook.recipe('a'),
+      cook.recipe(long, { title: 'Long' }),
+      cook.recipe(`${longest}x`, { title: 'Just too long' }),
+      cook.recipe(longest, { title: 'Longest', at: NOW - 1 }),
+      cook.pack('one', [cook.recipeAddress('a')]),
+      cook.pack('y'.repeat(300), [cook.recipeAddress('a')])
+    ]);
+    const page = await open();
+    expect(titles(page.featured)).toEqual(['Recipe a']);
+    expect(titles(page.recipes)).toEqual(['Recipe a', 'Longest']);
+    expect(titles(page.collections)).toEqual(['Pack one']);
+    expect(titles((await all()).recipes)).toEqual(['Recipe a', 'Longest']);
+  });
+});
+
+describe('a cook who has just saved', () => {
+  afterEach(() => vi.useRealTimers());
+  const later = (ms: number) => vi.setSystemTime(Date.now() + ms);
+
+  it('sees the change when they ask for a fresh page', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    everywhere([cook.settings(), cook.recipe('a')]);
+    expect((await open()).featured).toEqual([]);
+    everywhere([cook.settings({ featured: [cook.recipeAddress('a')] }, NOW + 1), cook.recipe('a')]);
+    later(3000);
+    expect((await open()).featured).toEqual([]);
+    const fresh = () => loadKitchenPage({ pubkey: cook.pubkey, moderation }, { fresh: true });
+    expect(await fresh()).toMatchObject({ page: { featured: [{ title: 'Recipe a' }] } });
+    // Everyone gets it from then on, and asking again at once doesn't ask the relays again.
+    expect(titles((await open()).featured)).toEqual(['Recipe a']);
+    const before = reqs().length;
+    await fresh();
+    expect(reqs()).toHaveLength(before);
+  });
+
+  it('isn’t told for a minute that there is no page', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    everywhere([cook.settings({ page: 'off' })]);
+    expect(await state()).toBe('none');
+    everywhere([cook.settings({}, NOW + 1)]);
+    later(6000);
+    expect(await state()).toBe('page');
+  });
+});
+
+describe('every pack', () => {
+  it('is the ones the page could show', async () => {
+    everywhere([
+      cook.pack('one', [cook.recipeAddress('a')]),
+      cook.pack('empty', []),
+      cook.pack('gone', [cook.recipeAddress('a')]),
+      cook.sign(5, [['a', cook.packAddress('gone')]]),
+      testCook().pack('theirs', [cook.recipeAddress('a')])
+    ]);
+    const packs = () => loadAllPacks({ pubkey: cook.pubkey, moderation });
+    const found = await packs();
+    expect([titles(found.packs), found.complete]).toEqual([['Pack one'], true]);
+    everywhere([], 'down');
+    expect((await packs()).complete).toBe(false);
   });
 });

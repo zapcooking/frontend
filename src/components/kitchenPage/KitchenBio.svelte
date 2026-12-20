@@ -49,7 +49,7 @@
 
 <div class="bio" class:open class:long>
   <div id="kitchen-bio" class="max-w-2xl break-words" bind:this={words}>
-    <ParsedBio {text} />
+    <ParsedBio {text} early />
   </div>
   {#if !measured || long}
     <div class="row">

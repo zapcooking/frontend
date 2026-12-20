@@ -17,6 +17,9 @@
   import HeartIcon from 'phosphor-svelte/lib/Heart';
   import { kitchenProfileFlag } from '$lib/stores/kitchenProfile';
   import { keepersFlag } from '$lib/stores/keepers';
+  import { kitchenEditorOf, kitchenPagesFlag } from '$lib/stores/kitchenPages';
+  import { userPublickey } from '$lib/nostr';
+  import StorefrontIcon from 'phosphor-svelte/lib/Storefront';
 
   const baseSections = [
     {
@@ -74,10 +77,26 @@
     icon: HeartIcon,
     match: (p: string) => p.startsWith('/my-kitchen/keepers')
   };
+  // Only listed for accounts that can have a public page, while those are switched on.
+  const myPageSection = {
+    href: '/my-kitchen/page',
+    label: 'My page',
+    icon: StorefrontIcon,
+    match: (p: string) => p === '/my-kitchen/page'
+  };
+  let pageAccount = '';
+  $: void findPageAccount($kitchenPagesFlag ? $userPublickey : '');
+  async function findPageAccount(pubkey: string) {
+    pageAccount = '';
+    if (!pubkey) return;
+    const editor = await kitchenEditorOf(pubkey);
+    if (editor?.allowed && pubkey === $userPublickey) pageAccount = pubkey;
+  }
   $: sections = [
     ...baseSections,
     ...($keepersFlag ? [keepersSection] : []),
-    ...($kitchenProfileFlag ? [preferencesSection] : [])
+    ...($kitchenProfileFlag ? [preferencesSection] : []),
+    ...(pageAccount ? [myPageSection] : [])
   ];
 </script>
 
