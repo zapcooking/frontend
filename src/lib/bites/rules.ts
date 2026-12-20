@@ -105,6 +105,12 @@ export function whyNotABite(
   return null;
 }
 
+/** The title, unless the caption already starts with it: ours is its first line. */
+export function titleToShow(title: string | undefined, caption: string): string {
+  const shown = title?.trim() ?? '';
+  return caption.trim().startsWith(shown) ? '' : shown;
+}
+
 /** Not a blank, a word, one character repeated, or the hash of an empty file. */
 const isFileHash = (x: string) =>
   /^[0-9a-f]{64}$/.test(x) &&

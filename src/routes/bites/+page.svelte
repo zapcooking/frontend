@@ -18,7 +18,12 @@
   import { setBottomDockClaim } from '$lib/stores/bottomDock';
   import { BitesFeed, type Bite, type BitesState } from '$lib/bites/feed';
   import { biteHref } from '$lib/bites/links';
-  import { openBiteComposer, savedBiteDraft } from '$lib/bites/composerStore';
+  import {
+    bitePosting,
+    isPosting,
+    openBiteComposer,
+    savedBiteDraft
+  } from '$lib/bites/composerStore';
   import { mobileNavOpen } from '$lib/stores/mobileNav';
   import ListIcon from 'phosphor-svelte/lib/List';
   import VideoCameraIcon from 'phosphor-svelte/lib/VideoCamera';
@@ -169,7 +174,9 @@
     setBottomDockClaim('bites', false);
   });
 
-  $: postLabel = $savedBiteDraft ? 'Finish your Bite' : 'Post a Bite';
+  // The one being posted is saved too, but there's nothing to finish.
+  $: unfinished = $savedBiteDraft && !isPosting($bitePosting);
+  $: postLabel = unfinished ? 'Finish your Bite' : 'Post a Bite';
   $: ended = state.done && !state.loading;
   $: unreachable = ended && !state.answered;
 </script>
@@ -195,7 +202,7 @@
     <h1>Bites</h1>
     <button type="button" class="round" aria-label={postLabel} on:click={openBiteComposer}>
       <VideoCameraIcon size={24} weight="bold" />
-      {#if $savedBiteDraft}<span class="dot"></span>{/if}
+      {#if unfinished}<span class="dot"></span>{/if}
     </button>
     <Button class="bites-post !py-2 text-sm" on:click={openBiteComposer}>{postLabel}</Button>
   </header>

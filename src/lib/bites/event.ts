@@ -14,10 +14,22 @@ const seconds = (n: number) => String(Math.round(n * 10) / 10);
 const tagOf = (event: BiteTemplate | null, name: string) =>
   event?.tags.find((t) => t[0] === name)?.[1];
 
+const MAX_TITLE = 100;
+
+/** The caption's first line, or the recipe's name. Cut at a word if it's long. */
+export function biteTitle({ caption, recipe }: Pick<BiteDraft, 'caption' | 'recipe'>): string {
+  const line = (caption.trim() || recipe?.title.trim() || '').split(/\r?\n/)[0].trim();
+  const letters = [...line];
+  if (letters.length <= MAX_TITLE) return line;
+  const start = letters.slice(0, MAX_TITLE + 1).join('');
+  const word = start.slice(0, start.search(/\s\S*$/)).trim();
+  return /\s/.test(start) ? word : letters.slice(0, MAX_TITLE).join('');
+}
+
 export function biteTemplate(draft: BiteDraft, now: number): BiteTemplate {
   const { video, signed } = draft;
   if (!video) throw new Error('The video has not been uploaded');
-  const title = draft.title.trim();
+  const title = biteTitle(draft);
   return {
     kind: KIND_ADDRESSABLE_SHORT,
     // Later than the version it replaces, even if this device's clock went back.
@@ -25,9 +37,9 @@ export function biteTemplate(draft: BiteDraft, now: number): BiteTemplate {
     content: draft.caption.trim(),
     tags: [
       ['d', draft.d],
-      ['title', title],
+      ...(title ? [['title', title]] : []),
       ['published_at', tagOf(signed, 'published_at') ?? String(now)],
-      ['alt', `Cooking video: ${title}`],
+      ['alt', title ? `Cooking video: ${title}` : 'Cooking video'],
       ['duration', seconds(video.duration)],
       buildImetaTag(video.url, {
         m: video.mime,

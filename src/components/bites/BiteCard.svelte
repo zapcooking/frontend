@@ -11,7 +11,7 @@
   import { nameLabelFor, profileFor } from '$lib/profileStore';
   import { parseVideoEvent } from '$lib/nip71';
   import { biteHref } from '$lib/bites/links';
-  import { fillsFrame } from '$lib/bites/rules';
+  import { fillsFrame, titleToShow } from '$lib/bites/rules';
   import type { Bite } from '$lib/bites/feed';
   import Avatar from '../Avatar.svelte';
   import CustomName from '../CustomName.svelte';
@@ -51,6 +51,7 @@
   );
   $: title = meta?.title?.trim() ?? '';
   $: caption = bite.event.content.trim();
+  $: heading = titleToShow(title, caption);
   $: path = biteHref(bite.event, bite.relays);
   $: profile = profileFor(pubkey);
   $: label = nameLabelFor(pubkey, $profile);
@@ -88,9 +89,9 @@
         <Avatar {pubkey} size={36} interactive={false} />
         <CustomName {pubkey} interactive={false} />
       </a>
-      {#if title}<h2>{title}</h2>{/if}
+      {#if heading}<h2>{heading}</h2>{/if}
       {#if caption}
-        <p class="caption" class:expanded class:lead={!title} bind:this={captionEl}>{caption}</p>
+        <p class="caption" class:expanded class:lead={!heading} bind:this={captionEl}>{caption}</p>
         {#if clipped || expanded}
           <button type="button" class="more" on:click={() => (expanded = !expanded)}>
             {expanded ? 'less' : 'more'}
