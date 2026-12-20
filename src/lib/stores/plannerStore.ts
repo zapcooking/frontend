@@ -76,7 +76,19 @@ export interface PlannerStoreState {
   lastSaved: number | null;
 }
 
+/** Weeks with changes no relay has confirmed, oldest first, for the status shown while scrolling. */
+export interface PlannerSaveStatus {
+  /** Waiting to save, or saving. */
+  saving: string[];
+  /** The last save failed, or the cook has to choose. Sending again by itself doesn't change this. */
+  failed: string[];
+  /** Set for a moment once a relay has confirmed every change: the week saved last. */
+  saved: string | null;
+}
+
 const SAVE_DEBOUNCE_MS = 2000;
+/** How long "Saved" shows. */
+const SAVED_MS = 2000;
 /** Waits before sending again when no relay answered or took a save. */
 const RESEND_MS = [5000, 15000, 30000, 60000, 120000];
 /** After this, Retry signs the week again: a relay may not want one that old. */
@@ -132,6 +144,10 @@ function createPlannerStore() {
   const taps = new Map<string, AskAgain>();
   const notices = writable<Record<string, WeekNotice>>({});
   const silentRelays = createSilentRelays();
+  const saveStatus = writable<PlannerSaveStatus>({ saving: [], failed: [], saved: null });
+  /** The cook asked to save these again, so they're saving until that's done. */
+  const retrying = new Set<string>();
+  let savedTimer: ReturnType<typeof setTimeout> | undefined;
 
   const unsavedWeeks = () => Object.keys(get({ subscribe }).weeks).filter(tracker.isDirty);
   // The save may finish while the browser is asking, but it can't be counted on:
@@ -140,6 +156,27 @@ function createPlannerStore() {
     () => unsavedWeeks().length > 0,
     () => void flushPendingSaves()
   );
+
+  /** Call when a week may have started or stopped being unsaved. */
+  function unsavedChanged(justSaved: string | null = null): void {
+    leaveWarning.update();
+    const unsaved = unsavedWeeks().sort();
+    const hasFailed = (weekId: string) => {
+      const notice = get(notices)[weekId];
+      return !!notice && !notice.signingAgain && !retrying.has(weekId);
+    };
+    const failed = unsaved.filter(hasFailed);
+    const saving = unsaved.filter((weekId) => !failed.includes(weekId));
+    if (unsaved.length || justSaved) clearTimeout(savedTimer);
+    const now = get(saveStatus);
+    const saved = unsaved.length ? null : (justSaved ?? now.saved);
+    const same =
+      now.saved === saved && `${now.saving}` === `${saving}` && `${now.failed}` === `${failed}`;
+    if (!same) saveStatus.set({ saving, failed, saved });
+    if (saved && justSaved) {
+      savedTimer = setTimeout(() => saveStatus.update((s) => ({ ...s, saved: null })), SAVED_MS);
+    }
+  }
 
   const planOf = (weekId: string): MealPlan | undefined => {
     const week = get({ subscribe }).weeks[weekId];
@@ -158,6 +195,7 @@ function createPlannerStore() {
       else delete next[weekId];
       return next;
     });
+    unsavedChanged();
   }
   function notSaved(weekId: string, why: NotSaved): false {
     setNotice(weekId, { why });
@@ -190,7 +228,7 @@ function createPlannerStore() {
   function scheduleSave(weekId: string): void {
     tracker.edited(weekId);
     stopResending(weekId);
-    leaveWarning.update();
+    unsavedChanged();
     startTimer(weekId);
   }
 
@@ -211,6 +249,7 @@ function createPlannerStore() {
       return running;
     }
     const startedIn = generation;
+    const wasUnsaved = tracker.isDirty(weekId);
     const run = (async () => {
       await publishEdits(weekId);
       while (startedIn === generation && saveAgain.delete(weekId)) {
@@ -219,7 +258,8 @@ function createPlannerStore() {
       if (startedIn !== generation) return;
       pendingSaves.delete(weekId);
       if (pendingSaves.size === 0) update((s) => ({ ...s, saving: false }));
-      leaveWarning.update();
+      retrying.delete(weekId);
+      unsavedChanged(wasUnsaved && !tracker.isDirty(weekId) ? weekId : null);
     })();
     pendingSaves.set(weekId, run);
     return tracker.track(weekId, run);
@@ -388,6 +428,8 @@ function createPlannerStore() {
     const failed = unsavedWeeks().filter((weekId) => !pendingSaves.has(weekId));
     const weeks = new Set([...saveTimers.keys(), ...failed]);
     clearAllTimers();
+    for (const weekId of failed) retrying.add(weekId);
+    unsavedChanged();
     await Promise.all([...weeks].map(performSave));
   }
 
@@ -701,10 +743,15 @@ function createPlannerStore() {
     /** What to say about each week's last save, by week id. */
     notices: { subscribe: notices.subscribe },
 
+    /** Which weeks are still unsaved, whichever week is on screen. */
+    saveStatus: { subscribe: saveStatus.subscribe },
+
     /** Retry, on a week whose changes weren't saved. */
     async retrySave(weekId: string): Promise<void> {
       taps.set(weekId, askAgain());
       stopResending(weekId);
+      retrying.add(weekId);
+      unsavedChanged();
       await performSave(weekId);
     },
 
@@ -733,7 +780,6 @@ function createPlannerStore() {
       setNotice(weekId, null);
       // Takes the meals the cook gave up off the grocery list.
       notifyMealPlanMutated(weekId, plan, mine);
-      leaveWarning.update();
       await performSave(weekId);
     },
 
@@ -781,7 +827,7 @@ function createPlannerStore() {
         stopResending(weekId);
         setNotice(weekId, null);
         editsGone();
-        leaveWarning.update();
+        unsavedChanged();
         putOnScreen(weekId, createEmptyMealPlan(weekId));
         update((s) => ({ ...s, error: null }));
         notifyMealPlanMutated(
@@ -833,6 +879,7 @@ function createPlannerStore() {
       // Edited since that version was read: the edit goes on top, and is saved as usual.
       if (tracker.isDirty(weekId)) takeNewest(weekId, newer);
       else accept(weekId, newer, plan, false);
+      unsavedChanged();
     },
 
     /** Flush all pending debounced saves immediately. */
@@ -845,6 +892,8 @@ function createPlannerStore() {
       clearAllTimers();
       pendingSaves.clear();
       saveAgain.clear();
+      retrying.clear();
+      clearTimeout(savedTimer);
       tracker.clear();
       for (const { timer } of resends.values()) clearTimeout(timer);
       for (const map of [shown, bases, held, sent, signed, choices, deletions, resends, taps]) {
@@ -852,6 +901,7 @@ function createPlannerStore() {
       }
       silentRelays.clear();
       notices.set({});
+      saveStatus.set({ saving: [], failed: [], saved: null });
       leaveWarning.stop();
       set({
         weeks: {},
@@ -867,6 +917,7 @@ function createPlannerStore() {
 
     destroy(): void {
       clearAllTimers();
+      clearTimeout(savedTimer);
       leaveWarning.stop();
       if (typeof document !== 'undefined') {
         document.removeEventListener('visibilitychange', saveWhenHidden);
