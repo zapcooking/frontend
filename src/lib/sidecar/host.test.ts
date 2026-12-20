@@ -222,7 +222,7 @@ describe('monoDraftCount per-account isolation (#8)', () => {
     store.set(monoRecipeDraftKey(PK_A), JSON.stringify({ name: 'A Recipe' }));
     store.set(monoArticleDraftKey(PK_B), JSON.stringify({ title: 'B Article' }));
 
-    expect(monoDraftCount(PK_A)).toBe(1);
+    expect(monoDraftCount(PK_A)).toBe(0);
     expect(monoDraftCount(PK_B)).toBe(0);
     expect(monoDraftCount('')).toBe(0);
   });

@@ -21,13 +21,19 @@
     monoSchedulePreset,
     monoRelayMode,
     monoReplyContext,
+    monoRecipeDraftId,
     clearMonoQuotedNote,
     type MonoReplyContext
   } from '$lib/monoComposerStore';
   import { requireAuth } from '$lib/auth/requireAuth';
   import type { MonoTab } from '$lib/sidecar/mount';
 
-  type Handle = { destroy(): void; setTab(tab: MonoTab): void; showDrafts(): void };
+  type Handle = {
+    destroy(): void;
+    setTab(tab: MonoTab): void;
+    showDrafts(): void;
+    openRecipeDraft?(draftId: string | null): void;
+  };
 
   let open = false;
   let container: HTMLDivElement | null = null;
@@ -49,6 +55,11 @@
   $: if (open && container && !handle && !mounting && !mountError) void mount();
   $: if (!open) unmount();
   $: if (handle && $monoComposerTab) handle.setTab($monoComposerTab);
+  $: if (handle && $monoRecipeDraftId) {
+    const req = $monoRecipeDraftId;
+    monoRecipeDraftId.set(null);
+    handle.openRecipeDraft?.(req === '__new__' ? null : req);
+  }
 
   // "Open on drafts" (the + menu's Drafts): answered once the composer is
   // up, and again for each new ask while it stays open.
@@ -69,6 +80,7 @@
     monoSchedulePreset.set(null);
     monoRelayMode.set(null);
     monoReplyContext.set(null);
+    monoRecipeDraftId.set(null);
     closeMonoComposer();
   }
 
@@ -105,12 +117,14 @@
       const initialSchedulePreset = get(monoSchedulePreset);
       const initialRelayMode = get(monoRelayMode);
       const replyContext = get(monoReplyContext);
+      const initialRecipeDraftReq = get(monoRecipeDraftId);
       mountedReplyContext = replyContext;
       // Consume one-shot payloads on mount so reopening does not replay them.
       if (initialText !== null) monoPrefillText.set(null);
       if (initialRestore !== null) monoRestore.set(null);
       if (initialSchedulePreset !== null) monoSchedulePreset.set(null);
       if (initialRelayMode !== null) monoRelayMode.set(null);
+      if (initialRecipeDraftReq !== null) monoRecipeDraftId.set(null);
 
       const mounted = await mountMonoComposer(container, {
         tab: $monoComposerTab,
@@ -123,6 +137,7 @@
         initialSchedulePreset,
         initialRelayMode,
         replyContext,
+        initialRecipeDraftId: initialRecipeDraftReq,
         onClose: handleClose,
         onRequestSignIn: () => void handleRequestSignIn(),
         onModalSuspend: (suspended) => {

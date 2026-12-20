@@ -114,6 +114,35 @@ import {
   stripArticleUploadingPlaceholders
 } from './readBridge';
 import {
+  MAX_RECIPE_IMAGES,
+  buildRecipeEventTags,
+  buildRecipeMarkdown,
+  createEmptyRecipeState,
+  filterRecipeTagSuggestions,
+  normalizeRecipeTag,
+  recipeDraftInputFromState,
+  recipeStateFromDraft,
+  recipeStateHasContent,
+  splitPastedLines,
+  type RecipeEditorState
+} from './recipeBridge';
+import {
+  deleteDraft as deleteRecipeDraft,
+  deletePublishedDraft as deletePublishedRecipeDraft,
+  draftsStore as recipeDraftsStore,
+  draftSyncState as recipeDraftSyncState,
+  getDraftWithSyncState as getRecipeDraftWithSyncState,
+  initializeDraftStore as initializeRecipeDraftStore,
+  saveDraft as saveRecipeDraft,
+  syncDrafts as syncRecipeDrafts,
+  type RecipeDraft
+} from '$lib/draftStore';
+import { getMissingFields } from '$lib/recipeValidation';
+import { validateMarkdownTemplate } from '$lib/recipeValidator';
+import { recipeAddress } from '$lib/recipeAddress';
+import { findSourceDuplicate } from '$lib/recipeSource';
+import { sourceUrl as normalizeSourceUrl } from '$lib/anonImport';
+import {
   MONO_ARTICLE_DRAFT_BASE,
   MONO_DRAFTS_LIST_KEY,
   MONO_LEGACY_DRAFT_KEY,
@@ -186,6 +215,8 @@ import ArrowsClockwiseIcon from 'phosphor-svelte/lib/ArrowsClockwise';
 import TrashIcon from 'phosphor-svelte/lib/Trash';
 import ArrowLeftIcon from 'phosphor-svelte/lib/ArrowLeft';
 import ArrowRightIcon from 'phosphor-svelte/lib/ArrowRight';
+import ArrowUpIcon from 'phosphor-svelte/lib/ArrowUp';
+import ArrowDownIcon from 'phosphor-svelte/lib/ArrowDown';
 import XCircleIcon from 'phosphor-svelte/lib/XCircle';
 import CheckIcon from 'phosphor-svelte/lib/Check';
 import XIcon from 'phosphor-svelte/lib/X';
@@ -317,6 +348,16 @@ export interface MountOptions {
   initialRelayMode?: ScheduleRelayMode | null;
   /** Reply / comment / Plate It context when replying through Monocomposer. */
   replyContext?: MonoReplyContext | null;
+  /** Specific recipe draft id to load on boot (`'__new__'` forces a blank recipe). */
+  initialRecipeDraftId?: string | null;
+  /** Pre-loaded recipe state from `/fork/[slug]` (edit or fork of an existing event). */
+  initialRecipeState?: RecipeEditorState | null;
+  /** Hide the top kind tabs and lock the composer to a single tab (e.g. `/fork/[slug]`). */
+  lockedTab?: MonoTab | null;
+  /** Called whenever the active recipe draft ID changes (so `/create` can sync `?draft=`). */
+  onRecipeDraftChange?: (draftId: string | null) => void;
+  /** Called after a recipe publishes or queues for retry. */
+  onRecipePublished?: (info: { naddr: string; title: string; queued: boolean }) => void;
   /** Called when a signed-out visitor presses Post so the modal can step aside for sign-in. */
   onRequestSignIn?: () => void;
 }
@@ -328,7 +369,7 @@ function throwIfAborted(signal?: AbortSignal): void {
   throw err;
 }
 
-const RECIPE_CATEGORY_CHIPS = ['Turkey', 'Roast', 'Pie', 'Squash', 'Potato', 'Bread', 'Soup'];
+const RECIPE_POPULAR_CATEGORIES = ['Dinner', 'Breakfast', 'Dessert', 'Pasta', 'Chicken', 'Soup', 'Baking', 'Vegetarian'];
 
 
 export async function mountMonoComposer(container: HTMLElement, opts: MountOptions = {}) {
@@ -1865,6 +1906,232 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
       padding: 0;
       cursor: pointer;
     }
+
+    /* ── Recipes multi-photo gallery, lists, categories & celebration ── */
+    .mono-rcp-gallery {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(140px, 1fr));
+      gap: 10px;
+      margin: 8px 0 6px;
+    }
+    .mono-rcp-photo {
+      position: relative;
+      border-radius: 10px;
+      overflow: hidden;
+      border: 1px solid var(--border, #333);
+      background: var(--bg-soft, #181818);
+      aspect-ratio: 4 / 3;
+    }
+    .mono-rcp-photo.is-cover {
+      border-color: var(--accent, #ec4700);
+      box-shadow: 0 0 0 1px var(--accent, #ec4700);
+    }
+    .mono-rcp-photo img {
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+      display: block;
+    }
+    .mono-rcp-photo-badge {
+      position: absolute;
+      top: 6px;
+      left: 6px;
+      padding: 2px 7px;
+      border-radius: 999px;
+      font-size: 11px;
+      font-weight: 700;
+      background: var(--accent, #ec4700);
+      color: #fff;
+    }
+    .mono-rcp-photo-bar {
+      position: absolute;
+      inset: auto 4px 4px 4px;
+      display: flex;
+      gap: 4px;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: flex-end;
+    }
+    .mono-rcp-photo-btn {
+      padding: 3px 6px;
+      border-radius: 6px;
+      border: 0;
+      background: rgba(0, 0, 0, 0.76);
+      color: #fff;
+      font: inherit;
+      font-size: 11px;
+      font-weight: 600;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      gap: 3px;
+    }
+    .mono-rcp-photo-btn:hover:not(:disabled) { background: rgba(0, 0, 0, 0.92); }
+    .mono-rcp-photo-btn.has-alt { background: rgba(23, 130, 74, 0.9); }
+    .mono-rcp-photo-rm {
+      position: absolute;
+      top: 5px;
+      right: 5px;
+      width: 22px;
+      height: 22px;
+      border-radius: 999px;
+      border: 0;
+      background: rgba(0, 0, 0, 0.76);
+      color: #fff;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      cursor: pointer;
+      padding: 0;
+    }
+    .mono-rcp-list {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      margin-top: 8px;
+    }
+    .mono-rcp-item {
+      display: flex;
+      gap: 6px;
+      align-items: center;
+    }
+    .mono-rcp-item-num {
+      color: var(--muted, #999);
+      font-size: 12px;
+      min-width: 22px;
+      text-align: right;
+      flex-shrink: 0;
+    }
+    .mono-rcp-item-input {
+      flex: 1;
+      min-width: 0;
+      padding: 6px 10px;
+      border-radius: 8px;
+      border: 1px solid var(--border, #333);
+      background: var(--bg, #111);
+      color: var(--text, #fff);
+      font: inherit;
+      font-size: 13px;
+    }
+    .mono-rcp-item-input:focus {
+      outline: none;
+      border-color: var(--accent, #ec4700);
+    }
+    .mono-rcp-cat-wrap {
+      position: relative;
+      margin: 10px 0;
+    }
+    .mono-rcp-cat-dropdown {
+      margin-top: 4px;
+      border: 1px solid var(--border, #333);
+      border-radius: 10px;
+      background: var(--bg-soft, #181818);
+      max-height: 200px;
+      overflow-y: auto;
+      padding: 4px;
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+    }
+    .mono-rcp-cat-opt {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      width: 100%;
+      text-align: left;
+      padding: 6px 10px;
+      border: 0;
+      border-radius: 7px;
+      background: transparent;
+      color: var(--text, #fff);
+      font: inherit;
+      font-size: 13px;
+      cursor: pointer;
+    }
+    .mono-rcp-cat-opt:hover {
+      background: var(--hover, rgba(255, 255, 255, 0.08));
+    }
+    .mono-rcp-extra-toggle {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      margin-top: 8px;
+      padding: 6px 10px;
+      border-radius: 8px;
+      border: 1px solid var(--border, #333);
+      background: transparent;
+      color: var(--muted, #999);
+      font: inherit;
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    .mono-rcp-extra-toggle:hover { color: var(--text, #fff); }
+    .mono-rcp-dup {
+      margin: 8px 0;
+      padding: 10px 12px;
+      border-radius: 10px;
+      border: 1px solid rgba(234, 179, 8, 0.45);
+      background: rgba(234, 179, 8, 0.1);
+      font-size: 13px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+    }
+    .mono-rcp-dup a {
+      color: var(--accent, #ec4700);
+      font-weight: 600;
+      text-decoration: underline;
+    }
+    .mono-rcp-published {
+      padding: 28px 18px;
+      text-align: center;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 12px;
+    }
+    .mono-rcp-published h2 {
+      margin: 0;
+      font-size: 20px;
+      font-weight: 700;
+    }
+    .mono-rcp-published p {
+      margin: 0;
+      font-size: 14px;
+      color: var(--muted, #999);
+    }
+    .mono-rcp-published-actions {
+      display: flex;
+      gap: 10px;
+      flex-wrap: wrap;
+      justify-content: center;
+      margin-top: 6px;
+    }
+    .mono-rcp-published-primary {
+      padding: 9px 18px;
+      border-radius: 999px;
+      border: 0;
+      background: var(--accent, #ec4700);
+      color: #fff;
+      font: inherit;
+      font-size: 14px;
+      font-weight: 600;
+      text-decoration: none;
+      cursor: pointer;
+    }
+    .mono-rcp-published-secondary {
+      padding: 9px 18px;
+      border-radius: 999px;
+      border: 1px solid var(--border, #333);
+      background: transparent;
+      color: var(--text, #fff);
+      font: inherit;
+      font-size: 14px;
+      font-weight: 600;
+      cursor: pointer;
+    }
   `;
   // Defaults (:root, now :scope) land on both .mono-root and .meme-overlay;
   // [data-theme="zapcooking"] on the page element and Memeify overlay
@@ -2008,7 +2275,9 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
         : currentTab === 'reads'
           ? 'Publish'
           : currentTab === 'recipes'
-            ? 'Review'
+            ? recipeForm.isFork
+              ? 'Publish recipe'
+              : 'Publish'
             : scheduledAt !== null
               ? rescheduling
                 ? 'Reschedule'
@@ -2057,11 +2326,15 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
   const subtabWrite = el<HTMLButtonElement>('subtab-write');
 
   const kindsEl = el('kinds');
-  const visibleTabs = isReplyMode
-    ? replyContext?.allowPoll === false
-      ? []
-      : MONO_TABS.filter((t) => t.id === 'notes' || t.id === 'polls')
-    : MONO_TABS;
+  const lockedTab = opts.lockedTab ?? null;
+  if (lockedTab) currentTab = lockedTab;
+  const visibleTabs = lockedTab
+    ? []
+    : isReplyMode
+      ? replyContext?.allowPoll === false
+        ? []
+        : MONO_TABS.filter((t) => t.id === 'notes' || t.id === 'polls')
+      : MONO_TABS;
   if (visibleTabs.length === 0) {
     kindsEl.hidden = true;
   } else {
@@ -2081,7 +2354,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
   draftsCountEl.className = 'mono-drafts-count';
   draftsCountEl.setAttribute('aria-hidden', 'true');
 
-  // ── state ─────────────────────────────────────────────────────
+  // ── state ────────────────────────────────────────────────────
   let pollDraft: unknown = null;
   let showPreview = false;
   let draftTimer: ReturnType<typeof setTimeout> | null = null;
@@ -2090,10 +2363,43 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
   // rewritten in place (replaceMedia).
   const media: DraftMedia[] = [];
   let uploadsInFlight = 0; // files on their way up; Post waits for them
-  const recipeForm: {
-    name: string; cover: string; summary: string; prep: string; cook: string; servings: string;
-    ingredients: string[]; directions: string[]; notes: string; categories: string[]; source: string;
-  } = { name: '', cover: '', summary: '', prep: '', cook: '', servings: '', ingredients: [], directions: [], notes: '', categories: [], source: '' };
+  let recipeForm: RecipeEditorState = createEmptyRecipeState();
+  let recipeDuplicateHref: string | null = null;
+  let recipePublished: { naddr: string; title: string } | null = null;
+  let recipeQueued: { draftId: string; naddr: string; title: string } | null = null;
+  let recipeExtrasOpen = false;
+
+  function loadRecipeState(next: RecipeEditorState) {
+    recipeForm = {
+      ...next,
+      images: [...next.images].slice(0, MAX_RECIPE_IMAGES),
+      imageAlts: { ...next.imageAlts },
+      tags: next.tags.map((t) => ({ ...t })),
+      ingredients: [...next.ingredients],
+      directions: [...next.directions]
+    };
+    recipeDuplicateHref = null;
+    recipePublished = null;
+    recipeQueued = null;
+    recipeExtrasOpen = Boolean(recipeForm.additionalMarkdown.trim() || recipeForm.sourceUrl.trim());
+    opts.onRecipeDraftChange?.(recipeForm.draftId);
+  }
+
+  function loadRecipeDraftById(draftId: string | null): boolean {
+    if (!draftId) {
+      loadRecipeState(createEmptyRecipeState());
+      return true;
+    }
+    initializeRecipeDraftStore();
+    const found = getRecipeDraftWithSyncState(draftId);
+    if (!found) {
+      loadRecipeState(createEmptyRecipeState());
+      return false;
+    }
+    loadRecipeState(recipeStateFromDraft(found, me()));
+    return true;
+  }
+
   const initialEmptyArticle = createEmptyArticleDraft();
   const articleForm: {
     id: string;
@@ -2168,12 +2474,12 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
     return custom || generateArticleIdentifier(articleForm.title);
   }
 
-  // ── drafts ────────────────────────────────────────────────────
+  // ── drafts ───────────────────────────────────────────────────
   // Notes and polls: composerDrafts.ts — one id per draft for its whole
   // life, kept on the device as you type, pushed to the account's draft
   // relays when the composer closes (only what changed), caught up when it
-  // opens, and on Sync now. Reads use articleDraftStore (localStorage +
-  // NIP-37 encrypted sync). Recipes keep one draft on the device until PR 5.
+  // opens, and on Sync now. Reads use articleDraftStore and Recipes use
+  // $lib/draftStore (both localStorage + NIP-37 encrypted relay sync).
   const me = () => (deps.activePubkey() as string) || '';
   // Capture the account that mounted this composer so saves, deletes, and
   // migrations never cross accounts if the active pubkey changes before teardown.
@@ -2208,9 +2514,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
     };
   }
 
-  const recipeHasContent = () =>
-    !!(recipeForm.name.trim() || recipeForm.cover || recipeForm.summary.trim() || recipeForm.ingredients.length ||
-      recipeForm.directions.length || recipeForm.notes.trim());
+  const recipeHasContent = () => recipeStateHasContent(recipeForm);
   const articleHasContent = () =>
     !!(
       articleForm.title.trim() ||
@@ -2257,6 +2561,37 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
     }
   }
 
+  function saveRecipeNow(syncToRelays = false): boolean {
+    // Forking/editing a live recipe from /fork/[slug] stays in-memory unless
+    // explicitly saved as a draft, so opening /fork never pollutes drafts.
+    if (recipeForm.isFork || recipePublished) return true;
+    if (!recipeHasContent() && !recipeForm.draftId) return true;
+    if (!me()) return false;
+    try {
+      const syncAvailable = syncToRelays && get(recipeDraftSyncState).syncAvailable;
+      const result = saveRecipeDraft(
+        recipeDraftInputFromState(recipeForm),
+        recipeForm.draftId || undefined,
+        syncAvailable
+      );
+      if (!result.draftId) {
+        if (result.deletedId) {
+          recipeForm.draftId = null;
+          recipeQueued = null;
+          opts.onRecipeDraftChange?.(null);
+        }
+        return true;
+      }
+      const changedId = recipeForm.draftId !== result.draftId;
+      recipeForm.draftId = result.draftId;
+      recipeForm.address = result.draft.address;
+      if (changedId) opts.onRecipeDraftChange?.(result.draftId);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
   function saveArticleNow(syncToRelays = false): boolean {
     if (get(draftOwner) !== mountOwner) return false;
     try {
@@ -2271,20 +2606,16 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
   }
 
   /** Write what is on screen to the device, now. Returns whether storage wrote. */
-  function saveNow(syncArticleToRelays = false): boolean {
+  function saveNow(syncRemote = false): boolean {
     if (draftTimer) {
       clearTimeout(draftTimer);
       draftTimer = null;
     }
     const ok =
       currentTab === 'recipes'
-        ? recipeHasContent()
-          ? writeLocal(RECIPE_DRAFT_KEY, recipeForm)
-          : tabDirty
-            ? writeLocal(RECIPE_DRAFT_KEY, null)
-            : true
+        ? saveRecipeNow(syncRemote)
         : currentTab === 'reads'
-          ? saveArticleNow(syncArticleToRelays)
+          ? saveArticleNow(syncRemote)
           : saveEditor();
     if (!destroyed) {
       if (ok) {
@@ -2498,11 +2829,10 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
     });
   }
 
-  function localRows(): { tab: MonoTab; label: string; snippet: string; at: number }[] {
-    const rows: { tab: MonoTab; label: string; snippet: string; at: number }[] = [];
-    const recipe = readLocal<typeof recipeForm>(RECIPE_DRAFT_KEY);
-    if (recipe) rows.push({ tab: 'recipes', label: 'Recipe', snippet: recipe.name || recipe.summary || '', at: recipe.at });
-    return rows;
+  function recipeDraftsForMe(): RecipeDraft[] {
+    if (!me()) return [];
+    initializeRecipeDraftStore();
+    return [...get(recipeDraftsStore)].sort((a, b) => b.updatedAt - a.updatedAt);
   }
 
   function articleDraftsForMe(): ArticleDraft[] {
@@ -2513,7 +2843,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
   function paintDraftsCount() {
     const count =
       listDrafts(loadDrafts(mountOwner)).length +
-      localRows().length +
+      recipeDraftsForMe().length +
       replyDraftsForMe().length +
       articleDraftsForMe().length;
     draftsCountEl.textContent = count ? String(count) : '';
@@ -2532,8 +2862,16 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
     setPane(tab);
   }
 
-  /** A fresh note, poll, or article: the one on screen is kept. */
+  /** A fresh note, poll, recipe, or article: the one on screen is kept. */
   function startNewDraft() {
+    if (currentTab === 'recipes') {
+      if (recipeHasContent()) saveRecipeNow(true);
+      loadRecipeState(createEmptyRecipeState());
+      tabDirty = false;
+      setPane('recipes');
+      savedEl.replaceChildren();
+      return;
+    }
     if (currentTab === 'reads') {
       if (articleHasContent()) saveArticleNow(true);
       const fresh = createNewArticleDraft();
@@ -2603,7 +2941,13 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
     newBtn.append(
       ph(PlusIcon, 16),
       document.createTextNode(
-        currentTab === 'reads' ? 'New article' : currentTab === 'polls' ? 'New poll' : 'New note'
+        currentTab === 'recipes'
+          ? 'New recipe'
+          : currentTab === 'reads'
+            ? 'New article'
+            : currentTab === 'polls'
+              ? 'New poll'
+              : 'New note'
       )
     );
     newBtn.addEventListener('click', () => {
@@ -2617,10 +2961,17 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
     syncBtn.disabled = !mountOwner;
     syncBtn.title = mountOwner ? 'Send changed drafts to your relays and read theirs' : 'Sign in to sync drafts';
     syncBtn.addEventListener('click', async () => {
-      if (tabDirty || draftTimer) saveNow(currentTab === 'reads' && me() === mountOwner);
+      if (tabDirty || draftTimer) {
+        saveNow((currentTab === 'reads' || currentTab === 'recipes') && me() === mountOwner);
+      }
       syncBtn.disabled = true;
       syncStatus.textContent = 'Syncing…';
-      const report = await syncDrafts();
+      const [report] = await Promise.all([
+        syncDrafts(),
+        syncRecipeDrafts().catch(() => {})
+      ]);
+      paintDraftsCount();
+      if (page.querySelector('.compose-drafts-pane')) paintDraftsPane();
       syncStatus.textContent = report.failed
         ? 'Some drafts could not reach your relays.'
         : 'Up to date with your relays.';
@@ -2633,10 +2984,10 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
     pane.append(head, syncStatus);
 
     const notes = listDrafts(loadDrafts(mountOwner));
-    const locals = localRows();
+    const recipes = recipeDraftsForMe();
     const replies = replyDraftsForMe();
     const articles = articleDraftsForMe();
-    if (!notes.length && !locals.length && !replies.length && !articles.length) {
+    if (!notes.length && !recipes.length && !replies.length && !articles.length) {
       const empty = document.createElement('p');
       empty.className = 'mono-drafts-empty';
       empty.textContent = 'No saved drafts yet. What you write is saved as you go.';
@@ -2774,6 +3125,50 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
       );
     };
 
+    const addRecipeRow = (r: RecipeDraft) => {
+      const withSync = getRecipeDraftWithSyncState(r.id);
+      const synced = signedIn && withSync?.syncStatus === 'synced';
+      const state: 'synced' | 'pending' | 'device' = !signedIn
+        ? 'device'
+        : synced
+          ? 'synced'
+          : withSync?.syncStatus === 'syncing'
+            ? 'pending'
+            : 'device';
+      const snippet =
+        r.title.trim() ||
+        r.summary.trim() ||
+        r.ingredients[0] ||
+        'Untitled recipe';
+      row(
+        'Recipe',
+        snippet,
+        r.updatedAt,
+        state,
+        `recipe:${r.id}`,
+        () => {
+          if (currentTab === 'recipes' && recipeForm.draftId !== r.id && recipeHasContent()) {
+            saveRecipeNow(false);
+          }
+          loadRecipeState(recipeStateFromDraft(r, me()));
+          tabDirty = false;
+          setPane('recipes');
+          closeDraftsPane();
+        },
+        () => {
+          deleteRecipeDraft(r.id);
+          if (recipeForm.draftId === r.id) {
+            loadRecipeState(createEmptyRecipeState());
+            if (currentTab === 'recipes') setPane('recipes');
+          }
+          paintDraftsCount();
+          if (page.querySelector('.compose-drafts-pane')) paintDraftsPane();
+        },
+        currentTab === 'recipes' && recipeForm.draftId === r.id,
+        synced
+      );
+    };
+
     const addArticleRow = (a: ArticleDraft) => {
       const wc = getWordCount(a.content || '');
       const snippet =
@@ -2815,12 +3210,19 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
       );
     };
 
+    const browserRecipes = recipes.filter(
+      (r) => !signedIn || getRecipeDraftWithSyncState(r.id)?.syncStatus !== 'synced'
+    );
+    const relayRecipes = signedIn
+      ? recipes.filter((r) => getRecipeDraftWithSyncState(r.id)?.syncStatus === 'synced')
+      : [];
     const browserArticles = articles.filter((a) => !signedIn || !!a.localOnly);
     const relayArticles = signedIn ? articles.filter((a) => !a.localOnly) : [];
 
-    if (browserNotes.length || replies.length || browserArticles.length || locals.length) {
+    if (browserNotes.length || browserRecipes.length || browserArticles.length || replies.length) {
       addHeading('In this browser');
       for (const d of browserNotes) addNoteRow(d);
+      for (const r of browserRecipes) addRecipeRow(r);
       for (const a of browserArticles) addArticleRow(a);
       for (const r of replies) {
         row(
@@ -2848,33 +3250,11 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
           isReplyMode && r.targetId === replyDraftKey
         );
       }
-      for (const l of locals) {
-        row(
-          l.label,
-          l.snippet,
-          l.at,
-          'device',
-          `local:${l.tab}`,
-          () => {
-            if (l.tab === 'recipes') {
-              const saved = readLocal<typeof recipeForm>(RECIPE_DRAFT_KEY);
-              if (saved) Object.assign(recipeForm, saved);
-            }
-            setPane(l.tab);
-            closeDraftsPane();
-          },
-          () => {
-            writeLocal(RECIPE_DRAFT_KEY, null);
-            paintDraftsCount();
-            paintDraftsPane();
-          },
-          false
-        );
-      }
     }
-    if (relayNotes.length || relayArticles.length) {
+    if (relayNotes.length || relayRecipes.length || relayArticles.length) {
       addHeading('On your relays');
       for (const d of relayNotes) addNoteRow(d);
+      for (const r of relayRecipes) addRecipeRow(r);
       for (const a of relayArticles) addArticleRow(a);
     }
     pane.append(list, backButton());
@@ -2963,8 +3343,65 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
       return;
     }
     migrateLegacyDraft();
-    const recipe = readLocal<typeof recipeForm>(RECIPE_DRAFT_KEY);
-    if (recipe) Object.assign(recipeForm, recipe);
+    initializeRecipeDraftStore();
+    // One-time migration from prototype RECIPE_DRAFT_KEY into $lib/draftStore.
+    const legacyRecipe = readLocal<{
+      name?: string;
+      cover?: string;
+      summary?: string;
+      prep?: string;
+      cook?: string;
+      servings?: string;
+      ingredients?: string[];
+      directions?: string[];
+      notes?: string;
+      categories?: string[];
+      source?: string;
+    }>(RECIPE_DRAFT_KEY);
+    if (
+      legacyRecipe &&
+      (legacyRecipe.name ||
+        legacyRecipe.cover ||
+        legacyRecipe.summary ||
+        legacyRecipe.ingredients?.length ||
+        legacyRecipe.directions?.length)
+    ) {
+      if (me()) {
+        saveRecipeDraft(
+          {
+            title: legacyRecipe.name || '',
+            images: legacyRecipe.cover ? [legacyRecipe.cover] : [],
+            imageAlts: {},
+            tags: (legacyRecipe.categories || [])
+              .map((t) => normalizeRecipeTag(t))
+              .filter((t): t is { title: string; emoji?: string } => !!t),
+            summary: legacyRecipe.summary || '',
+            chefsnotes: legacyRecipe.notes || '',
+            preptime: legacyRecipe.prep || '',
+            cooktime: legacyRecipe.cook || '',
+            servings: legacyRecipe.servings || '',
+            ingredients: Array.isArray(legacyRecipe.ingredients) ? legacyRecipe.ingredients : [],
+            directions: Array.isArray(legacyRecipe.directions) ? legacyRecipe.directions : [],
+            additionalMarkdown: '',
+            sourceUrl: legacyRecipe.source || undefined
+          },
+          undefined,
+          false
+        );
+        writeLocal(RECIPE_DRAFT_KEY, null);
+      }
+    }
+    if (opts.initialRecipeState) {
+      loadRecipeState(opts.initialRecipeState);
+    } else if (opts.initialRecipeDraftId === '__new__') {
+      loadRecipeState(createEmptyRecipeState());
+    } else if (opts.initialRecipeDraftId) {
+      loadRecipeDraftById(opts.initialRecipeDraftId);
+    } else {
+      const latestRecipe = recipeDraftsForMe()[0];
+      if (latestRecipe) loadRecipeState(recipeStateFromDraft(latestRecipe, me()));
+      else loadRecipeState(createEmptyRecipeState());
+    }
     // One-time migration from prototype ARTICLE_DRAFT_KEY into articleDraftStore.
     const legacyArticle = readLocal<{ title?: string; cover?: string; summary?: string; topics?: string[]; body?: string; at?: number }>(ARTICLE_DRAFT_KEY);
     if (
@@ -3169,6 +3606,65 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
     } finally {
       observer.disconnect();
       if (suspended) opts.onModalSuspend?.(false);
+    }
+  }
+
+  /** Open Memeify for a hosted image URL (used by Recipe gallery photos) and
+   *  rehost the rendered image when the user applies edits. */
+  async function openMemeifyForUrl(url: string, onReplaced: (newUrl: string) => void) {
+    if (!url || !SidecarMemeify) return;
+    const pubkey = me();
+    if (!pubkey) {
+      showToast('error', 'Sign in to edit images with Memeify.');
+      return;
+    }
+    let fetchedRemote: Awaited<ReturnType<typeof fetchRemoteImageForMemeify>>;
+    try {
+      fetchedRemote = await fetchRemoteImageForMemeify(url);
+    } catch (e) {
+      showToast('error', (e as Error)?.message || 'Could not load this image for editing.');
+      return;
+    }
+
+    const stampOverlay = (node: Node) => {
+      if (node instanceof HTMLElement && node.classList.contains('meme-overlay')) {
+        node.setAttribute('data-theme', 'zapcooking');
+      }
+    };
+    const observer = new MutationObserver((mutations) => {
+      for (const mut of mutations) mut.addedNodes.forEach(stampOverlay);
+    });
+    observer.observe(document.body, { childList: true });
+    opts.onModalSuspend?.(true);
+    try {
+      await SidecarMemeify.open({
+        blob: fetchedRemote.blob,
+        mime: fetchedRemote.mime,
+        name: fetchedRemote.name,
+        meme: null,
+        onApply: async (rendered: unknown) => {
+          const r = rendered as { blob: Blob; mime?: string; name?: string };
+          const renderedMime = r.mime || r.blob.type || fetchedRemote.mime;
+          const renderedFile = new File([r.blob], r.name || fetchedRemote.name, {
+            type: renderedMime
+          });
+          uploadsInFlight++;
+          refreshPostState();
+          try {
+            const info: Record<string, unknown> = {};
+            const uploadedUrl = await composer.uploadMedia(renderedFile, pubkey, { info });
+            onReplaced(uploadedUrl);
+          } finally {
+            uploadsInFlight = Math.max(0, uploadsInFlight - 1);
+            refreshPostState();
+          }
+        }
+      });
+    } catch (e) {
+      showToast('error', (e as Error)?.message || 'Could not decode the image.');
+    } finally {
+      observer.disconnect();
+      opts.onModalSuspend?.(false);
     }
   }
 
@@ -4140,14 +4636,30 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
     replySlot.appendChild(wrap);
   }
 
+  function recipeMissingFields(): string[] {
+    return getMissingFields({
+      title: recipeForm.title,
+      tags: recipeForm.tags,
+      ingredients: recipeForm.ingredients,
+      directions: recipeForm.directions,
+      images: recipeForm.images
+    });
+  }
+
   function postValidation(): string | null {
+    if (currentTab === 'recipes') {
+      const missing = recipeMissingFields();
+      if (missing.length) return `Still needed: ${missing.join(', ')}.`;
+      const md = buildRecipeMarkdown(recipeForm);
+      const valid = validateMarkdownTemplate(md);
+      if (typeof valid === 'string') return valid;
+      return null;
+    }
     if (currentTab === 'reads') {
       if (!articleForm.title.trim()) return 'Add a title before publishing.';
       if (getWordCount(articleForm.body) < 50) return 'Articles must be at least 50 words.';
       return null;
     }
-    if (currentTab !== 'notes' && currentTab !== 'polls')
-      return 'Recipes publish lands in the next step.';
     if (isReplyMode && replyMissingImage())
       return replyContext?.requireImageMessage || 'Add a photo to post.';
     if (currentTab === 'polls' && (!editorApi.getText().trim() || !pollDraftIsValid(pollDraft as PollDraft | null)))
@@ -4359,6 +4871,132 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
     }
   }
 
+  async function publishRecipeNow() {
+    const problem = postValidation();
+    if (problem) {
+      errEl.textContent = problem;
+      return;
+    }
+    const pubkey = me();
+    const ndkInstance = get(ndk);
+    if (live && !dryRunRequested() && (!ndkInstance || !ndkInstance.signer || !pubkey)) {
+      errEl.textContent = 'Please sign in to publish.';
+      return;
+    }
+
+    posting = true;
+    postLabel.textContent = 'Publishing\u2026';
+    recipeDuplicateHref = null;
+    refreshPostState();
+    errEl.textContent = '';
+
+    const opId = addPendingOp('Publishing recipe\u2026');
+    try {
+      const md = buildRecipeMarkdown(recipeForm);
+      const valid = validateMarkdownTemplate(md);
+      if (typeof valid === 'string') {
+        errEl.textContent = `Error: ${valid}`;
+        return;
+      }
+
+      const place = recipeAddress(
+        recipeForm.address,
+        pubkey || '0'.repeat(64),
+        recipeForm.title,
+        recipeForm.draftId || ''
+      );
+      recipeForm.address = place.address;
+
+      // Exact-source duplicate check for non-fork recipes with a source URL
+      if (!recipeForm.isFork && recipeForm.sourceUrl.trim() && ndkInstance && pubkey && live && !dryRunRequested()) {
+        const dup = await findSourceDuplicate(ndkInstance, pubkey, recipeForm.sourceUrl, place.identifier);
+        if (dup) {
+          recipeDuplicateHref = dup;
+          errEl.textContent = 'You already published a recipe from this source URL.';
+          if (!showPreview) paintPane('recipes', false);
+          return;
+        }
+      }
+
+      const tags = buildRecipeEventTags(recipeForm, place.identifier);
+
+      if (!live || dryRunRequested()) {
+        console.info('[monocomposer dry-run recipe]', { kind: 30023, content: md, tags });
+        showToast('success', 'Dry run: would publish recipe');
+        errEl.textContent = 'Dry run: would publish recipe.';
+        return;
+      }
+
+      const event = new NDKEvent(ndkInstance!);
+      event.kind = 30023;
+      event.content = md;
+      event.tags = tags;
+      addClientTagToEvent(event);
+
+      // Persist draft right before publishing (for non-fork) so publishQueue can clean it up on retry success.
+      let draftRef: { id: string; updatedAt: number } | undefined;
+      if (!recipeForm.isFork) {
+        const saved = saveRecipeDraft(
+          recipeDraftInputFromState(recipeForm),
+          recipeForm.draftId || undefined,
+          false
+        );
+        if (saved.draftId) {
+          recipeForm.draftId = saved.draftId;
+          recipeForm.address = saved.draft.address;
+          draftRef = { id: saved.draftId, updatedAt: saved.draft.updatedAt };
+          opts.onRecipeDraftChange?.(saved.draftId);
+        }
+      }
+
+      const publishResult = await publishQueue.publishWithRetry(event, 'all', draftRef);
+      const naddr = nip19.naddrEncode({
+        identifier: place.identifier,
+        pubkey: event.pubkey || pubkey,
+        kind: 30023
+      });
+
+      if (publishResult.success) {
+        if (draftRef) deletePublishedRecipeDraft(draftRef);
+        recipePublished = { naddr, title: recipeForm.title.trim() || 'Untitled recipe' };
+        recipeQueued = null;
+        tabDirty = false;
+        closedByPost = true;
+        showToast('success', 'Recipe published!');
+        opts.onRecipePublished?.({ naddr, title: recipePublished.title, queued: false });
+        if (showPreview) showPreview = false;
+        paintPane('recipes', false);
+      } else if (publishResult.queued) {
+        if (draftRef) {
+          recipeQueued = {
+            draftId: draftRef.id,
+            naddr,
+            title: recipeForm.title.trim() || 'Untitled recipe'
+          };
+        }
+        errEl.textContent =
+          "Relays were slow to respond \u2014 we'll keep trying in the background and your draft is safe.";
+        showToast('info', 'Recipe queued for background publishing');
+        opts.onRecipePublished?.({ naddr, title: recipeForm.title.trim() || 'Untitled recipe', queued: true });
+      } else {
+        errEl.textContent = publishResult.error || 'Failed to publish recipe. Please try again.';
+      }
+    } catch (e) {
+      errEl.textContent =
+        e instanceof Error
+          ? e.message
+          : typeof e === 'string'
+            ? e
+            : 'Failed to publish recipe. Please check your connection and try again.';
+    } finally {
+      removePendingOp(opId);
+      posting = false;
+      postLabel.textContent = postLabelText();
+      refreshPostState();
+      paintDraftsCount();
+    }
+  }
+
   async function onPost() {
     if (destroyed || posting || checkingPost) return;
     if (uploadsInFlight > 0) {
@@ -4379,6 +5017,10 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
       } else {
         errEl.textContent = 'Please sign in to post.';
       }
+      return;
+    }
+    if (currentTab === 'recipes') {
+      void publishRecipeNow();
       return;
     }
     if (currentTab === 'reads') {
@@ -6437,114 +7079,745 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
 
   function buildRecipePane(): HTMLElement {
     const pane = document.createElement('div');
+
+    if (recipePublished) {
+      const done = document.createElement('div');
+      done.className = 'mono-rcp-published';
+      const h2 = document.createElement('h2');
+      h2.textContent = 'Recipe published!';
+      const p = document.createElement('p');
+      p.textContent = `"${recipePublished.title}" is now live on Nostr.`;
+      const actions = document.createElement('div');
+      actions.className = 'mono-rcp-published-actions';
+      const viewLink = document.createElement('a');
+      viewLink.className = 'mono-rcp-published-primary';
+      viewLink.href = `/recipe/${recipePublished.naddr}`;
+      viewLink.textContent = 'View recipe';
+      viewLink.addEventListener('click', (e) => {
+        e.preventDefault();
+        const target = `/recipe/${recipePublished!.naddr}`;
+        opts.onClose?.();
+        void goto(target);
+      });
+      const anotherBtn = document.createElement('button');
+      anotherBtn.type = 'button';
+      anotherBtn.className = 'mono-rcp-published-secondary';
+      anotherBtn.textContent = 'Write another recipe';
+      anotherBtn.addEventListener('click', () => {
+        closedByPost = false;
+        loadRecipeState(createEmptyRecipeState());
+        tabDirty = false;
+        paintPane('recipes', false);
+      });
+      actions.append(viewLink, anotherBtn);
+      done.append(h2, p, actions);
+      pane.appendChild(done);
+      return pane;
+    }
+
+    if (recipeDuplicateHref) {
+      const dup = document.createElement('div');
+      dup.className = 'mono-rcp-dup';
+      dup.setAttribute('role', 'alert');
+      dup.append(document.createTextNode('You already published a recipe from this source URL: '));
+      const a = document.createElement('a');
+      a.href = recipeDuplicateHref;
+      a.textContent = 'View existing recipe';
+      a.addEventListener('click', (e) => {
+        e.preventDefault();
+        const href = recipeDuplicateHref!;
+        opts.onClose?.();
+        void goto(href);
+      });
+      dup.appendChild(a);
+      pane.appendChild(dup);
+    }
+
+    const touchRecipe = () => {
+      draftSaveSoon();
+      paintNeed();
+      refreshPostState();
+    };
+
+    // ── Title ────────────────────────────────────────────────────
     const title = document.createElement('input');
     title.type = 'text';
     title.className = 'mono-lf-title';
     title.placeholder = 'Recipe name';
     title.setAttribute('aria-label', 'Recipe name');
-    title.value = recipeForm.name;
+    title.value = recipeForm.title;
     title.addEventListener('input', () => {
-      recipeForm.name = title.value;
-      draftSaveSoon();
-      paintNeed();
+      recipeForm.title = title.value;
+      touchRecipe();
     });
     pane.appendChild(title);
-    pane.appendChild(coverPicker({
-      kind: 'photo',
-      getUrl: () => recipeForm.cover,
-      setUrl: (url) => { recipeForm.cover = url; }
-    }));
-    pane.appendChild(field('Summary', areaInput('What makes this one worth making', recipeForm.summary, (v) => (recipeForm.summary = v))));
+
+    // ── Multi-photo gallery (up to MAX_RECIPE_IMAGES = 10) ───────
+    const photoWrap = document.createElement('div');
+    photoWrap.className = 'mono-cover-wrap';
+    const galleryEl = document.createElement('div');
+    galleryEl.className = 'mono-rcp-gallery';
+    const altBox = document.createElement('div');
+    altBox.className = 'mono-cover-alt';
+    altBox.hidden = true;
+    const dropBtn = document.createElement('button');
+    dropBtn.type = 'button';
+    dropBtn.className = 'mono-cover-drop';
+    const dropLabel = document.createElement('span');
+    dropLabel.className = 'mono-cover-drop-label';
+    const dropStrong = document.createElement('strong');
+    const dropSub = document.createElement('span');
+    dropLabel.append(dropStrong, dropSub);
+    dropBtn.append(ph(ImageIcon, 22), dropLabel);
+
+    const urlToggle = document.createElement('button');
+    urlToggle.type = 'button';
+    urlToggle.className = 'mono-cover-url-toggle';
+    urlToggle.textContent = 'Or paste an image URL';
+
+    const urlRow = document.createElement('div');
+    urlRow.className = 'mono-cover-url-row';
+    urlRow.hidden = true;
+    const urlInput = document.createElement('input');
+    urlInput.type = 'url';
+    urlInput.placeholder = 'https://…';
+    urlInput.setAttribute('aria-label', 'Recipe photo URL');
+    const urlAdd = document.createElement('button');
+    urlAdd.type = 'button';
+    urlAdd.className = 'tool-btn';
+    urlAdd.textContent = 'Add';
+    urlRow.append(urlInput, urlAdd);
+
+    const photoErr = document.createElement('p');
+    photoErr.className = 'mono-cover-err';
+    photoErr.setAttribute('role', 'status');
+
+    const fileInput = document.createElement('input');
+    fileInput.type = 'file';
+    fileInput.accept = 'image/*';
+    fileInput.multiple = true;
+    fileInput.hidden = true;
+
+    let activeAltUrl: string | null = null;
+    let photoBusy = 0;
+
+    const paintAltBox = () => {
+      altBox.replaceChildren();
+      if (!activeAltUrl || !recipeForm.images.includes(activeAltUrl)) {
+        activeAltUrl = null;
+        altBox.hidden = true;
+        return;
+      }
+      const targetUrl = activeAltUrl;
+      altBox.hidden = false;
+      const altInput = document.createElement('input');
+      altInput.type = 'text';
+      altInput.placeholder = 'Describe this photo for screen readers';
+      altInput.maxLength = 400;
+      altInput.value = recipeForm.imageAlts[targetUrl] || '';
+      altInput.setAttribute('aria-label', 'Photo alt text');
+      altInput.addEventListener('input', () => {
+        const v = altInput.value.trim();
+        if (v) recipeForm.imageAlts[targetUrl] = v;
+        else delete recipeForm.imageAlts[targetUrl];
+        draftSaveSoon();
+        paintGallery();
+      });
+      const aiBtn = document.createElement('button');
+      aiBtn.type = 'button';
+      aiBtn.className = 'tool-btn mono-icon-btn';
+      aiBtn.append(ph(SparkleIcon, 14), document.createTextNode('Write with AI'));
+      aiBtn.addEventListener('click', async () => {
+        aiBtn.disabled = true;
+        photoErr.textContent = '';
+        const res = await generateAiAltText({ url: targetUrl, maxLength: 400 });
+        aiBtn.disabled = false;
+        if (!res.ok) {
+          photoErr.textContent = res.error;
+          return;
+        }
+        altInput.value = res.text;
+        recipeForm.imageAlts[targetUrl] = res.text;
+        draftSaveSoon();
+        paintGallery();
+      });
+      const doneBtn = document.createElement('button');
+      doneBtn.type = 'button';
+      doneBtn.className = 'tool-btn';
+      doneBtn.textContent = 'Done';
+      doneBtn.addEventListener('click', () => {
+        activeAltUrl = null;
+        paintAltBox();
+      });
+      altBox.append(altInput, aiBtn, doneBtn);
+    };
+
+    const paintGallery = () => {
+      galleryEl.replaceChildren();
+      galleryEl.hidden = recipeForm.images.length === 0;
+      recipeForm.images.forEach((url, idx) => {
+        const tile = document.createElement('div');
+        tile.className = 'mono-rcp-photo' + (idx === 0 ? ' is-cover' : '');
+        const img = document.createElement('img');
+        img.src = url;
+        img.alt = recipeForm.imageAlts[url] || recipeForm.title || `Recipe photo ${idx + 1}`;
+        tile.appendChild(img);
+
+        if (idx === 0) {
+          const badge = document.createElement('span');
+          badge.className = 'mono-rcp-photo-badge';
+          badge.textContent = 'Cover';
+          tile.appendChild(badge);
+        }
+
+        const rmBtn = document.createElement('button');
+        rmBtn.type = 'button';
+        rmBtn.className = 'mono-rcp-photo-rm';
+        rmBtn.title = 'Remove photo';
+        rmBtn.setAttribute('aria-label', 'Remove photo');
+        rmBtn.appendChild(ph(XIcon, 12));
+        rmBtn.addEventListener('click', () => {
+          recipeForm.images.splice(idx, 1);
+          delete recipeForm.imageAlts[url];
+          if (activeAltUrl === url) activeAltUrl = null;
+          touchRecipe();
+          paintGallery();
+          paintAltBox();
+        });
+        tile.appendChild(rmBtn);
+
+        const bar = document.createElement('div');
+        bar.className = 'mono-rcp-photo-bar';
+        if (idx > 0) {
+          const coverBtn = document.createElement('button');
+          coverBtn.type = 'button';
+          coverBtn.className = 'mono-rcp-photo-btn';
+          coverBtn.textContent = 'Cover';
+          coverBtn.title = 'Make cover photo';
+          coverBtn.addEventListener('click', () => {
+            const [picked] = recipeForm.images.splice(idx, 1);
+            recipeForm.images.unshift(picked);
+            touchRecipe();
+            paintGallery();
+          });
+          bar.appendChild(coverBtn);
+        }
+        const hasAlt = Boolean(recipeForm.imageAlts[url]?.trim());
+        const altBtn = document.createElement('button');
+        altBtn.type = 'button';
+        altBtn.className = 'mono-rcp-photo-btn' + (hasAlt ? ' has-alt' : '');
+        altBtn.textContent = hasAlt ? 'ALT \u2713' : '+ ALT';
+        altBtn.title = hasAlt ? 'Edit photo description' : 'Add photo description';
+        altBtn.addEventListener('click', () => {
+          activeAltUrl = activeAltUrl === url ? null : url;
+          paintAltBox();
+        });
+        bar.appendChild(altBtn);
+
+        if (SidecarMemeify) {
+          const memeBtn = document.createElement('button');
+          memeBtn.type = 'button';
+          memeBtn.className = 'mono-rcp-photo-btn';
+          memeBtn.textContent = 'Memeify';
+          memeBtn.title = 'Edit with Memeify';
+          memeBtn.addEventListener('click', () => {
+            void openMemeifyForUrl(url, (newUrl) => {
+              const curIdx = recipeForm.images.indexOf(url);
+              if (curIdx < 0) return;
+              const prevAlt = recipeForm.imageAlts[url];
+              recipeForm.images[curIdx] = newUrl;
+              if (prevAlt) {
+                recipeForm.imageAlts[newUrl] = prevAlt;
+                delete recipeForm.imageAlts[url];
+              }
+              if (activeAltUrl === url) activeAltUrl = newUrl;
+              touchRecipe();
+              paintGallery();
+              paintAltBox();
+            });
+          });
+          bar.appendChild(memeBtn);
+        }
+
+        tile.appendChild(bar);
+        galleryEl.appendChild(tile);
+      });
+
+      const atLimit = recipeForm.images.length >= MAX_RECIPE_IMAGES;
+      dropBtn.hidden = atLimit;
+      dropBtn.disabled = photoBusy > 0;
+      dropBtn.classList.toggle('is-uploading', photoBusy > 0);
+      dropStrong.textContent =
+        photoBusy > 0
+          ? 'Uploading photo\u2026'
+          : recipeForm.images.length === 0
+            ? 'Add a recipe photo'
+            : `Add another photo (${recipeForm.images.length}/${MAX_RECIPE_IMAGES})`;
+      dropSub.textContent =
+        photoBusy > 0
+          ? 'Sending to your media server'
+          : 'Click to upload or drop up to 10 images \u2014 first photo is the cover';
+      urlToggle.hidden = atLimit || photoBusy > 0;
+      if (atLimit) urlRow.hidden = true;
+    };
+
+    async function handleRecipeFiles(files: File[]) {
+      const pubkey = me();
+      if (!pubkey) {
+        photoErr.textContent = 'Sign in to upload photos.';
+        return;
+      }
+      const remaining = MAX_RECIPE_IMAGES - recipeForm.images.length;
+      if (remaining <= 0) return;
+      const toUpload = files.filter((f) => f.type.startsWith('image/')).slice(0, remaining);
+      if (!toUpload.length) {
+        photoErr.textContent = 'Please choose an image file.';
+        return;
+      }
+      photoErr.textContent = '';
+      for (const file of toUpload) {
+        photoBusy++;
+        uploadsInFlight++;
+        refreshPostState();
+        paintGallery();
+        try {
+          const info: Record<string, unknown> = {};
+          const url = await composer.uploadMedia(file, pubkey, { info });
+          if (recipeForm.images.length < MAX_RECIPE_IMAGES && !recipeForm.images.includes(url)) {
+            recipeForm.images.push(url);
+          }
+          touchRecipe();
+        } catch (e) {
+          photoErr.replaceChildren(...SidecarCore.uploadErrorParts(e));
+          showToast('error', (e as Error)?.message || 'Could not upload photo.');
+        } finally {
+          photoBusy = Math.max(0, photoBusy - 1);
+          uploadsInFlight = Math.max(0, uploadsInFlight - 1);
+          refreshPostState();
+          paintGallery();
+        }
+      }
+    }
+
+    dropBtn.addEventListener('click', () => fileInput.click());
+    dropBtn.addEventListener('dragover', (e) => {
+      if (!e.dataTransfer?.types?.includes('Files')) return;
+      e.preventDefault();
+      dropBtn.classList.add('drop-target');
+    });
+    dropBtn.addEventListener('dragleave', () => dropBtn.classList.remove('drop-target'));
+    dropBtn.addEventListener('drop', (e) => {
+      e.preventDefault();
+      dropBtn.classList.remove('drop-target');
+      const files = Array.from(e.dataTransfer?.files || []);
+      if (files.length) void handleRecipeFiles(files);
+    });
+    fileInput.addEventListener('change', () => {
+      const files = Array.from(fileInput.files || []);
+      fileInput.value = '';
+      if (files.length) void handleRecipeFiles(files);
+    });
+    urlToggle.addEventListener('click', () => {
+      urlRow.hidden = !urlRow.hidden;
+      if (!urlRow.hidden) urlInput.focus();
+    });
+    const commitPhotoUrl = () => {
+      const raw = urlInput.value.trim();
+      if (!raw) return;
+      if (!/^https?:\/\/\S+$/i.test(raw)) {
+        photoErr.textContent = 'Enter a valid http:// or https:// image URL.';
+        return;
+      }
+      if (recipeForm.images.length >= MAX_RECIPE_IMAGES) {
+        photoErr.textContent = `Maximum ${MAX_RECIPE_IMAGES} photos per recipe.`;
+        return;
+      }
+      photoErr.textContent = '';
+      if (!recipeForm.images.includes(raw)) {
+        recipeForm.images.push(raw);
+      }
+      urlInput.value = '';
+      urlRow.hidden = true;
+      touchRecipe();
+      paintGallery();
+    };
+    urlAdd.addEventListener('click', commitPhotoUrl);
+    urlInput.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        commitPhotoUrl();
+      }
+    });
+
+    paintGallery();
+    photoWrap.append(galleryEl, altBox, dropBtn, urlToggle, urlRow, photoErr, fileInput);
+    pane.appendChild(photoWrap);
+
+    // ── Summary & Times / Servings ───────────────────────────────
+    pane.appendChild(
+      field(
+        'Summary',
+        areaInput('What makes this one worth making', recipeForm.summary, (v) => {
+          recipeForm.summary = v;
+        })
+      )
+    );
     const times = document.createElement('div');
     times.style.cssText = 'display:flex;gap:10px';
     times.append(
-      field('Prep time', textInput('20 min', recipeForm.prep, (v) => (recipeForm.prep = v))),
-      field('Cook time', textInput('1 hr', recipeForm.cook, (v) => (recipeForm.cook = v))),
+      field('Prep time', textInput('20 min', recipeForm.preptime, (v) => (recipeForm.preptime = v))),
+      field('Cook time', textInput('1 hr', recipeForm.cooktime, (v) => (recipeForm.cooktime = v))),
       field('Servings', textInput('6', recipeForm.servings, (v) => (recipeForm.servings = v)))
     );
     times.querySelectorAll(':scope > div').forEach((d) => ((d as HTMLElement).style.flex = '1'));
     pane.appendChild(times);
+
+    // ── Structured Ingredients & Directions builders ─────────────
     const listField = (
-      labelText: string, placeholder: string, items: string[],
-      set: (v: string[]) => void, itemHint: string
+      labelText: string,
+      placeholder: string,
+      items: string[],
+      set: (v: string[]) => void
     ) => {
       const wrap = document.createElement('div');
       wrap.style.cssText = 'margin:10px 0';
       const row = document.createElement('div');
       row.style.cssText = 'display:flex;gap:8px';
       const input = textInput(placeholder, '', () => {});
-      const add = iconButton(PlusIcon, 'Add');
-      add.addEventListener('click', () => {
+      const commitInput = () => {
         const v = input.value.trim();
         if (!v) return;
-        items.push(v);
+        const lines = splitPastedLines(v);
+        items.push(...(lines.length ? lines : [v]));
         set(items);
         input.value = '';
         paintItems();
-        draftSaveSoon();
-        paintNeed();
+        touchRecipe();
+      };
+      input.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter') {
+          e.preventDefault();
+          commitInput();
+        }
       });
+      input.addEventListener('paste', (e) => {
+        const text = e.clipboardData?.getData('text/plain') || '';
+        if (!text.includes('\n')) return;
+        const lines = splitPastedLines(text);
+        if (lines.length <= 1) return;
+        e.preventDefault();
+        items.push(...lines);
+        set(items);
+        paintItems();
+        touchRecipe();
+      });
+      const add = iconButton(PlusIcon, `Add ${labelText.toLowerCase()}`);
+      add.addEventListener('click', commitInput);
       row.append(input, add);
+
       const listEl = document.createElement('div');
+      listEl.className = 'mono-rcp-list';
       const paintItems = () => {
-        listEl.innerHTML = '';
+        listEl.replaceChildren();
         items.forEach((item, i) => {
           const line = document.createElement('div');
-          line.style.cssText = 'display:flex;gap:8px;align-items:center;padding:3px 0;font-size:13px';
+          line.className = 'mono-rcp-item';
           const num = document.createElement('span');
-          num.textContent = labelText === 'Ingredients' ? `${i + 1}.` : `${i + 1}.`;
-          num.style.cssText = 'color:var(--muted,#999);min-width:20px';
-          const body = document.createElement('span');
-          body.style.cssText = 'flex:1';
-          body.textContent = item;
+          num.className = 'mono-rcp-item-num';
+          num.textContent = `${i + 1}.`;
+          const editInput = document.createElement('input');
+          editInput.type = 'text';
+          editInput.className = 'mono-rcp-item-input';
+          editInput.value = item;
+          editInput.setAttribute('aria-label', `${labelText} item ${i + 1}`);
+          editInput.addEventListener('input', () => {
+            items[i] = editInput.value;
+            set(items);
+            touchRecipe();
+          });
+          const upBtn = iconButton(ArrowUpIcon, 'Move up');
+          upBtn.disabled = i === 0;
+          upBtn.addEventListener('click', () => {
+            if (i === 0) return;
+            [items[i - 1], items[i]] = [items[i], items[i - 1]];
+            set(items);
+            paintItems();
+            touchRecipe();
+          });
+          const downBtn = iconButton(ArrowDownIcon, 'Move down');
+          downBtn.disabled = i === items.length - 1;
+          downBtn.addEventListener('click', () => {
+            if (i >= items.length - 1) return;
+            [items[i], items[i + 1]] = [items[i + 1], items[i]];
+            set(items);
+            paintItems();
+            touchRecipe();
+          });
           const x = iconButton(XIcon, 'Remove');
           x.addEventListener('click', () => {
             items.splice(i, 1);
             set(items);
             paintItems();
-            draftSaveSoon();
-            paintNeed();
+            touchRecipe();
           });
-          line.append(num, body, x);
+          line.append(num, editInput, upBtn, downBtn, x);
           listEl.appendChild(line);
         });
       };
       paintItems();
       wrap.append(field(labelText, row), listEl);
-      void itemHint;
       return wrap;
     };
-    pane.appendChild(listField('Ingredients', '2 cups flour', recipeForm.ingredients, (v) => (recipeForm.ingredients = v), ''));
-    pane.appendChild(listField('Directions', 'Describe the next step', recipeForm.directions, (v) => (recipeForm.directions = v), ''));
-    pane.appendChild(field('Chef’s notes', areaInput('Tips, substitutions, the story behind it', recipeForm.notes, (v) => (recipeForm.notes = v), 4)));
+
+    pane.appendChild(
+      listField('Ingredients', '2 cups flour (paste a list to add multiple)', recipeForm.ingredients, (v) => {
+        recipeForm.ingredients = v;
+      })
+    );
+    pane.appendChild(
+      listField('Directions', 'Describe the next step (paste steps to add multiple)', recipeForm.directions, (v) => {
+        recipeForm.directions = v;
+      })
+    );
+
+    // ── Chef's notes ─────────────────────────────────────────────
+    pane.appendChild(
+      field(
+        'Chef\u2019s notes',
+        areaInput('Tips, substitutions, the story behind it', recipeForm.chefsnotes, (v) => {
+          recipeForm.chefsnotes = v;
+        }, 4)
+      )
+    );
+
+    // ── Searchable Categories picker (150+ recipeTags + custom) ──
     const catWrap = document.createElement('div');
+    catWrap.className = 'mono-rcp-cat-wrap';
     catWrap.style.cssText = 'margin:10px 0';
-    const catInput = textInput('Add a category', '', () => {});
+    const selectedBar = document.createElement('div');
+    selectedBar.className = 'mono-topic-bar';
+    const catInput = document.createElement('input');
+    catInput.type = 'text';
+    catInput.placeholder = 'Search categories or press Enter to add';
+    catInput.setAttribute('aria-label', 'Recipe categories');
+    const dropdown = document.createElement('div');
+    dropdown.className = 'mono-rcp-cat-dropdown';
+    dropdown.hidden = true;
+
+    const addTag = (raw: string | { title: string; emoji?: string }) => {
+      const normalized =
+        typeof raw === 'string' ? normalizeRecipeTag(raw) : normalizeRecipeTag(raw.title);
+      if (!normalized) return;
+      const key = normalized.title.toLowerCase();
+      if (!recipeForm.tags.some((t) => t.title.toLowerCase() === key)) {
+        recipeForm.tags.push(normalized);
+        touchRecipe();
+        paintSelectedTags();
+      }
+      catInput.value = '';
+      dropdown.hidden = true;
+    };
+
+    const paintSelectedTags = () => {
+      selectedBar.replaceChildren();
+      selectedBar.hidden = recipeForm.tags.length === 0;
+      recipeForm.tags.forEach((tag, idx) => {
+        const chip = document.createElement('span');
+        chip.className = 'mono-topic-chip';
+        chip.append(document.createTextNode(tag.emoji ? `${tag.emoji} ${tag.title}` : tag.title));
+        const rm = document.createElement('button');
+        rm.type = 'button';
+        rm.setAttribute('aria-label', `Remove ${tag.title}`);
+        rm.textContent = '\u00d7';
+        rm.addEventListener('click', () => {
+          recipeForm.tags.splice(idx, 1);
+          touchRecipe();
+          paintSelectedTags();
+          paintDropdown();
+        });
+        chip.appendChild(rm);
+        selectedBar.appendChild(chip);
+      });
+    };
+
+    const paintDropdown = () => {
+      const q = catInput.value.trim();
+      if (!q) {
+        dropdown.hidden = true;
+        dropdown.replaceChildren();
+        return;
+      }
+      const matches = filterRecipeTagSuggestions(q, recipeForm.tags, 10);
+      dropdown.replaceChildren();
+      if (!matches.length) {
+        dropdown.hidden = true;
+        return;
+      }
+      for (const m of matches) {
+        const opt = document.createElement('button');
+        opt.type = 'button';
+        opt.className = 'mono-rcp-cat-opt';
+        opt.textContent = m.emoji ? `${m.emoji} ${m.title}` : m.title;
+        opt.addEventListener('mousedown', (e) => {
+          e.preventDefault();
+          addTag(m);
+        });
+        dropdown.appendChild(opt);
+      }
+      dropdown.hidden = false;
+    };
+
+    catInput.addEventListener('input', paintDropdown);
+    catInput.addEventListener('focus', paintDropdown);
+    catInput.addEventListener('blur', () => {
+      setTimeout(() => {
+        dropdown.hidden = true;
+      }, 150);
+    });
     catInput.addEventListener('keydown', (e) => {
-      if (e.key === 'Enter' && catInput.value.trim()) {
-        recipeForm.categories.push(catInput.value.trim());
-        catInput.value = '';
-        draftSaveSoon();
-        paintNeed();
+      if (e.key === 'Enter' || e.key === ',') {
+        if (catInput.value.trim()) {
+          e.preventDefault();
+          addTag(catInput.value);
+        }
+      } else if (e.key === 'Escape') {
+        dropdown.hidden = true;
       }
     });
-    const chips = document.createElement('div');
-    chips.style.cssText = 'display:flex;flex-wrap:wrap;gap:6px;margin-top:6px';
-    for (const name of RECIPE_CATEGORY_CHIPS) {
+
+    const quickChips = document.createElement('div');
+    quickChips.style.cssText = 'display:flex;flex-wrap:wrap;gap:6px;margin-top:8px';
+    for (const name of RECIPE_POPULAR_CATEGORIES) {
+      const normalized = normalizeRecipeTag(name);
       const chip = document.createElement('button');
       chip.type = 'button';
       chip.className = 'tool-btn';
-      chip.textContent = name;
-      chip.addEventListener('click', () => {
-        if (!recipeForm.categories.includes(name)) recipeForm.categories.push(name);
-        draftSaveSoon();
-        paintNeed();
-      });
-      chips.appendChild(chip);
+      chip.textContent = normalized?.emoji ? `${normalized.emoji} ${normalized.title}` : name;
+      chip.addEventListener('click', () => addTag(name));
+      quickChips.appendChild(chip);
     }
-    catWrap.append(field('Categories', catInput), chips);
+
+    paintSelectedTags();
+    catWrap.append(field('Categories', catInput), dropdown, selectedBar, quickChips);
     pane.appendChild(catWrap);
+
+    // ── Collapsible "More details" (Additional Markdown + Source URL) ─
+    const extrasToggle = document.createElement('button');
+    extrasToggle.type = 'button';
+    extrasToggle.className = 'mono-rcp-extra-toggle';
+    extrasToggle.setAttribute('aria-expanded', String(recipeExtrasOpen));
+    const extrasBody = document.createElement('div');
+    extrasBody.hidden = !recipeExtrasOpen;
+
+    const paintExtrasToggle = () => {
+      extrasToggle.replaceChildren(
+        ph(recipeExtrasOpen ? CaretDownIcon : CaretRightIcon, 14),
+        document.createTextNode('More details (additional resources & source URL)')
+      );
+      extrasToggle.setAttribute('aria-expanded', String(recipeExtrasOpen));
+      extrasBody.hidden = !recipeExtrasOpen;
+    };
+    extrasToggle.addEventListener('click', () => {
+      recipeExtrasOpen = !recipeExtrasOpen;
+      paintExtrasToggle();
+    });
+    paintExtrasToggle();
+
+    const extraMd = areaInput(
+      'Optional additional resources, links, or markdown notes',
+      recipeForm.additionalMarkdown,
+      (v) => {
+        recipeForm.additionalMarkdown = v;
+      },
+      3
+    );
+    const sourceInput = textInput('https://example.com/original-recipe', recipeForm.sourceUrl, (v) => {
+      recipeForm.sourceUrl = v;
+      recipeDuplicateHref = null;
+    });
+    sourceInput.type = 'url';
+    sourceInput.addEventListener('blur', () => {
+      const normalized = normalizeSourceUrl(sourceInput.value);
+      if (normalized && normalized !== sourceInput.value) {
+        sourceInput.value = normalized;
+        recipeForm.sourceUrl = normalized;
+        draftSaveSoon();
+      }
+    });
+    extrasBody.append(field('Additional resources', extraMd), field('Source URL', sourceInput));
+    pane.append(extrasToggle, extrasBody);
+
+    // Cmd/Ctrl+S saves recipe draft immediately and syncs to relays
+    pane.addEventListener('keydown', (e) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 's') {
+        e.preventDefault();
+        const ok = saveNow(true);
+        if (ok) showToast('success', 'Draft saved');
+      }
+    });
+
     return pane;
+  }
+
+  function renderRecipePreview(preview: HTMLElement) {
+    preview.replaceChildren();
+    const wrap = document.createElement('article');
+    wrap.className = 'mono-read-preview';
+    const coverUrl = recipeForm.images[0]?.trim() || '';
+    if (coverUrl) {
+      const img = document.createElement('img');
+      img.className = 'mono-read-preview-cover';
+      img.src = coverUrl;
+      img.alt = recipeForm.imageAlts[coverUrl] || recipeForm.title || 'Recipe cover';
+      wrap.appendChild(img);
+    }
+    if (recipeForm.images.length > 1) {
+      const extraGallery = document.createElement('div');
+      extraGallery.className = 'mono-rcp-gallery';
+      extraGallery.style.marginBottom = '14px';
+      for (const url of recipeForm.images.slice(1)) {
+        const tile = document.createElement('div');
+        tile.className = 'mono-rcp-photo';
+        const img = document.createElement('img');
+        img.src = url;
+        img.alt = recipeForm.imageAlts[url] || recipeForm.title || 'Recipe photo';
+        tile.appendChild(img);
+        extraGallery.appendChild(tile);
+      }
+      wrap.appendChild(extraGallery);
+    }
+    const h1 = document.createElement('h1');
+    h1.className = 'mono-read-preview-title';
+    h1.textContent = recipeForm.title.trim() || 'Untitled recipe';
+    wrap.appendChild(h1);
+    if (recipeForm.summary.trim()) {
+      const sub = document.createElement('p');
+      sub.className = 'mono-read-preview-sub';
+      sub.textContent = recipeForm.summary.trim();
+      wrap.appendChild(sub);
+    }
+    const meta = document.createElement('div');
+    meta.className = 'mono-read-preview-meta';
+    for (const tag of recipeForm.tags) {
+      const pill = document.createElement('span');
+      pill.className = 'mono-read-preview-tag';
+      pill.textContent = tag.emoji ? `${tag.emoji} ${tag.title}` : tag.title;
+      meta.appendChild(pill);
+    }
+    if (meta.childElementCount > 0) wrap.appendChild(meta);
+    const bodyEl = document.createElement('div');
+    bodyEl.className = 'mono-read-preview-body';
+    const md = buildRecipeMarkdown(recipeForm);
+    if (md.trim()) {
+      bodyEl.innerHTML = parseMarkdown(md);
+    } else {
+      const empty = document.createElement('p');
+      empty.style.cssText = 'color:var(--muted,#999);font-size:13px';
+      empty.textContent = 'Add ingredients and directions to preview your recipe.';
+      bodyEl.appendChild(empty);
+    }
+    wrap.appendChild(bodyEl);
+    preview.appendChild(wrap);
   }
 
   function renderArticlePreview(preview: HTMLElement) {
@@ -6959,12 +8232,12 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
   // ── paint per-tab extras (need hint, count) ──────────────────
   function paintNeed() {
     if (currentTab === 'recipes') {
-      const missing: string[] = [];
-      if (!recipeForm.name.trim()) missing.push('a name');
-      if (!recipeForm.cover) missing.push('a photo');
-      if (!recipeForm.ingredients.length) missing.push('ingredients');
-      if (!recipeForm.directions.length) missing.push('directions');
-      if (!recipeForm.categories.length) missing.push('a category');
+      if (recipePublished) {
+        needEl.hidden = true;
+        needEl.textContent = '';
+        return;
+      }
+      const missing = recipeMissingFields();
       needEl.hidden = false;
       needEl.textContent = missing.length ? `Still needed: ${missing.join(', ')}` : '';
     } else if (currentTab === 'reads') {
@@ -7023,10 +8296,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
       } else if (currentTab === 'reads') {
         renderArticlePreview(preview);
       } else {
-        const note = document.createElement('p');
-        note.style.cssText = 'color:var(--muted,#999);font-size:13px;padding:12px 4px';
-        note.textContent = 'Preview lands with the recipe port.';
-        preview.appendChild(note);
+        renderRecipePreview(preview);
       }
       slotEl.appendChild(preview);
       syncDockState();
@@ -7098,7 +8368,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
     }
     if (tab === 'recipes') {
       slotEl.appendChild(buildRecipePane());
-      postBtn.disabled = false;
+      refreshPostState();
       syncDockState();
       return;
     }
@@ -7126,7 +8396,8 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
   function refreshPostState() {
     cancelBtn.disabled = posting;
     if (currentTab === 'recipes') {
-      postBtn.disabled = posting || uploadsInFlight > 0;
+      postBtn.disabled =
+        posting || uploadsInFlight > 0 || !!recipePublished || recipeMissingFields().length > 0;
       return;
     }
     if (currentTab === 'reads') {
@@ -7193,24 +8464,14 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
 
     if (currentTab === 'recipes') {
       const hadContent = recipeHasContent();
-      if (hadContent) {
-        const ok = saveNow();
+      if (hadContent && !recipeForm.isFork) {
+        const ok = saveNow(true);
         if (ok) showToast('success', 'Draft saved');
       }
-      recipeForm.name = '';
-      recipeForm.cover = '';
-      recipeForm.summary = '';
-      recipeForm.prep = '';
-      recipeForm.cook = '';
-      recipeForm.servings = '';
-      recipeForm.ingredients = [];
-      recipeForm.directions = [];
-      recipeForm.notes = '';
-      recipeForm.categories = [];
-      recipeForm.source = '';
+      loadRecipeState(createEmptyRecipeState());
       tabDirty = false;
       paintPane('recipes', false);
-      if (hadContent) {
+      if (hadContent && !recipeForm.isFork) {
         const check = ph(CheckIcon, 13);
         check.classList.add('mono-saved-check');
         savedEl.replaceChildren(check, document.createTextNode('Draft saved'));
@@ -7539,13 +8800,40 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
     }
   }
 
-  // Flush in-memory article draft before an account switch rotates storage scopes.
+  // Flush in-memory recipe/article drafts before an account switch rotates storage scopes.
   const stopBeforeOwner = beforeDraftOwnerChanges(() => {
     if (currentTab === 'reads' && articleHasContent()) {
       saveArticleNow(false);
+    } else if (currentTab === 'recipes' && recipeHasContent()) {
+      saveRecipeNow(false);
     }
   });
-  // Re-render article preview when async NIP-27 profile mention names resolve.
+  const stopRecipeGaveUp = publishQueue.onRecipeGaveUp((gaveUpAddress) => {
+    if (!recipeQueued || gaveUpAddress !== recipeForm.address) return;
+    recipeQueued = null;
+    errEl.textContent = "We couldn't confirm that your recipe was sent. It's saved in your drafts.";
+  });
+  let recipeDraftsInit = true;
+  const unsubRecipeDrafts = recipeDraftsStore.subscribe((drafts) => {
+    if (recipeDraftsInit) {
+      recipeDraftsInit = false;
+      return;
+    }
+    paintDraftsCount();
+    if (recipeQueued && !drafts.some((d) => d.id === recipeQueued?.draftId)) {
+      const done = recipeQueued;
+      recipeQueued = null;
+      recipePublished = { naddr: done.naddr, title: done.title };
+      recipeForm.draftId = null;
+      closedByPost = true;
+      opts.onRecipeDraftChange?.(null);
+      if (currentTab === 'recipes') {
+        if (showPreview) showPreview = false;
+        paintPane('recipes', false);
+      }
+    }
+  });
+  // Re-render article/recipe preview when async NIP-27 profile mention names resolve.
   let mentionInit = true;
   const unsubMentions = mentionNamesVersion.subscribe(() => {
     if (mentionInit) {
@@ -7555,6 +8843,9 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
     if (showPreview && currentTab === 'reads') {
       const preview = slotEl.querySelector<HTMLElement>('.compose-preview');
       if (preview) renderArticlePreview(preview);
+    } else if (showPreview && currentTab === 'recipes') {
+      const preview = slotEl.querySelector<HTMLElement>('.compose-preview');
+      if (preview) renderRecipePreview(preview);
     }
   });
   // If openMonoRead(draftId) switches the selected article draft while mounted, load it.
@@ -7603,10 +8894,13 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
       if (!closedByPost && !rescheduling) {
         const currentDirty = tabDirty || draftTimer !== null;
         const hadUnsavedEdits = currentDirty || parkedDirtyHasContent;
-        const ok = currentDirty
-          ? saveNow(currentTab === 'reads' && Boolean(mountOwner) && me() === mountOwner)
-          : true;
-        if (hadUnsavedEdits && (currentTabHasContent() || parkedDirtyHasContent)) {
+        const syncRemote =
+          (currentTab === 'reads' || currentTab === 'recipes') && Boolean(mountOwner) && me() === mountOwner;
+        const ok = currentDirty ? saveNow(syncRemote) : true;
+        const hasDraftContent =
+          (currentTab === 'recipes' ? !recipeForm.isFork && recipeHasContent() : currentTabHasContent()) ||
+          parkedDirtyHasContent;
+        if (hadUnsavedEdits && hasDraftContent) {
           if (ok && !parkedSaveFailed) showToast('success', 'Draft saved');
           else showToast('error', 'Could not save the draft');
         }
@@ -7625,6 +8919,8 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
       if (dockRaf !== null) cancelAnimationFrame(dockRaf);
       if (articleSlugCheckTimer) clearTimeout(articleSlugCheckTimer);
       stopBeforeOwner();
+      stopRecipeGaveUp();
+      unsubRecipeDrafts();
       unsubMentions();
       unsubArticleDraftId();
       thumbsObserver?.disconnect();
@@ -7656,6 +8952,34 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
       // the composer just reported).
       if (tab === currentTab) return;
       setPane(tab);
+    },
+    /** Load a specific recipe draft by id (or blank when null/'__new__'). */
+    openRecipeDraft(draftId: string | null) {
+      closeDraftsPane();
+      if (currentTab === 'recipes' && recipeHasContent() && !recipePublished && !recipeForm.isFork) {
+        saveRecipeNow(false);
+      }
+      if (!draftId || draftId === '__new__') {
+        loadRecipeState(createEmptyRecipeState());
+      } else {
+        loadRecipeDraftById(draftId);
+      }
+      tabDirty = false;
+      closedByPost = false;
+      if (showPreview) {
+        showPreview = false;
+        sheetEl.classList.remove('mono-previewing');
+        subtabWrite.classList.add('active');
+        subtabPreview.classList.remove('active');
+      }
+      paintPane('recipes', false);
+      opts.onTabChange?.('recipes');
+      paintDraftsCount();
+    },
+    /** Immediately persist the active recipe draft (used by /create cancel flow). */
+    saveRecipeDraftNow(): boolean {
+      if (recipeForm.isFork || recipePublished) return true;
+      return saveRecipeNow(true);
     }
   };
 }

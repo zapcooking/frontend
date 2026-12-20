@@ -8,11 +8,13 @@
     openMonoComposer,
     openMonoComposerDrafts,
     openMonoRead,
+    openMonoRecipe,
     monoDraftCount,
     monoComposerOpen
   } from '$lib/monoComposerStore';
   import { miningOp } from '$lib/stores/miningOp';
   import { replyDraftsStore } from '$lib/replyDraftStore';
+  import { draftsStore as recipeDraftsStore } from '$lib/draftStore';
   import { drafts as articleDraftsStore } from './reads/articleDraftStore';
   import AddIcon from 'phosphor-svelte/lib/Plus';
   import ForkKnifeIcon from 'phosphor-svelte/lib/ForkKnife';
@@ -46,9 +48,13 @@
   // The floating indicator is already on screen saying what the wait is.
   $: isMining = $miningOp !== null;
 
-  // Recompute saved draft count whenever menu opens, composer closes, reply/article drafts change, or account changes.
+  // Recompute saved draft count whenever menu opens, composer closes, reply/recipe/article drafts change, or account changes.
   $: draftCount =
-    showMenu || !$monoComposerOpen || $replyDraftsStore.length >= 0 || $articleDraftsStore.length >= 0
+    showMenu ||
+    !$monoComposerOpen ||
+    $replyDraftsStore.length >= 0 ||
+    $recipeDraftsStore.length >= 0 ||
+    $articleDraftsStore.length >= 0
       ? monoDraftCount($userPublickey)
       : monoDraftCount($userPublickey);
 
@@ -71,7 +77,7 @@
   async function openRecipe() {
     closeMenu();
     if (!(await requireAuth({ kind: 'post', reason: 'Sign in to share a recipe' }))) return;
-    goto('/create');
+    openMonoRecipe();
   }
 
   async function openPost() {
