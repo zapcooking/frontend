@@ -48,7 +48,8 @@ vi.mock('stripe', () => {
         }),
       retrieve: async (id: string) => {
         const found = ok(stripe.subscriptions.find((s: any) => s.id === id));
-        if (!found) throw Object.assign(new Error('No such subscription'), { code: 'resource_missing' });
+        if (!found)
+          throw Object.assign(new Error('No such subscription'), { code: 'resource_missing' });
         return found;
       }
     };
@@ -293,9 +294,7 @@ for (const [name, pay] of [
     it('updates how they pay', async () => {
       pantry.add({ pubkey: ME, payment_id: 'x', payment_method: 'something_else' });
       await pay('p1').page();
-      expect(pantry.find(ME)?.payment_method).toBe(
-        name === 'card' ? 'stripe' : 'lightning_strike'
-      );
+      expect(pantry.find(ME)?.payment_method).toBe(name === 'card' ? 'stripe' : 'lightning_strike');
     });
 
     it('keeps the name a member has when they renew', async () => {
@@ -347,6 +346,22 @@ for (const [name, pay] of [
       expect((await pay('p1').webhook()).status).toBe(200);
       expect(pantry.find(ME)).toEqual(before);
     });
+
+    for (const tier of ['cook', 'pro'] as const) {
+      it(`(${tier}) that is held stops being a question once it is handled`, async () => {
+        pantry.add({ pubkey: ME, payment_id: 'genesis_7' });
+        const payment = pay('p1', { tier, metadata: { tier } });
+        for (let i = 0; i < 2; i++) {
+          const { status, body } = await payment.page();
+          expect([status, body.notice]).toEqual([409, { kind: 'held' }]);
+        }
+        pantry.handled.add('p1');
+        const { status, body } = await payment.page();
+        expect([status, body.notice]).toEqual([410, { kind: 'ended' }]);
+        expect((await payment.webhook()).status).toBe(200);
+        expect(pantry.payments).toHaveLength(1);
+      });
+    }
 
     it('of a cancelled Founder is held, and does not give the seat back', async () => {
       pantry.add({ pubkey: ME, payment_id: 'genesis_7', status: 'cancelled' });
@@ -490,7 +505,11 @@ describe('opening a checkout', () => {
     ['is in a trial', { status: 'trialing' }, renews],
     ['failed and is being retried', { status: 'past_due' }, failed],
     ['is unpaid', { status: 'unpaid' }, failed],
-    ['is being retried, with renewal off', { status: 'past_due', cancel_at_period_end: true }, failed],
+    [
+      'is being retried, with renewal off',
+      { status: 'past_due', cancel_at_period_end: true },
+      failed
+    ],
     ['has renewal turned off', { cancel_at_period_end: true }, null],
     ['is set to end', { cancel_at: 1_900_000_000 }, null],
     ['was cancelled', { status: 'canceled' }, null],

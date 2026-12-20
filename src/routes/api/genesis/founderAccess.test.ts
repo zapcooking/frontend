@@ -234,6 +234,15 @@ for (const { name, buy } of ROUTES) {
       expect(pantry.find(BUYER)).toEqual(before);
     });
 
+    it('stops asking about a held payment once a person has handled it', async () => {
+      pantry.add({ pubkey: BUYER, payment_id: 'genesis_7' });
+      expect((await buy()).status).toBe(409);
+      pantry.handled.add(pantry.payments[0].payment_id);
+      const res = await buy();
+      expect(res.status).toBe(410);
+      expect((await res.json()).notice).toEqual({ kind: 'ended' });
+    });
+
     it('does not give a cancelled seat back when its old payment is opened again', async () => {
       await buy();
       pantry.find(BUYER)!.status = 'cancelled';

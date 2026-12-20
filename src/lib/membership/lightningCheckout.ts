@@ -164,6 +164,8 @@ type Check =
   | { kind: 'refused'; message: string }
   /** It was paid, but there is no membership to show for it. */
   | { kind: 'stopped'; notice: CheckoutNotice }
+  /** Dealt with before, so it's no reason to stop a new payment. */
+  | { kind: 'ended' }
   | { kind: 'unknown' };
 
 export interface LightningCheckout extends Readable<CheckoutState> {
@@ -305,6 +307,7 @@ export function createLightningCheckout(
           .json()
           .catch(() => null)
       );
+      if (notice?.kind === 'ended') return { kind: 'ended' };
       if (notice) return { kind: 'stopped', notice };
       // 402: not paid yet. 404: the server no longer has it (or, just after it
       // was made, doesn't have it everywhere yet).
@@ -409,6 +412,17 @@ export function createLightningCheckout(
     paymentWindow = null;
   }
 
+  /** Nothing is left to do about this payment: open checkout as normal. */
+  function reopen(attempt: PaymentAttempt) {
+    stopPolling();
+    forget(attempt);
+    current = null;
+    windowOpen = false;
+    update(IDLE);
+    paymentWindow?.close();
+    paymentWindow = null;
+  }
+
   /** Ask the server about the current invoice, one question at a time. */
   async function checkCurrent() {
     const attempt = current;
@@ -429,6 +443,8 @@ export function createLightningCheckout(
       confirm(attempt, answer.url);
     } else if (answer.kind === 'stopped') {
       stop(attempt, answer.notice);
+    } else if (answer.kind === 'ended') {
+      reopen(attempt);
     } else if (answer.kind === 'refused') {
       stopPolling();
       update({ ...IDLE, error: answer.message });
@@ -481,7 +497,7 @@ export function createLightningCheckout(
       update({ ...IDLE, error: answer.message });
       return { kind: 'handled' };
     }
-    if (answer.kind === 'unpaid' && isOver(attempt)) {
+    if (answer.kind === 'ended' || (answer.kind === 'unpaid' && isOver(attempt))) {
       forget(attempt);
       return { kind: 'none' };
     }
@@ -728,7 +744,9 @@ export function createLightningCheckout(
     if (mine !== press || destroyed || deps.currentPubkey() !== pubkey) return;
     if (answer.kind === 'paid') confirm(attempt, answer.url);
     else if (answer.kind === 'stopped') stop(attempt, answer.notice);
-    else if (answer.kind === 'unpaid' && isOver(attempt)) forget(attempt);
+    else if (answer.kind === 'ended' || (answer.kind === 'unpaid' && isOver(attempt))) {
+      forget(attempt);
+    }
   }
 
   async function recheck() {
@@ -740,6 +758,7 @@ export function createLightningCheckout(
     if (attempt !== current || destroyed) return;
     if (answer.kind === 'paid') confirm(attempt, answer.url);
     else if (answer.kind === 'stopped') stop(attempt, answer.notice);
+    else if (answer.kind === 'ended') reopen(attempt);
     // No better answer. What we know, that it was paid, stays on the page.
     else update({ busy: false });
   }

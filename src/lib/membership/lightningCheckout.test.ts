@@ -24,7 +24,7 @@ const OTHER = 'b'.repeat(64);
 const NOW = new Date('2026-12-19T12:00:00Z').getTime();
 const MIN = 60_000;
 
-type Verify = 'unpaid' | 'paid' | 'gone' | 'refused' | 'down' | 'held' | 'unconfirmed';
+type Verify = 'unpaid' | 'paid' | 'gone' | 'refused' | 'down' | 'held' | 'unconfirmed' | 'ended';
 
 /** A pretend server, wallet and payment window; pages (or tabs) share it. */
 function world() {
@@ -82,6 +82,7 @@ function world() {
               ? reply(200, { verified: true, founderNumber: 7 })
               : reply(200, { success: true, nip05: 'me@zap.cooking', nip05Username: 'me' });
           }
+          if (w.verify === 'ended') return reply(410, { notice: { kind: 'ended' } });
           if (w.verify === 'held') return reply(409, { notice: { kind: 'held' } });
           if (w.verify === 'unconfirmed') return reply(503, { notice: { kind: 'unconfirmed' } });
           if (w.verify === 'refused') return reply(400, { error: 'All spots are taken' });
@@ -755,6 +756,81 @@ describe('membership Lightning checkout', () => {
         expect(w.minted).toHaveLength(1);
       });
     }
+
+    describe('once a person has handled the held payment', () => {
+      for (const product of ['cook', 'pro', 'genesis'] as const) {
+        const held = async () => {
+          const page = w.page(product);
+          await page.pay(yearly);
+          w.verify = 'held';
+          await vi.advanceTimersByTimeAsync(3000);
+          expect(get(page)).toMatchObject(stopped('held'));
+          w.verify = 'ended';
+          return page;
+        };
+
+        it(`${product}: a reload forgets it and opens checkout as normal`, async () => {
+          (await held()).destroy();
+          const page = w.page(product);
+          await page.resume();
+          expect(get(page)).toMatchObject({ stopped: null, busy: false, error: null });
+          expect(w.saved.size).toBe(0);
+          expect(w.confirmed).toEqual([]);
+
+          w.verify = 'unpaid';
+          await page.pay(yearly);
+          expect(w.minted).toHaveLength(2);
+          expect(w.paid).toEqual(['lnbc1', 'lnbc2']);
+        });
+
+        it(`${product}: they can pay by card, or again by Lightning, without a reload`, async () => {
+          (await held()).destroy();
+          expect(await w.page(product).clearToPayAnotherWay()).toBe(true);
+
+          w = world();
+          (await held()).destroy();
+          await w.page(product).pay(yearly);
+          expect(w.minted).toHaveLength(2);
+        });
+      }
+
+      it('days later, opening the page forgets it', async () => {
+        const page = w.page();
+        await page.pay(yearly);
+        w.verify = 'held';
+        await vi.advanceTimersByTimeAsync(3000);
+        page.destroy();
+        await vi.advanceTimersByTimeAsync(3 * 86_400_000);
+        const before = w.page();
+        await before.resume();
+        expect(get(before)).toMatchObject(stopped('held'));
+        w.verify = 'ended';
+        const after = w.page();
+        await after.resume();
+        expect(get(after)).toMatchObject({ stopped: null, busy: false, error: null });
+        expect(w.saved.size).toBe(0);
+      });
+
+      it('a page that is open when it happens goes back to checkout', async () => {
+        const page = w.page();
+        await page.pay(yearly);
+        w.verify = 'ended';
+        await vi.advanceTimersByTimeAsync(3000);
+        expect(get(page)).toMatchObject({ stopped: null, busy: false, waiting: false });
+        const asked = w.asked.length;
+        await vi.advanceTimersByTimeAsync(60_000);
+        expect(w.asked).toHaveLength(asked);
+
+        const other = w.page();
+        w.verify = 'unpaid';
+        await other.pay(yearly);
+        w.verify = 'unconfirmed';
+        await vi.advanceTimersByTimeAsync(3000);
+        w.verify = 'ended';
+        await other.recheck();
+        expect(get(other)).toMatchObject({ stopped: null, busy: false });
+      });
+    });
 
     it('closes a window that was still opening when the answer came', async () => {
       w.canPay = false;

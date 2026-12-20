@@ -24,7 +24,7 @@ import {
   registerCookPayment,
   type Registration
 } from '$lib/membershipPayments.server';
-import { heldAnswer, registrationFailedAnswer } from '$lib/paymentAnswers.server';
+import { endedAnswer, heldAnswer, registrationFailedAnswer } from '$lib/paymentAnswers.server';
 import { getInvoiceMetadata, getInvoiceMetadataByPaymentHash } from '$lib/invoiceMetadataStore.server';
 
 export const POST: RequestHandler = async ({ request, platform }) => {
@@ -148,6 +148,7 @@ export const POST: RequestHandler = async ({ request, platform }) => {
     } catch (error) {
       return registrationFailedAnswer(error);
     }
+    if (result.status === 'handled') return endedAnswer();
     // Invoices are kept for days and terms last a month or more, so one that
     // has "ended" was cancelled by hand: a question for support as well.
     if (result.status !== 'active') return heldAnswer();

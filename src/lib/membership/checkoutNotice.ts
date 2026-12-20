@@ -15,7 +15,10 @@ export type CheckoutNotice =
   | { kind: 'held' }
   /** Paid, but we couldn't save the membership. Asking again is safe. */
   | { kind: 'unconfirmed' }
-  /** This payment's membership is over. */
+  /**
+   * Nothing is left to do about this payment: its membership is over, or a
+   * person has handled it. It has no words: the page forgets the payment.
+   */
   | { kind: 'ended' };
 
 const KINDS = ['renews', 'renewal-failed', 'founder', 'contact', 'held', 'unconfirmed', 'ended'];

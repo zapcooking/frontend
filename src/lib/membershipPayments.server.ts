@@ -40,14 +40,14 @@ export interface PantryPayment {
   reason: string | null;
   /** This payment was already registered, and this is what happened then. */
   repeated: boolean;
+  /** It was held, and a person has refunded it or added the time since. */
+  handled?: boolean;
   founder: 'current' | 'cancelled' | 'none';
   member: { status: string; subscription_end: string; payment_id: string | null } | null;
   ever_had_name: boolean;
 }
 
-type PantryAnswer =
-  | PantryPayment
-  | { outcome: 'check_subscriptions'; subscriptions: string[] };
+type PantryAnswer = PantryPayment | { outcome: 'check_subscriptions'; subscriptions: string[] };
 
 /** The payment id is already registered to someone else. */
 export class PaymentBelongsToAnother extends Error {}
@@ -101,6 +101,8 @@ export type Registration =
     }
   /** Nothing was added, and it's on Seth's list. */
   | { status: 'held' }
+  /** It was held, and a person has dealt with it since. */
+  | { status: 'handled' }
   /** Counted before, and that membership is over. */
   | { status: 'ended' };
 
@@ -137,7 +139,7 @@ export async function registerCookPayment(
     result = await sendPayment(pubkey, payment, details, apiSecret);
   }
 
-  if (result.outcome === 'held') return { status: 'held' };
+  if (result.outcome === 'held') return { status: result.handled ? 'handled' : 'held' };
   const { member } = result;
   if (!member) throw new Error('Pantry registered the payment without a member');
   if (!isActive(member)) return { status: 'ended' };
@@ -206,7 +208,8 @@ export function cookPaymentFromSession(
       tier,
       period: period!,
       pubkey,
-      subscriptionId: (typeof subscription === 'string' ? subscription : subscription?.id) ?? undefined
+      subscriptionId:
+        (typeof subscription === 'string' ? subscription : subscription?.id) ?? undefined
     }
   };
 }

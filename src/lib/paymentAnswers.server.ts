@@ -11,7 +11,7 @@ export const heldAnswer = () =>
   answer(409, 'Your payment needs to be checked', { kind: 'held' });
 
 export const endedAnswer = () =>
-  answer(410, 'This membership has ended', { kind: 'ended' });
+  answer(410, 'This payment was dealt with before', { kind: 'ended' });
 
 /** Registering failed after the payment was confirmed. */
 export function registrationFailedAnswer(error: unknown) {

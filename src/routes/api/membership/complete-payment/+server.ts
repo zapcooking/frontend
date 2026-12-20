@@ -94,7 +94,7 @@ export const POST: RequestHandler = async ({ request, platform }) => {
       return registrationFailedAnswer(error);
     }
     if (result.status === 'held') return heldAnswer();
-    if (result.status === 'ended') return endedAnswer();
+    if (result.status === 'ended' || result.status === 'handled') return endedAnswer();
 
     return json({
       success: true,

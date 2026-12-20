@@ -17,7 +17,7 @@
 import { json, type RequestHandler } from '@sveltejs/kit';
 import { env } from '$env/dynamic/private';
 import { registerFounder, type FounderRegistration } from '$lib/founderRegistration.server';
-import { heldAnswer, registrationFailedAnswer } from '$lib/paymentAnswers.server';
+import { endedAnswer, heldAnswer, registrationFailedAnswer } from '$lib/paymentAnswers.server';
 import { getReceiveRequestReceives } from '$lib/strikeService.server';
 // autoClaimNip05 not used — NIP-05 claiming is handled by the confirmation page
 import { getInvoiceMetadata, getInvoiceMetadataByPaymentHash } from '$lib/invoiceMetadataStore.server';
@@ -130,6 +130,7 @@ export const POST: RequestHandler = async ({ request, platform }) => {
       return registrationFailedAnswer(error);
     }
     if (registration.outcome === 'held') return heldAnswer();
+    if (registration.outcome === 'handled') return endedAnswer();
 
     // Don't auto-claim NIP-05 here — let the confirmation page
     // show the username chooser so the user can pick their own name or skip

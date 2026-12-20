@@ -35,6 +35,8 @@ const seatOf = (row?: Row) =>
 export class FakePantry {
   rows: Row[] = [];
   payments: PaymentRow[] = [];
+  /** Held payments a person has marked handled, by id. */
+  handled = new Set<string>();
   names = new Map<string, string>();
   /** Names claimed, in order: claiming again replaces the first. */
   claims: string[] = [];
@@ -73,7 +75,12 @@ export class FakePantry {
     if (p.hold) return ['held', p.hold];
     const seat = seatOf(row);
     if (p.product === 'founder') {
-      if (seat === 'current') return [p.older ? 'no_change' : 'held', 'already_founder'];
+      if (seat === 'current') {
+        const second =
+          Date.now() - new Date(p.paid_at).getTime() < 7 * DAY &&
+          this.payments.some((x) => x.pubkey === row!.pubkey && x.state === 'applied');
+        return [p.older && !second ? 'no_change' : 'held', 'already_founder'];
+      }
       if (seat === 'cancelled' && p.older) return ['held', 'cancelled_founder'];
       return ['applied', null];
     }
@@ -157,7 +164,8 @@ export class FakePantry {
           }
         }
         if (state === 'applied') {
-          if (!row) this.add({ pubkey, created_at: new Date().toISOString(), subscription_end: '' });
+          if (!row)
+            this.add({ pubkey, created_at: new Date().toISOString(), subscription_end: '' });
           row = this.find(pubkey)!;
           row.status = 'active';
           row.subscription_end = this.extended(row.subscription_end, body.subscription_months);
@@ -173,6 +181,7 @@ export class FakePantry {
         outcome: saved.state,
         reason: saved.reason,
         repeated,
+        handled: this.handled.has(saved.payment_id),
         founder_id: saved.founder_id ?? null,
         founder: seatOf(row),
         member: row ?? null,

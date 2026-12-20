@@ -35,7 +35,9 @@ export type FounderRegistration =
       canChooseName: boolean;
     }
   /** Paid, but there is no seat to show for it. A person has to look. */
-  | { outcome: 'held' };
+  | { outcome: 'held' }
+  /** It was held, and a person has dealt with it. */
+  | { outcome: 'handled' };
 
 /** Every member. Pantry lists 100 at a time unless asked for more, newest first, which hides early Founders. */
 async function listAllMembers(apiSecret: string): Promise<ListedMember[]> {
@@ -115,6 +117,7 @@ export async function registerFounder(params: {
     apiSecret
   );
   if (result.outcome === 'check_subscriptions') throw new Error('Unexpected answer from Pantry');
+  if (result.outcome === 'held' && result.handled) return { outcome: 'handled' };
   // A payment whose seat was cancelled since then must not look like a seat.
   if (result.outcome === 'held' || result.founder !== 'current' || !result.member) {
     return { outcome: 'held' };
