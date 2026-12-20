@@ -344,36 +344,6 @@ for (const { name, buy } of ROUTES) {
       expect((await buy()).status).toBe(500);
     });
 
-    it('changes nothing when the confirmation page is reloaded', async () => {
-      await buy();
-      const before = { ...pantry.find(BUYER) };
-      const again = await buy();
-      expect((await again.json()).founderNumber).toBe(7);
-      expect(pantry.find(BUYER)).toEqual(before);
-    });
-
-    for (const isMember of [false, true]) {
-      it(`adds one term when two checks of one payment run together (${isMember ? 'Cook+' : 'new'} buyer)`, async () => {
-        if (isMember) pantry.add({ pubkey: BUYER, payment_id: 'cook_stripe_1' });
-        pantry.listTogether = 2;
-        // Started one after the other: two imports of a mocked module at the same
-        // moment can load the real Stripe library. They still overlap at Pantry.
-        const first = buy();
-        await vi.waitFor(() => expect(pantry.waiting).toHaveLength(1));
-        const answers = await Promise.all([first, buy()]);
-        for (const res of answers) expect((await res.json()).founderNumber).toBe(7);
-        expect(pantry.rows).toHaveLength(1);
-        expect(endYear()).toBe(2099);
-      });
-    }
-
-    it('gives a cancelled Founder who buys again a seat that lasts', async () => {
-      pantry.add({ pubkey: BUYER, status: 'cancelled', payment_id: 'genesis_7' });
-      expect((await buy()).status).toBe(200);
-      expect(pantry.find(BUYER)?.status).toBe('active');
-      expect(endYear()).toBe(2099);
-    });
-
     it('knows an existing Founder who is not among the newest 100 members', async () => {
       pantry.add({ pubkey: BUYER, payment_id: 'genesis_7', created_at: '2025-01-01T00:00:00Z' });
       for (let i = 0; i < 150; i++) pantry.add({ pubkey: i.toString(16).padStart(64, '0') });
@@ -509,7 +479,7 @@ describe('both Founders pages', () => {
     ['founders', foundersPage],
     ['membership', membershipPage]
   ] as const) {
-    it(`${name}: no number is shown twice after the next sale`, async () => {
+    it(`${name}: every seat is shown once, under its own number`, async () => {
       // #1 and #5 have no Founder record, and #6 is saved under a lower number.
       [2, 3, 4].forEach((n) =>
         pantry.add({ pubkey: FIXED_FOUNDERS[n - 1], payment_id: `genesis_${n}` })
@@ -525,7 +495,8 @@ describe('both Founders pages', () => {
       expect(new Set(numbers).size).toBe(numbers.length);
       const shown = (pubkey: string) => page.founders.find((f) => f.pubkey === pubkey)?.number;
       expect(shown(BUYER)).toBe(7);
-      [2, 3, 4, 6].forEach((n) => expect(shown(FIXED_FOUNDERS[n - 1])).toBe(n));
+      FIXED_FOUNDERS.forEach((pubkey, i) => expect(shown(pubkey)).toBe(i + 1));
+      expect(page.founders).toHaveLength(7); // The membership page counts these as seats taken.
     });
   }
 

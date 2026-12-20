@@ -79,6 +79,13 @@ export const load: PageServerLoad = async ({ fetch, platform, setHeaders }) => {
       }
     }
 
+    // Include the ones Pantry has no Founder record for: their seats are taken too.
+    FIXED_FOUNDERS.forEach((pubkey, priorityIndex) => {
+      if (!priorityFoundersList.some((f) => f.pubkey === pubkey)) {
+        priorityFoundersList.push({ priorityIndex, pubkey, tier: 'genesis_founder', joined: null });
+      }
+    });
+
     // Sort priority founders by their index
     priorityFoundersList.sort((a, b) => a.priorityIndex - b.priorityIndex);
 
@@ -88,7 +95,7 @@ export const load: PageServerLoad = async ({ fetch, platform, setHeaders }) => {
     // Build final list: priority founders keep their fixed number, others keep their stored number
     const founders = [
       ...priorityFoundersList.map((f) => ({
-        number: f.priorityIndex + 1, // Not its place here: one may be missing.
+        number: f.priorityIndex + 1,
         pubkey: f.pubkey,
         tier: f.tier,
         joined: f.joined
