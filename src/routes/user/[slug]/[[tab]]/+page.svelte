@@ -55,6 +55,7 @@
   import ProfileSheet from '../../../../components/ProfileSheet.svelte';
   import { normalizeAltBreaks } from '$lib/feed/imeta';
   import { readableLongformText } from '$lib/structuredLongform';
+  import { kitchenPagesFlag, kitchenPathOf } from '$lib/stores/kitchenPages';
 
   let hexpubkey: string | undefined = undefined;
   let events: NDKEvent[] = [];
@@ -226,6 +227,17 @@
   $: if (browser && $page.params.slug && $page.params.slug !== currentSlug) {
     currentSlug = $page.params.slug;
     loadData();
+  }
+
+  /** The cook's public page (/kitchen/<name>), when they have one. */
+  let kitchenPath: string | null = null;
+  // Below loadData() on purpose: hexpubkey is set there, and a statement above it
+  // wouldn't run again.
+  $: void findKitchenPage($kitchenPagesFlag ? hexpubkey : undefined);
+  async function findKitchenPage(of: string | undefined) {
+    kitchenPath = null;
+    const path = of ? await kitchenPathOf(of) : null;
+    if (of === hexpubkey) kitchenPath = path;
   }
 
   // Handle /user/<npub>/<tab> deep links, plus the legacy ?tab= query form.
@@ -1774,6 +1786,14 @@
       {/if}
     </div>
   </div>
+
+  {#if kitchenPath}
+    <a
+      href={kitchenPath}
+      class="mb-4 inline-flex min-h-11 items-center rounded-full bg-input px-5 font-semibold hover:bg-accent-gray transition-colors"
+      style="color: var(--color-text-primary)">Visit their kitchen page</a
+    >
+  {/if}
 
   <!-- Profile Stats -->
   {#if profileStats}

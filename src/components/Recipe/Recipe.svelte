@@ -785,7 +785,7 @@
         <!-- Author + Action Buttons Row -->
         <div class="flex justify-between items-center gap-4">
           <!-- Left: Author Profile -->
-          <AuthorProfile pubkey={event.author.pubkey} timestamp={event.created_at} />
+          <AuthorProfile pubkey={event.author.pubkey} timestamp={event.created_at} toKitchenPage />
 
           <!-- Right: Go live and Save -->
           <div class="flex gap-2 items-center">

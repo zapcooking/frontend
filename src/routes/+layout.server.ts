@@ -1,4 +1,6 @@
+import { env as privateEnv } from '$env/dynamic/private';
 import { env } from '$env/dynamic/public';
+import { kitchenPagesOn } from '$lib/kitchenPage/access.server';
 import type { LayoutServerLoad } from './$types';
 
 export const ssr = true;
@@ -26,6 +28,8 @@ export const load: LayoutServerLoad = async () => {
     keepersEnabled: env.PUBLIC_KEEPERS_ENABLED || 'false',
     // Dinner changes (Meal Planner → a planned dinner → Change this dinner).
     // Off unless PUBLIC_DINNER_CHANGES_ENABLED is 'true'.
-    dinnerChangesEnabled: env.PUBLIC_DINNER_CHANGES_ENABLED || 'false'
+    dinnerChangesEnabled: env.PUBLIC_DINNER_CHANGES_ENABLED || 'false',
+    // Cooks' public pages (/kitchen/<name>). Off unless KITCHEN_PAGES_ENABLED is 'true'.
+    kitchenPagesEnabled: kitchenPagesOn(privateEnv)
   };
 };
