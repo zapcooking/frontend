@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import NDK, { NDKEvent, NDKPrivateKeySigner } from '@nostr-dev-kit/ndk';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { uploadImage, uploadToNostrBuild, uploadVideo } from './mediaUpload';
+import { uploadImage, uploadImages, uploadToNostrBuild, uploadVideo } from './mediaUpload';
 
 vi.mock('$app/environment', () => ({ browser: true }));
 
@@ -180,10 +180,39 @@ describe('a video sent straight to nostr.build', () => {
     expect(sent).toEqual([]);
     expect(sign).not.toHaveBeenCalled();
   });
+});
 
-  it('leaves anything that is not a video alone', async () => {
-    await uploadToNostrBuild(member([]), form(video(mp4, 'photo.heic', 'image/heic')));
-    expect([sent[0].file.name, sent[0].file.type]).toEqual(['photo.heic', 'image/heic']);
+describe('a photo that has a location', () => {
+  const jpeg = new Uint8Array(readFileSync(new URL('./fixtures/photo/gps.jpg', import.meta.url)));
+  const photo = (name = 'a.jpg') => new File([jpeg], name, { type: 'image/jpeg' });
+  const heic = () => new File(['\0\0\0\x14ftypheic GPS 40.6892'], 'b.heic', { type: 'image/heic' });
+  const message =
+    "We couldn't remove location data from this photo, so it wasn't uploaded. Try another photo, or a screenshot of this one.";
+
+  it('goes out without it, to both places', async () => {
+    expect(Buffer.from(jpeg).toString('latin1')).toMatch(LOCATION);
+    blossomWorks = false;
+    await uploadImage(member([BLOSSOM]), photo());
+    expect(sent.map((s) => s.url)).toEqual([`${BLOSSOM}/upload`, NOSTR_BUILD]);
+    for (const { file } of sent) {
+      expect((await bytesOf(file)).toString('latin1')).not.toMatch(LOCATION);
+    }
+  });
+
+  it('is refused, and nothing is sent, when it cannot be cleaned', async () => {
+    await expect(uploadImage(member([BLOSSOM]), heic())).rejects.toThrow(message);
+    const body = new FormData();
+    body.append('file[]', heic());
+    await expect(uploadToNostrBuild(member([]), body)).rejects.toThrow(message);
+    expect(sent).toEqual([]);
+  });
+
+  it('does not stop the others chosen with it', async () => {
+    const urls: string[] = [];
+    const files = [photo('1.jpg'), heic(), photo('2.jpg')];
+    await expect(uploadImages(member([]), files, (url) => urls.push(url))).rejects.toThrow(message);
+    expect(sent.map((s) => s.file.name)).toEqual(['1.jpg', '2.jpg']);
+    expect(urls).toHaveLength(2);
   });
 });
 

@@ -1,10 +1,28 @@
+import { readFileSync } from 'node:fs';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import {
-  isAnimatedWebp,
-  resolveStrippableMimeType,
-  stripFormDataImages,
-  stripImageExif
-} from './imageExif';
+import { PhotoNotCleanError, stripFormDataImages, stripImageExif } from './imageExif';
+
+const photo = (name: string, type: string) =>
+  new File(
+    [new Uint8Array(readFileSync(new URL(`./fixtures/photo/${name}`, import.meta.url)))],
+    name,
+    { type }
+  );
+const textOf = async (file: Blob) => Buffer.from(await file.arrayBuffer()).toString('latin1');
+
+/** Redrawing is the browser's work: this stands in for it. */
+function browserRedraws(alpha = 255) {
+  vi.stubGlobal('createImageBitmap', async () => ({ width: 1, height: 1, close() {} }));
+  vi.stubGlobal('document', {
+    createElement: () => ({
+      getContext: () => ({
+        drawImage() {},
+        getImageData: () => ({ data: [0, 0, 0, alpha] })
+      }),
+      toBlob: (done: (b: Blob) => void, type: string) => done(new Blob(['redrawn'], { type }))
+    })
+  });
+}
 
 describe('imageExif', () => {
   afterEach(() => {
@@ -12,63 +30,60 @@ describe('imageExif', () => {
     vi.unstubAllGlobals();
   });
 
-  describe('resolveStrippableMimeType', () => {
-    it('accepts jpeg, png, and webp by MIME type and normalizes image/jpg', () => {
-      expect(resolveStrippableMimeType({ type: 'image/jpeg', name: 'photo.jpg' })).toBe(
-        'image/jpeg'
-      );
-      expect(resolveStrippableMimeType({ type: 'image/jpg', name: 'photo.jpg' })).toBe(
-        'image/jpeg'
-      );
-      expect(resolveStrippableMimeType({ type: 'image/png', name: 'shot.png' })).toBe('image/png');
-      expect(resolveStrippableMimeType({ type: 'image/webp', name: 'dish.webp' })).toBe(
-        'image/webp'
-      );
-    });
-
-    it('falls back to filename extension when File.type is empty', () => {
-      expect(resolveStrippableMimeType({ type: '', name: 'dinner.JPEG' })).toBe('image/jpeg');
-      expect(resolveStrippableMimeType({ type: '', name: 'plate.png' })).toBe('image/png');
-      expect(resolveStrippableMimeType({ type: '', name: 'clip.mp4' })).toBeNull();
-    });
-
-    it('skips animated GIFs, SVGs, AVIFs, and videos', () => {
-      expect(resolveStrippableMimeType({ type: 'image/gif', name: 'sizzle.gif' })).toBeNull();
-      expect(resolveStrippableMimeType({ type: 'image/svg+xml', name: 'icon.svg' })).toBeNull();
-      expect(resolveStrippableMimeType({ type: 'image/avif', name: 'photo.avif' })).toBeNull();
-      expect(resolveStrippableMimeType({ type: 'video/mp4', name: 'cook.mp4' })).toBeNull();
-    });
-  });
-
-  describe('isAnimatedWebp', () => {
-    it('detects VP8X animated WebP header flag', async () => {
-      const buf = new Uint8Array(24);
-      buf.set([0x52, 0x49, 0x46, 0x46], 0); // RIFF
-      buf.set([0x57, 0x45, 0x42, 0x50], 8); // WEBP
-      buf.set([0x56, 0x50, 0x38, 0x58], 12); // VP8X
-      buf[20] = 0x02; // Animation bit set
-
-      expect(await isAnimatedWebp(new Blob([buf], { type: 'image/webp' }))).toBe(true);
-    });
-
-    it('returns false for static VP8/VP8L WebP', async () => {
-      const buf = new Uint8Array(24);
-      buf.set([0x52, 0x49, 0x46, 0x46], 0); // RIFF
-      buf.set([0x57, 0x45, 0x42, 0x50], 8); // WEBP
-      buf.set([0x56, 0x50, 0x38, 0x20], 12); // 'VP8 '
-
-      expect(await isAnimatedWebp(new Blob([buf], { type: 'image/webp' }))).toBe(false);
-    });
-  });
-
   describe('stripImageExif', () => {
-    it('returns original file in non-browser environments without throwing', async () => {
-      const original = new File([new Uint8Array([0xff, 0xd8, 0xff, 0xe1])], 'gps.jpg', {
-        type: 'image/jpeg'
+    it('saves a HEIC as a JPEG, or a PNG if it can be seen through', async () => {
+      const heic = new File(['\0\0\0\x18ftypheic\0\0\0\0mif1heic GPS'], 'IMG_1.HEIC', {
+        type: 'image/heic'
       });
+      browserRedraws();
+      const jpeg = await stripImageExif(heic);
+      expect([jpeg.name, jpeg.type, await jpeg.text()]).toEqual([
+        'IMG_1.jpg',
+        'image/jpeg',
+        'redrawn'
+      ]);
+      browserRedraws(0);
+      const png = await stripImageExif(heic);
+      expect([png.name, png.type]).toEqual(['IMG_1.png', 'image/png']);
+    });
 
-      const result = await stripImageExif(original);
-      expect(result).toBe(original);
+    it('never redraws a photo that moves', async () => {
+      browserRedraws();
+      for (const [name, type] of [
+        ['gps-moving.gif', 'image/gif'],
+        ['gps-moving.webp', 'image/webp'],
+        ['gps-moving.png', 'image/png']
+      ]) {
+        const clean = await stripImageExif(photo(name, type));
+        expect([clean.name, clean.type]).toEqual([name, type]);
+        expect(await textOf(clean)).not.toMatch(/redrawn|GPSLat|40\.6892|TestCam/);
+      }
+    });
+
+    it('copies a photo the browser cannot redraw, whatever its type says', async () => {
+      const clean = await stripImageExif(photo('gps.jpg', 'image/heic'));
+      expect([clean.name, clean.type]).toEqual(['gps.jpg', 'image/jpeg']);
+      expect(await textOf(clean)).not.toMatch(/GPSLat|40\.6892|TestCam/);
+    });
+
+    it('refuses what it can neither redraw nor copy', async () => {
+      const jpeg = await photo('gps.jpg', '').arrayBuffer();
+      const gone = photo('gps.jpg', 'image/jpeg');
+      gone.arrayBuffer = () => Promise.reject(new Error('gone'));
+      for (const file of [
+        new File(['\0\0\0\x18ftypheic\0\0\0\0mif1heic GPS'], 'a.heic', { type: 'image/heic' }),
+        new File([jpeg.slice(0, 900)], 'cut.jpg', { type: 'image/jpeg' }),
+        new File([], 'empty.png', { type: 'image/png' }),
+        gone
+      ]) {
+        await expect(stripImageExif(file)).rejects.toThrow(PhotoNotCleanError);
+      }
+      // A cut-off GIF is refused even though a browser can draw its first frame.
+      browserRedraws();
+      const gif = await photo('gps-moving.gif', '').arrayBuffer();
+      await expect(
+        stripImageExif(new File([gif.slice(0, 5000)], 'a.gif', { type: 'image/gif' }))
+      ).rejects.toThrow("couldn't remove location data from this photo");
     });
 
     it('re-encodes raster images via canvas and avoids double-stripping already clean files', async () => {
@@ -132,11 +147,11 @@ describe('imageExif', () => {
         })
       });
 
-      const img = new File([new Uint8Array([1, 2, 3, 4, 5])], 'photo.png', { type: 'image/png' });
-      const gif = new File([new Uint8Array([71, 73, 70])], 'loop.gif', { type: 'image/gif' });
+      const img = photo('gps.png', 'image/png');
+      const clip = new File(['clip'], 'clip.mp4', { type: 'video/mp4' });
       const fd = new FormData();
       fd.append('file[]', img);
-      fd.append('file[]', gif);
+      fd.append('file[]', clip);
       fd.append('note', 'keep-me');
 
       const sanitized = await stripFormDataImages(fd);
@@ -145,7 +160,7 @@ describe('imageExif', () => {
       const files = sanitized.getAll('file[]') as File[];
       expect(files).toHaveLength(2);
       expect(files[0].size).toBe(cleanBytes.byteLength);
-      expect(files[1]).toBe(gif);
+      expect(files[1]).toBe(clip);
       expect(sanitized.get('note')).toBe('keep-me');
     });
   });

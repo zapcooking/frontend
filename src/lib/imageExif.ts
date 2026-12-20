@@ -1,90 +1,42 @@
 /**
- * Client-side EXIF / GPS / camera metadata stripping for raster image uploads.
+ * Takes the location, camera details and everything else that isn't the picture
+ * out of a photo before it's uploaded.
  *
- * Phone photos routinely embed precise GPS coordinates, camera serial numbers,
- * and timestamps in EXIF/XMP/IPTC headers. Re-encoding raster images through an
- * HTML canvas discards all non-pixel metadata while preserving EXIF orientation
- * (modern browsers apply orientation automatically in `createImageBitmap` /
- * `HTMLImageElement` decode).
- *
- * Animated GIFs, animated WebPs, SVGs, videos, and non-image files are returned
- * untouched. In non-browser environments or on any decode/encode error, the
- * original file is returned so uploads are never blocked.
+ * A still photo is redrawn on a canvas, which keeps only its pixels, the right
+ * way up. That also turns formats like HEIC into a JPEG, where the browser can
+ * open them. Animated photos, and ones the browser can't redraw, are copied
+ * without those details instead (`photoPieces.ts`). What neither can do is
+ * refused, so a photo is never sent as it was.
  */
+import { copyPicture, isMoving, photoType } from './photoPieces';
 
-const STRIPPABLE_MIME_TYPES = new Set([
-  'image/jpeg',
-  'image/jpg',
-  'image/png',
-  'image/webp'
-]);
+export class PhotoNotCleanError extends Error {
+  constructor() {
+    super(
+      "We couldn't remove location data from this photo, so it wasn't uploaded. Try another photo, or a screenshot of this one."
+    );
+  }
+}
 
-const EXTENSION_TO_MIME: Record<string, string> = {
-  jpg: 'image/jpeg',
-  jpeg: 'image/jpeg',
-  png: 'image/png',
-  webp: 'image/webp'
+const LOSSY_QUALITY = 0.92;
+/** What a canvas can save without changing the format. */
+const CANVAS_TYPES = ['image/jpeg', 'image/png', 'image/webp'];
+const EXTENSIONS: Record<string, string> = {
+  'image/jpeg': 'jpg',
+  'image/png': 'png',
+  'image/webp': 'webp',
+  'image/gif': 'gif'
 };
 
-const DEFAULT_LOSSY_QUALITY = 0.92;
+/** Files already cleaned, so one that passes through twice isn't redrawn twice. */
+const cleanPhotos = new WeakSet<File>();
 
-/** Tracks files already re-encoded so nested upload wrappers don't re-encode twice. */
-const strippedFiles = new WeakSet<File>();
-
-/**
- * Determine the canonical output MIME type if `file` is a static raster photo
- * safe to re-encode via canvas, or null if it should be left untouched.
- */
-export function resolveStrippableMimeType(file: Pick<File, 'type' | 'name'>): string | null {
-  const rawType = (file.type || '').toLowerCase().trim();
-  if (rawType) {
-    if (!STRIPPABLE_MIME_TYPES.has(rawType)) return null;
-    return rawType === 'image/jpg' ? 'image/jpeg' : rawType;
-  }
-
-  const ext = file.name.split('.').pop()?.toLowerCase() ?? '';
-  return EXTENSION_TO_MIME[ext] ?? null;
-}
-
-/**
- * Detect animated WebP files by inspecting the RIFF/WEBP header for an `ANIM`
- * chunk (VP8X animated flag or ANIM fourcc in the header bytes).
- */
-export async function isAnimatedWebp(file: Blob): Promise<boolean> {
-  try {
-    const header = new Uint8Array(await file.slice(0, 64).arrayBuffer());
-    if (header.length < 16) return false;
-    // RIFF....WEBP
-    const riff = String.fromCharCode(header[0], header[1], header[2], header[3]);
-    const webp = String.fromCharCode(header[8], header[9], header[10], header[11]);
-    if (riff !== 'RIFF' || webp !== 'WEBP') return false;
-
-    // VP8X chunk at offset 12 has feature flags byte at offset 20; bit 1 (0x02) = Animation
-    const chunk = String.fromCharCode(header[12], header[13], header[14], header[15]);
-    if (chunk === 'VP8X' && header.length > 20 && (header[20] & 0x02) !== 0) {
-      return true;
-    }
-
-    // Fallback scan for 'ANIM' fourcc inside header bytes
-    for (let i = 12; i <= header.length - 4; i++) {
-      if (
-        header[i] === 0x41 && // A
-        header[i + 1] === 0x4e && // N
-        header[i + 2] === 0x49 && // I
-        header[i + 3] === 0x4d // M
-      ) {
-        return true;
-      }
-    }
-  } catch {
-    // If header inspection fails, assume static
-  }
-  return false;
-}
-
-async function decodeImageSource(
-  file: File
-): Promise<{ source: CanvasImageSource; width: number; height: number; cleanup: () => void } | null> {
+async function decodeImageSource(file: File): Promise<{
+  source: CanvasImageSource;
+  width: number;
+  height: number;
+  cleanup: () => void;
+} | null> {
   if (typeof createImageBitmap === 'function') {
     try {
       const bitmap = await createImageBitmap(file);
@@ -133,78 +85,97 @@ async function canvasToBlob(
   });
 }
 
-/**
- * Strip EXIF/GPS/IPTC/XMP metadata from a raster photo by re-encoding pixels
- * onto a clean canvas. Safe to call on any `File` — non-images, GIFs, SVGs,
- * animated WebPs, already-stripped files, and non-browser environments return
- * the original `File` unchanged.
- */
-export async function stripImageExif(file: File): Promise<File> {
-  if (strippedFiles.has(file)) {
-    return file;
-  }
+/** By its type or name, or by what's in it when neither says. */
+async function isPhoto(file: File): Promise<boolean> {
+  if (file.type) return file.type.startsWith('image/');
+  if (/\.(jpe?g|png|webp|gif|heic|heif|avif)$/i.test(file.name)) return true;
+  return photoType(new Uint8Array(await file.slice(0, 256).arrayBuffer())) !== null;
+}
 
-  if (typeof document === 'undefined' || typeof File === 'undefined') {
-    return file;
-  }
+/** True if any of it can be seen through, which a JPEG can't hold. */
+function isSeeThrough(ctx: CanvasRenderingContext2D, width: number, height: number): boolean {
+  const { data } = ctx.getImageData(0, 0, width, height);
+  for (let i = 3; i < data.length; i += 4) if (data[i] < 255) return true;
+  return false;
+}
 
-  const mimeType = resolveStrippableMimeType(file);
-  if (!mimeType) {
-    return file;
-  }
-
-  if (mimeType === 'image/webp' && (await isAnimatedWebp(file))) {
-    return file;
-  }
-
+async function redraw(file: File, type: string | null): Promise<Blob | null> {
   let decoded: Awaited<ReturnType<typeof decodeImageSource>> = null;
   try {
     decoded = await decodeImageSource(file);
-    if (!decoded || decoded.width <= 0 || decoded.height <= 0) {
-      return file;
-    }
+    if (!decoded || decoded.width <= 0 || decoded.height <= 0) return null;
 
     const canvas = document.createElement('canvas');
     canvas.width = decoded.width;
     canvas.height = decoded.height;
-
     const ctx = canvas.getContext('2d');
-    if (!ctx) {
-      return file;
-    }
-
+    if (!ctx) return null;
     ctx.drawImage(decoded.source, 0, 0, decoded.width, decoded.height);
 
-    const quality = mimeType === 'image/png' ? undefined : DEFAULT_LOSSY_QUALITY;
-    const blob = await canvasToBlob(canvas, mimeType, quality);
-    if (!blob || blob.size === 0) {
-      return file;
-    }
-
-    const cleanFile = new File([blob], file.name, {
-      type: blob.type || mimeType,
-      lastModified: Date.now()
-    });
-    strippedFiles.add(cleanFile);
-    return cleanFile;
+    const keepsType = type !== null && CANVAS_TYPES.includes(type);
+    const saveAs = keepsType
+      ? type
+      : isSeeThrough(ctx, decoded.width, decoded.height)
+        ? 'image/png'
+        : 'image/jpeg';
+    const blob = await canvasToBlob(
+      canvas,
+      saveAs,
+      saveAs === 'image/png' ? undefined : LOSSY_QUALITY
+    );
+    return blob?.size ? blob : null;
   } catch {
-    // Never block an upload if canvas re-encoding fails (e.g., tainted/OOM)
-    return file;
+    return null;
   } finally {
     decoded?.cleanup();
   }
 }
 
+/** `photo.heic` saved as a JPEG is `photo.jpg`. */
+function nameFor(name: string, type: string): string {
+  const now = name.match(/\.([a-z0-9]+)$/i)?.[1].toLowerCase();
+  const right = EXTENSIONS[type];
+  if (!right || now === right || (now === 'jpeg' && right === 'jpg')) return name;
+  return `${now ? name.slice(0, -now.length - 1) : name}.${right}`;
+}
+
 /**
- * Return a copy of `formData` with all strippable image `File` entries passed
- * through `stripImageExif`. Returns the original `formData` if no entry changed.
+ * A copy of the photo with nothing in it but the picture. Throws
+ * `PhotoNotCleanError`, with a message for the person, if it can't make one.
+ */
+export async function stripImageExif(file: File): Promise<File> {
+  if (cleanPhotos.has(file)) return file;
+
+  const bytes = await file.arrayBuffer().then(
+    (buffer) => new Uint8Array(buffer),
+    () => {
+      throw new PhotoNotCleanError();
+    }
+  );
+  const type = photoType(bytes);
+  const copy = () => {
+    const clean = copyPicture(bytes);
+    return clean && new Blob([clean], { type: type! });
+  };
+  const blob = isMoving(bytes) ? copy() : (await redraw(file, type)) || copy();
+  if (!blob) throw new PhotoNotCleanError();
+
+  const clean = new File([blob], nameFor(file.name, blob.type), { type: blob.type });
+  cleanPhotos.add(clean);
+  return clean;
+}
+
+/**
+ * Return a copy of `formData` with every photo in it passed through
+ * `stripImageExif`. Videos and anything else are left alone. Returns the
+ * original `formData` if no entry changed.
  */
 export async function stripFormDataImages(formData: FormData): Promise<FormData> {
   const entries: Array<[string, FormDataEntryValue]> = [];
   let changed = false;
 
   for (const [key, value] of formData.entries()) {
-    if (typeof File !== 'undefined' && value instanceof File) {
+    if (typeof File !== 'undefined' && value instanceof File && (await isPhoto(value))) {
       const cleaned = await stripImageExif(value);
       if (cleaned !== value) changed = true;
       entries.push([key, cleaned]);
