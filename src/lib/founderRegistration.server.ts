@@ -14,6 +14,7 @@
  * needs a record to renew, so someone new gets one first, with no time on it.
  */
 
+import { FIXED_FOUNDERS, fixedFounderNumber } from './fixedFounders.server';
 import { renewMember } from './memberRegistration.server';
 
 /** What our card checkout writes in the Stripe session, and the only tier a Founders payment may have. */
@@ -85,11 +86,18 @@ export async function registerFounder(params: {
   const members = await listAllMembers(apiSecret);
   const current = members.find((m) => m.pubkey === pubkey);
   const currentNumber = current && founderNumberOf(current);
+  const fixedNumber = fixedFounderNumber(pubkey);
   if (currentNumber !== undefined) {
-    return { outcome: 'already-founder', founderNumber: currentNumber };
+    return { outcome: 'already-founder', founderNumber: fixedNumber ?? currentNumber };
   }
 
-  const founderNumber = Math.max(0, ...members.map((m) => founderNumberOf(m) ?? 0)) + 1;
+  // The first numbers belong to fixed accounts even when Pantry has no Founder
+  // record for them, so anyone else's starts after those.
+  const highestTaken = Math.max(
+    FIXED_FOUNDERS.length,
+    ...members.map((m) => founderNumberOf(m) ?? 0)
+  );
+  const founderNumber = fixedNumber ?? highestTaken + 1;
   if (founderNumber > FOUNDER_SEATS) return { outcome: 'sold-out' };
 
   if (!current) {

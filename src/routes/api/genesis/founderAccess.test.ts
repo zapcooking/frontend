@@ -31,6 +31,9 @@ vi.mock('stripe', () => {
   return { default: StripeStub };
 });
 
+import { FIXED_FOUNDERS } from '$lib/fixedFounders.server';
+import { load as foundersPage } from '../../founders/+page.server';
+import { load as membershipPage } from '../../membership/+page.server';
 import { POST as payByCard } from './complete-payment/+server';
 import { POST as payByLightning } from './verify-lightning-payment/+server';
 import { POST as createCardSession } from '../stripe/create-genesis-session/+server';
@@ -234,9 +237,9 @@ for (const { name, buy } of ROUTES) {
     it('gives a new buyer access through 2099', async () => {
       const res = await buy();
       expect(res.status).toBe(200);
-      expect((await res.json()).founderNumber).toBe(1);
+      expect((await res.json()).founderNumber).toBe(7);
       expect(endYear()).toBe(2099);
-      expect(pantry.find(BUYER)?.payment_id).toBe('genesis_1');
+      expect(pantry.find(BUYER)?.payment_id).toBe('genesis_7');
       expect(pantry.find(BUYER)?.payment_method).toBe(
         name === 'card' ? 'stripe' : 'lightning_strike'
       );
@@ -246,7 +249,7 @@ for (const { name, buy } of ROUTES) {
       pantry.add({ pubkey: BUYER, payment_id: 'cook_stripe_1' });
       expect((await buy()).status).toBe(200);
       expect(endYear()).toBe(2099);
-      expect(pantry.find(BUYER)?.payment_id).toBe('genesis_1');
+      expect(pantry.find(BUYER)?.payment_id).toBe('genesis_7');
     });
 
     it('gives a buyer whose Cook+ ended access through 2099', async () => {
@@ -265,7 +268,7 @@ for (const { name, buy } of ROUTES) {
       await buy();
       const before = { ...pantry.find(BUYER) };
       const again = await buy();
-      expect((await again.json()).founderNumber).toBe(1);
+      expect((await again.json()).founderNumber).toBe(7);
       expect(pantry.find(BUYER)).toEqual(before);
     });
 
@@ -278,7 +281,7 @@ for (const { name, buy } of ROUTES) {
         const first = buy();
         await vi.waitFor(() => expect(pantry.waiting).toHaveLength(1));
         const answers = await Promise.all([first, buy()]);
-        for (const res of answers) expect((await res.json()).founderNumber).toBe(1);
+        for (const res of answers) expect((await res.json()).founderNumber).toBe(7);
         expect(pantry.rows).toHaveLength(1);
         expect(endYear()).toBe(2099);
       });
@@ -345,7 +348,7 @@ for (const { name, buy } of ROUTES) {
       await buy();
       const before = { ...pantry.find(BUYER) };
       const again = await buy();
-      expect((await again.json()).founderNumber).toBe(1);
+      expect((await again.json()).founderNumber).toBe(7);
       expect(pantry.find(BUYER)).toEqual(before);
     });
 
@@ -358,7 +361,7 @@ for (const { name, buy } of ROUTES) {
         const first = buy();
         await vi.waitFor(() => expect(pantry.waiting).toHaveLength(1));
         const answers = await Promise.all([first, buy()]);
-        for (const res of answers) expect((await res.json()).founderNumber).toBe(1);
+        for (const res of answers) expect((await res.json()).founderNumber).toBe(7);
         expect(pantry.rows).toHaveLength(1);
         expect(endYear()).toBe(2099);
       });
@@ -382,11 +385,11 @@ for (const { name, buy } of ROUTES) {
     it('numbers after every Founder, not only the newest 100 members', async () => {
       pantry.add({
         pubkey: 'cd'.repeat(32),
-        payment_id: 'genesis_7',
+        payment_id: 'genesis_8',
         created_at: '2025-01-01T00:00:00Z'
       });
       for (let i = 0; i < 1200; i++) pantry.add({ pubkey: i.toString(16).padStart(64, '0') });
-      expect((await (await buy()).json()).founderNumber).toBe(8);
+      expect((await (await buy()).json()).founderNumber).toBe(9);
     });
 
     for (const step of ['add', 'renew'] as const) {
@@ -395,9 +398,37 @@ for (const { name, buy } of ROUTES) {
         expect((await buy()).status).toBe(500);
         expect((await buy()).status).toBe(200);
         expect(endYear()).toBe(2099);
-        expect(pantry.find(BUYER)?.payment_id).toBe('genesis_1');
+        expect(pantry.find(BUYER)?.payment_id).toBe('genesis_7');
       });
     }
+
+    for (const [saved, next] of [
+      [[], 7],
+      [[4], 7],
+      [[6], 7],
+      [[7], 8],
+      [[2, 4, 20], 21]
+    ] as [number[], number][]) {
+      it(`gives #${next} when the saved numbers are [${saved}]`, async () => {
+        saved.forEach((n) => {
+          pantry.add({ pubkey: n.toString(16).padStart(64, '0'), payment_id: `genesis_${n}` });
+        });
+        expect((await (await buy()).json()).founderNumber).toBe(next);
+        expect(pantry.find(BUYER)?.payment_id).toBe(`genesis_${next}`);
+        expect(endYear()).toBe(2099);
+      });
+    }
+
+    it('keeps the number of one of the first Founders, whatever is saved', async () => {
+      const [first, , , , , sixth] = FIXED_FOUNDERS;
+      pantry.add({ pubkey: 'cd'.repeat(32), payment_id: 'genesis_21' });
+      pantry.add({ pubkey: first, payment_id: 'cook_stripe_1' });
+      pantry.add({ pubkey: sixth, payment_id: 'genesis_4' });
+      expect((await (await buy(first)).json()).founderNumber).toBe(1);
+      expect(endYear(first)).toBe(2099);
+      expect((await (await buy(sixth)).json()).founderNumber).toBe(6);
+      expect(pantry.find(sixth)?.payment_id).toBe('genesis_4');
+    });
 
     it('refuses a 22nd seat and writes nothing', async () => {
       pantry.add({ pubkey: 'cd'.repeat(32), payment_id: 'genesis_21' });
@@ -432,9 +463,9 @@ describe('card checkout and its confirmation agree', () => {
         payByCard(
           event({ sessionId: 'cs_old', pubkey: BUYER }, setting ? { GENESIS_TIER: setting } : {})
         );
-      expect((await (await reopen()).json()).founderNumber).toBe(1);
+      expect((await (await reopen()).json()).founderNumber).toBe(7);
       const before = { ...pantry.find(BUYER) };
-      expect((await (await reopen()).json()).founderNumber).toBe(1);
+      expect((await (await reopen()).json()).founderNumber).toBe(7);
       expect(pantry.find(BUYER)).toEqual(before);
       expect(pantry.rows).toHaveLength(1);
       expect(endYear()).toBe(2099);
@@ -471,4 +502,35 @@ describe('card checkout and its confirmation agree', () => {
       expect(pantry.rows).toHaveLength(0);
     });
   }
+});
+
+describe('both Founders pages', () => {
+  for (const [name, load] of [
+    ['founders', foundersPage],
+    ['membership', membershipPage]
+  ] as const) {
+    it(`${name}: no number is shown twice after the next sale`, async () => {
+      // #1 and #5 have no Founder record, and #6 is saved under a lower number.
+      [2, 3, 4].forEach((n) =>
+        pantry.add({ pubkey: FIXED_FOUNDERS[n - 1], payment_id: `genesis_${n}` })
+      );
+      pantry.add({ pubkey: FIXED_FOUNDERS[5], payment_id: 'genesis_1' });
+      await ROUTES[0].buy();
+      const page = (await load({
+        fetch: pantry.fetch,
+        platform: { env: { RELAY_API_SECRET: 's' } },
+        setHeaders: () => {}
+      } as never)) as { founders: { number: number; pubkey: string }[] };
+      const numbers = page.founders.map((f) => f.number);
+      expect(new Set(numbers).size).toBe(numbers.length);
+      const shown = (pubkey: string) => page.founders.find((f) => f.pubkey === pubkey)?.number;
+      expect(shown(BUYER)).toBe(7);
+      [2, 3, 4, 6].forEach((n) => expect(shown(FIXED_FOUNDERS[n - 1])).toBe(n));
+    });
+  }
+
+  it('the fixed list is six different accounts', () => {
+    expect(new Set(FIXED_FOUNDERS).size).toBe(6);
+    FIXED_FOUNDERS.forEach((pubkey) => expect(pubkey).toMatch(/^[0-9a-f]{64}$/));
+  });
 });
