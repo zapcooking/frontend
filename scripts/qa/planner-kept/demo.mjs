@@ -182,6 +182,38 @@ async function setUp(size) {
         .map(([day, d]) => [day, d.slots.dinner.text])
         .sort()
     );
+  /** Did any relay ever get this? */
+  t.everSent = (text) =>
+    t.held.some((e) => e.kind === 30078 && nip44.decrypt(e.content, anna.key).includes(text));
+  /**
+   * Another tab has a change relays refused, the cook deletes it by signing out here,
+   * and signs back in. Relays go on refusing. Resolves with that other tab.
+   */
+  t.deletedAndBack = async () => {
+    await t.start();
+    const other = await t.newPage();
+    await goTo(other, `${BASE}${PLANNER}`);
+    await t.sees('Cod', other);
+    t.writes = 'refuse';
+    await t.meal('Tuesday', 'Zucchinisoup', other);
+    await t.keeps(1);
+    await t.page.bringToFront();
+    await t.logOut();
+    await t.asks(ASK);
+    await pause(700);
+    await t.button('Delete and sign out').click();
+    await t.nothingLeft('Zucchini');
+    await goTo(t.page, `${BASE}/login`);
+    await t.button('Use a Nostr extension').click();
+    await until(
+      () =>
+        t.page
+          .evaluate(() => !!localStorage.getItem('nostrcooking_loggedInPublicKey'))
+          .catch(() => false),
+      'signing back in'
+    );
+    return other;
+  };
   /** Another device changes the week on relays. */
   t.elsewhere = (change) => {
     const body = t.body();
@@ -636,12 +668,41 @@ const steps = {
     await t.button('Delete and sign out').click();
     await t.signedOut();
     t.reads = 'ok';
-    // That tab drops its planner once it notices, so this may not find a day to click.
-    other.setDefaultTimeout(2000);
-    await t.meal('Thursday', 'Zucchinipie', other).catch(() => {});
+    // Changed after that, so it's not what the cook deleted.
+    await t.meal('Thursday', 'Zucchinipie', other);
     await pause(8000);
     await t.nothingLeft('Zucchini');
+    same(t.dinners(), { mon: 'Cod', thu: 'Zucchinipie' }, 'on relays');
+    check(!t.everSent('Zucchinirice'), 'the deleted change was sent');
+  },
+  'deleted, signed back in, then changed in another window beside it: only that is sent': async (
+    t
+  ) => {
+    const other = await t.deletedAndBack();
+    // Never hidden and never focused, and too soon for its next try.
+    await t.meal('Thursday', 'Pie', other);
+    await other.getByText('Zucchinisoup').waitFor({ state: 'detached', timeout: 1500 });
+    await t.sees('Pie', other);
+    await t.keeps(1);
+    t.writes = 'ok';
+    await until(() => t.dinners().thu === 'Pie', 'the new change');
+    await t.keeps(0);
+    await pause(3000);
+    same(t.dinners(), { mon: 'Cod', thu: 'Pie' }, 'on relays');
+    check(!t.everSent('Zucchinisoup'), 'the deleted change was sent');
+  },
+  'deleted, signed back in, then back to another tab: gone before it can be changed': async (t) => {
+    const other = await t.deletedAndBack();
+    await other.evaluate(() => window.dispatchEvent(new Event('focus')));
+    await other.getByText('Zucchinisoup').waitFor({ state: 'detached', timeout: 1500 });
+    await t.sees('Cod', other);
+    t.writes = 'ok';
+    await pause(8000);
     same(t.dinners(), { mon: 'Cod' }, 'on relays');
+    check(!t.everSent('Zucchinisoup'), 'the deleted change was sent');
+    await t.meal('Thursday', 'Pie', other);
+    await until(() => t.dinners().thu === 'Pie', 'a new change');
+    same(t.dinners(), { mon: 'Cod', thu: 'Pie' }, 'on relays');
   },
   'sign out: deleting, with a tab opened since the change': async (t) => {
     await t.start();

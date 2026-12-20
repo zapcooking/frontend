@@ -48,6 +48,7 @@ export interface CopyRef {
   stamp: string;
 }
 export interface Copy<T> extends CopyRef {
+  keyId: string;
   name: string;
   value: T;
 }
@@ -176,7 +177,13 @@ async function openRows<T>(pubkey: string, rows: CopyRow[], parse: Parse<T>): Pr
       const { name, value } = JSON.parse(new TextDecoder().decode(text));
       const parsed = parse(name, value);
       if (!parsed) throw new Error('Not a kept change');
-      found.copies.push({ id: row.id, stamp: stampOf(row), name, value: parsed });
+      found.copies.push({
+        id: row.id,
+        stamp: stampOf(row),
+        keyId: row.keyId,
+        name,
+        value: parsed
+      });
     } catch (error) {
       console.warn('[KeptChanges] Could not open a kept change:', error);
       found.unopened++;
@@ -212,8 +219,16 @@ export async function deleteKept(pubkey: string): Promise<void> {
   await remove().catch(remove);
 }
 
-/** This tab's copies of one kind, for one account. */
-export function createKeptTab<T>(pubkey: string, kind: KeptKind, parse: Parse<T>) {
+/**
+ * This tab's copies of one kind, for one account. `onDeleted`: something couldn't be
+ * kept, because the cook deleted this tab's copies from another tab.
+ */
+export function createKeptTab<T>(
+  pubkey: string,
+  kind: KeptKind,
+  parse: Parse<T>,
+  onDeleted?: () => void
+) {
   const tab = globalThis.crypto?.randomUUID?.() ?? '';
   const usable = canKeep() && !!pubkey;
   const stop = new AbortController();
@@ -226,8 +241,10 @@ export function createKeptTab<T>(pubkey: string, kind: KeptKind, parse: Parse<T>
   let writing: Promise<void> | null = null;
   let letGo: (() => void) | null = null;
   let held: Promise<void> | null = null;
-  /** The key this tab's copies were last made with. */
+  /** The key of this tab's copies. It never changes: another key means they were deleted. */
   let usedKey: string | undefined;
+  /** What was last kept of each, or would have been if there was room, with that key. */
+  const withKey = new Map<string, T>();
   /** The page is closing, so it doesn't hold on to its copies any more. */
   let leaving = false;
 
@@ -256,8 +273,10 @@ export function createKeptTab<T>(pubkey: string, kind: KeptKind, parse: Parse<T>
       const value = make();
       if (!leaving) await hold();
       const key = await keyFor(pubkey);
+      if (usedKey && key?.id !== usedKey) return onDeleted?.();
       if (!key) return;
       usedKey = key.id;
+      withKey.set(name, value);
       const iv = crypto.getRandomValues(new Uint8Array(12));
       const bare = { id, pubkey, kind, tab, keyId: key.id, iv };
       const data = await crypto.subtle.encrypt(
@@ -266,7 +285,7 @@ export function createKeptTab<T>(pubkey: string, kind: KeptKind, parse: Parse<T>
         new TextEncoder().encode(JSON.stringify({ name, value }))
       );
       row = { ...bare, data };
-    }
+    } else withKey.delete(name);
     await transact<void>('readwrite', undefined, (keys, copies) => {
       const request = keys.get(pubkey);
       request.onsuccess = () => {
@@ -335,6 +354,9 @@ export function createKeptTab<T>(pubkey: string, kind: KeptKind, parse: Parse<T>
       putBack.set(name, [...(putBack.get(name) ?? []), copy]);
     },
 
+    /** An open tab's changes are in this one too, so `wasDeleted` goes for those as well. */
+    borrow: (copy: Copy<T>): void => void (usedKey ??= copy.keyId),
+
     /** Is this one of this tab's own copies, or one that's about to be replaced by one? */
     has: (copy: CopyRef): boolean =>
       [...ids.values()].includes(copy.id) ||
@@ -349,6 +371,9 @@ export function createKeptTab<T>(pubkey: string, kind: KeptKind, parse: Parse<T>
       if (!usedKey) return false;
       return (await readKey(pubkey).catch(() => ({ id: usedKey })))?.id !== usedKey;
     },
+
+    /** What was deleted, if `wasDeleted`. Anything newer in this tab was changed since. */
+    deleted: (name: string): T | undefined => withKey.get(name),
 
     /** Is there anything from another tab or an earlier visit? Opens none of it. */
     async anyElsewhere(): Promise<boolean> {

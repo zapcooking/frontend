@@ -175,7 +175,13 @@ function createPlannerStore() {
   const borrowed = new Map<string, Copy<KeptWeek>>();
   const fromOpenTab = new WeakSet<Copy<KeptWeek>>();
 
-  const keptHere = () => (kept ??= createKeptTab(get(userPublickey), 'planner', parseKeptWeek));
+  const keptHere = () =>
+    (kept ??= createKeptTab(
+      get(userPublickey),
+      'planner',
+      parseKeptWeek,
+      () => void deletedElsewhere()
+    ));
 
   const unsavedWeeks = () => Object.keys(get({ subscribe }).weeks).filter(tracker.isDirty);
   // The save may finish while the browser is asking, but it can't be counted on:
@@ -332,7 +338,8 @@ function createPlannerStore() {
       while (startedIn === generation && saveAgain.delete(weekId)) {
         await publishEdits(weekId);
       }
-      if (startedIn !== generation) return;
+      // Started over (`deletedElsewhere`): this ends when the save that replaced it does.
+      if (startedIn !== generation) return pendingSaves.get(weekId);
       pendingSaves.delete(weekId);
       if (pendingSaves.size === 0) update((s) => ({ ...s, saving: false }));
       retrying.delete(weekId);
@@ -418,8 +425,10 @@ function createPlannerStore() {
       staleWeeks: s.staleWeeks.filter((w) => w !== weekId),
       initialized: true
     }));
-    if (fromOpenTab.has(copy)) borrowed.set(weekId, copy);
-    else keptHere().nowHere(weekId, copy);
+    if (fromOpenTab.has(copy)) {
+      borrowed.set(weekId, copy);
+      keptHere().borrow(copy);
+    } else keptHere().nowHere(weekId, copy);
     unsavedChanged();
 
     // This tab already loaded a newer version: the changes go on top of it.
@@ -531,21 +540,48 @@ function createPlannerStore() {
     return true;
   }
 
-  /** Signed out in another tab, where the cook chose to delete what wasn't saved. */
+  /**
+   * Signed out in another tab, where the cook chose to delete what wasn't saved. Takes
+   * that off the weeks here, and starts over with only the edits made since, if any.
+   */
   async function deletedElsewhere(): Promise<boolean> {
     const startedIn = generation;
-    const deleted = !!(await kept?.wasDeleted());
-    if (deleted && startedIn === generation) {
-      const { currentWeekId: weekId, initialized } = get({ subscribe });
-      clear(true);
-      // Not left empty: the cook may have signed back in.
-      if (initialized) {
-        update((s) => ({ ...s, currentWeekId: weekId }));
-        void loadWeeks(neighborhood(weekId));
-      }
+    const tab = kept;
+    if (!tab || !(await tab.wasDeleted())) return false;
+    if (startedIn !== generation) return true;
+
+    const state = get({ subscribe });
+    const weeks = { ...state.weeks };
+    const edited: string[] = [];
+    for (const weekId of unsavedWeeks()) {
+      let mine = planOf(weekId);
+      if (!mine) continue;
+      const base = bases.get(weekId) ?? createEmptyMealPlan(weekId);
+      const copy = borrowed.get(weekId);
+      if (copy) mine = withoutBorrowed(weekId, copy, mine).mine;
+      const old = tab.deleted(weekId)?.plan;
+      if (old) mine = combinePlans(old, mine, base).mine;
+      if (combinePlans(base, mine, base).mineChanged) edited.push(weekId);
+      weeks[weekId] = { status: 'ok', plan: mine, readOnly: false };
     }
-    return deleted;
+    // What relays have, as far as this tab knows. Not `sent` or `signed`: those hold what's deleted.
+    const known = [shown, bases, held, deletions] as Map<string, unknown>[];
+    const had = known.map((map) => [...map]);
+    const beingSaved = edited.filter((weekId) => pendingSaves.has(weekId));
+    // Also stops every save under way.
+    clear(true);
+    known.forEach((map, i) => had[i].forEach(([weekId, value]) => map.set(weekId, value)));
+    for (const [weekId, { at }] of shown) tracker.sawVersion(weekId, at);
+    set({ ...state, weeks, loading: false, saving: false });
+    edited.forEach(scheduleSave);
+    for (const weekId of beingSaved) void performSave(weekId);
+    if (state.initialized) void loadWeeks(neighborhood(state.currentWeekId), true);
+    return true;
   }
+  /** The cook is back at this tab or window, maybe from signing out in another. */
+  const lookAgain = () => {
+    if (document.visibilityState !== 'hidden' && unsavedWeeks().length) void deletedElsewhere();
+  };
 
   /** Save what's been edited so far. Publishes nothing when there's no unsaved edit. */
   async function publishEdits(weekId: string): Promise<void> {
@@ -667,6 +703,7 @@ function createPlannerStore() {
   /** Switching tab, locking the phone or closing the page. A failed save isn't retried here. */
   const saveWhenHidden = () => {
     if (document.visibilityState === 'hidden') void flushPendingSaves();
+    else lookAgain();
   };
   const saveOnPageHide = () => {
     kept?.leave();
@@ -890,6 +927,7 @@ function createPlannerStore() {
       document.addEventListener('visibilitychange', saveWhenHidden);
       window.addEventListener('pagehide', saveOnPageHide);
       window.addEventListener('pageshow', keepAgain);
+      window.addEventListener('focus', lookAgain);
       window.addEventListener('online', sendUnconfirmed);
     },
 
