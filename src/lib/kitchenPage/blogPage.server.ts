@@ -15,8 +15,14 @@ const TIMEOUT_MS = 20_000;
  * few tags have even 50 attributes.
  */
 const MAX_DEPTH = 500;
-const MAX_ELEMENTS = 100_000;
+/** Elements, comments, and repeats of <html> and <body>. */
+const MAX_PARTS = 100_000;
 const MAX_ATTRIBUTES = 500;
+/**
+ * How deep it is after each piece, added up. Every tag can make the parser look through all
+ * the levels it's in. Enough for 5 MB at 80 levels deep; real pages stay below 40.
+ */
+const MAX_TOTAL_DEPTH = 100_000;
 /** How much to read before looking at the tag we're in the middle of. */
 const PIECE = 4096;
 
@@ -118,7 +124,11 @@ const tooMuch = () => new Error('too much to read');
  */
 function readElements(html: string) {
   let depth = 0;
-  let elements = 0;
+  let totalDepth = 0;
+  let parts = 0;
+  const count = () => {
+    if (++parts > MAX_PARTS) throw tooMuch();
+  };
   const parser = new Parser<DefaultTreeAdapterTypes.DefaultTreeAdapterMap>({
     treeAdapter: {
       ...defaultTreeAdapter,
@@ -126,11 +136,17 @@ function readElements(html: string) {
       insertTextBefore: () => {},
       // Not onItemPush: that isn't called for tags that never close, such as <br>.
       createElement: (tag, namespace, attrs) => {
-        if (++elements > MAX_ELEMENTS) throw tooMuch();
+        count();
         return defaultTreeAdapter.createElement(tag, namespace, attrs);
       },
+      createCommentNode: (text) => {
+        count();
+        return defaultTreeAdapter.createCommentNode(text);
+      },
       // The usual ones search a whole list for each element, which is slow in a long one. We
-      // don't need the order, and what moves was nearly always added last.
+      // don't need the order. So the parser adds at the end, and takes from the end when it
+      // moves everything in an element (all it uses getFirstChild for).
+      getFirstChild: (parent) => parent.childNodes[parent.childNodes.length - 1] ?? null,
       insertBefore: (parent, node) => defaultTreeAdapter.appendChild(parent, node),
       detachNode: (node) => {
         const siblings = node.parentNode?.childNodes;
@@ -139,6 +155,7 @@ function readElements(html: string) {
       },
       // A second <html> or <body> adds its attributes to the first one's.
       adoptAttributes: (element, attrs) => {
+        count();
         defaultTreeAdapter.adoptAttributes(element, attrs);
         if (element.attrs.length > MAX_ATTRIBUTES) throw tooMuch();
       },
@@ -156,6 +173,8 @@ function readElements(html: string) {
   for (let at = 0; at < html.length; at += PIECE) {
     parser.tokenizer.write(html.slice(at, at + PIECE), false);
     if ((reading.currentToken?.attrs?.length ?? 0) > MAX_ATTRIBUTES) throw tooMuch();
+    totalDepth += depth;
+    if (totalDepth > MAX_TOTAL_DEPTH) throw tooMuch();
   }
   parser.tokenizer.write('', true);
   return parser.document;

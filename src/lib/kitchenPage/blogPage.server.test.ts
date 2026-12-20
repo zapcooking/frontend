@@ -48,6 +48,7 @@ describe('the address someone types', () => {
 describe('finding the proof', () => {
   const link = 'https://zap.cooking/kitchen/testcook';
   const code = 'c0de'.repeat(8);
+  const START = '<!doctype html><html><head><title>Blog</title></head><body>';
   const find = (body: string, head = '') =>
     findProof(
       `<!doctype html><html><head><title>Blog</title>${head}</head><body>${body}</body></html>`,
@@ -116,6 +117,17 @@ describe('finding the proof', () => {
       ['those in a table', () => '<table>' + 'a<br>'.repeat(500_000)],
       ['one tag with very many attributes', () => `<b ${names(500_000)}>`],
       ['a closing tag with them', () => `</b ${names(500_000)}>`],
+      ['comments', () => `<b><p>${'<!>'.repeat(500_000)}</b>`],
+      ['the body again and again', () => '<body>'.repeat(500_000)],
+      ['closing tags for nothing, deep down', () => '<x>'.repeat(490) + '</y>'.repeat(1_000_000)],
+      [
+        // Each time fills one piece exactly, so it's never deep between two pieces.
+        'the same, going in and out',
+        () =>
+          ' '.repeat(4096 - START.length) +
+          `${'<x>'.repeat(490)}${'</x>'.repeat(490)}`.padEnd(4096).repeat(300)
+      ],
+      ['a short page that is too deep', () => '<x>'.repeat(600)],
       [
         'the same tag again and again, each with new ones',
         () => Array.from({ length: 5000 }, (_, i) => `<body ${names(100, i * 100)}>`).join('')
@@ -128,6 +140,17 @@ describe('finding the proof', () => {
         expect(() => find(body)).toThrow('too much to read');
         expect(Date.now() - started).toBeLessThan(3000);
       });
+  });
+
+  it('reads a long page with one deep part', () => {
+    const deep = '<div>'.repeat(490) + '</div>'.repeat(490);
+    expect(find(deep + 'A long story. '.repeat(150_000) + linkHtml('testcook'))).toBe('link');
+  });
+
+  it('moves very many elements quickly', () => {
+    const started = Date.now();
+    expect(find(`<b><p>${'<br>'.repeat(90_000)}${linkHtml('testcook')}</b>`)).toBe('link');
+    expect(Date.now() - started).toBeLessThan(3000);
   });
 
   it('reads an ordinary page with a very full tag', () => {
