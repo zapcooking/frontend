@@ -21,7 +21,6 @@
   import { bottomDockOccupiedByOther, setBottomDockClaim } from '$lib/stores/bottomDock';
   import { streamPlayer } from '$lib/stores/streamPlayer';
   import { monoComposerOpen } from '$lib/monoComposerStore';
-  import { longformEditorOpen } from './reads/articleDraftStore';
   import { walletModalOpen } from '$lib/wallet/walletModalStore';
   import { loginOverlayOpen } from '$lib/stores/loginOverlay';
   import { cheffyOpen } from '$lib/stores/cheffyChat';
@@ -81,7 +80,6 @@
 
   $: overlayOpen =
     $monoComposerOpen ||
-    $longformEditorOpen ||
     $walletModalOpen ||
     $loginOverlayOpen ||
     $cheffyOpen ||

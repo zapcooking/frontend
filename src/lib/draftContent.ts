@@ -23,7 +23,7 @@ const anyNonBlank = (list: readonly string[] | undefined | null): boolean =>
   Array.isArray(list) && list.some(nonBlank);
 
 /** Embedded media counts as content even when the body has no words. */
-const EMBEDDED_MEDIA = /<(img|video|audio|iframe)\b/i;
+const EMBEDDED_MEDIA = /<(img|video|audio|iframe)\b|!\[[^\]]*\]\([^)]+\)/i;
 
 export function hasRecipeDraftContent(draft: Partial<RecipeDraftFields>): boolean {
   return (

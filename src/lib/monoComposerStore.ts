@@ -6,6 +6,11 @@ import type { ScheduleRelayMode } from './scheduleClient';
 import { composerDraftCount } from '$lib/composerDrafts';
 import { onDraftOwnerChange } from '$lib/draftOwner';
 import { replyDraftsStore } from '$lib/replyDraftStore';
+import {
+  drafts as articleDraftsStore,
+  currentDraftId as articleCurrentDraftId,
+  createNewDraft as createNewArticleDraft
+} from '../components/reads/articleDraftStore';
 
 export interface MonoSchedulePreset {
   publishAt: number | null;
@@ -120,6 +125,25 @@ export function openMonoReply(ctx: MonoReplyContext) {
 }
 
 /**
+ * Open Monocomposer directly on the Reads tab for either an existing draft
+ * from `articleDraftStore` or a freshly created pending draft.
+ */
+export function openMonoRead(draftId?: string) {
+  monoQuotedNote.set(null);
+  monoPrefillText.set(null);
+  monoRestore.set(null);
+  monoSchedulePreset.set(null);
+  monoRelayMode.set(null);
+  monoReplyContext.set(null);
+  if (draftId) {
+    articleCurrentDraftId.set(draftId);
+  } else {
+    createNewArticleDraft();
+  }
+  monoComposerTab.set('reads');
+}
+
+/**
  * Open the composer on its saved drafts. A counter, not a flag: each ask
  * is a new value, so asking again while the composer is open still opens
  * the list.
@@ -164,16 +188,16 @@ export function monoArticleDraftKey(pubkey: string): string {
   return `${MONO_ARTICLE_DRAFT_BASE}:${pubkey || 'signed-out'}`;
 }
 
-/** How many saved drafts an account has (notes, polls, replies, plus the recipe
- *  and article kept on this device), read without loading the composer. */
+/** How many saved drafts an account has (notes, polls, replies, reads, plus the
+ *  recipe kept on this device), read without loading the composer. */
 export function monoDraftCount(pubkey: string): number {
   let n = composerDraftCount(pubkey);
   if (pubkey) {
     n += get(replyDraftsStore).filter((d) => d.pubkey === pubkey).length;
+    n += get(articleDraftsStore).length;
   }
   try {
     if (localStorage.getItem(monoRecipeDraftKey(pubkey))) n++;
-    if (localStorage.getItem(monoArticleDraftKey(pubkey))) n++;
   } catch {
     /* storage blocked */
   }

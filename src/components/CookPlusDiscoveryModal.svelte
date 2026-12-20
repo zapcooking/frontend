@@ -16,7 +16,6 @@
   import { userPublickey } from '$lib/nostr';
   import { membershipStatusMap, queueMembershipLookup } from '$lib/stores/membershipStatus';
   import { monoComposerOpen } from '$lib/monoComposerStore';
-  import { longformEditorOpen } from './reads/articleDraftStore';
   import { walletModalOpen } from '$lib/wallet/walletModalStore';
   import { loginOverlayOpen } from '$lib/stores/loginOverlay';
   import { cheffyOpen } from '$lib/stores/cheffyChat';
@@ -83,7 +82,6 @@
   $: if (browser && signedIn) queueMembershipLookup($userPublickey);
   $: storeOverlayOpen =
     $monoComposerOpen ||
-    $longformEditorOpen ||
     $walletModalOpen ||
     $loginOverlayOpen ||
     $cheffyOpen ||

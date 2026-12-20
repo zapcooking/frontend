@@ -25,8 +25,9 @@
 import styles from '$lib/vendor/sidecar/sidecar-styles.css?raw';
 import theme from '$lib/vendor/sidecar/zapcooking-theme.css?raw';
 import memeFonts from '$lib/vendor/sidecar/meme-fonts.css?raw';
-import { NDKEvent } from '@nostr-dev-kit/ndk';
+import { NDKEvent, NDKRelaySet } from '@nostr-dev-kit/ndk';
 import { getCurrentRelays, ndk, PANTRY_RELAY_URL } from '$lib/nostr';
+import { RELAY_SETS } from '$lib/relays/relaySets';
 import { getOutboxRelays, getOutboxRelaysMany, relayListCache } from '$lib/relayListCache';
 import { resolveAuthorRelayHint } from '$lib/nip65Routing';
 import { observedEventRelays } from '$lib/relayHints';
@@ -38,7 +39,22 @@ import { uploadImage } from '$lib/mediaUpload';
 import { appendPrefill } from '$lib/live/share';
 import { stripAttachmentUrlLines, type MediaAttachment } from '$lib/composerMedia';
 import { draftKey, NOTE_DRAFT, readNoteDraft } from '$lib/draftStorage';
-import { draftOwner } from '$lib/draftOwner';
+import { beforeDraftOwnerChanges, draftOwner } from '$lib/draftOwner';
+import { parseMarkdown, mentionNamesVersion } from '$lib/parser';
+import {
+  type ArticleDraft,
+  createEmptyDraft as createEmptyArticleDraft,
+  getReadingTime,
+  getWordCount
+} from '$lib/articleEditor';
+import {
+  createNewDraft as createNewArticleDraft,
+  currentDraft as articleCurrentDraft,
+  currentDraftId as articleCurrentDraftId,
+  deleteDraft as deleteArticleDraft,
+  drafts as articleDraftsStore,
+  saveDraft as saveArticleDraft
+} from '../../components/reads/articleDraftStore';
 import { nip19 } from 'nostr-tools';
 import { get } from 'svelte/store';
 import { timerSettings, loadTimerSettings, saveTimerSettings } from '$lib/timerSettings';
@@ -85,6 +101,17 @@ import {
   pollDraftFromRestore,
   pollDraftIsValid
 } from './pollBridge';
+import {
+  addRelayHintsToMentions,
+  buildArticleEventTags,
+  checkArticleSlugCollision,
+  generateArticleIdentifier,
+  htmlToArticleMarkdown,
+  isLegacyHtmlContent,
+  normalizeArticleContent,
+  sanitizeArticleSlug,
+  sanitizeArticleTag
+} from './readBridge';
 import {
   MONO_ARTICLE_DRAFT_BASE,
   MONO_DRAFTS_LIST_KEY,
@@ -135,7 +162,7 @@ import {
 import { composerDraftSync } from '$lib/composerDraftsIO';
 import { showToast } from '$lib/toast';
 import { CLIENT_TAG_IDENTIFIER } from '$lib/consts';
-import { ZAP_COOKING_HANDLER_ADDRESS } from '$lib/nip89';
+import { addClientTagToEvent, ZAP_COOKING_HANDLER_ADDRESS } from '$lib/nip89';
 import type { ComponentType, SvelteComponent } from 'svelte';
 import PencilSimpleIcon from 'phosphor-svelte/lib/PencilSimple';
 import ChartBarHorizontalIcon from 'phosphor-svelte/lib/ChartBarHorizontal';
@@ -175,6 +202,7 @@ import QuotesIcon from 'phosphor-svelte/lib/Quotes';
 import ListBulletsIcon from 'phosphor-svelte/lib/ListBullets';
 import ListNumbersIcon from 'phosphor-svelte/lib/ListNumbers';
 import CodeIcon from 'phosphor-svelte/lib/Code';
+import LinkIcon from 'phosphor-svelte/lib/Link';
 import { POW_LEVELS, isPowBits, powLevelFor } from '$lib/pow';
 import { minePow, powCancel, isPowCanceled } from '$lib/powMiner';
 import {
@@ -1416,6 +1444,176 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
     }
     .mono-lf-cover-btn:hover { background: rgba(12, 10, 14, 0.92); }
     .mono-lf-cover-btn--icon { width: 30px; padding: 0; }
+    .mono-lf-cover-btn.has-alt { border-color: color-mix(in srgb, var(--accent, #f97316) 75%, transparent); color: #ffd4b8; }
+    .mono-cover-alt-box {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      padding: 10px 12px;
+      border: 1px solid var(--border, #333);
+      border-radius: 10px;
+      background: var(--bg-2, #191a1c);
+    }
+    .mono-cover-alt-box[hidden] { display: none; }
+    .mono-cover-alt-top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      font-size: 12px;
+      color: var(--muted, #999);
+    }
+    .mono-cover-alt-box input {
+      width: 100%;
+      box-sizing: border-box;
+      background: var(--bg, #121315);
+      border: 1px solid var(--border, #333);
+      border-radius: 8px;
+      padding: 8px 10px;
+      color: var(--text, #fff);
+      font: inherit;
+      font-size: 13px;
+    }
+    .mono-topic-bar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 6px;
+      padding: 7px 10px;
+      background: var(--bg-2, #191a1c);
+      border: 1px solid var(--border, #333);
+      border-radius: 10px;
+    }
+    .mono-topic-bar:focus-within {
+      border-color: var(--accent, var(--orange, #f97316));
+    }
+    .mono-topic-chip {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      padding: 3px 8px;
+      border-radius: 999px;
+      background: color-mix(in srgb, var(--accent, #f97316) 15%, transparent);
+      color: var(--text, #fff);
+      font-size: 12.5px;
+      font-weight: 500;
+    }
+    .mono-topic-chip button {
+      appearance: none;
+      border: none;
+      background: none;
+      color: var(--muted, #aaa);
+      display: inline-flex;
+      align-items: center;
+      padding: 0;
+      cursor: pointer;
+    }
+    .mono-topic-chip button:hover { color: var(--text, #fff); }
+    .mono-topic-input {
+      flex: 1 1 120px;
+      min-width: 100px;
+      border: none;
+      background: transparent;
+      color: var(--text, #fff);
+      font: inherit;
+      font-size: 13.5px;
+      padding: 3px 2px;
+      outline: none;
+    }
+    .mono-slug-row {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 6px;
+      margin: 4px 0 10px;
+      font-size: 12px;
+      color: var(--muted, #999);
+    }
+    .mono-slug-input {
+      flex: 1 1 180px;
+      min-width: 140px;
+      background: var(--bg-2, #191a1c);
+      border: 1px solid var(--border, #333);
+      border-radius: 8px;
+      padding: 5px 9px;
+      color: var(--text, #fff);
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 12px;
+    }
+    .mono-slug-warn {
+      width: 100%;
+      font-size: 12px;
+      color: #f59e0b;
+      margin-top: 2px;
+    }
+    .mono-read-preview {
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+      padding: 6px 2px 16px;
+    }
+    .mono-read-preview-cover {
+      width: 100%;
+      max-height: 300px;
+      object-fit: cover;
+      border-radius: 12px;
+    }
+    .mono-read-preview-title {
+      font-family: var(--font-display, Georgia, serif);
+      font-size: 26px;
+      font-weight: 700;
+      line-height: 1.2;
+      margin: 0;
+      color: var(--text, #fff);
+    }
+    .mono-read-preview-sub {
+      font-size: 15px;
+      line-height: 1.45;
+      color: var(--muted, #aaa);
+      margin: 0;
+    }
+    .mono-read-preview-meta {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 6px;
+      font-size: 12px;
+      color: var(--muted, #999);
+    }
+    .mono-read-preview-body {
+      font-size: 15.5px;
+      line-height: 1.65;
+      color: var(--text, #fff);
+      word-break: break-word;
+    }
+    .mono-read-preview-body h1,
+    .mono-read-preview-body h2,
+    .mono-read-preview-body h3 {
+      margin: 1.1em 0 0.45em;
+      font-weight: 700;
+      line-height: 1.3;
+    }
+    .mono-read-preview-body p { margin: 0.7em 0; }
+    .mono-read-preview-body img { max-width: 100%; border-radius: 10px; margin: 0.75em 0; }
+    .mono-read-preview-body blockquote {
+      margin: 0.8em 0;
+      padding: 0.35em 0.9em;
+      border-left: 3px solid var(--accent, #f97316);
+      color: var(--muted, #bbb);
+    }
+    .mono-read-preview-body pre {
+      overflow-x: auto;
+      padding: 10px 12px;
+      border-radius: 8px;
+      background: var(--bg-2, #191a1c);
+      font-size: 13px;
+    }
+    .mono-read-preview-body ul,
+    .mono-read-preview-body ol {
+      padding-left: 1.4em;
+      margin: 0.6em 0;
+    }
+    .mono-read-preview-body a { color: var(--accent, #f97316); text-decoration: underline; }
     .mono-lf-disclose {
       align-self: flex-start;
       appearance: none;
@@ -1806,15 +2004,17 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
       ? 'Post it again?'
       : isReplyMode
         ? replyContext?.submitLabel || 'Reply'
-        : currentTab === 'recipes' || currentTab === 'reads'
-          ? 'Review'
-          : scheduledAt !== null
-            ? rescheduling
-              ? 'Reschedule'
-              : 'Schedule'
-            : currentTab === 'notes' && replyTo
-              ? 'Reply'
-              : 'Post';
+        : currentTab === 'reads'
+          ? 'Publish'
+          : currentTab === 'recipes'
+            ? 'Review'
+            : scheduledAt !== null
+              ? rescheduling
+                ? 'Reschedule'
+                : 'Schedule'
+              : currentTab === 'notes' && replyTo
+                ? 'Reply'
+                : 'Post';
   function clearRepeatAsked() {
     if (repeatAsked === null && !repeatHoldUntil) return;
     repeatAsked = null;
@@ -1880,7 +2080,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
   draftsCountEl.className = 'mono-drafts-count';
   draftsCountEl.setAttribute('aria-hidden', 'true');
 
-  // ── state ────────────────────────────────────────────────────
+  // ── state ─────────────────────────────────────────────────────
   let pollDraft: unknown = null;
   let showPreview = false;
   let draftTimer: ReturnType<typeof setTimeout> | null = null;
@@ -1893,17 +2093,78 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
     name: string; cover: string; summary: string; prep: string; cook: string; servings: string;
     ingredients: string[]; directions: string[]; notes: string; categories: string[]; source: string;
   } = { name: '', cover: '', summary: '', prep: '', cook: '', servings: '', ingredients: [], directions: [], notes: '', categories: [], source: '' };
-  const articleForm: { title: string; cover: string; summary: string; topics: string[]; body: string } = {
-    title: '', cover: '', summary: '', topics: [], body: ''
+  const initialEmptyArticle = createEmptyArticleDraft();
+  const articleForm: {
+    id: string;
+    title: string;
+    cover: string;
+    coverAlts: Record<string, string>;
+    summary: string;
+    topics: string[];
+    body: string;
+    customSlug: string;
+    createdAt: number;
+    localOnly?: boolean;
+  } = {
+    id: initialEmptyArticle.id,
+    title: '',
+    cover: '',
+    coverAlts: {},
+    summary: '',
+    topics: [],
+    body: '',
+    customSlug: '',
+    createdAt: initialEmptyArticle.createdAt
   };
+  let articleSlugCollision = false;
+  let articleSlugCheckTimer: ReturnType<typeof setTimeout> | null = null;
+  let articleSlugCheckSeq = 0;
 
-  // ── drafts ───────────────────────────────────────────────────
+  function toArticleDraft(): ArticleDraft {
+    return {
+      id: articleForm.id,
+      title: articleForm.title,
+      subtitle: articleForm.summary,
+      content: articleForm.body,
+      coverImage: articleForm.cover,
+      coverAlts: Object.keys(articleForm.coverAlts).length ? { ...articleForm.coverAlts } : undefined,
+      tags: [...articleForm.topics],
+      localOnly: articleForm.localOnly,
+      createdAt: articleForm.createdAt || Date.now(),
+      updatedAt: Date.now()
+    };
+  }
+
+  function loadArticleDraftIntoForm(draft: ArticleDraft) {
+    const normalizedBody = normalizeArticleContent(draft.content || '');
+    articleForm.id = draft.id;
+    articleForm.title = draft.title || '';
+    articleForm.cover = draft.coverImage || '';
+    articleForm.coverAlts = { ...(draft.coverAlts || {}) };
+    articleForm.summary = draft.subtitle || '';
+    articleForm.topics = Array.isArray(draft.tags) ? [...draft.tags] : [];
+    articleForm.body = normalizedBody;
+    articleForm.customSlug = '';
+    articleForm.createdAt = draft.createdAt || Date.now();
+    articleForm.localOnly = draft.localOnly;
+    articleSlugCollision = false;
+    // One-time migration: persist Markdown back if the loaded draft was legacy Tiptap HTML.
+    if (isLegacyHtmlContent(draft.content || '') && normalizedBody !== draft.content) {
+      saveArticleDraft(toArticleDraft(), false);
+    }
+  }
+
+  function resolvedArticleSlug(): string {
+    const custom = sanitizeArticleSlug(articleForm.customSlug);
+    return custom || generateArticleIdentifier(articleForm.title);
+  }
+
+  // ── drafts ────────────────────────────────────────────────────
   // Notes and polls: composerDrafts.ts — one id per draft for its whole
   // life, kept on the device as you type, pushed to the account's draft
   // relays when the composer closes (only what changed), caught up when it
-  // opens, and on Sync now. Recipes and reads keep one draft each on the
-  // device until those tabs publish; they move to the recipe and article
-  // draft stores then.
+  // opens, and on Sync now. Reads use articleDraftStore (localStorage +
+  // NIP-37 encrypted sync). Recipes keep one draft on the device until PR 5.
   const me = () => (deps.activePubkey() as string) || '';
   // Capture the account that mounted this composer so saves, deletes, and
   // migrations never cross accounts if the active pubkey changes before teardown.
@@ -1942,7 +2203,13 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
     !!(recipeForm.name.trim() || recipeForm.cover || recipeForm.summary.trim() || recipeForm.ingredients.length ||
       recipeForm.directions.length || recipeForm.notes.trim());
   const articleHasContent = () =>
-    !!(articleForm.title.trim() || articleForm.cover || articleForm.body.trim() || articleForm.summary.trim());
+    !!(
+      articleForm.title.trim() ||
+      articleForm.cover ||
+      articleForm.body.trim() ||
+      articleForm.summary.trim() ||
+      articleForm.topics.length
+    );
   const currentTabHasContent = () =>
     currentTab === 'recipes'
       ? recipeHasContent()
@@ -1981,8 +2248,19 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
     }
   }
 
+  function saveArticleNow(syncToRelays = false): boolean {
+    try {
+      if (!articleHasContent() && !tabDirty) return true;
+      saveArticleDraft(toArticleDraft(), syncToRelays);
+      if (syncToRelays) articleForm.localOnly = undefined;
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
   /** Write what is on screen to the device, now. Returns whether storage wrote. */
-  function saveNow(): boolean {
+  function saveNow(syncArticleToRelays = false): boolean {
     if (draftTimer) {
       clearTimeout(draftTimer);
       draftTimer = null;
@@ -1995,11 +2273,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
             ? writeLocal(RECIPE_DRAFT_KEY, null)
             : true
         : currentTab === 'reads'
-          ? articleHasContent()
-            ? writeLocal(ARTICLE_DRAFT_KEY, articleForm)
-            : tabDirty
-              ? writeLocal(ARTICLE_DRAFT_KEY, null)
-              : true
+          ? saveArticleNow(syncArticleToRelays)
           : saveEditor();
     if (!destroyed) {
       if (ok) {
@@ -2217,15 +2491,20 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
     const rows: { tab: MonoTab; label: string; snippet: string; at: number }[] = [];
     const recipe = readLocal<typeof recipeForm>(RECIPE_DRAFT_KEY);
     if (recipe) rows.push({ tab: 'recipes', label: 'Recipe', snippet: recipe.name || recipe.summary || '', at: recipe.at });
-    const article = readLocal<typeof articleForm>(ARTICLE_DRAFT_KEY);
-    if (article)
-      rows.push({ tab: 'reads', label: 'Article', snippet: article.title || article.summary || article.body.slice(0, 60), at: article.at });
     return rows;
+  }
+
+  function articleDraftsForMe(): ArticleDraft[] {
+    if (!me()) return [];
+    return [...get(articleDraftsStore)].sort((a, b) => b.updatedAt - a.updatedAt);
   }
 
   function paintDraftsCount() {
     const count =
-      listDrafts(loadDrafts(mountOwner)).length + localRows().length + replyDraftsForMe().length;
+      listDrafts(loadDrafts(mountOwner)).length +
+      localRows().length +
+      replyDraftsForMe().length +
+      articleDraftsForMe().length;
     draftsCountEl.textContent = count ? String(count) : '';
   }
 
@@ -2242,8 +2521,17 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
     setPane(tab);
   }
 
-  /** A fresh note, or a fresh poll on Polls: the one on screen is kept. */
+  /** A fresh note, poll, or article: the one on screen is kept. */
   function startNewDraft() {
+    if (currentTab === 'reads') {
+      if (articleHasContent()) saveArticleNow(true);
+      const fresh = createNewArticleDraft();
+      loadArticleDraftIntoForm(fresh);
+      tabDirty = false;
+      setPane('reads');
+      savedEl.replaceChildren();
+      return;
+    }
     parkCurrentDraft();
     const tab: EditorTab = currentTab === 'polls' ? 'polls' : 'notes';
     swapEditorTo(tab);
@@ -2301,7 +2589,12 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
     const newBtn = document.createElement('button');
     newBtn.type = 'button';
     newBtn.className = 'tool-btn mono-icon-btn';
-    newBtn.append(ph(PlusIcon, 16), document.createTextNode(currentTab === 'polls' ? 'New poll' : 'New note'));
+    newBtn.append(
+      ph(PlusIcon, 16),
+      document.createTextNode(
+        currentTab === 'reads' ? 'New article' : currentTab === 'polls' ? 'New poll' : 'New note'
+      )
+    );
     newBtn.addEventListener('click', () => {
       startNewDraft();
       closeDraftsPane();
@@ -2313,7 +2606,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
     syncBtn.disabled = !mountOwner;
     syncBtn.title = mountOwner ? 'Send changed drafts to your relays and read theirs' : 'Sign in to sync drafts';
     syncBtn.addEventListener('click', async () => {
-      if (tabDirty || draftTimer) saveNow();
+      if (tabDirty || draftTimer) saveNow(currentTab === 'reads' && me() === mountOwner);
       syncBtn.disabled = true;
       syncStatus.textContent = 'Syncing…';
       const report = await syncDrafts();
@@ -2331,7 +2624,8 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
     const notes = listDrafts(loadDrafts(mountOwner));
     const locals = localRows();
     const replies = replyDraftsForMe();
-    if (!notes.length && !locals.length && !replies.length) {
+    const articles = articleDraftsForMe();
+    if (!notes.length && !locals.length && !replies.length && !articles.length) {
       const empty = document.createElement('p');
       empty.className = 'mono-drafts-empty';
       empty.textContent = 'No saved drafts yet. What you write is saved as you go.';
@@ -2469,9 +2763,54 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
       );
     };
 
-    if (browserNotes.length || replies.length || locals.length) {
+    const addArticleRow = (a: ArticleDraft) => {
+      const wc = getWordCount(a.content || '');
+      const snippet =
+        a.title.trim() ||
+        a.subtitle.trim() ||
+        (a.content || '').replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 80) ||
+        'Untitled article';
+      const label = wc > 0 ? `Read · ${wc}w` : 'Read';
+      const synced = signedIn && !a.localOnly;
+      row(
+        label,
+        snippet,
+        a.updatedAt,
+        synced ? 'synced' : 'device',
+        `article:${a.id}`,
+        () => {
+          if (currentTab === 'reads' && articleForm.id !== a.id && articleHasContent()) {
+            saveArticleNow(false);
+          }
+          articleCurrentDraftId.set(a.id);
+          loadArticleDraftIntoForm(a);
+          tabDirty = false;
+          setPane('reads');
+          closeDraftsPane();
+        },
+        () => {
+          void deleteArticleDraft(a.id).then(() => {
+            if (articleForm.id === a.id) {
+              const fresh = createNewArticleDraft();
+              loadArticleDraftIntoForm(fresh);
+              if (currentTab === 'reads') setPane('reads');
+            }
+            paintDraftsCount();
+            if (page.querySelector('.compose-drafts-pane')) paintDraftsPane();
+          });
+        },
+        currentTab === 'reads' && articleForm.id === a.id,
+        synced
+      );
+    };
+
+    const browserArticles = articles.filter((a) => !signedIn || !!a.localOnly);
+    const relayArticles = signedIn ? articles.filter((a) => !a.localOnly) : [];
+
+    if (browserNotes.length || replies.length || browserArticles.length || locals.length) {
       addHeading('In this browser');
       for (const d of browserNotes) addNoteRow(d);
+      for (const a of browserArticles) addArticleRow(a);
       for (const r of replies) {
         row(
           'Reply',
@@ -2509,15 +2848,12 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
             if (l.tab === 'recipes') {
               const saved = readLocal<typeof recipeForm>(RECIPE_DRAFT_KEY);
               if (saved) Object.assign(recipeForm, saved);
-            } else if (l.tab === 'reads') {
-              const saved = readLocal<typeof articleForm>(ARTICLE_DRAFT_KEY);
-              if (saved) Object.assign(articleForm, saved);
             }
             setPane(l.tab);
             closeDraftsPane();
           },
           () => {
-            writeLocal(l.tab === 'recipes' ? RECIPE_DRAFT_KEY : ARTICLE_DRAFT_KEY, null);
+            writeLocal(RECIPE_DRAFT_KEY, null);
             paintDraftsCount();
             paintDraftsPane();
           },
@@ -2525,9 +2861,10 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
         );
       }
     }
-    if (relayNotes.length) {
+    if (relayNotes.length || relayArticles.length) {
       addHeading('On your relays');
       for (const d of relayNotes) addNoteRow(d);
+      for (const a of relayArticles) addArticleRow(a);
     }
     pane.append(list, backButton());
   }
@@ -2617,8 +2954,26 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
     migrateLegacyDraft();
     const recipe = readLocal<typeof recipeForm>(RECIPE_DRAFT_KEY);
     if (recipe) Object.assign(recipeForm, recipe);
-    const article = readLocal<typeof articleForm>(ARTICLE_DRAFT_KEY);
-    if (article) Object.assign(articleForm, article);
+    // One-time migration from prototype ARTICLE_DRAFT_KEY into articleDraftStore.
+    const legacyArticle = readLocal<{ title?: string; cover?: string; summary?: string; topics?: string[]; body?: string; at?: number }>(ARTICLE_DRAFT_KEY);
+    if (legacyArticle && (legacyArticle.title || legacyArticle.cover || legacyArticle.body || legacyArticle.summary)) {
+      const migrated = createEmptyArticleDraft();
+      migrated.title = legacyArticle.title || '';
+      migrated.coverImage = legacyArticle.cover || '';
+      migrated.subtitle = legacyArticle.summary || '';
+      migrated.tags = Array.isArray(legacyArticle.topics) ? legacyArticle.topics : [];
+      migrated.content = legacyArticle.body || '';
+      migrated.updatedAt = legacyArticle.at || Date.now();
+      saveArticleDraft(migrated, false);
+      writeLocal(ARTICLE_DRAFT_KEY, null);
+    }
+    const activeArticle = get(articleCurrentDraft);
+    if (activeArticle) {
+      loadArticleDraftIntoForm(activeArticle);
+    } else {
+      const fresh = createNewArticleDraft();
+      loadArticleDraftIntoForm(fresh);
+    }
     // The tab it opens on gets its own most recent draft: Post opens the
     // latest note, never a poll left on Polls.
     editorTab = currentTab === 'polls' ? 'polls' : 'notes';
@@ -3771,8 +4126,13 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
   }
 
   function postValidation(): string | null {
+    if (currentTab === 'reads') {
+      if (!articleForm.title.trim()) return 'Add a title before publishing.';
+      if (getWordCount(articleForm.body) < 50) return 'Articles must be at least 50 words.';
+      return null;
+    }
     if (currentTab !== 'notes' && currentTab !== 'polls')
-      return 'Recipes and Reads go out through Review — that lands with the longform port.';
+      return 'Recipes publish lands in the next step.';
     if (isReplyMode && replyMissingImage())
       return replyContext?.requireImageMessage || 'Add a photo to post.';
     if (currentTab === 'polls' && (!editorApi.getText().trim() || !pollDraftIsValid(pollDraft as PollDraft | null)))
@@ -3851,6 +4211,113 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
     return ok && !destroyed;
   }
 
+  async function publishArticleNow() {
+    const problem = postValidation();
+    if (problem) {
+      errEl.textContent = problem;
+      return;
+    }
+    const pubkey = me();
+    const ndkInstance = get(ndk);
+    if (live && !dryRunRequested() && (!ndkInstance || !ndkInstance.signer || !pubkey)) {
+      errEl.textContent = 'Please sign in to publish.';
+      return;
+    }
+
+    posting = true;
+    postLabel.textContent = 'Publishing\u2026';
+    refreshPostState();
+    errEl.textContent = '';
+
+    const opId = addPendingOp('Publishing article\u2026');
+    try {
+      const markdownContent = await addRelayHintsToMentions(articleForm.body.trim());
+      if (!markdownContent.trim()) {
+        errEl.textContent = 'Article content cannot be empty.';
+        return;
+      }
+      const identifier = resolvedArticleSlug();
+      const nowSecs = Math.floor(Date.now() / 1000);
+      const coverAlt = articleForm.cover ? articleForm.coverAlts[articleForm.cover] || '' : '';
+      const tags = buildArticleEventTags({
+        identifier,
+        title: articleForm.title,
+        subtitle: articleForm.summary,
+        coverImage: articleForm.cover,
+        coverAlt,
+        tags: articleForm.topics,
+        markdownContent,
+        nowSecs,
+        sensitive: isSensitive
+      });
+
+      if (!live || dryRunRequested()) {
+        console.info('[monocomposer dry-run article]', { kind: 30023, content: markdownContent, tags });
+        showToast('success', 'Dry run: would publish article');
+        errEl.textContent = 'Dry run: would publish article.';
+        return;
+      }
+
+      const event = new NDKEvent(ndkInstance!);
+      event.kind = 30023;
+      event.content = markdownContent;
+      event.tags = tags;
+      addClientTagToEvent(event);
+
+      const articleRelayUrls = new Set<string>(RELAY_SETS.articles?.relays || []);
+      for (const r of RELAY_SETS.default?.relays || []) articleRelayUrls.add(r);
+      try {
+        const outbox = await getOutboxRelays(pubkey);
+        for (const r of outbox) articleRelayUrls.add(r);
+      } catch {
+        // Non-fatal: continue with article + default relays
+      }
+
+      const publishRelaySet = NDKRelaySet.fromRelayUrls([...articleRelayUrls], ndkInstance!, true);
+      const publishPromise = event.publish(publishRelaySet);
+      const timeoutPromise = new Promise<never>((_, reject) =>
+        setTimeout(() => reject(new Error('Publish timeout - please try again')), 30000)
+      );
+      await Promise.race([publishPromise, timeoutPromise]);
+
+      const naddr = nip19.naddrEncode({
+        identifier,
+        pubkey,
+        kind: 30023,
+        relays: ['wss://relay.primal.net', 'wss://nos.lol']
+      });
+
+      const publishedDraftId = articleForm.id;
+      if (publishedDraftId) {
+        void deleteArticleDraft(publishedDraftId);
+      }
+      const fresh = createNewArticleDraft();
+      loadArticleDraftIntoForm(fresh);
+      tabDirty = false;
+      closedByPost = true;
+      showToast('success', 'Article published!');
+      if (opts.onClose) {
+        opts.onClose();
+      } else {
+        setPane('reads');
+      }
+      void goto(`/reads/${naddr}`);
+    } catch (e) {
+      errEl.textContent =
+        e instanceof Error
+          ? e.message
+          : typeof e === 'string'
+            ? e
+            : 'Failed to publish article. Please check your connection and try again.';
+    } finally {
+      removePendingOp(opId);
+      posting = false;
+      postLabel.textContent = postLabelText();
+      refreshPostState();
+      paintDraftsCount();
+    }
+  }
+
   async function onPost() {
     if (destroyed || posting || checkingPost) return;
     if (uploadsInFlight > 0) {
@@ -3871,6 +4338,10 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
       } else {
         errEl.textContent = 'Please sign in to post.';
       }
+      return;
+    }
+    if (currentTab === 'reads') {
+      void publishArticleNow();
       return;
     }
     if (rescheduling && scheduledAt === null) {
@@ -5636,8 +6107,10 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
     kind: 'photo' | 'image';
     getUrl: () => string;
     setUrl: (url: string) => void;
+    getAlt?: () => string;
+    setAlt?: (alt: string) => void;
   }): HTMLElement {
-    const { kind, getUrl, setUrl } = optsCover;
+    const { kind, getUrl, setUrl, getAlt, setAlt } = optsCover;
     const labelNoun = kind === 'photo' ? 'cover photo' : 'cover image';
     const badgeText = kind === 'photo' ? 'Cover photo' : 'Cover image';
     const wrap = document.createElement('div');
@@ -5667,6 +6140,12 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
     coverBox.className = 'mono-lf-cover';
     coverBox.hidden = true;
 
+    const altBox = document.createElement('div');
+    altBox.className = 'mono-cover-alt-box';
+    altBox.hidden = true;
+    let altOpen = false;
+    let aiAltBusy = false;
+
     const urlToggle = document.createElement('button');
     urlToggle.type = 'button';
     urlToggle.className = 'mono-lf-disclose';
@@ -5691,6 +6170,66 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
 
     let busy = false;
 
+    const paintAltBox = (currentUrl: string) => {
+      if (!getAlt || !setAlt || !currentUrl || !altOpen) {
+        altBox.hidden = true;
+        altBox.replaceChildren();
+        return;
+      }
+      altBox.hidden = false;
+      altBox.replaceChildren();
+      const top = document.createElement('div');
+      top.className = 'mono-cover-alt-top';
+      const lbl = document.createElement('span');
+      lbl.textContent = 'Alt text (for screen readers)';
+      const aiBtn = document.createElement('button');
+      aiBtn.type = 'button';
+      aiBtn.className = 'mono-ai-alt-btn';
+      aiBtn.disabled = aiAltBusy;
+      aiBtn.append(
+        ph(SparkleIcon, 13, 'fill'),
+        document.createTextNode(aiAltBusy ? 'Writing…' : 'Write with AI')
+      );
+      aiBtn.addEventListener('click', async () => {
+        if (aiAltBusy) return;
+        const pubkey = me();
+        if (!pubkey) {
+          showToast('error', 'Sign in to use Cook+ AI alt text.');
+          return;
+        }
+        aiAltBusy = true;
+        paintAltBox(currentUrl);
+        try {
+          const res = await generateAiAltText({ url: currentUrl, maxLength: 400 });
+          if (res.ok) {
+            setAlt(res.text);
+            draftSaveSoon();
+            paint();
+          } else {
+            showToast('error', res.error);
+          }
+        } catch (e) {
+          showToast('error', (e as Error)?.message || 'Could not write alt text.');
+        } finally {
+          aiAltBusy = false;
+          paintAltBox(getUrl().trim());
+        }
+      });
+      top.append(lbl, aiBtn);
+      const input = document.createElement('input');
+      input.type = 'text';
+      input.placeholder = 'Describe this image…';
+      input.value = getAlt();
+      input.maxLength = 400;
+      input.addEventListener('input', () => {
+        setAlt(input.value);
+        draftSaveSoon();
+        const altBtn = coverBox.querySelector<HTMLButtonElement>('[data-cover-alt]');
+        if (altBtn) altBtn.classList.toggle('has-alt', !!input.value.trim());
+      });
+      altBox.append(top, input);
+    };
+
     const paint = () => {
       const current = getUrl().trim();
       if (current) {
@@ -5701,13 +6240,27 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
         coverBox.replaceChildren();
         const img = document.createElement('img');
         img.src = current;
-        img.alt = badgeText;
+        img.alt = (getAlt && getAlt().trim()) || badgeText;
         img.decoding = 'async';
         const chip = document.createElement('span');
         chip.className = 'mono-lf-cover-chip';
         chip.append(ph(ImageIcon, 13), document.createTextNode(badgeText));
         const actions = document.createElement('div');
         actions.className = 'mono-lf-cover-actions';
+        if (getAlt && setAlt) {
+          const altBtn = document.createElement('button');
+          altBtn.type = 'button';
+          altBtn.dataset.coverAlt = '1';
+          const hasAlt = !!getAlt().trim();
+          altBtn.className = 'mono-lf-cover-btn' + (hasAlt ? ' has-alt' : '');
+          altBtn.textContent = hasAlt ? 'ALT ✓' : '+ ALT';
+          altBtn.title = 'Add or edit image description';
+          altBtn.addEventListener('click', () => {
+            altOpen = !altOpen;
+            paintAltBox(current);
+          });
+          actions.appendChild(altBtn);
+        }
         const replaceBtn = document.createElement('button');
         replaceBtn.type = 'button';
         replaceBtn.className = 'mono-lf-cover-btn';
@@ -5723,6 +6276,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
         removeBtn.appendChild(ph(XIcon, 14));
         removeBtn.addEventListener('click', () => {
           coverErr.textContent = '';
+          altOpen = false;
           setUrl('');
           draftSaveSoon();
           paintNeed();
@@ -5731,9 +6285,12 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
         });
         actions.append(replaceBtn, removeBtn);
         coverBox.append(img, chip, actions);
+        paintAltBox(current);
       } else {
         coverBox.hidden = true;
         coverBox.replaceChildren();
+        altOpen = false;
+        paintAltBox('');
         dropBtn.hidden = false;
         dropBtn.disabled = busy;
         dropBtn.classList.toggle('is-uploading', busy);
@@ -5833,7 +6390,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
     });
 
     paint();
-    wrap.append(coverBox, dropBtn, urlToggle, urlRow, coverErr, fileInput);
+    wrap.append(coverBox, altBox, dropBtn, urlToggle, urlRow, coverErr, fileInput);
     return wrap;
   }
 
@@ -5949,8 +6506,91 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
     return pane;
   }
 
+  function renderArticlePreview(preview: HTMLElement) {
+    preview.replaceChildren();
+    const wrap = document.createElement('article');
+    wrap.className = 'mono-read-preview';
+    const coverUrl = articleForm.cover.trim();
+    if (coverUrl) {
+      const img = document.createElement('img');
+      img.className = 'mono-read-preview-cover';
+      img.src = coverUrl;
+      img.alt = articleForm.coverAlts[coverUrl] || articleForm.title || 'Article cover';
+      wrap.appendChild(img);
+    }
+    const h1 = document.createElement('h1');
+    h1.className = 'mono-read-preview-title';
+    h1.textContent = articleForm.title.trim() || 'Untitled article';
+    wrap.appendChild(h1);
+    if (articleForm.summary.trim()) {
+      const sub = document.createElement('p');
+      sub.className = 'mono-read-preview-sub';
+      sub.textContent = articleForm.summary.trim();
+      wrap.appendChild(sub);
+    }
+    const words = getWordCount(articleForm.body);
+    const meta = document.createElement('div');
+    meta.className = 'mono-read-preview-meta';
+    const rt = document.createElement('span');
+    rt.textContent = `${words} ${words === 1 ? 'word' : 'words'} · ${getReadingTime(words)} min read`;
+    meta.appendChild(rt);
+    for (const tag of articleForm.topics) {
+      const pill = document.createElement('span');
+      pill.className = 'mono-read-preview-tag';
+      pill.textContent = `#${tag}`;
+      meta.appendChild(pill);
+    }
+    wrap.appendChild(meta);
+    const bodyEl = document.createElement('div');
+    bodyEl.className = 'mono-read-preview-body';
+    if (articleForm.body.trim()) {
+      bodyEl.innerHTML = parseMarkdown(articleForm.body);
+    } else {
+      const empty = document.createElement('p');
+      empty.style.cssText = 'color:var(--muted,#999);font-size:13px';
+      empty.textContent = 'Start writing to see your article preview.';
+      bodyEl.appendChild(empty);
+    }
+    wrap.appendChild(bodyEl);
+    preview.appendChild(wrap);
+  }
+
   function buildReadsPane(): HTMLElement {
     const pane = document.createElement('div');
+
+    const slugWarn = document.createElement('p');
+    slugWarn.className = 'mono-slug-warn';
+    slugWarn.setAttribute('role', 'status');
+    slugWarn.hidden = !articleSlugCollision;
+    slugWarn.textContent = 'You already published an article with this URL slug — publishing will update it.';
+
+    const slugInput = document.createElement('input');
+    slugInput.type = 'text';
+    slugInput.value = articleForm.customSlug;
+    slugInput.placeholder = resolvedArticleSlug() || 'article-url-slug';
+    slugInput.setAttribute('aria-label', 'Article URL slug');
+
+    function scheduleSlugCheck() {
+      slugInput.placeholder = generateArticleIdentifier(articleForm.title) || 'article-url-slug';
+      const slug = resolvedArticleSlug();
+      if (articleSlugCheckTimer) clearTimeout(articleSlugCheckTimer);
+      const pubkey = me();
+      if (!pubkey || !slug) {
+        articleSlugCollision = false;
+        slugWarn.hidden = true;
+        return;
+      }
+      const seq = ++articleSlugCheckSeq;
+      articleSlugCheckTimer = setTimeout(() => {
+        articleSlugCheckTimer = null;
+        void checkArticleSlugCollision(get(ndk), pubkey, slug).then((exists) => {
+          if (seq !== articleSlugCheckSeq) return;
+          articleSlugCollision = exists;
+          slugWarn.hidden = !exists;
+        });
+      }, 650);
+    }
+
     const title = document.createElement('input');
     title.type = 'text';
     title.className = 'mono-lf-title';
@@ -5962,41 +6602,166 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
       draftSaveSoon();
       paintNeed();
       refreshPostState();
+      scheduleSlugCheck();
     });
     pane.appendChild(title);
+
     pane.appendChild(coverPicker({
       kind: 'image',
       getUrl: () => articleForm.cover,
-      setUrl: (url) => { articleForm.cover = url; }
-    }));
-    pane.appendChild(field('Summary', areaInput('A sentence or two that readers see before they open it', articleForm.summary, (v) => (articleForm.summary = v))));
-    pane.appendChild(field('Topics', textInput('Add a topic', '', (v) => {
-      if (v.endsWith(' ') && v.trim()) {
-        articleForm.topics.push(v.trim().replace(/^#/, ''));
-        articleForm.topics = [...new Set(articleForm.topics)];
-        v = '';
+      setUrl: (url) => { articleForm.cover = url; },
+      getAlt: () => (articleForm.cover ? articleForm.coverAlts[articleForm.cover] || '' : ''),
+      setAlt: (alt) => {
+        const key = articleForm.cover.trim();
+        if (!key) return;
+        if (alt.trim()) articleForm.coverAlts[key] = alt;
+        else delete articleForm.coverAlts[key];
       }
-      articleForm.body ||= articleForm.body;
+    }));
+
+    pane.appendChild(field('Summary', areaInput('A sentence or two that readers see before they open it', articleForm.summary, (v) => {
+      articleForm.summary = v;
+      draftSaveSoon();
     })));
+
+    // Interactive topic chip bar (NIP-23 `t` tags, max 20 deduplicated sanitized tags)
+    const topicBar = document.createElement('div');
+    topicBar.className = 'mono-topic-bar';
+    const topicInput = document.createElement('input');
+    topicInput.type = 'text';
+    topicInput.className = 'mono-topic-input';
+    topicInput.placeholder = 'Add a topic and press Enter';
+    topicInput.setAttribute('aria-label', 'Article topics');
+
+    const paintTopics = () => {
+      topicBar.replaceChildren();
+      for (const tag of articleForm.topics) {
+        const chip = document.createElement('span');
+        chip.className = 'mono-topic-chip';
+        chip.append(document.createTextNode(`#${tag}`));
+        const rm = document.createElement('button');
+        rm.type = 'button';
+        rm.setAttribute('aria-label', `Remove topic ${tag}`);
+        rm.textContent = '×';
+        rm.addEventListener('click', () => {
+          articleForm.topics = articleForm.topics.filter((t) => t !== tag);
+          draftSaveSoon();
+          paintTopics();
+          topicInput.focus();
+        });
+        chip.appendChild(rm);
+        topicBar.appendChild(chip);
+      }
+      topicInput.disabled = articleForm.topics.length >= 20;
+      topicInput.placeholder =
+        articleForm.topics.length >= 20
+          ? 'Max 20 topics'
+          : articleForm.topics.length
+            ? 'Add another…'
+            : 'Add a topic and press Enter';
+      topicBar.appendChild(topicInput);
+    };
+
+    const commitTopics = (raw: string) => {
+      const parts = raw.split(/[,\s]+/).map(sanitizeArticleTag).filter(Boolean);
+      if (!parts.length) return;
+      let changed = false;
+      for (const clean of parts) {
+        if (articleForm.topics.length >= 20) break;
+        if (!articleForm.topics.includes(clean)) {
+          articleForm.topics.push(clean);
+          changed = true;
+        }
+      }
+      if (changed) {
+        draftSaveSoon();
+        paintTopics();
+      }
+    };
+
+    topicInput.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' || e.key === ',' || e.key === ' ') {
+        if (topicInput.value.trim()) {
+          e.preventDefault();
+          commitTopics(topicInput.value);
+          topicInput.value = '';
+        }
+      } else if (e.key === 'Backspace' && !topicInput.value && articleForm.topics.length) {
+        articleForm.topics.pop();
+        draftSaveSoon();
+        paintTopics();
+      }
+    });
+    topicInput.addEventListener('blur', () => {
+      if (topicInput.value.trim()) {
+        commitTopics(topicInput.value);
+        topicInput.value = '';
+      }
+    });
+    topicBar.addEventListener('click', (e) => {
+      if (e.target === topicBar) topicInput.focus();
+    });
+    paintTopics();
+    pane.appendChild(field('Topics', topicBar));
+
+    // Custom URL slug row + collision warning
+    const slugRow = document.createElement('div');
+    slugRow.className = 'mono-slug-row';
+    const slugPrefix = document.createElement('span');
+    slugPrefix.className = 'mono-slug-prefix';
+    slugPrefix.textContent = 'zap.cooking/reads/';
+    slugInput.addEventListener('input', () => {
+      articleForm.customSlug = slugInput.value;
+      draftSaveSoon();
+      scheduleSlugCheck();
+    });
+    slugRow.append(slugPrefix, slugInput);
+    const slugWrap = document.createElement('div');
+    slugWrap.append(slugRow, slugWarn);
+    pane.appendChild(field('URL slug (optional)', slugWrap));
+
     const toolbar = document.createElement('div');
     toolbar.className = 'mono-toolbar';
     const body = areaInput('Write your article. Markdown works: **bold**, ## headings, > quotes.', articleForm.body, (v) => {
       articleForm.body = v;
       paintCount();
       paintNeed();
+      refreshPostState();
       draftSaveSoon();
     }, 14);
     body.style.minHeight = '280px';
-    const wrapSelection = (before: string, after = before) => {
+
+    const insertAtCursor = (text: string, selectStartOffset?: number, selectEndOffset?: number) => {
       const at = body.selectionStart ?? body.value.length;
       const end = body.selectionEnd ?? at;
-      body.value = body.value.slice(0, at) + before + body.value.slice(at, end) + after + body.value.slice(end);
+      body.value = body.value.slice(0, at) + text + body.value.slice(end);
       body.focus();
+      const s = selectStartOffset !== undefined ? at + selectStartOffset : at + text.length;
+      const e = selectEndOffset !== undefined ? at + selectEndOffset : s;
+      body.setSelectionRange(s, e);
       articleForm.body = body.value;
       paintCount();
       paintNeed();
+      refreshPostState();
       draftSaveSoon();
     };
+
+    const wrapSelection = (before: string, after = before) => {
+      const at = body.selectionStart ?? body.value.length;
+      const end = body.selectionEnd ?? at;
+      const selected = body.value.slice(at, end);
+      const next = before + selected + after;
+      body.value = body.value.slice(0, at) + next + body.value.slice(end);
+      body.focus();
+      if (selected) body.setSelectionRange(at + before.length, at + before.length + selected.length);
+      else body.setSelectionRange(at + before.length, at + before.length);
+      articleForm.body = body.value;
+      paintCount();
+      paintNeed();
+      refreshPostState();
+      draftSaveSoon();
+    };
+
     for (const [Icon, label, before, after] of [
       [TextBIcon, 'Bold', '**', '**'],
       [TextItalicIcon, 'Italic', '_', '_'],
@@ -6010,6 +6775,22 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
       b.addEventListener('click', () => wrapSelection(before, after));
       toolbar.appendChild(b);
     }
+
+    const linkBtn = iconButton(LinkIcon, 'Insert link');
+    linkBtn.addEventListener('click', () => {
+      const at = body.selectionStart ?? body.value.length;
+      const end = body.selectionEnd ?? at;
+      const selected = body.value.slice(at, end);
+      if (/^https?:\/\/\S+$/i.test(selected.trim())) {
+        const snippet = `[link text](${selected.trim()})`;
+        insertAtCursor(snippet, 1, 10);
+      } else {
+        const labelText = selected || 'link text';
+        const snippet = `[${labelText}](https://)`;
+        insertAtCursor(snippet, labelText.length + 3, snippet.length - 1);
+      }
+    });
+    toolbar.appendChild(linkBtn);
 
     // Inline image upload via the same media port used by Notes & cover pickers.
     const bodyFileInput = document.createElement('input');
@@ -6079,9 +6860,19 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
     });
     body.addEventListener('paste', (e) => {
       const files = Array.from(e.clipboardData?.files || []).filter((f) => f.type.startsWith('image/'));
-      if (!files.length) return;
-      e.preventDefault();
-      for (const f of files) void uploadInlineImage(f);
+      if (files.length) {
+        e.preventDefault();
+        for (const f of files) void uploadInlineImage(f);
+        return;
+      }
+      const html = e.clipboardData?.getData('text/html') || '';
+      if (html && isLegacyHtmlContent(html)) {
+        const md = htmlToArticleMarkdown(html).trim();
+        if (md) {
+          e.preventDefault();
+          insertAtCursor(md);
+        }
+      }
     });
     body.addEventListener('dragover', (e) => {
       if (e.dataTransfer?.types?.includes('Files')) e.preventDefault();
@@ -6093,8 +6884,17 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
       for (const f of files) void uploadInlineImage(f);
     });
 
+    pane.addEventListener('keydown', (e) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 's') {
+        e.preventDefault();
+        const ok = saveNow(true);
+        if (ok) showToast('success', 'Draft saved');
+      }
+    });
+
     toolbar.appendChild(imgToolBtn);
     pane.append(toolbar, bodyFileInput, body);
+    scheduleSlugCheck();
     return pane;
   }
 
@@ -6112,7 +6912,11 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
     } else if (currentTab === 'reads') {
       const missing: string[] = [];
       if (!articleForm.title.trim()) missing.push('a title');
-      if (!articleForm.body.trim()) missing.push('the article itself');
+      const words = getWordCount(articleForm.body);
+      if (words < 50) {
+        const remaining = 50 - words;
+        missing.push(words === 0 ? 'at least 50 words' : `${remaining} more ${remaining === 1 ? 'word' : 'words'}`);
+      }
       needEl.hidden = false;
       needEl.textContent = missing.length ? `Still needed: ${missing.join(' and ')}` : '';
     } else if (isReplyMode && replyMissingImage()) {
@@ -6126,8 +6930,8 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
 
   function paintCount() {
     if (currentTab === 'reads') {
-      const words = (articleForm.body.match(/\S+/g) || []).length;
-      countEl.textContent = `${words} words · ${Math.max(1, Math.ceil(words / 220))} min read`;
+      const words = getWordCount(articleForm.body);
+      countEl.textContent = `${words} ${words === 1 ? 'word' : 'words'} · ${getReadingTime(words)} min read`;
     } else if (currentTab === 'notes' || currentTab === 'polls') {
       countEl.textContent = String(editorApi.getText().length);
     } else {
@@ -6158,10 +6962,12 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
         body.className = 'preview-body';
         preview.appendChild(body);
         composer.renderNotePreview(body, SidecarCore.previewNoteContent(editorApi.getText(), media));
+      } else if (currentTab === 'reads') {
+        renderArticlePreview(preview);
       } else {
         const note = document.createElement('p');
         note.style.cssText = 'color:var(--muted,#999);font-size:13px;padding:12px 4px';
-        note.textContent = 'Preview lands with the longform port.';
+        note.textContent = 'Preview lands with the recipe port.';
         preview.appendChild(note);
       }
       slotEl.appendChild(preview);
@@ -6240,7 +7046,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
     }
     if (tab === 'reads') {
       slotEl.appendChild(buildReadsPane());
-      postBtn.disabled = false;
+      refreshPostState();
       syncDockState();
       return;
     }
@@ -6261,8 +7067,16 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
   // ── post button state ────────────────────────────────────────
   function refreshPostState() {
     cancelBtn.disabled = posting;
-    if (currentTab === 'recipes' || currentTab === 'reads') {
-      postBtn.disabled = posting;
+    if (currentTab === 'recipes') {
+      postBtn.disabled = posting || uploadsInFlight > 0;
+      return;
+    }
+    if (currentTab === 'reads') {
+      postBtn.disabled =
+        posting ||
+        uploadsInFlight > 0 ||
+        !articleForm.title.trim() ||
+        getWordCount(articleForm.body) < 50;
       return;
     }
     const hasBody = !!editorApi.getText().trim() || media.length > 0;
@@ -6352,14 +7166,11 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
     if (currentTab === 'reads') {
       const hadContent = articleHasContent();
       if (hadContent) {
-        const ok = saveNow();
+        const ok = saveNow(true);
         if (ok) showToast('success', 'Draft saved');
       }
-      articleForm.title = '';
-      articleForm.cover = '';
-      articleForm.summary = '';
-      articleForm.topics = [];
-      articleForm.body = '';
+      const fresh = createNewArticleDraft();
+      loadArticleDraftIntoForm(fresh);
       tabDirty = false;
       paintPane('reads', false);
       if (hadContent) {
@@ -6670,6 +7481,43 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
     }
   }
 
+  // Flush in-memory article draft before an account switch rotates storage scopes.
+  const stopBeforeOwner = beforeDraftOwnerChanges(() => {
+    if (currentTab === 'reads' && articleHasContent()) {
+      saveArticleNow(false);
+    }
+  });
+  // Re-render article preview when async NIP-27 profile mention names resolve.
+  let mentionInit = true;
+  const unsubMentions = mentionNamesVersion.subscribe(() => {
+    if (mentionInit) {
+      mentionInit = false;
+      return;
+    }
+    if (showPreview && currentTab === 'reads') {
+      const preview = slotEl.querySelector<HTMLElement>('.compose-preview');
+      if (preview) renderArticlePreview(preview);
+    }
+  });
+  // If openMonoRead(draftId) switches the selected article draft while mounted, load it.
+  let articleDraftInit = true;
+  const unsubArticleDraftId = articleCurrentDraftId.subscribe((id) => {
+    if (articleDraftInit) {
+      articleDraftInit = false;
+      return;
+    }
+    if (!id || id === articleForm.id) return;
+    const found = get(articleDraftsStore).find((d) => d.id === id) || get(articleCurrentDraft);
+    if (!found || found.id !== id) return;
+    loadArticleDraftIntoForm(found);
+    tabDirty = false;
+    if (currentTab === 'reads') {
+      if (showPreview) setPreview('write');
+      else paintPane('reads', false);
+    }
+    paintDraftsCount();
+  });
+
   // The draft on screen is a poll (options filled in): it opens where it
   // was being written, not on Notes with its poll out of sight.
   setPane(currentTab);
@@ -6696,7 +7544,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
       if (!closedByPost && !rescheduling) {
         const currentDirty = tabDirty || draftTimer !== null;
         const hadUnsavedEdits = currentDirty || parkedDirtyHasContent;
-        const ok = currentDirty ? saveNow() : true;
+        const ok = currentDirty ? saveNow(currentTab === 'reads' && me() === mountOwner) : true;
         if (hadUnsavedEdits && (currentTabHasContent() || parkedDirtyHasContent)) {
           if (ok && !parkedSaveFailed) showToast('success', 'Draft saved');
           else showToast('error', 'Could not save the draft');
@@ -6714,6 +7562,10 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
       if (repeatHoldTimer) clearTimeout(repeatHoldTimer);
       if (caretTimer) clearTimeout(caretTimer);
       if (dockRaf !== null) cancelAnimationFrame(dockRaf);
+      if (articleSlugCheckTimer) clearTimeout(articleSlugCheckTimer);
+      stopBeforeOwner();
+      unsubMentions();
+      unsubArticleDraftId();
       thumbsObserver?.disconnect();
       sheetObserver?.disconnect();
       scrollTarget.removeEventListener('scroll', onScroll);

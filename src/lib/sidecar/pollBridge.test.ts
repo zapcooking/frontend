@@ -137,14 +137,15 @@ describe('pollBridge', () => {
       ends: { kind: 'in', secs: 3600 }
     };
     const cfg = pollConfigFromDraft(nip88Draft, now);
-    expect(cfg).toEqual({
-      options: [
-        { id: expect.any(String), label: 'Tacos', image: 'https://img.example/tacos.jpg' },
-        { id: expect.any(String), label: 'Pho' }
-      ],
-      pollType: 'multiplechoice',
-      endsAt: now + 3600
-    });
+    expect(cfg?.pollType).toBe('multiplechoice');
+    expect(cfg?.endsAt).toBe(now + 3600);
+    expect(cfg?.options).toHaveLength(2);
+    expect(typeof cfg?.options[0]?.id).toBe('string');
+    expect(cfg?.options[0]?.label).toBe('Tacos');
+    expect(cfg?.options[0]?.image).toBe('https://img.example/tacos.jpg');
+    expect(typeof cfg?.options[1]?.id).toBe('string');
+    expect(cfg?.options[1]?.label).toBe('Pho');
+    expect(cfg?.options[1]?.image).toBeUndefined();
     expect(pollDraftFromRestore(cfg, null, now)).toEqual(nip88Draft);
 
     const zapDraft: PollDraft = {

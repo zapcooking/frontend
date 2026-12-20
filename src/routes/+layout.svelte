@@ -77,8 +77,6 @@
   } from '$lib/startSectionSettings';
   import { biteComposerOpen, bitePosting } from '$lib/bites/composerStore';
   import { monoComposerOpen, closeMonoComposer } from '$lib/monoComposerStore';
-  import { longformEditorOpen, closeEditor } from '../components/reads/articleDraftStore';
-  import LongformEditorLoadError from '../components/reads/LongformEditorLoadError.svelte';
   import LazyLoadErrorDialog from '../components/LazyLoadErrorDialog.svelte';
   import { createLazyLoader, bindLazyLoaderToOpenState } from '$lib/lazyComponentLoader';
   import { trackLoadingPendingOp } from '$lib/lazyLoadFeedback';
@@ -121,21 +119,12 @@
   // nothing while closed) so later opens are instant and close transitions
   // keep working.
 
-  // Longform editor: the TipTap/ProseMirror stack. The selected draft lives
-  // in articleDraftStore, so a retry only re-imports the chunk and never
-  // creates a new draft.
-  const longformEditorLoader = createLazyLoader(
-    () => import('../components/reads/LongformEditorModal.svelte'),
-    { enabled: browser, label: 'longform-editor' }
-  );
-
   // Bite composer. What's being posted is saved per account ($lib/bites/draft),
   // so a failed import loses nothing.
   const biteComposerLoader = createLazyLoader(
     () => import('../components/bites/BiteComposer.svelte'),
     { enabled: browser, label: 'bite-composer' }
   );
-
   // Cheffy messenger: markdown-it. Wanted only while all three hold —
   // browser (loader is inert during SSR), route eligibility (the same
   // isCheffyRoute predicate as showCheffy) and $cheffyOpen. Opening Cheffy
@@ -203,8 +192,6 @@
 
   onMount(() => {
     const cleanups = [
-      bindLazyLoaderToOpenState(longformEditorLoader, longformEditorOpen),
-      trackLoadingPendingOp(longformEditorLoader, longformEditorOpen, 'Loading editor…'),
       bindLazyLoaderToOpenState(biteComposerLoader, biteComposerOpen),
       trackLoadingPendingOp(biteComposerLoader, biteComposerOpen, 'Loading editor…'),
       bindLazyLoaderToOpenState(cheffyMessengerLoader, cheffyMessengerRequested),
@@ -833,15 +820,6 @@
           error={$monoComposerLoader.error}
           onRetry={monoComposerLoader.retry}
           onClose={closeMonoComposer}
-        />
-      {/if}
-      {#if $longformEditorLoader.component}
-        <svelte:component this={$longformEditorLoader.component} />
-      {:else if $longformEditorOpen && $longformEditorLoader.status === 'failed'}
-        <LongformEditorLoadError
-          error={$longformEditorLoader.error}
-          onRetry={longformEditorLoader.retry}
-          onClose={closeEditor}
         />
       {/if}
       {#if $biteComposerOpen && $biteComposerLoader.component}

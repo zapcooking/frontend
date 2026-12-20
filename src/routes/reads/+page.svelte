@@ -21,7 +21,8 @@
   import { RELAY_SETS } from '$lib/relays/relaySets';
   import { fetchArticles, backgroundArticleRefresh, type ArticleFetchStats } from '$lib/articleOutbox';
   import { isPrimalCacheAvailable } from '$lib/primalCache';
-  import { openNewDraft, drafts } from '../../components/reads/articleDraftStore';
+  import { drafts } from '../../components/reads/articleDraftStore';
+  import { openMonoRead } from '$lib/monoComposerStore';
   import ArrowClockwiseIcon from 'phosphor-svelte/lib/ArrowClockwise';
   import PencilSimpleLineIcon from 'phosphor-svelte/lib/PencilSimpleLine';
   import FolderIcon from 'phosphor-svelte/lib/Folder';
@@ -942,7 +943,7 @@
           {#if isSignedIn}
             <button
               class="write-article-btn"
-              on:click={openNewDraft}
+              on:click={() => openMonoRead()}
               aria-label="Write article"
             >
               <PencilSimpleLineIcon size={18} />

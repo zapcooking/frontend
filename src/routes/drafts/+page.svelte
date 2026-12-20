@@ -5,10 +5,9 @@
 	import {
 		drafts,
 		loadDrafts,
-		deleteDraft,
-		openDraft,
-		openNewDraft
+		deleteDraft
 	} from '../../components/reads/articleDraftStore';
+	import { openMonoRead } from '$lib/monoComposerStore';
 	import { getWordCount, getReadingTime, type ArticleDraft } from '$lib/articleEditor';
 	import PencilSimpleLineIcon from 'phosphor-svelte/lib/PencilSimpleLine';
 	import TrashIcon from 'phosphor-svelte/lib/Trash';
@@ -31,7 +30,7 @@
 	});
 
 	function handleEdit(draftId: string) {
-		openDraft(draftId);
+		openMonoRead(draftId);
 	}
 
 	function handleDelete(draftId: string) {
@@ -50,7 +49,7 @@
 	}
 
 	function handleNewDraft() {
-		openNewDraft();
+		openMonoRead();
 	}
 
 	function formatDate(timestamp: number): string {
@@ -59,8 +58,15 @@
 
 	function getDraftPreview(draft: ArticleDraft): string {
 		if (!draft.content) return 'No content yet...';
-		// Strip HTML and truncate
-		const text = draft.content.replace(/<[^>]*>/g, ' ').trim();
+		// Strip HTML tags and Markdown formatting for clean snippet preview
+		const text = draft.content
+			.replace(/<[^>]*>/g, ' ')
+			.replace(/!\[([^\]]*)\]\([^)]+\)/g, '$1')
+			.replace(/\[([^\]]+)\]\([^)]+\)/g, '$1')
+			.replace(/[#*_`>~]+/g, ' ')
+			.replace(/\s+/g, ' ')
+			.trim();
+		if (!text) return 'No content yet...';
 		if (text.length <= 150) return text;
 		return text.substring(0, 150) + '...';
 	}
