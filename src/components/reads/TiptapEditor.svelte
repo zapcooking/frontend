@@ -160,7 +160,7 @@
 				}
 			} catch (error) {
 				console.error('Failed to upload image:', error);
-				uploadError = 'Failed to upload image. Please try again.';
+				uploadError = (error as Error)?.message || 'Failed to upload image. Please try again.';
 			}
 		}
 

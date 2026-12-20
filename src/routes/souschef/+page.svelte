@@ -74,6 +74,7 @@
   let fileInput: HTMLInputElement;
   let isDragging = false;
   let uploadedImageData: string | null = null;
+  let uploadedImageFile: File | null = null;
   let uploadedImagePreview: string | null = null;
 
   // Publishing state
@@ -219,6 +220,15 @@
       return;
     }
 
+    let photo: File;
+    try {
+      // The photo leaves the browser twice: to be read, and as the recipe's picture.
+      photo = await stripImageExif(file);
+    } catch (error) {
+      extractionError = (error as Error).message;
+      return;
+    }
+
     // Read as base64. Wrap FileReader's callback API in a Promise so
     // `await processImageFile(...)` actually waits for the read to
     // finish — otherwise the await resolves the instant we call
@@ -227,6 +237,7 @@
       const reader = new FileReader();
       reader.onload = () => {
         uploadedImageData = reader.result as string;
+        uploadedImageFile = photo;
         uploadedImagePreview = uploadedImageData;
         extractionError = '';
         resolve();
@@ -235,7 +246,7 @@
         extractionError = 'Failed to read image file';
         resolve();
       };
-      reader.readAsDataURL(file);
+      reader.readAsDataURL(photo);
     });
   }
 
@@ -259,6 +270,7 @@
 
   function removeImage() {
     uploadedImageData = null;
+    uploadedImageFile = null;
     uploadedImagePreview = null;
     // Clear the file input value so picking the same file again
     // re-fires `change`. Browsers don't fire `change` when the new
@@ -318,19 +330,6 @@
       console.error('Upload failed:', error);
     }
     return null;
-  }
-  
-  // Convert base64 to File
-  function base64ToFile(base64: string, filename: string): File {
-    const arr = base64.split(',');
-    const mime = arr[0].match(/:(.*?);/)?.[1] || 'image/jpeg';
-    const bstr = atob(arr[1]);
-    let n = bstr.length;
-    const u8arr = new Uint8Array(n);
-    while (n--) {
-      u8arr[n] = bstr.charCodeAt(n);
-    }
-    return new File([u8arr], filename, { type: mime });
   }
   
   // Re-host an external image URL to nostr.build
@@ -473,11 +472,10 @@
       // Handle image upload/rehosting
       const uploadedUrls: string[] = [];
 
-      if (mode === 'image' && uploadedImageData) {
+      if (mode === 'image' && uploadedImageFile) {
         // Upload the user's image to nostr.build
         extractionProgress = 'Uploading image to nostr.build...';
-        const file = base64ToFile(uploadedImageData, 'recipe-image.jpg');
-        const uploadedUrl = await uploadToNostrBuild(file);
+        const uploadedUrl = await uploadToNostrBuild(uploadedImageFile);
         if (uploadedUrl) {
           uploadedUrls.push(uploadedUrl);
         }

@@ -1,6 +1,6 @@
 import { NDKEvent } from '@nostr-dev-kit/ndk';
 import type NDK from '@nostr-dev-kit/ndk';
-import { stripFormDataImages, stripImageExif } from './imageExif';
+import { PhotoNotCleanError, stripFormDataImages, stripImageExif } from './imageExif';
 import { cleanMp4, looksLikeMp4 } from './video/cleanMp4';
 
 const NOSTR_BUILD_URL = 'https://nostr.build/api/v2/upload/files';
@@ -112,8 +112,8 @@ function parseUploadError(bodyText: string, status: number, statusText: string):
  * by the retry the signer auto-approves kind:27235, so the new timestamp
  * lands well inside the window.
  *
- * Photos and videos lose their location first. Throws, sending nothing, if a
- * video's can't be removed.
+ * Photos and videos lose their location first. Throws, sending nothing, if it
+ * can't be removed.
  *
  * @param opts.url override endpoint (defaults to the general files endpoint;
  *   ProfileEditModal uses the profile endpoint for square-cropped avatars).
@@ -161,7 +161,8 @@ export async function uploadToNostrBuild(ndk: NDK, body: FormData, opts: { url?:
  * Upload an image file, returning the URL on success.
  * Strips EXIF/GPS metadata client-side, then tries the user's Blossom servers
  * (kind:10063) first; falls back to nostr.build.
- * Throws on validation failure or upload error.
+ * Throws on validation failure or upload error, or if the photo can't be
+ * cleaned.
  */
 export async function uploadImage(ndk: NDK, file: File): Promise<string> {
   if (file.size > MAX_IMAGE_SIZE) {
@@ -194,6 +195,29 @@ export async function uploadImage(ndk: NDK, file: File): Promise<string> {
     return result.data[0].url;
   }
   throw new Error(result?.message || result?.error || 'Failed to upload image');
+}
+
+/**
+ * Upload several photos, giving each URL to `onUploaded` as it's ready. One that
+ * can't be cleaned doesn't stop the rest: its message is thrown at the end.
+ */
+export async function uploadImages(
+  ndk: NDK,
+  files: Iterable<File>,
+  onUploaded: (url: string) => void,
+  onStart: () => void = () => {}
+): Promise<void> {
+  let refused: PhotoNotCleanError | null = null;
+  for (const file of files) {
+    onStart();
+    try {
+      onUploaded(await uploadImage(ndk, file));
+    } catch (error) {
+      if (!(error instanceof PhotoNotCleanError)) throw error;
+      refused = error;
+    }
+  }
+  if (refused) throw refused;
 }
 
 /** Files already cleaned, so one that passes through twice isn't cleaned twice. */
