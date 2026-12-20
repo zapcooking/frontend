@@ -238,8 +238,12 @@ async function setUp(size) {
   t.keeps = (copies) =>
     until(async () => (await t.storage()).copies === copies, `${copies} kept copies`);
   t.logOut = async (page = t.page) => {
-    await page.getByRole('button', { name: 'Open user menu' }).first().click();
-    await page.getByRole('button', { name: 'Log out' }).click();
+    const out = page.getByRole('button', { name: 'Log out' });
+    // The menu is still open after "Stay signed in".
+    if (!(await out.isVisible())) {
+      await page.getByRole('button', { name: 'Open user menu' }).first().click();
+    }
+    await out.click();
   };
   t.button = (name) => t.page.getByRole('button', { name, exact: true });
   t.question = () => t.page.locator('dialog [role=status]');
@@ -648,12 +652,13 @@ const steps = {
     await goTo(other, `${BASE}${PLANNER}`);
     await t.sees('Cod', other);
     await pause(1000);
-    t.writes = 'ok';
     await t.page.bringToFront();
     await t.logOut();
     await t.asks(ASK);
     await pause(700);
     const asked = t.asked.length;
+    // Not sooner: the planner tries again by itself, and would save it.
+    t.writes = 'ok';
     await t.button('Delete and sign out').click();
     await t.nothingLeft('Zucchini');
     await pause(3000);
