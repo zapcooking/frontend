@@ -75,6 +75,7 @@
     rememberStartSectionAtSignIn
   } from '$lib/startSectionSettings';
   import { postComposerOpen } from '$lib/postComposerStore';
+  import { biteComposerOpen } from '$lib/bites/composerStore';
   import { longformEditorOpen, closeEditor } from '../components/reads/articleDraftStore';
   import LongformEditorLoadError from '../components/reads/LongformEditorLoadError.svelte';
   import LazyLoadErrorDialog from '../components/LazyLoadErrorDialog.svelte';
@@ -101,6 +102,7 @@
   import { sousChefCookFlag } from '$lib/souschef/cook/flag';
   import { keepersFlag } from '$lib/stores/keepers';
   import { dinnerChangesFlag } from '$lib/mealplan/dinnerChange/flag';
+  import { kitchenPagesFlag } from '$lib/stores/kitchenPages';
 
   // ── Lazy-loaded overlays ──────────────────────────────────────────
   // Heavy overlay components load on first open instead of shipping in
@@ -121,6 +123,13 @@
   const longformEditorLoader = createLazyLoader(
     () => import('../components/reads/LongformEditorModal.svelte'),
     { enabled: browser, label: 'longform-editor' }
+  );
+
+  // Bite composer. What's being posted is saved per account ($lib/bites/draft),
+  // so a failed import loses nothing.
+  const biteComposerLoader = createLazyLoader(
+    () => import('../components/bites/BiteComposer.svelte'),
+    { enabled: browser, label: 'bite-composer' }
   );
 
   // Cheffy messenger: markdown-it. Wanted only while all three hold —
@@ -192,6 +201,8 @@
     const cleanups = [
       bindLazyLoaderToOpenState(longformEditorLoader, longformEditorOpen),
       trackLoadingPendingOp(longformEditorLoader, longformEditorOpen, 'Loading editor…'),
+      bindLazyLoaderToOpenState(biteComposerLoader, biteComposerOpen),
+      trackLoadingPendingOp(biteComposerLoader, biteComposerOpen, 'Loading editor…'),
       bindLazyLoaderToOpenState(cheffyMessengerLoader, cheffyMessengerRequested),
       trackLoadingPendingOp(cheffyMessengerLoader, cheffyMessengerRequested, 'Loading Cheffy…'),
       bindLazyLoaderToOpenState(walletModalLoader, walletModalOpen),
@@ -297,6 +308,8 @@
   $: keepersFlag.set(data?.keepersEnabled === 'true' && data?.sousChefCookEnabled === 'true');
   // Dinner changes: off unless PUBLIC_DINNER_CHANGES_ENABLED is 'true'.
   $: dinnerChangesFlag.set(data?.dinnerChangesEnabled === 'true');
+  // Cooks' public pages: off unless KITCHEN_PAGES_ENABLED is 'true'.
+  $: kitchenPagesFlag.set(data?.kitchenPagesEnabled === true);
 
   // Site-wide meta tag defaults
   const siteUrl = 'https://zap.cooking';
@@ -339,6 +352,7 @@
     $page.url.pathname.startsWith('/recipe/') ||
     $page.url.pathname.startsWith('/r/') ||
     $page.url.pathname.startsWith('/pack/') ||
+    !!$page.data.kitchenPage ||
     pathSegment.startsWith('note1') ||
     pathSegment.startsWith('nevent1') ||
     /^[0-9a-f]{64}$/.test(pathSegment);
@@ -709,6 +723,7 @@
              zero in app.css so no space is reserved. -->
         <div
           class="header-blur fixed top-0 left-0 right-0 lg:left-[calc(14rem_+_5px)] xl:left-[calc(20rem_+_5px)] z-30 py-3 px-4 xl:hidden"
+          class:phone-hidden={$page.url.pathname === '/bites'}
           on:click|self={scrollToTop}
         >
           <Header />
@@ -744,7 +759,9 @@
             <slot />
           </div>
           {#if !kitchenMode && !$page.url.pathname.startsWith('/messages') && !$page.url.pathname.startsWith('/groups')}
-            <Footer />
+            <div class="contents" class:phone-hidden={$page.url.pathname === '/bites'}>
+              <Footer />
+            </div>
           {/if}
         </div>
       </div>
@@ -817,6 +834,17 @@
           error={$longformEditorLoader.error}
           onRetry={longformEditorLoader.retry}
           onClose={closeEditor}
+        />
+      {/if}
+      {#if $biteComposerOpen && $biteComposerLoader.component}
+        <svelte:component this={$biteComposerLoader.component} />
+      {:else if $biteComposerOpen && $biteComposerLoader.status === 'failed'}
+        <LazyLoadErrorDialog
+          title="Couldn't load the editor"
+          message="The Bite editor didn't download. Check your connection and try again. If this keeps happening, reload the page."
+          error={$biteComposerLoader.error}
+          onRetry={biteComposerLoader.retry}
+          onClose={() => biteComposerOpen.set(false)}
         />
       {/if}
       {#if $walletModalLoader.component}
@@ -914,6 +942,13 @@
     display: none;
   }
   /* Safe area support for Android/iOS edge-to-edge displays */
+  /* /bites fills a phone's screen and brings its own menu button. */
+  @media (max-width: 1023px) {
+    .phone-hidden {
+      display: none;
+    }
+  }
+
   .safe-area-container {
     padding-left: env(safe-area-inset-left, 0px);
     padding-right: env(safe-area-inset-right, 0px);

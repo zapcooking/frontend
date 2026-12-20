@@ -828,3 +828,120 @@ describe('closing or hiding the page', () => {
     expect(signMealPlan).not.toHaveBeenCalled();
   });
 });
+
+describe('save status', () => {
+  const status = () => get(plannerStore.saveStatus);
+  const plan = (text: string, week = W29) =>
+    plannerStore.setSlot(week, 'mon', 'dinner', { type: 'text', text });
+  const publish = vi.mocked(plannerService.publishMealPlan);
+  const NONE = { saving: [], failed: [], saved: null };
+
+  beforeEach(async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    await plannerStore.goToWeek(W29);
+  });
+  afterEach(() => vi.restoreAllMocks());
+
+  it('is saving from the edit until a relay takes it, then saved for 2 seconds', async () => {
+    let taken!: () => void;
+    publish.mockReturnValueOnce(new Promise<void>((resolve) => (taken = resolve)));
+    expect(status()).toEqual(NONE);
+    plan('Tacos');
+    expect(status()).toEqual({ ...NONE, saving: [W29] });
+    await vi.advanceTimersByTimeAsync(9000);
+    expect(status()).toEqual({ ...NONE, saving: [W29] });
+    taken();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(status()).toEqual({ ...NONE, saved: W29 });
+    await vi.advanceTimersByTimeAsync(1999);
+    expect(status().saved).toBe(W29);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(status()).toEqual(NONE);
+  });
+
+  it('does not say saved while an edit made during the save is waiting', async () => {
+    const seen: (string | null)[] = [];
+    let taken!: () => void;
+    publish.mockReturnValueOnce(new Promise<void>((resolve) => (taken = resolve)));
+    plan('Tacos');
+    await vi.advanceTimersByTimeAsync(2000);
+    const stop = plannerStore.saveStatus.subscribe((s) => seen.push(s.saved));
+    plan('Soup');
+    taken();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(status()).toEqual({ ...NONE, saving: [W29] });
+    expect(publish).toHaveBeenCalledTimes(1);
+    expect(seen.every((s) => s === null)).toBe(true);
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(publish).toHaveBeenCalledTimes(2);
+    expect(status()).toEqual({ ...NONE, saved: W29 });
+    stop();
+  });
+
+  it('does not say saved while another week is waiting', async () => {
+    plan('Tacos');
+    await vi.advanceTimersByTimeAsync(1000);
+    plan('Soup', W30);
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(publish).toHaveBeenCalledTimes(1);
+    expect(status()).toEqual({ ...NONE, saving: [W30] });
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(status()).toEqual({ ...NONE, saved: W30 });
+  });
+
+  it('a new edit takes "Saved" away at once', async () => {
+    plan('Tacos');
+    await vi.advanceTimersByTimeAsync(2500);
+    expect(status().saved).toBe(W29);
+    plan('Soup');
+    expect(status()).toEqual({ ...NONE, saving: [W29] });
+  });
+
+  it('stays failed while it is sent again by itself, and is saving after Retry', async () => {
+    publish.mockRejectedValue(new Error('refused'));
+    const seen: unknown[] = [];
+    plan('Tacos');
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(status()).toEqual({ ...NONE, failed: [W29] });
+    const stop = plannerStore.saveStatus.subscribe((s) => seen.push(s));
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(publish).toHaveBeenCalledTimes(2);
+    // Only the first, from subscribing: nothing changed, so nothing is read out again.
+    expect(seen).toHaveLength(1);
+    stop();
+
+    let refuse!: (error: Error) => void;
+    publish.mockReturnValueOnce(new Promise((_resolve, reject) => (refuse = reject)));
+    const retry = plannerStore.retrySave(W29);
+    expect(status()).toEqual({ ...NONE, saving: [W29] });
+    await vi.advanceTimersByTimeAsync(0);
+    refuse(new Error('refused'));
+    await retry;
+    expect(status()).toEqual({ ...NONE, failed: [W29] });
+
+    publish.mockReset().mockResolvedValue();
+    await plannerStore.retrySave(W29);
+    expect(status()).toEqual({ ...NONE, saved: W29 });
+  });
+
+  it('lists failed weeks oldest first, apart from the ones still saving', async () => {
+    publish.mockRejectedValue(new Error('refused'));
+    plan('Tacos');
+    plan('Soup', W28);
+    await vi.advanceTimersByTimeAsync(2000);
+    plan('Rice', W30);
+    expect(status()).toEqual({ saving: [W30], failed: [W28, W29], saved: null });
+  });
+
+  it('says nothing after a sign-out, or after deleting a week with a waiting edit', async () => {
+    plan('Tacos');
+    await plannerStore.deleteWeek(W29);
+    expect(status()).toEqual(NONE);
+    plan('Tacos');
+    mockPubkey.set('');
+    plannerStore.clear();
+    expect(status()).toEqual(NONE);
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(status()).toEqual(NONE);
+  });
+});

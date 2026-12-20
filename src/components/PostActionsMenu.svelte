@@ -29,6 +29,8 @@
   import BroadcastIcon from 'phosphor-svelte/lib/Broadcast';
 
   export let event: NDKEvent;
+  /** Open above the button, for one near the bottom of the screen. */
+  export let up = false;
 
   // Engagement snapshot for the share-image flow, read from the engagement
   // store when the menu opens. Reading it at render time from the feed's
@@ -91,6 +93,15 @@
 
   function closeMenu() {
     menuOpen = false;
+  }
+
+  let trigger: HTMLElement;
+  function clickedOutside({ detail: click }: CustomEvent<MouseEvent>) {
+    // The button closes the menu itself; closing it here first would reopen it.
+    if (trigger.contains(click.target as Node)) return;
+    closeMenu();
+    // Over a video, a tap that puts the menu away doesn't pause it too.
+    if (up) click.preventDefault();
   }
 
   async function handleCopy() {
@@ -340,6 +351,7 @@
 
 <div class="relative">
   <button
+    bind:this={trigger}
     on:click={toggleMenu}
     class="flex items-center justify-center w-8 h-8 rounded-full hover:bg-accent-gray transition-colors"
     title="More options"
@@ -350,10 +362,12 @@
 
   {#if menuOpen}
     <div
-      class="absolute top-full right-0 mt-2 bg-input rounded-lg shadow-lg py-1 z-50 min-w-[160px]"
+      class="absolute {up
+        ? 'bottom-full mb-2 max-h-[60dvh] overflow-y-auto overscroll-contain'
+        : 'top-full mt-2'} right-0 bg-input rounded-lg shadow-lg py-1 z-50 min-w-[160px]"
       style="border: 1px solid var(--color-input-border);"
       use:clickOutside
-      on:click_outside={() => closeMenu()}
+      on:click_outside={clickedOutside}
     >
       <button
         on:click={handleCopy}

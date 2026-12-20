@@ -5,6 +5,8 @@
   import PencilSimpleIcon from 'phosphor-svelte/lib/PencilSimple';
   import ImageIcon from 'phosphor-svelte/lib/Image';
   import VideoIcon from 'phosphor-svelte/lib/Video';
+  import FilmStripIcon from 'phosphor-svelte/lib/FilmStrip';
+  import { openBiteComposer } from '$lib/bites/composerStore';
   import GifIcon from 'phosphor-svelte/lib/Gif';
   import ChartBarHorizontalIcon from 'phosphor-svelte/lib/ChartBarHorizontal';
   import HammerIcon from 'phosphor-svelte/lib/Hammer';
@@ -367,6 +369,13 @@
   function openVideoPicker() {
     showMediaMenu = false;
     videoInputEl?.click();
+  }
+
+  // A Bite is its own kind of post: this one is put away as it is.
+  function openBite() {
+    showMediaMenu = false;
+    closeComposer();
+    void openBiteComposer();
   }
 
   // Close the media menu if posting / upload starts while it's open.
@@ -1807,6 +1816,11 @@
                     <button type="button" class="media-menu-item" role="menuitem" on:click={openVideoPicker}>
                       <VideoIcon size={16} /><span>Video</span>
                     </button>
+                    {#if !rescheduling}
+                      <button type="button" class="media-menu-item" role="menuitem" on:click={openBite}>
+                        <FilmStripIcon size={16} /><span>Bite</span>
+                      </button>
+                    {/if}
                   </div>
                 {/if}
                 <input bind:this={imageInputEl} type="file" accept="image/*" multiple class="sr-only" on:change={handleImageUpload} disabled={posting || uploadingImage || uploadingVideo} />
