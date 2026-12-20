@@ -112,6 +112,9 @@ function parseUploadError(bodyText: string, status: number, statusText: string):
  * by the retry the signer auto-approves kind:27235, so the new timestamp
  * lands well inside the window.
  *
+ * Photos and videos lose their location first. Throws, sending nothing, if a
+ * video's can't be removed.
+ *
  * @param opts.url override endpoint (defaults to the general files endpoint;
  *   ProfileEditModal uses the profile endpoint for square-cropped avatars).
  */
@@ -121,7 +124,7 @@ export async function uploadToNostrBuild(ndk: NDK, body: FormData, opts: { url?:
   }
 
   const url = opts.url ?? NOSTR_BUILD_URL;
-  const sanitizedBody = await stripFormDataImages(body);
+  const sanitizedBody = await withCleanVideos(await stripFormDataImages(body));
 
   await warmSigner(ndk);
 
@@ -165,7 +168,10 @@ export async function uploadImage(ndk: NDK, file: File): Promise<string> {
     throw new Error('Image must be less than 5MB');
   }
 
-  const sanitizedFile = await stripImageExif(file);
+  // A photo picker can still be given a video.
+  const sanitizedFile = file.type.startsWith('video/')
+    ? await removeVideoLocation(file)
+    : await stripImageExif(file);
 
   if (ndk.signer) {
     try {
@@ -190,6 +196,9 @@ export async function uploadImage(ndk: NDK, file: File): Promise<string> {
   throw new Error(result?.message || result?.error || 'Failed to upload image');
 }
 
+/** Files already cleaned, so one that passes through twice isn't cleaned twice. */
+const cleanedVideos = new WeakSet<File>();
+
 /**
  * A copy of the video with its location removed, and without its original file
  * name, which can say where or when it was filmed. Only MP4 and MOV can be
@@ -197,6 +206,7 @@ export async function uploadImage(ndk: NDK, file: File): Promise<string> {
  * Throws with a message for the person posting.
  */
 async function removeVideoLocation(file: File): Promise<File> {
+  if (cleanedVideos.has(file)) return file;
   const source = await file.arrayBuffer().catch(() => {
     throw new Error("We couldn't read this video, so it wasn't uploaded. Try choosing it again.");
   });
@@ -215,9 +225,20 @@ async function removeVideoLocation(file: File): Promise<File> {
   // An MP4 names its brand first. Older MOVs have none, newer ones say "qt".
   const brand = String.fromCharCode(...start.subarray(4));
   const isMp4 = brand.startsWith('ftyp') && brand !== 'ftypqt  ';
-  return isMp4
+  const clean = isMp4
     ? new File([bytes], 'video.mp4', { type: 'video/mp4' })
     : new File([bytes], 'video.mov', { type: 'video/quicktime' });
+  cleanedVideos.add(clean);
+  return clean;
+}
+
+async function withCleanVideos(body: FormData): Promise<FormData> {
+  const next = new FormData();
+  for (const [key, value] of body.entries()) {
+    const isVideo = value instanceof File && value.type.startsWith('video/');
+    next.append(key, isVideo ? await removeVideoLocation(value) : value);
+  }
+  return next;
 }
 
 /**
