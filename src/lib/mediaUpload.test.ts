@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import NDK, { NDKEvent, NDKPrivateKeySigner } from '@nostr-dev-kit/ndk';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { uploadVideo } from './mediaUpload';
+import { uploadToNostrBuild, uploadVideo } from './mediaUpload';
 
 vi.mock('$app/environment', () => ({ browser: true }));
 
@@ -133,4 +133,49 @@ describe('a video that cannot be cleaned', () => {
     await expect(uploadVideo(member([BLOSSOM]), file)).rejects.toThrow("couldn't read this video");
     expect(sent).toEqual([]);
   });
+});
+
+/** What the recipe, shop and article pickers send through. */
+describe('a video sent straight to nostr.build', () => {
+  const form = (...files: File[]) => {
+    const body = new FormData();
+    for (const file of files) body.append('file[]', file);
+    return body;
+  };
+
+  it('goes out without its location or its name', async () => {
+    const file = video(mov, 'Home, 12 Elm St.mov', 'video/quicktime');
+    const result = await uploadToNostrBuild(member([BLOSSOM]), form(file));
+    expect(result.data[0].url).toBe('https://nostr.build/v');
+    expect(sent.map((s) => s.url)).toEqual([NOSTR_BUILD]);
+    await expectClean(sent[0], 'video.mov', 'video/quicktime');
+  });
+
+  it('is refused, and nothing is sent or signed, when it cannot be cleaned', async () => {
+    const ndk = member([]);
+    const sign = vi.spyOn(ndk.signer!, 'sign');
+    const webm = video(Uint8Array.from([0x1a, 0x45, 0xdf, 0xa3]), 'clip.webm', 'video/webm');
+    await expect(uploadToNostrBuild(ndk, form(webm))).rejects.toThrow('Videos can be MP4 or MOV');
+    const cut = video(mov.slice(0, -100), 'clip.mov', 'video/quicktime');
+    await expect(uploadToNostrBuild(ndk, form(cut))).rejects.toThrow(
+      "couldn't remove location data"
+    );
+    expect(sent).toEqual([]);
+    expect(sign).not.toHaveBeenCalled();
+  });
+
+  it('leaves anything that is not a video alone', async () => {
+    await uploadToNostrBuild(member([]), form(video(mp4, 'photo.heic', 'image/heic')));
+    expect([sent[0].file.name, sent[0].file.type]).toEqual(['photo.heic', 'image/heic']);
+  });
+});
+
+/** Both pickers take videos, so neither may upload any other way. */
+describe('the pickers upload only through uploadToNostrBuild', () => {
+  for (const path of ['MediaUploader.svelte', 'reads/TiptapEditor.svelte'])
+    it(path, () => {
+      const source = readFileSync(new URL(`../components/${path}`, import.meta.url), 'utf8');
+      expect(source).toMatch(/await uploadToNostrBuild\(\$ndk, body\)/);
+      expect(source).not.toMatch(/\bfetch(Json)?\(|XMLHttpRequest|nostr\.build\/api/);
+    });
 });
