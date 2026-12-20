@@ -74,8 +74,8 @@ function decryptV1(pubkey: string, storedDataHex: string): string | null {
  * @param mnemonic The mnemonic string to encrypt and save.
  */
 export async function saveMnemonic(pubkey: string, mnemonic: string): Promise<void> {
-	const finish = await replaceMnemonic(pubkey, mnemonic, () => true)
-	finish?.(true)
+	const save = await prepareMnemonic(pubkey, mnemonic)
+	save()(true)
 }
 
 async function sealMnemonic(pubkey: string, mnemonic: string): Promise<string> {
@@ -117,24 +117,26 @@ interface SavedPhrase {
 const unconnected = new Map<string, SavedPhrase>()
 
 /**
- * Save a phrase that is about to be connected for the first time.
+ * Encrypt a phrase that is about to be connected for the first time.
  *
- * Returns a function to call once, when that's over, saying whether to keep
- * the phrase. If not, it puts back the last phrase that wasn't itself still
- * waiting to connect: that may be a working wallet's only copy on this device.
- * It puts nothing back if the record has changed since.
+ * Nothing is saved until the returned `save` is called. Encrypting can wait
+ * on the signer, so check that the phrase may still be saved right before
+ * calling it; `save` doesn't wait for anything, so nothing can change between.
  *
- * Returns null, with nothing saved, if `stillWanted` says no once the signer
- * has answered (logged out meanwhile).
+ * `save` returns a function to call once, when connecting is over, saying
+ * whether to keep the phrase. If not, it puts back the last phrase that wasn't
+ * itself still waiting to connect: that may be a working wallet's only copy on
+ * this device. It puts nothing back if the record has changed since.
  */
-export async function replaceMnemonic(
+export async function prepareMnemonic(
 	pubkey: string,
-	mnemonic: string,
-	stillWanted: () => boolean
-): Promise<((keep: boolean) => void) | null> {
+	mnemonic: string
+): Promise<() => (keep: boolean) => void> {
 	const record = await sealMnemonic(pubkey, mnemonic)
-	if (!stillWanted()) return null
+	return () => saveRecord(pubkey, record)
+}
 
+function saveRecord(pubkey: string, record: string): (keep: boolean) => void {
 	const key = `${LOCAL_STORAGE_KEY_PREFIX}${pubkey}`
 	const stashKey = `${LEGACY_STASH_PREFIX}${pubkey}`
 	const current = localStorage.getItem(key)
