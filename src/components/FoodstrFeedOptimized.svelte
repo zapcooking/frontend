@@ -18,7 +18,7 @@
   import { get } from 'svelte/store';
   import { browser } from '$app/environment';
   import { goto } from '$app/navigation';
-  import { validateMarkdownTemplate } from '$lib/parser';
+  import { validateMarkdownTemplate } from '$lib/recipeValidator';
   import { RECIPE_TAGS } from '$lib/consts';
   import { isBlockedFromReads } from '$lib/reads/moderationClient';
   import { buildPoolRelaySet } from '$lib/eventFetch';
@@ -2275,17 +2275,27 @@
         }).catch(() => null);
       }
 
-      // Now await NDK connection (Primal fetch is running in parallel)
-      try {
-        await ndkConnectPromise;
-      } catch (err) {
-        console.error('[Feed] Failed to ensure NDK connection:', err);
-        // Only the latest load may surface the error state.
-        if (!isLoadStale(myLoadId, startMode, loadGeneration)) {
-          loading = false;
-          error = true;
+      // For global mode with Primal HTTP pre-fetch, do NOT block first paint on
+      // NDK WebSocket handshake — relayPoolPromise will await ndkConnectPromise
+      // in parallel while Primal HTTP can render immediately.
+      const deferNdkAwaitForGlobalPrimal = filterMode === 'global' && !authorPubkey && !!primalPrefetch;
+      if (deferNdkAwaitForGlobalPrimal) {
+        ndkConnectPromise.catch((err) => {
+          console.warn('[Feed] Background NDK connect error (Primal path active):', err);
+        });
+      } else {
+        // Now await NDK connection (Primal fetch is running in parallel)
+        try {
+          await ndkConnectPromise;
+        } catch (err) {
+          console.error('[Feed] Failed to ensure NDK connection:', err);
+          // Only the latest load may surface the error state.
+          if (!isLoadStale(myLoadId, startMode, loadGeneration)) {
+            loading = false;
+            error = true;
+          }
+          return;
         }
-        return;
       }
 
       // Check for stale results after waiting for connection
@@ -2697,11 +2707,16 @@
         hashtagFilter.authors = [authorPubkey];
       }
 
-      // Start relay pool fetch immediately (runs in parallel with Primal)
-      const relayPoolPromise = fetchFromRelays(hashtagFilter, [
-        ...RELAY_POOLS.recipes,
-        ...RELAY_POOLS.fallback
-      ]);
+      // Start relay pool fetch in parallel with Primal (awaits NDK connect when deferred)
+      const relayPoolPromise = (async () => {
+        if (deferNdkAwaitForGlobalPrimal) {
+          await ndkConnectPromise;
+        }
+        return fetchFromRelays(hashtagFilter, [
+          ...RELAY_POOLS.recipes,
+          ...RELAY_POOLS.fallback
+        ]);
+      })();
 
       // Start Primal fetch concurrently (only for community global, not profile views)
       let primalGlobalResult: NDKEvent[] | null = null;
@@ -3127,10 +3142,19 @@
     if (typeof document !== 'undefined' && document.hidden) return;
 
     try {
-      // Fetch recent notes (last 10 minutes) and client-side filter for food content
+      // Targeted #t-filtered since-windowed fetch instead of pulling 300 unfiltered
+      // global notes every 60s across temporary discovery relays.
       const tenMinutesAgo = Math.floor(Date.now() / 1000) - 600;
       const since = Math.max(tenMinutesAgo, lastEventTime + 1);
-      const contentEvents = await fetchNotesWithoutHashtags(since);
+      const contentEvents = await fetchFromRelays(
+        {
+          kinds: [1, 6, 1068],
+          '#t': FOOD_HASHTAGS,
+          since,
+          limit: 60
+        },
+        RELAY_POOLS.recipes
+      );
 
       if (isDestroyed || filterMode !== 'global') return;
 
@@ -4042,16 +4066,65 @@
     return isThreadReply(event);
   }
 
-  // Resolve reply context (parent note author and preview)
-  // Returns a promise that resolves with context info
-  function resolveReplyContext(eventId: string): Promise<{
+  type ReplyContextResult = {
     authorName: string;
     authorPubkey: string;
     notePreview: string;
     previewImage?: string;
     noteId: string;
     error?: string;
-  }> {
+  };
+
+  // Micro-batcher for parent/quoted note lookups so cards rendered together
+  // coalesce into a single NDK `fetchEvents({ ids: [...] })` round trip
+  // instead of N individual `fetchEvent` queries + setInterval polling.
+  const replyContextPromises = new Map<string, Promise<ReplyContextResult>>();
+  const replyBatchWaiters = new Map<string, Array<(ev: NDKEvent | null) => void>>();
+  let replyBatchTimer: ReturnType<typeof setTimeout> | null = null;
+
+  function fetchParentEventBatched(eventId: string): Promise<NDKEvent | null> {
+    return new Promise((resolve) => {
+      const existing = replyBatchWaiters.get(eventId);
+      if (existing) {
+        existing.push(resolve);
+      } else {
+        replyBatchWaiters.set(eventId, [resolve]);
+      }
+
+      if (!replyBatchTimer) {
+        replyBatchTimer = setTimeout(async () => {
+          replyBatchTimer = null;
+          const entries = Array.from(replyBatchWaiters.entries());
+          replyBatchWaiters.clear();
+          const ids = entries.map(([id]) => id);
+          if (ids.length === 0) return;
+
+          const byId = new Map<string, NDKEvent>();
+          try {
+            const fetched = await $ndk.fetchEvents({
+              // A comment's parent can be another comment (kind 1111).
+              kinds: [1, 1068, 1111] as number[],
+              ids
+            });
+            for (const ev of fetched) {
+              if (ev.id) byId.set(ev.id, ev);
+            }
+          } catch {
+            // Individual waiters resolve with null below
+          }
+
+          for (const [id, callbacks] of entries) {
+            const found = byId.get(id) ?? null;
+            for (const cb of callbacks) cb(found);
+          }
+        }, 50);
+      }
+    });
+  }
+
+  // Resolve reply context (parent note author and preview)
+  // Returns a promise that resolves with context info
+  function resolveReplyContext(eventId: string): Promise<ReplyContextResult> {
     // Check cache first
     const cached = replyContextCache.get(eventId);
     if (cached && !cached.loading) {
@@ -4065,25 +4138,9 @@
       });
     }
 
-    // If already loading, return a promise that waits
-    if (cached?.loading) {
-      return new Promise((resolve) => {
-        const checkInterval = setInterval(() => {
-          const updated = replyContextCache.get(eventId);
-          if (updated && !updated.loading) {
-            clearInterval(checkInterval);
-            resolve({
-              authorName: updated.authorName,
-              authorPubkey: updated.authorPubkey,
-              notePreview: updated.notePreview,
-              previewImage: updated.previewImage,
-              noteId: updated.noteId,
-              error: updated.error
-            });
-          }
-        }, 100);
-      });
-    }
+    // Deduplicate concurrent callers for the same eventId
+    const inFlight = replyContextPromises.get(eventId);
+    if (inFlight) return inFlight;
 
     // Mark as loading
     replyContextCache.set(eventId, {
@@ -4094,15 +4151,9 @@
       loading: true
     });
 
-    // Return async operation
-    return (async () => {
+    const promise = (async (): Promise<ReplyContextResult> => {
       try {
-        // Fetch parent note
-        const parentNote = await $ndk.fetchEvent({
-          // A comment's parent can be another comment (kind 1111).
-          kinds: [1, 1068, 1111] as number[],
-          ids: [eventId]
-        });
+        const parentNote = await fetchParentEventBatched(eventId);
 
         if (!parentNote) {
           const error = 'deleted';
@@ -4189,7 +4240,7 @@
         // preview rather than only stripped text.
         const previewImage = getImageUrls(parentNote).find((u) => isImageUrl(u));
 
-        const result = {
+        const result: ReplyContextResult = {
           authorName,
           authorPubkey,
           notePreview,
@@ -4221,8 +4272,13 @@
           noteId: eventId,
           error: 'Failed to load'
         };
+      } finally {
+        replyContextPromises.delete(eventId);
       }
     })();
+
+    replyContextPromises.set(eventId, promise);
+    return promise;
   }
 
   function handlePostCopy(event: CustomEvent<{ noteUri: string }>) {
@@ -5068,6 +5124,11 @@
     if (engagementCleanupTimer) {
       clearTimeout(engagementCleanupTimer);
     }
+    if (replyBatchTimer) {
+      clearTimeout(replyBatchTimer);
+      replyBatchTimer = null;
+      replyBatchWaiters.clear();
+    }
 
     // Shared per-feed observers (see teardownSharedObservers)
     teardownSharedObservers();
@@ -5863,9 +5924,10 @@
                 </div>
               </article>
             {:else}
-              <div style="min-height: 380px;">
-                <FeedPostSkeleton />
-              </div>
+              <div
+                style="height: 380px; contain: strict;"
+                aria-hidden="true"
+              ></div>
             {/if}
           </div>
         {/each}

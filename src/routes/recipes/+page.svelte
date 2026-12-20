@@ -4,7 +4,7 @@
   import { onMount, onDestroy } from 'svelte';
   import Feed from '../../components/Feed.svelte';
   import PullToRefresh from '../../components/PullToRefresh.svelte';
-  import { validateMarkdownTemplate } from '$lib/parser';
+  import { validateMarkdownTemplate } from '$lib/recipeValidator';
   import type { PageData } from './$types';
   import { RECIPE_TAGS, isHiddenRecipeCoordinate } from '$lib/consts';
   import { feedCacheService } from '$lib/feedCache';

@@ -26,7 +26,7 @@ function getVersion(): string {
 const BUILD_HASH = getGitCommitHash();
 const VERSION = getVersion();
 
-export default defineConfig({
+export default defineConfig(({ isSsrBuild }) => ({
   plugins: [
     nodePolyfills({
       globals: {
@@ -34,8 +34,7 @@ export default defineConfig({
         global: true,
         process: true
       },
-      // Exclude path polyfill - it causes SSR issues with CommonJS module.exports
-      exclude: ['path']
+      include: ['buffer', 'process']
     }),
     sveltekit()
   ],
@@ -57,6 +56,42 @@ export default defineConfig({
   },
   build: {
     rollupOptions: {
+      output: isSsrBuild
+        ? undefined
+        : {
+            manualChunks(id) {
+              if (!id.includes('node_modules')) return undefined;
+              if (
+                id.includes('@tiptap/') ||
+                id.includes('prosemirror-') ||
+                id.includes('orderedmap') ||
+                id.includes('rope-sequence')
+              ) {
+                return 'vendor-tiptap';
+              }
+              if (
+                id.includes('markdown-it') ||
+                id.includes('/tlds/') ||
+                id.includes('linkify-it') ||
+                id.includes('dompurify')
+              ) {
+                return 'vendor-markdown';
+              }
+              if (id.includes('hls.js')) {
+                return 'vendor-hls';
+              }
+              if (
+                id.includes('@nostr-dev-kit/') ||
+                id.includes('nostr-tools') ||
+                id.includes('@noble/') ||
+                id.includes('@scure/') ||
+                id.includes('/dexie/')
+              ) {
+                return 'vendor-nostr';
+              }
+              return undefined;
+            }
+          },
       onwarn(warning, warn) {
         // Suppress warnings about Svelte 5 functions (untrack, fork, settled) 
         // that SvelteKit 2.49.5 references but aren't available in Svelte 4 SSR
@@ -113,4 +148,4 @@ export default defineConfig({
     noExternal: [],
     external: ['buffer', 'bip39', '@breeztech/breez-sdk-spark', 'path-browserify']
   }
-});
+}));

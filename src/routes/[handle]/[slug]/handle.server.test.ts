@@ -5,7 +5,7 @@ const lookupPubkey = vi.fn();
 const raceRelays = vi.fn();
 vi.mock('$lib/handleDirectory.server', () => ({ lookupPubkey }));
 vi.mock('$lib/recipePackOg.server', () => ({ raceRelays }));
-vi.mock('$lib/parser', () => ({ validateMarkdownTemplate: () => 'not a recipe' }));
+vi.mock('$lib/recipeValidator', () => ({ validateMarkdownTemplate: () => 'not a recipe' }));
 
 const { load } = await import('./+page.server');
 const { POST } = await import('../../api/shorten/+server');

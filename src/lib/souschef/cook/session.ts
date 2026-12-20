@@ -12,7 +12,7 @@
  */
 
 import { recipeSections } from '$lib/recipe/sections';
-import { extractRecipeDetails } from '$lib/parser';
+import { extractRecipeDetails } from '$lib/recipeValidator';
 import { parseServings } from '$lib/nourish/servings';
 import { parseIngredient } from '$lib/utils/ingredientParser';
 import { scaleLineSafely } from '$lib/mealplan/ketoDraft/approval';

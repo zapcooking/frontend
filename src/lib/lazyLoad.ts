@@ -7,6 +7,23 @@ export interface LazyLoadParams {
   onError?: () => void;
 }
 
+/**
+ * nostr.build serves dead uploads (deleted or purged files) by redirecting
+ * to its CDN's "404 image not found" artwork with HTTP 200 — an <img> load
+ * succeeds and the error art renders as if it were the photo. Both redirect
+ * hops carry CORS headers, so a HEAD fetch can follow them and expose
+ * response.url. Best-effort: a blocked or failed HEAD counts as not dead.
+ */
+export async function isDeadNostrBuildImage(url: string): Promise<boolean> {
+  if (!isNostrBuildImageUrl(url)) return false;
+  try {
+    const res = await fetch(url, { method: 'HEAD', mode: 'cors' });
+    return isNostrBuildDeadUrl(res.url);
+  } catch {
+    return false;
+  }
+}
+
 /** Svelte action: lazy-load a background image via IntersectionObserver */
 export function lazyLoad(node: HTMLElement, params: LazyLoadParams) {
   let currentUrl = params.url;
@@ -20,29 +37,14 @@ export function lazyLoad(node: HTMLElement, params: LazyLoadParams) {
     currentOnError?.();
   }
 
-  /**
-   * nostr.build serves dead uploads (deleted or purged files) by redirecting
-   * to its CDN's "404 image not found" artwork with HTTP 200 — an <img> load
-   * succeeds and the error art renders as if it were the photo. Both redirect
-   * hops carry CORS headers, so a HEAD fetch can follow them and expose
-   * response.url. If it landed on the 404 art, undo the load and treat the
-   * image as broken. Best-effort: a blocked or failed HEAD never breaks the
-   * normal display path.
-   */
-  function verifyNostrBuildImage(url: string) {
-    fetch(url, { method: 'HEAD', mode: 'cors' })
-      .then((res) => {
-        // The card may have moved on to a different image while the check
-        // was in flight — drop stale results.
-        if (url !== currentUrl) return;
-        if (isNostrBuildDeadUrl(res.url)) {
-          node.style.backgroundImage = '';
-          signalError();
-        }
-      })
-      .catch(() => {
-        // Verification unavailable (CORS change, network) — keep the image.
-      });
+  /** If the host served its 404 art, undo the load and treat the image as broken. */
+  async function verifyNostrBuildImage(url: string) {
+    const dead = await isDeadNostrBuildImage(url);
+    // The card may have moved on to a different image while the check
+    // was in flight — drop stale results.
+    if (!dead || url !== currentUrl) return;
+    node.style.backgroundImage = '';
+    signalError();
   }
 
   function loadImage(url: string) {
@@ -55,7 +57,7 @@ export function lazyLoad(node: HTMLElement, params: LazyLoadParams) {
       node.style.backgroundImage = `url("${url}")`;
       node.classList.add('image-loaded');
       node.classList.remove('image-error');
-      if (isNostrBuildImageUrl(url)) verifyNostrBuildImage(url);
+      void verifyNostrBuildImage(url);
     };
     img.onerror = () => {
       // Same staleness rule: only the current URL may signal an error,

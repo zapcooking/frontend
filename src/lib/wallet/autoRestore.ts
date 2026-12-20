@@ -23,6 +23,7 @@
 import { browser } from '$app/environment';
 import { writable, get } from 'svelte/store';
 import { ndkReady, userPublickey } from '$lib/nostr';
+import { pageLoaded } from '$lib/pageLoaded';
 import { showToast } from '$lib/toast';
 import {
   wallets,
@@ -197,6 +198,10 @@ export async function autoRestoreWalletAtLogin(pubkey: string | null | undefined
       // newest — presence on the relays means it was never deleted.
       const chosen = backups.find((b) => b.walletId === record.id) || backups[0];
       if (!chosen) return false;
+
+      // Restoring downloads the Spark SDK (5 MB): not while the page loads.
+      await pageLoaded();
+      if (get(userPublickey) !== pubkey) return false;
 
       const mnemonic = await restoreSparkBackup(pubkey, apiKey, chosen);
       if (!mnemonic) return false;
