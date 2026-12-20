@@ -168,7 +168,10 @@ export async function uploadImage(ndk: NDK, file: File): Promise<string> {
     throw new Error('Image must be less than 5MB');
   }
 
-  const sanitizedFile = await stripImageExif(file);
+  // A photo picker can still be given a video.
+  const sanitizedFile = file.type.startsWith('video/')
+    ? await removeVideoLocation(file)
+    : await stripImageExif(file);
 
   if (ndk.signer) {
     try {

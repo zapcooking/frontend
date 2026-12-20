@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import NDK, { NDKEvent, NDKPrivateKeySigner } from '@nostr-dev-kit/ndk';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { uploadToNostrBuild, uploadVideo } from './mediaUpload';
+import { uploadImage, uploadToNostrBuild, uploadVideo } from './mediaUpload';
 
 vi.mock('$app/environment', () => ({ browser: true }));
 
@@ -131,6 +131,23 @@ describe('a video that cannot be cleaned', () => {
     const file = video(mov, 'clip.mov', 'video/quicktime');
     file.arrayBuffer = () => Promise.reject(new Error('gone'));
     await expect(uploadVideo(member([BLOSSOM]), file)).rejects.toThrow("couldn't read this video");
+    expect(sent).toEqual([]);
+  });
+});
+
+describe('a video chosen with the photo button', () => {
+  it('goes out without its location or its name, to both places', async () => {
+    blossomWorks = false;
+    await uploadImage(member([BLOSSOM]), video(mov, 'Home, 12 Elm St.mov', 'video/quicktime'));
+    expect(sent.map((s) => s.url)).toEqual([`${BLOSSOM}/upload`, NOSTR_BUILD]);
+    for (const request of sent) await expectClean(request, 'video.mov', 'video/quicktime');
+  });
+
+  it('is refused, and nothing is sent, when it cannot be cleaned', async () => {
+    const cut = video(mov.slice(0, -100), 'clip.mov', 'video/quicktime');
+    await expect(uploadImage(member([BLOSSOM]), cut)).rejects.toThrow(
+      "couldn't remove location data"
+    );
     expect(sent).toEqual([]);
   });
 });
