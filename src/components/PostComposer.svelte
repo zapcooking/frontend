@@ -50,7 +50,7 @@
   import { QUEUED_COPY, SCHEDULED_PATH } from '$lib/unsentItems';
   import MentionDropdown from './MentionDropdown.svelte';
   import { MentionComposerController, type MentionState } from '$lib/mentionComposer';
-  import { uploadImage, uploadVideo } from '$lib/mediaUpload';
+  import { uploadImages, uploadVideo } from '$lib/mediaUpload';
   import {
     composeNoteContent,
     imetaTagsForMedia,
@@ -863,11 +863,12 @@
     error = '';
 
     try {
-      for (const file of Array.from(files)) {
-        uploadImageIndex += 1;
-        const url = await uploadImage($ndk, file);
-        media = [...media, { url, isVideo: false }];
-      }
+      await uploadImages(
+        $ndk,
+        Array.from(files),
+        (url) => (media = [...media, { url, isVideo: false }]),
+        () => (uploadImageIndex += 1)
+      );
     } catch (err: any) {
       console.error('Error uploading image:', err);
       error = err?.message || 'Failed to upload image. Please try again.';
@@ -895,11 +896,7 @@
     uploadingImage = true;
     error = '';
     try {
-      const newUrls: string[] = [];
-      for (const file of imageFiles) {
-        newUrls.push(await uploadImage($ndk, file));
-      }
-      media = [...media, ...newUrls.map((url) => ({ url, isVideo: false }))];
+      await uploadImages($ndk, imageFiles, (url) => (media = [...media, { url, isVideo: false }]));
     } catch (err: any) {
       error = err?.message || 'Failed to upload image. Please try again.';
     } finally {

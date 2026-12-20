@@ -34,6 +34,7 @@ import {
   purgeScheduledPosts,
   upsertDeletionRequest
 } from '$lib/accountDeletion.server';
+import { deleteBlog } from '$lib/kitchenPage/blogs.server';
 import { purgeLiveSessions } from '$lib/live/admin.server';
 import type { LiveDb } from '$lib/live/sessions.server';
 import { readStreamConfig } from '$lib/live/stream.server';
@@ -85,6 +86,14 @@ export const POST: RequestHandler = async ({ request, platform }) => {
     } catch (liveError) {
       console.error(
         `[Account Deletion] live session purge failed: ${(liveError as Error)?.name ?? 'error'}`
+      );
+    }
+    // The same for the blog they showed is theirs.
+    try {
+      await deleteBlog(db, pubkey);
+    } catch (blogError) {
+      console.error(
+        `[Account Deletion] blog purge failed: ${(blogError as Error)?.name ?? 'error'}`
       );
     }
     const now = Math.floor(Date.now() / 1000);

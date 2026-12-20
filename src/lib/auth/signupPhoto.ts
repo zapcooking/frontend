@@ -5,6 +5,7 @@
  * the new account's own key — the global signer isn't involved.
  */
 import type NDK from '@nostr-dev-kit/ndk';
+import { stripImageExif } from '$lib/imageExif';
 import { bytesToHex } from '$lib/keyBackupGate';
 
 export const SIGNUP_PHOTO_MAX_BYTES = 5 * 1024 * 1024;
@@ -13,7 +14,8 @@ export const SIGNUP_PHOTO_UPLOAD_TIMEOUT_MS = 20_000;
 
 /** Why a picked file can't be the photo, or null when it can. */
 export function signupPhotoProblem(file: { type: string; size: number }): string | null {
-  if (!file.type.startsWith('image/')) return 'Please choose an image file (such as JPG, PNG, GIF).';
+  if (!file.type.startsWith('image/'))
+    return 'Please choose an image file (such as JPG, PNG, GIF).';
   if (file.size > SIGNUP_PHOTO_MAX_BYTES) return 'Image must be less than 5MB.';
   return null;
 }
@@ -25,6 +27,8 @@ export async function uploadSignupPhoto(
   file: File
 ): Promise<string | null> {
   try {
+    // Already done when the photo was picked: then this returns the same file.
+    const photo = await stripImageExif(file);
     const { NDKEvent, NDKPrivateKeySigner } = await import('@nostr-dev-kit/ndk');
     const signer = new NDKPrivateKeySigner(bytesToHex(privateKey));
     const auth = new NDKEvent(ndk);
@@ -48,7 +52,7 @@ export async function uploadSignupPhoto(
       sig: auth.sig
     };
     const form = new FormData();
-    form.append('file[]', file);
+    form.append('file[]', photo);
     const res = await fetch(UPLOAD_URL, {
       method: 'POST',
       body: form,
