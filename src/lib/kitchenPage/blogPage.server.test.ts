@@ -104,11 +104,44 @@ describe('finding the proof', () => {
   it('doesn’t look for a link when the account has no name', () =>
     expect(findProof(linkHtml('testcook'), { link: null, code })).toBeNull());
 
-  it('gives up quickly on a page made to be slow', () => {
-    const started = Date.now();
-    for (const part of ['<div>', '<table><a>', '<p><b>', '</p>'])
-      expect(() => find(part.repeat(500_000)), part).toThrow('too much to read');
-    expect(Date.now() - started).toBeLessThan(5000);
+  describe('gives up quickly on a page made to be slow', () => {
+    const names = (n: number, from = 0) =>
+      Array.from({ length: n }, (_, i) => `a${(from + i).toString(36)}`).join(' ');
+    const pages: [string, () => string][] = [
+      ['too deep', () => '<div>'.repeat(500_000)],
+      ['links in a table', () => '<table><a>'.repeat(500_000)],
+      ['bold in paragraphs', () => '<p><b>'.repeat(500_000)],
+      ['paragraphs that only close', () => '</p>'.repeat(500_000)],
+      ['tags that never close', () => '<br>'.repeat(500_000)],
+      ['those in a table', () => '<table>' + 'a<br>'.repeat(500_000)],
+      ['one tag with very many attributes', () => `<b ${names(500_000)}>`],
+      ['a closing tag with them', () => `</b ${names(500_000)}>`],
+      [
+        'the same tag again and again, each with new ones',
+        () => Array.from({ length: 5000 }, (_, i) => `<body ${names(100, i * 100)}>`).join('')
+      ]
+    ];
+    for (const [what, page] of pages)
+      it(what, () => {
+        const body = page();
+        const started = Date.now();
+        expect(() => find(body)).toThrow('too much to read');
+        expect(Date.now() - started).toBeLessThan(3000);
+      });
+  });
+
+  it('reads an ordinary page with a very full tag', () => {
+    const full = Array.from({ length: 300 }, (_, i) => `data-a${i}="x"`).join(' ');
+    expect(find(`<div ${full}>${linkHtml('testcook')}</div>`)).toBe('link');
+  });
+
+  it('finds the proof wherever it is in the page', () => {
+    // The page is read in pieces, so a proof can be cut anywhere.
+    const line = linkHtml('testcook');
+    for (let before = 4096 - line.length - 120; before < 4100; before++)
+      expect(find(`${' '.repeat(before)}${line}`), String(before)).toBe('link');
+    expect(find(`<table>${line}<tr><td>x</td></tr></table>`)).toBe('link');
+    expect(find(`<p><b>x<p>${line}</b>y`)).toBe('link');
   });
 
   it('reads a very long page', () =>
