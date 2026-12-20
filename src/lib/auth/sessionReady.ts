@@ -32,3 +32,23 @@ export async function sessionReadyFor(pubkey: string | null | undefined): Promis
   if (!state.isAuthenticated || !state.publicKey) return 'signed-out';
   return norm(state.publicKey) === want ? 'ready' : 'other-account';
 }
+
+/**
+ * Resolves once this account can sign. While its passkey is locked, that's when it's
+ * unlocked, however long that takes. Rejects if the session is signed out, or becomes
+ * another account's.
+ */
+export async function whenUnlocked(pubkey: string): Promise<void> {
+  if ((await sessionReadyFor(pubkey)) === 'ready') return;
+  const manager = await whenAuthManagerCreated();
+  if (!manager.getState().isAuthenticated && manager.getVaultStatus() === 'locked') {
+    await new Promise<void>((resolve) => {
+      const stop = manager.subscribe((state) => {
+        if (!state.isAuthenticated) return;
+        stop();
+        resolve();
+      });
+    });
+  }
+  if ((await sessionReadyFor(pubkey)) !== 'ready') throw new Error('Not signed in');
+}
