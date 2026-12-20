@@ -301,7 +301,10 @@ const worker = async () => {
     const shot = (label) =>
       process.env.SHOTS &&
       d.page.screenshot({
-        path: `${process.env.SHOTS}/${`${size} ${label}`.replace(/\W+/g, '-')}.png`
+        path: `${process.env.SHOTS}/${`${size} ${label}`.replace(/\W+/g, '-')}.png`,
+        // The backup key: only a throwaway, but a picture of one shouldn't be passed around.
+        mask: [d.page.locator('textarea')],
+        maskColor: '#ccc'
       });
     try {
       await run(d, shot);
