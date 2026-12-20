@@ -21,6 +21,7 @@ again.
 | `0011_live_ended_event.sql` | 2026-11-18 (#1012; 25 objects, columns only) | 2026-11-18 (#1012), before merge; 25 objects, columns only |
 | `0012_add_scheduled_event_relays.sql` | 2026-11-23 (#1020) | 2026-11-23 (#1020), before merge; verified on production |
 | `0013_add_scheduled_event_replaces.sql` | 2026-11-24 (#1026) | 2026-11-24 (#1026), before merge; verified on production |
+| `0014_create_rate_counts.sql` | 2026-12-19 (28 objects) | **not applied**; apply before merge |
 
 ## Applying a new migration
 
