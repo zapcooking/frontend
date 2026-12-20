@@ -72,10 +72,18 @@ export interface DraftMedia {
   [key: string]: unknown;
 }
 
+export interface ZapPollDraftSettings {
+  enabled: boolean;
+  minSats: number;
+  maxSats?: number;
+}
+
 export interface PollDraft {
   options: string[];
+  optionImages?: (string | undefined)[];
   multiple: boolean;
   ends?: { kind: string; secs?: number; at?: number };
+  zapPoll?: ZapPollDraftSettings;
 }
 
 /** Where the relay copy is: its d-tag, kind, when it was sent, and what. */
@@ -139,11 +147,24 @@ export function hasStagedMedia(media: DraftMedia[] | undefined): boolean {
 export function draftHasContent(d: Pick<ComposerDraft, 'text' | 'media' | 'poll'>): boolean {
   if (trimmed(d.text)) return true;
   if ((d.media || []).some((m) => m && (m.url || m.quote || m.localId))) return true;
-  return !!d.poll && d.poll.options.some((o) => trimmed(o));
+  return (
+    !!d.poll &&
+    (d.poll.options.some((o) => trimmed(o)) ||
+      (d.poll.optionImages || []).some((img) => typeof img === 'string' && img.trim().length > 0))
+  );
 }
 
 /** A short fingerprint of what a person wrote; the push gate. */
 export function contentSum(d: Pick<ComposerDraft, 'kind' | 'text' | 'media' | 'poll'>): string {
+  const pollPart = d.poll
+    ? [
+        d.poll.options.map(trimmed),
+        !!d.poll.multiple,
+        d.poll.ends || null,
+        ...(d.poll.optionImages?.some(Boolean) ? [d.poll.optionImages.map((u) => trimmed(u))] : []),
+        ...(d.poll.zapPoll?.enabled ? [d.poll.zapPoll] : [])
+      ]
+    : null;
   const src = JSON.stringify([
     d.kind,
     trimmed(d.text),
@@ -156,7 +177,7 @@ export function contentSum(d: Pick<ComposerDraft, 'kind' | 'text' | 'media' | 'p
         '';
       return `${ref}|${(m && m.alt) || ''}`;
     }),
-    d.poll ? [d.poll.options.map(trimmed), !!d.poll.multiple, d.poll.ends || null] : null
+    pollPart
   ]);
   let h = 0x811c9dc5;
   for (let i = 0; i < src.length; i++) {

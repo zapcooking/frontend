@@ -17,7 +17,7 @@
   import { membershipStatusMap, queueMembershipLookup } from '$lib/stores/membershipStatus';
   import { bottomDockHeldBy, setBottomDockClaim } from '$lib/stores/bottomDock';
   import { INBOX_NOTICE_DOCK_OWNER } from '$lib/inboxNotice';
-  import { postComposerOpen } from '$lib/postComposerStore';
+  import { monoComposerOpen } from '$lib/monoComposerStore';
   import { longformEditorOpen } from './reads/articleDraftStore';
   import { walletModalOpen } from '$lib/wallet/walletModalStore';
   import { loginOverlayOpen } from '$lib/stores/loginOverlay';
@@ -74,7 +74,7 @@
   // surface (header, discovery modal) has already asked.
   $: if (browser && signedIn) queueMembershipLookup($userPublickey);
   $: storeOverlayOpen =
-    $postComposerOpen ||
+    $monoComposerOpen ||
     $longformEditorOpen ||
     $walletModalOpen ||
     $loginOverlayOpen ||

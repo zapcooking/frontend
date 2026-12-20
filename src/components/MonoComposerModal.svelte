@@ -7,8 +7,21 @@
    */
   import Modal from './Modal.svelte';
   import { onDestroy } from 'svelte';
+  import { get } from 'svelte/store';
   import { page } from '$app/stores';
-  import { monoComposerTab, closeMonoComposer, monoComposerDraftsRequest } from '$lib/monoComposerStore';
+  import {
+    monoComposerTab,
+    closeMonoComposer,
+    openMonoComposer,
+    monoComposerDraftsRequest,
+    monoQuotedNote,
+    monoPrefillText,
+    monoRestore,
+    monoSchedulePreset,
+    monoRelayMode,
+    clearMonoQuotedNote
+  } from '$lib/monoComposerStore';
+  import { requireAuth } from '$lib/auth/requireAuth';
   import type { MonoTab } from '$lib/sidecar/mount';
 
   type Handle = { destroy(): void; setTab(tab: MonoTab): void; showDrafts(): void };
@@ -42,6 +55,24 @@
     return error instanceof Error && error.name === 'AbortError';
   }
 
+  function handleClose() {
+    clearMonoQuotedNote();
+    monoPrefillText.set(null);
+    monoRestore.set(null);
+    monoSchedulePreset.set(null);
+    monoRelayMode.set(null);
+    closeMonoComposer();
+  }
+
+  async function handleRequestSignIn() {
+    const returnTab = $monoComposerTab ?? 'notes';
+    // Step the composer modal aside so the sign-in dialog sits cleanly above
+    // the page (without clearing monoQuotedNote), then reopen if signed in.
+    closeMonoComposer();
+    const ok = await requireAuth({ kind: 'post', reason: 'Sign in to post' });
+    if (ok) openMonoComposer(returnTab);
+  }
+
   async function mount() {
     if (!container || !$monoComposerTab) return;
     mountAbort?.abort();
@@ -53,12 +84,29 @@
     try {
       const { mountMonoComposer } = await import('$lib/sidecar/mount');
       if (seq !== mountSeq || controller.signal.aborted || !container || !$monoComposerTab) return;
+      const initialQuote = get(monoQuotedNote);
+      const initialText = get(monoPrefillText);
+      const initialRestore = get(monoRestore);
+      const initialSchedulePreset = get(monoSchedulePreset);
+      const initialRelayMode = get(monoRelayMode);
+      // Consume one-shot payloads on mount so reopening does not replay them.
+      if (initialText !== null) monoPrefillText.set(null);
+      if (initialRestore !== null) monoRestore.set(null);
+      if (initialSchedulePreset !== null) monoSchedulePreset.set(null);
+      if (initialRelayMode !== null) monoRelayMode.set(null);
+
       const mounted = await mountMonoComposer(container, {
         tab: $monoComposerTab,
         live,
         inModal: true,
         signal: controller.signal,
-        onClose: closeMonoComposer,
+        initialQuote,
+        initialText,
+        initialRestore,
+        initialSchedulePreset,
+        initialRelayMode,
+        onClose: handleClose,
+        onRequestSignIn: () => void handleRequestSignIn(),
         onModalSuspend: (suspended) => {
           if (seq === mountSeq) modalSuspended = suspended;
         },
@@ -109,7 +157,7 @@
 <!-- No Modal close button: the composer draws its own at the end of its
      head row, in the content column beside the drafts folder. Escape and
      the backdrop still close through Modal. -->
-<Modal bind:open cleanup={closeMonoComposer} suspended={modalSuspended} noHeader wide fullScreenMobile>
+<Modal bind:open cleanup={handleClose} suspended={modalSuspended} noHeader wide fullScreenMobile>
   <h2 id="title" class="sr-only">Composer</h2>
   {#if mountError}
     <div class="mount-error-box" role="alert">

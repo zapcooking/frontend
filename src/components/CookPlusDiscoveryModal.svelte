@@ -15,7 +15,7 @@
   import { goto } from '$app/navigation';
   import { userPublickey } from '$lib/nostr';
   import { membershipStatusMap, queueMembershipLookup } from '$lib/stores/membershipStatus';
-  import { postComposerOpen } from '$lib/postComposerStore';
+  import { monoComposerOpen } from '$lib/monoComposerStore';
   import { longformEditorOpen } from './reads/articleDraftStore';
   import { walletModalOpen } from '$lib/wallet/walletModalStore';
   import { loginOverlayOpen } from '$lib/stores/loginOverlay';
@@ -82,7 +82,7 @@
   // nothing when another surface (header, explore) has already asked.
   $: if (browser && signedIn) queueMembershipLookup($userPublickey);
   $: storeOverlayOpen =
-    $postComposerOpen ||
+    $monoComposerOpen ||
     $longformEditorOpen ||
     $walletModalOpen ||
     $loginOverlayOpen ||

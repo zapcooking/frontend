@@ -76,7 +76,6 @@
     loadStartSectionSettings,
     rememberStartSectionAtSignIn
   } from '$lib/startSectionSettings';
-  import { postComposerOpen } from '$lib/postComposerStore';
   import { biteComposerOpen, bitePosting } from '$lib/bites/composerStore';
   import { monoComposerOpen, closeMonoComposer } from '$lib/monoComposerStore';
   import { longformEditorOpen, closeEditor } from '../components/reads/articleDraftStore';
@@ -110,7 +109,7 @@
   import { isBlockedLink } from '$lib/blockedLinks';
   import ContentUnavailable from '../components/ContentUnavailable.svelte';
 
-  // ── Lazy-loaded overlays ──────────────────────────────────────────
+  // ── Lazy-loaded overlays ─────────────────────────────────────────
   // Heavy overlay components load on first open instead of shipping in
   // the layout chunk every page pays for. Each has its own loader (see
   // $lib/lazyComponentLoader): one import attempt in flight, no automatic
@@ -159,11 +158,6 @@
   const walletModalLoader = createLazyLoader(
     () => import('../components/wallet/WalletModal.svelte'),
     { enabled: browser, label: 'wallet-modal' }
-  );
-
-  const postModalLoader = createLazyLoader(
-    () => import('../components/PostModal.svelte'),
-    { enabled: browser, label: 'post-modal' }
   );
 
   const monoComposerLoader = createLazyLoader(
@@ -218,8 +212,6 @@
       trackLoadingPendingOp(cheffyMessengerLoader, cheffyMessengerRequested, 'Loading Cheffy…'),
       bindLazyLoaderToOpenState(walletModalLoader, walletModalOpen),
       trackLoadingPendingOp(walletModalLoader, walletModalOpen, 'Loading wallet…'),
-      bindLazyLoaderToOpenState(postModalLoader, postComposerOpen),
-      trackLoadingPendingOp(postModalLoader, postComposerOpen, 'Loading composer…'),
       bindLazyLoaderToOpenState(monoComposerLoader, monoComposerOpen),
       trackLoadingPendingOp(monoComposerLoader, monoComposerOpen, 'Loading composer…'),
       bindLazyLoaderToOpenState(streamDockLoader, streamDockRequested),
@@ -785,7 +777,7 @@
       </div>
       <!-- Floating controls yield to a page-owned bottom bar (see
            $lib/stores/bottomDock) so nothing overlaps it. -->
-      {#if !kitchenMode && !$page.url.pathname.startsWith('/messages') && !$page.url.pathname.startsWith('/groups') && !$postComposerOpen && !$monoComposerOpen && !$bottomDockOccupied}
+      {#if !kitchenMode && !$page.url.pathname.startsWith('/messages') && !$page.url.pathname.startsWith('/groups') && !$monoComposerOpen && !$bottomDockOccupied}
         <CreateMenuButton variant="floating" />
       {/if}
       {#if !kitchenMode && !$page.url.pathname.startsWith('/messages') && !$page.url.pathname.startsWith('/groups') && !$bottomDockOccupied}
@@ -831,17 +823,6 @@
           error={$profilePreviewLoader.error}
           onRetry={profilePreviewLoader.retry}
           onClose={closeProfilePreview}
-        />
-      {/if}
-      {#if $postModalLoader.component}
-        <svelte:component this={$postModalLoader.component} bind:open={$postComposerOpen} />
-      {:else if $postComposerOpen && $postModalLoader.status === 'failed'}
-        <LazyLoadErrorDialog
-          title="Couldn't load post composer"
-          message="The post composer didn't download. Check your connection and try again."
-          error={$postModalLoader.error}
-          onRetry={postModalLoader.retry}
-          onClose={() => postComposerOpen.set(false)}
         />
       {/if}
       {#if $monoComposerLoader.component}

@@ -26,19 +26,43 @@ import styles from '$lib/vendor/sidecar/sidecar-styles.css?raw';
 import theme from '$lib/vendor/sidecar/zapcooking-theme.css?raw';
 import memeFonts from '$lib/vendor/sidecar/meme-fonts.css?raw';
 import { NDKEvent } from '@nostr-dev-kit/ndk';
-import { getCurrentRelays, ndk } from '$lib/nostr';
-import { getOutboxRelays, getOutboxRelaysMany } from '$lib/relayListCache';
+import { getCurrentRelays, ndk, PANTRY_RELAY_URL } from '$lib/nostr';
+import { getOutboxRelays, getOutboxRelaysMany, relayListCache } from '$lib/relayListCache';
+import { resolveAuthorRelayHint } from '$lib/nip65Routing';
+import { observedEventRelays } from '$lib/relayHints';
+import { buildHashtagTags } from '$lib/hashtags';
+import { publishQueue } from '$lib/publishQueue';
+import { QUEUED_COPY } from '$lib/unsentItems';
+import { eventIdPath } from '$lib/utils/eventUrl';
+import { uploadImage } from '$lib/mediaUpload';
+import { appendPrefill } from '$lib/live/share';
+import { stripAttachmentUrlLines, type MediaAttachment } from '$lib/composerMedia';
+import { draftKey, NOTE_DRAFT, readNoteDraft } from '$lib/draftStorage';
+import { draftOwner } from '$lib/draftOwner';
+import { nip19 } from 'nostr-tools';
 import { get } from 'svelte/store';
 import { timerSettings, loadTimerSettings, saveTimerSettings } from '$lib/timerSettings';
 import {
   formatScheduleTime,
   fromLocalInputValue,
+  originalIsSettled,
+  parseReschedulingTarget,
   pickerBounds,
   pickedTimeProblem,
+  postNowRefusedCopy,
+  reschedulingNotice,
+  scheduleComposedNote,
   submitTimeProblem,
-  toLocalInputValue
+  toLocalInputValue,
+  type ReschedulingTarget
 } from '$lib/composerSchedule';
-import { scheduleErrorCopy, scheduleEvent, signForSchedule } from '$lib/scheduleClient';
+import {
+  scheduleErrorCopy,
+  scheduleEvent,
+  signForSchedule,
+  type ScheduleRelayMode
+} from '$lib/scheduleClient';
+import type { ComposerRestore } from '$lib/scheduledList';
 // Host services first (they set window.SidecarI18n and window.NostrTools),
 // then the core — the same order compose.html loads them in. The core is a
 // dynamic, client-only import: it reads window at its top level, and the
@@ -53,13 +77,16 @@ import {
 import { isScrollbarStyling, scopeStylesheet } from './scopeCss';
 import { fetchRemoteImageForMemeify, isRemoteMemeableSlot } from './remoteImage';
 import { cleanComposerMediaFile, wrapComposerWithMediaCleaner } from './cleanComposerMedia';
+import { generateAiAltText } from './aiAlt';
+import { buildMonoPollEventData, pollDraftFromRestore, pollDraftIsValid } from './pollBridge';
 import {
   MONO_ARTICLE_DRAFT_BASE,
   MONO_DRAFTS_LIST_KEY,
   MONO_LEGACY_DRAFT_KEY,
   MONO_RECIPE_DRAFT_BASE,
   monoArticleDraftKey,
-  monoRecipeDraftKey
+  monoRecipeDraftKey,
+  type MonoSchedulePreset
 } from '$lib/monoComposerStore';
 import { isOldDraftsOwner } from '$lib/draftStorage';
 import {
@@ -96,6 +123,9 @@ import ImageIcon from 'phosphor-svelte/lib/Image';
 import GifIcon from 'phosphor-svelte/lib/Gif';
 import SmileyIcon from 'phosphor-svelte/lib/Smiley';
 import GlobeIcon from 'phosphor-svelte/lib/Globe';
+import StorefrontIcon from 'phosphor-svelte/lib/Storefront';
+import SparkleIcon from 'phosphor-svelte/lib/Sparkle';
+import LightningIcon from 'phosphor-svelte/lib/Lightning';
 import ClockIcon from 'phosphor-svelte/lib/Clock';
 import CalendarBlankIcon from 'phosphor-svelte/lib/CalendarBlank';
 import FolderSimpleIcon from 'phosphor-svelte/lib/FolderSimple';
@@ -206,7 +236,7 @@ interface SidecarMemeifyApi {
   close?: () => void;
 }
 
-interface MountOptions {
+export interface MountOptions {
   tab?: MonoTab;
   live?: boolean;
   /** Inside a modal: the modal is the sheet, so the composer drops its own
@@ -224,6 +254,18 @@ interface MountOptions {
   signal?: AbortSignal;
   /** Dev-only optional reply-to field for kind-1 notes (matching Sidecar's test composer). */
   devReplyTo?: boolean;
+  /** Quote repost payload handed in on open (e.g. from NoteRepost / Memories). */
+  initialQuote?: { nevent: string; event: NDKEvent } | null;
+  /** Prefill text handed in on open (e.g. "Share on Nostr" for a live stream). */
+  initialText?: string | null;
+  /** Scheduled/unsent post on its way back into the composer (My Kitchen › Scheduled). */
+  initialRestore?: ComposerRestore | null;
+  /** Publish time preset from the Scheduled calendar. */
+  initialSchedulePreset?: MonoSchedulePreset | null;
+  /** Initial relay mode override ('all' | 'pantry'). */
+  initialRelayMode?: ScheduleRelayMode | null;
+  /** Called when a signed-out visitor presses Post so the modal can step aside for sign-in. */
+  onRequestSignIn?: () => void;
 }
 
 function throwIfAborted(signal?: AbortSignal): void {
@@ -253,6 +295,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
   let posting = false;
   const allRelays = getCurrentRelays();
   const chosenRelays = new Set<string>(allRelays);
+  let relayMode: ScheduleRelayMode = opts.initialRelayMode ?? 'all';
 
   const deps = buildSidecarDeps(live);
   const SidecarCore = (window as unknown as {
@@ -1409,6 +1452,196 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
         padding: 9px 12px;
       }
     }
+    .mono-resched-banner {
+      display: flex;
+      align-items: flex-start;
+      gap: 8px;
+      margin: 0 0 10px;
+      padding: 9px 12px;
+      border-radius: 10px;
+      border: 1px solid color-mix(in srgb, var(--accent, #ec4700) 40%, var(--border, #333));
+      background: color-mix(in srgb, var(--accent, #ec4700) 10%, var(--bg-2, #191a1c));
+      color: var(--text, #fff);
+      font-size: 13px;
+      line-height: 1.4;
+    }
+    .mono-resched-banner .mono-ico {
+      color: var(--accent, #ec4700);
+      margin-top: 1px;
+      flex: 0 0 auto;
+    }
+    .mono-alt-ai-row {
+      display: flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 8px;
+      margin: 8px 0 4px;
+    }
+    .mono-alt-ai-btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 5px 10px;
+      border-radius: 999px;
+      border: 1px solid color-mix(in srgb, var(--accent, #ec4700) 45%, var(--border, #333));
+      background: color-mix(in srgb, var(--accent, #ec4700) 12%, transparent);
+      color: var(--accent, #ec4700);
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    .mono-alt-ai-btn:hover:not(:disabled) {
+      background: color-mix(in srgb, var(--accent, #ec4700) 20%, transparent);
+    }
+    .mono-alt-ai-btn:disabled {
+      opacity: 0.6;
+      cursor: progress;
+    }
+    .mono-alt-ai-err {
+      margin: 0;
+      font-size: 12px;
+      color: var(--danger, #e55);
+    }
+    .mono-relay-modes {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 6px;
+      margin-bottom: 10px;
+    }
+    .mono-relay-mode {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      padding: 7px 10px;
+      border-radius: 10px;
+      border: 1px solid var(--border, #333);
+      background: var(--bg-2, #191a1c);
+      color: var(--text, #fff);
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    .mono-relay-mode.on {
+      border-color: var(--accent, #ec4700);
+      background: color-mix(in srgb, var(--accent, #ec4700) 14%, var(--bg-2, #191a1c));
+      color: var(--accent, #ec4700);
+    }
+    .mono-relay-hint {
+      margin: 0 0 8px;
+      font-size: 12px;
+      color: var(--muted, #999);
+      line-height: 1.4;
+    }
+    .mono-zap-poll-card {
+      margin: 0 0 10px;
+      padding: 10px 12px;
+      border-radius: 10px;
+      border: 1px solid var(--border, #333);
+      background: var(--bg-2, #191a1c);
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+    .mono-zap-poll-card.is-on {
+      border-color: color-mix(in srgb, #f59e0b 55%, var(--border, #333));
+      background: color-mix(in srgb, #f59e0b 8%, var(--bg-2, #191a1c));
+    }
+    .mono-zap-poll-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      cursor: pointer;
+      font-size: 13px;
+      font-weight: 600;
+      color: var(--text, #fff);
+    }
+    .mono-zap-poll-label {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+    }
+    .mono-zap-poll-label .mono-ico {
+      color: #f59e0b;
+    }
+    .mono-zap-poll-sub {
+      margin: 0;
+      font-size: 12px;
+      color: var(--muted, #999);
+    }
+    .mono-zap-poll-sats {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 8px;
+    }
+    .mono-zap-poll-sats label {
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+      font-size: 11px;
+      font-weight: 600;
+      color: var(--muted, #999);
+    }
+    .mono-zap-poll-sats input {
+      width: 100%;
+      box-sizing: border-box;
+      padding: 6px 8px;
+      border-radius: 8px;
+      border: 1px solid var(--border, #333);
+      background: var(--bg, #111);
+      color: var(--text, #fff);
+      font: inherit;
+      font-size: 13px;
+    }
+    .mono-poll-opt-img-btn {
+      flex: 0 0 auto;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 30px;
+      height: 30px;
+      border-radius: 8px;
+      border: 1px solid var(--border, #333);
+      background: transparent;
+      color: var(--muted, #999);
+      cursor: pointer;
+    }
+    .mono-poll-opt-img-btn:hover:not(:disabled) {
+      color: var(--text, #fff);
+      border-color: var(--muted, #888);
+    }
+    .mono-poll-opt-img-wrap {
+      position: relative;
+      flex: 0 0 auto;
+      width: 32px;
+      height: 32px;
+      border-radius: 6px;
+      overflow: hidden;
+      border: 1px solid var(--border, #333);
+    }
+    .mono-poll-opt-img-wrap img {
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+      display: block;
+    }
+    .mono-poll-opt-img-x {
+      position: absolute;
+      top: 1px;
+      right: 1px;
+      width: 15px;
+      height: 15px;
+      border-radius: 999px;
+      border: 0;
+      background: rgba(0, 0, 0, 0.72);
+      color: #fff;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      padding: 0;
+      cursor: pointer;
+    }
   `;
   // Defaults (:root, now :scope) land on both .mono-root and .meme-overlay;
   // [data-theme="zapcooking"] on the page element and Memeify overlay
@@ -1453,6 +1686,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
           <span class="mono-count" data-mono="count" aria-live="polite"></span>
         </div>
 
+        <div class="mono-resched-banner" data-mono="resched-banner" role="status" hidden></div>
         <div data-mono="reply-slot"></div>
         <div data-mono="slot"></div>
         <div class="compose-thumbs" data-mono="thumbs"></div>
@@ -1484,6 +1718,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
 
   const el = <T extends Element = HTMLElement>(name: string) =>
     page.querySelector(`[data-mono="${name}"]`) as T;
+  const reschedBannerEl = el<HTMLElement>('resched-banner');
   const slotEl = el('slot');
   const errEl = el<HTMLParagraphElement>('err');
   const footEl = el<HTMLElement>('foot');
@@ -1519,7 +1754,24 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
   let devReplyExpanded = false;
   let isSensitive = false;
   let scheduledAt: number | null = null;
+  let schedulePickerInitialAt: number | null = null;
+  let rescheduling: ReschedulingTarget | null = null;
+  let replacesUnsent: string | null = null;
+  let pollConfiguredAt: number | undefined = undefined;
+  let initialQuotedEvent: { nevent: string; event: NDKEvent } | null = opts.initialQuote ?? null;
   let moreView: 'main' | 'schedule' = 'main';
+
+  function paintReschedBanner() {
+    if (!rescheduling || (currentTab !== 'notes' && currentTab !== 'polls')) {
+      reschedBannerEl.hidden = true;
+      reschedBannerEl.replaceChildren();
+      return;
+    }
+    reschedBannerEl.hidden = false;
+    const notice = document.createElement('span');
+    notice.textContent = `${reschedulingNotice(rescheduling, Math.floor(Date.now() / 1000))} Close to leave it as it is.`;
+    reschedBannerEl.replaceChildren(ph(CalendarBlankIcon, 16), notice);
+  }
 
   const postLabelText = () =>
     repeatAsked !== null
@@ -1527,7 +1779,9 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
       : currentTab === 'recipes' || currentTab === 'reads'
         ? 'Review'
         : scheduledAt !== null
-          ? 'Schedule'
+          ? rescheduling
+            ? 'Reschedule'
+            : 'Schedule'
           : currentTab === 'notes' && replyTo
             ? 'Reply'
             : 'Post';
@@ -1725,6 +1979,9 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
 
   /** The editor's draft (a note or a poll) to the device. */
   function saveEditor(): boolean {
+    // Rescheduling works on a temporary copy of an existing scheduled post:
+    // closing abandons the copy without turning it into a second note draft.
+    if (rescheduling) return true;
     const storedAll = loadDrafts(mountOwner);
     const fields = noteFields();
     if (activeId) {
@@ -2508,6 +2765,64 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
         saveAltInto(i, value);
       }
     });
+    if (!m.isVideo) {
+      const textarea = altRow.querySelector<HTMLTextAreaElement>('textarea');
+      const aiRow = document.createElement('div');
+      aiRow.className = 'mono-alt-ai-row';
+      const aiBtn = document.createElement('button');
+      aiBtn.type = 'button';
+      aiBtn.className = 'mono-alt-ai-btn';
+      aiBtn.setAttribute('data-mono', 'alt-ai-btn');
+      const setBtnLabel = (label: string) => {
+        aiBtn.replaceChildren(ph(SparkleIcon, 14, 'fill'), document.createTextNode(label));
+      };
+      setBtnLabel('Describe with Cook+ AI');
+      const aiErr = document.createElement('p');
+      aiErr.className = 'mono-alt-ai-err';
+      aiErr.hidden = true;
+      aiBtn.addEventListener('click', async () => {
+        if (aiBtn.disabled) return;
+        aiErr.hidden = true;
+        aiErr.textContent = '';
+        aiBtn.disabled = true;
+        setBtnLabel('Describing…');
+        try {
+          let src: { url?: string; blob?: Blob; mime?: string; name?: string } = { url: m.url };
+          if (SidecarCore.isStagedSlot(m)) {
+            const staged = (await SidecarCore.readStagedMeme(m)) as {
+              blob?: Blob;
+              mime?: string;
+              name?: string;
+            } | null;
+            if (staged?.blob) {
+              src = { blob: staged.blob, mime: staged.mime, name: staged.name };
+            }
+          }
+          const res = await generateAiAltText(src);
+          if (!altRow || !altRow.isConnected) return;
+          if (res.ok) {
+            if (textarea) {
+              textarea.value = res.text;
+              textarea.dispatchEvent(new Event('input', { bubbles: true }));
+              textarea.focus();
+            } else {
+              saveAltInto(i, res.text);
+            }
+          } else {
+            aiErr.textContent = res.error;
+            aiErr.hidden = false;
+          }
+        } finally {
+          if (aiBtn.isConnected) {
+            aiBtn.disabled = false;
+            setBtnLabel('Describe with Cook+ AI');
+          }
+        }
+      });
+      aiRow.append(aiBtn, aiErr);
+      if (textarea) textarea.before(aiRow);
+      else altRow.appendChild(aiRow);
+    }
     mediaDrawer.wrap.after(altRow);
     (altRow.querySelector('textarea') as HTMLTextAreaElement | null)?.focus();
   }
@@ -2863,7 +3178,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
   function closeRelayPopover(restoreFocus = false) {
     if (relayPopover.hidden) return;
     relayPopover.hidden = true;
-    segs.relays.classList.remove('on');
+    segs.relays.classList.toggle('on', relayMode === 'pantry');
     segs.relays.setAttribute('aria-expanded', 'false');
     if (restoreFocus) segs.relays.focus();
   }
@@ -2888,29 +3203,64 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
     head.append(title, closeBtnEl);
     relayPopover.appendChild(head);
 
-    const list = document.createElement('div');
-    list.className = 'mono-relay-list';
-    if (!allRelays.length) {
-      const empty = document.createElement('div');
-      empty.className = 'mono-relay-empty';
-      empty.textContent = 'No relays configured.';
-      list.appendChild(empty);
-    } else {
-      for (const url of allRelays) {
-        const label = document.createElement('label');
-        label.className = 'mono-relay-item';
-        const box = document.createElement('input');
-        box.type = 'checkbox';
-        box.checked = chosenRelays.has(url);
-        box.onchange = () => {
-          if (box.checked) chosenRelays.add(url);
-          else chosenRelays.delete(url);
-        };
-        label.append(box, document.createTextNode(url));
-        list.appendChild(label);
+    const modes = document.createElement('div');
+    modes.className = 'mono-relay-modes';
+    const allBtn = document.createElement('button');
+    allBtn.type = 'button';
+    allBtn.className = 'mono-relay-mode' + (relayMode === 'all' ? ' on' : '');
+    allBtn.setAttribute('data-mono', 'relay-mode-all');
+    allBtn.append(ph(GlobeIcon, 14), document.createTextNode('All relays'));
+    allBtn.addEventListener('click', () => {
+      relayMode = 'all';
+      paintOptionChips();
+      renderRelayPopover();
+    });
+    const pantryBtn = document.createElement('button');
+    pantryBtn.type = 'button';
+    pantryBtn.className = 'mono-relay-mode' + (relayMode === 'pantry' ? ' on' : '');
+    pantryBtn.setAttribute('data-mono', 'relay-mode-pantry');
+    pantryBtn.append(ph(StorefrontIcon, 14), document.createTextNode('Pantry only'));
+    pantryBtn.addEventListener('click', () => {
+      relayMode = 'pantry';
+      paintOptionChips();
+      renderRelayPopover();
+    });
+    modes.append(allBtn, pantryBtn);
+    relayPopover.appendChild(modes);
+
+    const hint = document.createElement('p');
+    hint.className = 'mono-relay-hint';
+    hint.textContent =
+      relayMode === 'pantry'
+        ? "If you're seeing this, you're early. Posts only to the Zap Cooking Pantry relay."
+        : 'All connected relays, plus NIP-65 inbox routing for mentions.';
+    relayPopover.appendChild(hint);
+
+    if (relayMode === 'all') {
+      const list = document.createElement('div');
+      list.className = 'mono-relay-list';
+      if (!allRelays.length) {
+        const empty = document.createElement('div');
+        empty.className = 'mono-relay-empty';
+        empty.textContent = 'No relays configured.';
+        list.appendChild(empty);
+      } else {
+        for (const url of allRelays) {
+          const label = document.createElement('label');
+          label.className = 'mono-relay-item';
+          const box = document.createElement('input');
+          box.type = 'checkbox';
+          box.checked = chosenRelays.has(url);
+          box.onchange = () => {
+            if (box.checked) chosenRelays.add(url);
+            else chosenRelays.delete(url);
+          };
+          label.append(box, document.createTextNode(url));
+          list.appendChild(label);
+        }
       }
+      relayPopover.appendChild(list);
     }
-    relayPopover.appendChild(list);
 
     segs.relays.classList.add('on');
     segs.relays.setAttribute('aria-expanded', 'true');
@@ -2918,7 +3268,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
     requestAnimationFrame(positionRelayPopover);
   }
 
-  // ── publish: countdown bar → sign → relays ───────────────────
+  // ── publish: countdown bar → sign → relays ─────────────────────
   const signAuth = (template: Record<string, unknown>, expectedPubkey = mountOwner) =>
     deps.call({
       type: 'SIDECAR_OWNER_SIGN',
@@ -2928,11 +3278,17 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
 
   function doPublish(
     signed: SidecarEvent,
+    mode: ScheduleRelayMode = relayMode,
     expectedPubkey = mountOwner,
     dry = !live || dryRunRequested()
   ) {
     const NT = deps.NT as { utils: { normalizeURL: (u: string) => string } };
-    const relays = chosenRelays.size ? [...chosenRelays] : allRelays;
+    const relays =
+      mode === 'pantry'
+        ? [PANTRY_RELAY_URL]
+        : chosenRelays.size
+          ? [...chosenRelays]
+          : allRelays;
     return SidecarCore.publishToRelays({
       pool: composerPool(!dry),
       relays,
@@ -3196,7 +3552,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
   function postValidation(): string | null {
     if (currentTab !== 'notes' && currentTab !== 'polls')
       return 'Recipes and Reads go out through Review — that lands with the longform port.';
-    if (currentTab === 'polls' && pollDraft && !SidecarCore.pollDraftIsPostable(pollDraft))
+    if (currentTab === 'polls' && (!editorApi.getText().trim() || !pollDraftIsValid(pollDraft as PollDraft | null)))
       return 'A poll needs its question and two filled options.';
     if (currentTab === 'notes' && devReplyExpanded && devReplyInput && devReplyInput.isConnected && devReplyInput.value.trim() && !replyTo)
       return 'Load the reply-to note first (press Enter or click Load), or clear the field.';
@@ -3217,6 +3573,12 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
     if (user.pubkey !== mountOwner || me() !== mountOwner) {
       throw new Error('Account changed before signing. Your draft is saved.');
     }
+  }
+
+  function refusePostNow() {
+    if (!rescheduling) return;
+    errEl.textContent = postNowRefusedCopy(rescheduling, Math.floor(Date.now() / 1000));
+    openMoreOptions('schedule', rescheduling.publishAt);
   }
 
   async function uploadStagedFirst(): Promise<boolean> {
@@ -3277,6 +3639,19 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
       // Pressing the filling bar is "Post now".
       stopCountdown();
       void publishNow(pendingFingerprint);
+      return;
+    }
+    if (live && !dryRunRequested() && !me()) {
+      if (opts.onRequestSignIn) {
+        saveNow();
+        opts.onRequestSignIn();
+      } else {
+        errEl.textContent = 'Please sign in to post.';
+      }
+      return;
+    }
+    if (rescheduling && scheduledAt === null) {
+      refusePostNow();
       return;
     }
     const problem = postValidation();
@@ -3386,10 +3761,49 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
     refreshPostState();
   }
 
+  function clearAfterPublish() {
+    if (draftTimer) {
+      clearTimeout(draftTimer);
+      draftTimer = null;
+    }
+    if (activeId) {
+      const r = removeDraft(loadDrafts(mountOwner), loadBlanks(mountOwner), activeId);
+      storeDrafts(r.all, r.blanks, mountOwner);
+      activeId = null;
+      if (mountOwner && me() === mountOwner) void syncDrafts();
+    }
+    editorApi.setText('');
+    media.length = 0;
+    replyTo = null;
+    isSensitive = false;
+    scheduledAt = null;
+    schedulePickerInitialAt = null;
+    rescheduling = null;
+    replacesUnsent = null;
+    initialQuotedEvent = null;
+    paintReschedBanner();
+    paintReplySlot();
+    paintOptionChips();
+    renderThumbs();
+    paintDraftsCount();
+    savedEl.textContent = '';
+    tabDirty = false;
+    clearRepeatAsked();
+    if (pollDraft) {
+      pollDraft = null;
+      pollConfiguredAt = undefined;
+      if (currentTab === 'polls') setPane('polls');
+    }
+  }
+
   async function publishNow(fingerprint = '') {
     if (destroyed) return;
     if (uploadsInFlight > 0) {
       errEl.textContent = 'Wait for your upload to finish before posting.';
+      return;
+    }
+    if (rescheduling && scheduledAt === null) {
+      refusePostNow();
       return;
     }
     const problem = postValidation();
@@ -3436,6 +3850,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
     refreshPostState();
     errEl.textContent = '';
     const nowSecs = Math.floor(Date.now() / 1000);
+    const activeRelayMode: ScheduleRelayMode = relayMode;
     // A bare npub/nevent becomes its nostr: form first, so it tags and
     // renders as a reference.
     const text = SidecarCore.linkBareRefs(composer.serializeEditor(editorApi.editor), deps.NT);
@@ -3462,15 +3877,48 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
       }
       reply = SidecarCore.replyTags(replyTo as unknown as Record<string, unknown>, me(), hints);
     }
+    const proseWithQuotes = SidecarCore.proseWithQuotes(text, asPoll ? [] : media);
     // What the text tags: a p per person mentioned or quoted, a q per quoted
     // note (including a quote that sits in the attachments), a t per hashtag.
-    const body = SidecarCore.noteBodyTags(
-      SidecarCore.proseWithQuotes(text, asPoll ? [] : media),
-      deps.NT,
-      reply ? reply.tags : []
-    );
+    const body = SidecarCore.noteBodyTags(proseWithQuotes, deps.NT, reply ? reply.tags : []);
+    const pTags = (body.p as string[][]).map((t) => [...t]);
+    const qTags = (body.q as string[][]).map((t) => [...t]);
+    // Enrich initial quoted event's q tag with relay hint + author p tag.
+    if (!asPoll && initialQuotedEvent && proseWithQuotes.includes(initialQuotedEvent.nevent)) {
+      const qEv = initialQuotedEvent.event;
+      const observed = observedEventRelays(qEv);
+      const relayHint = (await resolveAuthorRelayHint(qEv.pubkey, observed)) || '';
+      const existingQ = qTags.find((t) => t[0] === 'q' && t[1] === qEv.id);
+      if (existingQ) {
+        if (!existingQ[2] && relayHint) existingQ[2] = relayHint;
+        if (!existingQ[3] && qEv.pubkey) existingQ[3] = qEv.pubkey;
+      } else {
+        qTags.push(['q', qEv.id, relayHint, qEv.pubkey]);
+      }
+      if (qEv.pubkey && !pTags.some((t) => t[0] === 'p' && t[1] === qEv.pubkey)) {
+        pTags.push(['p', qEv.pubkey]);
+      }
+    }
+    const hashtagTags = buildHashtagTags(proseWithQuotes);
+    const pollRelays =
+      activeRelayMode === 'pantry'
+        ? [PANTRY_RELAY_URL]
+        : chosenRelays.size
+          ? [...chosenRelays]
+          : allRelays;
+    const pollData = asPoll
+      ? buildMonoPollEventData({
+          poll: pollDraft as PollDraft,
+          nowSecs,
+          scheduleTime,
+          pubkey: me(),
+          relays: pollRelays,
+          configuredAt: pollConfiguredAt
+        })
+      : null;
+
     const template = {
-      kind: asPoll ? SidecarCore.POLL_KIND : reply ? reply.kind : 1,
+      kind: pollData ? pollData.kind : reply ? reply.kind : 1,
       // A poll carries no attachments (the core keeps the two apart); a
       // note's pictures ride in its content, as the preview shows them.
       content: asPoll ? text : SidecarCore.composeNoteContent(text, media),
@@ -3481,20 +3929,21 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
         ['client', CLIENT_TAG_IDENTIFIER, ZAP_COOKING_HANDLER_ADDRESS],
         ...(isSensitive ? [['content-warning', '']] : []),
         ...(reply ? reply.tags : []),
-        ...body.p,
-        ...body.q,
-        ...body.t,
-        ...(asPoll
-          ? SidecarCore.buildPollTags(pollDraft, nowSecs, [...chosenRelays])
+        ...pTags,
+        ...qTags,
+        ...hashtagTags,
+        ...(pollData
+          ? pollData.tags
           : // NIP-92: each described picture's words, and what the file says
             // about itself (type, size), for the client that draws it.
             SidecarCore.imetaTagsForMedia(media))
       ]
     };
+
     if (scheduleTime !== null) {
       const when = formatScheduleTime(scheduleTime, nowSecs);
-      if (!opts.live) {
-        console.info('[monocomposer dry-run schedule]', { ...template, created_at: scheduleTime });
+      if (!live || dryRunRequested()) {
+        console.info('[monocomposer dry-run schedule]', { ...template, created_at: scheduleTime, relayMode: activeRelayMode });
         showToast('success', `Dry run: would schedule for ${when}`);
         errEl.textContent = `Dry run: would schedule for ${when}.`;
         posting = false;
@@ -3503,72 +3952,64 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
         return;
       }
       try {
+        const { getAuthManager } = await import('$lib/authManager');
+        const authManager = getAuthManager();
+        if (authManager) await authManager.ensureNip46SignerReady();
         await assertMountOwnerForSign();
         if (destroyed) return;
+
         const $ndk = get(ndk);
         const ev = new NDKEvent($ndk);
         ev.kind = template.kind;
         ev.content = template.content;
         ev.tags = template.tags as string[][];
-        const signedRes = await signForSchedule(ev, scheduleTime);
-        if (destroyed) return;
-        if (!signedRes.ok) {
-          errEl.textContent = scheduleErrorCopy(signedRes);
-          if (signedRes.code === 'bad_publish_time') openMoreOptions('schedule');
-          return;
-        }
-        await assertMountOwnerForSign();
-        if (destroyed) return;
-        postLabel.textContent = 'Scheduling…';
-        const schedRes = await scheduleEvent(signedRes.event, {
-          relayMode: 'all',
-          relays: [...chosenRelays]
-        });
-        if (!schedRes.ok) {
-          if (!destroyed) {
-            errEl.textContent = scheduleErrorCopy(schedRes);
-            if (schedRes.code === 'bad_publish_time') openMoreOptions('schedule');
+
+        postLabel.textContent = rescheduling ? 'Rescheduling…' : 'Scheduling…';
+        const outcome = await scheduleComposedNote(
+          ev,
+          scheduleTime,
+          activeRelayMode,
+          {
+            signForSchedule: async (eventToSign, at) => {
+              await assertMountOwnerForSign();
+              return signForSchedule(eventToSign, at);
+            },
+            scheduleEvent: async (signedEv, schedOpts) => {
+              await assertMountOwnerForSign();
+              if (destroyed) {
+                return { ok: false, code: 'cancelled', message: 'Composer closed before scheduling.' } as Awaited<
+                  ReturnType<typeof scheduleEvent>
+                >;
+              }
+              return scheduleEvent(signedEv, schedOpts);
+            }
+          },
+          rescheduling
+        );
+        if (outcome.ok) {
+          const replaces = replacesUnsent ? [replacesUnsent] : [];
+          for (const id of replaces) await publishQueue.discard(id);
+          window.dispatchEvent(new CustomEvent('zc:scheduled-changed'));
+          const wasResched = !!rescheduling;
+          clearAfterPublish();
+          const msg = wasResched ? `Rescheduled for ${when}` : `Scheduled for ${when}`;
+          if (!destroyed && opts.onClose) {
+            showToast('success', msg);
+            closedByPost = true;
+            opts.onClose();
+            return;
           }
-          return;
+          showToast('success', msg);
+          if (!destroyed) errEl.textContent = `${msg}.`;
+        } else if (!destroyed && rescheduling && originalIsSettled(outcome)) {
+          errEl.textContent = `${scheduleErrorCopy(outcome)} Nothing was changed, and your text is still here. Scheduling or posting it now makes a new post.`;
+          rescheduling = null;
+          paintReschedBanner();
+          window.dispatchEvent(new CustomEvent('zc:scheduled-changed'));
+        } else if (!destroyed) {
+          errEl.textContent = scheduleErrorCopy(outcome);
+          if (outcome.code === 'bad_publish_time') openMoreOptions('schedule');
         }
-        if (draftTimer) {
-          clearTimeout(draftTimer);
-          draftTimer = null;
-        }
-        if (activeId) {
-          const r = removeDraft(loadDrafts(mountOwner), loadBlanks(mountOwner), activeId);
-          storeDrafts(r.all, r.blanks, mountOwner);
-          activeId = null;
-          if (mountOwner && me() === mountOwner) void syncDrafts();
-        }
-        if (destroyed) {
-          showToast('success', `Scheduled for ${when}`);
-          return;
-        }
-        editorApi.setText('');
-        media.length = 0;
-        replyTo = null;
-        isSensitive = false;
-        scheduledAt = null;
-        paintReplySlot();
-        paintOptionChips();
-        renderThumbs();
-        paintDraftsCount();
-        savedEl.textContent = '';
-        tabDirty = false;
-        clearRepeatAsked();
-        if (pollDraft) {
-          pollDraft = null;
-          if (currentTab === 'polls') setPane('polls');
-        }
-        if (opts.onClose) {
-          showToast('success', `Scheduled for ${when}`);
-          closedByPost = true;
-          opts.onClose();
-          return;
-        }
-        showToast('success', `Scheduled for ${when}`);
-        errEl.textContent = `Scheduled for ${when}.`;
       } catch (e) {
         if (!destroyed) errEl.textContent = String((e as Error).message || e);
       } finally {
@@ -3580,10 +4021,86 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
       }
       return;
     }
+
     if (powBits !== null) {
-      handOffToMiner(template, powBits, asPoll, fingerprint);
+      handOffToMiner(template, powBits, asPoll, fingerprint, activeRelayMode, replacesUnsent);
       return;
     }
+
+    const useCustomRelaySubset =
+      activeRelayMode === 'all' && chosenRelays.size > 0 && chosenRelays.size < allRelays.length;
+
+    if (live && !dryRunRequested() && !useCustomRelaySubset) {
+      const replaces = replacesUnsent ? [replacesUnsent] : [];
+      const wasPoll = asPoll;
+      const opId = addPendingOp('Posting...');
+      let closedEarly = false;
+      const closeOnce = () => {
+        if (closedEarly) return;
+        closedEarly = true;
+        rememberPosted(fingerprint);
+        clearAfterPublish();
+        if (!destroyed && opts.onClose) {
+          closedByPost = true;
+          opts.onClose();
+        }
+      };
+      try {
+        const { getAuthManager } = await import('$lib/authManager');
+        const authManager = getAuthManager();
+        if (authManager) await authManager.ensureNip46SignerReady();
+        await assertMountOwnerForSign();
+        if (destroyed) return;
+
+        const $ndk = get(ndk);
+        const ev = new NDKEvent($ndk);
+        ev.kind = template.kind;
+        ev.content = template.content;
+        ev.tags = template.tags as string[][];
+        ev.created_at = template.created_at;
+
+        postLabel.textContent = 'Posting…';
+        const result = await publishQueue.publishWithRetry(
+          ev,
+          activeRelayMode,
+          undefined,
+          replaces,
+          closeOnce
+        );
+        if (result.success) {
+          const noteLink = ev.id ? eventIdPath(ev.id) : null;
+          showToast(
+            'success',
+            wasPoll ? 'Poll posted' : 'Note published',
+            12000,
+            noteLink ? { label: 'View', href: noteLink } : undefined
+          );
+          closeOnce();
+          if (!destroyed && !opts.onClose) errEl.textContent = wasPoll ? 'Poll posted.' : 'Note published.';
+        } else if (result.queued) {
+          showToast('info', QUEUED_COPY, 5000);
+          closeOnce();
+          if (!destroyed && !opts.onClose) errEl.textContent = QUEUED_COPY;
+        } else if (!destroyed) {
+          errEl.textContent = result.error || 'Failed to publish.';
+        }
+      } catch (e) {
+        if (!destroyed) {
+          const msg = String((e as Error).message || e);
+          errEl.textContent = msg;
+          if (/Account changed/i.test(msg)) showToast('error', msg);
+        }
+      } finally {
+        removePendingOp(opId);
+        posting = false;
+        if (!destroyed) {
+          postLabel.textContent = postLabelText();
+          refreshPostState();
+        }
+      }
+      return;
+    }
+
     try {
       await assertMountOwnerForSign();
       if (destroyed) {
@@ -3595,7 +4112,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
         posting = false;
         return;
       }
-      await actuallyPublish(signed, fingerprint);
+      await actuallyPublish(signed, fingerprint, activeRelayMode);
     } catch (e) {
       posting = false;
       if (!destroyed) {
@@ -3618,7 +4135,9 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
     template: Record<string, unknown>,
     bits: number,
     wasPoll: boolean,
-    fingerprint: string
+    fingerprint: string,
+    mode: ScheduleRelayMode,
+    unsentId: string | null
   ) {
     const postingOwner = mountOwner || me();
     const dry = !live || dryRunRequested();
@@ -3637,9 +4156,12 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
       renderThumbs();
       if (pollDraft) {
         pollDraft = null;
+        pollConfiguredAt = undefined;
         if (currentTab === 'polls') setPane('polls');
       }
       replyTo = null;
+      replacesUnsent = null;
+      initialQuotedEvent = null;
       paintReplySlot();
       savedEl.textContent = '';
       tabDirty = false;
@@ -3649,7 +4171,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
     postLabel.textContent = postLabelText();
     refreshPostState();
     paintDraftsCount();
-    void mineAndPost(template, bits, draftId, wasPoll, fingerprint, postingOwner, dry);
+    void mineAndPost(template, bits, draftId, wasPoll, fingerprint, mode, unsentId, postingOwner, dry);
     if (!dry && opts.onClose) {
       closedByPost = true;
       opts.onClose();
@@ -3662,6 +4184,8 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
     draftId: string | null,
     wasPoll: boolean,
     fingerprint: string,
+    mode: ScheduleRelayMode,
+    unsentId: string | null,
     postingOwner: string,
     dry: boolean
   ) {
@@ -3707,7 +4231,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
     }
     const opId = addPendingOp('Posting...');
     try {
-      const report = await doPublish(signed, postingOwner, dry);
+      const report = await doPublish(signed, mode, postingOwner, dry);
       if (dry) {
         showToast(
           'info',
@@ -3721,14 +4245,18 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
         return;
       }
       rememberPosted(fingerprint);
+      if (unsentId) await publishQueue.discard(unsentId);
       if (draftId) {
         const r = removeDraft(loadDrafts(postingOwner), loadBlanks(postingOwner), draftId);
         storeDrafts(r.all, r.blanks, postingOwner);
         if (postingOwner && me() === postingOwner) void draftSync.sync({ pull: false });
       }
+      const noteLink = typeof signed.id === 'string' ? eventIdPath(signed.id) : null;
       showToast(
         'success',
-        `${wasPoll ? 'Poll posted' : 'Posted'} with ${bits} bits of proof of work. Sent to ${report.accepted.length} of ${report.total} relays.`
+        `${wasPoll ? 'Poll posted' : 'Posted'} with ${bits} bits of proof of work. Sent to ${report.accepted.length} of ${report.total} relays.`,
+        12000,
+        noteLink ? { label: 'View', href: noteLink } : undefined
       );
     } catch (e) {
       showToast('error', `${String((e as Error).message || e)}. Your draft is saved.`);
@@ -3739,11 +4267,15 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
     }
   }
 
-  async function actuallyPublish(signed: SidecarEvent, fingerprint = '') {
+  async function actuallyPublish(
+    signed: SidecarEvent,
+    fingerprint = '',
+    mode: ScheduleRelayMode = relayMode
+  ) {
     postLabel.textContent = 'Posting…';
     const dry = !live || dryRunRequested();
     try {
-      const report = await doPublish(signed, mountOwner, dry);
+      const report = await doPublish(signed, mode, mountOwner, dry);
       if (dry) {
         const msg = `Dry run: signed event was not sent to relays (${report.total} configured). Your draft is still saved.`;
         showToast('info', msg, 6000);
@@ -3755,42 +4287,20 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
         return;
       }
       rememberPosted(fingerprint);
-      // Posted: the draft is done. Removed here and its relay copy blanked
-      // now, before the editor is cleared, so the clearing writes nothing.
-      if (draftTimer) {
-        clearTimeout(draftTimer);
-        draftTimer = null;
-      }
-      if (activeId) {
-        const r = removeDraft(loadDrafts(mountOwner), loadBlanks(mountOwner), activeId);
-        storeDrafts(r.all, r.blanks, mountOwner);
-        activeId = null;
-        if (mountOwner && me() === mountOwner) void syncDrafts();
-      }
+      if (replacesUnsent) await publishQueue.discard(replacesUnsent);
       const wasPoll = !!pollDraft;
-      if (!destroyed) {
-        editorApi.setText('');
-        media.length = 0;
-        replyTo = null;
-        isSensitive = false;
-        scheduledAt = null;
-        paintReplySlot();
-        paintOptionChips();
-        renderThumbs();
-        paintDraftsCount();
-        savedEl.textContent = '';
-        tabDirty = false;
-        clearRepeatAsked();
-        if (pollDraft) {
-          pollDraft = null;
-          if (currentTab === 'polls') setPane('polls');
-        }
-      }
+      clearAfterPublish();
       const sent = `Sent to ${report.accepted.length} of ${report.total} relays.`;
+      const noteLink = typeof signed.id === 'string' ? eventIdPath(signed.id) : null;
       if (opts.onClose) {
         // Posted: the composer's job is done, so it goes, and the word that
         // it went out stays on the page behind it.
-        showToast('success', `${wasPoll ? 'Poll posted' : 'Posted'}. ${sent}`);
+        showToast(
+          'success',
+          `${wasPoll ? 'Poll posted' : 'Posted'}. ${sent}`,
+          12000,
+          noteLink ? { label: 'View', href: noteLink } : undefined
+        );
         closedByPost = true;
         if (!destroyed) opts.onClose();
         return;
@@ -3955,6 +4465,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
     const anyActive = isSensitive || activePow || scheduledAt !== null;
     moreDotEl.hidden = !anyActive;
     segs.more.classList.toggle('on', !moreLayer.hidden || anyActive);
+    segs.relays.classList.toggle('on', !relayPopover.hidden || relayMode === 'pantry');
 
     optChipsEl.replaceChildren();
     if (currentTab !== 'notes' && currentTab !== 'polls') {
@@ -3990,6 +4501,19 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
       optChipsEl.appendChild(chip);
     };
 
+    if (relayMode === 'pantry') {
+      addChip(
+        StorefrontIcon,
+        'Pantry only',
+        () => renderRelayPopover(),
+        () => {
+          relayMode = 'all';
+          paintOptionChips();
+          if (!relayPopover.hidden) renderRelayPopover();
+        },
+        'Switch back to all relays'
+      );
+    }
     if (isSensitive) {
       addChip(
         EyeSlashIcon,
@@ -4028,7 +4552,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
           paintOptionChips();
           if (!moreLayer.hidden) renderMoreOptions();
         },
-        'Clear schedule'
+        rescheduling ? 'Clear the new time' : 'Clear schedule'
       );
     }
 
@@ -4080,14 +4604,16 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
     if (moreLayer.hidden) return;
     moreLayer.hidden = true;
     moreView = 'main';
+    schedulePickerInitialAt = null;
     segs.more.setAttribute('aria-expanded', 'false');
     paintOptionChips();
     if (restoreFocus) segs.more.focus();
   }
 
-  function openMoreOptions(view: 'main' | 'schedule' = 'main') {
+  function openMoreOptions(view: 'main' | 'schedule' = 'main', pickerAt: number | null = null) {
     closeRelayPopover();
     moreView = view;
+    schedulePickerInitialAt = pickerAt;
     moreLayer.hidden = false;
     segs.more.setAttribute('aria-expanded', 'true');
     renderMoreOptions();
@@ -4141,7 +4667,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
     if (moreView === 'schedule') {
       const nowSecs = Math.floor(Date.now() / 1000);
       const bounds = pickerBounds(nowSecs);
-      const initialAt = scheduledAt ?? Math.ceil((nowSecs + 3600) / 300) * 300;
+      const initialAt = scheduledAt ?? schedulePickerInitialAt ?? Math.ceil((nowSecs + 3600) / 300) * 300;
 
       const body = document.createElement('div');
       body.className = 'mono-sched-body';
@@ -4476,8 +5002,10 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
     poll: () => pollDraft,
     setPoll: (p: unknown) => {
       pollDraft = p;
+      pollConfiguredAt = p ? Math.floor(Date.now() / 1000) : undefined;
     },
     changed: () => {
+      pollConfiguredAt = Math.floor(Date.now() / 1000);
       draftSaveSoon();
       refreshPostState();
     },
@@ -4486,6 +5014,185 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
     mediaBtn: () => segs.camera,
     gif: () => null
   });
+
+  const basePollPaint = pollEditor.paint.bind(pollEditor);
+  function decoratePollOptions() {
+    const p = pollDraft as PollDraft | null;
+    if (!p) return;
+    const isZap = !!p.zapPoll?.enabled;
+    const listEl = pollEditor.wrap.querySelector<HTMLElement>('.poll-options');
+    if (!listEl) return;
+    const rows = Array.from(listEl.querySelectorAll<HTMLElement>('.poll-option'));
+    rows.forEach((row, idx) => {
+      row.querySelector('.mono-poll-opt-img-btn')?.remove();
+      row.querySelector('.mono-poll-opt-img-wrap')?.remove();
+      // Keep optionImages aligned when Sidecar removes an option row.
+      const rmBtn = row.querySelector<HTMLButtonElement>('.poll-option-x');
+      if (rmBtn && !rmBtn.dataset.monoImgHooked) {
+        rmBtn.dataset.monoImgHooked = '1';
+        rmBtn.addEventListener(
+          'click',
+          () => {
+            if (p.optionImages && idx < p.optionImages.length) {
+              p.optionImages.splice(idx, 1);
+            }
+            queueMicrotask(() => decoratePollOptions());
+          },
+          true
+        );
+      }
+      if (isZap) return;
+      const imgUrl = p.optionImages?.[idx];
+      if (imgUrl) {
+        const wrap = document.createElement('div');
+        wrap.className = 'mono-poll-opt-img-wrap';
+        const img = document.createElement('img');
+        img.src = imgUrl;
+        img.alt = `Option ${idx + 1} image`;
+        img.referrerPolicy = 'no-referrer';
+        const clearBtn = document.createElement('button');
+        clearBtn.type = 'button';
+        clearBtn.className = 'mono-poll-opt-img-x';
+        clearBtn.title = 'Remove option image';
+        clearBtn.setAttribute('aria-label', `Remove image for option ${idx + 1}`);
+        clearBtn.append(ph(XIcon, 10, 'bold'));
+        clearBtn.addEventListener('click', () => {
+          if (p.optionImages) p.optionImages[idx] = undefined;
+          draftSaveSoon();
+          refreshPostState();
+          decoratePollOptions();
+        });
+        wrap.append(img, clearBtn);
+        if (rmBtn) rmBtn.before(wrap);
+        else row.appendChild(wrap);
+      } else {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'mono-poll-opt-img-btn';
+        btn.title = 'Add image to option';
+        btn.setAttribute('aria-label', `Add image to option ${idx + 1}`);
+        btn.append(ph(ImageIcon, 15));
+        btn.addEventListener('click', () => {
+          const inp = document.createElement('input');
+          inp.type = 'file';
+          inp.accept = 'image/*';
+          inp.onchange = async () => {
+            const file = inp.files?.[0];
+            if (!file) return;
+            btn.disabled = true;
+            try {
+              const $ndk = get(ndk);
+              const uploaded = await uploadImage($ndk, file);
+              if (!p.optionImages) p.optionImages = [];
+              p.optionImages[idx] = uploaded;
+              draftSaveSoon();
+              refreshPostState();
+              decoratePollOptions();
+            } catch (err) {
+              showToast('error', err instanceof Error ? err.message : 'Could not upload option image.');
+            } finally {
+              if (btn.isConnected) btn.disabled = false;
+            }
+          };
+          inp.click();
+        });
+        if (rmBtn) rmBtn.before(btn);
+        else row.appendChild(btn);
+      }
+    });
+  }
+
+  function decoratePollEditor() {
+    const p = pollDraft as PollDraft | null;
+    if (!p) return;
+    pollEditor.wrap.querySelector('.mono-zap-poll-card')?.remove();
+    const isZap = !!p.zapPoll?.enabled;
+    const card = document.createElement('div');
+    card.className = 'mono-zap-poll-card' + (isZap ? ' is-on' : '');
+    const head = document.createElement('label');
+    head.className = 'mono-zap-poll-head';
+    const left = document.createElement('span');
+    left.className = 'mono-zap-poll-label';
+    left.append(ph(LightningIcon, 16, 'fill'), document.createTextNode('Zap Poll'));
+    const toggle = document.createElement('input');
+    toggle.type = 'checkbox';
+    toggle.checked = isZap;
+    toggle.setAttribute('data-mono', 'zap-poll-toggle');
+    toggle.addEventListener('change', () => {
+      if (toggle.checked) {
+        p.zapPoll = {
+          enabled: true,
+          minSats: p.zapPoll?.minSats ?? 21,
+          maxSats: p.zapPoll?.maxSats ?? 21000
+        };
+      } else {
+        delete p.zapPoll;
+      }
+      draftSaveSoon();
+      refreshPostState();
+      decoratePollEditor();
+    });
+    head.append(left, toggle);
+    card.appendChild(head);
+
+    const sub = document.createElement('p');
+    sub.className = 'mono-zap-poll-sub';
+    sub.textContent = isZap
+      ? 'Voters cast votes by zapping sats (kind 6969).'
+      : 'Turn on to let voters vote with Lightning zaps instead of a standard NIP-88 poll.';
+    card.appendChild(sub);
+
+    if (isZap && p.zapPoll) {
+      const satsRow = document.createElement('div');
+      satsRow.className = 'mono-zap-poll-sats';
+      const minLbl = document.createElement('label');
+      minLbl.textContent = 'Min sats';
+      const minInp = document.createElement('input');
+      minInp.type = 'number';
+      minInp.min = '1';
+      minInp.value = String(p.zapPoll.minSats ?? 21);
+      minInp.setAttribute('data-mono', 'zap-poll-min');
+      minInp.addEventListener('input', () => {
+        if (!p.zapPoll) return;
+        p.zapPoll.minSats = Math.max(1, parseInt(minInp.value, 10) || 1);
+        draftSaveSoon();
+      });
+      minLbl.appendChild(minInp);
+
+      const maxLbl = document.createElement('label');
+      maxLbl.textContent = 'Max sats (optional)';
+      const maxInp = document.createElement('input');
+      maxInp.type = 'number';
+      maxInp.min = '0';
+      maxInp.placeholder = 'No max';
+      maxInp.value = p.zapPoll.maxSats ? String(p.zapPoll.maxSats) : '';
+      maxInp.setAttribute('data-mono', 'zap-poll-max');
+      maxInp.addEventListener('input', () => {
+        if (!p.zapPoll) return;
+        const parsed = parseInt(maxInp.value, 10);
+        p.zapPoll.maxSats = Number.isFinite(parsed) && parsed > 0 ? parsed : undefined;
+        draftSaveSoon();
+      });
+      maxLbl.appendChild(maxInp);
+
+      satsRow.append(minLbl, maxLbl);
+      card.appendChild(satsRow);
+    }
+
+    pollEditor.wrap.prepend(card);
+    const addOptBtn = pollEditor.wrap.querySelector<HTMLButtonElement>('.poll-add-option');
+    if (addOptBtn && !addOptBtn.dataset.monoImgHooked) {
+      addOptBtn.dataset.monoImgHooked = '1';
+      addOptBtn.addEventListener('click', () => queueMicrotask(() => decoratePollOptions()));
+    }
+    decoratePollOptions();
+  }
+
+  pollEditor.paint = () => {
+    basePollPaint();
+    decoratePollEditor();
+  };
+  pollEditor.addBtn.addEventListener('click', () => queueMicrotask(() => decoratePollEditor()));
 
   // ── emoji and GIF pickers (the core's own) ───────────────────
   const emojiPicker = SidecarCore.buildEmojiPicker({
@@ -5109,6 +5816,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
     closeRelayPopover();
     errEl.textContent = '';
     postLabel.textContent = postLabelText();
+    paintReschedBanner();
     paintReplySlot();
     paintSegments();
     paintNeed();
@@ -5169,7 +5877,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
       return;
     }
     const hasBody = !!editorApi.getText().trim() || media.length > 0;
-    const pollOk = currentTab !== 'polls' || !pollDraft || SidecarCore.pollDraftIsPostable(pollDraft);
+    const pollOk = currentTab !== 'polls' || (!!editorApi.getText().trim() && pollDraftIsValid(pollDraft as PollDraft | null));
     const repeatHold = repeatAsked !== null && Date.now() < repeatHoldUntil;
     // A post sent mid-upload would leave the file behind.
     postBtn.disabled = posting || uploadsInFlight > 0 || !hasBody || !pollOk || repeatHold;
@@ -5463,12 +6171,114 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
       : null;
   sheetObserver?.observe(sheetEl);
 
-  // ── boot ─────────────────────────────────────────────────────
+  // ── boot ───────────────────────────────────────────────────────
   restoreSavedDraft();
   void SidecarCore.sweepStagedOnce(() => loadAllScopedDrafts());
+
+  let openScheduleOnBoot: { open: boolean; at: number | null } | null = null;
+  if (opts.initialRestore) {
+    const restore = opts.initialRestore;
+    const owner = get(draftOwner);
+    const key = draftKey(NOTE_DRAFT, owner);
+    let restoredDraft: Record<string, unknown> | null = null;
+    try {
+      const raw = readNoteDraft(owner);
+      if (raw) restoredDraft = JSON.parse(raw) as Record<string, unknown>;
+      localStorage.removeItem(key);
+    } catch {
+      /* ignore storage errors */
+    }
+    const nowSecs = Math.floor(Date.now() / 1000);
+    activeId = null;
+    media.length = 0;
+    relayMode = restore.relayMode;
+    const rawMedia = Array.isArray(restoredDraft?.media)
+      ? (restoredDraft.media as MediaAttachment[])
+      : [];
+    const restoredContent = typeof restoredDraft?.content === 'string' ? restoredDraft.content : '';
+    const cleanedContent = rawMedia.length
+      ? stripAttachmentUrlLines(
+          restoredContent,
+          rawMedia.map((a) => a.url).filter(Boolean)
+        )
+      : restoredContent;
+    const restoredPoll = pollDraftFromRestore(restore.poll, restore.zapPoll, nowSecs);
+    rescheduling = restore.rescheduling ?? parseReschedulingTarget(restoredDraft?.rescheduling);
+    replacesUnsent =
+      restore.replacesUnsent ||
+      (typeof restoredDraft?.replacesUnsent === 'string' && restoredDraft.replacesUnsent
+        ? restoredDraft.replacesUnsent
+        : null);
+    if (restore.publishAt > 0 && submitTimeProblem(restore.publishAt, nowSecs) === null) {
+      scheduledAt = restore.publishAt;
+    }
+    if (restoredPoll) {
+      currentTab = 'polls';
+      editorTab = 'polls';
+      pollDraft = restoredPoll;
+      pollConfiguredAt = nowSecs;
+    } else {
+      currentTab = 'notes';
+      editorTab = 'notes';
+      pollDraft = null;
+      for (const att of rawMedia) {
+        if (!att?.url) continue;
+        const slot: DraftMedia = {
+          url: att.url,
+          isVideo: !!att.isVideo,
+          ...(att.alt ? { alt: att.alt } : {})
+        };
+        media.push(slot);
+        dockSeen.add(slot);
+      }
+    }
+    editorApi.setText(cleanedContent);
+    if (restore.openPicker) {
+      openScheduleOnBoot = { open: true, at: restore.publishAt || null };
+    }
+    renderThumbs();
+    refreshPostState();
+  } else {
+    if (opts.initialQuote) {
+      currentTab = 'notes';
+      editorTab = 'notes';
+      const ref = `nostr:${opts.initialQuote.nevent}`;
+      const alreadyAttached =
+        media.some((m) => m && m.url === ref) || editorApi.getText().includes(ref);
+      if (!alreadyAttached) {
+        const quoteSlot: DraftMedia = { url: ref, isQuote: true };
+        media.push(quoteSlot);
+        dockSeen.add(quoteSlot);
+      }
+      renderThumbs();
+      refreshPostState();
+    }
+    if (opts.initialText) {
+      const nextText = appendPrefill(editorApi.getText(), opts.initialText);
+      editorApi.setText(nextText);
+      tabDirty = true;
+      refreshPostState();
+    }
+  }
+
+  if (opts.initialSchedulePreset) {
+    if (opts.initialSchedulePreset.publishAt !== null) {
+      scheduledAt = opts.initialSchedulePreset.publishAt;
+    }
+    if (opts.initialSchedulePreset.pickerAt !== null) {
+      openScheduleOnBoot = {
+        open: true,
+        at: opts.initialSchedulePreset.pickerAt
+      };
+    }
+  }
+
   // The draft on screen is a poll (options filled in): it opens where it
   // was being written, not on Notes with its poll out of sight.
   setPane(currentTab);
+  if (openScheduleOnBoot?.open) {
+    openMoreOptions('schedule', openScheduleOnBoot.at);
+  }
   // Catch-up: a draft changed since its last push (the tab was killed, the
   // phone backgrounded it) goes up now, and the relays' drafts come in.
   if (mountOwner) void syncDrafts();
@@ -5481,7 +6291,9 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
       // Closing is the push: flush pending local edits under mountOwner without
       // rewriting an untouched snapshot (which could clobber a remote edit or
       // resurrect a remotely deleted draft), then push what changed.
-      if (!closedByPost) {
+      // Closing a reschedule abandons the temporary copy cleanly without
+      // saving a duplicate draft.
+      if (!closedByPost && !rescheduling) {
         const currentDirty = tabDirty || draftTimer !== null;
         const hadUnsavedEdits = currentDirty || parkedDirtyHasContent;
         const ok = currentDirty ? saveNow() : true;
