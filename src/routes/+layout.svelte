@@ -311,6 +311,16 @@
     if (scroller) scroller.scrollTop = 0;
   }
 
+  async function askAboutNotifications() {
+    try {
+      const { requestPermissionsOnAppLaunch } = await import('$lib/native/notifications');
+      // A route change can finish while the module is downloading.
+      if (!isLandingRoute($page.route.id)) await requestPermissionsOnAppLaunch();
+    } catch (error) {
+      console.error('[Layout] Error requesting notification permissions:', error);
+    }
+  }
+
   onMount(async () => {
     try {
       // Block accidental nsec pastes everywhere except the login/key-import
@@ -326,15 +336,9 @@
       // Public landing visits must not prompt for notification permission.
       // Other app routes keep their existing launch flow; timer notifications
       // still request permission from their own user-triggered controls.
-      if (browser && !isLandingRoute($page.route.id)) {
-        try {
-          const { requestPermissionsOnAppLaunch } = await import('$lib/native/notifications');
-          // A route change can finish while the module is downloading.
-          if (!isLandingRoute($page.route.id)) await requestPermissionsOnAppLaunch();
-        } catch (error) {
-          console.error('[Layout] Error requesting notification permissions:', error);
-        }
-      }
+      // Not awaited: the question can stay open for as long as the visitor likes,
+      // and sign-in below must not wait for the answer.
+      if (browser && !isLandingRoute($page.route.id)) void askAboutNotifications();
 
       // Initialize auth manager
       authManager = createAuthManager($ndk);
