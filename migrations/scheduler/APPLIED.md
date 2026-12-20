@@ -23,6 +23,7 @@ again.
 | `0013_add_scheduled_event_replaces.sql` | 2026-11-24 (#1026) | 2026-11-24 (#1026), before merge; verified on production |
 | `0014_create_rate_counts.sql` | 2026-12-19 (28 objects) | 2026-12-20 00:09 UTC (#1146), before merge; 28 objects |
 | `0015_create_note_review_credits.sql` | 2026-12-19 (#1153; 30 objects) | 2026-12-20 00:09 UTC (#1153), before merge; 30 objects |
+| `0016_create_kitchen_blogs.sql` | not yet | not yet; needed before kitchen pages are switched on |
 
 ## Applying a new migration
 

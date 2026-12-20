@@ -7,7 +7,7 @@
 //   # Safari's engine: BROWSER=webkit   Screenshots: SHOTS=/some/folder
 //
 // Needs `nak` on PATH (scripts/qa/lib/localRelays.mjs).
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { createServer } from 'node:net';
 import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -165,8 +165,23 @@ const names = {
   liv: linker.pk,
   oli: other.pk
 };
-const control = (relays = 'ok') => writeFileSync(CONTROL, JSON.stringify({ names, relays }));
+/** Made-up blogs, by address. */
+const blogs = {};
+const control = (relays = 'ok') => writeFileSync(CONTROL, JSON.stringify({ names, relays, blogs }));
 control();
+
+// The website's local database, with the tables for blogs. Another check may be adding them too.
+const sql = (...args) =>
+  spawnSync('npx', ['wrangler', 'd1', 'execute', 'zapcooking-scheduler', '--local', ...args], {
+    encoding: 'utf8'
+  });
+const tablesReady = () =>
+  sql('--command', 'SELECT 1 FROM kitchen_blogs, rate_counts LIMIT 1').status === 0;
+if (!tablesReady()) {
+  for (const file of ['0014_create_rate_counts', '0016_create_kitchen_blogs'])
+    sql('--file', `migrations/scheduler/${file}.sql`);
+  if (!tablesReady()) throw new Error('could not prepare the local database');
+}
 
 // ── The website, with pages on and off ───────────────────────────
 const servers = [];
@@ -969,6 +984,101 @@ await visit('My page, refused', { before: signedInAs(unlucky) }, async (page) =>
   await page.getByRole('button', { name: 'Try again' }).click();
   await group(page, 'Featured recipes').locator('ol').getByText('Made-up dish 004').waitFor();
   check('Try again names it', true);
+});
+
+// ── Your blog ────────────────────────────────────────────────────
+const blogPart = (page) => page.getByRole('region', { name: 'Your blog' });
+await visit('Your blog', { before: signedInAs(maker) }, async (page) => {
+  // Different each time, because a blog stays with the account that proved it.
+  const host = `mia-${maker.pk.slice(0, 12)}.blog`;
+  const home = `https://${host}/`;
+  const put = (page) => {
+    blogs[home] = page;
+    control();
+  };
+  await goTo(page, `${ON}/my-kitchen/page`);
+  const part = blogPart(page);
+  const address = part.getByLabel('Blog address');
+  const says = (text) => part.getByRole('status').getByText(text).waitFor();
+  const check_ = part.getByRole('button', { name: 'Check' });
+
+  await address.fill('site.com/@mia');
+  await check_.click();
+  await says(/Blogs inside another website/);
+  check('a blog inside another website isn’t checked', true);
+
+  await address.fill(host);
+  check('the message goes once the address changes', !(await part.getByRole('status').innerText()));
+  const lines = part.locator('code');
+  await lines.nth(1).waitFor();
+  const [link, code] = await lines.allTextContents();
+  check(
+    'shows the link and the code to add',
+    link === '<a href="https://zap.cooking/kitchen/mia" rel="me">My recipes on Zap Cooking</a>' &&
+      /^<meta name="zapcooking-blog" content="[0-9a-f]{32}">$/.test(code),
+    [link, code]
+  );
+  const wide = await page.evaluate(() => document.documentElement.scrollWidth);
+  check('nothing is wider than a phone', wide <= 375, wide);
+  await part.scrollIntoViewIfNeeded();
+  await shot(page, 'your-blog');
+
+  await check_.click();
+  await says(`We couldn’t load ${host}.`);
+  put({ html: '<p>No proof</p>' });
+  await address.press('Enter');
+  await says(/didn’t find your link or code/);
+  put({ status: 403 });
+  await check_.click();
+  await says(/doesn’t let our check in/);
+  check('not loaded, not found and blocked each say so', true);
+  put({ html: `<!-- ${link} -->` });
+  await check_.click();
+  await says(/didn’t find your link or code/);
+  check('a link in a comment doesn’t count', true);
+
+  put({ html: `<footer>${link}</footer>` });
+  await check_.click();
+  await says(`Found it. ${host} is yours.`);
+  const bottom = await part.getByRole('status').evaluate((e) => e.getBoundingClientRect().bottom);
+  check('the answer is above the bottom bar', bottom < 684, bottom);
+  await shot(page, 'your-blog-found');
+  await page.reload();
+  await part.getByText(`${host} is yours.`).waitFor();
+  check('the link is found, and it’s still there after a reload', true);
+
+  await address.fill(host);
+  put({ html: '<p>No proof</p>' });
+  await check_.click();
+  await says(/didn’t find your link or code/);
+  check('it stops counting once the link is gone', !(await part.getByText('is yours.').count()));
+
+  put({ html: link.replace('/mia', '/una') });
+  await visit('a second account', { before: signedInAs(unlucky) }, async (second) => {
+    await goTo(second, `${ON}/my-kitchen/page`);
+    const theirs = blogPart(second);
+    await theirs.getByLabel('Blog address').fill(host);
+    await theirs.getByRole('button', { name: 'Check' }).click();
+    await theirs.getByText(/already belongs to another Zap Cooking account/).waitFor();
+    check('a second account is stopped', true);
+  });
+});
+/** Signed in with a browser extension that says no to everything. */
+const refusing = (c) =>
+  c.addInitScript((pk) => {
+    localStorage.setItem('nostrcooking_loggedInPublicKey', pk);
+    window.nostr = {
+      getPublicKey: async () => pk,
+      signEvent: () => Promise.reject(new Error('refused'))
+    };
+  }, maker.pk);
+await visit('Your blog, not signed', { before: refusing }, async (page) => {
+  await goTo(page, `${ON}/my-kitchen/page`);
+  const part = blogPart(page);
+  await part.getByLabel('Blog address').fill('not-signed.blog');
+  await part.getByRole('button', { name: 'Check' }).click();
+  await part.getByText('We didn’t check, because the request wasn’t signed.').waitFor();
+  check('says when the request wasn’t signed', true);
 });
 
 await visit('My page, not for this account', { before: signedInAs(other) }, async (page) => {

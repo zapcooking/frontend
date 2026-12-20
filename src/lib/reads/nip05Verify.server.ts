@@ -48,7 +48,7 @@ export interface Nip05Check {
 }
 
 /** The body as text, or null past the byte cap. */
-async function cappedText(res: Response, maxBytes: number): Promise<string | null> {
+export async function cappedText(res: Response, maxBytes: number): Promise<string | null> {
 	if (!res.body) return '';
 	const reader = res.body.getReader();
 	const chunks: Uint8Array[] = [];

@@ -16,6 +16,7 @@
   import { signWithin } from '$lib/savedList';
   import { kitchenEditorOf, setKitchenPath, type KitchenEditor } from '$lib/stores/kitchenPages';
   import { copyToClipboard } from '$lib/utils/share';
+  import KitchenBlog from './KitchenBlog.svelte';
   import KitchenChooser, { type Choice } from './KitchenChooser.svelte';
 
   /** The signed-in account. This component is made again for another one. */
@@ -285,6 +286,7 @@
       on:click={() => (changed || signed) && save()}>{saving ? 'Saving…' : 'Save'}</button
     >
   {/if}
+  <KitchenBlog {pubkey} name={editor?.name ?? null} />
 {/if}
 
 <style>

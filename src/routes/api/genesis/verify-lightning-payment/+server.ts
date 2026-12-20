@@ -16,6 +16,7 @@
 
 import { json, type RequestHandler } from '@sveltejs/kit';
 import { env } from '$env/dynamic/private';
+import { registerFounder } from '$lib/founderRegistration.server';
 import { getReceiveRequestReceives } from '$lib/strikeService.server';
 // autoClaimNip05 not used — NIP-05 claiming is handled by the confirmation page
 import { getInvoiceMetadata, getInvoiceMetadataByPaymentHash } from '$lib/invoiceMetadataStore.server';
@@ -117,95 +118,25 @@ export const POST: RequestHandler = async ({ request, platform }) => {
       return json({ error: 'RELAY_API_SECRET not configured' }, { status: 500 });
     }
 
-    // Get current founders count
-    const membersRes = await fetch('https://pantry.zap.cooking/api/members', {
-      headers: { 'Authorization': `Bearer ${API_SECRET}` }
+    const registration = await registerFounder({
+      pubkey,
+      paymentMethod: 'lightning_strike',
+      apiSecret: API_SECRET
     });
 
-    if (!membersRes.ok) {
-      throw new Error(`Failed to fetch members: ${membersRes.status}`);
-    }
-
-    const membersData = await membersRes.json();
-
-    // Check if this pubkey is already an active founder (idempotency)
-    const existingFounder = membersData.members.find((m: any) => {
-      if (m.status === 'cancelled') return false;
-      const pid = m.payment_id?.toLowerCase() || '';
-      return m.pubkey === pubkey && (pid.startsWith('genesis_') || pid.startsWith('founder'));
-    });
-
-    if (existingFounder) {
-      const match = existingFounder.payment_id?.match(/(\d+)$/);
-      const existingNumber = match ? parseInt(match[1], 10) : null;
-      return json({
-        verified: true,
-        founderNumber: existingNumber,
-        message: 'Genesis Founder membership already active',
-        nip05: null,
-        nip05Username: null
-      });
-    }
-
-    // Count active Genesis Founders and assign next number (exclude cancelled)
-    const founders = membersData.members.filter((m: any) => {
-      if (m.status === 'cancelled') return false;
-      const pid = m.payment_id?.toLowerCase() || '';
-      return pid.startsWith('genesis_') || pid.startsWith('founder');
-    });
-
-    let maxFounderNumber = 0;
-    founders.forEach((m: any) => {
-      const pid = m.payment_id?.toLowerCase() || '';
-      const match = pid.match(/(\d+)$/);
-      if (match) {
-        const num = parseInt(match[1], 10);
-        if (num > maxFounderNumber) maxFounderNumber = num;
-      } else if (pid === 'founder') {
-        maxFounderNumber = Math.max(maxFounderNumber, 1);
-      }
-    });
-
-    const founderNumber = maxFounderNumber + 1;
-
-    if (founderNumber > 21) {
+    if (registration.outcome === 'sold-out') {
       return json({ error: 'All Genesis Founder spots are taken' }, { status: 400 });
-    }
-
-    // Add member to relay API
-    const addMemberRes = await fetch('https://pantry.zap.cooking/api/members', {
-      method: 'POST',
-      headers: {
-        'Authorization': `Bearer ${API_SECRET}`,
-        'Content-Type': 'application/json'
-      },
-      body: JSON.stringify({
-        pubkey,
-        subscription_months: 0,
-        payment_id: `genesis_${founderNumber}`,
-        tier: 'standard',
-        subscription_end: '2099-12-31T23:59:59Z',
-        payment_method: 'lightning_strike'
-      })
-    });
-
-    if (!addMemberRes.ok) {
-      const responseText = await addMemberRes.text().catch(() => '');
-      let errorData: any = {};
-      try { errorData = JSON.parse(responseText); } catch {}
-      if (addMemberRes.status === 409 || errorData.error?.includes('already exists')) {
-        // Member already exists — continue
-      } else {
-        throw new Error(errorData.error || `Failed to add member: ${addMemberRes.status}`);
-      }
     }
 
     // Don't auto-claim NIP-05 here — let the confirmation page
     // show the username chooser so the user can pick their own name or skip
     return json({
       verified: true,
-      founderNumber,
-      message: 'Genesis Founder membership activated via Lightning',
+      founderNumber: registration.founderNumber,
+      message:
+        registration.outcome === 'already-founder'
+          ? 'Genesis Founder membership already active'
+          : 'Genesis Founder membership activated via Lightning',
       nip05: null,
       nip05Username: null
     });

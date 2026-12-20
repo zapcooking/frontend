@@ -211,6 +211,18 @@ describe('POST /api/account/deletion-request', () => {
     expect(remainingScheduled(db)).toEqual(['c-publishing', 'd-other']);
   });
 
+  it('forgets the blog the signer showed is theirs', async () => {
+    const db = d1();
+    db.sqlite.exec(readFileSync('migrations/scheduler/0016_create_kitchen_blogs.sql', 'utf8'));
+    const add = db.sqlite.prepare("INSERT INTO kitchen_blogs VALUES (?, ?, 'x', 'link', 1, 1)");
+    add.run(PUBKEY, 'one.blog');
+    add.run(OTHER_PUBKEY, 'two.blog');
+    expect((await request(db, '{}')).res.status).toBe(202);
+    expect(db.sqlite.prepare('SELECT site FROM kitchen_blogs').all()).toEqual([
+      { site: 'two.blog' }
+    ]);
+  });
+
   it('stops renewal on renewing subscriptions only', async () => {
     stripeMock.search.mockResolvedValue({
       data: [
