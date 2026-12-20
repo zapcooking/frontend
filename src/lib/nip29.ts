@@ -13,6 +13,7 @@
 
 import { get } from 'svelte/store';
 import { ndk, userPublickey, getCurrentRelays } from '$lib/nostr';
+import { uploadToNostrBuild } from '$lib/mediaUpload';
 import { shouldAutoAuth, ownRelayLists, takeAuthPrompt } from '$lib/relayAuthScope';
 import { NDKEvent, NDKRelaySet, NDKPrivateKeySigner } from '@nostr-dev-kit/ndk';
 import type NDK from '@nostr-dev-kit/ndk';
@@ -1045,52 +1046,18 @@ export async function deleteGroup(groupId: string): Promise<void> {
 }
 
 /**
- * Upload an image to nostr.build and return the URL.
- * Uses NIP-98 HTTP Auth for authentication.
+ * Upload an image to nostr.build and return the URL. The shared helper takes
+ * the photo's location out first.
  */
 export async function uploadGroupPicture(file: File): Promise<string> {
 	const ndkInstance = get(ndk);
-
 	if (!ndkInstance.signer) throw new Error('Not authenticated');
-
-	const url = 'https://nostr.build/api/v2/upload/files';
-
-	const template = new NDKEvent(ndkInstance);
-	template.kind = 27235;
-	template.created_at = Math.floor(Date.now() / 1000);
-	template.content = '';
-	template.tags = [
-		['u', url],
-		['method', 'POST']
-	];
-	await template.sign();
-
-	const authEvent = {
-		id: template.id,
-		pubkey: template.pubkey,
-		created_at: template.created_at,
-		kind: template.kind,
-		tags: template.tags,
-		content: template.content,
-		sig: template.sig
-	};
 
 	const body = new FormData();
 	body.append('file[]', file);
+	const result = await uploadToNostrBuild(ndkInstance, body);
 
-	const response = await fetch(url, {
-		method: 'POST',
-		headers: {
-			Authorization: `Nostr ${btoa(JSON.stringify(authEvent))}`
-		},
-		body
-	});
-
-	if (!response.ok) throw new Error('Upload failed');
-
-	const result = await response.json();
 	const imageUrl = result?.data?.[0]?.url;
 	if (!imageUrl) throw new Error('No URL returned from upload');
-
 	return imageUrl;
 }
