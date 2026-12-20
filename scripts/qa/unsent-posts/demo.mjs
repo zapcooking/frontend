@@ -280,9 +280,15 @@ async function shot(d, name, locator = d.page) {
   });
 }
 
+/** Check until it's so. A page that changes during a check can't answer, so that's a "not yet". */
 async function until(done, what, ms = 40000) {
   for (const end = Date.now() + ms; Date.now() < end;) {
-    if (await done()) return;
+    try {
+      if (await done()) return;
+    } catch (error) {
+      if (!/execution context was destroyed/i.test(error.message)) throw error;
+      if (process.env.VERBOSE) console.log(`     the page changed, checking again: ${what}`);
+    }
     await new Promise((resolve) => setTimeout(resolve, 100));
   }
   throw new Error(`never happened: ${what}`);
