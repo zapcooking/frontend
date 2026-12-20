@@ -682,9 +682,10 @@ await visit('follow', {}, async (page) => {
   net.onFrame((f) => {
     if (f.dir === 'sent' && f.msg?.[0] === 'EVENT' && f.msg[1].kind === 3) sent.push(f.msg[1]);
   });
-  await goTo(page, `${ON}/kitchen/sam`);
-  // Only the page's own code can say this, so from here a tap on Follow works.
-  await status(page).getByText('19 recipes').waitFor();
+  await goTo(page, `${ON}/kitchen/pat`);
+  // The server can't say this: it only sends the first recipes. So the page's code is running,
+  // and a tap on Follow works.
+  await status(page).getByText('400 recipes').waitFor();
   await page.getByRole('button', { name: 'Follow', exact: true }).click();
   const more = page.getByRole('button', { name: 'More options' });
   await more.waitFor();
@@ -699,10 +700,10 @@ await visit('follow', {}, async (page) => {
     .sort();
   check(
     'Follow finishes after signing in, and keeps the rest of the list',
-    JSON.stringify(follows) === JSON.stringify([other.pk, small.pk].sort()),
+    JSON.stringify(follows) === JSON.stringify([other.pk, big.pk].sort()),
     follows
   );
-  check('still on the page', page.url().endsWith('/kitchen/sam'), page.url());
+  check('still on the page', page.url().endsWith('/kitchen/pat'), page.url());
 });
 
 await visit('switched off', {}, async (page, { asked }) => {
