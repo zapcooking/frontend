@@ -623,6 +623,7 @@
              zero in app.css so no space is reserved. -->
         <div
           class="header-blur fixed top-0 left-0 right-0 lg:left-[calc(14rem_+_5px)] xl:left-[calc(20rem_+_5px)] z-30 py-3 px-4 xl:hidden"
+          class:phone-hidden={$page.url.pathname === '/bites'}
           on:click|self={scrollToTop}
         >
           <Header />
@@ -658,7 +659,9 @@
             <slot />
           </div>
           {#if !kitchenMode && !$page.url.pathname.startsWith('/messages') && !$page.url.pathname.startsWith('/groups')}
-            <Footer />
+            <div class="contents" class:phone-hidden={$page.url.pathname === '/bites'}>
+              <Footer />
+            </div>
           {/if}
         </div>
       </div>
@@ -773,6 +776,13 @@
     display: none;
   }
   /* Safe area support for Android/iOS edge-to-edge displays */
+  /* /bites fills a phone's screen and brings its own menu button. */
+  @media (max-width: 1023px) {
+    .phone-hidden {
+      display: none;
+    }
+  }
+
   .safe-area-container {
     padding-left: env(safe-area-inset-left, 0px);
     padding-right: env(safe-area-inset-right, 0px);

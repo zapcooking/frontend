@@ -19,6 +19,9 @@
   import { BitesFeed, type Bite, type BitesState } from '$lib/bites/feed';
   import { biteHref } from '$lib/bites/links';
   import { openBiteComposer, savedBiteDraft } from '$lib/bites/composerStore';
+  import { mobileNavOpen } from '$lib/stores/mobileNav';
+  import ListIcon from 'phosphor-svelte/lib/List';
+  import VideoCameraIcon from 'phosphor-svelte/lib/VideoCamera';
   import Button from '../../components/Button.svelte';
   import FreshReportModal from '../../components/FreshReportModal.svelte';
   import PanLoader from '../../components/PanLoader.svelte';
@@ -38,6 +41,9 @@
   let moving = false;
   /** How far past the clip in view the viewer has swiped. */
   let between = 0;
+  /** The scroller's height when it last stood on `index`. */
+  let slideHeight = 0;
+  let frame: DOMRectReadOnly | null = null;
   let scroller: HTMLElement | null = null;
   let muted = true;
   let online = true;
@@ -89,9 +95,18 @@
   }
 
   function onScroll() {
-    if (!moving && scroller?.clientHeight)
-      index = Math.round(scroller.scrollTop / scroller.clientHeight);
+    // After a resize the scroller is between clips: see `resized`.
+    if (!moving && scroller?.clientHeight && scroller.clientHeight === slideHeight)
+      index = Math.round(scroller.scrollTop / slideHeight);
   }
+
+  /** The phone turned, or a browser bar came or went: stay on the same clip. */
+  function resized(height: number) {
+    if (!scroller || !height) return;
+    slideHeight = scroller.clientHeight;
+    scroller.scrollTop = index * slideHeight;
+  }
+  $: resized(frame?.height ?? 0);
 
   function step(by: number) {
     scroller?.scrollTo({
@@ -151,6 +166,7 @@
     setBottomDockClaim('bites', false);
   });
 
+  $: postLabel = $savedBiteDraft ? 'Finish your Bite' : 'Post a Bite';
   $: ended = state.done && !state.loading;
   $: unreachable = ended && !state.answered;
 </script>
@@ -165,10 +181,20 @@
 
 <div class="bites-page">
   <header>
+    <button
+      type="button"
+      class="round"
+      aria-label="Open navigation menu"
+      on:click={() => mobileNavOpen.set(true)}
+    >
+      <ListIcon size={24} weight="bold" />
+    </button>
     <h1>Bites</h1>
-    <Button class="!py-2 text-sm" on:click={openBiteComposer}>
-      {$savedBiteDraft ? 'Finish your Bite' : 'Post a Bite'}
-    </Button>
+    <button type="button" class="round" aria-label={postLabel} on:click={openBiteComposer}>
+      <VideoCameraIcon size={24} weight="bold" />
+      {#if $savedBiteDraft}<span class="dot"></span>{/if}
+    </button>
+    <Button class="bites-post !py-2 text-sm" on:click={openBiteComposer}>{postLabel}</Button>
   </header>
 
   {#if !online}
@@ -177,7 +203,13 @@
     </p>
   {/if}
 
-  <div class="scroller" bind:this={scroller} on:scroll={onScroll} data-testid="bites-feed">
+  <div
+    class="scroller"
+    bind:this={scroller}
+    bind:contentRect={frame}
+    on:scroll={onScroll}
+    data-testid="bites-feed"
+  >
     {#each shown as bite, i (bite.key)}
       <div class="slide">
         <BiteCard
@@ -223,8 +255,8 @@
     display: flex;
     flex-direction: column;
     gap: 0.75rem;
-    /* The page's own padding (0.75rem above) and the phone's bottom bar. */
-    height: calc(100dvh - var(--header-h) - 1.5rem - var(--bottom-nav-height, 0px));
+    /* The page's own padding is 0.75rem above. */
+    height: calc(100dvh - var(--header-h) - 1.5rem);
     min-height: 24rem;
   }
   header {
@@ -240,6 +272,9 @@
     font-weight: 700;
     color: var(--color-text-primary);
   }
+  .round {
+    display: none;
+  }
   .offline {
     max-width: 30rem;
     margin: 0 auto;
@@ -249,8 +284,9 @@
   .scroller {
     flex: 1;
     min-height: 0;
-    width: 100%;
-    max-width: 30rem;
+    /* The shape of a phone clip, so one has no bars beside it. */
+    aspect-ratio: 9 / 16;
+    max-width: 100%;
     margin: 0 auto;
     overflow-y: auto;
     overscroll-behavior: contain;
@@ -278,5 +314,85 @@
     padding: 1.5rem;
     text-align: center;
     color: var(--color-text-primary);
+  }
+
+  /* On a phone (wherever the bottom bar shows) the clip is the page: the root
+     layout hides the site header here, and the controls lie over the video. */
+  @media (max-width: 1023px) {
+    .bites-page {
+      position: fixed;
+      inset: 0 0 var(--bottom-nav-height, 0px);
+      height: auto;
+      min-height: 0;
+      background: #000;
+      color: #fff;
+    }
+    /* iPhone Safari colours its own bars from these. */
+    :global(html:has(.bites-page)),
+    :global(html:has(.bites-page) body) {
+      background: #000;
+    }
+    header,
+    .offline {
+      position: absolute;
+      z-index: 1;
+      top: calc(env(safe-area-inset-top, 0px) + 0.75rem);
+      /* Its own layer, or iPhone Safari paints a playing video over it. */
+      transform: translateZ(0);
+    }
+    header {
+      left: 0;
+      max-width: none;
+      padding: 0 calc(env(safe-area-inset-right, 0px) + 0.875rem) 0
+        calc(env(safe-area-inset-left, 0px) + 0.875rem);
+      pointer-events: none;
+    }
+    h1 {
+      position: absolute;
+      clip-path: inset(50%);
+    }
+    header :global(.bites-post) {
+      display: none;
+    }
+    .round {
+      position: relative;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      width: 2.75rem;
+      height: 2.75rem;
+      border-radius: 9999px;
+      color: #fff;
+      background: rgba(0, 0, 0, 0.6);
+      pointer-events: auto;
+    }
+    .dot {
+      position: absolute;
+      top: 0.125rem;
+      right: 0.125rem;
+      width: 0.75rem;
+      height: 0.75rem;
+      border: 2px solid #000;
+      border-radius: 9999px;
+      background: var(--color-action);
+    }
+    .offline {
+      inset-inline: 4.5rem;
+      margin: 0;
+      padding: 0.5rem 0.75rem;
+      border-radius: 0.75rem;
+      text-align: center;
+      color: #fff;
+      background: rgba(0, 0, 0, 0.75);
+    }
+    .scroller {
+      aspect-ratio: auto;
+      width: 100%;
+      border-radius: 0;
+      background: #000;
+    }
+    .message {
+      color: inherit;
+    }
   }
 </style>

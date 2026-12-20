@@ -3,11 +3,15 @@
 //   pnpm build && pnpm preview --port 4173 --host 127.0.0.1
 //   PLAYWRIGHT_MODULE=/path/to/playwright-core/index.mjs node scripts/qa/bites/demo.mjs
 //   # Safari's engine: BROWSER=webkit   phone size: PHONE=1   some steps: ONLY=feed
-//   # recordings: VIDEO_DIR=dir   nicer clips: QA_CLIPS=dir with 0.mp4 to 5.mp4 and mine.mov
+//   # recordings: VIDEO_DIR=dir   nicer clips: QA_CLIPS=dir with 0.mp4 to 5.mp4, mine.mov and,
+//   # for the layout, tall.mp4, c23.mp4, c34.mp4, square.mp4 and wide.mp4
+//
+// What it can't see: iPhone Safari once painted the playing video over the controls while every
+// check here passed. Look at a playing clip in the iOS Simulator after changing the layers.
 //
 // Needs `nak` (local relays) and, for H.264, Google Chrome. Nothing reaches a public relay or
 // server: see ../lib/localRelays.mjs and ./lib.mjs. Accounts are made for the run.
-import { mkdirSync, readFileSync, readdirSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { finalizeEvent, generateSecretKey, getPublicKey, nip19 } from 'nostr-tools';
 import { recipeEvent, startRelayNet } from '../lib/localRelays.mjs';
@@ -25,6 +29,12 @@ for (let i = 0; i < 6; i++)
   clips[`/${i}.mp4`] = readFileSync(
     own ? join(own, `${i}.mp4`) : here('../../../src/lib/video/fixtures/plain.mp4')
   );
+const SHAPES = ['tall', 'c23', 'c34', 'square', 'wide'];
+for (const shape of SHAPES)
+  clips[`/${shape}.mp4`] =
+    own && existsSync(join(own, `${shape}.mp4`))
+      ? readFileSync(join(own, `${shape}.mp4`))
+      : clips['/0.mp4'];
 const mine = readFileSync(
   own ? join(own, 'mine.mov') : here('../../../src/lib/video/fixtures/gps-track.mov')
 );
@@ -338,8 +348,17 @@ const steps = {
         }),
         'Report is covered or cut off'
       );
-      await page.keyboard.press('Escape');
-      await page.mouse.click(5, 400).catch(() => {});
+      await slide.locator('.menu button').first().click();
+      await report.waitFor({ state: 'detached' });
+      // So does a tap on the video, which keeps playing.
+      await slide.locator('.menu button').first().click();
+      await report.waitFor();
+      await slide.locator('.feed-play').click({ position: { x: 40, y: 120 } });
+      await report.waitFor({ state: 'detached' });
+      must(
+        (await look(page)).videos.find((v) => v.here).playing,
+        'putting the menu away paused it'
+      );
       await playing(page, '/0.mp4');
 
       // A video that's missing, then one that never answers.
@@ -388,6 +407,106 @@ const steps = {
         'a clip still plays at the end'
       );
       must(d.signed.length === 0 && d.published.length === 0, 'something was signed');
+    } finally {
+      await d.close();
+    }
+  },
+
+  async 'layout: every control is clear of the others and on top, for every shape and big text'() {
+    const long = 'A long title about plums and butter and a very hot oven, '.repeat(3);
+    const events = SHAPES.map((shape, i) =>
+      clip(`/${shape}.mp4`, 10 + i, {
+        title: i % 2 ? undefined : long,
+        caption: long.repeat(3),
+        tags: [['a', recipeAddress, 'wss://nos.lol']]
+      })
+    );
+    const d = await device({ events });
+    const { page } = d;
+    /** What's wrong with the controls of the clip in view. */
+    const problems = () =>
+      page.evaluate((phone) => {
+        const feed = document.querySelector('[data-testid=bites-feed]');
+        const slide = feed.children[Math.round(feed.scrollTop / feed.clientHeight)];
+        const page = document.querySelector('.bites-page');
+        const view = phone ? page.getBoundingClientRect() : feed.getBoundingClientRect();
+        const parts = {
+          ...(phone && {
+            menu: page.querySelector('[aria-label="Open navigation menu"]'),
+            post: page.querySelector('[aria-label="Post a Bite"]')
+          }),
+          creator: slide.querySelector('.creator'),
+          title: slide.querySelector('h2'),
+          caption: slide.querySelector('.caption'),
+          more: slide.querySelector('.more'),
+          recipe: slide.querySelector('[data-testid=view-recipe]'),
+          sound: slide.querySelector('[aria-label^="Turn sound"]'),
+          share: slide.querySelector('[aria-label=Share]'),
+          actions: slide.querySelector('.menu button')
+        };
+        const bad = [];
+        const boxes = Object.entries(parts).flatMap(([name, el]) => {
+          if (!el) return name === 'title' ? [] : (bad.push(`no ${name}`), []);
+          return [{ name, el, r: el.getBoundingClientRect() }];
+        });
+        for (const { name, el, r } of boxes) {
+          if (r.top < view.top || r.bottom > view.bottom + 1 || r.left < 0 || r.right > innerWidth)
+            bad.push(`${name} is cut off`);
+          if (name === 'title' || name === 'caption') continue;
+          if (r.width < 43.9 || r.height < 43.9) bad.push(`${name} is ${r.width}x${r.height}`);
+          if (!el.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2)))
+            bad.push(`${name} is covered`);
+        }
+        for (const a of boxes)
+          for (const b of boxes)
+            if (
+              a.name < b.name &&
+              Math.min(a.r.right, b.r.right) - Math.max(a.r.left, b.r.left) > 1 &&
+              Math.min(a.r.bottom, b.r.bottom) - Math.max(a.r.top, b.r.top) > 1
+            )
+              bad.push(`${a.name} and ${b.name} overlap`);
+        const v = slide.querySelector('video');
+        const frame = slide.getBoundingClientRect();
+        const shape = v.videoWidth / v.videoHeight / (frame.width / frame.height);
+        const hidden = 1 - Math.min(shape, 1 / shape);
+        const fit = getComputedStyle(v).objectFit;
+        if (fit !== (hidden <= 0.15 ? 'cover' : 'contain'))
+          bad.push(`${fit} would hide ${Math.round(hidden * 100)}%`);
+        return bad;
+      }, PHONE);
+    const controlsFine = async (what) => {
+      let bad = [];
+      await until(async () => !(bad = await problems()).length, what, 8000).catch(() => {
+        throw new Error(`${what}: ${bad.join('; ')}`);
+      });
+    };
+    try {
+      await page.goto(`${BASE}/bites`);
+      for (const [i, shape] of SHAPES.entries()) {
+        if (i) await next(page);
+        await playing(page, `/${shape}.mp4`);
+        await controlsFine(shape);
+        await shot(page, `layout-${shape}`);
+      }
+      const { at } = await look(page);
+      for (const size of PHONE ? [{ width: 844, height: 260 }, page.viewportSize()] : []) {
+        await page.setViewportSize(size);
+        await until(async () => (await look(page)).at === at, 'the same clip after turning', 5000);
+        await controlsFine(`turned to ${size.width} wide`);
+        await shot(page, `layout-turned-${size.width}`);
+      }
+      await page.addStyleTag({ content: 'html { font-size: 150% !important; }' });
+      await controlsFine('bigger text');
+      await shot(page, 'layout-big-text');
+      const header = page.locator('.header-blur');
+      if (PHONE) {
+        must(!(await header.isVisible()), 'the site header is showing');
+        await page.getByRole('button', { name: 'Open navigation menu' }).click();
+        await page.getByRole('link', { name: 'Bites', exact: true }).last().waitFor();
+        await page.keyboard.press('Escape');
+        await page.getByRole('link', { name: 'Recipes', exact: true }).last().click();
+        await header.waitFor();
+      }
     } finally {
       await d.close();
     }

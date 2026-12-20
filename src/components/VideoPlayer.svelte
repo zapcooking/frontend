@@ -24,9 +24,15 @@
   export let muted = true;
   /** Wait for a tap (reduced motion). */
   export let holdAutoplay = false;
+  /** Crop the picture to fill the box, instead of showing all of it. */
+  export let crop = false;
 
   const LOAD_TIMEOUT_MS = 10_000;
-  const dispatch = createEventDispatcher<{ unplayable: void; mutedByBrowser: void }>();
+  const dispatch = createEventDispatcher<{
+    unplayable: void;
+    mutedByBrowser: void;
+    size: { width: number; height: number };
+  }>();
   let paused = true;
   let blocked = false;
   let tapped = false;
@@ -106,8 +112,8 @@
   }
   $: follow(videoEl, active, muted);
 
-  function togglePlay() {
-    if (!videoEl) return;
+  function togglePlay(click: MouseEvent) {
+    if (!videoEl || click.defaultPrevented) return;
     if (videoEl.paused) {
       tapped = true;
       void start();
@@ -117,8 +123,10 @@
     }
   }
 
-  function checkLength() {
+  function onMetadata() {
     clearTimeout(loadTimer);
+    if (feed && videoEl?.videoWidth)
+      dispatch('size', { width: videoEl.videoWidth, height: videoEl.videoHeight });
     if (feed && videoEl && Number.isFinite(videoEl.duration) && tooLong(videoEl.duration))
       dispatch('unplayable');
   }
@@ -148,8 +156,9 @@
       playsinline
       loop
       preload="auto"
+      class:crop
       on:error={handleVideoError}
-      on:loadedmetadata={checkLength}
+      on:loadedmetadata={onMetadata}
     ></video>
     <button
       type="button"
@@ -236,6 +245,9 @@
   .video-feed-frame video {
     object-fit: contain;
   }
+  .video-feed-frame video.crop {
+    object-fit: cover;
+  }
   .feed-play {
     display: flex;
     align-items: center;
@@ -243,6 +255,8 @@
     background: none;
     border: 0;
     cursor: pointer;
+    /* Its own layer, or iPhone Safari paints the video over it. */
+    transform: translateZ(0);
   }
   .feed-play-icon {
     padding: 1.125rem;

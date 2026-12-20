@@ -10,6 +10,7 @@
   import { nameLabelFor, profileFor } from '$lib/profileStore';
   import { parseVideoEvent } from '$lib/nip71';
   import { biteHref } from '$lib/bites/links';
+  import { fillsFrame } from '$lib/bites/rules';
   import type { Bite } from '$lib/bites/feed';
   import Avatar from '../Avatar.svelte';
   import CustomName from '../CustomName.svelte';
@@ -35,10 +36,17 @@
   let expanded = false;
   let captionEl: HTMLElement | null = null;
   let clipped = false;
+  let frame: DOMRectReadOnly | null = null;
+  /** From the video itself. Until it loads, the event's word for it. */
+  let size: { width: number; height: number } | null = null;
 
   $: event = new NDKEvent($ndk, bite.event);
   $: pubkey = bite.event.pubkey;
   $: meta = parseVideoEvent(bite.event);
+  $: crop = fillsFrame(
+    size ?? (meta?.dim ? { width: meta.dim.w, height: meta.dim.h } : null),
+    frame
+  );
   $: title = meta?.title?.trim() ?? '';
   $: caption = bite.event.content.trim();
   $: path = biteHref(bite.event, bite.relays);
@@ -50,35 +58,27 @@
     clipped = captionEl.scrollHeight > captionEl.clientHeight + 1;
 </script>
 
-<article class="bite" aria-label={title || `Video by ${creator}`} data-testid="bite">
+<article
+  class="bite"
+  aria-label={title || `Video by ${creator}`}
+  data-testid="bite"
+  bind:contentRect={frame}
+>
   {#if load}
-    <VideoPlayer {event} feed {active} {muted} {holdAutoplay} on:unplayable on:mutedByBrowser />
+    <VideoPlayer
+      {event}
+      feed
+      {active}
+      {muted}
+      {holdAutoplay}
+      {crop}
+      on:size={(e) => (size = e.detail)}
+      on:unplayable
+      on:mutedByBrowser
+    />
   {:else if meta?.poster}
-    <img class="poster" src={meta.poster} alt="" loading="lazy" />
+    <img class="poster" class:crop src={meta.poster} alt="" loading="lazy" />
   {/if}
-
-  <div class="top">
-    <div class="menu">
-      <PostActionsMenu {event} on:share>
-        <svelte:fragment slot="extra" let:close>
-          {#if $userPublickey !== pubkey}
-            <button
-              type="button"
-              class="w-full px-4 py-2 text-left text-sm hover:bg-accent-gray flex items-center gap-2"
-              style="color: var(--color-text-primary);"
-              on:click={() => {
-                close();
-                dispatch('report');
-              }}
-            >
-              <FlagIcon size={16} class="text-caption" />
-              <span>Report</span>
-            </button>
-          {/if}
-        </svelte:fragment>
-      </PostActionsMenu>
-    </div>
-  </div>
 
   <div class="bottom">
     <div class="words">
@@ -108,6 +108,26 @@
         {:else}<SpeakerHighIcon size={22} weight="bold" />{/if}
       </button>
       <BiteShareButton {path} {title} class="bite-round" />
+      <div class="menu">
+        <PostActionsMenu {event} up on:share>
+          <svelte:fragment slot="extra" let:close>
+            {#if $userPublickey !== pubkey}
+              <button
+                type="button"
+                class="w-full px-4 py-2 text-left text-sm hover:bg-accent-gray flex items-center gap-2"
+                style="color: var(--color-text-primary);"
+                on:click={() => {
+                  close();
+                  dispatch('report');
+                }}
+              >
+                <FlagIcon size={16} class="text-caption" />
+                <span>Report</span>
+              </button>
+            {/if}
+          </svelte:fragment>
+        </PostActionsMenu>
+      </div>
     </div>
   </div>
 </article>
@@ -126,15 +146,8 @@
     height: 100%;
     object-fit: contain;
   }
-  .top {
-    position: absolute;
-    top: 0.75rem;
-    right: 0.75rem;
-    z-index: 2;
-  }
-  .menu {
-    border-radius: 9999px;
-    background: var(--color-bg-secondary);
+  .poster.crop {
+    object-fit: cover;
   }
   .bottom {
     position: absolute;
@@ -143,14 +156,19 @@
     display: flex;
     align-items: flex-end;
     gap: 0.75rem;
-    padding: 4rem 0.875rem 1rem;
-    background: linear-gradient(transparent, rgba(0, 0, 0, 0.75));
+    padding: 4rem calc(env(safe-area-inset-right, 0px) + 0.875rem) 1rem
+      calc(env(safe-area-inset-left, 0px) + 0.875rem);
+    /* Dark enough behind the words for white text over a white plate. */
+    background: linear-gradient(transparent, rgba(0, 0, 0, 0.6) 4rem, rgba(0, 0, 0, 0.8));
+    /* Its own layer, or iPhone Safari paints a playing video over it. */
+    transform: translateZ(0);
     /* Taps between the controls reach the video. */
     pointer-events: none;
   }
   .bottom :global(a),
   .bottom button,
   .bottom :global(button),
+  .menu,
   .caption.expanded {
     pointer-events: auto;
   }
@@ -163,13 +181,14 @@
     display: inline-flex;
     align-items: center;
     gap: 0.5rem;
+    min-height: 2.75rem;
     max-width: 100%;
     font-size: 0.9375rem;
     font-weight: 600;
   }
   h2 {
     color: inherit;
-    margin-top: 0.5rem;
+    margin-top: 0.25rem;
     font-size: 1.0625rem;
     font-weight: 600;
     line-height: 1.3;
@@ -201,7 +220,10 @@
     overflow-y: auto;
   }
   .more {
-    padding: 0.25rem 0.5rem 0.25rem 0;
+    min-width: 2.75rem;
+    min-height: 2.75rem;
+    margin-bottom: -0.5rem;
+    text-align: left;
     font-size: 0.875rem;
     font-weight: 600;
   }
@@ -215,7 +237,8 @@
     gap: 0.75rem;
   }
   .round,
-  .buttons :global(.bite-round) {
+  .buttons :global(.bite-round),
+  .menu > :global(div > button) {
     display: flex;
     align-items: center;
     justify-content: center;
@@ -223,6 +246,33 @@
     height: 2.75rem;
     border-radius: 9999px;
     color: #fff;
-    background: rgba(0, 0, 0, 0.55);
+    background: rgba(0, 0, 0, 0.6);
+  }
+  .menu > :global(div > button) {
+    --color-text-secondary: #fff;
+    /* On a phone the hover colour would stay after a tap. */
+    background: rgba(0, 0, 0, 0.6) !important;
+  }
+
+  /* A phone on its side: the words go beside /bites' menu button, not under it. */
+  @media (max-width: 1023px) and (max-height: 480px) {
+    .bottom {
+      padding-left: calc(env(safe-area-inset-left, 0px) + 4.25rem);
+      padding-bottom: 0.5rem;
+    }
+    .buttons {
+      flex-direction: row;
+    }
+    h2,
+    .caption:not(.expanded) {
+      -webkit-line-clamp: 1;
+      line-clamp: 1;
+    }
+    .more {
+      margin-bottom: 0;
+    }
+    .recipe:not(:empty) {
+      margin-top: 0;
+    }
   }
 </style>

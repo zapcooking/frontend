@@ -40,6 +40,15 @@ export type ClipEvent = Pick<
 
 export const tooLong = (seconds: number) => Math.round(seconds) > MAX_SECONDS;
 
+/** Crop a clip to fill its frame only if at least this much of the picture still shows. */
+const MIN_SHOWN = 0.85;
+type Size = { width: number; height: number };
+export function fillsFrame(clip: Size | null, frame: Size | null): boolean {
+  if (!clip?.width || !clip.height || !frame?.width || !frame.height) return false;
+  const ratio = clip.width / clip.height / (frame.width / frame.height);
+  return Math.min(ratio, 1 / ratio) >= MIN_SHOWN;
+}
+
 /** What identifies a clip across versions: its address, or its id for kind 22. */
 export function clipKey(event: ClipEvent): string {
   return event.kind === KIND_ADDRESSABLE_SHORT

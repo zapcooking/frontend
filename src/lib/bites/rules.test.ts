@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { getPublicKey } from 'nostr-tools';
 import { HIDDEN_BITES } from './hidden';
-import { isDeletedBy, clipKey, tooLong, whyNotABite, withoutRepeats } from './rules';
+import { isDeletedBy, clipKey, fillsFrame, tooLong, whyNotABite, withoutRepeats } from './rules';
 import { NOW, ana, ben, clip, sign, type ClipOptions } from './testClip';
 
 const why = (o: ClipOptions, hidden = HIDDEN_BITES) => whyNotABite(clip(o), NOW, hidden);
@@ -65,6 +65,28 @@ describe('which clips qualify', () => {
   it('a length found only on loading is held to the same limit', () => {
     expect(tooLong(90)).toBe(true);
     expect(tooLong(60.4)).toBe(false);
+  });
+});
+
+describe('filling the frame', () => {
+  const phone = { width: 402, height: 792 };
+  it('crops only when that hides 15% or less', () => {
+    const shape = (width: number, height: number) => fillsFrame({ width, height }, phone);
+    expect(shape(1080, 1920)).toBe(true);
+    for (const [w, h] of [
+      [720, 1080],
+      [1080, 1440],
+      [720, 720],
+      [1920, 1080]
+    ])
+      expect(shape(w, h), `${w}x${h}`).toBe(false);
+    expect(fillsFrame({ width: 85, height: 100 }, { width: 100, height: 100 })).toBe(true);
+    expect(fillsFrame({ width: 84, height: 100 }, { width: 100, height: 100 })).toBe(false);
+  });
+  it('shows everything until both sizes are known', () => {
+    expect(fillsFrame(null, phone)).toBe(false);
+    expect(fillsFrame({ width: 1080, height: 1920 }, null)).toBe(false);
+    expect(fillsFrame({ width: 0, height: 0 }, phone)).toBe(false);
   });
 });
 
