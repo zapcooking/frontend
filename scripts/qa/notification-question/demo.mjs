@@ -187,8 +187,10 @@ async function lockedPasskey(page, said) {
   if (await stored(page, 'nostrcooking_privateKey')) throw new Error('the key was left unlocked');
   await chip.click();
   await page.waitForFunction(() => !document.querySelector('.continue-chip'));
-  // Cheffy asked while the key was locked, and doesn't ask again by itself.
-  await page.getByRole('button', { name: 'Try again' }).click();
+  // Before Cheffy waited for the unlock (cheffy-locked-passkey), they needed "Try again".
+  const again = page.getByRole('button', { name: 'Try again' });
+  await page.getByText('3 of 3 free messages left').or(again).waitFor();
+  if (await again.isVisible()) await again.click();
   await freeMessages(page);
   if ((await key()) !== me) throw new Error('unlocked someone else');
 }
