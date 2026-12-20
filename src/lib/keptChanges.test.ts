@@ -158,16 +158,18 @@ describe('signing out in the middle of keeping something', () => {
 
   it('signed in again since, with a new key: the old write is still dropped', async () => {
     const real = crypto.subtle.encrypt.bind(crypto.subtle);
-    const spy = vi.spyOn(crypto.subtle, 'encrypt').mockImplementationOnce(async (...args) => {
-      const made = await real(...args);
-      signOut();
-      await deleteKept(ANNA);
-      signIn(ANNA);
-      const next = tabFor(ANNA);
-      next.keep('v', note('Pie'));
-      await next.end();
-      return made;
-    });
+    const spy = vi
+      .spyOn(crypto.subtle, 'encrypt')
+      .mockImplementationOnce(async (...args: Parameters<typeof real>) => {
+        const made = await real(...args);
+        signOut();
+        await deleteKept(ANNA);
+        signIn(ANNA);
+        const next = tabFor(ANNA);
+        next.keep('v', note('Pie'));
+        await next.end();
+        return made;
+      });
     const tab = tabFor(ANNA);
     tab.keep('w', note('Curry'));
     await tab.end();

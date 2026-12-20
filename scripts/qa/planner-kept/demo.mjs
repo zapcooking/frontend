@@ -715,11 +715,22 @@ const worker = async () => {
   for (let next; (next = waiting.shift());) {
     const { name, run, size } = next;
     let t;
-    const shot = (label) =>
-      process.env.SHOTS &&
-      t.page.screenshot({
+    const shot = async (label) => {
+      if (!process.env.SHOTS) return;
+      // The question fades in.
+      await t.page.evaluate(() =>
+        Promise.allSettled(
+          [...document.querySelectorAll('dialog')]
+            .flatMap((dialog) => [dialog, ...dialog.querySelectorAll('*'), dialog.parentElement])
+            .flatMap((node) => node.getAnimations())
+            .filter((a) => Number.isFinite(a.effect.getComputedTiming().endTime))
+            .map((a) => a.finished)
+        )
+      );
+      await t.page.screenshot({
         path: `${process.env.SHOTS}/${`${size} ${label}`.replace(/\W+/g, '-')}.png`
       });
+    };
     try {
       t = await setUp(size);
       await run(t, shot);
