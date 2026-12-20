@@ -27,6 +27,7 @@
   import EnvelopeSimpleIcon from 'phosphor-svelte/lib/EnvelopeSimple';
 
   import NewspaperIcon from 'phosphor-svelte/lib/Newspaper';
+  import FilmStripIcon from 'phosphor-svelte/lib/FilmStrip';
   import BroadcastIcon from 'phosphor-svelte/lib/Broadcast';
   import CookbookIcon from 'phosphor-svelte/lib/BookOpen';
   import CrownSimpleIcon from 'phosphor-svelte/lib/CrownSimple';
@@ -78,6 +79,12 @@
       label: 'Live',
       icon: BroadcastIcon,
       match: (p) => p.startsWith('/live')
+    },
+    {
+      href: '/bites',
+      label: 'Bites',
+      icon: FilmStripIcon,
+      match: (p) => p === '/bites'
     },
   ];
 

@@ -10,6 +10,7 @@
   import FlameIcon from 'phosphor-svelte/lib/Flame';
   import ForkKnifeIcon from 'phosphor-svelte/lib/ForkKnife';
   import NewspaperIcon from 'phosphor-svelte/lib/Newspaper';
+  import FilmStripIcon from 'phosphor-svelte/lib/FilmStrip';
   import BroadcastIcon from 'phosphor-svelte/lib/Broadcast';
   import ChartBarHorizontalIcon from 'phosphor-svelte/lib/ChartBarHorizontal';
   import StorefrontIcon from 'phosphor-svelte/lib/Storefront';
@@ -47,6 +48,7 @@
     { href: '/recipes', label: 'Recipes', icon: ForkKnifeIcon, match: (p) => p.startsWith('/recipes') || p.startsWith('/recent') },
     { href: '/reads', label: 'Reads', icon: NewspaperIcon, match: (p) => p.startsWith('/reads') || p.startsWith('/r/') },
     { href: '/live', label: 'Live', icon: BroadcastIcon, match: (p) => p.startsWith('/live') },
+    { href: '/bites', label: 'Bites', icon: FilmStripIcon, match: (p) => p === '/bites' },
   ];
 
   const communityItems: NavItem[] = [
