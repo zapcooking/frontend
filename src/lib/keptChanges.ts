@@ -342,10 +342,11 @@ export function createKeptTab<T>(pubkey: string, kind: KeptKind, parse: Parse<T>
 
     /**
      * Did the cook sign out, or forget this login, in another tab? That deleted what
-     * was kept, so what this tab still has mustn't be sent either.
+     * was kept, so what this tab still has mustn't be sent either. Nothing else deletes
+     * the key, so this still tells after the cook has signed back in.
      */
     async wasDeleted(): Promise<boolean> {
-      if (!usedKey || isSignedIn(pubkey)) return false;
+      if (!usedKey) return false;
       return (await readKey(pubkey).catch(() => ({ id: usedKey })))?.id !== usedKey;
     },
 

@@ -70,7 +70,8 @@ vi.mock('$lib/authManager', () => ({
 }));
 
 import { ndk as ndkStore, userPublickey } from '$lib/nostr';
-import { deleteKept } from '$lib/keptChanges';
+import { createKeptTab, deleteKept } from '$lib/keptChanges';
+import { parseKeptWeek, type KeptWeek } from '$lib/mealplan/keptWeek';
 import { fakeKeptStorage } from '../../test/fakeKeptStorage';
 import { plannerStore } from './plannerStore';
 
@@ -1385,13 +1386,16 @@ describe('changes kept in this browser (#1171)', () => {
     });
 
     describe('the cook deleted them in another tab: this one’s own change is not sent', () => {
+      const keptWeek = {} as KeptWeek;
       const remove = async () => {
         signedInAs.pubkey = '';
         await deleteKept(A);
       };
-      const nothingSent = (relay: TestRelay, asks: number) => {
-        expect(held(relay)).toEqual({ mon: 'Cod' });
-        expect([h.asks, shown(), copies()]).toEqual([asks, undefined, 0]);
+      /** And the planner shows what relays have, rather than nothing. */
+      const nothingSent = async (relay: TestRelay, asks: number) => {
+        await vi.waitFor(() => expect(shown()).toEqual({ mon: 'Cod' }));
+        expect(get(plannerStore).currentWeekId).toBe(WEEK);
+        expect([relay.events.length, h.asks, copies()]).toEqual([1, asks, 0]);
       };
 
       it('before the save: the signer is not asked', async () => {
@@ -1400,7 +1404,7 @@ describe('changes kept in this browser (#1171)', () => {
         await kept();
         await remove();
         await plannerStore.saveNow();
-        nothingSent(relay, 0);
+        await nothingSent(relay, 0);
       });
 
       it('while the signer is asked', async () => {
@@ -1409,7 +1413,7 @@ describe('changes kept in this browser (#1171)', () => {
         put('tue', 'Soup');
         await kept();
         await plannerStore.saveNow();
-        nothingSent(relay, 1);
+        await nothingSent(relay, 1);
       });
 
       it('after a save that failed', async () => {
@@ -1421,8 +1425,36 @@ describe('changes kept in this browser (#1171)', () => {
         await remove();
         relay.refuses = false;
         await plannerStore.retrySave(WEEK);
-        nothingSent(relay, 1);
+        await nothingSent(relay, 1);
       });
+
+      for (const newKey of [false, true]) {
+        it(`and signed back in, ${newKey ? 'with a new key' : 'with no new key yet'}`, async () => {
+          const relay = await start();
+          relay.refuses = true;
+          put('tue', 'Soup');
+          await plannerStore.saveNow();
+          await kept();
+          await remove();
+          signedInAs.pubkey = A;
+          if (newKey) {
+            const other = createKeptTab(A, 'planner', parseKeptWeek);
+            other.keep(OTHER_WEEK, () => keptWeek);
+            await other.written();
+            expect(storage.rows('keys')).toHaveLength(1);
+            other.keep(OTHER_WEEK, null);
+            await other.end();
+          }
+          relay.refuses = false;
+          await plannerStore.retrySave(WEEK);
+          await nothingSent(relay, 1);
+          // What's changed from here on is saved as usual.
+          put('wed', 'Rice');
+          await plannerStore.saveNow();
+          expect(held(relay)).toEqual({ mon: 'Cod', wed: 'Rice' });
+          await gone();
+        });
+      }
     });
 
     it('storage that cannot be read: this tab’s own changes are still saved', async () => {

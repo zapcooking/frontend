@@ -535,7 +535,15 @@ function createPlannerStore() {
   async function deletedElsewhere(): Promise<boolean> {
     const startedIn = generation;
     const deleted = !!(await kept?.wasDeleted());
-    if (deleted && startedIn === generation) clear(true);
+    if (deleted && startedIn === generation) {
+      const { currentWeekId: weekId, initialized } = get({ subscribe });
+      clear(true);
+      // Not left empty: the cook may have signed back in.
+      if (initialized) {
+        update((s) => ({ ...s, currentWeekId: weekId }));
+        void loadWeeks(neighborhood(weekId));
+      }
+    }
     return deleted;
   }
 
