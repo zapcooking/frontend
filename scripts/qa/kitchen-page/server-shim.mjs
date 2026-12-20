@@ -1,6 +1,7 @@
 // Loaded into the website's server by demo.mjs. Every relay it opens is the local one, and
 // Pantry is made up, so nothing leaves this computer. QA_CONTROL is a file that demo.mjs
-// changes while the server runs: { names, relays: 'ok' | 'down' }.
+// changes while the server runs: { names, relays: 'ok' | 'down', blogs }, where blogs
+// has a status and a page for each made-up homepage.
 import { readFileSync } from 'node:fs';
 
 const control = () => JSON.parse(readFileSync(process.env.QA_CONTROL, 'utf8'));
@@ -15,6 +16,12 @@ globalThis.WebSocket = class extends RealWebSocket {
 globalThis.fetch = async (input, init) => {
   const url = new URL(input?.url ?? String(input));
   if (['127.0.0.1', 'localhost'].includes(url.hostname)) return realFetch(input, init);
+  const blog = control().blogs?.[url.href];
+  if (blog)
+    return new Response(blog.html ?? '', {
+      status: blog.status ?? 200,
+      headers: { 'Content-Type': 'text/html' }
+    });
   if (url.hostname !== 'pantry.zap.cooking') throw new Error(`blocked by the check: ${url.host}`);
   const { names } = control();
   if (url.pathname.startsWith('/api/nip05/')) {
