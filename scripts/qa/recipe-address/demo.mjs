@@ -1,5 +1,6 @@
 // Browser check: a new recipe never replaces an old one (#715), and an edit always does.
-// Also: a # in a step never hides or loses the steps after it (#1133).
+// Also: a # in a step never hides or loses the steps after it (#1133), and sections the
+// app has no field for stay where they were (#1137).
 //
 //   pnpm build && pnpm preview --port 4173 --host 127.0.0.1
 //   PLAYWRIGHT_MODULE=/path/to/playwright-core/index.mjs node scripts/qa/recipe-address/demo.mjs
@@ -9,6 +10,7 @@
 //
 // Two cooks made for the run. Every relay and API is faked, so nothing is published.
 import { finalizeEvent, generateSecretKey, getPublicKey, nip19 } from 'nostr-tools';
+import { goTo } from '../lib/goTo.mjs';
 
 const playwright = await import(process.env.PLAYWRIGHT_MODULE || 'playwright');
 const BASE = process.env.QA_URL || 'http://127.0.0.1:4173';
@@ -143,12 +145,12 @@ const draft = (id, title, extra = {}) => ({
 });
 /** Open these drafts' first one in the editor. */
 async function openDraft(d, ...list) {
-  await d.page.goto(`${BASE}/qa-blank`);
+  await goTo(d.page, `${BASE}/qa-blank`);
   await d.page.evaluate(
     ([key, value]) => localStorage.setItem(key, value),
     [draftKey, JSON.stringify(list)]
   );
-  await d.page.goto(`${BASE}/create?draft=${list[0].id}`);
+  await goTo(d.page, `${BASE}/create?draft=${list[0].id}`);
   await titled(d, list[0].title);
 }
 const titleBox = (d) => d.page.getByPlaceholder('Title', { exact: true });
@@ -183,7 +185,7 @@ const categories = (d, title) => {
 };
 /** Open a recipe and pick something from its menu. */
 async function pick(d, recipe, label) {
-  await d.page.goto(`${BASE}/recipe/${link(recipe)}`);
+  await goTo(d.page, `${BASE}/recipe/${link(recipe)}`);
   await d.page
     .getByRole('heading', { name: tag(recipe, 'title'), exact: true })
     .first()
@@ -215,17 +217,41 @@ const twoLists = published(
   'two-lists',
   CONTENT.replace('## Directions', '## Ingredients for the sauce\n\n- 1 cup milk\n\n## Directions')
 );
+const NOTES_CONTENT =
+  `# Notes Cake\n\n${CONTENT}`
+    .replace('- 🍽️', '- ⏱️ Total time: 15 min\n- 🍽️')
+    .replace('## Ingredients', '## Storage\n\nTwo days.\n\n## Ingredients') +
+  '\n## Notes\n\nFirst line.\n\n  - kept *as is*\n';
+const notesCake = published(alice, 'notes-cake', 'Notes Cake', 'notes-cake', NOTES_CONTENT);
 const stepsIn = (e) => [...e.content.matchAll(/^\d+\. (.+)$/gm)].map((m) => m[1]);
 const soup = published(alice, 'soup', 'Soup', 'soup');
 /** The same draft in another tab. */
 async function openTab(d, id, title) {
   const tab = { ...d, page: await d.context.newPage() };
-  await tab.page.goto(`${BASE}/create?draft=${id}`);
+  await goTo(tab.page, `${BASE}/create?draft=${id}`);
   await titled(tab, title);
   return tab;
 }
 
 const steps = [
+  [
+    'relays refuse until the queue gives up: the page says so, and the draft stays',
+    [],
+    async (d) => {
+      await openDraft(d, draft('draft_1', 'Soup'));
+      d.refusing = true;
+      await publish(d);
+      await waiting(d);
+      await d.page
+        .getByText("We couldn't confirm that your recipe was sent. It's saved in your drafts.")
+        .waitFor({ timeout: 60000 });
+      equal((await drafts(d)).length, 1, 'drafts');
+      d.refusing = false;
+      await publish(d);
+      await done(d);
+      equal(titles(d), ['Soup'], 'recipes');
+    }
+  ],
   [
     'one draft open in two tabs, saved before drafts had addresses, published in both: one recipe',
     [],
@@ -307,7 +333,7 @@ const steps = [
     "forking another cook's recipe leaves mine with the same address alone",
     [soup, published(bob, 'soup', 'Bob Soup', 'soup')],
     async (d) => {
-      await d.page.goto(`${BASE}/fork/${link(d.recipes[1])}`);
+      await goTo(d.page, `${BASE}/fork/${link(d.recipes[1])}`);
       await titled(d, 'Bob Soup');
       await publishFork(d);
       equal(titles(d), ['Bob Soup', 'Soup'], 'recipes');
@@ -318,7 +344,7 @@ const steps = [
     'forking my own recipe replaces it',
     [soup],
     async (d) => {
-      await d.page.goto(`${BASE}/fork/${link(soup)}`);
+      await goTo(d.page, `${BASE}/fork/${link(soup)}`);
       await titled(d, 'Soup');
       await titleBox(d).fill('Leek Soup');
       await publishFork(d);
@@ -329,7 +355,7 @@ const steps = [
     'a # in a step: the recipe page shows every step',
     [folds],
     async (d) => {
-      await d.page.goto(`${BASE}/recipe/${link(folds)}`);
+      await goTo(d.page, `${BASE}/recipe/${link(folds)}`);
       for (const step of HASH_STEPS)
         await d.page.getByText(step, { exact: true }).first().waitFor();
     }
@@ -350,7 +376,7 @@ const steps = [
     'a # in a step: the fork page keeps every step',
     [folds],
     async (d) => {
-      await d.page.goto(`${BASE}/fork/${link(folds)}`);
+      await goTo(d.page, `${BASE}/fork/${link(folds)}`);
       await titled(d, 'Folds');
       await titleBox(d).fill('New Folds');
       await publishFork(d);
@@ -368,7 +394,7 @@ const steps = [
         await publish(d);
         await done(d);
       } else {
-        await d.page.goto(`${BASE}/fork/${link(twoLists)}`);
+        await goTo(d.page, `${BASE}/fork/${link(twoLists)}`);
         await titled(d, 'Two Lists');
         await titleBox(d).fill('New Lists');
         await publishFork(d);
@@ -399,7 +425,7 @@ const steps = [
           json: { success: true, shortCode: 'abc123', shortUrl: 'https://zap.cooking/s/abc123' }
         })
       );
-      await d.page.goto(`${BASE}/recipe/${link(d.recipes[0])}`);
+      await goTo(d.page, `${BASE}/recipe/${link(d.recipes[0])}`);
       await d.page.getByRole('heading', { name: 'Stew', exact: true }).first().waitFor();
       await d.page.waitForTimeout(3000);
       equal(asked, 0, 'lookups before sharing');
@@ -414,6 +440,44 @@ const steps = [
       equal(asked, 1, 'lookups after sharing');
     }
   ]),
+  ...['Edit Recipe', 'Edit Recipe, after a reload,', 'the fork page'].map((how) => [
+    `sections the app doesn't know: ${how} keeps them`,
+    [notesCake],
+    async (d) => {
+      if (how === 'the fork page') {
+        await d.page.goto(`${BASE}/fork/${link(notesCake)}`);
+        await titled(d, 'Notes Cake');
+        await titleBox(d).fill('New Cake');
+        await publishFork(d);
+      } else {
+        await edit(d, notesCake);
+        await titleBox(d).fill('New Cake');
+        if (how !== 'Edit Recipe') {
+          await until(async () => (await drafts(d))[0]?.title === 'New Cake', 'the draft saving');
+          await d.page.reload();
+          await titled(d, 'New Cake');
+        }
+        await publish(d);
+        await done(d);
+      }
+      equal(titles(d), ['New Cake'], 'recipes');
+      const plain = (text) => text.trim().replace(/\n+/g, '\n');
+      equal(plain(d.recipes[0].content), plain(NOTES_CONTENT), 'the recipe');
+    }
+  ]),
+  [
+    "forking another cook's recipe leaves out the sections the form can't show",
+    [published(bob, 'notes-cake', 'Notes Cake', 'notes-cake', NOTES_CONTENT)],
+    async (d) => {
+      await d.page.goto(`${BASE}/fork/${link(d.recipes[0])}`);
+      await titled(d, 'Notes Cake');
+      await publishFork(d);
+      const mine = d.recipes.find((e) => e.pubkey === alice.pubkey);
+      equal(stepsIn(mine), ['Stir.', 'Bake.'], 'steps');
+      for (const text of ['# Notes Cake', 'Storage', 'Two days.', 'First line.'])
+        if (mine.content.includes(text)) throw new Error(`"${text}" came along`);
+    }
+  ],
   [
     'not sent yet: the draft stays, then goes once it has been sent',
     [],
@@ -525,7 +589,7 @@ const steps = [
         tags: ['Vegan'],
         imageUrls: ['https://image.example/cake.jpg']
       };
-      await d.page.goto(`${BASE}/qa-blank`);
+      await goTo(d.page, `${BASE}/qa-blank`);
       await d.page.evaluate(
         (r) =>
           sessionStorage.setItem(
@@ -535,7 +599,7 @@ const steps = [
         recipe
       );
       const go = () => d.page.getByRole('button', { name: /publish/i }).first();
-      await d.page.goto(`${BASE}/souschef`);
+      await goTo(d.page, `${BASE}/souschef`);
       d.refusing = true;
       await go().click();
       await waiting(d);

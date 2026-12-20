@@ -1,7 +1,7 @@
 /**
  * Unit tests for GET /api/zappy/note-review/credit-status.
- * Strike and NIP-98 are mocked; the credit ledger runs for real on its
- * in-memory dev fallback so idempotent crediting is exercised end to end.
+ * Strike and NIP-98 are mocked; the credits are real, on
+ * SQLite, so one payment adding one credit is exercised end to end.
  */
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import {
@@ -9,6 +9,7 @@ import {
   getCreditBalance,
   __resetNoteReviewCreditsForTests
 } from '$lib/noteReviewCredits.server';
+import { createRateDatabase } from '../../../../../test/rateDatabase';
 import { GET } from './+server';
 
 const mocks = vi.hoisted(() => ({
@@ -24,13 +25,14 @@ vi.mock('$lib/strikeService.server', () => ({
 const PUBKEY = 'a'.repeat(64);
 const OTHER = 'b'.repeat(64);
 const INVOICE = 'rr-xyz';
+let db: ReturnType<typeof createRateDatabase>;
 
 function makeEvent(id: string | null) {
   const url = new URL(
     `https://zap.cooking/api/zappy/note-review/credit-status${id ? `?id=${id}` : ''}`
   );
   const request = new Request(url, { method: 'GET' });
-  return { request, url, platform: { env: {} } } as never;
+  return { request, url, platform: { env: { SCHEDULER_DB: db } } } as never;
 }
 
 async function call(id: string | null = INVOICE) {
@@ -40,6 +42,7 @@ async function call(id: string | null = INVOICE) {
 
 beforeEach(() => {
   __resetNoteReviewCreditsForTests();
+  db = createRateDatabase();
   mocks.verifyNip98.mockReset().mockResolvedValue({ ok: true, pubkey: PUBKEY });
   mocks.getReceiveRequestReceives.mockReset().mockResolvedValue([]);
 });
@@ -93,7 +96,7 @@ describe('credit-status endpoint', () => {
     // Second, third… polls of the same paid invoice.
     const second = await call();
     expect(second.data).toMatchObject({ ok: true, status: 'paid', balance: 1 });
-    expect(await getCreditBalance(undefined, PUBKEY)).toBe(1);
+    expect(await getCreditBalance(db, undefined, PUBKEY)).toBe(1);
   });
 
   it('a paid invoice past its display deadline still credits (payment won the race)', async () => {
@@ -108,6 +111,6 @@ describe('credit-status endpoint', () => {
     mocks.getReceiveRequestReceives.mockRejectedValue(new Error('down'));
     const { res } = await call();
     expect(res.status).toBe(503);
-    expect(await getCreditBalance(undefined, PUBKEY)).toBe(0);
+    expect(await getCreditBalance(db, undefined, PUBKEY)).toBe(0);
   });
 });

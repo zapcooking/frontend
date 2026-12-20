@@ -64,7 +64,7 @@ vi.mock('$lib/nostr', async () => {
 });
 // Also cleared when the account changes; not what these tests are about.
 vi.mock('$lib/groupCacheStorage', () => ({ groupCache: { clearAll: async () => {} } }));
-vi.mock('$lib/publishQueue', () => ({ publishQueue: { clearQueue: async () => {} } }));
+vi.mock('$lib/publishQueue', () => ({ publishQueue: { clearQueue: async () => {}, clearOthers: async () => 0 } }));
 vi.mock('$lib/offlineStorage', () => ({ offlineStorage: { clearAll: async () => {} } }));
 vi.mock('$lib/encryptionService', () => ({
   hasEncryptionSupport: () => !h.locked,
@@ -410,7 +410,42 @@ for (const kind of ['recipe', 'article'] as const) {
         await openPage(A);
         await rounds();
         expect(h.sent).toHaveLength(sent);
-        expect(storage.get(`zapcooking_deleted_drafts:${A}`)).toBe('[]');
+      });
+
+      it("a relay that missed it can't bring them back, however often the page is opened", async () => {
+        await openPage(A);
+        const id = k.write('Soup');
+        await later();
+        k.remove(id);
+        await later();
+        expect(onRelays(id)).toBe('');
+        // Only a relay with the old copy answers from now on.
+        h.sent = h.sent.filter((e) => e.text);
+        const sent = h.sent.length;
+        for (let i = 0; i < 2; i++) {
+          await openPage(A);
+          await rounds();
+          expect(k.titles()).toEqual([]);
+        }
+        // It's already deleted: the cook isn't asked to sign that again.
+        expect(h.sent).toHaveLength(sent);
+
+        // Another draft's deletion doesn't make it forget this one.
+        k.remove(k.write('Bread'));
+        await later();
+        h.sent = h.sent.filter((e) => e.text);
+        await openPage(A);
+        await rounds();
+        expect(k.titles()).toEqual([]);
+
+        // Written again on another device since: that's the one to show.
+        const last = h.sent.filter((e) => e.id === id).pop()!;
+        const text = last.text.replaceAll('Soup', 'Stew');
+        const created_at = Math.floor(Date.now() / 1000);
+        h.sent.push({ ...last, text, content: text, created_at } as never);
+        await openPage(A);
+        await rounds();
+        expect(k.titles()).toEqual(['Stew']);
       });
 
       it('are found and sent without a sync, once the session is restored', async () => {

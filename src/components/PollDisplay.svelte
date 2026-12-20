@@ -3,7 +3,8 @@
   import { ndk, userPublickey } from '$lib/nostr';
   import { NDKEvent } from '@nostr-dev-kit/ndk';
   import { addClientTagToEvent } from '$lib/nip89';
-  import { publishQueue } from '$lib/publishQueue';
+  import { publishQueue, unsentItems } from '$lib/publishQueue';
+  import { isWaiting, voteOptions, votePollId } from '$lib/unsentItems';
   import NoteContent from './NoteContent.svelte';
   import CustomAvatar from './CustomAvatar.svelte';
   import CustomName from './CustomName.svelte';
@@ -12,6 +13,7 @@
     parsePollFromEvent,
     isPollExpired,
     buildVoteTags,
+    withVote,
     type PollData,
     type PollResults
   } from '$lib/polls';
@@ -20,7 +22,8 @@
   export let event: NDKEvent;
 
   let pollData: PollData | null = null;
-  let results: PollResults = {
+  /** As the relays have them. */
+  let sentResults: PollResults = {
     counts: new Map(),
     totalVoters: 0,
     voters: new Set(),
@@ -47,6 +50,14 @@
     expandedOption = expandedOption === optionId ? null : optionId;
   }
 
+  // A vote still waiting to send counts here, and stops counting once the
+  // queue gives up on it or it's removed. One that stopped can be cast again.
+  $: unsentVotes = $unsentItems.filter((item) => votePollId(item) === event.id);
+  $: waitingVote = unsentVotes.find(isWaiting);
+  $: results =
+    waitingVote && $userPublickey
+      ? withVote(sentResults, $userPublickey, voteOptions(waitingVote))
+      : sentResults;
   $: expired = pollData ? isPollExpired(pollData.endsAt) : false;
   $: userVoted = $userPublickey ? results.voters.has($userPublickey) : false;
   $: displayResults = showResults || userVoted || expired || voted || !$userPublickey;
@@ -68,7 +79,7 @@
     if (pollData) {
       voteHandle = getVoteResults(event.id, pollData.pollType);
       unsubResults = voteHandle.results.subscribe((r) => {
-        results = r;
+        sentResults = r;
       });
     }
   });
@@ -109,11 +120,19 @@
       voteEvent.pubkey = $userPublickey;
       voteEvent.created_at = Math.floor(Date.now() / 1000);
 
-      const result = await publishQueue.publishWithRetry(voteEvent, 'all');
+      const result = await publishQueue.publishWithRetry(
+        voteEvent,
+        'all',
+        undefined,
+        unsentVotes.map((item) => item.id)
+      );
       if (!result.success && !result.queued) throw new Error(result.error);
 
-      voted = true;
-      voteHandle?.addLocalVote(voteEvent);
+      // Queued: unsentVotes has it.
+      if (result.success) {
+        voted = true;
+        voteHandle?.addLocalVote(voteEvent);
+      }
     } catch (err) {
       console.error('[PollDisplay] Failed to vote:', err);
       voteError = 'Failed to submit vote. Please try again.';
@@ -278,6 +297,10 @@
         {/if}
       {/each}
     </div>
+  {/if}
+
+  {#if waitingVote}
+    <p class="poll-waiting">Your vote is waiting to send</p>
   {/if}
 
   <!-- Error -->
@@ -667,6 +690,12 @@
   /* ═══════════════════════════════════════════
      ERROR
      ═══════════════════════════════════════════ */
+
+  .poll-waiting {
+    font-size: 0.75rem;
+    color: var(--color-text-secondary);
+    margin-top: 0.5rem;
+  }
 
   .poll-error {
     font-size: 0.75rem;

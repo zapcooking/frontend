@@ -42,7 +42,8 @@
 import { json, type RequestHandler } from '@sveltejs/kit';
 import { env } from '$env/dynamic/private';
 import { verifyNip98 } from '$lib/nip98.server';
-import { checkPerIpRateLimit } from '$lib/ipRateLimit.server';
+import { countRequest } from '$lib/rateCounter.server';
+import { CHEFFY_TRY_AGAIN_LINE } from '$lib/cheffy';
 import { createAiClient, safeErrorSummary } from '$lib/server/ai';
 import {
   CHEFFY_PHOTO_ASK_INSTRUCTION,
@@ -180,26 +181,19 @@ export const POST: RequestHandler = async ({ request, platform }) => {
       }
     }
 
-    // Per-pubkey rate limit, backed by the NOURISH_FLAGS KV namespace.
-    // The helper's `ip` param is just the string salted + hashed into
-    // the bucket key — a verified pubkey is a strictly better identity
-    // for it than an IP. checkPerIpRateLimit fails open silently when no
-    // KV is bound; be loud about it here so a missing binding shows up
-    // in logs instead of quietly unmetering the endpoint.
-    //
-    // This is the cost ceiling for the whole feature: 8/hour, 30/day per
-    // member, one vision call each.
-    const kv = platform?.env?.NOURISH_FLAGS;
-    if (!kv) {
-      console.warn('[Photo Ask] NOURISH_FLAGS KV not bound — photo-ask rate limiting is disabled');
-    }
-    const rl = await checkPerIpRateLimit(kv, {
+    // Counted per verified pubkey, a better identity than an IP address.
+    // It's stored as a hash, like an address would be. This is the cost
+    // ceiling for the whole feature: one vision call per counted request.
+    const refused = await countRequest(platform?.env?.SCHEDULER_DB, {
       ip: authPubkey,
       scope: 'photo-ask',
       perHour: PER_HOUR,
       perDay: PER_DAY
     });
-    if (rl.limited) {
+    if (refused === 'unavailable') {
+      return json({ ok: false, code: 'TRY_AGAIN', error: CHEFFY_TRY_AGAIN_LINE }, { status: 503 });
+    }
+    if (refused) {
       return json(
         {
           ok: false,
@@ -214,7 +208,7 @@ export const POST: RequestHandler = async ({ request, platform }) => {
           // would be a claim we can't source per-hit.
           error:
             "Cheffy needs a breather — you've hit the photo limit for now. Give it a little while and try again.",
-          retryAfter: rl.body.retryAfter
+          retryAfter: refused.retryAfter
         },
         { status: 429 }
       );

@@ -221,7 +221,6 @@ function spies(overrides: Partial<SubmitDeps<{ success: boolean }>> = {}) {
       return { ok: true, id: 'x', publishAt: NOW + 600, relayMode: 'all', relays: [], status: 'pending', alreadyScheduled: false };
     },
     mine: () => void calls.push('mine'),
-    beforePublish: () => void calls.push('beforePublish'),
     publish: async (event) => {
       calls.push('publish');
       seen.publishCreatedAt = event.created_at;
@@ -281,11 +280,11 @@ describe('submitComposedNote', () => {
     expect(calls).toEqual(['mine']);
   });
 
-  it('not scheduled, no proof of work: the ordinary publish, after beforePublish', async () => {
+  it('not scheduled, no proof of work: the ordinary publish', async () => {
     const { calls, deps } = spies();
     const result = await submitComposedNote({ event: draft(), scheduledAt: null, powBits: null, relayMode: 'all' }, deps);
     expect(result).toEqual({ route: 'publish', result: { success: true } });
-    expect(calls).toEqual(['beforePublish', 'publish']);
+    expect(calls).toEqual(['publish']);
   });
 });
 
@@ -300,7 +299,7 @@ describe('clearing the schedule returns the composer to an ordinary publish', ()
     const { calls, seen, deps } = spies();
     const result = await submitComposedNote({ event, scheduledAt, powBits: null, relayMode: 'all' }, deps);
     expect(result.route).toBe('publish');
-    expect(calls).toEqual(['beforePublish', 'publish']);
+    expect(calls).toEqual(['publish']);
     expect(seen.publishCreatedAt).toBeUndefined();
     expect(seen.publishSig).toBeUndefined();
   });
@@ -453,7 +452,7 @@ describe('rescheduling a post that is still scheduled', () => {
       deps
     );
     expect(result.route).toBe('publish');
-    expect(calls).toEqual(['beforePublish', 'publish']);
+    expect(calls).toEqual(['publish']);
   });
 
   it('scheduleComposedNote sends replaces and the original relays', async () => {

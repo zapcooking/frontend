@@ -7,6 +7,7 @@
 // No money moves: the wallet (NWC), the relays and the payment endpoints are all pretend. The
 // app's own code connects to the wallet, asks it to pay and waits for the "server".
 import { finalizeEvent, generateSecretKey, getPublicKey, nip04 } from 'nostr-tools';
+import { goTo } from '../lib/goTo.mjs';
 
 const playwright = await import(process.env.PLAYWRIGHT_MODULE || 'playwright');
 const BASE = process.env.QA_URL || 'http://127.0.0.1:4173';
@@ -157,8 +158,9 @@ async function step(name, { wallet = 'pays', size = [1280, 900], slowFirst = fal
   await context.close();
 }
 
+const go = (page, path) => goTo(page, `${BASE}${path}`);
 const open = async (page, plan, method = 'Bitcoin Lightning', query = '') => {
-  await page.goto(`${BASE}/membership/${plan}-checkout${query}`);
+  await go(page, `/membership/${plan}-checkout${query}`);
   await page.getByText(`${SATS.toLocaleString()} sats`).waitFor();
   await page.getByText(method, { exact: true }).click();
 };
@@ -226,7 +228,7 @@ await step(
     await pendingNotice(page).waitFor();
     ensure(await page.locator('.checkout-button').isDisabled(), 'on after a reload');
     for (const plan of ['pro-kitchen', 'genesis']) {
-      await page.goto(`${BASE}/membership/${plan}-checkout`);
+      await go(page, `/membership/${plan}-checkout`);
       await pendingNotice(page).waitFor();
       ensure(await page.locator('.checkout-button').isDisabled(), `on for ${plan}`);
     }

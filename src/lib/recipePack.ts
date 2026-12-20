@@ -12,6 +12,7 @@ import { parseCoordinate } from './coordinate';
 import { NDKEvent, type NDKKind } from '@nostr-dev-kit/ndk';
 import { nip19 } from 'nostr-tools';
 import { ndk, userPublickey } from '$lib/nostr';
+import { deletedPack } from '$lib/unsentItems';
 import { addClientTagToEvent } from '$lib/nip89';
 import { RECIPE_TAG_PREFIX_NEW } from '$lib/consts';
 import { offlineStorage } from '$lib/offlineStorage';
@@ -276,8 +277,15 @@ export async function publishPackDeletion(
   // Use the resilient queue + 'all' mode so the deletion lands on
   // the standard pool, same write surface as the original pack
   // publish.
-  const { publishQueue } = await import('$lib/publishQueue');
-  const result = await publishQueue.publishWithRetry(deletion, 'all');
+  const { publishQueue, unsentItems } = await import('$lib/publishQueue');
+  // An earlier try that never got through: this one takes its place.
+  const earlier = get(unsentItems).filter((item) => deletedPack(item) === deletion.tags[1][1]);
+  const result = await publishQueue.publishWithRetry(
+    deletion,
+    'all',
+    undefined,
+    earlier.map((item) => item.id)
+  );
   if (!result.success && !result.queued) {
     throw new Error(result.error || 'Failed to publish deletion request.');
   }
