@@ -53,12 +53,13 @@ export interface OrgListsDeps {
 }
 
 let memo: Entry | null = null;
-let inflight: Promise<Entry | null> | null = null;
+/** The background refresh. Nobody waits for it, so a visitor who leaves can't hold up another. */
+let refreshing: Promise<Entry | null> | null = null;
 
 /** Tests only. */
 export function __resetOrgListsMemo(): void {
 	memo = null;
-	inflight = null;
+	refreshing = null;
 }
 
 export async function fetchOrgListsFromRelays(
@@ -127,25 +128,19 @@ async function writeCache(cache: CacheLike | null, entry: Entry): Promise<void> 
 	}
 }
 
-function refresh(last: Entry | null, deps: OrgListsDeps): Promise<Entry | null> {
-	if (inflight) return inflight;
+async function refresh(last: Entry | null, deps: OrgListsDeps): Promise<Entry | null> {
 	const clock = deps.clock ?? Date.now;
 	const fetchLists = deps.fetchLists ?? (() => fetchOrgListsFromRelays());
-	inflight = (async () => {
-		let next: Partial<Record<OrgModerationListName, NostrEvent>> = {};
-		try {
-			next = await fetchLists();
-		} catch (err) {
-			console.warn('[reads] org lists fetch failed:', err);
-		}
-		const entry: Entry = { v: 1, storedAt: clock(), lists: mergeOrgLists(last?.lists ?? {}, next) };
-		memo = entry;
-		await writeCache(deps.cache ?? null, entry);
-		return entry;
-	})().finally(() => {
-		inflight = null;
-	});
-	return inflight;
+	let next: Partial<Record<OrgModerationListName, NostrEvent>> = {};
+	try {
+		next = await fetchLists();
+	} catch (err) {
+		console.warn('[reads] org lists fetch failed:', err);
+	}
+	const entry: Entry = { v: 1, storedAt: clock(), lists: mergeOrgLists(last?.lists ?? {}, next) };
+	memo = entry;
+	await writeCache(deps.cache ?? null, entry);
+	return entry;
 }
 
 /**
@@ -167,8 +162,10 @@ export async function getOrgModeration(deps: OrgListsDeps = {}): Promise<OrgMode
 		return toModeration(entry);
 	}
 	if (entry) {
-		const p = refresh(entry, deps);
-		if (deps.waitUntil) deps.waitUntil(p);
+		refreshing ??= refresh(entry, deps).finally(() => {
+			refreshing = null;
+		});
+		if (deps.waitUntil) deps.waitUntil(refreshing);
 		return toModeration(entry);
 	}
 	return toModeration(await refresh(null, deps));

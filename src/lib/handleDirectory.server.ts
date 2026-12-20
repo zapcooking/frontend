@@ -33,34 +33,28 @@ const PUBKEY_RE = /^[0-9a-f]{64}$/;
 export type Lookup = { ok: true; value: string | null } | { ok: false };
 
 const cache = new Map<string, { value: string | null; until: number }>();
-const inFlight = new Map<string, Promise<Lookup>>();
 
 function remembered(key: string): Lookup | undefined {
   const hit = cache.get(key);
   return hit && Date.now() < hit.until ? { ok: true, value: hit.value } : undefined;
 }
 
-/** Ask Pantry once per key at a time, and remember answers but never failures. */
-function cached(key: string, ask: () => Promise<string | null>): Promise<Lookup> {
+/**
+ * Remembers answers, never failures. Each visitor asks for themselves: on Cloudflare, a
+ * lookup stops when the visitor who started it leaves, and anyone sharing it would fail.
+ */
+async function cached(key: string, ask: () => Promise<string | null>): Promise<Lookup> {
   const known = remembered(key);
-  if (known) return Promise.resolve(known);
-
-  let pending = inFlight.get(key);
-  if (!pending) {
-    pending = ask()
-      .then((value): Lookup => {
-        if (cache.size >= MAX_CACHED) cache.delete(cache.keys().next().value as string);
-        cache.set(key, { value, until: Date.now() + (value ? FOUND_TTL_MS : NONE_TTL_MS) });
-        return { ok: true, value };
-      })
-      .catch((e): Lookup => {
-        console.error('[NIP-05] Pantry lookup failed:', e instanceof Error ? e.message : e);
-        return { ok: false };
-      })
-      .finally(() => inFlight.delete(key));
-    inFlight.set(key, pending);
+  if (known) return known;
+  try {
+    const value = await ask();
+    if (cache.size >= MAX_CACHED) cache.delete(cache.keys().next().value as string);
+    cache.set(key, { value, until: Date.now() + (value ? FOUND_TTL_MS : NONE_TTL_MS) });
+    return { ok: true, value };
+  } catch (e) {
+    console.error('[NIP-05] Pantry lookup failed:', e instanceof Error ? e.message : e);
+    return { ok: false };
   }
-  return pending;
 }
 
 /** The account that has this zap.cooking name. Built-in names win. */
@@ -115,5 +109,4 @@ export async function lookupName(pubkey: string, apiSecret: string | undefined):
 /** Tests only. */
 export function resetHandleDirectoryForTests(): void {
   cache.clear();
-  inFlight.clear();
 }

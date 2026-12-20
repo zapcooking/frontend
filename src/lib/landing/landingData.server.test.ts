@@ -393,6 +393,23 @@ describe('last good data', () => {
 		expect((await get()).fresh).toEqual(good.fresh);
 	});
 
+	it('first load: works for the next visitor when the first one leaves', async () => {
+		// Cloudflare drops a visitor's work when they leave: it never finishes or fails.
+		const clock = () => 1_000_000;
+		void getLandingData({ clock, build: () => new Promise(() => {}) });
+		const d = await getLandingData({ clock, build: async () => ({ ...emptyLandingData(5), fresh: good.fresh }) });
+		expect(d.fresh).toEqual(good.fresh);
+	});
+
+	it('refreshes once in the background, however many visitors come', async () => {
+		let clock = 1_000_000;
+		const build = vi.fn(async () => ({ ...emptyLandingData(5), fresh: good.fresh }));
+		await getLandingData({ build, clock: () => clock });
+		clock += FRESH_FOR_MS + 1;
+		await Promise.all([1, 2, 3].map(() => getLandingData({ build, clock: () => clock })));
+		expect(build).toHaveBeenCalledTimes(2);
+	});
+
 	it('never stores an empty build; with nothing stored it returns empty sections', async () => {
 		const cache = memCache();
 		const d = await getLandingData({ cache, build: async () => emptyLandingData(1), clock: () => 1 });
