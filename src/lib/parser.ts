@@ -363,6 +363,8 @@ interface MarkdownTemplate {
   ingredients: string[];
   directions: string[];
   additionalMarkdown?: string;
+  /** What the app has no field for. See OtherSection. */
+  otherSections?: OtherSection[];
 }
 
 const SECTION_NAMES = [
@@ -373,6 +375,18 @@ const SECTION_NAMES = [
   'Additional Resources'
 ] as const;
 type SectionName = (typeof SECTION_NAMES)[number];
+
+/**
+ * A part of a recipe the edit forms have no field for, such as `## Notes` or a line
+ * before the first heading. It's kept as written, to go back where it was.
+ */
+export interface OtherSection {
+  /** The section it comes after, or '' at the start of the recipe. */
+  after: SectionName | '';
+  text: string;
+  /** Lines inside that section, such as "Total time" in Details, not a part after it. */
+  inside?: true;
+}
 
 /**
  * A recipe's text with its sections at `## `, the start of a line. A section ends only
@@ -401,13 +415,15 @@ interface RecipeSection {
   name?: SectionName;
   /** The heading is just that name. */
   plain: boolean;
+  /** All of it, as written. */
+  text: string;
 }
 
 function splitSections(markdown: string): RecipeSection[] {
   const sections = withSectionHeadings(markdown)
     .split(/^(?=## )/m)
     .map((part): RecipeSection => {
-      if (!part.startsWith('## ')) return { heading: '', body: part, plain: false };
+      if (!part.startsWith('## ')) return { heading: '', body: part, plain: false, text: part };
       const end = part.indexOf('\n');
       const heading = (end < 0 ? part : part.slice(0, end)).slice(3).trim();
       // Cheffy's prompt template spells one heading `## Chef's notes (optional)`, and
@@ -420,7 +436,8 @@ function splitSections(markdown: string): RecipeSection[] {
         heading,
         body: end < 0 ? '' : part.slice(end + 1),
         name,
-        plain: title === name?.toLowerCase()
+        plain: title === name?.toLowerCase(),
+        text: part
       };
     });
 
@@ -445,6 +462,7 @@ function splitSections(markdown: string): RecipeSection[] {
  * short lines in the two lists, each as its own item, and every section with a known
  * name. Repeated ones are joined, with a longer heading kept as a smaller one. Use it
  * when the result is published again. Without it, only the first plain one is read.
+ * It also returns the sections the app doesn't know, for createMarkdown to put back.
  */
 export function parseMarkdownForEditing(
   markdown: string,
@@ -476,10 +494,12 @@ export function parseMarkdownForEditing(
 
   // Extract Details
   const details = read('Details');
+  const timesAndServings: (RegExpMatchArray | null)[] = [];
   if (details) {
     const prepMatch = details.match(/⏲️ Prep time[:\s]+([^\n]+)/i);
     const cookMatch = details.match(/🍳 Cook time[:\s]+([^\n]+)/i);
     const servingsMatch = details.match(/🍽️ Servings[:\s]+([^\n]+)/i);
+    timesAndServings.push(prepMatch, cookMatch, servingsMatch);
     if (prepMatch) template.information.prepTime = prepMatch[1].trim();
     if (cookMatch) template.information.cookTime = cookMatch[1].trim();
     if (servingsMatch) template.information.servings = servingsMatch[1].trim();
@@ -526,6 +546,23 @@ export function parseMarkdownForEditing(
 
   // Extract Additional Resources
   template.additionalMarkdown = read('Additional Resources');
+
+  if (keepEveryLine) {
+    const others: OtherSection[] = [];
+    const detailLines = timesAndServings
+      .reduce((rest, match) => (match ? rest.replace(match[0], () => '') : rest), details ?? '')
+      .split('\n')
+      .filter((line) => !/^\s*[-*]\s*$/.test(line))
+      .join('\n')
+      .trim();
+    if (detailLines) others.push({ after: 'Details', text: detailLines, inside: true });
+    let after: OtherSection['after'] = '';
+    for (const { name, text } of sections) {
+      if (name) after = name;
+      else if (text.trim()) others.push({ after, text: text.trim() });
+    }
+    if (others.length > 0) template.otherSections = others;
+  }
 
   return template;
 }
@@ -637,8 +674,20 @@ export function createMarkdown(
   servings: string,
   ingredients: string,
   directions: string,
-  additionalMarkdown: string
+  additionalMarkdown: string,
+  otherSections: OtherSection[] = []
 ) {
+  const othersAfter = (name: OtherSection['after']) =>
+    otherSections
+      .filter(({ after, inside }) => after === name && !inside)
+      .map(({ text }) => `\n${text}\n`)
+      .join('');
+
+  const detailLines = otherSections
+    .filter(({ after, inside }) => after === 'Details' && inside)
+    .map(({ text }) => `${text}\n`)
+    .join('');
+
   // A smaller heading among the items goes back as a heading, not as an item.
   ingredients = ingredients.replace(/^- (?=#{3,6} )/gm, '');
   let step = 0;
@@ -646,7 +695,7 @@ export function createMarkdown(
     heading ? heading : `${++step}. `
   );
 
-  let template: string = ``;
+  let template: string = othersAfter('');
 
   if (chefsnotes !== '') {
     template += `
@@ -655,8 +704,9 @@ export function createMarkdown(
 ${chefsnotes}
 `;
   }
+  template += othersAfter("Chef's notes");
 
-  if (preptime !== '' || cooktime !== '' || servings !== '') {
+  if (preptime !== '' || cooktime !== '' || servings !== '' || detailLines) {
     template += `
 ## Details
 
@@ -671,11 +721,15 @@ ${chefsnotes}
 `;
     }
 
+    // Where nearly every recipe has its total time.
+    template += detailLines;
+
     if (servings !== '') {
       template += `- 🍽️ Servings: ${servings}
 `;
     }
   }
+  template += othersAfter('Details');
 
   if (ingredients.length > 1) {
     template += `
@@ -684,6 +738,7 @@ ${chefsnotes}
 `;
     template += ingredients;
   }
+  template += othersAfter('Ingredients');
 
   if (directions.length > 1) {
     template += `
@@ -693,6 +748,7 @@ ${chefsnotes}
 `;
     template += directions;
   }
+  template += othersAfter('Directions');
 
   if (additionalMarkdown !== '') {
     template += `
@@ -703,6 +759,7 @@ ${additionalMarkdown}
 
 `;
   }
+  template += othersAfter('Additional Resources');
 
   return template;
 }

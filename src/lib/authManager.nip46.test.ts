@@ -21,7 +21,7 @@ vi.mock('$app/environment', () => ({ browser: true }));
 // against this file's stub `window` (no addEventListener) and fails the run
 // with an unhandled error. Stub them like authManager.sync.test.ts does.
 vi.mock('$lib/groupCacheStorage', () => ({ groupCache: { clearAll: vi.fn() } }));
-vi.mock('$lib/publishQueue', () => ({ publishQueue: { clearQueue: vi.fn() } }));
+vi.mock('$lib/publishQueue', () => ({ publishQueue: { clearQueue: vi.fn(), clearOthers: vi.fn() } }));
 vi.mock('$lib/offlineStorage', () => ({ offlineStorage: { clearAll: vi.fn() } }));
 
 vi.mock('@nostr-dev-kit/ndk', () => {

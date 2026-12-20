@@ -8,7 +8,7 @@
  * Polled by the modal every few seconds while the payer sits on the
  * invoice (D3: polling, mirroring the genesis flow — no new webhook).
  * On the first observed COMPLETED receive, increments the pubkey's
- * credit balance exactly once (idempotency mark on the invoice id —
+ * credit balance exactly once (the credit's row id is the invoice id —
  * refresh spam can't double-credit).
  *
  * Returns: { ok: true, status: 'paid' | 'pending' | 'expired', balance }
@@ -38,6 +38,7 @@ export const GET: RequestHandler = async ({ request, url, platform }) => {
     }
 
     const kv = platform?.env?.GATED_CONTENT;
+    const db = platform?.env?.SCHEDULER_DB;
     const metadata = await getCreditInvoice(kv, invoiceId);
     if (!metadata) {
       // Unknown or TTL'd-out invoice — the client treats expired as
@@ -45,7 +46,7 @@ export const GET: RequestHandler = async ({ request, url, platform }) => {
       return json({
         ok: true,
         status: 'expired',
-        balance: await getCreditBalance(kv, authPubkey)
+        balance: await getCreditBalance(db, kv, authPubkey)
       });
     }
     if (metadata.pubkey !== authPubkey.toLowerCase()) {
@@ -67,7 +68,7 @@ export const GET: RequestHandler = async ({ request, url, platform }) => {
 
     const paid = receives.some((r) => r?.state === 'COMPLETED');
     if (paid) {
-      const { balance } = await creditInvoicePaid(kv, invoiceId, authPubkey);
+      const { balance } = await creditInvoicePaid(db, kv, invoiceId, authPubkey);
       return json({ ok: true, status: 'paid', balance });
     }
 
@@ -75,7 +76,7 @@ export const GET: RequestHandler = async ({ request, url, platform }) => {
     return json({
       ok: true,
       status,
-      balance: await getCreditBalance(kv, authPubkey)
+      balance: await getCreditBalance(db, kv, authPubkey)
     });
   } catch (error: unknown) {
     console.error('[NR Credit Status] Error:', error);

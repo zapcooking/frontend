@@ -31,6 +31,7 @@ import {
   type FeatureCase,
   type ProviderMode
 } from './eval/featureCases';
+import { createRateDatabase } from '../../../test/rateDatabase';
 import { featureEnvKey } from './config';
 
 const mocks = vi.hoisted(() => ({
@@ -170,7 +171,7 @@ for (const c of FEATURE_CASES) describe(c.id, () => {
     it('non-member: refused, provider never called', async () => {
       mocks.hasActiveMembership.mockResolvedValue(false);
       mocks.checkMembership.mockResolvedValue({ state: 'inactive', found: false, reason: 'not-found' });
-      const { res } = await run(c, 'success');
+      const { res } = await run(c, 'success', memberEnv({ SCHEDULER_DB: createRateDatabase() }));
       expect(res.status).toBe(403);
       expect(providerCalls()).toBe(0);
     });

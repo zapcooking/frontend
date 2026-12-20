@@ -9,6 +9,7 @@ import {
   __resetNoteReviewCreditsForTests,
   CREDIT_INVOICE_EXPIRY_SECONDS
 } from '$lib/noteReviewCredits.server';
+import { createRateDatabase } from '../../../../../test/rateDatabase';
 import { POST } from './+server';
 
 const mocks = vi.hoisted(() => ({
@@ -36,7 +37,7 @@ function makeEvent() {
   // fallback, so stored metadata is observable via getCreditInvoice.
   return {
     request,
-    platform: { env: { MEMBERSHIP_ENABLED: 'true', NOURISH_FLAGS: { kv: true } } }
+    platform: { env: { MEMBERSHIP_ENABLED: 'true', NOURISH_FLAGS: { kv: true }, SCHEDULER_DB: createRateDatabase() } }
   } as never;
 }
 
@@ -99,7 +100,7 @@ describe('credit-invoice endpoint', () => {
     });
     const res = await POST({
       request,
-      platform: { env: { MEMBERSHIP_ENABLED: 'true' } }
+      platform: { env: { MEMBERSHIP_ENABLED: 'true', SCHEDULER_DB: createRateDatabase() } }
     } as never);
     expect(res.status).toBe(200);
     const warned = warnSpy.mock.calls.some((c: unknown[]) =>
@@ -114,6 +115,21 @@ describe('credit-invoice endpoint', () => {
     const { res } = await call();
     expect(res.status).toBe(503);
     expect(mocks.createInvoice).not.toHaveBeenCalled();
+  });
+
+  it('never sells a credit it could not add: no database, no invoice', async () => {
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const request = new Request('https://zap.cooking/api/zappy/note-review/credit-invoice', {
+      method: 'POST',
+      body: '{}'
+    });
+    const res = await POST({
+      request,
+      platform: { env: { MEMBERSHIP_ENABLED: 'true', NOURISH_FLAGS: { kv: true } } }
+    } as never);
+    expect(res.status).toBe(500);
+    expect(mocks.createInvoice).not.toHaveBeenCalled();
+    error.mockRestore();
   });
 
   it('401s on NIP-98 failure without touching Strike', async () => {

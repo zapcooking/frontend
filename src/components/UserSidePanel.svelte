@@ -22,6 +22,7 @@
   import CustomAvatar from './CustomAvatar.svelte';
   import { theme } from '$lib/themeStore';
   import { userPublickey, userProfilePictureOverride } from '$lib/nostr';
+  import { okToSignOut } from '$lib/signOutWarning';
   import { getAuthManager } from '$lib/authManager';
   import { profileFor, authorLabel } from '$lib/profileStore';
   import NameLabel from './NameLabel.svelte';
@@ -111,6 +112,7 @@
   }
 
   async function logout() {
+    if (!(await okToSignOut())) return;
     const authManager = getAuthManager();
     if (authManager) {
       await authManager.logout();

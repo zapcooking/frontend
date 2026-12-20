@@ -150,7 +150,7 @@ export function clearStartSectionCookie(): void {
  * cache (IndexedDB). Modules are imported dynamically to keep this off
  * AuthManager's static import graph.
  */
-async function clearAccountDatabases(): Promise<void> {
+async function clearAccountDatabases(newAccount?: string): Promise<void> {
   // Cached group messages (zapcooking-groups).
   try {
     const { groupCache } = await import('$lib/groupCacheStorage');
@@ -161,10 +161,21 @@ async function clearAccountDatabases(): Promise<void> {
 
   // Queued outgoing events (zapcooking-publish-queue). These are the
   // logged-out account's unsent posts — they cannot be published by a
-  // different session, so they go with the account.
+  // different session, so they go with the account. After a change of account
+  // the new one may already have posted, so theirs stay, and they are told:
+  // unlike signing out, there was no chance to warn anyone first.
   try {
     const { publishQueue } = await import('$lib/publishQueue');
-    await publishQueue.clearQueue();
+    if (newAccount) {
+      const lost = await publishQueue.clearOthers(newAccount);
+      if (lost > 0) {
+        const { showToast } = await import('$lib/toast');
+        const { accountChangedCopy } = await import('$lib/unsentItems');
+        showToast('info', accountChangedCopy(lost), 12000);
+      }
+    } else {
+      await publishQueue.clearQueue();
+    }
   } catch (e) {
     console.warn('[SessionCleanup] Failed to clear publish queue:', e);
   }
@@ -241,6 +252,6 @@ export function clearAccountDataForUserChange(pubkey: string): boolean {
   clearAccountLocalStorage();
   clearStartSectionCookie();
   rememberLastUser(pubkey);
-  void clearAccountDatabases();
+  void clearAccountDatabases(pubkey);
   return true;
 }

@@ -16,6 +16,7 @@
  */
 
 import { browser } from '$app/environment';
+import { writable } from 'svelte/store';
 import {
   RP_ID,
   isCeremonyCancelled,
@@ -54,7 +55,7 @@ export const PASSKEY_SIGNUP_ENABLED = true;
 /** '1' = user opted in (R1 default-ON at enrollment); '0' = explicitly off.
  * ABSENT = off — pre-Phase-2 enrollments must never surprise-upload. */
 export const SYNC_ENABLED_KEY = 'nostrcooking_vault_sync_enabled';
-/** Set when an upload failed; retried on the next unlock ceremony. */
+/** Set until an upload is stored; retried on the next unlock ceremony. */
 export const SYNC_PENDING_KEY = 'nostrcooking_vault_sync_pending';
 
 export class PasskeySyncError extends Error {}
@@ -123,10 +124,14 @@ export function isUploadPending(): boolean {
   return browser && localStorage.getItem(SYNC_PENDING_KEY) === '1';
 }
 
+/** The same flag for Settings, which fills it in: an upload can finish after the page has drawn. */
+export const uploadPending = writable(false);
+
 export function setUploadPending(pending: boolean): void {
   if (!browser) return;
   if (pending) localStorage.setItem(SYNC_PENDING_KEY, '1');
   else localStorage.removeItem(SYNC_PENDING_KEY);
+  uploadPending.set(pending);
 }
 
 /** The record's syncable entry (has SPKI). Pre-Phase-2 records return null. */
@@ -181,7 +186,7 @@ export async function fetchChallengeSafe(): Promise<string | null> {
 /**
  * Upload the vault record. The assertion must be over a server challenge
  * from the SAME ceremony budget (enrollment verify-get or an unlock).
- * Returns true on success; false marks the upload pending for retry.
+ * Returns true on success; false leaves the upload pending for retry.
  *
  * The SPKI submitted MUST belong to the ASSERTING credential: the server
  * keys the blob by sha256(assertion.credentialId) and TOFU-verifies the
@@ -202,6 +207,8 @@ export async function uploadVault(
         (k.alg === -7 || k.alg === -257)
     ) ?? null;
   if (!entry) return false;
+  // Pending until the server says it's stored, so Settings never claims it early.
+  setUploadPending(true);
   try {
     const res = await fetch('/api/vault-sync', {
       method: 'PUT',
@@ -214,10 +221,7 @@ export async function uploadVault(
         assertion
       })
     });
-    if (!res.ok) {
-      setUploadPending(true);
-      return false;
-    }
+    if (!res.ok) return false;
     setUploadPending(false);
     // An upload that REPLACED an unconfirmed entry's key stays unconfirmed
     // server-side: keep the flag so the next unlock's refresh confirms it.
@@ -226,7 +230,6 @@ export async function uploadVault(
     markRefreshed();
     return true;
   } catch {
-    setUploadPending(true);
     return false;
   }
 }
@@ -249,6 +252,8 @@ export async function uploadVaultWithRegistration(
         (k.alg === -7 || k.alg === -257)
     ) ?? null;
   if (!entry) return false;
+  // Pending until the server says it's stored, so Settings never claims it early.
+  setUploadPending(true);
   try {
     const res = await fetch('/api/vault-sync', {
       method: 'PUT',
@@ -261,15 +266,11 @@ export async function uploadVaultWithRegistration(
         registration
       })
     });
-    if (!res.ok) {
-      setUploadPending(true);
-      return false;
-    }
+    if (!res.ok) return false;
     setUploadPending(false);
     setServerCopyUnconfirmed(true);
     return true;
   } catch {
-    setUploadPending(true);
     return false;
   }
 }

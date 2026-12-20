@@ -17,17 +17,18 @@ import {
   NOT_FOOD_PREFIX
 } from '$lib/cheffyPrompt.server';
 import { QUESTION_MAX_CHARS } from '$lib/photoAsk';
+import { CHEFFY_TRY_AGAIN_LINE } from '$lib/cheffy';
 import { POST } from './+server';
 
 const mocks = vi.hoisted(() => ({
   verifyNip98: vi.fn(),
   hasActiveMembership: vi.fn(),
-  checkPerIpRateLimit: vi.fn()
+  countRequest: vi.fn()
 }));
 
 vi.mock('$lib/nip98.server', () => ({ verifyNip98: mocks.verifyNip98 }));
 vi.mock('$lib/membershipApi.server', () => ({ hasActiveMembership: mocks.hasActiveMembership }));
-vi.mock('$lib/ipRateLimit.server', () => ({ checkPerIpRateLimit: mocks.checkPerIpRateLimit }));
+vi.mock('$lib/rateCounter.server', () => ({ countRequest: mocks.countRequest }));
 
 const PUBKEY = 'a'.repeat(64);
 const ENDPOINT = 'https://zap.cooking/api/zappy/ask-photo';
@@ -62,7 +63,7 @@ function makeEvent(body: unknown, opts: EventOpts = {}) {
           OPENAI_API_KEY: 'test-key',
           MEMBERSHIP_ENABLED: 'true',
           RELAY_API_SECRET: 'secret',
-          NOURISH_FLAGS: { kv: true }
+          SCHEDULER_DB: { db: true }
         });
   return { request, url, platform: { env } } as any;
 }
@@ -81,7 +82,7 @@ beforeEach(() => {
   vi.stubGlobal('fetch', fetchMock);
   mocks.verifyNip98.mockReset().mockResolvedValue({ ok: true, pubkey: PUBKEY });
   mocks.hasActiveMembership.mockReset().mockResolvedValue(true);
-  mocks.checkPerIpRateLimit.mockReset().mockResolvedValue({ limited: false, ipHash: 'h' });
+  mocks.countRequest.mockReset().mockResolvedValue(null);
   fetchMock.mockReset().mockResolvedValue(openaiOk('That is a bowl of ribollita.'));
 });
 
@@ -129,7 +130,7 @@ describe('auth', () => {
     // not, or one public npub buys anyone free vision calls.
     await call({ image: IMAGE, pubkey: 'f'.repeat(64) });
     expect(mocks.hasActiveMembership).toHaveBeenCalledWith(PUBKEY, 'secret');
-    expect(mocks.checkPerIpRateLimit.mock.calls[0][1].ip).toBe(PUBKEY);
+    expect(mocks.countRequest.mock.calls[0][1].ip).toBe(PUBKEY);
   });
 });
 
@@ -172,10 +173,7 @@ describe('membership gate', () => {
 
 describe('rate limit', () => {
   it('429s with RATE_LIMITED and spends no OpenAI call', async () => {
-    mocks.checkPerIpRateLimit.mockResolvedValue({
-      limited: true,
-      body: { retryAfter: 900 }
-    });
+    mocks.countRequest.mockResolvedValue({ retryAfter: 900 });
     const { res, data } = await call({ image: IMAGE });
     expect(res.status).toBe(429);
     expect(data.code).toBe('RATE_LIMITED');
@@ -183,9 +181,18 @@ describe('rate limit', () => {
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
+  it('503s without calling OpenAI when the request cannot be counted', async () => {
+    mocks.countRequest.mockResolvedValue('unavailable');
+    const { res, data } = await call({ image: IMAGE });
+    expect(res.status).toBe(503);
+    expect(data).toEqual({ ok: false, code: 'TRY_AGAIN', error: CHEFFY_TRY_AGAIN_LINE });
+    expect(mocks.countRequest.mock.calls[0][0]).toEqual({ db: true });
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
   it('is scoped and capped per member — the feature cost ceiling', async () => {
     await call({ image: IMAGE });
-    const opts = mocks.checkPerIpRateLimit.mock.calls[0][1];
+    const opts = mocks.countRequest.mock.calls[0][1];
     expect(opts.scope).toBe('photo-ask');
     expect(opts.perHour).toBe(8);
     expect(opts.perDay).toBe(30);
@@ -194,7 +201,7 @@ describe('rate limit', () => {
   it('runs AFTER the membership gate, so a 403 spends no quota', async () => {
     mocks.hasActiveMembership.mockResolvedValue(false);
     await call({ image: IMAGE });
-    expect(mocks.checkPerIpRateLimit).not.toHaveBeenCalled();
+    expect(mocks.countRequest).not.toHaveBeenCalled();
   });
 });
 
