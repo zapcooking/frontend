@@ -40,6 +40,32 @@ Use the first `a` tag starting `30023:` and ignore the others (diVine uses `a` f
 other clips). Fetch it, and show **View recipe** only if it's a recipe Zap Cooking shows. If it isn't
 found, show no button and no error, and look again the next time the clip is in view.
 
+## Deleting
+
+One kind **5** event, signed by the creator. Only the creator of a clip is offered this.
+
+| Field        | Value                                                                     |
+| ------------ | ------------------------------------------------------------------------- |
+| `content`    | empty                                                                     |
+| `created_at` | now, or the date of the newest version named that's up to 5 minutes ahead |
+| `a`          | `34236:<pubkey>:<d>` for each clip named. None for kind 22                |
+| `e`          | the id of every version found                                             |
+| `k`          | each kind named, once                                                     |
+
+- **Name the copies too.** First look for the creator's other posts of the same video (same `x` or
+  video URL), kind 22 or 34236, or one of them takes the deleted clip's place. Look for 4 seconds at
+  most, then go on with what was found. Never name another creator's post.
+- **What counts as the same video:** the same URL, or the same `x` if it's a real SHA-256 (64 hex
+  characters, not all the same, not the hash of an empty file). Take both only from the video's own
+  `imeta`. Two clips sharing a logo, or both with a blank `x`, are different videos.
+- **Send it to** every relay under Reading, and to up to three others the clip was seen on or its link names. It's deleted when one
+  of the three relays we publish to confirms it. If none does, look for the event id on them, then say
+  it isn't confirmed and leave the clip where it is. Trying again sends the same signed event. Don't
+  put it in a queue and call it deleted.
+- **A saved draft with the same `d`** would bring the Bite back. Discard it if it still matches what was
+  signed. If it was changed, give it a new `d` and drop the signed event.
+- The video and poster files stay on their server. Say so before deleting.
+
 ## Reading
 
 Kinds **22** and **34236**.
@@ -85,13 +111,17 @@ A clip that doesn't belong here still opens by its link, behind its content warn
 1. Check signatures first.
 2. Keep the newest version per `kind:pubkey:d`, and apply the rules to that one only. If it no longer
    qualifies, the clip is out: don't fall back to an older version.
-3. For one creator, the same `x` or the same video URL is one clip. Keep the 34236 copy over the 22.
+3. For one creator, the same `x` or the same video URL is one clip (see Deleting for what counts). Keep the 34236 copy over the 22.
    If the creator deleted the 34236, or its newest version has a `content-warning`, the 22 is out too.
    Relays can't look up a video URL, so ask them for the 34236 events of the kind 22 clip's creator.
 4. Ask the same relays for the creator's own kind 5 events. An `e` tag takes down that event; an `a`
    tag takes down versions dated at or before the request.
 
 The signed-in viewer's mutes apply on top.
+
+**Opening one clip by its link:** ask for its creator's kind 5 events as in step 4, because a relay may
+keep serving a deleted clip. If no relay answers, show the clip, and take it down if an answer comes
+late. Don't say a clip was deleted just because it can't be found.
 
 ## Links
 
