@@ -32,13 +32,16 @@
  * Replies: 400 bad_request, 401 auth_required (a comment report without a
  * valid signature), 404 not_found, 413 too_large, 429 (rate
  * limit), 500 not_configured / internal, 503 not_stored (the reporter
- * hash secret is not set; the admin was DM'd).
+ * hash secret is not set, and the admin was DM'd; or nobody was, because the
+ * report couldn't be counted and isn't urgent, or is urgent and couldn't be saved).
  */
 import { json, type RequestHandler } from '@sveltejs/kit';
 import { ADMIN_PUBKEYS } from '$lib/adminAuth';
-import { checkPerIpRateLimit } from '$lib/ipRateLimit.server';
+import { dailyIpHash } from '$lib/ipRateLimit.server';
+import { countRequest } from '$lib/rateCounter.server';
 import {
   LIVE_REPORT_DETAILS_MAX,
+  LIVE_URGENT_REASONS,
   isLiveReportReason,
   liveReportRateScope
 } from '$lib/live/config';
@@ -57,9 +60,9 @@ const HEX64 = /^[0-9a-f]{64}$/;
 const bad = () => json({ error: 'bad_request' }, { status: 400, headers: NO_STORE });
 
 export const POST: RequestHandler = async ({ request, params, getClientAddress, platform }) => {
+  let urgent = false;
   try {
     const db = platform?.env?.SCHEDULER_DB as LiveDb | undefined;
-    if (!db) return json({ error: 'not_configured' }, { status: 500, headers: NO_STORE });
     const sessionId = params.id ?? '';
     if (!isLiveSessionId(sessionId)) return bad();
 
@@ -77,6 +80,7 @@ export const POST: RequestHandler = async ({ request, params, getClientAddress, 
 
     const reason = body.reason;
     if (!isLiveReportReason(reason)) return bad();
+    urgent = LIVE_URGENT_REASONS.includes(reason);
     if (body.details !== undefined && typeof body.details !== 'string') return bad();
     const details = typeof body.details === 'string' ? body.details.trim() : '';
     if (details.length > LIVE_REPORT_DETAILS_MAX) return bad();
@@ -89,6 +93,13 @@ export const POST: RequestHandler = async ({ request, params, getClientAddress, 
       comment = { id, pubkey };
     }
 
+    if (!db) {
+      console.error('[Live] report failed: no database');
+      return urgent
+        ? json({ error: 'not_stored' }, { status: 503, headers: NO_STORE })
+        : json({ error: 'not_configured' }, { status: 500, headers: NO_STORE });
+    }
+
     // Comment reports are for signed-in users: the server enforces what the
     // chat shows. Checked, never stored (the signer's key is not used).
     if (comment) {
@@ -99,7 +110,7 @@ export const POST: RequestHandler = async ({ request, params, getClientAddress, 
       }
     }
 
-    // Per-IP limit. Its daily-salted hash, keyed with the secret, is the
+    // Per-IP limit. The address's daily-salted hash, keyed with the secret, is the
     // reporter's identity (one report per reporter per target); the salt
     // still rotates daily. No usable address (or no KV): the report is
     // taken under a one-off 'unverified:' id that matches nothing.
@@ -111,15 +122,22 @@ export const POST: RequestHandler = async ({ request, params, getClientAddress, 
     }
     let reporterHash = '';
     if (ip) {
-      const kv = platform?.env?.GATED_CONTENT ?? platform?.env?.NOURISH_FLAGS;
-      const limited = await checkPerIpRateLimit(kv, {
+      const refused = await countRequest(db, {
         ip,
         scope: liveReportRateScope(readLiveEnv(platform, 'LIVE_INPUT_PREFIX')),
         perHour: 8,
         perDay: 20
       });
-      if (limited.limited) return json(limited.body, { status: 429, headers: NO_STORE });
-      reporterHash = limited.ipHash;
+      // Every report messages the admins, so one that can't be counted is refused and
+      // the form asks the reporter to email support. An urgent one goes ahead: extra
+      // messages are better than losing it.
+      if (refused === 'unavailable') {
+        if (!urgent) {
+          return json({ error: 'not_stored' }, { status: 503, headers: NO_STORE });
+        }
+      } else if (refused) return json(refused, { status: 429, headers: NO_STORE });
+      const kv = platform?.env?.GATED_CONTENT ?? platform?.env?.NOURISH_FLAGS;
+      reporterHash = await dailyIpHash(kv, ip);
     }
 
     const alertDeps = {
@@ -169,6 +187,8 @@ export const POST: RequestHandler = async ({ request, params, getClientAddress, 
     return json({ ok: true, duplicate: !result.recorded }, { headers: NO_STORE });
   } catch (err) {
     console.error(`[Live] report failed: ${(err as Error)?.name ?? 'error'}`);
+    // Someone reporting child safety or violence is asked to email support.
+    if (urgent) return json({ error: 'not_stored' }, { status: 503, headers: NO_STORE });
     return json({ error: 'internal' }, { status: 500, headers: NO_STORE });
   }
 };

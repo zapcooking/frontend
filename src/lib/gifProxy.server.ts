@@ -1,6 +1,6 @@
 import { error } from '@sveltejs/kit';
 import { env } from '$env/dynamic/private';
-import { checkPerIpRateLimit } from '$lib/ipRateLimit.server';
+import { countRequest, type RateDatabase } from '$lib/rateCounter.server';
 
 /**
  * Server-side proxy for gifs.nostr.build's GIF search API (`/search` and
@@ -31,13 +31,11 @@ const UPSTREAM_TIMEOUT_MS = 8000;
 export const GIF_PER_HOUR = 300;
 export const GIF_PER_DAY = 1500;
 
-type RateLimitKV = Parameters<typeof checkPerIpRateLimit>[0];
-
 export interface GifProxyContext {
   /** The caller's IP (SvelteKit getClientAddress). */
   ip: string;
-  /** KV namespace for the per-IP counters; missing = unmetered (logged). */
-  kv: RateLimitKV;
+  /** Where requests are counted (SCHEDULER_DB). */
+  db: RateDatabase | undefined;
 }
 
 export async function proxyGifRequest(
@@ -51,21 +49,21 @@ export async function proxyGifRequest(
   const q = (params.get('q') || '').trim().slice(0, QUERY_MAX);
   if (!q) throw error(400, 'Missing search term');
 
-  if (!ctx.kv) console.warn('[gif-proxy] rate-limit KV not bound — GIF search is unmetered');
-  const rl = await checkPerIpRateLimit(ctx.kv, {
+  const refused = await countRequest(ctx.db, {
     ip: ctx.ip,
     scope: 'gif-search',
     perHour: GIF_PER_HOUR,
     perDay: GIF_PER_DAY
   });
-  if (rl.limited) {
+  if (refused === 'unavailable') throw error(503, 'GIF search is busy. Try again soon.');
+  if (refused) {
     // The picker maps 429 to "Too many searches. Try again in a minute."
-    return new Response(JSON.stringify(rl.body), {
+    return new Response(JSON.stringify(refused), {
       status: 429,
       headers: {
         'Content-Type': 'application/json',
         'Cache-Control': 'no-store',
-        'Retry-After': String(rl.body.retryAfter)
+        'Retry-After': String(refused.retryAfter)
       }
     });
   }
