@@ -1824,6 +1824,12 @@ const steps = {
         await post(page);
         await page.getByText('Your Bite is live.').waitFor();
         await onePost(d);
+      } catch (error) {
+        const seen = await page
+          .locator('body')
+          .innerText({ timeout: 2000 })
+          .catch(() => '');
+        throw new Error(`${name}: ${error.message}\nOn the page: ${seen.slice(-400)}`);
       } finally {
         await d.close();
       }

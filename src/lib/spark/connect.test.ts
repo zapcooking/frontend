@@ -34,9 +34,9 @@ vi.mock('$lib/wallet/legacyBackupNotice', () => ({ settleLegacySparkBackup: vi.f
 vi.mock('./backupEventFetch', () => ({ fetchSparkBackupEvents: vi.fn() }));
 vi.mock('./validateMnemonic', () => ({ validateMnemonic: () => true }));
 vi.mock('./storage', () => ({
-  replaceMnemonic: async (pubkey: string, phrase: string) => {
+  prepareMnemonic: async (pubkey: string, phrase: string) => () => {
     h.phrases.set(pubkey, phrase);
-    return () => void h.phrases.delete(pubkey);
+    return (keep: boolean) => void (keep || h.phrases.delete(pubkey));
   },
   loadMnemonic: async (pubkey: string) => {
     h.phraseReads += 1;

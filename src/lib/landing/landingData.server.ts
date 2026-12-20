@@ -757,12 +757,13 @@ interface Entry {
 }
 
 let memo: Entry | null = null;
-let inflight: Promise<Entry | null> | null = null;
+/** The background refresh. Nobody waits for it, so a visitor who leaves can't hold up another. */
+let refreshing: Promise<Entry | null> | null = null;
 
 /** Tests only. */
 export function __resetLandingMemo(): void {
 	memo = null;
-	inflight = null;
+	refreshing = null;
 }
 
 async function readCache(cache: CacheLike | null): Promise<Entry | null> {
@@ -799,43 +800,39 @@ export interface GetDeps extends BuildDeps {
 	build?: (deps: BuildDeps) => Promise<LandingData>;
 }
 
-function refresh(last: Entry | null, deps: GetDeps): Promise<Entry | null> {
-	if (inflight) return inflight;
+async function refresh(last: Entry | null, deps: GetDeps): Promise<Entry | null> {
 	const clock = deps.clock ?? Date.now;
 	const build = deps.build ?? buildLandingData;
-	inflight = (async () => {
-		let next: LandingData;
-		try {
-			next = await build(deps);
-		} catch (err) {
-			console.warn('[landing] build failed:', err);
-			next = emptyLandingData(Math.floor(clock() / 1000));
-		}
-		const merged = mergeWithLastGood(next, last?.data ?? null);
-		const stale = merged.stale;
-		const data = moderateLandingData(merged.data, deps.moderation ?? null, Math.floor(clock() / 1000), deps.excluded);
-		if (stale.length) console.warn('[landing] serving last good for:', stale.join(', '));
-		// A complete empty response must also clear a cache containing only one
-		// section; otherwise returning `last` would revive the removed content.
-		const clearedSection = next.settled?.some((section) =>
-			section === 'packs' ? !!last?.data.packs?.length
-				: section === 'reads' ? !!last?.data.reads.length
-				: section === 'fresh' ? !!last?.data.fresh.length
-				: section === 'freshTopics' && !!last?.data.freshTopics?.length
-		) || last?.data.packs?.some((card) => observedPackRevision(next, card));
-		// Keep newly observed signed removals even if no visible section remains,
-		// so a later stale relay cannot bring an older valid revision back.
-		// Keep signed topic-list state even with no visible cards, so an empty
-		// editorial choice survives later list outages and default discovery.
-		if (!hasContent(data) && !clearedSection && !data.packRevisions?.length && !data.freshTopicList) return last;
-		const entry = { data, storedAt: clock() };
-		memo = entry;
-		await writeCache(deps.cache ?? null, entry);
-		return entry;
-	})().finally(() => {
-		inflight = null;
-	});
-	return inflight;
+	let next: LandingData;
+	try {
+		next = await build(deps);
+	} catch (err) {
+		console.warn('[landing] build failed:', err);
+		next = emptyLandingData(Math.floor(clock() / 1000));
+	}
+	// Another visitor may have finished first. Build on theirs, so a failed load can't undo it.
+	if (memo && (!last || memo.storedAt > last.storedAt)) last = memo;
+	const merged = mergeWithLastGood(next, last?.data ?? null);
+	const stale = merged.stale;
+	const data = moderateLandingData(merged.data, deps.moderation ?? null, Math.floor(clock() / 1000), deps.excluded);
+	if (stale.length) console.warn('[landing] serving last good for:', stale.join(', '));
+	// A complete empty response must also clear a cache containing only one
+	// section; otherwise returning `last` would revive the removed content.
+	const clearedSection = next.settled?.some((section) =>
+		section === 'packs' ? !!last?.data.packs?.length
+			: section === 'reads' ? !!last?.data.reads.length
+			: section === 'fresh' ? !!last?.data.fresh.length
+			: section === 'freshTopics' && !!last?.data.freshTopics?.length
+	) || last?.data.packs?.some((card) => observedPackRevision(next, card));
+	// Keep newly observed signed removals even if no visible section remains,
+	// so a later stale relay cannot bring an older valid revision back.
+	// Keep signed topic-list state even with no visible cards, so an empty
+	// editorial choice survives later list outages and default discovery.
+	if (!hasContent(data) && !clearedSection && !data.packRevisions?.length && !data.freshTopicList) return last;
+	const entry = { data, storedAt: clock() };
+	memo = entry;
+	await writeCache(deps.cache ?? null, entry);
+	return entry;
 }
 
 /**
@@ -859,8 +856,10 @@ export async function getLandingData(deps: GetDeps = {}): Promise<LandingData> {
 	}
 	if (entry) {
 		memo = entry;
-		const p = refresh(entry, deps);
-		if (deps.waitUntil) deps.waitUntil(p);
+		refreshing ??= refresh(entry, deps).finally(() => {
+			refreshing = null;
+		});
+		if (deps.waitUntil) deps.waitUntil(refreshing);
 		return moderateLandingData(entry.data, deps.moderation ?? null, Math.floor(clock() / 1000), deps.excluded);
 	}
 	const built = await refresh(null, deps);

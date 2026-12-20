@@ -3,6 +3,7 @@ import { createTrialDatabase } from '../../../test/cheffyTrialDatabase';
 import {
   FREE_MESSAGES_A_DAY,
   FREE_MESSAGES_PER_ADDRESS,
+  GIVEN_BACK_A_DAY,
   trialRemaining
 } from '../../../lib/cheffyTrial.server';
 const mocks = vi.hoisted(() => ({ verify: vi.fn(), member: vi.fn() }));
@@ -20,15 +21,17 @@ const body = (id: number) => ({
   trialRequestId: `message-request-${id}`
 });
 let address = '203.0.113.1';
-function event(payload: unknown, database: unknown = db) {
+function event(payload: unknown, database: unknown = db, signal?: AbortSignal, ctx?: unknown) {
   return {
     getClientAddress: () => address,
     request: new Request('https://zap.cooking/api/zappy', {
       method: 'POST',
+      signal,
       headers: { authorization: 'Nostr proof', 'content-type': 'application/json' },
       body: JSON.stringify(payload)
     }),
     platform: {
+      ctx,
       env: {
         OPENAI_API_KEY: 'test',
         MEMBERSHIP_ENABLED: 'true',
@@ -238,5 +241,75 @@ describe('limits on free messages from many accounts', () => {
     mocks.member.mockResolvedValue({ state: 'inactive', found: false, reason: 'not-found' });
     db.exec("DELETE FROM rate_counts WHERE key LIKE 'cheffy-free-all:%'");
     expect((await newAccount()).status).toBe(200);
+  });
+});
+
+describe('leaving before the reply', () => {
+  /** The AI answers only when it's told to stop. */
+  const leave = async (id: number, ctx?: unknown) => {
+    const person = new AbortController();
+    fetcher.mockImplementationOnce(
+      (_url: string, init: RequestInit) =>
+        new Promise((_resolve, reject) => {
+          init.signal!.addEventListener('abort', () => reject(new DOMException('', 'AbortError')));
+          person.abort();
+        })
+    );
+    return POST(event(body(id), db, person.signal, ctx));
+  };
+  afterEach(() => void vi.useRealTimers());
+
+  it('gives the message back a few times a day, then uses it up', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(Date.parse('2026-12-20T08:00:00Z'));
+    for (let i = 0; i < GIVEN_BACK_A_DAY; i++) {
+      await leave(i);
+      expect(await trialRemaining(db, pubkey)).toBe(3);
+    }
+    await leave(10);
+    expect(await trialRemaining(db, pubkey)).toBe(2);
+    vi.setSystemTime(Date.parse('2026-12-21T00:00:00Z'));
+    await leave(11);
+    expect(await trialRemaining(db, pubkey)).toBe(2);
+  });
+
+  it('leaving over and over stops calling the AI', async () => {
+    for (let i = 0; i < 20; i++) await leave(i);
+    expect(fetcher).toHaveBeenCalledTimes(GIVEN_BACK_A_DAY + 3);
+  });
+
+  it('a failed reply is always given back, and a message the AI never saw is not counted', async () => {
+    fetcher.mockResolvedValue({ ok: false, json: async () => ({}) });
+    for (let i = 0; i < 6; i++) await POST(event(body(i)));
+    expect(await trialRemaining(db, pubkey)).toBe(3);
+    db.exec("UPDATE rate_counts SET count = 60 WHERE key LIKE 'cheffy-free:%'");
+    for (let i = 0; i < 6; i++) await POST(event(body(i), db, AbortSignal.abort()));
+    expect(await trialRemaining(db, pubkey)).toBe(3);
+    db.exec("DELETE FROM rate_counts WHERE key LIKE 'cheffy-free:%'");
+    await leave(7);
+    expect(await trialRemaining(db, pubkey)).toBe(3);
+  });
+
+  it('keeps the request going until the message is given back', async () => {
+    const kept: Promise<unknown>[] = [];
+    const work = leave(0, { waitUntil: (p: Promise<unknown>) => void kept.push(p) });
+    expect(kept).toHaveLength(1);
+    await kept[0];
+    expect(await trialRemaining(db, pubkey)).toBe(3);
+    await work;
+  });
+
+  it('a message whose give-back was cut off is free again after five minutes', async () => {
+    const held = (id: number, ago: number) =>
+      db.exec(
+        `INSERT INTO cheffy_trial_turns VALUES ('${pubkey}', 'message-request-${id}', 'pending', ${Date.now() - ago})`
+      );
+    for (const id of [0, 1]) held(id, 5 * 60_000 + 1000);
+    held(2, 4 * 60_000);
+    expect(await trialRemaining(db, pubkey)).toBe(2);
+    expect((await POST(event(body(0)))).status).toBe(200);
+    expect((await POST(event(body(2)))).status).toBe(409);
+    expect((await POST(event(body(3)))).status).toBe(200);
+    expect((await POST(event(body(4)))).status).toBe(429);
   });
 });

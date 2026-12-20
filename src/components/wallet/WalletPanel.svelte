@@ -2536,11 +2536,10 @@
 
       sparkLoadingMessage = 'Connecting to Spark network...';
 
-      const success = await restoreFromBackup($userPublickey, backup, BREEZ_API_KEY, decryptFn);
-      if (success) {
+      const mnemonic = await restoreFromBackup($userPublickey, backup, BREEZ_API_KEY, decryptFn);
+      if (mnemonic) {
         // Register in wallet store with walletId so deletion can target the right relay backup
-        const restoredMnemonic = await loadMnemonic($userPublickey);
-        await connectWallet(4, restoredMnemonic ? getSparkWalletId(restoredMnemonic) : 'spark');
+        await connectWallet(4, getSparkWalletId(mnemonic));
 
         // Actively fetch balance and transaction history
         await refreshBalance();
