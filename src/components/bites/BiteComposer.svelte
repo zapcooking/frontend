@@ -9,7 +9,6 @@
   import { onDestroy, onMount } from 'svelte';
   import { get } from 'svelte/store';
   import { goto } from '$app/navigation';
-  import { getEventHash, verifyEvent } from 'nostr-tools';
   import FilmStripIcon from 'phosphor-svelte/lib/FilmStrip';
   import ForkKnifeIcon from 'phosphor-svelte/lib/ForkKnife';
   import XIcon from 'phosphor-svelte/lib/X';
@@ -25,9 +24,10 @@
     saveBiteDraft,
     type BiteDraft
   } from '$lib/bites/draft';
-  import { isUpToDate, type BiteTemplate } from '$lib/bites/event';
+  import { isUpToDate } from '$lib/bites/event';
   import { biteHref } from '$lib/bites/links';
   import { BITE_PUBLISH_RELAYS, findBite, postBite } from '$lib/bites/post';
+  import { signAs } from '$lib/signAs';
   import {
     VideoProblem,
     prepareVideo,
@@ -40,8 +40,6 @@
   import Modal from '../Modal.svelte';
   import RecipePickerModal from '../RecipePickerModal.svelte';
   import BiteShareButton from './BiteShareButton.svelte';
-
-  const SIGN_MS = 60_000;
 
   const owner = get(draftOwner);
   const saved = loadBiteDraft(owner);
@@ -103,26 +101,6 @@
     }
   }
 
-  /**
-   * Straight to the signer. NDKEvent.sign() would turn hashtags and mentions in
-   * the caption into tags, and a hashtag could then keep a Bite out of /bites.
-   */
-  async function sign(template: BiteTemplate): Promise<NostrEvent> {
-    const { signer } = $ndk;
-    if (!signer) throw new Error('not signed in');
-    const unsigned = { ...template, pubkey: owner };
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    const sig = await Promise.race([
-      signer.sign(unsigned),
-      new Promise<never>((_, reject) => {
-        timer = setTimeout(() => reject(new Error('signing timed out')), SIGN_MS);
-      })
-    ]).finally(() => clearTimeout(timer));
-    const event = { ...unsigned, id: getEventHash(unsigned), sig };
-    if (!verifyEvent({ ...event })) throw new Error('signed by another account, or changed');
-    return event;
-  }
-
   function wentLive(result: { event: NostrEvent; saved: string[]; of: number }) {
     keep(null);
     live = result;
@@ -139,7 +117,7 @@
     const result = await postBite(draft, {
       upload: () => uploadBite($ndk, ready!, { signal, onProgress: (part) => (progress = part) }),
       poster: () => uploadPoster($ndk, ready!.file, signal),
-      sign,
+      sign: (template) => signAs(owner, $ndk.signer, template),
       save: (next) => {
         draft = next;
         keep(next);
