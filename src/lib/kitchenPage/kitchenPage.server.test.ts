@@ -330,7 +330,8 @@ describe('every recipe', () => {
   it('works for the next reader when the first one leaves', async () => {
     // Cloudflare drops a reader's work when they leave: it never finishes or fails.
     everywhere([cook.settings(), cook.recipe('a')], 'hang');
-    void open();
+    // Not open(): that throws once this one times out, seconds after the test is over.
+    void state();
     void all();
     everywhere([cook.settings(), cook.recipe('a')]);
     expect(titles((await open()).recipes)).toEqual(['Recipe a']);
