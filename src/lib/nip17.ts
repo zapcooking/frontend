@@ -14,12 +14,12 @@ import { get } from 'svelte/store';
 import { ndk, userPublickey } from '$lib/nostr';
 import { encrypt, decrypt, getBestEncryptionMethod } from '$lib/encryptionService';
 import { getAuthManager } from '$lib/authManager';
-import { generateSecretKey, getPublicKey, finalizeEvent, getEventHash, type VerifiedEvent } from 'nostr-tools';
+import { generateSecretKey, getPublicKey, finalizeEvent, getEventHash, verifyEvent, type VerifiedEvent } from 'nostr-tools';
 import * as nip44 from 'nostr-tools/nip44';
 import type NDK from '@nostr-dev-kit/ndk';
 import { NDKEvent, NDKRelaySet } from '@nostr-dev-kit/ndk';
 
-const TWO_DAYS = 2 * 24 * 60 * 60;
+export const TWO_DAYS = 2 * 24 * 60 * 60;
 
 // ═══════════════════════════════════════════════════════════════
 // UNWRAP CACHE
@@ -106,9 +106,26 @@ export function isNip17Supported(): { supported: boolean; reason?: string } {
 // ═══════════════════════════════════════════════════════════════
 
 /**
+ * Build canonical NIP-17 kind:10050 `relay` tags from wss:// URLs.
+ */
+export function buildDMRelayTags(relays: string[]): string[][] {
+	const seen = new Set<string>();
+	const tags: string[][] = [];
+	for (const raw of relays) {
+		const trimmed = raw.trim();
+		if (!trimmed.startsWith('wss://')) continue;
+		const normalized = trimmed.replace(/\/+$/, '').toLowerCase();
+		if (seen.has(normalized)) continue;
+		seen.add(normalized);
+		tags.push(['relay', normalized]);
+	}
+	return tags;
+}
+
+/**
  * Fetch a user's preferred DM relays from their kind 10050 event.
  */
-async function getDMRelays(ndkInstance: NDK, pubkey: string): Promise<string[]> {
+export async function getDMRelays(ndkInstance: NDK, pubkey: string): Promise<string[]> {
 	try {
 		const events = await ndkInstance.fetchEvents({
 			kinds: [10050 as number],
@@ -117,8 +134,11 @@ async function getDMRelays(ndkInstance: NDK, pubkey: string): Promise<string[]> 
 		});
 		if (events.size === 0) return [];
 
-		const event = Array.from(events)[0];
-		return event.tags.filter((t) => t[0] === 'relay' && t[1]).map((t) => t[1]);
+		const sorted = Array.from(events).sort((a, b) => (b.created_at ?? 0) - (a.created_at ?? 0));
+		const event = sorted[0];
+		return event.tags
+			.filter((t) => t[0] === 'relay' && t[1]?.startsWith('wss://'))
+			.map((t) => t[1].replace(/\/+$/, ''));
 	} catch (e) {
 		console.error('[NIP-17] Error fetching DM relays for', pubkey, e);
 		return [];
@@ -133,6 +153,26 @@ async function getDMRelays(ndkInstance: NDK, pubkey: string): Promise<string[]> 
 export async function hasDMInbox(ndkInstance: NDK, pubkey: string): Promise<boolean> {
 	const relays = await getDMRelays(ndkInstance, pubkey);
 	return relays.some((url) => /^wss?:\/\/./i.test(url.trim()));
+}
+
+/**
+ * Publish the current user's NIP-17 DM relay list (kind 10050).
+ */
+export async function publishDMRelays(ndkInstance: NDK, relays: string[]): Promise<NDKEvent> {
+	if (!ndkInstance.signer) {
+		throw new Error('Sign in with a Nostr signer to publish DM relays.');
+	}
+	const tags = buildDMRelayTags(relays);
+	if (tags.length === 0) {
+		throw new Error('Add at least one valid wss:// DM relay.');
+	}
+	const event = new NDKEvent(ndkInstance);
+	event.kind = 10050;
+	event.content = '';
+	event.tags = tags;
+	await event.sign();
+	await event.publish();
+	return event;
 }
 
 /**
@@ -325,7 +365,7 @@ export async function sendDirectMessage(
 
 /**
  * Unwrap a received kind 1059 gift wrap event.
- * Decrypts gift wrap → seal → rumor, with impersonation check.
+ * Decrypts gift wrap → verifies inner seal signature → decrypts rumor, with impersonation check.
  */
 export async function unwrapGiftWrap(event: NDKEvent): Promise<DecryptedMessage | null> {
 	// Check unwrap cache first — avoids 2 decrypt calls per cached hit
@@ -340,6 +380,14 @@ export async function unwrapGiftWrap(event: NDKEvent): Promise<DecryptedMessage 
 
 		if (seal.kind !== 13) {
 			console.warn('[NIP-17] Unexpected kind inside gift wrap:', seal.kind);
+			unwrapCache.set(event.id, null);
+			return null;
+		}
+
+		// Step 1b: Cryptographically verify the kind 13 seal signature (NIP-59)
+		if (!verifyEvent(seal)) {
+			console.warn('[NIP-17] Invalid seal signature — rejecting forged gift wrap:', event.id);
+			unwrapCache.set(event.id, null);
 			return null;
 		}
 
@@ -347,9 +395,10 @@ export async function unwrapGiftWrap(event: NDKEvent): Promise<DecryptedMessage 
 		const rumorJSON = await decrypt(seal.pubkey, seal.content, 'nip44');
 		const rumor = JSON.parse(rumorJSON);
 
-		// Step 3: Verify the rumor pubkey matches the seal pubkey (anti-impersonation)
+		// Step 3: Verify the rumor pubkey matches the verified seal pubkey (anti-impersonation)
 		if (rumor.pubkey !== seal.pubkey) {
 			console.warn('[NIP-17] Pubkey mismatch: seal.pubkey !== rumor.pubkey');
+			unwrapCache.set(event.id, null);
 			return null;
 		}
 
@@ -376,24 +425,46 @@ export async function unwrapGiftWrap(event: NDKEvent): Promise<DecryptedMessage 
 	}
 }
 
+function buildIncomingDMRelaySet(ndkInstance: NDK, extraRelays?: string[]): NDKRelaySet | undefined {
+	if (!extraRelays || extraRelays.length === 0) return undefined;
+	const urls = new Set<string>();
+	for (const r of extraRelays) {
+		if (r && r.startsWith('wss://')) urls.add(r);
+	}
+	if (ndkInstance.pool?.relays) {
+		for (const relay of ndkInstance.pool.relays.values()) {
+			if (relay?.url?.startsWith('wss://')) urls.add(relay.url);
+		}
+	}
+	if (urls.size === 0) return undefined;
+	return NDKRelaySet.fromRelayUrls(Array.from(urls), ndkInstance, true);
+}
+
 // ═══════════════════════════════════════════════════════════════
 // SUBSCRIPTION
 // ═══════════════════════════════════════════════════════════════
 
 /**
  * Subscribe to incoming kind 1059 gift wrap events for the current user.
- * Calls onMessage for each successfully decrypted message.
+ * Honors NIP-59 randomized timestamps (up to TWO_DAYS backdated) and includes
+ * the user's kind:10050 DM relays when provided.
  */
 export function subscribeToGiftWraps(
 	ndkInstance: NDK,
 	userPubkey: string,
-	onMessage: (message: DecryptedMessage, giftWrapId: string) => void
+	onMessage: (message: DecryptedMessage, giftWrapId: string) => void,
+	options?: { relayUrls?: string[]; since?: number }
 ): { stop: () => void } {
 	const seenIds = new Set<string>();
+	// NIP-59 randomizes gift wrap created_at up to 2 days in the past, so live
+	// subscriptions must look back TWO_DAYS (and not unboundedly into all history).
+	const liveSince = options?.since ?? now() - TWO_DAYS;
+	const relaySet = buildIncomingDMRelaySet(ndkInstance, options?.relayUrls);
 
 	const sub = ndkInstance.subscribe(
-		{ kinds: [1059 as number], '#p': [userPubkey] },
-		{ closeOnEose: false }
+		{ kinds: [1059 as number], '#p': [userPubkey], since: liveSince },
+		{ closeOnEose: false },
+		relaySet
 	);
 
 	sub.on('event', async (event: NDKEvent) => {
@@ -416,26 +487,34 @@ export function subscribeToGiftWraps(
 }
 
 /**
- * Fetch historical gift wraps for the current user.
- * Calls onMessage for each successfully decrypted message as it's processed.
- * Has a timeout to prevent hanging on unresponsive relays.
+ * Fetch historical gift wraps for the current user across their kind:10050 DM
+ * relays and connected pool. Applies the NIP-59 TWO_DAYS jitter buffer to `since`
+ * so messages whose outer wrapper timestamp was randomized backwards aren't dropped.
  */
 export async function fetchHistoricalMessages(
 	ndkInstance: NDK,
 	userPubkey: string,
 	onMessage?: (message: DecryptedMessage) => void,
-	since?: number
+	since?: number,
+	relayUrls?: string[]
 ): Promise<DecryptedMessage[]> {
-	const sinceTimestamp = since || now() - 3 * 24 * 60 * 60; // Default: 3 days
+	// Default 7 days of messages + 2-day NIP-59 jitter margin
+	const requestedSince = since ?? now() - 7 * 24 * 60 * 60;
+	const sinceTimestamp = Math.max(0, requestedSince - TWO_DAYS);
+	const relaySet = buildIncomingDMRelaySet(ndkInstance, relayUrls);
 
 	let events: Set<NDKEvent>;
 	try {
 		events = await Promise.race([
-			ndkInstance.fetchEvents({
-				kinds: [1059 as number],
-				'#p': [userPubkey],
-				since: sinceTimestamp
-			}),
+			ndkInstance.fetchEvents(
+				{
+					kinds: [1059 as number],
+					'#p': [userPubkey],
+					since: sinceTimestamp
+				},
+				undefined,
+				relaySet
+			),
 			new Promise<Set<NDKEvent>>((_, reject) =>
 				setTimeout(() => reject(new Error('Fetch timeout')), 10000)
 			)

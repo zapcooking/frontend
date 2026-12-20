@@ -8,6 +8,8 @@
   import GifIcon from 'phosphor-svelte/lib/Gif';
   import ChartBarHorizontalIcon from 'phosphor-svelte/lib/ChartBarHorizontal';
   import HammerIcon from 'phosphor-svelte/lib/Hammer';
+  import WarningIcon from 'phosphor-svelte/lib/Warning';
+  import { buildContentWarningTag } from '$lib/contentWarning';
   import GifPicker from './GifPicker.svelte';
   import PollCreator from './PollCreator.svelte';
   import { buildPollTags, buildZapPollTags, type PollConfig, type ZapPollConfig } from '$lib/polls';
@@ -109,6 +111,8 @@
 
   let isComposerOpen = variant === 'modal';
   let content = '';
+  let cwEnabled = false;
+  let cwReason = '';
   let posting = false;
   let success = false;
   let error = '';
@@ -788,6 +792,8 @@
     quotedNote = null;
     pollConfig = null;
     zapPollConfig = null;
+    cwEnabled = false;
+    cwReason = '';
     rescheduling = null;
     replacesUnsent = null;
     clearSchedule();
@@ -1124,6 +1130,11 @@
       // (same wire format Amethyst and Gossip read), one tag per described
       // attachment in draft order — no empty metadata.
       event.tags.push(...imetaTagsForMedia(media));
+
+      // NIP-36 content warning tag when enabled by the author
+      if (cwEnabled) {
+        event.tags.push(buildContentWarningTag(cwReason));
+      }
 
       addClientTagToEvent(event);
 
@@ -1781,6 +1792,34 @@
             <MediaDrawer media={media} />
           {/if}
 
+          {#if cwEnabled}
+            <div
+              class="flex items-center gap-2 px-3 py-1.5 mb-2 rounded-lg border text-xs"
+              style="background-color: var(--color-input-bg); border-color: var(--color-input-border);"
+            >
+              <WarningIcon size={15} class="text-amber-500 shrink-0" weight="fill" />
+              <input
+                type="text"
+                bind:value={cwReason}
+                maxlength="120"
+                placeholder="Content warning reason (optional, e.g. spicy, spoilers)…"
+                class="flex-1 min-w-0 bg-transparent outline-none text-xs"
+                style="color: var(--color-text-primary);"
+                aria-label="Content warning reason"
+              />
+              <button
+                type="button"
+                on:click={() => {
+                  cwEnabled = false;
+                  cwReason = '';
+                }}
+                class="text-caption hover:underline shrink-0"
+              >
+                Remove
+              </button>
+            </div>
+          {/if}
+
           <!-- Row 1: tools + status -->
           <div class="composer-tools-row">
             <div class="flex items-center gap-1">
@@ -1819,6 +1858,19 @@
 
               <button on:click={() => (showPollCreator = true)} class="tool-btn" class:opacity-50={posting || showCountdown} disabled={posting || showCountdown} title="Create poll">
                 <ChartBarHorizontalIcon size={20} class={pollConfig || zapPollConfig ? 'text-primary' : 'text-caption'} />
+              </button>
+
+              <button
+                type="button"
+                on:click={() => (cwEnabled = !cwEnabled)}
+                class="tool-btn"
+                class:opacity-50={posting || showCountdown}
+                disabled={posting || showCountdown}
+                title={cwEnabled ? 'Remove content warning (NIP-36)' : 'Add content warning (NIP-36)'}
+                aria-label="Toggle content warning"
+                aria-pressed={cwEnabled}
+              >
+                <WarningIcon size={20} weight={cwEnabled ? 'fill' : 'regular'} class={cwEnabled ? 'text-amber-500' : 'text-caption'} />
               </button>
 
               <!-- Proof of work for this note. The bits ride on the glyph

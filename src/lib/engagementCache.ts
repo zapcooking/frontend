@@ -408,6 +408,52 @@ function beginFetchGeneration(targetEventId: string): number {
   return generation;
 }
 
+// Track the current user's own reaction (kind 7) and repost (kind 6/16) event IDs
+// per target event so unreact / unrepost can publish NIP-09 kind:5 deletions.
+const ownReactionEventIds = new Map<string, Map<string, string>>();
+const ownRepostEventIds = new Map<string, { id: string; kind: number }>();
+
+export function recordOwnReactionEventId(
+  targetEventId: string,
+  emoji: string,
+  reactionEventId: string
+): void {
+  if (!targetEventId || !emoji || !reactionEventId) return;
+  let map = ownReactionEventIds.get(targetEventId);
+  if (!map) {
+    map = new Map();
+    ownReactionEventIds.set(targetEventId, map);
+  }
+  map.set(emoji, reactionEventId);
+}
+
+export function getOwnReactionEventId(targetEventId: string, emoji: string): string | undefined {
+  return ownReactionEventIds.get(targetEventId)?.get(emoji);
+}
+
+export function clearOwnReactionEventId(targetEventId: string, emoji: string): void {
+  ownReactionEventIds.get(targetEventId)?.delete(emoji);
+}
+
+export function recordOwnRepostEventId(
+  targetEventId: string,
+  repostEventId: string,
+  kind: number
+): void {
+  if (!targetEventId || !repostEventId) return;
+  ownRepostEventIds.set(targetEventId, { id: repostEventId, kind });
+}
+
+export function getOwnRepostEvent(
+  targetEventId: string
+): { id: string; kind: number } | undefined {
+  return ownRepostEventIds.get(targetEventId);
+}
+
+export function clearOwnRepostEventId(targetEventId: string): void {
+  ownRepostEventIds.delete(targetEventId);
+}
+
 function applyEngagementEvent(
   data: EngagementData,
   event: NDKEvent,
@@ -418,7 +464,8 @@ function applyEngagementEvent(
     case 7: // Reaction
       processReaction(data, event, userPubkey, targetEventId);
       break;
-    case 6: // Repost
+    case 6: // Repost (kind 1)
+    case 16: // Generic repost (NIP-18)
       processRepost(data, event, userPubkey, targetEventId);
       break;
     case 9735: // Zap
@@ -785,7 +832,7 @@ async function runFetchEngagement(
   
   // Create persistent subscription for all engagement types
   const filter = {
-    kinds: [7, 6, 9735, 1],
+    kinds: [7, 6, 16, 9735, 1],
     '#e': [eventId]
   };
 
@@ -1004,6 +1051,9 @@ function processReaction(data: EngagementData, event: NDKEvent, userPublickey: s
   if (event.pubkey === userPublickey) {
     data.reactions.userReacted = true;
     data.reactions.userReactions.add(emoji);
+    if (targetEventId && event.id) {
+      recordOwnReactionEventId(targetEventId, emoji, event.id);
+    }
   }
   
   // Update or add to groups
@@ -1034,6 +1084,9 @@ function processRepost(data: EngagementData, event: NDKEvent, userPublickey: str
   // that can race if the echo arrives before publish() resolves, so this
   // content-level check runs first.
   if (targetEventId && event.pubkey === userPublickey) {
+    if (event.id) {
+      recordOwnRepostEventId(targetEventId, event.id, event.kind ?? 6);
+    }
     const optimisticKey = `${targetEventId}:${userPublickey}`;
     if (optimisticReposts.has(optimisticKey)) {
       optimisticReposts.delete(optimisticKey);
@@ -1560,7 +1613,7 @@ export async function batchFetchEngagement(
   });
   
   const filter = {
-    kinds: [7, 6, 9735, 1],
+    kinds: [7, 6, 16, 9735, 1],
     '#e': toFetch
   };
   
@@ -1673,6 +1726,8 @@ export function clearAllEngagementCaches(): void {
   engagementStores.clear();
   processedEventIds.clear();
   processedReactionPairs.clear();
+  ownReactionEventIds.clear();
+  ownRepostEventIds.clear();
   subscriptionCountingInProgress.clear();
   serverCountFloors.clear();
   optimisticZaps.clear();

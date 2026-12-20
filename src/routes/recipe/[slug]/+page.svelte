@@ -202,7 +202,11 @@
   // defaults until it loads. No server load — see <svelte:head>. The same
   // derivation runs server-side for crawler UAs in src/hooks.server.ts, so both
   // paths share getRecipeOgMeta() and can't drift.
+  import { buildRecipeJsonLd, serializeJsonLdScript } from '$lib/recipeJsonLd';
   $: ogMeta = getRecipeOgMeta(event);
+  $: recipeJsonLd = buildRecipeJsonLd(event, {
+    url: `https://zap.cooking/recipe/${$page.params.slug}`
+  });
 </script>
 
 <svelte:head>
@@ -233,6 +237,10 @@
   <meta name="twitter:title" content={ogMeta.ogTitle} />
   <meta name="twitter:description" content={ogMeta.description} />
   <meta name="twitter:image" content={ogMeta.image} />
+
+  {#if recipeJsonLd}
+    {@html serializeJsonLdScript(recipeJsonLd)}
+  {/if}
 </svelte:head>
 
 {#if loading}
