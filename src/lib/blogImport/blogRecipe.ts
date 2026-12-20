@@ -59,7 +59,7 @@ export interface Imported {
 type Json = Record<string, unknown>;
 const isObject = (x: unknown): x is Json => !!x && typeof x === 'object' && !Array.isArray(x);
 const list = (x: unknown): unknown[] => (Array.isArray(x) ? x : x == null ? [] : [x]);
-const isA = (node: unknown, type: string): node is Json =>
+const isA = (node: unknown, type: string): boolean =>
   isObject(node) &&
   list(node['@type']).some((t) => String(t).replace(/^(https?:\/\/)?schema\.org\//, '') === type);
 
