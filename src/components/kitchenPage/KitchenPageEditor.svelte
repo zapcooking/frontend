@@ -1,0 +1,344 @@
+<script lang="ts">
+  import { onDestroy, onMount } from 'svelte';
+  import { get } from 'svelte/store';
+  import { NDKEvent } from '@nostr-dev-kit/ndk';
+  import { getAuthManager } from '$lib/authManager';
+  import { MAX_COLLECTIONS, MAX_FEATURED, type PageSettings } from '$lib/kitchenPage/kitchenPage';
+  import {
+    loadPageSettings,
+    savePageSettings,
+    type CurrentSettings,
+    type Unsigned
+  } from '$lib/kitchenPage/pageSettings';
+  import { getOwnWriteRelays } from '$lib/nip65Routing';
+  import { ndk, userPublickey } from '$lib/nostr';
+  import type { NostrEvent } from '$lib/relayCollect';
+  import { signWithin } from '$lib/savedList';
+  import { kitchenEditorOf, setKitchenPath, type KitchenEditor } from '$lib/stores/kitchenPages';
+  import { copyToClipboard } from '$lib/utils/share';
+  import KitchenChooser, { type Choice } from './KitchenChooser.svelte';
+
+  /** The signed-in account. This component is made again for another one. */
+  export let pubkey: string;
+
+  let state: 'loading' | 'ready' | 'unknown' | 'locked' | 'not-allowed' = 'loading';
+  let editor: KitchenEditor | null = null;
+  let own: string[] = [];
+  /** What the choices below were made from. */
+  let base: CurrentSettings | null = null;
+  /** A newer version that another device saved. */
+  let newer: CurrentSettings | null = null;
+  /** Signed, but too few relays accepted it. */
+  let signed: NostrEvent | null = null;
+
+  let on = false;
+  let featured: string[] = [];
+  let collections: string[] = [];
+
+  let recipes: Choice[] = [];
+  let packs: Choice[] = [];
+  let options: 'loading' | 'ready' | 'failed' = 'loading';
+
+  let saving = false;
+  let message = '';
+  let problem = false;
+  let copied = false;
+  let gone = false;
+  onDestroy(() => (gone = true));
+  const stillHere = () => !gone && get(userPublickey) === pubkey;
+
+  $: choices = { on, featured, collections } as PageSettings;
+  const key = (s: PageSettings) => JSON.stringify([s.on, s.featured, s.collections]);
+  $: changed = !!base && key(choices) !== key(base.settings);
+  // Something changed after the last save: its result no longer describes what's on screen.
+  $: if (changed && !problem && !saving) message = '';
+  $: address = editor?.name ? `https://zap.cooking/kitchen/${editor.name}` : '';
+  $: live = !!base?.settings.on && !!editor?.name;
+
+  function show(current: CurrentSettings) {
+    base = current;
+    newer = null;
+    signed = null;
+    ({ on, featured, collections } = current.settings);
+  }
+
+  async function load() {
+    state = 'loading';
+    editor = await kitchenEditorOf(pubkey);
+    if (gone) return;
+    if (!editor) return void (state = 'unknown');
+    if (!editor.allowed) return void (state = 'not-allowed');
+    void loadOptions();
+    own = await getOwnWriteRelays(pubkey);
+    const loaded = await loadPageSettings(pubkey, own);
+    if (gone) return;
+    if (loaded.state === 'ready') show(loaded);
+    state = loaded.state;
+  }
+
+  async function loadOptions() {
+    options = 'loading';
+    try {
+      const res = await fetch(`/api/kitchen-page/${pubkey}/choices`);
+      if (!res.ok) throw new Error(String(res.status));
+      const found = await res.json();
+      recipes = found.recipes;
+      packs = found.packs.map((p: Choice & { recipeCount: number }) => ({
+        ...p,
+        note: `${p.recipeCount} ${p.recipeCount === 1 ? 'recipe' : 'recipes'}`
+      }));
+      options = found.complete ? 'ready' : 'failed';
+    } catch (error) {
+      console.warn('[my page] Could not load recipes to choose from:', error);
+      options = 'failed';
+    }
+  }
+  onMount(load);
+
+  async function sign(asked: Unsigned): Promise<NostrEvent | null> {
+    await getAuthManager()?.ensureNip46SignerReady();
+    if (!stillHere()) return null;
+    const event = new NDKEvent(get(ndk), { ...asked, pubkey });
+    if ((await signWithin(event, get(ndk).signer)) !== 'signed') return null;
+    return event.rawEvent() as NostrEvent;
+  }
+
+  function say(text: string, isProblem = true) {
+    message = text;
+    problem = isProblem;
+  }
+
+  async function save() {
+    if (saving || !base) return;
+    saving = true;
+    say('', false);
+    const sent: PageSettings = { on, featured: [...featured], collections: [...collections] };
+    try {
+      const result = await savePageSettings({
+        pubkey,
+        own,
+        choices: sent,
+        base,
+        signed,
+        sign,
+        stillHere
+      });
+      if (gone) return;
+      if (result.state === 'saved') {
+        base = result.current;
+        signed = null;
+        newer = null;
+        setKitchenPath(pubkey, sent.on && editor?.name ? `/kitchen/${editor.name}` : null);
+        say(sent.on ? 'Saved. Your page is on.' : 'Saved. Your page is off.', false);
+      } else if (result.state === 'changed') {
+        newer = result.current;
+        signed = null;
+      } else if (result.state === 'refused') {
+        signed = result.signed;
+        say('Not saved. Too few relays accepted it. Your choices are still here, so try again.');
+      } else if (result.state === 'unsigned')
+        say('Not saved, because it wasn’t signed. Your choices are still here.');
+      else if (result.state === 'unknown')
+        say(
+          'Not saved. We couldn’t check for changes from your other devices. Your choices are still here, so try again.'
+        );
+      else if (result.state === 'locked') state = 'locked';
+    } catch (error) {
+      console.error('[my page] Save failed:', error);
+      if (!gone) say('Not saved. Your choices are still here, so try again.');
+    } finally {
+      saving = false;
+    }
+  }
+
+  /** Put this device's choices on top of the newer version, which the cook has been told about. */
+  function saveMine() {
+    if (!newer) return;
+    base = newer;
+    newer = null;
+    void save();
+  }
+
+  function showNewer() {
+    if (!newer) return;
+    show(newer);
+    say('These are the choices from your other device.', false);
+  }
+
+  async function copy() {
+    copied = await copyToClipboard(address);
+    if (!copied) say('Couldn’t copy the link.');
+    else setTimeout(() => (copied = false), 3000);
+  }
+</script>
+
+{#if state === 'loading'}
+  <p class="text-sm text-caption" role="status">Loading your page settings…</p>
+{:else if state === 'not-allowed'}
+  <p class="text-sm text-caption">This isn’t available for your account yet.</p>
+{:else if state === 'locked'}
+  <p role="status">
+    These settings were saved by a newer version of Zap Cooking, so they can’t be changed here.
+    Reload the page and try again.
+  </p>
+{:else if state === 'unknown' || !base}
+  <div role="status" class="flex flex-col gap-3">
+    <p>We couldn’t load your page settings, so you can’t change them right now.</p>
+    <button type="button" class="pill" on:click={load}>Try again</button>
+  </div>
+{:else}
+  <section class="card" aria-label="Your page">
+    <div class="flex items-center justify-between gap-4">
+      <div>
+        <span class="font-medium" id="page-on">Page on</span>
+        <p class="text-sm text-caption">
+          Anyone can see your page while it’s on. Turning it off leaves your recipes, Recipe Packs
+          and name as they are.
+        </p>
+      </div>
+      <button
+        type="button"
+        role="switch"
+        aria-checked={on}
+        aria-labelledby="page-on"
+        class="switch {on ? 'bg-action' : 'bg-input'}"
+        disabled={saving}
+        on:click={() => (on = !on)}><span class:on></span></button
+      >
+    </div>
+    {#if address}
+      <p class="mt-3 break-all text-sm">{address.replace('https://', '')}</p>
+      {#if live}
+        <div class="mt-3 flex flex-wrap gap-2">
+          <a class="pill" href="/kitchen/{editor?.name}?fresh">View your page</a>
+          <button type="button" class="pill" on:click={copy}
+            >{copied ? 'Copied' : 'Copy link'}</button
+          >
+        </div>
+      {/if}
+    {:else if editor?.nameKnown}
+      <p class="mt-3 text-sm">
+        Your page needs a zap.cooking name before anyone can open it. You can save your choices now.
+      </p>
+    {:else}
+      <p class="mt-3 text-sm">We couldn’t check your zap.cooking name. Reload to try again.</p>
+    {/if}
+  </section>
+
+  {#if options === 'failed'}
+    <div role="status" class="flex flex-col gap-3">
+      <p class="text-sm">Some of your recipes or Recipe Packs couldn’t be loaded.</p>
+      <button type="button" class="pill" on:click={loadOptions}>Try again</button>
+    </div>
+  {/if}
+
+  <fieldset disabled={saving} class="flex flex-col gap-8">
+    <legend class="sr-only">What your page shows first</legend>
+    <KitchenChooser
+      id="featured"
+      heading="Featured recipes"
+      hint="Up to {MAX_FEATURED}. If you don’t choose any, your newest recipes come first."
+      addLabel="Choose recipes"
+      searchLabel="Search your recipes"
+      noneLabel="You haven’t published any recipes yet."
+      missingLabel="A recipe that isn’t showing"
+      options={recipes}
+      optionsState={options}
+      most={MAX_FEATURED}
+      bind:chosen={featured}
+    />
+    <KitchenChooser
+      id="collections"
+      heading="Collections"
+      hint="Your own Recipe Packs, up to {MAX_COLLECTIONS}."
+      addLabel="Choose Recipe Packs"
+      searchLabel="Search your Recipe Packs"
+      noneLabel="You haven’t published any Recipe Packs yet."
+      missingLabel="A Recipe Pack that isn’t showing"
+      options={packs}
+      optionsState={options}
+      most={MAX_COLLECTIONS}
+      bind:chosen={collections}
+    />
+  </fieldset>
+
+  <div class="flex flex-col gap-3" role="status">
+    {#if newer}
+      <p>
+        Your page was changed on another device, so nothing was saved. Your choices are still here.
+      </p>
+      <div class="flex flex-wrap gap-2">
+        <button type="button" class="pill" on:click={showNewer}>Show the other choices</button>
+        <button type="button" class="pill" on:click={saveMine}>Save mine instead</button>
+      </div>
+    {:else if message}
+      <p class:text-danger={problem}>{message}</p>
+    {:else if changed}
+      <p class="text-sm text-caption">You have changes that aren’t saved.</p>
+    {/if}
+  </div>
+  {#if !newer}
+    <button
+      type="button"
+      class="save bg-action hover:bg-action-hover text-on-action"
+      aria-disabled={saving || (!changed && !signed)}
+      on:click={() => (changed || signed) && save()}>{saving ? 'Saving…' : 'Save'}</button
+    >
+  {/if}
+{/if}
+
+<style>
+  .card {
+    padding: 1rem;
+    border: 1px solid var(--color-input-border);
+    border-radius: 0.75rem;
+  }
+  .pill {
+    display: inline-flex;
+    align-items: center;
+    align-self: flex-start;
+    min-height: 2.75rem;
+    padding: 0.375rem 1rem;
+    border: 1px solid var(--color-input-border);
+    border-radius: 9999px;
+    font-size: 0.875rem;
+    font-weight: 500;
+  }
+  .switch {
+    position: relative;
+    flex-shrink: 0;
+    width: 3rem;
+    height: 1.75rem;
+    border: 1px solid var(--color-input-border);
+    border-radius: 9999px;
+  }
+  .switch span {
+    position: absolute;
+    top: 0.1875rem;
+    left: 0.1875rem;
+    width: 1.25rem;
+    height: 1.25rem;
+    border-radius: 9999px;
+    background: #fff;
+    box-shadow: 0 1px 3px rgb(0 0 0 / 0.4);
+  }
+  .switch span.on {
+    left: 1.4375rem;
+  }
+  .save {
+    align-self: flex-start;
+    min-height: 2.75rem;
+    padding: 0.5rem 2rem;
+    border-radius: 9999px;
+    font-weight: 600;
+  }
+  .save[aria-disabled='true'] {
+    opacity: 0.5;
+  }
+  .pill:focus-visible,
+  .switch:focus-visible,
+  .save:focus-visible {
+    outline: 2px solid var(--color-primary);
+    outline-offset: 2px;
+  }
+</style>

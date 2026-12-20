@@ -123,6 +123,9 @@
     // Dinner changes: Meal Planner → a planned dinner → Change this dinner
     // (docs/dinner-changes.md). "false" turns it off.
     "PUBLIC_DINNER_CHANGES_ENABLED": "true",
+    // Cooks' public pages at /kitchen/<name> (docs/kitchen-page-contract.md). Also needs
+    // the secret KITCHEN_PAGES_ACCOUNTS, the accounts that may have one.
+    "KITCHEN_PAGES_ENABLED": "false",
     // Cheffy chat runs on gpt-6-luna in production (docs/ai/luna.md).
     // Delete this line to roll back to the default (gpt-4.1-mini).
     "AI_CHEFFY_CHAT_MODEL": "gpt-6-luna",
@@ -152,7 +155,8 @@
         "PUBLIC_SOUS_CHEF_COOK_ENABLED": "true",
         "PUBLIC_CHEFFY_AUTO_MEMORY_ENABLED": "true",
         "PUBLIC_KEEPERS_ENABLED": "true",
-        "PUBLIC_DINNER_CHANGES_ENABLED": "true"
+        "PUBLIC_DINNER_CHANGES_ENABLED": "true",
+        "KITCHEN_PAGES_ENABLED": "false"
       },
       "kv_namespaces": [
         {
