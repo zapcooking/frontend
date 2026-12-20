@@ -133,7 +133,7 @@ describe('POST /api/nip05/claim', () => {
     expect(JSON.parse(pantryClaimCall()![1].body as string).tier).toBe('founders');
   });
 
-  for (const name of ['live', 'watch', 'LIVE']) {
+  for (const name of ['live', 'watch', 'LIVE', 'settings']) {
     it(`refuses the reserved name ${name}, and never reaches Pantry`, async () => {
       const { res, data } = await claim(claimBody(PUBKEY, name));
       expect(res.status).toBe(200);

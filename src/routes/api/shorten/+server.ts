@@ -96,9 +96,15 @@ async function mintNamespacedShortLink(
   }
 
   // Verify the handle belongs to this author via the site directory.
-  const { loadHandleDirectory } = await import('$lib/handleDirectory.server');
-  const names = await loadHandleDirectory();
-  if (names[handle] !== authorPubkey) {
+  const { lookupPubkey } = await import('$lib/handleDirectory.server');
+  const owner = await lookupPubkey(handle);
+  if (!owner.ok) {
+    return json(
+      { success: false, error: 'Names can’t be checked right now' },
+      { status: 503 }
+    );
+  }
+  if (owner.value !== authorPubkey) {
     return json(
       { success: false, error: 'This handle does not belong to that author' },
       { status: 403 }
