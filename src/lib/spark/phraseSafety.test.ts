@@ -5,7 +5,8 @@ import type { SparkBackupEntry } from './index';
 /**
  * The saved recovery phrase, with the real storage and session code:
  * - logging out must not be followed by a late write that puts it back;
- * - a create or restore that can't connect must not lose the one already saved.
+ * - a create or restore that can't connect must not lose the one already saved;
+ * - nor may one replace the phrase of a wallet that is connected.
  */
 
 const h = vi.hoisted(() => ({
@@ -209,6 +210,17 @@ describe('logging out', () => {
     });
   }
 
+  it('has no gap to fall into once a backup file is restored: the phrase comes back with it', async () => {
+    const connect = hold();
+    h.holdConnect = connect.promise;
+    const result = ways[2][1]();
+    await vi.waitFor(() => expect(h.connects).toEqual([NEW]));
+    // Reading it back from storage would ask the signer, which can wait.
+    h.holdDecrypt = new Promise(() => {});
+    connect.release();
+    expect(await result).toBe(NEW);
+  });
+
   for (const blocker of [null, 'nip46']) {
     it(`while an old phrase is being re-encrypted does not save it again (${blocker ?? 'local'})`, async () => {
       await storage.saveMnemonic(ALICE, OLD);
@@ -272,6 +284,91 @@ describe('a create or restore that cannot connect', () => {
     expect(phrasesOnDisk().sort()).toEqual(before.sort());
   });
 
+  describe('two at once', () => {
+    const OTHER = Array(12).fill('other').join(' ');
+    const failed = (run: Promise<unknown>) =>
+      run.then(
+        () => 'finished',
+        (e) => e.name
+      );
+
+    for (const [what, second] of [
+      ['different phrases', OTHER],
+      ['the same phrase', NEW]
+    ]) {
+      it(`${what}, neither connects: puts back the one saved before both`, async () => {
+        disk.set(`spark_wallet_${ALICE}`, 'record');
+        disk.set(`spark_wallet_legacy_${ALICE}`, 'older copy');
+        const before = phrasesOnDisk().sort();
+        const connect = hold();
+        h.holdConnect = connect.promise;
+        const one = failed(spark.restoreFromMnemonic(ALICE, NEW, 'key'));
+        await settle();
+        const two = failed(spark.restoreFromMnemonic(ALICE, second, 'key'));
+        await settle();
+        h.connectError = new Error('offline');
+        connect.release();
+        await Promise.all([one, two]);
+        expect(phrasesOnDisk().sort()).toEqual(before);
+      });
+    }
+
+    it('three, none connects: puts back the one saved before all of them', async () => {
+      await storage.saveMnemonic(ALICE, OLD);
+      const before = phrasesOnDisk();
+      const connect = hold();
+      h.holdConnect = connect.promise;
+      const all = [];
+      for (const phrase of [NEW, OTHER, NEW]) {
+        all.push(failed(spark.restoreFromMnemonic(ALICE, phrase, 'key')));
+        await settle();
+      }
+      h.connectError = new Error('offline');
+      connect.release();
+      await Promise.all(all);
+      expect(phrasesOnDisk()).toEqual(before);
+    });
+
+    it('neither connects and nothing was saved: leaves nothing', async () => {
+      const connect = hold();
+      h.holdConnect = connect.promise;
+      const one = failed(spark.restoreFromMnemonic(ALICE, NEW, 'key'));
+      await settle();
+      const two = failed(spark.restoreFromMnemonic(ALICE, OTHER, 'key'));
+      await settle();
+      h.connectError = new Error('offline');
+      connect.release();
+      await Promise.all([one, two]);
+      expect(phrasesOnDisk()).toEqual([]);
+    });
+  });
+
+  it('puts back a restored phrase that had connected, not the one before it', async () => {
+    await storage.saveMnemonic(ALICE, OLD);
+    await spark.restoreFromMnemonic(ALICE, NEW, 'key');
+    await spark.disconnectWallet();
+    h.connectError = new Error('offline');
+    await expect(spark.restoreFromMnemonic(ALICE, OLD, 'key')).rejects.toThrow('Failed to');
+    expect(await storage.loadMnemonic(ALICE)).toBe(NEW);
+  });
+
+  it('keeps a phrase whose restore was cut short but that connected later', async () => {
+    await storage.saveMnemonic(ALICE, OLD);
+    const connect = hold();
+    h.holdConnect = connect.promise;
+    const restoring = spark.restoreFromMnemonic(ALICE, NEW, 'key').catch((e) => e.name);
+    await settle();
+    void spark.disconnectWallet();
+    connect.release();
+    expect(await restoring).toBe('SparkConnectCancelledError');
+    h.holdConnect = null;
+    expect(await spark.connectWallet(ALICE, 'key')).toBe(true);
+    await spark.disconnectWallet();
+    h.connectError = new Error('offline');
+    await expect(spark.restoreFromMnemonic(ALICE, OLD, 'key')).rejects.toThrow('Failed to');
+    expect(await storage.loadMnemonic(ALICE)).toBe(NEW);
+  });
+
   it('does not undo a phrase saved since', async () => {
     const connect = hold();
     h.holdConnect = connect.promise;
@@ -286,3 +383,155 @@ describe('a create or restore that cannot connect', () => {
     expect(await storage.loadMnemonic(ALICE)).toBe(NEW);
   });
 });
+
+describe('with a different wallet connected', () => {
+  const inUse = 'A different Spark wallet is already connected, so nothing was changed.';
+  const outcome = (run: Promise<unknown>) =>
+    run.then(
+      () => 'finished',
+      (e) => e.name
+    );
+
+  for (const [name, run] of ways) {
+    it(`${name} is refused and changes nothing`, async () => {
+      await spark.restoreFromMnemonic(ALICE, OLD, 'key');
+      disk.set(`spark_wallet_legacy_${ALICE}`, 'older copy');
+      const before = phrasesOnDisk();
+      const seals = h.seals;
+      await expect(run()).rejects.toThrow(inUse);
+      expect(phrasesOnDisk()).toEqual(before);
+      expect(h.seals).toBe(seals); // the signer wasn't asked for nothing
+      expect(h.connects).toEqual([OLD]);
+      expect(h.open).toEqual([OLD]);
+      expect(get(spark.walletInitialized)).toBe(true);
+      expect(get(spark.sparkLoading)).toBe(false);
+    });
+
+    it(`${name} is refused if that one connected while the signer was busy`, async () => {
+      const connect = hold();
+      h.holdConnect = connect.promise;
+      const first = spark.restoreFromMnemonic(ALICE, OLD, 'key');
+      await settle();
+      const encrypt = hold();
+      h.holdEncrypt = encrypt.promise;
+      const second = outcome(run());
+      await settle();
+      connect.release();
+      expect(await first).toBe(true);
+      disk.set(`spark_wallet_legacy_${ALICE}`, 'older copy');
+      const before = phrasesOnDisk();
+      encrypt.release();
+      expect(await second).toBe('SparkWalletInUseError');
+      expect(phrasesOnDisk()).toEqual(before);
+      expect(await storage.loadMnemonic(ALICE)).toBe(OLD);
+      expect(h.connects).toEqual([OLD]);
+      expect(h.open).toEqual([OLD]);
+      expect(get(spark.walletInitialized)).toBe(true);
+    });
+  }
+
+  it('whichever moment the second one saves, only the wallet left connected is reported', async () => {
+    const seen = new Set<string>();
+    for (let steps = 0; steps < 60; steps++) {
+      const connect = hold();
+      h.holdConnect = connect.promise;
+      const first = outcome(spark.restoreFromMnemonic(ALICE, OLD, 'key'));
+      await settle();
+      const encrypt = hold();
+      h.holdEncrypt = encrypt.promise;
+      const second = outcome(spark.restoreFromMnemonic(ALICE, NEW, 'key'));
+      await settle();
+      connect.release();
+      for (let i = 0; i < steps; i++) await Promise.resolve();
+      encrypt.release();
+      const results = [await first, await second].join(', ');
+      seen.add(results);
+      const kept = results.startsWith('finished') ? OLD : NEW;
+      expect(['finished, SparkWalletInUseError', 'SparkConnectCancelledError, finished']).toContain(
+        results
+      );
+      expect(h.open).toEqual([kept]);
+      h.holdDecrypt = h.holdEncrypt = h.holdConnect = null;
+      expect(await storage.loadMnemonic(ALICE)).toBe(kept);
+      logOut();
+      await settle();
+    }
+    // Both sides of the moment were covered.
+    expect(seen.size).toBe(2);
+  });
+
+  it('initializeSdk does not report success for a phrase that is not connected', async () => {
+    expect(await spark.initializeSdk(ALICE, OLD, 'key')).toBe(true);
+    await expect(spark.initializeSdk(ALICE, NEW, 'key')).rejects.toThrow(inUse);
+    expect(await spark.initializeSdk(ALICE, `  ${OLD.toUpperCase()} `, 'key')).toBe(true);
+    expect(h.connects).toEqual([OLD]);
+    expect(h.open).toEqual([OLD]);
+  });
+
+  it('initializeSdk never replaces a wallet it has just reported as connected', async () => {
+    const seen = new Set<string>();
+    for (let steps = 0; steps < 60; steps++) {
+      const connect = hold();
+      h.holdConnect = connect.promise;
+      const first = outcome(spark.initializeSdk(ALICE, OLD, 'key'));
+      await settle();
+      connect.release();
+      for (let i = 0; i < steps; i++) await Promise.resolve();
+      const second = outcome(spark.initializeSdk(ALICE, NEW, 'key'));
+      const results = [await first, await second].join(', ');
+      seen.add(results);
+      expect(['finished, SparkWalletInUseError', 'SparkConnectCancelledError, finished']).toContain(
+        results
+      );
+      expect(h.open).toEqual([results.startsWith('finished') ? OLD : NEW]);
+      h.holdConnect = null;
+      logOut();
+      await settle();
+    }
+    expect(seen.size).toBe(2);
+  });
+
+  it('does not refuse another account', async () => {
+    await spark.initializeSdk(ALICE, OLD, 'key');
+    expect(await spark.initializeSdk('b'.repeat(64), NEW, 'key')).toBe(true);
+    expect(h.open).toEqual([NEW]);
+  });
+
+  it('accepts the connected phrase typed with capitals and extra spaces', async () => {
+    await spark.restoreFromMnemonic(ALICE, OLD, 'key');
+    const typed = ` ${OLD.toUpperCase().replace(' ', '  ')} `;
+    expect(await spark.restoreFromMnemonic(ALICE, typed, 'key')).toBe(true);
+    expect(h.connects).toEqual([OLD]);
+  });
+
+  it('a start that was still reading the old phrase uses the restored wallet', async () => {
+    await storage.saveMnemonic(ALICE, OLD);
+    const reading = hold();
+    h.holdDecrypt = reading.promise;
+    const background = spark.connectWallet(ALICE, 'key');
+    await settle();
+    await spark.restoreFromMnemonic(ALICE, NEW, 'key');
+    reading.release();
+    expect(await background).toBe(true);
+    expect(h.open).toEqual([NEW]);
+    h.holdDecrypt = null;
+    expect(await storage.loadMnemonic(ALICE)).toBe(NEW);
+  });
+
+  it('another one can be restored once it is disconnected', async () => {
+    await spark.restoreFromMnemonic(ALICE, OLD, 'key');
+    await spark.disconnectWallet();
+    expect(await spark.restoreFromMnemonic(ALICE, NEW, 'key')).toBe(true);
+    expect(h.open).toEqual([NEW]);
+  });
+});
+
+for (const [name, run] of ways.slice(0, 3)) {
+  it(`${name} still works when that wallet is the one connected`, async () => {
+    await spark.restoreFromMnemonic(ALICE, NEW, 'key');
+    expect(await run()).toBeTruthy();
+    expect(h.connects).toEqual([NEW]);
+    expect(h.open).toEqual([NEW]);
+    expect(await storage.loadMnemonic(ALICE)).toBe(NEW);
+  });
+}
