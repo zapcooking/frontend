@@ -30,8 +30,18 @@ it('sends the redrawn photo, never the original with its location', async () => 
     return Response.json({ data: [{ url: 'https://nostr.build/p.jpg' }] });
   });
 
-  const photo = new File(['Exif GPS 40.6892'], 'photo.jpg', { type: 'image/jpeg' });
+  const start = new Uint8Array([0xff, 0xd8]);
+  const photo = new File([start, 'Exif GPS 40.6892'], 'photo.jpg', { type: 'image/jpeg' });
   expect(await uploadGroupPicture(photo)).toBe('https://nostr.build/p.jpg');
   expect(sent).toHaveLength(1);
   expect(await sent[0].text()).toBe('redrawn');
+});
+
+it("refuses a photo it can't clean, and says why", async () => {
+  (store as unknown as { set(value: NDK): void }).set(ndk);
+  const fetch = vi.fn();
+  vi.stubGlobal('fetch', fetch);
+  const photo = new File(['GPS 40.6892'], 'photo.heic', { type: 'image/heic' });
+  await expect(uploadGroupPicture(photo)).rejects.toThrow("We couldn't remove location data");
+  expect(fetch).not.toHaveBeenCalled();
 });
