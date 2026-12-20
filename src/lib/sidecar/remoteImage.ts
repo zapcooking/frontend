@@ -53,23 +53,56 @@ export interface FetchedRemoteImage {
 class RemoteImageFormatError extends Error {}
 class RemoteImageSizeError extends Error {}
 
+async function readCappedStream(res: Response, maxBytes: number): Promise<Uint8Array> {
+  const declared = Number(res.headers.get('content-length') || '');
+  if (Number.isFinite(declared) && declared > maxBytes) {
+    await res.body?.cancel().catch(() => {});
+    throw new RemoteImageSizeError('Image is too large to edit (max 25 MB).');
+  }
+  if (!res.body) {
+    const buf = new Uint8Array(await res.arrayBuffer());
+    if (buf.byteLength > maxBytes) {
+      throw new RemoteImageSizeError('Image is too large to edit (max 25 MB).');
+    }
+    return buf;
+  }
+  const reader = res.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    for (let next = await reader.read(); !next.done; next = await reader.read()) {
+      const value = next.value;
+      if (!value || !value.byteLength) continue;
+      total += value.byteLength;
+      if (total > maxBytes) {
+        await reader.cancel().catch(() => {});
+        throw new RemoteImageSizeError('Image is too large to edit (max 25 MB).');
+      }
+      chunks.push(value);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  if (chunks.length === 1) return chunks[0];
+  const merged = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    merged.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return merged;
+}
+
 async function readResponseAsMemeImage(
   res: Response,
   rawUrl: string
 ): Promise<FetchedRemoteImage> {
-  const declared = Number(res.headers.get('content-length') || '');
-  if (Number.isFinite(declared) && declared > MAX_REMOTE_IMAGE_BYTES) {
-    throw new RemoteImageSizeError('Image is too large to edit (max 25 MB).');
-  }
-  const buf = new Uint8Array(await res.arrayBuffer());
-  if (buf.byteLength > MAX_REMOTE_IMAGE_BYTES) {
-    throw new RemoteImageSizeError('Image is too large to edit (max 25 MB).');
-  }
+  const buf = await readCappedStream(res, MAX_REMOTE_IMAGE_BYTES);
   const mime = sniffImageMime(buf);
   if (!mime) {
     throw new RemoteImageFormatError('Only JPEG, PNG, WebP, and GIF images can be edited.');
   }
-  const blob = new Blob([buf], { type: mime });
+  const blob = new Blob([buf as unknown as BlobPart], { type: mime });
   const name = filenameFromUrl(rawUrl, mime);
   const file = new File([blob], name, { type: mime });
   return { blob, file, mime, name };
@@ -103,6 +136,7 @@ export async function fetchRemoteImageForMemeify(
     if (direct.ok) {
       return await readResponseAsMemeImage(direct, rawUrl);
     }
+    await direct.body?.cancel().catch(() => {});
   } catch (e) {
     // Format or size rejections from an already-downloaded 200 OK body are
     // definitive — don't waste a proxy round-trip on an SVG or 40 MB file.
@@ -122,11 +156,15 @@ export async function fetchRemoteImageForMemeify(
   }
 
   if (!proxied.ok) {
+    await proxied.body?.cancel().catch(() => {});
     if (proxied.status === 413) {
       throw new Error('Image is too large to edit (max 25 MB).');
     }
     if (proxied.status === 415) {
       throw new Error('Only JPEG, PNG, WebP, and GIF images can be edited.');
+    }
+    if (proxied.status === 429) {
+      throw new Error('Too many image edits right now. Try again in a minute.');
     }
     throw new Error('Could not load this image for editing.');
   }

@@ -43,10 +43,24 @@ import { scheduleErrorCopy, scheduleEvent, signForSchedule } from '$lib/schedule
 // then the core — the same order compose.html loads them in. The core is a
 // dynamic, client-only import: it reads window at its top level, and the
 // route never renders on the server.
-import { applyAvatar, buildSidecarDeps, composerPool, routeGifSearchThroughApp } from './host';
+import {
+  applyAvatar,
+  buildSidecarDeps,
+  composerPool,
+  dryRunRequested,
+  routeGifSearchThroughApp
+} from './host';
 import { isScrollbarStyling, scopeStylesheet } from './scopeCss';
 import { fetchRemoteImageForMemeify, isRemoteMemeableSlot } from './remoteImage';
-import { MONO_DRAFTS_LIST_KEY } from '$lib/monoComposerStore';
+import {
+  MONO_ARTICLE_DRAFT_BASE,
+  MONO_DRAFTS_LIST_KEY,
+  MONO_LEGACY_DRAFT_KEY,
+  MONO_RECIPE_DRAFT_BASE,
+  monoArticleDraftKey,
+  monoRecipeDraftKey
+} from '$lib/monoComposerStore';
+import { isOldDraftsOwner } from '$lib/draftStorage';
 import {
   contentSum,
   draftHasContent,
@@ -163,6 +177,7 @@ interface EditorApi {
 interface ComposerController {
   createMentionEditor(o: Record<string, unknown>): EditorApi;
   serializeEditor(el: HTMLElement): string;
+  prepareMedia(file: File, opts?: { downscale?: boolean; pasted?: boolean }): Promise<File>;
   uploadMedia(file: File, pubkey: string, opts?: { pasted?: boolean; info?: Record<string, unknown> }): Promise<string>;
   stageMedia(file: File, pubkey: string, opts?: { pasted?: boolean }): Promise<DraftMedia>;
   finalizeMedia(media: DraftMedia[], pubkey: string): Promise<void>;
@@ -185,6 +200,7 @@ interface ComposerController {
 
 interface SidecarMemeifyApi {
   open(opts: Record<string, unknown>): Promise<unknown>;
+  close?: () => void;
 }
 
 interface MountOptions {
@@ -201,22 +217,35 @@ interface MountOptions {
    * (Memeify) is open above it. */
   onModalSuspend?: (suspended: boolean) => void;
   onTabChange?: (tab: MonoTab) => void;
+  /** Cancel an in-flight async mount before DOM/listeners are attached. */
+  signal?: AbortSignal;
   /** Dev-only optional reply-to field for kind-1 notes (matching Sidecar's test composer). */
   devReplyTo?: boolean;
+}
+
+function throwIfAborted(signal?: AbortSignal): void {
+  if (!signal?.aborted) return;
+  const err = new Error('Composer mount aborted');
+  err.name = 'AbortError';
+  throw err;
 }
 
 const RECIPE_CATEGORY_CHIPS = ['Turkey', 'Roast', 'Pie', 'Squash', 'Potato', 'Bread', 'Soup'];
 
 
 export async function mountMonoComposer(container: HTMLElement, opts: MountOptions = {}) {
+  throwIfAborted(opts.signal);
   const live = !!opts.live;
   // The core reads window at its own top level, so it loads here, in the
   // browser, after its globals shim has run.
   // The Emoji button's table (self.SidecarEmoji) first: the core reads it
   // when the picker is built, and without it the picker never opens.
   await import('$lib/vendor/sidecar/emoji-data.js');
+  throwIfAborted(opts.signal);
   await import('$lib/vendor/sidecar/composer-core.js');
+  throwIfAborted(opts.signal);
   await import('$lib/vendor/sidecar/memeify.js');
+  throwIfAborted(opts.signal);
   let currentTab: MonoTab = opts.tab || 'notes';
   let posting = false;
   const allRelays = getCurrentRelays();
@@ -321,6 +350,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
       sweepStagedOnce(readDrafts: () => unknown): Promise<number>;
       readStagedMeme(m: unknown): Promise<Record<string, unknown> | null>;
       saveStagedMeme(m: unknown, rendered: unknown): Promise<void>;
+      stageRemoteMeme(m: DraftMedia, prepared: File, rendered: unknown, forPubkey?: string): Promise<DraftMedia>;
       clearStagedMeme(m: unknown): Promise<void>;
       videoThumbCover(url: string): HTMLElement;
       primeVideoThumb(el: HTMLVideoElement, cell: HTMLElement): void;
@@ -1576,9 +1606,13 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
   // opens, and on Sync now. Recipes and reads keep one draft each on the
   // device until those tabs publish; they move to the recipe and article
   // draft stores then.
-  const RECIPE_DRAFT_KEY = 'zapcooking_mono_recipe_draft';
-  const ARTICLE_DRAFT_KEY = 'zapcooking_mono_article_draft';
-  const LEGACY_DRAFT_KEY = 'zapcooking_mono_draft';
+  const me = () => (deps.activePubkey() as string) || '';
+  // Capture the account that mounted this composer so saves, deletes, and
+  // migrations never cross accounts if the active pubkey changes before teardown.
+  const mountOwner = me();
+  const RECIPE_DRAFT_KEY = monoRecipeDraftKey(mountOwner);
+  const ARTICLE_DRAFT_KEY = monoArticleDraftKey(mountOwner);
+  const LEGACY_DRAFT_KEY = MONO_LEGACY_DRAFT_KEY;
   // The note or poll being written: its draft id, or null before it has
   // content. Kept while the editor is emptied, so typing again continues the
   // same draft rather than starting another.
@@ -1592,8 +1626,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
   let editorTab: EditorTab = 'notes';
   const parked: Record<EditorTab, string | null> = { notes: null, polls: null };
   const kindOfTab = (tab: EditorTab): DraftKind => (tab === 'polls' ? 'poll' : 'note');
-  const me = () => (deps.activePubkey() as string) || '';
-  useDraftScope(me());
+  useDraftScope(mountOwner);
   const draftSync = composerDraftSync(SidecarCore as unknown as CoreHelpers, deps.NT);
 
   function noteFields(): DraftFields {
@@ -1682,13 +1715,20 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
 
   /** The editor's draft (a note or a poll) to the device. */
   function saveEditor(): boolean {
-    const r = writeDraft(loadDrafts(), loadBlanks(), activeId, noteFields(), Date.now());
+    const r = writeDraft(
+      loadDrafts(mountOwner),
+      loadBlanks(mountOwner),
+      activeId,
+      noteFields(),
+      Date.now()
+    );
     activeId = r.id;
-    return storeDrafts(r.all, r.blanks);
+    return storeDrafts(r.all, r.blanks, mountOwner);
   }
 
   /** Record a dirty parked draft before leaving the current tab or draft. */
   function parkCurrentDraft(): boolean {
+    if (!tabDirty && !draftTimer) return true;
     const hadContent = currentTabHasContent();
     const ok = saveNow();
     if (tabDirty && hadContent) {
@@ -1717,22 +1757,26 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
     refreshPostState();
   }
 
-  const latestOfKind = (kind: DraftKind) => listDrafts(loadDrafts()).find((d) => d.kind === kind) || null;
+  const latestOfKind = (kind: DraftKind) =>
+    listDrafts(loadDrafts(mountOwner)).find((d) => d.kind === kind) || null;
 
   /** The editor over to a tab's own draft: the one it was on, else that
    *  kind's most recent, else a blank one. */
   function swapEditorTo(tab: EditorTab) {
     if (tab === editorTab) return;
-    const hadContent = draftHasContent(noteFields());
-    const ok = saveEditor();
-    if (tabDirty && hadContent) {
-      parkedDirtyHasContent = true;
-      if (!ok) parkedSaveFailed = true;
+    if (tabDirty || draftTimer) {
+      const hadContent = draftHasContent(noteFields());
+      const ok = saveEditor();
+      if (tabDirty && hadContent) {
+        parkedDirtyHasContent = true;
+        if (!ok) parkedSaveFailed = true;
+      }
+      tabDirty = false;
     }
     parked[editorTab] = activeId;
     editorTab = tab;
     const id = parked[tab];
-    loadEditor(id ? loadDrafts()[id] || null : latestOfKind(kindOfTab(tab)), id || undefined);
+    loadEditor(id ? loadDrafts(mountOwner)[id] || null : latestOfKind(kindOfTab(tab)), id || undefined);
   }
 
   function draftSaveSoon() {
@@ -1745,6 +1789,23 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
   /** Drafts pushed and pulled: blanks first, then what changed, then a read. */
   function syncDrafts() {
     return draftSync.sync().then((report) => {
+      if (!root.isConnected) return report;
+      // Keep an unedited note/poll editor in sync with what the pull brought in
+      // (a remote edit, a remote deletion, or a newer draft when blank).
+      if ((currentTab === 'notes' || currentTab === 'polls') && !tabDirty && !draftTimer && !posting) {
+        const all = loadDrafts(mountOwner);
+        if (activeId) {
+          const remote = all[activeId] || null;
+          if (!remote) {
+            loadEditor(null);
+          } else if (contentSum(remote) !== contentSum(noteFields())) {
+            loadEditor(remote);
+          }
+        } else if (!draftHasContent(noteFields())) {
+          const latest = latestOfKind(kindOfTab(editorTab));
+          if (latest) loadEditor(latest);
+        }
+      }
       paintDraftsCount();
       if (page.querySelector('.compose-drafts-pane')) paintDraftsPane();
       return report;
@@ -1762,7 +1823,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
   }
 
   function paintDraftsCount() {
-    const count = listDrafts(loadDrafts()).length + localRows().length;
+    const count = listDrafts(loadDrafts(mountOwner)).length + localRows().length;
     draftsCountEl.textContent = count ? String(count) : '';
   }
 
@@ -1847,10 +1908,10 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
     syncBtn.type = 'button';
     syncBtn.className = 'tool-btn mono-icon-btn';
     syncBtn.append(ph(ArrowsClockwiseIcon, 16), document.createTextNode('Sync now'));
-    syncBtn.disabled = !me();
-    syncBtn.title = me() ? 'Send changed drafts to your relays and read theirs' : 'Sign in to sync drafts';
+    syncBtn.disabled = !mountOwner;
+    syncBtn.title = mountOwner ? 'Send changed drafts to your relays and read theirs' : 'Sign in to sync drafts';
     syncBtn.addEventListener('click', async () => {
-      saveNow();
+      if (tabDirty || draftTimer) saveNow();
       syncBtn.disabled = true;
       syncStatus.textContent = 'Syncing…';
       const report = await syncDrafts();
@@ -1865,7 +1926,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
     syncStatus.setAttribute('role', 'status');
     pane.append(head, syncStatus);
 
-    const notes = listDrafts(loadDrafts());
+    const notes = listDrafts(loadDrafts(mountOwner));
     const locals = localRows();
     if (!notes.length && !locals.length) {
       const empty = document.createElement('p');
@@ -1988,8 +2049,8 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
         },
         () => {
           void SidecarCore.discardStaged(d.media);
-          const r = removeDraft(loadDrafts(), loadBlanks(), d.id);
-          storeDrafts(r.all, r.blanks);
+          const r = removeDraft(loadDrafts(mountOwner), loadBlanks(mountOwner), d.id);
+          storeDrafts(r.all, r.blanks, mountOwner);
           if (parked.notes === d.id) parked.notes = null;
           if (parked.polls === d.id) parked.polls = null;
           if (activeId === d.id) {
@@ -1998,7 +2059,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
           }
           paintDraftsCount();
           paintDraftsPane();
-          if (me()) void syncDrafts(); // the relay copy goes now, not at close
+          if (mountOwner && me() === mountOwner) void syncDrafts(); // the relay copy goes now, not at close
         },
         d.id === activeId,
         signedIn && !!d.relay
@@ -2054,9 +2115,25 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
     return back;
   }
 
-  /** The note and poll draft from before drafts had ids, and the recipe or
-   *  article that shared its one slot, moved to where they live now. */
+  /** The note and poll draft from before drafts had ids, and unscoped recipe
+   *  or article drafts from earlier builds, moved into this account's bucket
+   *  only when the browser recorded this account as their author. */
   function migrateLegacyDraft() {
+    if (!isOldDraftsOwner(mountOwner)) return;
+    const legacyRecipe = readLocal<typeof recipeForm>(MONO_RECIPE_DRAFT_BASE);
+    if (legacyRecipe) {
+      if (!readLocal(RECIPE_DRAFT_KEY)) writeLocal(RECIPE_DRAFT_KEY, legacyRecipe);
+      try {
+        localStorage.removeItem(MONO_RECIPE_DRAFT_BASE);
+      } catch (_) {}
+    }
+    const legacyArticle = readLocal<typeof articleForm>(MONO_ARTICLE_DRAFT_BASE);
+    if (legacyArticle) {
+      if (!readLocal(ARTICLE_DRAFT_KEY)) writeLocal(ARTICLE_DRAFT_KEY, legacyArticle);
+      try {
+        localStorage.removeItem(MONO_ARTICLE_DRAFT_BASE);
+      } catch (_) {}
+    }
     const old = readLocal<{ text?: string; media?: DraftMedia[]; poll?: PollDraft; recipe?: unknown; article?: unknown }>(
       LEGACY_DRAFT_KEY
     );
@@ -2064,10 +2141,19 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
     if (old.recipe) writeLocal(RECIPE_DRAFT_KEY, old.recipe);
     else if (old.article) writeLocal(ARTICLE_DRAFT_KEY, old.article);
     else {
-      const r = writeDraft(loadDrafts(), loadBlanks(), null, {
-        kind: old.poll ? 'poll' : 'note', text: old.text || '', media: old.media || [], poll: old.poll || null
-      }, old.at || Date.now());
-      storeDrafts(r.all, r.blanks);
+      const r = writeDraft(
+        loadDrafts(mountOwner),
+        loadBlanks(mountOwner),
+        null,
+        {
+          kind: old.poll ? 'poll' : 'note',
+          text: old.text || '',
+          media: old.media || [],
+          poll: old.poll || null
+        },
+        old.at || Date.now()
+      );
+      storeDrafts(r.all, r.blanks, mountOwner);
     }
     try {
       localStorage.removeItem(LEGACY_DRAFT_KEY);
@@ -2171,17 +2257,21 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
     // Memeify appends div.modal-overlay.meme-overlay directly to document.body.
     // Stamp data-theme="zapcooking" before first paint so zapcooking-theme.css
     // tokens apply inside @scope (.mono-root, .meme-overlay), and suspend the
-    // parent modal's Escape/Tab trap while Memeify is open above it.
+    // parent modal's Escape/Tab trap only once Memeify's dialog is mounted.
+    let suspended = false;
     const stampOverlay = (node: Node) => {
       if (node instanceof HTMLElement && node.classList.contains('meme-overlay')) {
         node.setAttribute('data-theme', 'zapcooking');
+        if (!suspended) {
+          suspended = true;
+          opts.onModalSuspend?.(true);
+        }
       }
     };
     const observer = new MutationObserver((mutations) => {
       for (const mut of mutations) mut.addedNodes.forEach(stampOverlay);
     });
     observer.observe(document.body, { childList: true });
-    opts.onModalSuspend?.(true);
     try {
       await SidecarMemeify.open({
         ...openData,
@@ -2189,33 +2279,18 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
           if (staged) {
             await SidecarCore.saveStagedMeme(m, rendered);
           } else if (fetchedRemote) {
-            // Lazy rehost: only stage/rehost the remote image once the user
-            // actually applies edits. Cancel leaves the original URL untouched.
-            const idx = media.indexOf(m);
-            if (idx < 0) return;
-            const nextSlot = await composer.stageMedia(fetchedRemote.file, me());
-            if (SidecarCore.isStagedSlot(nextSlot)) {
-              await SidecarCore.saveStagedMeme(nextSlot, rendered);
-              if (m.alt) nextSlot.alt = m.alt;
-              nextSlot.sourceUrl = m.url;
-              media[idx] = nextSlot;
-            } else {
-              // IndexedDB unavailable: upload the rendered meme directly so
-              // the edited image (not the unedited original) is what lands.
-              const r = rendered as { blob: Blob; mime?: string; name?: string };
-              const renderedMime = r.mime || r.blob.type || fetchedRemote.mime;
-              const renderedFile = new File([r.blob], r.name || fetchedRemote.name, {
-                type: renderedMime
-              });
-              const info: Record<string, unknown> = {};
-              const uploadedUrl = await composer.uploadMedia(renderedFile, me(), { info });
-              media[idx] = {
-                url: uploadedUrl,
-                isVideo: false,
-                ...info,
-                ...(m.alt ? { alt: m.alt } : {})
-              };
+            // Lazy rehost: prepare locally and hand to SidecarCore.stageRemoteMeme
+            // so IndexedDB stores the original+edit, or if IndexedDB is unavailable,
+            // only the rendered meme is uploaded (never the unedited original).
+            if (media.indexOf(m) < 0) return;
+            const prepared = await composer.prepareMedia(fetchedRemote.file, { downscale: true });
+            const nextSlot = await SidecarCore.stageRemoteMeme(m, prepared, rendered, mountOwner);
+            const liveIdx = media.indexOf(m);
+            if (liveIdx < 0) {
+              if (SidecarCore.isStagedSlot(nextSlot)) await SidecarCore.discardStaged([nextSlot]);
+              return;
             }
+            media[liveIdx] = nextSlot;
           }
           draftSaveSoon();
           paintCount();
@@ -2249,7 +2324,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
       showToast('error', (e as Error)?.message || 'Could not decode the image.');
     } finally {
       observer.disconnect();
-      opts.onModalSuspend?.(false);
+      if (suspended) opts.onModalSuspend?.(false);
     }
   }
 
@@ -2737,21 +2812,25 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
   }
 
   // ── publish: countdown bar → sign → relays ───────────────────
-  const signAuth = (template: Record<string, unknown>) =>
+  const signAuth = (template: Record<string, unknown>, expectedPubkey = mountOwner) =>
     deps.call({
       type: 'SIDECAR_OWNER_SIGN',
       event: template,
-      expectedPubkey: deps.activePubkey()
+      expectedPubkey: expectedPubkey || deps.activePubkey()
     });
 
-  function doPublish(signed: SidecarEvent) {
+  function doPublish(
+    signed: SidecarEvent,
+    expectedPubkey = mountOwner,
+    dry = !live || dryRunRequested()
+  ) {
     const NT = deps.NT as { utils: { normalizeURL: (u: string) => string } };
     const relays = chosenRelays.size ? [...chosenRelays] : allRelays;
     return SidecarCore.publishToRelays({
-      pool: composerPool(live),
+      pool: composerPool(!dry),
       relays,
       signed,
-      params: { onauth: signAuth },
+      params: { onauth: (template: Record<string, unknown>) => signAuth(template, expectedPubkey) },
       normalize: (u: string) => NT.utils.normalizeURL(u)
     });
   }
@@ -3277,10 +3356,10 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
           draftTimer = null;
         }
         if (activeId) {
-          const r = removeDraft(loadDrafts(), loadBlanks(), activeId);
-          storeDrafts(r.all, r.blanks);
+          const r = removeDraft(loadDrafts(mountOwner), loadBlanks(mountOwner), activeId);
+          storeDrafts(r.all, r.blanks, mountOwner);
           activeId = null;
-          if (me()) void syncDrafts();
+          if (mountOwner && me() === mountOwner) void syncDrafts();
         }
         editorApi.setText('');
         media.length = 0;
@@ -3320,7 +3399,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
       return;
     }
     try {
-      const signed = (await signAuth(template)) as SidecarEvent;
+      const signed = (await signAuth(template, mountOwner)) as SidecarEvent;
       await actuallyPublish(signed, fingerprint);
     } catch (e) {
       errEl.textContent = String((e as Error).message || e);
@@ -3344,33 +3423,37 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
     wasPoll: boolean,
     fingerprint: string
   ) {
+    const postingOwner = mountOwner || me();
+    const dry = !live || dryRunRequested();
     if (draftTimer) {
       clearTimeout(draftTimer);
       draftTimer = null;
     }
     saveNow();
     const draftId = activeId;
-    // The editor lets go of the draft before it clears, so clearing it
-    // writes nothing; the stored copy stays until the note is out.
-    activeId = null;
-    editorApi.setText('');
-    media.length = 0;
-    renderThumbs();
-    if (pollDraft) {
-      pollDraft = null;
-      if (currentTab === 'polls') setPane('polls');
+    if (!dry) {
+      // The editor lets go of the draft before it clears, so clearing it
+      // writes nothing; the stored copy stays until the note is out.
+      activeId = null;
+      editorApi.setText('');
+      media.length = 0;
+      renderThumbs();
+      if (pollDraft) {
+        pollDraft = null;
+        if (currentTab === 'polls') setPane('polls');
+      }
+      replyTo = null;
+      paintReplySlot();
+      savedEl.textContent = '';
+      tabDirty = false;
+      clearRepeatAsked();
     }
-    replyTo = null;
-    paintReplySlot();
-    savedEl.textContent = '';
-    tabDirty = false;
-    clearRepeatAsked();
     posting = false;
     postLabel.textContent = postLabelText();
     refreshPostState();
     paintDraftsCount();
-    void mineAndPost(template, bits, draftId, wasPoll, fingerprint);
-    if (opts.onClose) {
+    void mineAndPost(template, bits, draftId, wasPoll, fingerprint, postingOwner, dry);
+    if (!dry && opts.onClose) {
       closedByPost = true;
       opts.onClose();
     }
@@ -3381,14 +3464,16 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
     bits: number,
     draftId: string | null,
     wasPoll: boolean,
-    fingerprint: string
+    fingerprint: string,
+    postingOwner: string,
+    dry: boolean
   ) {
     startMiningOp(bits, powCancel);
     let signed: SidecarEvent;
     try {
       const mined = await minePow(
         {
-          pubkey: deps.activePubkey() as string,
+          pubkey: postingOwner,
           created_at: template.created_at as number,
           kind: template.kind as number,
           tags: (template.tags as string[][]).map((t) => [...t]),
@@ -3397,13 +3482,21 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
         bits,
         (p) => reportMiningBest(p.best)
       );
+      if (postingOwner && me() !== postingOwner) {
+        endMiningOp();
+        showToast('info', 'Account changed while mining. Post cancelled; your draft is saved.', 6000);
+        return;
+      }
       markMiningFound();
       // A long mine re-stamps created_at; the mined tags carry the nonce.
-      signed = (await signAuth({
-        ...template,
-        tags: mined.event.tags,
-        created_at: mined.event.created_at
-      })) as SidecarEvent;
+      signed = (await signAuth(
+        {
+          ...template,
+          tags: mined.event.tags,
+          created_at: mined.event.created_at
+        },
+        postingOwner
+      )) as SidecarEvent;
     } catch (e) {
       endMiningOp();
       if (isPowCanceled(e)) showToast('info', 'Mining stopped. Your draft is saved.', 5000);
@@ -3411,18 +3504,30 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
       return;
     }
     endMiningOp();
+    if (postingOwner && me() !== postingOwner) {
+      showToast('info', 'Account changed before publishing. Post cancelled; your draft is saved.', 6000);
+      return;
+    }
     const opId = addPendingOp('Posting...');
     try {
-      const report = await doPublish(signed);
+      const report = await doPublish(signed, postingOwner, dry);
+      if (dry) {
+        showToast(
+          'info',
+          `Dry run: mined (${bits} bits) and signed, not sent to relays. Your draft is still saved.`,
+          6000
+        );
+        return;
+      }
       if (!report.accepted.length) {
         showToast('error', 'No relay accepted it. Your draft is saved.');
         return;
       }
       rememberPosted(fingerprint);
       if (draftId) {
-        const r = removeDraft(loadDrafts(), loadBlanks(), draftId);
-        storeDrafts(r.all, r.blanks);
-        if (me()) void draftSync.sync({ pull: false });
+        const r = removeDraft(loadDrafts(postingOwner), loadBlanks(postingOwner), draftId);
+        storeDrafts(r.all, r.blanks, postingOwner);
+        if (postingOwner && me() === postingOwner) void draftSync.sync({ pull: false });
       }
       showToast(
         'success',
@@ -3439,8 +3544,15 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
 
   async function actuallyPublish(signed: SidecarEvent, fingerprint = '') {
     postLabel.textContent = 'Posting…';
+    const dry = !live || dryRunRequested();
     try {
-      const report = await doPublish(signed);
+      const report = await doPublish(signed, mountOwner, dry);
+      if (dry) {
+        const msg = `Dry run: signed event was not sent to relays (${report.total} configured). Your draft is still saved.`;
+        showToast('info', msg, 6000);
+        errEl.textContent = msg;
+        return;
+      }
       if (!report.accepted.length) {
         errEl.textContent = 'No relay accepted it. It is still saved as a draft.';
         return;
@@ -3453,10 +3565,10 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
         draftTimer = null;
       }
       if (activeId) {
-        const r = removeDraft(loadDrafts(), loadBlanks(), activeId);
-        storeDrafts(r.all, r.blanks);
+        const r = removeDraft(loadDrafts(mountOwner), loadBlanks(mountOwner), activeId);
+        storeDrafts(r.all, r.blanks, mountOwner);
         activeId = null;
-        if (me()) void syncDrafts();
+        if (mountOwner && me() === mountOwner) void syncDrafts();
       }
       editorApi.setText('');
       media.length = 0;
@@ -4875,7 +4987,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
       let savedOk = false;
       if (hadContent) {
         savedOk = saveNow();
-        if (me()) void syncDrafts();
+        if (mountOwner && me() === mountOwner) void syncDrafts();
       }
       parked[editorTab] = null;
       replyTo = null;
@@ -5158,25 +5270,31 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
   setPane(currentTab);
   // Catch-up: a draft changed since its last push (the tab was killed, the
   // phone backgrounded it) goes up now, and the relays' drafts come in.
-  if (me()) void syncDrafts();
+  if (mountOwner) void syncDrafts();
   paintDraftsCount();
   syncDockState();
 
   return {
     destroy() {
-      // Closing is the push: what is on screen is saved, then what changed
-      // goes to the relays (the sync outlives the composer).
+      // Closing is the push: flush pending local edits under mountOwner without
+      // rewriting an untouched snapshot (which could clobber a remote edit or
+      // resurrect a remotely deleted draft), then push what changed.
       if (!closedByPost) {
-        const hadDraft = currentTabHasContent() || parkedDirtyHasContent;
-        const ok = saveNow();
-        if (hadDraft) {
+        const currentDirty = tabDirty || draftTimer !== null;
+        const hadUnsavedEdits = currentDirty || parkedDirtyHasContent;
+        const ok = currentDirty ? saveNow() : true;
+        if (hadUnsavedEdits && (currentTabHasContent() || parkedDirtyHasContent)) {
           if (ok && !parkedSaveFailed) showToast('success', 'Draft saved');
           else showToast('error', 'Could not save the draft');
         }
       }
+      if (draftTimer) {
+        clearTimeout(draftTimer);
+        draftTimer = null;
+      }
       // Send only: the next open reads the relays, and every read can mean
-      // signer requests.
-      if (me()) void draftSync.sync({ pull: false });
+      // signer requests. Only push if the mounted account is still active.
+      if (mountOwner && me() === mountOwner) void draftSync.sync({ pull: false });
       if (countdownRaf !== null) cancelAnimationFrame(countdownRaf);
       if (repeatHoldTimer) clearTimeout(repeatHoldTimer);
       if (caretTimer) clearTimeout(caretTimer);
@@ -5191,11 +5309,10 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
       releaseGifRoute();
       window.removeEventListener('resize', onResize);
       mountedIcons.splice(0).forEach((c) => c.$destroy());
-      // Tear down any open Memeify overlay before removing its scoped stylesheet
-      // so programmatic unmount/navigation cannot strand an unstyled overlay.
+      // Explicitly dispose any open Memeify overlay (even if Apply/Reset is busy)
+      // so global keydown/focusin/resize listeners and bitmaps are always released.
+      SidecarMemeify?.close?.();
       for (const overlay of document.querySelectorAll<HTMLElement>('.modal-overlay.meme-overlay')) {
-        const closeBtn = overlay.querySelector<HTMLButtonElement>('.modal-x');
-        if (closeBtn) closeBtn.click();
         if (overlay.isConnected) overlay.remove();
       }
       root.remove();

@@ -43,13 +43,27 @@ onDraftOwnerChange(() => {
  *  moves what it held and removes it on its next open. */
 export const MONO_DRAFTS_LIST_KEY = 'zapcooking_mono_drafts_v1';
 
+export const MONO_RECIPE_DRAFT_BASE = 'zapcooking_mono_recipe_draft';
+export const MONO_ARTICLE_DRAFT_BASE = 'zapcooking_mono_article_draft';
+export const MONO_LEGACY_DRAFT_KEY = 'zapcooking_mono_draft';
+
+/** Per-account localStorage key for the monocomposer's in-progress recipe draft. */
+export function monoRecipeDraftKey(pubkey: string): string {
+  return `${MONO_RECIPE_DRAFT_BASE}:${pubkey || 'signed-out'}`;
+}
+
+/** Per-account localStorage key for the monocomposer's in-progress article draft. */
+export function monoArticleDraftKey(pubkey: string): string {
+  return `${MONO_ARTICLE_DRAFT_BASE}:${pubkey || 'signed-out'}`;
+}
+
 /** How many saved drafts an account has (notes and polls, plus the recipe
  *  and article kept on this device), read without loading the composer. */
 export function monoDraftCount(pubkey: string): number {
   let n = composerDraftCount(pubkey);
   try {
-    if (localStorage.getItem('zapcooking_mono_recipe_draft')) n++;
-    if (localStorage.getItem('zapcooking_mono_article_draft')) n++;
+    if (localStorage.getItem(monoRecipeDraftKey(pubkey))) n++;
+    if (localStorage.getItem(monoArticleDraftKey(pubkey))) n++;
   } catch {
     /* storage blocked */
   }

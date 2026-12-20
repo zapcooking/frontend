@@ -3,15 +3,17 @@
   import { page } from '$app/stores';
   import { mountMonoComposer, type MonoTab } from '$lib/sidecar/mount';
   import { setBottomDockClaim } from '$lib/stores/bottomDock';
-
-  export const ssr = false;
-  export const prerender = false;
+  import { onDraftOwnerChange } from '$lib/draftOwner';
 
   const TABS: MonoTab[] = ['notes', 'polls', 'recipes', 'reads'];
 
   let container: HTMLDivElement;
   let mountError = '';
   let handle: { destroy(): void; setTab(tab: MonoTab): void } | null = null;
+  let mountSeq = 0;
+  let mountAbort: AbortController | null = null;
+  let stopOwnerWatch: (() => void) | null = null;
+  let destroyed = false;
 
   // Publishing is live here — this is the composer. `?dry=1` is for the
   // runner: the signed event is logged and every relay reported accepted
@@ -20,24 +22,62 @@
   $: tabParam = $page.url.searchParams.get('tab');
   $: tab = (TABS.includes(tabParam as MonoTab) ? tabParam : 'notes') as MonoTab;
 
-  onMount(async () => {
-    setBottomDockClaim('compose', true);
+  function teardown() {
+    mountSeq++;
+    mountAbort?.abort();
+    mountAbort = null;
+    handle?.destroy();
+    handle = null;
+  }
+
+  async function mountEditor() {
+    teardown();
+    if (destroyed || !container) return;
+    const seq = mountSeq;
+    const controller = new AbortController();
+    mountAbort = controller;
+    mountError = '';
     try {
-      handle = await mountMonoComposer(container, { tab, live });
+      const mounted = await mountMonoComposer(container, {
+        tab,
+        live,
+        signal: controller.signal
+      });
+      if (destroyed || seq !== mountSeq || controller.signal.aborted) {
+        mounted.destroy();
+        return;
+      }
+      handle = mounted;
     } catch (e) {
+      if (destroyed || seq !== mountSeq || controller.signal.aborted) return;
+      if (e instanceof Error && e.name === 'AbortError') return;
       // Shown beside the mount, not in it: the mount is a shadow host, and
       // its light DOM never renders — a failure there looks like a blank page.
       mountError = String((e as Error)?.message || e);
       console.error('[compose] mount failed', e);
+    } finally {
+      if (mountAbort === controller) mountAbort = null;
     }
+  }
+
+  onMount(() => {
+    setBottomDockClaim('compose', true);
+    stopOwnerWatch = onDraftOwnerChange(() => {
+      // Tear down so the previous owner's draft saves under its captured
+      // mountOwner, then remount fresh for the new account.
+      void mountEditor();
+    });
+    void mountEditor();
   });
 
   $: if (handle && tab) handle.setTab(tab);
 
   onDestroy(() => {
+    destroyed = true;
+    stopOwnerWatch?.();
+    stopOwnerWatch = null;
     setBottomDockClaim('compose', false);
-    handle?.destroy();
-    handle = null;
+    teardown();
   });
 </script>
 

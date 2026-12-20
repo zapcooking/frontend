@@ -46,11 +46,20 @@ function composerSettings(): Record<string, unknown> {
 async function ownerSign(msg: { event: Record<string, unknown>; expectedPubkey?: string }): Promise<SignedEvent> {
   const $ndk = get(ndk);
   if (!$ndk?.signer) throw new Error('Not signed in');
+  if (msg.expectedPubkey) {
+    const current = (get(userPublickey) as unknown as string) || '';
+    if (current && current !== msg.expectedPubkey) {
+      throw new Error('Account changed before signing');
+    }
+  }
   // Signed as built, through the signer directly. NDKEvent.sign() runs its
   // own content tagging first, which adds a second set of p/t tags (a t
   // per "#1", hashtags in their written case) on top of the ones the core
   // already derived from the text.
   const user = await $ndk.signer.user();
+  if (msg.expectedPubkey && user.pubkey !== msg.expectedPubkey) {
+    throw new Error('Signed as the wrong account');
+  }
   const e = msg.event as {
     kind: number;
     content: string;
@@ -66,8 +75,11 @@ async function ownerSign(msg: { event: Record<string, unknown>; expectedPubkey?:
   };
   const id = getEventHash(unsigned);
   const sig = await $ndk.signer.sign({ ...unsigned, id } as never);
-  if (msg.expectedPubkey && unsigned.pubkey !== msg.expectedPubkey) {
-    throw new Error('Signed as the wrong account');
+  if (msg.expectedPubkey) {
+    const currentAfter = (get(userPublickey) as unknown as string) || '';
+    if (unsigned.pubkey !== msg.expectedPubkey || (currentAfter && currentAfter !== msg.expectedPubkey)) {
+      throw new Error('Signed as the wrong account');
+    }
   }
   return { ...unsigned, id, sig } as SignedEvent;
 }
@@ -131,12 +143,12 @@ export function composerPool(live: boolean) {
         })()
       ),
     close: () => {},
-    get: async (relays: string[], filter: Record<string, unknown>) => {
-      void relays;
+    get: async (relays: string[], filter: Record<string, unknown>): Promise<SignedEvent[]> => {
       const $ndk = get(ndk);
-      const events = await $ndk.fetchEvents(filter as never);
+      const relaySet = relays.length ? NDKRelaySet.fromRelayUrls(relays, $ndk) : undefined;
+      const events = await $ndk.fetchEvents(filter as never, { closeOnEose: true }, relaySet);
       const first = [...events][0];
-      return first ? [first] : [];
+      return first ? [first.rawEvent() as SignedEvent] : [];
     },
     querySync: (relays: string[], filter: Record<string, unknown>) => querySync(relays, filter)
   };
@@ -301,10 +313,7 @@ export function buildSidecarDeps(live: boolean): SidecarDeps {
     cachedFollowList: () => (isCacheLoaded() ? followCandidates() : null),
     call: hostCall,
     poolGet: async (relays: string[], filter: Record<string, unknown>) => {
-      const result = (composerPool(live) as unknown as {
-        get: (r: string[], f: Record<string, unknown>) => Promise<unknown[]>;
-      }).get(relays, filter);
-      const events = (await result) as unknown[];
+      const events = await pool.get(relays, filter);
       return events[0] ?? null;
     },
     poolQuerySync: (relays: string[], filter: Record<string, unknown>) => querySync(relays, filter),

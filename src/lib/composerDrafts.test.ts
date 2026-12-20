@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach } from 'vitest';
+import { describe, it, expect, beforeEach, vi } from 'vitest';
 import * as nostrTools from 'nostr-tools';
 import { ZAP_COOKING_HANDLER_ADDRESS } from './nip89';
 import {
@@ -308,7 +308,12 @@ describe('sync', () => {
     expect(blank.content).toBe('');
     expect(blank.tags).toContainEqual(['d', r.id]);
     expect(loadDrafts()).toEqual({});
-    expect(loadBlanks()).toEqual({});
+    // Cutoff is retained with sentAt so a lagging relay cannot resurrect the draft,
+    // and the next sync does not re-publish the blank.
+    expect(loadBlanks()[r.id!]?.sentAt).toBe(blank.created_at);
+    const pubCount = published.length;
+    expect(await sync.sync()).toMatchObject({ blanked: 0, pulled: 0 });
+    expect(published).toHaveLength(pubCount);
   });
 
   it('does not blank a newer draft another app saved under a queued blank d', async () => {
@@ -579,6 +584,145 @@ describe('sync', () => {
       );
       expect(localIds).toContain('a-staged');
       expect(localIds).toContain('b-staged');
+    });
+  });
+
+  describe('copilot review hardening', () => {
+    it('aborts push and blank before encrypting or publishing if account switches during relay lookup', async () => {
+      const { io, published } = fakeRelays();
+      io.core = core;
+      let active = me;
+      io.selfPubkey = () => active;
+      const encryptSpy = vi.fn(io.encrypt);
+      io.encrypt = encryptSpy;
+
+      const r = writeDraft({}, {}, null, note('Secret for A'), 1000, ids);
+      storeDrafts(r.all, r.blanks);
+
+      io.writeRelays = async () => {
+        // Account switches mid-lookup
+        active = 'b'.repeat(64);
+        return ['wss://drafts.example'];
+      };
+
+      const sync = createDraftSync(io);
+      const report = await sync.sync({ pull: false });
+      expect(report.pushed).toBe(0);
+      expect(encryptSpy).not.toHaveBeenCalled();
+      expect(published).toHaveLength(0);
+    });
+
+    it('tracks pagination progress per relay even when relay B duplicates relay A page 1', async () => {
+      const { io } = fakeRelays();
+      io.core = core;
+      io.readRelays = async () => ['wss://fast.relay', 'wss://deep.relay'];
+
+      // 50 identical newer events on both relays, plus an older draft ONLY on deep.relay page 2
+      const sharedPage1 = Array.from({ length: 50 }, (_, i) => ({
+        id: `shared-${i}`,
+        pubkey: me,
+        kind: 31234,
+        created_at: 2000 - i,
+        content: '',
+        tags: [['d', `blank-${i}`], ['k', '1']]
+      }));
+      const olderUnique = {
+        id: 'deep-older',
+        pubkey: me,
+        kind: 31234,
+        created_at: 1000,
+        content: 'enc:' + JSON.stringify({ kind: 1, content: 'Only on deep relay', tags: [], created_at: 1000 }),
+        tags: [['d', 'deep-draft'], ['k', '1']]
+      };
+
+      io.query = async (relays, filter) => {
+        const url = relays[0];
+        if (filter.kinds && (filter.kinds as number[])[0] === 5) return [];
+        const until = filter.until as number | undefined;
+        if (url === 'wss://fast.relay') {
+          return until === undefined ? sharedPage1 : [];
+        }
+        if (url === 'wss://deep.relay') {
+          return until === undefined ? sharedPage1 : [olderUnique];
+        }
+        return [];
+      };
+
+      const report = await createDraftSync(io).sync();
+      expect(report.pulled).toBe(1);
+      expect(loadDrafts()['deep-draft']?.text).toBe('Only on deep relay');
+    });
+
+    it('queues a deletion covering the published version if a new draft is deleted while its first publish is in flight', async () => {
+      const { io, published } = fakeRelays();
+      io.core = core;
+      const r = writeDraft({}, {}, null, note('Ephemeral'), 1000, ids);
+      storeDrafts(r.all, r.blanks);
+
+      const origPublish = io.publish;
+      let deletedDuringFirstPush = false;
+      io.publish = async (relays, ev, opts) => {
+        if (!deletedDuringFirstPush && ev.content) {
+          deletedDuringFirstPush = true;
+          // User deletes the draft locally before the first publish ack returns
+          const gone = removeDraft(loadDrafts(), loadBlanks(), r.id!);
+          storeDrafts(gone.all, gone.blanks);
+        }
+        return origPublish(relays, ev, opts);
+      };
+
+      const sync = createDraftSync(io);
+      const report = await sync.sync({ pull: false });
+      expect(report.pushed).toBe(1);
+      // The newly queued blank is also published in the blanking pass of the same sync
+      expect(report.blanked).toBe(1);
+      expect(published[published.length - 1].content).toBe('');
+      expect(published[published.length - 1].tags).toContainEqual(['d', r.id!]);
+      expect(loadDrafts()[r.id!]).toBeUndefined();
+      expect(loadBlanks()[r.id!]?.sentAt).toBeDefined();
+    });
+
+    it('retains acknowledged blank cutoff so a lagging relay cannot resurrect the deleted draft', async () => {
+      const { io, held } = fakeRelays();
+      io.core = core;
+      const r = writeDraft({}, {}, null, note('To delete'), 1000, ids);
+      storeDrafts(r.all, r.blanks);
+      const sync = createDraftSync(io);
+      await sync.sync();
+
+      const originalWrap = held[0];
+      const gone = removeDraft(loadDrafts(), loadBlanks(), r.id!);
+      storeDrafts(gone.all, gone.blanks);
+      await sync.sync({ pull: false });
+
+      // Simulate a subsequent pull reaching only a lagging relay that still only holds the old wrap
+      io.query = async (_relays, filter) => {
+        if (filter.kinds && (filter.kinds as number[])[0] === 5) return [];
+        return [originalWrap];
+      };
+      const report = await sync.sync();
+      expect(report.pulled).toBe(0);
+      expect(report.decrypted).toBe(0);
+      expect(loadDrafts()[r.id!]).toBeUndefined();
+    });
+
+    it('keeps dry-run sync read-only without recording relay pointers or clearing pending blanks', async () => {
+      const { io } = fakeRelays();
+      io.core = core;
+      io.publish = async () => ({ dryRun: true });
+
+      const r = writeDraft({}, {}, null, note('Unsent'), 1000, ids);
+      const withBlank = {
+        ...r.blanks,
+        'old-d': { k: 1, at: 500, queuedAt: 600 }
+      };
+      storeDrafts(r.all, withBlank);
+
+      const report = await createDraftSync(io).sync({ pull: false });
+      expect(report.pushed).toBe(0);
+      expect(report.blanked).toBe(0);
+      expect(loadDrafts()[r.id!]?.relay).toBeUndefined();
+      expect(loadBlanks()['old-d']?.sentAt).toBeUndefined();
     });
   });
 });

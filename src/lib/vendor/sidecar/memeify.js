@@ -2056,6 +2056,27 @@
   // both the side panel's composer modal and the full-size tab composer without disturbing
   // the underlying draft or caret.
 
+  const activeClosers = new Set();
+
+  const FOCUSABLE_SELECTOR =
+    'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
+
+  function getFocusable(rootEl) {
+    return [...rootEl.querySelectorAll(FOCUSABLE_SELECTOR)].filter((el) => {
+      if (el.hidden || el.getAttribute('aria-hidden') === 'true') return false;
+      if (el.closest('[hidden]')) return false;
+      const style = typeof getComputedStyle === 'function' ? getComputedStyle(el) : null;
+      if (style && (style.display === 'none' || style.visibility === 'hidden')) return false;
+      return true;
+    });
+  }
+
+  // Explicitly dispose any open Memeify overlay (including while Apply/Reset is busy),
+  // releasing global listeners, timers, and bitmaps cleanly.
+  function close() {
+    for (const fn of [...activeClosers]) fn();
+  }
+
   async function open(opts) {
     const core = window.SidecarCore;
     if (!core) throw new Error('SidecarCore is not loaded');
@@ -2256,6 +2277,7 @@
         'aria-label': t('Memeify'),
       });
       card.setAttribute('role', 'dialog');
+      card.tabIndex = -1;
 
       const closeBtn = h('button', { className: 'modal-x', type: 'button', title: t('Close'), 'aria-label': t('Close') }, [icon('x')]);
       const heading = h('h3', { className: 'meme-title', textContent: t('Memeify') });
@@ -4293,7 +4315,7 @@
       });
 
       downloadBtn.addEventListener('click', async () => {
-        if (busy || !currentCropValidation().ok) return;
+        if (busy || closed || !currentCropValidation().ok) return;
         errEl.textContent = '';
         busy = true;
         syncControls();
@@ -4304,6 +4326,7 @@
             decodedGif: isAnimatedGif ? decodedGif : null,
             decodedBitmap: isAnimatedGif ? null : imgBmp,
           });
+          if (closed) return;
           const url = URL.createObjectURL(rendered.blob);
           const a = document.createElement('a');
           a.href = url;
@@ -4313,22 +4336,27 @@
           a.remove();
           setTimeout(() => URL.revokeObjectURL(url), 4000);
         } catch (e) {
+          if (closed) return;
           errEl.textContent = e && e.message ? e.message : t('Could not render the meme image.');
         } finally {
-          busy = false;
-          syncControls();
+          if (!closed) {
+            busy = false;
+            syncControls();
+          }
         }
       });
 
       resetBtn.addEventListener('click', async () => {
-        if (busy) return;
+        if (busy || closed) return;
         errEl.textContent = '';
         busy = true;
         syncControls();
         try {
           if (typeof onReset === 'function') await onReset();
+          if (closed) return;
           cleanup({ action: 'reset' });
         } catch (e) {
+          if (closed) return;
           errEl.textContent = e && e.message ? e.message : t('Could not reset the image.');
           busy = false;
           syncControls();
@@ -4336,7 +4364,7 @@
       });
 
       applyBtn.addEventListener('click', async () => {
-        if (busy || !currentCropValidation().ok) return;
+        if (busy || closed || !currentCropValidation().ok) return;
         errEl.textContent = '';
         const state = serializeMemeState(boxes, { rotate, crop, adjust, output });
         if (!hasMemeEdits(state)) {
@@ -4345,8 +4373,10 @@
             syncControls();
             try {
               if (typeof onReset === 'function') await onReset();
+              if (closed) return;
               cleanup({ action: 'reset' });
             } catch (e) {
+              if (closed) return;
               errEl.textContent = e && e.message ? e.message : t('Could not reset the image.');
               busy = false;
               syncControls();
@@ -4362,11 +4392,14 @@
             decodedGif: isAnimatedGif ? decodedGif : null,
             decodedBitmap: isAnimatedGif ? null : imgBmp,
           });
+          if (closed) return;
           if (typeof onApply === 'function') {
             await onApply({ ...rendered, meme: state });
           }
+          if (closed) return;
           cleanup({ action: 'apply', ...rendered, meme: state });
         } catch (e) {
+          if (closed) return;
           errEl.textContent = e && e.message ? e.message : t('Could not render the meme image.');
           busy = false;
           syncControls();
@@ -4378,6 +4411,30 @@
           e.preventDefault();
           e.stopPropagation();
           if (!busy) cleanup({ action: 'cancel' });
+          return;
+        }
+        if (e.key === 'Tab') {
+          const focusables = getFocusable(card);
+          if (!focusables.length) {
+            e.preventDefault();
+            card.focus();
+            return;
+          }
+          const first = focusables[0];
+          const last = focusables[focusables.length - 1];
+          const active = document.activeElement;
+          if (!card.contains(active)) {
+            e.preventDefault();
+            (e.shiftKey ? last : first).focus();
+            return;
+          }
+          if (e.shiftKey && active === first) {
+            e.preventDefault();
+            last.focus();
+          } else if (!e.shiftKey && active === last) {
+            e.preventDefault();
+            first.focus();
+          }
           return;
         }
         if (mode !== 'size' || busy) return;
@@ -4409,6 +4466,14 @@
           sizePanX = next.panX;
           sizePanY = next.panY;
           drawNow();
+        }
+      }
+
+      function onFocusIn(e) {
+        if (closed) return;
+        if (e.target instanceof Node && !card.contains(e.target)) {
+          const focusables = getFocusable(card);
+          (focusables[0] || card).focus();
         }
       }
 
@@ -4462,9 +4527,13 @@
         syncControls();
       }
 
+      const forceClose = () => cleanup({ action: 'cancel' });
+      activeClosers.add(forceClose);
+
       function cleanup(result) {
         if (closed) return;
         closed = true;
+        activeClosers.delete(forceClose);
         estimateSeq++;
         if (estimateTimer) {
           clearTimeout(estimateTimer);
@@ -4480,6 +4549,7 @@
           dismissGuardTimer = null;
         }
         document.removeEventListener('keydown', onKeyDown, true);
+        document.removeEventListener('focusin', onFocusIn, true);
         window.removeEventListener('resize', onResize);
         backdrop.remove();
         if (imgBmp && typeof imgBmp.close === 'function') imgBmp.close();
@@ -4510,6 +4580,7 @@
         cleanup({ action: 'cancel' });
       });
       document.addEventListener('keydown', onKeyDown, true);
+      document.addEventListener('focusin', onFocusIn, true);
       window.addEventListener('resize', onResize);
 
       // Initial paint (async font warmup right after so first frame renders immediately)
@@ -4520,7 +4591,12 @@
       ensureFontsLoaded(boxes).then(() => { if (!closed) drawNow(); });
       if (mode === 'text') textInput.focus();
       else if (mode === 'crop') cropFrame.focus();
-      else if (mode === 'size') scheduleSizeEstimate(true);
+      else if (mode === 'size') {
+        scheduleSizeEstimate(true);
+        card.focus();
+      } else {
+        card.focus();
+      }
     });
   }
 
@@ -4610,6 +4686,7 @@
     renderMemeBlob,
     downloadFileName,
     open,
+    close,
   };
 
   if (typeof window !== 'undefined') window.SidecarMemeify = api;

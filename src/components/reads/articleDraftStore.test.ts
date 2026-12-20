@@ -21,6 +21,8 @@ vi.hoisted(() => {
 
 const nip37 = vi.hoisted(() => ({
   fetchRemoteDrafts: vi.fn(async (): Promise<any[]> => []),
+  fetchRemoteDraftSet: vi.fn(),
+  foreignIds: [] as string[],
   publishArticleDraftDebounced: vi.fn(),
   publishArticleDraft: vi.fn(async () => true),
   deleteDraftRemote: vi.fn(async (): Promise<number | false> => Date.now()),
@@ -63,6 +65,11 @@ describe('articleDraftStore', () => {
     vi.spyOn(console, 'log').mockImplementation(() => {});
     vi.spyOn(console, 'error').mockImplementation(() => {});
     nip37.fetchRemoteDrafts.mockReset().mockResolvedValue([]);
+    nip37.foreignIds = [];
+    nip37.fetchRemoteDraftSet.mockReset().mockImplementation(async () => ({
+      drafts: await nip37.fetchRemoteDrafts(),
+      foreignIds: nip37.foreignIds
+    }));
     nip37.publishArticleDraft.mockReset().mockResolvedValue(true);
     nip37.publishArticleDraftDebounced.mockReset();
     nip37.deleteDraftRemote.mockReset().mockImplementation(async () => Date.now());
@@ -245,6 +252,23 @@ describe('articleDraftStore', () => {
 
       expect(nip37.publishArticleDraftDebounced).not.toHaveBeenCalled();
       expect(get(store.drafts)).toHaveLength(1);
+    });
+
+    it('excludes foreignIds (notes/polls) from article merge and upload', async () => {
+      const staleForeign = makeArticle('sidecar-note-1', { title: 'Stale', updatedAt: Date.now() + 5000 });
+      const mine = makeArticle('draft_100_mine', { title: 'Article' });
+      store.drafts.set([staleForeign, mine]);
+      nip37.fetchRemoteDrafts.mockResolvedValue([
+        remoteOf(makeArticle('remote_article', { title: 'Remote' }), Date.now() + 10_000)
+      ]);
+      nip37.foreignIds = ['sidecar-note-1'];
+
+      await store.syncDraftsFromRemote();
+
+      expect(get(store.drafts).map((d) => d.id).sort()).toEqual(['draft_100_mine', 'remote_article']);
+      expect(stored(storage).map((d) => d.id).sort()).toEqual(['draft_100_mine', 'remote_article']);
+      const uploaded = nip37.publishArticleDraftDebounced.mock.calls.map((c: { id: string }[]) => c[0].id);
+      expect(uploaded).toEqual(['draft_100_mine']);
     });
   });
 });

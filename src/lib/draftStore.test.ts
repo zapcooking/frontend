@@ -309,5 +309,51 @@ describe('recipe draftStore', () => {
       expect(published).toEqual(['draft_4_new']);
       expect(nip37.deleteDraftRemote).not.toHaveBeenCalled();
     });
+
+    it("blocks manual saveDraft and deleteDraft from writing or tombstoning an unconfirmed foreign draft ID", async () => {
+      const { deleteDraft } = await import('./draftStore');
+      storage.set(STORAGE_KEY, JSON.stringify([leakedNote()]));
+      nip37.fetchRemoteDrafts.mockResolvedValue([]);
+      await runSync();
+      nip37.publishDraft.mockClear();
+      nip37.publishDraftDebounced.mockClear();
+      nip37.deleteDraftRemote.mockClear();
+
+      // Manual save keeps local edit without overwriting the foreign relay d-tag
+      const saved = saveDraft({ ...emptyFields, title: 'Edited note' }, SIDECAR_D, true);
+      expect(saved.draftId).toBe(SIDECAR_D);
+      expect(saved.syncPromise).toBeUndefined();
+      expect(nip37.publishDraft).not.toHaveBeenCalled();
+      expect(nip37.publishDraftDebounced).not.toHaveBeenCalled();
+
+      // Deleting removes locally without tombstoning the foreign relay d-tag
+      expect(deleteDraft(SIDECAR_D)).toBe(true);
+      expect(nip37.deleteDraftRemote).not.toHaveBeenCalled();
+    });
+
+    it("allows editing and syncing a confirmed remote recipe with a non-draft_ ID", async () => {
+      nip37.fetchRemoteDrafts.mockResolvedValue([
+        remote(makeDraft('remote-recipe-slug', { title: 'Original' }), 'recipe')
+      ]);
+      await runSync();
+      nip37.publishDraft.mockClear();
+
+      const saved = saveDraft({ ...emptyFields, title: 'Updated' }, 'remote-recipe-slug', true);
+      expect(saved.syncPromise).toBeDefined();
+      await saved.syncPromise;
+      expect(nip37.publishDraft).toHaveBeenCalledTimes(1);
+    });
+
+    it("drops known foreign drafts during forceRefreshFromRemote", async () => {
+      const { forceRefreshFromRemote } = await import('./draftStore');
+      storage.set(STORAGE_KEY, JSON.stringify([leakedNote(), makeDraft('draft_5_keep', { title: 'Bread' })]));
+      nip37.fetchRemoteDrafts.mockResolvedValue([]);
+      nip37.foreignIds = [SIDECAR_D];
+
+      await forceRefreshFromRemote();
+
+      expect(get(draftsStore).map((d) => d.id)).toEqual(['draft_5_keep']);
+      expect(storedDrafts(storage).map((d) => d.id)).toEqual(['draft_5_keep']);
+    });
   });
 });

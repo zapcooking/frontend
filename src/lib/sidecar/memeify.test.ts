@@ -285,4 +285,9 @@ describe('Zap Cooking Memeify photo adjustments', () => {
     expect(half[2]).toBeGreaterThan(full[2]);
     expect(half[2]).toBeLessThan(orig[2]);
   });
+
+  it('exposes explicit close() disposal helper for programmatic teardown (#14)', () => {
+    expect(typeof memeify.close).toBe('function');
+    expect(() => memeify.close()).not.toThrow();
+  });
 });

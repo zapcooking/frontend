@@ -17,7 +17,7 @@ import {
 	publishArticleDraft,
 	deleteDraftRemote,
 	isDraftSyncAvailable,
-	fetchRemoteDrafts,
+	fetchRemoteDraftSet,
 	type RemoteDraft
 } from '$lib/nip37DraftService';
 import { hasArticleDraftContent } from '$lib/draftContent';
@@ -257,7 +257,7 @@ export async function syncDraftsFromRemote(): Promise<void> {
 	
 	try {
 		const owner = get(draftOwner);
-		const fetched = await fetchRemoteDrafts();
+		const { drafts: fetched, foreignIds } = await fetchRemoteDraftSet();
 		// Someone else is signed in by now: these aren't theirs.
 		if (get(draftOwner) !== owner) return;
 		const remoteDrafts = withoutDeleted(fetched, owner);
@@ -270,8 +270,16 @@ export async function syncDraftsFromRemote(): Promise<void> {
 			remoteDrafts.filter((rd) => rd.draftType === 'article').map((rd) => [rd.id, rd.createdAt])
 		);
 		
-		// Merge with local drafts
-		const localDrafts = get(drafts);
+		// Exclude remote recipe IDs and foreign app draft IDs (notes/polls under
+		// the same kind 31234) so stale cached local copies are never republished
+		// over another draft type with the same d-tag.
+		const notOurs = new Set(foreignIds);
+		const recipeIds = new Set(
+			remoteDrafts.filter((rd) => rd.draftType === 'recipe').map((rd) => rd.id)
+		);
+		const localDrafts = get(drafts).filter(
+			(d) => !notOurs.has(d.id) && !recipeIds.has(d.id)
+		);
 		const mergedMap = new Map<string, ArticleDraft>();
 		
 		// Add remote drafts first
@@ -312,7 +320,7 @@ export async function syncDraftsFromRemote(): Promise<void> {
 		
 		// Sync any local-only or newer drafts back to remote
 		for (const draft of merged) {
-			if (draft.localOnly) continue;
+			if (draft.localOnly || notOurs.has(draft.id) || recipeIds.has(draft.id)) continue;
 			const remote = remoteDrafts.find(rd => rd.draftType === 'article' && rd.id === draft.id);
 			if (!remote || draft.updatedAt > remote.createdAt) {
 				publishArticleDraftDebounced(draft, owner);

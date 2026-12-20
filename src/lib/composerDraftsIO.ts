@@ -32,28 +32,59 @@ const dedupe = (urls: string[]) => {
 
 export function browserDraftIO(core: CoreHelpers, NT: unknown): SyncIO {
   const me = () => (get(userPublickey) as unknown as string) || '';
+  const assertOwner = (owner?: string): string => {
+    const active = me();
+    const target = owner || active;
+    if (!target || active !== target) throw new Error('Account changed');
+    return target;
+  };
   return {
     core,
     NT,
     selfPubkey: me,
-    encrypt: async (plaintext) => (await encrypt(me(), plaintext, 'nip44')).ciphertext,
-    decrypt: async (ciphertext) =>
-      (await decryptWithSource(me(), ciphertext, detectEncryptionMethod(ciphertext))).plaintext,
-    writeRelays: async () => dedupe(await getPrivateRelays(me())),
-    readRelays: async () => {
+    encrypt: async (plaintext, owner) => {
+      const target = assertOwner(owner);
+      const res = await encrypt(target, plaintext, 'nip44');
+      assertOwner(target);
+      return res.ciphertext;
+    },
+    decrypt: async (ciphertext, owner) => {
+      const target = assertOwner(owner);
+      const res = await decryptWithSource(target, ciphertext, detectEncryptionMethod(ciphertext));
+      assertOwner(target);
+      return res.plaintext;
+    },
+    writeRelays: async (owner) => {
+      const target = assertOwner(owner);
+      const relays = dedupe(await getPrivateRelays(target));
+      assertOwner(target);
+      return relays;
+    },
+    readRelays: async (owner) => {
+      const target = assertOwner(owner);
       const [priv, writes] = await Promise.all([
-        getPrivateRelays(me()).catch(() => [] as string[]),
-        getOutboxRelays(me()).catch(() => [] as string[])
+        getPrivateRelays(target).catch(() => [] as string[]),
+        getOutboxRelays(target).catch(() => [] as string[])
       ]);
+      assertOwner(target);
       return dedupe([...priv, ...writes]);
     },
-    publish: async (relays, template) => {
-      const $ndk = get(ndk);
-      const event = new NDKEvent($ndk, template as never);
-      await event.sign();
+    publish: async (relays, template, opts) => {
+      const expected = assertOwner(opts?.expectedPubkey);
       if (dryRunRequested()) {
         console.log('[composer drafts dry-run] would publish', template.kind, template.tags, 'to', relays);
-        return;
+        return { dryRun: true };
+      }
+      const $ndk = get(ndk);
+      if (!$ndk?.signer) throw new Error('Not signed in');
+      const signerUser = await $ndk.signer.user();
+      if (signerUser.pubkey !== expected || me() !== expected) {
+        throw new Error('Account changed before signing');
+      }
+      const event = new NDKEvent($ndk, template as never);
+      await event.sign();
+      if (event.pubkey !== expected || me() !== expected) {
+        throw new Error('Account changed before publishing');
       }
       if (!relays.length) throw new Error('no draft relays');
       // Throws unless at least one relay took it.

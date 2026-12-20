@@ -130,4 +130,27 @@ describe('fetchRemoteImageForMemeify', () => {
       fetchRemoteImageForMemeify('https://example.com/huge.jpg', { fetchImpl: fetch413 })
     ).rejects.toThrow(/25 MB/);
   });
+
+  it('cancels direct chunked responses as soon as streamed bytes exceed 25 MB', async () => {
+    const chunk = new Uint8Array(6 * 1024 * 1024);
+    chunk.set(PNG_BYTES, 0);
+    let pulls = 0;
+    let cancelled = false;
+    const stream = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        pulls++;
+        controller.enqueue(chunk);
+      },
+      cancel() {
+        cancelled = true;
+      }
+    });
+    const mockFetch = vi.fn().mockResolvedValueOnce(new Response(stream, { status: 200 }));
+    await expect(
+      fetchRemoteImageForMemeify('https://blossom.example/stream.png', { fetchImpl: mockFetch })
+    ).rejects.toThrow(/25 MB/);
+    expect(cancelled).toBe(true);
+    expect(pulls).toBeLessThanOrEqual(6);
+    expect(mockFetch).toHaveBeenCalledTimes(1);
+  });
 });

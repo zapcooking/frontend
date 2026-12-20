@@ -98,12 +98,33 @@ export interface ComposerDraft {
 }
 
 export type DraftMap = Record<string, ComposerDraft>;
-export type BlankEntry = { k: number; at: number; queuedAt?: number };
+export type BlankEntry = {
+  k: number;
+  at: number;
+  queuedAt?: number;
+  /** Unix seconds when a blank wrap was accepted by at least one relay.
+   *  When set, we stop retrying the blank publish but keep the cutoff until
+   *  older wraps expire so a lagging relay cannot resurrect the draft. */
+  sentAt?: number;
+};
 export type BlankMap = Record<string, BlankEntry>;
 
-/** Newest relay timestamp (unix seconds) covered by a queued blank. */
+/** Retained acknowledged deletion cutoffs expire once older wraps (90d TTL) have expired. */
+const BLANK_KEEP_SECS = TTL_SECS + 86400;
+
+/** Newest relay timestamp (unix seconds) covered by a queued or acknowledged blank. */
 export function blankCutoff(b: BlankEntry): number {
-  return Math.max(b.at || 0, b.queuedAt || 0);
+  return Math.max(b.at || 0, b.queuedAt || 0, b.sentAt || 0);
+}
+
+export function pruneExpiredBlanks(blanks: BlankMap, nowSecs: number): BlankMap {
+  const next: BlankMap = {};
+  for (const [id, entry] of Object.entries(blanks)) {
+    if (!entry) continue;
+    if (entry.sentAt && nowSecs - blankCutoff(entry) > BLANK_KEEP_SECS) continue;
+    next[id] = entry;
+  }
+  return next;
 }
 
 // ── content ──────────────────────────────────────────────────────
@@ -548,19 +569,28 @@ export function loadAllScopedDrafts(): DraftMap {
 
 // ── sync ───────────────────────────────────────────────────────────
 
+export interface PublishResult {
+  /** True when the adapter simulated a dry-run without sending to any relay. */
+  dryRun?: boolean;
+}
+
 export interface SyncIO {
   core: CoreHelpers;
   NT: unknown;
   selfPubkey(): string;
-  /** NIP-44 to self. */
-  encrypt(plaintext: string): Promise<string>;
-  decrypt(ciphertext: string): Promise<string>;
-  /** The relays drafts are sent to (the private list). */
-  writeRelays(): Promise<string[]>;
-  /** The relays drafts are read from (private list and write relays). */
-  readRelays(): Promise<string[]>;
-  /** Sign and publish; resolves when at least one relay took it. */
-  publish(relays: string[], event: { kind: number; created_at: number; tags: string[][]; content: string }): Promise<void>;
+  /** NIP-44 to self (for the captured owner). */
+  encrypt(plaintext: string, owner?: string): Promise<string>;
+  decrypt(ciphertext: string, owner?: string): Promise<string>;
+  /** The relays drafts are sent to (the private list for the captured owner). */
+  writeRelays(owner?: string): Promise<string[]>;
+  /** The relays drafts are read from (private list and write relays for the captured owner). */
+  readRelays(owner?: string): Promise<string[]>;
+  /** Sign and publish; resolves when at least one relay took it, or `{ dryRun: true }` when simulated. */
+  publish(
+    relays: string[],
+    event: { kind: number; created_at: number; tags: string[][]; content: string },
+    opts?: { expectedPubkey?: string }
+  ): Promise<PublishResult | void>;
   query(relays: string[], filter: Record<string, unknown>): Promise<WrapEvent[]>;
   now(): number;
 }
@@ -586,31 +616,48 @@ export interface SyncReport {
 export function createDraftSync(io: SyncIO) {
   let running: Promise<SyncReport> | null = null;
 
-  async function pushOne(d: ComposerDraft): Promise<RelayPointer> {
+  async function pushOne(d: ComposerDraft, owner: string): Promise<RelayPointer | null> {
     const nowSecs = Math.max(Math.floor(io.now() / 1000), d.relay ? d.relay.at + 1 : 0);
-    const inner = buildInner(d, { core: io.core, selfPubkey: io.selfPubkey(), NT: io.NT, nowSecs });
+    const inner = buildInner(d, { core: io.core, selfPubkey: owner, NT: io.NT, nowSecs });
     if (!inner) throw new Error('nothing to save');
     const plaintext = JSON.stringify(inner);
     if (new TextEncoder().encode(plaintext).length > NIP44_MAX_PLAINTEXT) throw new Error('too long for a relay draft');
     const k = Number(inner.kind);
-    await io.publish(await io.writeRelays(), {
-      kind: DRAFT_WRAP_KIND,
-      created_at: nowSecs,
-      tags: wrapTags(d.id, k, nowSecs),
-      content: await io.encrypt(plaintext)
-    });
+    const relays = await io.writeRelays(owner);
+    if (io.selfPubkey() !== owner) return null;
+    const content = await io.encrypt(plaintext, owner);
+    if (io.selfPubkey() !== owner) return null;
+    const res = await io.publish(
+      relays,
+      {
+        kind: DRAFT_WRAP_KIND,
+        created_at: nowSecs,
+        tags: wrapTags(d.id, k, nowSecs),
+        content
+      },
+      { expectedPubkey: owner }
+    );
+    if (res && res.dryRun) return null;
     return { d: d.id, k, at: nowSecs, sum: contentSum(d) };
   }
 
-  async function blankOne(d: string, prior: BlankEntry): Promise<void> {
+  async function blankOne(d: string, prior: BlankEntry, owner: string): Promise<number | null> {
     const nowSecs = Math.max(Math.floor(io.now() / 1000), blankCutoff(prior) + 1);
     // Blanked wherever drafts are read from: another client may hold it there.
-    await io.publish(await io.readRelays(), {
-      kind: DRAFT_WRAP_KIND,
-      created_at: nowSecs,
-      tags: wrapTags(d, prior.k, nowSecs),
-      content: ''
-    });
+    const relays = await io.readRelays(owner);
+    if (io.selfPubkey() !== owner) return null;
+    const res = await io.publish(
+      relays,
+      {
+        kind: DRAFT_WRAP_KIND,
+        created_at: nowSecs,
+        tags: wrapTags(d, prior.k, nowSecs),
+        content: ''
+      },
+      { expectedPubkey: owner }
+    );
+    if (res && res.dryRun) return null;
+    return nowSecs;
   }
 
   /**
@@ -626,6 +673,7 @@ export function createDraftSync(io: SyncIO) {
     let answered = false;
     await Promise.all(
       relays.map(async (url) => {
+        const relaySeen = new Set<string>();
         let until: number | null = null;
         for (let page = 0; page < WRAP_MAX_PAGES; page++) {
           const filter: Record<string, unknown> = { kinds: [DRAFT_WRAP_KIND], authors: [me], limit: WRAP_PAGE };
@@ -637,18 +685,21 @@ export function createDraftSync(io: SyncIO) {
             break;
           }
           answered = true;
-          let fresh = 0;
+          let relayFresh = 0;
           for (const ev of got) {
             if (!ev) continue;
             const key = ev.id || `${ev.tags?.find((t) => t[0] === 'd')?.[1]}:${ev.created_at}`;
+            if (!relaySeen.has(key)) {
+              relaySeen.add(key);
+              relayFresh++;
+            }
             if (seenIds.has(key)) continue;
             seenIds.add(key);
             events.push(ev);
-            fresh++;
           }
           // Short (a relay's own cap can sit under the page size), or nothing
-          // new (one second holding more than a page): done with this relay.
-          if (got.length < WRAP_PAGE_FULL || !fresh) break;
+          // new from this relay (one second holding more than a page): done with this relay.
+          if (got.length < WRAP_PAGE_FULL || !relayFresh) break;
           until = Math.min(...got.map((ev) => ev.created_at));
         }
       })
@@ -684,17 +735,33 @@ export function createDraftSync(io: SyncIO) {
     const sameAccount = () => io.selfPubkey() === who;
     const loadDrafts_ = () => loadDrafts(who);
     const loadBlanks_ = () => loadBlanks(who);
-    const store_ = (all: DraftMap, blanks: BlankMap) => storeDrafts(all, blanks, who);
+    const store_ = (all: DraftMap, blanks: BlankMap) =>
+      storeDrafts(all, pruneExpiredBlanks(blanks, Math.floor(io.now() / 1000)), who);
 
     for (const d of listDrafts(loadDrafts_()).filter(needsPush)) {
+      if (!sameAccount()) return report;
       try {
-        const ptr = await pushOne(d);
+        const ptr = await pushOne(d, who);
         if (!sameAccount()) return report;
+        if (!ptr) continue; // dry-run: keep unsent state intact
         const all = loadDrafts_();
+        const blanks = loadBlanks_();
         // Only if it was not edited while it was going up.
         if (all[d.id] && contentSum(all[d.id]) === ptr.sum) {
           all[d.id] = { ...all[d.id], relay: ptr };
-          store_(all, loadBlanks_());
+          store_(all, blanks);
+        } else if (!all[d.id]) {
+          // Deleted locally while its first publish was in flight: queue a
+          // blank covering the newly published version so the next pull cannot
+          // resurrect it.
+          const existing = blanks[d.id];
+          const nextAt = Math.max(ptr.at, existing ? blankCutoff(existing) : 0);
+          blanks[d.id] = {
+            k: ptr.k,
+            at: nextAt,
+            queuedAt: Math.max(Math.floor(io.now() / 1000), nextAt)
+          };
+          store_(all, blanks);
         }
         report.pushed++;
       } catch {
@@ -703,10 +770,13 @@ export function createDraftSync(io: SyncIO) {
     }
 
     if (pull) {
+      if (!sameAccount()) return report;
       try {
         const me = who;
-        const relays = await io.readRelays();
+        const relays = await io.readRelays(me);
+        if (!sameAccount()) return report;
         const events = await queryDraftWraps(relays, me);
+        if (!sameAccount()) return report;
         const items: { d: string; k: number; at: number; fields: DraftFields }[] = [];
         const supersededBlanks = new Set<string>();
         const seen = loadSeen(who);
@@ -717,6 +787,7 @@ export function createDraftSync(io: SyncIO) {
           ...(await queryNip09Deletions(relays, me, known))
         ];
         for (const ev of liveWraps(events, me, Math.floor(io.now() / 1000))) {
+          if (!sameAccount()) return report;
           const d = ev.tags.find((t) => t[0] === 'd')![1];
           const k = Number(ev.tags.find((t) => t[0] === 'k')![1]);
           // A live wrap saved after a blank was queued belongs to another
@@ -728,7 +799,8 @@ export function createDraftSync(io: SyncIO) {
           if (!needsDecrypt({ d, at: ev.created_at }, known, knownBlanks, seen, io.now())) continue;
           report.decrypted++;
           try {
-            const plain = await io.decrypt(ev.content);
+            const plain = await io.decrypt(ev.content, me);
+            if (!sameAccount()) return report;
             seen[d] = { at: ev.created_at };
             // Another client's way of deleting: nothing inside, or (iOS) an
             // inner note with nothing in it.
@@ -765,12 +837,18 @@ export function createDraftSync(io: SyncIO) {
     }
 
     for (const [d, prior] of Object.entries(loadBlanks_())) {
+      if (!prior || prior.sentAt) continue; // already acknowledged; retained only as a cutoff
+      if (!sameAccount()) return report;
       try {
-        await blankOne(d, prior);
+        const sentAt = await blankOne(d, prior, who);
         if (!sameAccount()) return report;
+        if (sentAt === null) continue; // dry-run: leave blank pending
         const blanks = loadBlanks_();
-        delete blanks[d];
-        store_(loadDrafts_(), blanks);
+        const cur = blanks[d];
+        if (cur && !cur.sentAt && blankCutoff(cur) <= sentAt) {
+          blanks[d] = { ...cur, at: Math.max(cur.at, sentAt), sentAt };
+          store_(loadDrafts_(), blanks);
+        }
         report.blanked++;
       } catch {
         report.failed++;
