@@ -10,9 +10,9 @@
   import { browser } from '$app/environment';
   import { afterNavigate } from '$app/navigation';
   import type { PageData, Snapshot } from './$types';
+  import KitchenBio from '../../../components/kitchenPage/KitchenBio.svelte';
   import KitchenFollow from '../../../components/kitchenPage/KitchenFollow.svelte';
   import KitchenRecipeCard from '../../../components/kitchenPage/KitchenRecipeCard.svelte';
-  import ParsedBio from '../../../components/ParsedBio.svelte';
   import { avatarUrl } from '$lib/imageOptimizer';
   import { RECIPES_AT_A_TIME, isRecipeMuted, searchRecipes } from '$lib/kitchenPage/kitchenPage';
   import { userHref } from '$lib/landing/content';
@@ -38,6 +38,7 @@
   let query = browser
     ? ((document.getElementById(SEARCH_ID) as HTMLInputElement | null)?.value ?? '')
     : '';
+  let bioOpen = false;
   let request: AbortController | null = null;
 
   let recipesTop: HTMLElement;
@@ -50,7 +51,10 @@
 
   function start(next: PageData['kitchenPage']) {
     if (cook === next.pubkey) return;
-    if (cook) query = '';
+    if (cook) {
+      query = '';
+      bioOpen = false;
+    }
     cook = next.pubkey;
     const known = loadedLists.get(cook);
     recipes = known ?? next.recipes;
@@ -140,18 +144,20 @@
   }
 
   // The app scrolls this element, not the window, so the page keeps its own place.
-  export const snapshot: Snapshot<{ top: number; shown: number; query: string }> = {
-    capture: () => ({ top: scroller()?.scrollTop ?? 0, shown, query }),
-    restore: async (saved) => {
-      query = saved.query;
-      shown = saved.shown;
-      await tick();
-      const el = scroller();
-      if (!el) return;
-      el.scrollTo({ top: saved.top, behavior: 'instant' });
-      if (!complete && el.scrollTop < saved.top - 1) returnTo = saved.top;
-    }
-  };
+  export const snapshot: Snapshot<{ top: number; shown: number; query: string; bioOpen: boolean }> =
+    {
+      capture: () => ({ top: scroller()?.scrollTop ?? 0, shown, query, bioOpen }),
+      restore: async (saved) => {
+        query = saved.query;
+        shown = saved.shown;
+        bioOpen = saved.bioOpen;
+        await tick();
+        const el = scroller();
+        if (!el) return;
+        el.scrollTo({ top: saved.top, behavior: 'instant' });
+        if (!complete && el.scrollTop < saved.top - 1) returnTo = saved.top;
+      }
+    };
   afterNavigate(({ type, to }) => {
     if (type === 'enter' || type === 'popstate' || to?.url.hash) return;
     const el = scroller();
@@ -229,9 +235,7 @@
     <div class="mt-3 sm:px-4">
       <h1 class="text-2xl font-bold break-words">{name}</h1>
       {#if page.about}
-        <p class="mt-2 max-w-2xl break-words" style="color: var(--color-text-secondary)">
-          <ParsedBio text={page.about} />
-        </p>
+        <div class="mt-2"><KitchenBio text={page.about} bind:open={bioOpen} /></div>
       {/if}
     </div>
   </header>
@@ -245,8 +249,8 @@
         type="search"
         bind:value={query}
         on:input={() => (shown = RECIPES_AT_A_TIME)}
-        aria-label="Search {name}’s recipes"
-        placeholder="Search {name}’s recipes"
+        aria-label="Search these recipes"
+        placeholder="Search these recipes"
         enterkeyhint="search"
         class="input w-full"
       />

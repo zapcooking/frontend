@@ -73,6 +73,20 @@ const small = person();
 const bare = person();
 const closed = person();
 const other = person();
+const wordy = person();
+const prose = person();
+/** 31 lines, the fourth of them blank, with links at the top, at the cut and at the end. */
+const LONG_BIO = [
+  'I test pages. https://top.example',
+  'Second line.',
+  'Third line.',
+  '',
+  'Fifth line. https://hidden.example',
+  ...Array.from({ length: 25 }, (_, i) => `Made-up fact ${i + 1}.`),
+  'The very end.'
+].join('\n');
+/** No line breaks: more than four lines on a phone, and fewer on a computer. */
+const PROSE_BIO = 'Made-up words about cooking for a test. '.repeat(6).trim();
 
 const net = await startRelayNet();
 const relay = await net.local('wss://nos.lol');
@@ -103,6 +117,12 @@ const seeds = [
   bare.settings({}),
   closed.profile({ name: 'Cam Closed' }),
   closed.settings({ page: 'off' }),
+  wordy.profile({ name: 'Wes Wordy', about: LONG_BIO }),
+  wordy.settings({ featured: [wordy.a(30023, 'dish-3')] }),
+  ...Array.from({ length: 30 }, (_, i) => wordy.recipe(i, undefined, [photo(i)])),
+  prose.profile({ name: 'Pru Prose', about: PROSE_BIO }),
+  prose.settings({}),
+  ...Array.from({ length: 5 }, (_, i) => prose.recipe(i, undefined, [photo(i)])),
   other.profile({ name: 'Oli Other' }),
   other.settings({}),
   other.recipe(0, 'Other dish', [photo(0)])
@@ -115,6 +135,8 @@ const names = {
   sam: small.pk,
   bo: bare.pk,
   cam: closed.pk,
+  wes: wordy.pk,
+  pru: prose.pk,
   oli: other.pk
 };
 const control = (relays = 'ok') => writeFileSync(CONTROL, JSON.stringify({ names, relays }));
@@ -145,7 +167,9 @@ async function serve(on) {
         QA_RELAY: relay,
         RELAY_API_SECRET: 'made-up',
         KITCHEN_PAGES_ENABLED: on ? 'true' : 'false',
-        KITCHEN_PAGES_ACCOUNTS: [big, small, bare, closed].map((c) => nip19.npubEncode(c.pk)).join()
+        KITCHEN_PAGES_ACCOUNTS: [big, small, bare, closed, wordy, prose]
+          .map((c) => nip19.npubEncode(c.pk))
+          .join()
       }
     }
   );
@@ -211,7 +235,7 @@ const shot = (page, name) => SHOTS && page.screenshot({ path: join(SHOTS, `${nam
 const top = (page) => page.evaluate(() => document.getElementById('app-scroll').scrollTop);
 const cards = (page) => page.locator('section[aria-labelledby=recipes] li');
 const status = (page) => page.locator('section[aria-labelledby=recipes] [role=status]');
-const search = (page) => page.getByRole('searchbox', { name: /Search .* recipes/ });
+const search = (page) => page.getByRole('searchbox', { name: 'Search these recipes' });
 
 // ── The first response ───────────────────────────────────────────
 {
@@ -403,6 +427,165 @@ await visit('keyboard', { viewport: { width: 1280, height: 900 } }, async (page)
   await page.keyboard.press('Enter');
   await page.waitForURL('**/recipe/naddr1**');
   check('Enter opens it', true);
+});
+
+// ── Long bios ────────────────────────────────────────────────────
+const DESKTOP = { width: 1280, height: 900 };
+const readMore = (page) => page.getByRole('button', { name: 'Read more' });
+const showLess = (page) => page.getByRole('button', { name: 'Show less' });
+const ready = (page) =>
+  status(page)
+    .getByText(/^\d+ recipes$/)
+    .waitFor();
+/** Where the search box is, and whether the bio's last words and the button can be seen. */
+const layout = (page) =>
+  page.evaluate(() => {
+    const search = document.getElementById('kitchen-search').getBoundingClientRect();
+    const bio = document.getElementById('kitchen-bio');
+    const button = bio.parentElement.querySelector('[aria-controls=kitchen-bio]');
+    const seen = (el) => {
+      const box = el?.getBoundingClientRect();
+      return (
+        !!box && !!box.height && box.bottom <= bio.parentElement.getBoundingClientRect().bottom + 1
+      );
+    };
+    return { search: Math.round(search.top), all: seen(bio), button: seen(button) };
+  });
+const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+
+for (const [size, viewport] of [
+  ['phone', PHONE],
+  ['computer', DESKTOP]
+]) {
+  const before = {};
+  await visit(
+    `${size}: before the page's code loads`,
+    { viewport, before: (c) => c.route('**/_app/**/*.js', () => {}) },
+    async (page) => {
+      for (const n of ['wes', 'pru', 'pat']) {
+        // Never finished, rather than failed: the site reloads itself when its code fails.
+        await page.goto(`${ON}/kitchen/${n}`, { waitUntil: 'domcontentloaded' });
+        await page.waitForFunction(() => document.fonts.status === 'loaded');
+        before[n] = await layout(page);
+      }
+    }
+  );
+  await visit(`${size}: long bio`, { viewport }, async (page) => {
+    const after = {};
+    for (const n of ['wes', 'pru', 'pat']) {
+      await goTo(page, `${ON}/kitchen/${n}`);
+      await ready(page);
+      await page.waitForTimeout(300);
+      after[n] = await layout(page);
+    }
+    check(`${size}: nothing moves when the page's code loads`, same(before, after), {
+      before,
+      after
+    });
+    check(`${size}: a long bio is cut, with a button`, !after.wes.all && after.wes.button, after);
+    check(`${size}: a short bio has no button`, after.pat.all && !after.pat.button, after);
+    check(
+      `${size}: lines on screen decide, not characters`,
+      after.pru.button === (size === 'phone'),
+      after
+    );
+  });
+}
+
+await visit('a window that changes size', { viewport: DESKTOP }, async (page) => {
+  await goTo(page, `${ON}/kitchen/pru`);
+  await ready(page);
+  await readMore(page).waitFor({ state: 'detached' });
+  await page.setViewportSize(PHONE);
+  await readMore(page).waitFor();
+  check('a narrower window adds the button', true);
+});
+
+await visit('scripts off, long bio', { js: false }, async (page) => {
+  await goTo(page, `${ON}/kitchen/wes`);
+  const got = await layout(page);
+  check('scripts off: the whole bio shows, without a button', got.all && !got.button, got);
+});
+
+await visit('opening a long bio', {}, async (page) => {
+  await goTo(page, `${ON}/kitchen/wes`);
+  await ready(page);
+  await shot(page, 'phone-bio-closed');
+  const closedAt = await layout(page);
+  const lines = await page.evaluate(() => {
+    const bio = document.getElementById('kitchen-bio');
+    const button = bio.parentElement.querySelector('button').getBoundingClientRect();
+    return (
+      (button.top - bio.getBoundingClientRect().top) / parseFloat(getComputedStyle(bio).lineHeight)
+    );
+  });
+  check('four lines show, counting the blank one', lines === 4, lines);
+
+  // By keyboard: the link in the first line, then the button. Never the hidden link.
+  const key = process.env.BROWSER === 'webkit' ? 'Alt+Tab' : 'Tab';
+  const focused = () => page.evaluate(() => document.activeElement?.textContent?.trim());
+  const back = (k) => k.replace('Tab', 'Shift+Tab');
+  await page.getByRole('link', { name: 'top.example' }).focus();
+  await page.keyboard.press(key);
+  check('Tab skips the hidden links', (await focused()) === 'Read more', await focused());
+  check(
+    'closed for screen readers',
+    (await readMore(page).getAttribute('aria-expanded')) === 'false'
+  );
+  await page.keyboard.press('Enter');
+  await showLess(page).waitFor();
+  check('Enter opens it and keeps the focus', (await focused()) === 'Show less', await focused());
+  check('open for screen readers', (await showLess(page).getAttribute('aria-expanded')) === 'true');
+  check('all of it shows', (await layout(page)).all);
+  await shot(page, 'phone-bio-open');
+  await page.keyboard.press(back(key));
+  check(
+    'the hidden link can be reached now',
+    (await focused()) === 'hidden.example',
+    await focused()
+  );
+  await page.keyboard.press(key);
+  await page.keyboard.press('Space');
+  await readMore(page).waitFor();
+  check('Space closes it and keeps the focus', (await focused()) === 'Read more', await focused());
+  const at = await readMore(page).boundingBox();
+  check('the button is still on screen', at.y >= 0 && at.y < PHONE.height, at);
+  await page.evaluate(() => (document.getElementById('app-scroll').scrollTop = 0));
+  check('closed as it was', same(await layout(page), closedAt), await layout(page));
+
+  // Open a recipe and come back, with the bio open and then closed.
+  for (const [was, button, other] of [
+    ['open', showLess, readMore],
+    ['closed', readMore, showLess]
+  ]) {
+    if (!(await button(page).count())) await other(page).click();
+    await button(page).waitFor();
+    await cards(page).nth(9).scrollIntoViewIfNeeded();
+    const y = await top(page);
+    await cards(page).nth(9).locator('a').click();
+    await page.waitForURL('**/recipe/naddr1**');
+    await page.goBack();
+    await button(page).waitFor();
+    const there = (want) => Math.abs(document.getElementById('app-scroll').scrollTop - want) < 3;
+    await page.waitForFunction(there, y);
+    await page.waitForTimeout(400);
+    check(`Back: still ${was}, at the same place`, await page.evaluate(there, y), [
+      y,
+      await top(page)
+    ]);
+  }
+
+  // From one cook's page straight to another's.
+  await readMore(page).click();
+  await page.evaluate(() => {
+    const a = Object.assign(document.createElement('a'), { href: '/kitchen/pru', id: 'next' });
+    a.textContent = 'next';
+    document.querySelector('header h1').append(a);
+    a.click();
+  });
+  await page.getByRole('heading', { level: 1, name: 'Pru Prose' }).waitFor();
+  await ready(page);
+  check('another cook’s page starts closed', (await readMore(page).count()) === 1);
 });
 
 // ── When something goes wrong ────────────────────────────────────
