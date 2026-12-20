@@ -65,6 +65,15 @@ describe('getOrgModeration', () => {
 		expect(m.blockedPubkeys).toEqual([P1]);
 	});
 
+	it('first load: one that fails does not undo one that worked', async () => {
+		let fail = () => {};
+		const failing = getOrgModeration({ fetchLists: () => new Promise((_, no) => (fail = () => no(new Error('relays down')))) });
+		await getOrgModeration({ fetchLists: async () => ({ block: ev('feed-block', [['p', P1]], 10) }) });
+		fail();
+		expect((await failing).blockedPubkeys).toEqual([P1]);
+		expect((await getOrgModeration({ fetchLists: async () => ({}) })).blockedPubkeys).toEqual([P1]);
+	});
+
 	it('refreshes once in the background, however many visitors come', async () => {
 		let now = 1000;
 		await getOrgModeration({ fetchLists: async () => ({}), clock: () => now });
