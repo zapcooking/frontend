@@ -1031,6 +1031,124 @@ const steps = {
     }
   },
 
+  async 'delete: leaving the clip while it is being sent touches nothing else'() {
+    const note = finalizeEvent(
+      { kind: 1, created_at: now - 900, content: 'Best cake #foodstr', tags: [['t', 'foodstr']] },
+      me.secret
+    );
+    const one = clip('/0.mp4', 10, { title: 'First cake', by: me });
+    const two = clip('/1.mp4', 20, { title: 'Second cake', by: me });
+    const naddr = (e) =>
+      nip19.naddrEncode({
+        kind: 34236,
+        pubkey: me.pubkey,
+        identifier: e.tags.find((t) => t[0] === 'd')[1]
+      });
+    const run = async (from, slowMs, then) => {
+      const d = await device({ as: me, events: [one, two] });
+      await d.net.seedEverywhere(note);
+      const { page } = d;
+      const sent = [];
+      d.net.onFrame(({ dir, msg }) => {
+        if (dir === 'sent' && msg?.[0] === 'EVENT' && msg[1].kind === 5) sent.push(msg[1]);
+      });
+      const box = page.getByRole('dialog').filter({ hasText: 'Delete this Bite?' });
+      const button = (name) => box.getByRole('button', { name, exact: true });
+      const ask = async () => {
+        const more = page.locator('.focused-note [aria-label="More options"]');
+        await more.waitFor();
+        const item = page.getByRole('button', { name: 'Delete', exact: true });
+        await until(async () => {
+          if (!(await item.count())) await more.click({ timeout: 2000 }).catch(() => {});
+          return item.first().isVisible();
+        }, 'Delete in the menu');
+        await item.first().click();
+        await until(() => button('Delete').isEnabled(), 'Delete ready');
+      };
+      try {
+        await page.goto(`${BASE}/${from}`);
+        await page.locator('.focused-note').first().waitFor();
+        // Follow a link inside the app, so Back doesn't load the page again.
+        await until(async () => {
+          await page.evaluate(
+            (href) => {
+              const a = Object.assign(document.createElement('a'), { href });
+              document.querySelector('.note-page-layout').append(a);
+              a.click();
+            },
+            `/${naddr(one)}`
+          );
+          await pause(500);
+          return page.url().endsWith(naddr(one));
+        }, 'the first clip');
+        await page.getByText('First cake').first().waitFor();
+        await ask();
+        for (const u of PUBLISH) d.net.set(u, { slowMs });
+        await button('Delete').click();
+        await button('Deleting...').waitFor();
+        await page.goBack();
+        await then({ d, page, sent, box, button, ask });
+      } finally {
+        await d.close();
+      }
+    };
+    const names = (e, what) => e.tags.some((t) => t[1] === what.id);
+
+    // Back to an ordinary note: it stays.
+    await run(nip19.noteEncode(note.id), 4000, async ({ page }) => {
+      await page.getByText('Best cake').first().waitFor();
+      await page.getByText(/^Bite deleted/).waitFor();
+      await pause(500);
+      must(await page.locator('.focused-note').isVisible(), 'the note is gone');
+      must(!(await page.getByText('This Bite was deleted').count()), 'a note is called deleted');
+    });
+
+    // Back to another clip, and the first one fails: its dialog is its own.
+    await run(naddr(two), 12000, async ({ d, page, sent, box, button, ask }) => {
+      await page.getByText('Second cake').first().waitFor();
+      await ask();
+      const failed = page.getByText("We couldn't confirm that your Bite was deleted.");
+      await failed.waitFor({ timeout: 30000 });
+      must(!(await box.getByText("We couldn't confirm").count()), "it shows the other one's error");
+      must(!(await button('Try again').count()), "it offers the other one's request");
+      for (const u of PUBLISH) d.net.set(u, {});
+      const before = sent.length;
+      await button('Delete').click();
+      await page.getByText('This Bite was deleted.', { exact: true }).waitFor();
+      const now = sent.slice(before);
+      must(now.length && now.every((e) => names(e, two) && !names(e, one)), 'wrong clip named');
+    });
+  },
+
+  async 'link: one with many relays in it opens three of them at most'() {
+    const d = await device({ as: ana, events: feedClips.slice(0, 1) });
+    const { page } = d;
+    const opened = new Set();
+    d.net.onFrame(({ dir, url }) => dir === 'open' && /hint/.test(url) && opened.add(url));
+    const relays = Array.from({ length: 30 }, (_, i) => `wss://hint${i}.example`);
+    for (const r of relays) d.net.set(r, { dead: true });
+    const identifier = feedClips[0].tags.find((t) => t[0] === 'd')[1];
+    try {
+      await page.goto(
+        `${BASE}/${nip19.naddrEncode({ kind: 34236, pubkey: ana.pubkey, identifier, relays })}`
+      );
+      const more = page.locator('.focused-note [aria-label="More options"]');
+      await more.waitFor();
+      const item = page.getByRole('button', { name: 'Delete', exact: true });
+      await until(async () => {
+        if (!(await item.count())) await more.click({ timeout: 2000 }).catch(() => {});
+        return item.first().isVisible();
+      }, 'Delete in the menu');
+      await item.first().click();
+      await page.getByRole('dialog').getByRole('button', { name: 'Delete', exact: true }).click();
+      await page.getByText('This Bite was deleted.', { exact: true }).waitFor();
+      await pause(500);
+      must(opened.size <= 3, `${opened.size} of the link's relays were opened`);
+    } finally {
+      await d.close();
+    }
+  },
+
   async "delete: a draft left from a lost reply can't bring the Bite back"() {
     for (const changed of [false, true]) {
       const d = await device({ as: me });

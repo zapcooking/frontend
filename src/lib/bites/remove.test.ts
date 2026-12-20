@@ -4,9 +4,9 @@ import type { NostrEvent } from '$lib/relayCollect';
 import { newBiteDraft } from './draft';
 import { biteTemplate, type BiteTemplate } from './event';
 import { deletionTemplate } from '$lib/eventDeletion';
-import { draftAfter, findCopies, watchForDeletion } from './remove';
+import { deletionRelays, draftAfter, findCopies, watchForDeletion } from './remove';
 import { clipKey, isDeletedBy } from './rules';
-import { NOW, ana, ben, clip, sign } from './testClip';
+import { NOW, ana, ben, clip, sign, type ClipOptions } from './testClip';
 
 vi.mock('$app/environment', () => ({ browser: true }));
 
@@ -44,6 +44,58 @@ describe('what a deletion names', () => {
     expect(named(t, 'k').sort()).toEqual(['22', '34236']);
   });
 
+  describe('never a different video', () => {
+    const hash = '9f8e7d6c'.repeat(8);
+    const only = async (a: ClipOptions, b: ClipOptions) => {
+      const one = clip(a);
+      const { doomed, t } = await request(one, clip(b), clip({ ...b, kind: 22 }));
+      expect(doomed.others).toBe(0);
+      expect(named(t, 'e')).toEqual([one.id]);
+    };
+    const empty = 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855';
+    for (const x of ['', ' ', 'undefined', 'null', 'abc123', '0'.repeat(64), `${hash}00`, empty])
+      it(`when both say x is "${x.slice(0, 12)}"`, () =>
+        only({ imeta: [`x ${x}`] }, { imeta: [`x ${x}`] }));
+
+    const logo = (...slots: string[]) => ({
+      tags: [['imeta', 'url https://v.example/logo', ...slots, `x ${hash}`]]
+    });
+    it('when they share a logo', async () => {
+      await only(logo('m image/png'), logo('m image/png'));
+      await only(logo(), logo());
+      // Listed first, or named as the cover.
+      const first = { ...clip(logo()) };
+      const second = { ...clip(logo()) };
+      for (const e of [first, second]) e.tags = [...e.tags].reverse();
+      const signed = [first, second].map((e) => sign(ana, e));
+      const { t } = await request(signed[0], signed[1]);
+      expect(named(t, 'e')).toEqual([signed[0].id]);
+      const cover = { imeta: ['image https://v.example/cover.jpg'] };
+      await only(cover, cover);
+    });
+    it('when neither says what its files are, and they share the second one', async () => {
+      const unsaid = (video: string) =>
+        sign(ana, {
+          kind: 22,
+          created_at: NOW,
+          content: '',
+          tags: [
+            ['imeta', `url https://v.example/${video}`],
+            ['imeta', 'url https://v.example/logo', `x ${hash}`]
+          ]
+        });
+      const [one, two] = [unsaid('one'), unsaid('two')];
+      expect(named((await request(one, two)).t, 'e')).toEqual([one.id]);
+      const again = { ...one, created_at: NOW - 5 };
+      expect(named((await request(one, sign(ana, again))).t, 'e')).toHaveLength(2);
+    });
+    it('but the same real hash is the same video', async () => {
+      const x = [`x ${hash}`];
+      const { doomed } = await request(clip({ imeta: x }), clip({ imeta: x, kind: 22 }));
+      expect(doomed.others).toBe(1);
+    });
+  });
+
   it('only the event for a kind 22 clip', async () => {
     const { t } = await request(clip({ kind: 22 }));
     expect(named(t, 'a')).toEqual([]);
@@ -76,6 +128,43 @@ describe('what a deletion names', () => {
     const d = sign(ana, t);
     const addressOnly = { ...d, tags: d.tags.filter((x) => x[0] === 'a') };
     expect(isDeletedBy(addressOnly, ahead)).toBe(true);
+  });
+
+  it('names a copy dated a year ahead by its id, without taking its date', async () => {
+    const mine = clip({ url });
+    const far = clip({ url, at: NOW + 365 * 86400 });
+    const { t } = await request(mine, far);
+    expect(t.created_at).toBe(NOW);
+    expect(named(t, 'e').sort()).toEqual([mine.id, far.id].sort());
+    const d = sign(ana, t);
+    expect(isDeletedBy(d, far) && isDeletedBy(d, mine)).toBe(true);
+    // The clip's page hides it too, though the address alone wouldn't cover it.
+    const gone = vi.fn();
+    const ask = async () => ({ events: { byId: [d] }, done: { byId: true }, closed: {} });
+    await watchForDeletion(far, [], gone, { ask: ask as never, graceMs: 5, lookMs: 40 });
+    expect(gone).toHaveBeenCalledOnce();
+  });
+});
+
+describe('relays named by a link', () => {
+  const many = Array.from({ length: 30 }, (_, i) => `wss://hint${i}.example/`);
+  const ours = deletionRelays([]).also;
+  it('three at most are asked and sent the request', async () => {
+    const want = [...ours, 'wss://hint0.example', 'wss://hint1.example', 'wss://hint2.example'];
+    expect(deletionRelays(many).also).toEqual(want);
+    const asked: string[] = [];
+    const ask = (async (u: string) => {
+      asked.push(u);
+      return { events: {}, done: { posts: true }, closed: {} };
+    }) as never;
+    await findCopies(clip(), many, ask);
+    expect(asked).toEqual(want);
+    asked.length = 0;
+    await watchForDeletion(clip(), many, () => {}, { ask, graceMs: 5, lookMs: 40 });
+    expect(asked).toEqual(want);
+  });
+  it('ours are not counted or asked twice, and plain ws is left out', () => {
+    expect(deletionRelays([...ours.map((u) => `${u}/`), 'ws://plain.example']).also).toEqual(ours);
   });
 });
 

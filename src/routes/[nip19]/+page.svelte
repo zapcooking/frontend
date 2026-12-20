@@ -56,6 +56,7 @@ import {
 import { fetchVideoByCoordinate } from '$lib/videoFetch';
 import VideoNoteBody from '../../components/VideoNoteBody.svelte';
 import { watchForDeletion } from '$lib/bites/remove';
+import { clipKey } from '$lib/bites/rules';
 import type { NostrEvent } from '$lib/relayCollect';
 import TrashIcon from 'phosphor-svelte/lib/Trash';
 import BiteDeleteModal from '../../components/bites/BiteDeleteModal.svelte';
@@ -415,13 +416,20 @@ import BiteRecipeLink from '../../components/bites/BiteRecipeLink.svelte';
     if (!bite) return;
     const clip = bite;
     const check = (biteCheck = new AbortController());
-    biteRelays = [...(decoded?.data?.relays ?? []), ...(shown?.relay ? [shown.relay.url] : [])];
+    // The same three hints `loadEvent` uses, so a link can't open any others.
+    const hints = (decoded?.data?.relays ?? []).filter((r: string) => r.startsWith('wss://'));
+    biteRelays = [...(shown?.relay ? [shown.relay.url] : []), ...hints.slice(0, 3)];
     await watchForDeletion(clip, biteRelays, () => (deletedBite ||= 'creator'), {
       signal: check.signal
     });
     if (bite === clip) checkingBite = false;
   }
   onDestroy(() => biteCheck?.abort());
+
+  /** The page may be on another post by the time a deletion is confirmed. */
+  function biteDeleted(keys: string[]) {
+    if (bite && keys.includes(clipKey(bite))) deletedBite = 'you';
+  }
 
   async function loadEvent(nip19Id: string) {
     decoded = null;
@@ -1347,7 +1355,7 @@ import BiteRecipeLink from '../../components/bites/BiteRecipeLink.svelte';
   bind:open={biteDeleteOpen}
   clip={bite}
   relays={biteRelays}
-  on:deleted={() => (deletedBite = 'you')}
+  on:deleted={({ detail }) => biteDeleted(detail.keys)}
 />
 
 <style>

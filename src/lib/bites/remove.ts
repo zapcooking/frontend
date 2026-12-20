@@ -17,10 +17,18 @@ const LOOK_MS = 4000;
 const ANSWER_MS = 8000;
 const MAX_POSTS = 200;
 
-/** Every relay Bites reads, and any other this clip was seen on. */
-const relaysFor = (seenOn: string[]) => [
-  ...new Set([...BITE_SOURCES.map((s) => s.url), ...seenOn.filter((r) => /^wss:\/\//i.test(r))])
-];
+/** Anyone can put relays in a link, so only this many are used. */
+export const MAX_OTHER_RELAYS = 3;
+
+/** Every relay Bites reads, and up to three others this clip was seen on. */
+const relaysFor = (seenOn: string[]) => {
+  const ours = BITE_SOURCES.map((s) => s.url);
+  const others = seenOn
+    .filter((r) => r.startsWith('wss://'))
+    .map((r) => r.replace(/\/+$/, ''))
+    .filter((r) => !ours.includes(r));
+  return [...ours, ...[...new Set(others)].slice(0, MAX_OTHER_RELAYS)];
+};
 
 const isGenuine = (event: NostrEvent) => {
   try {

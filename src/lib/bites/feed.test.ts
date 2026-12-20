@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { getPublicKey } from 'nostr-tools';
 import type { CollectResult, Filter, NostrEvent } from '$lib/relayCollect';
+import { deletionTemplate } from '$lib/eventDeletion';
 import { BitesFeed, BITE_SOURCES, PAGE_SIZE, type BitesState } from './feed';
 import { NOW, ana, ben, clip, sign } from './testClip';
 
@@ -149,6 +150,15 @@ describe('the Bites feed', () => {
       // Without a cooking tag, or with the clip uploaded again.
       expect(await shown([old], [], [warned({ t: [] })])).toEqual([]);
       expect(await shown([old], [copy], [warned({ url: 'https://v.example/b.mp4' })])).toEqual([]);
+    });
+    it('hides both when the copy is dated a year ahead and deleted by its id', async () => {
+      const far = clip({ d: 'far', url, at: NOW + 365 * 86400 });
+      const t = deletionTemplate([old, far], NOW);
+      expect(t.created_at).toBe(NOW);
+      expect(await shown([far], [far])).toEqual([]);
+      expect(await shown([old], [far], [sign(ana, t)])).toEqual([]);
+      const farOnly = { ...t, tags: t.tags.filter((x) => x[1] !== old.id) };
+      expect(await shown([old], [far], [sign(ana, farOnly)])).toEqual([]);
     });
     it('finds a deleted copy that only the check before showing turns up', async () => {
       const quiet = clip({ d: 'copy', url, at: NOW - 200, t: ['holiday'] });

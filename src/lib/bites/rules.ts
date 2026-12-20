@@ -105,13 +105,35 @@ export function whyNotABite(
   return null;
 }
 
-/** What marks two events of one creator as the same video: file hash, or URL. */
+/** Not a blank, a word, one character repeated, or the hash of an empty file. */
+const isFileHash = (x: string) =>
+  /^[0-9a-f]{64}$/.test(x) &&
+  !/^(.)\1*$/.test(x) &&
+  !x.startsWith('e3b0c44298fc1c149afbf4c8996fb924');
+
+/**
+ * What marks two events of one creator as the same video: file hash, or URL.
+ * A deletion goes by this, so only the video's own `imeta` counts: a logo or
+ * cover shared by two clips doesn't make them one.
+ */
 function sameVideoKeys(event: ClipEvent): string[] {
-  const slots = event.tags.filter((t) => t[0] === 'imeta').flatMap((t) => t.slice(1));
-  const hashes = slots
-    .filter((s) => s.startsWith('x '))
-    .map((s) => s.slice(2).trim().toLowerCase());
-  return [...hashes, ...videoVariants(event).map((v) => v.url)].map((k) => `${event.pubkey} ${k}`);
+  const files = event.tags
+    .filter((t) => t[0] === 'imeta')
+    .map((tag) => ({ tag, variants: videoVariants({ ...event, tags: [tag] }) }))
+    .filter((f) => f.variants.length);
+  const videos = files.filter((f) =>
+    f.variants.some((v) => v.isHLS || /^video\//i.test(v.mime ?? ''))
+  );
+  // None says it's a video: go by the one that plays.
+  return (videos.length ? videos : files.slice(0, 1))
+    .flatMap(({ tag, variants }) => [
+      ...tag
+        .filter((slot) => slot.startsWith('x '))
+        .map((slot) => slot.slice(2).trim().toLowerCase())
+        .filter(isFileHash),
+      ...variants.map((v) => v.url)
+    ])
+    .map((k) => `${event.pubkey} ${k}`);
 }
 
 export function isSameVideo(a: ClipEvent, b: ClipEvent): boolean {

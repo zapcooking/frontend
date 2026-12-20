@@ -98,8 +98,9 @@ describe('the same clip twice', () => {
     expect(withoutRepeats([short, addressable])).toEqual([addressable]);
   });
   it('matches by file hash too', () => {
-    const a = clip({ imeta: ['x abc'], at: NOW });
-    const b = clip({ imeta: ['x ABC'], at: NOW - 1 });
+    const hash = 'ab12'.repeat(16);
+    const a = clip({ imeta: [`x ${hash}`], at: NOW });
+    const b = clip({ imeta: [`x ${hash.toUpperCase()}`], at: NOW - 1 });
     expect(withoutRepeats([b, a])).toEqual([a]);
   });
   it('two creators may post the same video', () => {

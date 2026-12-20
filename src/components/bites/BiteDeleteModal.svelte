@@ -2,8 +2,11 @@
   /**
    * Delete a Bite, after asking. The clip stays up until a relay confirms: the
    * page hears `deleted`, with the clip and its copies, only then.
+   *
+   * The page can move on to another clip while a request is being sent. What
+   * comes back then belongs to neither this dialog nor the clip on the page.
    */
-  import { createEventDispatcher } from 'svelte';
+  import { createEventDispatcher, onDestroy } from 'svelte';
   import { get } from 'svelte/store';
   import { ndk } from '$lib/nostr';
   import { draftOwner } from '$lib/draftOwner';
@@ -24,6 +27,8 @@
   const dispatch = createEventDispatcher<{ deleted: { keys: string[] } }>();
 
   let asked: NostrEvent | null = null;
+  /** A new one each time the dialog is opened. */
+  let opened = {};
   let owner = '';
   let doomed: Doomed | null = null;
   let signed: NostrEvent | undefined;
@@ -33,26 +38,31 @@
   $: follow(open, clip, $draftOwner);
 
   function follow(shown: boolean, target: NostrEvent | null, account: string) {
-    if (!shown || !target) asked = null;
-    else if (asked !== target) void look(target);
+    if (!shown || !target) {
+      asked = null;
+      opened = {};
+    } else if (asked !== target) void look(target);
     // Another account: it has nothing to do with this clip.
     else if (account !== owner) open = false;
   }
 
   async function look(target: NostrEvent) {
     asked = target;
+    const mine = (opened = {});
+    deleting = false;
     owner = get(draftOwner);
     doomed = null;
     signed = undefined;
     error = '';
     const found = await findCopies(target, relays);
-    if (asked === target) doomed = found;
+    if (opened === mine) doomed = found;
   }
 
   async function confirm() {
     if (!doomed || deleting) return;
     const target = doomed;
     const by = owner;
+    const mine = opened;
     deleting = true;
     error = '';
     const result = await deleteEvents(
@@ -65,7 +75,8 @@
       },
       signed
     );
-    deleting = false;
+    const here = opened === mine;
+    if (here) deleting = false;
     if (result.status === 'deleted') {
       const draft = loadBiteDraft(by);
       const next = draftAfter(target, draft);
@@ -79,13 +90,22 @@
           ? 'Bite deleted.'
           : "Bite deleted. Some servers haven't confirmed, so it may still show in other apps."
       );
-      open = false;
+      // Opened again for the same clip counts too.
+      if (target.events.some((e) => e.id === asked?.id)) open = false;
       dispatch('deleted', { keys: [...new Set(target.events.map(clipKey))] });
-    } else if (result.status === 'unconfirmed') {
-      signed = result.signed;
-      error = "We couldn't confirm that your Bite was deleted. It may still be up. Try again.";
-    } else if (result.status === 'not-signed') error = "Your Bite wasn't deleted.";
+      return;
+    }
+    if (result.status === 'stopped') return;
+    const problem =
+      result.status === 'unconfirmed'
+        ? "We couldn't confirm that your Bite was deleted. It may still be up. Try again."
+        : "Your Bite wasn't deleted.";
+    if (!here) return showToast('error', problem);
+    if (result.status === 'unconfirmed') signed = result.signed;
+    error = problem;
   }
+
+  onDestroy(() => (opened = {}));
 </script>
 
 {#if open}
