@@ -1,5 +1,6 @@
 // Browser check: a new recipe never replaces an old one (#715), and an edit always does.
-// Also: a # in a step never hides or loses the steps after it (#1133).
+// Also: a # in a step never hides or loses the steps after it (#1133), and sections the
+// app has no field for stay where they were (#1137).
 //
 //   pnpm build && pnpm preview --port 4173 --host 127.0.0.1
 //   PLAYWRIGHT_MODULE=/path/to/playwright-core/index.mjs node scripts/qa/recipe-address/demo.mjs
@@ -210,6 +211,12 @@ const twoLists = published(
   'two-lists',
   CONTENT.replace('## Directions', '## Ingredients for the sauce\n\n- 1 cup milk\n\n## Directions')
 );
+const NOTES_CONTENT =
+  `# Notes Cake\n\n${CONTENT}`.replace(
+    '## Ingredients',
+    '## Storage\n\nTwo days.\n\n## Ingredients'
+  ) + '\n## Notes\n\nFirst line.\n\n  - kept *as is*\n';
+const notesCake = published(alice, 'notes-cake', 'Notes Cake', 'notes-cake', NOTES_CONTENT);
 const stepsIn = (e) => [...e.content.matchAll(/^\d+\. (.+)$/gm)].map((m) => m[1]);
 const soup = published(alice, 'soup', 'Soup', 'soup');
 /** The same draft in another tab. */
@@ -394,6 +401,44 @@ const steps = [
       );
     }
   ]),
+  ...['Edit Recipe', 'Edit Recipe, after a reload,', 'the fork page'].map((how) => [
+    `sections the app doesn't know: ${how} keeps them`,
+    [notesCake],
+    async (d) => {
+      if (how === 'the fork page') {
+        await d.page.goto(`${BASE}/fork/${link(notesCake)}`);
+        await titled(d, 'Notes Cake');
+        await titleBox(d).fill('New Cake');
+        await publishFork(d);
+      } else {
+        await edit(d, notesCake);
+        await titleBox(d).fill('New Cake');
+        if (how !== 'Edit Recipe') {
+          await until(async () => (await drafts(d))[0]?.title === 'New Cake', 'the draft saving');
+          await d.page.reload();
+          await titled(d, 'New Cake');
+        }
+        await publish(d);
+        await done(d);
+      }
+      equal(titles(d), ['New Cake'], 'recipes');
+      const plain = (text) => text.trim().replace(/\n+/g, '\n');
+      equal(plain(d.recipes[0].content), plain(NOTES_CONTENT), 'the recipe');
+    }
+  ]),
+  [
+    "forking another cook's recipe leaves out the sections the form can't show",
+    [published(bob, 'notes-cake', 'Notes Cake', 'notes-cake', NOTES_CONTENT)],
+    async (d) => {
+      await d.page.goto(`${BASE}/fork/${link(d.recipes[0])}`);
+      await titled(d, 'Notes Cake');
+      await publishFork(d);
+      const mine = d.recipes.find((e) => e.pubkey === alice.pubkey);
+      equal(stepsIn(mine), ['Stir.', 'Bake.'], 'steps');
+      for (const text of ['# Notes Cake', 'Storage', 'Two days.', 'First line.'])
+        if (mine.content.includes(text)) throw new Error(`"${text}" came along`);
+    }
+  ],
   [
     'not sent yet: the draft stays, then goes once it has been sent',
     [],

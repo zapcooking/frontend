@@ -469,7 +469,8 @@
         servings: info.information?.servings || '',
         ingredients: info.ingredients,
         directions: info.directions,
-        additionalMarkdown: info.additionalMarkdown || ''
+        additionalMarkdown: info.additionalMarkdown || '',
+        otherSections: info.otherSections
       };
 
       // Save draft - returns the saved draft directly, no need to wait
