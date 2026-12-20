@@ -363,5 +363,6 @@ export {
   validateMarkdownTemplate,
   createMarkdown,
   extractAndGroupDirections,
-  extractRecipeDetails
+  extractRecipeDetails,
+  partName
 } from './recipeValidator';

@@ -7,6 +7,7 @@ import { buildCookSession } from '$lib/souschef/cook/session';
 import { parseIngredientsFromRecipe } from '$lib/utils/ingredientParser';
 import {
   blogRecipeTags,
+  blogRecipeText,
   dateOf,
   importPage,
   originalUrl,
@@ -56,6 +57,7 @@ describe('an ordinary recipe', () => {
       servings: '8 servings',
       ingredients: ['1 cup flour', '2 eggs'],
       directions: ['Mix it.', 'Bake it.'],
+      parts: [],
       image: 'https://made-up.blog/cake.jpg',
       publishedAt: Date.parse('2015-03-04T10:00:00Z') / 1000,
       sourceUrl: URL_
@@ -221,44 +223,109 @@ describe('steps', () => {
 });
 
 describe('parts such as "For the sauce"', () => {
-  it('keep every step in order, and are for a person to look at', () => {
-    const { recipe, reasons, groups } = one({
+  const part = (name: string | undefined, ...itemListElement: unknown[]) => ({
+    '@type': 'HowToSection',
+    name,
+    itemListElement
+  });
+  it('keep their names, and steps are numbered through all of them', () => {
+    const { recipe, content, reasons } = one({
       recipeInstructions: [
-        {
-          '@type': 'HowToSection',
-          name: 'For the cake',
-          itemListElement: [{ '@type': 'HowToStep', text: 'Mix it.' }, 'Bake it.']
-        },
-        {
-          '@type': 'HowToSection',
-          name: 'For the sauce',
-          itemListElement: [{ '@type': 'HowToStep', text: 'Whisk it.' }]
-        }
+        part('For the cake', { '@type': 'HowToStep', text: 'Mix it.' }, 'Bake it.'),
+        part('For the sauce:', { '@type': 'HowToStep', text: 'Whisk it.' })
       ]
     });
+    expect(reasons).toEqual([]);
     expect(recipe.directions).toEqual(['Mix it.', 'Bake it.', 'Whisk it.']);
-    expect(reasons).toEqual(['groups']);
-    expect(groups).toEqual([
+    expect(recipe.parts).toEqual([
       { list: 'directions', name: 'For the cake', before: 0 },
-      { list: 'directions', name: 'For the sauce', before: 2 }
+      { list: 'directions', name: 'For the sauce:', before: 2 }
     ]);
+    expect(content).toContain(
+      '\n### For the cake\n1. Mix it.\n2. Bake it.\n### For the sauce:\n3. Whisk it.\n'
+    );
   });
-  it('are noticed in both lists when they’re a line of their own', () => {
+  it('can come after steps that have none', () => {
+    const found = one({ recipeInstructions: ['Heat the oven.', part('Cake', 'Mix.', 'Bake.')] });
+    expect(found.reasons).toEqual([]);
+    expect(found.content).toContain('\n1. Heat the oven.\n### Cake\n2. Mix.\n3. Bake.\n');
+  });
+  it('can start their numbers again, but not if one is wrong', () => {
+    const typed = (last: string) =>
+      steps([part('Cake', '1. Mix.', '2. Bake.'), part('Sauce', '1. Whisk.', last)]);
+    expect(typed('2. Pour.')).toEqual(['Mix.', 'Bake.', 'Whisk.', 'Pour.']);
+    expect(typed('3. Pour.')).toEqual(['1. Mix.', '2. Bake.', '1. Whisk.', '3. Pour.']);
+  });
+  it('need a look when we can’t tell which steps are in them', () => {
+    const unclear: unknown[][] = [
+      [part('Cake', 'Mix.'), 'Serve.'],
+      [part('Cake', 'Mix.'), part(undefined, 'Serve.')],
+      [part('Cake', 'Mix.'), 'Cool.', part('Sauce', 'Whisk.')],
+      [part('Cake'), part('Sauce', 'Whisk.')],
+      [part('Cake', 'Mix.'), part('Sauce')],
+      [part('Cake', part('Batter', 'Mix.'), part('Glaze', 'Whisk.'))]
+    ];
+    for (const [i, list] of unclear.entries())
+      expect(one({ recipeInstructions: list }).reasons, String(i)).toContain('parts');
+  });
+  it('need a look when the name is only a line, or a heading in HTML', () => {
     const list = one({ recipeIngredient: ['1 cup flour', 'For the sauce:', '1 cup cream'] });
     expect(list.recipe.ingredients).toEqual(['1 cup flour', 'For the sauce:', '1 cup cream']);
-    expect(list.reasons).toEqual(['groups']);
-    expect(one({ recipeInstructions: ['For the sauce:', 'Whisk.'] }).reasons).toEqual(['groups']);
+    expect(list.reasons).toEqual(['parts']);
+    expect(one({ recipeInstructions: ['For the sauce:', 'Whisk.'] }).reasons).toEqual(['parts']);
+    for (const text of [
+      '<h3>Sauce</h3><p>Whisk.</p>',
+      '&lt;h4&gt;Sauce&lt;/h4&gt; Whisk.',
+      '<p><strong>Sauce</strong></p><p>Whisk.</p>',
+      'Mix.\n<b>Sauce</b>:\nWhisk.'
+    ]) {
+      expect(one({ recipeInstructions: text }).reasons, text).toEqual(['parts']);
+      expect(one({ recipeIngredient: ['1 egg', text] }).reasons, text).toEqual(['parts']);
+    }
   });
-  it('aren’t found in a long sentence', () => {
+  it('aren’t found in a long sentence, or in bold words', () => {
     const step = `Mix ${'and mix '.repeat(8)}until it looks like this:`;
     expect(one({ recipeInstructions: [step, 'Bake.'] }).reasons).toEqual([]);
+    expect(one({ recipeInstructions: ['<b>Mix</b> it.', 'Then <b>bake</b> it.'] }).reasons).toEqual(
+      []
+    );
   });
   it('without a name are just steps', () => {
-    const { recipe, reasons } = one({
-      recipeInstructions: [{ '@type': 'HowToSection', itemListElement: ['Mix it.', 'Bake it.'] }]
-    });
-    expect(recipe.directions).toEqual(['Mix it.', 'Bake it.']);
+    const { recipe, reasons } = one({ recipeInstructions: [part(undefined, 'Mix it.', 'Bake.')] });
+    expect(recipe.directions).toEqual(['Mix it.', 'Bake.']);
+    expect(recipe.parts).toEqual([]);
     expect(reasons).toEqual([]);
+  });
+  it('in both lists come back from every reader, in their places', () => {
+    const { recipe } = one({
+      recipeIngredient: ['2 eggs', '#10 can of plums', '1 cup cream'],
+      recipeInstructions: ['Mix.', 'Bake.', 'Coil fold #1.']
+    });
+    const named = {
+      ...recipe,
+      parts: [
+        { list: 'ingredients' as const, name: 'Cake', before: 0 },
+        { list: 'ingredients' as const, name: '#1 sauce', before: 2 },
+        { list: 'directions' as const, name: 'Sauce', before: 1 }
+      ]
+    };
+    const content = blogRecipeText(named);
+    expect(content).toContain(
+      '### Cake\n- 2 eggs\n- #10 can of plums\n### #1 sauce\n- 1 cup cream'
+    );
+    expect(readsBack(named, content)).toBe(true);
+    // A name that moved, changed or went missing isn't the same recipe.
+    for (const i of [0, 1, 2]) {
+      const other = (change: object) =>
+        named.parts.map((p, n) => (n === i ? { ...p, ...change } : p));
+      expect(readsBack({ ...named, parts: other({ name: 'Other' }) }, content)).toBe(false);
+      expect(readsBack({ ...named, parts: named.parts.filter((_, n) => n !== i) }, content)).toBe(
+        false
+      );
+      expect(
+        readsBack({ ...named, parts: other({ before: i === 1 ? 1 : i ? 2 : 1 }) }, content)
+      ).toBe(false);
+    }
   });
 });
 

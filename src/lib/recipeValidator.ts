@@ -23,6 +23,13 @@ export interface MarkdownTemplate {
   otherSections?: OtherSection[];
 }
 
+/**
+ * The name of a part, such as "For the sauce". It's a line of its own, `### For the sauce`,
+ * above the first ingredient or step of that part.
+ */
+export const partName = (line: string): string | undefined =>
+  line.trim().match(/^#{3,6}\s+(\S.*)$/)?.[1];
+
 const SECTION_NAMES = [
   "Chef's notes",
   'Details',
@@ -420,35 +427,57 @@ ${additionalMarkdown}
   return template;
 }
 
-// Phase shape preserved for component/print-modal compatibility. We no longer
-// auto-group directions into phases — the keyword heuristic frequently
-// mis-classified steps (e.g. assigning "Bake for 65 minutes" to Finishing),
-// which confused readers more than it helped. `extractAndGroupDirections` now
-// always returns a single "Directions" phase containing every step.
+// A phase is a part the cook named. We never guess them from the steps' words: that put
+// steps in the wrong one (such as "Bake for 65 minutes" under Finishing).
 export interface DirectionPhase {
   id: string;
   title: string;
+  /** Only when the cook gave it one: steps before the first name have none. */
+  name?: string;
   steps: Array<{ number: number; text: string }>;
+}
+
+interface DirectionLine {
+  text: string;
+  /** Without one it follows the step before. */
+  number?: number;
+}
+
+/** A name with no steps of its own stays a step: some cooks write every step as a heading. */
+function inPhases(lines: DirectionLine[]): DirectionPhase[] {
+  const phases: DirectionPhase[] = [];
+  const names = lines.map(({ text }) => partName(text));
+  // Some cooks start again at 1 in each part. Two steps can't share a number here.
+  const hasNames = names.some(Boolean);
+  let last = 0;
+  lines.forEach(({ text, number }, i) => {
+    const name = names[i];
+    if (name && i + 1 < lines.length && !names[i + 1]) {
+      phases.push({ id: `directions-${phases.length}`, title: name, name, steps: [] });
+      return;
+    }
+    if (!phases.length) phases.push({ id: 'directions', title: 'Directions', steps: [] });
+    last = hasNames ? last + 1 : (number ?? last + 1);
+    phases[phases.length - 1].steps.push({ number: last, text: name ?? text });
+  });
+  return phases;
 }
 
 /**
  * Flexible parser for directions that handles various formats
  */
-function extractDirectionsFlexible(markdown: string): Array<{ number: number; text: string }> {
+function extractDirectionsFlexible(markdown: string): DirectionLine[] {
   // Try strict validation first (numbered format)
   const validated = validateMarkdownTemplate(markdown);
   if (typeof validated !== 'string' && validated.directions && validated.directions.length > 0) {
-    return validated.directions.map((text, index) => ({
-      number: index + 1,
-      text
-    }));
+    return validated.directions.map((text) => ({ text }));
   }
 
   // Fallback: Try to extract from ## Directions section with flexible parsing
   const directionsMatch = markdown.match(/## Directions\s*\n([\s\S]*?)(?=\n## |$)/i);
   if (directionsMatch) {
     const directionsContent = directionsMatch[1].trim();
-    const steps: Array<{ number: number; text: string }> = [];
+    const steps: DirectionLine[] = [];
     
     // Split by lines and process each
     const lines = directionsContent.split('\n').map(l => l.trim()).filter(l => l.length > 0);
@@ -469,6 +498,8 @@ function extractDirectionsFlexible(markdown: string): Array<{ number: number; te
           number: stepNumber++,
           text: line.replace(/^[-*•]\s+/, '').trim()
         });
+      } else if (partName(line)) {
+        steps.push({ text: line });
       } else if (line.length > 10) {
         // Plain text line (not a header or empty) - treat as step
         // Skip very short lines that might be formatting
@@ -488,7 +519,7 @@ function extractDirectionsFlexible(markdown: string): Array<{ number: number; te
   const altDirectionsMatch = markdown.match(/(?:^|\n)Directions\s*\n([\s\S]*?)(?=\n(?:## |[A-Z][a-z]+:)|$)/i);
   if (altDirectionsMatch) {
     const directionsContent = altDirectionsMatch[1].trim();
-    const steps: Array<{ number: number; text: string }> = [];
+    const steps: DirectionLine[] = [];
     
     // Split by periods followed by space or newline, or by newlines. The
     // marker dance replaces lookbehind (a parse-time SyntaxError on iOS
@@ -517,14 +548,14 @@ function extractDirectionsFlexible(markdown: string): Array<{ number: number; te
 }
 
 /**
- * Extracts directions from markdown. Returns a single "Directions" phase so
- * downstream renderers/print code don't have to change shape.
+ * Extracts directions from markdown, in a phase for each part the cook named. Steps are
+ * numbered through all of them.
  */
 export function extractAndGroupDirections(markdown: string): {
   directions: DirectionPhase[];
   markdownWithoutDirections: string;
 } {
-  const steps = extractDirectionsFlexible(markdown);
+  const directions = inPhases(extractDirectionsFlexible(markdown));
 
   // Remove Directions section from markdown (case-insensitive, handles various formats)
   let markdownWithoutDirections = markdown;
@@ -538,14 +569,7 @@ export function extractAndGroupDirections(markdown: string): {
     }
   }
 
-  if (steps.length === 0) {
-    return { directions: [], markdownWithoutDirections };
-  }
-
-  return {
-    directions: [{ id: 'directions', title: 'Directions', steps }],
-    markdownWithoutDirections
-  };
+  return { directions, markdownWithoutDirections };
 }
 
 /**

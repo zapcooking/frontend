@@ -113,18 +113,12 @@
 
     if (showDirections && hasDirections) {
       html += `<div class="print-section"><h2>Directions</h2>`;
-      if (directionsPhases.length > 1) {
-        for (const phase of directionsPhases) {
-          html += `<div class="print-phase-title"><strong>${escapeHtml(phase.title)}</strong></div>`;
-          html += `<ol class="print-directions">`;
-          for (const step of phase.steps) {
-            html += `<li>${escapeHtml(step.text)}</li>`;
-          }
-          html += `</ol>`;
+      for (const phase of directionsPhases) {
+        if (phase.name) {
+          html += `<div class="print-phase-title"><strong>${escapeHtml(phase.name)}</strong></div>`;
         }
-      } else {
-        html += `<ol class="print-directions">`;
-        for (const step of directionsPhases[0].steps) {
+        html += `<ol class="print-directions" start="${phase.steps[0]?.number ?? 1}">`;
+        for (const step of phase.steps) {
           html += `<li>${escapeHtml(step.text)}</li>`;
         }
         html += `</ol>`;
@@ -327,24 +321,22 @@
           {#if showDirections && hasDirections}
             <div class="mb-3">
               <h4 class="text-sm font-semibold mb-1" style="color: var(--color-text-primary);">Directions</h4>
-              {#if directionsPhases.length > 1}
-                {#each directionsPhases as phase}
+              {#each directionsPhases as phase}
+                {#if phase.name}
                   <h5 class="text-xs font-semibold mt-2 mb-0.5" style="color: var(--color-text-primary);">
-                    {phase.title}
+                    {phase.name}
                   </h5>
-                  <ol class="text-xs list-decimal list-inside space-y-1" style="color: var(--color-text-secondary);">
-                    {#each phase.steps as step}
-                      <li>{step.text}</li>
-                    {/each}
-                  </ol>
-                {/each}
-              {:else}
-                <ol class="text-xs list-decimal list-inside space-y-1" style="color: var(--color-text-secondary);">
-                  {#each directionsPhases[0].steps as step}
+                {/if}
+                <ol
+                  class="text-xs list-decimal list-inside space-y-1"
+                  style="color: var(--color-text-secondary);"
+                  start={phase.steps[0]?.number}
+                >
+                  {#each phase.steps as step}
                     <li>{step.text}</li>
                   {/each}
                 </ol>
-              {/if}
+              {/each}
             </div>
           {/if}
 

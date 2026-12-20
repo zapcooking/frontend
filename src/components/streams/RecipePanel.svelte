@@ -24,7 +24,7 @@
   export let size: 'default' | 'host' = 'default';
 
   $: card = recipeCardOf(recipe);
-  $: sections = recipe ? recipeSections(recipe.content) : { ingredients: [], directions: [] };
+  $: sections = recipe ? recipeSections(recipe.content) : { ingredients: [], ingredientParts: [], directions: [] };
   $: href = recipe ? recipeHref(recipe) : null;
   $: checkId = recipe ? (checkScope ? `${checkScope}:${recipe.id}` : recipe.id) : '';
 
@@ -89,7 +89,7 @@
 
     {#if sections.ingredients.length > 0}
       {#key checkId}
-        <Ingredients items={sections.ingredients} recipeId={checkId} />
+        <Ingredients parts={sections.ingredientParts} recipeId={checkId} />
       {/key}
     {/if}
     {#if sections.directions.length > 0}

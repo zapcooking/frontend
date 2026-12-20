@@ -15,6 +15,14 @@ import {
 } from '$lib/recipeValidator';
 import { lineOf, linesOf } from './text';
 
+/** The name of a part, such as "For the sauce". */
+export interface Part {
+  list: 'ingredients' | 'directions';
+  name: string;
+  /** Place of its first ingredient or step. */
+  before: number;
+}
+
 export interface BlogRecipe {
   title: string;
   summary: string;
@@ -23,6 +31,7 @@ export interface BlogRecipe {
   servings: string;
   ingredients: string[];
   directions: string[];
+  parts: Part[];
   /** At the blog's own address, or empty. */
   image: string;
   /** Unix seconds, or null when the blog doesn't say. */
@@ -37,8 +46,8 @@ export type Reason =
   | 'no-photo'
   /** Ask the blogger. */
   | 'no-date'
-  /** It has parts, such as "For the sauce". Recipes can't show their names yet. */
-  | 'groups'
+  /** It may have parts, such as "For the sauce", and we can't be sure where they start or end. */
+  | 'parts'
   /** Something in the ingredients or steps isn't text we know how to read. */
   | 'unreadable'
   /** The page has another recipe too, and both would have the same original link. */
@@ -52,8 +61,6 @@ export interface Imported {
   content: string;
   /** Empty when it's ready. */
   reasons: Reason[];
-  /** Names of parts. `before` is the place of the ingredient or step that follows. */
-  groups: { list: 'ingredients' | 'directions'; name: string; before: number }[];
 }
 
 type Json = Record<string, unknown>;
@@ -256,12 +263,11 @@ export function originalUrl(pageUrl: string, canonical: string): string {
 
 interface Lines {
   lines: string[];
-  groups: { name: string; before: number }[];
   unreadable: boolean;
 }
 
 function ingredientsOf(value: unknown): Lines {
-  const out: Lines = { lines: [], groups: [], unreadable: false };
+  const out: Lines = { lines: [], unreadable: false };
   const given = list(value);
   for (const item of given) {
     const text = isObject(item) ? (item.text ?? item.name) : item;
@@ -282,8 +288,9 @@ function withName(name: string, text: string): string {
   return /[.!?:]$/.test(name) ? `${name} ${text}` : `${name}: ${text}`;
 }
 
-function directionsOf(value: unknown): Lines {
-  const out: Lines = { lines: [], groups: [], unreadable: false };
+function directionsOf(value: unknown): Lines & { parts: Part[]; unclear: boolean } {
+  const out = { lines: [] as string[], parts: [] as Part[], unclear: false, unreadable: false };
+  const ends: number[] = [];
   /** Each item is a step. Its lines are only separate steps when it's all there is. */
   const steps: string[][] = [];
   const add = (x: unknown) => {
@@ -296,8 +303,11 @@ function directionsOf(value: unknown): Lines {
     }
     const name = lineOf(x.name ?? x.headline);
     if (isA(x, 'HowToSection') || (!isA(x, 'HowToStep') && x.itemListElement && !x.text)) {
-      if (name) out.groups.push({ name, before: steps.length });
-      return add(x.itemListElement ?? x.steps ?? x.text);
+      const at = out.parts.length;
+      if (name) out.parts.push({ list: 'directions', name, before: steps.length });
+      add(x.itemListElement ?? x.steps ?? x.text);
+      ends[at] = steps.length;
+      return;
     }
     const parts = list(x.itemListElement).flatMap((part) =>
       isObject(part) ? linesOf(part.text ?? part.name) : linesOf(part)
@@ -309,22 +319,45 @@ function directionsOf(value: unknown): Lines {
     else out.unreadable = true;
   };
   add(value);
+  // Each part must have steps, and end where the next one starts: our format can't say that
+  // a part is over, so the steps after it would look like they're in it.
+  out.unclear = out.parts.some(
+    ({ before }, i) => ends[i] === before || ends[i] !== (out.parts[i + 1]?.before ?? steps.length)
+  );
   out.lines = steps.length === 1 ? steps[0] : steps.map((lines) => lines.join(' '));
 
-  // Numbers the blogger typed, but only when they're exactly the ones we'd add.
+  // Numbers the blogger typed, but only when they're exactly the ones we'd add, or start
+  // again at 1 in each part.
   const typed = out.lines.map((s) => s.match(/^(?:step\s*)?(\d+)\s*[.:)]\s+(?=\S)/i));
-  if (typed.length && typed.every((m, i) => m && Number(m[1]) === i + 1))
+  const startOf = (i: number) =>
+    out.parts.reduce((start, { before }) => (before <= i ? before : start), 0);
+  const are = (number: (i: number) => number) =>
+    typed.every((m, i) => m && Number(m[1]) === number(i));
+  if (typed.length && (are((i) => i + 1) || are((i) => i - startOf(i) + 1)))
     out.lines = out.lines.map((s, i) => s.slice(typed[i]![0].length));
   return out;
 }
 
 /** "For the sauce:" among the ingredients or steps. */
 const looksLikeName = (line: string) => line.length <= 60 && line.endsWith(':');
+/** A heading, or bold words alone on a line, in the blog's own HTML. */
+const HEADING_TAG = /(<|&lt;)h[1-6]\b|(^|["\n>]|\\n)\s*<(b|strong)>[^<]*<\/\3>:?\s*(["<]|\\n)/i;
 
 // ── All of it ────────────────────────────────────────────────────
 
-const ingredientText = (r: BlogRecipe) => r.ingredients.map((i) => `- ${i}\n`).join('');
-const directionText = (r: BlogRecipe) => r.directions.map((s, i) => `${i + 1}. ${s}\n`).join('');
+/** The lines of a list, with each name on its own line above the first one of its part. */
+function linesWithNames(
+  r: BlogRecipe,
+  list: Part['list'],
+  line = (text: string, _i: number) => text
+) {
+  return r[list].flatMap((text, i) => [
+    ...r.parts.filter((p) => p.list === list && p.before === i).map((p) => `### ${p.name}`),
+    line(text, i)
+  ]);
+}
+
+const asText = (lines: string[]) => lines.map((line) => `${line}\n`).join('');
 
 export const blogRecipeText = (r: BlogRecipe): string =>
   createMarkdown(
@@ -332,8 +365,8 @@ export const blogRecipeText = (r: BlogRecipe): string =>
     r.preptime,
     r.cooktime,
     r.servings,
-    ingredientText(r),
-    directionText(r),
+    asText(linesWithNames(r, 'ingredients', (text) => `- ${text}`)),
+    asText(linesWithNames(r, 'directions', (text, i) => `${i + 1}. ${text}`)),
     withSourceAttribution('', r.sourceUrl)
   );
 
@@ -346,13 +379,34 @@ export function readsBack(r: BlogRecipe, content: string): boolean {
   if (typeof page === 'string') return false;
   const link = withSourceAttribution('', r.sourceUrl);
   const same = (a: string[], b: string[]) => a.length === b.length && a.every((x, i) => x === b[i]);
+  const ingredients = linesWithNames(r, 'ingredients');
+  const directions = linesWithNames(r, 'directions');
   const shown = recipeSections(content);
-  const steps = shown.directions.flatMap((p) => p.steps.map((step) => step.text));
-  if (!same(shown.ingredients, r.ingredients) || !same(steps, r.directions)) return false;
-  return [page, parseMarkdownForEditing(content, { keepEveryLine: true })].every(
+  const withName = (name: string | undefined, lines: string[]) =>
+    name === undefined ? lines : [`### ${name}`, ...lines];
+  if (
+    !same(
+      shown.ingredientParts.flatMap((p) => withName(p.name, p.items)),
+      ingredients
+    ) ||
+    !same(
+      shown.directions.flatMap((p) =>
+        withName(
+          p.name,
+          p.steps.map((step) => step.text)
+        )
+      ),
+      directions
+    )
+  )
+    return false;
+  const edited = parseMarkdownForEditing(content, { keepEveryLine: true });
+  // The check that it's a recipe doesn't look at names among the ingredients.
+  if (!same(page.ingredients, r.ingredients) || !same(edited.ingredients, ingredients))
+    return false;
+  return [page, edited].every(
     (read) =>
-      same(read.ingredients, r.ingredients) &&
-      same(read.directions, r.directions) &&
+      same(read.directions, directions) &&
       read.information?.prepTime === r.preptime &&
       read.information.cookTime === r.cooktime &&
       read.information.servings === r.servings &&
@@ -392,15 +446,12 @@ export function importPage(
       servings: servingsOf(node.recipeYield),
       ingredients: ingredients.lines,
       directions: directions.lines,
+      parts: directions.parts,
       image: photoOf(node.image, page, pageUrl),
       publishedAt: dateOf(node.datePublished, now) ?? dateOf(sitemapDate, now),
       sourceUrl: originalUrl(pageUrl, page.canonical)
     };
     const content = blogRecipeText(recipe);
-    const groups = [
-      ...ingredients.groups.map((g) => ({ list: 'ingredients' as const, ...g })),
-      ...directions.groups.map((g) => ({ list: 'directions' as const, ...g }))
-    ];
     const reasons: Reason[] = [];
     const because = (reason: Reason, is: boolean) => is && reasons.push(reason);
     because('no-title', !recipe.title);
@@ -409,8 +460,12 @@ export function importPage(
     because('no-photo', !recipe.image);
     because('no-date', !recipe.publishedAt);
     because(
-      'groups',
-      groups.length > 0 || [...recipe.ingredients, ...recipe.directions].some(looksLikeName)
+      'parts',
+      directions.unclear ||
+        [...recipe.ingredients, ...recipe.directions].some(looksLikeName) ||
+        HEADING_TAG.test(
+          JSON.stringify([node.recipeIngredient ?? node.ingredients, node.recipeInstructions])
+        )
     );
     because('unreadable', ingredients.unreadable || directions.unreadable);
     because('several', page.recipes.length > 1);
@@ -418,6 +473,6 @@ export function importPage(
       'changed',
       recipe.ingredients.length > 0 && recipe.directions.length > 0 && !readsBack(recipe, content)
     );
-    return { recipe, content, reasons, groups };
+    return { recipe, content, reasons };
   });
 }
