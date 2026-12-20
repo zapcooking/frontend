@@ -132,6 +132,50 @@ describe('signing out', () => {
   });
 });
 
+describe('signing out in the middle of keeping something', () => {
+  /** Signs out while this step of it is under way. */
+  async function signOutDuring(step: 'generateKey' | 'encrypt') {
+    const real = (crypto.subtle[step] as (...args: any[]) => Promise<any>).bind(crypto.subtle);
+    const spy = vi.spyOn(crypto.subtle, step as any).mockImplementation(async (...args: any[]) => {
+      const made = await real(...args);
+      signOut();
+      await deleteKept(ANNA);
+      return made;
+    });
+    const tab = tabFor(ANNA);
+    tab.keep('w', note('Curry'));
+    await tab.written();
+    expect(spy).toHaveBeenCalledTimes(1);
+    spy.mockRestore();
+  }
+  for (const step of ['generateKey', 'encrypt'] as const) {
+    it(`during ${step}: no key and no copy is left`, async () => {
+      await signOutDuring(step);
+      expect(storage.rows('keys')).toEqual([]);
+      expect(storage.rows('copies')).toEqual([]);
+    });
+  }
+
+  it('signed in again since, with a new key: the old write is still dropped', async () => {
+    const real = crypto.subtle.encrypt.bind(crypto.subtle);
+    const spy = vi.spyOn(crypto.subtle, 'encrypt').mockImplementationOnce(async (...args) => {
+      const made = await real(...args);
+      signOut();
+      await deleteKept(ANNA);
+      signIn(ANNA);
+      const next = tabFor(ANNA);
+      next.keep('v', note('Pie'));
+      await next.end();
+      return made;
+    });
+    const tab = tabFor(ANNA);
+    tab.keep('w', note('Curry'));
+    await tab.end();
+    spy.mockRestore();
+    expect(await read(ANNA)).toEqual({ texts: ['Pie'], unopened: 0 });
+  });
+});
+
 describe('tabs', () => {
   it('a copy is only picked up once its tab has closed', async () => {
     const first = tabFor(ANNA);

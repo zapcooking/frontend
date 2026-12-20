@@ -526,6 +526,29 @@ const steps = {
     await t.nothingLeft('Zucchini');
     same(t.dinners(), { mon: 'Cod', tue: 'Zucchinisoup' }, 'on relays');
   },
+  'sign out: a second tap on Save deletes nothing': async (t) => {
+    await t.start();
+    t.holdSigner = true;
+    await t.meal('Tuesday', 'Soup');
+    await t.keeps(1);
+    await t.logOut();
+    await t.asks(ASK);
+    await pause(1000);
+    const box = await t.button('Save and sign out').boundingBox();
+    const [x, y] = [box.x + box.width / 2, box.y + box.height / 2];
+    await t.page.mouse.click(x, y);
+    await t.asks('Saving… Keep Zap Cooking open.');
+    // Everywhere a finger could be, over all the buttons.
+    for (const dy of [-40, 0, 40, 80, 120]) await t.page.mouse.click(x, y + dy, { delay: 0 });
+    await pause(1000);
+    same(await t.kept(), { copies: 1, keys: 1 }, 'kept');
+    check(
+      await t.page.evaluate(() => !!localStorage.getItem('nostrcooking_loggedInPublicKey')),
+      'signed out'
+    );
+    t.holdSigner = false;
+    await savedAll(t, { mon: 'Cod', tue: 'Soup' });
+  },
   'sign out from Settings, with a change from an earlier visit': async (t) => {
     await t.start();
     await t.meal('Tuesday', 'Soup');

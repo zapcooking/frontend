@@ -131,7 +131,7 @@ const readKey = (pubkey: string) =>
 /** The account's key, made now if it has none. Nothing when the account isn't signed in here. */
 async function keyFor(pubkey: string): Promise<KeyRow | undefined> {
   const row = await readKey(pubkey);
-  if (row || !isSignedIn(pubkey)) return row;
+  if (row) return row;
   const key = await crypto.subtle.generateKey({ name: 'AES-GCM', length: 256 }, false, [
     'encrypt',
     'decrypt'

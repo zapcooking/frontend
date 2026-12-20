@@ -123,16 +123,19 @@ describe('unsaved meal changes', () => {
   });
 
   it('staying signed in while saving: the save carries on, and signs nobody out', async () => {
-    const asked = signOut();
-    await reaches('ask');
-    const finish = slowSave();
-    get(signOutWarning)!.save();
-    get(signOutWarning)!.answer(false);
-    await vi.waitFor(() => expect(asked.result).toBe(false));
-    expect(planner.clear).not.toHaveBeenCalled();
-    finish(NOTHING);
-    await new Promise((r) => setTimeout(r, 10));
-    expect([asked.result, get(signOutWarning)]).toEqual([false, null]);
+    for (const left of [NOTHING, UNSAVED]) {
+      planner.unsent.mockResolvedValue(UNSAVED);
+      const asked = signOut();
+      await reaches('ask');
+      const finish = slowSave();
+      get(signOutWarning)!.save();
+      get(signOutWarning)!.answer(false);
+      await vi.waitFor(() => expect(asked.result).toBe(false));
+      finish(left);
+      await new Promise((r) => setTimeout(r, 10));
+      expect([asked.result, get(signOutWarning)]).toEqual([false, null]);
+      expect(planner.clear).not.toHaveBeenCalled();
+    }
   });
 
   it('deleting stops the planner at once, also while saving', async () => {

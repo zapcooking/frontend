@@ -16,6 +16,8 @@ const h = vi.hoisted(() => ({
   locked: [] as string[],
   /** How often it was asked to approve a save, and what happens each time. */
   asks: 0,
+  /** How often it was asked to unlock something. */
+  unlocks: 0,
   onAsk: (async () => {}) as (ask: number) => Promise<void>,
   /** Runs when a save asks which relays it goes to. */
   onRelayList: () => {},
@@ -42,6 +44,7 @@ vi.mock('$lib/encryptionService', () => ({
     return { ciphertext: text };
   },
   decrypt: async (_from: string, text: string) => {
+    h.unlocks++;
     if (h.locked.some((part: string) => text.includes(part))) throw new Error('denied');
     return text;
   }
@@ -1036,6 +1039,24 @@ describe('changes kept in this browser (#1171)', () => {
     expect(held(relay)).toEqual({ mon: 'Curry' });
   });
 
+  it('waits for the signer to be back, and asks it once, only for the save', async () => {
+    const relay = await start();
+    put('tue', 'Soup');
+    await kept();
+    plannerStore.clear();
+    let restored = () => {};
+    h.restored = new Promise<void>((resolve) => (restored = resolve));
+    h.unlocks = 0;
+    await plannerStore.goToWeek(WEEK);
+    await new Promise((r) => setTimeout(r, 50));
+    expect([h.asks, relay.events.length]).toEqual([0, 1]);
+    restored();
+    await settled();
+    expect(held(relay)).toEqual({ mon: 'Cod', tue: 'Soup' });
+    // The week wasn't loaded as well, and nothing newer had to be unlocked.
+    expect([h.asks, h.unlocks]).toEqual([1, 0]);
+  });
+
   it('a declined signer is not asked again until Retry', async () => {
     const relay = await start();
     put('tue', 'Soup');
@@ -1116,7 +1137,12 @@ describe('changes kept in this browser (#1171)', () => {
     // This tab has saved something newer by then: the other's change goes on top.
     put('tue', 'Soup');
     await plannerStore.saveNow();
+    h.restored = new Promise((r) => setTimeout(r, 50));
     second.clear();
+    await vi.waitFor(() => expect((shown() as Meals).wed).toBe('Rice'), { interval: 1 });
+    // Together at once, not only when the week is read again.
+    expect(shown()).toEqual({ mon: 'Cod', tue: 'Soup', wed: 'Rice' });
+    expect(held(relay)).toEqual({ mon: 'Cod', tue: 'Soup' });
     await vi.waitFor(() => expect(held(relay)).toEqual({ mon: 'Cod', tue: 'Soup', wed: 'Rice' }));
     await gone();
   });

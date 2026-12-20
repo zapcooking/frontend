@@ -1,6 +1,6 @@
 <script lang="ts">
   /** Asked before signing out deletes unsent items. Mounted once, in the root layout. */
-  import { tick } from 'svelte';
+  import { onDestroy, tick } from 'svelte';
   import Modal from './Modal.svelte';
   import { signOutWarning } from '$lib/signOutWarning';
   import { saveButton, signOutButton, signOutText } from '$lib/signOutCopy';
@@ -9,6 +9,19 @@
   $: saveLabel = question && saveButton(question);
   $: step = question?.step;
   const stay = () => question?.answer(false);
+
+  // The buttons move when the question changes. For a moment after that, the one that
+  // signs out takes no taps, so a second tap meant for "Save" can't delete anything.
+  const SETTLE_MS = 600;
+  let settled = false;
+  let settling: ReturnType<typeof setTimeout>;
+  $: settle(step);
+  function settle(_step: typeof step) {
+    clearTimeout(settling);
+    settled = false;
+    settling = setTimeout(() => (settled = true), SETTLE_MS);
+  }
+  onDestroy(() => clearTimeout(settling));
 
   let stayButton: HTMLButtonElement;
   async function save() {
@@ -35,7 +48,12 @@
       >
         Stay signed in
       </button>
-      <button type="button" class="leave" on:click={() => question?.answer(true)}>
+      <button
+        type="button"
+        class="leave"
+        disabled={!settled}
+        on:click={() => question?.answer(true)}
+      >
         {signOutButton(question)}
       </button>
     </div>
@@ -79,6 +97,8 @@
   @media (max-width: 767.98px) {
     .three {
       flex-direction: column;
+      /* Kept at the bottom, so shorter text doesn't move them under a finger. */
+      margin-top: auto;
     }
     .three button {
       min-height: 44px;

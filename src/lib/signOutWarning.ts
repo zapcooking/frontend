@@ -63,7 +63,6 @@ export async function okToSignOut(): Promise<boolean> {
     const stops: (() => void)[] = [];
 
     function answer(signOut: boolean): void {
-      if (!open) return;
       open = false;
       stops.forEach((stop) => stop());
       signOutWarning.set(null);
