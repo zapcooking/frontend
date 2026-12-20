@@ -89,15 +89,8 @@ function persist(map: Map<string, ReplyDraftRecord>): void {
   }
 }
 
-/** Live list of the member's reply drafts, newest first (dock reads this). */
+/** Live list of the member's reply drafts, newest first. */
 export const replyDraftsStore = writable<ReplyDraftRecord[]>([]);
-
-/**
- * True while the DraftDock tabs are docked along the bottom edge. The
- * back-to-top button shares that bottom zone; it lifts above the tabs
- * instead of fighting them for the same spot.
- */
-export const draftDockVisible = writable(false);
 
 /**
  * Set by the reply dock when the member taps a draft pill: the target

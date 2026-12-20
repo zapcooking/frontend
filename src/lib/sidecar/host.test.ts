@@ -45,10 +45,6 @@ const {
   };
 });
 
-vi.mock('$app/environment', () => ({
-  browser: false
-}));
-
 vi.mock('$lib/nostr', () => ({
   ndk: ndkStore,
   userPublickey: userPublickeyStore,

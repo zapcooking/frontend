@@ -45,7 +45,7 @@
     serializePostingTimes,
     type PostingTimes
   } from '$lib/postingSlots';
-  import { postComposerOpen, openComposerRestored, openComposerAt } from '$lib/postComposerStore';
+  import { openMonoComposer, openMonoRestored, openMonoAt } from '$lib/monoComposerStore';
   import { showToast } from '$lib/toast';
   import PanLoader from '../../../components/PanLoader.svelte';
   import PullToRefresh from '../../../components/PullToRefresh.svelte';
@@ -322,7 +322,7 @@
     } catch (_) {
       /* storage unavailable: the composer still opens with the poll and time */
     }
-    openComposerRestored(restored.restore);
+    openMonoRestored(restored.restore);
   }
 </script>
 
@@ -429,7 +429,7 @@
             composer, tap the calendar to set a time. Posts you schedule in the Zap Cooking apps show
             up here too.
           </p>
-          <button type="button" class="primary-btn" on:click={() => postComposerOpen.set(true)}>
+          <button type="button" class="primary-btn" on:click={() => openMonoComposer('notes')}>
             <PencilSimpleIcon size={16} />
             Write a post
           </button>
@@ -443,7 +443,7 @@
           {full}
           {busy}
           {notices}
-          on:create={(e) => openComposerAt(e.detail)}
+          on:create={(e) => openMonoAt(e.detail)}
           on:editTimes={() => (timesOpen = true)}
           on:cancel={(e) => cancel(e.detail)}
           on:move={(e) => askToMove(e.detail.item, e.detail.to)}
