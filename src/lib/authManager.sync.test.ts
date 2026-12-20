@@ -14,7 +14,7 @@ vi.mock('$app/environment', () => ({ browser: true }));
 // modules (which this file's partial NDK mock cannot evaluate) into a
 // unit test. Stub them like authManager.passkey.test.ts does.
 vi.mock('$lib/groupCacheStorage', () => ({ groupCache: { clearAll: vi.fn() } }));
-vi.mock('$lib/publishQueue', () => ({ publishQueue: { clearQueue: vi.fn() } }));
+vi.mock('$lib/publishQueue', () => ({ publishQueue: { clearQueue: vi.fn(), clearOthers: vi.fn() } }));
 vi.mock('$lib/offlineStorage', () => ({ offlineStorage: { clearAll: vi.fn() } }));
 
 vi.mock('./passkeySync', async (importOriginal: () => Promise<unknown>) => {

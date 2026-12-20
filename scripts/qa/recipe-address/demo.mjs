@@ -222,6 +222,24 @@ async function openTab(d, id, title) {
 
 const steps = [
   [
+    'relays refuse until the queue gives up: the page says so, and the draft stays',
+    [],
+    async (d) => {
+      await openDraft(d, draft('draft_1', 'Soup'));
+      d.refusing = true;
+      await publish(d);
+      await waiting(d);
+      await d.page
+        .getByText("We couldn't confirm that your recipe was sent. It's saved in your drafts.")
+        .waitFor({ timeout: 60000 });
+      equal((await drafts(d)).length, 1, 'drafts');
+      d.refusing = false;
+      await publish(d);
+      await done(d);
+      equal(titles(d), ['Soup'], 'recipes');
+    }
+  ],
+  [
     'one draft open in two tabs, saved before drafts had addresses, published in both: one recipe',
     [],
     async (d) => {

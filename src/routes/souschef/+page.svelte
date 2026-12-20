@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount } from 'svelte';
+  import { onDestroy, onMount } from 'svelte';
   import { browser } from '$app/environment';
   import { goto } from '$app/navigation';
   import { writable, type Writable } from 'svelte/store';
@@ -670,6 +670,13 @@
     }
   }
   
+  const stopWatching = publishQueue.onRecipeGaveUp((gaveUp) => {
+    if (!publishInfo || gaveUp !== address) return;
+    publishInfo = '';
+    publishError = "We couldn't confirm that your recipe was sent. Your edits are still here.";
+  });
+  onDestroy(stopWatching);
+
   // Cancel and go back
   function handleCancel() {
     goto('/');

@@ -179,7 +179,7 @@ const queued = (d) =>
       })
   );
 
-/** Write a post the relays refuse, and wait until it's in the queue. */
+/** Write a post the relays refuse, and wait until the first try has failed. */
 async function postRefused(d, text, { offline = false } = {}) {
   d.refusing = true;
   const { page } = d;
@@ -203,7 +203,7 @@ async function postRefused(d, text, { offline = false } = {}) {
   if (offline) await d.context.setOffline(true);
   await page.getByRole('button', { name: 'Post', exact: true }).click();
   await until(
-    async () => (await queued(d)).some((p) => p.eventData.content === text),
+    async () => (await queued(d)).some((p) => p.eventData.content === text && p.lastAttempt),
     `${text} queued`
   );
 }
@@ -419,6 +419,8 @@ async function signOut(page) {
     return (await buttons.count()) > 1;
   }, 'being asked to confirm');
   await buttons.last().click();
+  // Something is unsent, so it asks once more.
+  await page.getByRole('button', { name: 'Sign out', exact: true }).click();
   await page.waitForURL((url) => url.pathname === '/login');
 }
 
