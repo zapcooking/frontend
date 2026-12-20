@@ -10,6 +10,7 @@
   import UploadIcon from 'phosphor-svelte/lib/UploadSimple';
   import XIcon from 'phosphor-svelte/lib/X';
   import ImageIcon from 'phosphor-svelte/lib/Image';
+  import { cleanPhotoToSend } from '$lib/imageExif';
 
   export let imageData: string | null = null;
   export let disabled: boolean = false;
@@ -17,24 +18,40 @@
   let fileInput: HTMLInputElement;
   let cameraInput: HTMLInputElement;
   let dragOver = false;
+  let error = '';
+  /** Goes up with each choice, so a slow one can't replace a later one. */
+  let pick = 0;
 
   const MAX_SIZE = 20 * 1024 * 1024; // 20MB
   const ACCEPT = 'image/jpeg,image/png,image/webp,image/gif';
 
-  function handleFile(file: File) {
+  async function handleFile(file: File) {
     if (!file.type.startsWith('image/')) return;
     if (file.size > MAX_SIZE) return;
 
+    const current = ++pick;
+    error = '';
+    let photo: File;
+    try {
+      photo = await cleanPhotoToSend(file, MAX_SIZE);
+    } catch (err) {
+      if (current === pick) error = (err as Error).message;
+      return;
+    }
+
     const reader = new FileReader();
     reader.onload = (e) => {
-      imageData = e.target?.result as string;
+      if (current === pick) imageData = e.target?.result as string;
     };
-    reader.readAsDataURL(file);
+    reader.readAsDataURL(photo);
   }
 
   function handleFileInput(e: Event) {
     const input = e.target as HTMLInputElement;
-    if (input.files?.[0]) handleFile(input.files[0]);
+    const file = input.files?.[0];
+    // So the same file can be chosen again after a refusal.
+    input.value = '';
+    if (file) handleFile(file);
   }
 
   function handleDrop(e: DragEvent) {
@@ -51,6 +68,7 @@
   }
 
   function clear() {
+    pick++;
     imageData = null;
     if (fileInput) fileInput.value = '';
     if (cameraInput) cameraInput.value = '';
@@ -91,6 +109,9 @@
       </button>
     </div>
   </div>
+  {#if error}
+    <p class="photo-error" role="alert">{error}</p>
+  {/if}
 {/if}
 
 <input
@@ -144,6 +165,13 @@
     color: var(--color-text-secondary);
     text-align: center;
     margin: 0;
+  }
+
+  .photo-error {
+    font-size: 0.8125rem;
+    color: var(--color-danger);
+    text-align: center;
+    margin: 0.75rem 0 0;
   }
 
   .dropzone-actions {

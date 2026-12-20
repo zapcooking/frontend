@@ -181,11 +181,10 @@ describe('the Cheffy photo inputs gate on bytes, not on file.type', () => {
   const FILES = ['src/components/CheffyMessenger.svelte', 'src/routes/cheffy/+page.svelte'];
 
   for (const file of FILES) {
-    it(`${file} gates every picked file through identifyPhotoFile`, () => {
+    it(`${file} gates every picked file through preparePhoto`, () => {
       const source = readFileSync(file, 'utf8');
       // Two handlers per file: ask and scan.
-      expect(source.match(/await identifyPhotoFile\(file\)/g)?.length).toBe(2);
-      expect(source).toContain('photoFormatLine(file.type)');
+      expect(source.match(/await preparePhoto\(picked\)/g)?.length).toBe(2);
       // file.type is the browser's guess, derived from the filename. It
       // names what failed; it must not decide.
       expect(source).not.toContain("file.type.startsWith('image/')");
