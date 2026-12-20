@@ -244,6 +244,19 @@ const shownList = (d, title) =>
       )
     );
 const stepsIn = (e) => [...e.content.matchAll(/^\d+\. (.+)$/gm)].map((m) => m[1]);
+/** With SHOTS=folder: the whole page at phone and desktop size. */
+async function pictures(d, name) {
+  if (!process.env.SHOTS) return;
+  const before = d.page.viewportSize();
+  for (const [size, width, height] of [
+    ['phone', 375, 800],
+    ['desktop', 1280, 900]
+  ]) {
+    await d.page.setViewportSize({ width, height });
+    await d.page.screenshot({ path: `${process.env.SHOTS}/${name}-${size}.png`, fullPage: true });
+  }
+  await d.page.setViewportSize(before);
+}
 /** Every line from the ingredients on. */
 const listsIn = (e) =>
   e.content
@@ -581,8 +594,45 @@ const steps = [
         true,
         'fits the screen'
       );
-      if (process.env.SHOTS)
-        await d.page.screenshot({ path: `${process.env.SHOTS}/named.png`, fullPage: true });
+      await pictures(d, 'named');
+    }
+  ],
+  [
+    'names such as "For the sauce" are headings on paper, and step numbers carry on',
+    [named(alice)],
+    async (d) => {
+      // Keeps the printed version on the page: the app removes it after printing.
+      await d.page.addInitScript(() => {
+        window.print = () => {
+          const printed = document.getElementById('print-recipe').cloneNode(true);
+          printed.id = 'printed';
+          document.body.append(printed);
+        };
+      });
+      await pick(d, d.recipes[0], 'Print');
+      await d.page.getByRole('button', { name: 'Print Recipe' }).last().click();
+      const printed = d.page.locator('#printed');
+      await printed.waitFor({ state: 'attached' });
+      equal(
+        await printed.locator('.print-phase-title').allTextContents(),
+        ['For the cake', 'For the sauce'],
+        'names'
+      );
+      equal(
+        await printed.locator('ol').evaluateAll((lists) => lists.map((l) => l.start)),
+        [1, 3],
+        'first step numbers'
+      );
+      const text = await printed.textContent();
+      if (text.includes('###')) throw new Error('### was printed');
+      if (process.env.SHOTS) {
+        await printed.evaluate((el) => {
+          el.id = 'print-recipe';
+          document.body.replaceChildren(el);
+        });
+        await d.page.emulateMedia({ media: 'print' });
+        await pictures(d, 'named-print');
+      }
     }
   ],
   [
@@ -591,8 +641,7 @@ const steps = [
     async (d) => {
       const before = d.recipes[0];
       await edit(d, before);
-      if (process.env.SHOTS)
-        await d.page.screenshot({ path: `${process.env.SHOTS}/named-edit.png`, fullPage: true });
+      await pictures(d, 'named-edit');
       await publish(d);
       await done(d);
       equal(listsIn(d.recipes[0]), listsIn(before), 'ingredients and steps');
