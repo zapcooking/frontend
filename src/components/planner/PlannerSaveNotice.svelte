@@ -3,6 +3,7 @@
   import StickyNotices from '../StickyNotices.svelte';
   import { conflictText, NOT_SAVED, SIGNING_AGAIN } from '$lib/mealplan/saveCopy';
   import { plannerSaving, plannerStore } from '$lib/stores/plannerStore';
+  import { NOTICE_ID, noticeOnScreen } from './noticeOnScreen';
 
   export let weekId: string;
   /** The page is showing the other version. */
@@ -11,6 +12,21 @@
   const { notices } = plannerStore;
   $: notice = $notices[weekId];
   $: newerApp = notice?.why === 'newer-app';
+
+  /** Says whether the notice can be seen, so the short status isn't shown as well. */
+  function watched(node: HTMLElement) {
+    noticeOnScreen.set(true);
+    const observer = new IntersectionObserver(([entry]) =>
+      noticeOnScreen.set(entry.isIntersecting)
+    );
+    observer.observe(node);
+    return {
+      destroy() {
+        observer.disconnect();
+        noticeOnScreen.set(false);
+      }
+    };
+  }
 
   const BOX = 'flex flex-wrap items-center justify-between gap-3 px-4 py-3 rounded-xl border';
   const BUTTON =
@@ -26,7 +42,13 @@
         <p class="text-sm" style="color: var(--color-text-primary)">{SIGNING_AGAIN}</p>
       </div>
     {:else}
-      <div role="alert" class="{BOX} bg-red-500/10 border-red-500/30">
+      <div
+        id={NOTICE_ID}
+        tabindex="-1"
+        role="alert"
+        use:watched
+        class="{BOX} bg-red-500/10 border-red-500/30"
+      >
         <div class="flex-1 min-w-[12rem] text-sm" style="color: var(--color-text-primary)">
           <p>
             {notice.conflicts

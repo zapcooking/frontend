@@ -6,6 +6,7 @@
    * its own back affordance).
    */
   import SectionNav from '../../components/SectionNav.svelte';
+  import PlannerSaveStatus from '../../components/planner/PlannerSaveStatus.svelte';
   import BookOpenIcon from 'phosphor-svelte/lib/BookOpen';
   import ShoppingCartIcon from 'phosphor-svelte/lib/ShoppingCart';
   import CalendarBlankIcon from 'phosphor-svelte/lib/CalendarBlank';
@@ -84,3 +85,4 @@
   <SectionNav items={sections} />
   <slot />
 </div>
+<PlannerSaveStatus />
