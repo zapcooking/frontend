@@ -147,7 +147,7 @@ export async function refreshCheffyTrial() {
   trialAccount = account;
   cheffyTrialStatus.set('loading');
   try {
-    const remaining = await loadCheffyTrial(get(ndk));
+    const remaining = await loadCheffyTrial(get(ndk), account);
     if (account !== get(userPublickey)) return;
     cheffyExperienceCount.set(CHEFFY_TRIAL_LIMIT - remaining);
     cheffyTrialStatus.set('ready');

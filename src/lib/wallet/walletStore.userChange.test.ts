@@ -53,7 +53,7 @@ vi.mock('$lib/encryptionService', () => ({
 // suite stays a wallet-store unit test (their timers would outlive it).
 const { groupCache, publishQueue, offlineStorage } = vi.hoisted(() => ({
   groupCache: { clearAll: vi.fn() },
-  publishQueue: { clearQueue: vi.fn() },
+  publishQueue: { clearQueue: vi.fn(), clearOthers: vi.fn() },
   offlineStorage: { clearAll: vi.fn() }
 }));
 vi.mock('$lib/groupCacheStorage', () => ({ groupCache }));

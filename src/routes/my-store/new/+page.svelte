@@ -2,6 +2,7 @@
 	import { onMount } from 'svelte';
 	import { fetchOwnMembership } from '$lib/membership/ownStatus';
 	import { goto } from '$app/navigation';
+	import { signInPath } from '$lib/auth/signInReturn';
 	import { ndk, userPublickey } from '$lib/nostr';
 	import { publishProduct } from '$lib/marketplace/products';
 	import { fetchKitchenByPubkey } from '$lib/marketplace/kitchens';
@@ -27,7 +28,7 @@
 	onMount(async () => {
 		// Check if logged in
 		if (!$userPublickey) {
-			goto('/login');
+			goto(signInPath());
 			return;
 		}
 

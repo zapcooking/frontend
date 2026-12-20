@@ -17,12 +17,17 @@ import { browser } from '$app/environment';
 import { userPublickey } from '$lib/nostr';
 import {
   fetchGroceryLists,
-  saveGroceryList,
-  deleteGroceryLists,
+  checkBeforeDelete,
+  checkBeforeSave,
+  publishGroceryList,
+  signGroceryList,
+  publishGroceryDeletion,
+  signGroceryDeletion,
   createEmptyList,
   createGroceryItem,
   type GroceryList,
   type GroceryListEvent,
+  type ListCheck,
   type ListTap,
   type GroceryItem,
   type GroceryCategory,
@@ -42,17 +47,28 @@ import {
   returnOverrideToPantry,
   syncListWithPlan,
   type GrocerySnapshot,
-  type GroceryRequirement,
-  type SnapshotList
+  type GroceryRequirement
 } from '$lib/grocery/requirements';
-import { unknownFields } from '$lib/grocery/unknownFields';
 import { registerMealPlanGrocerySync } from '$lib/grocery/hooks';
 import { weekDisplayRange } from '$lib/mealplan/week';
 import type { MealPlan } from '$lib/mealplan/schema';
 import { dinnerChangesFlag } from '$lib/mealplan/dinnerChange/flag';
 import { isSignerConnected } from '$lib/signerConnected';
-import { askAgain, isOver, type AskAgain } from '$lib/askAgain';
-import { NEWER_LOCKED } from '$lib/grocery/lockedCopy';
+import { isOver, type AskAgain } from '$lib/askAgain';
+import { baseFor, combineLists, sameList, sentList, type SentList } from '$lib/grocery/combine';
+import { fromSnapshot, toSnapshot } from '$lib/grocery/snapshot';
+import type { ListNotice, NotSaved } from '$lib/grocery/saveCopy';
+import {
+  isNewerVersion,
+  NO_VERSION,
+  type ConfirmedDelete,
+  type DeleteResult,
+  type DeleteStopped,
+  type ListVersion
+} from '$lib/grocery/deleteStopped';
+import { signerAsks } from '$lib/services/pantryService';
+import { createSilentRelays } from '$lib/services/silentRelays';
+import { createLeaveWarning } from './leaveWarning';
 import { createSaveTracker } from './saveTracker';
 
 // ═══════════════════════════════════════════════════════════════
@@ -72,7 +88,6 @@ export interface GroceryStoreState {
   lockedWhy: 'signer' | 'list' | null;
   /** The cook tapped Try again and the signer still didn't unlock these, so offer to continue. */
   canSkipLocked: boolean;
-  /** Why the last save failed. */
   error: string | null;
   saving: boolean;
   lastSaved: number | null;
@@ -90,43 +105,6 @@ export class LockedListError extends Error {
  * list for the week; `dinner` changes a planned dinner and leaves groceries alone.
  */
 export type WithoutLocked = 'new-list' | 'dinner';
-
-export function toSnapshot(list: GroceryList): SnapshotList {
-  return {
-    ...list,
-    pantryCovered: list.pantryCovered?.map((item) => ({
-      ...unknownFields('pantryCovered', item),
-      name: item.name,
-      quantity: item.quantity,
-      normalizedName: item.normalizedName || groceryConsolidationKey(item.name),
-      category: canonicalizeGroceryCategory(item.category, item.name),
-      unit: item.unit,
-      sources: item.sources || (item.recipeId
-        ? [{
-            recipeId: item.recipeId,
-            occurrenceId: `recipe:${item.recipeId}`,
-            quantity: item.quantity,
-            originalName: item.name
-          }]
-        : [])
-    }))
-  };
-}
-
-export function fromSnapshot(snapshot: SnapshotList, previous: GroceryList): GroceryList {
-  return {
-    ...previous,
-    ...snapshot,
-    items: snapshot.items as GroceryItem[],
-    recipeLinks: snapshot.recipeLinks,
-    pantryCovered: snapshot.pantryCovered,
-    pantryOverrides: snapshot.pantryOverrides,
-    sourceWeekId: snapshot.sourceWeekId,
-    stats: snapshot.stats,
-    unresolvedRecipes: snapshot.unresolvedRecipes,
-    updatedAt: snapshot.updatedAt
-  };
-}
 
 // ═══════════════════════════════════════════════════════════════
 // STORE CREATION
@@ -149,8 +127,8 @@ function createGroceryStore() {
   // Debounce timers for saves (keyed by list ID)
   const saveTimers = new Map<string, ReturnType<typeof setTimeout>>();
   
-  // Pending saves queue (for lists being saved)
-  const pendingSaves = new Set<string>();
+  /** Lists being saved. */
+  const saving = new Map<string, Promise<void>>();
 
   // Debounce delay in milliseconds
   const SAVE_DEBOUNCE_MS = 2000;
@@ -167,6 +145,28 @@ function createGroceryStore() {
 
   // Unsaved edits, which a load must not undo, and the newest versions seen.
   const tracker = createSaveTracker();
+
+  /** The version each list on screen is built on: what a cook confirms when they delete it. */
+  const shown = new Map<string, ListVersion>();
+  /** What that version held. The cook's unsaved changes are the difference from it. */
+  const bases = new Map<string, GroceryList>();
+  /** Date of a newer version that couldn't be unlocked. It still exists if its relay goes quiet. */
+  const held = new Map<string, number>();
+  /** Saves sent this session. One can reach a relay even when it looked like it failed. */
+  const sent = new Map<string, SentList[]>();
+  /** Date of the deletion found elsewhere, and of the one the cook kept the list after. */
+  const deletedAt = new Map<string, number>();
+  const keptAfter = new Map<string, number>();
+  /** Being deleted: nothing may be saved until that's done. */
+  const deleting = new Set<string>();
+  /** Removed here but kept, until the save that says so is done. */
+  const keptItems = new Map<string, Set<string>>();
+  /** The cook tapped Try again: passed to the next check. */
+  const taps = new Map<string, AskAgain>();
+  const notices = writable<Record<string, ListNotice>>({});
+  /** Goes up when the store is cleared, so work for the last account is dropped. */
+  let generation = 0;
+  const silentRelays = createSilentRelays();
 
   // Dinner changes: a load in progress, and meals taken off a plan before the lists were loaded.
   let loading: Promise<void> | null = null;
@@ -188,101 +188,205 @@ function createGroceryStore() {
     });
   }
 
-  /** One save. With Dinner changes on, it's always dated after the version it replaces. */
-  function publish(list: GroceryList): Promise<void> {
-    return tracker.run(list.id, async () => {
-      // Saving would replace a newer version that nobody has seen.
-      if ((locked.get(list.id) ?? 0) > tracker.version(list.id)) {
-        throw new Error(NEWER_LOCKED);
-      }
-      const after = get(dinnerChangesFlag) ? tracker.version(list.id) : undefined;
-      const event = await saveGroceryList(list, { pubkey: get(userPublickey), after });
-      return event?.created_at;
+  const listOf = (id: string) => get({ subscribe }).lists.find((l) => l.id === id);
+  const putOnScreen = (list: GroceryList) =>
+    update((s) => ({ ...s, lists: s.lists.map((l) => (l.id === list.id ? list : l)) }));
+
+  const unsavedLists = () => get({ subscribe }).lists.filter((l) => tracker.isDirty(l.id));
+  const leaveWarning = createLeaveWarning(() => unsavedLists().length > 0);
+
+  function setNotice(id: string, notice: ListNotice | null): void {
+    notices.update((all) => {
+      const next = { ...all };
+      if (notice) next[id] = notice;
+      else delete next[id];
+      return next;
     });
   }
+  function notSaved(id: string, why: NotSaved): false {
+    setNotice(id, { why });
+    return false;
+  }
 
-  /**
-   * Schedule a debounced save for a list
-   */
+  function cancelTimer(id: string): boolean {
+    const timer = saveTimers.get(id);
+    clearTimeout(timer);
+    return saveTimers.delete(id);
+  }
+  function startTimer(id: string): void {
+    cancelTimer(id);
+    const timer = setTimeout(() => {
+      saveTimers.delete(id);
+      void saveEdits(id);
+    }, SAVE_DEBOUNCE_MS);
+    saveTimers.set(id, timer);
+  }
+
+  /** Call for every edit. It's saved once the cook stops for a moment. */
   function scheduleSave(listId: string): void {
     tracker.edited(listId);
-    // Clear existing timer for this list
-    const existingTimer = saveTimers.get(listId);
-    if (existingTimer) {
-      clearTimeout(existingTimer);
+    if (get(notices)[listId]?.kept) setNotice(listId, null);
+    leaveWarning.update();
+    startTimer(listId);
+  }
+
+  /** Relays may answer now. Not after a refusal: the signer would ask again by itself. */
+  function retryUnsaved(): void {
+    for (const { id } of unsavedLists()) {
+      const busy = saving.has(id) || saveTimers.has(id);
+      if (!busy && get(notices)[id]?.why !== 'refused') startTimer(id);
     }
+  }
 
-    // Schedule new save
-    const timer = setTimeout(async () => {
-      saveTimers.delete(listId);
-      await performSave(listId);
-    }, SAVE_DEBOUNCE_MS);
-
-    saveTimers.set(listId, timer);
+  /** Save what's been edited. Publishes nothing when there's no unsaved edit. */
+  function saveEdits(id: string): Promise<void> {
+    // A save already under way picks up edits made since it started.
+    const running = saving.get(id);
+    if (running) return running;
+    if (deleting.has(id) || !tracker.isDirty(id)) return Promise.resolve();
+    const run = publishEdits(id).finally(() => {
+      if (saving.get(id) !== run) return;
+      saving.delete(id);
+      update((s) => ({ ...s, saving: saving.size > 0 }));
+      leaveWarning.update();
+    });
+    saving.set(id, run);
+    update((s) => ({ ...s, saving: true }));
+    return tracker.track(id, run);
   }
 
   /**
-   * Actually perform the save to Nostr
+   * Take in what relays have now. False when the cook's changes can't go on top
+   * of it, and so can't be saved.
    */
-  function performSave(listId: string): Promise<void> {
-    return tracker.track(listId, saveList(listId));
+  function takeNewest(id: string, check: ListCheck): boolean {
+    const version = shown.get(id) ?? NO_VERSION;
+    if (check.status === 'unavailable') return notSaved(id, 'unconfirmed');
+    if (check.status === 'deleted') {
+      deletedAt.set(id, check.at);
+      return notSaved(id, 'deleted');
+    }
+    const found = check.status === 'same' ? version : check.version;
+    if (check.status === 'locked') held.set(id, Math.max(found.at, held.get(id) ?? 0));
+    if ((held.get(id) ?? 0) > Math.max(version.at, check.status === 'newer' ? found.at : 0)) {
+      return notSaved(id, 'locked');
+    }
+    if (check.status === 'locked') return notSaved(id, 'locked'); // Same date, lower id.
+    const mine = listOf(id);
+    if (check.status === 'same' || !mine) return true;
+
+    const base = baseFor({ id: found.id, list: check.list }, bases.get(id), sent.get(id) ?? []);
+    const combined = combineLists(base, mine, check.list);
+    const kept = keptItems.get(id) ?? new Set();
+    for (const item of combined.kept) kept.add(item.id);
+    keptItems.set(id, kept);
+    shown.set(id, found);
+    bases.set(id, check.list);
+    tracker.sawVersion(id, found.at);
+    const done = tracker.mark(id);
+    if (!combined.changed) done();
+    putOnScreen(combined.list);
+    return true;
   }
 
-  async function saveList(listId: string): Promise<void> {
-    // Don't save if already saving this list
-    if (pendingSaves.has(listId)) {
-      return;
-    }
-
-    pendingSaves.add(listId);
-    update(s => ({ ...s, saving: true }));
-
-    try {
-      // Get latest version of the list from store
-      const currentState = get({ subscribe });
-      const currentList = currentState.lists.find(l => l.id === listId);
-      
-      if (currentList) {
-        await publish(currentList);
-        update(s => ({ 
-          ...s, 
-          lastSaved: Date.now(),
-          error: null
-        }));
-        console.log('[GroceryStore] List saved:', listId);
-      }
-    } catch (error) {
-      console.error('[GroceryStore] Failed to save list:', error);
-      update(s => ({ 
-        ...s, 
-        error: error instanceof Error ? error.message : 'Failed to save list'
-      }));
-    } finally {
-      pendingSaves.delete(listId);
-      
-      // Only set saving to false if no more pending saves
-      if (pendingSaves.size === 0) {
-        update(s => ({ ...s, saving: false }));
-      }
-    }
+  /** Everything here is saved. Say which removed items are back. */
+  function finished(id: string): void {
+    const kept = keptItems.get(id);
+    const names = (listOf(id)?.items ?? []).filter((i) => kept?.has(i.id)).map((i) => i.name);
+    keptItems.delete(id);
+    setNotice(id, names.length ? { kept: names } : null);
+    update((s) => ({ ...s, lastSaved: Date.now() }));
   }
 
-  /**
-   * Flush all pending saves immediately
-   */
-  async function flushPendingSaves(): Promise<void> {
-    const currentState = get({ subscribe });
-    
-    // Clear all timers and save immediately
-    for (const [listId, timer] of saveTimers) {
-      clearTimeout(timer);
-      saveTimers.delete(listId);
-      
-      const list = currentState.lists.find(l => l.id === listId);
-      if (list) {
-        await performSave(listId);
+  async function publishEdits(id: string): Promise<void> {
+    const startedIn = generation;
+    const pubkey = get(userPublickey);
+    const again = taps.get(id);
+    taps.delete(id);
+    const stillHere = () => startedIn === generation && !!listOf(id);
+
+    async function check(): Promise<ListCheck> {
+      // Made here, and never sent: no relay can have it.
+      if (!shown.has(id) && !sent.has(id)) return { status: 'same' };
+      const versions = {
+        have: shown.get(id) ?? NO_VERSION,
+        known: held.get(id) ?? 0,
+        keptAfter: keptAfter.get(id) ?? 0
+      };
+      return checkBeforeSave(id, versions, silentRelays, again).catch((error): ListCheck => {
+        console.error('[GroceryStore] Failed to check for a newer list:', error);
+        return { status: 'unavailable' };
+      });
+    }
+
+    let newest: ListCheck | null = null;
+    let changedMeanwhile = 0;
+    while (tracker.isDirty(id)) {
+      newest ??= await check();
+      if (!stillHere() || !takeNewest(id, newest)) return;
+      newest = null;
+      // Everything changed here was already there.
+      if (!tracker.isDirty(id)) break;
+
+      const done = tracker.mark(id);
+      const list = listOf(id)!;
+      const version = shown.get(id) ?? NO_VERSION;
+      let event;
+      try {
+        event = await signGroceryList(list, {
+          pubkey,
+          after: Math.max(version.at, held.get(id) ?? 0, keptAfter.get(id) ?? 0)
+        });
+      } catch (error) {
+        console.error('[GroceryStore] Failed to sign list:', error);
+        if (stillHere()) notSaved(id, 'refused');
+        return;
+      }
+      if (get(notices)[id]?.signingAgain) setNotice(id, null);
+
+      // A signer can take minutes, and one may have been saved somewhere else since.
+      const second = await check();
+      if (!stillHere()) return;
+      if (second.status !== 'same' || (held.get(id) ?? 0) > version.at) {
+        // Drop what was signed and start from the newer one, but only once.
+        if (second.status === 'newer' && ++changedMeanwhile === 2) {
+          return void notSaved(id, 'changed');
+        }
+        newest = second;
+        if (second.status === 'newer' && signerAsks()) setNotice(id, { signingAgain: true });
+        continue;
+      }
+
+      const earlier = sent.get(id) ?? [];
+      sent.set(id, [...earlier, sentList({ id: event.id, list }, bases.get(id), earlier)]);
+      try {
+        await publishGroceryList(id, event, pubkey);
+      } catch (error) {
+        console.error('[GroceryStore] Failed to publish list:', error);
+        if (stillHere()) notSaved(id, 'unconfirmed');
+        return;
+      }
+      if (startedIn !== generation) return;
+      changedMeanwhile = 0;
+      done();
+      shown.set(id, { at: event.created_at ?? 0, id: event.id });
+      bases.set(id, list);
+      tracker.sawVersion(id, event.created_at);
+    }
+    if (stillHere()) finished(id);
+  }
+
+  /** Forget everything about a list that's no longer here. */
+  function forget(ids: readonly string[]): void {
+    for (const id of ids) {
+      cancelTimer(id);
+      tracker.mark(id)();
+      setNotice(id, null);
+      for (const map of [shown, bases, held, sent, deletedAt, keptAfter, keptItems, taps]) {
+        map.delete(id);
       }
     }
+    update((s) => ({ ...s, lists: s.lists.filter((list) => !ids.includes(list.id)) }));
   }
 
   /**
@@ -383,8 +487,28 @@ function createGroceryStore() {
       locked = new Map(complete ? [] : [...locked].filter(([id]) => !unlocked.has(id)));
       for (const { id, createdAt } of result.locked) locked.set(id, createdAt);
       const connected = isSignerConnected(pubkey);
+      for (const { id, createdAt } of result.locked) {
+        if (createdAt > (shown.get(id)?.at ?? 0)) {
+          held.set(id, Math.max(createdAt, held.get(id) ?? 0));
+        }
+      }
+      // The cook's unsaved changes go on top of anything newer. A save under way does that itself.
+      for (const { list, event } of result.lists) {
+        const version = { at: event.created_at ?? 0, id: event.id };
+        const here = shown.get(list.id);
+        if (!here || !tracker.isDirty(list.id) || saving.has(list.id)) continue;
+        if (!isNewerVersion(version, here)) continue;
+        takeNewest(list.id, { status: 'newer', list, version });
+        // It already had every change made here, so no save will follow.
+        if (!tracker.isDirty(list.id)) finished(list.id);
+      }
       update(s => {
         const lists = mergeLoaded(s.lists, result.lists, before, complete);
+        for (const { list, event } of result.lists) {
+          if (!lists.includes(list)) continue;
+          shown.set(list.id, { at: event.created_at ?? 0, id: event.id });
+          bases.set(list.id, list);
+        }
         // One on screen stays there, so it isn't missing.
         const missing = [...locked.keys()].filter((id) => !lists.some((l) => l.id === id));
         // The choice was about these lists only: a new one, or one unlocked since, ends it.
@@ -413,6 +537,7 @@ function createGroceryStore() {
         for (const [weekId, { plan, removed }] of removedEarly) dropRemoved(weekId, plan, removed);
         removedEarly.clear();
       }
+      retryUnsaved();
     },
 
     /**
@@ -449,13 +574,32 @@ function createGroceryStore() {
       if (this.mayBeLocked(weekId)) throw new LockedListError();
     },
 
-    /** Try again, on a list whose edit wasn't saved: loads again, then saves what it can. */
-    async retryUnsaved(listId: string): Promise<void> {
-      await this.load({ again: askAgain(), listId });
-      for (const { id } of get({ subscribe }).lists) {
-        if (tracker.isDirty(id)) await performSave(id);
-      }
+    /** Try again, on a list whose changes weren't saved. */
+    async retrySave(listId: string, again: AskAgain): Promise<void> {
+      taps.set(listId, again);
+      cancelTimer(listId);
+      await saveEdits(listId);
     },
+
+    /** Save a list that was deleted somewhere else, as it is here. */
+    async keepDeleted(listId: string, again: AskAgain): Promise<void> {
+      keptAfter.set(listId, deletedAt.get(listId) ?? 0);
+      await this.retrySave(listId, again);
+    },
+
+    /**
+     * Take a list that was deleted somewhere else off this device, with its
+     * unsaved changes. Publishes nothing.
+     */
+    removeDeleted(listId: string): void {
+      if (get(notices)[listId]?.why === 'deleted' && !saving.has(listId)) forget([listId]);
+    },
+
+    /** The cook has read which items were kept. */
+    dismissKept: (listId: string): void => setNotice(listId, null),
+
+    /** What to say about each list's last save, by list id. */
+    notices: { subscribe: notices.subscribe },
 
     /**
      * Refresh lists from Nostr
@@ -477,20 +621,9 @@ function createGroceryStore() {
         error: null
       }));
 
-      // Save to Nostr (immediately, no debounce for new lists)
-      try {
-        tracker.edited(newList.id);
-        await tracker.track(newList.id, publish(newList));
-        update(s => ({ ...s, lastSaved: Date.now() }));
-      } catch (error) {
-        console.error('[GroceryStore] Failed to save new list:', error);
-        update(s => ({ 
-          ...s, 
-          error: error instanceof Error ? error.message : 'Failed to create grocery list'
-        }));
-        // Keep in local state even if save fails - will retry on next change
-      }
-
+      // Saved now, without waiting for more edits.
+      tracker.edited(newList.id);
+      await saveEdits(newList.id);
       return newList;
     },
 
@@ -522,43 +655,80 @@ function createGroceryStore() {
     },
 
     /**
-     * Delete one or more grocery lists
+     * Deletes these lists, all or none, but only the versions the cook is
+     * looking at. `retry`: Try again was tapped after a delete was stopped, so it
+     * deletes only what was confirmed then.
      */
-    async deleteLists(listIds: string[]): Promise<boolean> {
-      const uniqueIds = [...new Set(listIds.filter(Boolean))];
-      if (uniqueIds.length === 0) return true;
+    async deleteLists(
+      listIds: readonly string[],
+      retry?: { confirmed: ConfirmedDelete; again: AskAgain }
+    ): Promise<DeleteResult> {
+      const ids = [...new Set((retry?.confirmed.ids ?? listIds).filter(Boolean))];
+      if (!ids.length) return { deleted: true };
+      const pubkey = get(userPublickey);
+      const onScreen = (id: string) => get({ subscribe }).lists.find((list) => list.id === id);
+      // Copied before any waiting, when a load could bring in versions the cook hasn't seen.
+      const confirmed: ConfirmedDelete = retry?.confirmed ?? {
+        ids,
+        versions: new Map([...shown].filter(([id]) => ids.includes(id))),
+        titles: new Map(ids.map((id) => [id, onScreen(id)?.title ?? '']))
+      };
 
-      for (const listId of uniqueIds) {
-        const timer = saveTimers.get(listId);
-        if (timer) {
-          clearTimeout(timer);
-          saveTimers.delete(listId);
+      // An edit waiting to be saved would bring a list back. One being saved is waited for.
+      const waiting = ids.filter(cancelTimer);
+      ids.forEach((id) => deleting.add(id));
+      await Promise.all(ids.map((id) => tracker.settle(id, async () => {})));
+
+      // The name to look for now, or the one the cook chose if it's no longer there.
+      const title = (id: string) =>
+        (onScreen(id)?.title ?? confirmed.titles.get(id)) || 'Grocery List';
+      const stop = (stopped: DeleteStopped): DeleteResult => {
+        ids.forEach((id) => deleting.delete(id));
+        if (get(userPublickey) === pubkey) {
+          waiting.filter(listOf).forEach(startTimer);
+          retryUnsaved();
         }
+        return { deleted: false, stopped, confirmed };
+      };
+
+      const found = await checkBeforeDelete(confirmed, silentRelays, retry?.again).catch(
+        (error) => {
+          console.error('[GroceryStore] Failed to check lists before deleting:', error);
+          return null;
+        }
+      );
+      if (!found || get(userPublickey) !== pubkey) return stop({ why: 'unchecked' });
+      // So an edit that's still here can't be saved over it.
+      for (const [id, at] of found.locked) held.set(id, at);
+      if (found.newer.length || found.locked.size) {
+        // Put the latest version on screen. A load already under way may have missed it.
+        if (found.newer.length) {
+          await loading;
+          await this.load();
+        }
+        return stop({
+          why: 'lists',
+          newer: found.newer.map(title),
+          locked: [...found.locked.keys()].map(title)
+        });
       }
 
-      const idSet = new Set(uniqueIds);
-      const previousLists = get({ subscribe }).lists;
-      update(s => ({
-        ...s,
-        lists: s.lists.filter(l => !idSet.has(l.id))
-      }));
-
+      let deletion;
       try {
-        await deleteGroceryLists(uniqueIds);
-        return true;
+        deletion = await signGroceryDeletion(confirmed, pubkey);
       } catch (error) {
-        console.error('[GroceryStore] Failed to delete lists:', error);
-        update(s => ({ ...s, lists: previousLists }));
-        void this.load();
-        return false;
+        console.error('[GroceryStore] Failed to sign the deletion:', error);
+        return stop({ why: 'refused' });
       }
-    },
-
-    /**
-     * Delete a grocery list
-     */
-    async deleteList(listId: string): Promise<boolean> {
-      return this.deleteLists([listId]);
+      try {
+        if (deletion) await publishGroceryDeletion(deletion);
+      } catch (error) {
+        console.error('[GroceryStore] Failed to publish the deletion:', error);
+        return stop({ why: 'unconfirmed' });
+      }
+      ids.forEach((id) => deleting.delete(id));
+      if (get(userPublickey) === pubkey) forget(ids);
+      return { deleted: true };
     },
 
     /**
@@ -911,18 +1081,8 @@ function createGroceryStore() {
         error: null
       }));
 
-      try {
-        tracker.edited(populated.id);
-        await tracker.track(populated.id, publish(populated));
-        update((s) => ({ ...s, lastSaved: Date.now() }));
-      } catch (error) {
-        console.error('[GroceryStore] Failed to save week grocery list:', error);
-        update((s) => ({
-          ...s,
-          error: error instanceof Error ? error.message : 'Failed to create grocery list'
-        }));
-      }
-
+      tracker.edited(populated.id);
+      await saveEdits(populated.id);
       return populated;
     },
 
@@ -972,6 +1132,8 @@ function createGroceryStore() {
         const lists = s.lists.map((list) => {
           if (list.sourceWeekId !== weekId) return list;
           const next = fromSnapshot(dropStaleSourcesFromList(toSnapshot(list), plan), list);
+          // Opening the list isn't an edit.
+          if (sameList(next, list)) return list;
           changed = true;
           scheduleSave(list.id);
           return next;
@@ -987,12 +1149,8 @@ function createGroceryStore() {
 
     /** Save any pending edit to this list now. False when it couldn't be saved. */
     async settle(listId: string): Promise<boolean> {
-      const timer = saveTimers.get(listId);
-      if (timer) {
-        clearTimeout(timer);
-        saveTimers.delete(listId);
-      }
-      return tracker.settle(listId, () => performSave(listId));
+      cancelTimer(listId);
+      return tracker.settle(listId, () => saveEdits(listId));
     },
 
     /** Does this list have an edit that isn't saved? */
@@ -1005,6 +1163,8 @@ function createGroceryStore() {
     adopt(list: GroceryList, createdAt: number): void {
       tracker.adopted(list.id);
       tracker.sawVersion(list.id, createdAt);
+      shown.set(list.id, { at: createdAt, id: '' });
+      bases.set(list.id, list);
       update((s) => ({
         ...s,
         lists: s.lists.some((l) => l.id === list.id)
@@ -1017,7 +1177,10 @@ function createGroceryStore() {
      * Force save all pending changes immediately
      */
     async saveNow(): Promise<void> {
-      await flushPendingSaves();
+      for (const id of [...saveTimers.keys()]) {
+        cancelTimer(id);
+        await saveEdits(id);
+      }
     },
 
     /**
@@ -1025,8 +1188,14 @@ function createGroceryStore() {
      */
     clear(): void {
       clearAllTimers();
-      pendingSaves.clear();
+      generation += 1;
       tracker.clear();
+      for (const map of [saving, shown, bases, held, sent, deletedAt, keptAfter, keptItems, taps]) {
+        map.clear();
+      }
+      deleting.clear();
+      notices.set({});
+      silentRelays.clear();
       loading = null;
       locked = new Map();
       askedAgain = false;
@@ -1069,6 +1238,8 @@ function createGroceryStore() {
         previous = pubkey;
       });
 
+      if (typeof window !== 'undefined') window.addEventListener('online', retryUnsaved);
+
       registerMealPlanGrocerySync((weekId, plan, before) => {
         this.syncMealPlanSources(weekId, plan, before);
       });
@@ -1080,6 +1251,8 @@ function createGroceryStore() {
     destroy(): void {
       clearAllTimers();
       registerMealPlanGrocerySync(null);
+      if (typeof window !== 'undefined') window.removeEventListener('online', retryUnsaved);
+      leaveWarning.stop();
       if (pubkeyUnsubscribe) {
         pubkeyUnsubscribe();
         pubkeyUnsubscribe = null;
@@ -1117,11 +1290,6 @@ export const groceryLoading = derived(groceryStore, $store => $store.loading);
  * Derived store: saving state
  */
 export const grocerySaving = derived(groceryStore, $store => $store.saving);
-
-/**
- * Derived store: error state
- */
-export const groceryError = derived(groceryStore, $store => $store.error);
 
 /**
  * Derived store: initialized state

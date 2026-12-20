@@ -50,6 +50,7 @@ import { verifyNip98 } from '$lib/nip98.server';
 import { checkMembership } from '$lib/membershipApi.server';
 import { CHEFFY_TRIAL_LIMIT, CHEFFY_TRIAL_PROMPT_CHARS } from '$lib/cheffyTrial';
 import {
+  countFreeMessage,
   reserveTrial,
   finishTrial,
   releaseTrial,
@@ -69,10 +70,11 @@ const MAX_HISTORY_MESSAGE_CHARS = 4000;
 
 // Free accounts can try three text replies. The signed account, not a
 // browser cookie, owns the atomic lifetime quota. Photos/formatting stay paid.
+// Free messages are also limited per address and across the site (countFreeMessage).
 const EXPERIENCE_MAX_HISTORY = 6;
 const EXPERIENCE_MAX_TOKENS = 700;
 
-export const POST: RequestHandler = async ({ request, platform }) => {
+export const POST: RequestHandler = async ({ request, platform, getClientAddress }) => {
   let reservation: { db: TrialDatabase; pubkey: string; requestId: string } | null = null;
   let completed = false;
   try {
@@ -270,6 +272,40 @@ export const POST: RequestHandler = async ({ request, platform }) => {
         );
       }
       reservation = { db, pubkey: authPubkey, requestId: body.trialRequestId };
+
+      // Counted after reserving, so a fourth message or a repeat doesn't use up the
+      // address's limit. A refusal gives the sample back (the finally block).
+      let ip = '127.0.0.1';
+      try {
+        ip = getClientAddress();
+      } catch {
+        // Local dev / missing CF headers.
+      }
+      const refused = await countFreeMessage(db, ip);
+      if (refused === 'unavailable') {
+        return json(
+          {
+            ok: false,
+            code: 'TRY_AGAIN',
+            error: "Cheffy can't take that on right now. Please try again shortly."
+          },
+          { status: 503 }
+        );
+      }
+      if (refused) {
+        return json(
+          {
+            ok: false,
+            code: 'RATE_LIMITED',
+            error:
+              refused.scope === 'per-hour'
+                ? 'Cheffy is getting a lot of free messages right now. Please try again in an hour.'
+                : "Cheffy's free messages are used up for today. Please try again tomorrow.",
+            retryAfter: refused.retryAfter
+          },
+          { status: 429 }
+        );
+      }
     }
 
     // One provider call (45s feature timeout, no retry). A failure here

@@ -13,5 +13,5 @@ export const GET: RequestHandler = ({ url, platform, getClientAddress }) => {
   } catch {
     // Local dev / missing CF headers.
   }
-  return proxyGifRequest('search', url.searchParams, { ip, kv: platform?.env?.NOURISH_FLAGS });
+  return proxyGifRequest('search', url.searchParams, { ip, db: platform?.env?.SCHEDULER_DB });
 };

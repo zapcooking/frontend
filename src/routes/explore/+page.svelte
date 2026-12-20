@@ -79,10 +79,7 @@
   <div class="landing-body">
     <main id="main" class="magazine">
       <section class="masthead" aria-labelledby="community-headline">
-        <div class="masthead-toolbar">
-          <p class="tagline">Food. Friends. Freedom.</p>
-          <LandingThemePicker />
-        </div>
+        <p class="tagline">Food. Friends. Freedom.</p>
         <h1 id="community-headline">{d.headline || DEFAULT_HEADLINE}</h1>
         <p class="intro">
           {EDITORIAL_SUPPORTING_LINE}
@@ -283,6 +280,10 @@
       {/if}
 
       <LandingMembership />
+
+      <div class="themes">
+        <LandingThemePicker />
+      </div>
     </main>
   </div>
 </div>
@@ -334,14 +335,6 @@
   .masthead {
     padding: 36px 0 28px;
   }
-  .masthead-toolbar {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    flex-wrap: wrap;
-    gap: 12px 24px;
-    margin-bottom: 20px;
-  }
   h1,
   h2,
   h3,
@@ -366,7 +359,7 @@
     max-width: 66ch;
   }
   .tagline {
-    margin: 0;
+    margin: 0 0 20px;
     color: var(--color-text-secondary);
     font-size: var(--explore-meta);
     line-height: 1.5;
@@ -633,6 +626,14 @@
     font-size: var(--explore-body);
     line-height: 1.5;
     color: var(--color-text-secondary);
+  }
+  .themes {
+    padding: 24px 0;
+    border-top: 1px solid var(--color-input-border);
+  }
+  /* The picker stays hidden without scripts, so its line does too. */
+  .themes:has(> :global([hidden])) {
+    display: none;
   }
   @media (max-width: 1100px) {
     .recipe-grid,

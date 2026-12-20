@@ -211,7 +211,6 @@ html:root:not(.dark)[data-explore-theme='after-hours'] {
   --explore-masthead-bg: #3a1f4a;
   --explore-masthead-ink: #fff3ea;
   --explore-masthead-muted: #f0d9e6;
-  --explore-picker-focus: var(--explore-masthead-ink);
   --color-success: #0e6d4f;
   --color-warning: #8a4f00;
   --color-info: #2e4fa8;
@@ -363,7 +362,6 @@ html:root:not(.dark)[data-explore-theme='corner-diner'] {
   --explore-masthead-bg: #fffaec;
   --explore-masthead-ink: #a3242a;
   --explore-masthead-muted: #45534e;
-  --explore-picker-focus: var(--explore-masthead-ink);
   --color-success: #1d6b52;
   --color-warning: #875400;
   --color-info: #245e8a;

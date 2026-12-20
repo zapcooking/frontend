@@ -18,7 +18,7 @@ vi.mock('$lib/relayListCache', () => ({
 vi.mock('$lib/encryptionService', () => ({}));
 
 import { readGroceryList, writeGroceryList, type GroceryList } from '$lib/services/groceryService';
-import { fromSnapshot, toSnapshot } from '$lib/stores/groceryStore';
+import { fromSnapshot, toSnapshot } from '$lib/grocery/snapshot';
 import { createEmptyMealPlan } from '$lib/mealplan/schema';
 import {
   applySnapshotToList,

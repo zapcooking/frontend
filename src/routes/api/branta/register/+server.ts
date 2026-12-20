@@ -9,7 +9,7 @@ import { json } from '@sveltejs/kit';
 import type { RequestHandler } from './$types';
 import { registerPayment, isBrantaConfigured } from '$lib/brantaService.server';
 import { DestinationType } from '@branta-ops/branta';
-import { checkPerIpRateLimit } from '$lib/ipRateLimit.server';
+import { countRequest } from '$lib/rateCounter.server';
 
 const ALLOWED_DESTINATION_TYPES: ReadonlyArray<DestinationType> = [
 	DestinationType.BitcoinAddress,
@@ -33,14 +33,17 @@ export const POST: RequestHandler = async ({ request, platform, getClientAddress
 		// No client address available — use the loopback bucket rather
 		// than failing the request.
 	}
-	const rate = await checkPerIpRateLimit(platform?.env?.NOURISH_FLAGS, {
+	const refused = await countRequest(platform?.env?.SCHEDULER_DB, {
 		ip,
 		scope: 'branta-register',
 		perHour: 5,
 		perDay: 20
 	});
-	if (rate.limited) {
-		return json({ success: false, ...rate.body }, { status: 429 });
+	if (refused === 'unavailable') {
+		return json({ success: false, error: 'try again soon' }, { status: 503 });
+	}
+	if (refused) {
+		return json({ success: false, ...refused }, { status: 429 });
 	}
 
 	try {

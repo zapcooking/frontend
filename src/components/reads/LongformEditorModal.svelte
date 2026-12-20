@@ -36,6 +36,7 @@
 		drafts,
 		deleteDraft
 	} from './articleDraftStore';
+	import { beforeDraftOwnerChanges, onDraftOwnerChange } from '$lib/draftOwner';
 	import {
 		type ArticleDraft,
 		type DraftStatus,
@@ -226,6 +227,20 @@
 			}
 		}, AUTOSAVE_INTERVAL_MS);
 	}
+
+	// Another account is signing in, or this one is leaving: keep the latest for its author.
+	const stopWatching = [
+		beforeDraftOwnerChanges(() => {
+			if (hasUnsavedChanges && $longformEditorOpen) saveDraft(localDraft, false);
+		}),
+		onDraftOwnerChange((from) => {
+			if (!from) return;
+			localDraft = createEmptyDraft();
+			lastSavedState = '';
+			hasUnsavedChanges = false;
+			showCloseConfirm = false;
+		})
+	];
 
 	// Close handling
 	function handleClose() {
@@ -554,6 +569,7 @@
 	});
 
 	onDestroy(() => {
+		stopWatching.forEach((stop) => stop());
 		if (autosaveTimer) {
 			clearInterval(autosaveTimer);
 			autosaveTimer = null;

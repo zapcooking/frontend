@@ -358,6 +358,7 @@ export {
   type MarkdownTemplate,
   type DirectionPhase,
   type RecipeDetails,
+  type OtherSection,
   parseMarkdownForEditing,
   validateMarkdownTemplate,
   createMarkdown,
