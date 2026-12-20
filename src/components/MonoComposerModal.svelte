@@ -13,13 +13,16 @@
     monoComposerTab,
     closeMonoComposer,
     openMonoComposer,
+    openMonoReply,
     monoComposerDraftsRequest,
     monoQuotedNote,
     monoPrefillText,
     monoRestore,
     monoSchedulePreset,
     monoRelayMode,
-    clearMonoQuotedNote
+    monoReplyContext,
+    clearMonoQuotedNote,
+    type MonoReplyContext
   } from '$lib/monoComposerStore';
   import { requireAuth } from '$lib/auth/requireAuth';
   import type { MonoTab } from '$lib/sidecar/mount';
@@ -34,11 +37,15 @@
   let modalSuspended = false;
   let mountSeq = 0;
   let mountAbort: AbortController | null = null;
+  let mountedReplyContext: MonoReplyContext | null = null;
 
   $: open = $monoComposerTab !== null;
   // `?dry=1` keeps a post off the relays, as on /compose.
   $: live = !$page.url.searchParams.has('dry');
 
+  $: if (open && container && handle && $monoReplyContext !== mountedReplyContext) {
+    unmount();
+  }
   $: if (open && container && !handle && !mounting && !mountError) void mount();
   $: if (!open) unmount();
   $: if (handle && $monoComposerTab) handle.setTab($monoComposerTab);
@@ -61,16 +68,24 @@
     monoRestore.set(null);
     monoSchedulePreset.set(null);
     monoRelayMode.set(null);
+    monoReplyContext.set(null);
     closeMonoComposer();
   }
 
   async function handleRequestSignIn() {
     const returnTab = $monoComposerTab ?? 'notes';
+    const returnReply = get(monoReplyContext);
     // Step the composer modal aside so the sign-in dialog sits cleanly above
-    // the page (without clearing monoQuotedNote), then reopen if signed in.
+    // the page, then reopen if signed in.
     closeMonoComposer();
-    const ok = await requireAuth({ kind: 'post', reason: 'Sign in to post' });
-    if (ok) openMonoComposer(returnTab);
+    const ok = await requireAuth({
+      kind: returnReply ? 'reply' : 'post',
+      reason: returnReply ? 'Sign in to reply' : 'Sign in to post'
+    });
+    if (ok) {
+      if (returnReply) openMonoReply(returnReply);
+      else openMonoComposer(returnTab);
+    }
   }
 
   async function mount() {
@@ -89,6 +104,8 @@
       const initialRestore = get(monoRestore);
       const initialSchedulePreset = get(monoSchedulePreset);
       const initialRelayMode = get(monoRelayMode);
+      const replyContext = get(monoReplyContext);
+      mountedReplyContext = replyContext;
       // Consume one-shot payloads on mount so reopening does not replay them.
       if (initialText !== null) monoPrefillText.set(null);
       if (initialRestore !== null) monoRestore.set(null);
@@ -105,6 +122,7 @@
         initialRestore,
         initialSchedulePreset,
         initialRelayMode,
+        replyContext,
         onClose: handleClose,
         onRequestSignIn: () => void handleRequestSignIn(),
         onModalSuspend: (suspended) => {
@@ -147,6 +165,7 @@
     mounting = false;
     mountError = '';
     modalSuspended = false;
+    mountedReplyContext = null;
     handle?.destroy();
     handle = null;
   }

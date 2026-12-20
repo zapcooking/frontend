@@ -11,6 +11,7 @@
     monoComposerOpen
   } from '$lib/monoComposerStore';
   import { miningOp } from '$lib/stores/miningOp';
+  import { replyDraftsStore } from '$lib/replyDraftStore';
   import { openNewDraft } from './reads/articleDraftStore';
   import AddIcon from 'phosphor-svelte/lib/Plus';
   import ForkKnifeIcon from 'phosphor-svelte/lib/ForkKnife';
@@ -44,8 +45,11 @@
   // The floating indicator is already on screen saying what the wait is.
   $: isMining = $miningOp !== null;
 
-  // Recompute saved draft count whenever menu opens, composer closes, or account changes.
-  $: draftCount = showMenu || !$monoComposerOpen ? monoDraftCount($userPublickey) : monoDraftCount($userPublickey);
+  // Recompute saved draft count whenever menu opens, composer closes, reply drafts change, or account changes.
+  $: draftCount =
+    showMenu || !$monoComposerOpen || $replyDraftsStore.length >= 0
+      ? monoDraftCount($userPublickey)
+      : monoDraftCount($userPublickey);
 
   // Go live is shown to everyone. A confirmed non-member sees a Cook+
   // label and is taken to the membership page; anyone else goes to the

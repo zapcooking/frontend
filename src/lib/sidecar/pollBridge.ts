@@ -69,6 +69,25 @@ export function pollDraftIsValid(poll: PollDraft | null): boolean {
   return pollDraftValidOptions(poll).length >= 2;
 }
 
+export function pollConfigFromDraft(poll: PollDraft | null, nowSecs: number): PollConfig | null {
+  if (!poll || !Array.isArray(poll.options)) return null;
+  const images = poll.optionImages || [];
+  const options: PollOption[] = [];
+  poll.options.forEach((rawLabel, idx) => {
+    const label = typeof rawLabel === 'string' ? rawLabel : '';
+    const image = typeof images[idx] === 'string' && images[idx]!.trim() ? images[idx]!.trim() : undefined;
+    if (!label.trim() && !image) return;
+    options.push(image ? { id: generateOptionId(), label, image } : { id: generateOptionId(), label });
+  });
+  if (options.length === 0) return null;
+  const endsAt = resolvePollCloseTime(poll, nowSecs, null);
+  return {
+    options,
+    pollType: poll.multiple ? 'multiplechoice' : 'singlechoice',
+    ...(endsAt ? { endsAt } : {})
+  };
+}
+
 export function resolvePollCloseTime(
   poll: PollDraft,
   nowSecs: number,

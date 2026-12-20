@@ -15,7 +15,7 @@
    * that's already spec-compliant.
    */
   import { NDKEvent } from '@nostr-dev-kit/ndk';
-  import { ndk, userPublickey } from '$lib/nostr';
+  import { ndk } from '$lib/nostr';
   import { requireAuth, signedIn } from '$lib/auth/requireAuth';
   import { muteListStore, mutedPubkeys } from '$lib/muteListStore';
   import { nip19 } from 'nostr-tools';
@@ -25,7 +25,7 @@
   import ClientAttribution from '../ClientAttribution.svelte';
   import PowBadge from '../PowBadge.svelte';
   import NoteContent from '../NoteContent.svelte';
-  import ReplyComposer from './ReplyComposer.svelte';
+  import { openMonoReply } from '$lib/monoComposerStore';
   import ThreadCommentActions from '../ThreadCommentActions.svelte';
   import ChatCircleIcon from 'phosphor-svelte/lib/ChatCircle';
   import CookingPotIcon from 'phosphor-svelte/lib/CookingPot';
@@ -34,8 +34,7 @@
   import { PLATED_COPY } from '$lib/plated/copy';
   import { resolveProfileByPubkey, formatDisplayName } from '$lib/profileResolver';
   import { getAnonChefName } from '$lib/anonName';
-  import { onMount, createEventDispatcher } from 'svelte';
-  const dispatch = createEventDispatcher();
+  import { onMount } from 'svelte';
 
   /** The comment event rendered by this card. */
   export let event: NDKEvent;
@@ -51,7 +50,7 @@
   export let variant: 'recipe' | 'feed';
 
   /**
-   * Root event of the thread (recipe or feed post). Passed to ReplyComposer
+   * Root event of the thread (recipe or feed post). Passed to Monocomposer
    * as `parentEvent` so nested-reply tag-building carries the correct
    * root scope, and used for parent-detection to distinguish nested
    * replies from top-level comments.
@@ -64,6 +63,9 @@
    * actual event without a network fetch when possible.
    */
   export let allComments: NDKEvent[] = [];
+
+  /** Optional callback fired when a reply to this comment is published. */
+  export let onPosted: ((posted: NDKEvent) => void) | undefined = undefined;
 
   // Variant-indexed avatar sizes (CSS font sizes are now unified across variants).
   const sizes = {
@@ -98,9 +100,6 @@
   let parentComment: NDKEvent | null = null;
   let parentDisplayName = '';
   let parentLoading = true;
-
-  // Reply box state — the composer itself owns everything inside the form.
-  let showReplyBox = false;
 
 
   /**
@@ -185,16 +184,15 @@
 
   });
 
-
-  function setReplyBox(open: boolean) {
-    showReplyBox = open;
-    dispatch(open ? 'replyopen' : 'replyclose');
-  }
-
-  // Anon users see "Sign in to reply" styled as the Reply button: sign-in
-  // opens over the page, then this comment's reply box opens.
-  async function signInToReply() {
-    if (await requireAuth({ kind: 'reply', reason: 'Sign in to reply' })) setReplyBox(true);
+  async function openReply() {
+    if (!(await requireAuth({ kind: 'reply', reason: 'Sign in to reply' }))) return;
+    openMonoReply({
+      parentEvent: rootEvent,
+      replyTo: event,
+      placeholder: 'Write a reply...',
+      submitLabel: 'Reply',
+      onPosted
+    });
   }
 
   // Replies from muted accounts collapse behind a one-line reveal outside
@@ -323,46 +321,11 @@
           <ThreadCommentActions {event} compact={variant === 'feed'} showReplyButton={false} />
 
           <!-- Reply button (signed in) or sign-in link (anon) — both variants. -->
-          {#if $signedIn}
-            <button
-              type="button"
-              on:click={() => setReplyBox(!showReplyBox)}
-              class="reply-btn"
-            >
-              <ChatCircleIcon size={variant === 'feed' ? 16 : 18} weight="regular" />
-              <span>{showReplyBox ? 'Cancel' : 'Reply'}</span>
-            </button>
-          {:else}
-            <button type="button" on:click={signInToReply} class="reply-btn">
-              <ChatCircleIcon size={variant === 'feed' ? 16 : 18} weight="regular" />
-              <span>Sign in to reply</span>
-            </button>
-          {/if}
+          <button type="button" on:click={openReply} class="reply-btn">
+            <ChatCircleIcon size={variant === 'feed' ? 16 : 18} weight="regular" />
+            <span>{$signedIn ? 'Reply' : 'Sign in to reply'}</span>
+          </button>
         </div>
-
-        <!-- Inline Reply Composer -->
-        {#if showReplyBox}
-          <div class="mt-2 p-3 rounded-lg" style="background-color: var(--color-bg-secondary)">
-            <p class="text-xs text-caption mb-3">Replying to <span class="font-medium" style="color: var(--color-text-primary)">{displayName}</span></p>
-            <div class="flex gap-3 items-start">
-              <div class="flex-shrink-0">
-                <CustomAvatar pubkey={$userPublickey} size={32} />
-              </div>
-              <div class="flex-1 min-w-0 -mt-3">
-                <ReplyComposer
-                  parentEvent={rootEvent}
-                  replyTo={event}
-                  draftKey={event.id}
-                  placeholder="Write a reply..."
-                  submitLabel="Reply"
-                  showCancel
-                  on:close={() => setReplyBox(false)}
-                  on:cancel={() => setReplyBox(false)}
-                />
-              </div>
-            </div>
-          </div>
-        {/if}
       </div>
     </div>
   </div>

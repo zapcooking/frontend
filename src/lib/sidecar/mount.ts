@@ -75,10 +75,16 @@ import {
   routeGifSearchThroughApp
 } from './host';
 import { isScrollbarStyling, scopeStylesheet } from './scopeCss';
+import { goto } from '$app/navigation';
 import { fetchRemoteImageForMemeify, isRemoteMemeableSlot } from './remoteImage';
 import { cleanComposerMediaFile, wrapComposerWithMediaCleaner } from './cleanComposerMedia';
 import { generateAiAltText } from './aiAlt';
-import { buildMonoPollEventData, pollDraftFromRestore, pollDraftIsValid } from './pollBridge';
+import {
+  buildMonoPollEventData,
+  pollConfigFromDraft,
+  pollDraftFromRestore,
+  pollDraftIsValid
+} from './pollBridge';
 import {
   MONO_ARTICLE_DRAFT_BASE,
   MONO_DRAFTS_LIST_KEY,
@@ -86,9 +92,22 @@ import {
   MONO_RECIPE_DRAFT_BASE,
   monoArticleDraftKey,
   monoRecipeDraftKey,
+  type MonoReplyContext,
   type MonoSchedulePreset
 } from '$lib/monoComposerStore';
 import { isOldDraftsOwner } from '$lib/draftStorage';
+import { postComment } from '$lib/comments/postComment';
+import { startMinedReply } from '$lib/comments/minedReply';
+import {
+  beginReplyPublish,
+  deleteReplyDraft,
+  endReplyPublish,
+  getReplyDraft,
+  replyDraftResumeTarget,
+  replyDraftsStore,
+  replyPublishingStore,
+  saveReplyDraft
+} from '$lib/replyDraftStore';
 import {
   contentSum,
   draftHasContent,
@@ -265,6 +284,8 @@ export interface MountOptions {
   initialSchedulePreset?: MonoSchedulePreset | null;
   /** Initial relay mode override ('all' | 'pantry'). */
   initialRelayMode?: ScheduleRelayMode | null;
+  /** Reply / comment / Plate It context when replying through Monocomposer. */
+  replyContext?: MonoReplyContext | null;
   /** Called when a signed-out visitor presses Post so the modal can step aside for sign-in. */
   onRequestSignIn?: () => void;
 }
@@ -1747,6 +1768,10 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
     created_at?: number;
   }
   const replySlot = el<HTMLElement>('reply-slot');
+  const replyContext = opts.replyContext ?? null;
+  const isReplyMode = !!replyContext;
+  const replyTargetEvent = replyContext ? (replyContext.replyTo ?? replyContext.parentEvent) : null;
+  const replyDraftKey = replyTargetEvent?.id || '';
   let replyTo: ReplyTargetEvent | null = null;
   let devReplyInput: HTMLInputElement | null = null;
   let devReplyBtn: HTMLButtonElement | null = null;
@@ -1777,15 +1802,17 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
   const postLabelText = () =>
     repeatAsked !== null
       ? 'Post it again?'
-      : currentTab === 'recipes' || currentTab === 'reads'
-        ? 'Review'
-        : scheduledAt !== null
-          ? rescheduling
-            ? 'Reschedule'
-            : 'Schedule'
-          : currentTab === 'notes' && replyTo
-            ? 'Reply'
-            : 'Post';
+      : isReplyMode
+        ? replyContext?.submitLabel || 'Reply'
+        : currentTab === 'recipes' || currentTab === 'reads'
+          ? 'Review'
+          : scheduledAt !== null
+            ? rescheduling
+              ? 'Reschedule'
+              : 'Schedule'
+            : currentTab === 'notes' && replyTo
+              ? 'Reply'
+              : 'Post';
   function clearRepeatAsked() {
     if (repeatAsked === null && !repeatHoldUntil) return;
     repeatAsked = null;
@@ -1827,14 +1854,23 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
   const subtabWrite = el<HTMLButtonElement>('subtab-write');
 
   const kindsEl = el('kinds');
-  for (const t of MONO_TABS) {
-    const b = document.createElement('button');
-    b.type = 'button';
-    b.className = 'compose-mode' + (t.id === currentTab ? ' active' : '');
-    b.dataset.tab = t.id;
-    b.setAttribute('role', 'tab');
-    b.append(ph(t.icon, 16), document.createTextNode(t.label));
-    kindsEl.appendChild(b);
+  const visibleTabs = isReplyMode
+    ? replyContext?.allowPoll === false
+      ? []
+      : MONO_TABS.filter((t) => t.id === 'notes' || t.id === 'polls')
+    : MONO_TABS;
+  if (visibleTabs.length === 0) {
+    kindsEl.hidden = true;
+  } else {
+    for (const t of visibleTabs) {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'compose-mode' + (t.id === currentTab ? ' active' : '');
+      b.dataset.tab = t.id;
+      b.setAttribute('role', 'tab');
+      b.append(ph(t.icon, 16), document.createTextNode(t.label));
+      kindsEl.appendChild(b);
+    }
   }
 
   const draftsIcon = ph(FolderSimpleIcon, 24);
@@ -1979,11 +2015,48 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
     return ok;
   }
 
-  /** The editor's draft (a note or a poll) to the device. */
+  function replyMissingImage(): boolean {
+    return Boolean(replyContext?.requireImage && !media.some((m) => !m.isVideo && !m.quote));
+  }
+
+  function toReplyMediaAttachments(items: DraftMedia[]): MediaAttachment[] {
+    return items
+      .filter((m) => m && !m.quote && (m.url || m.localId))
+      .map((m) => ({
+        url: m.url || '',
+        alt: m.alt,
+        isVideo: m.isVideo,
+        ...(m.localId ? { localId: m.localId, mime: m.mime, name: m.name, size: m.size, dim: m.dim, memed: m.memed } : {})
+      }) as MediaAttachment);
+  }
+
+  function fromReplyMediaAttachments(items: MediaAttachment[]): DraftMedia[] {
+    return (items || [])
+      .filter((m) => m && (m.url || (m as unknown as DraftMedia).localId))
+      .map((m) => ({ ...(m as unknown as DraftMedia) }));
+  }
+
+  function replyDraftsForMe() {
+    const pk = me();
+    if (!pk) return [];
+    return get(replyDraftsStore).filter((d) => d.pubkey === pk);
+  }
+
+  /** The editor's draft (a note, poll, or reply) to the device. */
   function saveEditor(): boolean {
     // Rescheduling works on a temporary copy of an existing scheduled post:
     // closing abandons the copy without turning it into a second note draft.
     if (rescheduling) return true;
+    if (isReplyMode) {
+      if (!replyDraftKey || !mountOwner) return true;
+      const nowSecs = Math.floor(Date.now() / 1000);
+      saveReplyDraft(replyDraftKey, mountOwner, {
+        text: editorApi.getText(),
+        media: editorTab === 'polls' ? [] : toReplyMediaAttachments(media),
+        poll: editorTab === 'polls' ? pollConfigFromDraft(pollDraft as PollDraft | null, nowSecs) : null
+      });
+      return true;
+    }
     const storedAll = loadDrafts(mountOwner);
     const fields = noteFields();
     if (activeId) {
@@ -2049,6 +2122,13 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
    *  kind's most recent, else a blank one. */
   function swapEditorTo(tab: EditorTab) {
     if (tab === editorTab) return;
+    if (isReplyMode) {
+      // In reply mode, Notes and Polls share the same reply text for the
+      // current target rather than swapping to unrelated note/poll drafts.
+      editorTab = tab;
+      saveEditor();
+      return;
+    }
     if (tabDirty || draftTimer) {
       const hadContent = draftHasContent(noteFields());
       const ok = saveEditor();
@@ -2090,7 +2170,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
       }
       // Keep an unedited note/poll editor in sync with what the pull brought in
       // (a remote edit, a remote deletion, or a newer draft when blank).
-      if (currentTab === 'notes' || currentTab === 'polls') {
+      if (!isReplyMode && (currentTab === 'notes' || currentTab === 'polls')) {
         const all = loadDrafts(mountOwner);
         if (!tabDirty && !draftTimer && !posting) {
           if (activeId) {
@@ -2142,7 +2222,8 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
   }
 
   function paintDraftsCount() {
-    const count = listDrafts(loadDrafts(mountOwner)).length + localRows().length;
+    const count =
+      listDrafts(loadDrafts(mountOwner)).length + localRows().length + replyDraftsForMe().length;
     draftsCountEl.textContent = count ? String(count) : '';
   }
 
@@ -2247,7 +2328,8 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
 
     const notes = listDrafts(loadDrafts(mountOwner));
     const locals = localRows();
-    if (!notes.length && !locals.length) {
+    const replies = replyDraftsForMe();
+    if (!notes.length && !locals.length && !replies.length) {
       const empty = document.createElement('p');
       empty.className = 'mono-drafts-empty';
       empty.textContent = 'No saved drafts yet. What you write is saved as you go.';
@@ -2385,9 +2467,35 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
       );
     };
 
-    if (browserNotes.length || locals.length) {
+    if (browserNotes.length || replies.length || locals.length) {
       addHeading('In this browser');
       for (const d of browserNotes) addNoteRow(d);
+      for (const r of replies) {
+        row(
+          'Reply',
+          r.preview || r.text || '',
+          r.savedAt,
+          'device',
+          `reply:${r.targetId}`,
+          () => {
+            if (isReplyMode && r.targetId === replyDraftKey) {
+              closeDraftsPane();
+              return;
+            }
+            replyDraftResumeTarget.set(r.targetId);
+            closeDraftsPane();
+            opts.onClose?.();
+            void goto(eventIdPath(r.targetId));
+          },
+          () => {
+            void SidecarCore.discardStaged(fromReplyMediaAttachments(r.media));
+            deleteReplyDraft(r.targetId);
+            paintDraftsCount();
+            paintDraftsPane();
+          },
+          isReplyMode && r.targetId === replyDraftKey
+        );
+      }
       for (const l of locals) {
         row(
           l.label,
@@ -2483,6 +2591,27 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
   /** On open: the most recent note or poll draft back in the editor, and
    *  the recipe and article drafts back in their forms. */
   function restoreSavedDraft() {
+    if (isReplyMode) {
+      editorTab = 'notes';
+      activeId = null;
+      if (replyDraftKey && me() && !get(replyPublishingStore).has(replyDraftKey)) {
+        const rec = getReplyDraft(replyDraftKey, me());
+        if (rec) {
+          editorApi.setText(rec.text || '');
+          const restoredMedia = fromReplyMediaAttachments(rec.media);
+          media.push(...restoredMedia);
+          for (const m of media) if (m) dockSeen.add(m);
+          if (rec.poll && replyContext?.allowPoll !== false) {
+            pollDraft = pollDraftFromRestore(rec.poll, null, Math.floor(Date.now() / 1000));
+            currentTab = 'polls';
+            editorTab = 'polls';
+          }
+        }
+      }
+      renderThumbs();
+      refreshPostState();
+      return;
+    }
     migrateLegacyDraft();
     const recipe = readLocal<typeof recipeForm>(RECIPE_DRAFT_KEY);
     if (recipe) Object.assign(recipeForm, recipe);
@@ -3384,6 +3513,89 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
   }
 
   function paintReplySlot() {
+    if (isReplyMode && replyTargetEvent) {
+      replySlot.hidden = false;
+      replySlot.replaceChildren();
+      devReplyInput = null;
+      devReplyBtn = null;
+      devReplyHintEl = null;
+
+      const target = replyTargetEvent;
+      const targetPubkey = target.author?.hexpubkey || target.pubkey || '';
+      const card = document.createElement('div');
+      card.className = 'reply-target is-open mono-reply-target';
+
+      const labelRow = document.createElement('div');
+      labelRow.className = 'reply-target-label';
+      const labelText = document.createElement('span');
+      labelText.textContent = replyContext?.title || 'Replying to';
+      labelRow.append(labelText);
+
+      const who = document.createElement('div');
+      who.className = 'reply-target-who';
+      const av = document.createElement('span');
+      av.className = 'avatar reply-target-av';
+      const nameEl = document.createElement('span');
+      nameEl.className = 'reply-target-name';
+
+      const cached = (deps.cachedProfile as (pk: string) => { name?: string; picture?: string } | null)(targetPubkey);
+      const shortPk = targetPubkey ? `${targetPubkey.slice(0, 8)}…${targetPubkey.slice(-4)}` : 'Unknown';
+      applyAvatar(av, cached || undefined);
+      nameEl.textContent = cached?.name || shortPk;
+      who.append(av, nameEl);
+
+      if (target.created_at) {
+        const when = document.createElement('span');
+        when.className = 'reply-target-kind';
+        when.textContent = SidecarCore.relTime(target.created_at * 1000);
+        who.append(when);
+      }
+
+      const fetchProfile = deps.fetchPreviewProfile as (
+        pk: string
+      ) => Promise<{ name?: string; picture?: string } | null>;
+      if (targetPubkey && fetchProfile) {
+        void fetchProfile(targetPubkey)
+          .then((profile) => {
+            if (!who.isConnected || !profile) return;
+            applyAvatar(av, profile);
+            if (profile.name) nameEl.textContent = profile.name;
+          })
+          .catch(() => {});
+      }
+
+      const body = document.createElement('div');
+      body.className = 'reply-target-body';
+      const titleTag = Array.isArray(target.tags)
+        ? target.tags.find((t) => t[0] === 'title' && t[1])?.[1]
+        : undefined;
+      if (target.kind === 30023 && titleTag) {
+        const strong = document.createElement('strong');
+        strong.textContent = titleTag;
+        body.append(strong);
+        if (replyContext?.prompt) {
+          const p = document.createElement('p');
+          p.style.cssText = 'margin:4px 0 0;opacity:0.85';
+          p.textContent = replyContext.prompt;
+          body.append(p);
+        }
+      } else {
+        const renderNoteText = (composer as unknown as {
+          renderNoteText?: (el: HTMLElement, text: string, cap?: number) => void;
+        }).renderNoteText;
+        if (typeof renderNoteText === 'function') {
+          renderNoteText(body, target.content || '', Infinity);
+        } else {
+          body.textContent = target.content || '';
+        }
+        SidecarCore.makeMediaExpandable(card, body);
+      }
+
+      card.append(labelRow, who, body);
+      replySlot.appendChild(card);
+      return;
+    }
+
     if (!opts.devReplyTo || currentTab !== 'notes') {
       replySlot.hidden = true;
       replySlot.replaceChildren();
@@ -3554,9 +3766,11 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
   function postValidation(): string | null {
     if (currentTab !== 'notes' && currentTab !== 'polls')
       return 'Recipes and Reads go out through Review — that lands with the longform port.';
+    if (isReplyMode && replyMissingImage())
+      return replyContext?.requireImageMessage || 'Add a photo to post.';
     if (currentTab === 'polls' && (!editorApi.getText().trim() || !pollDraftIsValid(pollDraft as PollDraft | null)))
       return 'A poll needs its question and two filled options.';
-    if (currentTab === 'notes' && devReplyExpanded && devReplyInput && devReplyInput.isConnected && devReplyInput.value.trim() && !replyTo)
+    if (!isReplyMode && currentTab === 'notes' && devReplyExpanded && devReplyInput && devReplyInput.isConnected && devReplyInput.value.trim() && !replyTo)
       return 'Load the reply-to note first (press Enter or click Load), or clear the field.';
     return null;
   }
@@ -3678,7 +3892,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
       fp = await SidecarCore.postFingerprint(
         me(),
         { text: editorApi.getText(), media, poll: currentTab === 'polls' ? pollDraft : null },
-        currentTab === 'notes' ? replyTo : null
+        isReplyMode ? replyTargetEvent : currentTab === 'notes' ? replyTo : null
       );
     } catch {
       fp = '';
@@ -3714,7 +3928,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
     clearRepeatAsked();
     errEl.textContent = '';
     const settings = get(timerSettings);
-    if (scheduledAt === null && settings.postCountdownEnabled && settings.postCountdownSecs > 0) {
+    if (!isReplyMode && scheduledAt === null && settings.postCountdownEnabled && settings.postCountdownSecs > 0) {
       startCountdown(settings.postCountdownSecs);
     } else {
       void publishNow(fp);
@@ -3918,6 +4132,130 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
           configuredAt: pollConfiguredAt
         })
       : null;
+
+    if (isReplyMode && replyContext) {
+      const replyContent = asPoll ? text : SidecarCore.composeNoteContent(text, media);
+      const replyExtraTags: string[][] = [
+        ...(isSensitive ? [['content-warning', '']] : []),
+        ...pTags,
+        ...qTags,
+        ...hashtagTags,
+        ...(pollData ? pollData.tags : SidecarCore.imetaTagsForMedia(media)),
+        ...(replyContext.extraTags || [])
+      ];
+      const contentKind = pollData ? pollData.kind : undefined;
+
+      if (!live || dryRunRequested()) {
+        console.info('[monocomposer dry-run reply]', {
+          parentEvent: replyContext.parentEvent.id,
+          replyTo: replyContext.replyTo?.id,
+          content: replyContent,
+          extraTags: replyExtraTags,
+          contentKind,
+          powBits
+        });
+        showToast('success', 'Dry run: would publish reply');
+        errEl.textContent = 'Dry run: would publish reply.';
+        posting = false;
+        postLabel.textContent = postLabelText();
+        refreshPostState();
+        return;
+      }
+
+      if (powBits !== null) {
+        saveNow();
+        const draftSnapshot = {
+          text: editorApi.getText(),
+          media: asPoll ? [] : toReplyMediaAttachments(media),
+          poll: asPoll ? pollConfigFromDraft(pollDraft as PollDraft | null, nowSecs) : null
+        };
+        const bits = powBits;
+        if (draftTimer) {
+          clearTimeout(draftTimer);
+          draftTimer = null;
+        }
+        editorApi.setText('');
+        media.length = 0;
+        pollDraft = null;
+        pollConfiguredAt = undefined;
+        isSensitive = false;
+        renderThumbs();
+        savedEl.textContent = '';
+        tabDirty = false;
+        clearRepeatAsked();
+        posting = false;
+        postLabel.textContent = postLabelText();
+        refreshPostState();
+        void startMinedReply({
+          ndk: get(ndk),
+          parentEvent: replyContext.parentEvent,
+          replyTo: replyContext.replyTo,
+          content: replyContent,
+          extraTags: replyExtraTags,
+          contentKind,
+          bits,
+          draft: draftSnapshot,
+          pubkey: me(),
+          onPosted: replyContext.onPosted ?? null
+        });
+        if (opts.onClose) {
+          closedByPost = true;
+          opts.onClose();
+        }
+        return;
+      }
+
+      if (replyDraftKey) beginReplyPublish(replyDraftKey);
+      const opId = addPendingOp('Posting reply...');
+      try {
+        const { getAuthManager } = await import('$lib/authManager');
+        const authManager = getAuthManager();
+        if (authManager) await authManager.ensureNip46SignerReady();
+
+        postLabel.textContent = 'Posting…';
+        const { event: posted } = await postComment(get(ndk), {
+          parentEvent: replyContext.parentEvent,
+          replyTo: replyContext.replyTo,
+          content: replyContent,
+          extraTags: replyExtraTags,
+          contentKind,
+          signingStrategy: 'explicit-with-timeout'
+        });
+        if (replyDraftKey) deleteReplyDraft(replyDraftKey);
+        rememberPosted(fingerprint);
+        clearAfterPublish();
+        if (!replyContext.suppressSuccessToast) {
+          const noteLink = posted.id ? eventIdPath(posted.id) : null;
+          showToast(
+            'success',
+            'Reply published',
+            12000,
+            noteLink ? { label: 'View', href: noteLink } : undefined
+          );
+        }
+        try {
+          replyContext.onPosted?.(posted);
+        } catch (cbErr) {
+          console.error('[monocomposer] reply onPosted failed:', cbErr);
+        }
+        if (opts.onClose) {
+          closedByPost = true;
+          opts.onClose();
+          return;
+        }
+      } catch (e) {
+        console.error('[monocomposer] reply post failed:', e);
+        errEl.textContent = "Couldn't post reply — please try again.";
+        showToast('error', "Couldn't post reply — please try again.");
+      } finally {
+        if (replyDraftKey) endReplyPublish(replyDraftKey);
+        removePendingOp(opId);
+        posting = false;
+        postLabel.textContent = postLabelText();
+        refreshPostState();
+      }
+      return;
+    }
 
     const template = {
       kind: pollData ? pollData.kind : reply ? reply.kind : 1,
@@ -4319,7 +4657,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
 
   // ── the editor (Notes and Polls share it) ────────────────────
   const editorApi = composer.createMentionEditor({
-    placeholder: 'What are you eating, cooking, or loving?',
+    placeholder: replyContext?.placeholder || 'What are you eating, cooking, or loving?',
     onChange: () => {
       draftSaveSoon();
       refreshPostState();
@@ -4914,61 +5252,63 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
     }
     list.appendChild(powRow);
 
-    // 4. Schedule post
-    const schedSub =
-      scheduledAt !== null ? formatScheduleTime(scheduledAt, Math.floor(Date.now() / 1000)) : undefined;
-    list.appendChild(
-      makeRow({
-        icon: CalendarBlankIcon,
-        label: 'Schedule post',
-        sub: schedSub,
-        subAccent: scheduledAt !== null,
-        kind: 'chevron',
-        checked: scheduledAt !== null,
-        testId: 'more-schedule',
+    // 4. Schedule post (not applicable to replies)
+    if (!isReplyMode) {
+      const schedSub =
+        scheduledAt !== null ? formatScheduleTime(scheduledAt, Math.floor(Date.now() / 1000)) : undefined;
+      list.appendChild(
+        makeRow({
+          icon: CalendarBlankIcon,
+          label: 'Schedule post',
+          sub: schedSub,
+          subAccent: scheduledAt !== null,
+          kind: 'chevron',
+          checked: scheduledAt !== null,
+          testId: 'more-schedule',
+          onClick: () => {
+            moreView = 'schedule';
+            renderMoreOptions();
+            positionMorePopover();
+          }
+        })
+      );
+
+      // 5. Send countdown (toggle + seconds pills)
+      const tSettings = get(timerSettings);
+      const timerRow = makeRow({
+        icon: ClockIcon,
+        label: 'Send countdown',
+        sub: tSettings.postCountdownEnabled
+          ? `Wait ${tSettings.postCountdownSecs}s before sending`
+          : 'Brief undo window before posting',
+        kind: 'switch',
+        checked: tSettings.postCountdownEnabled,
+        testId: 'more-countdown',
         onClick: () => {
-          moreView = 'schedule';
+          const cur = get(timerSettings);
+          void saveTimerSettings({ ...cur, postCountdownEnabled: !cur.postCountdownEnabled });
           renderMoreOptions();
           positionMorePopover();
         }
-      })
-    );
-
-    // 5. Send countdown (toggle + seconds pills)
-    const tSettings = get(timerSettings);
-    const timerRow = makeRow({
-      icon: ClockIcon,
-      label: 'Send countdown',
-      sub: tSettings.postCountdownEnabled
-        ? `Wait ${tSettings.postCountdownSecs}s before sending`
-        : 'Brief undo window before posting',
-      kind: 'switch',
-      checked: tSettings.postCountdownEnabled,
-      testId: 'more-countdown',
-      onClick: () => {
-        const cur = get(timerSettings);
-        void saveTimerSettings({ ...cur, postCountdownEnabled: !cur.postCountdownEnabled });
-        renderMoreOptions();
-        positionMorePopover();
+      });
+      if (tSettings.postCountdownEnabled) {
+        const subRow = document.createElement('div');
+        subRow.className = 'mono-more-subrow';
+        for (const secs of [5, 10, 15, 30]) {
+          const b = document.createElement('button');
+          b.type = 'button';
+          b.className = 'mono-more-pill' + (tSettings.postCountdownSecs === secs ? ' on' : '');
+          b.textContent = `${secs}s`;
+          b.addEventListener('click', () => {
+            void saveTimerSettings({ ...get(timerSettings), postCountdownSecs: secs });
+            renderMoreOptions();
+          });
+          subRow.appendChild(b);
+        }
+        timerRow.appendChild(subRow);
       }
-    });
-    if (tSettings.postCountdownEnabled) {
-      const subRow = document.createElement('div');
-      subRow.className = 'mono-more-subrow';
-      for (const secs of [5, 10, 15, 30]) {
-        const b = document.createElement('button');
-        b.type = 'button';
-        b.className = 'mono-more-pill' + (tSettings.postCountdownSecs === secs ? ' on' : '');
-        b.textContent = `${secs}s`;
-        b.addEventListener('click', () => {
-          void saveTimerSettings({ ...get(timerSettings), postCountdownSecs: secs });
-          renderMoreOptions();
-        });
-        subRow.appendChild(b);
-      }
-      timerRow.appendChild(subRow);
+      list.appendChild(timerRow);
     }
-    list.appendChild(timerRow);
 
     moreSheet.appendChild(list);
   }
@@ -4988,7 +5328,11 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
   });
 
   function paintSegments() {
-    const shown = SEGS_BY_TAB[currentTab];
+    const shown = SEGS_BY_TAB[currentTab].filter((name) => {
+      if (isReplyMode && name === 'relays') return false;
+      if (isReplyMode && replyContext?.allowGif === false && name === 'gif') return false;
+      return true;
+    });
     for (const [name, b] of Object.entries(segs)) {
       b.style.display = shown.includes(name as keyof typeof segs) ? '' : 'none';
     }
@@ -5729,6 +6073,9 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
       if (!articleForm.body.trim()) missing.push('the article itself');
       needEl.hidden = false;
       needEl.textContent = missing.length ? `Still needed: ${missing.join(' and ')}` : '';
+    } else if (isReplyMode && replyMissingImage()) {
+      needEl.hidden = false;
+      needEl.textContent = replyContext?.requireImageMessage || 'Add a photo to post.';
     } else {
       needEl.hidden = true;
       needEl.textContent = '';
@@ -5878,9 +6225,11 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
     }
     const hasBody = !!editorApi.getText().trim() || media.length > 0;
     const pollOk = currentTab !== 'polls' || (!!editorApi.getText().trim() && pollDraftIsValid(pollDraft as PollDraft | null));
+    const missingRequiredImg = isReplyMode && replyMissingImage();
     const repeatHold = repeatAsked !== null && Date.now() < repeatHoldUntil;
     // A post sent mid-upload would leave the file behind.
-    postBtn.disabled = posting || uploadsInFlight > 0 || !hasBody || !pollOk || repeatHold;
+    postBtn.disabled = posting || uploadsInFlight > 0 || !hasBody || !pollOk || missingRequiredImg || repeatHold;
+    if (isReplyMode) paintNeed();
   }
 
   function saveAndClearComposer() {
@@ -5998,10 +6347,14 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
   // ── drafts button + pane ─────────────────────────────────────
   const draftsBtn = el<HTMLButtonElement>('drafts');
   draftsBtn.append(draftsIcon, draftsCountEl);
-  draftsBtn.addEventListener('click', () => {
-    closeRelayPopover();
-    renderDraftsPane();
-  });
+  if (isReplyMode) {
+    draftsBtn.hidden = true;
+  } else {
+    draftsBtn.addEventListener('click', () => {
+      closeRelayPopover();
+      renderDraftsPane();
+    });
+  }
   const closeBtn = page.querySelector<HTMLButtonElement>('[data-mono="close"]');
   if (closeBtn) {
     closeBtn.appendChild(ph(XCircleIcon, 24));
@@ -6173,7 +6526,10 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
 
   // ── boot ───────────────────────────────────────────────────────
   restoreSavedDraft();
-  void SidecarCore.sweepStagedOnce(() => loadAllScopedDrafts());
+  void SidecarCore.sweepStagedOnce(() => ({
+    ...loadAllScopedDrafts(),
+    ...Object.fromEntries(get(replyDraftsStore).map((r) => [`reply:${r.pubkey}:${r.targetId}`, r]))
+  }));
 
   let openScheduleOnBoot: { open: boolean; at: number | null } | null = null;
   if (opts.initialRestore) {
@@ -6276,12 +6632,15 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
   // The draft on screen is a poll (options filled in): it opens where it
   // was being written, not on Notes with its poll out of sight.
   setPane(currentTab);
+  if (isReplyMode) {
+    queueMicrotask(() => editorApi.focus());
+  }
   if (openScheduleOnBoot?.open) {
     openMoreOptions('schedule', openScheduleOnBoot.at);
   }
   // Catch-up: a draft changed since its last push (the tab was killed, the
   // phone backgrounded it) goes up now, and the relays' drafts come in.
-  if (mountOwner) void syncDrafts();
+  if (!isReplyMode && mountOwner) void syncDrafts();
   paintDraftsCount();
   syncDockState();
 
@@ -6309,7 +6668,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
       }
       // Send only: the next open reads the relays, and every read can mean
       // signer requests. Only push if the mounted account is still active.
-      if (mountOwner && me() === mountOwner) void draftSync.sync({ pull: false });
+      if (!isReplyMode && mountOwner && me() === mountOwner) void draftSync.sync({ pull: false });
       if (countdownRaf !== null) cancelAnimationFrame(countdownRaf);
       if (repeatHoldTimer) clearTimeout(repeatHoldTimer);
       if (caretTimer) clearTimeout(caretTimer);

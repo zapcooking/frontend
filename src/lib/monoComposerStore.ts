@@ -1,14 +1,44 @@
-import { derived, writable } from 'svelte/store';
+import { derived, get, writable } from 'svelte/store';
 import type { NDKEvent } from '@nostr-dev-kit/ndk';
 import type { MonoTab } from '$lib/sidecar/mount';
 import type { ComposerRestore } from './scheduledList';
 import type { ScheduleRelayMode } from './scheduleClient';
 import { composerDraftCount } from '$lib/composerDrafts';
 import { onDraftOwnerChange } from '$lib/draftOwner';
+import { replyDraftsStore } from '$lib/replyDraftStore';
 
 export interface MonoSchedulePreset {
   publishAt: number | null;
   pickerAt: number | null;
+}
+
+export interface MonoReplyContext {
+  /** Thread root event (root-scope source for NIP-10/NIP-22 tag building). */
+  parentEvent: NDKEvent;
+  /** Specific note/comment being answered when not a top-level reply. */
+  replyTo?: NDKEvent;
+  /** Extra tags appended to the published comment (e.g. [['plated', 'true']]). */
+  extraTags?: string[][];
+  /** Require at least one non-video photo (used by "Plate It!"). */
+  requireImage?: boolean;
+  /** Helper copy shown when requireImage is true and no photo is attached yet. */
+  requireImageMessage?: string;
+  /** Allow the GIF picker (default true; false for Plate It). */
+  allowGif?: boolean;
+  /** Allow attaching a poll (default true; false for Plate It). */
+  allowPoll?: boolean;
+  /** Optional header label (e.g. "Plate this recipe"). */
+  title?: string;
+  /** Optional prompt text shown above the editor (e.g. Plate It prompt). */
+  prompt?: string;
+  /** Editor placeholder (default "Write a reply..."). */
+  placeholder?: string;
+  /** Primary submit label (default "Reply"). */
+  submitLabel?: string;
+  /** Suppress the default "Reply published" toast when the caller shows its own (e.g. Plate It). */
+  suppressSuccessToast?: boolean;
+  /** Called with the published event after relays accept it. */
+  onPosted?: ((event: NDKEvent) => void) | null;
 }
 
 /**
@@ -36,16 +66,22 @@ export const monoSchedulePreset = writable<MonoSchedulePreset | null>(null);
 /** Initial relay mode override ('all' | 'pantry'), consumed once on open. */
 export const monoRelayMode = writable<ScheduleRelayMode | null>(null);
 
+/** Active reply / comment / Plate It context when replying through Monocomposer. */
+export const monoReplyContext = writable<MonoReplyContext | null>(null);
+
 export function openMonoComposer(tab: MonoTab = 'notes') {
+  monoReplyContext.set(null);
   monoComposerTab.set(tab);
 }
 
 export function closeMonoComposer() {
   monoComposerTab.set(null);
   monoQuotedNote.set(null);
+  monoReplyContext.set(null);
 }
 
 export function openMonoWithQuote(nevent: string, event: NDKEvent) {
+  monoReplyContext.set(null);
   monoQuotedNote.set({ nevent, event });
   monoComposerTab.set('notes');
 }
@@ -55,18 +91,31 @@ export function clearMonoQuotedNote() {
 }
 
 export function openMonoWithText(text: string) {
+  monoReplyContext.set(null);
   monoPrefillText.set(text);
   monoComposerTab.set('notes');
 }
 
 export function openMonoRestored(restore: ComposerRestore) {
+  monoReplyContext.set(null);
   monoRestore.set(restore);
   monoRelayMode.set(restore.relayMode);
   monoComposerTab.set(restore.poll || restore.zapPoll ? 'polls' : 'notes');
 }
 
 export function openMonoAt(preset: MonoSchedulePreset) {
+  monoReplyContext.set(null);
   monoSchedulePreset.set(preset);
+  monoComposerTab.set('notes');
+}
+
+export function openMonoReply(ctx: MonoReplyContext) {
+  monoQuotedNote.set(null);
+  monoPrefillText.set(null);
+  monoRestore.set(null);
+  monoSchedulePreset.set(null);
+  monoRelayMode.set(null);
+  monoReplyContext.set(ctx);
   monoComposerTab.set('notes');
 }
 
@@ -78,6 +127,7 @@ export function openMonoAt(preset: MonoSchedulePreset) {
 export const monoComposerDraftsRequest = writable(0);
 
 export function openMonoComposerDrafts() {
+  monoReplyContext.set(null);
   monoComposerTab.update((tab) => tab ?? 'notes');
   monoComposerDraftsRequest.update((n) => n + 1);
 }
@@ -93,6 +143,7 @@ onDraftOwnerChange((from) => {
   monoRestore.set(null);
   monoSchedulePreset.set(null);
   monoRelayMode.set(null);
+  monoReplyContext.set(null);
 });
 
 /** The single-slot draft list from before drafts had ids; the composer
@@ -113,10 +164,13 @@ export function monoArticleDraftKey(pubkey: string): string {
   return `${MONO_ARTICLE_DRAFT_BASE}:${pubkey || 'signed-out'}`;
 }
 
-/** How many saved drafts an account has (notes and polls, plus the recipe
+/** How many saved drafts an account has (notes, polls, replies, plus the recipe
  *  and article kept on this device), read without loading the composer. */
 export function monoDraftCount(pubkey: string): number {
   let n = composerDraftCount(pubkey);
+  if (pubkey) {
+    n += get(replyDraftsStore).filter((d) => d.pubkey === pubkey).length;
+  }
   try {
     if (localStorage.getItem(monoRecipeDraftKey(pubkey))) n++;
     if (localStorage.getItem(monoArticleDraftKey(pubkey))) n++;

@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   buildMonoPollEventData,
+  pollConfigFromDraft,
   pollDraftFromRestore,
   pollDraftIsValid,
   pollDraftValidOptions,
@@ -125,5 +126,38 @@ describe('pollBridge', () => {
       ends: { kind: 'in', secs: 7200 },
       zapPoll: { enabled: true, minSats: 50, maxSats: 5000 }
     });
+  });
+
+  it('round-trips PollDraft through pollConfigFromDraft for replyDraftStore persistence', () => {
+    const now = 1_700_000_000;
+    const nip88Draft: PollDraft = {
+      options: ['Tacos', 'Pho'],
+      optionImages: ['https://img.example/tacos.jpg', undefined],
+      multiple: true,
+      ends: { kind: 'in', secs: 3600 }
+    };
+    const cfg = pollConfigFromDraft(nip88Draft, now);
+    expect(cfg).toEqual({
+      options: [
+        { id: expect.any(String), label: 'Tacos', image: 'https://img.example/tacos.jpg' },
+        { id: expect.any(String), label: 'Pho' }
+      ],
+      pollType: 'multiplechoice',
+      endsAt: now + 3600
+    });
+    expect(pollDraftFromRestore(cfg, null, now)).toEqual(nip88Draft);
+
+    const zapDraft: PollDraft = {
+      options: ['Gas', 'Induction'],
+      multiple: false,
+      ends: { kind: 'in', secs: 7200 },
+      zapPoll: { enabled: true, minSats: 21, maxSats: 2100 }
+    };
+    // Reply drafts currently store NIP-88 PollConfig; pollConfigFromDraft returns null for Zap Polls
+    // or converts cleanly — verify round-trip matches pollConfigFromDraft behavior.
+    const zapCfg = pollConfigFromDraft(zapDraft, now);
+    expect(zapCfg).not.toBeNull();
+    expect(zapCfg?.options.map((o) => o.label)).toEqual(['Gas', 'Induction']);
+    expect(zapCfg?.endsAt).toBe(now + 7200);
   });
 });

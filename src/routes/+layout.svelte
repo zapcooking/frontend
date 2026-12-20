@@ -16,7 +16,6 @@
   import Footer from '../components/Footer.svelte';
   import CreateMenuButton from '../components/CreateMenuButton.svelte';
   import ScrollToTopButton from '../components/ScrollToTopButton.svelte';
-  import DraftDock from '../components/comments/DraftDock.svelte';
   import SignOutWarning from '../components/SignOutWarning.svelte';
   import ToastContainer from '../components/ToastContainer.svelte';
   import PendingIndicator from '../components/PendingIndicator.svelte';
@@ -836,7 +835,6 @@
           onClose={closeMonoComposer}
         />
       {/if}
-      <DraftDock />
       {#if $longformEditorLoader.component}
         <svelte:component this={$longformEditorLoader.component} />
       {:else if $longformEditorOpen && $longformEditorLoader.status === 'failed'}
