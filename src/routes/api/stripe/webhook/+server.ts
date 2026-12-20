@@ -23,6 +23,7 @@
 import { json, type RequestHandler } from '@sveltejs/kit';
 import { env } from '$env/dynamic/private';
 import { registerMember, renewMember } from '$lib/memberRegistration.server';
+import { GENESIS_CHECKOUT_TIER } from '$lib/founderRegistration.server';
 import { planRenewalFromInvoice } from '$lib/stripeRenewal';
 
 export const POST: RequestHandler = async ({ request, platform }) => {
@@ -149,7 +150,7 @@ async function handleCheckoutCompleted(session: any, platform: any) {
   }
 
   // Skip genesis sessions — handled by client-side genesis/complete-payment
-  if (tier === 'genesis_founder') {
+  if (tier === GENESIS_CHECKOUT_TIER) {
     console.log('[Stripe Webhook] Genesis session — skipping webhook registration (handled client-side)');
     return;
   }

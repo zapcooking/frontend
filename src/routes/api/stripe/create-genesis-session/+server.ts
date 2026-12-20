@@ -9,6 +9,7 @@
  * {
  *   successUrl: string,
  *   cancelUrl: string,
+ *   pubkey: string,
  *   customerEmail?: string
  * }
  * 
@@ -21,6 +22,7 @@
 
 import { json, type RequestHandler } from '@sveltejs/kit';
 import { env } from '$env/dynamic/private';
+import { GENESIS_CHECKOUT_TIER } from '$lib/founderRegistration.server';
 
 const GENESIS_PRICE_CENTS = 21000; // $210.00
 
@@ -42,6 +44,11 @@ export const POST: RequestHandler = async ({ request, platform }) => {
       );
     }
     
+    // The seat can only be claimed by the account named here.
+    if (typeof pubkey !== 'string' || !/^[0-9a-fA-F]{64}$/.test(pubkey)) {
+      return json({ error: 'A valid pubkey is required' }, { status: 400 });
+    }
+
     const stripeKey = platform?.env?.STRIPE_SECRET_KEY || env.STRIPE_SECRET_KEY;
     if (!stripeKey) {
       console.error('[Genesis Stripe API] STRIPE_SECRET_KEY not configured');
@@ -79,9 +86,9 @@ export const POST: RequestHandler = async ({ request, platform }) => {
       cancel_url: cancelUrl,
       customer_email: customerEmail,
       metadata: {
-        tier: 'genesis_founder',
+        tier: GENESIS_CHECKOUT_TIER,
         type: 'lifetime',
-        ...(pubkey ? { pubkey } : {}),
+        pubkey,
       },
     });
     
