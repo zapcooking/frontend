@@ -9,7 +9,7 @@
 
 /** Pages, folders and files at the top of the site, in the form a name can take. */
 const SITE_NAMES = [
-  'about', 'admin', 'api', 'bookmarks', 'boost', 'cheffy', 'community', 'cookbook', 'create',
+  'about', 'admin', 'api', 'bites', 'bookmarks', 'boost', 'cheffy', 'community', 'cookbook', 'create',
   'debug', 'dev', 'disclosure', 'downloads', 'drafts', 'explore', 'feed', 'fonts', 'fork',
   'founders', 'game', 'grocery', 'groups', 'kitchen', 'list', 'live', 'lnurlpay', 'login',
   'market', 'membership', 'memories', 'mesh', 'messages', 'models', 'notifications', 'nourish',
