@@ -6,6 +6,8 @@
 //   PLAYWRIGHT_MODULE=/path/to/playwright-core/index.mjs node scripts/qa/recipe-address/demo.mjs
 //   # another host: QA_URL=https://…   Safari's engine: BROWSER=webkit
 //
+// And sharing asks for the author's zap.cooking name only when the share window opens.
+//
 // Two cooks made for the run. Every relay and API is faked, so nothing is published.
 import { finalizeEvent, generateSecretKey, getPublicKey, nip19 } from 'nostr-tools';
 import { goTo } from '../lib/goTo.mjs';
@@ -181,14 +183,15 @@ const categories = (d, title) => {
   equal(name, `zapcooking-${tag(e, 'd')}`, 'its name tag');
   return rest.sort();
 };
-async function edit(d, recipe) {
+/** Open a recipe and pick something from its menu. */
+async function pick(d, recipe, label) {
   await goTo(d.page, `${BASE}/recipe/${link(recipe)}`);
   await d.page
     .getByRole('heading', { name: tag(recipe, 'title'), exact: true })
     .first()
     .waitFor();
   await until(async () => {
-    const item = d.page.getByText('Edit Recipe', { exact: true });
+    const item = d.page.getByText(label, { exact: true });
     if (!(await item.isVisible()))
       await d.page
         .getByRole('button', { name: /more|options|actions/i })
@@ -198,7 +201,10 @@ async function edit(d, recipe) {
       () => true,
       () => false
     );
-  }, 'the editor opening');
+  }, `"${label}" in the menu`);
+}
+async function edit(d, recipe) {
+  await pick(d, recipe, 'Edit Recipe');
   await d.page.waitForURL('**/create?draft=*');
   await titled(d, tag(recipe, 'title'));
 }
@@ -399,6 +405,39 @@ const steps = [
         ['## Ingredients', '- 2 plums', '- 1 egg', '### Ingredients for the sauce', '- 1 cup milk'],
         'ingredients'
       );
+    }
+  ]),
+  ...[
+    ['with a zap.cooking name', { name: 'bob' }, 'https://zap.cooking/bob/stew'],
+    ['without one', { name: null }, 'https://zap.cooking/s/abc123'],
+    ['whose name is refused', null, 'https://zap.cooking/s/abc123']
+  ].map(([what, answer, want]) => [
+    `sharing a recipe by a cook ${what}`,
+    [published(bob, 'stew', 'Stew', 'stew')],
+    async (d) => {
+      let asked = 0;
+      await d.page.route('**/api/nip05/name?*', (route) => {
+        asked += 1;
+        return route.fulfill(answer ? { json: answer } : { status: 429, json: {} });
+      });
+      await d.page.route('**/api/shorten', (route) =>
+        route.fulfill({
+          json: { success: true, shortCode: 'abc123', shortUrl: 'https://zap.cooking/s/abc123' }
+        })
+      );
+      await goTo(d.page, `${BASE}/recipe/${link(d.recipes[0])}`);
+      await d.page.getByRole('heading', { name: 'Stew', exact: true }).first().waitFor();
+      await d.page.waitForTimeout(3000);
+      equal(asked, 0, 'lookups before sharing');
+      await pick(d, d.recipes[0], 'Share');
+      await until(
+        () =>
+          d.page
+            .locator(`input[readonly]`)
+            .evaluateAll((all, v) => all.some((i) => i.value === v), want),
+        `the link ${want}`
+      );
+      equal(asked, 1, 'lookups after sharing');
     }
   ]),
   ...['Edit Recipe', 'Edit Recipe, after a reload,', 'the fork page'].map((how) => [

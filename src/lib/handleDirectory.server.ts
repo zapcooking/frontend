@@ -35,10 +35,15 @@ export type Lookup = { ok: true; value: string | null } | { ok: false };
 const cache = new Map<string, { value: string | null; until: number }>();
 const inFlight = new Map<string, Promise<Lookup>>();
 
+function remembered(key: string): Lookup | undefined {
+  const hit = cache.get(key);
+  return hit && Date.now() < hit.until ? { ok: true, value: hit.value } : undefined;
+}
+
 /** Ask Pantry once per key at a time, and remember answers but never failures. */
 function cached(key: string, ask: () => Promise<string | null>): Promise<Lookup> {
-  const hit = cache.get(key);
-  if (hit && Date.now() < hit.until) return Promise.resolve({ ok: true, value: hit.value });
+  const known = remembered(key);
+  if (known) return Promise.resolve(known);
 
   let pending = inFlight.get(key);
   if (!pending) {
@@ -77,14 +82,20 @@ export async function lookupPubkey(handle: string): Promise<Lookup> {
   });
 }
 
+/** What's known about an account's name without asking Pantry, if anything. */
+export function knownName(pubkey: string): Lookup | undefined {
+  const builtIn = Object.entries(STATIC_NAMES).find(([name, pk]) => name !== '_' && pk === pubkey);
+  return builtIn ? { ok: true, value: builtIn[0] } : remembered(`pubkey:${pubkey}`);
+}
+
 /**
  * The zap.cooking name this account has. One account at a time: Pantry's full list
  * of members' names is never published.
  */
 export async function lookupName(pubkey: string, apiSecret: string | undefined): Promise<Lookup> {
   if (!PUBKEY_RE.test(pubkey)) return { ok: true, value: null };
-  const builtIn = Object.entries(STATIC_NAMES).find(([name, pk]) => name !== '_' && pk === pubkey);
-  if (builtIn) return { ok: true, value: builtIn[0] };
+  const known = knownName(pubkey);
+  if (known) return known;
 
   return cached(`pubkey:${pubkey}`, async () => {
     if (!apiSecret) throw new Error('RELAY_API_SECRET not configured');

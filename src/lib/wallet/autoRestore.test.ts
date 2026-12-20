@@ -171,6 +171,24 @@ describe('autoRestoreWalletAtLogin', () => {
     expect(mocks.connectWallet).not.toHaveBeenCalled();
   });
 
+  it('waits for the page to load before restoring a Spark wallet (it downloads the SDK)', async () => {
+    let onLoad = () => {};
+    vi.stubGlobal('document', { readyState: 'loading' });
+    vi.stubGlobal('window', { addEventListener: (_: string, fn: () => void) => (onLoad = fn) });
+    mod.rememberActiveWallet({ kind: 4, data: 'abcd0123abcd0123' });
+    mocks.listSparkBackups.mockResolvedValue([{ walletId: 'abcd0123abcd0123', createdAt: 10 }]);
+    mocks.restoreSparkBackup.mockResolvedValue('test mnemonic');
+    mocks.connectWallet.mockResolvedValue({ success: true });
+
+    const restoring = mod.autoRestoreWalletAtLogin(mocks.fakePubkey);
+    await new Promise((r) => setTimeout(r, 0));
+    expect(mocks.listSparkBackups).toHaveBeenCalledTimes(1);
+    expect(mocks.restoreSparkBackup).not.toHaveBeenCalled();
+    onLoad();
+    await expect(restoring).resolves.toBe(true);
+    vi.unstubAllGlobals();
+  });
+
   it('restores the remembered Spark wallet from its per-wallet backup', async () => {
     mod.rememberActiveWallet({ kind: 4, data: 'abcd0123abcd0123' });
     mocks.listSparkBackups.mockResolvedValue([

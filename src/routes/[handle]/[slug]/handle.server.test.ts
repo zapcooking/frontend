@@ -5,7 +5,7 @@ const lookupPubkey = vi.fn();
 const raceRelays = vi.fn();
 vi.mock('$lib/handleDirectory.server', () => ({ lookupPubkey }));
 vi.mock('$lib/recipePackOg.server', () => ({ raceRelays }));
-vi.mock('$lib/parser', () => ({ validateMarkdownTemplate: () => 'not a recipe' }));
+vi.mock('$lib/recipeValidator', () => ({ validateMarkdownTemplate: () => 'not a recipe' }));
 
 const { load } = await import('./+page.server');
 const { POST } = await import('../../api/shorten/+server');
@@ -114,8 +114,16 @@ describe('short links under a name', () => {
     });
 
     it('nothing that cannot be read', async () => {
-      for (const path of ['reads/naddr1abc', `${naddr(ALICE)}/more`, 'r/'])
-        expect((await shorten(path)).status).toBe(403);
+      expect((await shorten('reads/naddr1abc')).status).toBe(403);
+      for (const path of [`${naddr(ALICE)}/more`, 'r/', 'recipe/x', `x/${naddr(ALICE)}`])
+        expect((await shorten(path)).status).toBe(400);
+    });
+
+    it("another cook's post with the member's own after it", async () => {
+      for (const path of ['r/', 'reads/', 'pack/', ''])
+        for (const end of [naddr(ALICE), nip19.npubEncode(ALICE), `r/${naddr(ALICE)}`])
+          expect((await shorten(`${path}${naddr(BOB)}/${end}`)).status).toBe(400);
+      expect(put).not.toHaveBeenCalled();
     });
   });
 });

@@ -13,7 +13,7 @@
  * with the OS and fire reliably regardless of app state.
  */
 
-import { writable, get } from 'svelte/store';
+import { writable, derived, get } from 'svelte/store';
 import { browser } from '$app/environment';
 // Note: Notification imports are intentionally left in place but unused
 // to keep timers as simple in-app timers with no permission prompts
@@ -198,13 +198,26 @@ function persistState(state: TimerStoreState) {
   saveNextId(state.nextId).catch(console.error);
 }
 
+/** How long a finished timer stays listed. */
+export const DONE_TIMER_EXPIRY_MS = import.meta.env.DEV ? 2 * 60 * 1000 : 60 * 60 * 1000;
+
+let loading: Promise<void> | null = null;
+
 /**
  * Load timers from storage and reconcile state
  * - Marks any running timers as 'done' if their endsAt has passed
+ *
+ * Reads storage once per page: the layout loads the timers at startup and the
+ * tools panel asks again when it mounts. A second read would mark a timer that
+ * ended in between as done, and it would never ring.
  */
-export async function loadTimers(): Promise<void> {
-  if (!browser) return;
+export function loadTimers(): Promise<void> {
+  if (!browser) return Promise.resolve();
+  loading ??= loadSavedTimers();
+  return loading;
+}
 
+async function loadSavedTimers(): Promise<void> {
   try {
     const [timers, nextId] = await Promise.all([loadTimersFromDb(), loadNextId()]);
 
@@ -230,8 +243,18 @@ export async function loadTimers(): Promise<void> {
       await saveTimersToDb(processedTimers);
     }
 
+    // The tools panel drops finished timers after a while, but it may never open.
+    for (const timer of processedTimers) {
+      if (timer.status !== 'done' || !timer.endsAt) continue;
+      setTimeout(
+        () => void cancelTimer(timer.id),
+        Math.max(0, timer.endsAt + DONE_TIMER_EXPIRY_MS - now)
+      );
+    }
+
     console.log('[TimerStore] Loaded', processedTimers.length, 'timers');
   } catch (error) {
+    loading = null;
     console.error('[TimerStore] Error loading timers:', error);
   }
 }
@@ -401,6 +424,14 @@ export function updatePermissionStatus(status: PermissionStatus): void {
 
 // Export the store for subscription
 export const timerStore = { subscribe };
+
+/**
+ * A timer still has to ring. The tools panel does the ringing, so the layout
+ * loads it while this is true, opened or not.
+ */
+export const timerNeedsRinging = derived({ subscribe }, ($state) =>
+  $state.timers.some((t) => t.status === 'running')
+);
 
 // =============================================================================
 // Utility Functions

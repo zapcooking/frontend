@@ -20,7 +20,7 @@ import type { ShortenedURL } from '$lib/shortlinks/types';
 import { generateShortCode, isValidShortCode, normalizeShortCode } from '$lib/shortlinks/code';
 import { parseUrlOrNaddr } from '$lib/shortlinks/parse.server';
 import { isByAuthor } from '$lib/shortlinks/author.server';
-import { checkPerIpRateLimit } from '$lib/ipRateLimit.server';
+import { countRequest } from '$lib/rateCounter.server';
 
 const SITE_ORIGIN = 'https://zap.cooking';
 /** One year. Long enough that a shared link keeps working; short enough to bound KV growth. */
@@ -45,7 +45,9 @@ function getShortUrl(code: string): string {
 }
 
 const NAMESPACE_RE = /^[a-z0-9-_.]{1,30}$/;
-const NAMESPACE_TARGET_RE = /^\/(?:note1|nevent1|naddr1|npub1|r\/|reads\/|pack\/)[a-z0-9/?=-]*$/i;
+// One post and nothing after it, so the author check reads the post the link opens.
+const NAMESPACE_TARGET_RE =
+  /^\/(?:(?:r|reads|pack)\/[a-z0-9]+|(?:note1|nevent1|naddr1|npub1)[a-z0-9]+)$/i;
 
 interface NamespacedRecord {
   target: string;
@@ -152,14 +154,15 @@ export const POST: RequestHandler = async ({ request, platform, getClientAddress
     // No client address (some runtimes) — fall through to the loopback
     // bucket rather than failing the request.
   }
-  const rate = await checkPerIpRateLimit(platform?.env?.NOURISH_FLAGS, {
+  const refused = await countRequest(platform?.env?.SCHEDULER_DB, {
     ip,
     scope: 'shorten',
     perHour: 10,
     perDay: 50
   });
-  if (rate.limited) {
-    return json({ success: false, ...rate.body }, { status: 429 });
+  // A link costs next to nothing, so one that can't be counted is still made.
+  if (refused && refused !== 'unavailable') {
+    return json({ success: false, ...refused }, { status: 429 });
   }
 
   let body: {

@@ -3,7 +3,7 @@
  * the ingredients and the directions. Shared by the recipe page and the
  * Go live recipe panel, so both read a recipe the same way.
  */
-import { extractAndGroupDirections, type DirectionPhase } from '$lib/parser';
+import { extractAndGroupDirections, type DirectionPhase } from '$lib/recipeValidator';
 
 const INGREDIENTS_SECTION = /## Ingredients\s*\n([\s\S]*?)(?=\n## |$)/i;
 

@@ -50,7 +50,7 @@
   import PullToRefresh from '../../components/PullToRefresh.svelte';
   import ShareMyRecipesAction from '../../components/ShareMyRecipesAction.svelte';
   import { fetchMyAuthoredRecipeEvents } from '$lib/myRecipesPack';
-  import { validateMarkdownTemplate } from '$lib/parser';
+  import { validateMarkdownTemplate } from '$lib/recipeValidator';
 
   // ===== View / sort / filter state (synced with URL query params) =====
   type ViewMode = 'packs' | 'feed' | 'published';

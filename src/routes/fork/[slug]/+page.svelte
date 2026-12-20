@@ -6,7 +6,7 @@
     parseMarkdownForEditing,
     validateMarkdownTemplate,
     type OtherSection
-  } from '$lib/parser';
+  } from '$lib/recipeValidator';
   import { NDKEvent } from '@nostr-dev-kit/ndk';
   import { buildImetaTagWithAlt, imetaAltByUrl, imetaTagsByUrl, withImetaAlt } from '$lib/feed/imeta';
   import { type recipeTagSimple, isHiddenRecipeEvent } from '$lib/consts';

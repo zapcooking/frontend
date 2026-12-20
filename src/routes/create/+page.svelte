@@ -6,7 +6,11 @@
   import TagsComboBox from '../../components/TagsComboBox.svelte';
   import StringComboBox from '../../components/StringComboBox.svelte';
   import { ndk, userPublickey } from '$lib/nostr';
-  import { createMarkdown, validateMarkdownTemplate, type OtherSection } from '$lib/parser';
+  import {
+    createMarkdown,
+    validateMarkdownTemplate,
+    type OtherSection
+  } from '$lib/recipeValidator';
   import { NDKEvent } from '@nostr-dev-kit/ndk';
   import { buildImetaTagWithAlt } from '$lib/feed/imeta';
   import type { recipeTagSimple } from '$lib/consts';
