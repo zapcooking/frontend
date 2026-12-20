@@ -46,7 +46,8 @@
   import { beforeDraftOwnerChanges, draftOwner, onDraftOwnerChange } from '$lib/draftOwner';
   import { appendPrefill } from '$lib/live/share';
   import { requireAuth, signedIn } from '$lib/auth/requireAuth';
-  import { publishQueue, publishQueueState } from '$lib/publishQueue';
+  import { publishQueue, unsentItems } from '$lib/publishQueue';
+  import { QUEUED_COPY, SCHEDULED_PATH } from '$lib/unsentItems';
   import MentionDropdown from './MentionDropdown.svelte';
   import { MentionComposerController, type MentionState } from '$lib/mentionComposer';
   import { uploadImage, uploadVideo } from '$lib/mediaUpload';
@@ -91,16 +92,6 @@
     originalIsSettled,
     type ReschedulingTarget
   } from '$lib/composerSchedule';
-
-  // Clear stuck posts from the publish queue
-  async function clearPendingQueue() {
-    try {
-      await publishQueue.clearQueue();
-      console.log('[PostComposer] Cleared publish queue');
-    } catch (err) {
-      console.error('[PostComposer] Failed to clear queue:', err);
-    }
-  }
 
   type FilterMode = 'global' | 'following' | 'replies' | 'members';
   type RelaySelection = 'all' | 'pantry';
@@ -517,6 +508,11 @@
   // that means for Schedule, for closing, and for posting now.
   let rescheduling: ReschedulingTarget | null = null;
 
+  // "Edit and post again" on an unsent post: that one goes once this is sent or
+  // waiting. Kept in the stored draft too, so closing and reopening doesn't
+  // lose the link.
+  let replacesUnsent: string | null = null;
+
   /** Back to an ordinary post: the next submit publishes now. */
   function clearSchedule() {
     scheduledAt = null;
@@ -648,6 +644,7 @@
           videos?: string[];
           savedAt?: number;
           rescheduling?: unknown;
+          replacesUnsent?: unknown;
         };
         // A draft marked as a reschedule is a copy of a post that is still
         // scheduled. It is used only when Reschedule has just handed it
@@ -684,6 +681,7 @@
             content = stripAttachmentUrlLines(draft.content, restored.map((m) => m.url));
           }
           if (restored.length) media = restored;
+          if (typeof draft.replacesUnsent === 'string') replacesUnsent = draft.replacesUnsent;
           draftSaved = true;
         }
       }
@@ -715,6 +713,7 @@
         pollConfiguredAt = nowSeconds();
         scheduledAt = pickedTimeProblem(restore.publishAt, nowSeconds()) ? null : restore.publishAt;
         rescheduling = restore.rescheduling;
+        replacesUnsent = restore.replacesUnsent ?? null;
         if (restore.openPicker) openSchedulePicker();
       }
       // A time chosen in the Scheduled calendar: an empty slot (the time is
@@ -799,6 +798,7 @@
     pollConfig = null;
     zapPollConfig = null;
     rescheduling = null;
+    replacesUnsent = null;
     clearSchedule();
     if (composerEl) {
       composerEl.innerHTML = '';
@@ -1046,6 +1046,20 @@
     dispatch('posting', true);
     error = '';
     let opId: string | null = null;
+    // Read now: the composer resets itself before publishing.
+    const replaces = replacesUnsent ? [replacesUnsent] : [];
+
+    // Once the post is safe on this device: clear and close, so the cook can
+    // carry on. It's sent in the background, and a toast says how that went.
+    let closed = false;
+    const clearAndClose = () => {
+      if (closed) return;
+      closed = true;
+      if (draftTimer) clearTimeout(draftTimer);
+      resetComposerState();
+      if (variant === 'modal') dispatch('close');
+      else isComposerOpen = false;
+    };
 
     try {
       if (composerEl) {
@@ -1178,23 +1192,14 @@
           // typed. The service clears it once the relays have the note.
           mine: (e, bits, mode) => {
             flushDraftSave();
-            void startMinedPost({ event: e, bits, relayMode: mode, draftKey: DRAFT_KEY });
-          },
-
-          // For modal: close immediately so the user can keep browsing;
-          // publish runs in the background and surfaces result via toast +
-          // pending indicator.
-          beforePublish: () => {
-            console.log(`[PostComposer] Publishing with relay mode: ${relayMode}`);
-            if (variant === 'modal') {
-              opId = addPendingOp('Posting...');
-              resetComposerState();
-              dispatch('close');
-            }
+            void startMinedPost({ event: e, bits, relayMode: mode, draftKey: DRAFT_KEY, replaces });
           },
 
           // Use the resilient publish queue with automatic retry
-          publish: (e, mode) => publishQueue.publishWithRetry(e, mode)
+          publish: (e, mode) => {
+            opId = addPendingOp('Posting...');
+            return publishQueue.publishWithRetry(e, mode, undefined, replaces, clearAndClose);
+          }
         }
       );
 
@@ -1224,6 +1229,7 @@
           }
           // The Scheduled list, if it is on screen, refetches.
           window.dispatchEvent(new CustomEvent('zc:scheduled-changed'));
+          for (const id of replaces) await publishQueue.discard(id);
           // Same clearing as a published note: the stored draft goes too.
           resetComposerState();
           isComposerOpen = false;
@@ -1256,17 +1262,11 @@
       if (result.success) {
         const noteLink = event.id ? eventIdPath(event.id) : null;
         showToast('success', 'Note published', 12000, noteLink ? { label: 'View', href: noteLink } : undefined);
-        if (variant !== 'modal') {
-          resetComposerState();
-          isComposerOpen = false;
-        }
+        clearAndClose();
       } else if (result.queued) {
-        showToast('info', 'Note queued — will publish when connection improves', 5000);
+        showToast('info', QUEUED_COPY, 5000);
         console.log('[PostComposer] Post queued for background retry:', result.error);
-        if (variant !== 'modal') {
-          resetComposerState();
-          isComposerOpen = false;
-        }
+        clearAndClose();
       } else {
         if (variant === 'modal') {
           showToast('error', result.error || 'Failed to publish');
@@ -1284,6 +1284,8 @@
       }
     } finally {
       if (opId) removePendingOp(opId);
+      // The spinner took the text box's place. Whatever is left goes into the new one.
+      lastRenderedContent = '';
       posting = false;
       dispatch('posting', false);
     }
@@ -1311,7 +1313,9 @@
           media,
           savedAt: Date.now(),
           // Marks the stored text as a copy of a scheduled post; see onMount.
-          ...(rescheduling ? { rescheduling } : {})
+          ...(rescheduling ? { rescheduling } : {}),
+          // Not a poll's: the draft doesn't hold the poll, and the row does.
+          ...(replacesUnsent && !pollConfig && !zapPollConfig ? { replacesUnsent } : {})
         })
       );
       draftSaved = true;
@@ -1925,12 +1929,10 @@
                   Saved
                 </span>
               {/if}
-              {#if $publishQueueState.pending > 0}
-                <span class="text-amber-600 flex items-center gap-1">
-                  <svg class="w-3 h-3 animate-spin" fill="none" viewBox="0 0 24 24"><circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle><path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"></path></svg>
-                  {$publishQueueState.pending} pending
-                </span>
-                <button on:click={clearPendingQueue} class="text-red-500 hover:text-red-600 underline">clear</button>
+              {#if $unsentItems.length > 0}
+                <a href={SCHEDULED_PATH} class="text-amber-600 hover:underline" on:click={closeComposer}>
+                  {$unsentItems.length} not sent
+                </a>
               {/if}
 
               <!-- Clock settings always in tools row -->

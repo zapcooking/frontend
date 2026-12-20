@@ -11,14 +11,15 @@
  *
  * A 302 rather than a 301 because the handle→pubkey mapping is mutable:
  * memberships lapse and handles get reassigned, so crawlers must keep
- * re-resolving. Unknown handles and unknown slugs return a real 404 —
+ * re-resolving. Unknown handles and unknown slugs return a real 404 (a
+ * handle that can't be checked right now is a 503) —
  * this route is the last-resort match for two-segment paths, so junk
  * URLs must not soft-redirect somewhere.
  */
 
 import { error, redirect } from '@sveltejs/kit';
 import { nip19 } from 'nostr-tools';
-import { resolveHandlePubkey } from '$lib/handleDirectory.server';
+import { lookupPubkey } from '$lib/handleDirectory.server';
 import { raceRelays } from '$lib/recipePackOg.server';
 import { RECIPE_TAGS, GATED_RECIPE_KIND } from '$lib/consts';
 import { validateMarkdownTemplate } from '$lib/parser';
@@ -74,7 +75,11 @@ export const load = async ({
     throw error(404, 'Not found');
   }
 
-  const pubkey = await withTimeout(resolveHandlePubkey(handle));
+  const owner = await lookupPubkey(handle);
+  if (!owner.ok) {
+    throw error(503, 'Names can’t be checked right now. Try again in a minute.');
+  }
+  const pubkey = owner.value;
   if (!pubkey) {
     throw error(404, `No zap.cooking handle “${handle}”`);
   }

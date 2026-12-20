@@ -10,7 +10,7 @@ again.
 |---|---|---|
 | `0001_create_scheduled_events.sql` | applied; date not recorded (after the file landed on 2026-07-22, #566) | applied; date not recorded (after the file landed on 2026-07-22, #566) |
 | `0002_create_account_deletion_requests.sql` | 2026-09-23 (#751) | 2026-09-23 (#751) |
-| `0003_create_cheffy_trial_turns.sql` | **not applied** — required before enabling account samples | **not applied** — required before enabling account samples |
+| `0003_create_cheffy_trial_turns.sql` | 2026-12-19 | **not applied** — required before enabling account samples |
 | `0004_create_live_sessions.sql` | 2026-11-13 (#952) | 2026-11-13 (#952) |
 | `0005_add_live_pass_rejoins.sql` | 2026-11-14 (#967) | 2026-11-14 (#967) |
 | `0006_add_live_note_id.sql` | 2026-11-14 (#974) | 2026-11-14 (#974) |
@@ -21,6 +21,8 @@ again.
 | `0011_live_ended_event.sql` | 2026-11-18 (#1012; 25 objects, columns only) | 2026-11-18 (#1012), before merge; 25 objects, columns only |
 | `0012_add_scheduled_event_relays.sql` | 2026-11-23 (#1020) | 2026-11-23 (#1020), before merge; verified on production |
 | `0013_add_scheduled_event_replaces.sql` | 2026-11-24 (#1026) | 2026-11-24 (#1026), before merge; verified on production |
+| `0014_create_rate_counts.sql` | 2026-12-19 (28 objects) | **not applied**; apply before merge |
+| `0015_create_note_review_credits.sql` | 2026-12-19 (#1153; 30 objects) | **not applied**; apply before merge |
 
 ## Applying a new migration
 

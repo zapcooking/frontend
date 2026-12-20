@@ -8,6 +8,7 @@
 // Two accounts made for the run, held by a pretend extension. Every relay and API
 // is faked, so nothing is published.
 import { finalizeEvent, generateSecretKey, getPublicKey, nip19, nip44 } from 'nostr-tools';
+import { goTo } from '../lib/goTo.mjs';
 
 const playwright = await import(process.env.PLAYWRIGHT_MODULE || 'playwright');
 const BASE = process.env.QA_URL || 'http://127.0.0.1:4173';
@@ -59,6 +60,7 @@ async function device() {
     ws.onMessage(async (raw) => {
       const [type, body, ...filters] = JSON.parse(String(raw));
       if (type === 'REQ') {
+        if (filters.some((f) => f.kinds?.includes(31234))) d.asked = (d.asked ?? 0) + 1;
         if (d.slow && filters.some((f) => f.kinds?.includes(31234)))
           await new Promise((resolve) => setTimeout(resolve, d.slow));
         for (const e of d.uploads)
@@ -88,7 +90,7 @@ const uploaded = (d, who) =>
 /** Open `path` with the extension, and the saved session, switched to `who`. */
 async function openAs(d, who, path, storage = {}) {
   await d.page.waitForLoadState();
-  await d.page.goto(`${BASE}/qa-blank`);
+  await goTo(d.page, `${BASE}/qa-blank`);
   await d.page.evaluate(
     ([pubkey, extra]) => {
       localStorage.setItem('qa_account', pubkey);
@@ -98,7 +100,7 @@ async function openAs(d, who, path, storage = {}) {
     },
     [who.pubkey, storage]
   );
-  await d.page.goto(`${BASE}${path}`);
+  await goTo(d.page, `${BASE}${path}`);
 }
 
 /** Go to `path` inside the running app, with no reload. */
@@ -106,13 +108,16 @@ async function visit(page, path) {
   const there = new URL(path, BASE);
   // Nothing happens if the app isn't running yet, so press again.
   await until(async () => {
-    await page.evaluate((href) => {
-      const link = document.createElement('a');
-      link.href = href;
-      document.body.append(link);
-      link.click();
-      link.remove();
-    }, path);
+    // Or there's no page yet, while it's still loading.
+    await page
+      .evaluate((href) => {
+        const link = document.createElement('a');
+        link.href = href;
+        document.body.append(link);
+        link.click();
+        link.remove();
+      }, path)
+      .catch(() => {});
     return page
       .waitForURL((url) => url.pathname === there.pathname, { timeout: 3000 })
       .then(
@@ -496,7 +501,7 @@ for (const kind of ['recipe', 'article'])
       await until(() => uploaded(d, alice).some((t) => t.includes('Alice secret')), 'an upload');
       const id = d.uploads[0].tags.find((t) => t[0] === 'd')[1];
       // As this browser was before: one list, with no author.
-      await page.goto(`${BASE}/qa-blank`);
+      await goTo(page, `${BASE}/qa-blank`);
       await page.evaluate(
         ([base, pubkey]) => {
           localStorage.setItem(base, localStorage.getItem(`${base}:${pubkey}`));
@@ -525,6 +530,34 @@ for (const kind of ['recipe', 'article'])
       await page.getByText(KINDS[kind].empty).waitFor();
       await page.waitForTimeout(6000);
       if (await shown.count()) throw new Error('it came back after a reload');
+    }
+  ]);
+for (const kind of ['recipe', 'article'])
+  steps.push([
+    `${kind}: a relay that missed the deletion doesn't bring it back after a reload`,
+    async (d) => {
+      const { page } = d;
+      await openAs(d, alice, '/feed');
+      await KINDS[kind].write(d, 'Alice secret');
+      await until(() => uploaded(d, alice).some((t) => t.includes('Alice secret')), 'an upload');
+      await openAs(d, alice, KINDS[kind].path(alice));
+      const shown = page.getByText('Alice secret').first();
+      await shown.waitFor();
+      if (kind === 'recipe') page.on('dialog', (dialog) => dialog.accept());
+      await page.getByTitle('Delete draft').first().click();
+      if (kind === 'article')
+        await page.getByRole('button', { name: 'Delete', exact: true }).click();
+      await shown.waitFor({ state: 'detached' });
+      await until(() => d.uploads.some((e) => e.content === ''), 'the deletion reaching a relay');
+      await page.waitForTimeout(1000);
+      // Only relays that never got the deletion answer from now on.
+      d.uploads = d.uploads.filter((e) => e.content);
+      d.asked = 0;
+      await openAs(d, alice, KINDS[kind].path(alice));
+      await page.getByText(KINDS[kind].empty).waitFor();
+      await until(() => d.asked, 'the relays being asked for drafts');
+      await page.waitForTimeout(6000);
+      if (await shown.count()) throw new Error('it came back');
     }
   ]);
 const only = process.env.ONLY;

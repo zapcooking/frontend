@@ -26,7 +26,7 @@ beforeEach(() => {
 });
 
 describe('GET /api/nip05/check-availability', () => {
-  for (const name of ['live', 'watch', 'Live', 'admin']) {
+  for (const name of ['live', 'watch', 'Live', 'admin', 'explore']) {
     it(`reports the reserved name ${name} as unavailable`, async () => {
       const { res, data } = await check(name);
       expect(res.status).toBe(200);

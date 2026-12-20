@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import type NDK from '@nostr-dev-kit/ndk';
+import { nip19 } from 'nostr-tools';
 import { findSourceDuplicate } from './recipeSource';
 
 function relay() {
@@ -47,11 +48,28 @@ describe('import source duplicates', () => {
     r.listeners.eose();
     expect(await result).toBeNull();
   });
+  it("doesn't count the recipe being edited as a duplicate of itself", async () => {
+    const r = relay();
+    const result = findSourceDuplicate(r.ndk, pubkey, 'https://example.com/soup', 'soup');
+    const own = (d: string) => ({
+      pubkey,
+      kind: 30023,
+      tags: [
+        ['d', d],
+        ['r', 'https://example.com/soup']
+      ]
+    });
+    r.listeners.event(own('soup'));
+    r.listeners.event(own('soup-2'));
+    expect(nip19.decode((await result)!.split('/').pop()!).data).toMatchObject({
+      identifier: 'soup-2'
+    });
+  });
   it('stops a silent subscription at its bound', async () => {
     vi.useFakeTimers();
     try {
       const r = relay();
-      const result = findSourceDuplicate(r.ndk, pubkey, 'https://example.com/soup', 100);
+      const result = findSourceDuplicate(r.ndk, pubkey, 'https://example.com/soup', undefined, 100);
       await vi.advanceTimersByTimeAsync(100);
       expect(await result).toBeNull();
       expect(r.stop).toHaveBeenCalledOnce();

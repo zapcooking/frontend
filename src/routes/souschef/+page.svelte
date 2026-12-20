@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount } from 'svelte';
+  import { onDestroy, onMount } from 'svelte';
   import { browser } from '$app/environment';
   import { goto } from '$app/navigation';
   import { writable, type Writable } from 'svelte/store';
@@ -13,6 +13,7 @@
   import { recipeTags, RECIPE_TAG_PREFIX_NEW, type recipeTagSimple } from '$lib/consts';
   import { createMarkdown, validateMarkdownTemplate } from '$lib/parser';
   import { addClientTagToEvent } from '$lib/nip89';
+  import { recipeAddress, recipeNameTag } from '$lib/recipeAddress';
   import { publishQueue } from '$lib/publishQueue';
   import { nip19 } from 'nostr-tools';
   import {
@@ -56,6 +57,8 @@
   // The recipe stays editable; saving or publishing requires sign-in.
   let isAnonPreview = false;
   let anonPreviewSourceUrl = '';
+  // Set at the first try to publish, so trying again doesn't make a second recipe.
+  let address: string | undefined;
   
   // Input mode — derived from the unified input via `detectMode`
   // (extracted to `$lib/souschefDetect` so it can be unit-tested).
@@ -142,6 +145,7 @@
 
     anonPreviewSourceUrl = sourceUrl(handoff.sourceUrl);
     additionalMarkdown = handoff.additionalMarkdown || '';
+    address = handoff.address;
     stagingActive = true;
     isAnonPreview = viewOnly;
     extractionSuccess = true;
@@ -157,7 +161,7 @@
       recipe: { title, summary, chefsnotes, preptime, cooktime, servings,
         ingredients: $ingredientsArray, directions: $directionsArray,
         tags: $selectedTags.map(t => t.title), imageUrls: $images },
-      sourceUrl: anonPreviewSourceUrl, additionalMarkdown, at: Date.now()
+      sourceUrl: anonPreviewSourceUrl, additionalMarkdown, address, at: Date.now()
     }); } catch { /* Browser storage can be disabled at the property level. */ }
     stageStorageError = saved ? '' : 'Your edits could not be kept in this tab. Allow browser storage before leaving this page.';
   }
@@ -497,6 +501,7 @@
       }
       
       anonPreviewSourceUrl = mode === 'url' ? sourceUrl(textInput.trim()) : '';
+      address = undefined;
       stagingActive = !!anonPreviewSourceUrl;
       extractionSuccess = true;
       extractionProgress = '';
@@ -527,7 +532,8 @@
       ingredients: $ingredientsArray,
       directions: $directionsArray,
       additionalMarkdown: withSourceAttribution(additionalMarkdown, anonPreviewSourceUrl),
-      sourceUrl: anonPreviewSourceUrl || undefined
+      sourceUrl: anonPreviewSourceUrl || undefined,
+      address
     };
     
     const saved = saveDraft(draftData);
@@ -557,7 +563,14 @@
     publishInfo = '';
 
     try {
-      duplicateRecipeHref = await findSourceDuplicate($ndk, $userPublickey, anonPreviewSourceUrl);
+      const place = recipeAddress(address, $userPublickey, title);
+      address = place.address;
+      duplicateRecipeHref = await findSourceDuplicate(
+        $ndk,
+        $userPublickey,
+        anonPreviewSourceUrl,
+        place.identifier
+      );
       if (duplicateRecipeHref) {
         publishError = 'You have already published a recipe from this link. Open it below; your edits here are still saved.';
         isPublishing = false;
@@ -594,14 +607,11 @@
       const event = new NDKEvent($ndk);
       event.kind = 30023;
       event.content = md;
-      event.tags.push(['d', title.toLowerCase().replaceAll(' ', '-')]);
+      event.tags.push(['d', place.identifier]);
       event.tags.push(['title', title]);
       if (anonPreviewSourceUrl) event.tags.push(['r', anonPreviewSourceUrl]);
       event.tags.push(['t', RECIPE_TAG_PREFIX_NEW]);
-      event.tags.push([
-        't',
-        `${RECIPE_TAG_PREFIX_NEW}-${title.toLowerCase().replaceAll(' ', '-')}`
-      ]);
+      event.tags.push(recipeNameTag(place.identifier));
       if (summary !== '') {
         event.tags.push(['summary', summary]);
       }
@@ -646,7 +656,7 @@
       }
 
       const naddr = nip19.naddrEncode({
-        identifier: title.toLowerCase().replaceAll(' ', '-'),
+        identifier: place.identifier,
         pubkey: recipePubkey,
         kind: 30023
       });
@@ -660,6 +670,13 @@
     }
   }
   
+  const stopWatching = publishQueue.onRecipeGaveUp((gaveUp) => {
+    if (!publishInfo || gaveUp !== address) return;
+    publishInfo = '';
+    publishError = "We couldn't confirm that your recipe was sent. Your edits are still here.";
+  });
+  onDestroy(stopWatching);
+
   // Cancel and go back
   function handleCancel() {
     goto('/');

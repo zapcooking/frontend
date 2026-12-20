@@ -9,7 +9,7 @@ let state = { isAuthenticated: false, publicKey: '' };
 vi.mock('$lib/authManager', () => ({
   whenAuthManagerCreated: () => new Promise((r) => (resolveCreated = r))
 }));
-const { sessionReadyFor } = await import('./sessionReady');
+const { sessionReadyFor, whenUnlocked } = await import('./sessionReady');
 
 const manager = () => ({
   whenRestored: () => new Promise<void>((r) => (resolveRestored = r)),
@@ -51,5 +51,77 @@ describe('sessionReadyFor', () => {
     await tick();
     resolveRestored();
     expect(await p2).toBe('other-account');
+  });
+});
+
+describe('whenUnlocked', () => {
+  type Listener = (s: typeof state) => void;
+  let listeners: Listener[];
+  let vault: string;
+  /** Starts waiting for A with a session that has finished restoring. */
+  const wait = async () => {
+    const said = vi.fn();
+    const restored = {
+      whenRestored: async () => {},
+      getState: () => state,
+      getVaultStatus: () => vault,
+      subscribe: (l: Listener) => {
+        listeners.push(l);
+        return () => void (listeners = listeners.filter((x) => x !== l));
+      }
+    };
+    void whenUnlocked(A).then(
+      () => said('ready'),
+      () => said('refused')
+    );
+    await settle(restored);
+    return Object.assign(said, { settle: () => settle(restored) });
+  };
+  // Each wait for the manager gets its own promise, so answer them all.
+  const settle = async (m: unknown) => {
+    for (let i = 0; i < 4; i++) {
+      resolveCreated(m);
+      await tick();
+    }
+  };
+  const become = (next: typeof state) => {
+    state = next;
+    for (const l of [...listeners]) l(state);
+  };
+  beforeEach(() => {
+    listeners = [];
+    vault = 'locked';
+  });
+
+  it('goes ahead when already signed in', async () => {
+    state = { isAuthenticated: true, publicKey: A };
+    expect(await wait()).toHaveBeenCalledWith('ready');
+    expect(listeners).toHaveLength(0);
+  });
+
+  it('waits for a locked passkey, through cancelled tries, then goes ahead', async () => {
+    const said = await wait();
+    become({ isAuthenticated: false, publicKey: '' });
+    await said.settle();
+    expect(said).not.toHaveBeenCalled();
+    become({ isAuthenticated: true, publicKey: A });
+    await said.settle();
+    expect(said.mock.calls).toEqual([['ready']]);
+    expect(listeners).toHaveLength(0);
+  });
+
+  it('refuses when another account signs in instead', async () => {
+    const said = await wait();
+    become({ isAuthenticated: true, publicKey: B });
+    await said.settle();
+    expect(said.mock.calls).toEqual([['refused']]);
+  });
+
+  it('refuses at once when signed out with nothing to unlock, or as someone else', async () => {
+    vault = 'none';
+    expect(await wait()).toHaveBeenCalledWith('refused');
+    vault = 'locked';
+    state = { isAuthenticated: true, publicKey: B };
+    expect(await wait()).toHaveBeenCalledWith('refused');
   });
 });

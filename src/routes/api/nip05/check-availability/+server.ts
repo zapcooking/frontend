@@ -15,17 +15,7 @@
 
 import { json, type RequestHandler } from '@sveltejs/kit';
 import { env } from '$env/dynamic/private';
-
-// Reserved usernames that cannot be claimed
-const RESERVED_USERNAMES = [
-  'admin', 'api', 'www', 'mail', 'ftp', 'localhost', 'root', 
-  'support', 'help', 'about', 'contact', 'info', 'team',
-  'zapcooking', 'zap', 'cooking', 'recipes', 'recipe',
-  'moderator', 'mod', 'staff', 'official', 'bot', 'system',
-  // 'live' and 'watch' are app routes (/live, /live/<id>): a handle with either
-  // name would have its vanity URLs (/<handle>/<slug>) shadowed by them.
-  'live', 'watch'
-];
+import { isReservedName } from '$lib/reservedNames';
 
 export const GET: RequestHandler = async ({ url, platform }) => {
   // Membership feature flag guard
@@ -54,7 +44,7 @@ export const GET: RequestHandler = async ({ url, platform }) => {
     }
     
     // Check reserved usernames
-    if (RESERVED_USERNAMES.includes(username)) {
+    if (isReservedName(username)) {
       return json({
         available: false,
         username,

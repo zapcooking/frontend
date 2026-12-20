@@ -11,7 +11,13 @@ import {
   readCurrentGroceryLists,
   saveGroceryList
 } from '$lib/services/groceryService';
-import { readCurrentMealPlan, saveMealPlan } from '$lib/services/plannerService';
+import {
+  checkMealPlan,
+  publishMealPlan,
+  readCurrentMealPlan,
+  signMealPlan
+} from '$lib/services/plannerService';
+import { createSilentRelays } from '$lib/services/silentRelays';
 import type { DinnerChangeDeps } from './save';
 
 /** Approvals waiting in this tab, for browsers without `navigator.locks`. */
@@ -49,7 +55,12 @@ export function dinnerChangeDeps(again?: AskAgain): DinnerChangeDeps {
     knownListVersion: (listId) => groceryStore.knownVersion(listId),
     knownListId: (weekId) => groceryStore.findListForWeek(weekId)?.id ?? null,
     async savePlan(plan, after, pubkey) {
-      const event = await saveMealPlan(plan, { after, pubkey });
+      const event = await signMealPlan(plan, { after, pubkey });
+      // A signer can take minutes, and the week may have been saved somewhere else since.
+      const versions = { have: { at: after, id: '' }, known: 0, seenDeletion: 0 };
+      const check = await checkMealPlan(plan.week, versions, createSilentRelays(), again);
+      if (check.status !== 'same') throw new Error('The week may have a newer version');
+      await publishMealPlan(event, pubkey);
       return event.created_at ?? after + 1;
     },
     async saveList(list, after, pubkey) {

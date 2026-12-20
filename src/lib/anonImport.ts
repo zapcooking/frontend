@@ -21,6 +21,8 @@ export interface AnonImportHandoff {
   recipe: NormalizedRecipe;
   sourceUrl: string;
   additionalMarkdown?: string;
+  /** Where it's published, once that has been tried. See recipeAddress(). */
+  address?: string;
   at: number;
 }
 

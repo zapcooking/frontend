@@ -14,8 +14,11 @@
  */
 
 import { sourceUrl as normalizeSourceUrl } from '$lib/anonImport';
+import { parseCoordinate } from '$lib/coordinate';
 import { browser } from '$app/environment';
 import { get } from 'svelte/store';
+import { sha256 } from '@noble/hashes/sha2.js';
+import { bytesToHex } from '@noble/hashes/utils.js';
 import { NDKEvent, NDKRelaySet, type NDKFilter } from '@nostr-dev-kit/ndk';
 import { getNdkInstance, userPublickey, ndkReady } from '$lib/nostr';
 import {
@@ -28,6 +31,7 @@ import {
 } from '$lib/encryptionService';
 import { getOutboxRelays } from '$lib/relayListCache';
 import type { RecipeDraft } from '$lib/draftStore';
+import type { OtherSection } from '$lib/parser';
 import type { ArticleDraft } from '$lib/articleEditor';
 import { hasRecipeDraftContent, hasArticleDraftContent } from '$lib/draftContent';
 // NOTE: turndown and $lib/parser (markdown-it) are imported lazily inside
@@ -303,12 +307,16 @@ export async function setPrivateRelays(relays: string[]): Promise<boolean> {
  * Create encrypted draft content for NIP-37 (recipe)
  * Contains the unsigned recipe event data
  */
-async function encryptDraftContent(draft: RecipeDraft, pubkey: string): Promise<string> {
+export async function encryptDraftContent(draft: RecipeDraft, pubkey: string): Promise<string> {
+  // Whose recipe it is goes with the `d` tag: it may not be this account's.
+  const address = parseCoordinate(draft.address);
+  const content = buildRecipeMarkdown(draft);
   // Create the unsigned event content that would be published as kind 30023
   const unsignedEvent = {
     kind: KIND_RECIPE,
-    content: buildRecipeMarkdown(draft),
-    tags: buildRecipeTags(draft),
+    ...(address && { pubkey: address.pubkey }),
+    content,
+    tags: buildRecipeTags(draft, content),
     created_at: Math.floor(draft.updatedAt / 1000)
   };
 
@@ -386,6 +394,9 @@ async function decryptDraftContent(
   }
 }
 
+const EXACT_TAG = 'zapcooking-exact';
+const ADDITIONAL_HEADING = '## Additional Resources';
+
 /**
  * Build recipe markdown from draft
  */
@@ -401,7 +412,8 @@ function buildRecipeMarkdown(draft: RecipeDraft): string {
   // Chef's notes
   if (draft.chefsnotes) {
     parts.push("## Chef's Notes");
-    parts.push(draft.chefsnotes);
+    // A heading the cook typed here must not look like the start of a list.
+    parts.push(draft.chefsnotes.replace(/^([ \t]*)## /gm, '$1### '));
     parts.push('');
   }
 
@@ -429,19 +441,55 @@ function buildRecipeMarkdown(draft: RecipeDraft): string {
 
   // Additional markdown
   if (draft.additionalMarkdown) {
+    parts.push(ADDITIONAL_HEADING);
     parts.push(draft.additionalMarkdown);
   }
 
   return parts.join('\n');
 }
 
+const textHash = (text: string) => bytesToHex(sha256(new TextEncoder().encode(text)));
+
+const isText = (value: unknown): value is string => typeof value === 'string';
+const isTextList = (value: unknown): value is string[] =>
+  Array.isArray(value) && value.every(isText);
+
+/**
+ * The parts buildRecipeTags kept exactly. Empty for a draft from another app or an older
+ * one. If another app has changed the text since, the text is what to use. The other
+ * sections were never in it, so they can't be out of date.
+ */
+function exactParts(tags: string[][], content: string): Partial<RecipeDraft> {
+  const [, json = '{}', hash] = tags.find((t) => t[0] === EXACT_TAG) ?? [];
+  const exact: Partial<RecipeDraft> = {};
+  try {
+    const kept = JSON.parse(json);
+    if (hash === textHash(content)) {
+      if (isText(kept?.chefsnotes)) exact.chefsnotes = kept.chefsnotes;
+      if (isTextList(kept?.ingredients)) exact.ingredients = kept.ingredients;
+      if (isTextList(kept?.directions)) exact.directions = kept.directions;
+      if (isText(kept?.additionalMarkdown)) exact.additionalMarkdown = kept.additionalMarkdown;
+    }
+    if (Array.isArray(kept?.otherSections)) {
+      exact.otherSections = kept.otherSections.filter(
+        (s: Partial<OtherSection> | null) => isText(s?.after) && isText(s.text)
+      );
+    }
+  } catch {
+    // Not readable: the text has the rest.
+  }
+  return exact;
+}
+
 /**
  * Build recipe tags from draft
  */
-function buildRecipeTags(draft: RecipeDraft): string[][] {
+function buildRecipeTags(draft: RecipeDraft, content: string): string[][] {
   const tags: string[][] = [];
   const source = normalizeSourceUrl(draft.sourceUrl || '');
   if (source) tags.push(['r', source]);
+  const address = parseCoordinate(draft.address);
+  if (address) tags.push(['d', address.identifier]);
 
   // Title
   if (draft.title) {
@@ -470,6 +518,13 @@ function buildRecipeTags(draft: RecipeDraft): string[][] {
   if (draft.servings) {
     tags.push(['servings', draft.servings]);
   }
+
+  // The text is for other apps. It can't say where every part belongs, loses blank lines,
+  // and has the cook's own headings in the notes one size smaller. So web also keeps the parts
+  // exactly. Encrypted like the rest.
+  const { chefsnotes, ingredients, directions, additionalMarkdown, otherSections } = draft;
+  const exact = { chefsnotes, ingredients, directions, additionalMarkdown, otherSections };
+  tags.push([EXACT_TAG, JSON.stringify(exact), textHash(content)]);
 
   return tags;
 }
@@ -549,7 +604,7 @@ async function parseArticleToDraft(eventData: { kind: number; content: string; t
 /**
  * Parse recipe event data back to draft format
  */
-function parseRecipeToDraft(eventData: { kind: number; content: string; tags: string[][]; created_at?: number }, draftId?: string): RecipeDraft {
+export function parseRecipeToDraft(eventData: { kind: number; pubkey?: string; content: string; tags: string[][]; created_at?: number }, draftId?: string): RecipeDraft {
   const tags = eventData.tags || [];
   const content = eventData.content || '';
 
@@ -559,6 +614,8 @@ function parseRecipeToDraft(eventData: { kind: number; content: string; tags: st
   const preptime = tags.find(t => t[0] === 'preptime')?.[1] || '';
   const cooktime = tags.find(t => t[0] === 'cooktime')?.[1] || '';
   const servings = tags.find(t => t[0] === 'servings')?.[1] || '';
+  const identifier = tags.find(t => t[0] === 'd')?.[1];
+  const address = `30023:${eventData.pubkey}:${identifier}`;
 
   // Extract recipe tags
   const recipeTags = tags
@@ -586,7 +643,9 @@ function parseRecipeToDraft(eventData: { kind: number; content: string; tags: st
     ingredients: sections.ingredients,
     directions: sections.directions,
     additionalMarkdown: sections.additionalMarkdown,
+    ...exactParts(tags, content),
     sourceUrl: normalizeSourceUrl(tags.find(t => t[0] === 'r')?.[1] || '') || undefined,
+    address: identifier && parseCoordinate(address) ? address : undefined,
     createdAt: timestamp,
     updatedAt: timestamp
   };
@@ -621,7 +680,10 @@ function parseRecipeContent(content: string): {
     const lowerLine = line.toLowerCase().trim();
 
     // Detect section headers
-    if (lowerLine.startsWith("## chef's notes") || lowerLine.startsWith('## chefs notes')) {
+    if (line === ADDITIONAL_HEADING) {
+      additionalStart = i + 1;
+      break;
+    } else if (lowerLine.startsWith("## chef's notes") || lowerLine.startsWith('## chefs notes')) {
       currentSection = 'chefsnotes';
       continue;
     } else if (lowerLine.startsWith('## ingredients')) {
@@ -631,7 +693,7 @@ function parseRecipeContent(content: string): {
       currentSection = 'directions';
       continue;
     } else if (lowerLine.startsWith('## ') && currentSection === 'directions') {
-      // Any other ## header after directions is additional content
+      // Drafts from before that heading: any other ## header after directions
       additionalStart = i;
       break;
     }

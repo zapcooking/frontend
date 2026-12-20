@@ -245,8 +245,6 @@ export interface SubmitDeps<TPublish> {
   ) => Promise<ScheduleOutcome>;
   /** Hand the note to the background miner, which publishes it when done. */
   mine: (event: NDKEvent, bits: number, relayMode: ScheduleRelayMode) => void;
-  /** Runs just before an ordinary publish starts (the modal closes here). */
-  beforePublish?: () => void;
   /** The ordinary publish: the publish queue. */
   publish: (event: NDKEvent, relayMode: ScheduleRelayMode) => Promise<TPublish>;
 }
@@ -283,7 +281,6 @@ export async function submitComposedNote<TPublish>(
     deps.mine(input.event, input.powBits as number, input.relayMode);
     return { route };
   }
-  deps.beforePublish?.();
   return { route, result: await deps.publish(input.event, input.relayMode) };
 }
 

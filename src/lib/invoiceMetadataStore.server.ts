@@ -44,6 +44,13 @@ export type InvoiceKV = {
 } | null | undefined;
 
 const KV_TTL_SECONDS = 7200; // 2 hours
+
+/**
+ * How long a membership or Founders Club invoice can be paid. It must end well
+ * before KV_TTL_SECONDS: an invoice paid after its metadata is gone takes the
+ * money and can't be matched to a member. (Strike's own default is 24 hours.)
+ */
+export const LIGHTNING_INVOICE_EXPIRY_SECONDS = 1800; // 30 minutes
 const ENTRY_TTL_MS = KV_TTL_SECONDS * 1000;
 
 // ── Dev-only in-memory fallback ──────────────────────────────────────

@@ -16,7 +16,9 @@ const mocks = vi.hoisted(() => ({
   checkMembership: vi.fn(),
   checkPerIpRateLimit: vi.fn(),
   getCreditBalance: vi.fn(),
-  spendCredit: vi.fn()
+  holdCredit: vi.fn(),
+  useCredit: vi.fn(),
+  releaseCredit: vi.fn()
 }));
 vi.mock('$lib/nip98.server', () => ({ verifyNip98: mocks.verifyNip98 }));
 vi.mock('$lib/membershipApi.server', () => ({
@@ -26,7 +28,9 @@ vi.mock('$lib/membershipApi.server', () => ({
 vi.mock('$lib/ipRateLimit.server', () => ({ checkPerIpRateLimit: mocks.checkPerIpRateLimit }));
 vi.mock('$lib/noteReviewCredits.server', () => ({
   getCreditBalance: mocks.getCreditBalance,
-  spendCredit: mocks.spendCredit
+  holdCredit: mocks.holdCredit,
+  useCredit: mocks.useCredit,
+  releaseCredit: mocks.releaseCredit
 }));
 
 import { POST as CHAT } from '../../../routes/api/zappy/+server';
@@ -54,6 +58,10 @@ async function withTimeoutHandling(mode: ProviderMode, call: () => Promise<Respo
   if (mode !== 'hang') return call();
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
   const pending = call();
+  // The timeout starts with the provider call, after the request is counted.
+  for (let i = 0; i < 1000 && !fetchSpy.mock.calls.length; i++) {
+    await new Promise((resolve) => setImmediate(resolve));
+  }
   await vi.advanceTimersByTimeAsync(1001);
   const res = await pending;
   vi.useRealTimers();
@@ -130,8 +138,10 @@ describe('Note-review paid credits (non-member, 21-sat credit)', () => {
 
   beforeEach(() => {
     mocks.hasActiveMembership.mockReset().mockResolvedValue(false);
-    mocks.getCreditBalance.mockReset().mockResolvedValue(1);
-    mocks.spendCredit.mockReset().mockResolvedValue(0);
+    mocks.getCreditBalance.mockReset().mockResolvedValueOnce(1).mockResolvedValue(0);
+    mocks.holdCredit.mockReset().mockResolvedValue({ id: 'rr-1', hold: 'h' });
+    mocks.useCredit.mockReset().mockResolvedValue(undefined);
+    mocks.releaseCredit.mockReset().mockResolvedValue(undefined);
   });
 
   const review = (mode: ProviderMode, output = noteCase.goodOutput) => {
@@ -149,7 +159,8 @@ describe('Note-review paid credits (non-member, 21-sat credit)', () => {
     it(`${mode}: credit not spent`, async () => {
       const res = await review(mode);
       expect(res.status).toBeGreaterThanOrEqual(400);
-      expect(mocks.spendCredit).not.toHaveBeenCalled();
+      expect(mocks.useCredit).not.toHaveBeenCalled();
+      expect(mocks.releaseCredit).toHaveBeenCalledTimes(1);
       expect(fetchSpy).toHaveBeenCalledTimes(1);
     });
   }
@@ -157,18 +168,20 @@ describe('Note-review paid credits (non-member, 21-sat credit)', () => {
   it('NOT_FOOD refusal: credit not spent', async () => {
     const res = await review('success', 'NOT_FOOD: That is a bicycle.');
     expect(res.status).toBe(422);
-    expect(mocks.spendCredit).not.toHaveBeenCalled();
+    expect(mocks.useCredit).not.toHaveBeenCalled();
+    expect(mocks.releaseCredit).toHaveBeenCalledTimes(1);
   });
 
   it('success spends exactly one credit and reports the balance', async () => {
     const res = await review('success');
     expect(res.status).toBe(200);
-    expect(mocks.spendCredit).toHaveBeenCalledTimes(1);
+    expect(mocks.useCredit).toHaveBeenCalledTimes(1);
+    expect(mocks.releaseCredit).not.toHaveBeenCalled();
     expect((await res.json()).creditsRemaining).toBe(0);
   });
 
   it('zero balance: 403 before any provider call', async () => {
-    mocks.getCreditBalance.mockResolvedValue(0);
+    mocks.getCreditBalance.mockReset().mockResolvedValue(0);
     const res = await review('success');
     expect(res.status).toBe(403);
     expect(fetchSpy).not.toHaveBeenCalled();
@@ -226,8 +239,10 @@ describe('disconnect during inference', () => {
   beforeEach(() => {
     mocks.checkMembership.mockReset().mockResolvedValue({ state: 'inactive', found: false, reason: 'not-found' });
     mocks.hasActiveMembership.mockReset().mockResolvedValue(false);
-    mocks.getCreditBalance.mockReset().mockResolvedValue(1);
-    mocks.spendCredit.mockReset().mockResolvedValue(0);
+    mocks.getCreditBalance.mockReset().mockResolvedValueOnce(1).mockResolvedValue(0);
+    mocks.holdCredit.mockReset().mockResolvedValue({ id: 'rr-1', hold: 'h' });
+    mocks.useCredit.mockReset().mockResolvedValue(undefined);
+    mocks.releaseCredit.mockReset().mockResolvedValue(undefined);
   });
 
   it('Cheffy trial: cancel mid-inference aborts the provider and releases the reservation', async () => {
@@ -278,7 +293,8 @@ describe('disconnect during inference', () => {
     } as never);
     expect(res.status).toBeGreaterThanOrEqual(400);
     expect(seen.aborted).toBe(true);
-    expect(mocks.spendCredit).not.toHaveBeenCalled();
+    expect(mocks.useCredit).not.toHaveBeenCalled();
+    expect(mocks.releaseCredit).toHaveBeenCalledTimes(1);
   });
 
   it('note review: a draft that lands after the cancel is not charged', async () => {
@@ -291,7 +307,8 @@ describe('disconnect during inference', () => {
     } as never);
     expect(seen.aborted).toBe(true);
     expect(res.status).toBeGreaterThanOrEqual(400);
-    expect(mocks.spendCredit).not.toHaveBeenCalled();
+    expect(mocks.useCredit).not.toHaveBeenCalled();
+    expect(mocks.releaseCredit).toHaveBeenCalledTimes(1);
   });
 
   it('note review: an uncancelled request still pays exactly once (signal wiring is inert)', async () => {
@@ -301,6 +318,7 @@ describe('disconnect during inference', () => {
       platform: { env: memberEnv({ GATED_CONTENT: {} }) }
     } as never);
     expect(res.status).toBe(200);
-    expect(mocks.spendCredit).toHaveBeenCalledTimes(1);
+    expect(mocks.useCredit).toHaveBeenCalledTimes(1);
+    expect(mocks.releaseCredit).not.toHaveBeenCalled();
   });
 });

@@ -9,16 +9,16 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { env } from '$env/dynamic/private';
 
-const { parseRecipe, checkPerIpRateLimit } = vi.hoisted(() => ({
+const { parseRecipe, countRequest } = vi.hoisted(() => ({
   parseRecipe: vi.fn(),
-  checkPerIpRateLimit: vi.fn()
+  countRequest: vi.fn()
 }));
 
 vi.mock('$lib/parseRecipe.server', async () => ({
   ...(await vi.importActual('$lib/parseRecipe.server')),
   parseRecipe
 }));
-vi.mock('$lib/ipRateLimit.server', () => ({ checkPerIpRateLimit }));
+vi.mock('$lib/rateCounter.server', () => ({ countRequest }));
 
 import { POST } from './+server';
 
@@ -41,8 +41,8 @@ beforeEach(() => {
   env.OPENAI_API_KEY = 'test-openai-key';
   parseRecipe.mockReset();
   parseRecipe.mockResolvedValue({ ok: true, recipe: MOCK_RECIPE });
-  checkPerIpRateLimit.mockReset();
-  checkPerIpRateLimit.mockResolvedValue({ limited: false, ipHash: '0123456789abcdef' });
+  countRequest.mockReset();
+  countRequest.mockResolvedValue(null);
 });
 
 async function invokePost(rawBody: string) {
@@ -109,14 +109,18 @@ describe('POST /api/extract-recipe/public error taxonomy', () => {
   });
 
   it('rate limited → 429 with the pre-existing body shape (untouched)', async () => {
-    checkPerIpRateLimit.mockResolvedValue({
-      limited: true,
-      body: { error: 'rate_limited', retryAfter: 60, scope: 'extract-url' },
-      ipHash: '0123456789abcdef'
-    });
+    countRequest.mockResolvedValue({ error: 'rate_limited', retryAfter: 60, scope: 'per-hour' });
     const response = await invokePost(JSON.stringify({ url: 'https://example.com/r' }));
     expect(response.status).toBe(429);
     expect((await response.json()).error).toBe('rate_limited');
+  });
+
+  it('cannot be counted → 503 and no AI call', async () => {
+    countRequest.mockResolvedValue('unavailable');
+    const response = await invokePost(JSON.stringify({ url: 'https://example.com/r' }));
+    expect(response.status).toBe(503);
+    expect(await response.json()).toMatchObject({ success: false, code: 'AI_UNAVAILABLE' });
+    expect(parseRecipe).not.toHaveBeenCalled();
   });
 
   it('unexpected exception → 500 INTERNAL with no raw message leak', async () => {
