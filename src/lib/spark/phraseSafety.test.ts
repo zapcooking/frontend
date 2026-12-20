@@ -209,6 +209,14 @@ describe('logging out', () => {
     });
   }
 
+  it('has no gap to fall into once a backup file is restored: the phrase comes back with it', async () => {
+    const result = ways[2][1]();
+    // Reading it back from storage would ask the signer, which can wait.
+    await vi.waitFor(() => expect(h.connects).toEqual([NEW]));
+    h.holdDecrypt = new Promise(() => {});
+    expect(await result).toBe(NEW);
+  });
+
   for (const blocker of [null, 'nip46']) {
     it(`while an old phrase is being re-encrypted does not save it again (${blocker ?? 'local'})`, async () => {
       await storage.saveMnemonic(ALICE, OLD);
@@ -270,6 +278,91 @@ describe('a create or restore that cannot connect', () => {
     h.connectError = new Error('offline');
     await expect(spark.restoreFromMnemonic(ALICE, NEW, 'key')).rejects.toThrow('Failed to');
     expect(phrasesOnDisk().sort()).toEqual(before.sort());
+  });
+
+  describe('two at once', () => {
+    const OTHER = Array(12).fill('other').join(' ');
+    const failed = (run: Promise<unknown>) =>
+      run.then(
+        () => 'finished',
+        (e) => e.name
+      );
+
+    for (const [what, second] of [
+      ['different phrases', OTHER],
+      ['the same phrase', NEW]
+    ]) {
+      it(`${what}, neither connects: puts back the one saved before both`, async () => {
+        disk.set(`spark_wallet_${ALICE}`, 'record');
+        disk.set(`spark_wallet_legacy_${ALICE}`, 'older copy');
+        const before = phrasesOnDisk().sort();
+        const connect = hold();
+        h.holdConnect = connect.promise;
+        const one = failed(spark.restoreFromMnemonic(ALICE, NEW, 'key'));
+        await settle();
+        const two = failed(spark.restoreFromMnemonic(ALICE, second, 'key'));
+        await settle();
+        h.connectError = new Error('offline');
+        connect.release();
+        await Promise.all([one, two]);
+        expect(phrasesOnDisk().sort()).toEqual(before);
+      });
+    }
+
+    it('three, none connects: puts back the one saved before all of them', async () => {
+      await storage.saveMnemonic(ALICE, OLD);
+      const before = phrasesOnDisk();
+      const connect = hold();
+      h.holdConnect = connect.promise;
+      const all = [];
+      for (const phrase of [NEW, OTHER, NEW]) {
+        all.push(failed(spark.restoreFromMnemonic(ALICE, phrase, 'key')));
+        await settle();
+      }
+      h.connectError = new Error('offline');
+      connect.release();
+      await Promise.all(all);
+      expect(phrasesOnDisk()).toEqual(before);
+    });
+
+    it('neither connects and nothing was saved: leaves nothing', async () => {
+      const connect = hold();
+      h.holdConnect = connect.promise;
+      const one = failed(spark.restoreFromMnemonic(ALICE, NEW, 'key'));
+      await settle();
+      const two = failed(spark.restoreFromMnemonic(ALICE, OTHER, 'key'));
+      await settle();
+      h.connectError = new Error('offline');
+      connect.release();
+      await Promise.all([one, two]);
+      expect(phrasesOnDisk()).toEqual([]);
+    });
+  });
+
+  it('puts back a restored phrase that had connected, not the one before it', async () => {
+    await storage.saveMnemonic(ALICE, OLD);
+    await spark.restoreFromMnemonic(ALICE, NEW, 'key');
+    await spark.disconnectWallet();
+    h.connectError = new Error('offline');
+    await expect(spark.restoreFromMnemonic(ALICE, OLD, 'key')).rejects.toThrow('Failed to');
+    expect(await storage.loadMnemonic(ALICE)).toBe(NEW);
+  });
+
+  it('keeps a phrase whose restore was cut short but that connected later', async () => {
+    await storage.saveMnemonic(ALICE, OLD);
+    const connect = hold();
+    h.holdConnect = connect.promise;
+    const restoring = spark.restoreFromMnemonic(ALICE, NEW, 'key').catch((e) => e.name);
+    await settle();
+    void spark.disconnectWallet();
+    connect.release();
+    expect(await restoring).toBe('SparkConnectCancelledError');
+    h.holdConnect = null;
+    expect(await spark.connectWallet(ALICE, 'key')).toBe(true);
+    await spark.disconnectWallet();
+    h.connectError = new Error('offline');
+    await expect(spark.restoreFromMnemonic(ALICE, OLD, 'key')).rejects.toThrow('Failed to');
+    expect(await storage.loadMnemonic(ALICE)).toBe(NEW);
   });
 
   it('does not undo a phrase saved since', async () => {

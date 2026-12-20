@@ -617,11 +617,17 @@ async function saveAndConnect(
   apiKey: string,
   session: number
 ): Promise<boolean> {
-  const undo = await replaceMnemonic(pubkey, mnemonic, () => session === _session);
-  if (!undo) throw new SparkConnectCancelledError();
-  const connected = await initializeSdk(pubkey, mnemonic, apiKey);
-  if (!connected) undo();
-  return connected;
+  const finish = await replaceMnemonic(pubkey, mnemonic, () => session === _session);
+  if (!finish) throw new SparkConnectCancelledError();
+  let failed = false;
+  try {
+    const connected = await initializeSdk(pubkey, mnemonic, apiKey);
+    failed = !connected;
+    return connected;
+  } finally {
+    // Interrupted is not failed: the phrase is still good.
+    finish(!failed);
+  }
 }
 
 /**
@@ -1691,15 +1697,16 @@ export interface SparkWalletBackup {
  * @param backup The backup file contents.
  * @param apiKey The Breez API key.
  * @param decryptFn Function to decrypt the mnemonic using NIP-44.
- * @returns True if restoration was successful.
+ * @returns The phrase, so the caller can list the wallet without reading it back
+ * through the signer: a logout during that read would list it anyway.
  */
 export async function restoreFromBackup(
   pubkey: string,
   backup: SparkWalletBackup,
   apiKey: string,
   decryptFn: (ciphertext: string, senderPubkey: string) => Promise<string>
-): Promise<boolean> {
-  if (!browser) return false;
+): Promise<string | null> {
+  if (!browser) return null;
   const session = _session;
 
   try {
@@ -1759,7 +1766,7 @@ export async function restoreFromBackup(
     if (session !== _session) throw new SparkConnectCancelledError();
 
     logger.info('[Spark] Wallet restored from backup');
-    return true;
+    return mnemonic;
   } catch (error) {
     logger.error('[Spark] Failed to restore from backup:', String(error));
     throw error;
