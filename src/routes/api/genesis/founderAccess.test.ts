@@ -53,6 +53,8 @@ class FakePantry {
   rows: Row[] = [];
   /** Answer the next call to this route with a 500. */
   failNext: 'add' | 'renew' | null = null;
+  /** Answer renewals with "already applied" and change nothing. */
+  ignoreRenewals = false;
   /** Hold every list answer until this many have been asked for. */
   listTogether = 0;
   waiting: (() => void)[] = [];
@@ -145,7 +147,7 @@ class FakePantry {
       }
       const row = this.find(renew[1]);
       if (!row) return reply({ error: 'Member not found' }, 404);
-      if (body.payment_id && row.payment_id === body.payment_id) {
+      if (this.ignoreRenewals || (body.payment_id && row.payment_id === body.payment_id)) {
         return reply({ success: true, action: 'already_applied', member: row });
       }
       row.status = 'active';
@@ -257,6 +259,86 @@ for (const { name, buy } of ROUTES) {
       expect((await buy()).status).toBe(200);
       expect(endYear()).toBe(2099);
       expect(pantry.find(BUYER)?.status).toBe('active');
+    });
+
+    it('changes nothing when the confirmation page is reloaded', async () => {
+      await buy();
+      const before = { ...pantry.find(BUYER) };
+      const again = await buy();
+      expect((await again.json()).founderNumber).toBe(1);
+      expect(pantry.find(BUYER)).toEqual(before);
+    });
+
+    for (const isMember of [false, true]) {
+      it(`adds one term when two checks of one payment run together (${isMember ? 'Cook+' : 'new'} buyer)`, async () => {
+        if (isMember) pantry.add({ pubkey: BUYER, payment_id: 'cook_stripe_1' });
+        pantry.listTogether = 2;
+        // Started one after the other: two imports of a mocked module at the same
+        // moment can load the real Stripe library. They still overlap at Pantry.
+        const first = buy();
+        await vi.waitFor(() => expect(pantry.waiting).toHaveLength(1));
+        const answers = await Promise.all([first, buy()]);
+        for (const res of answers) expect((await res.json()).founderNumber).toBe(1);
+        expect(pantry.rows).toHaveLength(1);
+        expect(endYear()).toBe(2099);
+      });
+    }
+
+    // 6 is the highest active seat, so a cancelled 7 gets 7 again: the payment ID
+    // Pantry already holds. A cancelled 3 gets 7, like anyone else.
+    for (const [old, end] of [
+      ['genesis_7', '2026-06-01T00:00:00Z'],
+      ['genesis_7', '2027-06-01T00:00:00Z'],
+      ['genesis_07', '2026-06-01T00:00:00Z'],
+      ['genesis_3', '2026-06-01T00:00:00Z']
+    ]) {
+      describe(`by a cancelled Founder (${old}, access to ${end.slice(0, 4)})`, () => {
+        beforeEach(() => {
+          pantry.add({ pubkey: 'cd'.repeat(32), payment_id: 'genesis_6' });
+          pantry.add({
+            pubkey: BUYER,
+            status: 'cancelled',
+            payment_id: old,
+            subscription_end: end
+          });
+        });
+
+        const expectLastingSeat = () => {
+          expect(pantry.find(BUYER)?.status).toBe('active');
+          expect(endYear()).toBe(2099);
+          expect(pantry.rows).toHaveLength(2);
+        };
+
+        it('gives a seat that lasts, and a reload changes nothing', async () => {
+          expect((await (await buy()).json()).founderNumber).toBe(7);
+          expectLastingSeat();
+          const before = { ...pantry.find(BUYER) };
+          expect((await (await buy()).json()).founderNumber).toBe(7);
+          expect(pantry.find(BUYER)).toEqual(before);
+        });
+
+        it('can be finished by trying again after the renewal fails', async () => {
+          pantry.failNext = 'renew';
+          expect((await buy()).status).toBe(500);
+          expect((await (await buy()).json()).founderNumber).toBe(7);
+          expectLastingSeat();
+        });
+
+        it('adds one term when two checks run together', async () => {
+          pantry.listTogether = 2;
+          const first = buy();
+          await vi.waitFor(() => expect(pantry.waiting).toHaveLength(1));
+          for (const res of await Promise.all([first, buy()])) {
+            expect((await res.json()).founderNumber).toBe(7);
+          }
+          expectLastingSeat();
+        });
+      });
+    }
+
+    it('does not report success when Pantry added no time', async () => {
+      pantry.ignoreRenewals = true;
+      expect((await buy()).status).toBe(500);
     });
 
     it('changes nothing when the confirmation page is reloaded', async () => {

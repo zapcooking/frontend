@@ -7,11 +7,11 @@
  * `subscription_months` after whatever the member already has. So a lasting
  * seat has to be bought in months.
  *
- * Two calls, because they do different jobs. The first makes sure a record
- * exists and adds no time. The second adds the time and the Founder number in
- * one step, and Pantry applies it once per `payment_id`. So a reload, or two
- * checks of one payment at the same moment, can't add a second term; and if
- * either call fails, nothing says "Founder" yet and trying again finishes it.
+ * Pantry's renew call adds the time and the Founder number in one step, once per
+ * `payment_id`, and makes a cancelled or expired member active again. So a
+ * reload, or two checks of one payment at the same moment, can't add a second
+ * term; and if it fails, nothing has changed and trying again finishes it. It
+ * needs a record to renew, so someone new gets one first, with no time on it.
  */
 
 import { renewMember } from './memberRegistration.server';
@@ -92,27 +92,40 @@ export async function registerFounder(params: {
   const founderNumber = Math.max(0, ...members.map((m) => founderNumberOf(m) ?? 0)) + 1;
   if (founderNumber > FOUNDER_SEATS) return { outcome: 'sold-out' };
 
-  // Its answer isn't needed. Pantry refuses to add a member twice, which is fine
-  // when another check of this payment got there first, and the renewal below
-  // fails by itself if there is no record.
-  await fetch(MEMBERS_URL, {
-    method: 'POST',
-    headers: { Authorization: `Bearer ${apiSecret}`, 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      pubkey,
-      subscription_months: 0,
-      tier: 'standard',
-      payment_method: paymentMethod
-    })
-  });
+  if (!current) {
+    // The answer isn't needed. Pantry refuses to add a member twice, which is fine
+    // when another check of this payment got there first, and the renewal below
+    // fails by itself if there is no record.
+    await fetch(MEMBERS_URL, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${apiSecret}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        pubkey,
+        subscription_months: 0,
+        tier: 'standard',
+        payment_method: paymentMethod
+      })
+    });
+  }
+
+  // A cancelled Founder can get their old number back. Pantry would take the same
+  // ID for a payment it has already applied, so write the number another way:
+  // every reader takes 07 as 7.
+  const usualId = `genesis_${founderNumber}`;
+  const paymentId = current?.payment_id === usualId ? `genesis_0${founderNumber}` : usualId;
 
   const result = await renewMember({
     pubkey,
     subscriptionMonths: monthsToAccessEnd(current?.subscription_end),
-    paymentId: `genesis_${founderNumber}`,
+    paymentId,
     apiSecret
   });
   if (result.notFound) throw new Error('Member record missing after it was added');
+  // "Already applied" doesn't prove the access is there. The end date does.
+  const end = result.subscriptionEnd ? new Date(result.subscriptionEnd) : null;
+  if (!end || !(end.getUTCFullYear() >= ACCESS_YEAR)) {
+    throw new Error(`Founder access was not added: ends ${result.subscriptionEnd}`);
+  }
 
   return { outcome: 'registered', founderNumber };
 }

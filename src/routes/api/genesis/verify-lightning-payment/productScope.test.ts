@@ -99,7 +99,11 @@ describe('genesis verify-lightning-payment product scope', () => {
       // POST /api/members — the record
       .mockResolvedValueOnce(new Response('{}', { status: 200 }))
       // POST /api/members/:pubkey/renew — the seat
-      .mockResolvedValueOnce(new Response('{}', { status: 200 }));
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ member: { subscription_end: '2099-12-20T00:00:00Z' } }), {
+          status: 200
+        })
+      );
 
     const res = await POST(makeEvent({ receiveRequestId: 'rr-genesis', pubkey: PUBKEY }));
 
