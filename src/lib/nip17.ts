@@ -14,6 +14,7 @@ import { get } from 'svelte/store';
 import { ndk, userPublickey } from '$lib/nostr';
 import { encrypt, decrypt, getBestEncryptionMethod } from '$lib/encryptionService';
 import { getAuthManager } from '$lib/authManager';
+import { chooseDmRelays } from '$lib/dmRelays';
 import { generateSecretKey, getPublicKey, finalizeEvent, getEventHash, type VerifiedEvent } from 'nostr-tools';
 import * as nip44 from 'nostr-tools/nip44';
 import type NDK from '@nostr-dev-kit/ndk';
@@ -37,11 +38,6 @@ const UNWRAP_CACHE_MAX = 500;
 export function clearUnwrapCache(): void {
   unwrapCache.clear();
 }
-
-const FALLBACK_DM_RELAYS = [
-	'wss://nos.lol',
-	'wss://relay.primal.net'
-];
 
 function now(): number {
 	return Math.round(Date.now() / 1000);
@@ -160,18 +156,15 @@ async function getReadRelays(ndkInstance: NDK, pubkey: string): Promise<string[]
 /**
  * Get the best relays to deliver a message to a user.
  * Priority: kind 10050 DM relays > kind 10002 read relays > fallback relays.
+ * Inbox relays that can't deliver don't count: see $lib/dmRelays.
  */
 export async function getRecipientRelays(
 	ndkInstance: NDK,
 	pubkey: string
 ): Promise<string[]> {
-	let relays = await getDMRelays(ndkInstance, pubkey);
-	if (relays.length > 0) return relays;
-
-	relays = await getReadRelays(ndkInstance, pubkey);
-	if (relays.length > 0) return relays;
-
-	return FALLBACK_DM_RELAYS;
+	return chooseDmRelays(await getDMRelays(ndkInstance, pubkey), () =>
+		getReadRelays(ndkInstance, pubkey)
+	);
 }
 
 // ═══════════════════════════════════════════════════════════════

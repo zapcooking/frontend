@@ -19,11 +19,13 @@ interface Harness {
   user: string;
   sign: (event: Template) => Raw;
   published: Raw[];
+  sentTo: string[][];
   nip46Encrypt: (to: string, text: string) => Promise<string>;
 }
 
 const h: Harness = vi.hoisted(
-  () => ({ ndk: { signer: null, fetchEvents: null }, published: [] }) as unknown as Harness
+  () =>
+    ({ ndk: { signer: null, fetchEvents: null }, published: [], sentTo: [] }) as unknown as Harness
 );
 
 vi.mock('$app/environment', () => ({ browser: true, dev: false }));
@@ -60,14 +62,19 @@ vi.mock('@nostr-dev-kit/ndk', async () => {
       const { kind, content, tags, created_at } = this;
       this.raw = h.sign({ kind, content, tags, created_at });
     }
-    async publish() {
+    async publish(relaySet: { urls: string[] }) {
       h.published.push(this.raw as Raw);
+      h.sentTo.push(relaySet.urls);
     }
     rawEvent() {
       return this.raw;
     }
   }
-  return { ...actual, NDKEvent: FakeEvent, NDKRelaySet: { fromRelayUrls: () => ({}) } };
+  return {
+    ...actual,
+    NDKEvent: FakeEvent,
+    NDKRelaySet: { fromRelayUrls: (urls: string[]) => ({ urls }) }
+  };
 });
 
 import { createDmProtocol } from './dmProtocol';
@@ -122,6 +129,7 @@ async function defaultFormat() {
 beforeEach(() => {
   h.user = ME;
   h.published = [];
+  h.sentTo = [];
   h.sign = (event) => finalizeEvent(event, meKey);
   // Everyone has a NIP-17 inbox.
   h.ndk.fetchEvents = async (f: { kinds: number[] }) =>
@@ -185,5 +193,32 @@ describe('remote signer', () => {
     await sendDirectMessage(ALICE, 'hello');
     expect(aliceReads()).toEqual(['hello']);
     expect(h.published.length).toBe(1);
+  });
+});
+
+describe('when auth.nostr1.com is the only inbox', () => {
+  it("sends the message and the sender's own copy to each person's read relays", async () => {
+    vi.useFakeTimers({ now: Date.UTC(2026, 11, 25), toFake: ['Date'] });
+    try {
+      useExtension({ nip44: { encrypt: encrypt44 }, nip04: { encrypt: encrypt04 } });
+      h.ndk.fetchEvents = async (f: { kinds: number[]; authors: string[] }) =>
+        new Set([
+          f.kinds.includes(10050)
+            ? { tags: [['relay', 'wss://auth.nostr1.com']] }
+            : {
+                tags: [
+                  ['r', `wss://${f.authors[0] === ALICE ? 'alice' : 'me'}.example`, 'read'],
+                  ['r', 'wss://write-only.example', 'write']
+                ]
+              }
+        ]);
+      // Still a NIP-17 user: the message must not drop to the older format.
+      expect(await defaultFormat()).toBe('nip17');
+      await sendDirectMessage(ALICE, 'hello');
+      expect(aliceReads()).toEqual(['hello']);
+      expect(h.sentTo).toEqual([['wss://alice.example'], ['wss://me.example']]);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
