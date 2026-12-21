@@ -223,6 +223,55 @@ describe('copying old messages', () => {
     expect(to.tries.get('no')).toBe(1);
   });
 
+  it('logs in again after losing the connection, before sending anything else', async () => {
+    const log: string[] = [];
+    let loggedIn = false;
+    const to = {
+      query: async (): Promise<Answer> => {
+        await new Promise((r) => setTimeout(r, 5));
+        log.push('read');
+        loggedIn = true;
+        return { complete: true, events: [] };
+      },
+      publish: async (e: Event) => {
+        if (e.id === 'm5' && !log.includes('drop')) {
+          log.push('drop');
+          loggedIn = false;
+          return { ok: false as const, reason: 'disconnected' };
+        }
+        log.push(loggedIn ? 'sent' : 'sent logged out');
+        return { ok: true as const };
+      }
+    };
+    const stored = Array.from({ length: 30 }, (_, i) => message(`m${i}`, 100 - i));
+    const report = await copyMessages(oldRelay(stored), to, 'me', fast);
+    expect(report).toEqual({ copied: 30, tooLarge: 0, failed: 0, finished: true });
+    expect(log.filter((l) => l === 'read')).toHaveLength(2);
+    expect(log).not.toContain('sent logged out');
+  });
+
+  it('logs in again when told to slow down', async () => {
+    let reads = 0;
+    const to = newRelay(() =>
+      reads < 2 ? { ok: false, reason: 'rate-limited: slow down' } : { ok: true }
+    );
+    to.query = async () => (reads++, { complete: true, events: [] });
+    const report = await copyMessages(oldRelay([message('a', 1)]), to, 'me', fast);
+    expect(report).toMatchObject({ copied: 1, failed: 0, finished: true });
+  });
+
+  it('stops, instead of failing every message, when our relay is gone', async () => {
+    const to = newRelay(() => ({ ok: false, reason: 'disconnected' }));
+    let reads = 0;
+    to.query = async () =>
+      reads++ === 0
+        ? { complete: true, events: [] }
+        : { complete: false, events: [], reason: 'disconnected' };
+    const stored = Array.from({ length: 50 }, (_, i) => message(`m${i}`, 100 - i));
+    const report = await copyMessages(oldRelay(stored), to, 'me', fast);
+    expect(report).toMatchObject({ copied: 0, failed: 0, finished: false, stopped: 'new-relay' });
+  });
+
   it('stops when our relay is full or the day is used up', async () => {
     for (const reason of [
       'rate-limited: daily storage limit reached, try again later',
@@ -292,10 +341,10 @@ describe('the offer on the Messages page', () => {
   it('is looked for again when the list could not be read the first time', async () => {
     resetInboxMove();
     vi.mocked(queryRelayNewest).mockImplementation(answer(false));
-    await checkInbox('me');
+    expect(await checkInbox('me')).toBe(false); // so the site-wide notice tries again
     expect(get(inboxMove)).toEqual({ step: 'hidden' });
     vi.mocked(queryRelayNewest).mockImplementation(answer(true));
-    await checkInbox('me');
+    expect(await checkInbox('me')).toBe(true);
     expect(get(inboxMove).step).toBe('offer');
   });
 });

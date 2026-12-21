@@ -241,7 +241,7 @@ export function clearMessages() {
 
 let activeSub: { stop: () => void } | null = null;
 let activeNip04Sub: { stop: () => void } | null = null;
-let activeInboxWatch: { stop: () => void } | null = null;
+let activeInboxWatch: ReturnType<typeof watchOwnInboxes> | null = null;
 
 /**
  * Initialize message subscription and load historical messages.
@@ -344,10 +344,7 @@ export async function initMessageSubscription(ndkInstance: NDK, userPubkey: stri
 	}
 }
 
-/**
- * Read the member's own inbox relays, or read them again after their list
- * changed.
- */
+/** Read the member's own inbox relays. */
 export function watchInboxes(ndkInstance: NDK, userPubkey: string) {
 	activeInboxWatch?.stop();
 	const recent = Date.now() / 1000 - 3 * 24 * 60 * 60;
@@ -357,6 +354,15 @@ export function watchInboxes(ndkInstance: NDK, userPubkey: string) {
 		if (message.created_at < recent) older.add(message);
 		else addMessage(message, userPubkey);
 	});
+}
+
+/**
+ * Also read `url`, which was just added to the member's list. The connections
+ * already open stay: opening them again would need another login, and an
+ * extension or remote signer is asked only once per relay (see inboxLogin).
+ */
+export function watchAnotherInbox(url: string) {
+	activeInboxWatch?.add(url);
 }
 
 /**

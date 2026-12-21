@@ -1,8 +1,9 @@
 <script lang="ts">
-  import { ndk, userPublickey } from '$lib/nostr';
-  import { watchInboxes } from '$lib/stores/messages';
+  import { userPublickey } from '$lib/nostr';
+  import { watchAnotherInbox } from '$lib/stores/messages';
   import {
     INBOX_SHUTDOWN,
+    OUR_INBOX_RELAY,
     checkInbox,
     copyOldMessages,
     hideInboxMove,
@@ -62,7 +63,7 @@
     }
   }
 
-  const start = () => moveInbox($userPublickey, () => watchInboxes($ndk, $userPublickey));
+  const start = () => moveInbox($userPublickey, () => watchAnotherInbox(OUR_INBOX_RELAY));
   const copy = () => copyOldMessages($userPublickey);
   $: canRetry =
     $inboxMove.step === 'done' &&
@@ -116,6 +117,13 @@
       <div class="mt-3 flex gap-2">
         <button class="primary" on:click={copy}>Copy old messages</button>
         <button class="plain" on:click={hideInboxMove}>Not now</button>
+      </div>
+    {:else if $inboxMove.step === 'changed'}
+      <p class="text-sm" style="color: var(--color-text-primary);">
+        Your inbox setting has changed, so nothing was moved or copied.
+      </p>
+      <div class="mt-3 flex gap-2">
+        <button class="plain" on:click={hideInboxMove}>Close</button>
       </div>
     {:else if $inboxMove.step === 'testing'}
       <p class="text-sm" style="color: var(--color-text-primary);">Testing the new inbox…</p>

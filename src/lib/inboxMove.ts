@@ -52,6 +52,8 @@ const KIND_INBOX_LIST = 10050;
 const KIND_GIFT_WRAP = 1059;
 
 const wait = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+/** The inbox we move from, or the one we move to. */
+const isMoveRelay = (url: string) => isClosingInbox(url) || sameRelay(url, OUR_INBOX_RELAY);
 const inboxRelays = (tags: string[][]) =>
   tags.filter((t) => t[0] === 'relay' && t[1]).map((t) => t[1]);
 
@@ -111,9 +113,7 @@ export async function readInboxList(
     const e = l as (ListEvent & { pubkey?: string; kind?: number }) | null;
     return e?.pubkey === pubkey && e?.kind === KIND_INBOX_LIST;
   };
-  const evidence = answers.filter(
-    (a) => !isClosingInbox(a.url) && !sameRelay(a.url, OUR_INBOX_RELAY)
-  );
+  const evidence = answers.filter((a) => !isMoveRelay(a.url));
   if (!readQuorumMet(evidence, own.write)) return null;
   return { list: newestList(...answers.map((a) => (isTheirs(a.list) ? a.list : null))), relays };
 }
@@ -182,12 +182,22 @@ export async function copyMessages(
   const report: CopyReport = { copied: 0, tooLarge: 0, failed: 0, finished: false };
   const mine = { kinds: [KIND_GIFT_WRAP], '#p': [pubkey] };
 
-  // Reading logs us in, and only a logged-in member gets the larger allowance.
-  const ready = await to.query({ ...mine, limit: 1 });
-  if (!ready.complete) {
-    report.stopped = ready.reason === NO_LOGIN ? 'login' : 'new-relay';
-    return report;
-  }
+  // Our relay asks for a login only when someone reads, and only a logged-in
+  // member gets the larger allowance. So this small read comes first, and again
+  // whenever the connection may have been lost. Nothing is sent meanwhile.
+  let loggingIn: Promise<void> | null = null;
+  const logIn = () =>
+    (loggingIn ??= (async () => {
+      for (let i = 1; !cancelled() && !report.stopped; i++) {
+        const ready = await to.query({ ...mine, limit: 1 });
+        if (ready.complete) return;
+        if (ready.reason === NO_LOGIN) report.stopped ??= 'login';
+        else if (i >= TRIES) report.stopped ??= 'new-relay';
+        else await wait(retryMs * i);
+      }
+    })().finally(() => (loggingIn = null)));
+  await logIn();
+  if (report.stopped) return report;
 
   const copyOne = async (event: Event): Promise<void> => {
     if (new TextEncoder().encode(JSON.stringify(event)).length > MAX_MESSAGE_BYTES) {
@@ -206,11 +216,12 @@ export async function copyMessages(
         return;
       }
       const final = /^(invalid|restricted|blocked):/.test(result.reason);
-      if (final || attempt >= TRIES) {
+      if (final || attempt > TRIES) {
         report.failed++;
         return;
       }
-      await wait(retryMs * attempt);
+      await logIn();
+      await wait(retryMs * (attempt - 1)); // at once the first time: being logged out was likely why
     }
   };
 
@@ -236,6 +247,7 @@ export async function copyMessages(
 
     const inFlight = new Set<Promise<void>>();
     for (const event of fresh) {
+      if (loggingIn) await loggingIn;
       if (cancelled() || report.stopped) break;
       seen.add(event.id);
       const one = copyOne(event).finally(() => {
@@ -271,6 +283,8 @@ export type InboxMove =
   | { step: 'hidden' }
   | { step: 'offer'; others: boolean; problem?: MoveProblem }
   | { step: 'offer-copy' }
+  /** They picked another inbox elsewhere since we offered, so there's nothing to do. */
+  | { step: 'changed' }
   | { step: 'testing' }
   | { step: 'saving' }
   /** `moved`: their setting was changed just before this copy. */
@@ -290,23 +304,35 @@ function alreadyCopied(pubkey: string): boolean {
 }
 
 let checked = '';
+let checking: Promise<boolean> = Promise.resolve(true);
 
-/** Find out whether to offer the move. Once per account per page load. */
-export async function checkInbox(pubkey: string): Promise<void> {
-  if (!browser || !pubkey || checked === pubkey) return;
-  checked = pubkey;
+/**
+ * Find out whether to offer the move. Once per account per page load, unless it
+ * couldn't be told: then the answer is false, and the next call tries again.
+ */
+export function checkInbox(pubkey: string): Promise<boolean> {
+  if (!browser || !pubkey) return Promise.resolve(true);
+  if (checked !== pubkey) {
+    checked = pubkey;
+    checking = readAndOffer(pubkey);
+  }
+  return checking;
+}
+
+async function readAndOffer(pubkey: string): Promise<boolean> {
   inboxMove.set({ step: 'hidden' });
   const read = await readInboxList(pubkey).catch(() => null);
-  if (get(userPublickey) !== pubkey) return;
+  if (get(userPublickey) !== pubkey) return true;
   if (!read) {
-    checked = ''; // the next visit to Messages tries again
-    return;
+    checked = '';
+    return false;
   }
   const status = inboxStatus(read.list?.tags ?? []);
   if (status.kind === 'move') inboxMove.set({ step: 'offer', others: status.others });
   else if (status.kind === 'moved' && Date.now() < INBOX_SHUTDOWN && !alreadyCopied(pubkey)) {
     inboxMove.set({ step: 'offer-copy' });
   }
+  return true;
 }
 
 export function hideInboxMove(): void {
@@ -337,6 +363,11 @@ export async function moveInbox(pubkey: string, onMoved: () => void): Promise<vo
     const [read, test] = await Promise.all([readInboxList(pubkey), testInbox(relay, pubkey)]);
     if (!read?.list) return fail('list-unknown');
     const status = inboxStatus(read.list.tags);
+    if (status.kind === 'none') {
+      // Messages wouldn't read copies on a relay they don't list.
+      if (current()) inboxMove.set({ step: 'changed' });
+      return;
+    }
     if (status.kind === 'move') others = status.others;
     if (!test.ok) return fail(test.reason === NO_LOGIN ? 'login' : 'relay-failed');
     if (!current()) return;
@@ -365,6 +396,15 @@ export async function copyOldMessages(pubkey: string): Promise<void> {
   running = true;
   const relay = new InboxRelay(OUR_INBOX_RELAY, inboxLogin(pubkey, true));
   try {
+    // They may have changed it in another app since we offered. If it can't be
+    // read now, what we knew when we offered still stands.
+    inboxMove.set({ step: 'testing' });
+    const read = await readInboxList(pubkey).catch(() => null);
+    if (get(userPublickey) !== pubkey) return;
+    if (read?.list && inboxStatus(read.list.tags).kind === 'none') {
+      inboxMove.set({ step: 'changed' });
+      return;
+    }
     await copy(pubkey, relay, false);
   } finally {
     relay.close();
@@ -390,13 +430,26 @@ async function saveList(
   if ((await signWithin(event, ndkInstance.signer)) !== 'signed') return 'not-signed';
   if (event.pubkey !== pubkey || !verifyEvent(event.rawEvent() as Event)) return 'not-signed';
   if (!current()) return 'not-saved';
+  // Other people's apps look the list up on public relays, so only those count
+  // as saved. The two inbox relays get it afterwards: if ours had a newer list
+  // than the public ones, we'd read that and never offer the move again.
+  const inboxes = relays.filter(isMoveRelay);
+  const relaySet = (urls: string[]) => NDKRelaySet.fromRelayUrls(urls, ndkInstance, true);
   try {
-    const relaySet = NDKRelaySet.fromRelayUrls(relays, ndkInstance, true);
-    await publishUntilAcked(event, relaySet, LIST_PUBLISH_OK_TIMEOUT_MS);
-    return 'saved';
+    await publishUntilAcked(
+      event,
+      relaySet(relays.filter((r) => !isMoveRelay(r))),
+      LIST_PUBLISH_OK_TIMEOUT_MS
+    );
   } catch {
     return 'not-saved';
   }
+  if (inboxes.length > 0) {
+    // Its own event object, so its confirmations aren't mixed up with the ones above.
+    const again = new NDKEvent(ndkInstance, event.rawEvent());
+    again.publish(relaySet(inboxes), LIST_PUBLISH_OK_TIMEOUT_MS).catch(() => {});
+  }
+  return 'saved';
 }
 
 async function copy(pubkey: string, to: InboxRelay, moved: boolean): Promise<void> {
