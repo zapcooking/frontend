@@ -185,6 +185,12 @@ const draft = (extra: Partial<RecipeDraft> = {}): RecipeDraft => ({
 });
 
 describe('a synced draft', () => {
+  it('keeps the first date and the original link of a published recipe', async () => {
+    const from = { publishedAt: 1425463200, sourceUrl: 'https://made-up.blog/soup/' };
+    expect(await sync(draft(from))).toMatchObject(from);
+    expect((await sync(draft())).publishedAt).toBeUndefined();
+  });
+
   const sync = async (
     d: RecipeDraft,
     change = (_: { content: string; tags: string[][] }) => {}

@@ -74,7 +74,7 @@
   import AuthorProfile from '../AuthorProfile.svelte';
   import { RECIPE_TAGS } from '$lib/consts';
   import { formatCoordinate } from '$lib/coordinate';
-  import { recipeCategories } from '$lib/recipeAddress';
+  import { recipeCategories, recipePublishedAt, recipeSourceUrl } from '$lib/recipeAddress';
   import { onMount, onDestroy } from 'svelte';
   import { resolveProfileByPubkey } from '$lib/profileResolver';
   import { buildCanonicalRecipeShareUrl } from '$lib/utils/share';
@@ -92,7 +92,11 @@
   import ReportArticleModal from '../reads/ReportArticleModal.svelte';
   import MediaLightbox from '../MediaLightbox.svelte';
   import { proseImageLightbox, proseImageUrls } from '$lib/proseImageLightbox';
-  import { extractIngredientItems, withoutIngredientsSection } from '$lib/recipe/sections';
+  import {
+    ingredientParts,
+    withoutIngredientsSection,
+    type IngredientPart
+  } from '$lib/recipe/sections';
   import BroadcastIcon from 'phosphor-svelte/lib/Broadcast';
   import { goLiveAccess, LIVE_MEMBERSHIP_PATH } from '$lib/live/config';
   import { requireAuth } from '$lib/auth/requireAuth';
@@ -464,7 +468,9 @@
         ingredients: info.ingredients,
         directions: info.directions,
         additionalMarkdown: info.additionalMarkdown || '',
-        otherSections: info.otherSections
+        otherSections: info.otherSections,
+        sourceUrl: recipeSourceUrl(event.tags),
+        publishedAt: recipePublishedAt(event.tags)
       };
 
       // Save draft - returns the saved draft directly, no need to wait
@@ -661,17 +667,17 @@
     // outside the prose markdown. Strip the section from the prose-rendered
     // chunk so we don't get a duplicate bullet list.
     // Shared with the Go live recipe panel ($lib/recipe/sections).
-    const items = extractIngredientItems(beforeDirections);
-    if (items.length > 0 || /## Ingredients\s*\n/i.test(beforeDirections)) {
-      ingredientItems = items;
+    const parts = ingredientParts(beforeDirections);
+    if (parts.length > 0 || /## Ingredients\s*\n/i.test(beforeDirections)) {
+      ingredients = parts;
       markdownBeforeDirections = withoutIngredientsSection(beforeDirections);
     } else {
-      ingredientItems = [];
+      ingredients = [];
       markdownBeforeDirections = beforeDirections;
     }
   }
 
-  let ingredientItems: string[] = [];
+  let ingredients: IngredientPart[] = [];
   let markdownBeforeDirections = '';
   let markdownAfterDirections = '';
 
@@ -1286,8 +1292,8 @@
         </div>
       {/if}
 
-      {#if ingredientItems.length > 0}
-        <Ingredients items={ingredientItems} recipeId={event.id} />
+      {#if ingredients.length > 0}
+        <Ingredients parts={ingredients} recipeId={event.id} />
       {/if}
 
       <!-- Directions with checkboxes -->

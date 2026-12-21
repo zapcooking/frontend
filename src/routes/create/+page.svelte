@@ -61,6 +61,8 @@
   // Parts of the recipe being edited that this form has no field for. Published as they were.
   let otherSections: OtherSection[] | undefined;
   let sourceUrl = '';
+  // When the recipe being edited first came out. Published as it was.
+  let publishedAt: number | undefined;
 
   let resultMessage = ' ';
   let duplicateRecipeHref: string | null = null;
@@ -155,6 +157,7 @@
     title = summary = chefsnotes = preptime = cooktime = servings = '';
     additionalMarkdown = sourceUrl = '';
     otherSections = undefined;
+    publishedAt = undefined;
     images.set([]);
     imageAlts.set({});
     selectedTags.set([]);
@@ -220,6 +223,7 @@
       additionalMarkdown,
       otherSections,
       sourceUrl: sourceUrl || undefined,
+      publishedAt,
       address
     };
   }
@@ -302,6 +306,7 @@
       additionalMarkdown = draft.additionalMarkdown;
       otherSections = draft.otherSections;
       sourceUrl = normalizeSourceUrl(draft.sourceUrl || '');
+      publishedAt = draft.publishedAt;
       // One saved before drafts had addresses gets the same here as in any other tab.
       address = recipeAddress(draft.address, $userPublickey, draft.title, draftId).address;
       draftSaveMessage = 'Draft loaded';
@@ -498,6 +503,7 @@
         event.tags.push(['d', place.identifier]);
         event.tags.push(['title', title]);
         if (sourceUrl) event.tags.push(['r', sourceUrl]);
+        if (publishedAt) event.tags.push(['published_at', String(publishedAt)]);
         event.tags.push(['t', RECIPE_TAG_PREFIX_NEW]);
         event.tags.push(recipeNameTag(place.identifier));
         if (summary !== '') {

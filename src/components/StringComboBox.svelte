@@ -6,6 +6,7 @@
   import CheckIcon from 'phosphor-svelte/lib/Check';
   import DotsSixVertical from 'phosphor-svelte/lib/DotsSixVertical';
   import { slide } from 'svelte/transition';
+  import { partName } from '$lib/recipeValidator';
 
   let inputNewThing: string = '';
   export let selected: Writable<string[]>;
@@ -175,10 +176,11 @@
           {:else}
             <span
               class="grow cursor-text"
+              class:font-semibold={partName(tag)}
               on:dblclick={() => startEdit(index)}
               title="Double-click to edit"
             >
-              {tag}
+              {partName(tag) ?? tag}
             </span>
           {/if}
 

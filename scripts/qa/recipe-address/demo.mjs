@@ -1,6 +1,8 @@
 // Browser check: a new recipe never replaces an old one (#715), and an edit always does.
 // Also: a # in a step never hides or loses the steps after it (#1133), and sections the
-// app has no field for stay where they were (#1137).
+// app has no field for stay where they were (#1137). And an edit keeps the date a recipe
+// first came out and the page it was imported from. And names of parts, such as "For the
+// sauce", are headings that stay where they were.
 //
 //   pnpm build && pnpm preview --port 4173 --host 127.0.0.1
 //   PLAYWRIGHT_MODULE=/path/to/playwright-core/index.mjs node scripts/qa/recipe-address/demo.mjs
@@ -223,8 +225,54 @@ const NOTES_CONTENT =
     .replace('## Ingredients', '## Storage\n\nTwo days.\n\n## Ingredients') +
   '\n## Notes\n\nFirst line.\n\n  - kept *as is*\n';
 const notesCake = published(alice, 'notes-cake', 'Notes Cake', 'notes-cake', NOTES_CONTENT);
+const NAMED_CONTENT = CONTENT.replace(
+  '- 1 egg\n',
+  '### For the sauce\n- #10 can of milk\n'
+).replace(
+  '1. Stir.\n2. Bake.\n',
+  '### For the cake\n1. Stir.\n2. Coil fold #1.\n### For the sauce\n3. Whisk.\n'
+);
+const named = (who) => published(who, 'named', 'Named Cake', 'named', NAMED_CONTENT);
+/** A recipe's list as the page shows it: names, then the lines under them. */
+const shownList = (d, title) =>
+  d.page
+    .getByRole('heading', { name: title, level: 2, exact: true })
+    .locator('xpath=ancestor::div[.//li][1]')
+    .evaluate((section) =>
+      [...section.querySelectorAll('h3, li')].map(
+        (el) => (el.tagName === 'H3' ? '# ' : '') + el.textContent.replace(/\s+/g, ' ').trim()
+      )
+    );
 const stepsIn = (e) => [...e.content.matchAll(/^\d+\. (.+)$/gm)].map((m) => m[1]);
+/** With SHOTS=folder: phone and desktop width, on a tall screen, because the app scrolls inside. */
+async function pictures(d, name) {
+  if (!process.env.SHOTS) return;
+  const before = d.page.viewportSize();
+  for (const [size, width, height] of [
+    ['phone', 375, 2400],
+    ['desktop', 1280, 2300]
+  ]) {
+    await d.page.setViewportSize({ width, height });
+    await d.page.screenshot({ path: `${process.env.SHOTS}/${name}-${size}.png` });
+  }
+  await d.page.setViewportSize(before);
+}
+/** Every line from the ingredients on. */
+const listsIn = (e) =>
+  e.content
+    .slice(e.content.indexOf('## Ingredients'))
+    .split('\n')
+    .filter((line) => line.trim());
 const soup = published(alice, 'soup', 'Soup', 'soup');
+const ORIGIN = [
+  ['r', 'https://made-up.blog/plum-cake/'],
+  ['published_at', '1425463200']
+];
+const imported = (who, d = 'plum', title = 'Plum Cake') => {
+  const { kind, created_at, tags, content } = published(who, d, title, d);
+  return finalizeEvent({ kind, created_at, tags: [...tags, ...ORIGIN], content }, who.secret);
+};
+const origin = (e) => e.tags.filter(([name]) => name === 'r' || name === 'published_at');
 /** The same draft in another tab. */
 async function openTab(d, id, title) {
   const tab = { ...d, page: await d.context.newPage() };
@@ -465,6 +513,200 @@ const steps = [
       equal(plain(d.recipes[0].content), plain(NOTES_CONTENT), 'the recipe');
     }
   ]),
+  ...['Edit Recipe', 'Edit Recipe, after a reload,', 'the fork page'].map((how) => [
+    `an imported recipe: ${how} keeps its first date and original link`,
+    [imported(alice)],
+    async (d) => {
+      const [recipe] = d.recipes;
+      if (how === 'the fork page') {
+        await goTo(d.page, `${BASE}/fork/${link(recipe)}`);
+        await titled(d, 'Plum Cake');
+        await titleBox(d).fill('New Cake');
+        await publishFork(d);
+      } else {
+        await edit(d, recipe);
+        await titleBox(d).fill('New Cake');
+        if (how !== 'Edit Recipe') {
+          await until(async () => (await drafts(d))[0]?.title === 'New Cake', 'the draft saving');
+          await d.page.reload();
+          await titled(d, 'New Cake');
+        }
+        await publish(d);
+        await done(d);
+      }
+      equal(titles(d), ['New Cake'], 'recipes');
+      equal(origin(d.recipes[0]), ORIGIN, 'where it came from');
+    }
+  ]),
+  ...['Edit Recipe', 'Edit Recipe, after a reload,'].map((how) => [
+    `two published recipes from the same link: ${how} still saves one of them`,
+    [imported(alice), imported(alice, 'plum-2', 'Second Cake')],
+    async (d) => {
+      await edit(d, d.recipes[0]);
+      await titleBox(d).fill('New Cake');
+      if (how !== 'Edit Recipe') {
+        await until(async () => (await drafts(d))[0]?.title === 'New Cake', 'the draft saving');
+        await d.page.reload();
+        await titled(d, 'New Cake');
+      }
+      await publish(d);
+      await done(d);
+      equal(titles(d), ['New Cake', 'Second Cake'], 'recipes');
+    }
+  ]),
+  [
+    'a new recipe from a link that was published before is stopped, and the draft stays',
+    [imported(alice)],
+    async (d) => {
+      await openDraft(d, draft('draft_1', 'Plum Cake Again', { sourceUrl: ORIGIN[0][1] }));
+      await publish(d);
+      await d.page.getByText('You have already published a recipe from this link').waitFor();
+      equal(titles(d), ['Plum Cake'], 'recipes');
+      equal((await drafts(d)).length, 1, 'drafts');
+    }
+  ],
+  [
+    "forking another cook's imported recipe: the copy has its own date and no original link",
+    [imported(bob)],
+    async (d) => {
+      await goTo(d.page, `${BASE}/fork/${link(d.recipes[0])}`);
+      await titled(d, 'Plum Cake');
+      await publishFork(d);
+      equal(origin(d.recipes.find((e) => e.pubkey === alice.pubkey)), [], 'where it came from');
+    }
+  ],
+  [
+    'an imported recipe, then "Start fresh" and another: that one has no date or link',
+    [],
+    async (d) => {
+      const from = { sourceUrl: ORIGIN[0][1], publishedAt: Number(ORIGIN[1][1]) };
+      await openDraft(d, draft('draft_1', 'Plum Cake', from), draft('draft_2', 'Stew'));
+      await d.page.getByRole('button', { name: 'Start fresh' }).click();
+      await titled(d, '');
+      await visit(d, '/create?draft=draft_2');
+      await titled(d, 'Stew');
+      await publish(d);
+      await done(d);
+      equal(origin(d.recipes[0]), [], 'where it came from');
+    }
+  ],
+  [
+    'names such as "For the sauce" are headings, not steps or ingredients, on a phone too',
+    [named(alice)],
+    async (d) => {
+      await d.page.setViewportSize({ width: 375, height: 800 });
+      await goTo(d.page, `${BASE}/recipe/${link(d.recipes[0])}`);
+      await d.page.getByRole('heading', { name: 'For the cake', level: 3 }).waitFor();
+      equal(
+        await shownList(d, 'Ingredients'),
+        ['2 plums', '# For the sauce', '#10 can of milk'],
+        'ingredients'
+      );
+      equal(
+        await shownList(d, 'Directions'),
+        ['# For the cake', '1. Stir.', '2. Coil fold #1.', '# For the sauce', '3. Whisk.'],
+        'steps'
+      );
+      const last = d.page.getByRole('button', { name: /Whisk\.$/ });
+      await last.focus();
+      await d.page.keyboard.press('Enter');
+      equal(await last.getAttribute('aria-pressed'), 'true', 'the last step checked');
+      equal(
+        await d.page.locator('li button[aria-pressed=true]').count(),
+        1,
+        'how many are checked'
+      );
+      equal(
+        await d.page.evaluate(() => document.documentElement.scrollWidth <= innerWidth),
+        true,
+        'fits the screen'
+      );
+      await pictures(d, 'named');
+    }
+  ],
+  [
+    'names such as "For the sauce" are headings on paper, and step numbers carry on',
+    [named(alice)],
+    async (d) => {
+      // Keeps the printed version on the page: the app removes it after printing.
+      await d.page.addInitScript(() => {
+        window.print = () => {
+          const printed = document.getElementById('print-recipe').cloneNode(true);
+          printed.id = 'printed';
+          document.body.append(printed);
+        };
+      });
+      await pick(d, d.recipes[0], 'Print');
+      await d.page.getByRole('button', { name: 'Print Recipe' }).last().click();
+      const printed = d.page.locator('#printed');
+      await printed.waitFor({ state: 'attached' });
+      equal(
+        await printed.locator('.print-phase-title').allTextContents(),
+        ['For the cake', 'For the sauce'],
+        'names'
+      );
+      equal(
+        await printed.locator('ol').evaluateAll((lists) => lists.map((l) => l.start)),
+        [1, 3],
+        'first step numbers'
+      );
+      const text = await printed.textContent();
+      if (text.includes('###')) throw new Error('### was printed');
+      await printed.evaluate((el) => {
+        el.id = 'print-recipe';
+        document.body.replaceChildren(el);
+      });
+      await d.page.emulateMedia({ media: 'print' });
+      equal(
+        await d.page
+          .locator('.print-section')
+          .locator('h2, h3, .print-phase-title')
+          .evaluateAll((all) =>
+            all.map((el) => [el.textContent, Math.round(parseFloat(getComputedStyle(el).fontSize))])
+          ),
+        [
+          ['Ingredients', 19],
+          ['For the sauce', 16],
+          ['Directions', 19],
+          ['For the cake', 16],
+          ['For the sauce', 16]
+        ],
+        'sizes of the headings'
+      );
+      await pictures(d, 'named-print');
+    }
+  ],
+  [
+    'names such as "For the sauce" stay in their places after Edit Recipe',
+    [named(alice)],
+    async (d) => {
+      const before = d.recipes[0];
+      await edit(d, before);
+      const rows = d.page.locator('li[draggable=true]');
+      await until(
+        async () =>
+          (await rows.count()) === 8 &&
+          (await rows.evaluateAll((all) => all.every((row) => row.offsetHeight > 40))),
+        'every ingredient and step open'
+      );
+      await pictures(d, 'named-edit');
+      await publish(d);
+      await done(d);
+      equal(listsIn(d.recipes[0]), listsIn(before), 'ingredients and steps');
+    }
+  ],
+  [
+    'names such as "For the sauce" stay in their places in a fork',
+    [named(bob)],
+    async (d) => {
+      const [before] = d.recipes;
+      await goTo(d.page, `${BASE}/fork/${link(before)}`);
+      await titled(d, 'Named Cake');
+      await publishFork(d);
+      const mine = d.recipes.find((e) => e.pubkey === alice.pubkey);
+      equal(listsIn(mine), listsIn(before), 'ingredients and steps');
+    }
+  ],
   [
     "forking another cook's recipe leaves out the sections the form can't show",
     [published(bob, 'notes-cake', 'Notes Cake', 'notes-cake', NOTES_CONTENT)],

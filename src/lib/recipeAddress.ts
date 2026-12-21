@@ -1,3 +1,4 @@
+import { sourceUrl } from '$lib/anonImport';
 import {
   recipeTags,
   RECIPE_TAG_PREFIX_LEGACY,
@@ -95,4 +96,14 @@ export function recipeCategories(tags: string[][]): recipeTagSimple[] {
   return [...found].map(
     (s) => recipeTags.find((t) => slug(t.title) === s) ?? { title: s.replaceAll('-', ' ') }
   );
+}
+
+/** The page a recipe was imported from, if any. */
+export const recipeSourceUrl = (tags: string[][]): string | undefined =>
+  sourceUrl(tags.find((t) => t[0] === 'r')?.[1] ?? '') || undefined;
+
+/** When a recipe first came out, if it says so: an edit keeps it. */
+export function recipePublishedAt(tags: string[][]): number | undefined {
+  const at = Number(tags.find((t) => t[0] === 'published_at')?.[1]);
+  return Number.isInteger(at) && at > 0 ? at : undefined;
 }
