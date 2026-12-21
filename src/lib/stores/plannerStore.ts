@@ -674,8 +674,10 @@ function createPlannerStore() {
       if (startedIn !== generation || result === 'stopped') return;
       if (result === 'failed') {
         // A relay may have what was sent, and then only this tab has the one a load found.
-        if (takeFound(weekId)) notSaved(weekId, 'unconfirmed');
-        return;
+        if (!takeFound(weekId)) return;
+        if (tracker.isDirty(weekId)) return void notSaved(weekId, 'unconfirmed');
+        // That one was saved on top of this edit, so everything is saved.
+        break;
       }
       if (result !== 'sent') {
         newest = await open(result);
@@ -1344,15 +1346,22 @@ function createPlannerStore() {
 
     /**
      * Show a version already on relays. Saves nothing, and doesn't sync groceries.
-     * Not one older than what's here. `replaced`: date of the version it was saved over, if
-     * it was saved just now.
+     * Not one older than what's here. `over`: the version it was saved over, if Dinner
+     * changes saved it just now.
      */
-    adopt(weekId: string, plan: MealPlan, createdAt: number, replaced = createdAt): void {
+    adopt(
+      weekId: string,
+      plan: MealPlan,
+      createdAt: number,
+      over?: { plan: MealPlan; at: number }
+    ): void {
       if (planOf(weekId) && (shown.get(weekId)?.at ?? 0) > createdAt) return;
       tracker.adopted(weekId);
       const version = { at: createdAt, id: '' };
-      // Saved on top of a save from here, so it's without what that one missed, too.
-      if (createdAt !== replaced && isOurs(weekId, { at: replaced, id: '' })) {
+      // A save from here: another device's version may be missing in it. If it went over an
+      // earlier one from here, it's without what that one missed, too.
+      if (over) {
+        nowIn(weekId, { at: over.at, id: '' }, over.plan);
         ours.set(weekId, [...(ours.get(weekId) ?? []), { version, plan }]);
       }
       const newer: NewerPlan = {

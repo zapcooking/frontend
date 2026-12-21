@@ -159,6 +159,13 @@ function late(name: keyof typeof KINDS) {
     };
   }
   const theirs = () => event(T0 + 10, ['Milk', 'Eggs']);
+  function withItem(content: string, item: string): string {
+    const both = JSON.parse(content);
+    const more: any = kind.body([item]);
+    both.items?.push(...more.items);
+    Object.assign(both.days ?? {}, more.days);
+    return JSON.stringify(both);
+  }
 
   describe('found once the edit is saved', () => {
     it('both are saved', async () => {
@@ -341,6 +348,19 @@ function late(name: keyof typeof KINDS) {
       expectSaved(['Eggs', 'Milk', 'Tea']);
     });
 
+    it('and another device saved on top of it: nothing is left to save', async () => {
+      const answer = await slowLoad();
+      const { sent } = await sending('Tea');
+      const onTop = finalizeEvent(
+        { ...sent, created_at: sent.created_at + 1, content: withItem(sent.content, 'Eggs') },
+        alice
+      );
+      relay.events.push(onTop);
+      await answer(onTop);
+      await vi.waitFor(() => expectSaved(['Eggs', 'Milk', 'Tea']), 4000);
+      expect(h.asks).toBe(1);
+    });
+
     it('found after that', async () => {
       const answer = await slowLoad();
       const { unconfirmed } = await sending('Tea');
@@ -393,12 +413,10 @@ function late(name: keyof typeof KINDS) {
     async function dinner() {
       const deps = dinnerChangeDeps();
       const { created_at: after, content } = newest();
-      const both = JSON.parse(content);
-      const oil: any = kind.body(['Oil']);
-      both.items?.push(...oil.items);
-      Object.assign(both.days ?? {}, oil.days);
-      if (name === 'groceries') deps.adoptList(both, await deps.saveList(both, after, A), after);
-      else deps.adoptPlan(both.week, both, await deps.savePlan(both, after, A), after);
+      const both = JSON.parse(withItem(content, 'Oil'));
+      const over = { at: after, list: JSON.parse(content), plan: JSON.parse(content) };
+      if (name === 'groceries') deps.adoptList(both, await deps.saveList(both, after, A), over);
+      else deps.adoptPlan(both.week, both, await deps.savePlan(both, after, A), over);
     }
     /** So that Dinner changes can save during a save that has its turn: a browser without locks. */
     const noTurns = () => vi.stubGlobal('navigator', {});
@@ -434,6 +452,23 @@ function late(name: keyof typeof KINDS) {
         await answer(theirs());
         await tab.save();
         expectSaved(['Eggs', 'Milk', 'Oil', 'Tea']);
+      });
+
+      it('before there is any edit here', async () => {
+        const answer = await slowLoad();
+        await dinner();
+        await answer(theirs());
+        await tab.save();
+        expectSaved(['Eggs', 'Milk', 'Oil']);
+      });
+
+      it('on a version this tab has not seen, and an even older one is found', async () => {
+        const answer = await slowLoad();
+        relay.events.push(event(T0 + 20, ['Milk', 'Jam']));
+        await dinner();
+        await answer(theirs());
+        await tab.save();
+        expectSaved(['Jam', 'Milk', 'Oil']);
       });
 
       it('while an edit made during that waits its turn: both are saved', async () => {

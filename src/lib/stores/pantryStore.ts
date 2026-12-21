@@ -561,7 +561,9 @@ function createPantryStore() {
         if (check.status === 'unavailable') {
           // A relay may have what was sent, and then only this tab has the one a load found.
           if (!takeFound()) return;
-          return void notSaved('unconfirmed');
+          if (hasUnsavedEdit()) return void notSaved('unconfirmed');
+          // That one was saved on top of this edit, so everything is saved.
+          break;
         }
         // Drop what was signed and start from the newer one, but only once.
         if (++changedMeanwhile === 2) return void notSaved('changed');

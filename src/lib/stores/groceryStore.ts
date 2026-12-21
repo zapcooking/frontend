@@ -749,7 +749,9 @@ function createGroceryStore() {
         if (!stillHere()) return;
         // A relay may have what was sent, and then only this tab has the one a load found.
         takeFound(id);
-        return void notSaved(id, 'unconfirmed');
+        if (tracker.isDirty(id)) return void notSaved(id, 'unconfirmed');
+        // That one was saved on top of this edit, so everything is saved.
+        break;
       }
       if (result !== 'sent') {
         newest = await open(result);
@@ -1740,22 +1742,25 @@ function createGroceryStore() {
 
     /**
      * Show a version already on relays, without saving anything. Not one older than what's
-     * here. `replaced`: date of the version it was saved over, if it was saved just now.
+     * here. `over`: the version it was saved over, if Dinner changes saved it just now.
      */
-    adopt(list: GroceryList, createdAt: number, replaced = createdAt): void {
+    adopt(list: GroceryList, createdAt: number, over?: { list: GroceryList; at: number }): void {
       if (listOf(list.id) && (shown.get(list.id)?.at ?? 0) > createdAt) return;
       tracker.adopted(list.id);
       tracker.sawVersion(list.id, createdAt);
       const version = { at: createdAt, id: '' };
-      // Saved on top of a save from here, so it's without what that one missed, too.
-      const onOurs = createdAt !== replaced && isOurs(list.id, { at: replaced, id: '' });
-      const [origin, base] = [origins.get(list.id), bases.get(list.id)];
+      // A save from here: another device's version may be missing in it. If it went over an
+      // earlier one from here, it's without what that one missed, too.
+      const origin = origins.get(list.id);
       const asOurs = () => {
-        if (!onOurs) return;
-        if (origin) origins.set(list.id, origin);
+        if (!over) return;
+        const replaced = { at: over.at, id: '' };
+        if (!isOurs(list.id, replaced)) {
+          origins.set(list.id, { version: replaced, list: over.list });
+        } else if (origin) origins.set(list.id, origin);
         else origins.delete(list.id);
         const earlier = sent.get(list.id) ?? NONE_SENT;
-        const save = { ...sentList({ id: '', list }, base, earlier), at: createdAt };
+        const save = { ...sentList({ id: '', list }, over.list, earlier), at: createdAt };
         sent.set(list.id, [...earlier, save]);
       };
       // Edited since that version was read: the edit goes on top, and is saved as usual.

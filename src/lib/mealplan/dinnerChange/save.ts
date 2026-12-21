@@ -54,9 +54,14 @@ export interface DinnerChangeDeps {
   /** Both resolve to the saved event's date, and reject when no relay took it. */
   savePlan(plan: MealPlan, after: number, account: string): Promise<number>;
   saveList(list: GroceryList, after: number, account: string): Promise<number>;
-  /** `replaced`: date of the version it was saved over, if it was saved just now. */
-  adoptPlan(weekId: string, plan: MealPlan, createdAt: number, replaced?: number): void;
-  adoptList(list: GroceryList, createdAt: number, replaced?: number): void;
+  /** `over`: the version it was saved over, if it was saved just now. */
+  adoptPlan(
+    weekId: string,
+    plan: MealPlan,
+    createdAt: number,
+    over?: { plan: MealPlan; at: number }
+  ): void;
+  adoptList(list: GroceryList, createdAt: number, over?: { list: GroceryList; at: number }): void;
   toSnapshot(list: GroceryList): SnapshotList;
   /** The cook chose to change this week's dinners without a locked list. */
   continuesWithoutLocked(weekId: string): boolean;
@@ -233,7 +238,7 @@ async function approveOnce(
     try {
       const createdAt = await deps.savePlan(plan, latest.planVersion, account);
       if (switched()) return { status: 'account-changed' };
-      deps.adoptPlan(weekId, plan, createdAt, latest.planVersion);
+      deps.adoptPlan(weekId, plan, createdAt, { plan: latest.plan, at: latest.planVersion });
     } catch (err) {
       console.error('[Dinner changes] Saving the dinner failed', err);
       if (switched()) return { status: 'account-changed' };
@@ -266,7 +271,7 @@ async function approveOnce(
   try {
     const createdAt = await deps.saveList(list, latest.listVersion, account);
     if (switched()) return { status: 'account-changed' };
-    deps.adoptList(list, createdAt, latest.listVersion);
+    deps.adoptList(list, createdAt, { list: latest.list, at: latest.listVersion });
   } catch (err) {
     console.error('[Dinner changes] Saving the groceries failed', err);
     if (switched()) return { status: 'account-changed' };
