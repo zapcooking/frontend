@@ -43,6 +43,7 @@
     shouldSignInPastUnconfirmedVault
   } from '$lib/auth/lockedVault';
   import { stopMessageSubscription, clearMessages } from '$lib/stores/messages';
+  import { resetInboxMove } from '$lib/inboxMove';
   import { clearDecryptCache } from '$lib/encryptionService';
   import { clearUnwrapCache } from '$lib/nip17';
   import { stopGroupSubscription, clearGroups } from '$lib/stores/groups';
@@ -542,6 +543,7 @@
           }
           stopMessageSubscription();
           clearMessages();
+          resetInboxMove();
           clearDecryptCache();
           clearUnwrapCache();
           stopGroupSubscription();

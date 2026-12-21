@@ -13,6 +13,7 @@ import type { DecryptedMessage } from '$lib/nip17';
 import {
 	subscribeToGiftWraps,
 	fetchHistoricalMessages,
+	watchOwnInboxes,
 	decryptNip04Event
 } from '$lib/nip17';
 import { hasEncryptionSupport, getBestEncryptionMethod } from '$lib/encryptionService';
@@ -240,6 +241,7 @@ export function clearMessages() {
 
 let activeSub: { stop: () => void } | null = null;
 let activeNip04Sub: { stop: () => void } | null = null;
+let activeInboxWatch: { stop: () => void } | null = null;
 
 /**
  * Initialize message subscription and load historical messages.
@@ -270,6 +272,9 @@ export async function initMessageSubscription(ndkInstance: NDK, userPubkey: stri
 				addMessage(message, userPubkey);
 			});
 		}
+
+		// The member's own inbox relays, which NDK above doesn't reach
+		if (bestMethod === 'nip44') watchInboxes(ndkInstance, userPubkey);
 
 		// 2. Start NIP-04 kind 4 subscription (received + sent)
 		const nip04SeenIds = new Set<string>();
@@ -337,6 +342,21 @@ export async function initMessageSubscription(ndkInstance: NDK, userPubkey: stri
 	} catch {
 		messagesLoading.set(false);
 	}
+}
+
+/**
+ * Read the member's own inbox relays, or read them again after their list
+ * changed.
+ */
+export function watchInboxes(ndkInstance: NDK, userPubkey: string) {
+	activeInboxWatch?.stop();
+	const recent = Date.now() / 1000 - 3 * 24 * 60 * 60;
+	const older = createHistoryBatcher(userPubkey);
+	activeInboxWatch = watchOwnInboxes(ndkInstance, userPubkey, (message) => {
+		// Months of old messages shouldn't show up as unread.
+		if (message.created_at < recent) older.add(message);
+		else addMessage(message, userPubkey);
+	});
 }
 
 /**
@@ -443,6 +463,8 @@ export function stopMessageSubscription() {
 		activeNip04Sub.stop();
 		activeNip04Sub = null;
 	}
+	activeInboxWatch?.stop();
+	activeInboxWatch = null;
 }
 
 // ═══════════════════════════════════════════════════════════════
