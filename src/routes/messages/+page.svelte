@@ -13,6 +13,7 @@
   } from '$lib/stores/messages';
   import ConversationList from '$lib/components/messages/ConversationList.svelte';
   import MessageThread from '$lib/components/messages/MessageThread.svelte';
+  import InboxMoveBanner from '$lib/components/messages/InboxMoveBanner.svelte';
   import NewMessageModal from '$lib/components/messages/NewMessageModal.svelte';
   import LockIcon from 'phosphor-svelte/lib/Lock';
 
@@ -103,6 +104,7 @@
     </p>
   </div>
 {:else}
+  <InboxMoveBanner />
   <!-- Messages UI -->
   <div
     class="mt-[13px] flex h-[calc(100vh-8rem)] lg:h-[calc(100vh-7rem)] rounded-xl overflow-hidden border"

@@ -33,7 +33,7 @@ const UNREADABLE_RELAY = 'wss://relay.nostr.net';
 export const FALLBACK_DM_RELAYS = ['wss://nos.lol', 'wss://relay.primal.net'];
 
 /** The parts of a relay URL that decide which server it is. */
-function sameRelay(a: string, b: string): boolean {
+export function sameRelay(a: string, b: string): boolean {
   const host = (url: string) =>
     relayKey(url)
       .replace(/^wss?:\/\//, '')
@@ -41,7 +41,7 @@ function sameRelay(a: string, b: string): boolean {
   return host(a) === host(b);
 }
 
-const isClosing = (url: string) => sameRelay(url, CLOSING_INBOX_RELAY);
+export const isClosingInbox = (url: string) => sameRelay(url, CLOSING_INBOX_RELAY);
 
 function unique(urls: string[]): string[] {
   const seen = new Set<string>();
@@ -62,17 +62,17 @@ export async function chooseDmRelays(
   readRelays: () => Promise<string[]>,
   now = Date.now()
 ): Promise<string[]> {
-  if (!inbox.some(isClosing)) {
+  if (!inbox.some(isClosingInbox)) {
     if (inbox.length > 0) return inbox;
     const regular = await readRelays();
     return regular.length > 0 ? regular : [...FALLBACK_DM_RELAYS];
   }
 
-  const others = unique(inbox).filter((url) => !isClosing(url));
+  const others = unique(inbox).filter((url) => !isClosingInbox(url));
   if (others.length > 0) return others;
 
   const regular = unique(await readRelays()).filter(
-    (url) => !isClosing(url) && !sameRelay(url, UNREADABLE_RELAY)
+    (url) => !isClosingInbox(url) && !sameRelay(url, UNREADABLE_RELAY)
   );
   const relays = regular.length > 0 ? regular : [...FALLBACK_DM_RELAYS];
   if (now < CLOSING_INBOX_LAST_SEND) relays.push(CLOSING_INBOX_RELAY);

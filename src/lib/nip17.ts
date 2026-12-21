@@ -14,8 +14,10 @@ import { get } from 'svelte/store';
 import { ndk, userPublickey } from '$lib/nostr';
 import { encrypt, decrypt, getBestEncryptionMethod } from '$lib/encryptionService';
 import { getAuthManager } from '$lib/authManager';
-import { chooseDmRelays } from '$lib/dmRelays';
-import { generateSecretKey, getPublicKey, finalizeEvent, getEventHash, type VerifiedEvent } from 'nostr-tools';
+import { chooseDmRelays, sameRelay } from '$lib/dmRelays';
+import { InboxRelay } from '$lib/inboxClient';
+import { inboxLogin } from '$lib/inboxLogin';
+import { generateSecretKey, getPublicKey, finalizeEvent, getEventHash, verifyEvent, type Event, type VerifiedEvent } from 'nostr-tools';
 import * as nip44 from 'nostr-tools/nip44';
 import type NDK from '@nostr-dev-kit/ndk';
 import { NDKEvent, NDKRelaySet } from '@nostr-dev-kit/ndk';
@@ -113,7 +115,10 @@ async function getDMRelays(ndkInstance: NDK, pubkey: string): Promise<string[]> 
 		});
 		if (events.size === 0) return [];
 
-		const event = Array.from(events)[0];
+		// Relays can disagree about the list, so take the newest answer.
+		const event = Array.from(events).reduce((a, b) =>
+			(b.created_at ?? 0) > (a.created_at ?? 0) ? b : a
+		);
 		return event.tags.filter((t) => t[0] === 'relay' && t[1]).map((t) => t[1]);
 	} catch (e) {
 		console.error('[NIP-17] Error fetching DM relays for', pubkey, e);
@@ -320,12 +325,23 @@ export async function sendDirectMessage(
  * Unwrap a received kind 1059 gift wrap event.
  * Decrypts gift wrap → seal → rumor, with impersonation check.
  */
-export async function unwrapGiftWrap(event: NDKEvent): Promise<DecryptedMessage | null> {
+export function unwrapGiftWrap(event: NDKEvent): Promise<DecryptedMessage | null> {
 	// Check unwrap cache first — avoids 2 decrypt calls per cached hit
 	if (unwrapCache.has(event.id)) {
-		return unwrapCache.get(event.id) ?? null;
+		return Promise.resolve(unwrapCache.get(event.id) ?? null);
 	}
+	// The same event can arrive from another relay while this one is being opened.
+	let opening = unwrapping.get(event.id);
+	if (!opening) {
+		opening = openGiftWrap(event).finally(() => unwrapping.delete(event.id));
+		unwrapping.set(event.id, opening);
+	}
+	return opening;
+}
 
+const unwrapping = new Map<string, Promise<DecryptedMessage | null>>();
+
+async function openGiftWrap(event: NDKEvent): Promise<DecryptedMessage | null> {
 	try {
 		// Step 1: Decrypt the gift wrap to get the seal
 		const sealJSON = await decrypt(event.pubkey, event.content, 'nip44');
@@ -403,6 +419,77 @@ export function subscribeToGiftWraps(
 	return {
 		stop: () => {
 			sub.stop();
+			seenIds.clear();
+		}
+	};
+}
+
+/** More inbox relays than this is almost certainly a mistake in the list. */
+const MAX_INBOX_RELAYS = 5;
+/** Older ones than this many per relay aren't loaded. */
+const INBOX_HISTORY = 500;
+
+/**
+ * Stored and new gift wraps from the relays in the user's own inbox list (kind
+ * 10050), logging in where a relay asks. The subscription above covers only the
+ * app's relays, which usually don't include those.
+ */
+export function watchOwnInboxes(
+	ndkInstance: NDK,
+	userPubkey: string,
+	onMessage: (message: DecryptedMessage) => void
+): { stop: () => void; add: (url: string) => void } {
+	const relays: InboxRelay[] = [];
+	let stopped = false;
+	const seenIds = new Set<string>();
+
+	// Opened one at a time, and the rest are dropped on stop: each takes two signer
+	// calls, and everything else that needs decrypting waits in the same line.
+	const waiting: Event[] = [];
+	let opening = false;
+	async function openWaiting() {
+		if (opening) return;
+		opening = true;
+		while (!stopped && waiting.length > 0) {
+			// The newest first, so a new message doesn't wait behind months of old ones.
+			const next = waiting.reduce((a, b, i) => (b.created_at > waiting[a].created_at ? i : a), 0);
+			const [raw] = waiting.splice(next, 1);
+			if (seenIds.has(raw.id) || !verifyEvent(raw)) continue;
+			seenIds.add(raw.id);
+			const message = await unwrapGiftWrap(new NDKEvent(ndkInstance, raw)).catch(() => null);
+			if (message && !stopped) onMessage(message);
+		}
+		opening = false;
+	}
+
+	function add(url: string) {
+		if (stopped || relays.some((r) => sameRelay(r.url, url))) return;
+		const relay = new InboxRelay(url, inboxLogin(userPubkey));
+		relays.push(relay);
+		relay.watch(
+			{ kinds: [1059], '#p': [userPubkey], limit: INBOX_HISTORY },
+			(raw) => {
+				if (raw.kind !== 1059 || seenIds.has(raw.id)) return;
+				waiting.push(raw);
+				void openWaiting();
+			},
+			(reason) => console.warn(`[NIP-17] ${relay.url} won't show messages:`, reason)
+		);
+	}
+
+	void getDMRelays(ndkInstance, userPubkey).then((urls) => {
+		if (stopped) return;
+		const usable = [...new Set(urls.map((u) => u.trim().replace(/\/+$/, '')))].filter((u) =>
+			/^wss:\/\/./i.test(u)
+		);
+		usable.slice(0, MAX_INBOX_RELAYS).forEach(add);
+	});
+
+	return {
+		add,
+		stop: () => {
+			stopped = true;
+			relays.forEach((relay) => relay.close());
 			seenIds.clear();
 		}
 	};

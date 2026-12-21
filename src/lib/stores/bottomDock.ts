@@ -27,8 +27,16 @@ export function setBottomDockClaim(owner: string, occupied: boolean): void {
 
 /**
  * True while any bar other than `owner` holds a claim. For a bar that
- * gives way to the others instead of stacking with them.
+ * gives way to the others instead of stacking with them. `ignore` names
+ * bars that give way to this one instead.
  */
-export function bottomDockOccupiedByOther(owner: string) {
-  return derived(owners, (set) => [...set].some((name) => name !== owner));
+export function bottomDockOccupiedByOther(owner: string, ignore: readonly string[] = []) {
+  return derived(owners, (set) =>
+    [...set].some((name) => name !== owner && !ignore.includes(name))
+  );
+}
+
+/** True while `owner` holds a claim. */
+export function bottomDockHeldBy(owner: string) {
+  return derived(owners, (set) => set.has(owner));
 }

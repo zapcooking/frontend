@@ -30,6 +30,7 @@
   import VaultUnlockOutcomeDialog from '../components/VaultUnlockOutcomeDialog.svelte';
   import CookPlusPromoBar from '../components/CookPlusPromoBar.svelte';
   import AppBanner from '../components/AppBanner.svelte';
+  import InboxNotice from '../components/InboxNotice.svelte';
   import { loginOverlayOpen } from '$lib/stores/loginOverlay';
   import { syncSignedIn } from '$lib/auth/requireAuth';
   import { bottomDockOccupied } from '$lib/stores/bottomDock';
@@ -43,6 +44,7 @@
     shouldSignInPastUnconfirmedVault
   } from '$lib/auth/lockedVault';
   import { stopMessageSubscription, clearMessages } from '$lib/stores/messages';
+  import { resetInboxMove } from '$lib/inboxMove';
   import { clearDecryptCache } from '$lib/encryptionService';
   import { clearUnwrapCache } from '$lib/nip17';
   import { stopGroupSubscription, clearGroups } from '$lib/stores/groups';
@@ -542,6 +544,7 @@
           }
           stopMessageSubscription();
           clearMessages();
+          resetInboxMove();
           clearDecryptCache();
           clearUnwrapCache();
           stopGroupSubscription();
@@ -890,6 +893,7 @@
         {/if}
         <CookPlusPromoBar membershipEnabled={data.membershipEnabled === 'true'} />
         <AppBanner enabled={data.appBannerEnabled === 'true'} />
+        <InboxNotice />
       {/if}
       <SignOutWarning />
       <ToastContainer />
