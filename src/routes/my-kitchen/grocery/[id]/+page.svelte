@@ -10,7 +10,6 @@
     groceryStore, 
     getGroceryList, 
     getGroceryItemsByCategory,
-    grocerySaving,
     groceryLoadFailed,
     groceryInitialized
   } from '$lib/stores/groceryStore';
@@ -26,7 +25,6 @@
   import CheckIcon from 'phosphor-svelte/lib/Check';
   import XIcon from 'phosphor-svelte/lib/X';
   import PencilSimpleIcon from 'phosphor-svelte/lib/PencilSimple';
-  import CircleNotchIcon from 'phosphor-svelte/lib/CircleNotch';
   import PanLoader from '../../../../components/PanLoader.svelte';
   import Modal from '../../../../components/Modal.svelte';
   import Button from '../../../../components/Button.svelte';
@@ -233,14 +231,6 @@
         </a>
 
         <div class="flex items-center gap-2">
-          <!-- Saving indicator -->
-          {#if $grocerySaving}
-            <div class="flex items-center gap-1.5 text-sm text-caption">
-              <CircleNotchIcon size={16} class="animate-spin" />
-              <span>Saving...</span>
-            </div>
-          {/if}
-
           <!-- Delete button -->
           <button
             on:click={() => deleteConfirmOpen = true}

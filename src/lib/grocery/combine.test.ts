@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { GroceryItem, GroceryList } from '$lib/services/groceryService';
-import { baseFor, combineLists, sentList, type SentList } from './combine';
+import { baseFor, combineLists, onlyChangesSince, sentList, type SentList } from './combine';
 
 const address = (name: string) => `30023:p:${name}`;
 const share = (recipe: string, quantity: string, meal = 'mon:dinner') => ({
@@ -530,5 +530,60 @@ describe('what the newer version was built on', () => {
       title: 'Party',
       items: [typed('Oil'), typed('Milk')]
     });
+  });
+});
+
+describe('onlyChangesSince: what was deleted in another tab is taken off again', () => {
+  const base = list([typed('Milk'), typed('Rice'), fromRecipes('o', [share('Soup', '1')])], {
+    recipeLinks: [address('Soup')]
+  });
+
+  it('nothing changed since: the list as relays have it', () => {
+    const was = list(
+      [
+        typed('Rice', { quantity: '5' }),
+        fromRecipes('o', [share('Soup', '1'), share('Stew', '2', 'tue:dinner')]),
+        typed('Tea')
+      ],
+      { title: 'Feast', notes: 'busy', recipeLinks: [address('Soup'), address('Stew')] }
+    );
+    expect(onlyChangesSince(was, was, base)).toEqual({ list: base, changed: false });
+    // Worked out again since, by a save that found something newer.
+    const stats = { totalIngredients: 3, pantryCoveredCount: 0, addedCount: 3 };
+    expect(onlyChangesSince(was, { ...was, stats }, base).changed).toBe(false);
+  });
+
+  it('keeps every change made since, and only those', () => {
+    const was = list([
+      typed('Milk', { checked: true }),
+      typed('Rice', { quantity: '5' }),
+      typed('Tea')
+    ]);
+    const mine = list([typed('Milk', { checked: true }), typed('Oil')], { notes: 'late' });
+    const { list: left, changed } = onlyChangesSince(was, mine, base);
+    // Rice was changed by what was deleted, and taken off since. The onions weren't touched since.
+    expect(short(left)).toEqual(['Milk 1', 'Onions 1', 'Oil 1']);
+    expect([left.notes, left.title, changed]).toEqual(['late', 'Party', true]);
+  });
+
+  it('only a removal since is a change', () => {
+    const was = list([...base.items, typed('Tea')], { recipeLinks: base.recipeLinks });
+    const mine = list(was.items.slice(1), { recipeLinks: base.recipeLinks });
+    const { list: left, changed } = onlyChangesSince(was, mine, base);
+    expect(short(left)).toEqual(['Rice 1', 'Onions 1']);
+    expect(changed).toBe(true);
+  });
+
+  it('a list no relay has: only what was added since is left', () => {
+    const was = list([typed('Tea')], { sourceWeekId: '2026-W51', notes: 'secret' });
+    expect(onlyChangesSince(was, was, undefined).changed).toBe(false);
+    const mine = { ...was, items: [typed('Tea'), typed('Oil')] };
+    const { list: left, changed } = onlyChangesSince(was, mine, undefined);
+    expect(short(left)).toEqual(['Oil 1']);
+    expect([left.id, left.title, left.sourceWeekId, left.notes, changed]).toEqual([
+      ...['l', 'Party', '2026-W51'],
+      undefined,
+      true
+    ]);
   });
 });

@@ -15,6 +15,7 @@
   import TrashIcon from 'phosphor-svelte/lib/Trash';
   import PanLoader from '../../../components/PanLoader.svelte';
   import GroceryListCard from '../../../components/grocery/GroceryListCard.svelte';
+  import { watchNotice } from '../../../components/saveNotice';
   import { askAgain, type AskAgain } from '$lib/askAgain';
   import { unsavedText } from '$lib/grocery/saveCopy';
   import type { DeleteResult } from '$lib/grocery/deleteStopped';
@@ -251,6 +252,7 @@
   {#if unsaved.length}
     <div
       role="alert"
+      use:watchNotice
       class="flex items-center gap-3 px-4 py-3 rounded-xl bg-red-500/10 border border-red-500/30"
     >
       <p class="text-sm" style="color: var(--color-text-primary)">{unsavedText(unsaved)}</p>

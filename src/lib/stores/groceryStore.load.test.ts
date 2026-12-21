@@ -1653,8 +1653,9 @@ describe('saving looks for a newer version first', () => {
       expect(warns()).toBe(false);
       tickMilk();
       expect(warns()).toBe(true);
-      await groceryStore.saveNow();
-      expect(warns()).toBe(false);
+      // Asking also starts the save.
+      await vi.waitFor(() => expect(saves(relay)).toHaveLength(1));
+      await vi.waitFor(() => expect(warns()).toBe(false));
       // Nor once the list with the unsaved change is gone.
       relay.events = [deletion(Math.floor(Date.now() / 1000) + 600)];
       tickMilk();

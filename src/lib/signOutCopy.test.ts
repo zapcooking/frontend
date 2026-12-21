@@ -1,11 +1,22 @@
 import { expect, it } from 'vitest';
-import { forgetText, saveButton, signOutButton, signOutText, type SignOutState } from './signOutCopy';
+import {
+  forgetText,
+  saveButton,
+  signOutButton,
+  signOutText,
+  type SignOutState
+} from './signOutCopy';
 
-const state = (step: SignOutState['step'], posts = 0, unopened = false): SignOutState => ({
+const state = (
+  step: SignOutState['step'],
+  posts = 0,
+  unopened = false,
+  unsaved: SignOutState['unsaved'] = ['planner']
+): SignOutState => ({
   step,
   posts,
   unopened,
-  unsaved: step === 'ask' || step === 'failed' ? ['planner'] : []
+  unsaved: step === 'ask' || step === 'failed' ? unsaved : []
 });
 const all = (s: SignOutState) => [signOutText(s), saveButton(s), signOutButton(s)];
 
@@ -29,6 +40,18 @@ it('meal changes, with and without posts', () => {
     'Delete and sign out'
   ]);
   expect(signOutText(state('ask', 1))).toMatch(/^You have 1 unsent item, and some/);
+});
+
+it('names only what is unsaved', () => {
+  expect(signOutText(state('ask', 0, false, ['grocery']))).toBe(
+    "Some changes to your grocery lists aren't saved yet. Signing out now deletes them from this device."
+  );
+  expect(signOutText(state('ask', 2, false, ['planner', 'grocery']))).toBe(
+    "You have 2 unsent items, and some changes to your meal plan and grocery lists aren't saved yet. Signing out now deletes all of these from this device."
+  );
+  expect(signOutText(state('failed', 0, false, ['planner', 'grocery']))).toBe(
+    "Some changes to your meal plan and grocery lists still aren't saved. Try again, or stay signed in and open My Kitchen to see why. Signing out now deletes them from this device."
+  );
 });
 
 it('says only "Save changes" when saving cannot end in signing out', () => {
@@ -65,8 +88,11 @@ it('forgetting a login: adds only what it would delete', () => {
     "Some changes to your meal plan aren't saved yet. Forgetting this login deletes them from this device. To save them, cancel and sign in first.";
   const unopened =
     "Some unsaved changes on this device couldn't be opened. Forgetting this login deletes them.";
-  expect(forgetText({ unsaved: false, unopened: 0 })).toEqual([]);
-  expect(forgetText({ unsaved: true, unopened: 0 })).toEqual([unsaved]);
-  expect(forgetText({ unsaved: false, unopened: 2 })).toEqual([unopened]);
-  expect(forgetText({ unsaved: true, unopened: 1 })).toEqual([unsaved, unopened]);
+  expect(forgetText({ unsaved: [], unopened: 0 })).toEqual([]);
+  expect(forgetText({ unsaved: ['planner'], unopened: 0 })).toEqual([unsaved]);
+  expect(forgetText({ unsaved: [], unopened: 2 })).toEqual([unopened]);
+  expect(forgetText({ unsaved: ['planner'], unopened: 1 })).toEqual([unsaved, unopened]);
+  expect(forgetText({ unsaved: ['planner', 'grocery'], unopened: 0 })).toEqual([
+    "Some changes to your meal plan and grocery lists aren't saved yet. Forgetting this login deletes them from this device. To save them, cancel and sign in first."
+  ]);
 });

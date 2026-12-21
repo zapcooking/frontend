@@ -6,7 +6,7 @@
    * its own back affordance).
    */
   import SectionNav from '../../components/SectionNav.svelte';
-  import PlannerSaveStatus from '../../components/planner/PlannerSaveStatus.svelte';
+  import KitchenSaveStatus from '../../components/KitchenSaveStatus.svelte';
   import BookOpenIcon from 'phosphor-svelte/lib/BookOpen';
   import ShoppingCartIcon from 'phosphor-svelte/lib/ShoppingCart';
   import CalendarBlankIcon from 'phosphor-svelte/lib/CalendarBlank';
@@ -20,11 +20,15 @@
   import { kitchenEditorOf, kitchenPagesFlag } from '$lib/stores/kitchenPages';
   import { browser } from '$app/environment';
   import { userPublickey } from '$lib/nostr';
+  import { groceryStore } from '$lib/stores/groceryStore';
   import { plannerStore } from '$lib/stores/plannerStore';
   import StorefrontIcon from 'phosphor-svelte/lib/Storefront';
 
   // Changes an earlier visit couldn't send are put back and sent from any section.
-  $: if (browser && $userPublickey) void plannerStore.putBackKept();
+  $: if (browser && $userPublickey) {
+    void plannerStore.putBackKept();
+    void groceryStore.putBackKept();
+  }
 
   const baseSections = [
     {
@@ -109,4 +113,4 @@
   <SectionNav items={sections} />
   <slot />
 </div>
-<PlannerSaveStatus />
+<KitchenSaveStatus />

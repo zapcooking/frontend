@@ -378,3 +378,37 @@ export function baseFor(
     }
   );
 }
+
+/** A list with nothing on it: what a new one, that no relay has, was changed from. */
+const emptied = (list: GroceryList): GroceryList => ({
+  id: list.id,
+  title: list.title,
+  items: [],
+  recipeLinks: [],
+  sourceWeekId: list.sourceWeekId,
+  createdAt: list.createdAt,
+  updatedAt: list.updatedAt
+});
+
+/**
+ * `mine`, with only the changes made to it since `was`, put on `base` instead.
+ * Without a `base` they go on an empty list of the same name.
+ */
+export function onlyChangesSince(
+  was: GroceryList,
+  mine: GroceryList,
+  base: GroceryList | undefined
+): { list: GroceryList; changed: boolean } {
+  const start = base ?? emptied(was);
+  const [before, here] = [was, mine].map((list) => new Set(list.items.map((i) => i.id)));
+  // Taken off since, whatever `was` had changed about it.
+  const items = start.items.filter((i) => here.has(i.id) || !before.has(i.id));
+  const removed = items.length < start.items.length;
+  const { list, changed } = combineLists(
+    was,
+    // Worked out again from the items, so never a change by itself.
+    { ...mine, stats: was.stats },
+    removed ? { ...start, items } : start
+  );
+  return { list, changed: changed || removed };
+}
