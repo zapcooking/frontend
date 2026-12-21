@@ -13,6 +13,7 @@
   import { isDiscoveryExcluded } from '$lib/discovery/exclusion';
   import { arrangeFeed } from '$lib/discovery/authorCap';
   import { RECIPE_FEED_CAP_WINDOW } from '$lib/discovery/config';
+  import { fetchRecipePage, RECIPE_PAGE_OPTIONS } from '$lib/recipePages';
 
   function isDisplayableRecipe(event: NDKEvent): boolean {
     // Accounts held out of discovery ($lib/discovery/config) never enter the
@@ -199,7 +200,8 @@
   const OPENING_FILL_MAX_PAGES = 8;
   let firstPageSettled = false;
   let openingFillPages = 0;
-  // Latched: once the first block is given up on, held recipes stay released.
+  // Latched: once the first block is given up on, or relays stop answering,
+  // held recipes stay released.
   let openingGaveUp = false;
   let heldCount = 0;
   let shownCount = 0;
@@ -312,10 +314,10 @@
       events = [];
       loaded = false;
 
-      // Reduced limit from 256 to 100 for faster EOSE; closeOnEose prevents
-      // leaking an open subscription after the initial page finishes.
+      // Reduced limit from 256 to 100 for faster EOSE. RECIPE_PAGE_OPTIONS
+      // closes the subscription after it, and leaves out what NDK saved.
       let filter: NDKFilter = { limit: 100, kinds: [30023], '#t': RECIPE_TAGS };
-      subscription = $ndk.subscribe(filter, { closeOnEose: true });
+      subscription = $ndk.subscribe(filter, RECIPE_PAGE_OPTIONS);
 
       const fetchedEvents: NDKEvent[] = [];
       const seenIds = new Set<string>();
@@ -407,7 +409,8 @@
    * Single-flight (loadingMore guards re-entry), relay-generation +
    * paginationGeneration guards drop stale results from prior sessions
    * or relay swaps. EOSE with zero new events flips `exhausted` so the
-   * sentinel stops firing.
+   * sentinel stops firing. Relays that don't answer in time leave it alone:
+   * the next scroll asks again.
    */
   async function loadMoreRecipes(fillingOpening = false) {
     if (!$ndk || loadingMore || exhausted) return;
@@ -428,9 +431,6 @@
     const stale = () =>
       getCurrentRelayGeneration() !== startGeneration || localGen !== paginationGeneration;
 
-    let sub: NDKSubscription | null = null;
-    let safetyTimeout: ReturnType<typeof setTimeout> | null = null;
-
     try {
       const seen = new Set(events.map((e) => e.id));
       // A page can come back with recipes but none to show. That is not the
@@ -443,13 +443,10 @@
           limit: FOLLOWUP_PAGE_SIZE,
           until
         };
-        // closeOnEose so this subscription self-cleans after EOSE — we
-        // don't need a long-lived sub for a one-off pagination fetch.
-        sub = $ndk.subscribe(filter, { closeOnEose: true });
         const newEvents: NDKEvent[] = [];
         let received = 0;
 
-        sub.on('event', (event: NDKEvent) => {
+        const answered = await fetchRecipePage($ndk, filter, (event) => {
           if (stale()) return;
           if (seen.has(event.id)) return;
           seen.add(event.id);
@@ -460,30 +457,18 @@
           }
         });
 
-        await new Promise<void>((resolve) => {
-          const finish = () => {
-            if (safetyTimeout) {
-              clearTimeout(safetyTimeout);
-              safetyTimeout = null;
-            }
-            resolve();
-          };
-          sub!.on('eose', finish);
-          // Safety: some relay sets never EOSE for a small window of
-          // time. Cap the wait so the spinner can't spin forever.
-          safetyTimeout = setTimeout(finish, 8000);
-        });
-        try {
-          sub.stop();
-        } catch {
-          // Already stopped from closeOnEose — ignore.
-        }
-
         if (stale()) return;
 
         if (received === 0) {
-          exhausted = true;
-          console.log('[Recipes] pagination exhausted — no older recipes returned');
+          if (answered) {
+            exhausted = true;
+            console.log('[Recipes] pagination exhausted — no older recipes returned');
+          } else {
+            // Not the end of the catalog, so the sentinel stays. Show what's
+            // held: otherwise it stays hidden, and the page keeps asking.
+            openingGaveUp = true;
+            console.warn('[Recipes] pagination: no answer from relays, will ask again on scroll');
+          }
           break;
         }
         if (newEvents.length > 0) {
@@ -504,12 +489,6 @@
       // (Further down, the next scroll simply tries again.)
       if (fillingOpening && localGen === paginationGeneration) openingGaveUp = true;
     } finally {
-      try {
-        sub?.stop();
-      } catch {
-        // Already stopped from closeOnEose — ignore.
-      }
-      if (safetyTimeout) clearTimeout(safetyTimeout);
       // The first block still isn't full after OPENING_FILL_MAX_PAGES:
       // release what's held rather than keep the feed short.
       if (
