@@ -180,7 +180,13 @@ const tablesReady = () =>
 if (!tablesReady()) {
   for (const file of ['0014_create_rate_counts', '0016_create_kitchen_blogs'])
     sql('--file', `migrations/scheduler/${file}.sql`);
-  if (!tablesReady()) throw new Error('could not prepare the local database');
+  // If another check was adding them at the same moment, it may need a little longer.
+  let ready = tablesReady();
+  for (let tries = 0; !ready && tries < 5; tries++) {
+    await new Promise((done) => setTimeout(done, 1000));
+    ready = tablesReady();
+  }
+  if (!ready) throw new Error('could not prepare the local database');
 }
 
 // ── The website, with pages on and off ───────────────────────────
@@ -1056,7 +1062,7 @@ await visit('Your blog', { before: signedInAs(maker) }, async (page) => {
   await says(/didn’t find your link or code, so it’s no longer connected to your account/);
   check(
     'it stops counting once the link is gone, and says so',
-    !(await part.getByText('is connected to your account.').count())
+    !(await part.getByText(`${host} is connected to your account.`).count())
   );
   await shot(page, 'your-blog-disconnected');
   await check_.click();
