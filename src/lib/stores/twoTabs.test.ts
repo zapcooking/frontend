@@ -205,7 +205,7 @@ afterEach(async () => {
 });
 const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
-describe.each(Object.keys(KINDS) as (keyof typeof KINDS)[])('two tabs and %s', (name) => {
+function twoTabs(name: keyof typeof KINDS) {
   const kind = KINDS[name];
   /** Dated so that it's the same version for both tabs. */
   const event = (at: number, items: string[]): StoredEvent =>
@@ -256,13 +256,15 @@ describe.each(Object.keys(KINDS) as (keyof typeof KINDS)[])('two tabs and %s', (
   /** Relays have it, and don't return it yet. */
   function hide(relay: TestRelay, hidden: (e: StoredEvent) => boolean) {
     const handle = relay.handle.bind(relay);
-    vi.spyOn(relay, 'handle').mockImplementation((socket, message) => {
-      if (message[0] !== 'REQ') return handle(socket, message);
-      const all = relay.events;
-      relay.events = all.filter((e) => !hidden(e));
-      handle(socket, message);
-      relay.events = all;
-    });
+    vi.spyOn(relay, 'handle').mockImplementation(
+      (...[socket, message]: Parameters<typeof handle>) => {
+        if (message[0] !== 'REQ') return handle(socket, message);
+        const all = relay.events;
+        relay.events = all.filter((e) => !hidden(e));
+        handle(socket, message);
+        relay.events = all;
+      }
+    );
   }
   const isHeld = () => storage.isHeld(`zapcooking-saves:${A}:${kind.dTag}`);
 
@@ -319,7 +321,7 @@ describe.each(Object.keys(KINDS) as (keyof typeof KINDS)[])('two tabs and %s', (
     const relay = start();
     const [one, two] = [await newTab(), await newTab()];
     let asked = false;
-    h.onAsk = async (text) => {
+    h.onAsk = async (text: string) => {
       if (!text.includes('Tea')) return;
       asked = true;
       await new Promise(() => {});
@@ -338,7 +340,7 @@ describe.each(Object.keys(KINDS) as (keyof typeof KINDS)[])('two tabs and %s', (
     const [one, two, three] = [await newTab(), await newTab(), await newTab()];
     let unlocking = false;
     // The second tab signs before the first one's save is there, so its turn finds that.
-    h.onAsk = async (text) => {
+    h.onAsk = async (text: string) => {
       if (!text.includes('Oil')) return;
       one.add('Tea');
       await one.save();
@@ -459,4 +461,8 @@ describe.each(Object.keys(KINDS) as (keyof typeof KINDS)[])('two tabs and %s', (
       expect(held(relay)).toEqual(['Milk', 'Oil', 'Tea']);
     });
   }
-});
+}
+
+for (const name of Object.keys(KINDS) as (keyof typeof KINDS)[]) {
+  describe(`two tabs and ${name}`, () => twoTabs(name));
+}
