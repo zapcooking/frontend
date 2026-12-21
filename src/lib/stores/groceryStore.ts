@@ -599,10 +599,16 @@ function createGroceryStore() {
         known: held.get(id) ?? 0,
         keptAfter: keptAfter.get(id) ?? 0
       };
-      return checkBeforeSave(id, versions, silentRelays, again).catch((error): ListCheck => {
-        console.error('[GroceryStore] Failed to check for a newer list:', error);
-        return { status: 'unavailable' };
-      });
+      const found = await checkBeforeSave(id, versions, silentRelays, again).catch(
+        (error): ListCheck => {
+          console.error('[GroceryStore] Failed to check for a newer list:', error);
+          return { status: 'unavailable' };
+        }
+      );
+      // Dinner changes put one on screen meanwhile: what was found may be older than that,
+      // and the signer would be asked twice.
+      const replaced = startedIn === generation && shown.has(id) && shown.get(id) !== versions.have;
+      return replaced && found.status !== 'unavailable' ? check() : found;
     }
 
     let newest: ListCheck | null = null;
@@ -640,7 +646,9 @@ function createGroceryStore() {
         // A signer can take minutes, and one may have been saved somewhere else since.
         const second = await check();
         if (!stillHere()) return;
-        if (second.status !== 'same' || (held.get(id) ?? 0) > version.at) {
+        // Dinner changes may have put one on screen too: what was signed is without it.
+        const replaced = (shown.get(id) ?? NO_VERSION) !== version;
+        if (second.status !== 'same' || replaced || (held.get(id) ?? 0) > version.at) {
           // Drop what was signed and start from the newer one, but only once.
           if (second.status === 'newer' && ++changedMeanwhile === 2) {
             return void notSaved(id, 'changed');
@@ -1617,13 +1625,16 @@ function createGroceryStore() {
     /** Date (seconds) of the newest version of this list seen here, or 0. */
     knownVersion: (listId: string): number => tracker.version(listId),
 
-    /** Show a version already on relays, without saving anything. */
+    /** Show a version already on relays, without saving anything. Not one older than what's here. */
     adopt(list: GroceryList, createdAt: number): void {
+      if (listOf(list.id) && (shown.get(list.id)?.at ?? 0) > createdAt) return;
       tracker.adopted(list.id);
       tracker.sawVersion(list.id, createdAt);
       // Edited since that version was read: the edit goes on top, and is saved as usual.
       if (tracker.isDirty(list.id) && listOf(list.id)) {
         takeNewest(list.id, { status: 'newer', list, version: { at: createdAt, id: '' } });
+        // A save under way is without this version, so there's more to save after it.
+        if (saving.has(list.id)) tracker.edited(list.id);
         return unsavedChanged();
       }
       shown.set(list.id, { at: createdAt, id: '' });

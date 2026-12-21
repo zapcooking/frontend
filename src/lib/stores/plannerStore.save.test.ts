@@ -1417,6 +1417,8 @@ describe('changes kept in this browser (#1171)', () => {
           const relay = await deletedSoup('in with a new key');
           relay.refuses = false;
           plannerStore.clearSlot(WEEK, 'tue', 'dinner');
+          // Noticed at the latest by the save, 2 seconds after the edit.
+          await vi.waitFor(() => expect(plannerStore.hasUnsavedEdit(WEEK)).toBe(false), 4000);
           await settled();
           await vi.waitFor(() => expect(shown()).toEqual({ mon: 'Cod' }));
           expect(relay.events).toHaveLength(1);
