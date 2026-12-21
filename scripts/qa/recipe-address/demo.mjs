@@ -268,8 +268,8 @@ const ORIGIN = [
   ['r', 'https://made-up.blog/plum-cake/'],
   ['published_at', '1425463200']
 ];
-const imported = (who) => {
-  const { kind, created_at, tags, content } = published(who, 'plum', 'Plum Cake', 'plum');
+const imported = (who, d = 'plum', title = 'Plum Cake') => {
+  const { kind, created_at, tags, content } = published(who, d, title, d);
   return finalizeEvent({ kind, created_at, tags: [...tags, ...ORIGIN], content }, who.secret);
 };
 const origin = (e) => e.tags.filter(([name]) => name === 'r' || name === 'published_at');
@@ -538,6 +538,33 @@ const steps = [
       equal(origin(d.recipes[0]), ORIGIN, 'where it came from');
     }
   ]),
+  ...['Edit Recipe', 'Edit Recipe, after a reload,'].map((how) => [
+    `two published recipes from the same link: ${how} still saves one of them`,
+    [imported(alice), imported(alice, 'plum-2', 'Second Cake')],
+    async (d) => {
+      await edit(d, d.recipes[0]);
+      await titleBox(d).fill('New Cake');
+      if (how !== 'Edit Recipe') {
+        await until(async () => (await drafts(d))[0]?.title === 'New Cake', 'the draft saving');
+        await d.page.reload();
+        await titled(d, 'New Cake');
+      }
+      await publish(d);
+      await done(d);
+      equal(titles(d), ['New Cake', 'Second Cake'], 'recipes');
+    }
+  ]),
+  [
+    'a new recipe from a link that was published before is stopped, and the draft stays',
+    [imported(alice)],
+    async (d) => {
+      await openDraft(d, draft('draft_1', 'Plum Cake Again', { sourceUrl: ORIGIN[0][1] }));
+      await publish(d);
+      await d.page.getByText('You have already published a recipe from this link').waitFor();
+      equal(titles(d), ['Plum Cake'], 'recipes');
+      equal((await drafts(d)).length, 1, 'drafts');
+    }
+  ],
   [
     "forking another cook's imported recipe: the copy has its own date and no original link",
     [imported(bob)],
