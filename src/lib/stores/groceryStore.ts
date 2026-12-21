@@ -678,8 +678,11 @@ function createGroceryStore() {
       if (startedIn !== generation) return;
       changedMeanwhile = 0;
       done();
-      shown.set(id, now);
-      bases.set(id, list);
+      // Not over a newer one that Dinner changes put on screen meanwhile.
+      if (!isNewerVersion(shown.get(id) ?? NO_VERSION, now)) {
+        shown.set(id, now);
+        bases.set(id, list);
+      }
       unconfirmed.delete(id);
       signed.delete(id);
       tracker.sawVersion(id, now.at);

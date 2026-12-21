@@ -123,7 +123,9 @@ const add = (name: string, id = 'shop', store: Store = groceryStore) =>
 const itemId = (name: string, id = 'shop') =>
   listIn(groceryStore, id)!.items.find((i) => i.name === name)!.id;
 const retry = (store: Store = groceryStore, id = 'shop') => store.retrySave(id, askAgain());
-const later = () => Math.floor(Date.now() / 1000) + 100;
+/** Later than every date before it: the service dates a save after all it has seen, also in earlier tests. */
+let ahead = 0;
+const later = () => Math.floor(Date.now() / 1000) + (ahead += 3600);
 const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 const storage = fakeKeptStorage();
@@ -725,6 +727,7 @@ describe('Dinner changes saves the list while it has an edit', () => {
       relay.quiet = false;
       // The relay still has to answer about the edit.
       dinner(relay, ['Milk', 'Rice', 'Cod'], at());
+      expect(relay.events[2].created_at > relay.events[1].created_at).toBe(which === 'newer');
       expect(shown()).toEqual(['Milk', 'Rice', 'Cod', 'Tea']);
       expect(unsavedEdit()).toBe(true);
       for (const socket of relay.sockets) socket.reply(['OK', relay.events[1].id, true, '']);
