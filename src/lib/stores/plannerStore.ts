@@ -41,10 +41,12 @@ import {
   publishMealPlan,
   signMealPlan,
   type MealPlanFetchResult,
+  type FoundPlan,
   type PlanCheck,
   type WeekTap
 } from '$lib/services/plannerService';
 import { signerAsks } from '$lib/services/pantryService';
+import { inTurn, tellTabs } from '$lib/services/saveTurn';
 import { createSilentRelays } from '$lib/services/silentRelays';
 import {
   createEmptyMealPlan,
@@ -54,7 +56,13 @@ import {
   type MealSlot,
   type MealSlotKey
 } from '$lib/mealplan/schema';
-import { currentWeekId, isValidWeekId, nextWeekId, prevWeekId } from '$lib/mealplan/week';
+import {
+  currentWeekId,
+  dTagForWeek,
+  isValidWeekId,
+  nextWeekId,
+  prevWeekId
+} from '$lib/mealplan/week';
 import { notifyMealPlanMutated } from '$lib/grocery/hooks';
 import { combinePlans } from '$lib/mealplan/combine';
 import { parseKeptWeek, type KeptWeek } from '$lib/mealplan/keptWeek';
@@ -525,14 +533,15 @@ function createPlannerStore() {
 
     /** Changes when Dinner changes puts a week in place, also one the cook has to choose about. */
     const inPlace = () => choices.get(weekId) ?? shown.get(weekId);
-    const check = async (): Promise<PlanCheck> => {
+    /** `asked`: it's this tab's turn, so what's found is unlocked after that. */
+    const look = async (asked?: Promise<void>): Promise<PlanCheck | FoundPlan> => {
       const before = inPlace();
       const versions = {
         have: shown.get(weekId) ?? NO_VERSION,
         known: held.get(weekId) ?? 0,
         seenDeletion: deletions.get(weekId) ?? 0
       };
-      const found = await checkMealPlan(weekId, versions, silentRelays, again).catch(
+      const found = await checkMealPlan(weekId, versions, silentRelays, again, asked).catch(
         (error): PlanCheck => {
           console.error('[PlannerStore] Failed to check for a newer week:', error);
           return { status: 'unavailable' };
@@ -541,10 +550,12 @@ function createPlannerStore() {
       // What was found may be older than one put in place meanwhile, and the signer would be
       // asked twice.
       const replaced = startedIn === generation && inPlace() !== before;
-      return replaced && found.status !== 'unavailable' ? check() : found;
+      return replaced && found.status !== 'unavailable' ? look(asked) : found;
     };
+    const open = async (found: PlanCheck | FoundPlan) =>
+      found.status === 'found' ? found.open() : found;
 
-    let newest = await check();
+    let newest = await open(await look());
     for (let changedMeanwhile = 0; ;) {
       if (await deletedElsewhere()) return;
       if (startedIn !== generation || !takeNewest(weekId, newest)) return;
@@ -575,34 +586,43 @@ function createPlannerStore() {
         signed.set(weekId, save);
         keepUnsaved();
         if (get(notices)[weekId]?.signingAgain) setNotice(weekId, null);
+      }
 
-        // A signer can take minutes, and one may have been saved somewhere else since.
-        newest = await check();
-        if (startedIn !== generation) return;
+      const { event } = save;
+      const version = { at: event.created_at ?? 0, id: event.id };
+      const result = await inTurn(pubkey, dTagForWeek(weekId), async (asked) => {
+        // A signer can take minutes, and so can a turn: one may have been saved
+        // somewhere else since.
+        const found = await look(asked);
+        if (startedIn !== generation) return 'stopped';
         // What was signed is without one put in place since.
-        if (newest.status !== 'same' || inPlace() !== before) {
-          // Drop what was signed and start from the newer one, but only once.
-          if (newest.status === 'newer' && ++changedMeanwhile === 2) {
-            return void notSaved(weekId, 'changed');
-          }
-          if (newest.status === 'newer' && signerAsks()) setNotice(weekId, { signingAgain: true });
-          continue;
-        }
-      }
+        if (found.status !== 'same' || inPlace() !== before) return found;
 
-      if ((await deletedElsewhere()) || startedIn !== generation) return;
-      const version = { at: save.event.created_at ?? 0, id: save.event.id };
-      const earlier = (sent.get(weekId) ?? []).filter((s) => s.version.id !== version.id);
-      sent.set(weekId, [...earlier, { version, plan }]);
-      keepUnsaved();
-      try {
-        await publishMealPlan(save.event, pubkey);
-      } catch (error) {
-        console.error('[PlannerStore] Failed to publish week:', error);
-        if (startedIn === generation) notSaved(weekId, 'unconfirmed');
-        return;
+        if ((await deletedElsewhere()) || startedIn !== generation) return 'stopped';
+        const earlier = (sent.get(weekId) ?? []).filter((s) => s.version.id !== version.id);
+        sent.set(weekId, [...earlier, { version, plan }]);
+        keepUnsaved();
+        try {
+          await publishMealPlan(event, pubkey);
+        } catch (error) {
+          console.error('[PlannerStore] Failed to publish week:', error);
+          return 'failed';
+        }
+        tellTabs(event);
+        return 'sent';
+      });
+      if (startedIn !== generation || result === 'stopped') return;
+      if (result === 'failed') return void notSaved(weekId, 'unconfirmed');
+      if (result !== 'sent') {
+        newest = await open(result);
+        if (startedIn !== generation) return;
+        // Drop what was signed and start from the newer one, but only once.
+        if (newest.status === 'newer' && ++changedMeanwhile === 2) {
+          return void notSaved(weekId, 'changed');
+        }
+        if (newest.status === 'newer' && signerAsks()) setNotice(weekId, { signingAgain: true });
+        continue;
       }
-      if (startedIn !== generation) return;
       const other = foundMeanwhile.get(weekId);
       foundMeanwhile.delete(weekId);
       // One that's no newer than what this was built on is already in it.
@@ -625,7 +645,7 @@ function createPlannerStore() {
         // One was put in place meanwhile. What was sent is without it, and stays in `sent`.
         signed.delete(weekId);
         tracker.sawVersion(weekId, version.at);
-        newest = await check();
+        newest = await open(await look());
         continue;
       }
       shown.set(weekId, version);

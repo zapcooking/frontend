@@ -52,6 +52,8 @@ async function setUp(size, home, more) {
     writes: 'ok',
     reads: 'ok',
     ms: 20,
+    /** Saves that relays have, and don't return yet. */
+    hides: () => false,
     /** The signer doesn't answer until this is false. */
     holdSigner: false,
     held: [],
@@ -107,15 +109,16 @@ async function setUp(size, home, more) {
         return;
       }
       if (type !== 'REQ' || t.reads === 'silent') return;
+      const held = t.held.filter((e) => !t.hides(e));
       for (const f of filters) {
-        for (const e of t.held) {
+        for (const e of held) {
           if (f.kinds && !f.kinds.includes(e.kind)) continue;
           if (f.authors && !f.authors.includes(e.pubkey)) continue;
           if (f['#d'] && !f['#d'].includes(tag(e, 'd'))) continue;
           if (f['#a'] && !f['#a'].includes(tag(e, 'a'))) continue;
           const newer = (o) =>
             o.kind === e.kind && o.pubkey === e.pubkey && tag(o, 'd') === tag(e, 'd');
-          if (e.kind === 30078 && t.held.some((o) => newer(o) && o.created_at > e.created_at))
+          if (e.kind === 30078 && held.some((o) => newer(o) && o.created_at > e.created_at))
             continue;
           send(['EVENT', id, e]);
         }

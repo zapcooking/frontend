@@ -92,6 +92,9 @@ const setPubkey = (userPublickey as unknown as { set(v: string): void }).set;
 
 const WEEK = '2026-W29';
 const OTHER_WEEK = '2026-W30';
+// So a save doesn't wait half a second for other tabs. Those messages: twoTabs.test.ts.
+Reflect.deleteProperty(globalThis, 'BroadcastChannel');
+
 const T0 = 1_760_000_000;
 const alice = generateSecretKey();
 const bob = generateSecretKey();
@@ -1141,6 +1144,7 @@ describe('changes kept in this browser (#1171)', () => {
   async function comeBack(week = WEEK) {
     await kept();
     plannerStore.clear();
+    storage.stopSaving();
     await plannerStore.goToWeek(week);
   }
   const settled = () =>
@@ -1683,6 +1687,19 @@ describe('changes kept in this browser (#1171)', () => {
         put('tue', 'Soup');
         await kept();
         await plannerStore.saveNow();
+        await nothingSent(relay, 1);
+      });
+
+      it('while relays are checked once more, after signing', async () => {
+        const relay = await start();
+        h.onAsk = async () => void (relay.slow = 200);
+        put('tue', 'Soup');
+        const saving = plannerStore.saveNow();
+        await vi.waitFor(() => expect(h.asks).toBe(1));
+        await kept();
+        await new Promise((r) => setTimeout(r, 50));
+        await remove();
+        await saving;
         await nothingSent(relay, 1);
       });
 

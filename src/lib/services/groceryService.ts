@@ -27,6 +27,7 @@ import type { AskAgain } from '$lib/askAgain';
 import { getOutboxRelays, getInboxRelays } from '$lib/relayListCache';
 import { whenExtensionRestored } from '$lib/extensionRestore';
 import { readOwnRecords } from '$lib/services/ownRecords';
+import { readBeforeSave } from '$lib/services/saveTurn';
 import type { SilentRelays } from '$lib/services/silentRelays';
 import { readCurrent } from '$lib/services/relayRecheck';
 import { CLIENT_TAG_IDENTIFIER } from '$lib/consts';
@@ -148,7 +149,7 @@ export function generateListId(): string {
 /**
  * Convert a list ID to a d-tag value
  */
-function listIdToDTag(listId: string): string {
+export function listIdToDTag(listId: string): string {
   return `${GROCERY_D_TAG_PREFIX}${listId}`;
 }
 
@@ -605,31 +606,46 @@ export type ListCheck =
   | { status: 'newer'; list: GroceryList; version: ListVersion }
   /** There's a newer one, but it couldn't be unlocked. */
   | { status: 'locked'; version: ListVersion };
+/** During a turn nothing is unlocked: `open` does that afterwards. */
+export type FoundList = { status: 'found'; open: () => Promise<ListCheck> };
 
 /**
  * Looks for a newer version of a list, and for its deletion, before it's saved.
  * `known`: date of the newest version known of, if that's later than `have`.
  * `keptAfter`: the cook chose to keep the list after a deletion of this date.
  * `again`: the cook tapped Try again, so the signer may be asked once more.
+ * `asked`: it's this tab's turn to save (`inTurn`), so a newer one isn't unlocked yet.
  */
+export async function checkBeforeSave(
+  listId: string,
+  versions: { have: ListVersion; known: number; keptAfter: number },
+  silentRelays: SilentRelays,
+  again?: AskAgain
+): Promise<ListCheck>;
+export async function checkBeforeSave(
+  listId: string,
+  versions: { have: ListVersion; known: number; keptAfter: number },
+  silentRelays: SilentRelays,
+  again: AskAgain | undefined,
+  asked: Promise<void> | undefined
+): Promise<ListCheck | FoundList>;
 export async function checkBeforeSave(
   listId: string,
   { have, known, keptAfter }: { have: ListVersion; known: number; keptAfter: number },
   silentRelays: SilentRelays,
-  again?: AskAgain
-): Promise<ListCheck> {
+  again?: AskAgain,
+  asked?: Promise<void>
+): Promise<ListCheck | FoundList> {
   const pubkey = get(userPublickey);
   const ndkInstance = get(ndk);
   if (!browser || !pubkey || !ndkInstance) return { status: 'unavailable' };
   await ndkReady;
   const dTag = listIdToDTag(listId);
-  const read = await readOwnRecords(ndkInstance, pubkey, GROCERY_KIND, {
-    dTags: [dTag],
-    everyRelay: true,
-    deletions: true
+  const { read, event } = await readBeforeSave(ndkInstance, pubkey, GROCERY_KIND, dTag, {
+    deletions: true,
+    asked
   });
   if (!silentRelays.goOn(read, !!again)) return { status: 'unavailable' };
-  const event = read.events.find((e) => e.tags.some((t) => t[0] === 'd' && t[1] === dTag));
   // Relays apply a deletion to every version up to its date. One of them may have missed it.
   const deletedAt = read.deletedAt.get(dTag) ?? 0;
   if (
@@ -641,8 +657,11 @@ export async function checkBeforeSave(
   if (!event) return { status: 'same' };
   const version = { at: event.created_at ?? 0, id: event.id };
   if (!isNewerVersion(version, have)) return { status: 'same' };
-  const found = await decryptGroceryEvent(event, pubkey, { again });
-  return found ? { status: 'newer', list: found.list, version } : { status: 'locked', version };
+  const open = async (): Promise<ListCheck> => {
+    const found = await decryptGroceryEvent(event, pubkey, { again });
+    return found ? { status: 'newer', list: found.list, version } : { status: 'locked', version };
+  };
+  return asked ? { status: 'found', open } : open();
 }
 
 /** The account can change while the signer is asking, or relays are. */
@@ -713,16 +732,6 @@ export async function publishGroceryList(
   } else {
     await event.publish();
   }
-}
-
-/** Saves a list without looking for a newer one: Dinner changes has already done that. */
-export async function saveGroceryList(
-  list: GroceryList,
-  options: { pubkey: string; after: number }
-): Promise<NDKEvent> {
-  const event = await signGroceryList(list, options);
-  await publishGroceryList(list.id, event, options.pubkey);
-  return event;
 }
 
 // ═══════════════════════════════════════════════════════════════
