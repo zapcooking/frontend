@@ -230,3 +230,23 @@ describe('watching', () => {
     expect(FakeSocket.all).toHaveLength(1);
   });
 });
+
+it('tells a login that is still waiting when its connection is gone', async () => {
+  const asked: (() => boolean)[] = [];
+  const watch = relay((_url, _challenge, wanted) => {
+    asked.push(wanted);
+    return new Promise(() => {});
+  });
+  watch.watch({ kinds: [1059] }, () => {});
+  latest().open();
+  latest().say('AUTH', 'one');
+  expect(asked[0]()).toBe(true);
+  latest().drop();
+  expect(asked[0]()).toBe(false);
+  await vi.advanceTimersByTimeAsync(1000);
+  latest().open();
+  latest().say('AUTH', 'two');
+  expect(asked.map((w) => w())).toEqual([false, true]);
+  watch.close();
+  expect(asked[1]()).toBe(false);
+});
