@@ -26,6 +26,7 @@ import {
   signerAsks,
   type PantryFetchResult
 } from '$lib/services/pantryService';
+import { inTurn, tellTabs } from '$lib/services/saveTurn';
 import { createSilentRelays } from '$lib/services/silentRelays';
 import { createLeaveWarning } from './leaveWarning';
 import {
@@ -56,6 +57,7 @@ import { normalizeIngredientName, parseQuantityInput } from '$lib/pantry/normali
 import {
   createEmptyPantry,
   generatePantryItemId,
+  PANTRY_D_TAG,
   nowUnixSeconds,
   type Pantry,
   type PantryItem
@@ -451,19 +453,17 @@ function createPantryStore() {
     resends.pause(PANTRY);
     const startedIn = generation;
     update((s) => ({ ...s, saving: true }));
-    const read = () =>
-      fetchPantry({ beforeSave: silentRelays, have: version.id, again }).catch(
-        (error): PantryFetchResult => {
-          console.error('[PantryStore] Failed to check for a newer pantry:', error);
-          return { status: 'unavailable' };
-        }
-      );
+    const checkFailed = (error: unknown): PantryFetchResult => {
+      console.error('[PantryStore] Failed to check for a newer pantry:', error);
+      return { status: 'unavailable' };
+    };
+    const toCheck = () => ({ beforeSave: silentRelays, have: version.id, again });
     foundMeanwhile = null;
     let newest: Newest | null = null;
     let changedMeanwhile = 0;
     while (hasUnsavedEdit()) {
       if (!isReady(get({ subscribe })) || !owner) return;
-      newest ??= await read();
+      newest ??= await fetchPantry(toCheck()).catch(checkFailed);
       if (await deletedElsewhere()) return;
       if (startedIn !== generation) return;
       if (!takeNewest(newest)) return;
@@ -490,40 +490,48 @@ function createPantryStore() {
         signed = save;
         keepUnsaved();
         update((s) => ({ ...s, signingAgain: false }));
+      }
 
-        // A signer can take minutes, and one may have been saved somewhere else since.
-        const check = await read();
+      const { event } = save;
+      const pubkey = owner;
+      const result = await inTurn(pubkey, PANTRY_D_TAG, async (asked) => {
+        // A signer can take minutes, and so can a turn: one may have been saved
+        // somewhere else since.
+        const check = await fetchPantry({ ...toCheck(), asked }).catch(checkFailed);
+        if (startedIn !== generation) return 'stopped';
+        if (check.status === 'unavailable') return check;
+        const now = 'event' in check ? versionOf(check.event) : version;
+        if (isNewer(now, version) || isNewer(held, version)) return check;
+
+        if ((await deletedElsewhere()) || startedIn !== generation) return 'stopped';
+        if (!sent.some((s) => s.id === event.id)) {
+          const sending = { ...sentSave(event.id, pantry, base, sent), at: event.created_at ?? 0 };
+          sent = [...sent, sending];
+          unconfirmed = [...unconfirmed, sending];
+          keepUnsaved();
+        }
+        try {
+          await publishPantry(event, pubkey);
+        } catch (error) {
+          console.error('[PantryStore] Failed to publish pantry:', error);
+          return { status: 'unavailable' as const };
+        }
+        tellTabs(event);
+        return 'sent';
+      });
+      if (result === 'stopped' || startedIn !== generation) return;
+      if (result !== 'sent') {
+        const check = result.status === 'found' ? await result.open() : result;
         if (startedIn !== generation) return;
         if (check.status === 'unavailable') return void notSaved('unconfirmed');
-        const now = 'event' in check ? versionOf(check.event) : version;
-        if (isNewer(now, version) || isNewer(held, version)) {
-          // Drop what was signed and start from the newer one, but only once.
-          if (++changedMeanwhile === 2) return void notSaved('changed');
-          newest = check;
-          if (check.status === 'ok' && !check.readOnly && signerAsks()) {
-            update((s) => ({ ...s, signingAgain: true }));
-          }
-          continue;
+        // Drop what was signed and start from the newer one, but only once.
+        if (++changedMeanwhile === 2) return void notSaved('changed');
+        newest = check;
+        if (check.status === 'ok' && !check.readOnly && signerAsks()) {
+          update((s) => ({ ...s, signingAgain: true }));
         }
+        continue;
       }
-
-      if (await deletedElsewhere()) return;
-      if (startedIn !== generation) return;
-      const { event } = save;
-      if (!sent.some((s) => s.id === event.id)) {
-        const sending = { ...sentSave(event.id, pantry, base, sent), at: event.created_at ?? 0 };
-        sent = [...sent, sending];
-        unconfirmed = [...unconfirmed, sending];
-        keepUnsaved();
-      }
-      try {
-        await publishPantry(event, owner);
-      } catch (error) {
-        console.error('[PantryStore] Failed to publish pantry:', error);
-        if (startedIn === generation) notSaved('unconfirmed');
-        return;
-      }
-      if (startedIn !== generation) return;
       changedMeanwhile = 0;
       // Set by a load, which TypeScript can't see from here.
       const other = foundMeanwhile as Newest | null;

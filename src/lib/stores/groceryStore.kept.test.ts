@@ -83,6 +83,9 @@ type Store = typeof groceryStore;
 const setNdk = (ndkStore as unknown as { set(v: unknown): void }).set;
 const setPubkey = (userPublickey as unknown as { set(v: string): void }).set;
 
+// So a save doesn't wait half a second for other tabs. Those messages: twoTabs.test.ts.
+Reflect.deleteProperty(globalThis, 'BroadcastChannel');
+
 const T0 = 1_760_000_000;
 const alice = generateSecretKey();
 const bob = generateSecretKey();
@@ -191,6 +194,7 @@ async function comeBack() {
   await written();
   expect(copies()).toBeGreaterThan(0);
   groceryStore.clear();
+  storage.stopSaving();
   await groceryStore.load();
 }
 /** Tabs a test opened. One left open would take, and send, what the next tests keep. */
@@ -471,6 +475,7 @@ describe('the next visit', () => {
     await kept();
     relay.quiet = false;
     groceryStore.clear();
+    storage.stopSaving();
     // Reading relays for the check doesn't work yet.
     const handle = relay.handle.bind(relay);
     const reads = vi.spyOn(relay, 'handle').mockImplementation(() => {});
@@ -1470,7 +1475,8 @@ describe('the cook deleted them in another tab', () => {
     signedInAs.pubkey = A;
     relay.quiet = false;
     add('Tea', id);
-    await vi.waitFor(() => expect(held(relay, id)?.sort()).toEqual(['Soup', 'Tea']));
+    // The first send has to end before the next one: NDK gives it 2.5 seconds.
+    await vi.waitFor(() => expect(held(relay, id)?.sort()).toEqual(['Soup', 'Tea']), 5000);
   });
 
   it('nothing was unsaved here when they signed out: the change is sent', async () => {

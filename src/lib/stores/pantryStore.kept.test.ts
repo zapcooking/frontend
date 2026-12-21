@@ -83,6 +83,9 @@ type Store = typeof pantryStore;
 const setNdk = (ndkStore as unknown as { set(v: unknown): void }).set;
 const setPubkey = (userPublickey as unknown as { set(v: string): void }).set;
 
+// So a save doesn't wait half a second for other tabs. Those messages: twoTabs.test.ts.
+Reflect.deleteProperty(globalThis, 'BroadcastChannel');
+
 const T0 = 1_760_000_000;
 const alice = generateSecretKey();
 const bob = generateSecretKey();
@@ -183,6 +186,7 @@ async function comeBack() {
   await written();
   expect(copies()).toBeGreaterThan(0);
   pantryStore.clear();
+  storage.stopSaving();
   await pantryStore.load();
 }
 /** Tabs a test opened. One left open would take, and send, what the next tests keep. */

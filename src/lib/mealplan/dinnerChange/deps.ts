@@ -7,9 +7,12 @@ import { groceryStore } from '$lib/stores/groceryStore';
 import { pantryInitialized, pantryItems, pantryStore } from '$lib/stores/pantryStore';
 import { plannerStore } from '$lib/stores/plannerStore';
 import {
+  checkBeforeSave,
+  listIdToDTag,
+  publishGroceryList,
   readCurrentGroceryList,
   readCurrentGroceryLists,
-  saveGroceryList
+  signGroceryList
 } from '$lib/services/groceryService';
 import {
   checkMealPlan,
@@ -17,7 +20,9 @@ import {
   readCurrentMealPlan,
   signMealPlan
 } from '$lib/services/plannerService';
+import { inTurn, tellTabs } from '$lib/services/saveTurn';
 import { createSilentRelays } from '$lib/services/silentRelays';
+import { dTagForWeek } from '../week';
 import type { DinnerChangeDeps } from './save';
 
 /** Approvals waiting in this tab, for browsers without `navigator.locks`. */
@@ -58,13 +63,23 @@ export function dinnerChangeDeps(again?: AskAgain): DinnerChangeDeps {
       const event = await signMealPlan(plan, { after, pubkey });
       // A signer can take minutes, and the week may have been saved somewhere else since.
       const versions = { have: { at: after, id: '' }, known: 0, seenDeletion: 0 };
-      const check = await checkMealPlan(plan.week, versions, createSilentRelays(), again);
-      if (check.status !== 'same') throw new Error('The week may have a newer version');
-      await publishMealPlan(event, pubkey);
+      await inTurn(pubkey, dTagForWeek(plan.week), async (asked) => {
+        const check = await checkMealPlan(plan.week, versions, createSilentRelays(), again, asked);
+        if (check.status !== 'same') throw new Error('The week may have a newer version');
+        await publishMealPlan(event, pubkey);
+        tellTabs(event);
+      });
       return event.created_at ?? after + 1;
     },
     async saveList(list, after, pubkey) {
-      const event = await saveGroceryList(list, { after, pubkey });
+      const event = await signGroceryList(list, { after, pubkey });
+      const versions = { have: { at: after, id: '' }, known: 0, keptAfter: 0 };
+      await inTurn(pubkey, listIdToDTag(list.id), async (asked) => {
+        const check = await checkBeforeSave(list.id, versions, createSilentRelays(), again, asked);
+        if (check.status !== 'same') throw new Error('The list may have a newer version');
+        await publishGroceryList(list.id, event, pubkey);
+        tellTabs(event);
+      });
       return event.created_at ?? after + 1;
     },
     adoptPlan: (weekId, plan, createdAt) => plannerStore.adopt(weekId, plan, createdAt),

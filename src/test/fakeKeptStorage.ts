@@ -83,6 +83,10 @@ export function fakeKeptStorage() {
   };
 
   const lines = new Map<string, (() => void)[]>();
+  const next = (line: (() => void)[]) => {
+    line.shift();
+    line[0]?.();
+  };
   const locks = {
     async request(name: string, ...rest: any[]) {
       const run = rest.pop();
@@ -105,8 +109,8 @@ export function fakeKeptStorage() {
       try {
         return await run({ name });
       } finally {
-        line.shift();
-        line[0]?.();
+        // Not when `stopSaving` already ended it.
+        if (line[0] === turn) next(line);
       }
     }
   };
@@ -120,6 +124,9 @@ export function fakeKeptStorage() {
       tables.get(name)!.rows.set(row[tables.get(name)!.keyPath], row),
     /** Forgets what's stored, keeping the tables. */
     empty: () => tables.forEach((t) => t.rows.clear()),
-    isHeld: (name: string) => !!lines.get(name)?.length
+    isHeld: (name: string) => !!lines.get(name)?.length,
+    /** The page that was saving closed: its turn (`$lib/services/saveTurn`) is over. */
+    stopSaving: () =>
+      lines.forEach((line, name) => name.startsWith('zapcooking-saves:') && next(line))
   };
 }

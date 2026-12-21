@@ -25,6 +25,7 @@ import {
   checkBeforeDelete,
   checkBeforeSave,
   forgetOwnSave,
+  listIdToDTag,
   noteOwnSave,
   publishGroceryList,
   signGroceryList,
@@ -33,6 +34,7 @@ import {
   createEmptyList,
   createGroceryItem,
   type GroceryList,
+  type FoundList,
   type GroceryListEvent,
   type ListCheck,
   type ListTap,
@@ -81,6 +83,7 @@ import {
   type ListVersion
 } from '$lib/grocery/deleteStopped';
 import { signerAsks } from '$lib/services/pantryService';
+import { inTurn, tellTabs } from '$lib/services/saveTurn';
 import { createSilentRelays } from '$lib/services/silentRelays';
 import { createLeaveWarning } from './leaveWarning';
 import { createSaveTracker } from './saveTracker';
@@ -610,7 +613,8 @@ function createGroceryStore() {
     taps.delete(id);
     const stillHere = () => startedIn === generation && !!listOf(id);
 
-    async function check(): Promise<ListCheck> {
+    /** `asked`: it's this tab's turn, so what's found is unlocked after that. */
+    async function look(asked?: Promise<void>): Promise<ListCheck | FoundList> {
       // Made here, and never sent: no relay can have it.
       if (!shown.has(id) && !sent.has(id)) return { status: 'same' };
       const versions = {
@@ -618,7 +622,7 @@ function createGroceryStore() {
         known: held.get(id) ?? 0,
         keptAfter: keptAfter.get(id) ?? 0
       };
-      const found = await checkBeforeSave(id, versions, silentRelays, again).catch(
+      const found = await checkBeforeSave(id, versions, silentRelays, again, asked).catch(
         (error): ListCheck => {
           console.error('[GroceryStore] Failed to check for a newer list:', error);
           return { status: 'unavailable' };
@@ -627,13 +631,15 @@ function createGroceryStore() {
       // Dinner changes put one on screen meanwhile: what was found may be older than that,
       // and the signer would be asked twice.
       const replaced = startedIn === generation && shown.has(id) && shown.get(id) !== versions.have;
-      return replaced && found.status !== 'unavailable' ? check() : found;
+      return replaced && found.status !== 'unavailable' ? look(asked) : found;
     }
+    const open = async (found: ListCheck | FoundList) =>
+      found.status === 'found' ? found.open() : found;
 
     let newest: ListCheck | null = null;
     let changedMeanwhile = 0;
     while (tracker.isDirty(id)) {
-      newest ??= await check();
+      newest ??= await open(await look());
       if (await deletedElsewhere()) return;
       if (!stillHere() || !takeNewest(id, newest)) return;
       newest = null;
@@ -661,40 +667,50 @@ function createGroceryStore() {
         signed.set(id, save);
         keepUnsaved();
         if (get(notices)[id]?.signingAgain) setNotice(id, null);
-
-        // A signer can take minutes, and one may have been saved somewhere else since.
-        const second = await check();
-        if (!stillHere()) return;
-        // Dinner changes may have put one on screen too: what was signed is without it.
-        const replaced = (shown.get(id) ?? NO_VERSION) !== version;
-        if (second.status !== 'same' || replaced || (held.get(id) ?? 0) > version.at) {
-          // Drop what was signed and start from the newer one, but only once.
-          if (second.status === 'newer' && ++changedMeanwhile === 2) {
-            return void notSaved(id, 'changed');
-          }
-          newest = second;
-          if (second.status === 'newer' && signerAsks()) setNotice(id, { signingAgain: true });
-          continue;
-        }
       }
 
-      if ((await deletedElsewhere()) || !stillHere()) return;
       const { event } = save;
       const now = { at: event.created_at ?? 0, id: event.id };
-      if (!earlier.some((s) => s.id === now.id)) {
-        const sending = { ...sentList({ id: now.id, list }, bases.get(id), earlier), at: now.at };
-        sent.set(id, [...earlier, sending]);
-        unconfirmed.set(id, [...(unconfirmed.get(id) ?? []), sending]);
-        keepUnsaved();
-      }
-      try {
-        await publishGroceryList(id, event, pubkey);
-      } catch (error) {
-        console.error('[GroceryStore] Failed to publish list:', error);
+      const result = await inTurn(pubkey, listIdToDTag(id), async (asked) => {
+        // A signer can take minutes, and so can a turn: one may have been saved
+        // somewhere else since.
+        const found = await look(asked);
+        if (!stillHere()) return 'stopped';
+        // Dinner changes may have put one on screen too: what was signed is without it.
+        const replaced = (shown.get(id) ?? NO_VERSION) !== version;
+        if (found.status !== 'same' || replaced || (held.get(id) ?? 0) > version.at) return found;
+
+        if ((await deletedElsewhere()) || !stillHere()) return 'stopped';
+        if (!earlier.some((s) => s.id === now.id)) {
+          const sending = { ...sentList({ id: now.id, list }, bases.get(id), earlier), at: now.at };
+          sent.set(id, [...earlier, sending]);
+          unconfirmed.set(id, [...(unconfirmed.get(id) ?? []), sending]);
+          keepUnsaved();
+        }
+        try {
+          await publishGroceryList(id, event, pubkey);
+        } catch (error) {
+          console.error('[GroceryStore] Failed to publish list:', error);
+          return 'failed';
+        }
+        tellTabs(event);
+        return 'sent';
+      });
+      if (startedIn !== generation || result === 'stopped') return;
+      if (result === 'failed') {
         if (stillHere()) notSaved(id, 'unconfirmed');
         return;
       }
-      if (startedIn !== generation) return;
+      if (result !== 'sent') {
+        newest = await open(result);
+        if (!stillHere()) return;
+        // Drop what was signed and start from the newer one, but only once.
+        if (newest.status === 'newer' && ++changedMeanwhile === 2) {
+          return void notSaved(id, 'changed');
+        }
+        if (newest.status === 'newer' && signerAsks()) setNotice(id, { signingAgain: true });
+        continue;
+      }
       changedMeanwhile = 0;
       // One that couldn't be unlocked, found since the last check. Relays keep that one.
       if ((held.get(id) ?? 0) > now.at) {
