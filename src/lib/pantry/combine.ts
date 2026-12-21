@@ -104,6 +104,24 @@ export function combinePantries(base: Pantry, mine: Pantry, newer: Pantry): Comb
   };
 }
 
+/**
+ * `mine` with only the changes made since `was`, on top of `base`, the version both were
+ * made from. `was` holds changes that aren't this tab's to send.
+ */
+export function onlyChangesSince(
+  was: Pantry,
+  mine: Pantry,
+  base: Pantry | null
+): { pantry: Pantry; changed: boolean } {
+  const start = base ?? { ...was, items: [] };
+  const [before, here] = [was, mine].map((p) => new Set(p.items.map((i) => i.id)));
+  // Taken off since, whatever `was` had changed about it.
+  const items = start.items.filter((i) => here.has(i.id) || !before.has(i.id));
+  const removed = items.length < start.items.length;
+  const { pantry, changed } = combinePantries(was, mine, removed ? { ...start, items } : start);
+  return { pantry, changed: changed || removed };
+}
+
 /** A save that was signed and sent, whether or not any relay is known to have it. */
 export interface SentSave {
   id: string;

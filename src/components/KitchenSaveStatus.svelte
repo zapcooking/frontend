@@ -1,6 +1,6 @@
 <script lang="ts">
   /**
-   * Says that a meal plan or grocery change is saving, saved, or not saved, wherever
+   * Says that a meal plan, grocery or pantry change is saving, saved, or not saved, wherever
    * the cook is in My Kitchen. Other devices don't have it until a relay does.
    */
   import { tick } from 'svelte';
@@ -15,16 +15,21 @@
     type StatusLine
   } from '$lib/kitchenSaveStatus';
   import { groceryStore } from '$lib/stores/groceryStore';
+  import { PANTRY as PANTRY_ID } from '$lib/pantry/keptPantry';
+  import { pantryStore } from '$lib/stores/pantryStore';
   import { plannerCurrentWeekId, plannerStore } from '$lib/stores/plannerStore';
   import { NOTICE_ID, noticeOnScreen } from './saveNotice';
 
   const PLANNER = '/my-kitchen/planner';
   const GROCERY = '/my-kitchen/grocery';
+  const PANTRY = '/my-kitchen/pantry';
   const { saveStatus: planner } = plannerStore;
   const { saveStatus: grocery } = groceryStore;
+  const { saveStatus: pantry } = pantryStore;
 
   function onPage(path: string, listId: string | undefined, weekId: string): OnPage {
     if (path === PLANNER) return { kind: 'planner', id: weekId };
+    if (path === PANTRY) return { kind: 'pantry', id: PANTRY_ID };
     if (path === GROCERY) return { kind: 'grocery', id: null };
     return path.startsWith(`${GROCERY}/`) && listId ? { kind: 'grocery', id: listId } : null;
   }
@@ -32,13 +37,13 @@
   $: here = onPage(path, $page.params.id, $plannerCurrentWeekId);
 
   let batch = NO_BATCH;
-  $: all = { planner: $planner, grocery: $grocery };
+  $: all = { planner: $planner, grocery: $grocery, pantry: $pantry };
   $: batch = nextBatch(batch, all);
   $: line = statusLine(all, batch, here, $noticeOnScreen);
 
   async function view({ kind, id }: NonNullable<StatusLine['view']>) {
     if (kind === 'planner') void plannerStore.goToWeek(id);
-    const target = kind === 'planner' ? PLANNER : `${GROCERY}/${id}`;
+    const target = { planner: PLANNER, grocery: `${GROCERY}/${id}`, pantry: PANTRY }[kind];
     if (path !== target) await goto(target);
     await tick();
     const notice = document.getElementById(NOTICE_ID);

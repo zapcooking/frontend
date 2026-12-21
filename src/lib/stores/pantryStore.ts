@@ -9,14 +9,16 @@
  * it. So nothing can be edited or saved until this account's pantry has loaded,
  * or relays have confirmed there isn't one. And every save first looks for a
  * newer pantry, saved somewhere else: the cook's changes go on top of it, or
- * stay here as not saved.
+ * stay here as not saved. Until a relay has them, they're also kept in this
+ * browser, encrypted.
  *
  * schemaVersion > 1 is read-only.
  */
 
+import { NDKEvent, type NostrEvent } from '@nostr-dev-kit/ndk';
 import { writable, derived, get } from 'svelte/store';
 import { browser } from '$app/environment';
-import { userPublickey } from '$lib/nostr';
+import { ndk, userPublickey } from '$lib/nostr';
 import {
   fetchPantry,
   publishPantry,
@@ -26,8 +28,24 @@ import {
 } from '$lib/services/pantryService';
 import { createSilentRelays } from '$lib/services/silentRelays';
 import { createLeaveWarning } from './leaveWarning';
-import type { AskAgain } from '$lib/askAgain';
-import { baseFor, combinePantries, sentSave, type SentSave } from '$lib/pantry/combine';
+import {
+  createPutBack,
+  createResends,
+  createSaveStatus,
+  isSignedIn,
+  SIGNED_KEPT_MS,
+  watchPage,
+  whenSessionRestored
+} from './unsentChanges';
+import { askAgain, type AskAgain } from '$lib/askAgain';
+import {
+  isNewerVersion as isNewer,
+  NO_VERSION as NONE,
+  type ListVersion as Version
+} from '$lib/grocery/deleteStopped';
+import { createKeptTab, readKept, type Copy, type KeptTab } from '$lib/keptChanges';
+import { baseFor, combinePantries, onlyChangesSince, sentSave } from '$lib/pantry/combine';
+import { PANTRY, parseKeptPantry, type KeptPantry, type SentPantry } from '$lib/pantry/keptPantry';
 import { normalizeIngredientName, parseQuantityInput } from '$lib/pantry/normalization';
 import {
   createEmptyPantry,
@@ -89,18 +107,13 @@ const initialState = (): PantryStoreState => ({
   kept: []
 });
 
-type Loaded = Extract<PantryFetchResult, { status: 'ok' }>;
-/** Which of two versions is newer is decided as relays do: by date, then the lowest id. */
-interface Version {
-  at: number;
-  id: string;
-}
-const NONE: Version = { at: 0, id: '' };
-const versionOf = (event: { created_at?: number; id: string }): Version => ({
-  at: event.created_at ?? 0,
-  id: event.id
-});
-const isNewer = (a: Version, b: Version) => a.at > b.at || (a.at === b.at && a.id < b.id);
+type EventRef = { created_at?: number; id: string };
+const versionOf = (event: EventRef): Version => ({ at: event.created_at ?? 0, id: event.id });
+/** What relays have now, or what this tab had loaded. */
+type Newest =
+  | { status: 'same' | 'empty' | 'unavailable' }
+  | { status: 'ok'; pantry: Pantry; readOnly: boolean; event: EventRef }
+  | { status: 'decrypt-failed'; event: EventRef };
 
 const isReady = (s: PantryStoreState) => s.initialized && !s.readOnly && !s.decryptFailed;
 /** Once a newer app has changed it, nothing new edited here could be saved. */
@@ -121,12 +134,20 @@ function createPantryStore() {
   let version = NONE;
   let base: Pantry | null = null;
   /** A newer version the changes here can't go on top of. `loaded`: from a newer app, for `useNewer`. */
-  let held: Version & { loaded?: Loaded } = NONE;
+  let held: Version & { loaded?: Pantry } = NONE;
+  /** One that a load found during a save, which may not know about it. */
+  let foundMeanwhile: Newest | null = null;
+  /** A load found this account's pantry, or that there isn't one. Kept changes alone don't count. */
+  let everLoaded = false;
   const silentRelays = createSilentRelays();
   /** Saves sent this session. One can reach a relay even when it looked like it failed. */
-  let sent: SentSave[] = [];
-  /** Removed here but kept, until the save that says so is done. */
-  let kept = new Set<string>();
+  let sent: readonly SentPantry[] = [];
+  /** The ones of those that no relay confirmed. */
+  let unconfirmed: readonly SentPantry[] = [];
+  /** The last save signed. Sent again while the pantry stays the same, so the signer isn't asked again. */
+  let signed: { event: NDKEvent; pantry: Pantry; at: number } | null = null;
+  /** Removed here, but back until the cook removes them again: the save says so once it's done. */
+  let stayed = new Set<string>();
   let edits = 0;
   let savedEdits = 0;
   /** Goes up when the store is cleared, so work for the last account is dropped. */
@@ -134,26 +155,208 @@ function createPantryStore() {
 
   const hasUnsavedEdit = () => edits > savedEdits;
 
-  const leaveWarning = createLeaveWarning(hasUnsavedEdit);
+  const saveStatus = createSaveStatus();
+  const resends = createResends(() => saveEdits());
+  /** The cook asked to save again, so it's saving until that's done. */
+  let retrying = false;
 
-  /** Call when an edit is made or saved. Closing or reloading the page would lose the unsaved ones. */
-  function noteUnsaved(): void {
+  /** This account's unsaved changes, as kept in this browser by this tab. */
+  let kept: KeptTab<KeptPantry> | null = null;
+  /** What was last kept, so nothing is written twice. */
+  let lastKept: unknown[] | null = null;
+  /** More kept changes while there still are unsaved ones here. Each waits its turn. */
+  let keptWaiting: Copy<KeptPantry>[] = [];
+  /**
+   * Changes of another open tab, being saved from here because the cook is signing
+   * out. They stay that tab's: its copy is only deleted once a relay has them, and
+   * they leave this one again if they can't be saved.
+   */
+  let borrowed: Copy<KeptPantry> | null = null;
+  const fromOpenTab = new WeakSet<Copy<KeptPantry>>();
+
+  const keptHere = () =>
+    (kept ??= createKeptTab(
+      get(userPublickey),
+      'pantry',
+      parseKeptPantry,
+      () => void deletedElsewhere()
+    ));
+  const puttingBack = createPutBack(keptHere, putBack);
+
+  // The save may finish while the browser is asking, but it can't be counted on:
+  // a signer may need to approve it.
+  const leaveWarning = createLeaveWarning(hasUnsavedEdit, () => void flushPendingSave());
+
+  /**
+   * Keep the pantry in this browser as it is now while it's unsaved, and delete that
+   * copy once a relay has it. Cheap to call: it only writes what changed.
+   */
+  function keepUnsaved(): void {
+    if (!get(userPublickey)) return;
+    if (!hasUnsavedEdit()) {
+      if (borrowed) {
+        const copy = borrowed;
+        borrowed = null;
+        keptHere().nowHere(PANTRY, copy);
+        keptHere().keep(PANTRY, null);
+      }
+      if (lastKept) kept?.keep(PANTRY, null);
+      lastKept = null;
+      return;
+    }
+    const { pantry } = get({ subscribe });
+    const [start, have, tries] = [base, version, unconfirmed];
+    const ready = signed?.pantry === pantry ? signed : null;
+    const now = [pantry, start, have, tries, ready];
+    if (lastKept?.every((part, i) => part === now[i])) return;
+    // What's borrowed is already kept, by its own tab. Only edits made here are kept too.
+    const own = borrowed && onlyChangesSince(borrowed.value.pantry, pantry, start);
+    if (own && !own.changed) return;
+    lastKept = now;
+    if (own) {
+      const part = { pantry: own.pantry, base: start, have, sent: [], signed: null };
+      keptHere().keep(PANTRY, () => part);
+      return;
+    }
+    keptHere().keep(PANTRY, () => ({
+      ...{ pantry, base: start, have, sent: tries },
+      signed: ready && { event: ready.event.rawEvent() as NostrEvent, at: ready.at }
+    }));
+  }
+
+  /** Call when the changes may have been made, sent, saved or not saved. */
+  function noteUnsaved(justSaved = false): void {
     const unsaved = hasUnsavedEdit();
-    if (unsaved === get({ subscribe }).unsaved) return;
-    update((s) => ({ ...s, unsaved }));
+    if (unsaved !== get({ subscribe }).unsaved) update((s) => ({ ...s, unsaved }));
     leaveWarning.update();
+    keepUnsaved();
+    const hasFailed = () => !!get({ subscribe }).notSaved && !retrying;
+    saveStatus.show(unsaved ? [PANTRY] : [], hasFailed, justSaved ? PANTRY : null);
   }
 
   function notSaved(why: NotSaved): false {
     update((s) => ({ ...s, notSaved: why }));
+    noteUnsaved();
+    if (why === 'unconfirmed') resends.later(PANTRY);
     return false;
+  }
+
+  function putBack(copy: Copy<KeptPantry>): void {
+    if (hasUnsavedEdit() || saving) {
+      keptWaiting.push(copy);
+      return;
+    }
+    const here = get({ subscribe });
+    const loaded = version;
+    const isBorrowed = fromOpenTab.has(copy);
+    const { value } = copy;
+
+    owner = get(userPublickey);
+    ({ base, have: version, sent } = value);
+    unconfirmed = sent;
+    signed = value.signed && {
+      ...{ event: new NDKEvent(get(ndk), value.signed.event), at: value.signed.at },
+      pantry: value.pantry
+    };
+    edits += 1;
+    update((s) => ({
+      ...s,
+      pantry: value.pantry,
+      initialized: true,
+      error: null,
+      readOnly: false,
+      decryptFailed: false
+    }));
+    if (isBorrowed) {
+      borrowed = copy;
+      keptHere().borrow(copy);
+    } else keptHere().nowHere(PANTRY, copy);
+    noteUnsaved();
+
+    // This tab already has a newer version: the changes go on top of it.
+    if (isNewer(loaded, version)) {
+      const { pantry, readOnly } = here;
+      const event = { created_at: loaded.at, id: loaded.id };
+      if (!takeNewest({ status: 'ok', pantry, readOnly, event })) return;
+      if (!hasUnsavedEdit()) return finished();
+    }
+    void saveEdits();
+  }
+
+  /** The pantry is saved, so the next kept changes can be put back. */
+  function putBackNext(): void {
+    if (hasUnsavedEdit() || saving) return;
+    const next = keptWaiting.shift();
+    if (next) putBack(next);
+  }
+
+  /**
+   * What was borrowed couldn't be saved, so it's the other tab's again. That one may
+   * still save it, or take it back, and this one must not undo that later.
+   */
+  function giveBack(copy: Copy<KeptPantry>): void {
+    borrowed = null;
+    if (!hasUnsavedEdit()) return;
+    const left = onlyChangesSince(copy.value.pantry, get({ subscribe }).pantry, base);
+    // If one of these saves did reach a relay, it's the other tab's change there too.
+    sent = unconfirmed = [];
+    signed = null;
+    update((s) => ({ ...s, pantry: left.pantry }));
+    if (left.changed) return noteUnsaved();
+    savedEdits = edits;
+    resends.stop(PANTRY);
+    update((s) => ({ ...s, notSaved: null, initialized: everLoaded }));
+    noteUnsaved();
+  }
+
+  /**
+   * Signed out in another tab, where the cook chose to delete what wasn't saved. Takes
+   * that off the pantry here, and starts over with only the edits made since, if any.
+   */
+  async function deletedElsewhere(): Promise<boolean> {
+    const startedIn = generation;
+    const tab = kept;
+    if (!tab || !(await tab.wasDeleted())) return false;
+    if (startedIn !== generation) return true;
+
+    const state = get({ subscribe });
+    const start = base ?? createEmptyPantry();
+    let mine = { pantry: start, changed: false };
+    if (hasUnsavedEdit()) {
+      mine = combinePantries(start, state.pantry, start);
+      for (const was of [borrowed?.value.pantry, tab.deleted(PANTRY)?.pantry]) {
+        if (was) mine = onlyChangesSince(was, mine.pantry, base);
+      }
+    } else mine.pantry = state.pantry;
+    // What relays have, as far as this tab knows. Not `sent` or `signed`: those hold what's deleted.
+    const known = { owner, version, base, held, everLoaded };
+    const beingSaved = mine.changed && !!saving;
+    // Also stops a save under way.
+    clear(true);
+    ({ owner, version, base, held, everLoaded } = known);
+    if (mine.changed) edits += 1;
+    set({
+      ...state,
+      pantry: mine.pantry,
+      initialized: mine.changed || everLoaded,
+      loading: false,
+      saving: false,
+      unsaved: false,
+      notSaved: null,
+      signingAgain: false
+    });
+    noteUnsaved();
+    if (mine.changed) scheduleSave();
+    if (beingSaved) void saveEdits();
+    if (state.initialized) void store.load();
+    return true;
   }
 
   /**
    * Take in what relays have now. False when the cook's changes can't go on top of
    * it, and so can't be saved.
    */
-  function takeNewest(result: PantryFetchResult): boolean {
+  function takeNewest(result: Newest): boolean {
     if (result.status === 'unavailable') return notSaved('unconfirmed');
     const found = 'event' in result ? versionOf(result.event) : version;
     // The one that stopped the last save still exists, even if its relay is quiet now.
@@ -166,7 +369,7 @@ function createPantryStore() {
       return notSaved('locked');
     }
     if (result.readOnly) {
-      held = { ...found, loaded: result };
+      held = { ...found, loaded: result.pantry };
       return notSaved('newer-app');
     }
     const mine = get({ subscribe }).pantry;
@@ -175,9 +378,12 @@ function createPantryStore() {
       mine,
       result.pantry
     );
-    for (const item of combined.kept) kept.add(item.id);
+    for (const item of combined.kept) stayed.add(item.id);
     version = found;
     base = result.pantry;
+    // Relays have dropped the older ones for this.
+    unconfirmed = unconfirmed.filter((save) => isNewer(save, found));
+    signed = null;
     if (!combined.changed) savedEdits = edits;
     update((s) => ({ ...s, pantry: combined.pantry }));
     noteUnsaved();
@@ -191,6 +397,7 @@ function createPantryStore() {
 
   function scheduleSave(): void {
     cancelSaveTimer();
+    resends.stop(PANTRY);
     saveTimer = setTimeout(() => {
       saveTimer = null;
       void saveEdits();
@@ -205,13 +412,24 @@ function createPantryStore() {
     // A save already under way picks up edits made since it started.
     if (saving) return saving;
     if (!hasUnsavedEdit()) return Promise.resolve();
-    const run = publishEdits(again).finally(() => {
-      if (saving === run) saving = null;
-    });
+    const startedIn = generation;
+    const run = (async () => {
+      await publishEdits(again);
+      // Started over (`deletedElsewhere`): this ends when the save that replaced it does.
+      if (startedIn !== generation) return saving ?? undefined;
+      saving = null;
+      retrying = false;
+      update((s) => ({ ...s, saving: false, signingAgain: false }));
+      noteUnsaved(!hasUnsavedEdit());
+      putBackNext();
+    })();
     return (saving = run);
   }
 
   async function publishEdits(again?: AskAgain): Promise<void> {
+    // This sends the latest edit, so that edit's own timer would only send it again.
+    cancelSaveTimer();
+    resends.pause(PANTRY);
     const startedIn = generation;
     update((s) => ({ ...s, saving: true }));
     const read = () =>
@@ -221,32 +439,37 @@ function createPantryStore() {
           return { status: 'unavailable' };
         }
       );
-    try {
-      let newest: PantryFetchResult | null = null;
-      let changedMeanwhile = 0;
-      while (hasUnsavedEdit()) {
-        if (!isReady(get({ subscribe })) || !owner) return;
-        newest ??= await read();
-        if (startedIn !== generation) return;
-        if (!takeNewest(newest)) return;
-        newest = null;
-        // Everything changed here was already there.
-        if (!hasUnsavedEdit()) break;
+    foundMeanwhile = null;
+    let newest: Newest | null = null;
+    let changedMeanwhile = 0;
+    while (hasUnsavedEdit()) {
+      if (!isReady(get({ subscribe })) || !owner) return;
+      newest ??= await read();
+      if (await deletedElsewhere()) return;
+      if (startedIn !== generation) return;
+      if (!takeNewest(newest)) return;
+      newest = null;
+      // Everything changed here was already there.
+      if (!hasUnsavedEdit()) break;
 
-        const edit = edits;
-        const { pantry } = get({ subscribe });
-        let event;
+      const edit = edits;
+      const { pantry } = get({ subscribe });
+      const replaces = Math.max(version.at, held.at);
+      let save = signed;
+      const tooOld = !!again && !!save && Date.now() - save.at > SIGNED_KEPT_MS;
+      if (save?.pantry !== pantry || tooOld || (save.event.created_at ?? 0) <= replaces) {
         try {
-          event = await signPantry(pantry, {
-            pubkey: owner,
-            after: Math.max(version.at, held.at)
-          });
+          const after = Math.max(replaces, ...unconfirmed.map((s) => s.at));
+          const event = await signPantry(pantry, { pubkey: owner, after });
+          save = { event, pantry, at: Date.now() };
         } catch (error) {
           console.error('[PantryStore] Failed to sign pantry:', error);
           if (startedIn === generation) notSaved('refused');
           return;
         }
         if (startedIn !== generation) return;
+        signed = save;
+        keepUnsaved();
         update((s) => ({ ...s, signingAgain: false }));
 
         // A signer can take minutes, and one may have been saved somewhere else since.
@@ -263,33 +486,51 @@ function createPantryStore() {
           }
           continue;
         }
-
-        sent.push(sentSave(event.id, pantry, base, sent));
-        try {
-          await publishPantry(event, owner);
-        } catch (error) {
-          console.error('[PantryStore] Failed to publish pantry:', error);
-          if (startedIn === generation) notSaved('unconfirmed');
-          return;
-        }
-        if (startedIn !== generation) return;
-        changedMeanwhile = 0;
-        savedEdits = edit;
-        version = versionOf(event);
-        base = pantry;
-        noteUnsaved();
       }
-      finished();
-    } finally {
-      if (startedIn === generation) update((s) => ({ ...s, saving: false, signingAgain: false }));
+
+      if (await deletedElsewhere()) return;
+      if (startedIn !== generation) return;
+      const { event } = save;
+      if (!sent.some((s) => s.id === event.id)) {
+        const sending = { ...sentSave(event.id, pantry, base, sent), at: event.created_at ?? 0 };
+        sent = [...sent, sending];
+        unconfirmed = [...unconfirmed, sending];
+        keepUnsaved();
+      }
+      try {
+        await publishPantry(event, owner);
+      } catch (error) {
+        console.error('[PantryStore] Failed to publish pantry:', error);
+        if (startedIn === generation) notSaved('unconfirmed');
+        return;
+      }
+      if (startedIn !== generation) return;
+      changedMeanwhile = 0;
+      // Set by a load, which TypeScript can't see from here.
+      const other = foundMeanwhile as Newest | null;
+      foundMeanwhile = null;
+      if (other && 'event' in other && other.event.id !== event.id) {
+        // What was sent is without that one's changes, so both still have to be saved.
+        newest = other;
+        signed = null;
+        continue;
+      }
+      savedEdits = edit;
+      version = versionOf(event);
+      base = pantry;
+      unconfirmed = [];
+      signed = null;
+      noteUnsaved();
     }
+    finished();
   }
 
   /** Everything is saved. Say which removed items are back. */
   function finished(): void {
     const { items } = get({ subscribe }).pantry;
-    const names = items.filter((i) => kept.has(i.id)).map((i) => i.name);
-    kept = new Set();
+    const names = items.filter((i) => stayed.has(i.id)).map((i) => i.name);
+    stayed = new Set();
+    resends.stop(PANTRY);
     update((s) => ({
       ...s,
       lastSaved: Date.now(),
@@ -299,7 +540,37 @@ function createPantryStore() {
       notSaved: null,
       kept: names.length ? names : s.kept
     }));
+    noteUnsaved();
   }
+
+  /** Save an edit that's waiting for more edits. A failed save isn't tried again here. */
+  async function flushPendingSave(): Promise<void> {
+    if (saveTimer) await saveEdits();
+  }
+
+  let stopWatching: (() => void) | null = null;
+  const watch = () =>
+    watchPage({
+      hidden: () => void flushPendingSave(),
+      closing() {
+        kept?.leave();
+        void flushPendingSave();
+      },
+      broughtBack() {
+        kept?.back();
+        // Another tab may have picked them up meanwhile.
+        lastKept = null;
+        keepUnsaved();
+      },
+      // Maybe from signing out in another tab.
+      looking() {
+        if (hasUnsavedEdit()) void deletedElsewhere();
+      },
+      // Not after a refusal: the signer would ask again by itself.
+      online() {
+        if (hasUnsavedEdit() && get({ subscribe }).notSaved !== 'refused') void saveEdits();
+      }
+    });
 
   function mutate(mutator: (pantry: Pantry) => Pantry): boolean {
     const state = get({ subscribe });
@@ -316,9 +587,13 @@ function createPantryStore() {
   async function loadPantry(pubkey: string, again?: AskAgain): Promise<void> {
     const startedIn = generation;
     update((s) => ({ ...s, loading: true }));
-    // So the load brings the edit back, rather than undoing it.
-    cancelSaveTimer();
-    await saveEdits(again);
+    await puttingBack.start();
+    if (startedIn !== generation) return;
+    // So the load brings the edit back, rather than undoing it. A signer that declined
+    // isn't asked again until the cook says so.
+    const declined = () => !saveTimer && get({ subscribe }).notSaved === 'refused';
+    if (again || !declined()) await saveEdits(again);
+    if (startedIn !== generation) return;
 
     const result = await fetchPantry({ again }).catch((error) => {
       console.error('[PantryStore] Failed to load pantry:', error);
@@ -334,11 +609,20 @@ function createPantryStore() {
     }
     const found = result.status === 'empty' ? NONE : versionOf(result.event);
     if (hasUnsavedEdit()) {
+      update((s) => ({ ...s, loading: false, loadFailed: false }));
+      if (saving) {
+        // It looks for a newer one itself, and this could change what it's saving. But one
+        // that can't be unlocked still stops it, if relays stop sending that.
+        if (isNewer(found, version)) foundMeanwhile = result;
+        if (result.status === 'decrypt-failed' && isNewer(found, version) && isNewer(found, held)) {
+          held = found;
+        }
+        return;
+      }
       // The save just before this couldn't finish. What's here stays, on top of anything newer.
       const ready = takeNewest(result);
-      update((s) => ({ ...s, loading: false, loadFailed: false }));
-      if (ready && hasUnsavedEdit()) scheduleSave();
-      else if (ready) finished();
+      if (ready && !hasUnsavedEdit()) finished();
+      else if (ready && !declined()) scheduleSave();
       return;
     }
     if (result.status === 'decrypt-failed') {
@@ -368,6 +652,7 @@ function createPantryStore() {
       base = loaded;
     }
     owner = pubkey;
+    everLoaded = true;
     update((s) => ({
       ...s,
       pantry: keep ? s.pantry : loaded,
@@ -403,16 +688,38 @@ function createPantryStore() {
     return item;
   }
 
-  return {
+  /**
+   * Clear the store (call on logout). `isDeleting`: the cook is signing out, and chose
+   * to delete what isn't saved.
+   */
+  function clear(isDeleting = false): void {
+    cancelSaveTimer();
+    generation += 1;
+    // What's kept stays for this account. Signing out deletes it (sessionCleanup).
+    void kept?.end(isDeleting);
+    puttingBack.clear();
+    resends.clear();
+    kept = lastKept = borrowed = signed = foundMeanwhile = null;
+    keptWaiting = [];
+    retrying = everLoaded = false;
+    saving = loading = owner = base = null;
+    version = held = NONE;
+    silentRelays.clear();
+    sent = unconfirmed = [];
+    stayed = new Set();
+    edits = savedEdits = 0;
+    saveStatus.clear();
+    leaveWarning.stop();
+    set(initialState());
+  }
+
+  const store = {
     subscribe,
 
     init(): void {
       if (!browser) return;
-      if (typeof window !== 'undefined') {
-        window.addEventListener('online', () => {
-          if (hasUnsavedEdit()) void this.saveNow();
-        });
-      }
+      stopWatching?.();
+      stopWatching = watch();
       if (pubkeyUnsubscribe) pubkeyUnsubscribe();
       pubkeyUnsubscribe = userPublickey.subscribe((pubkey) => {
         const next = pubkey || null;
@@ -558,16 +865,89 @@ function createPantryStore() {
       }));
     },
 
-    /** Save an unsaved edit now, without waiting. Does nothing when there isn't one. */
+    /**
+     * Save an unsaved edit now, without waiting. Does nothing when there isn't one, or
+     * when the signer declined it: the cook has to ask for that again.
+     */
     async saveNow(): Promise<void> {
-      cancelSaveTimer();
-      await saveEdits();
+      if (saveTimer || get({ subscribe }).notSaved !== 'refused') await saveEdits();
     },
 
     /** Try again, on changes that weren't saved. */
     async retrySave(again: AskAgain): Promise<void> {
-      cancelSaveTimer();
+      resends.stop(PANTRY);
+      retrying = true;
+      noteUnsaved();
       await saveEdits(again);
+    },
+
+    /** Whether the pantry is saving, whichever page is on screen. */
+    saveStatus: { subscribe: saveStatus.subscribe },
+
+    /** My Kitchen opened: put back what an earlier visit couldn't send, and send it. */
+    putBackKept: puttingBack.start,
+
+    /**
+     * Before signing out: whether any change isn't saved, kept from an earlier visit or
+     * in another tab included, and how many kept copies can't be opened. Sends nothing.
+     */
+    async unsent(): Promise<{ unsaved: boolean; unopened: number }> {
+      const found = await readKept(get(userPublickey), 'pantry', parseKeptPantry).catch((error) => {
+        // There may be some, so signing out asks first.
+        console.warn('[PantryStore] Could not read kept changes:', error);
+        return { copies: [], unopened: 1 };
+      });
+      const elsewhere = found.copies.some((copy) => !kept?.has(copy));
+      return { unsaved: elsewhere || hasUnsavedEdit(), unopened: found.unopened };
+    },
+
+    /**
+     * The cook asked to save everything before signing out, so other tabs' changes are
+     * saved from here too. Resolves once the save worked or there's a notice saying why not.
+     */
+    async saveEverything(): Promise<void> {
+      // Another tab's changes may have been made since: those weren't deleted.
+      await deletedElsewhere();
+      const startedIn = generation;
+      await puttingBack.start();
+      const auth = await whenSessionRestored();
+      if (startedIn !== generation) return;
+      if (isSignedIn(auth)) {
+        const found = await readKept(get(userPublickey), 'pantry', parseKeptPantry).catch(
+          // This tab's own can still be saved.
+          () => null
+        );
+        if (startedIn !== generation) return;
+        for (const copy of found?.copies ?? []) {
+          const isWaiting = [...keptWaiting, borrowed].some((w) => w?.id === copy.id);
+          if (keptHere().has(copy) || isWaiting) continue;
+          fromOpenTab.add(copy);
+          putBack(copy);
+        }
+      }
+      putBackNext();
+      let again: AskAgain | undefined = askAgain();
+      while (hasUnsavedEdit() && startedIn === generation) {
+        // One that's still saving goes on by itself, or the signer would be asked twice.
+        if (!saving) {
+          retrying = true;
+          noteUnsaved();
+        }
+        await saveEdits(again);
+        again = undefined;
+        // Kept changes whose turn came, and edits made meanwhile, go on.
+        if (!saving && get({ subscribe }).notSaved) break;
+      }
+      if (startedIn !== generation) return;
+      if (borrowed) {
+        // It may be trying again by itself.
+        const copy = borrowed;
+        await saving;
+        if (startedIn !== generation) return;
+        if (borrowed === copy) giveBack(copy);
+      }
+      keptWaiting = keptWaiting.filter((copy) => !fromOpenTab.has(copy));
+      putBackNext();
     },
 
     /** The cook has read which items were kept. */
@@ -584,13 +964,19 @@ function createPantryStore() {
       generation += 1;
       saving = loading = null;
       savedEdits = edits;
-      version = versionOf(newer.event);
-      base = newer.pantry;
+      version = { at: held.at, id: held.id };
+      base = newer;
       held = NONE;
-      kept = new Set();
+      stayed = new Set();
+      sent = unconfirmed = [];
+      signed = null;
+      retrying = false;
+      resends.stop(PANTRY);
+      // Another tab's changes are still that tab's.
+      borrowed = null;
       update((s) => ({
         ...s,
-        pantry: newer.pantry,
+        pantry: newer,
         readOnly: true,
         loading: false,
         saving: false,
@@ -599,29 +985,23 @@ function createPantryStore() {
         error: null
       }));
       noteUnsaved();
+      putBackNext();
     },
 
-    clear(): void {
-      cancelSaveTimer();
-      generation += 1;
-      saving = loading = owner = base = null;
-      version = held = NONE;
-      silentRelays.clear();
-      sent = [];
-      kept = new Set();
-      edits = savedEdits = 0;
-      noteUnsaved();
-      set(initialState());
-    },
+    clear,
 
     destroy(): void {
       cancelSaveTimer();
+      stopWatching?.();
+      stopWatching = null;
+      leaveWarning.stop();
       if (pubkeyUnsubscribe) {
         pubkeyUnsubscribe();
         pubkeyUnsubscribe = null;
       }
     }
   };
+  return store;
 }
 
 export const pantryStore = createPantryStore();
