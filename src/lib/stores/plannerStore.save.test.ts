@@ -16,9 +16,16 @@ const h = vi.hoisted(() => ({
   locked: [] as string[],
   /** How often it was asked to approve a save, and what happens each time. */
   asks: 0,
+  /** How often it was asked to unlock something. */
+  unlocks: 0,
   onAsk: (async () => {}) as (ask: number) => Promise<void>,
   /** Runs when a save asks which relays it goes to. */
-  onRelayList: () => {}
+  onRelayList: () => {},
+  /** Resolves once the stored sign-in is back. */
+  restored: Promise.resolve(),
+  /** A passkey session that isn't unlocked: the account is known, but not signed in. */
+  passkeyLocked: false,
+  onAuth: new Set<() => void>()
 }));
 
 vi.mock('$app/environment', () => ({ browser: true }));
@@ -40,16 +47,32 @@ vi.mock('$lib/encryptionService', () => ({
     return { ciphertext: text };
   },
   decrypt: async (_from: string, text: string) => {
+    h.unlocks++;
     if (h.locked.some((part: string) => text.includes(part))) throw new Error('denied');
     return text;
   }
 }));
 vi.mock('$lib/extensionRestore', () => ({ whenExtensionRestored: async () => {} }));
 vi.mock('$lib/authManager', () => ({
-  getAuthManager: () => ({ getState: () => ({ authMethod: 'nip07' }) })
+  getAuthManager: () => ({ getState: () => ({ authMethod: 'nip07' }) }),
+  whenAuthManagerCreated: async () => {
+    const { get } = await import('svelte/store');
+    const { userPublickey } = await import('$lib/nostr');
+    return {
+      whenRestored: () => h.restored,
+      getState: () => ({ isAuthenticated: !h.passkeyLocked, publicKey: get(userPublickey) }),
+      subscribe: (listener: () => void) => {
+        h.onAuth.add(listener);
+        return () => h.onAuth.delete(listener);
+      }
+    };
+  }
 }));
 
 import { ndk as ndkStore, userPublickey } from '$lib/nostr';
+import { createKeptTab, deleteKept } from '$lib/keptChanges';
+import { parseKeptWeek, type KeptWeek } from '$lib/mealplan/keptWeek';
+import { fakeKeptStorage } from '../../test/fakeKeptStorage';
 import { plannerStore } from './plannerStore';
 
 const setNdk = (ndkStore as unknown as { set(v: unknown): void }).set;
@@ -843,5 +866,900 @@ describe('two tabs, accounts and weeks', () => {
     await plannerStore.saveNow();
     expect(newest(relay)!.created_at).toBe(at + 1);
     expect(held(relay)).toEqual({ mon: 'Cod', tue: 'Soup' });
+  });
+});
+
+describe('changes kept in this browser (#1171)', () => {
+  const storage = fakeKeptStorage();
+  const signedInAs = { pubkey: '' };
+  const copies = () => storage.rows('copies').length;
+  const A = getPublicKey(alice);
+  const B = getPublicKey(bob);
+
+  beforeEach(() => {
+    vi.stubGlobal('indexedDB', storage.indexedDB);
+    vi.stubGlobal('navigator', { locks: storage.locks });
+    vi.stubGlobal('localStorage', { getItem: () => signedInAs.pubkey });
+    storage.empty();
+    Object.assign(storage.state, { full: false, blocked: false });
+    signedInAs.pubkey = A;
+    h.restored = Promise.resolve();
+    h.passkeyLocked = false;
+    h.onAuth.clear();
+  });
+  afterEach(() => vi.unstubAllGlobals());
+
+  const kept = () => vi.waitFor(() => expect(copies()).toBeGreaterThan(0));
+  const gone = () => vi.waitFor(() => expect(copies()).toBe(0));
+  /** The page closes, with everything in memory lost, and My Kitchen is opened again. */
+  async function comeBack(week = WEEK) {
+    await kept();
+    plannerStore.clear();
+    await plannerStore.goToWeek(week);
+  }
+  const settled = () =>
+    vi.waitFor(() => {
+      const { saving } = get(plannerStore.saveStatus);
+      expect([saving, get(plannerStore).saving]).toEqual([[], false]);
+    });
+  const start = async (meals: Meals = { mon: 'Cod' }) => {
+    const [relay] = await signIn();
+    relay.events = [plan(T0, meals)];
+    await plannerStore.goToWeek(WEEK);
+    return relay;
+  };
+
+  it('closed before it was sent: back, saving, and sent once', async () => {
+    const relay = await start();
+    put('tue', 'Soup');
+    await kept();
+    plannerStore.clear();
+    h.restored = new Promise((r) => setTimeout(r, 50));
+    await plannerStore.goToWeek(WEEK);
+    expect(shown()).toEqual({ mon: 'Cod', tue: 'Soup' });
+    expect(get(plannerStore.saveStatus).saving).toEqual([WEEK]);
+    expect(relay.events).toHaveLength(1);
+    await settled();
+    expect(held(relay)).toEqual({ mon: 'Cod', tue: 'Soup' });
+    expect([relay.events.length, h.asks]).toEqual([2, 1]);
+    await gone();
+    plannerStore.clear();
+    await plannerStore.goToWeek(WEEK);
+    await settled();
+    expect(relay.events).toHaveLength(2);
+  });
+
+  it('keeps nothing that a relay has, and keeps what none has', async () => {
+    const relay = await start();
+    expect(copies()).toBe(0);
+    relay.refuses = true;
+    put('tue', 'Soup');
+    await plannerStore.saveNow();
+    await kept();
+    relay.refuses = false;
+    await plannerStore.retrySave(WEEK);
+    expect(why()).toBeUndefined();
+    await gone();
+  });
+
+  it('a week that is not on screen is sent too', async () => {
+    const relay = await start();
+    put('mon', 'Dal', OTHER_WEEK);
+    await kept();
+    plannerStore.clear();
+    await plannerStore.putBackKept();
+    await settled();
+    expect(held(relay, OTHER_WEEK)).toEqual({ mon: 'Dal' });
+    await gone();
+  });
+
+  it('newer changes to other meals: both are kept', async () => {
+    const relay = await start();
+    put('tue', 'Soup');
+    await kept();
+    relay.events.push(plan(T0 + 10, { mon: 'Curry', wed: 'Rice' }));
+    await comeBack();
+    await settled();
+    expect(held(relay)).toEqual({ mon: 'Curry', tue: 'Soup', wed: 'Rice' });
+  });
+
+  it('the same meal changed on both sides: the cook chooses, on any later visit', async () => {
+    const relay = await start();
+    put('mon', 'Soup');
+    await kept();
+    relay.events.push(plan(T0 + 10, { mon: 'Curry' }));
+    for (let visit = 0; visit < 2; visit++) {
+      await comeBack();
+      await settled();
+      expect(conflicts()).toHaveLength(1);
+      expect([relay.events.length, h.asks, copies()]).toEqual([2, 0, 1]);
+    }
+    await plannerStore.keepMine(WEEK);
+    expect(held(relay)).toEqual({ mon: 'Soup' });
+    await gone();
+  });
+
+  it('deleted somewhere else: only the changes made here come back', async () => {
+    const relay = await start({ mon: 'Cod', wed: 'Rice' });
+    put('tue', 'Soup');
+    await kept();
+    relay.events.push(
+      finalizeEvent(
+        {
+          kind: 5,
+          created_at: T0 + 10,
+          tags: [['a', `30078:${A}:mealplan-${WEEK}`]],
+          content: ''
+        },
+        alice
+      )
+    );
+    await comeBack();
+    await settled();
+    expect(held(relay)).toEqual({ tue: 'Soup' });
+  });
+
+  it('a newer app changed it: nothing is written over it, and the changes stay kept', async () => {
+    const relay = await start();
+    put('tue', 'Soup');
+    await kept();
+    relay.events.push(event(T0 + 10, payload({ mon: 'Curry' }, WEEK, { schemaVersion: 2 })));
+    await comeBack();
+    await settled();
+    expect(why()).toBe('newer-app');
+    expect([relay.events.length, copies()]).toEqual([2, 1]);
+    await plannerStore.useOther(WEEK);
+    await gone();
+  });
+
+  it('it had already reached a relay: nothing is sent, and the copy goes', async () => {
+    const relay = await start();
+    relay.quiet = true;
+    put('tue', 'Soup');
+    void plannerStore.saveNow();
+    await vi.waitFor(() => expect(relay.events).toHaveLength(2));
+    relay.quiet = false;
+    await comeBack();
+    await settled();
+    await gone();
+    expect([relay.events.length, h.asks]).toEqual([2, 1]);
+    expect(shown()).toEqual({ mon: 'Cod', tue: 'Soup' });
+  });
+
+  it('already signed, and nothing newer: that signature is used', async () => {
+    const relay = await start();
+    relay.refuses = true;
+    put('tue', 'Soup');
+    await plannerStore.saveNow();
+    expect(h.asks).toBe(1);
+    relay.refuses = false;
+    await comeBack();
+    await settled();
+    expect(held(relay)).toEqual({ mon: 'Cod', tue: 'Soup' });
+    expect(h.asks).toBe(1);
+    await gone();
+  });
+
+  it('changed again after a save no relay confirmed: the last change wins, with no question', async () => {
+    const relay = await start();
+    relay.quiet = true;
+    put('mon', 'Soup');
+    void plannerStore.saveNow();
+    await vi.waitFor(() => expect(relay.events).toHaveLength(2));
+    put('mon', 'Curry');
+    await plannerStore.putBackKept();
+    relay.quiet = false;
+    await new Promise((r) => setTimeout(r, 20));
+    await comeBack();
+    await settled();
+    expect(why()).toBeUndefined();
+    expect(held(relay)).toEqual({ mon: 'Curry' });
+  });
+
+  it('waits for the signer to be back, and asks it once, only for the save', async () => {
+    const relay = await start();
+    put('tue', 'Soup');
+    await kept();
+    plannerStore.clear();
+    let restored = () => {};
+    h.restored = new Promise<void>((resolve) => (restored = resolve));
+    h.unlocks = 0;
+    const opened = plannerStore.goToWeek(WEEK);
+    await new Promise((r) => setTimeout(r, 50));
+    expect([shown(), h.asks, relay.events.length]).toEqual([undefined, 0, 1]);
+    restored();
+    await opened;
+    expect(shown()).toEqual({ mon: 'Cod', tue: 'Soup' });
+    await settled();
+    expect(held(relay)).toEqual({ mon: 'Cod', tue: 'Soup' });
+    // The week wasn't loaded as well, and nothing newer had to be unlocked.
+    expect([h.asks, h.unlocks]).toEqual([1, 0]);
+  });
+
+  describe('a locked passkey session', () => {
+    /** An unsent change is left, and the next visit starts locked. */
+    async function comeBackLocked() {
+      const relay = await start();
+      put('tue', 'Soup');
+      await kept();
+      plannerStore.clear();
+      h.passkeyLocked = true;
+      h.locked = ['Cod'];
+      h.unlocks = 0;
+      return relay;
+    }
+    const unlock = () => {
+      h.passkeyLocked = false;
+      h.locked = [];
+      [...h.onAuth].forEach((listener) => listener());
+    };
+
+    it('shows and sends nothing until it is unlocked, then sends it by itself, once', async () => {
+      const relay = await comeBackLocked();
+      const opened = vi.spyOn(crypto.subtle, 'decrypt');
+      await plannerStore.goToWeek(WEEK);
+      await new Promise((r) => setTimeout(r, 30));
+      expect(shown()).toBe('decrypt-failed');
+      expect(opened).not.toHaveBeenCalled();
+      expect([relay.events.length, h.asks, copies()]).toEqual([1, 0, 1]);
+
+      unlock();
+      await vi.waitFor(() => expect(shown()).toEqual({ mon: 'Cod', tue: 'Soup' }));
+      await settled();
+      expect(why()).toBeUndefined();
+      expect(held(relay)).toEqual({ mon: 'Cod', tue: 'Soup' });
+      expect([h.asks, h.onAuth.size]).toEqual([1, 0]);
+      await gone();
+    });
+
+    it('saving everything from there shows nothing either, and says some is unsaved', async () => {
+      const relay = await comeBackLocked();
+      await plannerStore.saveEverything();
+      expect([shown(), relay.events.length, h.asks, copies()]).toEqual([undefined, 1, 0, 1]);
+      expect((await plannerStore.unsent()).unsaved).toBe(true);
+    });
+
+    it('left for another account: unlocking later puts nothing back', async () => {
+      await comeBackLocked();
+      await plannerStore.goToWeek(WEEK);
+      plannerStore.clear();
+      expect(h.onAuth.size).toBe(0);
+    });
+  });
+
+  it('nothing kept: the planner loads without waiting for the session', async () => {
+    const [relay] = await signIn();
+    relay.events = [plan(T0, { mon: 'Cod' })];
+    h.restored = new Promise(() => {});
+    await plannerStore.goToWeek(WEEK);
+    expect(shown()).toEqual({ mon: 'Cod' });
+  });
+
+  it('a declined signer is not asked again until Retry', async () => {
+    const relay = await start();
+    put('tue', 'Soup');
+    h.onAsk = async () => Promise.reject(new Error('declined'));
+    await comeBack();
+    await settled();
+    expect([why(), h.asks, copies()]).toEqual(['refused', 1, 1]);
+    h.onAsk = async () => {};
+    await plannerStore.goToWeek(OTHER_WEEK);
+    await plannerStore.putBackKept();
+    expect(h.asks).toBe(1);
+    await plannerStore.retrySave(WEEK);
+    expect(held(relay)).toEqual({ mon: 'Cod', tue: 'Soup' });
+  });
+
+  it('another account never sees, sends or is asked about them, and they wait for the first', async () => {
+    const relay = await start();
+    plannerStore.init();
+    put('tue', 'Soup');
+    await kept();
+    client.signer = new NDKPrivateKeySigner(Buffer.from(bob).toString('hex'));
+    signedInAs.pubkey = B;
+    setPubkey(B);
+    await plannerStore.goToWeek(WEEK);
+    expect(shown()).toEqual({});
+    expect(await plannerStore.unsent()).toEqual({ unsaved: false, unopened: 0 });
+    await plannerStore.saveEverything();
+    expect([relay.events.length, h.asks, copies()]).toEqual([1, 0, 1]);
+    // Signing the second account out leaves the first one's.
+    signedInAs.pubkey = '';
+    await deleteKept(B);
+    expect(copies()).toBe(1);
+    client.signer = new NDKPrivateKeySigner(Buffer.from(alice).toString('hex'));
+    signedInAs.pubkey = A;
+    setPubkey(A);
+    await plannerStore.goToWeek(WEEK);
+    await settled();
+    expect(held(relay)).toEqual({ mon: 'Cod', tue: 'Soup' });
+    await gone();
+    plannerStore.destroy();
+  });
+
+  /** Another tab, with its own copy of every module. */
+  async function secondTab() {
+    vi.resetModules();
+    const second = (await import('./plannerStore')).plannerStore;
+    const nostr = await import('$lib/nostr');
+    (nostr.ndk as any).set(client);
+    (nostr.userPublickey as any).set(A);
+    return second;
+  }
+
+  it('two tabs changed the same week, and both closed: both changes are sent', async () => {
+    const relay = await start();
+    const second = await secondTab();
+    await second.goToWeek(WEEK);
+    put('tue', 'Soup');
+    second.setSlot(WEEK, 'wed', 'dinner', { type: 'text', text: 'Rice' });
+    await vi.waitFor(() => expect(copies()).toBe(2));
+    second.clear();
+    await comeBack();
+    await vi.waitFor(() => expect(held(relay)).toEqual({ mon: 'Cod', tue: 'Soup', wed: 'Rice' }));
+    await gone();
+  });
+
+  it('a tab that is still open keeps its own, and they come here when it closes', async () => {
+    const relay = await start();
+    const second = await secondTab();
+    await second.goToWeek(WEEK);
+    relay.refuses = true;
+    second.setSlot(WEEK, 'wed', 'dinner', { type: 'text', text: 'Rice' });
+    await second.saveNow();
+    await kept();
+    plannerStore.clear();
+    await plannerStore.goToWeek(WEEK);
+    expect(shown()).toEqual({ mon: 'Cod' });
+    relay.refuses = false;
+    // This tab has saved something newer by then: the other's change goes on top.
+    put('tue', 'Soup');
+    await plannerStore.saveNow();
+    h.restored = new Promise((r) => setTimeout(r, 50));
+    second.clear();
+    await vi.waitFor(() => expect((shown() as Meals).wed).toBe('Rice'), { interval: 1 });
+    // Together at once, not only when the week is read again.
+    expect(shown()).toEqual({ mon: 'Cod', tue: 'Soup', wed: 'Rice' });
+    expect(held(relay)).toEqual({ mon: 'Cod', tue: 'Soup' });
+    await vi.waitFor(() => expect(held(relay)).toEqual({ mon: 'Cod', tue: 'Soup', wed: 'Rice' }));
+    await gone();
+  });
+
+  it('storage that is full or blocked changes nothing else', async () => {
+    for (const problem of ['full', 'blocked'] as const) {
+      storage.state[problem] = true;
+      const relay = await start();
+      put('tue', 'Soup');
+      await plannerStore.saveNow();
+      expect(held(relay)).toEqual({ mon: 'Cod', tue: 'Soup' });
+      // What can't be read may hold changes, so signing out asks about it.
+      const unopened = problem === 'blocked' ? 1 : 0;
+      expect(await plannerStore.unsent()).toEqual({ unsaved: false, unopened });
+      storage.state[problem] = false;
+      plannerStore.clear();
+    }
+  });
+
+  describe('signing out', () => {
+    it('knows about changes from an earlier visit without opening them, or asking anyone', async () => {
+      await start();
+      put('tue', 'Soup');
+      await kept();
+      plannerStore.clear();
+      expect(await plannerStore.unsent()).toEqual({ unsaved: true, unopened: 0 });
+      expect([shown(), h.asks]).toEqual([undefined, 0]);
+    });
+
+    it('saves them all, other tabs’ too', async () => {
+      const relay = await start();
+      const second = await secondTab();
+      await second.goToWeek(WEEK);
+      second.setSlot(WEEK, 'wed', 'dinner', { type: 'text', text: 'Rice' });
+      put('tue', 'Soup');
+      await vi.waitFor(() => expect(copies()).toBe(2));
+      expect(await plannerStore.unsent()).toEqual({ unsaved: true, unopened: 0 });
+      await plannerStore.saveEverything();
+      expect(held(relay)).toEqual({ mon: 'Cod', tue: 'Soup', wed: 'Rice' });
+      await vi.waitFor(async () =>
+        expect(await plannerStore.unsent()).toEqual({ unsaved: false, unopened: 0 })
+      );
+      second.clear();
+    });
+
+    it('resolves with the change still unsaved when relays refuse, or the cook has to choose', async () => {
+      const relay = await start();
+      relay.refuses = true;
+      put('mon', 'Soup');
+      await plannerStore.saveEverything();
+      expect((await plannerStore.unsent()).unsaved).toBe(true);
+      relay.refuses = false;
+      relay.events.push(plan(later(), { mon: 'Curry' }));
+      await plannerStore.saveEverything();
+      expect(conflicts()).toHaveLength(1);
+      expect((await plannerStore.unsent()).unsaved).toBe(true);
+      expect(relay.events).toHaveLength(2);
+    });
+
+    /** A change in another open tab that relays refuse, also when tried from this one. */
+    async function borrowedInVain() {
+      const relay = await start();
+      const second = await secondTab();
+      await second.goToWeek(WEEK);
+      relay.refuses = true;
+      second.setSlot(WEEK, 'wed', 'dinner', { type: 'text', text: 'Rice' });
+      await second.saveNow();
+      await kept();
+      plannerStore.clear();
+      let during = 0;
+      await plannerStore.goToWeek(WEEK);
+      relay.slow = 40;
+      const looking = setInterval(() => (during = Math.max(during, copies())), 1);
+      await plannerStore.saveEverything();
+      clearInterval(looking);
+      relay.slow = 0;
+      expect((await plannerStore.unsent()).unsaved).toBe(true);
+      // Never a copy of this tab's as well: it would bring the change back later.
+      expect([during, copies()]).toEqual([1, 1]);
+      relay.refuses = false;
+      return { relay, second };
+    }
+
+    it('another open tab’s change that could not be saved is left to that tab', async () => {
+      const { relay, second } = await borrowedInVain();
+      expect([shown(), why()]).toEqual([{ mon: 'Cod' }, undefined]);
+      await second.retrySave(WEEK);
+      second.clearSlot(WEEK, 'wed', 'dinner');
+      await second.saveNow();
+      await plannerStore.retrySave(WEEK);
+      put('tue', 'Soup');
+      await plannerStore.saveNow();
+      expect(held(relay)).toEqual({ mon: 'Cod', tue: 'Soup' });
+      second.clear();
+    });
+
+    it('that tab saved it meanwhile: an edit here does not take it off again', async () => {
+      const { relay, second } = await borrowedInVain();
+      await second.retrySave(WEEK);
+      put('tue', 'Soup');
+      await plannerStore.saveNow();
+      expect(held(relay)).toEqual({ mon: 'Cod', tue: 'Soup', wed: 'Rice' });
+      second.clear();
+    });
+
+    it('an edit made here while another tab’s change is being saved stays', async () => {
+      const relay = await start();
+      const second = await secondTab();
+      await second.goToWeek(WEEK);
+      second.setSlot(WEEK, 'wed', 'dinner', { type: 'text', text: 'Rice' });
+      await kept();
+      relay.refuses = true;
+      h.onAsk = async (ask: number) => {
+        if (ask === 1) put('tue', 'Soup');
+      };
+      await plannerStore.saveEverything();
+      expect(shown()).toEqual({ mon: 'Cod', tue: 'Soup' });
+      // Both are kept: the edit by this tab, the other by its own.
+      await vi.waitFor(() => expect(copies()).toBe(2));
+      relay.refuses = false;
+      await plannerStore.retrySave(WEEK);
+      expect(held(relay)).toEqual({ mon: 'Cod', tue: 'Soup' });
+      await vi.waitFor(() => expect(copies()).toBe(1));
+      second.clear();
+    });
+
+    it('both tabs have a change and neither can be saved: each keeps its own', async () => {
+      const relay = await start();
+      const second = await secondTab();
+      await second.goToWeek(WEEK);
+      relay.refuses = true;
+      second.setSlot(WEEK, 'wed', 'dinner', { type: 'text', text: 'Rice' });
+      put('tue', 'Soup');
+      await vi.waitFor(() => expect(copies()).toBe(2));
+      await plannerStore.saveEverything();
+      relay.refuses = false;
+      await plannerStore.retrySave(WEEK);
+      await settled();
+      expect(held(relay)).toEqual({ mon: 'Cod', tue: 'Soup' });
+      await vi.waitFor(() => expect(copies()).toBe(1));
+      second.clear();
+    });
+
+    it('deleting: a tab opened since never gets the change, however long deleting takes', async () => {
+      const relay = await start();
+      relay.refuses = true;
+      put('tue', 'Soup');
+      await plannerStore.saveNow();
+      await kept();
+      relay.refuses = false;
+      const second = await secondTab();
+      await second.goToWeek(WEEK);
+      const asked = h.asks;
+      plannerStore.clear(true);
+      await new Promise((r) => setTimeout(r, 50));
+      signedInAs.pubkey = '';
+      setPubkey('');
+      await deleteKept(A);
+      await new Promise((r) => setTimeout(r, 50));
+      expect([relay.events.length, h.asks]).toEqual([1, asked]);
+      expect([copies(), storage.rows('keys').length]).toEqual([0, 0]);
+      second.clear();
+    });
+
+    describe('the cook deleted them in another tab: this one’s own change is not sent', () => {
+      const keptWeek = {} as KeptWeek;
+      const remove = async () => {
+        signedInAs.pubkey = '';
+        await deleteKept(A);
+      };
+      /** And the planner shows what relays have, rather than nothing. */
+      const nothingSent = async (relay: TestRelay, asks: number) => {
+        await vi.waitFor(() => expect(shown()).toEqual({ mon: 'Cod' }));
+        expect(get(plannerStore).currentWeekId).toBe(WEEK);
+        expect([relay.events.length, h.asks, copies()]).toEqual([1, asks, 0]);
+      };
+
+      it('before the save: the signer is not asked', async () => {
+        const relay = await start();
+        put('tue', 'Soup');
+        await kept();
+        await remove();
+        await plannerStore.saveNow();
+        await nothingSent(relay, 0);
+      });
+
+      it('while the signer is asked', async () => {
+        const relay = await start();
+        h.onAsk = remove;
+        put('tue', 'Soup');
+        await kept();
+        await plannerStore.saveNow();
+        await nothingSent(relay, 1);
+      });
+
+      it('after a save that failed', async () => {
+        const relay = await start();
+        relay.refuses = true;
+        put('tue', 'Soup');
+        await plannerStore.saveNow();
+        await kept();
+        await remove();
+        relay.refuses = false;
+        await plannerStore.retrySave(WEEK);
+        await nothingSent(relay, 1);
+      });
+
+      for (const newKey of [false, true]) {
+        it(`and signed back in, ${newKey ? 'with a new key' : 'with no new key yet'}`, async () => {
+          const relay = await start();
+          relay.refuses = true;
+          put('tue', 'Soup');
+          await plannerStore.saveNow();
+          await kept();
+          await remove();
+          signedInAs.pubkey = A;
+          if (newKey) {
+            const other = createKeptTab(A, 'planner', parseKeptWeek);
+            other.keep(OTHER_WEEK, () => keptWeek);
+            await other.written();
+            expect(storage.rows('keys')).toHaveLength(1);
+            other.keep(OTHER_WEEK, null);
+            await other.end();
+          }
+          relay.refuses = false;
+          await plannerStore.retrySave(WEEK);
+          await nothingSent(relay, 1);
+          // What's changed from here on is saved as usual.
+          put('wed', 'Rice');
+          await plannerStore.saveNow();
+          expect(held(relay)).toEqual({ mon: 'Cod', wed: 'Rice' });
+          await gone();
+        });
+      }
+
+      describe('and then changed something else here, before this tab noticed', () => {
+        /** Another tab, once signed back in, keeps something: that makes a new key. */
+        const makeKey = async () => {
+          const other = createKeptTab(A, 'planner', parseKeptWeek);
+          other.keep(OTHER_WEEK, () => keptWeek);
+          await other.written();
+          other.keep(OTHER_WEEK, null);
+          await other.end();
+        };
+        /** Soup couldn't be saved here, and was deleted from another tab. */
+        const deletedSoup = async (now: 'out' | 'in' | 'in with a new key', has?: Meals) => {
+          const relay = await start(has);
+          relay.refuses = true;
+          put('tue', 'Soup');
+          await plannerStore.saveNow();
+          await kept();
+          await remove();
+          if (now !== 'out') signedInAs.pubkey = A;
+          if (now === 'in with a new key') await makeKey();
+          return relay;
+        };
+        const everSent = (relay: TestRelay, text: string) =>
+          relay.events.some((e) => e.content.includes(text));
+
+        for (const now of ['out', 'in', 'in with a new key'] as const) {
+          it(`signed ${now}: only the new change is shown, kept and sent`, async () => {
+            const relay = await deletedSoup(now);
+            put('wed', 'Rice');
+            await vi.waitFor(() => expect(shown()).toEqual({ mon: 'Cod', wed: 'Rice' }));
+            // Signed out, nothing may be kept in this browser.
+            if (now === 'out') expect(copies()).toBe(0);
+            else await kept();
+            relay.refuses = false;
+            await plannerStore.saveNow();
+            expect(held(relay)).toEqual({ mon: 'Cod', wed: 'Rice' });
+            expect(everSent(relay, 'Soup')).toBe(false);
+            await gone();
+          });
+        }
+
+        it('and closed the page at once: only the new change comes back', async () => {
+          const relay = await deletedSoup('in with a new key');
+          put('wed', 'Rice');
+          await kept();
+          relay.refuses = false;
+          await comeBack();
+          await settled();
+          expect(held(relay)).toEqual({ mon: 'Cod', wed: 'Rice' });
+          expect(everSent(relay, 'Soup')).toBe(false);
+        });
+
+        it('several changes, one to the same meal: all of them count as new', async () => {
+          const relay = await deletedSoup('in with a new key', { mon: 'Cod', tue: 'Pie' });
+          put('wed', 'Rice');
+          put('tue', 'Stew');
+          plannerStore.setDayNotes(WEEK, 'mon', 'early');
+          relay.refuses = false;
+          await plannerStore.saveNow();
+          expect(held(relay)).toEqual({
+            mon: 'Cod',
+            tue: 'Stew',
+            wed: 'Rice',
+            'mon.notes': 'early'
+          });
+        });
+
+        it('took the deleted meal off: nothing is sent', async () => {
+          const relay = await deletedSoup('in with a new key');
+          relay.refuses = false;
+          plannerStore.clearSlot(WEEK, 'tue', 'dinner');
+          await settled();
+          await vi.waitFor(() => expect(shown()).toEqual({ mon: 'Cod' }));
+          expect(relay.events).toHaveLength(1);
+        });
+
+        it('in one week: another week’s deleted change is not sent either', async () => {
+          const relay = await start();
+          await plannerStore.goToWeek(OTHER_WEEK);
+          relay.refuses = true;
+          put('tue', 'Soup');
+          put('fri', 'Tofu', OTHER_WEEK);
+          await plannerStore.saveNow();
+          await kept();
+          await remove();
+          signedInAs.pubkey = A;
+          relay.refuses = false;
+          put('wed', 'Rice');
+          await plannerStore.saveNow();
+          await settled();
+          expect(held(relay)).toEqual({ mon: 'Cod', wed: 'Rice' });
+          expect(held(relay, OTHER_WEEK)).toBeUndefined();
+          expect(shown(OTHER_WEEK)).toEqual({});
+        });
+
+        it('while the signer was asked for the deleted one', async () => {
+          const relay = await start();
+          h.onAsk = async (ask: number) => {
+            if (ask > 1) return;
+            await remove();
+            signedInAs.pubkey = A;
+            put('wed', 'Rice');
+          };
+          put('tue', 'Soup');
+          await kept();
+          await plannerStore.saveNow();
+          await vi.waitFor(() => expect(shown()).toEqual({ mon: 'Cod', wed: 'Rice' }));
+          await plannerStore.saveNow();
+          expect(held(relay)).toEqual({ mon: 'Cod', wed: 'Rice' });
+          expect(everSent(relay, 'Soup')).toBe(false);
+        });
+
+        it('nothing was unsaved here when they signed out: the change is sent', async () => {
+          const relay = await start();
+          put('tue', 'Soup');
+          await plannerStore.saveNow();
+          await gone();
+          await remove();
+          signedInAs.pubkey = A;
+          put('wed', 'Rice');
+          await kept();
+          await plannerStore.saveNow();
+          expect(held(relay)).toEqual({ mon: 'Cod', tue: 'Soup', wed: 'Rice' });
+          await gone();
+        });
+
+        it('took off a meal relays have, and another device saved: both changes are kept', async () => {
+          const relay = await deletedSoup('in with a new key', { mon: 'Cod', fri: 'Tofu' });
+          relay.refuses = false;
+          relay.events.push(plan(T0 + 100, { mon: 'Cod', fri: 'Tofu', thu: 'Pizza' }));
+          plannerStore.clearSlot(WEEK, 'mon', 'dinner');
+          await plannerStore.saveNow();
+          expect(held(relay)).toEqual({ fri: 'Tofu', thu: 'Pizza' });
+        });
+
+        it('put back something this tab had saved before: that is a change too', async () => {
+          const relay = await start();
+          put('tue', 'Soup');
+          await plannerStore.saveNow();
+          await gone();
+          relay.events.push(plan(later(), { mon: 'Cod', tue: 'Stew' }));
+          await plannerStore.refresh();
+          expect(shown()).toEqual({ mon: 'Cod', tue: 'Stew' });
+          await remove();
+          signedInAs.pubkey = A;
+          put('tue', 'Soup');
+          await kept();
+          await plannerStore.saveNow();
+          expect(held(relay)).toEqual({ mon: 'Cod', tue: 'Soup' });
+        });
+
+        it('in another tab: signing out here saves that at the first try', async () => {
+          const relay = await start();
+          put('tue', 'Soup');
+          await plannerStore.saveNow();
+          await gone();
+          await remove();
+          signedInAs.pubkey = A;
+          const second = await secondTab();
+          await second.goToWeek(WEEK);
+          relay.refuses = true;
+          second.setSlot(WEEK, 'wed', 'dinner', { type: 'text', text: 'Rice' });
+          await second.saveNow();
+          await kept();
+          relay.refuses = false;
+          await plannerStore.saveEverything();
+          expect(held(relay)).toEqual({ mon: 'Cod', tue: 'Soup', wed: 'Rice' });
+          expect(await plannerStore.unsent()).toEqual({ unsaved: false, unopened: 0 });
+          second.clear();
+        });
+
+        for (const own of [false, true]) {
+          it(`while saving another tab’s change to sign out${own ? ', with one of its own' : ''}`, async () => {
+            const relay = await start();
+            const second = await secondTab();
+            await second.goToWeek(WEEK);
+            second.setSlot(WEEK, 'wed', 'dinner', { type: 'text', text: 'Rice' });
+            if (own) put('tue', 'Soup');
+            await vi.waitFor(() => expect(copies()).toBe(own ? 2 : 1));
+            let deleted = false;
+            h.onAsk = async () => {
+              if (deleted || shown() === undefined) return;
+              if (!(shown() as Meals).wed) return;
+              deleted = true;
+              await remove();
+              signedInAs.pubkey = A;
+              put('thu', 'Pizza');
+            };
+            await plannerStore.saveEverything();
+            await plannerStore.saveNow();
+            await settled();
+            expect(deleted).toBe(true);
+            expect(shown()).toMatchObject({ mon: 'Cod', thu: 'Pizza' });
+            expect(everSent(relay, 'Rice')).toBe(false);
+            expect(held(relay)).toMatchObject({ mon: 'Cod', thu: 'Pizza' });
+            second.clear();
+          });
+        }
+
+        it('the deleted one had reached a relay after all: that stays, with the new one', async () => {
+          const relay = await start();
+          relay.quiet = true;
+          put('tue', 'Soup');
+          const saving = plannerStore.saveNow();
+          await vi.waitFor(() => expect(relay.events).toHaveLength(2));
+          await remove();
+          signedInAs.pubkey = A;
+          relay.quiet = false;
+          put('wed', 'Rice');
+          await saving;
+          await plannerStore.saveNow();
+          expect(held(relay)).toEqual({ mon: 'Cod', tue: 'Soup', wed: 'Rice' });
+        });
+      });
+
+      for (const back of ['the tab is shown again', 'its window gets the focus'] as const) {
+        it(`${back}: the deleted change goes before anything can be edited`, async () => {
+          const page = new EventTarget();
+          const doc = Object.assign(new EventTarget(), { visibilityState: 'visible' });
+          vi.stubGlobal('window', page);
+          vi.stubGlobal('document', doc);
+          plannerStore.init();
+          const relay = await start();
+          relay.refuses = true;
+          put('tue', 'Soup');
+          await plannerStore.saveNow();
+          await kept();
+          await remove();
+          signedInAs.pubkey = A;
+          relay.refuses = false;
+          if (back === 'the tab is shown again') doc.dispatchEvent(new Event('visibilitychange'));
+          else page.dispatchEvent(new Event('focus'));
+          await nothingSent(relay, 1);
+          expect(get(plannerStore.saveStatus).saving).toEqual([]);
+          expect(why()).toBeUndefined();
+        });
+      }
+
+      it('then shows what relays have now, but nothing older than it had', async () => {
+        const relay = await start({ mon: 'Cod' });
+        const page = new EventTarget();
+        vi.stubGlobal('window', page);
+        vi.stubGlobal('document', Object.assign(new EventTarget(), { visibilityState: 'visible' }));
+        plannerStore.init();
+        const deleteSoup = async (change: () => void) => {
+          relay.refuses = true;
+          put('tue', 'Soup');
+          await plannerStore.saveNow();
+          await kept();
+          await remove();
+          signedInAs.pubkey = A;
+          change();
+          page.dispatchEvent(new Event('focus'));
+        };
+        await deleteSoup(() => relay.events.push(plan(T0 + 100, { mon: 'Cod', thu: 'Pizza' })));
+        await vi.waitFor(() => expect(shown()).toEqual({ mon: 'Cod', thu: 'Pizza' }));
+        await deleteSoup(() => relay.events.pop());
+        await vi.waitFor(() => expect((shown() as Meals).tue).toBeUndefined());
+        await vi.waitFor(() => expect(get(plannerStore).loading).toBe(false));
+        await new Promise((r) => setTimeout(r, 100));
+        expect(shown()).toEqual({ mon: 'Cod', thu: 'Pizza' });
+      });
+    });
+
+    it('storage that cannot be read: this tab’s own changes are still saved', async () => {
+      const relay = await start();
+      put('tue', 'Soup');
+      storage.state.blocked = true;
+      expect(await plannerStore.unsent()).toEqual({ unsaved: true, unopened: 1 });
+      await plannerStore.saveEverything();
+      expect(held(relay)).toEqual({ mon: 'Cod', tue: 'Soup' });
+      storage.state.blocked = false;
+    });
+
+    it('a copy that cannot be opened is counted, and the others are still saved', async () => {
+      const relay = await start();
+      put('tue', 'Soup');
+      put('mon', 'Dal', OTHER_WEEK);
+      await vi.waitFor(() => expect(copies()).toBe(2));
+      plannerStore.clear();
+      const [damaged] = storage.rows('copies');
+      storage.put('copies', { ...damaged, data: damaged.data.slice(1) });
+      expect(await plannerStore.unsent()).toEqual({ unsaved: true, unopened: 1 });
+      await plannerStore.saveEverything();
+      expect(relay.events).toHaveLength(2);
+      expect(await plannerStore.unsent()).toEqual({ unsaved: false, unopened: 1 });
+    });
+
+    it('deleting while the signer is asked: it is asked for nothing more, and nothing comes back', async () => {
+      const relay = await start();
+      const sign = vi.spyOn(client.signer!, 'sign');
+      let approve = () => {};
+      h.onAsk = () => new Promise<void>((resolve) => (approve = resolve));
+      put('tue', 'Soup');
+      void plannerStore.saveNow();
+      await vi.waitFor(() => expect(h.asks).toBe(1));
+      await kept();
+      plannerStore.clear();
+      signedInAs.pubkey = '';
+      setPubkey('');
+      await deleteKept(A);
+      approve();
+      await new Promise((r) => setTimeout(r, 30));
+      expect(sign).not.toHaveBeenCalled();
+      expect([relay.events.length, copies(), storage.rows('keys').length]).toEqual([1, 0, 0]);
+    });
   });
 });

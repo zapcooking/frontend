@@ -34,6 +34,7 @@
  * unlock-gated settings action.
  */
 import { browser } from '$app/environment';
+import { deleteKept } from '$lib/keptChanges';
 import { START_SECTION_COOKIE } from '$lib/startSectionConstants';
 // Notes whose the old drafts are as it loads, before LAST_USER_KEY can change below.
 import '$lib/draftStorage';
@@ -150,7 +151,18 @@ export function clearStartSectionCookie(): void {
  * cache (IndexedDB). Modules are imported dynamically to keep this off
  * AuthManager's static import graph.
  */
-async function clearAccountDatabases(newAccount?: string): Promise<void> {
+async function clearAccountDatabases(newAccount?: string, signedOut?: string): Promise<void> {
+  // Unsent My Kitchen changes kept in this browser (zapcooking-kept-changes). Only
+  // the account signing out, which was asked first. After a change of account they
+  // wait, encrypted, for the cook who made them: there was no chance to send them.
+  if (signedOut) {
+    try {
+      await deleteKept(signedOut);
+    } catch (e) {
+      console.warn('[SessionCleanup] Failed to delete kept changes:', e);
+    }
+  }
+
   // Cached group messages (zapcooking-groups).
   try {
     const { groupCache } = await import('$lib/groupCacheStorage');
@@ -190,19 +202,20 @@ async function clearAccountDatabases(newAccount?: string): Promise<void> {
 }
 
 /**
- * Clear all account-scoped data for a logout.
+ * Clear all account-scoped data for a logout. `pubkey`: the account signing out.
+ * Call it after the stored sign-in is gone, so no other tab can keep anything more.
  *
  * Every step is independent and best-effort: an IndexedDB failure (locked
  * database, private mode, quota) must never prevent logout from
  * completing.
  */
-export async function clearAccountData(): Promise<void> {
+export async function clearAccountData(pubkey?: string): Promise<void> {
   if (!browser) return;
 
   clearAccountLocalStorage();
   clearStartSectionCookie();
 
-  await clearAccountDatabases();
+  await clearAccountDatabases(undefined, pubkey);
 }
 
 function rememberLastUser(pubkey: string): void {

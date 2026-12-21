@@ -21,8 +21,8 @@
     type MembershipStatus
   } from '$lib/stores/membershipStatus';
   import { parseMarkdown, mentionNamesVersion } from '$lib/parser';
-  import { PROMPT_PLACEHOLDERS, SCAN_ERROR_LINE, photoFormatLine } from '$lib/cheffy';
-  import { fileToBase64, identifyPhotoFile, PHOTO_MAX_BYTES } from '$lib/photoAsk';
+  import { PROMPT_PLACEHOLDERS, SCAN_ERROR_LINE } from '$lib/cheffy';
+  import { fileToBase64, preparePhoto } from '$lib/photoAsk';
   import { scanFridgePhoto } from '$lib/photoScan';
   import {
     cheffyOpen,
@@ -239,16 +239,15 @@
 
   async function handleAttachPhoto(event: Event) {
     const inputEl = event.target as HTMLInputElement;
-    const file = inputEl.files?.[0];
+    const picked = inputEl.files?.[0];
     // Reset immediately so re-picking the same file still fires change.
     if (inputEl) inputEl.value = '';
-    if (!file) return;
-    if (!(await identifyPhotoFile(file))) {
-      scanError = photoFormatLine(file.type);
-      return;
-    }
-    if (file.size > PHOTO_MAX_BYTES) {
-      scanError = 'That image is a little big — try one under 10MB.';
+    if (!picked) return;
+    let file: File;
+    try {
+      file = await preparePhoto(picked);
+    } catch (err) {
+      scanError = (err as Error).message;
       return;
     }
     scanError = '';
@@ -287,14 +286,13 @@
 
   async function handleScan(event: Event) {
     const inputEl = event.target as HTMLInputElement;
-    const file = inputEl.files?.[0];
-    if (!file) return;
-    if (!(await identifyPhotoFile(file))) {
-      scanError = photoFormatLine(file.type);
-      return;
-    }
-    if (file.size > PHOTO_MAX_BYTES) {
-      scanError = 'That image is a little big — try one under 10MB.';
+    const picked = inputEl.files?.[0];
+    if (!picked) return;
+    let file: File;
+    try {
+      file = await preparePhoto(picked);
+    } catch (err) {
+      scanError = (err as Error).message;
       return;
     }
     isScanning = true;
@@ -840,7 +838,7 @@
                do not ship, so it cannot gate anything: a narrow value
                greys out rows in someone else's file dialog and still
                admits whatever arrives by another route. The format check
-               that does bind is identifyPhotoFile() in the change
+               that does bind is preparePhoto() in the change
                handlers, which reads the file's own bytes. Widening this
                costs nothing and avoids hiding a member's camera roll on
                a platform we have not tested. -->
