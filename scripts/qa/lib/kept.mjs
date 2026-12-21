@@ -57,6 +57,7 @@ async function setUp(size, home, more) {
     /** The signer doesn't answer until this is false. */
     holdSigner: false,
     held: [],
+    deletions: [],
     /** Every request a signer got, with the account it was for. */
     asked: [],
     errors: []
@@ -103,6 +104,7 @@ async function setUp(size, home, more) {
       const [type, id, ...filters] = JSON.parse(String(raw));
       if (type === 'EVENT') {
         const plan = id.kind === 30078;
+        if (id.kind === 5) t.deletions.push(id);
         if (plan && t.writes === 'refuse') return send(['OK', id.id, false, 'blocked']);
         if (plan && !t.held.some((e) => e.id === id.id)) t.held.push(id);
         if (!plan || t.writes === 'ok') send(['OK', id.id, true, '']);
