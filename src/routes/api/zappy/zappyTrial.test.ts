@@ -278,6 +278,15 @@ describe('leaving before the reply', () => {
     expect(fetcher).toHaveBeenCalledTimes(GIVEN_BACK_A_DAY + 3);
   });
 
+  it('one account leaving does not use up what another gets back', async () => {
+    for (let i = 0; i <= GIVEN_BACK_A_DAY; i++) await leave(i);
+    expect(await trialRemaining(db, pubkey)).toBe(2);
+    const other = 'b'.repeat(64);
+    mocks.verify.mockResolvedValue({ ok: true, pubkey: other });
+    await leave(0);
+    expect(await trialRemaining(db, other)).toBe(3);
+  });
+
   it('a failed reply is always given back, and a message the AI never saw is not counted', async () => {
     fetcher.mockResolvedValue({ ok: false, json: async () => ({}) });
     for (let i = 0; i < 6; i++) await POST(event(body(i)));
@@ -311,5 +320,16 @@ describe('leaving before the reply', () => {
     expect((await POST(event(body(2)))).status).toBe(409);
     expect((await POST(event(body(3)))).status).toBe(200);
     expect((await POST(event(body(4)))).status).toBe(429);
+  });
+
+  it("clearing an account's old holds leaves everyone else's alone", async () => {
+    const other = 'b'.repeat(64);
+    const old = Date.now() - 6 * 60_000;
+    db.exec(
+      `INSERT INTO cheffy_trial_turns VALUES ('${other}', 'message-request-0', 'pending', ${old})`
+    );
+    expect((await POST(event(body(0)))).status).toBe(200);
+    const row = db.prepare('SELECT status FROM cheffy_trial_turns WHERE pubkey = ?').bind(other);
+    expect(await row.first()).toEqual({ status: 'pending' });
   });
 });

@@ -33,9 +33,13 @@ function openaiPlan(meals: unknown[]) {
   };
 }
 
-function makeEvent(body: unknown, opts: { env?: Record<string, unknown> | null } = {}) {
+function makeEvent(
+  body: unknown,
+  opts: { env?: Record<string, unknown> | null; signal?: AbortSignal } = {}
+) {
   const request = new Request(new URL(ENDPOINT), {
     method: 'POST',
+    signal: opts.signal,
     headers: { Authorization: 'Nostr fake' },
     body: JSON.stringify(body)
   });
@@ -348,5 +352,26 @@ describe('structured plan validation', () => {
     const enumAs =
       body.response_format?.json_schema?.schema?.properties?.meals?.items?.properties?.a?.enum;
     expect(enumAs).toEqual(['30023:pk:oats']);
+  });
+});
+
+describe('leaving before the plan is ready', () => {
+  it('stops the AI call', async () => {
+    const person = new AbortController();
+    let stopped = false;
+    fetchMock.mockImplementationOnce(
+      (_url: string, init: RequestInit) =>
+        new Promise((resolve, reject) => {
+          init.signal!.addEventListener('abort', () => {
+            stopped = true;
+            reject(new DOMException('', 'AbortError'));
+          });
+          person.abort();
+          setTimeout(() => resolve(openaiPlan([])), 50);
+        })
+    );
+    await POST(makeEvent(validBody(), { signal: person.signal }));
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(stopped).toBe(true);
   });
 });
