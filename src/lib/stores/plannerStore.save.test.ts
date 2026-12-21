@@ -735,17 +735,127 @@ describe('two tabs, accounts and weeks', () => {
     expect(get(plannerStore.notices)[OTHER_WEEK]).toBeUndefined();
   });
 
-  it('an edit made while Dinner changes saves goes on top of it', async () => {
-    const [relay] = await signIn();
-    relay.events = [plan(T0, { mon: 'Cod' })];
-    await plannerStore.goToWeek(WEEK);
-    put('tue', 'Soup');
-    const dinner = plan(T0 + 100, { mon: 'Curry' });
-    relay.events.push(dinner);
-    plannerStore.adopt(WEEK, JSON.parse(dinner.content), T0 + 100);
-    expect(shown()).toEqual({ mon: 'Curry', tue: 'Soup' });
-    await plannerStore.saveNow();
-    expect(held(relay)).toEqual({ mon: 'Curry', tue: 'Soup' });
+  describe('Dinner changes saves the week while it has an edit', () => {
+    const start = async () => {
+      const [relay] = await signIn();
+      relay.events = [plan(T0, { mon: 'Cod' })];
+      await plannerStore.goToWeek(WEEK);
+      return relay;
+    };
+    /** Dinner changes has saved `meals`, and puts that on screen here. */
+    function dinner(relay: TestRelay, meals: Meals, at: number) {
+      const event = plan(at, meals);
+      relay.events.push(event);
+      plannerStore.adopt(WEEK, JSON.parse(event.content), at);
+    }
+    const unsavedEdit = () => plannerStore.hasUnsavedEdit(WEEK);
+
+    it('the edit goes on top of it', async () => {
+      const relay = await start();
+      put('tue', 'Soup');
+      dinner(relay, { mon: 'Curry' }, T0 + 100);
+      expect(shown()).toEqual({ mon: 'Curry', tue: 'Soup' });
+      await plannerStore.saveNow();
+      expect(held(relay)).toEqual({ mon: 'Curry', tue: 'Soup' });
+    });
+
+    for (const [which, at] of [
+      ['newer', later],
+      ['older', () => T0 + 100]
+    ] as const) {
+      /** Sends an edit. The relay has it, but hasn't said so when Dinner changes saves. */
+      const whileSending = async (relay: TestRelay, edit: () => void, meals: Meals) => {
+        relay.quiet = true;
+        edit();
+        const saving = plannerStore.saveNow();
+        await vi.waitFor(() => expect(relay.events).toHaveLength(2));
+        relay.quiet = false;
+        dinner(relay, meals, at());
+        expect(unsavedEdit()).toBe(true);
+        for (const socket of relay.sockets) socket.reply(['OK', relay.events[1].id, true, '']);
+        await saving;
+      };
+
+      it(`while the edit is being sent, with a date ${which} than the edit’s`, async () => {
+        const relay = await start();
+        await whileSending(relay, () => put('tue', 'Soup'), { mon: 'Curry' });
+        expect(held(relay)).toEqual({ mon: 'Curry', tue: 'Soup' });
+        expect([shown(), unsavedEdit()]).toEqual([{ mon: 'Curry', tue: 'Soup' }, false]);
+      });
+
+      it(`the same, and both changed one dinner (${which}): the cook chooses`, async () => {
+        const relay = await start();
+        await whileSending(relay, () => put('mon', 'Soup'), { mon: 'Curry' });
+        expect(conflicts()).toHaveLength(1);
+        expect([shown(), unsavedEdit()]).toEqual([{ mon: 'Soup' }, true]);
+      });
+
+      for (const [choice, choose, kept] of [
+        ['their own', () => plannerStore.keepMine(WEEK), { mon: 'Soup' }],
+        ['the other', () => plannerStore.useOther(WEEK), { mon: 'Curry' }]
+      ] as const) {
+        it(`and choosing ${choice} saves that (${which})`, async () => {
+          const relay = await start();
+          await whileSending(relay, () => put('mon', 'Soup'), { mon: 'Curry' });
+          await choose();
+          expect(held(relay)).toEqual(kept);
+          expect([shown(), unsavedEdit()]).toEqual([kept, false]);
+          expect(conflicts()).toBeUndefined();
+        });
+      }
+    }
+
+    it('while relays answer with one from before it: the signer is asked once', async () => {
+      const relay = await start();
+      relay.events.push(plan(T0 + 10, { mon: 'Cod', wed: 'Rice' }));
+      relay.slow = 100;
+      put('tue', 'Soup');
+      const saving = plannerStore.saveNow();
+      await new Promise((r) => setTimeout(r, 50));
+      h.asks = 0;
+      dinner(relay, { mon: 'Curry', wed: 'Rice' }, later());
+      await saving;
+      expect(held(relay)).toEqual({ mon: 'Curry', tue: 'Soup', wed: 'Rice' });
+      expect(h.asks).toBe(1);
+    });
+
+    for (const [what, edit, relayHas] of [
+      ['signed again with it', () => put('tue', 'Soup'), { mon: 'Curry', tue: 'Soup' }],
+      [
+        'the cook chooses first, if both changed one dinner',
+        () => put('mon', 'Soup'),
+        { mon: 'Curry' }
+      ]
+    ] as const) {
+      it(`while the signer is asked: ${what}, and nothing without it is sent`, async () => {
+        const relay = await start();
+        let saved = false;
+        h.onAsk = async () => {
+          if (saved) return;
+          saved = true;
+          dinner(relay, { mon: 'Curry' }, T0 + 100);
+        };
+        edit();
+        await plannerStore.saveNow();
+        h.onAsk = async () => {};
+        expect(held(relay)).toEqual(relayHas);
+        expect(relay.events).toHaveLength('tue' in relayHas ? 3 : 2);
+        expect(conflicts() ?? []).toHaveLength('tue' in relayHas ? 0 : 1);
+      });
+    }
+
+    it('it is older than what is saved here: what is here stays, and the edit is saved', async () => {
+      const relay = await start();
+      put('tue', 'Soup');
+      await plannerStore.saveNow();
+      dinner(relay, { mon: 'Curry' }, T0 + 100);
+      expect([shown(), unsavedEdit()]).toEqual([{ mon: 'Cod', tue: 'Soup' }, false]);
+      put('wed', 'Rice');
+      dinner(relay, { mon: 'Curry' }, T0 + 100);
+      expect(shown()).toEqual({ mon: 'Cod', tue: 'Soup', wed: 'Rice' });
+      await plannerStore.saveNow();
+      expect(held(relay)).toEqual({ mon: 'Cod', tue: 'Soup', wed: 'Rice' });
+    });
   });
 
   it('is dated after the version it replaces when this clock is behind', async () => {
@@ -1417,6 +1527,8 @@ describe('changes kept in this browser (#1171)', () => {
           const relay = await deletedSoup('in with a new key');
           relay.refuses = false;
           plannerStore.clearSlot(WEEK, 'tue', 'dinner');
+          // Noticed at the latest by the save, 2 seconds after the edit.
+          await vi.waitFor(() => expect(plannerStore.hasUnsavedEdit(WEEK)).toBe(false), 4000);
           await settled();
           await vi.waitFor(() => expect(shown()).toEqual({ mon: 'Cod' }));
           expect(relay.events).toHaveLength(1);

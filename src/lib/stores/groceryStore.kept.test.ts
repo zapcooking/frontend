@@ -123,7 +123,9 @@ const add = (name: string, id = 'shop', store: Store = groceryStore) =>
 const itemId = (name: string, id = 'shop') =>
   listIn(groceryStore, id)!.items.find((i) => i.name === name)!.id;
 const retry = (store: Store = groceryStore, id = 'shop') => store.retrySave(id, askAgain());
-const later = () => Math.floor(Date.now() / 1000) + 100;
+/** Later than every date before it: the service dates a save after all it has seen, also in earlier tests. */
+let ahead = 0;
+const later = () => Math.floor(Date.now() / 1000) + (ahead += 3600);
 const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 const storage = fakeKeptStorage();
@@ -694,15 +696,113 @@ describe('saving by itself', () => {
   });
 });
 
-it('an edit made while Dinner changes saves goes on top of it', async () => {
-  const relay = await start();
-  add('Tea');
-  const other = saved(T0 + 50, ['Milk', 'Cod']);
-  relay.events.push(other);
-  groceryStore.adopt(JSON.parse(other.content), T0 + 50);
-  expect(shown()).toEqual(['Milk', 'Cod', 'Tea']);
-  await groceryStore.saveNow();
-  expect(held(relay)).toEqual(['Milk', 'Cod', 'Tea']);
+describe('Dinner changes saves the list while it has an edit', () => {
+  /** Dinner changes has saved `items`, and puts that on screen here. */
+  function dinner(relay: TestRelay, items: string[], at: number) {
+    const event = saved(at, items);
+    relay.events.push(event);
+    groceryStore.adopt(JSON.parse(event.content), at);
+  }
+  const unsavedEdit = () => groceryStore.hasUnsavedEdit('shop');
+
+  it('the edit goes on top of it', async () => {
+    const relay = await start();
+    add('Tea');
+    dinner(relay, ['Milk', 'Cod'], T0 + 50);
+    expect(shown()).toEqual(['Milk', 'Cod', 'Tea']);
+    await groceryStore.saveNow();
+    expect(held(relay)).toEqual(['Milk', 'Cod', 'Tea']);
+  });
+
+  for (const [which, at] of [
+    ['newer', later],
+    ['older', () => T0 + 50]
+  ] as const) {
+    it(`while the edit is being sent, with a date ${which} than the edit’s`, async () => {
+      const relay = await start();
+      relay.quiet = true;
+      add('Tea');
+      const saving = groceryStore.saveNow();
+      await vi.waitFor(() => expect(relay.events).toHaveLength(2));
+      relay.quiet = false;
+      // The relay still has to answer about the edit.
+      dinner(relay, ['Milk', 'Rice', 'Cod'], at());
+      expect(relay.events[2].created_at > relay.events[1].created_at).toBe(which === 'newer');
+      expect(shown()).toEqual(['Milk', 'Rice', 'Cod', 'Tea']);
+      expect(unsavedEdit()).toBe(true);
+      for (const socket of relay.sockets) socket.reply(['OK', relay.events[1].id, true, '']);
+      await saving;
+      expect(held(relay)).toEqual(['Milk', 'Rice', 'Cod', 'Tea']);
+      expect([shown(), unsavedEdit()]).toEqual([['Milk', 'Rice', 'Cod', 'Tea'], false]);
+      await gone();
+    });
+
+    it(`while relays are asked for newer ones, with a date ${which} than the edit’s`, async () => {
+      const relay = await start();
+      relay.slow = 100;
+      add('Tea');
+      const saving = groceryStore.saveNow();
+      await wait(30);
+      dinner(relay, ['Milk', 'Rice', 'Cod'], at());
+      await saving;
+      expect(held(relay)).toEqual(['Milk', 'Rice', 'Cod', 'Tea']);
+      // Dinner changes' own save, and one with both.
+      expect([relay.events.length, h.asks]).toEqual([3, 1]);
+      await gone();
+    });
+  }
+
+  it('while relays answer with one from before it: the signer is asked once', async () => {
+    const relay = await start();
+    relay.events.push(saved(T0 + 10, ['Milk', 'Rice', 'Eggs']));
+    relay.slow = 100;
+    add('Tea');
+    const saving = groceryStore.saveNow();
+    await wait(50);
+    dinner(relay, ['Milk', 'Rice', 'Eggs', 'Cod'], later());
+    await saving;
+    expect(held(relay)).toEqual(['Milk', 'Rice', 'Eggs', 'Cod', 'Tea']);
+    expect(h.asks).toBe(1);
+  });
+
+  it('while the signer is asked: signed again, and nothing without it is sent', async () => {
+    const relay = await start();
+    h.onAsk = async (ask: number) => {
+      if (ask === 1) dinner(relay, ['Milk', 'Rice', 'Cod'], later());
+    };
+    add('Tea');
+    await groceryStore.saveNow();
+    expect(held(relay)).toEqual(['Milk', 'Rice', 'Cod', 'Tea']);
+    expect([relay.events.length, h.asks]).toEqual([3, 2]);
+    await gone();
+  });
+
+  it('while the edit is being sent, and the page closes: it is still kept', async () => {
+    const relay = await start();
+    relay.quiet = true;
+    add('Tea');
+    void groceryStore.saveNow();
+    await vi.waitFor(() => expect(relay.events).toHaveLength(2));
+    dinner(relay, ['Milk', 'Rice', 'Cod'], later());
+    relay.quiet = false;
+    await wait(20);
+    await comeBack();
+    await settled();
+    expect(held(relay)?.sort()).toEqual(['Cod', 'Milk', 'Rice', 'Tea']);
+  });
+
+  it('it is older than what is saved here: what is here stays, and the edit is saved', async () => {
+    const relay = await start();
+    add('Tea');
+    await groceryStore.saveNow();
+    dinner(relay, ['Milk', 'Rice', 'Cod'], T0 + 50);
+    expect([shown(), unsavedEdit()]).toEqual([['Milk', 'Rice', 'Tea'], false]);
+    add('Oil');
+    dinner(relay, ['Milk', 'Rice', 'Cod'], T0 + 50);
+    expect(shown()).toEqual(['Milk', 'Rice', 'Tea', 'Oil']);
+    await groceryStore.saveNow();
+    expect(held(relay)).toEqual(['Milk', 'Rice', 'Tea', 'Oil']);
+  });
 });
 
 describe('two tabs', () => {
@@ -1069,7 +1169,8 @@ describe('the cook deleted them in another tab', () => {
   it('took the deleted item off: nothing is sent', async () => {
     const relay = await deletedSoup('in with a new key');
     groceryStore.removeItem('shop', itemId('Soup'));
-    await vi.waitFor(() => expect(groceryStore.hasUnsavedEdit('shop')).toBe(false));
+    // Noticed at the latest by the save, 2 seconds after the edit.
+    await vi.waitFor(() => expect(groceryStore.hasUnsavedEdit('shop')).toBe(false), 4000);
     await settled();
     expect(shown()).toEqual(['Milk', 'Rice']);
     expect(relay.events).toHaveLength(1);
