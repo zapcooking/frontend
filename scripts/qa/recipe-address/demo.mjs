@@ -237,23 +237,23 @@ const named = (who) => published(who, 'named', 'Named Cake', 'named', NAMED_CONT
 const shownList = (d, title) =>
   d.page
     .getByRole('heading', { name: title, level: 2, exact: true })
-    .locator('xpath=..')
+    .locator('xpath=ancestor::div[.//li][1]')
     .evaluate((section) =>
       [...section.querySelectorAll('h3, li')].map(
         (el) => (el.tagName === 'H3' ? '# ' : '') + el.textContent.replace(/\s+/g, ' ').trim()
       )
     );
 const stepsIn = (e) => [...e.content.matchAll(/^\d+\. (.+)$/gm)].map((m) => m[1]);
-/** With SHOTS=folder: the whole page at phone and desktop size. */
+/** With SHOTS=folder: phone and desktop width, on a tall screen, because the app scrolls inside. */
 async function pictures(d, name) {
   if (!process.env.SHOTS) return;
   const before = d.page.viewportSize();
   for (const [size, width, height] of [
-    ['phone', 375, 800],
-    ['desktop', 1280, 900]
+    ['phone', 375, 2400],
+    ['desktop', 1280, 2300]
   ]) {
     await d.page.setViewportSize({ width, height });
-    await d.page.screenshot({ path: `${process.env.SHOTS}/${name}-${size}.png`, fullPage: true });
+    await d.page.screenshot({ path: `${process.env.SHOTS}/${name}-${size}.png` });
   }
   await d.page.setViewportSize(before);
 }
@@ -580,7 +580,7 @@ const steps = [
         ['# For the cake', '1. Stir.', '2. Coil fold #1.', '# For the sauce', '3. Whisk.'],
         'steps'
       );
-      const last = d.page.getByRole('button', { name: /Whisk/ });
+      const last = d.page.getByRole('button', { name: /Whisk\.$/ });
       await last.focus();
       await d.page.keyboard.press('Enter');
       equal(await last.getAttribute('aria-pressed'), 'true', 'the last step checked');
@@ -625,14 +625,28 @@ const steps = [
       );
       const text = await printed.textContent();
       if (text.includes('###')) throw new Error('### was printed');
-      if (process.env.SHOTS) {
-        await printed.evaluate((el) => {
-          el.id = 'print-recipe';
-          document.body.replaceChildren(el);
-        });
-        await d.page.emulateMedia({ media: 'print' });
-        await pictures(d, 'named-print');
-      }
+      await printed.evaluate((el) => {
+        el.id = 'print-recipe';
+        document.body.replaceChildren(el);
+      });
+      await d.page.emulateMedia({ media: 'print' });
+      equal(
+        await d.page
+          .locator('.print-section')
+          .locator('h2, h3, .print-phase-title')
+          .evaluateAll((all) =>
+            all.map((el) => [el.textContent, Math.round(parseFloat(getComputedStyle(el).fontSize))])
+          ),
+        [
+          ['Ingredients', 19],
+          ['For the sauce', 16],
+          ['Directions', 19],
+          ['For the cake', 16],
+          ['For the sauce', 16]
+        ],
+        'sizes of the headings'
+      );
+      await pictures(d, 'named-print');
     }
   ],
   [
@@ -641,6 +655,13 @@ const steps = [
     async (d) => {
       const before = d.recipes[0];
       await edit(d, before);
+      const rows = d.page.locator('li[draggable=true]');
+      await until(
+        async () =>
+          (await rows.count()) === 8 &&
+          (await rows.evaluateAll((all) => all.every((row) => row.offsetHeight > 40))),
+        'every ingredient and step open'
+      );
       await pictures(d, 'named-edit');
       await publish(d);
       await done(d);
