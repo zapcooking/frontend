@@ -7,6 +7,7 @@
    */
   import { goto } from '$app/navigation';
   import type { NDKEvent } from '@nostr-dev-kit/ndk';
+  import { titleToShow } from '$lib/bites/rules';
   import { isAddressableVideoKind, parseVideoEvent } from '$lib/nip71';
   import NoteContent from './NoteContent.svelte';
   import VideoPlayer from './VideoPlayer.svelte';
@@ -17,7 +18,7 @@
 
   $: addressable = isAddressableVideoKind(event.kind);
   $: meta = addressable ? parseVideoEvent(event) : null;
-  $: title = meta?.title;
+  $: title = titleToShow(meta?.title, event.content ?? '');
   $: hashtags = meta?.hashtags ?? [];
 </script>
 

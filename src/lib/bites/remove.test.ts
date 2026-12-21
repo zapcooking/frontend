@@ -178,8 +178,8 @@ describe('the saved draft afterwards', () => {
     expect(draftAfter(doomed, draft)).toBeNull();
   });
   it('becomes a new Bite if it was changed', () => {
-    const next = draftAfter(doomed, { ...draft, title: 'Better cake' })!;
-    expect(next).toMatchObject({ title: 'Better cake', video, signed: null });
+    const next = draftAfter(doomed, { ...draft, caption: 'Better cake' })!;
+    expect(next).toMatchObject({ caption: 'Better cake', video, signed: null });
     expect(next.d).not.toBe(draft.d);
   });
   it('stays if it is another Bite', () => {

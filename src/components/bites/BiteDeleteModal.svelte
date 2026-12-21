@@ -11,7 +11,7 @@
   import { ndk } from '$lib/nostr';
   import { draftOwner } from '$lib/draftOwner';
   import type { NostrEvent } from '$lib/relayCollect';
-  import { savedBiteDraft } from '$lib/bites/composerStore';
+  import { biteDeleted, savedBiteDraft } from '$lib/bites/composerStore';
   import { loadBiteDraft, saveBiteDraft } from '$lib/bites/draft';
   import { deletionRelays, draftAfter, findCopies, type Doomed } from '$lib/bites/remove';
   import { clipKey } from '$lib/bites/rules';
@@ -78,6 +78,7 @@
     const here = opened === mine;
     if (here) deleting = false;
     if (result.status === 'deleted') {
+      biteDeleted.set({ owner: by, events: target.events });
       const draft = loadBiteDraft(by);
       const next = draftAfter(target, draft);
       if (next !== draft) {

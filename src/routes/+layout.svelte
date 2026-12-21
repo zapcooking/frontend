@@ -75,7 +75,7 @@
     rememberStartSectionAtSignIn
   } from '$lib/startSectionSettings';
   import { postComposerOpen } from '$lib/postComposerStore';
-  import { biteComposerOpen } from '$lib/bites/composerStore';
+  import { biteComposerOpen, bitePosting } from '$lib/bites/composerStore';
   import { longformEditorOpen, closeEditor } from '../components/reads/articleDraftStore';
   import LongformEditorLoadError from '../components/reads/LongformEditorLoadError.svelte';
   import LazyLoadErrorDialog from '../components/LazyLoadErrorDialog.svelte';
@@ -846,6 +846,12 @@
           onRetry={biteComposerLoader.retry}
           onClose={() => biteComposerOpen.set(false)}
         />
+      {/if}
+      {#if $bitePosting}
+        <!-- Already here: the composer, which starts every one, imports it too. -->
+        {#await import('../components/bites/BitePostingStrip.svelte') then strip}
+          <svelte:component this={strip.default} />
+        {/await}
       {/if}
       {#if $walletModalLoader.component}
         <svelte:component this={$walletModalLoader.component} />

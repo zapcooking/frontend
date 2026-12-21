@@ -11,7 +11,7 @@
 //
 // Needs `nak` (local relays) and, for H.264, Google Chrome. Nothing reaches a public relay or
 // server: see ../lib/localRelays.mjs and ./lib.mjs. Accounts are made for the run.
-import { existsSync, mkdirSync, readFileSync, readdirSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { finalizeEvent, generateSecretKey, getPublicKey, nip19 } from 'nostr-tools';
 import { recipeEvent, startRelayNet } from '../lib/localRelays.mjs';
@@ -81,7 +81,12 @@ function clip(video, minutesAgo, { title, caption = '', by = ana, kind = 34236, 
 }
 
 const browser = await playwright[ENGINE].launch({
-  channel: ENGINE === 'chromium' ? 'chrome' : undefined
+  channel: ENGINE === 'chromium' ? 'chrome' : undefined,
+  // Two pretend cameras and a beeping microphone.
+  args:
+    ENGINE === 'chromium'
+      ? ['--use-fake-device-for-media-stream=device-count=2', '--use-fake-ui-for-media-stream']
+      : undefined
 });
 
 /** A browser with its own relays and web. */
@@ -113,7 +118,7 @@ async function device({ as, events = [], behaviors = {}, options = {}, name } = 
       ? route.fulfill({ status: 503, json: {} })
       : route.fallback()
   );
-  const d = { net, web, context, published: [], signed: [] };
+  const d = { net, web, context, published: [], signed: [], account: as };
   net.onFrame(({ dir: way, url, msg }) => {
     if (way === 'sent' && msg?.[0] === 'EVENT' && msg[1].kind === 34236)
       d.published.push({ url, event: msg[1] });
@@ -121,9 +126,11 @@ async function device({ as, events = [], behaviors = {}, options = {}, name } = 
   if (as) {
     await context.exposeFunction('__sign', (event) => {
       d.signed.push(event.kind);
-      return finalizeEvent(event, as.secret);
+      return finalizeEvent(event, d.account.secret);
     });
-    await context.addInitScript((pubkey) => {
+    await context.addInitScript((first) => {
+      // A step can sign someone else in: see `signIn`.
+      const pubkey = sessionStorage.getItem('qa-account') ?? first;
       localStorage.setItem('nostrcooking_loggedInPublicKey', pubkey);
       localStorage.setItem('nostrcooking_authMethod', 'nip07');
       window.nostr = {
@@ -225,11 +232,35 @@ const shot = async (page, name) => {
 };
 async function chooseVideo(page, buffer, name = 'IMG_0420.MOV') {
   await page
-    .locator('input[type=file][aria-label=Video]')
+    .locator('input[type=file][aria-label="Choose a video"]')
     .setInputFiles({ name, mimeType: 'video/quicktime', buffer });
-  await page.getByRole('button', { name: 'Change video' }).waitFor();
+  await canPost(page);
 }
-const dialog = (page) => page.getByRole('dialog').filter({ hasText: /Bite/ });
+const dialog = (page) => page.getByRole('dialog', { name: /^(Post a|Finish your) Bite$/ });
+const postButton = (page) => dialog(page).getByRole('button', { name: 'Post', exact: true });
+const canPost = (page) =>
+  until(async () => {
+    const button = postButton(page);
+    return (await button.count()) && button.isEnabled();
+  }, 'a preview to post');
+/** The composer covers the page for a moment after Post, against a second tap. */
+async function post(page) {
+  await postButton(page).click();
+  await dialog(page).waitFor({ state: 'hidden' });
+}
+/** Safari's engine can still be finishing the last navigation, which then wins. */
+const visit = (page, url) =>
+  page.goto(url).catch((error) => {
+    if (!/interrupted by another navigation/.test(error.message)) throw error;
+    return page.goto(url);
+  });
+const strip = (page) => page.getByTestId('bite-posting');
+const caption = (page) => dialog(page).getByLabel('Caption');
+async function write(page, text) {
+  const add = dialog(page).getByRole('button', { name: 'Add a caption' });
+  if (await add.isVisible()) await add.click();
+  await caption(page).fill(text);
+}
 /** The button is on the page before the app is running, so one press may do nothing. */
 async function openComposer(page, button = 'Post a Bite') {
   await until(async () => {
@@ -247,6 +278,106 @@ async function openComposer(page, button = 'Post a Bite') {
       );
   }, 'the Bite composer');
 }
+
+// ── The camera ───────────────────────────────────────────────────
+
+/**
+ * Chrome has pretend cameras of its own. Safari's engine gets a drawn picture and
+ * a tone here. `mode` makes it fail: refused, busy, none, unsupported or silent.
+ */
+const pretendCamera = (d, mode = 'works') =>
+  d.context.addInitScript(
+    ([mode, drawn]) => {
+      window.__tracks = [];
+      if (mode === 'unsupported') delete window.MediaRecorder;
+      // Not on navigator.mediaDevices itself, which Safari's engine can make anew.
+      const media = MediaDevices.prototype;
+      const real = media.getUserMedia;
+      const draw = async ({ audio, video }) => {
+        const canvas = Object.assign(document.createElement('canvas'), {
+          width: 1280,
+          height: 720
+        });
+        const pen = canvas.getContext('2d');
+        let n = 0;
+        const front = JSON.stringify(video.facingMode).includes('user');
+        const timer = setInterval(() => {
+          pen.fillStyle = front ? '#246' : '#642';
+          pen.fillRect(0, 0, 1280, 720);
+          pen.fillStyle = '#fff';
+          pen.fillRect(440 + (n++ % 40) * 10, 300, 60, 120);
+        }, 33);
+        const stream = canvas.captureStream(30);
+        const track = stream.getVideoTracks()[0];
+        const stop = track.stop.bind(track);
+        track.stop = () => (clearInterval(timer), stop());
+        if (audio) {
+          const ac = new AudioContext();
+          const tone = ac.createOscillator();
+          const out = ac.createMediaStreamDestination();
+          tone.connect(out);
+          tone.start();
+          stream.addTrack(out.stream.getAudioTracks()[0]);
+        }
+        return stream;
+      };
+      media.getUserMedia = async (wanted) => {
+        const fail = (name) => {
+          throw new DOMException(mode, name);
+        };
+        if (mode === 'refused') fail('NotAllowedError');
+        if (mode === 'busy') fail('NotReadableError');
+        if (mode === 'none') fail('NotFoundError');
+        if (mode === 'silent' && wanted.audio) fail('NotAllowedError');
+        const stream = await (drawn ? draw(wanted) : real.call(navigator.mediaDevices, wanted));
+        window.__tracks.push(...stream.getTracks());
+        return stream;
+      };
+      if (drawn)
+        media.enumerateDevices = async () => [{ kind: 'videoinput' }, { kind: 'videoinput' }];
+    },
+    [mode, ENGINE !== 'chromium']
+  );
+const cameraOff = (page) =>
+  page.evaluate(() => window.__tracks.every((t) => t.readyState === 'ended'));
+const cameraState = (page) =>
+  dialog(page).locator('[data-state]').getAttribute('data-state').catch(String);
+const ready = (page) =>
+  until(async () => (await cameraState(page)) === 'ready', 'the camera ready');
+const record = (page) => dialog(page).getByRole('button', { name: /^(Record|Stop recording)$/ });
+const shots = (page) => dialog(page).locator('.part:not(.now)').count();
+async function hold(page, ms) {
+  const { x, y, width, height } = await record(page).boundingBox();
+  await page.mouse.move(x + width / 2, y + height / 2);
+  await page.mouse.down();
+  await pause(ms);
+  await page.mouse.up();
+  await ready(page);
+}
+/** How many shots and videos this device holds. */
+const kept = (page) =>
+  page.evaluate(
+    () =>
+      new Promise((go, no) => {
+        const opening = indexedDB.open('zapcooking-bites');
+        // Not there yet. Making it here would leave the app one without its store.
+        let none = false;
+        opening.onupgradeneeded = () => ((none = true), opening.transaction.abort());
+        opening.onerror = () => (none ? go(0) : no(opening.error));
+        opening.onsuccess = () => {
+          const db = opening.result;
+          const count = db.transaction('media').objectStore('media').count();
+          count.onsuccess = () => (db.close(), go(count.result));
+        };
+      })
+  );
+
+/** From the next page load on. */
+async function signIn(d, who) {
+  d.account = who;
+  await d.page.evaluate((pubkey) => sessionStorage.setItem('qa-account', pubkey), who.pubkey);
+}
+
 const newest = (d) => d.published.at(-1)?.event;
 /** What a relay holds at this event's address. */
 async function held(d, url, event) {
@@ -673,7 +804,8 @@ const steps = {
       await playing(page, '/0.mp4');
       // A kind 22 clip from another app, by its nevent.
       const other = feedClips[5];
-      await page.goto(
+      await visit(
+        page,
         `${BASE}/${nip19.neventEncode({ id: other.id, kind: 22, author: other.pubkey, relays: ['wss://nos.lol'] })}`
       );
       await video.waitFor();
@@ -692,27 +824,20 @@ const steps = {
       await playing(page, '/0.mp4');
       await openComposer(page);
       const box = dialog(page);
-      await box.waitFor();
-      must(
-        await box.getByRole('button', { name: 'Post', exact: true }).isDisabled(),
-        'can post nothing'
-      );
-      await shot(page, 'composer-empty');
+      must((await postButton(page).count()) === 0, 'can post nothing');
       await chooseVideo(page, mine);
-      await box
-        .getByLabel('Title')
-        .pressSequentially('Weeknight bread, start to finish', { delay: 25 });
-      await box.getByLabel('Caption (optional)').fill('Five minutes of work. #bread');
-      await box.getByRole('button', { name: 'Link a recipe (optional)' }).click();
+      await write(page, 'Weeknight bread, start to finish\nFive minutes of work. #bread');
+      await box.getByRole('button', { name: 'Link a recipe' }).click();
       await page.getByRole('tab', { name: 'Published' }).click();
       await page.getByRole('option', { name: /Weeknight Bread/ }).click();
       await shot(page, 'picker');
       await page.getByRole('button', { name: 'Link recipe' }).click();
       await box.getByText('Weeknight Bread').waitFor();
       await shot(page, 'composer');
-      await box.getByRole('button', { name: 'Post', exact: true }).dblclick();
+      must(d.web.started === 0, 'something was uploaded before Post');
+      await postButton(page).dblclick();
       await page.getByText('Your Bite is live.').waitFor();
-      await page.getByText('Saved on 3 of 3 relays.').waitFor();
+      must(page.url().endsWith('/bites'), 'the second tap went somewhere');
       await shot(page, 'live');
       await onePost(d);
 
@@ -730,6 +855,7 @@ const steps = {
       await page.reload();
       await playing(page, file.name);
       await showing(page, 'Weeknight bread, start to finish');
+      must((await look(page)).text.split('Weeknight bread').length === 2, 'the title shows twice');
       const view = page.getByTestId('view-recipe').first();
       await view.waitFor();
       await shot(page, 'posted');
@@ -744,9 +870,16 @@ const steps = {
 
   async 'post: the cover, on a phone that loads nothing until a video plays'() {
     // 'silent' and 'cancelled': play() never answers.
-    for (const phone of ['plays', 'refuses', 'silent', 'cancelled']) {
+    for (const [phone, recorded] of [
+      ['plays', false],
+      ['plays', true],
+      ['refuses', true],
+      ['silent', true],
+      ['cancelled', true]
+    ]) {
       const d = await device({ as: me });
       const { page } = d;
+      await pretendCamera(d);
       // What iPhone Safari does with a video that isn't on the page. With Low Power Mode it may
       // refuse to play one at all.
       await page.addInitScript((phone) => {
@@ -775,18 +908,23 @@ const steps = {
       try {
         await page.goto(`${BASE}/bites`);
         await openComposer(page);
-        await chooseVideo(page, mine);
-        await dialog(page).getByLabel('Title').fill('Covered bread');
+        if (recorded) {
+          await ready(page);
+          await hold(page, 1500);
+          await dialog(page).getByRole('button', { name: 'Next' }).click();
+          await canPost(page);
+        } else await chooseVideo(page, mine);
         const from = Date.now();
-        await dialog(page).getByRole('button', { name: 'Post', exact: true }).click();
+        await post(page);
         if (phone === 'cancelled') {
           await until(() => page.evaluate(() => window.__offPage.length), 'the cover');
-          await dialog(page).getByRole('button', { name: 'Cancel' }).click();
-          const post = dialog(page).getByRole('button', { name: 'Post', exact: true });
-          await post.waitFor({ timeout: 3000 });
+          await strip(page).getByRole('button', { name: 'Cancel' }).click();
+          await strip(page).waitFor({ state: 'hidden', timeout: 3000 });
           await pause(1500);
           must(!d.published.length, 'published after Cancel');
-          await post.click();
+          await openComposer(page, 'Finish your Bite');
+          await canPost(page);
+          await post(page);
         }
         await page.getByText('Your Bite is live.').waitFor();
         const most = phone === 'silent' ? 14000 : 8000;
@@ -821,30 +959,25 @@ const steps = {
     try {
       await page.goto(`${BASE}/bites`);
       await openComposer(page);
-      const box = dialog(page);
-      const title = box.getByLabel('Title');
-      const post = box.getByRole('button', { name: 'Post', exact: true });
       await chooseVideo(page, mine);
-      await title.fill('Retry bread');
+      await write(page, 'Retry bread');
       d.web.uploads = 'fails';
-      await post.click();
-      await box.getByText("Your video didn't upload. Try again.").waitFor();
+      await post(page);
+      await strip(page).getByText("Your video didn't upload. Try again.").waitFor();
       await shot(page, 'upload-failed');
-      must((await title.inputValue()) === 'Retry bread', 'the title is gone');
       must(d.published.length === 0, 'something was published');
 
-      // Closed before the upload worked: the words are there, the video has to be chosen again.
+      // Closed before the upload worked: the words and the video are both there.
       await page.reload();
       await openComposer(page, 'Finish your Bite');
-      await box.getByText('Choose your video again.').waitFor();
-      must((await title.inputValue()) === 'Retry bread', 'the title is gone after closing');
+      await canPost(page);
+      must((await caption(page).inputValue()) === 'Retry bread', 'the caption is gone');
       await shot(page, 'finish');
-      await chooseVideo(page, mine);
 
       d.web.uploads = 'works';
       for (const u of PUBLISH) d.net.set(u, { accepts: [] });
-      await post.click();
-      const failed = box.getByText(
+      await post(page);
+      const failed = strip(page).getByText(
         "Your video is uploaded, but your Bite wasn't published. Try again."
       );
       await failed.waitFor({ timeout: 40000 });
@@ -854,14 +987,14 @@ const steps = {
 
       await page.reload();
       await openComposer(page, 'Finish your Bite');
-      await box.getByRole('button', { name: 'Change video' }).waitFor();
+      await canPost(page);
       await pause(1500);
       must(
         d.published.every((p) => p.event.id === newest(d).id),
         'another event'
       );
       for (const u of PUBLISH) d.net.set(u, {});
-      await post.click();
+      await post(page);
       await page.getByText('Your Bite is live.').waitFor();
       must(d.web.started === uploads, 'the video was uploaded again');
       must(d.signed.filter((k) => k === 34236).length === signed, 'it was signed again');
@@ -874,37 +1007,39 @@ const steps = {
   async 'post: closed while the poster uploads, then changed after a lost answer: one post'() {
     const d = await device({ as: me });
     const { page } = d;
-    const box = dialog(page);
-    const post = box.getByRole('button', { name: 'Post', exact: true });
     const live = page.getByText('Your Bite is live.');
     try {
       await page.goto(`${BASE}/bites`);
       await openComposer(page);
       await chooseVideo(page, mine);
-      await box.getByLabel('Title').fill('First title');
+      await write(page, 'First title');
       d.web.posters = 'never';
-      await post.click();
+      await post(page);
       await until(() => d.web.posterAsked, 'the poster upload');
       await page.reload();
       await openComposer(page, 'Finish your Bite');
-      await box.getByRole('button', { name: 'Change video' }).waitFor({ timeout: 3000 });
+      await canPost(page);
       must(d.published.length === 0, 'it was published');
 
       // Every relay refuses it, and one turns out to have it once the app is closed.
       for (const u of PUBLISH) d.net.set(u, { accepts: [] });
-      await post.click();
-      await box.getByText("your Bite wasn't published. Try again.").waitFor({ timeout: 40000 });
+      await post(page);
+      await strip(page)
+        .getByText("your Bite wasn't published. Try again.")
+        .waitFor({ timeout: 40000 });
       must(d.web.uploaded.filter((f) => f.type.startsWith('video')).length === 1, 'sent again');
       const first = newest(d);
-      await box.getByLabel('Title').fill('Second title');
+      await openComposer(page, 'Finish your Bite');
+      await canPost(page);
+      await write(page, 'Second title');
       await page.reload();
       for (const u of PUBLISH) d.net.set(u, {});
       await d.net.seed(first, [PUBLISH[0]]);
       await openComposer(page, 'Finish your Bite');
       await pause(7000);
       must(!(await live.isVisible()), 'says the change is live');
-      must((await box.getByLabel('Title').inputValue()) === 'Second title', 'the change is gone');
-      await post.click();
+      must((await caption(page).inputValue()) === 'Second title', 'the change is gone');
+      await post(page);
       await live.waitFor();
       await onePost(d);
       const [now] = await held(d, PUBLISH[0], first);
@@ -928,23 +1063,34 @@ const steps = {
     try {
       await page.goto(`${BASE}/bites`);
       await openComposer(page);
-      const box = dialog(page);
-      const post = box.getByRole('button', { name: 'Post', exact: true });
       await chooseVideo(page, big);
-      await box.getByLabel('Title').fill('Slow bread');
+      await write(page, 'Slow bread');
       d.web.uploads = 'stalls';
       let began = Date.now();
-      await post.click();
-      await box.getByText("Your video didn't upload. Try again.").waitFor({ timeout: 60000 });
+      await post(page);
+      await strip(page)
+        .getByText("Your video didn't upload. Try again.")
+        .waitFor({ timeout: 60000 });
       console.log(`      stuck upload stopped after ${Math.round((Date.now() - began) / 1000)} s`);
       must(Date.now() - began > 29000, 'stopped too early');
-      must((await box.getByLabel('Title').inputValue()) === 'Slow bread', 'the title is gone');
 
       d.web.uploads = 24e6 / 45;
       began = Date.now();
-      await post.click();
-      await box.getByText(/Uploading [1-9]\d?%/).waitFor();
+      await strip(page).getByRole('button', { name: 'Try again' }).click();
+      const going = strip(page).getByText(/Posting your Bite\.\.\. [1-9]\d?%/);
+      await going.waitFor();
       await shot(page, 'uploading');
+      // It goes on while its creator looks at something else in the app.
+      await page.getByRole('button', { name: 'Post a Bite' }).first().click();
+      await page.getByText('Your last Bite is still posting.').waitFor();
+      await page.evaluate(() => {
+        const link = Object.assign(document.createElement('a'), { href: '/explore' });
+        document.body.append(link);
+        link.click();
+      });
+      await page.waitForURL('**/explore');
+      await going.waitFor();
+      await shot(page, 'uploading-elsewhere');
       await page.getByText('Your Bite is live.').waitFor({ timeout: 120000 });
       console.log(`      slow upload took ${Math.round((Date.now() - began) / 1000)} s`);
       must(Date.now() - began > 35000, 'the upload was not slow');
@@ -1233,12 +1379,16 @@ const steps = {
         await page.goto(`${BASE}/bites`);
         await openComposer(page);
         await chooseVideo(page, mine);
-        await box.getByLabel('Title').fill('Lost reply bread');
+        await write(page, 'Lost reply bread');
         for (const u of PUBLISH) d.net.set(u, { accepts: [] });
-        await box.getByRole('button', { name: 'Post', exact: true }).click();
-        await box.getByText("but your Bite wasn't published").waitFor({ timeout: 40000 });
+        await post(page);
+        await strip(page).getByText("but your Bite wasn't published").waitFor({ timeout: 40000 });
         const first = newest(d);
-        if (changed) await box.getByLabel('Title').fill('Changed bread');
+        if (changed) {
+          await openComposer(page, 'Finish your Bite');
+          await canPost(page);
+          await write(page, 'Changed bread');
+        }
         // One relay had it after all.
         for (const u of PUBLISH) d.net.set(u, {});
         await d.net.seed(first, [PUBLISH[0]]);
@@ -1259,21 +1409,713 @@ const steps = {
         await page.getByText('Bite deleted.', { exact: true }).waitFor();
         if (!changed) {
           await openComposer(page, 'Post a Bite');
-          await box.getByText('Choose a video').waitFor();
+          await box.locator('[data-state]').waitFor();
+          must((await postButton(page).count()) === 0, 'the deleted video is still there');
           continue;
         }
         await openComposer(page, 'Finish your Bite');
-        must(
-          (await box.getByLabel('Title').inputValue()) === 'Changed bread',
-          'the change is gone'
-        );
-        await box.getByRole('button', { name: 'Post', exact: true }).click();
+        await canPost(page);
+        must((await caption(page).inputValue()) === 'Changed bread', 'the change is gone');
+        await post(page);
         await page.getByText('Your Bite is live.').waitFor();
         const d1 = (e) => e.tags.find((t) => t[0] === 'd')[1];
         must(d1(newest(d)) !== d1(first), 'it used the deleted address');
       } finally {
         await d.close();
       }
+    }
+  },
+
+  async 'camera: three shots, posted with nothing typed'() {
+    const d = await device({ as: me, events: feedClips, name: 'camera' });
+    const { page } = d;
+    await pretendCamera(d);
+    let encodedAgain = false;
+    page.on('console', (m) => (encodedAgain ||= m.text().includes('encoding the picture again')));
+    try {
+      await page.goto(`${BASE}/bites`);
+      await openComposer(page);
+      const box = dialog(page);
+      await ready(page);
+      await hold(page, 700);
+      must(!(await box.getByRole('button', { name: 'Next' }).isVisible()), 'Next before a second');
+      await box.getByRole('button', { name: 'Flip camera' }).click();
+      await until(async () => (await box.locator('canvas.mirrored').count()) === 1, 'the flip');
+      await ready(page);
+      await hold(page, 1500);
+      // A quick tap goes on by itself until the next one.
+      await record(page).click();
+      await pause(1600);
+      must((await cameraState(page)) === 'recording', 'hands-free stopped by itself');
+      await shot(page, 'camera-recording');
+      await record(page).click();
+      await ready(page);
+      await until(async () => (await shots(page)) === 3, 'three shots');
+      await shot(page, 'camera');
+
+      const began = Date.now();
+      await box.getByRole('button', { name: 'Next' }).click();
+      await canPost(page);
+      console.log(`      preview ready in ${Date.now() - began} ms`);
+      must(!encodedAgain, 'the picture was encoded again');
+      must(await cameraOff(page), 'the camera is still on in the preview');
+      await until(
+        () => box.locator('video').evaluate((v) => !v.paused && v.currentTime > 0.2),
+        'the preview playing'
+      );
+      await shot(page, 'preview');
+
+      // Back, and every shot is still there.
+      await box.getByRole('button', { name: 'Back' }).click();
+      await ready(page);
+      must((await shots(page)) === 3, 'shots are gone');
+      await box.getByRole('button', { name: 'Next' }).click();
+      await canPost(page);
+      must(d.web.started === 0, 'something was uploaded before Post');
+      await post(page);
+      await page.getByText('Your Bite is live.').waitFor();
+      await shot(page, 'camera-live');
+      await onePost(d);
+      must(await cameraOff(page), 'the camera is still on after Post');
+      must((await kept(page)) === 0, 'shots are left on the device');
+
+      const event = newest(d);
+      const tag = (name) => event.tags.find((t) => t[0] === name);
+      must(!tag('title') && tag('alt')[1] === 'Cooking video' && !event.content, 'a made-up title');
+      const length = Number(tag('duration')[1]);
+      must(length > 3 && length < 6, `${length} seconds`);
+      must(tag('imeta').includes('dim 720x1280'), 'not portrait');
+      const [file] = d.web.uploaded;
+      must(!file.bytes.includes('moof'), 'a fragmented video was uploaded');
+      if (process.env.VIDEO_DIR)
+        writeFileSync(join(process.env.VIDEO_DIR, `recorded-${ENGINE}.mp4`), file.bytes);
+      await page.reload();
+      await playing(page, file.name);
+    } finally {
+      await d.close();
+    }
+  },
+
+  async 'camera: shots are kept through a reload, deleted one by one, and the limits hold'() {
+    const d = await device({ as: me });
+    const { page } = d;
+    await pretendCamera(d);
+    const box = dialog(page);
+    try {
+      await page.goto(`${BASE}/bites`);
+      await openComposer(page);
+      await ready(page);
+      await hold(page, 1200);
+      await hold(page, 800);
+      await until(async () => (await kept(page)) === 2, 'two shots stored');
+      // Closed with a third on the way: that one may be lost.
+      await record(page).click();
+      await pause(500);
+      await page.reload();
+      await openComposer(page, 'Finish your Bite');
+      await ready(page);
+      const before = await shots(page);
+      must(before >= 2, `${before} shots after a reload`);
+
+      for (let left = before; left; left--) {
+        await box.getByRole('button', { name: 'Delete last shot' }).click();
+        must((await shots(page)) === left, 'deleted without asking');
+        await shot(page, 'delete-shot');
+        await box.getByRole('button', { name: 'Tap again to delete' }).click();
+        await until(async () => (await shots(page)) === left - 1, 'a shot deleted');
+      }
+      must(!(await box.getByRole('button', { name: 'Next' }).isVisible()), 'Next with no shots');
+      await until(async () => (await kept(page)) === 0, 'the shots off the device');
+
+      // Nothing in it: closing doesn't ask. Something: it does.
+      await box.getByRole('button', { name: 'Close' }).click();
+      await box.waitFor({ state: 'hidden' });
+      must(await cameraOff(page), 'the camera is still on after X');
+      await openComposer(page);
+      await ready(page);
+      await hold(page, 1100);
+      await box.getByRole('button', { name: 'Close' }).click();
+      await box.getByText('Keep this Bite?').waitFor();
+      await shot(page, 'keep');
+      await box.getByRole('button', { name: 'Save draft' }).click();
+      await box.waitFor({ state: 'hidden' });
+      must(await cameraOff(page), 'the camera is still on after X');
+      await openComposer(page, 'Finish your Bite');
+      await ready(page);
+      must((await shots(page)) === 1, 'the saved shot is gone');
+
+      // Hands-free to the end: it stops at 15 seconds and goes to the preview.
+      await record(page).click();
+      await canPost(page);
+      const seconds = () => box.locator('video').evaluate((v) => v.duration);
+      await until(async () => (await seconds()) > 0, 'the preview loaded');
+      const length = await seconds();
+      must(length > 14 && length < 15.6, `${length} seconds`);
+      await shot(page, 'full');
+      await box.getByRole('button', { name: 'Back' }).click();
+      await box.getByRole('button', { name: 'Next' }).waitFor();
+      must(await record(page).isDisabled(), 'records past 15 seconds');
+      await box.getByRole('button', { name: 'Close' }).click();
+      await box.getByRole('button', { name: 'Discard' }).click();
+      await page.getByRole('button', { name: 'Post a Bite' }).first().waitFor();
+      await until(async () => (await kept(page)) === 0, 'the discarded shots off the device');
+    } finally {
+      await d.close();
+    }
+  },
+
+  async 'camera: leaving the page or the app pauses it, and closing during the upload keeps it'() {
+    const d = await device({ as: me });
+    const { page } = d;
+    await pretendCamera(d);
+    const box = dialog(page);
+    const hide = (hidden) =>
+      page.evaluate((h) => {
+        Object.defineProperty(document, 'hidden', { configurable: true, get: () => h });
+        document.dispatchEvent(new Event('visibilitychange'));
+      }, hidden);
+    try {
+      await page.goto(`${BASE}/bites`);
+      await openComposer(page);
+      await ready(page);
+      await record(page).click();
+      await pause(1500);
+      await hide(true);
+      await until(() => cameraOff(page), 'the camera off in the background');
+      await until(async () => (await kept(page)) === 1, 'the shot so far');
+      await hide(false);
+      await ready(page);
+      must((await shots(page)) === 1, 'the shot so far is gone');
+
+      // Taken away by a call: it has to be turned on again.
+      await page.evaluate(() => {
+        const track = window.__tracks.findLast((t) => t.kind === 'video');
+        track.stop();
+        track.dispatchEvent(new Event('ended'));
+      });
+      await shot(page, 'camera-lost');
+      await box.getByRole('button', { name: 'Tap to turn the camera back on.' }).click();
+      await ready(page);
+
+      await box.getByRole('button', { name: 'Next' }).click();
+      await canPost(page);
+      d.web.uploads = 20_000;
+      await post(page);
+      await strip(page).getByRole('button', { name: 'Cancel' }).click();
+      await strip(page).waitFor({ state: 'hidden' });
+      await openComposer(page, 'Finish your Bite');
+      await canPost(page);
+      await post(page);
+      await strip(page)
+        .getByText(/Posting your Bite/)
+        .waitFor();
+      await page.reload();
+      await openComposer(page, 'Finish your Bite');
+      await canPost(page);
+      must(d.published.length === 0, 'published while closing');
+
+      // Another account finds nothing, and nothing goes out from it.
+      await signIn(d, ben);
+      await page.reload();
+      await openComposer(page, 'Post a Bite');
+      await ready(page);
+      must((await shots(page)) === 0, "another account's shots");
+      must((await postButton(page).count()) === 0, "another account's video");
+      await signIn(d, me);
+      await page.reload();
+      await openComposer(page, 'Finish your Bite');
+      await canPost(page);
+      d.web.uploads = 'works';
+      await post(page);
+      await page.getByText('Your Bite is live.').waitFor();
+      must(newest(d).pubkey === me.pubkey, 'posted by someone else');
+      await onePost(d);
+    } finally {
+      await d.close();
+    }
+  },
+
+  async 'camera: a device that stores nothing can still record and post'() {
+    const d = await device({ as: me });
+    const { page } = d;
+    await pretendCamera(d);
+    await d.context.addInitScript(() => {
+      const open = indexedDB.open.bind(indexedDB);
+      IDBFactory.prototype.open = (name, version) => {
+        if (name === 'zapcooking-bites') throw new DOMException('full', 'QuotaExceededError');
+        return open(name, version);
+      };
+    });
+    const box = dialog(page);
+    const warning = box.getByText(
+      "This Bite isn't saved on this device. Post it before you leave."
+    );
+    try {
+      await page.goto(`${BASE}/bites`);
+      await openComposer(page);
+      await ready(page);
+      await hold(page, 1300);
+      await warning.waitFor();
+      await shot(page, 'unstored');
+      const keepForNow = async () => {
+        await box.getByRole('button', { name: 'Close' }).click();
+        await box
+          .getByText(
+            "It isn't saved on this device. Closing or reloading this page will delete it."
+          )
+          .waitFor();
+        await shot(page, 'keep-for-now');
+        must(!(await box.getByRole('button', { name: 'Save draft' }).count()), 'promises a draft');
+        await box.getByRole('button', { name: 'Keep for now' }).click();
+        await openComposer(page, 'Finish your Bite');
+        await ready(page);
+        must((await shots(page)) === 1, 'gone before the page closed');
+      };
+      await keepForNow();
+      // Opened again, and it still isn't saved.
+      await keepForNow();
+      await box.getByRole('button', { name: 'Next' }).click();
+      await canPost(page);
+      await warning.waitFor();
+      await post(page);
+      await page.getByText('Your Bite is live.').waitFor();
+      await onePost(d);
+    } finally {
+      await d.close();
+    }
+  },
+
+  async "camera: says why it can't be used, and a video can always be chosen"() {
+    const cannot = PHONE
+      ? "You can't record a Bite here. Use your camera app or choose a video."
+      : "You can't record a Bite here. Choose a video instead.";
+    const cases = [
+      [
+        'refused',
+        "Zap Cooking can't use your camera. Allow it in your browser settings, or choose a video."
+      ],
+      ['busy', 'Another app is using your camera. Close it and try again.'],
+      ['none', cannot],
+      ['unsupported', cannot],
+      ['silent', 'No sound: the microphone is off.']
+    ];
+    for (const [mode, words] of cases) {
+      const d = await device({ as: me });
+      const { page } = d;
+      await pretendCamera(d, mode);
+      const box = dialog(page);
+      try {
+        await page.goto(`${BASE}/bites`);
+        await openComposer(page);
+        await box.getByText(words).waitFor();
+        await shot(page, `camera-${mode}`);
+        if (mode === 'silent') {
+          await hold(page, 1300);
+          await box.getByRole('button', { name: 'Next' }).click();
+          await canPost(page);
+          continue;
+        }
+        must((await record(page).count()) === 0, `a record button when ${mode}`);
+        const own = mode === 'none' || mode === 'unsupported';
+        must(
+          (await box.getByText('Use your camera app', { exact: true }).count()) ===
+            (PHONE && own ? 1 : 0),
+          `the camera app when ${mode}`
+        );
+        await chooseVideo(page, mine);
+      } finally {
+        await d.close();
+      }
+    }
+  },
+
+  async 'camera: a tap meant for the camera never posts'() {
+    const at = async (button) => {
+      const { x, y, width, height } = await button.boundingBox();
+      return [x + width / 2, y + height / 2];
+    };
+    const taps = {
+      'Next twice, the clip still to be made': async ({ page, next }) => {
+        for (const gap of [150, 250, 400]) {
+          const spot = await at(next);
+          await page.mouse.click(...spot);
+          await pause(gap);
+          await page.mouse.click(...spot);
+          await pause(1500);
+          await dialog(page).getByRole('button', { name: 'Back' }).click();
+          await ready(page);
+          // So that the next one has a clip to make too.
+          await hold(page, 500);
+        }
+        await next.click();
+      },
+      'Next twice, the clip already made': async ({ page, next }) => {
+        await next.click();
+        await canPost(page);
+        await dialog(page).getByRole('button', { name: 'Back' }).click();
+        await ready(page);
+        const spot = await at(next);
+        await page.mouse.click(...spot);
+        await pause(200);
+        await page.mouse.click(...spot);
+      },
+      'Next, over and over': async ({ page, next }) => {
+        const spot = await at(next);
+        for (let i = 0; i < 15; i++) {
+          await page.mouse.click(...spot);
+          await pause(200);
+        }
+      },
+      'Stop, just after the 15 seconds were up': async ({ page, clipHere }) => {
+        const spot = await at(record(page));
+        await page.mouse.click(...spot);
+        await clipHere();
+        await pause(150);
+        await page.mouse.click(...spot);
+      },
+      'a finger put down too early and let go late': async ({ page, next, clipHere }) => {
+        const spot = await at(next);
+        await page.mouse.click(...spot);
+        await clipHere();
+        await page.mouse.down();
+        await pause(1500);
+        await page.mouse.up();
+      }
+    };
+    // Only Chrome can be sent a finger that stays down.
+    if (ENGINE === 'chromium')
+      for (const [late, side] of [
+        [300, 0.5],
+        [900, 0.85],
+        [1500, 0.5],
+        [1500, 0.85]
+      ])
+        taps[`record held past the 15 seconds, let go ${late} ms after the clip came`] = async ({
+          page,
+          clipHere
+        }) => {
+          const { x, y, width, height } = await record(page).boundingBox();
+          const finger = await page.context().newCDPSession(page);
+          const send = (type, touchPoints) =>
+            finger.send('Input.dispatchTouchEvent', { type, touchPoints });
+          // Low on the button is where Post comes; the middle is Link a recipe.
+          await send('touchStart', [{ x: x + width / 2, y: y + height * side }]);
+          await clipHere();
+          await pause(late);
+          await send('touchEnd', []);
+        };
+    for (const [name, tap] of Object.entries(taps)) {
+      const d = await device({ as: me });
+      const { page } = d;
+      await pretendCamera(d);
+      const next = dialog(page).getByRole('button', { name: 'Next' });
+      const clipHere = () =>
+        until(() => dialog(page).locator('video[src^=blob]').count(), 'the clip ready');
+      try {
+        await page.goto(`${BASE}/bites`);
+        await openComposer(page);
+        await ready(page);
+        await hold(page, 1300);
+        await tap({ page, next, clipHere });
+        await canPost(page);
+        await pause(1500);
+        must(d.web.started === 0 && !d.published.length, `${name}: it posted`);
+        // Meant, and it posts.
+        await post(page);
+        await page.getByText('Your Bite is live.').waitFor();
+        await onePost(d);
+      } catch (error) {
+        const seen = await page
+          .locator('body')
+          .innerText({ timeout: 2000 })
+          .catch(() => '');
+        throw new Error(`${name}: ${error.message}\nOn the page: ${seen.slice(-400)}`);
+      } finally {
+        await d.close();
+      }
+    }
+  },
+
+  async 'camera: a hold ends when it is let go, however slow the recorder is'() {
+    for (const [slow, ms] of [
+      [0, 700],
+      [250, 500],
+      [500, 700],
+      [500, 1500]
+    ]) {
+      const d = await device({ as: me });
+      const { page } = d;
+      await pretendCamera(d);
+      await d.context.addInitScript((slow) => {
+        const start = MediaRecorder.prototype.start;
+        MediaRecorder.prototype.start = function (...args) {
+          start.apply(this, args);
+          for (const began = performance.now(); performance.now() - began < slow;);
+        };
+      }, slow);
+      try {
+        await page.goto(`${BASE}/bites`);
+        await openComposer(page);
+        await ready(page);
+        const { x, y, width, height } = await record(page).boundingBox();
+        await page.mouse.move(x + width / 2, y + height / 2);
+        const down = page.mouse.down();
+        await pause(ms);
+        await Promise.all([down, page.mouse.up()]);
+        await pause(1500);
+        must((await cameraState(page)) === 'ready', `still recording, ${slow} ms to start`);
+        // Kept, or it says it wasn't.
+        const kept = await shots(page);
+        const said = await dialog(page).getByText("That shot didn't record. Try again.").count();
+        must(kept + said === 1, `${kept} shots, ${said} messages: ${ms} ms, ${slow} to start`);
+      } finally {
+        await d.close();
+      }
+    }
+  },
+
+  async 'camera: saved shots that cannot be read are not called gone, or written over'() {
+    const d = await device({ as: me });
+    const { page } = d;
+    await pretendCamera(d);
+    await d.context.addInitScript(() => {
+      const real = IDBObjectStore.prototype.getAll;
+      IDBObjectStore.prototype.getAll = function (...args) {
+        const left = Number(sessionStorage.getItem('qa-bad-reads') ?? 0);
+        if (this.name !== 'media' || !left) return real.apply(this, args);
+        sessionStorage.setItem('qa-bad-reads', String(left - 1));
+        throw new DOMException('read failed', 'UnknownError');
+      };
+    });
+    const box = dialog(page);
+    const badReads = (n) =>
+      page.evaluate((n) => sessionStorage.setItem('qa-bad-reads', String(n)), n);
+    const problem = box.getByText("We couldn't open your saved Bite.");
+    try {
+      await page.goto(`${BASE}/bites`);
+      await openComposer(page);
+      await ready(page);
+      await hold(page, 1300);
+      await hold(page, 800);
+      await until(async () => (await kept(page)) === 2, 'two shots stored');
+
+      // Once: nobody notices.
+      await badReads(1);
+      await page.reload();
+      await openComposer(page, 'Finish your Bite');
+      await ready(page);
+      must((await shots(page)) === 2, 'shots are missing after one bad read');
+
+      // Again and again: it says so, and there's nothing to record into.
+      await badReads(4);
+      await page.reload();
+      await openComposer(page, 'Finish your Bite');
+      await problem.waitFor();
+      await shot(page, 'unread');
+      must((await record(page).count()) === 0, 'records without knowing the shots');
+      await box.getByRole('button', { name: 'Try again' }).click();
+      await until(
+        () => page.evaluate(() => sessionStorage.getItem('qa-bad-reads') === '0'),
+        'the second try'
+      );
+      await problem.waitFor();
+      must((await kept(page)) === 2, 'Try again deleted something');
+      // Closing keeps them too. Only Discard doesn't.
+      await badReads(2);
+      await box.getByRole('button', { name: 'Close' }).click();
+      await box.getByRole('button', { name: 'Save draft' }).click();
+      await box.waitFor({ state: 'hidden' });
+      must((await kept(page)) === 2, 'closing deleted something');
+      await openComposer(page, 'Finish your Bite');
+      await problem.waitFor();
+      await box.getByRole('button', { name: 'Try again' }).click();
+      await ready(page);
+      must((await shots(page)) === 2, 'the shots did not come back');
+      await hold(page, 700);
+      await until(async () => (await kept(page)) === 3, 'a third beside them');
+      await page.reload();
+      await openComposer(page, 'Finish your Bite');
+      await ready(page);
+      must((await shots(page)) === 3, 'a shot was written over');
+    } finally {
+      await d.close();
+    }
+  },
+
+  async 'camera: joining the shots says so when it is slow, and loses nothing when it fails'() {
+    const d = await device({ as: me });
+    const { page } = d;
+    await pretendCamera(d);
+    const box = dialog(page);
+    const scripts = /\/(_app|src|node_modules)\//;
+    await d.context.addInitScript(() => {
+      for (const name of ['slice', 'stream', 'arrayBuffer']) {
+        const real = Blob.prototype[name];
+        Blob.prototype[name] = function (...args) {
+          if (window.__badShots) throw new DOMException('cannot be read', 'NotReadableError');
+          return real.apply(this, args);
+        };
+      }
+    });
+    try {
+      await page.goto(`${BASE}/bites`);
+      await openComposer(page);
+      await ready(page);
+      await hold(page, 1300);
+      await hold(page, 800);
+      await until(async () => (await kept(page)) === 2, 'two shots stored');
+
+      // What joins them is only fetched now, so holding it back makes it slow.
+      let go;
+      const held = new Promise((done) => (go = done));
+      await page.route(scripts, async (route) => (await held, route.continue()));
+      await box.getByRole('button', { name: 'Next' }).click();
+      const began = Date.now();
+      await box.getByText('Getting your Bite ready...').waitFor();
+      await box.getByText('Still getting your Bite ready. Keep this page open.').waitFor();
+      const after = Date.now() - began;
+      must(after > 4500 && after < 7000, `it said so after ${after} ms`);
+      await shot(page, 'slow');
+      await page.evaluate(() => (window.__badShots = true));
+      go();
+      await box.getByText("We couldn't put your shots together. They're still here.").waitFor();
+      must(await postButton(page).isDisabled(), 'Post with nothing to post');
+      must((await kept(page)) === 2, 'shots are gone from the device');
+      await box.getByRole('button', { name: 'Back' }).click();
+      await ready(page);
+      must((await shots(page)) === 2, 'shots are gone');
+      await page.evaluate(() => (window.__badShots = false));
+      await box.getByRole('button', { name: 'Next' }).click();
+      await canPost(page);
+    } finally {
+      await d.close();
+    }
+  },
+
+  async 'camera: a chosen video given up for the shots does not come back'() {
+    const d = await device({ as: me });
+    const { page } = d;
+    await pretendCamera(d);
+    const box = dialog(page);
+    try {
+      await page.goto(`${BASE}/bites`);
+      await openComposer(page);
+      await ready(page);
+      await hold(page, 1300);
+      await chooseVideo(page, mine);
+      await box.getByRole('button', { name: 'Back' }).click();
+      await ready(page);
+      // Next, and Back before the shots are joined.
+      await page.evaluate(async () => {
+        const buttons = [...document.querySelectorAll('.studio button')];
+        buttons.find((b) => b.textContent.trim() === 'Next').click();
+        await new Promise((go) => setTimeout(go));
+        document.querySelector('.studio [aria-label=Back]').click();
+      });
+      await ready(page);
+      await hold(page, 900);
+      await until(async () => (await kept(page)) === 2, 'only the two shots');
+      await box.getByRole('button', { name: 'Close' }).click();
+      await box.getByRole('button', { name: 'Save draft' }).click();
+      await box.waitFor({ state: 'hidden' });
+      await openComposer(page, 'Finish your Bite');
+      await ready(page);
+      must((await shots(page)) === 2, 'shots are gone');
+    } finally {
+      await d.close();
+    }
+  },
+
+  async 'camera: not asked for again after leaving'() {
+    const d = await device({ as: me });
+    const { page } = d;
+    await pretendCamera(d);
+    await d.context.addInitScript(() => {
+      const media = MediaDevices.prototype;
+      const real = media.getUserMedia;
+      window.__asked = 0;
+      media.getUserMedia = async function (wanted) {
+        if (++window.__asked > 1) return real.call(this, wanted);
+        await new Promise((go) => setTimeout(go, 1500));
+        throw new DOMException('no such camera', 'OverconstrainedError');
+      };
+    });
+    try {
+      await page.goto(`${BASE}/bites`);
+      await openComposer(page);
+      await until(() => page.evaluate(() => window.__asked === 1), 'the camera asked for');
+      await dialog(page).getByRole('button', { name: 'Close' }).click();
+      await dialog(page).waitFor({ state: 'hidden' });
+      await pause(3000);
+      must((await page.evaluate(() => window.__asked)) === 1, 'asked again');
+    } finally {
+      await d.close();
+    }
+  },
+
+  async 'delete: a Bite whose posting seemed to fail is not sent again'() {
+    const d = await device({ as: me });
+    const { page } = d;
+    const open = async (path) => {
+      await page.evaluate((href) => {
+        const link = Object.assign(document.createElement('a'), { href });
+        document.body.append(link);
+        link.click();
+        link.remove();
+      }, path);
+      await page.waitForURL(`**${path}`);
+    };
+    const remove = async () => {
+      const button = page.getByRole('button', { name: 'Delete', exact: true }).first();
+      await until(async () => {
+        if (await button.isVisible()) return true;
+        await page
+          .getByTestId('bite')
+          .first()
+          .locator('.menu button')
+          .first()
+          .click({ timeout: 2000 })
+          .catch(() => {});
+        return button.isVisible();
+      }, 'the menu');
+      await button.click();
+      await page.getByRole('dialog').getByRole('button', { name: 'Delete', exact: true }).click();
+      await page.getByText(/^Bite deleted\./).waitFor();
+      await strip(page).waitFor({ state: 'hidden' });
+    };
+    try {
+      await page.goto(`${BASE}/bites`);
+      await openComposer(page);
+      await chooseVideo(page, mine);
+      await write(page, 'Lost reply bread');
+      for (const url of PUBLISH) d.net.set(url, { accepts: [] });
+      await post(page);
+      await strip(page).getByText("but your Bite wasn't published").waitFor({ timeout: 40000 });
+      const sent = d.published.length;
+      // One of them had it after all.
+      for (const url of PUBLISH) d.net.set(url, {});
+      await d.net.seed(newest(d), [PUBLISH[0]]);
+      await open('/explore');
+      await open('/bites');
+      await showing(page, 'Lost reply bread');
+      await remove();
+      must((await strip(page).count()) === 0, 'it can be tried again');
+      await pause(2000);
+      must(d.published.length === sent, 'it was sent again');
+      await page.getByRole('button', { name: 'Post a Bite' }).first().waitFor();
+
+      // Deleted while the strip still says it's live.
+      await openComposer(page);
+      await chooseVideo(page, mine);
+      await write(page, 'Short-lived bread');
+      await post(page);
+      await page.getByText('Your Bite is live.').waitFor();
+      await open('/explore');
+      await open('/bites');
+      await showing(page, 'Short-lived bread');
+      await remove();
+    } finally {
+      await d.close();
     }
   },
 
@@ -1302,7 +2144,7 @@ const steps = {
       await page.getByRole('button', { name: 'Upload photo or video' }).click();
       await shot(page, 'media-menu');
       await page.getByRole('menuitem', { name: 'Bite' }).click();
-      await page.getByText('Choose a video').waitFor();
+      await dialog(page).waitFor();
       await box.waitFor({ state: 'hidden' });
       must(
         await page.evaluate(() =>
@@ -1335,7 +2177,7 @@ const steps = {
     const { page } = d;
     try {
       for (const [i, e] of notes.entries()) {
-        await page.goto(`${BASE}/${nip19.noteEncode(e.id)}`);
+        await visit(page, `${BASE}/${nip19.noteEncode(e.id)}`);
         if (i === 0) {
           const v = page.locator('video').first();
           await v.waitFor({ state: 'attached' });
@@ -1346,7 +2188,7 @@ const steps = {
         await pause(1000);
         await shot(page, `before-${i}`);
       }
-      await page.goto(`${BASE}/${naddr}`);
+      await visit(page, `${BASE}/${naddr}`);
       const v = page.locator('.video-player-frame video');
       await v.waitFor();
       const now = await v.evaluate((x) => ({

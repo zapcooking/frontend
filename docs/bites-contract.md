@@ -11,15 +11,18 @@ Kind **34236** (NIP-71, addressable short video), one event per clip.
 | -------------- | --------------------------------------------------------------------------- |
 | `content`      | the caption, or empty. Hashtags in it stay text                             |
 | `d`            | random, made once with the draft and kept through every retry               |
-| `title`        | 1 to 100 characters                                                         |
+| `title`        | see below. Left out when there is none                                      |
 | `published_at` | unix seconds, as text, of the first signing. Kept if it's signed again      |
-| `alt`          | `Cooking video: {title}`                                                    |
+| `alt`          | `Cooking video: {title}`, or `Cooking video` without one                    |
 | `duration`     | seconds                                                                     |
 | `imeta`        | one: `url`, `m`, `dim`, `size`, `duration`, plus `x` and `image` when known |
 | `t`            | `zapcooking` and `foodstr`                                                  |
 | `a`            | the linked recipe, if there is one (below)                                  |
 | `client`       | `Zap Cooking` and our handler address                                       |
 
+- There's one text field, the caption (500 characters at most). `title` is its first line, cut at a
+  word to 100 characters at most. No caption: the linked recipe's title. Neither: no `title` tag.
+- **Showing one:** if the caption starts with the title, show only the caption.
 - `x` is the hash of the file the server **serves**. If the server changed the file, or doesn't say,
   leave it out.
 - MP4 or MOV, up to 60 seconds and 50 MB. Remove location data before the first byte is uploaded,
@@ -29,6 +32,14 @@ Kind **34236** (NIP-71, addressable short video), one event per clip.
 - **Retries:** send the same signed event again. If the creator changed something, or the relays say
   it's too old, sign again with the same `d` and a later `created_at`, so it replaces the first. Before
   saying it failed, look for the event id on those relays: the confirmation may have been lost.
+
+### Recording
+
+In-app recordings are 1 to 15 seconds in all, 720 by 1280, aiming for 10 MB or less. Chosen videos can
+be up to 60 seconds. Either way the file is an ordinary (not fragmented) MP4 or MOV; a recording is
+H.264 and AAC, and passes the same location check as a chosen video. Nothing is uploaded before the
+creator taps Post. Keep the shots and the finished video on the device, for that account only, until
+the Bite is live or discarded.
 
 ### Recipe link
 

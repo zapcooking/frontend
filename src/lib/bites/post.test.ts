@@ -2,10 +2,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { finalizeEvent, getPublicKey } from 'nostr-tools';
 import type { NostrEvent } from '$lib/relayCollect';
 import { isBlank, loadBiteDraft, newBiteDraft, saveBiteDraft, type BiteDraft } from './draft';
-import { biteTemplate, isUpToDate } from './event';
+import { biteTemplate, biteTitle, isUpToDate } from './event';
 import { linkedRecipe } from './links';
 import { postBite, type PostSteps } from './post';
-import { clipKey, whyNotABite } from './rules';
+import { clipKey, titleToShow, whyNotABite } from './rules';
 import { ana } from './testClip';
 import { ZAP_COOKING_HANDLER_ADDRESS } from '$lib/nip89';
 
@@ -14,7 +14,7 @@ vi.mock('$app/environment', () => ({ browser: true }));
 const me = getPublicKey(ana);
 const START = 1_800_000_000;
 const video = { url: 'https://v.example/a.mp4', mime: 'video/mp4', size: 900, duration: 12.34 };
-const fresh = (): BiteDraft => ({ ...newBiteDraft(), title: ' Plum cake ', caption: 'Yum' });
+const fresh = (): BiteDraft => ({ ...newBiteDraft(), caption: ' Plum cake \nYum' });
 
 /** One relay that behaves like a real one: the newest per address wins. */
 function world() {
@@ -90,7 +90,7 @@ describe('posting a Bite ends with exactly one post', () => {
     const w = world();
     w.relay = 'unreachable';
     expect(await postBite(fresh(), w.steps)).toEqual({ status: 'publish-failed' });
-    expect(w.draft).toMatchObject({ title: ' Plum cake ', caption: 'Yum', video });
+    expect(w.draft).toMatchObject({ caption: ' Plum cake \nYum', video });
     w.relay = 'takes it';
     w.clock += 3600;
     expect(await postBite(w.draft!, w.steps)).toMatchObject({ status: 'live' });
@@ -124,7 +124,7 @@ describe('posting a Bite ends with exactly one post', () => {
     await postBite(fresh(), w.steps);
     w.relay = 'takes it';
     w.clock -= 100; // even if the clock went back
-    const result = await postBite({ ...w.draft!, title: 'Plum tart' }, w.steps);
+    const result = await postBite({ ...w.draft!, caption: 'Plum tart' }, w.steps);
     expect(result).toMatchObject({ status: 'live' });
     expect(w.posts.size).toBe(1);
     const [post] = w.posts.values();
@@ -175,7 +175,7 @@ describe('posting a Bite ends with exactly one post', () => {
     await vi.waitFor(() => expect(poster).toHaveBeenCalled());
     expect(w.draft?.video).toEqual(video);
     closed = true;
-    const left = (w.draft = { ...w.draft!, title: 'Changed after coming back' });
+    const left = (w.draft = { ...w.draft!, caption: 'Changed after coming back' });
     finish('https://v.example/a.jpg');
     expect(await posting).toEqual({ status: 'stopped' });
     expect(w.draft).toBe(left);
@@ -226,7 +226,7 @@ describe('the event', () => {
     expect(event).toEqual({
       kind: 34236,
       created_at: START,
-      content: 'Yum',
+      content: 'Plum cake \nYum',
       tags: [
         ['d', draft.d],
         ['title', 'Plum cake'],
@@ -248,6 +248,37 @@ describe('the event', () => {
       ]
     });
   });
+  it('is named after the caption, then the recipe, then nothing', () => {
+    const named = (caption: string, recipe: string | null) =>
+      biteTemplate(
+        { ...draft, caption, recipe: recipe ? { a: 'x', title: recipe } : null },
+        START
+      ).tags.filter((t) => t[0] === 'title' || t[0] === 'alt');
+    expect(named('Best toast\nButter it', 'Toast')).toEqual([
+      ['title', 'Best toast'],
+      ['alt', 'Cooking video: Best toast']
+    ]);
+    expect(named('  ', ' Plum Cake ')).toEqual([
+      ['title', 'Plum Cake'],
+      ['alt', 'Cooking video: Plum Cake']
+    ]);
+    expect(named('', null)).toEqual([['alt', 'Cooking video']]);
+  });
+  it('cuts a long title at a word', () => {
+    const title = (caption: string) => biteTitle({ caption, recipe: null });
+    const exact = `${'word '.repeat(19)}12345`;
+    expect(title(exact)).toBe(exact);
+    expect(title(`${exact} more`)).toBe(exact);
+    expect(title(`${exact}6`)).toBe('word '.repeat(19).trim());
+    expect([...title('🍞'.repeat(120))]).toHaveLength(100);
+  });
+  it('is not shown twice when the caption starts with the title', () => {
+    for (const caption of ['Plum cake', 'Plum cake\nYum', `${'long words '.repeat(20)}`])
+      expect(titleToShow(biteTitle({ caption, recipe: null }), caption)).toBe('');
+    expect(titleToShow('Plum cake', 'Yum')).toBe('Plum cake');
+    expect(titleToShow('Plum cake', '')).toBe('Plum cake');
+    expect(titleToShow(undefined, 'Yum')).toBe('');
+  });
   it('qualifies for /bites, and its recipe is found', () => {
     expect(whyNotABite({ ...event, id: '', pubkey: me }, START)).toBe(null);
     expect(linkedRecipe(event.tags)).toBe(recipe);
@@ -259,9 +290,9 @@ describe('the event', () => {
   it('knows when the signed one is out of date', () => {
     const signed = { ...event, id: 'x', sig: 'x', pubkey: me };
     expect(isUpToDate({ ...draft, signed })).toBe(true);
-    expect(isUpToDate({ ...draft, signed, title: 'Plum cake  ' })).toBe(true);
+    expect(isUpToDate({ ...draft, signed, caption: 'Plum cake \nYum  ' })).toBe(true);
     for (const change of [
-      { title: 'Tart' },
+      { caption: 'Tart' },
       { caption: '' },
       { recipe: null },
       { video: { ...video, url: 'https://v.example/b.mp4' } }
@@ -290,6 +321,27 @@ describe('the saved draft', () => {
     const blank = newBiteDraft();
     expect(isBlank(blank)).toBe(true);
     saveBiteDraft('ana', blank);
+    expect(loadBiteDraft('ana')).toBe(null);
+  });
+  it('one from when Bites had a title keeps its words', () => {
+    const { caption: _, media: __, ...old } = fresh();
+    localStorage.setItem(
+      'zapcooking_bite_draft:ana',
+      JSON.stringify({ ...old, title: 'Plum cake', caption: 'Yum' })
+    );
+    const draft = loadBiteDraft('ana')!;
+    expect(draft).toMatchObject({ d: old.d, caption: 'Plum cake\nYum', media: null });
+    expect(draft).not.toHaveProperty('title');
+  });
+  it('one this device will not store lasts until the page closes', () => {
+    const draft = fresh();
+    vi.spyOn(localStorage, 'setItem').mockImplementation(() => {
+      throw new Error('full');
+    });
+    expect(saveBiteDraft('ana', draft)).toBe(false);
+    expect(loadBiteDraft('ana')).toEqual(draft);
+    expect(loadBiteDraft('ben')).toBe(null);
+    saveBiteDraft('ana', null);
     expect(loadBiteDraft('ana')).toBe(null);
   });
   it('a damaged one is ignored', () => {
