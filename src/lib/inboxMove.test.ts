@@ -96,7 +96,10 @@ describe('reading the current list', () => {
     const a = answers[url.replace(/\/$/, '')];
     return a === undefined ? { url, ok: false, list: null } : { url, ok: true, list: a };
   };
-  beforeEach(() => (own.value = { status: 'known', write: ['wss://a', 'wss://b'] }));
+  beforeEach(() => {
+    own.value = { status: 'known', write: ['wss://a', 'wss://b'] };
+    resetInboxMove();
+  });
 
   it('takes the newest, even from the closing relay', async () => {
     const read = await readInboxList(
@@ -113,6 +116,13 @@ describe('reading the current list', () => {
     ).toBeNull();
     own.value = { status: 'unknown' };
     expect(await readInboxList('me', from({ 'wss://a': list(1), 'wss://b': null }))).toBeNull();
+  });
+  it('remembers the newest, even from a read that had too few answers', async () => {
+    expect(await readInboxList('me', from({ 'wss://a': list(9) }))).toBeNull();
+    const older = from({ 'wss://a': list(1), 'wss://b': list(1) });
+    expect((await readInboxList('me', older))?.list?.created_at).toBe(9);
+    const yours = from({ 'wss://a': null, 'wss://b': null });
+    expect((await readInboxList('you', yours))?.list).toBeNull();
   });
   it("ignores someone else's list", async () => {
     const read = await readInboxList(
