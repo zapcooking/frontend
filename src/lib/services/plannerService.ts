@@ -310,6 +310,8 @@ export async function signMealPlan(
     createdAt: plan.createdAt || now
   });
   const { ciphertext } = await encrypt(pubkey, content, 'nip44');
+  // Signed out meanwhile: don't ask the signer for anything more.
+  if (get(userPublickey) !== pubkey) throw new Error('The signed-in account changed');
   const event = new NDKEvent(ndkInstance);
   event.kind = MEALPLAN_KIND;
   event.content = ciphertext;

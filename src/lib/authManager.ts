@@ -13,6 +13,7 @@ import * as nip44 from 'nostr-tools/nip44';
 import * as nip04 from 'nostr-tools/nip04';
 import { fetchNip46UserPubkey, sendNip46Rpc } from './nip46Rpc';
 import { clearAccountData, clearAccountDataForUserChange } from './sessionCleanup';
+import { deleteKept } from './keptChanges';
 import { markFreshAccount } from './savedList';
 import { Nip44LocalSigner } from './nip44LocalSigner';
 import {
@@ -1031,6 +1032,7 @@ export class AuthManager {
 
   // Disconnect NIP-46 bunker
   async disconnectNIP46(): Promise<void> {
+    const pubkey = this.signedInPubkey();
     this.nip46Signer = null;
     this.ndk.signer = null;
 
@@ -1045,7 +1047,7 @@ export class AuthManager {
     });
 
     this.clearStorage();
-    await clearAccountData();
+    await clearAccountData(pubkey);
   }
 
   // ============================================================
@@ -1896,14 +1898,22 @@ export class AuthManager {
   // confirmed vault with a synced copy can be restored by signing in with
   // the passkey. Without one, the backup key is the only way back, so the
   // caller must have had it saved first (backupSaved: the backup flow's
-  // Download or verified Copy) — refused otherwise.
-  forgetSavedLogin({ backupSaved = false }: { backupSaved?: boolean } = {}): void {
+  // Download or verified Copy) — refused otherwise. Changes this account
+  // hasn't sent go too, and first: the caller has warned about them, and if
+  // they can't be deleted the login stays.
+  async forgetSavedLogin({ backupSaved = false }: { backupSaved?: boolean } = {}): Promise<void> {
     if (!browser) throw new Error('Browser environment required');
     if (this.authState.isAuthenticated) throw new Error('Sign out first to forget a saved login.');
     const record = getVaultRecord();
     if (!record) return;
     if (!this.savedLoginHasServerCopy() && !backupSaved) {
       throw new Error('Save your backup key before forgetting this login.');
+    }
+    try {
+      await deleteKept(record.pubkey);
+    } catch (error) {
+      console.warn('[AuthManager] Could not delete kept changes:', error);
+      throw new Error('Could not forget this login.');
     }
     if (isVaultUnconfirmed(record)) localStorage.removeItem('nostrcooking_privateKey');
     deleteVaultRecord();
@@ -1915,6 +1925,10 @@ export class AuthManager {
     }
     this.unlockCancelledThisLoad = false;
     this.updateState({});
+    // Another open tab could still keep something until the login above was gone.
+    await deleteKept(record.pubkey).catch((error) =>
+      console.warn('[AuthManager] Could not delete kept changes again:', error)
+    );
   }
 
   // The saved login's key for the backup flow before Forget, without a
@@ -2314,8 +2328,18 @@ export class AuthManager {
     }
   }
 
+  // Whose data a logout deletes: a session that never came back is still theirs.
+  private signedInPubkey(): string {
+    return (
+      this.authState.publicKey ||
+      (browser && localStorage.getItem('nostrcooking_loggedInPublicKey')) ||
+      ''
+    );
+  }
+
   // Logout and clear all authentication data
   async logout(): Promise<void> {
+    const pubkey = this.signedInPubkey();
     // Clear NIP-46 signer if present
     if (this.nip46Signer) {
       this.nip46Signer = null;
@@ -2338,7 +2362,7 @@ export class AuthManager {
     // Wallets, cached balances, Spark mnemonics, group/publish/offline
     // databases. Explicit logout only — see sessionCleanup for why this
     // is not part of clearStorage().
-    await clearAccountData();
+    await clearAccountData(pubkey);
     this.ndk.signer = null;
   }
 
