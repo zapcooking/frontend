@@ -149,7 +149,7 @@ function createPlannerStore() {
   const foundMeanwhile = new Map<string, NewerPlan | LockedPlan>();
   /** Saves sent since that version. One can reach a relay even when it looked like it failed. */
   const sent = new Map<string, SentPlan[]>();
-  /** Every save sent since the one in `origins`. One from Dinner changes has no id, only its date. */
+  /** Every save sent since the one in `origins`, also by Dinner changes. */
   const ours = new Map<string, SentPlan[]>();
   /** The last save signed. Sent again while the week stays the same, so the signer isn't asked again. */
   const signed = new Map<string, SignedPlan>();
@@ -421,6 +421,7 @@ function createPlannerStore() {
     if (next) putBack(next);
   }
 
+  /** By date when an id isn't known: Dinner changes only knows dates. */
   const isOurs = (weekId: string, { at, id }: ListVersion): boolean =>
     (ours.get(weekId) ?? []).some(({ version: v }) => (v.id && id ? v.id === id : v.at === at));
   /** This version is in here now. */
@@ -469,34 +470,16 @@ function createPlannerStore() {
   function takeFound(weekId: string): boolean {
     const found = foundMeanwhile.get(weekId);
     foundMeanwhile.delete(weekId);
-    const mine = planOf(weekId);
-    if (!found || !mine || !isMissed(weekId, found.version)) return true;
+    if (!found || !planOf(weekId) || !isMissed(weekId, found.version)) return true;
     if (isNewerVersion(found.version, shown.get(weekId) ?? NO_VERSION)) {
       return takeNewest(weekId, found);
     }
     // Relays have a save from here in its place. If it can't be unlocked, nothing can be added.
     if (found.status !== 'newer') return true;
-    const origin = origins.get(weekId) ?? {
-      version: NO_VERSION,
-      plan: createEmptyMealPlan(weekId)
-    };
-    const since = ours.get(weekId) ?? [];
-    const both = combinePlans(
-      origin.plan,
-      mine,
-      found.plan,
-      since.map((s) => s.plan)
-    );
-    const isNew = both.conflicts.length > 0 || combinePlans(mine, both.mine, mine).mineChanged;
-    if (!isNew && !found.readOnly) {
-      nowIn(weekId, found.version, found.plan);
-      return true;
-    }
-    // Start over from before those saves, as if no relay had confirmed them.
-    shown.set(weekId, origin.version);
-    bases.set(weekId, origin.plan);
-    sent.set(weekId, since);
-    signed.delete(weekId);
+    // Both go on top of what was here before those saves, as if no relay had confirmed them.
+    // The next check finds the last one, and asks the signer only if there's more to save.
+    bases.set(weekId, origins.get(weekId)?.plan ?? createEmptyMealPlan(weekId));
+    sent.set(weekId, ours.get(weekId) ?? []);
     const canSave = takeNewest(weekId, found);
     tracker.edited(weekId);
     unsavedChanged();
@@ -1361,7 +1344,8 @@ function createPlannerStore() {
 
     /**
      * Show a version already on relays. Saves nothing, and doesn't sync groceries.
-     * Not one older than what's here.
+     * Not one older than what's here. `replaced`: date of the version it was saved over, if
+     * it was saved just now.
      */
     adopt(weekId: string, plan: MealPlan, createdAt: number, replaced = createdAt): void {
       if (planOf(weekId) && (shown.get(weekId)?.at ?? 0) > createdAt) return;

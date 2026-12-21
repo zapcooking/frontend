@@ -376,10 +376,8 @@ function createPantryStore() {
   /** Saved somewhere else since the last one that's in here. Relays may have a save from here instead. */
   const isMissed = (found: Version) => isNewer(found, origin.version) && !isOurs(found);
   function noteFound(result: Newest): void {
-    if (!('event' in result) || !isMissed(versionOf(result.event))) return;
-    const before = foundMeanwhile && 'event' in foundMeanwhile ? foundMeanwhile.event : null;
-    if (before && !isNewer(versionOf(result.event), versionOf(before))) return;
-    foundMeanwhile = result;
+    // Never a second one before this is taken in: a load that starts during a save waits for it.
+    if ('event' in result && isMissed(versionOf(result.event))) foundMeanwhile = result;
   }
   /** Take in the one a load found, if it's still missing. False when that stops the save. */
   function takeFound(): boolean {

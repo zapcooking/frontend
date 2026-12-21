@@ -547,7 +547,7 @@ function createGroceryStore() {
     return true;
   }
 
-  /** A save from here. Of one from Dinner changes, only the date is known. */
+  /** A save from here. By date when an id isn't known: Dinner changes only knows dates. */
   const isOurs = (id: string, version: ListVersion): boolean =>
     (sent.get(id) ?? []).some((s) =>
       s.id && version.id ? s.id === version.id : s.at === version.at
@@ -565,8 +565,7 @@ function createGroceryStore() {
   /** Saved somewhere else since the last one that's in here. Relays may have a save from here instead. */
   function isMissed(id: string, version: ListVersion): boolean {
     const since = origins.get(id)?.version ?? NO_VERSION;
-    const isAfter = isNewerVersion(version, since) && version.at > (keptAfter.get(id) ?? 0);
-    return isAfter && !isOurs(id, version);
+    return isNewerVersion(version, since) && !isOurs(id, version);
   }
   function noteFound(id: string, found: NewerList): void {
     const before = foundMeanwhile.get(id);
@@ -1739,7 +1738,10 @@ function createGroceryStore() {
     /** Date (seconds) of the newest version of this list seen here, or 0. */
     knownVersion: (listId: string): number => tracker.version(listId),
 
-    /** Show a version already on relays, without saving anything. Not one older than what's here. */
+    /**
+     * Show a version already on relays, without saving anything. Not one older than what's
+     * here. `replaced`: date of the version it was saved over, if it was saved just now.
+     */
     adopt(list: GroceryList, createdAt: number, replaced = createdAt): void {
       if (listOf(list.id) && (shown.get(list.id)?.at ?? 0) > createdAt) return;
       tracker.adopted(list.id);

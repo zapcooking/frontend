@@ -44,9 +44,12 @@ vi.mock('$lib/authManager', () => ({
 
 import { ndk as ndkStore, userPublickey } from '$lib/nostr';
 import { dinnerChangeDeps } from '$lib/mealplan/dinnerChange/deps';
+import { deleteKept } from '$lib/keptChanges';
 import { fakeKeptStorage } from '../../test/fakeKeptStorage';
 import { KINDS } from '../../test/kitchenStores';
 import { TestRelay, type StoredEvent } from '../../test/testRelay';
+
+import { plannerStore } from './plannerStore';
 
 // So a save doesn't wait half a second for other tabs. Those messages: twoTabs.test.ts.
 Reflect.deleteProperty(globalThis, 'BroadcastChannel');
@@ -129,6 +132,8 @@ function late(name: keyof typeof KINDS) {
       await loading;
     };
   }
+  /** A load that only gets this version, from a relay that's behind. */
+  const loadFinds = async (had: StoredEvent) => (await slowLoad())(had);
   /** Sends an edit, and waits until the relay has it. It hasn't said so. */
   async function sending(item: string) {
     const count = relay.events.length;
@@ -164,6 +169,15 @@ function late(name: keyof typeof KINDS) {
       expect(h.asks).toBe(2);
     });
 
+    it('saves both by itself, without another edit', async () => {
+      const answer = await slowLoad();
+      tab.add('Tea');
+      await tab.save();
+      await answer(theirs());
+      expect(state()).toBe('saving');
+      await vi.waitFor(() => expectSaved(['Eggs', 'Milk', 'Tea']), 4000);
+    });
+
     it('after two edits, and while there is a third', async () => {
       const answer = await slowLoad();
       tab.add('Tea');
@@ -187,14 +201,25 @@ function late(name: keyof typeof KINDS) {
     });
 
     it('two of them, the older one last: nothing the newer one took off is back', async () => {
-      const answers = [await slowLoad(), await slowLoad()];
       tab.add('Tea');
       await tab.save();
-      await answers[0](event(T0 + 20, ['Milk', 'Eggs']));
+      await loadFinds(event(T0 + 20, ['Milk', 'Eggs']));
       await tab.save();
-      await answers[1](event(T0 + 10, ['Milk', 'Eggs', 'Jam']));
+      await loadFinds(event(T0 + 10, ['Milk', 'Eggs', 'Jam']));
       await tab.save();
       expectSaved(['Eggs', 'Milk', 'Tea']);
+    });
+
+    it('after an earlier save from here is found', async () => {
+      tab.add('Tea');
+      await tab.save();
+      const first = newest();
+      tab.add('Oil');
+      await tab.save();
+      await loadFinds(first);
+      await loadFinds(theirs());
+      await tab.save();
+      expectSaved(['Eggs', 'Milk', 'Oil', 'Tea']);
     });
 
     it('the page closes before it is saved: it is kept', async () => {
@@ -225,29 +250,84 @@ function late(name: keyof typeof KINDS) {
 
   describe('not one that is already in here', () => {
     it('an earlier save from here', async () => {
-      const answer = await slowLoad();
       tab.add('Tea');
       await tab.save();
       const first = newest();
       tab.takeOff('Tea');
       await tab.save();
-      await answer(first);
+      await loadFinds(first);
       await tab.save();
       expectSaved(['Milk']);
       expect(h.asks).toBe(2);
     });
 
     it('older than the one that was opened, or than one found since', async () => {
-      const answers = [await slowLoad(), await slowLoad()];
       relay.events.push(event(T0 + 20, ['Milk', 'Oil']));
       tab.add('Tea');
       await tab.save();
-      await answers[0](event(T0 - 10, ['Milk', 'Jam']));
-      await answers[1](theirs());
+      await loadFinds(event(T0 - 10, ['Milk', 'Jam']));
+      await loadFinds(theirs());
       await tab.save();
       expectSaved(['Milk', 'Oil', 'Tea']);
     });
   });
+
+  describe('one from before what is here, once it is forgotten which saves came from here', () => {
+    const old = () => event(T0 - 10, ['Milk', 'Jam']);
+
+    it('the page closed, and the edit was put back', async () => {
+      relay.refuses = true;
+      tab.add('Tea');
+      await tab.save();
+      await vi.waitFor(() => expect(storage.rows('copies')).toHaveLength(1));
+      tab.store.clear();
+      storage.stopSaving();
+      relay.refuses = false;
+      await tab.load();
+      await vi.waitFor(() => expectSaved(['Milk', 'Tea']), 3000);
+      await loadFinds(old());
+      await tab.save();
+      expectSaved(['Milk', 'Tea']);
+    });
+
+    it('signed out in another tab, where unsaved changes were deleted', async () => {
+      relay.refuses = true;
+      tab.add('Tea');
+      await tab.save();
+      await vi.waitFor(() => expect(storage.rows('copies')).toHaveLength(1));
+      await deleteKept(A);
+      // Before this tab knows. It then loads what it started with.
+      tab.takeOff('Milk');
+      tab.add('Oil');
+      relay.refuses = false;
+      await tab.save();
+      await loadFinds(old());
+      await tab.save();
+      await vi.waitFor(() => expectSaved(['Oil']), 3000);
+    });
+  });
+
+  if (name === 'groceries') {
+    it('a second load during the send finds the edit itself: the first is still used', async () => {
+      const { sent, confirmed } = await sending('Tea');
+      await loadFinds(theirs());
+      await loadFinds(sent);
+      await confirmed();
+      expectSaved(['Eggs', 'Milk', 'Tea']);
+    });
+  }
+
+  if (name === 'the meal plan') {
+    it('one from before the week was deleted does not come back', async () => {
+      const answer = await slowLoad();
+      tab.add('Tea');
+      await tab.save();
+      await plannerStore.deleteWeek('2026-W29');
+      await answer(theirs());
+      await tab.save();
+      expect([tab.shown(), state()]).toEqual([[], undefined]);
+    });
+  }
 
   describe('the relay took the edit and never said so', () => {
     it('found before that is clear', async () => {
@@ -266,6 +346,19 @@ function late(name: keyof typeof KINDS) {
       await answer(theirs());
       await tab.retry();
       await tab.save();
+      expectSaved(['Eggs', 'Milk', 'Tea']);
+    });
+
+    it('found while the next try is asking', async () => {
+      const answer = await slowLoad();
+      const { unconfirmed } = await sending('Tea');
+      await unconfirmed();
+      relay.slow = 100;
+      const saving = tab.retry();
+      await new Promise((r) => setTimeout(r, 50));
+      relay.slow = 0;
+      await answer(theirs());
+      await saving;
       expectSaved(['Eggs', 'Milk', 'Tea']);
     });
 
@@ -319,6 +412,18 @@ function late(name: keyof typeof KINDS) {
         expectSaved(['Eggs', 'Milk', 'Oil', 'Tea']);
       });
 
+      it('and the one that is found is dated between the two', async () => {
+        noTurns();
+        const answer = await slowLoad();
+        const { sent, confirmed } = await sending('Tea');
+        await answer(event(sent.created_at + 1, ['Milk', 'Eggs']));
+        await new Promise((r) => setTimeout(r, 2000));
+        await dinner();
+        expect(newest().created_at).toBeGreaterThan(sent.created_at + 1);
+        await confirmed();
+        expectSaved(['Eggs', 'Milk', 'Oil', 'Tea']);
+      });
+
       it('before it is found', async () => {
         const answer = await slowLoad();
         tab.add('Tea');
@@ -354,14 +459,13 @@ function late(name: keyof typeof KINDS) {
       });
 
       it('and what it saved is taken off here: a late load does not bring that back', async () => {
-        const answer = await slowLoad();
         tab.add('Tea');
         await tab.save();
         await dinner();
         const saved = newest();
         tab.takeOff('Oil');
         await tab.save();
-        await answer(saved);
+        await loadFinds(saved);
         await tab.save();
         expectSaved(['Milk', 'Tea']);
       });

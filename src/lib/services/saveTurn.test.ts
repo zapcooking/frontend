@@ -152,6 +152,13 @@ describe('a deletion from another tab', () => {
       },
       secret
     );
+  /** Relays compare ids when two events have the same date. A deletion goes first anyway. */
+  function removalWithHigherId(than: Event, dTags: string[]): Event {
+    for (let i = 0; ; i++) {
+      const event = removal(than.created_at, [...dTags, `other-${i}`]);
+      if (event.id > than.id) return event;
+    }
+  }
   const deletedAt = async (dTag: string) =>
     (await readBeforeSave(ndk, A, 30078, dTag)).read.deletedAt.get(dTag);
 
@@ -159,7 +166,7 @@ describe('a deletion from another tab', () => {
     const [a, b] = [save('grocery-a'), save('grocery-b')];
     const later = save('grocery-c');
     for (const event of [a, b, later]) await say({ save: event });
-    await say({ save: removal(b.created_at, ['grocery-a', 'grocery-b', 'grocery-c']) });
+    await say({ save: removalWithHigherId(b, ['grocery-a', 'grocery-b', 'grocery-c']) });
     for (const dTag of ['grocery-a', 'grocery-b']) {
       expect([await found(dTag), await deletedAt(dTag)]).toEqual([undefined, b.created_at]);
     }
