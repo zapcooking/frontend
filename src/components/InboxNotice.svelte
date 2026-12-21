@@ -1,10 +1,9 @@
 <script lang="ts">
   /**
-   * "Your message inbox is closing", on pages other than Messages. When it
-   * shows and what it says are in $lib/inboxNotice. Can be deleted, with
-   * $lib/inboxNotice, once auth.nostr1.com has shut down (December 23, 2026).
+   * "Your message inbox is closing", and later "has closed", on pages other
+   * than Messages. When it shows and what it says are in $lib/inboxNotice.
    */
-  import { onDestroy } from 'svelte';
+  import { onDestroy, onMount } from 'svelte';
   import { browser } from '$app/environment';
   import { page } from '$app/stores';
   import XIcon from 'phosphor-svelte/lib/X';
@@ -33,16 +32,25 @@
 
   const dockTaken = bottomDockOccupiedByOther(INBOX_NOTICE_DOCK_OWNER, LESS_URGENT_BARS);
 
+  let now = Date.now();
   let dismissed = false;
   let stopChecking = () => {};
 
   // Waits for the feed, so it doesn't compete with it for connections.
-  $: if (browser && $feedInitialLoadDone) lookFor($userPublickey);
+  $: if (browser && $feedInitialLoadDone) lookFor($userPublickey, now);
 
-  function lookFor(pubkey: string) {
+  // A page left open past the shutdown changes its words, and asks again if the
+  // earlier bar was dismissed.
+  onMount(() => {
+    if (now >= INBOX_SHUTDOWN) return;
+    const timer = setTimeout(() => (now = Date.now()), INBOX_SHUTDOWN - now + 1000);
+    return () => clearTimeout(timer);
+  });
+
+  function lookFor(pubkey: string, at: number) {
     stopChecking();
-    dismissed = Boolean(pubkey) && isInboxNoticeDismissed(pubkey);
-    if (!pubkey || dismissed || Date.now() >= INBOX_SHUTDOWN) return;
+    dismissed = Boolean(pubkey) && isInboxNoticeDismissed(pubkey, at);
+    if (!pubkey || dismissed) return;
     stopChecking = checkUntilKnown(() => checkInbox(pubkey));
   }
 
@@ -66,7 +74,7 @@
           dockTaken: $dockTaken,
           streamDockVisible: Boolean($streamPlayer.item) && $streamPlayer.surface === 'dock',
           overlayOpen,
-          now: Date.now()
+          now
         })
       : null;
 
@@ -75,7 +83,7 @@
   // Only this bar: the full notice stays on Messages.
   function dismiss() {
     dismissed = true;
-    dismissInboxNotice($userPublickey);
+    dismissInboxNotice($userPublickey, now);
   }
 
   onDestroy(() => {

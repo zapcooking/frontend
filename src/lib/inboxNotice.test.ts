@@ -69,12 +69,22 @@ describe('when the notice shows', () => {
     }
   });
 
-  it('goes away when dismissed, covered, or after the shutdown', () => {
+  it('goes away when dismissed or covered', () => {
     expect(inboxNotice(input({ dismissed: true }))).toBeNull();
     expect(inboxNotice(input({ dockTaken: true }))).toBeNull();
     expect(inboxNotice(input({ streamDockVisible: true }))).toBeNull();
     expect(inboxNotice(input({ overlayOpen: true }))).toBeNull();
-    expect(inboxNotice(input({ now: INBOX_SHUTDOWN }))).toBeNull();
+  });
+
+  it('after the shutdown, tells only those who still list the closed relay', () => {
+    const now = INBOX_SHUTDOWN;
+    const alone = inboxNotice(input({ now }));
+    const others = inboxNotice(input({ now, move: { step: 'offer', others: true } }));
+    expect(alone?.title).toBe('Your message inbox has closed');
+    expect(others?.title).toBe('One of your message inboxes has closed');
+    for (const notice of [alone, others]) expect(notice?.body).not.toMatch(/old|copy|before/);
+    expect(inboxNotice(input({ now, move: { step: 'offer-copy' } }))).toBeNull();
+    expect(inboxNotice(input({ now, move: { step: 'hidden' } }))).toBeNull();
   });
 });
 
@@ -93,20 +103,25 @@ it('gives way to a page’s own bar, but not to the Cook+ and app bars', () => {
 });
 
 it('remembers a dismissal for that account only, and survives blocked storage', () => {
+  const before = INBOX_SHUTDOWN - 1;
   const kept = new Map<string, string>();
   vi.stubGlobal('localStorage', {
     getItem: (k: string) => kept.get(k) ?? null,
     setItem: (k: string, v: string) => void kept.set(k, v)
   });
-  dismissInboxNotice('me');
-  expect(isInboxNoticeDismissed('me')).toBe(true);
-  expect(isInboxNoticeDismissed('you')).toBe(false);
+  dismissInboxNotice('me', before);
+  expect(isInboxNoticeDismissed('me', before)).toBe(true);
+  expect(isInboxNoticeDismissed('you', before)).toBe(false);
+  // Once more after the shutdown, and then not again.
+  expect(isInboxNoticeDismissed('me', INBOX_SHUTDOWN)).toBe(false);
+  dismissInboxNotice('me', INBOX_SHUTDOWN);
+  expect(isInboxNoticeDismissed('me', INBOX_SHUTDOWN + 1e9)).toBe(true);
   const blocked = () => {
     throw new Error('blocked');
   };
   vi.stubGlobal('localStorage', { getItem: blocked, setItem: blocked });
-  dismissInboxNotice('me');
-  expect(isInboxNoticeDismissed('me')).toBe(false);
+  dismissInboxNotice('me', before);
+  expect(isInboxNoticeDismissed('me', before)).toBe(false);
   vi.unstubAllGlobals();
 });
 

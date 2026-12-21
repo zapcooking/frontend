@@ -120,7 +120,7 @@
       </div>
     {:else if $inboxMove.step === 'changed'}
       <p class="text-sm" style="color: var(--color-text-primary);">
-        Your inbox setting has changed, so nothing was moved or copied.
+        Your inbox setting has changed, so we stopped here.
       </p>
       <div class="mt-3 flex gap-2">
         <button class="plain" on:click={hideInboxMove}>Close</button>

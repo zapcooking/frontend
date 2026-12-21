@@ -1,7 +1,10 @@
 /**
  * The bar on pages other than Messages telling a member that their private
- * message inbox needs moving before auth.nostr1.com shuts down. The move itself
- * is on the Messages page; this only links there.
+ * message inbox, auth.nostr1.com, is closing or has closed. The move itself is
+ * on the Messages page; this only links there.
+ *
+ * It stays after the shutdown: until the member's list changes, other people's
+ * apps keep sending to the dead relay, and nothing else would tell them.
  *
  * It never logs in to a relay or asks the signer for anything: `checkInbox`
  * reads the member's public inbox list over plain connections.
@@ -23,15 +26,21 @@ export interface InboxNoticeCopy {
   body: string;
 }
 
-const COPY: Partial<Record<InboxMove['step'], InboxNoticeCopy>> = {
+const COPY: Record<'offer' | 'offer-copy', InboxNoticeCopy> = {
   offer: {
     title: 'Your message inbox is closing',
-    body: 'Move it before 7 PM US Eastern on December 22 to keep your old messages.'
+    body: 'Move it before 7 PM US Eastern on December 22 to keep getting messages and save your old ones.'
   },
   'offer-copy': {
     title: 'Save your old messages',
     body: 'If you used auth.nostr1.com, copy them before 7 PM US Eastern on December 22.'
   }
+};
+
+/** After the shutdown there's nothing left to copy, only the setting to change. */
+const CLOSED_COPY: InboxNoticeCopy = {
+  title: 'Your message inbox has closed',
+  body: 'Set up a new one so people can reach you.'
 };
 
 export interface InboxNoticeInput {
@@ -47,33 +56,40 @@ export interface InboxNoticeInput {
 
 /** What to show right now, or null. */
 export function inboxNotice(input: InboxNoticeInput): InboxNoticeCopy | null {
-  if (input.now >= INBOX_SHUTDOWN || input.dismissed) return null;
+  if (input.dismissed) return null;
   // The same pages as Cheffy: not Messages, sign-in, or ones with a text box at
   // the bottom that this would cover.
   if (!isCheffyRoute(input.pathname)) return null;
   if (input.dockTaken || input.streamDockVisible || input.overlayOpen) return null;
-  const copy = COPY[input.move.step];
-  if (!copy) return null;
-  return input.move.step === 'offer' && input.move.others
-    ? { ...copy, title: 'One of your message inboxes is closing' }
-    : copy;
+  const closed = input.now >= INBOX_SHUTDOWN;
+  if (input.move.step === 'offer' && input.move.others) {
+    return closed
+      ? { ...CLOSED_COPY, title: 'One of your message inboxes has closed' }
+      : { ...COPY.offer, title: 'One of your message inboxes is closing' };
+  }
+  if (closed) return input.move.step === 'offer' ? CLOSED_COPY : null;
+  return input.move.step === 'offer' || input.move.step === 'offer-copy'
+    ? COPY[input.move.step]
+    : null;
 }
 
 // ── Dismissal: per account, on this device ──────────────────────
 
-const dismissedKey = (pubkey: string) => `zc_inbox_notice_dismissed_${pubkey}`;
+/** One dismissal before the shutdown and one after, so everyone hears that it closed. */
+const dismissedKey = (pubkey: string, now: number) =>
+  `zc_inbox_notice_${now >= INBOX_SHUTDOWN ? 'closed_' : ''}dismissed_${pubkey}`;
 
-export function isInboxNoticeDismissed(pubkey: string): boolean {
+export function isInboxNoticeDismissed(pubkey: string, now: number): boolean {
   try {
-    return localStorage.getItem(dismissedKey(pubkey)) !== null;
+    return localStorage.getItem(dismissedKey(pubkey, now)) !== null;
   } catch {
     return false;
   }
 }
 
-export function dismissInboxNotice(pubkey: string): void {
+export function dismissInboxNotice(pubkey: string, now: number): void {
   try {
-    localStorage.setItem(dismissedKey(pubkey), String(Date.now()));
+    localStorage.setItem(dismissedKey(pubkey, now), String(now));
   } catch {
     /* private browsing: the component still hides it until a reload */
   }
