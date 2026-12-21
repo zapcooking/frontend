@@ -40,7 +40,7 @@ const COPY: Record<'offer' | 'offer-copy', InboxNoticeCopy> = {
 /** After the shutdown there's nothing left to copy, only the setting to change. */
 const CLOSED_COPY: InboxNoticeCopy = {
   title: 'Your message inbox has closed',
-  body: 'Set up a new one so people can reach you.'
+  body: "Replace it so you don't miss messages."
 };
 
 export interface InboxNoticeInput {
