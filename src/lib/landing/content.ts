@@ -8,6 +8,7 @@ import { RECIPE_TAGS, isHiddenRecipeATag } from '$lib/consts';
 import { imageRoute } from '$lib/imageOptimizer';
 import { eventIdPath } from '$lib/utils/eventUrl';
 import { structuredContentText } from '$lib/structuredLongform';
+import { isRecipeFormat } from '$lib/recipeValidator';
 import type { NostrEvent } from '$lib/relayCollect';
 
 export interface CardAuthor {
@@ -51,6 +52,8 @@ export interface LongformCard {
 	/** Public event identity and text retained for moderation of cached cards. */
 	eventId?: string;
 	moderationText?: string;
+	/** The whole text is in our recipe format; `moderationText` is too short to tell. */
+	recipeFormat?: true;
 }
 
 export interface FreshTopicTile {
@@ -176,6 +179,7 @@ export function longformCard(e: NostrEvent): LongformCard | null {
 		type: recipe ? 'recipe' : 'article',
 		eventId: e.id,
 		moderationText: e.content.slice(0, 500),
+		...(isRecipeFormat(e.content) ? { recipeFormat: true as const } : {}),
 		coordinate,
 		href: recipe ? `/recipe/${link}` : `/reads/${link}`,
 		title: clip(title, 120),

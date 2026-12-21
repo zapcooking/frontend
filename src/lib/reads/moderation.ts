@@ -9,6 +9,7 @@
 import { nip19 } from 'nostr-tools';
 import type { ReadsModerationLists } from './moderationConfig';
 import { DEFAULT_READS_MODERATION } from './moderationConfig';
+import { isRecipeFormat } from '$lib/recipeValidator';
 
 export type { ReadsModerationLists };
 
@@ -304,12 +305,18 @@ export function isBlockedReadsPointer(
 }
 
 /**
- * Evaluate an article (or recipe-shaped kind 30023) against the blocklist
- * and keyword denylist. Pure: no logging, no mutation.
+ * Evaluate an article or recipe against the blocklist and keyword denylist.
+ * Pure: no logging, no mutation.
+ *
+ * Words never block something in our recipe format: "naked" is also a cake and
+ * a cocktail, and a match blocks the author everywhere. Listed authors and
+ * posts are blocked either way. Pass `recipeFormat` when `content` is cut short
+ * and can't be checked here.
  */
 export function evaluateReadsContent(
 	event: ReadsEventLike,
-	lists: ReadsModerationLists | CompiledReadsLists = compiledDefaultLists()
+	lists: ReadsModerationLists | CompiledReadsLists = compiledDefaultLists(),
+	recipeFormat?: boolean
 ): ReadsModerationResult {
 	const compiled = 'terms' in lists ? lists : compileLists(lists);
 	const pubkey = event.pubkey?.trim().toLowerCase();
@@ -321,66 +328,26 @@ export function evaluateReadsContent(
 		return { blocked: true, ...listed, pubkey, eventId, naddr };
 	}
 
-	const title = tagValue(event.tags, 'title');
-	const summary = tagValue(event.tags, 'summary');
-	const body = (event.content || '').slice(0, BODY_SCAN_CHARS);
-	const hashtags = hashtagValues(event.tags);
+	const match = findKeyword(event, compiled.terms);
+	if (!match || (recipeFormat ?? isRecipeFormat(event.content))) return { blocked: false };
+	return { blocked: true, reason: 'keyword', ...match, pubkey, eventId, naddr };
+}
 
-	const titleHit = scanField(title, compiled.terms);
-	if (titleHit) {
-		return {
-			blocked: true,
-			reason: 'keyword',
-			matchedTerm: titleHit.term,
-			field: 'title',
-			pubkey,
-			eventId,
-			naddr
-		};
+function findKeyword(
+	event: ReadsEventLike,
+	terms: CompiledTerm[]
+): Pick<ReadsModerationHit, 'matchedTerm' | 'field'> | null {
+	const fields: [NonNullable<ReadsModerationHit['field']>, string][] = [
+		['title', tagValue(event.tags, 'title')],
+		['summary', tagValue(event.tags, 'summary')],
+		...hashtagValues(event.tags).map((t): ['hashtag', string] => ['hashtag', t]),
+		['body', (event.content || '').slice(0, BODY_SCAN_CHARS)]
+	];
+	for (const [field, text] of fields) {
+		const hit = scanField(text, terms);
+		if (hit) return { matchedTerm: hit.term, field };
 	}
-
-	const summaryHit = scanField(summary, compiled.terms);
-	if (summaryHit) {
-		return {
-			blocked: true,
-			reason: 'keyword',
-			matchedTerm: summaryHit.term,
-			field: 'summary',
-			pubkey,
-			eventId,
-			naddr
-		};
-	}
-
-	for (const tag of hashtags) {
-		const tagHit = scanField(tag, compiled.terms);
-		if (tagHit) {
-			return {
-				blocked: true,
-				reason: 'keyword',
-				matchedTerm: tagHit.term,
-				field: 'hashtag',
-				pubkey,
-				eventId,
-				naddr
-			};
-		}
-	}
-
-	const bodyHit = scanField(body, compiled.terms);
-	if (bodyHit) {
-		return {
-			blocked: true,
-			reason: 'keyword',
-			matchedTerm: bodyHit.term,
-			field: 'body',
-			pubkey,
-			eventId,
-			naddr
-		};
-	}
-
-	return { blocked: false };
+	return null;
 }
 
 export function isDeniedReadsContent(
