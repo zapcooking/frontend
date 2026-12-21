@@ -881,6 +881,221 @@ describe('two tabs, accounts and weeks', () => {
   });
 });
 
+/** A load that started before the edit. Its answer comes when the test says so. */
+async function slowLoad(relay: TestRelay) {
+  const handle = relay.handle.bind(relay);
+  let answer: (() => void) | undefined;
+  vi.spyOn(relay, 'handle').mockImplementation((socket: any, message: any) => {
+    if (message[0] === 'REQ' && !answer) answer = () => handle(socket, message);
+    else handle(socket, message);
+  });
+  const loading = plannerStore.refresh();
+  await vi.waitFor(() => expect(answer).toBeDefined());
+  return async () => {
+    answer!();
+    await loading;
+  };
+}
+
+describe('a load finds another device’s version while an edit is being sent (#1212)', () => {
+  async function start() {
+    const [relay] = await signIn();
+    relay.events = [plan(T0, { mon: 'Cod' })];
+    await plannerStore.goToWeek(WEEK);
+    return relay;
+  }
+  /** The load's answer comes after the relay has the edit, and before it says so. */
+  async function foundWhileSending(edit: () => void, found: StoredEvent) {
+    const relay = await start();
+    const answerLoad = await slowLoad(relay);
+    relay.quiet = true;
+    edit();
+    const saving = plannerStore.saveNow();
+    await vi.waitFor(() => expect(relay.events).toHaveLength(2));
+    relay.quiet = false;
+    const [sent] = relay.events.splice(1, 1, found);
+    await answerLoad();
+    relay.events.push(sent);
+    for (const socket of relay.sockets) socket.reply(['OK', sent.id, true, '']);
+    await saving;
+    return relay;
+  }
+  const unsaved = () => plannerStore.hasUnsavedEdit(WEEK);
+
+  for (const [which, at] of [
+    ['newer', later],
+    ['older', () => T0 + 10]
+  ] as const) {
+    const isOlder = which === 'older';
+    for (const [what, edit, theirs, all, asks] of [
+      [
+        'another meal',
+        () => put('tue', 'Soup'),
+        { mon: 'Cod', thu: 'Pizza' },
+        { mon: 'Cod', tue: 'Soup', thu: 'Pizza' },
+        2
+      ],
+      ['a meal taken off', () => put('tue', 'Soup'), {}, { tue: 'Soup' }, 2],
+      [
+        'the same meal, and another',
+        () => put('tue', 'Soup'),
+        { mon: 'Cod', tue: 'Soup', thu: 'Pizza' },
+        { mon: 'Cod', tue: 'Soup', thu: 'Pizza' },
+        isOlder ? 2 : 1
+      ],
+      [
+        'nothing new',
+        () => put('tue', 'Soup'),
+        { mon: 'Cod' },
+        { mon: 'Cod', tue: 'Soup' },
+        isOlder ? 1 : 2
+      ]
+    ] as [string, () => void, Meals, Meals, number][]) {
+      it(`${what}, with a date ${which} than the edit’s`, async () => {
+        const relay = await foundWhileSending(edit, plan(at(), theirs));
+        expect([held(relay), shown(), unsaved()]).toEqual([all, all, false]);
+        expect(h.asks).toBe(asks);
+        expect(get(plannerStore.notices)[WEEK]).toBeUndefined();
+      });
+    }
+
+    for (const [choice, choose, kept] of [
+      ['their own', () => plannerStore.keepMine(WEEK), { mon: 'Soup', thu: 'Pizza' }],
+      ['the other', () => plannerStore.useOther(WEEK), { mon: 'Curry', thu: 'Pizza' }]
+    ] as const) {
+      it(`both changed one dinner (${which}): the cook chooses ${choice}`, async () => {
+        const relay = await foundWhileSending(
+          () => put('mon', 'Soup'),
+          plan(at(), { mon: 'Curry', thu: 'Pizza' })
+        );
+        expect(conflicts()).toHaveLength(1);
+        expect([shown(), unsaved()]).toEqual([{ mon: 'Soup' }, true]);
+        await choose();
+        expect([held(relay), shown(), unsaved()]).toEqual([kept, kept, false]);
+        expect(conflicts()).toBeUndefined();
+      });
+    }
+
+    it(`from a newer app (${which}): the edit is not called saved`, async () => {
+      const theirs = payload({ mon: 'Cod', thu: 'Pizza' }, WEEK, { schemaVersion: 2 });
+      await foundWhileSending(() => put('tue', 'Soup'), event(at(), theirs));
+      expect([why(), unsaved()]).toEqual(['newer-app', true]);
+    });
+  }
+
+  it('a newer one that cannot be unlocked: the edit is not called saved', async () => {
+    h.locked = ['Secret'];
+    await foundWhileSending(() => put('tue', 'Soup'), plan(later(), { mon: 'Secret' }));
+    expect([why(), unsaved()]).toEqual(['locked', true]);
+  });
+
+  it('an older one that cannot be unlocked: the edit is saved', async () => {
+    h.locked = ['Secret'];
+    const relay = await foundWhileSending(
+      () => put('tue', 'Soup'),
+      plan(T0 + 10, { mon: 'Secret' })
+    );
+    expect([why(), unsaved(), held(relay)]).toEqual([
+      undefined,
+      false,
+      { mon: 'Cod', tue: 'Soup' }
+    ]);
+  });
+
+  it('the signer declines the second save: the other device’s meal stays here, unsaved', async () => {
+    h.onAsk = async (ask: number) => {
+      if (ask > 1) throw new Error('denied');
+    };
+    const relay = await foundWhileSending(
+      () => put('tue', 'Soup'),
+      plan(T0 + 10, { mon: 'Cod', thu: 'Pizza' })
+    );
+    const all = { mon: 'Cod', tue: 'Soup', thu: 'Pizza' };
+    expect([why(), unsaved(), shown()]).toEqual(['refused', true, all]);
+    h.onAsk = async () => {};
+    await plannerStore.retry();
+    expect([held(relay), shown(), unsaved()]).toEqual([all, all, false]);
+  });
+
+  it('the save finds the same one itself: the signer is asked once for it', async () => {
+    const relay = await start();
+    const answerLoad = await slowLoad(relay);
+    h.onAsk = async (ask: number) => {
+      if (ask > 1) return;
+      relay.events.push(plan(T0 + 10, { mon: 'Cod', thu: 'Pizza' }));
+      await answerLoad();
+    };
+    put('tue', 'Soup');
+    await plannerStore.saveNow();
+    const all = { mon: 'Cod', tue: 'Soup', thu: 'Pizza' };
+    expect([held(relay), shown(), relay.events.length, h.asks]).toEqual([all, all, 3, 2]);
+  });
+
+  it('the save finds an even newer one: nothing in that is taken off', async () => {
+    const relay = await start();
+    const answerLoad = await slowLoad(relay);
+    h.onAsk = async (ask: number) => {
+      if (ask > 1) return;
+      relay.events.push(plan(T0 + 10, { mon: 'Cod', thu: 'Pizza' }));
+      await answerLoad();
+      relay.events.push(plan(T0 + 20, { mon: 'Cod', thu: 'Pizza', fri: 'Stew' }));
+    };
+    put('tue', 'Soup');
+    await plannerStore.saveNow();
+    const all = { mon: 'Cod', tue: 'Soup', thu: 'Pizza', fri: 'Stew' };
+    expect([held(relay), shown(), h.asks]).toEqual([all, all, 2]);
+  });
+
+  it('two loads answer, the second with an older one: the first is still combined', async () => {
+    const relay = await start();
+    const answers = [await slowLoad(relay), await slowLoad(relay)];
+    relay.quiet = true;
+    put('tue', 'Soup');
+    const saving = plannerStore.saveNow();
+    await vi.waitFor(() => expect(relay.events).toHaveLength(2));
+    relay.quiet = false;
+    const [sent] = relay.events.splice(1, 1, plan(T0 + 20, { mon: 'Cod', thu: 'Pizza' }));
+    await answers[0]();
+    relay.events.splice(1, 1, plan(T0 + 10, { mon: 'Cod' }));
+    await answers[1]();
+    relay.events.push(sent);
+    for (const socket of relay.sockets) socket.reply(['OK', sent.id, true, '']);
+    await saving;
+    expect(held(relay)).toEqual({ mon: 'Cod', tue: 'Soup', thu: 'Pizza' });
+  });
+
+  it('two loads answer, the second with the edit itself: the first is still combined', async () => {
+    const relay = await start();
+    const answers = [await slowLoad(relay), await slowLoad(relay)];
+    relay.quiet = true;
+    put('tue', 'Soup');
+    const saving = plannerStore.saveNow();
+    await vi.waitFor(() => expect(relay.events).toHaveLength(2));
+    relay.quiet = false;
+    const [sent] = relay.events.splice(1, 1, plan(T0 + 20, { mon: 'Cod', thu: 'Pizza' }));
+    await answers[0]();
+    relay.events.push(sent);
+    await answers[1]();
+    for (const socket of relay.sockets) socket.reply(['OK', sent.id, true, '']);
+    await saving;
+    expect(held(relay)).toEqual({ mon: 'Cod', tue: 'Soup', thu: 'Pizza' });
+    expect(h.asks).toBe(2);
+  });
+
+  it('the load only finds the edit itself: the signer is not asked again', async () => {
+    const relay = await start();
+    const answerLoad = await slowLoad(relay);
+    relay.quiet = true;
+    put('tue', 'Soup');
+    const saving = plannerStore.saveNow();
+    await vi.waitFor(() => expect(relay.events).toHaveLength(2));
+    await answerLoad();
+    for (const socket of relay.sockets) socket.reply(['OK', relay.events[1].id, true, '']);
+    await saving;
+    expect([unsaved(), relay.events.length, h.asks]).toEqual([false, 2, 1]);
+  });
+});
+
 describe('changes kept in this browser (#1171)', () => {
   const storage = fakeKeptStorage();
   const signedInAs = { pubkey: '' };
@@ -958,6 +1173,29 @@ describe('changes kept in this browser (#1171)', () => {
     await plannerStore.goToWeek(WEEK);
     await settled();
     expect(relay.events).toHaveLength(2);
+  });
+
+  it('closed before the changes of a version that a load found are saved: those are kept too', async () => {
+    h.onAsk = async (ask: number) => {
+      // The second save never gets past the signer.
+      if (ask > 1) await new Promise(() => {});
+    };
+    const relay = await start();
+    const answerLoad = await slowLoad(relay);
+    relay.quiet = true;
+    put('tue', 'Soup');
+    void plannerStore.saveNow();
+    await vi.waitFor(() => expect(relay.events).toHaveLength(2));
+    relay.quiet = false;
+    const [sent] = relay.events.splice(1, 1, plan(T0 + 10, { mon: 'Cod', thu: 'Pizza' }));
+    await answerLoad();
+    relay.events.push(sent);
+    for (const socket of relay.sockets) socket.reply(['OK', sent.id, true, '']);
+    await vi.waitFor(() => expect(h.asks).toBe(2));
+    h.onAsk = async () => {};
+    await comeBack();
+    await settled();
+    expect(held(relay)).toEqual({ mon: 'Cod', tue: 'Soup', thu: 'Pizza' });
   });
 
   it('keeps nothing that a relay has, and keeps what none has', async () => {
