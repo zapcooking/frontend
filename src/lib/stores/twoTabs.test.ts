@@ -53,16 +53,15 @@ vi.mock('$lib/authManager', () => ({
 
 import { userPublickey } from '$lib/nostr';
 import { fakeKeptStorage } from '../../test/fakeKeptStorage';
+import { KINDS } from '../../test/kitchenStores';
 import { TestRelay, type StoredEvent } from '../../test/testRelay';
 
 // Mocked modules are shared by every tab here, so they're all signed in, or out.
 const setPubkey = (userPublickey as unknown as { set(v: string): void }).set;
 
 const T0 = 1_760_000_000;
-const WEEK = '2026-W29';
 const alice = generateSecretKey();
 const A = getPublicKey(alice);
-const DAYS: Record<string, string> = { Milk: 'mon', Tea: 'tue', Oil: 'wed', Rum: 'thu' };
 
 /** One tab, saving one kind of thing. */
 interface Tab {
@@ -73,89 +72,10 @@ interface Tab {
   shown(): string[];
   /** Why it isn't saved, or whether it's still being saved. */
   state(): string | undefined;
+  /** The whole list or week. */
+  remove?(): Promise<unknown>;
   close(): void;
 }
-
-const pantryItem = (name: string) => ({
-  ...{ id: name, name, normalizedName: name.toLowerCase(), createdAt: 1, updatedAt: 1 }
-});
-const listItem = (name: string) => ({
-  ...{ id: name, name, quantity: '', category: 'other', checked: false, addedAt: 1 },
-  origin: 'manual'
-});
-const names = (items: { name: string }[]) => items.map((i) => i.name).sort();
-const mealNames = (days: Record<string, any> = {}) =>
-  Object.values(days)
-    .map((day) => day.slots.dinner.text)
-    .sort();
-
-const KINDS = {
-  pantry: {
-    dTag: 'pantry',
-    body: (items: string[]) => ({ schemaVersion: 1, items: items.map(pantryItem) }),
-    read: (body: any) => names(body.items),
-    async open() {
-      const { pantryStore: store } = await import('./pantryStore');
-      return {
-        store,
-        load: () => store.load(),
-        add: (name: string) => void store.addItems(name),
-        save: () => store.saveNow(),
-        shown: () => names(get(store).pantry.items),
-        why: () => get(store).notSaved ?? undefined,
-        unsaved: () => get(store).unsaved,
-        retry: async () => store.retrySave((await import('$lib/askAgain')).askAgain())
-      };
-    }
-  },
-  groceries: {
-    dTag: 'grocery-shop',
-    body: (items: string[]) => ({
-      ...{ id: 'shop', title: 'shop', items: items.map(listItem), recipeLinks: [] }
-    }),
-    read: (body: any) => names(body.items),
-    async open() {
-      const { groceryStore: store } = await import('./groceryStore');
-      return {
-        store,
-        load: () => store.load(),
-        add: (name: string) => void store.addItem('shop', name, '', 'other'),
-        save: () => store.saveNow(),
-        shown: () => names(get(store).lists.find((l) => l.id === 'shop')?.items ?? []),
-        why: () => get(store.notices).shop?.why,
-        unsaved: () => store.hasUnsavedEdit('shop'),
-        retry: async () => store.retrySave('shop', (await import('$lib/askAgain')).askAgain())
-      };
-    }
-  },
-  'the meal plan': {
-    dTag: `mealplan-${WEEK}`,
-    body: (items: string[]) => ({
-      ...{ schemaVersion: 1, week: WEEK },
-      days: Object.fromEntries(
-        items.map((text) => [DAYS[text], { slots: { dinner: { type: 'text', text } } }])
-      )
-    }),
-    read: (body: any) => mealNames(body.days),
-    async open() {
-      const { plannerStore: store } = await import('./plannerStore');
-      return {
-        store,
-        load: () => store.goToWeek(WEEK),
-        add: (text: string) =>
-          void store.setSlot(WEEK, DAYS[text] as 'mon', 'dinner', { type: 'text', text }),
-        save: () => store.saveNow(),
-        shown: () => {
-          const week = get(store).weeks[WEEK];
-          return week?.status === 'ok' ? mealNames(week.plan.days) : [];
-        },
-        why: () => get(store.notices)[WEEK]?.why,
-        unsaved: () => store.hasUnsavedEdit(WEEK),
-        retry: () => store.retrySave(WEEK)
-      };
-    }
-  }
-};
 
 const storage = fakeKeptStorage();
 const relays: TestRelay[] = [];
@@ -430,6 +350,49 @@ function twoTabs(name: keyof typeof KINDS) {
   });
 
   if (name !== 'pantry') {
+    /** As khatru does: it applies a deletion, and doesn't return it. */
+    function dropDeleted(relay: TestRelay) {
+      const handle = relay.handle.bind(relay);
+      vi.spyOn(relay, 'handle').mockImplementation(
+        (...[socket, message]: Parameters<typeof handle>) => {
+          handle(socket, message);
+          const deletion = relay.events.find((e) => e.kind === 5);
+          if (!deletion) return;
+          relay.events = relay.events.filter((e) => e.created_at > deletion.created_at);
+        }
+      );
+    }
+
+    it('deleted after a save: does not come back in a tab opened later', async () => {
+      const relay = start();
+      dropDeleted(relay);
+      const one = await newTab();
+      one.add('Tea');
+      await one.save();
+      await one.remove!();
+      expect(relay.events).toEqual([]);
+      const two = await newTab();
+      expect(two.shown()).toEqual([]);
+      two.add('Oil');
+      await two.save();
+      const now = relay.events.map(itemsOf);
+      // A list is gone for good. A week can be planned again.
+      expect(now).toEqual(name === 'groceries' ? [] : [['Oil']]);
+      expect([two.shown(), two.state()]).toEqual([now[0] ?? [], undefined]);
+    });
+
+    it('deleted in one tab: another that still shows it does not bring it back', async () => {
+      const relay = start();
+      dropDeleted(relay);
+      const [one, two] = [await newTab(), await newTab()];
+      await one.remove!();
+      two.add('Oil');
+      await two.save();
+      // The cook is asked about a list, and a week starts again.
+      expect(relay.events.map(itemsOf)).toEqual(name === 'groceries' ? [] : [['Oil']]);
+      expect(two.state()).toBe(name === 'groceries' ? 'deleted' : undefined);
+    });
+
     it('Dinner changes does not save over what another tab just saved', async () => {
       const relay = start();
       const one = await newTab();

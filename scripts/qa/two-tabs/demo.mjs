@@ -1,5 +1,6 @@
 // Browser check (#1216): two tabs of one account change the pantry, a grocery list or
-// a week at the same moment. Both changes have to reach relays.
+// a week at the same moment. Both changes have to reach relays. And a list that's deleted
+// in one tab doesn't come back from the other (#1212).
 //
 //   pnpm build && pnpm preview --port 4173 --host 127.0.0.1
 //   PLAYWRIGHT_MODULE=/path/to/playwright-core/index.mjs node scripts/qa/two-tabs/demo.mjs
@@ -127,6 +128,36 @@ for (const [name, kind] of Object.entries(kinds)) {
     await kind.add(t, 'Oil', t.other);
     await until(() => t.held.length > 2, 'the second save');
     await t.bothSaved(kind);
+  };
+}
+
+for (const [name, saved] of [
+  ['groceries: deleted in one tab, and changed in the other', false],
+  ['groceries: saved and deleted in one tab, and changed in the other', true]
+]) {
+  steps[`${name}: it stays deleted`] = async (t) => {
+    const kind = kinds.groceries;
+    await t.open(kind);
+    // Relays built on khatru apply a deletion, and don't return it.
+    t.hides = (e) =>
+      t.deletions.some(
+        (d) =>
+          d.created_at >= e.created_at &&
+          d.tags.some((x) => x[0] === 'a' && x[1].endsWith(`:${tag(e, 'd')}`))
+      );
+    if (saved) {
+      await kind.add(t, 'Tea', t.page);
+      await until(() => t.held.length > 1, 'the save');
+      await t.keeps(0);
+    }
+    await t.page.getByRole('button', { name: 'Delete list' }).first().click();
+    await t.page.getByRole('button', { name: 'Delete List', exact: true }).last().click();
+    await until(() => t.deletions.length > 0, 'the deletion');
+    await t.page.waitForURL(/grocery$/);
+    const before = t.held.length;
+    await kind.add(t, 'Oil', t.other);
+    await until(() => t.other.locator('#kitchen-save-notice').count(), 'the question');
+    same(t.held.length, before, 'saves after the deletion');
   };
 }
 

@@ -141,6 +141,76 @@ it('tells the other tabs what it saved, and answers when they ask for it', async
   expect(heard).toMatchObject([{ save: { id: mine.id } }, { save: { id: mine.id } }]);
 });
 
+describe('a deletion from another tab', () => {
+  const removal = (at: number, dTags: string[], owner = A, secret = alice): Event =>
+    finalizeEvent(
+      {
+        kind: 5,
+        created_at: at,
+        tags: dTags.map((d) => ['a', `30078:${owner}:${d}`]),
+        content: ''
+      },
+      secret
+    );
+  /** Relays compare ids when two events have the same date. A deletion goes first anyway. */
+  function removalWithHigherId(than: Event, dTags: string[]): Event {
+    for (let i = 0; ; i++) {
+      const event = removal(than.created_at, [...dTags, `other-${i}`]);
+      if (event.id > than.id) return event;
+    }
+  }
+  const deletedAt = async (dTag: string) =>
+    (await readBeforeSave(ndk, A, 30078, dTag)).read.deletedAt.get(dTag);
+
+  it('replaces the saves up to its date, for everything it names', async () => {
+    const [a, b] = [save('grocery-a'), save('grocery-b')];
+    const later = save('grocery-c');
+    for (const event of [a, b, later]) await say({ save: event });
+    await say({ save: removalWithHigherId(b, ['grocery-a', 'grocery-b', 'grocery-c']) });
+    for (const dTag of ['grocery-a', 'grocery-b']) {
+      expect([await found(dTag), await deletedAt(dTag)]).toEqual([undefined, b.created_at]);
+    }
+    expect([await found('grocery-c'), await deletedAt('grocery-c')]).toEqual([later.id, undefined]);
+    // From a tab that hadn't heard of it.
+    await say({ save: a });
+    expect(await found('grocery-a')).toBeUndefined();
+    const again = save('grocery-a');
+    await say({ save: again });
+    expect(await found('grocery-a')).toBe(again.id);
+  });
+
+  it('counts next to an older one from relays, and not over a newer one', async () => {
+    await say({ save: removal(100, ['grocery-a']) });
+    const relays = (at: number) => ({ ...NONE, deletedAt: new Map([['grocery-a', at]]) });
+    vi.mocked(readOwnRecords).mockResolvedValue(relays(50));
+    expect(await deletedAt('grocery-a')).toBe(100);
+    vi.mocked(readOwnRecords).mockResolvedValue(relays(150));
+    expect(await deletedAt('grocery-a')).toBe(150);
+  });
+
+  it('is ignored from another account, about another account’s or kind of record, or with a bad signature', async () => {
+    const real = removal(++ahead, ['grocery-a']);
+    await say({ save: removal(ahead, ['grocery-a'], A, bob) });
+    await say({ save: removal(ahead, ['grocery-a'], B) });
+    await say({ save: { ...real, created_at: ahead + 1 } });
+    const article = {
+      kind: 5,
+      created_at: ahead,
+      tags: [['a', `30023:${A}:grocery-a`]],
+      content: ''
+    };
+    await say({ save: finalizeEvent(article, alice) });
+    expect(await deletedAt('grocery-a')).toBeUndefined();
+  });
+
+  it('is told, and passed on to a tab that asks', async () => {
+    const event = removal(++ahead, ['grocery-a', 'grocery-b']);
+    tellTabs(new NDKEvent(ndk, event));
+    await say({ ask: 'grocery-b', pubkey: A });
+    expect(heard).toMatchObject([{ save: { id: event.id } }, { save: { id: event.id } }]);
+  });
+});
+
 describe('a turn', () => {
   it('asks the others, and waits half a second for what they say', async () => {
     const theirs = save('pantry');

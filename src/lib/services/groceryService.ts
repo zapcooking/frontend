@@ -27,7 +27,7 @@ import type { AskAgain } from '$lib/askAgain';
 import { getOutboxRelays, getInboxRelays } from '$lib/relayListCache';
 import { whenExtensionRestored } from '$lib/extensionRestore';
 import { readOwnRecords } from '$lib/services/ownRecords';
-import { readBeforeSave } from '$lib/services/saveTurn';
+import { readBeforeSave, tellTabs } from '$lib/services/saveTurn';
 import type { SilentRelays } from '$lib/services/silentRelays';
 import { readCurrent } from '$lib/services/relayRecheck';
 import { CLIENT_TAG_IDENTIFIER } from '$lib/consts';
@@ -820,6 +820,7 @@ export async function publishGroceryDeletion(event: NDKEvent): Promise<void> {
   } else {
     await event.publish();
   }
+  tellTabs(event);
 }
 
 // ═══════════════════════════════════════════════════════════════

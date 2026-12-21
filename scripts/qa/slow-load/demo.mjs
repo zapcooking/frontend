@@ -1,5 +1,5 @@
-// Browser check (#1212): the lists or weeks load slowly, an edit is sent meanwhile, and
-// the load then finds a version another device saved. Both changes have to be kept.
+// Browser check (#1212): the pantry, lists or weeks load slowly, an edit is sent meanwhile,
+// and the load then finds a version another device saved. Both changes have to be kept.
 //
 //   pnpm build && pnpm preview --port 4173 --host 127.0.0.1
 //   PLAYWRIGHT_MODULE=/path/to/playwright-core/index.mjs node scripts/qa/slow-load/demo.mjs
@@ -9,6 +9,7 @@ import { check, pause, runSteps, same, tag, until } from '../lib/kept.mjs';
 
 const PLANNER = '/my-kitchen/planner';
 const LISTS = '/my-kitchen/grocery';
+const PANTRY = '/my-kitchen/pantry';
 
 function slow(t) {
   const { anna } = t;
@@ -46,9 +47,19 @@ function slow(t) {
     );
   t.ready = async () => {};
   t.saveList = (names, at = start) => t.held.push(event('grocery-shop', t.list(names), at));
+  t.pantry = (names) => ({
+    ...{ schemaVersion: 1, createdAt: 1, updatedAt: 1 },
+    items: names.map((name) => ({
+      ...{ id: name, name, normalizedName: name.toLowerCase(), createdAt: 1, updatedAt: 1 }
+    }))
+  });
+  t.savePantry = (names) => t.held.push(event('pantry', t.pantry(names), start));
+  t.pantryItems = () => body('pantry').items.map((i) => i.name);
 
   /** While true, a load's requests wait. The ones a save makes ask for one record, and don't. */
   t.holdLoads = false;
+  /** While true, every request for the pantry waits. A load's look the same as a save's. */
+  t.holdPantry = false;
   const loads = [];
   const sockets = new Set();
   t.oks = [];
@@ -90,7 +101,10 @@ function slow(t) {
         if (id.kind === 30078 && t.writes === 'quiet') t.oks.push(ok);
         else ok();
       } else if (type === 'REQ') {
-        if (t.holdLoads && isLoad(filters)) loads.push((held) => answer(send, id, filters, held));
+        const wait =
+          (t.holdLoads && isLoad(filters)) ||
+          (t.holdPantry && filters.some((f) => `${f['#d']}` === 'pantry'));
+        if (wait) loads.push((held) => answer(send, id, filters, held));
         else answer(send, id, filters, t.held);
       }
     });
@@ -116,6 +130,14 @@ function slow(t) {
     await begin();
     await until(() => loads.length > 0, 'the slow load');
   };
+  t.slowPantry = async () => {
+    t.holdPantry = true;
+    await t.pull();
+    await until(() => loads.length > 0, 'the slow load');
+    // Every relay is asked.
+    await pause(300);
+    t.holdPantry = false;
+  };
   /**
    * Runs `edit` and waits until a relay has it. Another device's version then gets there,
    * dated before or after it; the load answers with that; and the relay says the edit is saved.
@@ -137,6 +159,32 @@ function slow(t) {
     await pause(600);
     t.writes = 'ok';
     t.oks.splice(0).forEach((ok) => ok());
+  };
+  /**
+   * The same, with a version dated before the edit, but the load only answers once the edit
+   * is saved ('saved'), or no relay ever says it has the edit ('unconfirmed').
+   */
+  t.foundLate = async (d, edit, theirs, when) => {
+    const base = newest(d);
+    const before = t.held.length;
+    if (when === 'unconfirmed') t.writes = 'quiet';
+    await edit();
+    await until(() => t.held.length > before, 'the edit being sent');
+    const mine = newest(d);
+    const other = event(tag(base, 'd'), theirs, base.created_at + 1);
+    check(other.created_at < mine.created_at, 'the dates');
+    if (when === 'saved') await t.kitchenSaved();
+    const without = t.held.filter((e) => e.id !== mine.id);
+    t.held.push(other);
+    loads.splice(0).forEach((load) => load([...without, other]));
+    t.holdLoads = false;
+    if (when === 'saved') return;
+    await t.notice().waitFor();
+    t.oks.length = 0;
+    t.writes = 'ok';
+    const again = t.notice().getByRole('button', { name: 'Try again' });
+    // It may try again by itself first.
+    await again.click({ timeout: 3000 }).catch(() => {});
   };
   t.kitchenSaved = async () => {
     await t.keeps(0);
@@ -169,6 +217,7 @@ function slow(t) {
   };
 }
 
+const LATE = ['saved', 'unconfirmed'];
 const list = async (t, shot, which) => {
   t.saveList(['Milk']);
   await t.visit(t.anna, LISTS);
@@ -176,7 +225,7 @@ const list = async (t, shot, which) => {
   await t.slowLoad(t.pull);
   await t.page.getByText('Shop', { exact: true }).filter({ visible: true }).first().click();
   await t.sees('Milk');
-  await t.foundWhileSending(
+  await t[LATE.includes(which) ? 'foundLate' : 'foundWhileSending'](
     'grocery-shop',
     async () => {
       await t.page.getByPlaceholder('Add an item...').fill('Tea');
@@ -185,7 +234,7 @@ const list = async (t, shot, which) => {
     t.list(['Milk', 'Eggs']),
     which
   );
-  await until(() => `${t.items()}` === 'Milk,Eggs,Tea', 'both items on relays');
+  await until(() => `${t.items().sort()}` === 'Eggs,Milk,Tea', 'both items on relays');
   await t.sees('Eggs');
   await t.sees('Tea');
   await t.kitchenSaved();
@@ -198,7 +247,7 @@ const week = async (t, shot, which) => {
   await t.visit(t.anna, PLANNER);
   await t.week();
   await t.slowLoad(t.pull);
-  await t.foundWhileSending(
+  await t[LATE.includes(which) ? 'foundLate' : 'foundWhileSending'](
     'mealplan-',
     () => t.meal('Tuesday', 'Soup'),
     t.weekWith({ thu: 'Pizza' }),
@@ -236,6 +285,37 @@ for (const which of ['older', 'newer']) {
     await until(() => JSON.stringify(t.dinners()) === JSON.stringify(all), 'the choice on relays');
     await t.kitchenSaved();
   };
+}
+const pantry = async (t, shot, when) => {
+  t.savePantry(['Milk']);
+  await t.visit(t.anna, PANTRY);
+  await t.sees('Milk');
+  await t.slowPantry();
+  await t.foundLate(
+    'pantry',
+    async () => {
+      await t.page.getByPlaceholder(/^Add ingredient/).fill('Tea');
+      await t.page.getByPlaceholder(/^Add ingredient/).press('Enter');
+    },
+    t.pantry(['Milk', 'Eggs']),
+    when
+  );
+  await until(() => `${t.pantryItems().sort()}` === 'Eggs,Milk,Tea', 'both items on relays');
+  await t.sees('Eggs');
+  await t.sees('Tea');
+  await t.kitchenSaved();
+  await shot(`pantry ${when}`);
+  await t.visit(t.anna, PANTRY);
+  for (const name of ['Milk', 'Eggs', 'Tea']) await t.sees(name);
+};
+const WHEN = {
+  saved: 'found once the edit is saved',
+  unconfirmed: 'no relay says it has the edit'
+};
+for (const when of LATE) {
+  steps[`groceries, ${WHEN[when]}: both items are kept`] = (t, shot) => list(t, shot, when);
+  steps[`meal plan, ${WHEN[when]}: both dinners are kept`] = (t, shot) => week(t, shot, when);
+  steps[`pantry, ${WHEN[when]}: both items are kept`] = (t, shot) => pantry(t, shot, when);
 }
 steps['groceries: closed before it was sent, back while the lists load slowly'] = async (t) => {
   t.saveList(['Milk']);

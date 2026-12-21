@@ -889,7 +889,9 @@ async function slowLoad(relay: TestRelay) {
   const handle = relay.handle.bind(relay);
   let answer: (() => void) | undefined;
   vi.spyOn(relay, 'handle').mockImplementation((socket: any, message: any) => {
-    if (message[0] === 'REQ' && !answer) answer = () => handle(socket, message);
+    // Not NDK's own requests for the account's settings.
+    const isLoad = message[0] === 'REQ' && message[2].kinds?.includes(30078);
+    if (isLoad && !answer) answer = () => handle(socket, message);
     else handle(socket, message);
   });
   const loading = plannerStore.refresh();
@@ -985,6 +987,50 @@ describe('a load finds another device’s version while an edit is being sent (#
       expect([why(), unsaved()]).toEqual(['newer-app', true]);
     });
   }
+
+  /** The load's answer comes once the edit is saved, with what the relay had before that. */
+  async function foundOnceSaved(edit: () => void, found: StoredEvent) {
+    const relay = await start();
+    const answerLoad = await slowLoad(relay);
+    edit();
+    await plannerStore.saveNow();
+    expect(unsaved()).toBe(false);
+    const now = relay.events;
+    relay.events = [found];
+    await answerLoad();
+    relay.events = now;
+    return relay;
+  }
+
+  for (const [choice, choose, kept] of [
+    ['their own', () => plannerStore.keepMine(WEEK), { mon: 'Soup', thu: 'Pizza' }],
+    ['the other', () => plannerStore.useOther(WEEK), { mon: 'Curry', thu: 'Pizza' }]
+  ] as const) {
+    it(`found once the edit is saved, and both changed one dinner: the cook chooses ${choice}`, async () => {
+      const relay = await foundOnceSaved(
+        () => put('mon', 'Soup'),
+        plan(T0 + 10, { mon: 'Curry', thu: 'Pizza' })
+      );
+      expect(conflicts()).toHaveLength(1);
+      expect([held(relay), shown(), unsaved()]).toEqual([{ mon: 'Soup' }, { mon: 'Soup' }, true]);
+      await choose();
+      expect([held(relay), shown(), unsaved()]).toEqual([kept, kept, false]);
+      expect(conflicts()).toBeUndefined();
+    });
+  }
+
+  it('found once the edit is saved, from a newer app: the week can’t be changed here', async () => {
+    const theirs = payload({ mon: 'Cod', thu: 'Pizza' }, WEEK, { schemaVersion: 2 });
+    await foundOnceSaved(() => put('tue', 'Soup'), event(T0 + 10, theirs));
+    expect(why()).toBe('newer-app');
+  });
+
+  it('found once the edit is saved, and it cannot be unlocked: nothing changes', async () => {
+    h.locked = ['Secret'];
+    const relay = await foundOnceSaved(() => put('tue', 'Soup'), plan(T0 + 10, { mon: 'Secret' }));
+    const mine = { mon: 'Cod', tue: 'Soup' };
+    expect([why(), unsaved(), held(relay), shown()]).toEqual([undefined, false, mine, mine]);
+  });
 
   it('a newer one that cannot be unlocked: the edit is not called saved', async () => {
     h.locked = ['Secret'];
