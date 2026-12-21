@@ -9,6 +9,12 @@ const h = vi.hoisted(() => ({
     clear: vi.fn(),
     saveStatus: null as any
   },
+  grocery: {
+    unsent: vi.fn(),
+    saveEverything: vi.fn(),
+    clear: vi.fn(),
+    saveStatus: null as any
+  },
   account: null as any
 }));
 vi.mock('$app/environment', () => ({ browser: true }));
@@ -18,9 +24,10 @@ vi.mock('$lib/nostr', async () => {
 });
 vi.mock('$lib/publishQueue', () => ({ publishQueue: h.publishQueue }));
 vi.mock('$lib/stores/plannerStore', () => ({ plannerStore: h.planner }));
-import { okToSignOut, plannerLeft, signOutWarning } from './signOutWarning';
+vi.mock('$lib/stores/groceryStore', () => ({ groceryStore: h.grocery }));
+import { kitchenLeft, okToSignOut, signOutWarning } from './signOutWarning';
 
-const { publishQueue, planner } = h;
+const { publishQueue, planner, grocery } = h;
 const NOTHING = { unsaved: false, unopened: 0 };
 const UNSAVED = { unsaved: true, unopened: 0 };
 const IDLE = { saving: [] as string[], failed: [] as string[], saved: null };
@@ -46,10 +53,12 @@ function slowSave() {
 beforeEach(() => {
   vi.spyOn(console, 'warn').mockImplementation(() => {});
   publishQueue.countUnsent.mockReset().mockResolvedValue(0);
-  planner.unsent.mockReset().mockResolvedValue(NOTHING);
-  planner.saveEverything.mockReset().mockResolvedValue(undefined);
-  planner.clear.mockReset();
-  planner.saveStatus = writable(IDLE);
+  for (const store of [planner, grocery]) {
+    store.unsent.mockReset().mockResolvedValue(NOTHING);
+    store.saveEverything.mockReset().mockResolvedValue(undefined);
+    store.clear.mockReset();
+    store.saveStatus = writable(IDLE);
+  }
   h.account.set('anna');
   signOutWarning.set(null);
 });
@@ -153,6 +162,7 @@ describe('unsaved meal changes', () => {
       }
       get(signOutWarning)!.answer(true);
       expect(planner.clear.mock.calls).toEqual([[true]]);
+      expect(grocery.clear).toHaveBeenLastCalledWith(true);
       await vi.waitFor(() => expect(asked.result).toBe(true));
     }
   });
@@ -197,6 +207,52 @@ describe('unsaved meal changes', () => {
   });
 });
 
+describe('unsaved grocery changes', () => {
+  beforeEach(() => void grocery.unsent.mockResolvedValue(UNSAVED));
+  const names = () => get(signOutWarning)?.unsaved;
+
+  it('are asked about alone, or together with meal changes, once', async () => {
+    const asked = signOut();
+    await reaches('ask');
+    expect(names()).toEqual(['grocery']);
+    get(signOutWarning)!.answer(false);
+    await vi.waitFor(() => expect(asked.result).toBe(false));
+    planner.unsent.mockResolvedValue(UNSAVED);
+    signOut();
+    await reaches('ask');
+    expect(names()).toEqual(['planner', 'grocery']);
+  });
+
+  it('one of the two could not be saved: names only that one, and signs nobody out', async () => {
+    planner.unsent.mockResolvedValue(UNSAVED);
+    // One of them failing doesn't stop the other.
+    planner.saveEverything.mockRejectedValue(new Error('broken'));
+    grocery.saveEverything.mockImplementation(async () => {
+      grocery.unsent.mockResolvedValue(NOTHING);
+    });
+    const asked = signOut();
+    await reaches('ask');
+    get(signOutWarning)!.save();
+    await reaches('failed');
+    expect(names()).toEqual(['planner']);
+    expect(asked.result).toBeUndefined();
+  });
+
+  it('one finishes by itself: the question stands, and names only the other', async () => {
+    planner.unsent.mockResolvedValue(UNSAVED);
+    for (const store of [planner, grocery]) store.saveStatus.set({ ...IDLE, saving: ['x'] });
+    signOut();
+    await reaches('ask');
+    planner.unsent.mockResolvedValue(NOTHING);
+    planner.saveStatus.set(IDLE);
+    await vi.waitFor(() => expect(names()).toEqual(['grocery']));
+    expect(step()).toBe('ask');
+    grocery.unsent.mockResolvedValue(NOTHING);
+    grocery.saveStatus.set(IDLE);
+    await reaches('saved');
+  });
+});
+
 it("only a copy that can't be opened: asks", async () => {
   planner.unsent.mockResolvedValue({ unsaved: false, unopened: 1 });
   signOut();
@@ -205,6 +261,6 @@ it("only a copy that can't be opened: asks", async () => {
 
 it('another account than the one shown: this page has nothing of its own to add', async () => {
   planner.unsent.mockResolvedValue(UNSAVED);
-  expect(await plannerLeft('anna')).toEqual(UNSAVED);
-  expect(await plannerLeft('bea')).toEqual(NOTHING);
+  expect(await kitchenLeft('anna')).toEqual({ unsaved: ['planner'], unopened: 0 });
+  expect(await kitchenLeft('bea')).toEqual({ unsaved: [], unopened: 0 });
 });

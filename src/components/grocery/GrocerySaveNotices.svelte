@@ -3,6 +3,7 @@
   import { goto } from '$app/navigation';
   import XIcon from 'phosphor-svelte/lib/X';
   import StickyNotices from '../StickyNotices.svelte';
+  import { NOTICE_ID, watchNotice } from '../saveNotice';
   import { askAgain } from '$lib/askAgain';
   import { keptText, NOT_SAVED, SIGNING_AGAIN } from '$lib/grocery/saveCopy';
   import { groceryStore, grocerySaving } from '$lib/stores/groceryStore';
@@ -29,7 +30,13 @@
         <p class="text-sm" style="color: var(--color-text-primary)">{SIGNING_AGAIN}</p>
       </div>
     {:else if notice.why}
-      <div role="alert" class="{BOX} flex-wrap bg-red-500/10 border-red-500/30">
+      <div
+        id={NOTICE_ID}
+        tabindex="-1"
+        role="alert"
+        use:watchNotice
+        class="{BOX} flex-wrap bg-red-500/10 border-red-500/30"
+      >
         <p class="text-sm flex-1 min-w-[12rem]" style="color: var(--color-text-primary)">
           {NOT_SAVED[notice.why]}
         </p>

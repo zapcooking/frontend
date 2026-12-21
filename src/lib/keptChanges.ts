@@ -3,8 +3,8 @@
  * page doesn't lose them.
  *
  * Each copy is encrypted with a key of its account's own, which the browser makes
- * and won't export. So looking through the browser's storage shows no plan, and
- * another account here is never shown one. The signer is never asked.
+ * and won't export. So looking through the browser's storage shows none of it, and
+ * another account here is never shown it. The signer is never asked.
  *
  * Every tab keeps its own copies, and holds a lock while it's open. A copy is only
  * picked up by another tab once that lock is free.
@@ -18,7 +18,7 @@
  */
 import { browser } from '$app/environment';
 
-export type KeptKind = 'planner';
+export type KeptKind = 'planner' | 'grocery';
 
 const DB_NAME = 'zapcooking-kept-changes';
 const KEYS = 'keys';

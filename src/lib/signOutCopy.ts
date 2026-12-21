@@ -1,10 +1,10 @@
 /** The words for the question asked before signing out deletes what isn't sent. */
+import type { KitchenKind } from './kitchenSaveStatus';
 import { signOutCopy as postsCopy } from './unsentItems';
 
-/** What's unsaved, in the order it's named. */
-export type Unsaved = 'planner';
-
-const NAMES: Record<Unsaved, string> = { planner: 'meal plan' };
+const NAMES: Record<KitchenKind, string> = { planner: 'meal plan', grocery: 'grocery lists' };
+/** "meal plan and grocery lists", in the order given. */
+const named = (unsaved: readonly KitchenKind[]) => unsaved.map((what) => NAMES[what]).join(' and ');
 
 export type SignOutStep =
   /** Only posts, votes or pack deletions are unsent. */
@@ -23,7 +23,7 @@ export interface SignOutState {
   step: SignOutStep;
   /** How many posts, votes and pack deletions are unsent. */
   posts: number;
-  unsaved: readonly Unsaved[];
+  unsaved: readonly KitchenKind[];
   /** Some kept copies can't be opened, whatever else is left. */
   unopened: boolean;
 }
@@ -33,7 +33,7 @@ export const SAVED = 'Your changes are saved.';
 
 export function signOutText({ step, posts, unsaved }: SignOutState): string {
   const items = `You have ${posts} unsent ${posts === 1 ? 'item' : 'items'}`;
-  const names = unsaved.map((what) => NAMES[what]).join(' and ');
+  const names = named(unsaved);
   switch (step) {
     case 'posts':
       return postsCopy(posts);
@@ -59,11 +59,11 @@ export function signOutText({ step, posts, unsaved }: SignOutState): string {
 }
 
 /** Added to the "Forget this login" confirmation. Nothing unsent: nothing added. */
-export function forgetText(left: { unsaved: boolean; unopened: number }): string[] {
+export function forgetText(left: { unsaved: readonly KitchenKind[]; unopened: number }): string[] {
   const lines: string[] = [];
-  if (left.unsaved) {
+  if (left.unsaved.length) {
     lines.push(
-      `Some changes to your ${NAMES.planner} aren't saved yet. Forgetting this login deletes them from this device. To save them, cancel and sign in first.`
+      `Some changes to your ${named(left.unsaved)} aren't saved yet. Forgetting this login deletes them from this device. To save them, cancel and sign in first.`
     );
   }
   if (left.unopened) {

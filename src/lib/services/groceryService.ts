@@ -691,6 +691,14 @@ export async function signGroceryList(
   return event;
 }
 
+/** A save of this list was sent from here, maybe on an earlier visit. */
+export function noteOwnSave(listId: string, version: ListVersion): void {
+  sawVersion(listId, version.at);
+  ownSaves.set(listId, version);
+}
+/** What it held isn't on screen any more, so a delete has to treat it as anyone's. */
+export const forgetOwnSave = (listId: string): void => void ownSaves.delete(listId);
+
 /** Publishes a save from `signGroceryList`. Throws when no relay takes it. */
 export async function publishGroceryList(
   listId: string,
@@ -699,9 +707,7 @@ export async function publishGroceryList(
 ): Promise<void> {
   const writeRelays = await getOutboxRelays(pubkey);
   checkAccount(event, pubkey);
-  const date = event.created_at ?? 0;
-  sawVersion(listId, date);
-  ownSaves.set(listId, { at: date, id: event.id });
+  noteOwnSave(listId, { at: event.created_at ?? 0, id: event.id });
   if (writeRelays.length > 0) {
     await event.publish(NDKRelaySet.fromRelayUrls(writeRelays, get(ndk)));
   } else {

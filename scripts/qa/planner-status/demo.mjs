@@ -140,7 +140,7 @@ async function open(size) {
       { polling: 20 }
     );
   t.read = () => page.evaluate(() => window.__read);
-  t.notice = () => page.locator('#planner-save-notice');
+  t.notice = () => page.locator('#kitchen-save-notice');
   t.texts = () =>
     t.held.map((e) =>
       Object.values(JSON.parse(nip44.decrypt(e.content, key)).days).map(

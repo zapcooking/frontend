@@ -47,7 +47,7 @@
   import KeyBackupGate from '../KeyBackupGate.svelte';
   import { nip19 } from 'nostr-tools';
   import { forgetText } from '$lib/signOutCopy';
-  import { plannerLeft } from '$lib/signOutWarning';
+  import { kitchenLeft } from '$lib/signOutWarning';
 
   /**
    * The sign-in card and its method sheets (nsec, bunker, QR pairing,
@@ -214,7 +214,7 @@
     }
   }
 
-  const unsentLines = async () => forgetText(await plannerLeft(vaultRecord?.pubkey));
+  const unsentLines = async () => forgetText(await kitchenLeft(vaultRecord?.pubkey));
 
   async function askForgetLogin() {
     forgetWarning = await unsentLines();

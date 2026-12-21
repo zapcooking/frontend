@@ -8,7 +8,7 @@
 //
 // The app is served at zap.cooking, because passkeys only work there. Throwaway accounts, a
 // pretend passkey device (Chromium only), and every relay and API faked, so nothing is published.
-import { damageKept } from './damageKept.mjs';
+import { damageKept } from '../lib/damageKept.mjs';
 
 const playwright = await import(process.env.PLAYWRIGHT_MODULE || 'playwright');
 const BASE = process.env.QA_URL || 'http://127.0.0.1:4173';

@@ -1,23 +1,45 @@
 <script lang="ts">
   /**
-   * Says that a meal plan change is saving, saved, or not saved, wherever the cook
-   * has scrolled to in My Kitchen. Until a relay has it, closing the site loses it.
+   * Says that a meal plan or grocery change is saving, saved, or not saved, wherever
+   * the cook is in My Kitchen. Other devices don't have it until a relay does.
    */
   import { tick } from 'svelte';
   import { goto } from '$app/navigation';
   import { page } from '$app/stores';
-  import { statusLine, VIEW } from '$lib/mealplan/saveCopy';
+  import {
+    nextBatch,
+    NO_BATCH,
+    statusLine,
+    VIEW,
+    type OnPage,
+    type StatusLine
+  } from '$lib/kitchenSaveStatus';
+  import { groceryStore } from '$lib/stores/groceryStore';
   import { plannerCurrentWeekId, plannerStore } from '$lib/stores/plannerStore';
-  import { NOTICE_ID, noticeOnScreen } from './noticeOnScreen';
+  import { NOTICE_ID, noticeOnScreen } from './saveNotice';
 
   const PLANNER = '/my-kitchen/planner';
-  const { saveStatus } = plannerStore;
-  $: onPlanner = $page.url.pathname.replace(/\/$/, '') === PLANNER;
-  $: line = statusLine($saveStatus, onPlanner ? $plannerCurrentWeekId : null, $noticeOnScreen);
+  const GROCERY = '/my-kitchen/grocery';
+  const { saveStatus: planner } = plannerStore;
+  const { saveStatus: grocery } = groceryStore;
 
-  async function view(weekId: string) {
-    void plannerStore.goToWeek(weekId);
-    if (!onPlanner) await goto(PLANNER);
+  function onPage(path: string, listId: string | undefined, weekId: string): OnPage {
+    if (path === PLANNER) return { kind: 'planner', id: weekId };
+    if (path === GROCERY) return { kind: 'grocery', id: null };
+    return path.startsWith(`${GROCERY}/`) && listId ? { kind: 'grocery', id: listId } : null;
+  }
+  $: path = $page.url.pathname.replace(/\/$/, '');
+  $: here = onPage(path, $page.params.id, $plannerCurrentWeekId);
+
+  let batch = NO_BATCH;
+  $: all = { planner: $planner, grocery: $grocery };
+  $: batch = nextBatch(batch, all);
+  $: line = statusLine(all, batch, here, $noticeOnScreen);
+
+  async function view({ kind, id }: NonNullable<StatusLine['view']>) {
+    if (kind === 'planner') void plannerStore.goToWeek(id);
+    const target = kind === 'planner' ? PLANNER : `${GROCERY}/${id}`;
+    if (path !== target) await goto(target);
     await tick();
     const notice = document.getElementById(NOTICE_ID);
     notice?.scrollIntoView({ block: 'nearest' });
@@ -29,8 +51,8 @@
 <p class="sr-only" role="status">{line ? line.text : ''}</p>
 
 {#if line?.view}
-  {@const weekId = line.view}
-  <button type="button" class="status failed" on:click={() => view(weekId)}>
+  {@const target = line.view}
+  <button type="button" class="status failed" on:click={() => view(target)}>
     {line.text} <span class="view">{VIEW}</span>
   </button>
 {:else if line}

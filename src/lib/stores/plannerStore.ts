@@ -31,7 +31,6 @@
 import { writable, derived, get } from 'svelte/store';
 import { browser } from '$app/environment';
 import { askAgain, type AskAgain } from '$lib/askAgain';
-import { whenAuthManagerCreated, type AuthManager } from '$lib/authManager';
 import { createKeptTab, readKept, type Copy, type KeptTab } from '$lib/keptChanges';
 import { ndk, userPublickey } from '$lib/nostr';
 import { NDKEvent, type NostrEvent } from '@nostr-dev-kit/ndk';
@@ -63,6 +62,15 @@ import type { NotSaved, WeekNotice } from '$lib/mealplan/saveCopy';
 import { isNewerVersion, NO_VERSION, type ListVersion } from '$lib/grocery/deleteStopped';
 import { createLeaveWarning } from './leaveWarning';
 import { createSaveTracker } from './saveTracker';
+import {
+  createPutBack,
+  createResends,
+  createSaveStatus,
+  isSignedIn,
+  SIGNED_KEPT_MS,
+  watchPage,
+  whenSessionRestored
+} from './unsentChanges';
 
 export type PlannerWeekState =
   | { status: 'ok'; plan: MealPlan; readOnly: boolean }
@@ -83,25 +91,7 @@ export interface PlannerStoreState {
   lastSaved: number | null;
 }
 
-/** Weeks with changes no relay has confirmed, oldest first, for the status shown while scrolling. */
-export interface PlannerSaveStatus {
-  /** Waiting to save, or saving. */
-  saving: string[];
-  /** The last save failed, or the cook has to choose. Sending again by itself doesn't change this. */
-  failed: string[];
-  /** Set for a moment once a relay has confirmed every change: the week saved last. */
-  saved: string | null;
-}
-
 const SAVE_DEBOUNCE_MS = 2000;
-/** How long "Saved" shows. */
-const SAVED_MS = 2000;
-/** Waits before sending again when no relay answered or took a save. */
-const RESEND_MS = [5000, 15000, 30000, 60000, 120000];
-/** After this, Retry signs the week again: a relay may not want one that old. */
-const SIGNED_KEPT_MS = 600_000;
-/** The planner doesn't wait longer than this for the browser's storage before it loads. */
-const PUT_BACK_MS = 3000;
 const NONE_SENT: KeptWeek['sent'] = [];
 
 /** A save that's signed, and what it holds. */
@@ -148,16 +138,14 @@ function createPlannerStore() {
   const choices = new Map<string, NewerPlan>();
   /** Date of the last deletion, made here or somewhere else, that's been taken in. */
   const deletions = new Map<string, number>();
-  /** The next of RESEND_MS, and how many have been used. */
-  const resends = new Map<string, { timer?: ReturnType<typeof setTimeout>; tries: number }>();
   /** The cook tapped Retry: passed to the next check. */
   const taps = new Map<string, AskAgain>();
   const notices = writable<Record<string, WeekNotice>>({});
   const silentRelays = createSilentRelays();
-  const saveStatus = writable<PlannerSaveStatus>({ saving: [], failed: [], saved: null });
+  const saveStatus = createSaveStatus();
+  const resends = createResends((weekId) => performSave(weekId));
   /** The cook asked to save these again, so they're saving until that's done. */
   const retrying = new Set<string>();
-  let savedTimer: ReturnType<typeof setTimeout> | undefined;
 
   /** This account's unsaved weeks, as kept in this browser by this tab. */
   let kept: KeptTab<KeptWeek> | null = null;
@@ -165,8 +153,6 @@ function createPlannerStore() {
   const lastKept = new Map<string, unknown[]>();
   /** More kept changes to a week that still has unsaved ones here. Each waits its turn. */
   const keptWaiting = new Map<string, Copy<KeptWeek>[]>();
-  let puttingBack: Promise<void> | null = null;
-  let stopWaitingForSignIn: (() => void) | null = null;
   /**
    * Changes of another open tab, being saved from here because the cook is signing
    * out. They stay that tab's: its copy is only deleted once a relay has them, and
@@ -182,6 +168,7 @@ function createPlannerStore() {
       parseKeptWeek,
       () => void deletedElsewhere()
     ));
+  const puttingBack = createPutBack(keptHere, putBack);
 
   const unsavedWeeks = () => Object.keys(get({ subscribe }).weeks).filter(tracker.isDirty);
   // The save may finish while the browser is asking, but it can't be counted on:
@@ -248,17 +235,7 @@ function createPlannerStore() {
       const notice = get(notices)[weekId];
       return !!notice && !notice.signingAgain && !retrying.has(weekId);
     };
-    const failed = unsaved.filter(hasFailed);
-    const saving = unsaved.filter((weekId) => !failed.includes(weekId));
-    if (unsaved.length || justSaved) clearTimeout(savedTimer);
-    const now = get(saveStatus);
-    const saved = unsaved.length ? null : (justSaved ?? now.saved);
-    const same =
-      now.saved === saved && `${now.saving}` === `${saving}` && `${now.failed}` === `${failed}`;
-    if (!same) saveStatus.set({ saving, failed, saved });
-    if (saved && justSaved) {
-      savedTimer = setTimeout(() => saveStatus.update((s) => ({ ...s, saved: null })), SAVED_MS);
-    }
+    saveStatus.show(unsaved, hasFailed, justSaved);
   }
 
   const planOf = (weekId: string): MealPlan | undefined => {
@@ -282,35 +259,22 @@ function createPlannerStore() {
   }
   function notSaved(weekId: string, why: NotSaved): false {
     setNotice(weekId, { why });
-    if (why === 'unconfirmed') sendLater(weekId);
+    if (why === 'unconfirmed') resends.later(weekId);
     return false;
-  }
-
-  /** Relays can be connected and still too slow, so don't count on a reconnect. */
-  function sendLater(weekId: string): void {
-    const tries = resends.get(weekId)?.tries ?? 0;
-    clearTimeout(resends.get(weekId)?.timer);
-    if (tries >= RESEND_MS.length) return;
-    const timer = setTimeout(() => void performSave(weekId), RESEND_MS[tries]);
-    resends.set(weekId, { timer, tries: tries + 1 });
-  }
-  function stopResending(weekId: string): void {
-    clearTimeout(resends.get(weekId)?.timer);
-    resends.delete(weekId);
   }
 
   /** The connection is back. Only for saves that were waiting on relays: never ask a signer again here. */
   function sendUnconfirmed(): void {
     for (const weekId of unsavedWeeks()) {
       if (get(notices)[weekId]?.why !== 'unconfirmed') continue;
-      stopResending(weekId);
+      resends.stop(weekId);
       void performSave(weekId);
     }
   }
 
   function scheduleSave(weekId: string): void {
     tracker.edited(weekId);
-    stopResending(weekId);
+    resends.stop(weekId);
     unsavedChanged();
     startTimer(weekId);
   }
@@ -348,56 +312,6 @@ function createPlannerStore() {
     })();
     pendingSaves.set(weekId, run);
     return tracker.track(weekId, run);
-  }
-
-  /** The page may still be getting its session back. `$userPublickey` is there before that. */
-  async function whenRestored(): Promise<AuthManager> {
-    const auth = await whenAuthManagerCreated();
-    await auth.whenRestored();
-    return auth;
-  }
-  /** Not so for a locked passkey session, though `$userPublickey` is set. */
-  function isSignedIn(auth: AuthManager): boolean {
-    const { isAuthenticated, publicKey } = auth.getState();
-    return isAuthenticated && publicKey === get(userPublickey);
-  }
-
-  /**
-   * Put back what closed tabs kept for this account, once it's signed in. Resolves
-   * when that's on screen, so it's there before anything loads. Sending comes after.
-   */
-  function putBackKept(): Promise<void> {
-    if (!browser || !get(userPublickey)) return Promise.resolve();
-    if (puttingBack) return puttingBack;
-    const startedIn = generation;
-    const pickUp = () =>
-      keptHere().pickUp((copies) => {
-        if (startedIn === generation) copies.forEach(putBack);
-      });
-    const failed = (error: unknown) =>
-      console.warn('[PlannerStore] Could not read kept changes:', error);
-    const pickedUp = keptHere()
-      .anyElsewhere()
-      .then(async (any) => {
-        // Nothing to put back, so nothing to wait for.
-        if (!any) return;
-        const auth = await whenRestored();
-        if (startedIn !== generation) return;
-        if (isSignedIn(auth)) return pickUp();
-        // Locked, or its signer isn't back: nothing is opened or shown until it is.
-        const stop = auth.subscribe(() => {
-          if (startedIn !== generation || !isSignedIn(auth)) return;
-          stopWaitingForSignIn?.();
-          pickUp().catch(failed);
-        });
-        stopWaitingForSignIn = () => {
-          stop();
-          stopWaitingForSignIn = null;
-        };
-      })
-      .catch(failed);
-    const longEnough = new Promise<void>((resolve) => setTimeout(resolve, PUT_BACK_MS));
-    return (puttingBack = Promise.race([pickedUp, longEnough]));
   }
 
   function putBack(copy: Copy<KeptWeek>): void {
@@ -472,7 +386,7 @@ function createPlannerStore() {
     putOnScreen(weekId, left.mine);
     if (left.mineChanged) return unsavedChanged();
     tracker.mark(weekId)();
-    stopResending(weekId);
+    resends.stop(weekId);
     setNotice(weekId, null);
   }
 
@@ -580,7 +494,7 @@ function createPlannerStore() {
   }
   /** The cook is back at this tab or window, maybe from signing out in another. */
   const lookAgain = () => {
-    if (document.visibilityState !== 'hidden' && unsavedWeeks().length) void deletedElsewhere();
+    if (unsavedWeeks().length) void deletedElsewhere();
   };
 
   /** Save what's been edited so far. Publishes nothing when there's no unsaved edit. */
@@ -589,7 +503,7 @@ function createPlannerStore() {
     clearTimeout(saveTimers.get(weekId));
     saveTimers.delete(weekId);
     if (!tracker.isDirty(weekId)) return;
-    clearTimeout(resends.get(weekId)?.timer);
+    resends.pause(weekId);
     const startedIn = generation;
     // Weeks are cleared when the account changes, so these belong to this one.
     const pubkey = get(userPublickey);
@@ -674,7 +588,7 @@ function createPlannerStore() {
       tracker.sawVersion(weekId, version.at);
       break;
     }
-    stopResending(weekId);
+    resends.stop(weekId);
     setNotice(weekId, null);
     update((s) => ({ ...s, lastSaved: Date.now() }));
   }
@@ -700,23 +614,24 @@ function createPlannerStore() {
     await Promise.all([...weeks].map(performSave));
   }
 
-  /** Switching tab, locking the phone or closing the page. A failed save isn't retried here. */
-  const saveWhenHidden = () => {
-    if (document.visibilityState === 'hidden') void flushPendingSaves();
-    else lookAgain();
-  };
-  const saveOnPageHide = () => {
-    kept?.leave();
-    void flushPendingSaves();
-  };
-  /** Back, to a page the browser had put aside. */
-  const keepAgain = ({ persisted }: PageTransitionEvent) => {
-    if (!persisted) return;
-    kept?.back();
-    // Another tab may have picked them up meanwhile.
-    lastKept.clear();
-    keepUnsaved();
-  };
+  let stopWatching: (() => void) | null = null;
+  const watch = () =>
+    watchPage({
+      // A failed save isn't tried again here.
+      hidden: () => void flushPendingSaves(),
+      closing() {
+        kept?.leave();
+        void flushPendingSaves();
+      },
+      broughtBack() {
+        kept?.back();
+        // Another tab may have picked them up meanwhile.
+        lastKept.clear();
+        keepUnsaved();
+      },
+      looking: lookAgain,
+      online: sendUnconfirmed
+    });
 
   function clearAllTimers(): void {
     for (const timer of saveTimers.values()) {
@@ -728,7 +643,7 @@ function createPlannerStore() {
   /** Fetch the given weeks in one multi-#d call, skipping loaded ones. */
   async function loadWeeks(weekIds: string[], force = false, tap?: WeekTap): Promise<void> {
     const loadedIn = generation;
-    await putBackKept();
+    await puttingBack.start();
     if (loadedIn !== generation) return;
     const state = get({ subscribe });
     const targets = weekIds
@@ -877,24 +792,22 @@ function createPlannerStore() {
     // What's kept stays for this account. Signing out deletes it (sessionCleanup).
     void kept?.end(deleting);
     kept = null;
-    stopWaitingForSignIn?.();
     borrowed.clear();
-    puttingBack = null;
+    puttingBack.clear();
     lastKept.clear();
     keptWaiting.clear();
     clearAllTimers();
     pendingSaves.clear();
     saveAgain.clear();
     retrying.clear();
-    clearTimeout(savedTimer);
     tracker.clear();
-    for (const { timer } of resends.values()) clearTimeout(timer);
-    for (const map of [shown, bases, held, sent, signed, choices, deletions, resends, taps]) {
+    resends.clear();
+    for (const map of [shown, bases, held, sent, signed, choices, deletions, taps]) {
       map.clear();
     }
     silentRelays.clear();
     notices.set({});
-    saveStatus.set({ saving: [], failed: [], saved: null });
+    saveStatus.clear();
     leaveWarning.stop();
     set({
       weeks: {},
@@ -923,16 +836,12 @@ function createPlannerStore() {
         if (!pubkey || (previous && pubkey !== previous)) this.clear();
         previous = pubkey;
       });
-      if (typeof document === 'undefined') return;
-      document.addEventListener('visibilitychange', saveWhenHidden);
-      window.addEventListener('pagehide', saveOnPageHide);
-      window.addEventListener('pageshow', keepAgain);
-      window.addEventListener('focus', lookAgain);
-      window.addEventListener('online', sendUnconfirmed);
+      stopWatching?.();
+      stopWatching = watch();
     },
 
     /** My Kitchen opened: put back what an earlier visit couldn't send, and send it. */
-    putBackKept,
+    putBackKept: puttingBack.start,
 
     /**
      * Before signing out: whether any change isn't saved, kept from an earlier visit or
@@ -956,8 +865,8 @@ function createPlannerStore() {
       // Another tab's changes may have been made since: those weren't deleted.
       await deletedElsewhere();
       const startedIn = generation;
-      await putBackKept();
-      const auth = await whenRestored();
+      await puttingBack.start();
+      const auth = await whenSessionRestored();
       if (startedIn !== generation) return;
       if (isSignedIn(auth)) {
         const found = await readKept(get(userPublickey), 'planner', parseKeptWeek).catch(
@@ -1135,7 +1044,7 @@ function createPlannerStore() {
     /** Retry, on a week whose changes weren't saved. */
     async retrySave(weekId: string): Promise<void> {
       taps.set(weekId, askAgain());
-      stopResending(weekId);
+      resends.stop(weekId);
       retrying.add(weekId);
       unsavedChanged();
       await performSave(weekId);
@@ -1210,7 +1119,7 @@ function createPlannerStore() {
         deletions.set(weekId, at);
         shown.set(weekId, { at, id: '' });
         for (const map of [bases, sent, signed, choices, held]) map.delete(weekId);
-        stopResending(weekId);
+        resends.stop(weekId);
         setNotice(weekId, null);
         editsGone();
         putOnScreen(weekId, createEmptyMealPlan(weekId));
@@ -1278,14 +1187,9 @@ function createPlannerStore() {
 
     destroy(): void {
       clearAllTimers();
-      clearTimeout(savedTimer);
       leaveWarning.stop();
-      if (typeof document !== 'undefined') {
-        document.removeEventListener('visibilitychange', saveWhenHidden);
-        window.removeEventListener('pagehide', saveOnPageHide);
-        window.removeEventListener('pageshow', keepAgain);
-        window.removeEventListener('online', sendUnconfirmed);
-      }
+      stopWatching?.();
+      stopWatching = null;
       if (pubkeyUnsubscribe) {
         pubkeyUnsubscribe();
         pubkeyUnsubscribe = null;
