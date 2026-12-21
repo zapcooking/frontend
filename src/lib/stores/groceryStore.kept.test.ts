@@ -228,8 +228,10 @@ beforeEach(() => {
 });
 afterEach(async () => {
   vi.useRealTimers();
-  groceryStore.destroy();
-  for (const store of [groceryStore, ...opened.splice(0)]) store.clear();
+  for (const store of [groceryStore, ...opened.splice(0)]) {
+    store.destroy();
+    store.clear();
+  }
   setPubkey('');
   await written();
   for (const relay of client?.pool.relays.values() ?? []) relay.disconnect();

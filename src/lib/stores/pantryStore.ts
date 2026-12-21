@@ -44,7 +44,13 @@ import {
   type ListVersion as Version
 } from '$lib/grocery/deleteStopped';
 import { createKeptTab, readKept, type Copy, type KeptTab } from '$lib/keptChanges';
-import { baseFor, combinePantries, onlyChangesSince, sentSave } from '$lib/pantry/combine';
+import {
+  baseFor,
+  combinePantries,
+  samePantry,
+  onlyChangesSince,
+  sentSave
+} from '$lib/pantry/combine';
 import { PANTRY, parseKeptPantry, type KeptPantry, type SentPantry } from '$lib/pantry/keptPantry';
 import { normalizeIngredientName, parseQuantityInput } from '$lib/pantry/normalization';
 import {
@@ -390,6 +396,19 @@ function createPantryStore() {
     return true;
   }
 
+  /**
+   * Add the changes of a version that a save from here just replaced on relays. Only an
+   * edit if that makes a difference, so the signer isn't asked for nothing.
+   */
+  function takeIn(id: string, replaced: Pantry): void {
+    const mine = get({ subscribe }).pantry;
+    const combined = combinePantries(baseFor({ id, pantry: replaced }, base, sent), mine, replaced);
+    if (samePantry(combined.pantry, mine)) return;
+    for (const item of combined.kept) stayed.add(item.id);
+    edits += 1;
+    update((s) => ({ ...s, pantry: combined.pantry }));
+  }
+
   function cancelSaveTimer(): void {
     if (saveTimer) clearTimeout(saveTimer);
     saveTimer = null;
@@ -509,11 +528,19 @@ function createPantryStore() {
       // Set by a load, which TypeScript can't see from here.
       const other = foundMeanwhile as Newest | null;
       foundMeanwhile = null;
-      if (other && 'event' in other && other.event.id !== event.id) {
-        // What was sent is without that one's changes, so both still have to be saved.
-        newest = other;
-        signed = null;
-        continue;
+      // One that's no newer than what this was built on is already in it.
+      const missed =
+        other && 'event' in other && isNewer(versionOf(other.event), version) ? other : null;
+      const isOlder = !!missed && isNewer(versionOf(event), versionOf(missed.event));
+      if (missed && missed.event.id !== event.id) {
+        if (!isOlder || missed.status !== 'ok' || missed.readOnly) {
+          // It goes first, or stops this: the changes here have to go on top of it.
+          newest = missed;
+          signed = null;
+          continue;
+        }
+        // Relays keep what was just sent, without that one's changes: those go on top.
+        takeIn(missed.event.id, missed.pantry);
       }
       savedEdits = edit;
       version = versionOf(event);

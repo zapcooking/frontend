@@ -24,6 +24,15 @@ const sameStaple = (a: PantryItem, b: PantryItem) => !!a.isStaple === !!b.isStap
 const sameItem = (a: PantryItem, b: PantryItem) =>
   sameName(a, b) && sameAmount(a, b) && sameStaple(a, b);
 
+/** The same items, in any order. */
+export const samePantry = (a: Pantry, b: Pantry) => {
+  const there = new Map(b.items.map((i) => [i.id, i]));
+  return (
+    a.items.length === b.items.length &&
+    a.items.every((i) => there.has(i.id) && sameItem(i, there.get(i.id)!))
+  );
+};
+
 function withAmount(item: PantryItem, from: PantryItem): PantryItem {
   const next = { ...item, quantity: from.quantity, unit: from.unit };
   if (next.quantity === undefined) delete next.quantity;

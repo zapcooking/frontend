@@ -903,7 +903,11 @@ describe('changes kept in this browser (#1171)', () => {
   /** Tabs a test opened. One left open would take, and send, what the next tests keep. */
   const opened: (typeof plannerStore)[] = [];
   afterEach(async () => {
-    for (const store of [plannerStore, ...opened.splice(0)]) store.clear();
+    plannerStore.clear();
+    for (const store of opened.splice(0)) {
+      store.destroy();
+      store.clear();
+    }
     await written();
     vi.unstubAllGlobals();
   });

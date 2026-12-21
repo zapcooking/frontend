@@ -220,8 +220,10 @@ beforeEach(() => {
 });
 afterEach(async () => {
   vi.useRealTimers();
-  pantryStore.destroy();
-  for (const store of [pantryStore, ...opened.splice(0)]) store.clear();
+  for (const store of [pantryStore, ...opened.splice(0)]) {
+    store.destroy();
+    store.clear();
+  }
   setPubkey('');
   await written();
   for (const relay of client?.pool.relays.values() ?? []) relay.disconnect();
@@ -512,36 +514,115 @@ describe('only the pantry', () => {
     expect(shown()).toEqual(['Milk', 'Rice', 'Eggs', 'Tea']);
   });
 
-  for (const [which, at, all] of [
-    ['newer', later, ['Milk', 'Rice', 'Eggs', 'Tea']],
-    ['older', () => T0 + 10, ['Milk', 'Rice', 'Tea', 'Eggs']]
-  ] as const) {
-    it(`a load that finds one while the edit is being sent, with a date ${which} than the edit’s`, async () => {
-      const relay = await start();
-      // The load starts before the edit, and its answer comes while the edit is being sent.
-      const handle = relay.handle.bind(relay);
-      let answerLoad: (() => void) | undefined;
-      vi.spyOn(relay, 'handle').mockImplementation((socket: any, message: any) => {
-        if (message[0] === 'REQ' && !answerLoad) answerLoad = () => handle(socket, message);
-        else handle(socket, message);
-      });
-      const loading = pantryStore.load();
-      await vi.waitFor(() => expect(answerLoad).toBeDefined());
-      relay.quiet = true;
-      add('Tea');
-      const saving = pantryStore.saveNow();
-      await vi.waitFor(() => expect(relay.events).toHaveLength(2));
-      relay.quiet = false;
-      const [edit] = relay.events.splice(1, 1, saved(at(), ['Milk', 'Rice', 'Eggs']));
-      answerLoad!();
+  /** A load that started before the edit. Its answer comes when the test says so. */
+  async function slowLoad(relay: TestRelay) {
+    const handle = relay.handle.bind(relay);
+    let answer: (() => void) | undefined;
+    vi.spyOn(relay, 'handle').mockImplementation((socket: any, message: any) => {
+      if (message[0] === 'REQ' && !answer) answer = () => handle(socket, message);
+      else handle(socket, message);
+    });
+    const loading = pantryStore.load();
+    await vi.waitFor(() => expect(answer).toBeDefined());
+    return async () => {
+      answer!();
       await loading;
-      relay.events.push(edit);
-      for (const socket of relay.sockets) socket.reply(['OK', edit.id, true, '']);
-      await saving;
+    };
+  }
+
+  it('a load and the save both find the same newer one: the signer is asked once for it', async () => {
+    const relay = await start();
+    const answerLoad = await slowLoad(relay);
+    h.onAsk = async (ask: number) => {
+      if (ask > 1) return;
+      relay.events.push(saved(T0 + 10, ['Milk', 'Rice', 'Eggs']));
+      await answerLoad();
+    };
+    add('Tea');
+    await pantryStore.saveNow();
+    const all = ['Milk', 'Rice', 'Eggs', 'Tea'];
+    expect([held(relay), shown(), relay.events.length]).toEqual([all, all, 3]);
+    // For the edit, and again with Eggs.
+    expect(h.asks).toBe(2);
+    await gone();
+  });
+
+  it('a load finds one, and the save an even newer one: nothing in that is taken off', async () => {
+    const relay = await start();
+    const answerLoad = await slowLoad(relay);
+    h.onAsk = async (ask: number) => {
+      if (ask > 1) return;
+      relay.events.push(saved(T0 + 10, ['Milk', 'Rice', 'Eggs']));
+      await answerLoad();
+      relay.events.push(saved(T0 + 20, ['Milk', 'Rice', 'Eggs', 'Oil']));
+    };
+    add('Tea');
+    await pantryStore.saveNow();
+    const all = ['Milk', 'Rice', 'Eggs', 'Oil', 'Tea'];
+    expect([held(relay), shown(), h.asks]).toEqual([all, all, 2]);
+  });
+
+  /** The load's answer comes while the edit is being sent. */
+  async function foundWhileSending(edit: () => void, found: StoredEvent, items?: string[]) {
+    const relay = await start(items);
+    const answerLoad = await slowLoad(relay);
+    relay.quiet = true;
+    edit();
+    const saving = pantryStore.saveNow();
+    await vi.waitFor(() => expect(relay.events).toHaveLength(2));
+    relay.quiet = false;
+    const [sent] = relay.events.splice(1, 1, found);
+    await answerLoad();
+    relay.events.push(sent);
+    for (const socket of relay.sockets) socket.reply(['OK', sent.id, true, '']);
+    await saving;
+    return relay;
+  }
+
+  for (const [which, at] of [
+    ['newer', later],
+    ['older', () => T0 + 10]
+  ] as const) {
+    const found = (items: string[]) => saved(at(), items);
+    const when = `while the edit is being sent, with a date ${which} than the edit’s`;
+
+    it(`a load that finds one ${when}`, async () => {
+      const relay = await foundWhileSending(() => add('Tea'), found(['Milk', 'Rice', 'Eggs']));
+      const all = ['Milk', 'Rice', 'Eggs', 'Tea'];
       expect([held(relay), shown(), unsaved()]).toEqual([all, all, false]);
+      expect(h.asks).toBe(2);
       await gone();
     });
+
+    // Nothing here is missing from the other one, but relays may keep this one.
+    for (const [same, edit, theirs, all] of [
+      ['item', () => add('Tea'), ['Milk', 'Rice', 'Tea', 'Eggs'], ['Milk', 'Rice', 'Tea', 'Eggs']],
+      ['removal', () => pantryStore.removeItem('Rice'), ['Milk', 'Eggs'], ['Milk', 'Eggs']],
+      [
+        'staple mark',
+        () => pantryStore.toggleStaple('Milk'),
+        ['Milk ✓', 'Rice', 'Eggs'],
+        ['Milk ✓', 'Rice', 'Eggs']
+      ]
+    ] as const) {
+      it(`a load that finds one with the same ${same} ${when}`, async () => {
+        const relay = await foundWhileSending(edit, found([...theirs]));
+        expect([held(relay), shown(), unsaved()]).toEqual([all, all, false]);
+        expect(h.asks).toBe(which === 'older' ? 2 : 1);
+        await gone();
+      });
+    }
   }
+
+  it('a load that finds one without any other change: the signer is not asked again', async () => {
+    const relay = await foundWhileSending(() => add('Tea'), saved(T0 + 10, ['Milk', 'Rice']));
+    expect([held(relay), shown(), h.asks]).toEqual([
+      ['Milk', 'Rice', 'Tea'],
+      ['Milk', 'Rice', 'Tea'],
+      1
+    ]);
+    await gone();
+  });
 
   it('changed again within a second of a save that failed: dated after that one', async () => {
     const relay = await start();
