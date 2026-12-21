@@ -18,8 +18,13 @@
   import { kitchenProfileFlag } from '$lib/stores/kitchenProfile';
   import { keepersFlag } from '$lib/stores/keepers';
   import { kitchenEditorOf, kitchenPagesFlag } from '$lib/stores/kitchenPages';
+  import { browser } from '$app/environment';
   import { userPublickey } from '$lib/nostr';
+  import { plannerStore } from '$lib/stores/plannerStore';
   import StorefrontIcon from 'phosphor-svelte/lib/Storefront';
+
+  // Changes an earlier visit couldn't send are put back and sent from any section.
+  $: if (browser && $userPublickey) void plannerStore.putBackKept();
 
   const baseSections = [
     {

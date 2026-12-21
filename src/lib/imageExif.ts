@@ -11,9 +11,10 @@
 import { copyPicture, isMoving, photoType } from './photoPieces';
 
 export class PhotoNotCleanError extends Error {
-  constructor() {
+  /** `sent` is for a photo that's looked at and not published. */
+  constructor(done: 'uploaded' | 'sent' = 'uploaded') {
     super(
-      "We couldn't remove location data from this photo, so it wasn't uploaded. Try another photo, or a screenshot of this one."
+      `We couldn't remove location data from this photo, so it wasn't ${done}. Try another photo, or a screenshot of this one.`
     );
   }
 }
@@ -142,8 +143,11 @@ function nameFor(name: string, type: string): string {
 /**
  * A copy of the photo with nothing in it but the picture. Throws
  * `PhotoNotCleanError`, with a message for the person, if it can't make one.
+ *
+ * Redrawing can make a photo bigger. One that would grow past `maxBytes` is
+ * copied instead, which never makes it noticeably bigger.
  */
-export async function stripImageExif(file: File): Promise<File> {
+export async function stripImageExif(file: File, maxBytes = Infinity): Promise<File> {
   if (cleanPhotos.has(file)) return file;
 
   const bytes = await file.arrayBuffer().then(
@@ -157,12 +161,25 @@ export async function stripImageExif(file: File): Promise<File> {
     const clean = copyPicture(bytes);
     return clean && new Blob([clean], { type: type! });
   };
-  const blob = isMoving(bytes) ? copy() : (await redraw(file, type)) || copy();
+  const redrawn = isMoving(bytes) ? null : await redraw(file, type);
+  const blob = redrawn && redrawn.size <= maxBytes ? redrawn : copy() || redrawn;
   if (!blob) throw new PhotoNotCleanError();
 
   const clean = new File([blob], nameFor(file.name, blob.type), { type: blob.type });
   cleanPhotos.add(clean);
   return clean;
+}
+
+/**
+ * `stripImageExif` for a photo that's sent to be looked at, not published. The
+ * message says so if it's refused.
+ */
+export async function cleanPhotoToSend(file: File, maxBytes: number): Promise<File> {
+  try {
+    return await stripImageExif(file, maxBytes);
+  } catch (error) {
+    throw error instanceof PhotoNotCleanError ? new PhotoNotCleanError('sent') : error;
+  }
 }
 
 /**

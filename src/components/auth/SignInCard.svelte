@@ -46,6 +46,8 @@
   } from '$lib/passkeySync';
   import KeyBackupGate from '../KeyBackupGate.svelte';
   import { nip19 } from 'nostr-tools';
+  import { forgetText } from '$lib/signOutCopy';
+  import { plannerLeft } from '$lib/signOutWarning';
 
   /**
    * The sign-in card and its method sheets (nsec, bunker, QR pairing,
@@ -135,6 +137,9 @@
   let forgetBackupOk = false;
   let forgetBusy = false;
   let forgetError = '';
+  // What it would delete that isn't sent yet. Only the lines: the vault is locked.
+  let forgetWarning: string[] = [];
+  let forgetting = false;
   // Unlock card is also gated on platform support: a leftover record on an
   // unsupported origin (e.g. an old preview build's localStorage) must not
   // offer an unlock that can no longer bind to the real rp id.
@@ -209,7 +214,10 @@
     }
   }
 
-  function askForgetLogin() {
+  const unsentLines = async () => forgetText(await plannerLeft(vaultRecord?.pubkey));
+
+  async function askForgetLogin() {
+    forgetWarning = await unsentLines();
     forgetHasServerCopy = !!authManager?.savedLoginHasServerCopy();
     forgetKeyHex = forgetHasServerCopy ? null : (authManager?.getSavedLoginPlaintextKey() ?? null);
     forgetBackupOk = false;
@@ -239,13 +247,25 @@
     }
   }
 
-  function forgetLogin() {
-    if (!authManager) return;
+  async function forgetLogin() {
+    if (!authManager || forgetting) return;
+    forgetting = true;
+    forgetError = '';
     try {
-      authManager.forgetSavedLogin({ backupSaved: forgetBackupOk });
+      // Something may have been left unsent since the question was asked.
+      const now = await unsentLines();
+      if (now.some((line) => !forgetWarning.includes(line))) {
+        forgetWarning = now;
+        // So a second tap meant for the first doesn't delete it unread.
+        await new Promise((resolve) => setTimeout(resolve, 600));
+        return;
+      }
+      await authManager.forgetSavedLogin({ backupSaved: forgetBackupOk });
     } catch (error: any) {
       forgetError = error?.message || 'Could not forget this login.';
       return;
+    } finally {
+      forgetting = false;
     }
     vaultRecord = null;
     cancelForget();
@@ -891,7 +911,7 @@
       <button
         type="button"
         on:click={unlockVaultPasskey}
-        disabled={vaultUnlockBusy || authState.isLoading}
+        disabled={vaultUnlockBusy || authState.isLoading || forgetting}
         aria-label={vaultName ? `Continue as ${vaultName}` : 'Continue with your passkey'}
         class="signin-cta-primary signin-cta-continue"
       >
@@ -966,6 +986,9 @@
               </button>
             {/if}
           {/if}
+          {#each forgetWarning as line}
+            <p class="signin-forget-unsent">{line}</p>
+          {/each}
           {#if forgetError}
             <p class="signin-forget-error">{forgetError}</p>
           {/if}
@@ -974,11 +997,13 @@
               type="button"
               class="signin-link signin-link-danger"
               on:click={forgetLogin}
-              disabled={forgetBusy || (!forgetHasServerCopy && !forgetBackupOk)}
+              disabled={forgetBusy || forgetting || (!forgetHasServerCopy && !forgetBackupOk)}
             >
               Forget
             </button>
-            <button type="button" class="signin-link" on:click={cancelForget}>Cancel</button>
+            <button type="button" class="signin-link" on:click={cancelForget} disabled={forgetting}>
+              Cancel
+            </button>
           </div>
         </div>
       {/if}
@@ -1341,6 +1366,9 @@
   .signin-forget-gate {
     margin: 0.5rem 0;
     text-align: left;
+  }
+  .signin-forget-unsent {
+    margin-top: 0.5rem;
   }
   .signin-forget-error {
     color: var(--color-danger);

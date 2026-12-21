@@ -22,6 +22,10 @@ vi.mock('$lib/sessionCleanup', () => ({
   onAccountDataReset: vi.fn(() => () => {})
 }));
 
+/** Unsent changes kept in this browser: see keptChanges.test.ts. */
+const deleteKept = vi.hoisted(() => vi.fn(async (_pubkey: string) => {}));
+vi.mock('$lib/keptChanges', () => ({ deleteKept }));
+
 vi.mock('@nostr-dev-kit/ndk', async () => {
   const { getPublicKey } = await import('nostr-tools');
   const toBytes = (hex: string) =>
@@ -849,11 +853,11 @@ describe('no dead ends on the chip', () => {
     // The backup flow gets the key without a prompt (its plaintext fallback).
     expect(am.getSavedLoginPlaintextKey()).toBe(fixture.nsecHex);
 
-    expect(() => am.forgetSavedLogin()).toThrow(/Save your backup key/);
+    await expect(am.forgetSavedLogin()).rejects.toThrow(/Save your backup key/);
     expect(vaultInStore()).toBeDefined();
     expect(store.get(PK_KEY)).toBe(fixture.nsecHex);
 
-    am.forgetSavedLogin({ backupSaved: true }); // Download or verified Copy done
+    await am.forgetSavedLogin({ backupSaved: true }); // Download or verified Copy done
 
     expect(vaultInStore()).toBeUndefined();
     expect(store.get(PK_KEY)).toBeUndefined();
@@ -871,7 +875,7 @@ describe('no dead ends on the chip', () => {
     await flush();
     expect(am.savedLoginHasServerCopy()).toBe(false);
     expect(am.getSavedLoginPlaintextKey()).toBeNull();
-    expect(() => am.forgetSavedLogin()).toThrow(/Save your backup key/);
+    await expect(am.forgetSavedLogin()).rejects.toThrow(/Save your backup key/);
 
     credentials.get.mockResolvedValue(fakeAssertion(SAVED_PRF()));
     await expect(am.revealSavedLoginKey()).resolves.toBe(fixture.nsecHex);
@@ -879,7 +883,7 @@ describe('no dead ends on the chip', () => {
     expect(am.getState().isAuthenticated).toBe(false); // memory only, no session
     expect(store.get(PK_KEY)).toBeUndefined(); // nothing persisted
 
-    am.forgetSavedLogin({ backupSaved: true });
+    await am.forgetSavedLogin({ backupSaved: true });
     expect(vaultInStore()).toBeUndefined();
   });
 
@@ -893,10 +897,43 @@ describe('no dead ends on the chip', () => {
     await flush();
     expect(am.savedLoginHasServerCopy()).toBe(true);
 
-    am.forgetSavedLogin();
+    await am.forgetSavedLogin();
 
     expect(credentials.get).not.toHaveBeenCalled();
     expect(vaultInStore()).toBeUndefined();
+  });
+
+  it('Forget deletes that account’s unsent changes first, after the backup key check', async () => {
+    seedVault();
+    store.set(PUB_KEY, fixture.pubkeyHex);
+    const am = new AuthManager(ndk);
+    await flush();
+    deleteKept.mockReset();
+    await expect(am.forgetSavedLogin()).rejects.toThrow(/Save your backup key/);
+    expect(deleteKept).not.toHaveBeenCalled();
+
+    // Once before the login goes, and once after, when no other tab can keep any more.
+    const loginThere: boolean[] = [];
+    deleteKept.mockImplementation(async (pubkey: string) => {
+      expect(pubkey).toBe(fixture.pubkeyHex);
+      loginThere.push(!!vaultInStore() && !!store.get(PUB_KEY));
+    });
+    await am.forgetSavedLogin({ backupSaved: true });
+    expect(loginThere).toEqual([true, false]);
+  });
+
+  it('Forget keeps the login when unsent changes can’t be deleted', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    seedVault();
+    store.set(PUB_KEY, fixture.pubkeyHex);
+    const am = new AuthManager(ndk);
+    await flush();
+    deleteKept.mockReset().mockRejectedValueOnce(new Error('disk'));
+    await expect(am.forgetSavedLogin({ backupSaved: true })).rejects.toThrow(
+      'Could not forget this login.'
+    );
+    expect(vaultInStore()).toBeDefined();
+    expect(store.get(PUB_KEY)).toBe(fixture.pubkeyHex);
   });
 
   it('Forget is refused while signed in', async () => {
@@ -904,7 +941,7 @@ describe('no dead ends on the chip', () => {
     const am = new AuthManager(ndk);
     credentials.get.mockResolvedValue(fakeAssertion(SAVED_PRF()));
     await am.unlockVault();
-    expect(() => am.forgetSavedLogin({ backupSaved: true })).toThrow(/Sign out first/);
+    await expect(am.forgetSavedLogin({ backupSaved: true })).rejects.toThrow(/Sign out first/);
     expect(vaultInStore()).toBeDefined();
   });
 });
