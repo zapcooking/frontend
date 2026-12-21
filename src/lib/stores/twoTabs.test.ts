@@ -73,6 +73,8 @@ interface Tab {
   shown(): string[];
   /** Why it isn't saved, or whether it's still being saved. */
   state(): string | undefined;
+  /** The whole list or week. */
+  remove?(): Promise<unknown>;
   close(): void;
 }
 
@@ -124,7 +126,8 @@ const KINDS = {
         shown: () => names(get(store).lists.find((l) => l.id === 'shop')?.items ?? []),
         why: () => get(store.notices).shop?.why,
         unsaved: () => store.hasUnsavedEdit('shop'),
-        retry: async () => store.retrySave('shop', (await import('$lib/askAgain')).askAgain())
+        retry: async () => store.retrySave('shop', (await import('$lib/askAgain')).askAgain()),
+        remove: () => store.deleteLists(['shop'])
       };
     }
   },
@@ -151,7 +154,8 @@ const KINDS = {
         },
         why: () => get(store.notices)[WEEK]?.why,
         unsaved: () => store.hasUnsavedEdit(WEEK),
-        retry: () => store.retrySave(WEEK)
+        retry: () => store.retrySave(WEEK),
+        remove: () => store.deleteWeek(WEEK)
       };
     }
   }
@@ -430,6 +434,49 @@ function twoTabs(name: keyof typeof KINDS) {
   });
 
   if (name !== 'pantry') {
+    /** As khatru does: it applies a deletion, and doesn't return it. */
+    function dropDeleted(relay: TestRelay) {
+      const handle = relay.handle.bind(relay);
+      vi.spyOn(relay, 'handle').mockImplementation(
+        (...[socket, message]: Parameters<typeof handle>) => {
+          handle(socket, message);
+          const deletion = relay.events.find((e) => e.kind === 5);
+          if (!deletion) return;
+          relay.events = relay.events.filter((e) => e.created_at > deletion.created_at);
+        }
+      );
+    }
+
+    it('deleted after a save: does not come back in a tab opened later', async () => {
+      const relay = start();
+      dropDeleted(relay);
+      const one = await newTab();
+      one.add('Tea');
+      await one.save();
+      await one.remove!();
+      expect(relay.events).toEqual([]);
+      const two = await newTab();
+      expect(two.shown()).toEqual([]);
+      two.add('Oil');
+      await two.save();
+      const now = relay.events.map(itemsOf);
+      // A list is gone for good. A week can be planned again.
+      expect(now).toEqual(name === 'groceries' ? [] : [['Oil']]);
+      expect([two.shown(), two.state()]).toEqual([now[0] ?? [], undefined]);
+    });
+
+    it('deleted in one tab: another that still shows it does not bring it back', async () => {
+      const relay = start();
+      dropDeleted(relay);
+      const [one, two] = [await newTab(), await newTab()];
+      await one.remove!();
+      two.add('Oil');
+      await two.save();
+      // The cook is asked about a list, and a week starts again.
+      expect(relay.events.map(itemsOf)).toEqual(name === 'groceries' ? [] : [['Oil']]);
+      expect(two.state()).toBe(name === 'groceries' ? 'deleted' : undefined);
+    });
+
     it('Dinner changes does not save over what another tab just saved', async () => {
       const relay = start();
       const one = await newTab();

@@ -31,7 +31,7 @@ import type { AskAgain } from '$lib/askAgain';
 import { whenExtensionRestored } from '$lib/extensionRestore';
 import { getOutboxRelays } from '$lib/relayListCache';
 import { readOwnRecords } from '$lib/services/ownRecords';
-import { readBeforeSave } from '$lib/services/saveTurn';
+import { readBeforeSave, tellTabs } from '$lib/services/saveTurn';
 import { readCurrent } from '$lib/services/relayRecheck';
 import type { SilentRelays } from '$lib/services/silentRelays';
 import { CLIENT_TAG_IDENTIFIER } from '$lib/consts';
@@ -369,6 +369,7 @@ export async function deleteMealPlan(
   event.created_at = at;
   await event.sign();
   await publish(event, pubkey);
+  tellTabs(event);
 }
 
 export { createEmptyMealPlan } from '$lib/mealplan/schema';
