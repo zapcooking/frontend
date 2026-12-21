@@ -521,6 +521,26 @@ describe('only the pantry', () => {
     });
   }
 
+  it('changed again within a second of a save that failed: dated after that one', async () => {
+    const relay = await start();
+    vi.useFakeTimers({ toFake: ['Date'] });
+    const tried: StoredEvent[] = [];
+    const handle = relay.handle.bind(relay);
+    vi.spyOn(relay, 'handle').mockImplementation((socket: any, message: any) => {
+      if (message[0] === 'EVENT') tried.push(message[1]);
+      handle(socket, message);
+    });
+    relay.refuses = true;
+    add('Tea');
+    await pantryStore.saveNow();
+    relay.refuses = false;
+    add('Oil');
+    await pantryStore.saveNow();
+    // Relays that did take the first one would otherwise pick between them by id.
+    expect(tried).toHaveLength(2);
+    expect(tried[1].created_at).toBe(tried[0].created_at + 1);
+  });
+
   it('a declined signer is not asked again by opening another page', async () => {
     await start();
     h.onAsk = async () => Promise.reject(new Error('declined'));

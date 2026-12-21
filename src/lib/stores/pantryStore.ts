@@ -972,8 +972,6 @@ function createPantryStore() {
       signed = null;
       retrying = false;
       resends.stop(PANTRY);
-      // Another tab's changes are still that tab's.
-      borrowed = null;
       update((s) => ({
         ...s,
         pantry: newer,
