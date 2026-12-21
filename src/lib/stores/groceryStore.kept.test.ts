@@ -838,7 +838,9 @@ describe('a load finds another device’s version while an edit is being sent (#
     const handle = relay.handle.bind(relay);
     let answer: (() => void) | undefined;
     vi.spyOn(relay, 'handle').mockImplementation((socket: any, message: any) => {
-      if (message[0] === 'REQ' && !answer) answer = () => handle(socket, message);
+      // Not NDK's own requests for the account's settings.
+      const isLoad = message[0] === 'REQ' && message[2].kinds?.includes(30078);
+      if (isLoad && !answer) answer = () => handle(socket, message);
       else handle(socket, message);
     });
     const loading = groceryStore.load();
