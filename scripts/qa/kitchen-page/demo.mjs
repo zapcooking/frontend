@@ -1107,10 +1107,13 @@ await visit('Your blog, not signed', { before: refusing }, async (page) => {
   check('says when the request wasn’t signed', true);
 });
 
+const SAID_OFF = 'Saved. Your page is off.';
+const OFF_NOT_YET = `${SAID_OFF} Some people may still see it for about a minute.`;
 // Without a zap.cooking name nobody can open the page, so it isn't called on.
-for (const [what, nameKnown, saved] of [
-  ['no name', true, 'Saved. People can open your page once you have a zap.cooking name.'],
-  ['name not looked up', false, 'Saved.']
+for (const [what, nameKnown, off, saved] of [
+  ['no name', true, SAID_OFF, 'Saved. People can open your page once you have a zap.cooking name.'],
+  // It may have a name, so people may have been able to open it.
+  ['name not looked up', false, OFF_NOT_YET, 'Saved.']
 ])
   await visit(`My page, ${what}`, { before: signedInAs(unlucky) }, async (page) => {
     await page.route('**/editor', (r) =>
@@ -1123,7 +1126,7 @@ for (const [what, nameKnown, saved] of [
     // The switch is on from the steps above.
     await onSwitch.click();
     await saveButton(page).click();
-    await says('Saved. Your page is off.');
+    await says(off);
     await onSwitch.click();
     await saveButton(page).click();
     await says(saved);
@@ -1133,6 +1136,57 @@ for (const [what, nameKnown, saved] of [
     await part.getByText('A code, in the homepage’s <head> section').waitFor();
     check(`${what}: saving doesn’t say the page is on`, true);
   });
+
+// Turned off: "may still see it" only if people could open the page before that save.
+await visit('My page, turned off', { before: signedInAs(maker) }, async (page) => {
+  let date = now + 1000;
+  const elsewhere = (settings) => {
+    const { tags, content } = maker.settings(settings);
+    date += 100;
+    return net.seedEverywhere(
+      finalizeEvent({ kind: 30078, tags, content, created_at: date }, maker.sk)
+    );
+  };
+  const onSwitch = page.getByRole('switch', { name: 'Page on' });
+  const open = async () => {
+    await goTo(page, `${ON}/my-kitchen/page`);
+    await onSwitch.waitFor();
+  };
+  const says = (text) => page.getByRole('status').getByText(text, { exact: true }).waitFor();
+  const saveMine = async () => {
+    await saveButton(page).click();
+    await page.getByRole('button', { name: 'Save mine instead' }).click();
+  };
+
+  await elsewhere({ page: 'off' });
+  await open();
+  await group(page, 'Featured recipes').getByRole('button', { name: 'Choose recipes' }).click();
+  await group(page, 'Featured recipes').getByRole('checkbox', { name: 'Made-up dish 004' }).check();
+  await elsewhere({ page: 'on' });
+  await saveMine();
+  await says(OFF_NOT_YET);
+  check('off here, on from another device, “Save mine instead”: people may still see it', true);
+
+  await elsewhere({ page: 'on' });
+  await open();
+  await elsewhere({ page: 'off', featured: [maker.a(30023, 'dish-5')] });
+  await onSwitch.click();
+  await saveMine();
+  await says(SAID_OFF);
+  check('already off from another device, “Save mine instead”: it’s just off', true);
+
+  await open();
+  const two = ['wss://nos.lol', 'wss://relay.primal.net'];
+  for (const u of two) net.set(u, { accepts: [0, 1, 3, 10002] });
+  await onSwitch.click();
+  await saveButton(page).click();
+  await page.getByText('We couldn’t confirm that your changes were saved.').waitFor();
+  for (const u of two) net.set(u, {});
+  await onSwitch.click();
+  await saveButton(page).click();
+  await says(OFF_NOT_YET);
+  check('turning it on wasn’t confirmed, then off: people may still see it', true);
+});
 
 await visit('My page, a newer version', { before: signedInAs(linker) }, async (page) => {
   const later = linker.settings({ schemaVersion: 99 });

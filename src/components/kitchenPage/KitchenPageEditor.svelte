@@ -31,6 +31,8 @@
   let newer: CurrentSettings | null = null;
   /** Signed, but too few relays accepted it. */
   let signed: NostrEvent | null = null;
+  /** A save that turned the page on wasn't confirmed, so a relay may have it. */
+  let mayBeOn = false;
 
   let on = false;
   let featured: string[] = [];
@@ -60,6 +62,7 @@
     base = current;
     newer = null;
     signed = null;
+    mayBeOn = false;
     ({ on, featured, collections } = current.settings);
   }
 
@@ -104,10 +107,10 @@
     return event.rawEvent() as NostrEvent;
   }
 
-  function savedMessage(isOn: boolean, wasLive: boolean): string {
+  function savedMessage(isOn: boolean, wasOpen: boolean): string {
     // Copies of the page are kept for up to a minute.
     if (!isOn)
-      return `Saved. Your page is off.${wasLive ? ' Some people may still see it for about a minute.' : ''}`;
+      return `Saved. Your page is off.${wasOpen ? ' Some people may still see it for about a minute.' : ''}`;
     if (editor?.name) return 'Saved. Your page is on.';
     return editor?.nameKnown
       ? 'Saved. People can open your page once you have a zap.cooking name.'
@@ -123,7 +126,8 @@
     if (saving || !base) return;
     saving = true;
     say('', false);
-    const wasLive = live;
+    // Worked out here, because `live` is still the old value right after "Save mine instead".
+    const wasOpen = (base.settings.on || mayBeOn) && (!!editor?.name || !editor?.nameKnown);
     const sent: PageSettings = { on, featured: [...featured], collections: [...collections] };
     try {
       const result = await savePageSettings({
@@ -140,13 +144,16 @@
         base = result.current;
         signed = null;
         newer = null;
+        mayBeOn = false;
         setKitchenPath(pubkey, sent.on && editor?.name ? `/kitchen/${editor.name}` : null);
-        say(savedMessage(sent.on, wasLive), false);
+        say(savedMessage(sent.on, wasOpen), false);
       } else if (result.state === 'changed') {
         newer = result.current;
         signed = null;
+        mayBeOn = false;
       } else if (result.state === 'refused') {
         signed = result.signed;
+        mayBeOn ||= sent.on;
         say(
           'We couldn’t confirm that your changes were saved. Your choices are still here, so try again.'
         );
