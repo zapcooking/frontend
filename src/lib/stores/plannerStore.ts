@@ -101,6 +101,7 @@ interface SignedPlan {
   at: number;
 }
 type NewerPlan = Extract<PlanCheck, { status: 'newer' }>;
+type LockedPlan = Extract<PlanCheck, { status: 'locked' }>;
 
 function createPlannerStore() {
   const { subscribe, set, update } = writable<PlannerStoreState>({
@@ -130,6 +131,8 @@ function createPlannerStore() {
   const bases = new Map<string, MealPlan>();
   /** Date of a newer version that couldn't be unlocked. It still exists if its relay goes quiet. */
   const held = new Map<string, number>();
+  /** What a load found while there was an unsaved edit. The save may have looked before that. */
+  const foundMeanwhile = new Map<string, NewerPlan | LockedPlan>();
   /** Saves sent since that version. One can reach a relay even when it looked like it failed. */
   const sent = new Map<string, { version: ListVersion; plan: MealPlan }[]>();
   /** The last save signed. Sent again while the week stays the same, so the signer isn't asked again. */
@@ -414,6 +417,12 @@ function createPlannerStore() {
     putOnScreen(weekId, plan, newer.readOnly);
   }
 
+  /** A load found this one, and the week has an unsaved edit. */
+  function noteFound(weekId: string, found: NewerPlan | LockedPlan): void {
+    const before = foundMeanwhile.get(weekId)?.version ?? NO_VERSION;
+    if (isNewerVersion(found.version, before)) foundMeanwhile.set(weekId, found);
+  }
+
   const combineWith = (weekId: string, mine: MealPlan, newer: MealPlan) =>
     combinePlans(
       bases.get(weekId) ?? createEmptyMealPlan(weekId),
@@ -594,6 +603,23 @@ function createPlannerStore() {
         return;
       }
       if (startedIn !== generation) return;
+      const other = foundMeanwhile.get(weekId);
+      foundMeanwhile.delete(weekId);
+      // One that's no newer than what this was built on is already in it.
+      if (other && isNewerVersion(other.version, shown.get(weekId) ?? NO_VERSION)) {
+        if (isNewerVersion(other.version, version)) {
+          // Relays keep that one: the changes here have to go on top of it.
+          newest = other;
+          continue;
+        }
+        // Relays keep what was just sent, without that one's changes. If it can't be
+        // unlocked, they can't be added.
+        if (other.status === 'newer') {
+          takeNewest(weekId, other);
+          tracker.edited(weekId);
+          unsavedChanged();
+        }
+      }
       done();
       if (inPlace() !== before) {
         // One was put in place meanwhile. What was sent is without it, and stays in `sent`.
@@ -706,8 +732,26 @@ function createPlannerStore() {
         ) {
           continue;
         }
-        // Edited while this fetch was under way.
-        if (tracker.isDirty(weekId)) continue;
+        // Edited while this fetch was under way. A save looks for a newer one itself, but
+        // may already have.
+        if (tracker.isDirty(weekId)) {
+          if (result?.event) {
+            const version = { at: fetchedAt, id: result.event.id };
+            noteFound(
+              weekId,
+              result.status === 'ok'
+                ? {
+                    status: 'newer',
+                    plan: result.plan,
+                    version,
+                    readOnly: result.readOnly,
+                    deleted: false
+                  }
+                : { status: 'locked', version }
+            );
+          }
+          continue;
+        }
         // Keep what's here when relays didn't answer, or sent an older version.
         if (result?.status === 'unavailable') {
           if (onScreen && onScreen.status !== 'load-failed') staleWeeks.add(weekId);
@@ -823,7 +867,17 @@ function createPlannerStore() {
     retrying.clear();
     tracker.clear();
     resends.clear();
-    for (const map of [shown, bases, held, sent, signed, choices, deletions, taps]) {
+    for (const map of [
+      shown,
+      bases,
+      held,
+      foundMeanwhile,
+      sent,
+      signed,
+      choices,
+      deletions,
+      taps
+    ]) {
       map.clear();
     }
     silentRelays.clear();

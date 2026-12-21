@@ -130,6 +130,7 @@ export class LockedListError extends Error {
 export type WithoutLocked = 'new-list' | 'dinner';
 
 const NONE_SENT: readonly SentSave[] = [];
+type NewerList = Extract<ListCheck, { status: 'newer' }>;
 
 /** A save that's signed, and what it holds. */
 interface SignedList {
@@ -193,6 +194,8 @@ function createGroceryStore() {
   const bases = new Map<string, GroceryList>();
   /** Date of a newer version that couldn't be unlocked. It still exists if its relay goes quiet. */
   const held = new Map<string, number>();
+  /** A newer version a load found during a save, which may be too late to look for it. */
+  const foundMeanwhile = new Map<string, NewerList>();
   /** Saves sent this session. One can reach a relay even when it looked like it failed. */
   const sent = new Map<string, readonly SentSave[]>();
   /** The ones of those that no relay confirmed. */
@@ -210,7 +213,7 @@ function createGroceryStore() {
   const taps = new Map<string, AskAgain>();
   const notices = writable<Record<string, ListNotice>>({});
   const perList = [
-    ...[shown, bases, held, sent, unconfirmed, signed],
+    ...[shown, bases, held, foundMeanwhile, sent, unconfirmed, signed],
     ...[deletedAt, keptAfter, keptItems, taps]
   ] as Map<string, unknown>[];
   /** Goes up when the store is cleared, so work for the last account is dropped. */
@@ -571,6 +574,22 @@ function createGroceryStore() {
     return true;
   }
 
+  /**
+   * Add the changes of a version that a save from here just replaced on relays. Only an
+   * edit if that makes a difference, so the signer isn't asked for nothing.
+   */
+  function takeIn(id: string, { list, version }: NewerList): void {
+    const mine = listOf(id)!;
+    const base = baseFor({ id: version.id, list }, bases.get(id), sent.get(id) ?? []);
+    const combined = combineLists(base, mine, list);
+    if (sameList(combined.list, mine)) return;
+    const stayed = keptItems.get(id) ?? new Set();
+    for (const item of combined.kept) stayed.add(item.id);
+    keptItems.set(id, stayed);
+    tracker.edited(id);
+    putOnScreen(combined.list);
+  }
+
   /** Everything here is saved. Say which removed items are back. */
   function finished(id: string): void {
     const stayed = keptItems.get(id);
@@ -677,7 +696,23 @@ function createGroceryStore() {
       }
       if (startedIn !== generation) return;
       changedMeanwhile = 0;
+      // One that couldn't be unlocked, found since the last check. Relays keep that one.
+      if ((held.get(id) ?? 0) > now.at) {
+        if (stillHere()) notSaved(id, 'locked');
+        return;
+      }
+      const other = foundMeanwhile.get(id);
+      foundMeanwhile.delete(id);
+      // One that's no newer than what this was built on is already in it.
+      const isMissed = !!other && isNewerVersion(other.version, shown.get(id) ?? NO_VERSION);
+      if (isMissed && stillHere() && isNewerVersion(other.version, now)) {
+        // Relays keep that one: the changes here have to go on top of it.
+        newest = other;
+        continue;
+      }
       done();
+      // Relays keep what was just sent, without that one's changes: those go on top.
+      if (isMissed && stillHere()) takeIn(id, other);
       // Not over a newer one that Dinner changes put on screen meanwhile.
       if (!isNewerVersion(shown.get(id) ?? NO_VERSION, now)) {
         shown.set(id, now);
@@ -686,6 +721,7 @@ function createGroceryStore() {
       unconfirmed.delete(id);
       signed.delete(id);
       tracker.sawVersion(id, now.at);
+      unsavedChanged();
     }
     if (stillHere()) finished(id);
   }
@@ -888,8 +924,15 @@ function createGroceryStore() {
       for (const { list, event } of result.lists) {
         const version = { at: event.created_at ?? 0, id: event.id };
         const here = shown.get(list.id);
-        if (!here || !tracker.isDirty(list.id) || saving.has(list.id)) continue;
+        if (!here || !tracker.isDirty(list.id)) continue;
         if (!isNewerVersion(version, here)) continue;
+        if (saving.has(list.id)) {
+          const before = foundMeanwhile.get(list.id)?.version ?? NO_VERSION;
+          if (isNewerVersion(version, before)) {
+            foundMeanwhile.set(list.id, { status: 'newer', list, version });
+          }
+          continue;
+        }
         takeNewest(list.id, { status: 'newer', list, version });
         // It already had every change made here, so no save will follow.
         if (!tracker.isDirty(list.id)) finished(list.id);
