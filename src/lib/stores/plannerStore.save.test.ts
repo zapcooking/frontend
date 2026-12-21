@@ -900,7 +900,13 @@ describe('changes kept in this browser (#1171)', () => {
     h.passkeyLocked = false;
     h.onAuth.clear();
   });
-  afterEach(() => vi.unstubAllGlobals());
+  /** Tabs a test opened. One left open would take, and send, what the next tests keep. */
+  const opened: (typeof plannerStore)[] = [];
+  afterEach(async () => {
+    for (const store of [plannerStore, ...opened.splice(0)]) store.clear();
+    await written();
+    vi.unstubAllGlobals();
+  });
 
   /** Copies are written after the change that makes them, one at a time. */
   const written = () =>
@@ -1205,6 +1211,7 @@ describe('changes kept in this browser (#1171)', () => {
     const nostr = await import('$lib/nostr');
     (nostr.ndk as any).set(client);
     (nostr.userPublickey as any).set(A);
+    opened.push(second);
     return second;
   }
 

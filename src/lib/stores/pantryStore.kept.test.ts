@@ -185,6 +185,8 @@ async function comeBack() {
   pantryStore.clear();
   await pantryStore.load();
 }
+/** Tabs a test opened. One left open would take, and send, what the next tests keep. */
+const opened: Store[] = [];
 /** Another tab, or a new visit, with its own copy of every module. Nothing is loaded yet. */
 async function newPage(): Promise<Store> {
   vi.resetModules();
@@ -192,6 +194,7 @@ async function newPage(): Promise<Store> {
   const nostr = await import('$lib/nostr');
   (nostr.ndk as any).set(client);
   (nostr.userPublickey as any).set(A);
+  opened.push(second);
   return second;
 }
 async function secondTab(): Promise<Store> {
@@ -215,11 +218,12 @@ beforeEach(() => {
   Object.assign(storage.state, { full: false, blocked: false });
   signedInAs.pubkey = A;
 });
-afterEach(() => {
+afterEach(async () => {
   vi.useRealTimers();
   pantryStore.destroy();
-  pantryStore.clear();
+  for (const store of [pantryStore, ...opened.splice(0)]) store.clear();
   setPubkey('');
+  await written();
   for (const relay of client?.pool.relays.values() ?? []) relay.disconnect();
   relays.splice(0).forEach((r) => r.close());
   vi.unstubAllGlobals();
