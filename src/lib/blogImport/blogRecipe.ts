@@ -13,7 +13,7 @@ import {
   parseMarkdownForEditing,
   validateMarkdownTemplate
 } from '$lib/recipeValidator';
-import { lineOf, linesOf } from './text';
+import { lineOf, linesOf, mayHideWords } from './text';
 
 /** The name of a part, such as "For the sauce". */
 export interface Part {
@@ -48,7 +48,7 @@ export type Reason =
   | 'no-date'
   /** It may have parts, such as "For the sauce", and we can't be sure where they start or end. */
   | 'parts'
-  /** Something in the ingredients or steps isn't text we know how to read. */
+  /** Something in the ingredients or steps isn't text we know how to read, or wasn't used. */
   | 'unreadable'
   /** The page has another recipe too, and both would have the same original link. */
   | 'several'
@@ -338,6 +338,38 @@ function directionsOf(value: unknown): Lines & { parts: Part[]; unclear: boolean
   return out;
 }
 
+/** These don't have words for the recipe. */
+const NOT_WORDS =
+  /^(@.*|id|identifier|url|image|thumbnail|thumbnailUrl|video|position|inLanguage)$/;
+
+/** Every text in a part of the data, wherever it is. */
+function textsIn(x: unknown): string[] {
+  if (typeof x === 'string') return [x];
+  if (Array.isArray(x)) return x.flatMap(textsIn);
+  if (!isObject(x)) return [];
+  return Object.entries(x).flatMap(([key, value]) => (NOT_WORDS.test(key) ? [] : textsIn(value)));
+}
+
+const letters = (line: string) => line.toLowerCase().replace(/\s+/g, '');
+
+/**
+ * The blog's data has words that aren't in our lines. It compares the data itself, not what
+ * was read from it, so it also notices the shapes we don't know.
+ */
+function leavesOut(data: unknown, lines: string[]): boolean {
+  const ours = lines.map(letters).join('\n');
+  return textsIn(data).some(
+    (text) =>
+      mayHideWords(text) ||
+      linesOf(text).some((line) => {
+        // What withName() leaves out, and numbers that were typed in.
+        if (/^step\s*\d+[.:)]?$/i.test(line)) return false;
+        const words = line.replace(/^(?:step\s*)?\d+\s*[.:)]\s+/i, '').replace(/(\.{3}|…)$/, '');
+        return !ours.includes(letters(line)) && !ours.includes(letters(words));
+      })
+  );
+}
+
 /** "For the sauce:" among the ingredients or steps. */
 const looksLikeName = (line: string) => line.length <= 60 && line.endsWith(':');
 /** A heading, or bold words alone on a line, in the blog's own HTML. */
@@ -467,7 +499,17 @@ export function importPage(
           JSON.stringify([node.recipeIngredient ?? node.ingredients, node.recipeInstructions])
         )
     );
-    because('unreadable', ingredients.unreadable || directions.unreadable);
+    because(
+      'unreadable',
+      ingredients.unreadable ||
+        directions.unreadable ||
+        leavesOut(node.recipeIngredient ?? node.ingredients, recipe.ingredients) ||
+        leavesOut(node.recipeInstructions, [
+          ...recipe.directions,
+          ...recipe.parts.map((part) => part.name)
+        ]) ||
+        [node.name, node.description, ...list(node.recipeYield)].some(mayHideWords)
+    );
     because('several', page.recipes.length > 1);
     because(
       'changed',

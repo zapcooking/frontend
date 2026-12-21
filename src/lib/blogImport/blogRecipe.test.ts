@@ -142,6 +142,16 @@ describe('text', () => {
     expect(lineOf('Mix.<script>x()</script><style>p{}</style>')).toBe('Mix.');
     expect(lineOf('Bake if < 5 cm & > 2 cm')).toBe('Bake if < 5 cm & > 2 cm');
   });
+  it('removes HTML that’s written in web codes', () => {
+    expect(linesOf('&lt;p&gt;Mix it.&lt;/p&gt;')).toEqual(['Mix it.']);
+    expect(
+      linesOf('&lt;ol&gt;&lt;li&gt;Mix.&lt;/li&gt;&lt;li&gt;Bake.&lt;/li&gt;&lt;/ol&gt;')
+    ).toEqual(['Mix.', 'Bake.']);
+    expect(lineOf('1 cup &lt;a href="https://shop.example"&gt;rye&lt;/a&gt; flour')).toBe(
+      '1 cup rye flour'
+    );
+    expect(lineOf('Cook to &lt;b160F, then rest.')).toBe('Cook to <b160F, then rest.');
+  });
   it('finds only the breaks the blog made', () => {
     expect(linesOf('One. Two.<br>Three.</p><p>Four.\n\nFive.')).toEqual([
       'One. Two.',
@@ -150,6 +160,61 @@ describe('text', () => {
       'Five.'
     ]);
     expect(linesOf(null)).toEqual([]);
+  });
+});
+
+describe('words we can’t use', () => {
+  const step = (x: object) => ({ '@type': 'HowToStep', ...x });
+  const reasons = (data: object) => one(data).reasons;
+  it('are never lost without saying so', () => {
+    const lost: object[] = [
+      {
+        recipeInstructions: [
+          step({ text: 'Make batter.', itemListElement: [{ text: 'Mix flour.' }, 'Use a spoon.'] })
+        ]
+      },
+      {
+        recipeInstructions: [
+          {
+            '@type': 'HowToSection',
+            text: 'Heat the oven first.',
+            itemListElement: [step({ text: 'Mix.' })]
+          }
+        ]
+      },
+      { recipeInstructions: [step({ name: 'Mix', description: 'Mix flour and eggs.' })] },
+      { recipeInstructions: [step({ text: 'Mix.', somethingNew: { deep: ['Then rest.'] } })] },
+      { recipeIngredient: [{ '@type': 'ItemList', name: 'Eggs', itemListElement: ['2 eggs'] }] },
+      { recipeIngredient: ['1 cup flour', ['2 eggs']] },
+      { recipeInstructions: ['Cook to <b160F, then rest.', 'Eat.'] },
+      { recipeInstructions: ['Bake if temp<x and done.', 'Eat.'] },
+      { recipeIngredient: ['1 egg &lt;b50g &amp;nbsp; or so', '1 plum'] },
+      { name: 'Cake <b160F' },
+      { description: 'Cold <b160F' }
+    ];
+    for (const data of lost) expect(reasons(data), JSON.stringify(data)).toContain('unreadable');
+  });
+  it('aren’t pictures, links, numbers, or a name or text given twice', () => {
+    const used: object[] = [
+      {
+        recipeInstructions: [
+          step({
+            '@id': '#s1',
+            name: 'Mix the flour…',
+            text: '<p>Mix the <b>flour</b> and eggs.</p>',
+            url: `${URL_}#s1`,
+            image: { url: 'https://made-up.blog/1.jpg', caption: 'Mixing' },
+            position: '1',
+            itemListElement: [{ text: 'Mix the flour' }, { text: 'and eggs.' }]
+          }),
+          step({ name: 'Step 2', text: 'Bake.' })
+        ]
+      },
+      { recipeInstructions: ['1. Mix.', '2. Bake.'] },
+      { recipeInstructions: 'Step 1: Mix.\nStep 2: Bake at < 180 C.' },
+      { recipeIngredient: ['1 cup <a href="https://shop.example">flour</a><br/>', '2 < 3 eggs'] }
+    ];
+    for (const data of used) expect(reasons(data), JSON.stringify(data)).toEqual([]);
   });
 });
 

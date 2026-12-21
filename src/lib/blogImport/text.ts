@@ -11,6 +11,15 @@ const NOT_TEXT = new Set(['script', 'style', 'template', 'noscript']);
 /** A web code that's still there after one pass: some blogs write &amp;frac12; for ½. */
 const WEB_CODE = /&(#\d+|#x[\da-f]+|[a-z]+\d*);/i;
 
+const KNOWN_TAGS =
+  'a abbr address article aside b big blockquote br button center cite code dd del div dl dt em figcaption figure font footer h[1-6] header hr i iframe img input ins label li link mark meta noscript o:p ol p path picture pre q s script section small source span strike strong style sub sup svg table tbody td template tfoot th thead time title tr u ul video wbr'.replaceAll(
+    ' ',
+    '|'
+  );
+const TAG = new RegExp(`</?(${KNOWN_TAGS})(\\s[^<>]*)?/?>`, 'i');
+/** What a browser takes for a tag, and hides, but isn't one: "Cook to <b160F, then rest". */
+const NOT_A_TAG = new RegExp(`</?(?!(${KNOWN_TAGS})(\\s[^<>]*)?/?>)[a-z]`, 'i');
+
 function oncePlain(html: string): string {
   let out = '';
   const left: (DefaultTreeAdapterTypes.Node | string)[] = [parseFragment(html)];
@@ -29,13 +38,24 @@ function oncePlain(html: string): string {
   return out;
 }
 
+/** The text without HTML, and whether something in it may have been taken for HTML. */
+function plain(value: unknown): { text: string; hidden: boolean } {
+  if (typeof value !== 'string' && typeof value !== 'number') return { text: '', hidden: false };
+  const given = String(value);
+  const text = oncePlain(given);
+  const hidden = NOT_A_TAG.test(given);
+  // Some blogs write the HTML itself in web codes too.
+  if (!WEB_CODE.test(text) && !TAG.test(text)) return { text, hidden };
+  return { text: oncePlain(text), hidden: hidden || NOT_A_TAG.test(text) };
+}
+
+/** Some of these words may be missing from linesOf(). */
+export const mayHideWords = (value: unknown): boolean => plain(value).hidden;
+
 /** The lines someone would see on a page: no HTML, web codes as characters, no empty lines. */
 export function linesOf(value: unknown): string[] {
-  if (typeof value !== 'string' && typeof value !== 'number') return [];
-  let text = oncePlain(String(value));
-  if (WEB_CODE.test(text)) text = oncePlain(text);
-  return text
-    .split(/[\n\r\u2028\u2029]+/)
+  return plain(value)
+    .text.split(/[\n\r\u2028\u2029]+/)
     .map((line) =>
       line
         .replace(/[\u200b\u2060\ufeff]/g, '')

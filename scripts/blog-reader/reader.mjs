@@ -154,7 +154,7 @@ const all = (xml, tag) => xml.match(new RegExp(`<${tag}[\\s>][\\s\\S]*?</${tag}>
 const NOT_A_POST =
   /\/(category|tag|author|page|feed|shop|cart|wp-content|wp-json)(\/|$)|\.(jpe?g|png|webp|gif|pdf)$/i;
 
-async function findPages(ask, home, robots, site) {
+async function findPages(ask, home, robots, site, refused) {
   const pages = new Map();
   const add = (url, date) => {
     try {
@@ -167,7 +167,7 @@ async function findPages(ask, home, robots, site) {
   };
   const asked = new Set();
   const read = async (queue) => {
-    while (queue.length && asked.size < MAX_SITEMAPS) {
+    while (queue.length && asked.size < MAX_SITEMAPS && !refused()) {
       const next = queue.shift();
       if (asked.has(next)) continue;
       asked.add(next);
@@ -179,7 +179,7 @@ async function findPages(ask, home, robots, site) {
   await read(robots.sitemaps.filter((s) => URL.canParse(s)));
   for (const usual of ['/sitemap.xml', '/sitemap_index.xml', '/wp-sitemap.xml'])
     if (!pages.size) await read([new URL(usual, home).href]);
-  if (!pages.size) {
+  if (!pages.size && !refused()) {
     // Its date is when the post came out. It isn't needed: the recipe has its own.
     const { text = '' } = await ask(new URL('/feed/', home).href);
     for (const item of all(text, 'item')) add(inside(item, 'link'), '');
@@ -214,22 +214,27 @@ export async function readBlog({
   state.robots = parseRobots(robots.text ?? '');
   state.pauseMs = Math.max(PAUSE_MS, state.robots.pauseMs);
 
-  const list = pages ?? (await findPages(ask, home, state.robots, site));
-  result.found = list.length;
+  // Sitemaps and the feed count too: a refusal is a refusal.
   let refusals = 0;
+  const askOnce = async (url) => {
+    const answer = await ask(url);
+    refusals = [401, 403].includes(answer.status) ? refusals + 1 : 0;
+    if (answer.status === 429 || refusals === MAX_REFUSALS) result.stopped = 'the blog refused us';
+    return answer;
+  };
+  const refused = () => result.stopped !== '';
+
+  const list = pages ?? (await findPages(askOnce, home, state.robots, site, refused));
+  result.found = list.length;
   for (const page of list.slice(0, MAX_PAGES)) {
-    const answer = await ask(page.url);
+    if (refused()) break;
+    const answer = await askOnce(page.url);
     const entry = { url: page.url };
     if (answer.text === undefined)
       Object.assign(entry, { state: "couldn't read", why: answer.why });
     else Object.assign(entry, use(answer.text, { url: answer.url, date: page.date }));
     result.pages.push(entry);
     log(entry);
-    refusals = [401, 403].includes(answer.status) ? refusals + 1 : 0;
-    if (answer.status === 429 || refusals === MAX_REFUSALS) {
-      result.stopped = 'the blog refused us';
-      break;
-    }
   }
   if (!result.stopped && list.length > MAX_PAGES) result.stopped = `stopped at ${MAX_PAGES} pages`;
   return result;

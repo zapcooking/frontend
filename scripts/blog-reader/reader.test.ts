@@ -163,6 +163,30 @@ describe('reading a blog', () => {
     expect((await blog(pages).run({ pages: list('a', 'b', 'c', 'd') })).pages).toHaveLength(3);
     expect((await blog(pages).run({ pages: list('a', 'd', 'b', 'c') })).stopped).toBe('');
   });
+  it('stops when the blog refuses its sitemaps or feed', async () => {
+    const index = `<sitemapindex>${Array.from({ length: 60 }, (_, i) => `<sitemap><loc>${HOME}s${i}.xml</loc></sitemap>`).join('')}</sitemapindex>`;
+    const refusing = (code: number) =>
+      Object.fromEntries(Array.from({ length: 60 }, (_, i) => [`/s${i}.xml`, status(code)]));
+    for (const [code, asked] of [
+      [429, 3],
+      [403, 5]
+    ]) {
+      const b = blog({ '/robots.txt': '', '/sitemap.xml': index, ...refusing(code) });
+      expect(await b.run()).toMatchObject({ stopped: 'the blog refused us', found: 0, pages: [] });
+      expect(b.paths()).toHaveLength(asked);
+    }
+    // Pages it did tell us about aren't read either.
+    const some = blog({
+      '/robots.txt': `Sitemap: ${HOME}a.xml\nSitemap: ${HOME}b.xml`,
+      '/a.xml': sitemap('cake'),
+      '/b.xml': status(429),
+      '/cake': 'recipe'
+    });
+    expect(await some.run()).toMatchObject({ stopped: 'the blog refused us', pages: [] });
+    expect(some.paths()).not.toContain('/cake');
+    const feed = blog({ '/robots.txt': '', '/feed/': status(429) });
+    expect((await feed.run()).stopped).toBe('the blog refused us');
+  });
   it('stops at 200 pages', async () => {
     const result = await blog({}).run({
       pages: list(...Array.from({ length: 201 }, (_, i) => `p${i}`))
