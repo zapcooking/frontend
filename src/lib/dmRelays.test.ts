@@ -64,19 +64,40 @@ describe('someone whose only inbox is auth.nostr1.com', () => {
 });
 
 describe('relay.nostr.net, which accepts messages nobody can read back', () => {
-  it('is left out of the read relays', async () => {
-    const relays = async () => ['wss://relay.nostr.net/', 'wss://nos.lol'];
-    expect(await chooseDmRelays([CLOSING_INBOX_RELAY], relays, AFTER)).toEqual(['wss://nos.lol']);
+  const NET = 'wss://relay.nostr.net';
+
+  it('is left out of the read relays that replace auth.nostr1.com', async () => {
+    const both = async () => ['wss://relay.nostr.net/', 'wss://nos.lol'];
+    expect(await chooseDmRelays([CLOSING_INBOX_RELAY], both, AFTER)).toEqual(['wss://nos.lol']);
+    const only = async () => [NET];
+    expect(await chooseDmRelays([CLOSING_INBOX_RELAY], only, AFTER)).toEqual(FALLBACK_DM_RELAYS);
   });
 
-  it('as the only read relay or the only inbox: another relay is used', async () => {
-    const only = async () => ['wss://relay.nostr.net'];
-    expect(await chooseDmRelays([], only, AFTER)).toEqual(FALLBACK_DM_RELAYS);
-    expect(await chooseDmRelays(['wss://relay.nostr.net'], read, AFTER)).toEqual(READ);
+  it('listed next to auth.nostr1.com: messages go only there', async () => {
+    const lookup = vi.fn(read);
+    for (const now of [BEFORE, AFTER]) {
+      expect(await chooseDmRelays([CLOSING_INBOX_RELAY, NET], lookup, now)).toEqual([NET]);
+    }
+    expect(lookup).not.toHaveBeenCalled();
   });
 });
 
-it('someone with no inbox list gets messages as before, and never on the closing relay', async () => {
-  expect(await chooseDmRelays([], read, BEFORE)).toEqual(READ);
-  expect(await chooseDmRelays([], none, BEFORE)).toEqual(FALLBACK_DM_RELAYS);
+describe('someone who does not list auth.nostr1.com: nothing changes', () => {
+  it('only inbox is relay.nostr.net: messages still go there, and no read relays are added', async () => {
+    const lookup = vi.fn(read);
+    expect(await chooseDmRelays(['wss://relay.nostr.net'], lookup, BEFORE)).toEqual([
+      'wss://relay.nostr.net'
+    ]);
+    expect(lookup).not.toHaveBeenCalled();
+  });
+
+  it('no inbox list: their read relays as published, even if relay.nostr.net is the only one', async () => {
+    for (const relays of [['wss://relay.nostr.net'], [CLOSING_INBOX_RELAY], READ]) {
+      expect(await chooseDmRelays([], async () => relays, AFTER)).toEqual(relays);
+    }
+  });
+
+  it('no inbox list and no read relays: the fallback relays', async () => {
+    expect(await chooseDmRelays([], none, BEFORE)).toEqual(FALLBACK_DM_RELAYS);
+  });
 });

@@ -1,20 +1,16 @@
 /**
- * Which relays a private message (NIP-17 gift wrap) is delivered to.
+ * Which relays a private message (NIP-17 gift wrap) is delivered to: the
+ * person's NIP-17 inbox list (kind 10050), or their regular read relays
+ * (NIP-65) if they have no list.
  *
- * Normally that's the person's NIP-17 inbox list (kind 10050) and nothing else.
- * Two relays need care, because sending there and seeing it accepted doesn't
- * mean anyone can read the message:
+ * auth.nostr1.com is the exception. It's shutting down in December 2026, and
+ * our iOS and Android apps published it as the only inbox of every account that
+ * had none, so those people would be left without one. Their messages go to
+ * their read relays instead. Those are public: the text stays encrypted, but
+ * anyone can see that this person got a message and roughly when. So it's only
+ * for people with no other inbox, never in addition to one.
  *
- * - auth.nostr1.com is shutting down in December 2026. Our iOS and Android apps
- *   published it as the only inbox of every account that had none, so skipping
- *   it leaves those people without any inbox.
- * - relay.nostr.net accepts gift wraps, but its login is broken, so nobody can
- *   read them back (tested 2026-12-21). It's one of our Android default relays.
- *
- * Someone left without an inbox that works gets their messages on their regular
- * read relays (NIP-65). Those are public: the text stays encrypted, but anyone
- * can see that this person got a message and roughly when. So it's only for
- * people with no other choice, never in addition to an inbox that works.
+ * Someone who doesn't list auth.nostr1.com is not affected by any of this.
  */
 
 import { relayKey } from '$lib/relayAuthScope';
@@ -27,6 +23,10 @@ export const CLOSING_INBOX_RELAY = 'wss://auth.nostr1.com';
  */
 export const CLOSING_INBOX_LAST_SEND = Date.UTC(2026, 11, 24);
 
+/**
+ * Accepts gift wraps, but its login is broken, so nobody can read them back
+ * (tested 2026-12-21). Not used as a replacement for the closing relay.
+ */
 const UNREADABLE_RELAY = 'wss://relay.nostr.net';
 
 /** Used when someone has published no relays at all. */
@@ -42,11 +42,6 @@ function sameRelay(a: string, b: string): boolean {
 }
 
 const isClosing = (url: string) => sameRelay(url, CLOSING_INBOX_RELAY);
-
-/** Can a message accepted by this relay be read back by the person it's for? */
-function isReadableDmRelay(url: string): boolean {
-  return !sameRelay(url, UNREADABLE_RELAY);
-}
 
 function unique(urls: string[]): string[] {
   const seen = new Set<string>();
@@ -67,13 +62,19 @@ export async function chooseDmRelays(
   readRelays: () => Promise<string[]>,
   now = Date.now()
 ): Promise<string[]> {
-  const works = (url: string) => !isClosing(url) && isReadableDmRelay(url);
+  if (!inbox.some(isClosing)) {
+    if (inbox.length > 0) return inbox;
+    const regular = await readRelays();
+    return regular.length > 0 ? regular : [...FALLBACK_DM_RELAYS];
+  }
 
-  const inboxes = unique(inbox).filter(works);
-  if (inboxes.length > 0) return inboxes;
+  const others = unique(inbox).filter((url) => !isClosing(url));
+  if (others.length > 0) return others;
 
-  const regular = unique(await readRelays()).filter(works);
+  const regular = unique(await readRelays()).filter(
+    (url) => !isClosing(url) && !sameRelay(url, UNREADABLE_RELAY)
+  );
   const relays = regular.length > 0 ? regular : [...FALLBACK_DM_RELAYS];
-  if (inbox.some(isClosing) && now < CLOSING_INBOX_LAST_SEND) relays.push(CLOSING_INBOX_RELAY);
+  if (now < CLOSING_INBOX_LAST_SEND) relays.push(CLOSING_INBOX_RELAY);
   return relays;
 }
