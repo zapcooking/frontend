@@ -330,6 +330,11 @@ export function validateMarkdownTemplate(markdown: string): MarkdownTemplate | s
   return template;
 }
 
+/** Whether this text is in our recipe format: ingredients, and numbered directions. */
+export function isRecipeFormat(markdown: string | undefined): boolean {
+  return !!markdown && typeof validateMarkdownTemplate(markdown) !== 'string';
+}
+
 export function createMarkdown(
   chefsnotes: string,
   preptime: string,

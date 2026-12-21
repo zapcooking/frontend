@@ -719,7 +719,7 @@ export function moderateLandingData(input: LandingData, lists: ReadsModerationLi
 		return !evaluateReadsContent({
 			id: c.eventId, kind: coordinate?.kind, pubkey: coordinate?.pubkey ?? c.author.pubkey, content: c.moderationText ?? '',
 			tags: [['d', coordinate?.identifier ?? ''], ['title', c.title], ['summary', c.summary ?? ''], ...(c.tags ?? []).map((t) => ['t', t])]
-		}, lists).blocked;
+		}, lists, c.recipeFormat === true).blocked;
 	};
 	return {
 		...data,
