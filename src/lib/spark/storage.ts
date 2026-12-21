@@ -88,19 +88,20 @@ async function sealMnemonic(pubkey: string, mnemonic: string): Promise<string> {
  * Re-save a record under newer encryption, unless it changed or was wiped (a
  * logout) while the signer was working: then this must not put it back.
  * With `stashKey`, the old record is kept there, and written first.
+ * @returns The new record, or null if it wasn't saved.
  */
 async function upgradeMnemonicRecord(
 	pubkey: string,
 	mnemonic: string,
 	raw: string,
 	stashKey?: string
-): Promise<boolean> {
+): Promise<string | null> {
 	const record = await sealMnemonic(pubkey, mnemonic)
 	const key = `${LOCAL_STORAGE_KEY_PREFIX}${pubkey}`
-	if (localStorage.getItem(key) !== raw) return false
+	if (localStorage.getItem(key) !== raw) return null
 	if (stashKey) localStorage.setItem(stashKey, raw)
 	localStorage.setItem(key, record)
-	return true
+	return record
 }
 
 /** What an account had saved: its record, and the older copy kept beside it. */
@@ -175,6 +176,16 @@ export function hasStoredMnemonic(pubkey: string): boolean {
 }
 
 export async function loadMnemonic(pubkey: string): Promise<string | null> {
+	return (await readMnemonic(pubkey))?.mnemonic ?? null
+}
+
+/**
+ * Like `loadMnemonic`, and says which record the phrase came from, for
+ * `deleteMnemonic`. If reading re-saved it, that is the new record.
+ */
+export async function readMnemonic(
+	pubkey: string
+): Promise<{ mnemonic: string; record: string } | null> {
 	const raw = localStorage.getItem(`${LOCAL_STORAGE_KEY_PREFIX}${pubkey}`)
 	if (!raw) return null
 
@@ -189,36 +200,45 @@ export async function loadMnemonic(pubkey: string): Promise<string | null> {
 				// Record was re-saved through a NIP-46 bunker: session path only,
 				// then the stashed legacy copy (which gets the extension prompt).
 				try {
-					return (await decryptWithSource(pubkey, parsed.ciphertext, method, { legacy: 'off' }))
-						.plaintext
+					const { plaintext } = await decryptWithSource(pubkey, parsed.ciphertext, method, {
+						legacy: 'off'
+					})
+					return { mnemonic: plaintext, record: raw }
 				} catch {
 					const stashed = JSON.parse(stash) as StoredMnemonicV2
-					return (
-						await decryptWithSource(
-							pubkey,
-							stashed.ciphertext,
-							detectEncryptionMethod(stashed.ciphertext),
-							{ legacy: 'prompt' }
-						)
-					).plaintext
+					const { plaintext } = await decryptWithSource(
+						pubkey,
+						stashed.ciphertext,
+						detectEncryptionMethod(stashed.ciphertext),
+						{ legacy: 'prompt' }
+					)
+					return { mnemonic: plaintext, record: raw }
 				}
 			}
 			const { plaintext, source } = await decryptWithSource(pubkey, parsed.ciphertext, method, {
 				legacy: 'prompt'
 			})
+			let record = raw
 			// Encrypted under a legacy key (#897): re-save under the session key.
 			// Shape-checked first so a garbage decrypt is never persisted.
 			if (source !== 'session' && /^[a-z]+( [a-z]+){11,23}$/.test(plaintext.trim())) {
 				const nip46 = getNostrBackupBlocker() === 'nip46'
 				try {
-					if (await upgradeMnemonicRecord(pubkey, plaintext, raw, nip46 ? stashKey : undefined)) {
+					const upgraded = await upgradeMnemonicRecord(
+						pubkey,
+						plaintext,
+						raw,
+						nip46 ? stashKey : undefined
+					)
+					if (upgraded) {
+						record = upgraded
 						noteLegacyMigration('saved Spark wallet', source)
 					}
 				} catch {
 					// Signer unavailable — stays legacy-encrypted until next load
 				}
 			}
-			return plaintext
+			return { mnemonic: plaintext, record }
 		}
 	} catch {
 		// JSON parse failed — this is a V1 legacy hex string
@@ -232,14 +252,15 @@ export async function loadMnemonic(pubkey: string): Promise<string | null> {
 			return null
 		}
 
+		let record = raw
 		// Silent migration to V2 (best-effort; if signer unavailable, skip)
 		try {
-			await upgradeMnemonicRecord(pubkey, mnemonic, raw)
+			record = (await upgradeMnemonicRecord(pubkey, mnemonic, raw)) ?? raw
 		} catch {
 			// Migration failed (signer unavailable) — mnemonic stays in V1 until next load
 		}
 
-		return mnemonic
+		return { mnemonic, record }
 	} catch (error) {
 		console.error('[Wallet Storage] Failed to decrypt mnemonic:', error)
 		return null
@@ -300,14 +321,18 @@ export async function migrateLegacyMnemonic(pubkey: string): Promise<boolean> {
 
 	// The key is overwritten only after encrypt() resolves, so a
 	// signer denial throws here and leaves the V1 record in place.
-	return upgradeMnemonicRecord(pubkey, mnemonic, raw)
+	return (await upgradeMnemonicRecord(pubkey, mnemonic, raw)) !== null
 }
 
 /**
- * Deletes a mnemonic from local storage for a given public key.
+ * Deletes a saved mnemonic, and the older copy kept beside it, if `record` is
+ * still what's saved. Reading one can wait on the signer, and a good phrase may
+ * have been saved since.
  * @param pubkey The user's Nostr public key (hex string).
+ * @param record The record to delete, from `readMnemonic`.
  */
-export function deleteMnemonic(pubkey: string): void {
+export function deleteMnemonic(pubkey: string, record: string): void {
+	if (localStorage.getItem(`${LOCAL_STORAGE_KEY_PREFIX}${pubkey}`) !== record) return
 	localStorage.removeItem(`${LOCAL_STORAGE_KEY_PREFIX}${pubkey}`)
 	localStorage.removeItem(`${LEGACY_STASH_PREFIX}${pubkey}`)
 }

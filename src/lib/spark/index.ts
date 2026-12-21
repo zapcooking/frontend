@@ -32,6 +32,7 @@ import type { NDKEvent } from '@nostr-dev-kit/ndk';
 import {
   prepareMnemonic,
   loadMnemonic,
+  readMnemonic,
   hasMnemonic,
   deleteMnemonic,
   clearAllSparkWallets,
@@ -707,27 +708,28 @@ export async function connectWallet(pubkey: string, apiKey: string): Promise<boo
 
 async function connectStoredWallet(pubkey: string, apiKey: string): Promise<boolean> {
   const session = _session;
-  const mnemonic = await loadMnemonic(pubkey);
+  const saved = await readMnemonic(pubkey);
   // Logged out while the phrase was being read: don't connect that account.
   if (session !== _session) throw new SparkConnectCancelledError();
   // A wallet was created or restored, and connected, while this was read.
   if (_connected?.pubkey === pubkey) return true;
-  if (!mnemonic) {
+  if (!saved?.mnemonic) {
     logger.warn('[Spark] No mnemonic found in local storage for this pubkey');
     return false;
   }
 
-  if (!validateMnemonic(mnemonic)) {
+  const valid = validateMnemonic(saved.mnemonic);
+  if (!valid) {
     logger.error('[Spark] Loaded mnemonic is invalid');
-    deleteMnemonic(pubkey); // Delete corrupted mnemonic
-    return false;
+    // Only the one that was read: a good one may have been saved since.
+    deleteMnemonic(pubkey, saved.record);
   }
 
   // Another phrase started connecting while this one was being read: it was
   // just created or restored, so it replaces this one, not the reverse.
   if (_attempt && !_attempt.cancelled && _attempt.pubkey === pubkey) return _attempt.done;
 
-  return initializeSdk(pubkey, mnemonic, apiKey);
+  return valid && initializeSdk(pubkey, saved.mnemonic, apiKey);
 }
 
 /** Close the wallet, including one that is still connecting. */
