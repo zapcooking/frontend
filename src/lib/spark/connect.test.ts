@@ -38,10 +38,11 @@ vi.mock('./storage', () => ({
     h.phrases.set(pubkey, phrase);
     return (keep: boolean) => void (keep || h.phrases.delete(pubkey));
   },
-  loadMnemonic: async (pubkey: string) => {
+  readMnemonic: async (pubkey: string) => {
     h.phraseReads += 1;
     await h.holdPhrase;
-    return h.phrases.get(pubkey) ?? null;
+    const mnemonic = h.phrases.get(pubkey);
+    return mnemonic ? { mnemonic, record: mnemonic } : null;
   },
   deleteMnemonic: (pubkey: string) => void h.phrases.delete(pubkey),
   hasMnemonic: () => false,
@@ -216,6 +217,40 @@ describe('connecting the Spark wallet', () => {
     expect(get(spark.walletInitialized)).toBe(true);
     expect(get(spark.walletBalance)).toBe(8n);
     expect(get(spark.sparkLoading)).toBe(false);
+  });
+
+  it('keeps loading when the next account starts as this one finishes connecting', async () => {
+    // The first is no longer the connection in progress, so it isn't cancelled.
+    let bob: Promise<boolean> | undefined;
+    const connect = hold();
+    const stop = spark.walletInitialized.subscribe((ready) => {
+      if (!ready || bob) return;
+      h.holdConnect = connect.promise;
+      bob = spark.initializeSdk(BOB, 'bob seed', 'key');
+    });
+    expect(await spark.initializeSdk(ALICE, 'alice seed', 'key')).toBe(true);
+    await settle();
+    expect(bob).toBeDefined();
+    expect(get(spark.sparkLoading)).toBe(true);
+    connect.release();
+    expect(await bob).toBe(true);
+    expect(get(spark.sparkLoading)).toBe(false);
+    stop();
+  });
+
+  it('a connection stopped by a logout does not end the loading of what came next', async () => {
+    const connect = hold();
+    h.holdConnect = connect.promise;
+    const alice = expect(spark.initializeSdk(ALICE, 'alice seed', 'key')).rejects.toMatchObject(
+      cancelled
+    );
+    await vi.waitFor(() => expect(h.sdks).toHaveLength(1));
+    await spark.disconnectWallet();
+    // A restore says it's loading before it has a connection of its own.
+    spark.sparkLoading.set(true);
+    connect.release();
+    await alice;
+    expect(get(spark.sparkLoading)).toBe(true);
   });
 
   it('signing back in to the same account connects again', async () => {

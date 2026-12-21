@@ -17,6 +17,7 @@ const h = vi.hoisted(() => ({
   holdAddress: null as null | Promise<void>,
   source: 'session',
   blocker: null as null | string,
+  bad: null as null | string,
   connects: [] as string[],
   open: [] as string[],
   seals: 0
@@ -45,7 +46,7 @@ vi.mock('$lib/encryptionService', () => ({
 }));
 vi.mock('$lib/wallet/legacyBackupNotice', () => ({ settleLegacySparkBackup: vi.fn() }));
 vi.mock('./backupEventFetch', () => ({ fetchSparkBackupEvents: vi.fn() }));
-vi.mock('./validateMnemonic', () => ({ validateMnemonic: () => true }));
+vi.mock('./validateMnemonic', () => ({ validateMnemonic: (p: string) => p !== h.bad }));
 vi.mock('@breeztech/breez-sdk-spark/web', () => ({
   default: async () => {},
   defaultConfig: () => ({}),
@@ -133,6 +134,7 @@ beforeEach(async () => {
     connectError: null,
     source: 'session',
     blocker: null,
+    bad: null,
     connects: [],
     open: [],
     seals: 0
@@ -535,3 +537,96 @@ for (const [name, run] of ways.slice(0, 3)) {
     expect(await storage.loadMnemonic(ALICE)).toBe(NEW);
   });
 }
+
+describe('a saved phrase that is not valid', () => {
+  const BAD = Array(12).fill('bad').join(' ');
+
+  /** Start the wallet, and stop while it reads BAD. */
+  async function startReading() {
+    disk.set(`spark_wallet_${ALICE}`, JSON.stringify({ version: 2, ciphertext: `enc:0:x:${BAD}` }));
+    h.bad = BAD;
+    const reading = hold();
+    h.holdDecrypt = reading.promise;
+    const background = spark.connectWallet(ALICE, 'key');
+    await settle();
+    h.holdDecrypt = null; // only that read waits
+    return { background, release: reading.release };
+  }
+
+  for (const [source, blocker] of [
+    ['session', null],
+    ['legacy', null],
+    ['legacy', 'nip46']
+  ]) {
+    it(`is deleted, with its older copy (${source}, ${blocker ?? 'local'})`, async () => {
+      // A legacy one is re-saved by the read, so the record isn't the one from before it.
+      h.source = source as string;
+      h.blocker = blocker;
+      const { background, release } = await startReading();
+      release();
+      expect(await background).toBe(false);
+      expect(phrasesOnDisk()).toEqual([]);
+      expect(h.connects).toEqual([]);
+    });
+  }
+
+  it('is deleted when it was saved in the oldest format', async () => {
+    const { xchacha20poly1305 } = await import('@noble/ciphers/chacha.js');
+    const { sha256 } = await import('@noble/hashes/sha2.js');
+    const { bytesToHex, hexToBytes } = await import('@noble/hashes/utils.js');
+    const nonce = new Uint8Array(24);
+    const sealed = xchacha20poly1305(sha256(hexToBytes(ALICE)), nonce).encrypt(
+      new TextEncoder().encode(BAD)
+    );
+    disk.set(`spark_wallet_${ALICE}`, bytesToHex(nonce) + bytesToHex(sealed));
+    h.bad = BAD;
+    expect(await spark.connectWallet(ALICE, 'key')).toBe(false);
+    expect(h.seals).toBe(1); // it was re-saved first
+    expect(phrasesOnDisk()).toEqual([]);
+  });
+
+  for (const [name, run] of ways) {
+    it(`does not cost the new one: ${name}, still connecting`, async () => {
+      const { background, release } = await startReading();
+      const connect = hold();
+      h.holdConnect = connect.promise;
+      const saving = run();
+      await settle();
+      expect(h.connects).toHaveLength(1);
+      disk.set(`spark_wallet_legacy_${ALICE}`, 'older copy');
+      const saved = phrasesOnDisk();
+      release();
+      await settle();
+      expect(phrasesOnDisk()).toEqual(saved);
+      connect.release();
+      expect(await saving).toBeTruthy();
+      expect(await background).toBe(true); // it used the new wallet
+      expect(phrasesOnDisk()).toEqual(saved);
+      expect(h.connects).toHaveLength(1);
+      expect(h.open).toEqual(h.connects);
+    });
+
+    it(`does not cost the new one: ${name}, already connected`, async () => {
+      const { background, release } = await startReading();
+      expect(await run()).toBeTruthy();
+      const saved = phrasesOnDisk();
+      expect(saved).toHaveLength(1);
+      release();
+      expect(await background).toBe(true);
+      expect(phrasesOnDisk()).toEqual(saved);
+      expect(h.connects).toHaveLength(1);
+      expect(h.open).toEqual(h.connects);
+    });
+  }
+
+  it('does not cost one saved with no connection in progress, as from another tab', async () => {
+    const { background, release } = await startReading();
+    await storage.saveMnemonic(ALICE, NEW);
+    disk.set(`spark_wallet_legacy_${ALICE}`, 'older copy');
+    const saved = phrasesOnDisk();
+    release();
+    expect(await background).toBe(false);
+    expect(phrasesOnDisk()).toEqual(saved);
+    expect(h.connects).toEqual([]);
+  });
+});

@@ -53,6 +53,10 @@ vi.mock('$lib/spark/storage', () => ({
     return (keep: boolean) => void (keep || h.phrases.delete(pubkey));
   },
   loadMnemonic: async (pubkey: string) => h.phrases.get(pubkey) ?? null,
+  readMnemonic: async (pubkey: string) => {
+    const mnemonic = h.phrases.get(pubkey);
+    return mnemonic ? { mnemonic, record: mnemonic } : null;
+  },
   deleteMnemonic: (pubkey: string) => void h.phrases.delete(pubkey),
   hasMnemonic: (pubkey: string) => h.phrases.has(pubkey),
   clearAllSparkWallets: () => h.phrases.clear(),
