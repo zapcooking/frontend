@@ -1,5 +1,5 @@
 <script lang="ts">
-  /** My page → Your blog: shows how to prove a blog is yours, and asks our server to look. */
+  /** My page → Your blog: shows how to connect a blog, and asks our server to look. */
   import { onDestroy, onMount, tick } from 'svelte';
   import { get } from 'svelte/store';
   import { getAuthManager } from '$lib/authManager';
@@ -16,7 +16,7 @@
   const CHECK_MS = 40_000;
 
   let typed = '';
-  /** The blog we know is theirs. */
+  /** The blog that's connected to their account. */
   let proven: string | null = null;
   let checking = false;
   let message = '';
@@ -107,27 +107,38 @@
     }
   }
 
+  /** It sends visitors to another page of the same website, such as /en/. */
+  const onSameSite = (to: string | undefined, host: string) =>
+    !!to && siteOf(new URL(to).hostname) === siteOf(host);
+
   function show(answer: { state?: string; host?: string; to?: string }, host: string) {
     switch (answer.state) {
       case 'proven':
         proven = answer.host ?? host;
-        return say(`Found it. ${proven} is yours.`, false);
+        return say(`Found it. ${proven} is connected to your account.`, false);
       case 'missing':
-        if (proven && siteOf(proven) === siteOf(host)) proven = null;
+        if (proven && siteOf(proven) === siteOf(host)) {
+          proven = null;
+          return say(
+            `We opened ${host} and didn’t find your link or code, so it’s no longer connected to your account. Put it back on the homepage, then try again. If your blog uses a cache, clear it first.`
+          );
+        }
         return say(
           `We opened ${host} and didn’t find your link or code. Check that it’s on the homepage, then try again. If your blog uses a cache, clear it first.`
         );
       case 'blocked':
         return say(
-          `${host} doesn’t let our check in. Leave your link or code there, and someone at Zap Cooking will look for it by hand.`
+          `${host} doesn’t let our check in. Make sure your link or code is on the homepage, and someone at Zap Cooking will look for it by hand. If they find it, your blog will show here as connected.`
         );
       case 'taken':
         return say(
-          `${host} already belongs to another Zap Cooking account. Someone at Zap Cooking will look into it.`
+          `${host} is already connected to another Zap Cooking account. Someone at Zap Cooking will look into it.`
         );
       case 'moved':
         return say(
-          `${host} sends visitors to ${answer.to}, so we couldn’t check it. Enter the address your homepage ends up at.`
+          onSameSite(answer.to, host)
+            ? `${host} sends visitors to ${answer.to}. We can’t check a homepage that does that yet.`
+            : `${host} sends visitors to ${answer.to}, so we couldn’t check it. If that’s your blog, enter its homepage address instead.`
         );
       case 'failed':
         return say(`We couldn’t load ${host}. Check the address, or try again later.`);
@@ -152,11 +163,14 @@
 <section class="card" aria-labelledby="blog-heading">
   <h2 id="blog-heading" class="text-lg font-semibold">Your blog</h2>
   {#if proven}
-    <p class="mt-1 text-sm"><strong class="break-all">{proven}</strong> is yours.</p>
+    <p class="mt-1 text-sm">
+      <strong class="break-all">{proven}</strong> is connected to your account.
+    </p>
   {/if}
   <p class="mt-1 text-sm text-caption">
-    Show that a blog is yours by adding one of the two lines below to its homepage. Once we find it,
-    anyone can see that the blog belongs to your account.
+    Show that a blog is yours. Enter its address, add one of the lines we give you to its homepage,
+    then tap Check. You can connect one blog at a time. Once we find the line, anyone can see that
+    the blog is connected to your account.
   </p>
 
   <form class="mt-4 flex flex-col gap-4" on:submit|preventDefault={check} novalidate>
@@ -192,7 +206,7 @@
       {/if}
       <div>
         <h3 class="!text-sm !font-medium">
-          {name ? 'Or a code, in the homepage’s header' : 'A code, in the homepage’s header'}
+          {name ? 'Or a code' : 'A code'}, in the homepage’s <code>&lt;head&gt;</code> section
         </h3>
         <code class="line">{codeHtml(code)}</code>
         <button
