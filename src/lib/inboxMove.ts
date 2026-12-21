@@ -273,8 +273,9 @@ export type InboxMove =
   | { step: 'offer-copy' }
   | { step: 'testing' }
   | { step: 'saving' }
-  | { step: 'copying'; report: CopyReport }
-  | { step: 'done'; report: CopyReport };
+  /** `moved`: their setting was changed just before this copy. */
+  | { step: 'copying'; report: CopyReport; moved: boolean }
+  | { step: 'done'; report: CopyReport; moved: boolean };
 
 export const inboxMove = writable<InboxMove>({ step: 'hidden' });
 
@@ -340,14 +341,15 @@ export async function moveInbox(pubkey: string, onMoved: () => void): Promise<vo
     if (!test.ok) return fail(test.reason === NO_LOGIN ? 'login' : 'relay-failed');
     if (!current()) return;
 
-    if (status.kind === 'move') {
+    const moving = status.kind === 'move';
+    if (moving) {
       inboxMove.set({ step: 'saving' });
       const saved = await saveList(pubkey, read.list, read.relays, current);
       if (saved !== 'saved') return fail(saved);
       resetOwnRelayLists();
       onMoved();
     }
-    await copy(pubkey, relay);
+    await copy(pubkey, relay, moving);
   } catch (e) {
     console.warn('[inboxMove] the move failed:', e);
     fail('relay-failed');
@@ -363,7 +365,7 @@ export async function copyOldMessages(pubkey: string): Promise<void> {
   running = true;
   const relay = new InboxRelay(OUR_INBOX_RELAY, inboxLogin(pubkey, true));
   try {
-    await copy(pubkey, relay);
+    await copy(pubkey, relay, false);
   } finally {
     relay.close();
     running = false;
@@ -397,16 +399,16 @@ async function saveList(
   }
 }
 
-async function copy(pubkey: string, to: InboxRelay): Promise<void> {
+async function copy(pubkey: string, to: InboxRelay, moved: boolean): Promise<void> {
   const from = new InboxRelay(CLOSING_INBOX_RELAY, inboxLogin(pubkey, true));
   const current = () => get(userPublickey) === pubkey;
   const nothingYet = { copied: 0, tooLarge: 0, failed: 0, finished: false };
-  inboxMove.set({ step: 'copying', report: nothingYet });
+  inboxMove.set({ step: 'copying', report: nothingYet, moved });
   try {
     const report = await copyMessages(from, to, pubkey, {
       cancelled: () => !current(),
       onProgress: (r) => {
-        if (current()) inboxMove.set({ step: 'copying', report: r });
+        if (current()) inboxMove.set({ step: 'copying', report: r, moved });
       }
     });
     if (!current()) return;
@@ -417,12 +419,12 @@ async function copy(pubkey: string, to: InboxRelay): Promise<void> {
         /* private browsing: we may offer the copy again, which is harmless */
       }
     }
-    inboxMove.set({ step: 'done', report });
+    inboxMove.set({ step: 'done', report, moved });
   } catch (e) {
     // The setting is already saved here, so this must not read as "nothing changed".
     console.warn('[inboxMove] the copy failed:', e);
     if (current()) {
-      inboxMove.set({ step: 'done', report: { ...nothingYet, stopped: 'old-relay' } });
+      inboxMove.set({ step: 'done', report: { ...nothingYet, stopped: 'old-relay' }, moved });
     }
   } finally {
     from.close();

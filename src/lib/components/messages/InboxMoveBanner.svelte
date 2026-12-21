@@ -23,17 +23,23 @@
       "The new inbox didn't answer, so nothing was changed. Try again in a few minutes.",
     login:
       'The new inbox needs you to approve a login, so nothing was changed. Try again and approve it.',
-    'not-signed': "Your new inbox setting wasn't approved, so nothing was changed.",
+    'not-signed':
+      "Your new inbox setting wasn't approved, so nothing was changed. Try again and approve it.",
     'not-saved': "We couldn't confirm that your new inbox setting was saved. Try again."
   };
 
   const count = (n: number, one: string, many: string) =>
     `${n.toLocaleString()} ${n === 1 ? one : many}`;
 
-  function outcome(r: CopyReport): string {
+  function outcome(r: CopyReport, moved: boolean): string {
+    return moved ? `Your inbox has moved. ${copied(r)}` : copied(r);
+  }
+
+  function copied(r: CopyReport): string {
     if (r.copied === 0 && r.finished && r.failed === 0 && r.tooLarge === 0) {
       return 'There were no old messages to copy.';
     }
+    if (r.copied === 0) return 'No old messages were copied.';
     return `Copied ${count(r.copied, 'old message', 'old messages')}.`;
   }
 
@@ -44,11 +50,13 @@
           ? 'The old inbox is gone, so any messages left there can no longer be copied.'
           : 'The old inbox stopped answering, so some messages may be missing. Try again before it closes.';
       case 'new-relay':
-        return 'The new inbox stopped answering, so some messages may be missing.';
+        return 'The new inbox stopped answering, so some messages may be missing. Try again in a few minutes.';
       case 'login':
-        return 'Some messages may be missing, because an inbox needs you to approve a login.';
+        return 'Some messages may be missing, because an inbox needs you to approve a login. Try again and approve it.';
       case 'full':
-        return "The new inbox can't take any more right now, so some messages may be missing. Try again tomorrow.";
+        return closed
+          ? "The new inbox can't take any more right now, so some messages weren't copied."
+          : "The new inbox can't take any more right now, so some messages weren't copied. Save anything important before auth.nostr1.com shuts down, and try again later today.";
       default:
         return '';
     }
@@ -57,7 +65,9 @@
   const start = () => moveInbox($userPublickey, () => watchInboxes($ndk, $userPublickey));
   const copy = () => copyOldMessages($userPublickey);
   $: canRetry =
-    $inboxMove.step === 'done' && (!$inboxMove.report.finished || $inboxMove.report.failed > 0);
+    $inboxMove.step === 'done' &&
+    (!$inboxMove.report.finished || $inboxMove.report.failed > 0) &&
+    !(closed && $inboxMove.report.stopped === 'old-relay');
 </script>
 
 {#if $inboxMove.step !== 'hidden'}
@@ -69,18 +79,19 @@
   >
     {#if $inboxMove.step === 'offer'}
       <h2 class="text-sm font-semibold" style="font-size: 1rem; color: var(--color-text-primary);">
-        {closed ? 'One of your message inboxes has closed' : 'Your message inbox is closing'}
+        {$inboxMove.others ? 'One of your message inboxes' : 'Your message inbox'}
+        {closed ? 'has closed' : 'is closing'}
       </h2>
       <p class="mt-1 text-sm" style="color: var(--color-caption);">
         {#if closed}
           auth.nostr1.com has shut down, so private messages sent there won't reach you. Move to the
           Zap Cooking inbox to keep getting them.
         {:else}
-          auth.nostr1.com holds your private messages and shuts down on the evening of December 22
-          (US Eastern). Move to the Zap Cooking inbox to keep getting messages and save your old
+          auth.nostr1.com holds your private messages and is shutting down. Move to the Zap Cooking
+          inbox before 7 PM US Eastern on December 22 to keep getting messages and save your old
           ones.
         {/if}
-        Only you can read them.
+        Your messages stay encrypted, so Zap Cooking can't read them.
         {#if $inboxMove.others}Your other inboxes stay as they are.{/if}
       </p>
       {#if $inboxMove.problem}
@@ -99,8 +110,8 @@
         Save your old messages
       </h2>
       <p class="mt-1 text-sm" style="color: var(--color-caption);">
-        Your inbox has moved to Zap Cooking. If you used auth.nostr1.com before, copy your old
-        messages before it shuts down on the evening of December 22 (US Eastern).
+        Your Zap Cooking inbox is set up. If you used auth.nostr1.com before, copy your old messages
+        before 7 PM US Eastern on December 22.
       </p>
       <div class="mt-3 flex gap-2">
         <button class="primary" on:click={copy}>Copy old messages</button>
@@ -112,18 +123,20 @@
       <p class="text-sm" style="color: var(--color-text-primary);">Saving your new inbox…</p>
     {:else if $inboxMove.step === 'copying'}
       <p class="text-sm" style="color: var(--color-text-primary);">
-        Your inbox has moved. Copying old messages… {$inboxMove.report.copied.toLocaleString()} so far.
+        {$inboxMove.moved ? 'Your inbox has moved. ' : ''}Copying old messages… {$inboxMove.report.copied.toLocaleString()}
+        so far.
       </p>
       <p class="mt-1 text-sm" style="color: var(--color-caption);">
         Keep Zap Cooking open until this finishes.
       </p>
     {:else}
       <p class="text-sm font-semibold" style="color: var(--color-text-primary);">
-        {outcome($inboxMove.report)}
+        {outcome($inboxMove.report, $inboxMove.moved)}
       </p>
       {#if $inboxMove.report.tooLarge > 0}
         <p class="mt-1 text-sm" style="color: var(--color-caption);">
-          {count($inboxMove.report.tooLarge, 'message was', 'messages were')} too large to copy.
+          {count($inboxMove.report.tooLarge, 'very long message was', 'very long messages were')} too
+          large to copy.
           {#if !closed}
             {$inboxMove.report.tooLarge === 1 ? 'It' : 'They'} will be gone once auth.nostr1.com shuts
             down, so save anything you need from {$inboxMove.report.tooLarge === 1 ? 'it' : 'them'} first.
@@ -141,7 +154,7 @@
         </p>
       {/if}
       <div class="mt-3 flex gap-2">
-        {#if canRetry}<button class="primary" on:click={copy}>Copy again</button>{/if}
+        {#if canRetry}<button class="primary" on:click={copy}>Try again</button>{/if}
         <button class="plain" on:click={hideInboxMove}>{canRetry ? 'Close' : 'Done'}</button>
       </div>
     {/if}
