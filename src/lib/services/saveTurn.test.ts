@@ -188,11 +188,18 @@ describe('a deletion from another tab', () => {
     expect(await deletedAt('grocery-a')).toBe(150);
   });
 
-  it('is ignored from another account, about another account’s, or with a bad signature', async () => {
+  it('is ignored from another account, about another account’s or kind of record, or with a bad signature', async () => {
     const real = removal(++ahead, ['grocery-a']);
     await say({ save: removal(ahead, ['grocery-a'], A, bob) });
     await say({ save: removal(ahead, ['grocery-a'], B) });
     await say({ save: { ...real, created_at: ahead + 1 } });
+    const article = {
+      kind: 5,
+      created_at: ahead,
+      tags: [['a', `30023:${A}:grocery-a`]],
+      content: ''
+    };
+    await say({ save: finalizeEvent(article, alice) });
     expect(await deletedAt('grocery-a')).toBeUndefined();
   });
 

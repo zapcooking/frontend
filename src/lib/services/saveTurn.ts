@@ -16,6 +16,7 @@ import { get } from 'svelte/store';
 import { NDKEvent, type NostrEvent } from '@nostr-dev-kit/ndk';
 import type NDK from '@nostr-dev-kit/ndk';
 import { verifyEvent, type Event as SignedEvent } from 'nostr-tools';
+import { parseCoordinate } from '$lib/coordinate';
 import { userPublickey } from '$lib/nostr';
 import { isNewerVersion, NO_VERSION } from '$lib/grocery/deleteStopped';
 import { readOwnRecords, type OwnRecords } from './ownRecords';
@@ -42,14 +43,16 @@ let tabs: BroadcastChannel | null | undefined;
 const taken = new Map<string, NostrEvent>();
 
 const DELETION_KIND = 5;
+const APP_DATA_KIND = 30078;
 const isDeletion = (event: { kind?: number }) => event.kind === DELETION_KIND;
 const dTagOf = (event: { tags: string[][] }) => event.tags.find((t) => t[0] === 'd')?.[1];
 /** What an event is about: a deletion can name several records. */
 function dTagsOf(event: NostrEvent): string[] {
   if (!isDeletion(event)) return [dTagOf(event) ?? ''].filter(Boolean);
   return event.tags.flatMap(([name, address]) => {
-    const [, pubkey, ...dTag] = name === 'a' ? address.split(':') : [];
-    return pubkey === event.pubkey && dTag.length ? [dTag.join(':')] : [];
+    const about = name === 'a' ? parseCoordinate(address) : null;
+    const isOurs = about?.kind === APP_DATA_KIND && about.pubkey === event.pubkey;
+    return isOurs && about.identifier ? [about.identifier] : [];
   });
 }
 /** A deletion has no id here, so that it goes before a save of the same date, as on relays. */

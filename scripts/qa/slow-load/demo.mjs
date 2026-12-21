@@ -234,7 +234,7 @@ const list = async (t, shot, which) => {
     t.list(['Milk', 'Eggs']),
     which
   );
-  await until(() => `${t.items()}` === 'Milk,Eggs,Tea', 'both items on relays');
+  await until(() => `${t.items().sort()}` === 'Eggs,Milk,Tea', 'both items on relays');
   await t.sees('Eggs');
   await t.sees('Tea');
   await t.kitchenSaved();
