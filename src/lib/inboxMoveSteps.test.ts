@@ -8,8 +8,10 @@ const OURS = 'wss://inbox.zap.cooking';
 const state = vi.hoisted(() => ({
   tags: [] as string[][],
   readable: true,
+  answer: null as null | ((url: string) => { created_at: number; tags: string[][] } | null),
   accepts: (_url: string): boolean => true,
   published: [] as string[][],
+  lists: [] as string[][][],
   queried: [] as string[]
 }));
 
@@ -24,13 +26,12 @@ vi.mock('$lib/nip65Routing', () => ({
 vi.mock('$lib/savedList', async (original: () => Promise<object>) => ({
   ...(await original()),
   discoverOwnWriteRelays: async () => ({ status: 'known', write: ['wss://a', 'wss://b'] }),
-  queryRelayNewest: async (url: string) => ({
-    url,
-    ok: state.readable,
-    list: state.readable
-      ? { kind: 10050, pubkey: get(userPublickey), created_at: 1, content: '', tags: state.tags }
-      : null
-  })
+  queryRelayNewest: async (url: string) => {
+    const answer = state.answer ? state.answer(url) : { created_at: 1, tags: state.tags };
+    const ok = state.readable && answer !== null;
+    const theirs = { kind: 10050, pubkey: get(userPublickey), content: '' };
+    return { url, ok, list: ok ? { ...theirs, ...answer } : null };
+  }
 }));
 vi.mock('$lib/inboxClient', async (original: () => Promise<object>) => ({
   ...(await original()),
@@ -51,7 +52,7 @@ vi.mock('$lib/inboxClient', async (original: () => Promise<object>) => ({
 
 import { NDKEvent, NDKPrivateKeySigner, NDKRelaySet } from '@nostr-dev-kit/ndk';
 import { ndk, userPublickey } from '$lib/nostr';
-import { copyOldMessages, inboxMove, moveInbox } from './inboxMove';
+import { checkInbox, copyOldMessages, inboxMove, moveInbox } from './inboxMove';
 
 const relayTag = (url: string) => ['relay', url];
 let pubkey = '';
@@ -64,8 +65,10 @@ beforeEach(async () => {
   Object.assign(state, {
     tags: [relayTag(CLOSING)],
     readable: true,
+    answer: null,
     accepts: () => true,
     published: [],
+    lists: [],
     queried: []
   });
   vi.spyOn(NDKRelaySet, 'fromRelayUrls').mockImplementation(
@@ -77,6 +80,7 @@ beforeEach(async () => {
     set: any
   ) {
     state.published.push(set.urls);
+    state.lists.push(this.tags);
     const ok = set.urls.filter(state.accepts);
     ok.forEach(() => this.emit('relay:published'));
     if (ok.length === 0) throw new Error('Not enough relays received the event');
@@ -115,6 +119,19 @@ describe('moving', () => {
     expect(get(inboxMove)).toEqual({ step: 'changed' });
     expect(state.published).toEqual([]);
     expect(state.queried).not.toContain(CLOSING);
+  });
+
+  it('keeps their other inbox when the relay with the newest list stops answering', async () => {
+    const older = { created_at: 1, tags: [relayTag(CLOSING)] };
+    const newest = { created_at: 2, tags: [relayTag('wss://other'), relayTag(CLOSING)] };
+    state.answer = (url: string) => (url === 'wss://a' ? newest : older);
+    await checkInbox(pubkey);
+    expect(get(inboxMove)).toEqual({ step: 'offer', others: true });
+
+    state.answer = (url: string) => (url === 'wss://a' ? null : older);
+    await moveInbox(pubkey, vi.fn());
+    expect(state.lists).toHaveLength(2);
+    for (const tags of state.lists) expect(tags).toEqual([relayTag('wss://other'), relayTag(OURS)]);
   });
 });
 

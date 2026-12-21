@@ -87,6 +87,12 @@ export function movedTags(tags: string[][]): string[][] {
 }
 
 /**
+ * The newest list read since the page loaded, per account. The relay that had
+ * it may not answer the next time, and an older one could lack an inbox.
+ */
+const newestRead = new Map<string, ListEvent>();
+
+/**
  * The member's inbox list, read directly from the relays it's kept on. Null if
  * too few of them answered to be sure this is the newest one.
  */
@@ -113,9 +119,14 @@ export async function readInboxList(
     const e = l as (ListEvent & { pubkey?: string; kind?: number }) | null;
     return e?.pubkey === pubkey && e?.kind === KIND_INBOX_LIST;
   };
+  const list = newestList(
+    newestRead.get(pubkey),
+    ...answers.map((a) => (isTheirs(a.list) ? a.list : null))
+  );
+  if (list) newestRead.set(pubkey, list);
   const evidence = answers.filter((a) => !isMoveRelay(a.url));
   if (!readQuorumMet(evidence, own.write)) return null;
-  return { list: newestList(...answers.map((a) => (isTheirs(a.list) ? a.list : null))), relays };
+  return { list, relays };
 }
 
 // ── Steps ───────────────────────────────────────────────────────
@@ -342,6 +353,7 @@ export function hideInboxMove(): void {
 /** On logout or account switch. A running copy stops by itself. */
 export function resetInboxMove(): void {
   checked = '';
+  newestRead.clear();
   hideInboxMove();
 }
 

@@ -52,9 +52,12 @@ async function setUp(size, home, more) {
     writes: 'ok',
     reads: 'ok',
     ms: 20,
+    /** Saves that relays have, and don't return yet. */
+    hides: () => false,
     /** The signer doesn't answer until this is false. */
     holdSigner: false,
     held: [],
+    deletions: [],
     /** Every request a signer got, with the account it was for. */
     asked: [],
     errors: []
@@ -101,21 +104,23 @@ async function setUp(size, home, more) {
       const [type, id, ...filters] = JSON.parse(String(raw));
       if (type === 'EVENT') {
         const plan = id.kind === 30078;
+        if (id.kind === 5) t.deletions.push(id);
         if (plan && t.writes === 'refuse') return send(['OK', id.id, false, 'blocked']);
         if (plan && !t.held.some((e) => e.id === id.id)) t.held.push(id);
         if (!plan || t.writes === 'ok') send(['OK', id.id, true, '']);
         return;
       }
       if (type !== 'REQ' || t.reads === 'silent') return;
+      const held = t.held.filter((e) => !t.hides(e));
       for (const f of filters) {
-        for (const e of t.held) {
+        for (const e of held) {
           if (f.kinds && !f.kinds.includes(e.kind)) continue;
           if (f.authors && !f.authors.includes(e.pubkey)) continue;
           if (f['#d'] && !f['#d'].includes(tag(e, 'd'))) continue;
           if (f['#a'] && !f['#a'].includes(tag(e, 'a'))) continue;
           const newer = (o) =>
             o.kind === e.kind && o.pubkey === e.pubkey && tag(o, 'd') === tag(e, 'd');
-          if (e.kind === 30078 && t.held.some((o) => newer(o) && o.created_at > e.created_at))
+          if (e.kind === 30078 && held.some((o) => newer(o) && o.created_at > e.created_at))
             continue;
           send(['EVENT', id, e]);
         }
@@ -260,6 +265,26 @@ async function setUp(size, home, more) {
         }),
       [anna.pubkey, count]
     );
+  t.line = (page = t.page) =>
+    page.evaluate(
+      () => document.querySelector('.status')?.textContent.trim().replace(/\s+/g, ' ') ?? ''
+    );
+  t.waitLine = async (text) => {
+    let last;
+    await until(async () => (last = await t.line()) === text, `the line "${text}"`).catch((e) => {
+      throw new Error(`${e.message}, last "${last}"`);
+    });
+  };
+  t.notice = () => t.page.locator('#kitchen-save-notice');
+  t.tab = (name) =>
+    t.page.locator(`a[href="/my-kitchen/${name}"]`).filter({ visible: true }).first().click();
+  /** As when the cook switches to another tab or locks the phone. */
+  t.hide = (page = t.page) =>
+    page.evaluate(() => {
+      Object.defineProperty(document, 'visibilityState', { value: 'hidden', configurable: true });
+      Object.defineProperty(document, 'hidden', { value: true, configurable: true });
+      document.dispatchEvent(new Event('visibilitychange'));
+    });
   more(t);
   return t;
 }

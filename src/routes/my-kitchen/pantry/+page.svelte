@@ -10,7 +10,6 @@
     pantryInitialized,
     pantryLoadFailed,
     pantryEditable,
-    pantrySaving,
     pantryReadOnly,
     pantryDecryptFailed
   } from '$lib/stores/pantryStore';
@@ -23,7 +22,6 @@
   import PanLoader from '../../../components/PanLoader.svelte';
   import PullToRefresh from '../../../components/PullToRefresh.svelte';
   import BasketIcon from 'phosphor-svelte/lib/Basket';
-  import CircleNotchIcon from 'phosphor-svelte/lib/CircleNotch';
   import CheffyIcon from '../../../components/icons/CheffyIcon.svelte';
   import StarIcon from 'phosphor-svelte/lib/Star';
 
@@ -99,12 +97,6 @@
         </div>
       </div>
       <div class="flex items-center gap-2 flex-wrap">
-        {#if $pantrySaving}
-          <div class="flex items-center gap-1.5 text-sm text-caption">
-            <CircleNotchIcon size={16} class="animate-spin" />
-            <span>Saving…</span>
-          </div>
-        {/if}
         {#if $pantryItems.length > 0 && $pantryEditable}
           <a
             href="/my-kitchen/planner?planWithPantry=1"

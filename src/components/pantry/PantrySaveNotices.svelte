@@ -1,6 +1,7 @@
 <script lang="ts">
   import XIcon from 'phosphor-svelte/lib/X';
   import StickyNotices from '../StickyNotices.svelte';
+  import { NOTICE_ID, watchNotice } from '../saveNotice';
   import { askAgain } from '$lib/askAgain';
   import { nameList } from '$lib/nameList';
   import {
@@ -39,7 +40,13 @@
         </p>
       </div>
     {:else if $pantryNotSaved}
-      <div role="alert" class="{BOX} flex-wrap bg-red-500/10 border-red-500/30">
+      <div
+        id={NOTICE_ID}
+        tabindex="-1"
+        role="alert"
+        use:watchNotice
+        class="{BOX} flex-wrap bg-red-500/10 border-red-500/30"
+      >
         <p class="text-sm flex-1 min-w-[12rem]" style="color: var(--color-text-primary)">
           {WHY[$pantryNotSaved]}
         </p>

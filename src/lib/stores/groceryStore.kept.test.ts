@@ -9,6 +9,7 @@ import NDK, { NDKPrivateKeySigner } from '@nostr-dev-kit/ndk';
 import { finalizeEvent, generateSecretKey, getPublicKey } from 'nostr-tools';
 
 const h = vi.hoisted(() => ({
+  keptTabs: [] as { written(): Promise<void> }[],
   writeRelays: [] as string[],
   /** How often the signer was asked to approve a save, and what happens each time. */
   asks: 0,
@@ -42,6 +43,16 @@ vi.mock('$lib/encryptionService', () => ({
     return text;
   }
 }));
+/** Every tab's kept copies, so a test can wait until they're written. */
+vi.mock('$lib/keptChanges', async (original: () => Promise<typeof import('$lib/keptChanges')>) => {
+  const real = await original();
+  const createKeptTab: typeof real.createKeptTab = (...args) => {
+    const tab = real.createKeptTab(...args);
+    h.keptTabs.push(tab);
+    return tab;
+  };
+  return { ...real, createKeptTab };
+});
 vi.mock('$lib/extensionRestore', () => ({ whenExtensionRestored: async () => {} }));
 vi.mock('$lib/signerConnected', () => ({ isSignerConnected: () => !h.passkeyLocked }));
 vi.mock('$lib/authManager', () => ({
@@ -71,6 +82,9 @@ import { groceryStore } from './groceryStore';
 type Store = typeof groceryStore;
 const setNdk = (ndkStore as unknown as { set(v: unknown): void }).set;
 const setPubkey = (userPublickey as unknown as { set(v: string): void }).set;
+
+// So a save doesn't wait half a second for other tabs. Those messages: twoTabs.test.ts.
+Reflect.deleteProperty(globalThis, 'BroadcastChannel');
 
 const T0 = 1_760_000_000;
 const alice = generateSecretKey();
@@ -131,7 +145,14 @@ const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const storage = fakeKeptStorage();
 const signedInAs = { pubkey: '' };
 const copies = () => storage.rows('copies').length;
-const kept = (count = 1) => vi.waitFor(() => expect(copies()).toBe(count));
+/** Copies are written after the change that makes them, one at a time. */
+const written = () =>
+  Promise.all(h.keptTabs.map((tab: { written(): Promise<void> }) => tab.written()));
+const kept = (count = 1) =>
+  vi.waitFor(async () => {
+    await written();
+    expect(copies()).toBe(count);
+  });
 const gone = () => kept(0);
 const settled = () =>
   vi.waitFor(() =>
@@ -170,10 +191,14 @@ async function start(items = ['Milk', 'Rice']) {
 }
 /** The page closes, with everything in memory lost, and the lists are opened again. */
 async function comeBack() {
-  await vi.waitFor(() => expect(copies()).toBeGreaterThan(0));
+  await written();
+  expect(copies()).toBeGreaterThan(0);
   groceryStore.clear();
+  storage.stopSaving();
   await groceryStore.load();
 }
+/** Tabs a test opened. One left open would take, and send, what the next tests keep. */
+const opened: Store[] = [];
 /** Another tab, or a new visit, with its own copy of every module. Nothing is loaded yet. */
 async function newPage(): Promise<Store> {
   vi.resetModules();
@@ -181,6 +206,7 @@ async function newPage(): Promise<Store> {
   const nostr = await import('$lib/nostr');
   (nostr.ndk as any).set(client);
   (nostr.userPublickey as any).set(A);
+  opened.push(second);
   return second;
 }
 async function secondTab(): Promise<Store> {
@@ -200,14 +226,18 @@ beforeEach(() => {
   vi.stubGlobal('navigator', { locks: storage.locks });
   vi.stubGlobal('localStorage', { getItem: () => signedInAs.pubkey });
   storage.empty();
+  h.keptTabs.length = 0;
   Object.assign(storage.state, { full: false, blocked: false });
   signedInAs.pubkey = A;
 });
-afterEach(() => {
+afterEach(async () => {
   vi.useRealTimers();
-  groceryStore.destroy();
-  groceryStore.clear();
+  for (const store of [groceryStore, ...opened.splice(0)]) {
+    store.destroy();
+    store.clear();
+  }
   setPubkey('');
+  await written();
   for (const relay of client?.pool.relays.values() ?? []) relay.disconnect();
   relays.splice(0).forEach((r) => r.close());
   vi.unstubAllGlobals();
@@ -240,7 +270,6 @@ describe('the next visit', () => {
     add('Tea');
     groceryStore.toggleItem('shop', 'Milk');
     await kept();
-    await wait(10);
     groceryStore.clear();
     await groceryStore.putBackKept();
     expect(shown()).toEqual(['Milk ✓', 'Rice', 'Tea']);
@@ -326,8 +355,7 @@ describe('the next visit', () => {
     const list = await groceryStore.addList('Party');
     add('Tea', list.id);
     relay.refuses = false;
-    await vi.waitFor(() => expect(copies()).toBe(1));
-    await wait(10);
+    await kept();
     await comeBack();
     await settled();
     expect(
@@ -366,7 +394,6 @@ describe('the next visit', () => {
     groceryStore.toggleItem('shop', 'Milk');
     groceryStore.removeItem('shop', 'Rice');
     await kept();
-    await wait(10);
     relay.events.push(saved(T0 + 10, ['Milk', 'Rice', 'Eggs']));
     await comeBack();
     await settled();
@@ -446,9 +473,9 @@ describe('the next visit', () => {
     void groceryStore.saveNow();
     await vi.waitFor(() => expect(relay.events).toHaveLength(2));
     await kept();
-    await wait(10);
     relay.quiet = false;
     groceryStore.clear();
+    storage.stopSaving();
     // Reading relays for the check doesn't work yet.
     const handle = relay.handle.bind(relay);
     const reads = vi.spyOn(relay, 'handle').mockImplementation(() => {});
@@ -802,6 +829,251 @@ describe('Dinner changes saves the list while it has an edit', () => {
     expect(shown()).toEqual(['Milk', 'Rice', 'Tea', 'Oil']);
     await groceryStore.saveNow();
     expect(held(relay)).toEqual(['Milk', 'Rice', 'Tea', 'Oil']);
+  });
+});
+
+describe('a load finds another device’s version while an edit is being sent (#1212)', () => {
+  /** A load that started before the edit. Its answer comes when the test says so. */
+  async function slowLoad(relay: TestRelay) {
+    const handle = relay.handle.bind(relay);
+    let answer: (() => void) | undefined;
+    vi.spyOn(relay, 'handle').mockImplementation((socket: any, message: any) => {
+      // Not NDK's own requests for the account's settings.
+      const isLoad = message[0] === 'REQ' && message[2].kinds?.includes(30078);
+      if (isLoad && !answer) answer = () => handle(socket, message);
+      else handle(socket, message);
+    });
+    const loading = groceryStore.load();
+    await vi.waitFor(() => expect(answer).toBeDefined());
+    return async () => {
+      answer!();
+      await loading;
+    };
+  }
+
+  /** The load's answer comes after the relay has the edit, and before it says so. */
+  async function foundWhileSending(edit: () => void, found: StoredEvent) {
+    const relay = await start();
+    const answerLoad = await slowLoad(relay);
+    relay.quiet = true;
+    edit();
+    const saving = groceryStore.saveNow();
+    await vi.waitFor(() => expect(relay.events).toHaveLength(2));
+    relay.quiet = false;
+    const [sent] = relay.events.splice(1, 1, found);
+    await answerLoad();
+    relay.events.push(sent);
+    for (const socket of relay.sockets) socket.reply(['OK', sent.id, true, '']);
+    await saving;
+    return relay;
+  }
+  const unsaved = () => groceryStore.hasUnsavedEdit('shop');
+
+  for (const [which, at] of [
+    ['newer', later],
+    ['older', () => T0 + 10]
+  ] as const) {
+    const isOlder = which === 'older';
+    for (const [what, edit, theirs, all, asks] of [
+      [
+        'another item',
+        () => add('Tea'),
+        ['Milk', 'Rice', 'Eggs'],
+        ['Milk', 'Rice', 'Eggs', 'Tea'],
+        2
+      ],
+      ['a tick, and an item taken off', () => add('Tea'), ['Milk ✓'], ['Milk ✓', 'Tea'], 2],
+      [
+        'the same removal, and another item',
+        () => groceryStore.removeItem('shop', 'Rice'),
+        ['Milk', 'Eggs'],
+        ['Milk', 'Eggs'],
+        isOlder ? 2 : 1
+      ],
+      [
+        'the same tick, and another item',
+        () => groceryStore.toggleItem('shop', 'Milk'),
+        ['Milk ✓', 'Rice', 'Eggs'],
+        ['Milk ✓', 'Rice', 'Eggs'],
+        isOlder ? 2 : 1
+      ],
+      ['nothing new', () => add('Tea'), ['Milk', 'Rice'], ['Milk', 'Rice', 'Tea'], isOlder ? 1 : 2]
+    ] as const) {
+      it(`${what}, with a date ${which} than the edit’s`, async () => {
+        const relay = await foundWhileSending(edit, saved(at(), [...theirs]));
+        expect([held(relay), shown(), unsaved()]).toEqual([all, all, false]);
+        expect(h.asks).toBe(asks);
+        expect(why()).toBeUndefined();
+        await gone();
+      });
+    }
+  }
+
+  it('an item removed here and changed there stays, and is named', async () => {
+    const relay = await foundWhileSending(
+      () => groceryStore.removeItem('shop', 'Rice'),
+      saved(T0 + 10, ['Milk', 'Rice 2'])
+    );
+    expect([held(relay), shown()]).toEqual([
+      ['Milk', 'Rice 2'],
+      ['Milk', 'Rice 2']
+    ]);
+    expect(get(groceryStore.notices).shop?.kept).toEqual(['Rice']);
+  });
+
+  it('a newer one that cannot be unlocked: the edit is not called saved', async () => {
+    h.locked = 'Secret';
+    await foundWhileSending(() => add('Tea'), saved(later(), ['Secret']));
+    expect([why(), unsaved(), shown()]).toEqual(['locked', true, ['Milk', 'Rice', 'Tea']]);
+    await kept();
+  });
+
+  it('an older one that cannot be unlocked: the edit is saved', async () => {
+    h.locked = 'Secret';
+    const relay = await foundWhileSending(() => add('Tea'), saved(T0 + 10, ['Secret']));
+    expect([why(), unsaved(), held(relay)]).toEqual([undefined, false, ['Milk', 'Rice', 'Tea']]);
+  });
+
+  it('the signer declines the second save: the other device’s item stays here, unsaved', async () => {
+    h.onAsk = async (ask: number) => {
+      if (ask > 1) throw new Error('denied');
+    };
+    const relay = await foundWhileSending(
+      () => add('Tea'),
+      saved(T0 + 10, ['Milk', 'Rice', 'Eggs'])
+    );
+    const all = ['Milk', 'Rice', 'Eggs', 'Tea'];
+    expect([why(), unsaved(), shown()]).toEqual(['refused', true, all]);
+    await kept();
+    h.onAsk = async () => {};
+    await comeBack();
+    await settled();
+    expect([held(relay), shown()]).toEqual([all, all]);
+    await gone();
+  });
+
+  it('the save finds the same one itself: the signer is asked once for it', async () => {
+    const relay = await start();
+    const answerLoad = await slowLoad(relay);
+    h.onAsk = async (ask: number) => {
+      if (ask > 1) return;
+      relay.events.push(saved(T0 + 10, ['Milk', 'Rice', 'Eggs']));
+      await answerLoad();
+    };
+    add('Tea');
+    await groceryStore.saveNow();
+    const all = ['Milk', 'Rice', 'Eggs', 'Tea'];
+    expect([held(relay), shown(), relay.events.length, h.asks]).toEqual([all, all, 3, 2]);
+  });
+
+  it('the save finds an even newer one: nothing in that is taken off', async () => {
+    const relay = await start();
+    const answerLoad = await slowLoad(relay);
+    h.onAsk = async (ask: number) => {
+      if (ask > 1) return;
+      relay.events.push(saved(T0 + 10, ['Milk', 'Rice', 'Eggs']));
+      await answerLoad();
+      relay.events.push(saved(T0 + 20, ['Milk', 'Rice', 'Eggs', 'Oil']));
+    };
+    add('Tea');
+    await groceryStore.saveNow();
+    const all = ['Milk', 'Rice', 'Eggs', 'Oil', 'Tea'];
+    expect([held(relay), shown(), h.asks]).toEqual([all, all, 2]);
+  });
+
+  it('two loads answer, the second with an older one: the first is still combined', async () => {
+    const relay = await start();
+    const answers = [await slowLoad(relay), await slowLoad(relay)];
+    relay.quiet = true;
+    add('Tea');
+    const saving = groceryStore.saveNow();
+    await vi.waitFor(() => expect(relay.events).toHaveLength(2));
+    relay.quiet = false;
+    const [sent] = relay.events.splice(1, 1, saved(T0 + 20, ['Milk', 'Rice', 'Eggs']));
+    await answers[0]();
+    relay.events.splice(1, 1, saved(T0 + 10, ['Milk', 'Rice']));
+    await answers[1]();
+    relay.events.push(sent);
+    for (const socket of relay.sockets) socket.reply(['OK', sent.id, true, '']);
+    await saving;
+    expect(held(relay)).toEqual(['Milk', 'Rice', 'Eggs', 'Tea']);
+  });
+
+  it('two loads answer, the second with the edit itself: the first is still combined', async () => {
+    const relay = await start();
+    const answers = [await slowLoad(relay), await slowLoad(relay)];
+    relay.quiet = true;
+    add('Tea');
+    const saving = groceryStore.saveNow();
+    await vi.waitFor(() => expect(relay.events).toHaveLength(2));
+    relay.quiet = false;
+    const [sent] = relay.events.splice(1, 1, saved(T0 + 20, ['Milk', 'Rice', 'Eggs']));
+    await answers[0]();
+    relay.events.push(sent);
+    await answers[1]();
+    for (const socket of relay.sockets) socket.reply(['OK', sent.id, true, '']);
+    await saving;
+    expect(held(relay)).toEqual(['Milk', 'Rice', 'Eggs', 'Tea']);
+    expect(h.asks).toBe(2);
+  });
+
+  it('the load only finds the edit itself: the signer is not asked again', async () => {
+    const relay = await start();
+    const answerLoad = await slowLoad(relay);
+    relay.quiet = true;
+    add('Tea');
+    const saving = groceryStore.saveNow();
+    await vi.waitFor(() => expect(relay.events).toHaveLength(2));
+    await answerLoad();
+    for (const socket of relay.sockets) socket.reply(['OK', relay.events[1].id, true, '']);
+    await saving;
+    expect([unsaved(), relay.events.length, h.asks]).toEqual([false, 2, 1]);
+  });
+
+  it('the page closes before both are saved: the other device’s item is kept too', async () => {
+    h.onAsk = async (ask: number) => {
+      // The second save never gets past the signer.
+      if (ask > 1) await new Promise(() => {});
+    };
+    const relay = await start();
+    const answerLoad = await slowLoad(relay);
+    relay.quiet = true;
+    add('Tea');
+    void groceryStore.saveNow();
+    await vi.waitFor(() => expect(relay.events).toHaveLength(2));
+    relay.quiet = false;
+    const [sent] = relay.events.splice(1, 1, saved(T0 + 10, ['Milk', 'Rice', 'Eggs']));
+    await answerLoad();
+    relay.events.push(sent);
+    for (const socket of relay.sockets) socket.reply(['OK', sent.id, true, '']);
+    await vi.waitFor(() => expect(h.asks).toBe(2));
+    h.onAsk = async () => {};
+    await comeBack();
+    await settled();
+    expect(held(relay)).toEqual(['Milk', 'Rice', 'Eggs', 'Tea']);
+  });
+
+  it('for another list: only that one is combined and saved again', async () => {
+    const relay = await start();
+    relay.events.push(saved(T0, ['Cake'], 'party'));
+    await groceryStore.load();
+    const answerLoad = await slowLoad(relay);
+    relay.quiet = true;
+    add('Tea');
+    add('Plates', 'party');
+    const saving = groceryStore.saveNow();
+    await vi.waitFor(() => expect(relay.events).toHaveLength(4));
+    relay.quiet = false;
+    const sent = relay.events.splice(2, 2, saved(T0 + 10, ['Cake', 'Juice'], 'party'));
+    await answerLoad();
+    relay.events.push(...sent);
+    for (const { id } of sent) {
+      for (const socket of relay.sockets) socket.reply(['OK', id, true, '']);
+    }
+    await saving;
+    expect(held(relay)).toEqual(['Milk', 'Rice', 'Tea']);
+    expect(held(relay, 'party')).toEqual(['Cake', 'Juice', 'Plates']);
+    expect(h.asks).toBe(3);
   });
 });
 
@@ -1205,7 +1477,8 @@ describe('the cook deleted them in another tab', () => {
     signedInAs.pubkey = A;
     relay.quiet = false;
     add('Tea', id);
-    await vi.waitFor(() => expect(held(relay, id)?.sort()).toEqual(['Soup', 'Tea']));
+    // The first send has to end before the next one: NDK gives it 2.5 seconds.
+    await vi.waitFor(() => expect(held(relay, id)?.sort()).toEqual(['Soup', 'Tea']), 5000);
   });
 
   it('nothing was unsaved here when they signed out: the change is sent', async () => {

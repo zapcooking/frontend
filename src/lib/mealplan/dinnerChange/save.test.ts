@@ -4,6 +4,8 @@ import { relay, type StoredEvent } from './testRelay';
 
 const ME = 'a'.repeat(64);
 
+// The events here aren't signed, so they can't be passed to other tabs.
+Reflect.deleteProperty(globalThis, 'BroadcastChannel');
 vi.mock('$app/environment', () => ({ browser: true, dev: false }));
 vi.mock('$lib/nostr', async () => {
   const { writable } = await import('svelte/store');

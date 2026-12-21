@@ -23,6 +23,7 @@ import { getAuthManager } from '$lib/authManager';
 import type { AskAgain } from '$lib/askAgain';
 import { getOutboxRelays } from '$lib/relayListCache';
 import { readOwnRecords } from '$lib/services/ownRecords';
+import { readBeforeSave } from '$lib/services/saveTurn';
 import type { SilentRelays } from '$lib/services/silentRelays';
 import { CLIENT_TAG_IDENTIFIER } from '$lib/consts';
 import {
@@ -53,22 +54,42 @@ export type PantryFetchResult =
   | { status: 'empty' }
   /** Not enough relays answered to know. Never treat this as empty. */
   | { status: 'unavailable' };
+/** During a turn nothing is unlocked: `open` does that afterwards. */
+export type FoundPantry = {
+  status: 'found';
+  event: NDKEvent;
+  open: () => Promise<PantryFetchResult>;
+};
 
 /**
  * `beforeSave`: waits for every connected relay, and stops when one goes silent
  * or too few answer. It remembers the silent ones the cook has chosen to go on without.
  * `have`: id of the version the caller has.
  * `again`: the cook tapped Try again, so their signer may be asked once more.
+ * `asked`: it's this tab's turn to save (`inTurn`), so what's found isn't unlocked yet.
  */
+export async function fetchPantry(options?: {
+  beforeSave?: SilentRelays;
+  have?: string;
+  again?: AskAgain;
+}): Promise<PantryFetchResult>;
+export async function fetchPantry(options: {
+  beforeSave: SilentRelays;
+  have?: string;
+  again?: AskAgain;
+  asked?: Promise<void>;
+}): Promise<PantryFetchResult | FoundPantry>;
 export async function fetchPantry({
   beforeSave,
   have,
-  again
+  again,
+  asked
 }: {
   beforeSave?: SilentRelays;
   have?: string;
   again?: AskAgain;
-} = {}): Promise<PantryFetchResult> {
+  asked?: Promise<void>;
+} = {}): Promise<PantryFetchResult | FoundPantry> {
   const pubkey = get(userPublickey);
   const ndkInstance = get(ndk);
 
@@ -78,17 +99,22 @@ export async function fetchPantry({
 
   await ndkReady;
 
-  const read = await readOwnRecords(ndkInstance, pubkey, PANTRY_KIND, {
-    dTags: [PANTRY_D_TAG],
-    everyRelay: !!beforeSave
-  });
-  if (beforeSave && !beforeSave.goOn(read, !!again)) return { status: 'unavailable' };
+  if (beforeSave) {
+    const { read, event } = await readBeforeSave(ndkInstance, pubkey, PANTRY_KIND, PANTRY_D_TAG, {
+      asked
+    });
+    if (!beforeSave.goOn(read, !!again)) return { status: 'unavailable' };
+    if (!event) return { status: 'empty' };
+    if (event.id === have) return { status: 'same' };
+    const open = () => decryptPantryEvent(event, pubkey, again);
+    return asked ? { status: 'found', event, open } : open();
+  }
+  const read = await readOwnRecords(ndkInstance, pubkey, PANTRY_KIND, { dTags: [PANTRY_D_TAG] });
   const event = read.events.find((e) => e.tags.some((t) => t[0] === 'd' && t[1] === PANTRY_D_TAG));
-  if (event && event.id === have) return { status: 'same' };
   // A pantry that was found is used even when other relays didn't answer:
   // otherwise one dead relay on a cook's list could lock them out for good.
   if (event) return decryptPantryEvent(event, pubkey, again);
-  return { status: beforeSave || read.complete ? 'empty' : 'unavailable' };
+  return { status: read.complete ? 'empty' : 'unavailable' };
 }
 
 async function decryptPantryEvent(

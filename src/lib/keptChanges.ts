@@ -18,7 +18,7 @@
  */
 import { browser } from '$app/environment';
 
-export type KeptKind = 'planner' | 'grocery';
+export type KeptKind = 'planner' | 'grocery' | 'pantry';
 
 const DB_NAME = 'zapcooking-kept-changes';
 const KEYS = 'keys';

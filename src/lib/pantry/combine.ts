@@ -24,6 +24,15 @@ const sameStaple = (a: PantryItem, b: PantryItem) => !!a.isStaple === !!b.isStap
 const sameItem = (a: PantryItem, b: PantryItem) =>
   sameName(a, b) && sameAmount(a, b) && sameStaple(a, b);
 
+/** The same items, in any order. */
+export const samePantry = (a: Pantry, b: Pantry) => {
+  const there = new Map(b.items.map((i) => [i.id, i]));
+  return (
+    a.items.length === b.items.length &&
+    a.items.every((i) => there.has(i.id) && sameItem(i, there.get(i.id)!))
+  );
+};
+
 function withAmount(item: PantryItem, from: PantryItem): PantryItem {
   const next = { ...item, quantity: from.quantity, unit: from.unit };
   if (next.quantity === undefined) delete next.quantity;
@@ -102,6 +111,24 @@ export function combinePantries(base: Pantry, mine: Pantry, newer: Pantry): Comb
     kept,
     changed
   };
+}
+
+/**
+ * `mine` with only the changes made since `was`, on top of `base`, the version both were
+ * made from. `was` holds changes that aren't this tab's to send.
+ */
+export function onlyChangesSince(
+  was: Pantry,
+  mine: Pantry,
+  base: Pantry | null
+): { pantry: Pantry; changed: boolean } {
+  const start = base ?? { ...was, items: [] };
+  const [before, here] = [was, mine].map((p) => new Set(p.items.map((i) => i.id)));
+  // Taken off since, whatever `was` had changed about it.
+  const items = start.items.filter((i) => here.has(i.id) || !before.has(i.id));
+  const removed = items.length < start.items.length;
+  const { pantry, changed } = combinePantries(was, mine, removed ? { ...start, items } : start);
+  return { pantry, changed: changed || removed };
 }
 
 /** A save that was signed and sent, whether or not any relay is known to have it. */

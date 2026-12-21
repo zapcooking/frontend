@@ -54,6 +54,18 @@ it('names only what is unsaved', () => {
   );
 });
 
+it('names one, two or three', () => {
+  const text = (...unsaved: SignOutState['unsaved']) =>
+    signOutText(state('ask', 0, false, unsaved));
+  expect(text('pantry')).toBe(
+    "Some changes to your pantry aren't saved yet. Signing out now deletes them from this device."
+  );
+  expect(text('grocery', 'pantry')).toContain("to your grocery lists and pantry aren't");
+  expect(text('planner', 'grocery', 'pantry')).toContain(
+    "to your meal plan, grocery lists and pantry aren't saved yet."
+  );
+});
+
 it('says only "Save changes" when saving cannot end in signing out', () => {
   expect(saveButton(state('ask', 0, true))).toBe('Save changes');
 });

@@ -7,8 +7,10 @@ vi.mock('$app/environment', () => ({ browser: true }));
 
 vi.mock('$lib/nostr', async () => {
   const { writable } = await import('svelte/store');
-  return { userPublickey: writable('a'.repeat(64)) };
+  return { ndk: writable(null), userPublickey: writable('a'.repeat(64)) };
 });
+
+vi.mock('$lib/authManager', () => ({}));
 
 vi.mock('$lib/services/pantryService', () => ({
   fetchPantry: vi.fn(),
@@ -877,6 +879,7 @@ describe('a newer pantry saved somewhere else', () => {
   it('tries again when the connection comes back', async () => {
     const page = new EventTarget();
     vi.stubGlobal('window', page);
+    vi.stubGlobal('document', Object.assign(new EventTarget(), { visibilityState: 'visible' }));
     try {
       pantryStore.init();
       await withButter();
@@ -917,6 +920,7 @@ describe('switching accounts', () => {
     const alices = later<pantryService.PantryFetchResult>();
     fetchPantry.mockReturnValueOnce(alices.promise);
     void pantryStore.load();
+    await vi.advanceTimersByTimeAsync(0);
     fetchPantry.mockResolvedValue(loaded(['Rice']));
     mockPubkey.set(BOB);
     await vi.advanceTimersByTimeAsync(0);

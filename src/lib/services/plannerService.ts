@@ -31,6 +31,7 @@ import type { AskAgain } from '$lib/askAgain';
 import { whenExtensionRestored } from '$lib/extensionRestore';
 import { getOutboxRelays } from '$lib/relayListCache';
 import { readOwnRecords } from '$lib/services/ownRecords';
+import { readBeforeSave, tellTabs } from '$lib/services/saveTurn';
 import { readCurrent } from '$lib/services/relayRecheck';
 import type { SilentRelays } from '$lib/services/silentRelays';
 import { CLIENT_TAG_IDENTIFIER } from '$lib/consts';
@@ -218,31 +219,46 @@ export type PlanCheck =
     }
   /** There's a newer one, but it couldn't be unlocked. */
   | { status: 'locked'; version: ListVersion };
+/** During a turn nothing is unlocked: `open` does that afterwards. */
+export type FoundPlan = { status: 'found'; open: () => Promise<PlanCheck> };
 
 /**
  * Looks for a newer version of a week, and for its deletion, before it's saved or
  * deleted. `known`: date of the newest version known of, if that's later than `have`.
  * `seenDeletion`: date of the last deletion already taken in here.
  * `again`: the cook tapped Retry, so the signer may be asked once more.
+ * `asked`: it's this tab's turn to save (`inTurn`), so a newer one isn't unlocked yet.
  */
+export async function checkMealPlan(
+  weekId: string,
+  versions: { have: ListVersion; known: number; seenDeletion: number },
+  silentRelays: SilentRelays,
+  again?: AskAgain
+): Promise<PlanCheck>;
+export async function checkMealPlan(
+  weekId: string,
+  versions: { have: ListVersion; known: number; seenDeletion: number },
+  silentRelays: SilentRelays,
+  again: AskAgain | undefined,
+  asked: Promise<void> | undefined
+): Promise<PlanCheck | FoundPlan>;
 export async function checkMealPlan(
   weekId: string,
   { have, known, seenDeletion }: { have: ListVersion; known: number; seenDeletion: number },
   silentRelays: SilentRelays,
-  again?: AskAgain
-): Promise<PlanCheck> {
+  again?: AskAgain,
+  asked?: Promise<void>
+): Promise<PlanCheck | FoundPlan> {
   const pubkey = get(userPublickey);
   const ndkInstance = get(ndk);
   if (!browser || !pubkey || !ndkInstance) return { status: 'unavailable' };
   await ndkReady;
   const dTag = dTagForWeek(weekId);
-  const read = await readOwnRecords(ndkInstance, pubkey, MEALPLAN_KIND, {
-    dTags: [dTag],
-    everyRelay: true,
-    deletions: true
+  const { read, event } = await readBeforeSave(ndkInstance, pubkey, MEALPLAN_KIND, dTag, {
+    deletions: true,
+    asked
   });
   if (!silentRelays.goOn(read, !!again)) return { status: 'unavailable' };
-  const event = read.events.find((e) => e.tags.some((t) => t[0] === 'd' && t[1] === dTag));
   // Relays apply a deletion to every version up to its date. One of them may have missed it.
   const deletedAt = read.deletedAt.get(dTag) ?? 0;
   if (deletedAt > seenDeletion && deletedAt >= Math.max(event?.created_at ?? 0, have.at, known)) {
@@ -257,10 +273,13 @@ export async function checkMealPlan(
   if (!event) return { status: 'same' };
   const version = { at: event.created_at ?? 0, id: event.id };
   if (!isNewerVersion(version, have)) return { status: 'same' };
-  const found = await decryptMealPlanEvent(weekId, event, pubkey, { again });
-  return found.status === 'ok'
-    ? { status: 'newer', plan: found.plan, version, readOnly: found.readOnly, deleted: false }
-    : { status: 'locked', version };
+  const open = async (): Promise<PlanCheck> => {
+    const found = await decryptMealPlanEvent(weekId, event, pubkey, { again });
+    return found.status === 'ok'
+      ? { status: 'newer', plan: found.plan, version, readOnly: found.readOnly, deleted: false }
+      : { status: 'locked', version };
+  };
+  return asked ? { status: 'found', open } : open();
 }
 
 /** The account can change while the signer is asking, or relays are. */
@@ -350,6 +369,7 @@ export async function deleteMealPlan(
   event.created_at = at;
   await event.sign();
   await publish(event, pubkey);
+  tellTabs(event);
 }
 
 export { createEmptyMealPlan } from '$lib/mealplan/schema';

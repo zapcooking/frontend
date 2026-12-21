@@ -41,10 +41,12 @@ import {
   publishMealPlan,
   signMealPlan,
   type MealPlanFetchResult,
+  type FoundPlan,
   type PlanCheck,
   type WeekTap
 } from '$lib/services/plannerService';
 import { signerAsks } from '$lib/services/pantryService';
+import { inTurn, tellTabs } from '$lib/services/saveTurn';
 import { createSilentRelays } from '$lib/services/silentRelays';
 import {
   createEmptyMealPlan,
@@ -54,7 +56,13 @@ import {
   type MealSlot,
   type MealSlotKey
 } from '$lib/mealplan/schema';
-import { currentWeekId, isValidWeekId, nextWeekId, prevWeekId } from '$lib/mealplan/week';
+import {
+  currentWeekId,
+  dTagForWeek,
+  isValidWeekId,
+  nextWeekId,
+  prevWeekId
+} from '$lib/mealplan/week';
 import { notifyMealPlanMutated } from '$lib/grocery/hooks';
 import { combinePlans } from '$lib/mealplan/combine';
 import { parseKeptWeek, type KeptWeek } from '$lib/mealplan/keptWeek';
@@ -100,7 +108,9 @@ interface SignedPlan {
   plan: MealPlan;
   at: number;
 }
+type SentPlan = { version: ListVersion; plan: MealPlan };
 type NewerPlan = Extract<PlanCheck, { status: 'newer' }>;
+type LockedPlan = Extract<PlanCheck, { status: 'locked' }>;
 
 function createPlannerStore() {
   const { subscribe, set, update } = writable<PlannerStoreState>({
@@ -128,10 +138,19 @@ function createPlannerStore() {
   const shown = new Map<string, ListVersion>();
   /** What that version held. The cook's unsaved changes are the difference from it. */
   const bases = new Map<string, MealPlan>();
+  /**
+   * The last version in here that isn't a save from here. A save that replaced a later
+   * one on relays doesn't have that one's changes (`isMissed`).
+   */
+  const origins = new Map<string, { version: ListVersion; plan: MealPlan }>();
   /** Date of a newer version that couldn't be unlocked. It still exists if its relay goes quiet. */
   const held = new Map<string, number>();
+  /** A version a load found that's missing here: newer, or replaced by a save from here. */
+  const foundMeanwhile = new Map<string, NewerPlan | LockedPlan>();
   /** Saves sent since that version. One can reach a relay even when it looked like it failed. */
-  const sent = new Map<string, { version: ListVersion; plan: MealPlan }[]>();
+  const sent = new Map<string, SentPlan[]>();
+  /** Every save sent since the one in `origins`, also by Dinner changes. */
+  const ours = new Map<string, SentPlan[]>();
   /** The last save signed. Sent again while the week stays the same, so the signer isn't asked again. */
   const signed = new Map<string, SignedPlan>();
   /** The newer version the cook has to choose about. */
@@ -328,7 +347,9 @@ function createPlannerStore() {
     shown.set(weekId, have);
     if (base) bases.set(weekId, base);
     else bases.delete(weekId);
+    startsAgain(weekId);
     sent.set(weekId, tries);
+    ours.set(weekId, tries);
     if (save) signed.set(weekId, { event: new NDKEvent(get(ndk), save.event), plan, at: save.at });
     else signed.delete(weekId);
     tracker.sawVersion(weekId, have.at);
@@ -383,6 +404,7 @@ function createPlannerStore() {
     sent.delete(weekId);
     signed.delete(weekId);
     choices.delete(weekId);
+    startsAgain(weekId);
     putOnScreen(weekId, left.mine);
     if (left.mineChanged) return unsavedChanged();
     tracker.mark(weekId)();
@@ -399,10 +421,31 @@ function createPlannerStore() {
     if (next) putBack(next);
   }
 
+  /** By date when an id isn't known: Dinner changes only knows dates. */
+  const isOurs = (weekId: string, { at, id }: ListVersion): boolean =>
+    (ours.get(weekId) ?? []).some(({ version: v }) => (v.id && id ? v.id === id : v.at === at));
+  /** This version is in here now. */
+  function nowIn(weekId: string, version: ListVersion, plan: MealPlan): void {
+    if (isOurs(weekId, version)) return;
+    origins.set(weekId, { version, plan });
+    const since = (ours.get(weekId) ?? []).filter((s) => isNewerVersion(s.version, version));
+    ours.set(weekId, since);
+  }
+  /** What's here counts as the start: which saves came from here is being forgotten. */
+  function startsAgain(weekId: string): void {
+    ours.delete(weekId);
+    const version = shown.get(weekId) ?? NO_VERSION;
+    origins.set(weekId, { version, plan: bases.get(weekId) ?? createEmptyMealPlan(weekId) });
+  }
+  /** Saved somewhere else since the last one that's in here. Relays may have a save from here instead. */
+  const isMissed = (weekId: string, version: ListVersion): boolean =>
+    isNewerVersion(version, origins.get(weekId)?.version ?? NO_VERSION) && !isOurs(weekId, version);
+
   /** The cook's changes now go on top of `newer`, and `plan` is the two together. */
   function accept(weekId: string, newer: NewerPlan, plan: MealPlan, changed: boolean): void {
     shown.set(weekId, newer.version);
     bases.set(weekId, newer.plan);
+    nowIn(weekId, newer.version, newer.plan);
     if (newer.deleted) deletions.set(weekId, newer.version.at);
     tracker.sawVersion(weekId, newer.version.at);
     // Relays have dropped the older ones for this.
@@ -412,6 +455,35 @@ function createPlannerStore() {
     choices.delete(weekId);
     if (!changed) tracker.mark(weekId)();
     putOnScreen(weekId, plan, newer.readOnly);
+  }
+
+  function noteFound(weekId: string, found: NewerPlan | LockedPlan): void {
+    if (!isMissed(weekId, found.version)) return;
+    const before = foundMeanwhile.get(weekId)?.version ?? NO_VERSION;
+    if (isNewerVersion(found.version, before)) foundMeanwhile.set(weekId, found);
+  }
+
+  /**
+   * Take in the one a load found, if it's still missing. False when the cook has to
+   * choose first, or it can't be read here.
+   */
+  function takeFound(weekId: string): boolean {
+    const found = foundMeanwhile.get(weekId);
+    foundMeanwhile.delete(weekId);
+    if (!found || !planOf(weekId) || !isMissed(weekId, found.version)) return true;
+    if (isNewerVersion(found.version, shown.get(weekId) ?? NO_VERSION)) {
+      return takeNewest(weekId, found);
+    }
+    // Relays have a save from here in its place. If it can't be unlocked, nothing can be added.
+    if (found.status !== 'newer') return true;
+    // Both go on top of what was here before those saves, as if no relay had confirmed them.
+    // The next check finds the last one, and asks the signer only if there's more to save.
+    bases.set(weekId, origins.get(weekId)?.plan ?? createEmptyMealPlan(weekId));
+    sent.set(weekId, ours.get(weekId) ?? []);
+    const canSave = takeNewest(weekId, found);
+    tracker.edited(weekId);
+    unsavedChanged();
+    return canSave;
   }
 
   const combineWith = (weekId: string, mine: MealPlan, newer: MealPlan) =>
@@ -439,8 +511,8 @@ function createPlannerStore() {
     // The one the cook has to choose about is still there if its relay goes quiet, or if
     // the cook's own save turned out to be newer.
     const foundId = check.status === 'newer' ? check.version.id : '';
-    const isOurs = !!foundId && (sent.get(weekId) ?? []).some((s) => s.version.id === foundId);
-    if (check.status === 'same' || isOurs) check = choices.get(weekId) ?? check;
+    const isSent = !!foundId && (sent.get(weekId) ?? []).some((s) => s.version.id === foundId);
+    if (check.status === 'same' || isSent) check = choices.get(weekId) ?? check;
     if (check.status === 'same' || !mine) return true;
     if (check.readOnly) {
       choices.set(weekId, check);
@@ -488,6 +560,7 @@ function createPlannerStore() {
     // Also stops every save under way.
     clear(true);
     known.forEach((map, i) => had[i].forEach(([weekId, value]) => map.set(weekId, value)));
+    for (const weekId of shown.keys()) startsAgain(weekId);
     for (const [weekId, { at }] of shown) tracker.sawVersion(weekId, at);
     set({ ...state, weeks, loading: false, saving: false });
     edited.forEach(scheduleSave);
@@ -516,14 +589,15 @@ function createPlannerStore() {
 
     /** Changes when Dinner changes puts a week in place, also one the cook has to choose about. */
     const inPlace = () => choices.get(weekId) ?? shown.get(weekId);
-    const check = async (): Promise<PlanCheck> => {
+    /** `asked`: it's this tab's turn, so what's found is unlocked after that. */
+    const look = async (asked?: Promise<void>): Promise<PlanCheck | FoundPlan> => {
       const before = inPlace();
       const versions = {
         have: shown.get(weekId) ?? NO_VERSION,
         known: held.get(weekId) ?? 0,
         seenDeletion: deletions.get(weekId) ?? 0
       };
-      const found = await checkMealPlan(weekId, versions, silentRelays, again).catch(
+      const found = await checkMealPlan(weekId, versions, silentRelays, again, asked).catch(
         (error): PlanCheck => {
           console.error('[PlannerStore] Failed to check for a newer week:', error);
           return { status: 'unavailable' };
@@ -532,13 +606,16 @@ function createPlannerStore() {
       // What was found may be older than one put in place meanwhile, and the signer would be
       // asked twice.
       const replaced = startedIn === generation && inPlace() !== before;
-      return replaced && found.status !== 'unavailable' ? check() : found;
+      return replaced && found.status !== 'unavailable' ? look(asked) : found;
     };
+    const open = async (found: PlanCheck | FoundPlan) =>
+      found.status === 'found' ? found.open() : found;
 
-    let newest = await check();
+    let newest = await open(await look());
     for (let changedMeanwhile = 0; ;) {
       if (await deletedElsewhere()) return;
       if (startedIn !== generation || !takeNewest(weekId, newest)) return;
+      if (!takeFound(weekId)) return;
       // Everything changed here was already there.
       if (!tracker.isDirty(weekId)) break;
 
@@ -566,40 +643,67 @@ function createPlannerStore() {
         signed.set(weekId, save);
         keepUnsaved();
         if (get(notices)[weekId]?.signingAgain) setNotice(weekId, null);
+      }
 
-        // A signer can take minutes, and one may have been saved somewhere else since.
-        newest = await check();
-        if (startedIn !== generation) return;
+      const { event } = save;
+      const version = { at: event.created_at ?? 0, id: event.id };
+      const result = await inTurn(pubkey, dTagForWeek(weekId), async (asked) => {
+        // A signer can take minutes, and so can a turn: one may have been saved
+        // somewhere else since.
+        const found = await look(asked);
+        if (startedIn !== generation) return 'stopped';
         // What was signed is without one put in place since.
-        if (newest.status !== 'same' || inPlace() !== before) {
-          // Drop what was signed and start from the newer one, but only once.
-          if (newest.status === 'newer' && ++changedMeanwhile === 2) {
-            return void notSaved(weekId, 'changed');
-          }
-          if (newest.status === 'newer' && signerAsks()) setNotice(weekId, { signingAgain: true });
-          continue;
-        }
-      }
+        if (found.status !== 'same' || inPlace() !== before) return found;
 
-      if ((await deletedElsewhere()) || startedIn !== generation) return;
-      const version = { at: save.event.created_at ?? 0, id: save.event.id };
-      const earlier = (sent.get(weekId) ?? []).filter((s) => s.version.id !== version.id);
-      sent.set(weekId, [...earlier, { version, plan }]);
-      keepUnsaved();
-      try {
-        await publishMealPlan(save.event, pubkey);
-      } catch (error) {
-        console.error('[PlannerStore] Failed to publish week:', error);
-        if (startedIn === generation) notSaved(weekId, 'unconfirmed');
-        return;
+        if ((await deletedElsewhere()) || startedIn !== generation) return 'stopped';
+        const earlier = (sent.get(weekId) ?? []).filter((s) => s.version.id !== version.id);
+        sent.set(weekId, [...earlier, { version, plan }]);
+        if (!isOurs(weekId, version)) {
+          ours.set(weekId, [...(ours.get(weekId) ?? []), { version, plan }]);
+        }
+        keepUnsaved();
+        try {
+          await publishMealPlan(event, pubkey);
+        } catch (error) {
+          console.error('[PlannerStore] Failed to publish week:', error);
+          return 'failed';
+        }
+        tellTabs(event);
+        return 'sent';
+      });
+      if (startedIn !== generation || result === 'stopped') return;
+      if (result === 'failed') {
+        // A relay may have what was sent, and then only this tab has the one a load found.
+        if (!takeFound(weekId)) return;
+        if (tracker.isDirty(weekId)) return void notSaved(weekId, 'unconfirmed');
+        // That one was saved on top of this edit, so everything is saved.
+        break;
       }
-      if (startedIn !== generation) return;
+      if (result !== 'sent') {
+        newest = await open(result);
+        if (startedIn !== generation) return;
+        // Drop what was signed and start from the newer one, but only once.
+        if (newest.status === 'newer' && ++changedMeanwhile === 2) {
+          return void notSaved(weekId, 'changed');
+        }
+        if (newest.status === 'newer' && signerAsks()) setNotice(weekId, { signingAgain: true });
+        continue;
+      }
+      const other = foundMeanwhile.get(weekId);
+      const isNewest = (v: ListVersion) =>
+        isNewerVersion(v, version) && isNewerVersion(v, shown.get(weekId) ?? NO_VERSION);
+      if (other && isMissed(weekId, other.version) && isNewest(other.version)) {
+        // Relays keep that one: the changes here have to go on top of it.
+        foundMeanwhile.delete(weekId);
+        newest = other;
+        continue;
+      }
       done();
       if (inPlace() !== before) {
         // One was put in place meanwhile. What was sent is without it, and stays in `sent`.
         signed.delete(weekId);
         tracker.sawVersion(weekId, version.at);
-        newest = await check();
+        newest = await open(await look());
         continue;
       }
       shown.set(weekId, version);
@@ -607,7 +711,11 @@ function createPlannerStore() {
       sent.delete(weekId);
       signed.delete(weekId);
       tracker.sawVersion(weekId, version.at);
-      break;
+      if (!foundMeanwhile.has(weekId)) break;
+      // Relays keep what was just sent, without that one's changes: those go on top.
+      if (!takeFound(weekId)) return;
+      if (!tracker.isDirty(weekId)) break;
+      newest = await open(await look());
     }
     resends.stop(weekId);
     setNotice(weekId, null);
@@ -691,6 +799,8 @@ function createPlannerStore() {
     // Signed out, or switched account.
     if (startedIn !== generation) return;
 
+    /** Older than what's here, and maybe missing in it. */
+    const older: string[] = [];
     update((s) => {
       const weeks = { ...s.weeks };
       const staleWeeks = new Set(s.staleWeeks);
@@ -699,6 +809,16 @@ function createPlannerStore() {
         const fetchedAt = result?.event?.created_at ?? 0;
         const onScreen = weeks[weekId];
         staleWeeks.delete(weekId);
+        if (
+          result?.status === 'ok' &&
+          onScreen?.status === 'ok' &&
+          isNewerVersion(shown.get(weekId) ?? NO_VERSION, { at: fetchedAt, id: result.event.id })
+        ) {
+          const version = { at: fetchedAt, id: result.event.id };
+          const { plan, readOnly } = result;
+          noteFound(weekId, { status: 'newer', plan, version, readOnly, deleted: false });
+          older.push(weekId);
+        }
         // Dinner changes put a newer version in place, maybe while this fetch was under way.
         if (
           tracker.adoptions(weekId) !== before.get(weekId) ||
@@ -706,8 +826,26 @@ function createPlannerStore() {
         ) {
           continue;
         }
-        // Edited while this fetch was under way.
-        if (tracker.isDirty(weekId)) continue;
+        // Edited while this fetch was under way. A save looks for a newer one itself, but
+        // may already have.
+        if (tracker.isDirty(weekId)) {
+          if (result?.event) {
+            const version = { at: fetchedAt, id: result.event.id };
+            noteFound(
+              weekId,
+              result.status === 'ok'
+                ? {
+                    status: 'newer',
+                    plan: result.plan,
+                    version,
+                    readOnly: result.readOnly,
+                    deleted: false
+                  }
+                : { status: 'locked', version }
+            );
+          }
+          continue;
+        }
         // Keep what's here when relays didn't answer, or sent an older version.
         if (result?.status === 'unavailable') {
           if (onScreen && onScreen.status !== 'load-failed') staleWeeks.add(weekId);
@@ -728,6 +866,7 @@ function createPlannerStore() {
         shown.set(weekId, { at: fetchedAt, id: result?.event?.id ?? '' });
         if (result?.status === 'ok') bases.set(weekId, result.plan);
         else bases.delete(weekId);
+        nowIn(weekId, shown.get(weekId)!, bases.get(weekId) ?? createEmptyMealPlan(weekId));
         weeks[weekId] = toWeekState(weekId, result);
       }
       return {
@@ -739,6 +878,12 @@ function createPlannerStore() {
         initialized: true
       };
     });
+    for (const weekId of older) {
+      // A save under way does this itself, and so will the next save of an unsaved week.
+      if (pendingSaves.has(weekId) || tracker.isDirty(weekId)) continue;
+      // If a save from here replaced it on relays, its changes are saved again.
+      if (takeFound(weekId) && tracker.isDirty(weekId)) startTimer(weekId);
+    }
   }
 
   function toWeekState(
@@ -823,7 +968,19 @@ function createPlannerStore() {
     retrying.clear();
     tracker.clear();
     resends.clear();
-    for (const map of [shown, bases, held, sent, signed, choices, deletions, taps]) {
+    for (const map of [
+      shown,
+      bases,
+      held,
+      foundMeanwhile,
+      origins,
+      sent,
+      ours,
+      signed,
+      choices,
+      deletions,
+      taps
+    ]) {
       map.clear();
     }
     silentRelays.clear();
@@ -1144,6 +1301,7 @@ function createPlannerStore() {
         deletions.set(weekId, at);
         shown.set(weekId, { at, id: '' });
         for (const map of [bases, sent, signed, choices, held]) map.delete(weekId);
+        startsAgain(weekId);
         resends.stop(weekId);
         setNotice(weekId, null);
         editsGone();
@@ -1188,12 +1346,24 @@ function createPlannerStore() {
 
     /**
      * Show a version already on relays. Saves nothing, and doesn't sync groceries.
-     * Not one older than what's here.
+     * Not one older than what's here. `over`: the version it was saved over, if Dinner
+     * changes saved it just now.
      */
-    adopt(weekId: string, plan: MealPlan, createdAt: number): void {
+    adopt(
+      weekId: string,
+      plan: MealPlan,
+      createdAt: number,
+      over?: { plan: MealPlan; at: number }
+    ): void {
       if (planOf(weekId) && (shown.get(weekId)?.at ?? 0) > createdAt) return;
       tracker.adopted(weekId);
       const version = { at: createdAt, id: '' };
+      // A save from here: another device's version may be missing in it. If it went over an
+      // earlier one from here, it's without what that one missed, too.
+      if (over) {
+        nowIn(weekId, { at: over.at, id: '' }, over.plan);
+        ours.set(weekId, [...(ours.get(weekId) ?? []), { version, plan }]);
+      }
       const newer: NewerPlan = {
         status: 'newer',
         plan,
