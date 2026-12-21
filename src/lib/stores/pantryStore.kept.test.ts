@@ -9,6 +9,7 @@ import NDK, { NDKPrivateKeySigner } from '@nostr-dev-kit/ndk';
 import { finalizeEvent, generateSecretKey, getPublicKey } from 'nostr-tools';
 
 const h = vi.hoisted(() => ({
+  keptTabs: [] as { written(): Promise<void> }[],
   writeRelays: [] as string[],
   /** How often the signer was asked to approve a save, and what happens each time. */
   asks: 0,
@@ -42,6 +43,16 @@ vi.mock('$lib/encryptionService', () => ({
     return text;
   }
 }));
+/** Every tab's kept copies, so a test can wait until they're written. */
+vi.mock('$lib/keptChanges', async (original: () => Promise<typeof import('$lib/keptChanges')>) => {
+  const real = await original();
+  const createKeptTab: typeof real.createKeptTab = (...args) => {
+    const tab = real.createKeptTab(...args);
+    h.keptTabs.push(tab);
+    return tab;
+  };
+  return { ...real, createKeptTab };
+});
 vi.mock('$lib/extensionRestore', () => ({ whenExtensionRestored: async () => {} }));
 vi.mock('$lib/signerConnected', () => ({ isSignerConnected: () => !h.passkeyLocked }));
 vi.mock('$lib/authManager', () => ({
@@ -123,7 +134,14 @@ const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const storage = fakeKeptStorage();
 const signedInAs = { pubkey: '' };
 const copies = () => storage.rows('copies').length;
-const kept = (count = 1) => vi.waitFor(() => expect(copies()).toBe(count));
+/** Copies are written after the change that makes them, one at a time. */
+const written = () =>
+  Promise.all(h.keptTabs.map((tab: { written(): Promise<void> }) => tab.written()));
+const kept = (count = 1) =>
+  vi.waitFor(async () => {
+    await written();
+    expect(copies()).toBe(count);
+  });
 const gone = () => kept(0);
 const settled = () =>
   vi.waitFor(() =>
@@ -162,7 +180,8 @@ async function start(items = ['Milk', 'Rice']) {
 }
 /** The page closes, with everything in memory lost, and the pantry is opened again. */
 async function comeBack() {
-  await vi.waitFor(() => expect(copies()).toBeGreaterThan(0));
+  await written();
+  expect(copies()).toBeGreaterThan(0);
   pantryStore.clear();
   await pantryStore.load();
 }
@@ -192,6 +211,7 @@ beforeEach(() => {
   vi.stubGlobal('navigator', { locks: storage.locks });
   vi.stubGlobal('localStorage', { getItem: () => signedInAs.pubkey });
   storage.empty();
+  h.keptTabs.length = 0;
   Object.assign(storage.state, { full: false, blocked: false });
   signedInAs.pubkey = A;
 });
@@ -230,7 +250,6 @@ describe('the next visit', () => {
     add('Tea');
     pantryStore.toggleStaple('Milk');
     await kept();
-    await wait(10);
     pantryStore.clear();
     await pantryStore.putBackKept();
     expect(shown()).toEqual(['Milk ✓', 'Rice', 'Tea']);
@@ -298,7 +317,6 @@ describe('the next visit', () => {
     pantryStore.toggleStaple('Milk');
     pantryStore.removeItem('Rice');
     await kept();
-    await wait(10);
     relay.events.push(saved(T0 + 10, ['Milk', 'Rice', 'Eggs']));
     await comeBack();
     await settled();

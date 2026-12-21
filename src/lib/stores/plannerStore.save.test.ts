@@ -11,6 +11,7 @@ import NDK, { NDKPrivateKeySigner } from '@nostr-dev-kit/ndk';
 import { finalizeEvent, generateSecretKey, getPublicKey } from 'nostr-tools';
 
 const h = vi.hoisted(() => ({
+  keptTabs: [] as { written(): Promise<void> }[],
   writeRelays: [] as string[],
   /** The signer can't unlock any text that has one of these in it. */
   locked: [] as string[],
@@ -52,6 +53,16 @@ vi.mock('$lib/encryptionService', () => ({
     return text;
   }
 }));
+/** Every tab's kept copies, so a test can wait until they're written. */
+vi.mock('$lib/keptChanges', async (original: () => Promise<typeof import('$lib/keptChanges')>) => {
+  const real = await original();
+  const createKeptTab: typeof real.createKeptTab = (...args) => {
+    const tab = real.createKeptTab(...args);
+    h.keptTabs.push(tab);
+    return tab;
+  };
+  return { ...real, createKeptTab };
+});
 vi.mock('$lib/extensionRestore', () => ({ whenExtensionRestored: async () => {} }));
 vi.mock('$lib/authManager', () => ({
   getAuthManager: () => ({ getState: () => ({ authMethod: 'nip07' }) }),
@@ -882,6 +893,7 @@ describe('changes kept in this browser (#1171)', () => {
     vi.stubGlobal('navigator', { locks: storage.locks });
     vi.stubGlobal('localStorage', { getItem: () => signedInAs.pubkey });
     storage.empty();
+    h.keptTabs.length = 0;
     Object.assign(storage.state, { full: false, blocked: false });
     signedInAs.pubkey = A;
     h.restored = Promise.resolve();
@@ -890,8 +902,16 @@ describe('changes kept in this browser (#1171)', () => {
   });
   afterEach(() => vi.unstubAllGlobals());
 
-  const kept = () => vi.waitFor(() => expect(copies()).toBeGreaterThan(0));
-  const gone = () => vi.waitFor(() => expect(copies()).toBe(0));
+  /** Copies are written after the change that makes them, one at a time. */
+  const written = () =>
+    Promise.all(h.keptTabs.map((tab: { written(): Promise<void> }) => tab.written()));
+  const kept = (count?: number) =>
+    vi.waitFor(async () => {
+      await written();
+      if (count === undefined) expect(copies()).toBeGreaterThan(0);
+      else expect(copies()).toBe(count);
+    });
+  const gone = () => kept(0);
   /** The page closes, with everything in memory lost, and My Kitchen is opened again. */
   async function comeBack(week = WEEK) {
     await kept();
@@ -1194,7 +1214,7 @@ describe('changes kept in this browser (#1171)', () => {
     await second.goToWeek(WEEK);
     put('tue', 'Soup');
     second.setSlot(WEEK, 'wed', 'dinner', { type: 'text', text: 'Rice' });
-    await vi.waitFor(() => expect(copies()).toBe(2));
+    await kept(2);
     second.clear();
     await comeBack();
     await vi.waitFor(() => expect(held(relay)).toEqual({ mon: 'Cod', tue: 'Soup', wed: 'Rice' }));
@@ -1257,7 +1277,7 @@ describe('changes kept in this browser (#1171)', () => {
       await second.goToWeek(WEEK);
       second.setSlot(WEEK, 'wed', 'dinner', { type: 'text', text: 'Rice' });
       put('tue', 'Soup');
-      await vi.waitFor(() => expect(copies()).toBe(2));
+      await kept(2);
       expect(await plannerStore.unsent()).toEqual({ unsaved: true, unopened: 0 });
       await plannerStore.saveEverything();
       expect(held(relay)).toEqual({ mon: 'Cod', tue: 'Soup', wed: 'Rice' });
@@ -1340,11 +1360,11 @@ describe('changes kept in this browser (#1171)', () => {
       await plannerStore.saveEverything();
       expect(shown()).toEqual({ mon: 'Cod', tue: 'Soup' });
       // Both are kept: the edit by this tab, the other by its own.
-      await vi.waitFor(() => expect(copies()).toBe(2));
+      await kept(2);
       relay.refuses = false;
       await plannerStore.retrySave(WEEK);
       expect(held(relay)).toEqual({ mon: 'Cod', tue: 'Soup' });
-      await vi.waitFor(() => expect(copies()).toBe(1));
+      await kept(1);
       second.clear();
     });
 
@@ -1355,13 +1375,13 @@ describe('changes kept in this browser (#1171)', () => {
       relay.refuses = true;
       second.setSlot(WEEK, 'wed', 'dinner', { type: 'text', text: 'Rice' });
       put('tue', 'Soup');
-      await vi.waitFor(() => expect(copies()).toBe(2));
+      await kept(2);
       await plannerStore.saveEverything();
       relay.refuses = false;
       await plannerStore.retrySave(WEEK);
       await settled();
       expect(held(relay)).toEqual({ mon: 'Cod', tue: 'Soup' });
-      await vi.waitFor(() => expect(copies()).toBe(1));
+      await kept(1);
       second.clear();
     });
 
@@ -1636,7 +1656,7 @@ describe('changes kept in this browser (#1171)', () => {
             await second.goToWeek(WEEK);
             second.setSlot(WEEK, 'wed', 'dinner', { type: 'text', text: 'Rice' });
             if (own) put('tue', 'Soup');
-            await vi.waitFor(() => expect(copies()).toBe(own ? 2 : 1));
+            await kept(own ? 2 : 1);
             let deleted = false;
             h.onAsk = async () => {
               if (deleted || shown() === undefined) return;
@@ -1736,7 +1756,7 @@ describe('changes kept in this browser (#1171)', () => {
       const relay = await start();
       put('tue', 'Soup');
       put('mon', 'Dal', OTHER_WEEK);
-      await vi.waitFor(() => expect(copies()).toBe(2));
+      await kept(2);
       plannerStore.clear();
       const [damaged] = storage.rows('copies');
       storage.put('copies', { ...damaged, data: damaged.data.slice(1) });
