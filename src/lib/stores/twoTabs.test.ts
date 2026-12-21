@@ -53,16 +53,15 @@ vi.mock('$lib/authManager', () => ({
 
 import { userPublickey } from '$lib/nostr';
 import { fakeKeptStorage } from '../../test/fakeKeptStorage';
+import { KINDS } from '../../test/kitchenStores';
 import { TestRelay, type StoredEvent } from '../../test/testRelay';
 
 // Mocked modules are shared by every tab here, so they're all signed in, or out.
 const setPubkey = (userPublickey as unknown as { set(v: string): void }).set;
 
 const T0 = 1_760_000_000;
-const WEEK = '2026-W29';
 const alice = generateSecretKey();
 const A = getPublicKey(alice);
-const DAYS: Record<string, string> = { Milk: 'mon', Tea: 'tue', Oil: 'wed', Rum: 'thu' };
 
 /** One tab, saving one kind of thing. */
 interface Tab {
@@ -77,89 +76,6 @@ interface Tab {
   remove?(): Promise<unknown>;
   close(): void;
 }
-
-const pantryItem = (name: string) => ({
-  ...{ id: name, name, normalizedName: name.toLowerCase(), createdAt: 1, updatedAt: 1 }
-});
-const listItem = (name: string) => ({
-  ...{ id: name, name, quantity: '', category: 'other', checked: false, addedAt: 1 },
-  origin: 'manual'
-});
-const names = (items: { name: string }[]) => items.map((i) => i.name).sort();
-const mealNames = (days: Record<string, any> = {}) =>
-  Object.values(days)
-    .map((day) => day.slots.dinner.text)
-    .sort();
-
-const KINDS = {
-  pantry: {
-    dTag: 'pantry',
-    body: (items: string[]) => ({ schemaVersion: 1, items: items.map(pantryItem) }),
-    read: (body: any) => names(body.items),
-    async open() {
-      const { pantryStore: store } = await import('./pantryStore');
-      return {
-        store,
-        load: () => store.load(),
-        add: (name: string) => void store.addItems(name),
-        save: () => store.saveNow(),
-        shown: () => names(get(store).pantry.items),
-        why: () => get(store).notSaved ?? undefined,
-        unsaved: () => get(store).unsaved,
-        retry: async () => store.retrySave((await import('$lib/askAgain')).askAgain())
-      };
-    }
-  },
-  groceries: {
-    dTag: 'grocery-shop',
-    body: (items: string[]) => ({
-      ...{ id: 'shop', title: 'shop', items: items.map(listItem), recipeLinks: [] }
-    }),
-    read: (body: any) => names(body.items),
-    async open() {
-      const { groceryStore: store } = await import('./groceryStore');
-      return {
-        store,
-        load: () => store.load(),
-        add: (name: string) => void store.addItem('shop', name, '', 'other'),
-        save: () => store.saveNow(),
-        shown: () => names(get(store).lists.find((l) => l.id === 'shop')?.items ?? []),
-        why: () => get(store.notices).shop?.why,
-        unsaved: () => store.hasUnsavedEdit('shop'),
-        retry: async () => store.retrySave('shop', (await import('$lib/askAgain')).askAgain()),
-        remove: () => store.deleteLists(['shop'])
-      };
-    }
-  },
-  'the meal plan': {
-    dTag: `mealplan-${WEEK}`,
-    body: (items: string[]) => ({
-      ...{ schemaVersion: 1, week: WEEK },
-      days: Object.fromEntries(
-        items.map((text) => [DAYS[text], { slots: { dinner: { type: 'text', text } } }])
-      )
-    }),
-    read: (body: any) => mealNames(body.days),
-    async open() {
-      const { plannerStore: store } = await import('./plannerStore');
-      return {
-        store,
-        load: () => store.goToWeek(WEEK),
-        add: (text: string) =>
-          void store.setSlot(WEEK, DAYS[text] as 'mon', 'dinner', { type: 'text', text }),
-        save: () => store.saveNow(),
-        shown: () => {
-          const week = get(store).weeks[WEEK];
-          return week?.status === 'ok' ? mealNames(week.plan.days) : [];
-        },
-        why: () => get(store.notices)[WEEK]?.why,
-        unsaved: () => store.hasUnsavedEdit(WEEK),
-        retry: () => store.retrySave(WEEK),
-        remove: () => store.deleteWeek(WEEK)
-      };
-    }
-  }
-};
 
 const storage = fakeKeptStorage();
 const relays: TestRelay[] = [];

@@ -195,9 +195,14 @@ function createGroceryStore() {
   const shown = new Map<string, ListVersion>();
   /** What that version held. The cook's unsaved changes are the difference from it. */
   const bases = new Map<string, GroceryList>();
+  /**
+   * The last version in here that isn't a save from here. A save that replaced a later
+   * one on relays doesn't have that one's changes (`isMissed`).
+   */
+  const origins = new Map<string, { version: ListVersion; list: GroceryList }>();
   /** Date of a newer version that couldn't be unlocked. It still exists if its relay goes quiet. */
   const held = new Map<string, number>();
-  /** A newer version a load found during a save, which may be too late to look for it. */
+  /** A version a load found that's missing here: newer, or replaced by a save from here. */
   const foundMeanwhile = new Map<string, NewerList>();
   /** Saves sent this session. One can reach a relay even when it looked like it failed. */
   const sent = new Map<string, readonly SentSave[]>();
@@ -216,7 +221,7 @@ function createGroceryStore() {
   const taps = new Map<string, AskAgain>();
   const notices = writable<Record<string, ListNotice>>({});
   const perList = [
-    ...[shown, bases, held, foundMeanwhile, sent, unconfirmed, signed],
+    ...[shown, bases, origins, held, foundMeanwhile, sent, unconfirmed, signed],
     ...[deletedAt, keptAfter, keptItems, taps]
   ] as Map<string, unknown>[];
   /** Goes up when the store is cleared, so work for the last account is dropped. */
@@ -431,6 +436,7 @@ function createGroceryStore() {
     shown.set(id, have);
     if (base) bases.set(id, base);
     else bases.delete(id);
+    startsAgain(id);
     sent.set(id, tries);
     unconfirmed.set(id, tries);
     if (save) signed.set(id, { event: new NDKEvent(get(ndk), save.event), list, at: save.at });
@@ -480,6 +486,7 @@ function createGroceryStore() {
     const left = onlyChangesSince(copy.value.list, mine, base);
     // If one of these saves did reach a relay, it's the other tab's change there too.
     for (const map of [sent, unconfirmed, signed]) map.delete(id);
+    startsAgain(id);
     forgetOwnSave(id);
     // A new list, which only that tab has.
     if (!base && !left.changed) return forget([id]);
@@ -527,6 +534,7 @@ function createGroceryStore() {
     // Also stops every save under way.
     clear(true);
     known.forEach((map, i) => had[i].forEach(([id, value]) => map.set(id, value)));
+    for (const id of bases.keys()) startsAgain(id);
     for (const id of mayBeThere) if (!shown.has(id)) shown.set(id, NO_VERSION);
     for (const [id, { at }] of shown) tracker.sawVersion(id, at);
     locked = lockedNow;
@@ -537,6 +545,42 @@ function createGroceryStore() {
     for (const id of beingSaved) void saveEdits(id);
     if (state.initialized) void store.load();
     return true;
+  }
+
+  /** A save from here. Of one from Dinner changes, only the date is known. */
+  const isOurs = (id: string, version: ListVersion): boolean =>
+    (sent.get(id) ?? []).some((s) =>
+      s.id && version.id ? s.id === version.id : s.at === version.at
+    );
+  /** This version is in here now. */
+  function nowIn(id: string, version: ListVersion, list: GroceryList): void {
+    if (!isOurs(id, version)) origins.set(id, { version, list });
+  }
+  /** What's here counts as the start: which saves came from here is being forgotten. */
+  function startsAgain(id: string): void {
+    const [version, list] = [shown.get(id), bases.get(id)];
+    if (version && list) origins.set(id, { version, list });
+    else origins.delete(id);
+  }
+  /** Saved somewhere else since the last one that's in here. Relays may have a save from here instead. */
+  function isMissed(id: string, version: ListVersion): boolean {
+    const since = origins.get(id)?.version ?? NO_VERSION;
+    const isAfter = isNewerVersion(version, since) && version.at > (keptAfter.get(id) ?? 0);
+    return isAfter && !isOurs(id, version);
+  }
+  function noteFound(id: string, found: NewerList): void {
+    const before = foundMeanwhile.get(id);
+    if (!isMissed(id, found.version)) return;
+    if (before && !isNewerVersion(found.version, before.version)) return;
+    foundMeanwhile.set(id, found);
+  }
+  /** Take in the one a load found, if it's still missing. */
+  function takeFound(id: string): void {
+    const found = foundMeanwhile.get(id);
+    foundMeanwhile.delete(id);
+    if (!found || !listOf(id) || !isMissed(id, found.version)) return;
+    if (isNewerVersion(found.version, shown.get(id) ?? NO_VERSION)) takeNewest(id, found);
+    else takeIn(id, found);
   }
 
   /**
@@ -566,6 +610,7 @@ function createGroceryStore() {
     keptItems.set(id, stayed);
     shown.set(id, found);
     bases.set(id, check.list);
+    nowIn(id, found, check.list);
     // Relays have dropped the older ones for this.
     const later = (unconfirmed.get(id) ?? []).filter((save) => isNewerVersion(save, found));
     unconfirmed.set(id, later.length ? later : NONE_SENT);
@@ -583,8 +628,10 @@ function createGroceryStore() {
    */
   function takeIn(id: string, { list, version }: NewerList): void {
     const mine = listOf(id)!;
-    const base = baseFor({ id: version.id, list }, bases.get(id), sent.get(id) ?? []);
+    // Not `bases`: that's a save from here, and what this one lacks of it wasn't taken off there.
+    const base = baseFor({ id: version.id, list }, origins.get(id)?.list, sent.get(id) ?? []);
     const combined = combineLists(base, mine, list);
+    nowIn(id, version, list);
     if (sameList(combined.list, mine)) return;
     const stayed = keptItems.get(id) ?? new Set();
     for (const item of combined.kept) stayed.add(item.id);
@@ -643,6 +690,8 @@ function createGroceryStore() {
       if (await deletedElsewhere()) return;
       if (!stillHere() || !takeNewest(id, newest)) return;
       newest = null;
+      // What was just taken in may be a save from here that replaced it on relays.
+      takeFound(id);
       // Everything changed here was already there.
       if (!tracker.isDirty(id)) break;
 
@@ -698,8 +747,10 @@ function createGroceryStore() {
       });
       if (startedIn !== generation || result === 'stopped') return;
       if (result === 'failed') {
-        if (stillHere()) notSaved(id, 'unconfirmed');
-        return;
+        if (!stillHere()) return;
+        // A relay may have what was sent, and then only this tab has the one a load found.
+        takeFound(id);
+        return void notSaved(id, 'unconfirmed');
       }
       if (result !== 'sent') {
         newest = await open(result);
@@ -718,17 +769,15 @@ function createGroceryStore() {
         return;
       }
       const other = foundMeanwhile.get(id);
-      foundMeanwhile.delete(id);
-      // One that's no newer than what this was built on is already in it.
-      const isMissed = !!other && isNewerVersion(other.version, shown.get(id) ?? NO_VERSION);
-      if (isMissed && stillHere() && isNewerVersion(other.version, now)) {
+      const isNewest = (v: ListVersion) =>
+        isNewerVersion(v, now) && isNewerVersion(v, shown.get(id) ?? NO_VERSION);
+      if (other && stillHere() && isMissed(id, other.version) && isNewest(other.version)) {
         // Relays keep that one: the changes here have to go on top of it.
+        foundMeanwhile.delete(id);
         newest = other;
         continue;
       }
       done();
-      // Relays keep what was just sent, without that one's changes: those go on top.
-      if (isMissed && stillHere()) takeIn(id, other);
       // Not over a newer one that Dinner changes put on screen meanwhile.
       if (!isNewerVersion(shown.get(id) ?? NO_VERSION, now)) {
         shown.set(id, now);
@@ -737,6 +786,8 @@ function createGroceryStore() {
       unconfirmed.delete(id);
       signed.delete(id);
       tracker.sawVersion(id, now.at);
+      // Relays keep what was just sent, without that one's changes: those go on top.
+      takeFound(id);
       unsavedChanged();
     }
     if (stillHere()) finished(id);
@@ -940,15 +991,14 @@ function createGroceryStore() {
       for (const { list, event } of result.lists) {
         const version = { at: event.created_at ?? 0, id: event.id };
         const here = shown.get(list.id);
-        if (!here || !tracker.isDirty(list.id)) continue;
-        if (!isNewerVersion(version, here)) continue;
-        if (saving.has(list.id)) {
-          const before = foundMeanwhile.get(list.id)?.version ?? NO_VERSION;
-          if (isNewerVersion(version, before)) {
-            foundMeanwhile.set(list.id, { status: 'newer', list, version });
-          }
+        if (!here) continue;
+        if (saving.has(list.id) || (isNewerVersion(here, version) && !deleting.has(list.id))) {
+          noteFound(list.id, { status: 'newer', list, version });
+          // If a save from here replaced it on relays, its changes are saved again.
+          if (!saving.has(list.id)) takeFound(list.id);
           continue;
         }
+        if (!tracker.isDirty(list.id) || !isNewerVersion(version, here)) continue;
         takeNewest(list.id, { status: 'newer', list, version });
         // It already had every change made here, so no save will follow.
         if (!tracker.isDirty(list.id)) finished(list.id);
@@ -957,8 +1007,10 @@ function createGroceryStore() {
         const lists = mergeLoaded(s.lists, result.lists, before, complete);
         for (const { list, event } of result.lists) {
           if (!lists.includes(list)) continue;
-          shown.set(list.id, { at: event.created_at ?? 0, id: event.id });
+          const version = { at: event.created_at ?? 0, id: event.id };
+          shown.set(list.id, version);
           bases.set(list.id, list);
+          nowIn(list.id, version, list);
         }
         // One on screen stays there, so it isn't missing.
         const missing = [...locked.keys()].filter((id) => !lists.some((l) => l.id === id));
@@ -1688,19 +1740,34 @@ function createGroceryStore() {
     knownVersion: (listId: string): number => tracker.version(listId),
 
     /** Show a version already on relays, without saving anything. Not one older than what's here. */
-    adopt(list: GroceryList, createdAt: number): void {
+    adopt(list: GroceryList, createdAt: number, replaced = createdAt): void {
       if (listOf(list.id) && (shown.get(list.id)?.at ?? 0) > createdAt) return;
       tracker.adopted(list.id);
       tracker.sawVersion(list.id, createdAt);
+      const version = { at: createdAt, id: '' };
+      // Saved on top of a save from here, so it's without what that one missed, too.
+      const onOurs = createdAt !== replaced && isOurs(list.id, { at: replaced, id: '' });
+      const [origin, base] = [origins.get(list.id), bases.get(list.id)];
+      const asOurs = () => {
+        if (!onOurs) return;
+        if (origin) origins.set(list.id, origin);
+        else origins.delete(list.id);
+        const earlier = sent.get(list.id) ?? NONE_SENT;
+        const save = { ...sentList({ id: '', list }, base, earlier), at: createdAt };
+        sent.set(list.id, [...earlier, save]);
+      };
       // Edited since that version was read: the edit goes on top, and is saved as usual.
       if (tracker.isDirty(list.id) && listOf(list.id)) {
-        takeNewest(list.id, { status: 'newer', list, version: { at: createdAt, id: '' } });
+        takeNewest(list.id, { status: 'newer', list, version });
+        asOurs();
         // A save under way is without this version, so there's more to save after it.
         if (saving.has(list.id)) tracker.edited(list.id);
         return unsavedChanged();
       }
-      shown.set(list.id, { at: createdAt, id: '' });
+      shown.set(list.id, version);
       bases.set(list.id, list);
+      nowIn(list.id, version, list);
+      asOurs();
       update((s) => ({
         ...s,
         lists: s.lists.some((l) => l.id === list.id)

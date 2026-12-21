@@ -82,8 +82,8 @@ export function dinnerChangeDeps(again?: AskAgain): DinnerChangeDeps {
       });
       return event.created_at ?? after + 1;
     },
-    adoptPlan: (weekId, plan, createdAt) => plannerStore.adopt(weekId, plan, createdAt),
-    adoptList: (list, createdAt) => groceryStore.adopt(list, createdAt),
+    adoptPlan: (...saved) => plannerStore.adopt(...saved),
+    adoptList: (...saved) => groceryStore.adopt(...saved),
     toSnapshot,
     fromSnapshot,
     async pantry() {

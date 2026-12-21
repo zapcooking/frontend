@@ -141,9 +141,14 @@ function createPantryStore() {
   /** The version the pantry here is built on, and what it held. */
   let version = NONE;
   let base: Pantry | null = null;
+  /**
+   * The last version in here that isn't a save from here. A save that replaced a later
+   * one on relays doesn't have that one's changes (`isMissed`).
+   */
+  let origin: { version: Version; pantry: Pantry | null } = { version: NONE, pantry: null };
   /** A newer version the changes here can't go on top of. `loaded`: from a newer app, for `useNewer`. */
   let held: Version & { loaded?: Pantry } = NONE;
-  /** One that a load found during a save, which may not know about it. */
+  /** A version a load found that's missing here: newer, or replaced by a save from here. */
   let foundMeanwhile: Newest | null = null;
   /** A load found this account's pantry, or that there isn't one. Kept changes alone don't count. */
   let everLoaded = false;
@@ -261,6 +266,7 @@ function createPantryStore() {
 
     owner = get(userPublickey);
     ({ base, have: version, sent } = value);
+    startAgain();
     unconfirmed = sent;
     signed = value.signed && {
       ...{ event: new NDKEvent(get(ndk), value.signed.event), at: value.signed.at },
@@ -309,6 +315,7 @@ function createPantryStore() {
     // If one of these saves did reach a relay, it's the other tab's change there too.
     sent = unconfirmed = [];
     signed = null;
+    startAgain();
     update((s) => ({ ...s, pantry: left.pantry }));
     if (left.changed) return noteUnsaved();
     savedEdits = edits;
@@ -342,6 +349,7 @@ function createPantryStore() {
     // Also stops a save under way.
     clear(true);
     ({ owner, version, base, held, everLoaded } = known);
+    startAgain();
     if (mine.changed) edits += 1;
     set({
       ...state,
@@ -357,6 +365,30 @@ function createPantryStore() {
     if (mine.changed) scheduleSave();
     if (beingSaved) void saveEdits();
     if (state.initialized) void store.load();
+    return true;
+  }
+
+  const isOurs = ({ id }: Version) => sent.some((s) => s.id === id);
+  /** What's here counts as the start: which saves came from here is being forgotten. */
+  function startAgain(): void {
+    origin = { version, pantry: base };
+  }
+  /** Saved somewhere else since the last one that's in here. Relays may have a save from here instead. */
+  const isMissed = (found: Version) => isNewer(found, origin.version) && !isOurs(found);
+  function noteFound(result: Newest): void {
+    if (!('event' in result) || !isMissed(versionOf(result.event))) return;
+    const before = foundMeanwhile && 'event' in foundMeanwhile ? foundMeanwhile.event : null;
+    if (before && !isNewer(versionOf(result.event), versionOf(before))) return;
+    foundMeanwhile = result;
+  }
+  /** Take in the one a load found, if it's still missing. False when that stops the save. */
+  function takeFound(): boolean {
+    const found = foundMeanwhile;
+    foundMeanwhile = null;
+    if (!found || !('event' in found) || !isMissed(versionOf(found.event))) return true;
+    if (isNewer(versionOf(found.event), version)) return takeNewest(found);
+    // What was saved over it stays if it can't be read here.
+    if (found.status === 'ok' && !found.readOnly) takeIn(versionOf(found.event), found.pantry);
     return true;
   }
 
@@ -387,6 +419,7 @@ function createPantryStore() {
       result.pantry
     );
     for (const item of combined.kept) stayed.add(item.id);
+    if (!isOurs(found)) origin = { version: found, pantry: result.pantry };
     version = found;
     base = result.pantry;
     // Relays have dropped the older ones for this.
@@ -402,9 +435,12 @@ function createPantryStore() {
    * Add the changes of a version that a save from here just replaced on relays. Only an
    * edit if that makes a difference, so the signer isn't asked for nothing.
    */
-  function takeIn(id: string, replaced: Pantry): void {
+  function takeIn(replaced: Version, pantry: Pantry): void {
     const mine = get({ subscribe }).pantry;
-    const combined = combinePantries(baseFor({ id, pantry: replaced }, base, sent), mine, replaced);
+    // Not `base`: that's a save from here, and what this one lacks of it wasn't taken off there.
+    const start = baseFor({ id: replaced.id, pantry }, origin.pantry, sent);
+    const combined = combinePantries(start, mine, pantry);
+    origin = { version: replaced, pantry };
     if (samePantry(combined.pantry, mine)) return;
     for (const item of combined.kept) stayed.add(item.id);
     edits += 1;
@@ -458,7 +494,6 @@ function createPantryStore() {
       return { status: 'unavailable' };
     };
     const toCheck = () => ({ beforeSave: silentRelays, have: version.id, again });
-    foundMeanwhile = null;
     let newest: Newest | null = null;
     let changedMeanwhile = 0;
     while (hasUnsavedEdit()) {
@@ -468,6 +503,8 @@ function createPantryStore() {
       if (startedIn !== generation) return;
       if (!takeNewest(newest)) return;
       newest = null;
+      // What was just taken in may be a save from here that replaced it on relays.
+      if (!takeFound()) return;
       // Everything changed here was already there.
       if (!hasUnsavedEdit()) break;
 
@@ -523,7 +560,11 @@ function createPantryStore() {
       if (result !== 'sent') {
         const check = result.status === 'found' ? await result.open() : result;
         if (startedIn !== generation) return;
-        if (check.status === 'unavailable') return void notSaved('unconfirmed');
+        if (check.status === 'unavailable') {
+          // A relay may have what was sent, and then only this tab has the one a load found.
+          if (!takeFound()) return;
+          return void notSaved('unconfirmed');
+        }
         // Drop what was signed and start from the newer one, but only once.
         if (++changedMeanwhile === 2) return void notSaved('changed');
         newest = check;
@@ -536,9 +577,7 @@ function createPantryStore() {
       // Set by a load, which TypeScript can't see from here.
       const other = foundMeanwhile as Newest | null;
       foundMeanwhile = null;
-      // One that's no newer than what this was built on is already in it.
-      const missed =
-        other && 'event' in other && isNewer(versionOf(other.event), version) ? other : null;
+      const missed = other && 'event' in other && isMissed(versionOf(other.event)) ? other : null;
       const isOlder = !!missed && isNewer(versionOf(event), versionOf(missed.event));
       if (missed && missed.event.id !== event.id) {
         if (!isOlder || missed.status !== 'ok' || missed.readOnly) {
@@ -548,7 +587,7 @@ function createPantryStore() {
           continue;
         }
         // Relays keep what was just sent, without that one's changes: those go on top.
-        takeIn(missed.event.id, missed.pantry);
+        takeIn(versionOf(missed.event), missed.pantry);
       }
       savedEdits = edit;
       version = versionOf(event);
@@ -648,14 +687,15 @@ function createPantryStore() {
       if (saving) {
         // It looks for a newer one itself, and this could change what it's saving. But one
         // that can't be unlocked still stops it, if relays stop sending that.
-        if (isNewer(found, version)) foundMeanwhile = result;
+        noteFound(result);
         if (result.status === 'decrypt-failed' && isNewer(found, version) && isNewer(found, held)) {
           held = found;
         }
         return;
       }
       // The save just before this couldn't finish. What's here stays, on top of anything newer.
-      const ready = takeNewest(result);
+      noteFound(result);
+      const ready = takeNewest(result) && takeFound();
       if (ready && !hasUnsavedEdit()) finished();
       else if (ready && !declined()) scheduleSave();
       return;
@@ -683,6 +723,7 @@ function createPantryStore() {
     // Keep what's here if relays sent an older one.
     const keep = isNewer(version, found);
     if (!keep) {
+      if (!isOurs(found)) origin = { version: found, pantry: loaded };
       version = found;
       base = loaded;
     }
@@ -699,6 +740,13 @@ function createPantryStore() {
       readOnly: keep ? s.readOnly && !s.decryptFailed : result.status === 'ok' && result.readOnly,
       decryptFailed: false
     }));
+    if (!keep) return;
+    // If a save from here replaced it on relays, its changes are saved again.
+    noteFound(result);
+    takeFound();
+    if (!hasUnsavedEdit()) return;
+    noteUnsaved();
+    scheduleSave();
   }
 
   function buildItem(
@@ -739,6 +787,7 @@ function createPantryStore() {
     retrying = everLoaded = false;
     saving = loading = owner = base = null;
     version = held = NONE;
+    startAgain();
     silentRelays.clear();
     sent = unconfirmed = [];
     stayed = new Set();
@@ -1005,6 +1054,7 @@ function createPantryStore() {
       stayed = new Set();
       sent = unconfirmed = [];
       signed = null;
+      startAgain();
       retrying = false;
       resends.stop(PANTRY);
       update((s) => ({
