@@ -21,6 +21,7 @@
   import { browser } from '$app/environment';
   import { userPublickey } from '$lib/nostr';
   import { groceryStore } from '$lib/stores/groceryStore';
+  import { pantryStore } from '$lib/stores/pantryStore';
   import { plannerStore } from '$lib/stores/plannerStore';
   import StorefrontIcon from 'phosphor-svelte/lib/Storefront';
 
@@ -28,6 +29,7 @@
   $: if (browser && $userPublickey) {
     void plannerStore.putBackKept();
     void groceryStore.putBackKept();
+    void pantryStore.putBackKept();
   }
 
   const baseSections = [

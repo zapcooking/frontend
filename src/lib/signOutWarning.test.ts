@@ -15,6 +15,12 @@ const h = vi.hoisted(() => ({
     clear: vi.fn(),
     saveStatus: null as any
   },
+  pantry: {
+    unsent: vi.fn(),
+    saveEverything: vi.fn(),
+    clear: vi.fn(),
+    saveStatus: null as any
+  },
   account: null as any
 }));
 vi.mock('$app/environment', () => ({ browser: true }));
@@ -25,9 +31,10 @@ vi.mock('$lib/nostr', async () => {
 vi.mock('$lib/publishQueue', () => ({ publishQueue: h.publishQueue }));
 vi.mock('$lib/stores/plannerStore', () => ({ plannerStore: h.planner }));
 vi.mock('$lib/stores/groceryStore', () => ({ groceryStore: h.grocery }));
+vi.mock('$lib/stores/pantryStore', () => ({ pantryStore: h.pantry }));
 import { kitchenLeft, okToSignOut, signOutWarning } from './signOutWarning';
 
-const { publishQueue, planner, grocery } = h;
+const { publishQueue, planner, grocery, pantry } = h;
 const NOTHING = { unsaved: false, unopened: 0 };
 const UNSAVED = { unsaved: true, unopened: 0 };
 const IDLE = { saving: [] as string[], failed: [] as string[], saved: null };
@@ -53,7 +60,7 @@ function slowSave() {
 beforeEach(() => {
   vi.spyOn(console, 'warn').mockImplementation(() => {});
   publishQueue.countUnsent.mockReset().mockResolvedValue(0);
-  for (const store of [planner, grocery]) {
+  for (const store of [planner, grocery, pantry]) {
     store.unsent.mockReset().mockResolvedValue(NOTHING);
     store.saveEverything.mockReset().mockResolvedValue(undefined);
     store.clear.mockReset();

@@ -2,9 +2,17 @@
 import type { KitchenKind } from './kitchenSaveStatus';
 import { signOutCopy as postsCopy } from './unsentItems';
 
-const NAMES: Record<KitchenKind, string> = { planner: 'meal plan', grocery: 'grocery lists' };
-/** "meal plan and grocery lists", in the order given. */
-const named = (unsaved: readonly KitchenKind[]) => unsaved.map((what) => NAMES[what]).join(' and ');
+const NAMES: Record<KitchenKind, string> = {
+  planner: 'meal plan',
+  grocery: 'grocery lists',
+  pantry: 'pantry'
+};
+/** "meal plan, grocery lists and pantry", in the order given. */
+function named(unsaved: readonly KitchenKind[]): string {
+  const names = unsaved.map((what) => NAMES[what]);
+  const last = names.pop() ?? '';
+  return names.length ? `${names.join(', ')} and ${last}` : last;
+}
 
 export type SignOutStep =
   /** Only posts, votes or pack deletions are unsent. */

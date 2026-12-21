@@ -2,10 +2,14 @@
 import type { SaveStatus } from '$lib/stores/unsentChanges';
 
 /** What can be unsaved, in the order it's named. */
-export const KITCHEN_KINDS = ['planner', 'grocery'] as const;
+export const KITCHEN_KINDS = ['planner', 'grocery', 'pantry'] as const;
 export type KitchenKind = (typeof KITCHEN_KINDS)[number];
 
-const NAMES: Record<KitchenKind, string> = { planner: 'meal plan', grocery: 'grocery list' };
+const NAMES: Record<KitchenKind, string> = {
+  planner: 'meal plan',
+  grocery: 'grocery list',
+  pantry: 'pantry'
+};
 const KEEP_OPEN = 'Keep Zap Cooking open.';
 export const VIEW = 'View';
 

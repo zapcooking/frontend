@@ -9,6 +9,7 @@ import NDK, { NDKPrivateKeySigner } from '@nostr-dev-kit/ndk';
 import { finalizeEvent, generateSecretKey, getPublicKey } from 'nostr-tools';
 
 const h = vi.hoisted(() => ({
+  keptTabs: [] as { written(): Promise<void> }[],
   writeRelays: [] as string[],
   /** How often the signer was asked to approve a save, and what happens each time. */
   asks: 0,
@@ -42,6 +43,16 @@ vi.mock('$lib/encryptionService', () => ({
     return text;
   }
 }));
+/** Every tab's kept copies, so a test can wait until they're written. */
+vi.mock('$lib/keptChanges', async (original: () => Promise<typeof import('$lib/keptChanges')>) => {
+  const real = await original();
+  const createKeptTab: typeof real.createKeptTab = (...args) => {
+    const tab = real.createKeptTab(...args);
+    h.keptTabs.push(tab);
+    return tab;
+  };
+  return { ...real, createKeptTab };
+});
 vi.mock('$lib/extensionRestore', () => ({ whenExtensionRestored: async () => {} }));
 vi.mock('$lib/signerConnected', () => ({ isSignerConnected: () => !h.passkeyLocked }));
 vi.mock('$lib/authManager', () => ({
@@ -131,7 +142,14 @@ const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const storage = fakeKeptStorage();
 const signedInAs = { pubkey: '' };
 const copies = () => storage.rows('copies').length;
-const kept = (count = 1) => vi.waitFor(() => expect(copies()).toBe(count));
+/** Copies are written after the change that makes them, one at a time. */
+const written = () =>
+  Promise.all(h.keptTabs.map((tab: { written(): Promise<void> }) => tab.written()));
+const kept = (count = 1) =>
+  vi.waitFor(async () => {
+    await written();
+    expect(copies()).toBe(count);
+  });
 const gone = () => kept(0);
 const settled = () =>
   vi.waitFor(() =>
@@ -170,10 +188,13 @@ async function start(items = ['Milk', 'Rice']) {
 }
 /** The page closes, with everything in memory lost, and the lists are opened again. */
 async function comeBack() {
-  await vi.waitFor(() => expect(copies()).toBeGreaterThan(0));
+  await written();
+  expect(copies()).toBeGreaterThan(0);
   groceryStore.clear();
   await groceryStore.load();
 }
+/** Tabs a test opened. One left open would take, and send, what the next tests keep. */
+const opened: Store[] = [];
 /** Another tab, or a new visit, with its own copy of every module. Nothing is loaded yet. */
 async function newPage(): Promise<Store> {
   vi.resetModules();
@@ -181,6 +202,7 @@ async function newPage(): Promise<Store> {
   const nostr = await import('$lib/nostr');
   (nostr.ndk as any).set(client);
   (nostr.userPublickey as any).set(A);
+  opened.push(second);
   return second;
 }
 async function secondTab(): Promise<Store> {
@@ -200,14 +222,18 @@ beforeEach(() => {
   vi.stubGlobal('navigator', { locks: storage.locks });
   vi.stubGlobal('localStorage', { getItem: () => signedInAs.pubkey });
   storage.empty();
+  h.keptTabs.length = 0;
   Object.assign(storage.state, { full: false, blocked: false });
   signedInAs.pubkey = A;
 });
-afterEach(() => {
+afterEach(async () => {
   vi.useRealTimers();
-  groceryStore.destroy();
-  groceryStore.clear();
+  for (const store of [groceryStore, ...opened.splice(0)]) {
+    store.destroy();
+    store.clear();
+  }
   setPubkey('');
+  await written();
   for (const relay of client?.pool.relays.values() ?? []) relay.disconnect();
   relays.splice(0).forEach((r) => r.close());
   vi.unstubAllGlobals();
@@ -240,7 +266,6 @@ describe('the next visit', () => {
     add('Tea');
     groceryStore.toggleItem('shop', 'Milk');
     await kept();
-    await wait(10);
     groceryStore.clear();
     await groceryStore.putBackKept();
     expect(shown()).toEqual(['Milk ✓', 'Rice', 'Tea']);
@@ -326,8 +351,7 @@ describe('the next visit', () => {
     const list = await groceryStore.addList('Party');
     add('Tea', list.id);
     relay.refuses = false;
-    await vi.waitFor(() => expect(copies()).toBe(1));
-    await wait(10);
+    await kept();
     await comeBack();
     await settled();
     expect(
@@ -366,7 +390,6 @@ describe('the next visit', () => {
     groceryStore.toggleItem('shop', 'Milk');
     groceryStore.removeItem('shop', 'Rice');
     await kept();
-    await wait(10);
     relay.events.push(saved(T0 + 10, ['Milk', 'Rice', 'Eggs']));
     await comeBack();
     await settled();
@@ -446,7 +469,6 @@ describe('the next visit', () => {
     void groceryStore.saveNow();
     await vi.waitFor(() => expect(relay.events).toHaveLength(2));
     await kept();
-    await wait(10);
     relay.quiet = false;
     groceryStore.clear();
     // Reading relays for the check doesn't work yet.

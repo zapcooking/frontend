@@ -56,26 +56,6 @@ function grocery(t) {
     await until(() => JSON.stringify(t.items()) === JSON.stringify(items), JSON.stringify(items));
     await t.keeps(0);
   };
-  t.line = (page = t.page) =>
-    page.evaluate(
-      () => document.querySelector('.status')?.textContent.trim().replace(/\s+/g, ' ') ?? ''
-    );
-  t.waitLine = async (text) => {
-    let last;
-    await until(async () => (last = await t.line()) === text, `the line "${text}"`).catch((e) => {
-      throw new Error(`${e.message}, last "${last}"`);
-    });
-  };
-  t.notice = () => t.page.locator('#kitchen-save-notice');
-  t.tab = (name) =>
-    t.page.locator(`a[href="/my-kitchen/${name}"]`).filter({ visible: true }).first().click();
-  /** As when the cook switches to another tab or locks the phone. */
-  t.hide = (page = t.page) =>
-    page.evaluate(() => {
-      Object.defineProperty(document, 'visibilityState', { value: 'hidden', configurable: true });
-      Object.defineProperty(document, 'hidden', { value: true, configurable: true });
-      document.dispatchEvent(new Event('visibilitychange'));
-    });
 }
 
 const closings = {

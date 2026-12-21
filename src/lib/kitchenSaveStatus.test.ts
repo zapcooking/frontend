@@ -1,5 +1,11 @@
 import { describe, expect, it } from 'vitest';
-import { nextBatch, NO_BATCH, statusLine, type OnPage } from './kitchenSaveStatus';
+import {
+  nextBatch,
+  NO_BATCH,
+  statusLine,
+  type KitchenKind,
+  type OnPage
+} from './kitchenSaveStatus';
 import type { SaveStatus } from './stores/unsentChanges';
 
 const A = '2026-W50';
@@ -8,17 +14,18 @@ const none: SaveStatus = { saving: [], failed: [], saved: null };
 const week = (id: string): OnPage => ({ kind: 'planner', id });
 const list = (id: string | null): OnPage => ({ kind: 'grocery', id });
 
-type Changes = { planner?: Partial<SaveStatus>; grocery?: Partial<SaveStatus> };
-const both = ({ planner, grocery }: Changes) => ({
+type Changes = Partial<Record<KitchenKind, Partial<SaveStatus>>>;
+const all = ({ planner, grocery, pantry }: Changes) => ({
   planner: { ...none, ...planner },
-  grocery: { ...none, ...grocery }
+  grocery: { ...none, ...grocery },
+  pantry: { ...none, ...pantry }
 });
 /** The line after each of these happened in turn. */
 function lines(steps: Changes[], page: OnPage = null, noticeOnScreen = false) {
   let batch = NO_BATCH;
   return steps.map((step) => {
-    batch = nextBatch(batch, both(step));
-    return statusLine(both(step), batch, page, noticeOnScreen);
+    batch = nextBatch(batch, all(step));
+    return statusLine(all(step), batch, page, noticeOnScreen);
   });
 }
 const line = (step: Changes, page: OnPage = null, noticeOnScreen = false) =>
@@ -45,6 +52,20 @@ describe('statusLine', () => {
     }
     expect(line({ grocery: { saved: 'x' } }, list('x'))?.text).toBe('Saved');
     expect(line({ grocery: { saved: 'x' } })?.text).toBe('Grocery list saved');
+
+    const pantry = { saving: ['pantry'] };
+    const here: OnPage = { kind: 'pantry', id: 'pantry' };
+    expect(line({ pantry }, here)?.text).toBe('Saving… Keep Zap Cooking open.');
+    expect(line({ pantry })?.text).toBe('Saving pantry… Keep Zap Cooking open.');
+    expect(line({ pantry: { saved: 'pantry' } }, here)?.text).toBe('Saved');
+    expect(line({ pantry: { saved: 'pantry' } })?.text).toBe('Pantry saved');
+    const failed = { pantry: { failed: ['pantry'] } };
+    expect(line(failed, here)?.text).toBe('Not saved yet.');
+    expect(line(failed, here, true)).toBeNull();
+    expect(line(failed)).toEqual({
+      text: 'Pantry not saved yet.',
+      view: { kind: 'pantry', id: 'pantry' }
+    });
   });
 
   it('shows a failure before a save still under way, and leads to it', () => {

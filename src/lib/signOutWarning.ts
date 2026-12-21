@@ -54,6 +54,11 @@ const KITCHEN: Record<
     load: async () => (await import('$lib/stores/groceryStore')).groceryStore,
     kept: async (pubkey) =>
       readKept(pubkey, 'grocery', (await import('$lib/grocery/keptList')).parseKeptList)
+  },
+  pantry: {
+    load: async () => (await import('$lib/stores/pantryStore')).pantryStore,
+    kept: async (pubkey) =>
+      readKept(pubkey, 'pantry', (await import('$lib/pantry/keptPantry')).parseKeptPantry)
   }
 };
 /** Null when it can't be loaded. */
