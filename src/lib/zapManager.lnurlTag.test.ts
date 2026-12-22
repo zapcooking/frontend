@@ -7,6 +7,7 @@ import { bech32 } from 'bech32';
 vi.mock('./authManager', () => ({ AuthManager: class {}, getAuthManager: () => ({}) }));
 vi.mock('./profileResolver', () => ({ resolveProfileByPubkey: async () => null }));
 
+import { RIGHT_INVOICE } from '../test/fixtures/invoices';
 import { ZapManager, type LNURLPayRequest } from './zapManager';
 
 const RECIPIENT = '669ebbcccf409ee0467a33660ae88fd17e5379e646e41d7c236ff4963f3c36b6';
@@ -39,7 +40,7 @@ async function sentZapRequest(pay: LNURLPayRequest) {
     'fetch',
     vi.fn(async (input: string) => {
       sentUrl = input;
-      return new Response(JSON.stringify({ pr: 'lnbc210n1test' }), { status: 200 });
+      return new Response(JSON.stringify({ pr: RIGHT_INVOICE }), { status: 200 });
     })
   );
   await manager.getZapInvoice(pay, zapRequest, 21000);

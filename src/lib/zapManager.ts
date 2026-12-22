@@ -8,6 +8,7 @@ import { ensureClientTag } from './nip89';
 import { extractZapAmountSats } from './zapAmount';
 import { standardRelays } from './consts';
 import { parseCoordinate } from './coordinate';
+import { InvoiceAmountError, assertPayableAmount, invoiceFor } from './invoiceAmount';
 
 export interface ZapRequest {
   eventId?: string;
@@ -303,7 +304,8 @@ export class ZapManager {
   }
 
   /**
-   * Get Lightning invoice from LNURL callback
+   * Get Lightning invoice from LNURL callback. Throws an InvoiceAmountError
+   * unless it's for exactly `amount` millisats.
    */
   async getZapInvoice(
     lnurlPayRequest: LNURLPayRequest,
@@ -316,6 +318,7 @@ export class ZapManager {
     }
 
     // Validate amount
+    assertPayableAmount(amount);
     if (amount < lnurlPayRequest.minSendable || amount > lnurlPayRequest.maxSendable) {
       throw new Error(
         `Amount ${amount} is outside allowed range ${lnurlPayRequest.minSendable}-${lnurlPayRequest.maxSendable}`
@@ -404,12 +407,13 @@ export class ZapManager {
       }
 
       return {
-        pr: data.pr,
+        pr: invoiceFor(amount, data.pr),
         routes: data.routes || [],
         verify: data.verify
       };
     } catch (error: unknown) {
       console.error('Error in callback request:', error);
+      if (error instanceof InvoiceAmountError) throw error;
       const err = error instanceof Error ? error : new Error(String(error));
 
       if (err.name === 'AbortError') {

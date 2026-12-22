@@ -176,8 +176,14 @@
   } from '$lib/wallet/webln';
   import { lightningService } from '$lib/lightningService';
   import { isNofferString, decodeNoffer } from '$lib/clink/noffer';
-  import { decode as decodeBolt11 } from '@gandlaf21/bolt11-decode';
-  import { requestInvoice } from '$lib/clink/nofferClient';
+  import {
+    formatOfferSats,
+    offerNeedsAmount,
+    payOffer,
+    payOfferInvoice,
+    type OfferInvoice
+  } from '$lib/clink/payOffer';
+  import type { PaymentResult } from '$lib/wallet/paymentOutcome';
   import { NofferError, type NofferData } from '$lib/clink/types';
   import { displayCurrency } from '$lib/currencyStore';
   import CurrencySelector from '../CurrencySelector.svelte';
@@ -830,7 +836,13 @@
   })();
   // Variable / Spontaneous offers need the user to enter an amount; Fixed
   // offers carry their price in the offer (TLV-4) so the amount is read-only.
-  $: nofferNeedsAmount = nofferData ? nofferData.pricingType !== 'fixed' : false;
+  $: nofferNeedsAmount = nofferData ? offerNeedsAmount(nofferData) : false;
+  /** An offer's invoice for another amount than the one shown: paid only after a yes. */
+  let offerToConfirm: OfferInvoice | null = null;
+  $: forgetOffer(sendInput, showSendModal);
+  function forgetOffer(_input: string, _open: boolean) {
+    offerToConfirm = null;
+  }
 
   // Breez API key (should be in environment variable)
   const BREEZ_API_KEY = import.meta.env.VITE_BREEZ_API_KEY || '';
@@ -1960,8 +1972,7 @@
       return;
     }
 
-    const needsAmount = data.pricingType !== 'fixed';
-    if (needsAmount && sendAmount <= 0) {
+    if (offerNeedsAmount(data) && sendAmount <= 0) {
       sendError = 'Please enter an amount for this offer';
       return;
     }
@@ -1969,39 +1980,24 @@
     isSending = true;
     sendError = '';
     sendSuccess = '';
+    const agreed = offerToConfirm;
+    offerToConfirm = null;
 
     try {
-      const { bolt11 } = await requestInvoice(data, {
-        amountSats: needsAmount && sendAmount > 0 ? sendAmount : undefined,
-        description: `Offer: ${data.offerId}`
-      });
-
-      // The service's bolt11 is the source of truth for the amount —
-      // the offer's TLV-4 price can be stale for Fixed offers, and
-      // Spark treats metadata.amount as an explicit amount override
-      // when paying a bolt11, which must match the invoice. Fall back
-      // to the entered/TLV amount only when the invoice is amountless
-      // (Spark needs an explicit amount to pay those).
-      let invoiceAmountSats = 0;
-      try {
-        const decoded = decodeBolt11(bolt11);
-        const amountSection = decoded.sections.find(
-          (s: { name: string; value?: unknown }) => s.name === 'amount'
-        );
-        if (amountSection?.value) {
-          invoiceAmountSats = Math.floor(Number(amountSection.value) / 1000);
+      // Checks the invoice's amount before the wallet sees it. When the service
+      // sets the price and it isn't the one shown, it asks first.
+      let result: PaymentResult;
+      if (agreed) {
+        result = await payOfferInvoice(data, agreed);
+      } else {
+        const forInput = sendInput;
+        const step = await payOffer(data, sendAmount);
+        if (step.kind === 'ask') {
+          if (showSendModal && sendInput === forInput) offerToConfirm = step.invoice;
+          return;
         }
-      } catch {
-        // Undecodable amount section — fall back below.
+        result = step.result;
       }
-      const paidAmount =
-        invoiceAmountSats > 0 ? invoiceAmountSats : needsAmount ? sendAmount : (data.price ?? 0);
-
-      const result = await sendPayment(bolt11, {
-        amount: paidAmount,
-        description: `CLINK offer: ${data.offerId}`,
-        pubkey: data.pubkey
-      });
 
       if (result.success) {
         sendSuccess = 'Payment sent successfully!';
@@ -6337,6 +6333,24 @@
               This payment may convert USDB to Bitcoin. The final rate and conversion fee are determined by Spark before settlement.
             </div>
           {/if}
+          {#if offerToConfirm}
+            <div
+              class="p-3 rounded-lg text-sm"
+              style="background: var(--color-input-bg); color: var(--color-text-primary)"
+              role="alert"
+            >
+              {nofferData?.price == null
+                ? `The offer didn't show a price. The invoice is for ${formatOfferSats(offerToConfirm.msats)} sats.`
+                : `The offer showed ${nofferData.price.toLocaleString()} sats, but the invoice is for ${formatOfferSats(offerToConfirm.msats)} sats.`}
+              <button
+                type="button"
+                class="block mt-2 text-primary font-medium"
+                on:click={() => (offerToConfirm = null)}
+              >
+                Cancel
+              </button>
+            </div>
+          {/if}
           <!-- Pinned to the bottom of the scrolling panel, so it never sits
                below the fold (scrolling down to reach it is how a focused
                amount field used to lose sats). -->
@@ -6355,7 +6369,11 @@
               {isNoffer ? 'Paying offer...' : 'Sending...'}
             {:else}
               <ArrowUpIcon size={20} weight="bold" />
-              {isNoffer ? 'Pay Offer' : 'Send Payment'}
+              {offerToConfirm
+                ? `Pay ${formatOfferSats(offerToConfirm.msats)} sats`
+                : isNoffer
+                  ? 'Pay Offer'
+                  : 'Send Payment'}
             {/if}
           </button>
           </div>

@@ -22,8 +22,14 @@
   import { qr } from '@svelte-put/qr/svg';
   import { decodeNoffer, stripNostrPrefix } from '$lib/clink/noffer';
   import { NofferError, type NofferData } from '$lib/clink/types';
-  import { requestInvoice } from '$lib/clink/nofferClient';
-  import { sendPayment } from '$lib/wallet/walletManager';
+  import {
+    formatOfferSats,
+    offerNeedsAmount,
+    payOffer,
+    payOfferInvoice,
+    type OfferInvoice
+  } from '$lib/clink/payOffer';
+  import type { PaymentResult } from '$lib/wallet/paymentOutcome';
   import { activeWallet } from '$lib/wallet';
   import { weblnConnected } from '$lib/wallet/webln';
   import CustomName from '../CustomName.svelte';
@@ -34,10 +40,13 @@
 
   let data: NofferData | null = null;
   let decodeError: string | null = null;
-  let state: 'idle' | 'requesting' | 'paying' | 'success' | 'error' = 'idle';
+  let state: 'idle' | 'requesting' | 'confirm' | 'paying' | 'success' | 'error' = 'idle';
   let error: Error | null = null;
   let amountInput = '';
   let copied = false;
+  /** An invoice for another amount than the one shown: paid only after a yes. */
+  let asking: OfferInvoice | null = null;
+  let paidMsats = 0;
 
   $: hasInAppWallet =
     $weblnConnected ||
@@ -61,7 +70,8 @@
     }
   }
 
-  $: needsAmountInput = data ? data.pricingType !== 'fixed' : false;
+  $: needsAmountInput = data ? offerNeedsAmount(data) : false;
+  $: if (!open || noffer) stopAsking();
   $: amountSats = (() => {
     const n = Number(amountInput);
     return Number.isFinite(n) && n > 0 ? Math.floor(n) : 0;
@@ -139,28 +149,20 @@
     if (!data) return;
     state = 'requesting';
     error = null;
+    asking = null;
+    const forOffer = noffer;
     try {
-      // For Fixed offers the amount input is hidden in the UI — never
-      // forward `amountInput` to the service or the wallet history, since
-      // it could be a stale value left over from a prior Variable /
-      // Spontaneous offer in the same session. The service knows the
-      // canonical price from the offer id; we honour `data.price` for
-      // display + wallet metadata.
-      const effectiveAmount = needsAmountInput ? amountSats : (data.price ?? 0);
-      const { bolt11 } = await requestInvoice(data, {
-        amountSats: needsAmountInput && amountSats > 0 ? amountSats : undefined,
-        description: `Offer: ${data.offerId}`
-      });
-      state = 'paying';
-      const result = await sendPayment(bolt11, {
-        amount: effectiveAmount,
-        description: `CLINK offer: ${data.offerId}`,
-        pubkey: data.pubkey
-      });
-      if (!result.success) {
-        throw new Error(result.error || 'Payment failed');
+      // `amountInput` counts only when the offer needs one: for a Fixed offer
+      // it's hidden, and could be left over from another offer.
+      const step = await payOffer(data, amountSats, () => (state = 'paying'));
+      if (step.kind === 'ask') {
+        // Not if the dialog was closed or shows another offer by now.
+        const stillHere = open && noffer === forOffer;
+        asking = stillHere ? step.invoice : null;
+        state = stillHere ? 'confirm' : 'idle';
+        return;
       }
-      state = 'success';
+      finish(step.result, step.msats);
     } catch (e) {
       error = e as Error;
       state = 'error';
@@ -175,6 +177,30 @@
     } catch {
       /* ignore */
     }
+  }
+
+  async function payAsked() {
+    const invoice = asking;
+    if (!data || !invoice || state !== 'confirm') return;
+    asking = null;
+    state = 'paying';
+    try {
+      finish(await payOfferInvoice(data, invoice), invoice.msats);
+    } catch (e) {
+      error = e as Error;
+      state = 'error';
+    }
+  }
+
+  function finish(result: PaymentResult, msats: number) {
+    if (!result.success) throw new Error(result.error || 'Payment failed');
+    paidMsats = msats;
+    state = 'success';
+  }
+
+  function stopAsking() {
+    asking = null;
+    if (state === 'confirm') state = 'idle';
   }
 
   function tryAgain() {
@@ -207,8 +233,23 @@
         </div>
         <p class="text-lg font-semibold" style="color: var(--color-text-primary)">Paid!</p>
         <p class="text-sm mt-1" style="color: var(--color-text-secondary)">
-          {(needsAmountInput ? amountSats : (data.price ?? 0)).toLocaleString()} sats sent.
+          {formatOfferSats(paidMsats)} sats sent.
         </p>
+      </div>
+    {:else if state === 'confirm' && asking}
+      <div class="flex flex-col items-center py-2" role="alert">
+        <span class="text-lg font-semibold text-center" style="color: var(--color-text-primary)">
+          Pay {formatOfferSats(asking.msats)} sats?
+        </span>
+        <span class="text-sm text-center mt-1.5 max-w-xs" style="color: var(--color-text-secondary)">
+          {data.price == null
+            ? "The offer didn't show a price. This is what the invoice asks for."
+            : `The offer showed ${data.price.toLocaleString()} sats, but the invoice is for ${formatOfferSats(asking.msats)} sats.`}
+        </span>
+        <div class="flex gap-2 mt-5">
+          <Button on:click={stopAsking}>Cancel</Button>
+          <Button on:click={payAsked}>Pay {formatOfferSats(asking.msats)} sats</Button>
+        </div>
       </div>
     {:else if state === 'error'}
       <div class="flex flex-col items-center py-2">
@@ -273,7 +314,7 @@
           >
             <span class="text-sm text-caption">Amount</span>
             <span class="font-semibold" style="color: var(--color-text-primary)">
-              {(data.price ?? 0).toLocaleString()} sats
+              {data.price == null ? 'Shown before you pay' : `${data.price.toLocaleString()} sats`}
             </span>
           </div>
         {/if}
