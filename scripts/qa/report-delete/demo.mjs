@@ -603,58 +603,76 @@ const steps = {
   async reviewPage() {
     const d = await device();
     const { page } = d;
-    const row = (reason, n, details) => ({
-      kind: 'report',
+    const at = new Date(now * 1000).toISOString();
+    const item = (reason, n, text) => ({
+      id: `${reason === 'spam' ? 'other' : 'urgent'}:${String(n).repeat(64)}`,
+      urgent: reason !== 'spam',
       eventId: String(n).repeat(64),
       pubkey: bob.pubkey,
       naddr: '',
-      reason,
-      details,
-      createdAt: new Date(now * 1000).toISOString(),
-      ipHash: ''
+      count: 1,
+      reasons: { [reason]: 1 },
+      first: at,
+      last: at,
+      notes: [{ at, reason, text }],
+      moreNotes: 0,
+      open: true
     });
+    const illegal = item('illegal', 2, 'Please look');
+    const spam = item('spam', 1, 'Knives again');
     let failing = false;
-    await d.context.route('**/api/admin/reads-moderation', (route) =>
-      route.fulfill({
+    const posted = [];
+    await d.context.route('**/api/admin/reads-moderation', (route) => {
+      if (route.request().method() === 'POST') {
+        posted.push(route.request().postDataJSON());
+        return route.fulfill({ json: { success: true, handled: { by: admin.pubkey, at } } });
+      }
+      const queue = { open: [illegal, spam], handled: [], openTotal: 2, handledTotal: 0, hits: [] };
+      return route.fulfill({
         json: {
           lists: { blockedPubkeys: [], blockedEventIds: [], blockedNaddrs: [], denylist: [] },
-          logs: failing ? [] : [row('spam', 1, 'Knives again'), row('illegal', 2, 'Please look')],
-          ...(failing ? { logsFailed: true } : {})
+          queue: failing ? null : { ...queue, incomplete: false }
         }
-      })
-    );
+      });
+    });
     const asked = [];
     page.on('request', (r) => asked.push(r.url()));
-    // From the menu: opened directly, the page can ask for its list before sign-in is ready.
-    const openPage = async () => {
-      await openAs(d, admin, '/admin');
-      await page.waitForFunction(() => window.nostr);
-      await page.waitForTimeout(2000);
-      await page.locator('a[href="/admin/reads-moderation"]').first().click();
-    };
-    await openPage();
+    // Straight from its link, as in the admin messages.
+    await openAs(d, admin, '/admin/reads-moderation');
     const section = (title) =>
       page.locator('section').filter({ has: page.getByRole('heading', { name: title }) });
-    const illegal = section('Illegal content reports');
-    await illegal.getByText('Please look').waitFor();
-    check('illegal reports have their own list', !/Knives again/.test(await illegal.innerText()));
-    check(
-      '…above the others',
-      (await illegal.boundingBox()).y < (await section('Review queue').boundingBox()).y
-    );
-    const others = await section('Review queue').innerText();
-    check('the rest are in the queue', /Knives again/.test(others) && !/Please look/.test(others));
+    const open = section('Open reports').locator('li');
+    await open.first().waitFor();
+    check('illegal content is first', /Illegal content/.test(await open.first().innerText()));
+    check('its note is closed at first', !(await words(page, 'Please look').isVisible()));
+    await open.first().locator('summary').click();
+    check('…and opens on a click', await words(page, 'Please look').isVisible());
     check(
       'the reported posts are never asked for',
       !d.asked.some((f) => /1{64}|2{64}/.test(f)) && !asked.some((u) => /1{64}|2{64}/.test(u))
     );
-    await illegal.scrollIntoViewIfNeeded();
     await shot(d, 'review-1-page');
-    failing = true;
-    await openPage();
+    await open.first().getByRole('button', { name: 'Mark handled' }).click();
+    const handled = section('Handled reports').locator('li');
+    await handled.waitFor();
+    check('handled: it says by whom', /by the main admin/.test(await handled.innerText()));
     check(
-      "rows that can't be read are said, not shown as none",
-      await shows(page, "couldn't be loaded")
+      '…for the reports that were shown',
+      posted[0].id === illegal.id && posted[0].upTo === at && posted[0].seen === 1
+    );
+    await handled.getByRole('button', { name: 'Reopen' }).click();
+    check(
+      'reopened: it is first again',
+      await handled.waitFor({ state: 'detached' }).then(
+        async () => /Illegal content/.test(await open.first().innerText()),
+        () => false
+      )
+    );
+    failing = true;
+    await openAs(d, admin, '/admin/reads-moderation');
+    check(
+      "reports that can't be read are said, not shown as none",
+      await shows(page, "The reports couldn't be loaded")
     );
     await d.context.close();
   },
