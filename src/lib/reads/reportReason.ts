@@ -27,6 +27,6 @@ export function readsReportReason(type: ReportType): ReadsReportReason {
 
 /** Shown before a child safety report is sent. */
 export const CHILD_SAFETY_ADVICE = [
-  "We look at these first. Please don't share or save the post.",
+  "We look at these first. Please don't share or save it.",
   'If a child is in danger now, contact your local emergency services.'
 ];
