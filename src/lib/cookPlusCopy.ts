@@ -80,11 +80,6 @@ export const COOK_PLUS_PERKS: readonly CookPlusPerk[] = [
     detail: 'Buy and sell on the Zap Cooking Market.'
   },
   {
-    key: 'collections',
-    label: 'Featured collections',
-    detail: 'Member-only recipe collections.'
-  },
-  {
     key: 'early',
     label: 'Early access',
     detail: 'New features before everyone else.'

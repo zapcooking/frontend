@@ -49,7 +49,6 @@
   import IdentificationBadgeIcon from 'phosphor-svelte/lib/IdentificationBadge';
   import BroadcastIcon from 'phosphor-svelte/lib/Broadcast';
   import SealCheckIcon from 'phosphor-svelte/lib/SealCheck';
-  import BookmarkSimpleIcon from 'phosphor-svelte/lib/BookmarkSimple';
   import ClockCounterClockwiseIcon from 'phosphor-svelte/lib/ClockCounterClockwise';
   import HashIcon from 'phosphor-svelte/lib/Hash';
   import CalendarCheckIcon from 'phosphor-svelte/lib/CalendarCheck';
@@ -192,7 +191,6 @@
     relay: BroadcastIcon,
     badge: SealCheckIcon,
     market: StorefrontIcon,
-    collections: BookmarkSimpleIcon,
     early: RocketIcon,
     vote: ThumbsUpIcon
   };
