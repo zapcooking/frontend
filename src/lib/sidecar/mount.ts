@@ -248,7 +248,6 @@ import CaretRightIcon from 'phosphor-svelte/lib/CaretRight';
 import DotsThreeIcon from 'phosphor-svelte/lib/DotsThree';
 import EyeSlashIcon from 'phosphor-svelte/lib/EyeSlash';
 import ShieldIcon from 'phosphor-svelte/lib/Shield';
-import ClipboardIcon from 'phosphor-svelte/lib/Clipboard';
 import PlusIcon from 'phosphor-svelte/lib/Plus';
 import TextBIcon from 'phosphor-svelte/lib/TextB';
 import TextItalicIcon from 'phosphor-svelte/lib/TextItalic';
@@ -6749,32 +6748,6 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
     optChipsEl.hidden = optChipsEl.childElementCount === 0;
   }
 
-  async function pasteImageFromClipboard() {
-    closeMoreOptions();
-    if (!navigator.clipboard || typeof navigator.clipboard.read !== 'function') {
-      showToast('error', 'Clipboard image paste is not supported in this browser.');
-      return;
-    }
-    try {
-      const items = await navigator.clipboard.read();
-      const files: File[] = [];
-      for (const item of items) {
-        const imgType = item.types.find((t) => t.startsWith('image/'));
-        if (!imgType) continue;
-        const blob = await item.getType(imgType);
-        const ext = imgType.split('/')[1]?.replace(/[^a-z0-9]/gi, '') || 'png';
-        files.push(new File([blob], `clipboard-${Date.now()}.${ext}`, { type: imgType }));
-      }
-      if (!files.length) {
-        showToast('error', 'No image found on clipboard.');
-        return;
-      }
-      await uploadFiles(files, { pasted: true });
-    } catch {
-      showToast('error', 'Could not read an image from clipboard.');
-    }
-  }
-
   function positionMorePopover() {
     if (moreLayer.hidden) return;
     if (window.matchMedia('(max-width: 640px)').matches) {
@@ -7030,20 +7003,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
       return row;
     };
 
-    // 1. Paste image from clipboard (Notes only)
-    if (currentTab === 'notes') {
-      list.appendChild(
-        makeRow({
-          icon: ClipboardIcon,
-          label: 'Paste image from clipboard',
-          kind: 'chevron',
-          testId: 'more-paste-img',
-          onClick: () => void pasteImageFromClipboard()
-        })
-      );
-    }
-
-    // 2. Mark as sensitive (NSFW / NIP-36 content-warning)
+    // 1. Mark as sensitive (NSFW / NIP-36 content-warning)
     list.appendChild(
       makeRow({
         icon: EyeSlashIcon,
@@ -7061,7 +7021,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
       })
     );
 
-    // 3. Proof of work (toggle + difficulty pills)
+    // 2. Proof of work (toggle + difficulty pills)
     const powDisabled = scheduledAt !== null;
     const powOn = !powDisabled && powBits !== null;
     const powRow = makeRow({
@@ -7104,7 +7064,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
     }
     list.appendChild(powRow);
 
-    // 4. Schedule post (not applicable to replies)
+    // 3. Schedule post (not applicable to replies)
     if (!isReplyMode) {
       const schedSub =
         scheduledAt !== null ? formatScheduleTime(scheduledAt, Math.floor(Date.now() / 1000)) : undefined;
@@ -7125,7 +7085,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
         })
       );
 
-      // 5. Send countdown (toggle + seconds pills)
+      // 4. Send countdown (toggle + seconds pills)
       const tSettings = get(timerSettings);
       const timerRow = makeRow({
         icon: ClockIcon,
