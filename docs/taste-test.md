@@ -47,6 +47,11 @@ none can be confirmed on relays, it says recipes couldn't be loaded rather than 
 **Not now** closes the offer for good in that browser (`zapcooking:taste-test-offer-closed`). An
 account whose membership couldn't be checked gets no offer.
 
+## Browser steps
+
+`scripts/qa/taste-test/demo.mjs` runs the spec's on-screen tests on a preview: phone width, keyboard
+only, saving that fails, and the switch off. Relays and AI replies are made up.
+
 ## Before it's switched on
 
 - Auditor's pass, and Seth's yes to the wording (`src/lib/tasteTest/copy.ts`) and to opening it.

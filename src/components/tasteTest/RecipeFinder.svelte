@@ -70,7 +70,8 @@
       {#if missing(search)}
         <p data-testid="finder-no-foods">{missing(search)}</p>
       {/if}
-      <ul class="flex flex-col gap-2">
+      <!-- The chat indents lists; these are cards. -->
+      <ul class="flex flex-col gap-2" style="margin: 0; padding: 0">
         {#each search.recipes as recipe (recipe.a)}
           <li class="result" data-testid="finder-recipe">
             <span class="font-semibold break-words">{recipe.title}</span>

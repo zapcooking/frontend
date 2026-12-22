@@ -461,7 +461,11 @@
   /** Keeps the keyboard in the dialog while it's open, and gives the focus back after. */
   function holdFocus(node: HTMLElement) {
     const before = document.activeElement as HTMLElement | null;
-    node.focus({ preventScroll: true });
+    // Once the window has been moved to the end of the page, which drops the focus.
+    let isOpen = true;
+    void tick().then(() => {
+      if (isOpen && !node.contains(document.activeElement)) node.focus({ preventScroll: true });
+    });
     const onKeydown = (e: KeyboardEvent) => {
       if (e.key !== 'Tab') return;
       const all = [...node.querySelectorAll<HTMLElement>('a[href], button, input')].filter(
@@ -479,6 +483,7 @@
     window.addEventListener('keydown', onKeydown);
     return {
       destroy() {
+        isOpen = false;
         window.removeEventListener('keydown', onKeydown);
         // Not if the page has moved it on already.
         const now = document.activeElement;
