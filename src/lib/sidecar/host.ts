@@ -26,6 +26,7 @@ import {
 import { searchProfiles, getCachedProfile } from '$lib/profileSearchService';
 import { resolveProfileByPubkey } from '$lib/profileResolver';
 import { showToast } from '$lib/toast';
+import { getAuthManager } from '$lib/authManager';
 import './sidecar-globals.js';
 
 type SignedEvent = Record<string, unknown>;
@@ -45,6 +46,8 @@ function composerSettings(): Record<string, unknown> {
  * answer. Returns the full signed event (id/pubkey/sig/tags/content), which
  * is what NIP-98 auth headers and publishToRelays both carry. */
 async function ownerSign(msg: { event: Record<string, unknown>; expectedPubkey?: string }): Promise<SignedEvent> {
+  // A remote signer (Amber, Primal) may have dropped its connection since.
+  await getAuthManager()?.ensureNip46SignerReady();
   const $ndk = get(ndk);
   if (!$ndk?.signer) throw new Error('Not signed in');
   if (msg.expectedPubkey) {
