@@ -75,7 +75,7 @@ describe('deleteEvents', () => {
     if (first.status !== 'unconfirmed') throw new Error(first.status);
     await deleteEvents([note], s, first.signed);
     expect(s.sign).toHaveBeenCalledOnce();
-    const sent = (s.send.mock.calls as unknown as [NostrEvent][]).map((c) => c[0].id);
+    const sent = (vi.mocked(s.send).mock.calls as unknown as [NostrEvent][]).map((c) => c[0].id);
     expect(sent).toEqual([first.signed.id, first.signed.id]);
   });
 

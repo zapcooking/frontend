@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { EventEmitter } from 'node:events';
 import { finalizeEvent, generateSecretKey, getPublicKey } from 'nostr-tools';
 
-const publish = vi.fn(async () => new Set());
+const publish = vi.fn(async (_event: { pubkey: string }) => new Set());
 const ndk: Record<string, unknown> = {};
 vi.mock('$lib/nostr', () => ({
   ndk: { subscribe: (run: (v: unknown) => void) => (run(ndk), () => {}) }
@@ -19,7 +19,7 @@ vi.mock('$lib/muteListStore', () => ({
 }));
 const { NDKEvent } = await import('@nostr-dev-kit/ndk');
 vi.spyOn(NDKEvent.prototype, 'publish').mockImplementation(function (this: { pubkey: string }) {
-  return publish(this as never) as never;
+  return publish(this) as never;
 } as never);
 const { setPubkeyMuted, setEventMuted } = await import('./muteToggle');
 
@@ -46,7 +46,7 @@ describe('muting after an account switch', () => {
   it('publishes the list as the account that muted', async () => {
     ndk.signer = signerFor(mine);
     await setPubkeyMuted(me, 'a'.repeat(64), true);
-    expect((publish.mock.calls as unknown as [{ pubkey: string }][])[0][0].pubkey).toBe(me);
+    expect(publish.mock.calls[0][0].pubkey).toBe(me);
   });
 
   it("never publishes it as someone else's list", async () => {
