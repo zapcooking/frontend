@@ -22,7 +22,7 @@ import {
 	type RemoteDraft
 } from '$lib/nip37DraftService';
 import { hasArticleDraftContent } from '$lib/draftContent';
-import { ARTICLE_DRAFTS, loadDraftList, saveDraftList } from '$lib/draftStorage';
+import { ARTICLE_DRAFTS, RELAYS_KEEP_MS, loadDraftList, saveDraftList } from '$lib/draftStorage';
 import { draftOwner, onDraftOwnerChange } from '$lib/draftOwner';
 import { deleteFromRelays, keepDraft, withoutDeleted } from '$lib/draftDeletions';
 
@@ -37,9 +37,6 @@ export const uploadedArticles = writable<ReadonlyMap<string, number>>(new Map())
 
 // Whether relays have said which drafts they have, since this account signed in.
 export const articlesChecked = writable<boolean>(false);
-
-// How long relays keep an uploaded draft (DEFAULT_EXPIRATION_DAYS in nip37DraftService).
-const RELAYS_KEEP_MS = 90 * 24 * 60 * 60 * 1000;
 
 // Store for the currently active draft ID
 export const currentDraftId = writable<string | null>(null);

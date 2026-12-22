@@ -23,7 +23,7 @@ import {
   type RemoteDraft
 } from '$lib/nip37DraftService';
 import { hasRecipeDraftContent } from '$lib/draftContent';
-import { draftKey, loadDraftList, saveDraftList, RECIPE_DRAFTS } from '$lib/draftStorage';
+import { draftKey, loadDraftList, saveDraftList, RECIPE_DRAFTS, RELAYS_KEEP_MS } from '$lib/draftStorage';
 import { draftOwner, onDraftOwnerChange } from '$lib/draftOwner';
 import { recipeAddress } from '$lib/recipeAddress';
 import type { OtherSection } from '$lib/parser';
@@ -223,6 +223,18 @@ export function mergeDrafts(
       merged.set(local.id, {
         ...local,
         syncStatus: 'local'
+      });
+    } else if (Math.floor(local.updatedAt / 1000) === Math.floor(existing.updatedAt / 1000)) {
+      // The same save: a relay's copy is dated in whole seconds. Compared to the
+      // millisecond it always looked older, and was uploaded again by every sync.
+      merged.set(local.id, {
+        ...existing,
+        ...local,
+        address: local.address ?? existing.address,
+        otherSections: local.otherSections ?? existing.otherSections,
+        localOnly: undefined,
+        syncStatus: 'synced',
+        lastSyncedAt: existing.lastSyncedAt
       });
     } else if (local.updatedAt > existing.updatedAt) {
       // Local is newer - needs sync
@@ -490,7 +502,10 @@ export async function syncDrafts(): Promise<void> {
 /** The draft as it is now, if it's still here and waiting to be uploaded. */
 function toUpload(id: string): DraftWithSyncState | undefined {
   const draft = get(stateStore).drafts.find((d) => d.id === id);
-  return draft?.syncStatus === 'local' && !draft.localOnly ? draft : undefined;
+  if (draft?.syncStatus !== 'local' || draft.localOnly) return undefined;
+  // Relays let go of it at its age: it goes there again once it's edited or saved.
+  if (!onRelays.has(id) && draft.updatedAt < Date.now() - RELAYS_KEEP_MS) return undefined;
+  return draft;
 }
 
 /** Note how an upload of `sent` went, unless the cook has changed it since. */

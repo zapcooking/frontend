@@ -124,7 +124,8 @@ const old = (id: string, title: string) => ({
   content: '',
   coverImage: '',
   createdAt: 1,
-  updatedAt: 1
+  // Recent enough to upload: relays let go of a draft after 90 days.
+  updatedAt: Date.now() - 24 * 60 * 60 * 1000
 });
 
 let storage: Map<string, string>;
@@ -702,6 +703,22 @@ describe('recipe drafts', () => {
     const fresh = await import('./draftStore');
     fresh.saveDraft(recipe('Stew')); // Cheffy and "fork" save without loading the list
     expect(JSON.parse(saved(RECIPES, A)!)).toHaveLength(2);
+  });
+
+  it('one that is on relays is not uploaded again by each sync', async () => {
+    await openPage(A);
+    vi.setSystemTime(Math.floor(Date.now() / 1000) * 1000 + 400);
+    recipes.saveDraft(recipe('Soup'));
+    await later();
+    const sent = h.sent.length;
+    expect(sent).toBeGreaterThan(0);
+    await recipes.syncDrafts();
+    await later();
+    await recipes.syncDrafts();
+    await later();
+    expect(h.sent).toHaveLength(sent);
+    const [soup] = get(recipes.draftsStore);
+    expect(recipes.getDraftWithSyncState(soup.id)?.syncStatus).toBe('synced');
   });
 
   it('the one-time move to synced drafts only moves your own', async () => {

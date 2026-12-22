@@ -310,6 +310,28 @@ describe('recipe draftStore', () => {
       expect(nip37.deleteDraftRemote).not.toHaveBeenCalled();
     });
 
+    it('leaves a draft relays have let go of where it is, until it is saved again', async () => {
+      const day = 24 * 60 * 60 * 1000;
+      const published = () => nip37.publishDraft.mock.calls.map((c: { id: string }[]) => c[0].id);
+      storage.set(
+        STORAGE_KEY,
+        JSON.stringify([
+          makeDraft('draft_5_old', { title: 'Old', updatedAt: Date.now() - 100 * day }),
+          makeDraft('draft_6_recent', { title: 'Recent', updatedAt: Date.now() - 10 * day })
+        ])
+      );
+      nip37.fetchRemoteDrafts.mockResolvedValue([]);
+
+      await runSync();
+      expect(published()).toEqual(['draft_6_recent']);
+      expect(storedDrafts(storage).map((d) => d.id)).toContain('draft_5_old');
+
+      nip37.publishDraft.mockClear();
+      saveDraft({ ...emptyFields, title: 'Old, edited' }, 'draft_5_old');
+      await runSync();
+      expect(published()).toContain('draft_5_old');
+    });
+
     it("blocks manual saveDraft and deleteDraft from writing or tombstoning an unconfirmed foreign draft ID", async () => {
       const { deleteDraft } = await import('./draftStore');
       storage.set(STORAGE_KEY, JSON.stringify([leakedNote()]));
