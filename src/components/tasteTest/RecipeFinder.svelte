@@ -16,20 +16,27 @@
 
   /** What the cook wrote, newest first. */
   export let messages: string[];
+  /** Everything else they wrote here: an allergy in it counts too. */
+  export let alsoSaid: string[] = [];
   export let disabled = false;
 
   const dispatch = createEventDispatcher<{ settled: string; groceries: RecipeEvent }>();
 
   let search: RecipeSearch | null = null;
 
+  /** The cook named foods, and no recipe shown has any. */
+  const missing = ({ foods, recipes }: RecipeSearch): string =>
+    foods.length && !recipes.some((r) => r.foods.length) ? noFoodsText(foods) : '';
+
   async function run() {
     search = null;
     const deps = keeperDeps(get(ndk), get(userPublickey));
-    search = await findRecipesFor(messages, get(activeKitchenProfile), deps);
+    search = await findRecipesFor(messages, get(activeKitchenProfile), deps, undefined, alsoSaid);
+    const noneOfTheFoods = missing(search);
     dispatch(
       'settled',
       search.status === 'found'
-        ? foundText(search.recipes.map((r) => r.title))
+        ? [noneOfTheFoods, foundText(search.recipes.map((r) => r.title))].filter(Boolean).join(' ')
         : search.status === 'none'
           ? FIND.none
           : FIND.failed
@@ -60,8 +67,8 @@
         >.
       </p>
     {:else}
-      {#if search.foods.length && !search.recipes.some((r) => r.foods.length)}
-        <p data-testid="finder-no-foods">{noFoodsText(search.foods)}</p>
+      {#if missing(search)}
+        <p data-testid="finder-no-foods">{missing(search)}</p>
       {/if}
       <ul class="flex flex-col gap-2">
         {#each search.recipes as recipe (recipe.a)}

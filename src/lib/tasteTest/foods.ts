@@ -1,7 +1,7 @@
 /**
  * Which foods a cook named, and which of a recipe's ingredients they match. Pure: word
- * lists only, no AI. It decides what comes first and never checks allergies or diets,
- * so when a sentence is unclear, a food is left out rather than guessed.
+ * lists only, no AI. It decides what comes first and never checks allergies or diets:
+ * if a message may rule a food out, nothing is matched, rather than guessing which.
  */
 import { extractIngredientItems, markdownBeforeDirections } from '$lib/recipe/sections';
 import { PANTRY_KEYWORDS } from '$lib/pantry/categories';
@@ -103,19 +103,40 @@ export function foodsInRecipes(ingredients: Iterable<string>): Set<string> {
   return found;
 }
 
-// "no mushrooms", "allergic to nuts, dairy or eggs". Runs to the end of the sentence, or to where
-// the cook clearly turns to something else. "Not sure" and "no time" don't rule out a food.
-const TURN =
-  "(?:\\bbut\\b|\\bhowever\\b|[,;–—]\\s*(?:and\\s+)?(?:something|maybe|just|i|i've|i'm|we|we've|use|using|make|so|let's|what|can|how)\\b)";
-const AVOIDED = new RegExp(
-  '\\b(?:without|avoid(?:ing)?|allergic to|allerg(?:y|ies) to|intolerant to|hates?|dislikes?|skip|except|instead of|out of|free of|' +
-    'no(?! idea| clue| problem| time| matter| more than| longer than)|' +
-    'not(?! sure| certain| too| very| much| only| long)|' +
-    "(?:don't|doesn't|do not|does not|didn't|can't|cannot|can not|won't)(?! know| mind| care| have (?:much|a lot|lots|long|time|any time|any idea))|" +
-    `nothing with)\\b(?:(?!${TURN})[^.!?\\n])*`,
+// Phrases with a "no" in them that don't rule out a food.
+const HARMLESS = new RegExp(
+  '\\b(?:not sure (?:what|how|if|which)|not too (?:spicy|hot|heavy|sweet|salty|long|hard|complicated)|' +
+    "no (?:idea|clue|time|more than|longer than)|don't know (?:what|how|which)|" +
+    "don't have (?:much|a lot of|any|enough) time|free[- ]range|feel free)\\b",
   'giu'
 );
-const FREE_FROM = /\b[\p{L}]+(?:\s*-\s*|\s+)free\b/giu;
+/**
+ * An allergy, a reaction, a diet, or anything that may rule a food out. Wide on purpose:
+ * missing a match is fine, and showing an allergen as wanted isn't.
+ */
+const RULES_OUT = new RegExp(
+  [
+    // Any "no" that's left. Apostrophes are often missed out.
+    "\\b(?:no|not|non|none|never|nothing|neither|nor|without|w/o|cannot|zero)\\b|n't\\b",
+    '\\b(?:do|does|did|ca|wo|is|are|should|would|could|have|has)nt\\b|\\bfree\\b',
+    // Allergies and reactions, also misspelled.
+    'al+[eu]rg|al+ergi|intoleran|sensitiv|c(?:o)?eliac|anaph|epi-?pen|histamine|\\breact',
+    '\\b(?:hives?|rash|rashes|itch\\w*|swell\\w*|swollen|sick|ill|vomit\\w*|nause\\w*|bloat\\w*|cramps?|migraines?|hurts?|hospital|doctor|fodmap|ibs)\\b',
+    '\\b(?:trouble|problems?|issues?) with\\b|\\bdisagrees?\\b|\\bupsets?\\b',
+    // Avoiding, disliking, leaving out.
+    '\\bavoid|\\b(?:stay\\w*|keep\\w*|steer\\w*|kept) (?:away|clear|off)\\b|\\boff[- ]limits\\b',
+    '\\b(?:hates?|hated|dislikes?|despises?|loathes?|refuses?|skip\\w*|omit\\w*|exclud\\w*|except|minus|instead|besides|lacks?|lacking)\\b',
+    '\\b(?:rather|other) than\\b|\\b(?:sick|tired|bored) of\\b|\\b(?:any|every)thing but\\b|\\ball but\\b',
+    '\\b(?:leav\\w*|left|cut\\w*) (?:\\w+ ){0,3}out\\b|\\bout of\\b|\\bhold the\\b',
+    '\\b(?:g[ai]v\\w*|quit\\w*|stop\\w*) (?:up|eating)\\b|\\bquit\\b|\\banymore\\b|\\bban(?:ned|s)?\\b|\\bforbid',
+    '\\b(?:vegans?|vegetarians?|veggie|pescatarians?|plant[- ]based|keto|paleo|kosher|halal|diets?|dietary|pregnan\\w*)\\b'
+  ].join('|'),
+  'iu'
+);
+
+/** May this message rule out a food? Then no food in the conversation is matched at all. */
+export const mayRuleOutFood = (message: string): boolean =>
+  RULES_OUT.test(message.replace(/[’‘`´]/g, "'").replace(HARMLESS, ' '));
 
 function scan(text: string, extra: ReadonlySet<string>): NamedFood[] {
   const written = words(text);
@@ -137,20 +158,9 @@ function scan(text: string, extra: ReadonlySet<string>): NamedFood[] {
   return out;
 }
 
-/** The foods asked for, and the ones the cook doesn't want. `extra`: from `foodsInRecipes`. */
-export function namedFoods(
-  message: string,
-  extra: ReadonlySet<string> = new Set()
-): { wanted: NamedFood[]; avoided: Set<string> } {
-  const unwanted: string[] = [];
-  const cut = (part: string) => {
-    unwanted.push(part.replace(/\bfree\b/gi, ' '));
-    return ' . ';
-  };
-  const text = message.replace(/[’`]/g, "'").replace(FREE_FROM, cut).replace(AVOIDED, cut);
-  const avoided = new Set(scan(unwanted.join(' . '), extra).map((f) => f.key));
-  return { wanted: scan(text, extra).filter((f) => !avoided.has(f.key)), avoided };
-}
+/** The foods a message asks for. None if it may rule one out. `extra`: from `foodsInRecipes`. */
+export const namedFoods = (message: string, extra: ReadonlySet<string> = new Set()): NamedFood[] =>
+  mayRuleOutFood(message) ? [] : scan(message, extra);
 
 function hasFood(ingredient: string, key: string): boolean {
   const have = ingredient.split(' ');

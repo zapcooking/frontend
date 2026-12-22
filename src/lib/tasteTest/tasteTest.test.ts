@@ -47,19 +47,18 @@ const C = recipe('c-beans', ['1 can black beans']);
 const Z = recipe('z-chicken', ['2 lb chicken thighs, cubed', '1 cup rice']);
 
 describe('foods the cook named', () => {
-  const names = (text: string, extra?: Set<string>) =>
-    namedFoods(text, extra).wanted.map((f) => f.label);
+  const names = (text: string, extra?: Set<string>) => namedFoods(text, extra).map((f) => f.label);
   const cases: Array<[string, string[]]> = [
     ['What’s a 30-minute chicken dinner for two?', ['chicken']],
     ['I have eggs, spinach and sweet potatoes', ['eggs', 'spinach', 'sweet potatoes']],
     ['something quick and easy tonight', []],
     ['I’d like something sweet and light', []],
     ['chicken thighs and coconut milk', ['chicken', 'coconut milk']],
-    ['chicken, no mushrooms', ['chicken']],
-    ['no mushrooms but I have chicken', ['chicken']],
+    ['chicken, no mushrooms', []],
+    ['free-range chicken', ['chicken']],
     ['dinner without nuts, eggs or milk', []],
-    ['I’m allergic to shrimp and eggs. Maybe salmon?', ['salmon']],
-    ['egg-free pasta', ['pasta']],
+    ['I’m allergic to shrimp and eggs. Maybe salmon?', []],
+    ['egg-free pasta', []],
     ['I don’t have much time, something with salmon', ['salmon']],
     ['I don’t know what to do with this chicken', ['chicken']],
     ['not sure what to make with beef', ['beef']],
@@ -68,6 +67,30 @@ describe('foods the cook named', () => {
     ['I don’t want anything with bacon', []]
   ];
   for (const [text, want] of cases) it(text, () => expect(names(text)).toEqual(want));
+
+  for (const text of [
+    'My daughter has an egg allergy',
+    'My son gets hives from eggs',
+    'I need to stay away from shrimp',
+    'My son is allergic to peanuts',
+    'alergic to eggs, chicken is ok',
+    'eggs make me sick',
+    'eggs and I do not get along',
+    'I cant eat shrimp',
+    'my kids wont touch mushrooms',
+    'we’re avoiding milk',
+    'reacts badly to nuts',
+    'shellfish sensitivity, shrimp especially',
+    'a rash after eating tomatoes',
+    'anything but chicken',
+    'tired of chicken',
+    'hold the mushrooms',
+    'leave the eggs out',
+    'vegetarian, and I used to love chicken',
+    'not sure what to make, my son has a milk allergy'
+  ]) {
+    it(`matches nothing: ${text}`, () => expect(names(text)).toEqual([]));
+  }
 
   it('learns foods our list lacks from the recipes, but no other words', () => {
     const extra = foodsInRecipes(
@@ -79,7 +102,7 @@ describe('foods the cook named', () => {
 
   it('matches the food itself, not something made from it', () => {
     const has = (line: string, text: string) =>
-      matchingFoods(ingredientKeys(recipe('x', [line]).content), namedFoods(text).wanted);
+      matchingFoods(ingredientKeys(recipe('x', [line]).content), namedFoods(text));
     expect(has('2 lb chicken thighs, cubed', 'chicken')).toEqual(['chicken']);
     expect(has('4 cups chicken stock', 'chicken')).toEqual([]);
     expect(has('1 can coconut milk', 'milk')).toEqual([]);
@@ -108,6 +131,16 @@ describe('reading the conversation', () => {
   it('a food ruled out later is not used', () => {
     expect(read(['no chicken tonight', 'a chicken dinner']).foods).toEqual([]);
   });
+  it('an allergy anywhere in the conversation stops the matching', () => {
+    const allergy = 'My daughter has an egg allergy';
+    expect(read(['eggs and rice', allergy]).foods).toEqual([]);
+    expect(read([allergy, 'eggs and rice']).foods).toEqual([]);
+    expect(read(['a cake with eggs', 'now a dessert', allergy]).foods).toEqual([]);
+    // Written elsewhere in the chat, and not part of this search.
+    const r = readMessages(['eggs and rice'], {}, new Set(), SATURDAY, [allergy]);
+    expect(r.foods).toEqual([]);
+    expect(read(['eggs and rice']).foods).toHaveLength(2);
+  });
   it('a dessert starts over', () => {
     const r = read(['now a dessert', 'a chicken dinner in 20 minutes']);
     expect(r).toEqual({ request: { meal: null, maxMinutes: null, servings: null }, foods: [] });
@@ -134,6 +167,15 @@ describe('finding a recipe', () => {
     expect(titles(r)).toEqual(['z-chicken', 'a-pasta', 'b-soup']);
     expect(r.recipes.map((x) => x.foods)).toEqual([['chicken'], [], []]);
     expect(r.recipes[0].event.content).toBe(Z.content);
+  });
+  it('with an allergy, no food is moved up or labelled', async () => {
+    const eggs = recipe('z-eggs', ['3 eggs']);
+    const r = await search('My daughter has an egg allergy', deps([A, B, eggs]));
+    expect(titles(r)).toEqual(['a-pasta', 'b-soup', 'z-eggs']);
+    expect(r.recipes.flatMap((x) => x.foods)).toEqual([]);
+    expect(r.foods).toEqual([]);
+    const later = await findRecipesFor(['eggs'], {}, deps([A, eggs]), SATURDAY, ['egg allergy']);
+    expect(later.recipes.flatMap((x) => x.foods)).toEqual([]);
   });
   it('more of the named foods beats fewer', async () => {
     const both = recipe('zz-both', ['1 lb chicken', '1 cup spinach']);
@@ -229,9 +271,11 @@ describe('words and states', () => {
   });
   it('sentences', () => {
     expect(messagesLeft(2)).toBe('2 of 3 free messages left.');
-    expect(noFoodsText(['chicken', 'eggs'])).toBe('None of these has chicken or eggs.');
+    expect(noFoodsText(['chicken', 'eggs'])).toBe(
+      'I couldn’t find a recipe with chicken or eggs. Here are some others.'
+    );
     expect(noFoodsText(['chicken', 'sweet potatoes'])).toBe(
-      'None of these has chicken or sweet potatoes.'
+      'I couldn’t find a recipe with chicken or sweet potatoes. Here are some others.'
     );
     expect(foundText(['One', 'Two'])).toBe('Found 2 recipes: One and Two.');
   });

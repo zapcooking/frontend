@@ -17,7 +17,14 @@ import {
 import { keeperAddress } from '$lib/keepers/keepers';
 import { namesOtherCourse, parseKeeperRequest, type KeeperRequest } from '$lib/keepers/request';
 import type { DiscoveredRecipe } from '$lib/services/recipeDiscoveryService';
-import { foodsInRecipes, ingredientKeys, matchingFoods, namedFoods, type NamedFood } from './foods';
+import {
+  foodsInRecipes,
+  ingredientKeys,
+  matchingFoods,
+  mayRuleOutFood,
+  namedFoods,
+  type NamedFood
+} from './foods';
 
 /** Extra ones to check, in case some are gone or no longer fit. */
 const TO_CHECK = 12;
@@ -33,7 +40,7 @@ export interface RecipeSearch {
   /** `failed`: recipes couldn't be loaded, so nothing is known about what fits. */
   status: 'found' | 'none' | 'failed';
   request: KeeperRequest;
-  /** Every food the cook named. */
+  /** The foods the cook named. Empty if anything they wrote may rule a food out. */
   foods: string[];
   recipes: RecipeForCook[];
 }
@@ -41,26 +48,24 @@ export interface RecipeSearch {
 /**
  * What the cook's messages ask for, newest first. A later message wins, one detail at a
  * time: "a chicken dinner", then "under 20 minutes". A dessert or a drink starts over.
+ * `alsoSaid`: the rest of what they wrote, read only for allergies and foods to avoid.
  */
 export function readMessages(
   messages: readonly string[],
   profile: KitchenProfile,
   extra: ReadonlySet<string> = new Set(),
-  now?: Date
+  now?: Date,
+  alsoSaid: readonly string[] = []
 ): { request: KeeperRequest; foods: NamedFood[] } {
   const startsOver = messages.findIndex(
     (m) => namesOtherCourse(m) && parseKeeperRequest(m, {}).meal === null
   );
   const texts = startsOver < 0 ? messages : messages.slice(0, startsOver + 1);
 
-  let foods: NamedFood[] = [];
-  const avoided = new Set<string>();
-  for (const text of texts) {
-    const named = namedFoods(text, extra);
-    named.avoided.forEach((key) => avoided.add(key));
-    foods = named.wanted.filter((f) => !avoided.has(f.key));
-    if (foods.length) break;
-  }
+  // An allergy counts for the whole conversation, also before a dessert started over.
+  const foods = [...messages, ...alsoSaid].some(mayRuleOutFood)
+    ? []
+    : (texts.map((text) => namedFoods(text, extra)).find((named) => named.length) ?? []);
 
   const stated = texts.map((text) => parseKeeperRequest(text, {}, { now }));
   const read = (i: number, dinnerByDefault = false) =>
@@ -84,7 +89,8 @@ export async function findRecipesFor(
   messages: readonly string[],
   profile: KitchenProfile,
   deps: Pick<KeeperDeps, 'discoverCommunity' | 'fetchCurrent'>,
-  now?: Date
+  now?: Date,
+  alsoSaid: readonly string[] = []
 ): Promise<RecipeSearch> {
   const discovered = await deps.discoverCommunity().catch((err) => {
     console.warn('[TasteTest] Recipes failed to load', err);
@@ -95,7 +101,8 @@ export async function findRecipesFor(
     messages,
     profile,
     foodsInRecipes(known.flatMap((x) => x.ingredients)),
-    now
+    now,
+    alsoSaid
   );
   const answer = (status: RecipeSearch['status'], recipes: RecipeForCook[] = []) => ({
     status,

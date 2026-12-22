@@ -162,6 +162,8 @@
     keeperRequest?: KeeperRequest;
     /** Taste Test's Find a recipe (kind 'finder'): what the cook wrote, newest first. Also `localOnly`. */
     findFor?: string[];
+    /** Everything the cook had written by then: an allergy counts wherever it was. */
+    alsoSaid?: string[];
   }
 
   let thread: ChatMessage[] = [];
@@ -660,6 +662,7 @@
       content: '',
       kind: 'finder',
       findFor,
+      alsoSaid: thread.filter((m) => m.role === 'user').map((m) => m.content),
       localOnly: true,
       expression: 'happy'
     };
@@ -1351,6 +1354,7 @@
                   <div class="cheffy-text">
                     <RecipeFinder
                       messages={m.findFor}
+                      alsoSaid={m.alsoSaid}
                       disabled={loading}
                       on:settled={(e) => (announce = e.detail)}
                       on:groceries={(e) => addToGroceries({ event: e.detail })}

@@ -22,7 +22,7 @@ export const FIND = {
 
 export const foodsText = (foods: readonly string[]): string => `Has ${plainList(foods)}.`;
 export const noFoodsText = (foods: readonly string[]): string =>
-  `None of these has ${plainList(foods, 'or')}.`;
+  `I couldn’t find a recipe with ${plainList(foods, 'or')}. Here are some others.`;
 export const foundText = (titles: readonly string[]): string =>
   `Found ${titles.length === 1 ? '1 recipe' : `${titles.length} recipes`}: ${plainList(titles)}.`;
 

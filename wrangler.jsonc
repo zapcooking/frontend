@@ -160,6 +160,8 @@
         "PUBLIC_KEEPERS_ENABLED": "true",
         "PUBLIC_DINNER_CHANGES_ENABLED": "true",
         "PUBLIC_TASTE_TEST_ENABLED": "true",
+        // The same as production, so Cheffy's replies can be checked on a preview.
+        "AI_CHEFFY_CHAT_MODEL": "gpt-6-luna",
         "KITCHEN_PAGES_ENABLED": "false"
       },
       "kv_namespaces": [

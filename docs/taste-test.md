@@ -22,8 +22,13 @@ One Cook+ offer follows the saved list. Members get the same buttons and no offe
 `src/lib/tasteTest/find.ts` runs on the device: no AI, no message used. It takes the time, meal and
 servings from what the cook wrote (a later message changes one detail at a time), then puts recipes
 with the foods they named first and says which. Foods come from word lists and from the recipes'
-own ingredients (`foods.ts`). A food the cook rules out isn't treated as wanted, but **recipes with
-it aren't removed**: the search doesn't check allergies or diets, and says so beside the results.
+own ingredients (`foods.ts`).
+
+**Allergies and foods to avoid.** If anything the cook wrote in the conversation may rule a food
+out (an allergy, a reaction, a diet, or a "no", "without" or "stay away from"), no food is matched:
+none is moved to the top or labelled "Has …". The check is wide on purpose, because missing a match
+is fine and labelling an allergen as wanted isn't. **Recipes with that food aren't removed**: the
+search doesn't check allergies or diets, and says so beside the results.
 
 It looks through the 150 recipes the discovery search loads, not every recipe. If none loads, or
 none can be confirmed on relays, it says recipes couldn't be loaded rather than that nothing fits.
@@ -44,5 +49,6 @@ account whose membership couldn't be checked gets no offer.
 
 - Auditor's pass, and Seth's yes to the wording (`src/lib/tasteTest/copy.ts`) and to opening it.
 - ZC-SEC-009 closed, the OpenAI spending limit set, and the free-message limits on.
-- 20 full recipes asked for on the preview site with a free account, none cut off.
+- 20 full recipes asked for on the preview site with a free account, none cut off. Previews use
+  production's chat model (`AI_CHEFFY_CHAT_MODEL`); confirm it in the logs first.
 - A real `cut_off=length` line seen in the logs.

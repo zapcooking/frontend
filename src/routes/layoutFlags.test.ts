@@ -112,4 +112,11 @@ describe('PUBLIC_TASTE_TEST_ENABLED', () => {
     expect(found[0].index).toBeLessThan(preview);
     expect(found[1].index).toBeGreaterThan(preview);
   });
+
+  it('wrangler.jsonc: previews use the same Cheffy model as production', () => {
+    const src = readFileSync('wrangler.jsonc', 'utf8');
+    const models = [...src.matchAll(/^\s*"AI_CHEFFY_CHAT_MODEL":\s*"([^"]+)"/gm)].map((m) => m[1]);
+    expect(models).toHaveLength(2);
+    expect(models[0]).toBe(models[1]);
+  });
 });
