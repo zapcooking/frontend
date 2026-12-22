@@ -1,8 +1,8 @@
 import { writable, get } from 'svelte/store';
 import { browser } from '$app/environment';
 import { ndk, userPublickey, ensureNdkConnected } from '$lib/nostr';
-import { NDKEvent } from '@nostr-dev-kit/ndk';
-import { outboxRelaySet } from '$lib/outboxPublish';
+import type { NDKEvent } from '@nostr-dev-kit/ndk';
+import { OwnListError, editOwnList, rememberOwnList, type OwnList } from '$lib/ownListEdit';
 import { addClientTagToEvent } from '$lib/nip89';
 import { showToast } from '$lib/toast';
 
@@ -16,14 +16,19 @@ import { showToast } from '$lib/toast';
  * `listsContaining(noteId:)` matches any 30003 list, so a note saved here
  * shows bookmarked there, and vice versa.
  *
- * Optimistic toggle: the tag set flips immediately, then the replaceable
- * event republishes; a failed publish rolls the local state back and toasts.
+ * Optimistic toggle: the icon flips immediately, then the one change goes
+ * onto the list as the relays have it ($lib/ownListEdit). A change that
+ * wasn't saved flips back and toasts.
  */
 
-const LIST_D_TAG = 'bookmarks';
+const LIST: OwnList = { kind: 30003, dTag: 'bookmarks', name: 'saved notes' };
 // Only used when creating a brand-new list — an existing event keeps its
-// own title (see publishList).
+// own title.
 const LIST_TITLE = 'Bookmarks';
+
+/** The saved note ids in a list. */
+const idsIn = (tags: string[][]) =>
+  new Set(tags.filter((t) => t[0] === 'e' && t[1]).map((t) => t[1].toLowerCase()));
 
 interface NoteBookmarksState {
   /** Lowercased note ids currently saved. */
@@ -47,21 +52,28 @@ function createNoteBookmarksStore() {
   // load started from the stored pubkey (e.g. a locked passkey session) is
   // still running, and its result must never answer for the new account.
   let inflightPubkey: string | null = null;
-  // created_at of the last list we published, so quick on/off toggles
-  // force strictly increasing timestamps (see publishList).
-  let lastPublishCreatedAt = 0;
-  // The newest relay copy we've seen, kept verbatim: publishing must
-  // preserve every tag we don't manage (title, address tags, private
-  // NIP-44 content written by other clients) — see publishList.
-  let lastFetchedEvent: NDKEvent | null = null;
+  /** What the list held when last read or saved. */
+  let confirmed = new Set<string>();
+  /** Taps still being saved: note id → what the tap asked for. */
+  let pending = new Map<string, { saved: boolean }>();
+
+  /** Show the list with the taps still being saved on top. */
+  function show(pubkey: string) {
+    const ids = new Set(confirmed);
+    for (const [id, tap] of pending) {
+      if (tap.saved) ids.add(id);
+      else ids.delete(id);
+    }
+    set({ ids, loaded: true, loading: false, pubkey });
+  }
 
   /**
    * The user's bookmark-set event, or null when they have none yet.
    *
    * Collects through EOSE plus a short grace period and keeps the newest
    * copy by created_at: a fast relay answering with an older replaceable
-   * event must not win over a slower relay holding the newer one —
-   * publishing on top of a stale set would delete the newer bookmarks.
+   * event must not win over a slower relay holding the newer one.
+   * For what the screen shows: an edit reads the list again.
    */
   async function fetchListEvent(pubkey: string): Promise<NDKEvent | null> {
     const ndkInstance = get(ndk);
@@ -71,7 +83,7 @@ function createNoteBookmarksStore() {
       let newest: NDKEvent | null = null;
       let settled = false;
       const sub = ndkInstance.subscribe(
-        { kinds: [30003], authors: [pubkey], '#d': [LIST_D_TAG], limit: 1 },
+        { kinds: [LIST.kind], authors: [pubkey], '#d': [LIST.dTag!], limit: 1 },
         { closeOnEose: true }
       );
       const finish = () => {
@@ -97,6 +109,8 @@ function createNoteBookmarksStore() {
   async function load(): Promise<void> {
     const pubkey = get(userPublickey);
     if (!browser || !pubkey) {
+      confirmed = new Set();
+      pending = new Map();
       set({ ids: new Set(), loaded: false, loading: false, pubkey: null });
       return;
     }
@@ -118,18 +132,16 @@ function createNoteBookmarksStore() {
         const event = await fetchListEvent(pubkey);
         // Signed in as someone else meanwhile: drop it, keep nothing.
         if (get(userPublickey) !== pubkey) return;
-        lastFetchedEvent = event;
-        const ids = new Set<string>();
-        if (event) {
-          for (const tag of event.tags) {
-            if (tag[0] === 'e' && tag[1]) ids.add(tag[1].toLowerCase());
-          }
-        }
-        set({ ids, loaded: true, loading: false, pubkey });
+        rememberOwnList(pubkey, LIST, event);
+        confirmed = idsIn(event?.tags ?? []);
+        pending = new Map();
+        show(pubkey);
       } catch (error) {
         console.warn('[NoteBookmarks] load failed:', error);
         if (get(userPublickey) === pubkey) {
-          set({ ids: new Set(), loaded: true, loading: false, pubkey });
+          confirmed = new Set();
+          pending = new Map();
+          show(pubkey);
         }
       } finally {
         inflight = null;
@@ -139,39 +151,51 @@ function createNoteBookmarksStore() {
     return inflight;
   }
 
-  async function publishList(ids: Set<string>): Promise<boolean> {
-    const ndkInstance = get(ndk);
-    const pubkey = get(userPublickey);
-    if (!ndkInstance || !pubkey) return false;
-
-    // Build on the last fetched relay copy: replace only the `e` tags we
-    // manage and keep every other tag plus the encrypted content verbatim —
-    // other NIP-51 clients store address bookmarks, metadata and private
-    // bookmarks in this same event, and rebuilding it from scratch would
-    // erase their data.
-    // Only ever build on this account's own relay copy — another account's
-    // (kept tags + encrypted content) must never be republished under it.
-    const base = lastFetchedEvent?.pubkey === pubkey ? lastFetchedEvent : null;
-    const kept = (base?.tags ?? []).filter((t) => t[0] !== 'e');
-    if (!kept.some((t) => t[0] === 'd')) kept.unshift(['d', LIST_D_TAG]);
-    if (!kept.some((t) => t[0] === 'title')) kept.push(['title', LIST_TITLE]);
-
-    const event = new NDKEvent(ndkInstance);
-    event.kind = 30003;
-    // Successive toggles can land in the same second; replaceable events
-    // with identical created_at resolve nondeterministically across relays,
-    // so a quick on/off could leave half the relays showing the bookmark.
-    // Force strictly increasing timestamps within the session.
-    event.created_at = Math.max(Math.floor(Date.now() / 1000), lastPublishCreatedAt + 1);
-    lastPublishCreatedAt = event.created_at;
-    event.tags = [...kept.map((t) => [...t]), ...[...ids].map((id) => ['e', id])];
-    event.content = base?.content ?? '';
-    addClientTagToEvent(event);
+  /** Save or unsave one note. True when the list is now as asked. */
+  async function setSaved(pubkey: string, id: string, saved: boolean): Promise<boolean> {
+    const tap = { saved };
+    pending.set(id, tap);
+    show(pubkey);
+    const done = () => {
+      // A later tap on the same note, or another account's list, is not ours to end.
+      if (pending.get(id) === tap) pending.delete(id);
+    };
     try {
-      await event.publish(await outboxRelaySet(event, 'list'));
+      const { list } = await editOwnList(get(ndk), pubkey, LIST, (base) => {
+        const content = base?.content ?? '';
+        const isNote = (t: string[]) => t[0] === 'e' && t[1]?.toLowerCase() === id;
+        if (!base) {
+          if (!saved) return null;
+          const first = {
+            tags: [
+              ['d', LIST.dTag!],
+              ['title', LIST_TITLE],
+              ['e', id]
+            ]
+          };
+          addClientTagToEvent(first as NDKEvent);
+          return { ...first, content };
+        }
+        if (base.tags.some(isNote) === saved) return null;
+        return {
+          tags: saved ? [...base.tags, ['e', id]] : base.tags.filter((t) => !isNote(t)),
+          content
+        };
+      });
+      done();
+      if (get(userPublickey) === pubkey && get({ subscribe }).pubkey === pubkey) {
+        confirmed = idsIn(list?.tags ?? []);
+        show(pubkey);
+      }
       return true;
     } catch (error) {
-      console.warn('[NoteBookmarks] publish failed:', error);
+      console.warn('[NoteBookmarks] not saved:', error);
+      done();
+      if (get(userPublickey) === pubkey && get({ subscribe }).pubkey === pubkey) show(pubkey);
+      showToast(
+        'error',
+        error instanceof OwnListError ? error.message : "Couldn't save bookmark — please try again."
+      );
       return false;
     }
   }
@@ -183,8 +207,9 @@ function createNoteBookmarksStore() {
     load,
 
     /**
-     * Toggle a note's bookmark. Optimistic: state flips first, the
-     * replaceable event republishes, and a failed publish rolls back.
+     * Toggle a note's bookmark. Optimistic: the state flips first, and
+     * flips back when the change wasn't saved. Resolves with whether the
+     * note is saved now.
      */
     async toggle(noteId: string): Promise<boolean> {
       const pubkey = get(userPublickey);
@@ -199,22 +224,8 @@ function createNoteBookmarksStore() {
       // set that was loaded for someone else.
       if (state.pubkey !== pubkey || get(userPublickey) !== pubkey) return false;
       const id = noteId.toLowerCase();
-      const before = state.ids;
-      const saved = before.has(id);
-      const next = new Set(before);
-      if (saved) next.delete(id);
-      else next.add(id);
-
-      // Optimistic flip…
-      set({ ids: next, loaded: true, loading: false, pubkey });
-
-      const ok = await publishList(next);
-      if (!ok) {
-        // …rolled back when the relays refuse it.
-        set({ ids: before, loaded: true, loading: false, pubkey });
-        showToast('error', "Couldn't save bookmark — please try again.");
-      }
-      return ok ? !saved : saved;
+      const saved = !state.ids.has(id);
+      return (await setSaved(pubkey, id, saved)) ? saved : !saved;
     },
 
     /**
@@ -227,9 +238,9 @@ function createNoteBookmarksStore() {
       if (!browser || !pubkey) return false;
       await load();
       const state = get({ subscribe });
-      if (state.pubkey !== pubkey) return false;
-      if (state.ids.has(noteId.toLowerCase())) return true;
-      return this.toggle(noteId);
+      if (state.pubkey !== pubkey || get(userPublickey) !== pubkey) return false;
+      const id = noteId.toLowerCase();
+      return state.ids.has(id) || setSaved(pubkey, id, true);
     }
   };
 }

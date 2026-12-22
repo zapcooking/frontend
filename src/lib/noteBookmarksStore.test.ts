@@ -17,29 +17,22 @@ interface FakeSub {
   handlers: Record<string, Handler>;
   done?: boolean;
 }
-interface Published {
-  pubkey: string;
-  tags: string[][];
-  content: string;
-}
-
-const h = vi.hoisted(() => ({ subs: [] as FakeSub[], published: [] as Published[] }));
+const h = vi.hoisted(() => ({ subs: [] as FakeSub[], edits: [] as { pubkey: string }[] }));
 
 vi.mock('$app/environment', () => ({ browser: true }));
 vi.mock('$lib/toast', () => ({ showToast: vi.fn() }));
 vi.mock('$lib/nip89', () => ({ addClientTagToEvent: vi.fn() }));
-vi.mock('$lib/outboxPublish', () => ({ outboxRelaySet: vi.fn(async () => undefined) }));
-vi.mock('@nostr-dev-kit/ndk', () => ({
-  NDKEvent: class {
-    kind = 0;
-    tags: string[][] = [];
-    content = '';
-    created_at = 0;
-    async publish() {
-      const { userPublickey } = await import('$lib/nostr');
-      const { get } = await import('svelte/store');
-      h.published.push({ pubkey: get(userPublickey), tags: this.tags, content: this.content });
-    }
+vi.mock('$lib/ownListEdit', () => ({
+  OwnListError: class extends Error {},
+  rememberOwnList: vi.fn(),
+  editOwnList: async (
+    _ndk: unknown,
+    pubkey: string,
+    _list: unknown,
+    change: (base: null) => { tags: string[][] }
+  ) => {
+    h.edits.push({ pubkey });
+    return { list: change(null), changed: true };
   }
 }));
 vi.mock('$lib/nostr', async () => {
@@ -93,7 +86,7 @@ async function freshStore() {
 beforeEach(() => {
   vi.useFakeTimers();
   h.subs.length = 0;
-  h.published.length = 0;
+  h.edits.length = 0;
 });
 
 afterEach(() => {
@@ -131,11 +124,7 @@ describe('noteBookmarksStore across an account switch', () => {
     await answer(B, null);
 
     expect(await ensured).toBe(true);
-    expect(h.published).toHaveLength(1);
-    expect(h.published[0].pubkey).toBe(B);
-    expect(h.published[0].tags).toContainEqual(['e', NOTE]);
-    // Nothing of A's relay copy rides along under B.
-    expect(h.published[0].content).toBe('');
+    expect(h.edits.map((e: { pubkey: string }) => e.pubkey)).toEqual([B]);
   });
 
   it('ensureSaved never unsaves a note the account already has', async () => {
@@ -145,17 +134,7 @@ describe('noteBookmarksStore across an account switch', () => {
     await answer(B, { ids: [NOTE] });
 
     expect(await ensured).toBe(true);
-    expect(h.published).toHaveLength(0);
+    expect(h.edits).toHaveLength(0);
     expect(get(store).ids.has(NOTE)).toBe(true);
-  });
-
-  it("keeps the account's own relay copy when publishing", async () => {
-    const store = await freshStore();
-    userPublickey.set(B);
-    const toggled = store.toggle(NOTE);
-    await answer(B, { ids: [], content: 'B-private-ciphertext' });
-
-    expect(await toggled).toBe(true);
-    expect(h.published[0].content).toBe('B-private-ciphertext');
   });
 });
