@@ -78,7 +78,7 @@ it('tells both admins how many are open, and nothing about them', async () => {
   expect(await res.json()).toEqual({ result: 'sent', open: 3, urgent: 2 });
   expect(messages.sent.map((m: { to: string }) => m.to).sort()).toEqual([...ADMIN_PUBKEYS].sort());
   const { text } = messages.sent[0];
-  expect(text).toMatch(/still open: 3\./);
+  expect(text).toMatch(/Waiting for review: 3\./);
   expect(text).toMatch(/illegal content: 2\./);
   expect(text).toContain('https://zap.cooking/admin/reads-moderation');
   expect(text).not.toMatch(/[0-9a-f]{64}/);

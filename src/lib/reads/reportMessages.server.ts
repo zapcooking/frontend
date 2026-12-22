@@ -32,7 +32,7 @@ export function openReportsMessage({
 }): string | null {
   if (open === 0 && !incomplete) return null;
   const lines = [
-    `🚩 Reports still open: ${incomplete ? 'at least ' : ''}${open}.`,
+    `🚩 Waiting for review: ${incomplete ? 'at least ' : ''}${open}.`,
     ...(urgent ? [`🚨 Child safety or illegal content: ${urgent}.`] : []),
     `Review: ${REVIEW_URL}`
   ];
