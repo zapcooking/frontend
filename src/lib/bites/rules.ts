@@ -72,6 +72,11 @@ export function videoVariants(event: ClipEvent): VideoVariant[] {
 
 export const hasWarning = (event: ClipEvent) => event.tags.some((t) => t[0] === 'content-warning');
 
+export const isHidden = (event: ClipEvent, hidden: typeof HIDDEN_BITES = HIDDEN_BITES) =>
+  hidden.pubkeys.includes(event.pubkey) ||
+  hidden.ids.includes(event.id) ||
+  hidden.addresses.includes(clipKey(event));
+
 /** Why a clip is left out of /bites, or null if it belongs. */
 export function whyNotABite(
   event: ClipEvent,
@@ -96,13 +101,7 @@ export function whyNotABite(
   const seconds = parseVideoEvent(event)?.duration;
   if (seconds !== undefined && tooLong(seconds)) return 'too long';
   if (event.created_at > now + MAX_FUTURE_SECONDS) return 'future';
-  if (
-    hidden.pubkeys.includes(event.pubkey) ||
-    hidden.ids.includes(event.id) ||
-    hidden.addresses.includes(clipKey(event))
-  )
-    return 'hidden';
-  return null;
+  return isHidden(event, hidden) ? 'hidden' : null;
 }
 
 /** The title, unless the caption already starts with it: ours is its first line. */
