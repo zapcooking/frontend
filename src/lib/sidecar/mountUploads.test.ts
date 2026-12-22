@@ -46,7 +46,10 @@ vi.mock('$lib/relayListCache', () => ({
 }));
 vi.mock('$lib/nip65Routing', () => ({ resolveAuthorRelayHint: async () => null }));
 vi.mock('$lib/relayHints', () => ({ observedEventRelays: new Map() }));
-vi.mock('$lib/mediaUpload', () => ({ uploadImage: vi.fn() }));
+vi.mock('$lib/mediaUpload', () => ({
+  uploadImage: (_ndk: unknown, file: File) =>
+    new Promise((done, fail) => h.uploads.push({ name: file.name, done, fail }))
+}));
 vi.mock('$lib/composerDraftsIO', () => ({
   composerDraftSync: () => ({ sync: async () => ({ failed: 0 }) })
 }));
@@ -89,7 +92,12 @@ import { drafts as articles, saveDraft as saveArticle } from '../../components/r
 import { currentDraftId } from '../../components/reads/articleDraftStore';
 import { createEmptyDraft } from '$lib/articleEditor';
 import { createEmptyRecipeState } from './recipeBridge';
+import { NOTE_DRAFT, draftKey } from '$lib/draftStorage';
 import { loadDrafts as loadNotes } from '$lib/composerDrafts';
+
+(window as unknown as Record<string, unknown>).SidecarI18n = {
+  t: (k: string) => k, tn: (k: string) => k, fill: (s: string) => [s]
+};
 
 const settle = () => new Promise((r) => setTimeout(r, 0));
 const recipe = (title: string) => ({
@@ -126,9 +134,6 @@ const article = (id: string) => get(articles).find((d) => d.id === id)!;
 
 describe('an upload and its draft', () => {
   beforeEach(() => {
-    (window as unknown as Record<string, unknown>).SidecarI18n = {
-      t: (k: string) => k, tn: (k: string) => k, fill: (s: string) => [s]
-    };
     localStorage.clear();
     h.uploads.length = 0;
     h.toasts.length = 0;
@@ -234,6 +239,77 @@ describe('an upload and its draft', () => {
   }, 10000);
 });
 
+describe('an upload and a draft that was not saved yet', () => {
+  beforeEach(() => {
+    localStorage.clear();
+    h.uploads.length = 0;
+    h.toasts.length = 0;
+    userPublickey.set('');
+    userPublickey.set(h.pubkey);
+    container = document.createElement('div');
+    document.body.replaceChildren(container);
+  });
+  const errors = () => h.toasts.filter(([v]: [string, string]) => v === 'error');
+
+  it('starts the article with its cover', async () => {
+    const handle = await mount({ tab: 'reads' });
+    choose(container.querySelector<HTMLInputElement>('.mono-lf-cover-wrap input[type=file]')!, picture());
+    handle.destroy();
+    h.uploads[0].done('https://cdn.example/cover.jpg');
+    await settle();
+    expect(get(articles).map((d) => d.coverImage)).toEqual(['https://cdn.example/cover.jpg']);
+    expect(errors()).toEqual([]);
+  });
+
+  it('keeps a video out of the last draft when an unsent post is being edited', async () => {
+    const first = await mount({ tab: 'notes', initialText: 'An older draft' });
+    first.destroy();
+    localStorage.setItem(draftKey(NOTE_DRAFT, h.pubkey), JSON.stringify({ content: 'The unsent post', media: [] }));
+    const restore = {
+      poll: null, zapPoll: null, relayMode: 'all' as const, publishAt: 0, openPicker: false, rescheduling: null
+    };
+    const handle = await mount({ tab: 'notes', initialRestore: restore });
+    choose(
+      container.querySelector<HTMLInputElement>('input[type=file]')!,
+      new File(['x'], 'clip.mp4', { type: 'video/mp4' })
+    );
+    await vi.waitFor(() => expect(h.uploads).toHaveLength(1));
+    handle.destroy();
+    h.uploads[0].done('https://cdn.example/clip.mp4');
+    await vi.waitFor(() => expect(Object.values(loadNotes(h.pubkey))).toHaveLength(2), 8000);
+    const older = Object.values(loadNotes(h.pubkey)).find((d) => d.text === 'An older draft')!;
+    expect(older.media).toEqual([]);
+  }, 10000);
+
+  it('follows its option when one before it is removed, after leaving and coming back', async () => {
+    const handle = await mount({ tab: 'polls' });
+    const labels = () => [...container.querySelectorAll<HTMLInputElement>('.poll-option-input')];
+    container.querySelector<HTMLButtonElement>('.poll-add-option, .poll-option-add')?.click();
+    await settle();
+    expect(labels()).toHaveLength(3);
+    ['one', 'two', 'three'].forEach((text, i) => {
+      labels()[i].value = text;
+      labels()[i].dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    const created = vi.spyOn(HTMLInputElement.prototype, 'click').mockImplementation(function (this: HTMLInputElement) {
+      if (this.type === 'file') choose(this, picture());
+    });
+    container.querySelectorAll<HTMLButtonElement>('.mono-poll-opt-img-btn')[2].click();
+    created.mockRestore();
+    expect(h.uploads).toHaveLength(1);
+    handle.setTab('notes');
+    handle.setTab('polls');
+    container.querySelector<HTMLButtonElement>('.poll-option-x')!.click();
+    await settle();
+    h.uploads[0].done('https://cdn.example/three.jpg');
+    await settle();
+    handle.destroy();
+    const [poll] = Object.values(loadNotes(h.pubkey));
+    expect(poll.poll!.options).toEqual(['two', 'three']);
+    expect(poll.poll!.optionImages![1]).toBe('https://cdn.example/three.jpg');
+  });
+});
+
 describe('the composer', () => {
   beforeEach(() => {
     localStorage.clear();
@@ -274,7 +350,7 @@ describe('the composer', () => {
     await vi.waitFor(() =>
       expect(h.toasts.some(([v, m]: [string, string]) => v === 'error' && /^Not published: you left/.test(m))).toBe(true)
     );
-    expect(h.asked).toBe(1);
+    expect(posting).toEqual([true, false]);
     expect(article(id).title).toBe('Long');
   });
 

@@ -178,7 +178,6 @@ import {
   deleteReplyDraft,
   endReplyPublish,
   getReplyDraft,
-  patchReplyDraftUploadedMedia,
   replyDraftResumeTarget,
   replyDraftsStore,
   replyPublishingStore,
@@ -193,7 +192,7 @@ import {
   loadAllScopedDrafts,
   loadBlanks,
   loadDrafts,
-  patchUploadedMediaInStoredDraft,
+  patchUploadedMediaInDraft,
   removeDraft,
   storeDrafts,
   adoptAnonDrafts,
@@ -2606,6 +2605,13 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
     temporary?: boolean;
   }
   let session: EditorSession = { id: null };
+  /** Those an upload was started in: their ids follow a draft that sync gave a new one. */
+  const uploadSessions = new Set<EditorSession>();
+  function startUploadHere(): EditorSession {
+    if (rescheduling) session.temporary = true;
+    uploadSessions.add(session);
+    return session;
+  }
   const sessionKey = (of: EditorSession) =>
     isReplyMode ? `reply:${replyDraftKey}` : of.id && `draft:${of.id}`;
   const openEditor: OpenEditor = {
@@ -2664,7 +2670,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
       loadBlanks(mountOwner),
       from.id,
       {
-        kind: stored?.kind || 'note',
+        kind: stored?.kind || (draft.poll ? 'poll' : 'note'),
         text: stored?.text || '',
         media: draft.media,
         poll: draft.poll,
@@ -2672,8 +2678,9 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
       },
       Date.now()
     );
-    from.id = saved.id;
     if (!storeDrafts(saved.all, saved.blanks, mountOwner)) return false;
+    if (!saved.id || !saved.all[saved.id]) return false;
+    from.id = saved.id;
     if (destroyed) {
       if (mountOwner) void draftSync.sync({ pull: false });
     } else {
@@ -2976,6 +2983,9 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
     return draftSync.sync().then((report) => {
       if (destroyed || !root.isConnected) return report;
       if (report.forked) {
+        for (const from of uploadSessions) {
+          if (from.id && report.forked[from.id]) from.id = report.forked[from.id];
+        }
         if (activeId && report.forked[activeId]) {
           activeId = report.forked[activeId];
           session.id = activeId;
@@ -3020,6 +3030,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
             contentSum(remote) !== contentSum(noteFields())
           ) {
             activeId = null;
+            session.id = null;
             activeLoadedRelayAt = 0;
             activeLoadedSum = '';
           }
@@ -3714,39 +3725,32 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
   let altRow: (HTMLElement & { flushPending?: () => void }) | null = null;
   let altIndex = -1; // the slot the open row edits, so its own chip shuts it
 
-  function patchUploadedMediaAfterClose(
-    draftId: string | null,
-    updates: UploadedMediaPatch[]
-  ): void {
-    if (!updates.length) return;
-    if (mountOwner && me() !== mountOwner) return;
-    if (isReplyMode) {
-      if (!replyDraftKey || !mountOwner) return;
-      patchReplyDraftUploadedMedia(replyDraftKey, mountOwner, updates);
-      return;
-    }
-    patchUploadedMediaInStoredDraft(draftId, updates, mountOwner);
+  /** Pictures that now have a link: written into the draft they are in, wherever it is. */
+  function landUploaded(from: EditorSession, updates: UploadedMediaPatch[]) {
+    if (!updates.length || closedByPost) return;
+    patchEditorDraft(from, (draft) => {
+      const { all, changed } = patchUploadedMediaInDraft({ it: { media: draft.media } as ComposerDraft }, 'it', updates);
+      if (changed) draft.media.splice(0, draft.media.length, ...all.it.media);
+    });
   }
 
   async function uploadPictureNow(m: DraftMedia) {
     if (destroyed) return;
-    const uploadDraftId = activeId;
+    const from = startUploadHere();
     const stagedLocalId = m.localId || '';
     errEl.textContent = '';
     try {
       await composer.uploadStagedNow(m, mountOwner || me());
       if (m.url) delete m.sourceUrl;
     } catch (e) {
-      if (!destroyed) {
-        errEl.replaceChildren(...SidecarCore.uploadErrorParts(e));
-        showToast('error', (e as Error)?.message || 'Could not upload the picture.');
-      }
+      if (!destroyed && session === from) errEl.replaceChildren(...SidecarCore.uploadErrorParts(e));
+      showToast('error', (e as Error)?.message || 'Could not upload the picture.');
       throw e;
     } finally {
-      if (!destroyed) {
-        if (!closedByPost && (!mountOwner || me() === mountOwner)) saveNow();
-      } else if (!closedByPost && stagedLocalId && m.url) {
-        patchUploadedMediaAfterClose(uploadDraftId, [{ localId: stagedLocalId, media: m }]);
+      if (stagedLocalId && m.url) {
+        landUploaded(from, [{ localId: stagedLocalId, media: m }]);
+        // At once: the picture itself is no longer kept in this browser.
+        if (!destroyed && !closedByPost && (!mountOwner || me() === mountOwner)) saveNow();
       }
     }
     if (destroyed) return;
@@ -4352,8 +4356,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
     if (destroyed || !files.length) return;
     if (countdownRaf !== null) stopCountdown();
     const pubkey = mountOwner || (deps.activePubkey() as string);
-    if (rescheduling) session.temporary = true;
-    const from = session;
+    const from = startUploadHere();
     errEl.textContent = '';
     const attach = (slot: DraftMedia) => {
       if (!patchEditorDraft(from, (draft) => void SidecarCore.addMedia(draft.media, slot)) && !from.temporary) {
@@ -4928,6 +4931,9 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
     if (me() !== mountOwner) {
       throw new Error('Account changed before signing. Your draft is saved.');
     }
+    // A remote signer may have dropped its connection since.
+    const { getAuthManager } = await import('$lib/authManager');
+    await getAuthManager()?.ensureNip46SignerReady();
     const $ndk = get(ndk);
     if (!$ndk?.signer) {
       throw new Error('Not signed in');
@@ -4963,7 +4969,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
 
   async function uploadStagedFirst(): Promise<boolean> {
     if (destroyed) return false;
-    const uploadDraftId = activeId;
+    const from = startUploadHere();
     const tracked = media
       .filter((m) => SidecarCore.isStagedSlot(m) && m.localId)
       .map((m) => ({ localId: m.localId!, media: m }));
@@ -4985,6 +4991,8 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
         } else {
           errEl.textContent = err?.message || 'Could not upload the pictures.';
         }
+      } else {
+        showToast('error', `Not published: ${(e as Error)?.message || 'could not upload the pictures.'}`);
       }
     } finally {
       // Persist any already-finalized URLs for the same account so IndexedDB
@@ -4993,9 +5001,8 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
       // closed-composer text never overwrites newer edits or resurrects a deleted draft.
       if (!destroyed) {
         if (!closedByPost && (!mountOwner || me() === mountOwner)) saveNow();
-      } else if (!closedByPost) {
-        const uploaded = tracked.filter((t) => Boolean(t.media.url));
-        if (uploaded.length) patchUploadedMediaAfterClose(uploadDraftId, uploaded);
+      } else {
+        landUploaded(from, tracked.filter((t) => Boolean(t.media.url)));
       }
       setPosting(false);
       if (!destroyed) {
@@ -5004,6 +5011,9 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
         refreshPostState();
         paintCount();
       }
+    }
+    if (ok && destroyed) {
+      showToast('error', 'Not published: you left before it was sent. It is saved in your drafts.');
     }
     return ok && !destroyed;
   }
@@ -5479,8 +5489,25 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
     }
   }
 
+  /** Whatever goes wrong on the way, it is said and the composer is let go. */
   async function publishNow(fingerprint = '') {
     if (destroyed || posting) return;
+    try {
+      await buildAndPublish(fingerprint);
+    } catch (e) {
+      failedToSend(String((e as Error)?.message || e));
+    } finally {
+      if (posting) {
+        setPosting(false);
+        if (!destroyed) {
+          postLabel.textContent = postLabelText();
+          refreshPostState();
+        }
+      }
+    }
+  }
+
+  async function buildAndPublish(fingerprint: string) {
     if (uploadsInFlight > 0) {
       errEl.textContent = 'Wait for your upload to finish before posting.';
       return;
@@ -5554,10 +5581,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
       } catch {
         // Relay hints are optional; publish proceeds with empty hint slots if lookup fails.
       }
-      if (destroyed) {
-        setPosting(false);
-        return;
-      }
+      assertStillHere();
       reply = SidecarCore.replyTags(replyTo as unknown as Record<string, unknown>, me(), hints);
     }
     const proseWithQuotes = SidecarCore.proseWithQuotes(text, asPoll ? [] : media);
@@ -5570,11 +5594,9 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
     if (!asPoll && initialQuotedEvent && proseWithQuotes.includes(initialQuotedEvent.nevent)) {
       const qEv = initialQuotedEvent.event;
       const observed = observedEventRelays(qEv);
-      const relayHint = (await resolveAuthorRelayHint(qEv.pubkey, observed)) || '';
-      if (destroyed) {
-        setPosting(false);
-        return;
-      }
+      // Optional, as above.
+      const relayHint = (await resolveAuthorRelayHint(qEv.pubkey, observed).catch(() => null)) || '';
+      assertStillHere();
       const existingQ = qTags.find((t) => t[0] === 'q' && t[1] === qEv.id);
       if (existingQ) {
         if (!existingQ[2] && relayHint) existingQ[2] = relayHint;
@@ -5634,28 +5656,14 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
       }
 
       if (powBits !== null) {
-        try {
-          await assertMountOwnerForSign();
-        } catch (e) {
-          setPosting(false);
-          if (!destroyed) {
-            const msg = e instanceof Error && e.message ? e.message : "Couldn't post reply — please try again.";
-            errEl.textContent = msg;
-            showToast('error', msg);
-            postLabel.textContent = postLabelText();
-            refreshPostState();
-          }
-          return;
-        }
-        if (destroyed) {
-          setPosting(false);
-          return;
-        }
+        await assertMountOwnerForSign();
+        assertStillHere();
         saveNow();
         const draftSnapshot = {
           text: editorApi.getText(),
           media: asPoll ? [] : toReplyMediaAttachments(media),
-          poll: asPoll ? pollConfigFromDraft(pollDraft as PollDraft | null, nowSecs) : null
+          poll: asPoll ? pollConfigFromDraft(pollDraft as PollDraft | null, nowSecs) : null,
+          pollDraft: asPoll ? (pollDraft as PollDraft | null) : null
         };
         const bits = powBits;
         if (draftTimer) {
@@ -5713,7 +5721,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
           signingStrategy: 'explicit-with-timeout',
           beforeSign: async () => {
             await assertMountOwnerForSign();
-            if (destroyed) throw new Error('Composer closed before posting.');
+            assertStillHere();
           }
         });
         if (replyDraftKey) deleteReplyDraft(replyDraftKey);
@@ -5741,7 +5749,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
       } catch (e) {
         console.error('[monocomposer] reply post failed:', e);
         const msg =
-          e instanceof Error && /Account changed/i.test(e.message)
+          e instanceof Error && /Account changed|^Not published/i.test(e.message)
             ? e.message
             : "Couldn't post reply — please try again.";
         if (!destroyed) errEl.textContent = msg;
@@ -5854,11 +5862,12 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
         } else if (!destroyed && rescheduling && originalIsSettled(outcome)) {
           errEl.textContent = `${scheduleErrorCopy(outcome)} Nothing was changed, and your text is still here. Scheduling or posting it now makes a new post.`;
           rescheduling = null;
+          session.temporary = false;
           paintReschedBanner();
           window.dispatchEvent(new CustomEvent('zc:scheduled-changed'));
-        } else if (!destroyed) {
-          errEl.textContent = scheduleErrorCopy(outcome);
-          if (outcome.code === 'bad_publish_time') openMoreOptions('schedule');
+        } else {
+          failedToSend(scheduleErrorCopy(outcome));
+          if (!destroyed && outcome.code === 'bad_publish_time') openMoreOptions('schedule');
         }
       } catch (e) {
         failedToSend(String((e as Error).message || e));
@@ -5947,26 +5956,11 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
       return;
     }
 
-    try {
-      await assertMountOwnerForSign();
-      if (destroyed) {
-        setPosting(false);
-        return;
-      }
-      const signed = (await signAuth(template, mountOwner)) as SidecarEvent;
-      if (destroyed) {
-        setPosting(false);
-        return;
-      }
-      await actuallyPublish(signed, fingerprint, activeRelayMode);
-    } catch (e) {
-      setPosting(false);
-      if (!destroyed) {
-        errEl.textContent = String((e as Error).message || e);
-        postLabel.textContent = postLabelText();
-        refreshPostState();
-      }
-    }
+    await assertMountOwnerForSign();
+    assertStillHere();
+    const signed = (await signAuth(template, mountOwner)) as SidecarEvent;
+    assertStillHere();
+    await actuallyPublish(signed, fingerprint, activeRelayMode);
   }
 
   // ── proof of work: mined in the background ───────────────────
@@ -5997,6 +5991,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
       // The editor lets go of the draft before it clears, so clearing it
       // writes nothing; the stored copy stays until the note is out.
       activeId = null;
+      session = { id: null };
       editorApi.setText('');
       media.length = 0;
       renderThumbs();
@@ -6851,15 +6846,13 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
     for (const [name, b] of Object.entries(segs)) {
       b.style.display = shown.includes(name as keyof typeof segs) ? '' : 'none';
     }
-    // The poll editor hides it on the button itself, and a reply keeps its poll
-    // while it is written as a note.
-    if (currentTab !== 'polls') segs.camera.classList.remove('hidden');
     actionsEl.style.display = shown.length ? '' : 'none';
     closeMoreOptions();
     paintOptionChips();
   }
 
   // ── polls: the same draft, raised on the Polls tab ──────────
+  const unusedMediaBtn = document.createElement('button');
   const pollEditor = SidecarCore.buildPollEditor({
     poll: () => pollDraft,
     setPoll: (p: unknown) => {
@@ -6873,7 +6866,9 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
     },
     isReply: () => false,
     hasMedia: () => media.length > 0,
-    mediaBtn: () => segs.camera,
+    // The poll editor hides this while there is a poll. Here the tab decides which
+    // buttons show, and a reply keeps its poll while it is written as a note.
+    mediaBtn: () => unusedMediaBtn,
     gif: () => null
   });
 
@@ -6901,7 +6896,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
               p.optionImages.splice(idx, 1);
             }
             for (const u of optionUploads) {
-              if (u.from !== session) continue;
+              if (u.from !== session && sessionKey(u.from) !== (sessionKey(session) || undefined)) continue;
               if (u.idx === idx) u.idx = -1;
               else if (u.idx > idx) u.idx--;
             }
@@ -6949,19 +6944,24 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
             const file = inp.files?.[0];
             if (!file) return;
             btn.disabled = true;
-            if (rescheduling) session.temporary = true;
-            const upload = { from: session, idx };
+            const upload = { from: startUploadHere(), idx };
+            const asStarted = JSON.parse(JSON.stringify(p)) as PollDraft;
             optionUploads.add(upload);
             uploadsInFlight++;
             refreshPostState();
             try {
               const uploaded = await uploadImage(get(ndk), file);
               if (upload.idx >= 0) {
-                patchEditorDraft(upload.from, ({ poll }) => {
-                  if (!poll || upload.idx >= poll.options.length) return;
+                const kept = patchEditorDraft(upload.from, (draft) => {
+                  // Left before anything in it was saved: this is the first thing.
+                  const poll = (draft.poll ??= asStarted);
+                  if (upload.idx >= poll.options.length) return;
                   poll.optionImages = [...(poll.optionImages || [])];
                   poll.optionImages[upload.idx] = uploaded;
                 });
+                if (!kept && !upload.from.temporary) {
+                  showToast('error', 'Your picture uploaded, but the poll it was for is gone.');
+                }
               }
             } catch (err) {
               showToast('error', err instanceof Error ? err.message : 'Could not upload option image.');
@@ -7334,7 +7334,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
         coverErr.textContent = 'Please choose an image file.';
         return;
       }
-      const pubkey = me();
+      const pubkey = mountOwner || me();
       if (!pubkey) {
         coverErr.textContent = 'Sign in to upload a cover image.';
         return;
@@ -8311,8 +8311,10 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
       },
       later: () => {
         const id = articleForm.id;
+        // A new article is not stored until there is something in it.
+        const unsaved = get(articleDraftsStore).some((d) => d.id === id) ? undefined : toArticleDraft();
         return {
-          setUrl: (url) => patchArticle(mountOwner, id, (a) => { a.cover = url; }),
+          setUrl: (url) => patchArticle(mountOwner, id, (a) => { a.cover = url; }, unsaved),
           setAlt: (url, alt) => patchArticle(mountOwner, id, (a) => { a.coverAlts[url] = alt; })
         };
       }
@@ -9109,6 +9111,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
     }
     const nowSecs = Math.floor(Date.now() / 1000);
     activeId = null;
+    session = { id: null };
     media.length = 0;
     relayMode = restore.relayMode;
     const rawMedia = Array.isArray(restoredDraft?.media)

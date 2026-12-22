@@ -13,6 +13,7 @@ import {
   getDraftWithSyncState as getRecipeDraft,
   saveDraft as saveRecipeDraft
 } from '$lib/draftStore';
+import type { ArticleDraft } from '$lib/articleEditor';
 import {
   drafts as articleDrafts,
   saveDraft as saveArticleDraft
@@ -48,11 +49,13 @@ export function registerOpenForms(forms: OpenForms): () => void {
   return () => openForms.delete(forms);
 }
 
-/** Change one article, wherever it is now. False if it is gone. */
+/** Change one article, wherever it is now. False if it is gone. `unsaved` is the
+ *  article as it was, if it had not been saved yet when the work was started. */
 export function patchArticle(
   owner: string,
   id: string,
-  change: (article: ArticleParts) => void
+  change: (article: ArticleParts) => void,
+  unsaved?: ArticleDraft
 ): boolean {
   let open = false;
   for (const forms of [...openForms]) {
@@ -64,7 +67,7 @@ export function patchArticle(
   }
   if (open) return true;
   if (get(draftOwner) !== owner) return false;
-  const stored = get(articleDrafts).find((d) => d.id === id);
+  const stored = get(articleDrafts).find((d) => d.id === id) ?? unsaved;
   if (!stored) return false;
   const parts: ArticleParts = {
     id,
@@ -80,7 +83,7 @@ export function patchArticle(
       coverImage: parts.cover,
       coverAlts: Object.keys(parts.coverAlts).length ? parts.coverAlts : undefined
     },
-    Boolean(owner) && !stored.localOnly
+    Boolean(owner) && stored !== unsaved && !stored.localOnly
   );
   return true;
 }
