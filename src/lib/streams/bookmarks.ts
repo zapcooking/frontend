@@ -3,6 +3,7 @@
  * Local-first: merging never deletes local saves, and every restored item is re-validated.
  */
 
+import { isBlockedPubkey } from '../blockedAccounts';
 import { streamBookmark } from './parse';
 import type { StreamBookmark } from './types';
 
@@ -19,6 +20,16 @@ export function mergeBookmarks(
         .map((item) => [item.key, item])
     ).values()
   ];
+}
+
+/**
+ * The saved streams to list: all but those published or hosted by a blocked
+ * account. For display only; what is saved stays saved.
+ */
+export function shownBookmarks(items: StreamBookmark[]): StreamBookmark[] {
+  return items.filter(
+    (item) => !isBlockedPubkey(item.host) && !isBlockedPubkey(item.key.split(':')[1])
+  );
 }
 
 export function encodeBookmarks(items: StreamBookmark[]): string {
