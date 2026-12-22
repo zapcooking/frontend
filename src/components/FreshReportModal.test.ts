@@ -104,6 +104,16 @@ describe('the report dialog', () => {
     expect(offersMute()).toBe(true);
   });
 
+  it("can't be made private once a public report may be out", async () => {
+    vi.mocked(submitReadsReport).mockResolvedValue({ ok: false });
+    vi.mocked(sendReport).mockResolvedValue({ status: 'unconfirmed', signed: {} } as never);
+    await open('6');
+    send();
+    await vi.waitFor(() => expect(said()).toContain("We couldn't confirm"));
+    expect(form()!.querySelector('fieldset')!.disabled).toBe(true);
+    expect(said()).toContain(PUBLIC);
+  });
+
   for (const how of ['sent', 'cancelled'])
     it(`is public again for the next post, after a private report was ${how}`, async () => {
       const [first, second] = how === 'sent' ? ['2', '3'] : ['4', '5'];

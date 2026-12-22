@@ -3,12 +3,16 @@
 //   pnpm build && pnpm preview --port 4173 --host 127.0.0.1
 //   PLAYWRIGHT_MODULE=/path/to/playwright-core/index.mjs node scripts/qa/report-delete/demo.mjs
 //   # another host: QA_URL=https://…   Safari's engine: BROWSER=webkit
+//   # Bites needs a browser that plays H.264: CHROME_PATH=…/Google Chrome
 //   # one step: ONLY=report   screenshots: SHOTS=/some/folder
 //
-// Phone size. Accounts made for the run. Every relay and API is faked, so nothing is published.
+// Phone size. Accounts made for the run. Every relay, API and other website is faked, so nothing
+// is published.
 // The fake relays keep returning a deleted post, as some real ones do.
+import { readFileSync } from 'node:fs';
 import { finalizeEvent, generateSecretKey, getPublicKey, nip19 } from 'nostr-tools';
 import { goTo } from '../lib/goTo.mjs';
+import { recipeEvent } from '../lib/localRelays.mjs';
 
 const playwright = await import(process.env.PLAYWRIGHT_MODULE || 'playwright');
 const BASE = process.env.QA_URL || 'http://127.0.0.1:4173';
@@ -33,6 +37,41 @@ const quote = make(bob, 1, `Look at this loaf nostr:${nip19.neventEncode({ id: m
   ['q', mine.id],
   ['t', 'foodstr']
 ]);
+
+// For Fresh, Bites and Plated: two posts each, reported one after the other from one page.
+const cat = account();
+const fresh = [1, 2].map((n) =>
+  make(cat, 1, `Fresh post number ${n}, soup again #foodstr`, [['t', 'foodstr']])
+);
+const bites = [1, 2].map((n) =>
+  make(cat, 34236, `Clip number ${n}`, [
+    ['d', `clip-${n}`],
+    ['title', `Clip number ${n}`],
+    ['imeta', `url https://media.example/${n}.mp4`, 'm video/mp4', 'dim 540x960'],
+    ['t', 'foodstr']
+  ])
+);
+const recipe = recipeEvent(finalizeEvent, alice.secret, { d: 'qa-cake', title: 'Plum Cake' });
+const address = `30023:${alice.pubkey}:qa-cake`;
+const plates = [bob, cat].map((who, n) =>
+  make(who, 1111, `Made it https://image.example/${n}.png`, [
+    ['A', address],
+    ['K', '30023'],
+    ['P', alice.pubkey],
+    ['a', address],
+    ['k', '30023'],
+    ['p', alice.pubkey],
+    ['t', 'cooked']
+  ])
+);
+// The site's own admin key: signing in as it only shows the page, and every answer is made up.
+const admin = { pubkey: 'a723805cda67251191c8786f4da58f797e6977582301354ba8e91bcb0342dc9c' };
+const PIXEL = Buffer.from(
+  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==',
+  'base64'
+);
+
+const CLIP = readFileSync(new URL('../../../src/lib/video/fixtures/plain.mp4', import.meta.url));
 
 const browser = await playwright[process.env.BROWSER || 'chromium'].launch({
   executablePath: process.env.CHROME_PATH || undefined
@@ -68,12 +107,19 @@ async function device() {
       theirs,
       myReply,
       quote,
+      ...fresh,
+      ...bites,
+      recipe,
+      ...plates,
+      make(cat, 0, JSON.stringify({ name: 'Cat Cooks' })),
       make(alice, 0, JSON.stringify({ name: 'Alice Bakes' })),
       make(bob, 0, JSON.stringify({ name: 'Knife Deals' }))
     ],
     /** Kinds the relays refuse. */
     refused: new Set(),
     offered: [],
+    /** Every request the relays got, as text. */
+    asked: [],
     /** What our review page's address answers, and what it was sent. */
     reviewAnswer: 200,
     reviews: []
@@ -92,6 +138,18 @@ async function device() {
       nip44: { encrypt: async (_, text) => btoa(text), decrypt: async (_, text) => atob(text) }
     };
   });
+  await context.route(
+    (url) => url.origin !== new URL(BASE).origin,
+    (route) => {
+      const url = decodeURIComponent(route.request().url());
+      // Photos are asked for through a resizing service, so by what the address contains.
+      if (url.includes('image.example/'))
+        return route.fulfill({ contentType: 'image/png', body: PIXEL });
+      if (url.startsWith('https://media.example/'))
+        return route.fulfill({ contentType: 'video/mp4', body: CLIP });
+      return route.abort();
+    }
+  );
   await context.route('**/api/**', (route) => route.fulfill({ status: 503, json: {} }));
   await context.route('**/api/reads/moderation/report', (route) => {
     d.reviews.push(route.request().postDataJSON());
@@ -105,6 +163,7 @@ async function device() {
     ws.onMessage((raw) => {
       const [type, body, ...filters] = JSON.parse(String(raw));
       if (type === 'REQ') {
+        d.asked.push(JSON.stringify(filters));
         for (const e of d.events)
           if (filters.some((f) => matches(f, e))) ws.send(JSON.stringify(['EVENT', body, e]));
         ws.send(JSON.stringify(['EOSE', body]));
@@ -163,6 +222,46 @@ const focused = (page) => page.locator('.focused-note');
 const dialog = (page) => page.getByRole('dialog');
 const press = (page, name) => dialog(page).getByRole('button', { name, exact: true }).click();
 const menuItem = (page, name) => page.getByRole('button', { name, exact: true });
+
+/**
+ * A private report on one post, then a report on the next from the same page. The dialog for the
+ * second must be public again, in what it says and in what it does.
+ */
+async function twoInARow(d, name, [first, second], openReport) {
+  const { page } = d;
+  await openReport(first);
+  await dialog(page).getByLabel('Illegal content').check();
+  check(
+    `${name}: the first is private`,
+    /This report is private/.test(await dialog(page).innerText())
+  );
+  await press(page, 'Report');
+  check('…sent', await shows(page, 'Report sent to Zap Cooking.'));
+  await dialog(page).waitFor({ state: 'hidden' });
+  check('…only to us', d.reviews.length === 1 && !sent(d, 1984).size);
+
+  await openReport(second);
+  const said = await dialog(page).innerText();
+  check('the next starts at Spam', await dialog(page).getByLabel('Spam').isChecked());
+  check('…says it is public', /it's also public/.test(said) && !/private/.test(said), said);
+  check('…and offers the mute', /Also mute this person/.test(said));
+  await shot(d, `${name}-second-post`);
+  await press(page, 'Report');
+  await dialog(page).waitFor({ state: 'hidden' });
+  const reports = d.offered.filter((e) => e.kind === 1984);
+  check(
+    '…and goes out for that post alone',
+    reports.length > 0 &&
+      reports.every((e) =>
+        e.tags.some((t) => t[0] === 'e' && t[1] === second.id && t[2] === 'spam')
+      )
+  );
+  check(
+    '…and to us, as spam',
+    d.reviews.length === 2 && d.reviews[1].reason === 'spam' && d.reviews[1].eventId === second.id,
+    JSON.stringify(d.reviews.map((r) => r.reason))
+  );
+}
 
 const steps = {
   async delete() {
@@ -346,6 +445,143 @@ const steps = {
     await goTo(page, `${BASE}${note(theirs)}`);
     check('after a reload it stays hidden', await shows(page, 'You reported this post.'));
     check('no report or mute was ever published', !sent(d, 1984).size && !sent(d, 10000).size);
+    await d.context.close();
+  },
+
+  async fresh() {
+    const d = await device();
+    const { page } = d;
+    await openAs(d, alice, '/feed?tab=fresh');
+    await shows(page, 'Fresh post number');
+    await twoInARow(d, 'fresh', fresh, async (post) => {
+      const card = page
+        .locator('article')
+        .filter({ hasText: post.content.slice(0, 19) })
+        .first();
+      await openMenu(page, card);
+      await menuItem(page, 'Report').click();
+    });
+    check('the first is gone from the feed', !(await words(page, 'post number 1').isVisible()));
+    await d.context.close();
+  },
+
+  async bites() {
+    const d = await device();
+    const { page } = d;
+    await openAs(d, alice, '/bites');
+    await shows(page, 'Clip number');
+    // Reported clips leave, so the next one comes up by itself.
+    const up = (await words(page, 'Clip number 1').isVisible()) ? bites : [...bites].reverse();
+    await twoInARow(d, 'bites', up, async (post) => {
+      await shows(page, post.content);
+      await openMenu(page);
+      await menuItem(page, 'Report').click();
+    });
+    await d.context.close();
+  },
+
+  async plated() {
+    const d = await device();
+    const { page } = d;
+    const naddr = nip19.naddrEncode({
+      kind: 30023,
+      pubkey: alice.pubkey,
+      identifier: 'qa-cake'
+    });
+    await openAs(d, alice, `/recipe/${naddr}`);
+    const photos = page.getByRole('button', { name: 'Report this photo' });
+    await photos.first().waitFor();
+    check('two plates', (await photos.count()) === 2);
+    // The row's order isn't fixed: ask it which plate is first.
+    const src = await page.locator('.plated-thumb img').first().getAttribute('src');
+    const order = src.includes('0.png') ? plates : [...plates].reverse();
+    await twoInARow(d, 'plated', order, () => photos.first().click());
+    await d.context.close();
+  },
+
+  async reviewPage() {
+    const d = await device();
+    const { page } = d;
+    const row = (reason, n, details) => ({
+      kind: 'report',
+      eventId: String(n).repeat(64),
+      pubkey: bob.pubkey,
+      naddr: '',
+      reason,
+      details,
+      createdAt: new Date(now * 1000).toISOString(),
+      ipHash: ''
+    });
+    let failing = false;
+    await d.context.route('**/api/admin/reads-moderation', (route) =>
+      route.fulfill({
+        json: {
+          lists: { blockedPubkeys: [], blockedEventIds: [], blockedNaddrs: [], denylist: [] },
+          logs: failing ? [] : [row('spam', 1, 'Knives again'), row('illegal', 2, 'Please look')],
+          ...(failing ? { logsFailed: true } : {})
+        }
+      })
+    );
+    const asked = [];
+    page.on('request', (r) => asked.push(r.url()));
+    // From the menu: opened directly, the page can ask for its list before sign-in is ready.
+    const openPage = async () => {
+      await openAs(d, admin, '/admin');
+      await page.waitForFunction(() => window.nostr);
+      await page.waitForTimeout(2000);
+      await page.locator('a[href="/admin/reads-moderation"]').first().click();
+    };
+    await openPage();
+    const section = (title) =>
+      page.locator('section').filter({ has: page.getByRole('heading', { name: title }) });
+    const illegal = section('Illegal content reports');
+    await illegal.getByText('Please look').waitFor();
+    check('illegal reports have their own list', !/Knives again/.test(await illegal.innerText()));
+    check(
+      '…above the others',
+      (await illegal.boundingBox()).y < (await section('Review queue').boundingBox()).y
+    );
+    const others = await section('Review queue').innerText();
+    check('the rest are in the queue', /Knives again/.test(others) && !/Please look/.test(others));
+    check(
+      'the reported posts are never asked for',
+      !d.asked.some((f) => /1{64}|2{64}/.test(f)) && !asked.some((u) => /1{64}|2{64}/.test(u))
+    );
+    await illegal.scrollIntoViewIfNeeded();
+    await shot(d, 'review-1-page');
+    failing = true;
+    await openPage();
+    check(
+      "rows that can't be read are said, not shown as none",
+      await shows(page, "couldn't be loaded")
+    );
+    await d.context.close();
+  },
+
+  async notifications() {
+    const d = await device();
+    const { page } = d;
+    const bad = make(bob, 1, 'Some awful reply', [
+      ['e', other.id, '', 'root'],
+      ['p', alice.pubkey]
+    ]);
+    const fine = make(cat, 1, 'What a lovely loaf', [
+      ['e', other.id, '', 'root'],
+      ['p', alice.pubkey]
+    ]);
+    d.events.push(bad, fine);
+    await openAs(d, alice, '/notifications');
+    check('both replies are listed', await shows(page, 'Some awful reply'));
+    await openAs(d, alice, note(bad));
+    await shows(page, 'Some awful reply');
+    await openMenu(page, focused(page));
+    await menuItem(page, 'Report').click();
+    await dialog(page).getByLabel('Illegal content').check();
+    await press(page, 'Report');
+    await shows(page, 'You reported this post.');
+    await goTo(page, `${BASE}/notifications`);
+    check('reported: the other reply is there', await shows(page, 'What a lovely loaf'));
+    check('…and that one is not', !(await words(page, 'Some awful reply').isVisible()));
     await d.context.close();
   },
 
