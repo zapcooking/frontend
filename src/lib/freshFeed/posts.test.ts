@@ -16,6 +16,7 @@ import {
 import { nip19 } from 'nostr-tools';
 import type { RelayEvent } from './relay';
 import type { MuteList } from '$lib/muteFilter';
+import { BLOCKED_PUBKEYS } from '$lib/blockedAccounts';
 
 const NOW = 2_000_000_000;
 const DAY = 86400;
@@ -165,7 +166,7 @@ describe('quotes and note links (copied from FoodstrFeedOptimized)', () => {
     expect(getQuotedNote({ tags: [], content: 'no quote here' })).toBeNull();
   });
 
-  it('keeps a content nevent\'s own relay hint when there is no q tag', () => {
+  it("keeps a content nevent's own relay hint when there is no q tag", () => {
     const hinted = nip19.neventEncode({ id, relays: ['http://nope', 'wss://relay-b'] });
     expect(getQuotedNote({ tags: [], content: `see nostr:${hinted}` })).toEqual({
       id,
@@ -176,6 +177,16 @@ describe('quotes and note links (copied from FoodstrFeedOptimized)', () => {
 });
 
 describe('passesReaderFilters (recipe-box picks)', () => {
+  it('drops blocked accounts, and reposts of them by a trusted cook', () => {
+    const passes = (e: RelayEvent) =>
+      passesReaderFilters(e, { muteList: null, isHellthread: noHell });
+    const [pubkey] = BLOCKED_PUBKEYS;
+    expect(passes(ev({ pubkey }))).toBe(false);
+    expect(passes(ev({ kind: 6, content: JSON.stringify(ev({ pubkey })) }))).toBe(false);
+    expect(passes(ev({ kind: 6, content: '', tags: [['p', pubkey]] }))).toBe(false);
+    expect(passes(ev({ kind: 6, content: JSON.stringify(ev({})) }))).toBe(true);
+  });
+
   it('applies mutes and the hellthread rule but keeps old edits', () => {
     const old = ev({ kind: 30023, tags: [['published_at', String(NOW - 90 * DAY)]] });
     expect(passesReaderFilters(old, { muteList: null, isHellthread: noHell })).toBe(true);

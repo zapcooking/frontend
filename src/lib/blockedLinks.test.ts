@@ -28,7 +28,11 @@ const links = (pubkey: string) => {
     `/${nip19.nprofileEncode({ pubkey })}`,
     `/${nip19.neventEncode({ id: ID, author: pubkey })}`,
     ...['r', 'recipe', 'reads', 'pack', 'list', 'fork'].map((page) => `/${page}/${naddr}`),
-    `/market/kitchen/${npub}`
+    `/market/kitchen/${npub}`,
+    `/live/${nip19.naddrEncode({ kind: 30311, pubkey, identifier: 'stream' })}`,
+    `/nostr:${npub}`,
+    `/nostr%3A${npub}`,
+    `/live/nostr:${naddr}`
   ];
 };
 
@@ -46,7 +50,8 @@ describe('links to a blocked account', () => {
   });
 
   it('that hold only a post id are recognised once the post was dropped', () => {
-    const bare = [`/${ID}`, `/${nip19.noteEncode(ID)}`, `/${nip19.neventEncode({ id: ID })}`];
+    const note = nip19.noteEncode(ID);
+    const bare = [`/${ID}`, `/${note}`, `/nostr:${note}`, `/${nip19.neventEncode({ id: ID })}`];
     for (const link of bare) expect(isBlockedLink(link, get(blockedEventIds))).toBe(false);
     dropBlockedEvents(NDKSubscription);
     const ndk = new NDK({ explicitRelayUrls: [] });

@@ -1,6 +1,7 @@
 import { nip19 } from 'nostr-tools';
 import { RECIPE_TAGS } from '$lib/consts';
 import { isEventMutedBy, type MuteList } from '$lib/muteFilter';
+import { isBlockedEvent } from '$lib/blockedAccounts';
 import { parseCoordinate } from '$lib/coordinate';
 import { isAddressableVideoKind } from '$lib/nip71';
 import { FREE_WINDOW_SECONDS, type RelayEvent } from './relay';
@@ -67,11 +68,15 @@ export function passesFreshFilters(e: RelayEvent, ctx: FilterContext): boolean {
   return true;
 }
 
-/** The reader's own rules only (mutes, hellthread): for recipe-box picks. */
+/**
+ * Blocked accounts (a trusted cook can still repost one) and the reader's own
+ * rules (mutes, hellthread), without the age rule: for recipe-box picks.
+ */
 export function passesReaderFilters(
   e: RelayEvent,
   ctx: Pick<FilterContext, 'muteList' | 'isHellthread'>
 ): boolean {
+  if (isBlockedEvent(e)) return false;
   if (
     isEventMutedBy(ctx.muteList, { id: e.id, pubkey: e.pubkey, content: e.content, tags: e.tags })
   )
