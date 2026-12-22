@@ -145,7 +145,7 @@ export interface ListUnderTest {
   addsToContent?: boolean;
 }
 
-/** Tests 1 to 7 of the brief, for one list. */
+/** Tests 1 to 7 of the brief, for one list, and one for a slow relay with a newer list. */
 export function ownListTests(make: (member: Member) => ListUnderTest): void {
   const start = () => {
     const member = newMember();
@@ -204,6 +204,19 @@ export function ownListTests(make: (member: Member) => ListUnderTest): void {
     expect(event.created_at).toBeGreaterThan(base.created_at);
     expect([...relays].sort()).toEqual([OWN, ...APP].sort());
     expect(list.shown()).toContain(list.entry(0)[1]);
+  });
+
+  it('builds on the newest list, also when a slower relay has it', async () => {
+    const { list, listed, attempt, values } = start();
+    const slow = 'wss://own-two.example';
+    net.ownWrite = [OWN, slow];
+    net.relays[OWN] = { events: [listed(1)] };
+    net.relays[slow] = { events: [listed(3, [], 2000)], delay: 3000 };
+    await attempt(99);
+    expect(net.published[0].relays).toContain(slow);
+    for (const n of [0, 1, 2, 99]) {
+      expect(values(net.published[0].event)).toContain(list.entry(n)[1]);
+    }
   });
 
   it('creates the list when enough relays confirm there is none', async () => {

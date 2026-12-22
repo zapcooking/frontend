@@ -18,6 +18,7 @@ import {
 import {
   LIST_PUBLISH_OK_TIMEOUT_MS,
   decideSavedListBase,
+  newestList,
   type ListEvent,
   type ListRelayAnswer
 } from '$lib/savedListSafety';
@@ -79,6 +80,8 @@ export function __setOwnListQueryForTests(q: QueryList | null): void {
 const keyOf = (pubkey: string, list: OwnListId) => `${pubkey}:${list.kind}:${list.dTag ?? ''}`;
 /** Per list, the date of the last version this session sent. */
 const lastPublishedAt = new Map<string, number>();
+/** Lists with an edit that was sent and never confirmed. */
+const uncertain = new Set<string>();
 /** Per list, the edit in progress: the next one waits for it. */
 const queues = new Map<string, Promise<unknown>>();
 
@@ -122,19 +125,22 @@ async function doEdit(ndk: NDK, pubkey: string, list: OwnList, change: ListChang
   const unconfirmed = () => new OwnListError('unconfirmed', unconfirmedMessage(list.name));
   const signedIn = () => get(userPublickey) === pubkey;
 
-  const fresh = isFreshAccount(pubkey);
+  const k = keyOf(pubkey, list);
+  // An account made in this browser session may save without enough answers.
+  // It's still read, because the same list can be made in another app, and
+  // once an edit wasn't confirmed the usual rule applies.
+  const fresh = isFreshAccount(pubkey) && !uncertain.has(k);
   let answers: ListRelayAnswer[] = [];
   let ownWrite: string[] = [];
   let urls: string[];
   try {
-    if (fresh) {
+    // Every relay is waited for: this publishes to all of them, and a slower
+    // one can have a newer list. No answers at all when the member's write
+    // relays aren't known.
+    ({ answers, ownWrite, urls } = await readListFromRelays(pubkey, list, query));
+    if (fresh && !urls.length) {
       const { ownAndAppRelayUrls } = await import('$lib/nip65Routing');
       urls = await ownAndAppRelayUrls(pubkey);
-    } else {
-      // No answers at all when the member's write relays aren't known.
-      ({ answers, ownWrite, urls } = await readListFromRelays(pubkey, list, query, {
-        early: true
-      }));
     }
   } catch (error) {
     console.warn('[ownListEdit] refused, list not read:', list.kind, error);
@@ -143,7 +149,7 @@ async function doEdit(ndk: NDK, pubkey: string, list: OwnList, change: ListChang
   const decision = decideSavedListBase({
     answers,
     ownWrite,
-    local: null,
+    local: newestList(...answers.map((a) => a.list)),
     seen: getListSeen(pubkey, list.dTag, list.kind),
     fresh
   });
@@ -164,7 +170,6 @@ async function doEdit(ndk: NDK, pubkey: string, list: OwnList, change: ListChang
   if (!next) return { list: base, changed: false };
   if (!signedIn()) throw unconfirmed();
 
-  const k = keyOf(pubkey, list);
   let signed: NostrEvent;
   try {
     signed = await signAs(pubkey, ndk.signer, {
@@ -194,16 +199,18 @@ async function doEdit(ndk: NDK, pubkey: string, list: OwnList, change: ListChang
     );
   }
   lastPublishedAt.set(k, signed.created_at);
+  uncertain.add(k);
   try {
     await publishUntilAcked(new NDKEvent(ndk, signed), relaySet, LIST_PUBLISH_OK_TIMEOUT_MS);
   } catch (error) {
     // It went out and no relay confirmed it in time, but one may have it.
     console.warn('[ownListEdit] not acknowledged, reading it back:', list.kind, error);
-    const read = await readListFromRelays(pubkey, list, query, { early: true }).catch(() => null);
+    const read = await readListFromRelays(pubkey, list, query).catch(() => null);
     if (!read?.answers.some((a) => a.list?.id === signed.id)) {
       throw new OwnListError('uncertain', "Couldn't confirm the save. Refresh to check.");
     }
   }
+  uncertain.delete(k);
   noteListSeen(pubkey, list.dTag, signed, list.kind);
   return { list: signed as ListEvent, changed: true };
 }

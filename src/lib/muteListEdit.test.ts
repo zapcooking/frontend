@@ -343,6 +343,28 @@ describe('applyEditorChanges', () => {
 		expect(madePublic.tags).toEqual(existingList().tags.slice(1));
 	});
 
+	it('makes a mute private that another device has as public', async () => {
+		const added = await applyEditorChanges(
+			existingList(),
+			list(),
+			list({ pubkeys: [person(A, true)], words: [word('crypto giveaway', true)] }),
+			fakeCrypto()
+		);
+		expect(added!.tags).toEqual(existingList().tags.filter((t) => !['p', 'word'].includes(t[0])));
+		expect(await privateEntries(added!)).toEqual([
+			...privateTags,
+			['p', A, 'spam'],
+			['word', 'crypto giveaway']
+		]);
+		const both = await applyEditorChanges(
+			existingList(),
+			list({ pubkeys: [person(A, false, 'spam')] }),
+			list({ pubkeys: [person(A, false, 'spam'), person(A, true)] }),
+			fakeCrypto()
+		);
+		expect(both!.tags).toEqual(existingList().tags);
+	});
+
 	it("doesn't add what another device already added", async () => {
 		expect(
 			await applyEditorChanges(

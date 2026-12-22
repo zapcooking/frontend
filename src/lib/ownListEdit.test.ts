@@ -131,13 +131,47 @@ describe('editOwnList', () => {
     expect(net.published).toHaveLength(0);
   });
 
-  it('needs no read for an account made in this browser session', async () => {
+  it('needs no answers for an account made in this browser session', async () => {
     const { member, edit } = setup();
     markFreshAccount(member.pubkey);
     for (const url of Object.keys(net.relays)) net.relays[url] = { silent: true };
+    net.ownWrite = null;
     await edit('a');
-    expect(net.asked).toHaveLength(0);
     expect(net.published).toHaveLength(1);
+    expect(net.published[0].relays).toEqual(APP);
+  });
+
+  it('keeps the list such an account made in another app since', async () => {
+    const { member, edit } = setup();
+    markFreshAccount(member.pubkey);
+    net.relays[OWN] = { silent: true };
+    net.relays[APP[0]] = { silent: true };
+    net.relays[APP[1]] = { events: [signedList(member, 10003, [['e', 'phone']])] };
+    await edit('a');
+    expect(net.published[0].event.tags).toEqual([
+      ['e', 'phone'],
+      ['e', 'a']
+    ]);
+  });
+
+  it("keeps such an account's first change when it couldn't be confirmed", async () => {
+    const { member, edit } = setup();
+    markFreshAccount(member.pubkey);
+    net.publish = 'stored-no-ok';
+    for (const url of Object.keys(net.relays)) net.relays[url] = { delay: 9000 };
+    await expect(edit('a')).rejects.toMatchObject({ reason: 'uncertain' });
+    net.publish = 'ok';
+    await expect(edit('b')).rejects.toMatchObject({ reason: 'unconfirmed' });
+    for (const relay of Object.values(net.relays)) relay.delay = 0;
+    await edit('b');
+    expect(net.published[1].event.tags).toEqual([
+      ['e', 'a'],
+      ['e', 'b']
+    ]);
+    // Confirmed by now: later ones need no answers again.
+    for (const relay of Object.values(net.relays)) relay.silent = true;
+    await edit('c');
+    expect(net.published[2].event.tags).toHaveLength(3);
   });
 
   it('publishes nothing when the change is already there, and returns the list', async () => {

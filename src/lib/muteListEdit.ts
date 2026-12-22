@@ -308,7 +308,12 @@ export async function applyEditorChanges(
 	}
 
 	// ── Public part ──
-	const publicRemoved = [...removed.filter((e) => !e.private), ...gone];
+	// Added as private: off the public part too, if another device put it there.
+	const publicRemoved = [
+		...removed.filter((e) => !e.private),
+		...gone,
+		...privateAdded.filter((e) => !hasKeys.has(entryKey(e, false)))
+	];
 	const nextTags = tags.filter((t) => !matches(publicRemoved, t)).map((t) => [...t]);
 	const kept = nextTags.length;
 	for (const e of added) {
