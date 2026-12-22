@@ -12,10 +12,26 @@ import {
   isLegacyHtmlContent,
   normalizeArticleContent,
   sanitizeArticleSlug,
-  sanitizeArticleTag
+  sanitizeArticleTag,
+  stripArticleUploadingPlaceholders
 } from './readBridge';
 
 describe('readBridge', () => {
+  it('strips transient inline upload placeholders while keeping real markdown images', () => {
+    expect(
+      stripArticleUploadingPlaceholders('Intro\n\n![Uploading photo.jpg…]()\n\nOutro')
+    ).toBe('Intro\n\nOutro');
+    expect(stripArticleUploadingPlaceholders('![Uploading photo.jpg…]()\n\nOnly text')).toBe(
+      'Only text'
+    );
+    expect(stripArticleUploadingPlaceholders('Only text\n\n![Uploading photo.jpg…]()')).toBe(
+      'Only text'
+    );
+    expect(stripArticleUploadingPlaceholders('![Uploading photo.jpg…]()')).toBe('');
+    const realImg = 'Intro\n\n![Fresh loaf](https://cdn.example/loaf.jpg)\n\nOutro';
+    expect(stripArticleUploadingPlaceholders(realImg)).toBe(realImg);
+  });
+
   it('detects and migrates legacy Tiptap HTML drafts including mention spans', () => {
     const npub = nip19.npubEncode('a'.repeat(64));
     const legacyHtml = `<p>Hello <span data-type="mention" data-id="${npub}">@alice</span></p><h2>Steps</h2><ul><li><strong>Boil</strong> water</li></ul>`;

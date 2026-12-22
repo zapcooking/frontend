@@ -25,6 +25,8 @@ export interface ArticleDraft {
 	 *  the cover never publishes the previous image's description. */
 	coverAlts?: Record<string, string>;
 	tags: string[];
+	/** Optional user-edited URL slug (NIP-23 `d` tag override). */
+	customSlug?: string;
 	/** Not uploaded until the author saves it. See StoredDraft in draftStorage.ts. */
 	localOnly?: boolean;
 	createdAt: number; // Unix timestamp

@@ -565,6 +565,11 @@ function buildRecipeTags(draft: RecipeDraft, content: string): string[][] {
 function buildArticleTags(draft: ArticleDraft): string[][] {
   const tags: string[][] = [];
 
+  // Custom URL slug (NIP-23 d-tag)
+  if (draft.customSlug?.trim()) {
+    tags.push(['d', draft.customSlug.trim()]);
+  }
+
   // Title
   if (draft.title) {
     tags.push(['title', draft.title]);
@@ -602,6 +607,7 @@ async function parseArticleToDraft(eventData: { kind: number; content: string; t
   const content = eventData.content || '';
 
   // Extract from tags
+  const customSlug = tags.find(t => t[0] === 'd')?.[1]?.trim() || '';
   const title = tags.find(t => t[0] === 'title')?.[1] || '';
   const subtitle = tags.find(t => t[0] === 'summary')?.[1] || '';
   const coverImage = tags.find(t => t[0] === 'image')?.[1] || '';
@@ -626,6 +632,7 @@ async function parseArticleToDraft(eventData: { kind: number; content: string; t
     content: htmlContent,
     coverImage,
     tags: userTags,
+    ...(customSlug ? { customSlug } : {}),
     createdAt: timestamp,
     updatedAt: timestamp
   };

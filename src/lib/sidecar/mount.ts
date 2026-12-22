@@ -110,7 +110,8 @@ import {
   isLegacyHtmlContent,
   normalizeArticleContent,
   sanitizeArticleSlug,
-  sanitizeArticleTag
+  sanitizeArticleTag,
+  stripArticleUploadingPlaceholders
 } from './readBridge';
 import {
   MONO_ARTICLE_DRAFT_BASE,
@@ -2121,14 +2122,16 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
   let articleSlugCheckSeq = 0;
 
   function toArticleDraft(): ArticleDraft {
+    const customSlug = articleForm.customSlug.trim();
     return {
       id: articleForm.id,
       title: articleForm.title,
       subtitle: articleForm.summary,
-      content: articleForm.body,
+      content: stripArticleUploadingPlaceholders(articleForm.body),
       coverImage: articleForm.cover,
       coverAlts: Object.keys(articleForm.coverAlts).length ? { ...articleForm.coverAlts } : undefined,
       tags: [...articleForm.topics],
+      ...(customSlug ? { customSlug } : {}),
       localOnly: articleForm.localOnly,
       createdAt: articleForm.createdAt || Date.now(),
       updatedAt: Date.now()
@@ -2136,7 +2139,9 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
   }
 
   function loadArticleDraftIntoForm(draft: ArticleDraft) {
-    const normalizedBody = normalizeArticleContent(draft.content || '');
+    const normalizedBody = stripArticleUploadingPlaceholders(
+      normalizeArticleContent(draft.content || '')
+    );
     articleForm.id = draft.id;
     articleForm.title = draft.title || '';
     articleForm.cover = draft.coverImage || '';
@@ -2144,12 +2149,16 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
     articleForm.summary = draft.subtitle || '';
     articleForm.topics = Array.isArray(draft.tags) ? [...draft.tags] : [];
     articleForm.body = normalizedBody;
-    articleForm.customSlug = '';
+    articleForm.customSlug = draft.customSlug || '';
     articleForm.createdAt = draft.createdAt || Date.now();
     articleForm.localOnly = draft.localOnly;
     articleSlugCollision = false;
     // One-time migration: persist Markdown back if the loaded draft was legacy Tiptap HTML.
-    if (isLegacyHtmlContent(draft.content || '') && normalizedBody !== draft.content) {
+    if (
+      isLegacyHtmlContent(draft.content || '') &&
+      normalizedBody !== draft.content &&
+      get(draftOwner) === mountOwner
+    ) {
       saveArticleDraft(toArticleDraft(), false);
     }
   }
@@ -2249,10 +2258,12 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
   }
 
   function saveArticleNow(syncToRelays = false): boolean {
+    if (get(draftOwner) !== mountOwner) return false;
     try {
       if (!articleHasContent() && !tabDirty) return true;
-      saveArticleDraft(toArticleDraft(), syncToRelays);
-      if (syncToRelays) articleForm.localOnly = undefined;
+      const shouldSync = Boolean(mountOwner) && syncToRelays && me() === mountOwner;
+      saveArticleDraft(toArticleDraft(), shouldSync);
+      if (shouldSync) articleForm.localOnly = undefined;
       return true;
     } catch {
       return false;
@@ -2495,7 +2506,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
   }
 
   function articleDraftsForMe(): ArticleDraft[] {
-    if (!me()) return [];
+    if (get(draftOwner) !== mountOwner) return [];
     return [...get(articleDraftsStore)].sort((a, b) => b.updatedAt - a.updatedAt);
   }
 
@@ -2956,7 +2967,11 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
     if (recipe) Object.assign(recipeForm, recipe);
     // One-time migration from prototype ARTICLE_DRAFT_KEY into articleDraftStore.
     const legacyArticle = readLocal<{ title?: string; cover?: string; summary?: string; topics?: string[]; body?: string; at?: number }>(ARTICLE_DRAFT_KEY);
-    if (legacyArticle && (legacyArticle.title || legacyArticle.cover || legacyArticle.body || legacyArticle.summary)) {
+    if (
+      get(draftOwner) === mountOwner &&
+      legacyArticle &&
+      (legacyArticle.title || legacyArticle.cover || legacyArticle.body || legacyArticle.summary)
+    ) {
       const migrated = createEmptyArticleDraft();
       migrated.title = legacyArticle.title || '';
       migrated.coverImage = legacyArticle.cover || '';
@@ -4212,12 +4227,17 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
   }
 
   async function publishArticleNow() {
+    if (destroyed || posting) return;
+    if (uploadsInFlight > 0) {
+      errEl.textContent = 'Wait for your upload to finish before publishing.';
+      return;
+    }
     const problem = postValidation();
     if (problem) {
       errEl.textContent = problem;
       return;
     }
-    const pubkey = me();
+    const pubkey = mountOwner || me();
     const ndkInstance = get(ndk);
     if (live && !dryRunRequested() && (!ndkInstance || !ndkInstance.signer || !pubkey)) {
       errEl.textContent = 'Please sign in to publish.';
@@ -4231,7 +4251,9 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
 
     const opId = addPendingOp('Publishing article\u2026');
     try {
-      const markdownContent = await addRelayHintsToMentions(articleForm.body.trim());
+      const cleanBody = stripArticleUploadingPlaceholders(articleForm.body).trim();
+      const markdownContent = await addRelayHintsToMentions(cleanBody);
+      if (destroyed) return;
       if (!markdownContent.trim()) {
         errEl.textContent = 'Article content cannot be empty.';
         return;
@@ -4258,6 +4280,12 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
         return;
       }
 
+      const { getAuthManager } = await import('$lib/authManager');
+      const authManager = getAuthManager();
+      if (authManager) await authManager.ensureNip46SignerReady();
+      await assertMountOwnerForSign();
+      if (destroyed) return;
+
       const event = new NDKEvent(ndkInstance!);
       event.kind = 30023;
       event.content = markdownContent;
@@ -4272,6 +4300,11 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
       } catch {
         // Non-fatal: continue with article + default relays
       }
+
+      await assertMountOwnerForSign();
+      if (destroyed) return;
+      await event.sign();
+      if (destroyed) return;
 
       const publishRelaySet = NDKRelaySet.fromRelayUrls([...articleRelayUrls], ndkInstance!, true);
       const publishPromise = event.publish(publishRelaySet);
@@ -4288,7 +4321,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
       });
 
       const publishedDraftId = articleForm.id;
-      if (publishedDraftId) {
+      if (publishedDraftId && mountOwner && get(draftOwner) === mountOwner) {
         void deleteArticleDraft(publishedDraftId);
       }
       const fresh = createNewArticleDraft();
@@ -4296,25 +4329,33 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
       tabDirty = false;
       closedByPost = true;
       showToast('success', 'Article published!');
-      if (opts.onClose) {
-        opts.onClose();
-      } else {
-        setPane('reads');
+      if (!destroyed) {
+        if (opts.onClose) {
+          opts.onClose();
+        } else {
+          setPane('reads');
+        }
       }
       void goto(`/reads/${naddr}`);
     } catch (e) {
-      errEl.textContent =
-        e instanceof Error
-          ? e.message
-          : typeof e === 'string'
-            ? e
-            : 'Failed to publish article. Please check your connection and try again.';
+      if (!destroyed) {
+        const msg =
+          e instanceof Error
+            ? e.message
+            : typeof e === 'string'
+              ? e
+              : 'Failed to publish article. Please check your connection and try again.';
+        errEl.textContent = msg;
+        if (/Account changed/i.test(msg)) showToast('error', msg);
+      }
     } finally {
       removePendingOp(opId);
       posting = false;
-      postLabel.textContent = postLabelText();
-      refreshPostState();
-      paintDraftsCount();
+      if (!destroyed) {
+        postLabel.textContent = postLabelText();
+        refreshPostState();
+        paintDraftsCount();
+      }
     }
   }
 
@@ -6802,8 +6843,8 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
     let bodyUploads = 0;
 
     async function uploadInlineImage(file: File) {
-      if (!file.type.startsWith('image/')) return;
-      const pubkey = me();
+      if (destroyed || !file.type.startsWith('image/')) return;
+      const pubkey = mountOwner || me();
       if (!pubkey) {
         showToast('error', 'Sign in to upload images.');
         return;
@@ -6832,12 +6873,14 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
       try {
         const info: Record<string, unknown> = {};
         const url = await composer.uploadMedia(file, pubkey, { info });
+        if (destroyed) return;
         body.value = body.value.replace(token, `![](${url})`);
         articleForm.body = body.value;
         paintCount();
         paintNeed();
         draftSaveSoon();
       } catch (e) {
+        if (destroyed) return;
         body.value = body.value.replace(block, lead && trail ? '\n' : '').replace(token, '');
         articleForm.body = body.value;
         errEl.replaceChildren(...SidecarCore.uploadErrorParts(e));
@@ -6847,8 +6890,10 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
       } finally {
         bodyUploads = Math.max(0, bodyUploads - 1);
         uploadsInFlight = Math.max(0, uploadsInFlight - 1);
-        if (!bodyUploads) imgToolBtn.classList.remove('is-uploading');
-        refreshPostState();
+        if (!destroyed) {
+          if (!bodyUploads) imgToolBtn.classList.remove('is-uploading');
+          refreshPostState();
+        }
       }
     }
 
@@ -6859,10 +6904,16 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
       for (const f of files) void uploadInlineImage(f);
     });
     body.addEventListener('paste', (e) => {
-      const files = Array.from(e.clipboardData?.files || []).filter((f) => f.type.startsWith('image/'));
+      const allFiles = Array.from(e.clipboardData?.files || []);
+      const files = allFiles.filter((f) => f.type.startsWith('image/'));
       if (files.length) {
         e.preventDefault();
         for (const f of files) void uploadInlineImage(f);
+        return;
+      }
+      if (allFiles.some((f) => f.type.startsWith('video/'))) {
+        e.preventDefault();
+        showToast('info', 'Inline video uploads aren\u2019t supported in articles yet. Paste a YouTube link to embed video.');
         return;
       }
       const html = e.clipboardData?.getData('text/html') || '';
@@ -6878,8 +6929,15 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
       if (e.dataTransfer?.types?.includes('Files')) e.preventDefault();
     });
     body.addEventListener('drop', (e) => {
-      const files = Array.from(e.dataTransfer?.files || []).filter((f) => f.type.startsWith('image/'));
-      if (!files.length) return;
+      const allFiles = Array.from(e.dataTransfer?.files || []);
+      const files = allFiles.filter((f) => f.type.startsWith('image/'));
+      if (!files.length) {
+        if (allFiles.some((f) => f.type.startsWith('video/'))) {
+          e.preventDefault();
+          showToast('info', 'Inline video uploads aren\u2019t supported in articles yet. Paste a YouTube link to embed video.');
+        }
+        return;
+      }
       e.preventDefault();
       for (const f of files) void uploadInlineImage(f);
     });
@@ -7506,6 +7564,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
       articleDraftInit = false;
       return;
     }
+    if (destroyed || get(draftOwner) !== mountOwner) return;
     if (!id || id === articleForm.id) return;
     const found = get(articleDraftsStore).find((d) => d.id === id) || get(articleCurrentDraft);
     if (!found || found.id !== id) return;
@@ -7544,7 +7603,9 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
       if (!closedByPost && !rescheduling) {
         const currentDirty = tabDirty || draftTimer !== null;
         const hadUnsavedEdits = currentDirty || parkedDirtyHasContent;
-        const ok = currentDirty ? saveNow(currentTab === 'reads' && me() === mountOwner) : true;
+        const ok = currentDirty
+          ? saveNow(currentTab === 'reads' && Boolean(mountOwner) && me() === mountOwner)
+          : true;
         if (hadUnsavedEdits && (currentTabHasContent() || parkedDirtyHasContent)) {
           if (ok && !parkedSaveFailed) showToast('success', 'Draft saved');
           else showToast('error', 'Could not save the draft');

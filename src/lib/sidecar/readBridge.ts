@@ -61,6 +61,24 @@ export function htmlToArticleMarkdown(html: string): string {
   return getTurndown().turndown(html);
 }
 
+const UPLOADING_PLACEHOLDER_RE = /(\n*)!\[Uploading [^\]]*\]\(\)(\n*)/g;
+
+/**
+ * Strip transient inline upload placeholder tokens (`![Uploading …]()`) that
+ * were inserted into the article body while an image upload was still in flight.
+ */
+export function stripArticleUploadingPlaceholders(markdown: string): string {
+  if (!markdown || !markdown.includes('![Uploading ')) return markdown;
+  return markdown.replace(
+    UPLOADING_PLACEHOLDER_RE,
+    (full, before: string, after: string, offset: number, source: string) => {
+      if (offset === 0 || offset + full.length === source.length) return '';
+      if (before && after) return before.length >= 2 || after.length >= 2 ? '\n\n' : '\n';
+      return before || after;
+    }
+  );
+}
+
 /**
  * One-time migration helper: converts legacy Tiptap HTML drafts into Markdown
  * while leaving native Markdown drafts untouched.
