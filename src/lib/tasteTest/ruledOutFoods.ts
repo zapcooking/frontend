@@ -105,5 +105,13 @@ export const RULED_OUT: readonly string[] = [
   'my son has egg issues',
   'are eggs good for kids',
   'can my family have shrimp',
-  'can kids eat peanuts'
+  'can kids eat peanuts',
+  'what can I use for eggs',
+  'how can I cook around eggs',
+  'can my kids do shrimp',
+  'something like chicken',
+  'I need a substitute for eggs',
+  'an egg replacer',
+  'a replacement for milk',
+  'an alternative to butter'
 ];

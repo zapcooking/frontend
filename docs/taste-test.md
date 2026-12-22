@@ -51,6 +51,6 @@ account whose membership couldn't be checked gets no offer.
 
 - Auditor's pass, and Seth's yes to the wording (`src/lib/tasteTest/copy.ts`) and to opening it.
 - ZC-SEC-009 closed, the OpenAI spending limit set, and the free-message limits on.
-- 20 full recipes asked for on the preview site with a free account, none cut off. Previews use
-  production's chat model (`AI_CHEFFY_CHAT_MODEL`); confirm it in the logs first.
+- Done 2026-12-21: 20 full recipes asked for on the preview site with free accounts, none cut off
+  (longest 1,147 tokens, on production's chat model). Again if that model or its prompt changes.
 - A real `cut_off=length` line seen in the logs.

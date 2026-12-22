@@ -103,6 +103,9 @@ describe('foods the cook named', () => {
       ['use up leftover chicken', ['chicken']],
       ['Quick salmon in less than 30 minutes, please!', ['salmon']],
       ['not sure what to cook, I’ve got eggs', ['eggs']],
+      ['use up chicken for dinner', ['chicken']],
+      ['what can I do with chicken', ['chicken']],
+      ['chicken in around 30 minutes', ['chicken']],
       ['slow cooker beef stew for 6 people', ['beef']]
     ];
     for (const [text, want] of plain) expect(names(text), text).toEqual(want);
@@ -116,6 +119,12 @@ describe('foods the cook named', () => {
     expect(names('a dinner with lentils')).toEqual([]);
   });
 
+  it('a word learned from a recipe can’t make a message about a replacement match', () => {
+    const lines = ['1 cup egg substitute', '1 egg replacer', '1 milk alternative', '2 eggs'];
+    const extra = foodsInRecipes(ingredientKeys(recipe('x', lines).content));
+    expect(extra).toContain('substitute');
+    for (const text of RULED_OUT) expect(names(text, extra), text).toEqual([]);
+  });
   it('matches the food itself, not something made from it', () => {
     const has = (line: string, text: string) =>
       matchingFoods(ingredientKeys(recipe('x', [line]).content), namedFoods(text));
@@ -280,6 +289,24 @@ Bright.
         { name: 'Salt and pepper to taste', quantity: '' }
       ]
     });
+  });
+});
+
+describe('headings among the ingredients, as Cheffy really writes them', () => {
+  const names = (lines: string) =>
+    cheffyRecipeItems(`# X\n\n## Ingredients\n${lines}\n\n## Directions\n1. Cook.`).items.map(
+      (i) => i.name
+    );
+  it('leaves out a bold line on its own', () => {
+    expect(
+      names(
+        '- **For the pasta**\n  - 4 eggs\n  - ½ tsp salt\n\n**Sauce**\n- 1 tbsp **sugar**\n- Salt'
+      )
+    ).toEqual(['eggs', 'salt', 'sugar', 'Salt']);
+  });
+  it('keeps ingredients that are all bold, and bold ones with an amount', () => {
+    expect(names('- **Salt**\n- **Pepper**\n- 2 eggs')).toEqual(['Salt', 'Pepper', 'eggs']);
+    expect(names('- **2 eggs**\n- 1 cup rice\n- 1 lime')).toEqual(['eggs', 'rice', 'lime']);
   });
 });
 

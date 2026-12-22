@@ -152,8 +152,10 @@ const RULES_OUT = new RegExp(
     '\\b(?:do|does|did|ca|wo|is|are|should|would|could|have|has)nt\\b|\\bfree\\b',
     // Allergies and reactions, also misspelled.
     'al+[eu]rg|al+ergi|intoleran|sensitiv|c(?:o)?eliac|anaph|epi-?pen|histamine|\\breact',
-    '\\b(?:can|could|will|would) (?:\\w+ ){1,3}(?:have|eat)\\b|\\b(?:hives?|rash|rashes|itch\\w*|swell\\w*|swollen|sick|ill|vomit\\w*|nause\\w*|bloat\\w*|cramps?|migraines?|hurts?|hospital|doctor|fodmap|ibs)\\b',
+    '\\b(?:can|could|will|would) (?:\\w+ ){1,3}(?:have|eat|do(?! with))\\b|\\b(?:hives?|rash|rashes|itch\\w*|swell\\w*|swollen|sick|ill|vomit\\w*|nause\\w*|bloat\\w*|cramps?|migraines?|hurts?|hospital|doctor|fodmap|ibs)\\b',
     '\\b(?:trouble|problems?|issues?) with\\b|\\bdisagrees?\\b|\\bupsets?\\b',
+    // Asking for something in its place.
+    'substitut|replac|alternativ|\\bswap|\\buse for\\b|\\b(?:cook|work|mak)\\w* around\\b|\\b(?:some|any)thing like\\b',
     // Avoiding, disliking, leaving out.
     '\\bavoid|\\b(?:stay\\w*|keep\\w*|steer\\w*|kept) (?:away|clear|off)\\b|\\boff[- ]limits\\b',
     '\\b(?:hates?|hated|dislikes?|despises?|loathes?|refuses?|skip\\w*|omit\\w*|exclud\\w*|except|minus|instead|besides|lacks?|lacking)\\b',
