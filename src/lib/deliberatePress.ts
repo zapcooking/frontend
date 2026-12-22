@@ -2,7 +2,8 @@
  * For a "yes" button that appears on its own, where the person may still be
  * tapping what was there before. A press counts only when it starts after the
  * button has been still for a moment; an earlier one starts the wait again.
- * Holding a key down doesn't count either.
+ * A finger that was already down elsewhere, and a key held down, don't count
+ * either.
  *
  * Svelte action: `<button use:deliberatePress={onYes}>`, in place of `on:click`.
  */
@@ -12,6 +13,8 @@ export function deliberatePress(node: HTMLElement, onPress: () => void) {
   let ready = false;
   /** Whether the press now under way started when it could count. */
   let counts = true;
+  /** Whether a finger or mouse went down on this button since the last click. */
+  let pointerDown = false;
   let timer: ReturnType<typeof setTimeout>;
 
   // aria-disabled, not disabled: a disabled button doesn't reliably report
@@ -27,6 +30,7 @@ export function deliberatePress(node: HTMLElement, onPress: () => void) {
   }
 
   function onPointerDown() {
+    pointerDown = true;
     counts = ready;
     if (!ready) wait();
   }
@@ -37,9 +41,13 @@ export function deliberatePress(node: HTMLElement, onPress: () => void) {
     if (!ready) wait();
   }
 
-  function onClick() {
-    const yes = ready && counts;
+  function onClick(event: MouseEvent) {
+    // A finger that went down before this button was here can still end in a
+    // click on it. Clicks from a keyboard or screen reader have no pointer.
+    const byPointer = event.detail > 0 || !!(event as PointerEvent).pointerType;
+    const yes = ready && counts && (pointerDown || !byPointer);
     counts = true;
+    pointerDown = false;
     if (yes) onPress();
     else if (!ready) wait();
   }

@@ -16,7 +16,7 @@ const send = (type: string, extra: object = {}) =>
   button.dispatchEvent(Object.assign(new Event(type), extra));
 const tap = () => {
   send('pointerdown');
-  send('click');
+  send('click', { detail: 1 });
 };
 const later = (ms: number) => vi.advanceTimersByTime(ms);
 
@@ -61,9 +61,19 @@ describe('deliberatePress', () => {
   it('ignores a press that began during the wait and ended after it', () => {
     send('pointerdown');
     later(PRESS_WAIT_MS * 3);
-    send('click');
+    send('click', { detail: 1 });
     expect(onYes).not.toHaveBeenCalled();
     tap();
+    expect(onYes).toHaveBeenCalledTimes(1);
+  });
+
+  it('ignores a click whose press began somewhere else, however late it ends', () => {
+    later(PRESS_WAIT_MS * 3);
+    send('click', { detail: 1 });
+    send('click', { detail: 0, pointerType: 'touch' });
+    expect(onYes).not.toHaveBeenCalled();
+    tap();
+    send('click', { detail: 1 });
     expect(onYes).toHaveBeenCalledTimes(1);
   });
 
@@ -79,7 +89,7 @@ describe('deliberatePress', () => {
 
   it('counts a click with no press before it, as screen readers send', () => {
     later(PRESS_WAIT_MS);
-    send('click');
+    send('click', { detail: 0, pointerType: '' });
     expect(onYes).toHaveBeenCalledTimes(1);
   });
 
