@@ -943,7 +943,7 @@ export async function fetchRemoteDraftSet(): Promise<RemoteDraftSet> {
  */
 export async function findRemoteDrafts(
   pubkey: string
-): Promise<Pick<RemoteDraft, 'id' | 'draftType' | 'createdAt'>[]> {
+): Promise<Pick<RemoteDraft, 'id' | 'draftType' | 'createdAt' | 'expiresAt'>[]> {
   try {
     await ndkReady;
     const ndkInstance = getNdkInstance();
@@ -960,7 +960,8 @@ export async function findRemoteDrafts(
       .map((event) => ({
         id: tag(event, 'd') ?? '',
         draftType: tag(event, 'draft-type') === 'article' ? 'article' : 'recipe',
-        createdAt: (event.created_at ?? 0) * 1000
+        createdAt: (event.created_at ?? 0) * 1000,
+        expiresAt: Number(tag(event, 'expiration')) * 1000 || null
       }));
   } catch (e) {
     console.error('[NIP-37] Failed to look for drafts:', e);

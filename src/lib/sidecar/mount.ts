@@ -48,6 +48,8 @@ import {
   getWordCount
 } from '$lib/articleEditor';
 import {
+  articlesChecked,
+  checkUploadedArticles,
   createNewDraft as createNewArticleDraft,
   currentDraft as articleCurrentDraft,
   currentDraftId as articleCurrentDraftId,
@@ -1033,6 +1035,14 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
     .mono-drafts-status { margin: 0; font-size: 12px; color: var(--muted); min-height: 0; }
     .mono-drafts-status:empty { display: none; }
     .mono-drafts-empty { margin: 4px 0; font-size: 13px; color: var(--muted); }
+    .mono-drafts-filters { display: flex; flex-wrap: wrap; gap: 6px; }
+    .mono-drafts-filter { display: inline-flex; align-items: center; gap: 6px; min-height: 32px; padding: 0 12px;
+      border-radius: 999px; border: 1px solid var(--border); background: none; color: var(--text-2);
+      font: inherit; font-size: 12.5px; font-weight: 500; cursor: pointer; }
+    .mono-drafts-filter:hover { border-color: var(--gold-soft); color: var(--text); }
+    .mono-drafts-filter[aria-pressed="true"] { border-color: var(--orange); color: var(--text);
+      background: color-mix(in srgb, var(--orange) 14%, transparent); }
+    .mono-drafts-filter-count { font-variant-numeric: tabular-nums; color: var(--muted); }
     .mono-drafts-list { display: flex; flex-direction: column; gap: 8px; }
     .mono-drafts-heading { margin: 6px 0 2px; font-size: 12px; font-weight: 600; color: var(--muted); }
     .mono-drafts-heading:first-child { margin-top: 0; }
@@ -3127,7 +3137,57 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
       closeDraftsPane();
       return;
     }
+    draftsFilter = 'all'; // a filter left on would look like drafts gone missing
     paintDraftsPane();
+    // Which Reads are on relays is only asked, here: nothing is sent.
+    const [known, checked] = [get(uploadedArticles), get(articlesChecked)];
+    void checkUploadedArticles()
+      .then(() => {
+        if (destroyed || !page.querySelector('.compose-drafts-pane')) return;
+        if (get(uploadedArticles) !== known || get(articlesChecked) !== checked) paintDraftsPane();
+      })
+      .catch(() => {});
+  }
+
+  /** The kinds of draft the list can be narrowed to, as on /drafts. */
+  type DraftsFilter = 'all' | 'notes' | 'recipes' | 'reads' | 'replies';
+  let draftsFilter: DraftsFilter = 'all';
+
+  /** One button per kind there are drafts of. None when there is only one kind. */
+  function draftsFilterRow(counts: Record<Exclude<DraftsFilter, 'all'>, number>): HTMLElement | null {
+    const kinds = (
+      [['notes', 'Notes'], ['recipes', 'Recipes'], ['reads', 'Reads'], ['replies', 'Replies']] as const
+    ).filter(([kind]) => counts[kind] > 0);
+    if (draftsFilter !== 'all' && !counts[draftsFilter]) draftsFilter = 'all';
+    if (kinds.length < 2) {
+      draftsFilter = 'all';
+      return null;
+    }
+    const filters = document.createElement('div');
+    filters.className = 'mono-drafts-filters';
+    filters.setAttribute('role', 'group');
+    filters.setAttribute('aria-label', 'Filter drafts by type');
+    const total = kinds.reduce((sum, [kind]) => sum + counts[kind], 0);
+    for (const [kind, name, count] of [
+      ['all', 'All', total] as const,
+      ...kinds.map(([kind, name]) => [kind, name, counts[kind]] as const)
+    ]) {
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.className = 'mono-drafts-filter';
+      button.dataset.filter = kind;
+      button.setAttribute('aria-pressed', String(draftsFilter === kind));
+      const number = document.createElement('span');
+      number.className = 'mono-drafts-filter-count';
+      number.textContent = String(count);
+      button.append(document.createTextNode(`${name} `), number);
+      button.addEventListener('click', () => {
+        draftsFilter = kind;
+        paintDraftsPane();
+      });
+      filters.append(button);
+    }
+    return filters;
   }
 
   // The row asking "Delete this draft?", by key, and until when. Kept out
@@ -3143,6 +3203,8 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
       kindsEl.after(pane);
     }
     page.querySelector('.compose-sheet')?.classList.add('mono-drafts-open');
+    const focused = (document.activeElement as HTMLElement | null)?.closest<HTMLElement>('.mono-drafts-filter');
+    const focusedFilter = focused && pane.contains(focused) ? focused.dataset.filter : undefined;
     pane.replaceChildren();
 
     const head = document.createElement('div');
@@ -3199,16 +3261,30 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
     syncStatus.setAttribute('role', 'status');
     pane.append(head, syncStatus);
 
-    const notes = listDrafts(loadDrafts(mountOwner));
-    const recipes = recipeDraftsForMe();
-    const replies = replyDraftsForMe();
-    const articles = articleDraftsForMe();
+    let notes = listDrafts(loadDrafts(mountOwner));
+    let recipes = recipeDraftsForMe();
+    let replies = replyDraftsForMe();
+    let articles = articleDraftsForMe();
     if (!notes.length && !recipes.length && !replies.length && !articles.length) {
       const empty = document.createElement('p');
       empty.className = 'mono-drafts-empty';
       empty.textContent = 'No saved drafts yet. What you write is saved as you go.';
       pane.append(empty, backButton());
       return;
+    }
+
+    const filters = draftsFilterRow({
+      notes: notes.length,
+      recipes: recipes.length,
+      reads: articles.length,
+      replies: replies.length
+    });
+    if (filters) pane.append(filters);
+    if (draftsFilter !== 'all') {
+      if (draftsFilter !== 'notes') notes = [];
+      if (draftsFilter !== 'recipes') recipes = [];
+      if (draftsFilter !== 'reads') articles = [];
+      if (draftsFilter !== 'replies') replies = [];
     }
 
     const list = document.createElement('div');
@@ -3220,7 +3296,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
       list.appendChild(h);
     };
     const row = (
-      label: string, snippet: string, at: number, state: 'synced' | 'stale' | 'pending' | 'device',
+      label: string, snippet: string, at: number, state: 'synced' | 'stale' | 'pending' | 'device' | 'unknown',
       key: string, onOpen: () => void, onDelete: () => void, current: boolean, onRelays = false
     ) => {
       const item = document.createElement('div');
@@ -3251,7 +3327,9 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
             ? 'Changed since you saved it to your relays'
             : state === 'pending'
               ? 'Goes to your relays when the composer closes'
-              : 'In this browser only';
+              : state === 'unknown'
+                ? 'In this browser; not found on your relays yet'
+                : 'In this browser only';
       cloud.setAttribute('aria-label', cloud.title);
       meta.append(document.createTextNode(relTime(at)), cloud);
       top.append(kind, meta);
@@ -3388,11 +3466,11 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
       );
     };
 
-    const articleState = (a: ArticleDraft): 'synced' | 'stale' | 'pending' | 'device' => {
+    const articleState = (a: ArticleDraft): 'synced' | 'stale' | 'device' | 'unknown' => {
       if (!signedIn) return 'device';
       const sent = get(uploadedArticles).get(a.id);
       if (sent !== undefined) return a.updatedAt > sent ? 'stale' : 'synced';
-      return a.localOnly ? 'device' : 'pending';
+      return a.localOnly || get(articlesChecked) ? 'device' : 'unknown';
     };
     const articleOnRelays = (a: ArticleDraft) => ['synced', 'stale'].includes(articleState(a));
 
@@ -3491,6 +3569,9 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
       for (const a of relayArticles) addArticleRow(a);
     }
     pane.append(list, backButton());
+    if (focusedFilter) {
+      pane.querySelector<HTMLElement>(`.mono-drafts-filter[data-filter="${focusedFilter}"]`)?.focus();
+    }
   }
 
   function backButton() {

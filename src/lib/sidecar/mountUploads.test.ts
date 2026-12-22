@@ -15,6 +15,8 @@ const h = vi.hoisted(() => ({
   /** The relay copy's deletion, held until the test lets it finish. */
   blank: Promise.resolve(1) as Promise<number>,
   syncs: false,
+  /** What relays say they have. */
+  found: [] as Array<{ id: string; draftType: string; createdAt: number; expiresAt: number | null }>,
   /** What publishing a recipe comes to. */
   sent: { success: true } as Record<string, unknown>,
   gaveUp: (_address: string) => {}
@@ -38,6 +40,7 @@ vi.mock('$lib/nip37DraftService', () => ({
   publishDraft: async () => true,
   publishArticleDraftDebounced: vi.fn(),
   publishArticleDraft: async () => true,
+  findRemoteDrafts: async () => h.found,
   deleteDraftRemote: () => h.blank,
   isDraftSyncAvailable: () => h.syncs,
   cancelPendingPublish: vi.fn()
@@ -486,5 +489,82 @@ describe('the composer', () => {
     boxes.forEach((box) => box.click());
     expect(boxes.map((box) => box.checked)).toEqual([false, true]);
     handle.destroy();
+  });
+});
+
+describe('the saved drafts list', () => {
+  beforeEach(() => {
+    localStorage.clear();
+    h.found = [];
+    userPublickey.set('');
+    userPublickey.set(h.pubkey);
+    container = document.createElement('div');
+    document.body.replaceChildren(container);
+  });
+  afterEach(() => {
+    h.syncs = false;
+    h.found = [];
+    currentDraftId.set(null);
+  });
+
+  const toggle = () => container.querySelector<HTMLButtonElement>('.mono-drafts')!.click();
+  const chips = () =>
+    [...container.querySelectorAll<HTMLElement>('.mono-drafts-filter')].map((b) => b.textContent);
+  const chip = (kind: string) =>
+    container.querySelector<HTMLButtonElement>(`.mono-drafts-filter[data-filter="${kind}"]`)!;
+  const rows = () =>
+    [...container.querySelectorAll('.mono-draft-snip')].map((row) => row.textContent);
+  const cloudOf = (title: string) =>
+    [...container.querySelectorAll('.mono-draft')]
+      .find((row) => row.textContent!.includes(title))!
+      .querySelector<HTMLElement>('.mono-draft-cloud')!.title;
+
+  it('narrows to one kind, keeps the keyboard there, and opens on all of them again', async () => {
+    twoArticles();
+    saveRecipe(recipe('Soup'));
+    await mount({ tab: 'notes' });
+    toggle();
+    expect(chips()).toEqual(['All 3', 'Recipes 1', 'Reads 2']);
+    expect(rows()).toHaveLength(3);
+    chip('reads').focus();
+    chip('reads').click();
+    expect(rows().sort()).toEqual(['A', 'B']);
+    expect(chip('reads').getAttribute('aria-pressed')).toBe('true');
+    expect(document.activeElement).toBe(chip('reads'));
+    toggle();
+    toggle();
+    expect(rows()).toHaveLength(3);
+  });
+
+  it('shows no filters for a single kind, and goes back to all when a kind runs out', async () => {
+    twoArticles();
+    const { draftId } = saveRecipe(recipe('Soup'));
+    await mount({ tab: 'notes' });
+    toggle();
+    chip('recipes').click();
+    expect(rows()).toEqual(['Soup']);
+    expect(draftId).toBeTruthy();
+    const trash = () => container.querySelector<HTMLButtonElement>('.mono-draft-del')!;
+    trash().click();
+    trash().click();
+    expect(chips()).toEqual([]);
+    expect(rows().sort()).toEqual(['A', 'B']);
+  });
+
+  it('asks relays which Reads they have, and says so', async () => {
+    const now = Date.now();
+    for (const [id, title] of [['there', 'There'], ['gone', 'Gone']]) {
+      saveArticle({ ...createEmptyDraft(), id, title, content: title }, false);
+    }
+    h.syncs = true;
+    await mount({ tab: 'notes' });
+    toggle();
+    expect(cloudOf('Gone')).toBe('In this browser; not found on your relays yet');
+    toggle();
+    h.found = [{ id: 'there', draftType: 'article', createdAt: now + 1000, expiresAt: null }];
+    toggle();
+    await settle();
+    expect(cloudOf('There')).toBe('On your relays');
+    expect(cloudOf('Gone')).toBe('In this browser only');
   });
 });

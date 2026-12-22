@@ -18,6 +18,7 @@ import {
 	deleteDraftRemote,
 	isDraftSyncAvailable,
 	fetchRemoteDraftSet,
+	findRemoteDrafts,
 	type RemoteDraft
 } from '$lib/nip37DraftService';
 import { hasArticleDraftContent } from '$lib/draftContent';
@@ -33,6 +34,12 @@ let onRelays: ReadonlyMap<string, number> = new Map();
 
 // The drafts known to be on relays, and which save of each (its `updatedAt`).
 export const uploadedArticles = writable<ReadonlyMap<string, number>>(new Map());
+
+// Whether relays have said which drafts they have, since this account signed in.
+export const articlesChecked = writable<boolean>(false);
+
+// How long relays keep an uploaded draft (DEFAULT_EXPIRATION_DAYS in nip37DraftService).
+const RELAYS_KEEP_MS = 90 * 24 * 60 * 60 * 1000;
 
 // Store for the currently active draft ID
 export const currentDraftId = writable<string | null>(null);
@@ -264,6 +271,31 @@ export function getDraftCount(): number {
 }
 
 /**
+ * Ask relays which of these drafts they have. Nothing is uploaded, and no draft
+ * is decrypted or changed.
+ */
+export async function checkUploadedArticles(): Promise<void> {
+	if (!browser || !isDraftSyncAvailable()) return;
+	const owner = get(draftOwner);
+	const found = await findRemoteDrafts(owner);
+	// None at all may be a read that failed.
+	if (get(draftOwner) !== owner || !found.length) return;
+	const here = new Map(get(drafts).map((d) => [d.id, d.updatedAt]));
+	uploadedArticles.update((known) => {
+		const next = new Map(known);
+		for (const { id, draftType, createdAt, expiresAt } of found) {
+			const saved = here.get(id);
+			if (draftType !== 'article' || saved === undefined || known.has(id)) continue;
+			if (expiresAt && expiresAt <= Date.now()) continue;
+			// A relay's copy is dated in whole seconds, when it was sent: after the save it holds.
+			next.set(id, Math.floor(saved / 1000) * 1000 <= createdAt ? saved : createdAt);
+		}
+		return next;
+	});
+	articlesChecked.set(true);
+}
+
+/**
  * Sync drafts from remote relays
  * Merges remote drafts with local ones, keeping the newest version
  */
@@ -285,6 +317,7 @@ export async function syncDraftsFromRemote(): Promise<void> {
 			remoteDrafts.filter((rd) => rd.draftType === 'article').map((rd) => [rd.id, rd.createdAt])
 		);
 		
+		if (fetched.length || foreignIds.length) articlesChecked.set(true);
 		// A relay's copy is dated in whole seconds: the same save, if it is that second.
 		const seconds = (ms: number) => Math.floor(ms / 1000);
 		// None at all may be a fetch that failed: what is known stays.
@@ -350,6 +383,8 @@ export async function syncDraftsFromRemote(): Promise<void> {
 		for (const draft of merged) {
 			if (draft.localOnly || notOurs.has(draft.id) || recipeIds.has(draft.id)) continue;
 			const remote = remoteDrafts.find(rd => rd.draftType === 'article' && rd.id === draft.id);
+			// Relays let go of it at its age: it goes there again once it's edited or saved.
+			if (!remote && draft.updatedAt < Date.now() - RELAYS_KEEP_MS) continue;
 			if (!remote || draft.updatedAt > remote.createdAt) {
 				publishArticleDraftDebounced(draft, owner);
 			}
@@ -364,6 +399,7 @@ export async function syncDraftsFromRemote(): Promise<void> {
 onDraftOwnerChange((from) => {
 	onRelays = new Map();
 	uploadedArticles.set(new Map());
+	articlesChecked.set(false);
 	if (from) {
 		longformEditorOpen.set(false);
 		currentDraftId.set(null);

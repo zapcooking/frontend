@@ -27,7 +27,7 @@ const nip37 = vi.hoisted(() => ({
   publishArticleDraft: vi.fn(async () => true),
   deleteDraftRemote: vi.fn(async (): Promise<number | false> => Date.now()),
   cancelPendingPublish: vi.fn(),
-  findRemoteDrafts: vi.fn(async () => []),
+  findRemoteDrafts: vi.fn(async (): Promise<any[]> => []),
   isDraftSyncAvailable: vi.fn(() => true)
 }));
 vi.mock('$lib/nip37DraftService', () => nip37);
@@ -211,6 +211,33 @@ describe('articleDraftStore', () => {
     });
   });
 
+  describe('checkUploadedArticles', () => {
+    it('learns which drafts relays have, and sends nothing', async () => {
+      store.uploadedArticles.set(new Map());
+      store.articlesChecked.set(false);
+      store.drafts.set([
+        makeArticle('same', { title: 'a', updatedAt: 5500 }),
+        makeArticle('edited', { title: 'b', updatedAt: 9000 }),
+        makeArticle('expired', { title: 'c', updatedAt: 5000 }),
+        makeArticle('missing', { title: 'd', updatedAt: 5000 })
+      ]);
+      await store.checkUploadedArticles();
+      expect(get(store.articlesChecked)).toBe(false); // nothing came back: not an answer
+
+      const copy = (id: string, expiresAt: number | null = null, draftType = 'article') => ({
+        id, draftType, createdAt: 5000, expiresAt
+      });
+      nip37.findRemoteDrafts.mockResolvedValueOnce([
+        copy('same'), copy('edited'), copy('expired', 6000), copy('missing', null, 'recipe')
+      ]);
+      await store.checkUploadedArticles();
+      expect([...get(store.uploadedArticles)]).toEqual([['same', 5500], ['edited', 5000]]);
+      expect(get(store.articlesChecked)).toBe(true);
+      expect(nip37.publishArticleDraft).not.toHaveBeenCalled();
+      expect(nip37.publishArticleDraftDebounced).not.toHaveBeenCalled();
+    });
+  });
+
   describe('syncDraftsFromRemote', () => {
     const remoteOf = (draft: ArticleDraft, createdAt = Date.now()) => ({
       id: draft.id,
@@ -252,6 +279,26 @@ describe('articleDraftStore', () => {
 
       expect(nip37.publishArticleDraftDebounced).not.toHaveBeenCalled();
       expect(get(store.drafts)).toHaveLength(1);
+    });
+
+    it('leaves a draft relays have let go of where it is, until it is saved again', async () => {
+      const day = 24 * 60 * 60 * 1000;
+      const old = makeArticle('old', { title: 'Old', updatedAt: Date.now() - 100 * day });
+      const recent = makeArticle('recent', { title: 'Recent', updatedAt: Date.now() - 10 * day });
+      const there = makeArticle('there', { title: 'There', updatedAt: 1000 });
+      store.drafts.set([old, recent]);
+      nip37.fetchRemoteDrafts.mockResolvedValue([
+        { id: 'there', eventId: 'e', draft: there, draftType: 'article', createdAt: 1000, expiresAt: null }
+      ]);
+      await store.syncDraftsFromRemote();
+      const sent = nip37.publishArticleDraftDebounced.mock.calls.map((call: any[]) => call[0].id);
+      expect(sent).toEqual(['recent']);
+      expect(get(store.drafts).map((d) => d.id)).toContain('old');
+
+      nip37.publishArticleDraftDebounced.mockReset();
+      store.saveDraft({ ...old, title: 'Old, edited' }, false);
+      await store.syncDraftsFromRemote();
+      expect(nip37.publishArticleDraftDebounced.mock.calls.map((call: any[]) => call[0].id)).toContain('old');
     });
 
     it('excludes foreignIds (notes/polls) from article merge and upload', async () => {
