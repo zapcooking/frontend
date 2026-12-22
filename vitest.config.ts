@@ -32,8 +32,7 @@ export default defineConfig({
 			// SvelteKit Vite plugin), so point server modules under test at
 			// a mutable stub. See src/test/envMock.ts.
 			{ find: '$env/dynamic/private', replacement: path.resolve('./src/test/envMock.ts') },
-			{ find: '$env/dynamic/public', replacement: path.resolve('./src/test/envPublicMock.ts') },
-			{ find: /^phosphor-svelte\/lib\/.+$/, replacement: path.resolve('./src/test/svelteIconStub.ts') }
+			{ find: '$env/dynamic/public', replacement: path.resolve('./src/test/envPublicMock.ts') }
 		]
 	},
 	test: {
