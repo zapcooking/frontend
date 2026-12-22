@@ -436,10 +436,12 @@ export function mergeRemote(
   all: DraftMap,
   blanks: BlankMap,
   items: { d: string; k: number; at: number; fields: DraftFields }[],
-  gone: GoneDraft[] = []
-): { all: DraftMap; blanks: BlankMap } {
+  gone: GoneDraft[] = [],
+  allocId: () => string = () => newDraftId(Date.now())
+): { all: DraftMap; blanks: BlankMap; forked: Record<string, string> } {
   const next = { ...all };
   const nextBlanks = { ...blanks };
+  const forked: Record<string, string> = {};
   for (const it of items) {
     const queued = nextBlanks[it.d];
     if (queued) {
@@ -449,14 +451,27 @@ export function mergeRemote(
     const local = next[it.d];
     const sum = contentSum(it.fields);
     if (local) {
-      if (needsPush(local) || hasStagedMedia(local.media)) continue; // local edits and staged pictures win until uploaded/pushed
       if (local.relay && local.relay.at >= it.at) continue;
+      if (needsPush(local) || hasStagedMedia(local.media)) {
+        if (contentSum(local) === sum && !hasStagedMedia(local.media)) {
+          next[it.d] = { ...local, relay: { d: it.d, k: it.k, at: it.at, sum } };
+          continue;
+        }
+        // Concurrent edit on another device: keep the newer remote copy under
+        // `it.d` and fork the unsynced local edit to a new draft id so the next
+        // push never overwrites the remote version.
+        let forkId = allocId();
+        while (next[forkId] || nextBlanks[forkId]) forkId = allocId();
+        next[forkId] = { ...local, id: forkId, relay: undefined };
+        forked[it.d] = forkId;
+      }
     }
     next[it.d] = {
       id: it.d,
       ...it.fields,
-      createdAt: local ? local.createdAt : it.at * 1000,
-      updatedAt: local && local.updatedAt > it.at * 1000 ? local.updatedAt : it.at * 1000,
+      createdAt: local && !forked[it.d] ? local.createdAt : it.at * 1000,
+      updatedAt:
+        local && !forked[it.d] && local.updatedAt > it.at * 1000 ? local.updatedAt : it.at * 1000,
       relay: { d: it.d, k: it.k, at: it.at, sum }
     };
   }
@@ -467,7 +482,7 @@ export function mergeRemote(
     if (local.relay.at >= g.at) continue; // saved again after the delete
     delete next[g.d];
   }
-  return { all: next, blanks: nextBlanks };
+  return { all: next, blanks: nextBlanks, forked };
 }
 
 // ── persistence ──────────────────────────────────────────────────
@@ -524,10 +539,21 @@ export function needsDecrypt(
   const queued = blanks[ev.d];
   if (queued && ev.at <= blankCutoff(queued)) return false;
   const local = all[ev.d];
-  if (local && (needsPush(local) || hasStagedMedia(local.media) || (local.relay && local.relay.at >= ev.at))) return false;
+  if (local && local.relay && local.relay.at >= ev.at) return false;
   const was = seen[ev.d];
   if (was && was.at >= ev.at && (!was.retryAt || nowMs < was.retryAt)) return false;
   return true;
+}
+
+/** True when a newer remote wrap for this draft failed to open (signer refused
+ *  or timed out). Local edits must wait until it is opened instead of
+ *  overwriting the unopened copy on relays. */
+export function hasUnopenedRemote(
+  d: Pick<ComposerDraft, 'id' | 'relay'>,
+  seen: SeenMap
+): boolean {
+  const s = seen[d.id];
+  return !!s && !!s.retryAt && s.at > (d.relay?.at ?? 0);
 }
 
 export function storeDrafts(all: DraftMap, blanks: BlankMap, who = scope): boolean {
@@ -541,28 +567,109 @@ export function storeDrafts(all: DraftMap, blanks: BlankMap, who = scope): boole
   }
 }
 
+export interface UploadedMediaPatch {
+  localId: string;
+  media: DraftMedia;
+}
+
+/**
+ * Patch finished upload URLs into an already-stored draft matched by `localId`
+ * without touching its text, poll, timestamps, or other edits — and without
+ * resurrecting a draft that was deleted while the upload was in flight.
+ */
+export function patchUploadedMediaInDraft(
+  all: DraftMap,
+  draftId: string | null,
+  updates: UploadedMediaPatch[]
+): { all: DraftMap; changed: boolean } {
+  if (!draftId || !updates.length) return { all, changed: false };
+  const stored = all[draftId];
+  if (!stored || !Array.isArray(stored.media) || !stored.media.length) {
+    return { all, changed: false };
+  }
+  const byLocalId = new Map<string, DraftMedia>();
+  for (const u of updates) {
+    if (u && u.localId && u.media?.url) byLocalId.set(u.localId, u.media);
+  }
+  if (!byLocalId.size) return { all, changed: false };
+
+  let changed = false;
+  const nextMedia = stored.media.map((m) => {
+    if (!m || !m.localId) return m;
+    const uploaded = byLocalId.get(m.localId);
+    if (!uploaded || !uploaded.url) return m;
+    changed = true;
+    const patched: DraftMedia = {
+      ...m,
+      url: uploaded.url,
+      isVideo: Boolean(uploaded.isVideo)
+    };
+    if (uploaded.mime) patched.mime = uploaded.mime;
+    if (uploaded.x) patched.x = uploaded.x;
+    else delete patched.x;
+    if (uploaded.dim) patched.dim = uploaded.dim;
+    if (uploaded.blurhash) patched.blurhash = uploaded.blurhash;
+    else delete patched.blurhash;
+    delete patched.localId;
+    delete patched.name;
+    delete patched.memed;
+    delete patched.memeRev;
+    delete patched.sourceUrl;
+    return patched;
+  });
+
+  if (!changed) return { all, changed: false };
+  return {
+    all: {
+      ...all,
+      [draftId]: {
+        ...stored,
+        media: nextMedia
+      }
+    },
+    changed: true
+  };
+}
+
+/** Persist finished upload URLs onto a stored draft for `who` after the
+ *  composer has closed, leaving the stored draft's text untouched and doing
+ *  nothing if the draft was already deleted. */
+export function patchUploadedMediaInStoredDraft(
+  draftId: string | null,
+  updates: UploadedMediaPatch[],
+  who = scope
+): boolean {
+  const patched = patchUploadedMediaInDraft(loadDrafts(who), draftId, updates);
+  if (!patched.changed) return false;
+  return storeDrafts(patched.all, loadBlanks(who), who);
+}
+
 /** How many saved drafts an account has, read without loading the composer. */
 export function composerDraftCount(pubkey: string): number {
   return Object.values(loadDrafts(pubkey)).filter((d) => d && draftHasContent(d)).length;
 }
 
 /** Every saved draft across all account scopes in this browser (used to sweep
- *  orphaned staged-media blobs without deleting another account's staged pictures). */
-export function loadAllScopedDrafts(): DraftMap {
+ *  orphaned staged-media blobs without deleting another account's staged pictures).
+ *  Returns `null` if storage cannot be read or any draft scope is unreadable so
+ *  staged-media cleanup skips sweeping instead of deleting referenced pictures. */
+export function loadAllScopedDrafts(): DraftMap | null {
   const merged: DraftMap = {};
   try {
     for (let i = 0; i < localStorage.length; i++) {
       const key = localStorage.key(i);
       if (!key) continue;
       if (key !== COMPOSER_DRAFTS_KEY && !key.startsWith(`${COMPOSER_DRAFTS_KEY}:`)) continue;
-      const raw = JSON.parse(localStorage.getItem(key) || 'null');
-      if (!raw || typeof raw !== 'object') continue;
+      const text = localStorage.getItem(key);
+      if (!text) continue;
+      const raw = JSON.parse(text);
+      if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
       for (const [id, d] of Object.entries(raw as DraftMap)) {
         if (d && typeof d === 'object') merged[`${key}:${id}`] = d;
       }
     }
   } catch {
-    /* storage blocked */
+    return null;
   }
   return merged;
 }
@@ -593,6 +700,8 @@ export interface SyncIO {
   ): Promise<PublishResult | void>;
   query(relays: string[], filter: Record<string, unknown>): Promise<WrapEvent[]>;
   now(): number;
+  /** Called right after a pull merges remote drafts into storage (before push starts). */
+  onPullMerged?(info: { forked: Record<string, string> }): void;
 }
 
 export interface SyncReport {
@@ -604,14 +713,17 @@ export interface SyncReport {
   failed: number;
   /** Wraps the signer was asked to open. */
   decrypted: number;
+  /** Drafts forked to a new local id because a newer remote copy arrived while local had unsynced edits. */
+  forked?: Record<string, string>;
 }
 
 /**
- * One sync: push what changed, read the relays and merge (dropping any
- * queued blank superseded by a newer relay draft), then blank what is
- * still queued. Callers share an in-flight sync. Reads and writes the
- * store itself, so a sync that outlives the composer (one started as it
- * closed) still lands.
+ * One sync: when pulling, read the relays and merge first (keeping both copies
+ * if a newer remote draft conflicts with an unsynced local edit, and dropping
+ * any queued blank superseded by a newer relay draft), then push what changed,
+ * then blank what is still queued. Callers share an in-flight sync. Reads and
+ * writes the store itself, so a sync that outlives the composer (one started
+ * as it closed) still lands.
  */
 export function createDraftSync(io: SyncIO) {
   let running: Promise<SyncReport> | null = null;
@@ -738,37 +850,6 @@ export function createDraftSync(io: SyncIO) {
     const store_ = (all: DraftMap, blanks: BlankMap) =>
       storeDrafts(all, pruneExpiredBlanks(blanks, Math.floor(io.now() / 1000)), who);
 
-    for (const d of listDrafts(loadDrafts_()).filter(needsPush)) {
-      if (!sameAccount()) return report;
-      try {
-        const ptr = await pushOne(d, who);
-        if (!sameAccount()) return report;
-        if (!ptr) continue; // dry-run: keep unsent state intact
-        const all = loadDrafts_();
-        const blanks = loadBlanks_();
-        // Only if it was not edited while it was going up.
-        if (all[d.id] && contentSum(all[d.id]) === ptr.sum) {
-          all[d.id] = { ...all[d.id], relay: ptr };
-          store_(all, blanks);
-        } else if (!all[d.id]) {
-          // Deleted locally while its first publish was in flight: queue a
-          // blank covering the newly published version so the next pull cannot
-          // resurrect it.
-          const existing = blanks[d.id];
-          const nextAt = Math.max(ptr.at, existing ? blankCutoff(existing) : 0);
-          blanks[d.id] = {
-            k: ptr.k,
-            at: nextAt,
-            queuedAt: Math.max(Math.floor(io.now() / 1000), nextAt)
-          };
-          store_(all, blanks);
-        }
-        report.pushed++;
-      } catch {
-        report.failed++;
-      }
-    }
-
     if (pull) {
       if (!sameAccount()) return report;
       try {
@@ -828,16 +909,62 @@ export function createDraftSync(io: SyncIO) {
             delete merged.blanks[d];
           }
         }
-        report.pulled = Object.keys(merged.all).filter((id) => merged.all[id] !== before[id]).length;
+        const forkIds = new Set(Object.values(merged.forked));
+        if (forkIds.size) report.forked = merged.forked;
+        report.pulled = Object.keys(merged.all).filter(
+          (id) => !forkIds.has(id) && merged.all[id] !== before[id]
+        ).length;
         report.removed = Object.keys(before).filter((id) => !merged.all[id]).length;
         store_(merged.all, merged.blanks);
+        io.onPullMerged?.({ forked: merged.forked });
       } catch {
         report.failed++;
       }
     }
 
+    const seenForPush = loadSeen(who);
+    for (const d of listDrafts(loadDrafts_()).filter(needsPush)) {
+      if (!sameAccount()) return report;
+      if (hasUnopenedRemote(d, seenForPush)) continue;
+      try {
+        const ptr = await pushOne(d, who);
+        if (!sameAccount()) return report;
+        if (!ptr) continue; // dry-run: keep unsent state intact
+        const all = loadDrafts_();
+        const blanks = loadBlanks_();
+        // Record the version that was actually sent (`ptr.sum` is the sent
+        // snapshot's checksum), even if the user edited the draft while it was
+        // going up. `needsPush` checks `relay.sum !== contentSum(draft)`, so
+        // the newer edit still pushes next time, while the next pull recognizes
+        // our own wrap at `ptr.at` instead of forking a false second copy.
+        if (all[d.id]) {
+          if (!all[d.id].relay || all[d.id].relay!.at < ptr.at) {
+            all[d.id] = { ...all[d.id], relay: ptr };
+            store_(all, blanks);
+          }
+        } else {
+          // Deleted locally while its first publish was in flight: queue a
+          // blank covering the newly published version so the next pull cannot
+          // resurrect it.
+          const existing = blanks[d.id];
+          const nextAt = Math.max(ptr.at, existing ? blankCutoff(existing) : 0);
+          blanks[d.id] = {
+            k: ptr.k,
+            at: nextAt,
+            queuedAt: Math.max(Math.floor(io.now() / 1000), nextAt)
+          };
+          store_(all, blanks);
+        }
+        report.pushed++;
+      } catch {
+        report.failed++;
+      }
+    }
+
+    const seenForBlank = loadSeen(who);
     for (const [d, prior] of Object.entries(loadBlanks_())) {
       if (!prior || prior.sentAt) continue; // already acknowledged; retained only as a cutoff
+      if (seenForBlank[d]?.retryAt && seenForBlank[d].at > blankCutoff(prior)) continue;
       if (!sameAccount()) return report;
       try {
         const sentAt = await blankOne(d, prior, who);

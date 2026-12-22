@@ -52,6 +52,7 @@ import {
 } from './host';
 import { isScrollbarStyling, scopeStylesheet } from './scopeCss';
 import { fetchRemoteImageForMemeify, isRemoteMemeableSlot } from './remoteImage';
+import { cleanComposerMediaFile, wrapComposerWithMediaCleaner } from './cleanComposerMedia';
 import {
   MONO_ARTICLE_DRAFT_BASE,
   MONO_DRAFTS_LIST_KEY,
@@ -69,6 +70,7 @@ import {
   loadAllScopedDrafts,
   loadBlanks,
   loadDrafts,
+  patchUploadedMediaInStoredDraft,
   removeDraft,
   storeDrafts,
   useDraftScope,
@@ -78,7 +80,8 @@ import {
   type DraftFields,
   type DraftKind,
   type DraftMedia,
-  type PollDraft
+  type PollDraft,
+  type UploadedMediaPatch
 } from '$lib/composerDrafts';
 import { composerDraftSync } from '$lib/composerDraftsIO';
 import { showToast } from '$lib/toast';
@@ -362,7 +365,9 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
     };
   }).SidecarCore;
   const SidecarMemeify = (window as unknown as { SidecarMemeify?: SidecarMemeifyApi }).SidecarMemeify;
-  const composer = SidecarCore.installComposer(deps) as ComposerController;
+  const composer = wrapComposerWithMediaCleaner(
+    SidecarCore.installComposer(deps) as ComposerController
+  );
   // GIF search goes through the app's proxy and key, as the old picker's did.
   const releaseGifRoute = routeGifSearchThroughApp();
 
@@ -1654,6 +1659,9 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
   // Close-toast state: remember whether a close is the post/mine path, and
   // whether another tab's draft was edited and parked during this session.
   let closedByPost = false;
+  let destroyed = false;
+  let activeLoadedRelayAt = 0;
+  let activeLoadedSum = '';
   let tabDirty = false;
   let parkedDirtyHasContent = false;
   let parkedSaveFailed = false;
@@ -1699,30 +1707,46 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
               ? writeLocal(ARTICLE_DRAFT_KEY, null)
               : true
           : saveEditor();
-    if (ok) {
-      // A green check, not the drafts folder: "saved" is a state, the folder
-      // is the place drafts are kept.
-      const check = ph(CheckIcon, 13);
-      check.classList.add('mono-saved-check');
-      savedEl.replaceChildren(check, document.createTextNode('Saved'));
-    } else {
-      savedEl.textContent = 'Could not save';
+    if (!destroyed) {
+      if (ok) {
+        // A green check, not the drafts folder: "saved" is a state, the folder
+        // is the place drafts are kept.
+        const check = ph(CheckIcon, 13);
+        check.classList.add('mono-saved-check');
+        savedEl.replaceChildren(check, document.createTextNode('Saved'));
+      } else {
+        savedEl.textContent = 'Could not save';
+      }
+      paintDraftsCount();
+      if (page.querySelector('.compose-drafts-pane')) paintDraftsPane();
     }
-    paintDraftsCount();
-    if (page.querySelector('.compose-drafts-pane')) paintDraftsPane();
     return ok;
   }
 
   /** The editor's draft (a note or a poll) to the device. */
   function saveEditor(): boolean {
-    const r = writeDraft(
-      loadDrafts(mountOwner),
-      loadBlanks(mountOwner),
-      activeId,
-      noteFields(),
-      Date.now()
-    );
+    const storedAll = loadDrafts(mountOwner);
+    const fields = noteFields();
+    if (activeId) {
+      const stored = storedAll[activeId];
+      if (
+        stored?.relay &&
+        stored.relay.at > activeLoadedRelayAt &&
+        contentSum(stored) !== activeLoadedSum &&
+        contentSum(stored) !== contentSum(fields)
+      ) {
+        // A newer remote copy landed in storage while sync was still pushing
+        // other drafts: detach our local edit onto a new draft id instead of
+        // overwriting the newer remote draft.
+        activeId = null;
+        activeLoadedRelayAt = 0;
+        activeLoadedSum = '';
+      }
+    }
+    const r = writeDraft(storedAll, loadBlanks(mountOwner), activeId, fields, Date.now());
     activeId = r.id;
+    activeLoadedRelayAt = activeId ? r.all[activeId]?.relay?.at ?? 0 : 0;
+    activeLoadedSum = activeId && r.all[activeId] ? contentSum(r.all[activeId]) : '';
     return storeDrafts(r.all, r.blanks, mountOwner);
   }
 
@@ -1743,6 +1767,8 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
   function loadEditor(d: ComposerDraft | null, id: string | null = d ? d.id : null) {
     closeAltEditor(false);
     activeId = id;
+    activeLoadedRelayAt = d?.relay?.at ?? 0;
+    activeLoadedSum = d ? contentSum(d) : '';
     editorApi.setText(d ? d.text : '');
     media.length = 0;
     if (d && d.kind === 'note') {
@@ -1780,6 +1806,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
   }
 
   function draftSaveSoon() {
+    if (destroyed) return;
     tabDirty = true;
     clearRepeatAsked();
     if (draftTimer) clearTimeout(draftTimer);
@@ -1789,21 +1816,54 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
   /** Drafts pushed and pulled: blanks first, then what changed, then a read. */
   function syncDrafts() {
     return draftSync.sync().then((report) => {
-      if (!root.isConnected) return report;
+      if (destroyed || !root.isConnected) return report;
+      if (report.forked) {
+        if (activeId && report.forked[activeId]) {
+          activeId = report.forked[activeId];
+          activeLoadedRelayAt = 0;
+          const forkedDraft = loadDrafts(mountOwner)[activeId];
+          activeLoadedSum = forkedDraft ? contentSum(forkedDraft) : '';
+        }
+        for (const tab of ['notes', 'polls'] as const) {
+          const pid = parked[tab];
+          if (pid && report.forked[pid]) parked[tab] = report.forked[pid];
+        }
+      }
       // Keep an unedited note/poll editor in sync with what the pull brought in
       // (a remote edit, a remote deletion, or a newer draft when blank).
-      if ((currentTab === 'notes' || currentTab === 'polls') && !tabDirty && !draftTimer && !posting) {
+      if (currentTab === 'notes' || currentTab === 'polls') {
         const all = loadDrafts(mountOwner);
-        if (activeId) {
-          const remote = all[activeId] || null;
-          if (!remote) {
-            loadEditor(null);
-          } else if (contentSum(remote) !== contentSum(noteFields())) {
-            loadEditor(remote);
+        if (!tabDirty && !draftTimer && !posting) {
+          if (activeId) {
+            const remote = all[activeId] || null;
+            if (!remote) {
+              loadEditor(null);
+            } else if (contentSum(remote) !== contentSum(noteFields())) {
+              loadEditor(remote);
+            } else {
+              activeLoadedRelayAt = remote.relay?.at ?? activeLoadedRelayAt;
+              activeLoadedSum = contentSum(remote);
+            }
+          } else if (!draftHasContent(noteFields())) {
+            const latest = latestOfKind(kindOfTab(editorTab));
+            if (latest) loadEditor(latest);
           }
-        } else if (!draftHasContent(noteFields())) {
-          const latest = latestOfKind(kindOfTab(editorTab));
-          if (latest) loadEditor(latest);
+        } else if (activeId) {
+          // User typed during the 600ms debounce before pull finished, and a
+          // newer remote copy landed under `activeId`: detach our unsaved edit
+          // onto a fresh draft id so the upcoming saveNow() never overwrites
+          // the newer remote copy.
+          const remote = all[activeId];
+          if (
+            remote?.relay &&
+            remote.relay.at > activeLoadedRelayAt &&
+            contentSum(remote) !== activeLoadedSum &&
+            contentSum(remote) !== contentSum(noteFields())
+          ) {
+            activeId = null;
+            activeLoadedRelayAt = 0;
+            activeLoadedSum = '';
+          }
         }
       }
       paintDraftsCount();
@@ -2192,18 +2252,37 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
   let altRow: (HTMLElement & { flushPending?: () => void }) | null = null;
   let altIndex = -1; // the slot the open row edits, so its own chip shuts it
 
+  function patchUploadedMediaAfterClose(
+    draftId: string | null,
+    updates: UploadedMediaPatch[]
+  ): void {
+    if (!updates.length) return;
+    if (mountOwner && me() !== mountOwner) return;
+    patchUploadedMediaInStoredDraft(draftId, updates, mountOwner);
+  }
+
   async function uploadPictureNow(m: DraftMedia) {
+    if (destroyed) return;
+    const uploadDraftId = activeId;
+    const stagedLocalId = m.localId || '';
     errEl.textContent = '';
     try {
-      await composer.uploadStagedNow(m, me());
+      await composer.uploadStagedNow(m, mountOwner || me());
       if (m.url) delete m.sourceUrl;
     } catch (e) {
-      errEl.replaceChildren(...SidecarCore.uploadErrorParts(e));
-      showToast('error', (e as Error)?.message || 'Could not upload the picture.');
+      if (!destroyed) {
+        errEl.replaceChildren(...SidecarCore.uploadErrorParts(e));
+        showToast('error', (e as Error)?.message || 'Could not upload the picture.');
+      }
       throw e;
     } finally {
-      saveNow();
+      if (!destroyed) {
+        if (!closedByPost && (!mountOwner || me() === mountOwner)) saveNow();
+      } else if (!closedByPost && stagedLocalId && m.url) {
+        patchUploadedMediaAfterClose(uploadDraftId, [{ localId: stagedLocalId, media: m }]);
+      }
     }
+    if (destroyed) return;
     paintCount();
     renderThumbs();
     refreshPostState();
@@ -2684,19 +2763,43 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
   }
 
   async function uploadFiles(files: File[], { pasted = false } = {}) {
-    const pubkey = deps.activePubkey() as string;
+    if (destroyed || !files.length) return;
+    if (countdownRaf !== null) stopCountdown();
+    const pubkey = mountOwner || (deps.activePubkey() as string);
     errEl.textContent = '';
     let added = 0;
     try {
-      for (const file of files) {
+      for (const rawFile of files) {
+        if (destroyed) return;
+        // Clean private metadata / GPS location first (fails closed for both
+        // photos and videos, and turns browser-decodable HEIC into JPEG).
+        uploadsInFlight++;
+        refreshPostState();
+        let file: File;
+        try {
+          file = await cleanComposerMediaFile(rawFile);
+        } finally {
+          uploadsInFlight = Math.max(0, uploadsInFlight - 1);
+          if (!destroyed) refreshPostState();
+        }
+        if (destroyed) return;
+
         // Pictures are prepared and kept in this browser until Post (stageMedia),
         // so one removed, edited in Memeify, or never posted leaves nothing on Blossom.
         if (file.type.startsWith('image/')) {
-          SidecarCore.addMedia(media, await composer.stageMedia(file, pubkey, { pasted }));
-          added++;
-          renderThumbs();
+          uploadsInFlight++;
           refreshPostState();
-          paintCount();
+          try {
+            const stagedSlot = await composer.stageMedia(file, pubkey, { pasted });
+            if (destroyed) return;
+            SidecarCore.addMedia(media, stagedSlot);
+            added++;
+            renderThumbs();
+            paintCount();
+          } finally {
+            uploadsInFlight = Math.max(0, uploadsInFlight - 1);
+            if (!destroyed) refreshPostState();
+          }
           continue;
         }
         // Videos still upload immediately with the striped Media button and placeholder.
@@ -2713,26 +2816,30 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
             SidecarCore.readVideoMeta(file)
           ]);
           placeholder.remove();
+          if (destroyed) return;
           SidecarCore.addMedia(media, { url, isVideo: file.type.startsWith('video/'), ...info, ...meta });
           added++;
           renderThumbs();
         } finally {
           placeholder.remove();
-          uploadsInFlight--;
-          if (!uploadsInFlight) {
+          uploadsInFlight = Math.max(0, uploadsInFlight - 1);
+          if (!destroyed && !uploadsInFlight) {
             segs.camera.classList.remove('is-uploading');
             segs.camera.disabled = false;
           }
         }
       }
     } catch (e) {
+      if (destroyed) return;
       errEl.replaceChildren(...SidecarCore.uploadErrorParts(e));
       showToast('error', (e as Error)?.message || 'Could not attach that file.');
     } finally {
-      if (added > 0) draftSaveSoon();
-      renderThumbs();
-      refreshPostState();
-      paintCount();
+      if (!destroyed) {
+        if (added > 0) draftSaveSoon();
+        renderThumbs();
+        refreshPostState();
+        paintCount();
+      }
     }
   }
 
@@ -3096,7 +3203,28 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
     return null;
   }
 
+  /** Verify that both the active pubkey store and NDK signer still match mountOwner before signing. */
+  async function assertMountOwnerForSign(): Promise<void> {
+    if (!mountOwner) return;
+    if (me() !== mountOwner) {
+      throw new Error('Account changed before signing. Your draft is saved.');
+    }
+    const $ndk = get(ndk);
+    if (!$ndk?.signer) {
+      throw new Error('Not signed in');
+    }
+    const user = await $ndk.signer.user();
+    if (user.pubkey !== mountOwner || me() !== mountOwner) {
+      throw new Error('Account changed before signing. Your draft is saved.');
+    }
+  }
+
   async function uploadStagedFirst(): Promise<boolean> {
+    if (destroyed) return false;
+    const uploadDraftId = activeId;
+    const tracked = media
+      .filter((m) => SidecarCore.isStagedSlot(m) && m.localId)
+      .map((m) => ({ localId: m.localId!, media: m }));
     const n = media.filter((m) => SidecarCore.isStagedSlot(m)).length;
     posting = true;
     postLabel.textContent = n === 1 ? 'Uploading picture\u2026' : `Uploading ${n} pictures\u2026`;
@@ -3104,29 +3232,46 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
     errEl.textContent = '';
     let ok = true;
     try {
-      await composer.finalizeMedia(media, me());
+      await composer.finalizeMedia(media, mountOwner || me());
       for (const m of media) if (m && m.url) delete m.sourceUrl;
     } catch (e) {
       ok = false;
-      const err = e as { uploadFailed?: boolean; stagedMissing?: boolean; message?: string };
-      if (err && (err.uploadFailed || err.stagedMissing)) {
-        errEl.replaceChildren(...SidecarCore.uploadErrorParts(e));
-      } else {
-        errEl.textContent = err?.message || 'Could not upload the pictures.';
+      if (!destroyed) {
+        const err = e as { uploadFailed?: boolean; stagedMissing?: boolean; message?: string };
+        if (err && (err.uploadFailed || err.stagedMissing)) {
+          errEl.replaceChildren(...SidecarCore.uploadErrorParts(e));
+        } else {
+          errEl.textContent = err?.message || 'Could not upload the pictures.';
+        }
       }
     } finally {
-      saveNow();
-      renderThumbs();
+      // Persist any already-finalized URLs for the same account so IndexedDB
+      // blobs deleted during finalizeMedia are never left dangling in the draft.
+      // After closing, patch only finished URLs matched by localId so stale
+      // closed-composer text never overwrites newer edits or resurrects a deleted draft.
+      if (!destroyed) {
+        if (!closedByPost && (!mountOwner || me() === mountOwner)) saveNow();
+      } else if (!closedByPost) {
+        const uploaded = tracked.filter((t) => Boolean(t.media.url));
+        if (uploaded.length) patchUploadedMediaAfterClose(uploadDraftId, uploaded);
+      }
       posting = false;
-      postLabel.textContent = postLabelText();
-      refreshPostState();
-      paintCount();
+      if (!destroyed) {
+        renderThumbs();
+        postLabel.textContent = postLabelText();
+        refreshPostState();
+        paintCount();
+      }
     }
-    return ok;
+    return ok && !destroyed;
   }
 
   async function onPost() {
-    if (posting || checkingPost) return;
+    if (destroyed || posting || checkingPost) return;
+    if (uploadsInFlight > 0) {
+      errEl.textContent = 'Wait for your upload to finish before posting.';
+      return;
+    }
     if (repeatAsked !== null && Date.now() < repeatHoldUntil) return;
     if (countdownRaf !== null) {
       // Pressing the filling bar is "Post now".
@@ -3143,10 +3288,12 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
     if (editorApi.holdForHttp(postLabelText())) return;
     // A staged picture missing from IndexedDB stops Post before countdown or upload.
     if (currentTab === 'notes' && (await SidecarCore.missingStagedMedia(media)).length) {
+      if (destroyed) return;
       errEl.textContent = 'A picture in this post is no longer saved in this browser. Remove it, or add it again.';
       renderThumbs();
       return;
     }
+    if (destroyed) return;
     // Ask once before posting the same note again within 15 minutes.
     checkingPost = true;
     let fp = '';
@@ -3161,6 +3308,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
     } finally {
       checkingPost = false;
     }
+    if (destroyed) return;
     if (fp && repeatAsked !== fp) {
       const at = recentlyPostedAt(fp);
       if (at) {
@@ -3171,7 +3319,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
         if (repeatHoldTimer) clearTimeout(repeatHoldTimer);
         repeatHoldTimer = setTimeout(() => {
           repeatHoldTimer = null;
-          refreshPostState();
+          if (!destroyed) refreshPostState();
         }, REPEAT_HOLD_MS + 20);
         errEl.textContent = `You posted this ${SidecarCore.relTime(at)}.`;
         return;
@@ -3180,6 +3328,11 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
     // Staged pictures upload before the countdown so the countdown is the final wait
     // and any upload failure stays in the editor with uploaded URLs preserved.
     if (currentTab === 'notes' && SidecarCore.hasStaged(media) && !(await uploadStagedFirst())) return;
+    if (destroyed) return;
+    if (uploadsInFlight > 0) {
+      errEl.textContent = 'Wait for your upload to finish before posting.';
+      return;
+    }
     pendingFingerprint = fp;
     clearRepeatAsked();
     errEl.textContent = '';
@@ -3192,12 +3345,17 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
   }
 
   function startCountdown(secs: number) {
+    if (destroyed) return;
     const started = performance.now();
     cancelBtn.classList.add('mono-cancel--countdown');
     cancelBtn.setAttribute('aria-label', 'Cancel send');
     cancelBtn.title = 'Cancel send';
     postBtn.classList.add('mono-post--counting');
     const tick = () => {
+      if (destroyed) {
+        stopCountdown();
+        return;
+      }
       const remaining = Math.max(0, secs - (performance.now() - started) / 1000);
       postBtn.style.setProperty('--fill', `${(1 - remaining / secs) * 100}%`);
       const label = `Post now (${Math.ceil(remaining)}s)`;
@@ -3217,6 +3375,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
   function stopCountdown() {
     if (countdownRaf !== null) cancelAnimationFrame(countdownRaf);
     countdownRaf = null;
+    if (destroyed) return;
     cancelBtn.classList.remove('mono-cancel--countdown');
     cancelBtn.setAttribute('aria-label', 'Cancel');
     cancelBtn.title = opts.onClose ? 'Save draft and close' : 'Save draft and clear';
@@ -3228,6 +3387,11 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
   }
 
   async function publishNow(fingerprint = '') {
+    if (destroyed) return;
+    if (uploadsInFlight > 0) {
+      errEl.textContent = 'Wait for your upload to finish before posting.';
+      return;
+    }
     const problem = postValidation();
     if (problem) {
       errEl.textContent = problem;
@@ -3237,10 +3401,15 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
     // Fail closed if any staged picture was added after onPost began.
     if (!asPoll && SidecarCore.hasStaged(media)) {
       if (!(await uploadStagedFirst())) return;
+      if (destroyed) return;
       if (SidecarCore.hasStaged(media)) {
         errEl.textContent = 'A picture in this post could not be uploaded. Try again.';
         return;
       }
+    }
+    if (uploadsInFlight > 0) {
+      errEl.textContent = 'Wait for your upload to finish before posting.';
+      return;
     }
     const scheduleTime = scheduledAt;
     if (scheduleTime !== null) {
@@ -3287,6 +3456,10 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
       } catch {
         // Relay hints are optional; publish proceeds with empty hint slots if lookup fails.
       }
+      if (destroyed) {
+        posting = false;
+        return;
+      }
       reply = SidecarCore.replyTags(replyTo as unknown as Record<string, unknown>, me(), hints);
     }
     // What the text tags: a p per person mentioned or quoted, a q per quoted
@@ -3330,25 +3503,32 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
         return;
       }
       try {
+        await assertMountOwnerForSign();
+        if (destroyed) return;
         const $ndk = get(ndk);
         const ev = new NDKEvent($ndk);
         ev.kind = template.kind;
         ev.content = template.content;
         ev.tags = template.tags as string[][];
         const signedRes = await signForSchedule(ev, scheduleTime);
+        if (destroyed) return;
         if (!signedRes.ok) {
           errEl.textContent = scheduleErrorCopy(signedRes);
           if (signedRes.code === 'bad_publish_time') openMoreOptions('schedule');
           return;
         }
+        await assertMountOwnerForSign();
+        if (destroyed) return;
         postLabel.textContent = 'Scheduling…';
         const schedRes = await scheduleEvent(signedRes.event, {
           relayMode: 'all',
           relays: [...chosenRelays]
         });
         if (!schedRes.ok) {
-          errEl.textContent = scheduleErrorCopy(schedRes);
-          if (schedRes.code === 'bad_publish_time') openMoreOptions('schedule');
+          if (!destroyed) {
+            errEl.textContent = scheduleErrorCopy(schedRes);
+            if (schedRes.code === 'bad_publish_time') openMoreOptions('schedule');
+          }
           return;
         }
         if (draftTimer) {
@@ -3360,6 +3540,10 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
           storeDrafts(r.all, r.blanks, mountOwner);
           activeId = null;
           if (mountOwner && me() === mountOwner) void syncDrafts();
+        }
+        if (destroyed) {
+          showToast('success', `Scheduled for ${when}`);
+          return;
         }
         editorApi.setText('');
         media.length = 0;
@@ -3386,11 +3570,13 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
         showToast('success', `Scheduled for ${when}`);
         errEl.textContent = `Scheduled for ${when}.`;
       } catch (e) {
-        errEl.textContent = String((e as Error).message || e);
+        if (!destroyed) errEl.textContent = String((e as Error).message || e);
       } finally {
         posting = false;
-        postLabel.textContent = postLabelText();
-        refreshPostState();
+        if (!destroyed) {
+          postLabel.textContent = postLabelText();
+          refreshPostState();
+        }
       }
       return;
     }
@@ -3399,13 +3585,24 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
       return;
     }
     try {
+      await assertMountOwnerForSign();
+      if (destroyed) {
+        posting = false;
+        return;
+      }
       const signed = (await signAuth(template, mountOwner)) as SidecarEvent;
+      if (destroyed) {
+        posting = false;
+        return;
+      }
       await actuallyPublish(signed, fingerprint);
     } catch (e) {
-      errEl.textContent = String((e as Error).message || e);
       posting = false;
-      postLabel.textContent = postLabelText();
-      refreshPostState();
+      if (!destroyed) {
+        errEl.textContent = String((e as Error).message || e);
+        postLabel.textContent = postLabelText();
+        refreshPostState();
+      }
     }
   }
 
@@ -3550,11 +3747,11 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
       if (dry) {
         const msg = `Dry run: signed event was not sent to relays (${report.total} configured). Your draft is still saved.`;
         showToast('info', msg, 6000);
-        errEl.textContent = msg;
+        if (!destroyed) errEl.textContent = msg;
         return;
       }
       if (!report.accepted.length) {
-        errEl.textContent = 'No relay accepted it. It is still saved as a draft.';
+        if (!destroyed) errEl.textContent = 'No relay accepted it. It is still saved as a draft.';
         return;
       }
       rememberPosted(fingerprint);
@@ -3570,22 +3767,24 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
         activeId = null;
         if (mountOwner && me() === mountOwner) void syncDrafts();
       }
-      editorApi.setText('');
-      media.length = 0;
-      replyTo = null;
-      isSensitive = false;
-      scheduledAt = null;
-      paintReplySlot();
-      paintOptionChips();
-      renderThumbs();
-      paintDraftsCount();
-      savedEl.textContent = '';
-      tabDirty = false;
-      clearRepeatAsked();
       const wasPoll = !!pollDraft;
-      if (pollDraft) {
-        pollDraft = null;
-        if (currentTab === 'polls') setPane('polls');
+      if (!destroyed) {
+        editorApi.setText('');
+        media.length = 0;
+        replyTo = null;
+        isSensitive = false;
+        scheduledAt = null;
+        paintReplySlot();
+        paintOptionChips();
+        renderThumbs();
+        paintDraftsCount();
+        savedEl.textContent = '';
+        tabDirty = false;
+        clearRepeatAsked();
+        if (pollDraft) {
+          pollDraft = null;
+          if (currentTab === 'polls') setPane('polls');
+        }
       }
       const sent = `Sent to ${report.accepted.length} of ${report.total} relays.`;
       if (opts.onClose) {
@@ -3593,16 +3792,18 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
         // it went out stays on the page behind it.
         showToast('success', `${wasPoll ? 'Poll posted' : 'Posted'}. ${sent}`);
         closedByPost = true;
-        opts.onClose();
+        if (!destroyed) opts.onClose();
         return;
       }
-      errEl.textContent = sent;
+      if (!destroyed) errEl.textContent = sent;
     } catch (e) {
-      errEl.textContent = String((e as Error).message || e);
+      if (!destroyed) errEl.textContent = String((e as Error).message || e);
     } finally {
       posting = false;
-      postLabel.textContent = postLabelText();
-      refreshPostState();
+      if (!destroyed) {
+        postLabel.textContent = postLabelText();
+        refreshPostState();
+      }
     }
   }
 
@@ -5276,6 +5477,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
 
   return {
     destroy() {
+      if (destroyed) return;
       // Closing is the push: flush pending local edits under mountOwner without
       // rewriting an untouched snapshot (which could clobber a remote edit or
       // resurrect a remotely deleted draft), then push what changed.
@@ -5288,6 +5490,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
           else showToast('error', 'Could not save the draft');
         }
       }
+      destroyed = true;
       if (draftTimer) {
         clearTimeout(draftTimer);
         draftTimer = null;

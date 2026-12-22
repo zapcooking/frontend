@@ -252,4 +252,36 @@ describe('/api/media-proxy', () => {
     const results = await Promise.all(inFlight);
     expect(results.every((r) => r.status === 200)).toBe(true);
   });
+
+  it('releases slot on client abort and expires stale leases so the proxy never wedges at 503', async () => {
+    vi.useFakeTimers();
+    try {
+      const neverFetch = vi.fn().mockImplementation(
+        () => new Promise<Response>(() => {})
+      );
+      // 4 requests hang without resolving (simulating dropped CF Worker handlers)
+      for (let i = 0; i < 4; i++) {
+        void GET(makeEvent(`https://image.nostr.build/stuck${i}.png`, neverFetch));
+      }
+      await Promise.resolve();
+      await Promise.resolve();
+
+      const busy = await GET(makeEvent('https://image.nostr.build/next.png', neverFetch));
+      expect(busy.status).toBe(503);
+
+      // Advance past the 25s lease TTL — stale slots expire automatically
+      vi.advanceTimersByTime(26_000);
+
+      const okFetch = vi.fn().mockResolvedValue(
+        new Response(PNG_BYTES as unknown as BodyInit, {
+          status: 200,
+          headers: { 'content-type': 'image/png' }
+        })
+      );
+      const recovered = await GET(makeEvent('https://image.nostr.build/recovered.png', okFetch));
+      expect(recovered.status).toBe(200);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

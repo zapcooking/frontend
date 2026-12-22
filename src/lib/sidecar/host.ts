@@ -13,6 +13,7 @@
  * log the signed event and report it accepted without touching a relay.
  */
 import { get } from 'svelte/store';
+import { dev } from '$app/environment';
 import { NDKEvent, NDKRelaySet } from '@nostr-dev-kit/ndk';
 import { getEventHash } from 'nostr-tools';
 import { ndk, userPublickey, getCurrentRelays } from '$lib/nostr';
@@ -116,6 +117,7 @@ export async function hostCall(msg: CallMsg): Promise<unknown> {
  * address can change under the page). Read when a post goes out, not at
  * mount, so it cannot go stale. */
 export function dryRunRequested(): boolean {
+  if (!dev) return false;
   try {
     if (new URL(location.href).searchParams.has('dry')) return true;
     return localStorage.getItem('zapcooking_compose_dry') === '1';

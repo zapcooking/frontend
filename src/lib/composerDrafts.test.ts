@@ -16,9 +16,12 @@ import {
   buildInner,
   parseInner,
   createDraftSync,
+  hasUnopenedRemote,
   loadDrafts,
   loadAllScopedDrafts,
   loadBlanks,
+  patchUploadedMediaInDraft,
+  patchUploadedMediaInStoredDraft,
   storeDrafts,
   newDraftId,
   useDraftScope,
@@ -165,11 +168,21 @@ describe('relay copies', () => {
     expect(all['sidecar-1-abc'].relay).toMatchObject({ d: 'sidecar-1-abc', at: 10 });
   });
 
-  it('a local edit not yet pushed wins over the relay copy', () => {
+  it('a local edit not yet pushed wins over an equal/older relay copy, and forks to keep both when a newer remote edit arrives', () => {
     let all = mergeRemote({}, {}, [{ d: 'x', k: 1, at: 10, fields: note('v1') }]).all;
     all = { ...all, x: { ...all.x, text: 'v1 edited here' } };
-    all = mergeRemote(all, {}, [{ d: 'x', k: 1, at: 20, fields: note('v2 from elsewhere') }]).all;
-    expect(all.x.text).toBe('v1 edited here');
+    // Equal/older relay copy: local edit stays in place under x
+    const same = mergeRemote(all, {}, [{ d: 'x', k: 1, at: 10, fields: note('v1') }], [], ids);
+    expect(same.forked).toEqual({});
+    expect(same.all.x.text).toBe('v1 edited here');
+    // Newer relay copy from another device: both copies are preserved without overwriting either
+    const conflict = mergeRemote(all, {}, [{ d: 'x', k: 1, at: 20, fields: note('v2 from elsewhere') }], [], ids);
+    const forkId = conflict.forked.x;
+    expect(forkId).toBeTruthy();
+    expect(conflict.all.x.text).toBe('v2 from elsewhere');
+    expect(conflict.all.x.relay?.at).toBe(20);
+    expect(conflict.all[forkId].text).toBe('v1 edited here');
+    expect(conflict.all[forkId].relay).toBeUndefined();
   });
 
   it('a draft queued for blanking is not brought back while the relay copy is older or equal', () => {
@@ -550,7 +563,7 @@ describe('sync', () => {
       expect(published).toHaveLength(1);
     });
 
-    it('protects local staged drafts from being overwritten or decrypted over by remote copies', () => {
+    it('preserves local staged drafts alongside newer remote edits without losing staged pictures or remote text', () => {
       const r = writeDraft({}, {}, null, note('Local with staged', [stagedSlot('s1')]), 1000, ids);
       const id = r.id!;
       const localDraft = {
@@ -559,15 +572,62 @@ describe('sync', () => {
       };
       const all: DraftMap = { [id]: localDraft };
 
-      expect(needsDecrypt({ d: id, at: 200 }, all, {}, {}, 300_000)).toBe(false);
-      const merged = mergeRemote(all, {}, [
-        { d: id, k: 1, at: 200, fields: note('Remote edit') }
-      ]);
-      expect(merged.all[id].text).toBe('Local with staged');
-      expect(hasStagedMedia(merged.all[id].media)).toBe(true);
+      // Same/older remote version does not ask to decrypt
+      expect(needsDecrypt({ d: id, at: 100 }, all, {}, {}, 300_000)).toBe(false);
+      // Newer remote version IS decrypted so it is not silently overwritten
+      expect(needsDecrypt({ d: id, at: 200 }, all, {}, {}, 300_000)).toBe(true);
+      const merged = mergeRemote(
+        all,
+        {},
+        [{ d: id, k: 1, at: 200, fields: note('Remote edit') }],
+        [],
+        ids
+      );
+      const forkId = merged.forked[id];
+      expect(forkId).toBeTruthy();
+      expect(merged.all[id].text).toBe('Remote edit');
+      expect(merged.all[forkId].text).toBe('Local with staged');
+      expect(hasStagedMedia(merged.all[forkId].media)).toBe(true);
+      expect(merged.all[forkId].relay).toBeUndefined();
     });
 
-    it('collects drafts across all account scopes for orphan sweeps', () => {
+    it('preserves a newer remote draft when the user edits the local copy before sync completes', async () => {
+      const { io, held, published } = fakeRelays();
+      io.core = core;
+      // Start with v1 synced on relays at t1
+      const r = writeDraft({}, {}, null, note('v1'), 1000, ids);
+      storeDrafts(r.all, r.blanks);
+      const sync = createDraftSync(io);
+      await sync.sync();
+      const firstAt = published[0].created_at;
+
+      // Another device pushes v2 to relays
+      held.push({
+        id: 'other-device-v2',
+        pubkey: me,
+        kind: 31234,
+        created_at: firstAt + 60,
+        content: 'enc:' + JSON.stringify({ kind: 1, content: 'v2 from phone', tags: [], created_at: firstAt + 60 }),
+        tags: [['d', r.id!], ['k', '1']]
+      });
+
+      // Locally user edits v1 before pull has run
+      const edited = writeDraft(loadDrafts(), loadBlanks(), r.id, note('v1 edited on laptop'), 2000, ids);
+      storeDrafts(edited.all, edited.blanks);
+
+      const report = await sync.sync();
+      const forkId = report.forked?.[r.id!];
+      expect(forkId).toBeTruthy();
+      const all = loadDrafts();
+      // Newer remote draft stays intact under the original id
+      expect(all[r.id!].text).toBe('v2 from phone');
+      // Local edit is kept under a new draft id and pushed under that new id (never overwriting r.id!)
+      expect(all[forkId!].text).toBe('v1 edited on laptop');
+      const lastPublishedD = published[published.length - 1].tags.find((t: string[]) => t[0] === 'd')?.[1];
+      expect(lastPublishedD).toBe(forkId);
+    });
+
+    it('collects drafts across all account scopes for orphan sweeps and returns null when storage is unreadable', () => {
       const acctA = 'a'.repeat(64);
       const acctB = 'b'.repeat(64);
       useDraftScope(acctA);
@@ -579,11 +639,28 @@ describe('sync', () => {
       storeDrafts(rB.all, rB.blanks);
 
       const combined = loadAllScopedDrafts();
-      const localIds = Object.values(combined).flatMap((d) =>
+      expect(combined).not.toBeNull();
+      const localIds = Object.values(combined!).flatMap((d) =>
         (d.media || []).map((m) => m.localId).filter(Boolean)
       );
       expect(localIds).toContain('a-staged');
       expect(localIds).toContain('b-staged');
+
+      // Malformed JSON in any scope fails closed (returns null) so sweep skips deletion
+      store.set('zapcooking_composer_drafts_v1:corrupt', '{not-json');
+      expect(loadAllScopedDrafts()).toBeNull();
+      store.delete('zapcooking_composer_drafts_v1:corrupt');
+
+      // Blocked localStorage throws -> returns null
+      const origKey = localStorage.key;
+      localStorage.key = () => {
+        throw new Error('SecurityError');
+      };
+      try {
+        expect(loadAllScopedDrafts()).toBeNull();
+      } finally {
+        localStorage.key = origKey;
+      }
     });
   });
 
@@ -904,4 +981,168 @@ describe('sync: deletions and reading every wrap', () => {
     };
     expect(await createDraftSync(io).sync()).toMatchObject({ failed: 0, pulled: 1 });
   });
+
+  it('editing while a push is in flight does not create a false second copy on the next sync', async () => {
+    const { io, held } = relays();
+    let nowMs = 1_790_000_000_000;
+    io.now = () => nowMs;
+
+    const r = writeDraft({}, {}, 'd1', note('Soup'), nowMs, ids);
+    storeDrafts(r.all, r.blanks);
+
+    // Edit the draft to "Soup weather" while the push of "Soup" is mid-flight.
+    const origPublish = io.publish;
+    let editedDuringPush = false;
+    io.publish = async (urls, ev, opts) => {
+      if (!editedDuringPush) {
+        editedDuringPush = true;
+        const edited = writeDraft(loadDrafts(), loadBlanks(), 'd1', note('Soup weather'), nowMs + 500, ids);
+        storeDrafts(edited.all, edited.blanks);
+      }
+      return origPublish(urls, ev, opts);
+    };
+
+    const sync = createDraftSync(io);
+    const first = await sync.sync({ pull: false });
+    expect(first.pushed).toBe(1);
+
+    // Relay pointer records the sent version ("Soup"), so local "Soup weather" still needs push.
+    const afterFirst = loadDrafts()['d1'];
+    expect(afterFirst.text).toBe('Soup weather');
+    expect(afterFirst.relay?.at).toBe(1_790_000_000);
+    expect(afterFirst.relay?.sum).toBe(contentSum(note('Soup')));
+    expect(needsPush(afterFirst)).toBe(true);
+
+    // Next sync pulls our own "Soup" wrap back: must NOT fork a second draft,
+    // and must push "Soup weather" cleanly.
+    nowMs += 2_000;
+    const second = await sync.sync({ pull: true });
+    expect(second.forked).toBeUndefined();
+    expect(second.pushed).toBe(1);
+    const finalDrafts = loadDrafts();
+    expect(Object.keys(finalDrafts)).toEqual(['d1']);
+    expect(finalDrafts['d1'].text).toBe('Soup weather');
+    expect(held.length).toBe(2);
+  });
+
+  it('refusing or timing out while decrypting a newer remote copy stops local edits from overwriting it', async () => {
+    const { io, held } = relays();
+    let nowMs = 1_790_000_200_000;
+    io.now = () => nowMs;
+
+    // Seed an older synced local draft, then edit it locally.
+    const seeded = writeDraft({}, {}, 'sidecar-1', note('Old text'), 1_790_000_000_000, ids);
+    seeded.all['sidecar-1'].relay = {
+      d: 'sidecar-1',
+      k: 1,
+      at: 1_790_000_000,
+      sum: contentSum(note('Old text'))
+    };
+    const edited = writeDraft(seeded.all, seeded.blanks, 'sidecar-1', note('Local offline edit'), nowMs, ids);
+    storeDrafts(edited.all, edited.blanks);
+
+    // Relay holds a newer remote copy that fails to decrypt (signer refused).
+    held.push(sidecarWrap('sidecar-1', 1_790_000_100, sealed('Newer from phone')));
+    const origDecrypt = io.decrypt;
+    let refuseDecrypt = true;
+    io.decrypt = async (ct, owner) => {
+      if (refuseDecrypt) throw new Error('signer refused');
+      return origDecrypt(ct, owner);
+    };
+
+    const sync = createDraftSync(io);
+    const first = await sync.sync({ pull: true });
+    expect(first.pushed).toBe(0);
+    expect(held).toHaveLength(1); // local edit did NOT overwrite the unopened remote copy
+
+    // Even a close-time push-only sync must not overwrite the unopened newer remote copy.
+    const pushOnly = await sync.sync({ pull: false });
+    expect(pushOnly.pushed).toBe(0);
+    expect(held).toHaveLength(1);
+
+    // Once the retry window passes and the signer allows decrypt, both copies are preserved.
+    refuseDecrypt = false;
+    nowMs += 25 * 60 * 60 * 1000;
+    const retry = await sync.sync({ pull: true });
+    expect(retry.forked?.['sidecar-1']).toBeTruthy();
+    expect(retry.pushed).toBe(1);
+    const texts = Object.values(loadDrafts()).map((d) => d.text).sort();
+    expect(texts).toEqual(['Local offline edit', 'Newer from phone']);
+  });
 });
+
+describe('hasUnopenedRemote and post-close uploaded media patching', () => {
+  it('hasUnopenedRemote is true only when a failed decrypt is newer than the local relay pointer', () => {
+    expect(
+      hasUnopenedRemote(
+        { id: 'd1', relay: { d: 'd1', k: 1, at: 100, sum: 'abc' } },
+        { d1: { at: 200, retryAt: 999 } }
+      )
+    ).toBe(true);
+    expect(
+      hasUnopenedRemote(
+        { id: 'd1', relay: { d: 'd1', k: 1, at: 200, sum: 'abc' } },
+        { d1: { at: 200, retryAt: 999 } }
+      )
+    ).toBe(false);
+    expect(
+      hasUnopenedRemote(
+        { id: 'd1', relay: { d: 'd1', k: 1, at: 100, sum: 'abc' } },
+        { d1: { at: 200 } }
+      )
+    ).toBe(false);
+  });
+
+  it('patches finished upload URLs by localId without clobbering newer text or alt', () => {
+    const base = writeDraft(
+      {},
+      {},
+      'd1',
+      {
+        kind: 'note',
+        text: 'Original text\n\nNew paragraph added after reopen',
+        media: [{ localId: 'loc-1', name: 'pic.jpg', alt: 'Updated alt text', isVideo: false }],
+        poll: null
+      },
+      1000,
+      ids
+    );
+    storeDrafts(base.all, base.blanks);
+
+    const changed = patchUploadedMediaInStoredDraft('d1', [
+      {
+        localId: 'loc-1',
+        media: {
+          url: 'https://cdn.example/uploaded.jpg',
+          mime: 'image/jpeg',
+          dim: '800x600',
+          isVideo: false
+        }
+      }
+    ]);
+    expect(changed).toBe(true);
+    const stored = loadDrafts()['d1'];
+    expect(stored.text).toBe('Original text\n\nNew paragraph added after reopen');
+    expect(stored.media).toEqual([
+      {
+        url: 'https://cdn.example/uploaded.jpg',
+        alt: 'Updated alt text',
+        mime: 'image/jpeg',
+        dim: '800x600',
+        isVideo: false
+      }
+    ]);
+  });
+
+  it('does not resurrect a draft deleted while an upload was in flight', () => {
+    const res = patchUploadedMediaInDraft({}, 'deleted-draft', [
+      {
+        localId: 'loc-1',
+        media: { url: 'https://cdn.example/uploaded.jpg', isVideo: false }
+      }
+    ]);
+    expect(res.changed).toBe(false);
+    expect(res.all).toEqual({});
+  });
+});
+

@@ -91,13 +91,32 @@ function isApprovedMediaHost(hostname: string): boolean {
   return extraAllowedHosts().has(host);
 }
 
-let activeProxies = 0;
-let activeBufferedBytes = 0;
+const PROXY_LEASE_TTL_MS = FETCH_TIMEOUT_MS + 10_000;
+
+interface ProxySlot {
+  startedAt: number;
+  bytes: number;
+}
+
+const activeSlots = new Map<symbol, ProxySlot>();
+
+function sweepExpiredSlots(now = Date.now()): void {
+  for (const [key, slot] of activeSlots) {
+    if (now - slot.startedAt >= PROXY_LEASE_TTL_MS) {
+      activeSlots.delete(key);
+    }
+  }
+}
+
+function currentBufferedBytes(): number {
+  let total = 0;
+  for (const slot of activeSlots.values()) total += slot.bytes;
+  return total;
+}
 
 /** Test helper to inspect or reset in-flight worker concurrency accounting. */
 export function __resetMediaProxyBudgetForTests(): void {
-  activeProxies = 0;
-  activeBufferedBytes = 0;
+  activeSlots.clear();
 }
 
 async function readCappedBytes(
@@ -205,7 +224,10 @@ export const GET: RequestHandler = async ({ url, request, fetch, platform, getCl
   }
 
   // Bound concurrent in-flight proxy requests and buffered bytes on this worker.
-  if (activeProxies >= MAX_CONCURRENT_PROXIES) {
+  // Sweep any stale leases first so a client disconnect that skips `finally` on
+  // Cloudflare Workers cannot permanently wedge the concurrency cap.
+  sweepExpiredSlots();
+  if (activeSlots.size >= MAX_CONCURRENT_PROXIES) {
     return new Response(JSON.stringify({ error: 'busy', message: 'Media proxy is busy' }), {
       status: 503,
       headers: {
@@ -216,17 +238,31 @@ export const GET: RequestHandler = async ({ url, request, fetch, platform, getCl
     });
   }
 
-  activeProxies++;
-  let reservedByThisRequest = 0;
+  const slotKey = Symbol('media-proxy');
+  const slot: ProxySlot = { startedAt: Date.now(), bytes: 0 };
+  activeSlots.set(slotKey, slot);
+  const releaseSlot = () => {
+    activeSlots.delete(slotKey);
+  };
+
   const reserveBytes = (delta: number) => {
-    if (activeBufferedBytes + delta > MAX_TOTAL_BUFFERED_BYTES) {
+    sweepExpiredSlots();
+    if (currentBufferedBytes() + delta > MAX_TOTAL_BUFFERED_BYTES) {
       throw error(503, 'Media proxy is temporarily at capacity');
     }
-    activeBufferedBytes += delta;
-    reservedByThisRequest += delta;
+    slot.bytes += delta;
   };
 
   const controller = new AbortController();
+  const onClientAbort = () => {
+    controller.abort();
+    releaseSlot();
+  };
+  if (request.signal?.aborted) {
+    onClientAbort();
+    throw error(499, 'Client closed request');
+  }
+  request.signal?.addEventListener('abort', onClientAbort, { once: true });
   const timer = setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS);
 
   try {
@@ -294,8 +330,8 @@ export const GET: RequestHandler = async ({ url, request, fetch, platform, getCl
       }
     });
   } finally {
+    request.signal?.removeEventListener('abort', onClientAbort);
     clearTimeout(timer);
-    activeBufferedBytes = Math.max(0, activeBufferedBytes - reservedByThisRequest);
-    activeProxies = Math.max(0, activeProxies - 1);
+    releaseSlot();
   }
 };

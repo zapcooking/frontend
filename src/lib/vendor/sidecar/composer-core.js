@@ -18,16 +18,14 @@ window.SidecarCore = (function () {
   const { t, tn } = I18N;
   const show = (el) => el.classList.remove('hidden');
   const hide = (el) => el.classList.add('hidden');
-  // nostr.build's plans page, through a referral link: subscribing through it credits
-  // Sidecar's creator, and everywhere it appears it is labeled as a referral link. The same address is
-  // in help.html and welcome.js (a test keeps the three in step).
-  const NB_PLANS_URL = 'https://getnb.me/4851-DF1E-A47B';
+  // nostr.build's plans page, shown when an upload exceeds its free file size limit.
+  const NB_PLANS_URL = 'https://nostr.build/plans/';
   // What an upload error says, as nodes for the composer's error line: the message, and for a
-  // file over nostr.build's free limit, a link to its plans, labeled as the referral link it is.
+  // file over nostr.build's free limit, a link to its plans page.
   function uploadErrorParts(e) {
     const msg = (e && e.message) || t('Upload failed');
     if (!e || !e.nbPlans) return [msg];
-    const link = h('a', { href: NB_PLANS_URL, target: '_blank', rel: 'noopener noreferrer', textContent: t('nostr.build plans (referral link)') });
+    const link = h('a', { href: NB_PLANS_URL, target: '_blank', rel: 'noopener noreferrer', textContent: t('nostr.build plans') });
     return [msg + ' ', link];
   }
 

@@ -78,9 +78,17 @@ vi.mock('$lib/toast', () => ({
   showToast: vi.fn()
 }));
 
+const envState = vi.hoisted(() => ({ dev: false }));
+vi.mock('$app/environment', () => ({
+  get dev() {
+    return envState.dev;
+  },
+  browser: false
+}));
+
 vi.mock('./sidecar-globals.js', () => ({}));
 
-import { buildSidecarDeps, composerPool, hostCall } from './host';
+import { buildSidecarDeps, composerPool, dryRunRequested, hostCall } from './host';
 import {
   monoDraftCount,
   monoRecipeDraftKey,
@@ -207,5 +215,35 @@ describe('monoDraftCount per-account isolation (#8)', () => {
     expect(monoDraftCount(PK_A)).toBe(1);
     expect(monoDraftCount(PK_B)).toBe(1);
     expect(monoDraftCount('')).toBe(0);
+  });
+});
+
+describe('dryRunRequested dev-only gate', () => {
+  const store = new Map<string, string>();
+  beforeEach(() => {
+    store.clear();
+    envState.dev = false;
+    vi.stubGlobal('localStorage', {
+      getItem: (k: string) => (store.has(k) ? store.get(k)! : null),
+      setItem: (k: string, v: string) => void store.set(k, v),
+      removeItem: (k: string) => void store.delete(k),
+      clear: () => void store.clear()
+    });
+    vi.stubGlobal('location', { href: 'https://zap.cooking/?dry=1' });
+  });
+
+  it('returns false outside dev even when ?dry=1 and zapcooking_compose_dry=1 are set', () => {
+    store.set('zapcooking_compose_dry', '1');
+    envState.dev = false;
+    expect(dryRunRequested()).toBe(false);
+  });
+
+  it('honors ?dry=1 and zapcooking_compose_dry=1 in dev builds', () => {
+    envState.dev = true;
+    expect(dryRunRequested()).toBe(true);
+    vi.stubGlobal('location', { href: 'https://zap.cooking/' });
+    expect(dryRunRequested()).toBe(false);
+    store.set('zapcooking_compose_dry', '1');
+    expect(dryRunRequested()).toBe(true);
   });
 });
