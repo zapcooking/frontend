@@ -775,6 +775,8 @@
   const onchainQuotes = createOnchainQuotes(prepareOnchainSend);
   type PreparedOnchain = Awaited<ReturnType<typeof prepareOnchainSend>>['prepareResponse'];
   let onchainQuote: OnchainQuote<PreparedOnchain> | null = null;
+  // Each prepared payment is sent once. A failed one may be tried again.
+  const usedOnchain = new WeakSet<PreparedOnchain>();
   $: onchainTotalSats = onchainQuote
     ? onchainQuote.recipientSats + onchainQuote.feeQuote.fast.feeSats
     : 0;
@@ -1794,6 +1796,8 @@
 
   // Prepare on-chain send (get fee quotes)
   async function handlePrepareOnchainSend() {
+    // Not while one is being sent, or was just sent: the window is about to reset.
+    if (isSendingOnchain || sendSuccess) return;
     if (!sendInput.trim() || sendAmount <= 0) {
       sendError = 'Please enter a Bitcoin address and amount';
       return;
@@ -1820,6 +1824,8 @@
       sendError = 'Please prepare the payment first';
       return;
     }
+    if (usedOnchain.has(prepared)) return;
+    usedOnchain.add(prepared);
 
     isSendingOnchain = true;
     sendError = '';
@@ -1838,6 +1844,7 @@
     try {
       // Always use 'fast' speed - Spark cooperative exits currently have fixed fees
       const payment = await sendOnchain(prepared, 'fast');
+      dropOnchainQuote();
       const txid =
         payment?.txid ||
         payment?.txId ||
@@ -1877,6 +1884,7 @@
         resetSendModal();
       }, 1500);
     } catch (e) {
+      usedOnchain.delete(prepared);
       sendError = e instanceof Error ? e.message : 'Failed to send on-chain payment';
       if (pendingId) {
         removePendingTransaction(pendingId);
@@ -6176,7 +6184,11 @@
             <button
               class="w-full py-3 px-4 rounded-xl bg-action hover:bg-action-hover disabled:opacity-50 disabled:cursor-not-allowed text-on-action font-medium transition-colors flex items-center justify-center gap-2"
               on:click={handlePrepareOnchainSend}
-              disabled={isPreparingOnchain || !sendInput.trim() || sendAmount <= 0}
+              disabled={isPreparingOnchain ||
+                isSendingOnchain ||
+                !!sendSuccess ||
+                !sendInput.trim() ||
+                sendAmount <= 0}
             >
               {#if isPreparingOnchain}
                 <span class="animate-spin"><ArrowClockwiseIcon size={20} weight="bold" /></span>

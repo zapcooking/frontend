@@ -212,4 +212,26 @@ describe('the send window', () => {
     );
     expect(source.match(/\bsendOnchain\(/g)).toHaveLength(1);
   });
+
+  it('sends a prepared payment once, unless sending it failed', () => {
+    const send = between('async function handleSendOnchain()', '// Handle sending payment');
+    const order = [
+      'if (usedOnchain.has(prepared)) return;',
+      'usedOnchain.add(prepared);',
+      'addPendingTransaction(',
+      "await sendOnchain(prepared, 'fast');\n      dropOnchainQuote();",
+      '} catch (e) {\n      usedOnchain.delete(prepared);'
+    ].map((part) => send.indexOf(part));
+    expect(order[0]).toBeGreaterThan(0);
+    expect(order).toEqual([...order].sort((a, b) => a - b));
+  });
+
+  it('asks for no new fee while sending, or before the window resets after a send', () => {
+    expect(between('async function handlePrepareOnchainSend()', 'await ')).toMatch(
+      /if \(isSendingOnchain \|\| sendSuccess\) return;[\s\S]*dropOnchainQuote\(\);/
+    );
+    const button = between('on:click={handlePrepareOnchainSend}', '</button>');
+    expect(button).toMatch(/disabled=\{[^}]*isSendingOnchain \|\|\s+!!sendSuccess \|\|/);
+    expect(between('function resetSendModal()', '\n  }')).toContain("sendSuccess = '';");
+  });
 });
