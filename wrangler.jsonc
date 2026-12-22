@@ -125,6 +125,9 @@
     // Dinner changes: Meal Planner → a planned dinner → Change this dinner
     // (docs/dinner-changes.md). "false" turns it off.
     "PUBLIC_DINNER_CHANGES_ENABLED": "true",
+    // Taste Test: Cheffy → a recipe → a grocery list (docs/taste-test.md). Off in production
+    // until Seth says yes; on for previews. Also makes free Cheffy replies longer.
+    "PUBLIC_TASTE_TEST_ENABLED": "false",
     // Cooks' public pages at /kitchen/<name> (docs/kitchen-page-contract.md). Also needs
     // the secret KITCHEN_PAGES_ACCOUNTS, the accounts that may have one, unless
     // KITCHEN_PAGES_ALL_MEMBERS is "true". Leave that off until a name keeps working
@@ -162,6 +165,9 @@
         "PUBLIC_NOURISH_CARB_LINE_ENABLED": "true",
         "PUBLIC_KEEPERS_ENABLED": "true",
         "PUBLIC_DINNER_CHANGES_ENABLED": "true",
+        "PUBLIC_TASTE_TEST_ENABLED": "true",
+        // The same as production, so Cheffy's replies can be checked on a preview.
+        "AI_CHEFFY_CHAT_MODEL": "gpt-6-luna",
         "KITCHEN_PAGES_ENABLED": "false",
         "KITCHEN_PAGES_ALL_MEMBERS": "false"
       },

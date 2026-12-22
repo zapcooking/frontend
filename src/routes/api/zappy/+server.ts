@@ -75,11 +75,19 @@ const MAX_HISTORY_MESSAGE_CHARS = 4000;
 // Free messages are also limited per address and across the site (countFreeMessage).
 const EXPERIENCE_MAX_HISTORY = 6;
 const EXPERIENCE_MAX_TOKENS = 700;
+const MAX_TOKENS = 2048;
+
+/**
+ * Taste Test (docs/taste-test.md). On only for exactly 'true'. While it's on, free replies
+ * may be as long as members', and a reply that was cut off is refused instead of shown.
+ */
+const tasteTestOn = () => publicEnv.PUBLIC_TASTE_TEST_ENABLED === 'true';
 
 const reply: RequestHandler = async ({ request, platform, getClientAddress }) => {
   let reservation: { db: TrialDatabase; pubkey: string; requestId: string } | null = null;
   let completed = false;
   let askedAi = false;
+  let filtered = false;
   try {
     // AI configured and switched on? (Was: OPENAI_API_KEY present.)
     const ai = createAiClient(platform);
@@ -324,11 +332,22 @@ const reply: RequestHandler = async ({ request, platform, getClientAddress }) =>
       signal: request.signal,
       messages,
       // Previews stay useful but intentionally lighter than full depth.
-      maxOutputTokens: experienceGranted ? EXPERIENCE_MAX_TOKENS : 2048,
+      // With Taste Test on they get the full length, so a whole recipe fits.
+      maxOutputTokens: experienceGranted && !tasteTestOn() ? EXPERIENCE_MAX_TOKENS : MAX_TOKENS,
       temperature: isFormatMode ? 0.3 : 0.8
     });
 
     if (!result.ok && result.error.category !== 'empty_response') {
+      return json(
+        { ok: false, error: 'Cheffy could not finish that one. Please try again.' },
+        { status: 500 }
+      );
+    }
+
+    // Half a recipe must not look finished. `completed` stays false, so a free message
+    // isn't counted. No mark (an unknown or missing finish reason) counts as finished.
+    if (result.meta.cutOff && tasteTestOn()) {
+      filtered = result.meta.cutOff === 'filter';
       return json(
         { ok: false, error: 'Cheffy could not finish that one. Please try again.' },
         { status: 500 }
@@ -374,7 +393,10 @@ const reply: RequestHandler = async ({ request, platform, getClientAddress }) =>
     if (reservation && !completed) {
       try {
         const { db, pubkey, requestId } = reservation;
-        if (askedAi && request.signal.aborted) await releaseAfterLeaving(db, pubkey, requestId);
+        // Our length limit cuts a reply off through no fault of the cook, so that's always given
+        // back. What they asked for can set off the filter every time, so that has a daily limit.
+        if (askedAi && (request.signal.aborted || filtered))
+          await releaseAfterLeaving(db, pubkey, requestId);
         else await releaseTrial(db, pubkey, requestId);
       } catch {
         console.error('[Cheffy] Could not release a failed trial reservation');

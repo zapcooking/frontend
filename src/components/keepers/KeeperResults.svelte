@@ -16,14 +16,21 @@
     findOtherRecipes,
     keeperDeps,
     type FoundRecipe,
-    type KeeperLookup
+    type KeeperLookup,
+    type RecipeEvent
   } from '$lib/keepers/find';
   import { minutesText } from '$lib/keepers/time';
+  import { tasteTestFlag } from '$lib/tasteTest/state';
+  import RecipeActions from '../tasteTest/RecipeActions.svelte';
 
   export let request: KeeperRequest;
   export let disabled = false;
 
-  const dispatch = createEventDispatcher<{ chat: void; settled: string }>();
+  const dispatch = createEventDispatcher<{
+    chat: void;
+    settled: string;
+    groceries: RecipeEvent;
+  }>();
 
   let saved = 0;
   let lookup: KeeperLookup | null = null;
@@ -92,6 +99,14 @@
               aria-label={`Cook ${match.title} with Sous Chef`}
               on:click={() => cook(match)}>Cook with Sous Chef</button
             >
+            {#if $tasteTestFlag}
+              <RecipeActions
+                a={match.a}
+                title={match.title}
+                {disabled}
+                on:groceries={() => match.event && dispatch('groceries', match.event)}
+              />
+            {/if}
           </li>
         {/each}
       </ul>
@@ -130,6 +145,14 @@
               aria-label={`Cook ${recipe.title} with Sous Chef`}
               on:click={() => cook(recipe)}>Cook with Sous Chef</button
             >
+            {#if $tasteTestFlag}
+              <RecipeActions
+                a={recipe.a}
+                title={recipe.title}
+                {disabled}
+                on:groceries={() => recipe.event && dispatch('groceries', recipe.event)}
+              />
+            {/if}
           </li>
         {/each}
       </ul>
