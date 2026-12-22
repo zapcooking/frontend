@@ -73,7 +73,7 @@ describe('signAndSend', () => {
     const first = await signAndSend(template, s);
     if (first.status !== 'unconfirmed') throw new Error(first.status);
     await signAndSend(() => ({ ...template(), content: 'changed' }), s, first.signed);
-    const sent = vi.mocked(s.send!).mock.calls.map((c) => c[0].id);
+    const sent = vi.mocked(s.send!).mock.calls.map((c: unknown[]) => (c[0] as NostrEvent).id);
     expect(sent).toEqual([first.signed.id, first.signed.id]);
   });
 });
