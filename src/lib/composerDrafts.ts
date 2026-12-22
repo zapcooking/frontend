@@ -100,6 +100,8 @@ export interface ComposerDraft {
   text: string;
   media: DraftMedia[];
   poll: PollDraft | null;
+  /** Device-local publishQueue entry replaced when this draft is posted or scheduled. */
+  replacesUnsent?: string;
   createdAt: number;
   updatedAt: number;
   relay?: RelayPointer;
@@ -208,6 +210,7 @@ export interface DraftFields {
   text: string;
   media: DraftMedia[];
   poll: PollDraft | null;
+  replacesUnsent?: string;
 }
 
 /**

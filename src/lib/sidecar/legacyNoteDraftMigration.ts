@@ -34,9 +34,42 @@ export function parseLegacyNoteDraft(
   if (parsed.rescheduling) return null;
 
   const nowSecs = Math.floor(nowMs / 1000);
-  const rawMedia = Array.isArray(parsed.media)
-    ? (parsed.media as MediaAttachment[]).filter((m) => m && typeof m.url === 'string' && m.url.trim())
-    : [];
+  const rawMedia: MediaAttachment[] = [];
+  if (Array.isArray(parsed.media) && parsed.media.length > 0) {
+    for (const m of parsed.media as MediaAttachment[]) {
+      if (m && typeof m.url === 'string' && m.url.trim()) {
+        rawMedia.push({
+          url: m.url.trim(),
+          isVideo: !!m.isVideo,
+          ...(typeof m.alt === 'string' && m.alt ? { alt: m.alt } : {})
+        });
+      }
+    }
+  } else {
+    // Older PostComposer drafts stored parallel images/videos arrays + a url-keyed imageAlts map.
+    const alts =
+      parsed.imageAlts && typeof parsed.imageAlts === 'object' && !Array.isArray(parsed.imageAlts)
+        ? (parsed.imageAlts as Record<string, unknown>)
+        : {};
+    if (Array.isArray(parsed.images)) {
+      for (const item of parsed.images) {
+        if (typeof item === 'string' && item.trim()) {
+          const url = item.trim();
+          const altVal = alts[url];
+          const alt = typeof altVal === 'string' && altVal ? altVal : undefined;
+          rawMedia.push({ url, isVideo: false, ...(alt ? { alt } : {}) });
+        }
+      }
+    }
+    if (Array.isArray(parsed.videos)) {
+      for (const item of parsed.videos) {
+        if (typeof item === 'string' && item.trim()) {
+          rawMedia.push({ url: item.trim(), isVideo: true });
+        }
+      }
+    }
+  }
+
   const rawContent =
     typeof parsed.content === 'string'
       ? parsed.content
@@ -66,21 +99,29 @@ export function parseLegacyNoteDraft(
         ...(att.alt ? { alt: att.alt } : {})
       }));
 
+  const replacesUnsent =
+    typeof parsed.replacesUnsent === 'string' && parsed.replacesUnsent.trim()
+      ? parsed.replacesUnsent.trim()
+      : undefined;
+
   const fields: DraftFields = {
     kind: poll ? 'poll' : 'note',
     text: cleanedText,
     media,
-    poll
+    poll,
+    ...(replacesUnsent ? { replacesUnsent } : {})
   };
 
   if (!draftHasContent(fields)) return null;
 
   const ts =
-    typeof parsed.updatedAt === 'number' && Number.isFinite(parsed.updatedAt)
-      ? parsed.updatedAt
-      : typeof parsed.timestamp === 'number' && Number.isFinite(parsed.timestamp)
-        ? parsed.timestamp
-        : nowMs;
+    typeof parsed.savedAt === 'number' && Number.isFinite(parsed.savedAt)
+      ? parsed.savedAt
+      : typeof parsed.updatedAt === 'number' && Number.isFinite(parsed.updatedAt)
+        ? parsed.updatedAt
+        : typeof parsed.timestamp === 'number' && Number.isFinite(parsed.timestamp)
+          ? parsed.timestamp
+          : nowMs;
 
   return { fields, updatedAt: ts };
 }

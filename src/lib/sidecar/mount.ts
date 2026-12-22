@@ -2514,7 +2514,8 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
       text: editorApi.getText(),
       // A poll carries no attachments, and a note no poll.
       media: editorTab === 'polls' ? [] : (media.slice() as DraftMedia[]),
-      poll: editorTab === 'polls' ? (pollDraft as PollDraft | null) || null : null
+      poll: editorTab === 'polls' ? (pollDraft as PollDraft | null) || null : null,
+      ...(replacesUnsent ? { replacesUnsent } : {})
     };
   }
 
@@ -2734,6 +2735,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
       for (const m of media) if (m) dockSeen.add(m);
     }
     pollDraft = d && d.poll ? JSON.parse(JSON.stringify(d.poll)) : null;
+    replacesUnsent = d?.replacesUnsent || null;
     tabDirty = false;
     clearRepeatAsked();
     renderThumbs();
@@ -3438,28 +3440,22 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
       loadArticleDraftIntoForm(fresh);
     }
     // One-time non-destructive migration of legacy PostComposer NOTE_DRAFT into
-    // composerDrafts. Never touch active rescheduling payloads or an explicit restore.
+    // composerDrafts. Never delete unparseable, unrecognized, or rescheduling payloads.
     if (!opts.initialRestore) {
-      const owner = get(draftOwner);
-      const rawLegacyNote = readNoteDraft(owner);
+      const rawLegacyNote = readNoteDraft(mountOwner);
       if (rawLegacyNote) {
         const migrated = parseLegacyNoteDraft(rawLegacyNote);
         if (migrated) {
-          const r = writeDraft(loadDrafts(), loadBlanks(), null, migrated.fields, migrated.updatedAt);
-          if (storeDrafts(r.all, r.blanks)) {
+          const r = writeDraft(
+            loadDrafts(mountOwner),
+            loadBlanks(mountOwner),
+            null,
+            migrated.fields,
+            migrated.updatedAt
+          );
+          if (storeDrafts(r.all, r.blanks, mountOwner)) {
             try {
-              localStorage.removeItem(draftKey(NOTE_DRAFT, owner));
-            } catch (_) {}
-          }
-        } else {
-          let isRescheduling = false;
-          try {
-            const parsed = JSON.parse(rawLegacyNote);
-            isRescheduling = Boolean(parsed && typeof parsed === 'object' && parsed.rescheduling);
-          } catch (_) {}
-          if (!isRescheduling) {
-            try {
-              localStorage.removeItem(draftKey(NOTE_DRAFT, owner));
+              localStorage.removeItem(draftKey(NOTE_DRAFT, mountOwner));
             } catch (_) {}
           }
         }
@@ -3469,23 +3465,27 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
     // otherwise the tab's own most recent draft: Post opens the latest note,
     // never a poll left on Polls.
     const requestedDraft = opts.initialComposerDraftId
-      ? loadDrafts()[opts.initialComposerDraftId] || null
+      ? loadDrafts(mountOwner)[opts.initialComposerDraftId] || null
       : null;
     if (requestedDraft) {
       editorTab = requestedDraft.kind === 'poll' ? 'polls' : 'notes';
       currentTab = editorTab;
       activeId = requestedDraft.id;
+      activeLoadedRelayAt = requestedDraft.relay?.at ?? 0;
       editorApi.setText(requestedDraft.text);
       if (requestedDraft.kind === 'note') media.push(...requestedDraft.media.map((m) => ({ ...m })));
       pollDraft = requestedDraft.poll ? JSON.parse(JSON.stringify(requestedDraft.poll)) : null;
+      replacesUnsent = requestedDraft.replacesUnsent || null;
     } else {
       editorTab = currentTab === 'polls' ? 'polls' : 'notes';
       const latest = latestOfKind(kindOfTab(editorTab));
       activeId = latest ? latest.id : null;
+      activeLoadedRelayAt = latest?.relay?.at ?? 0;
       if (latest) {
         editorApi.setText(latest.text);
         if (latest.kind === 'note') media.push(...latest.media.map((m) => ({ ...m })));
         pollDraft = latest.poll ? JSON.parse(JSON.stringify(latest.poll)) : null;
+        replacesUnsent = latest.replacesUnsent || null;
       }
     }
     renderThumbs();

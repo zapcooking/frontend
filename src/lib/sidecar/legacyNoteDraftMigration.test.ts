@@ -53,6 +53,43 @@ describe('parseLegacyNoteDraft', () => {
     expect(parseLegacyNoteDraft(raw, 1700000000000)).toBeNull();
   });
 
+  it('migrates older drafts with parallel images, imageAlts, videos, replacesUnsent, and savedAt', () => {
+    const raw = JSON.stringify({
+      content: 'Dinner prep\nhttps://cdn.example/prep.jpg\nhttps://cdn.example/sizzle.mp4',
+      images: ['https://cdn.example/prep.jpg'],
+      imageAlts: { 'https://cdn.example/prep.jpg': 'Chopped onions' },
+      videos: ['https://cdn.example/sizzle.mp4'],
+      replacesUnsent: 'unsent-42',
+      savedAt: 1700001234000
+    });
+
+    const parsed = parseLegacyNoteDraft(raw, 1700009999000);
+    expect(parsed).not.toBeNull();
+    expect(parsed!.updatedAt).toBe(1700001234000);
+    expect(parsed!.fields.kind).toBe('note');
+    expect(parsed!.fields.text).toBe('Dinner prep');
+    expect(parsed!.fields.media).toEqual([
+      { url: 'https://cdn.example/prep.jpg', isVideo: false, alt: 'Chopped onions' },
+      { url: 'https://cdn.example/sizzle.mp4', isVideo: true }
+    ]);
+    expect(parsed!.fields.replacesUnsent).toBe('unsent-42');
+  });
+
+  it('migrates a media-only legacy draft that uses images/videos without text', () => {
+    const raw = JSON.stringify({
+      content: '',
+      images: ['https://cdn.example/only-photo.jpg'],
+      savedAt: 1700002222000
+    });
+
+    const parsed = parseLegacyNoteDraft(raw, 1700009999000);
+    expect(parsed).not.toBeNull();
+    expect(parsed!.updatedAt).toBe(1700002222000);
+    expect(parsed!.fields.media).toEqual([
+      { url: 'https://cdn.example/only-photo.jpg', isVideo: false }
+    ]);
+  });
+
   it('returns null for empty, malformed, or whitespace-only payloads', () => {
     expect(parseLegacyNoteDraft(null)).toBeNull();
     expect(parseLegacyNoteDraft('not-json')).toBeNull();
