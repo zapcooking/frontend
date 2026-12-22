@@ -1139,8 +1139,13 @@ for (const [what, off, saved] of [['name not looked up', OFF_NOT_YET, 'Saved.']]
 const turnOffButton = (page) => page.getByRole('button', { name: 'Turn off my page' });
 await visit('My page, no name', { before: signedInAs(unlucky) }, async (page) => {
   await page.route('**/editor', noName(true));
+  const names = {
+    una_cooks: { json: { available: true } },
+    una_taken: { json: { available: false } },
+    una_later: { status: 500, json: { available: false } }
+  };
   await page.route('**/api/nip05/check-availability*', (r) =>
-    r.fulfill({ json: { available: true } })
+    r.fulfill(names[new URL(r.request().url()).searchParams.get('username')] ?? names.una_taken)
   );
   await page.route('**/api/nip05/claim', (r) =>
     r.fulfill({ json: { success: true, nip05: 'una_cooks@zap.cooking' } })
@@ -1156,9 +1161,15 @@ await visit('My page, no name', { before: signedInAs(unlucky) }, async (page) =>
   );
   await shot(page, 'my-page-no-name');
   await page.getByRole('button', { name: 'Choose your name' }).click();
-  await page.getByLabel('Choose Your Username').fill('una_cooks');
+  await page.getByLabel('Your name').fill('una_taken');
+  await page.getByText('That name is taken. Try another.').waitFor();
+  await page.getByLabel('Your name').fill('una_later');
+  await page.getByText('We couldn’t check that name. Try again.').waitFor();
+  check('a name that couldn’t be checked isn’t called taken', true);
+  await shot(page, 'name-window');
+  await page.getByLabel('Your name').fill('una_cooks');
   await page.getByText('Available!').waitFor();
-  await page.getByRole('button', { name: /^Claim/ }).click();
+  await page.getByRole('button', { name: 'Choose this name' }).click();
   await page.getByText('zap.cooking/kitchen/una_cooks').waitFor();
   check('with a name, the page can be changed', (await saveButton(page).count()) === 1);
 });

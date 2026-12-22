@@ -4,7 +4,8 @@
   import XIcon from 'phosphor-svelte/lib/X';
   import CheckCircleIcon from 'phosphor-svelte/lib/CheckCircle';
   import SealCheckIcon from 'phosphor-svelte/lib/SealCheck';
-  import { checkUsernameAvailable, claimNip05, updateProfileWithNip05, validateUsername } from '$lib/nip05Service';
+  import { checkUsername, claimNip05, updateProfileWithNip05, validateUsername } from '$lib/nip05Service';
+  import { NAME_NOT_CHECKED, NAME_NOT_ON_PROFILE, NAME_NOT_SAVED, NAME_TAKEN, nameProblem } from '$lib/nameWindow';
   import { ndk } from '$lib/nostr';
 
   export let open: boolean = false;
@@ -14,8 +15,6 @@
   export let skipProfileUpdate: boolean = false; // If true, only claim without updating Nostr profile
 
   const dispatch = createEventDispatcher();
-
-  $: isChangingUsername = !!currentNip05;
 
   let username = '';
   let isChecking = false;
@@ -42,29 +41,27 @@
     error = '';
     isAvailable = false;
     
+    isChecking = false;
+
     if (!username.trim()) {
       return;
     }
 
     const validation = validateUsername(username);
     if (!validation.valid) {
-      error = validation.error || 'Invalid username';
+      error = nameProblem(validation.error);
       return;
     }
 
     isChecking = true;
-    try {
-      const available = await checkUsernameAvailable(username.trim().toLowerCase());
-      isAvailable = available;
-      if (!available) {
-        error = 'Username is not available';
-      }
-    } catch (err) {
-      error = 'Failed to check username availability';
-      console.error(err);
-    } finally {
-      isChecking = false;
-    }
+    const asked = username;
+    const answer = await checkUsername(asked.trim().toLowerCase());
+    // They kept typing: this answer is about another name.
+    if (asked !== username) return;
+    isChecking = false;
+    isAvailable = answer === 'free';
+    if (answer === 'taken') error = NAME_TAKEN;
+    if (answer === 'unknown') error = NAME_NOT_CHECKED;
   }
 
   async function handleClaim() {
@@ -72,7 +69,7 @@
 
     const validation = validateUsername(username);
     if (!validation.valid) {
-      error = validation.error || 'Invalid username';
+      error = nameProblem(validation.error);
       return;
     }
 
@@ -84,7 +81,7 @@
       const result = await claimNip05(username.trim().toLowerCase(), pubkey, tier);
       
       if (!result.success) {
-        error = result.error || 'Failed to claim NIP-05';
+        error = nameProblem(result.error);
         isClaiming = false;
         return;
       }
@@ -100,7 +97,7 @@
         const updated = await updateProfileWithNip05($ndk, pubkey, claimedNip05);
 
         if (!updated) {
-          error = 'NIP-05 claimed but failed to update profile. You can add it manually in settings.';
+          error = NAME_NOT_ON_PROFILE;
           // Still show success since it was claimed
           success = true;
         } else {
@@ -109,7 +106,7 @@
         }
       }
     } catch (err) {
-      error = 'Failed to claim NIP-05. Please try again.';
+      error = NAME_NOT_SAVED;
       console.error(err);
     } finally {
       isClaiming = false;
@@ -173,14 +170,13 @@
               <SealCheckIcon size={32} weight="fill" class="text-primary" />
             </div>
             <h2 class="text-2xl font-bold !text-[var(--color-text-primary)] mb-2">
-              {isChangingUsername ? 'Change Your Username' : 'Claim Your NIP-05 Identity'}
+              Choose your zap.cooking name
             </h2>
             <p class="text-[var(--color-text-secondary)] dark:text-[var(--color-caption)]">
-              {#if isChangingUsername}
-                Current: <strong class="text-primary">{currentNip05}</strong><br/>
-                Choose a new username for your verified identity
+              {#if currentNip05}
+                Current: <strong class="text-primary">{currentNip05}</strong>
               {:else}
-                Get a verified <strong>@zap.cooking</strong> identifier with your {tier === 'cook_plus' ? 'Cook+' : tier === 'founders' ? 'Founders Club' : 'Pro Kitchen'} membership
+                Your name comes with your {tier === 'cook_plus' ? 'Cook+' : tier === 'founders' ? 'Founders Club' : 'Pro Kitchen'} membership.
               {/if}
             </p>
           </div>
@@ -189,7 +185,7 @@
             <!-- Username Input -->
             <div>
               <label for="nip05-username" class="block text-sm font-medium text-[var(--color-text-secondary)] dark:text-[var(--color-text-secondary)] mb-2">
-                Choose Your Username
+                Your name
               </label>
               <div class="relative">
                 <input
@@ -237,7 +233,7 @@
                 class="flex-1 px-4 py-3 rounded-xl font-semibold text-[var(--color-text-secondary)] dark:text-[var(--color-text-secondary)] bg-[var(--color-input-bg)] dark:bg-[var(--color-input-bg)] hover:bg-[var(--color-hover-bg)] dark:hover:bg-[var(--color-hover-bg)] transition-colors"
                 disabled={isClaiming}
               >
-                Skip for Now
+                Not now
               </button>
               <button
                 type="button"
@@ -251,10 +247,10 @@
                       <circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4" fill="none"></circle>
                       <path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"></path>
                     </svg>
-                    {isChangingUsername ? 'Updating...' : 'Claiming...'}
+                    Saving…
                   </span>
                 {:else}
-                  {isChangingUsername ? 'Update Username' : 'Claim @zap.cooking'}
+                  Choose this name
                 {/if}
               </button>
             </div>
@@ -266,11 +262,14 @@
               <CheckCircleIcon size={32} weight="fill" class="text-green-500" />
             </div>
             <h2 class="text-2xl font-bold !text-[var(--color-text-primary)] mb-2">
-              {isChangingUsername ? 'Username Updated!' : 'NIP-05 Claimed!'}
+              Your name is set
             </h2>
             <p class="text-lg text-[var(--color-text-secondary)] dark:text-[var(--color-caption)] mb-6">
-              Your identity <strong class="text-primary">{claimedNip05}</strong> is now verified
+              You’re <strong class="text-primary">{claimedNip05}</strong>.
             </p>
+            {#if error}
+              <p class="text-sm text-[var(--color-text-secondary)] mb-6" role="alert">{error}</p>
+            {/if}
             <button
               type="button"
               on:click={handleClose}
