@@ -14,6 +14,8 @@ interface FakeRelay {
   records: { created_at: number; tags: Tags }[] | null;
   /** Why the relay takes no change, or null when it does. */
   fails: () => string | null;
+  /** The admin cancels the signing prompt. */
+  cancels: boolean;
   /** What the relay does with a change it takes. */
   applies: (tags: Tags) => void;
 }
@@ -23,6 +25,7 @@ const relay: FakeRelay = vi.hoisted(() => ({
   asked: [],
   records: [],
   fails: () => null,
+  cancels: false,
   applies: () => {}
 }));
 
@@ -59,7 +62,9 @@ vi.mock('@nostr-dev-kit/ndk', () => ({
     kind = 0;
     content = '';
     tags: Tags = [];
-    async sign() {}
+    async sign() {
+      if (relay.cancels) throw new Error('User rejected');
+    }
     async publish() {
       relay.sent.push({ kind: this.kind, tags: this.tags, at: Date.now() });
       const reason = relay.fails();
@@ -134,6 +139,7 @@ beforeEach(() => {
   relay.sent.length = relay.asked.length = saved.length = 0;
   relay.records = [record(false)];
   relay.fails = () => null;
+  relay.cancels = false;
   let now = 200;
   relay.applies = (tags) => {
     // Like the Pantry: only an edit that names the setting changes it.
@@ -187,6 +193,30 @@ describe('changing who can read a group', () => {
     expect(await changeGroupVisibility('soup', 'public')).toBe(VISIBILITY_PROBLEMS.stillPrivate);
     expect(shown()?.isPrivate).toBe(true);
     expect(relay.asked).toHaveLength(2);
+  });
+
+  it('leaves the lock as it was when signing is cancelled, and sends nothing', async () => {
+    relay.cancels = true;
+    for (const [records, says] of [
+      [[record(true)], VISIBILITY_PROBLEMS.stillPrivate],
+      [null, VISIBILITY_PROBLEMS.unknown]
+    ] as const) {
+      relay.records = records && [...records];
+      list(true);
+      relay.asked.length = 0;
+      expect(await changeGroupVisibility('soup', 'public')).toBe(says);
+      expect(relay.asked).toHaveLength(1);
+      expect(shown()?.isPrivate).toBe(true);
+    }
+    clearGroups();
+    list(false);
+    relay.records = [record(false)];
+    expect(await changeGroupVisibility('soup', 'private')).toBe(VISIBILITY_PROBLEMS.stillPublic);
+    expect(shown()?.isPrivate).toBe(false);
+    expect(relay.sent).toEqual([]);
+    // The next one isn't held up by it.
+    relay.cancels = false;
+    expect(await changeGroupVisibility('soup', 'private')).toBeNull();
   });
 
   it('has nothing to say when the relay refused but already has that setting', async () => {

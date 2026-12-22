@@ -367,31 +367,35 @@ async function readRecord(groupId: string): Promise<GroupMetadata | null> {
 }
 
 /**
- * Ask for the change and read back what the relay has. Only a refusal means the
- * old setting is still there. In any other mismatch the record may just be old,
+ * Ask for the change and read back what the relay has. Only after a refusal, or
+ * when nothing was sent, is the old setting sure to be there still. In any other mismatch the record may just be old,
  * so it is read again, and if it still doesn't match nobody knows.
  */
 async function askForVisibility(
 	groupId: string,
 	visibility: 'public' | 'private'
-): Promise<{ record: GroupMetadata | null; problem: string | null }> {
+): Promise<{ record: GroupMetadata | null; problem: string | null; sent: boolean }> {
 	const wanted = visibility === 'private';
 	const answer = await setGroupVisibility(groupId, visibility);
+	const sent = answer !== 'unsent';
 	let record = await readRecord(groupId);
-	if (record && record.isPrivate !== wanted && answer === 'refused') {
+	if (record && record.isPrivate !== wanted && (answer === 'refused' || !sent)) {
 		return {
 			record,
+			sent,
 			problem: record.isPrivate ? VISIBILITY_PROBLEMS.stillPrivate : VISIBILITY_PROBLEMS.stillPublic
 		};
 	}
+	if (!record && !sent) return { record, sent, problem: VISIBILITY_PROBLEMS.unknown };
 	if (record?.isPrivate !== wanted) {
 		await new Promise((resolve) => setTimeout(resolve, READ_AGAIN_MS));
 		record = (await readRecord(groupId)) ?? record;
 	}
-	if (record?.isPrivate === wanted) return { record, problem: null };
+	if (record?.isPrivate === wanted) return { record, sent, problem: null };
 	// Not knowing never shows as private, and this record can't bring the lock back.
 	return {
 		record: record && { ...record, isPrivate: false, isRestricted: false },
+		sent,
 		problem: VISIBILITY_PROBLEMS.unknown
 	};
 }
@@ -413,11 +417,11 @@ export async function changeGroupVisibility(
 	groupId: string,
 	visibility: 'public' | 'private'
 ): Promise<string | null> {
-	const { record, problem } = await askForVisibility(groupId, visibility);
+	const { record, problem, sent } = await askForVisibility(groupId, visibility);
 	const group = get(groups).get(groupId);
 	if (record) {
 		setGroupMetadata(record);
-	} else if (group) {
+	} else if (group && sent) {
 		// Nothing was read: only a record from now on can say private.
 		const recordedAt = group.recordedAt ?? Math.floor(Date.now() / 1000);
 		setGroupMetadata({ ...group, isPrivate: false, isRestricted: false, recordedAt });

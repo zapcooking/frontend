@@ -1013,7 +1013,9 @@ export async function joinGroup(groupId: string, inviteCode?: string): Promise<v
  */
 export async function editGroupMetadata(
 	groupId: string,
-	fields: { name?: string; about?: string; picture?: string; visibility?: 'public' | 'private' }
+	fields: { name?: string; about?: string; picture?: string; visibility?: 'public' | 'private' },
+	/** Called just before the edit goes to the relay. Until then nothing was sent. */
+	onSending?: () => void
 ): Promise<void> {
 	const ndkInstance = get(ndk);
 	const senderPubkey = get(userPublickey);
@@ -1034,7 +1036,10 @@ export async function editGroupMetadata(
 	await event.sign();
 
 	const relaySet = getPantryRelaySet(ndkInstance);
-	await spacedEdit(groupId, () => publishWithAuthRetry(event, relaySet, ndkInstance));
+	await spacedEdit(groupId, () => {
+		onSending?.();
+		return publishWithAuthRetry(event, relaySet, ndkInstance);
+	});
 
 	console.log('[NIP-29] Group metadata updated for', groupId);
 }
@@ -1074,8 +1079,11 @@ export async function readGroupMetadata(groupId: string): Promise<GroupMetadata 
 	});
 }
 
-/** What the relay said to an edit. `unknown` is no answer, or one we can't read. */
-export type EditAnswer = 'accepted' | 'refused' | 'unknown';
+/**
+ * What the relay said to an edit. `unknown` is no answer, or one we can't read.
+ * `unsent` is an edit that never went out, as when signing was cancelled.
+ */
+export type EditAnswer = 'accepted' | 'refused' | 'unknown' | 'unsent';
 
 /** The words a relay starts a refusal with (NIP-01). */
 const REFUSAL = /^(auth-required|restricted|blocked|invalid|rate-limited|pow):/;
@@ -1085,11 +1093,13 @@ export async function setGroupVisibility(
 	groupId: string,
 	visibility: 'public' | 'private'
 ): Promise<EditAnswer> {
+	let sending = false;
 	try {
-		await editGroupMetadata(groupId, { visibility });
+		await editGroupMetadata(groupId, { visibility }, () => (sending = true));
 		return 'accepted';
 	} catch (e) {
 		console.error('[NIP-29] Visibility change failed:', e);
+		if (!sending) return 'unsent';
 		const errors = (e as { errors?: unknown }).errors;
 		const reasons = errors instanceof Map ? [...errors.values()] : [];
 		return reasons.some((r) => REFUSAL.test(r?.message ?? '')) ? 'refused' : 'unknown';
