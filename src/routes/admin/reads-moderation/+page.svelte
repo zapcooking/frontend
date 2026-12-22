@@ -9,6 +9,7 @@
    */
   import { ndk, userPublickey } from '$lib/nostr';
   import { isAdmin } from '$lib/adminAuth';
+  import { whenAuthManagerCreated } from '$lib/authManager';
   import { signNip98AuthHeader } from '$lib/nip98';
   import type { ReadsModerationLists } from '$lib/reads/moderationConfig';
   import type { ReportedItem, ReportQueue } from '$lib/reads/reportQueue';
@@ -62,6 +63,10 @@
     loading = true;
     loadError = '';
     try {
+      // The admin messages link straight here, and on a page load the account is known before
+      // it can sign. Someone who turns out to be signed out is asked to sign in instead.
+      await (await whenAuthManagerCreated()).whenRestored();
+      if (!isAdmin($userPublickey)) return;
       const res = await signedFetch('GET', '/api/admin/reads-moderation');
       if (res.status === 403) throw new Error('Forbidden');
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
@@ -197,6 +202,7 @@
     <p class="muted">Loading…</p>
   {:else if loadError}
     <p class="error">{loadError}</p>
+    <button class="save" on:click={loadAll}>Try again</button>
   {:else if lists}
     <section>
       <h2>Open reports</h2>
