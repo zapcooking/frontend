@@ -35,10 +35,9 @@ import type { RecipeDraft } from '$lib/draftStore';
 import type { OtherSection } from '$lib/parser';
 import type { ArticleDraft } from '$lib/articleEditor';
 import { hasRecipeDraftContent, hasArticleDraftContent } from '$lib/draftContent';
-// NOTE: turndown and $lib/parser (markdown-it) are imported lazily inside
-// encryptArticleDraftContent and parseArticleToDraft respectively — this
-// module sits on the layout's static graph via articleDraftStore, and a
-// static import of either would ship it to every page.
+// NOTE: $lib/sidecar/readBridge (which pulls in turndown) is imported lazily
+// inside encryptArticleDraftContent — this module sits on the layout's static
+// graph via articleDraftStore, and a static import would ship it to every page.
 
 // ═══════════════════════════════════════════════════════════════
 // CONSTANTS
@@ -354,32 +353,14 @@ export async function encryptDraftContent(draft: RecipeDraft, pubkey: string): P
  * Contains the unsigned article event data
  */
 async function encryptArticleDraftContent(draft: ArticleDraft, pubkey: string): Promise<string> {
-  const { default: TurndownService } = await import('turndown');
-
-  // Initialize turndown for HTML to Markdown conversion
-  const turndownService = new TurndownService({
-    headingStyle: 'atx',
-    hr: '---',
-    bulletListMarker: '-',
-    codeBlockStyle: 'fenced'
-  });
-
-  // Custom rule: convert mention spans to nostr:npub1... format
-  turndownService.addRule('mention', {
-    filter: (node: HTMLElement) => {
-      return node.nodeName === 'SPAN' && node.getAttribute('data-type') === 'mention';
-    },
-    replacement: (_content: string, node: Node) => {
-      const el = node as HTMLElement;
-      const id = el.getAttribute('data-id') || '';
-      return `nostr:${id}`;
-    }
-  });
+  const { normalizeArticleContent } = await import('$lib/sidecar/readBridge');
 
   // Create the unsigned event content that would be published as kind 30023
   const unsignedEvent = {
     kind: 30023, // Same kind as recipes, but distinguished by tags
-    content: turndownService.turndown(draft.content || ''),
+    // Already Markdown, sent as it is. Only a draft from the old HTML editor
+    // that hasn't been opened since is converted.
+    content: normalizeArticleContent(draft.content || ''),
     tags: buildArticleTags(draft),
     created_at: Math.floor(draft.updatedAt / 1000)
   };
@@ -602,7 +583,6 @@ function buildArticleTags(draft: ArticleDraft): string[][] {
  * Parse article event data back to draft format
  */
 async function parseArticleToDraft(eventData: { kind: number; content: string; tags: string[][]; created_at?: number }, draftId?: string): Promise<ArticleDraft> {
-  const { parseMarkdownToEditorHtml } = await import('$lib/parser');
   const tags = eventData.tags || [];
   const content = eventData.content || '';
 
@@ -617,19 +597,13 @@ async function parseArticleToDraft(eventData: { kind: number; content: string; t
     .filter(t => t[0] === 't' && t[1] !== 'zapreads')
     .map(t => t[1] || '');
 
-  // Convert markdown back to HTML for Tiptap. Drafts store HTML, so the
-  // markdown from NIP-37 has to be rendered back - via the editor
-  // variant, which restores mention spans instead of reader-facing
-  // anchors and leaves hashtags and video links as text.
-  const htmlContent = parseMarkdownToEditorHtml(content);
-
   const timestamp = (eventData.created_at || Math.floor(Date.now() / 1000)) * 1000;
 
   return {
     id: draftId || `draft_${Date.now()}_${Math.random().toString(36).substring(2, 9)}`,
     title,
     subtitle,
-    content: htmlContent,
+    content,
     coverImage,
     tags: userTags,
     ...(customSlug ? { customSlug } : {}),

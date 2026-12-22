@@ -81,11 +81,12 @@ export function stripArticleUploadingPlaceholders(markdown: string): string {
 
 /**
  * One-time migration helper: converts legacy Tiptap HTML drafts into Markdown
- * while leaving native Markdown drafts untouched.
+ * while leaving native Markdown drafts untouched. Tiptap's HTML always starts
+ * with a block tag; a tag further in may be Markdown showing an HTML sample.
  */
 export function normalizeArticleContent(content: string): string {
   if (!content) return '';
-  return isLegacyHtmlContent(content) ? htmlToArticleMarkdown(content) : content;
+  return LEGACY_HTML_START_RE.test(content) ? htmlToArticleMarkdown(content) : content;
 }
 
 /**
