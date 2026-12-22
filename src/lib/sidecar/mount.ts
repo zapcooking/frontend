@@ -2372,7 +2372,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
   function loadRecipeState(next: RecipeEditorState) {
     recipeForm = {
       ...next,
-      images: [...next.images].slice(0, MAX_RECIPE_IMAGES),
+      images: [...next.images],
       imageAlts: { ...next.imageAlts },
       tags: next.tags.map((t) => ({ ...t })),
       ingredients: [...next.ingredients],
@@ -2390,7 +2390,6 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
       loadRecipeState(createEmptyRecipeState());
       return true;
     }
-    initializeRecipeDraftStore();
     const found = getRecipeDraftWithSyncState(draftId);
     if (!found) {
       loadRecipeState(createEmptyRecipeState());
@@ -2566,9 +2565,13 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
     // explicitly saved as a draft, so opening /fork never pollutes drafts.
     if (recipeForm.isFork || recipePublished) return true;
     if (!recipeHasContent() && !recipeForm.draftId) return true;
-    if (!me()) return false;
+    if (get(draftOwner) !== mountOwner) return false;
     try {
-      const syncAvailable = syncToRelays && get(recipeDraftSyncState).syncAvailable;
+      const syncAvailable =
+        Boolean(mountOwner) &&
+        syncToRelays &&
+        me() === mountOwner &&
+        get(recipeDraftSyncState).syncAvailable;
       const result = saveRecipeDraft(
         recipeDraftInputFromState(recipeForm),
         recipeForm.draftId || undefined,
@@ -2830,8 +2833,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
   }
 
   function recipeDraftsForMe(): RecipeDraft[] {
-    if (!me()) return [];
-    initializeRecipeDraftStore();
+    if (get(draftOwner) !== mountOwner) return [];
     return [...get(recipeDraftsStore)].sort((a, b) => b.updatedAt - a.updatedAt);
   }
 
@@ -3366,7 +3368,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
         legacyRecipe.ingredients?.length ||
         legacyRecipe.directions?.length)
     ) {
-      if (me()) {
+      if (get(draftOwner) === mountOwner) {
         saveRecipeDraft(
           {
             title: legacyRecipe.name || '',
@@ -4872,12 +4874,17 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
   }
 
   async function publishRecipeNow() {
+    if (destroyed || posting) return;
+    if (uploadsInFlight > 0) {
+      errEl.textContent = 'Wait for your upload to finish before publishing.';
+      return;
+    }
     const problem = postValidation();
     if (problem) {
       errEl.textContent = problem;
       return;
     }
-    const pubkey = me();
+    const pubkey = mountOwner || me();
     const ndkInstance = get(ndk);
     if (live && !dryRunRequested() && (!ndkInstance || !ndkInstance.signer || !pubkey)) {
       errEl.textContent = 'Please sign in to publish.';
@@ -4910,6 +4917,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
       // Exact-source duplicate check for non-fork recipes with a source URL
       if (!recipeForm.isFork && recipeForm.sourceUrl.trim() && ndkInstance && pubkey && live && !dryRunRequested()) {
         const dup = await findSourceDuplicate(ndkInstance, pubkey, recipeForm.sourceUrl, place.identifier);
+        if (destroyed) return;
         if (dup) {
           recipeDuplicateHref = dup;
           errEl.textContent = 'You already published a recipe from this source URL.';
@@ -4927,6 +4935,12 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
         return;
       }
 
+      const { getAuthManager } = await import('$lib/authManager');
+      const authManager = getAuthManager();
+      if (authManager) await authManager.ensureNip46SignerReady();
+      await assertMountOwnerForSign();
+      if (destroyed) return;
+
       const event = new NDKEvent(ndkInstance!);
       event.kind = 30023;
       event.content = md;
@@ -4935,7 +4949,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
 
       // Persist draft right before publishing (for non-fork) so publishQueue can clean it up on retry success.
       let draftRef: { id: string; updatedAt: number } | undefined;
-      if (!recipeForm.isFork) {
+      if (!recipeForm.isFork && mountOwner && get(draftOwner) === mountOwner) {
         const saved = saveRecipeDraft(
           recipeDraftInputFromState(recipeForm),
           recipeForm.draftId || undefined,
@@ -4957,15 +4971,19 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
       });
 
       if (publishResult.success) {
-        if (draftRef) deletePublishedRecipeDraft(draftRef);
+        if (draftRef && mountOwner && get(draftOwner) === mountOwner) {
+          deletePublishedRecipeDraft(draftRef);
+        }
         recipePublished = { naddr, title: recipeForm.title.trim() || 'Untitled recipe' };
         recipeQueued = null;
         tabDirty = false;
         closedByPost = true;
         showToast('success', 'Recipe published!');
         opts.onRecipePublished?.({ naddr, title: recipePublished.title, queued: false });
-        if (showPreview) showPreview = false;
-        paintPane('recipes', false);
+        if (!destroyed) {
+          if (showPreview) showPreview = false;
+          paintPane('recipes', false);
+        }
       } else if (publishResult.queued) {
         if (draftRef) {
           recipeQueued = {
@@ -4974,26 +4992,34 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
             title: recipeForm.title.trim() || 'Untitled recipe'
           };
         }
-        errEl.textContent =
-          "Relays were slow to respond \u2014 we'll keep trying in the background and your draft is safe.";
+        if (!destroyed) {
+          errEl.textContent =
+            "Relays were slow to respond \u2014 we'll keep trying in the background and your draft is safe.";
+        }
         showToast('info', 'Recipe queued for background publishing');
         opts.onRecipePublished?.({ naddr, title: recipeForm.title.trim() || 'Untitled recipe', queued: true });
-      } else {
+      } else if (!destroyed) {
         errEl.textContent = publishResult.error || 'Failed to publish recipe. Please try again.';
       }
     } catch (e) {
-      errEl.textContent =
-        e instanceof Error
-          ? e.message
-          : typeof e === 'string'
-            ? e
-            : 'Failed to publish recipe. Please check your connection and try again.';
+      if (!destroyed) {
+        const msg =
+          e instanceof Error
+            ? e.message
+            : typeof e === 'string'
+              ? e
+              : 'Failed to publish recipe. Please check your connection and try again.';
+        errEl.textContent = msg;
+        if (/Account changed/i.test(msg)) showToast('error', msg);
+      }
     } finally {
       removePendingOp(opId);
       posting = false;
-      postLabel.textContent = postLabelText();
-      refreshPostState();
-      paintDraftsCount();
+      if (!destroyed) {
+        postLabel.textContent = postLabelText();
+        refreshPostState();
+        paintDraftsCount();
+      }
     }
   }
 
@@ -7362,7 +7388,8 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
     };
 
     async function handleRecipeFiles(files: File[]) {
-      const pubkey = me();
+      if (destroyed) return;
+      const pubkey = mountOwner || me();
       if (!pubkey) {
         photoErr.textContent = 'Sign in to upload photos.';
         return;
@@ -7376,6 +7403,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
       }
       photoErr.textContent = '';
       for (const file of toUpload) {
+        if (destroyed) return;
         photoBusy++;
         uploadsInFlight++;
         refreshPostState();
@@ -7383,18 +7411,23 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
         try {
           const info: Record<string, unknown> = {};
           const url = await composer.uploadMedia(file, pubkey, { info });
+          if (destroyed) return;
           if (recipeForm.images.length < MAX_RECIPE_IMAGES && !recipeForm.images.includes(url)) {
             recipeForm.images.push(url);
           }
           touchRecipe();
         } catch (e) {
-          photoErr.replaceChildren(...SidecarCore.uploadErrorParts(e));
-          showToast('error', (e as Error)?.message || 'Could not upload photo.');
+          if (!destroyed) {
+            photoErr.replaceChildren(...SidecarCore.uploadErrorParts(e));
+            showToast('error', (e as Error)?.message || 'Could not upload photo.');
+          }
         } finally {
           photoBusy = Math.max(0, photoBusy - 1);
           uploadsInFlight = Math.max(0, uploadsInFlight - 1);
-          refreshPostState();
-          paintGallery();
+          if (!destroyed) {
+            refreshPostState();
+            paintGallery();
+          }
         }
       }
     }
@@ -8819,6 +8852,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
       recipeDraftsInit = false;
       return;
     }
+    if (destroyed || get(draftOwner) !== mountOwner) return;
     paintDraftsCount();
     if (recipeQueued && !drafts.some((d) => d.id === recipeQueued?.draftId)) {
       const done = recipeQueued;

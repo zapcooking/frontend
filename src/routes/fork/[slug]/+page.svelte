@@ -7,6 +7,7 @@
   import { nip19 } from 'nostr-tools';
   import { signInPath } from '$lib/auth/signInReturn';
   import { isHiddenRecipeEvent } from '$lib/consts';
+  import { onDraftOwnerChange } from '$lib/draftOwner';
   import { ndk, userPublickey } from '$lib/nostr';
   import { openRecipe } from '$lib/openRecipe';
   import { ownRelayAddressOf } from '$lib/ownRelayRecipe';
@@ -34,13 +35,24 @@
     handle = null;
   }
 
-  async function mountEditor(initialRecipeState: RecipeEditorState) {
+  const stopOwnerWatch = onDraftOwnerChange((from, to) => {
+    if (!from) return;
+    loadSeq++;
+    teardown();
+    if (!to) {
+      void goto(signInPath());
+      return;
+    }
+    if (currentSlug) void loadData(currentSlug);
+  });
+
+  async function mountEditor(initialRecipeState: RecipeEditorState, seq: number) {
     await tick();
-    if (destroyed || !container) return;
+    if (destroyed || seq !== loadSeq || !container) return;
     teardown();
     const { mountMonoComposer } = await import('$lib/sidecar/mount');
-    if (destroyed || !container) return;
-    handle = await mountMonoComposer(container, {
+    if (destroyed || seq !== loadSeq || !container) return;
+    const nextHandle = await mountMonoComposer(container, {
       tab: 'recipes',
       lockedTab: 'recipes',
       live,
@@ -51,6 +63,11 @@
         }
       }
     });
+    if (destroyed || seq !== loadSeq) {
+      nextHandle.destroy();
+      return;
+    }
+    handle = nextHandle;
   }
 
   async function loadData(slug: string) {
@@ -120,7 +137,7 @@
       }
 
       loading = false;
-      await mountEditor(parsed);
+      await mountEditor(parsed, seq);
     } catch (e) {
       if (seq !== loadSeq || destroyed) return;
       errorMessage = e instanceof Error ? e.message : 'Failed to load recipe.';
@@ -149,6 +166,7 @@
 
   onDestroy(() => {
     destroyed = true;
+    stopOwnerWatch();
     teardown();
   });
 </script>

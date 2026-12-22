@@ -66,6 +66,7 @@ describe('recipeBridge', () => {
       directions: ['Boil pasta', 'Toss with garlic oil'],
       additionalMarkdown: 'Great with parmesan.',
       sourceUrl: 'https://example.com/garlic-pasta',
+      publishedAt: 1_700_000_000,
       otherSections: [{ after: 'Directions' as const, text: '## Storage\n\nKeeps 3 days refrigerated.' }]
     };
 
@@ -82,6 +83,7 @@ describe('recipeBridge', () => {
     expect(tags).toContainEqual(['d', 'garlic-pasta-abc12345']);
     expect(tags).toContainEqual(['title', 'Garlic Pasta']);
     expect(tags).toContainEqual(['r', 'https://example.com/garlic-pasta']);
+    expect(tags).toContainEqual(['published_at', '1700000000']);
     expect(tags).toContainEqual(['t', 'zapcooking']);
     expect(tags).toContainEqual(['t', 'zapcooking-garlic-pasta-abc12345']);
     expect(tags).toContainEqual(['t', 'zapcooking-italian']);
@@ -109,8 +111,9 @@ describe('recipeBridge', () => {
     ]);
   });
 
-  it('caps images at MAX_RECIPE_IMAGES and round-trips drafts & forked events', () => {
+  it('preserves >MAX_RECIPE_IMAGES existing pictures and scopes publishedAt/sourceUrl to own recipes', () => {
     const many = Array.from({ length: 15 }, (_, i) => `https://cdn.example/${i}.jpg`);
+    expect(many.length).toBeGreaterThan(MAX_RECIPE_IMAGES);
     const draftState = recipeStateFromDraft(
       {
         id: 'draft_1',
@@ -126,14 +129,19 @@ describe('recipeBridge', () => {
         ingredients: ['Water'],
         directions: ['Boil'],
         additionalMarkdown: '',
+        publishedAt: 1_710_000_000,
         createdAt: 1,
         updatedAt: 2
       },
       'a'.repeat(64)
     );
-    expect(draftState.images).toHaveLength(MAX_RECIPE_IMAGES);
+    expect(draftState.images).toHaveLength(15);
+    expect(draftState.publishedAt).toBe(1_710_000_000);
     expect(draftState.address).toContain(`30023:${'a'.repeat(64)}:`);
-    expect(recipeDraftInputFromState(draftState).images).toHaveLength(MAX_RECIPE_IMAGES);
+    const roundTrippedDraft = recipeDraftInputFromState(draftState);
+    expect(roundTrippedDraft.images).toHaveLength(15);
+    expect(roundTrippedDraft.publishedAt).toBe(1_710_000_000);
+    expect(buildRecipeEventTags(draftState, 'soup').filter((t) => t[0] === 'image')).toHaveLength(15);
 
     const mockEvent = {
       kind: 30023,
@@ -143,30 +151,38 @@ describe('recipeBridge', () => {
       tags: [
         ['d', 'fried-egg'],
         ['title', 'Fried Egg'],
+        ['r', 'https://blog.example/fried-egg'],
+        ['published_at', '1705000000'],
         ['t', 'zapcooking'],
         ['t', 'zapcooking-fried-egg'],
         ['t', 'zapcooking-breakfast'],
-        ['image', 'https://cdn.example/egg.jpg'],
-        ['imeta', 'url https://cdn.example/egg.jpg', 'm image/png', 'alt Sunny side up']
+        ...many.map((url) => ['image', url]),
+        ['imeta', 'url https://cdn.example/0.jpg', 'm image/png', 'alt Sunny side up']
       ],
       tagValue: (name: string) => (name === 'd' ? 'fried-egg' : undefined)
     } as unknown as NDKEvent;
 
-    // Own recipe preserves otherSections
+    // Own recipe preserves otherSections, publishedAt, sourceUrl, and all 15 existing images
     const ownParsed = recipeStateFromEvent(mockEvent, 'a'.repeat(64));
     expect('error' in ownParsed).toBe(false);
     if (!('error' in ownParsed)) {
       expect(ownParsed.title).toBe('Fried Egg');
-      expect(ownParsed.imageAlts['https://cdn.example/egg.jpg']).toBe('Sunny side up');
-      expect(ownParsed.sourceImetaTags?.has('https://cdn.example/egg.jpg')).toBe(true);
+      expect(ownParsed.images).toHaveLength(15);
+      expect(ownParsed.imageAlts['https://cdn.example/0.jpg']).toBe('Sunny side up');
+      expect(ownParsed.sourceImetaTags?.has('https://cdn.example/0.jpg')).toBe(true);
       expect(ownParsed.otherSections?.length).toBe(1);
+      expect(ownParsed.publishedAt).toBe(1_705_000_000);
+      expect(ownParsed.sourceUrl).toBe('https://blog.example/fried-egg');
     }
 
-    // Somebody else's recipe drops otherSections so hidden sections aren't forked unseen
+    // Somebody else's recipe drops otherSections, publishedAt, and sourceUrl so a fork starts fresh
     const otherParsed = recipeStateFromEvent(mockEvent, 'b'.repeat(64));
     expect('error' in otherParsed).toBe(false);
     if (!('error' in otherParsed)) {
+      expect(otherParsed.images).toHaveLength(15);
       expect(otherParsed.otherSections).toBeUndefined();
+      expect(otherParsed.publishedAt).toBeUndefined();
+      expect(otherParsed.sourceUrl).toBe('');
     }
   });
 });

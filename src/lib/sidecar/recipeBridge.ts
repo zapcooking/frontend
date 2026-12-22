@@ -23,7 +23,13 @@ import {
   withImetaAlt
 } from '$lib/feed/imeta';
 import { formatCoordinate } from '$lib/coordinate';
-import { recipeAddress, recipeCategories, recipeNameTag } from '$lib/recipeAddress';
+import {
+  recipeAddress,
+  recipeCategories,
+  recipeNameTag,
+  recipePublishedAt,
+  recipeSourceUrl
+} from '$lib/recipeAddress';
 import {
   createMarkdown,
   parseMarkdownForEditing,
@@ -56,6 +62,8 @@ export interface RecipeEditorState {
   /** Parts of the edited recipe that the form has no field for; preserved verbatim on publish. */
   otherSections?: OtherSection[];
   sourceUrl: string;
+  /** When the edited recipe first came out, in Unix seconds; preserved on own-recipe edits. */
+  publishedAt?: number;
 }
 
 export function createEmptyRecipeState(): RecipeEditorState {
@@ -77,7 +85,8 @@ export function createEmptyRecipeState(): RecipeEditorState {
     directions: [],
     additionalMarkdown: '',
     otherSections: undefined,
-    sourceUrl: ''
+    sourceUrl: '',
+    publishedAt: undefined
   };
 }
 
@@ -189,6 +198,9 @@ export function buildRecipeEventTags(state: RecipeEditorState, identifier: strin
   if (normalizedSource) {
     tags.push(['r', normalizedSource]);
   }
+  if (state.publishedAt) {
+    tags.push(['published_at', String(state.publishedAt)]);
+  }
 
   tags.push(['t', RECIPE_TAG_PREFIX_NEW]);
   tags.push(recipeNameTag(identifier));
@@ -197,7 +209,7 @@ export function buildRecipeEventTags(state: RecipeEditorState, identifier: strin
     tags.push(['summary', state.summary.trim()]);
   }
 
-  const images = state.images.map((u) => u.trim()).filter(Boolean).slice(0, MAX_RECIPE_IMAGES);
+  const images = state.images.map((u) => u.trim()).filter(Boolean);
   for (const img of images) {
     tags.push(['image', img]);
   }
@@ -237,7 +249,7 @@ export function recipeStateFromDraft(draft: RecipeDraft, pubkey: string): Recipe
     address: addr,
     isFork: false,
     title: draft.title || '',
-    images: Array.isArray(draft.images) ? [...draft.images].slice(0, MAX_RECIPE_IMAGES) : [],
+    images: Array.isArray(draft.images) ? [...draft.images] : [],
     imageAlts: { ...(draft.imageAlts || {}) },
     sourceImetaTags: undefined,
     tags: Array.isArray(draft.tags) ? draft.tags.map((t) => ({ ...t })) : [],
@@ -250,7 +262,8 @@ export function recipeStateFromDraft(draft: RecipeDraft, pubkey: string): Recipe
     directions: Array.isArray(draft.directions) ? [...draft.directions] : [],
     additionalMarkdown: draft.additionalMarkdown || '',
     otherSections: draft.otherSections ? [...draft.otherSections] : undefined,
-    sourceUrl: normalizeSourceUrl(draft.sourceUrl || '')
+    sourceUrl: normalizeSourceUrl(draft.sourceUrl || ''),
+    publishedAt: draft.publishedAt
   };
 }
 
@@ -259,7 +272,7 @@ export function recipeDraftInputFromState(
 ): Omit<RecipeDraft, 'id' | 'createdAt' | 'updatedAt'> {
   return {
     title: state.title,
-    images: [...state.images].slice(0, MAX_RECIPE_IMAGES),
+    images: [...state.images],
     imageAlts: { ...state.imageAlts },
     tags: state.tags.map((t) => ({ ...t })),
     summary: state.summary,
@@ -272,6 +285,7 @@ export function recipeDraftInputFromState(
     additionalMarkdown: state.additionalMarkdown,
     otherSections: state.otherSections,
     sourceUrl: normalizeSourceUrl(state.sourceUrl || '') || undefined,
+    publishedAt: state.publishedAt,
     address: state.address
   };
 }
@@ -289,7 +303,8 @@ export function recipeStateFromEvent(
   const titleTag = event.tags.find((t) => t[0] === 'title')?.[1] || '';
   const summaryTag = event.tags.find((t) => t[0] === 'summary')?.[1] || '';
   const imageTags = event.tags.filter((t) => t[0] === 'image' && t[1]).map((t) => t[1]);
-  const rTag = event.tags.find((t) => t[0] === 'r' && t[1])?.[1] || '';
+  // My own recipe keeps its first date, original link, and unrecognized sections. A copy is new.
+  const own = event.pubkey === viewerPubkey;
 
   const address = formatCoordinate({
     kind: 30023,
@@ -302,7 +317,7 @@ export function recipeStateFromEvent(
     address,
     isFork: true,
     title: titleTag,
-    images: imageTags.slice(0, MAX_RECIPE_IMAGES),
+    images: imageTags,
     imageAlts: Object.fromEntries(imetaAltByUrl(event)),
     sourceImetaTags: imetaTagsByUrl(event),
     tags: recipeCategories(event.tags),
@@ -314,8 +329,8 @@ export function recipeStateFromEvent(
     ingredients: parsed.ingredients ? [...parsed.ingredients] : [],
     directions: parsed.directions ? [...parsed.directions] : [],
     additionalMarkdown: parsed.additionalMarkdown || '',
-    // The form cannot show unrecognized sections, so only preserve them for the original author.
-    otherSections: event.pubkey === viewerPubkey ? parsed.otherSections : undefined,
-    sourceUrl: normalizeSourceUrl(rTag)
+    otherSections: own ? parsed.otherSections : undefined,
+    sourceUrl: own ? (recipeSourceUrl(event.tags) ?? '') : '',
+    publishedAt: own ? recipePublishedAt(event.tags) : undefined
   };
 }

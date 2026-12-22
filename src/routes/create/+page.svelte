@@ -51,14 +51,49 @@
     }
   }
 
+  let mountSeq = 0;
+
+  async function mountComposer(draftParam: string | null) {
+    const seq = ++mountSeq;
+    handle?.destroy();
+    handle = null;
+    mountError = '';
+    currentDraftId = draftParam;
+
+    try {
+      const { mountMonoComposer } = await import('$lib/sidecar/mount');
+      if (destroyed || seq !== mountSeq || !container) return;
+      const nextHandle = await mountMonoComposer(container, {
+        tab: 'recipes',
+        live,
+        initialRecipeDraftId: draftParam || '__new__',
+        onRecipeDraftChange: (draftId) => {
+          syncDraftQuery(draftId);
+        }
+      });
+      if (destroyed || seq !== mountSeq) {
+        nextHandle.destroy();
+        return;
+      }
+      handle = nextHandle;
+    } catch (e) {
+      if (destroyed || seq !== mountSeq) return;
+      mountError = e instanceof Error ? e.message : 'Could not load the recipe editor.';
+    }
+  }
+
   const stopOwnerWatch = onDraftOwnerChange((from, to) => {
     if (!from) return;
     if (!to) {
+      mountSeq++;
+      handle?.destroy();
+      handle = null;
       void goto(signInPath());
       return;
     }
     syncDraftQuery(null);
-    handle?.openRecipeDraft?.(null);
+    initializeDraftStore();
+    void mountComposer(null);
   });
 
   onMount(async () => {
@@ -75,22 +110,7 @@
     }
 
     const draftParam = $page.url.searchParams.get('draft');
-    currentDraftId = draftParam;
-
-    try {
-      const { mountMonoComposer } = await import('$lib/sidecar/mount');
-      if (destroyed || !container) return;
-      handle = await mountMonoComposer(container, {
-        tab: 'recipes',
-        live,
-        initialRecipeDraftId: draftParam || '__new__',
-        onRecipeDraftChange: (draftId) => {
-          syncDraftQuery(draftId);
-        }
-      });
-    } catch (e) {
-      mountError = e instanceof Error ? e.message : 'Could not load the recipe editor.';
-    }
+    await mountComposer(draftParam);
   });
 
   afterNavigate(({ from, to }) => {
