@@ -85,7 +85,7 @@
 
     <h3 class="text-xl font-semibold mt-6 mb-3" style="color: var(--color-text-primary)">1.5 On-Device Storage</h3>
 
-    <p>The Service stores information on your device — application preferences in the mobile apps, and browser local storage on the website — to keep settings such as your theme, session state, and wallet connection details. This information stays on your device and is not sent to us, except cooking preferences you choose to share with Cheffy (see "AI features").</p>
+    <p>The Service stores information on your device — application preferences in the mobile apps, and browser local storage on the website — to keep settings such as your theme, session state, and wallet connection details. This information stays on your device and is not sent to us, except cooking preferences used with Cheffy, as described in "AI features".</p>
 
     <p>Some settings are not only local. Your relay list and your mute and block lists are published to Nostr as events signed with your own key, which means they are stored on relays, including ours. Your private key stays on your device unless an encrypted copy is saved in one of these places: on our servers, if you use passkey sign-in with “Sign in on other devices” turned on (section 8); in your own Google Drive, if you made a Google Drive backup (section 7); or in your iCloud Keychain, if you created your account with Continue with Apple (section 7).</p>
 
@@ -191,7 +191,7 @@
 
     <p>Zap Cooking offers AI-assisted features including Cheffy, Sous Chef recipe extraction, note review, and Nourish scoring. They are optional. If you do not use them, none of your content is sent to OpenAI.</p>
 
-    <p><strong>What is sent.</strong> When you use one of these features, the content you submit — recipe text, a URL, an image, or your message to Cheffy — is transmitted to our servers and forwarded to OpenAI for processing. If you turn on "Use my cooking preferences", the saved preferences that apply to your request are sent too. Your dietary goal is sent only if you also choose to share it. Your Nostr public key is associated with the request so we can apply your membership entitlement and credit balance.</p>
+    <p><strong>What is sent.</strong> When you use one of these features, the content you submit — recipe text, a URL, an image, or your message to Cheffy — is transmitted to our servers and forwarded to OpenAI for processing. If you turn on "Use my cooking preferences", the saved preferences that apply to your Cheffy chat request are sent too. Plan with Cheffy has its own form, which fills in your saved servings and, for plans with only weeknight dinners, your saved time limit. Those are sent with your plan even if "Use my cooking preferences" is off, but you can change or clear them first. When "Use My Pantry" is on for a plan, the names of your pantry ingredients are sent too. Your dietary goal is sent only if you choose to share it. Your Nostr public key is associated with the request so we can apply your membership entitlement and credit balance.</p>
 
     <p><strong>Nourish results are published publicly.</strong> When a recipe is scored, the resulting scores, suggested improvements, and ingredient signals are published to Nostr relays, including relays we do not operate. This is how Nourish scores appear across the network. Like anything published to Nostr, these results are public and permanent, and we cannot retract them from relays we do not control.</p>
 
