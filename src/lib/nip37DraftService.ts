@@ -1189,8 +1189,13 @@ export async function publishDraft(
 
 /**
  * Publish an article draft to remote relays (with debouncing)
+ * @param changedAt - As for publishDraft
  */
-export function publishArticleDraftDebounced(draft: ArticleDraft, author: string): void {
+export function publishArticleDraftDebounced(
+  draft: ArticleDraft,
+  author: string,
+  changedAt?: number
+): void {
   if (!browser || !author || get(userPublickey) !== author || !hasEncryptionSupport()) return;
 
   // Clear existing timer for this draft
@@ -1202,7 +1207,7 @@ export function publishArticleDraftDebounced(draft: ArticleDraft, author: string
   // Set new debounce timer
   const timer = setTimeout(() => {
     publishDebounceTimers.delete(draft.id);
-    publishArticleDraft(draft, author).catch(e => {
+    publishArticleDraft(draft, author, changedAt).catch(e => {
       console.error('[NIP-37] Debounced article publish failed:', e);
     });
   }, PUBLISH_DEBOUNCE_MS);
@@ -1212,8 +1217,13 @@ export function publishArticleDraftDebounced(draft: ArticleDraft, author: string
 
 /**
  * Immediately publish an article draft to remote relays
+ * @param changedAt - As for publishDraft
  */
-export async function publishArticleDraft(draft: ArticleDraft, author: string): Promise<boolean> {
+export async function publishArticleDraft(
+  draft: ArticleDraft,
+  author: string,
+  changedAt?: number
+): Promise<boolean> {
   if (!browser) return false;
 
   const pubkey = author;
@@ -1257,7 +1267,7 @@ export async function publishArticleDraft(draft: ArticleDraft, author: string): 
     ];
 
     // Sign the event
-    await signAs(event, pubkey, { id: draft.id, want: 'uploaded' });
+    await signAs(event, pubkey, { id: draft.id, want: 'uploaded', changedAt });
 
     // Get private relays
     const relays = await getPrivateRelays(pubkey);

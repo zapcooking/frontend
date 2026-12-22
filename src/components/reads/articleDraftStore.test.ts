@@ -23,6 +23,8 @@ const nip37 = vi.hoisted(() => ({
   fetchRemoteDrafts: vi.fn(async (): Promise<any[]> => []),
   fetchRemoteDraftSet: vi.fn(),
   foreignIds: [] as string[],
+  // None of the drafts asked for by id is there.
+  findDraftCopies: vi.fn(async () => new Map()),
   publishArticleDraftDebounced: vi.fn(),
   publishArticleDraft: vi.fn(async () => true),
   deleteDraftRemote: vi.fn(async (): Promise<number | false> => Date.now()),

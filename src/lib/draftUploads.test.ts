@@ -74,8 +74,7 @@ const nostr = async () => {
       setTimeout(() => {
         h.onAsk?.();
         if (h.silent.includes(url)) return;
-        for (const c of h.relays[url] ?? [])
-          if (filter['#d'].includes(c.id)) on.event?.(event(c));
+        for (const c of h.relays[url] ?? []) if (filter['#d'].includes(c.id)) on.event?.(event(c));
         on.eose?.();
       }, 10);
       return { on: (name: string, f: () => void) => (on[name] = f), stop: () => {} };
@@ -126,6 +125,9 @@ const ID = 'draft_1700000000000_abc1234';
 const NEW = 'draft_1700000000001_def5678';
 const [R1, R2, R3] = ['wss://one.example', 'wss://two.example', 'wss://three.example'];
 
+// Slow the first time.
+await Promise.all([import('turndown'), import('$lib/parser')]);
+
 const storage = new Map<string, string>();
 beforeEach(() => {
   vi.resetModules();
@@ -161,11 +163,17 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-/** Moves the pretend clock on; loading the article library takes real time. */
+const realTimeout = setTimeout;
+/**
+ * Moves the pretend clock on. The first sync loads a library, and so does an
+ * article's upload, 5 s after it: both take real time.
+ */
 async function pass(ms: number) {
-  await vi.advanceTimersByTimeAsync(ms);
-  await vi.dynamicImportSettled();
-  await vi.advanceTimersByTimeAsync(100);
+  for (const step of [ms, 6000, 100]) {
+    await vi.advanceTimersByTimeAsync(step);
+    await new Promise((done) => realTimeout(done, 15));
+    await vi.dynamicImportSettled();
+  }
 }
 
 const kinds = {
@@ -183,6 +191,20 @@ const kinds = {
         remove: (id: string) => void store.deleteDraft(id),
         refresh: () => store.forceRefreshFromRemote(),
         problem: () => get(store.draftSyncState).syncError
+      };
+    }
+  },
+  article: {
+    key: 'zapcooking_article_drafts',
+    text: (title: string) => `article ${title}`,
+    async open() {
+      const store = await import('../components/reads/articleDraftStore');
+      return {
+        sync: () => store.syncDraftsFromRemote(),
+        titles: () => get(store.drafts).map((d) => d.title),
+        edit: (id: string, title: string) =>
+          void store.saveDraft({ ...get(store.drafts).find((d) => d.id === id)!, title }),
+        remove: (id: string) => void store.deleteDraft(id)
       };
     }
   }
@@ -305,12 +327,37 @@ for (const [name, kind] of Object.entries(kinds)) {
       expect(sent(ID)[0].created_at).toBeGreaterThan(sec(NOW - HOUR));
     });
 
-    it("one changed here after the copy there, which was sent later, goes up newer than it", async () => {
-      // Copies here say they were written long ago; their own date is when they were sent.
-      everywhere(copy(ID, 'Soup', NOW - HOUR));
-      await start(mine(ID, 'Better soup', NOW - 2 * HOUR));
-      expect(sent(ID).map((e) => e.created_at)).toEqual([(NOW - HOUR) / 1000 + 1]);
-    });
+    if (name === 'article')
+      it("a read that fails doesn't forget the date a copy there has", async () => {
+        // Written on a device whose clock is ahead: a deletion has to be newer.
+        const ahead = NOW + HOUR;
+        everywhere(copy(ID, 'Soup', ahead));
+        const page = await start(mine(ID, 'Soup', ahead));
+        h.readFails = true;
+        const syncing = page.sync();
+        await pass(20_000);
+        await syncing;
+        page.remove(ID);
+        await pass(1000);
+        expect(sent(ID)).toEqual([{ id: ID, text: '', created_at: ahead / 1000 + 1 }]);
+      });
+
+    if (name === 'article')
+      it('a read that finds no articles uploads none', async () => {
+        await start(mine(ID, 'Soup', NOW - HOUR));
+        await pass(20_000);
+        expect(h.asked).toEqual([]);
+        expect(h.sent).toEqual([]);
+      });
+
+    // An article is only sent again when it was changed after its copy was sent.
+    if (name === 'recipe')
+      it('one changed here after the copy there, which was sent later, goes up newer than it', async () => {
+        // Copies here say they were written long ago; their own date is when they were sent.
+        everywhere(copy(ID, 'Soup', NOW - HOUR));
+        await start(mine(ID, 'Better soup', NOW - 2 * HOUR));
+        expect(sent(ID).map((e) => e.created_at)).toEqual([(NOW - HOUR) / 1000 + 1]);
+      });
 
     it('nothing goes up when the account changes while it asks', async () => {
       everywhere(other);
@@ -341,7 +388,9 @@ for (const [name, kind] of Object.entries(kinds)) {
 it('a refresh that times out keeps the recipe drafts and says so', async () => {
   storage.set(
     `${kinds.recipe.key}:${ME}`,
-    JSON.stringify([{ id: ID, title: 'Soup', updatedAt: NOW - HOUR, createdAt: 1, ingredients: [] }])
+    JSON.stringify([
+      { id: ID, title: 'Soup', updatedAt: NOW - HOUR, createdAt: 1, ingredients: [] }
+    ])
   );
   await import('$lib/nostr');
   h.account.set(ME);
