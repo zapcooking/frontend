@@ -1,7 +1,8 @@
 // Loaded into the website's server by demo.mjs. Every relay it opens is the local one, and
 // Pantry is made up, so nothing leaves this computer. QA_CONTROL is a file that demo.mjs
-// changes while the server runs: { names, relays: 'ok' | 'down', blogs }, where blogs
-// has a status and a page for each made-up homepage, or where it sends visitors.
+// changes while the server runs: { names, relays: 'ok' | 'down', blogs, members }, where blogs
+// has a status and a page for each made-up homepage, or where it sends visitors, and members
+// says 'ended' or 'down' for an account. Everyone else is a member.
 import { readFileSync } from 'node:fs';
 
 const control = () => JSON.parse(readFileSync(process.env.QA_CONTROL, 'utf8'));
@@ -24,7 +25,12 @@ globalThis.fetch = async (input, init) => {
       headers: { 'Content-Type': 'text/html' }
     });
   if (url.hostname !== 'pantry.zap.cooking') throw new Error(`blocked by the check: ${url.host}`);
-  const { names } = control();
+  const { names, members = {} } = control();
+  if (url.pathname.startsWith('/api/members/')) {
+    const state = members[url.pathname.split('/').pop()] ?? 'active';
+    if (state === 'down') return new Response('', { status: 500 });
+    return Response.json({ status: state, is_member: state === 'active' });
+  }
   if (url.pathname.startsWith('/api/nip05/')) {
     const found = Object.keys(names).find((n) => url.pathname.endsWith(names[n]));
     return found ? Response.json({ username: found }) : new Response('', { status: 404 });

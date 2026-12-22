@@ -7,14 +7,14 @@
  */
 import { json, type RequestHandler } from '@sveltejs/kit';
 import { env } from '$env/dynamic/private';
-import { mayHaveKitchenPage } from '$lib/kitchenPage/access.server';
+import { mayShowKitchenPage } from '$lib/kitchenPage/access.server';
 import { loadAllRecipes, loadKitchenPage } from '$lib/kitchenPage/kitchenPage.server';
 import { loadReadsModerationLists } from '$lib/reads/moderation.server';
 
 export const GET: RequestHandler = async ({ params, platform }) => {
   const pubkey = params.pubkey?.toLowerCase() ?? '';
   const missing = () => json({ error: 'Not found' }, { status: 404 });
-  if (!mayHaveKitchenPage(env, pubkey)) return missing();
+  if (!mayShowKitchenPage(env, pubkey)) return missing();
 
   const moderation = await loadReadsModerationLists(platform?.env?.GATED_CONTENT ?? null);
   const { state } = await loadKitchenPage({ pubkey, moderation });
