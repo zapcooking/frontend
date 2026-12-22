@@ -5,7 +5,13 @@ import {
   invoiceFor,
   invoiceMsats
 } from './invoiceAmount';
-import { ASKED_MSATS, makeInvoice, RIGHT_INVOICE, WRONG_INVOICES } from '../test/fixtures/invoices';
+import {
+  ASKED_MSATS,
+  makeInvoice,
+  RIGHT_INVOICE,
+  withPrefix,
+  WRONG_INVOICES
+} from '../test/fixtures/invoices';
 
 const refusal = (run: () => unknown) => {
   try {
@@ -28,6 +34,11 @@ describe('an invoice for the amount asked for', () => {
       RIGHT_INVOICE.toUpperCase()
     );
   });
+});
+
+it('the checksum written for the refused cases is a right one', () => {
+  expect(withPrefix('lnbc210n')).toBe(RIGHT_INVOICE);
+  expect(withPrefix('lnbc21m')).toBe(makeInvoice('21m'));
 });
 
 describe('any other invoice is refused, with its own error', () => {
