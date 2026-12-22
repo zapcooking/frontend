@@ -1149,7 +1149,11 @@ await visit('My page, no name', { before: signedInAs(unlucky) }, async (page) =>
   await page.getByText('Your page needs a zap.cooking name').waitFor();
   check('no name: asked to choose one first', (await saveButton(page).count()) === 0);
   await turnOffButton(page).waitFor();
-  check('no name: a page that’s on can still be turned off', true);
+  check(
+    'no name: a page that’s on can still be turned off, and isn’t called open',
+    (await page.getByText('Nobody can open your page right now').count()) === 1 &&
+      (await page.getByText('Your page is on.').count()) === 0
+  );
   await shot(page, 'my-page-no-name');
   await page.getByRole('button', { name: 'Choose your name' }).click();
   await page.getByLabel('Choose Your Username').fill('una_cooks');
@@ -1199,6 +1203,7 @@ for (const [state, says] of [
         (state === 'ended' ? 1 : 0)
     );
     const open = () => fetch(`${ON}/kitchen/una?fresh`, { redirect: 'manual' });
+    await page.getByText('Your page is on. You can still turn it off here.').waitFor();
     check(`${state}: the page is still up`, (await open()).status === 200);
     await shot(page, `my-page-membership-${state}`);
     const wide = await page.evaluate(() => document.documentElement.scrollWidth);
