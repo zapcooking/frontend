@@ -1,3 +1,7 @@
+<script context="module" lang="ts">
+  let draftsAnswered = 0;
+</script>
+
 <script lang="ts">
   /**
    * The monocomposer over the page: the app's Modal (the dark, translucent
@@ -70,8 +74,8 @@
   }
 
   // "Open on drafts" (the + menu's Drafts): answered once the composer is
-  // up, and again for each new ask while it stays open.
-  let draftsAnswered = $monoComposerDraftsRequest;
+  // up, and again for each new ask while it stays open. `draftsAnswered` is
+  // the module's: the first ask is what loads this component.
   $: if (handle && $monoComposerDraftsRequest !== draftsAnswered) {
     draftsAnswered = $monoComposerDraftsRequest;
     handle.showDrafts();
