@@ -1,7 +1,7 @@
 /**
  * Which foods a cook named, and which of a recipe's ingredients they match. Pure: word
  * lists only, no AI. It decides what comes first and never checks allergies or diets:
- * if a message may rule a food out, nothing is matched, rather than guessing which.
+ * unless everything the cook wrote is a plain request, nothing is matched.
  */
 import { extractIngredientItems, markdownBeforeDirections } from '$lib/recipe/sections';
 import { PANTRY_KEYWORDS } from '$lib/pantry/categories';
@@ -103,15 +103,46 @@ export function foodsInRecipes(ingredients: Iterable<string>): Set<string> {
   return found;
 }
 
-// Phrases with a "no" in them that don't rule out a food.
+/**
+ * The words of a plain request. With any other word, no food is matched: the cook may be
+ * saying anything about it. Don't add words that could turn a food down ("only", "less",
+ * "off", "but", "if", "are"), or people who might not eat it ("son", "wife").
+ */
+const REQUEST_WORDS = new Set(
+  list(`
+  a an and or the this some any of for from in on to with using use up plus also
+  i i'd i'll i'm i've we we'd we'll we've me my our us you your let's
+  can could would will do have got need want like love make making cook cooking eat serve feed find
+  show give suggest recommend help what what's which how please thanks thank hi hey hello cheffy
+  something anything idea ideas recipe recipes meal meals dish dishes food
+  breakfast brunch lunch dinner supper snack side main course dessert
+  tonight today tomorrow now week weeknight weekend night evening monday tuesday wednesday thursday
+  friday saturday sunday quick quickly fast easy simple healthy fresh cozy warm nice good great tasty
+  delicious favorite favourite new family friendly kid kids guests friends people person
+  one two three four five six seven eight nine ten twelve dozen couple half
+  minute minutes min mins hour hours hr hrs under within around about serving servings serves
+  leftover leftovers fridge freezer pantry frozen canned dried can cans jar bag bunch pack pound pounds
+  lb lbs oz cup cups thigh thighs breast breasts wings drumsticks fillet fillets ground minced boneless
+  skinless shredded chopped whole
+  baked bake roast roasted roasting grilled grill fried sauteed braised pan skillet oven sheet pot
+  one-pot instant slow cooker air fryer wok stir fry stew casserole bowl bowls sandwich sandwiches
+  taco tacos curry soup salad pie cake`)
+);
+// "½" and "20-minute" are fine. Anything else, such as "🚫", "=", "w/out" or "-eggs", isn't.
+const PLAIN_TEXT =
+  /^(?:[\p{L}\p{N}\s.,;:!?'"&%°]|(?<=[\p{L}\p{N}])[-–/](?=\p{N})|(?<=[\p{L}\p{N}])-(?=\p{L}))*$/u;
+const NO_AMOUNT = /(?<![\d.,])0(?![\d.,])/;
+
+// Everyday phrases with a "no" in them, or a word that's not on the list. Never a doubt
+// about someone, such as "not sure if" or "no idea".
 const HARMLESS = new RegExp(
-  '\\b(?:not sure (?:what|how|if|which)|not too (?:spicy|hot|heavy|sweet|salty|long|hard|complicated)|' +
-    "no (?:idea|clue|time|more than|longer than)|don't know (?:what|how|which)|" +
-    "don't have (?:much|a lot of|any|enough) time|free[- ]range|feel free)\\b",
+  "\\b(?:(?:not sure|don't know) (?:what|how) to (?:make|cook|do)|not too spicy|don't have much time|" +
+    '(?:no more|no longer|less|fewer) than \\d+[- ]?(?:min(?:ute)?s?|hours?|hrs?)|free[- ]range)\\b',
   'giu'
 );
 /**
- * An allergy, a reaction, a diet, or anything that may rule a food out. Wide on purpose:
+ * An allergy, a reaction, a diet, or a "no". Checked as well as the words above, because some
+ * of these are made of plain words or could be learned as foods. Wide on purpose:
  * missing a match is fine, and showing an allergen as wanted isn't.
  */
 const RULES_OUT = new RegExp(
@@ -121,7 +152,7 @@ const RULES_OUT = new RegExp(
     '\\b(?:do|does|did|ca|wo|is|are|should|would|could|have|has)nt\\b|\\bfree\\b',
     // Allergies and reactions, also misspelled.
     'al+[eu]rg|al+ergi|intoleran|sensitiv|c(?:o)?eliac|anaph|epi-?pen|histamine|\\breact',
-    '\\b(?:hives?|rash|rashes|itch\\w*|swell\\w*|swollen|sick|ill|vomit\\w*|nause\\w*|bloat\\w*|cramps?|migraines?|hurts?|hospital|doctor|fodmap|ibs)\\b',
+    '\\b(?:can|could|will|would) (?:\\w+ ){1,3}(?:have|eat)\\b|\\b(?:hives?|rash|rashes|itch\\w*|swell\\w*|swollen|sick|ill|vomit\\w*|nause\\w*|bloat\\w*|cramps?|migraines?|hurts?|hospital|doctor|fodmap|ibs)\\b',
     '\\b(?:trouble|problems?|issues?) with\\b|\\bdisagrees?\\b|\\bupsets?\\b',
     // Avoiding, disliking, leaving out.
     '\\bavoid|\\b(?:stay\\w*|keep\\w*|steer\\w*|kept) (?:away|clear|off)\\b|\\boff[- ]limits\\b',
@@ -134,33 +165,44 @@ const RULES_OUT = new RegExp(
   'iu'
 );
 
-/** May this message rule out a food? Then no food in the conversation is matched at all. */
-export const mayRuleOutFood = (message: string): boolean =>
-  RULES_OUT.test(message.replace(/[’‘`´]/g, "'").replace(HARMLESS, ' '));
+/**
+ * May this message rule out a food, or say something else about one? True unless it's a plain
+ * request. Then no food in the conversation is matched at all.
+ */
+export function mayRuleOutFood(message: string, extra: ReadonlySet<string> = new Set()): boolean {
+  const text = message.replace(/[’‘`´]/g, "'").replace(HARMLESS, ' ');
+  if (RULES_OUT.test(text) || !PLAIN_TEXT.test(text) || NO_AMOUNT.test(text)) return true;
+  return scan(text, extra).others.some((word) => !REQUEST_WORDS.has(word));
+}
 
-function scan(text: string, extra: ReadonlySet<string>): NamedFood[] {
+/** The foods in a text, and every word that isn't part of one. */
+function scan(text: string, extra: ReadonlySet<string>): { foods: NamedFood[]; others: string[] } {
   const written = words(text);
   const keys = written.map(singularizeToken);
-  const out: NamedFood[] = [];
+  const foods: NamedFood[] = [];
+  const others: string[] = [];
   for (let i = 0; i < keys.length; i++) {
+    let isPart = false;
     for (let n = Math.min(LONGEST, keys.length - i); n > 0; n--) {
       const key = keys.slice(i, i + n).join(' ');
       const isFood =
         KNOWN.has(key) || (n === 1 && !NOT_FOOD.has(key) && (key in KINDS || extra.has(key)));
       if (!isFood) continue;
-      if (!out.some((f) => f.key === key)) {
-        out.push({ key, label: written.slice(i, i + n).join(' ') });
+      if (!foods.some((f) => f.key === key)) {
+        foods.push({ key, label: written.slice(i, i + n).join(' ') });
       }
       i += n - 1;
+      isPart = true;
       break;
     }
+    if (!isPart) others.push(written[i]);
   }
-  return out;
+  return { foods, others };
 }
 
-/** The foods a message asks for. None if it may rule one out. `extra`: from `foodsInRecipes`. */
+/** The foods a message asks for. None unless it's a plain request. `extra`: from `foodsInRecipes`. */
 export const namedFoods = (message: string, extra: ReadonlySet<string> = new Set()): NamedFood[] =>
-  mayRuleOutFood(message) ? [] : scan(message, extra);
+  mayRuleOutFood(message, extra) ? [] : scan(message, extra).foods;
 
 function hasFood(ingredient: string, key: string): boolean {
   const have = ingredient.split(' ');

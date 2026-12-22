@@ -662,7 +662,9 @@
       content: '',
       kind: 'finder',
       findFor,
-      alsoSaid: thread.filter((m) => m.role === 'user').map((m) => m.content),
+      alsoSaid: thread
+        .filter((m) => m.role === 'user' && m.content !== SURPRISE)
+        .map((m) => m.content),
       localOnly: true,
       expression: 'happy'
     };

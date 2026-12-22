@@ -24,11 +24,13 @@ servings from what the cook wrote (a later message changes one detail at a time)
 with the foods they named first and says which. Foods come from word lists and from the recipes'
 own ingredients (`foods.ts`).
 
-**Allergies and foods to avoid.** If anything the cook wrote in the conversation may rule a food
-out (an allergy, a reaction, a diet, or a "no", "without" or "stay away from"), no food is matched:
-none is moved to the top or labelled "Has …". The check is wide on purpose, because missing a match
-is fine and labelling an allergen as wanted isn't. **Recipes with that food aren't removed**: the
-search doesn't check allergies or diets, and says so beside the results.
+**Allergies and foods to avoid.** Foods are matched only when everything the cook wrote in the
+conversation is a plain request: foods, times, and words on a short list such as "dinner", "quick"
+and "with" (`REQUEST_WORDS`). Any other word, an emoji, a "no" or an allergy, and no food is moved
+to the top or labelled "Has …". Missing a match is fine; labelling an allergen as wanted isn't. So
+don't add a word to the list if it could turn a food down. Messages that must never match are in
+`ruledOutFoods.ts`. **Recipes with a food to avoid aren't removed**: the search doesn't check
+allergies or diets, and says so beside the results.
 
 It looks through the 150 recipes the discovery search loads, not every recipe. If none loads, or
 none can be confirmed on relays, it says recipes couldn't be loaded rather than that nothing fits.

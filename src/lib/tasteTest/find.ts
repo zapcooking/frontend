@@ -62,8 +62,9 @@ export function readMessages(
   );
   const texts = startsOver < 0 ? messages : messages.slice(0, startsOver + 1);
 
-  // An allergy counts for the whole conversation, also before a dessert started over.
-  const foods = [...messages, ...alsoSaid].some(mayRuleOutFood)
+  // An allergy counts for the whole conversation, also before a dessert started over. So does
+  // anything else that isn't a plain request: it could be an allergy in words we don't know.
+  const foods = [...messages, ...alsoSaid].some((text) => mayRuleOutFood(text, extra))
     ? []
     : (texts.map((text) => namedFoods(text, extra)).find((named) => named.length) ?? []);
 

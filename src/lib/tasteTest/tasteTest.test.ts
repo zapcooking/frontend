@@ -4,6 +4,7 @@ import { candidateFromEvent, type DiscoveredRecipe } from '$lib/services/recipeD
 import { cheffyRecipeItems } from './cheffyRecipe';
 import { findRecipesFor, readMessages } from './find';
 import { foodsInRecipes, ingredientKeys, matchingFoods, namedFoods } from './foods';
+import { RULED_OUT } from './ruledOutFoods';
 import { foundText, messagesLeft, noFoodsText } from './copy';
 import { savedState, showOffer } from './savedList';
 
@@ -92,11 +93,26 @@ describe('foods the cook named', () => {
     it(`matches nothing: ${text}`, () => expect(names(text)).toEqual([]));
   }
 
+  it('plain requests still match', () => {
+    const plain: Array<[string, string[]]> = [
+      ['Chicken dinner for two', ['chicken']],
+      ['what can I make with chicken', ['chicken']],
+      ['chicken and rice tonight', ['chicken', 'rice']],
+      ['I have ground beef, onions and rice', ['ground beef', 'onions', 'rice']],
+      ['kid friendly pasta', ['pasta']],
+      ['use up leftover chicken', ['chicken']],
+      ['Quick salmon in less than 30 minutes, please!', ['salmon']],
+      ['not sure what to cook, I’ve got eggs', ['eggs']],
+      ['slow cooker beef stew for 6 people', ['beef']]
+    ];
+    for (const [text, want] of plain) expect(names(text), text).toEqual(want);
+  });
+
   it('learns foods our list lacks from the recipes, but no other words', () => {
     const extra = foodsInRecipes(
       ingredientKeys(recipe('x', ['8 oz lentils', 'salt to taste', '1 cup warm water']).content)
     );
-    expect(names('a dinner with lentils, to my taste', extra)).toEqual(['lentils']);
+    expect(names('a dinner with lentils', extra)).toEqual(['lentils']);
     expect(names('a dinner with lentils')).toEqual([]);
   });
 
@@ -176,6 +192,24 @@ describe('finding a recipe', () => {
     expect(r.foods).toEqual([]);
     const later = await findRecipesFor(['eggs'], {}, deps([A, eggs]), SATURDAY, ['egg allergy']);
     expect(later.recipes.flatMap((x) => x.foods)).toEqual([]);
+  });
+  it('no message that may rule a food out gets a label or changes the order', async () => {
+    const recipes = [
+      ...['egg', 'shrimp', 'peanuts', 'milk', 'strawberries', 'chicken', 'beans', 'pasta'],
+      ...['butter', 'garlic', 'rice', 'nuts', 'bacon', 'apples', 'tofu', 'soy sauce']
+    ].map((food, i) => recipe(`z${String.fromCharCode(97 + i)}-${food}`, [`1 cup ${food}`]));
+    const d = deps([A, B, C, ...recipes]);
+    const got: string[] = [];
+    for (const text of RULED_OUT) {
+      const alone = await search(text, d);
+      const before = await findRecipesFor(['eggs and chicken'], {}, d, SATURDAY, [text]);
+      for (const r of [alone, before]) {
+        const labelled = r.recipes.flatMap((x) => x.foods);
+        const first = titles(r)[0];
+        if (labelled.length || r.foods.length || (first && first !== 'a-pasta')) got.push(text);
+      }
+    }
+    expect(got).toEqual([]);
   });
   it('more of the named foods beats fewer', async () => {
     const both = recipe('zz-both', ['1 lb chicken', '1 cup spinach']);
