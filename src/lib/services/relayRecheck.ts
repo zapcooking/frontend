@@ -17,6 +17,7 @@ import {
   type NDKFilter,
   type NDKRelay
 } from '@nostr-dev-kit/ndk';
+import { NON_LIST_RELAYS, outboxKey } from '$lib/outboxRelays';
 import { getOutboxRelays } from '$lib/relayListCache';
 
 const TIMEOUT_MS = 10000;
@@ -28,16 +29,22 @@ const TICK_MS = 50;
 /** NDKRelayStatus.CONNECTED; higher values are authentication states. */
 const CONNECTED = 5;
 
-export type RelayState = 'answered' | 'refused' | 'waiting' | 'unreachable';
+/** Refuse these records, so having none proves nothing. nostr.wine takes them from paying members. */
+const REFUSE = new Set(NON_LIST_RELAYS.map(outboxKey));
+
+/** `empty`: it answered "nothing", but is known to refuse these records. */
+export type RelayState = 'answered' | 'empty' | 'refused' | 'waiting' | 'unreachable';
 
 /**
  * Can these answers be trusted? Every write relay we're connected to must
- * have answered, and so must at least half of all of them.
+ * have answered, and so must at least half of all of them. An `empty` one
+ * counts as neither: it's as if the cook didn't have it.
  */
 export function verdict(writeRelays: readonly RelayState[]): 'confirmed' | 'wait' | 'unconfirmed' {
   if (writeRelays.includes('waiting')) return 'wait';
-  const answered = writeRelays.filter((s) => s === 'answered').length;
-  return answered >= 1 && answered * 2 >= writeRelays.length ? 'confirmed' : 'unconfirmed';
+  const counted = writeRelays.filter((s) => s !== 'empty');
+  const answered = counted.filter((s) => s === 'answered').length;
+  return answered >= 1 && answered * 2 >= counted.length ? 'confirmed' : 'unconfirmed';
 }
 
 export type RecheckResult =
@@ -72,6 +79,8 @@ export async function readCurrent(
   return new Promise((resolve) => {
     const events = new Map<string, NDKEvent>();
     const refused = new Set<string>();
+    /** Sent at least one of the cook's records. */
+    const found = new Set<string>();
     const started = Date.now();
     let settledAt = 0;
     const sub = ndk.subscribe(
@@ -85,7 +94,9 @@ export async function readCurrent(
       false
     );
     const stateOf = (relay: NDKRelay): RelayState => {
-      if ([...sub.eosesSeen].some((r) => r.url === relay.url)) return 'answered';
+      if ([...sub.eosesSeen].some((r) => r.url === relay.url)) {
+        return REFUSE.has(outboxKey(relay.url)) && !found.has(relay.url) ? 'empty' : 'answered';
+      }
       if (refused.has(relay.url)) return 'refused';
       if (relay.status >= CONNECTED || Date.now() - started < CONNECT_MS) return 'waiting';
       return 'unreachable';
@@ -110,6 +121,7 @@ export async function readCurrent(
     sub.on('event', (event: NDKEvent, relay?: NDKRelay) => {
       // No relay: our own publish echoed locally, which no relay may have accepted.
       if (!relay || event.pubkey !== pubkey) return;
+      found.add(relay.url);
       const d = event.tags.find((t) => t[0] === 'd')?.[1];
       if (d && isNewer(event, events.get(d))) events.set(d, event);
     });

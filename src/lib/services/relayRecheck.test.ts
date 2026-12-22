@@ -74,6 +74,14 @@ describe('when relay answers can be trusted', () => {
     expect(verdict([])).toBe('unconfirmed');
   });
 
+  it('leaves out an empty answer from a relay that refuses these records', () => {
+    expect(verdict(['answered', 'empty', 'unreachable', 'unreachable'])).toBe('unconfirmed');
+    expect(verdict(['answered', 'answered', 'empty', 'unreachable'])).toBe('confirmed');
+    expect(verdict(['answered', 'empty', 'empty'])).toBe('confirmed');
+    expect(verdict(['answered', 'empty', 'waiting'])).toBe('wait');
+    expect(verdict(['empty'])).toBe('unconfirmed');
+  });
+
   it('waits for the slower write relay, and keeps its newer version', async () => {
     const promise = read();
     await vi.advanceTimersByTimeAsync(0);
@@ -132,5 +140,45 @@ describe('when relay answers can be trusted', () => {
     for (const url of relays.keys()) answer(url);
     const result = await outcome(promise, 100);
     expect(result.events.get('mealplan-1').id).toBe('mine');
+  });
+
+  describe('with nostr.wine among the write relays', () => {
+    const WINE = 'wss://nostr.wine/';
+    /** Two relays that can't be reached may hold a newer copy, saved on another device. */
+    async function twoDown() {
+      outbox.splice(0, outbox.length, 'wss://a', 'wss://b', 'wss://c', WINE);
+      for (const url of outbox) relays.set(url, { url, status: 5 });
+      for (const url of ['wss://b', 'wss://c']) relays.get(url)!.status = 1;
+      const promise = read();
+      await vi.advanceTimersByTimeAsync(0);
+      sub.emit('event', event(100, 'old'), relays.get('wss://a'));
+      for (const url of ['wss://a', 'wss://pool']) answer(url);
+      return promise;
+    }
+
+    it('its empty answer and one real answer aren’t enough when two relays are down', async () => {
+      const promise = twoDown();
+      await vi.advanceTimersByTimeAsync(0);
+      answer(WINE);
+      expect(await outcome(promise, 10100)).toEqual({ status: 'unconfirmed' });
+    });
+
+    it('counts it when it has the record, as it can for its paying members', async () => {
+      const promise = twoDown();
+      await vi.advanceTimersByTimeAsync(0);
+      sub.emit('event', event(200, 'paid'), relays.get(WINE));
+      answer(WINE);
+      const result = await outcome(promise, 10100);
+      expect(result.status).toBe('confirmed');
+      expect(result.events.get('mealplan-1').id).toBe('paid');
+    });
+
+    it('someone else’s record from it doesn’t count', async () => {
+      const promise = twoDown();
+      await vi.advanceTimersByTimeAsync(0);
+      sub.emit('event', event(200, 'other', 'f'.repeat(64)), relays.get(WINE));
+      answer(WINE);
+      expect(await outcome(promise, 10100)).toEqual({ status: 'unconfirmed' });
+    });
   });
 });
