@@ -1,13 +1,19 @@
 // Browser check: Cook+ Taste Test (docs/taste-test.md), from a question to a saved grocery list.
 //
 //   PLAYWRIGHT_MODULE=/path/to/playwright-core/index.mjs QA_URL=https://<preview>.pages.dev \
-//     node scripts/qa/taste-test/demo.mjs        # screenshots: SHOTS=/some/folder
+//     node scripts/qa/taste-test/demo.mjs
+//
+//   Safari's engine: BROWSER=webkit   Screenshots: SHOTS=/some/folder
 //
 // Keys are made for the run. Every relay and /api call is faked in the browser and other hosts
 // are blocked, so nothing is published and no AI is called. Numbers are the spec's tests.
-import { finalizeEvent, generateSecretKey, getPublicKey, nip44 } from 'nostr-tools';
+import { finalizeEvent, generateSecretKey, getPublicKey, nip19, nip44 } from 'nostr-tools';
 
-const { chromium } = await import(process.env.PLAYWRIGHT_MODULE || 'playwright');
+const playwright = await import(process.env.PLAYWRIGHT_MODULE || 'playwright');
+const ENGINE = process.env.BROWSER || 'chromium';
+// Safari only reaches buttons and links with Option held down, unless a setting is changed.
+const TAB = ENGINE === 'webkit' ? 'Alt+Tab' : 'Tab';
+const BACK = ENGINE === 'webkit' ? 'Alt+Shift+Tab' : 'Shift+Tab';
 const BASE = process.env.QA_URL || 'http://127.0.0.1:4173';
 const now = Math.floor(Date.now() / 1000);
 const author = generateSecretKey();
@@ -59,7 +65,9 @@ Tangy noodles.
 const CUT = 'Cheffy could not finish that one. Please try again.';
 const OFFER = 'Dinner’s sorted.';
 
-const browser = await chromium.launch({ executablePath: process.env.CHROME_PATH || undefined });
+const browser = await playwright[ENGINE].launch({
+  executablePath: process.env.CHROME_PATH || undefined
+});
 const check = (ok, why) => {
   if (!ok) throw new Error(why);
 };
@@ -224,6 +232,26 @@ const status = (c, want) =>
   c.page.waitForSelector(`[data-testid=saved-list][data-status=${want}]`, { timeout: 40000 });
 const noOffer = async (c, when) =>
   check(!(await c.page.getByText(OFFER).count()), `offer shown ${when}`);
+/** Nothing floats over the offer's buttons, wherever they are on the screen. */
+async function offerIsClear(c) {
+  const floating = c.page.locator('.scroll-to-top-btn, .create-trigger-floating');
+  for (const block of ['end', 'center', 'start']) {
+    await t(c.page, 'cook-plus-offer').evaluate((el, b) => el.scrollIntoView({ block: b }), block);
+    await c.page.waitForTimeout(500);
+    check(!(await floating.count()), `floating buttons shown, offer at ${block}`);
+    const covered = await t(c.page, 'cook-plus-offer').evaluate((el) =>
+      [...el.querySelectorAll('button')].flatMap((b) => {
+        const r = b.getBoundingClientRect();
+        const spots = [0.1, 0.3, 0.5, 0.7, 0.9].map((x) => [r.x + r.width * x, r.y + r.height / 2]);
+        return spots.every(([x, y]) => b.contains(document.elementFromPoint(x, y)))
+          ? []
+          : [b.textContent.trim()];
+      })
+    );
+    // The page's own top and bottom bars can cover it at the edges, as they do anything.
+    if (block === 'center') check(!covered.length, `covered: ${covered}`);
+  }
+}
 const fits = async (c, where) => {
   const over = await c.page.evaluate(
     () => document.documentElement.scrollWidth - document.documentElement.clientWidth
@@ -311,6 +339,7 @@ const steps = [
       check(card.y >= list.y + list.height, 'the offer covers the list');
       await fits(c, 'the offer');
       await shot('1 saved and offer');
+      await offerIsClear(c);
       const saved = c.lists();
       check(saved.length === 1 && saved[0].title === 'Tonight', JSON.stringify(saved));
       check(saved[0].items.length === 2, JSON.stringify(saved[0].items));
@@ -320,6 +349,7 @@ const steps = [
         (await c.page.evaluate(() => document.activeElement?.id)) === 'saved-list-title',
         'focus lost after Not now'
       );
+      await c.page.locator('.create-trigger-floating').waitFor();
       await start(c);
       await ask(c, 'A 30-minute chicken dinner');
       await button(c.page, 'Find a recipe').click();
@@ -517,7 +547,7 @@ const steps = [
       const tabTo = async (re, back) => {
         for (let i = 0; i < 150; i++) {
           if (re.test(await focused())) return;
-          await page.keyboard.press(back ? 'Shift+Tab' : 'Tab');
+          await page.keyboard.press(back ? BACK : TAB);
         }
         throw new Error(`Tab never reached ${re}`);
       };
@@ -547,7 +577,7 @@ const steps = [
       await page.keyboard.press('Enter');
       await page.getByRole('button', { name: 'Create New List' }).waitFor();
       for (let i = 0; i < 12; i++) {
-        await page.keyboard.press(i % 3 ? 'Tab' : 'Shift+Tab');
+        await page.keyboard.press(i % 3 ? TAB : BACK);
         check(await inDialog(), `Tab ${i} left the window`);
       }
       await tabTo(/^Create New List$/);
@@ -570,10 +600,37 @@ const steps = [
       );
       await fits(c, 'the offer at 320px');
       await shot('10 offer 320');
+      await offerIsClear(c);
       await tabTo(/^Not now$/);
       await page.keyboard.press('Enter');
       await t(page, 'cook-plus-offer').waitFor({ state: 'detached' });
       check((await focused()) === 'Keys', `after Not now: ${await focused()}`);
+    }
+  ],
+  [
+    'a recipe page: the same grocery window, by keyboard',
+    {},
+    async (c, shot) => {
+      const { page } = c;
+      const address = { kind: 30023, pubkey: authorPk, identifier: 'z-chicken' };
+      await page.goto(`${BASE}/recipe/${nip19.naddrEncode(address)}`);
+      await page.getByRole('button', { name: 'Recipe options' }).click({ timeout: 25000 });
+      const item = page.getByRole('button', { name: 'Add to Grocery List' });
+      await item.focus();
+      await page.keyboard.press('Enter');
+      const dialog = page.getByRole('dialog', { name: 'Add to Grocery List' });
+      await dialog.waitFor();
+      await dialog.getByRole('button', { name: 'Create New List' }).waitFor();
+      const inDialog = () =>
+        page.evaluate(() => !!document.activeElement?.closest('dialog, [role=dialog]'));
+      check(await inDialog(), 'focus not in the window');
+      for (let i = 0; i < 9; i++) {
+        await page.keyboard.press(i % 3 ? TAB : BACK);
+        check(await inDialog(), `Tab ${i} left the window`);
+      }
+      await shot();
+      await page.keyboard.press('Escape');
+      await dialog.waitFor({ state: 'detached' });
     }
   ],
   [
