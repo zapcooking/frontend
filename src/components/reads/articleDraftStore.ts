@@ -181,7 +181,11 @@ export function saveDraft(draft: ArticleDraft, syncToRelays: boolean = true): { 
 		void syncPromise.then(
 			(sent) => {
 				if (!sent || get(draftOwner) !== owner) return;
-				uploadedArticles.update((known) => new Map(known).set(updatedDraft.id, updatedDraft.updatedAt));
+				uploadedArticles.update((known) =>
+					(known.get(updatedDraft.id) ?? 0) >= updatedDraft.updatedAt
+						? known
+						: new Map(known).set(updatedDraft.id, updatedDraft.updatedAt)
+				);
 			},
 			() => {}
 		);
@@ -283,7 +287,8 @@ export async function syncDraftsFromRemote(): Promise<void> {
 		
 		// A relay's copy is dated in whole seconds: the same save, if it is that second.
 		const seconds = (ms: number) => Math.floor(ms / 1000);
-		uploadedArticles.set(
+		// None at all may be a fetch that failed: what is known stays.
+		if (articleDrafts.length) uploadedArticles.set(
 			new Map(
 				articleDrafts.map((remote) => {
 					const here = get(drafts).find((d) => d.id === remote.id)?.updatedAt ?? 0;

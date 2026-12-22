@@ -124,7 +124,7 @@ import {
   generateArticleIdentifier,
   htmlToArticleMarkdown,
   isLegacyHtmlContent,
-  looksLikeMarkdown,
+  isMarkdownSource,
   normalizeArticleContent,
   sanitizeArticleSlug,
   sanitizeArticleTag,
@@ -157,6 +157,7 @@ import {
 import { getMissingFields } from '$lib/recipeValidation';
 import { validateMarkdownTemplate } from '$lib/recipeValidator';
 import { recipeAddress } from '$lib/recipeAddress';
+import { formatCoordinate } from '$lib/coordinate';
 import { findSourceDuplicate } from '$lib/recipeSource';
 import { sourceUrl as normalizeSourceUrl } from '$lib/anonImport';
 import {
@@ -2419,16 +2420,17 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
   let recipeForm: RecipeEditorState = createEmptyRecipeState();
   let recipeDuplicateHref: string | null = null;
   let recipePublished: { naddr: string; title: string } | null = null;
-  let recipeQueued: { draftId: string; naddr: string; title: string } | null = null;
+  // `draftId` is null for a change to a published recipe, which has no draft.
+  let recipeQueued: { draftId: string | null; address: string; naddr: string; title: string } | null = null;
   let recipeExtrasOpen = false;
   // Changes to a published recipe (/fork) have no draft: they are published or lost.
   let forkEdited = false;
   const recipeIsUnsavable = () =>
-    currentTab === 'recipes' && !!recipeForm.isFork && !recipePublished && !recipeQueued;
+    currentTab === 'recipes' && !!recipeForm.isFork && !recipePublished;
+  const hasUnsavedFork = () => !!recipeForm.isFork && forkEdited && !recipePublished;
   /** Before anything that would drop those changes. */
   function mayLeaveRecipe(): boolean {
-    const lose = !!recipeForm.isFork && forkEdited && !recipePublished && !recipeQueued;
-    if (lose && !window.confirm('Your changes to this recipe are not saved as a draft. Leave without publishing them?')) {
+    if (hasUnsavedFork() && !window.confirm('Your changes to this recipe are not saved as a draft. Leave without publishing them?')) {
       return false;
     }
     forkEdited = false;
@@ -3426,15 +3428,15 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
             if (draftTimer) clearTimeout(draftTimer);
             draftTimer = null;
           }
-          void deleteArticleDraft(a.id).then(() => {
-            if (articleForm.id === a.id) {
-              const fresh = createNewArticleDraft();
-              loadArticleDraftIntoForm(fresh);
-              if (currentTab === 'reads') setPane('reads');
-            }
-            paintDraftsCount();
-            if (page.querySelector('.compose-drafts-pane')) paintDraftsPane();
-          });
+          // Gone from here at once; its relay copy can wait on a signer for a while,
+          // and writing in the form meanwhile must not be writing in it.
+          void deleteArticleDraft(a.id).catch(() => {});
+          if (articleForm.id === a.id) {
+            loadArticleDraftIntoForm(createNewArticleDraft());
+            if (currentTab === 'reads') setPane('reads');
+          }
+          paintDraftsCount();
+          paintDraftsPane();
         },
         currentTab === 'reads' && articleForm.id === a.id,
         state === 'synced' || state === 'stale'
@@ -4952,7 +4954,9 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
 
   /** Leaving the page before it was signed stops it. Throws, so it is told. */
   function assertStillHere() {
-    if (destroyed) throw new Error('Not published: you left before it was sent. It is saved in your drafts.');
+    if (!destroyed) return;
+    const lost = currentTab === 'recipes' && recipeForm.isFork;
+    throw new Error(`Not published: you left before it was sent.${lost ? '' : ' It is saved in your drafts.'}`);
   }
 
   /** Asked from outside to show something else while a post goes out: not now. */
@@ -5260,6 +5264,8 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
         }
         recipePublished = { naddr, title: recipeForm.title.trim() || 'Untitled recipe' };
         recipeQueued = null;
+        recipeForm.draftId = null;
+        opts.onRecipeDraftChange?.(null);
         tabDirty = false;
         closedByPost = true;
         showToast('success', 'Recipe published!');
@@ -5269,16 +5275,19 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
           paintPane('recipes', false);
         }
       } else if (publishResult.queued) {
-        if (draftRef) {
-          recipeQueued = {
-            draftId: draftRef.id,
-            naddr,
-            title: recipeForm.title.trim() || 'Untitled recipe'
-          };
-        }
+        recipeQueued = {
+          draftId: draftRef?.id ?? null,
+          address: formatCoordinate({ kind: 30023, pubkey: event.pubkey || pubkey, identifier: place.identifier }),
+          naddr,
+          title: recipeForm.title.trim() || 'Untitled recipe'
+        };
+        // The queue has the changes now.
+        forkEdited = false;
+        savedEl.replaceChildren();
         if (!destroyed) {
-          errEl.textContent =
-            "Relays were slow to respond \u2014 we'll keep trying in the background and your draft is safe.";
+          errEl.textContent = draftRef
+            ? "Relays were slow to respond \u2014 we'll keep trying in the background and your draft is safe."
+            : "Relays were slow to respond \u2014 we'll keep trying in the background.";
         }
         showToast('info', 'Recipe queued for background publishing');
         opts.onRecipePublished?.({ naddr, title: recipeForm.title.trim() || 'Untitled recipe', queued: true });
@@ -7558,7 +7567,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
 
     const fileInput = document.createElement('input');
     fileInput.type = 'file';
-    fileInput.accept = 'image/*,video/mp4';
+    fileInput.accept = 'image/*';
     fileInput.multiple = true;
     fileInput.hidden = true;
 
@@ -7736,11 +7745,12 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
       }
       const remaining = MAX_RECIPE_IMAGES - recipeForm.images.length;
       if (remaining <= 0) return;
-      const toUpload = files
-        .filter((f) => f.type.startsWith('image/') || f.type === 'video/mp4')
-        .slice(0, remaining);
+      // Not video: recipe pages and cards draw everything here as a picture.
+      const toUpload = files.filter((f) => f.type.startsWith('image/')).slice(0, remaining);
       if (!toUpload.length) {
-        photoErr.textContent = 'Please choose an image or an MP4 video.';
+        photoErr.textContent = files.some((f) => f.type.startsWith('video/'))
+          ? "Recipes can't show videos yet. Please choose an image."
+          : 'Please choose an image file.';
         return;
       }
       photoErr.textContent = '';
@@ -8573,7 +8583,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
         return;
       }
       const html = e.clipboardData?.getData('text/html') || '';
-      if (html && isLegacyHtmlContent(html) && !looksLikeMarkdown(e.clipboardData?.getData('text/plain') || '')) {
+      if (html && isLegacyHtmlContent(html) && !isMarkdownSource(e.clipboardData?.getData('text/plain') || '', html)) {
         const md = htmlToArticleMarkdown(html).trim();
         if (md) {
           e.preventDefault();
@@ -8790,7 +8800,12 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
     cancelBtn.disabled = posting;
     if (currentTab === 'recipes') {
       postBtn.disabled =
-        posting || uploadsInFlight > 0 || !!recipePublished || recipeMissingFields().length > 0;
+        posting ||
+        uploadsInFlight > 0 ||
+        !!recipePublished ||
+        // On its way already, and unchanged since.
+        (!!recipeForm.isFork && !!recipeQueued && !forkEdited) ||
+        recipeMissingFields().length > 0;
       return;
     }
     if (currentTab === 'reads') {
@@ -9204,9 +9219,14 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
     }
   });
   const stopRecipeGaveUp = publishQueue.onRecipeGaveUp((gaveUpAddress) => {
-    if (!recipeQueued || gaveUpAddress !== recipeForm.address) return;
+    if (!recipeQueued || gaveUpAddress !== recipeQueued.address) return;
+    const hadDraft = recipeQueued.draftId !== null;
     recipeQueued = null;
-    errEl.textContent = "We couldn't confirm that your recipe was sent. It's saved in your drafts.";
+    if (!hadDraft) forkEdited = true;
+    errEl.textContent = hadDraft
+      ? "We couldn't confirm that your recipe was sent. It's saved in your drafts."
+      : "We couldn't confirm that your recipe was sent. Your changes are still here: publish again to retry.";
+    refreshPostState();
   });
   let recipeDraftsInit = true;
   const unsubRecipeDrafts = recipeDraftsStore.subscribe((drafts) => {
@@ -9216,7 +9236,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
     }
     if (destroyed || get(draftOwner) !== mountOwner) return;
     paintDraftsCount();
-    if (recipeQueued && !drafts.some((d) => d.id === recipeQueued?.draftId)) {
+    if (recipeQueued?.draftId && !drafts.some((d) => d.id === recipeQueued?.draftId)) {
       const done = recipeQueued;
       recipeQueued = null;
       recipePublished = { naddr: done.naddr, title: done.title };
@@ -9409,6 +9429,6 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
       return !recipeForm.isFork && saveRecipeNow(true);
     },
     /** Changes to a published recipe that leaving would lose. */
-    hasUnsavedFork: () => !!recipeForm.isFork && forkEdited && !recipePublished && !recipeQueued
+    hasUnsavedFork
   };
 }

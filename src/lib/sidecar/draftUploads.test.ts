@@ -15,7 +15,7 @@ import { setTextKeepingCaret } from './draftUploads';
 import { attachTextareaMentions, mentionQueryAt } from './textareaMentions';
 import {
   htmlToArticleMarkdown,
-  looksLikeMarkdown,
+  isMarkdownSource,
   normalizeArticleContent,
   stripArticleUploadingPlaceholders
 } from './readBridge';
@@ -54,9 +54,11 @@ describe('article text', () => {
     expect(htmlToArticleMarkdown('<style>p{color:red}</style><p>was <s>5</s> 4</p>')).toBe('was ~~5~~ 4');
   });
   it('knows Markdown from rich text', () => {
-    expect(looksLikeMarkdown('## Title\n\ntext')).toBe(true);
-    expect(looksLikeMarkdown('see [this](https://x.example)')).toBe(true);
-    expect(looksLikeMarkdown('Title\n1. first\n- second #tag')).toBe(false);
+    const colored = '<div style="color:#fff"><span>text</span></div>';
+    expect(isMarkdownSource('## Title\n\ntext', colored)).toBe(true);
+    expect(isMarkdownSource('see [this](https://x.example)', colored)).toBe(true);
+    expect(isMarkdownSource('Title\n1. first\n- second #tag', colored)).toBe(false);
+    expect(isMarkdownSource('# install it\nsee docs', '<p># install it</p><a href="/d">see docs</a>')).toBe(false);
   });
 });
 

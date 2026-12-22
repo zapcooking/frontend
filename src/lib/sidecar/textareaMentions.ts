@@ -72,10 +72,13 @@ export function attachTextareaMentions(
     close();
     if (!typed) return;
     const text = `nostr:${person.npub} `;
-    const after = area.value.slice(area.selectionEnd).replace(/^ /, '');
-    area.value = area.value.slice(0, typed.at) + text + after;
+    const end = area.selectionEnd + (area.value[area.selectionEnd] === ' ' ? 1 : 0);
     area.focus();
-    area.setSelectionRange(typed.at + text.length, typed.at + text.length);
+    area.setSelectionRange(typed.at, end);
+    // Typed, as far as the browser knows, so Undo takes it back.
+    if (!document.execCommand?.('insertText', false, text)) {
+      area.setRangeText(text, typed.at, end, 'end');
+    }
     onInsert();
   };
 
@@ -138,8 +141,10 @@ export function attachTextareaMentions(
   area.addEventListener('input', look);
   area.addEventListener('click', look);
   area.addEventListener('blur', close);
+  area.addEventListener('scroll', close);
   area.addEventListener('keydown', (e) => {
-    if (list.hidden || e.isComposing) return;
+    // 229: Safari's Enter that ends a composition no longer says it is composing.
+    if (list.hidden || e.isComposing || e.keyCode === 229) return;
     if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
       active = (active + (e.key === 'ArrowDown' ? 1 : people.length - 1)) % people.length;
       const typed = mentionQueryAt(area.value, area.selectionStart);

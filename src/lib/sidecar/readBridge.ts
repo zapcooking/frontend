@@ -68,9 +68,11 @@ export function htmlToArticleMarkdown(html: string): string {
   return getTurndown().turndown(html);
 }
 
-/** Pasted text that is Markdown as it stands (from an editor or a terminal, which also
- *  offer it as HTML): converting that HTML would escape its marks. */
-export function looksLikeMarkdown(text: string): boolean {
+/** Pasted text that is Markdown as it stands (from an editor or a terminal, whose HTML
+ *  is only colors): converting that HTML would escape its marks. HTML with formatting of
+ *  its own is a page, whatever its words look like. */
+export function isMarkdownSource(text: string, html: string): boolean {
+  if (/<(?:a|b|strong|i|em|h[1-6]|ul|ol|blockquote)[\s>]/i.test(html)) return false;
   return /^#{1,6} \S|^```|\*\*\S[^*\n]*\*\*|\[[^\]\n]+\]\((?:https?:|nostr:)[^)\s]+\)/m.test(text);
 }
 
