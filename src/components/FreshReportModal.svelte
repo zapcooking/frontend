@@ -59,8 +59,6 @@
   /** Half of it is out, so what it says can't change any more. */
   let fixed = false;
 
-  $: isPrivate = isPrivateReport(type);
-
   // One statement for both. As two, Svelte runs the one that sets `open` first,
   // before `start` has noted the account, and the dialog closes as it opens.
   $: follow(open, $userPublickey);
@@ -92,7 +90,7 @@
     if (!post || busy || !account) return;
     const target = post;
     const by = account;
-    const priv = isPrivate;
+    const priv = isPrivateReport(type);
     const mute = alsoMute && !priv;
     const signer = $ndk.signer;
     const before = progress;
@@ -189,14 +187,16 @@
       class="w-full px-3 py-2 rounded-lg text-sm"
       style="background-color: var(--color-input-bg); color: var(--color-text-primary); border: 1px solid var(--color-input-border);"
     ></textarea>
-    {#if !isPrivate}
+    <!-- Asked of `type` here, not kept in a `$:`: opening for another post resets `type`,
+         and a kept answer would still be the last post's. -->
+    {#if !isPrivateReport(type)}
       <label class="flex items-center gap-2 text-sm" style="color: var(--color-text-primary)">
         <input type="checkbox" bind:checked={alsoMute} />
         Also mute this person
       </label>
     {/if}
     <p class="text-xs" style="color: var(--color-caption)" aria-live="polite">
-      {#if isPrivate}
+      {#if isPrivateReport(type)}
         This report is private. It goes only to Zap Cooking, and this post will be hidden for you.
       {:else}
         This report goes to Zap Cooking, and it's also public. Anyone can see that you reported this
