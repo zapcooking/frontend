@@ -1,3 +1,4 @@
+import { isUrgentReason, type UrgentReason } from '$lib/reads/reportReason';
 import { outboxRelaySet } from '$lib/outboxPublish';
 import { writable, get, type Readable } from 'svelte/store';
 import type NDK from '@nostr-dev-kit/ndk';
@@ -130,6 +131,7 @@ export async function setBookmarked(ndk: NDK, me: string, ref: string[], add: bo
 // --- Reports (NIP-56 kind 1984) ---
 
 export const REPORT_TYPES = [
+  { value: 'child_safety', label: 'Child safety' },
   { value: 'spam', label: 'Spam' },
   { value: 'nudity', label: 'Nudity or sexual content' },
   { value: 'profanity', label: 'Hateful or abusive' },
@@ -142,9 +144,9 @@ export const REPORT_TYPES = [
 export type ReportType = (typeof REPORT_TYPES)[number]['value'];
 
 /** Goes only to Zap Cooking: a public report would lead people to the post. */
-export type PrivateReportType = 'illegal';
+export type PrivateReportType = UrgentReason;
 export type PublicReportType = Exclude<ReportType, PrivateReportType>;
-export const isPrivateReport = (type: ReportType): type is PrivateReportType => type === 'illegal';
+export const isPrivateReport = (type: ReportType): type is PrivateReportType => isUrgentReason(type);
 
 /**
  * "Also mute this person" starts unticked: muting publishes the reader's

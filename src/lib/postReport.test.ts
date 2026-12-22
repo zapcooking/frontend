@@ -10,7 +10,7 @@ import {
   type SaveResult
 } from './postReport';
 import { platedReportDetails } from './plated/report';
-import { REPORT_TYPES } from './freshFeed/social';
+import { REPORT_TYPES, isPrivateReport } from './freshFeed/social';
 import type { SendResult } from './signedSend';
 
 const post = { id: 'c'.repeat(64), pubkey: 'a'.repeat(64) };
@@ -37,7 +37,7 @@ function ways(published: SendResult = SENT, saved: SaveResult = { ok: true }) {
 describe('a report', () => {
   it('goes to our review page as well as being public, whatever the reason', async () => {
     for (const { value: type } of REPORT_TYPES) {
-      if (type === 'illegal') continue;
+      if (isPrivateReport(type)) continue;
       const w = ways();
       expect(reportDone(await sendPostReport(report({ type }), w))).toBe(true);
       expect(w.publish).toHaveBeenCalledTimes(1);

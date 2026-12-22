@@ -2,8 +2,9 @@
   /**
    * Report a post: one reason and an optional note. Used by every feed. It goes
    * to our review page and, publicly, to the reporter's own relays and the
-   * app's; Fresh's feed relay isn't told. "Illegal content" goes to our review
-   * page alone ($lib/postReport), and then the post is hidden on this device.
+   * app's; Fresh's feed relay isn't told. "Child safety" and "Illegal content"
+   * go to our review page alone ($lib/postReport), and then the post is hidden on
+   * this device.
    *
    * "Also mute" (off by default, every time the dialog opens) mutes the author
    * with the app's usual mute. It isn't offered with a private report: muting
@@ -34,6 +35,7 @@
   import { reportRelays } from '$lib/postRelays';
   import { markPostReported } from '$lib/deletedPosts';
   import { submitReadsReport } from '$lib/reads/moderationClient';
+  import { CHILD_SAFETY_ADVICE } from '$lib/reads/reportReason';
   import { showToast } from '$lib/toast';
   import Modal from './Modal.svelte';
 
@@ -203,6 +205,11 @@
         post, and what you chose and wrote here.
       {/if}
     </p>
+    {#if type === 'child_safety'}
+      {#each CHILD_SAFETY_ADVICE as line}
+        <p class="text-sm" style="color: var(--color-text-primary)">{line}</p>
+      {/each}
+    {/if}
     {#if error}
       <p class="text-sm text-red-500" role="alert">{error}</p>
     {/if}
