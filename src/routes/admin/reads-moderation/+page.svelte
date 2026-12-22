@@ -1,7 +1,8 @@
 <script lang="ts">
   /**
    * /admin/reads-moderation — edit Reads blocklists / denylist and review
-   * the keyword-hit + user-report queue.
+   * the keyword-hit + user-report queue. Reports show ids and the reporter's
+   * words only: never load or preview the post here.
    *
    * NIP-98 signed, same as /admin/promos. KV writes may take ~1m to
    * propagate across Cloudflare edges.
@@ -28,6 +29,7 @@
   let loadError = '';
   let lists: ReadsModerationLists | null = null;
   let logs: ReviewLog[] = [];
+  let logsFailed = false;
   let busy = false;
   let actionError = '';
   let savedHint = '';
@@ -37,6 +39,9 @@
   let naddrsText = '';
   let denylistText = '';
 
+  const isIllegal = (log: ReviewLog) => log.kind === 'report' && log.reason === 'illegal';
+  $: illegalLogs = logs.filter(isIllegal);
+  $: otherLogs = logs.filter((log) => !isIllegal(log));
   $: authed = isAdmin($userPublickey);
 
   $: if (authed && lists === null && !loading && !loadError) {
@@ -73,9 +78,14 @@
       const res = await signedFetch('GET', '/api/admin/reads-moderation');
       if (res.status === 403) throw new Error('Forbidden');
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      const data = (await res.json()) as { lists: ReadsModerationLists; logs: ReviewLog[] };
+      const data = (await res.json()) as {
+        lists: ReadsModerationLists;
+        logs: ReviewLog[];
+        logsFailed?: boolean;
+      };
       applyLists(data.lists);
       logs = data.logs || [];
+      logsFailed = data.logsFailed === true;
     } catch (err) {
       loadError = err instanceof Error ? err.message : String(err);
     } finally {
@@ -149,6 +159,38 @@
     <p class="error">{loadError}</p>
   {:else if lists}
     <section>
+      <h2>Illegal content reports</h2>
+      <p class="hint">
+        These are private. The posts are never loaded here, and a report hides nothing for anyone
+        except the person who sent it.
+      </p>
+      {#if logsFailed}
+        <p class="error">The reports couldn't be loaded. Reload the page to try again.</p>
+      {:else if illegalLogs.length === 0}
+        <p class="muted">None.</p>
+      {:else}
+        <ul class="logs">
+          {#each illegalLogs as log}
+            <li class="illegal">
+              <div class="log-head">
+                <span class="kind">{log.kind}</span>
+                <span class="time">{log.createdAt}</span>
+              </div>
+              <div class="mono">{log.pubkey}</div>
+              {#if log.eventId}<div class="mono dim">{log.eventId}</div>{/if}
+              {#if log.matchedTerm}<div>term: <strong>{log.matchedTerm}</strong> ({log.field || '—'})</div>{/if}
+              {#if log.reason}<div>reason: {log.reason}{log.details ? ` — ${log.details}` : ''}</div>{/if}
+              {#if log.kind === 'report'}
+                <button class="mini" on:click={() => blockFromLog(log.pubkey)} disabled={busy}>
+                  Block pubkey
+                </button>
+              {/if}
+            </li>
+          {/each}
+        </ul>
+      {/if}
+    </section>
+    <section>
       <h2>Blocked pubkeys</h2>
       <textarea bind:value={pubkeysText} rows="6" spellcheck="false"></textarea>
     </section>
@@ -177,11 +219,13 @@
 
     <section>
       <h2>Review queue</h2>
-      {#if logs.length === 0}
-        <p class="muted">No keyword hits or user reports yet.</p>
+      {#if logsFailed}
+        <p class="error">The reports couldn't be loaded. Reload the page to try again.</p>
+      {:else if otherLogs.length === 0}
+        <p class="muted">No keyword hits or other reports yet.</p>
       {:else}
         <ul class="logs">
-          {#each logs as log}
+          {#each otherLogs as log}
             <li>
               <div class="log-head">
                 <span class="kind">{log.kind}</span>
@@ -284,6 +328,9 @@
     padding: 0.75rem 1rem;
     background: var(--color-bg-secondary);
     font-size: 0.85rem;
+  }
+  .logs li.illegal {
+    border-color: var(--color-danger);
   }
   .log-head {
     display: flex;

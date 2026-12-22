@@ -1,6 +1,11 @@
 import { describe, expect, it, vi } from 'vitest';
 import { finalizeEvent, generateSecretKey, getPublicKey } from 'nostr-tools';
-import { deleteEvents, deletionTemplate, type DeletionSteps } from './eventDeletion';
+import {
+  deleteEvents,
+  deletionTemplate,
+  isPostToDelete,
+  type DeletionSteps
+} from './eventDeletion';
 import { signAs } from './signAs';
 import type { NostrEvent } from './relayCollect';
 
@@ -39,6 +44,14 @@ describe('deletionTemplate', () => {
   });
 });
 
+describe('isPostToDelete', () => {
+  it('covers notes, comments and polls, not what has its own Delete', () => {
+    for (const kind of [1, 6, 20, 21, 1068, 1111, 6969]) expect(isPostToDelete(kind)).toBe(true);
+    for (const kind of [undefined, 0, 3, 22, 10002, 30023, 34236])
+      expect(isPostToDelete(kind)).toBe(false);
+  });
+});
+
 describe('deleteEvents', () => {
   it('is deleted once one relay has it, and says if not all do', async () => {
     const all = await deleteEvents([note], steps({ send: async () => relays.confirm }));
@@ -62,7 +75,7 @@ describe('deleteEvents', () => {
     if (first.status !== 'unconfirmed') throw new Error(first.status);
     await deleteEvents([note], s, first.signed);
     expect(s.sign).toHaveBeenCalledOnce();
-    const sent = (s.send.mock.calls as unknown as [NostrEvent][]).map((c) => c[0].id);
+    const sent = (vi.mocked(s.send).mock.calls as unknown as [NostrEvent][]).map((c) => c[0].id);
     expect(sent).toEqual([first.signed.id, first.signed.id]);
   });
 

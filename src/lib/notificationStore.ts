@@ -4,6 +4,7 @@ import type NDK from '@nostr-dev-kit/ndk';
 import { NDKKind, NDKRelaySet } from '@nostr-dev-kit/ndk';
 import type { NDKEvent, NDKFilter, NDKSubscription } from '@nostr-dev-kit/ndk';
 import { muteListStore, mutedPubkeys } from '$lib/muteListStore';
+import { hiddenPosts } from '$lib/deletedPosts';
 import { isBlockedReadsPointerClient, readsModerationVersion } from '$lib/reads/moderationClient';
 import {
   isPlatedNotificationHidden,
@@ -193,10 +194,12 @@ export function visibleFrom(
   muted: ReadonlySet<string>,
   muteList: MuteList | null,
   lookups: ReadonlyMap<string, PlatedRecipeLookup>,
-  spamHidden: ReadonlySet<string>
+  spamHidden: ReadonlySet<string>,
+  hidden: ReadonlySet<string>
 ): Notification[] {
   const byAuthor = list.filter(
     (n) =>
+      !hidden.has(n.id) &&
       !isBlockedPubkey(n.fromPubkey) &&
       (!n.fromPubkey || (!muted.has(n.fromPubkey) && !spamHidden.has(n.fromPubkey))) &&
       !isNotificationInMutedThread(muteList, n)
@@ -206,7 +209,8 @@ export function visibleFrom(
 }
 
 /**
- * Notifications with muted users excluded, plates that the full mute list or site
+ * Notifications without posts deleted or reported on this device, and with muted users
+ * excluded, plates that the full mute list or site
  * moderation hides (plates only — $lib/plated/notification), and authors the nspam
  * judge has scored as known spammers (sidecar's method: an author whose bundle of
  * newest replies the model scores >= 0.9; anyone you follow is never hidden).
@@ -219,15 +223,25 @@ export const visibleNotifications = derived(
     muteListStore,
     readsModerationVersion,
     platedRecipeLookups,
-    nspamHiddenAuthors
+    nspamHiddenAuthors,
+    hiddenPosts
   ],
-  ([$notifications, $mutedPubkeys, $muteState, _moderationVersion, $lookups, $spamHidden]) =>
+  ([
+    $notifications,
+    $mutedPubkeys,
+    $muteState,
+    _moderationVersion,
+    $lookups,
+    $spamHidden,
+    $hiddenPosts
+  ]) =>
     visibleFrom(
       $notifications,
       $mutedPubkeys,
       $muteState.muteList,
       $lookups,
-      $spamHidden
+      $spamHidden,
+      $hiddenPosts
     )
 );
 
@@ -960,8 +974,10 @@ export function parseNotification(event: NDKEvent, userPubkey: string): Notifica
   }
 }
 
+/** Muted, or a post deleted or reported on this device. */
 function isNotificationMuted(n: Notification): boolean {
   return (
+    get(hiddenPosts).has(n.id) ||
     get(mutedPubkeys).has(n.fromPubkey) ||
     isNotificationInMutedThread(get(muteListStore).muteList, n)
   );

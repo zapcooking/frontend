@@ -107,6 +107,9 @@ describe('reports (NIP-56)', () => {
       ]
     });
   });
+  it('never makes a public report of illegal content', () => {
+    expect(() => reportTemplate({ id: C, pubkey: A }, 'illegal' as never, '')).toThrow();
+  });
   it('"Also mute this person" defaults to off', () => {
     expect(REPORT_ALSO_MUTE_DEFAULT).toBe(false);
   });

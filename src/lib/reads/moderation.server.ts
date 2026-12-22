@@ -5,6 +5,8 @@
  *   reads_mod_config              → ReadsModerationLists
  *   reads_mod:autoblock:<pubkey>  → per-author auto-block (merge-safe)
  *   reads_mod:log:<iso>:<id>      → review log row (keyword hits + user reports)
+ *   reads_mod:illegal:<iso>:<id>  → the same, for "Illegal content" reports,
+ *                                   which don't expire
  *
  * Empty KV falls back to DEFAULT_READS_MODERATION so the seed blocklist
  * works in local dev and on first deploy. Keyword auto-blocks are written
@@ -43,6 +45,8 @@ export type ReadsModerationKV =
 const CONFIG_KEY = 'reads_mod_config';
 const AUTOBLOCK_PREFIX = 'reads_mod:autoblock:';
 const LOG_PREFIX = 'reads_mod:log:';
+/** Kept apart, so no number of other rows can push one out of the review page. */
+const ILLEGAL_PREFIX = 'reads_mod:illegal:';
 const LOG_TTL_SECONDS = 90 * 24 * 60 * 60;
 const HIT_DEDUP_PREFIX = 'reads_mod:dedup:';
 const HIT_DEDUP_TTL_SECONDS = 7 * 24 * 60 * 60;
@@ -250,6 +254,16 @@ function sanitizeLog(input: Partial<ReadsReviewLog>, ipHash: string): ReadsRevie
 	};
 }
 
+const isIllegal = (log: Pick<ReadsReviewLog, 'kind' | 'reason'>) =>
+	log.kind === 'report' && log.reason === 'illegal';
+
+/**
+ * `recorded` only when the row is stored (or an earlier one for the same thing is).
+ *
+ * An illegal-content report is never taken for a repeat, and keeps only the post's id,
+ * its author, the reason, the note and the time. It has no expiry: how long to keep one
+ * is for Seth and a lawyer to decide.
+ */
 export async function recordReadsReview(
 	kv: ReadsModerationKV,
 	input: Partial<ReadsReviewLog>,
@@ -258,61 +272,96 @@ export async function recordReadsReview(
 	const log = sanitizeLog(input, ipHash);
 	if (!log) return { recorded: false };
 
+	const illegal = isIllegal(log);
+	if (illegal) {
+		log.naddr = '';
+		log.ipHash = '';
+		delete log.matchedTerm;
+		delete log.field;
+	}
+
 	const dedupKey = `${log.kind}:${log.eventId || log.naddr || log.pubkey}:${log.matchedTerm || log.reason || ''}`;
 
 	if (kv) {
 		try {
-			const existing = (await kv.get(HIT_DEDUP_PREFIX + dedupKey, 'text')) as string | null;
-			if (existing) return { recorded: true, duplicate: true, log };
-			await kv.put(HIT_DEDUP_PREFIX + dedupKey, '1', {
-				expirationTtl: HIT_DEDUP_TTL_SECONDS
-			});
-			const logKey = `${LOG_PREFIX}${log.createdAt}:${crypto.randomUUID?.() || Math.random().toString(36).slice(2, 10)}`;
-			await kv.put(logKey, JSON.stringify(log), { expirationTtl: LOG_TTL_SECONDS });
-			return { recorded: true, log };
+			if (!illegal) {
+				const existing = (await kv.get(HIT_DEDUP_PREFIX + dedupKey, 'text')) as string | null;
+				if (existing) return { recorded: true, duplicate: true, log };
+			}
+			const logKey = `${illegal ? ILLEGAL_PREFIX : LOG_PREFIX}${log.createdAt}:${crypto.randomUUID?.() || Math.random().toString(36).slice(2, 10)}`;
+			await kv.put(
+				logKey,
+				JSON.stringify(log),
+				illegal ? undefined : { expirationTtl: LOG_TTL_SECONDS }
+			);
 		} catch (err) {
 			console.error('[reads-moderation] KV log write failed:', err);
 			return { recorded: false };
 		}
+		if (!illegal) {
+			// After the row: marked first, a row that failed would never be tried again.
+			try {
+				await kv.put(HIT_DEDUP_PREFIX + dedupKey, '1', { expirationTtl: HIT_DEDUP_TTL_SECONDS });
+			} catch (err) {
+				console.warn('[reads-moderation] KV dedup write failed:', err);
+			}
+		}
+		return { recorded: true, log };
 	}
 
-	if (memDedup.has(dedupKey)) return { recorded: true, duplicate: true, log };
+	if (!illegal && memDedup.has(dedupKey)) return { recorded: true, duplicate: true, log };
 	memDedup.add(dedupKey);
 	memLogs.unshift(log);
 	if (memLogs.length > 500) memLogs.length = 500;
 	return { recorded: true, log };
 }
 
+async function newestLogs(
+	kv: NonNullable<ReadsModerationKV>,
+	prefix: string,
+	limit: number
+): Promise<ReadsReviewLog[]> {
+	const names: string[] = [];
+	let cursor: string | undefined;
+	do {
+		const page = await kv.list!({ prefix, limit: 1000, cursor });
+		names.push(...page.keys.map((k) => k.name));
+		cursor = page.list_complete === false ? page.cursor : undefined;
+	} while (cursor);
+
+	// The time is in the key, so only the rows that are shown are read.
+	names.sort().reverse();
+	const logs: ReadsReviewLog[] = [];
+	for (const name of names.slice(0, limit)) {
+		const raw = (await kv.get(name, 'text')) as string | null;
+		if (!raw) continue;
+		try {
+			logs.push(JSON.parse(raw) as ReadsReviewLog);
+		} catch {
+			// skip malformed
+		}
+	}
+	return logs;
+}
+
+/**
+ * Up to `limit` illegal-content reports, then up to `limit` of the rest, newest first
+ * in each. Throws when they can't be read, so that isn't mistaken for an empty queue.
+ */
 export async function listReadsReviewLogs(
 	kv: ReadsModerationKV,
 	limit = 200
 ): Promise<ReadsReviewLog[]> {
 	if (!kv?.list) {
-		return memLogs.slice(0, limit);
+		return [
+			...memLogs.filter(isIllegal).slice(0, limit),
+			...memLogs.filter((log) => !isIllegal(log)).slice(0, limit)
+		];
 	}
-
-	const logs: ReadsReviewLog[] = [];
-	try {
-		let cursor: string | undefined;
-		do {
-			const page = await kv.list({ prefix: LOG_PREFIX, limit: 1000, cursor });
-			for (const key of page.keys) {
-				const raw = (await kv.get(key.name, 'text')) as string | null;
-				if (!raw) continue;
-				try {
-					logs.push(JSON.parse(raw) as ReadsReviewLog);
-				} catch {
-					// skip malformed
-				}
-			}
-			cursor = page.list_complete === false ? page.cursor : undefined;
-		} while (cursor && logs.length < limit);
-	} catch (err) {
-		console.error('[reads-moderation] KV log list failed:', err);
-	}
-
-	logs.sort((a, b) => (a.createdAt < b.createdAt ? 1 : -1));
-	return logs.slice(0, limit);
+	return [
+		...(await newestLogs(kv, ILLEGAL_PREFIX, limit)),
+		...(await newestLogs(kv, LOG_PREFIX, limit))
+	];
 }
 
 export function termIsInDenylist(term: string, lists: ReadsModerationLists): boolean {

@@ -1,7 +1,7 @@
 /**
  * /api/admin/reads-moderation — view/edit Reads blocklists and review log.
  *
- * GET  → { lists, logs }
+ * GET  → { lists, logs, logsFailed }
  * POST → mutate lists:
  *   { action: 'save', lists }
  *   { action: 'block-pubkey', pubkey }
@@ -57,9 +57,17 @@ export const GET: RequestHandler = async ({ request, platform }) => {
 	const kv = kvOf(platform);
 	const [lists, logs] = await Promise.all([
 		loadReadsModerationLists(kv),
-		listReadsReviewLogs(kv, 300)
+		listReadsReviewLogs(kv, 300).catch((err) => {
+			console.error('[reads-moderation] review log read failed:', err);
+			return null;
+		})
 	]);
-	return json({ lists, logs, defaults: DEFAULT_READS_MODERATION });
+	return json({
+		lists,
+		logs: logs ?? [],
+		logsFailed: logs === null,
+		defaults: DEFAULT_READS_MODERATION
+	});
 };
 
 export const POST: RequestHandler = async ({ request, platform }) => {

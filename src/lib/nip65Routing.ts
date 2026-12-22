@@ -218,8 +218,8 @@ export async function outboxTargetUrls(
   return outboxRelayUrls({ own, recipients, app: getCurrentRelays() });
 }
 
-/** Follow, mute and bookmark lists: own write relays, then the app's relays. */
-async function ownAndAppRelayUrls(pubkey: string | undefined): Promise<string[]> {
+/** Follow, mute and bookmark lists, deletions and reports: own write relays, then the app's relays. */
+export async function ownAndAppRelayUrls(pubkey: string | undefined): Promise<string[]> {
   const { getCurrentRelays } = await import('$lib/nostr');
   return outboxRelayUrls({
     own: await getOwnWriteRelays(pubkey),

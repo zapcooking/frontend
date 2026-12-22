@@ -112,7 +112,7 @@
       </button>
       <BiteShareButton {path} {title} class="bite-round" />
       <div class="menu">
-        <PostActionsMenu {event} up on:share>
+        <PostActionsMenu {event} up canReport={false} on:share>
           <svelte:fragment slot="extra" let:close>
             {#if $userPublickey !== pubkey}
               <button

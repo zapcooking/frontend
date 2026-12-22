@@ -33,6 +33,7 @@
   import BiteDeleteModal from '../../components/bites/BiteDeleteModal.svelte';
   import BiteCard from '../../components/bites/BiteCard.svelte';
   import { copyToClipboard, getSiteOrigin } from '$lib/utils/share';
+  import { reportedPosts } from '$lib/deletedPosts';
   import { showToast } from '$lib/toast';
 
   const AHEAD = 5;
@@ -64,6 +65,7 @@
   $: wanted = state.bites.filter(
     (b) =>
       !dropped.has(b.key) &&
+      !$reportedPosts.has(b.event.id) &&
       !isEventMutedBy(muteList, {
         ...b.event,
         // The title is what a viewer reads, so word mutes cover it too.
