@@ -9,6 +9,7 @@
  * Ported from Sidecar's stream-core `Directory`.
  */
 
+import { isBlockedPubkey } from '../blockedAccounts';
 import { parseStreamEvent } from './parse';
 import { isPastNoise, isTestStream } from './noise';
 import type { NostrEventLike, StreamItem } from './types';
@@ -58,9 +59,18 @@ export class StreamDirectory {
     );
   }
 
+  /**
+   * Everything but streams hosted by a blocked account. A service can publish
+   * a stream for its host, so the author alone doesn't tell. These stay in
+   * `events`, so an older announcement of the same stream can't replace them.
+   */
+  private shown(): StreamItem[] {
+    return [...this.events.values()].filter((e) => !isBlockedPubkey(e.host));
+  }
+
   live(now = Date.now() / 1000): StreamItem[] {
     const seen = new Set<string>();
-    return [...this.events.values()]
+    return this.shown()
       .filter((e) => this.isLive(e, now))
       .sort((a, b) => b.updated - a.updated)
       .filter((e) => {
@@ -71,17 +81,19 @@ export class StreamDirectory {
   }
 
   upcoming(now = Date.now() / 1000): StreamItem[] {
-    return [...this.events.values()]
+    return this.shown()
       .filter((e) => e.status === 'planned' && (!e.starts || e.starts >= now))
       .filter((e) => !isTestStream(e))
       .sort((a, b) => (a.starts || Infinity) - (b.starts || Infinity) || b.updated - a.updated);
   }
 
   past(): StreamItem[] {
-    return [...this.events.values()]
-      .filter((e) => e.status === 'ended')
-      // Test runs and empty shells would otherwise bury the real replays.
-      .filter((e) => !isPastNoise(e))
-      .sort((a, b) => (b.ends || b.updated) - (a.ends || a.updated));
+    return (
+      this.shown()
+        .filter((e) => e.status === 'ended')
+        // Test runs and empty shells would otherwise bury the real replays.
+        .filter((e) => !isPastNoise(e))
+        .sort((a, b) => (b.ends || b.updated) - (a.ends || a.updated))
+    );
   }
 }

@@ -11,6 +11,7 @@
 import { SimplePool } from 'nostr-tools/pool';
 import type { Filter } from 'nostr-tools/filter';
 import { verifyEvent } from 'nostr-tools/pure';
+import { isBlockedEvent } from '../blockedAccounts';
 import type { NostrEventLike } from './types';
 
 export interface RelayPageResult<T extends NostrEventLike = NostrEventLike> {
@@ -74,7 +75,13 @@ export function relayPage<T extends NostrEventLike = NostrEventLike>(
   });
 }
 
-/** A nostr-tools pool that verifies signatures, for scans and discovery. */
+/**
+ * A nostr-tools pool that verifies signatures, for scans and discovery. It
+ * also drops blocked accounts' events: these reads don't go through NDK, where
+ * the rest of the site drops them.
+ */
 export function createStreamPool(): SimplePool {
-  return new SimplePool({ verifyEvent } as never);
+  const accept = (event: Parameters<typeof verifyEvent>[0]) =>
+    !isBlockedEvent(event) && verifyEvent(event);
+  return new SimplePool({ verifyEvent: accept } as never);
 }

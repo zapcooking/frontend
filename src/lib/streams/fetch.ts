@@ -9,6 +9,7 @@
 
 import type { SimplePool } from 'nostr-tools/pool';
 import type { Filter } from 'nostr-tools/filter';
+import { isBlockedPubkey } from '../blockedAccounts';
 import { parseStreamEvent } from './parse';
 import type { NostrEventLike, StreamItem } from './types';
 
@@ -22,7 +23,7 @@ export interface ResolvedStream {
 /**
  * Fetch the newest announcement for an address, taking the winner across
  * the given relays (newest created_at, then id). Null when nothing usable
- * answered.
+ * answered, or when the stream's host is a blocked account.
  */
 export async function fetchStreamItem(
   pool: SimplePool,
@@ -55,7 +56,8 @@ export async function fetchStreamItem(
     )
       winner = { item, event };
   }
-  return winner;
+  // Checked on the winner, so an older announcement can't stand in for it.
+  return winner && isBlockedPubkey(winner.item.host) ? null : winner;
 }
 
 /** Convenience: resolve from a parsed naddr, honoring the relays it names. */
