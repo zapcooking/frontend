@@ -25,6 +25,7 @@
   import { NofferError, type NofferData } from '$lib/clink/types';
   import {
     formatOfferSats,
+    offerAmountDiffers,
     offerNeedsAmount,
     payOffer,
     payOfferInvoice,
@@ -45,7 +46,7 @@
   let error: Error | null = null;
   let amountInput = '';
   let copied = false;
-  /** An invoice for another amount than the one shown: paid only after a yes. */
+  /** An invoice for another amount than the one shown or typed: paid only after a yes. */
   let asking: OfferInvoice | null = null;
   let paidMsats = 0;
 
@@ -243,9 +244,8 @@
           Pay {formatOfferSats(asking.msats)} sats?
         </span>
         <span class="text-sm text-center mt-1.5 max-w-xs" style="color: var(--color-text-secondary)">
-          {data.price == null
-            ? "The offer didn't show a price. This is what the invoice asks for."
-            : `The offer showed ${data.price.toLocaleString()} sats, but the invoice is for ${formatOfferSats(asking.msats)} sats.`}
+          {offerAmountDiffers(data, asking) ??
+            "The offer didn't show a price. This is what the invoice asks for."}
         </span>
         <div class="mt-5">
           <OfferQuestion msats={asking.msats} on:cancel={stopAsking} on:pay={payAsked} />

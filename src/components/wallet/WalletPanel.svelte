@@ -178,6 +178,7 @@
   import { isNofferString, decodeNoffer } from '$lib/clink/noffer';
   import {
     formatOfferSats,
+    offerAmountDiffers,
     offerNeedsAmount,
     payOffer,
     payOfferInvoice,
@@ -838,10 +839,10 @@
   // Variable / Spontaneous offers need the user to enter an amount; Fixed
   // offers carry their price in the offer (TLV-4) so the amount is read-only.
   $: nofferNeedsAmount = nofferData ? offerNeedsAmount(nofferData) : false;
-  /** An offer's invoice for another amount than the one shown: paid only after a yes. */
+  /** An offer's invoice for another amount than the one shown or typed: paid only after a yes. */
   let offerToConfirm: OfferInvoice | null = null;
-  $: forgetOffer(sendInput, showSendModal);
-  function forgetOffer(_input: string, _open: boolean) {
+  $: forgetOffer(sendInput, sendAmountInput, showSendModal);
+  function forgetOffer(_input: string, _amount: string, _open: boolean) {
     offerToConfirm = null;
   }
 
@@ -6351,9 +6352,8 @@
               role="alert"
               use:showQuestion
             >
-              {nofferData?.price == null
-                ? `The offer didn't show a price. The invoice is for ${formatOfferSats(offerToConfirm.msats)} sats.`
-                : `The offer showed ${nofferData.price.toLocaleString()} sats, but the invoice is for ${formatOfferSats(offerToConfirm.msats)} sats.`}
+              {(nofferData && offerAmountDiffers(nofferData, offerToConfirm)) ??
+                `The offer didn't show a price. The invoice is for ${formatOfferSats(offerToConfirm.msats)} sats.`}
               <div class="mt-3">
                 <OfferQuestion
                   msats={offerToConfirm.msats}

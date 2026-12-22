@@ -4,6 +4,8 @@
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { get } from 'svelte/store';
+import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 
 const m = vi.hoisted(() => ({
   sendPayment: vi.fn(),
@@ -43,7 +45,7 @@ import { INVOICE_AMOUNT_MESSAGE, InvoiceAmountError } from './invoiceAmount';
 import { fetchLightningAddressInvoice } from './lightningAddressInvoice';
 import { createProductPaymentController } from './marketplace/productPayment';
 import { runInAppZap } from './wallet/inAppZap';
-import { payOffer, payOfferInvoice, formatOfferSats } from './clink/payOffer';
+import { offerAmountDiffers, payOffer, payOfferInvoice, formatOfferSats } from './clink/payOffer';
 import type { NofferData } from './clink/types';
 import { ZapManager } from './zapManager';
 import { ASKED_MSATS, makeInvoice, RIGHT_INVOICE, WRONG_INVOICES } from '../test/fixtures/invoices';
@@ -227,17 +229,83 @@ describe('an offer', () => {
     expect(onPaying).toHaveBeenCalledTimes(1);
   });
 
-  for (const pricingType of ['variable', 'spontaneous'] as const) {
-    for (const [what, invoice] of WRONG_INVOICES) {
-      it(`with a typed amount (${pricingType}) refuses: ${what}`, async () => {
-        answers(invoice);
-        await expect(payOffer(offer({ pricingType }), SATS)).rejects.toBeInstanceOf(
-          InvoiceAmountError
-        );
-        expect(m.sendPayment).not.toHaveBeenCalled();
-      });
-    }
+  for (const [what, invoice] of WRONG_INVOICES) {
+    it(`where the member chooses the amount refuses: ${what}`, async () => {
+      answers(invoice);
+      await expect(payOffer(offer({ pricingType: 'spontaneous' }), SATS)).rejects.toBeInstanceOf(
+        InvoiceAmountError
+      );
+      expect(m.sendPayment).not.toHaveBeenCalled();
+    });
   }
+
+  it('where the member chooses the amount: pays exactly that', async () => {
+    answers(RIGHT_INVOICE);
+    expect((await payOffer(offer({ pricingType: 'spontaneous', price: 5 }), SATS)).kind).toBe('sent');
+    expect(m.sendPayment.mock.calls[0][1].amount).toBe(SATS);
+  });
+
+  it('whose price can vary, at another amount than typed: asks first, then pays the invoice once', async () => {
+    const jam = offer({ pricingType: 'variable', price: 5 });
+    const invoice = makeInvoice('1200n');
+    answers(invoice);
+    const step = await payOffer(jam, 100);
+    expect(step).toEqual({
+      kind: 'ask',
+      invoice: { bolt11: invoice, msats: 120_000, typedSats: 100 }
+    });
+    expect(m.requestInvoice.mock.calls[0][1].amountSats).toBe(100);
+    expect(m.sendPayment).not.toHaveBeenCalled();
+    if (step.kind !== 'ask') return;
+    expect(offerAmountDiffers(jam, step.invoice)).toBe(
+      'You entered 100 sats, but the invoice is for 120 sats.'
+    );
+    await payOfferInvoice(jam, step.invoice);
+    expect(m.sendPayment.mock.calls).toEqual([
+      [invoice, { amount: 120, description: 'CLINK offer: jam', pubkey: COOK }]
+    ]);
+  });
+
+  it('whose price can vary, part of a sat away: the question shows the exact amount', async () => {
+    answers(makeInvoice('210010p'));
+    const jam = offer({ pricingType: 'variable' });
+    const step = await payOffer(jam, SATS);
+    expect(step.kind === 'ask' && offerAmountDiffers(jam, step.invoice)).toBe(
+      `You entered ${SATS} sats, but the invoice is for 21.001 sats.`
+    );
+  });
+
+  for (const [what, invoice] of WRONG_INVOICES.slice(5)) {
+    it(`whose price can vary is refused, not asked about: ${what}`, async () => {
+      answers(invoice);
+      await expect(payOffer(offer({ pricingType: 'variable' }), SATS)).rejects.toThrow(
+        INVOICE_AMOUNT_MESSAGE
+      );
+      expect(m.sendPayment).not.toHaveBeenCalled();
+    });
+  }
+
+  // Both screens that pay an offer: nothing else in them decides what is asked or paid.
+  for (const [screen, file, question] of [
+    ['the wallet panel', '../components/wallet/WalletPanel.svelte', 'offerToConfirm'],
+    ['the pay window', '../components/clink/NofferPayModal.svelte', 'asking']
+  ]) {
+    it(`${screen} pays through payOffer, and asks with its line`, () => {
+      const source = readFileSync(fileURLToPath(new URL(file, import.meta.url)), 'utf8');
+      expect(source).toMatch(/await payOffer\(data, (sendAmount|amountSats)\b/);
+      expect(source).toMatch(new RegExp(`offerAmountDiffers\\(\\w+, ${question}\\)`));
+      expect(source).toMatch(new RegExp(`<OfferQuestion\\s+msats=\\{${question}\\.msats\\}`));
+      expect(source).not.toMatch(/requestInvoice\(/);
+    });
+  }
+
+  it('the wallet panel drops the question when the typed amount changes', () => {
+    const source = readFileSync(
+      fileURLToPath(new URL('../components/wallet/WalletPanel.svelte', import.meta.url)),
+      'utf8'
+    );
+    expect(source).toMatch(/\$: forgetOffer\(sendInput, sendAmountInput, showSendModal\)/);
+  });
 
   it('at the price shown: paid at once, whatever amount was typed for another offer', async () => {
     answers(RIGHT_INVOICE);
@@ -254,6 +322,9 @@ describe('an offer', () => {
       answers(RIGHT_INVOICE);
       const step = await payOffer(offer({ price }), 0);
       expect(step).toEqual({ kind: 'ask', invoice: { bolt11: RIGHT_INVOICE, msats: ASKED_MSATS } });
+      expect(step.kind === 'ask' && offerAmountDiffers(offer({ price }), step.invoice)).toBe(
+        price ? 'The offer showed 20 sats, but the invoice is for 21 sats.' : null
+      );
       expect(m.sendPayment).not.toHaveBeenCalled();
       if (step.kind !== 'ask') return;
       await payOfferInvoice(offer({ price }), step.invoice);
