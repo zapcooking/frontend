@@ -27,6 +27,8 @@
   $: live = !$page.url.searchParams.has('dry');
 
   function syncDraftQuery(draftId: string | null) {
+    // Leaving saves the draft, and by then the address is the next page's.
+    if (destroyed) return;
     currentDraftId = draftId;
     if (!browser) return;
     const url = new URL(window.location.href);

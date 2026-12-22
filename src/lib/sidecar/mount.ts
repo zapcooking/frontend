@@ -55,7 +55,8 @@ import {
   drafts as articleDraftsStore,
   loadDrafts as loadArticleDrafts,
   saveDraft as saveArticleDraft,
-  syncDraftsFromRemote as syncArticleDrafts
+  syncDraftsFromRemote as syncArticleDrafts,
+  uploadedArticles
 } from '../../components/reads/articleDraftStore';
 import { nip19 } from 'nostr-tools';
 import { get } from 'svelte/store';
@@ -104,6 +105,18 @@ import {
   pollDraftFromRestore,
   pollDraftIsValid
 } from './pollBridge';
+import { attachTextareaMentions } from './textareaMentions';
+import { isVideoUrl } from '$lib/imageUrls';
+import {
+  beginArticleUpload,
+  dropDeadPlaceholders,
+  finishArticleUpload,
+  hasArticleUpload,
+  patchArticle,
+  patchRecipe,
+  registerOpenForms,
+  setTextKeepingCaret
+} from './draftUploads';
 import {
   addRelayHintsToMentions,
   buildArticleEventTags,
@@ -111,6 +124,7 @@ import {
   generateArticleIdentifier,
   htmlToArticleMarkdown,
   isLegacyHtmlContent,
+  looksLikeMarkdown,
   normalizeArticleContent,
   sanitizeArticleSlug,
   sanitizeArticleTag,
@@ -168,7 +182,8 @@ import {
   replyDraftResumeTarget,
   replyDraftsStore,
   replyPublishingStore,
-  saveReplyDraft
+  saveReplyDraft,
+  type ReplyDraftRecord
 } from '$lib/replyDraftStore';
 import {
   contentSum,
@@ -258,28 +273,18 @@ export const MONO_TABS = [
 
 export type MonoTab = (typeof MONO_TABS)[number]['id'];
 
-// Every icon is a phosphor component rendered into the composer, so the
-// composer wears the same single-color set as the rest of the app. Kept for
-// destroy().
-const mountedIcons: SvelteComponent[] = [];
-function ph(Icon: ComponentType, size = 18, weight?: 'regular' | 'fill' | 'bold'): HTMLElement {
-  const span = document.createElement('span');
-  span.className = 'mono-ico';
-  mountedIcons.push(new Icon({ target: span, props: weight ? { size, weight } : { size } }));
-  return span;
-}
-function iconButton(Icon: ComponentType, title: string, cls = 'tool-btn mono-icon-btn'): HTMLButtonElement {
-  const b = document.createElement('button');
-  b.type = 'button';
-  b.className = cls;
-  b.title = title;
-  b.setAttribute('aria-label', title);
-  b.appendChild(ph(Icon));
-  return b;
-}
-
 type SidecarEvent = Record<string, unknown>;
 type PublishReport = { accepted: string[]; failed: { url: string }[]; total: number };
+
+type EditableDraft = { media: DraftMedia[]; poll: PollDraft | null };
+/** The notes and polls editor of each mounted composer, for uploads that finish
+ *  after theirs was closed and the same draft opened in another. */
+interface OpenEditor {
+  owner: string;
+  holds(from: object, key: string | null): boolean;
+  change(edit: (draft: EditableDraft) => void): void;
+}
+const openEditors = new Set<OpenEditor>();
 
 interface EditorApi {
   wrap: HTMLElement;
@@ -392,6 +397,25 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
   throwIfAborted(opts.signal);
   await import('$lib/vendor/sidecar/memeify.js');
   throwIfAborted(opts.signal);
+  // Every icon is a phosphor component rendered into the composer, so the
+  // composer wears the same single-color set as the rest of the app. Kept for
+  // destroy().
+  const mountedIcons: SvelteComponent[] = [];
+  function ph(Icon: ComponentType, size = 18, weight?: 'regular' | 'fill' | 'bold'): HTMLElement {
+    const span = document.createElement('span');
+    span.className = 'mono-ico';
+    mountedIcons.push(new Icon({ target: span, props: weight ? { size, weight } : { size } }));
+    return span;
+  }
+  function iconButton(Icon: ComponentType, title: string, cls = 'tool-btn mono-icon-btn'): HTMLButtonElement {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = cls;
+    b.title = title;
+    b.setAttribute('aria-label', title);
+    b.appendChild(ph(Icon));
+    return b;
+  }
   let currentTab: MonoTab = opts.tab || 'notes';
   let posting = false;
   /** While something is going out, the composer takes no input: no edits, no other
@@ -1940,7 +1964,23 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
       border-color: var(--accent, #ec4700);
       box-shadow: 0 0 0 1px var(--accent, #ec4700);
     }
-    .mono-rcp-photo img {
+    .mono-lf-body { position: relative; }
+    .mono-mentions {
+      position: absolute; z-index: 20; margin: 0; padding: 4px; list-style: none;
+      width: min(280px, 100%); box-sizing: border-box;
+      background: var(--bg-2, #191a1c); color: var(--text, #fff);
+      border: 1px solid var(--border, #333); border-radius: 10px;
+      box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
+    }
+    .mono-mentions li {
+      display: flex; align-items: center; gap: 8px; padding: 7px 8px;
+      border-radius: 7px; font-size: 13px; cursor: pointer;
+    }
+    .mono-mentions li[aria-selected='true'], .mono-mentions li:hover { background: var(--mention-bg); }
+    .mono-mentions img { width: 22px; height: 22px; border-radius: 50%; object-fit: cover; flex: none; }
+    .mono-mentions span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .mono-mentions small { margin-left: auto; color: var(--muted, #999); max-width: 50%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .mono-rcp-photo img, .mono-rcp-photo video {
       width: 100%;
       height: 100%;
       object-fit: cover;
@@ -2382,6 +2422,19 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
   let recipePublished: { naddr: string; title: string } | null = null;
   let recipeQueued: { draftId: string; naddr: string; title: string } | null = null;
   let recipeExtrasOpen = false;
+  // Changes to a published recipe (/fork) have no draft: they are published or lost.
+  let forkEdited = false;
+  const recipeIsUnsavable = () =>
+    currentTab === 'recipes' && !!recipeForm.isFork && !recipePublished && !recipeQueued;
+  /** Before anything that would drop those changes. */
+  function mayLeaveRecipe(): boolean {
+    const lose = !!recipeForm.isFork && forkEdited && !recipePublished && !recipeQueued;
+    if (lose && !window.confirm('Your changes to this recipe are not saved as a draft. Leave without publishing them?')) {
+      return false;
+    }
+    forkEdited = false;
+    return true;
+  }
 
   function loadRecipeState(next: RecipeEditorState) {
     recipeForm = {
@@ -2395,6 +2448,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
     recipeDuplicateHref = null;
     recipePublished = null;
     recipeQueued = null;
+    forkEdited = false;
     recipeExtrasOpen = Boolean(recipeForm.additionalMarkdown.trim() || recipeForm.sourceUrl.trim());
     opts.onRecipeDraftChange?.(recipeForm.draftId);
   }
@@ -2407,6 +2461,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
     const found = getRecipeDraftWithSyncState(draftId);
     if (!found) {
       loadRecipeState(createEmptyRecipeState());
+      showToast('error', 'Draft not found. It may have been deleted.');
       return false;
     }
     loadRecipeState(recipeStateFromDraft(found, me()));
@@ -2446,10 +2501,11 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
       id: articleForm.id,
       title: articleForm.title,
       subtitle: articleForm.summary,
-      content: stripArticleUploadingPlaceholders(articleForm.body),
+      content: dropDeadPlaceholders(articleForm.body),
       coverImage: articleForm.cover,
       coverAlts: Object.keys(articleForm.coverAlts).length ? { ...articleForm.coverAlts } : undefined,
       tags: [...articleForm.topics],
+      format: 'markdown',
       ...(customSlug ? { customSlug } : {}),
       localOnly: articleForm.localOnly,
       createdAt: articleForm.createdAt || Date.now(),
@@ -2458,9 +2514,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
   }
 
   function loadArticleDraftIntoForm(draft: ArticleDraft) {
-    const normalizedBody = stripArticleUploadingPlaceholders(
-      normalizeArticleContent(draft.content || '')
-    );
+    const normalizedBody = dropDeadPlaceholders(normalizeArticleContent(draft.content || '', draft.format));
     articleForm.id = draft.id;
     articleForm.title = draft.title || '';
     articleForm.cover = draft.coverImage || '';
@@ -2474,12 +2528,39 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
     articleSlugCollision = false;
     // One-time migration: persist Markdown back if the loaded draft was legacy Tiptap HTML.
     if (
+      draft.format !== 'markdown' &&
       isLegacyHtmlContent(draft.content || '') &&
       normalizedBody !== draft.content &&
       get(draftOwner) === mountOwner
     ) {
       saveArticleDraft(toArticleDraft(), false);
     }
+  }
+
+  // The parts of the open pane that show what an upload brings back.
+  let articleBodyEl: HTMLTextAreaElement | null = null;
+  let repaintCover: (() => void) | null = null;
+  let repaintGallery: (() => void) | null = null;
+
+  /** The form on screen was changed by a finished upload: draw it, then save it. */
+  function formChanged(tab: 'reads' | 'recipes') {
+    if (currentTab !== tab) {
+      if (tab === 'reads') saveArticleNow(false);
+      else saveRecipeNow(false);
+      return;
+    }
+    if (tab === 'reads') {
+      if (articleBodyEl) setTextKeepingCaret(articleBodyEl, articleForm.body);
+      repaintCover?.();
+    } else {
+      repaintGallery?.();
+    }
+    const preview = showPreview ? slotEl.querySelector<HTMLElement>('.compose-preview') : null;
+    if (preview) (tab === 'reads' ? renderArticlePreview : renderRecipePreview)(preview);
+    draftSaveSoon();
+    paintNeed();
+    paintCount();
+    refreshPostState();
   }
 
   function resolvedArticleSlug(): string {
@@ -2516,6 +2597,91 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
   useDraftScope(mountOwner);
   if (mountOwner) adoptAnonDrafts(mountOwner);
   const draftSync = composerDraftSync(SidecarCore as unknown as CoreHelpers, deps.NT);
+
+  // An upload started in the editor goes to the draft it was started in. This is
+  // that draft, whatever is in the editor later; its id comes with its first save.
+  interface EditorSession {
+    id: string | null;
+    /** A scheduled post's temporary copy: never saved as a draft. */
+    temporary?: boolean;
+  }
+  let session: EditorSession = { id: null };
+  const sessionKey = (of: EditorSession) =>
+    isReplyMode ? `reply:${replyDraftKey}` : of.id && `draft:${of.id}`;
+  const openEditor: OpenEditor = {
+    owner: mountOwner,
+    holds: (from, key) => session === from || (!!key && sessionKey(session) === key),
+    change: (edit) => {
+      edit({ media, poll: pollDraft as PollDraft | null });
+      renderThumbs();
+      if (pollDraft) pollEditor.paint();
+      if (currentTab === editorTab) draftSaveSoon();
+      else saveEditor();
+      paintCount();
+      refreshPostState();
+    }
+  };
+  openEditors.add(openEditor);
+
+  /** Change the draft an upload was started in, wherever it is now. False if it is gone. */
+  function patchEditorDraft(from: EditorSession, edit: (draft: EditableDraft) => void): boolean {
+    const key = sessionKey(from);
+    let open = false;
+    for (const editor of [...openEditors]) {
+      if (editor.owner !== mountOwner || !editor.holds(from, key)) continue;
+      editor.change(edit);
+      open = true;
+    }
+    if (open) return true;
+    if (from.temporary || me() !== mountOwner) return false;
+    const nowSecs = Math.floor(Date.now() / 1000);
+    if (isReplyMode) {
+      if (!replyDraftKey || !mountOwner || closedByPost) return false;
+      const rec = getReplyDraft(replyDraftKey, mountOwner);
+      const draft = {
+        media: fromReplyMediaAttachments(rec?.media || []),
+        poll: rec ? replyPollDraft(rec, nowSecs) : null
+      };
+      edit(draft);
+      saveReplyDraft(replyDraftKey, mountOwner, {
+        text: rec?.text || '',
+        media: toReplyMediaAttachments(draft.media),
+        poll: pollConfigFromDraft(draft.poll, nowSecs),
+        pollDraft: draft.poll
+      });
+      return true;
+    }
+    const all = loadDrafts(mountOwner);
+    const stored = from.id ? all[from.id] : null;
+    if (from.id && !stored) return false;
+    const draft: EditableDraft = {
+      media: (stored?.media || []).map((m) => ({ ...m })),
+      poll: stored?.poll ? JSON.parse(JSON.stringify(stored.poll)) : null
+    };
+    edit(draft);
+    const saved = writeDraft(
+      all,
+      loadBlanks(mountOwner),
+      from.id,
+      {
+        kind: stored?.kind || 'note',
+        text: stored?.text || '',
+        media: draft.media,
+        poll: draft.poll,
+        ...(stored?.replacesUnsent ? { replacesUnsent: stored.replacesUnsent } : {})
+      },
+      Date.now()
+    );
+    from.id = saved.id;
+    if (!storeDrafts(saved.all, saved.blanks, mountOwner)) return false;
+    if (destroyed) {
+      if (mountOwner) void draftSync.sync({ pull: false });
+    } else {
+      paintDraftsCount();
+      if (page.querySelector('.compose-drafts-pane')) paintDraftsPane();
+    }
+    return true;
+  }
 
   function noteFields(): DraftFields {
     return {
@@ -2636,7 +2802,9 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
           ? saveArticleNow(syncRemote)
           : saveEditor();
     if (!destroyed) {
-      if (ok) {
+      if (ok && recipeIsUnsavable()) {
+        savedEl.textContent = forkEdited ? 'Not saved until you publish' : '';
+      } else if (ok) {
         // A green check, not the drafts folder: "saved" is a state, the folder
         // is the place drafts are kept.
         const check = ph(CheckIcon, 13);
@@ -2672,6 +2840,12 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
       .map((m) => ({ ...(m as unknown as DraftMedia) }));
   }
 
+  /** The poll of a saved reply, as it was written: zap settings, "1 day" and all. */
+  const replyPollDraft = (rec: ReplyDraftRecord, nowSecs: number): PollDraft | null =>
+    rec.pollDraft
+      ? (JSON.parse(JSON.stringify(rec.pollDraft)) as PollDraft)
+      : pollDraftFromRestore(rec.poll, null, nowSecs);
+
   function replyDraftsForMe() {
     const pk = me();
     if (!pk) return [];
@@ -2689,7 +2863,8 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
       saveReplyDraft(replyDraftKey, mountOwner, {
         text: editorApi.getText(),
         media: editorTab === 'polls' ? [] : toReplyMediaAttachments(media),
-        poll: editorTab === 'polls' ? pollConfigFromDraft(pollDraft as PollDraft | null, nowSecs) : null
+        poll: editorTab === 'polls' ? pollConfigFromDraft(pollDraft as PollDraft | null, nowSecs) : null,
+        pollDraft: editorTab === 'polls' ? (pollDraft as PollDraft | null) : null
       });
       return true;
     }
@@ -2697,7 +2872,11 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
     const fields = noteFields();
     if (activeId) {
       const stored = storedAll[activeId];
-      if (
+      if (!stored && loadBlanks(mountOwner)[activeId]) {
+        // Deleted (or emptied), its relay copy waiting to be blanked: what is
+        // written now is a new draft, or the deletion would be undone.
+        activeId = null;
+      } else if (
         stored?.relay &&
         stored.relay.at > activeLoadedRelayAt &&
         contentSum(stored) !== activeLoadedSum &&
@@ -2713,6 +2892,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
     }
     const r = writeDraft(storedAll, loadBlanks(mountOwner), activeId, fields, Date.now());
     activeId = r.id;
+    session.id = r.id;
     activeLoadedRelayAt = activeId ? r.all[activeId]?.relay?.at ?? 0 : 0;
     activeLoadedSum = activeId && r.all[activeId] ? contentSum(r.all[activeId]) : '';
     return storeDrafts(r.all, r.blanks, mountOwner);
@@ -2735,6 +2915,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
   function loadEditor(d: ComposerDraft | null, id: string | null = d ? d.id : null) {
     closeAltEditor(false);
     activeId = id;
+    session = { id };
     activeLoadedRelayAt = d?.relay?.at ?? 0;
     activeLoadedSum = d ? contentSum(d) : '';
     editorApi.setText(d ? d.text : '');
@@ -2784,6 +2965,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
   function draftSaveSoon() {
     if (destroyed) return;
     tabDirty = true;
+    if (recipeIsUnsavable()) forkEdited = true;
     clearRepeatAsked();
     if (draftTimer) clearTimeout(draftTimer);
     draftTimer = setTimeout(saveNow, 600);
@@ -2796,6 +2978,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
       if (report.forked) {
         if (activeId && report.forked[activeId]) {
           activeId = report.forked[activeId];
+          session.id = activeId;
           activeLoadedRelayAt = 0;
           const forkedDraft = loadDrafts(mountOwner)[activeId];
           activeLoadedSum = forkedDraft ? contentSum(forkedDraft) : '';
@@ -2883,6 +3066,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
   /** A fresh note, poll, recipe, or article: the one on screen is kept. */
   function startNewDraft() {
     if (currentTab === 'recipes') {
+      if (!mayLeaveRecipe()) return;
       if (recipeHasContent()) saveRecipeNow(true);
       loadRecipeState(createEmptyRecipeState());
       tabDirty = false;
@@ -3166,6 +3350,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
         state,
         `recipe:${r.id}`,
         () => {
+          if (!mayLeaveRecipe()) return;
           if (currentTab === 'recipes' && recipeForm.draftId !== r.id && recipeHasContent()) {
             saveRecipeNow(false);
           }
@@ -3175,6 +3360,8 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
           closeDraftsPane();
         },
         () => {
+          // Its draft going away is how a queued recipe says it was published.
+          if (recipeQueued?.draftId === r.id) recipeQueued = null;
           deleteRecipeDraft(r.id);
           if (recipeForm.draftId === r.id) {
             loadRecipeState(createEmptyRecipeState());
@@ -3188,6 +3375,14 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
       );
     };
 
+    const articleState = (a: ArticleDraft): 'synced' | 'stale' | 'pending' | 'device' => {
+      if (!signedIn) return 'device';
+      const sent = get(uploadedArticles).get(a.id);
+      if (sent !== undefined) return a.updatedAt > sent ? 'stale' : 'synced';
+      return a.localOnly ? 'device' : 'pending';
+    };
+    const articleOnRelays = (a: ArticleDraft) => ['synced', 'stale'].includes(articleState(a));
+
     const addArticleRow = (a: ArticleDraft) => {
       const wc = getWordCount(a.content || '');
       const snippet =
@@ -3196,12 +3391,12 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
         (a.content || '').replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 80) ||
         'Untitled article';
       const label = wc > 0 ? `Read · ${wc}w` : 'Read';
-      const synced = signedIn && !a.localOnly;
+      const state = articleState(a);
       row(
         label,
         snippet,
         a.updatedAt,
-        synced ? 'synced' : 'device',
+        state,
         `article:${a.id}`,
         () => {
           if (currentTab === 'reads' && articleForm.id !== a.id && articleHasContent()) {
@@ -3214,6 +3409,12 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
           closeDraftsPane();
         },
         () => {
+          // Nor is it saved again by an edit still waiting.
+          if (currentTab === 'reads' && articleForm.id === a.id) {
+            tabDirty = false;
+            if (draftTimer) clearTimeout(draftTimer);
+            draftTimer = null;
+          }
           void deleteArticleDraft(a.id).then(() => {
             if (articleForm.id === a.id) {
               const fresh = createNewArticleDraft();
@@ -3225,7 +3426,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
           });
         },
         currentTab === 'reads' && articleForm.id === a.id,
-        synced
+        state === 'synced' || state === 'stale'
       );
     };
 
@@ -3235,8 +3436,8 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
     const relayRecipes = signedIn
       ? recipes.filter((r) => getRecipeDraftWithSyncState(r.id)?.syncStatus === 'synced')
       : [];
-    const browserArticles = articles.filter((a) => !signedIn || !!a.localOnly);
-    const relayArticles = signedIn ? articles.filter((a) => !a.localOnly) : [];
+    const browserArticles = articles.filter((a) => !articleOnRelays(a));
+    const relayArticles = articles.filter(articleOnRelays);
 
     if (browserNotes.length || browserRecipes.length || browserArticles.length || replies.length) {
       addHeading('In this browser');
@@ -3343,6 +3544,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
     if (isReplyMode) {
       editorTab = 'notes';
       activeId = null;
+      session = { id: null };
       if (replyDraftKey && me() && !get(replyPublishingStore).has(replyDraftKey)) {
         const rec = getReplyDraft(replyDraftKey, me());
         if (rec) {
@@ -3351,7 +3553,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
           media.push(...restoredMedia);
           for (const m of media) if (m) dockSeen.add(m);
           if (rec.poll && replyContext?.allowPoll !== false) {
-            pollDraft = pollDraftFromRestore(rec.poll, null, Math.floor(Date.now() / 1000));
+            pollDraft = replyPollDraft(rec, Math.floor(Date.now() / 1000));
             currentTab = 'polls';
             editorTab = 'polls';
           }
@@ -3480,6 +3682,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
       editorTab = requestedDraft.kind === 'poll' ? 'polls' : 'notes';
       currentTab = editorTab;
       activeId = requestedDraft.id;
+      session = { id: activeId };
       activeLoadedRelayAt = requestedDraft.relay?.at ?? 0;
       editorApi.setText(requestedDraft.text);
       if (requestedDraft.kind === 'note') media.push(...requestedDraft.media.map((m) => ({ ...m })));
@@ -3489,6 +3692,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
       editorTab = currentTab === 'polls' ? 'polls' : 'notes';
       const latest = latestOfKind(kindOfTab(editorTab));
       activeId = latest ? latest.id : null;
+      session = { id: activeId };
       activeLoadedRelayAt = latest?.relay?.at ?? 0;
       if (latest) {
         editorApi.setText(latest.text);
@@ -4142,80 +4346,63 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
     return cell;
   }
 
+  let videoUploads = 0;
+
   async function uploadFiles(files: File[], { pasted = false } = {}) {
     if (destroyed || !files.length) return;
     if (countdownRaf !== null) stopCountdown();
     const pubkey = mountOwner || (deps.activePubkey() as string);
+    if (rescheduling) session.temporary = true;
+    const from = session;
     errEl.textContent = '';
-    let added = 0;
+    const attach = (slot: DraftMedia) => {
+      if (!patchEditorDraft(from, (draft) => void SidecarCore.addMedia(draft.media, slot)) && !from.temporary) {
+        showToast('error', 'Your file is ready, but the draft it was for is gone.');
+      }
+    };
+    uploadsInFlight++;
+    refreshPostState();
     try {
       for (const rawFile of files) {
-        if (destroyed) return;
+        if (me() !== pubkey) return;
         // Clean private metadata / GPS location first (fails closed for both
         // photos and videos, and turns browser-decodable HEIC into JPEG).
-        uploadsInFlight++;
-        refreshPostState();
-        let file: File;
-        try {
-          file = await cleanComposerMediaFile(rawFile);
-        } finally {
-          uploadsInFlight = Math.max(0, uploadsInFlight - 1);
-          if (!destroyed) refreshPostState();
-        }
-        if (destroyed) return;
+        const file = await cleanComposerMediaFile(rawFile);
 
         // Pictures are prepared and kept in this browser until Post (stageMedia),
         // so one removed, edited in Memeify, or never posted leaves nothing on Blossom.
         if (file.type.startsWith('image/')) {
-          uploadsInFlight++;
-          refreshPostState();
-          try {
-            const stagedSlot = await composer.stageMedia(file, pubkey, { pasted });
-            if (destroyed) return;
-            SidecarCore.addMedia(media, stagedSlot);
-            added++;
-            renderThumbs();
-            paintCount();
-          } finally {
-            uploadsInFlight = Math.max(0, uploadsInFlight - 1);
-            if (!destroyed) refreshPostState();
-          }
+          attach((await composer.stageMedia(file, pubkey, { pasted })) as unknown as DraftMedia);
           continue;
         }
         // Videos still upload immediately with the striped Media button and placeholder.
-        uploadsInFlight++;
+        videoUploads++;
         segs.camera.classList.add('is-uploading');
         segs.camera.disabled = true;
         const placeholder = uploadingCell(file);
-        thumbsEl.append(placeholder);
-        refreshPostState();
+        if (session === from && !destroyed) thumbsEl.append(placeholder);
         try {
           const info: Record<string, unknown> = {};
           const [url, meta] = await Promise.all([
             composer.uploadMedia(file, pubkey, { pasted, info }),
             SidecarCore.readVideoMeta(file)
           ]);
-          placeholder.remove();
-          if (destroyed) return;
-          SidecarCore.addMedia(media, { url, isVideo: file.type.startsWith('video/'), ...info, ...meta });
-          added++;
-          renderThumbs();
+          attach({ url, isVideo: file.type.startsWith('video/'), ...info, ...meta } as DraftMedia);
         } finally {
           placeholder.remove();
-          uploadsInFlight = Math.max(0, uploadsInFlight - 1);
-          if (!destroyed && !uploadsInFlight) {
+          videoUploads--;
+          if (!videoUploads) {
             segs.camera.classList.remove('is-uploading');
             segs.camera.disabled = false;
           }
         }
       }
     } catch (e) {
-      if (destroyed) return;
-      errEl.replaceChildren(...SidecarCore.uploadErrorParts(e));
+      if (!destroyed && session === from) errEl.replaceChildren(...SidecarCore.uploadErrorParts(e));
       showToast('error', (e as Error)?.message || 'Could not attach that file.');
     } finally {
+      uploadsInFlight--;
       if (!destroyed) {
-        if (added > 0) draftSaveSoon();
         renderThumbs();
         refreshPostState();
         paintCount();
@@ -4318,7 +4505,12 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
           box.checked = chosenRelays.has(url);
           box.onchange = () => {
             if (box.checked) chosenRelays.add(url);
-            else chosenRelays.delete(url);
+            else if (chosenRelays.size > 1) chosenRelays.delete(url);
+            else {
+              // None chosen used to mean all of them, which is not what it said.
+              box.checked = true;
+              showToast('info', 'A post needs at least one relay.');
+            }
           };
           label.append(box, document.createTextNode(url));
           list.appendChild(label);
@@ -4757,6 +4949,12 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
     if (destroyed) throw new Error('Not published: you left before it was sent. It is saved in your drafts.');
   }
 
+  /** Asked from outside to show something else while a post goes out: not now. */
+  function stillPosting(): boolean {
+    if (posting) showToast('info', 'Still posting. Try again in a moment.');
+    return posting;
+  }
+
   function refusePostNow() {
     if (!rescheduling) return;
     errEl.textContent = postNowRefusedCopy(rescheduling, Math.floor(Date.now() / 1000));
@@ -4836,6 +5034,10 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
     const opId = addPendingOp('Publishing article\u2026');
     try {
       const sentDraftId = articleForm.id;
+      if (hasArticleUpload(articleForm.body)) {
+        errEl.textContent = 'Wait for your upload to finish before posting.';
+        return;
+      }
       const cleanBody = stripArticleUploadingPlaceholders(articleForm.body).trim();
       const markdownContent = await addRelayHintsToMentions(cleanBody);
       assertStillHere();
@@ -5252,6 +5454,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
       activeId = null;
       if (mountOwner && me() === mountOwner) void syncDrafts();
     }
+    session = { id: null };
     editorApi.setText('');
     media.length = 0;
     replyTo = null;
@@ -5481,7 +5684,8 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
           bits,
           draft: draftSnapshot,
           pubkey: mountOwner || me(),
-          onPosted: replyContext.onPosted ?? null
+          onPosted: replyContext.onPosted ?? null,
+          suppressSuccessToast: replyContext.suppressSuccessToast
         });
         if (opts.onClose) {
           closedByPost = true;
@@ -5497,7 +5701,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
         const authManager = getAuthManager();
         if (authManager) await authManager.ensureNip46SignerReady();
         await assertMountOwnerForSign();
-        if (destroyed) return;
+        assertStillHere();
 
         postLabel.textContent = 'Posting…';
         const { event: posted } = await postComment(get(ndk), {
@@ -5593,7 +5797,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
         const authManager = getAuthManager();
         if (authManager) await authManager.ensureNip46SignerReady();
         await assertMountOwnerForSign();
-        if (destroyed) return;
+        assertStillHere();
 
         const $ndk = get(ndk);
         const ev = new NDKEvent($ndk);
@@ -5696,7 +5900,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
         const authManager = getAuthManager();
         if (authManager) await authManager.ensureNip46SignerReady();
         await assertMountOwnerForSign();
-        if (destroyed) return;
+        assertStillHere();
 
         const $ndk = get(ndk);
         const ev = new NDKEvent($ndk);
@@ -5969,6 +6173,8 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
       syncMediaDrawer();
     },
     onAttachUrl: (url: string) => {
+      // A poll's question carries no attachments: a link in it stays a link.
+      if (editorTab === 'polls') return;
       SidecarCore.removeUrlFromEditor(editorApi.editor, url);
       if (!media.some((m) => m && m.url === url)) {
         SidecarCore.addMedia(media, { url, isVideo: SidecarCore.urlIsVideo(url) });
@@ -5981,6 +6187,10 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
       if (msg) showToast('error', msg);
     },
     onFiles: (files: File[], info?: { pasted?: boolean }) => {
+      if (editorTab === 'polls') {
+        showToast('info', 'In a poll, pictures go on the options.');
+        return;
+      }
       const uploadable = files.filter(
         (f) => f.type.startsWith('image/') || f.type.startsWith('video/')
       );
@@ -5988,6 +6198,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
       void uploadFiles(uploadable, { pasted: !!info?.pasted });
     },
     onPasteText: (plain: string) => {
+      if (editorTab === 'polls') return false;
       const quotes = SidecarCore.quoteEntriesFromPaste(plain, media);
       if (!quotes.length) return false;
       media.push(...(quotes as { url: string }[]));
@@ -6640,6 +6851,9 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
     for (const [name, b] of Object.entries(segs)) {
       b.style.display = shown.includes(name as keyof typeof segs) ? '' : 'none';
     }
+    // The poll editor hides it on the button itself, and a reply keeps its poll
+    // while it is written as a note.
+    if (currentTab !== 'polls') segs.camera.classList.remove('hidden');
     actionsEl.style.display = shown.length ? '' : 'none';
     closeMoreOptions();
     paintOptionChips();
@@ -6664,6 +6878,8 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
   });
 
   const basePollPaint = pollEditor.paint.bind(pollEditor);
+  // Pictures on their way to an option. Removing an option moves the ones after it.
+  const optionUploads = new Set<{ from: EditorSession; idx: number }>();
   function decoratePollOptions() {
     const p = pollDraft as PollDraft | null;
     if (!p) return;
@@ -6683,6 +6899,11 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
           () => {
             if (p.optionImages && idx < p.optionImages.length) {
               p.optionImages.splice(idx, 1);
+            }
+            for (const u of optionUploads) {
+              if (u.from !== session) continue;
+              if (u.idx === idx) u.idx = -1;
+              else if (u.idx > idx) u.idx--;
             }
             queueMicrotask(() => decoratePollOptions());
           },
@@ -6728,17 +6949,26 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
             const file = inp.files?.[0];
             if (!file) return;
             btn.disabled = true;
+            if (rescheduling) session.temporary = true;
+            const upload = { from: session, idx };
+            optionUploads.add(upload);
+            uploadsInFlight++;
+            refreshPostState();
             try {
-              const $ndk = get(ndk);
-              const uploaded = await uploadImage($ndk, file);
-              if (!p.optionImages) p.optionImages = [];
-              p.optionImages[idx] = uploaded;
-              draftSaveSoon();
-              refreshPostState();
-              decoratePollOptions();
+              const uploaded = await uploadImage(get(ndk), file);
+              if (upload.idx >= 0) {
+                patchEditorDraft(upload.from, ({ poll }) => {
+                  if (!poll || upload.idx >= poll.options.length) return;
+                  poll.optionImages = [...(poll.optionImages || [])];
+                  poll.optionImages[upload.idx] = uploaded;
+                });
+              }
             } catch (err) {
               showToast('error', err instanceof Error ? err.message : 'Could not upload option image.');
             } finally {
+              optionUploads.delete(upload);
+              uploadsInFlight--;
+              if (!destroyed) refreshPostState();
               if (btn.isConnected) btn.disabled = false;
             }
           };
@@ -6900,6 +7130,11 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
     setUrl: (url: string) => void;
     getAlt?: () => string;
     setAlt?: (alt: string) => void;
+    /** Taken when work starts: sets its result on the draft it was for. */
+    later: () => {
+      setUrl: (url: string) => boolean;
+      setAlt: (url: string, alt: string) => boolean;
+    };
   }): HTMLElement {
     const { kind, getUrl, setUrl, getAlt, setAlt } = optsCover;
     const labelNoun = kind === 'photo' ? 'cover photo' : 'cover image';
@@ -6989,13 +7224,13 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
           return;
         }
         aiAltBusy = true;
+        const later = optsCover.later();
         paintAltBox(currentUrl);
         try {
           const res = await generateAiAltText({ url: currentUrl, maxLength: 400 });
           if (res.ok) {
-            setAlt(res.text);
-            draftSaveSoon();
-            paint();
+            later.setAlt(currentUrl, res.text);
+            if (!destroyed) paint();
           } else {
             showToast('error', res.error);
           }
@@ -7003,7 +7238,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
           showToast('error', (e as Error)?.message || 'Could not write alt text.');
         } finally {
           aiAltBusy = false;
-          paintAltBox(getUrl().trim());
+          if (!destroyed) paintAltBox(getUrl().trim());
         }
       });
       top.append(lbl, aiBtn);
@@ -7107,24 +7342,27 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
       coverErr.textContent = '';
       busy = true;
       uploadsInFlight++;
+      const later = optsCover.later();
       refreshPostState();
       paint();
       try {
         const info: Record<string, unknown> = {};
         const url = await composer.uploadMedia(file, pubkey, { info });
-        setUrl(url);
+        if (!later.setUrl(url)) {
+          showToast('error', `Your ${labelNoun} uploaded, but the draft it was for is gone.`);
+        }
         urlInput.value = '';
         urlRow.hidden = true;
-        draftSaveSoon();
-        paintNeed();
       } catch (e) {
         coverErr.replaceChildren(...SidecarCore.uploadErrorParts(e));
         showToast('error', (e as Error)?.message || `Could not upload ${labelNoun}.`);
       } finally {
         busy = false;
         uploadsInFlight = Math.max(0, uploadsInFlight - 1);
-        refreshPostState();
-        paint();
+        if (!destroyed) {
+          refreshPostState();
+          paint();
+        }
       }
     }
 
@@ -7181,8 +7419,26 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
     });
 
     paint();
+    repaintCover = paint;
     wrap.append(coverBox, altBox, dropBtn, urlToggle, urlRow, coverErr, fileInput);
     return wrap;
+  }
+
+  /** A recipe's photo or video, drawn as what it is. */
+  function recipeMediaEl(url: string, alt: string): HTMLElement {
+    if (!isVideoUrl(url)) {
+      const img = document.createElement('img');
+      img.src = url;
+      img.alt = alt;
+      return img;
+    }
+    const video = document.createElement('video');
+    video.src = url;
+    video.controls = true;
+    video.playsInline = true;
+    video.preload = 'metadata';
+    video.setAttribute('aria-label', alt);
+    return video;
   }
 
   function buildRecipePane(): HTMLElement {
@@ -7302,7 +7558,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
 
     const fileInput = document.createElement('input');
     fileInput.type = 'file';
-    fileInput.accept = 'image/*';
+    fileInput.accept = 'image/*,video/mp4';
     fileInput.multiple = true;
     fileInput.hidden = true;
 
@@ -7338,6 +7594,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
       aiBtn.addEventListener('click', async () => {
         aiBtn.disabled = true;
         photoErr.textContent = '';
+        const form = recipeForm;
         const res = await generateAiAltText({ url: targetUrl, maxLength: 400 });
         aiBtn.disabled = false;
         if (!res.ok) {
@@ -7345,9 +7602,9 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
           return;
         }
         altInput.value = res.text;
-        recipeForm.imageAlts[targetUrl] = res.text;
-        draftSaveSoon();
-        paintGallery();
+        patchRecipe(mountOwner, form, (recipe) => {
+          if (recipe.images.includes(targetUrl)) recipe.imageAlts[targetUrl] = res.text;
+        });
       });
       const doneBtn = document.createElement('button');
       doneBtn.type = 'button';
@@ -7366,10 +7623,11 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
       recipeForm.images.forEach((url, idx) => {
         const tile = document.createElement('div');
         tile.className = 'mono-rcp-photo' + (idx === 0 ? ' is-cover' : '');
-        const img = document.createElement('img');
-        img.src = url;
-        img.alt = recipeForm.imageAlts[url] || recipeForm.title || `Recipe photo ${idx + 1}`;
-        tile.appendChild(img);
+        const isVideo = isVideoUrl(url);
+        const kind = isVideo ? 'video' : 'photo';
+        tile.appendChild(
+          recipeMediaEl(url, recipeForm.imageAlts[url] || recipeForm.title || `Recipe ${kind} ${idx + 1}`)
+        );
 
         if (idx === 0) {
           const badge = document.createElement('span');
@@ -7381,8 +7639,8 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
         const rmBtn = document.createElement('button');
         rmBtn.type = 'button';
         rmBtn.className = 'mono-rcp-photo-rm';
-        rmBtn.title = 'Remove photo';
-        rmBtn.setAttribute('aria-label', 'Remove photo');
+        rmBtn.title = `Remove ${kind}`;
+        rmBtn.setAttribute('aria-label', `Remove ${kind}`);
         rmBtn.appendChild(ph(XIcon, 12));
         rmBtn.addEventListener('click', () => {
           recipeForm.images.splice(idx, 1);
@@ -7422,7 +7680,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
         });
         bar.appendChild(altBtn);
 
-        if (SidecarMemeify) {
+        if (SidecarMemeify && !isVideo) {
           const memeBtn = document.createElement('button');
           memeBtn.type = 'button';
           memeBtn.className = 'mono-rcp-photo-btn';
@@ -7478,38 +7736,43 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
       }
       const remaining = MAX_RECIPE_IMAGES - recipeForm.images.length;
       if (remaining <= 0) return;
-      const toUpload = files.filter((f) => f.type.startsWith('image/')).slice(0, remaining);
+      const toUpload = files
+        .filter((f) => f.type.startsWith('image/') || f.type === 'video/mp4')
+        .slice(0, remaining);
       if (!toUpload.length) {
-        photoErr.textContent = 'Please choose an image file.';
+        photoErr.textContent = 'Please choose an image or an MP4 video.';
         return;
       }
       photoErr.textContent = '';
-      for (const file of toUpload) {
-        if (destroyed) return;
-        photoBusy++;
-        uploadsInFlight++;
-        refreshPostState();
-        paintGallery();
-        try {
+      const form = recipeForm;
+      photoBusy++;
+      uploadsInFlight++;
+      refreshPostState();
+      paintGallery();
+      try {
+        for (const file of toUpload) {
+          if (me() !== pubkey) break;
           const info: Record<string, unknown> = {};
           const url = await composer.uploadMedia(file, pubkey, { info });
-          if (destroyed) return;
-          if (recipeForm.images.length < MAX_RECIPE_IMAGES && !recipeForm.images.includes(url)) {
-            recipeForm.images.push(url);
+          const kept = patchRecipe(mountOwner, form, (recipe) => {
+            if (recipe.images.length < MAX_RECIPE_IMAGES && !recipe.images.includes(url)) {
+              recipe.images.push(url);
+            }
+          });
+          if (!kept) {
+            showToast('error', 'Your photo uploaded, but the recipe it was for is gone.');
+            break;
           }
-          touchRecipe();
-        } catch (e) {
-          if (!destroyed) {
-            photoErr.replaceChildren(...SidecarCore.uploadErrorParts(e));
-            showToast('error', (e as Error)?.message || 'Could not upload photo.');
-          }
-        } finally {
-          photoBusy = Math.max(0, photoBusy - 1);
-          uploadsInFlight = Math.max(0, uploadsInFlight - 1);
-          if (!destroyed) {
-            refreshPostState();
-            paintGallery();
-          }
+        }
+      } catch (e) {
+        if (!destroyed && recipeForm === form) photoErr.replaceChildren(...SidecarCore.uploadErrorParts(e));
+        showToast('error', (e as Error)?.message || 'Could not upload photo.');
+      } finally {
+        photoBusy--;
+        uploadsInFlight = Math.max(0, uploadsInFlight - 1);
+        if (!destroyed) {
+          refreshPostState();
+          paintGallery();
         }
       }
     }
@@ -7565,6 +7828,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
     });
 
     paintGallery();
+    repaintGallery = paintGallery;
     photoWrap.append(galleryEl, altBox, dropBtn, urlToggle, urlRow, photoErr, fileInput);
     pane.appendChild(photoWrap);
 
@@ -7867,6 +8131,10 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 's') {
         e.preventDefault();
         const ok = saveNow(true);
+        if (recipeIsUnsavable()) {
+          showToast('info', "Changes to a published recipe aren't saved as a draft. Publish to keep them.");
+          return;
+        }
         if (ok) showToast('success', 'Draft saved');
       }
     });
@@ -7880,11 +8148,9 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
     wrap.className = 'mono-read-preview';
     const coverUrl = recipeForm.images[0]?.trim() || '';
     if (coverUrl) {
-      const img = document.createElement('img');
-      img.className = 'mono-read-preview-cover';
-      img.src = coverUrl;
-      img.alt = recipeForm.imageAlts[coverUrl] || recipeForm.title || 'Recipe cover';
-      wrap.appendChild(img);
+      const cover = recipeMediaEl(coverUrl, recipeForm.imageAlts[coverUrl] || recipeForm.title || 'Recipe cover');
+      cover.className = 'mono-read-preview-cover';
+      wrap.appendChild(cover);
     }
     if (recipeForm.images.length > 1) {
       const extraGallery = document.createElement('div');
@@ -7893,10 +8159,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
       for (const url of recipeForm.images.slice(1)) {
         const tile = document.createElement('div');
         tile.className = 'mono-rcp-photo';
-        const img = document.createElement('img');
-        img.src = url;
-        img.alt = recipeForm.imageAlts[url] || recipeForm.title || 'Recipe photo';
-        tile.appendChild(img);
+        tile.appendChild(recipeMediaEl(url, recipeForm.imageAlts[url] || recipeForm.title || 'Recipe photo'));
         extraGallery.appendChild(tile);
       }
       wrap.appendChild(extraGallery);
@@ -8045,6 +8308,13 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
         if (!key) return;
         if (alt.trim()) articleForm.coverAlts[key] = alt;
         else delete articleForm.coverAlts[key];
+      },
+      later: () => {
+        const id = articleForm.id;
+        return {
+          setUrl: (url) => patchArticle(mountOwner, id, (a) => { a.cover = url; }),
+          setAlt: (url, alt) => patchArticle(mountOwner, id, (a) => { a.coverAlts[url] = alt; })
+        };
       }
     }));
 
@@ -8159,6 +8429,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
       draftSaveSoon();
     }, 14);
     body.style.minHeight = '280px';
+    articleBodyEl = body;
 
     const insertAtCursor = (text: string, selectStartOffset?: number, selectEndOffset?: number) => {
       const at = body.selectionStart ?? body.value.length;
@@ -8237,8 +8508,8 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
         showToast('error', 'Sign in to upload images.');
         return;
       }
-      const safeName = (file.name || 'image').replace(/[\[\]()\r\n]/g, '');
-      const token = `![Uploading ${safeName}…]()`;
+      const articleId = articleForm.id;
+      const token = beginArticleUpload(file.name);
       const at = body.selectionStart ?? body.value.length;
       const end = body.selectionEnd ?? at;
       const before = body.value.slice(0, at);
@@ -8261,20 +8532,15 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
       try {
         const info: Record<string, unknown> = {};
         const url = await composer.uploadMedia(file, pubkey, { info });
-        if (destroyed) return;
-        body.value = body.value.replace(token, `![](${url})`);
-        articleForm.body = body.value;
-        paintCount();
-        paintNeed();
-        draftSaveSoon();
+        if (!finishArticleUpload(mountOwner, articleId, token, url)) {
+          showToast('error', 'Your picture uploaded, but the article it was for is gone.');
+        }
       } catch (e) {
-        if (destroyed) return;
-        body.value = body.value.replace(block, lead && trail ? '\n' : '').replace(token, '');
-        articleForm.body = body.value;
-        errEl.replaceChildren(...SidecarCore.uploadErrorParts(e));
+        finishArticleUpload(mountOwner, articleId, token, null);
+        if (!destroyed && articleForm.id === articleId) {
+          errEl.replaceChildren(...SidecarCore.uploadErrorParts(e));
+        }
         showToast('error', (e as Error)?.message || 'Could not upload image.');
-        paintCount();
-        paintNeed();
       } finally {
         bodyUploads = Math.max(0, bodyUploads - 1);
         uploadsInFlight = Math.max(0, uploadsInFlight - 1);
@@ -8305,7 +8571,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
         return;
       }
       const html = e.clipboardData?.getData('text/html') || '';
-      if (html && isLegacyHtmlContent(html)) {
+      if (html && isLegacyHtmlContent(html) && !looksLikeMarkdown(e.clipboardData?.getData('text/plain') || '')) {
         const md = htmlToArticleMarkdown(html).trim();
         if (md) {
           e.preventDefault();
@@ -8339,7 +8605,17 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
     });
 
     toolbar.appendChild(imgToolBtn);
-    pane.append(toolbar, bodyFileInput, body);
+    const bodyWrap = document.createElement('div');
+    bodyWrap.className = 'mono-lf-body';
+    bodyWrap.append(body);
+    attachTextareaMentions(body, bodyWrap, () => {
+      articleForm.body = body.value;
+      paintCount();
+      paintNeed();
+      refreshPostState();
+      draftSaveSoon();
+    });
+    pane.append(toolbar, bodyFileInput, bodyWrap);
     scheduleSlugCheck();
     return pane;
   }
@@ -8578,6 +8854,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
     }
 
     if (currentTab === 'recipes') {
+      if (!mayLeaveRecipe()) return;
       const hadContent = recipeHasContent();
       if (hadContent && !recipeForm.isFork) {
         const ok = saveNow(true);
@@ -8972,9 +9249,15 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
       return;
     }
     if (destroyed || get(draftOwner) !== mountOwner) return;
-    if (!id || id === articleForm.id) return;
+    if (posting || !id || id === articleForm.id) return;
     const found = get(articleDraftsStore).find((d) => d.id === id) || get(articleCurrentDraft);
     if (!found || found.id !== id) return;
+    // What was typed since the last save is still only in the form.
+    if (tabDirty && currentTab === 'reads') saveArticleNow(false);
+    if (draftTimer && currentTab === 'reads') {
+      clearTimeout(draftTimer);
+      draftTimer = null;
+    }
     loadArticleDraftIntoForm(found);
     tabDirty = false;
     if (currentTab === 'reads') {
@@ -8982,6 +9265,14 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
       else paintPane('reads', false);
     }
     paintDraftsCount();
+  });
+
+  const unregisterForms = registerOpenForms({
+    owner: mountOwner,
+    article: () => articleForm,
+    recipe: () => recipeForm,
+    articleChanged: () => formChanged('reads'),
+    recipeChanged: () => formChanged('recipes')
   });
 
   // The draft on screen is a poll (options filled in): it opens where it
@@ -9022,6 +9313,8 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
         }
       }
       destroyed = true;
+      unregisterForms();
+      openEditors.delete(openEditor);
       if (draftTimer) {
         clearTimeout(draftTimer);
         draftTimer = null;
@@ -9060,9 +9353,14 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
     },
     /** Open the saved drafts list (opens, never toggles it shut). */
     showDrafts() {
+      if (stillPosting()) return;
       if (!page.querySelector('.compose-drafts-pane')) renderDraftsPane();
     },
     setTab(tab: MonoTab) {
+      if (tab !== currentTab && stillPosting()) {
+        queueMicrotask(() => opts.onTabChange?.(currentTab));
+        return;
+      }
       closeDraftsPane();
       // Already there: nothing to rebuild (the modal echoes back the tab
       // the composer just reported).
@@ -9071,6 +9369,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
     },
     /** Load a specific recipe draft by id (or blank when null/'__new__'). */
     openRecipeDraft(draftId: string | null) {
+      if (stillPosting() || !mayLeaveRecipe()) return;
       closeDraftsPane();
       if (currentTab === 'recipes' && recipeHasContent() && !recipePublished && !recipeForm.isFork) {
         saveRecipeNow(false);
@@ -9094,6 +9393,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
     },
     /** Load a specific note or poll draft by id from composerDrafts. */
     openComposerDraft(draftId: string) {
+      if (stillPosting()) return;
       closeDraftsPane();
       const d = loadDrafts()[draftId];
       if (!d) return;
@@ -9102,8 +9402,10 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
     },
     /** Immediately persist the active recipe draft (used by /create cancel flow). */
     saveRecipeDraftNow(): boolean {
-      if (recipeForm.isFork || recipePublished) return true;
-      return saveRecipeNow(true);
-    }
+      if (recipePublished) return true;
+      return !recipeForm.isFork && saveRecipeNow(true);
+    },
+    /** Changes to a published recipe that leaving would lose. */
+    hasUnsavedFork: () => !!recipeForm.isFork && forkEdited && !recipePublished && !recipeQueued
   };
 }

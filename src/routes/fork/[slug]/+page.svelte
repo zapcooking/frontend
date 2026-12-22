@@ -1,6 +1,6 @@
 <script lang="ts">
   import { browser } from '$app/environment';
-  import { goto } from '$app/navigation';
+  import { beforeNavigate, goto } from '$app/navigation';
   import { page } from '$app/stores';
   import { onDestroy, onMount, tick } from 'svelte';
   import type { NDKEvent } from '@nostr-dev-kit/ndk';
@@ -18,6 +18,7 @@
     destroy(): void;
     setTab(tab: MonoTab): void;
     showDrafts(): void;
+    hasUnsavedFork(): boolean;
   };
 
   let currentSlug = '';
@@ -144,6 +145,16 @@
       loading = false;
     }
   }
+
+  // These changes have no draft, so leaving loses them.
+  beforeNavigate((nav) => {
+    if (!handle?.hasUnsavedFork()) return;
+    // Closing or reloading the tab: the browser asks, in its own words.
+    if (nav.type === 'leave') nav.cancel();
+    else if (!window.confirm('Your changes to this recipe are not saved as a draft. Leave without publishing them?')) {
+      nav.cancel();
+    }
+  });
 
   onMount(() => {
     if ($userPublickey === '') {

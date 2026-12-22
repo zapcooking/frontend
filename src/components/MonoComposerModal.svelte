@@ -43,6 +43,7 @@
   let mounting = false;
   let mountError = '';
   let modalSuspended = false;
+  let posting = false;
   let mountSeq = 0;
   let mountAbort: AbortController | null = null;
   let mountedReplyContext: MonoReplyContext | null = null;
@@ -154,6 +155,9 @@
         onModalSuspend: (suspended) => {
           if (seq === mountSeq) modalSuspended = suspended;
         },
+        onPostingChange: (on) => {
+          if (seq === mountSeq) posting = on;
+        },
         // Switching tabs inside the composer keeps the store in step, so
         // reopening lands where you left it.
         onTabChange: (tab) => {
@@ -191,6 +195,7 @@
     mounting = false;
     mountError = '';
     modalSuspended = false;
+    posting = false;
     mountedReplyContext = null;
     handle?.destroy();
     handle = null;
@@ -202,7 +207,7 @@
 <!-- No Modal close button: the composer draws its own at the end of its
      head row, in the content column beside the drafts folder. Escape and
      the backdrop still close through Modal. -->
-<Modal bind:open cleanup={handleClose} suspended={modalSuspended} noHeader wide fullScreenMobile>
+<Modal bind:open cleanup={handleClose} suspended={modalSuspended} locked={posting} noHeader wide fullScreenMobile>
   <h2 id="title" class="sr-only">Composer</h2>
   {#if mountError}
     <div class="mount-error-box" role="alert">

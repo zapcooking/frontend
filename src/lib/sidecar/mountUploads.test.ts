@@ -1,0 +1,327 @@
+// @vitest-environment jsdom
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { get, writable } from 'svelte/store';
+
+// What an upload brings back goes to the draft it was started in, whatever is on
+// screen (or not) when it arrives.
+
+const h = vi.hoisted(() => ({
+  pubkey: 'a'.repeat(64),
+  uploads: [] as Array<{ name: string; done: (url: string) => void; fail: (e: Error) => void }>,
+  toasts: [] as Array<[string, string]>,
+  /** Held until the test lets the signer answer. */
+  signer: Promise.resolve() as Promise<unknown>,
+  asked: 0
+}));
+
+vi.mock('$lib/nostr', () => ({
+  ndk: writable({
+    fetchEvent: async () => null,
+    fetchEvents: async () => new Set(),
+    signer: { user: async () => ({ pubkey: h.pubkey }) },
+    pool: { relays: new Map() }
+  }),
+  ndkReady: Promise.resolve(),
+  userPublickey: writable(''),
+  getCurrentRelays: () => ['wss://one.example', 'wss://two.example'],
+  PANTRY_RELAY_URL: 'wss://pantry.example'
+}));
+vi.mock('$lib/nip37DraftService', () => ({
+  fetchRemoteDraftSet: async () => ({ drafts: [], foreignIds: [] }),
+  publishDraftDebounced: vi.fn(),
+  publishDraft: async () => true,
+  publishArticleDraftDebounced: vi.fn(),
+  publishArticleDraft: async () => true,
+  deleteDraftRemote: async () => true,
+  isDraftSyncAvailable: () => false,
+  cancelPendingPublish: vi.fn()
+}));
+vi.mock('$lib/publishQueue', () => ({
+  publishQueue: { onRecipeGaveUp: () => () => {}, enqueueRecipe: vi.fn() }
+}));
+vi.mock('$lib/relayListCache', () => ({
+  getOutboxRelays: async () => [],
+  getOutboxRelaysMany: async () => new Map(),
+  relayListCache: { get: async () => null }
+}));
+vi.mock('$lib/nip65Routing', () => ({ resolveAuthorRelayHint: async () => null }));
+vi.mock('$lib/relayHints', () => ({ observedEventRelays: new Map() }));
+vi.mock('$lib/mediaUpload', () => ({ uploadImage: vi.fn() }));
+vi.mock('$lib/composerDraftsIO', () => ({
+  composerDraftSync: () => ({ sync: async () => ({ failed: 0 }) })
+}));
+vi.mock('$lib/toast', () => ({
+  showToast: (variant: string, message: string) => h.toasts.push([variant, message])
+}));
+vi.mock('$lib/authManager', () => ({
+  getAuthManager: () => ({
+    ensureNip46SignerReady: () => {
+      h.asked++;
+      return h.signer;
+    }
+  })
+}));
+vi.mock('./cleanComposerMedia', () => ({
+  cleanComposerMediaFile: async (file: File) => file,
+  wrapComposerWithMediaCleaner: (composer: Record<string, unknown>) => {
+    composer.uploadMedia = (file: File) =>
+      new Promise((done, fail) => h.uploads.push({ name: file.name, done, fail }));
+    return composer;
+  }
+}));
+vi.mock('./host', () => ({
+  applyAvatar: vi.fn(),
+  dryRunRequested: () => false,
+  routeGifSearchThroughApp: () => () => {},
+  composerPool: () => ({ querySync: async () => [], publish: () => [], close: vi.fn() }),
+  buildSidecarDeps: () => ({
+    activePubkey: () => h.pubkey,
+    NT: { nip19: { npubEncode: (pk: string) => `npub1${pk.slice(0, 8)}`, decode: vi.fn() } },
+    getProfile: () => null,
+    fetchPreviewProfile: async () => null
+  })
+}));
+
+import { mountMonoComposer, type MountOptions } from './mount';
+import { userPublickey } from '$lib/nostr';
+import { draftsStore as recipes, saveDraft as saveRecipe } from '$lib/draftStore';
+import { drafts as articles, saveDraft as saveArticle } from '../../components/reads/articleDraftStore';
+import { currentDraftId } from '../../components/reads/articleDraftStore';
+import { createEmptyDraft } from '$lib/articleEditor';
+import { createEmptyRecipeState } from './recipeBridge';
+import { loadDrafts as loadNotes } from '$lib/composerDrafts';
+
+const settle = () => new Promise((r) => setTimeout(r, 0));
+const recipe = (title: string) => ({
+  title, images: [] as string[], imageAlts: {}, tags: [], summary: '', chefsnotes: '', preptime: '',
+  cooktime: '', servings: '', ingredients: ['flour'], directions: ['bake'], additionalMarkdown: ''
+});
+
+let container: HTMLDivElement;
+const mounted: Array<{ destroy(): void }> = [];
+async function mount(opts: MountOptions) {
+  const handle = await mountMonoComposer(container, { live: false, ...opts });
+  mounted.push(handle);
+  return handle;
+}
+afterEach(() => mounted.splice(0).forEach((handle) => handle.destroy()));
+const body = () => container.querySelector<HTMLTextAreaElement>('textarea[placeholder*="Write your article"]')!;
+/** Give files to the picker whose accept and place match. */
+function choose(input: HTMLInputElement, ...files: File[]) {
+  Object.defineProperty(input, 'files', { configurable: true, value: files });
+  input.dispatchEvent(new Event('change', { bubbles: true }));
+}
+const picture = (name = 'a.jpg') => new File(['x'], name, { type: 'image/jpeg' });
+const articlePicker = () => container.querySelector<HTMLInputElement>('.mono-toolbar ~ input[type=file]')!;
+const recipePicker = () => container.querySelector<HTMLInputElement>('input[accept="image/*,video/mp4"]')!;
+
+function twoArticles() {
+  const a = { ...createEmptyDraft(), id: 'draft_a', title: 'A', content: 'Text of A', updatedAt: 2 };
+  const b = { ...createEmptyDraft(), id: 'draft_b', title: 'B', content: 'Text of B', updatedAt: 1 };
+  saveArticle(b, false);
+  saveArticle(a, false);
+  currentDraftId.set('draft_a');
+}
+const article = (id: string) => get(articles).find((d) => d.id === id)!;
+
+describe('an upload and its draft', () => {
+  beforeEach(() => {
+    (window as unknown as Record<string, unknown>).SidecarI18n = {
+      t: (k: string) => k, tn: (k: string) => k, fill: (s: string) => [s]
+    };
+    localStorage.clear();
+    h.uploads.length = 0;
+    h.toasts.length = 0;
+    userPublickey.set('');
+    userPublickey.set(h.pubkey);
+    container = document.createElement('div');
+    document.body.replaceChildren(container);
+  });
+  afterEach(() => currentDraftId.set(null));
+
+  it('puts an article picture in its article after another was opened', async () => {
+    twoArticles();
+    const handle = await mount({ tab: 'reads' });
+    expect(body().value).toBe('Text of A');
+    choose(articlePicker(), picture());
+    currentDraftId.set('draft_b');
+    expect(body().value).toBe('Text of B');
+    h.uploads[0].done('https://cdn.example/a.jpg');
+    await settle();
+    expect(body().value).toBe('Text of B');
+    expect(article('draft_a').content).toContain('![](https://cdn.example/a.jpg)');
+    handle.destroy();
+    expect(article('draft_b').content).toBe('Text of B');
+  });
+
+  it('keeps what was just typed when another article is opened', async () => {
+    twoArticles();
+    await mount({ tab: 'reads' });
+    body().value = 'Text of A, and more';
+    body().dispatchEvent(new Event('input', { bubbles: true }));
+    currentDraftId.set('draft_b');
+    expect(article('draft_a').content).toBe('Text of A, and more');
+  });
+
+  it('puts it there after the composer closed, and in one opened since', async () => {
+    twoArticles();
+    const first = await mount({ tab: 'reads' });
+    choose(articlePicker(), picture('one.jpg'), picture('one.jpg'));
+    first.destroy();
+    h.uploads[0].done('https://cdn.example/1.jpg');
+    await settle();
+    expect(article('draft_a').content).toContain('https://cdn.example/1.jpg');
+    const second = await mount({ tab: 'reads' });
+    h.uploads[1].done('https://cdn.example/2.jpg');
+    await settle();
+    expect(body().value).toContain('https://cdn.example/1.jpg');
+    expect(body().value).toContain('https://cdn.example/2.jpg');
+    expect(body().value).not.toContain('Uploading');
+    second.destroy();
+  });
+
+  it('takes the placeholder out when it fails', async () => {
+    twoArticles();
+    const handle = await mount({ tab: 'reads' });
+    choose(articlePicker(), picture());
+    expect(body().value).toContain('Uploading');
+    h.uploads[0].fail(new Error('server said no'));
+    await settle();
+    expect(body().value.trim()).toBe('Text of A');
+    expect(h.toasts).toContainEqual(['error', 'server said no']);
+    handle.destroy();
+  });
+
+  it('puts a recipe photo in its recipe after another was opened', async () => {
+    const a = saveRecipe(recipe('A'), undefined, false).draftId!;
+    const b = saveRecipe(recipe('B'), undefined, false).draftId!;
+    const handle = await mount({ tab: 'recipes', initialRecipeDraftId: a });
+    choose(recipePicker(), picture());
+    handle.openRecipeDraft(b);
+    h.uploads[0].done('https://cdn.example/a.jpg');
+    await settle();
+    handle.destroy();
+    const images = (id: string) => get(recipes).find((d) => d.id === id)!.images;
+    expect(images(a)).toEqual(['https://cdn.example/a.jpg']);
+    expect(images(b)).toEqual([]);
+  });
+
+  it('does not bring back a recipe deleted meanwhile', async () => {
+    const a = saveRecipe(recipe('A'), undefined, false).draftId!;
+    const { deleteDraft } = await import('$lib/draftStore');
+    const handle = await mount({ tab: 'recipes', initialRecipeDraftId: a });
+    choose(recipePicker(), picture());
+    handle.destroy();
+    deleteDraft(a);
+    h.uploads[0].done('https://cdn.example/a.jpg');
+    await settle();
+    expect(get(recipes)).toEqual([]);
+    expect(h.toasts.some(([v, m]: [string, string]) => v === 'error' && /is gone/.test(m))).toBe(true);
+  });
+
+  it('keeps a video for a note that was closed before it finished', async () => {
+    const handle = await mount({ tab: 'notes', initialText: 'Look at this' });
+    const picker = container.querySelector<HTMLInputElement>('input[type=file]')!;
+    choose(picker, new File(['x'], 'clip.mp4', { type: 'video/mp4' }));
+    await vi.waitFor(() => expect(h.uploads).toHaveLength(1));
+    handle.destroy();
+    h.uploads[0].done('https://cdn.example/clip.mp4');
+    await vi.waitFor(() => {
+      const [note] = Object.values(loadNotes(h.pubkey));
+      expect(note.text).toBe('Look at this');
+      expect(note.media.map((m) => m.url)).toEqual(['https://cdn.example/clip.mp4']);
+    }, 8000);
+  }, 10000);
+});
+
+describe('the composer', () => {
+  beforeEach(() => {
+    localStorage.clear();
+    h.toasts.length = 0;
+    userPublickey.set('');
+    userPublickey.set(h.pubkey);
+    container = document.createElement('div');
+    document.body.replaceChildren(container);
+  });
+
+  it('holds still while an article goes out, and says so if you leave first', async () => {
+    const id = 'draft_long';
+    saveArticle({ ...createEmptyDraft(), id, title: 'Long', content: 'word '.repeat(60) }, false);
+    currentDraftId.set(id);
+    let answer = () => {};
+    h.signer = new Promise<void>((done) => (answer = done));
+    h.asked = 0;
+    const posting: boolean[] = [];
+    const tabs: string[] = [];
+    const handle = await mount({
+      tab: 'reads',
+      live: true,
+      onPostingChange: (on) => posting.push(on),
+      onTabChange: (tab) => tabs.push(tab)
+    });
+    const post = [...container.querySelectorAll('button')].find((b) => b.textContent?.trim() === 'Publish')!;
+    post.click();
+    post.click();
+    await vi.waitFor(() => expect(h.asked).toBe(1));
+    expect(posting).toEqual([true]);
+    tabs.length = 0;
+    handle.setTab('notes');
+    await settle();
+    expect(body()).not.toBeNull();
+    expect(tabs).toEqual(['reads']);
+    handle.destroy();
+    answer();
+    await vi.waitFor(() =>
+      expect(h.toasts.some(([v, m]: [string, string]) => v === 'error' && /^Not published: you left/.test(m))).toBe(true)
+    );
+    expect(h.asked).toBe(1);
+    expect(article(id).title).toBe('Long');
+  });
+
+  it('does not say a change to a published recipe is saved', async () => {
+    const handle = await mount({
+      tab: 'recipes',
+      lockedTab: 'recipes',
+      initialRecipeState: { ...createEmptyRecipeState(), isFork: true, title: 'Live recipe' }
+    });
+    expect(handle.hasUnsavedFork()).toBe(false);
+    const title = container.querySelector<HTMLInputElement>('.mono-lf-title')!;
+    title.value = 'Changed';
+    title.dispatchEvent(new Event('input', { bubbles: true }));
+    title.dispatchEvent(new KeyboardEvent('keydown', { key: 's', metaKey: true, bubbles: true }));
+    expect(h.toasts.map(([, m]: [string, string]) => m).join()).not.toMatch(/Draft saved/);
+    expect(container.textContent).toContain('Not saved until you publish');
+    expect(handle.hasUnsavedFork()).toBe(true);
+    expect(handle.saveRecipeDraftNow()).toBe(false);
+    expect(get(recipes)).toEqual([]);
+    handle.destroy();
+  });
+
+  it('says so when a recipe draft in the address is gone', async () => {
+    const handle = await mount({ tab: 'recipes', initialRecipeDraftId: 'draft_gone' });
+    expect(h.toasts).toContainEqual(['error', 'Draft not found. It may have been deleted.']);
+    handle.destroy();
+  });
+
+  it('keeps its icons when another one closes', async () => {
+    const first = await mount({ tab: 'notes' });
+    const icons = container.querySelectorAll('.mono-ico svg').length;
+    expect(icons).toBeGreaterThan(0);
+    const other = document.createElement('div');
+    document.body.append(other);
+    const second = await mountMonoComposer(other, { tab: 'notes', live: false });
+    second.destroy();
+    expect(container.querySelectorAll('.mono-ico svg')).toHaveLength(icons);
+    first.destroy();
+  });
+
+  it('keeps one relay chosen', async () => {
+    const handle = await mount({ tab: 'notes' });
+    container.querySelector<HTMLElement>('[aria-haspopup="dialog"]')!.click();
+    const boxes = [...container.querySelectorAll<HTMLInputElement>('.mono-relay-list input')];
+    expect(boxes).toHaveLength(2);
+    boxes.forEach((box) => box.click());
+    expect(boxes.map((box) => box.checked)).toEqual([false, true]);
+    handle.destroy();
+  });
+});
