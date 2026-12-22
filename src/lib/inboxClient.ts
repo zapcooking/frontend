@@ -12,8 +12,16 @@
 
 import type { Event, Filter } from 'nostr-tools';
 
-/** Signs a login for `url`, or returns null if the member can't or won't. */
-export type SignLogin = (url: string, challenge: string) => Promise<Event | null>;
+/**
+ * Signs a login for `url`, or returns null if the member can't or won't. It may
+ * wait before asking them, and shouldn't ask once `wanted` is false: that
+ * connection is gone, and the next one has its own challenge.
+ */
+export type SignLogin = (
+  url: string,
+  challenge: string,
+  wanted: () => boolean
+) => Promise<Event | null>;
 
 export interface Answer {
   /** The relay said it sent everything it has for this request. */
@@ -258,7 +266,9 @@ export class InboxRelay {
     if (!this.challenge || this.loggingIn || this.loggedIn || this.loginRefused) return;
     this.loggingIn = true;
     const ws = this.ws;
-    const event = await this.signLogin(this.url, this.challenge).catch(() => null);
+    const event = await this.signLogin(this.url, this.challenge, () => this.ws === ws).catch(
+      () => null
+    );
     if (this.ws !== ws || !ws) return; // reconnected while the member was deciding
     const finish = (ok: boolean) => {
       watchdog?.stop();
