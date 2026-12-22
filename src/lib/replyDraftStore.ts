@@ -244,3 +244,61 @@ export function endReplyPublish(targetId: string): void {
     return next;
   });
 }
+
+/**
+ * Patch finished upload URLs onto an existing stored reply draft matched by
+ * `localId`, leaving its text, poll, and alt edits untouched and never
+ * resurrecting a reply draft deleted while the upload was in flight.
+ */
+export function patchReplyDraftUploadedMedia(
+  targetId: string,
+  pubkey: string,
+  updates: Array<{ localId: string; media: { url?: string; isVideo?: boolean } }>
+): boolean {
+  if (!targetId || !pubkey || !updates.length) return false;
+  const rec = getReplyDraft(targetId, pubkey);
+  if (!rec || !rec.media.length) return false;
+  const byLocalId = new Map<string, { url: string; isVideo?: boolean }>();
+  for (const u of updates) {
+    if (u?.localId && u.media?.url) {
+      byLocalId.set(u.localId, { url: u.media.url, isVideo: u.media.isVideo });
+    }
+  }
+  if (!byLocalId.size) return false;
+
+  let changed = false;
+  const nextMedia = rec.media.map((m) => {
+    const localId = (m as unknown as { localId?: string })?.localId;
+    if (!localId) return m;
+    const uploaded = byLocalId.get(localId);
+    if (!uploaded) return m;
+    changed = true;
+    return {
+      url: uploaded.url,
+      ...(m.alt ? { alt: m.alt } : {}),
+      ...(uploaded.isVideo ? { isVideo: true } : { isVideo: false })
+    } as MediaAttachment;
+  });
+
+  if (!changed) return false;
+  records.set(targetId, { ...rec, media: nextMedia });
+  persist(records);
+  return true;
+}
+
+/**
+ * Combine account-scoped note/poll drafts with reply drafts for Sidecar's
+ * staged-media orphan sweep. Returns `null` when `scopedDrafts` is `null`
+ * (storage unreadable) so the sweep skips deletion instead of treating
+ * unreadable drafts as empty.
+ */
+export function combineDraftsForMediaSweep<T extends Record<string, unknown>>(
+  scopedDrafts: T | null,
+  replyDrafts: ReplyDraftRecord[]
+): Record<string, unknown> | null {
+  if (!scopedDrafts) return null;
+  return {
+    ...scopedDrafts,
+    ...Object.fromEntries(replyDrafts.map((r) => [`reply:${r.pubkey}:${r.targetId}`, r]))
+  };
+}

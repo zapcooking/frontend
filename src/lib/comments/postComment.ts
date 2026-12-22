@@ -108,6 +108,12 @@ export interface PostCommentOptions {
   signingStrategy?: SigningStrategy;
 
   /**
+   * Optional pre-sign guard run immediately before `ev.sign()` (after relay
+   * hint resolution and any PoW mining). Throwing aborts signing/publishing.
+   */
+  beforeSign?: () => Promise<void> | void;
+
+  /**
    * Publish timeout in ms. Applies only to 'explicit-with-timeout'.
    * Default: 30_000.
    */
@@ -277,6 +283,7 @@ export async function postComment(
     // caller's own wait, with its own way to stop, and it must not count
     // against the signer's clock.
     if (options.mine) await options.mine(ev);
+    if (options.beforeSign) await options.beforeSign();
 
     try {
       await ev.sign();
@@ -322,8 +329,9 @@ export async function postComment(
   // 'implicit' — no explicit sign, no timeout. NDK signs internally,
   // but we can still pre-build an inbox-aware relay set since the event
   // tags (which we built above) already determine recipients.
+  if (options.mine) await options.mine(ev);
+  if (options.beforeSign) await options.beforeSign();
   try {
-    if (options.mine) await options.mine(ev);
     const inboxRelaySet =
       (await buildInboxAwareRelaySet({ event: ev, ndk })) ?? undefined;
     const relaySet = await ev.publish(inboxRelaySet);

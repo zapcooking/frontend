@@ -100,9 +100,11 @@ import { postComment } from '$lib/comments/postComment';
 import { startMinedReply } from '$lib/comments/minedReply';
 import {
   beginReplyPublish,
+  combineDraftsForMediaSweep,
   deleteReplyDraft,
   endReplyPublish,
   getReplyDraft,
+  patchReplyDraftUploadedMedia,
   replyDraftResumeTarget,
   replyDraftsStore,
   replyPublishingStore,
@@ -2646,6 +2648,11 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
   ): void {
     if (!updates.length) return;
     if (mountOwner && me() !== mountOwner) return;
+    if (isReplyMode) {
+      if (!replyDraftKey || !mountOwner) return;
+      patchReplyDraftUploadedMedia(replyDraftKey, mountOwner, updates);
+      return;
+    }
     patchUploadedMediaInStoredDraft(draftId, updates, mountOwner);
   }
 
@@ -4104,6 +4111,10 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
       const qEv = initialQuotedEvent.event;
       const observed = observedEventRelays(qEv);
       const relayHint = (await resolveAuthorRelayHint(qEv.pubkey, observed)) || '';
+      if (destroyed) {
+        posting = false;
+        return;
+      }
       const existingQ = qTags.find((t) => t[0] === 'q' && t[1] === qEv.id);
       if (existingQ) {
         if (!existingQ[2] && relayHint) existingQ[2] = relayHint;
@@ -4163,6 +4174,23 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
       }
 
       if (powBits !== null) {
+        try {
+          await assertMountOwnerForSign();
+        } catch (e) {
+          posting = false;
+          if (!destroyed) {
+            const msg = e instanceof Error && e.message ? e.message : "Couldn't post reply — please try again.";
+            errEl.textContent = msg;
+            showToast('error', msg);
+            postLabel.textContent = postLabelText();
+            refreshPostState();
+          }
+          return;
+        }
+        if (destroyed) {
+          posting = false;
+          return;
+        }
         saveNow();
         const draftSnapshot = {
           text: editorApi.getText(),
@@ -4195,7 +4223,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
           contentKind,
           bits,
           draft: draftSnapshot,
-          pubkey: me(),
+          pubkey: mountOwner || me(),
           onPosted: replyContext.onPosted ?? null
         });
         if (opts.onClose) {
@@ -4211,6 +4239,8 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
         const { getAuthManager } = await import('$lib/authManager');
         const authManager = getAuthManager();
         if (authManager) await authManager.ensureNip46SignerReady();
+        await assertMountOwnerForSign();
+        if (destroyed) return;
 
         postLabel.textContent = 'Posting…';
         const { event: posted } = await postComment(get(ndk), {
@@ -4219,7 +4249,11 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
           content: replyContent,
           extraTags: replyExtraTags,
           contentKind,
-          signingStrategy: 'explicit-with-timeout'
+          signingStrategy: 'explicit-with-timeout',
+          beforeSign: async () => {
+            await assertMountOwnerForSign();
+            if (destroyed) throw new Error('Composer closed before posting.');
+          }
         });
         if (replyDraftKey) deleteReplyDraft(replyDraftKey);
         rememberPosted(fingerprint);
@@ -4238,21 +4272,29 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
         } catch (cbErr) {
           console.error('[monocomposer] reply onPosted failed:', cbErr);
         }
-        if (opts.onClose) {
+        if (!destroyed && opts.onClose) {
           closedByPost = true;
           opts.onClose();
           return;
         }
       } catch (e) {
-        console.error('[monocomposer] reply post failed:', e);
-        errEl.textContent = "Couldn't post reply — please try again.";
-        showToast('error', "Couldn't post reply — please try again.");
+        if (!destroyed) {
+          console.error('[monocomposer] reply post failed:', e);
+          const msg =
+            e instanceof Error && /Account changed/i.test(e.message)
+              ? e.message
+              : "Couldn't post reply — please try again.";
+          errEl.textContent = msg;
+          showToast('error', msg);
+        }
       } finally {
         if (replyDraftKey) endReplyPublish(replyDraftKey);
         removePendingOp(opId);
         posting = false;
-        postLabel.textContent = postLabelText();
-        refreshPostState();
+        if (!destroyed) {
+          postLabel.textContent = postLabelText();
+          refreshPostState();
+        }
       }
       return;
     }
@@ -6526,10 +6568,9 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
 
   // ── boot ───────────────────────────────────────────────────────
   restoreSavedDraft();
-  void SidecarCore.sweepStagedOnce(() => ({
-    ...loadAllScopedDrafts(),
-    ...Object.fromEntries(get(replyDraftsStore).map((r) => [`reply:${r.pubkey}:${r.targetId}`, r]))
-  }));
+  void SidecarCore.sweepStagedOnce(() =>
+    combineDraftsForMediaSweep(loadAllScopedDrafts(), get(replyDraftsStore))
+  );
 
   let openScheduleOnBoot: { open: boolean; at: number | null } | null = null;
   if (opts.initialRestore) {

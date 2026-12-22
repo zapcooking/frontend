@@ -131,7 +131,16 @@ export async function startMinedReply({
           mineEnded = true;
         }
         opId = addPendingOp('Posting reply...');
-      }
+      },
+      beforeSign: pubkey
+        ? async () => {
+            if (!ndk.signer) throw new Error('Not signed in');
+            const user = await ndk.signer.user();
+            if (user.pubkey !== pubkey) {
+              throw new Error('Account changed before signing. Your draft is saved.');
+            }
+          }
+        : undefined
     });
 
     if (draftIsOurs()) deleteReplyDraft(targetId);
