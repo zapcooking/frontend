@@ -13,6 +13,7 @@
   import { recipeSearchResult, type RecipeSearchResult } from '$lib/recipeSearch';
   import { advancedSearchFilters, containsSecretKey } from '$lib/advancedSearch';
   import { mutedPubkeys } from '$lib/muteListStore';
+  import { deletedPosts } from '$lib/deletedPosts';
   import { isBlockedFromReads } from '$lib/reads/moderationClient';
   import { eventPath } from '$lib/utils/eventUrl';
   import {
@@ -268,7 +269,9 @@
     stopSearch();
   });
 
-  $: visibleResults = results.filter((e) => !$mutedPubkeys.has(e.pubkey));
+  $: visibleResults = results.filter(
+    (e) => !$mutedPubkeys.has(e.pubkey) && !$deletedPosts.has(e.id)
+  );
   $: visibleRecipes = recipeResults.filter((r) => !$mutedPubkeys.has(r.author));
 
   function formatTimeAgo(timestamp: number): string {

@@ -1,6 +1,11 @@
 import { describe, expect, it, vi } from 'vitest';
 import { finalizeEvent, generateSecretKey, getPublicKey } from 'nostr-tools';
-import { deleteEvents, deletionTemplate, type DeletionSteps } from './eventDeletion';
+import {
+  deleteEvents,
+  deletionTemplate,
+  isPostToDelete,
+  type DeletionSteps
+} from './eventDeletion';
 import { signAs } from './signAs';
 import type { NostrEvent } from './relayCollect';
 
@@ -36,6 +41,14 @@ describe('deletionTemplate', () => {
       ['k', '1'],
       ['k', '30023']
     ]);
+  });
+});
+
+describe('isPostToDelete', () => {
+  it('covers notes, comments and polls, not what has its own Delete', () => {
+    for (const kind of [1, 6, 20, 21, 1068, 1111, 6969]) expect(isPostToDelete(kind)).toBe(true);
+    for (const kind of [undefined, 0, 3, 22, 10002, 30023, 34236])
+      expect(isPostToDelete(kind)).toBe(false);
   });
 });
 

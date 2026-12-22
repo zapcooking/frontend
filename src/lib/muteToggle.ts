@@ -6,6 +6,7 @@ import { ndk } from '$lib/nostr';
 import { buildPoolRelaySet } from '$lib/eventFetch';
 import { decrypt, detectEncryptionMethod, encrypt } from '$lib/encryptionService';
 import { muteListStore } from '$lib/muteListStore';
+import { signAs } from '$lib/signAs';
 import { addEventMute, addPubkeyMute, removeEventMute, removePubkeyMute, type MuteListContent } from '$lib/muteListEdit';
 
 /**
@@ -144,6 +145,21 @@ function readLocalMutes(): string[] {
   }
 }
 
+/**
+ * Sign the edited list as `me` or not at all. NDK would sign as whoever is
+ * signed in by then, and one account's list would replace another's.
+ */
+async function publishMuteList(ndkInstance: NDK, me: string, edited: MuteListContent) {
+  const signed = await signAs(me, ndkInstance.signer, {
+    kind: 10000,
+    created_at: Math.floor(Date.now() / 1000),
+    tags: edited.tags,
+    content: edited.content
+  });
+  const muteEvent = new NDKEvent(ndkInstance, signed);
+  await muteEvent.publish(await outboxRelaySet(muteEvent, 'list'));
+}
+
 /** Mute or unmute `hex` for `me`. Throws (without publishing) on failure;
  *  the local mute is applied either way. */
 export async function setPubkeyMuted(me: string, hex: string, mute: boolean): Promise<void> {
@@ -166,11 +182,7 @@ export async function setPubkeyMuted(me: string, hex: string, mute: boolean): Pr
   });
 
   if (edited) {
-    const muteEvent = new NDKEvent(ndkInstance);
-    muteEvent.kind = 10000;
-    muteEvent.content = edited.content;
-    muteEvent.tags = edited.tags;
-    await muteEvent.publish(await outboxRelaySet(muteEvent, 'list'));
+    await publishMuteList(ndkInstance, me, edited);
   }
 
   muteListStore.invalidate();
@@ -194,11 +206,7 @@ export async function setEventMuted(me: string, eventId: string, mute: boolean):
   });
 
   if (edited) {
-    const muteEvent = new NDKEvent(ndkInstance);
-    muteEvent.kind = 10000;
-    muteEvent.content = edited.content;
-    muteEvent.tags = edited.tags;
-    await muteEvent.publish(await outboxRelaySet(muteEvent, 'list'));
+    await publishMuteList(ndkInstance, me, edited);
   }
 
   muteListStore.invalidate();

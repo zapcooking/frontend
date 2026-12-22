@@ -6,6 +6,7 @@
   import { nip19 } from 'nostr-tools';
   import { ndk } from '$lib/nostr';
   import { mutedPubkeys } from '$lib/muteListStore';
+  import { deletedPosts } from '$lib/deletedPosts';
   import { NDKRelaySet, type NDKEvent, type NDKSubscription } from '@nostr-dev-kit/ndk';
   import { cleanQuery, searchFor, SEARCH_RELAY } from '$lib/nameSearch';
   import { isHiddenRecipeEvent } from '$lib/consts';
@@ -247,7 +248,9 @@
     return date.toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
   }
 
-  $: visibleResults = results.filter((e) => !$mutedPubkeys.has(e.author?.hexpubkey || e.pubkey));
+  $: visibleResults = results.filter(
+    (e) => !$mutedPubkeys.has(e.author?.hexpubkey || e.pubkey) && !$deletedPosts.has(e.id)
+  );
 
 </script>
 
