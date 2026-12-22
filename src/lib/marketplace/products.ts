@@ -20,6 +20,7 @@ import {
 import { COMMERCE_STATES, type CommerceState } from './commerceState';
 import { addClientTagToEvent } from '$lib/nip89';
 import { buildImetaTagWithAlt, imetaAltByUrl } from '$lib/feed/imeta';
+import { assertPayableAmount, invoiceFor } from '$lib/invoiceAmount';
 import { SUPPORTED_CURRENCIES, type CurrencyCode } from '$lib/currencyStore';
 
 // Relays that index marketplace events (matches Plebeian Market's relay set)
@@ -594,14 +595,16 @@ export async function fetchLnurlPayRequest(lightningAddress: string): Promise<{
 }
 
 /**
- * Get a Lightning invoice for a specific amount from a Lightning address
+ * Get a Lightning invoice for a specific amount from a Lightning address.
+ * Throws an InvoiceAmountError unless it's for exactly that amount.
  */
 export async function getInvoiceFromLightningAddress(
 	lightningAddress: string,
 	amountSats: number
 ): Promise<{ invoice: string; verify?: string }> {
-	const payRequest = await fetchLnurlPayRequest(lightningAddress);
 	const amountMsat = amountSats * 1000;
+	assertPayableAmount(amountMsat);
+	const payRequest = await fetchLnurlPayRequest(lightningAddress);
 	
 	if (amountMsat < payRequest.minSendable || amountMsat > payRequest.maxSendable) {
 		throw new Error(
@@ -629,7 +632,7 @@ export async function getInvoiceFromLightningAddress(
 	}
 	
 	return {
-		invoice: data.pr,
+		invoice: invoiceFor(amountMsat, data.pr),
 		verify: data.verify
 	};
 }
