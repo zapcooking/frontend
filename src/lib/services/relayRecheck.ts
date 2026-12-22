@@ -118,13 +118,20 @@ export async function readCurrent(
       const othersDone = [...all.relays].every((r) => stateOf(r) !== 'waiting');
       if (othersDone || now - settledAt >= OTHERS_MS) finish({ status: 'confirmed', events });
     };
-    sub.on('event', (event: NDKEvent, relay?: NDKRelay) => {
+    const take = (event: NDKEvent | undefined, relay?: NDKRelay) => {
       // No relay: our own publish echoed locally, which no relay may have accepted.
-      if (!relay || event.pubkey !== pubkey) return;
+      if (!relay || event?.pubkey !== pubkey) return;
       found.add(relay.url);
       const d = event.tags.find((t) => t[0] === 'd')?.[1];
       if (d && isNewer(event, events.get(d))) events.set(d, event);
+    };
+    // NDK sends `event` once per record; every later relay's copy is only `event:dup`.
+    const byId = new Map<string, NDKEvent>();
+    sub.on('event', (event: NDKEvent, relay?: NDKRelay) => {
+      byId.set(event.id, event);
+      take(event, relay);
     });
+    sub.on('event:dup', (id: string, relay?: NDKRelay) => take(byId.get(id), relay));
     sub.on('closed', (relay: NDKRelay) => refused.add(relay.url));
     const timer = setInterval(check, TICK_MS);
     void sub.start();

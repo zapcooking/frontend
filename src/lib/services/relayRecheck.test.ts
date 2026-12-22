@@ -142,6 +142,17 @@ describe('when relay answers can be trusted', () => {
     expect(result.events.get('mealplan-1').id).toBe('mine');
   });
 
+  it('keeps our own publish once a relay sends it back', async () => {
+    const promise = read();
+    await vi.advanceTimersByTimeAsync(0);
+    sub.emit('event', event(900, 'echo'), undefined);
+    sub.emit('event', event(100, 'old'), relays.get('wss://a'));
+    sub.emit('event:dup', 'echo', relays.get('wss://b'));
+    for (const url of relays.keys()) answer(url);
+    const result = await outcome(promise, 100);
+    expect(result.events.get('mealplan-1').id).toBe('echo');
+  });
+
   describe('with nostr.wine among the write relays', () => {
     const WINE = 'wss://nostr.wine/';
     /** Two relays that can't be reached may hold a newer copy, saved on another device. */
@@ -173,10 +184,22 @@ describe('when relay answers can be trusted', () => {
       expect(result.events.get('mealplan-1').id).toBe('paid');
     });
 
+    it('counts it when another relay sent the same record first', async () => {
+      const promise = twoDown();
+      await vi.advanceTimersByTimeAsync(0);
+      // NDK reports a second relay's copy this way, without the event.
+      sub.emit('event:dup', 'old', relays.get(WINE));
+      answer(WINE);
+      const result = await outcome(promise, 10100);
+      expect(result.status).toBe('confirmed');
+      expect(result.events.get('mealplan-1').id).toBe('old');
+    });
+
     it('someone else’s record from it doesn’t count', async () => {
       const promise = twoDown();
       await vi.advanceTimersByTimeAsync(0);
       sub.emit('event', event(200, 'other', 'f'.repeat(64)), relays.get(WINE));
+      sub.emit('event:dup', 'other', relays.get(WINE));
       answer(WINE);
       expect(await outcome(promise, 10100)).toEqual({ status: 'unconfirmed' });
     });
