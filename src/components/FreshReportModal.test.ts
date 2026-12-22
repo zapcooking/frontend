@@ -117,6 +117,16 @@ describe('the report dialog', () => {
     expect(offersMute()).toBe(true);
   });
 
+  it("can't be made private once a public report may be out", async () => {
+    vi.mocked(submitReadsReport).mockResolvedValue({ ok: false });
+    vi.mocked(sendReport).mockResolvedValue({ status: 'unconfirmed', signed: {} } as never);
+    await open(freshPost());
+    send();
+    await vi.waitFor(() => expect(said()).toContain("We couldn't confirm"));
+    expect(form()!.querySelector('fieldset')!.disabled).toBe(true);
+    expect(said()).toContain(PUBLIC);
+  });
+
   for (const type of ['child_safety', 'illegal'])
     it(`${type}: nothing is published when ours fails, and Try again sends it to us alone`, async () => {
       const one = freshPost();
