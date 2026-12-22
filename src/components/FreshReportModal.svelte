@@ -52,6 +52,7 @@
   let error = '';
   let account = '';
   let gone = false;
+  let started = false;
   let startedFor = '';
   /** What got through so far. A retry sends only the rest. */
   let progress: ReportProgress | null = null;
@@ -60,10 +61,21 @@
 
   $: isPrivate = isPrivateReport(type);
 
-  // Each report starts from the defaults.
-  $: if (open) start();
-  $: if (open && $userPublickey !== account) open = false;
+  // One statement for both. As two, Svelte runs the one that sets `open` first,
+  // before `start` has noted the account, and the dialog closes as it opens.
+  $: follow(open, $userPublickey);
 
+  function follow(isOpen: boolean, pubkey: string) {
+    if (isOpen && !started) {
+      started = true;
+      start();
+    } else if (!isOpen || pubkey !== account) {
+      started = false;
+      open = false;
+    }
+  }
+
+  /** Each report starts from the defaults. */
   function start() {
     error = '';
     fixed = false;

@@ -29,7 +29,7 @@ const myReply = make(alice, 1, 'I have a question about these knives', [
   ['e', theirs.id, '', 'root'],
   ['p', bob.pubkey]
 ]);
-const quote = make(bob, 1, `Look at this loaf nostr:${nip19.noteEncode(mine.id)}`, [
+const quote = make(bob, 1, `Look at this loaf nostr:${nip19.neventEncode({ id: mine.id })}`, [
   ['q', mine.id],
   ['t', 'foodstr']
 ]);
@@ -202,11 +202,13 @@ const steps = {
 
     await goTo(page, `${BASE}${note(mine)}`);
     check('after a reload it stays gone', await shows(page, 'This post was deleted.'));
-    await goTo(page, `${BASE}/user/${nip19.npubEncode(alice.pubkey)}`);
+    await goTo(page, `${BASE}/user/${nip19.npubEncode(alice.pubkey)}/posts`);
     check('your profile has your other post', await shows(page, 'Second loaf'));
     check('…and not this one', !(await words(page, 'My sourdough').isVisible()));
     await shot(d, 'delete-5-profile');
     await goTo(page, `${BASE}${note(quote)}`);
+    await shows(page, 'Look at this loaf');
+    await shot(d, 'delete-6-quote');
     check('a post quoting it says it was deleted', await shows(page, 'deleted note'));
     check('…without its words', !(await words(page, 'My sourdough').isVisible()));
     await d.context.close();
@@ -244,8 +246,17 @@ const steps = {
         /it's also public/.test(await dialog(page).innerText())
     );
     check('…in plain words', !/NIP|kind \d/i.test(await dialog(page).innerText()));
-    await dialog(page).getByLabel('Also mute this person').check();
+    const mute = dialog(page).getByLabel('Also mute this person');
+    check('muting is off to start with', !(await mute.isChecked()));
     await shot(d, 'report-2-ask');
+    await mute.check();
+    await press(page, 'Cancel');
+    await dialog(page).waitFor({ state: 'hidden' });
+    await openMenu(page, focused(page));
+    await menuItem(page, 'Report').click();
+    check('cancelled and opened again, muting is off again', !(await mute.isChecked()));
+    check('…and nothing was sent', !d.reviews.length && !sent(d, 1984).size);
+    await mute.check();
 
     d.refused.add(1984);
     await press(page, 'Report');
