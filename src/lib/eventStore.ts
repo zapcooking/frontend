@@ -12,6 +12,7 @@
 import { browser } from '$app/environment';
 import type { NDKEvent } from '@nostr-dev-kit/ndk';
 import { getNdkInstance } from './nostr';
+import { isBlockedEvent } from '$lib/blockedAccounts';
 
 // ═══════════════════════════════════════════════════════════════
 // TYPES
@@ -279,6 +280,7 @@ export class EventStore {
 
     const matches = (e: CachedEvent): boolean => {
       if (e.expires_at <= now) return false;
+      if (isBlockedEvent(e.event)) return false;
       if (filter.kinds && filter.kinds.length > 0 && !filter.kinds.includes(e.kind)) return false;
       if (authorSet && !authorSet.has(e.author)) return false;
       if (hashtagSet && !e.hashtags?.some((h) => hashtagSet.has(h))) return false;

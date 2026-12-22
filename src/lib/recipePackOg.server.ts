@@ -8,6 +8,8 @@
  * OG meta and the card image generator.
  */
 
+import { isBlockedEvent, isBlockedPubkey } from './blockedAccounts';
+
 import { parseCoordinate } from './coordinate';
 import { isHiddenRecipeATag, standardRelays } from './consts';
 import { isExploreCurationDTag } from './landing/curation';
@@ -143,7 +145,9 @@ function fetchEventFromRelay(
 				const msg = JSON.parse((msgEvent as MessageEvent).data);
 				if (msg[0] === 'EVENT' && msg[1] === subId && msg[2]) {
 					clearTimeout(timeout);
-					safeResolve(msg[2], 'event');
+					// Link previews say nothing about a blocked account.
+					if (isBlockedEvent(msg[2])) safeResolve(null, 'eose');
+					else safeResolve(msg[2], 'event');
 				} else if (msg[0] === 'EOSE' && msg[1] === subId) {
 					clearTimeout(timeout);
 					safeResolve(null, 'eose');
@@ -187,6 +191,7 @@ function describeFilter(filter: RelayFilter): string {
  */
 export async function raceRelays(filter: RelayFilter): Promise<any | null> {
 	if (typeof WebSocket === 'undefined') return null;
+	if (filter.authors?.length && filter.authors.every(isBlockedPubkey)) return null;
 
 	const cacheKey = eventCacheKey(filter);
 	const cached = eventCache.get(cacheKey);

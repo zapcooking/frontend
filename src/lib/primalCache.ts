@@ -1,6 +1,7 @@
 import { browser } from '$app/environment';
 import { NDKEvent } from '@nostr-dev-kit/ndk';
 import type NDK from '@nostr-dev-kit/ndk';
+import { isBlockedEvent } from '$lib/blockedAccounts';
 
 export interface PrimalProfile {
   pubkey: string;
@@ -169,6 +170,7 @@ export class PrimalCacheService {
       const pending = this.pendingRequests.get(requestId as string);
 
       if (!pending) return;
+      if (isBlockedEvent(event)) return;
 
       if (event.kind === 0) {
         // Profile metadata

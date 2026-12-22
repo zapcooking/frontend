@@ -105,6 +105,9 @@
   import { keepersFlag } from '$lib/stores/keepers';
   import { dinnerChangesFlag } from '$lib/mealplan/dinnerChange/flag';
   import { kitchenPagesFlag } from '$lib/stores/kitchenPages';
+  import { blockedEventIds } from '$lib/blockedAccounts';
+  import { isBlockedLink } from '$lib/blockedLinks';
+  import ContentUnavailable from '../components/ContentUnavailable.svelte';
 
   // ── Lazy-loaded overlays ──────────────────────────────────────────
   // Heavy overlay components load on first open instead of shipping in
@@ -759,7 +762,11 @@
           <!-- Grow the page content so the footer is pushed to the bottom on
                short pages instead of floating mid-viewport. -->
           <div id="app-content" tabindex="-1" class="flex-1 min-w-0 max-w-full">
-            <slot />
+            {#if isBlockedLink($page.url.pathname, $blockedEventIds)}
+              <ContentUnavailable />
+            {:else}
+              <slot />
+            {/if}
           </div>
           {#if !kitchenMode && !$page.url.pathname.startsWith('/messages') && !$page.url.pathname.startsWith('/groups')}
             <div class="contents" class:phone-hidden={$page.url.pathname === '/bites'}>

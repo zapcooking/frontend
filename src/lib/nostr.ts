@@ -1,11 +1,12 @@
 import { browser } from '$app/environment';
-import NDK from '@nostr-dev-kit/ndk';
+import NDK, { NDKSubscription } from '@nostr-dev-kit/ndk';
 import NDKCacheAdapterDexie from '@nostr-dev-kit/ndk-cache-dexie';
 import { writable, get, type Writable } from 'svelte/store';
 import { standardRelays } from './consts';
 import { createConnectionManager, getConnectionManager, resetConnectionManagerSingleton } from './connectionManager';
 import { scheduleNdkCacheMaintenance } from './ndkCacheMaintenance';
 import { limitOutboxTracking } from './outboxTracking';
+import { dropBlockedEvents, hideBlockedProfiles } from './blockedAccounts';
 
 // Storage keys
 const RELAYS_STORAGE_KEY = 'nostrcooking_relays';
@@ -24,6 +25,10 @@ const dexieAdapter = browser ? new NDKCacheAdapterDexie({
   profileCacheSize: 15_000,
   eventTagsCacheSize: 15_000
 }) : undefined;
+
+// Blocked accounts never come out of a subscription or the saved profiles.
+dropBlockedEvents(NDKSubscription);
+if (dexieAdapter) hideBlockedProfiles(dexieAdapter);
 
 // Cap the on-disk tables (the adapter never prunes them) — once a day.
 if (browser) scheduleNdkCacheMaintenance();
