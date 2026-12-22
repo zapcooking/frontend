@@ -183,6 +183,7 @@
     payOfferInvoice,
     type OfferInvoice
   } from '$lib/clink/payOffer';
+  import OfferQuestion from '../clink/OfferQuestion.svelte';
   import type { PaymentResult } from '$lib/wallet/paymentOutcome';
   import { NofferError, type NofferData } from '$lib/clink/types';
   import { displayCurrency } from '$lib/currencyStore';
@@ -1960,10 +1961,21 @@
     }
   }
 
+  // The question has its own buttons: "Pay Offer" never turns into the yes.
+  function payAskedOffer() {
+    if (offerToConfirm && !isSending) handleSendNoffer(offerToConfirm);
+  }
+
+  // It can open below the fold or behind the pinned button.
+  function showQuestion(node: HTMLElement) {
+    node.scrollIntoView?.({ block: 'center' });
+  }
+
   // Pay a CLINK noffer1… offer string pasted (or QR-scanned) into the
   // Send field. Decodes the offer, runs the kind-21001 RPC against the
   // offer's relay to obtain a bolt11, then pays it via the active wallet.
-  async function handleSendNoffer() {
+  // `agreed` is the invoice the member said yes to, when they were asked.
+  async function handleSendNoffer(agreed: OfferInvoice | null = null) {
     let data: NofferData;
     try {
       data = decodeNoffer(sendInput);
@@ -1980,7 +1992,6 @@
     isSending = true;
     sendError = '';
     sendSuccess = '';
-    const agreed = offerToConfirm;
     offerToConfirm = null;
 
     try {
@@ -6338,17 +6349,18 @@
               class="p-3 rounded-lg text-sm"
               style="background: var(--color-input-bg); color: var(--color-text-primary)"
               role="alert"
+              use:showQuestion
             >
               {nofferData?.price == null
                 ? `The offer didn't show a price. The invoice is for ${formatOfferSats(offerToConfirm.msats)} sats.`
                 : `The offer showed ${nofferData.price.toLocaleString()} sats, but the invoice is for ${formatOfferSats(offerToConfirm.msats)} sats.`}
-              <button
-                type="button"
-                class="block mt-2 text-primary font-medium"
-                on:click={() => (offerToConfirm = null)}
-              >
-                Cancel
-              </button>
+              <div class="mt-3">
+                <OfferQuestion
+                  msats={offerToConfirm.msats}
+                  on:cancel={() => (offerToConfirm = null)}
+                  on:pay={payAskedOffer}
+                />
+              </div>
             </div>
           {/if}
           <!-- Pinned to the bottom of the scrolling panel, so it never sits
@@ -6359,6 +6371,7 @@
             class="w-full py-3 px-4 rounded-xl bg-action hover:bg-action-hover disabled:opacity-50 disabled:cursor-not-allowed text-on-action font-medium transition-colors flex items-center justify-center gap-2"
             on:click={handleSend}
             disabled={isSending ||
+              !!offerToConfirm ||
               !sendInput.trim() ||
               (isLightningAddress && sendAmount <= 0) ||
               (isNoffer && !nofferData) ||
@@ -6369,11 +6382,7 @@
               {isNoffer ? 'Paying offer...' : 'Sending...'}
             {:else}
               <ArrowUpIcon size={20} weight="bold" />
-              {offerToConfirm
-                ? `Pay ${formatOfferSats(offerToConfirm.msats)} sats`
-                : isNoffer
-                  ? 'Pay Offer'
-                  : 'Send Payment'}
+              {isNoffer ? 'Pay Offer' : 'Send Payment'}
             {/if}
           </button>
           </div>

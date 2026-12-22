@@ -14,6 +14,7 @@
 <script lang="ts">
   import Modal from '../Modal.svelte';
   import Button from '../Button.svelte';
+  import OfferQuestion from './OfferQuestion.svelte';
   import LightningIcon from 'phosphor-svelte/lib/Lightning';
   import LightningSlashIcon from 'phosphor-svelte/lib/LightningSlash';
   import CopyIcon from 'phosphor-svelte/lib/Copy';
@@ -246,9 +247,8 @@
             ? "The offer didn't show a price. This is what the invoice asks for."
             : `The offer showed ${data.price.toLocaleString()} sats, but the invoice is for ${formatOfferSats(asking.msats)} sats.`}
         </span>
-        <div class="flex gap-2 mt-5">
-          <Button on:click={stopAsking}>Cancel</Button>
-          <Button on:click={payAsked}>Pay {formatOfferSats(asking.msats)} sats</Button>
+        <div class="mt-5">
+          <OfferQuestion msats={asking.msats} on:cancel={stopAsking} on:pay={payAsked} />
         </div>
       </div>
     {:else if state === 'error'}
