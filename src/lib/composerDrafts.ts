@@ -665,6 +665,44 @@ export function patchUploadedMediaInStoredDraft(
   return storeDrafts(patched.all, loadBlanks(who), who);
 }
 
+/**
+ * Adopt any non-empty drafts written while signed out (`anon` scope) into
+ * `pubkey`'s draft store and clear the `anon` keys so the text carries over
+ * on sign-in and is not left behind for the next signed-out visitor.
+ */
+export function adoptAnonDrafts(
+  pubkey: string,
+  allocId: () => string = () => newDraftId(Date.now())
+): number {
+  if (!pubkey) return 0;
+  const anon = loadDrafts('');
+  const entries = Object.values(anon).filter((d) => d && draftHasContent(d));
+  if (!entries.length) return 0;
+
+  const ownerDrafts = { ...loadDrafts(pubkey) };
+  const ownerBlanks = { ...loadBlanks(pubkey) };
+  let adopted = 0;
+
+  for (const d of entries) {
+    let targetId = d.id;
+    while (!targetId || ownerDrafts[targetId] || ownerBlanks[targetId]) {
+      targetId = allocId();
+    }
+    ownerDrafts[targetId] = { ...d, id: targetId, relay: undefined };
+    adopted++;
+  }
+
+  if (!storeDrafts(ownerDrafts, ownerBlanks, pubkey)) return 0;
+
+  try {
+    localStorage.removeItem(scoped(COMPOSER_DRAFTS_KEY, ''));
+    localStorage.removeItem(scoped(COMPOSER_BLANKS_KEY, ''));
+  } catch {
+    /* storage blocked */
+  }
+  return adopted;
+}
+
 /** How many saved drafts an account has, read without loading the composer. */
 export function composerDraftCount(pubkey: string): number {
   return Object.values(loadDrafts(pubkey)).filter((d) => d && draftHasContent(d)).length;

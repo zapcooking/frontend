@@ -100,6 +100,7 @@ import {
   patchUploadedMediaInStoredDraft,
   removeDraft,
   storeDrafts,
+  adoptAnonDrafts,
   useDraftScope,
   writeDraft,
   type ComposerDraft,
@@ -1886,6 +1887,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
   const parked: Record<EditorTab, string | null> = { notes: null, polls: null };
   const kindOfTab = (tab: EditorTab): DraftKind => (tab === 'polls' ? 'poll' : 'note');
   useDraftScope(mountOwner);
+  if (mountOwner) adoptAnonDrafts(mountOwner);
   const draftSync = composerDraftSync(SidecarCore as unknown as CoreHelpers, deps.NT);
 
   function noteFields(): DraftFields {
@@ -3977,9 +3979,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
             scheduleEvent: async (signedEv, schedOpts) => {
               await assertMountOwnerForSign();
               if (destroyed) {
-                return { ok: false, code: 'cancelled', message: 'Composer closed before scheduling.' } as Awaited<
-                  ReturnType<typeof scheduleEvent>
-                >;
+                throw new Error('Composer closed before scheduling.');
               }
               return scheduleEvent(signedEv, schedOpts);
             }
