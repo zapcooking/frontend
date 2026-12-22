@@ -98,7 +98,6 @@
     type SparkWalletBackup,
     type SparkBackupEntry,
     type SparkWalletInfo,
-    type OnchainFeeQuote,
     type UnclaimedDeposit,
     type ClaimDepositResult,
     type RefundDepositResult
@@ -176,6 +175,12 @@
   } from '$lib/wallet/webln';
   import { lightningService } from '$lib/lightningService';
   import { isNofferString, decodeNoffer } from '$lib/clink/noffer';
+  import {
+    createOnchainQuotes,
+    preparedFor,
+    type OnchainAsk,
+    type OnchainQuote
+  } from '$lib/wallet/onchainQuote';
   import {
     formatOfferSats,
     offerAmountDiffers,
@@ -767,8 +772,14 @@
   }
 
   // On-chain send state
-  let onchainFeeQuote: OnchainFeeQuote | null = null;
-  let onchainPrepareResponse: any = null;
+  const onchainQuotes = createOnchainQuotes(prepareOnchainSend);
+  type PreparedOnchain = Awaited<ReturnType<typeof prepareOnchainSend>>['prepareResponse'];
+  let onchainQuote: OnchainQuote<PreparedOnchain> | null = null;
+  // Each prepared payment is sent once. A failed one may be tried again.
+  const usedOnchain = new WeakSet<PreparedOnchain>();
+  $: onchainTotalSats = onchainQuote
+    ? onchainQuote.recipientSats + onchainQuote.feeQuote.fast.feeSats
+    : 0;
   let selectedFeeSpeed: 'fast' | 'medium' | 'slow' = 'medium';
   let isPreparingOnchain = false;
   let isSendingOnchain = false;
@@ -1508,6 +1519,10 @@
 
   function scanQrFrame() {
     if (!showQrCamera || !qrVideoElement || !jsQRModule) return;
+    if (isPreparingOnchain || isSendingOnchain) {
+      stopQrCamera();
+      return;
+    }
     if (qrVideoElement.readyState === qrVideoElement.HAVE_ENOUGH_DATA) {
       const w = qrVideoElement.videoWidth;
       const h = qrVideoElement.videoHeight;
@@ -1543,10 +1558,7 @@
         rawQrText = shouldAutoVerify ? raw : '';
         sendingMaxBalance = false;
         brantaVerifyTriggered = shouldAutoVerify;
-        if (onchainFeeQuote) {
-          onchainFeeQuote = null;
-          onchainPrepareResponse = null;
-        }
+        dropOnchainQuote();
         stopQrCamera();
         return;
       }
@@ -1568,14 +1580,35 @@
     qrCtx = null;
   }
 
+  /** What a fee is asked for now. A prepared payment is only sent for the same. */
+  const onchainAsk = (): OnchainAsk => ({
+    address: sendInput.trim(),
+    amountSats: satsFromInput(sendAmountInput),
+    sendAll: sendingMaxBalance,
+    walletId: $activeWallet?.id ?? null
+  });
+
+  /** Drop the prepared payment, and any fee still on its way. */
+  function dropOnchainQuote() {
+    onchainQuotes.forget();
+    onchainQuote = null;
+    isPreparingOnchain = false;
+    showOnchainConfirmation = false;
+  }
+  // It belongs to the wallet it was prepared with.
+  let onchainWalletId = $activeWallet?.id;
+  $: dropOnchainQuoteOnSwitch($activeWallet?.id);
+  function dropOnchainQuoteOnSwitch(walletId: number | undefined) {
+    if (walletId === onchainWalletId) return;
+    onchainWalletId = walletId;
+    dropOnchainQuote();
+  }
+
   // Reset on-chain send state (defined above resetSendModal call)
   function resetOnchainSendState() {
-    onchainFeeQuote = null;
-    onchainPrepareResponse = null;
+    dropOnchainQuote();
     selectedFeeSpeed = 'medium';
-    isPreparingOnchain = false;
     isSendingOnchain = false;
-    showOnchainConfirmation = false;
     sendingMaxBalance = false;
   }
 
@@ -1763,83 +1796,36 @@
 
   // Prepare on-chain send (get fee quotes)
   async function handlePrepareOnchainSend() {
+    // Not while one is being sent, or was just sent: the window is about to reset.
+    if (isSendingOnchain || sendSuccess) return;
     if (!sendInput.trim() || sendAmount <= 0) {
       sendError = 'Please enter a Bitcoin address and amount';
       return;
     }
 
+    stopQrCamera();
+    dropOnchainQuote();
     isPreparingOnchain = true;
     sendError = '';
-    onchainFeeQuote = null;
-    onchainPrepareResponse = null;
 
-    try {
-      if (sendingMaxBalance) {
-        if ($walletBalance === null) {
-          sendError = 'Wallet balance unavailable';
-          return;
-        }
-
-        const balanceSats = Number($walletBalance);
-        if (balanceSats <= 0) {
-          sendError = 'Balance is too low to cover the network fee';
-          return;
-        }
-
-        const address = sendInput.trim();
-        const probeAmount = Math.min(balanceSats, 1000);
-        let result = await prepareOnchainSend(address, probeAmount);
-        let feeSats = result.feeQuote.fast.feeSats;
-        let maxSendable = balanceSats - feeSats;
-
-        if (maxSendable <= 0) {
-          sendError = 'Balance is too low to cover the network fee';
-          return;
-        }
-
-        result = await prepareOnchainSend(address, maxSendable);
-        feeSats = result.feeQuote.fast.feeSats;
-        const adjustedAmount = balanceSats - feeSats;
-
-        if (adjustedAmount <= 0) {
-          sendError = 'Balance is too low to cover the network fee';
-          return;
-        }
-
-        if (adjustedAmount !== maxSendable) {
-          result = await prepareOnchainSend(address, adjustedAmount);
-          feeSats = result.feeQuote.fast.feeSats;
-          maxSendable = balanceSats - feeSats;
-          if (maxSendable <= 0) {
-            sendError = 'Balance is too low to cover the network fee';
-            return;
-          }
-        } else {
-          maxSendable = adjustedAmount;
-        }
-
-        onchainFeeQuote = result.feeQuote;
-        onchainPrepareResponse = result.prepareResponse;
-        // Don't modify sendAmount - keep it at full balance for display
-        // The prepareResponse already has the correct net amount for the transaction
-      } else {
-        const result = await prepareOnchainSend(sendInput.trim(), sendAmount);
-        onchainFeeQuote = result.feeQuote;
-        onchainPrepareResponse = result.prepareResponse;
-      }
-    } catch (e) {
-      sendError = e instanceof Error ? e.message : 'Failed to prepare on-chain payment';
-    } finally {
-      isPreparingOnchain = false;
-    }
+    const answer = await onchainQuotes.get(onchainAsk(), onchainAsk);
+    if (!answer) return;
+    isPreparingOnchain = false;
+    if (answer.kind === 'quote') onchainQuote = answer.quote;
+    if (answer.kind === 'error') sendError = answer.message;
   }
 
   // Send on-chain payment
   async function handleSendOnchain() {
-    if (!onchainPrepareResponse) {
+    if (isSendingOnchain) return;
+    const prepared = preparedFor(onchainQuote, onchainAsk());
+    if (!prepared) {
+      dropOnchainQuote();
       sendError = 'Please prepare the payment first';
       return;
     }
+    if (usedOnchain.has(prepared)) return;
+    usedOnchain.add(prepared);
 
     isSendingOnchain = true;
     sendError = '';
@@ -1857,7 +1843,8 @@
 
     try {
       // Always use 'fast' speed - Spark cooperative exits currently have fixed fees
-      const payment = await sendOnchain(onchainPrepareResponse, 'fast');
+      const payment = await sendOnchain(prepared, 'fast');
+      dropOnchainQuote();
       const txid =
         payment?.txid ||
         payment?.txId ||
@@ -1897,6 +1884,7 @@
         resetSendModal();
       }, 1500);
     } catch (e) {
+      usedOnchain.delete(prepared);
       sendError = e instanceof Error ? e.message : 'Failed to send on-chain payment';
       if (pendingId) {
         removePendingTransaction(pendingId);
@@ -6049,16 +6037,13 @@
                 : 'lnbc..., user@example.com, or noffer1...'}
               class="w-full p-3 rounded-lg bg-input border border-input text-primary-color placeholder-caption resize-none focus:outline-none focus:ring-2 focus:ring-amber-500"
               rows="3"
-              disabled={isSending || isSendingOnchain}
+              disabled={isSending || isSendingOnchain || isPreparingOnchain}
               on:input={() => {
                 // Reset on-chain state when input changes
                 sendingMaxBalance = false;
                 brantaVerifyTriggered = false;
                 rawQrText = '';
-                if (onchainFeeQuote) {
-                  onchainFeeQuote = null;
-                  onchainPrepareResponse = null;
-                }
+                dropOnchainQuote();
               }}
             />
             <button
@@ -6066,7 +6051,7 @@
               class="mt-2 w-full min-h-[44px] px-3 py-2 rounded-lg text-sm font-medium flex items-center justify-center gap-2 transition-colors disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
               style="background: var(--color-input-bg); color: var(--color-text-secondary); border: 1px solid var(--color-input-border);"
               on:click={startQrCamera}
-              disabled={isSending || isSendingOnchain || showQrCamera}
+              disabled={isSending || isSendingOnchain || isPreparingOnchain || showQrCamera}
               title="Scan QR code"
               aria-label="Scan QR code"
             >
@@ -6126,11 +6111,9 @@
                       sendAmountInput = String(Number($walletBalance));
                       sendingMaxBalance = true;
                       // Reset fee quote when amount changes
-                      if (onchainFeeQuote) {
-                        onchainFeeQuote = null;
-                        onchainPrepareResponse = null;
-                      }
+                      dropOnchainQuote();
                     }}
+                    disabled={isSending || isSendingOnchain || isPreparingOnchain}
                   >
                     Use All ({formatBalance(Number($walletBalance))} sats)
                   </button>
@@ -6144,16 +6127,13 @@
                 bind:value={sendAmountInput}
                 placeholder="Enter amount in sats"
                 class="w-full p-3 rounded-lg bg-input border border-input text-primary-color placeholder-caption focus:outline-none focus:ring-2 focus:ring-amber-500"
-                disabled={isSending || isSendingOnchain}
+                disabled={isSending || isSendingOnchain || isPreparingOnchain}
                 on:input={() => {
                   // Digits only: no wheel/spinner changes, no stray zero.
                   sendAmountInput = sanitizeSatsInput(sendAmountInput);
                   // Reset fee quote when amount changes
                   sendingMaxBalance = false;
-                  if (onchainFeeQuote) {
-                    onchainFeeQuote = null;
-                    onchainPrepareResponse = null;
-                  }
+                  dropOnchainQuote();
                 }}
               />
             </div>
@@ -6200,11 +6180,15 @@
 
         <!-- On-chain fee selection -->
         {#if isBtcAddress && $activeWallet?.kind === 4}
-          {#if !onchainFeeQuote}
+          {#if !onchainQuote}
             <button
               class="w-full py-3 px-4 rounded-xl bg-action hover:bg-action-hover disabled:opacity-50 disabled:cursor-not-allowed text-on-action font-medium transition-colors flex items-center justify-center gap-2"
               on:click={handlePrepareOnchainSend}
-              disabled={isPreparingOnchain || !sendInput.trim() || sendAmount <= 0}
+              disabled={isPreparingOnchain ||
+                isSendingOnchain ||
+                !!sendSuccess ||
+                !sendInput.trim() ||
+                sendAmount <= 0}
             >
               {#if isPreparingOnchain}
                 <span class="animate-spin"><ArrowClockwiseIcon size={20} weight="bold" /></span>
@@ -6223,31 +6207,13 @@
                 <div class="flex justify-between items-center">
                   <span class="text-caption">Recipient gets</span>
                   <span class="text-primary-color"
-                    >{formatBalance(sendAmount - onchainFeeQuote.fast.feeSats)} sats</span
+                    >{formatBalance(onchainQuote.recipientSats)} sats</span
                   >
                 </div>
                 <div class="flex justify-between items-center mt-1">
                   <span class="text-caption">Network Fee</span>
                   <span class="text-primary-color"
-                    >{formatBalance(onchainFeeQuote.fast.feeSats)} sats</span
-                  >
-                </div>
-                <div
-                  class="flex justify-between items-center mt-2 pt-2 border-t"
-                  style="border-color: var(--color-input-border);"
-                >
-                  <span class="font-medium text-primary-color">Total</span>
-                  <span class="font-medium text-amber-500">{formatBalance(sendAmount)} sats</span>
-                </div>
-              {:else}
-                <div class="flex justify-between items-center">
-                  <span class="text-caption">Amount</span>
-                  <span class="text-primary-color">{formatBalance(sendAmount)} sats</span>
-                </div>
-                <div class="flex justify-between items-center mt-1">
-                  <span class="text-caption">Network Fee</span>
-                  <span class="text-primary-color"
-                    >{formatBalance(onchainFeeQuote.fast.feeSats)} sats</span
+                    >{formatBalance(onchainQuote.feeQuote.fast.feeSats)} sats</span
                   >
                 </div>
                 <div
@@ -6256,7 +6222,29 @@
                 >
                   <span class="font-medium text-primary-color">Total</span>
                   <span class="font-medium text-amber-500"
-                    >{formatBalance(sendAmount + onchainFeeQuote.fast.feeSats)} sats</span
+                    >{formatBalance(onchainTotalSats)} sats</span
+                  >
+                </div>
+              {:else}
+                <div class="flex justify-between items-center">
+                  <span class="text-caption">Amount</span>
+                  <span class="text-primary-color"
+                    >{formatBalance(onchainQuote.recipientSats)} sats</span
+                  >
+                </div>
+                <div class="flex justify-between items-center mt-1">
+                  <span class="text-caption">Network Fee</span>
+                  <span class="text-primary-color"
+                    >{formatBalance(onchainQuote.feeQuote.fast.feeSats)} sats</span
+                  >
+                </div>
+                <div
+                  class="flex justify-between items-center mt-2 pt-2 border-t"
+                  style="border-color: var(--color-input-border);"
+                >
+                  <span class="font-medium text-primary-color">Total</span>
+                  <span class="font-medium text-amber-500"
+                    >{formatBalance(onchainTotalSats)} sats</span
                   >
                 </div>
               {/if}
@@ -6276,20 +6264,20 @@
               <div class="text-center">
                 {#if sendingMaxBalance}
                   <div class="text-3xl font-bold text-amber-500">
-                    {formatBalance(sendAmount - onchainFeeQuote.fast.feeSats)} sats
+                    {formatBalance(onchainQuote.recipientSats)} sats
                   </div>
                   <div class="text-xs text-caption mt-1">
-                    Recipient gets (from {formatBalance(sendAmount)} total)
+                    Recipient gets (from {formatBalance(onchainTotalSats)} total)
                   </div>
                   <div class="text-sm text-caption mt-1">
-                    {formatBalance(onchainFeeQuote.fast.feeSats)} sats fee deducted
+                    {formatBalance(onchainQuote.feeQuote.fast.feeSats)} sats fee deducted
                   </div>
                 {:else}
                   <div class="text-3xl font-bold text-amber-500">
-                    {formatBalance(sendAmount)} sats
+                    {formatBalance(onchainQuote.recipientSats)} sats
                   </div>
                   <div class="text-sm text-caption mt-1">
-                    + {formatBalance(onchainFeeQuote.fast.feeSats)} sats fee
+                    + {formatBalance(onchainQuote.feeQuote.fast.feeSats)} sats fee
                   </div>
                 {/if}
               </div>
@@ -6300,7 +6288,7 @@
                 <div
                   class="font-mono text-sm text-primary-color flex flex-wrap justify-center gap-x-2 gap-y-1"
                 >
-                  {#each formatAddressSegments(sendInput.trim()) as segment, i}
+                  {#each formatAddressSegments(onchainQuote.ask.address) as segment, i}
                     <span class={i % 2 === 0 ? 'text-primary-color' : 'text-amber-500'}
                       >{segment}</span
                     >
