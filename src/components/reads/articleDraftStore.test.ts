@@ -68,7 +68,8 @@ describe('articleDraftStore', () => {
     nip37.foreignIds = [];
     nip37.fetchRemoteDraftSet.mockReset().mockImplementation(async () => ({
       drafts: await nip37.fetchRemoteDrafts(),
-      foreignIds: nip37.foreignIds
+      foreignIds: nip37.foreignIds,
+      complete: true
     }));
     nip37.publishArticleDraft.mockReset().mockResolvedValue(true);
     nip37.publishArticleDraftDebounced.mockReset();

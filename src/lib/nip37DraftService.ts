@@ -20,7 +20,12 @@ import { browser } from '$app/environment';
 import { get } from 'svelte/store';
 import { sha256 } from '@noble/hashes/sha2.js';
 import { bytesToHex } from '@noble/hashes/utils.js';
-import { NDKEvent, NDKRelaySet, type NDKFilter } from '@nostr-dev-kit/ndk';
+import {
+  NDKEvent,
+  NDKRelaySet,
+  NDKSubscriptionCacheUsage,
+  type NDKFilter
+} from '@nostr-dev-kit/ndk';
 import { getNdkInstance, userPublickey, ndkReady } from '$lib/nostr';
 import {
   encrypt,
@@ -124,7 +129,7 @@ let fetchInProgress: { pubkey: string; drafts: Promise<RemoteDraftSet> } | null 
 async function signAs(
   event: NDKEvent,
   pubkey: string,
-  draft?: { id: string; want: 'uploaded' | 'deleted'; after?: number }
+  draft?: { id: string; want: 'uploaded' | 'deleted'; after?: number; changedAt?: number }
 ): Promise<void> {
   const signer = getNdkInstance().signer;
   if (!signer) throw new Error('No signer');
@@ -132,11 +137,11 @@ async function signAs(
   if (signedIn !== pubkey || get(userPublickey) !== pubkey) throw new Error('Account changed');
   if (draft) {
     if (wanted.get(draft.id) !== draft.want) throw new Error(`No longer to be ${draft.want}`);
-    event.created_at = Math.max(
-      Math.floor(Date.now() / 1000),
-      (lastDate.get(draft.id) ?? 0) + 1,
-      (draft.after ?? 0) + 1
-    );
+    const last = lastDate.get(draft.id) ?? 0;
+    event.created_at =
+      draft.changedAt === undefined
+        ? Math.max(Math.floor(Date.now() / 1000), last + 1, (draft.after ?? 0) + 1)
+        : Math.max(Math.ceil(draft.changedAt / 1000), last);
     lastDate.set(draft.id, event.created_at);
   }
   // Passed in, so an account signing in now can't sign this.
@@ -792,6 +797,8 @@ export interface RemoteDraftSet {
   /** d-tags of other apps' drafts (see isForeignDraftKind). Never parse,
    * republish or tombstone these: they are not ours to touch. */
   foreignIds: string[];
+  /** False when the read failed or timed out: what's missing is then not known to be gone. */
+  complete: boolean;
 }
 
 export async function fetchRemoteDrafts(): Promise<RemoteDraft[]> {
@@ -799,7 +806,7 @@ export async function fetchRemoteDrafts(): Promise<RemoteDraft[]> {
 }
 
 export async function fetchRemoteDraftSet(): Promise<RemoteDraftSet> {
-  const none: RemoteDraftSet = { drafts: [], foreignIds: [] };
+  const none: RemoteDraftSet = { drafts: [], foreignIds: [], complete: false };
   if (!browser) return none;
 
   const pubkey = get(userPublickey);
@@ -941,7 +948,7 @@ export async function fetchRemoteDraftSet(): Promise<RemoteDraftSet> {
       }
       console.log(`[NIP-37] Processed ${drafts.length} unique drafts`);
 
-      return { drafts, foreignIds: [...foreignIds] };
+      return { drafts, foreignIds: [...foreignIds], complete: true };
     } catch (e) {
       console.error('[NIP-37] Failed to fetch drafts:', e);
       return none;
@@ -951,6 +958,55 @@ export async function fetchRemoteDraftSet(): Promise<RemoteDraftSet> {
   })();
 
   return mine.drafts;
+}
+
+/**
+ * The newest copy of each of these drafts on the author's draft relays, also a
+ * deleted one (its content is blank). Each relay is asked by itself, because a
+ * read of all of them can end before the slower ones have answered. Null when
+ * fewer than half of them answered: a draft that isn't here may still be there.
+ */
+export async function findDraftCopies(
+  pubkey: string,
+  ids: string[]
+): Promise<Map<string, { createdAt: number; foreign: boolean }> | null> {
+  try {
+    await ndkReady;
+    const ndkInstance = getNdkInstance();
+    const relays = await getPrivateRelays(pubkey);
+    const copies = new Map<string, { createdAt: number; foreign: boolean }>();
+    const ask = (url: string) =>
+      new Promise<boolean>((resolve) => {
+        const sub = ndkInstance.subscribe(
+          { kinds: [KIND_DRAFT_WRAP], authors: [pubkey], '#d': ids },
+          {
+            closeOnEose: true,
+            groupable: false,
+            cacheUsage: NDKSubscriptionCacheUsage.ONLY_RELAY
+          },
+          NDKRelaySet.fromRelayUrls([url], ndkInstance)
+        );
+        const finish = (answered: boolean) => {
+          clearTimeout(timer);
+          resolve(answered);
+          sub.stop();
+        };
+        const timer = setTimeout(() => finish(false), NETWORK_TIMEOUT_MS);
+        sub.on('event', (event: NDKEvent) => {
+          const tag = (name: string) => event.tags.find((t) => t[0] === name)?.[1];
+          const id = tag('d') ?? '';
+          const createdAt = (event.created_at ?? 0) * 1000;
+          if (createdAt <= (copies.get(id)?.createdAt ?? -1)) return;
+          copies.set(id, { createdAt, foreign: isForeignDraftKind(tag('k'), null) });
+        });
+        sub.on('eose', () => finish(true));
+      });
+    const answered = (await Promise.all(relays.map(ask))).filter(Boolean).length;
+    return answered > 0 && answered * 2 >= relays.length ? copies : null;
+  } catch (e) {
+    console.error('[NIP-37] Failed to look for drafts by id:', e);
+    return null;
+  }
 }
 
 /**
@@ -1056,8 +1112,14 @@ export function publishDraftDebounced(draft: RecipeDraft, author: string): void 
 
 /**
  * Immediately publish a draft to remote relays
+ * @param changedAt - When it was last changed (ms), for an upload that isn't a
+ * change itself: dated then, an older copy can't replace a newer one there.
  */
-export async function publishDraft(draft: RecipeDraft, author: string): Promise<boolean> {
+export async function publishDraft(
+  draft: RecipeDraft,
+  author: string,
+  changedAt?: number
+): Promise<boolean> {
   if (!browser) return false;
 
   const pubkey = author;
@@ -1102,7 +1164,7 @@ export async function publishDraft(draft: RecipeDraft, author: string): Promise<
     ];
 
     // Sign the event
-    await signAs(event, pubkey, { id: draft.id, want: 'uploaded' });
+    await signAs(event, pubkey, { id: draft.id, want: 'uploaded', changedAt });
 
     // Get private relays
     const relays = await getPrivateRelays(pubkey);
