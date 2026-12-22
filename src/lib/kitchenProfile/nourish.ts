@@ -103,6 +103,6 @@ export function carbLimitLine(
   if (grams === null) return { fit: 'unknown', text: NO_CARB_COMPARISON };
   return {
     fit: classifyKetoFit(evidence, limit).fit === 'match' ? 'within' : 'over',
-    text: `About ${grams} g carbs a serving. Your limit is ${carbLimitWords(limit)}.`
+    text: `About ${grams} g total carbs a serving. Your limit is ${carbLimitWords(limit)}.`
   };
 }

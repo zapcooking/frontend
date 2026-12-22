@@ -359,8 +359,8 @@ and the Nourish cache are untouched. `nourishKitchenProfileParity.test.ts` prove
 ### Carb limit line
 
 Needs `PUBLIC_NOURISH_CARB_LINE_ENABLED` as well (`'true'` only; false in production, true for
-previews). When a carb limit is saved, a recipe's Nourish card adds one line: "About 14 g carbs
-a serving. Your limit is under 20 g." It follows the keto draft's rules (`evidence.ts`): total
+previews). When a carb limit is saved, a recipe's Nourish card adds one line: "About 14 g total
+carbs a serving. Your limit is under 20 g." It follows the keto draft's rules (`evidence.ts`): total
 carbs, whole grams, "under" is < and "at most" is ≤. If the estimate is missing, rough, made for
 an earlier version of the recipe or an earlier Nourish version, or based on assumed servings, the
 line says it can't be compared. The text gives the two numbers and no verdict.

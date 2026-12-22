@@ -25,12 +25,12 @@ const score = (m: NourishMacros | undefined, over = {}) => ({
 });
 
 describe('carb limit line on the Nourish card', () => {
-  it('uses the approved wording, with both numbers and no verdict', () => {
+  it('gives both numbers and no verdict', () => {
     expect(carbLimitLine(UNDER_20, score(macros(14)))?.text).toBe(
-      'About 14 g carbs a serving. Your limit is under 20 g.'
+      'About 14 g total carbs a serving. Your limit is under 20 g.'
     );
     expect(carbLimitLine(AT_MOST_20, score(macros(31)))?.text).toBe(
-      'About 31 g carbs a serving. Your limit is at most 20 g.'
+      'About 31 g total carbs a serving. Your limit is at most 20 g.'
     );
     expect(NO_CARB_COMPARISON).toBe(
       "We don't have a good enough carb estimate to compare with your limit."
@@ -50,7 +50,7 @@ describe('carb limit line on the Nourish card', () => {
   it('compares the whole grams it shows', () => {
     expect(carbLimitLine(UNDER_20, score(macros(19.6)))).toEqual({
       fit: 'over',
-      text: 'About 20 g carbs a serving. Your limit is under 20 g.'
+      text: 'About 20 g total carbs a serving. Your limit is under 20 g.'
     });
   });
 

@@ -18,7 +18,8 @@ export const KITCHEN_PROFILE_SCOPES: Record<KitchenProfileField, string> = {
 };
 
 /** Added to the dietary goal's scope while the Nourish carb line is on. */
-export const CARB_LINE_SCOPE = 'Nourish also shows your limit on recipes, compared on this device.';
+export const CARB_LINE_SCOPE =
+  "Nourish also compares a recipe's estimated carbs with your limit, on this device.";
 
 function formatDay(day: string): string {
   const [y, m, d] = day.split('-').map(Number);
