@@ -3,8 +3,8 @@ name: Run checks
 on:
   push:
     branches: ['main']
+  # No branch filter, so PRs stacked on another branch are checked too.
   pull_request:
-    branches: ['main']
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
