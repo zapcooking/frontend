@@ -1,9 +1,10 @@
-import { outboxRelaySet } from '$lib/outboxPublish';
-import { NDKEvent } from '@nostr-dev-kit/ndk';
+import type { NDKEvent } from '@nostr-dev-kit/ndk';
 import { get } from 'svelte/store';
 import { ndk, ensureNdkConnected } from '$lib/nostr';
-import { fetchMuteListStrict, type MuteListFetch } from '$lib/muteToggle';
-import { encrypt, decrypt, detectEncryptionMethod } from '$lib/encryptionService';
+import { MUTE_LIST, fetchMuteListStrict, muteCryptoFor, type MuteListFetch } from '$lib/muteToggle';
+import { editOwnList } from '$lib/ownListEdit';
+import { applyEditorChanges } from '$lib/muteListEdit';
+import { decrypt, detectEncryptionMethod } from '$lib/encryptionService';
 
 // Mute-list types and the pure checks that read them live in `muteFilter.ts`
 // so they stay importable outside the browser (see that file). Re-exported
@@ -32,11 +33,6 @@ export async function fetchMuteListWithStatus(pubkey: string): Promise<MuteListF
     console.error('Failed to fetch mute list:', error);
     return { status: 'unavailable' };
   }
-}
-
-export async function fetchMuteList(pubkey: string): Promise<NDKEvent | null> {
-  const result = await fetchMuteListWithStatus(pubkey);
-  return result.status === 'found' ? result.event : null;
 }
 
 /**
@@ -164,63 +160,28 @@ export async function parseMuteListEvent(event: NDKEvent): Promise<MuteList> {
 }
 
 /**
- * Publish an updated mute list (kind:10000).
- * Public items go into plaintext tags; private items are encrypted into .content
- * using NIP-44 (preferred) or NIP-04 (fallback) — self-encrypted to the author's pubkey.
+ * Save what the member changed in the editor since it loaded (`before` →
+ * `after`), on top of the list as it is on their relays now. Returns the
+ * list that is there afterwards. Throws, with a message for the member and
+ * nothing published, when that list or its private part can't be read.
  */
-export async function publishMuteList(muteList: MuteList, authorPubkey: string): Promise<void> {
-  const ndkInstance = get(ndk);
-  if (!ndkInstance) throw new Error('NDK not ready');
-
-  const publicItems = {
-    pubkeys: muteList.pubkeys.filter((i) => !i.private),
-    words: muteList.words.filter((i) => !i.private),
-    tags: muteList.tags.filter((i) => !i.private),
-    threads: muteList.threads.filter((i) => !i.private)
-  };
-  const privateItems = {
-    pubkeys: muteList.pubkeys.filter((i) => i.private),
-    words: muteList.words.filter((i) => i.private),
-    tags: muteList.tags.filter((i) => i.private),
-    threads: muteList.threads.filter((i) => i.private)
-  };
-
-  const tags: string[][] = [];
-  for (const item of publicItems.pubkeys)
-    tags.push(item.reason ? ['p', item.value, item.reason] : ['p', item.value]);
-  for (const item of publicItems.words)
-    tags.push(item.reason ? ['word', item.value, item.reason] : ['word', item.value]);
-  for (const item of publicItems.tags)
-    tags.push(item.reason ? ['t', item.value, item.reason] : ['t', item.value]);
-  for (const item of publicItems.threads)
-    tags.push(item.reason ? ['e', item.value, item.reason] : ['e', item.value]);
-
-  let content = '';
-  const hasPrivate =
-    privateItems.pubkeys.length > 0 ||
-    privateItems.words.length > 0 ||
-    privateItems.tags.length > 0 ||
-    privateItems.threads.length > 0;
-
-  if (hasPrivate) {
-    // NIP-51: encrypt as array of tag arrays, not an object
-    const privateTags: string[][] = [];
-    for (const item of privateItems.pubkeys)
-      privateTags.push(item.reason ? ['p', item.value, item.reason] : ['p', item.value]);
-    for (const item of privateItems.words)
-      privateTags.push(item.reason ? ['word', item.value, item.reason] : ['word', item.value]);
-    for (const item of privateItems.tags)
-      privateTags.push(item.reason ? ['t', item.value, item.reason] : ['t', item.value]);
-    for (const item of privateItems.threads)
-      privateTags.push(item.reason ? ['e', item.value, item.reason] : ['e', item.value]);
-    const plaintext = JSON.stringify(privateTags);
-    const { ciphertext } = await encrypt(authorPubkey, plaintext);
-    content = ciphertext;
-  }
-
-  const event = new NDKEvent(ndkInstance);
-  event.kind = 10000;
-  event.tags = tags;
-  event.content = content;
-  await event.publish(await outboxRelaySet(event, 'list'));
+export async function saveMuteChanges(
+  before: MuteList,
+  after: MuteList,
+  authorPubkey: string
+): Promise<MuteList> {
+  const { list } = await editOwnList(get(ndk), authorPubkey, MUTE_LIST, (base) =>
+    applyEditorChanges(
+      base && { tags: base.tags, content: base.content ?? '' },
+      before,
+      after,
+      muteCryptoFor(authorPubkey)
+    )
+  );
+  if (!list) return { pubkeys: [], words: [], tags: [], threads: [] };
+  return parseMuteListEvent({
+    tags: list.tags,
+    content: list.content ?? '',
+    pubkey: authorPubkey
+  } as NDKEvent);
 }

@@ -20,6 +20,8 @@
  * NIP-51 array format.
  */
 
+import type { MuteList } from './muteFilter';
+
 export interface MuteListContent {
 	tags: string[][];
 	content: string;
@@ -28,6 +30,14 @@ export interface MuteListContent {
 export interface MuteListCrypto {
 	decrypt(ciphertext: string): Promise<string>;
 	encrypt(plaintext: string): Promise<string>;
+}
+
+/** The private mutes are there and can't be read on this device. */
+export class PrivateMutesUnreadable extends Error {
+	constructor() {
+		super("Your private mutes can't be read on this device, so nothing was changed.");
+		this.name = 'PrivateMutesUnreadable';
+	}
 }
 
 const isTagFor = (type: string, value: string) => (tag: unknown) =>
@@ -192,4 +202,120 @@ export function removeEventMute(
 	crypto: MuteListCrypto
 ): Promise<MuteListContent | null> {
 	return removeEntry(existing, 'e', id, crypto);
+}
+
+type EditorType = 'p' | 'word' | 't' | 'e';
+const LEGACY_KEYS = { p: 'pubkeys', word: 'words', t: 'tags', e: 'threads' } as const;
+
+/** One mute as the editor in Settings shows it. */
+interface EditorEntry {
+	type: EditorType;
+	value: string;
+	reason?: string;
+	private: boolean;
+}
+
+const editorEntries = (list: MuteList): EditorEntry[] =>
+	(Object.keys(LEGACY_KEYS) as EditorType[]).flatMap((type) =>
+		list[LEGACY_KEYS[type]].map((i) => ({
+			type,
+			value: i.value,
+			reason: i.reason,
+			private: !!i.private
+		}))
+	);
+
+const entryKey = (e: EditorEntry, isPrivate = e.private) =>
+	JSON.stringify([e.type, e.value, isPrivate]);
+
+/**
+ * Apply what the member changed in the editor (`before` → `after`: entries
+ * added, removed, or moved between public and private) to `existing`, the
+ * list as it was just read. Everything else in it stays as it is: entries
+ * another device added since, tags the editor doesn't show, and the private
+ * content byte for byte when no private entry changes.
+ *
+ * Returns null when nothing changes. Throws PrivateMutesUnreadable when the
+ * change touches private mutes that can't be read here.
+ */
+export async function applyEditorChanges(
+	existing: MuteListContent | null,
+	before: MuteList,
+	after: MuteList,
+	crypto: MuteListCrypto
+): Promise<MuteListContent | null> {
+	const had = editorEntries(before);
+	const has = editorEntries(after);
+	const hadKeys = new Set(had.map((e) => entryKey(e)));
+	const hasKeys = new Set(has.map((e) => entryKey(e)));
+	const added = has.filter((e) => !hadKeys.has(entryKey(e)));
+	const removed = had.filter((e) => !hasKeys.has(entryKey(e)));
+	// Taken off the list altogether, so also from the part another device
+	// may have moved it to.
+	const gone = removed.filter((e) => !hasKeys.has(entryKey(e, !e.private)));
+
+	const tags = existing?.tags ?? [];
+	const content = existing?.content ?? '';
+	const matches = (list: EditorEntry[], tag: unknown) =>
+		list.some((e) => isTagFor(e.type, e.value)(tag));
+	const tagFor = (e: EditorEntry, from: unknown[]): string[] => {
+		// A moved entry keeps its whole tag.
+		const moved = from.find(isTagFor(e.type, e.value)) as string[] | undefined;
+		return moved ? [...moved] : e.reason ? [e.type, e.value, e.reason] : [e.type, e.value];
+	};
+
+	// ── Private part ──
+	const touchesPrivate = [...added, ...removed].some((e) => e.private);
+	let part: Awaited<ReturnType<typeof readPrivateContent>> = null;
+	if (touchesPrivate || gone.length) {
+		try {
+			part = await readPrivateContent(content, crypto);
+		} catch {
+			if (touchesPrivate) throw new PrivateMutesUnreadable();
+		}
+	}
+	const privateRemoved = [...removed.filter((e) => e.private), ...gone];
+	const privateAdded = added.filter((e) => e.private);
+	let nextContent = content;
+	let privateTags: unknown[] = [];
+	if (!part || part.format === 'tags') {
+		const entries = part?.entries ?? [];
+		privateTags = entries;
+		const kept = entries.filter((t) => !matches(privateRemoved, t));
+		const news = privateAdded
+			.filter((e) => !kept.some(isTagFor(e.type, e.value)))
+			.map((e) => tagFor(e, tags));
+		if (kept.length !== entries.length || news.length) {
+			nextContent = await crypto.encrypt(JSON.stringify([...kept, ...news]));
+		}
+	} else {
+		const data = { ...part.data } as Record<string, unknown>;
+		let changed = false;
+		for (const type of Object.keys(LEGACY_KEYS) as EditorType[]) {
+			const key = LEGACY_KEYS[type];
+			const items = (Array.isArray(data[key]) ? data[key] : []) as { value?: string }[];
+			const has = (list: EditorEntry[], v?: string) =>
+				list.some((e) => e.type === type && e.value === v);
+			const kept = items.filter((i) => !has(privateRemoved, i?.value));
+			const news = privateAdded
+				.filter((e) => e.type === type && !kept.some((i) => i?.value === e.value))
+				.map((e) => ({ value: e.value, ...(e.reason ? { reason: e.reason } : {}), private: true }));
+			if (kept.length === items.length && !news.length) continue;
+			changed = true;
+			data[key] = [...kept, ...news];
+		}
+		if (changed) nextContent = await crypto.encrypt(JSON.stringify(data));
+	}
+
+	// ── Public part ──
+	const publicRemoved = [...removed.filter((e) => !e.private), ...gone];
+	const nextTags = tags.filter((t) => !matches(publicRemoved, t)).map((t) => [...t]);
+	const kept = nextTags.length;
+	for (const e of added) {
+		if (e.private || nextTags.some(isTagFor(e.type, e.value))) continue;
+		nextTags.push(tagFor(e, privateTags));
+	}
+
+	if (nextContent === content && nextTags.length === kept && kept === tags.length) return null;
+	return { tags: nextTags, content: nextContent };
 }

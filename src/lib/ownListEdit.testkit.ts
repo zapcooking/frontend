@@ -54,10 +54,7 @@ const relayModule = {
   Relay: {
     connect: async (url: string) => ({
       close() {},
-      subscribe(
-        filters: Filter[],
-        on: { onevent(e: Signed): void; oneose(): void }
-      ) {
+      subscribe(filters: Filter[], on: { onevent(e: Signed): void; oneose(): void }) {
         const relay = net.relays[url] ?? { silent: true };
         net.asked.push({ url, filter: filters[0] });
         net.duringRead?.();
