@@ -25,6 +25,7 @@ import {
   FAILURE_MODES,
   FEATURE_CASES,
   MARK,
+  cutInHalf,
   makeEvent,
   memberEnv,
   providerFetch,
@@ -116,6 +117,21 @@ for (const c of FEATURE_CASES) describe(c.id, () => {
     expectNoMarkersLogged();
     // The privacy-safe operational line is there.
     expect(logs.some((l) => l.startsWith(`[ai] `) && l.includes(`feature=${c.feature}`) && l.includes('outcome=ok'))).toBe(true);
+  });
+
+  // What each route does today with a cut-off reply. A change here is a
+  // change to what people see (or pay for), so it should be deliberate.
+  it(`cut off half way: ${c.whenCutOff}, marked in the log, one provider call`, async () => {
+    const { res, text } = await run(c, 'cut-off');
+    const data = JSON.parse(text);
+    expect(c.isSuccess(res.status, data)).toBe(c.whenCutOff !== 'refused');
+    if (c.whenCutOff === 'none-found') expect(data.ingredients).toEqual([]);
+    if (c.whenCutOff === 'shown') {
+      expect(data.output ?? data.introduction).toBe(cutInHalf(c.goodOutput));
+    }
+    expect(providerCalls()).toBe(1);
+    expect(logs.filter((l) => l.startsWith('[ai] ') && l.includes('cut_off=length')).length).toBeGreaterThan(0);
+    expectNoMarkersLogged();
   });
 
   if (!c.structured) {

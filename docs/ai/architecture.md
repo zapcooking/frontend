@@ -53,6 +53,22 @@ resolves configuration, makes at most one provider request, and reports how it w
 `invalid_output`. Each route maps categories onto the exact responses it returned
 before Phase 1 (see call-site table).
 
+### Replies that were cut off
+
+When the provider stops before a reply is finished, `result.meta.cutOff` is `length` (it
+reached `maxOutputTokens`) or `filter` (its content filter dropped part of the reply), and the
+`[ai]` line ends with `cut_off=…`. The call is still `ok: true` when some text arrived. The
+client only reports it. **No route acts on it yet**, so today:
+
+| Feature | With a reply cut off part way |
+|---|---|
+| `cheffy-chat`, `photo-ask`, `cookbook-intro` | The partial text is shown as a finished answer. A free Cheffy message is counted. |
+| `note-review` | The partial draft is shown, and a paid credit is spent. |
+| `pantry-scan` | The list never closes, so it answers "ok" with no ingredients. |
+| `meal-plan`, `recipe-extract`, `nourish-score`, `nourish-scan` | The JSON doesn't parse, so the route answers with its usual error. |
+
+`aiRoutes.privacy.test.ts` checks each row (`whenCutOff` in `eval/featureCases.ts`).
+
 ## Call sites (verified on this branch)
 
 All nine model call sites, plus the four routes that reach a model through a shared
