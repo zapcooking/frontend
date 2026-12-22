@@ -26,6 +26,11 @@ async function pick(reason: string) {
 beforeEach(async () => {
   vi.mocked(submitReadsReport).mockReset().mockResolvedValue({ ok: true });
   vi.stubGlobal('matchMedia', () => ({ matches: true }));
+  // jsdom's frame times run behind performance.now() by however long it took to start, so
+  // on a busy machine a dialog would take over a second to close.
+  vi.stubGlobal('requestAnimationFrame', (run: (now: number) => void) =>
+    setTimeout(() => run(performance.now()), 0)
+  );
   dialog = new ReportArticleModal({ target: document.body, props: { open: true, ...article } });
   await vi.waitFor(() => expect(radios().length).toBeGreaterThan(0));
 });

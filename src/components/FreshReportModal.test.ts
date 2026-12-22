@@ -69,6 +69,11 @@ beforeEach(() => {
   vi.mocked(submitReadsReport).mockReset().mockResolvedValue({ ok: true });
   // jsdom has no Web Animations, which the dialog's transitions use.
   vi.stubGlobal('matchMedia', () => ({ matches: true }));
+  // jsdom's frame times run behind performance.now() by however long it took to start, so
+  // on a busy machine a dialog would take over a second to close.
+  vi.stubGlobal('requestAnimationFrame', (run: (now: number) => void) =>
+    setTimeout(() => run(performance.now()), 0)
+  );
   dialog = new FreshReportModal({ target: document.body });
 });
 afterEach(() => {
