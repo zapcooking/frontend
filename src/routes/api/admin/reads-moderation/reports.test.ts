@@ -6,7 +6,7 @@ const auth = vi.hoisted(() => ({ ok: true, pubkey: 'c'.repeat(64) }));
 vi.mock('$lib/nip98.server', () => ({ verifyNip98: vi.fn(async () => auth) }));
 
 import { recordReadsReview } from '$lib/reads/moderation.server';
-import type { ReportQueue } from '$lib/reads/reportQueue';
+import type { ReportedItem, ReportQueue } from '$lib/reads/reportQueue';
 import { GET, POST } from './+server';
 
 const URL_ = 'http://localhost/api/admin/reads-moderation';
@@ -24,16 +24,18 @@ beforeEach(() => {
 
 it('handles and reopens a report as the admin who signed', async () => {
   const about = { kind: 'report', eventId: '1'.repeat(64), pubkey: 'a'.repeat(64) } as const;
-  await recordReadsReview(null, { ...about, reason: 'illegal' }, '');
+  await recordReadsReview(null, { ...about, reason: 'illegal', details: 'please look' }, '');
   const [item] = (await load()).queue!.open;
 
   auth.ok = false;
-  expect((await act({ action: 'handle-report', id: item.id, upTo: item.last })).status).toBe(403);
+  expect(
+    (await act({ action: 'handle-report', id: item.id, upTo: item.last, seen: 1 })).status
+  ).toBe(403);
   expect((await act({ action: 'reopen-report', id: item.id })).status).toBe(403);
   auth.ok = true;
 
   const by = 'f'.repeat(64);
-  const res = await act({ action: 'handle-report', id: item.id, upTo: item.last, by });
+  const res = await act({ action: 'handle-report', id: item.id, upTo: item.last, seen: 1, by });
   expect((await res.json()).handled.by).toBe(auth.pubkey);
   expect((await load()).queue).toMatchObject({
     open: [],
@@ -42,8 +44,31 @@ it('handles and reopens a report as the admin who signed', async () => {
 
   expect((await act({ action: 'reopen-report', id: item.id })).status).toBe(200);
   expect((await load()).queue).toMatchObject({ open: [{ id: item.id }], handled: [] });
-  expect((await act({ action: 'handle-report', id: 'x', upTo: item.last })).status).toBe(400);
+  expect((await act({ action: 'handle-report', id: 'x', upTo: item.last, seen: 1 })).status).toBe(
+    400
+  );
   expect((await act({ action: 'reopen-report', id: 'x' })).status).toBe(400);
+
+  const notes = { action: 'report-notes', id: item.id, upTo: item.last, skip: 0 };
+  expect(await (await act(notes)).json()).toEqual({
+    notes: [{ at: item.last, reason: 'illegal', text: 'please look' }],
+    moreNotes: 0
+  });
+  auth.ok = false;
+  expect((await act(notes)).status).toBe(403);
+});
+
+it('keeps a report open when there are more than the admin was shown', async () => {
+  const about = { kind: 'report', eventId: '2'.repeat(64), pubkey: 'a'.repeat(64) } as const;
+  for (let i = 0; i < 2; i++) await recordReadsReview(null, { ...about, reason: 'illegal' }, '');
+  const mine = (items: ReportedItem[]) => items.filter((i) => i.eventId === about.eventId);
+  const [item] = mine((await load()).queue!.open);
+  const handle = (seen: number) =>
+    act({ action: 'handle-report', id: item.id, upTo: item.last, seen });
+  await handle(1);
+  expect(mine((await load()).queue!.open)).toHaveLength(1);
+  await handle(2);
+  expect(mine((await load()).queue!.open)).toHaveLength(0);
 });
 
 it("says so when the reports can't be read, and still gives the lists", async () => {

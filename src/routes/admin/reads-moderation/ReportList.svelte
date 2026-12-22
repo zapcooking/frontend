@@ -15,6 +15,7 @@
     handle: ReportedItem;
     reopen: ReportedItem;
     block: ReportedItem;
+    notes: ReportedItem;
   }>();
 
   const REASONS: Record<string, string> = {
@@ -71,7 +72,11 @@
             {#each item.notes as note}
               <p class="note">{when(note.at)}, {label(note.reason)}: {note.text}</p>
             {/each}
-            {#if item.moreNotes > 0}<p class="muted">{item.moreNotes} not shown.</p>{/if}
+            {#if item.moreNotes > 0}
+              <button on:click={() => dispatch('notes', item)} disabled={busy}>
+                Show older notes ({item.moreNotes})
+              </button>
+            {/if}
           </details>
         {/if}
         {#if item.handled}

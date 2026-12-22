@@ -4,6 +4,7 @@ import { recordReadsReview, type ReadsModerationKV } from './moderation.server';
 import {
   countOpenReports,
   handleReport,
+  moreReportNotes,
   readReportQueue,
   reopenReport
 } from './reportQueue.server';
@@ -99,6 +100,29 @@ describe('counting', () => {
     expect(item.moreNotes).toBe(2);
   });
 
+  it('can show every note, however many came after it', async () => {
+    await report('child_safety', { details: 'the real note' });
+    for (let i = 0; i < 250; i++) {
+      pass();
+      await report('illegal', { details: `junk ${i}` });
+    }
+    const [{ id, last, notes, moreNotes }] = (await readReportQueue(kv)).open;
+    expect([notes.length, moreNotes]).toEqual([3, 248]);
+    pass();
+    await report('illegal', { details: 'newer than the page' });
+
+    const next = await moreReportNotes(kv, { id, upTo: last, skip: 3 });
+    expect([next!.notes.length, next!.moreNotes]).toEqual([200, 48]);
+    expect(next!.notes[0].text).toBe('junk 246');
+    const end = await moreReportNotes(kv, { id, upTo: last, skip: 203 });
+    expect([end!.notes.length, end!.moreNotes]).toEqual([48, 0]);
+    expect(end!.notes[47]).toMatchObject({ reason: 'child_safety', text: 'the real note' });
+
+    for (const skip of [undefined, -1, '3']) {
+      expect(await moreReportNotes(kv, { id, upTo: last, skip })).toBeNull();
+    }
+  });
+
   it("doesn't take a keyword hit for a report", async () => {
     const hit = { kind: 'keyword', eventId: POST, pubkey: AUTHOR, matchedTerm: 'x' } as const;
     expect((await recordReadsReview(kv, hit, 'x')).duplicate).toBeUndefined();
@@ -128,7 +152,7 @@ describe('urgent reports', () => {
     await report('child_safety');
     const { open } = await readReportQueue(kv);
     expect(open.map((i) => i.urgent)).toEqual([true, false]);
-    await handleReport(kv, { id: open[1].id, upTo: new Date().toISOString(), by: ADMIN });
+    await handleReport(kv, { id: open[1].id, upTo: new Date().toISOString(), seen: 1, by: ADMIN });
     expect((await readReportQueue(kv)).open.map((i) => i.id)).toEqual([open[0].id]);
   });
 
@@ -157,7 +181,7 @@ describe('handling', () => {
     await report('spam');
     pass(60);
     const { id, last } = await only();
-    expect(await handleReport(kv, { id, upTo: last, by: ADMIN })).toEqual({
+    expect(await handleReport(kv, { id, upTo: last, seen: 1, by: ADMIN })).toEqual({
       by: ADMIN,
       at: '2027-01-05T12:01:00.000Z'
     });
@@ -175,15 +199,34 @@ describe('handling', () => {
     pass();
     await report('illegal');
     pass();
-    await handleReport(kv, { id, upTo: last, by: ADMIN });
+    await handleReport(kv, { id, upTo: last, seen: 1, by: ADMIN });
     expect(await only()).toMatchObject({ open: true, count: 2, handled: { by: ADMIN } });
     expect(await countOpenReports(kv)).toEqual({ open: 1, urgent: 1, incomplete: false });
+  });
+
+  it('a report the listing was slow to show keeps it open', async () => {
+    await report('child_safety');
+    const [[key, row]] = [...kv.rows];
+    kv.rows.delete(key);
+    pass(20);
+    await report('illegal');
+    const { id, last, count } = await only();
+    pass();
+    await handleReport(kv, { id, upTo: last, seen: count, by: ADMIN });
+    expect((await only()).open).toBe(false);
+
+    kv.rows.set(key, row);
+    const item = await only();
+    expect(item).toMatchObject({ open: true, reasons: { child_safety: 1, illegal: 1 } });
+    expect(await countOpenReports(kv)).toEqual({ open: 1, urgent: 1, incomplete: false });
+    await handleReport(kv, { id, upTo: item.last, seen: item.count, by: ADMIN });
+    expect((await only()).open).toBe(false);
   });
 
   it('can be undone', async () => {
     await report('spam');
     const { id, last } = await only();
-    await handleReport(kv, { id, upTo: last, by: ADMIN });
+    await handleReport(kv, { id, upTo: last, seen: 1, by: ADMIN });
     expect(await reopenReport(kv, id)).toBe(true);
     const item = await only();
     expect(item.open).toBe(true);
@@ -194,7 +237,7 @@ describe('handling', () => {
     await report('spam');
     await report('illegal');
     for (const { id, last } of (await readReportQueue(kv)).open) {
-      await handleReport(kv, { id, upTo: last, by: ADMIN });
+      await handleReport(kv, { id, upTo: last, seen: 1, by: ADMIN });
     }
     const kept = [...kv.rows].filter(([key]) => key.startsWith('reads_mod:handled:'));
     expect(Object.fromEntries(kept.map(([key, { ttl }]) => [key.split(':')[2], ttl]))).toEqual({
@@ -215,7 +258,10 @@ describe('handling', () => {
       [id, '2027-01-05'],
       [id, undefined]
     ]) {
-      expect(await handleReport(kv, { id: badId, upTo, by: ADMIN })).toBeNull();
+      expect(await handleReport(kv, { id: badId, upTo, seen: 1, by: ADMIN })).toBeNull();
+    }
+    for (const seen of [undefined, 0, -1, 1.5, '1', NaN]) {
+      expect(await handleReport(kv, { id, upTo: last, seen, by: ADMIN })).toBeNull();
     }
     expect(await reopenReport(kv, '../x')).toBe(false);
     expect((await only()).open).toBe(true);
@@ -249,6 +295,8 @@ describe('reports from before this', () => {
       [true, 1],
       [false, 399]
     ]);
+    // The daily count has room for more.
+    expect(await countOpenReports(kv)).toEqual({ open: 2, urgent: 1, incomplete: false });
   });
 });
 

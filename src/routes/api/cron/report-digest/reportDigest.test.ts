@@ -106,7 +106,7 @@ it("is a failure when the message can't go out or the reports can't be read", as
   expect((await call()).status).toBe(503);
 });
 
-it("says 'at least' when some couldn't be read, even with none found open", () => {
-  expect(openReportsMessage({ open: 0, urgent: 0, incomplete: true })).toContain('at least 0');
-  expect(openReportsMessage({ open: 0, urgent: 0, incomplete: false })).toBeNull();
+it("says 'at least' when some couldn't be read, and nothing when none is open", () => {
+  expect(openReportsMessage({ open: 2, urgent: 0, incomplete: true })).toContain('at least 2');
+  expect(openReportsMessage({ open: 0, urgent: 0, incomplete: true })).toBeNull();
 });

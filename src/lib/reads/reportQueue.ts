@@ -1,4 +1,10 @@
 /** What /admin/reads-moderation shows, as its API sends it. */
+export interface ReportNote {
+  at: string;
+  reason: string;
+  text: string;
+}
+
 export interface ReportedItem {
   id: string;
   urgent: boolean;
@@ -11,8 +17,8 @@ export interface ReportedItem {
   reasons: Record<string, number>;
   first: string;
   last: string;
-  notes: { at: string; reason: string; text: string }[];
-  /** Notes that aren't in `notes`. */
+  notes: ReportNote[];
+  /** Older notes that aren't in `notes`. The page asks for them on a click. */
   moreNotes: number;
   open: boolean;
   /** Still here when a later report opened it again. */

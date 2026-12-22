@@ -20,7 +20,10 @@ const URGENT_LABELS: Record<UrgentReason, string> = {
 export const urgentReportMessage = (reason: UrgentReason) =>
   `🚨 New report: ${URGENT_LABELS[reason]}.\nReview: ${REVIEW_URL}`;
 
-/** null when nothing is open. */
+/**
+ * null when nothing is open. Rows too many to read are from before reports had summaries,
+ * and the review page says when there are any, so they don't cause a message on their own.
+ */
 export function openReportsMessage({
   open,
   urgent,
@@ -30,7 +33,7 @@ export function openReportsMessage({
   urgent: number;
   incomplete: boolean;
 }): string | null {
-  if (open === 0 && !incomplete) return null;
+  if (open === 0) return null;
   const lines = [
     `🚩 Waiting for review: ${incomplete ? 'at least ' : ''}${open}.`,
     ...(urgent ? [`🚨 Child safety or illegal content: ${urgent}.`] : []),

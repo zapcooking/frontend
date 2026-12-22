@@ -20,21 +20,25 @@ import {
   type ReadsReviewLog,
   type ReadsReviewSummary
 } from './moderation.server';
-import type { KeywordHit, ReportedItem, ReportQueue } from './reportQueue';
+import type { KeywordHit, ReportedItem, ReportNote, ReportQueue } from './reportQueue';
 
 const HANDLED_PREFIX = 'reads_mod:handled:';
 const ID = /^(urgent|other):[0-9a-f]{64}$/;
 
 /** A request can make 1,000 KV calls, so each part of the page has its share. */
 const MAX_UNLABELLED = 400;
+/** The daily count reads nothing else. */
+const MAX_UNLABELLED_TO_COUNT = 900;
 const MAX_NOTES = 300;
 const MAX_HITS = 100;
 const SHOWN_OPEN = 300;
 const SHOWN_HANDLED = 100;
 const NOTES_EACH = 3;
+const NOTES_A_CLICK = 200;
 
 type Store = NonNullable<ReadsModerationKV>;
-type Handled = { by: string; at: string; upTo: string };
+/** `seen` reports, the newest of them at `upTo`, were on the page when it was marked. */
+type Handled = { by: string; at: string; upTo: string; seen: number };
 interface Row {
   key: string;
   at: string;
@@ -67,7 +71,10 @@ async function readLog(store: Store, key: string): Promise<ReadsReviewLog | null
 }
 
 /** Every row, the newest first. Rows from before summaries, or too long for one, are read. */
-async function readRows(store: Store): Promise<{ rows: Row[]; incomplete: boolean }> {
+async function readRows(
+  store: Store,
+  limit: number
+): Promise<{ rows: Row[]; incomplete: boolean }> {
   const rows: Row[] = [];
   const unlabelled: { key: string; at: string }[] = [];
   for (const prefix of [URGENT_PREFIX, LOG_PREFIX]) {
@@ -80,14 +87,14 @@ async function readRows(store: Store): Promise<{ rows: Row[]; incomplete: boolea
     }
   }
   const read = await Promise.all(
-    unlabelled.slice(0, MAX_UNLABELLED).map(async ({ key, at }): Promise<Row | null> => {
+    unlabelled.slice(0, limit).map(async ({ key, at }): Promise<Row | null> => {
       const log = await readLog(store, key);
       return log && { key, at, summary: summarizeReview(log), log };
     })
   );
   rows.push(...read.filter((row): row is Row => row !== null));
   rows.sort((a, b) => (a.at < b.at ? 1 : -1));
-  return { rows, incomplete: unlabelled.length > MAX_UNLABELLED };
+  return { rows, incomplete: unlabelled.length > limit };
 }
 
 function idOf({ eventId, naddr, pubkey }: ReadsReviewSummary, urgent: boolean): string {
@@ -95,9 +102,9 @@ function idOf({ eventId, naddr, pubkey }: ReadsReviewSummary, urgent: boolean): 
   return `${urgent ? 'urgent' : 'other'}:${bytesToHex(sha256(utf8ToBytes(about)))}`;
 }
 
-async function readItems(store: Store) {
+async function readItems(store: Store, limit = MAX_UNLABELLED) {
   const [{ rows, incomplete }, marks] = await Promise.all([
-    readRows(store),
+    readRows(store, limit),
     keysOf(store, HANDLED_PREFIX)
   ]);
   const handled = new Map(
@@ -105,6 +112,7 @@ async function readItems(store: Store) {
   );
 
   const items = new Map<string, Item>();
+  const closed = new Map<string, number>();
   for (const row of rows) {
     const { kind, eventId, pubkey, naddr, note } = row.summary;
     if (kind !== 'report') continue;
@@ -127,7 +135,7 @@ async function readItems(store: Store) {
         last: row.at,
         notes: [],
         moreNotes: 0,
-        open: !mark || row.at > mark.upTo,
+        open: !mark,
         ...(mark && { handled: { by: mark.by, at: mark.at } }),
         withNotes: []
       };
@@ -137,8 +145,23 @@ async function readItems(store: Store) {
     item.reasons[reason] = (item.reasons[reason] ?? 0) + 1;
     item.first = row.at;
     if (note) item.withNotes.push(row);
+
+    const mark = handled.get(id);
+    if (mark) {
+      // Listings can lag, so a report from before `upTo` can turn up after it was marked.
+      if (row.at > mark.upTo) item.open = true;
+      else closed.set(id, (closed.get(id) ?? 0) + 1);
+      if ((closed.get(id) ?? 0) > mark.seen) item.open = true;
+    }
   }
   return { rows, items: [...items.values()], incomplete };
+}
+
+async function readNotes(store: Store, rows: Row[]): Promise<ReportNote[]> {
+  const logs = await Promise.all(rows.map((row) => row.log ?? readLog(store, row.key)));
+  return logs.flatMap((log) =>
+    log?.details ? [{ at: log.createdAt, reason: log.reason ?? 'other', text: log.details }] : []
+  );
 }
 
 const rank = (item: Item) => (item.reasons.child_safety ? 0 : item.urgent ? 1 : 2);
@@ -156,19 +179,15 @@ export async function readReportQueue(kv: ReadsModerationKV): Promise<ReportQueu
     .sort((a, b) => (a.handled!.at < b.handled!.at ? 1 : -1));
 
   let left = MAX_NOTES;
-  const withTheirNotes = (item: Item): Promise<ReportedItem> => {
+  const withTheirNotes = async (item: Item): Promise<ReportedItem> => {
     const { withNotes, ...shown } = item;
     const wanted = withNotes.slice(0, Math.min(NOTES_EACH, left));
     left -= wanted.length;
-    return Promise.all(wanted.map((row) => row.log ?? readLog(store, row.key))).then((logs) => ({
+    return {
       ...shown,
-      notes: logs.flatMap((log) =>
-        log?.details
-          ? [{ at: log.createdAt, reason: log.reason ?? 'other', text: log.details }]
-          : []
-      ),
+      notes: await readNotes(store, wanted),
       moreNotes: withNotes.length - wanted.length
-    }));
+    };
   };
 
   const hits = rows.filter((row) => row.summary.kind === 'keyword').slice(0, MAX_HITS);
@@ -199,9 +218,29 @@ export async function readReportQueue(kv: ReadsModerationKV): Promise<ReportQueu
   };
 }
 
+/**
+ * The next notes of one item, the newest first, after the `skip` the page has. Someone
+ * could send junk notes to push a real one down, so every one can be reached.
+ */
+export async function moreReportNotes(
+  kv: ReadsModerationKV,
+  { id, skip, upTo }: { id: unknown; skip: unknown; upTo: unknown }
+): Promise<Pick<ReportedItem, 'notes' | 'moreNotes'> | null> {
+  if (typeof id !== 'string' || typeof upTo !== 'string' || !isCount(skip)) return null;
+  const store = kv ?? devStore;
+  const item = (await readItems(store)).items.find((i) => i.id === id);
+  // Without the ones that arrived since, which would move the rest along.
+  const rest = (item?.withNotes ?? []).filter((row) => row.at <= upTo).slice(skip);
+  const wanted = rest.slice(0, NOTES_A_CLICK);
+  return { notes: await readNotes(store, wanted), moreNotes: rest.length - wanted.length };
+}
+
+const isCount = (value: unknown): value is number =>
+  typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
+
 /** What the daily message says. */
 export async function countOpenReports(kv: ReadsModerationKV) {
-  const { items, incomplete } = await readItems(kv ?? devStore);
+  const { items, incomplete } = await readItems(kv ?? devStore, MAX_UNLABELLED_TO_COUNT);
   const open = items.filter((item) => item.open);
   return {
     open: open.length,
@@ -211,19 +250,20 @@ export async function countOpenReports(kv: ReadsModerationKV) {
 }
 
 /**
- * Closes the reports up to `upTo`, the newest one the admin was shown. One that came in
- * after that keeps the item open.
+ * Closes the reports the admin was shown: `seen` of them, the newest at `upTo`. Any other
+ * one keeps the item open, whether it came in later or was only slow to be listed.
  */
 export async function handleReport(
   kv: ReadsModerationKV,
-  { id, upTo, by }: { id: unknown; upTo: unknown; by: string }
+  { id, upTo, seen, by }: { id: unknown; upTo: unknown; seen: unknown; by: string }
 ): Promise<ReportedItem['handled'] | null> {
   const at = new Date().toISOString();
   if (typeof id !== 'string' || !ID.test(id)) return null;
+  if (!isCount(seen) || seen === 0) return null;
   // The same form as the times it's compared with, and not in the future.
   if (typeof upTo !== 'string' || !Number.isFinite(Date.parse(upTo))) return null;
   if (new Date(upTo).toISOString() !== upTo || upTo > at) return null;
-  const mark: Handled = { by, at, upTo };
+  const mark: Handled = { by, at, upTo, seen };
   await (kv ?? devStore).put(HANDLED_PREFIX + id, '1', {
     metadata: mark,
     // Every report it closes will be gone by then. Urgent ones stay.

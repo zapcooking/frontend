@@ -129,7 +129,12 @@
 
   const handle = (item: ReportedItem) =>
     run(async () => {
-      const { handled } = await act({ action: 'handle-report', id: item.id, upTo: item.last });
+      const { handled } = await act({
+        action: 'handle-report',
+        id: item.id,
+        upTo: item.last,
+        seen: item.count
+      });
       if (!queue) return;
       queue = {
         ...queue,
@@ -152,6 +157,19 @@
         open: item.urgent ? [opened, ...queue.open] : [...queue.open, opened],
         openTotal: queue.openTotal + 1
       };
+    });
+
+  const showNotes = (item: ReportedItem) =>
+    run(async () => {
+      const { notes, moreNotes } = await act({
+        action: 'report-notes',
+        id: item.id,
+        upTo: item.last,
+        skip: item.notes.length
+      });
+      const add = (i: ReportedItem) =>
+        i.id === item.id ? { ...i, notes: [...i.notes, ...notes], moreNotes } : i;
+      if (queue) queue = { ...queue, open: queue.open.map(add), handled: queue.handled.map(add) };
     });
 
   const blockFromReport = (pubkey: string) =>
@@ -199,6 +217,7 @@
           total={queue.openTotal}
           {busy}
           on:handle={(e) => handle(e.detail)}
+          on:notes={(e) => showNotes(e.detail)}
           on:block={(e) => blockFromReport(e.detail.pubkey)}
         />
       {/if}
@@ -211,6 +230,7 @@
           total={queue.handledTotal}
           {busy}
           on:reopen={(e) => reopen(e.detail)}
+          on:notes={(e) => showNotes(e.detail)}
           on:block={(e) => blockFromReport(e.detail.pubkey)}
         />
       </section>

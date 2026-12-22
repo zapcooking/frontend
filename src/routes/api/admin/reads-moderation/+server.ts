@@ -7,7 +7,9 @@
  *   { action: 'block-pubkey', pubkey }
  *   { action: 'unblock-pubkey', pubkey }
  * or a report:
- *   { action: 'handle-report', id, upTo }  upTo: the newest report the admin was shown
+ *   { action: 'handle-report', id, upTo, seen }  the reports the admin was shown: the
+ *                                              newest one's time, and how many
+ *   { action: 'report-notes', id, upTo, skip }   older notes, after the first `skip`
  *   { action: 'reopen-report', id }
  *
  * NIP-98 auth, same as /api/admin/promos.
@@ -24,7 +26,12 @@ import {
 } from '$lib/reads/moderation.server';
 import { DEFAULT_READS_MODERATION, type ReadsModerationLists } from '$lib/reads/moderationConfig';
 import { isHex64, isNaddr } from '$lib/reads/moderation';
-import { handleReport, readReportQueue, reopenReport } from '$lib/reads/reportQueue.server';
+import {
+	handleReport,
+	moreReportNotes,
+	readReportQueue,
+	reopenReport
+} from '$lib/reads/reportQueue.server';
 
 function kvOf(platform: App.Platform | undefined): ReadsModerationKV {
 	return platform?.env?.GATED_CONTENT ?? null;
@@ -82,7 +89,7 @@ export const POST: RequestHandler = async ({ request, platform }) => {
 		return json({ error: 'forbidden' }, { status: 403 });
 	}
 
-	let body: { action?: string; lists?: unknown; pubkey?: string; id?: unknown; upTo?: unknown };
+	let body: { action?: string; lists?: unknown; pubkey?: string; id?: unknown; upTo?: unknown; seen?: unknown; skip?: unknown };
 	try {
 		body = JSON.parse(new TextDecoder().decode(bodyBytes)) as typeof body;
 	} catch {
@@ -121,10 +128,20 @@ export const POST: RequestHandler = async ({ request, platform }) => {
 		}
 
 		if (body.action === 'handle-report') {
-			const handled = await handleReport(kv, { id: body.id, upTo: body.upTo, by: auth.pubkey });
+			const handled = await handleReport(kv, {
+				id: body.id,
+				upTo: body.upTo,
+				seen: body.seen,
+				by: auth.pubkey
+			});
 			if (!handled) return json({ error: 'invalid_report' }, { status: 400 });
 			console.log(`[admin.reads-moderation] handled ${body.id} by=${auth.pubkey}`);
 			return json({ success: true, handled });
+		}
+
+		if (body.action === 'report-notes') {
+			const more = await moreReportNotes(kv, { id: body.id, skip: body.skip, upTo: body.upTo });
+			return more ? json(more) : json({ error: 'invalid_report' }, { status: 400 });
 		}
 
 		if (body.action === 'reopen-report') {
