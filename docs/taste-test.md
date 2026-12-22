@@ -45,12 +45,14 @@ none can be confirmed on relays, it says recipes couldn't be loaded rather than 
   grocery messages show, with Try again.
 
 **Not now** closes the offer for good in that browser (`zapcooking:taste-test-offer-closed`). An
-account whose membership couldn't be checked gets no offer.
+account whose membership couldn't be checked gets no offer. While the offer is on screen, the site's
+round "+" and "back to top" buttons are hidden so they don't cover it.
 
 ## Browser steps
 
 `scripts/qa/taste-test/demo.mjs` runs the spec's on-screen tests on a preview: phone width, keyboard
-only, saving that fails, and the switch off. Relays and AI replies are made up.
+only, saving that fails, and the switch off. Relays and AI replies are made up. `BROWSER=webkit` runs
+it in Safari's engine, which isn't the same as Safari on an iPhone.
 
 ## Before it's switched on
 
