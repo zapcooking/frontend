@@ -108,6 +108,25 @@ describe('arrangeFeed', () => {
     expect(visible.length + held).toBe(DOMINATED.length);
   });
 
+  it('never takes back a card on screen when newer recipes push it over the cap', () => {
+    const old = catalog('aaaab');
+    const before = arrangeFeed(old, authorOf).visible;
+    expect(before).toHaveLength(5);
+    const newer = catalog('aacd').map((r) => ({ ...r, id: `new-${r.id}` }));
+    const ranked = [...newer, ...old];
+    // Without it, two of a's older recipes would go.
+    expect(before.filter((r) => !arrangeFeed(ranked, authorOf).visible.includes(r))).toHaveLength(
+      2
+    );
+
+    const after = arrangeFeed(ranked, authorOf, { onScreen: new Set(before) });
+    expect(before.filter((r) => !after.visible.includes(r))).toEqual([]);
+    expect(new Set(after.visible).size).toBe(after.visible.length);
+    expect(after.visible.length + after.held).toBe(ranked.length);
+    // Recipes that weren't on screen are still held.
+    expect(arrangeFeed(catalog('aaaaaa'), authorOf, { onScreen: new Set() }).held).toBe(2);
+  });
+
   it('keeps the account in the feed: every recipe shows once the source is exhausted', () => {
     const { visible, held } = arrangeFeed(DOMINATED, authorOf, { sourceExhausted: true });
     expect(held).toBe(0);

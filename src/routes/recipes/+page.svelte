@@ -13,7 +13,7 @@
   import { isDiscoveryExcluded } from '$lib/discovery/exclusion';
   import { arrangeFeed } from '$lib/discovery/authorCap';
   import { RECIPE_FEED_CAP_WINDOW } from '$lib/discovery/config';
-  import { RecipePager, type PageResult } from '$lib/recipePages';
+  import { RecipePager, recipesToShow, type PageResult } from '$lib/recipePages';
 
   function isDisplayableRecipe(event: NDKEvent): boolean {
     // Accounts held out of discovery ($lib/discovery/config) never enter the
@@ -137,7 +137,10 @@
   // loadMoreRecipes(), which asks for 50 older ones at a time until every
   // relay says it has nothing older. RecipePager keeps each relay's place and
   // says how far back the list is complete. Older recipes that are already
-  // here wait in `fetched`, so nothing is put in above a card on screen.
+  // here wait in `fetched`, so nothing is put in above a card on screen. The
+  // exception is the first page: a quick relay can show old cards before the
+  // slower ones answer. Those stay, and what's missing between them comes in
+  // with the next pages.
   //
   // Cache layer is unchanged: only the first page is persisted via
   // feedCacheService. Subsequent pages re-fetch on every visit. This
@@ -156,19 +159,22 @@
   let pagerRelays = -1;
   /** Every recipe received that this feed shows, ready or not. */
   let fetched: NDKEvent[] = [];
+  /** `events` has no gaps from this second on. Older cards may have some between them. */
+  let completeFrom = -Infinity;
+  const completeEvents = () => events.filter((e) => (e.created_at || 0) >= completeFrom);
   // Pages in a row with nothing to show before one load-more call gives up
   // (the next scroll tries again from where it stopped).
   const MAX_HIDDEN_PAGES_PER_LOAD = 6;
   let intersectionObserver: IntersectionObserver | null = null;
 
-  /** Show the recipes the list has got to. */
+  /** Show the recipes the list has got to, and keep the cards already on screen. */
   function showReady() {
     if (batchFlushTimer) {
       clearTimeout(batchFlushTimer);
       batchFlushTimer = null;
     }
-    const from = pager?.readyFrom ?? -Infinity;
-    events = fetched.filter((e) => (e.created_at || 0) >= from);
+    completeFrom = pager?.readyFrom ?? -Infinity;
+    events = recipesToShow(fetched, events, completeFrom);
   }
 
   function stopPaging() {
@@ -210,13 +216,19 @@
   let heldCount = 0;
   let shownCount = 0;
   let sentinelInView = false;
+  // Cards shown since the last fresh load. The cap doesn't take them away again.
+  const cardsShown = new Set<NDKEvent>();
 
   $: sourceExhausted = exhausted || openingGaveUp;
   $: openingShort = shownCount < RECIPE_FEED_CAP_WINDOW;
 
   function makeArrange(release: boolean) {
     return (visible: NDKEvent[]) => {
-      const arranged = arrangeFeed(visible, (e) => e.pubkey, { sourceExhausted: release });
+      const arranged = arrangeFeed(visible, (e) => e.pubkey, {
+        sourceExhausted: release,
+        onScreen: cardsShown
+      });
+      for (const card of arranged.visible) cardsShown.add(card);
       heldCount = arranged.held;
       shownCount = arranged.visible.length;
       return arranged.visible;
@@ -269,6 +281,7 @@
               // Filter cached events for valid (non-hidden) recipes
               fetched = cached.filter(isDisplayableRecipe);
               events = fetched;
+              completeFrom = -Infinity;
               loaded = true;
               firstPageSettled = true;
               console.log(`⚡ Cache hit: ${events.length} recipes in ${(performance.now() - perfStart).toFixed(0)}ms`);
@@ -301,6 +314,7 @@
 
       // Reset state for network fetch
       events = [];
+      cardsShown.clear();
       loaded = false;
 
       const firstPage = new RecipePager($ndk, cacheFilter);
@@ -333,12 +347,13 @@
       settle(result);
       console.log(`📡 Network load complete: ${events.length} recipes in ${(performance.now() - perfStart).toFixed(0)}ms`);
 
-      // Keep what's on screen for the next visit. The next page starts from
-      // the oldest one, so none that came early can be in there.
-      if (events.length > 0) {
+      // Save the part without gaps for the next visit. That visit goes on from
+      // the oldest saved card, so an older one would make it skip recipes.
+      const complete = completeEvents();
+      if (complete.length > 0) {
         try {
-          await feedCacheService.setCachedFeed(events, { filter: cacheFilter });
-          console.log(`💾 Cached ${events.length} recipes`);
+          await feedCacheService.setCachedFeed(complete, { filter: cacheFilter });
+          console.log(`💾 Cached ${complete.length} recipes`);
         } catch (cacheError) {
           console.warn('Failed to cache feed:', cacheError);
         }
@@ -380,10 +395,11 @@
 
     try {
       if (!pager || pagerRelays !== startGeneration) {
-        // A saved first page, or other relays now: go on from the last card.
+        // A saved first page, or other relays now: go on from the last card
+        // before any gap.
         pager?.stop();
         fetched = events;
-        const from = Math.min(...events.map((e) => e.created_at || Infinity));
+        const from = Math.min(...completeEvents().map((e) => e.created_at || Infinity));
         pager = new RecipePager($ndk, cacheFilter, isFinite(from) ? from : undefined);
         pagerRelays = startGeneration;
       }

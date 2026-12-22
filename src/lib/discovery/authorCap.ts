@@ -88,11 +88,14 @@ export interface ArrangedFeed<T> {
  * Stable under load more: results arrive in ranking order (older pages last),
  * so new items can only extend the last block, never change one already
  * shown. What is on screen is always a prefix of what comes next.
+ *
+ * Recipes can also arrive above what's on screen, while the first page comes
+ * in. A card in `onScreen` is then never held: it follows the short block.
  */
 export function arrangeFeed<T>(
   ranked: readonly T[],
   authorOf: (item: T) => string,
-  options: OpeningOptions & { sourceExhausted?: boolean } = {}
+  options: OpeningOptions & { sourceExhausted?: boolean; onScreen?: ReadonlySet<T> } = {}
 ): ArrangedFeed<T> {
   const cap = positiveInt(options.cap, RECIPE_FEED_AUTHOR_CAP);
   const window = positiveInt(options.window, RECIPE_FEED_CAP_WINDOW);
@@ -107,7 +110,8 @@ export function arrangeFeed<T>(
     }
     // A short block: everything left is over the cap for it.
     if (options.sourceExhausted) return { visible: [...visible, ...rest], held: 0 };
-    return { visible, held: rest.length };
+    const kept = rest.filter((item) => options.onScreen?.has(item));
+    return { visible: [...visible, ...kept], held: rest.length - kept.length };
   }
   return { visible, held: 0 };
 }

@@ -47,6 +47,21 @@ interface RelayPlace {
 }
 
 /**
+ * What to put on screen: the recipes from `readyFrom` on, and every card that
+ * is there already. While the first page comes in, a relay with few recipes can
+ * put old ones on screen before slower relays have got that far. Those stay, and
+ * the recipes between them follow. So this list can have gaps before `readyFrom`.
+ */
+export function recipesToShow(
+  fetched: NDKEvent[],
+  onScreen: NDKEvent[],
+  readyFrom: number
+): NDKEvent[] {
+  const shown = new Set(onScreen);
+  return fetched.filter((e) => shown.has(e) || (e.created_at || 0) >= readyFrom);
+}
+
+/**
  * Walks back through the recipes of several relays, newest first.
  *
  * Relays hold different recipes, so 100 from one can reach back a month and 100
@@ -134,7 +149,8 @@ export class RecipePager {
   private updateReadyFrom() {
     const places = this.answering().flatMap((r) => (r.until === undefined ? [] : [r.until]));
     const newest = Math.max(...places);
-    // Never take back what's on screen, except while the first page comes in.
+    // While the first page comes in, a slower relay can still move this forward.
+    // After that it only goes back.
     this.readyFrom = this.started ? Math.min(this.readyFrom, newest) : newest;
   }
 

@@ -6,7 +6,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { readFileSync } from 'node:fs';
 import NDK, { NDKEvent, type NDKSubscription } from '@nostr-dev-kit/ndk';
 import { finalizeEvent, generateSecretKey } from 'nostr-tools';
-import { RecipePager, RECIPE_PAGE_TIMEOUT_MS, RELAY_REST_MS, type PageResult } from './recipePages';
+import {
+  RecipePager,
+  recipesToShow,
+  RECIPE_PAGE_TIMEOUT_MS,
+  RELAY_REST_MS,
+  type PageResult
+} from './recipePages';
 
 const secret = generateSecretKey();
 const NEWEST = 1_760_000_000;
@@ -164,6 +170,76 @@ describe('relays that hold different recipes', () => {
     await connect(different());
     const { got } = await scroll(new RecipePager(ndk, recipeFilter, recipes[99].created_at));
     expect([...new Set(got.map(dish))].sort((a, b) => a - b)).toEqual(allDishes.slice(99));
+  });
+});
+
+describe('one quick relay, and the others 4 seconds slow', () => {
+  /** The quick one has few recipes, so its first page reaches the oldest. */
+  const slow = () => ({
+    'ws://quick.test': { has: every(4) },
+    'ws://slow1.test': { has: recipes.filter((_, i) => i % 4 !== 0), delay: 4000 },
+    'ws://slow2.test': { has: every(2, 1), delay: 4000 }
+  });
+
+  /** Shows recipes as the page does: every 100 ms while the first page comes in. */
+  async function visit(pager = new RecipePager(ndk, recipeFilter), onScreen: NDKEvent[] = []) {
+    const fetched = [...onScreen];
+    const have = new Set(fetched.map((e) => e.id));
+    const shown: NDKEvent[][] = [];
+    const show = () =>
+      shown.push(recipesToShow(fetched, shown.at(-1) ?? onScreen, pager.readyFrom));
+    const load = async (limit: number) => {
+      const work = pager.next(limit, (e) => !have.has(e.id) && fetched.push(e));
+      const flush = setInterval(show, 100);
+      const { value } = await timed(work);
+      clearInterval(flush);
+      show();
+      return value;
+    };
+    let result = await load(100);
+    const firstPage = shown.at(-1)!;
+    const saved = firstPage.filter((e) => e.created_at! >= pager.readyFrom);
+    for (let page = 0; page < 60 && result === 'more'; page++) result = await load(50);
+    return { result, shown, firstPage, saved };
+  }
+  const inOrder = (events: NDKEvent[]) => events.map(dish).sort((a, b) => a - b);
+  const timers = () =>
+    vi.useFakeTimers({
+      toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date']
+    });
+
+  it('keeps every card once it is shown, and skips no recipe', async () => {
+    await connect(slow());
+    timers();
+    const { result, shown, firstPage, saved } = await visit();
+    // The case is real: old cards came early, and the first page has gaps.
+    expect(shown.some((s) => inOrder(s).join() === every(4).map(dish).join())).toBe(true);
+    expect(firstPage.length).toBeGreaterThan(saved.length + 20);
+    for (let i = 1; i < shown.length; i++) {
+      const now = new Set(shown[i]);
+      expect(shown[i - 1].filter((e) => !now.has(e))).toEqual([]);
+    }
+    expect(result).toBe('end');
+    expect(inOrder(shown.at(-1)!)).toEqual(allDishes);
+  });
+
+  it('still holds back recipes that others may have newer ones than', () => {
+    const [a, b, c] = recipes.map((e) => new NDKEvent(undefined, e));
+    expect(recipesToShow([a, b, c], [], b.created_at!)).toEqual([a, b]);
+    expect(recipesToShow([a, b, c], [c], a.created_at!)).toEqual([a, c]);
+  });
+
+  it('skips none on the next visit, which goes on from what was saved', async () => {
+    await connect(slow());
+    timers();
+    const { saved } = await visit();
+    const last = Math.max(...saved.map(dish));
+    expect(inOrder(saved)).toEqual(allDishes.slice(0, last + 1));
+
+    const from = Math.min(...saved.map((e) => e.created_at!));
+    const second = await visit(new RecipePager(ndk, recipeFilter, from), saved);
+    expect(second.result).toBe('end');
+    expect(inOrder(second.shown.at(-1)!)).toEqual(allDishes);
   });
 });
 
@@ -348,7 +424,14 @@ describe('/recipes', () => {
     expect(page).toMatch(/if \(result === 'end'\) \{\s*exhausted = true;/);
   });
 
-  it('saves only recipes it has got to, so the next visit skips none', () => {
-    expect(page).toContain('setCachedFeed(events,');
+  it('keeps the cards on screen', () => {
+    expect(page.match(/events = recipesToShow\(fetched, events, completeFrom\)/g)).toHaveLength(1);
+    expect(page).toContain('onScreen: cardsShown');
+  });
+
+  it('saves only the part without gaps, so the next visit skips none', () => {
+    expect(page).toContain('const complete = completeEvents();');
+    expect(page).toContain('setCachedFeed(complete,');
+    expect(page).toContain('Math.min(...completeEvents().map(');
   });
 });
