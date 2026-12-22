@@ -20,6 +20,8 @@ const mocks = vi.hoisted(() => ({
   useCredit: vi.fn(),
   releaseCredit: vi.fn()
 }));
+const publicEnv = vi.hoisted(() => ({}) as Record<string, string | undefined>);
+vi.mock('$env/dynamic/public', () => ({ env: publicEnv }));
 vi.mock('$lib/nip98.server', () => ({ verifyNip98: mocks.verifyNip98 }));
 vi.mock('$lib/membershipApi.server', () => ({
   hasActiveMembership: mocks.hasActiveMembership,
@@ -112,11 +114,88 @@ describe('Cheffy trial samples (non-member text preview)', () => {
     expect(await trialRemaining(db, MARK.pubkey)).toBe(2);
   });
 
-  // Today's behavior, not a goal: Taste Test stops counting cut-off replies.
-  it('cut-off reply: shown and counted, as before', async () => {
-    const res = await chat('cut-off');
-    expect(res.status).toBe(200);
-    expect(await trialRemaining(db, MARK.pubkey)).toBe(2);
+  const maxTokens = () => {
+    const sent = JSON.parse(String(fetchSpy.mock.calls[fetchSpy.mock.calls.length - 1][1]?.body));
+    return sent.max_completion_tokens ?? sent.max_tokens;
+  };
+
+  it('Taste Test off: a cut-off reply is shown and counted, at 700 tokens, as before', async () => {
+    for (const value of [undefined, 'false', 'TRUE', '1']) {
+      publicEnv.PUBLIC_TASTE_TEST_ENABLED = value;
+      db = createTrialDatabase();
+      const res = await chat('cut-off');
+      expect(res.status, value).toBe(200);
+      expect(maxTokens(), value).toBe(700);
+      expect(await trialRemaining(db, MARK.pubkey), value).toBe(2);
+    }
+  });
+
+  describe('Taste Test on', () => {
+    /** The provider stopped early for this reason, or gave none (undefined). */
+    const chatEnding = (reason: string | null | undefined, body: Record<string, unknown> = {}) => {
+      fetchSpy.mockImplementation(async () =>
+        Response.json({ choices: [{ message: { content: 'Half a rec' }, finish_reason: reason }] })
+      );
+      const request = new Request('https://zap.cooking/api/zappy', {
+        method: 'POST',
+        headers: { authorization: 'Nostr synthetic', 'content-type': 'application/json' },
+        body: JSON.stringify({
+          mode: 'chat',
+          prompt: 'A long recipe',
+          experience: true,
+          trialRequestId: `accounting-request-${n++}`,
+          ...body
+        })
+      });
+      return CHAT({ request, platform: { env: memberEnv({ SCHEDULER_DB: db }) } } as never);
+    };
+    beforeEach(() => {
+      publicEnv.PUBLIC_TASTE_TEST_ENABLED = 'true';
+    });
+    afterEach(() => {
+      delete publicEnv.PUBLIC_TASTE_TEST_ENABLED;
+    });
+
+    it('free replies may be as long as members’', async () => {
+      expect((await chat('success')).status).toBe(200);
+      expect(maxTokens()).toBe(2048);
+      expect(await trialRemaining(db, MARK.pubkey)).toBe(2);
+    });
+
+    it('cut off by our length limit: an error, none of the text, and never counted', async () => {
+      for (let i = 0; i < 5; i++) {
+        const res = await chatEnding('length');
+        expect(res.status).toBe(500);
+        expect(await res.text()).not.toContain('Half a rec');
+        expect(await trialRemaining(db, MARK.pubkey)).toBe(3);
+      }
+    });
+
+    it('the same message can be sent again after a cut-off', async () => {
+      const body = { trialRequestId: 'accounting-same-request' };
+      expect((await chatEnding('length', body)).status).toBe(500);
+      expect((await chatEnding('stop', body)).status).toBe(200);
+      expect(await trialRemaining(db, MARK.pubkey)).toBe(2);
+    });
+
+    it('cut off by the content filter: not shown, and given back three times a day', async () => {
+      for (const left of [3, 3, 3, 2, 1, 0]) {
+        expect((await chatEnding('content_filter')).status).toBe(500);
+        expect(await trialRemaining(db, MARK.pubkey)).toBe(left);
+      }
+    });
+
+    it('no finish reason, or one we don’t know: finished and counted', async () => {
+      expect((await chatEnding(undefined)).status).toBe(200);
+      expect((await chatEnding('something_new')).status).toBe(200);
+      expect(await trialRemaining(db, MARK.pubkey)).toBe(1);
+    });
+
+    it('members get the same error for a cut-off reply', async () => {
+      mocks.checkMembership.mockResolvedValue({ state: 'active', found: true });
+      expect((await chatEnding('length')).status).toBe(500);
+      expect((await chatEnding('stop')).status).toBe(200);
+    });
   });
 
   it('a failure then a retry with a NEW request id spends one sample total', async () => {

@@ -1,14 +1,14 @@
 /**
  * A cook's public page: zap.cooking/kitchen/<name>.
  *
- * Only allowed accounts have one (access.server.ts). With the switch off, or for any other
+ * Only allowed accounts have one (access.server.ts), and it stays up when a membership ends. With the switch off, or for any other
  * name, this answers as it did before this route existed: as /<handle>/<slug>, where the
  * handle is "kitchen".
  */
 import { error, redirect } from '@sveltejs/kit';
 import { env } from '$env/dynamic/private';
 import { lookupPubkey } from '$lib/handleDirectory.server';
-import { kitchenPagesOn, mayHaveKitchenPage } from '$lib/kitchenPage/access.server';
+import { kitchenPagesOn, mayShowKitchenPage } from '$lib/kitchenPage/access.server';
 import type { KitchenPage } from '$lib/kitchenPage/kitchenPage';
 import { loadKitchenPage, profilePath } from '$lib/kitchenPage/kitchenPage.server';
 import { loadReadsModerationLists } from '$lib/reads/moderation.server';
@@ -24,7 +24,7 @@ export const load: PageServerLoad = async ({ params, platform, setHeaders, url }
 
   const name = params.name.toLowerCase();
   const owner = await lookupPubkey(name);
-  if (owner.ok && (!owner.value || !mayHaveKitchenPage(env, owner.value))) return asBefore();
+  if (owner.ok && (!owner.value || !mayShowKitchenPage(env, owner.value))) return asBefore();
 
   // From here the answer can change at any moment: names, page settings, the switch.
   setHeaders({ 'cache-control': 'no-store' });

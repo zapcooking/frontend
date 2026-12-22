@@ -22,6 +22,9 @@ export const load: LayoutServerLoad = async () => {
     // Cheffy automatic cooking memory (needs the cooking preferences flag
     // too). Off unless PUBLIC_CHEFFY_AUTO_MEMORY_ENABLED is 'true'.
     cheffyAutoMemoryEnabled: env.PUBLIC_CHEFFY_AUTO_MEMORY_ENABLED || 'false',
+    // Nourish carb line (docs/ai/kitchen-profile.md): needs the cooking preferences
+    // flag too. Off unless PUBLIC_NOURISH_CARB_LINE_ENABLED is 'true'.
+    nourishCarbLineEnabled: env.PUBLIC_NOURISH_CARB_LINE_ENABLED || 'false',
     // Keepers ("Make again" in Sous Chef, Find a dinner in Cheffy, My Kitchen →
     // Keepers). Needs the Sous Chef cooking flag too. Off unless
     // PUBLIC_KEEPERS_ENABLED is 'true'.
@@ -29,6 +32,9 @@ export const load: LayoutServerLoad = async () => {
     // Dinner changes (Meal Planner → a planned dinner → Change this dinner).
     // Off unless PUBLIC_DINNER_CHANGES_ENABLED is 'true'.
     dinnerChangesEnabled: env.PUBLIC_DINNER_CHANGES_ENABLED || 'false',
+    // Taste Test (docs/taste-test.md): a recipe, then a grocery list, from Cheffy.
+    // Off unless PUBLIC_TASTE_TEST_ENABLED is 'true'.
+    tasteTestEnabled: env.PUBLIC_TASTE_TEST_ENABLED || 'false',
     // Cooks' public pages (/kitchen/<name>). Off unless KITCHEN_PAGES_ENABLED is 'true'.
     kitchenPagesEnabled: kitchenPagesOn(privateEnv)
   };

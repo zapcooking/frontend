@@ -100,9 +100,14 @@
   import { refreshActiveEngagement, clearAllEngagementCaches } from '$lib/engagementCache';
   import { scrollActiveSurfaceToTop } from '$lib/activeScrollSurface';
   import { loadThemeUnlocks } from '$lib/stores/themeUnlocks';
-  import { cheffyAutoMemoryFlag, kitchenProfileFlag } from '$lib/stores/kitchenProfile';
+  import {
+    cheffyAutoMemoryFlag,
+    kitchenProfileFlag,
+    nourishCarbLineFlag
+  } from '$lib/stores/kitchenProfile';
   import { sousChefCookFlag } from '$lib/souschef/cook/flag';
   import { keepersFlag } from '$lib/stores/keepers';
+  import { tasteTestFlag } from '$lib/tasteTest/state';
   import { dinnerChangesFlag } from '$lib/mealplan/dinnerChange/flag';
   import { kitchenPagesFlag } from '$lib/stores/kitchenPages';
   import { blockedEventIds } from '$lib/blockedAccounts';
@@ -307,12 +312,16 @@
   // Cheffy automatic memory: off unless PUBLIC_CHEFFY_AUTO_MEMORY_ENABLED is
   // 'true' (any other or missing value is off), and only with the flag above.
   $: cheffyAutoMemoryFlag.set(data?.cheffyAutoMemoryEnabled === 'true');
+  // Nourish carb line: off unless PUBLIC_NOURISH_CARB_LINE_ENABLED is 'true'.
+  $: nourishCarbLineFlag.set(data?.nourishCarbLineEnabled === 'true');
   // Sous Chef cooking: off unless PUBLIC_SOUS_CHEF_COOK_ENABLED is 'true'.
   $: sousChefCookFlag.set(data?.sousChefCookEnabled === 'true');
   // Keepers: off unless PUBLIC_KEEPERS_ENABLED is 'true', and only with Sous Chef cooking.
   $: keepersFlag.set(data?.keepersEnabled === 'true' && data?.sousChefCookEnabled === 'true');
   // Dinner changes: off unless PUBLIC_DINNER_CHANGES_ENABLED is 'true'.
   $: dinnerChangesFlag.set(data?.dinnerChangesEnabled === 'true');
+  // Taste Test: off unless PUBLIC_TASTE_TEST_ENABLED is 'true'.
+  $: tasteTestFlag.set(data?.tasteTestEnabled === 'true');
   // Cooks' public pages: off unless KITCHEN_PAGES_ENABLED is 'true'.
   $: kitchenPagesFlag.set(data?.kitchenPagesEnabled === true);
 

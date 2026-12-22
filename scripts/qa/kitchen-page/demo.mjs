@@ -167,7 +167,10 @@ const names = {
 };
 /** Made-up blogs, by address. */
 const blogs = {};
-const control = (relays = 'ok') => writeFileSync(CONTROL, JSON.stringify({ names, relays, blogs }));
+/** Accounts whose membership 'ended', or can't be checked ('down'). Everyone else is a member. */
+const members = {};
+const control = (relays = 'ok') =>
+  writeFileSync(CONTROL, JSON.stringify({ names, relays, blogs, members }));
 control();
 
 // The website's local database, with the tables for blogs. Another check may be adding them too.
@@ -1109,16 +1112,12 @@ await visit('Your blog, not signed', { before: refusing }, async (page) => {
 
 const SAID_OFF = 'Saved. Your page is off.';
 const OFF_NOT_YET = `${SAID_OFF} Some people may still see it for about a minute.`;
-// Without a zap.cooking name nobody can open the page, so it isn't called on.
-for (const [what, nameKnown, off, saved] of [
-  ['no name', true, SAID_OFF, 'Saved. People can open your page once you have a zap.cooking name.'],
-  // It may have a name, so people may have been able to open it.
-  ['name not looked up', false, OFF_NOT_YET, 'Saved.']
-])
+const noName = (nameKnown) => (r) =>
+  r.fulfill({ json: { allowed: true, editing: 'yes', name: null, nameKnown } });
+// It may have a name, so people may have been able to open it, and it isn't called on.
+for (const [what, off, saved] of [['name not looked up', OFF_NOT_YET, 'Saved.']])
   await visit(`My page, ${what}`, { before: signedInAs(unlucky) }, async (page) => {
-    await page.route('**/editor', (r) =>
-      r.fulfill({ json: { allowed: true, name: null, nameKnown } })
-    );
+    await page.route('**/editor', noName(false));
     await goTo(page, `${ON}/my-kitchen/page`);
     const onSwitch = page.getByRole('switch', { name: 'Page on' });
     const says = (text) => page.getByRole('status').getByText(text, { exact: true }).waitFor();
@@ -1136,6 +1135,107 @@ for (const [what, nameKnown, off, saved] of [
     await part.getByText('A code, in the homepage’s <head> section').waitFor();
     check(`${what}: saving doesn’t say the page is on`, true);
   });
+
+const turnOffButton = (page) => page.getByRole('button', { name: 'Turn off my page' });
+await visit('My page, no name', { before: signedInAs(unlucky) }, async (page) => {
+  await page.route('**/editor', noName(true));
+  await page.route('**/api/nip05/check-availability*', (r) =>
+    r.fulfill({ json: { available: true } })
+  );
+  await page.route('**/api/nip05/claim', (r) =>
+    r.fulfill({ json: { success: true, nip05: 'una_cooks@zap.cooking' } })
+  );
+  await goTo(page, `${ON}/my-kitchen/page`);
+  await page.getByText('Your page needs a zap.cooking name').waitFor();
+  check('no name: asked to choose one first', (await saveButton(page).count()) === 0);
+  await turnOffButton(page).waitFor();
+  check('no name: a page that’s on can still be turned off', true);
+  await shot(page, 'my-page-no-name');
+  await page.getByRole('button', { name: 'Choose your name' }).click();
+  await page.getByLabel('Choose Your Username').fill('una_cooks');
+  await page.getByText('Available!').waitFor();
+  await page.getByRole('button', { name: /^Claim/ }).click();
+  await page.getByText('zap.cooking/kitchen/una_cooks').waitFor();
+  check('with a name, the page can be changed', (await saveButton(page).count()) === 1);
+});
+
+// ── Memberships ──────────────────────────────────────────────────
+for (const [state, says] of [
+  ['ended', 'You need Cook+ to make or change a Kitchen page.'],
+  ['down', 'We couldn’t check your membership']
+])
+  await visit(`My page, membership ${state}`, { before: signedInAs(unlucky) }, async (page) => {
+    // It's on, with choices, and the membership is fine when My page opens.
+    delete members[unlucky.pk];
+    control();
+    const onSwitch = page.getByRole('switch', { name: 'Page on' });
+    await goTo(page, `${ON}/my-kitchen/page`);
+    await onSwitch.waitFor();
+    if ((await onSwitch.getAttribute('aria-checked')) === 'false') {
+      await onSwitch.click();
+      await saveButton(page).click();
+      await page.getByText('Saved. Your page is on.').waitFor();
+    }
+    // Then it isn't, before a save.
+    members[unlucky.pk] = state;
+    control();
+    const count = recordsBy(unlucky).length;
+    const featured = group(page, 'Featured recipes');
+    await featured.getByRole('button', { name: 'Choose recipes' }).click();
+    await featured.getByRole('checkbox', { name: 'Made-up dish 006' }).click();
+    await saveButton(page).click();
+    await page
+      .getByRole('status')
+      .getByText(/^Not saved\./)
+      .waitFor();
+    check(`${state}: a change isn’t signed or sent`, recordsBy(unlucky).length === count);
+
+    await page.reload();
+    await page.getByText(says).waitFor();
+    check(`${state}: nothing to change or save`, (await saveButton(page).count()) === 0);
+    check(
+      `${state}: only someone who isn’t a member is sent to Cook+`,
+      (await page.getByRole('link', { name: 'Unlock Cook+' }).count()) ===
+        (state === 'ended' ? 1 : 0)
+    );
+    const open = () => fetch(`${ON}/kitchen/una?fresh`, { redirect: 'manual' });
+    check(`${state}: the page is still up`, (await open()).status === 200);
+    await shot(page, `my-page-membership-${state}`);
+    const wide = await page.evaluate(() => document.documentElement.scrollWidth);
+    check(`${state}: nothing is wider than a phone`, wide <= 375, wide);
+
+    const before = JSON.parse(recordsBy(unlucky).at(-1).event.content);
+    await turnOffButton(page).click();
+    await page.getByText(OFF_NOT_YET).waitFor();
+    const after = JSON.parse(recordsBy(unlucky).at(-1).event.content);
+    check(
+      `${state}: it can be turned off, and the choices are kept`,
+      after.page === 'off' && JSON.stringify(after.featured) === JSON.stringify(before.featured),
+      after
+    );
+    delete members[unlucky.pk];
+    control();
+    await page.reload();
+    await onSwitch.waitFor();
+    check(
+      `${state}: once it’s sorted out, the choices are there to change`,
+      (await chosenIn(page, 'Featured recipes')).length === before.featured.length
+    );
+  });
+
+// Our server never answers: a page that's on can still be turned off.
+await visit('My page, no answer', { before: signedInAs(maker) }, async (page) => {
+  const { tags, content } = maker.settings({ page: 'on' });
+  await net.seedEverywhere(
+    finalizeEvent({ kind: 30078, tags, content, created_at: now + 900 }, maker.sk)
+  );
+  await page.route('**/editor', () => {});
+  await goTo(page, `${ON}/my-kitchen/page`);
+  await page.getByText('We couldn’t check your membership').waitFor({ timeout: 20000 });
+  await turnOffButton(page).click();
+  await page.getByText(OFF_NOT_YET).waitFor();
+  check('no answer from our server: the page can be turned off', true);
+});
 
 // Turned off: "may still see it" only if people could open the page before that save.
 await visit('My page, turned off', { before: signedInAs(maker) }, async (page) => {

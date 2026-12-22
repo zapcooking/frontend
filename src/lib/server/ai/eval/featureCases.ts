@@ -64,6 +64,7 @@ export interface FeatureCase {
    * What the route does today with a reply the provider cut off half way:
    * `shown` = the partial text goes out as a normal answer, `none-found` =
    * a normal answer with nothing in it, `refused` = an error response.
+   * For Cheffy chat it's `refused` with PUBLIC_TASTE_TEST_ENABLED on (`aiAccounting.test.ts`).
    */
   whenCutOff: 'shown' | 'none-found' | 'refused';
   /** Approximate image tokens per call (eval cost estimate only). */

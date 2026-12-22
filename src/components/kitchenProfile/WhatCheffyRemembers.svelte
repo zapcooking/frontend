@@ -17,6 +17,7 @@
     forgetKitchenMemory,
     kitchenProfileMeta,
     kitchenSignals,
+    nourishCarbGoal,
     savedKitchenProfile
   } from '$lib/stores/kitchenProfile';
   import {
@@ -26,7 +27,7 @@
     type KitchenProfileField
   } from '$lib/kitchenProfile/profile';
   import { keepers, keepersFlag, removeAllKeepers } from '$lib/stores/keepers';
-  import { KITCHEN_PROFILE_SCOPES, learnedFrom } from '$lib/kitchenProfile/memory';
+  import { CARB_LINE_SCOPE, KITCHEN_PROFILE_SCOPES, learnedFrom } from '$lib/kitchenProfile/memory';
   import WeeknightLimitSuggestion from './WeeknightLimitSuggestion.svelte';
 
   let status: string | null = null;
@@ -155,6 +156,7 @@
           <p class="text-xs text-caption" data-testid="memory-{field}-scope">
             <span class="font-medium">Used for:</span>
             {KITCHEN_PROFILE_SCOPES[field]}
+            {field === 'dietaryGoal' && $nourishCarbGoal ? CARB_LINE_SCOPE : ''}
           </p>
           <p class="text-xs text-caption" data-testid="memory-{field}-learned">
             <span class="font-medium">How Cheffy learned it:</span>

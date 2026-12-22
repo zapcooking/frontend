@@ -200,3 +200,41 @@ describe('cooking preferences across Cheffy, planner and Nourish', () => {
     expect(body.kitchenProfile).toEqual({ householdServings: 2, pantryFirst: true });
   });
 });
+
+describe('the carb limit the Nourish card compares with', () => {
+  const KETO = { id: 'keto' as const, maxCarbsPerServing: 20 };
+  beforeEach(() => {
+    ks.nourishCarbLineFlag.set(true);
+    userPublickey.set(ALICE);
+    ks.saveKitchenProfileField('dietaryGoal', KETO);
+  });
+
+  it('needs its own switch and the cooking preferences flag', () => {
+    expect(get(ks.nourishCarbGoal)).toEqual(KETO);
+    ks.nourishCarbLineFlag.set(false);
+    expect(get(ks.nourishCarbGoal)).toBeNull();
+    ks.nourishCarbLineFlag.set(true);
+    ks.kitchenProfileFlag.set(false);
+    expect(get(ks.nourishCarbGoal)).toBeNull();
+  });
+
+  it("never shows another cook's limit, and none when signed out", () => {
+    userPublickey.set(BOB);
+    expect(get(ks.nourishCarbGoal)).toBeNull();
+    userPublickey.set('');
+    expect(get(ks.nourishCarbGoal)).toBeNull();
+    userPublickey.set(ALICE);
+    expect(get(ks.nourishCarbGoal)).toEqual(KETO);
+  });
+
+  it('is gone after Forget, Forget everything, or when the goal has no limit', () => {
+    ks.saveKitchenProfileField('dietaryGoal', { id: 'keto' });
+    expect(get(ks.nourishCarbGoal)).toBeNull();
+    ks.saveKitchenProfileField('dietaryGoal', KETO);
+    ks.clearKitchenProfileFieldValue('dietaryGoal');
+    expect(get(ks.nourishCarbGoal)).toBeNull();
+    ks.saveKitchenProfileField('dietaryGoal', KETO);
+    ks.forgetKitchenMemory();
+    expect(get(ks.nourishCarbGoal)).toBeNull();
+  });
+});

@@ -2,7 +2,7 @@
  * These flags reach the page as strings; the root layout turns each on only
  * for exactly 'true'. Missing or any other value: off. wrangler.jsonc keeps
  * automatic memory off in production and on for previews, and Keepers and Dinner
- * changes on in both.
+ * changes on in both. Taste Test is off in production and on for previews.
  */
 import { describe, it, expect, vi } from 'vitest';
 import { readFileSync } from 'node:fs';
@@ -90,6 +90,51 @@ describe('PUBLIC_DINNER_CHANGES_ENABLED', () => {
     const preview = src.indexOf('"preview"');
     const found = [...src.matchAll(/"PUBLIC_DINNER_CHANGES_ENABLED":\s*"(\w+)"/g)];
     expect(found.map((m) => m[1])).toEqual(['true', 'true']);
+    expect(found[0].index).toBeLessThan(preview);
+    expect(found[1].index).toBeGreaterThan(preview);
+  });
+});
+
+describe('PUBLIC_TASTE_TEST_ENABLED', () => {
+  it('on only for "true"', async () => {
+    for (const v of ['true', undefined, '', 'false', 'TRUE', '1', ' true']) {
+      env.PUBLIC_TASTE_TEST_ENABLED = v;
+      const data = await (load as unknown as () => Promise<Record<string, string>>)();
+      expect(data.tasteTestEnabled === 'true', String(v)).toBe(v === 'true');
+    }
+  });
+
+  it('wrangler.jsonc: off in production, on for previews', () => {
+    const src = readFileSync('wrangler.jsonc', 'utf8');
+    const preview = src.indexOf('"preview"');
+    const found = [...src.matchAll(/"PUBLIC_TASTE_TEST_ENABLED":\s*"(\w+)"/g)];
+    expect(found.map((m) => m[1])).toEqual(['false', 'true']);
+    expect(found[0].index).toBeLessThan(preview);
+    expect(found[1].index).toBeGreaterThan(preview);
+  });
+
+  it('wrangler.jsonc: previews use the same Cheffy model as production', () => {
+    const src = readFileSync('wrangler.jsonc', 'utf8');
+    const models = [...src.matchAll(/^\s*"AI_CHEFFY_CHAT_MODEL":\s*"([^"]+)"/gm)].map((m) => m[1]);
+    expect(models).toHaveLength(2);
+    expect(models[0]).toBe(models[1]);
+  });
+});
+
+describe('PUBLIC_NOURISH_CARB_LINE_ENABLED', () => {
+  it('on only for "true"', async () => {
+    for (const v of ['true', undefined, '', 'false', 'TRUE', '1', ' true']) {
+      env.PUBLIC_NOURISH_CARB_LINE_ENABLED = v;
+      const data = await (load as unknown as () => Promise<Record<string, string>>)();
+      expect(data.nourishCarbLineEnabled === 'true', String(v)).toBe(v === 'true');
+    }
+  });
+
+  it('wrangler.jsonc: false in production, true for previews', () => {
+    const src = readFileSync('wrangler.jsonc', 'utf8');
+    const preview = src.indexOf('"preview"');
+    const found = [...src.matchAll(/"PUBLIC_NOURISH_CARB_LINE_ENABLED":\s*"(\w+)"/g)];
+    expect(found.map((m) => m[1])).toEqual(['false', 'true']);
     expect(found[0].index).toBeLessThan(preview);
     expect(found[1].index).toBeGreaterThan(preview);
   });
