@@ -110,12 +110,35 @@ pussy tits breasts`;
 5. 15 or fewer different `t` tags.
 6. 60 seconds or shorter, rounded to the nearest second. If the event doesn't say, check when the
    video loads.
-7. Not on the hidden list (`src/lib/bites/hidden.ts`), and not dated more than 10 minutes ahead.
+7. Not on the hidden list (below), and not dated more than 10 minutes ahead.
 
 `food`, `foodie` and `chef` alone never qualify a clip: on our relays those tags bring in unlabelled
 porn and comedy. A recipe link alone doesn't qualify one either.
 
 A clip that doesn't belong here still opens by its link, behind its content warning if it has one.
+
+### The hidden list
+
+Clips we've taken out of Bites. The list is `src/lib/bites/hidden.ts`. The website has it built in, and
+apps read the same list from `https://zap.cooking/api/bites/hidden`:
+
+```json
+{ "version": 1, "pubkeys": [], "addresses": [], "ids": [] }
+```
+
+| Field       | Entries                     | Hides                                            |
+| ----------- | --------------------------- | ------------------------------------------------ |
+| `pubkeys`   | 64-character lower-case hex | everything from that creator                     |
+| `addresses` | `34236:<pubkey>:<d>`        | every version of that clip, and its kind 22 copy |
+| `ids`       | 64-character lower-case hex | that one event (kind 22 clips)                   |
+
+- **Apps:** fetch it when Bites opens, at most once an hour, and keep the last good copy. The hour
+  counts from the last good copy: after a failure, try again the next time Bites opens. A change is at
+  the address within about 5 minutes of the deploy.
+- A good copy is a 200 whose JSON has `version` 1 and all three lists. For anything else, use the saved
+  copy. If there's none yet, show the feed by the other rules and apply the list as soon as it arrives.
+- A new copy replaces the saved one: an entry that's gone is shown again. Ignore fields you don't know.
+- `version` changes only if an older app would misread the new format.
 
 ### Versions, copies and deletions
 
@@ -123,7 +146,8 @@ A clip that doesn't belong here still opens by its link, behind its content warn
 2. Keep the newest version per `kind:pubkey:d`, and apply the rules to that one only. If it no longer
    qualifies, the clip is out: don't fall back to an older version.
 3. For one creator, the same `x` or the same video URL is one clip (see Deleting for what counts). Keep the 34236 copy over the 22.
-   If the creator deleted the 34236, or its newest version has a `content-warning`, the 22 is out too.
+   If the creator deleted the 34236, its newest version has a `content-warning`, or it's on the hidden
+   list, the 22 is out too.
    Relays can't look up a video URL, so ask them for the 34236 events of the kind 22 clip's creator.
 4. Ask the same relays for the creator's own kind 5 events. An `e` tag takes down that event; an `a`
    tag takes down versions dated at or before the request.

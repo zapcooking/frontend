@@ -381,6 +381,7 @@ export async function fetchChatPage(opts: {
   const walk = async (relay: string, base: Filter): Promise<ChatLane> => {
     const collected: NostrEventLike[] = [];
     const seen = new Set<string>();
+    let reached: number | null = null;
     let cursor = until;
     let complete = false;
     let dry = false;
@@ -388,25 +389,31 @@ export async function fetchChatPage(opts: {
       const filter: Filter = { ...base, limit: perRelay };
       if (cursor != null) filter.until = cursor;
       const page = await relayPage<NostrEventLike>(pool, relay, filter, signal, timeout);
-      const fresh = page.events.filter((e) => {
+      const isFresh = (e: NostrEventLike) => {
         if (seen.has(e.id)) return false;
         seen.add(e.id);
         return cursor == null || e.created_at <= cursor;
-      });
-      collected.push(...fresh);
+      };
+      const shown = page.events.filter(isFresh);
+      collected.push(...shown);
+      // How far this read got is judged on all the relay sent, blocked
+      // accounts' messages included; only the rest are shown.
+      const sent = page.events.length + page.dropped.length;
+      const fresh = [...shown, ...page.dropped.filter(isFresh)];
       complete = page.complete;
       // An EOSE with fewer events than asked for is the end of this
       // relay's history; so is an EOSE that brought nothing new.
-      if (page.complete && (!fresh.length || page.events.length < perRelay)) dry = true;
+      if (page.complete && (!fresh.length || sent < perRelay)) dry = true;
+      if (fresh.length) reached = Math.min(...fresh.map((e) => e.created_at));
       if (!fresh.length || dry) break;
-      cursor = Math.min(...fresh.map((e) => e.created_at));
+      cursor = reached as number;
       if (round === rounds - 1) complete = false;
     }
     return {
       events: collected,
       complete,
       dry,
-      reached: collected.length ? Math.min(...collected.map((e) => e.created_at)) : (until ?? null)
+      reached: reached ?? until ?? null
     };
   };
   const perSource = await Promise.all(
