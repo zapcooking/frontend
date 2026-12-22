@@ -331,6 +331,8 @@ export interface MountOptions {
   /** Draw a close button at the end of the head row (the modal's own X is
    * off, so there is one close button and it sits in the content column). */
   onClose?: () => void;
+  /** A post is going out (true) or done (false): the host must not close meanwhile. */
+  onPostingChange?: (posting: boolean) => void;
   /** Pause/resume the parent modal's Escape & Tab trap while a stacked overlay
    * (Memeify) is open above it. */
   onModalSuspend?: (suspended: boolean) => void;
@@ -392,6 +394,13 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
   throwIfAborted(opts.signal);
   let currentTab: MonoTab = opts.tab || 'notes';
   let posting = false;
+  /** While something is going out, the composer takes no input: no edits, no other
+   *  draft or tab, no closing. What comes back is about what was sent. */
+  function setPosting(on: boolean) {
+    posting = on;
+    page.inert = on;
+    opts.onPostingChange?.(on);
+  }
   const allRelays = getCurrentRelays();
   const chosenRelays = new Set<string>(allRelays);
   let relayMode: ScheduleRelayMode = opts.initialRelayMode ?? 'all';
@@ -4737,6 +4746,17 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
     }
   }
 
+  /** It did not go out: said in the composer, or on the page if the composer is gone. */
+  function failedToSend(msg: string) {
+    if (!destroyed) errEl.textContent = msg;
+    if (destroyed || /Account changed/i.test(msg)) showToast('error', msg);
+  }
+
+  /** Leaving the page before it was signed stops it. Throws, so it is told. */
+  function assertStillHere() {
+    if (destroyed) throw new Error('Not published: you left before it was sent. It is saved in your drafts.');
+  }
+
   function refusePostNow() {
     if (!rescheduling) return;
     errEl.textContent = postNowRefusedCopy(rescheduling, Math.floor(Date.now() / 1000));
@@ -4750,7 +4770,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
       .filter((m) => SidecarCore.isStagedSlot(m) && m.localId)
       .map((m) => ({ localId: m.localId!, media: m }));
     const n = media.filter((m) => SidecarCore.isStagedSlot(m)).length;
-    posting = true;
+    setPosting(true);
     postLabel.textContent = n === 1 ? 'Uploading picture\u2026' : `Uploading ${n} pictures\u2026`;
     refreshPostState();
     errEl.textContent = '';
@@ -4779,7 +4799,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
         const uploaded = tracked.filter((t) => Boolean(t.media.url));
         if (uploaded.length) patchUploadedMediaAfterClose(uploadDraftId, uploaded);
       }
-      posting = false;
+      setPosting(false);
       if (!destroyed) {
         renderThumbs();
         postLabel.textContent = postLabelText();
@@ -4808,16 +4828,17 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
       return;
     }
 
-    posting = true;
+    setPosting(true);
     postLabel.textContent = 'Publishing\u2026';
     refreshPostState();
     errEl.textContent = '';
 
     const opId = addPendingOp('Publishing article\u2026');
     try {
+      const sentDraftId = articleForm.id;
       const cleanBody = stripArticleUploadingPlaceholders(articleForm.body).trim();
       const markdownContent = await addRelayHintsToMentions(cleanBody);
-      if (destroyed) return;
+      assertStillHere();
       if (!markdownContent.trim()) {
         errEl.textContent = 'Article content cannot be empty.';
         return;
@@ -4833,8 +4854,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
         coverAlt,
         tags: articleForm.topics,
         markdownContent,
-        nowSecs,
-        sensitive: isSensitive
+        nowSecs
       });
 
       if (!live || dryRunRequested()) {
@@ -4848,7 +4868,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
       const authManager = getAuthManager();
       if (authManager) await authManager.ensureNip46SignerReady();
       await assertMountOwnerForSign();
-      if (destroyed) return;
+      assertStillHere();
 
       const event = new NDKEvent(ndkInstance!);
       event.kind = 30023;
@@ -4866,9 +4886,9 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
       }
 
       await assertMountOwnerForSign();
-      if (destroyed) return;
+      assertStillHere();
       await event.sign();
-      if (destroyed) return;
+      assertStillHere();
 
       const publishRelaySet = NDKRelaySet.fromRelayUrls([...articleRelayUrls], ndkInstance!, true);
       const publishPromise = event.publish(publishRelaySet);
@@ -4884,15 +4904,19 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
         relays: ['wss://relay.primal.net', 'wss://nos.lol']
       });
 
-      const publishedDraftId = articleForm.id;
-      if (publishedDraftId && mountOwner && get(draftOwner) === mountOwner) {
-        void deleteArticleDraft(publishedDraftId);
+      if (sentDraftId && mountOwner && get(draftOwner) === mountOwner) {
+        void deleteArticleDraft(sentDraftId);
       }
-      const fresh = createNewArticleDraft();
-      loadArticleDraftIntoForm(fresh);
+      if (articleForm.id === sentDraftId) loadArticleDraftIntoForm(createNewArticleDraft());
+      const leftBefore = destroyed;
       tabDirty = false;
       closedByPost = true;
-      showToast('success', 'Article published!');
+      showToast(
+        'success',
+        'Article published!',
+        12000,
+        leftBefore ? { label: 'View', href: `/reads/${naddr}` } : undefined
+      );
       if (!destroyed) {
         if (opts.onClose) {
           opts.onClose();
@@ -4900,21 +4924,19 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
           setPane('reads');
         }
       }
-      void goto(`/reads/${naddr}`);
+      // Someone who has since left the page is not pulled back to it.
+      if (!leftBefore) void goto(`/reads/${naddr}`);
     } catch (e) {
-      if (!destroyed) {
-        const msg =
-          e instanceof Error
-            ? e.message
-            : typeof e === 'string'
-              ? e
-              : 'Failed to publish article. Please check your connection and try again.';
-        errEl.textContent = msg;
-        if (/Account changed/i.test(msg)) showToast('error', msg);
-      }
+      failedToSend(
+        e instanceof Error
+          ? e.message
+          : typeof e === 'string'
+            ? e
+            : 'Failed to publish article. Please check your connection and try again.'
+      );
     } finally {
       removePendingOp(opId);
-      posting = false;
+      setPosting(false);
       if (!destroyed) {
         postLabel.textContent = postLabelText();
         refreshPostState();
@@ -4941,7 +4963,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
       return;
     }
 
-    posting = true;
+    setPosting(true);
     postLabel.textContent = 'Publishing\u2026';
     recipeDuplicateHref = null;
     refreshPostState();
@@ -4967,7 +4989,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
       // Exact-source duplicate check for non-fork recipes with a source URL
       if (!recipeForm.isFork && recipeForm.sourceUrl.trim() && ndkInstance && pubkey && live && !dryRunRequested()) {
         const dup = await findSourceDuplicate(ndkInstance, pubkey, recipeForm.sourceUrl, place.identifier);
-        if (destroyed) return;
+        assertStillHere();
         if (dup) {
           recipeDuplicateHref = dup;
           errEl.textContent = 'You already published a recipe from this source URL.';
@@ -4989,7 +5011,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
       const authManager = getAuthManager();
       if (authManager) await authManager.ensureNip46SignerReady();
       await assertMountOwnerForSign();
-      if (destroyed) return;
+      assertStillHere();
 
       const event = new NDKEvent(ndkInstance!);
       event.kind = 30023;
@@ -5048,23 +5070,20 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
         }
         showToast('info', 'Recipe queued for background publishing');
         opts.onRecipePublished?.({ naddr, title: recipeForm.title.trim() || 'Untitled recipe', queued: true });
-      } else if (!destroyed) {
-        errEl.textContent = publishResult.error || 'Failed to publish recipe. Please try again.';
+      } else {
+        failedToSend(publishResult.error || 'Failed to publish recipe. Please try again.');
       }
     } catch (e) {
-      if (!destroyed) {
-        const msg =
-          e instanceof Error
-            ? e.message
-            : typeof e === 'string'
-              ? e
-              : 'Failed to publish recipe. Please check your connection and try again.';
-        errEl.textContent = msg;
-        if (/Account changed/i.test(msg)) showToast('error', msg);
-      }
+      failedToSend(
+        e instanceof Error
+          ? e.message
+          : typeof e === 'string'
+            ? e
+            : 'Failed to publish recipe. Please check your connection and try again.'
+      );
     } finally {
       removePendingOp(opId);
-      posting = false;
+      setPosting(false);
       if (!destroyed) {
         postLabel.textContent = postLabelText();
         refreshPostState();
@@ -5073,8 +5092,19 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
     }
   }
 
+  /** One press is one post: the checks below wait on storage, and a second press
+   *  in that gap would send it twice. */
   async function onPost() {
     if (destroyed || posting || checkingPost) return;
+    checkingPost = true;
+    try {
+      await checkAndPost();
+    } finally {
+      checkingPost = false;
+    }
+  }
+
+  async function checkAndPost() {
     if (uploadsInFlight > 0) {
       errEl.textContent = 'Wait for your upload to finish before posting.';
       return;
@@ -5123,7 +5153,6 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
     }
     if (destroyed) return;
     // Ask once before posting the same note again within 15 minutes.
-    checkingPost = true;
     let fp = '';
     try {
       fp = await SidecarCore.postFingerprint(
@@ -5133,8 +5162,6 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
       );
     } catch {
       fp = '';
-    } finally {
-      checkingPost = false;
     }
     if (destroyed) return;
     if (fp && repeatAsked !== fp) {
@@ -5250,7 +5277,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
   }
 
   async function publishNow(fingerprint = '') {
-    if (destroyed) return;
+    if (destroyed || posting) return;
     if (uploadsInFlight > 0) {
       errEl.textContent = 'Wait for your upload to finish before posting.';
       return;
@@ -5296,7 +5323,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
       errEl.textContent = 'Still mining your last post. One at a time.';
       return;
     }
-    posting = true;
+    setPosting(true);
     // The button says where the post is; nothing repeats it beside it.
     // Signing first, since a remote signer can keep it waiting there.
     postLabel.textContent = 'Signing…';
@@ -5325,7 +5352,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
         // Relay hints are optional; publish proceeds with empty hint slots if lookup fails.
       }
       if (destroyed) {
-        posting = false;
+        setPosting(false);
         return;
       }
       reply = SidecarCore.replyTags(replyTo as unknown as Record<string, unknown>, me(), hints);
@@ -5342,7 +5369,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
       const observed = observedEventRelays(qEv);
       const relayHint = (await resolveAuthorRelayHint(qEv.pubkey, observed)) || '';
       if (destroyed) {
-        posting = false;
+        setPosting(false);
         return;
       }
       const existingQ = qTags.find((t) => t[0] === 'q' && t[1] === qEv.id);
@@ -5397,7 +5424,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
         });
         showToast('success', 'Dry run: would publish reply');
         errEl.textContent = 'Dry run: would publish reply.';
-        posting = false;
+        setPosting(false);
         postLabel.textContent = postLabelText();
         refreshPostState();
         return;
@@ -5407,7 +5434,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
         try {
           await assertMountOwnerForSign();
         } catch (e) {
-          posting = false;
+          setPosting(false);
           if (!destroyed) {
             const msg = e instanceof Error && e.message ? e.message : "Couldn't post reply — please try again.";
             errEl.textContent = msg;
@@ -5418,7 +5445,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
           return;
         }
         if (destroyed) {
-          posting = false;
+          setPosting(false);
           return;
         }
         saveNow();
@@ -5441,7 +5468,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
         savedEl.textContent = '';
         tabDirty = false;
         clearRepeatAsked();
-        posting = false;
+        setPosting(false);
         postLabel.textContent = postLabelText();
         refreshPostState();
         void startMinedReply({
@@ -5508,19 +5535,17 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
           return;
         }
       } catch (e) {
-        if (!destroyed) {
-          console.error('[monocomposer] reply post failed:', e);
-          const msg =
-            e instanceof Error && /Account changed/i.test(e.message)
-              ? e.message
-              : "Couldn't post reply — please try again.";
-          errEl.textContent = msg;
-          showToast('error', msg);
-        }
+        console.error('[monocomposer] reply post failed:', e);
+        const msg =
+          e instanceof Error && /Account changed/i.test(e.message)
+            ? e.message
+            : "Couldn't post reply — please try again.";
+        if (!destroyed) errEl.textContent = msg;
+        showToast('error', msg);
       } finally {
         if (replyDraftKey) endReplyPublish(replyDraftKey);
         removePendingOp(opId);
-        posting = false;
+        setPosting(false);
         if (!destroyed) {
           postLabel.textContent = postLabelText();
           refreshPostState();
@@ -5558,7 +5583,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
         console.info('[monocomposer dry-run schedule]', { ...template, created_at: scheduleTime, relayMode: activeRelayMode });
         showToast('success', `Dry run: would schedule for ${when}`);
         errEl.textContent = `Dry run: would schedule for ${when}.`;
-        posting = false;
+        setPosting(false);
         postLabel.textContent = postLabelText();
         refreshPostState();
         return;
@@ -5602,15 +5627,26 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
           window.dispatchEvent(new CustomEvent('zc:scheduled-changed'));
           const wasResched = !!rescheduling;
           clearAfterPublish();
-          const msg = wasResched ? `Rescheduled for ${when}` : `Scheduled for ${when}`;
+          // Rare: the new one is stored but the original could not be canceled.
+          const bothScheduled = outcome.replacement === 'original_still_scheduled';
+          const msg = bothScheduled
+            ? `Scheduled for ${when}, but the original is still scheduled too. Cancel it in Scheduled so it isn't posted twice.`
+            : wasResched
+              ? `Rescheduled for ${when}`
+              : `Scheduled for ${when}`;
+          const tellScheduled = () =>
+            showToast(bothScheduled ? 'error' : 'success', msg, bothScheduled ? 20000 : 12000, {
+              label: 'View scheduled',
+              href: '/my-kitchen/scheduled'
+            });
           if (!destroyed && opts.onClose) {
-            showToast('success', msg);
+            tellScheduled();
             closedByPost = true;
             opts.onClose();
             return;
           }
-          showToast('success', msg);
-          if (!destroyed) errEl.textContent = `${msg}.`;
+          tellScheduled();
+          if (!destroyed) errEl.textContent = bothScheduled ? msg : `${msg}.`;
         } else if (!destroyed && rescheduling && originalIsSettled(outcome)) {
           errEl.textContent = `${scheduleErrorCopy(outcome)} Nothing was changed, and your text is still here. Scheduling or posting it now makes a new post.`;
           rescheduling = null;
@@ -5621,9 +5657,9 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
           if (outcome.code === 'bad_publish_time') openMoreOptions('schedule');
         }
       } catch (e) {
-        if (!destroyed) errEl.textContent = String((e as Error).message || e);
+        failedToSend(String((e as Error).message || e));
       } finally {
-        posting = false;
+        setPosting(false);
         if (!destroyed) {
           postLabel.textContent = postLabelText();
           refreshPostState();
@@ -5691,18 +5727,14 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
           showToast('info', QUEUED_COPY, 5000);
           closeOnce();
           if (!destroyed && !opts.onClose) errEl.textContent = QUEUED_COPY;
-        } else if (!destroyed) {
-          errEl.textContent = result.error || 'Failed to publish.';
+        } else {
+          failedToSend(result.error || 'Failed to publish.');
         }
       } catch (e) {
-        if (!destroyed) {
-          const msg = String((e as Error).message || e);
-          errEl.textContent = msg;
-          if (/Account changed/i.test(msg)) showToast('error', msg);
-        }
+        failedToSend(String((e as Error).message || e));
       } finally {
         removePendingOp(opId);
-        posting = false;
+        setPosting(false);
         if (!destroyed) {
           postLabel.textContent = postLabelText();
           refreshPostState();
@@ -5714,17 +5746,17 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
     try {
       await assertMountOwnerForSign();
       if (destroyed) {
-        posting = false;
+        setPosting(false);
         return;
       }
       const signed = (await signAuth(template, mountOwner)) as SidecarEvent;
       if (destroyed) {
-        posting = false;
+        setPosting(false);
         return;
       }
       await actuallyPublish(signed, fingerprint, activeRelayMode);
     } catch (e) {
-      posting = false;
+      setPosting(false);
       if (!destroyed) {
         errEl.textContent = String((e as Error).message || e);
         postLabel.textContent = postLabelText();
@@ -5777,7 +5809,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
       tabDirty = false;
       clearRepeatAsked();
     }
-    posting = false;
+    setPosting(false);
     postLabel.textContent = postLabelText();
     refreshPostState();
     paintDraftsCount();
@@ -5893,7 +5925,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
         return;
       }
       if (!report.accepted.length) {
-        if (!destroyed) errEl.textContent = 'No relay accepted it. It is still saved as a draft.';
+        failedToSend('No relay accepted it. It is still saved as a draft.');
         return;
       }
       rememberPosted(fingerprint);
@@ -5917,9 +5949,9 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
       }
       if (!destroyed) errEl.textContent = sent;
     } catch (e) {
-      if (!destroyed) errEl.textContent = String((e as Error).message || e);
+      failedToSend(String((e as Error).message || e));
     } finally {
-      posting = false;
+      setPosting(false);
       if (!destroyed) {
         postLabel.textContent = postLabelText();
         refreshPostState();
@@ -8854,9 +8886,9 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
       editorTab = 'notes';
       const ref = `nostr:${opts.initialQuote.nevent}`;
       const alreadyAttached =
-        media.some((m) => m && m.url === ref) || editorApi.getText().includes(ref);
+        media.some((m) => m && m.quote === ref) || editorApi.getText().includes(ref);
       if (!alreadyAttached) {
-        const quoteSlot: DraftMedia = { url: ref, isQuote: true };
+        const quoteSlot = { quote: ref } as DraftMedia;
         media.push(quoteSlot);
         dockSeen.add(quoteSlot);
       }
