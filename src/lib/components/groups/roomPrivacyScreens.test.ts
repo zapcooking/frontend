@@ -99,6 +99,29 @@ describe('the room list', () => {
     });
   }
 
+  it('closes the menu at the first click elsewhere, and its button opens and closes it', async () => {
+    const other = { ...ROOM, id: 'other', name: 'Other room' };
+    rooms.set([ROOM, other]);
+    mounted = new GroupList({ target: document.body, props: { isLoggedIn: true } });
+    const buttons = [...document.querySelectorAll<HTMLElement>('[title="Group options"]')];
+    const menus = () =>
+      buttons.map((b) => [...b.parentElement!.querySelectorAll('button')].length > 1);
+    const click = async (at: HTMLElement) => {
+      at.click();
+      await settled();
+      return menus();
+    };
+    expect(buttons).toHaveLength(2);
+
+    expect(await click(buttons[0])).toEqual([true, false]);
+    expect(await click(document.body)).toEqual([false, false]);
+    expect(await click(buttons[0])).toEqual([true, false]);
+    expect(await click(buttons[0])).toEqual([false, false]);
+    expect(await click(buttons[0])).toEqual([true, false]);
+    expect(await click(buttons[1])).toEqual([false, true]);
+    expect(await click(document.body)).toEqual([false, false]);
+  });
+
   it('leaves the marks of other rooms alone', async () => {
     rooms.set([
       { ...ROOM, isPrivate: true },
