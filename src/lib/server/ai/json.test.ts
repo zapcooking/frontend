@@ -111,6 +111,24 @@ describe('generateJson', () => {
     }
   });
 
+  it('cut off part way → invalid_output, and the caller can see why', async () => {
+    const r = await generateJson(
+      clientReturning({ ok: true, text: '{"a":"x', cutOff: 'length', requestChars: 1 }),
+      REQ
+    );
+    expect(!r.ok && r.error.category).toBe('invalid_output');
+    expect(r.meta.cutOff).toBe('length');
+  });
+
+  it('cut off after the JSON closed → still parses, and is still marked', async () => {
+    const r = await generateJson(
+      clientReturning({ ok: true, text: '{"a":1}', cutOff: 'length', requestChars: 1 }),
+      REQ
+    );
+    expect(r.ok && r.value).toEqual({ a: 1 });
+    expect(r.meta.cutOff).toBe('length');
+  });
+
   it('provider failure passes through unchanged', async () => {
     const r = await generateJson(
       clientReturning({ ok: false, category: 'timeout', requestChars: 1 }),
