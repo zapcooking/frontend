@@ -164,6 +164,7 @@ const MEALS: Array<[KeeperMeal, RegExp]> = [
 /** Courses this doesn't filter by: "a dessert for two" must not be read as a dinner. */
 const OTHER_COURSE =
   /\b(?:desserts?|cookies?|cakes?|drinks?|smoothies?|cocktails?|bak(?:e|es|ing))\b/i;
+export const namesOtherCourse = (text: string): boolean => OTHER_COURSE.test(text);
 const DAYS = ['sunday', 'monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday'];
 
 /** Is the meal for a Monday–Friday? A day named in the request wins over today. */

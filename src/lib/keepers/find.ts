@@ -31,7 +31,7 @@ export const MAX_OTHER_RECIPES = 3;
 /** Extra community picks to check, in case some are gone or no longer fit. */
 const OTHER_RECIPES_TO_CHECK = 9;
 
-type RecipeEvent = Pick<NDKEvent, 'kind' | 'pubkey' | 'content' | 'tags' | 'created_at'>;
+export type RecipeEvent = Pick<NDKEvent, 'kind' | 'pubkey' | 'content' | 'tags' | 'created_at'>;
 
 export interface KeeperDeps {
   /** The current versions on relays (never only this device's copy), by address. */
@@ -48,6 +48,8 @@ export interface FoundRecipe {
   minutes: number | null;
   /** The recipe's yield as written. */
   servings: string | null;
+  /** The current version, for adding it to groceries. */
+  event?: RecipeEvent;
 }
 
 export interface KeeperMatch extends FoundRecipe {
@@ -56,14 +58,14 @@ export interface KeeperMatch extends FoundRecipe {
 }
 
 /** A usable public recipe, or null when it was deleted, emptied, hidden or isn't a recipe any more. */
-function readableRecipe(event: RecipeEvent | undefined): DiscoveredRecipe | null {
+export function readableRecipe(event: RecipeEvent | undefined): DiscoveredRecipe | null {
   if (!event || !event.content?.trim()) return null;
   if (event.tags.some((t) => t[0] === 'deleted')) return null;
   if (!isRecipeLike({ tags: event.tags, content: event.content })) return null;
   return candidateFromEvent(event as NDKEvent);
 }
 
-function toFound(recipe: DiscoveredRecipe, a: string): FoundRecipe {
+export function toFound(recipe: DiscoveredRecipe, a: string): FoundRecipe {
   return {
     a,
     title: recipe.title,
@@ -129,13 +131,14 @@ export async function findKeepers(
     }
     matches.push({
       ...toFound(recipe, keeper.a),
+      event,
       changed: (await deps.hash(event.content)) !== keeper.hash
     });
   }
   return { matches, notLoaded, unclearTime };
 }
 
-function canCook(content: string | undefined): boolean {
+export function canCook(content: string | undefined): boolean {
   return recipeSections(content ?? '').directions.some((phase) => phase.steps.length > 0);
 }
 
@@ -173,7 +176,7 @@ export async function findOtherRecipes(
     const event = current.get(a);
     const recipe = readableRecipe(event);
     if (!recipe || !fitsRequest(recipe, request) || !canCook(event?.content)) continue;
-    out.push(toFound(recipe, a));
+    out.push({ ...toFound(recipe, a), event });
     if (out.length === MAX_OTHER_RECIPES) break;
   }
   return out;
