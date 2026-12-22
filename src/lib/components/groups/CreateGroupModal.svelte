@@ -33,8 +33,9 @@
 		error = '';
 
 		try {
-			const { groupId, problem } = await startGroup(name.trim(), about.trim(), visibility);
+			const { groupId, problem, notice } = await startGroup(name.trim(), about.trim(), visibility);
 			if (problem) showToast('error', problem);
+			if (notice) showToast('info', notice);
 
 			dispatch('created', { groupId });
 			open = false;

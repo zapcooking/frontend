@@ -80,6 +80,7 @@ import {
   setGroupMetadata,
   sortedGroups,
   startGroup,
+  STARTS_PRIVATE,
   VISIBILITY_PROBLEMS
 } from './groups';
 
@@ -231,7 +232,8 @@ describe('creating a group', () => {
 
   it('"private" sends it and shows what the relay has', async () => {
     relayMakes(true);
-    const { groupId, problem } = await startGroup('Bread', '', 'private');
+    const { groupId, problem, notice } = await startGroup('Bread', '', 'private');
+    expect(notice).toBeNull();
     expect(visibilityTags()).toEqual(['private']);
     expect(problem).toBeNull();
     expect(shown(groupId)).toMatchObject({ name: 'Bread', isPrivate: true });
@@ -239,10 +241,19 @@ describe('creating a group', () => {
 
   it('"public" sends nothing about it and shows what the relay has', async () => {
     relayMakes(true);
-    const { groupId, problem } = await startGroup('Bread', 'Loaves', 'public');
+    const { groupId, problem, notice } = await startGroup('Bread', 'Loaves', 'public');
+    expect(notice).toBe(STARTS_PRIVATE);
     expect(visibilityTags()).toEqual([]);
     expect(problem).toBeNull();
     expect(shown(groupId)).toMatchObject({ name: 'Bread', about: 'Loaves', isPrivate: true });
+  });
+
+  it('"public" says it starts private only when the relay has said so', async () => {
+    relayMakes(false);
+    expect(await startGroup('Bread', '', 'public')).toMatchObject({ problem: null, notice: null });
+    relay.applies = () => {};
+    relay.records = [];
+    expect(await startGroup('Rice', '', 'public')).toMatchObject({ problem: null, notice: null });
   });
 
   it('says so when a private group is not confirmed', async () => {

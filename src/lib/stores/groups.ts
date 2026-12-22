@@ -336,6 +336,9 @@ export const VISIBILITY_PROBLEMS = {
 	unknown: "We couldn't confirm this change. Treat this group as public until you see the lock."
 };
 
+/** For an admin who chose "public": the relay makes every new group private. */
+export const STARTS_PRIVATE = 'This group starts out private. You can make it public from its menu.';
+
 /**
  * Make a group public or private, and show what the relay has afterwards, never
  * only what was asked for. Returns what to tell the admin, or null when it worked.
@@ -360,13 +363,13 @@ export async function changeGroupVisibility(
 /**
  * Create a group and add it to the list with the setting the relay gave it.
  * Choosing "public" sends nothing: the relay makes every new group private, and
- * the list shows that. `problem` is what to tell the admin, or null.
+ * the list shows that. `problem` and `notice` are what to tell the admin, or null.
  */
 export async function startGroup(
 	name: string,
 	about: string,
 	visibility: 'public' | 'private'
-): Promise<{ groupId: string; problem: string | null }> {
+): Promise<{ groupId: string; problem: string | null; notice: string | null }> {
 	const groupId = await createGroup(name, about || undefined);
 	const record =
 		visibility === 'private'
@@ -381,9 +384,11 @@ export async function startGroup(
 		isClosed: record?.isClosed ?? false,
 		isRestricted: record?.isRestricted ?? false
 	});
-	const asked = visibility === 'public' || record?.isPrivate;
+	if (visibility === 'public') {
+		return { groupId, problem: null, notice: record?.isPrivate ? STARTS_PRIVATE : null };
+	}
 	const problem = record ? VISIBILITY_PROBLEMS.stillPublic : VISIBILITY_PROBLEMS.unknown;
-	return { groupId, problem: asked ? null : problem };
+	return { groupId, problem: record?.isPrivate ? null : problem, notice: null };
 }
 
 /**
