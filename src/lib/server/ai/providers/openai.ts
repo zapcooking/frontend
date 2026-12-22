@@ -13,6 +13,7 @@
 
 import type {
   AiContentPart,
+  AiCutOff,
   AiMessage,
   AiProviderAdapter,
   AiResponseFormat,
@@ -162,6 +163,17 @@ export function classifyOpenAiError(status: number | undefined, body: unknown): 
   return 'upstream';
 }
 
+/**
+ * Did the provider stop before the reply was finished? Only the two
+ * documented early stops count. A missing or unknown `finish_reason` is
+ * not reported as a cut-off: we can't say that it was one.
+ */
+function cutOffFrom(finishReason: unknown): AiCutOff | undefined {
+  if (finishReason === 'length') return 'length';
+  if (finishReason === 'content_filter') return 'filter';
+  return undefined;
+}
+
 export function createOpenAiAdapter(fetchImpl?: typeof fetch): AiProviderAdapter {
   return {
     id: 'openai',
@@ -213,9 +225,11 @@ export function createOpenAiAdapter(fetchImpl?: typeof fetch): AiProviderAdapter
         return { ok: false, category: 'upstream', httpStatus, ttfbMs, requestChars };
       }
 
-      const content = data?.choices?.[0]?.message?.content;
+      const choice = data?.choices?.[0];
+      const cutOff = cutOffFrom(choice?.finish_reason);
+      const content = choice?.message?.content;
       if (typeof content !== 'string') {
-        return { ok: false, category: 'empty_response', httpStatus, ttfbMs, requestChars };
+        return { ok: false, category: 'empty_response', cutOff, httpStatus, ttfbMs, requestChars };
       }
 
       const u = data?.usage;
@@ -228,7 +242,7 @@ export function createOpenAiAdapter(fetchImpl?: typeof fetch): AiProviderAdapter
             }
           : undefined;
 
-      return { ok: true, text: content, usage, httpStatus, ttfbMs, requestChars };
+      return { ok: true, text: content, cutOff, usage, httpStatus, ttfbMs, requestChars };
     }
   };
 }
