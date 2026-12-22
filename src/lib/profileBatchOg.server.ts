@@ -13,6 +13,8 @@
  * `timeoutMs` with whatever arrived.
  */
 
+import { isBlockedPubkey } from './blockedAccounts';
+
 export interface OgProfile {
   name?: string;
   picture?: string;
@@ -47,7 +49,7 @@ export async function fetchProfilesForOg(
   timeoutMs: number,
   relays: string[] = PROFILE_RELAYS
 ): Promise<Record<string, OgProfile>> {
-  const wanted = [...new Set(pubkeys)];
+  const wanted = [...new Set(pubkeys)].filter((pk) => !isBlockedPubkey(pk));
   if (wanted.length === 0 || typeof WebSocket === 'undefined') return {};
 
   const newest: Record<string, { created_at: number; profile: OgProfile }> = {};

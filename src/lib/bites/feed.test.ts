@@ -3,6 +3,7 @@ import { getPublicKey } from 'nostr-tools';
 import type { CollectResult, Filter, NostrEvent } from '$lib/relayCollect';
 import { deletionTemplate } from '$lib/eventDeletion';
 import { BitesFeed, BITE_SOURCES, PAGE_SIZE, type BitesState } from './feed';
+import { HIDDEN_BITES } from './hidden';
 import { NOW, ana, ben, clip, sign } from './testClip';
 
 type Behaviour = NostrEvent[] | 'dead' | 'silent';
@@ -159,6 +160,16 @@ describe('the Bites feed', () => {
       expect(await shown([old], [far], [sign(ana, t)])).toEqual([]);
       const farOnly = { ...t, tags: t.tags.filter((x) => x[1] !== old.id) };
       expect(await shown([old], [far], [sign(ana, farOnly)])).toEqual([]);
+    });
+    it("hides both when the copy is on the hidden list, and nobody else's", async () => {
+      const hidden = HIDDEN_BITES.addresses as string[];
+      const theirs = clip({ key: ben, kind: 22, url, at: NOW - 300 });
+      hidden.push(`34236:${getPublicKey(ana)}:copy`);
+      try {
+        expect(await shown([old, theirs], [copy])).toEqual([theirs.id]);
+      } finally {
+        hidden.pop();
+      }
     });
     it('finds a deleted copy that only the check before showing turns up', async () => {
       const quiet = clip({ d: 'copy', url, at: NOW - 200, t: ['holiday'] });

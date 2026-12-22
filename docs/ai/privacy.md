@@ -32,6 +32,7 @@ device ──HTTPS──▶ Cloudflare Worker (our route) ──HTTPS──▶ O
 ```
 [ai] id=<random uuid> feature=<id> provider=<id> model=<id> outcome=<ok|category>
      http=<status> ms=<duration> ttfb_ms=<…> req_chars=<…> tokens_in=<…> tokens_out=<…> tokens_total=<…>
+     cut_off=<length|filter>   (only when the provider stopped early)
 ```
 
 There is no user identifier in that line, so it cannot be joined into a per-user trail.

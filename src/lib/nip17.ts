@@ -21,6 +21,7 @@ import { generateSecretKey, getPublicKey, finalizeEvent, getEventHash, verifyEve
 import * as nip44 from 'nostr-tools/nip44';
 import type NDK from '@nostr-dev-kit/ndk';
 import { NDKEvent, NDKRelaySet } from '@nostr-dev-kit/ndk';
+import { isBlockedPubkey } from '$lib/blockedAccounts';
 
 const TWO_DAYS = 2 * 24 * 60 * 60;
 
@@ -361,6 +362,8 @@ async function openGiftWrap(event: NDKEvent): Promise<DecryptedMessage | null> {
 			console.warn('[NIP-17] Pubkey mismatch: seal.pubkey !== rumor.pubkey');
 			return null;
 		}
+
+		if (isBlockedPubkey(rumor.pubkey)) return null;
 
 		const message: DecryptedMessage = {
 			id: rumor.id || event.id,

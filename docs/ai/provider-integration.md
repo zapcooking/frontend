@@ -26,6 +26,8 @@ Changing production env vars is a deploy decision: none were changed in Phase 1.
    - Make **exactly one** HTTP request, passing `call.signal`.
    - Return `{ ok: true, text, usage?, httpStatus, ttfbMs, requestChars }`, or
      `{ ok: false, category, httpStatus?, ... }`.
+   - Set `cutOff: 'length' | 'filter'` when the provider says it stopped before the reply was
+     finished. Leave it out when it finished, or when it didn't say.
    - Classify failures into the `AiErrorCategory` set. Read the provider's error body only
      to classify it. **Never return, store or log its text**: provider errors echo input.
    - Resolve `fetch` per call (`fetchImpl ?? fetch`), so tests that stub the global see it.
@@ -55,6 +57,7 @@ if (unavailable) return json({...}, { status: unavailable.category === 'disabled
 
 const result = await ai.generate({ feature: 'my-feature', messages, maxOutputTokens: 600, temperature: 0.4 });
 if (!result.ok) { /* map result.error.category to this route's existing response */ }
+if (result.meta.cutOff) { /* result.text is only part of the reply: decide whether to use it */ }
 // spend credits / finish trials ONLY after this point
 ```
 

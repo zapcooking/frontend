@@ -22,6 +22,7 @@
   import { getSiteOrigin } from '$lib/utils/share';
   import { StreamDirectory } from '$lib/streams/directory';
   import { pseudonym, runtime, streamAddress, naddrEncode } from '$lib/streams/parse';
+  import { shownBookmarks } from '$lib/streams/bookmarks';
   import { loadSaved, toggleSavedItem, isSaved } from '$lib/streams/saved';
   import { createStreamPool } from '$lib/streams/relayPage';
   import { fetchChatProfiles, type ChatProfile } from '$lib/streams/chat';
@@ -70,6 +71,7 @@
   /** Recipe title and photo per recipe address, filled as they resolve. */
   let recipeCards = new Map<string, RecipeCard | null>();
   let savedList: StreamBookmark[] = browser ? loadSaved() : [];
+  $: shownSaved = shownBookmarks(savedList);
 
   const GO_LIVE_REFRESH_MS = 20000;
   /** Last known "watching" per session, held through a failed count read. */
@@ -239,7 +241,7 @@
   </div>
 
   {#if tab === 'saved'}
-    {#if savedList.length === 0}
+    {#if shownSaved.length === 0}
       <div class="flex h-64 flex-col items-center justify-center gap-2 text-center">
         <p class="text-sm text-zinc-500">
           No saved streams yet. Tap the bookmark on a stream card to keep it here.
@@ -247,7 +249,7 @@
       </div>
     {:else}
       <ul class="flex flex-col gap-2">
-        {#each savedList as entry (entry.key)}
+        {#each shownSaved as entry (entry.key)}
           {@const href = savedHref(entry)}
           <li
             class="flex items-center gap-3 rounded-xl border px-3 py-2.5"

@@ -82,7 +82,8 @@
   <h1 class="mt-3 text-2xl font-bold">Blogs to check</h1>
   <p class="mb-6 mt-2 text-sm text-caption">
     Open each homepage in your own browser and look in its source for the exact link, with
-    <code>rel="me"</code>, or the code in its header. Then choose what you saw.
+    <code>rel="me"</code>, or the code in its header. Then choose what you saw. If you saw neither,
+    message the cook, because the site won’t tell them.
   </p>
 
   {#if !authed}
