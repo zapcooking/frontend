@@ -245,6 +245,32 @@ describe('adapter', () => {
     });
   }
 
+  const finishes: [unknown, 'length' | 'filter' | undefined][] = [
+    ['stop', undefined],
+    ['length', 'length'],
+    ['content_filter', 'filter'],
+    // Missing or unknown: we can't say it was cut off, so we don't.
+    [undefined, undefined],
+    [null, undefined],
+    ['something_new', undefined]
+  ];
+  for (const [finish_reason, expected] of finishes) {
+    it(`finish_reason ${String(finish_reason)} → cutOff ${String(expected)}`, async () => {
+      const reply = (content: string | null) =>
+        vi.fn(async () => ({
+          ok: true,
+          json: async () => ({ choices: [{ message: { content }, finish_reason }] })
+        })) as unknown as typeof fetch;
+      const partial = await createOpenAiAdapter(reply('Step 1. Chop')).send(call());
+      expect(partial).toMatchObject({ ok: true, text: 'Step 1. Chop' });
+      expect(partial.cutOff).toBe(expected);
+      // Stopped before any text at all: still an empty response, and still marked.
+      const nothing = await createOpenAiAdapter(reply(null)).send(call());
+      expect(nothing).toMatchObject({ ok: false, category: 'empty_response' });
+      expect(nothing.cutOff).toBe(expected);
+    });
+  }
+
   it('unreadable success body → upstream', async () => {
     const fetchImpl = vi.fn(async () => ({
       ok: true,

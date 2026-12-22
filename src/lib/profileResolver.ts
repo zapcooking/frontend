@@ -3,6 +3,7 @@ import { ndk } from './nostr';
 import type { NDKUserProfile, NDKRelaySet, NDKEvent } from '@nostr-dev-kit/ndk';
 import type NDK from '@nostr-dev-kit/ndk';
 import { getAnonChefName } from './anonName';
+import { isBlockedPubkey } from '$lib/blockedAccounts';
 
 // Types for profile data
 export interface ProfileData {
@@ -525,6 +526,7 @@ export async function resolveProfile(nostrString: string, ndkInstance: NDK): Pro
       return null;
     }
     const { pubkey, relays: hintRelays } = decoded;
+    if (isBlockedPubkey(pubkey)) return null;
 
     // Check cache first
     const cached = profileCache[pubkey];
@@ -558,6 +560,8 @@ export async function resolveProfileByPubkey(pubkey: string, ndkInstance: NDK): 
       console.warn('No NDK instance provided for profile resolution');
       return null;
     }
+
+    if (isBlockedPubkey(pubkey)) return null;
 
     // Check cache first
     const cached = profileCache[pubkey];

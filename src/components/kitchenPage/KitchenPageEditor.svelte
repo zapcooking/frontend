@@ -31,6 +31,8 @@
   let newer: CurrentSettings | null = null;
   /** Signed, but too few relays accepted it. */
   let signed: NostrEvent | null = null;
+  /** A save that turned the page on wasn't confirmed, so a relay may have it. */
+  let mayBeOn = false;
 
   let on = false;
   let featured: string[] = [];
@@ -60,6 +62,7 @@
     base = current;
     newer = null;
     signed = null;
+    mayBeOn = false;
     ({ on, featured, collections } = current.settings);
   }
 
@@ -104,6 +107,16 @@
     return event.rawEvent() as NostrEvent;
   }
 
+  function savedMessage(isOn: boolean, wasOpen: boolean): string {
+    // Copies of the page are kept for up to a minute.
+    if (!isOn)
+      return `Saved. Your page is off.${wasOpen ? ' Some people may still see it for about a minute.' : ''}`;
+    if (editor?.name) return 'Saved. Your page is on.';
+    return editor?.nameKnown
+      ? 'Saved. People can open your page once you have a zap.cooking name.'
+      : 'Saved.';
+  }
+
   function say(text: string, isProblem = true) {
     message = text;
     problem = isProblem;
@@ -113,6 +126,8 @@
     if (saving || !base) return;
     saving = true;
     say('', false);
+    // Worked out here, because `live` is still the old value right after "Save mine instead".
+    const wasOpen = (base.settings.on || mayBeOn) && (!!editor?.name || !editor?.nameKnown);
     const sent: PageSettings = { on, featured: [...featured], collections: [...collections] };
     try {
       const result = await savePageSettings({
@@ -129,14 +144,19 @@
         base = result.current;
         signed = null;
         newer = null;
+        mayBeOn = false;
         setKitchenPath(pubkey, sent.on && editor?.name ? `/kitchen/${editor.name}` : null);
-        say(sent.on ? 'Saved. Your page is on.' : 'Saved. Your page is off.', false);
+        say(savedMessage(sent.on, wasOpen), false);
       } else if (result.state === 'changed') {
         newer = result.current;
         signed = null;
+        mayBeOn = false;
       } else if (result.state === 'refused') {
         signed = result.signed;
-        say('Not saved. Too few relays accepted it. Your choices are still here, so try again.');
+        mayBeOn ||= sent.on;
+        say(
+          'We couldn’t confirm that your changes were saved. Your choices are still here, so try again.'
+        );
       } else if (result.state === 'unsigned')
         say('Not saved, because it wasn’t signed. Your choices are still here.');
       else if (result.state === 'unknown')
@@ -179,8 +199,8 @@
   <p class="text-sm text-caption">This isn’t available for your account yet.</p>
 {:else if state === 'locked'}
   <p role="status">
-    These settings were saved by a newer version of Zap Cooking, so they can’t be changed here.
-    Reload the page and try again.
+    These settings can’t be changed here. They may have been saved by a newer version of Zap
+    Cooking. Reload the page and try again.
   </p>
 {:else if state === 'unknown' || !base}
   <div role="status" class="flex flex-col gap-3">
@@ -269,7 +289,9 @@
         Your page was changed on another device, so nothing was saved. Your choices are still here.
       </p>
       <div class="flex flex-wrap gap-2">
-        <button type="button" class="pill" on:click={showNewer}>Show the other choices</button>
+        <button type="button" class="pill" on:click={showNewer}
+          >Use the other device’s choices</button
+        >
         <button type="button" class="pill" on:click={saveMine}>Save mine instead</button>
       </div>
     {:else if message}

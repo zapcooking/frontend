@@ -19,6 +19,7 @@ import { isHellthread } from '$lib/notificationUtils';
 import { judgeReplies, nspamHiddenAuthors, warmNspam } from '$lib/nspam/spamFilter';
 import { decode as decodeBolt11 } from '@gandlaf21/bolt11-decode';
 import { extractZapAmountSats } from '$lib/zapAmount';
+import { isBlockedPubkey } from '$lib/blockedAccounts';
 
 export interface Notification {
   id: string;
@@ -199,6 +200,7 @@ export function visibleFrom(
   const byAuthor = list.filter(
     (n) =>
       !hidden.has(n.id) &&
+      !isBlockedPubkey(n.fromPubkey) &&
       (!n.fromPubkey || (!muted.has(n.fromPubkey) && !spamHidden.has(n.fromPubkey))) &&
       !isNotificationInMutedThread(muteList, n)
   );

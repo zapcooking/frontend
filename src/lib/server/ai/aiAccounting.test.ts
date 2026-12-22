@@ -112,6 +112,13 @@ describe('Cheffy trial samples (non-member text preview)', () => {
     expect(await trialRemaining(db, MARK.pubkey)).toBe(2);
   });
 
+  // Today's behavior, not a goal: Taste Test stops counting cut-off replies.
+  it('cut-off reply: shown and counted, as before', async () => {
+    const res = await chat('cut-off');
+    expect(res.status).toBe(200);
+    expect(await trialRemaining(db, MARK.pubkey)).toBe(2);
+  });
+
   it('a failure then a retry with a NEW request id spends one sample total', async () => {
     await chat('upstream-500');
     await chat('success');
@@ -178,6 +185,14 @@ describe('Note-review paid credits (non-member, 21-sat credit)', () => {
     expect(mocks.useCredit).toHaveBeenCalledTimes(1);
     expect(mocks.releaseCredit).not.toHaveBeenCalled();
     expect((await res.json()).creditsRemaining).toBe(0);
+  });
+
+  // Today's behavior, not a goal: the client now reports it, nothing acts on it yet.
+  it('cut-off draft: still spends the credit, as before', async () => {
+    const res = await review('cut-off');
+    expect(res.status).toBe(200);
+    expect(mocks.useCredit).toHaveBeenCalledTimes(1);
+    expect(mocks.releaseCredit).not.toHaveBeenCalled();
   });
 
   it('zero balance: 403 before any provider call', async () => {

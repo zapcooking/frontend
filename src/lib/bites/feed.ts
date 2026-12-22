@@ -8,7 +8,7 @@
  * - Before a clip is shown, the same relays are asked for a newer version (a
  *   newer one may have lost its cooking tag) and for the creator's deletion.
  * - A kind 22 clip goes when its creator's 34236 copy of the same video was
- *   deleted or got a content warning, so those copies are looked for too.
+ *   deleted, hidden or got a content warning, so those copies are looked for too.
  */
 import { verifyEvent } from 'nostr-tools';
 import { DIVINE_VIDEO_RELAY, KIND_ADDRESSABLE_SHORT, KIND_VIDEO_SHORT, dTagOf } from '$lib/nip71';
@@ -19,6 +19,7 @@ import {
   clipKey,
   hasWarning,
   isDeletedBy,
+  isHidden,
   isSameVideo,
   newestFirst,
   whyNotABite,
@@ -243,7 +244,8 @@ export class BitesFeed {
       if (!versions.some((e) => !whyNotABite(e, now))) continue;
       const newest = this.newest(versions);
       if (!newest || whyNotABite(newest, now) || this.isDeleted(newest)) continue;
-      if (this.copiesOf(newest).some((c) => hasWarning(c) || this.isDeleted(c))) continue;
+      if (this.copiesOf(newest).some((c) => hasWarning(c) || isHidden(c) || this.isDeleted(c)))
+        continue;
       found.push(newest);
     }
     return withoutRepeats(found);

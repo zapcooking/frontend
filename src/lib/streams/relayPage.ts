@@ -9,19 +9,26 @@
  */
 
 import { SimplePool } from 'nostr-tools/pool';
-import type { Filter } from 'nostr-tools/filter';
-import { verifyEvent } from 'nostr-tools/pure';
+import { matchFilter, type Filter } from 'nostr-tools/filter';
+import { verifyEvent, type Event } from 'nostr-tools/pure';
+import { isBlockedEvent } from '../blockedAccounts';
 import type { NostrEventLike } from './types';
 
 export interface RelayPageResult<T extends NostrEventLike = NostrEventLike> {
   events: T[];
+  /**
+   * Blocked accounts' events the relay sent, never to be shown. They count
+   * toward how full the page was and how far back it reached: without them a
+   * full page looks short, and a short page means the end of the history.
+   */
+  dropped: T[];
   /** True when the relay actually sent EOSE; false on timeout or close. */
   complete: boolean;
 }
 
 /**
  * Query one relay until EOSE or `timeout`. Resolves (never rejects); a pool
- * connection failure resolves `{events: [], complete: false}`. `onEvent`
+ * connection failure resolves `{events: [], dropped: [], complete: false}`. `onEvent`
  * fires as events arrive, so callers can paint early.
  */
 export function relayPage<T extends NostrEventLike = NostrEventLike>(
@@ -34,6 +41,7 @@ export function relayPage<T extends NostrEventLike = NostrEventLike>(
 ): Promise<RelayPageResult<T>> {
   return new Promise((resolve) => {
     const events: T[] = [];
+    const dropped: T[] = [];
     let sub: { close: () => void } | null = null;
     let done = false;
     const finish = (complete: boolean) => {
@@ -42,7 +50,7 @@ export function relayPage<T extends NostrEventLike = NostrEventLike>(
       clearTimeout(timer);
       signal?.removeEventListener('abort', abort);
       sub?.close();
-      resolve({ events, complete });
+      resolve({ events, dropped, complete });
     };
     const abort = () => finish(false);
     const timer = setTimeout(abort, timeout);
@@ -65,6 +73,13 @@ export function relayPage<T extends NostrEventLike = NostrEventLike>(
             events.push(e);
             onEvent?.(e);
           },
+          // Whatever the pool refused: a blocked account's event, or a bad one.
+          oninvalidevent: (event: Event) => {
+            if (done || !isBlockedEvent(event)) return;
+            if (matchFilter(filter, event) && verifyEvent(event)) {
+              dropped.push(event as NostrEventLike as T);
+            }
+          },
           oneose: () => finish(true),
           onclose: () => finish(false)
         } as never);
@@ -74,7 +89,13 @@ export function relayPage<T extends NostrEventLike = NostrEventLike>(
   });
 }
 
-/** A nostr-tools pool that verifies signatures, for scans and discovery. */
+/**
+ * A nostr-tools pool that verifies signatures, for scans and discovery. It
+ * also drops blocked accounts' events: these reads don't go through NDK, where
+ * the rest of the site drops them.
+ */
 export function createStreamPool(): SimplePool {
-  return new SimplePool({ verifyEvent } as never);
+  const accept = (event: Parameters<typeof verifyEvent>[0]) =>
+    !isBlockedEvent(event) && verifyEvent(event);
+  return new SimplePool({ verifyEvent: accept } as never);
 }

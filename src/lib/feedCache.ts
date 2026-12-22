@@ -2,6 +2,7 @@ import { cacheManager, FEED_CACHE_CONFIG, createCacheKey } from './cache';
 import { NDKEvent, type NostrEvent } from '@nostr-dev-kit/ndk';
 import { get } from 'svelte/store';
 import { ndk } from './nostr';
+import { isBlockedEvent } from '$lib/blockedAccounts';
 
 export interface FeedCacheData {
   events: NostrEvent[];
@@ -77,7 +78,7 @@ export class FeedCacheService {
       this.refreshInBackground(options);
     }
 
-    return cachedData.events.map(hydrateCachedEvent);
+    return cachedData.events.filter((e) => !isBlockedEvent(e)).map(hydrateCachedEvent);
   }
 
   /**

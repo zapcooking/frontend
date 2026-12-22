@@ -18,6 +18,8 @@
  *     `{ ok: false, error: AiError }` with a normalized category, so a
  *     route's catch-all can't turn an upstream failure into a leaked
  *     message or an accidental success path.
+ *   - A reply the provider stopped early is marked in `meta.cutOff`. It is
+ *     still `ok: true`; the feature decides what a partial reply is worth.
  *   - One privacy-safe log line (see privacy.ts). The client logs nothing
  *     else, and holds nothing content-bearing in its errors.
  */
@@ -121,7 +123,8 @@ export function createAiClient(platform?: AiPlatformLike, options: AiClientOptio
       ...meta,
       httpStatus: outcome?.httpStatus,
       ttfbMs: outcome?.ttfbMs,
-      requestChars: outcome?.requestChars
+      requestChars: outcome?.requestChars,
+      ...(outcome?.cutOff ? { cutOff: outcome.cutOff } : {})
     };
     logAiCall({ ...full, outcome: category });
     return {
@@ -232,7 +235,8 @@ export function createAiClient(platform?: AiPlatformLike, options: AiClientOptio
         ...withDeadline(),
         httpStatus: outcome.httpStatus,
         ttfbMs: outcome.ttfbMs,
-        requestChars: outcome.requestChars
+        requestChars: outcome.requestChars,
+        ...(outcome.cutOff ? { cutOff: outcome.cutOff } : {})
       };
       logAiCall({
         ...meta,
