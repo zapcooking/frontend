@@ -4,6 +4,7 @@
  */
 
 import { isBlockedPubkey } from '../blockedAccounts';
+import { parseCoordinate } from '../coordinate';
 import { streamBookmark } from './parse';
 import type { StreamBookmark } from './types';
 
@@ -28,7 +29,7 @@ export function mergeBookmarks(
  */
 export function shownBookmarks(items: StreamBookmark[]): StreamBookmark[] {
   return items.filter(
-    (item) => !isBlockedPubkey(item.host) && !isBlockedPubkey(item.key.split(':')[1])
+    (item) => !isBlockedPubkey(item.host) && !isBlockedPubkey(parseCoordinate(item.key)?.pubkey)
   );
 }
 
