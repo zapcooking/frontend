@@ -142,6 +142,27 @@ export async function discoverOwnWriteRelays(
 export const READ_GRACE_MS = 1000;
 
 /**
+ * One of the member's own lists. A plain replaceable kind (10000, 10003)
+ * has no `dTag`.
+ */
+export interface OwnListId {
+  kind: number;
+  dTag?: string;
+}
+
+const RECIPE_LIST_KIND = 30001;
+
+/** Whether `event` is this member's copy of this list. */
+export function isOwnListEvent(
+  event: { kind?: number; pubkey?: string; tags: string[][] },
+  pubkey: string,
+  { kind, dTag }: OwnListId
+): boolean {
+  if (event.pubkey !== pubkey || event.kind !== kind) return false;
+  return dTag === undefined || event.tags.find((t) => t[0] === 'd')?.[1] === dTag;
+}
+
+/**
  * Read one of the member's lists from every relay lists are written to, all
  * in parallel, each bounded by SAVED_LIST_READ_TIMEOUT_MS. Returns the exact
  * relay set it read, which the edit then publishes to — resolving the set
@@ -155,10 +176,14 @@ export const READ_GRACE_MS = 1000;
  * silent — one dead relay no longer costs the full timeout. While no list
  * has been found every relay is waited for, as before: "there is no list"
  * (which a first save builds on) keeps the full read.
+ *
+ * `list` is a recipe list's d tag (kind 30001, on the recipe-list relays) or
+ * any other of the member's own lists, which live on their write relays and
+ * the app's relays.
  */
 export async function readListFromRelays(
   pubkey: string,
-  dTag: string,
+  list: string | OwnListId,
   query: QueryList = queryRelayNewest,
   opts: { early?: boolean } = {}
 ): Promise<{
@@ -170,9 +195,18 @@ export async function readListFromRelays(
   const own = await discoverOwnWriteRelays(pubkey, query);
   if (own.status === 'unknown')
     return { answers: [], ownWrite: [], urls: [], discovery: 'unknown' };
-  const { listRelayUrlsFrom } = await import('$lib/nip65Routing');
-  const urls = await listRelayUrlsFrom(own.write);
-  const filter: Filter = { kinds: [30001], authors: [pubkey], '#d': [dTag], limit: 1 };
+  const routing = await import('$lib/nip65Routing');
+  const id = typeof list === 'string' ? { kind: RECIPE_LIST_KIND, dTag: list } : list;
+  const urls =
+    typeof list === 'string'
+      ? await routing.listRelayUrlsFrom(own.write)
+      : await routing.ownAndAppRelayUrlsFrom(own.write);
+  const filter: Filter = { kinds: [id.kind], authors: [pubkey], limit: 1 };
+  if (id.dTag !== undefined) filter['#d'] = [id.dTag];
+  const isTheirs = (l: ListEvent) =>
+    typeof list === 'string'
+      ? (l as { pubkey?: string }).pubkey === pubkey
+      : isOwnListEvent(l, pubkey, list);
   const got: (ListRelayAnswer | undefined)[] = urls.map(() => undefined);
   const silent = (url: string): ListRelayAnswer => ({ url, ok: false, list: null });
   const answersNow = () => got.map((a, i) => a ?? silent(urls[i]));
@@ -188,8 +222,8 @@ export async function readListFromRelays(
       query(url, filter, SAVED_LIST_READ_TIMEOUT_MS)
         .catch(() => silent(url))
         .then((a) => {
-          // A relay can only answer for this author and d tag; drop anything else.
-          if (a.list && (a.list as ListEvent & { pubkey?: string }).pubkey !== pubkey) a.list = null;
+          // A relay can only answer for this author and list; drop anything else.
+          if (a.list && !isTheirs(a.list)) a.list = null;
           got[i] = a;
           if (--pending === 0) return done();
           const now = answersNow();
@@ -322,17 +356,27 @@ export function isFreshAccount(pubkey: string): boolean {
 
 /** The newest version of each list seen or published this session, per account. */
 const seenLists = new Map<string, ListEvent>();
-const seenKey = (pubkey: string, dTag: string) => `${pubkey}:${dTag}`;
+const seenKey = (pubkey: string, dTag: string | undefined, kind: number) =>
+  `${pubkey}:${kind}:${dTag ?? ''}`;
 
-export function noteListSeen(pubkey: string, dTag: string, list: ListEvent | null): void {
+export function noteListSeen(
+  pubkey: string,
+  dTag: string | undefined,
+  list: ListEvent | null,
+  kind = RECIPE_LIST_KIND
+): void {
   if (!list) return;
-  const k = seenKey(pubkey, dTag);
+  const k = seenKey(pubkey, dTag, kind);
   const newest = newestList(seenLists.get(k), list);
   if (newest) seenLists.set(k, newest);
 }
 
-export function getListSeen(pubkey: string, dTag: string): ListEvent | null {
-  return seenLists.get(seenKey(pubkey, dTag)) ?? null;
+export function getListSeen(
+  pubkey: string,
+  dTag: string | undefined,
+  kind = RECIPE_LIST_KIND
+): ListEvent | null {
+  return seenLists.get(seenKey(pubkey, dTag, kind)) ?? null;
 }
 
 /** Test seam. */
