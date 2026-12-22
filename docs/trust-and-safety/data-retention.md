@@ -11,6 +11,8 @@ Public text for these rows: Privacy Policy §1.6, §1.7 (reports, every surface)
 | "Watching now" heartbeat codes | About 60 seconds after the last heartbeat | Held only by the session's counter (memory plus its own short-lived storage); never in D1, KV, browser storage or logs (see below) |
 | The session counter's totals (peak, viewer time) | Until the sweep records them on the session row (about 5 minutes after the end), at most 2 days after the last heartbeat | Two integers in the session's presence Durable Object; nothing per viewer |
 | Reports, report text and IP-derived anti-abuse identifier | 90 days | Preservation/legal hold. The Go live identifier is a keyed hash (see below, settled in #977) |
+| Reports about child safety or illegal content sent to `/api/reads/moderation/report` (post ID, author, reason, the reporter's note, time) | No expiry until Seth and a lawyer set one | No identifier for the reporter. Code: `src/lib/reads/moderation.server.ts` |
+| Who handled a report and when (admin pubkey, time, a hash of the post ID and author; `reads_mod:handled:`) | 90 days after it is handled; no expiry for child safety and illegal content | `src/lib/reads/reportQueue.server.ts` |
 | Host restrictions (blocks) and hidden-commenter state | Until removed | Periodic necessity review; a block is not lifted by account deletion |
 | Approved-hosts list | Until the host is removed | Periodic necessity review |
 | Hosting access requests (pubkey, optional note, decision) | Pending: until decided. Approved or declined: 90 days after the decision | Set in #977 and deleted by the sweep. Not removed by the account-deletion purge; it follows this schedule. Disclosed in Privacy §9 and on /delete-account |

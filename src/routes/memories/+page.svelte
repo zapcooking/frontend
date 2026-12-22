@@ -2,6 +2,7 @@
   import { onMount, onDestroy } from 'svelte';
   import { browser } from '$app/environment';
   import { ndk, userPublickey } from '$lib/nostr';
+  import { hiddenPosts } from '$lib/deletedPosts';
   import {
     getMemoriesCached,
     refreshMemories,
@@ -18,8 +19,10 @@
   let destroyed = false;
 
   $: isLoggedIn = $userPublickey !== '';
-  $: sortedGroups = [...groups].sort((a, b) => a.yearsAgo - b.yearsAgo);
-  $: allEmpty = groups.length > 0 && groups.every((g) => g.events.length === 0);
+  $: sortedGroups = groups
+    .map((g) => ({ ...g, events: g.events.filter((e) => !$hiddenPosts.has(e.id)) }))
+    .sort((a, b) => a.yearsAgo - b.yearsAgo);
+  $: allEmpty = sortedGroups.length > 0 && sortedGroups.every((g) => g.events.length === 0);
 
   const todayLabel = new Date().toLocaleDateString(undefined, {
     weekday: 'long',

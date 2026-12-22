@@ -8,7 +8,7 @@
 import { json, type RequestHandler } from '@sveltejs/kit';
 import { env } from '$env/dynamic/private';
 import { lookupName } from '$lib/handleDirectory.server';
-import { mayHaveKitchenPage } from '$lib/kitchenPage/access.server';
+import { mayShowKitchenPage } from '$lib/kitchenPage/access.server';
 import { loadKitchenPage } from '$lib/kitchenPage/kitchenPage.server';
 import { loadReadsModerationLists } from '$lib/reads/moderation.server';
 
@@ -16,7 +16,7 @@ export const GET: RequestHandler = async ({ params, platform }) => {
   const pubkey = params.pubkey?.toLowerCase() ?? '';
   const answer = (path: string | null, known = true) =>
     json({ path }, { headers: { 'Cache-Control': known ? 'public, max-age=60' : 'no-store' } });
-  if (!mayHaveKitchenPage(env, pubkey)) return answer(null);
+  if (!mayShowKitchenPage(env, pubkey)) return answer(null);
 
   const name = await lookupName(pubkey, env.RELAY_API_SECRET);
   if (!name.ok) return answer(null, false);

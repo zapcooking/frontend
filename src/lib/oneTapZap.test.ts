@@ -215,3 +215,15 @@ describe('sendZapAmount', () => {
     expect(m.completedMark).not.toHaveBeenCalled();
   });
 });
+
+it('an invoice for another amount: nothing is paid or counted', async () => {
+  const { InvoiceAmountError, INVOICE_AMOUNT_MESSAGE } = await import('./invoiceAmount');
+  const { sendZapAmount } = await import('./oneTapZap');
+  m.createZap.mockRejectedValue(new InvoiceAmountError());
+  for (const result of [await zap(), await sendZapAmount(target, 21)]) {
+    expect(result).toEqual({ success: false, status: 'prepare', error: INVOICE_AMOUNT_MESSAGE });
+  }
+  expect(m.createZap).toHaveBeenCalledTimes(2);
+  expect(m.sendPayment).not.toHaveBeenCalled();
+  expect(m.optimistic).not.toHaveBeenCalled();
+});

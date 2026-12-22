@@ -56,8 +56,12 @@ export type SaveResult =
   | { state: 'locked' }
   /** Not signed, so nothing was sent. */
   | { state: 'unsigned' }
-  /** Too few relays accepted it. Give `signed` back to send the same one again. */
-  | { state: 'refused'; signed: NostrEvent }
+  /**
+   * Too few relays accepted it. Give `signed` back to send the same one again, along with
+   * `base`, the settings it was made from: turning a page off can start from newer ones than
+   * it was given.
+   */
+  | { state: 'refused'; signed: NostrEvent; base: CurrentSettings }
   /** The account changed on the way. Nothing was sent. */
   | { state: 'stopped' };
 
@@ -217,7 +221,13 @@ function isWhatWasAsked(signed: NostrEvent, asked: Unsigned, pubkey: string): bo
   );
 }
 
-export async function savePageSettings(options: {
+/** These choices only turn the page off. Nobody needs a membership for that. */
+export const onlyTurnsOff = (choices: PageSettings, saved: PageSettings): boolean =>
+  !choices.on &&
+  choices.featured.join() === saved.featured.join() &&
+  choices.collections.join() === saved.collections.join();
+
+interface SaveOptions {
   pubkey: string;
   own: string[];
   choices: PageSettings;
@@ -228,7 +238,9 @@ export async function savePageSettings(options: {
   sign: (event: Unsigned) => Promise<NostrEvent | null>;
   /** Whether the same account is still signed in. */
   stillHere: () => boolean;
-}): Promise<SaveResult> {
+}
+
+export async function savePageSettings(options: SaveOptions): Promise<SaveResult> {
   const { pubkey, own, choices, base, sign, stillHere } = options;
   const now = await loadPageSettings(pubkey, own);
   if (!stillHere()) return { state: 'stopped' };
@@ -247,6 +259,19 @@ export async function savePageSettings(options: {
     if (!stillHere()) return { state: 'stopped' };
     if (!signed || !isWhatWasAsked(signed, asked, pubkey)) return { state: 'unsigned' };
   }
-  if (!(await sendToAll(signed, own))) return { state: 'refused', signed };
+  if (!(await sendToAll(signed, own))) return { state: 'refused', signed, base };
   return { state: 'saved', current: { settings: choices, record: signed, deleted: false } };
+}
+
+/**
+ * Turn the page off and keep everything else as it was saved. If another device saved since,
+ * its choices are the ones kept: whoever turns a page off wants it off either way.
+ */
+export async function turnPageOff(options: Omit<SaveOptions, 'choices'>): Promise<SaveResult> {
+  const off = (base: CurrentSettings) =>
+    savePageSettings({ ...options, base, choices: { ...base.settings, on: false } });
+  const result = await off(options.base);
+  if (result.state !== 'changed') return result;
+  if (!result.current.settings.on) return { state: 'saved', current: result.current };
+  return off(result.current);
 }

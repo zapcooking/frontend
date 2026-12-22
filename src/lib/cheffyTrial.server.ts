@@ -88,12 +88,13 @@ export async function releaseTrial(
     .run();
 }
 
-/** Messages a day that one account gets back after leaving before the reply. */
+/** Messages a day that one account gets back after leaving early, or after the content filter. */
 export const GIVEN_BACK_A_DAY = 3;
 
 /**
  * Leaving stops the AI call, but it has already cost something. So only a few are
- * given back; after that a message you leave is used up.
+ * given back; after that a message you leave is used up. The same goes for a reply the
+ * provider's content filter stopped, which a cook could set off again and again.
  */
 export async function releaseAfterLeaving(
   db: TrialDatabase,

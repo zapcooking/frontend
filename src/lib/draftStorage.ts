@@ -15,6 +15,9 @@ import { browser } from '$app/environment';
 export const RECIPE_DRAFTS = 'zapcooking_recipe_drafts';
 export const ARTICLE_DRAFTS = 'zapcooking_article_drafts';
 export const NOTE_DRAFT = 'zapcooking_note_draft';
+export const MONO_LEGACY_DRAFT = 'zapcooking_mono_draft';
+export const MONO_LEGACY_RECIPE_DRAFT = 'zapcooking_mono_recipe_draft';
+export const MONO_LEGACY_ARTICLE_DRAFT = 'zapcooking_mono_article_draft';
 const OLD_DRAFTS_OWNER = 'zapcooking_old_drafts_owner';
 
 /** Where `owner`'s drafts are; '' is nobody signed in. */
@@ -41,7 +44,14 @@ function write(key: string, value: string): boolean {
 export function rememberOldDraftsOwner(): void {
   if (!browser) return;
   try {
-    const left = [RECIPE_DRAFTS, ARTICLE_DRAFTS, NOTE_DRAFT].some((key) => read(key) !== null);
+    const left = [
+      RECIPE_DRAFTS,
+      ARTICLE_DRAFTS,
+      NOTE_DRAFT,
+      MONO_LEGACY_DRAFT,
+      MONO_LEGACY_RECIPE_DRAFT,
+      MONO_LEGACY_ARTICLE_DRAFT
+    ].some((key) => read(key) !== null);
     if (!left) localStorage.removeItem(OLD_DRAFTS_OWNER);
     else if (!read(OLD_DRAFTS_OWNER)) {
       const last =
@@ -53,6 +63,16 @@ export function rememberOldDraftsOwner(): void {
   }
 }
 rememberOldDraftsOwner();
+
+/** Whether `owner` is the recorded author of unscoped legacy drafts in this browser. */
+export function isOldDraftsOwner(owner: string): boolean {
+  if (!browser || !owner) return false;
+  try {
+    return read(OLD_DRAFTS_OWNER) === owner;
+  } catch {
+    return false;
+  }
+}
 
 /** The places to take drafts in from when `owner` is signed in. */
 function unclaimed(base: string, owner: string): string[] {

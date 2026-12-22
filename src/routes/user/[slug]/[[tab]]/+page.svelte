@@ -29,6 +29,7 @@
   import PencilSimpleIcon from 'phosphor-svelte/lib/PencilSimple';
   import SpinnerIcon from 'phosphor-svelte/lib/SpinnerGap';
   import { muteListStore, mutedPubkeys } from '$lib/muteListStore';
+  import { hiddenPosts } from '$lib/deletedPosts';
   import { setPubkeyMuted } from '$lib/muteToggle';
   import { requestProvider } from 'webln';
   import { canOneTapZap, sendOneTapZap } from '$lib/oneTapZap';
@@ -131,6 +132,7 @@
     alt?: string;
   };
   let mediaItems: MediaItem[] = [];
+  $: shownMedia = mediaItems.filter((m) => !$hiddenPosts.has(m.event.id));
   let mediaLoaded = false;
   let loadingMoreMedia = false;
   let hasMoreMedia = true;
@@ -2122,9 +2124,9 @@
           <div class="media-tile-skeleton animate-pulse"></div>
         {/each}
       </div>
-    {:else if mediaItems.length > 0}
+    {:else if shownMedia.length > 0}
       <div class="media-grid">
-        {#each mediaItems as item}
+        {#each shownMedia as item}
           <a href={getMediaEventUrl(item.event)} class="media-tile">
             {#if item.type === 'video'}
               <video

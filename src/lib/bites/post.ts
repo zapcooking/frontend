@@ -11,7 +11,7 @@
  *
  * Not through publishQueue, which gives up on an event after a while.
  */
-import { findEvent } from '$lib/eventDeletion';
+import { findEvent } from '$lib/signedSend';
 import type { NostrEvent } from '$lib/relayCollect';
 import { publishToRelay } from '$lib/rawPublish';
 import type { BiteDraft, UploadedVideo } from './draft';

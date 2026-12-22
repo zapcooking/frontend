@@ -124,7 +124,12 @@ export class SsrfGuardError extends Error {
 export async function fetchWithSsrfGuard(
   rawUrl: string,
   init: RequestInit = {},
-  options: { maxRedirects?: number; fetchImpl?: typeof fetch } = {}
+  options: {
+    maxRedirects?: number;
+    fetchImpl?: typeof fetch;
+    /** Optional per-hop URL validator (e.g. approved-host allowlist). Return an error reason string to block. */
+    validateUrl?: (url: URL) => string | null;
+  } = {}
 ): Promise<{ response: Response; finalUrl: string }> {
   const maxRedirects = options.maxRedirects ?? DEFAULT_MAX_REDIRECTS;
   const doFetch = options.fetchImpl ?? fetch;
@@ -135,12 +140,19 @@ export async function fetchWithSsrfGuard(
     if (!parsed.ok) {
       throw new SsrfGuardError(parsed.reason, hop);
     }
+    if (options.validateUrl) {
+      const blocked = options.validateUrl(parsed.url);
+      if (blocked) {
+        throw new SsrfGuardError(blocked, hop);
+      }
+    }
 
     const target = parsed.url.toString();
     const response = await doFetch(target, { ...init, redirect: 'manual' });
 
     if (response.status >= 300 && response.status < 400) {
       const location = response.headers.get('location');
+      void response.body?.cancel().catch(() => {});
       if (!location) {
         throw new SsrfGuardError(`redirect without Location (${response.status})`, hop);
       }

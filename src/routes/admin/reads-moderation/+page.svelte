@@ -1,33 +1,26 @@
 <script lang="ts">
   /**
    * /admin/reads-moderation — edit Reads blocklists / denylist and review
-   * the keyword-hit + user-report queue.
+   * the reports and keyword hits. Never load or preview a reported post here
+   * (ReportList.svelte).
    *
    * NIP-98 signed, same as /admin/promos. KV writes may take ~1m to
    * propagate across Cloudflare edges.
    */
   import { ndk, userPublickey } from '$lib/nostr';
   import { isAdmin } from '$lib/adminAuth';
+  import { whenAuthManagerCreated } from '$lib/authManager';
   import { signNip98AuthHeader } from '$lib/nip98';
   import type { ReadsModerationLists } from '$lib/reads/moderationConfig';
-
-  interface ReviewLog {
-    kind: 'keyword' | 'report';
-    eventId: string;
-    pubkey: string;
-    naddr: string;
-    matchedTerm?: string;
-    field?: string;
-    reason?: string;
-    details?: string;
-    createdAt: string;
-    ipHash: string;
-  }
+  import type { ReportedItem, ReportQueue } from '$lib/reads/reportQueue';
+  import ReportList from './ReportList.svelte';
 
   let loading = false;
   let loadError = '';
   let lists: ReadsModerationLists | null = null;
-  let logs: ReviewLog[] = [];
+  /** null when the reports couldn't be read. */
+  let queue: ReportQueue | null = null;
+  let reportError = '';
   let busy = false;
   let actionError = '';
   let savedHint = '';
@@ -70,12 +63,19 @@
     loading = true;
     loadError = '';
     try {
+      // The admin messages link straight here, and on a page load the account is known before
+      // it can sign. Someone who turns out to be signed out is asked to sign in instead.
+      await (await whenAuthManagerCreated()).whenRestored();
+      if (!isAdmin($userPublickey)) return;
       const res = await signedFetch('GET', '/api/admin/reads-moderation');
       if (res.status === 403) throw new Error('Forbidden');
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      const data = (await res.json()) as { lists: ReadsModerationLists; logs: ReviewLog[] };
+      const data = (await res.json()) as {
+        lists: ReadsModerationLists;
+        queue: ReportQueue | null;
+      };
       applyLists(data.lists);
-      logs = data.logs || [];
+      queue = data.queue;
     } catch (err) {
       loadError = err instanceof Error ? err.message : String(err);
     } finally {
@@ -110,22 +110,77 @@
     }
   }
 
-  async function blockFromLog(pubkey: string) {
+  /** One of the buttons on a report. Says what went wrong next to the reports. */
+  async function act(body: Record<string, unknown>) {
+    const res = await signedFetch('POST', '/api/admin/reads-moderation', JSON.stringify(body));
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    return res.json();
+  }
+
+  async function run(work: () => Promise<void>) {
     if (busy) return;
     busy = true;
-    actionError = '';
-    const bodyString = JSON.stringify({ action: 'block-pubkey', pubkey });
+    reportError = '';
     try {
-      const res = await signedFetch('POST', '/api/admin/reads-moderation', bodyString);
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      const data = (await res.json()) as { lists: ReadsModerationLists };
-      applyLists(data.lists);
+      await work();
     } catch (err) {
-      actionError = err instanceof Error ? err.message : String(err);
+      reportError = err instanceof Error ? err.message : String(err);
     } finally {
       busy = false;
     }
   }
+
+  const without = (items: ReportedItem[], { id }: ReportedItem) => items.filter((i) => i.id !== id);
+
+  const handle = (item: ReportedItem) =>
+    run(async () => {
+      const { handled } = await act({
+        action: 'handle-report',
+        id: item.id,
+        upTo: item.last,
+        seen: item.count
+      });
+      if (!queue) return;
+      queue = {
+        ...queue,
+        open: without(queue.open, item),
+        openTotal: queue.openTotal - 1,
+        handled: [{ ...item, open: false, handled }, ...queue.handled],
+        handledTotal: queue.handledTotal + 1
+      };
+    });
+
+  const reopen = (item: ReportedItem) =>
+    run(async () => {
+      await act({ action: 'reopen-report', id: item.id });
+      if (!queue) return;
+      const opened = { ...item, open: true, handled: undefined };
+      queue = {
+        ...queue,
+        handled: without(queue.handled, item),
+        handledTotal: queue.handledTotal - 1,
+        open: item.urgent ? [opened, ...queue.open] : [...queue.open, opened],
+        openTotal: queue.openTotal + 1
+      };
+    });
+
+  const showNotes = (item: ReportedItem) =>
+    run(async () => {
+      const { notes, moreNotes } = await act({
+        action: 'report-notes',
+        id: item.id,
+        upTo: item.last,
+        skip: item.notes.length
+      });
+      const add = (i: ReportedItem) =>
+        i.id === item.id ? { ...i, notes: [...i.notes, ...notes], moreNotes } : i;
+      if (queue) queue = { ...queue, open: queue.open.map(add), handled: queue.handled.map(add) };
+    });
+
+  const blockFromReport = (pubkey: string) =>
+    run(async () => {
+      applyLists((await act({ action: 'block-pubkey', pubkey })).lists);
+    });
 </script>
 
 <svelte:head>
@@ -147,7 +202,45 @@
     <p class="muted">Loading…</p>
   {:else if loadError}
     <p class="error">{loadError}</p>
+    <button class="save" on:click={loadAll}>Try again</button>
   {:else if lists}
+    <section>
+      <h2>Open reports</h2>
+      <p class="hint">
+        Child safety and illegal content come first. The posts are never loaded here, and a report
+        hides nothing for anyone except the person who sent it. Changes can take about a minute to
+        show after a reload.
+      </p>
+      {#if reportError}<p class="error">{reportError}</p>{/if}
+      {#if !queue}
+        <p class="error">The reports couldn't be loaded. Reload the page to try again.</p>
+      {:else}
+        {#if queue.incomplete}
+          <p class="error">There are too many older reports to read, so some are missing here.</p>
+        {/if}
+        <ReportList
+          items={queue.open}
+          total={queue.openTotal}
+          {busy}
+          on:handle={(e) => handle(e.detail)}
+          on:notes={(e) => showNotes(e.detail)}
+          on:block={(e) => blockFromReport(e.detail.pubkey)}
+        />
+      {/if}
+    </section>
+    {#if queue}
+      <section>
+        <h2>Handled reports</h2>
+        <ReportList
+          items={queue.handled}
+          total={queue.handledTotal}
+          {busy}
+          on:reopen={(e) => reopen(e.detail)}
+          on:notes={(e) => showNotes(e.detail)}
+          on:block={(e) => blockFromReport(e.detail.pubkey)}
+        />
+      </section>
+    {/if}
     <section>
       <h2>Blocked pubkeys</h2>
       <textarea bind:value={pubkeysText} rows="6" spellcheck="false"></textarea>
@@ -176,26 +269,19 @@
     <button class="save" on:click={save} disabled={busy}>{busy ? 'Saving…' : 'Save lists'}</button>
 
     <section>
-      <h2>Review queue</h2>
-      {#if logs.length === 0}
-        <p class="muted">No keyword hits or user reports yet.</p>
+      <h2>Keyword hits</h2>
+      {#if !queue}
+        <p class="error">The keyword hits couldn't be loaded. Reload the page to try again.</p>
+      {:else if queue.hits.length === 0}
+        <p class="muted">None.</p>
       {:else}
         <ul class="logs">
-          {#each logs as log}
+          {#each queue.hits as hit}
             <li>
-              <div class="log-head">
-                <span class="kind">{log.kind}</span>
-                <span class="time">{log.createdAt}</span>
-              </div>
-              <div class="mono">{log.pubkey}</div>
-              {#if log.eventId}<div class="mono dim">{log.eventId}</div>{/if}
-              {#if log.matchedTerm}<div>term: <strong>{log.matchedTerm}</strong> ({log.field || '—'})</div>{/if}
-              {#if log.reason}<div>reason: {log.reason}{log.details ? ` — ${log.details}` : ''}</div>{/if}
-              {#if log.kind === 'report'}
-                <button class="mini" on:click={() => blockFromLog(log.pubkey)} disabled={busy}>
-                  Block pubkey
-                </button>
-              {/if}
+              <div class="time">{hit.createdAt}</div>
+              <div class="mono">{hit.pubkey}</div>
+              {#if hit.eventId}<div class="mono dim">{hit.eventId}</div>{/if}
+              <div>term: <strong>{hit.matchedTerm}</strong> ({hit.field || '—'})</div>
             </li>
           {/each}
         </ul>
@@ -259,8 +345,7 @@
     font-weight: 600;
     cursor: pointer;
   }
-  .save:disabled,
-  .mini:disabled {
+  .save:disabled {
     opacity: 0.6;
   }
   .error {
@@ -285,17 +370,6 @@
     background: var(--color-bg-secondary);
     font-size: 0.85rem;
   }
-  .log-head {
-    display: flex;
-    justify-content: space-between;
-    margin-bottom: 0.25rem;
-  }
-  .kind {
-    text-transform: uppercase;
-    font-weight: 700;
-    font-size: 0.7rem;
-    letter-spacing: 0.04em;
-  }
   .time,
   .dim {
     color: var(--color-text-secondary);
@@ -305,15 +379,5 @@
     font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
     font-size: 0.75rem;
     word-break: break-all;
-  }
-  .mini {
-    margin-top: 0.5rem;
-    font-size: 0.8rem;
-    padding: 0.25rem 0.75rem;
-    border-radius: 999px;
-    border: 1px solid var(--color-input-border);
-    background: transparent;
-    cursor: pointer;
-    color: inherit;
   }
 </style>

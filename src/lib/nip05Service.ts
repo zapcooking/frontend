@@ -26,17 +26,20 @@ export interface Nip05ClaimResult {
   error?: string;
 }
 
-/**
- * Check if a username is available
- */
+/** Whether a username is available. False also when that couldn't be checked: see checkUsername. */
 export async function checkUsernameAvailable(username: string): Promise<boolean> {
-  if (!browser) return false;
+  return (await checkUsername(username)) === 'free';
+}
+
+/** `unknown`: it couldn't be checked, so don't say it's taken. */
+export async function checkUsername(username: string): Promise<'free' | 'taken' | 'unknown'> {
+  if (!browser) return 'unknown';
   
   const trimmed = username.trim().toLowerCase();
   
-  // Validate username format (alphanumeric + underscore, 3-20 chars)
+  // Not a name anyone can have (alphanumeric + underscore, 3-20 chars)
   if (!/^[a-z0-9_]{3,20}$/.test(trimmed)) {
-    return false;
+    return 'taken';
   }
   
   try {
@@ -44,14 +47,15 @@ export async function checkUsernameAvailable(username: string): Promise<boolean>
     
     if (!response.ok) {
       console.error('[NIP-05] Check availability error:', response.status);
-      return false;
+      return 'unknown';
     }
     
     const data = await response.json();
-    return data.available === true;
+    if (typeof data?.available !== 'boolean') return 'unknown';
+    return data.available ? 'free' : 'taken';
   } catch (error) {
     console.error('[NIP-05] Error checking username availability:', error);
-    return false;
+    return 'unknown';
   }
 }
 

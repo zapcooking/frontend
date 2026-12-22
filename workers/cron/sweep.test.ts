@@ -640,6 +640,9 @@ describe('cron trigger routing', () => {
         },
         deletionDigest: async () => {
           calls.push('deletionDigest');
+        },
+        reportDigest: async () => {
+          calls.push('reportDigest');
         }
       }
     };
@@ -670,25 +673,36 @@ describe('cron trigger routing', () => {
     quiet.mockRestore();
   });
 
-  it('the daily trigger runs the membership check and the deletion digest, never a sweep', async () => {
+  it('the daily trigger runs the membership check and both digests, never a sweep', async () => {
     const { calls, impl } = spies();
     await dispatchScheduled({ cron: DAILY_CRON }, {}, impl);
-    expect(calls).toEqual(['membership', 'deletionDigest']);
+    expect(calls).toEqual(['membership', 'deletionDigest', 'reportDigest']);
   });
 
-  it('a failing membership check does not stop the deletion digest', async () => {
+  it('a failing membership check does not stop the digests', async () => {
     const { calls, impl } = spies();
     impl.membership = async () => {
       throw new Error('boom');
     };
     await dispatchScheduled({ cron: DAILY_CRON }, {}, impl);
-    expect(calls).toEqual(['deletionDigest']);
+    expect(calls).toEqual(['deletionDigest', 'reportDigest']);
+  });
+
+  it('a failing report digest is logged', async () => {
+    const quiet = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const { impl } = spies();
+    impl.reportDigest = async () => {
+      throw new Error('boom');
+    };
+    await dispatchScheduled({ cron: DAILY_CRON }, {}, impl);
+    expect(quiet).toHaveBeenCalledWith('[ReportDigest] failed:', 'boom');
+    quiet.mockRestore();
   });
 
   it('an unknown cron falls through to the daily jobs (pre-split behavior)', async () => {
     const { calls, impl } = spies();
     await dispatchScheduled({ cron: '30 12 * * *' }, {}, impl);
-    expect(calls).toEqual(['membership', 'deletionDigest']);
+    expect(calls).toEqual(['membership', 'deletionDigest', 'reportDigest']);
   });
 });
 
