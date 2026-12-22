@@ -146,6 +146,8 @@
         return say(
           'We couldn’t look up your zap.cooking name, so we can’t check the link. Try again.'
         );
+      case 'member':
+        return say('You need Cook+ to connect a blog.');
       case 'limit':
         return say('You’ve checked 10 times this hour. Try again in an hour.');
       default:

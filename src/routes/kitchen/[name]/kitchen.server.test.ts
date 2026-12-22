@@ -25,8 +25,13 @@ const names: Record<string, string> = {
   // Someone could hold the name "kitchen": /kitchen/<post> is then their post.
   kitchen: stranger.pubkey
 };
-/** Pantry down, or down for one name only. */
+/** Pantry down, or down for one name or for memberships only. */
 let pantry: 'ok' | 'down' | { downFor: string } = 'ok';
+/** What Pantry says about each account's membership. Not found without one. */
+let members: Record<string, object> = {};
+const membershipsAsked = () => asked.filter((u) => u.includes('/api/members/'));
+const ACTIVE = { status: 'active', is_member: true, subscription_end: '2099-01-01T00:00:00Z' };
+const ENDED = { status: 'expired', is_member: false, subscription_end: '2026-01-01T00:00:00Z' };
 const asked: string[] = [];
 
 type Answer = { status: number; location?: string; message?: string; data?: unknown };
@@ -59,7 +64,9 @@ const api = async (handler: typeof whereIs, pubkey: string) => {
 beforeEach(() => {
   env.KITCHEN_PAGES_ENABLED = 'true';
   env.KITCHEN_PAGES_ACCOUNTS = `${nip19.npubEncode(cook.pubkey)}, ${builtIn.pubkey}`;
+  delete env.KITCHEN_PAGES_ALL_MEMBERS;
   env.RELAY_API_SECRET = 'test';
+  members = { [cook.pubkey]: ACTIVE, [builtIn.pubkey]: ACTIVE };
   pantry = 'ok';
   asked.length = 0;
   headers = {};
@@ -75,6 +82,11 @@ beforeEach(() => {
     if (pantry === 'down' || (typeof pantry === 'object' && url.endsWith(`name=${pantry.downFor}`)))
       throw new Error('down');
     const u = new URL(url);
+    if (u.pathname.startsWith('/api/members/')) {
+      if (typeof pantry === 'object' && pantry.downFor === 'members') throw new Error('down');
+      const member = members[u.pathname.split('/').pop() ?? ''];
+      return member ? Response.json(member) : new Response('', { status: 404 });
+    }
     const byKey = Object.entries(names).find(([, pk]) => u.pathname.endsWith(pk));
     if (u.pathname.startsWith('/api/nip05/'))
       return byKey ? Response.json({ username: byKey[0] }) : new Response('', { status: 404 });
@@ -222,7 +234,7 @@ describe('choosing what the page shows', () => {
     expect(await api(editor, cook.pubkey)).toEqual({
       status: 200,
       cache: 'no-store',
-      body: { allowed: true, name: 'testcook', nameKnown: true }
+      body: { allowed: true, editing: 'yes', name: 'testcook', nameKnown: true }
     });
     expect((await api(choices, cook.pubkey)).body).toEqual({
       recipes: [
@@ -246,6 +258,7 @@ describe('choosing what the page shows', () => {
     pantry = 'down';
     expect((await api(editor, cook.pubkey)).body).toEqual({
       allowed: true,
+      editing: 'unknown',
       name: null,
       nameKnown: false
     });
@@ -258,5 +271,130 @@ describe('choosing what the page shows', () => {
     vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 3000);
     expect((await open('testcook')).status).toBe(200);
     expect((await open('testcook', '?fresh')).status).toBe(302);
+  });
+});
+
+describe('memberships', () => {
+  /** Everything a reader of the page asks for. */
+  const seen = async () => [
+    (await open('testcook')).status,
+    (await api(whereIs, cook.pubkey)).body.path,
+    (await api(recipes, cook.pubkey)).status
+  ];
+  const UP = [200, '/kitchen/testcook', 200];
+
+  it('decide who can change a page, never who can see one', async () => {
+    const cases: [string, object | undefined, typeof pantry, string, number][] = [
+      ['a member', ACTIVE, 'ok', 'yes', 200],
+      ['in the grace period', { ...ENDED, status: 'grace', is_member: true }, 'ok', 'yes', 200],
+      ['a founder with an old end date', { ...ENDED, payment_id: 'genesis_7' }, 'ok', 'yes', 200],
+      ['ended', ENDED, 'ok', 'no', 403],
+      ['never a member', undefined, 'ok', 'no', 403],
+      ['can’t be checked', ACTIVE, { downFor: 'members' }, 'unknown', 503]
+    ];
+    for (const [what, member, state, editing, status] of cases) {
+      resetKitchenPagesForTests();
+      members = member ? { [cook.pubkey]: member } : {};
+      pantry = state;
+      asked.length = 0;
+      expect(await seen(), what).toEqual(UP);
+      expect(membershipsAsked(), what).toEqual([]);
+      expect((await api(editor, cook.pubkey)).body, what).toEqual({
+        allowed: true,
+        editing,
+        name: 'testcook',
+        nameKnown: true
+      });
+      expect((await api(choices, cook.pubkey)).status, what).toBe(status);
+    }
+  });
+
+  it('give editing back when renewed, with nothing lost', async () => {
+    members = { [cook.pubkey]: ENDED };
+    expect((await api(editor, cook.pubkey)).body.editing).toBe('no');
+    members = { [cook.pubkey]: ACTIVE };
+    expect((await api(editor, cook.pubkey)).body.editing).toBe('yes');
+    expect(await seen()).toEqual(UP);
+  });
+
+  it('are unknown, not missing, when the server has no key to ask with', async () => {
+    delete env.RELAY_API_SECRET;
+    expect((await api(editor, cook.pubkey)).body.editing).toBe('unknown');
+  });
+
+  it('aren’t enough while pages are only for the accounts on the list', async () => {
+    members[stranger.pubkey] = ACTIVE;
+    for (const value of [undefined, 'false', 'TRUE', '1']) {
+      env.KITCHEN_PAGES_ALL_MEMBERS = value;
+      expect((await api(editor, stranger.pubkey)).body).toMatchObject({
+        allowed: false,
+        editing: 'no'
+      });
+      expect((await open('stranger')).status).toBe(404);
+    }
+    // An empty list is nobody, not everybody.
+    env.KITCHEN_PAGES_ACCOUNTS = '';
+    expect((await api(editor, cook.pubkey)).body.allowed).toBe(false);
+    expect(membershipsAsked()).toEqual([]);
+  });
+});
+
+describe('open to every member', () => {
+  beforeEach(() => {
+    env.KITCHEN_PAGES_ALL_MEMBERS = 'true';
+    delete env.KITCHEN_PAGES_ACCOUNTS;
+  });
+
+  it('a member who was never on the list can have a page', async () => {
+    members = { [stranger.pubkey]: ACTIVE };
+    expect((await api(editor, stranger.pubkey)).body).toMatchObject({
+      allowed: true,
+      editing: 'yes'
+    });
+    expect((await open('stranger')).status).toBe(200);
+    members = {};
+    expect((await open('stranger')).status).toBe(200);
+  });
+
+  it('someone who isn’t a member is told so, and nothing is read for them', async () => {
+    members = {};
+    relays.clear();
+    expect((await api(editor, stranger.pubkey)).body).toMatchObject({
+      allowed: true,
+      editing: 'no'
+    });
+    expect((await api(choices, stranger.pubkey)).status).toBe(403);
+    expect([...relays.values()].flatMap((r) => r.reqs)).toEqual([]);
+  });
+
+  it('says when a member has no name yet', async () => {
+    const nameless = testCook();
+    members = { [nameless.pubkey]: ACTIVE };
+    expect((await api(editor, nameless.pubkey)).body).toEqual({
+      allowed: true,
+      editing: 'yes',
+      name: null,
+      nameKnown: true
+    });
+  });
+
+  it('something that isn’t an account asks nobody anything', async () => {
+    for (const bad of ['nonsense', '../stats', 'a'.repeat(63), '']) {
+      expect((await api(editor, bad)).body.allowed, bad).toBe(false);
+      expect((await api(whereIs, bad)).body, bad).toEqual({ path: null });
+      expect((await api(recipes, bad)).status, bad).toBe(404);
+      expect((await api(choices, bad)).status, bad).toBe(404);
+    }
+    expect(asked).toEqual([]);
+  });
+
+  it('is still off with the main switch off', async () => {
+    env.KITCHEN_PAGES_ENABLED = 'false';
+    expect(await open('testcook')).toEqual(await before('testcook'));
+    expect((await api(editor, cook.pubkey)).body.allowed).toBe(false);
+    expect((await api(whereIs, cook.pubkey)).body).toEqual({ path: null });
+    expect((await api(recipes, cook.pubkey)).status).toBe(404);
+    expect((await api(choices, cook.pubkey)).status).toBe(404);
+    expect(membershipsAsked()).toEqual([]);
   });
 });

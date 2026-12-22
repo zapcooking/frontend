@@ -30,26 +30,33 @@ export function setKitchenPath(pubkey: string, path: string | null): void {
 }
 
 export interface KitchenEditor {
+  /** Pages are open to this account. */
   allowed: boolean;
+  /** Whether it's a member, who can make and change a page. */
+  editing: 'yes' | 'no' | 'unknown';
   name: string | null;
   nameKnown: boolean;
 }
 
 const editors = new Map<string, Promise<KitchenEditor | null>>();
 
-/** Whether this account can have a page. Null when that couldn't be checked; ask again later. */
-export function kitchenEditorOf(pubkey: string): Promise<KitchenEditor | null> {
-  let editor = editors.get(pubkey);
+/**
+ * Whether this account can have a page. Null when that couldn't be checked; ask again later.
+ * `fresh` asks again: a membership can start or end during a visit.
+ */
+export function kitchenEditorOf(pubkey: string, fresh = false): Promise<KitchenEditor | null> {
+  let editor = fresh ? undefined : editors.get(pubkey);
   if (!editor) {
-    const asked = fetch(`/api/kitchen-page/${pubkey}/editor`)
+    const asked: Promise<KitchenEditor | null> = fetch(`/api/kitchen-page/${pubkey}/editor`)
       .then(async (r) => {
         if (!r.ok) throw new Error(String(r.status));
         const found = (await r.json()) as KitchenEditor;
-        if (found.allowed && !found.nameKnown) editors.delete(pubkey);
+        if (found.allowed && !found.nameKnown && editors.get(pubkey) === asked)
+          editors.delete(pubkey);
         return found;
       })
       .catch(() => {
-        editors.delete(pubkey);
+        if (editors.get(pubkey) === asked) editors.delete(pubkey);
         return null;
       });
     editors.set(pubkey, asked);

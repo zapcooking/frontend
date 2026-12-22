@@ -217,7 +217,13 @@ function isWhatWasAsked(signed: NostrEvent, asked: Unsigned, pubkey: string): bo
   );
 }
 
-export async function savePageSettings(options: {
+/** These choices only turn the page off. Nobody needs a membership for that. */
+export const onlyTurnsOff = (choices: PageSettings, saved: PageSettings): boolean =>
+  !choices.on &&
+  choices.featured.join() === saved.featured.join() &&
+  choices.collections.join() === saved.collections.join();
+
+interface SaveOptions {
   pubkey: string;
   own: string[];
   choices: PageSettings;
@@ -228,7 +234,9 @@ export async function savePageSettings(options: {
   sign: (event: Unsigned) => Promise<NostrEvent | null>;
   /** Whether the same account is still signed in. */
   stillHere: () => boolean;
-}): Promise<SaveResult> {
+}
+
+export async function savePageSettings(options: SaveOptions): Promise<SaveResult> {
   const { pubkey, own, choices, base, sign, stillHere } = options;
   const now = await loadPageSettings(pubkey, own);
   if (!stillHere()) return { state: 'stopped' };
@@ -249,4 +257,17 @@ export async function savePageSettings(options: {
   }
   if (!(await sendToAll(signed, own))) return { state: 'refused', signed };
   return { state: 'saved', current: { settings: choices, record: signed, deleted: false } };
+}
+
+/**
+ * Turn the page off and keep everything else as it was saved. If another device saved since,
+ * its choices are the ones kept: whoever turns a page off wants it off either way.
+ */
+export async function turnPageOff(options: Omit<SaveOptions, 'choices'>): Promise<SaveResult> {
+  const off = (base: CurrentSettings) =>
+    savePageSettings({ ...options, base, choices: { ...base.settings, on: false } });
+  const result = await off(options.base);
+  if (result.state !== 'changed') return result;
+  if (!result.current.settings.on) return { state: 'saved', current: result.current };
+  return off(result.current);
 }

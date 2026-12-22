@@ -60,8 +60,20 @@ new kind number, and the `d` tag keeps it apart from those.
 
 ## Switching pages on
 
-Both are read on the server. With either missing, the website behaves as if pages didn't exist.
+All are read on the server. Without the first, the website behaves as if pages didn't exist.
 
 - `KITCHEN_PAGES_ENABLED`: exactly `true`. It's in `wrangler.jsonc`.
 - `KITCHEN_PAGES_ACCOUNTS`: the allowed accounts, as npubs or hex, separated by commas. It's a
   secret on the Cloudflare project, because this repository is public.
+- `KITCHEN_PAGES_ALL_MEMBERS`: exactly `true` opens pages to every Cook+ member and ignores the
+  list. Anything else keeps them to the list, for a pilot. It's in `wrangler.jsonc`. **Leave it off
+  until Pantry keeps a name working after a membership ends,** or those pages' addresses stop too.
+
+## Memberships
+
+- **Seeing a page never needs one.** A page stays up when its cook's membership ends.
+- **Making or changing a page on the website needs an active membership,** for accounts on the list
+  too. The server checks it when My page opens and again before each save. If it can't be checked,
+  the website says to try again, never that the cook isn't a member.
+- **Turning a page off never needs one,** and works when the membership can't be checked.
+- This covers the website only. The record is the cook's own, so another app can still change it.
