@@ -5,7 +5,7 @@
   import CheckCircleIcon from 'phosphor-svelte/lib/CheckCircle';
   import SealCheckIcon from 'phosphor-svelte/lib/SealCheck';
   import { checkUsername, claimNip05, updateProfileWithNip05, validateUsername } from '$lib/nip05Service';
-  import { NAME_NOT_CHECKED, NAME_NOT_SAVED, NAME_TAKEN, nameProblem } from '$lib/nameWindow';
+  import { NAME_NOT_CHECKED, NAME_NOT_ON_PROFILE, NAME_NOT_SAVED, NAME_TAKEN, nameProblem } from '$lib/nameWindow';
   import { ndk } from '$lib/nostr';
 
   export let open: boolean = false;
@@ -97,7 +97,7 @@
         const updated = await updateProfileWithNip05($ndk, pubkey, claimedNip05);
 
         if (!updated) {
-          error = 'Your name is saved, but we couldn’t add it to your profile. You can add it in settings.';
+          error = NAME_NOT_ON_PROFILE;
           // Still show success since it was claimed
           success = true;
         } else {
@@ -267,6 +267,9 @@
             <p class="text-lg text-[var(--color-text-secondary)] dark:text-[var(--color-caption)] mb-6">
               You’re <strong class="text-primary">{claimedNip05}</strong>.
             </p>
+            {#if error}
+              <p class="text-sm text-[var(--color-text-secondary)] mb-6" role="alert">{error}</p>
+            {/if}
             <button
               type="button"
               on:click={handleClose}

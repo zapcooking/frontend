@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('$app/environment', () => ({ browser: true }));
@@ -51,6 +52,15 @@ describe('what the window says', () => {
     for (const text of shown) expect(text).not.toMatch(/nip-?05|username/i);
 
     expect(nameProblem('Username is not available')).toBe(NAME_TAKEN);
+    // The texts claimNip05 answers with, so a change there can't silently lose these.
+    for (const known of [
+      'Your signer is needed to claim a username. Check your signer and try again.',
+      'Could not verify your signature. Please try again.'
+    ]) {
+      expect(nameProblem(known)).not.toBe(NAME_NOT_SAVED);
+      expect(nameProblem(known)).not.toMatch(/signer|signature|username/i);
+      expect(readFileSync('src/lib/nip05Service.ts', 'utf8')).toContain(known);
+    }
     for (const other of ['Failed to claim NIP-05', 'fetch failed', 'constructor', '', undefined])
       expect(nameProblem(other)).toBe(NAME_NOT_SAVED);
   });

@@ -2,6 +2,8 @@
 export const NAME_TAKEN = 'That name is taken. Try another.';
 export const NAME_NOT_CHECKED = 'We couldn’t check that name. Try again.';
 export const NAME_NOT_SAVED = 'We couldn’t save your name. Try again.';
+export const NAME_NOT_ON_PROFILE =
+  'Your name is saved, but we couldn’t add it to your profile. You can add it yourself: edit your profile and put it in the NIP-05 field.';
 
 /** What our name checks and server answer, and what the window says for it. */
 const SAID: Record<string, string> = {
@@ -13,9 +15,9 @@ const SAID: Record<string, string> = {
   'This username is reserved': 'That name is reserved. Try another.',
   'Username is not available': NAME_TAKEN,
   'Your signer is needed to claim a username. Check your signer and try again.':
-    'Your signer is needed to choose a name. Check your signer and try again.',
+    'Choosing a name needs your approval. Check the app or extension you sign in with, then try again.',
   'Could not verify your signature. Please try again.':
-    'We couldn’t verify your signature. Try again.',
+    'We couldn’t confirm it was you. Try again.',
   'Membership has expired. Please renew to claim NIP-05':
     'Your membership has expired. Renew it to choose a name.'
 };
