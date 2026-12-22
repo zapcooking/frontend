@@ -291,6 +291,12 @@ describe('earlierRequests', () => {
     expect(earlierRequests(thread)).toEqual(['one', 'two', 'draft']);
     expect(earlierRequests(thread, true)).toEqual(['one', 'draft']);
   });
+
+  it('a failed message still counts when a tapped Find a recipe answer follows it', () => {
+    const thread = [user('no swaps'), reply('text'), user('failed'), reply('finder')];
+    expect(earlierRequests(thread)).toEqual(['no swaps', 'failed']);
+    expect(earlierRequests(thread, true)).toEqual(['no swaps']);
+  });
 });
 
 describe('the carb limit the Nourish card compares with', () => {

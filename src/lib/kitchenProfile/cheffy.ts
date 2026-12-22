@@ -110,7 +110,9 @@ interface ThreadMessage {
  * What the cook asked earlier in this chat. The line under the message box and
  * the request both use this list, so they can't disagree. It includes a
  * message answered on the device with a plan draft (the cook still said it),
- * but not a Find a dinner or Find a recipe request, which only searches recipes.
+ * but not a Find a dinner or Find a recipe request, which only searches
+ * recipes. Those are always `localOnly`: a failed message can end up right
+ * before a Find a recipe answer the cook tapped for, and it still counts.
  * `retrying`: the last message sent to Cheffy is being sent again, so it isn't earlier.
  */
 export function earlierRequests(thread: readonly ThreadMessage[], retrying = false): string[] {
@@ -119,8 +121,7 @@ export function earlierRequests(thread: readonly ThreadMessage[], retrying = fal
       m.role === 'user' &&
       m.kind === 'text' &&
       m.content.trim() &&
-      thread[i + 1]?.kind !== 'keepers' &&
-      thread[i + 1]?.kind !== 'finder'
+      !(m.localOnly && ['keepers', 'finder'].includes(thread[i + 1]?.kind))
   );
   if (retrying) {
     const last = asked.map((m) => !m.localOnly).lastIndexOf(true);
