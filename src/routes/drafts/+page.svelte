@@ -9,12 +9,14 @@
 		syncDraftsFromRemote as syncArticleDrafts
 	} from '../../components/reads/articleDraftStore';
 	import {
+		convertedNotesStore,
 		draftsStore as recipeDraftsStore,
 		initializeDraftStore,
 		deleteDraft as deleteRecipeDraft,
 		syncDrafts as syncRecipeDrafts,
 		type RecipeDraft
 	} from '$lib/draftStore';
+	import { convertedNotes } from '$lib/convertedNotes';
 	import {
 		listDrafts as listComposerDrafts,
 		loadDrafts as loadComposerDrafts,
@@ -35,6 +37,7 @@
 	import {
 		monoComposerOpen,
 		openMonoComposer,
+		openMonoComposerDrafts,
 		openMonoNoteDraft,
 		openMonoRead,
 		openMonoRecipe
@@ -230,6 +233,10 @@
 		};
 	}
 
+	// Notes an earlier build saved as recipes: kept out of the list, sorted out in the composer.
+	$: convertedCount =
+		$convertedNotesStore && composerDrafts ? convertedNotes($userPublickey).length : 0;
+
 	$: recipeItems = $recipeDraftsStore.map(toRecipeItem);
 	$: readItems = $articleDraftsStore.map(toReadItem);
 	$: notePollItems = composerDrafts.map(toComposerItem);
@@ -374,6 +381,17 @@
 			</button>
 		</div>
 	</header>
+
+	{#if convertedCount}
+		<div class="converted-notice">
+			<p>
+				{convertedCount === 1
+					? '1 note was saved as a recipe by mistake.'
+					: `${convertedCount} notes were saved as recipes by mistake.`}
+			</p>
+			<button class="new-draft-btn secondary" on:click={openMonoComposerDrafts}>Review</button>
+		</div>
+	{/if}
 
 	<nav class="filter-tabs" aria-label="Filter drafts by type">
 		<button
@@ -620,6 +638,20 @@
 
 	.new-draft-btn:hover {
 		transform: translateY(-1px);
+	}
+
+	.converted-notice {
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		gap: 1rem;
+		margin-bottom: 1rem;
+		padding: 0.75rem 1rem;
+		border: 1px solid var(--color-input-border);
+		border-radius: 0.75rem;
+		background: color-mix(in srgb, var(--color-primary) 8%, transparent);
+		font-size: 0.875rem;
+		color: var(--color-text-primary);
 	}
 
 	/* Filter Tabs */

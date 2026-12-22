@@ -256,7 +256,7 @@ describe('recipe draftStore', () => {
       nip37.fetchRemoteDrafts.mockResolvedValue([
         remote(makeDraft('remote_empty_1'), 'recipe'),
         remote(makeDraft('remote_empty_2'), 'recipe'),
-        remote(makeDraft('remote_ok', { summary: 'yum' }), 'recipe')
+        remote(makeDraft('remote_ok', { chefsnotes: 'yum' }), 'recipe')
       ]);
 
       await runSync();

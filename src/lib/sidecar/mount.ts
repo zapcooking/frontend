@@ -146,6 +146,7 @@ import {
   type RecipeEditorState
 } from './recipeBridge';
 import {
+  convertedNotesStore,
   deleteDraft as deleteRecipeDraft,
   deletePublishedDraft as deletePublishedRecipeDraft,
   draftsStore as recipeDraftsStore,
@@ -156,6 +157,7 @@ import {
   syncDrafts as syncRecipeDrafts,
   type RecipeDraft
 } from '$lib/draftStore';
+import { convertedNotes, deleteConvertedNotes, turnIntoNotes } from '$lib/convertedNotes';
 import { getMissingFields } from '$lib/recipeValidation';
 import { validateMarkdownTemplate } from '$lib/recipeValidator';
 import { recipeAddress } from '$lib/recipeAddress';
@@ -1053,6 +1055,26 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
     .mono-drafts-filter[aria-pressed="true"] { border-color: var(--orange); color: var(--text);
       background: color-mix(in srgb, var(--orange) 14%, transparent); }
     .mono-drafts-filter-count { font-variant-numeric: tabular-nums; color: var(--muted); }
+    .mono-converted { display: flex; align-items: center; gap: 12px; padding: 10px 12px; font-size: 13px;
+      line-height: 1.45; color: var(--text-2); border-radius: 10px; border: 1px solid var(--border);
+      background: color-mix(in srgb, var(--orange) 8%, transparent); }
+    .mono-converted > span { flex: 1; min-width: 0; }
+    .mono-converted > .tool-btn { flex: none; }
+    .mono-converted-about { margin: 0; font-size: 13px; line-height: 1.5; color: var(--text-2); }
+    .mono-converted-all, .mono-converted-row { display: flex; gap: 10px; cursor: pointer; }
+    .mono-converted-all { align-items: center; min-height: 32px; padding: 0 13px; font-size: 13px; color: var(--text-2); }
+    .mono-converted-row { align-items: flex-start; padding: 10px 12px; }
+    .mono-converted-row > span { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 3px; }
+    .mono-converted-row .mono-draft-meta { margin-inline-start: 0; }
+    .mono-converted-row .mono-draft-snip { -webkit-line-clamp: 4; color: var(--text); white-space: pre-line; overflow-wrap: anywhere; }
+    .mono-converted-all input, .mono-converted-row input { flex: none; width: 18px; height: 18px; margin: 0; accent-color: var(--orange); cursor: pointer; }
+    .mono-converted-do { display: flex; flex-wrap: wrap; gap: 8px; position: sticky; z-index: 5; padding: 12px 0;
+      bottom: var(--bottom-nav-height, 0px); background: var(--velvet-1); border-top: 1px solid var(--border); }
+    :scope.mono-in-modal .mono-converted-do { bottom: calc(-1 * var(--mono-pad-b, 2rem)); margin-bottom: calc(-1 * var(--mono-pad-b, 2rem));
+      padding-bottom: var(--mono-pad-b, 2rem); background: var(--color-bg-secondary, #1f2937); }
+    @media (min-width: 1024px) { :scope:not(.mono-in-modal) .mono-converted-do { bottom: 0; } }
+    .mono-converted-do .tool-btn { flex: 1 1 160px; justify-content: center; }
+    .mono-converted-do .confirming { color: var(--red); border-color: var(--red); }
     .mono-drafts-list { display: flex; flex-direction: column; gap: 8px; }
     .mono-drafts-heading { margin: 6px 0 2px; font-size: 12px; font-weight: 600; color: var(--muted); }
     .mono-drafts-heading:first-child { margin-top: 0; }
@@ -3149,6 +3171,8 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
       return;
     }
     draftsFilter = 'all'; // a filter left on would look like drafts gone missing
+    reviewingConverted = false;
+    pickedConverted.clear();
     paintDraftsPane();
     // Which Reads are on relays is only asked, here: nothing is sent.
     const [known, checked] = [get(uploadedArticles), get(articlesChecked)];
@@ -3201,6 +3225,170 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
     return filters;
   }
 
+  // Notes an earlier build saved as recipes: on their own screen, and never
+  // changed, here or on relays, until their writer says what to do with them.
+  let reviewingConverted = false;
+  let convertedBusy = '';
+  const pickedConverted = new Set<string>();
+
+  function convertedNotice(count: number): HTMLElement {
+    const notice = document.createElement('div');
+    notice.className = 'mono-converted';
+    const text = document.createElement('span');
+    text.textContent =
+      count === 1
+        ? '1 note was saved as a recipe by mistake.'
+        : `${count} notes were saved as recipes by mistake.`;
+    const review = document.createElement('button');
+    review.type = 'button';
+    review.className = 'tool-btn';
+    review.textContent = 'Review';
+    review.addEventListener('click', () => {
+      reviewingConverted = true;
+      paintDraftsPane();
+      page.querySelector<HTMLElement>('.mono-converted-all input')?.focus();
+    });
+    notice.append(text, review);
+    return notice;
+  }
+
+  function paintConverted(pane: HTMLElement, notes: RecipeDraft[]) {
+    for (const id of [...pickedConverted]) {
+      if (!notes.some((n) => n.id === id)) pickedConverted.delete(id);
+    }
+    const head = document.createElement('div');
+    head.className = 'mono-drafts-head';
+    const title = document.createElement('span');
+    title.className = 'mono-drafts-title';
+    title.textContent = 'Notes saved as recipes';
+    const back = document.createElement('button');
+    back.type = 'button';
+    back.className = 'tool-btn';
+    back.textContent = 'Back';
+    back.setAttribute('aria-label', 'Back to saved drafts');
+    back.addEventListener('click', () => {
+      reviewingConverted = false;
+      paintDraftsPane();
+    });
+    head.append(title, back);
+    const about = document.createElement('p');
+    about.className = 'mono-converted-about';
+    about.textContent =
+      'An earlier version of zap.cooking saved note drafts, some from other apps, as recipes. ' +
+      'Turn the ones you want back into notes, and delete the rest. Blank lines may be missing, ' +
+      'and a reply comes back as a new note. Deleting one also deletes its copy on your relays.';
+    const status = document.createElement('p');
+    status.className = 'mono-drafts-status';
+    status.setAttribute('role', 'status');
+    status.textContent = convertedBusy;
+
+    const all = document.createElement('label');
+    all.className = 'mono-converted-all';
+    const allBox = document.createElement('input');
+    allBox.type = 'checkbox';
+    all.append(allBox, document.createTextNode('Select all'));
+
+    const list = document.createElement('div');
+    list.className = 'mono-drafts-list';
+    const boxes = notes.map((note) => {
+      const item = document.createElement('label');
+      item.className = 'mono-draft mono-converted-row';
+      const box = document.createElement('input');
+      box.type = 'checkbox';
+      box.checked = pickedConverted.has(note.id);
+      box.addEventListener('change', () => {
+        if (box.checked) pickedConverted.add(note.id);
+        else pickedConverted.delete(note.id);
+        refresh();
+      });
+      const words = document.createElement('span');
+      const text = document.createElement('span');
+      text.className = 'mono-draft-snip';
+      text.textContent = note.summary;
+      const when = document.createElement('span');
+      when.className = 'mono-draft-meta';
+      when.textContent = relTime(note.updatedAt);
+      words.append(text, when);
+      item.append(box, words);
+      list.append(item);
+      return box;
+    });
+    allBox.addEventListener('change', () => {
+      for (const note of notes) {
+        if (allBox.checked) pickedConverted.add(note.id);
+        else pickedConverted.delete(note.id);
+      }
+      boxes.forEach((box) => (box.checked = allBox.checked));
+      refresh();
+    });
+
+    const actions = document.createElement('div');
+    actions.className = 'mono-converted-do';
+    const turn = document.createElement('button');
+    turn.type = 'button';
+    turn.className = 'tool-btn mono-icon-btn';
+    const del = document.createElement('button');
+    del.type = 'button';
+    del.className = 'tool-btn mono-icon-btn';
+    let settle: ReturnType<typeof setTimeout> | undefined;
+    const refresh = () => {
+      clearTimeout(settle);
+      const n = pickedConverted.size;
+      const what = n ? ` (${n})` : '';
+      turn.replaceChildren(ph(PencilSimpleIcon, 16), document.createTextNode(`Turn into notes${what}`));
+      del.replaceChildren(ph(TrashIcon, 16), document.createTextNode(`Delete${what}`));
+      del.classList.remove('confirming');
+      turn.disabled = del.disabled = !n || !!convertedBusy;
+      allBox.checked = n === notes.length;
+      allBox.indeterminate = n > 0 && n < notes.length;
+      for (const box of [allBox, ...boxes]) box.disabled = !!convertedBusy;
+    };
+    turn.addEventListener('click', () => void settleConverted('turn'));
+    del.addEventListener('click', () => {
+      if (del.classList.contains('confirming')) return void settleConverted('delete');
+      del.classList.add('confirming');
+      del.lastChild!.textContent = `Tap again to delete ${pickedConverted.size}`;
+      settle = setTimeout(refresh, 4000);
+    });
+    refresh();
+    actions.append(turn, del);
+
+    pane.append(head, about, status, all, list, actions);
+  }
+
+  async function settleConverted(how: 'turn' | 'delete') {
+    const ids = [...pickedConverted];
+    if (!ids.length || convertedBusy || me() !== mountOwner) return;
+    const say = (text: string) => {
+      convertedBusy = text;
+      if (!destroyed && page.querySelector('.compose-drafts-pane')) paintDraftsPane();
+    };
+    try {
+      say('Checking your relays…');
+      // What relays hold under each one decides what may be written there.
+      await syncRecipeDrafts().catch(() => {});
+      if (me() !== mountOwner) return;
+      let done: number;
+      if (how === 'turn') {
+        done = turnIntoNotes(ids, mountOwner);
+      } else {
+        const progress = (n: number) => say(`Deleting ${Math.min(n + 1, ids.length)} of ${ids.length}…`);
+        progress(0);
+        done = await deleteConvertedNotes(ids, mountOwner, progress);
+      }
+      if (done) {
+        const notes = done === 1 ? '1 note' : `${done} notes`;
+        showToast('success', how === 'turn' ? `${notes} back in your drafts.` : `${notes} deleted.`);
+      } else if (convertedNotes(mountOwner).some((n) => ids.includes(n.id))) {
+        showToast('error', 'Could not change these drafts. Your browser may be out of space.');
+      }
+      if (mountOwner && me() === mountOwner) void syncDrafts();
+    } finally {
+      say('');
+      if (!destroyed) paintDraftsCount();
+    }
+  }
+
   // The row asking "Delete this draft?", by key, and until when. Kept out
   // here because a sync landing between the two taps repaints the list,
   // and the second tap must still find the row asking.
@@ -3217,6 +3405,13 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
     const focused = (document.activeElement as HTMLElement | null)?.closest<HTMLElement>('.mono-drafts-filter');
     const focusedFilter = focused && pane.contains(focused) ? focused.dataset.filter : undefined;
     pane.replaceChildren();
+
+    const converted = convertedNotes(mountOwner);
+    if (reviewingConverted && converted.length) {
+      paintConverted(pane, converted);
+      return;
+    }
+    reviewingConverted = false;
 
     const head = document.createElement('div');
     head.className = 'mono-drafts-head';
@@ -3276,6 +3471,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
     syncStatus.setAttribute('role', 'status');
     syncStatus.textContent = unopenedText(unopenedDrafts);
     pane.append(head, syncStatus);
+    if (converted.length) pane.append(convertedNotice(converted.length));
 
     let notes = listDrafts(loadDrafts(mountOwner));
     let recipes = recipeDraftsForMe();
@@ -7634,29 +7830,32 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
 
     // ── Multi-photo gallery (up to MAX_RECIPE_IMAGES = 10) ───────
     const photoWrap = document.createElement('div');
-    photoWrap.className = 'mono-cover-wrap';
+    photoWrap.className = 'mono-cover-wrap mono-lf-cover-wrap';
     const galleryEl = document.createElement('div');
     galleryEl.className = 'mono-rcp-gallery';
     const altBox = document.createElement('div');
-    altBox.className = 'mono-cover-alt';
+    altBox.className = 'mono-cover-alt-box';
     altBox.hidden = true;
     const dropBtn = document.createElement('button');
     dropBtn.type = 'button';
-    dropBtn.className = 'mono-cover-drop';
+    dropBtn.className = 'mono-lf-drop';
+    const dropIco = document.createElement('span');
+    dropIco.className = 'mono-lf-drop-ico';
+    dropIco.append(ph(ImageIcon, 20));
     const dropLabel = document.createElement('span');
-    dropLabel.className = 'mono-cover-drop-label';
+    dropLabel.className = 'mono-lf-drop-text';
     const dropStrong = document.createElement('strong');
     const dropSub = document.createElement('span');
     dropLabel.append(dropStrong, dropSub);
-    dropBtn.append(ph(ImageIcon, 22), dropLabel);
+    dropBtn.append(dropIco, dropLabel);
 
     const urlToggle = document.createElement('button');
     urlToggle.type = 'button';
-    urlToggle.className = 'mono-cover-url-toggle';
+    urlToggle.className = 'mono-lf-disclose';
     urlToggle.textContent = 'Or paste an image URL';
 
     const urlRow = document.createElement('div');
-    urlRow.className = 'mono-cover-url-row';
+    urlRow.className = 'mono-lf-url-row';
     urlRow.hidden = true;
     const urlInput = document.createElement('input');
     urlInput.type = 'url';
@@ -7664,12 +7863,12 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
     urlInput.setAttribute('aria-label', 'Recipe photo URL');
     const urlAdd = document.createElement('button');
     urlAdd.type = 'button';
-    urlAdd.className = 'tool-btn';
-    urlAdd.textContent = 'Add';
+    urlAdd.className = 'mono-lf-url-add';
+    urlAdd.textContent = 'Use link';
     urlRow.append(urlInput, urlAdd);
 
     const photoErr = document.createElement('p');
-    photoErr.className = 'mono-cover-err';
+    photoErr.className = 'mono-lf-err';
     photoErr.setAttribute('role', 'status');
 
     const fileInput = document.createElement('input');
@@ -9356,6 +9555,13 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
       }
     }
   });
+  // Found by a sync, or gone from another tab, while the list is open.
+  let shownConverted = get(convertedNotesStore).length;
+  const unsubConverted = convertedNotesStore.subscribe((found) => {
+    if (found.length === shownConverted) return;
+    shownConverted = found.length;
+    if (!destroyed && page.querySelector('.compose-drafts-pane')) paintDraftsPane();
+  });
   // Re-render article/recipe preview when async NIP-27 profile mention names resolve.
   let mentionInit = true;
   const unsubMentions = mentionNamesVersion.subscribe(() => {
@@ -9479,6 +9685,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
       stopBeforeOwner();
       stopRecipeGaveUp();
       unsubRecipeDrafts();
+      unsubConverted();
       unsubMentions();
       unsubArticleDraftId();
       thumbsObserver?.disconnect();

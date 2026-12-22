@@ -4,7 +4,9 @@ import type { MonoTab } from '$lib/sidecar/mount';
 import type { ComposerRestore } from './scheduledList';
 import type { ScheduleRelayMode } from './scheduleClient';
 import { composerDraftCount } from '$lib/composerDrafts';
+import { isConvertedNote } from '$lib/draftContent';
 import { onDraftOwnerChange } from '$lib/draftOwner';
+import type { RecipeDraft } from '$lib/draftStore';
 import { ARTICLE_DRAFTS, RECIPE_DRAFTS, readDraftList } from '$lib/draftStorage';
 import { replyDraftsStore } from '$lib/replyDraftStore';
 import {
@@ -240,7 +242,7 @@ export function monoDraftCount(pubkey: string): number {
   if (pubkey) {
     n += get(replyDraftsStore).filter((d) => d.pubkey === pubkey).length;
     n += readDraftList(ARTICLE_DRAFTS, pubkey).length;
-    n += readDraftList(RECIPE_DRAFTS, pubkey).length;
+    n += readDraftList<RecipeDraft>(RECIPE_DRAFTS, pubkey).filter((d) => !isConvertedNote(d)).length;
   }
   return n;
 }

@@ -22,7 +22,7 @@ import {
   cancelPendingPublish,
   type RemoteDraft
 } from '$lib/nip37DraftService';
-import { hasRecipeDraftContent } from '$lib/draftContent';
+import { hasRecipeDraftContent, isConvertedNote, isOwnDraftId } from '$lib/draftContent';
 import { draftKey, loadDraftList, saveDraftList, RECIPE_DRAFTS, RELAYS_KEEP_MS } from '$lib/draftStorage';
 import { draftOwner, onDraftOwnerChange } from '$lib/draftOwner';
 import { recipeAddress } from '$lib/recipeAddress';
@@ -118,9 +118,14 @@ let autoSyncTimer: ReturnType<typeof setInterval> | null = null;
 // ═══════════════════════════════════════════════════════════════
 
 // Backward compatible drafts store (just the drafts array)
-export const draftsStore: Readable<RecipeDraft[]> = derived(
-  stateStore,
-  ($state) => $state.drafts as RecipeDraft[]
+export const draftsStore: Readable<RecipeDraft[]> = derived(stateStore, ($state) =>
+  $state.drafts.filter((d) => !isConvertedNote(d))
+);
+
+/** Notes an earlier build saved as recipes. Kept apart until their writer
+ *  chooses what to do with them: see convertedNotes.ts. */
+export const convertedNotesStore: Readable<RecipeDraft[]> = derived(stateStore, ($state) =>
+  $state.drafts.filter(isConvertedNote)
 );
 
 // Sync state store
@@ -503,6 +508,8 @@ export async function syncDrafts(): Promise<void> {
 function toUpload(id: string): DraftWithSyncState | undefined {
   const draft = get(stateStore).drafts.find((d) => d.id === id);
   if (draft?.syncStatus !== 'local' || draft.localOnly) return undefined;
+  // Uploading it as a recipe is what went wrong with it.
+  if (isConvertedNote(draft)) return undefined;
   // Relays let go of it at its age: it goes there again once it's edited or saved.
   if (!onRelays.has(id) && draft.updatedAt < Date.now() - RELAYS_KEEP_MS) return undefined;
   return draft;
@@ -565,15 +572,6 @@ export function loadDrafts(): RecipeDraft[] {
 /**
  * Generate a unique ID for a draft
  */
-/**
- * Every recipe draft this app creates starts with `draft_` (in production
- * `draft_<ms>_<random>`). A copy named any other way came from a relay, written by another app.
- */
-const OWN_DRAFT_ID = /^draft_[a-z0-9_]+$/i;
-export function isOwnDraftId(id: string): boolean {
-  return OWN_DRAFT_ID.test(id);
-}
-
 /** True when this app owns `id` for relay writes and deletes: either we
  *  generated the id or the relays confirmed it is a recipe draft. Stale local
  *  copies of another app's draft (e.g. a Sidecar note) must never be written
@@ -744,28 +742,37 @@ export function getDraftWithSyncState(id: string): DraftWithSyncState | undefine
  * Delete a draft by ID
  */
 export function deleteDraft(id: string): boolean {
-  ensureLoaded();
-  const state = get(stateStore);
-  const index = state.drafts.findIndex((d) => d.id === id);
-
-  if (index === -1) return false;
-
-  const drafts = [...state.drafts];
-  const [deleted] = drafts.splice(index, 1);
-
-  // Save locally
-  saveLocalDrafts(drafts);
-
-  // Update store
-  stateStore.update((s) => ({
-    ...s,
-    drafts
-  }));
+  const deleted = dropLocalDraft(id);
+  if (!deleted) return false;
 
   // Delete from remote (fire and forget)
-  forget(deleted);
+  void forget(deleted);
 
   return true;
+}
+
+/** As deleteDraft, done once relays were asked: for deleting many, one signature at a time. */
+export async function deleteDraftAndWait(id: string): Promise<void> {
+  const deleted = dropLocalDraft(id);
+  if (deleted) await forget(deleted);
+}
+
+/** Take a draft out of this store only. Its relay copy stays as it is. */
+export function dropLocalDraft(id: string): DraftWithSyncState | undefined {
+  ensureLoaded();
+  const drafts = [...get(stateStore).drafts];
+  const index = drafts.findIndex((d) => d.id === id);
+  if (index === -1) return undefined;
+  const [dropped] = drafts.splice(index, 1);
+  cancelPendingPublish(id);
+  saveLocalDrafts(drafts);
+  stateStore.update((s) => ({ ...s, drafts }));
+  return dropped;
+}
+
+/** When the copy of this draft on relays is from, in ms, if the last sync found one. */
+export function relayDraftDate(id: string): number | undefined {
+  return onRelays.get(id);
 }
 
 /**
@@ -773,9 +780,9 @@ export function deleteDraft(id: string): boolean {
  * may be someone else's, so its id only goes there if the draft is there.
  * Never tombstone an unconfirmed foreign d-tag (e.g. a Sidecar note).
  */
-function forget(draft: DraftWithSyncState): void {
+async function forget(draft: DraftWithSyncState): Promise<void> {
   if (!canTouchRemote(draft.id)) return;
-  void deleteFromRelays(draft.id, 'recipe', {
+  await deleteFromRelays(draft.id, 'recipe', {
     uploaded: !draft.localOnly,
     remoteAt: onRelays.get(draft.id)
   });
@@ -825,7 +832,7 @@ export function clearAllDrafts(): void {
   }));
 
   // Delete all from remote (fire and forget)
-  state.drafts.forEach(forget);
+  state.drafts.forEach((d) => void forget(d));
 }
 
 // ═══════════════════════════════════════════════════════════════

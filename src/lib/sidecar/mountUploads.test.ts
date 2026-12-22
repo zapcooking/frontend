@@ -123,13 +123,13 @@ vi.mock('./host', () => ({
 
 import { mountMonoComposer, type MountOptions } from './mount';
 import { userPublickey } from '$lib/nostr';
-import { draftsStore as recipes, saveDraft as saveRecipe } from '$lib/draftStore';
+import { draftsStore as recipes, initializeDraftStore, saveDraft as saveRecipe } from '$lib/draftStore';
 import { drafts as articles, saveDraft as saveArticle } from '../../components/reads/articleDraftStore';
 import { currentDraftId } from '../../components/reads/articleDraftStore';
 import { createEmptyDraft } from '$lib/articleEditor';
 import { createEmptyRecipeState } from './recipeBridge';
 import { nip19 } from 'nostr-tools';
-import { NOTE_DRAFT, draftKey } from '$lib/draftStorage';
+import { NOTE_DRAFT, RECIPE_DRAFTS, draftKey } from '$lib/draftStorage';
 import { loadDrafts as loadNotes } from '$lib/composerDrafts';
 
 (window as unknown as Record<string, unknown>).SidecarI18n = {
@@ -246,6 +246,16 @@ describe('an upload and its draft', () => {
     const images = (id: string) => get(recipes).find((d) => d.id === id)!.images;
     expect(images(a)).toEqual(['https://cdn.example/a.jpg']);
     expect(images(b)).toEqual([]);
+  });
+
+  it('is drawn like the cover picker of a Read', async () => {
+    await mount({ tab: 'recipes' });
+    const css = [...document.querySelectorAll('style')].map((el) => el.textContent).join('');
+    const picker = recipePicker().parentElement!;
+    for (const el of picker.querySelectorAll('button, button > span, .mono-lf-url-row')) {
+      const classes = [...el.classList];
+      expect(classes.some((c) => css.includes(`.${c} {`)), el.outerHTML).toBe(true);
+    }
   });
 
   it('does not bring back a recipe deleted meanwhile', async () => {
@@ -570,6 +580,48 @@ describe('the saved drafts list', () => {
     expect(container.querySelector('.mono-drafts-empty')!.textContent).toBe('No recipe drafts.');
     chip('all').click();
     expect(rows().sort()).toEqual(['A', 'B']);
+  });
+
+  it('keeps notes saved as recipes on their own screen, to turn back or delete', async () => {
+    const old = { ...recipe(''), ingredients: [], directions: [], createdAt: 1, updatedAt: 1 };
+    localStorage.setItem(
+      draftKey(RECIPE_DRAFTS, h.pubkey),
+      JSON.stringify(['One', 'Two', 'Three'].map((summary) => ({ ...old, id: `sidecar-${summary}`, summary })))
+    );
+    userPublickey.set('');
+    userPublickey.set(h.pubkey);
+    initializeDraftStore();
+    await mount({ tab: 'notes' });
+    toggle();
+    const button = (name: string) =>
+      [...container.querySelectorAll('button')].find((b) => b.textContent!.startsWith(name))!;
+    const pick = (text: string) =>
+      [...container.querySelectorAll<HTMLElement>('.mono-converted-row')]
+        .find((r) => r.textContent!.includes(text))!
+        .querySelector('input')!
+        .click();
+    expect(container.textContent).toContain('3 notes were saved as recipes by mistake.');
+    expect(rows()).toEqual([]);
+    button('Review').click();
+    expect(rows()).toHaveLength(3);
+    expect(button('Turn into notes').disabled).toBe(true);
+
+    pick('One');
+    button('Turn into notes (1)').click();
+    await settle();
+    expect(Object.values(loadNotes(h.pubkey)).map((d) => d.text)).toEqual(['One']);
+
+    pick('Two');
+    button('Delete (1)').click();
+    await settle();
+    expect(rows()).toHaveLength(2); // asked first
+    button('Tap again to delete 1').click();
+    await settle();
+    expect(rows()).toEqual(['Three']);
+
+    container.querySelector<HTMLButtonElement>('[aria-label="Back to saved drafts"]')!.click();
+    expect(container.textContent).toContain('1 note was saved as a recipe by mistake.');
+    expect(rows()).toEqual(['One']);
   });
 
   it('asks relays which Reads they have, and says so', async () => {
