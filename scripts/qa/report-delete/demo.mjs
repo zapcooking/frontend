@@ -227,10 +227,10 @@ const menuItem = (page, name) => page.getByRole('button', { name, exact: true })
  * A private report on one post, then a report on the next from the same page. The dialog for the
  * second must be public again, in what it says and in what it does.
  */
-async function twoInARow(d, name, [first, second], openReport) {
+async function twoInARow(d, name, [first, second], openReport, reason = 'Illegal content') {
   const { page } = d;
   await openReport(first);
-  await dialog(page).getByLabel('Illegal content').check();
+  await dialog(page).getByLabel(reason).check();
   check(
     `${name}: the first is private`,
     /This report is private/.test(await dialog(page).innerText())
@@ -445,6 +445,107 @@ const steps = {
     await goTo(page, `${BASE}${note(theirs)}`);
     check('after a reload it stays hidden', await shows(page, 'You reported this post.'));
     check('no report or mute was ever published', !sent(d, 1984).size && !sent(d, 10000).size);
+    await d.context.close();
+  },
+
+  async childSafety() {
+    const d = await device();
+    const { page } = d;
+    const said = () => dialog(page).innerText();
+    const ADVICE = /Please don't share or save it\.[^]*contact your local emergency services\./;
+    await openAs(d, alice, note(theirs));
+    await shows(page, 'miracle knives');
+    await openMenu(page, focused(page));
+    await menuItem(page, 'Report').click();
+    check('"Child safety" is the first reason', /^[^]*?Child safety[^]*Spam/.test(await said()));
+    await dialog(page).getByLabel('Also mute this person').check();
+    await dialog(page).getByLabel('Child safety').check();
+    check(
+      'it is private, and offers no mute',
+      /This report is private/.test(await said()) && !/public|Also mute/.test(await said())
+    );
+    check('…and says what to do', ADVICE.test(await said()), await said());
+    await shot(d, 'child-1-post');
+    const fits = await dialog(page).evaluate((e) => e.scrollWidth <= e.clientWidth);
+    check('it fits a phone', fits);
+    d.reviewAnswer = 503;
+    await press(page, 'Report');
+    check('not saved: it says so', await shows(page, "Your report wasn't sent."));
+    check('…with the reason kept', await dialog(page).getByLabel('Child safety').isChecked());
+    await shot(d, 'child-2-post-not-sent');
+    d.reviewAnswer = 200;
+    await press(page, 'Try again');
+    check('saved: the post is hidden', await shows(page, 'You reported this post.'));
+    check(
+      'we got the same report both times',
+      d.reviews.length === 2 &&
+        d.reviews.every((r) => r.reason === 'child_safety' && r.eventId === theirs.id),
+      JSON.stringify(d.reviews)
+    );
+    check('no report or mute was published', !sent(d, 1984).size && !sent(d, 10000).size);
+    await d.context.close();
+  },
+
+  async childSafetyTwice() {
+    const d = await device();
+    const { page } = d;
+    await openAs(d, alice, '/feed?tab=fresh');
+    await shows(page, 'Fresh post number');
+    const openReport = async (post) => {
+      const card = page.locator('article').filter({ hasText: post.content.slice(0, 19) });
+      await openMenu(page, card.first());
+      await menuItem(page, 'Report').click();
+    };
+    await twoInARow(d, 'child-fresh', fresh, openReport, 'Child safety');
+    await d.context.close();
+  },
+
+  async childSafetyArticle() {
+    const d = await device();
+    const { page } = d;
+    const naddr = nip19.naddrEncode({ kind: 30023, pubkey: alice.pubkey, identifier: 'qa-cake' });
+    await openAs(d, bob, `/recipe/${naddr}`);
+    await shows(page, 'Plum Cake');
+    const more = page.getByRole('button', { name: 'Recipe options' });
+    const item = page.getByRole('button', { name: /^Report (Recipe|Article)$/ });
+    // As in openMenu: a press before the app is running does nothing.
+    for (let i = 0; i < 20 && !(await item.isVisible()); i++) {
+      await more.click();
+      await page.waitForTimeout(300);
+    }
+    await item.click();
+    const reasons = await dialog(page).locator('fieldset label').allInnerTexts();
+    check(
+      'both urgent reasons are first',
+      reasons[0].trim() === 'Child safety' && reasons[1].trim() === 'Illegal content',
+      reasons.join('|')
+    );
+    await dialog(page).getByLabel('Child safety').check();
+    const said = await dialog(page).innerText();
+    check(
+      'it is private, and says what to do',
+      /only to Zap Cooking/.test(said) &&
+        /Please don't share or save it\./.test(said) &&
+        /emergency services/.test(said),
+      said
+    );
+    await shot(d, 'child-3-article');
+    d.reviewAnswer = 503;
+    await press(page, 'Submit report');
+    check('not saved: it says so', await shows(page, "Couldn't send the report"));
+    check('…with the reason kept', await dialog(page).getByLabel('Child safety').isChecked());
+    d.reviewAnswer = 200;
+    await press(page, 'Submit report');
+    check('then it is saved', await shows(page, 'we received your report'));
+    check(
+      'we got its ID both times, and never its address',
+      d.reviews.length === 2 &&
+        d.reviews.every(
+          (r) => r.reason === 'child_safety' && r.eventId === recipe.id && r.naddr === ''
+        ),
+      JSON.stringify(d.reviews)
+    );
+    check('nothing was published', !d.offered.length, d.offered.map((e) => e.kind).join());
     await d.context.close();
   },
 
