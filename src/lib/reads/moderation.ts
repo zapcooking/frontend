@@ -10,6 +10,7 @@ import { nip19 } from 'nostr-tools';
 import type { ReadsModerationLists } from './moderationConfig';
 import { DEFAULT_READS_MODERATION } from './moderationConfig';
 import { isRecipeFormat } from '$lib/recipeValidator';
+import { isBlockedPubkey } from '$lib/blockedAccounts';
 
 export type { ReadsModerationLists };
 
@@ -273,7 +274,7 @@ function pointerBlocked(
 	compiled: CompiledReadsLists
 ): Omit<ReadsModerationHit, 'blocked'> | null {
 	const pubkey = pointer.pubkey?.trim().toLowerCase();
-	if (pubkey && compiled.pubkeys.has(pubkey)) {
+	if (pubkey && (compiled.pubkeys.has(pubkey) || isBlockedPubkey(pubkey))) {
 		return { reason: 'pubkey', pubkey };
 	}
 
@@ -288,7 +289,7 @@ function pointerBlocked(
 			return { reason: 'naddr', naddr, pubkey };
 		}
 		const decoded = decodeNaddr(naddr);
-		if (decoded && compiled.pubkeys.has(decoded.pubkey)) {
+		if (decoded && (compiled.pubkeys.has(decoded.pubkey) || isBlockedPubkey(decoded.pubkey))) {
 			return { reason: 'pubkey', pubkey: decoded.pubkey, naddr };
 		}
 	}
