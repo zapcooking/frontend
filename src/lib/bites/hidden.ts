@@ -1,6 +1,7 @@
 /**
  * Clips hidden from /bites for everyone. Anyone can tag anything `foodstr`, so
  * taking a bad clip out is one line here and a deploy. It still opens by link.
+ * The phone apps read this same list from /api/bites/hidden.
  *
  *   pubkeys      64-character hex, hides everything from that creator
  *   addresses    34236:<pubkey>:<d>, hides every version of one clip
