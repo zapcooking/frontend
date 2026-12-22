@@ -3,13 +3,14 @@
   import FlagIcon from 'phosphor-svelte/lib/Flag';
   import { showToast } from '$lib/toast';
   import { submitReadsReport } from '$lib/reads/moderationClient';
+  import { CHILD_SAFETY_ADVICE, isUrgentReason } from '$lib/reads/reportReason';
 
   export let open = false;
   export let pubkey = '';
   export let eventId = '';
   export let naddr = '';
 
-  type ReportReason = 'nsfw' | 'spam' | 'other';
+  type ReportReason = 'child_safety' | 'illegal' | 'nsfw' | 'spam' | 'other';
 
   let reason: ReportReason = 'nsfw';
   let details = '';
@@ -27,7 +28,8 @@
     const result = await submitReadsReport({
       pubkey,
       eventId,
-      naddr,
+      // An address can carry words from the title, and we don't keep it for these.
+      naddr: isUrgentReason(reason) ? '' : naddr,
       reason,
       details: details.trim() || undefined
     });
@@ -58,6 +60,14 @@
     <fieldset class="flex flex-col gap-2">
       <legend class="text-sm font-medium mb-1" style="color: var(--color-text-primary);">Reason</legend>
       <label class="flex items-center gap-2 text-sm">
+        <input type="radio" bind:group={reason} value="child_safety" />
+        Child safety
+      </label>
+      <label class="flex items-center gap-2 text-sm">
+        <input type="radio" bind:group={reason} value="illegal" />
+        Illegal content
+      </label>
+      <label class="flex items-center gap-2 text-sm">
         <input type="radio" bind:group={reason} value="nsfw" />
         NSFW / sexual content
       </label>
@@ -81,6 +91,16 @@
         placeholder="Anything that helps us review this"
       ></textarea>
     </label>
+    {#if isUrgentReason(reason)}
+      <p class="text-sm" style="color: var(--color-text-secondary);">
+        This report is private. It goes only to Zap Cooking.
+      </p>
+    {/if}
+    {#if reason === 'child_safety'}
+      {#each CHILD_SAFETY_ADVICE as line}
+        <p class="text-sm" style="color: var(--color-text-primary);">{line}</p>
+      {/each}
+    {/if}
     <div class="flex justify-end gap-2">
       <button
         class="px-4 py-2 rounded-full text-sm"

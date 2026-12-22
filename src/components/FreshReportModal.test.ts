@@ -23,6 +23,7 @@ vi.mock('$lib/freshFeed/social', async (original: () => Promise<object>) => ({
 
 import { userPublickey } from '$lib/nostr';
 import { showToast } from '$lib/toast';
+import { setPubkeyMuted } from '$lib/muteToggle';
 import { sendReport } from '$lib/freshFeed/social';
 import { submitReadsReport } from '$lib/reads/moderationClient';
 import { hiddenPosts } from '$lib/deletedPosts';
@@ -30,6 +31,7 @@ import FreshReportModal from './FreshReportModal.svelte';
 
 const account = userPublickey as Writable<string>;
 const PRIVATE = 'This report is private. It goes only to Zap Cooking';
+const EMERGENCY = 'contact your local emergency services';
 const PUBLIC = "This report goes to Zap Cooking, and it's also public.";
 const post = (c: string) => ({
   id: c.repeat(64),
@@ -79,7 +81,15 @@ afterEach(() => {
   document.body.innerHTML = '';
 });
 
+let nextPost = 0;
+const freshPost = () => String.fromCharCode(103 + nextPost++);
+
 describe('the report dialog', () => {
+  it('lists child safety first', async () => {
+    await open('1');
+    expect(form()?.querySelector('input')?.value).toBe('child_safety');
+  });
+
   it('opens, closes, and opens again', async () => {
     await open('1');
     expect(said()).toContain(PUBLIC);
@@ -96,9 +106,12 @@ describe('the report dialog', () => {
 
   it('says what the picked reason does', async () => {
     await open('1');
-    await pick('illegal');
-    expect(said()).toContain(PRIVATE);
-    expect(offersMute()).toBe(false);
+    for (const type of ['child_safety', 'illegal']) {
+      await pick(type);
+      expect(said()).toContain(PRIVATE);
+      expect(offersMute()).toBe(false);
+      expect(said().includes(EMERGENCY)).toBe(type === 'child_safety');
+    }
     await pick('profanity');
     expect(said()).toContain(PUBLIC);
     expect(offersMute()).toBe(true);
@@ -107,37 +120,70 @@ describe('the report dialog', () => {
   it("can't be made private once a public report may be out", async () => {
     vi.mocked(submitReadsReport).mockResolvedValue({ ok: false });
     vi.mocked(sendReport).mockResolvedValue({ status: 'unconfirmed', signed: {} } as never);
-    await open('6');
+    await open(freshPost());
     send();
     await vi.waitFor(() => expect(said()).toContain("We couldn't confirm"));
     expect(form()!.querySelector('fieldset')!.disabled).toBe(true);
     expect(said()).toContain(PUBLIC);
   });
 
-  for (const how of ['sent', 'cancelled'])
-    it(`is public again for the next post, after a private report was ${how}`, async () => {
-      const [first, second] = how === 'sent' ? ['2', '3'] : ['4', '5'];
-      await open(first);
-      await pick('illegal');
-      if (how === 'sent') send();
-      else cancel();
-      await closed();
-      expect(sendReport).not.toHaveBeenCalled();
-      expect(get(hiddenPosts).has(first.repeat(64))).toBe(how === 'sent');
-
-      await open(second);
-      expect(reason()).toBe('spam');
-      expect(said()).toContain(PUBLIC);
-      expect(said()).not.toContain('private');
-      expect(offersMute()).toBe(true);
-
-      vi.mocked(showToast).mockClear();
-      vi.mocked(sendReport).mockResolvedValue({ status: 'sent' } as never);
+  for (const type of ['child_safety', 'illegal'])
+    it(`${type}: nothing is published when ours fails, and Try again sends it to us alone`, async () => {
+      const one = freshPost();
+      for (const error of ['network', 'rate_limited']) {
+        vi.mocked(submitReadsReport).mockResolvedValueOnce({ ok: false, error });
+      }
+      await open(one);
+      await pick(type);
+      for (let tries = 1; tries <= 2; tries++) {
+        send();
+        await vi.waitFor(() => expect(submitReadsReport).toHaveBeenCalledTimes(tries));
+        await vi.waitFor(() => expect(said()).toContain('Try again'));
+        expect(said()).toContain("Your report wasn't sent");
+        expect(reason()).toBe(type);
+        expect(get(hiddenPosts).has(one.repeat(64))).toBe(false);
+      }
       send();
-      await vi.waitFor(() => expect(sendReport).toHaveBeenCalledOnce());
       await closed();
-      expect(vi.mocked(sendReport).mock.calls[0][1]).toBe('spam');
-      expect(showToast).toHaveBeenCalledWith('success', 'Report sent.');
-      expect(get(hiddenPosts).has(second.repeat(64))).toBe(false);
+      const sent = vi.mocked(submitReadsReport).mock.calls.map(([report]: [object]) => report);
+      expect(sent).toHaveLength(3);
+      for (const report of sent)
+        expect(report).toMatchObject({ reason: type, eventId: one.repeat(64) });
+      expect(sendReport).not.toHaveBeenCalled();
+      expect(setPubkeyMuted).not.toHaveBeenCalled();
+      expect(get(hiddenPosts).has(one.repeat(64))).toBe(true);
     });
+
+  for (const type of ['child_safety', 'illegal'])
+    for (const how of ['sent', 'cancelled', 'refused'])
+      it(`is public again for the next post, after a ${type} report was ${how}`, async () => {
+        const [first, second] = [freshPost(), freshPost()];
+        if (how === 'refused') vi.mocked(submitReadsReport).mockResolvedValueOnce({ ok: false });
+        await open(first);
+        await pick(type);
+        if (how === 'sent') send();
+        else if (how === 'refused') {
+          send();
+          await vi.waitFor(() => expect(said()).toContain('Try again'));
+          cancel();
+        } else cancel();
+        await closed();
+        expect(sendReport).not.toHaveBeenCalled();
+        expect(get(hiddenPosts).has(first.repeat(64))).toBe(how === 'sent');
+
+        await open(second);
+        expect(reason()).toBe('spam');
+        expect(said()).toContain(PUBLIC);
+        expect(said()).not.toContain('private');
+        expect(offersMute()).toBe(true);
+
+        vi.mocked(showToast).mockClear();
+        vi.mocked(sendReport).mockResolvedValue({ status: 'sent' } as never);
+        send();
+        await vi.waitFor(() => expect(sendReport).toHaveBeenCalledOnce());
+        await closed();
+        expect(vi.mocked(sendReport).mock.calls[0][1]).toBe('spam');
+        expect(showToast).toHaveBeenCalledWith('success', 'Report sent.');
+        expect(get(hiddenPosts).has(second.repeat(64))).toBe(false);
+      });
 });

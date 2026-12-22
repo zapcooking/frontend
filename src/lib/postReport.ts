@@ -3,7 +3,7 @@
  * review page. Either can fail alone, so each is remembered and a retry sends
  * only what's missing.
  *
- * "Illegal content" goes to us alone. A public report would point everyone at
+ * "Child safety" and "Illegal content" go to us alone. A public report would point everyone at
  * the post, so there is never one, not even when ours couldn't be saved.
  */
 import type { ReportType, PublicReportType } from '$lib/freshFeed/social';
