@@ -117,6 +117,8 @@
     // Cheffy automatic cooking memory (docs/ai/kitchen-profile.md). Off in
     // production; on for previews. Turning it on is a one-line change here.
     "PUBLIC_CHEFFY_AUTO_MEMORY_ENABLED": "false",
+    // Nourish carb line (docs/ai/kitchen-profile.md). Off in production; on for previews.
+    "PUBLIC_NOURISH_CARB_LINE_ENABLED": "false",
     // Keepers: "Make again" in Sous Chef, Find a dinner in Cheffy, My Kitchen →
     // Keepers. Needs PUBLIC_SOUS_CHEF_COOK_ENABLED. "false" turns it off.
     "PUBLIC_KEEPERS_ENABLED": "true",
@@ -154,6 +156,7 @@
         "PUBLIC_KITCHEN_PROFILE_ENABLED": "true",
         "PUBLIC_SOUS_CHEF_COOK_ENABLED": "true",
         "PUBLIC_CHEFFY_AUTO_MEMORY_ENABLED": "true",
+        "PUBLIC_NOURISH_CARB_LINE_ENABLED": "true",
         "PUBLIC_KEEPERS_ENABLED": "true",
         "PUBLIC_DINNER_CHANGES_ENABLED": "true",
         "KITCHEN_PAGES_ENABLED": "false"

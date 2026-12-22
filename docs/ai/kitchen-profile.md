@@ -356,6 +356,19 @@ servings were actually parsed (not the engine's assumed 4), it also compares the
 Scores, prompt version (`'4'`), the `/api/nourish` request, the published kind-30078 event
 and the Nourish cache are untouched. `nourishKitchenProfileParity.test.ts` proves this.
 
+### Carb limit line
+
+Needs `PUBLIC_NOURISH_CARB_LINE_ENABLED` as well (`'true'` only; false in production, true for
+previews). When a carb limit is saved, a recipe's Nourish card adds one line: "About 14 g total
+carbs a serving. Your limit is under 20 g." It follows the keto draft's rules (`evidence.ts`): total
+carbs, whole grams, "under" is < and "at most" is ≤. If the estimate is missing, rough, made for
+an earlier version of the recipe or an earlier Nourish version, or based on assumed servings, the
+line says it can't be compared. The text gives the two numbers and no verdict.
+
+It's worked out in `NourishCarbLimitNote.svelte`. Nothing is sent, saved or published, and the
+score doesn't change. The keto default of 20 g is never used here, so no saved limit means no line.
+Scans on `/nourish` have no recipe to check, so they never show it.
+
 ## Turning it on
 
 `PUBLIC_KITCHEN_PROFILE_ENABLED=true` is a plain var: `env.preview.vars` in
