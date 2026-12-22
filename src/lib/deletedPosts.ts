@@ -37,7 +37,7 @@ function keptIds(key: string): [Readable<ReadonlySet<string>>, (id: string) => v
     });
   }
 
-  if (browser) {
+  if (browser && typeof window !== 'undefined') {
     window.addEventListener('storage', (e) => {
       if (e.key === key) store.update((ids) => new Set([...saved(), ...ids]));
     });
