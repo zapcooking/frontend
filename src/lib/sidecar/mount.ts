@@ -868,9 +868,6 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
       :scope .compose-sheet[data-tab="notes"] .mono-foot.is-docked { -webkit-backdrop-filter: none; backdrop-filter: none; }
       .mono-foot.is-docked::before { opacity: 1; }
     }
-    /* Pictures at the start, Post at the end, no wider than it needs to be. */
-    .mono-foot.is-docked .mono-cancel { margin-inline-start: auto; }
-    .mono-foot.is-docked .mono-post { flex: 0 1 184px; min-width: 110px; }
     /* The offer to attach a pasted media URL sticks to the top of the scroll
        container while the editor wrap is on screen, and leaves with it. The
        re-vendored core wraps .attach-row inside .attach-slot; sticking the
@@ -1009,7 +1006,10 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
       color: var(--text);
     }
     .mono-foot.is-docked .mono-dock-tools { display: inline-flex; }
+    /* Close and Post end the row, the same size docked or in place, so docking
+       only adds the tools button and the pictures at its start. */
     .mono-cancel {
+      margin-inline-start: auto;
       flex: 0 0 44px; width: 44px; height: 44px; padding: 0; border-radius: 9999px;
       border: 1px solid var(--border);
       display: inline-flex; align-items: center; justify-content: center;
@@ -1030,7 +1030,8 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
       background: #d32f2f; border-color: #d32f2f; opacity: 1;
     }
     .mono-cancel[hidden] { display: none; }
-    .mono-post { flex: 1 0 110px; position: relative; overflow: hidden; border: none; border-radius: 9999px;
+    .mono-cancel[hidden] + .mono-post { margin-inline-start: auto; }
+    .mono-post { flex: 0 0 clamp(120px, 44%, 184px); min-width: max-content; position: relative; overflow: hidden; border: none; border-radius: 9999px;
       display: inline-grid; place-items: center; min-height: 44px; padding: 0;
       font: inherit; font-size: 15px; font-weight: 600; color: var(--color-on-action, #fff); white-space: nowrap;
       background: var(--color-action, var(--orange)); cursor: pointer; transition: opacity 0.15s; }
