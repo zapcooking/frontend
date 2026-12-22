@@ -178,9 +178,4 @@
     font-size: 0.875rem;
     color: var(--color-caption);
   }
-
-  .plate-composer-prompt {
-    font-size: 0.9375rem;
-    color: var(--color-text-secondary);
-  }
 </style>
