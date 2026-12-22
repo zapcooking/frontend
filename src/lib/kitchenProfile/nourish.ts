@@ -7,8 +7,14 @@
  * `null` means "personalization adds nothing here": show the standard card.
  */
 
-import type { NourishMacros } from '$lib/nourish/types';
+import { NOURISH_PROMPT_VERSION, type NourishMacros } from '$lib/nourish/types';
 import { honestFigures } from '$lib/nourish/macrosDisplay';
+import {
+  carbEstimateFromMacros,
+  classifyKetoFit,
+  usableCarbs
+} from '$lib/mealplan/ketoDraft/evidence';
+import { carbLimitWords, type DietaryGoal } from './profile';
 
 export interface HouseholdMacrosView {
   household: number;
@@ -57,4 +63,46 @@ export function householdYieldCopy(v: HouseholdMacrosView): string | null {
     return `The recipe makes ${r} servings, so ${left} ${left === 1 ? 'serving' : 'servings'} left over.`;
   }
   return `The recipe makes ${r} servings. Scale it up for ${v.household}.`;
+}
+
+/** Shown when a limit is saved but the estimate is missing, rough, old or for assumed servings. */
+export const NO_CARB_COMPARISON =
+  "We don't have a good enough carb estimate to compare with your limit.";
+
+export interface CarbLimitLine {
+  /** Not shown as a verdict: the text gives both numbers and leaves it there. */
+  fit: 'within' | 'over' | 'unknown';
+  text: string;
+}
+
+/**
+ * The recipe's estimated carbs next to the cook's saved limit, or null when
+ * no limit is saved. Same rules as the keto dinner draft (`evidence.ts`),
+ * including that an estimate from an earlier Nourish version isn't used.
+ */
+export function carbLimitLine(
+  goal: DietaryGoal | null | undefined,
+  score: {
+    macros: NourishMacros | null | undefined;
+    promptVersion: string;
+    /** SHA-256 of the recipe as it is now, and of the text the score was made for. */
+    recipeHash: string | null | undefined;
+    scoreHash: string | null | undefined;
+  }
+): CarbLimitLine | null {
+  if (goal?.maxCarbsPerServing === undefined) return null;
+  const limit = { grams: goal.maxCarbsPerServing, atMost: goal.carbLimitAtMost === true };
+  const evidence = {
+    authorTag: null,
+    carbs:
+      score.promptVersion === NOURISH_PROMPT_VERSION
+        ? carbEstimateFromMacros(score.macros, score, 'nourish')
+        : null
+  };
+  const grams = usableCarbs(evidence);
+  if (grams === null) return { fit: 'unknown', text: NO_CARB_COMPARISON };
+  return {
+    fit: classifyKetoFit(evidence, limit).fit === 'match' ? 'within' : 'over',
+    text: `About ${grams} g carbs a serving. Your limit is ${carbLimitWords(limit)}.`
+  };
 }

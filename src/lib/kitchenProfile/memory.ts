@@ -17,6 +17,9 @@ export const KITCHEN_PROFILE_SCOPES: Record<KitchenProfileField, string> = {
     'Keto dinner drafts in the Meal Planner, matched on this device. Cheffy sends it only when you also turn on “Share my dietary goal”, and Plan with Cheffy asks first. Carb figures are Nourish estimates of total carbs, not net carbs.'
 };
 
+/** Added to the dietary goal's scope while the Nourish carb line is on. */
+export const CARB_LINE_SCOPE = 'Nourish also shows your limit on recipes, compared on this device.';
+
 function formatDay(day: string): string {
   const [y, m, d] = day.split('-').map(Number);
   return new Date(y, m - 1, d).toLocaleDateString(undefined, {

@@ -30,6 +30,7 @@ import {
   sameKitchenProfileValue,
   setKitchenProfileField,
   writeKitchenProfile,
+  type DietaryGoal,
   type KitchenMemoryNote,
   type KitchenMemorySource,
   type KitchenProfile,
@@ -64,6 +65,12 @@ export const kitchenProfileFlag = writable(false);
  * manual "Remember this" card works exactly as before.
  */
 export const cheffyAutoMemoryFlag = writable(false);
+
+/**
+ * Set by the root layout from PUBLIC_NOURISH_CARB_LINE_ENABLED. Off by
+ * default; the line also needs `kitchenProfileFlag`.
+ */
+export const nourishCarbLineFlag = writable(false);
 
 /** Both flags on: the automatic-memory experience is available. */
 export const cheffyAutoMemoryAvailable: Readable<boolean> = derived(
@@ -123,6 +130,13 @@ export const savedKitchenProfile: Readable<KitchenProfile> = derived(state, ($s)
 export const activeKitchenProfile: Readable<KitchenProfile> = derived(
   [state, kitchenProfileFlag],
   ([$s, $flag]) => ($flag && $s.pubkey ? $s.profile : emptyKitchenProfile())
+);
+
+/** The saved goal, when it has a carb limit to compare a recipe with. Null when either flag is off. */
+export const nourishCarbGoal: Readable<DietaryGoal | null> = derived(
+  [activeKitchenProfile, nourishCarbLineFlag],
+  ([$profile, $flag]) =>
+    $flag && $profile.dietaryGoal?.maxCarbsPerServing !== undefined ? $profile.dietaryGoal : null
 );
 
 /** How each saved preference was learned, for the signed-in account. */

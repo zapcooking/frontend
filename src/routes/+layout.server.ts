@@ -22,6 +22,9 @@ export const load: LayoutServerLoad = async () => {
     // Cheffy automatic cooking memory (needs the cooking preferences flag
     // too). Off unless PUBLIC_CHEFFY_AUTO_MEMORY_ENABLED is 'true'.
     cheffyAutoMemoryEnabled: env.PUBLIC_CHEFFY_AUTO_MEMORY_ENABLED || 'false',
+    // Nourish carb line (docs/ai/kitchen-profile.md): needs the cooking preferences
+    // flag too. Off unless PUBLIC_NOURISH_CARB_LINE_ENABLED is 'true'.
+    nourishCarbLineEnabled: env.PUBLIC_NOURISH_CARB_LINE_ENABLED || 'false',
     // Keepers ("Make again" in Sous Chef, Find a dinner in Cheffy, My Kitchen →
     // Keepers). Needs the Sous Chef cooking flag too. Off unless
     // PUBLIC_KEEPERS_ENABLED is 'true'.
