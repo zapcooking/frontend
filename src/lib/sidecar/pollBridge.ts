@@ -16,17 +16,28 @@ import { pollCloseForSchedule } from '$lib/composerSchedule';
 
 const POLL_RELAY_LIMIT = 5;
 
+/** The lengths the poll editor offers (POLL_DURATIONS in composer-core.js). */
+const DURATIONS = [3600, 6 * 3600, 86400, 3 * 86400, 7 * 86400, 14 * 86400, 30 * 86400];
+
+/** A stored closing time as the editor can show it: one of its lengths if that is
+ *  what is left, else the moment itself. */
+function endsFromClose(closeAt: number | undefined, nowSecs: number): PollDraft['ends'] {
+  if (!closeAt || closeAt <= nowSecs) return { kind: 'none' };
+  const left = closeAt - nowSecs;
+  const secs = DURATIONS.find((d) => Math.abs(d - left) <= 120);
+  return secs ? { kind: 'in', secs } : { kind: 'at', at: closeAt };
+}
+
 export function pollDraftFromRestore(
   poll: PollConfig | null,
   zapPoll: ZapPollConfig | null,
   nowSecs: number
 ): PollDraft | null {
   if (zapPoll) {
-    const durationSecs = zapPoll.closedAt ? Math.max(0, zapPoll.closedAt - nowSecs) : 0;
     return {
       options: zapPoll.options.length >= 2 ? zapPoll.options.map((o) => o.label) : ['', ''],
       multiple: zapPoll.pollType === 'multiplechoice',
-      ends: durationSecs > 0 ? { kind: 'in', secs: durationSecs } : { kind: 'none' },
+      ends: endsFromClose(zapPoll.closedAt, nowSecs),
       zapPoll: {
         enabled: true,
         minSats: zapPoll.valueMinimum ?? 21,
@@ -35,13 +46,12 @@ export function pollDraftFromRestore(
     };
   }
   if (poll) {
-    const durationSecs = poll.endsAt ? Math.max(0, poll.endsAt - nowSecs) : 0;
     const optionImages = poll.options.map((o) => o.image);
     return {
       options: poll.options.length >= 2 ? poll.options.map((o) => o.label) : ['', ''],
       ...(optionImages.some(Boolean) ? { optionImages } : {}),
       multiple: poll.pollType === 'multiplechoice',
-      ends: durationSecs > 0 ? { kind: 'in', secs: durationSecs } : { kind: 'none' }
+      ends: endsFromClose(poll.endsAt, nowSecs)
     };
   }
   return null;

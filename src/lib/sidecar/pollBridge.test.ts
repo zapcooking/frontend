@@ -123,9 +123,20 @@ describe('pollBridge', () => {
     expect(restoredZap).toEqual({
       options: ['Cats', 'Dogs'],
       multiple: true,
-      ends: { kind: 'in', secs: 7200 },
+      // Two hours is not a length the editor offers, so it is shown as the moment.
+      ends: { kind: 'at', at: now + 7200 },
       zapPoll: { enabled: true, minSats: 50, maxSats: 5000 }
     });
+  });
+
+  it('restores a close time a few seconds off as the length it was', () => {
+    const now = 1_700_000_000;
+    const options = [{ id: '0', label: 'Yes' }, { id: '1', label: 'No' }];
+    const ends = (endsAt?: number) =>
+      pollDraftFromRestore({ options, pollType: 'singlechoice', endsAt }, null, now)?.ends;
+    expect(ends(now + 86400 - 40)).toEqual({ kind: 'in', secs: 86400 });
+    expect(ends(now + 86400 - 3 * 3600)).toEqual({ kind: 'at', at: now + 86400 - 3 * 3600 });
+    expect(ends(undefined)).toEqual({ kind: 'none' });
   });
 
   it('round-trips PollDraft through pollConfigFromDraft for replyDraftStore persistence', () => {

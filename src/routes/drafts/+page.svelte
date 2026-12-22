@@ -285,6 +285,8 @@
 			);
 			storeComposerDrafts(res.all, res.blanks, $userPublickey);
 			refreshComposerDrafts();
+			// Its relay copy goes now, or it would be back with the next sync elsewhere.
+			void syncComposerNoteDrafts().catch(() => {});
 		} else if (kind === 'reply') {
 			deleteReplyDraft(id);
 		}

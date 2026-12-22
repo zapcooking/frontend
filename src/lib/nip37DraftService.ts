@@ -360,8 +360,8 @@ async function encryptArticleDraftContent(draft: ArticleDraft, pubkey: string): 
     kind: 30023, // Same kind as recipes, but distinguished by tags
     // Already Markdown, sent as it is. Only a draft from the old HTML editor
     // that hasn't been opened since is converted.
-    content: normalizeArticleContent(draft.content || ''),
-    tags: buildArticleTags(draft),
+    content: normalizeArticleContent(draft.content || '', draft.format),
+    tags: [...buildArticleTags(draft), [FORMAT_TAG, 'markdown']],
     created_at: Math.floor(draft.updatedAt / 1000)
   };
 
@@ -405,6 +405,8 @@ async function decryptDraftContent(
 }
 
 const EXACT_TAG = 'zapcooking-exact';
+/** Inside an article draft: its text is Markdown, even if it starts with an HTML tag. */
+const FORMAT_TAG = 'zapcooking-format';
 const ADDITIONAL_HEADING = '## Additional Resources';
 
 /**
@@ -607,6 +609,7 @@ async function parseArticleToDraft(eventData: { kind: number; content: string; t
     coverImage,
     tags: userTags,
     ...(customSlug ? { customSlug } : {}),
+    ...(tags.some(t => t[0] === FORMAT_TAG && t[1] === 'markdown') ? { format: 'markdown' as const } : {}),
     createdAt: timestamp,
     updatedAt: timestamp
   };

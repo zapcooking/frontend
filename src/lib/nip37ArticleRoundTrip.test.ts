@@ -96,9 +96,11 @@ const draft = (content: string): ArticleDraft => ({
   updatedAt: 100_000
 });
 
-async function push(content: string): Promise<string> {
+let pulled: ArticleDraft | undefined;
+
+async function push(content: string, format?: 'markdown'): Promise<string> {
   const { publishArticleDraft } = await import('./nip37DraftService');
-  expect(await publishArticleDraft(draft(content), PK)).toBe(true);
+  expect(await publishArticleDraft({ ...draft(content), format }, PK)).toBe(true);
   return JSON.parse(nip44.v2.decrypt(published[0].content, key(PK))).content;
 }
 
@@ -111,7 +113,8 @@ async function pull(): Promise<string> {
   const { fetchRemoteDraftSet } = await import('./nip37DraftService');
   const { drafts } = await fetchRemoteDraftSet();
   expect(drafts).toHaveLength(1);
-  return (drafts[0].draft as ArticleDraft).content;
+  pulled = drafts[0].draft as ArticleDraft;
+  return pulled.content;
 }
 
 const MARKDOWN =
@@ -127,6 +130,13 @@ describe('an article draft going to the relays and back', () => {
   it('keeps Markdown that shows HTML in a code block exactly', async () => {
     expect(await push(WITH_HTML_SAMPLE)).toBe(WITH_HTML_SAMPLE);
     expect(await pull()).toBe(WITH_HTML_SAMPLE);
+  });
+
+  it('keeps Markdown that starts with an HTML tag exactly', async () => {
+    const markdown = '<img src="https://x.test/a.jpg">\n\n## Dough\n\n- flour\n- salt';
+    expect(await push(markdown, 'markdown')).toBe(markdown);
+    expect(await pull()).toBe(markdown);
+    expect(pulled?.format).toBe('markdown');
   });
 
   it('still converts an unopened draft from the old HTML editor', async () => {

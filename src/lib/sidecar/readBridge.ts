@@ -39,6 +39,13 @@ function getTurndown(): TurndownService {
     }
   });
 
+  service.addRule('strikethrough', {
+    filter: ['s', 'del', 'strike' as 'del'],
+    replacement: (content: string) => (content.trim() ? `~~${content}~~` : content)
+  });
+  // Never words: a pasted page brings its styles along.
+  service.remove(['style', 'script', 'title', 'head', 'noscript']);
+
   turndownSingleton = service;
   return service;
 }
@@ -61,17 +68,28 @@ export function htmlToArticleMarkdown(html: string): string {
   return getTurndown().turndown(html);
 }
 
+/** Pasted text that is Markdown as it stands (from an editor or a terminal, which also
+ *  offer it as HTML): converting that HTML would escape its marks. */
+export function looksLikeMarkdown(text: string): boolean {
+  return /^#{1,6} \S|^```|\*\*\S[^*\n]*\*\*|\[[^\]\n]+\]\((?:https?:|nostr:)[^)\s]+\)/m.test(text);
+}
+
 const UPLOADING_PLACEHOLDER_RE = /(\n*)!\[Uploading [^\]]*\]\(\)(\n*)/g;
 
 /**
  * Strip transient inline upload placeholder tokens (`![Uploading …]()`) that
  * were inserted into the article body while an image upload was still in flight.
+ * Those in `keep` are still going up, and stay.
  */
-export function stripArticleUploadingPlaceholders(markdown: string): string {
+export function stripArticleUploadingPlaceholders(
+  markdown: string,
+  keep?: ReadonlySet<string>
+): string {
   if (!markdown || !markdown.includes('![Uploading ')) return markdown;
   return markdown.replace(
     UPLOADING_PLACEHOLDER_RE,
     (full, before: string, after: string, offset: number, source: string) => {
+      if (keep?.has(full.trim())) return full;
       if (offset === 0 || offset + full.length === source.length) return '';
       if (before && after) return before.length >= 2 || after.length >= 2 ? '\n\n' : '\n';
       return before || after;
@@ -82,10 +100,12 @@ export function stripArticleUploadingPlaceholders(markdown: string): string {
 /**
  * One-time migration helper: converts legacy Tiptap HTML drafts into Markdown
  * while leaving native Markdown drafts untouched. Tiptap's HTML always starts
- * with a block tag; a tag further in may be Markdown showing an HTML sample.
+ * with a block tag; a tag further in may be Markdown showing an HTML sample. A
+ * draft marked as Markdown may start with a tag too, and is left as it is.
  */
-export function normalizeArticleContent(content: string): string {
+export function normalizeArticleContent(content: string, format?: 'markdown'): string {
   if (!content) return '';
+  if (format === 'markdown') return content;
   return LEGACY_HTML_START_RE.test(content) ? htmlToArticleMarkdown(content) : content;
 }
 

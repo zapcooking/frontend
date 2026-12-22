@@ -31,6 +31,9 @@ export const drafts = writable<ArticleDraft[]>([]);
 // Drafts this account has on relays, as of the last sync, and their dates there.
 let onRelays: ReadonlyMap<string, number> = new Map();
 
+// The drafts known to be on relays, and which save of each (its `updatedAt`).
+export const uploadedArticles = writable<ReadonlyMap<string, number>>(new Map());
+
 // Store for the currently active draft ID
 export const currentDraftId = writable<string | null>(null);
 
@@ -173,7 +176,15 @@ export function saveDraft(draft: ArticleDraft, syncToRelays: boolean = true): { 
 		// Use debounced publish for auto-saves, immediate for manual saves
 		publishArticleDraftDebounced(updatedDraft, get(draftOwner));
 		// For immediate sync (manual save), return a promise
-		syncPromise = publishArticleDraft(updatedDraft, get(draftOwner));
+		const owner = get(draftOwner);
+		syncPromise = publishArticleDraft(updatedDraft, owner);
+		void syncPromise.then(
+			(sent) => {
+				if (!sent || get(draftOwner) !== owner) return;
+				uploadedArticles.update((known) => new Map(known).set(updatedDraft.id, updatedDraft.updatedAt));
+			},
+			() => {}
+		);
 	}
 	
 	draftStatus.set('saved');
@@ -270,6 +281,18 @@ export async function syncDraftsFromRemote(): Promise<void> {
 			remoteDrafts.filter((rd) => rd.draftType === 'article').map((rd) => [rd.id, rd.createdAt])
 		);
 		
+		// A relay's copy is dated in whole seconds: the same save, if it is that second.
+		const seconds = (ms: number) => Math.floor(ms / 1000);
+		uploadedArticles.set(
+			new Map(
+				articleDrafts.map((remote) => {
+					const here = get(drafts).find((d) => d.id === remote.id)?.updatedAt ?? 0;
+					const same = seconds(here) === seconds(remote.updatedAt);
+					return [remote.id, same ? here : remote.updatedAt];
+				})
+			)
+		);
+
 		// Exclude remote recipe IDs and foreign app draft IDs (notes/polls under
 		// the same kind 31234) so stale cached local copies are never republished
 		// over another draft type with the same d-tag.
@@ -335,6 +358,7 @@ export async function syncDraftsFromRemote(): Promise<void> {
 // article they were writing open.
 onDraftOwnerChange((from) => {
 	onRelays = new Map();
+	uploadedArticles.set(new Map());
 	if (from) {
 		longformEditorOpen.set(false);
 		currentDraftId.set(null);
