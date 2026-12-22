@@ -150,6 +150,9 @@ export const usualSwaps: Readable<UsualSwap[]> = derived(
   ($profile) => $profile.swaps ?? []
 );
 
+/** Swaps are stored, even with their switch off, so the cook can still remove them. */
+export const hasStoredSwaps: Readable<boolean> = derived(state, ($s) => Boolean($s.profile.swaps));
+
 /** The saved goal, when it has a carb limit to compare a recipe with. Null when either flag is off. */
 export const nourishCarbGoal: Readable<DietaryGoal | null> = derived(
   [activeKitchenProfile, nourishCarbLineFlag],

@@ -1,6 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import {
   checkSwapName,
+  ingredientKey,
   sanitizeUsualSwaps,
   swapsNotSetAside,
   withSwap,
@@ -56,6 +57,25 @@ describe('what counts as an ingredient name', () => {
   it('allows 40 characters, not 41', () => {
     expect(checkSwapName('a'.repeat(40))).toEqual({ name: 'a'.repeat(40) });
     expect(checkSwapName('a'.repeat(41))).toEqual({ problem: 'long' });
+  });
+});
+
+describe('one swap per ingredient, singular or plural', () => {
+  it('treats both forms as the same name, and other names as different', () => {
+    for (const [one, many] of [
+      ['peach', 'peaches'],
+      ['cookie', 'cookies'],
+      ['berry', 'berries'],
+      ['radish', 'radishes'],
+      ['tomato', 'tomatoes'],
+      ['Bay Leaf', 'bay leaves']
+    ]) {
+      expect(ingredientKey(one), one).toBe(ingredientKey(many));
+    }
+    expect(ingredientKey('milk')).not.toBe(ingredientKey('oat milk'));
+    expect(withSwap([{ from: 'peaches', to: 'plums' }], { from: 'peach', to: 'pear' })).toEqual({
+      error: 'You already have a swap for peaches.'
+    });
   });
 });
 
@@ -124,13 +144,23 @@ describe('swaps the message sets aside', () => {
     for (const m of [
       'Pancakes, no swaps',
       "dinner, don't swap anything",
-      'without my usual swaps'
+      'without my usual swaps',
+      "Pancakes, don't use my swaps",
+      'do not swap anything',
+      'Please don’t make any substitutions',
+      'no swapping'
     ]) {
       expect(left(m), m).toEqual([]);
     }
     expect(left('Pancakes with regular milk, please')).toEqual(['butter']);
     expect(left('Pancakes with real butter')).toEqual(['milk']);
-    for (const m of ['A pancake recipe', 'pancakes with milk', 'regular coconut milk curry']) {
+    for (const m of [
+      'A pancake recipe',
+      'pancakes with milk',
+      'regular coconut milk curry',
+      "don't forget my swaps",
+      'What can I swap for milk in a recipe?'
+    ]) {
       expect(left(m), m).toEqual(['milk', 'butter']);
     }
   });

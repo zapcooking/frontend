@@ -66,7 +66,10 @@ describe('saving and forgetting', () => {
   it('Forget everything removes them, also while the switch is off', () => {
     A.ks.saveUsualSwap(MILK);
     A.ks.usualSwapsFlag.set(false);
+    // Keeps Forget everything on the page when swaps are all that's stored.
+    expect(get(A.ks.hasStoredSwaps)).toBe(true);
     expect(A.ks.forgetKitchenMemory()).toBe(true);
+    expect(get(A.ks.hasStoredSwaps)).toBe(false);
     A.ks.usualSwapsFlag.set(true);
     expect(get(A.ks.usualSwaps)).toEqual([]);
     expect(stored()).toBeUndefined();

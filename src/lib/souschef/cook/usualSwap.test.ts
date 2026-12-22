@@ -18,6 +18,10 @@ describe('the note beside an ingredient', () => {
       '1 cup of milk',
       '1 cup (240 ml) milk',
       '1 cup milk (optional)',
+      '1 cup milk (about 240 g)',
+      '1 cup milk (8 oz / 240ml)',
+      '1 cup milk (warmed)',
+      'milk, 1 cup',
       '1 cup milk, warmed',
       '1 cup milk, at room temperature',
       '1 cup milk, plus more for brushing',
@@ -38,6 +42,9 @@ describe('the note beside an ingredient', () => {
       '1 can milk, evaporated',
       '1 cup milk, coconut',
       '1 cup milk (coconut)',
+      'Milk (1 cup coconut)',
+      'milk (warm oat)',
+      'milk, 1 cup coconut',
       '1 cup milk or cream',
       '2 cups flour',
       '1 eggplant',
@@ -46,6 +53,11 @@ describe('the note beside an ingredient', () => {
     ]) {
       expect(found(line), line).toBeNull();
     }
+  });
+
+  it('matches singular and plural', () => {
+    expect(usualSwapFor('1 peach, sliced', [{ from: 'peaches', to: 'plums' }])?.to).toBe('plums');
+    expect(usualSwapFor('6 cookies', [{ from: 'cookie', to: 'crackers' }])?.to).toBe('crackers');
   });
 
   it('says what the cook uses, and nothing without swaps', () => {

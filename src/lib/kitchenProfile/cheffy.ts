@@ -98,6 +98,36 @@ const DIET_OVERRIDE =
 const PANTRY_OVERRIDE =
   /\b(?:(?:i'?ll|we'?ll|happy to|going) (?:go )?shop(?:ping)?|buy whatever|special occasion|don'?t (?:worry|care) about (?:my |the )?pantry|ignore (?:my |the )?pantry)\b/i;
 
+/** The parts of a chat message `earlierRequests` reads; both Cheffy screens' messages fit. */
+interface ThreadMessage {
+  role: string;
+  kind: string;
+  content: string;
+  localOnly?: boolean;
+}
+
+/**
+ * What the cook asked earlier in this chat. The line under the message box and
+ * the request both use this list, so they can't disagree. It includes a
+ * message answered on the device with a plan draft (the cook still said it),
+ * but not a Find a dinner request, which is about saved recipes.
+ * `retrying`: the last message sent to Cheffy is being sent again, so it isn't earlier.
+ */
+export function earlierRequests(thread: readonly ThreadMessage[], retrying = false): string[] {
+  const asked = thread.filter(
+    (m, i) =>
+      m.role === 'user' &&
+      m.kind === 'text' &&
+      m.content.trim() &&
+      thread[i + 1]?.kind !== 'keepers'
+  );
+  if (retrying) {
+    const last = asked.map((m) => !m.localOnly).lastIndexOf(true);
+    if (last >= 0) asked.splice(last, 1);
+  }
+  return asked.map((m) => m.content);
+}
+
 /**
  * Fields overridden by the cook's earlier messages in the current chat.
  * Derived from the thread on screen, so it resets with "Start over" and is

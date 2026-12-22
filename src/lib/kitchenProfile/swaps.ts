@@ -37,6 +37,13 @@ export function checkSwapName(raw: unknown): { name: string } | { problem: SwapN
   return { name };
 }
 
+/** Singular and plural to one form: peaches/peach, cookies/cookie. Only for comparing, never shown. */
+function stem(word: string): string {
+  const one = singularizeToken(word);
+  if (one.length <= 3) return one;
+  return one.replace(/ie$/, 'y').replace(/(ch|sh|x|z)e$/, '$1');
+}
+
 /** For comparing names: case, hyphens and a plural ending don't matter; every word does. */
 export function ingredientKey(name: string): string {
   return name
@@ -46,7 +53,7 @@ export function ingredientKey(name: string): string {
     .replace(/-/g, ' ')
     .split(/\s+/)
     .filter(Boolean)
-    .map(singularizeToken)
+    .map(stem)
     .join(' ');
 }
 
@@ -110,15 +117,21 @@ export function withSwap(
 
 // ── Cheffy: what the cook's own words set aside ──────────────────
 
-const NO_SWAPS =
-  /\b(?:no|without|skip|ignore|forget)\s+(?:(?:any|my|the|usual)\s+)*(?:swaps?|substitut(?:es?|ions?))\b|\bdon['’]?t\s+(?:swap|substitute)\b/i;
+const NOT = "(?:don['’]?t|do not|never)";
+const SWAPS = '(?:swap(?:s|ping)?|substitut(?:es?|ions?|ing))';
+const NO_SWAPS = new RegExp(
+  `\\b(?:(?:no|without|skip|ignore|forget)\\s+(?:(?:any|my|the|usual)\\s+)*|${NOT}\\s+(?:\\w+\\s+){0,3})${SWAPS}\\b`,
+  'i'
+);
+// "Don't forget my swaps" asks for them.
+const KEEP_THEM = new RegExp(`\\b${NOT}\\s+(?:forget|ignore|skip)\\b`, 'gi');
 
 /**
  * The swaps a message doesn't set aside. "No swaps" sets aside all of them,
  * "regular milk" only milk. Merely naming the ingredient doesn't.
  */
 export function swapsNotSetAside(swaps: readonly UsualSwap[], message: string): UsualSwap[] {
-  if (NO_SWAPS.test(message)) return [];
+  if (NO_SWAPS.test(message.replace(KEEP_THEM, ''))) return [];
   const text = ` ${ingredientKey(message.replace(/[^\p{L}\p{M}\p{N}\s'’%-]+/gu, ' '))} `;
   return swaps.filter((s) => {
     const from = ingredientKey(s.from);

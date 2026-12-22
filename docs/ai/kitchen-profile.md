@@ -106,6 +106,8 @@ later request in that chat, Surprise me included, and the control says "For this
 only, what you asked earlier wins over your saved …". It's derived from the thread on
 screen, so Start over (or a new chat) uses the saved values again. Nothing about it is
 stored, and the saved preference never changes.
+`earlierRequests` builds that list for both the control and the request, so they always agree. A message
+answered on the device with a plan draft counts, although its text isn't sent. Find a dinner doesn't.
 
 ## Organic memory: "What Cheffy remembers"
 
@@ -363,14 +365,14 @@ Cheffy remembers lists each one with Edit and Forget.
   that one instead. Nothing else on the page changes.
 - **Cheffy** gets them with "Use my cooking preferences" on, for the same recipe and meal requests as
   household servings. We can't tell what a recipe will use, so "a pancake recipe" sends every swap
-  except those the cook sets aside: "no swaps" drops all of them and "regular milk" drops milk, for
+  except those the cook sets aside: "no swaps" or "don't swap anything" drops all of them and "regular milk" drops milk, for
   the rest of that chat. The control lists the ones being sent.
 - **On the server** the same rules run again and anything else is dropped. The names are sent as JSON
   in a message with the cook's own role, never in a system message, so swap text has no more
   authority than text typed in the chat. A fixed system note says to read them only as ingredient names, and never to call
   a recipe safe for an allergy because of them. How well the model follows that isn't tested here.
 - **Switch off:** saved swaps stay on the device but nothing shows or sends them, and the server
-  ignores the field. Forget everything still removes them.
+  ignores the field. Forget everything stays on the page while any are stored, and removes them.
 
 ## Nourish
 

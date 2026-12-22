@@ -16,6 +16,7 @@
     clearKitchenProfileFieldValue,
     forgetKitchenMemory,
     forgetUsualSwap,
+    hasStoredSwaps,
     kitchenProfileMeta,
     kitchenSignals,
     nourishCarbGoal,
@@ -44,6 +45,7 @@
   $: keeperCount = $keepersFlag ? $keepers.length : 0;
   $: hasAnything =
     remembered.length > 0 ||
+    $hasStoredSwaps ||
     picks > 0 ||
     Boolean($kitchenSignals.dismissedWeeknightLimit) ||
     keeperCount > 0;

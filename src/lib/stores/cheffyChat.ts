@@ -32,6 +32,7 @@ import {
   ERROR_LINES,
   type CheffyExpression
 } from '$lib/cheffy';
+import { earlierRequests } from '$lib/kitchenProfile/cheffy';
 import { askAboutPhoto, fileToBase64, isPhotoAskRetryable } from '$lib/photoAsk';
 
 export type ChatRole = 'user' | 'cheffy';
@@ -231,6 +232,7 @@ async function dispatchTurn(
   promptForApi: string,
   mode: 'chat' | 'hungry',
   apiHistory: { role: 'user' | 'assistant'; content: string }[],
+  earlier: string[],
   expectRecipe: boolean,
   trialRequestId: string
 ) {
@@ -265,11 +267,7 @@ async function dispatchTurn(
     // turned it on; the key is absent otherwise (flag off → unchanged body).
     // A one-time request earlier in this chat ("for 6 tonight") keeps winning
     // over the saved value until the chat is cleared.
-    const kitchenProfile = cheffyProfileForRequest(
-      promptForApi,
-      mode,
-      apiHistory.filter((m) => m.role === 'user').map((m) => m.content)
-    );
+    const kitchenProfile = cheffyProfileForRequest(promptForApi, mode, earlier);
     const bodyString = JSON.stringify({
       prompt: promptForApi,
       mode,
@@ -401,6 +399,7 @@ export async function sendCheffy(
   }
 
   const apiHistory = buildHistory();
+  const earlier = earlierRequests(get(cheffyThread));
   const display = mode === 'hungry' ? 'Surprise me 🎲' : text;
   cheffyThread.update((t) => [
     ...t,
@@ -419,6 +418,7 @@ export async function sendCheffy(
     mode === 'hungry' ? '' : text,
     mode,
     apiHistory,
+    earlier,
     mode === 'hungry' || looksLikeRecipeRequest(text),
     lastTurn.trialRequestId
   );
@@ -607,10 +607,12 @@ export async function retryCheffy() {
   }
 
   const apiHistory = buildHistory(true);
+  const earlier = earlierRequests(get(cheffyThread), true);
   await dispatchTurn(
     turn.prompt,
     turn.mode,
     apiHistory,
+    earlier,
     turn.mode === 'hungry' || looksLikeRecipeRequest(turn.prompt),
     turn.trialRequestId
   );
