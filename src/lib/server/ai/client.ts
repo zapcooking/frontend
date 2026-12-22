@@ -153,6 +153,7 @@ export function createAiClient(platform?: AiPlatformLike, options: AiClientOptio
         feature: request.feature,
         provider: prepared.config?.provider,
         model: prepared.config?.model,
+        maxOutputTokens: request.maxOutputTokens,
         durationMs: now() - started
       });
 

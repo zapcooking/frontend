@@ -295,7 +295,7 @@ describe('logging', () => {
     expect(logSpy).toHaveBeenCalledTimes(1);
     const line = String(logSpy.mock.calls[0][0]);
     expect(line).toMatch(
-      /^\[ai\] id=\S+ feature=cheffy-chat provider=openai model=gpt-4\.1-mini outcome=ok http=200 ms=\d+ ttfb_ms=3 req_chars=100 tokens_in=10 tokens_out=5 tokens_total=15$/
+      /^\[ai\] id=\S+ feature=cheffy-chat provider=openai model=gpt-4\.1-mini outcome=ok http=200 ms=\d+ ttfb_ms=3 req_chars=100 tokens_max=100 tokens_in=10 tokens_out=5 tokens_total=15$/
     );
     const all = JSON.stringify([logSpy.mock.calls, warnSpy.mock.calls, errorSpy.mock.calls]);
     expect(all).not.toContain('MARKER');

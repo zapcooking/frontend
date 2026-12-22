@@ -113,6 +113,8 @@ export interface AiCallMeta {
   ttfbMs?: number;
   /** Size of the serialized provider request body, in characters. */
   requestChars?: number;
+  /** The `maxOutputTokens` the route asked for: a fixed number per kind of reply. */
+  maxOutputTokens?: number;
   httpStatus?: number;
   /**
    * Set only when the provider said it stopped early. The call can still

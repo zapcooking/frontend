@@ -58,16 +58,21 @@ before Phase 1 (see call-site table).
 When the provider stops before a reply is finished, `result.meta.cutOff` is `length` (it
 reached `maxOutputTokens`) or `filter` (its content filter dropped part of the reply), and the
 `[ai]` line ends with `cut_off=…`. The call is still `ok: true` when some text arrived. The
-client only reports it. **No route acts on it yet**, so today:
+client only reports it, and each route decides what to do. Only `note-review` acts on it so far:
 
 | Feature | With a reply cut off part way |
 |---|---|
 | `cheffy-chat`, `photo-ask`, `cookbook-intro` | The partial text is shown as a finished answer. A free Cheffy message is counted. |
-| `note-review` | The partial draft is shown, and a paid credit is spent. |
+| `note-review` | An error, for members too. A paid credit is given back. |
 | `pantry-scan` | The list never closes, so it answers "ok" with no ingredients. |
 | `meal-plan`, `recipe-extract`, `nourish-score`, `nourish-scan` | The JSON doesn't parse, so the route answers with its usual error. |
 
-`aiRoutes.privacy.test.ts` checks each row (`whenCutOff` in `eval/featureCases.ts`).
+`aiRoutes.privacy.test.ts` checks each row (`whenCutOff` in `eval/featureCases.ts`), and
+`aiAccounting.test.ts` and `noteReview.test.ts` check the credit.
+
+To see how often it happens, count the `[ai]` lines for a feature with and without `cut_off`, by
+unique `id` (a JSON feature can log two lines for one call). `tokens_max` is the reply limit the
+route asked for, so it tells photo review comments (600) from recipes (1,200).
 
 ## Call sites (verified on this branch)
 
