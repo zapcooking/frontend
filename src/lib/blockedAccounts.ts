@@ -8,6 +8,9 @@
  * what earlier visits saved in the browser. New code that opens its own socket
  * has to call `isBlockedEvent` itself.
  */
+import { writable } from 'svelte/store';
+
+/** Lowercase hex. */
 export const BLOCKED_PUBKEYS: ReadonlySet<string> = new Set([
   // Three spam accounts, blocked 2026-12-21
   '3c0102537468870c595b65aac0e15869d18e268c055ad044c0aa40db5222b903',
@@ -16,6 +19,7 @@ export const BLOCKED_PUBKEYS: ReadonlySet<string> = new Set([
 ]);
 
 export interface BlockableEvent {
+  id?: string;
   pubkey?: string;
   kind?: number;
   content?: string;
@@ -66,6 +70,18 @@ export function isBlockedEvent(event: BlockableEvent | null | undefined): boolea
   return false;
 }
 
+/**
+ * Posts dropped so far, by id. A link that holds only a post's id can't be
+ * recognised until the post arrives; $lib/blockedLinks reads this.
+ */
+export const blockedEventIds = writable<ReadonlySet<string>>(new Set());
+
+export function rememberBlocked(event: BlockableEvent): void {
+  const id = event.id?.toLowerCase();
+  if (!id) return;
+  blockedEventIds.update((ids) => (ids.has(id) ? ids : new Set(ids).add(id)));
+}
+
 type EventReceived = (event: BlockableEvent, ...rest: never[]) => void;
 
 /**
@@ -87,7 +103,7 @@ export function dropBlockedEvents(Subscription: {
     event,
     ...rest
   ) {
-    if (isBlockedEvent(event)) return;
+    if (isBlockedEvent(event)) return rememberBlocked(event);
     original.call(this, event, ...rest);
   };
   guarded.dropsBlocked = true;

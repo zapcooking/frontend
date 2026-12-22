@@ -15,7 +15,7 @@
  */
 import { NDKEvent, NDKRelaySet } from '@nostr-dev-kit/ndk';
 import type NDK from '@nostr-dev-kit/ndk';
-import { isBlockedEvent } from '$lib/blockedAccounts';
+import { isBlockedEvent, rememberBlocked } from '$lib/blockedAccounts';
 
 export const REPOST_EMBED_TIMEOUT_MS = 8000;
 
@@ -67,7 +67,11 @@ export async function fetchEventViaRepostEmbed(
     for (const repost of reposts ?? []) {
       try {
         const inner = JSON.parse(repost.content);
-        if (inner?.id !== eventId || isBlockedEvent(inner)) continue;
+        if (inner?.id !== eventId) continue;
+        if (isBlockedEvent(inner)) {
+          rememberBlocked(inner);
+          return null;
+        }
         return new NDKEvent(ndk, inner);
       } catch {
         // Truncated or foreign embed — try the next repost.
