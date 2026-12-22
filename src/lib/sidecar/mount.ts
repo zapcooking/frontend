@@ -805,11 +805,12 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
       }
       :scope.mono-in-modal .compose-sheet[data-tab="notes"] { flex: 1 1 auto; }
       :scope.mono-in-modal .compose-sheet[data-tab="notes"] [data-mono="slot"]:has(> .compose-editor-wrap) {
-        flex: 1 1 0; min-height: 0; display: flex; flex-direction: column;
+        flex: 1 0 160px; display: flex; flex-direction: column;
       }
-      /* Grown from zero, not from the text: a long note scrolls inside the
-         editor rather than stretching the dialog past the screen. */
-      :scope.mono-in-modal .compose-sheet[data-tab="notes"] .compose-editor-wrap { flex: 1 1 0; min-height: 0; display: flex; flex-direction: column; }
+      /* Grown from its least height, not from the text: a long note scrolls
+         inside the editor rather than stretching the dialog past the screen.
+         Never less than that, or its text would lie over the pictures. */
+      :scope.mono-in-modal .compose-sheet[data-tab="notes"] .compose-editor-wrap { flex: 1 1 0; min-height: 160px; display: flex; flex-direction: column; }
       :scope.mono-in-modal .compose-sheet[data-tab="notes"] .compose-editor { flex: 1 1 0; min-height: 160px; max-height: none; }
     }
     :scope.mono-in-modal .compose-sheet[data-tab="notes"] .mono-foot {
@@ -871,7 +872,6 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
     /* Pictures at the start, Post at the end, no wider than it needs to be. */
     .mono-foot.is-docked .mono-cancel { margin-inline-start: auto; }
     .mono-foot.is-docked .mono-post { flex: 0 1 184px; min-width: 110px; }
-    .mono-foot-sentinel { height: 0; pointer-events: none; }
     /* The offer to attach a pasted media URL sticks to the top of the scroll
        container while the editor wrap is on screen, and leaves with it. The
        re-vendored core wraps .attach-row inside .attach-slot; sticking the
@@ -2330,7 +2330,6 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
             </button>
           </div>
         </footer>
-        <div class="mono-foot-sentinel" data-mono="foot-sentinel" aria-hidden="true"></div>
       </main>
     </div>`;
 
@@ -2340,7 +2339,6 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
   const slotEl = el('slot');
   const errEl = el<HTMLParagraphElement>('err');
   const footEl = el<HTMLElement>('foot');
-  const footSentinelEl = el<HTMLElement>('foot-sentinel');
   const dockToolsBtn = el<HTMLButtonElement>('dock-tools');
   const dockStripEl = el<HTMLElement>('dock-strip');
   const postBtn = el<HTMLButtonElement>('post');
@@ -9366,8 +9364,10 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
       return;
     }
     const footRect = footEl.getBoundingClientRect();
-    const sentinelRect = footSentinelEl.getBoundingClientRect();
-    const docked = footRect.height > 0 && sentinelRect.top > footRect.bottom + 2;
+    // Its own place is the end of the sheet, hanging over the padding below.
+    const hang = parseFloat(getComputedStyle(footEl).marginBottom) || 0;
+    const sheetEnd = sheetEl.getBoundingClientRect().bottom - (parseFloat(getComputedStyle(sheetEl).paddingBottom) || 0);
+    const docked = footRect.height > 0 && sheetEnd - hang > footRect.bottom + 2;
     footEl.classList.toggle('is-docked', docked);
   }
 
