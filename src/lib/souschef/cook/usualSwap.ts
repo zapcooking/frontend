@@ -14,10 +14,17 @@ const PREP =
 const UNIT =
   '(?:cups?|tablespoons?|tbsp|teaspoons?|tsp|fl oz|ounces?|oz|pounds?|lbs?|grams?|g|kg|milliliters?|ml|liters?|l|quarts?|pints?|sticks?|cans?|jars?|packages?|cloves?|pieces?|slices?)';
 const AMOUNT = `(?:about |approx\\.? |~ ?)?[\\d½⅓⅔¼¾⅛⅜⅝⅞][\\d½⅓⅔¼¾⅛⅜⅝⅞ ./-]*${UNIT}?\\.?`;
-/** In brackets, nothing may be left over: "(1 cup)" is an amount, "(1 cup coconut)" isn't. */
-const BRACKET_NOTE = new RegExp(
-  `^(?:${AMOUNT}|${PREP})(?:(?:,| and| or| ?/)? ?(?:${AMOUNT}|${PREP}))*$`
-);
+/**
+ * One part of a note in brackets, with nothing left over: "1 cup" is an amount,
+ * "1 cup coconut" isn't. Recipes come from other people, so each part is checked
+ * once: repeating this group would let a long run of numbers freeze the page.
+ */
+const BRACKET_PART = new RegExp(`^(?:${AMOUNT}(?: ?${PREP})?|${PREP})$`);
+const isBracketNote = (inside: string): boolean =>
+  inside
+    .toLowerCase()
+    .split(/,|\/|\band\b|\bor\b/)
+    .every((part) => BRACKET_PART.test(part.trim()));
 /** After a comma, more words may follow: "warmed to 110°F", "plus more for brushing". */
 const COMMA_NOTE = new RegExp(`^(?:${AMOUNT}$|(?:${PREP}|for|plus|or (?:more|less))\\b)`);
 
@@ -26,7 +33,7 @@ function lineIngredientKey(line: string): string {
   let text = line.replace(/\*+/g, '');
   let unclear = false;
   text = text.replace(/\s*\(([^)]*)\)/g, (_all, inside: string) => {
-    if (!BRACKET_NOTE.test(inside.trim().toLowerCase())) unclear = true;
+    if (!isBracketNote(inside)) unclear = true;
     return '';
   });
   const comma = text.indexOf(',');

@@ -21,6 +21,9 @@ describe('the note beside an ingredient', () => {
       '1 cup milk (about 240 g)',
       '1 cup milk (8 oz / 240ml)',
       '1 cup milk (warmed)',
+      '1 cup milk (1 1/2 cups)',
+      '1 cup milk (240 ml, warmed and sifted)',
+      '1 cup milk (240 ml warmed)',
       'milk, 1 cup',
       '1 cup milk, warmed',
       '1 cup milk, at room temperature',
@@ -44,6 +47,9 @@ describe('the note beside an ingredient', () => {
       '1 cup milk (coconut)',
       'Milk (1 cup coconut)',
       'milk (warm oat)',
+      'milk (1 cup, coconut)',
+      'milk (1 cup and coconut)',
+      'milk ()',
       'milk, 1 cup coconut',
       '1 cup milk or cream',
       '2 cups flour',
@@ -52,6 +58,24 @@ describe('the note beside an ingredient', () => {
       ''
     ]) {
       expect(found(line), line).toBeNull();
+    }
+  });
+
+  it('stays fast on a line written to be slow', () => {
+    // Recipes come from other people. 18 numbers once took 3 seconds. The
+    // short line is first so a slow check fails here instead of hanging on the rest.
+    const slow = [
+      `1 cup milk (${'1 '.repeat(18)}x)`,
+      `1 cup milk (${'1 '.repeat(200)}x)`,
+      `1 cup milk (${'1'.repeat(400)}x)`,
+      `1 cup milk (${'1 cup '.repeat(100)}x)`,
+      `1 cup milk (${'warm, '.repeat(100)}x)`,
+      `1 cup milk, ${'1 '.repeat(200)}x`
+    ];
+    for (const line of slow) {
+      const start = performance.now();
+      expect(found(line)).toBeNull();
+      expect(performance.now() - start).toBeLessThan(500);
     }
   });
 
