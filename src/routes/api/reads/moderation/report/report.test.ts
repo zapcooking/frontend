@@ -8,6 +8,7 @@ vi.mock('$lib/rateCounter.server', () => ({ countRequest: vi.fn(async () => limi
 
 import { POST } from './+server';
 import { listReadsReviewLogs } from '$lib/reads/moderation.server';
+import { READS_REPORT_REASONS } from '$lib/reads/reportReason';
 import { submitReadsReport } from '$lib/reads/moderationClient';
 
 const ID = '1'.repeat(64);
@@ -15,16 +16,19 @@ const AUTHOR = 'a'.repeat(64);
 
 function storage() {
   const rows = new Map<string, string>();
+  const expiry = new Map<string, number | undefined>();
   let failing = '';
   return {
     rows,
+    expiry,
     failOn: (prefix: string) => (failing = prefix),
     async get(key: string) {
       return rows.get(key) ?? null;
     },
-    async put(key: string, value: string) {
+    async put(key: string, value: string, options?: { expirationTtl?: number }) {
       if (failing && key.startsWith(failing)) throw new Error('KV is down');
       rows.set(key, value);
+      expiry.set(key, options?.expirationTtl);
     },
     async delete(key: string) {
       rows.delete(key);
@@ -142,6 +146,16 @@ describe('illegal content', () => {
     });
     expect([...kv.rows.keys()].filter((k) => k.startsWith('reads_mod:'))).toHaveLength(1);
     expect(JSON.stringify(logged.mock.calls)).not.toMatch(new RegExp(`${ID}|${AUTHOR}`));
+  });
+
+  it('has no expiry, and every other report is kept for 90 days', async () => {
+    for (const reason of READS_REPORT_REASONS) await send({ reason });
+    const kept = [...kv.expiry].filter(([key]) => /^reads_mod:(log|illegal):/.test(key));
+    expect(kept).toHaveLength(READS_REPORT_REASONS.length);
+    for (const [key, seconds] of kept) {
+      const { reason } = JSON.parse(kv.rows.get(key)!);
+      expect(seconds, reason).toBe(reason === 'illegal' ? undefined : 90 * 24 * 60 * 60);
+    }
   });
 
   it('is never dropped as a repeat, of another reason or of itself', async () => {

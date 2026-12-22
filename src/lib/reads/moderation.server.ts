@@ -5,7 +5,8 @@
  *   reads_mod_config              → ReadsModerationLists
  *   reads_mod:autoblock:<pubkey>  → per-author auto-block (merge-safe)
  *   reads_mod:log:<iso>:<id>      → review log row (keyword hits + user reports)
- *   reads_mod:illegal:<iso>:<id>  → the same, for "Illegal content" reports
+ *   reads_mod:illegal:<iso>:<id>  → the same, for "Illegal content" reports,
+ *                                   which don't expire
  *
  * Empty KV falls back to DEFAULT_READS_MODERATION so the seed blocklist
  * works in local dev and on first deploy. Keyword auto-blocks are written
@@ -260,7 +261,8 @@ const isIllegal = (log: Pick<ReadsReviewLog, 'kind' | 'reason'>) =>
  * `recorded` only when the row is stored (or an earlier one for the same thing is).
  *
  * An illegal-content report is never taken for a repeat, and keeps only the post's id,
- * its author, the reason, the note and the time.
+ * its author, the reason, the note and the time. It has no expiry: how long to keep one
+ * is for Seth and a lawyer to decide.
  */
 export async function recordReadsReview(
 	kv: ReadsModerationKV,
@@ -287,7 +289,11 @@ export async function recordReadsReview(
 				if (existing) return { recorded: true, duplicate: true, log };
 			}
 			const logKey = `${illegal ? ILLEGAL_PREFIX : LOG_PREFIX}${log.createdAt}:${crypto.randomUUID?.() || Math.random().toString(36).slice(2, 10)}`;
-			await kv.put(logKey, JSON.stringify(log), { expirationTtl: LOG_TTL_SECONDS });
+			await kv.put(
+				logKey,
+				JSON.stringify(log),
+				illegal ? undefined : { expirationTtl: LOG_TTL_SECONDS }
+			);
 		} catch (err) {
 			console.error('[reads-moderation] KV log write failed:', err);
 			return { recorded: false };
