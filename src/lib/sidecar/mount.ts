@@ -9053,6 +9053,11 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
     paintSegments();
     paintNeed();
     paintCount();
+    // A note's attachments stay with the note: on the other tabs they, and the
+    // description being written for one, step aside untouched, as in Sidecar.
+    for (const strip of [thumbsEl, altRow]) {
+      if (strip) strip.style.display = tab === 'notes' ? '' : 'none';
+    }
     if (showPreview && !keepPreview) {
       setPreview('preview');
       return;

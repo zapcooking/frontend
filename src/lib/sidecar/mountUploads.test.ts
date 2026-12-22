@@ -130,7 +130,7 @@ import { createEmptyDraft } from '$lib/articleEditor';
 import { createEmptyRecipeState } from './recipeBridge';
 import { nip19 } from 'nostr-tools';
 import { NOTE_DRAFT, RECIPE_DRAFTS, draftKey } from '$lib/draftStorage';
-import { loadDrafts as loadNotes } from '$lib/composerDrafts';
+import { loadDrafts as loadNotes, storeDrafts as storeNotes } from '$lib/composerDrafts';
 
 (window as unknown as Record<string, unknown>).SidecarI18n = {
   t: (k: string) => k, tn: (k: string) => k, fill: (s: string) => [s]
@@ -495,6 +495,29 @@ describe('the composer', () => {
     const handle = await mount({ tab: 'recipes', initialRecipeDraftId: 'draft_gone' });
     expect(h.toasts).toContainEqual(['error', 'Draft not found. It may have been deleted.']);
     handle.destroy();
+  });
+
+  it("shows a note's attachments on the Notes tab only, and keeps them", async () => {
+    const id = 'zapcooking-1-abc';
+    const media = [{ url: 'https://cdn.example/a.jpg', mime: 'image/jpeg' }];
+    storeNotes(
+      { [id]: { id, kind: 'note', text: 'With a picture', media, poll: null, createdAt: 1, updatedAt: 1 } },
+      {},
+      h.pubkey
+    );
+    await mount({ tab: 'notes' });
+    const strip = container.querySelector<HTMLElement>('.compose-thumbs')!;
+    const shown = () => strip.childElementCount > 0 && strip.style.display !== 'none';
+    const go = (tab: string) =>
+      container.querySelector<HTMLButtonElement>(`.compose-mode[data-tab="${tab}"]`)!.click();
+    expect(shown()).toBe(true);
+    for (const tab of ['recipes', 'reads', 'polls']) {
+      go(tab);
+      expect(shown(), tab).toBe(false);
+      go('notes');
+      expect(shown(), `back from ${tab}`).toBe(true);
+    }
+    expect(loadNotes(h.pubkey)[id].media).toHaveLength(1);
   });
 
   it('keeps its icons when another one closes', async () => {
