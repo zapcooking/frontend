@@ -72,10 +72,18 @@ export interface DraftMedia {
   [key: string]: unknown;
 }
 
+export interface ZapPollDraftSettings {
+  enabled: boolean;
+  minSats: number;
+  maxSats?: number;
+}
+
 export interface PollDraft {
   options: string[];
+  optionImages?: (string | undefined)[];
   multiple: boolean;
   ends?: { kind: string; secs?: number; at?: number };
+  zapPoll?: ZapPollDraftSettings;
 }
 
 /** Where the relay copy is: its d-tag, kind, when it was sent, and what. */
@@ -92,6 +100,8 @@ export interface ComposerDraft {
   text: string;
   media: DraftMedia[];
   poll: PollDraft | null;
+  /** Device-local publishQueue entry replaced when this draft is posted or scheduled. */
+  replacesUnsent?: string;
   createdAt: number;
   updatedAt: number;
   relay?: RelayPointer;
@@ -139,11 +149,24 @@ export function hasStagedMedia(media: DraftMedia[] | undefined): boolean {
 export function draftHasContent(d: Pick<ComposerDraft, 'text' | 'media' | 'poll'>): boolean {
   if (trimmed(d.text)) return true;
   if ((d.media || []).some((m) => m && (m.url || m.quote || m.localId))) return true;
-  return !!d.poll && d.poll.options.some((o) => trimmed(o));
+  return (
+    !!d.poll &&
+    (d.poll.options.some((o) => trimmed(o)) ||
+      (d.poll.optionImages || []).some((img) => typeof img === 'string' && img.trim().length > 0))
+  );
 }
 
 /** A short fingerprint of what a person wrote; the push gate. */
 export function contentSum(d: Pick<ComposerDraft, 'kind' | 'text' | 'media' | 'poll'>): string {
+  const pollPart = d.poll
+    ? [
+        d.poll.options.map(trimmed),
+        !!d.poll.multiple,
+        d.poll.ends || null,
+        ...(d.poll.optionImages?.some(Boolean) ? [d.poll.optionImages.map((u) => trimmed(u))] : []),
+        ...(d.poll.zapPoll?.enabled ? [d.poll.zapPoll] : [])
+      ]
+    : null;
   const src = JSON.stringify([
     d.kind,
     trimmed(d.text),
@@ -156,7 +179,7 @@ export function contentSum(d: Pick<ComposerDraft, 'kind' | 'text' | 'media' | 'p
         '';
       return `${ref}|${(m && m.alt) || ''}`;
     }),
-    d.poll ? [d.poll.options.map(trimmed), !!d.poll.multiple, d.poll.ends || null] : null
+    pollPart
   ]);
   let h = 0x811c9dc5;
   for (let i = 0; i < src.length; i++) {
@@ -187,6 +210,7 @@ export interface DraftFields {
   text: string;
   media: DraftMedia[];
   poll: PollDraft | null;
+  replacesUnsent?: string;
 }
 
 /**
@@ -642,6 +666,44 @@ export function patchUploadedMediaInStoredDraft(
   const patched = patchUploadedMediaInDraft(loadDrafts(who), draftId, updates);
   if (!patched.changed) return false;
   return storeDrafts(patched.all, loadBlanks(who), who);
+}
+
+/**
+ * Adopt any non-empty drafts written while signed out (`anon` scope) into
+ * `pubkey`'s draft store and clear the `anon` keys so the text carries over
+ * on sign-in and is not left behind for the next signed-out visitor.
+ */
+export function adoptAnonDrafts(
+  pubkey: string,
+  allocId: () => string = () => newDraftId(Date.now())
+): number {
+  if (!pubkey) return 0;
+  const anon = loadDrafts('');
+  const entries = Object.values(anon).filter((d) => d && draftHasContent(d));
+  if (!entries.length) return 0;
+
+  const ownerDrafts = { ...loadDrafts(pubkey) };
+  const ownerBlanks = { ...loadBlanks(pubkey) };
+  let adopted = 0;
+
+  for (const d of entries) {
+    let targetId = d.id;
+    while (!targetId || ownerDrafts[targetId] || ownerBlanks[targetId]) {
+      targetId = allocId();
+    }
+    ownerDrafts[targetId] = { ...d, id: targetId, relay: undefined };
+    adopted++;
+  }
+
+  if (!storeDrafts(ownerDrafts, ownerBlanks, pubkey)) return 0;
+
+  try {
+    localStorage.removeItem(scoped(COMPOSER_DRAFTS_KEY, ''));
+    localStorage.removeItem(scoped(COMPOSER_BLANKS_KEY, ''));
+  } catch {
+    /* storage blocked */
+  }
+  return adopted;
 }
 
 /** How many saved drafts an account has, read without loading the composer. */

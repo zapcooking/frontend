@@ -23,6 +23,7 @@ import {
   patchUploadedMediaInDraft,
   patchUploadedMediaInStoredDraft,
   storeDrafts,
+  adoptAnonDrafts,
   newDraftId,
   useDraftScope,
   type CoreHelpers,
@@ -1146,3 +1147,47 @@ describe('hasUnopenedRemote and post-close uploaded media patching', () => {
   });
 });
 
+describe('adoptAnonDrafts on sign-in', () => {
+  it('moves signed-out drafts into the signed-in account and clears the anon slot', () => {
+    const pk = 'f'.repeat(64);
+    useDraftScope('');
+    const anon = writeDraft({}, {}, null, note('Written while signed out'), 1000, ids);
+    storeDrafts(anon.all, anon.blanks, '');
+
+    // Signed-in account already holds a draft of its own
+    useDraftScope(pk);
+    const existing = writeDraft({}, {}, null, note('Already signed in'), 2000, ids);
+    storeDrafts(existing.all, existing.blanks, pk);
+
+    const moved = adoptAnonDrafts(pk, ids);
+    expect(moved).toBe(1);
+
+    const ownerDrafts = loadDrafts(pk);
+    expect(Object.values(ownerDrafts).map((d) => d.text).sort()).toEqual([
+      'Already signed in',
+      'Written while signed out'
+    ]);
+    // Anon slot is cleared so the next signed-out visitor does not see the draft
+    expect(loadDrafts('')).toEqual({});
+    // Second call is a no-op
+    expect(adoptAnonDrafts(pk, ids)).toBe(0);
+  });
+
+  it('keeps anon drafts untouched when writing to the signed-in account fails', () => {
+    const pk = 'e'.repeat(64);
+    useDraftScope('');
+    const anon = writeDraft({}, {}, null, note('Do not lose me'), 1000, ids);
+    storeDrafts(anon.all, anon.blanks, '');
+
+    const origSet = localStorage.setItem;
+    localStorage.setItem = () => {
+      throw new DOMException('quota', 'QuotaExceededError');
+    };
+    try {
+      expect(adoptAnonDrafts(pk, ids)).toBe(0);
+    } finally {
+      localStorage.setItem = origSet;
+    }
+    expect(Object.values(loadDrafts('')).map((d) => d.text)).toEqual(['Do not lose me']);
+  });
+});

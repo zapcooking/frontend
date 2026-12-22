@@ -1,6 +1,5 @@
 <script lang="ts">
   import { onMount } from 'svelte';
-  import { goto } from '$app/navigation';
   import {
     loadDrafts,
     deleteDraft,
@@ -13,6 +12,7 @@
     forceRefreshFromRemote,
     type RecipeDraft
   } from '$lib/draftStore';
+  import { openMonoRecipe } from '$lib/monoComposerStore';
   import { userPublickey } from '$lib/nostr';
   import Button from './Button.svelte';
   import PanLoader from './PanLoader.svelte';
@@ -69,7 +69,7 @@
   $: drafts = $draftsStore;
 
   function editDraft(draftId: string) {
-    goto(`/create?draft=${draftId}`);
+    openMonoRecipe(draftId);
   }
 
   function handleDeleteDraft(draftId: string, title: string) {
@@ -161,7 +161,7 @@
   {:else if drafts.length === 0}
     <div class="flex flex-col items-center justify-center py-12 gap-4">
       <p class="text-caption">No drafts saved yet</p>
-      <Button on:click={() => goto('/create')}>
+      <Button on:click={() => openMonoRecipe()}>
         <span class="flex items-center gap-2">
           <PlusIcon size={18} />
           Create a Recipe

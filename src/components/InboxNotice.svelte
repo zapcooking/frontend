@@ -11,7 +11,7 @@
   import { feedInitialLoadDone } from '$lib/startupState';
   import { bottomDockOccupiedByOther, setBottomDockClaim } from '$lib/stores/bottomDock';
   import { streamPlayer } from '$lib/stores/streamPlayer';
-  import { postComposerOpen } from '$lib/postComposerStore';
+  import { monoComposerOpen } from '$lib/monoComposerStore';
   import { longformEditorOpen } from './reads/articleDraftStore';
   import { walletModalOpen } from '$lib/wallet/walletModalStore';
   import { loginOverlayOpen } from '$lib/stores/loginOverlay';
@@ -55,7 +55,7 @@
   }
 
   $: overlayOpen =
-    $postComposerOpen ||
+    $monoComposerOpen ||
     $longformEditorOpen ||
     $walletModalOpen ||
     $loginOverlayOpen ||

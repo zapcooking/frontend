@@ -4,14 +4,24 @@
   import { page } from '$app/stores';
   import { requireAuth } from '$lib/auth/requireAuth';
   import { clickOutside } from '$lib/clickOutside';
-  import { postComposerOpen } from '$lib/postComposerStore';
+  import {
+    openMonoComposer,
+    openMonoComposerDrafts,
+    openMonoRead,
+    openMonoRecipe,
+    monoDraftCount,
+    monoComposerOpen
+  } from '$lib/monoComposerStore';
   import { miningOp } from '$lib/stores/miningOp';
-  import { openNewDraft } from './reads/articleDraftStore';
+  import { replyDraftsStore } from '$lib/replyDraftStore';
+  import { draftsStore as recipeDraftsStore } from '$lib/draftStore';
+  import { drafts as articleDraftsStore } from './reads/articleDraftStore';
   import AddIcon from 'phosphor-svelte/lib/Plus';
   import ForkKnifeIcon from 'phosphor-svelte/lib/ForkKnife';
   import PencilSimpleIcon from 'phosphor-svelte/lib/PencilSimple';
   import NewspaperIcon from 'phosphor-svelte/lib/Newspaper';
   import BroadcastIcon from 'phosphor-svelte/lib/Broadcast';
+  import FolderSimpleIcon from 'phosphor-svelte/lib/FolderSimple';
   import { userPublickey } from '$lib/nostr';
   import { goLiveAccess, LIVE_MEMBERSHIP_PATH } from '$lib/live/config';
   import { membershipStatusMap, queueMembershipLookup } from '$lib/stores/membershipStatus';
@@ -38,6 +48,16 @@
   // The floating indicator is already on screen saying what the wait is.
   $: isMining = $miningOp !== null;
 
+  // Recompute saved draft count whenever menu opens, composer closes, reply/recipe/article drafts change, or account changes.
+  $: draftCount =
+    showMenu ||
+    !$monoComposerOpen ||
+    $replyDraftsStore.length >= 0 ||
+    $recipeDraftsStore.length >= 0 ||
+    $articleDraftsStore.length >= 0
+      ? monoDraftCount($userPublickey)
+      : monoDraftCount($userPublickey);
+
   // Go live is shown to everyone. A confirmed non-member sees a Cook+
   // label and is taken to the membership page; anyone else goes to the
   // host page, and the server decides who may host.
@@ -57,25 +77,30 @@
   async function openRecipe() {
     closeMenu();
     if (!(await requireAuth({ kind: 'post', reason: 'Sign in to share a recipe' }))) return;
-    goto('/create');
+    openMonoRecipe();
   }
 
   async function openPost() {
     closeMenu();
     if (!(await requireAuth({ kind: 'post', reason: 'Sign in to post' }))) return;
-    postComposerOpen.set(true);
+    openMonoComposer('notes');
   }
 
   async function openRead() {
     closeMenu();
     if (!(await requireAuth({ kind: 'post', reason: 'Sign in to write an article' }))) return;
-    openNewDraft();
+    openMonoRead();
   }
 
   async function openLive() {
     closeMenu();
     if (!(await requireAuth({ kind: 'post', reason: 'Sign in to go live' }))) return;
     goto(liveAccess === 'non_member' ? LIVE_MEMBERSHIP_PATH : '/live/new');
+  }
+
+  function openDrafts() {
+    closeMenu();
+    openMonoComposerDrafts();
   }
 
   function clearLongPress() {
@@ -240,7 +265,7 @@
 <div
   class={`create-menu ${variant === 'floating' ? 'create-menu-floating' : 'create-menu-header'} ${className}`}
   class:create-menu-open={showMenu && !isCancelMode}
-  class:create-menu-four={true}
+  class:create-menu-five={true}
   role="presentation"
   on:mouseenter={handleMouseEnter}
   on:mouseleave={handleMouseLeave}
@@ -336,6 +361,16 @@
       <span>Go live</span>
       {#if liveAccess === 'non_member'}<span class="create-menu-cookplus">Cook+</span>{/if}
     </button>
+    <button
+      type="button"
+      class="create-menu-item"
+      tabindex={showMenu && !isCancelMode ? 0 : -1}
+      on:click={openDrafts}
+    >
+      <span class="create-menu-item-icon"><FolderSimpleIcon size={20} /></span>
+      <span>Saved drafts</span>
+      {#if draftCount > 0}<span class="create-menu-badge">{draftCount}</span>{/if}
+    </button>
   </div>
 </div>
 
@@ -369,9 +404,9 @@
     pointer-events: none;
   }
 
-  /* A fourth item (Go live, allowlisted hosts only) needs one more row. */
-  .create-menu-floating.create-menu-four {
-    height: 296px;
+  /* Five items (New post, New recipe, New read, Go live, Saved drafts). */
+  .create-menu-floating.create-menu-five {
+    height: 348px;
   }
   /* Go live for a confirmed non-member: it leads to the membership page. */
   .create-menu-cookplus {
@@ -382,6 +417,17 @@
     font-weight: 700;
     color: var(--color-on-action);
     background: var(--color-action);
+  }
+  .create-menu-badge {
+    margin-left: auto;
+    min-width: 1.25rem;
+    padding: 0.05rem 0.4rem;
+    border-radius: 9999px;
+    font-size: 0.6875rem;
+    font-weight: 700;
+    text-align: center;
+    color: var(--color-text-secondary);
+    background: var(--color-hover-bg);
   }
 
   .create-menu-floating::before {
@@ -618,6 +664,10 @@
 
   .create-menu-open .create-menu-panel-floating .create-menu-item:nth-child(4) {
     transition-delay: 135ms;
+  }
+
+  .create-menu-open .create-menu-panel-floating .create-menu-item:nth-child(5) {
+    transition-delay: 160ms;
   }
 
   .create-surface-label {

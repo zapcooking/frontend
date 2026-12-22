@@ -23,16 +23,18 @@ export default defineConfig({
 	// Lets a test open a real component (in jsdom).
 	plugins: [svelte({ hot: false })],
 	resolve: {
-		alias: {
-			$lib: path.resolve('./src/lib'),
-			'$app/environment': path.resolve('./src/test/appEnvironmentMock.ts'),
-			$app: path.resolve('./.svelte-kit/dev/runtime/app'),
+		alias: [
+			{ find: '$lib', replacement: path.resolve('./src/lib') },
+			{ find: '$app/environment', replacement: path.resolve('./src/test/appEnvironmentMock.ts') },
+			{ find: '$app/navigation', replacement: path.resolve('./src/test/appNavigationMock.ts') },
+			{ find: '$app', replacement: path.resolve('./.svelte-kit/dev/runtime/app') },
 			// SvelteKit's $env virtual modules aren't provided here (no
 			// SvelteKit Vite plugin), so point server modules under test at
 			// a mutable stub. See src/test/envMock.ts.
-			'$env/dynamic/private': path.resolve('./src/test/envMock.ts'),
-			'$env/dynamic/public': path.resolve('./src/test/envPublicMock.ts')
-		}
+			{ find: '$env/dynamic/private', replacement: path.resolve('./src/test/envMock.ts') },
+			{ find: '$env/dynamic/public', replacement: path.resolve('./src/test/envPublicMock.ts') },
+			{ find: /^phosphor-svelte\/lib\/.+$/, replacement: path.resolve('./src/test/svelteIconStub.ts') }
+		]
 	},
 	test: {
 		include: ['src/**/*.test.ts', 'workers/**/*.test.ts', 'scripts/**/*.test.ts'],

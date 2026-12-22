@@ -7,11 +7,35 @@
    */
   import Modal from './Modal.svelte';
   import { onDestroy } from 'svelte';
+  import { get } from 'svelte/store';
   import { page } from '$app/stores';
-  import { monoComposerTab, closeMonoComposer, monoComposerDraftsRequest } from '$lib/monoComposerStore';
+  import {
+    monoComposerTab,
+    closeMonoComposer,
+    openMonoComposer,
+    openMonoReply,
+    monoComposerDraftsRequest,
+    monoQuotedNote,
+    monoPrefillText,
+    monoRestore,
+    monoSchedulePreset,
+    monoRelayMode,
+    monoReplyContext,
+    monoRecipeDraftId,
+    monoComposerDraftId,
+    clearMonoQuotedNote,
+    type MonoReplyContext
+  } from '$lib/monoComposerStore';
+  import { requireAuth } from '$lib/auth/requireAuth';
   import type { MonoTab } from '$lib/sidecar/mount';
 
-  type Handle = { destroy(): void; setTab(tab: MonoTab): void; showDrafts(): void };
+  type Handle = {
+    destroy(): void;
+    setTab(tab: MonoTab): void;
+    showDrafts(): void;
+    openRecipeDraft?(draftId: string | null): void;
+    openComposerDraft?(draftId: string): void;
+  };
 
   let open = false;
   let container: HTMLDivElement | null = null;
@@ -21,14 +45,28 @@
   let modalSuspended = false;
   let mountSeq = 0;
   let mountAbort: AbortController | null = null;
+  let mountedReplyContext: MonoReplyContext | null = null;
 
   $: open = $monoComposerTab !== null;
   // `?dry=1` keeps a post off the relays, as on /compose.
   $: live = !$page.url.searchParams.has('dry');
 
+  $: if (open && container && handle && $monoReplyContext !== mountedReplyContext) {
+    unmount();
+  }
   $: if (open && container && !handle && !mounting && !mountError) void mount();
   $: if (!open) unmount();
   $: if (handle && $monoComposerTab) handle.setTab($monoComposerTab);
+  $: if (handle && $monoRecipeDraftId) {
+    const req = $monoRecipeDraftId;
+    monoRecipeDraftId.set(null);
+    handle.openRecipeDraft?.(req === '__new__' ? null : req);
+  }
+  $: if (handle && $monoComposerDraftId) {
+    const req = $monoComposerDraftId;
+    monoComposerDraftId.set(null);
+    handle.openComposerDraft?.(req);
+  }
 
   // "Open on drafts" (the + menu's Drafts): answered once the composer is
   // up, and again for each new ask while it stays open.
@@ -42,6 +80,34 @@
     return error instanceof Error && error.name === 'AbortError';
   }
 
+  function handleClose() {
+    clearMonoQuotedNote();
+    monoPrefillText.set(null);
+    monoRestore.set(null);
+    monoSchedulePreset.set(null);
+    monoRelayMode.set(null);
+    monoReplyContext.set(null);
+    monoRecipeDraftId.set(null);
+    monoComposerDraftId.set(null);
+    closeMonoComposer();
+  }
+
+  async function handleRequestSignIn() {
+    const returnTab = $monoComposerTab ?? 'notes';
+    const returnReply = get(monoReplyContext);
+    // Step the composer modal aside so the sign-in dialog sits cleanly above
+    // the page, then reopen if signed in.
+    closeMonoComposer();
+    const ok = await requireAuth({
+      kind: returnReply ? 'reply' : 'post',
+      reason: returnReply ? 'Sign in to reply' : 'Sign in to post'
+    });
+    if (ok) {
+      if (returnReply) openMonoReply(returnReply);
+      else openMonoComposer(returnTab);
+    }
+  }
+
   async function mount() {
     if (!container || !$monoComposerTab) return;
     mountAbort?.abort();
@@ -53,12 +119,38 @@
     try {
       const { mountMonoComposer } = await import('$lib/sidecar/mount');
       if (seq !== mountSeq || controller.signal.aborted || !container || !$monoComposerTab) return;
+      const initialQuote = get(monoQuotedNote);
+      const initialText = get(monoPrefillText);
+      const initialRestore = get(monoRestore);
+      const initialSchedulePreset = get(monoSchedulePreset);
+      const initialRelayMode = get(monoRelayMode);
+      const replyContext = get(monoReplyContext);
+      const initialRecipeDraftReq = get(monoRecipeDraftId);
+      const initialComposerDraftReq = get(monoComposerDraftId);
+      mountedReplyContext = replyContext;
+      // Consume one-shot payloads on mount so reopening does not replay them.
+      if (initialText !== null) monoPrefillText.set(null);
+      if (initialRestore !== null) monoRestore.set(null);
+      if (initialSchedulePreset !== null) monoSchedulePreset.set(null);
+      if (initialRelayMode !== null) monoRelayMode.set(null);
+      if (initialRecipeDraftReq !== null) monoRecipeDraftId.set(null);
+      if (initialComposerDraftReq !== null) monoComposerDraftId.set(null);
+
       const mounted = await mountMonoComposer(container, {
         tab: $monoComposerTab,
         live,
         inModal: true,
         signal: controller.signal,
-        onClose: closeMonoComposer,
+        initialQuote,
+        initialText,
+        initialRestore,
+        initialSchedulePreset,
+        initialRelayMode,
+        replyContext,
+        initialRecipeDraftId: initialRecipeDraftReq,
+        initialComposerDraftId: initialComposerDraftReq,
+        onClose: handleClose,
+        onRequestSignIn: () => void handleRequestSignIn(),
         onModalSuspend: (suspended) => {
           if (seq === mountSeq) modalSuspended = suspended;
         },
@@ -99,6 +191,7 @@
     mounting = false;
     mountError = '';
     modalSuspended = false;
+    mountedReplyContext = null;
     handle?.destroy();
     handle = null;
   }
@@ -109,7 +202,7 @@
 <!-- No Modal close button: the composer draws its own at the end of its
      head row, in the content column beside the drafts folder. Escape and
      the backdrop still close through Modal. -->
-<Modal bind:open cleanup={closeMonoComposer} suspended={modalSuspended} noHeader wide fullScreenMobile>
+<Modal bind:open cleanup={handleClose} suspended={modalSuspended} noHeader wide fullScreenMobile>
   <h2 id="title" class="sr-only">Composer</h2>
   {#if mountError}
     <div class="mount-error-box" role="alert">

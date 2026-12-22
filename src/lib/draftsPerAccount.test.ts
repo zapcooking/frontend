@@ -973,14 +973,12 @@ describe('the unfinished post', () => {
 
   it('leaves the screen with its author, and stays for someone signing in', async () => {
     await openPage('');
-    const composer = await import('./postComposerStore');
-    composer.postComposerOpen.set(true);
-    composer.noteDraftDocked.set({ preview: 'soup' });
+    const composer = await import('./monoComposerStore');
+    composer.openMonoComposer('notes');
     await change(A);
-    expect(get(composer.postComposerOpen)).toBe(true);
+    expect(get(composer.monoComposerOpen)).toBe(true);
     await change('');
-    expect(get(composer.postComposerOpen)).toBe(false);
-    expect(get(composer.noteDraftDocked)).toBeNull();
+    expect(get(composer.monoComposerOpen)).toBe(false);
   });
 });
 

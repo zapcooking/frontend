@@ -16,7 +16,6 @@
   import Footer from '../components/Footer.svelte';
   import CreateMenuButton from '../components/CreateMenuButton.svelte';
   import ScrollToTopButton from '../components/ScrollToTopButton.svelte';
-  import DraftDock from '../components/comments/DraftDock.svelte';
   import SignOutWarning from '../components/SignOutWarning.svelte';
   import ToastContainer from '../components/ToastContainer.svelte';
   import PendingIndicator from '../components/PendingIndicator.svelte';
@@ -76,11 +75,8 @@
     loadStartSectionSettings,
     rememberStartSectionAtSignIn
   } from '$lib/startSectionSettings';
-  import { postComposerOpen } from '$lib/postComposerStore';
   import { biteComposerOpen, bitePosting } from '$lib/bites/composerStore';
   import { monoComposerOpen, closeMonoComposer } from '$lib/monoComposerStore';
-  import { longformEditorOpen, closeEditor } from '../components/reads/articleDraftStore';
-  import LongformEditorLoadError from '../components/reads/LongformEditorLoadError.svelte';
   import LazyLoadErrorDialog from '../components/LazyLoadErrorDialog.svelte';
   import { createLazyLoader, bindLazyLoaderToOpenState } from '$lib/lazyComponentLoader';
   import { trackLoadingPendingOp } from '$lib/lazyLoadFeedback';
@@ -115,7 +111,7 @@
   import { isBlockedLink } from '$lib/blockedLinks';
   import ContentUnavailable from '../components/ContentUnavailable.svelte';
 
-  // ── Lazy-loaded overlays ──────────────────────────────────────────
+  // ── Lazy-loaded overlays ─────────────────────────────────────────
   // Heavy overlay components load on first open instead of shipping in
   // the layout chunk every page pays for. Each has its own loader (see
   // $lib/lazyComponentLoader): one import attempt in flight, no automatic
@@ -128,21 +124,12 @@
   // nothing while closed) so later opens are instant and close transitions
   // keep working.
 
-  // Longform editor: the TipTap/ProseMirror stack. The selected draft lives
-  // in articleDraftStore, so a retry only re-imports the chunk and never
-  // creates a new draft.
-  const longformEditorLoader = createLazyLoader(
-    () => import('../components/reads/LongformEditorModal.svelte'),
-    { enabled: browser, label: 'longform-editor' }
-  );
-
   // Bite composer. What's being posted is saved per account ($lib/bites/draft),
   // so a failed import loses nothing.
   const biteComposerLoader = createLazyLoader(
     () => import('../components/bites/BiteComposer.svelte'),
     { enabled: browser, label: 'bite-composer' }
   );
-
   // Cheffy messenger: markdown-it. Wanted only while all three hold —
   // browser (loader is inert during SSR), route eligibility (the same
   // isCheffyRoute predicate as showCheffy) and $cheffyOpen. Opening Cheffy
@@ -164,11 +151,6 @@
   const walletModalLoader = createLazyLoader(
     () => import('../components/wallet/WalletModal.svelte'),
     { enabled: browser, label: 'wallet-modal' }
-  );
-
-  const postModalLoader = createLazyLoader(
-    () => import('../components/PostModal.svelte'),
-    { enabled: browser, label: 'post-modal' }
   );
 
   const monoComposerLoader = createLazyLoader(
@@ -215,16 +197,12 @@
 
   onMount(() => {
     const cleanups = [
-      bindLazyLoaderToOpenState(longformEditorLoader, longformEditorOpen),
-      trackLoadingPendingOp(longformEditorLoader, longformEditorOpen, 'Loading editor…'),
       bindLazyLoaderToOpenState(biteComposerLoader, biteComposerOpen),
       trackLoadingPendingOp(biteComposerLoader, biteComposerOpen, 'Loading editor…'),
       bindLazyLoaderToOpenState(cheffyMessengerLoader, cheffyMessengerRequested),
       trackLoadingPendingOp(cheffyMessengerLoader, cheffyMessengerRequested, 'Loading Cheffy…'),
       bindLazyLoaderToOpenState(walletModalLoader, walletModalOpen),
       trackLoadingPendingOp(walletModalLoader, walletModalOpen, 'Loading wallet…'),
-      bindLazyLoaderToOpenState(postModalLoader, postComposerOpen),
-      trackLoadingPendingOp(postModalLoader, postComposerOpen, 'Loading composer…'),
       bindLazyLoaderToOpenState(monoComposerLoader, monoComposerOpen),
       trackLoadingPendingOp(monoComposerLoader, monoComposerOpen, 'Loading composer…'),
       bindLazyLoaderToOpenState(streamDockLoader, streamDockRequested),
@@ -794,7 +772,7 @@
       </div>
       <!-- Floating controls yield to a page-owned bottom bar (see
            $lib/stores/bottomDock) so nothing overlaps it. -->
-      {#if !kitchenMode && !$page.url.pathname.startsWith('/messages') && !$page.url.pathname.startsWith('/groups') && !$postComposerOpen && !$monoComposerOpen && !$bottomDockOccupied}
+      {#if !kitchenMode && !$page.url.pathname.startsWith('/messages') && !$page.url.pathname.startsWith('/groups') && !$monoComposerOpen && !$bottomDockOccupied}
         <CreateMenuButton variant="floating" />
       {/if}
       {#if !kitchenMode && !$page.url.pathname.startsWith('/messages') && !$page.url.pathname.startsWith('/groups') && !$bottomDockOccupied}
@@ -842,17 +820,6 @@
           onClose={closeProfilePreview}
         />
       {/if}
-      {#if $postModalLoader.component}
-        <svelte:component this={$postModalLoader.component} bind:open={$postComposerOpen} />
-      {:else if $postComposerOpen && $postModalLoader.status === 'failed'}
-        <LazyLoadErrorDialog
-          title="Couldn't load post composer"
-          message="The post composer didn't download. Check your connection and try again."
-          error={$postModalLoader.error}
-          onRetry={postModalLoader.retry}
-          onClose={() => postComposerOpen.set(false)}
-        />
-      {/if}
       {#if $monoComposerLoader.component}
         <svelte:component this={$monoComposerLoader.component} />
       {:else if $monoComposerOpen && $monoComposerLoader.status === 'failed'}
@@ -862,16 +829,6 @@
           error={$monoComposerLoader.error}
           onRetry={monoComposerLoader.retry}
           onClose={closeMonoComposer}
-        />
-      {/if}
-      <DraftDock />
-      {#if $longformEditorLoader.component}
-        <svelte:component this={$longformEditorLoader.component} />
-      {:else if $longformEditorOpen && $longformEditorLoader.status === 'failed'}
-        <LongformEditorLoadError
-          error={$longformEditorLoader.error}
-          onRetry={longformEditorLoader.retry}
-          onClose={closeEditor}
         />
       {/if}
       {#if $biteComposerOpen && $biteComposerLoader.component}
