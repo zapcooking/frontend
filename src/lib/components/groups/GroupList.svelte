@@ -238,7 +238,7 @@
 
 		try {
 			const problem = await changeGroupVisibility(groupId, newVisibility);
-			if (problem) showToast('error', problem);
+			if (problem) showToast('error', problem, 10_000);
 		} finally {
 			togglingVisibility = null;
 		}
@@ -356,7 +356,12 @@
 									style="color: var(--color-text-primary);"
 								>
 									{group.name}
-									{#if group.isPrivate || group.isRestricted}
+									{#if togglingVisibility === group.id}
+										<!-- Until the relay answers, neither the lock nor the globe is sure. -->
+										<span class="text-xs font-normal" style="color: var(--color-caption);">
+											Updating...
+										</span>
+									{:else if group.isPrivate || group.isRestricted}
 										<span title="Private" style="color: #22c55e;">
 											<LockIcon size={12} />
 										</span>

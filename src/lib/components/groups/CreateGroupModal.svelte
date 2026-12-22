@@ -34,7 +34,7 @@
 
 		try {
 			const { groupId, problem, notice } = await startGroup(name.trim(), about.trim(), visibility);
-			if (problem) showToast('error', problem);
+			if (problem) showToast('error', problem, 10_000);
 			if (notice) showToast('info', notice);
 
 			dispatch('created', { groupId });
