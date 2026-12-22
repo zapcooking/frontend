@@ -287,7 +287,6 @@ describe('memberships', () => {
     const cases: [string, object | undefined, typeof pantry, string, number][] = [
       ['a member', ACTIVE, 'ok', 'yes', 200],
       ['in the grace period', { ...ENDED, status: 'grace', is_member: true }, 'ok', 'yes', 200],
-      ['a founder with an old end date', { ...ENDED, payment_id: 'genesis_7' }, 'ok', 'yes', 200],
       ['ended', ENDED, 'ok', 'no', 403],
       ['never a member', undefined, 'ok', 'no', 403],
       ['can’t be checked', ACTIVE, { downFor: 'members' }, 'unknown', 503]

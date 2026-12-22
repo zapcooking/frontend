@@ -12,7 +12,6 @@
  * Zap Cooking only: a cook can still change theirs from another app.
  */
 import { nip19 } from 'nostr-tools';
-import { normalizeTier } from '$lib/membership/tier';
 import { checkMembership } from '$lib/membershipApi.server';
 
 export type KitchenEnv = Record<string, string | undefined>;
@@ -49,10 +48,7 @@ export async function mayEditKitchenPage(env: KitchenEnv, pubkey: string): Promi
     console.warn('[kitchen page] Could not check a membership:', check.reason);
     return 'unknown';
   }
-  if (check.state === 'active') return 'yes';
-  // Founders are members for life, but some have an old end date in Pantry. /api/membership
-  // and the themes make the same exception.
-  const founder =
-    check.found && normalizeTier(check.member.tier, check.member.payment_id) === 'founders';
-  return founder ? 'yes' : 'no';
+  // A current founder with an old end date is refused here: Pantry doesn't say yet who is one.
+  // See "Before switching pages on" in docs/kitchen-page-contract.md.
+  return check.state === 'active' ? 'yes' : 'no';
 }

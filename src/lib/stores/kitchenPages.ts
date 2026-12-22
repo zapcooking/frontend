@@ -38,6 +38,9 @@ export interface KitchenEditor {
   nameKnown: boolean;
 }
 
+/** Longer than our server waits for Pantry. Without a limit, a page couldn't be turned off. */
+const EDITOR_TIMEOUT_MS = 8000;
+
 const editors = new Map<string, Promise<KitchenEditor | null>>();
 
 /**
@@ -47,7 +50,9 @@ const editors = new Map<string, Promise<KitchenEditor | null>>();
 export function kitchenEditorOf(pubkey: string, fresh = false): Promise<KitchenEditor | null> {
   let editor = fresh ? undefined : editors.get(pubkey);
   if (!editor) {
-    const asked: Promise<KitchenEditor | null> = fetch(`/api/kitchen-page/${pubkey}/editor`)
+    const asked: Promise<KitchenEditor | null> = fetch(`/api/kitchen-page/${pubkey}/editor`, {
+      signal: AbortSignal.timeout(EDITOR_TIMEOUT_MS)
+    })
       .then(async (r) => {
         if (!r.ok) throw new Error(String(r.status));
         const found = (await r.json()) as KitchenEditor;

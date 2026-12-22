@@ -280,6 +280,22 @@ describe('turning a page off', () => {
     expect((await ready()).settings).toEqual({ on: false, collections: [], ...chosen() });
   });
 
+  it('keeps them when the first try isn’t confirmed, too', async () => {
+    everywhere([cook.settings()]);
+    const base = await ready();
+    for (const url of PAGE_RELAYS)
+      relays.get(url)!.events.push(cook.settings({ page: 'on', ...chosen() }, NOW + 5));
+    for (const url of PAGE_RELAYS.slice(1)) relays.get(url)!.onEvent = 'refuse';
+    const first = await turnOff(base);
+    if (first.state !== 'refused') throw new Error(first.state);
+    expect(first.base.settings).toMatchObject(chosen());
+    for (const url of PAGE_RELAYS) relays.get(url)!.onEvent = 'accept';
+    expect((await turnOff(first.base, first.signed)).state).toBe('saved');
+    expect((await ready()).settings).toEqual({ on: false, collections: [], ...chosen() });
+    // The same record both times.
+    expect(sign).toHaveBeenCalledTimes(1);
+  });
+
   it('signs nothing when another device already turned it off', async () => {
     everywhere([cook.settings()]);
     const base = await ready();

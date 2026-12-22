@@ -69,6 +69,21 @@ All are read on the server. Without the first, the website behaves as if pages d
   list. Anything else keeps them to the list, for a pilot. It's in `wrangler.jsonc`. **Leave it off
   until Pantry keeps a name working after a membership ends,** or those pages' addresses stop too.
 
+### Before switching pages on
+
+Even for a pilot:
+
+- Pantry must keep a name's end date in step with renewals (member-relay #20, with the step in its
+  deploy notes that repairs names). Without it, a renewed cook can be asked for a new name.
+- `mayEditKitchenPage` must let in current founders whose end date has passed, once Pantry says who
+  they are (`founder` is `current`, from #1195), and nobody whose founder seat was cancelled.
+
+Before `KITCHEN_PAGES_ALL_MEMBERS`, also:
+
+- A name must keep working after a membership ends.
+- `/choices`, `/recipes` and `/editor` need a limit per visitor: any account key can then make them
+  ask Pantry and relays.
+
 ## Memberships
 
 - **Seeing a page never needs one.** A page stays up when its cook's membership ends.

@@ -172,7 +172,11 @@
       else if (result.state === 'unsigned')
         say('Your page wasn’t turned off, because the change wasn’t signed.');
       else {
-        if (result.state === 'refused') signed = result.signed;
+        if (result.state === 'refused') {
+          // Another device's newer choices may be in it, so trying again must start from those.
+          ({ signed, base } = result);
+          ({ on, featured, collections } = base.settings);
+        }
         say('We couldn’t confirm that your page is off. Try again.');
       }
     } catch (error) {

@@ -1223,6 +1223,20 @@ for (const [state, says] of [
     );
   });
 
+// Our server never answers: a page that's on can still be turned off.
+await visit('My page, no answer', { before: signedInAs(maker) }, async (page) => {
+  const { tags, content } = maker.settings({ page: 'on' });
+  await net.seedEverywhere(
+    finalizeEvent({ kind: 30078, tags, content, created_at: now + 900 }, maker.sk)
+  );
+  await page.route('**/editor', () => {});
+  await goTo(page, `${ON}/my-kitchen/page`);
+  await page.getByText('We couldn’t check your membership').waitFor({ timeout: 20000 });
+  await turnOffButton(page).click();
+  await page.getByText(OFF_NOT_YET).waitFor();
+  check('no answer from our server: the page can be turned off', true);
+});
+
 // Turned off: "may still see it" only if people could open the page before that save.
 await visit('My page, turned off', { before: signedInAs(maker) }, async (page) => {
   let date = now + 1000;

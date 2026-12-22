@@ -56,8 +56,12 @@ export type SaveResult =
   | { state: 'locked' }
   /** Not signed, so nothing was sent. */
   | { state: 'unsigned' }
-  /** Too few relays accepted it. Give `signed` back to send the same one again. */
-  | { state: 'refused'; signed: NostrEvent }
+  /**
+   * Too few relays accepted it. Give `signed` back to send the same one again, along with
+   * `base`, the settings it was made from: turning a page off can start from newer ones than
+   * it was given.
+   */
+  | { state: 'refused'; signed: NostrEvent; base: CurrentSettings }
   /** The account changed on the way. Nothing was sent. */
   | { state: 'stopped' };
 
@@ -255,7 +259,7 @@ export async function savePageSettings(options: SaveOptions): Promise<SaveResult
     if (!stillHere()) return { state: 'stopped' };
     if (!signed || !isWhatWasAsked(signed, asked, pubkey)) return { state: 'unsigned' };
   }
-  if (!(await sendToAll(signed, own))) return { state: 'refused', signed };
+  if (!(await sendToAll(signed, own))) return { state: 'refused', signed, base };
   return { state: 'saved', current: { settings: choices, record: signed, deleted: false } };
 }
 
