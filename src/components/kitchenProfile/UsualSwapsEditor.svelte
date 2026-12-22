@@ -67,8 +67,9 @@
       Swaps I always make
     </h2>
     <p class="text-xs text-caption">
-      Cheffy and Sous Chef will remind you. These don't protect you from allergies, so always check
-      the ingredients.
+      Sous Chef shows a reminder beside a matching ingredient. Cheffy gets your swaps with recipe
+      requests when “Use my cooking preferences” is on. These don't protect you from allergies, so
+      always check the ingredients.
     </p>
   </div>
   <form class="flex flex-col gap-3" on:submit|preventDefault={save}>
