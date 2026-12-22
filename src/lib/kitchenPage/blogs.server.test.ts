@@ -34,6 +34,7 @@ let db: Db;
 let blogs: Record<string, () => Response | Promise<Response>>;
 let pantry: 'ok' | 'down';
 let opened: string[];
+let membership: 'active' | 'ended' | 'down';
 
 const page =
   (body: string, head = '') =>
@@ -49,6 +50,7 @@ beforeEach(() => {
   blogs = {};
   pantry = 'ok';
   opened = [];
+  membership = 'active';
   env.KITCHEN_PAGES_ENABLED = 'true';
   env.KITCHEN_PAGES_ACCOUNTS = [cook, other, nameless].map((p) => p.pubkey).join();
   env.RELAY_API_SECRET = 'made-up';
@@ -57,6 +59,10 @@ beforeEach(() => {
   vi.stubGlobal('fetch', async (input: string) => {
     const url = new URL(input);
     if (url.hostname === 'pantry.zap.cooking') {
+      if (url.pathname.startsWith('/api/members/'))
+        return membership === 'down'
+          ? new Response('', { status: 500 })
+          : Response.json({ status: membership, is_member: membership === 'active' });
       if (pantry === 'down') return new Response('', { status: 500 });
       const username = people.find((p) => url.pathname.endsWith(p.pubkey))?.name;
       return username ? Response.json({ username }) : new Response('', { status: 404 });
@@ -134,6 +140,16 @@ describe('who can check a blog', () => {
     expect(res.status).toBe(401);
     expect(opened).toEqual([]);
     expect((await check(cook)).state).toBe('proven');
+  });
+  it('only a member, but a connected blog stays when the membership ends', async () => {
+    expect((await check(cook)).state).toBe('proven');
+    opened = [];
+    membership = 'ended';
+    expect(await check(cook)).toEqual({ status: 403, state: 'member' });
+    membership = 'down';
+    expect(await check(cook)).toEqual({ status: 503, state: 'unavailable' });
+    expect(opened).toEqual([]);
+    expect(await shown(cook)).toEqual({ status: 200, host: 'made-up.blog' });
   });
   it('ten times an hour for each account', async () => {
     const states = await Promise.all(Array.from({ length: 12 }, () => check(cook)));
