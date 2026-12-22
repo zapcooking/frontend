@@ -35,6 +35,8 @@ export interface Group {
 	isPrivate: boolean;
 	isClosed: boolean;
 	isRestricted: boolean;
+	/** When the relay wrote the record this came from, in seconds. */
+	recordedAt?: number;
 	messages: GroupMessage[];
 	members: string[];
 	lastMessageAt: number;
@@ -302,9 +304,21 @@ export function removeOptimisticMessage(groupId: string, tempId: string) {
 }
 
 /**
- * Set or update group metadata.
+ * True for a record older than the one the list shows. Of two from the same
+ * second, the one that says public counts.
+ */
+function isOutdated(metadata: GroupMetadata): boolean {
+	const shown = get(groups).get(metadata.id);
+	if (shown?.recordedAt === undefined || metadata.recordedAt === undefined) return false;
+	if (metadata.recordedAt !== shown.recordedAt) return metadata.recordedAt < shown.recordedAt;
+	return metadata.isPrivate && !shown.isPrivate;
+}
+
+/**
+ * Set or update group metadata. A record older than the one shown is left out.
  */
 export function setGroupMetadata(metadata: GroupMetadata) {
+	if (isOutdated(metadata)) return;
 	groups.update(($groups) => {
 		const existing = $groups.get(metadata.id);
 
@@ -315,6 +329,7 @@ export function setGroupMetadata(metadata: GroupMetadata) {
 			existing.isPrivate = metadata.isPrivate;
 			existing.isClosed = metadata.isClosed;
 			existing.isRestricted = metadata.isRestricted;
+			existing.recordedAt = metadata.recordedAt ?? existing.recordedAt;
 		} else {
 			$groups.set(metadata.id, {
 				...metadata,
@@ -339,6 +354,57 @@ export const VISIBILITY_PROBLEMS = {
 /** For an admin who chose "public": the relay makes every new group private. */
 export const STARTS_PRIVATE = 'This group starts out private. You can make it public from its menu.';
 
+/** How long to wait before reading a record again that isn't what was asked for. */
+const READ_AGAIN_MS = 2000;
+
+/** The group's record on the relay, or null when it couldn't be read or is out of date. */
+async function readRecord(groupId: string): Promise<GroupMetadata | null> {
+	const record = await readGroupMetadata(groupId).catch((e) => {
+		console.error('[Groups] Reading the group back failed:', e);
+		return null;
+	});
+	return record && !isOutdated(record) ? record : null;
+}
+
+/**
+ * Ask for the change and read back what the relay has. Only a refusal means the
+ * old setting is still there. In any other mismatch the record may just be old,
+ * so it is read again, and if it still doesn't match nobody knows.
+ */
+async function askForVisibility(
+	groupId: string,
+	visibility: 'public' | 'private'
+): Promise<{ record: GroupMetadata | null; problem: string | null }> {
+	const wanted = visibility === 'private';
+	const answer = await setGroupVisibility(groupId, visibility);
+	let record = await readRecord(groupId);
+	if (record && record.isPrivate !== wanted && answer === 'refused') {
+		return {
+			record,
+			problem: record.isPrivate ? VISIBILITY_PROBLEMS.stillPrivate : VISIBILITY_PROBLEMS.stillPublic
+		};
+	}
+	if (record?.isPrivate !== wanted) {
+		await new Promise((resolve) => setTimeout(resolve, READ_AGAIN_MS));
+		record = (await readRecord(groupId)) ?? record;
+	}
+	if (record?.isPrivate === wanted) return { record, problem: null };
+	// Not knowing never shows as private, and this record can't bring the lock back.
+	return {
+		record: record && { ...record, isPrivate: false, isRestricted: false },
+		problem: VISIBILITY_PROBLEMS.unknown
+	};
+}
+
+/** Keep what the list shows for the next visit. */
+function saveShown(groupId: string) {
+	const group = get(groups).get(groupId);
+	if (!group) return;
+	const { id, name, picture, about, isPrivate, isClosed, isRestricted, recordedAt } = group;
+	const shown = { id, name, picture, about, isPrivate, isClosed, isRestricted, recordedAt };
+	groupCache.saveMetadata({ ...shown, updatedAt: Date.now() }).catch(() => {});
+}
+
 /**
  * Make a group public or private, and show what the relay has afterwards, never
  * only what was asked for. Returns what to tell the admin, or null when it worked.
@@ -347,17 +413,17 @@ export async function changeGroupVisibility(
 	groupId: string,
 	visibility: 'public' | 'private'
 ): Promise<string | null> {
-	const record = await setGroupVisibility(groupId, visibility);
+	const { record, problem } = await askForVisibility(groupId, visibility);
+	const group = get(groups).get(groupId);
 	if (record) {
 		setGroupMetadata(record);
-		groupCache.saveMetadata({ ...record, updatedAt: Date.now() }).catch(() => {});
-		if (record.isPrivate === (visibility === 'private')) return null;
-		return record.isPrivate ? VISIBILITY_PROBLEMS.stillPrivate : VISIBILITY_PROBLEMS.stillPublic;
+	} else if (group) {
+		// Nothing was read: only a record from now on can say private.
+		const recordedAt = group.recordedAt ?? Math.floor(Date.now() / 1000);
+		setGroupMetadata({ ...group, isPrivate: false, isRestricted: false, recordedAt });
 	}
-	// Not knowing never shows as private.
-	const group = get(groups).get(groupId);
-	if (group) setGroupMetadata({ ...group, isPrivate: false, isRestricted: false });
-	return VISIBILITY_PROBLEMS.unknown;
+	saveShown(groupId);
+	return problem;
 }
 
 /**
@@ -371,10 +437,10 @@ export async function startGroup(
 	visibility: 'public' | 'private'
 ): Promise<{ groupId: string; problem: string | null; notice: string | null }> {
 	const groupId = await createGroup(name, about || undefined);
-	const record =
+	const { record, problem } =
 		visibility === 'private'
-			? await setGroupVisibility(groupId, 'private')
-			: await readGroupMetadata(groupId).catch(() => null);
+			? await askForVisibility(groupId, 'private')
+			: { record: await readRecord(groupId), problem: null };
 	setGroupMetadata({
 		id: groupId,
 		name,
@@ -382,13 +448,11 @@ export async function startGroup(
 		about,
 		isPrivate: record?.isPrivate ?? false,
 		isClosed: record?.isClosed ?? false,
-		isRestricted: record?.isRestricted ?? false
+		isRestricted: record?.isRestricted ?? false,
+		recordedAt: record?.recordedAt
 	});
-	if (visibility === 'public') {
-		return { groupId, problem: null, notice: record?.isPrivate ? STARTS_PRIVATE : null };
-	}
-	const problem = record ? VISIBILITY_PROBLEMS.stillPublic : VISIBILITY_PROBLEMS.unknown;
-	return { groupId, problem: record?.isPrivate ? null : problem, notice: null };
+	const notice = visibility === 'public' && record?.isPrivate ? STARTS_PRIVATE : null;
+	return { groupId, problem, notice };
 }
 
 /**
@@ -516,7 +580,8 @@ export async function initGroupSubscription(ndkInstance: NDK, userPubkey?: strin
 						about: meta.about,
 						isPrivate: meta.isPrivate,
 						isClosed: meta.isClosed,
-						isRestricted: meta.isRestricted
+						isRestricted: meta.isRestricted,
+						recordedAt: meta.recordedAt
 					});
 					cachedGroupCount++;
 				}
@@ -571,14 +636,7 @@ export async function initGroupSubscription(ndkInstance: NDK, userPubkey?: strin
 				onMetadata: (meta) => {
 					setGroupMetadata(meta);
 					groupCount++;
-					if (!isAnonymous) {
-						groupCache
-							.saveMetadata({
-								...meta,
-								updatedAt: Date.now()
-							})
-							.catch(() => {});
-					}
+					if (!isAnonymous) saveShown(meta.id);
 				},
 				onMembers: (groupId, members) => {
 					setGroupMembers(groupId, members);

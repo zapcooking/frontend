@@ -37,6 +37,8 @@ export interface GroupMetadata {
 	isPrivate: boolean;
 	isClosed: boolean;
 	isRestricted: boolean;
+	/** When the relay wrote this record, in seconds. */
+	recordedAt?: number;
 }
 
 export interface GroupMessage {
@@ -516,7 +518,8 @@ function parseGroupMetadata(event: NDKEvent): GroupMetadata | null {
 		about: aboutTag?.[1] || '',
 		isPrivate,
 		isClosed,
-		isRestricted
+		isRestricted,
+		recordedAt: event.created_at
 	};
 }
 
@@ -844,6 +847,26 @@ async function publishWithAuthRetry(
 // ═══════════════════════════════════════════════════════════════
 
 /**
+ * Two edits to one group are always this far apart, counted from the relay's
+ * answer to the first (ZC-SEC-068).
+ */
+const EDIT_GAP_MS = 1500;
+const groupEdits = new Map<string, Promise<unknown>>();
+
+/** Run one edit after the group's earlier edits, and at least EDIT_GAP_MS later. */
+function spacedEdit(groupId: string, edit: () => Promise<void>): Promise<void> {
+	const mine = (groupEdits.get(groupId) ?? Promise.resolve()).then(edit);
+	const after = mine
+		.catch(() => {})
+		.then(() => new Promise<void>((resolve) => setTimeout(resolve, EDIT_GAP_MS)))
+		.then(() => {
+			if (groupEdits.get(groupId) === after) groupEdits.delete(groupId);
+		});
+	groupEdits.set(groupId, after);
+	return mine;
+}
+
+/**
  * Create an invite code for a group (kind 9009).
  * Returns the generated invite code.
  */
@@ -899,7 +922,7 @@ export async function createGroup(name: string, about?: string): Promise<string>
 	await event.sign();
 
 	const relaySet = getPantryRelaySet(ndkInstance);
-	await publishWithAuthRetry(event, relaySet, ndkInstance);
+	await spacedEdit(groupId, () => publishWithAuthRetry(event, relaySet, ndkInstance));
 
 	console.log('[NIP-29] Group created:', groupId);
 
@@ -913,7 +936,7 @@ export async function createGroup(name: string, about?: string): Promise<string>
 		if (about) metaEvent.tags.push(['about', about]);
 
 		await metaEvent.sign();
-		await publishWithAuthRetry(metaEvent, relaySet, ndkInstance);
+		await spacedEdit(groupId, () => publishWithAuthRetry(metaEvent, relaySet, ndkInstance));
 		console.log('[NIP-29] Group metadata set for', groupId);
 	}
 
@@ -985,7 +1008,8 @@ export async function joinGroup(groupId: string, inviteCode?: string): Promise<v
  * Edit group metadata via kind 9002 (edit-metadata).
  * Supports updating name, about, picture, and visibility fields.
  * The relay changes the visibility only when the edit names it (`public` or
- * `private`), so use setGroupVisibility, which reads back what it did.
+ * `private`). To change it, use changeGroupVisibility in the group store, which
+ * also reads back what the relay did.
  */
 export async function editGroupMetadata(
 	groupId: string,
@@ -1010,7 +1034,7 @@ export async function editGroupMetadata(
 	await event.sign();
 
 	const relaySet = getPantryRelaySet(ndkInstance);
-	await publishWithAuthRetry(event, relaySet, ndkInstance);
+	await spacedEdit(groupId, () => publishWithAuthRetry(event, relaySet, ndkInstance));
 
 	console.log('[NIP-29] Group metadata updated for', groupId);
 }
@@ -1050,24 +1074,26 @@ export async function readGroupMetadata(groupId: string): Promise<GroupMetadata 
 	});
 }
 
-/**
- * Ask the relay to make a group public or private, then return the record it
- * has now, or null when that couldn't be read. A publish that failed is read
- * back too: the relay may have made the change and only its answer got lost.
- */
+/** What the relay said to an edit. `unknown` is no answer, or one we can't read. */
+export type EditAnswer = 'accepted' | 'refused' | 'unknown';
+
+/** The words a relay starts a refusal with (NIP-01). */
+const REFUSAL = /^(auth-required|restricted|blocked|invalid|rate-limited|pow):/;
+
+/** Ask the relay to make a group public or private, and return its answer. */
 export async function setGroupVisibility(
 	groupId: string,
 	visibility: 'public' | 'private'
-): Promise<GroupMetadata | null> {
+): Promise<EditAnswer> {
 	try {
 		await editGroupMetadata(groupId, { visibility });
+		return 'accepted';
 	} catch (e) {
 		console.error('[NIP-29] Visibility change failed:', e);
+		const errors = (e as { errors?: unknown }).errors;
+		const reasons = errors instanceof Map ? [...errors.values()] : [];
+		return reasons.some((r) => REFUSAL.test(r?.message ?? '')) ? 'refused' : 'unknown';
 	}
-	return readGroupMetadata(groupId).catch((e) => {
-		console.error('[NIP-29] Reading the group back failed:', e);
-		return null;
-	});
 }
 
 /**
