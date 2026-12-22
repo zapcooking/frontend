@@ -427,6 +427,14 @@ export function blankedWraps(events: WrapEvent[], selfPubkey: string): GoneDraft
   return gone;
 }
 
+/** What to say about drafts the signer didn't open; '' when there are none. */
+export const unopenedText = (count = 0): string =>
+  !count
+    ? ''
+    : count === 1
+      ? "1 draft on your relays couldn't be opened. Sync now asks your signer again."
+      : `${count} drafts on your relays couldn't be opened. Sync now asks your signer again.`;
+
 /** Drafts deleted with NIP-09 (kind 5, `a` = 31234:<me>:<d>), newest per d.
  *  A relay that honors the deletion keeps neither the draft nor its blank,
  *  so this is the only sign left that it was deleted. */
@@ -775,6 +783,8 @@ export interface SyncReport {
   failed: number;
   /** Wraps the signer was asked to open. */
   decrypted: number;
+  /** Drafts on relays the signer didn't open, now or in the last day. */
+  unopened?: number;
   /** Drafts forked to a new local id because a newer remote copy arrived while local had unsynced edits. */
   forked?: Record<string, string>;
 }
@@ -901,7 +911,7 @@ export function createDraftSync(io: SyncIO) {
     return out;
   }
 
-  async function run(pull: boolean): Promise<SyncReport> {
+  async function run(pull: boolean, retry: boolean): Promise<SyncReport> {
     const report: SyncReport = { pushed: 0, blanked: 0, pulled: 0, removed: 0, failed: 0, decrypted: 0 };
     // The store and the signer must be the same account, for the whole run.
     const who = io.selfPubkey();
@@ -929,6 +939,7 @@ export function createDraftSync(io: SyncIO) {
           ...blankedWraps(events, me),
           ...(await queryNip09Deletions(relays, me, known))
         ];
+        let unopened = 0;
         for (const ev of liveWraps(events, me, Math.floor(io.now() / 1000))) {
           if (!sameAccount()) return report;
           const d = ev.tags.find((t) => t[0] === 'd')![1];
@@ -939,7 +950,10 @@ export function createDraftSync(io: SyncIO) {
           if (queued && ev.created_at > blankCutoff(queued)) supersededBlanks.add(d);
           // Every decrypt is a signer request: a version this device has
           // already opened, or holds itself, is not asked for again.
-          if (!needsDecrypt({ d, at: ev.created_at }, known, knownBlanks, seen, io.now())) continue;
+          if (!needsDecrypt({ d, at: ev.created_at }, known, knownBlanks, seen, retry ? Infinity : io.now())) {
+            if (needsDecrypt({ d, at: ev.created_at }, known, knownBlanks, seen, Infinity)) unopened++;
+            continue;
+          }
           report.decrypted++;
           try {
             const plain = await io.decrypt(ev.content, me);
@@ -958,10 +972,12 @@ export function createDraftSync(io: SyncIO) {
             // Unopenable (refused, timed out, not ours to read): left alone,
             // never overwritten, and asked about again tomorrow, not next open.
             seen[d] = { at: ev.created_at, retryAt: io.now() + SEEN_RETRY_MS };
+            unopened++;
           }
         }
         if (!sameAccount()) return report;
         storeSeen(seen, who);
+        if (unopened) report.unopened = unopened;
         const blanks = loadBlanks_();
         const before = loadDrafts_();
         const merged = mergeRemote(before, blanks, items, gone);
@@ -1049,8 +1065,9 @@ export function createDraftSync(io: SyncIO) {
 
   let queued: Promise<SyncReport> | null = null;
   let queuedPull = false;
-  const start = (pull: boolean) => {
-    const p: Promise<SyncReport> = run(pull).finally(() => {
+  let queuedRetry = false;
+  const start = (pull: boolean, retry: boolean) => {
+    const p: Promise<SyncReport> = run(pull, retry).finally(() => {
       if (running === p) running = null;
     });
     running = p;
@@ -1061,21 +1078,27 @@ export function createDraftSync(io: SyncIO) {
      * `pull: false` sends what changed and reads nothing: closing the
      * composer, where the next open reads the relays anyway.
      *
+     * `retry` asks the signer again for drafts it didn't open in the last day:
+     * for a sync someone asked for.
+     *
      * A sync asked for while one is running may come after that run's
      * send step (closing the composer during the sync its opening began),
      * so it is never folded into it: one more run follows, covering every
      * request made in the meantime.
      */
-    sync(opts: { pull?: boolean } = {}): Promise<SyncReport> {
+    sync(opts: { pull?: boolean; retry?: boolean } = {}): Promise<SyncReport> {
       const pull = opts.pull !== false;
-      if (!running) return start(pull);
+      const retry = opts.retry === true;
+      if (!running) return start(pull, retry);
       queuedPull = queuedPull || pull;
+      queuedRetry = queuedRetry || retry;
       if (!queued) {
         queued = running.then(() => {
-          const p = queuedPull;
+          const [p, r] = [queuedPull, queuedRetry];
           queued = null;
           queuedPull = false;
-          return start(p);
+          queuedRetry = false;
+          return start(p, r);
         });
       }
       return queued;

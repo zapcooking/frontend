@@ -37,6 +37,10 @@
   // body) on top of this one: without this, Tab is pulled back into the
   // dialog and Escape closes both layers at once.
   export let suspended = false;
+  // Whether a click on the background closes the dialog. False where someone
+  // writes: one stray click must not take what they're writing off the screen.
+  // The close button and Escape still close it.
+  export let dismissOnBackdrop = true;
 
   // Portal target - render at document body level. Initialized
   // synchronously when document is available so the dialog can mount
@@ -153,6 +157,16 @@
     }
   });
 
+  // A click on the background is one pressed and let go there. Selecting text
+  // and letting go past the dialog's edge also ends as a click on it.
+  let backdropPress = false;
+  const onBackdrop = (e: Event) => e.target === e.currentTarget;
+  function handleBackdropClick(e: MouseEvent) {
+    const pressed = backdropPress;
+    backdropPress = false;
+    if (dismissOnBackdrop && pressed && onBackdrop(e)) close();
+  }
+
   // if some variables need to be erased when it's closed, we can do that here.
   function close() {
     if (locked) return;
@@ -165,7 +179,9 @@
   <!-- Portal to body - render modal at document level -->
   <div use:portal={portalTarget}>
     <div
-      on:click|self={close}
+      on:pointerdown={(e) => (backdropPress = onBackdrop(e))}
+      on:pointerup={(e) => (backdropPress = backdropPress && onBackdrop(e))}
+      on:click={handleBackdropClick}
       role="presentation"
       transition:blur={{ duration: transitionMs }}
       class="fixed top-0 left-0 z-[10000] w-full h-full backdrop-brightness-50 backdrop-blur"

@@ -457,6 +457,21 @@ describe('sync', () => {
       expect(asked.decrypt).toBe(0);
     });
 
+    it('a refused draft is reported, and asked about again when a sync is asked for', async () => {
+      const { io, held } = fakeRelays();
+      io.core = core;
+      held.push(sidecarWrap(1_790_000_000, 'From Sidecar'));
+      const asked = counting(io, true);
+      expect((await createDraftSync(io).sync()).unopened).toBe(1);
+      expect((await createDraftSync(io).sync()).unopened).toBe(1); // still so, without asking
+      expect(asked.decrypt).toBe(1);
+      expect((await createDraftSync(io).sync({ retry: true })).unopened).toBe(1);
+      expect(asked.decrypt).toBe(2);
+      io.decrypt = async (text) => text.slice('enc:'.length);
+      expect((await createDraftSync(io).sync({ retry: true })).unopened).toBeUndefined();
+      expect(Object.values(loadDrafts()).map((d) => d.text)).toEqual(['From Sidecar']);
+    });
+
     it('a refused draft is asked about again after a day, not on every open', async () => {
       const { io, held } = fakeRelays();
       io.core = core;

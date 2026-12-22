@@ -9,12 +9,16 @@ const h = vi.hoisted(() => ({
   pubkey: 'a'.repeat(64),
   uploads: [] as Array<{ name: string; done: (url: string) => void; fail: (e: Error) => void }>,
   toasts: [] as Array<[string, string]>,
+  toastAction: undefined as { label: string; onClick(): void } | undefined,
   /** Held until the test lets the signer answer. */
   signer: Promise.resolve() as Promise<unknown>,
   asked: 0,
   /** The relay copy's deletion, held until the test lets it finish. */
   blank: Promise.resolve(1) as Promise<number>,
   syncs: false,
+  /** Draft syncs asked for, and what they come to. */
+  synced: [] as Array<{ retry?: boolean }>,
+  report: { failed: 0 } as { failed: number; unopened?: number },
   /** What relays say they have. */
   found: [] as Array<{ id: string; draftType: string; createdAt: number; expiresAt: number | null }>,
   /** What publishing a recipe comes to. */
@@ -69,10 +73,24 @@ vi.mock('$lib/mediaUpload', () => ({
     new Promise((done, fail) => h.uploads.push({ name: file.name, done, fail }))
 }));
 vi.mock('$lib/composerDraftsIO', () => ({
-  composerDraftSync: () => ({ sync: async () => ({ failed: 0 }) })
+  composerDraftSync: () => ({
+    sync: async (opts?: { retry?: boolean }) => {
+      h.synced.push(opts ?? {});
+      return h.report;
+    }
+  })
 }));
 vi.mock('$lib/toast', () => ({
-  showToast: (variant: string, message: string) => h.toasts.push([variant, message])
+  showToast: (
+    variant: string,
+    message: string,
+    _ms?: number,
+    _link?: unknown,
+    action?: { label: string; onClick(): void }
+  ) => {
+    h.toasts.push([variant, message]);
+    h.toastAction = action;
+  }
 }));
 vi.mock('$lib/authManager', () => ({
   getAuthManager: () => ({
@@ -524,7 +542,7 @@ describe('the saved drafts list', () => {
     saveRecipe(recipe('Soup'));
     await mount({ tab: 'notes' });
     toggle();
-    expect(chips()).toEqual(['All 3', 'Recipes 1', 'Reads 2']);
+    expect(chips()).toEqual(['All 3', 'Notes 0', 'Recipes 1', 'Reads 2']);
     expect(rows()).toHaveLength(3);
     chip('reads').focus();
     chip('reads').click();
@@ -536,7 +554,7 @@ describe('the saved drafts list', () => {
     expect(rows()).toHaveLength(3);
   });
 
-  it('shows no filters for a single kind, and goes back to all when a kind runs out', async () => {
+  it('says so when there are none of a kind, and stays on it', async () => {
     twoArticles();
     const { draftId } = saveRecipe(recipe('Soup'));
     await mount({ tab: 'notes' });
@@ -547,7 +565,10 @@ describe('the saved drafts list', () => {
     const trash = () => container.querySelector<HTMLButtonElement>('.mono-draft-del')!;
     trash().click();
     trash().click();
-    expect(chips()).toEqual([]);
+    expect(chips()).toEqual(['All 2', 'Notes 0', 'Recipes 0', 'Reads 2']);
+    expect(rows()).toEqual([]);
+    expect(container.querySelector('.mono-drafts-empty')!.textContent).toBe('No recipe drafts.');
+    chip('all').click();
     expect(rows().sort()).toEqual(['A', 'B']);
   });
 
@@ -566,5 +587,63 @@ describe('the saved drafts list', () => {
     await settle();
     expect(cloudOf('There')).toBe('On your relays');
     expect(cloudOf('Gone')).toBe('In this browser only');
+  });
+});
+
+describe('drafts the signer did not open', () => {
+  beforeEach(() => {
+    localStorage.clear();
+    h.synced.length = 0;
+    h.report = { failed: 0, unopened: 2 };
+    userPublickey.set('');
+    userPublickey.set(h.pubkey);
+    container = document.createElement('div');
+    document.body.replaceChildren(container);
+  });
+  afterEach(() => void (h.report = { failed: 0 }));
+
+  it('are counted in the list, and asked for again by Sync now', async () => {
+    twoArticles();
+    await mount({ tab: 'notes' });
+    await settle();
+    container.querySelector<HTMLButtonElement>('.mono-drafts')!.click();
+    const status = () => container.querySelector('.mono-drafts-status')!.textContent;
+    expect(status()).toContain("2 drafts on your relays couldn't be opened");
+    h.report = { failed: 0 };
+    [...container.querySelectorAll('button')].find((b) => b.textContent === 'Sync now')!.click();
+    await settle();
+    expect(h.synced.at(-1)).toEqual({ retry: true });
+    expect(status()).toBe('Up to date with your relays.');
+    currentDraftId.set(null);
+  });
+});
+
+describe('closing the composer', () => {
+  beforeEach(() => {
+    localStorage.clear();
+    h.toastAction = undefined;
+    userPublickey.set('');
+    userPublickey.set(h.pubkey);
+    container = document.createElement('div');
+    document.body.replaceChildren(container);
+  });
+  afterEach(() => currentDraftId.set(null));
+
+  it('offers the draft it saved again, to the same account', async () => {
+    twoArticles();
+    const reopened: unknown[] = [];
+    const handle = await mount({ tab: 'reads', onReopen: (saved) => reopened.push(saved) });
+    body().value = 'Text of A, and more';
+    body().dispatchEvent(new Event('input', { bubbles: true }));
+    handle.destroy();
+    expect(article('draft_a').content).toBe('Text of A, and more');
+    expect(h.toastAction?.label).toBe('Reopen');
+    h.toastAction!.onClick();
+    expect(reopened).toEqual([{ tab: 'reads', id: 'draft_a' }]);
+    const me = h.pubkey;
+    h.pubkey = 'b'.repeat(64);
+    h.toastAction!.onClick();
+    h.pubkey = me;
+    expect(reopened).toHaveLength(1);
   });
 });

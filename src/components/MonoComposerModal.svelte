@@ -5,7 +5,7 @@
 <script lang="ts">
   /**
    * The monocomposer over the page: the app's Modal (the dark, translucent
-   * backdrop, Escape and backdrop-click to close; full screen on phones) with the
+   * backdrop, Escape to close; full screen on phones) with the
    * composer mounted inside. The modal is the sheet — the composer drops
    * its own card. Drafts save as you type, so closing loses nothing.
    */
@@ -17,6 +17,10 @@
     monoComposerTab,
     closeMonoComposer,
     openMonoComposer,
+    openMonoComposerDrafts,
+    openMonoNoteDraft,
+    openMonoRead,
+    openMonoRecipe,
     openMonoReply,
     monoComposerDraftsRequest,
     monoQuotedNote,
@@ -31,7 +35,7 @@
     type MonoReplyContext
   } from '$lib/monoComposerStore';
   import { requireAuth } from '$lib/auth/requireAuth';
-  import type { MonoTab } from '$lib/sidecar/mount';
+  import type { MonoTab, SavedDraft } from '$lib/sidecar/mount';
 
   type Handle = {
     destroy(): void;
@@ -97,6 +101,15 @@
     closeMonoComposer();
   }
 
+  /** Back to the draft that closing just saved. */
+  function reopen(saved: SavedDraft) {
+    if (saved.reply) openMonoReply(saved.reply);
+    else if (!saved.id) openMonoComposerDrafts();
+    else if (saved.tab === 'recipes') openMonoRecipe(saved.id);
+    else if (saved.tab === 'reads') openMonoRead(saved.id);
+    else openMonoNoteDraft(saved.id, saved.tab === 'polls' ? 'poll' : 'note');
+  }
+
   async function handleRequestSignIn() {
     const returnTab = $monoComposerTab ?? 'notes';
     const returnReply = get(monoReplyContext);
@@ -155,6 +168,7 @@
         initialRecipeDraftId: initialRecipeDraftReq,
         initialComposerDraftId: initialComposerDraftReq,
         onClose: handleClose,
+        onReopen: reopen,
         onRequestSignIn: () => void handleRequestSignIn(),
         onModalSuspend: (suspended) => {
           if (seq === mountSeq) modalSuspended = suspended;
@@ -209,9 +223,9 @@
 </script>
 
 <!-- No Modal close button: the composer draws its own at the end of its
-     head row, in the content column beside the drafts folder. Escape and
-     the backdrop still close through Modal. -->
-<Modal bind:open cleanup={handleClose} suspended={modalSuspended} locked={posting} noHeader wide fullScreenMobile>
+     head row, in the content column beside the drafts folder. Escape still
+     closes through Modal; a click on the background does not. -->
+<Modal bind:open cleanup={handleClose} dismissOnBackdrop={false} suspended={modalSuspended} locked={posting} noHeader wide fullScreenMobile>
   <h2 id="title" class="sr-only">Composer</h2>
   {#if mountError}
     <div class="mount-error-box" role="alert">

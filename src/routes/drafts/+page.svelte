@@ -21,6 +21,7 @@
 		loadBlanks as loadComposerBlanks,
 		removeDraft as removeComposerDraft,
 		storeDrafts as storeComposerDrafts,
+		unopenedText,
 		useDraftScope,
 		type ComposerDraft,
 		type CoreHelpers
@@ -296,7 +297,7 @@
 		deleteConfirmTarget = null;
 	}
 
-	async function syncComposerNoteDrafts() {
+	async function syncComposerNoteDrafts(retry = false): Promise<{ failed: number; unopened?: number }> {
 		if (!$userPublickey) return { failed: 0 };
 		const { buildSidecarDeps } = await import('$lib/sidecar/host');
 		const deps = buildSidecarDeps(true);
@@ -305,7 +306,7 @@
 		if (!SidecarCore) return { failed: 0 };
 		const { composerDraftSync } = await import('$lib/composerDraftsIO');
 		useDraftScope($userPublickey);
-		return composerDraftSync(SidecarCore, deps.NT).sync();
+		return composerDraftSync(SidecarCore, deps.NT).sync({ retry });
 	}
 
 	async function handleSyncAll() {
@@ -314,7 +315,7 @@
 		syncStatusText = 'Syncing drafts with your relays...';
 		try {
 			const [composerReport] = await Promise.all([
-				syncComposerNoteDrafts().catch(() => ({ failed: 1 })),
+				syncComposerNoteDrafts(true).catch(() => ({ failed: 1, unopened: 0 })),
 				syncRecipeDrafts().catch(() => {}),
 				syncArticleDrafts().catch(() => {})
 			]);
@@ -322,7 +323,7 @@
 			syncStatusText =
 				composerReport && composerReport.failed
 					? 'Some drafts could not reach your relays.'
-					: 'Drafts are up to date with your relays.';
+					: unopenedText(composerReport.unopened) || 'Drafts are up to date with your relays.';
 		} finally {
 			isSyncing = false;
 		}

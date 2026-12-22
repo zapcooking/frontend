@@ -207,7 +207,8 @@ import {
   type DraftKind,
   type DraftMedia,
   type PollDraft,
-  type UploadedMediaPatch
+  type UploadedMediaPatch,
+  unopenedText
 } from '$lib/composerDrafts';
 import { composerDraftSync } from '$lib/composerDraftsIO';
 import { showToast } from '$lib/toast';
@@ -328,6 +329,13 @@ interface SidecarMemeifyApi {
   close?: () => void;
 }
 
+/** What closing the composer saved: a draft in a tab, or a reply to a note. */
+export interface SavedDraft {
+  tab: MonoTab;
+  id?: string | null;
+  reply?: MonoReplyContext;
+}
+
 export interface MountOptions {
   tab?: MonoTab;
   live?: boolean;
@@ -343,6 +351,8 @@ export interface MountOptions {
   /** Pause/resume the parent modal's Escape & Tab trap while a stacked overlay
    * (Memeify) is open above it. */
   onModalSuspend?: (suspended: boolean) => void;
+  /** Open again what closing the composer just saved (the toast's Reopen). */
+  onReopen?: (saved: SavedDraft) => void;
   onTabChange?: (tab: MonoTab) => void;
   /** Cancel an in-flight async mount before DOM/listeners are attached. */
   signal?: AbortSignal;
@@ -2991,9 +3001,10 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
   }
 
   /** Drafts pushed and pulled: blanks first, then what changed, then a read. */
-  function syncDrafts() {
-    return draftSync.sync().then((report) => {
+  function syncDrafts(retry = false) {
+    return draftSync.sync({ retry }).then((report) => {
       if (destroyed || !root.isConnected) return report;
+      if (report.unopened || !report.failed) unopenedDrafts = report.unopened ?? 0;
       if (report.forked) {
         for (const from of uploadSessions) {
           if (from.id && report.forked[from.id]) from.id = report.forked[from.id];
@@ -3153,16 +3164,16 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
   type DraftsFilter = 'all' | 'notes' | 'recipes' | 'reads' | 'replies';
   let draftsFilter: DraftsFilter = 'all';
 
-  /** One button per kind there are drafts of. None when there is only one kind. */
-  function draftsFilterRow(counts: Record<Exclude<DraftsFilter, 'all'>, number>): HTMLElement | null {
+  /** Drafts on relays the signer didn't open, as of the last read. */
+  let unopenedDrafts = 0;
+
+  /** All, and each kind with how many: zero too, so a kind doesn't look missing. Replies only
+   *  when there are some: they are not read from relays, so none here says little. */
+  function draftsFilterRow(counts: Record<Exclude<DraftsFilter, 'all'>, number>): HTMLElement {
     const kinds = (
       [['notes', 'Notes'], ['recipes', 'Recipes'], ['reads', 'Reads'], ['replies', 'Replies']] as const
-    ).filter(([kind]) => counts[kind] > 0);
-    if (draftsFilter !== 'all' && !counts[draftsFilter]) draftsFilter = 'all';
-    if (kinds.length < 2) {
-      draftsFilter = 'all';
-      return null;
-    }
+    ).filter(([kind]) => kind !== 'replies' || counts[kind] > 0);
+    if (draftsFilter === 'replies' && !counts.replies) draftsFilter = 'all';
     const filters = document.createElement('div');
     filters.className = 'mono-drafts-filters';
     filters.setAttribute('role', 'group');
@@ -3244,21 +3255,26 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
       syncBtn.disabled = true;
       syncStatus.textContent = 'Syncing…';
       const [report] = await Promise.all([
-        syncDrafts(),
+        syncDrafts(true),
         syncRecipeDrafts().catch(() => {}),
         syncArticleDrafts().catch(() => {})
       ]);
       paintDraftsCount();
       if (page.querySelector('.compose-drafts-pane')) paintDraftsPane();
-      syncStatus.textContent = report.failed
-        ? 'Some drafts could not reach your relays.'
-        : 'Up to date with your relays.';
+      // The list was drawn again meanwhile, and this line with it.
+      const status = page.querySelector('.compose-drafts-pane .mono-drafts-status');
+      if (status && (report.failed || !unopenedDrafts)) {
+        status.textContent = report.failed
+          ? 'Some drafts could not reach your relays.'
+          : 'Up to date with your relays.';
+      }
       syncBtn.disabled = false;
     });
     head.append(title, newBtn, syncBtn);
     const syncStatus = document.createElement('p');
     syncStatus.className = 'mono-drafts-status';
     syncStatus.setAttribute('role', 'status');
+    syncStatus.textContent = unopenedText(unopenedDrafts);
     pane.append(head, syncStatus);
 
     let notes = listDrafts(loadDrafts(mountOwner));
@@ -3273,13 +3289,12 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
       return;
     }
 
-    const filters = draftsFilterRow({
+    pane.append(draftsFilterRow({
       notes: notes.length,
       recipes: recipes.length,
       reads: articles.length,
       replies: replies.length
-    });
-    if (filters) pane.append(filters);
+    }));
     if (draftsFilter !== 'all') {
       if (draftsFilter !== 'notes') notes = [];
       if (draftsFilter !== 'recipes') recipes = [];
@@ -3567,6 +3582,17 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
       for (const d of relayNotes) addNoteRow(d);
       for (const r of relayRecipes) addRecipeRow(r);
       for (const a of relayArticles) addArticleRow(a);
+    }
+    if (!list.childElementCount) {
+      const none = document.createElement('p');
+      none.className = 'mono-drafts-empty';
+      none.textContent =
+        draftsFilter === 'recipes'
+          ? 'No recipe drafts.'
+          : draftsFilter === 'reads'
+            ? 'No article drafts.'
+            : 'No note or poll drafts.';
+      list.append(none);
     }
     pane.append(list, backButton());
     if (focusedFilter) {
@@ -9394,6 +9420,14 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
   paintDraftsCount();
   syncDockState();
 
+  /** The draft on screen, to come back to. No id when what was saved is in another tab. */
+  function savedDraft(): SavedDraft {
+    if (isReplyMode && replyContext) return { tab: currentTab, reply: replyContext };
+    if (currentTab === 'recipes') return { tab: currentTab, id: recipeHasContent() ? recipeForm.draftId : null };
+    if (currentTab === 'reads') return { tab: currentTab, id: articleHasContent() ? articleForm.id : null };
+    return { tab: currentTab, id: currentTabHasContent() ? activeId : null };
+  }
+
   return {
     destroy() {
       if (destroyed) return;
@@ -9412,8 +9446,19 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
           (currentTab === 'recipes' ? !recipeForm.isFork && recipeHasContent() : currentTabHasContent()) ||
           parkedDirtyHasContent;
         if (hadUnsavedEdits && hasDraftContent) {
-          if (ok && !parkedSaveFailed) showToast('success', 'Draft saved');
-          else showToast('error', 'Could not save the draft');
+          if (ok && !parkedSaveFailed) {
+            const saved = savedDraft();
+            const reopen =
+              opts.onReopen && me() === mountOwner
+                ? {
+                    label: 'Reopen',
+                    onClick: () => {
+                      if (me() === mountOwner) opts.onReopen?.(saved);
+                    }
+                  }
+                : undefined;
+            showToast('success', 'Draft saved', reopen ? 8000 : undefined, undefined, reopen);
+          } else showToast('error', 'Could not save the draft');
         }
       }
       destroyed = true;
