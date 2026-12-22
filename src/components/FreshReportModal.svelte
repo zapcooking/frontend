@@ -56,7 +56,7 @@
   let startedFor = '';
   /** What got through so far. A retry sends only the rest. */
   let progress: ReportProgress | null = null;
-  /** Half of it is out, so what it says can't change any more. */
+  /** Half of it is out, or may be, so what it says can't change any more. */
   let fixed = false;
 
   // One statement for both. As two, Svelte runs the one that sets `open` first,
@@ -138,7 +138,7 @@
       showToast('error', "You switched accounts, so your public report wasn't sent.");
       return;
     }
-    fixed = reportReached(now);
+    fixed = reportReached(now) || now.published === 'unconfirmed';
     error = reportProblem(now) + (mute ? " This person hasn't been muted yet." : '');
     if (gone) showToast('error', error);
   }
