@@ -274,13 +274,17 @@ describe('earlierRequests', () => {
   });
   const reply = (kind: string) => ({ role: 'cheffy', kind, content: 'x' });
 
-  it('skips replies and Find a dinner; a retry skips only the message being retried', () => {
+  it('skips replies, Find a dinner and Find a recipe; a retry skips only the message being retried', () => {
     const thread = [
       user('one'),
       reply('text'),
       user('find', true),
       reply('keepers'),
+      user('typed into Find a recipe', true),
+      reply('finder'),
       user('two'),
+      reply('text'),
+      reply('finder'),
       user('draft', true),
       reply('plan-draft')
     ];

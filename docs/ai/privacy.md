@@ -37,7 +37,9 @@ device ──HTTPS──▶ Cloudflare Worker (our route) ──HTTPS──▶ O
 
 There is no user identifier in that line, so it cannot be joined into a per-user trail.
 A second line with the same `id` and `outcome=invalid_output|empty_response` marks a call
-whose output failed parsing.
+whose output failed parsing. Meal plan, recipe import, Nourish score and Nourish scan log two
+lines with the same `id` when the JSON can't be read, and both carry `cut_off`, so count unique
+ids, not lines.
 
 **Never logged:** prompts and conversations; model output; recipe contents; pantry
 contents; grocery lists; dietary preferences; images or base64; user-supplied URLs; Nostr

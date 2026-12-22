@@ -19,6 +19,14 @@
   import KeeperResults from '../../components/keepers/KeeperResults.svelte';
   import { asksForKeepers, parseKeeperRequest, type KeeperRequest } from '$lib/keepers/request';
   import { keepersFlag } from '$lib/stores/keepers';
+  import type { RecipeEvent } from '$lib/keepers/find';
+  import { groceryStore } from '$lib/stores/groceryStore';
+  import { tasteTestFlag } from '$lib/tasteTest/state';
+  import { cheffyRecipeItems, type TypedRecipe } from '$lib/tasteTest/cheffyRecipe';
+  import { ADD_TO_GROCERIES, FIND, messagesLeft, USED } from '$lib/tasteTest/copy';
+  import AddToListModal from '../../components/grocery/AddToListModal.svelte';
+  import RecipeFinder from '../../components/tasteTest/RecipeFinder.svelte';
+  import SavedList from '../../components/tasteTest/SavedList.svelte';
   import CheffyProfileControl from '../../components/kitchenProfile/CheffyProfileControl.svelte';
   import CheffyRememberCard from '../../components/kitchenProfile/CheffyRememberCard.svelte';
   import CheffyMemoryNotice from '../../components/kitchenProfile/CheffyMemoryNotice.svelte';
@@ -68,6 +76,7 @@
   import FloppyDiskIcon from 'phosphor-svelte/lib/FloppyDisk';
   import LightningIcon from 'phosphor-svelte/lib/Lightning';
   import CheckIcon from 'phosphor-svelte/lib/Check';
+  import ShoppingCartIcon from 'phosphor-svelte/lib/ShoppingCart';
   import ArrowsClockwiseIcon from 'phosphor-svelte/lib/ArrowsClockwise';
   import WarningIcon from 'phosphor-svelte/lib/Warning';
   import HeartIcon from 'phosphor-svelte/lib/Heart';
@@ -120,7 +129,7 @@
 
   // ── Conversation state ───────────────────────────────────────
   type ChatRole = 'user' | 'cheffy';
-  type ChatKind = 'text' | 'recipe' | 'pending' | 'error' | 'plan-draft' | 'keepers';
+  type ChatKind = 'text' | 'recipe' | 'pending' | 'error' | 'plan-draft' | 'keepers' | 'finder';
   interface ChatMessage {
     id: string;
     role: ChatRole;
@@ -152,6 +161,10 @@
     localOnly?: boolean;
     /** Find a dinner, or a typed question about past favorites (kind 'keepers'). Also `localOnly`. */
     keeperRequest?: KeeperRequest;
+    /** Taste Test's Find a recipe (kind 'finder'): what the cook wrote, newest first. Also `localOnly`. */
+    findFor?: string[];
+    /** Everything the cook had written by then: an allergy counts wherever it was. */
+    alsoSaid?: string[];
   }
 
   let thread: ChatMessage[] = [];
@@ -214,6 +227,11 @@
     trialAccount = '';
     memoryChange = null;
     conversationEpoch++;
+    groceriesOpen = false;
+    groceries = null;
+    savedListId = '';
+    offering = false;
+    findInput = '';
     // Back as the account that typed it: put the unsent message back.
     const held = takeHeldCheffyMessage(normalizedPk, 'page');
     if (held) input = held;
@@ -436,7 +454,9 @@
       if (data?.code === 'CHEFFY_EXPERIENCE_USED') {
         trialRemaining = 0;
         thread = thread.filter((m) => m.id !== pending.id);
-        announce = 'Your free messages are used. Join Cook+ to keep cooking with Cheffy.';
+        announce = $tasteTestFlag
+          ? USED.text
+          : 'Your free messages are used. Join Cook+ to keep cooking with Cheffy.';
         return;
       }
       if (data?.code === 'TRIAL_REQUEST_COMPLETED') {
@@ -541,7 +561,7 @@
 
     const apiHistory = buildHistory();
     const earlier = earlierRequests(thread);
-    const display = mode === 'hungry' ? 'Surprise me 🎲' : text;
+    const display = mode === 'hungry' ? SURPRISE : text;
     thread = [...thread, { id: nextId(), role: 'user', content: display, kind: 'text' }];
     lastTurn = {
       kind: 'text',
@@ -609,6 +629,91 @@
     await send(userMsg.content, 'chat', { skipKeepers: true });
   }
 
+  // ── Taste Test: a recipe, then a grocery list (docs/taste-test.md) ──
+  const SURPRISE = 'Surprise me 🎲';
+  let findInput = '';
+  let groceriesOpen = false;
+  let groceries: { event?: RecipeEvent; typed?: TypedRecipe } | null = null;
+  /** The list a recipe was added to last. */
+  let savedListId = '';
+  let offering = false;
+  // Under the latest answer only, so there's one button at a time.
+  $: lastReplyId =
+    [...thread]
+      .reverse()
+      .find((m) => m.role === 'cheffy' && (m.kind === 'text' || m.kind === 'recipe'))?.id ?? '';
+  // Only for an account we know isn't a member: "couldn't check" gets no offer.
+  $: notAMember = membershipMap[normalizedPk]?.state === 'inactive';
+
+  async function showFinder(findFor: string[], typed?: string) {
+    const answer: ChatMessage = {
+      id: nextId(),
+      role: 'cheffy',
+      content: '',
+      kind: 'finder',
+      findFor,
+      alsoSaid: thread
+        .filter((m) => m.role === 'user' && m.content !== SURPRISE)
+        .map((m) => m.content),
+      localOnly: true,
+      expression: 'happy'
+    };
+    thread = [
+      ...thread,
+      ...(typed
+        ? [
+            {
+              id: nextId(),
+              role: 'user' as const,
+              content: typed,
+              kind: 'text' as const,
+              localOnly: true
+            }
+          ]
+        : []),
+      answer
+    ];
+    announce = FIND.looking;
+    await scrollAfterTurn();
+  }
+
+  /** Under a reply: looks for what the cook had written by then. */
+  function findRecipeAfter(replyId: string) {
+    if (loading) return;
+    const before = thread.slice(
+      0,
+      thread.findIndex((m) => m.id === replyId)
+    );
+    const wrote = before
+      .filter((m) => m.role === 'user' && m.kind === 'text' && !m.localOnly)
+      .map((m) => m.content.trim())
+      .filter((text) => text && text !== SURPRISE);
+    void showFinder(wrote.reverse());
+  }
+
+  /** No free messages left: the cook types what they want here, and no AI is used. */
+  function findTyped() {
+    const text = findInput.trim();
+    if (!text) return;
+    findInput = '';
+    void showFinder([text], text);
+  }
+
+  function addToGroceries(recipe: { event?: RecipeEvent; typed?: TypedRecipe }) {
+    groceries = recipe;
+    groceriesOpen = true;
+  }
+
+  async function onGroceriesAdded(listId: string) {
+    savedListId = listId;
+    // Now, not after the usual pause: the cook is waiting to hear that it's saved.
+    void groceryStore.settle(listId);
+    await tick();
+    const heading = document.getElementById('saved-list-title');
+    heading?.focus({ preventScroll: true });
+    heading?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+  }
+
   async function chatInsteadOfPlanDraft(draftId: string) {
     const i = thread.findIndex((m) => m.id === draftId && m.kind === 'plan-draft');
     const userMsg = i > 0 && thread[i - 1].localOnly ? thread[i - 1] : null;
@@ -653,6 +758,8 @@
     lastTurn = null;
     memoryChange = null;
     conversationEpoch++;
+    savedListId = '';
+    offering = false;
     announce = 'Conversation cleared.';
   }
 
@@ -1163,7 +1270,8 @@
   {:else}
     <!-- Signed-in conversation; account sample is text-only. -->
     {#if !hasMembership}<p class="text-caption" role="status">
-        {trialRemaining} of {CHEFFY_TRIAL_LIMIT} free messages left. Cook+ keeps the conversation going.
+        {#if $tasteTestFlag}{messagesLeft(trialRemaining ?? 0)}{:else}{trialRemaining} of {CHEFFY_TRIAL_LIMIT}
+          free messages left. Cook+ keeps the conversation going.{/if}
       </p>{/if}
 
     {#if thread.length > 0}
@@ -1233,6 +1341,17 @@
                       disabled={loading}
                       on:settled={(e) => (announce = e.detail)}
                       on:chat={() => chatInsteadOfKeepers(m.id)}
+                      on:groceries={(e) => addToGroceries({ event: e.detail })}
+                    />
+                  </div>
+                {:else if m.kind === 'finder' && m.findFor}
+                  <div class="cheffy-text">
+                    <RecipeFinder
+                      messages={m.findFor}
+                      alsoSaid={m.alsoSaid}
+                      disabled={loading}
+                      on:settled={(e) => (announce = e.detail)}
+                      on:groceries={(e) => addToGroceries({ event: e.detail })}
                     />
                   </div>
                 {:else if m.kind === 'recipe'}
@@ -1243,7 +1362,17 @@
                       <!-- eslint-disable-next-line svelte/no-at-html-tags -->
                       {@html parseMarkdown(m.content)}
                     </div>
-                    <footer class="recipe-card-actions">
+                    <footer class="recipe-card-actions" class:wraps={$tasteTestFlag}>
+                      {#if $tasteTestFlag}
+                        <Button
+                          variant="outline"
+                          class="flex-1 py-2 text-sm"
+                          on:click={() => addToGroceries({ typed: cheffyRecipeItems(m.content) })}
+                        >
+                          <ShoppingCartIcon size={16} weight="fill" />
+                          {ADD_TO_GROCERIES}
+                        </Button>
+                      {/if}
                       <Button
                         variant="primary"
                         class="flex-1 py-2 text-sm"
@@ -1285,11 +1414,33 @@
                     {@html parseMarkdown(m.content)}
                   </div>
                 {/if}
+                {#if $tasteTestFlag && m.id === lastReplyId}
+                  <div class="mt-2">
+                    <Button
+                      variant="outline"
+                      class="text-sm"
+                      disabled={loading}
+                      on:click={() => findRecipeAfter(m.id)}
+                    >
+                      <ForkKnifeIcon size={16} weight="fill" />
+                      {FIND.button}
+                    </Button>
+                  </div>
+                {/if}
               </div>
             </div>
           {/if}
         {/each}
       </div>
+    {/if}
+
+    {#if $tasteTestFlag && savedListId}
+      <SavedList
+        listId={savedListId}
+        mayOffer={notAMember}
+        bind:offering
+        on:offerClosed={() => document.getElementById('saved-list-title')?.focus()}
+      />
     {/if}
 
     <!-- Composer -->
@@ -1523,6 +1674,33 @@
           {/if}
         </div>
       </div>
+    {:else if $tasteTestFlag}
+      <p data-testid="messages-used">{USED.text}</p>
+      <form class="flex flex-col gap-2" on:submit|preventDefault={findTyped}>
+        <label for="find-recipe-input" class="font-medium">{USED.ask}</label>
+        <input
+          id="find-recipe-input"
+          type="text"
+          class="input text-base w-full"
+          maxlength={CHEFFY_TRIAL_PROMPT_CHARS}
+          bind:value={findInput}
+        />
+        <div class="flex justify-end">
+          <Button type="submit" disabled={!findInput.trim()}>
+            <ForkKnifeIcon size={18} weight="fill" />
+            {FIND.button}
+          </Button>
+        </div>
+      </form>
+      {#if !offering}
+        <div
+          class="rounded-xl border border-input px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-sm"
+          data-testid="cook-plus-small"
+        >
+          <span class="text-caption">Cook+ includes Cheffy, Sous Chef, and Nourish.</span>
+          <a href="/membership" class="underline font-medium">See Cook+</a>
+        </div>
+      {/if}
     {:else}
       <div class="rounded-xl border border-input p-6 flex flex-col gap-3" role="status">
         <h2>Keep cooking with Cheffy</h2>
@@ -1535,6 +1713,16 @@
     {/if}
   {/if}
 </div>
+
+{#if $tasteTestFlag && groceries}
+  <AddToListModal
+    bind:open={groceriesOpen}
+    recipeEvent={groceries.event ?? null}
+    typedRecipe={groceries.typed ?? null}
+    closeWhenAdded
+    on:added={(e) => onGroceriesAdded(e.detail.listId)}
+  />
+{/if}
 
 <!-- Zap Cheffy Modal -->
 <Modal bind:open={zapModalOpen}>
@@ -1995,6 +2183,9 @@
     padding: 12px 16px;
     border-top: 1px solid var(--color-input-border);
     background-color: color-mix(in srgb, var(--color-primary) 4%, transparent);
+  }
+  .recipe-card-actions.wraps {
+    flex-wrap: wrap;
   }
   @media (max-width: 480px) {
     .recipe-card-actions {

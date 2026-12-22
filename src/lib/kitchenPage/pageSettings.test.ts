@@ -5,7 +5,9 @@ import { PAGE_SETTINGS_KIND, type PageSettings } from './kitchenPage';
 import {
   PAGE_RELAYS,
   loadPageSettings,
+  onlyTurnsOff,
   savePageSettings,
+  turnPageOff,
   type CurrentSettings,
   type Unsigned
 } from './pageSettings';
@@ -252,5 +254,75 @@ describe('saving', () => {
     expect(await save(base)).toEqual({ state: 'stopped' });
     expect(sign).not.toHaveBeenCalled();
     expect(allSent()).toEqual([]);
+  });
+});
+
+describe('turning a page off', () => {
+  const turnOff = (base: CurrentSettings, signed: NostrEvent | null = null) =>
+    turnPageOff({ pubkey: cook.pubkey, own: [], base, signed, sign, stillHere: () => here });
+  const chosen = () => ({ featured: [cook.recipeAddress('a')] });
+
+  it('keeps the choices, and fields it doesn’t know', async () => {
+    everywhere([cook.settings({ ...chosen(), later: 'kept' })]);
+    const result = await turnOff(await ready());
+    expect(result).toMatchObject({ state: 'saved', current: { settings: { on: false } } });
+    const loaded = await ready();
+    expect(loaded.settings).toEqual({ on: false, collections: [], ...chosen() });
+    expect(JSON.parse(loaded.record!.content).later).toBe('kept');
+  });
+
+  it('keeps what another device saved since, and still turns it off', async () => {
+    everywhere([cook.settings()]);
+    const base = await ready();
+    for (const url of PAGE_RELAYS)
+      relays.get(url)!.events.push(cook.settings({ page: 'on', ...chosen() }, NOW + 5));
+    expect((await turnOff(base)).state).toBe('saved');
+    expect((await ready()).settings).toEqual({ on: false, collections: [], ...chosen() });
+  });
+
+  it('keeps them when the first try isn’t confirmed, too', async () => {
+    everywhere([cook.settings()]);
+    const base = await ready();
+    for (const url of PAGE_RELAYS)
+      relays.get(url)!.events.push(cook.settings({ page: 'on', ...chosen() }, NOW + 5));
+    for (const url of PAGE_RELAYS.slice(1)) relays.get(url)!.onEvent = 'refuse';
+    const first = await turnOff(base);
+    if (first.state !== 'refused') throw new Error(first.state);
+    expect(first.base.settings).toMatchObject(chosen());
+    for (const url of PAGE_RELAYS) relays.get(url)!.onEvent = 'accept';
+    expect((await turnOff(first.base, first.signed)).state).toBe('saved');
+    expect((await ready()).settings).toEqual({ on: false, collections: [], ...chosen() });
+    // The same record both times.
+    expect(sign).toHaveBeenCalledTimes(1);
+  });
+
+  it('signs nothing when another device already turned it off', async () => {
+    everywhere([cook.settings()]);
+    const base = await ready();
+    for (const url of PAGE_RELAYS)
+      relays.get(url)!.events.push(cook.settings({ page: 'off' }, NOW + 5));
+    expect((await turnOff(base)).state).toBe('saved');
+    expect(sign).not.toHaveBeenCalled();
+  });
+
+  it('comes after a save that turned it on and wasn’t confirmed', async () => {
+    everywhere([]);
+    const base = await ready();
+    for (const url of PAGE_RELAYS.slice(1)) relays.get(url)!.onEvent = 'refuse';
+    const first = await save(base);
+    if (first.state !== 'refused') throw new Error(first.state);
+    for (const url of PAGE_RELAYS) relays.get(url)!.onEvent = 'accept';
+    expect((await turnOff(base, first.signed)).state).toBe('saved');
+    expect((await ready()).settings.on).toBe(false);
+  });
+
+  it('is the only change that doesn’t need a membership', () => {
+    const saved = picks();
+    expect(onlyTurnsOff({ ...saved, on: false }, saved)).toBe(true);
+    expect(onlyTurnsOff(saved, { ...saved, on: false })).toBe(false);
+    expect(onlyTurnsOff({ ...saved, on: false, featured: [] }, saved)).toBe(false);
+    expect(onlyTurnsOff({ ...saved, on: false, collections: [] }, saved)).toBe(false);
+    const swapped = { ...saved, on: false, featured: [...saved.featured].reverse() };
+    expect(onlyTurnsOff(swapped, saved)).toBe(false);
   });
 });

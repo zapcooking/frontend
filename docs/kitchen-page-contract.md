@@ -60,8 +60,35 @@ new kind number, and the `d` tag keeps it apart from those.
 
 ## Switching pages on
 
-Both are read on the server. With either missing, the website behaves as if pages didn't exist.
+All are read on the server. Without the first, the website behaves as if pages didn't exist.
 
 - `KITCHEN_PAGES_ENABLED`: exactly `true`. It's in `wrangler.jsonc`.
 - `KITCHEN_PAGES_ACCOUNTS`: the allowed accounts, as npubs or hex, separated by commas. It's a
   secret on the Cloudflare project, because this repository is public.
+- `KITCHEN_PAGES_ALL_MEMBERS`: exactly `true` opens pages to every Cook+ member and ignores the
+  list. Anything else keeps them to the list, for a pilot. It's in `wrangler.jsonc`. **Leave it off
+  until Pantry keeps a name working after a membership ends,** or those pages' addresses stop too.
+
+### Before switching pages on
+
+Even for a pilot:
+
+- Pantry must keep a name's end date in step with renewals (member-relay #20, with the step in its
+  deploy notes that repairs names). Without it, a renewed cook can be asked for a new name.
+- `mayEditKitchenPage` must let in current founders whose end date has passed, once Pantry says who
+  they are (`founder` is `current`, from #1195), and nobody whose founder seat was cancelled.
+
+Before `KITCHEN_PAGES_ALL_MEMBERS`, also:
+
+- A name must keep working after a membership ends.
+- `/choices`, `/recipes` and `/editor` need a limit per visitor: any account key can then make them
+  ask Pantry and relays.
+
+## Memberships
+
+- **Seeing a page never needs one.** A page stays up when its cook's membership ends.
+- **Making or changing a page on the website needs an active membership,** for accounts on the list
+  too. The server checks it when My page opens and again before each save. If it can't be checked,
+  the website says to try again, never that the cook isn't a member.
+- **Turning a page off never needs one,** and works when the membership can't be checked.
+- This covers the website only. The record is the cook's own, so another app can still change it.

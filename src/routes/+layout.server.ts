@@ -35,6 +35,9 @@ export const load: LayoutServerLoad = async () => {
     // Dinner changes (Meal Planner → a planned dinner → Change this dinner).
     // Off unless PUBLIC_DINNER_CHANGES_ENABLED is 'true'.
     dinnerChangesEnabled: env.PUBLIC_DINNER_CHANGES_ENABLED || 'false',
+    // Taste Test (docs/taste-test.md): a recipe, then a grocery list, from Cheffy.
+    // Off unless PUBLIC_TASTE_TEST_ENABLED is 'true'.
+    tasteTestEnabled: env.PUBLIC_TASTE_TEST_ENABLED || 'false',
     // Cooks' public pages (/kitchen/<name>). Off unless KITCHEN_PAGES_ENABLED is 'true'.
     kitchenPagesEnabled: kitchenPagesOn(privateEnv)
   };

@@ -352,6 +352,9 @@ const KEYWORDS: Record<Exclude<PantryCategory, 'other'>, string[]> = {
   ]
 };
 
+/** Every food and phrase the categories know. */
+export const PANTRY_KEYWORDS: readonly string[] = Object.values(KEYWORDS).flat();
+
 const CATEGORY_ORDER: Exclude<PantryCategory, 'other'>[] = [
   'frozen',
   'canned-jarred',
