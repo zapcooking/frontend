@@ -335,7 +335,9 @@ describe('membership gate', () => {
     fetchMock.mockResolvedValue(openaiOk('Half a', 'length'));
     await call(validBody());
     await call(validBody({ mode: 'recipe' }));
-    const lines = log.mock.calls.map((c) => String(c[0])).filter((l) => l.startsWith('[ai] '));
+    const lines = log.mock.calls
+      .map((c: unknown[]) => String(c[0]))
+      .filter((l: string) => l.startsWith('[ai] '));
     log.mockRestore();
     expect(lines.length).toBe(2);
     expect(lines[0]).toMatch(/ tokens_max=600 .*cut_off=length$/);
