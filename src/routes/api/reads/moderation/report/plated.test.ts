@@ -68,9 +68,9 @@ describe('Plated report → admin → removal', () => {
 
     // The admin page's GET shows it in the review queue with its event id.
     const queue = await (await adminGet(ev(new Request('http://localhost/x')))).json();
-    const log = queue.logs.find((l: { eventId: string }) => l.eventId === BAD_ID);
-    expect(log).toMatchObject({ kind: 'report', pubkey: COOK, reason: 'nsfw' });
-    expect(log.details).toContain(`Plated photo on recipe ${ADDRESS}`);
+    const item = queue.queue.open.find((i: { eventId: string }) => i.eventId === BAD_ID);
+    expect(item).toMatchObject({ pubkey: COOK, reasons: { nsfw: 1 } });
+    expect(item.notes[0].text).toContain(`Plated photo on recipe ${ADDRESS}`);
 
     // Reports alone hide nothing for other visitors.
     const before = await (await publicGet({ platform: undefined } as never)).json();

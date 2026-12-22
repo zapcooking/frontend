@@ -6,9 +6,25 @@ vi.mock('$app/environment', () => ({ browser: false }));
 const limit = vi.hoisted(() => ({ refused: null as unknown }));
 vi.mock('$lib/rateCounter.server', () => ({ countRequest: vi.fn(async () => limit.refused) }));
 
+const messages = vi.hoisted(() => ({ sent: [] as { to: string; text: string }[], fail: false }));
+vi.mock('$lib/rawPublish', () => ({
+  publishEventRaw: vi.fn(async (event: { tags: string[][]; pubkey: string; content: string }) => {
+    if (messages.fail) throw new Error('no relay took it');
+    const to = event.tags[0][1];
+    messages.sent.push({ to, text: event.content });
+    return 1;
+  })
+}));
+// The words themselves, not encrypted, so a test can read them.
+vi.mock('nostr-tools', async (original: () => Promise<object>) => ({
+  ...(await original()),
+  nip04: { encrypt: (_key: unknown, _to: string, text: string) => text }
+}));
+
 import { POST } from './+server';
-import { listReadsReviewLogs } from '$lib/reads/moderation.server';
-import { READS_REPORT_REASONS } from '$lib/reads/reportReason';
+import { ADMIN_PUBKEYS } from '$lib/adminAuth';
+import { readReportQueue } from '$lib/reads/reportQueue.server';
+import { READS_REPORT_REASONS, URGENT_REASONS } from '$lib/reads/reportReason';
 import { submitReadsReport } from '$lib/reads/moderationClient';
 
 const ID = '1'.repeat(64);
@@ -17,6 +33,7 @@ const AUTHOR = 'a'.repeat(64);
 function storage() {
   const rows = new Map<string, string>();
   const expiry = new Map<string, number | undefined>();
+  const labels = new Map<string, unknown>();
   let failing = '';
   return {
     rows,
@@ -25,10 +42,16 @@ function storage() {
     async get(key: string) {
       return rows.get(key) ?? null;
     },
-    async put(key: string, value: string, options?: { expirationTtl?: number }) {
+    async put(
+      key: string,
+      value: string,
+      options?: { expirationTtl?: number; metadata?: unknown }
+    ) {
       if (failing && key.startsWith(failing)) throw new Error('KV is down');
       rows.set(key, value);
       expiry.set(key, options?.expirationTtl);
+      if (JSON.stringify(options?.metadata ?? '').length > 1024) throw new Error('too long');
+      labels.set(key, options?.metadata);
     },
     async delete(key: string) {
       rows.delete(key);
@@ -38,7 +61,7 @@ function storage() {
       const from = Number(cursor || 0);
       const more = from + size < all.length;
       return {
-        keys: all.slice(from, from + size).map((name) => ({ name })),
+        keys: all.slice(from, from + size).map((name) => ({ name, metadata: labels.get(name) })),
         list_complete: !more,
         cursor: more ? String(from + size) : undefined
       };
@@ -46,15 +69,17 @@ function storage() {
   };
 }
 let kv: ReturnType<typeof storage>;
+const rowsOf = (store: typeof kv) =>
+  [...store.rows].filter(([key]) => /^reads_mod:(log|illegal):/.test(key));
 
-function send(body: Record<string, unknown>, env: unknown = { GATED_CONTENT: kv }) {
+function send(body: Record<string, unknown>, env: Record<string, unknown> = { GATED_CONTENT: kv }) {
   const request = new Request('http://localhost/x', {
     method: 'POST',
     body: JSON.stringify({ eventId: ID, pubkey: AUTHOR, ...body })
   });
   return POST({
     request,
-    platform: { env },
+    platform: { env: { NOTIFICATION_PRIVATE_KEY: '7'.repeat(64), ...env } },
     getClientAddress: () => '203.0.113.9'
   } as never) as Promise<Response>;
 }
@@ -63,6 +88,8 @@ let logged: ReturnType<typeof vi.spyOn>;
 beforeEach(() => {
   kv = storage();
   limit.refused = null;
+  messages.sent = [];
+  messages.fail = false;
   logged = vi.spyOn(console, 'info').mockImplementation(() => {});
   vi.spyOn(console, 'error').mockImplementation(() => {});
 });
@@ -75,20 +102,24 @@ afterEach(() => {
 describe('the answer', () => {
   it('is ok once the report is in the queue', async () => {
     const res = await send({ reason: 'spam', details: 'bot' });
-    expect(await res.json()).toEqual({ ok: true, duplicate: false });
-    expect(await listReadsReviewLogs(kv)).toMatchObject([{ eventId: ID, reason: 'spam' }]);
+    expect(await res.json()).toEqual({ ok: true });
+    expect((await readReportQueue(kv)).open).toMatchObject([
+      { eventId: ID, pubkey: AUTHOR, reasons: { spam: 1 }, notes: [{ text: 'bot' }] }
+    ]);
   });
 
   it("is a failure when it couldn't be stored, for every reason, and a retry is stored", async () => {
-    for (const reason of ['spam', 'illegal']) {
-      kv.failOn(reason === 'illegal' ? 'reads_mod:illegal:' : 'reads_mod:log:');
+    for (const reason of ['spam', ...URGENT_REASONS]) {
+      kv.failOn(reason !== 'spam' ? 'reads_mod:illegal:' : 'reads_mod:log:');
       const res = await send({ reason });
       expect(res.status).toBe(503);
       expect((await res.json()).ok).toBe(false);
       kv.failOn('');
-      expect(await (await send({ reason })).json()).toEqual({ ok: true, duplicate: false });
+      expect(await (await send({ reason })).json()).toEqual({ ok: true });
     }
-    expect(await listReadsReviewLogs(kv)).toHaveLength(2);
+    expect(rowsOf(kv)).toHaveLength(3);
+    // Only for what was stored.
+    expect(messages.sent).toHaveLength(2 * ADMIN_PUBKEYS.length);
   });
 
   it('is a failure on a live site with no storage', async () => {
@@ -125,75 +156,108 @@ describe('what the app makes of it', () => {
   });
 });
 
-describe('illegal content', () => {
-  it('keeps the post, its author, the reason and the note, and nothing else', async () => {
-    await send({
-      reason: 'illegal',
-      details: 'please look',
-      content: 'the words of the post',
-      naddr: 'naddr1qqqqqqqqqqqqqqqq'
+for (const reason of URGENT_REASONS)
+  describe(reason, () => {
+    it('keeps the post, its author, the reason and the note, and nothing else', async () => {
+      await send({
+        reason,
+        details: 'please look',
+        content: 'the words of the post',
+        naddr: 'naddr1qqqqqqqqqqqqqqqq'
+      });
+      const [[key, row]] = rowsOf(kv);
+      const log = JSON.parse(row);
+      expect(log).toEqual({
+        kind: 'report',
+        eventId: ID,
+        pubkey: AUTHOR,
+        naddr: '',
+        reason,
+        details: 'please look',
+        createdAt: log.createdAt,
+        ipHash: ''
+      });
+      expect((await kv.list({ prefix: key })).keys[0].metadata).toEqual({
+        kind: 'report',
+        eventId: ID,
+        pubkey: AUTHOR,
+        naddr: '',
+        reason,
+        note: true
+      });
+      expect([...kv.rows.keys()].filter((k) => k.startsWith('reads_mod:'))).toHaveLength(1);
+      expect(JSON.stringify(logged.mock.calls)).not.toMatch(new RegExp(`${ID}|${AUTHOR}`));
     });
-    const [log] = await listReadsReviewLogs(kv);
-    expect(log).toEqual({
-      kind: 'report',
-      eventId: ID,
-      pubkey: AUTHOR,
-      naddr: '',
-      reason: 'illegal',
-      details: 'please look',
-      createdAt: log.createdAt,
-      ipHash: ''
+
+    it('messages both admins each time, with the reason and the review page and no more', async () => {
+      for (let i = 0; i < 2; i++) await send({ reason, details: 'my note' });
+      expect(messages.sent.map((m: { to: string }) => m.to).sort()).toEqual(
+        [...ADMIN_PUBKEYS, ...ADMIN_PUBKEYS].sort()
+      );
+      for (const { text } of messages.sent) {
+        expect(text).toContain(reason === 'illegal' ? 'Illegal content' : 'Child safety');
+        expect(text.match(/https?:\/\/\S+/g)).toEqual([
+          'https://zap.cooking/admin/reads-moderation'
+        ]);
+        expect(text).not.toMatch(/[0-9a-f]{64}|n(ote|event|pub|addr)1|my note/);
+      }
     });
-    expect([...kv.rows.keys()].filter((k) => k.startsWith('reads_mod:'))).toHaveLength(1);
-    expect(JSON.stringify(logged.mock.calls)).not.toMatch(new RegExp(`${ID}|${AUTHOR}`));
+
+    it("is still stored and answered when the message can't go out", async () => {
+      messages.fail = true;
+      expect(await (await send({ reason })).json()).toEqual({ ok: true });
+      expect((await readReportQueue(kv)).open).toHaveLength(1);
+    });
+
+    it('lets the answer go before the messages when the host can finish them later', async () => {
+      const later: Promise<unknown>[] = [];
+      const res = await POST({
+        request: new Request('http://localhost/x', {
+          method: 'POST',
+          body: JSON.stringify({ eventId: ID, pubkey: AUTHOR, reason })
+        }),
+        platform: { env: { GATED_CONTENT: kv }, ctx: { waitUntil: (p: never) => later.push(p) } },
+        getClientAddress: () => '203.0.113.9'
+      } as never);
+      expect(res.status).toBe(200);
+      expect(later).toHaveLength(1);
+    });
+
+    it("can be about a person, but an article's address alone is refused", async () => {
+      expect((await send({ reason, eventId: '' })).status).toBe(200);
+      expect((await readReportQueue(kv)).open).toMatchObject([{ eventId: '', pubkey: AUTHOR }]);
+      expect((await send({ reason, eventId: '', naddr: 'naddr1qqqqqqqqqqqq' })).status).toBe(400);
+    });
   });
 
-  it('has no expiry, and every other report is kept for 90 days', async () => {
-    for (const reason of READS_REPORT_REASONS) await send({ reason });
-    const kept = [...kv.expiry].filter(([key]) => /^reads_mod:(log|illegal):/.test(key));
-    expect(kept).toHaveLength(READS_REPORT_REASONS.length);
-    for (const [key, seconds] of kept) {
-      const { reason } = JSON.parse(kv.rows.get(key)!);
-      expect(seconds, reason).toBe(reason === 'illegal' ? undefined : 90 * 24 * 60 * 60);
-    }
-  });
-
-  it('is never dropped as a repeat, of another reason or of itself', async () => {
-    for (const reason of ['other', 'spam', 'illegal', 'illegal']) await send({ reason });
-    const reasons = (await listReadsReviewLogs(kv)).map((log) => log.reason);
-    expect(reasons.filter((r) => r === 'illegal')).toHaveLength(2);
-    expect((await (await send({ reason: 'spam' })).json()).duplicate).toBe(true);
-  });
-
-  it('comes first, however many others there are, and the rest are the newest', async () => {
-    await send({ reason: 'illegal' });
-    for (let i = 0; i < 1200; i++) {
-      const createdAt = new Date(Date.UTC(2030, 0, 1) + i * 1000).toISOString();
-      kv.rows.set(`reads_mod:log:${createdAt}:x`, JSON.stringify({ kind: 'keyword', createdAt }));
-    }
-    const logs = await listReadsReviewLogs(kv, 2);
-    expect(logs.map((l) => l.reason ?? l.createdAt)).toEqual([
-      'illegal',
-      '2030-01-01T00:19:59.000Z',
-      '2030-01-01T00:19:58.000Z'
-    ]);
-  });
-
-  it("doesn't depend on looking for repeats", async () => {
-    kv.get = async () => {
-      throw new Error('KV is down');
-    };
-    expect((await send({ reason: 'illegal' })).status).toBe(200);
-  });
-
-  it('needs a post', async () => {
-    expect((await send({ reason: 'illegal', eventId: '' })).status).toBe(400);
-  });
+it('takes every reason the apps send, and no others', async () => {
+  for (const reason of ['child_safety', 'illegal', 'nsfw', 'harassment', 'spam', 'other']) {
+    expect((await send({ reason })).status, reason).toBe(200);
+  }
+  expect((await send({ reason: 'anything' })).status).toBe(400);
 });
 
-it("a queue that can't be read isn't shown as an empty one", async () => {
-  kv.list = async () => {
-    throw new Error('KV is down');
-  };
-  await expect(listReadsReviewLogs(kv)).rejects.toThrow();
+it('nobody is messaged about the other reasons', async () => {
+  for (const reason of READS_REPORT_REASONS) {
+    if (!(URGENT_REASONS as readonly string[]).includes(reason)) await send({ reason });
+  }
+  expect(messages.sent).toEqual([]);
+});
+
+it('urgent reports have no expiry, and every other one is kept for 90 days', async () => {
+  for (const reason of READS_REPORT_REASONS) await send({ reason });
+  const kept = rowsOf(kv);
+  expect(kept).toHaveLength(READS_REPORT_REASONS.length);
+  for (const [key, row] of kept) {
+    const { reason } = JSON.parse(row);
+    expect(kv.expiry.get(key), reason).toBe(
+      ['child_safety', 'illegal'].includes(reason) ? undefined : 90 * 24 * 60 * 60
+    );
+  }
+});
+
+it('keeps an article with a very long address', async () => {
+  const naddr = `naddr1${'q'.repeat(2000)}`;
+  expect((await send({ reason: 'spam', eventId: '', naddr })).status).toBe(200);
+  expect((await readReportQueue(kv)).open).toMatchObject([{ naddr, count: 1 }]);
 });

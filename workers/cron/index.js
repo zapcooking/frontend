@@ -3,6 +3,7 @@
  *
  *   "0 9 * * *"  daily membership-expiry check (pre-existing behavior)
  *                plus the account-deletion digest to the admin account
+ *                and the admins' message about reports still open
  *   "* * * * *"  scheduled-posts sweep/broadcast (spec §6)
  *                plus the Go live sweep (ends abandoned and over-long
  *                live sessions; see src/lib/live/sweep.server.ts)
@@ -57,6 +58,21 @@ async function deletionDigest(env) {
   } catch (error) {
     console.error('[Deletion Digest] failed:', error?.message ?? error);
   }
+}
+
+/**
+ * Tells the admins how many reports are still open. The reports are in the Pages
+ * project's KV, so it does the work, as with the live sweep below.
+ */
+async function reportDigest(env) {
+  if (!env.CRON_SECRET) throw new Error('CRON_SECRET not configured');
+  const response = await fetch('https://zap.cooking/api/cron/report-digest', {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${env.CRON_SECRET.trim()}` },
+    signal: AbortSignal.timeout(60_000)
+  });
+  if (!response.ok) throw new Error(`endpoint answered ${response.status}`);
+  console.log('[ReportDigest]', JSON.stringify(await response.json()));
 }
 
 /**
@@ -158,7 +174,14 @@ export async function dispatchScheduled(event, env, impl) {
     }
     return;
   }
-  await Promise.allSettled([impl.membership(env), impl.deletionDigest(env)]);
+  const [, , reports] = await Promise.allSettled([
+    impl.membership(env),
+    impl.deletionDigest(env),
+    impl.reportDigest(env)
+  ]);
+  if (reports.status === 'rejected') {
+    console.error('[ReportDigest] failed:', reports.reason?.message ?? reports.reason);
+  }
 }
 
 export default {
@@ -168,7 +191,8 @@ export default {
       liveSweep: runLiveSweepTick,
       rateCounts: cleanRateCounts,
       membership: checkExpiringMemberships,
-      deletionDigest
+      deletionDigest,
+      reportDigest
     });
   }
 };
