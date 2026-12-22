@@ -6378,6 +6378,7 @@
             on:click={handleSend}
             disabled={isSending ||
               sendPending ||
+              !!sendSuccess ||
               !!offerToConfirm ||
               !sendInput.trim() ||
               (isLightningAddress && sendAmount <= 0) ||

@@ -1,13 +1,20 @@
 // @vitest-environment jsdom
 /**
  * A payment that may still go through is never offered again: another try could
- * pay twice. One that failed can be retried. These are the real screens, with a
+ * pay twice. One that failed can be retried, and one that went through can't be
+ * paid again while the screen is still closing. These are the real screens, with a
  * made-up wallet; nothing here opens a connection.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { bech32 } from 'bech32';
 import { tick, type SvelteComponent } from 'svelte';
-import { PENDING_MESSAGE, failed, pending, type PaymentResult } from '$lib/wallet/paymentOutcome';
+import {
+  PENDING_MESSAGE,
+  completed,
+  failed,
+  pending,
+  type PaymentResult
+} from '$lib/wallet/paymentOutcome';
 
 const m = vi.hoisted(() => ({ sendPayment: vi.fn(), requestInvoice: vi.fn(), msats: 21_000 }));
 
@@ -241,4 +248,29 @@ describe("the wallet's Send screen while a payment is pending", () => {
     expect(text()).not.toContain(PENDING_MESSAGE);
     expect(document.querySelector('textarea')?.disabled).toBe(false);
   });
+});
+
+describe("the wallet's Send screen after a payment went through", () => {
+  for (const name of [
+    "the wallet's Send screen, a Lightning address",
+    "the wallet's Send screen, an offer"
+  ] as const)
+    it(`${name}: a second tap pays nothing, and the next payment starts fresh`, async () => {
+      const screen = screens[name];
+      m.sendPayment.mockResolvedValue(completed('made-up'));
+      await screen.start();
+      await press(screen.pay);
+      expect(text()).toContain('Payment sent successfully!');
+      await press(screen.pay);
+      expect(m.sendPayment).toHaveBeenCalledTimes(1);
+      expect(button(screen.pay)?.disabled).toBe(true);
+
+      // The screen closes by itself; opened again, it takes another payment.
+      await vi.waitFor(() => expect(button(screen.pay)).toBeUndefined(), 3000);
+      await press('Send');
+      expect(text()).not.toContain('Payment sent successfully!');
+      await type('textarea', OFFER);
+      await press('Pay Offer');
+      expect(m.sendPayment).toHaveBeenCalledTimes(2);
+    });
 });
