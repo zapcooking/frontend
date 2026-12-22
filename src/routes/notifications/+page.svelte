@@ -30,6 +30,7 @@
   import type { NDKEvent } from '@nostr-dev-kit/ndk';
   import { notificationsNavTick } from '$lib/notificationsNav';
   import { muteListStore } from '$lib/muteListStore';
+  import { hiddenPosts } from '$lib/deletedPosts';
   import { resolveProfileByPubkey, getDisplayName } from '$lib/profileResolver';
   import { resolveNote, resolveRecipe } from '$lib/utils/nostrRefs';
   import { eventPath, eventIdPath } from '$lib/utils/eventUrl';
@@ -668,7 +669,7 @@
   }
 
   function getContext(eventId: string | undefined): ContextPreview | undefined {
-    if (!eventId) return undefined;
+    if (!eventId || $hiddenPosts.has(eventId)) return undefined;
     const ctx = contextById[eventId];
     if (ctx === undefined || ctx === null) return ctx as ContextPreview | undefined;
     return ctx;

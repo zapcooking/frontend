@@ -1,5 +1,6 @@
 import { defineConfig } from 'vitest/config';
 import path from 'path';
+import { svelte } from '@sveltejs/vite-plugin-svelte';
 
 /**
  * Vitest configuration.
@@ -19,9 +20,12 @@ import path from 'path';
  * files can import via the same path the app code uses.
  */
 export default defineConfig({
+	// Lets a test open a real component (in jsdom).
+	plugins: [svelte({ hot: false })],
 	resolve: {
 		alias: {
 			$lib: path.resolve('./src/lib'),
+			'$app/environment': path.resolve('./src/test/appEnvironmentMock.ts'),
 			$app: path.resolve('./.svelte-kit/dev/runtime/app'),
 			// SvelteKit's $env virtual modules aren't provided here (no
 			// SvelteKit Vite plugin), so point server modules under test at

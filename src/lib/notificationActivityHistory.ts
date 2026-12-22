@@ -16,6 +16,7 @@ import type NDK from '@nostr-dev-kit/ndk';
 import type { NDKEvent, NDKFilter, NDKRelay } from '@nostr-dev-kit/ndk';
 import { userPublickey } from '$lib/nostr';
 import { muteListStore, mutedPubkeys } from '$lib/muteListStore';
+import { hiddenPosts } from '$lib/deletedPosts';
 import { readsModerationVersion } from '$lib/reads/moderationClient';
 import { platedRecipeLookups } from '$lib/plated/notification';
 import { judgeReplies, nspamHiddenAuthors } from '$lib/nspam/spamFilter';
@@ -93,15 +94,30 @@ export const chartNotifications = derived(
     muteListStore,
     readsModerationVersion,
     platedRecipeLookups,
-    nspamHiddenAuthors
+    nspamHiddenAuthors,
+    hiddenPosts
   ],
   // readsModerationVersion is a dependency only: a moderation change re-runs this, as it does
   // the list. The empty slot below is its unused value.
-  ([$notifications, $history, $pubkey, $muted, $muteState, , $lookups, $spamHidden]) => {
-    const shown = visibleFrom($notifications, $muted, $muteState.muteList, $lookups, $spamHidden);
+  ([$notifications, $history, $pubkey, $muted, $muteState, , $lookups, $spamHidden, $hidden]) => {
+    const shown = visibleFrom(
+      $notifications,
+      $muted,
+      $muteState.muteList,
+      $lookups,
+      $spamHidden,
+      $hidden
+    );
     if (!$history || $history.pubkey !== $pubkey) return shown;
     const seen = new Set(shown.map((n) => n.id));
-    const week = visibleFrom($history.items, $muted, $muteState.muteList, $lookups, $spamHidden);
+    const week = visibleFrom(
+      $history.items,
+      $muted,
+      $muteState.muteList,
+      $lookups,
+      $spamHidden,
+      $hidden
+    );
     return shown.concat(week.filter((n) => !seen.has(n.id)));
   }
 );
