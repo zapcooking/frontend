@@ -225,7 +225,7 @@
 <!-- No Modal close button: the composer draws its own at the end of its
      head row, in the content column beside the drafts folder. Escape still
      closes through Modal; a click on the background does not. -->
-<Modal bind:open cleanup={handleClose} dismissOnBackdrop={false} suspended={modalSuspended} locked={posting} noHeader wide fullScreenMobile>
+<Modal bind:open cleanup={handleClose} dismissOnBackdrop={false} suspended={modalSuspended} locked={posting} noHeader wide fullScreenMobile reachBottom>
   <h2 id="title" class="sr-only">Composer</h2>
   {#if mountError}
     <div class="mount-error-box" role="alert">

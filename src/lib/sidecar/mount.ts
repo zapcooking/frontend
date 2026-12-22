@@ -818,9 +818,6 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
       padding: 12px 0 var(--mono-pad-b, 2rem);
       background: var(--color-bg-secondary, #1f2937);
     }
-    :scope.mono-in-modal .compose-sheet[data-tab="notes"] .mono-foot.is-docked {
-      border-top: 1px solid var(--border);
-    }
     /* On /compose the page scrolls inside #app-scroll: keep the notes footer
        pinned along the bottom edge of the card too, clearing the mobile
        BottomNav below lg. */
@@ -834,11 +831,46 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
     @media (min-width: 1024px) {
       :scope:not(.mono-in-modal) .compose-sheet[data-tab="notes"] .mono-foot { bottom: 0; }
     }
-    :scope:not(.mono-in-modal) .compose-sheet[data-tab="notes"] .mono-foot.is-docked {
-      border-top: 1px solid var(--border);
-      border-radius: 0;
-      box-shadow: 0 -10px 26px rgba(0, 0, 0, 0.25);
+    /* While its own place is below the fold, the footer is the card's bottom
+       edge, as Sidecar's dock: edge to edge, with the card's top corners, and
+       frosted, so the note reads as passing under it. It takes the same height
+       as in place (what the padding loses, the margin gains): a footer that
+       changed the length of what scrolls would flicker at the end of it. */
+    :scope .compose-sheet[data-tab="notes"] .mono-foot.is-docked {
+      --dock-x: var(--mono-sheet-pad-x, 24px);
+      --dock-pad-b: var(--mono-sheet-pad-b, 24px);
+      --dock-b: max(14px, env(safe-area-inset-bottom, 0px));
+      --dock-bg: var(--velvet-1);
+      margin-inline: calc(-1 * var(--dock-x));
+      margin-top: calc(var(--dock-pad-b) - var(--dock-b) - 1px);
+      padding: 12px var(--dock-x) var(--dock-b);
+      border: 1px solid var(--border-strong, var(--border)); border-width: 1px 0 0;
+      border-radius: var(--mono-card-r, 18px) var(--mono-card-r, 18px) 0 0;
+      background: transparent;
+      box-shadow: 0 -12px 32px rgba(0, 0, 0, 0.3);
+      -webkit-backdrop-filter: blur(14px) saturate(1.3);
+      backdrop-filter: blur(14px) saturate(1.3);
     }
+    :scope.mono-in-modal .compose-sheet[data-tab="notes"] .mono-foot.is-docked {
+      --dock-x: var(--mono-pad-x, 2rem);
+      --dock-pad-b: var(--mono-pad-b, 2rem);
+      --dock-bg: var(--color-bg-secondary, #1f2937);
+    }
+    .mono-foot.is-docked::before {
+      content: ''; position: absolute; inset: 0; z-index: -1; pointer-events: none;
+      border-radius: inherit; background: var(--dock-bg); opacity: 0.72;
+    }
+    /* Solid where nothing would be blurred behind it. */
+    @supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
+      .mono-foot.is-docked::before { opacity: 1; }
+    }
+    @media (prefers-reduced-transparency: reduce) {
+      :scope .compose-sheet[data-tab="notes"] .mono-foot.is-docked { -webkit-backdrop-filter: none; backdrop-filter: none; }
+      .mono-foot.is-docked::before { opacity: 1; }
+    }
+    /* Pictures at the start, Post at the end, no wider than it needs to be. */
+    .mono-foot.is-docked .mono-cancel { margin-inline-start: auto; }
+    .mono-foot.is-docked .mono-post { flex: 0 1 184px; min-width: 110px; }
     .mono-foot-sentinel { height: 0; pointer-events: none; }
     /* The offer to attach a pasted media URL sticks to the top of the scroll
        container while the editor wrap is on screen, and leaves with it. The
@@ -943,7 +975,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
     .mono-foot .error:empty { display: none; }
     .mono-action-row { display: flex; align-items: center; gap: 8px; }
     .mono-dock-strip { display: none; }
-    .mono-foot.has-dock-strip .mono-dock-strip:not(:empty) {
+    .mono-foot.is-docked .mono-dock-strip:not(:empty) {
       display: flex; align-items: center; gap: 6px;
       flex: 0 1 auto; min-width: 0; overflow-x: auto; scrollbar-width: none;
     }
@@ -4602,11 +4634,11 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
     paintDockStrip();
   }
 
-  /** Compact 44px strip inside the sticky footer when the full strip is below view. */
+  /** Compact 44px strip inside the footer while it is docked. */
   function paintDockStrip() {
     syncDockState();
     dockStripEl.replaceChildren();
-    const stripShowing = footEl.classList.contains('has-dock-strip');
+    const stripShowing = footEl.classList.contains('is-docked');
     for (const m of media) {
       if (!m || (!m.quote && !m.url && !SidecarCore.isStagedSlot(m))) continue;
       const tile = document.createElement('span');
@@ -9303,7 +9335,6 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
   const scrollRoot: HTMLElement | null = opts.inModal
     ? dialogEl
     : (root.closest('#app-scroll') as HTMLElement | null);
-  let thumbsIntersecting = true;
   let caretTimer: ReturnType<typeof setTimeout> | null = null;
   let dockRaf: number | null = null;
 
@@ -9311,6 +9342,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
     if (dialogEl) {
       const cs = getComputedStyle(dialogEl);
       root.style.setProperty('--mono-pad-b', cs.paddingBottom);
+      root.style.setProperty('--mono-pad-x', cs.paddingLeft);
       root.style.setProperty('--mono-card-r', cs.borderTopLeftRadius);
     } else {
       const cs = getComputedStyle(sheetEl);
@@ -9321,26 +9353,22 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
   }
 
   function syncDockState() {
+    // As tall as it gets, the dialog runs to the window's bottom edge, and has no
+    // corners there. (Its layout height: a rect is off while it is still zooming in.)
+    dialogEl?.classList.toggle(
+      'reaches-bottom',
+      dialogEl.offsetHeight > 0 && dialogEl.offsetHeight >= window.innerHeight * 0.95 - 1
+    );
     const notesActive =
       currentTab === 'notes' && !showPreview && !page.querySelector('.compose-drafts-pane');
     if (!notesActive) {
-      footEl.classList.remove('is-docked', 'has-dock-strip');
+      footEl.classList.remove('is-docked');
       return;
     }
     const footRect = footEl.getBoundingClientRect();
     const sentinelRect = footSentinelEl.getBoundingClientRect();
     const docked = footRect.height > 0 && sentinelRect.top > footRect.bottom + 2;
     footEl.classList.toggle('is-docked', docked);
-
-    let showStrip = false;
-    if (media.length > 0 && footRect.height > 0) {
-      const thumbsRect = thumbsEl.getBoundingClientRect();
-      const rootBottom = scrollRoot ? scrollRoot.getBoundingClientRect().bottom : window.innerHeight;
-      const belowViewport = !thumbsIntersecting && thumbsRect.top >= rootBottom - 2;
-      const behindFooter = docked && thumbsRect.top >= footRect.top - 4;
-      showStrip = belowViewport || behindFooter;
-    }
-    footEl.classList.toggle('has-dock-strip', showStrip);
   }
 
   // Keep the line being typed above the sticky footer: browsers only scroll
@@ -9387,19 +9415,6 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
   window.addEventListener('resize', onResize);
   scrollTarget.addEventListener('scroll', onScroll, { passive: true });
   document.addEventListener('selectionchange', onSelectionChange);
-
-  const thumbsObserver =
-    typeof IntersectionObserver !== 'undefined'
-      ? new IntersectionObserver(
-          (entries) => {
-            const entry = entries[entries.length - 1];
-            if (entry) thumbsIntersecting = entry.isIntersecting;
-            syncDockState();
-          },
-          { root: scrollRoot, threshold: 0 }
-        )
-      : null;
-  thumbsObserver?.observe(thumbsEl);
 
   const sheetObserver =
     typeof ResizeObserver !== 'undefined'
@@ -9693,7 +9708,6 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
       unsubConverted();
       unsubMentions();
       unsubArticleDraftId();
-      thumbsObserver?.disconnect();
       sheetObserver?.disconnect();
       scrollTarget.removeEventListener('scroll', onScroll);
       document.removeEventListener('selectionchange', onSelectionChange);

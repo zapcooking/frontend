@@ -41,6 +41,9 @@
   // writes: one stray click must not take what they're writing off the screen.
   // The close button and Escape still close it.
   export let dismissOnBackdrop = true;
+  /** Wider than a phone, a dialog with more in it than fits runs to the window's
+   *  bottom edge instead of stopping short of it. */
+  export let reachBottom = false;
 
   // Portal target - render at document body level. Initialized
   // synchronously when document is available so the dialog can mount
@@ -194,6 +197,7 @@
         aria-modal="true"
         class={`absolute m-0 px-4 md:px-8 pt-6 pb-8 flex flex-col md:top-1/2 md:left-1/2 md:-translate-x-1/2 md:-translate-y-1/2 md:rounded-3xl md:w-[calc(100vw-4em)] md:min-h-0 md:max-h-[90dvh] ${fullScreenMobile ? 'fullscreen-dialog-mobile' : 'top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 rounded-3xl w-[calc(100%-2rem)] min-h-[50vh] max-h-[85dvh]'}`}
         class:modal-auto-height={autoHeight}
+        class:dialog-reach-bottom={reachBottom}
         class:max-w-xl={!wide && !maxWidth}
         class:max-w-2xl={wide && !maxWidth}
         class:compact-padding={compact}
@@ -282,6 +286,18 @@
      compiling, so its :global() rules never apply), this one is a real
      root-level style block and gets compiled/scoped normally. -->
 <style>
+  @media (min-width: 768px) {
+    /* Centered up to 90% of the window; from there its top stays at 5% and it
+       grows down to the bottom edge. */
+    :global(.dialog-reach-bottom) {
+      max-height: 95dvh;
+      translate: -50% max(-45dvh, -50%);
+    }
+    :global(.dialog-reach-bottom.reaches-bottom) {
+      border-bottom-left-radius: 0;
+      border-bottom-right-radius: 0;
+    }
+  }
   @media (max-width: 767.98px) {
     :global(.fullscreen-dialog-mobile) {
       top: 0;
