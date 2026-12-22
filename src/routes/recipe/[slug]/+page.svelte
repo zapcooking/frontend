@@ -9,6 +9,7 @@
   import { goto } from '$app/navigation';
   import { onMount } from 'svelte';
   import Recipe from '../../../components/Recipe/Recipe.svelte';
+  import HighlightsBar from '../../../components/HighlightsBar.svelte';
   import PanLoader from '../../../components/PanLoader.svelte';
   import RightRail from '../../../components/RightRail.svelte';
   import RailCard from '../../../components/RailCard.svelte';
@@ -259,9 +260,18 @@
     </a>
   </div>
 {:else if event}
+  {@const dTag = event.tags.find((t) => t[0] === 'd')?.[1] || ''}
   <div class="recipe-page-layout">
     <div class="recipe-main flex-1 min-w-0">
       <Recipe {event} />
+      {#if dTag}
+        <HighlightsBar
+          addressTag={`${event.kind || 30023}:${event.pubkey}:${dTag}`}
+          eventId={event.id}
+          authorPubkey={event.pubkey}
+          sourceUrl={browser ? window.location.href : undefined}
+        />
+      {/if}
     </div>
     {#if moreRecipes.length > 0 || moreArticles.length > 0}
       <RightRail>

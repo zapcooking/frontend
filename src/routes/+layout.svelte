@@ -26,6 +26,7 @@
     profilePreviewPubkey,
     closeProfilePreview
   } from '$lib/stores/profilePreview';
+  import CommandPaletteModal from '../components/CommandPaletteModal.svelte';
   import AccountNudgeController from '../components/AccountNudgeController.svelte';
   import VaultUnlockOutcomeDialog from '../components/VaultUnlockOutcomeDialog.svelte';
   import CookPlusPromoBar from '../components/CookPlusPromoBar.svelte';
@@ -867,6 +868,7 @@
           onClose={closeWallet}
         />
       {/if}
+      <CommandPaletteModal />
       {#if $loginOverlayOpen && $loginOverlayLoader.component}
         <svelte:component this={$loginOverlayLoader.component} />
       {:else if $loginOverlayOpen && $loginOverlayLoader.status === 'failed'}

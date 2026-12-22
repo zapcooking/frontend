@@ -99,6 +99,7 @@
   // Groups state (for Pantry tab)
   let selectedGroupId: string | null = null;
   let createGroupOpen = false;
+  let mediaOnly = false;
 
   $: showThread = selectedGroupId !== null;
   $: isLoggedIn = !!$userPublickey;
@@ -459,7 +460,22 @@
         {#if $userPublickey}
           <MemoriesCard />
         {/if}
-        <FoodstrFeedOptimized bind:this={feedComponent} filterMode={activeTab} />
+        <div class="flex items-center justify-end mb-2">
+          <button
+            type="button"
+            on:click={() => (mediaOnly = !mediaOnly)}
+            aria-pressed={mediaOnly}
+            class="text-xs font-medium px-3 py-1 rounded-full transition-colors cursor-pointer"
+            style="background-color: {mediaOnly
+              ? 'var(--color-primary)'
+              : 'var(--color-input-bg)'}; color: {mediaOnly
+              ? '#ffffff'
+              : 'var(--color-text-secondary)'}; border: 1px solid var(--color-input-border);"
+          >
+            {mediaOnly ? '📷 Media Only ✓' : '📷 Media Only'}
+          </button>
+        </div>
+        <FoodstrFeedOptimized bind:this={feedComponent} filterMode={activeTab} {mediaOnly} />
       {/if}
     </div>
     {#if activeTab === 'fresh'}
