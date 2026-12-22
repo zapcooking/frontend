@@ -88,6 +88,12 @@
 		openMenuId = null;
 	}
 
+	/** After a choice in the menu. */
+	function menuDone() {
+		skipNextOutsideClose = false;
+		openMenuId = null;
+	}
+
 	// ── Edit ──
 
 	function openEdit(e: MouseEvent, groupId: string, currentName: string) {
@@ -97,7 +103,7 @@
 		editError = '';
 		editSaving = false;
 		editModalOpen = true;
-		closeMenu();
+		menuDone();
 	}
 
 	function editCleanup() {
@@ -138,7 +144,7 @@
 		pictureError = '';
 		pictureUploading = false;
 		pictureModalOpen = true;
-		closeMenu();
+		menuDone();
 	}
 
 	function pictureCleanup() {
@@ -200,7 +206,7 @@
 		deleteError = '';
 		deleteDeleting = false;
 		deleteModalOpen = true;
-		closeMenu();
+		menuDone();
 	}
 
 	function deleteCleanup() {
@@ -232,7 +238,7 @@
 
 	async function handleSetVisibility(e: MouseEvent, groupId: string, newVisibility: 'public' | 'private') {
 		e.stopPropagation();
-		closeMenu();
+		menuDone();
 		if (togglingVisibility) return;
 		togglingVisibility = groupId;
 
@@ -250,7 +256,7 @@
 		e.stopPropagation();
 		inviteGroupId = groupId;
 		inviteModalOpen = true;
-		closeMenu();
+		menuDone();
 	}
 </script>
 
