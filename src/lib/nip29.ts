@@ -15,7 +15,12 @@ import { get } from 'svelte/store';
 import { ndk, userPublickey, getCurrentRelays } from '$lib/nostr';
 import { uploadToNostrBuild } from '$lib/mediaUpload';
 import { shouldAutoAuth, ownRelayLists, takeAuthPrompt } from '$lib/relayAuthScope';
-import { NDKEvent, NDKRelaySet, NDKPrivateKeySigner } from '@nostr-dev-kit/ndk';
+import {
+	NDKEvent,
+	NDKRelaySet,
+	NDKPrivateKeySigner,
+	NDKSubscriptionCacheUsage
+} from '@nostr-dev-kit/ndk';
 import type NDK from '@nostr-dev-kit/ndk';
 
 const PANTRY_RELAY = 'wss://pantry.zap.cooking';
@@ -869,9 +874,10 @@ export async function createInvite(groupId: string): Promise<string> {
 }
 
 /**
- * Create a new group by sending a kind 9007 event to the pantry relay.
+ * Create a new group by sending a kind 9007 event to the pantry relay, which
+ * makes every new group private.
  */
-export async function createGroup(name: string, about?: string, visibility?: 'public' | 'private'): Promise<string> {
+export async function createGroup(name: string, about?: string): Promise<string> {
 	const ndkInstance = get(ndk);
 	const senderPubkey = get(userPublickey);
 
@@ -909,11 +915,6 @@ export async function createGroup(name: string, about?: string, visibility?: 'pu
 		await metaEvent.sign();
 		await publishWithAuthRetry(metaEvent, relaySet, ndkInstance);
 		console.log('[NIP-29] Group metadata set for', groupId);
-	}
-
-	// Set visibility if not public (default)
-	if (visibility && visibility !== 'public') {
-		await editGroupMetadata(groupId, { visibility });
 	}
 
 	return groupId;
@@ -983,9 +984,8 @@ export async function joinGroup(groupId: string, inviteCode?: string): Promise<v
 /**
  * Edit group metadata via kind 9002 (edit-metadata).
  * Supports updating name, about, picture, and visibility fields.
- * For non-public visibility, this implementation currently omits the `public`/`unrestricted`
- * tags as a Pantry-specific compatibility workaround, since Pantry rejects
- * `private`/`restricted` tags on kind 9002.
+ * The relay changes the visibility only when the edit names it (`public` or
+ * `private`), so use setGroupVisibility, which reads back what it did.
  */
 export async function editGroupMetadata(
 	groupId: string,
@@ -1005,12 +1005,7 @@ export async function editGroupMetadata(
 	if (fields.name !== undefined) event.tags.push(['name', fields.name]);
 	if (fields.about !== undefined) event.tags.push(['about', fields.about]);
 	if (fields.picture !== undefined) event.tags.push(['picture', fields.picture]);
-	if (fields.visibility === 'public') {
-		event.tags.push(['public']);
-		event.tags.push(['unrestricted']);
-	} else if (fields.visibility === 'private') {
-		// Intentionally omit `public`/`unrestricted` tags to request members-only visibility.
-	}
+	if (fields.visibility) event.tags.push([fields.visibility]);
 
 	await event.sign();
 
@@ -1018,6 +1013,61 @@ export async function editGroupMetadata(
 	await publishWithAuthRetry(event, relaySet, ndkInstance);
 
 	console.log('[NIP-29] Group metadata updated for', groupId);
+}
+
+/**
+ * A group's own record (kind 39000), asked from the pantry relay and never from
+ * a cache. Null when no record came back.
+ */
+export async function readGroupMetadata(groupId: string): Promise<GroupMetadata | null> {
+	const ndkInstance = get(ndk);
+	await ensurePantryAuthed(ndkInstance);
+	const relaySet = getPantryRelaySet(ndkInstance);
+
+	return new Promise((resolve) => {
+		let newest: NDKEvent | null = null;
+		const finish = () => {
+			clearTimeout(timer);
+			sub.stop();
+			resolve(newest && parseGroupMetadata(newest));
+		};
+		const timer = setTimeout(finish, 4000);
+
+		const sub = ndkInstance.subscribe(
+			{ kinds: [39000 as number], '#d': [groupId] },
+			{ closeOnEose: true, groupable: false, cacheUsage: NDKSubscriptionCacheUsage.ONLY_RELAY },
+			relaySet
+		);
+		sub.on('event', (event: NDKEvent) => {
+			if (!event.tags.some((t) => t[0] === 'd' && t[1] === groupId)) return;
+			const newer = (event.created_at || 0) - (newest?.created_at || 0);
+			// Two records from the same second: believe the one that says public.
+			if (!newest || newer > 0 || (newer === 0 && !event.tags.some((t) => t[0] === 'private'))) {
+				newest = event;
+			}
+		});
+		sub.on('eose', finish);
+	});
+}
+
+/**
+ * Ask the relay to make a group public or private, then return the record it
+ * has now, or null when that couldn't be read. A publish that failed is read
+ * back too: the relay may have made the change and only its answer got lost.
+ */
+export async function setGroupVisibility(
+	groupId: string,
+	visibility: 'public' | 'private'
+): Promise<GroupMetadata | null> {
+	try {
+		await editGroupMetadata(groupId, { visibility });
+	} catch (e) {
+		console.error('[NIP-29] Visibility change failed:', e);
+	}
+	return readGroupMetadata(groupId).catch((e) => {
+		console.error('[NIP-29] Reading the group back failed:', e);
+		return null;
+	});
 }
 
 /**

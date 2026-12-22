@@ -10,6 +10,9 @@ import { browser } from '$app/environment';
 import type NDK from '@nostr-dev-kit/ndk';
 import type { GroupMetadata, GroupMessage } from '$lib/nip29';
 import {
+	createGroup,
+	readGroupMetadata,
+	setGroupVisibility,
 	fetchAllGroupData,
 	fetchExtendedMessages,
 	subscribeToGroupMessages,
@@ -324,6 +327,63 @@ export function setGroupMetadata(metadata: GroupMetadata) {
 
 		return new Map($groups);
 	});
+}
+
+/** What the admin is told when a change of visibility isn't what the relay has now. */
+export const VISIBILITY_PROBLEMS = {
+	stillPublic: "This group is still public. The change didn't go through. Please try again.",
+	stillPrivate: "This group is still private. The change didn't go through. Please try again.",
+	unknown: "We couldn't confirm this change. Treat this group as public until you see the lock."
+};
+
+/**
+ * Make a group public or private, and show what the relay has afterwards, never
+ * only what was asked for. Returns what to tell the admin, or null when it worked.
+ */
+export async function changeGroupVisibility(
+	groupId: string,
+	visibility: 'public' | 'private'
+): Promise<string | null> {
+	const record = await setGroupVisibility(groupId, visibility);
+	if (record) {
+		setGroupMetadata(record);
+		groupCache.saveMetadata({ ...record, updatedAt: Date.now() }).catch(() => {});
+		if (record.isPrivate === (visibility === 'private')) return null;
+		return record.isPrivate ? VISIBILITY_PROBLEMS.stillPrivate : VISIBILITY_PROBLEMS.stillPublic;
+	}
+	// Not knowing never shows as private.
+	const group = get(groups).get(groupId);
+	if (group) setGroupMetadata({ ...group, isPrivate: false, isRestricted: false });
+	return VISIBILITY_PROBLEMS.unknown;
+}
+
+/**
+ * Create a group and add it to the list with the setting the relay gave it.
+ * Choosing "public" sends nothing: the relay makes every new group private, and
+ * the list shows that. `problem` is what to tell the admin, or null.
+ */
+export async function startGroup(
+	name: string,
+	about: string,
+	visibility: 'public' | 'private'
+): Promise<{ groupId: string; problem: string | null }> {
+	const groupId = await createGroup(name, about || undefined);
+	const record =
+		visibility === 'private'
+			? await setGroupVisibility(groupId, 'private')
+			: await readGroupMetadata(groupId).catch(() => null);
+	setGroupMetadata({
+		id: groupId,
+		name,
+		picture: '',
+		about,
+		isPrivate: record?.isPrivate ?? false,
+		isClosed: record?.isClosed ?? false,
+		isRestricted: record?.isRestricted ?? false
+	});
+	const asked = visibility === 'public' || record?.isPrivate;
+	const problem = record ? VISIBILITY_PROBLEMS.stillPublic : VISIBILITY_PROBLEMS.unknown;
+	return { groupId, problem: asked ? null : problem };
 }
 
 /**
