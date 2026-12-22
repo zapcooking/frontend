@@ -440,3 +440,26 @@ describe('account nudge: the first saved recipe is a natural moment', () => {
     expect(nudge.recordNudgeMoment).not.toHaveBeenCalled();
   });
 });
+
+describe('a slower relay with a newer list', () => {
+  for (const delay of [1500, 3000]) {
+    it(`is waited for: ${delay} ms`, async () => {
+      const SLOW = PYRAMID;
+      net.ownWrite = [NOS, SLOW];
+      net.relays = {
+        [NOS]: listOn(1000, [aTag('old')]),
+        [PRIMAL]: 'empty',
+        [SLOW]: listOn(2000, [aTag('old'), aTag('newer')])
+      };
+      (
+        cookbookStore as { __setSavedListQueryForTests?: (q: unknown) => void }
+      ).__setSavedListQueryForTests?.(async (url: string, filter: { kinds?: number[] }) => {
+        if (url === SLOW) await new Promise((r) => setTimeout(r, delay));
+        return fakeQuery(url, filter);
+      });
+      expect(await settle(cookbookStore.addRecipeToList(DTAG, recipe('new')))).toBe(true);
+      expect(net.publishedTo[0]).toContain(SLOW);
+      expect(recipesIn(published[0])).toEqual(['old', 'newer', 'new'].map(aTag));
+    });
+  }
+});

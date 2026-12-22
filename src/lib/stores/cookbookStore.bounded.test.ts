@@ -18,8 +18,7 @@ import { bytesToHex } from '@noble/hashes/utils.js';
  * module for reads, and NDKRelay connectivity for publishes.
  *
  * Bounds (savedListSafety / savedList): 5 s per read phase (relay-list cache,
- * discovery, list read) — or the quorum plus a 1 s grace once a list is
- * found — 8 s OK wait (or the first 2 OKs), 30 s extension, 60 s bunker.
+ * discovery, list read), 8 s OK wait (or the first 2 OKs), 30 s extension, 60 s bunker.
  */
 
 const NOS = 'wss://nos.lol';
@@ -268,7 +267,7 @@ describe('every held case ends in success or a visible refusal, within its bound
     expect(endedWithin(await timed(edit()), 60_100)).toEqual({ ok: false, message: SIGNER_TIMEOUT_MESSAGE });
   });
 
-  // ── Early completion (#888): one dead relay doesn't cost the full timeouts ──
+  // ── One dead relay: reads wait for it, a publish doesn't (#888) ──
 
   it('publish: one relay never acknowledges, two do: saved at once (not after 8 s)', async () => {
     net.deadPublish = [NOS];
@@ -282,14 +281,14 @@ describe('every held case ends in success or a visible refusal, within its bound
     expect(r!.ms).toBeGreaterThanOrEqual(7_900);
   });
 
-  it('read: one relay silent, the list found on the others: done after the 1 s grace', async () => {
+  it('read: one relay silent, the list found on the others: still waited for, then saved', async () => {
     net.read = { [NOS]: 'held' };
     const r = await timed(edit());
-    expect(endedWithin(r, 1_100)).toMatchObject({ ok: true, changed: true });
-    expect(r!.ms).toBeGreaterThanOrEqual(1_000);
+    expect(endedWithin(r, 5_100)).toMatchObject({ ok: true, changed: true });
+    expect(r!.ms).toBeGreaterThanOrEqual(5_000);
   });
 
-  it('read: no list anywhere yet: every relay is still waited for (absence keeps the full read)', async () => {
+  it('read: no list anywhere yet: every relay is waited for', async () => {
     net.lists = {};
     net.read = { [NOS]: 'held' };
     const r = await timed(edit());
@@ -297,13 +296,13 @@ describe('every held case ends in success or a visible refusal, within its bound
     expect(r!.ms).toBeGreaterThanOrEqual(5_000);
   });
 
-  it('one dead relay (silent to reads, never acknowledges): saved in about the 1 s grace', async () => {
+  it('one dead relay (silent to reads, never acknowledges): saved after the 5 s read', async () => {
     net.read = { [NOS]: 'noconnect' };
     net.deadPublish = [NOS];
-    expect(endedWithin(await timed(edit()), 1_100)).toMatchObject({ ok: true, changed: true });
+    expect(endedWithin(await timed(edit()), 5_100)).toMatchObject({ ok: true, changed: true });
   });
 
-  it('the display read (no `early`) still waits the full 5 s for a silent relay, list found or not', async () => {
+  it('the display read waits the full 5 s for a silent relay, list found or not', async () => {
     net.read = { [NOS]: 'held' };
     const query = createRelayQuery(async () => relayModule as never);
     const r = await timed(readListFromRelays(PUBKEY, D, query));

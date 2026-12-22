@@ -659,3 +659,25 @@ describe('every a tag is written back byte-for-byte', () => {
     expect(values.slice(-SKIPPED.length)).toEqual(SKIPPED);
   });
 });
+
+describe('a slower relay with a newer list', () => {
+  for (const delay of [1500, 3000]) {
+    it(`is waited for: ${delay} ms`, async () => {
+      const SLOW = NET;
+      net.relays = {
+        [NOS]: { [D]: listEvent(1000, [R('old')]) },
+        [PRIMAL]: {},
+        [SLOW]: { [D]: listEvent(2000, [R('old'), R('newer')]) }
+      };
+      (
+        cookbookStore as { __setSavedListQueryForTests?: (q: unknown) => void }
+      ).__setSavedListQueryForTests?.(async (url: string, filter: { kinds?: number[] }) => {
+        if (url === SLOW) await new Promise((r) => setTimeout(r, delay));
+        return fakeQuery(url, filter);
+      });
+      expect(await settle(cookbookStore.addRecipeToList(D, recipe('new')))).toBe(true);
+      expect(net.publishedTo[0]).toContain(SLOW);
+      expect(recipesIn(published[0])).toEqual(['old', 'newer', 'new'].map(R));
+    });
+  }
+});

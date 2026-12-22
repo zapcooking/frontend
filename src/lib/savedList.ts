@@ -10,7 +10,6 @@ import {
   MIN_EMPTY_ANSWERS,
   SAVED_LIST_READ_TIMEOUT_MS,
   newestList,
-  readQuorumMet,
   type ListEvent,
   type ListRelayAnswer
 } from '$lib/savedListSafety';
@@ -138,9 +137,6 @@ export async function discoverOwnWriteRelays(
     : { status: 'unknown' };
 }
 
-/** After the read quorum is met with a list found, how long slower relays still get. */
-export const READ_GRACE_MS = 1000;
-
 /**
  * One of the member's own lists. A plain replaceable kind (10000, 10003)
  * has no `dTag`.
@@ -164,18 +160,13 @@ export function isOwnListEvent(
 
 /**
  * Read one of the member's lists from every relay lists are written to, all
- * in parallel, each bounded by SAVED_LIST_READ_TIMEOUT_MS. Returns the exact
+ * in parallel, each bounded by SAVED_LIST_READ_TIMEOUT_MS. All of them are
+ * waited for: a slower relay can have a newer list. Returns the exact
  * relay set it read, which the edit then publishes to — resolving the set
  * again at publish time could add a relay (late discovery, a background
  * cache refresh) whose copy was never read. `discovery: 'unknown'` when the
  * member's own write relays couldn't be established: nothing may be
  * published then.
- *
- * `early` (edits): once the read quorum (readQuorumMet) is met AND a list
- * has been found, slower relays get READ_GRACE_MS more, then count as
- * silent — one dead relay no longer costs the full timeout. While no list
- * has been found every relay is waited for, as before: "there is no list"
- * (which a first save builds on) keeps the full read.
  *
  * `list` is a recipe list's d tag (kind 30001, on the recipe-list relays) or
  * any other of the member's own lists, which live on their write relays and
@@ -184,8 +175,7 @@ export function isOwnListEvent(
 export async function readListFromRelays(
   pubkey: string,
   list: string | OwnListId,
-  query: QueryList = queryRelayNewest,
-  opts: { early?: boolean } = {}
+  query: QueryList = queryRelayNewest
 ): Promise<{
   answers: ListRelayAnswer[];
   ownWrite: string[];
@@ -207,33 +197,15 @@ export async function readListFromRelays(
     typeof list === 'string'
       ? (l as { pubkey?: string }).pubkey === pubkey
       : isOwnListEvent(l, pubkey, list);
-  const got: (ListRelayAnswer | undefined)[] = urls.map(() => undefined);
-  const silent = (url: string): ListRelayAnswer => ({ url, ok: false, list: null });
-  const answersNow = () => got.map((a, i) => a ?? silent(urls[i]));
-  await new Promise<void>((resolve) => {
-    let pending = urls.length;
-    let grace: ReturnType<typeof setTimeout> | undefined;
-    const done = () => {
-      clearTimeout(grace);
-      resolve();
-    };
-    if (pending === 0) return done();
-    urls.forEach((url, i) => {
-      query(url, filter, SAVED_LIST_READ_TIMEOUT_MS)
-        .catch(() => silent(url))
-        .then((a) => {
-          // A relay can only answer for this author and list; drop anything else.
-          if (a.list && !isTheirs(a.list)) a.list = null;
-          got[i] = a;
-          if (--pending === 0) return done();
-          const now = answersNow();
-          if (opts.early && !grace && now.some((x) => x.list) && readQuorumMet(now, own.write)) {
-            grace = setTimeout(done, READ_GRACE_MS);
-          }
-        });
-    });
-  });
-  return { answers: answersNow(), ownWrite: own.write, urls, discovery: 'known' };
+  const answers = await Promise.all(
+    urls.map(async (url): Promise<ListRelayAnswer> => {
+      const a = await query(url, filter, SAVED_LIST_READ_TIMEOUT_MS).catch(() => null);
+      if (!a) return { url, ok: false, list: null };
+      // A relay can only answer for this author and list; drop anything else.
+      return a.list && !isTheirs(a.list) ? { ...a, list: null } : a;
+    })
+  );
+  return { answers, ownWrite: own.write, urls, discovery: 'known' };
 }
 
 // ── Publishing ──────────────────────────────────────────────────
@@ -341,7 +313,7 @@ export async function signWithin(
 
 /**
  * Pubkeys whose key this browser generated this session (signup). Such an
- * account has no lists anywhere, so its first save needs no network read.
+ * account starts with no lists anywhere, so it can save without the quorum.
  * Memory only: a reload ends "this session".
  */
 const freshAccounts = new Set<string>();
