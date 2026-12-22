@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { sortedGroups, groupsLoading, groupsSyncing, setGroupMetadata, removeGroup } from '$lib/stores/groups';
+	import { sortedGroups, groupsLoading, groupsSyncing, setGroupMetadata, changeGroupVisibility, removeGroup } from '$lib/stores/groups';
 	import { userPublickey } from '$lib/nostr';
 	import { editGroupMetadata, deleteGroup, uploadGroupPicture } from '$lib/nip29';
 	import { clickOutside } from '$lib/clickOutside';
@@ -230,26 +230,15 @@
 
 	// ── Visibility ──
 
-	async function handleSetVisibility(e: MouseEvent, group: { id: string; name: string; picture: string; about: string; isPrivate: boolean; isClosed: boolean; isRestricted: boolean }, newVisibility: 'public' | 'private') {
+	async function handleSetVisibility(e: MouseEvent, groupId: string, newVisibility: 'public' | 'private') {
 		e.stopPropagation();
 		closeMenu();
 		if (togglingVisibility) return;
-		togglingVisibility = group.id;
+		togglingVisibility = groupId;
 
 		try {
-			await editGroupMetadata(group.id, { visibility: newVisibility });
-			setGroupMetadata({
-				id: group.id,
-				name: group.name,
-				picture: group.picture,
-				about: group.about,
-				isPrivate: newVisibility === 'private',
-				isClosed: false,
-				isRestricted: newVisibility === 'private'
-			});
-		} catch (err) {
-			console.error('Failed to set group visibility:', err);
-			showToast('error', 'Failed to update group visibility. Please try again.');
+			const problem = await changeGroupVisibility(groupId, newVisibility);
+			if (problem) showToast('error', problem, 10_000);
 		} finally {
 			togglingVisibility = null;
 		}
@@ -367,7 +356,12 @@
 									style="color: var(--color-text-primary);"
 								>
 									{group.name}
-									{#if group.isPrivate || group.isRestricted}
+									{#if togglingVisibility === group.id}
+										<!-- Until the relay answers, neither the lock nor the globe is sure. -->
+										<span class="text-xs font-normal" style="color: var(--color-caption);">
+											Updating...
+										</span>
+									{:else if group.isPrivate || group.isRestricted}
 										<span title="Private" style="color: #22c55e;">
 											<LockIcon size={12} />
 										</span>
@@ -422,7 +416,7 @@
 									class="w-full px-4 py-2 text-left text-sm flex items-center gap-2 cursor-pointer transition-colors menu-item-hover"
 									style="color: var(--color-text-primary);"
 									disabled={togglingVisibility === group.id}
-									on:click={(e) => handleSetVisibility(e, group, 'public')}
+									on:click={(e) => handleSetVisibility(e, group.id, 'public')}
 								>
 									<GlobeSimpleIcon size={16} />
 									<span>{togglingVisibility === group.id ? 'Updating...' : 'Make Public'}</span>
@@ -431,7 +425,7 @@
 									class="w-full px-4 py-2 text-left text-sm flex items-center gap-2 cursor-pointer transition-colors menu-item-hover"
 									style="color: var(--color-text-primary);"
 									disabled={togglingVisibility === group.id}
-									on:click={(e) => handleSetVisibility(e, group, 'private')}
+									on:click={(e) => handleSetVisibility(e, group.id, 'private')}
 								>
 									<LockIcon size={16} />
 									<span>{togglingVisibility === group.id ? 'Updating...' : 'Make Private'}</span>

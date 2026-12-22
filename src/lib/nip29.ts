@@ -15,7 +15,12 @@ import { get } from 'svelte/store';
 import { ndk, userPublickey, getCurrentRelays } from '$lib/nostr';
 import { uploadToNostrBuild } from '$lib/mediaUpload';
 import { shouldAutoAuth, ownRelayLists, takeAuthPrompt } from '$lib/relayAuthScope';
-import { NDKEvent, NDKRelaySet, NDKPrivateKeySigner } from '@nostr-dev-kit/ndk';
+import {
+	NDKEvent,
+	NDKRelaySet,
+	NDKPrivateKeySigner,
+	NDKSubscriptionCacheUsage
+} from '@nostr-dev-kit/ndk';
 import type NDK from '@nostr-dev-kit/ndk';
 
 const PANTRY_RELAY = 'wss://pantry.zap.cooking';
@@ -32,6 +37,8 @@ export interface GroupMetadata {
 	isPrivate: boolean;
 	isClosed: boolean;
 	isRestricted: boolean;
+	/** When the relay wrote this record, in seconds. */
+	recordedAt?: number;
 }
 
 export interface GroupMessage {
@@ -511,7 +518,8 @@ function parseGroupMetadata(event: NDKEvent): GroupMetadata | null {
 		about: aboutTag?.[1] || '',
 		isPrivate,
 		isClosed,
-		isRestricted
+		isRestricted,
+		recordedAt: event.created_at
 	};
 }
 
@@ -839,6 +847,26 @@ async function publishWithAuthRetry(
 // ═══════════════════════════════════════════════════════════════
 
 /**
+ * Two edits to one group are always this far apart, counted from the relay's
+ * answer to the first (ZC-SEC-068).
+ */
+const EDIT_GAP_MS = 1500;
+const groupEdits = new Map<string, Promise<unknown>>();
+
+/** Run one edit after the group's earlier edits, and at least EDIT_GAP_MS later. */
+function spacedEdit(groupId: string, edit: () => Promise<void>): Promise<void> {
+	const mine = (groupEdits.get(groupId) ?? Promise.resolve()).then(edit);
+	const after = mine
+		.catch(() => {})
+		.then(() => new Promise<void>((resolve) => setTimeout(resolve, EDIT_GAP_MS)))
+		.then(() => {
+			if (groupEdits.get(groupId) === after) groupEdits.delete(groupId);
+		});
+	groupEdits.set(groupId, after);
+	return mine;
+}
+
+/**
  * Create an invite code for a group (kind 9009).
  * Returns the generated invite code.
  */
@@ -869,9 +897,10 @@ export async function createInvite(groupId: string): Promise<string> {
 }
 
 /**
- * Create a new group by sending a kind 9007 event to the pantry relay.
+ * Create a new group by sending a kind 9007 event to the pantry relay, which
+ * makes every new group private.
  */
-export async function createGroup(name: string, about?: string, visibility?: 'public' | 'private'): Promise<string> {
+export async function createGroup(name: string, about?: string): Promise<string> {
 	const ndkInstance = get(ndk);
 	const senderPubkey = get(userPublickey);
 
@@ -893,7 +922,7 @@ export async function createGroup(name: string, about?: string, visibility?: 'pu
 	await event.sign();
 
 	const relaySet = getPantryRelaySet(ndkInstance);
-	await publishWithAuthRetry(event, relaySet, ndkInstance);
+	await spacedEdit(groupId, () => publishWithAuthRetry(event, relaySet, ndkInstance));
 
 	console.log('[NIP-29] Group created:', groupId);
 
@@ -907,13 +936,8 @@ export async function createGroup(name: string, about?: string, visibility?: 'pu
 		if (about) metaEvent.tags.push(['about', about]);
 
 		await metaEvent.sign();
-		await publishWithAuthRetry(metaEvent, relaySet, ndkInstance);
+		await spacedEdit(groupId, () => publishWithAuthRetry(metaEvent, relaySet, ndkInstance));
 		console.log('[NIP-29] Group metadata set for', groupId);
-	}
-
-	// Set visibility if not public (default)
-	if (visibility && visibility !== 'public') {
-		await editGroupMetadata(groupId, { visibility });
 	}
 
 	return groupId;
@@ -983,13 +1007,15 @@ export async function joinGroup(groupId: string, inviteCode?: string): Promise<v
 /**
  * Edit group metadata via kind 9002 (edit-metadata).
  * Supports updating name, about, picture, and visibility fields.
- * For non-public visibility, this implementation currently omits the `public`/`unrestricted`
- * tags as a Pantry-specific compatibility workaround, since Pantry rejects
- * `private`/`restricted` tags on kind 9002.
+ * The relay changes the visibility only when the edit names it (`public` or
+ * `private`). To change it, use changeGroupVisibility in the group store, which
+ * also reads back what the relay did.
  */
 export async function editGroupMetadata(
 	groupId: string,
-	fields: { name?: string; about?: string; picture?: string; visibility?: 'public' | 'private' }
+	fields: { name?: string; about?: string; picture?: string; visibility?: 'public' | 'private' },
+	/** Called just before the edit goes to the relay. Until then nothing was sent. */
+	onSending?: () => void
 ): Promise<void> {
 	const ndkInstance = get(ndk);
 	const senderPubkey = get(userPublickey);
@@ -1005,19 +1031,79 @@ export async function editGroupMetadata(
 	if (fields.name !== undefined) event.tags.push(['name', fields.name]);
 	if (fields.about !== undefined) event.tags.push(['about', fields.about]);
 	if (fields.picture !== undefined) event.tags.push(['picture', fields.picture]);
-	if (fields.visibility === 'public') {
-		event.tags.push(['public']);
-		event.tags.push(['unrestricted']);
-	} else if (fields.visibility === 'private') {
-		// Intentionally omit `public`/`unrestricted` tags to request members-only visibility.
-	}
+	if (fields.visibility) event.tags.push([fields.visibility]);
 
 	await event.sign();
 
 	const relaySet = getPantryRelaySet(ndkInstance);
-	await publishWithAuthRetry(event, relaySet, ndkInstance);
+	await spacedEdit(groupId, () => {
+		onSending?.();
+		return publishWithAuthRetry(event, relaySet, ndkInstance);
+	});
 
 	console.log('[NIP-29] Group metadata updated for', groupId);
+}
+
+/**
+ * A group's own record (kind 39000), asked from the pantry relay and never from
+ * a cache. Null when no record came back.
+ */
+export async function readGroupMetadata(groupId: string): Promise<GroupMetadata | null> {
+	const ndkInstance = get(ndk);
+	await ensurePantryAuthed(ndkInstance);
+	const relaySet = getPantryRelaySet(ndkInstance);
+
+	return new Promise((resolve) => {
+		let newest: NDKEvent | null = null;
+		const finish = () => {
+			clearTimeout(timer);
+			sub.stop();
+			resolve(newest && parseGroupMetadata(newest));
+		};
+		const timer = setTimeout(finish, 4000);
+
+		const sub = ndkInstance.subscribe(
+			{ kinds: [39000 as number], '#d': [groupId] },
+			{ closeOnEose: true, groupable: false, cacheUsage: NDKSubscriptionCacheUsage.ONLY_RELAY },
+			relaySet
+		);
+		sub.on('event', (event: NDKEvent) => {
+			if (!event.tags.some((t) => t[0] === 'd' && t[1] === groupId)) return;
+			const newer = (event.created_at || 0) - (newest?.created_at || 0);
+			// Two records from the same second: believe the one that says public.
+			if (!newest || newer > 0 || (newer === 0 && !event.tags.some((t) => t[0] === 'private'))) {
+				newest = event;
+			}
+		});
+		sub.on('eose', finish);
+	});
+}
+
+/**
+ * What the relay said to an edit. `unknown` is no answer, or one we can't read.
+ * `unsent` is an edit that never went out, as when signing was cancelled.
+ */
+export type EditAnswer = 'accepted' | 'refused' | 'unknown' | 'unsent';
+
+/** The words a relay starts a refusal with (NIP-01). */
+const REFUSAL = /^(auth-required|restricted|blocked|invalid|rate-limited|pow):/;
+
+/** Ask the relay to make a group public or private, and return its answer. */
+export async function setGroupVisibility(
+	groupId: string,
+	visibility: 'public' | 'private'
+): Promise<EditAnswer> {
+	let sending = false;
+	try {
+		await editGroupMetadata(groupId, { visibility }, () => (sending = true));
+		return 'accepted';
+	} catch (e) {
+		console.error('[NIP-29] Visibility change failed:', e);
+		if (!sending) return 'unsent';
+		const errors = (e as { errors?: unknown }).errors;
+		const reasons = errors instanceof Map ? [...errors.values()] : [];
+		return reasons.some((r) => REFUSAL.test(r?.message ?? '')) ? 'refused' : 'unknown';
+	}
 }
 
 /**
