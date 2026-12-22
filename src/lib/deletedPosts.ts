@@ -1,44 +1,54 @@
 /**
- * Posts deleted on this device, once a relay had confirmed it. Relays can keep
- * returning a deleted post, so every place that lists posts leaves these out,
- * after a reload too.
+ * Posts left out on this device: ones deleted here, once a relay had confirmed
+ * it, and ones reported to us as illegal, once that report was saved. Relays
+ * keep returning both, so every place that lists posts leaves out
+ * `hiddenPosts`, after a reload too.
  *
  * Not kept per account: a post is gone for whoever uses this browser next.
  */
-import { readonly, writable } from 'svelte/store';
+import { derived, readonly, writable, type Readable } from 'svelte/store';
 import { browser } from '$app/environment';
 
-const KEY = 'zc_deleted_posts';
 const MAX_KEPT = 2000;
 
-function saved(): string[] {
-  if (!browser) return [];
-  try {
-    const ids = JSON.parse(localStorage.getItem(KEY) ?? '[]');
-    return Array.isArray(ids) ? ids.filter((id) => typeof id === 'string') : [];
-  } catch {
-    return [];
-  }
-}
-
-const store = writable<ReadonlySet<string>>(new Set(saved()));
-export const deletedPosts = readonly(store);
-
-export function markPostDeleted(id: string): void {
-  // Another tab may have added some.
-  store.update((ids) => {
-    const next = [...new Set([...saved(), ...ids, id])];
+function keptIds(key: string): [Readable<ReadonlySet<string>>, (id: string) => void] {
+  function saved(): string[] {
+    if (!browser) return [];
     try {
-      localStorage.setItem(KEY, JSON.stringify(next.slice(-MAX_KEPT)));
+      const ids = JSON.parse(localStorage.getItem(key) ?? '[]');
+      return Array.isArray(ids) ? ids.filter((id) => typeof id === 'string') : [];
     } catch {
-      // Private mode or no space: hidden until the page is reloaded.
+      return [];
     }
-    return new Set(next);
-  });
+  }
+
+  const store = writable<ReadonlySet<string>>(new Set(saved()));
+
+  function add(id: string): void {
+    // Another tab may have added some.
+    store.update((ids) => {
+      const next = [...new Set([...saved(), ...ids, id])];
+      try {
+        localStorage.setItem(key, JSON.stringify(next.slice(-MAX_KEPT)));
+      } catch {
+        // Private mode or no space: hidden until the page is reloaded.
+      }
+      return new Set(next);
+    });
+  }
+
+  if (browser) {
+    window.addEventListener('storage', (e) => {
+      if (e.key === key) store.update((ids) => new Set([...saved(), ...ids]));
+    });
+  }
+  return [readonly(store), add];
 }
 
-if (browser) {
-  window.addEventListener('storage', (e) => {
-    if (e.key === KEY) store.update((ids) => new Set([...saved(), ...ids]));
-  });
-}
+export const [deletedPosts, markPostDeleted] = keptIds('zc_deleted_posts');
+export const [reportedPosts, markPostReported] = keptIds('zc_reported_posts');
+
+export const hiddenPosts: Readable<ReadonlySet<string>> = derived(
+  [deletedPosts, reportedPosts],
+  ([deleted, reported]) => new Set([...deleted, ...reported])
+);

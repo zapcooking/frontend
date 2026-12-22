@@ -1,9 +1,13 @@
 <script lang="ts">
   /**
-   * Report a post: the post and its author, one reason, an optional note. Used
-   * by every feed. It goes to the reporter's own relays and the app's; Fresh's
-   * feed relay isn't told. "Also mute" (off by default, every time the dialog
-   * opens) mutes the author with the app's usual mute.
+   * Report a post: one reason and an optional note. Used by every feed. It goes
+   * to our review page and, publicly, to the reporter's own relays and the
+   * app's; Fresh's feed relay isn't told. "Illegal content" goes to our review
+   * page alone ($lib/postReport), and then the post is hidden on this device.
+   *
+   * "Also mute" (off by default, every time the dialog opens) mutes the author
+   * with the app's usual mute. It isn't offered with a private report: muting
+   * publishes the reporter's mute list, right after they reported.
    *
    * Everything is done as the account that opened it, or not at all.
    */
@@ -12,27 +16,34 @@
   import { ndk, userPublickey } from '$lib/nostr';
   import { setPubkeyMuted } from '$lib/muteToggle';
   import {
+    isPrivateReport,
     sendReport,
     REPORT_TYPES,
     REPORT_ALSO_MUTE_DEFAULT,
+    type PublicReportType,
     type ReportType
   } from '$lib/freshFeed/social';
   import type { RelayEvent } from '$lib/freshFeed/relay';
+  import {
+    reportDone,
+    reportProblem,
+    reportReached,
+    sendPostReport,
+    type ReportProgress
+  } from '$lib/postReport';
   import { reportRelays } from '$lib/postRelays';
-  import type { NostrEvent } from '$lib/relayCollect';
+  import { markPostReported } from '$lib/deletedPosts';
+  import { submitReadsReport } from '$lib/reads/moderationClient';
   import { showToast } from '$lib/toast';
   import Modal from './Modal.svelte';
 
   export let open = false;
   export let post: RelayEvent | null = null;
+  /** What our review page is told besides the reason; the note alone by default. */
+  export let details: ((type: PublicReportType, note: string) => string) | undefined = undefined;
 
-  // `submitting` fires as the report is sent, before it settles, so a caller
-  // can also file it elsewhere (Plated sends it to the site moderation queue)
-  // without that path depending on the relay one.
-  const dispatch = createEventDispatcher<{
-    reported: RelayEvent;
-    submitting: { post: RelayEvent; type: ReportType; note: string };
-  }>();
+  /** Fires once per report, as soon as someone has it. */
+  const dispatch = createEventDispatcher<{ reported: RelayEvent }>();
 
   let type: ReportType = 'spam';
   let note = '';
@@ -41,8 +52,13 @@
   let error = '';
   let account = '';
   let gone = false;
-  /** A report no relay confirmed. Sent again as it is, unless it was changed. */
-  let unconfirmed: { about: string; event: NostrEvent } | null = null;
+  let startedFor = '';
+  /** What got through so far. A retry sends only the rest. */
+  let progress: ReportProgress | null = null;
+  /** Half of it is out, so what it says can't change any more. */
+  let fixed = false;
+
+  $: isPrivate = isPrivateReport(type);
 
   // Each report starts from the defaults.
   $: if (open) start();
@@ -50,58 +66,70 @@
 
   function start() {
     error = '';
+    fixed = false;
     alsoMute = REPORT_ALSO_MUTE_DEFAULT;
     account = get(userPublickey);
+    if (post?.id !== startedFor) {
+      startedFor = post?.id ?? '';
+      type = 'spam';
+      note = '';
+    }
   }
 
   async function submit() {
     if (!post || busy || !account) return;
     const target = post;
     const by = account;
-    const mute = alsoMute;
-    const about = JSON.stringify([by, target.id, type, note.trim()]);
+    const priv = isPrivate;
+    const mute = alsoMute && !priv;
+    const signer = $ndk.signer;
+    const before = progress;
     busy = true;
     error = '';
-    dispatch('submitting', { post: target, type, note });
-    const signer = $ndk.signer;
-    const relays = await reportRelays(by).catch(() => null);
-    if (!relays) {
-      busy = false;
-      error = "Your report wasn't sent. Please try again.";
-      return;
-    }
-    const result = await sendReport(
-      target,
-      type,
-      note,
+    const now = await sendPostReport(
+      { account: by, post: target, type, note },
       {
-        account: by,
-        signer,
-        currentAccount: () => get(userPublickey),
-        relays,
-        graceMs: 1500
+        save: submitReadsReport,
+        details,
+        publish: async (publicType, signed) =>
+          sendReport(
+            target,
+            publicType,
+            note,
+            {
+              account: by,
+              signer,
+              currentAccount: () => get(userPublickey),
+              relays: await reportRelays(by),
+              graceMs: 1500
+            },
+            signed
+          )
       },
-      unconfirmed?.about === about ? unconfirmed.event : undefined
+      before
     );
+    progress = now;
     busy = false;
-    if (result.status === 'sent') {
-      unconfirmed = null;
+    const first = !(before?.about === now.about && reportReached(before));
+
+    if (reportDone(now)) {
       note = '';
       open = false;
-      showToast('success', 'Report sent.');
-      dispatch('reported', target);
+      showToast('success', priv ? 'Report sent to Zap Cooking.' : 'Report sent.');
+      if (first) dispatch('reported', target);
+      // Last: this can take the post, and this dialog with it, off the page.
+      if (priv) markPostReported(target.id);
       if (mute) await muteAuthor(by, target.pubkey);
       return;
     }
-    if (result.status === 'stopped') {
+    if (reportReached(now) && first) dispatch('reported', target);
+    if (now.published === 'stopped') {
       open = false;
+      showToast('error', "You switched accounts, so your public report wasn't sent.");
       return;
     }
-    if (result.status === 'unconfirmed') unconfirmed = { about, event: result.signed };
-    error =
-      result.status === 'unconfirmed'
-        ? "We couldn't confirm that your report was sent. Please try again."
-        : "Your report wasn't sent. Please try again.";
+    fixed = reportReached(now);
+    error = reportProblem(now) + (mute ? " This person hasn't been muted yet." : '');
     if (gone) showToast('error', error);
   }
 
@@ -130,7 +158,7 @@
 <Modal bind:open compact locked={busy}>
   <h1 slot="title">Report post</h1>
   <form class="flex flex-col gap-4" on:submit|preventDefault={submit}>
-    <fieldset class="flex flex-col gap-2">
+    <fieldset class="flex flex-col gap-2" disabled={busy || fixed}>
       <legend class="text-sm mb-2" style="color: var(--color-caption)">What's wrong with it?</legend
       >
       {#each REPORT_TYPES as t}
@@ -143,18 +171,25 @@
     <textarea
       bind:value={note}
       rows="2"
+      disabled={busy || fixed}
       maxlength="500"
       placeholder="Add details (optional)"
       class="w-full px-3 py-2 rounded-lg text-sm"
       style="background-color: var(--color-input-bg); color: var(--color-text-primary); border: 1px solid var(--color-input-border);"
     ></textarea>
-    <label class="flex items-center gap-2 text-sm" style="color: var(--color-text-primary)">
-      <input type="checkbox" bind:checked={alsoMute} />
-      Also mute this person
-    </label>
-    <p class="text-xs" style="color: var(--color-caption)">
-      Reports are public. Anyone can see that you reported this post, and what you chose and wrote
-      here.
+    {#if !isPrivate}
+      <label class="flex items-center gap-2 text-sm" style="color: var(--color-text-primary)">
+        <input type="checkbox" bind:checked={alsoMute} />
+        Also mute this person
+      </label>
+    {/if}
+    <p class="text-xs" style="color: var(--color-caption)" aria-live="polite">
+      {#if isPrivate}
+        This report is private. It goes only to Zap Cooking, and this post will be hidden for you.
+      {:else}
+        This report goes to Zap Cooking, and it's also public. Anyone can see that you reported this
+        post, and what you chose and wrote here.
+      {/if}
     </p>
     {#if error}
       <p class="text-sm text-red-500" role="alert">{error}</p>
@@ -171,7 +206,7 @@
         disabled={busy}
         class="px-4 py-2 rounded-lg text-sm bg-action text-on-action disabled:opacity-50"
       >
-        {busy ? 'Sending…' : 'Report'}
+        {busy ? 'Sending…' : error ? 'Try again' : 'Report'}
       </button>
     </div>
   </form>

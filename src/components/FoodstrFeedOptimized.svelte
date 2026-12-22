@@ -40,7 +40,7 @@
   import MediaLightbox from './MediaLightbox.svelte';
   import { muteListStore, mutedPubkeys } from '$lib/muteListStore';
   import { isEventMutedBy } from '$lib/muteFilter';
-  import { deletedPosts } from '$lib/deletedPosts';
+  import { hiddenPosts } from '$lib/deletedPosts';
   import Avatar from './Avatar.svelte';
   import type { NDKSubscription } from '@nostr-dev-kit/ndk';
   import { NDKEvent, NDKSubscriptionCacheUsage } from '@nostr-dev-kit/ndk';
@@ -1489,7 +1489,7 @@
   // fetched after NDK connects): drop what it hides from the list already
   // rendered, and again whenever it changes (a mute from a profile sheet).
   // The same for a post deleted here, which relays can still return.
-  $: if (($muteListStore.muteList || $deletedPosts.size) && events.length) {
+  $: if (($muteListStore.muteList || $hiddenPosts.size) && events.length) {
     const kept = events.filter((e) => !isDeleted(e) && !isMuted(e));
     if (kept.length !== events.length) events = kept;
   }
@@ -1497,8 +1497,8 @@
   /** Deleted on this device, or a repost of something that was. */
   function isDeleted(event: NDKEvent): boolean {
     return (
-      $deletedPosts.has(event.id) ||
-      (event.kind === 6 && event.tags.some((t) => t[0] === 'e' && $deletedPosts.has(t[1])))
+      $hiddenPosts.has(event.id) ||
+      (event.kind === 6 && event.tags.some((t) => t[0] === 'e' && $hiddenPosts.has(t[1])))
     );
   }
 
@@ -5637,7 +5637,7 @@
                     {#if parentNoteId}
                       {@const parentHref = noteHrefFromEventId(parentNoteId, eventTagRelayHint(event, parentNoteId))}
                       {#if parentHref}
-                        {#await resolveReplyContext(parentNoteId, $deletedPosts)}
+                        {#await resolveReplyContext(parentNoteId, $hiddenPosts)}
                           <!-- Loading state -->
                           <div class="parent-quote-embed mb-3">
                             <div class="parent-quote-loading">
@@ -5753,7 +5753,7 @@
                     {:else if quoted && quoted.id}
                       {@const quotedHref = noteHrefFromEventId(quoted.id, quoted.hint)}
                       {#if quotedHref}
-                        {#await resolveReplyContext(quoted.id, $deletedPosts)}
+                        {#await resolveReplyContext(quoted.id, $hiddenPosts)}
                           <!-- Loading state -->
                           <div class="parent-quote-embed mb-3">
                             <div class="parent-quote-loading">

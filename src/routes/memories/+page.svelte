@@ -2,7 +2,7 @@
   import { onMount, onDestroy } from 'svelte';
   import { browser } from '$app/environment';
   import { ndk, userPublickey } from '$lib/nostr';
-  import { deletedPosts } from '$lib/deletedPosts';
+  import { hiddenPosts } from '$lib/deletedPosts';
   import {
     getMemoriesCached,
     refreshMemories,
@@ -20,7 +20,7 @@
 
   $: isLoggedIn = $userPublickey !== '';
   $: sortedGroups = groups
-    .map((g) => ({ ...g, events: g.events.filter((e) => !$deletedPosts.has(e.id)) }))
+    .map((g) => ({ ...g, events: g.events.filter((e) => !$hiddenPosts.has(e.id)) }))
     .sort((a, b) => a.yearsAgo - b.yearsAgo);
   $: allEmpty = sortedGroups.length > 0 && sortedGroups.every((g) => g.events.length === 0);
 

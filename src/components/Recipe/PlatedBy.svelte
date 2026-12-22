@@ -38,9 +38,9 @@
   import { clickOutside } from '$lib/clickOutside';
   import { requireAuth } from '$lib/auth/requireAuth';
   import type { RelayEvent } from '$lib/freshFeed/relay';
-  import type { ReportType } from '$lib/freshFeed/social';
-  import { readsModerationReady, submitReadsReport } from '$lib/reads/moderationClient';
-  import { platedReportDetails, readsReportReason } from '$lib/plated/report';
+  import { readsModerationReady } from '$lib/reads/moderationClient';
+  import { reportedPosts } from '$lib/deletedPosts';
+  import { platedReportDetails } from '$lib/plated/report';
   import {
     summarizePlated,
     platedGallery,
@@ -102,7 +102,7 @@
 
   $: summary = summarizePlated($events, recipe, {
     muteList: $muteListStore.muteList,
-    hiddenIds
+    hiddenIds: new Set([...hiddenIds, ...$reportedPosts])
   });
   $: gallery = platedGallery(summary.plates, brokenIds);
   $: shown = gallery.slice(0, PLATED_MAX_THUMBNAILS);
@@ -212,26 +212,7 @@
     if (!hiddenIds.has(id)) hiddenIds = new Set([...hiddenIds, id]);
   }
 
-  // Also file the report with the site's moderation queue. Independent of
-  // the kind-1984 publish: neither waits on nor can fail the other, and
-  // either one succeeding hides the photo for this reporter's session.
-  async function onSubmitting(
-    e: CustomEvent<{ post: RelayEvent; type: ReportType; note: string }>
-  ) {
-    const { post, type, note } = e.detail;
-    try {
-      const res = await submitReadsReport({
-        eventId: post.id,
-        pubkey: post.pubkey,
-        reason: readsReportReason(type),
-        details: platedReportDetails(recipe.address, type, note)
-      });
-      if (res.ok) hideForSession(post.id);
-    } catch (err) {
-      console.error('[Plated] moderation report failed:', err);
-    }
-  }
-
+  // Once either the public report or ours is in, it's hidden for this session.
   function onReported(e: CustomEvent<RelayEvent>) {
     hideForSession(e.detail.id);
   }
@@ -372,7 +353,7 @@
 <FreshReportModal
   bind:open={reportOpen}
   post={reportPost}
-  on:submitting={onSubmitting}
+  details={(type, note) => platedReportDetails(recipe.address, type, note)}
   on:reported={onReported}
 />
 

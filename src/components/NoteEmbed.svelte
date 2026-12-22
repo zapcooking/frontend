@@ -4,7 +4,7 @@
   import { browser } from '$app/environment';
   import { ndk } from '$lib/nostr';
   import { mutedPubkeys } from '$lib/muteListStore';
-  import { deletedPosts } from '$lib/deletedPosts';
+  import { hiddenPosts, reportedPosts } from '$lib/deletedPosts';
   import { isHiddenRecipeEvent } from '$lib/consts';
   import CustomAvatar from './CustomAvatar.svelte';
   import AuthorName from './AuthorName.svelte';
@@ -489,10 +489,12 @@
 
 {#if event && $mutedPubkeys.has(event.pubkey)}
   <!-- Don't render embedded notes from muted users -->
-{:else if event && $deletedPosts.has(event.id)}
+{:else if event && $hiddenPosts.has(event.id)}
   <div class="parent-quote-embed my-2">
     <div class="parent-quote-header">
-      <span class="parent-quote-author italic">deleted note</span>
+      <span class="parent-quote-author italic"
+        >{$reportedPosts.has(event.id) ? 'reported note' : 'deleted note'}</span
+      >
     </div>
   </div>
 {:else if loading}

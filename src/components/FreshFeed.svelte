@@ -91,7 +91,7 @@
   import { SPECIALS } from '$lib/freshFeed/specialsConfig';
   import FreshPostCard from './FreshPostCard.svelte';
   import FreshReportModal from './FreshReportModal.svelte';
-  import { deletedPosts } from '$lib/deletedPosts';
+  import { hiddenPosts } from '$lib/deletedPosts';
   import ZapModal from './ZapModal.svelte';
   import ShareModal from './ShareModal.svelte';
   import MediaLightbox from './MediaLightbox.svelte';
@@ -150,7 +150,7 @@
   let batchTimer: ReturnType<typeof setTimeout> | null = null;
   // Posts reported this session, or deleted on this device: hidden at once.
   let reported = new Set<string>();
-  $: hidden = new Set([...reported, ...$deletedPosts]);
+  $: hidden = new Set([...reported, ...$hiddenPosts]);
 
   // Special cards ($lib/freshFeed/specials): the recipe box (older recipes,
   // random from those this device hasn't shown), topic spotlights and

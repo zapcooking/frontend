@@ -32,7 +32,7 @@ import type NDK from '@nostr-dev-kit/ndk';
 import type { NDKEvent, NDKSubscription } from '@nostr-dev-kit/ndk';
 import { writable, derived, type Readable, type Writable } from 'svelte/store';
 import { mutedPubkeys } from '$lib/muteListStore';
-import { deletedPosts } from '$lib/deletedPosts';
+import { hiddenPosts } from '$lib/deletedPosts';
 import { createCommentFilter } from '$lib/commentFilters';
 import { judgeReplies, nspamHiddenAuthors } from '$lib/nspam/spamFilter';
 
@@ -139,7 +139,7 @@ export function createCommentSubscription(
   // as a known spammer stays out of the list, reactively — hiding, not dropping,
   // since the events remain in rawEvents and a later re-verdict brings them back.
   const events: Readable<NDKEvent[]> = derived(
-    [rawEvents, mutedPubkeys, nspamHiddenAuthors, deletedPosts],
+    [rawEvents, mutedPubkeys, nspamHiddenAuthors, hiddenPosts],
     ([$raw, $muted, $spamHidden, $deleted]) =>
       $raw.filter((e) => {
         if ($deleted.has(e.id)) return false;

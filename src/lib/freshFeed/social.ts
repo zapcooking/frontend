@@ -141,18 +141,24 @@ export const REPORT_TYPES = [
 
 export type ReportType = (typeof REPORT_TYPES)[number]['value'];
 
+/** Goes only to Zap Cooking: a public report would lead people to the post. */
+export type PrivateReportType = 'illegal';
+export type PublicReportType = Exclude<ReportType, PrivateReportType>;
+export const isPrivateReport = (type: ReportType): type is PrivateReportType => type === 'illegal';
+
 /**
  * "Also mute this person" starts unticked: muting publishes the reader's
  * mute list, so it should be a choice, not a side effect of reporting.
  */
 export const REPORT_ALSO_MUTE_DEFAULT = false;
 
-/** A NIP-56 report of one post: the note and its author, same type. */
+/** A NIP-56 report of one post: the note and its author, same type. Never made for a private one. */
 export function reportTemplate(
   post: { id: string; pubkey: string },
-  type: ReportType,
+  type: PublicReportType,
   note: string
 ): { kind: number; content: string; tags: string[][] } {
+  if (isPrivateReport(type)) throw new Error('This report is never public');
   return {
     kind: 1984,
     content: note.trim(),
@@ -166,7 +172,7 @@ export function reportTemplate(
 /** Counts once a relay has it. Reports are public, so never send one twice: retry with `signed`. */
 export function sendReport(
   post: { id: string; pubkey: string },
-  type: ReportType,
+  type: PublicReportType,
   note: string,
   steps: SendSteps,
   signed?: NostrEvent

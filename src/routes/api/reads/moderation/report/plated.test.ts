@@ -20,7 +20,8 @@ import { GET as publicGet } from '../+server';
 import { compileModerationLists, isBlockedReadsPointer } from '$lib/reads/moderation';
 import { summarizePlated } from '$lib/plated/plated';
 import { withoutBlockedComments } from '$lib/comments/moderation';
-import { readsReportReason, platedReportDetails } from '$lib/plated/report';
+import { platedReportDetails } from '$lib/plated/report';
+import { readsReportReason } from '$lib/reads/reportReason';
 
 const AUTHOR = 'a'.repeat(64);
 const COOK = 'c'.repeat(64);

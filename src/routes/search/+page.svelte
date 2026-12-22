@@ -6,7 +6,7 @@
   import { nip19 } from 'nostr-tools';
   import { ndk } from '$lib/nostr';
   import { mutedPubkeys } from '$lib/muteListStore';
-  import { deletedPosts } from '$lib/deletedPosts';
+  import { hiddenPosts } from '$lib/deletedPosts';
   import { NDKRelaySet, type NDKEvent, type NDKSubscription } from '@nostr-dev-kit/ndk';
   import { cleanQuery, searchFor, SEARCH_RELAY } from '$lib/nameSearch';
   import { isHiddenRecipeEvent } from '$lib/consts';
@@ -249,7 +249,7 @@
   }
 
   $: visibleResults = results.filter(
-    (e) => !$mutedPubkeys.has(e.author?.hexpubkey || e.pubkey) && !$deletedPosts.has(e.id)
+    (e) => !$mutedPubkeys.has(e.author?.hexpubkey || e.pubkey) && !$hiddenPosts.has(e.id)
   );
 
 </script>

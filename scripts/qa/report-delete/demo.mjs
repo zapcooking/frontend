@@ -73,7 +73,10 @@ async function device() {
     ],
     /** Kinds the relays refuse. */
     refused: new Set(),
-    offered: []
+    offered: [],
+    /** What our review page's address answers, and what it was sent. */
+    reviewAnswer: 200,
+    reviews: []
   };
   // Two different people can be asked to sign: the page's account, or whoever `signAs` says.
   await context.exposeFunction('__sign', (event) =>
@@ -90,6 +93,11 @@ async function device() {
     };
   });
   await context.route('**/api/**', (route) => route.fulfill({ status: 503, json: {} }));
+  await context.route('**/api/reads/moderation/report', (route) => {
+    d.reviews.push(route.request().postDataJSON());
+    const status = d.reviewAnswer;
+    return route.fulfill({ status, json: { ok: status === 200 } });
+  });
   await context.route('**/qa-blank', (route) =>
     route.fulfill({ contentType: 'text/html', body: 'blank' })
   );
@@ -230,29 +238,103 @@ const steps = {
     check("someone else's post has no Delete", !(await menuItem(page, 'Delete').isVisible()));
     await shot(d, 'report-1-menu');
     await menuItem(page, 'Report').click();
-    check('it says reports are public', await shows(page, 'Reports are public'));
+    check(
+      'it says it goes to Zap Cooking and is public',
+      (await shows(page, 'This report goes to Zap Cooking')) &&
+        /it's also public/.test(await dialog(page).innerText())
+    );
     check('…in plain words', !/NIP|kind \d/i.test(await dialog(page).innerText()));
     await dialog(page).getByLabel('Also mute this person').check();
     await shot(d, 'report-2-ask');
 
     d.refused.add(1984);
     await press(page, 'Report');
-    check('no relay took it: it says so', await shows(page, "couldn't confirm that your report"));
-    await shot(d, 'report-3-unconfirmed');
+    check(
+      'no relay took the public one: it says so',
+      await shows(page, "Zap Cooking has your report, but we couldn't confirm")
+    );
+    await shot(d, 'report-3-public-unconfirmed');
 
     d.refused.clear();
     d.refused.add(10000);
-    await press(page, 'Report');
+    await press(page, 'Try again');
     check('sent, but the mute was not: it says so', await shows(page, "mute wasn't saved"));
     await shot(d, 'report-4-mute-failed');
-    check('one report, sent again', sent(d, 1984).size === 1, `${sent(d, 1984).size} sent`);
+    check('one public report, sent again', sent(d, 1984).size === 1, `${sent(d, 1984).size} sent`);
+    check('…and one for us', d.reviews.length === 1, `${d.reviews.length} filed`);
     const report = d.offered.find((e) => e.kind === 1984);
     check(
-      'it names the post and its author',
+      'both name the post and its author',
       report?.pubkey === alice.pubkey &&
         report.tags.some((t) => t[0] === 'e' && t[1] === theirs.id && t[2] === 'spam') &&
-        report.tags.some((t) => t[0] === 'p' && t[1] === bob.pubkey)
+        report.tags.some((t) => t[0] === 'p' && t[1] === bob.pubkey) &&
+        d.reviews[0].eventId === theirs.id &&
+        d.reviews[0].pubkey === bob.pubkey &&
+        d.reviews[0].reason === 'spam'
     );
+    await d.context.close();
+  },
+
+  async reportLimit() {
+    const d = await device();
+    const { page } = d;
+    d.reviewAnswer = 429;
+    await openAs(d, alice, note(theirs));
+    await shows(page, 'miracle knives');
+    await openMenu(page, focused(page));
+    await menuItem(page, 'Report').click();
+    await press(page, 'Report');
+    check('over the limit: it says so', await shows(page, 'too many reports came from your'));
+    await shot(d, 'report-5-limit');
+    d.reviewAnswer = 200;
+    await press(page, 'Try again');
+    check('then it is sent', await shows(page, 'Report sent.'));
+    const publicSends = d.offered.filter((e) => e.kind === 1984);
+    check('…and only ours was sent again', new Set(publicSends.map((e) => e.id)).size === 1);
+    await d.context.close();
+  },
+
+  async illegal() {
+    const d = await device();
+    const { page } = d;
+    await openAs(d, alice, note(theirs));
+    await shows(page, 'miracle knives');
+    await openMenu(page, focused(page));
+    await menuItem(page, 'Report').click();
+    await dialog(page).getByLabel('Also mute this person').check();
+    await dialog(page).getByLabel('Illegal content').check();
+    const said = await dialog(page).innerText();
+    check('it now says the report is private', /This report is private/.test(said), said);
+    check('…and no longer that it is public', !/public/i.test(said));
+    check('…and offers no mute', !/Also mute/.test(said));
+    await dialog(page).getByPlaceholder('Add details').fill('Please look at this');
+    await shot(d, 'illegal-1-ask');
+
+    d.reviewAnswer = 503;
+    await press(page, 'Report');
+    check('not saved: it says so', await shows(page, "Your report wasn't sent."));
+    check('…and the post is still there', await words(page, 'miracle knives').isVisible());
+    await shot(d, 'illegal-2-not-sent');
+
+    d.reviewAnswer = 200;
+    await press(page, 'Try again');
+    check('saved: the post is hidden', await shows(page, 'You reported this post.'));
+    check('…without its words', !(await words(page, 'miracle knives').isVisible()));
+    await shot(d, 'illegal-3-hidden');
+    check(
+      'we got the post, its author, the reason and the note, and nothing else',
+      JSON.stringify(d.reviews.at(-1)) ===
+        JSON.stringify({
+          eventId: theirs.id,
+          pubkey: bob.pubkey,
+          reason: 'illegal',
+          details: 'Please look at this'
+        }),
+      JSON.stringify(d.reviews.at(-1))
+    );
+    await goTo(page, `${BASE}${note(theirs)}`);
+    check('after a reload it stays hidden', await shows(page, 'You reported this post.'));
+    check('no report or mute was ever published', !sent(d, 1984).size && !sent(d, 10000).size);
     await d.context.close();
   },
 

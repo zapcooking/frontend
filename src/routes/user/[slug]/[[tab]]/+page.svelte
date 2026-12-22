@@ -29,7 +29,7 @@
   import PencilSimpleIcon from 'phosphor-svelte/lib/PencilSimple';
   import SpinnerIcon from 'phosphor-svelte/lib/SpinnerGap';
   import { muteListStore, mutedPubkeys } from '$lib/muteListStore';
-  import { deletedPosts } from '$lib/deletedPosts';
+  import { hiddenPosts } from '$lib/deletedPosts';
   import { setPubkeyMuted } from '$lib/muteToggle';
   import { requestProvider } from 'webln';
   import { canOneTapZap, sendOneTapZap } from '$lib/oneTapZap';
@@ -132,7 +132,7 @@
     alt?: string;
   };
   let mediaItems: MediaItem[] = [];
-  $: shownMedia = mediaItems.filter((m) => !$deletedPosts.has(m.event.id));
+  $: shownMedia = mediaItems.filter((m) => !$hiddenPosts.has(m.event.id));
   let mediaLoaded = false;
   let loadingMoreMedia = false;
   let hasMoreMedia = true;

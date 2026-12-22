@@ -13,7 +13,7 @@
   import { nip19 } from 'nostr-tools';
   import { goto } from '$app/navigation';
   import { eventPath } from '$lib/utils/eventUrl';
-  import { deletedPosts } from '$lib/deletedPosts';
+  import { hiddenPosts } from '$lib/deletedPosts';
   import PostActionsMenu from '../../components/PostActionsMenu.svelte';
 
   let polls: NDKEvent[] = [];
@@ -21,7 +21,7 @@
   let subscription: NDKSubscription | null = null;
   let seenIds = new Set<string>();
 
-  $: shownPolls = polls.filter((p) => !$deletedPosts.has(p.id));
+  $: shownPolls = polls.filter((p) => !$hiddenPosts.has(p.id));
 
   const BLACKLISTED_PUBKEYS = new Set<string>([
     '73d9e19ef07e0d098fc0fc5fb75db0f854824e8b4e43905acce638ddf6469960', // npub1w0v7r8hs0cxsnr7ql30mwhdslp2gyn5tfepeqkkvucudmajxn9sqgz5svp

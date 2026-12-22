@@ -1,8 +1,9 @@
 /**
- * POST /api/reads/moderation/report — user-submitted article report.
+ * POST /api/reads/moderation/report — a person's report of an article or a post.
  *
  * Writes to the same review log as keyword hits. Does not auto-block;
  * keyword lists miss things, and a report is a queue item for review.
+ * Answers `ok: true` only when the report is in the queue.
  */
 
 import { json, type RequestHandler } from '@sveltejs/kit';
@@ -10,8 +11,9 @@ import { dailyIpHash } from '$lib/ipRateLimit.server';
 import { countRequest } from '$lib/rateCounter.server';
 import { recordReadsReview } from '$lib/reads/moderation.server';
 import { isHex64, isNaddr } from '$lib/reads/moderation';
+import { READS_REPORT_REASONS } from '$lib/reads/reportReason';
 
-const REASONS = new Set(['nsfw', 'spam', 'other']);
+const REASONS: ReadonlySet<string> = new Set(READS_REPORT_REASONS);
 
 function clientIp(getClientAddress: () => string): string {
 	try {
@@ -58,8 +60,20 @@ export const POST: RequestHandler = async ({ request, getClientAddress, platform
 		return json({ error: 'bad_request' }, { status: 400 });
 	}
 
+	const illegal = reason === 'illegal';
+	if (illegal && !eventId) {
+		return json({ error: 'bad_request' }, { status: 400 });
+	}
+
+	const kv = platform?.env?.GATED_CONTENT ?? null;
+	// Without storage a report would only be in this process's memory.
+	if (!kv && !import.meta.env.DEV) {
+		console.error('[reads-moderation] no storage: report not kept');
+		return json({ ok: false, error: 'not_stored' }, { status: 503 });
+	}
+
 	const recorded = await recordReadsReview(
-		platform?.env?.GATED_CONTENT ?? null,
+		kv,
 		{
 			kind: 'report',
 			eventId,
@@ -68,12 +82,14 @@ export const POST: RequestHandler = async ({ request, getClientAddress, platform
 			reason,
 			details
 		},
-		await dailyIpHash(platform?.env?.GATED_CONTENT ?? platform?.env?.NOURISH_FLAGS, ip)
+		await dailyIpHash(kv ?? platform?.env?.NOURISH_FLAGS, ip)
 	);
+	if (!recorded.recorded) {
+		return json({ ok: false, error: 'not_stored' }, { status: 503 });
+	}
 
 	console.info('[reads-moderation] report', {
-		pubkey,
-		eventId,
+		...(illegal ? {} : { pubkey, eventId }),
 		reason,
 		duplicate: recorded.duplicate === true
 	});

@@ -3,7 +3,7 @@
   import { browser } from '$app/environment';
   import { goto } from '$app/navigation';
   import { ndk, userPublickey } from '$lib/nostr';
-  import { deletedPosts } from '$lib/deletedPosts';
+  import { hiddenPosts } from '$lib/deletedPosts';
   import {
     getMemoriesCached,
     dismissMemoriesCard,
@@ -37,7 +37,7 @@
 
   // Groups ordered newest-first (1 year ago, then 2, then 3) with notes
   $: nonEmptyGroups = groups
-    .map((g) => ({ ...g, events: g.events.filter((e) => !$deletedPosts.has(e.id)) }))
+    .map((g) => ({ ...g, events: g.events.filter((e) => !$hiddenPosts.has(e.id)) }))
     .filter((g) => g.events.length > 0)
     .sort((a, b) => a.yearsAgo - b.yearsAgo);
 
