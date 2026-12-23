@@ -67,6 +67,16 @@ vi.mock('$lib/nostr', async () => {
         if (filter.kinds.includes(31234) && filter.authors.includes(e.pubkey))
           if (e.created_at > (newest.get(e.id)?.created_at ?? -1)) newest.set(e.id, e);
       return new Set(newest.values());
+    },
+    subscribe: (filter: { authors: string[]; '#d': string[] }) => {
+      const on: Record<string, (e?: unknown) => void> = {};
+      void h.fetching?.then(() => {
+        if (h.connecting) return;
+        for (const e of h.sent)
+          if (filter.authors.includes(e.pubkey) && filter['#d'].includes(e.id)) on.event?.(e);
+        on.eose?.();
+      });
+      return { on: (name: string, f: () => void) => (on[name] = f), stop: () => {} };
     }
   };
   return { userPublickey: h.account, ndkReady: { then: (...then: never[]) => h.starting.then(...then) }, getNdkInstance: () => ndk };

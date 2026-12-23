@@ -16,7 +16,8 @@
 
 import { json, type RequestHandler } from '@sveltejs/kit';
 import { env } from '$env/dynamic/private';
-import { registerFounder } from '$lib/founderRegistration.server';
+import { registerFounder, type FounderRegistration } from '$lib/founderRegistration.server';
+import { endedAnswer, heldAnswer, registrationFailedAnswer } from '$lib/paymentAnswers.server';
 import { getReceiveRequestReceives } from '$lib/strikeService.server';
 // autoClaimNip05 not used — NIP-05 claiming is handled by the confirmation page
 import { getInvoiceMetadata, getInvoiceMetadataByPaymentHash } from '$lib/invoiceMetadataStore.server';
@@ -50,7 +51,7 @@ export const POST: RequestHandler = async ({ request, platform }) => {
 
     // Look up stored metadata to verify the request
     const kv = platform?.env?.GATED_CONTENT ?? null;
-    if (!kv && env.NODE_ENV === 'production') {
+    if (!kv && !import.meta.env.DEV) {
       console.error('[Genesis Lightning] GATED_CONTENT KV binding is missing in production environment');
       return json(
         {
@@ -72,7 +73,7 @@ export const POST: RequestHandler = async ({ request, platform }) => {
     }
 
     // Verify pubkey matches the one that created the invoice
-    if (metadata.pubkey !== pubkey) {
+    if (metadata.pubkey.toLowerCase() !== pubkey.toLowerCase()) {
       return json(
         { error: 'Pubkey does not match the invoice creator' },
         { status: 403 }
@@ -115,18 +116,21 @@ export const POST: RequestHandler = async ({ request, platform }) => {
     // Get API secret for members API
     const API_SECRET = platform?.env?.RELAY_API_SECRET || env.RELAY_API_SECRET;
     if (!API_SECRET) {
-      return json({ error: 'RELAY_API_SECRET not configured' }, { status: 500 });
+      return registrationFailedAnswer(new Error('RELAY_API_SECRET not configured'));
     }
 
-    const registration = await registerFounder({
-      pubkey,
-      paymentMethod: 'lightning_strike',
-      apiSecret: API_SECRET
-    });
-
-    if (registration.outcome === 'sold-out') {
-      return json({ error: 'All Genesis Founder spots are taken' }, { status: 400 });
+    let registration: FounderRegistration;
+    try {
+      registration = await registerFounder({
+        pubkey,
+        payment: { id: lookupId, paidAt: new Date(metadata.createdAt), method: 'lightning_strike' },
+        apiSecret: API_SECRET
+      });
+    } catch (error) {
+      return registrationFailedAnswer(error);
     }
+    if (registration.outcome === 'held') return heldAnswer();
+    if (registration.outcome === 'handled') return endedAnswer();
 
     // Don't auto-claim NIP-05 here — let the confirmation page
     // show the username chooser so the user can pick their own name or skip
@@ -137,8 +141,9 @@ export const POST: RequestHandler = async ({ request, platform }) => {
         registration.outcome === 'already-founder'
           ? 'Genesis Founder membership already active'
           : 'Genesis Founder membership activated via Lightning',
-      nip05: null,
-      nip05Username: null
+      nip05: registration.name && `${registration.name}@zap.cooking`,
+      nip05Username: registration.name,
+      canChooseName: registration.canChooseName
     });
 
   } catch (error: any) {

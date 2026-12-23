@@ -33,6 +33,7 @@
 import { json, type RequestHandler } from '@sveltejs/kit';
 import { env } from '$env/dynamic/private';
 import { verifyNip98 } from '$lib/nip98.server';
+import { findSubscriptions, willCharge } from '$lib/stripeSubscriptions.server';
 
 export const POST: RequestHandler = async ({ request, platform }) => {
   // Membership feature flag guard
@@ -133,12 +134,10 @@ export const POST: RequestHandler = async ({ request, platform }) => {
     // here — a member managing their billing is often exactly the member whose
     // subscription is no longer active.
     try {
-      const found = await stripe.subscriptions.search({
-        query: `metadata['pubkey']:'${pubkey}'`,
-        limit: 1,
-      });
-
-      const subscription = found.data[0];
+      // Each card checkout makes a new Stripe customer. Open the one whose
+      // subscription can still charge the card, not whichever is listed first.
+      const found = await findSubscriptions(stripe, pubkey.toLowerCase());
+      const subscription = found.find((s) => willCharge(s)) ?? found[0];
       if (subscription?.customer) {
         customerId = typeof subscription.customer === 'string'
           ? subscription.customer
@@ -166,7 +165,7 @@ export const POST: RequestHandler = async ({ request, platform }) => {
       });
 
       for (const session of sessions.data) {
-        if (session.metadata?.pubkey === pubkey && session.customer) {
+        if (session.metadata?.pubkey?.toLowerCase() === pubkey.toLowerCase() && session.customer) {
           customerId = typeof session.customer === 'string'
             ? session.customer
             : session.customer.id;

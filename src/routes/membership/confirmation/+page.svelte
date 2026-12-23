@@ -6,6 +6,8 @@
   import { userPublickey, ndk } from '$lib/nostr';
   import { claimNip05, checkUsernameAvailable, validateUsername, updateProfileWithNip05 } from '$lib/nip05Service';
   import { refreshMembership } from '$lib/stores/membershipStatus';
+  import { noticeFrom, type CheckoutNotice as Notice } from '$lib/membership/checkoutNotice';
+  import CheckoutNotice from '../../../components/membership/CheckoutNotice.svelte';
 
   // --- Tier Configuration ---
   const TIERS: Record<string, {
@@ -69,6 +71,11 @@
   //   incomplete    — they paid; whether registration finished is unknowable here
   let errorKind: 'no-session' | 'not-signed-in' | 'incomplete' | null = null;
   let showContent = false;
+  /** Our server has the payment, but couldn't give a membership for it. */
+  let notice: Notice | null = null;
+  let retrying = false;
+  /** False when they have a name: claiming another would replace it. */
+  let canChooseName = true;
 
   let tierKey = 'cook';
   let paymentMethod = 'stripe';
@@ -159,6 +166,7 @@
     if (paymentMethod === 'lightning') {
       nip05 = nip05Param;
       nip05Username = nip05UsernameParam;
+      canChooseName = params.get('can_choose_name') !== 'false';
       // Lightning registers the member server-side before redirecting here, so
       // this branch never calls complete-payment — but the client cache is just
       // as stale as on the Stripe path, and for the same reason.
@@ -186,6 +194,10 @@
       return;
     }
 
+    await completeCardPayment(sessionId);
+  });
+
+  async function completeCardPayment(sessionId: string) {
     try {
       const endpoint = tierKey === 'genesis'
         ? '/api/genesis/complete-payment'
@@ -199,6 +211,20 @@
 
       const responseText = await response.text();
       if (!response.ok) {
+        try {
+          notice = noticeFrom(JSON.parse(responseText));
+        } catch {
+          notice = null;
+        }
+        if (notice) {
+          // An old link to a payment whose membership is over: not a new purchase.
+          if (notice.kind === 'ended') {
+            notice = null;
+            errorKind = 'no-session';
+          }
+          loading = false;
+          return;
+        }
         // Not "payment failed" — Stripe already charged; this is our registration call.
         let errorMessage = `Membership registration failed (${response.status})`;
         try {
@@ -222,6 +248,7 @@
       subscriptionEnd = data.subscriptionEnd || null;
       nip05 = data.nip05 || null;
       nip05Username = data.nip05Username || null;
+      canChooseName = data.canChooseName !== false;
       if (data.founderNumber) founderNumber = data.founderNumber.toString();
       // If NIP-05 was already assigned during payment, show success state
       if (nip05Username) {
@@ -229,6 +256,7 @@
         confirmed = true;
       }
 
+      notice = null;
       loading = false;
       setTimeout(() => { showContent = true; }, 100);
       initConfetti();
@@ -237,10 +265,19 @@
       // nothing on this page can tell them apart — so the member-facing copy
       // states what already happened rather than guessing which side failed.
       console.error('Failed to complete membership registration:', err);
-      errorKind = 'incomplete';
+      // On a retry the notice on the page says more, so it stays.
+      if (!notice) errorKind = 'incomplete';
       loading = false;
     }
-  });
+  }
+
+  async function retry() {
+    const sessionId = $page.url.searchParams.get('session_id');
+    if (!sessionId || retrying) return;
+    retrying = true;
+    await completeCardPayment(sessionId);
+    retrying = false;
+  }
 
   onDestroy(() => {
     if (animFrame) cancelAnimationFrame(animFrame);
@@ -386,6 +423,10 @@
       <div class="spinner"></div>
       <p class="loading-text">Completing your membership...</p>
     </div>
+  {:else if notice}
+    <div class="notice-state">
+      <CheckoutNotice {notice} onRetry={retry} {retrying} />
+    </div>
   {:else if errorKind}
     <!--
       No link out of this block, and that is deliberate. `session_id` lives only
@@ -466,7 +507,11 @@
       </div>
 
       <!-- Username claim or success -->
-      {#if !confirmed}
+      {#if !confirmed && !canChooseName}
+        <button class="start-cooking-button" on:click={() => goto('/explore')}>
+          Start Cooking →
+        </button>
+      {:else if !confirmed}
         <div class="claim-card" class:has-username={hasCustomName}>
           <!-- Live preview pill -->
           <div class="preview-container">
@@ -624,6 +669,12 @@
     z-index: 1;
     text-align: center;
     padding: 3rem 1rem;
+  }
+
+  .notice-state {
+    position: relative;
+    z-index: 1;
+    width: 100%;
   }
 
   .spinner {

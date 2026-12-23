@@ -24,6 +24,7 @@ import {
 import { hasArticleDraftContent } from '$lib/draftContent';
 import { ARTICLE_DRAFTS, loadDraftList, saveDraftList } from '$lib/draftStorage';
 import { draftOwner, onDraftOwnerChange } from '$lib/draftOwner';
+import { uploadDates } from '$lib/draftUploads';
 import { deleteFromRelays, keepDraft, withoutDeleted } from '$lib/draftDeletions';
 
 // Store for all drafts
@@ -259,9 +260,11 @@ export async function syncDraftsFromRemote(): Promise<void> {
 	
 	try {
 		const owner = get(draftOwner);
-		const { drafts: fetched, foreignIds } = await fetchRemoteDraftSet();
+		const { drafts: fetched, foreignIds, complete } = await fetchRemoteDraftSet();
 		// Someone else is signed in by now: these aren't theirs.
 		if (get(draftOwner) !== owner) return;
+		// Not known what the relays have: nothing here counts as missing there.
+		if (!complete) return;
 		const remoteDrafts = withoutDeleted(fetched, owner);
 		
 		// Filter for article drafts only
@@ -316,17 +319,23 @@ export async function syncDraftsFromRemote(): Promise<void> {
 		drafts.set(merged);
 		persistDrafts(merged);
 		
-		// Nothing came back (no drafts, or the fetch failed and returned []):
+		// Nothing came back (no drafts, or only relays without them answered):
 		// don't treat every local draft as new and republish the lot.
 		if (articleDrafts.length === 0) return;
 		
 		// Sync any local-only or newer drafts back to remote
-		for (const draft of merged) {
-			if (draft.localOnly || notOurs.has(draft.id) || recipeIds.has(draft.id)) continue;
-			const remote = remoteDrafts.find(rd => rd.draftType === 'article' && rd.id === draft.id);
-			if (!remote || draft.updatedAt > remote.createdAt) {
-				publishArticleDraftDebounced(draft, owner);
-			}
+		const waiting = merged.filter((draft) => {
+			if (draft.localOnly || notOurs.has(draft.id) || recipeIds.has(draft.id)) return false;
+			const remoteAt = onRelays.get(draft.id);
+			return remoteAt === undefined || draft.updatedAt > remoteAt;
+		});
+		const dateFor = await uploadDates(owner, waiting, onRelays);
+		if (get(draftOwner) !== owner) return;
+		for (const { id } of waiting) {
+			// As it is now: it can have been changed or deleted meanwhile.
+			const draft = get(drafts).find((d) => d.id === id);
+			const changedAt = draft && dateFor(draft);
+			if (draft && changedAt) publishArticleDraftDebounced(draft, owner, changedAt);
 		}
 	} catch (error) {
 		console.error('[ArticleDrafts] Error syncing from remote:', error);

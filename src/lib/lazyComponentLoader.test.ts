@@ -16,7 +16,7 @@ vi.mock('$lib/nip37DraftService', () => ({
   deleteDraftRemote: vi.fn(async () => undefined),
   isDraftSyncAvailable: () => false,
   fetchRemoteDrafts: vi.fn(async () => []),
-  fetchRemoteDraftSet: vi.fn(async () => ({ drafts: [], foreignIds: [] }))
+  fetchRemoteDraftSet: vi.fn(async () => ({ drafts: [], foreignIds: [], complete: true }))
 }));
 
 import {

@@ -6,6 +6,7 @@
   import { ndk, userPublickey, ensureNdkConnected } from '$lib/nostr';
   import { nip19 } from 'nostr-tools';
   import { lightningService } from '$lib/lightningService';
+  import { pollForPayment, type PaymentPolling } from '$lib/paymentPolling';
   import { BOOST_PRICING, BOOST_DURATION_KEYS, type BoostDurationKey } from '$lib/boostPricing';
   import BoostedRecipeCard from '../../components/BoostedRecipeCard.svelte';
 
@@ -27,9 +28,8 @@
   let loading = false;
   let error: string | null = null;
   let boostId: string | null = null;
-  let receiveRequestId: string | null = null;
   let paymentHash: string | null = null;
-  let pollInterval: ReturnType<typeof setInterval> | null = null;
+  let polling: PaymentPolling | null = null;
   let paymentConfirmed = false;
 
   // Step tracking
@@ -37,7 +37,7 @@
   $: isLoggedIn = $userPublickey && $userPublickey.length > 0;
 
   onDestroy(() => {
-    stopPaymentPolling();
+    polling?.stop();
   });
 
   // ── Auto-populate from ?recipe= query param ──────────────────────
@@ -121,7 +121,6 @@
   }
 
   function resetRecipe() {
-    stopPaymentPolling();
     recipeNaddr = '';
     recipeTitle = '';
     recipeImage = '';
@@ -131,7 +130,6 @@
     error = null;
     paymentConfirmed = false;
     boostId = null;
-    receiveRequestId = null;
     paymentHash = null;
     loading = false;
   }
@@ -179,26 +177,9 @@
 
       const data = await response.json();
       boostId = data.boostId;
-      receiveRequestId = data.receiveRequestId;
       paymentHash = data.paymentHash;
 
-      const { setPaid } = await lightningService.launchPayment({
-        invoice: data.invoice,
-        onPaid: async () => {
-          stopPaymentPolling();
-          if (!paymentConfirmed) {
-            await verifyPayment();
-          }
-        },
-        onCancelled: () => {
-          stopPaymentPolling();
-          loading = false;
-          error = 'Payment cancelled.';
-        },
-      });
-
-      // Start polling as backup
-      startPaymentPolling(setPaid);
+      await openPayment(data.invoice, data.boostId, data.receiveRequestId);
     } catch (err: any) {
       console.error('[Boost] Payment error:', err);
       error = err.message || 'Failed to create invoice. Please try again.';
@@ -206,61 +187,45 @@
     }
   }
 
-  async function verifyPayment() {
-    if (!boostId || !receiveRequestId) return;
+  async function openPayment(invoice: string, id: string, requestId: string) {
+    let setPaid: ((response: { preimage: string }) => void) | null = null;
 
-    try {
-      const response = await fetch('/api/boost/verify-payment', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ boostId, receiveRequestId }),
-      });
-
-      if (response.ok) {
-        const data = await response.json();
-        if (data.success) {
-          paymentConfirmed = true;
-          loading = false;
-          stopPaymentPolling();
-        }
-      }
-    } catch (err) {
-      console.error('[Boost] Verify error:', err);
-    }
-  }
-
-  function startPaymentPolling(setPaid: (response: { preimage: string }) => void) {
-    pollInterval = setInterval(async () => {
-      if (paymentConfirmed || !boostId || !receiveRequestId) return;
-
-      try {
-        const response = await fetch('/api/boost/verify-payment', {
+    // It keeps asking after the payment window or the form is closed: the invoice may have been
+    // paid. Only a new payment replaces it.
+    polling?.stop();
+    const current = pollForPayment(
+      () =>
+        fetch('/api/boost/verify-payment', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ boostId, receiveRequestId }),
-        });
-
-        if (response.ok) {
-          const data = await response.json();
-          if (data.success) {
-            paymentConfirmed = true;
-            stopPaymentPolling();
-            setPaid({ preimage: 'strike-confirmed' });
-            loading = false;
-          }
-        } else if (response.status !== 402) {
-          stopPaymentPolling();
-        }
-      } catch {
-        // Network error, keep polling
+          body: JSON.stringify({ boostId: id, receiveRequestId: requestId }),
+        }),
+      () => {
+        setPaid?.({ preimage: 'strike-confirmed' });
+        if (boostId !== id) return; // the form was cleared meanwhile
+        paymentConfirmed = true;
+        loading = false;
+        error = null;
       }
-    }, 3000);
-  }
+    );
+    polling = current;
 
-  function stopPaymentPolling() {
-    if (pollInterval) {
-      clearInterval(pollInterval);
-      pollInterval = null;
+    try {
+      const paymentWindow = await lightningService.launchPayment({
+        invoice,
+        onPaid: () => current.askNow(),
+        onCancelled: () => {
+          setPaid = null;
+          current.windowClosed();
+          if (boostId !== id) return;
+          loading = false;
+          error = 'Payment cancelled.';
+        },
+      });
+      setPaid = paymentWindow.setPaid;
+    } catch (err) {
+      current.stop();
+      throw err;
     }
   }
 
