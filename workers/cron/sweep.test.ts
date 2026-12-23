@@ -684,8 +684,11 @@ describe('cron trigger routing', () => {
     impl.membership = async () => {
       throw new Error('boom');
     };
+    const quiet = vi.spyOn(console, 'error').mockImplementation(() => {});
     await dispatchScheduled({ cron: DAILY_CRON }, {}, impl);
     expect(calls).toEqual(['deletionDigest', 'reportDigest']);
+    expect(quiet).toHaveBeenCalledWith('[Reminders] failed:', 'boom');
+    quiet.mockRestore();
   });
 
   it('a failing report digest is logged', async () => {

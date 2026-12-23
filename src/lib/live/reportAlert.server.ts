@@ -116,6 +116,13 @@ function senderKeyBytes(key: string): Uint8Array {
   return hexToBytes(key);
 }
 
+/** A private message (NIP-04) from the notification account, signed and ready to publish. */
+export function signDm(text: string, senderKey: string, recipientPubkey: string, now: number) {
+  const sk = senderKeyBytes(senderKey);
+  const content = nip04.encrypt(sk, recipientPubkey, text);
+  return finalizeEvent({ kind: 4, created_at: now, tags: [['p', recipientPubkey]], content }, sk);
+}
+
 export type AdminDmResult = 'sent' | 'no-sender-key' | 'failed';
 
 export interface AdminDmsDeps extends Omit<AdminDmDeps, 'recipientPubkey'> {
@@ -131,12 +138,7 @@ export async function sendAdminDm(text: string, deps: AdminDmDeps): Promise<Admi
       return 'no-sender-key';
     }
     const now = deps.now ?? Math.floor(Date.now() / 1000);
-    const sk = senderKeyBytes(deps.senderKey);
-    const content = nip04.encrypt(sk, deps.recipientPubkey, text);
-    const event = finalizeEvent(
-      { kind: 4, created_at: now, tags: [['p', deps.recipientPubkey]], content },
-      sk
-    );
+    const event = signDm(text, deps.senderKey, deps.recipientPubkey, now);
     await deps.publish(event, ALERT_RELAYS);
     return 'sent';
   } catch (err) {
