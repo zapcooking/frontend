@@ -2,7 +2,7 @@
 	/**
 	 * PaymentActionPanel — shared visual block for product payment.
 	 *
-	 * Renders exactly one of: success panel, error panel, or the pay + copy-lightning
+	 * Renders exactly one of: success panel, pending message, error panel, or the pay + copy-lightning
 	 * action buttons (when canInstantBuy and no terminal state reached). Events
 	 * `pay` / `copy` / `retry` are dispatched to the parent for handling.
 	 *
@@ -16,6 +16,7 @@
 	import CheckIcon from 'phosphor-svelte/lib/Check';
 	import XIcon from 'phosphor-svelte/lib/X';
 	import type { PaymentState } from '$lib/marketplace/productPayment';
+	import { PENDING_MESSAGE } from '$lib/wallet/paymentOutcome';
 
 	export let canInstantBuy: boolean;
 	export let paymentState: PaymentState;
@@ -45,6 +46,16 @@
 		<p class="text-sm font-medium" style="color: var(--color-text-primary)">Payment sent!</p>
 		<p class="text-xs" style="color: var(--color-text-secondary)">{paymentLabel}</p>
 		<slot name="success-extra" />
+	</div>
+{:else if paymentState === 'pending'}
+	<div
+		class="flex flex-col items-center py-4 px-3 rounded-xl"
+		style="background-color: var(--color-light-input-bg, var(--color-bg-tertiary));"
+		role="status"
+	>
+		<p class="text-sm font-medium text-center" style="color: var(--color-text-primary)">
+			{PENDING_MESSAGE}
+		</p>
 	</div>
 {:else if paymentState === 'error'}
 	<div
