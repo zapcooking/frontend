@@ -1227,7 +1227,7 @@
   {:else if $lockedVaultPubkey && !hasMembership}
     <!-- A cancelled unlock empties $userPublickey, so this comes before the sign-in card. -->
     <div class="flex flex-col items-center justify-center py-12 gap-5 text-center">
-      <CheffyAvatar size={84} expression="happy" variant="character" />
+      <CheffyAvatar size={84} expression="happy" />
       <p>Unlock with your passkey to cook with Cheffy.</p>
       {#if $hasHeldCheffyMessage}
         <p class="text-sm" role="status">Your message wasn’t sent. Unlock to send it.</p>

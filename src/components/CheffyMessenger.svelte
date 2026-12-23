@@ -546,7 +546,7 @@
     {#if $lockedVaultPubkey && !hasMembership}
       <!-- A cancelled unlock empties $userPublickey, so this comes before the sign-in gate. -->
       <div class="cheffy-gate">
-        <CheffyAvatar size={72} expression="neutral" variant="character" />
+        <CheffyAvatar size={72} expression="neutral" />
         <p>Unlock with your passkey to cook with Cheffy.</p>
         {#if $hasHeldCheffyMessage}
           <p role="status">Your message wasn’t sent. Unlock to send it.</p>
