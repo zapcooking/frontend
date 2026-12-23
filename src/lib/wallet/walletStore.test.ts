@@ -402,4 +402,36 @@ describe('asking the signer', () => {
     expect(encryption.encrypt).not.toHaveBeenCalled();
     expect(store.get('zapcooking_wallets')).toBe(theirs);
   });
+
+  it('a session that cannot encrypt keeps the copy it opened, not plaintext', async () => {
+    encryption.canCreateNostrBackup.mockReturnValue(false);
+    encryption.getNostrBackupBlocker.mockReturnValue('nip46');
+    seed({ enc: 'CIPHER', method: 'nip44' });
+    await vi.advanceTimersByTimeAsync(10);
+    userPubkeyStore.set(fakePubkey);
+    fakeNdk.signer = {};
+    await vi.advanceTimersByTimeAsync(5100);
+    expect(get(mod.wallets)[0].data).toBe(NWC_URL);
+    expect(readStored()[0].data).toEqual({ enc: 'CIPHER', method: 'nip44' });
+  });
+
+  it('after an account wipe, an unanswered request neither saves nor holds up new saves', async () => {
+    const { clearAccountLocalStorage } = await import('$lib/sessionCleanup');
+    userPubkeyStore.set(fakePubkey);
+    await vi.advanceTimersByTimeAsync(10);
+    let answer!: (v: unknown) => void;
+    encryption.encrypt.mockReturnValueOnce(new Promise((r) => (answer = r)));
+    mod.addWallet(3, 'Old', NWC_URL);
+    await vi.advanceTimersByTimeAsync(10);
+
+    clearAccountLocalStorage(); // the same account signs back in: only the wipe tells them apart
+    mod.addWallet(3, 'New', NWC_URL);
+    await vi.advanceTimersByTimeAsync(10);
+    expect(readStored().map((w) => w.name)).toEqual(['New']);
+    expect(encryption.encrypt).toHaveBeenCalledTimes(2);
+
+    answer({ ciphertext: 'LATE', method: 'nip44' });
+    await vi.advanceTimersByTimeAsync(10);
+    expect(readStored().map((w) => w.name)).toEqual(['New']);
+  });
 });
