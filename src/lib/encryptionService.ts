@@ -678,7 +678,8 @@ export async function decryptWithSource(
     const plaintext = await decryptFromSession(senderPubkey, ciphertext, method, again, alongside);
     return { plaintext, source: legacySourceByKey.get(cacheKey) ?? 'session' };
   } catch (e) {
-    if (legacy === 'off') throw e;
+    // Declined just now: that's the answer, whoever else could be asked.
+    if (legacy === 'off' || (again && isOver(again))) throw e;
     const opened = await enqueueDecrypt(() =>
       decryptViaLegacy(senderPubkey, ciphertext, method, legacy === 'prompt')
     );
