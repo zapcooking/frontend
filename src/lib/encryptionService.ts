@@ -19,7 +19,8 @@ import * as nip04 from 'nostr-tools/nip04';
 import { nip19 } from 'nostr-tools';
 import { nip44EncryptViaNip46, nip44DecryptViaNip46 } from '$lib/nip46Rpc';
 import { getAuthManager, type AuthState } from '$lib/authManager';
-import { isOver, noteDecline, type AskAgain } from '$lib/askAgain';
+import { isDecline, isOver, isUnapproved, noteDecline, type AskAgain } from '$lib/askAgain';
+import { assertNotOutOfDate, isOutOfDate } from '$lib/otherTabAccount';
 
 export type EncryptionMethod = 'nip44' | 'nip04' | null;
 
@@ -137,15 +138,6 @@ function enqueueDecrypt<T>(fn: () => Promise<T>): Promise<T> {
     () => {}
   );
   return result;
-}
-
-/**
- * Detect whether a signer error is a user denial (clicked "No" / "Cancel").
- * Browser signers throw with varied messages; match common patterns.
- */
-function isUserDenial(error: unknown): boolean {
-  const msg = (error instanceof Error ? error.message : String(error)).toLowerCase();
-  return /reject|denied|cancel|refused|declined|abort|dismissed/.test(msg);
 }
 
 // NDK exposes `encrypt(recipient, value)` / `decrypt(sender, value)` on
@@ -284,7 +276,7 @@ export function canDecryptSilently(): boolean {
  * and let the actual encryption call handle the error gracefully
  */
 export function hasEncryptionSupport(): boolean {
-  if (!browser) return false;
+  if (!browser || isOutOfDate()) return false;
 
   const signer = getSessionSigner() as SignerWithEncryption | null | undefined;
 
@@ -480,6 +472,7 @@ export async function encrypt(
   if (!browser) {
     throw new Error('Encryption not available on server');
   }
+  assertNotOutOfDate();
 
   const signer = getSessionSigner() as SignerWithEncryption | null | undefined;
   const kind = getSignerKind();
@@ -493,6 +486,8 @@ export async function encrypt(
         const ciphertext = await nostr.nip44.encrypt(recipientPubkey, plaintext);
         return { ciphertext, method: 'nip44' };
       } catch (e) {
+        // "No" is an answer: don't ask again in an older format.
+        if (isUnapproved(e)) throw e;
         console.warn('[Encryption] window.nostr.nip44.encrypt failed:', e);
         // Fall through to try nip04
       }
@@ -665,6 +660,7 @@ export async function decryptWithSource(
   if (!browser) {
     throw new Error('Decryption not available on server');
   }
+  assertNotOutOfDate();
 
   if (!method) {
     throw new Error('Encryption method not specified');
@@ -817,7 +813,7 @@ async function decryptFromSession(
       setCachedDecrypt(method, senderPubkey, ciphertext, result);
       return result;
     } catch (e) {
-      if (isUserDenial(e)) {
+      if (isDecline(e)) {
         noteDecline();
         // Cache the denial so this ciphertext isn't asked for again until the cook taps Try again
         setCachedDecrypt(method, senderPubkey, ciphertext, DECRYPT_DENIED);

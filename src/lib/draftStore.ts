@@ -19,6 +19,7 @@ import {
   publishDraft,
   deleteDraftRemote,
   isDraftSyncAvailable,
+  resumeDraftUploads,
   cancelPendingPublish,
   type RemoteDraft
 } from '$lib/nip37DraftService';
@@ -694,6 +695,7 @@ export function saveDraft(
   if (state.syncAvailable && canTouchRemote(draftId)) {
     if (syncImmediately) {
       // Sync immediately and return promise
+      resumeDraftUploads();
       syncPromise = publishDraft(savedDraft, owner).then((success) => {
         if (get(draftOwner) === owner) markSynced(savedDraft, success);
         return success;
