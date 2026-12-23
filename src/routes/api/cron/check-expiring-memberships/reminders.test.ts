@@ -215,6 +215,32 @@ describe('when something fails', () => {
     expect((await run()).body).toMatchObject({ success: true, sent: 0, already: 2 });
   });
 
+  it("a member whose key isn't a real account doesn't stop the others", async () => {
+    // 64 hex characters, but no such point: checkout takes it, and signing for it throws.
+    members = [member(9, { pubkey: 'f'.repeat(64) }), member(1), member(2)];
+    expect(await run()).toMatchObject({
+      status: 500,
+      body: { success: false, due: 3, sent: 2, failed: 1 }
+    });
+    expect(reminded()).toEqual([key(1), key(2)]);
+  });
+
+  it("a row that can't be saved: nothing for that member, and the others get theirs", async () => {
+    members = [member(1), member(2), member(3)];
+    let inserts = 0;
+    env.SCHEDULER_DB = {
+      prepare: (sql: string) => {
+        if (sql.startsWith('INSERT') && ++inserts === 2) throw new Error('D1 is busy');
+        return db.prepare(sql);
+      }
+    };
+    expect(await run()).toMatchObject({
+      status: 500,
+      body: { success: false, due: 3, sent: 2, failed: 1 }
+    });
+    expect(reminded()).toEqual([key(1), key(3)]);
+  });
+
   it("a wrong sender key is an error and doesn't use up the reminder", async () => {
     env.NOTIFICATION_PRIVATE_KEY = 'nonsense';
     expect((await run()).status).toBe(500);

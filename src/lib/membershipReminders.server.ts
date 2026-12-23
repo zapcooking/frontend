@@ -106,8 +106,8 @@ async function reminderId(pubkey: string, end: number): Promise<string> {
 /**
  * Remind everyone who is due. The row is saved before the message goes out, and stays if
  * sending fails: a relay may have the message without saying so, and nobody should get it
- * twice. Throws, before that member's message is sent, if it can't be signed or the row can't
- * be saved.
+ * twice. A message that can't be signed or a row that can't be saved counts as failed, sends
+ * nothing to that member, and doesn't stop the others.
  */
 export async function sendReminders(deps: ReminderDeps): Promise<ReminderSummary> {
   const { members, db, senderKey, publish } = deps;
@@ -120,21 +120,21 @@ export async function sendReminders(deps: ReminderDeps): Promise<ReminderSummary
     if (decision === 'unclear') summary.unclear++;
     if (decision !== 'send') continue;
     summary.due++;
-    const pubkey = member.pubkey.toLowerCase();
-    const end = Date.parse(member.subscription_end);
-    // Signed first: a wrong key must not use up their reminder.
-    const event = signReminder(pubkey, member.subscription_end, senderKey, now);
-    const saved = await db
-      .prepare(
-        'INSERT INTO membership_reminders (id, tried_at, expires_at) VALUES (?, ?, ?) ON CONFLICT DO NOTHING'
-      )
-      .bind(await reminderId(pubkey, end), now, end + KEEP_MS)
-      .run();
-    if (saved.meta.changes === 0) {
-      summary.already++;
-      continue;
-    }
     try {
+      const pubkey = member.pubkey.toLowerCase();
+      const end = Date.parse(member.subscription_end);
+      // Signed first: a wrong key must not use up their reminder.
+      const event = signReminder(pubkey, member.subscription_end, senderKey, now);
+      const saved = await db
+        .prepare(
+          'INSERT INTO membership_reminders (id, tried_at, expires_at) VALUES (?, ?, ?) ON CONFLICT DO NOTHING'
+        )
+        .bind(await reminderId(pubkey, end), now, end + KEEP_MS)
+        .run();
+      if (saved.meta.changes === 0) {
+        summary.already++;
+        continue;
+      }
       await publishTwice(event, publish);
       summary.sent++;
     } catch (error) {
