@@ -14,6 +14,11 @@ const nip37 = vi.hoisted(() => ({
   // mocked to, plus the d-tags of other apps' drafts set per test.
   fetchRemoteDraftSet: vi.fn(),
   foreignIds: [] as string[],
+  complete: true,
+  // The newest copy of each draft that a read by id finds; null: too few answers.
+  findDraftCopies: vi.fn(
+    async (): Promise<Map<string, { createdAt: number; foreign: boolean }> | null> => new Map()
+  ),
   publishDraftDebounced: vi.fn(),
   publishDraft: vi.fn(async () => true),
   deleteDraftRemote: vi.fn(async (): Promise<number | false> => Date.now()),
@@ -83,8 +88,11 @@ describe('recipe draftStore', () => {
     nip37.foreignIds = [];
     nip37.fetchRemoteDraftSet.mockReset().mockImplementation(async () => ({
       drafts: await nip37.fetchRemoteDrafts(),
-      foreignIds: nip37.foreignIds
+      foreignIds: nip37.foreignIds,
+      complete: nip37.complete
     }));
+    nip37.complete = true;
+    nip37.findDraftCopies.mockReset().mockResolvedValue(new Map());
     nip37.publishDraft.mockReset().mockResolvedValue(true);
     nip37.publishDraftDebounced.mockReset();
     nip37.deleteDraftRemote.mockReset().mockImplementation(async () => Date.now());

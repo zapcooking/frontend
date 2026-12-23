@@ -27,6 +27,7 @@ import { draftKey, loadDraftList, saveDraftList, RECIPE_DRAFTS } from '$lib/draf
 import { draftOwner, onDraftOwnerChange } from '$lib/draftOwner';
 import { recipeAddress } from '$lib/recipeAddress';
 import type { OtherSection } from '$lib/parser';
+import { uploadDates } from '$lib/draftUploads';
 import { deleteFromRelays, withoutDeleted } from '$lib/draftDeletions';
 
 // ═══════════════════════════════════════════════════════════════
@@ -89,6 +90,9 @@ const MIGRATION_KEY = 'zapcooking_drafts_migrated_to_nip37';
 
 // Auto-sync interval (5 minutes)
 const AUTO_SYNC_INTERVAL_MS = 5 * 60 * 1000;
+
+// Shown after "Sync failed: "
+const RELAYS_NOT_READ = "your relays didn't answer";
 
 // ═══════════════════════════════════════════════════════════════
 // STATE
@@ -425,9 +429,11 @@ export async function syncDrafts(): Promise<void> {
   try {
     // Fetch remote drafts. Relays hold recipe AND article drafts under the
     // same kind; only recipe drafts belong in this store.
-    const { drafts: fetched, foreignIds } = await fetchRemoteDraftSet();
+    const { drafts: fetched, foreignIds, complete } = await fetchRemoteDraftSet();
     // Someone else is signed in by now: these aren't theirs.
     if (get(draftOwner) !== owner) return;
+    // Not known what the relays have: nothing here counts as missing there.
+    if (!complete) throw new Error(RELAYS_NOT_READ);
     const allRemote = withoutDeleted(fetched, owner);
     const remoteDrafts = allRemote.filter((d) => d.draftType === 'recipe');
     onRelays = new Map(remoteDrafts.map((d) => [d.id, d.createdAt]));
@@ -454,11 +460,16 @@ export async function syncDrafts(): Promise<void> {
 
     // Publish any local-only drafts to remote. Skip local copies the relays
     // did not return whose id this app did not create (foreign app drafts).
-    for (const { id } of merged) {
-      if (!canTouchRemote(id)) continue;
+    const waiting = merged
+      .filter(({ id }) => canTouchRemote(id))
+      .flatMap(({ id }) => toUpload(id) ?? []);
+    const dateFor = await uploadDates(owner, waiting, onRelays);
+    if (get(draftOwner) !== owner) return;
+    for (const { id } of waiting) {
       const draft = toUpload(id);
-      if (!draft) continue;
-      const success = await publishDraft(draft, owner).catch(() => false);
+      const changedAt = draft && dateFor(draft);
+      if (!draft || !changedAt) continue;
+      const success = await publishDraft(draft, owner, changedAt).catch(() => false);
       if (get(draftOwner) !== owner) return;
       markSynced(draft, success);
     }
@@ -845,7 +856,7 @@ export async function migrateLocalDraftsToRemote(): Promise<{ migrated: number; 
     if (!canTouchRemote(id)) continue;
     const draft = toUpload(id);
     if (!draft || !hasRecipeDraftContent(draft)) continue;
-    const success = await publishDraft(draft, owner).catch(() => false);
+    const success = await publishDraft(draft, owner, draft.updatedAt).catch(() => false);
     if (get(draftOwner) !== owner) return { migrated, failed };
     markSynced(draft, success);
     if (success) migrated++;
@@ -921,8 +932,9 @@ export async function forceRefreshFromRemote(): Promise<void> {
   }));
 
   try {
-    const { drafts: fetched, foreignIds } = await fetchRemoteDraftSet();
+    const { drafts: fetched, foreignIds, complete } = await fetchRemoteDraftSet();
     if (get(draftOwner) !== owner) return;
+    if (!complete) throw new Error(RELAYS_NOT_READ);
     const allRemote = withoutDeleted(fetched, owner);
     const remoteDrafts = allRemote.filter((r) => r.draftType === 'recipe');
     onRelays = new Map(remoteDrafts.map((r) => [r.id, r.createdAt]));
