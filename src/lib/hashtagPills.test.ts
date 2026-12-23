@@ -87,6 +87,13 @@ describe('deselect', () => {
 
   it('leaves a # glued to a word untouched, as extraction does', () => {
     expect(removeHashtag('word#foodstr #foodstr', 'foodstr')).toBe('word#foodstr');
+    expect(removeHashtag('#food-prep today #food', 'food')).toBe('#food-prep today');
+  });
+
+  it('leaves the rest of the note as it was typed', () => {
+    expect(removeHashtag('a  b\n  - one\n  - two #food\n\n#food', 'food')).toBe('a  b\n  - one\n  - two');
+    expect(removeHashtag('Try #food, now', 'food')).toBe('Try , now');
+    expect(removeHashtag('#food #food soup', 'food')).toBe('soup');
   });
 });
 

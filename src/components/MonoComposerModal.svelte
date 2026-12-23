@@ -34,6 +34,7 @@
     clearMonoQuotedNote,
     type MonoReplyContext
   } from '$lib/monoComposerStore';
+  import { showToast } from '$lib/toast';
   import { requireAuth } from '$lib/auth/requireAuth';
   import type { MonoTab, SavedDraft } from '$lib/sidecar/mount';
 
@@ -90,6 +91,8 @@
   }
 
   function handleClose() {
+    // Closed before it could show the drafts it was asked for: that ask is over.
+    draftsAnswered = get(monoComposerDraftsRequest);
     clearMonoQuotedNote();
     monoPrefillText.set(null);
     monoRestore.set(null);
@@ -103,6 +106,10 @@
 
   /** Back to the draft that closing just saved. */
   function reopen(saved: SavedDraft) {
+    if (posting) {
+      showToast('info', 'Still posting. Try again in a moment.');
+      return;
+    }
     if (saved.reply) openMonoReply(saved.reply);
     else if (!saved.id) openMonoComposerDrafts();
     else if (saved.tab === 'recipes') openMonoRecipe(saved.id);

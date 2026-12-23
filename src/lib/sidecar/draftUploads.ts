@@ -49,6 +49,10 @@ export function registerOpenForms(forms: OpenForms): () => void {
   return () => openForms.delete(forms);
 }
 
+/** Articles that have been saved. One of these that isn't there was deleted. */
+const savedArticles = new Set<string>();
+articleDrafts.subscribe((all) => all.forEach((d) => savedArticles.add(d.id)));
+
 /** Change one article, wherever it is now. False if it is gone. `unsaved` is the
  *  article as it was, if it had not been saved yet when the work was started. */
 export function patchArticle(
@@ -67,7 +71,7 @@ export function patchArticle(
   }
   if (open) return true;
   if (get(draftOwner) !== owner) return false;
-  const stored = get(articleDrafts).find((d) => d.id === id) ?? unsaved;
+  const stored = get(articleDrafts).find((d) => d.id === id) ?? (savedArticles.has(id) ? undefined : unsaved);
   if (!stored) return false;
   const parts: ArticleParts = {
     id,

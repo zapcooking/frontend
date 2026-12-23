@@ -2426,6 +2426,13 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
   let moreView: 'main' | 'schedule' = 'main';
 
   function paintReschedBanner() {
+    // The scheduled post is in the editor only, never in the drafts: what would
+    // put another draft there steps aside until this is done or closed.
+    if (!isReplyMode) draftsBtn.hidden = !!rescheduling;
+    for (const b of kindsEl.querySelectorAll<HTMLElement>('.compose-mode')) {
+      const tab = b.dataset.tab;
+      b.hidden = !!rescheduling && (tab === 'notes' || tab === 'polls') && tab !== editorTab;
+    }
     if (!rescheduling || (currentTab !== 'notes' && currentTab !== 'polls')) {
       reschedBannerEl.hidden = true;
       reschedBannerEl.replaceChildren();
@@ -2553,6 +2560,27 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
     return true;
   }
 
+  // What the saved copy of the recipe or article on screen held when it was opened
+  // or last saved from here. A saved copy holding anything else was changed
+  // somewhere else. Only what a relay's copy keeps is compared.
+  let recipeBase = '';
+  let articleBase = '';
+  // Changed here since it was opened.
+  let recipeEdited = false;
+  let articleEdited = false;
+  /** The article on screen, for its uploads: the id changes if it becomes a draft of its own. */
+  let articleRef = { id: '' };
+  const sumOf = (parts: unknown[]) =>
+    JSON.stringify(parts, (_, v) => (typeof v === 'string' ? v.trim() : v));
+  const recipeSum = (d: RecipeDraft) =>
+    sumOf([
+      d.title, d.images.filter(Boolean), d.tags.map((t) => t.title), d.summary, d.chefsnotes, d.preptime,
+      d.cooktime, d.servings, d.ingredients.filter((i) => i.trim()), d.directions.filter((i) => i.trim()),
+      d.additionalMarkdown, d.sourceUrl || ''
+    ]);
+  const articleSum = (d: ArticleDraft) =>
+    sumOf([d.title, d.subtitle, d.content, d.coverImage, d.tags || [], d.customSlug || '']);
+
   function loadRecipeState(next: RecipeEditorState) {
     recipeForm = {
       ...next,
@@ -2567,6 +2595,9 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
     recipeQueued = null;
     forkEdited = false;
     recipeExtrasOpen = Boolean(recipeForm.additionalMarkdown.trim() || recipeForm.sourceUrl.trim());
+    const stored = recipeForm.draftId ? getRecipeDraftWithSyncState(recipeForm.draftId) : undefined;
+    recipeBase = stored ? recipeSum(stored) : '';
+    recipeEdited = false;
     opts.onRecipeDraftChange?.(recipeForm.draftId);
   }
 
@@ -2642,6 +2673,9 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
     articleForm.customSlug = draft.customSlug || '';
     articleForm.createdAt = draft.createdAt || Date.now();
     articleForm.localOnly = draft.localOnly;
+    articleRef = { id: draft.id };
+    articleEdited = false;
+    articleBase = articleSum(draft);
     articleSlugCollision = false;
     // One-time migration: persist Markdown back if the loaded draft was legacy Tiptap HTML.
     if (
@@ -2650,7 +2684,9 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
       normalizedBody !== draft.content &&
       get(draftOwner) === mountOwner
     ) {
-      saveArticleDraft(toArticleDraft(), false);
+      const migrated = toArticleDraft();
+      articleBase = articleSum(migrated);
+      saveArticleDraft(migrated, false);
     }
   }
 
@@ -2661,6 +2697,8 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
 
   /** The form on screen was changed by a finished upload: draw it, then save it. */
   function formChanged(tab: 'reads' | 'recipes') {
+    if (tab === 'reads') articleEdited = true;
+    else recipeEdited = true;
     if (currentTab !== tab) {
       if (tab === 'reads') saveArticleNow(false);
       else saveRecipeNow(false);
@@ -2721,15 +2759,19 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
     id: string | null;
     /** A scheduled post's temporary copy: never saved as a draft. */
     temporary?: boolean;
+    /** A reply that is saved. Gone since, it was deleted. */
+    savedReply?: boolean;
   }
   let session: EditorSession = { id: null };
   /** Those an upload was started in: their ids follow a draft that sync gave a new one. */
   const uploadSessions = new Set<EditorSession>();
   function startUploadHere(): EditorSession {
     if (rescheduling) session.temporary = true;
+    if (isReplyMode) session.savedReply = replyIsSaved();
     uploadSessions.add(session);
     return session;
   }
+  const replyIsSaved = () => !!getReplyDraft(replyDraftKey, mountOwner);
   const sessionKey = (of: EditorSession) =>
     isReplyMode ? `reply:${replyDraftKey}` : of.id && `draft:${of.id}`;
   const openEditor: OpenEditor = {
@@ -2762,6 +2804,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
     if (isReplyMode) {
       if (!replyDraftKey || !mountOwner || closedByPost) return false;
       const rec = getReplyDraft(replyDraftKey, mountOwner);
+      if (!rec && from.savedReply) return false;
       const draft = {
         media: fromReplyMediaAttachments(rec?.media || []),
         poll: rec ? replyPollDraft(rec, nowSecs) : null
@@ -2771,8 +2814,10 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
         text: rec?.text || '',
         media: toReplyMediaAttachments(draft.media),
         poll: pollConfigFromDraft(draft.poll, nowSecs),
-        pollDraft: draft.poll
+        pollDraft: draft.poll,
+        tab: rec?.tab
       });
+      from.savedReply = replyIsSaved();
       return true;
     }
     const all = loadDrafts(mountOwner);
@@ -2842,6 +2887,9 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
   let activeLoadedRelayAt = 0;
   let activeLoadedSum = '';
   let tabDirty = false;
+  let savingForm = false;
+  /** Articles changed here and left for another one or another tab: they go to relays at close. */
+  const unsentArticles = new Set<string>();
   let parkedDirtyHasContent = false;
   let parkedSaveFailed = false;
   // Compact dock strip tracks which media objects have already been seen so
@@ -2872,12 +2920,12 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
     if (recipeForm.isFork || recipePublished) return true;
     if (!recipeHasContent() && !recipeForm.draftId) return true;
     if (get(draftOwner) !== mountOwner) return false;
+    savingForm = true;
     try {
       const syncAvailable =
         Boolean(mountOwner) &&
         syncToRelays &&
-        me() === mountOwner &&
-        get(recipeDraftSyncState).syncAvailable;
+        me() === mountOwner;
       const result = saveRecipeDraft(
         recipeDraftInputFromState(recipeForm),
         recipeForm.draftId || undefined,
@@ -2893,11 +2941,14 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
       }
       const changedId = recipeForm.draftId !== result.draftId;
       recipeForm.draftId = result.draftId;
+      recipeBase = recipeSum(result.draft);
       recipeForm.address = result.draft.address;
       if (changedId) opts.onRecipeDraftChange?.(result.draftId);
       return true;
     } catch {
       return false;
+    } finally {
+      savingForm = false;
     }
   }
 
@@ -2906,7 +2957,12 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
     try {
       if (!articleHasContent() && !tabDirty) return true;
       const shouldSync = Boolean(mountOwner) && syncToRelays && me() === mountOwner;
-      saveArticleDraft(toArticleDraft(), shouldSync);
+      const draft = toArticleDraft();
+      const sum = articleSum(draft);
+      if (shouldSync) unsentArticles.delete(draft.id);
+      else if (sum !== articleBase) unsentArticles.add(draft.id);
+      articleBase = sum;
+      saveArticleDraft(draft, shouldSync);
       if (shouldSync) articleForm.localOnly = undefined;
       return true;
     } catch {
@@ -2987,10 +3043,13 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
       const nowSecs = Math.floor(Date.now() / 1000);
       saveReplyDraft(replyDraftKey, mountOwner, {
         text: editorApi.getText(),
-        media: editorTab === 'polls' ? [] : toReplyMediaAttachments(media),
-        poll: editorTab === 'polls' ? pollConfigFromDraft(pollDraft as PollDraft | null, nowSecs) : null,
-        pollDraft: editorTab === 'polls' ? (pollDraft as PollDraft | null) : null
+        // The pictures and the poll are both kept, whichever tab is showing.
+        media: toReplyMediaAttachments(media),
+        poll: pollConfigFromDraft(pollDraft as PollDraft | null, nowSecs),
+        pollDraft: pollDraft as PollDraft | null,
+        tab: editorTab
       });
+      session.savedReply = replyIsSaved();
       return true;
     }
     const storedAll = loadDrafts(mountOwner);
@@ -3039,6 +3098,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
   /** Put a draft (or nothing) in the editor, as the one being written. */
   function loadEditor(d: ComposerDraft | null, id: string | null = d ? d.id : null) {
     closeAltEditor(false);
+    blankSinceOpen = false;
     activeId = id;
     session = { id };
     activeLoadedRelayAt = d?.relay?.at ?? 0;
@@ -3057,6 +3117,11 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
     pollEditor.paint();
     refreshPostState();
   }
+
+  /** The editor opened with nothing to show, and nothing has been put in it since:
+   *  a draft a sync brings in may be. Blank by choice (New note, a draft deleted
+   *  or posted), it stays blank. */
+  let blankSinceOpen = false;
 
   const latestOfKind = (kind: DraftKind) =>
     listDrafts(loadDrafts(mountOwner)).find((d) => d.kind === kind) || null;
@@ -3101,11 +3166,15 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
     editorTab = tab;
     const id = parked[tab];
     loadEditor(id ? loadDrafts(mountOwner)[id] || null : latestOfKind(kindOfTab(tab)), id || undefined);
+    blankSinceOpen = !activeId;
   }
 
   function draftSaveSoon() {
     if (destroyed) return;
     tabDirty = true;
+    blankSinceOpen = false;
+    if (currentTab === 'recipes') recipeEdited = true;
+    if (currentTab === 'reads') articleEdited = true;
     if (recipeIsUnsavable()) forkEdited = true;
     clearRepeatAsked();
     if (draftTimer) clearTimeout(draftTimer);
@@ -3115,12 +3184,13 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
   /** Drafts pushed and pulled: blanks first, then what changed, then a read. */
   function syncDrafts(retry = false) {
     return draftSync.sync({ retry }).then((report) => {
+      // Uploads outlive the composer.
+      for (const from of uploadSessions) {
+        if (from.id && report.forked?.[from.id]) from.id = report.forked[from.id];
+      }
       if (destroyed || !root.isConnected) return report;
       if (report.unopened || !report.failed) unopenedDrafts = report.unopened ?? 0;
       if (report.forked) {
-        for (const from of uploadSessions) {
-          if (from.id && report.forked[from.id]) from.id = report.forked[from.id];
-        }
         if (activeId && report.forked[activeId]) {
           activeId = report.forked[activeId];
           session.id = activeId;
@@ -3148,7 +3218,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
               activeLoadedRelayAt = remote.relay?.at ?? activeLoadedRelayAt;
               activeLoadedSum = contentSum(remote);
             }
-          } else if (!draftHasContent(noteFields())) {
+          } else if (blankSinceOpen && !draftHasContent(noteFields())) {
             const latest = latestOfKind(kindOfTab(editorTab));
             if (latest) loadEditor(latest);
           }
@@ -3196,6 +3266,18 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
     draftsCountEl.textContent = count ? String(count) : '';
   }
 
+  /** Another draft is about to be in the editor: the time, and the post it would
+   *  replace, belonged to the last one. The scheduled post stays as it was. */
+  function leaveSchedule() {
+    if (scheduledAt === null && !rescheduling) return;
+    scheduledAt = null;
+    schedulePickerInitialAt = null;
+    rescheduling = null;
+    paintReschedBanner();
+    paintOptionChips();
+    postLabel.textContent = postLabelText();
+  }
+
   /** Put a saved note or poll in the editor, as the draft being written. */
   function openDraft(d: ComposerDraft) {
     parkCurrentDraft(); // the one on screen stays saved, as its own draft
@@ -3205,6 +3287,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
       parked[editorTab] = activeId;
       editorTab = tab;
     }
+    leaveSchedule();
     loadEditor(d);
     setPane(tab);
   }
@@ -3233,6 +3316,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
     const tab: EditorTab = currentTab === 'polls' ? 'polls' : 'notes';
     swapEditorTo(tab);
     saveEditor();
+    leaveSchedule();
     loadEditor(null);
     setPane(tab);
     savedEl.replaceChildren();
@@ -3456,8 +3540,12 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
     try {
       say('Checking your relays…');
       // What relays hold under each one decides what may be written there.
-      await syncRecipeDrafts().catch(() => {});
+      const read = await syncRecipeDrafts().catch(() => false);
       if (me() !== mountOwner) return;
+      if (mountOwner && !read) {
+        showToast('error', 'Could not read your relays, so nothing was changed. Try again.');
+        return;
+      }
       let done: number;
       if (how === 'turn') {
         done = turnIntoNotes(ids, mountOwner);
@@ -3466,7 +3554,9 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
         progress(0);
         done = await deleteConvertedNotes(ids, mountOwner, progress);
       }
-      if (done) {
+      if (how === 'delete' && done < ids.length && me() === mountOwner) {
+        showToast('error', `${done} of ${ids.length} deleted. Your signer or your relays did not take the next one.`);
+      } else if (done) {
         const notes = done === 1 ? '1 note' : `${done} notes`;
         showToast('success', how === 'turn' ? `${notes} back in your drafts.` : `${notes} deleted.`);
       } else if (convertedNotes(mountOwner).some((n) => ids.includes(n.id))) {
@@ -3961,8 +4051,10 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
           for (const m of media) if (m) dockSeen.add(m);
           if (rec.poll && replyContext?.allowPoll !== false) {
             pollDraft = replyPollDraft(rec, Math.floor(Date.now() / 1000));
-            currentTab = 'polls';
-            editorTab = 'polls';
+            if (rec.tab !== 'notes') {
+              currentTab = 'polls';
+              editorTab = 'polls';
+            }
           }
         }
       }
@@ -4091,6 +4183,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
       activeId = requestedDraft.id;
       session = { id: activeId };
       activeLoadedRelayAt = requestedDraft.relay?.at ?? 0;
+      activeLoadedSum = contentSum(requestedDraft);
       editorApi.setText(requestedDraft.text);
       if (requestedDraft.kind === 'note') media.push(...requestedDraft.media.map((m) => ({ ...m })));
       pollDraft = requestedDraft.poll ? JSON.parse(JSON.stringify(requestedDraft.poll)) : null;
@@ -4102,6 +4195,8 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
       activeId = latest ? latest.id : null;
       session = { id: activeId };
       activeLoadedRelayAt = latest?.relay?.at ?? 0;
+      activeLoadedSum = latest ? contentSum(latest) : '';
+      blankSinceOpen = !latest;
       if (latest) {
         editorApi.setText(latest.text);
         if (latest.kind === 'note') media.push(...latest.media.map((m) => ({ ...m })));
@@ -4147,7 +4242,8 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
       if (stagedLocalId && m.url) {
         landUploaded(from, [{ localId: stagedLocalId, media: m }]);
         // At once: the picture itself is no longer kept in this browser.
-        if (!destroyed && !closedByPost && (!mountOwner || me() === mountOwner)) saveNow();
+        const here = session === from && currentTab === editorTab;
+        if (here && !destroyed && !closedByPost && (!mountOwner || me() === mountOwner)) saveNow();
       }
     }
     if (destroyed) return;
@@ -5859,6 +5955,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
       if (mountOwner && me() === mountOwner) void syncDrafts();
     }
     session = { id: null };
+    blankSinceOpen = false;
     editorApi.setText('');
     media.length = 0;
     replyTo = null;
@@ -6055,9 +6152,10 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
         saveNow();
         const draftSnapshot = {
           text: editorApi.getText(),
-          media: asPoll ? [] : toReplyMediaAttachments(media),
-          poll: asPoll ? pollConfigFromDraft(pollDraft as PollDraft | null, nowSecs) : null,
-          pollDraft: asPoll ? (pollDraft as PollDraft | null) : null
+          media: toReplyMediaAttachments(media),
+          poll: pollConfigFromDraft(pollDraft as PollDraft | null, nowSecs),
+          pollDraft: pollDraft as PollDraft | null,
+          tab: editorTab
         };
         const bits = powBits;
         if (draftTimer) {
@@ -8669,12 +8767,12 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
         else delete articleForm.coverAlts[key];
       },
       later: () => {
-        const id = articleForm.id;
+        const ref = articleRef;
         // A new article is not stored until there is something in it.
-        const unsaved = get(articleDraftsStore).some((d) => d.id === id) ? undefined : toArticleDraft();
+        const unsaved = get(articleDraftsStore).some((d) => d.id === ref.id) ? undefined : toArticleDraft();
         return {
-          setUrl: (url) => patchArticle(mountOwner, id, (a) => { a.cover = url; }, unsaved),
-          setAlt: (url, alt) => patchArticle(mountOwner, id, (a) => { a.coverAlts[url] = alt; })
+          setUrl: (url) => patchArticle(mountOwner, ref.id, (a) => { a.cover = url; }, unsaved),
+          setAlt: (url, alt) => patchArticle(mountOwner, ref.id, (a) => { a.coverAlts[url] = alt; })
         };
       }
     }));
@@ -8869,7 +8967,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
         showToast('error', 'Sign in to upload images.');
         return;
       }
-      const articleId = articleForm.id;
+      const ref = articleRef;
       const token = beginArticleUpload(file.name);
       const at = body.selectionStart ?? body.value.length;
       const end = body.selectionEnd ?? at;
@@ -8893,12 +8991,12 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
       try {
         const info: Record<string, unknown> = {};
         const url = await composer.uploadMedia(file, pubkey, { info });
-        if (!finishArticleUpload(mountOwner, articleId, token, url)) {
+        if (!finishArticleUpload(mountOwner, ref.id, token, url)) {
           showToast('error', 'Your picture uploaded, but the article it was for is gone.');
         }
       } catch (e) {
-        finishArticleUpload(mountOwner, articleId, token, null);
-        if (!destroyed && articleForm.id === articleId) {
+        finishArticleUpload(mountOwner, ref.id, token, null);
+        if (!destroyed && articleRef === ref) {
           errEl.replaceChildren(...SidecarCore.uploadErrorParts(e));
         }
         showToast('error', (e as Error)?.message || 'Could not upload image.');
@@ -9044,7 +9142,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
         const body = document.createElement('div');
         body.className = 'preview-body';
         preview.appendChild(body);
-        composer.renderNotePreview(body, SidecarCore.previewNoteContent(editorApi.getText(), media));
+        composer.renderNotePreview(body, SidecarCore.previewNoteContent(editorApi.getText(), currentTab === 'polls' ? [] : media));
       } else if (currentTab === 'reads') {
         renderArticlePreview(preview);
       } else {
@@ -9071,8 +9169,11 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
   function setPane(tab: MonoTab, keepPreview = false) {
     // A save still waiting (or dirty content on the tab being left) is
     // written before switching away.
-    if (tab !== currentTab) parkCurrentDraft();
-    else if (draftTimer) saveNow();
+    if (tab !== currentTab) {
+      parkCurrentDraft();
+      // What was posted on the tab being left says nothing about this one.
+      closedByPost = false;
+    } else if (draftTimer) saveNow();
     paintPane(tab, keepPreview);
     opts.onTabChange?.(tab);
   }
@@ -9169,10 +9270,13 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
       const text = editorApi.getText();
       const next = toggleHashtag(text, tag);
       if (next === text) return;
+      const writing = editorApi.editor.contains(document.activeElement);
       editorApi.setText(next);
       draftSaveSoon();
       refreshPostState();
       paintCount();
+      // Picked with the keyboard, the pill keeps it for the next one.
+      if (!writing) return;
       // Redrawing the text dropped the caret: back to the end, after the tags.
       editorApi.focus();
       const end = document.createRange();
@@ -9253,7 +9357,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
     errEl.textContent = '';
 
     if (currentTab === 'notes' || currentTab === 'polls') {
-      const hadContent = draftHasContent(noteFields());
+      const hadContent = !rescheduling && draftHasContent(noteFields());
       let savedOk = false;
       if (hadContent) {
         savedOk = saveNow();
@@ -9262,7 +9366,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
       parked[editorTab] = null;
       replyTo = null;
       isSensitive = false;
-      scheduledAt = null;
+      leaveSchedule();
       paintReplySlot();
       paintOptionChips();
       loadEditor(null);
@@ -9531,6 +9635,10 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
     const nowSecs = Math.floor(Date.now() / 1000);
     activeId = null;
     session = { id: null };
+    activeLoadedRelayAt = 0;
+    activeLoadedSum = '';
+    blankSinceOpen = false;
+    pollDraft = null;
     media.length = 0;
     relayMode = restore.relayMode;
     const rawMedia = Array.isArray(restoredDraft?.media)
@@ -9615,11 +9723,14 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
 
   // Flush in-memory recipe/article drafts before an account switch rotates storage scopes.
   const stopBeforeOwner = beforeDraftOwnerChanges(() => {
-    if (currentTab === 'reads' && articleHasContent()) {
-      saveArticleNow(false);
-    } else if (currentTab === 'recipes' && recipeHasContent()) {
-      saveRecipeNow(false);
-    }
+    if ((currentTab !== 'reads' && currentTab !== 'recipes') || (!tabDirty && !draftTimer)) return;
+    if (draftTimer) clearTimeout(draftTimer);
+    draftTimer = null;
+    const hasContent = currentTabHasContent();
+    if (!(currentTab === 'reads' ? saveArticleNow(false) : saveRecipeNow(false))) return;
+    // Saved, for the account that wrote it: closing has nothing left to save.
+    tabDirty = false;
+    if (hasContent && !recipeIsUnsavable()) parkedDirtyHasContent = true;
   });
   const stopRecipeGaveUp = publishQueue.onRecipeGaveUp((gaveUpAddress) => {
     if (!recipeQueued || gaveUpAddress !== recipeQueued.address) return;
@@ -9631,6 +9742,58 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
       : "We couldn't confirm that your recipe was sent. Your changes are still here: publish again to retry.";
     refreshPostState();
   });
+  /** The saved copy of the recipe on screen was changed by a sync, or in another tab.
+   *  An untouched form shows it. An edit under way becomes a draft of its own. */
+  function recipeChangedElsewhere() {
+    if (savingForm || posting || recipeQueued || recipePublished || !recipeForm.draftId) return;
+    const stored = getRecipeDraftWithSyncState(recipeForm.draftId);
+    if (!stored) return;
+    const sum = recipeSum(stored);
+    if (sum === recipeBase) return;
+    // Another composer saved the same thing.
+    const same = sum === recipeSum({ ...stored, ...recipeDraftInputFromState(recipeForm) });
+    if (same) recipeBase = sum;
+    else if (recipeEdited) {
+      recipeForm.draftId = null;
+      recipeForm.address = undefined;
+      recipeBase = '';
+      // Once the sync has stored what it brought.
+      queueMicrotask(() => saveRecipeNow(false));
+    } else {
+      const next = recipeStateFromDraft(stored, me());
+      loadRecipeState({ ...next, imageAlts: { ...recipeForm.imageAlts, ...next.imageAlts } });
+      if (currentTab === 'recipes') paintPane('recipes', false);
+    }
+  }
+  function articleChangedElsewhere(all: ArticleDraft[]) {
+    if (savingForm || posting) return;
+    const stored = all.find((d) => d.id === articleForm.id);
+    if (!stored) return;
+    const sum = articleSum(stored);
+    if (sum === articleBase) return;
+    if (sum === articleSum(toArticleDraft())) articleBase = sum;
+    else if (articleEdited) {
+      const { id, createdAt } = createEmptyArticleDraft();
+      articleRef.id = id; // its uploads go with it
+      articleForm.id = id;
+      articleForm.createdAt = createdAt;
+      articleForm.localOnly = undefined;
+      articleBase = '';
+      articleCurrentDraftId.set(id);
+      queueMicrotask(() => saveArticleNow(false));
+    } else {
+      loadArticleDraftIntoForm({ ...stored, coverAlts: { ...articleForm.coverAlts, ...stored.coverAlts } });
+      if (currentTab === 'reads') paintPane('reads', false);
+    }
+  }
+  let articleDraftsInit = true;
+  const unsubArticleDrafts = articleDraftsStore.subscribe((all) => {
+    if (articleDraftsInit) {
+      articleDraftsInit = false;
+      return;
+    }
+    if (!destroyed && get(draftOwner) === mountOwner) articleChangedElsewhere(all);
+  });
   let recipeDraftsInit = true;
   const unsubRecipeDrafts = recipeDraftsStore.subscribe((drafts) => {
     if (recipeDraftsInit) {
@@ -9639,12 +9802,13 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
     }
     if (destroyed || get(draftOwner) !== mountOwner) return;
     paintDraftsCount();
+    recipeChangedElsewhere();
     if (recipeQueued?.draftId && !drafts.some((d) => d.id === recipeQueued?.draftId)) {
       const done = recipeQueued;
       recipeQueued = null;
       recipePublished = { naddr: done.naddr, title: done.title };
       recipeForm.draftId = null;
-      closedByPost = true;
+      if (currentTab === 'recipes') closedByPost = true;
       opts.onRecipeDraftChange?.(null);
       if (currentTab === 'recipes') {
         if (showPreview) showPreview = false;
@@ -9764,6 +9928,11 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
           } else showToast('error', 'Could not save the draft');
         }
       }
+      if (mountOwner && me() === mountOwner && get(draftOwner) === mountOwner) {
+        for (const draft of get(articleDraftsStore).filter((d) => unsentArticles.has(d.id))) {
+          saveArticleDraft(draft, true);
+        }
+      }
       destroyed = true;
       unregisterForms();
       openEditors.delete(openEditor);
@@ -9785,6 +9954,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
       unsubConverted();
       unsubMentions();
       unsubArticleDraftId();
+      unsubArticleDrafts();
       sheetObserver?.disconnect();
       scrollTarget.removeEventListener('scroll', onScroll);
       document.removeEventListener('selectionchange', onSelectionChange);
@@ -9806,10 +9976,12 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
     /** Open the saved drafts list (opens, never toggles it shut). */
     showDrafts() {
       if (stillPosting()) return;
+      if (rescheduling) return;
       if (!page.querySelector('.compose-drafts-pane')) renderDraftsPane();
     },
     setTab(tab: MonoTab) {
-      if (tab !== currentTab && stillPosting()) {
+      const otherKind = !!rescheduling && (tab === 'notes' || tab === 'polls') && tab !== editorTab;
+      if (tab !== currentTab && (otherKind || stillPosting())) {
         queueMicrotask(() => opts.onTabChange?.(currentTab));
         return;
       }

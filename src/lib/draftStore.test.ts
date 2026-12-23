@@ -147,6 +147,22 @@ describe('recipe draftStore', () => {
       expect(nip37.publishDraftDebounced).toHaveBeenCalledTimes(1);
     });
 
+    it('sends the draft once when it is closed: the older copy still waiting is dropped', () => {
+      const { draftId } = saveDraft({ ...emptyFields, title: 'Soup' });
+      nip37.cancelPendingPublish.mockClear();
+      saveDraft({ ...emptyFields, title: 'Stew' }, draftId!, true);
+      expect(nip37.cancelPendingPublish).toHaveBeenCalledWith(draftId);
+      expect(nip37.publishDraft).toHaveBeenCalledTimes(1);
+    });
+
+    it('is uploaded when the sign-in was restored after the store loaded', () => {
+      nip37.isDraftSyncAvailable.mockReturnValue(false);
+      initializeDraftStore();
+      nip37.isDraftSyncAvailable.mockReturnValue(true);
+      saveDraft({ ...emptyFields, title: 'Soup' }, undefined, true);
+      expect(nip37.publishDraft).toHaveBeenCalledTimes(1);
+    });
+
     it('deletes an existing draft the user emptied and tombstones it on relays', () => {
       const { draftId } = saveDraft({ ...emptyFields, title: 'Soup' });
       nip37.publishDraftDebounced.mockClear();
@@ -219,6 +235,17 @@ describe('recipe draftStore', () => {
       updateSyncAvailability(); // kicks off a background sync; await a clean one next
       await syncDrafts();
     }
+
+    it('is one sync however often it is asked for, and says whether relays were read', async () => {
+      let answer = (_: unknown) => {};
+      nip37.fetchRemoteDraftSet.mockImplementationOnce(() => new Promise((done) => (answer = done)));
+      const first = syncDrafts();
+      const second = syncDrafts();
+      answer({ drafts: [], foreignIds: [], complete: false });
+      expect(await Promise.all([first, second])).toEqual([false, false]);
+      expect(nip37.fetchRemoteDraftSet).toHaveBeenCalledTimes(1);
+      expect(await syncDrafts()).toBe(true);
+    });
 
     it('restores source attribution from a synced imported recipe draft', async () => {
       const sourceUrl = 'https://example.com/soup';

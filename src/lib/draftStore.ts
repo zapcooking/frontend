@@ -427,11 +427,24 @@ export function updateSyncAvailability(): void {
 // SYNC OPERATIONS
 // ═══════════════════════════════════════════════════════════════
 
+let syncing: { owner: string; done: Promise<boolean> } | null = null;
+
 /**
- * Sync drafts with remote relays
+ * Sync drafts with remote relays. Asked for while one is running, it is that one.
+ * Says whether the relays were read.
  */
-export async function syncDrafts(): Promise<void> {
-  if (!browser) return;
+export function syncDrafts(): Promise<boolean> {
+  const owner = get(draftOwner);
+  if (syncing?.owner === owner && get(stateStore).isSyncing) return syncing.done;
+  const done = runSync().finally(() => {
+    if (syncing?.done === done) syncing = null;
+  });
+  syncing = { owner, done };
+  return done;
+}
+
+async function runSync(): Promise<boolean> {
+  if (!browser) return false;
 
   ensureLoaded();
   const owner = get(draftOwner);
@@ -439,7 +452,7 @@ export async function syncDrafts(): Promise<void> {
   const syncAvailable = isDraftSyncAvailable();
   const state = get(stateStore);
   if (state.syncAvailable !== syncAvailable) stateStore.update((s) => ({ ...s, syncAvailable }));
-  if (!syncAvailable || state.isSyncing) return;
+  if (!syncAvailable || state.isSyncing) return false;
 
   stateStore.update((s) => ({
     ...s,
@@ -452,7 +465,7 @@ export async function syncDrafts(): Promise<void> {
     // same kind; only recipe drafts belong in this store.
     const { drafts: fetched, foreignIds, complete } = await fetchRemoteDraftSet();
     // Someone else is signed in by now: these aren't theirs.
-    if (get(draftOwner) !== owner) return;
+    if (get(draftOwner) !== owner) return false;
     // Not known what the relays have: nothing here counts as missing there.
     if (!complete) throw new Error(RELAYS_NOT_READ);
     const allRemote = withoutDeleted(fetched, owner);
@@ -485,13 +498,13 @@ export async function syncDrafts(): Promise<void> {
       .filter(({ id }) => canTouchRemote(id))
       .flatMap(({ id }) => toUpload(id) ?? []);
     const dateFor = await uploadDates(owner, waiting, onRelays);
-    if (get(draftOwner) !== owner) return;
+    if (get(draftOwner) !== owner) return false;
     for (const { id } of waiting) {
       const draft = toUpload(id);
       const changedAt = draft && dateFor(draft);
       if (!draft || !changedAt) continue;
       const success = await publishDraft(draft, owner, changedAt).catch(() => false);
-      if (get(draftOwner) !== owner) return;
+      if (get(draftOwner) !== owner) return false;
       markSynced(draft, success);
     }
 
@@ -506,8 +519,9 @@ export async function syncDrafts(): Promise<void> {
     }));
 
     console.log(`[DraftStore] Sync complete: ${merged.length} drafts`);
+    return true;
   } catch (error) {
-    if (get(draftOwner) !== owner) return;
+    if (get(draftOwner) !== owner) return false;
     const errorMessage = error instanceof Error ? error.message : 'Unknown error';
     console.error('[DraftStore] Sync failed:', error);
 
@@ -516,6 +530,7 @@ export async function syncDrafts(): Promise<void> {
       isSyncing: false,
       syncError: errorMessage
     }));
+    return false;
   }
 }
 
@@ -625,8 +640,9 @@ export function saveDraft(
 ): SaveDraftResult {
   ensureLoaded();
   const owner = get(draftOwner);
-  const state = get(stateStore);
-  let drafts = [...state.drafts];
+  // Asked now: the store may have loaded before the sign-in was restored.
+  const syncAvailable = isDraftSyncAvailable();
+  let drafts = [...get(stateStore).drafts];
   const now = Date.now();
 
   const hasContent = hasRecipeDraftContent(draft);
@@ -655,7 +671,7 @@ export function saveDraft(
     const index = drafts.findIndex((d) => d.id === existingId);
     if (index !== -1) {
       draftId = existingId;
-      const canSync = state.syncAvailable && canTouchRemote(draftId);
+      const canSync = syncAvailable && canTouchRemote(draftId);
       savedDraft = {
         ...drafts[index],
         ...draft,
@@ -672,7 +688,7 @@ export function saveDraft(
         id: draftId,
         createdAt: now,
         updatedAt: now,
-        syncStatus: state.syncAvailable ? 'syncing' : 'local'
+        syncStatus: syncAvailable ? 'syncing' : 'local'
       };
       drafts.unshift(savedDraft);
     }
@@ -684,7 +700,7 @@ export function saveDraft(
       id: draftId,
       createdAt: now,
       updatedAt: now,
-      syncStatus: state.syncAvailable ? 'syncing' : 'local'
+      syncStatus: syncAvailable ? 'syncing' : 'local'
     };
     drafts.unshift(savedDraft);
   }
@@ -719,10 +735,12 @@ export function saveDraft(
   // Handle remote sync (never overwrite a foreign d-tag we don't own)
   let syncPromise: Promise<boolean> | undefined;
 
-  if (state.syncAvailable && canTouchRemote(draftId)) {
+  if (syncAvailable && canTouchRemote(draftId)) {
     if (syncImmediately) {
       // Sync immediately and return promise
       resumeDraftUploads();
+      // One waiting to go would only send older text, and ask the signer again.
+      cancelPendingPublish(draftId);
       syncPromise = publishDraft(savedDraft, owner).then((success) => {
         if (get(draftOwner) === owner) markSynced(savedDraft, success);
         return success;

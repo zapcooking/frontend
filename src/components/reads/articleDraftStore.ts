@@ -13,6 +13,7 @@ import {
 	createEmptyDraft
 } from '$lib/articleEditor';
 import {
+	cancelPendingPublish,
 	publishArticleDraftDebounced,
 	publishArticleDraft,
 	deleteDraftRemote,
@@ -180,9 +181,8 @@ export function saveDraft(draft: ArticleDraft, syncToRelays: boolean = true): { 
 	let syncPromise: Promise<boolean> | undefined;
 	if (syncToRelays && isDraftSyncAvailable()) {
 		resumeDraftUploads();
-		// Use debounced publish for auto-saves, immediate for manual saves
-		publishArticleDraftDebounced(updatedDraft, get(draftOwner));
-		// For immediate sync (manual save), return a promise
+		// It goes now: one waiting to go would send older text, and ask the signer again.
+		cancelPendingPublish(updatedDraft.id);
 		const owner = get(draftOwner);
 		syncPromise = publishArticleDraft(updatedDraft, owner);
 		void syncPromise.then(
@@ -387,7 +387,7 @@ export async function syncDraftsFromRemote(): Promise<void> {
 			const remoteAt = onRelays.get(draft.id);
 			// Relays let go of it at its age: it goes there again once it's edited or saved.
 			if (remoteAt === undefined && draft.updatedAt < Date.now() - RELAYS_KEEP_MS) return false;
-			return remoteAt === undefined || draft.updatedAt > remoteAt;
+			return remoteAt === undefined || seconds(draft.updatedAt) > seconds(remoteAt);
 		});
 		const dateFor = await uploadDates(owner, waiting, onRelays);
 		if (get(draftOwner) !== owner) return;

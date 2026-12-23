@@ -7,6 +7,7 @@
  * back under that same d-tag: it replaces the recipe, and the app it came from
  * finds it again.
  */
+import { deletionWaits } from '$lib/draftDeletions';
 import { get } from 'svelte/store';
 import { draftOwner } from '$lib/draftOwner';
 import {
@@ -68,7 +69,7 @@ export function turnIntoNotes(ids: Iterable<string>, owner: string): number {
   return converted.length;
 }
 
-/** Delete these, one after the other: each may ask the signer. Returns how many went. */
+/** Delete these, one after the other: each may ask the signer. Stops when one doesn't go. Returns how many went. */
 export async function deleteConvertedNotes(
   ids: Iterable<string>,
   owner: string,
@@ -86,7 +87,11 @@ export async function deleteConvertedNotes(
       if (!storeDrafts(all, loadBlanks(owner), owner)) break;
       dropLocalDraft(id);
     } else {
+      const there = relayDate(id) > 0;
       await deleteDraftAndWait(id);
+      // Turned down by the signer, or by every relay: that goes for the rest too.
+      // This one is asked for again later.
+      if (there && deletionWaits(owner, id)) break;
     }
     onProgress(++done);
   }

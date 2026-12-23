@@ -8789,13 +8789,20 @@ window.SidecarCore = (function () {
     const prose = text.replace(/```[\s\S]*?```|`[^`\n]+`/g, ' ');
     const link = (prose.match(/https:\/\/[^\s]+/g) || []).find((u) => !IMG_EXT.test(u) && !VID_EXT.test(u));
     if (!link) return null;
-    const url = link.replace(/[.,!?;:'"]+$/, '');
+    // Punctuation after the link isn't part of it, nor is a bracket opened before it.
+    let url = link.replace(/[.,!?;:'"]+$/, '');
+    const extra = (close, open) => url.endsWith(close) && url.split(close).length > url.split(open).length;
+    let bracketed = false;
+    while (extra(')', '(') || extra(']', '[')) {
+      bracketed = true;
+      url = url.slice(0, -1).replace(/[.,!?;:'"]+$/, '');
+    }
     const meta = await fetchOgMeta(url);
     if (!meta) return null;
     const card = h('a', { className: 'link-card' });
     renderLinkCard(card, url, meta);
     const whole = text.trimEnd();
-    return { card, text: whole.endsWith(link) ? whole.slice(0, -link.length).trimEnd() : text };
+    return { card, text: !bracketed && whole.endsWith(link) ? whole.slice(0, -link.length).trimEnd() : text };
   }
 
   // A quoted note's text, with its link's card under it once that is known.

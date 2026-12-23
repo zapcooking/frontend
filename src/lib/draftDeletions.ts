@@ -94,6 +94,10 @@ export async function deleteFromRelays(
   else checkIn(0);
 }
 
+/** Deleted here, but no relay has taken the deletion yet. */
+export const deletionWaits = (owner: string, id: string): boolean =>
+  waiting(owner).some((d) => d.id === id);
+
 /** The cook went on with a draft they had emptied: keep it after all. */
 export function keepDraft(id: string): void {
   const owner = get(draftOwner);

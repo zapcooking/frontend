@@ -81,6 +81,16 @@ describe('the link in a quoted note', () => {
     expect(text(block)).toBe(`I read ${LINK}?b, and liked it`);
   });
 
+  it('is asked for without the bracket around it, which stays in the text', async () => {
+    const block = quote(`Good (see ${LINK}?h).`);
+    await vi.waitFor(() => expect(block.querySelector('.link-card')).not.toBeNull());
+    expect(asked).toEqual([`${LINK}?h`]);
+    expect(text(block)).toBe(`Good (see ${LINK}?h).`);
+    asked.length = 0;
+    quote('On https://en.wikipedia.org/wiki/Mole_(sauce)');
+    await vi.waitFor(() => expect(asked).toEqual(['https://en.wikipedia.org/wiki/Mole_(sauce)']));
+  });
+
   it('stays a link when nothing is known about the page', async () => {
     meta = async () => {
       throw new Error('offline');

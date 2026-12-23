@@ -306,6 +306,40 @@ describe('sync', () => {
     expect(published[1].created_at).toBeGreaterThan(published[0].created_at);
   });
 
+  it('asks once for deletions the signer turned down, until a sync is asked for', async () => {
+    const { io } = fakeRelays();
+    io.core = core;
+    const sync = createDraftSync(io);
+    for (const text of ['One', 'Two']) {
+      const r = writeDraft(loadDrafts(), loadBlanks(), null, note(text), 1000, ids);
+      storeDrafts(r.all, r.blanks);
+    }
+    await sync.sync();
+    for (const id of Object.keys(loadDrafts())) {
+      const gone = removeDraft(loadDrafts(), loadBlanks(), id);
+      storeDrafts(gone.all, gone.blanks);
+    }
+    const publish = vi.spyOn(io, 'publish').mockRejectedValue(new Error('User rejected'));
+    await sync.sync();
+    await sync.sync({ pull: false });
+    expect(publish).toHaveBeenCalledTimes(1);
+    await sync.sync({ retry: true });
+    expect(publish).toHaveBeenCalledTimes(2);
+  });
+
+  it('tells the signer someone asked, only when they did', async () => {
+    const { io, held } = fakeRelays();
+    io.core = core;
+    held.push({ id: 'x', pubkey: me, kind: 31234, created_at: 1_700_000_000, content: 'locked', tags: [['d', 'far'], ['k', '1']] });
+    const decrypt = vi.spyOn(io, 'decrypt').mockRejectedValue(new Error('denied'));
+    const sync = createDraftSync(io);
+    await sync.sync();
+    expect(decrypt.mock.calls[0][2]!.again).toBeUndefined();
+    expect(decrypt.mock.calls[0][2]!.alongside).toBeDefined();
+    await sync.sync({ retry: true });
+    expect(decrypt.mock.calls[1][2]!.again).toBeDefined();
+  });
+
   it('a posted draft is blanked on the relays and does not come back', async () => {
     const { io, published } = fakeRelays();
     io.core = core;

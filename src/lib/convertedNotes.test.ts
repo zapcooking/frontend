@@ -9,7 +9,9 @@ const ME = 'a'.repeat(64);
 const h = vi.hoisted(() => ({
   relays: [] as any[],
   published: [] as string[],
-  deleted: [] as string[]
+  deleted: [] as string[],
+  /** The signer says no to deletions. */
+  declines: false
 }));
 vi.mock('$app/environment', () => ({ browser: true }));
 vi.mock('$lib/nostr', () => ({ userPublickey: writable('') }));
@@ -18,7 +20,7 @@ vi.mock('$lib/nip37DraftService', () => ({
   findDraftCopies: async () => new Map(),
   publishDraft: async (d: { id: string }) => (h.published.push(d.id), true),
   publishDraftDebounced: vi.fn(),
-  deleteDraftRemote: async (id: string) => (h.deleted.push(id), Date.now()),
+  deleteDraftRemote: async (id: string) => (h.deleted.push(id), h.declines ? false : Date.now()),
   findRemoteDrafts: async () => [],
   isDraftSyncAvailable: () => true,
   cancelPendingPublish: vi.fn()
@@ -145,6 +147,17 @@ describe('deleting them', () => {
     // x-3 was not seen there: what is under its id may be another app's.
     expect(h.deleted).toEqual(['x-1']);
     expect(ids()).toEqual(['x-2']);
+  });
+
+  it('stops at the first one the signer turns down, and keeps the rest', async () => {
+    const all = ['x-1', 'x-2', 'x-3'].map((id) => draft(id, { summary: id }));
+    h.relays = all.map(remote);
+    await open(...all);
+    h.declines = true;
+    expect(await deleteConvertedNotes(['x-1', 'x-2', 'x-3'], ME)).toBe(0);
+    h.declines = false;
+    expect(h.deleted).toEqual(['x-1']);
+    expect(ids()).toHaveLength(2);
   });
 
   it('never deletes a note that has the same d-tag', async () => {

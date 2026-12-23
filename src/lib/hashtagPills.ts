@@ -84,13 +84,19 @@ export function appendHashtag(content: string, tag: string): string {
  * alone here.
  */
 export function removeHashtag(content: string, tag: string): string {
-  const pattern = new RegExp(`(^|\\s)#${escapeRegex(tag)}(?![\\p{L}\\p{N}_])`, 'giu');
-  let out = content.replace(pattern, '$1');
-  // A removed token leaves a double space, a space against a newline, or a
-  // space at the very start.
-  out = out.replace(/ {2,}/g, ' ');
-  out = out.replace(/ \n/g, '\n').replace(/\n /g, '\n');
-  out = out.replace(/^ +/, '');
+  // It ends where the feed's does, but for the punctuation that can't end a tag.
+  const pattern = new RegExp(`(^|\\s)#${escapeRegex(tag)}(?=[.,!?;:)\\]}'"\u2026]*(?:[\\s#]|$))`, 'iu');
+  let out = content;
+  for (let match = pattern.exec(out); match; match = pattern.exec(out)) {
+    const before = out.slice(0, match.index);
+    const after = out.slice(match.index + match[0].length);
+    // One space goes with it: the one before, or at the start of a line the one after.
+    if (match[1] === ' ' || match[1] === '\t') {
+      out = before + (!after || /^\s/.test(after) ? '' : match[1]) + after;
+    } else {
+      out = before + match[1] + after.replace(/^[ \t]/, '');
+    }
+  }
   return trimTrailingWhitespace(out);
 }
 

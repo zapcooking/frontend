@@ -3,7 +3,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { nip19 } from 'nostr-tools';
 
 vi.mock('$lib/draftStore', () => ({}));
-vi.mock('../../components/reads/articleDraftStore', () => ({}));
+vi.mock('../../components/reads/articleDraftStore', () => ({ drafts: { subscribe: () => () => {} } }));
 vi.mock('$lib/draftOwner', () => ({}));
 vi.mock('$lib/relayListCache', () => ({}));
 vi.mock('$lib/feed/imeta', () => ({}));

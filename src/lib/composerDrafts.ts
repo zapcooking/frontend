@@ -28,6 +28,7 @@
 
 import { CLIENT_TAG_IDENTIFIER } from './consts';
 import { ZAP_COOKING_HANDLER_ADDRESS } from './nip89';
+import { askAgain, isUnapproved, type AskAgain } from './askAgain';
 
 /** Keyed per account: one account's drafts are never pushed, or shown, as
  *  another's on a shared device. */
@@ -757,7 +758,13 @@ export interface SyncIO {
   selfPubkey(): string;
   /** NIP-44 to self (for the captured owner). */
   encrypt(plaintext: string, owner?: string): Promise<string>;
-  decrypt(ciphertext: string, owner?: string): Promise<string>;
+  /** `again` when someone asked for this sync: what the signer turned down before is asked
+   *  again. `alongside` otherwise. Either way one "no" answers for the rest of the sync. */
+  decrypt(
+    ciphertext: string,
+    owner?: string,
+    ask?: { again?: AskAgain; alongside?: AskAgain }
+  ): Promise<string>;
   /** The relays drafts are sent to (the private list for the captured owner). */
   writeRelays(owner?: string): Promise<string[]>;
   /** The relays drafts are read from (private list and write relays for the captured owner). */
@@ -911,7 +918,12 @@ export function createDraftSync(io: SyncIO) {
     return out;
   }
 
-  async function run(pull: boolean, retry: boolean): Promise<SyncReport> {
+  // Deletions the signer turned down: not asked for again until someone asks for a sync.
+  const declinedBlanks = new Set<string>();
+
+  async function run(pull: boolean, again?: AskAgain): Promise<SyncReport> {
+    const retry = !!again;
+    const ask = again ? { again } : { alongside: askAgain() };
     const report: SyncReport = { pushed: 0, blanked: 0, pulled: 0, removed: 0, failed: 0, decrypted: 0 };
     // The store and the signer must be the same account, for the whole run.
     const who = io.selfPubkey();
@@ -956,7 +968,7 @@ export function createDraftSync(io: SyncIO) {
           }
           report.decrypted++;
           try {
-            const plain = await io.decrypt(ev.content, me);
+            const plain = await io.decrypt(ev.content, me, ask);
             if (!sameAccount()) return report;
             seen[d] = { at: ev.created_at };
             // Another client's way of deleting: nothing inside, or (iOS) an
@@ -1040,8 +1052,11 @@ export function createDraftSync(io: SyncIO) {
     }
 
     const seenForBlank = loadSeen(who);
+    const declinedKey = (d: string) => `${who}:${d}`;
+    if (retry) declinedBlanks.clear();
     for (const [d, prior] of Object.entries(loadBlanks_())) {
       if (!prior || prior.sentAt) continue; // already acknowledged; retained only as a cutoff
+      if (declinedBlanks.has(declinedKey(d))) continue;
       if (seenForBlank[d]?.retryAt && seenForBlank[d].at > blankCutoff(prior)) continue;
       if (!sameAccount()) return report;
       try {
@@ -1055,8 +1070,14 @@ export function createDraftSync(io: SyncIO) {
           store_(loadDrafts_(), blanks);
         }
         report.blanked++;
-      } catch {
+      } catch (e) {
         report.failed++;
+        if (!isUnapproved(e)) continue;
+        // One "no" answers for all of them.
+        for (const [id, blank] of Object.entries(loadBlanks_())) {
+          if (!blank.sentAt) declinedBlanks.add(declinedKey(id));
+        }
+        break;
       }
     }
 
@@ -1065,9 +1086,9 @@ export function createDraftSync(io: SyncIO) {
 
   let queued: Promise<SyncReport> | null = null;
   let queuedPull = false;
-  let queuedRetry = false;
-  const start = (pull: boolean, retry: boolean) => {
-    const p: Promise<SyncReport> = run(pull, retry).finally(() => {
+  let queuedAgain: AskAgain | undefined;
+  const start = (pull: boolean, again?: AskAgain) => {
+    const p: Promise<SyncReport> = run(pull, again).finally(() => {
       if (running === p) running = null;
     });
     running = p;
@@ -1088,17 +1109,17 @@ export function createDraftSync(io: SyncIO) {
      */
     sync(opts: { pull?: boolean; retry?: boolean } = {}): Promise<SyncReport> {
       const pull = opts.pull !== false;
-      const retry = opts.retry === true;
-      if (!running) return start(pull, retry);
+      const again = opts.retry === true ? askAgain() : undefined;
+      if (!running) return start(pull, again);
       queuedPull = queuedPull || pull;
-      queuedRetry = queuedRetry || retry;
+      queuedAgain = again ?? queuedAgain;
       if (!queued) {
         queued = running.then(() => {
-          const [p, r] = [queuedPull, queuedRetry];
+          const [p, a] = [queuedPull, queuedAgain];
           queued = null;
           queuedPull = false;
-          queuedRetry = false;
-          return start(p, r);
+          queuedAgain = undefined;
+          return start(p, a);
         });
       }
       return queued;

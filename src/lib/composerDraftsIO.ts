@@ -48,9 +48,9 @@ export function browserDraftIO(core: CoreHelpers, NT: unknown): SyncIO {
       assertOwner(target);
       return res.ciphertext;
     },
-    decrypt: async (ciphertext, owner) => {
+    decrypt: async (ciphertext, owner, ask) => {
       const target = assertOwner(owner);
-      const res = await decryptWithSource(target, ciphertext, detectEncryptionMethod(ciphertext));
+      const res = await decryptWithSource(target, ciphertext, detectEncryptionMethod(ciphertext), ask);
       assertOwner(target);
       return res.plaintext;
     },

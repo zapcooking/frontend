@@ -140,6 +140,8 @@ describe('articleDraftStore', () => {
       expect(get(store.pendingDraft)).toBeNull();
       expect(get(store.currentDraft)?.title).toBe('First post');
       expect(nip37.publishArticleDraft).toHaveBeenCalledTimes(1);
+      // Not a second time a moment later.
+      expect(nip37.publishArticleDraftDebounced).not.toHaveBeenCalled();
     });
 
     it('treats a body of only an image as content', () => {
@@ -283,6 +285,15 @@ describe('articleDraftStore', () => {
 
       expect(nip37.publishArticleDraftDebounced).not.toHaveBeenCalled();
       expect(get(store.drafts)).toHaveLength(1);
+    });
+
+    it('does not send again what relays have, dated in whole seconds', async () => {
+      const at = Math.floor(Date.now() / 1000) * 1000;
+      const mine = makeArticle('draft_1_mine', { title: 'Mine', updatedAt: at + 347 });
+      store.drafts.set([mine]);
+      nip37.fetchRemoteDrafts.mockResolvedValue([remoteOf({ ...mine, updatedAt: at }, at)]);
+      await store.syncDraftsFromRemote();
+      expect(nip37.publishArticleDraftDebounced).not.toHaveBeenCalled();
     });
 
     it('leaves a draft relays have let go of where it is, until it is saved again', async () => {

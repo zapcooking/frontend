@@ -33,6 +33,8 @@ export interface ReplyDraftRecord {
   poll: PollConfig | null;
   /** The same poll as the composer holds it, with what `poll` has no place for. */
   pollDraft?: PollDraft | null;
+  /** The tab it was being written on. Drafts from before this open on their poll. */
+  tab?: 'notes' | 'polls';
   /** Short display snippet for the dock pill. */
   preview: string;
   savedAt: number;
@@ -136,6 +138,7 @@ export function saveReplyDraft(
     media: MediaAttachment[];
     poll: PollConfig | null;
     pollDraft?: PollDraft | null;
+    tab?: 'notes' | 'polls';
   }
 ): void {
   if (!targetId || !pubkey) return;
@@ -150,6 +153,7 @@ export function saveReplyDraft(
     media: draft.media,
     poll: draft.poll,
     ...(draft.poll && draft.pollDraft ? { pollDraft: draft.pollDraft } : {}),
+    ...(draft.tab ? { tab: draft.tab } : {}),
     preview: draftPreview(draft.text, draft.media, draft.poll),
     // Strictly increasing per target, so two saves inside one millisecond
     // still read as different revisions (see replyDraftRevision).
