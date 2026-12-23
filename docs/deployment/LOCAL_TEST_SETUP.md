@@ -21,8 +21,8 @@ RELAY_API_SECRET=your_relay_api_secret_here
 # Optional: Enable membership notifications
 MEMBERSHIP_ENABLED=true
 
-# Optional: Cron secret for protecting the endpoint (can be omitted for local testing)
-# CRON_SECRET=your_secret_here
+# Required: the endpoints below refuse every call without it. Any value works locally.
+CRON_SECRET=your_cron_secret
 ```
 
 ## Step 1: Set Up Environment Variables
@@ -43,7 +43,8 @@ To test sending a notification to a specific npub, use the test endpoint:
 pnpm dev
 
 # In another terminal, test with the npub
-curl "http://localhost:5174/api/cron/test-notification?npub=npub1aeh2zw4elewy5682lxc6xnlqzjnxksq303gwu2npfaxd49vmde6qcq4nwx"
+curl -H "Authorization: Bearer your_cron_secret" \
+  "http://localhost:5174/api/cron/test-notification?npub=npub1aeh2zw4elewy5682lxc6xnlqzjnxksq303gwu2npfaxd49vmde6qcq4nwx"
 ```
 
 This will:
@@ -60,12 +61,6 @@ To test the full cron endpoint (which checks for expiring memberships from the A
 pnpm dev
 
 # Test the cron endpoint
-curl http://localhost:5174/api/cron/check-expiring-memberships
-```
-
-Or if you set a CRON_SECRET:
-
-```bash
 curl -H "Authorization: Bearer your_cron_secret" \
   http://localhost:5174/api/cron/check-expiring-memberships
 ```

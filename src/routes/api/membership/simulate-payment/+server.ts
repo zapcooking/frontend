@@ -17,6 +17,7 @@
 import { json, type RequestHandler } from '@sveltejs/kit';
 import { env } from '$env/dynamic/private';
 import { dev } from '$app/environment';
+import { pantryUrl } from '$lib/pantry.server';
 
 export const POST: RequestHandler = async ({ request, platform }) => {
   // Only allow in development mode
@@ -103,7 +104,7 @@ export const POST: RequestHandler = async ({ request, platform }) => {
     });
     
     // Add member to relay API
-    const addMemberRes = await fetch('https://pantry.zap.cooking/api/members', {
+    const addMemberRes = await fetch(pantryUrl('/api/members'), {
       method: 'POST',
       headers: {
         'Authorization': `Bearer ${API_SECRET}`,
@@ -143,7 +144,7 @@ export const POST: RequestHandler = async ({ request, platform }) => {
       
       console.log('[Simulate Payment] Auto-claiming NIP-05:', suggestedUsername);
       
-      const nip05Res = await fetch('https://pantry.zap.cooking/api/nip05/claim', {
+      const nip05Res = await fetch(pantryUrl('/api/nip05/claim'), {
         method: 'POST',
         headers: {
           'Authorization': `Bearer ${API_SECRET}`,

@@ -6,6 +6,7 @@
   import { isAdmin } from '$lib/adminAuth';
   import { signNip98AuthHeader } from '$lib/nip98';
   import { lightningService } from '$lib/lightningService';
+  import { pollForPayment, type PaymentPolling } from '$lib/paymentPolling';
   import {
     SPONSOR_PRICING,
     SPONSOR_DURATION_KEYS,
@@ -150,8 +151,7 @@
   let loading = false;
   let error: string | null = null;
   let sponsorId: string | null = null;
-  let receiveRequestId: string | null = null;
-  let pollInterval: ReturnType<typeof setInterval> | null = null;
+  let polling: PaymentPolling | null = null;
   let paymentConfirmed = false;
 
   // Derived
@@ -171,7 +171,7 @@
   }
 
   onDestroy(() => {
-    stopPaymentPolling();
+    polling?.stop();
   });
 
   function isValidUrl(str: string): boolean {
@@ -197,7 +197,6 @@
     error = null;
     paymentConfirmed = false;
     sponsorId = null;
-    receiveRequestId = null;
   }
 
   // ── Payment ───────────────────────────────────────────────────────
@@ -244,25 +243,8 @@
 
       const data = await response.json();
       sponsorId = data.sponsorId;
-      receiveRequestId = data.receiveRequestId;
 
-      const { setPaid } = await lightningService.launchPayment({
-        invoice: data.invoice,
-        onPaid: async () => {
-          stopPaymentPolling();
-          if (!paymentConfirmed) {
-            await verifyPayment();
-          }
-        },
-        onCancelled: () => {
-          stopPaymentPolling();
-          loading = false;
-          error = 'Payment cancelled.';
-        },
-      });
-
-      // Start polling as backup
-      startPaymentPolling(setPaid);
+      await openPayment(data.invoice, data.sponsorId, data.receiveRequestId);
     } catch (err: any) {
       console.error('[Sponsor] Payment error:', err);
       error = err.message || 'Failed to create invoice. Please try again.';
@@ -270,64 +252,46 @@
     }
   }
 
-  async function verifyPayment() {
-    if (!sponsorId || !receiveRequestId) return;
+  async function openPayment(invoice: string, id: string, requestId: string) {
+    let setPaid: ((response: { preimage: string }) => void) | null = null;
 
-    try {
-      const response = await fetch('/api/sponsor/verify-payment', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ sponsorId, receiveRequestId }),
-      });
-
-      if (response.ok) {
-        const data = await response.json();
-        if (data.success) {
-          paymentConfirmed = true;
-          loading = false;
-          stopPaymentPolling();
-          // Refresh showcase
-          fetchActiveSponsors();
-        }
-      }
-    } catch (err) {
-      console.error('[Sponsor] Verify error:', err);
-    }
-  }
-
-  function startPaymentPolling(setPaid: (response: { preimage: string }) => void) {
-    pollInterval = setInterval(async () => {
-      if (paymentConfirmed || !sponsorId || !receiveRequestId) return;
-
-      try {
-        const response = await fetch('/api/sponsor/verify-payment', {
+    // It keeps asking after the payment window or the form is closed: the invoice may have been
+    // paid. Only a new payment replaces it.
+    polling?.stop();
+    const current = pollForPayment(
+      () =>
+        fetch('/api/sponsor/verify-payment', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ sponsorId, receiveRequestId }),
-        });
-
-        if (response.ok) {
-          const data = await response.json();
-          if (data.success) {
-            paymentConfirmed = true;
-            stopPaymentPolling();
-            setPaid({ preimage: 'strike-confirmed' });
-            loading = false;
-            fetchActiveSponsors();
-          }
-        } else if (response.status !== 402) {
-          stopPaymentPolling();
-        }
-      } catch {
-        // Network error, keep polling
+          body: JSON.stringify({ sponsorId: id, receiveRequestId: requestId }),
+        }),
+      () => {
+        fetchActiveSponsors();
+        setPaid?.({ preimage: 'strike-confirmed' });
+        if (sponsorId !== id) return; // the form was cleared meanwhile
+        paymentConfirmed = true;
+        loading = false;
+        error = null;
       }
-    }, 3000);
-  }
+    );
+    polling = current;
 
-  function stopPaymentPolling() {
-    if (pollInterval) {
-      clearInterval(pollInterval);
-      pollInterval = null;
+    try {
+      const paymentWindow = await lightningService.launchPayment({
+        invoice,
+        onPaid: () => current.askNow(),
+        onCancelled: () => {
+          setPaid = null;
+          current.windowClosed();
+          if (sponsorId !== id) return;
+          loading = false;
+          error = 'Payment cancelled.';
+        },
+      });
+      setPaid = paymentWindow.setPaid;
+    } catch (err) {
+      current.stop();
+      throw err;
     }
   }
 

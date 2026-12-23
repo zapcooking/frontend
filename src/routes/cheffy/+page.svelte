@@ -51,6 +51,7 @@
   } from '$lib/stores/membershipStatus';
   import { activeWallet, getWalletKindName } from '$lib/wallet';
   import { sendPayment } from '$lib/wallet/walletManager';
+  import { PENDING_MESSAGE } from '$lib/wallet/paymentOutcome';
   import { lightningService } from '$lib/lightningService';
   import { fetchLightningAddressInvoice } from '$lib/lightningAddressInvoice';
   import Button from '../../components/Button.svelte';
@@ -298,7 +299,7 @@
   let zapModalOpen = false;
   let zapAmount = 21;
   let zapMessage = '';
-  type ZapStatus = 'idle' | 'paying' | 'success' | 'error';
+  type ZapStatus = 'idle' | 'paying' | 'success' | 'pending' | 'error';
   let zapStatus: ZapStatus = 'idle';
   let zapError = '';
   let showZapSuccess = false;
@@ -895,6 +896,11 @@
           description: zapMessage || `Zap to Cheffy from ${$userPublickey?.substring(0, 8)}...`,
           comment: zapMessage
         });
+        // It may still go through: this window offers no other try.
+        if (result.status === 'pending') {
+          zapStatus = 'pending';
+          return;
+        }
         if (!result.success) throw new Error(result.error || 'Payment failed');
         zapStatus = 'success';
         triggerZapSuccess();
@@ -1730,6 +1736,13 @@
           </p>
           <p class="text-caption mt-1">{zapThanksSubtitle}</p>
         </div>
+      </div>
+    {:else if zapStatus === 'pending'}
+      <div class="flex flex-col items-center justify-center py-4 gap-4" role="status">
+        <p class="text-lg font-semibold text-center" style="color: var(--color-text-primary)">
+          {PENDING_MESSAGE}
+        </p>
+        <Button on:click={() => (zapModalOpen = false)}>Close</Button>
       </div>
     {:else if zapStatus === 'error'}
       <div class="flex flex-col items-center justify-center py-4 gap-3">

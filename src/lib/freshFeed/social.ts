@@ -1,8 +1,7 @@
 import { isUrgentReason, type UrgentReason } from '$lib/reads/reportReason';
-import { outboxRelaySet } from '$lib/outboxPublish';
 import { writable, get, type Readable } from 'svelte/store';
 import type NDK from '@nostr-dev-kit/ndk';
-import { NDKEvent, type NDKFilter } from '@nostr-dev-kit/ndk';
+import type { NDKEvent, NDKFilter } from '@nostr-dev-kit/ndk';
 import type { NostrEvent } from '$lib/relayCollect';
 import { signAndSend, type SendResult, type SendSteps } from '$lib/signedSend';
 
@@ -95,6 +94,8 @@ export function nextBookmarkTags(tags: string[][], ref: string[], add: boolean):
   return add ? [...tags, ref] : tags.filter((t) => !sameRef(t, ref));
 }
 
+const BOOKMARKS = { kind: 10003, name: 'bookmarks' };
+
 const bookmarksStore = writable<string[][] | null>(null);
 /** The reader's public bookmark tags, once loaded. */
 export const bookmarks: Readable<string[][] | null> = { subscribe: bookmarksStore.subscribe };
@@ -107,25 +108,24 @@ export function isBookmarked(tags: string[][] | null, ref: string[]): boolean {
 export async function loadBookmarks(ndk: NDK, me: string): Promise<string[][]> {
   const cur = get(bookmarksStore);
   if (cur && bookmarksOwner === me) return cur;
-  const ev = await latest(ndk, me, 10003);
+  const ev = await latest(ndk, me, BOOKMARKS.kind);
+  const { rememberOwnList } = await import('$lib/ownListEdit');
+  rememberOwnList(me, BOOKMARKS, ev);
   bookmarksOwner = me;
   bookmarksStore.set(ev?.tags ?? []);
   return ev?.tags ?? [];
 }
 
+/** Throws OwnListError, with a message for the reader, when it wasn't saved. */
 export async function setBookmarked(ndk: NDK, me: string, ref: string[], add: boolean) {
-  const existing = await latest(ndk, me, 10003);
-  const tags = nextBookmarkTags(existing?.tags ?? [], ref, add);
-  if (tags) {
-    const ev = new NDKEvent(ndk);
-    ev.kind = 10003;
+  const { editOwnList } = await import('$lib/ownListEdit');
+  const { list } = await editOwnList(ndk, me, BOOKMARKS, (base) => {
+    const tags = nextBookmarkTags(base?.tags ?? [], ref, add);
     // Private bookmarks live encrypted in content: keep them as they are.
-    ev.content = existing?.content ?? '';
-    ev.tags = tags;
-    await ev.publish(await outboxRelaySet(ev, 'list'));
-  }
+    return tags && { tags, content: base?.content ?? '' };
+  });
   bookmarksOwner = me;
-  bookmarksStore.set(tags ?? existing?.tags ?? []);
+  bookmarksStore.set(list?.tags ?? []);
 }
 
 // --- Reports (NIP-56 kind 1984) ---

@@ -1,7 +1,7 @@
 import { get } from 'svelte/store';
 import { browser } from '$app/environment';
 import { goto } from '$app/navigation';
-import { userPublickey } from '$lib/nostr';
+import { ndk, userPublickey } from '$lib/nostr';
 import { lightningService } from '$lib/lightningService';
 import { getActiveWallet, type Wallet } from '$lib/wallet/walletStore';
 import {
@@ -15,6 +15,7 @@ import {
   type LightningCheckout,
   type PaymentAttempt
 } from './lightningCheckout';
+import { signAsMember } from './signAsMember';
 
 /**
  * NWC (3) and Spark (4) wallets pay inside the app. A browser-extension wallet
@@ -37,6 +38,7 @@ export function appLightningCheckout(
   }
   return createLightningCheckout(product, {
     fetch: (...args) => fetch(...args),
+    authorize: (url, body) => signAsMember(get(ndk), url, body),
     currentPubkey: () => get(userPublickey),
     wallet: {
       canPay: () => isInAppWallet(getActiveWallet()) && walletAvailability() !== 'none',

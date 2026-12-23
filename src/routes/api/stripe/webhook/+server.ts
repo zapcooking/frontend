@@ -22,9 +22,17 @@
 
 import { json, type RequestHandler } from '@sveltejs/kit';
 import { env } from '$env/dynamic/private';
-import { registerMember, renewMember } from '$lib/memberRegistration.server';
+import type Stripe from 'stripe';
+import {
+  PaymentBelongsToAnother,
+  cookPaymentFromSession,
+  registerCookPayment,
+  sessionWasRefunded,
+  type CookPayment
+} from '$lib/membershipPayments.server';
 import { GENESIS_CHECKOUT_TIER } from '$lib/founderRegistration.server';
 import { planRenewalFromInvoice } from '$lib/stripeRenewal';
+import { invoiceWasRefunded } from '$lib/stripeSubscriptions.server';
 
 export const POST: RequestHandler = async ({ request, platform }) => {
   // Membership feature flag guard
@@ -81,12 +89,12 @@ export const POST: RequestHandler = async ({ request, platform }) => {
     // Handle events
     switch (event.type) {
       case 'checkout.session.completed': {
-        await handleCheckoutCompleted(event.data.object, platform);
+        await handleCheckoutCompleted(event.data.object, platform, stripe);
         break;
       }
 
       case 'invoice.paid': {
-        await handleInvoicePaid(event.data.object, platform);
+        await handleInvoicePaid(event.data.object, platform, stripe);
         break;
       }
 
@@ -130,8 +138,11 @@ export const POST: RequestHandler = async ({ request, platform }) => {
  *
  * Extracts pubkey/tier/period from session metadata and registers the member.
  * Skips genesis sessions (complex founder-number logic handled client-side).
+ *
+ * A failure that could pass is thrown, so Stripe sends the event again. The
+ * confirmation page registers the same payment, and it still counts once.
  */
-async function handleCheckoutCompleted(session: any, platform: any) {
+async function handleCheckoutCompleted(session: any, platform: any, stripe: Stripe) {
   const metadata = session.metadata || {};
   const { pubkey, tier, period } = metadata;
 
@@ -167,52 +178,39 @@ async function handleCheckoutCompleted(session: any, platform: any) {
     return;
   }
 
-  // Validate tier
-  if (!tier || !['cook', 'pro'].includes(tier)) {
-    console.error('[Stripe Webhook] Invalid tier in metadata:', tier);
+  const read = cookPaymentFromSession(session);
+  if ('error' in read) {
+    console.error(`[Stripe Webhook] ${read.error}:`, { sessionId: session.id, tier, period });
     return;
   }
 
-  // Validate period (accept '2year' for backward compatibility with existing subscriptions)
-  if (!period || !['annual', '2year', 'monthly'].includes(period)) {
-    console.error('[Stripe Webhook] Invalid period in metadata:', period);
+  const apiSecret = requireApiSecret(platform);
+  if (await sessionWasRefunded(stripe, session)) {
+    console.log('[Stripe Webhook] Checkout was refunded, skipping:', session.id);
     return;
   }
+  await register({ ...read.payment, pubkey }, apiSecret, stripe);
+}
 
-  // Get API secret for relay API
-  const API_SECRET = platform?.env?.RELAY_API_SECRET || env.RELAY_API_SECRET;
-  if (!API_SECRET) {
-    console.error('[Stripe Webhook] RELAY_API_SECRET not configured');
-    return;
-  }
+/** Thrown, not returned: Stripe's retries can outlast a missing setting. */
+function requireApiSecret(platform: any): string {
+  const apiSecret = platform?.env?.RELAY_API_SECRET || env.RELAY_API_SECRET;
+  if (!apiSecret) throw new Error('RELAY_API_SECRET not configured');
+  return apiSecret;
+}
 
-  // Normalize '2year' to 'annual' for backward compatibility with legacy subscriptions
-  const normalizedPeriod: 'annual' | 'monthly' = period === '2year' ? 'annual' : period as 'annual' | 'monthly';
-
+async function register(payment: CookPayment, apiSecret: string, stripe: Stripe) {
   try {
-    const result = await registerMember({
-      pubkey,
-      tier: tier as 'cook' | 'pro',
-      period: normalizedPeriod,
-      paymentMethod: 'stripe',
-      apiSecret: API_SECRET,
+    const result = await registerCookPayment(payment, apiSecret, stripe);
+    console.log('[Stripe Webhook] Payment registered:', {
+      paymentId: payment.id,
+      pubkey: payment.pubkey.substring(0, 16) + '...',
+      status: result.status
     });
-
-    if (result.alreadyExists) {
-      console.log('[Stripe Webhook] Member already registered (idempotent):', pubkey.substring(0, 16) + '...');
-    } else {
-      console.log('[Stripe Webhook] Member registered successfully:', {
-        pubkey: pubkey.substring(0, 16) + '...',
-        tier,
-        period,
-        subscriptionEnd: result.subscriptionEnd,
-        nip05: result.nip05,
-      });
-    }
-  } catch (regError: any) {
-    console.error('[Stripe Webhook] Member registration failed:', regError.message);
-    // Don't throw — webhook should still return 200 to prevent Stripe retries
-    // The client-side complete-payment flow serves as a fallback
+  } catch (error) {
+    if (!(error instanceof PaymentBelongsToAnother)) throw error;
+    // Sending it again can't help.
+    console.error('[Stripe Webhook] Payment is registered to another account:', payment.id);
   }
 }
 
@@ -223,15 +221,14 @@ async function handleCheckoutCompleted(session: any, platform: any) {
  * path that keeps a card member active past their first term — Stripe fires
  * checkout.session.completed on the initial checkout only.
  *
- * Unlike handleCheckoutCompleted, relay failures here are RETHROWN so the
- * endpoint returns 500 and Stripe redelivers. Registration has a client-side
- * fallback; renewal has none, so a swallowed error is a lost renewal and a
- * member locked out of access they paid for. A missing RELAY_API_SECRET is
- * thrown for the same reason — it is a misconfiguration a redelivery can outlive.
- * Only validation failures are logged-and-returned, because a redelivery carries
- * the same absent metadata and can never do better.
+ * Pantry failures are thrown so the endpoint returns 500 and Stripe
+ * redelivers: a swallowed error is a lost renewal and a member locked out of
+ * access they paid for. A missing RELAY_API_SECRET is thrown for the same
+ * reason — it is a misconfiguration a redelivery can outlive. Only validation
+ * failures are logged-and-returned, because a redelivery carries the same absent
+ * metadata and can never do better.
  */
-async function handleInvoicePaid(invoice: any, platform: any) {
+async function handleInvoicePaid(invoice: any, platform: any, stripe: Stripe) {
   const decision = planRenewalFromInvoice(invoice);
 
   if (decision.action === 'skip') {
@@ -282,48 +279,23 @@ async function handleInvoicePaid(invoice: any, platform: any) {
     subscriptionMonths: decision.subscriptionMonths,
   });
 
-  // A missing secret is a server misconfiguration, not a bad event, so it is
-  // THROWN rather than returned: returning would answer Stripe 200 and drop the
-  // renewal permanently, and a redelivery genuinely can succeed once the binding
-  // is fixed — Stripe retries over ~3 days, which is long enough for a person to
-  // notice and bind it. That is the same reasoning as the 404 discrimination in
-  // `renewMember`, and the opposite of the validation skips above, where a
-  // redelivery carries the same absent metadata and can never do better.
-  const API_SECRET = platform?.env?.RELAY_API_SECRET || env.RELAY_API_SECRET;
-  if (!API_SECRET) {
-    console.error('[Stripe Webhook] RELAY_API_SECRET not configured — renewal not applied, letting Stripe redeliver:', {
-      invoiceId: invoice.id,
-    });
-    throw new Error('RELAY_API_SECRET not configured');
-  }
-
-  const result = await renewMember({
-    pubkey: decision.pubkey,
-    subscriptionMonths: decision.subscriptionMonths,
-    paymentId: decision.paymentId,
-    apiSecret: API_SECRET,
-  });
-
-  if (result.notFound) {
-    console.error('[Stripe Webhook] Renewal for a pubkey with no membership record — nothing extended:', {
-      invoiceId: invoice.id,
-      pubkey: decision.pubkey.substring(0, 16) + '...',
-    });
+  const apiSecret = requireApiSecret(platform);
+  if (await invoiceWasRefunded(stripe, invoice)) {
+    console.log('[Stripe Webhook] Renewal was refunded, skipping:', { invoiceId: invoice.id });
     return;
   }
-
-  if (result.alreadyApplied) {
-    console.log('[Stripe Webhook] Renewal already applied (repeat delivery):', {
-      invoiceId: invoice.id,
-      pubkey: decision.pubkey.substring(0, 16) + '...',
-    });
-    return;
-  }
-
-  console.log('[Stripe Webhook] Membership renewed:', {
-    invoiceId: invoice.id,
-    pubkey: decision.pubkey.substring(0, 16) + '...',
-    subscriptionMonths: decision.subscriptionMonths,
-    subscriptionEnd: result.subscriptionEnd,
-  });
+  await register(
+    {
+      id: decision.paymentId,
+      paidAt: decision.paidAt,
+      method: 'stripe',
+      pubkey: decision.pubkey,
+      tier: decision.tier === 'pro' ? 'pro' : 'cook',
+      period: decision.period,
+      subscriptionId: decision.subscriptionId,
+      renewal: true
+    },
+    apiSecret,
+    stripe
+  );
 }

@@ -166,6 +166,8 @@ function createCookbookStore() {
   // event: relays keep the lower id when two versions tie on created_at,
   // which silently dropped saves made within one second.
   const lastPublishedAt = new Map<string, number>();
+  /** Lists with an edit that was sent and never confirmed (same keys). */
+  const uncertain = new Set<string>();
 
   // List edits run one at a time: two quick saves would otherwise both
   // build on the same base and one would drop the other's recipe.
@@ -375,21 +377,26 @@ function createCookbookStore() {
 
     const current = get({ subscribe }).lists.find(l => l.id === listId);
     const local = listEventOf(current, pubkey);
-    const fresh = isFreshAccount(pubkey);
+    const k = publishedKey(pubkey, listId);
+    // An account made in this browser session may save without enough answers.
+    // It's still read, because the same list can be made in another app, and
+    // once an edit wasn't confirmed the usual rule applies.
+    const fresh = isFreshAccount(pubkey) && !uncertain.has(k);
     let answers: Awaited<ReturnType<typeof readListFromRelays>>['answers'] = [];
     let ownWrite: string[] = [];
     let urls: string[] = [];
     try {
-      if (fresh) {
-        const { listRelayUrls } = await import('$lib/nip65Routing');
-        urls = await listRelayUrls(pubkey);
-      } else {
-        const read = await readListFromRelays(pubkey, listId, savedListQuery, { early: true });
-        if (read.discovery === 'unknown') {
+      // Every relay is waited for: the edit is published to all of them, and
+      // a slower one can have a newer list.
+      const read = await readListFromRelays(pubkey, listId, savedListQuery);
+      ({ answers, ownWrite, urls } = read);
+      if (read.discovery === 'unknown') {
+        if (!fresh) {
           console.warn("[CookbookStore] List edit refused: couldn't establish the member's write relays", listId);
           return { ok: false, message: unconfirmed };
         }
-        ({ answers, ownWrite, urls } = read);
+        const { listRelayUrls } = await import('$lib/nip65Routing');
+        urls = await listRelayUrls(pubkey);
       }
     } catch (error) {
       console.error('[CookbookStore] List read failed:', listId, error);
@@ -398,7 +405,7 @@ function createCookbookStore() {
     const decision = decideSavedListBase({
       answers,
       ownWrite,
-      local,
+      local: newestList(local, ...answers.map(a => a.list)),
       seen: getListSeen(pubkey, listId),
       fresh
     });
@@ -412,7 +419,6 @@ function createCookbookStore() {
     if (!isDefault && !create && !decision.base) return { ok: false, message: LIST_NOT_FOUND_MESSAGE };
     noteListSeen(pubkey, listId, decision.base);
 
-    const k = publishedKey(pubkey, listId);
     const next = buildSavedListEdit(decision.base, change, {
       dTag: listId,
       title: isDefault ? DEFAULT_LIST_TITLE : (create?.title ?? current?.title ?? listId),
@@ -456,6 +462,7 @@ function createCookbookStore() {
       console.error('[CookbookStore] List publish failed before sending:', listId, error);
       return { ok: false, message: publishFailed };
     }
+    uncertain.add(k);
     try {
       await publishUntilAcked(event, relaySet, LIST_PUBLISH_OK_TIMEOUT_MS);
     } catch (error) {
@@ -466,6 +473,7 @@ function createCookbookStore() {
       lastPublishedAt.set(k, event.created_at!);
       const stored = await findPublishedEdit(pubkey, listId, event, change, next.created_at);
       if (!stored) return { ok: false, uncertain: true, message: LIST_SAVE_UNCONFIRMED_MESSAGE };
+      uncertain.delete(k);
       noteListSeen(pubkey, listId, stored);
       await adoptList(
         stored.id === event.id ? event : new NDKEvent(ndkInstance, { ...stored, kind: 30001, pubkey } as never),
@@ -474,6 +482,7 @@ function createCookbookStore() {
       return { ok: true, changed: true, added: next.added };
     }
     lastPublishedAt.set(k, event.created_at!);
+    uncertain.delete(k);
     noteListSeen(pubkey, listId, {
       id: event.id,
       created_at: event.created_at!,
@@ -498,7 +507,7 @@ function createCookbookStore() {
     createdAt: number
   ): Promise<ListEvent | null> {
     try {
-      const read = await readListFromRelays(pubkey, listId, savedListQuery, { early: true });
+      const read = await readListFromRelays(pubkey, listId, savedListQuery);
       const lists = read.answers.map(a => a.list).filter((l): l is ListEvent => !!l);
       const ours = lists.find(l => l.id === event.id);
       if (ours) return ours;

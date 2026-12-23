@@ -19,6 +19,7 @@
  */
 
 import { env } from '$env/dynamic/private';
+import { readLiveEnv } from '$lib/live/env.server';
 
 // Types for Strike API
 export interface StrikeAmount {
@@ -87,7 +88,7 @@ function getStrikeConfig(platform?: any) {
   const apiKey = platform?.env?.STRIKE_API_KEY || env.STRIKE_API_KEY;
   const baseUrl =
     platform?.env?.STRIKE_API_BASE_URL || env.STRIKE_API_BASE_URL || 'https://api.strike.me';
-  const webhookSecret = platform?.env?.STRIKE_WEBHOOK_SECRET || env.STRIKE_WEBHOOK_SECRET;
+  const webhookSecret = readLiveEnv(platform, 'STRIKE_WEBHOOK_SECRET');
 
   if (!apiKey) {
     throw new Error(

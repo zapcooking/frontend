@@ -32,6 +32,7 @@ let members: Record<string, object> = {};
 const membershipsAsked = () => asked.filter((u) => u.includes('/api/members/'));
 const ACTIVE = { status: 'active', is_member: true, subscription_end: '2099-01-01T00:00:00Z' };
 const ENDED = { status: 'expired', is_member: false, subscription_end: '2026-01-01T00:00:00Z' };
+const CANCELLED = { ...ACTIVE, status: 'cancelled', is_member: false };
 const asked: string[] = [];
 
 type Answer = { status: number; location?: string; message?: string; data?: unknown };
@@ -288,6 +289,10 @@ describe('memberships', () => {
       ['a member', ACTIVE, 'ok', 'yes', 200],
       ['in the grace period', { ...ENDED, status: 'grace', is_member: true }, 'ok', 'yes', 200],
       ['ended', ENDED, 'ok', 'no', 403],
+      ['a founder with an old end date', { ...ENDED, founder: 'current' }, 'ok', 'yes', 200],
+      ['a founder with time left', { ...ACTIVE, founder: 'current' }, 'ok', 'yes', 200],
+      ['a cancelled founder', { ...CANCELLED, founder: 'cancelled' }, 'ok', 'no', 403],
+      ['ended, never a founder', { ...ENDED, founder: 'none' }, 'ok', 'no', 403],
       ['never a member', undefined, 'ok', 'no', 403],
       ['can’t be checked', ACTIVE, { downFor: 'members' }, 'unknown', 503]
     ];
