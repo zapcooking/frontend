@@ -10,7 +10,7 @@
  *   imageUrl: string,       // valid URL
  *   linkUrl: string,        // valid URL
  *   buyerPubkey: string,    // hex pubkey of buyer
- *   tier: 'headline' | 'kitchen_card',
+ *   tier: 'kitchen_card',   // 'headline' is refused: it isn't sold online
  *   durationKey: '24h' | '3d' | '7d' | '14d' | '30d',
  * }
  *
@@ -30,14 +30,11 @@ import { createInvoice as createStrikeInvoice } from '$lib/strikeService.server'
 import {
   storeSponsor,
   SPONSOR_PRICING,
-  type SponsorTier,
   type SponsorDurationKey,
   type SponsorRecord,
 } from '$lib/sponsorStore.server';
-import { SPONSOR_PROMO_MULTIPLIER } from '$lib/sponsorPricing';
 
 const HEX64_RE = /^[0-9a-fA-F]{64}$/;
-const VALID_TIERS: SponsorTier[] = ['headline', 'kitchen_card'];
 const VALID_DURATIONS: SponsorDurationKey[] = ['24h', '3d', '7d', '14d', '30d'];
 
 function isValidUrl(str: string): boolean {
@@ -55,6 +52,13 @@ export const POST: RequestHandler = async ({ request, platform }) => {
     const { title, description, imageUrl, linkUrl, buyerPubkey, tier, durationKey } = body;
 
     // ── Validation ──────────────────────────────────────────────
+    if (tier === 'headline') {
+      return json(
+        { error: "The Headline Banner isn't sold online. Email support@zap.cooking." },
+        { status: 400 }
+      );
+    }
+
     if (!title || typeof title !== 'string' || title.length < 1 || title.length > 80) {
       return json({ error: 'Title is required (1-80 characters)' }, { status: 400 });
     }
@@ -75,21 +79,20 @@ export const POST: RequestHandler = async ({ request, platform }) => {
       return json({ error: 'Invalid buyerPubkey format' }, { status: 400 });
     }
 
-    if (!tier || !VALID_TIERS.includes(tier as SponsorTier)) {
-      return json({ error: 'Invalid tier. Must be "headline" or "kitchen_card"' }, { status: 400 });
+    if (tier !== 'kitchen_card') {
+      return json({ error: 'Invalid tier. Must be "kitchen_card"' }, { status: 400 });
     }
 
     if (!durationKey || !VALID_DURATIONS.includes(durationKey as SponsorDurationKey)) {
       return json({ error: 'Invalid durationKey. Must be "24h", "3d", "7d", "14d", or "30d"' }, { status: 400 });
     }
 
-    const pricing = SPONSOR_PRICING[tier as SponsorTier][durationKey as SponsorDurationKey];
-    // Launch promo: 69% off all placements
-    const amountSats = Math.floor(pricing.sats * SPONSOR_PROMO_MULTIPLIER);
+    const pricing = SPONSOR_PRICING.kitchen_card[durationKey as SponsorDurationKey];
+    const amountSats = pricing.sats;
 
     // Convert sats → BTC string for Strike API
     const btcAmount = (amountSats / 100_000_000).toFixed(8);
-    const invoiceDescription = `zap.cooking Sponsor: "${title}" — ${tier === 'headline' ? 'Headline Banner' : 'Kitchen Card'} (${pricing.label})`;
+    const invoiceDescription = `zap.cooking Sponsor: "${title}" — Kitchen Card (${pricing.label})`;
 
     // ── Create invoice via Strike API ───────────────────────────
     console.log('[Sponsor] Creating invoice via Strike API...', { amountSats, tier, durationKey });
@@ -129,7 +132,7 @@ export const POST: RequestHandler = async ({ request, platform }) => {
       imageUrl,
       linkUrl,
       buyerPubkey,
-      tier: tier as SponsorTier,
+      tier: 'kitchen_card',
       durationKey: durationKey as SponsorDurationKey,
       amountSats,
       receiveRequestId,
