@@ -59,9 +59,7 @@ const cookPlusConfig: TierConfig = {
     '✓ Custom Lightning address (you@zap.cooking)',
     '✓ Your own zap.cooking name',
     '✓ Access to pantry.zap.cooking relay',
-    '✓ Recipe collections',
-    '✓ Member badge',
-    '✓ Vote on features'
+    '✓ Member badge'
   ],
 
   heroExtra: { kind: 'subscription-date' },

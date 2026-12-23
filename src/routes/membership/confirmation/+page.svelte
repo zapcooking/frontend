@@ -30,7 +30,6 @@
         'Sous Chef & Nourish',
         'Cheffy \u2014 Kitchen Companion',
         'Lightning-Gated Recipes',
-        'Market Access',
         'Founders Recognition',
       ],
     },
@@ -43,8 +42,7 @@
       perks: [
         'Sous Chef & Nourish',
         'Cheffy \u2014 Kitchen Companion',
-        'Market Access',
-        'Member Badge & Collections',
+        'Member Badge',
       ],
     },
     pro: {
@@ -57,8 +55,7 @@
         'Sous Chef & Nourish',
         'Cheffy \u2014 Kitchen Companion',
         'Lightning-Gated Recipes',
-        'Market Access',
-        'Member Badge & Collections',
+        'Member Badge',
       ],
     },
   };

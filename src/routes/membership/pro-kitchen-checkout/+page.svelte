@@ -264,8 +264,8 @@
             <li>
               <span class="checkmark">✓</span>
               <span class="feature-text muted-text"
-                >Everything in Cook+ (Sous Chef, NIP-05 identity, pantry relay access, badge,
-                early access, voting)</span
+                >Everything in Cook+ (Sous Chef, Nourish, Cheffy, your zap.cooking name, Pantry relay
+                access and a member badge)</span
               >
             </li>
           </ul>
@@ -285,10 +285,6 @@
             <li>
               <span class="checkmark">✓</span>
               <span class="feature-text">Priority recipe promotion</span>
-            </li>
-            <li>
-              <span class="checkmark">✓</span>
-              <span class="feature-text">Access to sell on Marketplace (coming soon)</span>
             </li>
           </ul>
         </div>

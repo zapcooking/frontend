@@ -92,7 +92,7 @@
           {/if}
         </div>
         <p class="text-sm sm:text-base text-[var(--color-text-secondary)] mb-1.5 sm:mb-2">
-          Digital founding benefits: Badge, early access, and recognition
+          Digital founding benefits: Badge and recognition
         </p>
         {#if currentPhase === 'founding'}
           <p class="text-xs sm:text-sm font-semibold text-orange-600 dark:text-orange-400">
