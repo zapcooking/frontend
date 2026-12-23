@@ -1022,6 +1022,15 @@ it('an open editor saves for the account that wrote it', async () => {
   expect(sentAs(B)).toEqual([]);
 });
 
+it('Sync works when the page opened before the sign-in was restored', async () => {
+  h.locked = true;
+  await openPage(A);
+  h.locked = false;
+  kinds.recipe.write('Soup');
+  await kinds.recipe.sync();
+  expect(sentAs(A).length).toBeGreaterThan(0);
+});
+
 describe('what the signer is asked to encrypt', () => {
   beforeEach(() => {
     h.declining = '';

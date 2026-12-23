@@ -431,8 +431,11 @@ export async function syncDrafts(): Promise<void> {
 
   ensureLoaded();
   const owner = get(draftOwner);
+  // Asked now: the store may have loaded before the sign-in was restored.
+  const syncAvailable = isDraftSyncAvailable();
   const state = get(stateStore);
-  if (!state.syncAvailable || state.isSyncing) return;
+  if (state.syncAvailable !== syncAvailable) stateStore.update((s) => ({ ...s, syncAvailable }));
+  if (!syncAvailable || state.isSyncing) return;
 
   stateStore.update((s) => ({
     ...s,
