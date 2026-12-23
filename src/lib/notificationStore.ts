@@ -625,7 +625,7 @@ export async function subscribeToNotifications(
   const thisSubscription = activeSubscription;
 
   activeSubscription.on('eose', () => {
-    if (activeSubscription !== thisSubscription) return;
+    if (run !== subscribeRun || activeSubscription !== thisSubscription) return;
     clearTimeout(eoseTimer);
     eoseReceived = true;
     flushPreEoseBuffer();
@@ -637,7 +637,7 @@ export async function subscribeToNotifications(
   // to localStorage and shown in the UI — even if EOSE never arrives.
   // Guard against stale timers firing for a replaced subscription.
   const eoseTimer = setTimeout(() => {
-    if (activeSubscription !== thisSubscription) return;
+    if (run !== subscribeRun || activeSubscription !== thisSubscription) return;
     if (!eoseReceived) {
       eoseReceived = true;
       flushPreEoseBuffer();
@@ -713,7 +713,7 @@ export function refetchNotifications(ndk: NDK, userPubkey: string): Promise<numb
         setTimeout(finish, 6000);
       });
     } finally {
-      if (storeEmpty) notificationsLoading.set(false);
+      if (storeEmpty && get(userPublickey) === userPubkey) notificationsLoading.set(false);
     }
   })();
   refetchRun = { pubkey: userPubkey, found: run };

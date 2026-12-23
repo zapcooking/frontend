@@ -14,7 +14,8 @@ const h = vi.hoisted(() => ({
   /** Which mute list each account has on relays, and a way to hold the answer back. */
   mutes: {} as Record<string, string[]>,
   muteFetch: Promise.resolve() as Promise<unknown>,
-  inbox: Promise.resolve([]) as Promise<string[]>
+  inbox: Promise.resolve([]) as Promise<string[]>,
+  decrypt: (async () => null) as (id: string) => Promise<null>
 }));
 
 vi.mock('$app/environment', () => ({ browser: true }));
@@ -52,7 +53,7 @@ vi.mock('$lib/encryptionService', () => ({
   hasEncryptionSupport: () => true,
   getBestEncryptionMethod: () => 'nip04'
 }));
-vi.mock('$lib/nip17', () => ({ decryptNip04Event: async () => null }));
+vi.mock('$lib/nip17', () => ({ decryptNip04Event: (e: { id: string }) => h.decrypt(e.id) }));
 
 let storage: Map<string, string>;
 let subs: { filters: unknown; on: Map<string, (e?: unknown) => void>; stopped: boolean }[];
@@ -201,6 +202,22 @@ describe('messages', () => {
     expect(subs.length).toBeGreaterThan(before);
     dms.stopMessageSubscription();
   });
+});
+
+it("the last account's older messages are not put to the next one's signer", async () => {
+  const dms = await import('./stores/messages');
+  const asked: string[] = [];
+  h.decrypt = async (id: string) => {
+    asked.push(id);
+    h.account.set(B); // switched while the signer was busy with the first
+    return null;
+  };
+  const older = new Set([{ id: '1' }, { id: '2' }, { id: '3' }]);
+  await dms.initMessageSubscription({ ...(ndk as object), fetchEvents: async () => older } as never, A);
+  await vi.waitFor(() => expect(asked).toEqual(['1']));
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  expect(asked).toEqual(['1']);
+  h.decrypt = async () => null;
 });
 
 describe('mutes', () => {
