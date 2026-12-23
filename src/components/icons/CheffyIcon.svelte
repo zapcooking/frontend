@@ -13,8 +13,9 @@
   const CROWN =
     'M15.63 26.6 A8.4 8.4 0 0 1 22.43 11.29 A10 10 0 0 1 41.57 11.29 ' +
     'A8.4 8.4 0 0 1 48.37 26.6 Z';
-  const SMILE = 'M26.4 49.6 Q32 55.4 37.6 49.6';
-  const FROWN = 'M26.4 53 Q32 48.4 37.6 53';
+  // Kept well clear of the eyes: any closer and they merge at 16–20px.
+  const SMILE = 'M27.4 51 Q32 56 36.6 51';
+  const FROWN = 'M27.4 54 Q32 49.4 36.6 54';
 
   // The Zap Cooking bolt from the brand mark (382×382 space), 24 units
   // tall and 15% wider than the logo so it stays readable at 16–20px.
@@ -42,7 +43,7 @@
   const MONO_HEAD =
     'M18.2 31.5 C16.6 34 15.6 37.4 15.6 41.6 V45 C15.6 52.6 21.4 58.2 28.6 58.2 H35.4 ' +
     'C42.6 58.2 48.4 52.6 48.4 45 V41.6 C48.4 37.4 47.4 34 45.8 31.5';
-  const MONO_SMILE = 'M26.6 48 Q32 53 37.4 48';
+  const MONO_SMILE = 'M27.8 49 Q32 52.8 36.2 49';
 
   const INK = '#3A2415';
   const SKIN = '#F8CDA6';
@@ -106,11 +107,11 @@
     </g>
     <g fill="currentColor">
       <path d={`${MONO_HAT} ${MONO_BOLT_CUTOUT}`} fill-rule="evenodd" />
-      <circle cx="25" cy="41.6" r="2.8" />
-      <circle cx="39" cy="41.6" r="2.8" />
+      <circle cx="24.6" cy="40.4" r="2.8" />
+      <circle cx="39.4" cy="40.4" r="2.8" />
     </g>
   {:else}
-    <!-- One outer outline (a stroke behind the fills), then flat fills -->
+    <!-- Outline (a stroke behind the fills), then flat fills -->
     <g fill={INK} stroke={INK} stroke-width="4.4" stroke-linejoin="round">
       <path d={HEAD} />
       <path d={BAND} />
@@ -119,10 +120,12 @@
     <path d={HEAD} fill={SKIN} />
     <path d={CROWN} fill={HAT} />
     <path d={BAND} fill={HAT} />
+    <!-- Brim: carries the 2.2-unit outline across between hat and face -->
+    <path d="M17 33.7 H47" stroke={INK} stroke-width="2.2" />
     <path d={BRAND_BOLT} transform={BOLT_TRANSFORM} fill={BOLT} />
 
-    <circle cx="24.8" cy="44" r="2.9" fill={INK} />
-    <circle cx="39.2" cy="44" r="2.9" fill={INK} />
+    <circle cx="24.4" cy="42.6" r="2.8" fill={INK} />
+    <circle cx="39.6" cy="42.6" r="2.8" fill={INK} />
     <path
       d={expression === 'concerned' ? FROWN : SMILE}
       fill="none"
