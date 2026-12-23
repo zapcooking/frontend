@@ -743,7 +743,7 @@ async function decryptViaLegacy(
       return { plaintext: coerceDecryptResult(raw, method), source: 'legacy-extension' };
     } catch (e) {
       /* not encrypted under the extension's key, or denied */
-      if (isUserDenial(e)) noteDecline();
+      if (isDecline(e)) noteDecline();
     }
   }
 
