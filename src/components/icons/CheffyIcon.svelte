@@ -16,6 +16,7 @@
   // Kept well clear of the eyes: any closer and they merge at 16–20px.
   const SMILE = 'M27.4 51 Q32 56 36.6 51';
   const FROWN = 'M27.4 54 Q32 49.4 36.6 54';
+  const WINK = 'M36 43.8 Q39.6 39.8 43.2 43.8';
 
   // The Zap Cooking bolt from the brand mark (382×382 space), 24 units
   // tall and 15% wider than the logo so it stays readable at 16–20px.
@@ -44,6 +45,7 @@
     'M18.2 31.5 C16.6 34 15.6 37.4 15.6 41.6 V45 C15.6 52.6 21.4 58.2 28.6 58.2 H35.4 ' +
     'C42.6 58.2 48.4 52.6 48.4 45 V41.6 C48.4 37.4 47.4 34 45.8 31.5';
   const MONO_SMILE = 'M27.8 49 Q32 52.8 36.2 49';
+  const MONO_WINK = 'M35.4 41.8 Q39 37.4 42.6 41.8';
 
   const INK = '#3A2415';
   const SKIN = '#F8CDA6';
@@ -57,8 +59,8 @@
   /**
    * Cheffy — Zap Cooking's kitchen companion.
    *
-   * A white toque with a big Zap bolt over a plain face: two dots and a
-   * smile. It is one drawing at every size, so keep it simple — it's
+   * A white toque with a big Zap bolt over a plain face: a dot, a wink
+   * and a smile. It is one drawing at every size, so keep it simple — it's
    * mostly seen at 16–24px.
    *
    * `mono` renders a single-`currentColor` glyph for places where the icon
@@ -68,7 +70,7 @@
    * <title>); omit it and the SVG is aria-hidden (decorative).
    */
   export let size: number = 24;
-  /** Every mood smiles except `concerned`. */
+  /** Every mood winks and smiles except `concerned`. */
   export let expression: CheffyExpression = 'neutral';
   /** Accessible label. When empty the icon is treated as decorative. */
   export let title: string = '';
@@ -78,6 +80,7 @@
   export { className as class };
 
   $: decorative = title.trim().length === 0;
+  $: concerned = expression === 'concerned';
 </script>
 
 <svg
@@ -104,11 +107,11 @@
       <path d={MONO_HAT} />
       <path d={MONO_HEAD} />
       <path d={MONO_SMILE} />
+      <path d={MONO_WINK} />
     </g>
     <g fill="currentColor">
       <path d={`${MONO_HAT} ${MONO_BOLT_CUTOUT}`} fill-rule="evenodd" />
       <circle cx="24.6" cy="40.4" r="2.8" />
-      <circle cx="39.4" cy="40.4" r="2.8" />
     </g>
   {:else}
     <!-- Outline (a stroke behind the fills), then flat fills -->
@@ -125,9 +128,11 @@
     <path d={BRAND_BOLT} transform={BOLT_TRANSFORM} fill={BOLT} />
 
     <circle cx="24.4" cy="42.6" r="2.8" fill={INK} />
-    <circle cx="39.6" cy="42.6" r="2.8" fill={INK} />
+    {#if concerned}
+      <circle cx="39.6" cy="42.6" r="2.8" fill={INK} />
+    {/if}
     <path
-      d={expression === 'concerned' ? FROWN : SMILE}
+      d={concerned ? FROWN : `${WINK} ${SMILE}`}
       fill="none"
       stroke={INK}
       stroke-width="2.8"
