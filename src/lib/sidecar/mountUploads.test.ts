@@ -869,3 +869,39 @@ describe('suggested hashtags', () => {
     expect(row().hidden).toBe(true);
   });
 });
+
+describe('the bar at the bottom of a tall note', () => {
+  const foot = () => container.querySelector<HTMLElement>('.mono-foot')!;
+  const sheet = () => container.querySelector<HTMLElement>('.compose-sheet')!;
+  const tab = (name: string) => container.querySelector<HTMLButtonElement>(`[data-mono="subtab-${name}"]`)!;
+  afterEach(() => vi.restoreAllMocks());
+
+  it('is the same in Preview, where a thumbnail leads back to its attachment in Write', async () => {
+    localStorage.clear();
+    userPublickey.set('');
+    userPublickey.set(h.pubkey);
+    container = document.createElement('div');
+    document.body.replaceChildren(container);
+    // The sheet runs on below the footer: its own place is out of view.
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+      return new DOMRect(0, 0, 600, this === sheet() ? 2000 : this === foot() ? 700 : 0);
+    });
+    const shown: Element[] = [];
+    HTMLElement.prototype.scrollIntoView = function (this: HTMLElement) {
+      shown.push(this);
+    };
+    window.matchMedia ??= (() => ({ matches: false })) as never;
+    const media = [{ url: 'https://cdn.example/fajitas.jpg' }];
+    storeNotes({ f: { id: 'f', kind: 'note', text: 'Fajitas', media, poll: null, updatedAt: 5 } } as never, {}, h.pubkey);
+    const handle = await mount({ tab: 'notes' });
+    expect(foot().classList.contains('is-docked')).toBe(true);
+    tab('preview').click();
+    expect(sheet().classList.contains('mono-previewing')).toBe(true);
+    expect(foot().classList.contains('is-docked')).toBe(true);
+    container.querySelector<HTMLElement>('.mono-dock-tile')!.click();
+    expect(sheet().classList.contains('mono-previewing')).toBe(false);
+    expect(shown.at(-1)).toBe(container.querySelector('[data-mono="thumbs"]'));
+    handle.setTab('recipes');
+    expect(foot().classList.contains('is-docked')).toBe(false);
+  });
+});

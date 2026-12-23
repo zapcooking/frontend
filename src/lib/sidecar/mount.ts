@@ -4710,6 +4710,8 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
       if (stripShowing && !dockSeen.has(m)) tile.classList.add('is-new');
       dockSeen.add(m);
       tile.addEventListener('click', () => {
+        // The attachments themselves are on Write.
+        if (showPreview) setPreview('write');
         const reduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
         thumbsEl.scrollIntoView({ block: 'center', behavior: reduced ? 'auto' : 'smooth' });
       });
@@ -9426,7 +9428,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
       dialogEl.offsetHeight > 0 && dialogEl.offsetHeight >= window.innerHeight * 0.95 - 1
     );
     const notesActive =
-      currentTab === 'notes' && !showPreview && !page.querySelector('.compose-drafts-pane');
+      currentTab === 'notes' && !page.querySelector('.compose-drafts-pane');
     if (!notesActive) {
       footEl.classList.remove('is-docked');
       return;
