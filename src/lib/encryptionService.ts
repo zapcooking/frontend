@@ -738,9 +738,8 @@ async function decryptViaLegacy(
     try {
       const raw = await ext.decrypt(senderPubkey, ciphertext);
       return { plaintext: coerceDecryptResult(raw, method), source: 'legacy-extension' };
-    } catch (e) {
+    } catch {
       /* not encrypted under the extension's key, or denied */
-      if (isUserDenial(e)) noteDecline();
     }
   }
 
