@@ -1,6 +1,7 @@
 import { writable, derived, get } from 'svelte/store';
 import { userPublickey } from '$lib/nostr';
 import { readDeviceMutes } from '$lib/deviceMutes';
+import { mutedAuthors } from '$lib/mutedAuthors';
 import {
   fetchMuteListWithStatus,
   parseMuteListEvent,
@@ -234,3 +235,5 @@ export const mutedPubkeys = derived(muteListStore, ($store) => {
   if (!$store.muteList) return new Set<string>();
   return new Set($store.muteList.pubkeys.map((p) => p.value));
 });
+
+mutedPubkeys.subscribe((pubkeys) => mutedAuthors.set(pubkeys));

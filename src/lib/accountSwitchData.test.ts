@@ -253,7 +253,10 @@ describe('mutes', () => {
     setDeviceMute(A, SENDER, true);
     await muteListStore.load(true);
     expect([...get(mutedPubkeys)]).toEqual([SENDER]);
+    const { mutedAuthors } = await import('./mutedAuthors');
+    expect([...get(mutedAuthors)]).toEqual([SENDER]);
     h.account.set(B);
+    expect(get(mutedAuthors).size).toBe(0);
     await muteListStore.load(true);
     expect(get(mutedPubkeys).size).toBe(0);
     h.account.set(A);

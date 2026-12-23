@@ -127,6 +127,25 @@ export function aggregatePostEngagementEvents(
   };
 }
 
+/**
+ * What a reader sees of it: no reactions or reposts by people they muted. Their
+ * zaps stay, without the message.
+ */
+export function withoutMutedPeople(
+  details: PostEngagementDetails,
+  muted: ReadonlySet<string>
+): PostEngagementDetails {
+  return {
+    ...details,
+    reactions: details.reactions
+      .map((group) => ({ ...group, pubkeys: group.pubkeys.filter((pk) => !muted.has(pk)) }))
+      .filter((group) => group.pubkeys.length > 0)
+      .sort((a, b) => b.pubkeys.length - a.pubkeys.length || a.emoji.localeCompare(b.emoji)),
+    reposts: details.reposts.filter((pk) => !muted.has(pk)),
+    zaps: details.zaps.map((zap) => (muted.has(zap.pubkey) ? { ...zap, comment: undefined } : zap))
+  };
+}
+
 function eventRelayUrls(event: NDKEvent): string[] {
   try {
     return event.onRelays.map((relay) => relay.url).filter(Boolean);

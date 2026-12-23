@@ -8,11 +8,13 @@
   import LightningIcon from 'phosphor-svelte/lib/Lightning';
   import SmileyIcon from 'phosphor-svelte/lib/Smiley';
   import { ndk } from '$lib/nostr';
+  import { mutedPubkeys } from '$lib/muteListStore';
   import { formatCompactTime, formatSats } from '$lib/utils';
   import { kindCaption } from '$lib/eventKindLabel';
   import { parseClientTag } from '$lib/clientTag';
   import {
     loadPostEngagementDetails,
+    withoutMutedPeople,
     type PostEngagementDetails
   } from '$lib/postEngagementDetails';
   import PostEngagementPerson from './PostEngagementPerson.svelte';
@@ -29,7 +31,7 @@
     relays: []
   });
 
-  let details = emptyDetails();
+  let loaded = emptyDetails();
   let loading = false;
   let attempted = false;
   let failed = false;
@@ -38,7 +40,7 @@
 
   function reset(nextEventId: string) {
     activeEventId = nextEventId;
-    details = emptyDetails();
+    loaded = emptyDetails();
     loading = false;
     attempted = false;
     failed = false;
@@ -52,8 +54,8 @@
     failed = false;
 
     try {
-      details = await loadPostEngagementDetails($ndk, event, (update) => {
-        if (token === requestToken && eventId === activeEventId) details = update;
+      loaded = await loadPostEngagementDetails($ndk, event, (update) => {
+        if (token === requestToken && eventId === activeEventId) loaded = update;
       });
     } catch (error) {
       if (token === requestToken) {
@@ -91,6 +93,8 @@
     details.reposts.length > 0 ||
     details.relays.length > 0;
   $: if (event.id !== activeEventId) reset(event.id);
+  // After the reset, so another post never starts with this one's names.
+  $: details = withoutMutedPeople(loaded, $mutedPubkeys);
   $: if (open && !attempted && event.id) {
     attempted = true;
     void loadDetails();

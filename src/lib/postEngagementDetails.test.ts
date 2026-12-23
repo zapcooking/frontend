@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { NDKEvent } from '@nostr-dev-kit/ndk';
-import { aggregatePostEngagementEvents } from './postEngagementDetails';
+import { aggregatePostEngagementEvents, withoutMutedPeople } from './postEngagementDetails';
 
 function event(
   id: string,
@@ -103,5 +103,29 @@ describe('aggregatePostEngagementEvents', () => {
       { emoji: '💯', pubkeys: ['bob'] },
       { emoji: '🤙', pubkeys: ['alice'] }
     ]);
+  });
+});
+
+describe('withoutMutedPeople', () => {
+  it('drops their reactions and reposts, and only the message of their zaps', () => {
+    const zap = { id: 'z', pubkey: 'troll', amount: 21, timestamp: 1, comment: 'rude' };
+    const kind = { ...zap, id: 'k', pubkey: 'friend', comment: 'yum' };
+    const details = {
+      reactions: [
+        { emoji: '💩', pubkeys: ['troll'] },
+        { emoji: '🔥', pubkeys: ['troll', 'friend'] }
+      ],
+      reposts: ['troll', 'friend'],
+      zaps: [zap, kind],
+      relays: ['wss://r.example']
+    };
+    expect(withoutMutedPeople(details, new Set(['troll']))).toEqual({
+      reactions: [{ emoji: '🔥', pubkeys: ['friend'] }],
+      reposts: ['friend'],
+      zaps: [{ ...zap, comment: undefined }, kind],
+      relays: ['wss://r.example']
+    });
+    expect(withoutMutedPeople(details, new Set())).toMatchObject({ reposts: ['troll', 'friend'] });
+    expect(details.zaps[0].comment).toBe('rude');
   });
 });
