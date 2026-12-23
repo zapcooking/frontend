@@ -35,16 +35,26 @@
     }
   }
 
-  onMount(async () => {
-    if (!browser) return;
-
-    if (!$userPublickey) return;
-
-    // Initialize messages if not already done
+  // Initialize messages if not already done
+  function loadMessages() {
+    if (!browser || !$userPublickey) return;
     if (!$messagesInitialized && !$messagesLoading) {
-      await initMessageSubscription($ndk, $userPublickey);
+      void initMessageSubscription($ndk, $userPublickey);
     }
-  });
+  }
+
+  onMount(loadMessages);
+
+  // Another account signed in while this page was open: its own messages.
+  let shownFor = $userPublickey;
+  $: if ($userPublickey !== shownFor) {
+    const from = shownFor;
+    shownFor = $userPublickey;
+    if (from) {
+      selectedPubkey = null;
+      loadMessages();
+    }
+  }
 
   onDestroy(() => {
     setActiveConversation(null);

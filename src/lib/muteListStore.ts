@@ -73,6 +73,17 @@ function createMuteListStore() {
   // fetch serves them all.
   let inflight: Promise<void> | null = null;
 
+  // Another account: its own mutes, not the last one's until the cache runs out.
+  let account = get(userPublickey) || '';
+  userPublickey.subscribe((pubkey) => {
+    if ((pubkey || '') === account) return;
+    account = pubkey || '';
+    inflight = null;
+    pendingPubkeys.clear();
+    pendingThreads.clear();
+    set({ muteList: null, loading: false, error: null, lastFetched: null });
+  });
+
   async function loadOnce(force: boolean): Promise<void> {
     const currentState = get({ subscribe });
     const pubkey = get(userPublickey);
@@ -111,6 +122,7 @@ function createMuteListStore() {
 
       // Try to fetch NIP-51 mute list and merge
       const fetched = await fetchMuteListWithStatus(pubkey);
+      if (account !== pubkey) return;
       if (fetched.status === 'unavailable') {
         // The relays could not be asked (cold pool, timeout). Caching this
         // localStorage-only view would hide the member's mutes for the
@@ -129,6 +141,7 @@ function createMuteListStore() {
       }
       if (fetched.status === 'found') {
         const nip51MuteList = await parseMuteListEvent(fetched.event);
+        if (account !== pubkey) return;
         // Merge NIP-51 mutes with localStorage mutes (dedupe by pubkey)
         const existingPubkeys = new Set(baseMuteList.pubkeys.map((p) => p.value));
         for (const pk of nip51MuteList.pubkeys) {
@@ -154,6 +167,7 @@ function createMuteListStore() {
       });
     } catch (error) {
       console.error('Failed to load mute list:', error);
+      if (account !== pubkey) return;
       // Even on error, load localStorage mutes
       const localMutes = getLocalStorageMutes();
       set({
@@ -181,10 +195,11 @@ function createMuteListStore() {
 
     load(force: boolean = false): Promise<void> {
       if (inflight) return inflight;
-      inflight = loadOnce(force).finally(() => {
-        inflight = null;
+      const run = loadOnce(force).finally(() => {
+        if (inflight === run) inflight = null;
       });
-      return inflight;
+      inflight = run;
+      return run;
     },
 
     invalidate() {
