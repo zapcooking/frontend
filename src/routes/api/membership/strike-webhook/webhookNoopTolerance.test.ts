@@ -31,7 +31,8 @@ function makeEvent(payload: unknown) {
     headers: { 'x-webhook-signature': 'sig' },
     body: JSON.stringify(payload)
   });
-  return { request, platform: { env: { MEMBERSHIP_ENABLED: 'true' } } } as never;
+  const env = { MEMBERSHIP_ENABLED: 'true', STRIKE_WEBHOOK_SECRET: 'w', STRIKE_API_KEY: 'k' };
+  return { request, platform: { env } } as never;
 }
 
 beforeEach(() => {

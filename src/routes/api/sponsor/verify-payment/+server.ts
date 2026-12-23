@@ -15,7 +15,6 @@
  */
 
 import { json, type RequestHandler } from '@sveltejs/kit';
-import { env } from '$env/dynamic/private';
 import { getReceiveRequestReceives } from '$lib/strikeService.server';
 import { getSponsor, activateSponsor } from '$lib/sponsorStore.server';
 
@@ -33,7 +32,7 @@ export const POST: RequestHandler = async ({ request, platform }) => {
     }
 
     const kv = platform?.env?.GATED_CONTENT ?? null;
-    if (!kv && env.NODE_ENV === 'production') {
+    if (!kv && !import.meta.env.DEV) {
       console.error('[Sponsor Verify] GATED_CONTENT KV binding is missing in production');
       return json({ error: 'Service unavailable' }, { status: 503 });
     }

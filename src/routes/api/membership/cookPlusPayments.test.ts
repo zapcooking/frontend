@@ -154,6 +154,8 @@ async function call(
         RELAY_API_SECRET: 's',
         STRIPE_SECRET_KEY: 'sk_test',
         STRIPE_WEBHOOK_SECRET: 'w',
+        STRIKE_WEBHOOK_SECRET: 'w',
+        STRIKE_API_KEY: 'k',
         ...opts.settings
       }
     }

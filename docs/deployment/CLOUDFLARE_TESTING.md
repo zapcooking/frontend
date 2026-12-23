@@ -8,8 +8,6 @@
    NOTIFICATION_PRIVATE_KEY=nsec1... (or hex private key)
    RELAY_API_SECRET=your_relay_api_secret
    MEMBERSHIP_ENABLED=true
-   
-   # Optional but recommended
    CRON_SECRET=your_random_secret_string
    ```
 
@@ -22,20 +20,14 @@
 
 You can manually trigger the endpoint to test it immediately:
 
-### Option 1: Using curl (if CRON_SECRET is set)
+### Option 1: Using curl
 
 ```bash
 curl -X GET https://your-domain.com/api/cron/check-expiring-memberships \
   -H "Authorization: Bearer YOUR_CRON_SECRET"
 ```
 
-### Option 2: Using curl (if CRON_SECRET is NOT set)
-
-```bash
-curl -X GET https://your-domain.com/api/cron/check-expiring-memberships
-```
-
-### Option 3: Using Cloudflare Dashboard
+### Option 2: Using Cloudflare Dashboard
 
 1. Go to Cloudflare Dashboard → Workers & Pages → Your Project
 2. Navigate to Functions → View Logs
@@ -93,7 +85,9 @@ To test before real memberships expire, you can:
 
 ### "Unauthorized" Error
 - Check that `CRON_SECRET` matches between your curl command and Cloudflare env vars
-- Or remove `CRON_SECRET` for testing (not recommended for production)
+
+### "not_configured" Error
+- `CRON_SECRET` isn't set. The endpoint refuses every call without it.
 
 ### "NOTIFICATION_PRIVATE_KEY not configured"
 - Verify the secret is set in Cloudflare Workers/Pages environment variables
