@@ -16,7 +16,6 @@ import { json, type RequestHandler } from '@sveltejs/kit';
 import { env } from '$env/dynamic/private';
 import { GENESIS_CHECKOUT_TIER, registerFounder, type FounderRegistration } from '$lib/founderRegistration.server';
 import { endedAnswer, heldAnswer, registrationFailedAnswer } from '$lib/paymentAnswers.server';
-// autoClaimNip05 not used — NIP-05 claiming is handled by the confirmation page
 
 export const POST: RequestHandler = async ({ request, platform }) => {
   // Membership feature flag guard

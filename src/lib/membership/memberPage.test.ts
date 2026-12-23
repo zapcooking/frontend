@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { memberPlan, membershipView } from './memberPage';
+import { memberPlan, membershipView, nameCanGoOnProfile } from './memberPage';
 
 const pubkey = 'a'.repeat(64);
 const view = (over: Partial<Parameters<typeof membershipView>[0]> = {}) =>
@@ -69,4 +69,17 @@ describe('memberPlan', () => {
     expect(plan('cook_plus').length).toBe('Active');
     expect(plan('cook_plus', 'soon').length).toBe('Active');
   });
+});
+
+it('offers to put the name on a profile that has none, or an older zap.cooking one', () => {
+  const shows = (nip05?: string) =>
+    nameCanGoOnProfile({ status: 'found', profile: { pubkey, nip05 } as never }, 'ana@zap.cooking');
+  expect([shows(), shows(''), shows('4dfc41a1@zap.cooking')]).toEqual([true, true, true]);
+  expect([shows('Ana@zap.cooking'), shows('ana@example.com')]).toEqual([false, false]);
+  const states = ['missing', 'loading', 'unconfirmed'] as const;
+  expect(states.map((status) => nameCanGoOnProfile({ status }, 'ana@zap.cooking'))).toEqual([
+    true,
+    false,
+    false
+  ]);
 });

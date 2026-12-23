@@ -11,11 +11,16 @@
   import { ndk, userPublickey } from '$lib/nostr';
   import { uploadToNostrBuild } from '$lib/mediaUpload';
   import { profileCacheManager } from '$lib/profileCache';
+  import { membershipStatusMap, queueMembershipLookup } from '$lib/stores/membershipStatus';
   import { changedFormFields, updateOwnKind0, PROFILE_FIELD_ALIASES } from '$lib/ownKind0';
 
   export let open = false;
   export let profile: any = null;
   export let onProfileUpdated: () => void = () => {};
+
+  // Only members have a name to change, and the Membership page is where they do it.
+  $: if (open && $userPublickey) queueMembershipLookup($userPublickey);
+  $: isMember = $membershipStatusMap[$userPublickey]?.active === true;
 
   // Form state. `noffer` is the user's CLINK static offer (matches the
   // `noffer` custom field bxrd.app's profile editor writes — see
@@ -532,6 +537,13 @@
           class:text-red-500={nip05Status === 'invalid'}
           class:text-amber-500={nip05Status === 'unresolved'}
         >{nip05Message}</p>
+      {/if}
+      {#if isMember}
+        <a
+          href="/membership"
+          on:click={close}
+          class="inline-flex items-center min-h-11 text-sm underline"
+        >Change your zap.cooking name</a>
       {/if}
     </div>
 

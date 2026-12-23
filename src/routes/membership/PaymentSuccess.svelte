@@ -9,7 +9,7 @@
   import SealCheckIcon from 'phosphor-svelte/lib/SealCheck';
   import { paymentStore } from './paymentStore';
   import { userPublickey, ndk } from '$lib/nostr';
-  import { updateProfileWithNip05 } from '$lib/nip05Service';
+  import { addNameToProfile } from '$lib/nip05Service';
   import Nip05ClaimModal from '../../components/Nip05ClaimModal.svelte';
 
   $: membershipDetails = $paymentStore.membershipDetails;
@@ -56,8 +56,8 @@
     
     nip05UpdateStatus = 'updating';
     try {
-      const success = await updateProfileWithNip05($ndk, $userPublickey, nip05Address);
-      if (success) {
+      const { status } = await addNameToProfile($ndk, $userPublickey, nip05Address);
+      if (status === 'added') {
         nip05UpdateStatus = 'success';
         console.log('[PaymentSuccess] Profile updated with NIP-05:', nip05Address);
       } else {

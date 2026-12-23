@@ -1,15 +1,18 @@
 <script lang="ts">
-  import { onMount, onDestroy } from 'svelte';
+  import { onMount, onDestroy, tick } from 'svelte';
   import { browser } from '$app/environment';
   import { goto } from '$app/navigation';
   import { page } from '$app/stores';
   import { nip19 } from 'nostr-tools';
-  import { userPublickey, ndk } from '$lib/nostr';
+  import { userPublickey } from '$lib/nostr';
+  import { profileFor, type ProfileState } from '$lib/profileStore';
+  import { lookupOwnName } from '$lib/ownName';
   import { MEMBER_PERKS, perkHref } from '$lib/cookPlusCopy';
-  import { claimNip05, checkUsername, validateUsername, updateProfileWithNip05 } from '$lib/nip05Service';
-  import { NAME_NOT_CHECKED, NAME_NOT_ON_PROFILE, NAME_TAKEN, nameProblem } from '$lib/nameWindow';
+  import { claimNip05, checkUsername, suggestedName, validateUsername } from '$lib/nip05Service';
+  import { NAME_NOT_CHECKED, NAME_TAKEN, nameProblem } from '$lib/nameWindow';
   import { refreshMembership } from '$lib/stores/membershipStatus';
   import { noticeFrom, type CheckoutNotice as Notice } from '$lib/membership/checkoutNotice';
+  import AddNameToProfile from '../../../components/AddNameToProfile.svelte';
   import CheckoutNotice from '../../../components/membership/CheckoutNotice.svelte';
 
   // --- Tier Configuration ---
@@ -55,8 +58,11 @@
   /** Our server has the payment, but couldn't give a membership for it. */
   let notice: Notice | null = null;
   let retrying = false;
-  /** False when they have a name: claiming another would replace it. */
-  let canChooseName = true;
+  /**
+   * `asking`: finding out whether they have a name, because choosing one replaces it.
+   * `none`: they can't choose here, or we couldn't find out. The Membership page has it.
+   */
+  let nameStep: 'asking' | 'choose' | 'set' | 'none' = 'none';
 
   let tierKey = 'cook';
   let paymentMethod = 'stripe';
@@ -64,9 +70,11 @@
   let founderNumber: string | null = null;
 
   // NIP-05 / username state
-  let nip05: string | null = null;
-  let nip05Username: string | null = null;
   let username = '';
+  /** They changed the box themselves, so a suggestion mustn't. */
+  let touched = false;
+  /** A suggestion we've just checked. */
+  let knownFree = '';
   let isFocused = false;
   let isAvailable: boolean | null = null;
   let isChecking = false;
@@ -74,19 +82,17 @@
   /** Why the last try at saving failed. They can press the button again. */
   let saveError: string | null = null;
   let isClaiming = false;
-  let confirmed = false;
   let chosenName = '';
-  let profileUpdated = false;
-  let isUpdatingProfile = false;
-  let profileUpdateError: string | null = null;
+  /** Chosen just now, so it goes on their profile without another press. */
+  let justChosen = false;
+  let nameCard: HTMLElement;
 
   // Confetti
   let canvasEl: HTMLCanvasElement;
   let animFrame: number;
 
   $: config = TIERS[tierKey] || TIERS.cook;
-  $: pubkeyPrefix = $userPublickey ? $userPublickey.substring(0, 8) : '00000000';
-  $: displayName = username || pubkeyPrefix;
+  $: pubkeyPrefix = $userPublickey ? $userPublickey.substring(0, 8) : '';
   $: hasCustomName = username.length > 0;
   $: npub = $userPublickey ? nip19.npubEncode($userPublickey) : '';
 
@@ -100,6 +106,10 @@
       validationError = nameProblem(validation.error);
       isAvailable = null;
       isChecking = false;
+    } else if (username === knownFree) {
+      validationError = null;
+      isChecking = false;
+      isAvailable = true;
     } else {
       validationError = null;
       isChecking = true;
@@ -144,26 +154,18 @@
     tierKey = params.get('tier') || 'cook';
     paymentMethod = params.get('payment_method') || 'stripe';
     const sessionId = params.get('session_id');
-    const nip05Param = params.get('nip05');
-    const nip05UsernameParam = params.get('nip05_username');
     const founderNumberParam = params.get('founder_number');
 
     if (founderNumberParam) founderNumber = founderNumberParam;
 
     // Lightning flow — data already in URL
     if (paymentMethod === 'lightning') {
-      nip05 = nip05Param;
-      nip05Username = nip05UsernameParam;
-      canChooseName = params.get('can_choose_name') !== 'false';
       // Lightning registers the member server-side before redirecting here, so
       // this branch never calls complete-payment — but the client cache is just
       // as stale as on the Stripe path, and for the same reason.
       void refreshMembership($userPublickey);
-      // If NIP-05 was already assigned during payment, show success state
-      if (nip05Username) {
-        chosenName = nip05Username;
-        confirmed = true;
-      }
+      // The address also has the name they had when they paid. It may have changed since.
+      void startNameStep(null, params.get('can_choose_name') !== 'false');
       loading = false;
       setTimeout(() => { showContent = true; }, 100);
       initConfetti();
@@ -234,15 +236,8 @@
 
       const data = JSON.parse(responseText);
       subscriptionEnd = data.subscriptionEnd || null;
-      nip05 = data.nip05 || null;
-      nip05Username = data.nip05Username || null;
-      canChooseName = data.canChooseName !== false;
       if (data.founderNumber) founderNumber = data.founderNumber.toString();
-      // If NIP-05 was already assigned during payment, show success state
-      if (nip05Username) {
-        chosenName = nip05Username;
-        confirmed = true;
-      }
+      void startNameStep(data.nip05Username, data.canChooseName !== false);
 
       notice = null;
       loading = false;
@@ -267,7 +262,52 @@
     retrying = false;
   }
 
+  /** They may have chosen since: this page can be opened again, and a late answer can repeat. */
+  async function startNameStep(name: string | null | undefined, canChoose: boolean) {
+    if (name) return showName(name);
+    const pubkey = $userPublickey;
+    if (!pubkey) return;
+    nameStep = 'asking';
+    const own = await lookupOwnName(pubkey);
+    if (gone || pubkey !== $userPublickey) return;
+    if (own.known && own.name) return showName(own.name);
+    const choose = own.known && canChoose;
+    nameStep = choose ? 'choose' : 'none';
+    if (choose) void suggestName(pubkey);
+  }
+
+  function showName(name: string) {
+    chosenName = name;
+    nameStep = 'set';
+  }
+
+  /** Fill the box with their profile name, if it's free. Otherwise it stays empty, without a word. */
+  async function suggestName(pubkey: string) {
+    const profile = await firstAnswer(pubkey);
+    const name = profile ? suggestedName(profile) : '';
+    if (!name || !validateUsername(name).valid) return;
+    if ((await checkUsername(name)) !== 'free') return;
+    if (gone || touched || pubkey !== $userPublickey) return;
+    knownFree = name;
+    username = name;
+  }
+
+  /** Their profile, once relays have found one or said there is none. */
+  function firstAnswer(pubkey: string) {
+    return new Promise<Extract<ProfileState, { status: 'found' }>['profile'] | null>((resolve) => {
+      stopWaiting = profileFor(pubkey).subscribe((state) => {
+        if (state.status === 'found') resolve(state.profile);
+        if (state.status === 'missing') resolve(null);
+      });
+    }).finally(() => stopWaiting?.());
+  }
+
+  let gone = false;
+  let stopWaiting: (() => void) | undefined;
+
   onDestroy(() => {
+    gone = true;
+    stopWaiting?.();
     if (animFrame) cancelAnimationFrame(animFrame);
     if (checkTimeout) clearTimeout(checkTimeout);
   });
@@ -337,6 +377,7 @@
   function handleUsernameInput(e: Event) {
     const input = e.target as HTMLInputElement;
     username = input.value.toLowerCase().replace(/[^a-z0-9_]/g, '');
+    touched = true;
     saveError = null;
   }
 
@@ -349,8 +390,10 @@
     const result = await claimNip05(name, $userPublickey, claimTier);
 
     if (result.success && result.nip05) {
-      chosenName = name;
-      confirmed = true;
+      justChosen = true;
+      showName(name);
+      await tick();
+      nameCard?.focus();
     } else {
       saveError = nameProblem(result.error);
     }
@@ -359,29 +402,6 @@
 
   function handleClaim() {
     if (canClaim) claimUsername(username);
-  }
-
-  function handleSkip() {
-    claimUsername(pubkeyPrefix);
-  }
-
-  async function updateProfile() {
-    if (!$ndk || !$userPublickey || !chosenName || isUpdatingProfile) return;
-    isUpdatingProfile = true;
-    profileUpdateError = null;
-    try {
-      const nip05Address = `${chosenName}@zap.cooking`;
-      const success = await updateProfileWithNip05($ndk, $userPublickey, nip05Address);
-      if (success) {
-        profileUpdated = true;
-      } else {
-        profileUpdateError = NAME_NOT_ON_PROFILE;
-      }
-    } catch (err) {
-      console.error('Failed to update profile:', err);
-      profileUpdateError = NAME_NOT_ON_PROFILE;
-    }
-    isUpdatingProfile = false;
   }
 
   function formatDate(dateString: string): string {
@@ -480,31 +500,36 @@
       </div>
 
       <!-- Username claim or success -->
-      {#if !confirmed && !canChooseName}
+      {#if nameStep === 'none'}
         <button class="start-cooking-button" on:click={() => goto('/explore')}>
           Start Cooking →
         </button>
-      {:else if !confirmed}
+      {:else if nameStep === 'asking'}
+        <p class="claim-card claim-subtext" role="status">Loading…</p>
+      {:else if nameStep === 'choose'}
         <div class="claim-card" class:has-username={hasCustomName}>
           <!-- Live preview pill -->
           <div class="preview-container">
             <div class="preview-pill" class:has-username={hasCustomName}>
-              <div class="preview-check" class:active={hasCustomName}>{'\u2713'}</div>
+              {#if hasCustomName}
+                <div class="preview-check active" aria-hidden="true">{'\u2713'}</div>
+              {/if}
               <span class="preview-name" class:active={hasCustomName}>
-                {displayName}<span class="preview-domain">@zap.cooking</span>
+                {username || 'yourname'}<span class="preview-domain">@zap.cooking</span>
               </span>
             </div>
           </div>
 
-          <h3 class="claim-heading">Choose your zap.cooking name</h3>
+          <h3 class="claim-heading" id="name-heading">Choose your zap.cooking name</h3>
           <p class="claim-subtext">
-            Your name comes with your {config.name} membership.
+            People will see it on your profile, here and in other Nostr apps.
           </p>
 
           <!-- Input -->
           <div class="input-wrapper" class:focused={isFocused}>
             <input
               type="text"
+              aria-labelledby="name-heading"
               placeholder="yourname"
               value={username}
               on:input={handleUsernameInput}
@@ -519,19 +544,19 @@
             <span class="input-suffix">@zap.cooking</span>
           </div>
 
-          {#if validationError && username}
-            <p class="validation-error" role="alert">{validationError}</p>
-            {#if validationError === NAME_NOT_CHECKED}
-              <button class="check-again" on:click={() => checkName(username)}>Check again</button>
+          <div role="status">
+            {#if saveError}
+              <p class="validation-error">{saveError}</p>
+            {:else if validationError && username}
+              <p class="validation-error">{validationError}</p>
+            {:else if isChecking && username}
+              <p class="validation-checking">Checking availability...</p>
+            {:else if isAvailable && username}
+              <p class="validation-available">Available!</p>
             {/if}
-          {:else if isChecking && username}
-            <p class="validation-checking">Checking availability...</p>
-          {:else if isAvailable && username}
-            <p class="validation-available">Available!</p>
-          {/if}
-
-          {#if saveError}
-            <p class="validation-error" role="alert">{saveError}</p>
+          </div>
+          {#if validationError === NAME_NOT_CHECKED && username}
+            <button class="check-again" on:click={() => checkName(username)}>Check again</button>
           {/if}
 
           <!-- Buttons -->
@@ -550,42 +575,36 @@
                 Type a name above
               {/if}
             </button>
-            <button class="skip-button" on:click={handleSkip} disabled={isClaiming}>
-              Use {pubkeyPrefix}@zap.cooking instead
+            <button
+              class="skip-button"
+              on:click={() => claimUsername(pubkeyPrefix)}
+              disabled={isClaiming}
+            >
+              Use {pubkeyPrefix}@zap.cooking for now
             </button>
           </div>
+          <p class="claim-later">You can change your name anytime on the Membership page.</p>
+          <button class="not-now" on:click={() => goto('/explore')} disabled={isClaiming}>
+            Not now
+          </button>
         </div>
       {:else}
         <!-- Success card -->
-        <div class="success-card">
-          <div class="success-check">{'\u2713'}</div>
+        <div class="success-card" bind:this={nameCard} tabindex="-1">
+          <div class="success-check" aria-hidden="true">{'\u2713'}</div>
           <h3 class="success-heading">You're all set!</h3>
           <p class="success-nip05">{chosenName}@zap.cooking</p>
-          {#if profileUpdated}
-            <p class="success-subtext">
-              Your name is on your profile. Other Nostr apps can show it too.
-            </p>
-          {:else if profileUpdateError}
-            <p class="profile-update-error" role="alert">{profileUpdateError}</p>
-          {:else}
-            <p class="success-subtext">
-              Your name is set. Add it to your profile so people can see it in other Nostr apps.
-            </p>
+          {#if $userPublickey}
+            <div class="success-profile">
+              <AddNameToProfile
+                pubkey={$userPublickey}
+                nip05={`${chosenName}@zap.cooking`}
+                start={justChosen}
+                invitation="Your name is set. Add it to your profile so people can see it in other Nostr apps."
+              />
+            </div>
           {/if}
           <div class="success-buttons">
-            {#if !profileUpdated}
-              <button
-                class="update-profile-button"
-                on:click={updateProfile}
-                disabled={isUpdatingProfile}
-              >
-                {#if isUpdatingProfile}
-                  Adding…
-                {:else}
-                  Add to profile
-                {/if}
-              </button>
-            {/if}
             <button class="start-cooking-button" on:click={() => goto('/explore')}>
               Start Cooking →
             </button>
@@ -1047,6 +1066,29 @@
     margin: 8px 0 0 4px;
   }
 
+  .claim-later {
+    margin: 14px 0 0;
+    text-align: center;
+    font-family: 'DM Sans', sans-serif;
+    font-size: 13px;
+    line-height: 1.5;
+    color: var(--color-text-secondary);
+  }
+
+  .not-now {
+    display: block;
+    min-height: 44px;
+    margin: 4px auto 0;
+    padding: 0 16px;
+    border: none;
+    background: none;
+    color: var(--color-text-primary);
+    font-family: 'DM Sans', sans-serif;
+    font-size: 14px;
+    text-decoration: underline;
+    cursor: pointer;
+  }
+
   .check-again {
     min-height: 44px;
     padding: 0 4px;
@@ -1175,12 +1217,12 @@
     margin: 0 0 6px 0;
   }
 
-  .success-subtext {
-    font-family: 'DM Sans', sans-serif;
-    font-size: 13px;
-    color: var(--color-caption);
+  .success-card:focus {
+    outline: none;
+  }
+
+  .success-profile {
     margin: 0 0 24px 0;
-    line-height: 1.6;
   }
 
   .start-cooking-button {
@@ -1206,38 +1248,6 @@
     display: flex;
     flex-direction: column;
     gap: 10px;
-  }
-
-  .update-profile-button {
-    padding: 14px 36px;
-    border-radius: 14px;
-    border: none;
-    background: linear-gradient(135deg, var(--color-action) 0%, var(--color-action) 50%, var(--color-action) 100%);
-    color: var(--color-on-action);
-    font-family: 'DM Sans', sans-serif;
-    font-size: 15px;
-    font-weight: 600;
-    cursor: pointer;
-    box-shadow: 0 4px 20px rgba(34, 197, 94, 0.3);
-    transition: all 0.3s ease;
-  }
-
-  .update-profile-button:hover {
-    box-shadow: 0 6px 28px rgba(34, 197, 94, 0.4);
-    transform: translateY(-1px);
-  }
-
-  .update-profile-button:disabled {
-    opacity: 0.7;
-    cursor: not-allowed;
-    transform: none;
-  }
-
-  .profile-update-error {
-    font-family: 'DM Sans', sans-serif;
-    font-size: 13px;
-    color: var(--color-danger);
-    margin: 0 0 16px 0;
   }
 
   /* ===== Responsive ===== */

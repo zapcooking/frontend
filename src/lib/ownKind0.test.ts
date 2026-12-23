@@ -84,7 +84,7 @@ import {
 } from './ownKind0';
 import { generateSecretKey, getPublicKey } from 'nostr-tools';
 import { clearProfileCache, onProfileCached } from './profileResolver';
-import { updateProfileWithNip05 } from './nip05Service';
+import { addNameToProfile } from './nip05Service';
 import { syncLightningAddressToProfile } from './spark/profileSync';
 
 const PURPLEPAG = 'wss://purplepag.es';
@@ -531,16 +531,46 @@ describe('signing account', () => {
   });
 });
 
-describe('nip05Service.updateProfileWithNip05', () => {
-  it('changes nip05 only', async () => {
-    const ndk = makeNdk({ [PURPLEPAG]: { events: [kind0(RICH, 1000)] } });
-    expect(await settle(updateProfileWithNip05(ndk, USER, 'cook@zap.cooking'))).toBe(true);
-    expect(lastContent()).toEqual({ ...RICH, nip05: 'cook@zap.cooking' });
+describe('nip05Service.addNameToProfile', () => {
+  const NAME = 'cook@zap.cooking';
+  const profile = (nip05: unknown, at = 1000) => ({
+    [PURPLEPAG]: { events: [kind0({ ...RICH, nip05 }, at)] }
+  });
+  const add = (scripts: Record<string, RelayScript>, agreed?: string) =>
+    settle(addNameToProfile(makeNdk(scripts), USER, NAME, agreed));
+
+  it('fills an empty address, or replaces another zap.cooking one, and changes nothing else', async () => {
+    for (const now of [undefined, '', '4dfc41a1@zap.cooking', 'Old@Zap.Cooking', 7]) {
+      expect(await add(profile(now))).toEqual({ status: 'added' });
+      expect(lastContent()).toEqual({ ...RICH, nip05: NAME });
+    }
   });
 
-  it('refused load: returns false and publishes nothing', async () => {
-    const ndk = makeNdk({ [PURPLEPAG]: { reply: 'silent' }, [POOL]: { reply: 'silent' } });
-    expect(await settle(updateProfileWithNip05(ndk, USER, 'cook@zap.cooking'))).toBe(false);
+  it('asks before replacing an address from another site', async () => {
+    for (const other of ['seth@example.com', 'a@notzap.cooking', 'a@zap.cooking.example.com']) {
+      expect(await add(profile(other))).toEqual({ status: 'ask', other });
+    }
+    expect(published.events).toHaveLength(0);
+    expect(await add(profile('seth@example.com'), 'seth@example.com')).toEqual({ status: 'added' });
+    expect(lastContent().nip05).toBe(NAME);
+  });
+
+  it('asks again when the address is no longer the one they agreed to replace', async () => {
+    expect(await add(profile('new@example.org'), 'seth@example.com')).toEqual({
+      status: 'ask',
+      other: 'new@example.org'
+    });
+    expect(published.events).toHaveLength(0);
+  });
+
+  it("publishes nothing when it's already there", async () => {
+    expect(await add(profile('Cook@zap.cooking'))).toEqual({ status: 'added' });
+    expect(published.events).toHaveLength(0);
+  });
+
+  it("changes nothing when the profile can't be loaded", async () => {
+    const silent = { [PURPLEPAG]: { reply: 'silent' }, [POOL]: { reply: 'silent' } } as const;
+    expect(await add(silent)).toEqual({ status: 'failed' });
     expect(published.events).toHaveLength(0);
   });
 });

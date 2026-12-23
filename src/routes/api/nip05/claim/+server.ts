@@ -29,6 +29,7 @@
 
 import { json, type RequestHandler } from '@sveltejs/kit';
 import { env } from '$env/dynamic/private';
+import { isBuiltInName } from '$lib/handleDirectory.server';
 import { isReservedName } from '$lib/reservedNames';
 import { verifyNip98 } from '$lib/nip98.server';
 import { authFailedResponse } from '$lib/scheduleApi.server';
@@ -94,6 +95,10 @@ export const POST: RequestHandler = async ({ request, platform }) => {
         success: false,
         error: 'This username is reserved'
       });
+    }
+    
+    if (isBuiltInName(normalizedUsername)) {
+      return json({ success: false, error: 'Username is not available' });
     }
     
     // Validate pubkey format
