@@ -301,10 +301,6 @@
             </li>
             <li>
               <span class="checkmark">✓</span>
-              <span class="feature-text">Featured recipe collections</span>
-            </li>
-            <li>
-              <span class="checkmark">✓</span>
               <span class="feature-text">Exclusive Cook+ member badge</span>
             </li>
           </ul>
