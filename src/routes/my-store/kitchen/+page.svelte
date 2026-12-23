@@ -1,58 +1,30 @@
 <script lang="ts">
-	import { onMount } from 'svelte';
-	import { fetchOwnMembership } from '$lib/membership/ownStatus';
 	import { goto } from '$app/navigation';
-	import { signInPath } from '$lib/auth/signInReturn';
 	import { ndk, userPublickey } from '$lib/nostr';
 	import { fetchKitchenByPubkey, publishKitchen } from '$lib/marketplace/kitchens';
 	import type { Kitchen, KitchenFormData } from '$lib/marketplace/types';
+	import type { OwnStore } from '$lib/marketplace/ownStore';
+	import StoreGate from '../../../components/marketplace/StoreGate.svelte';
 	import KitchenForm from '../../../components/marketplace/KitchenForm.svelte';
 	import SellerAcknowledgmentModal from '../../../components/marketplace/SellerAcknowledgmentModal.svelte';
 	import PanLoader from '../../../components/PanLoader.svelte';
 	import ArrowLeftIcon from 'phosphor-svelte/lib/ArrowLeft';
-	import LockIcon from 'phosphor-svelte/lib/Lock';
 
 	const SELLER_ACK_KEY = 'zc_seller_ack';
 
-	let checkingMembership = true;
-	let hasActiveMembership = false;
-	/** 'unknown' = the check itself failed; never shown as the membership pitch. */
-	let membershipState: 'active' | 'inactive' | 'unknown' | null = null;
+	/** They have a store, or we couldn't tell: not finding it is a failed load, not "no store". */
+	let mayHaveStore = true;
 	let needsAcknowledgment = false;
 	let loadingKitchen = true;
 	let existingKitchen: Kitchen | null = null;
 	let isSubmitting = false;
 	let error: string | null = null;
 
-	onMount(async () => {
-		if (!$userPublickey) {
-			goto(signInPath());
-			return;
-		}
-
-		await checkMembership();
-
-		if (hasActiveMembership) {
-			// Check if seller has already acknowledged marketplace terms (only for new stores)
-			const ack = localStorage.getItem(SELLER_ACK_KEY);
-			if (!ack) {
-				needsAcknowledgment = true;
-			}
-			await loadExistingKitchen();
-		}
-	});
-
-	async function checkMembership() {
-		checkingMembership = true;
-		try {
-			const own = await fetchOwnMembership($userPublickey);
-			membershipState = own.state;
-			hasActiveMembership = own.state === 'active';
-		} catch (e) {
-			console.error('[Kitchen] Failed to check membership:', e);
-		} finally {
-			checkingMembership = false;
-		}
+	function handleOpen(e: CustomEvent<OwnStore>) {
+		mayHaveStore = e.detail.store !== false;
+		// Check if seller has already acknowledged marketplace terms (only for new stores)
+		needsAcknowledgment = !localStorage.getItem(SELLER_ACK_KEY);
+		void loadExistingKitchen();
 	}
 
 	async function loadExistingKitchen() {
@@ -109,7 +81,7 @@
 </script>
 
 <svelte:head>
-	<title>{existingKitchen ? 'Edit Store' : 'Create Store'} | zap.cooking</title>
+	<title>{existingKitchen ? 'Edit Store' : 'My Store'} | zap.cooking</title>
 </svelte:head>
 
 <div class="kitchen-edit-page max-w-2xl mx-auto px-4 py-6">
@@ -125,35 +97,20 @@
 
 	<!-- Header -->
 	<h1 class="text-2xl font-bold mb-6" style="color: var(--color-text-primary)">
-		{existingKitchen ? 'Edit Store' : 'Create Store'}
+		{existingKitchen ? 'Edit Store' : mayHaveStore ? 'My Store' : 'Create Store'}
 	</h1>
 
-	{#if checkingMembership || (hasActiveMembership && loadingKitchen)}
+	<StoreGate on:open={handleOpen}>
+	{#if loadingKitchen}
 		<div class="flex justify-center py-12">
 			<PanLoader size="md" />
 		</div>
-	{:else if membershipState === 'unknown'}
+	{:else if !existingKitchen && mayHaveStore}
+		<!-- An empty form here would make a second store. -->
 		<section class="rounded-xl shadow-sm p-5 md:p-6 text-center" style="border: 1px solid var(--color-input-border); background-color: var(--color-bg-secondary)">
-			<p class="mb-4" style="color: var(--color-text-secondary)">We couldn't check your membership right now.</p>
-			<button type="button" on:click={checkMembership} class="px-5 py-2 rounded-lg font-medium" style="border: 1px solid var(--color-input-border); color: var(--color-text-primary)">Try again</button>
+			<p class="mb-4" style="color: var(--color-text-secondary)">We couldn't load your store right now.</p>
+			<button type="button" on:click={loadExistingKitchen} class="px-5 py-2 rounded-lg font-medium" style="border: 1px solid var(--color-input-border); color: var(--color-text-primary)">Try again</button>
 		</section>
-	{:else if !hasActiveMembership}
-		<div class="membership-gate text-center py-12 px-6 rounded-2xl" style="background-color: var(--color-bg-secondary);">
-			<LockIcon size={64} weight="duotone" class="mx-auto mb-4 text-primary" />
-			<h2 class="text-xl font-bold mb-2" style="color: var(--color-text-primary)">
-				Membership Required
-			</h2>
-			<p class="text-sm mb-6" style="color: var(--color-text-secondary)">
-				You need an active membership to create a store.
-			</p>
-			<a
-				href="/membership"
-				class="inline-block px-6 py-3 rounded-xl font-semibold"
-				style="background: linear-gradient(135deg, var(--color-action), var(--color-action)); color: var(--color-on-action);"
-			>
-				View Membership Plans
-			</a>
-		</div>
 	{:else if needsAcknowledgment && !existingKitchen}
 		<SellerAcknowledgmentModal on:accept={() => {
 			const record = JSON.stringify({ npub: $userPublickey, timestamp: Date.now() });
@@ -175,4 +132,5 @@
 			on:cancel={handleCancel}
 		/>
 	{/if}
+	</StoreGate>
 </div>

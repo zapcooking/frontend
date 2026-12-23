@@ -1,31 +1,25 @@
 <script lang="ts">
-	import { onMount } from 'svelte';
-	import { fetchOwnMembership } from '$lib/membership/ownStatus';
-	import { goto } from '$app/navigation';
-	import { signInPath } from '$lib/auth/signInReturn';
-	import { browser } from '$app/environment';
 	import { ndk, userPublickey } from '$lib/nostr';
 	import type { NDKEvent } from '@nostr-dev-kit/ndk';
 	import { fetchSellerProducts, deleteProduct, relistProduct, getRelistCooldownRemaining } from '$lib/marketplace/products';
 	import { fetchKitchenByPubkey } from '$lib/marketplace/kitchens';
 	import type { Product, Kitchen } from '$lib/marketplace/types';
 	import { MARKETPLACE_LISTING_MAX_AGE_DAYS } from '$lib/marketplace/types';
+	import type { OwnStore } from '$lib/marketplace/ownStore';
+	import StoreGate from '../../components/marketplace/StoreGate.svelte';
 	import ProductCard from '../../components/marketplace/ProductCard.svelte';
 	import PanLoader from '../../components/PanLoader.svelte';
 	import Button from '../../components/Button.svelte';
 	import Modal from '../../components/Modal.svelte';
 	import StorefrontIcon from 'phosphor-svelte/lib/Storefront';
 	import PlusIcon from 'phosphor-svelte/lib/Plus';
-	import LockIcon from 'phosphor-svelte/lib/Lock';
 	import PencilSimpleIcon from 'phosphor-svelte/lib/PencilSimple';
 
 	let products: NDKEvent[] = [];
 	let loading = true;
-	let checkingMembership = true;
-	let hasActiveMembership = false;
-	/** 'unknown' = the check itself failed; never shown as the membership pitch. */
-	let membershipState: 'active' | 'inactive' | 'unknown' | null = null;
-	let membershipTier: string | undefined;
+	let open = false;
+	/** They have a store, or we couldn't tell: not finding it is a failed load, not "no store". */
+	let mayHaveStore = true;
 	let existingKitchen: Kitchen | null = null;
 	let loadingKitchen = true;
 
@@ -42,34 +36,10 @@
 	let relistError = '';
 	let relistSuccess = '';
 
-	onMount(async () => {
-		// Check if logged in
-		if (!$userPublickey) {
-			goto(signInPath());
-			return;
-		}
-
-		// Check membership status
-		await checkMembership();
-
-		if (hasActiveMembership) {
-			await Promise.all([loadProducts(), loadKitchen()]);
-		}
-	});
-
-	async function checkMembership() {
-		checkingMembership = true;
-		try {
-			const own = await fetchOwnMembership($userPublickey);
-			membershipState = own.state;
-			hasActiveMembership = own.state === 'active';
-			membershipTier = own.tier;
-		} catch (e) {
-			console.error('[MyStore] Failed to check membership:', e);
-			membershipState = 'unknown';
-		} finally {
-			checkingMembership = false;
-		}
+	function handleOpen(e: CustomEvent<OwnStore>) {
+		mayHaveStore = e.detail.store !== false;
+		void loadProducts();
+		void loadKitchen();
 	}
 
 	async function loadKitchen() {
@@ -205,7 +175,7 @@
 			<StorefrontIcon size={32} weight="duotone" class="text-primary" />
 			<h1 class="text-2xl font-bold" style="color: var(--color-text-primary)">My Store</h1>
 		</div>
-		{#if hasActiveMembership}
+		{#if open}
 			<a href="/my-store/new">
 				<Button>
 					<PlusIcon size={18} weight="bold" class="mr-1" />
@@ -215,39 +185,7 @@
 		{/if}
 	</div>
 
-	<!-- Loading membership check -->
-	{#if checkingMembership}
-		<div class="flex justify-center py-12">
-			<PanLoader size="md" />
-		</div>
-
-	<!-- Not a member - show upgrade prompt -->
-	{:else if membershipState === 'unknown'}
-		<section class="rounded-xl shadow-sm p-5 md:p-6 text-center" style="border: 1px solid var(--color-input-border); background-color: var(--color-bg-secondary)">
-			<p class="mb-4" style="color: var(--color-text-secondary)">We couldn't check your membership right now.</p>
-			<button type="button" on:click={checkMembership} class="px-5 py-2 rounded-lg font-medium" style="border: 1px solid var(--color-input-border); color: var(--color-text-primary)">Try again</button>
-		</section>
-	{:else if !hasActiveMembership}
-		<div class="membership-gate text-center py-12 px-6 rounded-2xl" style="background-color: var(--color-bg-secondary);">
-			<LockIcon size={64} weight="duotone" class="mx-auto mb-4 text-primary" />
-			<h2 class="text-xl font-bold mb-2" style="color: var(--color-text-primary)">
-				Membership Required
-			</h2>
-			<p class="text-sm mb-6 max-w-md mx-auto" style="color: var(--color-text-secondary)">
-				Create your own store and sell products to the cooking community. 
-				Upgrade to a zap.cooking membership to unlock marketplace features.
-			</p>
-			<a
-				href="/membership"
-				class="inline-block px-6 py-3 rounded-xl font-semibold transition-transform hover:scale-105"
-				style="background: linear-gradient(135deg, var(--color-action), var(--color-action)); color: var(--color-on-action);"
-			>
-				View Membership Plans
-			</a>
-		</div>
-
-	<!-- Has membership - show dashboard -->
-	{:else}
+	<StoreGate bind:open on:open={handleOpen}>
 		<!-- Kitchen Section -->
 		<div class="mb-8">
 			<h2 class="text-lg font-semibold mb-3" style="color: var(--color-text-primary)">Store</h2>
@@ -276,6 +214,13 @@
 						<PencilSimpleIcon size={16} />
 						Edit
 					</a>
+				</div>
+			{:else if mayHaveStore}
+				<div class="p-6 rounded-2xl text-center" style="background-color: var(--color-bg-secondary);">
+					<p class="text-sm mb-3" style="color: var(--color-text-secondary)">
+						We couldn't load your store right now.
+					</p>
+					<button type="button" on:click={loadKitchen} class="px-5 py-2 rounded-lg font-medium" style="border: 1px solid var(--color-input-border); color: var(--color-text-primary)">Try again</button>
 				</div>
 			{:else}
 				<div class="p-6 rounded-2xl text-center" style="background-color: var(--color-bg-secondary);">
@@ -329,7 +274,7 @@
 				{/each}
 			</div>
 		{/if}
-	{/if}
+	</StoreGate>
 </div>
 
 <!-- Delete Confirmation Modal -->
