@@ -80,6 +80,14 @@ describe('isEventMutedBy', () => {
     );
   });
 
+  it('catches a repost by a muted account, whoever wrote the note', () => {
+    const list = muteList({ pubkeys: [{ type: 'pubkey', value: ALICE }] });
+    const note = { id: NOTE_ID, pubkey: BOB, content: 'Fajitas', tags: [] };
+    expect(isEventMutedBy(list, { ...note, repostedBy: ALICE })).toBe(true);
+    expect(isEventMutedBy(list, { ...note, repostedBy: BOB })).toBe(false);
+    expect(isEventMutedBy(list, { ...note, repostedBy: null })).toBe(false);
+  });
+
   it('catches a muted word — the kind of mute the food filter used to switch off', () => {
     expect(isEventMutedBy(muteList({ words: [{ type: 'word', value: 'spoiler' }] }), event)).toBe(
       true

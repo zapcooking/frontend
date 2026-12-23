@@ -1477,7 +1477,8 @@
   /**
    * Does the member's mute list hide this event? Covers pubkey, word, tag and
    * thread mutes — the full NIP-51 list merged with the legacy localStorage
-   * one (see muteListStore). A kind 6 repost is judged by the note it carries.
+   * one (see muteListStore). A kind 6 repost is judged by the note it carries
+   * and by who reposted it.
    */
   // The mute list arrives after the first posts are on screen (it is
   // fetched after NDK connects): drop what it hides from the list already
@@ -1514,7 +1515,8 @@
       id: event.id,
       pubkey: getAuthorKey(event),
       content: event.content,
-      tags: event.tags
+      tags: event.tags,
+      repostedBy: getRepostedBy(event)
     });
   }
 
@@ -1603,7 +1605,10 @@
     try {
       // Store in IndexedDB for better performance and capacity
       const eventStore = getEventStore();
-      await eventStore.storeEvents(events.slice(0, 100), 10 * 60 * 1000); // 10 min TTL
+      // Not reposts: only the note would be saved, without who reposted it, and
+      // it would come back past a mute of that person.
+      const own = events.filter((e) => !getRepostedBy(e));
+      await eventStore.storeEvents(own.slice(0, 100), 10 * 60 * 1000); // 10 min TTL
     } catch {
       // Cache write failed - non-critical
     }
@@ -1712,6 +1717,9 @@
         kind: e.kind,
         tags: e.tags,
         sig: e.sig,
+        _repostedBy: (e as any)._repostedBy,
+        _repostId: (e as any)._repostId,
+        _repostCreatedAt: (e as any)._repostCreatedAt,
         author: e.author
           ? {
               hexpubkey: e.author.hexpubkey,
@@ -3838,6 +3846,9 @@
           if (!inner || !inner.id || seenEventIds.has(inner.id) || expandedIds.has(inner.id)) {
             continue;
           }
+          // Before its id is taken: the note itself, or someone else's repost
+          // of it, may be next in this page.
+          if (isMuted(inner)) continue;
           expandedIds.add(inner.id);
           expandedOlderEvents.push(inner);
         } else {

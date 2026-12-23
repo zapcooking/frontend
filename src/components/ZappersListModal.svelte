@@ -1,6 +1,7 @@
 <script lang="ts">
   import { goto } from '$app/navigation';
   import { ndk } from '$lib/nostr';
+  import { mutedPubkeys } from '$lib/muteListStore';
   import type { NDKUser } from '@nostr-dev-kit/ndk';
   import type { Zapper } from '$lib/engagementCache';
   import Modal from './Modal.svelte';
@@ -220,7 +221,7 @@
                 {formatSats(zapper.amount)}
               </span>
             </div>
-            {#if zapper.comment}
+            {#if zapper.comment && !$mutedPubkeys.has(zapper.pubkey)}
               <div
                 class="zapper-comment w-full min-w-0 text-sm italic"
                 style="color: var(--color-text-secondary)"
