@@ -320,3 +320,118 @@ describe('clearAllWallets', () => {
     expect(readStored()).toEqual([]);
   });
 });
+
+describe('asking the signer', () => {
+  const other = 'b'.repeat(64);
+  const seed = (data: unknown) =>
+    store.set(
+      'zapcooking_wallets',
+      JSON.stringify([{ id: 1, kind: 3, name: 'Alby', active: true, data }])
+    );
+
+  it('opening a saved wallet, then renaming it, encrypts nothing', async () => {
+    seed({ enc: 'CIPHER', method: 'nip44' });
+    await vi.advanceTimersByTimeAsync(10);
+    userPubkeyStore.set(fakePubkey);
+    fakeNdk.signer = {};
+    await vi.advanceTimersByTimeAsync(5100);
+    expect(get(mod.wallets)[0].data).toBe(NWC_URL);
+
+    mod.updateWalletName(1, 'Alby 2');
+    await vi.advanceTimersByTimeAsync(10);
+    expect(encryption.encrypt).not.toHaveBeenCalled();
+    expect(readStored()[0]).toMatchObject({ name: 'Alby 2', data: { enc: 'CIPHER' } });
+  });
+
+  it('encrypts a new connection once, and again only when it changes', async () => {
+    userPubkeyStore.set(fakePubkey);
+    await vi.advanceTimersByTimeAsync(10);
+    const { id } = mod.addWallet(3, 'Alby', NWC_URL);
+    await vi.advanceTimersByTimeAsync(10);
+    mod.updateWalletName(id, 'Alby 2');
+    await vi.advanceTimersByTimeAsync(10);
+    expect(encryption.encrypt).toHaveBeenCalledTimes(1);
+
+    encryption.encrypt.mockResolvedValue({ ciphertext: 'SECOND', method: 'nip44' });
+    mod.wallets.update((l) => l.map((w) => ({ ...w, data: `${NWC_URL}&x=1` })));
+    await vi.advanceTimersByTimeAsync(10);
+    expect(encryption.encrypt).toHaveBeenCalledTimes(2);
+    expect(readStored()[0].data.enc).toBe('SECOND');
+  });
+
+  it('does not ask again after a decline', async () => {
+    encryption.encrypt.mockRejectedValue(new Error('You rejected this request'));
+    userPubkeyStore.set(fakePubkey);
+    seed(NWC_URL);
+    await vi.advanceTimersByTimeAsync(10);
+    mod.updateWalletName(1, 'Alby 2');
+    await vi.advanceTimersByTimeAsync(10);
+    expect(encryption.encrypt).toHaveBeenCalledTimes(1);
+    expect(readStored()[0].name).toBe('Alby 2');
+  });
+
+  it("writes nothing if the account changes while the signer is asked", async () => {
+    userPubkeyStore.set(fakePubkey);
+    await vi.advanceTimersByTimeAsync(10);
+    let answer!: (v: unknown) => void;
+    encryption.encrypt.mockReturnValue(new Promise((r) => (answer = r)));
+    mod.addWallet(3, 'Alby', NWC_URL);
+    await vi.advanceTimersByTimeAsync(10);
+    expect(encryption.encrypt).toHaveBeenCalledTimes(1);
+
+    userPubkeyStore.set(other);
+    store.set('zapcooking_wallets', '[]');
+    answer({ ciphertext: 'LATE', method: 'nip44' });
+    await vi.advanceTimersByTimeAsync(10);
+    expect(readStored()).toEqual([]);
+  });
+
+  it("an out-of-date tab leaves the other account's saved wallets alone", async () => {
+    userPubkeyStore.set(fakePubkey);
+    await vi.advanceTimersByTimeAsync(10);
+    const tab = await import('$lib/otherTabAccount');
+    let changed!: (e: unknown) => void;
+    tab.watchOtherTabs({ addEventListener: (_: string, f: never) => (changed = f) } as never);
+    tab.noteTabAccount(fakePubkey);
+    changed({ key: 'nostrcooking_loggedInPublicKey', newValue: other });
+    const theirs = JSON.stringify([{ id: 9, kind: 4, name: 'Theirs', active: true, data: 'spark' }]);
+    store.set('zapcooking_wallets', theirs);
+
+    mod.addWallet(3, 'Alby', NWC_URL);
+    await vi.advanceTimersByTimeAsync(10);
+    expect(encryption.encrypt).not.toHaveBeenCalled();
+    expect(store.get('zapcooking_wallets')).toBe(theirs);
+  });
+
+  it('a session that cannot encrypt keeps the copy it opened, not plaintext', async () => {
+    encryption.canCreateNostrBackup.mockReturnValue(false);
+    encryption.getNostrBackupBlocker.mockReturnValue('nip46');
+    seed({ enc: 'CIPHER', method: 'nip44' });
+    await vi.advanceTimersByTimeAsync(10);
+    userPubkeyStore.set(fakePubkey);
+    fakeNdk.signer = {};
+    await vi.advanceTimersByTimeAsync(5100);
+    expect(get(mod.wallets)[0].data).toBe(NWC_URL);
+    expect(readStored()[0].data).toEqual({ enc: 'CIPHER', method: 'nip44' });
+  });
+
+  it('after an account wipe, an unanswered request neither saves nor holds up new saves', async () => {
+    const { clearAccountLocalStorage } = await import('$lib/sessionCleanup');
+    userPubkeyStore.set(fakePubkey);
+    await vi.advanceTimersByTimeAsync(10);
+    let answer!: (v: unknown) => void;
+    encryption.encrypt.mockReturnValueOnce(new Promise((r) => (answer = r)));
+    mod.addWallet(3, 'Old', NWC_URL);
+    await vi.advanceTimersByTimeAsync(10);
+
+    clearAccountLocalStorage(); // the same account signs back in: only the wipe tells them apart
+    mod.addWallet(3, 'New', NWC_URL);
+    await vi.advanceTimersByTimeAsync(10);
+    expect(readStored().map((w) => w.name)).toEqual(['New']);
+    expect(encryption.encrypt).toHaveBeenCalledTimes(2);
+
+    answer({ ciphertext: 'LATE', method: 'nip44' });
+    await vi.advanceTimersByTimeAsync(10);
+    expect(readStored().map((w) => w.name)).toEqual(['New']);
+  });
+});

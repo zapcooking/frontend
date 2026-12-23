@@ -19,7 +19,8 @@ import * as nip04 from 'nostr-tools/nip04';
 import { nip19 } from 'nostr-tools';
 import { nip44EncryptViaNip46, nip44DecryptViaNip46 } from '$lib/nip46Rpc';
 import { getAuthManager, type AuthState } from '$lib/authManager';
-import { isOver, noteDecline, type AskAgain } from '$lib/askAgain';
+import { isDecline, isOver, isUnapproved, noteDecline, type AskAgain } from '$lib/askAgain';
+import { assertNotOutOfDate, isOutOfDate } from '$lib/otherTabAccount';
 
 export type EncryptionMethod = 'nip44' | 'nip04' | null;
 
@@ -137,15 +138,6 @@ function enqueueDecrypt<T>(fn: () => Promise<T>): Promise<T> {
     () => {}
   );
   return result;
-}
-
-/**
- * Detect whether a signer error is a user denial (clicked "No" / "Cancel").
- * Browser signers throw with varied messages; match common patterns.
- */
-function isUserDenial(error: unknown): boolean {
-  const msg = (error instanceof Error ? error.message : String(error)).toLowerCase();
-  return /reject|denied|cancel|refused|declined|abort|dismissed/.test(msg);
 }
 
 // NDK exposes `encrypt(recipient, value)` / `decrypt(sender, value)` on
@@ -284,7 +276,7 @@ export function canDecryptSilently(): boolean {
  * and let the actual encryption call handle the error gracefully
  */
 export function hasEncryptionSupport(): boolean {
-  if (!browser) return false;
+  if (!browser || isOutOfDate()) return false;
 
   const signer = getSessionSigner() as SignerWithEncryption | null | undefined;
 
@@ -480,6 +472,7 @@ export async function encrypt(
   if (!browser) {
     throw new Error('Encryption not available on server');
   }
+  assertNotOutOfDate();
 
   const signer = getSessionSigner() as SignerWithEncryption | null | undefined;
   const kind = getSignerKind();
@@ -493,6 +486,8 @@ export async function encrypt(
         const ciphertext = await nostr.nip44.encrypt(recipientPubkey, plaintext);
         return { ciphertext, method: 'nip44' };
       } catch (e) {
+        // "No" is an answer: don't ask again in an older format.
+        if (isUnapproved(e)) throw e;
         console.warn('[Encryption] window.nostr.nip44.encrypt failed:', e);
         // Fall through to try nip04
       }
@@ -503,6 +498,7 @@ export async function encrypt(
         return { ciphertext, method: 'nip04' };
       } catch (e) {
         console.error('[Encryption] window.nostr.nip04.encrypt failed:', e);
+        if (isUnapproved(e)) throw e;
         throw new Error(
           'NIP-07 extension encryption failed. Please ensure your extension supports encryption.'
         );
@@ -530,6 +526,9 @@ export async function encrypt(
   if (kind === 'nip46' && signer) {
     const recipient = new NDKUser({ pubkey: recipientPubkey });
     const nip46Signer = signer as unknown as NDKNip46Signer;
+    // Some only allow NIP-04 and turn NIP-44 down unasked, so a "no" still falls
+    // through. If that fails too, it's passed on as the "no" it was.
+    let declined: unknown;
 
     if (!preferredMethod || preferredMethod === 'nip44') {
       try {
@@ -537,6 +536,7 @@ export async function encrypt(
         return { ciphertext, method: 'nip44' };
       } catch (e) {
         console.warn('[Encryption] NIP-46 nip44_encrypt failed, falling back to nip04:', e);
+        if (isUnapproved(e)) declined = e;
       }
     }
     if (typeof signer.encrypt === 'function') {
@@ -545,8 +545,10 @@ export async function encrypt(
         return { ciphertext, method: 'nip04' };
       } catch (e) {
         console.error('[Encryption] NIP-46 nip04_encrypt failed:', e);
+        if (isUnapproved(e)) declined = e;
       }
     }
+    if (declined) throw declined;
 
     throw new Error(
       'Your remote signer does not support encryption or has not granted encryption permissions. ' +
@@ -665,6 +667,7 @@ export async function decryptWithSource(
   if (!browser) {
     throw new Error('Decryption not available on server');
   }
+  assertNotOutOfDate();
 
   if (!method) {
     throw new Error('Encryption method not specified');
@@ -737,8 +740,9 @@ async function decryptViaLegacy(
     try {
       const raw = await ext.decrypt(senderPubkey, ciphertext);
       return { plaintext: coerceDecryptResult(raw, method), source: 'legacy-extension' };
-    } catch {
+    } catch (e) {
       /* not encrypted under the extension's key, or denied */
+      if (isDecline(e)) noteDecline();
     }
   }
 
@@ -817,7 +821,7 @@ async function decryptFromSession(
       setCachedDecrypt(method, senderPubkey, ciphertext, result);
       return result;
     } catch (e) {
-      if (isUserDenial(e)) {
+      if (isDecline(e)) {
         noteDecline();
         // Cache the denial so this ciphertext isn't asked for again until the cook taps Try again
         setCachedDecrypt(method, senderPubkey, ciphertext, DECRYPT_DENIED);
