@@ -2,6 +2,8 @@ import { writable, derived, get } from 'svelte/store';
 import { browser } from '$app/environment';
 import { ndk, userPublickey } from '$lib/nostr';
 import { onAccountDataReset } from '$lib/sessionCleanup';
+import { isUnapproved } from '$lib/askAgain';
+import { isOutOfDate } from '$lib/otherTabAccount';
 import {
   canCreateNostrBackup,
   getNostrBackupBlocker,
@@ -83,6 +85,14 @@ export function fingerprintWalletData(data: string): string {
 // plaintext or losing the wallet.
 const lastEnvelopeById = new Map<number, EncryptedData>();
 
+// The string each of those envelopes holds, once known. While it's the same,
+// a save reuses the envelope instead of asking the signer to make another.
+const sealedDataById = new Map<number, string>();
+
+// Strings the cook wouldn't have encrypted. Not asked about again until the
+// next page load.
+const declinedDataById = new Map<number, string>();
+
 // Envelope entries not yet decrypted (e.g. vault still locked, NIP-07
 // not ready on page load). They must survive every storage write so the
 // wallets aren't lost while undecrypted.
@@ -114,15 +124,20 @@ async function encryptForStorage(
     plaintextMigrationPending = true;
     return data;
   }
+  const prior = lastEnvelopeById.get(id);
+  if (prior && sealedDataById.get(id) === data) return prior;
+  if (declinedDataById.get(id) === data) return prior ?? data;
+  const generation = accountGeneration;
   try {
     const { ciphertext, method } = await encrypt(pubkey, data);
     const envelope: EncryptedData = { enc: ciphertext, method };
+    if (generation === accountGeneration) sealedDataById.set(id, data);
     return envelope;
   } catch (e) {
     console.warn('[WalletStore] NWC encryption failed:', e);
+    if (generation === accountGeneration && isUnapproved(e)) declinedDataById.set(id, data);
     // Prefer the prior envelope over plaintext — an undecryptable copy
     // is better than a plaintext secret.
-    const prior = lastEnvelopeById.get(id);
     if (prior) return prior;
     if (!plaintextFallbackWarned) {
       plaintextFallbackWarned = true;
@@ -139,10 +154,19 @@ async function encryptForStorage(
 async function persistWallets(list: Wallet[]): Promise<void> {
   if (!browser) return;
   const pubkey = get(userPublickey);
+  const generation = accountGeneration;
+  // The list is `pubkey`'s and the storage key is shared by every account. If
+  // someone else signs in, here or in another tab, it's no longer ours to write.
+  const accountChanged = () =>
+    isOutOfDate() ||
+    generation !== accountGeneration ||
+    (!!pubkey && get(userPublickey) !== pubkey);
+  if (accountChanged()) return;
   const stored: StoredWallet[] = [];
   plaintextMigrationPending = false;
   for (const w of list) {
     const data = await encryptForStorage(pubkey, w.id, w.data);
+    if (accountChanged()) return;
     if (isEncryptedData(data)) lastEnvelopeById.set(w.id, data);
     stored.push({ ...w, data });
   }
@@ -290,6 +314,9 @@ async function decryptPendingEnvelopes(pubkey: string): Promise<void> {
         // is an NWC string, never a garbage decrypt.
         if (!isNwcConnectionString(plaintext)) throw new Error('Unexpected legacy payload');
         noteLegacyMigration('saved NWC wallet', source);
+      } else {
+        // This session can open it, so it needn't be encrypted again.
+        sealedDataById.set(pending.id, plaintext);
       }
       mergeDecryptedWallet({ ...pending, data: plaintext });
       merged = true;
@@ -686,6 +713,8 @@ function resetWalletsForUserChange(): void {
   latestPendingSave = null;
   pendingEncrypted = [];
   lastEnvelopeById.clear();
+  sealedDataById.clear();
+  declinedDataById.clear();
   wallets.set([]);
   walletBalance.set(null);
   walletLastSync.set(null);
