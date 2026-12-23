@@ -124,7 +124,7 @@ export function resumeDraftUploads(): void {
 }
 
 /** Something the signer has to approve for an upload. A "no" stops the next ones. */
-async function askToUpload<T>(pubkey: string, ask: () => Promise<T>): Promise<T> {
+export async function askToUpload<T>(pubkey: string, ask: () => Promise<T>): Promise<T> {
   // Getting here takes a while: the account may have changed.
   if (get(userPublickey) !== pubkey) throw new Error('Account changed');
   if (uploadsDeclinedBy === pubkey) throw new Error('Uploads were declined');

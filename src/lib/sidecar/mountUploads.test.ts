@@ -40,6 +40,7 @@ vi.mock('$lib/nostr', () => ({
 }));
 vi.mock('$lib/nip37DraftService', () => ({
   fetchRemoteDraftSet: async () => ({ drafts: [], foreignIds: [] }),
+  resumeDraftUploads: vi.fn(),
   publishDraftDebounced: vi.fn(),
   publishDraft: async () => true,
   publishArticleDraftDebounced: vi.fn(),

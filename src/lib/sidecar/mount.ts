@@ -60,6 +60,7 @@ import {
   syncDraftsFromRemote as syncArticleDrafts,
   uploadedArticles
 } from '../../components/reads/articleDraftStore';
+import { resumeDraftUploads } from '$lib/nip37DraftService';
 import { nip19 } from 'nostr-tools';
 import { get } from 'svelte/store';
 import { timerSettings, loadTimerSettings, saveTimerSettings } from '$lib/timerSettings';
@@ -3477,6 +3478,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
       if (tabDirty || draftTimer) {
         saveNow((currentTab === 'reads' || currentTab === 'recipes') && me() === mountOwner);
       }
+      resumeDraftUploads();
       syncBtn.disabled = true;
       syncStatus.textContent = 'Syncing…';
       const [report] = await Promise.all([

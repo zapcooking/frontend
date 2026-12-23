@@ -2,6 +2,7 @@
 	import { onMount } from 'svelte';
 	import { goto } from '$app/navigation';
 	import { userPublickey } from '$lib/nostr';
+	import { resumeDraftUploads } from '$lib/nip37DraftService';
 	import {
 		drafts as articleDraftsStore,
 		loadDrafts as loadArticleDrafts,
@@ -318,6 +319,7 @@
 
 	async function handleSyncAll() {
 		if (isSyncing || !$userPublickey) return;
+		resumeDraftUploads();
 		isSyncing = true;
 		syncStatusText = 'Syncing drafts with your relays...';
 		try {
