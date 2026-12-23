@@ -22,6 +22,7 @@ const COOK = 'b'.repeat(64);
 
 // Under Node, `svelte` is its server build, whose onMount does nothing; the Cheffy
 // page is only ready after it.
+// @ts-expect-error Svelte ships no types for this path.
 vi.mock('svelte', () => import('svelte/internal'));
 vi.mock('$app/environment', () => ({ browser: true, dev: false, building: false }));
 vi.mock('$lib/nostr', async () => {
