@@ -537,6 +537,8 @@ export async function fetchHistoricalMessages(
 	// encryptionService serializes signer calls, but processing one event at a time
 	// here keeps memory pressure low and gives the UI time to breathe.
 	for (const event of eventArray) {
+		// The next account's signer can't open these, and may ask about each.
+		if (get(userPublickey) !== userPubkey) break;
 		try {
 			const message = await unwrapGiftWrap(event);
 			if (message && !seenRumorIds.has(message.id)) {
