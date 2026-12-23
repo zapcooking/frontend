@@ -6,7 +6,7 @@
   import { isAdmin } from '$lib/adminAuth';
   import { signNip98AuthHeader } from '$lib/nip98';
   import { lightningService } from '$lib/lightningService';
-  import { pollForPayment, type PaymentPolling } from '$lib/paymentPolling';
+  import { askUntil, pollForPayment, type PaymentPolling } from '$lib/paymentPolling';
   import {
     SPONSOR_PRICING,
     SPONSOR_DURATION_KEYS,
@@ -152,6 +152,7 @@
   let error: string | null = null;
   let sponsorId: string | null = null;
   let polling: PaymentPolling | null = null;
+  let pageLeft = false;
   let paymentConfirmed = false;
 
   // Derived
@@ -171,6 +172,7 @@
   }
 
   onDestroy(() => {
+    pageLeft = true;
     polling?.stop();
   });
 
@@ -215,6 +217,9 @@
     loading = true;
     error = null;
 
+    // An earlier invoice may have been paid after its window was closed.
+    const askedAgain = polling?.askNow();
+
     try {
       const response = await fetch('/api/sponsor/create-invoice', {
         method: 'POST',
@@ -242,9 +247,16 @@
       }
 
       const data = await response.json();
+      await askedAgain;
+      if (pageLeft || paymentConfirmed) return;
       sponsorId = data.sponsorId;
 
-      await openPayment(data.invoice, data.sponsorId, data.receiveRequestId);
+      await openPayment(
+        data.invoice,
+        data.sponsorId,
+        data.receiveRequestId,
+        askUntil(data.invoiceExpiresAt, response.headers.get('date'))
+      );
     } catch (err: any) {
       console.error('[Sponsor] Payment error:', err);
       error = err.message || 'Failed to create invoice. Please try again.';
@@ -252,7 +264,7 @@
     }
   }
 
-  async function openPayment(invoice: string, id: string, requestId: string) {
+  async function openPayment(invoice: string, id: string, requestId: string, until: number) {
     let setPaid: ((response: { preimage: string }) => void) | null = null;
 
     // It keeps asking after the payment window or the form is closed: the invoice may have been
@@ -272,14 +284,15 @@
         paymentConfirmed = true;
         loading = false;
         error = null;
-      }
+      },
+      until
     );
     polling = current;
 
     try {
       const paymentWindow = await lightningService.launchPayment({
         invoice,
-        onPaid: () => current.askNow(),
+        onPaid: () => void current.askNow(),
         onCancelled: () => {
           setPaid = null;
           current.windowClosed();
@@ -288,6 +301,7 @@
           error = 'Payment cancelled.';
         },
       });
+      if (pageLeft) paymentWindow.close();
       setPaid = paymentWindow.setPaid;
     } catch (err) {
       current.stop();
