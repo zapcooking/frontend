@@ -530,7 +530,7 @@
     {#if showSignInGate}
       <!-- Sign-in gate -->
       <div class="cheffy-gate">
-        <CheffyAvatar size={72} expression="neutral" variant="character" />
+        <CheffyAvatar size={72} expression="neutral" />
         <h2>Sign in to cook with Cheffy</h2>
         <p>
           Try {CHEFFY_TRIAL_LIMIT} free messages with your free account. Sign in to get started.
@@ -548,7 +548,7 @@
       </div>
     {:else if showTrialLoading}
       <div class="cheffy-gate" role="status">
-        <CheffyAvatar size={72} expression="neutral" variant="character" />
+        <CheffyAvatar size={72} expression="neutral" />
         {#if $cheffyTrialStatus === 'error'}
           <h2>Your free messages could not be checked</h2>
           <p>Please try again. Your message allowance is kept with your account.</p>
@@ -562,7 +562,7 @@
           <!-- Minimal welcome — the starter chips live above the
                composer, not here, so users can also just start typing. -->
           <div class="welcome">
-            <CheffyAvatar size={64} expression="happy" variant="character" />
+            <CheffyAvatar size={64} expression="happy" />
             <p class="welcome-q">What are we cooking?</p>
             <p class="welcome-sub">Ask anything, or pick a place to start.</p>
           </div>
@@ -654,7 +654,7 @@
         {#if inExperience && $cheffyConversion}
           <!-- Keep the conversation visible after the three free replies. -->
           <div class="conversion" role="group" aria-label="Keep cooking with Cheffy">
-            <CheffyAvatar size={44} expression="happy" variant="character" />
+            <CheffyAvatar size={44} expression="happy" />
             {#if $cheffyConversion === 'used'}
               <h3 class="conv-title">Cheffy already helped you get started</h3>
               <p class="conv-body">

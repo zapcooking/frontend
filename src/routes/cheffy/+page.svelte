@@ -944,7 +944,7 @@
     </div>
   {:else if !$userPublickey}
     <div class="flex flex-col items-center justify-center py-12 gap-5 text-center">
-      <CheffyAvatar size={84} expression="happy" variant="character" />
+      <CheffyAvatar size={84} expression="happy" />
       <h2>Try {CHEFFY_TRIAL_LIMIT} free messages with Cheffy</h2>
       <p class="text-caption">
         Ask a cooking question, use what you have, or get help with dinner. Your free messages stay
@@ -1333,7 +1333,7 @@
     {#if zapStatus === 'success'}
       <div class="flex flex-col items-center justify-center py-6 gap-4">
         <div class="relative">
-          <CheffyAvatar size={72} expression="excited" animate variant="character" />
+          <CheffyAvatar size={72} expression="excited" animate />
           <div class="absolute -top-2 -right-2 animate-bounce">
             <HeartIcon size={30} class="text-[var(--color-danger)]" weight="fill" />
           </div>

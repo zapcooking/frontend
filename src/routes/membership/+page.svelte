@@ -780,7 +780,7 @@
               {:else if tool.key === 'nourish'}
                 <LeafIcon size={18} weight="fill" />
               {:else}
-                <CheffyAvatar size={26} variant="compact" expression="happy" />
+                <CheffyAvatar size={26} expression="happy" />
               {/if}
             </span>
             <span class="tool-strip-text">
@@ -810,7 +810,7 @@
               {:else if tool.key === 'nourish'}
                 <LeafIcon size={14} weight="fill" />
               {:else}
-                <CheffyAvatar size={18} variant="compact" expression="happy" />
+                <CheffyAvatar size={18} expression="happy" />
               {/if}
               {tool.name}
             </p>

@@ -469,7 +469,7 @@
 
   {#if !signedIn}
     <div class="flex flex-col items-center text-center gap-4 py-8 px-2">
-      <CheffyAvatar size={72} expression="neutral" variant="character" />
+      <CheffyAvatar size={72} expression="neutral" />
       <div>
         <h2 class="text-lg font-semibold mb-2" style="color: var(--color-text-primary);">
           Sign in to plan with Cheffy
@@ -488,7 +488,7 @@
     </div>
   {:else if !hasMembership}
     <div class="flex flex-col items-center text-center gap-4 py-8 px-2">
-      <CheffyAvatar size={72} expression="neutral" variant="character" />
+      <CheffyAvatar size={72} expression="neutral" />
       <div>
         <h2 class="text-lg font-semibold mb-2" style="color: var(--color-text-primary);">
           Cheffy comes with Cook+
