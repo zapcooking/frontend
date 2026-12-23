@@ -12,6 +12,9 @@
  *   tier: 'cook' | 'pro',
  *   period: 'annual' | 'monthly',
  * }
+ *
+ * A NIP-98 `Authorization` header signed by `pubkey` is optional. Only with one
+ * does the answer say that the member's card already renews.
  * 
  * Returns:
  * {
@@ -31,6 +34,10 @@ import { getBitcoinPrice } from '$lib/bitcoinPrice.server';
 import { createInvoice as createStrikeInvoice } from '$lib/strikeService.server';
 import { LIGHTNING_INVOICE_EXPIRY_SECONDS, storeInvoiceMetadata } from '$lib/invoiceMetadataStore.server';
 import { applyPromo } from '$lib/promoEngine.server';
+import { membershipCheckoutNotice } from '$lib/checkoutGuard.server';
+import { TRY_AGAIN } from '$lib/membership/checkoutNotice';
+import { normalizeMemberPubkey } from '$lib/membershipApi.server';
+import { verifyNip98 } from '$lib/nip98.server';
 
 // Pricing in USD
 const PRICING_USD = {
@@ -55,10 +62,12 @@ export const POST: RequestHandler = async ({ request, platform }) => {
   }
 
   try {
-    const body = await request.json();
-    const { pubkey, tier, period, promoCode } = body;
+    // Read once: the signature covers these exact bytes.
+    const bodyBytes = new Uint8Array(await request.arrayBuffer());
+    const body = JSON.parse(new TextDecoder().decode(bodyBytes));
+    const { tier, period, promoCode } = body;
 
-    if (!pubkey) {
+    if (!body.pubkey) {
       return json(
         { error: 'pubkey is required' },
         { status: 400 }
@@ -80,11 +89,21 @@ export const POST: RequestHandler = async ({ request, platform }) => {
     }
     
     // Validate pubkey format
-    if (!/^[0-9a-fA-F]{64}$/.test(pubkey)) {
+    const pubkey = normalizeMemberPubkey(body.pubkey);
+    if (!pubkey) {
       return json(
         { error: 'Invalid pubkey format' },
         { status: 400 }
       );
+    }
+
+    const isOwner =
+      !!request.headers.get('Authorization') &&
+      (await verifyNip98(request, { expectedPubkey: pubkey, bodyBytes })).ok;
+    const check = await membershipCheckoutNotice(pubkey, platform, { cards: isOwner });
+    if (check.state === 'unknown') return json({ error: TRY_AGAIN }, { status: 503 });
+    if (check.state === 'stop') {
+      return json({ error: 'No payment needed', notice: check.notice }, { status: 409 });
     }
     
     // Get USD price for the tier/period

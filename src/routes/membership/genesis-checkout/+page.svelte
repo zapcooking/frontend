@@ -6,6 +6,7 @@
   import { page } from '$app/stores';
   import { activeWallet } from '$lib/wallet/walletStore';
   import { appLightningCheckout, isInAppWallet } from '$lib/membership/appLightningCheckout';
+  import CheckoutNotice from '../../../components/membership/CheckoutNotice.svelte';
   import LightningPaymentStatus from '../../../components/membership/LightningPaymentStatus.svelte';
 
   type PaymentMethod = 'stripe' | 'lightning';
@@ -22,6 +23,8 @@
     if (invoice.amountSats !== null) amountSats = invoice.amountSats;
   });
   $: loading = cardLoading || $lightning.busy;
+  // Paid, but with no seat yet: shown instead of the checkout.
+  $: stopped = $lightning.stopped?.pubkey === $userPublickey ? $lightning.stopped : null;
   $: paysFromWallet = isInAppWallet($activeWallet);
   $: lightning.optionsChanged(undefined, appliedPromo?.code);
 
@@ -224,6 +227,13 @@
 
 <div class="checkout-page">
   <div class="checkout-container">
+    {#if stopped}
+      <CheckoutNotice
+        notice={stopped.notice}
+        onRetry={() => lightning.recheck()}
+        retrying={$lightning.busy}
+      />
+    {:else}
     <h1>Join Founders Club</h1>
     
     {#if error}
@@ -424,6 +434,7 @@
         {/if}
       </p>
     </div>
+    {/if}
   </div>
 </div>
 
