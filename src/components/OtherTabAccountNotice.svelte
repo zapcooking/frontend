@@ -55,8 +55,8 @@
     min-height: 2.75rem;
     padding: 0 1rem;
     border-radius: 9999px;
-    background: var(--color-primary);
-    color: #fff;
+    background: var(--color-action);
+    color: var(--color-on-action);
     font-weight: 600;
     cursor: pointer;
   }
