@@ -65,6 +65,14 @@
   let noMoreNotifications = false;
   let oldestFetchedTimestamp: number | null = null;
 
+  // How far back it has looked is for one account.
+  let pagedFor = $userPublickey;
+  $: if ($userPublickey !== pagedFor) {
+    pagedFor = $userPublickey;
+    noMoreNotifications = false;
+    oldestFetchedTimestamp = null;
+  }
+
   type TabType = 'all' | 'zaps' | 'replies' | 'mentions' | 'reactions';
   type ContextPreview = {
     kind: number;
@@ -152,8 +160,10 @@
     }
 
     loadingMore = true;
+    const account = $userPublickey;
     try {
-      const newCount = await fetchOlderNotifications(ndkInstance, $userPublickey, fetchBefore);
+      const newCount = await fetchOlderNotifications(ndkInstance, account, fetchBefore);
+      if ($userPublickey !== account) return;
       oldestFetchedTimestamp = fetchBefore - 7 * 24 * 60 * 60;
 
       if (newCount === 0) {

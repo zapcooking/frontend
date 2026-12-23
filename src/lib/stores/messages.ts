@@ -9,6 +9,7 @@
 import { writable, derived, get } from 'svelte/store';
 import { browser } from '$app/environment';
 import type NDK from '@nostr-dev-kit/ndk';
+import { userPublickey } from '$lib/nostr';
 import type { DecryptedMessage } from '$lib/nip17';
 import {
 	subscribeToGiftWraps,
@@ -100,6 +101,7 @@ export function getConversation(partnerPubkey: string) {
  * Handles deduplication and unread count management.
  */
 export function addMessage(message: DecryptedMessage, currentUserPubkey: string) {
+	if (currentUserPubkey !== account) return;
 	if (!trackSeenId(message.id)) return;
 
 	// Determine the conversation partner
@@ -158,6 +160,7 @@ export function addMessage(message: DecryptedMessage, currentUserPubkey: string)
  * Batches into a single store update to avoid N re-renders.
  */
 export function addMessages(messages: DecryptedMessage[], currentUserPubkey: string) {
+	if (currentUserPubkey !== account) return;
 	// Filter to only new messages first
 	const newMessages = messages.filter((msg) => trackSeenId(msg.id));
 
@@ -337,7 +340,7 @@ export async function initMessageSubscription(ndkInstance: NDK, userPubkey: stri
 			.finally(() => {
 				// Apply anything still sitting in the batch window.
 				historyBatcher.flush();
-				messagesLoading.set(false);
+				if (account === userPubkey) messagesLoading.set(false);
 			});
 	} catch {
 		messagesLoading.set(false);
@@ -472,6 +475,25 @@ export function stopMessageSubscription() {
 	activeInboxWatch?.stop();
 	activeInboxWatch = null;
 }
+
+// ═══════════════════════════════════════════════════════════════
+// ACCOUNT CHANGES
+// ═══════════════════════════════════════════════════════════════
+
+/**
+ * Whose messages these are. One account's never stay on screen for the next, and
+ * any still being decrypted for it are dropped as they arrive (see addMessage).
+ */
+let account = get(userPublickey) || '';
+userPublickey.subscribe((pubkey) => {
+	if ((pubkey || '') === account) return;
+	const from = account;
+	account = pubkey || '';
+	if (!from) return;
+	stopMessageSubscription();
+	clearMessages();
+	messagesLoading.set(false);
+});
 
 // ═══════════════════════════════════════════════════════════════
 // HELPERS

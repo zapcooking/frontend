@@ -66,13 +66,14 @@
 
     sending = true;
     sendError = '';
+    const account = $userPublickey;
 
     try {
       const msg =
         $sendProtocol === 'nip04'
           ? await sendNip04DirectMessage(partnerPubkey, text)
           : await sendDirectMessage(partnerPubkey, text);
-      addMessage(msg, $userPublickey);
+      addMessage(msg, account);
       messageInput = '';
       shouldAutoScroll = true;
     } catch (e) {
