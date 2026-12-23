@@ -474,7 +474,7 @@
    * Is this profile muted? From the reader's merged mute list (the device's
    * local mutes plus the NIP-51 list, $lib/muteListStore). This used to
    * fetch kind 10000 itself and write its public p-tags over
-   * localStorage.mutedUsers on every profile visit — every local-only mute
+   * the device's list on every profile visit — every local-only mute
    * was lost, and private (encrypted) NIP-51 mutes were never seen.
    */
   async function checkMuteStatus() {
