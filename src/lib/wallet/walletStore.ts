@@ -120,12 +120,12 @@ async function encryptForStorage(
   data: string
 ): Promise<string | EncryptedData> {
   if (!isNwcConnectionString(data)) return data;
+  const prior = lastEnvelopeById.get(id);
+  if (prior && sealedDataById.get(id) === data) return prior;
   if (!canCreateNostrBackup()) {
     plaintextMigrationPending = true;
     return data;
   }
-  const prior = lastEnvelopeById.get(id);
-  if (prior && sealedDataById.get(id) === data) return prior;
   if (declinedDataById.get(id) === data) return prior ?? data;
   const generation = accountGeneration;
   try {
@@ -711,6 +711,9 @@ function resetWalletsForUserChange(): void {
   // write the old list (plus its still-encrypted envelopes, see
   // persistWallets) back under the wiped key.
   latestPendingSave = null;
+  // One still waiting on the signer writes nothing now, and mustn't hold up
+  // the new account's saves.
+  persistChain = Promise.resolve();
   pendingEncrypted = [];
   lastEnvelopeById.clear();
   sealedDataById.clear();

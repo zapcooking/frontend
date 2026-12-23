@@ -291,3 +291,25 @@ describe('reconcilePendingWithHistory', () => {
     ).toEqual(['local']);
   });
 });
+
+describe('connecting a wallet', () => {
+  it('adds nothing if another account signs in before the wallet answers', async () => {
+    const { connectWallet } = await import('./walletManager');
+    const { addWallet } = await import('./walletStore');
+    const { getNwcInfo, disconnectNwc } = await import('./nwc');
+    const { userPublickey } = await import('$lib/nostr');
+    const account = userPublickey as unknown as { set(p: string): void };
+    vi.mocked(getNwcInfo).mockImplementationOnce(async () => {
+      account.set('b'.repeat(64));
+      return { alias: 'Alby' } as never;
+    });
+    try {
+      const result = await connectWallet(3, 'nostr+walletconnect://x');
+      expect(result).toEqual({ success: false, error: 'The signed-in account changed' });
+      expect(addWallet).not.toHaveBeenCalled();
+      expect(disconnectNwc).toHaveBeenCalled();
+    } finally {
+      account.set('a'.repeat(64));
+    }
+  });
+});
