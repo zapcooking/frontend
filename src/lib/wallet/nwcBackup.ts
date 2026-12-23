@@ -24,7 +24,12 @@ import {
   type EncryptionMethod
 } from '$lib/encryptionService';
 import { isOver, type AskAgain } from '$lib/askAgain';
-import { NWC_BACKUP_D_TAG, NWC_BACKUP_EVENT_KIND, findNwcBackups } from './nwcBackupSearch';
+import {
+  NWC_BACKUP_D_TAG,
+  NWC_BACKUP_EVENT_KIND,
+  findNwcBackups,
+  type BackupEvent
+} from './nwcBackupSearch';
 
 // Re-export from encryption service for backwards compatibility
 export const hasEncryptionSupport = _hasEncryptionSupport;
@@ -214,7 +219,7 @@ const DECRYPT_TIMEOUT = 15000;
  */
 async function openNwcBackup(
   pubkey: string,
-  event: NDKEvent,
+  event: BackupEvent,
   ours: boolean,
   again?: AskAgain
 ): Promise<string> {
