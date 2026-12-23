@@ -5,7 +5,11 @@
  * this browser is remembered until that has passed.
  */
 export type OwnName =
-  | { known: true; name: string | null; /** Kept in our code: it can't be changed. */ builtIn: boolean }
+  | {
+      known: true;
+      name: string | null;
+      /** Kept in our code: it can't be changed. */ builtIn: boolean;
+    }
   | { known: false };
 
 const KEY = 'zc_saved_name';

@@ -50,5 +50,8 @@ export const GET: RequestHandler = async ({ url, platform, getClientAddress }) =
   const found = await lookupName(pubkey, platform?.env?.RELAY_API_SECRET || env.RELAY_API_SECRET);
   if (!found.ok) return unavailable();
   const builtIn = found.value !== null && isBuiltInName(found.value);
-  return json({ name: found.value, ...(builtIn && { builtIn }) }, { headers: { 'Cache-Control': 'public, max-age=60' } });
+  return json(
+    { name: found.value, ...(builtIn && { builtIn }) },
+    { headers: { 'Cache-Control': 'public, max-age=60' } }
+  );
 };

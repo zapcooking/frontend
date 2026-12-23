@@ -8,7 +8,8 @@ vi.mock('./profileResolver', () => ({}));
 vi.mock('./nip98', () => ({ signNip98AuthHeader: vi.fn(async () => 'Nostr x') }));
 vi.mock('./profileCache', () => ({ profileCacheManager: {} }));
 
-const { checkUsername, claimNip05, suggestedName, validateUsername } = await import('./nip05Service');
+const { checkUsername, claimNip05, suggestedName, validateUsername } =
+  await import('./nip05Service');
 const { NAME_NO_MEMBERSHIP, NAME_NOT_SAVED, NAME_TAKEN, nameProblem, saveProblem } =
   await import('./nameWindow');
 
@@ -78,11 +79,11 @@ it('suggests a name from the profile, or nothing', () => {
     '  Zap \t  Cooking!  ': 'zap_cooking',
     'seth.sager': 'sethsager',
     '_a - b_': 'a_b',
-    '__cook__': 'cook',
+    __cook__: 'cook',
     'a very long name that goes on': 'a_very_long_name_tha',
     'nineteen letters ab cd': 'nineteen_letters_ab',
     S: '',
-    '寿司': '',
+    寿司: '',
     '': ''
   };
   for (const [name, expected] of Object.entries(cases)) {
@@ -97,7 +98,10 @@ describe('a change that fails', () => {
   const save = async (reply: () => Promise<Response>) => {
     vi.stubGlobal('window', { location: { origin: 'https://zap.cooking' } });
     answer.mockImplementation(reply);
-    return saveProblem(await claimNip05('una_cooks', 'a'.repeat(64), 'cook_plus'), 'una@zap.cooking');
+    return saveProblem(
+      await claimNip05('una_cooks', 'a'.repeat(64), 'cook_plus'),
+      'una@zap.cooking'
+    );
   };
   const no = (error: string, status: number) => async () =>
     Response.json({ success: false, error }, { status });
