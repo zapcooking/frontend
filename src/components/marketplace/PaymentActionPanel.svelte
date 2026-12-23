@@ -15,6 +15,7 @@
 	import CopyIcon from 'phosphor-svelte/lib/Copy';
 	import CheckIcon from 'phosphor-svelte/lib/Check';
 	import XIcon from 'phosphor-svelte/lib/X';
+	import { deliberatePress } from '$lib/deliberatePress';
 	import type { PaymentState } from '$lib/marketplace/productPayment';
 	import { PENDING_MESSAGE } from '$lib/wallet/paymentOutcome';
 
@@ -33,6 +34,8 @@
 	export let payButtonClass = 'w-full py-3';
 
 	const dispatch = createEventDispatcher<{ pay: void; copy: void; retry: void }>();
+
+	$: lookingUp = resolvingLightning || !resolvedLightningAddress;
 </script>
 
 {#if paymentState === 'success'}
@@ -67,42 +70,50 @@
 		<Button on:click={() => dispatch('retry')}>Try Again</Button>
 	</div>
 {:else if canInstantBuy}
-	<Button
-		class={payButtonClass}
-		on:click={() => dispatch('pay')}
-		disabled={paymentState === 'loading' || resolvingLightning || !resolvedLightningAddress}
-	>
-		<span class="flex items-center justify-center gap-2">
-			{#if resolvingLightning || paymentState === 'loading'}
-				<svg
-					class="animate-spin h-5 w-5"
-					xmlns="http://www.w3.org/2000/svg"
-					fill="none"
-					viewBox="0 0 24 24"
-				>
-					<circle
-						class="opacity-25"
-						cx="12"
-						cy="12"
-						r="10"
-						stroke="currentColor"
-						stroke-width="4"
-					></circle>
-					<path
-						class="opacity-75"
-						fill="currentColor"
-						d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"
-					></path>
-				</svg>
-				{#if loadingText}
-					{loadingText}
+	<!-- Pay can appear right where a tap was ("Message seller" on a small phone,
+	     "Try Again"), so the second half of a double tap must not pay: see
+	     deliberatePress. The key starts its wait again when the address lookup ends
+	     and the button turns on. An action needs a plain button; the classes are
+	     Button's. -->
+	{#key lookingUp}
+		<button
+			type="button"
+			class="rounded-full whitespace-nowrap flex items-center justify-center gap-2 px-4 py-2.5 font-semibold transition duration-300 bg-action text-on-action hover:bg-action-hover disabled:bg-action/50 disabled:cursor-not-allowed aria-disabled:bg-action/50 aria-disabled:cursor-not-allowed {payButtonClass}"
+			use:deliberatePress={() => dispatch('pay')}
+			disabled={paymentState === 'loading' || lookingUp}
+		>
+			<span class="flex items-center justify-center gap-2">
+				{#if resolvingLightning || paymentState === 'loading'}
+					<svg
+						class="animate-spin h-5 w-5"
+						xmlns="http://www.w3.org/2000/svg"
+						fill="none"
+						viewBox="0 0 24 24"
+					>
+						<circle
+							class="opacity-25"
+							cx="12"
+							cy="12"
+							r="10"
+							stroke="currentColor"
+							stroke-width="4"
+						></circle>
+						<path
+							class="opacity-75"
+							fill="currentColor"
+							d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"
+						></path>
+					</svg>
+					{#if loadingText}
+						{loadingText}
+					{/if}
+				{:else}
+					<LightningIcon size={20} weight="fill" />
+					Pay {paymentLabel}
 				{/if}
-			{:else}
-				<LightningIcon size={20} weight="fill" />
-				Pay {paymentLabel}
-			{/if}
-		</span>
-	</Button>
+			</span>
+		</button>
+	{/key}
 
 	{#if resolvedLightningAddress}
 		<button

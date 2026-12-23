@@ -17,7 +17,11 @@ import {
   type PaymentResult
 } from '$lib/wallet/paymentOutcome';
 
-const m = vi.hoisted(() => ({ sendPayment: vi.fn(), launchPayment: vi.fn() }));
+const m = vi.hoisted(() => ({
+  sendPayment: vi.fn(),
+  launchPayment: vi.fn(),
+  product: null as unknown
+}));
 const COOK = 'b'.repeat(64);
 
 // Under Node, `svelte` is its server build, whose onMount does nothing; the Cheffy
@@ -49,6 +53,7 @@ vi.mock('$lib/shipped/zap', () => ({
   requestTeamInvoice: async (amountSats: number) => ({ invoice: 'lnbc-made-up', amountSats })
 }));
 vi.mock('$lib/marketplace/products', () => ({
+  parseProductEvent: () => m.product,
   getInvoiceFromLightningAddress: async () => ({ invoice: 'lnbc-made-up' })
 }));
 
@@ -69,8 +74,11 @@ vi.mock('$lib/nip98', () => ({ signNip98AuthHeader: async () => 'Nostr made-up' 
 
 import PowZapButton from './pow/PowZapButton.svelte';
 import ProductViewModal from './marketplace/ProductViewModal.svelte';
+import PaymentActionPanel from './marketplace/PaymentActionPanel.svelte';
+import ProductCard from './marketplace/ProductCard.svelte';
 import MessageSellerModal from './marketplace/MessageSellerModal.svelte';
 import CheffyPage from '../routes/cheffy/+page.svelte';
+import { PRESS_WAIT_MS } from '$lib/deliberatePress';
 import { ZAP_THANKS_TITLES } from '$lib/cheffy';
 import { createProductPaymentController } from '$lib/marketplace/productPayment';
 
@@ -97,9 +105,19 @@ const button = (name: string | RegExp) =>
 const settle = async () => {
   for (let i = 0; i < 10; i++) await new Promise((r) => setTimeout(r));
 };
+/** The button, once it takes a press: a Pay button waits a moment first. */
+const ready = (name: string | RegExp) =>
+  vi.waitFor(
+    () => {
+      const b = button(name);
+      expect(b, `the button ${name} in: ${text()}`).toBeTruthy();
+      expect(b!.disabled || b!.hasAttribute('aria-disabled'), `${name} is off`).toBe(false);
+      return b!;
+    },
+    { timeout: 3000 }
+  );
 async function press(name: string | RegExp) {
-  await vi.waitFor(() => expect(button(name), `the button ${name} in: ${text()}`).toBeTruthy());
-  button(name)!.click();
+  (await ready(name)).click();
   await settle();
 }
 const answers = (...results: PaymentResult[]) => {
@@ -109,6 +127,7 @@ const answers = (...results: PaymentResult[]) => {
 beforeEach(() => {
   m.sendPayment.mockReset();
   m.launchPayment.mockReset();
+  m.product = product;
   Element.prototype.scrollIntoView = () => {}; // jsdom has none
   vi.stubGlobal('fetch', async (url: unknown) =>
     String(url) === '/api/zappy'
@@ -228,7 +247,7 @@ for (const [name, screen] of Object.entries(screens)) {
       });
       await screen.start();
       await go(screen.pay.slice(0, -1));
-      const last = button(screen.pay[screen.pay.length - 1])!;
+      const last = await ready(screen.pay[screen.pay.length - 1]);
       last.click();
       last.click();
       await vi.waitFor(() =>
@@ -244,6 +263,98 @@ for (const [name, screen] of Object.entries(screens)) {
     });
   });
 }
+
+describe('a Marketplace Pay button that has just appeared', () => {
+  const inTop = (name: RegExp) => {
+    const top = [...document.querySelectorAll('dialog')].pop();
+    return [...(top?.querySelectorAll('button') ?? [])].find((b) =>
+      name.test((b.textContent ?? '').replace(/\s+/g, ' ').trim())
+    );
+  };
+  const pay = () => inTop(/^Pay /);
+  /** A tap the way a finger makes it: the press starts and ends on the button. */
+  const tap = async (b: HTMLElement) => {
+    b.dispatchEvent(new Event('pointerdown', { bubbles: true }));
+    b.dispatchEvent(new MouseEvent('click', { bubbles: true, detail: 1 }));
+    await settle();
+  };
+  /** Pay is there and on, but a tap now pays nothing. Once it's ready, one tap pays once. */
+  const paysOnlyLater = async (before: number) => {
+    await vi.waitFor(() => expect(pay()?.disabled).toBe(false));
+    await tap(pay()!);
+    expect(m.sendPayment).toHaveBeenCalledTimes(before);
+    expect(pay()!.getAttribute('aria-disabled')).toBe('true');
+    await vi.waitFor(() => expect(pay()!.hasAttribute('aria-disabled')).toBe(false), 3000);
+    expect(m.sendPayment).toHaveBeenCalledTimes(before);
+    answers(completed('made-up'));
+    await tap(pay()!);
+    expect(m.sendPayment).toHaveBeenCalledTimes(before + 1);
+    expect(text()).toContain('Payment sent!');
+  };
+
+  const states: Record<string, PaymentResult | 'sending' | null> = {
+    unpaid: null,
+    sending: 'sending',
+    pending: pending(),
+    paid: completed('made-up')
+  };
+  for (const [state, answer] of Object.entries(states))
+    it(`double tap on "Message seller", ${state}: pays nothing more`, async () => {
+      open.push(new ProductCard({ target: document.body, props: { event: { id: 'e' } as never } }));
+      document.querySelector<HTMLElement>('.product-card')!.click();
+      await settle();
+      if (answer) {
+        m.sendPayment.mockImplementationOnce(() =>
+          answer === 'sending' ? new Promise(() => {}) : Promise.resolve(answer)
+        );
+        await press(/^Pay /);
+      }
+      const before = answer ? 1 : 0;
+      expect(m.sendPayment).toHaveBeenCalledTimes(before);
+
+      const productWindow = [...document.querySelectorAll('dialog')].pop();
+      await tap(inTop(/^Message seller/)!);
+      expect([...document.querySelectorAll('dialog')].pop()).not.toBe(productWindow);
+      await paysOnlyLater(before);
+    });
+
+  for (const [name, Window] of Object.entries({ ProductViewModal, MessageSellerModal })) {
+    it(`double tap on "Try Again" pays nothing more (${name})`, async () => {
+      answers(failed('Not enough sats'));
+      open.push(new Window({ target: document.body, props: { open: true, product } }));
+      await press(/^Pay /);
+      await tap(inTop(/^Try Again$/)!);
+      await paysOnlyLater(1);
+    });
+  }
+
+  it('waits again when a slow address lookup turns it on', async () => {
+    const onPay = vi.fn();
+    const target = document.body.appendChild(document.createElement('dialog'));
+    const panel = new PaymentActionPanel({
+      target,
+      props: {
+        canInstantBuy: true,
+        paymentState: 'idle',
+        paymentLabel: '21 sats',
+        resolvingLightning: true
+      }
+    });
+    open.push(panel);
+    panel.$on('pay', onPay);
+    await new Promise((r) => setTimeout(r, PRESS_WAIT_MS + 100));
+    expect(target.querySelector('button')?.disabled).toBe(true);
+    panel.$set({ resolvingLightning: false, resolvedLightningAddress: 'cook@example.com' });
+    await settle();
+    expect(pay()?.disabled).toBe(false);
+    await tap(pay()!);
+    expect(onPay).not.toHaveBeenCalled();
+    expect(pay()?.getAttribute('aria-disabled')).toBe('true');
+    await vi.waitFor(() => expect(pay()!.hasAttribute('aria-disabled')).toBe(false), 3000);
+    await tap(pay()!);
+    expect(onPay).toHaveBeenCalledTimes(1);
+  });
+});
 
 describe('a Marketplace purchase', () => {
   const buy = async (result: PaymentResult) => {
