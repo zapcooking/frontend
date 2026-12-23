@@ -840,7 +840,15 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
          Never less than that, or its text would lie over the pictures. */
       :scope.mono-in-modal .compose-sheet[data-tab="notes"] .compose-editor-wrap { flex: 1 1 0; min-height: 160px; display: flex; flex-direction: column; }
       :scope.mono-in-modal .compose-sheet[data-tab="notes"] .compose-editor { flex: 1 1 0; min-height: 160px; max-height: none; }
+      /* Its preview takes the same room, so the footer is on the edge there too. */
+      :scope.mono-in-modal .compose-sheet[data-tab="notes"] [data-mono="slot"]:has(> .compose-preview) {
+        flex: 1 0 auto; display: flex; flex-direction: column;
+      }
+      :scope.mono-in-modal .compose-sheet[data-tab="notes"] .compose-preview { flex: 1 0 auto; }
     }
+    /* The footer hangs this far below the sheet: scrolled to the sheet's end
+       (the dock's arrow), the footer is in its own place. */
+    :scope.mono-in-modal .compose-sheet[data-tab="notes"] { scroll-margin-bottom: var(--mono-pad-b, 2rem); }
     :scope.mono-in-modal .compose-sheet[data-tab="notes"] .mono-foot {
       position: sticky; bottom: calc(-1 * var(--mono-pad-b, 2rem)); z-index: 5;
       margin-bottom: calc(-1 * var(--mono-pad-b, 2rem));
