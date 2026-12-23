@@ -28,18 +28,24 @@ export function onDraftOwnerChange(show: (from: string, to: string) => void): ()
   return () => void changed.delete(show);
 }
 
+/** Save whatever is being written now, for the account writing it. */
+export function saveOpenDrafts(): void {
+  for (const save of [...leaving]) run(save);
+}
+
+function run(step: () => void): void {
+  try {
+    step();
+  } catch (error) {
+    console.error('[Drafts] Changing account:', error);
+  }
+}
+
 userPublickey.subscribe((pubkey) => {
   const from = get(owner);
   const to = pubkey || '';
   if (from === to) return;
-  const run = (step: () => void) => {
-    try {
-      step();
-    } catch (error) {
-      console.error('[Drafts] Changing account:', error);
-    }
-  };
-  for (const save of [...leaving]) run(save);
+  saveOpenDrafts();
   owner.set(to);
   for (const show of [...changed]) run(() => show(from, to));
 });

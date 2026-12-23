@@ -17,6 +17,7 @@ import {
 	publishArticleDraft,
 	deleteDraftRemote,
 	isDraftSyncAvailable,
+	resumeDraftUploads,
 	fetchRemoteDraftSet,
 	findRemoteDrafts,
 	type RemoteDraft
@@ -177,6 +178,7 @@ export function saveDraft(draft: ArticleDraft, syncToRelays: boolean = true): { 
 	// Sync to relays if available and requested
 	let syncPromise: Promise<boolean> | undefined;
 	if (syncToRelays && isDraftSyncAvailable()) {
+		resumeDraftUploads();
 		// Use debounced publish for auto-saves, immediate for manual saves
 		publishArticleDraftDebounced(updatedDraft, get(draftOwner));
 		// For immediate sync (manual save), return a promise

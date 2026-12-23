@@ -13,6 +13,7 @@
     type RecipeDraft
   } from '$lib/draftStore';
   import { openMonoRecipe } from '$lib/monoComposerStore';
+  import { resumeDraftUploads } from '$lib/nip37DraftService';
   import { userPublickey } from '$lib/nostr';
   import Button from './Button.svelte';
   import PanLoader from './PanLoader.svelte';
@@ -37,6 +38,7 @@
   }
 
   async function handleRefresh() {
+    resumeDraftUploads();
     try {
       if ($draftSyncState.syncAvailable) {
         await syncDrafts();
@@ -49,6 +51,7 @@
   }
 
   async function handleForceSync() {
+    resumeDraftUploads();
     if ($draftSyncState.syncAvailable && !$draftSyncState.isSyncing) {
       await forceRefreshFromRemote();
     }

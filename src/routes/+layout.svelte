@@ -18,6 +18,7 @@
   import ScrollToTopButton from '../components/ScrollToTopButton.svelte';
   import SignOutWarning from '../components/SignOutWarning.svelte';
   import ToastContainer from '../components/ToastContainer.svelte';
+  import OtherTabAccountNotice from '../components/OtherTabAccountNotice.svelte';
   import PendingIndicator from '../components/PendingIndicator.svelte';
   import MiningIndicator from '../components/MiningIndicator.svelte';
   import {
@@ -889,6 +890,7 @@
       {/if}
       <SignOutWarning />
       <ToastContainer />
+      <OtherTabAccountNotice />
       <PendingIndicator />
       <MiningIndicator />
       {#if $streamDockLoader.component}

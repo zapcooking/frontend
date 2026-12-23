@@ -30,6 +30,7 @@ import {
   detectEncryptionMethod,
   type DecryptSource
 } from '$lib/encryptionService';
+import { isUnapproved } from '$lib/askAgain';
 import { getOutboxRelays } from '$lib/relayListCache';
 import type { RecipeDraft } from '$lib/draftStore';
 import type { OtherSection } from '$lib/parser';
@@ -112,6 +113,28 @@ const lastDate = new Map<string, number>();
 
 // In-memory cache of private relay list, scoped per account.
 let cachedPrivateRelays: PrivateRelayList | null = null;
+
+// The account that turned down an upload. Nothing more is uploaded for it until it
+// asks: drafts sync every few minutes, and each try would be another prompt.
+let uploadsDeclinedBy = '';
+
+/** The cook asked to save or sync, so the signer can be asked again. */
+export function resumeDraftUploads(): void {
+  uploadsDeclinedBy = '';
+}
+
+/** Something the signer has to approve for an upload. A "no" stops the next ones. */
+async function askToUpload<T>(pubkey: string, ask: () => Promise<T>): Promise<T> {
+  // Getting here takes a while: the account may have changed.
+  if (get(userPublickey) !== pubkey) throw new Error('Account changed');
+  if (uploadsDeclinedBy === pubkey) throw new Error('Uploads were declined');
+  try {
+    return await ask();
+  } catch (e) {
+    if (isUnapproved(e)) uploadsDeclinedBy = pubkey;
+    throw e;
+  }
+}
 
 // Track in-flight fetches per pubkey.
 let fetchInProgress: { pubkey: string; drafts: Promise<RemoteDraftSet> } | null = null;
@@ -366,7 +389,7 @@ async function encryptArticleDraftContent(draft: ArticleDraft, pubkey: string): 
   };
 
   const plaintext = JSON.stringify(unsignedEvent);
-  const { ciphertext } = await encrypt(pubkey, plaintext);
+  const { ciphertext } = await askToUpload(pubkey, () => encrypt(pubkey, plaintext));
 
   return ciphertext;
 }
@@ -1069,7 +1092,7 @@ export async function publishDraft(draft: RecipeDraft, author: string): Promise<
     const ndkInstance = getNdkInstance();
 
     // Encrypt draft content
-    const encryptedContent = await encryptDraftContent(draft, pubkey);
+    const encryptedContent = await askToUpload(pubkey, () => encryptDraftContent(draft, pubkey));
 
     // Create kind 31234 event
     const event = new NDKEvent(ndkInstance);
@@ -1087,7 +1110,9 @@ export async function publishDraft(draft: RecipeDraft, author: string): Promise<
     ];
 
     // Sign the event
-    await signAs(event, pubkey, { id: draft.id, want: 'uploaded' });
+    await askToUpload(pubkey, () =>
+      signAs(event, pubkey, { id: draft.id, want: 'uploaded' })
+    );
 
     // Get private relays
     const relays = await getPrivateRelays(pubkey);
@@ -1180,7 +1205,9 @@ export async function publishArticleDraft(draft: ArticleDraft, author: string): 
     ];
 
     // Sign the event
-    await signAs(event, pubkey, { id: draft.id, want: 'uploaded' });
+    await askToUpload(pubkey, () =>
+      signAs(event, pubkey, { id: draft.id, want: 'uploaded' })
+    );
 
     // Get private relays
     const relays = await getPrivateRelays(pubkey);

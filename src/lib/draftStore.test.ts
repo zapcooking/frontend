@@ -18,6 +18,7 @@ const nip37 = vi.hoisted(() => ({
   publishDraft: vi.fn(async () => true),
   deleteDraftRemote: vi.fn(async (): Promise<number | false> => Date.now()),
   findRemoteDrafts: vi.fn(async () => []),
+  resumeDraftUploads: () => {},
   isDraftSyncAvailable: vi.fn(() => true),
   cancelPendingPublish: vi.fn()
 }));
