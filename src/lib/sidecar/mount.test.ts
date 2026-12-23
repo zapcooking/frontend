@@ -21,7 +21,8 @@ vi.mock('$lib/nostr', () => {
 });
 
 vi.mock('$lib/nip37DraftService', () => ({
-  fetchRemoteDraftSet: vi.fn().mockResolvedValue({ drafts: [], foreignIds: [] }),
+  fetchRemoteDraftSet: vi.fn().mockResolvedValue({ drafts: [], foreignIds: [], complete: true }),
+  findDraftCopies: vi.fn().mockResolvedValue(new Map()),
   publishDraftDebounced: vi.fn(),
   publishDraft: vi.fn().mockResolvedValue(true),
   publishArticleDraftDebounced: vi.fn(),

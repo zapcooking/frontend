@@ -14,7 +14,8 @@ const h = vi.hoisted(() => ({
 vi.mock('$app/environment', () => ({ browser: true }));
 vi.mock('$lib/nostr', () => ({ userPublickey: writable('') }));
 vi.mock('$lib/nip37DraftService', () => ({
-  fetchRemoteDraftSet: async () => ({ drafts: h.relays, foreignIds: [] }),
+  fetchRemoteDraftSet: async () => ({ drafts: h.relays, foreignIds: [], complete: true }),
+  findDraftCopies: async () => new Map(),
   publishDraft: async (d: { id: string }) => (h.published.push(d.id), true),
   publishDraftDebounced: vi.fn(),
   deleteDraftRemote: async (id: string) => (h.deleted.push(id), Date.now()),

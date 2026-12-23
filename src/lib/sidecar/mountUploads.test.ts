@@ -39,7 +39,8 @@ vi.mock('$lib/nostr', () => ({
   PANTRY_RELAY_URL: 'wss://pantry.example'
 }));
 vi.mock('$lib/nip37DraftService', () => ({
-  fetchRemoteDraftSet: async () => ({ drafts: [], foreignIds: [] }),
+  fetchRemoteDraftSet: async () => ({ drafts: [], foreignIds: [], complete: true }),
+  findDraftCopies: async () => new Map(),
   resumeDraftUploads: vi.fn(),
   publishDraftDebounced: vi.fn(),
   publishDraft: async () => true,
