@@ -92,6 +92,12 @@ describe('another tab signs in to a different account', () => {
     expect(await sign()).toBe('sig');
   });
 
+  it('is noticed after a slow restore, when the other tab was first', () => {
+    localStorage.setItem(KEY, B);
+    tab.checkStoredAccount();
+    expect(get(tab.otherTabAccount)).toBe(B);
+  });
+
   it('ignores signing out, the same account, and other keys', () => {
     otherTab(KEY, null);
     otherTab(KEY, A);
@@ -111,6 +117,12 @@ describe('a declined request to encrypt', () => {
       expect(h.nip04).not.toHaveBeenCalled();
     });
   }
+
+  it('is passed on as one when only the older format is there', async () => {
+    (window as unknown as { nostr: object }).nostr = { nip04: { encrypt: h.nip04 } };
+    h.nip04.mockRejectedValueOnce(new Error('You rejected this request'));
+    await expect(enc.encrypt(A, 'x')).rejects.toThrow('You rejected');
+  });
 
   it('still falls back when the extension just cannot do it', async () => {
     h.nip44.mockRejectedValueOnce(new Error('not implemented'));

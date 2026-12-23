@@ -498,6 +498,7 @@ export async function encrypt(
         return { ciphertext, method: 'nip04' };
       } catch (e) {
         console.error('[Encryption] window.nostr.nip04.encrypt failed:', e);
+        if (isUnapproved(e)) throw e;
         throw new Error(
           'NIP-07 extension encryption failed. Please ensure your extension supports encryption.'
         );
@@ -525,6 +526,9 @@ export async function encrypt(
   if (kind === 'nip46' && signer) {
     const recipient = new NDKUser({ pubkey: recipientPubkey });
     const nip46Signer = signer as unknown as NDKNip46Signer;
+    // Some only allow NIP-04 and turn NIP-44 down unasked, so a "no" still falls
+    // through. If that fails too, it's passed on as the "no" it was.
+    let declined: unknown;
 
     if (!preferredMethod || preferredMethod === 'nip44') {
       try {
@@ -532,6 +536,7 @@ export async function encrypt(
         return { ciphertext, method: 'nip44' };
       } catch (e) {
         console.warn('[Encryption] NIP-46 nip44_encrypt failed, falling back to nip04:', e);
+        if (isUnapproved(e)) declined = e;
       }
     }
     if (typeof signer.encrypt === 'function') {
@@ -540,8 +545,10 @@ export async function encrypt(
         return { ciphertext, method: 'nip04' };
       } catch (e) {
         console.error('[Encryption] NIP-46 nip04_encrypt failed:', e);
+        if (isUnapproved(e)) declined = e;
       }
     }
+    if (declined) throw declined;
 
     throw new Error(
       'Your remote signer does not support encryption or has not granted encryption permissions. ' +

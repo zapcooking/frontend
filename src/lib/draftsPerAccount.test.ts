@@ -1067,6 +1067,17 @@ describe('what the signer is asked to encrypt', () => {
     expect(sentAs(A)).not.toEqual([]);
   });
 
+  it('several drafts due at once: a "no" to the first is a "no" to them all', async () => {
+    await openPage(A);
+    h.asked = [];
+    h.declining = 'You rejected this request';
+    const { publishArticleDraft } = await import('./nip37DraftService');
+    const drafts = ['1', '2', '3'].map((id) => old(id, `Read ${id}`));
+    const sent = await Promise.all(drafts.map((d) => publishArticleDraft(d as never, A)));
+    expect(sent).toEqual([false, false, false]);
+    expect(h.asked).toHaveLength(1);
+  });
+
   it('a "no" from one account does not stop the next', async () => {
     await openPage(A);
     h.declining = 'You rejected this request';

@@ -9,7 +9,7 @@ import {
   type NDKUser
 } from '@nostr-dev-kit/ndk';
 import { nip19, getPublicKey, generateSecretKey } from 'nostr-tools';
-import { guardSigner, noteTabAccount, watchOtherTabs } from './otherTabAccount';
+import { checkStoredAccount, guardSigner, noteTabAccount, watchOtherTabs } from './otherTabAccount';
 import * as nip44 from 'nostr-tools/nip44';
 import * as nip04 from 'nostr-tools/nip04';
 import { fetchNip46UserPubkey, sendNip46Rpc } from './nip46Rpc';
@@ -285,6 +285,7 @@ export class AuthManager {
         try {
           const nip46Info: NIP46ConnectionInfo = JSON.parse(storedNip46);
           await this.reconnectNIP46(nip46Info);
+          checkStoredAccount();
           return;
         } catch (error) {
           console.error('Failed to restore NIP-46 authentication:', error);
