@@ -2768,7 +2768,11 @@
       if (wallet.kind === 3) {
         // null (NIP-07 session with an existing backup — comparing would
         // prompt the extension) is treated as backed up; see nwcBackup.
-        activeWalletBackedUp = await isNwcConnectionBackedUp($userPublickey, wallet.data);
+        const checking = lastBackupCoverageKey;
+        const backedUp = await isNwcConnectionBackedUp($userPublickey, wallet.data);
+        // Another wallet by now, or this one was backed up while we looked.
+        if (checking !== lastBackupCoverageKey || activeWalletBackedUp !== null) return;
+        activeWalletBackedUp = backedUp;
         return;
       }
 
