@@ -26,11 +26,6 @@ export interface Nip05ClaimResult {
   error?: string;
 }
 
-/** Whether a username is available. False also when that couldn't be checked: see checkUsername. */
-export async function checkUsernameAvailable(username: string): Promise<boolean> {
-  return (await checkUsername(username)) === 'free';
-}
-
 /** `unknown`: it couldn't be checked, so don't say it's taken. */
 export async function checkUsername(username: string): Promise<'free' | 'taken' | 'unknown'> {
   if (!browser) return 'unknown';

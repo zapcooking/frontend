@@ -1,9 +1,13 @@
-/** What the "Choose your zap.cooking name" window says when something goes wrong. */
+/** What the "Choose your zap.cooking name" window and the page after checkout say when something goes wrong. */
 export const NAME_TAKEN = 'That name is taken. Try another.';
 export const NAME_NOT_CHECKED = 'We couldn’t check that name. Try again.';
 export const NAME_NOT_SAVED = 'We couldn’t save your name. Try again.';
 export const NAME_NOT_ON_PROFILE =
   'Your name is saved, but we couldn’t add it to your profile. You can add it yourself: edit your profile and put it in the NIP-05 field.';
+
+/** Our server says the same when there's no membership and when it couldn't check. */
+export const NAME_NO_MEMBERSHIP =
+  'Your name wasn’t saved, because we couldn’t confirm your membership. Try again. If this keeps happening, email support@zap.cooking.';
 
 /** What our name checks and server answer, and what the window says for it. */
 const SAID: Record<string, string> = {
@@ -18,6 +22,9 @@ const SAID: Record<string, string> = {
     'Choosing a name needs your approval. Check the app or extension you sign in with, then try again.',
   'Could not verify your signature. Please try again.':
     'We couldn’t confirm it was you. Try again.',
+  'Active membership required to claim NIP-05': NAME_NO_MEMBERSHIP,
+  'Active membership required': NAME_NO_MEMBERSHIP,
+  'Error checking membership status': NAME_NO_MEMBERSHIP,
   'Membership has expired. Please renew to claim NIP-05':
     'Your membership has expired. Renew it to choose a name.'
 };

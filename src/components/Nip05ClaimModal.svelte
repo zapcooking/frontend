@@ -53,6 +53,11 @@
       return;
     }
 
+    await check();
+  }
+
+  async function check() {
+    error = '';
     isChecking = true;
     const asked = username;
     const answer = await checkUsername(asked.trim().toLowerCase());
@@ -218,6 +223,15 @@
               
               {#if error}
                 <p class="mt-2 text-sm text-red-600 dark:text-red-400">{error}</p>
+              {/if}
+              {#if error === NAME_NOT_CHECKED}
+                <button
+                  type="button"
+                  on:click={check}
+                  class="min-h-11 px-1 text-sm font-semibold underline text-[var(--color-text-primary)]"
+                >
+                  Check again
+                </button>
               {/if}
               
               <p class="mt-2 text-xs text-[var(--color-caption)] dark:text-[var(--color-caption)]">
