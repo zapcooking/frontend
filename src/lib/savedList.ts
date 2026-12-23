@@ -102,8 +102,10 @@ const askedDirectly = new Map<string, string[]>();
  * MIN_EMPTY_ANSWERS empty answers is a known "none", anything less is unknown.
  * The answer is kept for the page load, but a "none" only when purplepag.es,
  * the relay most likely to hold the list, was one of the relays that answered.
+ * A "none" without it is marked `withoutPurplepages`: follow edits refuse it.
  */
-export type OwnWriteDiscovery = { status: 'known'; write: string[] } | { status: 'unknown' };
+export type OwnWriteDiscovery =
+  { status: 'known'; write: string[]; withoutPurplepages?: true } | { status: 'unknown' };
 
 export async function discoverOwnWriteRelays(
   pubkey: string,
@@ -144,7 +146,10 @@ export async function discoverOwnWriteRelays(
     return { status: 'known', write };
   }
   if (answers.filter((a) => a.ok).length < MIN_EMPTY_ANSWERS) return { status: 'unknown' };
-  if (answers.some((a) => a.ok && a.url === PURPLEPAGES)) askedDirectly.set(pubkey, []);
+  if (!answers.some((a) => a.ok && a.url === PURPLEPAGES)) {
+    return { status: 'known', write: [], withoutPurplepages: true };
+  }
+  askedDirectly.set(pubkey, []);
   return { status: 'known', write: [] };
 }
 

@@ -86,7 +86,8 @@ export const queryRelayKind3: QueryRelay = async (url, pubkey, timeoutMs) => {
 /**
  * Where the reader's follow list is read from: own write relays, purplepag.es,
  * the app's relays. Throws when their own write relays aren't known: "not
- * known" is not "none", and the newest list may be on them.
+ * known" is not "none", and the newest list may be on them. A "none" that
+ * purplepag.es wasn't part of is not known either.
  */
 export async function followReadRelays(
   pubkey: string,
@@ -95,7 +96,7 @@ export async function followReadRelays(
   const { discoverOwnWriteRelays } = await import('$lib/savedList');
   const { getCurrentRelays } = await import('$lib/nostr');
   const own = await discoverOwnWriteRelays(pubkey, queryRelayList);
-  if (own.status === 'unknown') throw new FollowSafetyError('incomplete');
+  if (own.status === 'unknown' || own.withoutPurplepages) throw new FollowSafetyError('incomplete');
   const ownWrite = own.write;
   const seen = new Set<string>();
   const urls: string[] = [];

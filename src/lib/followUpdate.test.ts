@@ -264,16 +264,18 @@ describe("the member's own relays", () => {
     expect(follows(1)).toBe(1);
   });
 
-  it('asks again after a "none" that purplepag.es was not part of', async () => {
+  it('refuses a "none" that purplepag.es was not part of, and asks again next time', async () => {
     cache.write = [];
-    await follow(lists({ [PURPLE]: OLD }), relayLists({ [PURPLE]: 'down' }));
-    expect(published[0].to).not.toContain(OWN[0]);
+    // purplepag.es misses the relay-list question and answers the next one.
+    const kind3 = lists({ [OWN[0]]: NEW, [PURPLE]: OLD });
+    await expect(follow(kind3, relayLists({ [PURPLE]: 'down' }))).rejects.toMatchObject({
+      reason: 'incomplete'
+    });
+    expect(published).toHaveLength(0);
 
-    resetSeenForTests();
-    resetPublishedForTests();
-    await follow(lists({ [OWN[0]]: NEW, [PURPLE]: OLD }), relayLists({ [PURPLE]: OWN }));
-    expect(follows(1)).toBe(1097);
-    expect(published[1].to).toContain(OWN[0]);
+    await follow(kind3, relayLists({ [PURPLE]: OWN }));
+    expect(follows()).toBe(1097);
+    expect(published[0].to).toContain(OWN[0]);
   });
 
   it('does not ask again after a "none" from purplepag.es', async () => {
