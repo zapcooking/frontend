@@ -1,0 +1,60 @@
+/** Asks our server whether an invoice is paid until it says yes, and copes with a server that fails. */
+
+export const ASK_EVERY_MS = 3000;
+/** The wait after a server error, and once the payment window is closed. */
+export const ASK_SLOWLY_MS = 15000;
+
+export interface PaymentPolling {
+  /** Ask right away, for example when the wallet says it has paid. */
+  askNow(): void;
+  /** The payment window is closed. The invoice may still have been paid, so keep asking, slowly. */
+  windowClosed(): void;
+  stop(): void;
+}
+
+/**
+ * 200 with `success` ends it and calls `onPaid` once. 402 (not paid yet), a 5xx or a lost
+ * connection is asked again. Any other 4xx ends it. The page calls `stop` when it is left.
+ */
+export function pollForPayment(ask: () => Promise<Response>, onPaid: () => void): PaymentPolling {
+  let stopped = false;
+  let closed = false;
+  let notBefore = 0;
+
+  const timer = setInterval(() => {
+    if (Date.now() >= notBefore) void check();
+  }, ASK_EVERY_MS);
+
+  function stop() {
+    stopped = true;
+    clearInterval(timer);
+  }
+
+  async function check() {
+    if (stopped) return;
+    if (closed) notBefore = Date.now() + ASK_SLOWLY_MS;
+    try {
+      const response = await ask();
+      if (response.ok) {
+        const data = await response.json();
+        if (!data.success || stopped) return;
+        stop();
+        onPaid();
+      } else if (response.status >= 500) {
+        notBefore = Date.now() + ASK_SLOWLY_MS;
+      } else if (response.status !== 402) {
+        stop();
+      }
+    } catch {
+      // Lost connection: ask again.
+    }
+  }
+
+  return {
+    askNow: () => void check(),
+    windowClosed: () => {
+      closed = true;
+    },
+    stop
+  };
+}

@@ -12,29 +12,18 @@
  * GET /api/cron/check-expiring-memberships
  * 
  * Headers:
- * Authorization: Bearer <CRON_SECRET> (optional, for security)
+ * Authorization: Bearer <CRON_SECRET>. Refuses when the secret isn't set.
  */
 
 import { json, type RequestHandler } from '@sveltejs/kit';
 import { env } from '$env/dynamic/private';
+import { refuseCronCall } from '$lib/cronAuth.server';
 import NDK from '@nostr-dev-kit/ndk';
 import { processExpiringMemberships } from '$lib/membershipNotificationService';
 
 export const GET: RequestHandler = async ({ request, platform }) => {
-  // Optional: Require a cron secret for security
-  const CRON_SECRET = platform?.env?.CRON_SECRET || env.CRON_SECRET;
-  const authHeader = request.headers.get('authorization');
-  
-  if (CRON_SECRET) {
-    const expectedAuth = `Bearer ${CRON_SECRET}`;
-    if (authHeader !== expectedAuth) {
-      return json(
-        { error: 'Unauthorized' },
-        { status: 401 }
-      );
-    }
-  }
-
+  const refusal = refuseCronCall(request, platform);
+  if (refusal) return refusal;
 
   try {
     // Get required environment variables

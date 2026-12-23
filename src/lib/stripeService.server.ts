@@ -20,7 +20,7 @@ import { env } from '$env/dynamic/private';
 // Initialize Stripe with secret key from environment variable
 // This will throw an error at runtime if STRIPE_SECRET_KEY is not set
 // Using dynamic import to avoid Cloudflare Workers build issues
-const getStripeInstance = async () => {
+export const getStripeInstance = async () => {
   const stripeKey = env.STRIPE_SECRET_KEY;
   
   if (!stripeKey) {

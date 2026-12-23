@@ -37,6 +37,8 @@ export interface RenewalPlan {
   action: 'renew';
   pubkey: string;
   subscriptionMonths: number;
+  subscriptionId: string | undefined;
+  paidAt: Date;
   /** Written to the relay's `payment_id`; the relay dedupes redeliveries on it. */
   paymentId: string;
   period: string;
@@ -58,8 +60,8 @@ export type RenewalDecision = RenewalPlan | RenewalSkip;
  * Stripe redelivers a webhook on any non-2xx response and on timeout. The relay
  * refuses to apply a `payment_id` it already holds, so this must be derived
  * from the invoice and nothing else — no timestamp, no counter. Prefixed to stay
- * distinguishable from the `{tier}_{method}_{Date.now()}` ids `registerMember`
- * writes on first purchase.
+ * distinguishable from the `{tier}_{method}_{time}` ids written on first
+ * purchases before payments were recorded.
  */
 export function renewalPaymentId(invoiceId: string): string {
   return `stripe_renewal_${invoiceId}`;
@@ -68,9 +70,8 @@ export function renewalPaymentId(invoiceId: string): string {
 /**
  * Months to extend for a metadata `period`.
  *
- * Mirrors `registerMember`, which is `period === 'annual' ? 12 : 1` after
- * `handleCheckoutCompleted` normalizes the legacy `'2year'` to `'annual'`. The
- * two must agree: a member who bought a year and renews should get a year.
+ * Used for the first payment and for renewals, so a member who bought a year and
+ * renews gets a year. The legacy `'2year'` has always counted as one year.
  */
 export function monthsForPeriod(period: string): number {
   return period === 'monthly' ? 1 : 12;
@@ -117,6 +118,9 @@ export function planRenewalFromInvoice(invoice: any): RenewalDecision {
     invoice?.parent?.subscription_details?.metadata ||
     invoice?.subscription_details?.metadata ||
     {};
+  const subscription =
+    invoice?.parent?.subscription_details?.subscription ?? invoice?.subscription;
+  const paidAt = invoice?.status_transitions?.paid_at ?? invoice?.created;
   const { pubkey, tier, period } = metadata;
 
   if (!pubkey) {
@@ -147,6 +151,8 @@ export function planRenewalFromInvoice(invoice: any): RenewalDecision {
     action: 'renew',
     pubkey,
     subscriptionMonths: monthsForPeriod(period),
+    subscriptionId: typeof subscription === 'string' ? subscription : subscription?.id,
+    paidAt: paidAt ? new Date(paidAt * 1000) : new Date(),
     paymentId: renewalPaymentId(invoice.id),
     period,
     tier

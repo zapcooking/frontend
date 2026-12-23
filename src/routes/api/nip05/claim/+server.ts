@@ -32,6 +32,7 @@ import { env } from '$env/dynamic/private';
 import { isReservedName } from '$lib/reservedNames';
 import { verifyNip98 } from '$lib/nip98.server';
 import { authFailedResponse } from '$lib/scheduleApi.server';
+import { pantryUrl } from '$lib/pantry.server';
 
 export const POST: RequestHandler = async ({ request, platform }) => {
   // Membership feature flag guard
@@ -124,7 +125,7 @@ export const POST: RequestHandler = async ({ request, platform }) => {
     }
     
     // First verify the user has an active membership
-    const memberCheckRes = await fetch(`https://pantry.zap.cooking/api/members/${pubkey}`, {
+    const memberCheckRes = await fetch(pantryUrl(`/api/members/${pubkey}`), {
       method: 'GET',
       headers: {
         'Authorization': `Bearer ${API_SECRET}`,
@@ -217,7 +218,7 @@ export const POST: RequestHandler = async ({ request, platform }) => {
     });
     
     // Claim NIP-05 with members API
-    const claimRes = await fetch('https://pantry.zap.cooking/api/nip05/claim', {
+    const claimRes = await fetch(pantryUrl('/api/nip05/claim'), {
       method: 'POST',
       headers: {
         'Authorization': `Bearer ${API_SECRET}`,

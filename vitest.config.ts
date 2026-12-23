@@ -27,6 +27,7 @@ export default defineConfig({
 			{ find: '$lib', replacement: path.resolve('./src/lib') },
 			{ find: '$app/environment', replacement: path.resolve('./src/test/appEnvironmentMock.ts') },
 			{ find: '$app/navigation', replacement: path.resolve('./src/test/appNavigationMock.ts') },
+			{ find: '$app/stores', replacement: path.resolve('./src/test/appStoresMock.ts') },
 			{ find: '$app', replacement: path.resolve('./.svelte-kit/dev/runtime/app') },
 			// SvelteKit's $env virtual modules aren't provided here (no
 			// SvelteKit Vite plugin), so point server modules under test at

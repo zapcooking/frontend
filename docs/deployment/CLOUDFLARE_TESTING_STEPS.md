@@ -21,24 +21,20 @@ You'll test the notification endpoint using curl commands. The endpoint will be 
    - `NOTIFICATION_PRIVATE_KEY` (should be a Secret, not a regular variable)
    - `RELAY_API_SECRET`
    - `MEMBERSHIP_ENABLED` (should be `true`)
-   - `CRON_SECRET` (optional, but recommended for security)
+   - `CRON_SECRET`
 
 If any are missing, click **Add variable** and add them. **Important**: After adding secrets, you need to redeploy.
 
-## Step 3: Get Your CRON_SECRET (if set)
+## Step 3: Get Your CRON_SECRET
 
 1. In **Settings** → **Environment Variables**
 2. Look for `CRON_SECRET`
-3. If it exists, you'll see it listed (but not the value - that's hidden for security)
+3. You'll see it listed (but not the value - that's hidden for security)
 4. You'll need to know the value to use it in the curl command
 
-**Note**: If you don't see `CRON_SECRET`, that's okay - the endpoint will work without it for testing.
+**Note**: If you don't see `CRON_SECRET`, add it and redeploy. The endpoint refuses every call without it.
 
 ## Step 4: Test the Endpoint
-
-You have two options depending on whether CRON_SECRET is set:
-
-### Option A: If CRON_SECRET is set
 
 Open your terminal (Mac Terminal, iTerm, etc.) and run:
 
@@ -48,16 +44,6 @@ curl -H "Authorization: Bearer YOUR_CRON_SECRET_HERE" \
 ```
 
 **Replace `YOUR_CRON_SECRET_HERE`** with the actual value from Step 3.
-
-### Option B: If CRON_SECRET is NOT set
-
-Open your terminal and run:
-
-```bash
-curl "https://zap.cooking/api/cron/test-notification?npub=npub15u3cqhx6vuj3rywg0ph5mfv009lxja6cyvqn2jagaydukq6zmjwqex05rq"
-```
-
-**Note**: Replace `zap.cooking` with your actual Cloudflare Pages domain if different.
 
 ## Step 5: Check the Response
 
@@ -104,7 +90,6 @@ The logs will show:
 ### Error: "Unauthorized" (401)
 - Make sure you're including the Authorization header correctly
 - Verify the CRON_SECRET value matches exactly (no extra spaces)
-- Try Option B (without CRON_SECRET) if you haven't set one
 
 ### Error: "NOTIFICATION_PRIVATE_KEY not configured"
 1. Go to **Settings** → **Environment Variables**
@@ -139,15 +124,9 @@ If you're on Windows and don't have curl:
 npub15u3cqhx6vuj3rywg0ph5mfv009lxja6cyvqn2jagaydukq6zmjwqex05rq
 ```
 
-**With CRON_SECRET:**
 ```bash
 curl -H "Authorization: Bearer YOUR_SECRET" \
   "https://zap.cooking/api/cron/test-notification?npub=npub15u3cqhx6vuj3rywg0ph5mfv009lxja6cyvqn2jagaydukq6zmjwqex05rq"
-```
-
-**Without CRON_SECRET:**
-```bash
-curl "https://zap.cooking/api/cron/test-notification?npub=npub15u3cqhx6vuj3rywg0ph5mfv009lxja6cyvqn2jagaydukq6zmjwqex05rq"
 ```
 
 ## Next Steps After Successful Test

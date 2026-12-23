@@ -772,11 +772,13 @@
         </div>
       </div>
       <!-- Floating controls yield to a page-owned bottom bar (see
-           $lib/stores/bottomDock) so nothing overlaps it. -->
-      {#if !kitchenMode && !$page.url.pathname.startsWith('/messages') && !$page.url.pathname.startsWith('/groups') && !$monoComposerOpen && !$bottomDockOccupied}
+           $lib/stores/bottomDock) so nothing overlaps it.
+           They also hide while the wallet is open: on phones they would cover
+           the wallet's own buttons. -->
+      {#if !kitchenMode && !$page.url.pathname.startsWith('/messages') && !$page.url.pathname.startsWith('/groups') && !$monoComposerOpen && !$bottomDockOccupied && !$walletModalOpen}
         <CreateMenuButton variant="floating" />
       {/if}
-      {#if !kitchenMode && !$page.url.pathname.startsWith('/messages') && !$page.url.pathname.startsWith('/groups') && !$bottomDockOccupied}
+      {#if !kitchenMode && !$page.url.pathname.startsWith('/messages') && !$page.url.pathname.startsWith('/groups') && !$bottomDockOccupied && !$walletModalOpen}
         <ScrollToTopButton />
       {/if}
       {#if !kitchenMode}

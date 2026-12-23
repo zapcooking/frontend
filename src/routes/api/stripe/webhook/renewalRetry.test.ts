@@ -14,30 +14,30 @@
  *
  * These tests pin that split. They exist because the missing-`RELAY_API_SECRET`
  * branch was on the wrong side of it, and no test in this repo reached the
- * handler at all — `stripeRenewal.test.ts` covers the decision, and
- * `memberRegistration.renew.test.ts` covers the relay call, but neither sees
- * which status the endpoint returns.
+ * handler at all — `stripeRenewal.test.ts` covers the decision, but
+ * doesn't see which status the endpoint returns.
  */
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { env } from '$env/dynamic/private';
 
 const mocks = vi.hoisted(() => ({
-  renewMember: vi.fn(),
-  registerMember: vi.fn()
+  registerCookPayment: vi.fn(),
+  invoicePayments: vi.fn()
 }));
 
-vi.mock('$lib/memberRegistration.server', () => ({
-  renewMember: mocks.renewMember,
-  registerMember: mocks.registerMember
+vi.mock('$lib/membershipPayments.server', async (original: () => Promise<object>) => ({
+  ...(await original()),
+  registerCookPayment: mocks.registerCookPayment
 }));
 
-// The handler dynamically imports `stripe` and only uses it to verify the
-// signature, so the stub hands the parsed body straight back as the event.
+// The stub hands the parsed body straight back as the event, and says what was
+// paid on the invoice.
 vi.mock('stripe', () => {
   class StripeStub {
     webhooks = {
       constructEvent: (rawBody: string) => JSON.parse(rawBody)
     };
+    invoicePayments = { list: mocks.invoicePayments };
   }
   return { default: StripeStub };
 });
@@ -82,13 +82,8 @@ function post(invoice: unknown, platformEnv: Record<string, string> = {}) {
 }
 
 beforeEach(() => {
-  mocks.renewMember.mockReset().mockResolvedValue({
-    renewed: true,
-    alreadyApplied: false,
-    notFound: false,
-    subscriptionEnd: '2026-09-01T00:00:00Z'
-  });
-  mocks.registerMember.mockReset();
+  mocks.registerCookPayment.mockReset().mockResolvedValue({ status: 'active' });
+  mocks.invoicePayments.mockReset().mockResolvedValue({ data: [] });
   // envMock is shared and mutable; RELAY_API_SECRET must be absent unless a test
   // puts it there, or the misconfiguration case silently stops being one.
   delete env.RELAY_API_SECRET;
@@ -100,7 +95,7 @@ describe('invoice.paid retry semantics', () => {
 
     expect(res.status).toBe(500);
     // Nothing was attempted, so nothing to reconcile — only the retry is owed.
-    expect(mocks.renewMember).not.toHaveBeenCalled();
+    expect(mocks.registerCookPayment).not.toHaveBeenCalled();
   });
 
   it('reads RELAY_API_SECRET from process env when platform has none', async () => {
@@ -109,18 +104,19 @@ describe('invoice.paid retry semantics', () => {
     const res = await post(renewalInvoice());
 
     expect(res.status).toBe(200);
-    expect(mocks.renewMember.mock.calls[0][0].apiSecret).toBe('from-env');
+    expect(mocks.registerCookPayment.mock.calls[0][1]).toBe('from-env');
   });
 
   it('200s and applies the renewal when the secret is bound', async () => {
     const res = await post(renewalInvoice(), { RELAY_API_SECRET: 'shh' });
 
     expect(res.status).toBe(200);
-    expect(mocks.renewMember).toHaveBeenCalledWith({
+    expect(mocks.registerCookPayment.mock.calls[0][0]).toMatchObject({
+      id: 'stripe_renewal_in_renewal_1',
       pubkey: PUBKEY,
-      subscriptionMonths: 1,
-      paymentId: 'stripe_renewal_in_renewal_1',
-      apiSecret: 'shh'
+      period: 'monthly',
+      subscriptionId: 'sub_1',
+      renewal: true
     });
   });
 
@@ -134,7 +130,7 @@ describe('invoice.paid retry semantics', () => {
     );
 
     expect(res.status).toBe(200);
-    expect(mocks.renewMember).not.toHaveBeenCalled();
+    expect(mocks.registerCookPayment).not.toHaveBeenCalled();
   });
 
   it('200s on the first invoice of a subscription without touching the relay', async () => {
@@ -143,40 +139,33 @@ describe('invoice.paid retry semantics', () => {
     });
 
     expect(res.status).toBe(200);
-    expect(mocks.renewMember).not.toHaveBeenCalled();
+    expect(mocks.registerCookPayment).not.toHaveBeenCalled();
   });
 
   it('500s when the relay call throws, so the renewal is redelivered', async () => {
-    mocks.renewMember.mockRejectedValue(new Error('Failed to renew member: 503 upstream'));
+    mocks.registerCookPayment.mockRejectedValue(new Error('Pantry did not register the payment: 503'));
 
     const res = await post(renewalInvoice(), { RELAY_API_SECRET: 'shh' });
 
     expect(res.status).toBe(500);
   });
 
-  it('200s when the relay says the member does not exist — terminal, not retryable', async () => {
-    mocks.renewMember.mockResolvedValue({
-      renewed: false,
-      alreadyApplied: false,
-      notFound: true,
-      subscriptionEnd: null
-    });
+  it('200s on a renewal that Pantry holds: a person has to look, not Stripe', async () => {
+    mocks.registerCookPayment.mockResolvedValue({ status: 'held' });
 
     const res = await post(renewalInvoice(), { RELAY_API_SECRET: 'shh' });
 
     expect(res.status).toBe(200);
   });
 
-  it('200s on a redelivery the relay has already applied', async () => {
-    mocks.renewMember.mockResolvedValue({
-      renewed: false,
-      alreadyApplied: true,
-      notFound: false,
-      subscriptionEnd: '2026-09-01T00:00:00Z'
+  it('200s on a fully refunded renewal, and registers nothing', async () => {
+    mocks.invoicePayments.mockResolvedValue({
+      data: [{ payment: { payment_intent: { latest_charge: { refunded: true } } } }]
     });
 
     const res = await post(renewalInvoice(), { RELAY_API_SECRET: 'shh' });
 
     expect(res.status).toBe(200);
+    expect(mocks.registerCookPayment).not.toHaveBeenCalled();
   });
 });
