@@ -36,6 +36,12 @@ export function assertNotOutOfDate(): void {
   if (taken) throw new Error('Another account signed in, in a different tab');
 }
 
+/** For work that waits on the signer: is this tab still signed in as `pubkey`? */
+export function assertStillSignedInAs(pubkey: string): void {
+  assertNotOutOfDate();
+  if (mine && mine !== pubkey) throw new Error('The signed-in account changed');
+}
+
 /** Browsers send `storage` only to the other tabs, never to the one that changed it. */
 export function watchOtherTabs(target: Pick<Window, 'addEventListener'>): void {
   target.addEventListener?.('storage', (e) => {

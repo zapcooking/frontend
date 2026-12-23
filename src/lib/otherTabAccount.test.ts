@@ -15,7 +15,10 @@ const h = vi.hoisted(() => ({
 }));
 
 vi.mock('$app/environment', () => ({ browser: true }));
-vi.mock('$lib/nostr', async () => ({ ndk: (await import('svelte/store')).writable(h.ndk) }));
+vi.mock('$lib/nostr', async () => ({
+  ndk: (await import('svelte/store')).writable(h.ndk),
+  ndkReady: Promise.resolve()
+}));
 vi.mock('$lib/groupCacheStorage', () => ({ groupCache: { clearAll: async () => {} } }));
 vi.mock('$lib/publishQueue', () => ({ publishQueue: { clearQueue: async () => {}, clearOthers: async () => 0 } }));
 vi.mock('$lib/offlineStorage', () => ({ offlineStorage: { clearAll: async () => {} } }));
@@ -127,5 +130,25 @@ describe('a declined request to encrypt', () => {
   it('still falls back when the extension just cannot do it', async () => {
     h.nip44.mockRejectedValueOnce(new Error('not implemented'));
     expect((await enc.encrypt(A, 'x')).method).toBe('nip04');
+  });
+});
+
+describe('backing up a wallet connection', () => {
+  const url = 'nostr+walletconnect://example?secret=s';
+
+  it("never encrypts one account's wallet while another is signed in", async () => {
+    const { backupNwcToNostr } = await import('./wallet/nwcBackup');
+    await expect(backupNwcToNostr(B, url)).rejects.toThrow('account changed');
+    expect(h.nip44).not.toHaveBeenCalled();
+  });
+
+  it('stops before signing if the account changes while the signer encrypts', async () => {
+    const { backupNwcToNostr } = await import('./wallet/nwcBackup');
+    h.nip44.mockImplementationOnce(async () => {
+      tab.noteTabAccount(B);
+      return 'ct';
+    });
+    await expect(backupNwcToNostr(A, url)).rejects.toThrow('account changed');
+    expect(h.sign).not.toHaveBeenCalled();
   });
 });
