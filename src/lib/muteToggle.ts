@@ -1,13 +1,19 @@
-import { outboxRelaySet } from '$lib/outboxPublish';
 import type NDK from '@nostr-dev-kit/ndk';
-import { NDKEvent, NDKSubscriptionCacheUsage, type NDKRelaySet } from '@nostr-dev-kit/ndk';
+import { NDKSubscriptionCacheUsage, type NDKEvent, type NDKRelaySet } from '@nostr-dev-kit/ndk';
 import { get } from 'svelte/store';
 import { ndk } from '$lib/nostr';
 import { buildPoolRelaySet } from '$lib/eventFetch';
 import { decrypt, detectEncryptionMethod, encrypt } from '$lib/encryptionService';
 import { muteListStore } from '$lib/muteListStore';
-import { signAs } from '$lib/signAs';
-import { addEventMute, addPubkeyMute, removeEventMute, removePubkeyMute, type MuteListContent } from '$lib/muteListEdit';
+import { editOwnList, rememberOwnList, type OwnList } from '$lib/ownListEdit';
+import {
+  addEventMute,
+  addPubkeyMute,
+  removeEventMute,
+  removePubkeyMute,
+  type MuteListContent,
+  type MuteListCrypto
+} from '$lib/muteListEdit';
 
 /**
  * Mute / unmute from a post or a profile surface (PostActionsMenu,
@@ -23,20 +29,20 @@ import { addEventMute, addPubkeyMute, removeEventMute, removePubkeyMute, type Mu
  *    confirms the mute for every other device. If the relay edit fails,
  *    the local mute stands and the caller says the sync failed.
  *
- * 2. **The relay edit starts from the latest relay copy — never from the
- *    in-memory store**, which merges legacy localStorage mutes and
- *    decrypted private mutes — and only publishes when the relay copy was
- *    either found or confirmed absent. A fetch that can't tell (no relays,
- *    timeout with no EOSE) aborts: publishing then would overwrite the
- *    real list. The added mutes are private (self-encrypted NIP-51
- *    content), so they land on the same private mute list MutABLE and
- *    Lazarus read.
+ * 2. **The relay edit starts from the list read for this edit
+ *    ($lib/ownListEdit) — never from the in-memory store**, which merges
+ *    legacy localStorage mutes and decrypted private mutes. When that read
+ *    can't tell what the list holds, nothing is published. The added mutes
+ *    are private (self-encrypted NIP-51 content), so they land on the same
+ *    private mute list MutABLE and Lazarus read.
  */
 
 export type MuteListFetch =
   | { status: 'found'; event: NDKEvent }
   | { status: 'absent' }
   | { status: 'unavailable' };
+
+export const MUTE_LIST: OwnList = { kind: 10000, name: 'mute list' };
 
 const FETCH_TIMEOUT_MS = 8_000;
 /**
@@ -55,6 +61,9 @@ export const EOSE_GRACE_MS = 1_500;
  * Uses the explicit pool relay set (outbox routing can send an
  * author-filtered REQ nowhere — see $lib/eventFetch) and skips the
  * local cache so a stale copy can't end the query early.
+ *
+ * For what the screen shows. An edit is never built on its answer alone:
+ * "absent" here can be a relay that didn't answer yet.
  */
 export function fetchMuteListStrict(
   ndkInstance: NDK,
@@ -78,6 +87,7 @@ export function fetchMuteListStrict(
       settled = true;
       clearTimeout(timer);
       sub.stop();
+      if (result.status === 'found') rememberOwnList(pubkey, MUTE_LIST, result.event);
       resolve(result);
     };
     const timer = setTimeout(
@@ -99,43 +109,6 @@ export function fetchMuteListStrict(
   });
 }
 
-function relayCopy(fetched: MuteListFetch): MuteListContent | null {
-  if (fetched.status === 'unavailable') {
-    throw new Error('Mute list not reachable on relays; not overwriting it');
-  }
-  return fetched.status === 'found'
-    ? { tags: fetched.event.tags, content: fetched.event.content ?? '' }
-    : null;
-}
-
-/**
- * Compute the list to publish for a single-pubkey mute change, or null when
- * nothing changes. Throws when the relay copy is unavailable.
- */
-export async function planPubkeyMute(
-  fetched: MuteListFetch,
-  hex: string,
-  mute: boolean,
-  crypto: Parameters<typeof removePubkeyMute>[2]
-): Promise<MuteListContent | null> {
-  const existing = relayCopy(fetched);
-  return mute ? addPubkeyMute(existing, hex, crypto) : removePubkeyMute(existing, hex, crypto);
-}
-
-/**
- * Same as `planPubkeyMute` for an event mute — a whole thread (the
- * conversation root) or a single note and its direct replies.
- */
-export async function planEventMute(
-  fetched: MuteListFetch,
-  eventId: string,
-  mute: boolean,
-  crypto: Parameters<typeof removeEventMute>[2]
-): Promise<MuteListContent | null> {
-  const existing = relayCopy(fetched);
-  return mute ? addEventMute(existing, eventId, crypto) : removeEventMute(existing, eventId, crypto);
-}
-
 function readLocalMutes(): string[] {
   try {
     const stored = JSON.parse(localStorage.getItem('mutedUsers') || '[]');
@@ -145,19 +118,22 @@ function readLocalMutes(): string[] {
   }
 }
 
-/**
- * Sign the edited list as `me` or not at all. NDK would sign as whoever is
- * signed in by then, and one account's list would replace another's.
- */
-async function publishMuteList(ndkInstance: NDK, me: string, edited: MuteListContent) {
-  const signed = await signAs(me, ndkInstance.signer, {
-    kind: 10000,
-    created_at: Math.floor(Date.now() / 1000),
-    tags: edited.tags,
-    content: edited.content
-  });
-  const muteEvent = new NDKEvent(ndkInstance, signed);
-  await muteEvent.publish(await outboxRelaySet(muteEvent, 'list'));
+/** Reads and writes the private part of `me`'s list. */
+export const muteCryptoFor = (me: string): MuteListCrypto => ({
+  decrypt: (ciphertext) => decrypt(me, ciphertext, detectEncryptionMethod(ciphertext)),
+  encrypt: async (plaintext) => (await encrypt(me, plaintext)).ciphertext
+});
+
+/** Make one change to `me`'s list on the relays, then load it again. */
+async function editMutes(
+  me: string,
+  change: (existing: MuteListContent | null, crypto: MuteListCrypto) => Promise<MuteListContent | null>
+): Promise<void> {
+  await editOwnList(get(ndk), me, MUTE_LIST, (base) =>
+    change(base && { tags: base.tags, content: base.content ?? '' }, muteCryptoFor(me))
+  );
+  muteListStore.invalidate();
+  await muteListStore.load(true);
 }
 
 /** Mute or unmute `hex` for `me`. Throws (without publishing) on failure;
@@ -174,41 +150,21 @@ export async function setPubkeyMuted(me: string, hex: string, mute: boolean): Pr
     // Private mode or a full quota — the store overlay still hides.
   }
 
-  const ndkInstance = get(ndk);
-  const fetched = await fetchMuteListStrict(ndkInstance, me);
-  const edited = await planPubkeyMute(fetched, hex, mute, {
-    decrypt: (ciphertext) => decrypt(me, ciphertext, detectEncryptionMethod(ciphertext)),
-    encrypt: async (plaintext) => (await encrypt(me, plaintext)).ciphertext
-  });
-
-  if (edited) {
-    await publishMuteList(ndkInstance, me, edited);
-  }
-
-  muteListStore.invalidate();
-  await muteListStore.load(true);
+  await editMutes(me, (existing, crypto) =>
+    mute ? addPubkeyMute(existing, hex, crypto) : removePubkeyMute(existing, hex, crypto)
+  );
 }
 
 /**
  * Mute / unmute an event id — a whole thread (the conversation root) or a
  * single note and its direct replies. Same rules as `setPubkeyMuted`: the
- * local list updates first, and the relay edit starts from the strict
- * relay copy — aborting rather than publish over a list it could not fetch.
+ * local list updates first, and nothing is published over a list that
+ * couldn't be read.
  */
 export async function setEventMuted(me: string, eventId: string, mute: boolean): Promise<void> {
   muteListStore.applyLocalMute({ eventId }, mute);
 
-  const ndkInstance = get(ndk);
-  const fetched = await fetchMuteListStrict(ndkInstance, me);
-  const edited = await planEventMute(fetched, eventId, mute, {
-    decrypt: (ciphertext) => decrypt(me, ciphertext, detectEncryptionMethod(ciphertext)),
-    encrypt: async (plaintext) => (await encrypt(me, plaintext)).ciphertext
-  });
-
-  if (edited) {
-    await publishMuteList(ndkInstance, me, edited);
-  }
-
-  muteListStore.invalidate();
-  await muteListStore.load(true);
+  await editMutes(me, (existing, crypto) =>
+    mute ? addEventMute(existing, eventId, crypto) : removeEventMute(existing, eventId, crypto)
+  );
 }

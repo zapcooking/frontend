@@ -68,6 +68,32 @@ describe('decideFollowEdit', () => {
     expect(d).toEqual({ ok: false, reason: 'incomplete' });
   });
 
+  it('purplepag answered but fewer than half of their own write relays did: refuse', () => {
+    const WINE = 'wss://nostr.wine';
+    const reason = (ownWrite: string[], answered: string[]) => {
+      const d = decideFollowEdit({
+        answers: [
+          ans(P, list(100, 978)),
+          ...ownWrite.filter((u) => u !== P).map((u) => ans(u, null, answered.includes(u)))
+        ],
+        ownWrite,
+        seen: null,
+        add: ['new']
+      });
+      return d.ok ? 'ok' : d.reason;
+    };
+    expect(reason(OWN, [])).toBe('incomplete');
+    expect(reason(OWN, [OWN[0]])).toBe('ok');
+    expect(reason([...OWN, APP], [OWN[0]])).toBe('incomplete');
+    // purplepag.es isn't one of their own, and nostr.wine only when it's all they have.
+    expect(reason([OWN[0], P], [])).toBe('incomplete');
+    expect(reason([OWN[0], WINE], [WINE])).toBe('incomplete');
+    expect(reason([WINE], [])).toBe('incomplete');
+    expect(reason([WINE], [WINE])).toBe('ok');
+    expect(reason([WINE, P], [])).toBe('incomplete');
+    expect(reason([P], [])).toBe('ok');
+  });
+
   it('no answers at all: refuse', () => {
     const d = decideFollowEdit({
       answers: [ans(P, null, false), ans(APP, null, false)],
@@ -90,7 +116,7 @@ describe('decideFollowEdit', () => {
 
   it('a smaller list than one seen this session: refuse', () => {
     const d = decideFollowEdit({
-      answers: [ans(P, list(300, 10))],
+      answers: [ans(P, list(300, 10)), ans(OWN[0], null)],
       ownWrite: OWN,
       seen: { newestAt: 200, maxCount: 1096 },
       add: ['new']
@@ -129,7 +155,7 @@ describe('decideFollowEdit', () => {
   });
 
   it('unfollow removes exactly one; following someone already followed changes nothing', () => {
-    const base = { answers: [ans(P, list(200, 5))], ownWrite: OWN, seen: null };
+    const base = { answers: [ans(P, list(200, 5)), ans(OWN[0], null)], ownWrite: OWN, seen: null };
     const u = decideFollowEdit({ ...base, remove: ['f2'] });
     expect(u.ok && u.count).toBe(4);
     const same = decideFollowEdit({ ...base, add: ['f1'] });
@@ -138,7 +164,7 @@ describe('decideFollowEdit', () => {
 
   it('would shrink below the largest list seen: refuse', () => {
     const d = decideFollowEdit({
-      answers: [ans(P, list(300, 1096))],
+      answers: [ans(P, list(300, 1096)), ans(OWN[0], null)],
       ownWrite: OWN,
       seen: { newestAt: 200, maxCount: 1096 },
       remove: ['f1', 'f2', 'nope']
@@ -149,7 +175,7 @@ describe('decideFollowEdit', () => {
 
   it('never empties a list of more than one (the old unfollow safeguard)', () => {
     const d = decideFollowEdit({
-      answers: [ans(P, list(200, 2))],
+      answers: [ans(P, list(200, 2)), ans(OWN[0], null)],
       ownWrite: OWN,
       seen: null,
       remove: ['f0', 'f1']

@@ -10,7 +10,6 @@ import {
   MIN_EMPTY_ANSWERS,
   SAVED_LIST_READ_TIMEOUT_MS,
   newestList,
-  readQuorumMet,
   type ListEvent,
   type ListRelayAnswer
 } from '$lib/savedListSafety';
@@ -89,16 +88,24 @@ export function createRelayQuery(
 
 export const queryRelayNewest: QueryList = createRelayQuery();
 
+/** Per account, the write relays that discoverOwnWriteRelays found by asking directly. */
+const askedDirectly = new Map<string, string[]>();
+
 /**
  * The member's own write relays, or 'unknown'. Unknown is not "none": the
  * cache answers null both for "no relay list" and for "couldn't fetch it",
  * and an edit that guessed "none" could miss the relays the list lives on.
- * A cached list (fresh or stale) is known; otherwise the relays that hold
- * relay lists (purplepag.es and the app's relays) are asked directly — a
- * list found is known, at least MIN_EMPTY_ANSWERS empty answers is a known
- * "none", anything less is unknown.
+ * A cached list with relays in it (fresh or stale) is known. An empty one is
+ * not: the cache also stores that when it asked before its relays were
+ * connected. Otherwise the relays that hold relay lists (purplepag.es and the
+ * app's relays) are asked directly — a list found is known, at least
+ * MIN_EMPTY_ANSWERS empty answers is a known "none", anything less is unknown.
+ * The answer is kept for the page load, but a "none" only when purplepag.es,
+ * the relay most likely to hold the list, was one of the relays that answered.
+ * A "none" without it is marked `withoutPurplepages`: follow edits refuse it.
  */
-export type OwnWriteDiscovery = { status: 'known'; write: string[] } | { status: 'unknown' };
+export type OwnWriteDiscovery =
+  { status: 'known'; write: string[]; withoutPurplepages?: true } | { status: 'unknown' };
 
 export async function discoverOwnWriteRelays(
   pubkey: string,
@@ -109,7 +116,11 @@ export async function discoverOwnWriteRelays(
     relayListCache.get(pubkey).catch(() => null),
     new Promise<null>((resolve) => setTimeout(() => resolve(null), SAVED_LIST_READ_TIMEOUT_MS))
   ]);
-  if (cached) return { status: 'known', write: cached.write };
+  if (cached && (cached.read.length || cached.write.length)) {
+    return { status: 'known', write: cached.write };
+  }
+  const before = askedDirectly.get(pubkey);
+  if (before) return { status: 'known', write: before };
 
   const { getCurrentRelays } = await import('$lib/nostr');
   const { PURPLEPAGES } = await import('$lib/followSafety');
@@ -131,36 +142,56 @@ export async function discoverOwnWriteRelays(
     const write = found.tags
       .filter((t) => t[0] === 'r' && t[1] && (!t[2] || t[2] === 'write'))
       .map((t) => t[1]);
+    askedDirectly.set(pubkey, write);
     return { status: 'known', write };
   }
-  return answers.filter((a) => a.ok).length >= MIN_EMPTY_ANSWERS
-    ? { status: 'known', write: [] }
-    : { status: 'unknown' };
+  if (answers.filter((a) => a.ok).length < MIN_EMPTY_ANSWERS) return { status: 'unknown' };
+  if (!answers.some((a) => a.ok && a.url === PURPLEPAGES)) {
+    return { status: 'known', write: [], withoutPurplepages: true };
+  }
+  askedDirectly.set(pubkey, []);
+  return { status: 'known', write: [] };
 }
 
-/** After the read quorum is met with a list found, how long slower relays still get. */
-export const READ_GRACE_MS = 1000;
+/**
+ * One of the member's own lists. A plain replaceable kind (10000, 10003)
+ * has no `dTag`.
+ */
+export interface OwnListId {
+  kind: number;
+  dTag?: string;
+}
+
+const RECIPE_LIST_KIND = 30001;
+
+/** Whether `event` is this member's copy of this list. */
+export function isOwnListEvent(
+  event: { kind?: number; pubkey?: string; tags: string[][] },
+  pubkey: string,
+  { kind, dTag }: OwnListId
+): boolean {
+  if (event.pubkey !== pubkey || event.kind !== kind) return false;
+  return dTag === undefined || event.tags.find((t) => t[0] === 'd')?.[1] === dTag;
+}
 
 /**
  * Read one of the member's lists from every relay lists are written to, all
- * in parallel, each bounded by SAVED_LIST_READ_TIMEOUT_MS. Returns the exact
+ * in parallel, each bounded by SAVED_LIST_READ_TIMEOUT_MS. All of them are
+ * waited for: a slower relay can have a newer list. Returns the exact
  * relay set it read, which the edit then publishes to — resolving the set
  * again at publish time could add a relay (late discovery, a background
  * cache refresh) whose copy was never read. `discovery: 'unknown'` when the
  * member's own write relays couldn't be established: nothing may be
  * published then.
  *
- * `early` (edits): once the read quorum (readQuorumMet) is met AND a list
- * has been found, slower relays get READ_GRACE_MS more, then count as
- * silent — one dead relay no longer costs the full timeout. While no list
- * has been found every relay is waited for, as before: "there is no list"
- * (which a first save builds on) keeps the full read.
+ * `list` is a recipe list's d tag (kind 30001, on the recipe-list relays) or
+ * any other of the member's own lists, which live on their write relays and
+ * the app's relays.
  */
 export async function readListFromRelays(
   pubkey: string,
-  dTag: string,
-  query: QueryList = queryRelayNewest,
-  opts: { early?: boolean } = {}
+  list: string | OwnListId,
+  query: QueryList = queryRelayNewest
 ): Promise<{
   answers: ListRelayAnswer[];
   ownWrite: string[];
@@ -170,36 +201,27 @@ export async function readListFromRelays(
   const own = await discoverOwnWriteRelays(pubkey, query);
   if (own.status === 'unknown')
     return { answers: [], ownWrite: [], urls: [], discovery: 'unknown' };
-  const { listRelayUrlsFrom } = await import('$lib/nip65Routing');
-  const urls = await listRelayUrlsFrom(own.write);
-  const filter: Filter = { kinds: [30001], authors: [pubkey], '#d': [dTag], limit: 1 };
-  const got: (ListRelayAnswer | undefined)[] = urls.map(() => undefined);
-  const silent = (url: string): ListRelayAnswer => ({ url, ok: false, list: null });
-  const answersNow = () => got.map((a, i) => a ?? silent(urls[i]));
-  await new Promise<void>((resolve) => {
-    let pending = urls.length;
-    let grace: ReturnType<typeof setTimeout> | undefined;
-    const done = () => {
-      clearTimeout(grace);
-      resolve();
-    };
-    if (pending === 0) return done();
-    urls.forEach((url, i) => {
-      query(url, filter, SAVED_LIST_READ_TIMEOUT_MS)
-        .catch(() => silent(url))
-        .then((a) => {
-          // A relay can only answer for this author and d tag; drop anything else.
-          if (a.list && (a.list as ListEvent & { pubkey?: string }).pubkey !== pubkey) a.list = null;
-          got[i] = a;
-          if (--pending === 0) return done();
-          const now = answersNow();
-          if (opts.early && !grace && now.some((x) => x.list) && readQuorumMet(now, own.write)) {
-            grace = setTimeout(done, READ_GRACE_MS);
-          }
-        });
-    });
-  });
-  return { answers: answersNow(), ownWrite: own.write, urls, discovery: 'known' };
+  const routing = await import('$lib/nip65Routing');
+  const id = typeof list === 'string' ? { kind: RECIPE_LIST_KIND, dTag: list } : list;
+  const urls =
+    typeof list === 'string'
+      ? await routing.listRelayUrlsFrom(own.write)
+      : await routing.ownAndAppRelayUrlsFrom(own.write);
+  const filter: Filter = { kinds: [id.kind], authors: [pubkey], limit: 1 };
+  if (id.dTag !== undefined) filter['#d'] = [id.dTag];
+  const isTheirs = (l: ListEvent) =>
+    typeof list === 'string'
+      ? (l as { pubkey?: string }).pubkey === pubkey
+      : isOwnListEvent(l, pubkey, list);
+  const answers = await Promise.all(
+    urls.map(async (url): Promise<ListRelayAnswer> => {
+      const a = await query(url, filter, SAVED_LIST_READ_TIMEOUT_MS).catch(() => null);
+      if (!a) return { url, ok: false, list: null };
+      // A relay can only answer for this author and list; drop anything else.
+      return a.list && !isTheirs(a.list) ? { ...a, list: null } : a;
+    })
+  );
+  return { answers, ownWrite: own.write, urls, discovery: 'known' };
 }
 
 // ── Publishing ──────────────────────────────────────────────────
@@ -307,7 +329,7 @@ export async function signWithin(
 
 /**
  * Pubkeys whose key this browser generated this session (signup). Such an
- * account has no lists anywhere, so its first save needs no network read.
+ * account starts with no lists anywhere, so it can save without the quorum.
  * Memory only: a reload ends "this session".
  */
 const freshAccounts = new Set<string>();
@@ -322,17 +344,27 @@ export function isFreshAccount(pubkey: string): boolean {
 
 /** The newest version of each list seen or published this session, per account. */
 const seenLists = new Map<string, ListEvent>();
-const seenKey = (pubkey: string, dTag: string) => `${pubkey}:${dTag}`;
+const seenKey = (pubkey: string, dTag: string | undefined, kind: number) =>
+  `${pubkey}:${kind}:${dTag ?? ''}`;
 
-export function noteListSeen(pubkey: string, dTag: string, list: ListEvent | null): void {
+export function noteListSeen(
+  pubkey: string,
+  dTag: string | undefined,
+  list: ListEvent | null,
+  kind = RECIPE_LIST_KIND
+): void {
   if (!list) return;
-  const k = seenKey(pubkey, dTag);
+  const k = seenKey(pubkey, dTag, kind);
   const newest = newestList(seenLists.get(k), list);
   if (newest) seenLists.set(k, newest);
 }
 
-export function getListSeen(pubkey: string, dTag: string): ListEvent | null {
-  return seenLists.get(seenKey(pubkey, dTag)) ?? null;
+export function getListSeen(
+  pubkey: string,
+  dTag: string | undefined,
+  kind = RECIPE_LIST_KIND
+): ListEvent | null {
+  return seenLists.get(seenKey(pubkey, dTag, kind)) ?? null;
 }
 
 /** Test seam. */

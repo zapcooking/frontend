@@ -2,11 +2,13 @@ import { describe, it, expect, vi } from 'vitest';
 import {
 	addPubkeyMute,
 	addEventMute,
+	applyEditorChanges,
 	removePubkeyMute,
 	removeEventMute,
 	type MuteListContent,
 	type MuteListCrypto
 } from './muteListEdit';
+import type { MuteList } from './muteFilter';
 
 const A = 'a'.repeat(64); // publicly muted, with a reason
 const B = 'b'.repeat(64); // privately muted
@@ -246,5 +248,158 @@ describe('event mutes (thread / note-and-replies)', () => {
 	it('returns null when the list does not mute the event', async () => {
 		expect(await removeEventMute(null, EVENT, fakeCrypto())).toBeNull();
 		expect(await removeEventMute(existingList(), EVENT, fakeCrypto())).toBeNull();
+	});
+});
+
+describe('applyEditorChanges', () => {
+	const list = (o: Partial<MuteList> = {}): MuteList => ({
+		pubkeys: [],
+		words: [],
+		tags: [],
+		threads: [],
+		...o
+	});
+	const person = (value: string, isPrivate: boolean, reason?: string) => ({
+		type: 'pubkey' as const,
+		value,
+		reason,
+		private: isPrivate
+	});
+	const word = (value: string, isPrivate: boolean) => ({
+		type: 'word' as const,
+		value,
+		private: isPrivate
+	});
+
+	it('returns null when the member changed nothing', async () => {
+		const same = list({ pubkeys: [person(A, false, 'spam')] });
+		expect(await applyEditorChanges(existingList(), same, same, fakeCrypto())).toBeNull();
+	});
+
+	it('leaves the private part untouched when only public words change', async () => {
+		const before = existingList();
+		const after = (await applyEditorChanges(
+			before,
+			list(),
+			list({ words: [word('new', false)] }),
+			fakeCrypto()
+		))!;
+		expect(after.tags).toEqual([...before.tags, ['word', 'new']]);
+		expect(after.content).toBe(before.content);
+	});
+
+	it('reads the private part to remove a public mute, and leaves it as it was', async () => {
+		const crypto = fakeCrypto();
+		const after = (await applyEditorChanges(
+			existingList(),
+			list({ pubkeys: [person(A, false, 'spam')] }),
+			list(),
+			crypto
+		))!;
+		expect(after.tags).toEqual(existingList().tags.slice(1));
+		expect(after.content).toBe(existingList().content);
+		expect(crypto.encrypt).not.toHaveBeenCalled();
+	});
+
+	it('moves a public mute to private with its whole tag', async () => {
+		const before = existingList();
+		before.tags[0] = ['p', A, 'spam', 'extra'];
+		const after = (await applyEditorChanges(
+			before,
+			list({ pubkeys: [person(A, false, 'spam')] }),
+			list({ pubkeys: [person(A, true, 'spam')] }),
+			fakeCrypto()
+		))!;
+		expect(after.tags).toEqual(before.tags.slice(1));
+		expect(await privateEntries(after)).toEqual([...privateTags, ['p', A, 'spam', 'extra']]);
+	});
+
+	it('moves a private mute to public with its reason', async () => {
+		const before = existingList();
+		const after = (await applyEditorChanges(
+			before,
+			list({ pubkeys: [person(PRIV_PUBKEY, true, 'private reason')] }),
+			list({ pubkeys: [person(PRIV_PUBKEY, false, 'private reason')] }),
+			fakeCrypto()
+		))!;
+		expect(after.tags).toEqual([...before.tags, ['p', PRIV_PUBKEY, 'private reason']]);
+		expect(await privateEntries(after)).toEqual(privateTags.filter((t) => t[1] !== PRIV_PUBKEY));
+	});
+
+	it('removes a mute that another device moved to the other part', async () => {
+		const madePrivate = (await applyEditorChanges(
+			existingList(),
+			list({ pubkeys: [person(B, false)] }),
+			list(),
+			fakeCrypto()
+		))!;
+		expect(await privateEntries(madePrivate)).toEqual(privateTags.filter((t) => t[1] !== B));
+		const madePublic = (await applyEditorChanges(
+			existingList(),
+			list({ pubkeys: [person(A, true)] }),
+			list(),
+			fakeCrypto()
+		))!;
+		expect(madePublic.tags).toEqual(existingList().tags.slice(1));
+	});
+
+	it('makes a mute private that another device has as public', async () => {
+		const added = await applyEditorChanges(
+			existingList(),
+			list(),
+			list({ pubkeys: [person(A, true)], words: [word('crypto giveaway', true)] }),
+			fakeCrypto()
+		);
+		expect(added!.tags).toEqual(existingList().tags.filter((t) => !['p', 'word'].includes(t[0])));
+		expect(await privateEntries(added!)).toEqual([
+			...privateTags,
+			['p', A, 'spam'],
+			['word', 'crypto giveaway']
+		]);
+		const both = await applyEditorChanges(
+			existingList(),
+			list({ pubkeys: [person(A, false, 'spam')] }),
+			list({ pubkeys: [person(A, false, 'spam'), person(A, true)] }),
+			fakeCrypto()
+		);
+		expect(both!.tags).toEqual(existingList().tags);
+	});
+
+	it("doesn't add what another device already added", async () => {
+		expect(
+			await applyEditorChanges(
+				existingList(),
+				list(),
+				list({ words: [word('secretword', true), word('crypto giveaway', false)] }),
+				fakeCrypto()
+			)
+		).toBeNull();
+	});
+
+	it('creates the list from the first mutes', async () => {
+		const after = (await applyEditorChanges(
+			null,
+			list(),
+			list({ words: [word('one', false), word('two', true)] }),
+			fakeCrypto()
+		))!;
+		expect(after.tags).toEqual([['word', 'one']]);
+		expect(await privateEntries(after)).toEqual([['word', 'two']]);
+	});
+
+	it('keeps the older object format, and the fields it has', async () => {
+		const data = { pubkeys: [{ value: B, note: 1 }, { value: C }], other: 'kept' };
+		const before = { tags: [], content: `enc:${btoa(JSON.stringify(data))}` };
+		const after = (await applyEditorChanges(
+			before,
+			list({ pubkeys: [person(C, true)] }),
+			list({ words: [word('w', true)] }),
+			fakeCrypto()
+		))!;
+		expect(await privateEntries(after)).toEqual({
+			pubkeys: [{ value: B, note: 1 }],
+			other: 'kept',
+			words: [{ value: 'w', private: true }]
+		});
 	});
 });
