@@ -1,4 +1,6 @@
 <script lang="ts">
+  import { addressPath } from '$lib/nip19Input';
+  import { routeForLoadedAddress } from '$lib/addressRoute';
   import { browser } from '$app/environment';
   import { page } from '$app/stores';
   import { ndk } from '$lib/nostr';
@@ -76,6 +78,16 @@
         }
         const b = a.data;
 
+        // An naddr of some other kind (a live stream, a pack…) belongs on its
+        // own page; this one only ever asks relays for recipe kinds, so it
+        // could only report "not found". Replace the history entry so Back
+        // does not land on a redirect.
+        const elsewhere = addressPath(b.kind, slug);
+        if (!elsewhere.startsWith('/recipe/')) {
+          goto(elsewhere, { replaceState: true });
+          return;
+        }
+
         // Support both regular recipes (30023) and premium recipes (35000)
         const recipeKind = b.kind === GATED_RECIPE_KIND ? GATED_RECIPE_KIND : 30023;
 
@@ -106,6 +118,13 @@
         );
         if ($page.params.slug !== slug) return;
         if (e) {
+          // Kind 30023 is a recipe or an article. An article opened here (a
+          // pasted link, a search hit) moves to the reader page.
+          const moved = routeForLoadedAddress(e);
+          if (moved) {
+            goto(moved, { replaceState: true });
+            return;
+          }
           event = e;
           loading = false;
         } else {
@@ -204,7 +223,7 @@
     <h1 class="text-2xl font-bold text-red-600">Recipe Loading Error</h1>
     <p class="text-caption">{error}</p>
     <button
-      class="px-4 py-2 bg-blue-500 text-white rounded hover:bg-blue-600"
+      class="px-4 py-2 bg-action text-on-action rounded hover:bg-action-hover"
       on:click={() => loadData()}
     >
       Try Again
@@ -214,7 +233,7 @@
   <div class="flex flex-col justify-center items-center page-loader gap-4">
     <h1 class="text-2xl font-bold" style="color: var(--color-text-primary);">Recipe Deleted</h1>
     <p class="text-caption">This recipe has been deleted by its author.</p>
-    <a href="/" class="px-4 py-2 bg-primary text-white rounded-full hover:opacity-80">
+    <a href="/" class="px-4 py-2 bg-action text-on-action rounded-full hover:opacity-80">
       Browse Recipes
     </a>
   </div>

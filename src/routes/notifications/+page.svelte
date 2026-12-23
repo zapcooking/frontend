@@ -26,6 +26,7 @@
   import { muteListStore } from '$lib/muteListStore';
   import { resolveProfileByPubkey, getDisplayName } from '$lib/profileResolver';
   import { resolveNote, resolveRecipe } from '$lib/utils/nostrRefs';
+  import { eventPath, eventIdPath } from '$lib/utils/eventUrl';
   import HeartIcon from 'phosphor-svelte/lib/Heart';
   import ChatCircleIcon from 'phosphor-svelte/lib/ChatCircle';
   import ArrowsClockwiseIcon from 'phosphor-svelte/lib/ArrowsClockwise';
@@ -33,6 +34,21 @@
   import AtIcon from 'phosphor-svelte/lib/At';
   import BellIcon from 'phosphor-svelte/lib/Bell';
   import VideoIcon from 'phosphor-svelte/lib/Video';
+  import CookingPotIcon from 'phosphor-svelte/lib/CookingPot';
+  import AccountNudgeItem from '../../components/AccountNudgeItem.svelte';
+  import { readsModerationReady } from '$lib/reads/moderationClient';
+  import { optimizeImageUrl } from '$lib/imageOptimizer';
+  import {
+    effectivePlated,
+    lookupPlatedRecipes,
+    ndkRecipeFetcher,
+    platedNotificationHref,
+    platedRecipeLookups,
+    platedRecipeTitle,
+    type PlatedNotificationData
+  } from '$lib/plated/notification';
+  import { PLATED_COPY, platedThumbAlt } from '$lib/plated/copy';
+  import { activeNudge, markNudgeSeen } from '$lib/accountNudge';
 
   // Pull-to-refresh ref
   let pullToRefreshEl: PullToRefresh;
@@ -164,6 +180,26 @@
 
   // Build display items (grouped reactions / small zaps) from filtered notifications
   $: displayItems = buildDisplayItems(filteredNotifications);
+
+  // Plates: titles load in one one-shot request per batch of new recipe
+  // addresses (shared in-memory cache with the bell); rows never wait.
+  $: platedAddresses = filteredNotifications.flatMap((n) => (n.plated ? [n.plated.recipeAddress] : []));
+  $: if ($ndk && platedAddresses.length > 0) {
+    void lookupPlatedRecipes(platedAddresses, ndkRecipeFetcher($ndk));
+  }
+
+  // Thumbnails whose image failed: the row stays, text only.
+  let brokenPlateThumbs = new Set<string>();
+  function plateThumbFailed(id: string) {
+    brokenPlateThumbs = new Set([...brokenPlateThumbs, id]);
+  }
+
+  function getPlate(
+    item: NotificationDisplayItem,
+    lookups: typeof $platedRecipeLookups
+  ): PlatedNotificationData | null {
+    return item.kind === 'single' ? effectivePlated(item.notification, lookups) : null;
+  }
 
   // Resolve nostr: references in notification content
   $: {
@@ -421,6 +457,10 @@
     void refreshAndResetView();
   }
 
+  // The account nudge pinned above the list counts on the badge until it's
+  // been shown here once (it can turn up after mount: support detection is async).
+  $: if ($activeNudge && !$activeNudge.seen) markNudgeSeen($activeNudge.pubkey);
+
   onMount(async () => {
     if ($userPublickey) {
       // Ensure mute list is loaded before snapshotting unread IDs,
@@ -512,23 +552,35 @@
   async function handleNotificationClick(notification: Notification) {
     notifications.markAsRead(notification.id);
 
+    // A plate opens the recipe at its card (#plated-<id>).
+    const plate = effectivePlated(notification, $platedRecipeLookups);
+    const plateHref = plate && platedNotificationHref(notification.id, plate, $platedRecipeLookups);
+    if (plateHref) {
+      goto(plateHref);
+      return;
+    }
+
     const eventIdToView =
       notification.eventId ||
       (['mention', 'comment'].includes(notification.type) ? notification.id : null);
 
     if (!eventIdToView) return;
 
+    // The routing lookup's event doubles as the relay-hint source for the
+    // note link below (reaction/zap/repost only — the other types don't
+    // fetch).
+    let fetched: NDKEvent | null = null;
     if (['reaction', 'zap', 'repost'].includes(notification.type)) {
       try {
         const ndkInstance = get(ndk);
         if (ndkInstance) {
-          const event = await ndkInstance.fetchEvent({ ids: [eventIdToView] });
-          if (event && event.kind === 30023) {
-            const dTag = event.tags.find((t) => t[0] === 'd')?.[1];
+          fetched = await ndkInstance.fetchEvent({ ids: [eventIdToView] });
+          if (fetched && fetched.kind === 30023) {
+            const dTag = fetched.tags.find((t) => t[0] === 'd')?.[1];
             if (dTag) {
               const naddr = nip19.naddrEncode({
                 kind: 30023,
-                pubkey: event.pubkey,
+                pubkey: fetched.pubkey,
                 identifier: dTag
               });
               goto(`/recipe/${naddr}`);
@@ -541,7 +593,7 @@
       }
     }
 
-    navigateToNote(eventIdToView);
+    navigateToNote(eventIdToView, fetched);
   }
 
   async function handleGroupedClick(item: NotificationDisplayItem) {
@@ -558,17 +610,19 @@
     const eventId = item.targetEventId;
     if (!eventId) return;
 
-    // Try recipe routing
+    // Try recipe routing — the fetched event also carries the relay hints
+    // for the note link below.
+    let fetched: NDKEvent | null = null;
     try {
       const ndkInstance = get(ndk);
       if (ndkInstance) {
-        const event = await ndkInstance.fetchEvent({ ids: [eventId] });
-        if (event && event.kind === 30023) {
-          const dTag = event.tags.find((t) => t[0] === 'd')?.[1];
+        fetched = await ndkInstance.fetchEvent({ ids: [eventId] });
+        if (fetched && fetched.kind === 30023) {
+          const dTag = fetched.tags.find((t) => t[0] === 'd')?.[1];
           if (dTag) {
             const naddr = nip19.naddrEncode({
               kind: 30023,
-              pubkey: event.pubkey,
+              pubkey: fetched.pubkey,
               identifier: dTag
             });
             goto(`/recipe/${naddr}`);
@@ -580,19 +634,16 @@
       console.debug('[Notifications] Could not fetch event for routing:', e);
     }
 
-    navigateToNote(eventId);
+    navigateToNote(eventId, fetched);
   }
 
-  function navigateToNote(eventId: string) {
+  // nevent1 always: the routing-fetched event supplies relay hints when we
+  // have one; a note1/nevent1 payload is normalized — never a bare note1.
+  function navigateToNote(eventId: string, evt?: NDKEvent | null) {
     const raw = String(eventId).trim();
     if (!raw) return;
-    if (raw.startsWith('note1') || raw.startsWith('nevent1')) {
-      goto(`/${raw}`);
-      return;
-    }
     try {
-      const noteId = nip19.noteEncode(raw);
-      goto(`/${noteId}`);
+      goto(evt ? eventPath(evt) : eventIdPath(raw));
     } catch (e) {
       console.warn('[Notifications] Invalid eventId for note view:', raw, e);
     }
@@ -708,12 +759,18 @@
         <a
           href="/login?redirect=/notifications"
           class="inline-flex items-center justify-center gap-2 px-6 py-3 rounded-full font-semibold transition-all"
-          style="background: linear-gradient(135deg, #f97316 0%, #fb923c 100%); color: white;"
+          style="background: linear-gradient(135deg, var(--color-action), var(--color-action)); color: var(--color-on-action);"
         >
           Sign in
         </a>
       </div>
     {:else}
+      {#if $activeNudge}
+        <div class="mb-6">
+          <AccountNudgeItem where="notifications" />
+        </div>
+      {/if}
+
       <!-- Tabs -->
       <div class="mb-6">
         <div class="flex overflow-x-auto scrollbar-hide pb-0 border-b border-solid" style="border-color: var(--color-input-border); background: none; border-radius: 0; border-top: none; border-left: none; border-right: none;">
@@ -729,7 +786,7 @@
               {tab.label}
               {#if activeTab === tab.id}
                 <span
-                  class="absolute bottom-0 left-0 right-0 h-0.5 bg-gradient-to-r from-orange-500 to-amber-500"
+                  class="absolute bottom-0 left-0 right-0 h-0.5 bg-gradient-to-r from-primary to-primary"
                 ></span>
               {/if}
             </button>
@@ -779,6 +836,9 @@
             {@const contextId = getContextEventId(item)}
             {@const ctx = contextId ? getContext(contextId) : null}
             {@const content = getNotifContent(item)}
+            {@const plate = getPlate(item, $platedRecipeLookups)}
+            {@const plateTitle = plate ? platedRecipeTitle(plate, $platedRecipeLookups) : null}
+            {@const showPlateThumb = !!plate && $readsModerationReady && !brokenPlateThumbs.has(getDisplayItemKey(item))}
 
             <button
               on:click={() => item.kind === 'single' ? handleNotificationClick(item.notification) : handleGroupedClick(item)}
@@ -789,7 +849,9 @@
               <!-- Left gutter: icon + avatar -->
               <div class="notif-gutter">
                 <div class="notif-icon">
-                  {#if type === 'reaction'}
+                  {#if plate}
+                    <span class="plated-icon"><CookingPotIcon size={16} weight="fill" /></span>
+                  {:else if type === 'reaction'}
                     <HeartIcon size={16} weight="fill" color="#ef4444" />
                   {:else if type === 'comment'}
                     <ChatCircleIcon size={16} weight="fill" color="#3b82f6" />
@@ -812,7 +874,11 @@
               <div class="notif-body">
                 <!-- Action line + timestamp -->
                 <div class="notif-header">
+                  {#if plate}
+                  <p class="notif-action"><strong><CustomName pubkey={leadPubkey} /></strong>{' '}{PLATED_COPY.notificationPrefix} <span class="plated-object"><span class="plated-title" class:has-title={!!plateTitle}>{plateTitle || PLATED_COPY.notificationNoTitle}</span>.</span></p>
+                  {:else}
                   <p class="notif-action"><strong><CustomName pubkey={leadPubkey} /></strong>{#if isGrouped && count === 2}{' '}and <strong><CustomName pubkey={getSecondPubkey(item)} /></strong>{:else if isGrouped && count > 2}{' '}and {count - 1} others{/if}{#if type === 'reaction'}{' '}reacted{getEmoji(item)} to your post{:else if type === 'zap'}{' '}zapped{#if !isGrouped} you{/if} <span class="zap-sats">{getZapAmount(item)} sats</span>{:else if type === 'comment'}{' '}replied to {#if ctx === undefined}…{:else if ctx && ctx.pubkey}<strong><CustomName pubkey={ctx.pubkey} /></strong>{:else}your post{/if}{:else if type === 'repost'}{' '}reposted your note{:else if type === 'mention'}{' '}mentioned you{:else}{' '}interacted with you{/if}</p>
+                  {/if}
                   <div class="notif-time-area">
                     <span class="notif-time">{formatCompactTime(timestamp)}</span>
                     {#if !isRead}
@@ -821,8 +887,28 @@
                   </div>
                 </div>
 
-                <!-- Reply/mention content -->
-                {#if content}
+                <!-- Reply/mention content (a plate's note sits beside its photo) -->
+                {#if plate}
+                  {#if content || showPlateThumb}
+                    <div class="plated-body">
+                      {#if content}
+                        <p class="notif-content"><NotifText text={content} /></p>
+                      {/if}
+                      {#if showPlateThumb}
+                        <img
+                          src={optimizeImageUrl(plate.image, { width: 96 })}
+                          alt={platedThumbAlt(plateTitle ?? '', null)}
+                          width="48"
+                          height="48"
+                          class="plated-thumb"
+                          loading="lazy"
+                          decoding="async"
+                          on:error={() => plateThumbFailed(getDisplayItemKey(item))}
+                        />
+                      {/if}
+                    </div>
+                  {/if}
+                {:else if content}
                   <p class="notif-content"><NotifText text={content} /></p>
                 {/if}
 
@@ -909,10 +995,10 @@
     background-color: var(--color-input-bg);
   }
   .notif-unread {
-    background-color: color-mix(in srgb, #f97316 6%, transparent);
+    background-color: color-mix(in srgb, var(--color-primary) 6%, transparent);
   }
   .notif-unread:hover {
-    background-color: color-mix(in srgb, #f97316 10%, transparent);
+    background-color: color-mix(in srgb, var(--color-primary) 10%, transparent);
   }
   .notif-zap-accent {
     border-left: 2.5px solid #f59e0b;
@@ -975,7 +1061,7 @@
     width: 0.5rem;
     height: 0.5rem;
     border-radius: 9999px;
-    background-color: #f97316;
+    background-color: var(--color-primary);
     flex-shrink: 0;
   }
 
@@ -999,7 +1085,7 @@
     margin-top: 0.5rem;
     padding: 0.5rem 0.625rem;
     border-left: 2.5px solid;
-    border-image: linear-gradient(to bottom, #f97316, #f59e0b) 1;
+    border-image: linear-gradient(to bottom, var(--color-primary), var(--color-primary)) 1;
     border-radius: 0 0.375rem 0.375rem 0;
     background-color: var(--color-input-bg);
   }
@@ -1022,6 +1108,45 @@
     -webkit-line-clamp: 2;
     -webkit-box-orient: vertical;
     overflow: hidden;
+  }
+  /* --- Plated: icon, title, note + photo --- */
+  .plated-icon {
+    display: inline-flex;
+    color: var(--color-primary);
+  }
+  /* Title + its period stay on one line; only the title truncates. */
+  .plated-object {
+    display: inline-flex;
+    max-width: 100%;
+    vertical-align: bottom;
+    white-space: nowrap;
+  }
+  .plated-title {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .plated-title.has-title {
+    font-weight: 600;
+  }
+  .plated-body {
+    display: flex;
+    align-items: flex-start;
+    gap: 0.5rem;
+  }
+  .plated-body .notif-content {
+    flex: 1;
+    min-width: 0;
+  }
+  .plated-thumb {
+    width: 48px;
+    height: 48px;
+    margin-top: 0.375rem;
+    margin-left: auto;
+    border-radius: 0.375rem;
+    object-fit: cover;
+    flex-shrink: 0;
+    background-color: var(--color-input-bg);
   }
   .ctx-thumb {
     width: 40px;

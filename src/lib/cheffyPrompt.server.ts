@@ -8,14 +8,22 @@
  *
  * Consumers:
  *   - /api/zappy            — chat (SYSTEM_INSTRUCTION, FORMAT_SYSTEM_INSTRUCTION)
- *   - /api/zappy/scan       — CHEFFY_VISION_MODEL
- *   - /api/zappy/note-review — note-photo comment/recipe prompts + model
- *   - /api/zappy/ask-photo  — "ask about a photo" prompt + model
+ *   - /api/zappy/note-review — note-photo comment/recipe prompts
+ *   - /api/zappy/ask-photo  — "ask about a photo" prompt
+ *   - /api/zappy/meal-plan  — CHEFFY_VOICE_BLOCK
+ *
+ * Models are not chosen here: see $lib/server/ai/config.ts.
  */
+
+import { OPENAI_VISION_MODEL } from '$lib/server/ai/config';
 
 // Vision-capable model shared by the Cheffy vision endpoints (scan,
 // note-review, ask-photo). Chat uses gpt-4.1-mini separately.
-export const CHEFFY_VISION_MODEL = 'gpt-4o-mini';
+//
+// Phase 1: the model is chosen per feature in $lib/server/ai/config.ts
+// (and can be overridden by env). This constant now mirrors that default
+// for existing importers; it no longer decides anything on its own.
+export const CHEFFY_VISION_MODEL = OPENAI_VISION_MODEL;
 
 // ---------------------------------------------------------------------------
 // Shared voice blocks
@@ -210,6 +218,23 @@ ${NOTE_REVIEW_SHARED_RULES}
 // with it, which pointed at someone's own dinner manufactures exactly the
 // unsolicited critique the carried-over rules forbid.
 export const PHOTO_ASK_DEFAULT_QUESTION = 'What is this, and what can you tell me about it?';
+
+/**
+ * Alt-text mode (purpose: 'alt'). A neutral describer, NOT Cheffy's
+ * persona — the output is published verbatim as the image's alt text,
+ * so it must be plain description with zero personality, and the
+ * food-only gate does not apply (members post non-food images too).
+ */
+export const PHOTO_ALT_TEXT_QUESTION = 'Write alt text for this image.';
+
+export const CHEFFY_ALT_TEXT_INSTRUCTION = `You write alt text for images posted on Zap Cooking. You will be shown one image; output only its alt text.
+
+RULES
+- Output one plain-text description of one to two sentences. No headings, no markdown, no surrounding quotes, no alternatives.
+- Describe what is actually visible: the main subject, its setting, and any notable detail or text in the image. Do not invent details you cannot see.
+- The image may show anything — food, screenshots, people, places. Describe whatever is there.
+- If people appear, refer to them generically ("a person", "two people"); never guess identity, age, or emotion.
+- Keep it under 250 characters when the image allows it.`;
 
 /**
  * The member is asking about a photo THEY chose, in their own words, and

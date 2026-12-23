@@ -110,10 +110,10 @@ describe('verifyNip98', () => {
     expect(result).toEqual({ ok: false, reason: 'invalid-signature' });
   });
 
-  it('rejects created_at more than 61s in the past', async () => {
+  it('rejects created_at well in the past', async () => {
     const body = '{}';
     const bodyBytes = new TextEncoder().encode(body);
-    const stale = Math.floor(Date.now() / 1000) - 61;
+    const stale = Math.floor(Date.now() / 1000) - 120;
     const event = await buildSignedAuthEvent({ bodyBytes, created_at: stale });
     const request = makeRequest({ body, authorization: encodeAuthHeader(event) });
 
@@ -121,10 +121,13 @@ describe('verifyNip98', () => {
     expect(result).toEqual({ ok: false, reason: 'stale-timestamp' });
   });
 
-  it('rejects created_at more than 61s in the future', async () => {
+  // 120 s, not 61: the test and the verifier take separate clock readings a
+  // few ms apart, so a 1-second margin fails whenever the second ticks in
+  // between (seen on CI). The rule under test is |now - created_at| > 60.
+  it('rejects created_at well in the future', async () => {
     const body = '{}';
     const bodyBytes = new TextEncoder().encode(body);
-    const future = Math.floor(Date.now() / 1000) + 61;
+    const future = Math.floor(Date.now() / 1000) + 120;
     const event = await buildSignedAuthEvent({ bodyBytes, created_at: future });
     const request = makeRequest({ body, authorization: encodeAuthHeader(event) });
 
@@ -220,5 +223,43 @@ describe('verifyNip98', () => {
 
     const result = await verifyNip98(request, { bodyBytes, expectedPubkey: pubkey });
     expect(result).toEqual({ ok: true, pubkey });
+  });
+
+  it('expectedPubkeys accepts a signer anywhere in the list (primary or backup admin)', async () => {
+    const backupSk = generateSecretKey();
+    const backup = getPublicKey(backupSk);
+    const body = '{}';
+    const bodyBytes = new TextEncoder().encode(body);
+    for (const [sk, pk] of [
+      [undefined, pubkey],
+      [backupSk, backup]
+    ] as const) {
+      const event = await buildSignedAuthEvent({ bodyBytes, secretKey: sk });
+      const request = makeRequest({ body, authorization: encodeAuthHeader(event) });
+      expect(await verifyNip98(request, { bodyBytes, expectedPubkeys: [pubkey, backup] })).toEqual({
+        ok: true,
+        pubkey: pk
+      });
+    }
+  });
+
+  it('expectedPubkeys refuses a signer not in the list, and an empty list refuses everyone', async () => {
+    const strangerSk = generateSecretKey();
+    const body = '{}';
+    const bodyBytes = new TextEncoder().encode(body);
+    const stranger = await buildSignedAuthEvent({ bodyBytes, secretKey: strangerSk });
+    expect(
+      await verifyNip98(makeRequest({ body, authorization: encodeAuthHeader(stranger) }), {
+        bodyBytes,
+        expectedPubkeys: [pubkey, getPublicKey(generateSecretKey())]
+      })
+    ).toEqual({ ok: false, reason: 'pubkey-mismatch' });
+    const own = await buildSignedAuthEvent({ bodyBytes });
+    expect(
+      await verifyNip98(makeRequest({ body, authorization: encodeAuthHeader(own) }), {
+        bodyBytes,
+        expectedPubkeys: []
+      })
+    ).toEqual({ ok: false, reason: 'pubkey-mismatch' });
   });
 });

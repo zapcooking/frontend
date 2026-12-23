@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { goto } from '$app/navigation';
   import { ndk } from '$lib/nostr';
   import type { NDKUser } from '@nostr-dev-kit/ndk';
   import type { Zapper } from '$lib/engagementCache';
@@ -103,7 +104,7 @@
 
   function handleZapperClick(pubkey: string) {
     // Navigate to user profile
-    window.location.href = `/user/${pubkey}`;
+    goto(`/user/${pubkey}`);
   }
 
   // Format timestamp safely - convert from seconds to milliseconds
@@ -167,7 +168,7 @@
         {#each displayZappers as zapper, index (zapper.pubkey)}
           <div
             class="relative w-full flex flex-wrap items-center gap-3 p-3 rounded-lg hover:bg-accent-gray transition-colors text-left"
-            style="background-color: {index === 0 ? 'var(--color-input)' : 'transparent'}"
+            style="background-color: {index === 0 ? 'var(--color-light-input-bg, var(--color-input))' : 'transparent'}"
           >
             <button
               type="button"

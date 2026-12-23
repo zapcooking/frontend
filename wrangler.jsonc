@@ -39,6 +39,13 @@
       // the dashboard-deployed config bound production for both envs).
       "binding": "VAULT_SYNC",
       "id": "4f550842d84c45549c4d30a3cd3f10c3"
+    },
+    {
+      // /pow merged-PR shards, sync cursors and the cached summary
+      // (src/lib/shipped). Preview binds pow-preview below so preview
+      // code can never overwrite the production summary.
+      "binding": "POW",
+      "id": "ac3714c5059c4e67a4e872972b542159"
     }
   ],
   // Scheduled Posts (spec §7). The companion secret SCHEDULE_ENC_KEY is
@@ -55,12 +62,76 @@
   // Pages per-environment override. NOTE: kv_namespaces is a
   // non-inheritable key — this array REPLACES the top-level list for
   // preview deployments wholesale, so every binding must be repeated here.
-  // Only VAULT_SYNC differs (isolated preview namespace: previews and
-  // staging.zap.cooking must never read or write production vault blobs);
-  // the other three deliberately keep their production ids — their
+  // VAULT_SYNC and POW differ (isolated preview namespaces: previews and
+  // staging.zap.cooking must never read or write production vault blobs
+  // or the production /pow summary); the other three deliberately keep
+  // their production ids — their
   // preview-isolation status is a separate follow-up decision.
+  // Plain-text vars live here, not in the dashboard: with a wrangler config
+  // present, Pages only lets the dashboard manage Secrets. `$env/dynamic/public`
+  // reads these from platform.env at request time and SvelteKit ships the
+  // PUBLIC_* ones to the browser.
+  // Go live "watching now" count: one Durable Object per session, defined
+  // in the separate worker workers/live-presence (Pages cannot define a
+  // Durable Object class itself; it binds one by script name, same
+  // account). That worker must be deployed before a build that carries
+  // this binding. The routes treat a missing binding as "no count".
+  "durable_objects": {
+    "bindings": [
+      {
+        "name": "LIVE_PRESENCE",
+        "class_name": "LivePresence",
+        "script_name": "zap-cooking-live-presence"
+      }
+    ]
+  },
+  "vars": {
+    // Class-1 image hosts (see CF_ORIGINS in src/lib/imageOptimizer.ts) go
+    // through /cdn-cgi/image/ on the zap.cooking zone.
+    "PUBLIC_IMAGE_RESIZER": "cloudflare",
+    // Go live: the account that owns the Stream live inputs (the org
+    // account, same id as in the header comment). Not a secret. Its
+    // companion secret CF_STREAM_API_TOKEN is set in the dashboard, one
+    // token per environment.
+    "CF_STREAM_ACCOUNT_ID": "2d2f9386809ef6f9cda581aa16dff31c",
+    // Go live: guests (viewers who are not confirmed active members)
+    // admitted per session. Members are never counted. Whole number.
+    "LIVE_GUEST_CAP": "200",
+    // Go live: name prefix of the Stream live inputs this environment
+    // creates (<prefix><session id>). Production and preview share one
+    // Cloudflare account; the sweep's orphan check deletes only inputs
+    // carrying its own prefix, so the two must differ.
+    "LIVE_INPUT_PREFIX": "zc-live-",
+    // "Get the app" banner (src/components/AppBanner.svelte). Off in
+    // production until the acceptance gates pass on preview; turning it
+    // on is a one-line change here.
+    "PUBLIC_APP_BANNER_ENABLED": "true",
+    // Cheffy chat runs on gpt-6-luna in production (docs/ai/luna.md).
+    // Delete this line to roll back to the default (gpt-4.1-mini).
+    "AI_CHEFFY_CHAT_MODEL": "gpt-6-luna",
+    // Luna for eight more features, one line each (docs/ai/luna.md). Delete a
+    // line to put that feature back on its default model.
+    "AI_MEAL_PLAN_MODEL": "gpt-6-luna",
+    "AI_PANTRY_SCAN_MODEL": "gpt-6-luna",
+    "AI_PHOTO_ASK_MODEL": "gpt-6-luna",
+    "AI_NOTE_REVIEW_MODEL": "gpt-6-luna",
+    "AI_RECIPE_EXTRACT_MODEL": "gpt-6-luna",
+    "AI_COOKBOOK_INTRO_MODEL": "gpt-6-luna",
+    "AI_NOURISH_SCAN_MODEL": "gpt-6-luna",
+    "AI_NOURISH_SCORE_MODEL": "gpt-6-luna"
+  },
   "env": {
     "preview": {
+      "vars": {
+        // *.pages.dev has no /cdn-cgi/image/ (404), so previews resize via weserv.
+        "PUBLIC_IMAGE_RESIZER": "weserv",
+        // vars is non-inheritable, like the bindings below: repeat it here.
+        "CF_STREAM_ACCOUNT_ID": "2d2f9386809ef6f9cda581aa16dff31c",
+        "LIVE_GUEST_CAP": "200",
+        "LIVE_INPUT_PREFIX": "zc-live-preview-",
+        // On for previews, so the banner can be checked before production.
+        "PUBLIC_APP_BANNER_ENABLED": "true"
+      },
       "kv_namespaces": [
         {
           "binding": "SHORTLINKS",
@@ -77,8 +148,24 @@
         {
           "binding": "VAULT_SYNC",
           "id": "97815021dedf4b3483669f99e6aa1347"
+        },
+        {
+          "binding": "POW",
+          "id": "b0ba98a4d5434473a79ab6136e71fb88"
         }
       ],
+      // Non-inheritable too: repeated. Same worker as production; the
+      // object names carry LIVE_INPUT_PREFIX, so preview and production
+      // sessions never share an object.
+      "durable_objects": {
+        "bindings": [
+          {
+            "name": "LIVE_PRESENCE",
+            "class_name": "LivePresence",
+            "script_name": "zap-cooking-live-presence"
+          }
+        ]
+      },
       // Like kv_namespaces, d1_databases is non-inheritable — repeat it
       // here or previews lose the binding. Previews bind an ISOLATED
       // scheduler DB (VAULT_SYNC posture): scheduled events are

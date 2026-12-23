@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onMount, createEventDispatcher } from 'svelte';
+  import { viewportPanel } from '$lib/actions/viewportPanel';
   import { goto } from '$app/navigation';
   import SparkleIcon from 'phosphor-svelte/lib/Sparkle';
   import LeafIcon from 'phosphor-svelte/lib/Leaf';
@@ -7,6 +8,9 @@
   import { openCheffy } from '$lib/stores/cheffyChat';
 
   export let open: boolean = false;
+  /** Which way the menu opens: 'right' in the header strip, 'left' in the
+      sidebar's user bar (drops down into the viewport). */
+  export let panelAlign: 'right' | 'left' = 'right';
 
   const dispatch = createEventDispatcher();
   let panelEl: HTMLDivElement;
@@ -28,9 +32,7 @@
       label: 'Ask Cheffy',
       blurb: 'Ask anything while you cook',
       Icon: CheffyIcon,
-      // Cheffy's warm orange — uses the CSS var so the accent shifts
-      // automatically between the light (#ec4700) and dark
-      // (#ff5722) palettes.
+      // Follow the selected site's readable accent color.
       accent: 'var(--color-primary)'
     },
     {
@@ -79,7 +81,14 @@
 </script>
 
 {#if open}
-  <div bind:this={panelEl} class="intelligence-menu" role="menu" aria-label="Kitchen help">
+  <div
+    bind:this={panelEl}
+    class="intelligence-menu"
+    class:intelligence-menu-left={panelAlign === 'left'}
+    use:viewportPanel={{ enabled: panelAlign === 'left' }}
+    role="menu"
+    aria-label="Kitchen help"
+  >
     <div class="header-row">
       <span class="eyebrow">Kitchen help</span>
     </div>
@@ -105,6 +114,12 @@
 {/if}
 
 <style>
+  /* Left placement (sidebar user bar): the viewportPanel action fixes
+       the position; this marker class only carries the max-width cap. */
+  .intelligence-menu-left {
+    max-width: calc(100vw - 24px);
+  }
+
   .intelligence-menu {
     position: absolute;
     top: calc(100% + 8px);
@@ -124,7 +139,7 @@
   }
 
   :global(.dark) .intelligence-menu {
-    background-color: rgba(17, 24, 39, 0.92);
+    background-color: color-mix(in srgb, var(--color-bg-secondary) 92%, transparent);
   }
 
   .header-row {
@@ -136,7 +151,7 @@
     font-weight: 600;
     letter-spacing: 0.08em;
     text-transform: uppercase;
-    color: var(--color-text-caption, #9ca3af);
+    color: var(--color-caption);
     opacity: 0.7;
   }
 

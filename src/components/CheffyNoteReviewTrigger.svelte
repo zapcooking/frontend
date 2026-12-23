@@ -54,7 +54,7 @@
     border: none;
     padding: 0;
     cursor: pointer;
-    color: var(--color-text-secondary);
+    color: inherit;
   }
 
   .cheffy-trigger.floating {

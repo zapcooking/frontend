@@ -216,7 +216,8 @@ describe('entry-point visibility gating (image detection)', () => {
 // ---------------------------------------------------------------------------
 
 vi.mock('$lib/nip65Routing', () => ({
-  buildInboxAwareRelaySet: vi.fn(async () => undefined)
+  buildInboxAwareRelaySet: vi.fn(async () => undefined),
+  resolveAuthorRelayHints: vi.fn(async () => ({}))
 }));
 
 // postComment → tagUtils imports $lib/nostr, which pulls $app/environment
@@ -244,6 +245,7 @@ import {
 } from './noteReview';
 import { PostCommentError } from './comments/postComment';
 import { CLIENT_TAG_IDENTIFIER } from './consts';
+import { ZAP_COOKING_HANDLER_ADDRESS } from './nip89';
 
 const HEX_ID = 'e'.repeat(64);
 const HEX_PK = 'a'.repeat(64);
@@ -447,7 +449,7 @@ describe('client tag on the built event (real postComment)', () => {
       expect(outcome.ok).toBe(true);
       if (outcome.ok) {
         expect(outcome.event.kind).toBe(1); // plain NIP-10 reply to a kind-1 note
-        expect(outcome.event.tags).toContainEqual(['client', CLIENT_TAG_IDENTIFIER]);
+        expect(outcome.event.tags).toContainEqual(['client', CLIENT_TAG_IDENTIFIER, ZAP_COOKING_HANDLER_ADDRESS]);
         const eTag = outcome.event.tags.find((t) => t[0] === 'e' && t[1] === parentEvent.id);
         expect(eTag).toBeDefined();
         const pTag = outcome.event.tags.find((t) => t[0] === 'p' && t[1] === parentEvent.pubkey);
@@ -1000,6 +1002,7 @@ describe('dual entry points (PR A, as course-corrected)', () => {
     expect(media).toContain('aspect-ratio: 4 / 3');
     expect(media).toContain('object-fit: cover');
     expect(media).toContain('ArrowsOutSimpleIcon');
-    expect(media).toContain('aria-label="View image"');
+    // Imeta alt (NIP-92) when present, else the generic label.
+    expect(media).toContain("altByUrl.get(items[0]) || 'View image'");
   });
 });

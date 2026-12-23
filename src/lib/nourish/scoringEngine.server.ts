@@ -8,7 +8,8 @@
  * between them as either evolves.
  *
  * This module handles ONLY the deterministic-shape parts of scoring:
- * prompt construction, OpenAI invocation, response parsing,
+ * prompt construction, AI invocation (the `nourish-score` feature via
+ * $lib/server/ai), response parsing,
  * validation, and final NourishScores assembly. It does NOT handle
  * auth (caller's concern), request-body validation (caller's
  * concern), or pantry publishing (caller's concern).
@@ -27,6 +28,8 @@ import type {
 	NourishScores
 } from './types';
 import { computeMacrosAndLabels } from './macros';
+import { generateJson, type AiClient } from '$lib/server/ai';
+import { hasValidCoreScores } from './scoreSheet';
 
 // ─── Prompt template (v4) ───────────────────────────────────
 
@@ -294,7 +297,7 @@ export type ScoringPipelineResult =
  * Run the LLM scoring pipeline end-to-end.
  *
  *   1. Construct prompt from input
- *   2. POST to OpenAI chat completions (gpt-4o-mini)
+ *   2. One AI call (`nourish-score`; default model gpt-4o-mini)
  *   3. Parse JSON with markdown-fence stripping
  *   4. Clamp + validate per-dimension scores and labels
  *   5. Compute overall score via the shared weighting
@@ -302,11 +305,11 @@ export type ScoringPipelineResult =
  *   7. Deterministic macros + discovery labels (server-side)
  *
  * Caller is responsible for: auth/membership gating, request body
- * validation (title/ingredients non-empty), OPENAI_API_KEY
- * provisioning, and pantry publishing.
+ * validation (title/ingredients non-empty), AI client construction
+ * (`createAiClient(platform)`), and pantry publishing.
  */
 export async function runScoringPipeline(
-	openAiKey: string,
+	ai: AiClient,
 	input: ScoringPipelineInput
 ): Promise<ScoringPipelineResult> {
 	const { title, ingredients, tags, servings } = input;
@@ -319,45 +322,39 @@ export async function runScoringPipeline(
 			ingredients.map((i: string) => `- ${i}`).join('\n')
 		);
 
-	const openaiResponse = await fetch('https://api.openai.com/v1/chat/completions', {
-		method: 'POST',
-		headers: {
-			'Content-Type': 'application/json',
-			Authorization: `Bearer ${openAiKey}`
-		},
-		body: JSON.stringify({
-			model: 'gpt-4o-mini',
+	const result = await generateJson(
+		ai,
+		{
+			feature: 'nourish-score',
 			messages: [{ role: 'system', content: prompt }],
 			// v4 responses are larger (per-ingredient grams/per100g/flags).
-			max_tokens: 4000,
+			maxOutputTokens: 4000,
 			temperature: 0.3
-		})
-	});
+		},
+		{ stripFences: true }
+	);
 
-	if (!openaiResponse.ok) {
-		const errorData = await openaiResponse.json().catch(() => ({}));
-		console.error('[Nourish] OpenAI API error:', errorData);
+	if (!result.ok) {
+		// The client's `[ai]` line has the category; nothing content-bearing
+		// (recipe, model output, provider body) is logged here.
+		if (result.error.category === 'empty_response') {
+			return { ok: false, status: 500, error: 'No response from AI. Please try again.' };
+		}
+		if (result.error.category === 'invalid_output') {
+			return { ok: false, status: 500, error: 'Failed to parse analysis. Please try again.' };
+		}
 		return { ok: false, status: 500, error: 'Failed to analyze recipe. Please try again.' };
 	}
 
-	const openaiData = await openaiResponse.json();
-	const content = openaiData.choices?.[0]?.message?.content;
-
-	if (!content) {
-		return { ok: false, status: 500, error: 'No response from AI. Please try again.' };
-	}
-
-	let parsed;
-	try {
-		const cleanContent = content
-			.replace(/```json\n?/g, '')
-			.replace(/```\n?/g, '')
-			.trim();
-		parsed = JSON.parse(cleanContent);
-	} catch (err) {
-		console.error('[Nourish] Failed to parse AI response:', content);
+	// A score sheet needs all eight core dimensions with real scores
+	// (0 included). `{}`, an unrelated object or a partial sheet used to
+	// clamp to zeros and publish; it is now the parse error it is, and
+	// callers (user compute, admin rescore) never reach the publisher.
+	if (!hasValidCoreScores(result.value)) {
 		return { ok: false, status: 500, error: 'Failed to parse analysis. Please try again.' };
 	}
+	// `any` as before: every field below is read defensively.
+	const parsed: any = result.value;
 
 	const gutScore = clampScore(parsed.gut?.score);
 	const proteinScore = clampScore(parsed.protein?.score);

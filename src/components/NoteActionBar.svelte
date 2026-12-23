@@ -2,6 +2,7 @@
   import type { NDKEvent } from '@nostr-dev-kit/ndk';
   import NoteTotalLikes from './NoteTotalLikes.svelte';
   import NoteTotalComments from './NoteTotalComments.svelte';
+  import NoteBookmark from './NoteBookmark.svelte';
   import NoteRepost from './NoteRepost.svelte';
   import NoteTotalZaps from './NoteTotalZaps.svelte';
   import CheffyNoteReviewTrigger from './CheffyNoteReviewTrigger.svelte';
@@ -10,6 +11,8 @@
   import ZapModal from './ZapModal.svelte';
   import { ndk, userPublickey } from '$lib/nostr';
   import { fetchEngagement, optimisticZapUpdate, markSelfZapCompleted } from '$lib/engagementCache';
+  import { profileFor } from '$lib/profileStore';
+  import { canOfferZapToProfile } from '$lib/zapOffer';
 
   export let event: NDKEvent;
 
@@ -35,9 +38,20 @@
   /** Override compact mode's default of hiding the engagement details drawer. */
   export let showEngagementDetails: boolean | undefined = undefined;
 
+  /** When set, the comment button invokes this (opens the reply modal)
+   *  instead of the NoteTotalComments default (toggle inline thread /
+   *  navigate to the thread page). */
+  export let onCommentClick: (() => void) | null = null;
+
   let zapModalOpen = false;
   let engagementOpen = false;
   let engagementEventId = event.id;
+
+  // Same gate NoteTotalZaps applies internally: skip the zap slot (and
+  // its hover wrapper) entirely when the author has no lud16, so no
+  // empty box is left in the row.
+  $: authorProfileState = event.pubkey ? profileFor(event.pubkey) : null;
+  $: zapOffered = canOfferZapToProfile($authorProfileState);
 
   $: if (event.id !== engagementEventId) {
     engagementEventId = event.id;
@@ -49,10 +63,7 @@
   // or signed out). NoteTotalZaps already handles the one-tap path
   // itself, so this is purely the modal-fallback handler.
   function openZapModal() {
-    if (!$userPublickey) {
-      window.location.href = '/login?redirect=' + encodeURIComponent(window.location.pathname);
-      return;
-    }
+    // Signed out, the zap sheet itself offers sign-in or an anonymous zap.
     zapModalOpen = true;
   }
 
@@ -75,24 +86,20 @@
   let isCompact: boolean;
   let isFull: boolean;
   let canShowEngagementDetails: boolean;
-  let iconWrapClass: string;
-  let zapWrapClass: string;
+  let actionWrapClass: string;
+  let iconOnlyWrapClass: string;
 
   $: isCompact = variant === 'compact';
   $: isFull = variant === 'full';
   $: canShowEngagementDetails = showEngagementDetails ?? !isCompact;
-  $: iconWrapClass = isFull
-    ? 'hover:bg-accent-gray rounded-full p-1.5 transition-colors'
-    : isCompact
-      ? 'rounded p-0.5 transition-colors'
-      : 'hover:bg-accent-gray rounded px-1 py-0.5 transition-colors';
-  $: zapWrapClass = isFull
-    ? 'hover:bg-amber-50/50 rounded-full p-1 transition-colors'
-    : iconWrapClass;
+  $: actionWrapClass = isCompact ? 'post-action-btn post-action-btn--compact' : 'post-action-btn';
+  $: iconOnlyWrapClass = isCompact
+    ? 'post-action-btn post-action-btn--compact post-action-btn--icon'
+    : 'post-action-btn post-action-btn--icon';
 </script>
 
 <div class="note-action-bar" class:compact={isCompact} class:full={isFull}>
-  {#if showZapPills}
+  {#if showZapPills && zapOffered}
     <div class="zap-pills-row">
       <NoteTotalZaps
         {event}
@@ -105,39 +112,46 @@
   {/if}
 
   <div class="action-row">
-    <div class={iconWrapClass}>
-      <NoteTotalLikes {event} />
-    </div>
-
+    <!-- Order mirrors the iOS client's PostCardView actionBar:
+         reply · heart · repost · zap, then bookmark + cheffy + details
+         chevron pinned to the far right. -->
     {#if showComments}
-      <div class={iconWrapClass}>
-        <NoteTotalComments {event} />
+      <div class={actionWrapClass}>
+        <NoteTotalComments {event} onComment={onCommentClick} />
       </div>
     {/if}
 
+    <div class={actionWrapClass}>
+      <NoteTotalLikes {event} />
+    </div>
+
     {#if showRepost}
-      <div class={iconWrapClass}>
+      <div class={actionWrapClass}>
         <NoteRepost {event} />
       </div>
     {/if}
 
-    <div class={zapWrapClass}>
-      <NoteTotalZaps {event} onZapClick={openZapModal} />
-    </div>
-
-    {#if (!isCompact && showCheffy) || canShowEngagementDetails}
-      <div class="trailing-actions">
-        {#if !isCompact && showCheffy}
-          <CheffyNoteReviewTrigger {event} wrapClass={iconWrapClass} />
-        {/if}
-        {#if canShowEngagementDetails}
-          <PostEngagementToggle
-            expanded={engagementOpen}
-            on:toggle={() => (engagementOpen = !engagementOpen)}
-          />
-        {/if}
+    {#if zapOffered}
+      <div class={actionWrapClass}>
+        <NoteTotalZaps {event} onZapClick={openZapModal} />
       </div>
     {/if}
+
+    <!-- Bookmark + (cheffy) + details chevron pin to the far right. -->
+    <div class="trailing-actions">
+      <div class={iconOnlyWrapClass}>
+        <NoteBookmark {event} />
+      </div>
+      {#if !isCompact && showCheffy}
+        <CheffyNoteReviewTrigger {event} wrapClass={iconOnlyWrapClass} />
+      {/if}
+      {#if canShowEngagementDetails}
+        <PostEngagementToggle
+          expanded={engagementOpen}
+          on:toggle={() => (engagementOpen = !engagementOpen)}
+        />
+      {/if}
+    </div>
   </div>
 
   {#if canShowEngagementDetails}
@@ -159,12 +173,16 @@
   .action-row {
     display: flex;
     align-items: center;
-    gap: 0.25rem;
+    /* iOS spaces the row with a fixed gap between controls (their targets
+       carry the 44pt spacing internally). The gap flexes down on narrow
+       cards — five controls plus multi-digit counts must not overflow a
+       phone-width column. */
+    gap: clamp(0.75rem, 4vw, 2.25rem);
     color: var(--color-text-secondary);
   }
 
   .compact .action-row {
-    gap: 0.125rem;
+    gap: clamp(0.625rem, 3vw, 1.25rem);
   }
 
   .trailing-actions {

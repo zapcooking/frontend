@@ -17,6 +17,7 @@
   import { lazyLoad } from '$lib/lazyLoad';
   import { getImageOrPlaceholder } from '$lib/placeholderImages';
   import { savedPacksStore } from '$lib/savedPacksStore';
+  import { requireAuth, isSignedIn } from '$lib/auth/requireAuth';
   import { ndk, userPublickey } from '$lib/nostr';
   import {
     fetchEngagement,
@@ -24,7 +25,6 @@
     getEngagementStore
   } from '$lib/engagementCache';
   import { showToast } from '$lib/toast';
-  import { goto } from '$app/navigation';
   import { onMount, onDestroy } from 'svelte';
 
   /**
@@ -94,10 +94,7 @@
   });
 
   function openZapModal() {
-    if (!$userPublickey) {
-      goto('/login?redirect=' + encodeURIComponent(window.location.pathname));
-      return;
-    }
+    // Signed out, the zap sheet itself offers sign-in or an anonymous zap.
     zapModalOpen = true;
   }
 
@@ -122,13 +119,12 @@
 
   async function handleBookmark() {
     if (bookmarkBusy || !event) return;
-    if (!$userPublickey) {
-      goto('/login?redirect=' + encodeURIComponent(window.location.pathname));
-      return;
-    }
+    // Resuming after sign-in saves, never unsaves (save() is idempotent).
+    const resuming = !isSignedIn();
+    if (!(await requireAuth({ kind: 'save', reason: 'Sign in to save this pack' }))) return;
     bookmarkBusy = true;
     try {
-      if (isBookmarked) {
+      if (isBookmarked && !resuming) {
         const ok = await savedPacksStore.unsave(event);
         if (ok) showToast('info', 'Removed from saved packs.');
         else showToast('error', 'Could not update saved packs.');
@@ -249,18 +245,17 @@
         style="border-color: var(--color-input-border);"
       >
         <div class="pt-2 flex items-center gap-3 flex-wrap text-caption">
-          <div class="hover:bg-accent-gray rounded px-1 py-0.5 transition-colors">
+          <div class="post-action-btn">
             <NoteTotalLikes {event} />
           </div>
           {#if commentsHref}
             <a
               href={commentsHref}
-              class="flex items-center gap-1.5 hover:bg-accent-gray rounded px-1 py-0.5 transition-colors"
-              style="color: var(--color-text-primary)"
+              class="post-action-btn flex items-center gap-1.5"
               title="View comments"
               aria-label="View comments"
             >
-              <ChatTeardropTextIcon size={24} class="text-caption" />
+              <ChatTeardropTextIcon size={20} class="text-caption" />
               {#if engagement}
                 <span class="text-caption">
                   {#if engagement.loading}<span class="opacity-0">0</span
@@ -269,10 +264,10 @@
               {/if}
             </a>
           {/if}
-          <div class="hover:bg-accent-gray rounded px-1 py-0.5 transition-colors">
+          <div class="post-action-btn">
             <NoteRepost {event} />
           </div>
-          <div class="hover:bg-amber-50/50 rounded px-1 py-0.5 transition-colors">
+          <div class="post-action-btn">
             <NoteTotalZaps {event} onZapClick={openZapModal} />
           </div>
         </div>
@@ -280,7 +275,7 @@
           <button
             type="button"
             on:click={() => (shareModalOpen = true)}
-            class="flex items-center gap-1 px-1.5 py-1 rounded text-caption hover:bg-accent-gray transition-colors"
+            class="post-action-btn post-action-btn--icon cursor-pointer"
             title="Share"
             aria-label="Share"
           >

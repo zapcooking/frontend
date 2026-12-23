@@ -1,3 +1,5 @@
+import { parseCoordinate } from './coordinate';
+
 export const standardRelays = [
   'wss://nos.lol',
   'wss://purplepag.es',
@@ -30,6 +32,23 @@ export const CLIENT_DISPLAY_NAME = 'Zap Cooking';
 export const RECIPE_TAG_PREFIX_NEW = 'zapcooking';
 export const RECIPE_TAG_PREFIX_LEGACY = 'nostrcooking';
 export const RECIPE_TAGS = [RECIPE_TAG_PREFIX_NEW, RECIPE_TAG_PREFIX_LEGACY]; // For filtering (supports both)
+
+/**
+ * Is this event a recipe? A kind-30023 long-form event carrying one of
+ * RECIPE_TAGS as a `t` tag (matched case-insensitively). Other kind-30023
+ * events are articles. Kind 35000 (the dropped premium-recipe test) is not
+ * a recipe here.
+ */
+export function isTaggedRecipe(event: { kind?: number; tags?: unknown }): boolean {
+  if (event.kind !== 30023 || !Array.isArray(event.tags)) return false;
+  return event.tags.some(
+    (t) =>
+      Array.isArray(t) &&
+      t[0] === 't' &&
+      typeof t[1] === 'string' &&
+      RECIPE_TAGS.includes(t[1].toLowerCase())
+  );
+}
 
 /**
  * Dev / e2e test recipes that should never surface anywhere on the site.
@@ -111,15 +130,15 @@ export function isHiddenRecipeEvent(event: {
 /** True when an addressable coordinate string (`kind:pubkey:d-tag`) is hidden. */
 export function isHiddenRecipeATag(aTag: string | undefined | null): boolean {
   if (!aTag) return false;
-  const [kind, pubkey, ...dParts] = aTag.split(':');
-  // d-tags may themselves contain ':', so rejoin the tail.
-  return isHiddenRecipeCoordinate(Number(kind), pubkey, dParts.join(':'));
+  const c = parseCoordinate(aTag);
+  return !!c && isHiddenRecipeCoordinate(c.kind, c.pubkey, c.identifier);
 }
 
-// Gated/Premium recipe kind (addressable event in 30000-39999 range)
-// Using 35000 to differentiate from regular recipes (30023)
+// Kind used by the retired NIP-108 "premium recipes" experiment (addressable,
+// 30000-39999 range). The paywall and its endpoints are gone, but kind-35000
+// recipes still exist on relays, so routing, feeds, OG and scheduling keep
+// treating them as recipes and rendering whatever content the event carries.
 export const GATED_RECIPE_KIND = 35000;
-export const GATED_RECIPE_TAG = 'zapcooking-premium'; // Tag for filtering premium recipes
 
 export const recipeTags: recipeTagSimple[] = [
   { title: 'Alcohol', emoji: '🍸' },

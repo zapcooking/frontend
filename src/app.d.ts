@@ -12,14 +12,14 @@ declare global {
     // interface Locals {}
     // interface PageData {}
       interface Platform {
+        /** Cloudflare ExecutionContext (adapter-cloudflare's `ctx`). */
+        ctx?: { waitUntil(promise: Promise<unknown>): void };
         env?: {
           RELAY_API_SECRET: string;
           RELAY_ICON?: string;
           NOTIFICATION_PRIVATE_KEY?: string;
           CRON_SECRET?: string;
           MEMBERSHIP_ENABLED?: string;
-          /** Temporary rollout flag for /api/extract-recipe legacy body-pubkey auth. */
-          EXTRACT_LEGACY_AUTH?: string;
           /** OpenAI API key — used by /api/extract-recipe and /api/nourish. */
           OPENAI_API_KEY?: string;
           MEMBERSHIP_LIGHTNING_ADDRESS?: string;
@@ -33,7 +33,11 @@ declare global {
             get(key: string, type?: 'text' | 'json'): Promise<string | unknown | null>;
             put(key: string, value: string, options?: { expirationTtl?: number; expiration?: number }): Promise<void>;
           };
-          /** KV namespace for NIP-108 lightning-gated recipe storage */
+          /**
+           * General-purpose KV for small server stores: Lightning invoice
+           * metadata, promo codes, reads moderation lists, rate-limit buckets.
+           * (Named for the retired NIP-108 gated-recipe store it once held.)
+           */
           GATED_CONTENT?: {
             get(key: string, type?: 'text' | 'json'): Promise<string | unknown | null>;
             put(key: string, value: string, options?: { expirationTtl?: number }): Promise<void>;
@@ -65,6 +69,54 @@ declare global {
            * rest. Secret (Pages project + cron worker) — never committed.
            */
           SCHEDULE_ENC_KEY?: string;
+          /**
+           * KV namespace for /pow merged-PR shards, sync cursors and the
+           * cached summary. Preview binds a separate namespace.
+           */
+          POW?: {
+            get(key: string, type?: 'text' | 'json'): Promise<string | unknown | null>;
+            put(key: string, value: string, options?: { expirationTtl?: number }): Promise<void>;
+            delete(key: string): Promise<void>;
+          };
+          /**
+           * Fine-grained GitHub token for /api/pow: read-only metadata + pull
+           * requests on the public REPOS in $lib/shipped/config only. Secret.
+           */
+          POW_GITHUB_TOKEN?: string;
+          /**
+           * HMAC secret for the zapcooking org webhook (X-Hub-Signature-256)
+           * at /api/pow/webhook. Distinct values in Production and Preview.
+           */
+          POW_WEBHOOK_SECRET?: string;
+          /**
+           * Cloudflare Stream API token for Go live (Stream write only, org
+           * account). Secret, one per environment. Read through readLiveEnv,
+           * which trims it.
+           */
+          CF_STREAM_API_TOKEN?: string;
+          /** Account that owns the Stream live inputs. Plain var (wrangler.jsonc). */
+          CF_STREAM_ACCOUNT_ID?: string;
+          /** Guests admitted per Go live session; default 200. Plain var (wrangler.jsonc). */
+          LIVE_GUEST_CAP?: string;
+          /**
+           * Name prefix of this environment's Stream live inputs (`zc-live-` in
+           * production, `zc-live-preview-` on previews). Plain var (wrangler.jsonc).
+           */
+          LIVE_INPUT_PREFIX?: string;
+          /** Go live sessions open at once, all hosts; default 20. Plain var (optional). */
+          LIVE_MAX_OPEN_SESSIONS?: string;
+          /** HMAC key for stored Go live reporter ids. Secret, one per environment; reports are refused without it. */
+          LIVE_REPORTER_HASH_SECRET?: string;
+          /** HMAC key for Go live rejoin passes. Secret, one per environment. */
+          LIVE_PASS_SECRET?: string;
+          /**
+           * Go live "watching now" count: Durable Object namespace from the
+           * zap-cooking-live-presence worker (see $lib/live/presence.server).
+           */
+          LIVE_PRESENCE?: {
+            idFromName(name: string): unknown;
+            get(id: unknown): { fetch(input: string, init?: RequestInit): Promise<Response> };
+          };
           /** D1 database for scheduled posts (zapcooking-scheduler). */
           SCHEDULER_DB?: {
             prepare(query: string): {
@@ -74,6 +126,8 @@ declare global {
                 run(): Promise<{ meta: { changes: number } }>;
               };
             };
+            /** D1: run bound statements in one transaction (all or none). */
+            batch(statements: unknown[]): Promise<{ meta: { changes: number } }[]>;
           };
         };
       }

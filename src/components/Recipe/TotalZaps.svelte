@@ -82,7 +82,7 @@
   });
 </script>
 
-<div class="flex gap-1.5 hover:bg-input rounded px-0.5 transition duration-300">
+<div class="flex items-center gap-1.5">
   <LightningIcon size={24} class={totalZapAmount > 0 ? 'text-yellow-500' : 'text-caption'} weight={hasUserZapped ? "fill" : "regular"} />
-  {#if loading}...{:else}{formatAmount(totalZapAmount)}{/if}
+  <span class="text-caption">{#if loading}...{:else}{formatAmount(totalZapAmount)}{/if}</span>
 </div>

@@ -6,6 +6,10 @@ export const ssr = true;
 export const load: LayoutServerLoad = async () => {
   // Pass PUBLIC_MEMBERSHIP_ENABLED to client for UI gating
   return {
-    membershipEnabled: env.PUBLIC_MEMBERSHIP_ENABLED || 'false'
+    membershipEnabled: env.PUBLIC_MEMBERSHIP_ENABLED || 'false',
+    // "Get the app" banner: off unless PUBLIC_APP_BANNER_ENABLED is 'true'.
+    // The value is a plain var in wrangler.jsonc (one per environment),
+    // read per request, so switching it is a one-line config change.
+    appBannerEnabled: env.PUBLIC_APP_BANNER_ENABLED || 'false'
   };
 };

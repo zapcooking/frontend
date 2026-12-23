@@ -1,9 +1,16 @@
 import MarkdownIt from 'markdown-it';
+import tlds from 'tlds';
 import { get, writable } from 'svelte/store';
 import { nip19 } from 'nostr-tools';
 import { sanitizeHTML } from '$lib/sanitize';
 
 const md = new MarkdownIt({ linkify: true });
+
+// linkify-it only fuzzy-links scheme-less domains on a short built-in TLD
+// list (com, net, org, … plus 2-letter ccTLDs), so `zap.cooking`,
+// `jumble.social` or `wisp.dev` stayed plain text. Extend it with the full
+// IANA list so every real TLD links.
+md.linkify.tlds(tlds, true);
 
 // Override link renderer to open links in new tab
 const defaultRender = md.renderer.rules.link_open || function(tokens, idx, options, env, self) {
@@ -374,8 +381,12 @@ export function parseMarkdownForEditing(markdown: string): MarkdownTemplate {
     servings: ''
   };
 
-  // Extract Chef's notes
-  const chefNotesMatch = markdown.match(/## Chef's notes\s*\n([\s\S]*?)(?=\n## |$)/i);
+  // Extract Chef's notes. Cheffy's prompt template spells the heading
+  // `## Chef's notes (optional)`, and models sometimes copy it verbatim;
+  // accept that exact form as well as the plain heading (nothing else).
+  const chefNotesMatch = markdown.match(
+    /## Chef's notes(?:\s*\(optional\))?\s*\n([\s\S]*?)(?=\n## |$)/i
+  );
   if (chefNotesMatch) {
     template.chefNotes = chefNotesMatch[1].trim();
   }

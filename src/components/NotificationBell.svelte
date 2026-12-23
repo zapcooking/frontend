@@ -15,11 +15,14 @@
   import { nip19 } from 'nostr-tools';
   import BellIcon from 'phosphor-svelte/lib/Bell';
   import EnvelopeSimpleIcon from 'phosphor-svelte/lib/EnvelopeSimple';
+  import { createEventDispatcher } from 'svelte';
   import { clickOutside } from '$lib/clickOutside';
+  import { viewportPanel } from '$lib/actions/viewportPanel';
   import {
     notifications,
     visibleNotifications,
     notificationsLoading,
+    refetchNotifications,
     type Notification
   } from '$lib/notificationStore';
   import {
@@ -28,11 +31,25 @@
     initMessageSubscription
   } from '$lib/stores/messages';
   import { ndk, userPublickey } from '$lib/nostr';
+  import { muteListStore } from '$lib/muteListStore';
   import { browser } from '$app/environment';
   import { formatCompactTime } from '$lib/utils';
+  import type { NDKEvent } from '@nostr-dev-kit/ndk';
+  import { eventPath, eventIdPath } from '$lib/utils/eventUrl';
   import Avatar from './Avatar.svelte';
   import CustomName from './CustomName.svelte';
   import NotifText from './notifications/NotifText.svelte';
+  import AccountNudgeItem from './AccountNudgeItem.svelte';
+  import {
+    effectivePlated,
+    lookupPlatedRecipes,
+    ndkRecipeFetcher,
+    platedNotificationHref,
+    platedRecipeLookups,
+    platedRecipeTitle
+  } from '$lib/plated/notification';
+  import { platedNotificationAction } from '$lib/plated/copy';
+  import { activeNudge, nudgeUnread, markNudgeSeen } from '$lib/accountNudge';
 
   type Tab = 'all' | 'replies' | 'zaps' | 'dms';
 
@@ -40,7 +57,16 @@
   // /notifications and /messages.
   const MAX_PREVIEW = 20;
 
-  let open = false;
+  /** Which way the panel opens: 'right' in the header strip, 'left' in
+      the sidebar's user bar (drops down and extends into the viewport,
+      escaping the sidebar's overflow clipping). */
+  export let panelAlign: 'right' | 'left' = 'right';
+
+  /** Controlled by the parent cluster (which closes this panel when
+      another popover in the row opens): read this to render, dispatch
+      `open` / `close` to change it. */
+  export let open = false;
+  const dispatch = createEventDispatcher();
   let activeTab: Tab = 'all';
 
   // Neither backing store can be trusted for durable read-state: the
@@ -118,7 +144,7 @@
   ).length;
   $: notifsUnread = sortedNotifs.filter((n) => isUnread(n, notifLastSeen)).length;
   $: dmNewCount = dmRows.filter((dm) => dm.timestamp > dmLastSeen).length;
-  $: totalUnread = notifsUnread + dmNewCount;
+  $: totalUnread = notifsUnread + dmNewCount + $nudgeUnread;
 
   type Row = { kind: 'notification'; notification: Notification } | ({ kind: 'dm' } & DmRow);
 
@@ -144,21 +170,40 @@
     return list.slice(0, MAX_PREVIEW);
   })();
 
+  // Plates' recipe titles: one one-shot lookup per batch of new addresses
+  // (the in-memory cache is shared with the notifications page).
+  $: platedAddresses = rows.flatMap((r) =>
+    r.kind === 'notification' && r.notification.plated ? [r.notification.plated.recipeAddress] : []
+  );
+  $: if (open && $ndk && platedAddresses.length > 0) {
+    void lookupPlatedRecipes(platedAddresses, ndkRecipeFetcher($ndk));
+  }
+
   function toggle() {
     if (open) {
       close();
       return;
     }
-    open = true;
+    dispatch('open');
     activeTab = 'all';
-    // The DM store only fills once its subscription runs (otherwise
-    // it starts on the /messages page). Kick it off on first open —
-    // it's idempotent — so the DMs tab populates. Deliberately NOT on
-    // mount: decrypting gift wraps can prompt some signers, and that
-    // should follow a user gesture.
+    // The panel opens instantly from the store (cache-first); this
+    // bounded re-query runs behind it so the rows catch up on anything
+    // the live subscription missed — a backgrounded mobile session or a
+    // relay that dropped and rejoined. Single-flight in the store.
     const ndkInstance = get(ndk);
     const pubkey = get(userPublickey);
     if (ndkInstance && pubkey) {
+      refetchNotifications(ndkInstance, pubkey).catch((e) =>
+        console.debug('[NotificationBell] Notification refetch failed:', e)
+      );
+      // Re-validate mutes so rows hidden by a late-loading (or retried)
+      // mute list disappear from the open panel; cached loads are cheap.
+      muteListStore.load();
+      // The DM store only fills once its subscription runs (otherwise
+      // it starts on the /messages page). Kick it off on first open —
+      // it's idempotent — so the DMs tab populates. Deliberately NOT on
+      // mount: decrypting gift wraps can prompt some signers, and that
+      // should follow a user gesture.
       initMessageSubscription(ndkInstance, pubkey).catch((e) =>
         console.debug('[NotificationBell] Message subscription init failed:', e)
       );
@@ -172,16 +217,19 @@
   // items within its persistence cap; the watermark covers the rest.
   function close() {
     if (!open) return;
-    open = false;
+    dispatch('close');
     notifications.markAllAsRead();
     markAllSeen();
+    if ($activeNudge) markNudgeSeen($activeNudge.pubkey);
   }
 
   function handleKeydown(e: KeyboardEvent) {
     if (open && e.key === 'Escape') close();
   }
 
-  function actionText(n: Notification): string {
+  function actionText(n: Notification, lookups: typeof $platedRecipeLookups): string {
+    const plate = effectivePlated(n, lookups);
+    if (plate) return platedNotificationAction(platedRecipeTitle(plate, lookups));
     switch (n.type) {
       case 'zap':
         return n.amount ? `zapped you ${n.amount.toLocaleString()} sats` : 'zapped you';
@@ -202,22 +250,32 @@
     notifications.markAsRead(n.id);
     close();
 
+    // A plate opens the recipe at its card (#plated-<id>).
+    const plate = effectivePlated(n, $platedRecipeLookups);
+    const plateHref = plate && platedNotificationHref(n.id, plate, $platedRecipeLookups);
+    if (plateHref) {
+      goto(plateHref);
+      return;
+    }
+
     const eventIdToView =
       n.eventId || (['mention', 'comment'].includes(n.type) ? n.id : null);
     if (!eventIdToView) return;
 
     // Same routing as the notifications page: recipes (kind 30023) go
-    // to their recipe page, everything else to the note view.
+    // to their recipe page, everything else to the note view. The routing
+    // lookup's event doubles as the relay-hint source for the note link.
+    let fetched: NDKEvent | null = null;
     if (['reaction', 'zap', 'repost'].includes(n.type)) {
       try {
         const ndkInstance = get(ndk);
         if (ndkInstance) {
-          const event = await ndkInstance.fetchEvent({ ids: [eventIdToView] });
-          if (event && event.kind === 30023) {
-            const dTag = event.tags.find((t) => t[0] === 'd')?.[1];
+          fetched = await ndkInstance.fetchEvent({ ids: [eventIdToView] });
+          if (fetched && fetched.kind === 30023) {
+            const dTag = fetched.tags.find((t) => t[0] === 'd')?.[1];
             if (dTag) {
               goto(
-                `/recipe/${nip19.naddrEncode({ kind: 30023, pubkey: event.pubkey, identifier: dTag })}`
+                `/recipe/${nip19.naddrEncode({ kind: 30023, pubkey: fetched.pubkey, identifier: dTag })}`
               );
               return;
             }
@@ -228,13 +286,11 @@
       }
     }
 
+    // nevent1 with whatever hints we have (seen-on relays from the fetched
+    // event); a note1/nevent1 payload is normalized — never a bare note1.
     const raw = String(eventIdToView).trim();
-    if (raw.startsWith('note1') || raw.startsWith('nevent1')) {
-      goto(`/${raw}`);
-      return;
-    }
     try {
-      goto(`/${nip19.noteEncode(raw)}`);
+      goto(fetched ? eventPath(fetched) : eventIdPath(raw));
     } catch (e) {
       console.warn('[NotificationBell] Invalid eventId for note view:', raw, e);
     }
@@ -270,7 +326,14 @@
   </button>
 
   {#if open}
-    <div class="notif-panel" role="dialog" aria-modal="true" aria-label="Recent notifications">
+    <div
+      class="notif-panel"
+      class:notif-panel-left={panelAlign === 'left'}
+      use:viewportPanel={{ enabled: panelAlign === 'left' }}
+      role="dialog"
+      aria-modal="true"
+      aria-label="Recent notifications"
+    >
       <div class="notif-panel-header">
         <span class="notif-panel-title">Notifications</span>
       </div>
@@ -332,6 +395,9 @@
         aria-labelledby="notif-tab-{activeTab}"
         class="notif-list"
       >
+        {#if activeTab === 'all' && $activeNudge}
+          <AccountNudgeItem where="bell" on:navigate={close} />
+        {/if}
         {#if rows.length === 0}
           {#if activeTab === 'dms' && $messagesLoading}
             <p class="notif-empty">Loading messages…</p>
@@ -359,8 +425,12 @@
                       >{formatCompactTime(row.notification.createdAt)}</span
                     >
                   </span>
-                  <span class="notif-row-action" class:zap={row.notification.type === 'zap'}>
-                    {actionText(row.notification)}
+                  <span
+                    class="notif-row-action"
+                    class:zap={row.notification.type === 'zap'}
+                    class:plated={!!effectivePlated(row.notification, $platedRecipeLookups)}
+                  >
+                    {actionText(row.notification, $platedRecipeLookups)}
                   </span>
                   {#if row.notification.content}
                     <span class="notif-row-preview"
@@ -453,6 +523,12 @@
     text-align: center;
   }
 
+  /* Left placement (sidebar user bar): the viewportPanel action fixes
+       the position; this marker class only carries the max-width cap. */
+  .notif-panel-left {
+    max-width: calc(100vw - 24px);
+  }
+
   /* Dropdown panel — mirrors the IntelligenceMenu surface. */
   .notif-panel {
     position: absolute;
@@ -515,8 +591,8 @@
   }
   .notif-tab.active {
     color: var(--color-text-primary);
-    border-image: linear-gradient(to right, #f97316, #f59e0b) 1;
-    border-bottom: 2px solid #f97316;
+    border-image: linear-gradient(to right, var(--color-primary), var(--color-primary)) 1;
+    border-bottom: 2px solid var(--color-primary);
   }
   /* Unread count beside the tab label — quiet, not part of the bold
      label. */
@@ -555,10 +631,10 @@
     background-color: var(--color-input-bg);
   }
   .notif-row.unread {
-    background-color: color-mix(in srgb, #f97316 5%, transparent);
+    background-color: color-mix(in srgb, var(--color-primary) 5%, transparent);
   }
   .notif-row.unread:hover {
-    background-color: color-mix(in srgb, #f97316 9%, transparent);
+    background-color: color-mix(in srgb, var(--color-primary) 9%, transparent);
   }
 
   .notif-row-body {
@@ -592,6 +668,12 @@
     font-size: 0.76rem;
     color: var(--color-caption);
   }
+  /* A plate's recipe title can be long: one line, truncated. */
+  .notif-row-action.plated {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
   .notif-row-action.zap {
     color: #f59e0b;
     font-weight: 600;
@@ -611,7 +693,7 @@
     height: 0.5rem;
     margin-top: 6px;
     border-radius: 9999px;
-    background-color: #f97316;
+    background-color: var(--color-primary);
   }
 
   .notif-footer {

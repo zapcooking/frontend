@@ -12,10 +12,7 @@
   <div class="footer-inner">
     <!-- Utility links — de-emphasized (rarely clicked). -->
     <nav class="footer-links text-caption">
-      <a
-        href="/support"
-        class="text-orange-500 hover:text-orange-600 font-semibold transition-colors"
-      >
+      <a href="/support" class="text-primary hover:text-primary font-semibold transition-colors">
         ⚡ Support
       </a>
       <a href="/about" class="hover:text-primary transition-colors">About</a>
@@ -107,11 +104,16 @@
 
 <style>
   /* Compact two-row footer: a de-emphasized links row and a meta row.
-     Both wrap and center, so the footer stays short at every width. */
+     Both wrap and center, so the footer stays short at every width. The
+     element spans the page's content bounds so the footer — its top rule
+     included — is exactly as wide as the page's widest section, no wider
+     and no narrower. The layout declares the bound per route
+     (--footer-max); the standard 42rem column is the default. */
   .footer {
     padding-top: 1rem;
     padding-bottom: 1rem;
     border-top: 1px solid var(--color-input-border);
+    max-width: var(--footer-max, 42rem);
   }
 
   /* Stacked footer: links row, meta row, then a bottom row with the muted
@@ -122,7 +124,6 @@
     flex-direction: column;
     align-items: flex-start;
     gap: 0.625rem;
-    max-width: 42rem;
     padding-left: 1rem;
     padding-right: 1rem;
   }

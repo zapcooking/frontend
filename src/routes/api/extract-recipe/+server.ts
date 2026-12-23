@@ -17,14 +17,17 @@
  *                            of /public's cap.
  *   - type: 'image'|'text' — requires active membership (any tier).
  *                            Identity is proven via NIP-98 HTTP Auth
- *                            (kind-27235 Authorization header). Legacy
- *                            body-pubkey auth remains behind
- *                            EXTRACT_LEGACY_AUTH for rollout compatibility.
+ *                            (kind-27235 Authorization header); a
+ *                            missing or invalid header is always 401.
+ *                            The legacy body-pubkey fallback
+ *                            (EXTRACT_LEGACY_AUTH) has been removed —
+ *                            a pubkey is public information and proved
+ *                            nothing.
  *
  * The "pubkey optional" part: for URL imports `pubkey` is no longer
  * required in the request body. The field is still accepted so existing
- * callers (souschef page) don't need a simultaneous change, but its
- * presence is no longer load-bearing for URL.
+ * callers (souschef page) don't need a simultaneous change, but it is
+ * ignored — identity comes solely from the NIP-98 signature.
  *
  * Response shape is unchanged from prior versions.
  */
@@ -35,6 +38,7 @@ import { parseRecipe, type ParseInput } from '$lib/parseRecipe.server';
 import { EXTRACT_ERROR_FALLBACK } from '$lib/extractErrors';
 import { checkPerIpRateLimit } from '$lib/ipRateLimit.server';
 import { verifyNip98 } from '$lib/nip98.server';
+import { createAiClient, safeErrorSummary } from '$lib/server/ai';
 
 // URL imports on this endpoint share the same per-IP cap as the public
 // sibling so a caller can't route around /public/'s rate limit by
@@ -45,12 +49,13 @@ const URL_PER_DAY = 30;
 
 export const POST: RequestHandler = async ({ request, getClientAddress, platform }) => {
   try {
-    const OPENAI_API_KEY = platform?.env?.OPENAI_API_KEY || env.OPENAI_API_KEY;
-    if (!OPENAI_API_KEY) {
-      console.error('[Extract Recipe] OPENAI_API_KEY not configured');
+    const ai = createAiClient(platform);
+    const unavailable = ai.check('recipe-extract');
+    if (unavailable) {
+      console.error(`[Extract Recipe] AI unavailable (${unavailable.category})`);
       return json(
         { success: false, error: EXTRACT_ERROR_FALLBACK.INTERNAL, code: 'INTERNAL' },
-        { status: 500 }
+        { status: unavailable.category === 'disabled' ? 503 : 500 }
       );
     }
 
@@ -74,7 +79,7 @@ export const POST: RequestHandler = async ({ request, getClientAddress, platform
       );
     }
 
-    const { type, imageData, url, pubkey, textData } = body ?? {};
+    const { type, imageData, url, textData } = body ?? {};
 
     if (type !== 'image' && type !== 'url' && type !== 'text') {
       return json(
@@ -101,22 +106,13 @@ export const POST: RequestHandler = async ({ request, getClientAddress, platform
         }
         authPubkey = verification.pubkey;
       } else {
-        const legacyAuth = platform?.env?.EXTRACT_LEGACY_AUTH || env.EXTRACT_LEGACY_AUTH;
-        if (legacyAuth?.toLowerCase() === 'true') {
-          console.log('extract-recipe: legacy body-pubkey auth used');
-          if (typeof pubkey !== 'string' || pubkey.trim().length === 0) {
-            return json(
-              { success: false, error: 'Authentication required for AI recipe extraction' },
-              { status: 401 }
-            );
-          }
-          authPubkey = pubkey.trim();
-        } else {
-          return json(
-            { success: false, error: 'Authentication required for AI recipe extraction' },
-            { status: 401 }
-          );
-        }
+        // No Authorization header at all → always 401. The legacy
+        // body-pubkey fallback (EXTRACT_LEGACY_AUTH) is gone: a pubkey
+        // is public information, so it authenticated nothing.
+        return json(
+          { success: false, error: 'Authentication required for AI recipe extraction' },
+          { status: 401 }
+        );
       }
 
       const MEMBERSHIP_ENABLED =
@@ -134,7 +130,7 @@ export const POST: RequestHandler = async ({ request, getClientAddress, platform
               );
             }
           } catch (err) {
-            console.error('[Extract Recipe] Error checking membership:', err);
+            console.error('[Extract Recipe] Error checking membership:', safeErrorSummary(err));
             // Fail open on membership-API outage — better than stranding
             // legitimate paid members.
           }
@@ -197,7 +193,7 @@ export const POST: RequestHandler = async ({ request, getClientAddress, platform
       input = { type: 'text', textData };
     }
 
-    const result = await parseRecipe(OPENAI_API_KEY, input);
+    const result = await parseRecipe(ai, input);
     if (!result.ok) {
       return json(
         { success: false, error: result.error, code: result.code },
@@ -209,7 +205,7 @@ export const POST: RequestHandler = async ({ request, getClientAddress, platform
   } catch (err) {
     // Full detail stays server-side; the client never sees a raw
     // exception message.
-    console.error('[Extract Recipe] Error:', err);
+    console.error('[Extract Recipe] Error:', safeErrorSummary(err));
     return json(
       { success: false, error: EXTRACT_ERROR_FALLBACK.INTERNAL, code: 'INTERNAL' },
       { status: 500 }
