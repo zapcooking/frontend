@@ -264,8 +264,8 @@
             <li>
               <span class="checkmark">✓</span>
               <span class="feature-text muted-text"
-                >Everything in Cook+ (Sous Chef, NIP-05 identity, pantry relay access, collections,
-                badge, early access, voting)</span
+                >Everything in Cook+ (Sous Chef, NIP-05 identity, pantry relay access, badge,
+                early access, voting)</span
               >
             </li>
           </ul>
