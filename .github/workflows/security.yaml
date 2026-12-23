@@ -1,0 +1,119 @@
+name: Security reports
+
+# Report-only for now: what these find shows as a warning and in the run's summary, and
+# doesn't fail the PR. A warning also says when a scan could not run.
+on:
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  secrets:
+    name: Secrets in this PR's commits (report only)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      # The program itself, not gitleaks-action: that one needs a license key for organizations.
+      - name: Scan with gitleaks
+        env:
+          VERSION: 8.30.1
+          SHA256: 551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          cd "$RUNNER_TEMP"
+          if ! curl -fsSL --retry 3 -o gitleaks.tar.gz \
+              "https://github.com/gitleaks/gitleaks/releases/download/v${VERSION}/gitleaks_${VERSION}_linux_x64.tar.gz" \
+            || ! echo "${SHA256}  gitleaks.tar.gz" | sha256sum -c - \
+            || ! tar -xzf gitleaks.tar.gz gitleaks; then
+            echo "::warning title=gitleaks::The scan did not run: gitleaks could not be downloaded or checked."
+            exit 0
+          fi
+          cd "$GITHUB_WORKSPACE"
+          # Given commits it can't read, gitleaks says "no leaks found", so count them first.
+          commits=$(git rev-list --count "${BASE}..${HEAD}") || commits=0
+          if [ "$commits" -eq 0 ]; then
+            echo "::warning title=gitleaks::The scan did not run: this PR's commits could not be read."
+            exit 0
+          fi
+          # These logs are public, so --redact keeps what it finds out of them.
+          code=0
+          "$RUNNER_TEMP/gitleaks" git --no-banner --redact --verbose --exit-code 10 \
+            --log-opts="${BASE}..${HEAD}" . || code=$?
+          case "$code" in
+            0) result="No secrets found in this PR's ${commits} commits." ;;
+            10) result="Possible secrets in this PR's commits. The log says which files and commits." ;;
+            *) result="The scan did not finish (exit code ${code})." ;;
+          esac
+          echo "$result" | tee -a "$GITHUB_STEP_SUMMARY"
+          if [ "$code" -ne 0 ]; then echo "::warning title=gitleaks::${result}"; fi
+
+  dependency-review:
+    name: Packages this PR adds or changes (report only)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - name: Dependency review
+        uses: actions/dependency-review-action@bbc44d14a204704ccc493733616cd1e93a0321ec # v5.0.1
+        # warn-only covers what it finds; this covers GitHub not answering.
+        continue-on-error: true
+        with:
+          warn-only: true
+          show-openssf-scorecard: false
+
+  audit:
+    name: All packages, pnpm audit (report only)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: '22'
+
+      # Reads the lockfile only, so nothing is installed.
+      - name: pnpm audit
+        run: |
+          corepack enable
+          # It also exits with an error when it finds something, so the answer decides instead.
+          pnpm audit --json > "$RUNNER_TEMP/audit.json" || true
+          if ! jq -e '.metadata.vulnerabilities' "$RUNNER_TEMP/audit.json" > /dev/null; then
+            echo "::warning title=pnpm audit::The audit did not run."
+            head -c 2000 "$RUNNER_TEMP/audit.json"
+            exit 0
+          fi
+          jq -r '
+            (.metadata.vulnerabilities
+              | "Open advisories: \(.critical) critical, \(.high) high, \(.moderate) moderate, \(.low) low."),
+            "",
+            "| Severity | Package | Fixed in | Advisory |",
+            "|---|---|---|---|",
+            ([.advisories[] | select(.severity == "critical" or .severity == "high")]
+              | sort_by(.severity, .module_name)[]
+              | "| \(.severity) | \(.module_name) | `\(.patched_versions)` | \(.github_advisory_id) |")
+          ' "$RUNNER_TEMP/audit.json" | tee -a "$GITHUB_STEP_SUMMARY"
+          jq -r '.metadata.vulnerabilities | select(.critical + .high > 0)
+            | "::warning title=pnpm audit::\(.critical) critical and \(.high) high advisories. The run summary lists them."' \
+            "$RUNNER_TEMP/audit.json"
