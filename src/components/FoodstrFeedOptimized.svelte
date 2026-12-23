@@ -39,6 +39,7 @@
   import { foodFilterSetting } from '$lib/foodFilterSettings';
   import MediaLightbox from './MediaLightbox.svelte';
   import { muteListStore, mutedPubkeys } from '$lib/muteListStore';
+  import { readDeviceMutes, setDeviceMute } from '$lib/deviceMutes';
   import { isEventMutedBy } from '$lib/muteFilter';
   import { hiddenPosts } from '$lib/deletedPosts';
   import Avatar from './Avatar.svelte';
@@ -1376,17 +1377,9 @@
       return cachedMutedUsers;
     }
 
-    try {
-      const storedMutes = localStorage.getItem('mutedUsers');
-      const parsed: string[] = storedMutes ? JSON.parse(storedMutes) : [];
-      cachedMutedUsers = parsed;
-      cachedMutedUsersKey = $userPublickey;
-      return parsed;
-    } catch {
-      cachedMutedUsers = [];
-      cachedMutedUsersKey = $userPublickey;
-      return [];
-    }
+    cachedMutedUsers = readDeviceMutes($userPublickey);
+    cachedMutedUsersKey = $userPublickey;
+    return cachedMutedUsers;
   }
 
   // Invalidate muted users cache when needed (call after mute/unmute actions)
@@ -3976,9 +3969,7 @@
   }
 
   function unmuteAuthor(pubkey: string): void {
-    const mutedUsers = JSON.parse(localStorage.getItem('mutedUsers') || '[]') as string[];
-    const updated = mutedUsers.filter((pk) => pk !== pubkey);
-    localStorage.setItem('mutedUsers', JSON.stringify(updated));
+    setDeviceMute($userPublickey, pubkey, false);
     invalidateMutedUsersCache();
     muteListStore.invalidate();
     muteListStore.load(true);

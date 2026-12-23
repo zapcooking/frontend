@@ -5,6 +5,7 @@ import { ndk } from '$lib/nostr';
 import { buildPoolRelaySet } from '$lib/eventFetch';
 import { decrypt, detectEncryptionMethod, encrypt } from '$lib/encryptionService';
 import { muteListStore } from '$lib/muteListStore';
+import { setDeviceMute } from '$lib/deviceMutes';
 import { editOwnList, rememberOwnList, type OwnList } from '$lib/ownListEdit';
 import {
   addEventMute,
@@ -24,14 +25,14 @@ import {
  *
  * 1. **The local list updates first.** The post on screen must vanish the
  *    moment the member mutes its author — not after a relay round-trip
- *    that can take seconds or fail outright. The store (and the legacy
- *    localStorage mirror) are applied up front; the relay edit then
+ *    that can take seconds or fail outright. The store (and this
+ *    device's own list) are applied up front; the relay edit then
  *    confirms the mute for every other device. If the relay edit fails,
  *    the local mute stands and the caller says the sync failed.
  *
  * 2. **The relay edit starts from the list read for this edit
  *    ($lib/ownListEdit) — never from the in-memory store**, which merges
- *    legacy localStorage mutes and decrypted private mutes. When that read
+ *    this device's mutes and decrypted private mutes. When that read
  *    can't tell what the list holds, nothing is published. The added mutes
  *    are private (self-encrypted NIP-51 content), so they land on the same
  *    private mute list MutABLE and Lazarus read.
@@ -109,15 +110,6 @@ export function fetchMuteListStrict(
   });
 }
 
-function readLocalMutes(): string[] {
-  try {
-    const stored = JSON.parse(localStorage.getItem('mutedUsers') || '[]');
-    return Array.isArray(stored) ? stored : [];
-  } catch {
-    return [];
-  }
-}
-
 /** Reads and writes the private part of `me`'s list. */
 export const muteCryptoFor = (me: string): MuteListCrypto => ({
   decrypt: (ciphertext) => decrypt(me, ciphertext, detectEncryptionMethod(ciphertext)),
@@ -142,13 +134,7 @@ export async function setPubkeyMuted(me: string, hex: string, mute: boolean): Pr
   // Hide (or restore) the content on this device immediately — the relay
   // round-trip below must not keep a muted post on screen.
   muteListStore.applyLocalMute({ pubkey: hex }, mute);
-  try {
-    const stored = readLocalMutes();
-    const next = mute ? [...new Set([...stored, hex])] : stored.filter((pk) => pk !== hex);
-    localStorage.setItem('mutedUsers', JSON.stringify(next));
-  } catch {
-    // Private mode or a full quota — the store overlay still hides.
-  }
+  setDeviceMute(me, hex, mute);
 
   await editMutes(me, (existing, crypto) =>
     mute ? addPubkeyMute(existing, hex, crypto) : removePubkeyMute(existing, hex, crypto)

@@ -245,4 +245,30 @@ describe('mutes', () => {
     await slow;
     expect(get(mutedPubkeys).size).toBe(0);
   });
+
+  it('made on this device stay with the account that made them', async () => {
+    const { muteListStore, mutedPubkeys } = await import('./muteListStore');
+    const { setDeviceMute } = await import('./deviceMutes');
+    h.mutes = {};
+    setDeviceMute(A, SENDER, true);
+    await muteListStore.load(true);
+    expect([...get(mutedPubkeys)]).toEqual([SENDER]);
+    h.account.set(B);
+    await muteListStore.load(true);
+    expect(get(mutedPubkeys).size).toBe(0);
+    h.account.set(A);
+    await muteListStore.load(true);
+    expect([...get(mutedPubkeys)]).toEqual([SENDER]);
+  });
+
+  it('from the list every account used to share go to the one signed in', async () => {
+    const { muteListStore, mutedPubkeys } = await import('./muteListStore');
+    h.mutes = {};
+    storage.set('mutedUsers', JSON.stringify([SENDER]));
+    await muteListStore.load(true);
+    expect([...get(mutedPubkeys)]).toEqual([SENDER]);
+    h.account.set(B);
+    await muteListStore.load(true);
+    expect(get(mutedPubkeys).size).toBe(0);
+  });
 });
