@@ -6,7 +6,7 @@
   import { ndk, userPublickey, ensureNdkConnected } from '$lib/nostr';
   import { nip19 } from 'nostr-tools';
   import { lightningService } from '$lib/lightningService';
-  import { pollForPayment, type PaymentPolling } from '$lib/paymentPolling';
+  import { askUntil, pollForPayment, type PaymentPolling } from '$lib/paymentPolling';
   import { BOOST_PRICING, BOOST_DURATION_KEYS, type BoostDurationKey } from '$lib/boostPricing';
   import BoostedRecipeCard from '../../components/BoostedRecipeCard.svelte';
 
@@ -30,6 +30,9 @@
   let boostId: string | null = null;
   let paymentHash: string | null = null;
   let polling: PaymentPolling | null = null;
+  let paymentWindow: { close(): void } | null = null;
+  let placement = 0; // goes up when the form is cleared
+  let pageLeft = false;
   let paymentConfirmed = false;
 
   // Step tracking
@@ -37,6 +40,7 @@
   $: isLoggedIn = $userPublickey && $userPublickey.length > 0;
 
   onDestroy(() => {
+    pageLeft = true;
     polling?.stop();
   });
 
@@ -131,6 +135,7 @@
     paymentConfirmed = false;
     boostId = null;
     paymentHash = null;
+    placement++;
     loading = false;
   }
 
@@ -149,6 +154,9 @@
 
     loading = true;
     error = null;
+
+    // An earlier invoice may have been paid after its window was closed.
+    const askedAgain = polling?.askBeforeNewPayment();
 
     try {
       const response = await fetch('/api/boost/create-invoice', {
@@ -176,10 +184,17 @@
       }
 
       const data = await response.json();
+      await askedAgain;
+      if (pageLeft || paymentConfirmed) return;
       boostId = data.boostId;
       paymentHash = data.paymentHash;
 
-      await openPayment(data.invoice, data.boostId, data.receiveRequestId);
+      await openPayment(
+        data.invoice,
+        data.boostId,
+        data.receiveRequestId,
+        askUntil(data.invoiceExpiresAt, response.headers.get('date'))
+      );
     } catch (err: any) {
       console.error('[Boost] Payment error:', err);
       error = err.message || 'Failed to create invoice. Please try again.';
@@ -187,12 +202,14 @@
     }
   }
 
-  async function openPayment(invoice: string, id: string, requestId: string) {
+  async function openPayment(invoice: string, id: string, requestId: string, until: number) {
     let setPaid: ((response: { preimage: string }) => void) | null = null;
+
+    const mine = placement;
 
     // It keeps asking after the payment window or the form is closed: the invoice may have been
     // paid. Only a new payment replaces it.
-    polling?.stop();
+    polling?.replaced();
     const current = pollForPayment(
       () =>
         fetch('/api/boost/verify-payment', {
@@ -201,28 +218,35 @@
           body: JSON.stringify({ boostId: id, receiveRequestId: requestId }),
         }),
       () => {
+        if (pageLeft) return;
         setPaid?.({ preimage: 'strike-confirmed' });
-        if (boostId !== id) return; // the form was cleared meanwhile
+        if (placement !== mine) return; // the form was cleared meanwhile
         paymentConfirmed = true;
         loading = false;
         error = null;
-      }
+        // This was the earlier invoice: nobody should pay the new one too.
+        if (boostId !== id) paymentWindow?.close();
+      },
+      until
     );
     polling = current;
 
     try {
-      const paymentWindow = await lightningService.launchPayment({
+      const opened = await lightningService.launchPayment({
         invoice,
-        onPaid: () => current.askNow(),
+        onPaid: () => void current.askNow(),
         onCancelled: () => {
           setPaid = null;
           current.windowClosed();
           if (boostId !== id) return;
+          paymentWindow = null;
           loading = false;
           error = 'Payment cancelled.';
         },
       });
-      setPaid = paymentWindow.setPaid;
+      setPaid = opened.setPaid;
+      paymentWindow = opened;
+      if (pageLeft || paymentConfirmed) opened.close();
     } catch (err) {
       current.stop();
       throw err;
