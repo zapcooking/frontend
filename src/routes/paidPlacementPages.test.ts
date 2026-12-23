@@ -6,6 +6,11 @@ import type { SvelteComponent } from 'svelte';
 const m = vi.hoisted(() => ({
   launchPayment: vi.fn(),
   setPaid: vi.fn(),
+  close: vi.fn(),
+  expiresAt: undefined as unknown,
+  serverAhead: 0,
+  invoiceTakes: 0,
+  askTakes: 0,
   answers: [] as (number | 'lost')[],
   asked: [] as { at: number; body: unknown }[],
   invoices: 0
@@ -44,6 +49,7 @@ import { nip19 } from 'nostr-tools';
 import BoostPage from './boost/+page.svelte';
 import SponsorPage from './sponsors/+page.svelte';
 
+const START = 1_800_000_000_000;
 let open: SvelteComponent | null = null;
 const text = () => document.body.textContent?.replace(/\s+/g, ' ') ?? '';
 const tick = (ms = 0) => vi.advanceTimersByTimeAsync(ms);
@@ -97,25 +103,36 @@ const pages = {
 };
 
 beforeEach(() => {
-  vi.useFakeTimers({ now: 1_800_000_000_000 });
+  vi.useFakeTimers({ now: START });
   m.answers = [];
   m.asked = [];
   m.invoices = 0;
+  m.expiresAt = START / 1000 + 3600;
+  m.serverAhead = 0;
+  m.invoiceTakes = 0;
+  m.askTakes = 0;
   m.setPaid.mockReset();
-  m.launchPayment.mockReset().mockResolvedValue({ setPaid: m.setPaid });
+  m.close.mockReset();
+  m.launchPayment.mockReset().mockResolvedValue({ setPaid: m.setPaid, close: m.close });
   vi.stubGlobal('fetch', async (url: unknown, init?: RequestInit) => {
     if (String(url).endsWith('/create-invoice')) {
       const n = ++m.invoices;
-      return Response.json({
-        invoice: 'lnbc-made-up',
-        boostId: `id${n}`,
-        sponsorId: `id${n}`,
-        receiveRequestId: `rr${n}`
-      });
+      if (m.invoiceTakes) await new Promise((done) => setTimeout(done, m.invoiceTakes));
+      return Response.json(
+        {
+          invoice: 'lnbc-made-up',
+          boostId: `id${n}`,
+          sponsorId: `id${n}`,
+          receiveRequestId: `rr${n}`,
+          invoiceExpiresAt: m.expiresAt
+        },
+        { headers: { date: new Date(Date.now() + m.serverAhead).toUTCString() } }
+      );
     }
     if (String(url).endsWith('/verify-payment')) {
-      m.asked.push({ at: Date.now() - 1_800_000_000_000, body: JSON.parse(String(init!.body)) });
+      m.asked.push({ at: Date.now() - START, body: JSON.parse(String(init!.body)) });
       const status = m.answers.shift() ?? 402;
+      if (m.askTakes) await new Promise((done) => setTimeout(done, m.askTakes));
       if (status === 'lost') throw new TypeError('made-up lost connection');
       return Response.json({ success: status === 200 }, { status });
     }
@@ -187,14 +204,107 @@ for (const [name, page] of Object.entries(pages)) {
       expect(m.setPaid).not.toHaveBeenCalled();
     });
 
-    it('asks only about the newest payment', async () => {
+    it('asks once more about the first payment, then only about the newest', async () => {
       await page.pay();
       wallet().onCancelled();
       await tick();
       await press(/Pay .* sats/);
       await tick(9000);
-      expect(m.asked).toHaveLength(3);
-      expect(JSON.stringify(m.asked)).not.toContain('rr1');
+      expect(m.asked.map((a: { body: object }) => Object.values(a.body)[1])).toEqual([
+        'rr1',
+        'rr2',
+        'rr2',
+        'rr2'
+      ]);
+    });
+
+    for (const [slower, invoiceTakes, askTakes] of [
+      ['invoice', 2000, 0],
+      ['answer', 0, 2000]
+    ] as const) {
+      it(`shows success and opens no second window when the first was paid (slower ${slower})`, async () => {
+        await page.pay();
+        wallet().onCancelled();
+        await tick();
+        m.answers = [200];
+        m.invoiceTakes = invoiceTakes;
+        m.askTakes = askTakes;
+        await press(/Pay .* sats/);
+        await tick(60_000);
+        expect(m.invoices).toBe(2);
+        expect(m.launchPayment).toHaveBeenCalledOnce();
+        expect(times()).toEqual([0]);
+        expect(text()).toContain(page.done);
+      });
+    }
+
+    it('opens no window and asks nothing when the page is left while the invoice is made', async () => {
+      m.invoiceTakes = 2000;
+      await page.pay();
+      await tick(1000);
+      open!.$destroy();
+      open = null;
+      await tick(60_000);
+      expect(m.invoices).toBe(1);
+      expect(m.launchPayment).not.toHaveBeenCalled();
+      expect(m.asked).toEqual([]);
+    });
+
+    it('closes the window when the page is left while the window is opening', async () => {
+      let opened = (_: unknown) => {};
+      m.launchPayment.mockReturnValue(new Promise((done) => (opened = done)));
+      await page.pay();
+      open!.$destroy();
+      open = null;
+      opened({ setPaid: m.setPaid, close: m.close });
+      await tick(60_000);
+      expect(m.close).toHaveBeenCalledOnce();
+      expect(m.asked).toEqual([]);
+    });
+
+    it('asks a last time 10 minutes after the invoice ends, also right after an error', async () => {
+      await page.pay();
+      await tick(4_197_000);
+      m.answers = [500, 200];
+      await tick(3000);
+      expect(times().at(-1)).toBe(4200);
+      m.answers = [];
+      await tick(3_600_000);
+      expect(times().at(-1)).toBe(4200);
+      expect(times()).toHaveLength(1400);
+    });
+
+    it('still accepts a payment at the last ask', async () => {
+      await page.pay();
+      wallet().onCancelled();
+      await tick(4_199_000);
+      expect(text()).not.toContain(page.done);
+      m.answers = [200];
+      await tick(1000);
+      expect(text()).toContain(page.done);
+    });
+
+    it('goes by the server’s clock when the device’s clock is wrong', async () => {
+      m.expiresAt = START / 1000 - 7200 + 3600;
+      m.serverAhead = -7_200_000;
+      await page.pay();
+      await tick(8_000_000);
+      expect(times().at(-1)).toBe(4200);
+    });
+
+    it('stops after 24 hours when the end of the invoice is unknown', async () => {
+      for (const unknown of [undefined, null, 'soon', 0]) {
+        m.expiresAt = unknown;
+        m.asked = [];
+        const from = Date.now();
+        await page.pay();
+        wallet().onCancelled();
+        await tick(90_000_000);
+        expect(m.asked.at(-1)!.at + START - from).toBe(86_400_000);
+        open!.$destroy();
+        document.body.innerHTML = '';
+      }
+      open = null;
     });
 
     it('does not start asking when the payment window can’t open', async () => {
