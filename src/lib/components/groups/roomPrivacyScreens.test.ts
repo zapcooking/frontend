@@ -14,7 +14,8 @@ vi.mock('$lib/nostr', async () => {
 vi.mock('$lib/nip29', () => ({
   editGroupMetadata: vi.fn(),
   deleteGroup: vi.fn(),
-  uploadGroupPicture: vi.fn()
+  uploadGroupPicture: vi.fn(),
+  createInvite: vi.fn(async () => 'made-up')
 }));
 vi.mock('$lib/stores/groups', async () => {
   const { writable } = await import('svelte/store');
@@ -65,6 +66,8 @@ describe('the room list', () => {
         await settled();
         button(tap).click();
         await settled();
+        expect(button(tap), 'the menu is closed').toBeUndefined();
+        expect(button('Invite Link')).toBeUndefined();
         expect(document.body.textContent).toContain('Updating...');
         expect(mark('Private')).toBeNull();
         expect(mark('Public')).toBeNull();
@@ -80,6 +83,44 @@ describe('the room list', () => {
       });
     }
   }
+
+  for (const choice of ['Edit Name', 'Picture', 'Invite Link', 'Delete']) {
+    it(`closes the menu after ${choice}, and it opens again`, async () => {
+      rooms.set([ROOM]);
+      mounted = new GroupList({ target: document.body, props: { isLoggedIn: true } });
+      (mark('Group options') as HTMLElement).click();
+      await settled();
+      button(choice).click();
+      await settled();
+      expect(button('Make Public')).toBeUndefined();
+      (mark('Group options') as HTMLElement).click();
+      await settled();
+      expect(button('Make Public')).toBeDefined();
+    });
+  }
+
+  it('closes the menu at the first click elsewhere, and its button opens and closes it', async () => {
+    const other = { ...ROOM, id: 'other', name: 'Other room' };
+    rooms.set([ROOM, other]);
+    mounted = new GroupList({ target: document.body, props: { isLoggedIn: true } });
+    const buttons = [...document.querySelectorAll<HTMLElement>('[title="Group options"]')];
+    const menus = () =>
+      buttons.map((b) => [...b.parentElement!.querySelectorAll('button')].length > 1);
+    const click = async (at: HTMLElement) => {
+      at.click();
+      await settled();
+      return menus();
+    };
+    expect(buttons).toHaveLength(2);
+
+    expect(await click(buttons[0])).toEqual([true, false]);
+    expect(await click(document.body)).toEqual([false, false]);
+    expect(await click(buttons[0])).toEqual([true, false]);
+    expect(await click(buttons[0])).toEqual([false, false]);
+    expect(await click(buttons[0])).toEqual([true, false]);
+    expect(await click(buttons[1])).toEqual([false, true]);
+    expect(await click(document.body)).toEqual([false, false]);
+  });
 
   it('leaves the marks of other rooms alone', async () => {
     rooms.set([

@@ -67,25 +67,20 @@
 		return truncate(messages[messages.length - 1].content, 40);
 	}
 
-	let skipNextOutsideClose = false;
-
 	function toggleMenu(e: MouseEvent, groupId: string) {
 		e.stopPropagation();
-		if (openMenuId === groupId) {
-			openMenuId = null;
-		} else {
-			// Flag so the outgoing clickOutside from the previous menu doesn't reopen
-			skipNextOutsideClose = true;
-			openMenuId = groupId;
-		}
+		openMenuId = openMenuId === groupId ? null : groupId;
 	}
 
 	function closeMenu() {
-		if (skipNextOutsideClose) {
-			skipNextOutsideClose = false;
-			return;
-		}
 		openMenuId = null;
+	}
+
+	/** A click outside the menu. On a group's menu button, toggleMenu decides. */
+	function clickedOutside(e: CustomEvent<MouseEvent>) {
+		const at = e.detail.target;
+		if (at instanceof Element && at.closest('[data-group-menu-button]')) return;
+		closeMenu();
 	}
 
 	// ── Edit ──
@@ -384,6 +379,7 @@
 							class="p-1 rounded-lg transition-colors hover:bg-accent-gray cursor-pointer"
 							style="color: var(--color-caption);"
 							title="Group options"
+							data-group-menu-button
 							on:click={(e) => toggleMenu(e, group.id)}
 						>
 							<DotsThreeIcon size={20} weight="bold" />
@@ -394,7 +390,7 @@
 								class="absolute top-full right-0 mt-1 rounded-xl shadow-lg py-1 z-50 whitespace-nowrap"
 								style="background-color: var(--color-bg-secondary); border: 1px solid var(--color-input-border);"
 								use:clickOutside
-								on:click_outside={closeMenu}
+								on:click_outside={clickedOutside}
 							>
 								<button
 									class="w-full px-4 py-2 text-left text-sm flex items-center gap-2 cursor-pointer transition-colors menu-item-hover"
