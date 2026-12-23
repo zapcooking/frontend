@@ -79,7 +79,7 @@
     <p class="mb-4" style="color: var(--color-text-secondary)">
       {view === 'membership-unknown'
         ? "We couldn't check your membership right now."
-        : "We couldn't check your store right now."}
+        : "We couldn't check whether you have a store."}
     </p>
     <button
       type="button"

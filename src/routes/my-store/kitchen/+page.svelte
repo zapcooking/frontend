@@ -3,7 +3,7 @@
 	import { ndk, userPublickey } from '$lib/nostr';
 	import { fetchKitchenByPubkey, publishKitchen } from '$lib/marketplace/kitchens';
 	import type { Kitchen, KitchenFormData } from '$lib/marketplace/types';
-	import type { OwnStore } from '$lib/marketplace/ownStore';
+	import { fetchOwnStore, type OwnStore } from '$lib/marketplace/ownStore';
 	import StoreGate from '../../../components/marketplace/StoreGate.svelte';
 	import KitchenForm from '../../../components/marketplace/KitchenForm.svelte';
 	import SellerAcknowledgmentModal from '../../../components/marketplace/SellerAcknowledgmentModal.svelte';
@@ -12,8 +12,8 @@
 
 	const SELLER_ACK_KEY = 'zc_seller_ack';
 
-	/** They have a store, or we couldn't tell: not finding it is a failed load, not "no store". */
-	let mayHaveStore = true;
+	/** null = we couldn't tell. Unless it's false, not finding the store is a failed load, not "no store". */
+	let hasStore: boolean | null = null;
 	let needsAcknowledgment = false;
 	let loadingKitchen = true;
 	let existingKitchen: Kitchen | null = null;
@@ -21,16 +21,22 @@
 	let error: string | null = null;
 
 	function handleOpen(e: CustomEvent<OwnStore>) {
-		mayHaveStore = e.detail.store !== false;
+		hasStore = e.detail.store;
 		// Check if seller has already acknowledged marketplace terms (only for new stores)
 		needsAcknowledgment = !localStorage.getItem(SELLER_ACK_KEY);
 		void loadExistingKitchen();
 	}
 
-	async function loadExistingKitchen() {
+	async function loadExistingKitchen(retry = false) {
 		loadingKitchen = true;
 		try {
-			existingKitchen = await fetchKitchenByPubkey($ndk, $userPublickey);
+			// Someone with only listings may have no store to load, so a retry asks that again too.
+			const [kitchen, own] = await Promise.all([
+				fetchKitchenByPubkey($ndk, $userPublickey),
+				retry && hasStore === null ? fetchOwnStore($userPublickey) : null
+			]);
+			if (own) hasStore = own.store;
+			existingKitchen = kitchen;
 		} catch (e) {
 			console.error('[Kitchen] Failed to load existing kitchen:', e);
 		} finally {
@@ -97,7 +103,7 @@
 
 	<!-- Header -->
 	<h1 class="text-2xl font-bold mb-6" style="color: var(--color-text-primary)">
-		{existingKitchen ? 'Edit Store' : mayHaveStore ? 'My Store' : 'Create Store'}
+		{existingKitchen ? 'Edit Store' : hasStore !== false ? 'My Store' : 'Create Store'}
 	</h1>
 
 	<StoreGate on:open={handleOpen}>
@@ -105,11 +111,11 @@
 		<div class="flex justify-center py-12">
 			<PanLoader size="md" />
 		</div>
-	{:else if !existingKitchen && mayHaveStore}
+	{:else if !existingKitchen && hasStore !== false}
 		<!-- An empty form here would make a second store. -->
 		<section class="rounded-xl shadow-sm p-5 md:p-6 text-center" style="border: 1px solid var(--color-input-border); background-color: var(--color-bg-secondary)">
 			<p class="mb-4" style="color: var(--color-text-secondary)">We couldn't load your store right now.</p>
-			<button type="button" on:click={loadExistingKitchen} class="px-5 py-2 rounded-lg font-medium" style="border: 1px solid var(--color-input-border); color: var(--color-text-primary)">Try again</button>
+			<button type="button" on:click={() => loadExistingKitchen(true)} class="px-5 py-2 rounded-lg font-medium" style="border: 1px solid var(--color-input-border); color: var(--color-text-primary)">Try again</button>
 		</section>
 	{:else if needsAcknowledgment && !existingKitchen}
 		<SellerAcknowledgmentModal on:accept={() => {

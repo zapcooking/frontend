@@ -5,7 +5,7 @@
 	import { fetchKitchenByPubkey } from '$lib/marketplace/kitchens';
 	import type { Product, Kitchen } from '$lib/marketplace/types';
 	import { MARKETPLACE_LISTING_MAX_AGE_DAYS } from '$lib/marketplace/types';
-	import type { OwnStore } from '$lib/marketplace/ownStore';
+	import { fetchOwnStore, type OwnStore } from '$lib/marketplace/ownStore';
 	import StoreGate from '../../components/marketplace/StoreGate.svelte';
 	import ProductCard from '../../components/marketplace/ProductCard.svelte';
 	import PanLoader from '../../components/PanLoader.svelte';
@@ -18,8 +18,8 @@
 	let products: NDKEvent[] = [];
 	let loading = true;
 	let open = false;
-	/** They have a store, or we couldn't tell: not finding it is a failed load, not "no store". */
-	let mayHaveStore = true;
+	/** null = we couldn't tell. Unless it's false, not finding the store is a failed load, not "no store". */
+	let hasStore: boolean | null = null;
 	let existingKitchen: Kitchen | null = null;
 	let loadingKitchen = true;
 
@@ -37,15 +37,21 @@
 	let relistSuccess = '';
 
 	function handleOpen(e: CustomEvent<OwnStore>) {
-		mayHaveStore = e.detail.store !== false;
+		hasStore = e.detail.store;
 		void loadProducts();
 		void loadKitchen();
 	}
 
-	async function loadKitchen() {
+	async function loadKitchen(retry = false) {
 		loadingKitchen = true;
 		try {
-			existingKitchen = await fetchKitchenByPubkey($ndk, $userPublickey);
+			// Someone with only listings may have no store to load, so a retry asks that again too.
+			const [kitchen, own] = await Promise.all([
+				fetchKitchenByPubkey($ndk, $userPublickey),
+				retry && hasStore === null ? fetchOwnStore($userPublickey) : null
+			]);
+			if (own) hasStore = own.store;
+			existingKitchen = kitchen;
 		} catch (e) {
 			console.error('[MyStore] Failed to load kitchen:', e);
 		} finally {
@@ -215,12 +221,12 @@
 						Edit
 					</a>
 				</div>
-			{:else if mayHaveStore}
+			{:else if hasStore !== false}
 				<div class="p-6 rounded-2xl text-center" style="background-color: var(--color-bg-secondary);">
 					<p class="text-sm mb-3" style="color: var(--color-text-secondary)">
 						We couldn't load your store right now.
 					</p>
-					<button type="button" on:click={loadKitchen} class="px-5 py-2 rounded-lg font-medium" style="border: 1px solid var(--color-input-border); color: var(--color-text-primary)">Try again</button>
+					<button type="button" on:click={() => loadKitchen(true)} class="px-5 py-2 rounded-lg font-medium" style="border: 1px solid var(--color-input-border); color: var(--color-text-primary)">Try again</button>
 				</div>
 			{:else}
 				<div class="p-6 rounded-2xl text-center" style="background-color: var(--color-bg-secondary);">

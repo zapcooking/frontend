@@ -117,7 +117,8 @@ for (const size of ['phone', 'computer'])
     const who = `${size}, signed ${signedIn ? 'in' : 'out'}`;
     await visit(`menu: ${who}`, { size, signedIn }, async (page) => {
       await goTo(page, `${BASE}/recipes`);
-      if (size === 'phone') await page.getByRole('button', { name: 'Open navigation menu' }).click();
+      if (size === 'phone')
+        await page.getByRole('button', { name: 'Open navigation menu' }).click();
       const community = page
         .getByRole('button', { name: /^Community/ })
         .filter({ visible: true })
@@ -170,7 +171,7 @@ await visit('a member with only an old listing', { events: [listing] }, async (p
 await visit('a failed lookup', { down: true }, async (page, world) => {
   for (const path of PAGES) {
     await goTo(page, BASE + path);
-    await says(page, "We couldn't check your store right now.");
+    await says(page, "We couldn't check whether you have a store.");
     check(`failed lookup: ${path}: not the message`, (await page.getByText(CLOSED).count()) === 0);
   }
   await shot(page, 'failed-lookup');
@@ -179,6 +180,25 @@ await visit('a failed lookup', { down: true }, async (page, world) => {
   await says(page, CLOSED);
   check('failed lookup: Try again asks again', true);
 });
+await visit(
+  'listings only, one relay down',
+  { events: [listing], down: true },
+  async (page, world) => {
+    const failed = "We couldn't load your store right now.";
+    for (const path of ['/my-store', '/my-store/kitchen']) {
+      world.down = true;
+      await goTo(page, BASE + path);
+      await says(page, failed);
+      await page.getByRole('button', { name: 'Try again' }).click();
+      await says(page, failed);
+      if (path === '/my-store') await shot(page, 'store-did-not-load');
+      world.down = false;
+      await page.getByRole('button', { name: 'Try again' }).click();
+      await says(page, 'Create Store');
+      check(`listings only: ${path}: Try again clears it`, !(await page.getByText(failed).count()));
+    }
+  }
+);
 await visit('a failed membership check', { member: null }, async (page) => {
   await goTo(page, `${BASE}/my-store`);
   await says(page, "We couldn't check your membership right now.");
