@@ -218,7 +218,7 @@ describe("the member's own relays", () => {
       relayLists({ [PURPLE]: OWN })
     );
     expect(follows()).toBe(1097);
-    expect(published[0].to).toEqual(expect.arrayContaining([...OWN, PURPLE, ...APP]));
+    expect([...published[0].to].sort()).toEqual([...OWN, PURPLE, ...APP].sort());
   });
 
   it('refuses when their relays are not known, and reads nothing', async () => {
