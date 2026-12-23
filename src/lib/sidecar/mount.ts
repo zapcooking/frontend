@@ -316,6 +316,7 @@ interface ComposerController {
   ): HTMLElement;
   showPostCountdown(o: Record<string, unknown>): { stop(): void };
   renderNotePreview(el: HTMLElement, content: string): void;
+  renderQuotedText(el: HTMLElement, text: string, cap: number, painted?: () => void): void;
   buildPollEditor(o: Record<string, unknown>): { wrap: HTMLElement; addBtn: HTMLButtonElement; paint(): void };
   buildEmojiPicker(o: Record<string, unknown>): { wrap: HTMLElement; addBtn: HTMLElement; close(): void };
   buildGifPicker(o: Record<string, unknown>): { wrap: HTMLElement; addBtn: HTMLElement };
@@ -1425,6 +1426,12 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
       color: var(--muted);
     }
     .mono-dev-reply-hint.is-err { color: var(--red, #ef4444); }
+    /* A quoted note's link: the picture beside the words, so the card stays short. */
+    .reply-target .link-card { display: flex; margin: 8px 0 0; }
+    .reply-target .link-card-img { width: 112px; flex: none; max-height: none; min-height: 72px; }
+    .reply-target .link-card-body { min-width: 0; align-self: center; }
+    .reply-target .link-card-title { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+    .reply-target-body { overflow-wrap: anywhere; }
     .mono-reply-target {
       margin: 0 0 12px;
     }
@@ -5046,6 +5053,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
           .catch(() => {});
       }
 
+      let quotedText = '';
       const body = document.createElement('div');
       body.className = 'reply-target-body';
       const titleTag = Array.isArray(target.tags)
@@ -5062,18 +5070,13 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
           body.append(p);
         }
       } else {
-        const renderNoteText = (composer as unknown as {
-          renderNoteText?: (el: HTMLElement, text: string, cap?: number) => void;
-        }).renderNoteText;
-        if (typeof renderNoteText === 'function') {
-          renderNoteText(body, target.content || '', Infinity);
-        } else {
-          body.textContent = target.content || '';
-        }
-        SidecarCore.makeMediaExpandable(card, body);
+        quotedText = target.content || '';
       }
 
       card.append(labelRow, who, body);
+      if (quotedText) {
+        composer.renderQuotedText(body, quotedText, Infinity, () => SidecarCore.makeMediaExpandable(card, body));
+      }
       replySlot.appendChild(card);
       return;
     }
@@ -5140,17 +5143,9 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
 
       const body = document.createElement('div');
       body.className = 'reply-target-body';
-      const renderNoteText = (composer as unknown as {
-        renderNoteText?: (el: HTMLElement, text: string, cap?: number) => void;
-      }).renderNoteText;
-      if (typeof renderNoteText === 'function') {
-        renderNoteText(body, target.content || '', Infinity);
-      } else {
-        body.textContent = target.content || '';
-      }
-      SidecarCore.makeMediaExpandable(card, body);
 
       card.append(labelRow, who, body);
+      composer.renderQuotedText(body, target.content || '', Infinity, () => SidecarCore.makeMediaExpandable(card, body));
       replySlot.appendChild(card);
       return;
     }

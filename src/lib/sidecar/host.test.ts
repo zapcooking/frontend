@@ -253,3 +253,23 @@ describe('dryRunRequested dev-only gate', () => {
     expect(dryRunRequested()).toBe(true);
   });
 });
+
+describe('sidecar host link cards', () => {
+  const ask = () => hostCall({ type: 'SIDECAR_FETCH_OG', url: 'https://example.com/a?b=c' } as never);
+
+  it('asks the app for the page and answers in the shape the card takes', async () => {
+    const fetchMock = vi.fn(async () =>
+      Response.json({ title: 'T', description: 'D', image: 'https://i.example/x.jpg', siteName: 'S' })
+    );
+    vi.stubGlobal('fetch', fetchMock);
+    expect(await ask()).toEqual({ title: 'T', description: 'D', image: 'https://i.example/x.jpg', site: 'S' });
+    expect(fetchMock).toHaveBeenCalledWith('/api/link-preview?url=https%3A%2F%2Fexample.com%2Fa%3Fb%3Dc');
+  });
+
+  it('has nothing for a page that could not be read', async () => {
+    vi.stubGlobal('fetch', async () => Response.json({ error: true }));
+    expect(await ask()).toBeNull();
+    vi.stubGlobal('fetch', async () => new Response('', { status: 400 }));
+    expect(await ask()).toBeNull();
+  });
+});
