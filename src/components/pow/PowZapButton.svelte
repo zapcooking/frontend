@@ -2,6 +2,7 @@
   import Modal from '../Modal.svelte';
   import { TEAM_LIGHTNING_ADDRESS } from '$lib/shipped/config';
   import { formatNumber } from '$lib/shipped/viewModel';
+  import { PENDING_MESSAGE } from '$lib/wallet/paymentOutcome';
 
   // Wallet and payment code is imported on demand: it pulls in NDK and
   // Bitcoin Connect, which this page's server render never needs.
@@ -12,7 +13,8 @@
   let open = false;
   let amount = 210;
   let comment = '';
-  let status: 'idle' | 'invoicing' | 'confirm' | 'paying' | 'paid' | 'error' = 'idle';
+  let status: 'idle' | 'invoicing' | 'confirm' | 'paying' | 'paid' | 'pending' | 'error' =
+    'idle';
   let error = '';
   let walletName = 'your wallet';
   let pending: { invoice: string; verify?: string; amountSats: number } | null = null;
@@ -81,6 +83,9 @@
       });
       if (result.success) {
         status = 'paid';
+      } else if (result.status === 'pending') {
+        // It may still go through: this sheet offers no other try.
+        status = 'pending';
       } else {
         status = 'error';
         error = "The payment didn't go through.";
@@ -102,6 +107,8 @@
 
   {#if status === 'paid'}
     <p class="done">Thank you! Every sat goes back into the kitchen.</p>
+  {:else if status === 'pending'}
+    <p class="done" role="status">{PENDING_MESSAGE}</p>
   {:else if status === 'confirm' && pending}
     <div class="stack">
       <p>

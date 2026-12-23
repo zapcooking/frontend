@@ -1,6 +1,7 @@
 import { json } from '@sveltejs/kit';
 import { env } from '$env/dynamic/private';
 import type { RequestHandler } from './$types';
+import { pantryUrl } from '$lib/pantry.server';
 
 export const GET: RequestHandler = async ({ platform }) => {
   // Membership feature flag guard - return 403 when disabled
@@ -18,7 +19,7 @@ export const GET: RequestHandler = async ({ platform }) => {
   }
 
   try {
-    const res = await fetch('https://pantry.zap.cooking/api/members', {
+    const res = await fetch(pantryUrl('/api/members'), {
       headers: {
         'Authorization': `Bearer ${API_SECRET}`
       }

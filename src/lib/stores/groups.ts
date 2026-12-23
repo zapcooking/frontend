@@ -354,6 +354,14 @@ export const VISIBILITY_PROBLEMS = {
 /** For an admin who chose "public": the relay makes every new group private. */
 export const STARTS_PRIVATE = 'This group starts out private. You can make it public from its menu.';
 
+/** One of the messages above with the group's name in it, as it can come after the menu closed. */
+export function namingGroup(message: string, name: string | undefined): string {
+	const known = [...(name ?? '').replace(/\s+/g, ' ').trim()];
+	if (!known.length) return message;
+	const shown = known.length > 40 ? `${known.slice(0, 40).join('')}…` : known.join('');
+	return message.replace(/this group/i, () => `"${shown}"`);
+}
+
 /** How long to wait before reading a record again that isn't what was asked for. */
 const READ_AGAIN_MS = 2000;
 
@@ -427,7 +435,7 @@ export async function changeGroupVisibility(
 		setGroupMetadata({ ...group, isPrivate: false, isRestricted: false, recordedAt });
 	}
 	saveShown(groupId);
-	return problem;
+	return problem && namingGroup(problem, get(groups).get(groupId)?.name);
 }
 
 /**
@@ -455,8 +463,8 @@ export async function startGroup(
 		isRestricted: record?.isRestricted ?? false,
 		recordedAt: record?.recordedAt
 	});
-	const notice = visibility === 'public' && record?.isPrivate ? STARTS_PRIVATE : null;
-	return { groupId, problem, notice };
+	const notice = visibility === 'public' && record?.isPrivate ? namingGroup(STARTS_PRIVATE, name) : null;
+	return { groupId, problem: problem && namingGroup(problem, name), notice };
 }
 
 /**

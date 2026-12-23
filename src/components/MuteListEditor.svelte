@@ -5,9 +5,9 @@
   import { ndk, userPublickey } from '$lib/nostr';
   import { muteListStore } from '$lib/muteListStore';
   import {
-    fetchMuteList,
+    fetchMuteListWithStatus,
     parseMuteListEvent,
-    publishMuteList,
+    saveMuteChanges,
     type MuteList
   } from '$lib/mutableIntegration';
   import { resolveProfileByPubkey, getDisplayName, type ProfileData } from '$lib/profileResolver';
@@ -93,8 +93,12 @@
     try {
       const ndkInstance = get(ndk);
       if (!ndkInstance) throw new Error('NDK not ready');
-      const event = await fetchMuteList(pubkey);
-      muteList = event ? await parseMuteListEvent(event) : { pubkeys: [], words: [], tags: [], threads: [] };
+      const fetched = await fetchMuteListWithStatus(pubkey);
+      // Not reached is not empty: never offer an empty list to edit.
+      if (fetched.status === 'unavailable') throw new Error('Mute list not reached');
+      muteList = fetched.status === 'found'
+        ? await parseMuteListEvent(fetched.event)
+        : { pubkeys: [], words: [], tags: [], threads: [] };
       savedSnapshot = JSON.stringify(muteList);
       await resolveVisibleProfiles();
       loadState = 'loaded';
@@ -184,12 +188,21 @@
 
   async function save() {
     const authorPubkey = get(userPublickey);
-    if (!authorPubkey) return;
+    if (!authorPubkey || authorPubkey !== pubkey) return;
     saveState = 'saving';
     saveError = '';
+    const saving = JSON.stringify(muteList);
     try {
-      await publishMuteList(muteList, authorPubkey);
-      savedSnapshot = JSON.stringify(muteList);
+      const saved = await saveMuteChanges(JSON.parse(savedSnapshot), JSON.parse(saving), authorPubkey);
+      savedSnapshot = saving;
+      // Show what other devices changed too, unless the member went on
+      // editing, or the private mutes can't be read back here.
+      const hasPrivate = (list: MuteList) => Object.values(list).flat().some((i) => i.private);
+      if (JSON.stringify(muteList) === saving && (hasPrivate(saved) || !hasPrivate(muteList))) {
+        muteList = saved;
+        savedSnapshot = JSON.stringify(muteList);
+        resolveVisibleProfiles();
+      }
       muteListStore.invalidate();
       await muteListStore.load(true);
       saveState = 'saved';
@@ -248,6 +261,7 @@
     <div class="flex items-center justify-center py-16 gap-2" style="color: var(--color-text-secondary)">
       <WarningCircleIcon size={20} />
       <span class="text-sm">Failed to load mute list.</span>
+      <button type="button" class="text-sm underline" on:click={load}>Try again</button>
     </div>
 
   {:else}

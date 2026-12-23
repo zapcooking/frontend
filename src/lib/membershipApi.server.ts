@@ -5,6 +5,8 @@
  * for O(1) lookups instead of fetching the full member list.
  */
 
+import { pantryUrl } from './pantry.server';
+
 export interface MemberRecord {
   pubkey: string;
   tier: string;
@@ -17,6 +19,8 @@ export interface MemberRecord {
   payment_method: string;
   created_at: string;
   updated_at: string;
+  /** A Founder seat: current, cancelled or none. Missing from an older Pantry. */
+  founder?: 'current' | 'cancelled' | 'none';
 }
 
 export interface MemberLookupResult {
@@ -94,7 +98,7 @@ export async function lookupMember(
 ): Promise<MemberCheckResult> {
   const pk = normalizeMemberPubkey(pubkey);
   if (!pk) throw new InvalidPubkeyError();
-  const res = await fetch(`https://pantry.zap.cooking/api/members/${encodeURIComponent(pk)}`, {
+  const res = await fetch(pantryUrl(`/api/members/${encodeURIComponent(pk)}`), {
     headers: {
       'Authorization': `Bearer ${apiSecret}`
     },
@@ -143,7 +147,8 @@ export async function lookupMember(
       payment_id: member.payment_id,
       payment_method: member.payment_method,
       created_at: member.created_at,
-      updated_at: member.updated_at
+      updated_at: member.updated_at,
+      founder: member.founder
     }
   };
 }

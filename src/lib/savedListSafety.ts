@@ -28,9 +28,10 @@
  *   version seen or published this session.
  * - **Confirmed absent** (base = null, the first save creates the list): the
  *   read was complete and none of those sources has a list.
- * - **Fresh account**: a key generated in this browser session has no list
- *   on any relay — no network read; the base is whatever this session
- *   published (signup → save stays fast).
+ * - **Fresh account**: a key generated in this browser session can save
+ *   without the quorum. Its relays are still read, because another app can
+ *   have made a list since: one that is found is the base. After an edit that
+ *   wasn't confirmed, the quorum applies again.
  *
  * `buildSavedListEdit` then makes ONE event per edit (a first save is the
  * whole list with the recipe in it — never an empty list followed by an add)

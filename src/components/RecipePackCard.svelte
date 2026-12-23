@@ -125,13 +125,13 @@
     bookmarkBusy = true;
     try {
       if (isBookmarked && !resuming) {
-        const ok = await savedPacksStore.unsave(event);
-        if (ok) showToast('info', 'Removed from saved packs.');
-        else showToast('error', 'Could not update saved packs.');
+        const result = await savedPacksStore.unsave(event);
+        if (result.ok) showToast('info', 'Removed from saved packs.');
+        else showToast('error', result.message ?? 'Could not update saved packs.');
       } else {
-        const ok = await savedPacksStore.save(event);
-        if (ok) showToast('success', 'Pack saved.');
-        else showToast('error', 'Could not save pack.');
+        const result = await savedPacksStore.save(event);
+        if (result.ok) showToast('success', 'Pack saved.');
+        else showToast('error', result.message ?? 'Could not save pack.');
       }
     } finally {
       bookmarkBusy = false;

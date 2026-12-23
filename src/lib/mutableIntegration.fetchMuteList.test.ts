@@ -28,8 +28,8 @@ vi.mock('$lib/encryptionService', () => ({
   decrypt: vi.fn(),
   detectEncryptionMethod: vi.fn()
 }));
-vi.mock('$lib/outboxPublish', () => ({ outboxRelaySet: vi.fn() }));
-import { fetchMuteList, fetchMuteListWithStatus } from './mutableIntegration';
+vi.mock('$lib/ownListEdit', () => ({ editOwnList: vi.fn() }));
+import { fetchMuteListWithStatus } from './mutableIntegration';
 import { fetchMuteListStrict } from '$lib/muteToggle';
 
 beforeEach(() => {
@@ -37,21 +37,14 @@ beforeEach(() => {
   vi.mocked(fetchMuteListStrict).mockClear();
 });
 
-describe('fetchMuteList', () => {
+describe('fetchMuteListWithStatus', () => {
   it('waits for a connected relay, then asks the pool relays explicitly', async () => {
-    const e = await fetchMuteList('a'.repeat(64));
+    const r = await fetchMuteListWithStatus('a'.repeat(64));
     expect(calls).toEqual(['connect', 'fetch']);
-    expect(e).toMatchObject({ id: 'mutes' });
+    expect(r).toMatchObject({ status: 'found', event: { id: 'mutes' } });
   });
 
-  it('absent or unavailable is null (no event), never a hang', async () => {
-    vi.mocked(fetchMuteListStrict).mockResolvedValueOnce({ status: 'absent' });
-    expect(await fetchMuteList('a'.repeat(64))).toBeNull();
-    vi.mocked(fetchMuteListStrict).mockResolvedValueOnce({ status: 'unavailable' });
-    expect(await fetchMuteList('a'.repeat(64))).toBeNull();
-  });
-
-  it('fetchMuteListWithStatus keeps absence and unavailability distinct', async () => {
+  it('keeps absence and unavailability distinct', async () => {
     const found = await fetchMuteListWithStatus('a'.repeat(64));
     expect(found.status).toBe('found');
     vi.mocked(fetchMuteListStrict).mockResolvedValueOnce({ status: 'absent' });

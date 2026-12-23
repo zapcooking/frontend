@@ -15,7 +15,6 @@
  */
 
 import { json, type RequestHandler } from '@sveltejs/kit';
-import { env } from '$env/dynamic/private';
 import { getReceiveRequestReceives } from '$lib/strikeService.server';
 import { getBoost, activateBoost } from '$lib/boostStore.server';
 
@@ -33,7 +32,7 @@ export const POST: RequestHandler = async ({ request, platform }) => {
     }
 
     const kv = platform?.env?.GATED_CONTENT ?? null;
-    if (!kv && env.NODE_ENV === 'production') {
+    if (!kv && !import.meta.env.DEV) {
       console.error('[Boost Verify] GATED_CONTENT KV binding is missing in production');
       return json({ error: 'Service unavailable' }, { status: 503 });
     }
@@ -43,14 +42,15 @@ export const POST: RequestHandler = async ({ request, platform }) => {
       return json({ error: 'Boost not found or expired. Please create a new invoice.' }, { status: 404 });
     }
 
-    // Already activated — return success (idempotent)
-    if (boost.status === 'active') {
-      return json({ success: true, expiresAt: boost.expiresAt });
-    }
-
     // Verify receiveRequestId matches
     if (boost.receiveRequestId !== receiveRequestId) {
       return json({ error: 'receiveRequestId does not match' }, { status: 403 });
+    }
+
+    // Its payment was already used: no new start. If it is still running, this makes sure it is shown.
+    if (boost.status !== 'pending') {
+      const current = await activateBoost(kv, boostId);
+      return json({ success: true, expiresAt: current?.expiresAt ?? null });
     }
 
     // Check payment status via Strike API

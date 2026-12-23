@@ -10,20 +10,25 @@
  *    the app's relays, waiting for each answer (READ_TIMEOUT_MS each);
  * 2. decides with `decideFollowEdit` (pure, tested) whether the edit is
  *    safe, refusing with a reason (nothing published) when:
+ *    - the reader's own write relays aren't known;
  *    - no relay answered, or neither purplepag.es nor all of the reader's
  *      own write relays answered (the newest list may be on one that didn't);
+ *    - fewer than half of the reader's own write relays answered, even when
+ *      purplepag.es did (its list can be an older one);
  *    - no list was found (except a brand-new account: see below);
  *    - the newest list found is older, or has fewer follows, than a list
  *      already seen this session;
  *    - the edited list would have fewer follows than the largest list seen
  *      (a follow only adds; an unfollow removes exactly the one);
- * 3. publishes to the reader's write relays and the app's relays, and
- *    remembers the result as seen.
+ * 3. publishes to exactly the relays that were read (another one could hold
+ *    a list this edit doesn't know about), and remembers the result as seen.
  *
  * Brand-new account: "no list found" is allowed only when purplepag.es and
  * every other relay asked answered with nothing, and no list was ever seen
  * this session — otherwise a first follow (onboarding) could never happen.
  */
+
+import { NON_LIST_RELAYS } from './outboxRelays';
 
 export const PURPLEPAGES = 'wss://purplepag.es';
 export const READ_TIMEOUT_MS = 5000;
@@ -83,6 +88,19 @@ export function newestList(answers: RelayAnswer[]): ContactList | null {
   return best;
 }
 
+/**
+ * Whether at least half of the reader's own write relays answered, as for the
+ * other lists (savedListSafety readQuorumMet). purplepag.es never counts as
+ * one of their own, and nostr.wine (paid accounts only) counts only when they
+ * have no other.
+ */
+function ownHalfAnswered(ownWrite: string[], answered: Set<string>): boolean {
+  const own = [...new Set(ownWrite.map(key))].filter((u) => u !== key(PURPLEPAGES));
+  const open = own.filter((u) => !NON_LIST_RELAYS.some((n) => key(n) === u));
+  const counted = open.length ? open : own;
+  return counted.filter((u) => answered.has(u)).length * 2 >= counted.length;
+}
+
 export function decideFollowEdit(o: {
   answers: RelayAnswer[];
   /** The reader's own write relays (kind 10002). */
@@ -95,7 +113,9 @@ export function decideFollowEdit(o: {
   if (answered.size === 0) return { ok: false, reason: 'no-answer' };
   const purple = answered.has(key(PURPLEPAGES));
   const allOwn = o.ownWrite.length > 0 && o.ownWrite.every((u) => answered.has(key(u)));
-  if (!purple && !allOwn) return { ok: false, reason: 'incomplete' };
+  if ((!purple && !allOwn) || !ownHalfAnswered(o.ownWrite, answered)) {
+    return { ok: false, reason: 'incomplete' };
+  }
 
   const found = newestList(o.answers);
   if (!found) {

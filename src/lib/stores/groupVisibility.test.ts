@@ -93,7 +93,7 @@ import {
   setGroupMetadata,
   sortedGroups,
   startGroup as start,
-  STARTS_PRIVATE,
+  namingGroup as named,
   VISIBILITY_PROBLEMS
 } from './groups';
 
@@ -186,11 +186,11 @@ describe('changing who can read a group', () => {
   it('says the old setting is still there only when the relay refused', async () => {
     relay.fails = () => REFUSED;
     list(false);
-    expect(await changeGroupVisibility('soup', 'private')).toBe(VISIBILITY_PROBLEMS.stillPublic);
+    expect(await changeGroupVisibility('soup', 'private')).toBe(named(VISIBILITY_PROBLEMS.stillPublic, 'Soup'));
     expect(shown()?.isPrivate).toBe(false);
     expect(relay.asked).toHaveLength(1);
     relay.records = [record(true, 150)];
-    expect(await changeGroupVisibility('soup', 'public')).toBe(VISIBILITY_PROBLEMS.stillPrivate);
+    expect(await changeGroupVisibility('soup', 'public')).toBe(named(VISIBILITY_PROBLEMS.stillPrivate, 'Soup'));
     expect(shown()?.isPrivate).toBe(true);
     expect(relay.asked).toHaveLength(2);
   });
@@ -198,8 +198,8 @@ describe('changing who can read a group', () => {
   it('leaves the lock as it was when signing is cancelled, and sends nothing', async () => {
     relay.cancels = true;
     for (const [records, says] of [
-      [[record(true)], VISIBILITY_PROBLEMS.stillPrivate],
-      [null, VISIBILITY_PROBLEMS.unknown]
+      [[record(true)], named(VISIBILITY_PROBLEMS.stillPrivate, 'Soup')],
+      [null, named(VISIBILITY_PROBLEMS.unknown, 'Soup')]
     ] as const) {
       relay.records = records && [...records];
       list(true);
@@ -211,7 +211,7 @@ describe('changing who can read a group', () => {
     clearGroups();
     list(false);
     relay.records = [record(false)];
-    expect(await changeGroupVisibility('soup', 'private')).toBe(VISIBILITY_PROBLEMS.stillPublic);
+    expect(await changeGroupVisibility('soup', 'private')).toBe(named(VISIBILITY_PROBLEMS.stillPublic, 'Soup'));
     expect(shown()?.isPrivate).toBe(false);
     expect(relay.sent).toEqual([]);
     // The next one isn't held up by it.
@@ -236,7 +236,7 @@ describe('changing who can read a group', () => {
         relay.records = [record(asked === 'public', ++time)];
         relay.asked.length = 0;
         list(asked === 'public');
-        expect(await changeGroupVisibility('soup', asked)).toBe(VISIBILITY_PROBLEMS.unknown);
+        expect(await changeGroupVisibility('soup', asked)).toBe(named(VISIBILITY_PROBLEMS.unknown, 'Soup'));
         expect(relay.asked).toHaveLength(2);
         expect(shown()?.isPrivate).toBe(false);
       }
@@ -261,14 +261,14 @@ describe('changing who can read a group', () => {
     setGroupMetadata(old);
     relay.records = [record(true)];
     relay.applies = () => {};
-    expect(await changeGroupVisibility('soup', 'public')).toBe(VISIBILITY_PROBLEMS.unknown);
+    expect(await changeGroupVisibility('soup', 'public')).toBe(named(VISIBILITY_PROBLEMS.unknown, 'Soup'));
     // The list syncs with the relay again, now and at the next visit.
     setGroupMetadata(old);
     setGroupMetadata({ ...old, recordedAt: 99 });
     expect(shown()?.isPrivate).toBe(false);
     expect(saved.at(-1)).toMatchObject({ isPrivate: false, recordedAt: 100 });
     // Nor does it count as the answer to a later "private".
-    expect(await changeGroupVisibility('soup', 'private')).toBe(VISIBILITY_PROBLEMS.unknown);
+    expect(await changeGroupVisibility('soup', 'private')).toBe(named(VISIBILITY_PROBLEMS.unknown, 'Soup'));
     expect(shown()?.isPrivate).toBe(false);
     // A newer one that says private does.
     setGroupMetadata({ ...old, recordedAt: 101 });
@@ -279,7 +279,7 @@ describe('changing who can read a group', () => {
     list(true);
     relay.records = null;
     relay.applies = () => {};
-    expect(await changeGroupVisibility('soup', 'public')).toBe(VISIBILITY_PROBLEMS.unknown);
+    expect(await changeGroupVisibility('soup', 'public')).toBe(named(VISIBILITY_PROBLEMS.unknown, 'Soup'));
     setGroupMetadata({ ...shownOf(true), recordedAt: 100 });
     expect(shown()?.isPrivate).toBe(false);
   });
@@ -317,7 +317,7 @@ describe('changing who can read a group', () => {
       relay.fails = () => answer;
       for (const asked of ['private', 'public'] as const) {
         list(asked === 'public');
-        expect(await changeGroupVisibility('soup', asked)).toBe(VISIBILITY_PROBLEMS.unknown);
+        expect(await changeGroupVisibility('soup', asked)).toBe(named(VISIBILITY_PROBLEMS.unknown, 'Soup'));
         expect(shown()?.isPrivate).toBe(false);
       }
     }
@@ -328,7 +328,7 @@ describe('changing who can read a group', () => {
     relay.applies = () => {};
     for (const records of [[], [record(true, 100, 'another')]]) {
       relay.records = records;
-      expect(await changeGroupVisibility('soup', 'private')).toBe(VISIBILITY_PROBLEMS.unknown);
+      expect(await changeGroupVisibility('soup', 'private')).toBe(named(VISIBILITY_PROBLEMS.unknown, 'Soup'));
       expect(shown()?.isPrivate).toBe(false);
     }
   });
@@ -380,7 +380,7 @@ describe('creating a group', () => {
   it('"public" sends nothing about it and shows what the relay has', async () => {
     relayMakes(true);
     const { groupId, problem, notice } = await startGroup('Bread', 'Loaves', 'public');
-    expect(notice).toBe(STARTS_PRIVATE);
+    expect(notice).toBe('"Bread" starts out private. You can make it public from its menu.');
     expect(visibilityTags()).toEqual([]);
     expect(problem).toBeNull();
     expect(shown(groupId)).toMatchObject({ name: 'Bread', about: 'Loaves', isPrivate: true });
@@ -397,20 +397,20 @@ describe('creating a group', () => {
   it('says so when a private group is not confirmed', async () => {
     relayMakes(false);
     const open = await startGroup('Bread', '', 'private');
-    expect(open.problem).toBe(VISIBILITY_PROBLEMS.unknown);
+    expect(open.problem).toBe(named(VISIBILITY_PROBLEMS.unknown, 'Bread'));
     expect(shown(open.groupId)?.isPrivate).toBe(false);
 
     relay.fails = () => (visibilityTags().length ? REFUSED : null);
     relay.sent.length = 0;
     const refused = await startGroup('Cake', '', 'private');
-    expect(refused.problem).toBe(VISIBILITY_PROBLEMS.stillPublic);
+    expect(refused.problem).toBe(named(VISIBILITY_PROBLEMS.stillPublic, 'Cake'));
     expect(shown(refused.groupId)?.isPrivate).toBe(false);
 
     relay.fails = () => null;
     relay.applies = () => {};
     relay.records = [];
     const unread = await startGroup('Rice', '', 'private');
-    expect(unread.problem).toBe(VISIBILITY_PROBLEMS.unknown);
+    expect(unread.problem).toBe(named(VISIBILITY_PROBLEMS.unknown, 'Rice'));
     expect(shown(unread.groupId)?.isPrivate).toBe(false);
   });
 
@@ -421,5 +421,25 @@ describe('creating a group', () => {
     const [created, named, hidden] = relay.sent.map((e) => e.at);
     expect(named - created).toBeGreaterThan(1000);
     expect(hidden - named).toBeGreaterThan(1000);
+  });
+});
+
+describe('the group in a message', () => {
+  it('is called by its name', () => {
+    expect(named(VISIBILITY_PROBLEMS.stillPublic, 'Soup')).toBe(
+      '"Soup" is still public. The change didn\'t go through. Please try again.'
+    );
+    expect(named(VISIBILITY_PROBLEMS.stillPrivate, 'Soup')).toMatch(/^"Soup" is still private\. /);
+    expect(named(VISIBILITY_PROBLEMS.unknown, ' $& \n soup ')).toBe(
+      'We couldn\'t confirm this change. Treat "$& soup" as public until you see the lock.'
+    );
+  });
+  it('stays "this group" without one, and a long name is cut', () => {
+    for (const none of [undefined, '', '  ']) {
+      expect(named(VISIBILITY_PROBLEMS.unknown, none)).toBe(VISIBILITY_PROBLEMS.unknown);
+    }
+    expect(named(VISIBILITY_PROBLEMS.stillPublic, '🍲'.repeat(41))).toMatch(
+      new RegExp(`^"${'🍲'.repeat(40)}…" is still public`, 'u')
+    );
   });
 });

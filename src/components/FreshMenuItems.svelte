@@ -1,5 +1,6 @@
 <script lang="ts">
   import { FollowSafetyError } from '$lib/followUpdate';
+  import { OwnListError } from '$lib/ownListEdit';
   /**
    * Fresh-only items in a post's "…" menu (PostActionsMenu's `extra` slot):
    * bookmark (notes and articles; recipes use "Save to cookbook"), follow,
@@ -56,7 +57,12 @@
       console.error(`[Fresh] ${label} failed:`, err);
       dispatch(
         'error',
-        err instanceof FollowSafetyError ? err.message : `Couldn't ${label}. Please try again.`
+        label === 'mute'
+          ? // The mute applied on this device; only the relays don't have it.
+            'Muted here — syncing to your relays failed.'
+          : err instanceof FollowSafetyError || err instanceof OwnListError
+            ? err.message
+            : `Couldn't ${label}. Please try again.`
       );
     } finally {
       busy = false;

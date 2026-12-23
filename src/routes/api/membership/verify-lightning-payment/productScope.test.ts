@@ -11,7 +11,7 @@ const PUBKEY = 'b'.repeat(64);
 
 const mocks = vi.hoisted(() => ({
   getReceiveRequestReceives: vi.fn(),
-  registerMember: vi.fn(),
+  registerCookPayment: vi.fn(),
   getInvoiceMetadata: vi.fn(),
   getInvoiceMetadataByPaymentHash: vi.fn()
 }));
@@ -19,7 +19,10 @@ const mocks = vi.hoisted(() => ({
 vi.mock('$lib/strikeService.server', () => ({
   getReceiveRequestReceives: mocks.getReceiveRequestReceives
 }));
-vi.mock('$lib/memberRegistration.server', () => ({ registerMember: mocks.registerMember }));
+vi.mock('$lib/membershipPayments.server', async (original: () => Promise<object>) => ({
+  ...(await original()),
+  registerCookPayment: mocks.registerCookPayment
+}));
 vi.mock('$lib/invoiceMetadataStore.server', () => ({
   getInvoiceMetadata: mocks.getInvoiceMetadata,
   getInvoiceMetadataByPaymentHash: mocks.getInvoiceMetadataByPaymentHash
@@ -39,11 +42,11 @@ function makeEvent(body: unknown) {
 
 beforeEach(() => {
   mocks.getReceiveRequestReceives.mockReset().mockResolvedValue([{ state: 'COMPLETED' }]);
-  mocks.registerMember.mockReset().mockResolvedValue({
+  mocks.registerCookPayment.mockReset().mockResolvedValue({
+    status: 'active',
     subscriptionEnd: '2027-01-01T00:00:00Z',
-    nip05: null,
-    nip05Username: null,
-    alreadyExists: false
+    name: null,
+    canChooseName: true
   });
   mocks.getInvoiceMetadata.mockReset();
   mocks.getInvoiceMetadataByPaymentHash.mockReset().mockResolvedValue(null);
@@ -65,7 +68,7 @@ describe('membership verify-lightning-payment product scope', () => {
     );
 
     expect(res.status).toBe(403);
-    expect(mocks.registerMember).not.toHaveBeenCalled();
+    expect(mocks.registerCookPayment).not.toHaveBeenCalled();
   });
 
   it('still verifies a legacy membership entry with no product field', async () => {
@@ -82,8 +85,8 @@ describe('membership verify-lightning-payment product scope', () => {
     );
 
     expect(res.status).toBe(200);
-    expect(mocks.registerMember).toHaveBeenCalledTimes(1);
-    expect(mocks.registerMember.mock.calls[0][0]).toMatchObject({
+    expect(mocks.registerCookPayment).toHaveBeenCalledTimes(1);
+    expect(mocks.registerCookPayment.mock.calls[0][0]).toMatchObject({
       pubkey: PUBKEY,
       tier: 'cook',
       period: 'monthly'

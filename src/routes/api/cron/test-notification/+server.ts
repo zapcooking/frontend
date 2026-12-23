@@ -2,12 +2,13 @@
  * Test endpoint for sending membership expiration notifications to a specific npub
  * 
  * Can be used for testing on both local and production environments.
- * Requires CRON_SECRET for security when deployed.
+ * Requires CRON_SECRET, on a local server too.
  * 
  * GET /api/cron/test-notification?npub=<npub>
  * 
  * Local Example:
- * curl "http://localhost:5174/api/cron/test-notification?npub=npub1..."
+ * curl -H "Authorization: Bearer your_cron_secret" \
+ *   "http://localhost:5174/api/cron/test-notification?npub=npub1..."
  * 
  * Production Example:
  * curl -H "Authorization: Bearer your_cron_secret" \
@@ -16,35 +17,14 @@
 
 import { json, type RequestHandler } from '@sveltejs/kit';
 import { env } from '$env/dynamic/private';
+import { refuseCronCall } from '$lib/cronAuth.server';
 import NDK from '@nostr-dev-kit/ndk';
 import { nip19 } from 'nostr-tools';
 import { sendMembershipExpirationDM } from '$lib/membershipNotificationService';
 
 export const GET: RequestHandler = async ({ url, request, platform }) => {
-  // Optional: Require a cron secret for security (same as main cron endpoint)
-  const CRON_SECRET = platform?.env?.CRON_SECRET || env.CRON_SECRET;
-  const authHeader = request.headers.get('authorization');
-  
-  // Only require auth if CRON_SECRET is explicitly set and non-empty
-  // Check if CRON_SECRET is defined and has a non-empty value after trimming
-  const hasCronSecret = CRON_SECRET && typeof CRON_SECRET === 'string' && CRON_SECRET.trim().length > 0;
-  
-  if (hasCronSecret) {
-    if (!authHeader) {
-      return json(
-        { error: 'Authorization required. Include: Authorization: Bearer <CRON_SECRET>' },
-        { status: 401 }
-      );
-    }
-    
-    const expectedAuth = `Bearer ${CRON_SECRET.trim()}`;
-    if (authHeader !== expectedAuth) {
-      return json(
-        { error: 'Unauthorized' },
-        { status: 401 }
-      );
-    }
-  }
+  const refusal = refuseCronCall(request, platform);
+  if (refusal) return refusal;
 
   // Get npub from query parameter
   const npub = url.searchParams.get('npub');
