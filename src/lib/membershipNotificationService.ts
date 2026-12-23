@@ -6,6 +6,7 @@
 
 import NDK, { NDKEvent, NDKPrivateKeySigner } from '@nostr-dev-kit/ndk';
 import { nip04 } from 'nostr-tools';
+import { pantryUrl } from './pantry.server';
 
 export interface ExpiringMember {
   pubkey: string;
@@ -22,7 +23,7 @@ export async function getExpiringMemberships(
   daysAhead: number = 7
 ): Promise<ExpiringMember[]> {
   try {
-    const response = await fetch('https://pantry.zap.cooking/api/members', {
+    const response = await fetch(pantryUrl('/api/members'), {
       headers: {
         'Authorization': `Bearer ${apiSecret}`
       }

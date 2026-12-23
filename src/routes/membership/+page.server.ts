@@ -1,6 +1,7 @@
 import { env } from '$env/dynamic/private';
 import type { PageServerLoad } from './$types';
 import { FIXED_FOUNDERS } from '$lib/fixedFounders.server';
+import { pantryUrl } from '$lib/pantry.server';
 
 export const load: PageServerLoad = async ({ fetch, platform, setHeaders }) => {
   // Never let CDN/browser cache an empty founders payload for SPA navigations.
@@ -15,7 +16,7 @@ export const load: PageServerLoad = async ({ fetch, platform, setHeaders }) => {
   }
 
   try {
-    const res = await fetch('https://pantry.zap.cooking/api/members', {
+    const res = await fetch(pantryUrl('/api/members'), {
       headers: {
         'Authorization': `Bearer ${API_SECRET}`
       }

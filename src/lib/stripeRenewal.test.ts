@@ -39,7 +39,7 @@ describe('planRenewalFromInvoice', () => {
   it('renews on a recurring cycle', () => {
     const decision = planRenewalFromInvoice(invoice());
 
-    expect(decision).toEqual({
+    expect(decision).toMatchObject({
       action: 'renew',
       pubkey: PUBKEY,
       subscriptionMonths: 12,
@@ -58,7 +58,7 @@ describe('planRenewalFromInvoice', () => {
     expect((decision as any).subscriptionMonths).toBe(1);
   });
 
-  it('treats the legacy 2year period as twelve months, matching registerMember', () => {
+  it('treats the legacy 2year period as twelve months', () => {
     const decision = planRenewalFromInvoice(
       invoice({ metadata: { pubkey: PUBKEY, tier: 'cook', period: '2year' } })
     );
@@ -75,7 +75,7 @@ describe('planRenewalFromInvoice', () => {
   it('does not renew on the first invoice of a subscription', () => {
     const decision = planRenewalFromInvoice(invoice({ billing_reason: 'subscription_create' }));
 
-    expect(decision).toEqual({
+    expect(decision).toMatchObject({
       action: 'skip',
       reason: 'not-a-renewal-cycle',
       value: 'subscription_create'
@@ -102,7 +102,7 @@ describe('planRenewalFromInvoice', () => {
   it('skips with no-pubkey when the subscription carries no metadata', () => {
     const decision = planRenewalFromInvoice(invoice({ metadata: null }));
 
-    expect(decision).toEqual({ action: 'skip', reason: 'no-pubkey' });
+    expect(decision).toMatchObject({ action: 'skip', reason: 'no-pubkey' });
   });
 
   // A webhook endpoint carries its own api_version, independent of the SDK, and
@@ -121,7 +121,7 @@ describe('planRenewalFromInvoice', () => {
       }
     });
 
-    expect(decision).toEqual({
+    expect(decision).toMatchObject({
       action: 'renew',
       pubkey: PUBKEY,
       subscriptionMonths: 12,
@@ -158,7 +158,7 @@ describe('planRenewalFromInvoice', () => {
       billing_reason: 'subscription_cycle'
     });
 
-    expect(decision).toEqual({ action: 'skip', reason: 'no-pubkey' });
+    expect(decision).toMatchObject({ action: 'skip', reason: 'no-pubkey' });
   });
 
   it('rejects a malformed pubkey rather than passing it to the relay', () => {
@@ -166,7 +166,7 @@ describe('planRenewalFromInvoice', () => {
       invoice({ metadata: { pubkey: 'not-a-pubkey', tier: 'cook', period: 'annual' } })
     );
 
-    expect(decision).toEqual({
+    expect(decision).toMatchObject({
       action: 'skip',
       reason: 'invalid-pubkey',
       value: 'not-a-pubkey'
@@ -180,7 +180,7 @@ describe('planRenewalFromInvoice', () => {
       invoice({ metadata: { pubkey: PUBKEY, tier: 'cook', period: 'weekly' } })
     );
 
-    expect(decision).toEqual({
+    expect(decision).toMatchObject({
       action: 'skip',
       reason: 'invalid-period',
       value: 'weekly'
@@ -225,15 +225,36 @@ describe('renewalPaymentId', () => {
   });
 
   it('is distinguishable from a first-purchase payment_id', () => {
-    // registerMember writes `${tier}_${method}_${Date.now()}`.
+    // Those were `{tier}_{method}_{time}` before payments were recorded.
     expect(renewalPaymentId('in_abc').startsWith('stripe_renewal_')).toBe(true);
   });
 });
 
+describe('what Pantry is told about a renewal', () => {
+  for (const [shape, invoice] of Object.entries({
+    current: { parent: { subscription_details: { subscription: 'sub_1', metadata: {} as object } } },
+    'pre-Basil': { subscription: 'sub_1', subscription_details: { metadata: {} as object } }
+  })) {
+    it(`names the subscription and when it was paid (${shape} invoice)`, () => {
+      const details = (invoice as any).parent?.subscription_details ?? invoice.subscription_details;
+      details.metadata = { pubkey: PUBKEY, tier: 'cook', period: 'annual' };
+      const plan = planRenewalFromInvoice({
+        id: 'in_1',
+        billing_reason: 'subscription_cycle',
+        created: 1_800_000_000,
+        status_transitions: { paid_at: 1_800_003_600 },
+        ...invoice
+      });
+      expect(plan).toMatchObject({
+        subscriptionId: 'sub_1',
+        paidAt: new Date(1_800_003_600_000)
+      });
+    });
+  }
+});
+
 describe('monthsForPeriod', () => {
-  it('agrees with registerMember on every period the checkout can write', () => {
-    // registerMember: `period === 'annual' ? 12 : 1`, after handleCheckoutCompleted
-    // normalizes '2year' to 'annual'.
+  it('knows every period the checkout can write, and the legacy 2year', () => {
     expect(monthsForPeriod('annual')).toBe(12);
     expect(monthsForPeriod('2year')).toBe(12);
     expect(monthsForPeriod('monthly')).toBe(1);

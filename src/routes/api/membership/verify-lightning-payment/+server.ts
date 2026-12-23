@@ -2,7 +2,7 @@
  * Verify Lightning Payment for Membership
  *
  * Verifies that a Lightning payment was completed via Strike API
- * and registers the member using shared idempotent logic.
+ * and registers it with Pantry, which counts it once.
  *
  * POST /api/membership/verify-lightning-payment
  *
@@ -19,7 +19,12 @@
 import { json, type RequestHandler } from '@sveltejs/kit';
 import { env } from '$env/dynamic/private';
 import { getReceiveRequestReceives } from '$lib/strikeService.server';
-import { registerMember } from '$lib/memberRegistration.server';
+import {
+  cookPaymentFromInvoice,
+  registerCookPayment,
+  type Registration
+} from '$lib/membershipPayments.server';
+import { endedAnswer, heldAnswer, registrationFailedAnswer } from '$lib/paymentAnswers.server';
 import { getInvoiceMetadata, getInvoiceMetadataByPaymentHash } from '$lib/invoiceMetadataStore.server';
 
 export const POST: RequestHandler = async ({ request, platform }) => {
@@ -93,7 +98,7 @@ export const POST: RequestHandler = async ({ request, platform }) => {
     }
 
     // Verify pubkey matches the one that created the invoice
-    if (metadata.pubkey !== pubkey) {
+    if (metadata.pubkey.toLowerCase() !== pubkey.toLowerCase()) {
       return json(
         { error: 'Pubkey does not match the invoice creator' },
         { status: 403 }
@@ -132,28 +137,29 @@ export const POST: RequestHandler = async ({ request, platform }) => {
     // Get API secret for relay API
     const API_SECRET = platform?.env?.RELAY_API_SECRET || env.RELAY_API_SECRET;
     if (!API_SECRET) {
-      return json(
-        { error: 'RELAY_API_SECRET not configured' },
-        { status: 500 }
-      );
+      return registrationFailedAnswer(new Error('RELAY_API_SECRET not configured'));
     }
 
-    // Register member using authoritative tier/period from invoice metadata
-    const result = await registerMember({
-      pubkey,
-      tier: (metadata.tier || tier) as 'cook' | 'pro',
-      period: (metadata.period || period) as 'annual' | 'monthly',
-      paymentMethod: 'lightning_strike',
-      apiSecret: API_SECRET,
-    });
+    // The invoice says what was bought, not the request.
+    const payment = cookPaymentFromInvoice(metadata);
+    let result: Registration;
+    try {
+      result = await registerCookPayment(payment, API_SECRET);
+    } catch (error) {
+      return registrationFailedAnswer(error);
+    }
+    if (result.status === 'handled') return endedAnswer();
+    // Invoices are kept for days and terms last a month or more, so one that
+    // has "ended" was cancelled by hand: a question for support as well.
+    if (result.status !== 'active') return heldAnswer();
 
     return json({
       success: true,
       subscriptionEnd: result.subscriptionEnd,
-      message: `${tier === 'cook' ? 'Cook+' : 'Pro Kitchen'} membership activated via Lightning`,
-      nip05: result.nip05,
-      nip05Username: result.nip05Username,
-      alreadyExists: result.alreadyExists,
+      message: `${payment.tier === 'cook' ? 'Cook+' : 'Pro Kitchen'} membership activated via Lightning`,
+      nip05: result.name && `${result.name}@zap.cooking`,
+      nip05Username: result.name,
+      canChooseName: result.canChooseName
     });
 
   } catch (error: any) {
