@@ -196,6 +196,7 @@ describe('the page after payment', () => {
   it("doesn't ask someone who has a name, whatever the address says", async () => {
     server.name = 'ana';
     visit('&nip05_username=someone_else&can_choose_name=true');
+    await says('Checking for your zap.cooking name…');
     await says('ana@zap.cooking');
     expect(box()).toBeNull();
     expect(app.add).not.toHaveBeenCalled(); // Not until they press it.

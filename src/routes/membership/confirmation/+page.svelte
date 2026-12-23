@@ -505,7 +505,7 @@
           Start Cooking →
         </button>
       {:else if nameStep === 'asking'}
-        <p class="claim-card claim-subtext" role="status">Loading…</p>
+        <p class="claim-card claim-subtext" role="status">Checking for your zap.cooking name…</p>
       {:else if nameStep === 'choose'}
         <div class="claim-card" class:has-username={hasCustomName}>
           <!-- Live preview pill -->
