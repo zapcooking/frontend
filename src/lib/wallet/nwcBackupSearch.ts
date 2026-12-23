@@ -96,13 +96,15 @@ function askRelay(url: string, filter: Filter): Promise<BackupEvent[] | null> {
  *
  * `complete` is false when a relay didn't answer, or the account's relay list
  * couldn't be read: finding nothing then doesn't mean there is nothing.
+ * `answered` asks less: the list was read and at least one relay answered. One dead
+ * relay in someone's list is common, and shouldn't silence a warning for good.
  * `graceMs`: once a backup is found, how long the other relays still get. By
  * default all of them are waited for, as a slow one may know it was deleted.
  */
 export async function findNwcBackups(
   pubkey: string,
   { graceMs }: { graceMs?: number } = {}
-): Promise<{ backups: NwcBackup[]; complete: boolean }> {
+): Promise<{ backups: NwcBackup[]; complete: boolean; answered: boolean }> {
   const { getCurrentRelays } = await import('$lib/nostr');
   const { discoverOwnWriteRelays } = await import('$lib/savedList');
 
@@ -114,13 +116,18 @@ export async function findNwcBackups(
   const events: BackupEvent[] = [];
   const asked = new Set<string>();
   let complete = true;
+  let listRead = false;
+  let someAnswered = false;
   let grace: ReturnType<typeof setTimeout> | undefined;
 
   await new Promise<void>((resolve, reject) => {
     const ask = async (url: string) => {
       const found = await askRelay(url, filter);
       if (!found) complete = false;
-      else events.push(...found);
+      else {
+        someAnswered = true;
+        events.push(...found);
+      }
       if (graceMs !== undefined && !grace && pickNwcBackups(events, pubkey).length > 0) {
         grace = setTimeout(resolve, graceMs);
       }
@@ -136,11 +143,12 @@ export async function findNwcBackups(
       discoverOwnWriteRelays(pubkey)
         .catch(() => ({ status: 'unknown' }) as const)
         .then((own) => {
+          listRead = own.status === 'known';
           if (own.status === 'known') return askAll(own.write, []);
           complete = false;
         })
     ]).then(() => resolve(), reject);
   });
   clearTimeout(grace);
-  return { backups: pickNwcBackups(events, pubkey), complete };
+  return { backups: pickNwcBackups(events, pubkey), complete, answered: listRead && someAnswered };
 }

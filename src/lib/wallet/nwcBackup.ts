@@ -208,6 +208,11 @@ export async function restoreNwcFromNostr(pubkey: string): Promise<string | null
   return openNwcBackup(pubkey, latestEvent, true);
 }
 
+function backupMethod(event: BackupEvent): EncryptionMethod {
+  const tagged = event.tags?.find((t: string[]) => t[0] === 'encryption')?.[1];
+  return tagged === 'nip04' || tagged === 'nip44' ? tagged : detectEncryptionMethod(event.content);
+}
+
 /** The signer didn't answer in time. */
 class DecryptTimeout extends Error {}
 
@@ -223,9 +228,7 @@ async function openNwcBackup(
   ours: boolean,
   again?: AskAgain
 ): Promise<string> {
-  const tagged = event.tags?.find((t: string[]) => t[0] === 'encryption')?.[1];
-  const method: EncryptionMethod =
-    tagged === 'nip04' || tagged === 'nip44' ? tagged : detectEncryptionMethod(event.content);
+  const method = backupMethod(event);
 
   let timer: ReturnType<typeof setTimeout> | undefined;
   const { plaintext, source } = await Promise.race([
@@ -302,17 +305,12 @@ export async function restoreNwcFromAnyApp(
 }
 
 /**
- * Check whether THIS connection string is the one held in the user's NWC
- * Nostr backup (the backup is a single replaceable event, so it can hold
- * at most one connection).
+ * Is THIS connection in one of the account's backups, whichever app saved it?
+ * Restoring reads them all, so any of them counts.
  *
- * Returns false when no backup exists (EOSE from the relays settles this
- * fast). When a backup exists, an exact comparison is only possible
- * without a signer prompt for local-key sessions (nsec / passkey vault) —
- * for NIP-07 sessions this returns null ("unknown") instead of popping
- * the extension's decrypt dialog, and callers should treat null as
- * "assume backed up" rather than nag. Unreachable relays also return
- * null, so a flaky network never produces a false "missing".
+ * Null means "can't tell", and callers shouldn't nag then: no relay answered, or
+ * there is a backup but reading it would make the signer prompt. Only sessions
+ * holding their key (nsec / passkey vault) can compare without a prompt.
  */
 export async function isNwcConnectionBackedUp(
   pubkey: string,
@@ -320,68 +318,20 @@ export async function isNwcConnectionBackedUp(
 ): Promise<boolean | null> {
   if (!browser) return null;
 
-  const { ndk, ndkReady } = await import('$lib/nostr');
-  const { get } = await import('svelte/store');
-
-  await ndkReady;
-  const ndkInstance = get(ndk);
-
-  const filter = {
-    kinds: [NWC_BACKUP_EVENT_KIND],
-    authors: [pubkey],
-    '#d': [NWC_BACKUP_D_TAG]
-  };
-
-  // Live subscription: resolve on the first matching event, on EOSE
-  // (every relay that got the REQ has answered — a fast, definite "no
-  // backup" instead of burning the deadline), or on the deadline, which
-  // means the relays were unreachable — "unknown", not "missing", so a
-  // flaky network never triggers a false callout.
-  const backupEvent = await new Promise<NDKEvent | null | 'deadline'>((resolve) => {
-    const sub = ndkInstance.subscribe(filter, { closeOnEose: false });
-    let settled = false;
-    const timer = setTimeout(() => finish('deadline'), 10000);
-    const finish = (value: NDKEvent | null | 'deadline') => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timer);
-      sub.stop();
-      resolve(value);
-    };
-
-    sub.on('event', (event: NDKEvent) => {
-      // Ignore delete markers (empty replacements published to overwrite
-      // a backup).
-      if (!event.content) return;
-      finish(event);
-    });
-
-    sub.on('eose', () => finish(null));
-  });
-
-  if (backupEvent === 'deadline') return null;
-  if (!backupEvent) return false;
-
+  const { backups, answered } = await findNwcBackups(pubkey);
+  if (backups.length === 0) return answered ? false : null;
   if (!canDecryptSilently()) return null;
 
-  try {
-    const encryptionTag = backupEvent.tags?.find((t: string[]) => t[0] === 'encryption');
-    let encryptionMethod: EncryptionMethod;
-    if (encryptionTag?.[1] === 'nip04' || encryptionTag?.[1] === 'nip44') {
-      encryptionMethod = encryptionTag[1] as EncryptionMethod;
-    } else {
-      encryptionMethod = detectEncryptionMethod(backupEvent.content);
+  let unread = false;
+  for (const { event } of backups) {
+    try {
+      const saved = await decrypt(pubkey, event.content, backupMethod(event));
+      if (saved?.trim() === connectionUrl.trim()) return true;
+    } catch {
+      unread = true;
     }
-
-    const backedUpString = await decrypt(
-      pubkey,
-      backupEvent.content as string,
-      encryptionMethod
-    );
-    return backedUpString?.trim() === connectionUrl.trim();
-  } catch {
-    return null;
   }
+  return unread ? null : false;
 }
 
 /**

@@ -33,7 +33,12 @@ vi.mock('$lib/nip46Rpc', () => ({
 }));
 
 import { clearDecryptCache } from '$lib/encryptionService';
-import { hasNwcBackupInNostr, restoreNwcFromAnyApp, restoreNwcFromNostr } from './nwcBackup';
+import {
+  hasNwcBackupInNostr,
+  isNwcConnectionBackedUp,
+  restoreNwcFromAnyApp,
+  restoreNwcFromNostr
+} from './nwcBackup';
 
 class Socket {
   static OPEN = 1;
@@ -99,6 +104,7 @@ beforeEach(() => {
   h.method = 'nip07';
   h.relays = { 'wss://app.example': [] };
   h.own = { status: 'known', write: [] };
+  h.ndk.signer = {};
   h.ndk.fetchEvents = () => Promise.reject(new Error('not through NDK'));
   vi.stubGlobal('localStorage', { getItem: () => null, setItem() {}, removeItem() {} });
   vi.stubGlobal('window', { nostr: { nip44: { encrypt: vi.fn(), decrypt: extension } } });
@@ -246,5 +252,44 @@ describe('when some relays do not answer', () => {
     h.own = { status: 'known', write: [] };
     expect(await hasNwcBackupInNostr(ME)).toBe(false);
     expect(extension).not.toHaveBeenCalled();
+  });
+});
+
+describe('the "isn\'t in your backups" warning', () => {
+  const NSEC = () => {
+    h.method = 'nsec';
+    h.ndk.signer = { privateKey: SK };
+  };
+
+  it('stays away after a restore from another app, without asking the extension', async () => {
+    h.relays['wss://app.example'] = [saved(SIDECAR, url('w'))];
+    expect(await isNwcConnectionBackedUp(ME, url('w'))).toBeNull();
+    expect(extension).not.toHaveBeenCalled();
+  });
+
+  it('with the key at hand, looks for this wallet in every backup', async () => {
+    NSEC();
+    h.relays['wss://app.example'] = [saved(OURS, url('other')), saved(SIDECAR, url('w'))];
+    expect(await isNwcConnectionBackedUp(ME, url('w'))).toBe(true);
+    expect(await isNwcConnectionBackedUp(ME, url('new'))).toBe(false);
+  });
+
+  it('a backup that cannot be read might be the one', async () => {
+    NSEC();
+    const broken = { ...saved(WISP, url('w')), content: 'garbage' };
+    const signed = finalizeEvent(broken, bytes(SK));
+    h.relays['wss://app.example'] = [signed, saved(SIDECAR, url('other'))];
+    expect(await isNwcConnectionBackedUp(ME, url('w'))).toBeNull();
+  });
+
+  it('shows with no backup, even if one relay is down, but not if none answered', async () => {
+    h.own = { status: 'known', write: ['wss://dead.example'] };
+    h.relays['wss://dead.example'] = 'refuses';
+    expect(await isNwcConnectionBackedUp(ME, url('w'))).toBe(false);
+    h.relays['wss://app.example'] = 'refuses';
+    expect(await isNwcConnectionBackedUp(ME, url('w'))).toBeNull();
+    h.relays['wss://app.example'] = [];
+    h.own = { status: 'unknown' };
+    expect(await isNwcConnectionBackedUp(ME, url('w'))).toBeNull();
   });
 });
