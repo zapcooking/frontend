@@ -8743,7 +8743,9 @@ window.SidecarCore = (function () {
       const measure = () => {
         // Measured closed: an open block scrolls at a taller height.
         block.classList.remove('is-open');
-        clipped = body.scrollHeight > body.clientHeight + 1 || full.length > QUOTE_BLOCK_CAP;
+        // Links and mentions don't count toward the cap (see renderNoteText).
+        const words = full.replace(/https?:\/\/[^\s]+|(?:nostr:)?(?:npub|nprofile|note|nevent|naddr)1[0-9a-z]{50,}/gi, '');
+        clipped = body.scrollHeight > body.clientHeight + 1 || words.length > QUOTE_BLOCK_CAP;
         block.classList.toggle('is-open', open);
         block.classList.toggle('is-clipped', !open && clipped);
         if (clipped) body.after(toggle);

@@ -123,6 +123,13 @@ describe('the link in a quoted note', () => {
     expect(block.querySelectorAll('.link-card')).toHaveLength(1);
   });
 
+  it('offers no more when only a mention makes the note long', async () => {
+    const block = quote(`For nostr:${nip19.npubEncode('cd'.repeat(32))} ${'word '.repeat(40)}${LINK}?g`);
+    await vi.waitFor(() => expect(block.querySelector('.link-card')).not.toBeNull());
+    await settle();
+    expect(block.querySelector('.show-toggle')).toBeNull();
+  });
+
   it('is a card in the Preview of the post too', async () => {
     const { composer, ref } = setup(`Look ${LINK}?f`);
     const pane = document.createElement('div');
