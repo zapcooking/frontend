@@ -9,6 +9,7 @@
 
 import { browser } from '$app/environment';
 import type { NDKEvent } from '@nostr-dev-kit/ndk';
+import { assertStillSignedInAs } from '$lib/otherTabAccount';
 import {
   hasEncryptionSupport as _hasEncryptionSupport,
   getBestEncryptionMethod,
@@ -86,12 +87,14 @@ export async function backupNwcToNostr(pubkey: string, nwcConnectionString: stri
   const ndkInstance = get(ndk);
 
   // Encrypt using the unified encryption service
+  assertStillSignedInAs(pubkey);
   console.log('[NWC Backup] Encrypting connection string...');
   const { ciphertext: encryptedContent, method: encryptionMethod } = await encrypt(
     pubkey,
     nwcConnectionString
   );
   console.log('[NWC Backup] Encrypted with', encryptionMethod);
+  assertStillSignedInAs(pubkey);
 
   // Create and sign using NDK (works with any signer type)
   const ndkEvent = new NDKEvent(ndkInstance);

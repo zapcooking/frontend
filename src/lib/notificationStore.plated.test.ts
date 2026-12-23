@@ -180,7 +180,7 @@ describe('plated notifications in the store', () => {
       createdAt: NOW - 50,
       read: true
     };
-    notifications.addBulk([cached, older]);
+    notifications.addBulk([cached, older], ME);
     expect(get(notifications)[0].plated).toBeUndefined();
 
     await start();
@@ -191,17 +191,17 @@ describe('plated notifications in the store', () => {
     expect(list[0].read).toBe(true);
     expect(list[0].createdAt).toBe(NOW - 50);
     expect(list[0].plated?.recipeAddress).toBe(ADDRESS);
-    const saved = JSON.parse(storage.get('zc_notifications_v7')!) as Notification[];
+    const saved = JSON.parse(storage.get(`zc_notifications_v8_${ME}`)!) as Notification[];
     expect(saved.find((n) => n.id === PLATE_ID)?.plated?.image).toBe(IMG);
   });
 
   it('keeps older notifications without Plated data working', () => {
     storage.set(
-      'zc_notifications_v7',
+      `zc_notifications_v8_${ME}`,
       JSON.stringify([{ id: 'x', type: 'comment', fromPubkey: COOK, createdAt: NOW, read: false }])
     );
     // A fresh read of the cache path: addBulk of the stored shape is a no-op.
-    notifications.addBulk([{ id: 'x', type: 'comment', fromPubkey: COOK, createdAt: NOW, read: false }]);
+    notifications.addBulk([{ id: 'x', type: 'comment', fromPubkey: COOK, createdAt: NOW, read: false }], ME);
     expect(get(visibleNotifications)).toHaveLength(1);
     expect(get(unreadCount)).toBe(1);
   });

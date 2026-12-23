@@ -161,6 +161,23 @@ describe('autoRestoreWalletAtLogin', () => {
     expect(mocks.connectWallet).toHaveBeenCalledWith(3, NWC_URL, 'restore');
   });
 
+  it("never connects one account's wallet after another signs in", async () => {
+    const { userPublickey } = await import('$lib/nostr');
+    const switchTo = (pubkey: string) => (userPublickey as unknown as { set(p: string): void }).set(pubkey);
+    try {
+      mod.rememberActiveWallet({ kind: 3, data: NWC_URL });
+      mocks.restoreNwcFromNostr.mockImplementation(async () => {
+        switchTo('b'.repeat(64));
+        return NWC_URL;
+      });
+      await expect(mod.autoRestoreWalletAtLogin(mocks.fakePubkey)).resolves.toBe(false);
+      expect(mocks.connectWallet).not.toHaveBeenCalled();
+    } finally {
+      mocks.restoreNwcFromNostr.mockReset();
+      switchTo(mocks.fakePubkey);
+    }
+  });
+
   it('refuses an NWC backup that is a different connection', async () => {
     mod.rememberActiveWallet({ kind: 3, data: NWC_URL });
     mocks.restoreNwcFromNostr.mockResolvedValue(

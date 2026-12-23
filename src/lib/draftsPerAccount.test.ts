@@ -27,6 +27,12 @@ interface Faked {
   connecting: boolean;
   /** No relay takes anything. */
   refusing: boolean;
+  /** The signer's answer to a request to encrypt: an error message, or '' to allow it. */
+  declining: string;
+  /** Everything the signer was asked to encrypt. */
+  asked: { to: string; text: string }[];
+  /** The relay connection isn't ready yet. */
+  starting: Promise<void>;
 }
 const h: Faked = vi.hoisted(() => ({
   account: null as never,
@@ -36,7 +42,10 @@ const h: Faked = vi.hoisted(() => ({
   signing: 0,
   locked: false,
   connecting: false,
-  refusing: false
+  refusing: false,
+  declining: '',
+  asked: [],
+  starting: Promise.resolve()
 }));
 
 vi.mock('$app/environment', () => ({ browser: true }));
@@ -70,7 +79,7 @@ vi.mock('$lib/nostr', async () => {
       return { on: (name: string, f: () => void) => (on[name] = f), stop: () => {} };
     }
   };
-  return { userPublickey: h.account, ndkReady: Promise.resolve(), getNdkInstance: () => ndk };
+  return { userPublickey: h.account, ndkReady: { then: (...then: never[]) => h.starting.then(...then) }, getNdkInstance: () => ndk };
 });
 // Also cleared when the account changes; not what these tests are about.
 vi.mock('$lib/groupCacheStorage', () => ({ groupCache: { clearAll: async () => {} } }));
@@ -79,7 +88,11 @@ vi.mock('$lib/offlineStorage', () => ({ offlineStorage: { clearAll: async () => 
 vi.mock('$lib/encryptionService', () => ({
   hasEncryptionSupport: () => !h.locked,
   detectEncryptionMethod: () => 'nip44',
-  encrypt: async (_: string, ciphertext: string) => ({ ciphertext }),
+  encrypt: async (to: string, ciphertext: string) => {
+    h.asked.push({ to, text: ciphertext });
+    if (h.declining) throw new Error(h.declining);
+    return { ciphertext };
+  },
   decryptWithSource: async (_: string, plaintext: string) => ({ plaintext, source: 'session' }),
   noteLegacyMigration: () => {}
 }));
@@ -1002,4 +1015,73 @@ it('an open editor saves for the account that wrote it', async () => {
   expect(saved(RECIPES, B) ?? '').not.toContain('Last words');
   await later();
   expect(sentAs(B)).toEqual([]);
+});
+
+describe('what the signer is asked to encrypt', () => {
+  beforeEach(() => {
+    h.declining = '';
+    h.asked = [];
+    h.starting = Promise.resolve();
+  });
+
+  for (const kind of ['recipe', 'article'] as const) {
+    it(`${kind}: nothing once its author has left`, async () => {
+      await openPage(A);
+      let start = () => {};
+      h.starting = new Promise((resolve) => (start = resolve));
+      const saving =
+        kind === 'recipe'
+          ? recipes.saveDraft(recipe('Soup'), undefined, true).syncPromise
+          : articles.saveDraft({ ...articles.createNewDraft(), title: 'Soup' }).syncPromise;
+      await change(B);
+      start();
+      await later();
+      expect(await saving).toBe(false);
+      expect(h.asked.filter((a) => a.to === A)).toEqual([]);
+    });
+  }
+
+  it('a "no" is not followed by another prompt every few minutes', async () => {
+    await openPage(A);
+    h.declining = 'You rejected this request';
+    kinds.recipe.write('Soup');
+    await later();
+    // Pages from earlier tests share the pretend account, so not always 1.
+    const asked = h.asked.length;
+    expect(asked).toBeGreaterThan(0);
+    await later();
+    await later();
+    expect(h.asked).toHaveLength(asked);
+    expect(kinds.recipe.titles()).toEqual(['Soup']); // still here
+
+    // Pressing Save or Sync asks again.
+    h.declining = '';
+    const { resumeDraftUploads } = await import('./nip37DraftService');
+    resumeDraftUploads();
+    await later();
+    expect(sentAs(A)).not.toEqual([]);
+  });
+
+  it('several drafts due at once: a "no" to the first is a "no" to them all', async () => {
+    await openPage(A);
+    h.asked = [];
+    h.declining = 'You rejected this request';
+    const { publishArticleDraft } = await import('./nip37DraftService');
+    const drafts = ['1', '2', '3'].map((id) => old(id, `Read ${id}`));
+    const sent = await Promise.all(drafts.map((d) => publishArticleDraft(d as never, A)));
+    expect(sent).toEqual([false, false, false]);
+    expect(h.asked).toHaveLength(1);
+  });
+
+  it('a "no" from one account does not stop the next', async () => {
+    await openPage(A);
+    h.declining = 'You rejected this request';
+    kinds.recipe.write('Soup');
+    await later();
+    h.declining = '';
+    await change(B);
+    kinds.recipe.write('Bread');
+    await later();
+    expect(sentAs(B)).not.toEqual([]);
+  });
 });

@@ -91,6 +91,7 @@ export async function connectWallet(
    */
   origin: 'setup' | 'restore' = 'setup'
 ): Promise<{ success: boolean; wallet?: Wallet; error?: string }> {
+  const account = get(userPublickey);
   try {
     walletLoading.set(true);
 
@@ -147,6 +148,12 @@ export async function connectWallet(
 
       default:
         throw new Error(`Unknown wallet kind: ${kind}`);
+    }
+
+    // The wallet took a while to answer, and someone else signed in meanwhile.
+    if (get(userPublickey) !== account) {
+      if (kind === 3) await disconnectNwc();
+      throw new Error('The signed-in account changed');
     }
 
     // Add to wallet store
