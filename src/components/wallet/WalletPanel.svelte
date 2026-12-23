@@ -2868,7 +2868,6 @@
         return;
       }
 
-      nwcConnectionString = restored.connection;
       const result = await connectWallet(3, restored.connection);
       if (result.success) {
         successMessage = `NWC wallet restored from your ${restored.app} backup!`;

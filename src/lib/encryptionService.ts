@@ -675,7 +675,8 @@ export async function decryptWithSource(
     const plaintext = await decryptFromSession(senderPubkey, ciphertext, method, again, alongside);
     return { plaintext, source: legacySourceByKey.get(cacheKey) ?? 'session' };
   } catch (e) {
-    if (legacy === 'off') throw e;
+    // Declined just now: that's the answer, whoever else could be asked.
+    if (legacy === 'off' || (again && isOver(again))) throw e;
     const opened = await enqueueDecrypt(() =>
       decryptViaLegacy(senderPubkey, ciphertext, method, legacy === 'prompt')
     );
@@ -737,8 +738,9 @@ async function decryptViaLegacy(
     try {
       const raw = await ext.decrypt(senderPubkey, ciphertext);
       return { plaintext: coerceDecryptResult(raw, method), source: 'legacy-extension' };
-    } catch {
+    } catch (e) {
       /* not encrypted under the extension's key, or denied */
+      if (isUserDenial(e)) noteDecline();
     }
   }
 
