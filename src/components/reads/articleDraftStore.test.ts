@@ -30,6 +30,7 @@ const nip37 = vi.hoisted(() => ({
   deleteDraftRemote: vi.fn(async (): Promise<number | false> => Date.now()),
   cancelPendingPublish: vi.fn(),
   findRemoteDrafts: vi.fn(async () => []),
+  resumeDraftUploads: () => {},
   isDraftSyncAvailable: vi.fn(() => true)
 }));
 vi.mock('$lib/nip37DraftService', () => nip37);
