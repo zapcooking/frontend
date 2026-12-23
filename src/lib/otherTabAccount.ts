@@ -44,6 +44,15 @@ export function watchOtherTabs(target: Pick<Window, 'addEventListener'>): void {
   });
 }
 
+/**
+ * After a slow restore: `storage` events are ignored until this tab has an account,
+ * so one that came meanwhile was missed. Not for a sign-in, which stores it last.
+ */
+export function checkStoredAccount(): void {
+  const stored = localStorage.getItem(SIGNED_IN_KEY);
+  if (mine && stored && stored !== mine) set(stored);
+}
+
 type Signs = { sign?: (event: never) => Promise<string> };
 const guarded = new WeakSet<object>();
 

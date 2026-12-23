@@ -932,8 +932,8 @@
         <InboxNotice />
       {/if}
       <SignOutWarning />
-      <ToastContainer />
       <OtherTabAccountNotice />
+      <ToastContainer />
       <PendingIndicator />
       <MiningIndicator />
       {#if $streamDockLoader.component}

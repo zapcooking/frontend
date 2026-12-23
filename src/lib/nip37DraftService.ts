@@ -119,13 +119,29 @@ let cachedPrivateRelays: PrivateRelayList | null = null;
 // asks: drafts sync every few minutes, and each try would be another prompt.
 let uploadsDeclinedBy = '';
 
+// One question at a time: several drafts can be due at once, and a "no" to the first
+// has to reach the rest. A signer that never answers holds them up only so long.
+let lastAnswer: Promise<unknown> = Promise.resolve();
+const ANSWER_MS = 60_000;
+
 /** The cook asked to save or sync, so the signer can be asked again. */
 export function resumeDraftUploads(): void {
   uploadsDeclinedBy = '';
+  lastAnswer = Promise.resolve();
 }
 
 /** Something the signer has to approve for an upload. A "no" stops the next ones. */
 async function askToUpload<T>(pubkey: string, ask: () => Promise<T>): Promise<T> {
+  const turn = lastAnswer.then(() => askNow(pubkey, ask));
+  let timer: ReturnType<typeof setTimeout>;
+  lastAnswer = Promise.race([
+    turn.catch(() => {}),
+    new Promise((resolve) => (timer = setTimeout(resolve, ANSWER_MS)))
+  ]).finally(() => clearTimeout(timer));
+  return turn;
+}
+
+async function askNow<T>(pubkey: string, ask: () => Promise<T>): Promise<T> {
   // Getting here takes a while: the account may have changed.
   if (get(userPublickey) !== pubkey) throw new Error('Account changed');
   if (uploadsDeclinedBy === pubkey) throw new Error('Uploads were declined');
@@ -312,6 +328,8 @@ export async function setPrivateRelays(relays: string[]): Promise<boolean> {
   try {
     await ndkReady;
     const ndkInstance = getNdkInstance();
+
+    if (get(userPublickey) !== pubkey) throw new Error('Account changed');
 
     // Encrypt relay list to self
     const content = JSON.stringify({ relays });
@@ -1034,13 +1052,13 @@ async function migrateLegacyDraftWraps(
         publishDebounceTimers.has(dTag) || (lastDraftWriteAt.get(dTag) ?? 0) >= fetchedAt;
       if (superseded()) continue;
 
-      const { ciphertext } = await encrypt(pubkey, plaintext);
+      const { ciphertext } = await askToUpload(pubkey, () => encrypt(pubkey, plaintext));
       const wrap = new NDKEvent(ndkInstance);
       wrap.kind = KIND_DRAFT_WRAP;
       wrap.content = ciphertext;
       wrap.tags = event.tags.map((t) => [...t]);
       wrap.created_at = (event.created_at ?? 0) + 1;
-      await signAs(wrap, pubkey);
+      await askToUpload(pubkey, () => signAs(wrap, pubkey));
       if (superseded()) continue;
       await wrap.publish(NDKRelaySet.fromRelayUrls(relays, ndkInstance));
       noteLegacyMigration('draft', source);
