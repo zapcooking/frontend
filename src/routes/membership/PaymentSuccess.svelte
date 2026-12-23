@@ -156,7 +156,7 @@
       {/if}
       <li class="flex items-start gap-3">
         <span class="text-[var(--color-success)] mt-1">✓</span>
-        <span>Access all premium features and early releases</span>
+        <span>Access all premium features</span>
       </li>
       <li class="flex items-start gap-3">
         <span class="text-[var(--color-success)] mt-1">✓</span>
