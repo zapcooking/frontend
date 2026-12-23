@@ -413,6 +413,8 @@ async function fetchHistoricalNip04Messages(
 	// Decrypt sequentially — browser signers can only handle one request at a time.
 	// The decrypt queue in encryptionService serializes signer calls.
 	for (const event of eventArray) {
+		// The next account's signer can't open these, and may ask about each.
+		if (account !== userPubkey) break;
 		try {
 			const message = await decryptNip04Event(event, userPubkey);
 			if (message) {

@@ -45,15 +45,12 @@
 
   onMount(loadMessages);
 
-  // Another account signed in while this page was open: its own messages.
+  // Someone signed in while this page was open: their own messages.
   let shownFor = $userPublickey;
   $: if ($userPublickey !== shownFor) {
-    const from = shownFor;
+    if (shownFor) selectedPubkey = null;
     shownFor = $userPublickey;
-    if (from) {
-      selectedPubkey = null;
-      loadMessages();
-    }
+    loadMessages();
   }
 
   onDestroy(() => {
