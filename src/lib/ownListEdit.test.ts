@@ -29,7 +29,8 @@ import {
   ownListTests,
   resetNet,
   settle,
-  signedList
+  signedList,
+  type Member
 } from './ownListEdit.testkit';
 
 const account = userPublickey as Writable<string>;
@@ -282,5 +283,56 @@ describe('editOwnList', () => {
       ['e', 'real'],
       ['e', 'a']
     ]);
+  });
+});
+
+describe('an empty relay list in the cache', () => {
+  const both = async (me: Member) => {
+    account.set(me.pubkey);
+    const own = signedList(me, 10003, [['e', 'on-own-relay']], { created_at: 2000 });
+    const old = signedList(me, 10003, [['e', 'old']], { created_at: 1000 });
+    net.ownWrite = [];
+    net.relays[OWN].events = [own];
+    for (const url of APP) net.relays[url].events = [old];
+    return editOwnList(ndkFor(me), me.pubkey, BOOKMARKS, add('new'));
+  };
+
+  it("is checked with the relays: the member's own relay is read and written", async () => {
+    const me = newMember();
+    net.relays['wss://purplepag.es'] = {
+      events: [signedList(me, 10002, [['r', OWN]])]
+    };
+    const { list } = await settle(both(me));
+    expect(list!.tags).toEqual([
+      ['e', 'on-own-relay'],
+      ['e', 'new']
+    ]);
+    expect(net.published).toHaveLength(1);
+    expect(net.published[0].relays).toContain(OWN);
+
+    // Known from now on: the next edit doesn't ask for it again.
+    net.asked = [];
+    await settle(editOwnList(ndkFor(me), me.pubkey, BOOKMARKS, add('newer')));
+    expect(net.published[1].relays).toContain(OWN);
+    expect(net.asked.filter((a) => a.filter.kinds?.includes(10002))).toHaveLength(0);
+  });
+
+  it('counts as none once two relays answer that there is none', async () => {
+    const me = newMember();
+    net.relays['wss://purplepag.es'] = { silent: true };
+    const { list } = await settle(both(me));
+    expect(list!.tags).toEqual([
+      ['e', 'old'],
+      ['e', 'new']
+    ]);
+    expect(net.published[0].relays).not.toContain(OWN);
+  });
+
+  it('publishes nothing when too few relays answer', async () => {
+    const me = newMember();
+    const edit = both(me);
+    net.relays[APP[0]] = { silent: true };
+    await expect(settle(edit)).rejects.toThrow('nothing was changed');
+    expect(net.published).toHaveLength(0);
   });
 });

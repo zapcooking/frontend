@@ -101,7 +101,7 @@ vi.mock('$lib/nip65Routing', () => ({
 vi.mock('$lib/relayListCache', () => ({
   relayListCache: {
     get: vi.fn(() =>
-      net.cache === 'held' ? new Promise(() => {}) : Promise.resolve({ read: [], write: [] })
+      net.cache === 'held' ? new Promise(() => {}) : Promise.resolve({ read: ['wss://read-only.example'], write: [] })
     )
   }
 }));
