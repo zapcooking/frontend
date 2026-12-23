@@ -3,6 +3,8 @@
 export const ASK_EVERY_MS = 3000;
 /** The wait after a server error, and once the payment window is closed. */
 export const ASK_SLOWLY_MS = 15000;
+/** The longest a new payment waits for the answer about the one before it. */
+export const WAIT_FOR_EARLIER_MS = 10000;
 const MINUTE_MS = 60 * 1000;
 
 /**
@@ -21,6 +23,10 @@ export function askUntil(invoiceExpiresAt: unknown, answeredAt: string | null): 
 export interface PaymentPolling {
   /** Ask right away, for example when the wallet says it has paid. Never rejects. */
   askNow(): Promise<void>;
+  /** Ask right away and wait for the answer, but not too long. A later answer still counts. */
+  askBeforeNewPayment(): Promise<void>;
+  /** A new payment takes over: ask no more, but an answer still on its way counts. */
+  replaced(): void;
   /** The payment window is closed. The invoice may still have been paid, so keep asking, slowly. */
   windowClosed(): void;
   stop(): void;
@@ -73,6 +79,9 @@ export function pollForPayment(
 
   return {
     askNow: check,
+    askBeforeNewPayment: () =>
+      Promise.race([check(), new Promise<void>((done) => setTimeout(done, WAIT_FOR_EARLIER_MS))]),
+    replaced: () => clearInterval(timer),
     windowClosed: () => {
       closed = true;
     },

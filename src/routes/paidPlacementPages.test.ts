@@ -74,13 +74,17 @@ const pages = {
     async pay() {
       open = new BoostPage({ target: document.body });
       await tick();
+      await this.fill();
+      await press(/Pay .* sats/);
+    },
+    clear: () => press(/^Change/),
+    async fill() {
       type(
         0,
         nip19.naddrEncode({ kind: 30023, pubkey: 'c'.repeat(64), identifier: 'soup', relays: [] })
       );
       await tick();
       await press(/^(Fetch|Load|Find|Go)/);
-      await press(/Pay .* sats/);
     },
     done: "You're boosted!",
     body: { boostId: 'id1', receiveRequestId: 'rr1' }
@@ -89,13 +93,17 @@ const pages = {
     async pay() {
       open = new SponsorPage({ target: document.body });
       await tick();
+      await this.fill();
+      await press(/Pay .* sats/);
+    },
+    clear: () => press(/^Close$/),
+    async fill() {
       await press(/Sponsor Zap.Cooking/);
       await press(/^Kitchen Card/);
       type(0, 'Jam');
       type(1, 'Good jam');
       type(2, 'https://shop.example');
       await tick();
-      await press(/Pay .* sats/);
     },
     done: "You're live!",
     body: { sponsorId: 'id1', receiveRequestId: 'rr1' }
@@ -237,6 +245,120 @@ for (const [name, page] of Object.entries(pages)) {
         expect(text()).toContain(page.done);
       });
     }
+
+    /** The first payment window is closed, then Pay is pressed again while that check hangs. */
+    async function payAgainWithSlowCheck(answer: number, takes: number) {
+      await page.pay();
+      wallet().onCancelled();
+      await tick();
+      m.answers = [answer];
+      m.askTakes = takes;
+      await press(/Pay .* sats/);
+      m.askTakes = 0;
+      m.close.mockImplementation(() => wallet().onCancelled()); // as the real window does
+    }
+
+    it('waits at most 10 seconds for the check of the first payment', async () => {
+      await payAgainWithSlowCheck(402, 3_600_000);
+      await tick(9_999);
+      expect(m.launchPayment).toHaveBeenCalledOnce();
+      await tick(1);
+      expect(m.launchPayment).toHaveBeenCalledTimes(2);
+      m.answers = [200];
+      await tick(3000);
+      expect(m.asked.at(-1)!.body).toMatchObject({ receiveRequestId: 'rr2' });
+      expect(text()).toContain(page.done);
+      expect(m.setPaid).toHaveBeenCalledOnce();
+      expect(m.close).not.toHaveBeenCalled();
+    });
+
+    it('asks no more about the first payment once the second window is open', async () => {
+      await payAgainWithSlowCheck(402, 1000);
+      await tick(120_000);
+      const about = m.asked.map((a: { body: object }) => Object.values(a.body)[1]);
+      expect(about.filter((id: unknown) => id === 'rr1')).toHaveLength(1);
+      expect(about.length).toBeGreaterThan(30);
+    });
+
+    it('shows success but closes nothing when the buyer already closed the second window', async () => {
+      await payAgainWithSlowCheck(200, 15_000);
+      await tick(12_000);
+      wallet().onCancelled();
+      await tick(3000);
+      expect(text()).toContain(page.done);
+      expect(m.close).not.toHaveBeenCalled();
+    });
+
+    it('does not wait the 10 seconds when the check answers sooner', async () => {
+      await payAgainWithSlowCheck(402, 2000);
+      await tick(2000);
+      expect(m.launchPayment).toHaveBeenCalledTimes(2);
+    });
+
+    it('shows success and closes the second window when the late check says paid', async () => {
+      await payAgainWithSlowCheck(200, 15_000);
+      await tick(14_999);
+      expect(m.launchPayment).toHaveBeenCalledTimes(2);
+      expect(text()).not.toContain(page.done);
+      await tick(1);
+      expect(text()).toContain(page.done);
+      expect(text()).not.toContain('Payment cancelled.');
+      expect(m.close).toHaveBeenCalledOnce();
+      expect(m.setPaid).not.toHaveBeenCalled();
+    });
+
+    it('closes the second window as it opens when the late check came just before', async () => {
+      await payAgainWithSlowCheck(200, 11_000);
+      let opened = (_: unknown) => {};
+      m.launchPayment.mockReturnValue(new Promise((done) => (opened = done)));
+      await tick(11_000);
+      expect(m.launchPayment).toHaveBeenCalledTimes(2);
+      expect(text()).toContain(page.done);
+      opened({ setPaid: m.setPaid, close: m.close });
+      await tick();
+      expect(m.close).toHaveBeenCalledOnce();
+      expect(text()).toContain(page.done);
+      expect(text()).not.toContain('Payment cancelled.');
+    });
+
+    it('opens no window and touches nothing when the page is left during the wait', async () => {
+      await payAgainWithSlowCheck(200, 15_000);
+      await tick(5000);
+      open!.$destroy();
+      open = null;
+      await tick(60_000);
+      expect(m.launchPayment).toHaveBeenCalledOnce();
+      expect(times()).toHaveLength(1);
+    });
+
+    it('closes no window after the page is left with a check still on its way', async () => {
+      await payAgainWithSlowCheck(200, 15_000);
+      await tick(12_000);
+      expect(m.launchPayment).toHaveBeenCalledTimes(2);
+      open!.$destroy();
+      open = null;
+      await tick(60_000);
+      expect(m.close).not.toHaveBeenCalled();
+    });
+
+    it('does not show an earlier payment as the success of a new placement', async () => {
+      await page.pay();
+      wallet().onCancelled();
+      await tick();
+      await page.clear();
+      m.answers = [200];
+      m.askTakes = 15_000;
+      await page.fill();
+      await press(/Pay .* sats/);
+      m.askTakes = 0;
+      await tick(15_000);
+      expect(m.launchPayment).toHaveBeenCalledTimes(2);
+      expect(text()).not.toContain(page.done);
+      expect(m.close).not.toHaveBeenCalled();
+      m.answers = [200];
+      await tick(3000);
+      expect(text()).toContain(page.done);
+    });
 
     it('opens no window and asks nothing when the page is left while the invoice is made', async () => {
       m.invoiceTakes = 2000;
