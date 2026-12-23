@@ -55,12 +55,13 @@
   } from '$lib/wallet/nwc';
   import {
     backupNwcToNostr,
-    restoreNwcFromNostr,
+    restoreNwcFromAnyApp,
     hasNwcBackupInNostr,
     isNwcConnectionBackedUp,
     hasEncryptionSupport as hasNwcEncryptionSupport,
     deleteBackupFromNostr as deleteNwcBackupFromNostr
   } from '$lib/wallet/nwcBackup';
+  import { askAgain } from '$lib/askAgain';
   import {
     createAndConnectWallet as createSparkWallet,
     restoreFromMnemonic,
@@ -450,12 +451,12 @@
     try {
       nwcBackupExists = await Promise.race([
         hasNwcBackupInNostr(pubkey),
-        new Promise<boolean>((_, reject) =>
+        new Promise<never>((_, reject) =>
           setTimeout(() => reject(new Error('Backup check timed out')), BACKUP_CHECK_TIMEOUT_MS)
         )
       ]);
     } catch {
-      nwcBackupExists = false;
+      nwcBackupExists = null;
     } finally {
       nwcBackupChecking = false;
       lastNwcBackupCheckPubkey = pubkey;
@@ -2856,35 +2857,26 @@
   async function handleRestoreNwcFromNostr() {
     isConnecting = true;
     errorMessage = '';
-    console.log('[Wallet Page] Starting NWC restore from Nostr...');
+    const pubkey = $userPublickey;
 
     try {
-      const connectionString = await restoreNwcFromNostr($userPublickey);
-      console.log(
-        '[Wallet Page] restoreNwcFromNostr returned:',
-        connectionString ? 'connection string (' + connectionString.length + ' chars)' : 'null'
-      );
-
-      if (connectionString) {
-        // Use the restored connection string to connect
-        nwcConnectionString = connectionString;
-        console.log('[Wallet Page] Calling connectWallet(3, connectionString)...');
-        const result = await connectWallet(3, connectionString);
-        console.log('[Wallet Page] connectWallet result:', result);
-
-        if (result.success) {
-          successMessage = 'NWC wallet restored from Nostr backup!';
-          showAddWallet = false;
-          selectedWalletType = null;
-          nwcConnectionString = '';
-          console.log('[Wallet Page] NWC restore complete, wallet connected');
-        } else {
-          errorMessage = result.error || 'Failed to connect restored NWC wallet';
-          console.error('[Wallet Page] connectWallet failed:', result.error);
-        }
-      } else {
+      const restored = await restoreNwcFromAnyApp(pubkey, askAgain());
+      // Someone else signed in meanwhile: this wallet isn't theirs.
+      if ($userPublickey !== pubkey) return;
+      if (!restored) {
         errorMessage = 'No NWC backup found on Nostr relays.';
-        console.log('[Wallet Page] No backup found');
+        return;
+      }
+
+      nwcConnectionString = restored.connection;
+      const result = await connectWallet(3, restored.connection);
+      if (result.success) {
+        successMessage = `NWC wallet restored from your ${restored.app} backup!`;
+        showAddWallet = false;
+        selectedWalletType = null;
+        nwcConnectionString = '';
+      } else {
+        errorMessage = result.error || 'Failed to connect restored NWC wallet';
       }
     } catch (e) {
       console.error('[Wallet Page] NWC restore error:', e);
