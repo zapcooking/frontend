@@ -75,13 +75,9 @@ export const POST: RequestHandler = async ({ request, platform }) => {
         durationKey: boost.durationKey,
       });
 
-      try {
-        await activateBoost(kv, boost.id);
-        console.log('[Boost Webhook] Boost activated successfully');
-      } catch (activateError: any) {
-        console.error('[Boost Webhook] Boost activation failed:', activateError.message);
-        // Don't throw — webhook should return 200 to prevent Strike retries
-      }
+      // If saving fails this throws, and the 500 below makes Strike send the message again.
+      await activateBoost(kv, boost.id);
+      console.log('[Boost Webhook] Boost activated successfully');
 
       return json({ received: true });
     }

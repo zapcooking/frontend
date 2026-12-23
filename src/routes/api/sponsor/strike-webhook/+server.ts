@@ -76,13 +76,9 @@ export const POST: RequestHandler = async ({ request, platform }) => {
         durationKey: sponsor.durationKey,
       });
 
-      try {
-        await activateSponsor(kv, sponsor.id);
-        console.log('[Sponsor Webhook] Sponsor activated successfully');
-      } catch (activateError: any) {
-        console.error('[Sponsor Webhook] Sponsor activation failed:', activateError.message);
-        // Don't throw — webhook should return 200 to prevent Strike retries
-      }
+      // If saving fails this throws, and the 500 below makes Strike send the message again.
+      await activateSponsor(kv, sponsor.id);
+      console.log('[Sponsor Webhook] Sponsor activated successfully');
 
       return json({ received: true });
     }
