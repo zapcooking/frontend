@@ -30,6 +30,8 @@
   let boostId: string | null = null;
   let paymentHash: string | null = null;
   let polling: PaymentPolling | null = null;
+  let paymentWindow: { close(): void } | null = null;
+  let placement = 0; // goes up when the form is cleared
   let pageLeft = false;
   let paymentConfirmed = false;
 
@@ -133,6 +135,7 @@
     paymentConfirmed = false;
     boostId = null;
     paymentHash = null;
+    placement++;
     loading = false;
   }
 
@@ -153,7 +156,7 @@
     error = null;
 
     // An earlier invoice may have been paid after its window was closed.
-    const askedAgain = polling?.askNow();
+    const askedAgain = polling?.askBeforeNewPayment();
 
     try {
       const response = await fetch('/api/boost/create-invoice', {
@@ -202,9 +205,11 @@
   async function openPayment(invoice: string, id: string, requestId: string, until: number) {
     let setPaid: ((response: { preimage: string }) => void) | null = null;
 
+    const mine = placement;
+
     // It keeps asking after the payment window or the form is closed: the invoice may have been
     // paid. Only a new payment replaces it.
-    polling?.stop();
+    polling?.replaced();
     const current = pollForPayment(
       () =>
         fetch('/api/boost/verify-payment', {
@@ -213,30 +218,35 @@
           body: JSON.stringify({ boostId: id, receiveRequestId: requestId }),
         }),
       () => {
+        if (pageLeft) return;
         setPaid?.({ preimage: 'strike-confirmed' });
-        if (boostId !== id) return; // the form was cleared meanwhile
+        if (placement !== mine) return; // the form was cleared meanwhile
         paymentConfirmed = true;
         loading = false;
         error = null;
+        // This was the earlier invoice: nobody should pay the new one too.
+        if (boostId !== id) paymentWindow?.close();
       },
       until
     );
     polling = current;
 
     try {
-      const paymentWindow = await lightningService.launchPayment({
+      const opened = await lightningService.launchPayment({
         invoice,
         onPaid: () => void current.askNow(),
         onCancelled: () => {
           setPaid = null;
           current.windowClosed();
           if (boostId !== id) return;
+          paymentWindow = null;
           loading = false;
           error = 'Payment cancelled.';
         },
       });
-      if (pageLeft) paymentWindow.close();
-      setPaid = paymentWindow.setPaid;
+      setPaid = opened.setPaid;
+      paymentWindow = opened;
+      if (pageLeft || paymentConfirmed) opened.close();
     } catch (err) {
       current.stop();
       throw err;
