@@ -23,9 +23,8 @@ import {
   canDecryptSilently,
   type EncryptionMethod
 } from '$lib/encryptionService';
-
-const NWC_BACKUP_EVENT_KIND = 30078;
-const NWC_BACKUP_D_TAG = 'zapcooking-nwc-backup';
+import { isOver, type AskAgain } from '$lib/askAgain';
+import { NWC_BACKUP_D_TAG, NWC_BACKUP_EVENT_KIND, findNwcBackups } from './nwcBackupSearch';
 
 // Re-export from encryption service for backwards compatibility
 export const hasEncryptionSupport = _hasEncryptionSupport;
@@ -113,7 +112,8 @@ export async function backupNwcToNostr(pubkey: string, nwcConnectionString: stri
 }
 
 /**
- * Restore NWC connection string from Nostr backup.
+ * Restore NWC connection string from this app's own Nostr backup, at sign-in.
+ * A tap on Restore uses restoreNwcFromAnyApp instead.
  * Fetches NIP-78 event and decrypts with NIP-44 or NIP-04.
  * @param pubkey The user's Nostr public key.
  * @returns The decrypted NWC connection string if found, null otherwise.
@@ -200,51 +200,49 @@ export async function restoreNwcFromNostr(pubkey: string): Promise<string | null
     return null;
   }
 
-  // Determine encryption method from event tags, or detect from ciphertext format
-  const encryptionTag = latestEvent.tags?.find((t: string[]) => t[0] === 'encryption');
-  let encryptionMethod: EncryptionMethod;
-  if (encryptionTag?.[1] === 'nip04' || encryptionTag?.[1] === 'nip44') {
-    encryptionMethod = encryptionTag[1] as EncryptionMethod;
-  } else {
-    encryptionMethod = detectEncryptionMethod(latestEvent.content);
-  }
-  console.log('[NWC Restore] Encryption method:', encryptionMethod);
+  return openNwcBackup(pubkey, latestEvent, true);
+}
 
-  // Helper to add timeout to decrypt operations
-  const withTimeout = <T>(promise: Promise<T>, ms: number, message: string): Promise<T> => {
-    return Promise.race([
-      promise,
-      new Promise<T>((_, reject) => setTimeout(() => reject(new Error(message)), ms))
-    ]);
-  };
+/** The signer didn't answer in time. */
+class DecryptTimeout extends Error {}
 
-  // Decrypt the connection string using unified encryption service
-  const DECRYPT_TIMEOUT = 15000;
+const DECRYPT_TIMEOUT = 15000;
 
-  console.log('[NWC Restore] Starting decryption with', encryptionMethod, '...');
-  const decryptStart = Date.now();
+/**
+ * Open a backup and check that it holds a wallet connection. `ours`: saved by
+ * this app, so it may be under a legacy key and is then saved again.
+ */
+async function openNwcBackup(
+  pubkey: string,
+  event: NDKEvent,
+  ours: boolean,
+  again?: AskAgain
+): Promise<string> {
+  const tagged = event.tags?.find((t: string[]) => t[0] === 'encryption')?.[1];
+  const method: EncryptionMethod =
+    tagged === 'nip04' || tagged === 'nip44' ? tagged : detectEncryptionMethod(event.content);
 
-  const { plaintext: connectionString, source } = await withTimeout(
-    decryptWithSource(pubkey, latestEvent.content, encryptionMethod, { legacy: 'prompt' }),
-    DECRYPT_TIMEOUT,
-    'Decryption timed out. Please approve the request in your signer app.'
-  );
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const { plaintext, source } = await Promise.race([
+    decryptWithSource(pubkey, event.content, method, { legacy: ours ? 'prompt' : 'off', again }),
+    new Promise<never>((_, reject) => {
+      timer = setTimeout(
+        () =>
+          reject(
+            new DecryptTimeout(
+              'Decryption timed out. Please approve the request in your signer app.'
+            )
+          ),
+        DECRYPT_TIMEOUT
+      );
+    })
+  ]).finally(() => clearTimeout(timer));
 
-  console.log('[NWC Restore] Decryption completed in', Date.now() - decryptStart, 'ms');
-  console.log('[NWC Restore] Decrypted string length:', connectionString?.length);
-
-  if (!connectionString) {
+  if (!plaintext) {
     throw new Error('Failed to decrypt backup. Make sure you are using the same Nostr key.');
   }
-
-  // Validate it looks like an NWC connection string
-  const isValidNwc =
-    connectionString.includes('nostr+walletconnect') ||
-    connectionString.includes('nostrwalletconnect');
-  console.log('[NWC Restore] Is valid NWC URL:', isValidNwc);
-
-  if (!isValidNwc) {
-    console.error('[NWC Restore] Invalid content preview:', connectionString.slice(0, 50));
+  const connectionString = plaintext.trim();
+  if (!/^(nostr\+walletconnect|nostrwalletconnect):/i.test(connectionString)) {
     throw new Error('Decrypted data does not appear to be a valid NWC connection string.');
   }
 
@@ -259,9 +257,43 @@ export async function restoreNwcFromNostr(pubkey: string): Promise<string | null
       console.warn('[NWC Restore] Legacy-encrypted backup not migrated:', (e as Error)?.message);
     }
   }
-
-  console.log('[NWC Restore] Successfully restored NWC connection from Nostr backup');
   return connectionString;
+}
+
+/**
+ * Restore a wallet connection backed up by this app, Sidecar or Wisp, for a tap
+ * on Restore. A backup that can't be read is skipped for the next one, but a
+ * decline, or no answer from the signer, ends it: nothing more is asked.
+ * @returns The connection and the app that saved it, or null if there's none.
+ * Throws if none was found and some relays couldn't be asked.
+ */
+export async function restoreNwcFromAnyApp(
+  pubkey: string,
+  again: AskAgain
+): Promise<{ connection: string; app: string } | null> {
+  if (!browser) return null;
+  if (!_hasEncryptionSupport()) {
+    throw new Error(
+      'No decryption method available. Please ensure you are logged in with a signer.'
+    );
+  }
+
+  const { backups, complete } = await findNwcBackups(pubkey);
+  let failure: unknown;
+  for (const { event, app, ours } of backups) {
+    try {
+      return { connection: await openNwcBackup(pubkey, event, ours, again), app };
+    } catch (e) {
+      if (isOver(again) || e instanceof DecryptTimeout) throw e;
+      console.warn(`[NWC Restore] Couldn't read the ${app} backup:`, (e as Error)?.message);
+      failure ??= e;
+    }
+  }
+  if (failure) throw failure;
+  if (!complete) {
+    throw new Error("No backup found yet, but some relays didn't answer. Try again in a moment.");
+  }
+  return null;
 }
 
 /**
@@ -347,42 +379,19 @@ export async function isNwcConnectionBackedUp(
   }
 }
 
-export async function hasNwcBackupInNostr(pubkey: string): Promise<boolean> {
+/**
+ * Is there a backup to restore, from any app? Null when none was found but some
+ * relays couldn't be asked. Reads only what's public, so the signer isn't asked.
+ */
+export async function hasNwcBackupInNostr(pubkey: string): Promise<boolean | null> {
   if (!browser) return false;
 
   try {
-    const { ndk, ndkReady } = await import('$lib/nostr');
-    const { get } = await import('svelte/store');
-
-    await ndkReady;
-    const ndkInstance = get(ndk);
-
-    const filter = {
-      kinds: [NWC_BACKUP_EVENT_KIND],
-      authors: [pubkey],
-      '#d': [NWC_BACKUP_D_TAG]
-    };
-
-    // Use a live subscription rather than fetchEvents so NDK automatically
-    // forwards it to relays that connect after this call. fetchEvents with
-    // closeOnEose:true only queries currently-connected relays, missing any
-    // that join late. Resolve true the moment any matching event arrives;
-    // false after 7 s if nothing shows up.
-    return await new Promise<boolean>((resolve) => {
-      const sub = ndkInstance.subscribe(filter, { closeOnEose: false });
-      const timer = setTimeout(() => { sub.stop(); resolve(false); }, 7000);
-
-      sub.on('event', (event: any) => {
-        // Ignore delete markers (empty replacements published to overwrite a backup).
-        if (!event.content) return;
-        clearTimeout(timer);
-        sub.stop();
-        resolve(true);
-      });
-    });
+    const { backups, complete } = await findNwcBackups(pubkey, { graceMs: 1000 });
+    return backups.length > 0 || (complete ? false : null);
   } catch (error) {
     console.warn('[NWC Backup] Failed to check backup status:', error);
-    return false;
+    return null;
   }
 }
 
