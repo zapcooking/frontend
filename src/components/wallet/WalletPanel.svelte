@@ -190,7 +190,7 @@
     type OfferInvoice
   } from '$lib/clink/payOffer';
   import OfferQuestion from '../clink/OfferQuestion.svelte';
-  import type { PaymentResult } from '$lib/wallet/paymentOutcome';
+  import { PENDING_MESSAGE, type PaymentResult } from '$lib/wallet/paymentOutcome';
   import { NofferError, type NofferData } from '$lib/clink/types';
   import { displayCurrency } from '$lib/currencyStore';
   import CurrencySelector from '../CurrencySelector.svelte';
@@ -735,6 +735,8 @@
   let sendError = '';
   let receiveError = '';
   let sendSuccess = '';
+  /** The payment may still go through: no other try until this screen is opened again. */
+  let sendPending = false;
 
   // On-chain Bitcoin state
   let receiveMode: 'lightning' | 'onchain' = 'lightning';
@@ -1489,6 +1491,7 @@
     sendComment = '';
     sendError = '';
     sendSuccess = '';
+    sendPending = false;
     isSending = false;
     qrScanError = '';
     stopQrCamera();
@@ -1940,6 +1943,8 @@
           showSendModal = false;
           resetSendModal();
         }, 1500);
+      } else if (result.status === 'pending') {
+        sendPending = true;
       } else {
         sendError = result.error || 'Payment failed';
       }
@@ -2007,6 +2012,8 @@
           showSendModal = false;
           resetSendModal();
         }, 1500);
+      } else if (result.status === 'pending') {
+        sendPending = true;
       } else {
         sendError = result.error || 'Payment failed';
       }
@@ -6010,6 +6017,17 @@
         </div>
       {/if}
 
+      {#if sendPending}
+        <div
+          class="mb-4 p-4 rounded-lg flex items-center gap-2"
+          style="background-color: rgba(245, 158, 11, 0.12); color: var(--color-warning);"
+          role="status"
+        >
+          <WarningIcon size={20} />
+          <span>{PENDING_MESSAGE}</span>
+        </div>
+      {/if}
+
       {#if sendError}
         <div
           class="mb-4 p-4 rounded-lg flex items-center gap-2"
@@ -6037,7 +6055,7 @@
                 : 'lnbc..., user@example.com, or noffer1...'}
               class="w-full p-3 rounded-lg bg-input border border-input text-primary-color placeholder-caption resize-none focus:outline-none focus:ring-2 focus:ring-amber-500"
               rows="3"
-              disabled={isSending || isSendingOnchain || isPreparingOnchain}
+              disabled={isSending || isSendingOnchain || isPreparingOnchain || sendPending}
               on:input={() => {
                 // Reset on-chain state when input changes
                 sendingMaxBalance = false;
@@ -6051,7 +6069,7 @@
               class="mt-2 w-full min-h-[44px] px-3 py-2 rounded-lg text-sm font-medium flex items-center justify-center gap-2 transition-colors disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
               style="background: var(--color-input-bg); color: var(--color-text-secondary); border: 1px solid var(--color-input-border);"
               on:click={startQrCamera}
-              disabled={isSending || isSendingOnchain || isPreparingOnchain || showQrCamera}
+              disabled={isSending || isSendingOnchain || isPreparingOnchain || sendPending || showQrCamera}
               title="Scan QR code"
               aria-label="Scan QR code"
             >
@@ -6127,7 +6145,7 @@
                 bind:value={sendAmountInput}
                 placeholder="Enter amount in sats"
                 class="w-full p-3 rounded-lg bg-input border border-input text-primary-color placeholder-caption focus:outline-none focus:ring-2 focus:ring-amber-500"
-                disabled={isSending || isSendingOnchain || isPreparingOnchain}
+                disabled={isSending || isSendingOnchain || isPreparingOnchain || sendPending}
                 on:input={() => {
                   // Digits only: no wheel/spinner changes, no stray zero.
                   sendAmountInput = sanitizeSatsInput(sendAmountInput);
@@ -6147,7 +6165,7 @@
                 bind:value={sendComment}
                 placeholder="Add a note to your payment"
                 class="w-full p-3 rounded-lg bg-input border border-input text-primary-color placeholder-caption focus:outline-none focus:ring-2 focus:ring-amber-500"
-                disabled={isSending}
+                disabled={isSending || sendPending}
                 maxlength="144"
               />
             </div>
@@ -6359,6 +6377,8 @@
             class="w-full py-3 px-4 rounded-xl bg-action hover:bg-action-hover disabled:opacity-50 disabled:cursor-not-allowed text-on-action font-medium transition-colors flex items-center justify-center gap-2"
             on:click={handleSend}
             disabled={isSending ||
+              sendPending ||
+              !!sendSuccess ||
               !!offerToConfirm ||
               !sendInput.trim() ||
               (isLightningAddress && sendAmount <= 0) ||

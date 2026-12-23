@@ -161,10 +161,10 @@ describe('the send window', () => {
   const locked = 'isSending || isSendingOnchain || isPreparingOnchain';
 
   it('locks everything that changes the values while a fee loads', () => {
-    expect(between('bind:value={sendInput}', '/>')).toContain(`disabled={${locked}}`);
+    expect(between('bind:value={sendInput}', '/>')).toContain(`disabled={${locked} ||`);
     expect(between('on:click={startQrCamera}', '</button>')).toContain(`disabled={${locked} ||`);
     expect(between('sendingMaxBalance = true;', '</button>')).toContain(`disabled={${locked}}`);
-    expect(between('bind:value={sendAmountInput}', '/>')).toContain(`disabled={${locked}}`);
+    expect(between('bind:value={sendAmountInput}', '/>')).toContain(`disabled={${locked} ||`);
     expect(between('function scanQrFrame()', 'HAVE_ENOUGH_DATA')).toContain(
       'if (isPreparingOnchain || isSendingOnchain) {'
     );
