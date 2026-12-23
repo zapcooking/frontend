@@ -6124,7 +6124,7 @@
                 {#if isBtcAddress && $activeWallet?.kind === 4 && $walletBalance !== null && $walletBalance > 0}
                   <button
                     type="button"
-                    class="text-xs text-primary hover:text-primary font-medium"
+                    class="text-xs text-primary hover:text-primary font-medium disabled:opacity-50"
                     on:click={() => {
                       sendAmountInput = String(Number($walletBalance));
                       sendingMaxBalance = true;
