@@ -48,7 +48,8 @@ export async function mayEditKitchenPage(env: KitchenEnv, pubkey: string): Promi
     console.warn('[kitchen page] Could not check a membership:', check.reason);
     return 'unknown';
   }
-  // A current founder with an old end date is refused here: Pantry doesn't say yet who is one.
-  // See "Before switching pages on" in docs/kitchen-page-contract.md.
+  // A founder's membership is for life, so an old end date doesn't matter. Pantry says
+  // `cancelled` for a seat that was taken back.
+  if (check.state === 'inactive' && check.found && check.member.founder === 'current') return 'yes';
   return check.state === 'active' ? 'yes' : 'no';
 }
