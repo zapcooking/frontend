@@ -298,3 +298,18 @@ describe('DMs with other people', () => {
     expect(published).toHaveLength(0);
   });
 });
+
+describe('declining the extension, asked about old data', () => {
+  it('counts as a decline', async () => {
+    const { askAgain, isOver } = await import('$lib/askAgain');
+    fakeAuth.method = 'nip46';
+    const ask = vi.fn(() => Promise.reject(new Error('You rejected this request')));
+    (globalThis as any).window = { nostr: { nip44: { decrypt: ask } } };
+    const before = askAgain();
+    await expect(decryptWithSource(USER_PK, 'ct', 'nip44', { legacy: 'prompt' })).rejects.toThrow(
+      'bad MAC'
+    );
+    expect(ask).toHaveBeenCalledTimes(1);
+    expect(isOver(before)).toBe(true);
+  });
+});
