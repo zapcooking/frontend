@@ -108,8 +108,13 @@ export async function getBoostByReceiveRequestId(
 }
 
 /**
- * Activate a boost after payment is confirmed.
- * Sets status to 'active', records timestamps, and adds to the active list.
+ * Start a boost after its payment is confirmed. Safe to call again for the same payment.
+ *
+ * One payment starts a boost once: only a pending one gets a start and an end. For one that
+ * is still running, a repeat only puts it back on the active list if it is missing there (the
+ * record and the list are two separate saves). One that has ended stays as it is.
+ *
+ * Throws when a save fails, so that the caller answers with an error and is asked again.
  */
 export async function activateBoost(
   kv: BoostKV,
@@ -117,30 +122,30 @@ export async function activateBoost(
 ): Promise<BoostRecord | null> {
   const boost = await getBoost(kv, boostId);
   if (!boost) return null;
-  if (boost.status === 'active') return boost; // idempotent
 
   const now = Date.now();
-  const duration = BOOST_PRICING[boost.durationKey].durationMs;
 
-  boost.status = 'active';
-  boost.activatedAt = now;
-  boost.expiresAt = now + duration;
+  if (boost.status === 'pending') {
+    boost.status = 'active';
+    boost.activatedAt = now;
+    boost.expiresAt = now + BOOST_PRICING[boost.durationKey].durationMs;
 
-  const opts = { expirationTtl: KV_TTL_SECONDS };
-
-  if (kv) {
-    await kv.put(boostKey(boostId), JSON.stringify(boost), opts);
-
-    // Update active list
-    const activeList = await getActiveBoostIds(kv);
-    if (!activeList.includes(boostId)) {
-      activeList.push(boostId);
-      await kv.put(ACTIVE_LIST_KEY, JSON.stringify(activeList));
+    if (kv) {
+      await kv.put(boostKey(boostId), JSON.stringify(boost), { expirationTtl: KV_TTL_SECONDS });
+    } else {
+      memBoosts.set(boostId, boost);
     }
-  } else {
-    memBoosts.set(boostId, boost);
-    if (!memActiveList.includes(boostId)) {
-      memActiveList.push(boostId);
+  } else if (boost.status !== 'active' || (boost.expiresAt ?? 0) <= now) {
+    return boost;
+  }
+
+  const activeList = await getActiveBoostIds(kv);
+  if (!activeList.includes(boostId)) {
+    activeList.push(boostId);
+    if (kv) {
+      await kv.put(ACTIVE_LIST_KEY, JSON.stringify(activeList));
+    } else {
+      memActiveList = activeList;
     }
   }
 

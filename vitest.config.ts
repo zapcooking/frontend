@@ -27,6 +27,7 @@ export default defineConfig({
 			$lib: path.resolve('./src/lib'),
 			'$app/environment': path.resolve('./src/test/appEnvironmentMock.ts'),
 			'$app/navigation': path.resolve('./src/test/appNavigationMock.ts'),
+			'$app/stores': path.resolve('./src/test/appStoresMock.ts'),
 			$app: path.resolve('./.svelte-kit/dev/runtime/app'),
 			// SvelteKit's $env virtual modules aren't provided here (no
 			// SvelteKit Vite plugin), so point server modules under test at
