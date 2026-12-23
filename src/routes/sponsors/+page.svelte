@@ -11,8 +11,6 @@
     SPONSOR_PRICING,
     SPONSOR_DURATION_KEYS,
     SPONSOR_TIERS,
-    SPONSOR_PROMO_MULTIPLIER,
-    type SponsorTier,
     type SponsorDurationKey,
   } from '$lib/sponsorPricing';
   import ImageUploader from '../../components/ImageUploader.svelte';
@@ -136,7 +134,8 @@
   // ── Submission form state ───────────────────────────────────────────
 
   // Step 1: Tier selection
-  let selectedTier: SponsorTier | null = null;
+  // The Headline Banner isn't sold online: its card opens an email instead.
+  let selectedTier: 'kitchen_card' | null = null;
 
   // Step 2: Creative
   let adTitle = '';
@@ -165,11 +164,6 @@
     isValidUrl(adLinkUrl) &&
     (adDescription.length === 0 || adDescription.length <= 200);
   $: currentPricing = selectedTier ? SPONSOR_PRICING[selectedTier] : null;
-
-  // Launch promotional pricing — 69% off
-  function promoPrice(sats: number): number {
-    return Math.floor(sats * SPONSOR_PROMO_MULTIPLIER);
-  }
 
   onDestroy(() => {
     pageLeft = true;
@@ -529,25 +523,16 @@
               <div class="text-4xl mb-3">&#9889;</div>
               <h2 class="text-xl font-bold mb-2">You're live!</h2>
               <p class="text-sm mb-4" style="color: var(--color-caption);">
-                Your <strong>{selectedTier === 'headline' ? 'Headline Banner' : 'Kitchen Card'}</strong> ad is now active
+                Your <strong>Kitchen Card</strong> ad is now active
                 for {currentPricing ? currentPricing[selectedDuration].label.toLowerCase() : selectedDuration}.
               </p>
               <div class="mb-4" style="max-width: 400px; width: 100%;">
-                {#if selectedTier === 'headline'}
-                  <SponsorBanner
-                    title={adTitle}
-                    description={adDescription}
-                    imageUrl={adImageUrl}
-                    linkUrl={adLinkUrl}
-                  />
-                {:else}
-                  <SponsorFeedCard
-                    title={adTitle}
-                    description={adDescription}
-                    imageUrl={adImageUrl}
-                    linkUrl={adLinkUrl}
-                  />
-                {/if}
+                <SponsorFeedCard
+                  title={adTitle}
+                  description={adDescription}
+                  imageUrl={adImageUrl}
+                  linkUrl={adLinkUrl}
+                />
               </div>
               <button type="button" on:click={closeForm} class="sponsor-btn">
                 Done
@@ -559,19 +544,31 @@
               <h2 class="section-label">1. Choose placement</h2>
               <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 {#each SPONSOR_TIERS as tier}
-                  {@const tierStartPrice = promoPrice(SPONSOR_PRICING[tier.key]['24h'].sats)}
-                  <button
-                    type="button"
-                    class="tier-card"
-                    class:tier-card--selected={selectedTier === tier.key}
-                    on:click={() => { selectedTier = tier.key; }}
-                  >
-                    <span class="text-sm font-bold">{tier.label}</span>
-                    <span class="text-xs" style="color: var(--color-caption);">{tier.description}</span>
-                    <span class="text-xs font-semibold mt-1" style="color: var(--color-primary);">
-                      From &#9889; {formatSats(tierStartPrice)} sats
-                    </span>
-                  </button>
+                  {#if tier.key === 'headline'}
+                    <a
+                      class="tier-card"
+                      href="mailto:support@zap.cooking?subject=Headline%20Banner%20on%20Zap%20Cooking"
+                    >
+                      <span class="text-sm font-bold">{tier.label}</span>
+                      <span class="text-xs" style="color: var(--color-caption);">{tier.description}</span>
+                      <span class="text-xs font-semibold mt-1" style="color: var(--color-primary);">
+                        Contact us
+                      </span>
+                    </a>
+                  {:else}
+                    <button
+                      type="button"
+                      class="tier-card"
+                      class:tier-card--selected={selectedTier === 'kitchen_card'}
+                      on:click={() => { selectedTier = 'kitchen_card'; }}
+                    >
+                      <span class="text-sm font-bold">{tier.label}</span>
+                      <span class="text-xs" style="color: var(--color-caption);">{tier.description}</span>
+                      <span class="text-xs font-semibold mt-1" style="color: var(--color-primary);">
+                        From &#9889; {formatSats(SPONSOR_PRICING.kitchen_card['24h'].sats)} sats
+                      </span>
+                    </button>
+                  {/if}
                 {/each}
               </div>
 
@@ -579,7 +576,7 @@
               {#if selectedTier && currentPricing}
                 <div class="pricing-table mt-4">
                   <h3 class="text-xs font-semibold uppercase mb-2" style="color: var(--color-caption); letter-spacing: 0.06em;">
-                    {selectedTier === 'headline' ? 'Headline Banner' : 'Kitchen Card'} — Pricing
+                    Kitchen Card — Pricing
                   </h3>
                   <div class="pricing-grid">
                     {#each SPONSOR_DURATION_KEYS as dKey}
@@ -588,16 +585,12 @@
                         <div class="pricing-row">
                           <span class="text-sm" style="color: var(--color-text-primary);">{pricing.label}</span>
                           <span class="pricing-price">
-                            <span class="pricing-original">{formatSats(pricing.sats)}</span>
-                            <span class="pricing-promo">&#9889; {formatSats(promoPrice(pricing.sats))} sats</span>
+                            <span class="pricing-promo">&#9889; {formatSats(pricing.sats)} sats</span>
                           </span>
                         </div>
                       {/if}
                     {/each}
                   </div>
-                  <p class="text-xs mt-2" style="color: var(--color-caption); opacity: 0.7;">
-                    Launch pricing — 69% off all placements
-                  </p>
                 </div>
               {/if}
             </section>
@@ -678,21 +671,12 @@
                       Preview
                     </h3>
                     <div class="sponsor-preview-box">
-                      {#if selectedTier === 'headline'}
-                        <SponsorBanner
-                          title={adTitle || 'Your ad headline'}
-                          description={adDescription || 'Short description of your ad'}
-                          imageUrl={adImageUrl || ''}
-                          linkUrl={adLinkUrl || '#'}
-                        />
-                      {:else}
-                        <SponsorFeedCard
-                          title={adTitle || 'Your ad headline'}
-                          description={adDescription || 'Short description of your ad'}
-                          imageUrl={adImageUrl || ''}
-                          linkUrl={adLinkUrl || '#'}
-                        />
-                      {/if}
+                      <SponsorFeedCard
+                        title={adTitle || 'Your ad headline'}
+                        description={adDescription || 'Short description of your ad'}
+                        imageUrl={adImageUrl || ''}
+                        linkUrl={adLinkUrl || '#'}
+                      />
                     </div>
                     {#if !adTitle.trim() || !adImageUrl || !adLinkUrl.trim()}
                       <p class="text-xs mt-1.5" style="color: var(--color-caption); opacity: 0.6;">
@@ -718,9 +702,8 @@
                           on:click={() => { selectedDuration = dKey; }}
                         >
                           <span class="text-sm font-bold">{pricing.label}</span>
-                          <span class="text-xs line-through" style="color: var(--color-caption);">{formatSats(pricing.sats)}</span>
                           <span class="text-lg font-bold" style="color: var(--color-primary);">
-                            &#9889; {formatSats(promoPrice(pricing.sats))}
+                            &#9889; {formatSats(pricing.sats)}
                           </span>
                           <span class="text-xs" style="color: var(--color-caption);">sats</span>
                         </button>
@@ -760,7 +743,7 @@
                     {#if loading}
                       Processing...
                     {:else if currentPricing}
-                      &#9889; Pay {formatSats(promoPrice(currentPricing[selectedDuration].sats))} sats
+                      &#9889; Pay {formatSats(currentPricing[selectedDuration].sats)} sats
                     {/if}
                   </button>
 
@@ -1231,13 +1214,6 @@
     display: flex;
     align-items: center;
     gap: 0.5rem;
-  }
-
-  .pricing-original {
-    font-size: 0.8125rem;
-    color: var(--color-caption);
-    text-decoration: line-through;
-    opacity: 0.6;
   }
 
   .pricing-promo {

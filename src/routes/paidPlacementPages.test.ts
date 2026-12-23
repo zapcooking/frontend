@@ -90,7 +90,7 @@ const pages = {
       open = new SponsorPage({ target: document.body });
       await tick();
       await press(/Sponsor Zap.Cooking/);
-      await press(/Headline/);
+      await press(/^Kitchen Card/);
       type(0, 'Jam');
       type(1, 'Good jam');
       type(2, 'https://shop.example');
@@ -316,3 +316,59 @@ for (const [name, page] of Object.entries(pages)) {
     });
   });
 }
+
+describe('sponsor prices', () => {
+  it('offers the Headline Banner by email only, without a price', async () => {
+    open = new SponsorPage({ target: document.body });
+    await tick();
+    await press(/Sponsor Zap.Cooking/);
+    const card = [...document.querySelectorAll('a')].find((a) =>
+      a.textContent!.includes('Headline Banner')
+    )!;
+    expect(card.getAttribute('href')).toMatch(/^mailto:support@zap\.cooking\?/);
+    expect(card.textContent).toContain('Contact us');
+    expect(card.textContent).not.toMatch(/sats|\d/);
+    card.addEventListener('click', (e) => e.preventDefault()); // jsdom can't open an email
+    card.click();
+    await tick();
+    expect(text()).not.toContain('2. Create your ad');
+  });
+
+  it('shows and charges the listed Kitchen Card prices, with no sale', async () => {
+    await pages.sponsor.pay();
+    for (const [length, price] of [
+      ['24 Hours', '2,500'],
+      ['3 Days', '6,000'],
+      ['7 Days', '12,500'],
+      ['14 Days', '21,000'],
+      ['30 Days', '37,500']
+    ]) {
+      const row = [...document.querySelectorAll('.pricing-row')].find((r) =>
+        r.textContent!.startsWith(length)
+      )!;
+      expect(row.textContent!.match(/[\d,]{3,}/g)).toEqual([price]);
+      const choice = [...document.querySelectorAll<HTMLElement>('.duration-card')].find((c) =>
+        c.textContent!.trim().startsWith(length)
+      )!;
+      expect(choice.textContent!.match(/[\d,]{3,}/g)).toEqual([price]);
+    }
+    expect(text()).toContain('From ⚡ 2,500 sats');
+    expect(text()).not.toMatch(/69%|Launch pricing/);
+  });
+
+  for (const [length, price] of [
+    ['24 Hours', '2,500'],
+    ['30 Days', '37,500']
+  ]) {
+    it(`asks for ${price} sats on the pay button for ${length}`, async () => {
+      await pages.sponsor.pay();
+      wallet().onCancelled();
+      await tick();
+      await press(new RegExp(`^${length}`));
+      const pay = [...document.querySelectorAll('button')].find((b) =>
+        /Pay .* sats/.test(b.textContent!)
+      )!;
+      expect(pay.textContent).toContain(`Pay ${price} sats`);
+    });
+  }
+});
