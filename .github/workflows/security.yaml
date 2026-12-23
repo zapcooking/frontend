@@ -42,23 +42,46 @@ jobs:
             exit 0
           fi
           cd "$GITHUB_WORKSPACE"
-          # Given commits it can't read, gitleaks says "no leaks found", so count them first.
-          commits=$(git rev-list --count "${BASE}..${HEAD}") || commits=0
-          if [ "$commits" -eq 0 ]; then
+          # What gitleaks reads: for a merge, only what was changed by hand while merging.
+          range=(--full-history --diff-merges=remerge "${BASE}..${HEAD}")
+          if ! git rev-list --count "${BASE}..${HEAD}" > /dev/null; then
             echo "::warning title=gitleaks::The scan did not run: this PR's commits could not be read."
             exit 0
           fi
-          # These logs are public, so --redact keeps what it finds out of them.
+          # Commits that add or change something, to compare: gitleaks says "no leaks found" even
+          # when it read none of them.
+          commits=$(git log --name-only --diff-filter=AMT --find-renames=100% --format='commit %H' "${range[@]}" \
+            | awk '/^commit [0-9a-f]{40}$/ { new = 1; next } NF && new { n++; new = 0 } END { print n + 0 }')
+          # These logs are public. gitleaks' own output can show text from beside a secret, even
+          # with --redact, so it goes to files and only the place of each find is printed.
           code=0
-          "$RUNNER_TEMP/gitleaks" git --no-banner --redact --verbose --exit-code 10 \
-            --log-opts="${BASE}..${HEAD}" . || code=$?
+          "$RUNNER_TEMP/gitleaks" git --no-banner --no-color --redact --exit-code 10 \
+            --report-format json --report-path "$RUNNER_TEMP/found.json" \
+            --log-opts="${range[*]}" . > "$RUNNER_TEMP/gitleaks.log" 2>&1 || code=$?
+          scanned=$(sed -nE 's/.* ([0-9]+) commits scanned.*/\1/p' "$RUNNER_TEMP/gitleaks.log")
+          scanned=${scanned:-0}
+          read_all=true
+          if [ "$scanned" -lt "$commits" ]; then read_all=false; fi
           case "$code" in
-            0) result="No secrets found in this PR's ${commits} commits." ;;
-            10) result="Possible secrets in this PR's commits. The log says which files and commits." ;;
+            0) if [ "$scanned" -gt 0 ]; then result="No secrets found in what was read."; else result="Nothing was read."; fi ;;
+            10) result="Possible secrets found, listed in the run summary." ;;
             *) result="The scan did not finish (exit code ${code})." ;;
           esac
-          echo "$result" | tee -a "$GITHUB_STEP_SUMMARY"
-          if [ "$code" -ne 0 ]; then echo "::warning title=gitleaks::${result}"; fi
+          result+=" Commits read: ${scanned} of the ${commits} that add or change something."
+          if [ "$code" -eq 0 ] && [ "$read_all" = false ]; then
+            result+=" It skips files such as pictures."
+          fi
+          {
+            echo "$result"
+            if [ "$code" -eq 10 ]; then
+              echo
+              jq -r '.[] | "- \(.RuleID): \(.File | gsub("[[:cntrl:]]"; "?")), line \(.StartLine), commit \(.Commit)"' \
+                "$RUNNER_TEMP/found.json"
+            fi
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+          if [ "$code" -ne 0 ] || [ "$read_all" = false ]; then
+            echo "::warning title=gitleaks::${result}"
+          fi
 
   dependency-review:
     name: Packages this PR adds or changes (report only)
@@ -99,7 +122,8 @@ jobs:
           corepack enable
           # It also exits with an error when it finds something, so the answer decides instead.
           pnpm audit --json > "$RUNNER_TEMP/audit.json" || true
-          if ! jq -e '.metadata.vulnerabilities' "$RUNNER_TEMP/audit.json" > /dev/null; then
+          if ! jq -e '.metadata.vulnerabilities | [.critical, .high, .moderate, .low] | all(type == "number")' \
+              "$RUNNER_TEMP/audit.json" > /dev/null; then
             echo "::warning title=pnpm audit::The audit did not run."
             head -c 2000 "$RUNNER_TEMP/audit.json"
             exit 0
