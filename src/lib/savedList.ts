@@ -98,9 +98,10 @@ const askedDirectly = new Map<string, string[]>();
  * A cached list with relays in it (fresh or stale) is known. An empty one is
  * not: the cache also stores that when it asked before its relays were
  * connected. Otherwise the relays that hold relay lists (purplepag.es and the
- * app's relays) are asked directly, once per page load — a list found is
- * known, at least MIN_EMPTY_ANSWERS empty answers is a known "none", anything
- * less is unknown.
+ * app's relays) are asked directly — a list found is known, at least
+ * MIN_EMPTY_ANSWERS empty answers is a known "none", anything less is unknown.
+ * The answer is kept for the page load, but a "none" only when purplepag.es,
+ * the relay most likely to hold the list, was one of the relays that answered.
  */
 export type OwnWriteDiscovery = { status: 'known'; write: string[] } | { status: 'unknown' };
 
@@ -143,7 +144,7 @@ export async function discoverOwnWriteRelays(
     return { status: 'known', write };
   }
   if (answers.filter((a) => a.ok).length < MIN_EMPTY_ANSWERS) return { status: 'unknown' };
-  askedDirectly.set(pubkey, []);
+  if (answers.some((a) => a.ok && a.url === PURPLEPAGES)) askedDirectly.set(pubkey, []);
   return { status: 'known', write: [] };
 }
 
