@@ -14,7 +14,8 @@
 
 import { json, type RequestHandler } from '@sveltejs/kit';
 import { env } from '$env/dynamic/private';
-import { handleWebhook, getReceiveRequestReceives } from '$lib/strikeService.server';
+import { getReceiveRequestReceives } from '$lib/strikeService.server';
+import { refuseUnlessFromStrike } from '$lib/strikeWebhookAuth.server';
 import {
   PaymentBelongsToAnother,
   cookPaymentFromInvoice,
@@ -44,28 +45,16 @@ export const POST: RequestHandler = async ({ request, platform }) => {
   }
 
   try {
-    // Get webhook signature from X-Webhook-Signature header
-    const signature = request.headers.get('x-webhook-signature') || '';
-
-    // Read raw body for signature verification
     const rawBody = await request.text();
+    const refusal = await refuseUnlessFromStrike(request, rawBody, platform, 'Strike Webhook');
+    if (refusal) return refusal;
+
     const payload = JSON.parse(rawBody);
 
     console.log('[Strike Webhook] Received:', {
       eventType: payload.eventType,
       entityId: payload.data?.entityId,
     });
-
-    // Verify webhook signature
-    try {
-      await handleWebhook(rawBody, signature, platform);
-    } catch (verifyError) {
-      console.error('[Strike Webhook] Signature verification failed:', verifyError);
-      if (env.NODE_ENV === 'production') {
-        return json({ error: 'Invalid webhook signature' }, { status: 401 });
-      }
-      console.warn('[Strike Webhook] Allowing unsigned webhook in development');
-    }
 
     // Handle receive-request events (incoming Lightning payments)
     if (payload.eventType === 'receive-request.receive-completed') {
@@ -78,7 +67,7 @@ export const POST: RequestHandler = async ({ request, platform }) => {
 
       // Look up stored metadata for this receive request
       const kv = platform?.env?.GATED_CONTENT ?? null;
-      if (!kv && env.NODE_ENV === 'production') {
+      if (!kv && !import.meta.env.DEV) {
         console.error('[Strike Webhook] GATED_CONTENT KV binding is missing in production environment');
         return json(
           {

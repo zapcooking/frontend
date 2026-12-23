@@ -14,22 +14,14 @@ npub15u3cqhx6vuj3rywg0ph5mfv009lxja6cyvqn2jagaydukq6zmjwqex05rq
 
 ### Option 1: Using curl with CRON_SECRET
 
-If you have a `CRON_SECRET` set in Cloudflare Pages environment variables:
+The endpoint needs the `CRON_SECRET` that is set in Cloudflare Pages:
 
 ```bash
 curl -H "Authorization: Bearer YOUR_CRON_SECRET" \
   "https://zap.cooking/api/cron/test-notification?npub=npub15u3cqhx6vuj3rywg0ph5mfv009lxja6cyvqn2jagaydukq6zmjwqex05rq"
 ```
 
-### Option 2: Using curl without CRON_SECRET (if not set)
-
-If `CRON_SECRET` is not configured, the endpoint will work without authentication:
-
-```bash
-curl "https://zap.cooking/api/cron/test-notification?npub=npub15u3cqhx6vuj3rywg0ph5mfv009lxja6cyvqn2jagaydukq6zmjwqex05rq"
-```
-
-### Option 3: Using the npm script
+### Option 2: Using the npm script
 
 Add your CRON_SECRET to your environment and use:
 
@@ -66,7 +58,7 @@ On success, you should see:
 ## Troubleshooting
 
 ### "Unauthorized" Error
-- Make sure you're including the Authorization header if CRON_SECRET is set
+- Make sure you're including the Authorization header
 - Verify the CRON_SECRET matches exactly (no extra spaces)
 
 ### "NOTIFICATION_PRIVATE_KEY not configured"
@@ -88,8 +80,7 @@ On success, you should see:
 ## Security Note
 
 The test endpoint uses the same security as the main cron endpoint:
-- Requires `CRON_SECRET` authentication if set
+- Requires `CRON_SECRET`, and refuses every call while it isn't set (`not_configured`)
 - Only sends to the npub specified in the query parameter
 - Uses the same notification service account configured in `NOTIFICATION_PRIVATE_KEY`
 
-For production use, it's recommended to set a `CRON_SECRET` to protect both endpoints.

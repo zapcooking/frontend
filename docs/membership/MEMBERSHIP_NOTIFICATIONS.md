@@ -17,7 +17,7 @@ Add these to your `.env` file and Cloudflare Workers environment:
 # Service account npub: npub1lhfx8a5ln6269g993mp706q9xqgjznaxvqrajwex6t68zlf3j9asnezaf4
 NOTIFICATION_PRIVATE_KEY=your_private_key_here_or_nsec
 
-# Optional: Secret to protect the cron endpoint from unauthorized access
+# Required: the cron endpoint refuses every call without it
 CRON_SECRET=your_random_secret_here
 
 # Required: Already configured
@@ -58,10 +58,6 @@ Alternatively, you can configure via `wrangler.toml` (for Workers) or use an ext
 Test the endpoint manually:
 
 ```bash
-# Without auth (if CRON_SECRET not set)
-curl https://your-domain.com/api/cron/check-expiring-memberships
-
-# With auth (if CRON_SECRET set)
 curl -H "Authorization: Bearer your_cron_secret" \
   https://your-domain.com/api/cron/check-expiring-memberships
 ```
@@ -95,7 +91,7 @@ Check the cron job logs in Cloudflare Workers dashboard to see:
 ## Security Considerations
 
 1. **Private Key Security**: Store `NOTIFICATION_PRIVATE_KEY` as a secret in Cloudflare Workers
-2. **Endpoint Protection**: Use `CRON_SECRET` to prevent unauthorized access
+2. **Endpoint Protection**: `CRON_SECRET` is required; without it the endpoint refuses every call
 3. **Rate Limiting**: The service adds 500ms delay between messages to avoid rate limiting
 4. **Error Handling**: Failed DMs are logged but don't stop the process
 

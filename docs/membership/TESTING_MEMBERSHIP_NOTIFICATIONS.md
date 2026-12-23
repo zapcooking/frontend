@@ -6,6 +6,7 @@ Add this to your `.env` file (for local testing):
 
 ```bash
 NOTIFICATION_PRIVATE_KEY=nsec1your_nsec_here
+CRON_SECRET=your_cron_secret
 ```
 
 **Important:** Never commit your `.env` file to git (it should already be in `.gitignore`).
@@ -19,12 +20,6 @@ You can test the endpoint locally by running:
 pnpm dev
 
 # In another terminal, test the endpoint
-curl http://localhost:5174/api/cron/check-expiring-memberships
-```
-
-Or if you set a CRON_SECRET:
-
-```bash
 curl -H "Authorization: Bearer your_cron_secret" \
   http://localhost:5174/api/cron/check-expiring-memberships
 ```
@@ -75,9 +70,6 @@ After adding the secret and deploying:
 
 ```bash
 # Test the production endpoint
-curl https://your-domain.com/api/cron/check-expiring-memberships
-
-# Or with cron secret (if set)
 curl -H "Authorization: Bearer your_cron_secret" \
   https://your-domain.com/api/cron/check-expiring-memberships
 ```
@@ -138,7 +130,8 @@ View logs in Cloudflare Dashboard:
 pnpm dev:cloudflare
 
 # Test the endpoint
-curl http://localhost:8788/api/cron/check-expiring-memberships
+curl -H "Authorization: Bearer your_cron_secret" \
+  http://localhost:8788/api/cron/check-expiring-memberships
 ```
 
 Note: When testing locally with `pnpm dev`, the environment variables from `.env` will be loaded automatically.
