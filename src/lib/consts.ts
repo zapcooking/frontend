@@ -1,8 +1,11 @@
 import { parseCoordinate } from './coordinate';
 
+// General-purpose content relays (recipes, notes, packs, engagement).
+// Profile/relay-list-only relays like purplepag.es live in DEFAULT_OUTBOX_RELAY_URLS
+// so kind:1 / kind:30023 queries aren't wasted on relays that reject content kinds.
 export const standardRelays = [
   'wss://nos.lol',
-  'wss://purplepag.es',
+  'wss://relay.nostr.net',
   'wss://relay.primal.net',
   'wss://nostr.wine'
 ];

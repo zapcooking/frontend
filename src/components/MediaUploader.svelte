@@ -57,6 +57,7 @@
   let isDragging = false;
   let isUploading = false;
   let uploadProgress = '';
+  let uploadError = '';
 
   let urlInput = '';
   let urlError = '';
@@ -107,7 +108,8 @@
   }
 
   // Upload a single file to nostr.build (shared NIP-98 helper handles auth +
-  // remote-signer retry). Returns the URL, or null on failure.
+  // remote-signer retry, and takes the location out of photos and videos).
+  // Returns the URL, or null on failure, with the reason in `uploadError`.
   async function uploadFile(file: File): Promise<string | null> {
     try {
       const body = new FormData();
@@ -118,6 +120,7 @@
       }
     } catch (error) {
       console.error('Upload failed:', error);
+      uploadError = (error as Error)?.message || 'Upload failed. Please try again.';
     }
     return null;
   }
@@ -126,6 +129,7 @@
     if (files.length === 0) return;
 
     isUploading = true;
+    uploadError = '';
     const totalFiles = files.length;
     let uploaded = 0;
 
@@ -217,7 +221,7 @@
     <input
       bind:this={fileInput}
       type="file"
-      accept="image/*,video/mp4,video/webm"
+      accept="image/*,video/mp4"
       multiple
       class="hidden"
       on:change={handleFileSelect}
@@ -239,6 +243,10 @@
       {/if}
     </div>
   </div>
+
+  {#if uploadError}
+    <p class="text-xs text-red-500" role="alert">{uploadError}</p>
+  {/if}
 
   <!-- Cover Photo Preview -->
   {#if coverImage}

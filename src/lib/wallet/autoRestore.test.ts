@@ -161,6 +161,23 @@ describe('autoRestoreWalletAtLogin', () => {
     expect(mocks.connectWallet).toHaveBeenCalledWith(3, NWC_URL, 'restore');
   });
 
+  it("never connects one account's wallet after another signs in", async () => {
+    const { userPublickey } = await import('$lib/nostr');
+    const switchTo = (pubkey: string) => (userPublickey as unknown as { set(p: string): void }).set(pubkey);
+    try {
+      mod.rememberActiveWallet({ kind: 3, data: NWC_URL });
+      mocks.restoreNwcFromNostr.mockImplementation(async () => {
+        switchTo('b'.repeat(64));
+        return NWC_URL;
+      });
+      await expect(mod.autoRestoreWalletAtLogin(mocks.fakePubkey)).resolves.toBe(false);
+      expect(mocks.connectWallet).not.toHaveBeenCalled();
+    } finally {
+      mocks.restoreNwcFromNostr.mockReset();
+      switchTo(mocks.fakePubkey);
+    }
+  });
+
   it('refuses an NWC backup that is a different connection', async () => {
     mod.rememberActiveWallet({ kind: 3, data: NWC_URL });
     mocks.restoreNwcFromNostr.mockResolvedValue(
@@ -169,6 +186,24 @@ describe('autoRestoreWalletAtLogin', () => {
 
     await expect(mod.autoRestoreWalletAtLogin(mocks.fakePubkey)).resolves.toBe(false);
     expect(mocks.connectWallet).not.toHaveBeenCalled();
+  });
+
+  it('waits for the page to load before restoring a Spark wallet (it downloads the SDK)', async () => {
+    let onLoad = () => {};
+    vi.stubGlobal('document', { readyState: 'loading' });
+    vi.stubGlobal('window', { addEventListener: (_: string, fn: () => void) => (onLoad = fn) });
+    mod.rememberActiveWallet({ kind: 4, data: 'abcd0123abcd0123' });
+    mocks.listSparkBackups.mockResolvedValue([{ walletId: 'abcd0123abcd0123', createdAt: 10 }]);
+    mocks.restoreSparkBackup.mockResolvedValue('test mnemonic');
+    mocks.connectWallet.mockResolvedValue({ success: true });
+
+    const restoring = mod.autoRestoreWalletAtLogin(mocks.fakePubkey);
+    await new Promise((r) => setTimeout(r, 0));
+    expect(mocks.listSparkBackups).toHaveBeenCalledTimes(1);
+    expect(mocks.restoreSparkBackup).not.toHaveBeenCalled();
+    onLoad();
+    await expect(restoring).resolves.toBe(true);
+    vi.unstubAllGlobals();
   });
 
   it('restores the remembered Spark wallet from its per-wallet backup', async () => {

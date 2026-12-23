@@ -1,5 +1,6 @@
 <script lang="ts">
   import { goto } from '$app/navigation';
+  import { signInPath } from '$lib/auth/signInReturn';
   import { page } from '$app/stores';
   import { onMount, onDestroy } from 'svelte';
   import { userPublickey } from '$lib/nostr';
@@ -49,7 +50,7 @@
   import PullToRefresh from '../../components/PullToRefresh.svelte';
   import ShareMyRecipesAction from '../../components/ShareMyRecipesAction.svelte';
   import { fetchMyAuthoredRecipeEvents } from '$lib/myRecipesPack';
-  import { validateMarkdownTemplate } from '$lib/parser';
+  import { validateMarkdownTemplate } from '$lib/recipeValidator';
 
   // ===== View / sort / filter state (synced with URL query params) =====
   type ViewMode = 'packs' | 'feed' | 'published';
@@ -324,7 +325,7 @@
 
   onMount(async () => {
     if (!$userPublickey) {
-      goto('/login');
+      goto(signInPath());
       return;
     }
 

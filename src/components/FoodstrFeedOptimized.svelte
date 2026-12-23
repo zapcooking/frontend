@@ -18,7 +18,7 @@
   import { get } from 'svelte/store';
   import { browser } from '$app/environment';
   import { goto } from '$app/navigation';
-  import { validateMarkdownTemplate } from '$lib/parser';
+  import { validateMarkdownTemplate } from '$lib/recipeValidator';
   import { RECIPE_TAGS } from '$lib/consts';
   import { isBlockedFromReads } from '$lib/reads/moderationClient';
   import { buildPoolRelaySet } from '$lib/eventFetch';
@@ -39,12 +39,15 @@
   import { foodFilterSetting } from '$lib/foodFilterSettings';
   import MediaLightbox from './MediaLightbox.svelte';
   import { muteListStore, mutedPubkeys } from '$lib/muteListStore';
+  import { readDeviceMutes, setDeviceMute } from '$lib/deviceMutes';
   import { isEventMutedBy } from '$lib/muteFilter';
+  import { hiddenPosts } from '$lib/deletedPosts';
   import Avatar from './Avatar.svelte';
   import type { NDKSubscription } from '@nostr-dev-kit/ndk';
   import { NDKEvent, NDKSubscriptionCacheUsage } from '@nostr-dev-kit/ndk';
   import { MAX_HASHTAGS, hashtagCount as countHashtags } from '$lib/hashtags';
   import { passesOnlyFoodStopgap } from '$lib/onlyFoodStopgap';
+  import { isBlockedEvent } from '$lib/blockedAccounts';
   import NoteTotalLikes from './NoteTotalLikes.svelte';
   import NoteReactionPills from './NoteReactionPills.svelte';
   import NoteTotalComments from './NoteTotalComments.svelte';
@@ -1374,17 +1377,9 @@
       return cachedMutedUsers;
     }
 
-    try {
-      const storedMutes = localStorage.getItem('mutedUsers');
-      const parsed: string[] = storedMutes ? JSON.parse(storedMutes) : [];
-      cachedMutedUsers = parsed;
-      cachedMutedUsersKey = $userPublickey;
-      return parsed;
-    } catch {
-      cachedMutedUsers = [];
-      cachedMutedUsersKey = $userPublickey;
-      return [];
-    }
+    cachedMutedUsers = readDeviceMutes($userPublickey);
+    cachedMutedUsersKey = $userPublickey;
+    return cachedMutedUsers;
   }
 
   // Invalidate muted users cache when needed (call after mute/unmute actions)
@@ -1482,14 +1477,24 @@
   /**
    * Does the member's mute list hide this event? Covers pubkey, word, tag and
    * thread mutes — the full NIP-51 list merged with the legacy localStorage
-   * one (see muteListStore). A kind 6 repost is judged by the note it carries.
+   * one (see muteListStore). A kind 6 repost is judged by the note it carries
+   * and by who reposted it.
    */
   // The mute list arrives after the first posts are on screen (it is
   // fetched after NDK connects): drop what it hides from the list already
   // rendered, and again whenever it changes (a mute from a profile sheet).
-  $: if ($muteListStore.muteList && events.length) {
-    const kept = events.filter((e) => !isMuted(e));
+  // The same for a post deleted here, which relays can still return.
+  $: if (($muteListStore.muteList || $hiddenPosts.size) && events.length) {
+    const kept = events.filter((e) => !isDeleted(e) && !isMuted(e));
     if (kept.length !== events.length) events = kept;
+  }
+
+  /** Deleted on this device, or a repost of something that was. */
+  function isDeleted(event: NDKEvent): boolean {
+    return (
+      $hiddenPosts.has(event.id) ||
+      (event.kind === 6 && event.tags.some((t) => t[0] === 'e' && $hiddenPosts.has(t[1])))
+    );
   }
 
   function isMuted(event: NDKEvent): boolean {
@@ -1510,7 +1515,8 @@
       id: event.id,
       pubkey: getAuthorKey(event),
       content: event.content,
-      tags: event.tags
+      tags: event.tags,
+      repostedBy: getRepostedBy(event)
     });
   }
 
@@ -1557,9 +1563,18 @@
 
   /** The one question every feed path asks before showing an event. */
   function passesFeedFilters(event: NDKEvent): boolean {
+    // Every tab and profile. New events are dropped before they get here; this
+    // catches the ones an earlier visit saved in the browser.
+    if (isBlockedEvent(event)) return false;
     // Temporary stopgap — remove when curated feed replaces OnlyFood.
     // Global Food only (not Following/Replies/Members/profile).
-    if (filterMode === 'global' && !authorPubkey && !passesOnlyFoodStopgap(event)) return false;
+    if (
+      filterMode === 'global' &&
+      !authorPubkey &&
+      !passesOnlyFoodStopgap(event, event.kind === 6 ? expandRepostEvent(event) : null)
+    ) {
+      return false;
+    }
     if (isMuted(event)) return false;
     if (isHellthread(event)) return false;
     if (!foodFilterActive) return true;
@@ -1590,7 +1605,10 @@
     try {
       // Store in IndexedDB for better performance and capacity
       const eventStore = getEventStore();
-      await eventStore.storeEvents(events.slice(0, 100), 10 * 60 * 1000); // 10 min TTL
+      // Not reposts: only the note would be saved, without who reposted it, and
+      // it would come back past a mute of that person.
+      const own = events.filter((e) => !getRepostedBy(e));
+      await eventStore.storeEvents(own.slice(0, 100), 10 * 60 * 1000); // 10 min TTL
     } catch {
       // Cache write failed - non-critical
     }
@@ -1699,6 +1717,9 @@
         kind: e.kind,
         tags: e.tags,
         sig: e.sig,
+        _repostedBy: (e as any)._repostedBy,
+        _repostId: (e as any)._repostId,
+        _repostCreatedAt: (e as any)._repostCreatedAt,
         author: e.author
           ? {
               hexpubkey: e.author.hexpubkey,
@@ -2275,17 +2296,27 @@
         }).catch(() => null);
       }
 
-      // Now await NDK connection (Primal fetch is running in parallel)
-      try {
-        await ndkConnectPromise;
-      } catch (err) {
-        console.error('[Feed] Failed to ensure NDK connection:', err);
-        // Only the latest load may surface the error state.
-        if (!isLoadStale(myLoadId, startMode, loadGeneration)) {
-          loading = false;
-          error = true;
+      // For global mode with Primal HTTP pre-fetch, do NOT block first paint on
+      // NDK WebSocket handshake — relayPoolPromise will await ndkConnectPromise
+      // in parallel while Primal HTTP can render immediately.
+      const deferNdkAwaitForGlobalPrimal = filterMode === 'global' && !authorPubkey && !!primalPrefetch;
+      if (deferNdkAwaitForGlobalPrimal) {
+        ndkConnectPromise.catch((err) => {
+          console.warn('[Feed] Background NDK connect error (Primal path active):', err);
+        });
+      } else {
+        // Now await NDK connection (Primal fetch is running in parallel)
+        try {
+          await ndkConnectPromise;
+        } catch (err) {
+          console.error('[Feed] Failed to ensure NDK connection:', err);
+          // Only the latest load may surface the error state.
+          if (!isLoadStale(myLoadId, startMode, loadGeneration)) {
+            loading = false;
+            error = true;
+          }
+          return;
         }
-        return;
       }
 
       // Check for stale results after waiting for connection
@@ -2697,11 +2728,16 @@
         hashtagFilter.authors = [authorPubkey];
       }
 
-      // Start relay pool fetch immediately (runs in parallel with Primal)
-      const relayPoolPromise = fetchFromRelays(hashtagFilter, [
-        ...RELAY_POOLS.recipes,
-        ...RELAY_POOLS.fallback
-      ]);
+      // Start relay pool fetch in parallel with Primal (awaits NDK connect when deferred)
+      const relayPoolPromise = (async () => {
+        if (deferNdkAwaitForGlobalPrimal) {
+          await ndkConnectPromise;
+        }
+        return fetchFromRelays(hashtagFilter, [
+          ...RELAY_POOLS.recipes,
+          ...RELAY_POOLS.fallback
+        ]);
+      })();
 
       // Start Primal fetch concurrently (only for community global, not profile views)
       let primalGlobalResult: NDKEvent[] | null = null;
@@ -3127,10 +3163,19 @@
     if (typeof document !== 'undefined' && document.hidden) return;
 
     try {
-      // Fetch recent notes (last 10 minutes) and client-side filter for food content
+      // Targeted #t-filtered since-windowed fetch instead of pulling 300 unfiltered
+      // global notes every 60s across temporary discovery relays.
       const tenMinutesAgo = Math.floor(Date.now() / 1000) - 600;
       const since = Math.max(tenMinutesAgo, lastEventTime + 1);
-      const contentEvents = await fetchNotesWithoutHashtags(since);
+      const contentEvents = await fetchFromRelays(
+        {
+          kinds: [1, 6, 1068],
+          '#t': FOOD_HASHTAGS,
+          since,
+          limit: 60
+        },
+        RELAY_POOLS.recipes
+      );
 
       if (isDestroyed || filterMode !== 'global') return;
 
@@ -3801,6 +3846,9 @@
           if (!inner || !inner.id || seenEventIds.has(inner.id) || expandedIds.has(inner.id)) {
             continue;
           }
+          // Before its id is taken: the note itself, or someone else's repost
+          // of it, may be next in this page.
+          if (isMuted(inner)) continue;
           expandedIds.add(inner.id);
           expandedOlderEvents.push(inner);
         } else {
@@ -3932,9 +3980,7 @@
   }
 
   function unmuteAuthor(pubkey: string): void {
-    const mutedUsers = JSON.parse(localStorage.getItem('mutedUsers') || '[]') as string[];
-    const updated = mutedUsers.filter((pk) => pk !== pubkey);
-    localStorage.setItem('mutedUsers', JSON.stringify(updated));
+    setDeviceMute($userPublickey, pubkey, false);
     invalidateMutedUsersCache();
     muteListStore.invalidate();
     muteListStore.load(true);
@@ -4042,16 +4088,78 @@
     return isThreadReply(event);
   }
 
-  // Resolve reply context (parent note author and preview)
-  // Returns a promise that resolves with context info
-  function resolveReplyContext(eventId: string): Promise<{
+  type ReplyContextResult = {
     authorName: string;
     authorPubkey: string;
     notePreview: string;
     previewImage?: string;
     noteId: string;
     error?: string;
-  }> {
+  };
+
+  // Micro-batcher for parent/quoted note lookups so cards rendered together
+  // coalesce into a single NDK `fetchEvents({ ids: [...] })` round trip
+  // instead of N individual `fetchEvent` queries + setInterval polling.
+  const replyContextPromises = new Map<string, Promise<ReplyContextResult>>();
+  const replyBatchWaiters = new Map<string, Array<(ev: NDKEvent | null) => void>>();
+  let replyBatchTimer: ReturnType<typeof setTimeout> | null = null;
+
+  function fetchParentEventBatched(eventId: string): Promise<NDKEvent | null> {
+    return new Promise((resolve) => {
+      const existing = replyBatchWaiters.get(eventId);
+      if (existing) {
+        existing.push(resolve);
+      } else {
+        replyBatchWaiters.set(eventId, [resolve]);
+      }
+
+      if (!replyBatchTimer) {
+        replyBatchTimer = setTimeout(async () => {
+          replyBatchTimer = null;
+          const entries = Array.from(replyBatchWaiters.entries());
+          replyBatchWaiters.clear();
+          const ids = entries.map(([id]) => id);
+          if (ids.length === 0) return;
+
+          const byId = new Map<string, NDKEvent>();
+          try {
+            const fetched = await $ndk.fetchEvents({
+              // A comment's parent can be another comment (kind 1111).
+              kinds: [1, 1068, 1111] as number[],
+              ids
+            });
+            for (const ev of fetched) {
+              if (ev.id) byId.set(ev.id, ev);
+            }
+          } catch {
+            // Individual waiters resolve with null below
+          }
+
+          for (const [id, callbacks] of entries) {
+            const found = byId.get(id) ?? null;
+            for (const cb of callbacks) cb(found);
+          }
+        }, 50);
+      }
+    });
+  }
+
+  const deletedNote = (noteId: string): ReplyContextResult => ({
+    authorName: 'a deleted note',
+    authorPubkey: '',
+    notePreview: '',
+    noteId,
+    error: 'deleted'
+  });
+
+  // Resolve reply context (parent note author and preview)
+  // Returns a promise that resolves with context info
+  function resolveReplyContext(
+    eventId: string,
+    deleted: ReadonlySet<string>
+  ): Promise<ReplyContextResult> {
+    if (deleted.has(eventId)) return Promise.resolve(deletedNote(eventId));
+
     // Check cache first
     const cached = replyContextCache.get(eventId);
     if (cached && !cached.loading) {
@@ -4065,25 +4173,9 @@
       });
     }
 
-    // If already loading, return a promise that waits
-    if (cached?.loading) {
-      return new Promise((resolve) => {
-        const checkInterval = setInterval(() => {
-          const updated = replyContextCache.get(eventId);
-          if (updated && !updated.loading) {
-            clearInterval(checkInterval);
-            resolve({
-              authorName: updated.authorName,
-              authorPubkey: updated.authorPubkey,
-              notePreview: updated.notePreview,
-              previewImage: updated.previewImage,
-              noteId: updated.noteId,
-              error: updated.error
-            });
-          }
-        }, 100);
-      });
-    }
+    // Deduplicate concurrent callers for the same eventId
+    const inFlight = replyContextPromises.get(eventId);
+    if (inFlight) return inFlight;
 
     // Mark as loading
     replyContextCache.set(eventId, {
@@ -4094,15 +4186,9 @@
       loading: true
     });
 
-    // Return async operation
-    return (async () => {
+    const promise = (async (): Promise<ReplyContextResult> => {
       try {
-        // Fetch parent note
-        const parentNote = await $ndk.fetchEvent({
-          // A comment's parent can be another comment (kind 1111).
-          kinds: [1, 1068, 1111] as number[],
-          ids: [eventId]
-        });
+        const parentNote = await fetchParentEventBatched(eventId);
 
         if (!parentNote) {
           const error = 'deleted';
@@ -4189,7 +4275,7 @@
         // preview rather than only stripped text.
         const previewImage = getImageUrls(parentNote).find((u) => isImageUrl(u));
 
-        const result = {
+        const result: ReplyContextResult = {
           authorName,
           authorPubkey,
           notePreview,
@@ -4221,8 +4307,13 @@
           noteId: eventId,
           error: 'Failed to load'
         };
+      } finally {
+        replyContextPromises.delete(eventId);
       }
     })();
+
+    replyContextPromises.set(eventId, promise);
+    return promise;
   }
 
   function handlePostCopy(event: CustomEvent<{ noteUri: string }>) {
@@ -5068,6 +5159,11 @@
     if (engagementCleanupTimer) {
       clearTimeout(engagementCleanupTimer);
     }
+    if (replyBatchTimer) {
+      clearTimeout(replyBatchTimer);
+      replyBatchTimer = null;
+      replyBatchWaiters.clear();
+    }
 
     // Shared per-feed observers (see teardownSharedObservers)
     teardownSharedObservers();
@@ -5156,8 +5252,13 @@
           // Preload in batches of 20 for better performance
           for (let i = 0; i < toPreload.length; i += 20) {
             const batch = toPreload.slice(i, i + 20);
-            await batchFetchEngagement($ndk, batch, $userPublickey);
             batch.forEach((id) => lastBatchedIds.add(id));
+            try {
+              await batchFetchEngagement($ndk, batch, $userPublickey);
+            } catch (err) {
+              batch.forEach((id) => lastBatchedIds.delete(id));
+              throw err;
+            }
             // Small delay between batches to avoid overwhelming
             if (i + 20 < toPreload.length) {
               await new Promise((resolve) => setTimeout(resolve, 50));
@@ -5187,11 +5288,11 @@
         .filter(Boolean) as string[];
 
       if (eventIds.length > 0) {
+        eventIds.forEach((id) => lastBatchedIds.add(id));
         try {
           await batchFetchEngagement($ndk, eventIds, $userPublickey);
-          // Track what we've batched
-          eventIds.forEach((id) => lastBatchedIds.add(id));
         } catch (err) {
+          eventIds.forEach((id) => lastBatchedIds.delete(id));
           console.error('[Feed] Batch engagement fetch error:', err);
         }
       }
@@ -5548,7 +5649,7 @@
                     {#if parentNoteId}
                       {@const parentHref = noteHrefFromEventId(parentNoteId, eventTagRelayHint(event, parentNoteId))}
                       {#if parentHref}
-                        {#await resolveReplyContext(parentNoteId)}
+                        {#await resolveReplyContext(parentNoteId, $hiddenPosts)}
                           <!-- Loading state -->
                           <div class="parent-quote-embed mb-3">
                             <div class="parent-quote-loading">
@@ -5664,7 +5765,7 @@
                     {:else if quoted && quoted.id}
                       {@const quotedHref = noteHrefFromEventId(quoted.id, quoted.hint)}
                       {#if quotedHref}
-                        {#await resolveReplyContext(quoted.id)}
+                        {#await resolveReplyContext(quoted.id, $hiddenPosts)}
                           <!-- Loading state -->
                           <div class="parent-quote-embed mb-3">
                             <div class="parent-quote-loading">
@@ -5773,7 +5874,7 @@
                   <!-- Reaction pills row -->
                   {#if visibleNotes.has(event.id)}
                     <div class="px-2 sm:px-0">
-                      <NoteReactionPills {event} />
+                      <NoteReactionPills {event} autoFetch={false} />
                     </div>
                   {/if}
 
@@ -5787,6 +5888,7 @@
                         showPills={true}
                         onlyPills={true}
                         maxPills={10}
+                        autoFetch={false}
                       />
                     </div>
                   {/if}
@@ -5802,15 +5904,16 @@
                           <NoteTotalComments
                             {event}
                             onComment={() => openReplyModal(event)}
+                            autoFetch={false}
                           />
                         </div>
 
                         <div class="post-action-btn">
-                          <NoteTotalLikes {event} />
+                          <NoteTotalLikes {event} autoFetch={false} />
                         </div>
 
                         <div class="post-action-btn">
-                          <NoteRepost {event} />
+                          <NoteRepost {event} autoFetch={false} />
                         </div>
 
                         <div class="post-action-btn">
@@ -5818,6 +5921,7 @@
                             {event}
                             onZapClick={() => openZapModal(event)}
                             showPills={false}
+                            autoFetch={false}
                           />
                         </div>
                       {:else}
@@ -5855,9 +5959,10 @@
                 </div>
               </article>
             {:else}
-              <div style="min-height: 380px;">
-                <FeedPostSkeleton />
-              </div>
+              <div
+                style="height: 380px; contain: strict;"
+                aria-hidden="true"
+              ></div>
             {/if}
           </div>
         {/each}
@@ -5911,6 +6016,7 @@
   authorPubkey={shareModalEvent
     ? getAuthorKey(shareModalEvent)
     : ''}
+  note={shareModalEvent}
 />
 
 <!-- Image generation loading overlay -->

@@ -3,10 +3,11 @@
   import { browser } from '$app/environment';
   import { scaleIngredientLine } from '$lib/ingredientScaling';
   import { userPublickey } from '$lib/nostr';
+  import type { IngredientPart } from '$lib/recipe/sections';
   import { pantryStore, pantryItems, pantryInitialized } from '$lib/stores/pantryStore';
   import { findMatchingPantryItem, matchRecipeToPantry, pantryNeededSummary } from '$lib/pantry/matching';
 
-  export let items: string[] = [];
+  export let parts: IngredientPart[] = [];
   export let recipeId: string;
 
   // Presets a home cook actually reaches for — half, original, double, triple.
@@ -26,6 +27,9 @@
 
   $: checkedStorageKey = `${CHECKED_KEY}${recipeId}`;
   $: scaleStorageKey = `${SCALE_KEY}${recipeId}`;
+  $: items = parts.flatMap((part) => part.items);
+  /** Place of each part's first ingredient among all of them. */
+  $: starts = parts.map((_, i) => parts.slice(0, i).reduce((n, part) => n + part.items.length, 0));
   $: scaledItems = items.map((item) => scaleIngredientLine(item, scale));
   $: pantryMatch = matchRecipeToPantry(items, $pantryItems);
   $: showPantryMarks = $pantryInitialized && $pantryItems.length > 0 && pantryMatch.totalIngredients > 0;
@@ -141,56 +145,67 @@
         Scaled to {scale}× — directions and cook times are unchanged.
       </p>
     {/if}
-    <ul class="flex flex-col gap-0.5 list-none">
-      {#each scaledItems as item, i (i)}
-        <li>
-          <button
-            type="button"
-            class="flex items-start gap-3 w-full text-left py-1.5 rounded group cursor-pointer hover:bg-accent-gray/50 transition-colors"
-            on:click={() => toggle(i)}
-            aria-pressed={checked.has(i)}
-          >
-            <span
-              class="flex-shrink-0 w-5 h-5 mt-0.5 rounded border-2 flex items-center justify-center transition-colors"
-              style={checked.has(i)
-                ? 'background: var(--color-action); border-color: var(--color-action); color: var(--color-on-action);'
-                : 'border-color: var(--color-input-border);'}
-              aria-hidden="true"
+    {#each parts as part, p (p)}
+      {#if part.name}
+        <h3 class="part-name text-base font-semibold mt-4 mb-1">{part.name}</h3>
+      {/if}
+      <ul class="flex flex-col gap-0.5 list-none">
+        {#each scaledItems.slice(starts[p], starts[p] + part.items.length) as item, n (n)}
+          {@const i = starts[p] + n}
+          <li>
+            <button
+              type="button"
+              class="flex items-start gap-3 w-full text-left py-1.5 rounded group cursor-pointer hover:bg-accent-gray/50 transition-colors"
+              on:click={() => toggle(i)}
+              aria-pressed={checked.has(i)}
             >
-              {#if checked.has(i)}
-                <svg width="12" height="12" viewBox="0 0 12 12" fill="none" aria-hidden="true">
-                  <path
-                    d="M2 6l3 3 5-6"
-                    stroke="currentColor"
-                    stroke-width="2"
-                    stroke-linecap="round"
-                    stroke-linejoin="round"
-                  />
-                </svg>
-              {/if}
-            </span>
-            <span class="flex-1" class:struck={checked.has(i)}>
-              {#if showPantryMarks}
-                <span
-                  class="inline-block w-4 text-xs font-medium mr-1 {inPantryByIndex[i]
-                    ? 'in-pantry'
-                    : 'need-pantry'}"
-                  title={inPantryByIndex[i] ? 'In your pantry' : 'Not in your pantry'}
-                  aria-hidden="true"
-                >{inPantryByIndex[i] ? '✓' : '○'}</span>
-              {/if}
-              {item}
-            </span>
-          </button>
-        </li>
-      {/each}
-    </ul>
+              <span
+                class="flex-shrink-0 w-5 h-5 mt-0.5 rounded border-2 flex items-center justify-center transition-colors"
+                style={checked.has(i)
+                  ? 'background: var(--color-action); border-color: var(--color-action); color: var(--color-on-action);'
+                  : 'border-color: var(--color-input-border);'}
+                aria-hidden="true"
+              >
+                {#if checked.has(i)}
+                  <svg width="12" height="12" viewBox="0 0 12 12" fill="none" aria-hidden="true">
+                    <path
+                      d="M2 6l3 3 5-6"
+                      stroke="currentColor"
+                      stroke-width="2"
+                      stroke-linecap="round"
+                      stroke-linejoin="round"
+                    />
+                  </svg>
+                {/if}
+              </span>
+              <span class="flex-1" class:struck={checked.has(i)}>
+                {#if showPantryMarks}
+                  <span
+                    class="inline-block w-4 text-xs font-medium mr-1 {inPantryByIndex[i]
+                      ? 'in-pantry'
+                      : 'need-pantry'}"
+                    title={inPantryByIndex[i] ? 'In your pantry' : 'Not in your pantry'}
+                    aria-hidden="true"
+                  >{inPantryByIndex[i] ? '✓' : '○'}</span>
+                {/if}
+                {item}
+              </span>
+            </button>
+          </li>
+        {/each}
+      </ul>
+    {/each}
   </div>
 {/if}
 
 <style>
   .ingredients-section {
     margin-top: 1.5rem;
+  }
+
+  .part-name {
+    color: var(--color-text-primary);
+    overflow-wrap: anywhere;
   }
 
   .struck {

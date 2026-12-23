@@ -5,7 +5,7 @@
 	import Button from '../Button.svelte';
 	import LockIcon from 'phosphor-svelte/lib/Lock';
 	import ArrowClockwiseIcon from 'phosphor-svelte/lib/ArrowClockwise';
-	import { parseMarkdownForEditing } from '$lib/parser';
+	import { parseMarkdownForEditing } from '$lib/recipeValidator';
 	import {
 		setNourishScores,
 		clearNourishCache,
@@ -44,6 +44,8 @@
 	let scores: NourishScores | null = null;
 	/** v4 macros — undefined on v3 / degraded; NourishResult omits the row. */
 	let macros: NourishMacros | undefined = undefined;
+	/** Hash of the recipe text the shown score was made for. Set wherever `macros` is. */
+	let scoreHash: string | undefined = undefined;
 	let improvements: string[] = [];
 	let loading = false;
 	let checking = false;
@@ -158,6 +160,7 @@
 		if (result.status === 'hit') {
 			scores = result.entry.scores;
 			macros = result.entry.macros;
+			scoreHash = result.entry.contentHash;
 			improvements = [];
 			buildImprovements(result.entry.scores, result.entry.improvements);
 			analyzedAt = result.entry.createdAt;
@@ -244,6 +247,7 @@
 
 			scores = data.scores;
 			macros = parseMacrosBlock(data.macros);
+			scoreHash = contentHash;
 			analyzedAt = data.createdAt ?? Math.floor(Date.now() / 1000);
 			resolvedPromptVersion = data.promptVersion ?? NOURISH_PROMPT_VERSION;
 			const writeKey = toCacheKey(recipePubkey, recipeDTag);
@@ -316,6 +320,7 @@
 				// pantry query.
 				scores = pantry.result.scores;
 				macros = pantry.result.macros;
+				scoreHash = pantry.result.contentHash;
 				analyzedAt = pantry.result.createdAt;
 				resolvedPromptVersion = pantry.result.promptVersion;
 				resolvedUpdatedAt = pantry.result.updatedAt;
@@ -428,6 +433,7 @@
 			// come back.
 			scores = data.scores;
 			macros = parseMacrosBlock(data.macros);
+			scoreHash = contentHash;
 			analyzedAt = data.createdAt ?? Math.floor(Date.now() / 1000);
 			resolvedPromptVersion = data.promptVersion ?? NOURISH_PROMPT_VERSION;
 			// Rescore via /api/nourish doesn't carry the admin `updated_at`
@@ -529,6 +535,8 @@
 		<NourishResult
 			{scores}
 			{macros}
+			recipeContent={event.content || ''}
+			{scoreHash}
 			{improvements}
 			{flagTarget}
 			promptVersion={resolvedPromptVersion}

@@ -16,7 +16,7 @@
 
 import type NDK from '@nostr-dev-kit/ndk';
 import type { NDKEvent, NDKFilter } from '@nostr-dev-kit/ndk';
-import { validateMarkdownTemplate } from '$lib/parser';
+import { validateMarkdownTemplate } from '$lib/recipeValidator';
 import { RECIPE_TAGS, isHiddenRecipeCoordinate } from '$lib/consts';
 import { buildPoolRelaySet } from '$lib/eventFetch';
 

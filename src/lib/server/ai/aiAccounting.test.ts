@@ -16,8 +16,12 @@ const mocks = vi.hoisted(() => ({
   checkMembership: vi.fn(),
   checkPerIpRateLimit: vi.fn(),
   getCreditBalance: vi.fn(),
-  spendCredit: vi.fn()
+  holdCredit: vi.fn(),
+  useCredit: vi.fn(),
+  releaseCredit: vi.fn()
 }));
+const publicEnv = vi.hoisted(() => ({}) as Record<string, string | undefined>);
+vi.mock('$env/dynamic/public', () => ({ env: publicEnv }));
 vi.mock('$lib/nip98.server', () => ({ verifyNip98: mocks.verifyNip98 }));
 vi.mock('$lib/membershipApi.server', () => ({
   hasActiveMembership: mocks.hasActiveMembership,
@@ -26,7 +30,9 @@ vi.mock('$lib/membershipApi.server', () => ({
 vi.mock('$lib/ipRateLimit.server', () => ({ checkPerIpRateLimit: mocks.checkPerIpRateLimit }));
 vi.mock('$lib/noteReviewCredits.server', () => ({
   getCreditBalance: mocks.getCreditBalance,
-  spendCredit: mocks.spendCredit
+  holdCredit: mocks.holdCredit,
+  useCredit: mocks.useCredit,
+  releaseCredit: mocks.releaseCredit
 }));
 
 import { POST as CHAT } from '../../../routes/api/zappy/+server';
@@ -54,6 +60,10 @@ async function withTimeoutHandling(mode: ProviderMode, call: () => Promise<Respo
   if (mode !== 'hang') return call();
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
   const pending = call();
+  // The timeout starts with the provider call, after the request is counted.
+  for (let i = 0; i < 1000 && !fetchSpy.mock.calls.length; i++) {
+    await new Promise((resolve) => setImmediate(resolve));
+  }
   await vi.advanceTimersByTimeAsync(1001);
   const res = await pending;
   vi.useRealTimers();
@@ -104,6 +114,90 @@ describe('Cheffy trial samples (non-member text preview)', () => {
     expect(await trialRemaining(db, MARK.pubkey)).toBe(2);
   });
 
+  const maxTokens = () => {
+    const sent = JSON.parse(String(fetchSpy.mock.calls[fetchSpy.mock.calls.length - 1][1]?.body));
+    return sent.max_completion_tokens ?? sent.max_tokens;
+  };
+
+  it('Taste Test off: a cut-off reply is shown and counted, at 700 tokens, as before', async () => {
+    for (const value of [undefined, 'false', 'TRUE', '1']) {
+      publicEnv.PUBLIC_TASTE_TEST_ENABLED = value;
+      db = createTrialDatabase();
+      const res = await chat('cut-off');
+      expect(res.status, value).toBe(200);
+      expect(maxTokens(), value).toBe(700);
+      expect(await trialRemaining(db, MARK.pubkey), value).toBe(2);
+    }
+  });
+
+  describe('Taste Test on', () => {
+    /** The provider stopped early for this reason, or gave none (undefined). */
+    const chatEnding = (reason: string | null | undefined, body: Record<string, unknown> = {}) => {
+      fetchSpy.mockImplementation(async () =>
+        Response.json({ choices: [{ message: { content: 'Half a rec' }, finish_reason: reason }] })
+      );
+      const request = new Request('https://zap.cooking/api/zappy', {
+        method: 'POST',
+        headers: { authorization: 'Nostr synthetic', 'content-type': 'application/json' },
+        body: JSON.stringify({
+          mode: 'chat',
+          prompt: 'A long recipe',
+          experience: true,
+          trialRequestId: `accounting-request-${n++}`,
+          ...body
+        })
+      });
+      return CHAT({ request, platform: { env: memberEnv({ SCHEDULER_DB: db }) } } as never);
+    };
+    beforeEach(() => {
+      publicEnv.PUBLIC_TASTE_TEST_ENABLED = 'true';
+    });
+    afterEach(() => {
+      delete publicEnv.PUBLIC_TASTE_TEST_ENABLED;
+    });
+
+    it('free replies may be as long as members’', async () => {
+      expect((await chat('success')).status).toBe(200);
+      expect(maxTokens()).toBe(2048);
+      expect(await trialRemaining(db, MARK.pubkey)).toBe(2);
+    });
+
+    it('cut off by our length limit: an error, none of the text, and never counted', async () => {
+      for (let i = 0; i < 5; i++) {
+        const res = await chatEnding('length');
+        expect(res.status).toBe(500);
+        expect(await res.text()).not.toContain('Half a rec');
+        expect(await trialRemaining(db, MARK.pubkey)).toBe(3);
+      }
+    });
+
+    it('the same message can be sent again after a cut-off', async () => {
+      const body = { trialRequestId: 'accounting-same-request' };
+      expect((await chatEnding('length', body)).status).toBe(500);
+      expect((await chatEnding('stop', body)).status).toBe(200);
+      expect(await trialRemaining(db, MARK.pubkey)).toBe(2);
+    });
+
+    it('cut off by the content filter: not shown, and given back three times a day', async () => {
+      for (const left of [3, 3, 3, 2, 1, 0]) {
+        expect((await chatEnding('content_filter')).status).toBe(500);
+        expect(await trialRemaining(db, MARK.pubkey)).toBe(left);
+      }
+    });
+
+    it('no finish reason, or one we don’t know: finished and counted', async () => {
+      expect((await chatEnding(undefined)).status).toBe(200);
+      expect((await chatEnding('something_new')).status).toBe(200);
+      expect(await trialRemaining(db, MARK.pubkey)).toBe(1);
+    });
+
+    it('members get the same error for a cut-off reply', async () => {
+      mocks.checkMembership.mockResolvedValue({ state: 'active', found: true });
+      expect((await chatEnding('length')).status).toBe(500);
+      expect((await chatEnding('stop')).status).toBe(200);
+    });
+  });
+
   it('a failure then a retry with a NEW request id spends one sample total', async () => {
     await chat('upstream-500');
     await chat('success');
@@ -130,8 +224,10 @@ describe('Note-review paid credits (non-member, 21-sat credit)', () => {
 
   beforeEach(() => {
     mocks.hasActiveMembership.mockReset().mockResolvedValue(false);
-    mocks.getCreditBalance.mockReset().mockResolvedValue(1);
-    mocks.spendCredit.mockReset().mockResolvedValue(0);
+    mocks.getCreditBalance.mockReset().mockResolvedValueOnce(1).mockResolvedValue(0);
+    mocks.holdCredit.mockReset().mockResolvedValue({ id: 'rr-1', hold: 'h' });
+    mocks.useCredit.mockReset().mockResolvedValue(undefined);
+    mocks.releaseCredit.mockReset().mockResolvedValue(undefined);
   });
 
   const review = (mode: ProviderMode, output = noteCase.goodOutput) => {
@@ -149,7 +245,8 @@ describe('Note-review paid credits (non-member, 21-sat credit)', () => {
     it(`${mode}: credit not spent`, async () => {
       const res = await review(mode);
       expect(res.status).toBeGreaterThanOrEqual(400);
-      expect(mocks.spendCredit).not.toHaveBeenCalled();
+      expect(mocks.useCredit).not.toHaveBeenCalled();
+      expect(mocks.releaseCredit).toHaveBeenCalledTimes(1);
       expect(fetchSpy).toHaveBeenCalledTimes(1);
     });
   }
@@ -157,18 +254,28 @@ describe('Note-review paid credits (non-member, 21-sat credit)', () => {
   it('NOT_FOOD refusal: credit not spent', async () => {
     const res = await review('success', 'NOT_FOOD: That is a bicycle.');
     expect(res.status).toBe(422);
-    expect(mocks.spendCredit).not.toHaveBeenCalled();
+    expect(mocks.useCredit).not.toHaveBeenCalled();
+    expect(mocks.releaseCredit).toHaveBeenCalledTimes(1);
   });
 
   it('success spends exactly one credit and reports the balance', async () => {
     const res = await review('success');
     expect(res.status).toBe(200);
-    expect(mocks.spendCredit).toHaveBeenCalledTimes(1);
+    expect(mocks.useCredit).toHaveBeenCalledTimes(1);
+    expect(mocks.releaseCredit).not.toHaveBeenCalled();
     expect((await res.json()).creditsRemaining).toBe(0);
   });
 
+  it('cut-off draft: credit not spent, one provider call', async () => {
+    const res = await review('cut-off');
+    expect(res.status).toBe(500);
+    expect(mocks.useCredit).not.toHaveBeenCalled();
+    expect(mocks.releaseCredit).toHaveBeenCalledTimes(1);
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+  });
+
   it('zero balance: 403 before any provider call', async () => {
-    mocks.getCreditBalance.mockResolvedValue(0);
+    mocks.getCreditBalance.mockReset().mockResolvedValue(0);
     const res = await review('success');
     expect(res.status).toBe(403);
     expect(fetchSpy).not.toHaveBeenCalled();
@@ -226,8 +333,10 @@ describe('disconnect during inference', () => {
   beforeEach(() => {
     mocks.checkMembership.mockReset().mockResolvedValue({ state: 'inactive', found: false, reason: 'not-found' });
     mocks.hasActiveMembership.mockReset().mockResolvedValue(false);
-    mocks.getCreditBalance.mockReset().mockResolvedValue(1);
-    mocks.spendCredit.mockReset().mockResolvedValue(0);
+    mocks.getCreditBalance.mockReset().mockResolvedValueOnce(1).mockResolvedValue(0);
+    mocks.holdCredit.mockReset().mockResolvedValue({ id: 'rr-1', hold: 'h' });
+    mocks.useCredit.mockReset().mockResolvedValue(undefined);
+    mocks.releaseCredit.mockReset().mockResolvedValue(undefined);
   });
 
   it('Cheffy trial: cancel mid-inference aborts the provider and releases the reservation', async () => {
@@ -278,7 +387,23 @@ describe('disconnect during inference', () => {
     } as never);
     expect(res.status).toBeGreaterThanOrEqual(400);
     expect(seen.aborted).toBe(true);
-    expect(mocks.spendCredit).not.toHaveBeenCalled();
+    expect(mocks.useCredit).not.toHaveBeenCalled();
+    expect(mocks.releaseCredit).toHaveBeenCalledTimes(1);
+  });
+
+  it('note review: keeps the request going until the credit is given back', async () => {
+    const controller = new AbortController();
+    const { impl } = signalProvider(noteCase.goodOutput, { onStart: () => queueMicrotask(() => controller.abort()) });
+    fetchSpy.mockImplementation(impl);
+    const kept: Promise<unknown>[] = [];
+    const work = NOTE_REVIEW({
+      request: noteRequest(controller.signal),
+      platform: { env: memberEnv({ GATED_CONTENT: {} }), ctx: { waitUntil: (p: Promise<unknown>) => void kept.push(p) } }
+    } as never);
+    expect(kept).toHaveLength(1);
+    await kept[0];
+    expect(mocks.releaseCredit).toHaveBeenCalledTimes(1);
+    await work;
   });
 
   it('note review: a draft that lands after the cancel is not charged', async () => {
@@ -291,7 +416,8 @@ describe('disconnect during inference', () => {
     } as never);
     expect(seen.aborted).toBe(true);
     expect(res.status).toBeGreaterThanOrEqual(400);
-    expect(mocks.spendCredit).not.toHaveBeenCalled();
+    expect(mocks.useCredit).not.toHaveBeenCalled();
+    expect(mocks.releaseCredit).toHaveBeenCalledTimes(1);
   });
 
   it('note review: an uncancelled request still pays exactly once (signal wiring is inert)', async () => {
@@ -301,6 +427,7 @@ describe('disconnect during inference', () => {
       platform: { env: memberEnv({ GATED_CONTENT: {} }) }
     } as never);
     expect(res.status).toBe(200);
-    expect(mocks.spendCredit).toHaveBeenCalledTimes(1);
+    expect(mocks.useCredit).toHaveBeenCalledTimes(1);
+    expect(mocks.releaseCredit).not.toHaveBeenCalled();
   });
 });

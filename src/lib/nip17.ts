@@ -13,10 +13,15 @@
 import { get } from 'svelte/store';
 import { ndk, userPublickey } from '$lib/nostr';
 import { encrypt, decrypt, getBestEncryptionMethod } from '$lib/encryptionService';
-import { generateSecretKey, getPublicKey, finalizeEvent, getEventHash, type VerifiedEvent } from 'nostr-tools';
+import { getAuthManager } from '$lib/authManager';
+import { chooseDmRelays, sameRelay } from '$lib/dmRelays';
+import { InboxRelay } from '$lib/inboxClient';
+import { inboxLogin } from '$lib/inboxLogin';
+import { generateSecretKey, getPublicKey, finalizeEvent, getEventHash, verifyEvent, type Event, type VerifiedEvent } from 'nostr-tools';
 import * as nip44 from 'nostr-tools/nip44';
 import type NDK from '@nostr-dev-kit/ndk';
 import { NDKEvent, NDKRelaySet } from '@nostr-dev-kit/ndk';
+import { isBlockedPubkey } from '$lib/blockedAccounts';
 
 const TWO_DAYS = 2 * 24 * 60 * 60;
 
@@ -36,11 +41,6 @@ const UNWRAP_CACHE_MAX = 500;
 export function clearUnwrapCache(): void {
   unwrapCache.clear();
 }
-
-const FALLBACK_DM_RELAYS = [
-	'wss://nos.lol',
-	'wss://relay.primal.net'
-];
 
 function now(): number {
 	return Math.round(Date.now() / 1000);
@@ -68,10 +68,22 @@ export interface DecryptedMessage {
 // ═══════════════════════════════════════════════════════════════
 
 /**
+ * getBestEncryptionMethod() says 'nip44' for any signer, even an extension that
+ * only offers NIP-04, so ask the extension itself.
+ */
+function isExtensionWithoutNip44(): boolean {
+	if (getAuthManager()?.getState().authMethod !== 'nip07') return false;
+	return typeof (window as any).nostr?.nip44?.encrypt !== 'function';
+}
+
+/**
  * Check if the current signer supports NIP-17 messaging (requires NIP-44).
+ * A remote signer can't be checked ahead of time, so it counts as supported and
+ * createSeal stops the send if it turns out not to be.
  */
 export function isNip17Supported(): { supported: boolean; reason?: string } {
-	const method = getBestEncryptionMethod();
+	const best = getBestEncryptionMethod();
+	const method = best === 'nip44' && isExtensionWithoutNip44() ? 'nip04' : best;
 	if (method === 'nip44') {
 		return { supported: true };
 	}
@@ -104,12 +116,25 @@ async function getDMRelays(ndkInstance: NDK, pubkey: string): Promise<string[]> 
 		});
 		if (events.size === 0) return [];
 
-		const event = Array.from(events)[0];
+		// Relays can disagree about the list, so take the newest answer.
+		const event = Array.from(events).reduce((a, b) =>
+			(b.created_at ?? 0) > (a.created_at ?? 0) ? b : a
+		);
 		return event.tags.filter((t) => t[0] === 'relay' && t[1]).map((t) => t[1]);
 	} catch (e) {
 		console.error('[NIP-17] Error fetching DM relays for', pubkey, e);
 		return [];
 	}
+}
+
+/**
+ * Whether this person has set up a NIP-17 inbox: a kind 10050 event with at
+ * least one usable relay. False when the lookup fails too. Don't use
+ * getRecipientRelays for this: it falls back to other relays.
+ */
+export async function hasDMInbox(ndkInstance: NDK, pubkey: string): Promise<boolean> {
+	const relays = await getDMRelays(ndkInstance, pubkey);
+	return relays.some((url) => /^wss?:\/\/./i.test(url.trim()));
 }
 
 /**
@@ -137,18 +162,15 @@ async function getReadRelays(ndkInstance: NDK, pubkey: string): Promise<string[]
 /**
  * Get the best relays to deliver a message to a user.
  * Priority: kind 10050 DM relays > kind 10002 read relays > fallback relays.
+ * Inbox relays that can't deliver don't count: see $lib/dmRelays.
  */
 export async function getRecipientRelays(
 	ndkInstance: NDK,
 	pubkey: string
 ): Promise<string[]> {
-	let relays = await getDMRelays(ndkInstance, pubkey);
-	if (relays.length > 0) return relays;
-
-	relays = await getReadRelays(ndkInstance, pubkey);
-	if (relays.length > 0) return relays;
-
-	return FALLBACK_DM_RELAYS;
+	return chooseDmRelays(await getDMRelays(ndkInstance, pubkey), () =>
+		getReadRelays(ndkInstance, pubkey)
+	);
 }
 
 // ═══════════════════════════════════════════════════════════════
@@ -175,9 +197,17 @@ function createRumor(
 	return rumor;
 }
 
+/** Shown to the sender when their login can't make a NIP-17 message. */
+export const PRIVATE_FORMAT_FAILED =
+	"Your message wasn't sent because your login couldn't encrypt it in the private format. " +
+	'Try again, or switch to 04 to send it in the older, less private format.';
+
 /**
  * Create a kind 13 seal: encrypts the rumor with NIP-44, signed by the sender.
  * Uses the NDK signer (works with NIP-07, NIP-46, nsec).
+ *
+ * encrypt() falls back to NIP-04 when the signer refuses NIP-44. A seal made
+ * that way can't be opened and nobody gets an error, so it must never be sent.
  */
 async function createSeal(
 	rumor: Record<string, unknown>,
@@ -186,11 +216,15 @@ async function createSeal(
 	const ndkInstance = get(ndk);
 
 	// Encrypt the rumor JSON to the recipient using the sender's key
-	const { ciphertext } = await encrypt(recipientPubkey, JSON.stringify(rumor), 'nip44');
+	const sealed = await encrypt(recipientPubkey, JSON.stringify(rumor), 'nip44').catch((e) => {
+		console.warn('[NIP-17] Could not encrypt the seal:', e);
+		return null;
+	});
+	if (sealed?.method !== 'nip44') throw new Error(PRIVATE_FORMAT_FAILED);
 
 	const sealEvent = new NDKEvent(ndkInstance);
 	sealEvent.kind = 13;
-	sealEvent.content = ciphertext;
+	sealEvent.content = sealed.ciphertext;
 	sealEvent.created_at = randomTimestamp();
 	sealEvent.tags = []; // Seal MUST have empty tags per NIP-59
 
@@ -292,12 +326,23 @@ export async function sendDirectMessage(
  * Unwrap a received kind 1059 gift wrap event.
  * Decrypts gift wrap → seal → rumor, with impersonation check.
  */
-export async function unwrapGiftWrap(event: NDKEvent): Promise<DecryptedMessage | null> {
+export function unwrapGiftWrap(event: NDKEvent): Promise<DecryptedMessage | null> {
 	// Check unwrap cache first — avoids 2 decrypt calls per cached hit
 	if (unwrapCache.has(event.id)) {
-		return unwrapCache.get(event.id) ?? null;
+		return Promise.resolve(unwrapCache.get(event.id) ?? null);
 	}
+	// The same event can arrive from another relay while this one is being opened.
+	let opening = unwrapping.get(event.id);
+	if (!opening) {
+		opening = openGiftWrap(event).finally(() => unwrapping.delete(event.id));
+		unwrapping.set(event.id, opening);
+	}
+	return opening;
+}
 
+const unwrapping = new Map<string, Promise<DecryptedMessage | null>>();
+
+async function openGiftWrap(event: NDKEvent): Promise<DecryptedMessage | null> {
 	try {
 		// Step 1: Decrypt the gift wrap to get the seal
 		const sealJSON = await decrypt(event.pubkey, event.content, 'nip44');
@@ -317,6 +362,8 @@ export async function unwrapGiftWrap(event: NDKEvent): Promise<DecryptedMessage 
 			console.warn('[NIP-17] Pubkey mismatch: seal.pubkey !== rumor.pubkey');
 			return null;
 		}
+
+		if (isBlockedPubkey(rumor.pubkey)) return null;
 
 		const message: DecryptedMessage = {
 			id: rumor.id || event.id,
@@ -380,6 +427,77 @@ export function subscribeToGiftWraps(
 	};
 }
 
+/** More inbox relays than this is almost certainly a mistake in the list. */
+const MAX_INBOX_RELAYS = 5;
+/** Older ones than this many per relay aren't loaded. */
+const INBOX_HISTORY = 500;
+
+/**
+ * Stored and new gift wraps from the relays in the user's own inbox list (kind
+ * 10050), logging in where a relay asks. The subscription above covers only the
+ * app's relays, which usually don't include those.
+ */
+export function watchOwnInboxes(
+	ndkInstance: NDK,
+	userPubkey: string,
+	onMessage: (message: DecryptedMessage) => void
+): { stop: () => void; add: (url: string) => void } {
+	const relays: InboxRelay[] = [];
+	let stopped = false;
+	const seenIds = new Set<string>();
+
+	// Opened one at a time, and the rest are dropped on stop: each takes two signer
+	// calls, and everything else that needs decrypting waits in the same line.
+	const waiting: Event[] = [];
+	let opening = false;
+	async function openWaiting() {
+		if (opening) return;
+		opening = true;
+		while (!stopped && waiting.length > 0) {
+			// The newest first, so a new message doesn't wait behind months of old ones.
+			const next = waiting.reduce((a, b, i) => (b.created_at > waiting[a].created_at ? i : a), 0);
+			const [raw] = waiting.splice(next, 1);
+			if (seenIds.has(raw.id) || !verifyEvent(raw)) continue;
+			seenIds.add(raw.id);
+			const message = await unwrapGiftWrap(new NDKEvent(ndkInstance, raw)).catch(() => null);
+			if (message && !stopped) onMessage(message);
+		}
+		opening = false;
+	}
+
+	function add(url: string) {
+		if (stopped || relays.some((r) => sameRelay(r.url, url))) return;
+		const relay = new InboxRelay(url, inboxLogin(userPubkey));
+		relays.push(relay);
+		relay.watch(
+			{ kinds: [1059], '#p': [userPubkey], limit: INBOX_HISTORY },
+			(raw) => {
+				if (raw.kind !== 1059 || seenIds.has(raw.id)) return;
+				waiting.push(raw);
+				void openWaiting();
+			},
+			(reason) => console.warn(`[NIP-17] ${relay.url} won't show messages:`, reason)
+		);
+	}
+
+	void getDMRelays(ndkInstance, userPubkey).then((urls) => {
+		if (stopped) return;
+		const usable = [...new Set(urls.map((u) => u.trim().replace(/\/+$/, '')))].filter((u) =>
+			/^wss:\/\/./i.test(u)
+		);
+		usable.slice(0, MAX_INBOX_RELAYS).forEach(add);
+	});
+
+	return {
+		add,
+		stop: () => {
+			stopped = true;
+			relays.forEach((relay) => relay.close());
+			seenIds.clear();
+		}
+	};
+}
+
 /**
  * Fetch historical gift wraps for the current user.
  * Calls onMessage for each successfully decrypted message as it's processed.
@@ -419,6 +537,8 @@ export async function fetchHistoricalMessages(
 	// encryptionService serializes signer calls, but processing one event at a time
 	// here keeps memory pressure low and gives the UI time to breathe.
 	for (const event of eventArray) {
+		// The next account's signer can't open these, and may ask about each.
+		if (get(userPublickey) !== userPubkey) break;
 		try {
 			const message = await unwrapGiftWrap(event);
 			if (message && !seenRumorIds.has(message.id)) {

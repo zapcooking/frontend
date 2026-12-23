@@ -7,6 +7,8 @@ import { nip19 } from 'nostr-tools';
 import { RECIPE_TAGS, isHiddenRecipeATag } from '$lib/consts';
 import { imageRoute } from '$lib/imageOptimizer';
 import { eventIdPath } from '$lib/utils/eventUrl';
+import { structuredContentText } from '$lib/structuredLongform';
+import { isRecipeFormat } from '$lib/recipeValidator';
 import type { NostrEvent } from '$lib/relayCollect';
 
 export interface CardAuthor {
@@ -50,6 +52,8 @@ export interface LongformCard {
 	/** Public event identity and text retained for moderation of cached cards. */
 	eventId?: string;
 	moderationText?: string;
+	/** The whole text is in our recipe format; `moderationText` is too short to tell. */
+	recipeFormat?: true;
 }
 
 export interface FreshTopicTile {
@@ -168,12 +172,14 @@ export function longformCard(e: NostrEvent): LongformCard | null {
 	const link = naddr(e, d);
 	if (!title || !image || !link) return null;
 	const recipe = isRecipeEvent(e);
-	const summary = tag(e, 'summary');
+	// JSON long-form content (venue listings) summarizes from its description
+	const summary = tag(e, 'summary') || structuredContentText(e.content) || '';
 	const published = seconds(Number(tag(e, 'published_at')));
 	return {
 		type: recipe ? 'recipe' : 'article',
 		eventId: e.id,
 		moderationText: e.content.slice(0, 500),
+		...(isRecipeFormat(e.content) ? { recipeFormat: true as const } : {}),
 		coordinate,
 		href: recipe ? `/recipe/${link}` : `/reads/${link}`,
 		title: clip(title, 120),

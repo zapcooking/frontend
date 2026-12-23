@@ -20,11 +20,14 @@
   import { openComposerWithQuote } from '$lib/postComposerStore';
 
   export let event: NDKEvent;
+  /** Set to false when an ancestor feed drives engagement via batchFetchEngagement. */
+  export let autoFetch = true;
 
   const store = getEngagementStore(event.id);
   let showMenu = false;
 
   onMount(() => {
+    if (!autoFetch) return;
     // Always fetch engagement data - fetchEngagement will check cache freshness
     // Batch fetch may be in progress, but individual fetch ensures counts load
     fetchEngagement($ndk, event, $userPublickey);

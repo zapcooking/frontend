@@ -9,10 +9,12 @@ import {
   type NDKUser
 } from '@nostr-dev-kit/ndk';
 import { nip19, getPublicKey, generateSecretKey } from 'nostr-tools';
+import { checkStoredAccount, guardSigner, noteTabAccount, watchOtherTabs } from './otherTabAccount';
 import * as nip44 from 'nostr-tools/nip44';
 import * as nip04 from 'nostr-tools/nip04';
 import { fetchNip46UserPubkey, sendNip46Rpc } from './nip46Rpc';
 import { clearAccountData, clearAccountDataForUserChange } from './sessionCleanup';
+import { deleteKept } from './keptChanges';
 import { markFreshAccount } from './savedList';
 import { Nip44LocalSigner } from './nip44LocalSigner';
 import {
@@ -201,9 +203,21 @@ export class AuthManager {
   // session's own signer (see getSignerSwap).
   private signerSwap: { signer: unknown; depth: number } | null = null;
 
+  // Settles when the restore of the stored session (started by the
+  // constructor) has finished, signed in or not. `$userPublickey` is seeded
+  // from localStorage before this, so it can't tell "restoring" from
+  // "signed in"; code that needs the signer waits on this instead.
+  private restored: Promise<void>;
+
   constructor(ndk: any) {
     this.ndk = ndk;
-    this.initializeFromStorage();
+    if (browser && typeof window !== 'undefined') watchOtherTabs(window);
+    this.restored = this.initializeFromStorage().catch(() => {});
+  }
+
+  /** Resolves once the stored session's restore has finished (success or not). Never rejects. */
+  whenRestored(): Promise<void> {
+    return this.restored;
   }
 
   // Subscribe to auth state changes
@@ -231,6 +245,13 @@ export class AuthManager {
     // so they cannot reach this (see sessionCleanup for the gate list).
     if (this.authState.isAuthenticated && this.authState.publicKey) {
       clearAccountDataForUserChange(this.authState.publicKey);
+    }
+    // Before listeners too: they may start work for this account straight away.
+    if (updates.isAuthenticated && this.authState.publicKey) {
+      noteTabAccount(this.authState.publicKey);
+      guardSigner(this.signerSwap?.signer ?? this.ndk?.signer);
+    } else if (updates.publicKey === '') {
+      noteTabAccount('');
     }
 
     this.listeners.forEach((listener) => listener(this.authState));
@@ -264,6 +285,7 @@ export class AuthManager {
         try {
           const nip46Info: NIP46ConnectionInfo = JSON.parse(storedNip46);
           await this.reconnectNIP46(nip46Info);
+          checkStoredAccount();
           return;
         } catch (error) {
           console.error('Failed to restore NIP-46 authentication:', error);
@@ -1020,6 +1042,7 @@ export class AuthManager {
 
   // Disconnect NIP-46 bunker
   async disconnectNIP46(): Promise<void> {
+    const pubkey = this.signedInPubkey();
     this.nip46Signer = null;
     this.ndk.signer = null;
 
@@ -1034,7 +1057,7 @@ export class AuthManager {
     });
 
     this.clearStorage();
-    await clearAccountData();
+    await clearAccountData(pubkey);
   }
 
   // ============================================================
@@ -1885,14 +1908,22 @@ export class AuthManager {
   // confirmed vault with a synced copy can be restored by signing in with
   // the passkey. Without one, the backup key is the only way back, so the
   // caller must have had it saved first (backupSaved: the backup flow's
-  // Download or verified Copy) — refused otherwise.
-  forgetSavedLogin({ backupSaved = false }: { backupSaved?: boolean } = {}): void {
+  // Download or verified Copy) — refused otherwise. Changes this account
+  // hasn't sent go too, and first: the caller has warned about them, and if
+  // they can't be deleted the login stays.
+  async forgetSavedLogin({ backupSaved = false }: { backupSaved?: boolean } = {}): Promise<void> {
     if (!browser) throw new Error('Browser environment required');
     if (this.authState.isAuthenticated) throw new Error('Sign out first to forget a saved login.');
     const record = getVaultRecord();
     if (!record) return;
     if (!this.savedLoginHasServerCopy() && !backupSaved) {
       throw new Error('Save your backup key before forgetting this login.');
+    }
+    try {
+      await deleteKept(record.pubkey);
+    } catch (error) {
+      console.warn('[AuthManager] Could not delete kept changes:', error);
+      throw new Error('Could not forget this login.');
     }
     if (isVaultUnconfirmed(record)) localStorage.removeItem('nostrcooking_privateKey');
     deleteVaultRecord();
@@ -1904,6 +1935,10 @@ export class AuthManager {
     }
     this.unlockCancelledThisLoad = false;
     this.updateState({});
+    // Another open tab could still keep something until the login above was gone.
+    await deleteKept(record.pubkey).catch((error) =>
+      console.warn('[AuthManager] Could not delete kept changes again:', error)
+    );
   }
 
   // The saved login's key for the backup flow before Forget, without a
@@ -2303,8 +2338,18 @@ export class AuthManager {
     }
   }
 
+  // Whose data a logout deletes: a session that never came back is still theirs.
+  private signedInPubkey(): string {
+    return (
+      this.authState.publicKey ||
+      (browser && localStorage.getItem('nostrcooking_loggedInPublicKey')) ||
+      ''
+    );
+  }
+
   // Logout and clear all authentication data
   async logout(): Promise<void> {
+    const pubkey = this.signedInPubkey();
     // Clear NIP-46 signer if present
     if (this.nip46Signer) {
       this.nip46Signer = null;
@@ -2327,7 +2372,7 @@ export class AuthManager {
     // Wallets, cached balances, Spark mnemonics, group/publish/offline
     // databases. Explicit logout only — see sessionCleanup for why this
     // is not part of clearStorage().
-    await clearAccountData();
+    await clearAccountData(pubkey);
     this.ndk.signer = null;
   }
 
@@ -2370,10 +2415,23 @@ export class AuthManager {
 
 // Global auth manager instance
 let authManager: AuthManager | null = null;
+let resolveCreated: (m: AuthManager) => void = () => {};
+const created = new Promise<AuthManager>((resolve) => {
+  resolveCreated = resolve;
+});
+
+/**
+ * The auth manager, once the root layout has created it. Pages render (and
+ * can be used) before that, so a caller that needs the session waits here.
+ */
+export function whenAuthManagerCreated(): Promise<AuthManager> {
+  return created;
+}
 
 export function createAuthManager(ndk: any): AuthManager {
   if (!authManager) {
     authManager = new AuthManager(ndk);
+    resolveCreated(authManager);
   } else {
     // Update NDK instance if it has changed
     authManager['ndk'] = ndk;

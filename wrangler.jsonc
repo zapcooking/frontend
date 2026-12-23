@@ -13,7 +13,13 @@
   // The cron worker's wrangler.toml DOES pin account_id (Workers
   // config supports it).
   "compatibility_date": "2025-01-01",
-  "compatibility_flags": ["assets_navigation_prefers_asset_serving", "nodejs_compat"],
+  // enable_request_signal: request.signal fires when the visitor leaves, so an AI
+  // call nobody is waiting for stops (docs/ai/architecture.md).
+  "compatibility_flags": [
+    "assets_navigation_prefers_asset_serving",
+    "nodejs_compat",
+    "enable_request_signal"
+  ],
   "pages_build_output_dir": ".svelte-kit/cloudflare",
   "observability": {
     "enabled": true
@@ -106,6 +112,28 @@
     // production until the acceptance gates pass on preview; turning it
     // on is a one-line change here.
     "PUBLIC_APP_BANNER_ENABLED": "true",
+    "PUBLIC_KITCHEN_PROFILE_ENABLED": "true",
+    "PUBLIC_SOUS_CHEF_COOK_ENABLED": "true",
+    // Cheffy automatic cooking memory (docs/ai/kitchen-profile.md). Off in
+    // production; on for previews. Turning it on is a one-line change here.
+    "PUBLIC_CHEFFY_AUTO_MEMORY_ENABLED": "false",
+    // Nourish carb line (docs/ai/kitchen-profile.md). Off in production; on for previews.
+    "PUBLIC_NOURISH_CARB_LINE_ENABLED": "false",
+    // Keepers: "Make again" in Sous Chef, Find a dinner in Cheffy, My Kitchen →
+    // Keepers. Needs PUBLIC_SOUS_CHEF_COOK_ENABLED. "false" turns it off.
+    "PUBLIC_KEEPERS_ENABLED": "true",
+    // Dinner changes: Meal Planner → a planned dinner → Change this dinner
+    // (docs/dinner-changes.md). "false" turns it off.
+    "PUBLIC_DINNER_CHANGES_ENABLED": "true",
+    // Taste Test: Cheffy → a recipe → a grocery list (docs/taste-test.md). Off in production
+    // until Seth says yes; on for previews. Also makes free Cheffy replies longer.
+    "PUBLIC_TASTE_TEST_ENABLED": "false",
+    // Cooks' public pages at /kitchen/<name> (docs/kitchen-page-contract.md). Also needs
+    // the secret KITCHEN_PAGES_ACCOUNTS, the accounts that may have one, unless
+    // KITCHEN_PAGES_ALL_MEMBERS is "true". Leave that off until a name keeps working
+    // after a membership ends: see the contract.
+    "KITCHEN_PAGES_ENABLED": "false",
+    "KITCHEN_PAGES_ALL_MEMBERS": "false",
     // Cheffy chat runs on gpt-6-luna in production (docs/ai/luna.md).
     // Delete this line to roll back to the default (gpt-4.1-mini).
     "AI_CHEFFY_CHAT_MODEL": "gpt-6-luna",
@@ -130,7 +158,18 @@
         "LIVE_GUEST_CAP": "200",
         "LIVE_INPUT_PREFIX": "zc-live-preview-",
         // On for previews, so the banner can be checked before production.
-        "PUBLIC_APP_BANNER_ENABLED": "true"
+        "PUBLIC_APP_BANNER_ENABLED": "true",
+        "PUBLIC_KITCHEN_PROFILE_ENABLED": "true",
+        "PUBLIC_SOUS_CHEF_COOK_ENABLED": "true",
+        "PUBLIC_CHEFFY_AUTO_MEMORY_ENABLED": "true",
+        "PUBLIC_NOURISH_CARB_LINE_ENABLED": "true",
+        "PUBLIC_KEEPERS_ENABLED": "true",
+        "PUBLIC_DINNER_CHANGES_ENABLED": "true",
+        "PUBLIC_TASTE_TEST_ENABLED": "true",
+        // The same as production, so Cheffy's replies can be checked on a preview.
+        "AI_CHEFFY_CHAT_MODEL": "gpt-6-luna",
+        "KITCHEN_PAGES_ENABLED": "false",
+        "KITCHEN_PAGES_ALL_MEMBERS": "false"
       },
       "kv_namespaces": [
         {

@@ -1,5 +1,6 @@
 import { json, type RequestHandler } from '@sveltejs/kit';
 import { env } from '$env/dynamic/private';
+import { pantryUrl } from '$lib/pantry.server';
 
 /**
  * Server-side proxy for the member relay's weekly new-recipe stats.
@@ -20,7 +21,7 @@ export const GET: RequestHandler = async ({ platform }) => {
   }
 
   try {
-    const res = await fetch('https://pantry.zap.cooking/api/stats/recipes-by-week', {
+    const res = await fetch(pantryUrl('/api/stats/recipes-by-week'), {
       headers: {
         Authorization: `Bearer ${apiSecret}`
       }

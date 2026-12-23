@@ -11,6 +11,11 @@ import {
 } from './goLive';
 import type { StreamItem } from './types';
 
+// Our own relay's copy has its own tests (ownRelayRecipe.test.ts); no relay is asked here.
+vi.mock('$lib/openRecipe', () => ({
+  openRecipe: (_ndk: unknown, _address: unknown, publicCopy: Promise<unknown>) => publicCopy
+}));
+
 const HOST = 'f'.repeat(64);
 const session = (over: Partial<GoLiveSession> = {}): GoLiveSession => ({
   id: 'a'.repeat(32),

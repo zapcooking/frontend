@@ -2,20 +2,36 @@
   import { onMount, onDestroy } from 'svelte';
   import { browser } from '$app/environment';
   import { goto } from '$app/navigation';
-  import { userPublickey } from '$lib/nostr';
+  import { ndk, userPublickey } from '$lib/nostr';
   import { page } from '$app/stores';
-  import { lightningService } from '$lib/lightningService';
+  import { activeWallet } from '$lib/wallet/walletStore';
+  import { appLightningCheckout, isInAppWallet } from '$lib/membership/appLightningCheckout';
+  import { startCardCheckout } from '$lib/membership/cardCheckout';
+  import { CheckoutStopped, type CheckoutNotice as Notice } from '$lib/membership/checkoutNotice';
+  import CheckoutNotice from '../../../components/membership/CheckoutNotice.svelte';
+  import LightningPaymentStatus from '../../../components/membership/LightningPaymentStatus.svelte';
 
   type PaymentMethod = 'stripe' | 'lightning';
 
   let paymentMethod: PaymentMethod = 'stripe';
-  let loading = false;
+  let cardLoading = false;
   let error: string | null = null;
-  let lightningInvoice: string | null = null;
-  let paymentHash: string | null = null;
-  let receiveRequestId: string | null = null;
-  let pollInterval: ReturnType<typeof setInterval> | null = null;
-  let paymentConfirmed = false;
+
+  // Lightning: pays from the member's own wallet when it can, and never makes
+  // a second invoice while the first might still be paid.
+  const lightning = appLightningCheckout('cook', (invoice) => {
+    // The server decides the amount charged: show it in place of the estimate.
+    if (invoice.discountedUsdAmount !== null) discountedUsdAmount = invoice.discountedUsdAmount;
+    if (invoice.amountSats !== null) amountSats = invoice.amountSats;
+  });
+  $: loading = cardLoading || $lightning.busy;
+
+  // Why this account shouldn't pay now. Shown instead of the checkout, and only
+  // to the account it is about.
+  let cardStopped: { pubkey: string; notice: Notice } | null = null;
+  $: stopped = [cardStopped, $lightning.stopped].find((s) => s?.pubkey === $userPublickey);
+  $: paysFromWallet = isInAppWallet($activeWallet);
+  $: lightning.optionsChanged(selectedPeriod, appliedPromo?.code);
 
   $: isLoggedIn = $userPublickey && $userPublickey.length > 0;
 
@@ -30,9 +46,7 @@
   // because the two paths are different products: card is a Stripe subscription
   // (`mode: 'subscription'` at stripeService.server.ts:96, with a recurring
   // year/month interval at :89-91) and renews on its own; Lightning buys a fixed
-  // term (api/membership/strike-webhook/+server.ts:123 -> registerMember with
-  // paymentMethod 'lightning_strike', which sets subscriptionMonths 12 or 1 at
-  // memberRegistration.server.ts:57-61) with no
+  // term (12 months or 1, see monthsForPeriod in $lib/stripeRenewal) with no
   // subscription behind it, so it lapses. One hardcoded line cannot be true for both.
   // Deliberately no dollar amount here: the price is already on screen in
   // .checkout-price, and stripeService sets `allow_promotion_codes: true`, so a
@@ -126,6 +140,9 @@
     
     // Fetch Bitcoin price quote
     fetchBitcoinPriceQuote();
+
+    // A Lightning payment from before a reload may still be going through.
+    void lightning.resume();
   });
   
   async function fetchBitcoinPriceQuote() {
@@ -170,268 +187,46 @@
   }
 
   async function proceedWithStripe() {
-    loading = true;
     error = null;
+    // A Lightning payment that may still go through would be paid for twice.
+    if (!(await lightning.clearToPayAnotherWay())) return;
+    cardLoading = true;
 
     try {
       const baseUrl = window.location.origin;
       const successUrl = `${baseUrl}/membership/cook-plus-checkout?payment=success&session_id={CHECKOUT_SESSION_ID}`;
       const cancelUrl = `${baseUrl}/membership/cook-plus-checkout?payment=canceled`;
 
-      console.log('[Cook+ Checkout] Creating Stripe session...');
-      const response = await fetch('/api/stripe/create-session', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({
-          tier: 'cook',
-          period: selectedPeriod,
-          successUrl,
-          cancelUrl,
-          customerEmail: undefined,
-          pubkey: $userPublickey,
-        }),
+      window.location.href = await startCardCheckout($ndk, {
+        tier: 'cook',
+        period: selectedPeriod,
+        successUrl,
+        cancelUrl,
+        pubkey: $userPublickey
       });
-
-      if (!response.ok) {
-        let errorMessage = 'Failed to create checkout session';
-        try {
-          const data = await response.json();
-          errorMessage = data.error || errorMessage;
-          if (data.hint) {
-            errorMessage += ` (${data.hint})`;
-          }
-        } catch (parseError) {
-          const text = await response.text();
-          errorMessage = `Server error: ${response.status} ${response.statusText}`;
-          console.error('[Cook+ Checkout] Error response:', text);
-        }
-        throw new Error(errorMessage);
-      }
-
-      const data = await response.json();
-      console.log('[Cook+ Checkout] Session created, redirecting to Stripe...');
-      
-      if (!data.url) {
-        throw new Error('No checkout URL returned from server');
-      }
-
-      window.location.href = data.url;
-      
     } catch (err) {
+      if (err instanceof CheckoutStopped) {
+        cardStopped = { pubkey: $userPublickey, notice: err.notice };
+        cardLoading = false;
+        return;
+      }
       console.error('[Cook+ Checkout] Error:', err);
       error = err instanceof Error ? err.message : 'Failed to start checkout. Please try again.';
-      loading = false;
+      cardLoading = false;
     }
   }
 
   async function proceedWithLightning() {
-    if (!$userPublickey) {
-      error = 'Please log in to continue';
-      return;
-    }
-
-    loading = true;
     error = null;
-    lightningInvoice = null;
-    paymentHash = null;
-    receiveRequestId = null;
-
-    try {
-      console.log('[Cook+ Checkout] Creating Lightning invoice...');
-      const response = await fetch('/api/membership/create-lightning-invoice', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({
-          pubkey: $userPublickey,
-          tier: 'cook',
-          period: selectedPeriod,
-          promoCode: appliedPromo?.code,
-        }),
-      });
-
-      if (!response.ok) {
-        let errorMessage = 'Failed to create Lightning invoice';
-        try {
-          const data = await response.json();
-          errorMessage = data.error || errorMessage;
-        } catch (parseError) {
-          errorMessage = `Server error: ${response.status} ${response.statusText}`;
-        }
-        throw new Error(errorMessage);
-      }
-
-      const data = await response.json();
-      console.log('[Cook+ Checkout] Lightning invoice created');
-
-      lightningInvoice = data.invoice;
-      paymentHash = data.paymentHash;
-      receiveRequestId = data.receiveRequestId;
-      // The displayed price must equal what we're actually charging. Warn if the
-      // invoice's sats differ from what the card previewed before reconciling.
-      if (typeof data.amountSats === 'number' && amountSats !== null && data.amountSats !== amountSats) {
-        console.warn('[Cook+ Checkout] Displayed sats != invoice sats', {
-          displayed: amountSats,
-          invoice: data.amountSats,
-          promo: appliedPromo?.code ?? null
-        });
-      }
-      // Server is the source of truth for the charged amount — reflect any
-      // promo-adjusted figures it returned.
-      if (typeof data.discountedUsdAmount === 'number') discountedUsdAmount = data.discountedUsdAmount;
-      if (typeof data.amountSats === 'number') amountSats = data.amountSats;
-
-      const { setPaid } = await lightningService.launchPayment({
-        invoice: data.invoice,
-        verify: undefined,
-        onPaid: async (response) => {
-          stopPaymentPolling();
-          if (!paymentConfirmed) {
-            console.log('[Cook+ Checkout] Lightning payment completed, verifying...');
-            await verifyLightningPayment(response.preimage || '');
-          }
-        },
-        onCancelled: () => {
-          stopPaymentPolling();
-          console.log('[Cook+ Checkout] Lightning payment cancelled');
-          loading = false;
-          error = 'Payment cancelled';
-        }
-      });
-
-      // Start polling our verify endpoint to detect external wallet payments
-      startPaymentPolling(setPaid);
-
-    } catch (err) {
-      console.error('[Cook+ Checkout] Error:', err);
-      error = err instanceof Error ? err.message : 'Failed to create Lightning invoice. Please try again.';
-      loading = false;
-    }
+    await lightning.pay({
+      period: selectedPeriod,
+      promoCode: appliedPromo?.code,
+      shownSats: amountSats,
+      description: 'Cook+ membership'
+    });
   }
 
-  async function verifyLightningPayment(_preimage: string) {
-    if (!receiveRequestId || !$userPublickey) {
-      error = 'Missing payment information';
-      loading = false;
-      return;
-    }
-
-    try {
-      console.log('[Cook+ Checkout] Verifying Lightning payment...');
-      const response = await fetch('/api/membership/verify-lightning-payment', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({
-          receiveRequestId,
-          paymentHash,
-          pubkey: $userPublickey,
-          tier: 'cook',
-          period: selectedPeriod,
-        }),
-      });
-
-      if (!response.ok) {
-        let errorMessage = 'Failed to verify payment';
-        try {
-          const data = await response.json();
-          errorMessage = data.error || errorMessage;
-        } catch (parseError) {
-          errorMessage = `Server error: ${response.status} ${response.statusText}`;
-        }
-        throw new Error(errorMessage);
-      }
-
-      const data = await response.json();
-      
-      if (data.success) {
-        // Build success URL with NIP-05 info if available
-        const params = new URLSearchParams({
-          payment_method: 'lightning',
-          tier: 'cook'
-        });
-        if (data.nip05) {
-          params.set('nip05', data.nip05);
-        }
-        if (data.nip05Username) {
-          params.set('nip05_username', data.nip05Username);
-        }
-        goto(`/membership/confirmation?${params.toString()}`);
-      } else {
-        throw new Error('Payment verification failed');
-      }
-
-    } catch (err) {
-      console.error('[Cook+ Checkout] Verification error:', err);
-      error = err instanceof Error ? err.message : 'Failed to verify payment. Please contact support.';
-      loading = false;
-    }
-  }
-
-  function startPaymentPolling(setPaid: (response: { preimage: string }) => void) {
-    pollInterval = setInterval(async () => {
-      if (paymentConfirmed || !receiveRequestId || !$userPublickey) return;
-
-      try {
-        const response = await fetch('/api/membership/verify-lightning-payment', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            receiveRequestId,
-            paymentHash,
-            pubkey: $userPublickey,
-            tier: 'cook',
-            period: selectedPeriod,
-          }),
-        });
-
-        if (response.ok) {
-          const data = await response.json();
-          if (data.success) {
-            paymentConfirmed = true;
-            stopPaymentPolling();
-            setPaid({ preimage: 'strike-confirmed' });
-            const params = new URLSearchParams({
-              payment_method: 'lightning',
-              tier: 'cook'
-            });
-            if (data.nip05) params.set('nip05', data.nip05);
-            if (data.nip05Username) params.set('nip05_username', data.nip05Username);
-            goto(`/membership/confirmation?${params.toString()}`);
-          }
-        } else if (response.status === 402) {
-          // Payment still pending; keep polling.
-          return;
-        } else {
-          // Terminal error: stop polling and log the error.
-          stopPaymentPolling();
-          try {
-            const errorData = await response.json();
-            console.error('Lightning payment verification failed:', errorData);
-          } catch {
-            console.error('Lightning payment verification failed with status', response.status);
-          }
-        }
-      } catch {
-        // Network error, keep polling
-      }
-    }, 3000);
-  }
-
-  function stopPaymentPolling() {
-    if (pollInterval) {
-      clearInterval(pollInterval);
-      pollInterval = null;
-    }
-  }
-
-  onDestroy(() => {
-    stopPaymentPolling();
-  });
+  onDestroy(() => lightning.destroy());
 </script>
 
 <svelte:head>
@@ -440,6 +235,13 @@
 
 <div class="checkout-page">
   <div class="checkout-container">
+    {#if stopped}
+      <CheckoutNotice
+        notice={stopped.notice}
+        onRetry={() => lightning.recheck()}
+        retrying={$lightning.busy}
+      />
+    {:else}
     <h1>Join Cook+</h1>
     
     {#if error}
@@ -473,6 +275,10 @@
             </li>
             <li>
               <span class="checkmark">✓</span>
+              <span class="feature-text">Nourish - See how a recipe or meal scores for real food, gut health, protein and more</span>
+            </li>
+            <li>
+              <span class="checkmark">✓</span>
               <span class="feature-text">Cheffy - Kitchen Companion, 300 messages a month</span>
             </li>
             <li>
@@ -492,10 +298,6 @@
             <li>
               <span class="checkmark">✓</span>
               <span class="feature-text">Access to pantry.zap.cooking private relay</span>
-            </li>
-            <li>
-              <span class="checkmark">✓</span>
-              <span class="feature-text">Featured recipe collections</span>
             </li>
             <li>
               <span class="checkmark">✓</span>
@@ -632,7 +434,7 @@
         disabled={loading || !isLoggedIn}
       >
         {#if loading}
-          {#if paymentMethod === 'lightning' && lightningInvoice}
+          {#if $lightning.waiting}
             Waiting for payment...
           {:else}
             Processing...
@@ -646,14 +448,19 @@
         {/if}
       </button>
 
+      <LightningPaymentStatus checkout={lightning} />
+
       <p class="checkout-note">
         {#if paymentMethod === 'stripe'}
           🔒 Secure payment via Stripe
+        {:else if paysFromWallet}
+          ⚡ Pays from your Zap Cooking wallet
         {:else}
           ⚡ Instant payment via Bitcoin Lightning Network
         {/if}
       </p>
     </div>
+    {/if}
   </div>
 </div>
 

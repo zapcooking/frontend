@@ -25,12 +25,14 @@ import {
   FAILURE_MODES,
   FEATURE_CASES,
   MARK,
+  cutInHalf,
   makeEvent,
   memberEnv,
   providerFetch,
   type FeatureCase,
   type ProviderMode
 } from './eval/featureCases';
+import { createRateDatabase } from '../../../test/rateDatabase';
 import { featureEnvKey } from './config';
 
 const mocks = vi.hoisted(() => ({
@@ -117,6 +119,21 @@ for (const c of FEATURE_CASES) describe(c.id, () => {
     expect(logs.some((l) => l.startsWith(`[ai] `) && l.includes(`feature=${c.feature}`) && l.includes('outcome=ok'))).toBe(true);
   });
 
+  // What each route does today with a cut-off reply. A change here is a
+  // change to what people see (or pay for), so it should be deliberate.
+  it(`cut off half way: ${c.whenCutOff}, marked in the log, one provider call`, async () => {
+    const { res, text } = await run(c, 'cut-off');
+    const data = JSON.parse(text);
+    expect(c.isSuccess(res.status, data)).toBe(c.whenCutOff !== 'refused');
+    if (c.whenCutOff === 'none-found') expect(data.ingredients).toEqual([]);
+    if (c.whenCutOff === 'shown') {
+      expect(data.output ?? data.introduction).toBe(cutInHalf(c.goodOutput));
+    }
+    expect(providerCalls()).toBe(1);
+    expect(logs.filter((l) => l.startsWith('[ai] ') && l.includes('cut_off=length')).length).toBeGreaterThan(0);
+    expectNoMarkersLogged();
+  });
+
   if (!c.structured) {
     it('non-JSON text is a valid answer for a free-text feature', async () => {
       const { res, text } = await run(c, 'malformed');
@@ -170,7 +187,7 @@ for (const c of FEATURE_CASES) describe(c.id, () => {
     it('non-member: refused, provider never called', async () => {
       mocks.hasActiveMembership.mockResolvedValue(false);
       mocks.checkMembership.mockResolvedValue({ state: 'inactive', found: false, reason: 'not-found' });
-      const { res } = await run(c, 'success');
+      const { res } = await run(c, 'success', memberEnv({ SCHEDULER_DB: createRateDatabase() }));
       expect(res.status).toBe(403);
       expect(providerCalls()).toBe(0);
     });

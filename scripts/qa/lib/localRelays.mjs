@@ -140,6 +140,30 @@ export async function startRelayNet({ behaviors = {} } = {}) {
   const publicWrites = [];
   const blockedReads = [];
 
+  /** Start a relay; returns its port. Something else may take a free port first: try another. */
+  async function serve(tries = 3) {
+    const port = await freePort();
+    const child = spawn(NAK, ['serve', '--hostname', '127.0.0.1', '--port', String(port), '-q'], {
+      stdio: 'ignore'
+    });
+    children.push(child);
+    const gone = new Promise((_, reject) => {
+      child.once('error', reject);
+      child.once('exit', () => reject(new Error(`nak serve on ${port} stopped`)));
+    });
+    gone.catch(() => {});
+    try {
+      const up = waitForPort(port);
+      up.catch(() => {});
+      await Promise.race([up, gone]);
+      return port;
+    } catch (error) {
+      child.kill();
+      if (tries <= 1) throw error;
+      return serve(tries - 1);
+    }
+  }
+
   /** The local relay standing in for `url`, started on first use. */
   function local(url) {
     const k = relayKey(url);
@@ -147,12 +171,7 @@ export async function startRelayNet({ behaviors = {} } = {}) {
       relays.set(
         k,
         (async () => {
-          const port = await freePort();
-          const child = spawn(NAK, ['serve', '--hostname', '127.0.0.1', '--port', String(port), '-q'], {
-            stdio: 'ignore'
-          });
-          children.push(child);
-          await waitForPort(port);
+          const port = await serve();
           const lu = `ws://127.0.0.1:${port}`;
           for (const ev of everywhere) await sendEvent(lu, ev);
           return lu;

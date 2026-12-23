@@ -17,6 +17,8 @@
    */
 
   import NourishDimensionTile from './NourishDimensionTile.svelte';
+  import NourishHouseholdNote from './NourishHouseholdNote.svelte';
+  import NourishCarbLimitNote from './NourishCarbLimitNote.svelte';
   import LeafIcon from 'phosphor-svelte/lib/Leaf';
   import ArrowUpIcon from 'phosphor-svelte/lib/ArrowUp';
   import SparkleIcon from 'phosphor-svelte/lib/Sparkle';
@@ -31,6 +33,12 @@
    * the card renders exactly as today (no empty row, no placeholder).
    */
   export let macros: NourishMacros | undefined = undefined;
+  /**
+   * The recipe's text now, and the hash of the text it was scored from.
+   * Null for a scan, which has no recipe: no carb limit line there.
+   */
+  export let recipeContent: string | null = null;
+  export let scoreHash: string | undefined = undefined;
   export let quickTake: string = '';
   export let improvements: string[] = [];
   export let ingredientSignals: IngredientSignal[] = [];
@@ -355,6 +363,12 @@
         </div>
       </div>
     </div>
+    <!-- Cooking preferences beta: household view of the same estimate. -->
+    <NourishHouseholdNote {macros} />
+  {/if}
+  <!-- Outside the macros block: a missing estimate is said too. -->
+  {#if recipeContent !== null}
+    <NourishCarbLimitNote {macros} {promptVersion} {recipeContent} {scoreHash} />
   {/if}
 
   <!-- Nourish Profile — 2-column tile grid. 8 tiles land as 4 full rows. -->

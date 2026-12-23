@@ -7,7 +7,8 @@
  *
  *   request id (random, per call) · feature · provider · model ·
  *   outcome (ok or a normalized error category) · HTTP status ·
- *   duration · time to first byte · request size · token counts
+ *   duration · time to first byte · request size · reply limit · token counts ·
+ *   whether the reply was cut off (length or filter)
  *
  * Never logged, anywhere in the AI path: prompts, conversations, model
  * output, recipes, pantry or grocery contents, dietary preferences,
@@ -17,7 +18,7 @@
  */
 
 import { isAiError, type AiErrorCategory } from './errors';
-import type { AiFeature, AiProviderId } from './types';
+import type { AiCutOff, AiFeature, AiProviderId } from './types';
 
 export interface AiLogFields {
   requestId: string;
@@ -29,9 +30,11 @@ export interface AiLogFields {
   durationMs: number;
   ttfbMs?: number;
   requestChars?: number;
+  maxOutputTokens?: number;
   inputTokens?: number;
   outputTokens?: number;
   totalTokens?: number;
+  cutOff?: AiCutOff;
 }
 
 function num(value: number | undefined): string | undefined {
@@ -50,9 +53,11 @@ export function formatAiLogLine(f: AiLogFields): string {
     ['ms', num(f.durationMs)],
     ['ttfb_ms', num(f.ttfbMs)],
     ['req_chars', num(f.requestChars)],
+    ['tokens_max', num(f.maxOutputTokens)],
     ['tokens_in', num(f.inputTokens)],
     ['tokens_out', num(f.outputTokens)],
-    ['tokens_total', num(f.totalTokens)]
+    ['tokens_total', num(f.totalTokens)],
+    ['cut_off', f.cutOff]
   ];
   return (
     '[ai] ' +

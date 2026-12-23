@@ -19,7 +19,8 @@
     buildRichShareText,
     socialShareUrls
   } from '$lib/utils/share';
-  import { resolveHandleForPubkey } from '$lib/vanityUrl';
+  import type { NDKEvent } from '@nostr-dev-kit/ndk';
+  import { resolveHandleForPubkey, resolveVanityShareUrl } from '$lib/vanityUrl';
 
   export let open = false;
   export let url = '';
@@ -29,13 +30,16 @@
   export let imageName: string = 'zap-cooking-note.png';
   export let isGeneratingImage: boolean = false;
   export let onGenerateImage: (() => Promise<void>) | null = null;
-  /** Verified vanity URL (zap.cooking/<handle>/<slug>) — preferred over
-   * minting a short link when the caller has resolved one for the author. */
-  export let vanityUrl = '';
+  /** The recipe or article being shared. If its author has a zap.cooking
+   * name, its own link (zap.cooking/<name>/<identifier>) is used instead of
+   * a short one. Asked only when this opens. */
+  export let post: { pubkey: string; identifier: string } | null = null;
   /** Author's pubkey of the thing being shared. When the author holds a
    * verified zap.cooking handle, the minted short link is namespaced
    * under it (zap.cooking/<handle>/<code>) instead of /s/<code>. */
   export let authorPubkey = '';
+  /** The note being shared, if it is one: a link under its author's name needs it. */
+  export let note: NDKEvent | null = null;
 
   let copied = false;
   let copyTimeout: ReturnType<typeof setTimeout> | null = null;
@@ -74,13 +78,10 @@
     return url;
   })();
 
-  // Vanity URL (verified author handle) is the primary share URL; the
-  // minted short link is the fallback for authors without handles.
-  $: effectiveShareUrl = vanityUrl || (shortUrlResult?.shortUrl ?? displayUrl);
+  $: effectiveShareUrl = shortUrlResult?.shortUrl ?? displayUrl;
 
-  // Auto-fetch short link when share modal opens (skipped when a vanity
-  // URL is present — there's nothing to mint).
-  $: if (browser && open && displayUrl && !vanityUrl && !shortUrlResult && !loadingShort && !shortError) {
+  // Get the link when the share modal opens.
+  $: if (browser && open && displayUrl && !shortUrlResult && !loadingShort && !shortError) {
     getShortLink();
   }
 
@@ -205,17 +206,27 @@
     loadingShort = true;
     shortError = null;
     shortUrlResult = null;
+    const asked = displayUrl;
+    // Closed, or showing something else by now: this answer isn't for it.
+    const stale = () => !open || displayUrl !== asked;
     try {
+      const own = post && (await resolveVanityShareUrl(post.pubkey, post.identifier));
+      if (stale()) return;
+      if (own) {
+        shortUrlResult = { shortUrl: own, shortCode: '' };
+        return;
+      }
       const namespace = await resolveNamespace();
       const res = await fetch('/api/shorten', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          url: displayUrl,
-          ...(namespace ? { namespace, authorPubkey } : {})
+          url: asked,
+          ...(namespace ? { namespace, authorPubkey, note: note?.rawEvent() } : {})
         })
       });
       const data = await res.json();
+      if (stale()) return;
       if (!res.ok) {
         // The rate limiter returns a machine code ('rate_limited'); don't
         // show that to a human.
@@ -231,7 +242,7 @@
         shortError = data?.error ?? 'Could not create short link';
       }
     } catch (err) {
-      shortError = 'Network error – try again';
+      if (!stale()) shortError = 'Network error – try again';
     } finally {
       loadingShort = false;
     }

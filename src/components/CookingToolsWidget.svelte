@@ -20,6 +20,7 @@
     markTimerDone,
     formatTime,
     getRemainingTime,
+    DONE_TIMER_EXPIRY_MS,
     type TimerItem
   } from '$lib/timerStore';
   import {
@@ -302,7 +303,6 @@
 
   function checkForCompletedTimers() {
     const now = Date.now();
-    const expiryMs = import.meta.env.DEV ? 2 * 60 * 1000 : 60 * 60 * 1000;
     timers.forEach((timer) => {
       if (timer.status === 'running' && now >= timer.endsAt) {
         markTimerDone(timer.id);
@@ -320,7 +320,7 @@
           }
         }
       }
-      if (timer.status === 'done' && timer.endsAt && now - timer.endsAt >= expiryMs) {
+      if (timer.status === 'done' && timer.endsAt && now - timer.endsAt >= DONE_TIMER_EXPIRY_MS) {
         void cancelTimer(timer.id);
       }
     });

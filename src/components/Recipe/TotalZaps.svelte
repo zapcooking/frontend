@@ -25,11 +25,21 @@
     hasUserZapped = false;
 
     try {
+      const dTag = event.tags.find((tag) => tag[0] === 'd')?.[1];
+      const authorPubkey = event.author?.hexpubkey || event.pubkey;
+      const aTag = dTag && authorPubkey ? `${event.kind}:${authorPubkey}:${dTag}` : undefined;
+
       // Zap receipts come from the aggregator relays via the shared NDK
-      // pool (used to be five dedicated raw WebSockets per mount).
-      const tally = await fetchZapTally(event.id);
+      // pool (deduped with TopZappers via in-flight cache).
+      const tally = await fetchZapTally(event.id, 500, 6000, aTag);
+
+      // Component may have unmounted while fetchZapTally was in flight
+      if (!mounted) return;
 
       totalZapAmount = tally.totalSats;
+      // Seed processedZapIds with all historical receipts already tallied
+      // so the live subscription below never double-counts them!
+      processedZapIds = new Set(tally.zapIds);
 
       // Check if current user zapped
       if ($userPublickey && tally.satsByZapper.has($userPublickey)) {
@@ -43,10 +53,7 @@
         subscription.stop();
       }
 
-      const dTag = event.tags.find((tag) => tag[0] === 'd')?.[1];
-      if (dTag) {
-        const aTag = `${event.kind}:${event.author?.hexpubkey || event.pubkey}:${dTag}`;
-
+      if (aTag) {
         const filters = [
           { kinds: [9735], '#a': [aTag] },
           { kinds: [9735], '#e': [event.id] }
@@ -55,10 +62,24 @@
         subscription = $ndk.subscribe(filters);
 
         subscription.on('event', (zapEvent: NDKEvent) => {
-          if (processedZapIds.has(zapEvent.id)) return;
+          if (!zapEvent.id || processedZapIds.has(zapEvent.id)) return;
           processedZapIds.add(zapEvent.id);
           const { sats } = extractZapAmountSats(zapEvent);
           if (sats > 0) totalZapAmount += sats;
+
+          if ($userPublickey && !hasUserZapped) {
+            const descTag = zapEvent.tags.find((t) => t[0] === 'description');
+            if (descTag?.[1]) {
+              try {
+                const zapRequest = JSON.parse(descTag[1]);
+                if (zapRequest.pubkey === $userPublickey) {
+                  hasUserZapped = true;
+                }
+              } catch {
+                // Ignore malformed description tags
+              }
+            }
+          }
         });
       }
 

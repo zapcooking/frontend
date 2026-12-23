@@ -9,10 +9,10 @@ import {
 } from 'nostr-tools';
 import { normalizeUrl, sha256Hex } from '$lib/nip98';
 
-const { hasActiveMembership, parseRecipe, checkPerIpRateLimit } = vi.hoisted(() => ({
+const { hasActiveMembership, parseRecipe, countRequest } = vi.hoisted(() => ({
   hasActiveMembership: vi.fn(),
   parseRecipe: vi.fn(),
-  checkPerIpRateLimit: vi.fn()
+  countRequest: vi.fn()
 }));
 
 vi.mock('$lib/membershipApi.server', () => ({
@@ -23,8 +23,8 @@ vi.mock('$lib/parseRecipe.server', () => ({
   parseRecipe
 }));
 
-vi.mock('$lib/ipRateLimit.server', () => ({
-  checkPerIpRateLimit
+vi.mock('$lib/rateCounter.server', () => ({
+  countRequest
 }));
 
 import { POST } from './+server';
@@ -63,8 +63,8 @@ beforeEach(() => {
   parseRecipe.mockReset();
   parseRecipe.mockResolvedValue({ ok: true, recipe: MOCK_RECIPE });
 
-  checkPerIpRateLimit.mockReset();
-  checkPerIpRateLimit.mockResolvedValue({ limited: false });
+  countRequest.mockReset();
+  countRequest.mockResolvedValue(null);
 });
 
 async function signAuthEvent(opts: {
@@ -198,7 +198,7 @@ describe('POST /api/extract-recipe auth', () => {
 
     expect(response.status).toBe(200);
     expect(hasActiveMembership).not.toHaveBeenCalled();
-    expect(checkPerIpRateLimit).toHaveBeenCalled();
+    expect(countRequest).toHaveBeenCalled();
     expect(parseRecipe).toHaveBeenCalled();
   });
 });
@@ -298,13 +298,17 @@ describe('POST /api/extract-recipe error taxonomy', () => {
     }
 
     // 429 — rate-limited url import (response shape untouched)
-    checkPerIpRateLimit.mockResolvedValue({
-      limited: true,
-      body: { error: 'rate_limited', retryAfter: 60, scope: 'extract-url' },
-      ipHash: 'abcdef0123456789'
-    });
+    countRequest.mockResolvedValue({ error: 'rate_limited', retryAfter: 60, scope: 'per-hour' });
     const limited = await invokePost({ body: { type: 'url', url: 'https://e.com/r' } });
     expect(limited.status).toBe(429);
     expect((await limited.json()).error).toBe('rate_limited');
+  });
+
+  it('url import that cannot be counted → 503 and no AI call', async () => {
+    countRequest.mockResolvedValue('unavailable');
+    const response = await invokePost({ body: { type: 'url', url: 'https://e.com/r' } });
+    expect(response.status).toBe(503);
+    expect(await response.json()).toMatchObject({ success: false, code: 'AI_UNAVAILABLE' });
+    expect(parseRecipe).not.toHaveBeenCalled();
   });
 });

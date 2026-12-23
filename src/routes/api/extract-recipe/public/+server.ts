@@ -13,8 +13,8 @@
  *     be abused for vision/text extraction.
  *   - SSRF/size cap: enforced inside `parseRecipe` (http(s) only, private
  *     IP ranges blocked, 5 MB response cap).
- *   - Per-IP rate limit: 8/hour, 30/day via `NOURISH_FLAGS` KV with the
- *     `extract-url` scope. Trivially bypassable IP rotation is accepted
+ *   - Per-IP rate limit: 8/hour, 30/day, counted in `SCHEDULER_DB`
+ *     ($lib/rateCounter.server) with the `extract-url` scope. Trivially bypassable IP rotation is accepted
  *     — this is a cost-cap, not an abuse shield.
  *
  * Request body:
@@ -25,6 +25,7 @@
  *   400 { success: false, error: string, code: ExtractErrorCode }
  *   429 { error: 'rate_limited', retryAfter, scope }
  *   500 { success: false, error: string, code: ExtractErrorCode }
+ *   503 same shape: AI is switched off, or the request could not be counted
  *
  * `code` is additive — statuses are frozen (mobile clients branch on the
  * numeric status; see $lib/extractErrors).
@@ -32,7 +33,7 @@
 
 import { json, type RequestHandler } from '@sveltejs/kit';
 import { parseRecipe, MAX_URL_CHARS } from '$lib/parseRecipe.server';
-import { checkPerIpRateLimit } from '$lib/ipRateLimit.server';
+import { countRequest } from '$lib/rateCounter.server';
 import { EXTRACT_ERROR_FALLBACK } from '$lib/extractErrors';
 import { createAiClient, safeErrorSummary } from '$lib/server/ai';
 
@@ -72,24 +73,27 @@ export const POST: RequestHandler = async ({ request, getClientAddress, platform
       return json({ success: false, error: 'URL is too long', code: 'INVALID_URL' }, { status: 400 });
     }
 
-    // Per-IP cap. Falls open if KV is unbound (local dev without
-    // bindings) — client-side rate limit still applies there.
+    // Per-IP cap. Each import costs money and this is open to anyone, so
+    // if it can't be counted it isn't done.
     let ip = '127.0.0.1';
     try {
       ip = getClientAddress();
     } catch {
       // Local dev / missing CF headers. Use loopback sentinel.
     }
-    const kv = platform?.env?.NOURISH_FLAGS;
-    const rl = await checkPerIpRateLimit(kv, {
+    const refused = await countRequest(platform?.env?.SCHEDULER_DB, {
       ip,
       scope: 'extract-url',
       perHour: PER_HOUR,
       perDay: PER_DAY
     });
-    if (rl.limited) {
-      return json(rl.body, { status: 429 });
+    if (refused === 'unavailable') {
+      return json(
+        { success: false, error: EXTRACT_ERROR_FALLBACK.AI_UNAVAILABLE, code: 'AI_UNAVAILABLE' },
+        { status: 503 }
+      );
     }
+    if (refused) return json(refused, { status: 429 });
 
     const result = await parseRecipe(ai, { type: 'url', url });
     if (!result.ok) {

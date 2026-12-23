@@ -31,12 +31,16 @@ device ──HTTPS──▶ Cloudflare Worker (our route) ──HTTPS──▶ O
 
 ```
 [ai] id=<random uuid> feature=<id> provider=<id> model=<id> outcome=<ok|category>
-     http=<status> ms=<duration> ttfb_ms=<…> req_chars=<…> tokens_in=<…> tokens_out=<…> tokens_total=<…>
+     http=<status> ms=<duration> ttfb_ms=<…> req_chars=<…>
+     tokens_max=<reply limit> tokens_in=<…> tokens_out=<…> tokens_total=<…>
+     cut_off=<length|filter>   (only when the provider stopped early)
 ```
 
 There is no user identifier in that line, so it cannot be joined into a per-user trail.
 A second line with the same `id` and `outcome=invalid_output|empty_response` marks a call
-whose output failed parsing.
+whose output failed parsing. Meal plan, recipe import, Nourish score and Nourish scan log two
+lines with the same `id` when the JSON can't be read, and both carry `cut_off`, so count unique
+ids, not lines.
 
 **Never logged:** prompts and conversations; model output; recipe contents; pantry
 contents; grocery lists; dietary preferences; images or base64; user-supplied URLs; Nostr
@@ -85,6 +89,24 @@ network error, timeout), captures every console call serialized as a log pipelin
 (`util.inspect`, stacks included), and fails if any marker appears. A mutation check
 during development (re-adding one old-style log line) confirmed the suite catches it.
 It also asserts the client never receives the provider's raw error text.
+
+## Cooking preferences (beta)
+
+Behind `PUBLIC_KITCHEN_PROFILE_ENABLED` (off by default). The profile is stored on the
+device only. Cheffy sends at most three structured values (household servings, weeknight
+time limit, pantry-first boolean), plus the dietary goal under its own opt-in (below), and only those that apply to the message, when the cook
+turns the toggle on. Pantry contents are never part of it.
+
+Organic memory (same flag) keeps, on the device only, how each saved preference was learned
+(source and day) and, for the weeknight-limit suggestion, the slot key and total minutes of
+recent weeknight dinners the cook picked in the planner. No recipe names, message text or
+transcripts. Nothing is saved without a tap, and none of it is sent. See
+[kitchen-profile.md](./kitchen-profile.md).
+
+Keto dinner drafts (same flag) are matched on the device and send nothing to the AI
+provider. A saved dietary goal is a fourth profile value. Cheffy sends it only when the cook
+turns on its separate "Also share my dietary goal" opt-in, and Plan with Cheffy asks before
+adding it to a plan request.
 
 ## Known privacy issue: plaintext recipe references on grocery lists
 

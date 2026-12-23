@@ -47,6 +47,7 @@
     MAX_SIGNUP_NAME_LENGTH,
     type SafeStep
   } from '$lib/auth/signupFlow';
+  import { stripImageExif } from '$lib/imageExif';
   import { signupPhotoProblem, uploadSignupPhoto } from '$lib/auth/signupPhoto';
   import {
     savePendingKind0,
@@ -78,9 +79,11 @@
   let showPhotoUrl = false;
   let photoUrlInput = '';
   let photoError = '';
+  /** Goes up with each choice, so a slow one can't replace a later one. */
+  let photoPick = 0;
   let fileInput: HTMLInputElement;
 
-  function pickPhoto(event: Event) {
+  async function pickPhoto(event: Event) {
     const input = event.target as HTMLInputElement;
     const file = input.files?.[0];
     input.value = '';
@@ -91,8 +94,16 @@
       return;
     }
     clearPhoto();
-    photoFile = file;
-    photoPreview = URL.createObjectURL(file);
+    const pick = ++photoPick;
+    try {
+      // Now, not at the upload, so there's still time to choose another.
+      const clean = await stripImageExif(file);
+      if (pick !== photoPick) return;
+      photoFile = clean;
+      photoPreview = URL.createObjectURL(clean);
+    } catch (error) {
+      if (pick === photoPick) photoError = (error as Error).message;
+    }
   }
 
   function applyPhotoUrl() {
@@ -107,6 +118,7 @@
   }
 
   function clearPhoto() {
+    photoPick++;
     if (photoFile && photoPreview) URL.revokeObjectURL(photoPreview);
     photoFile = null;
     photoUrl = '';

@@ -28,7 +28,11 @@
     type ScheduleFailure
   } from '$lib/scheduleClient';
   import { formatScheduleTime } from '$lib/composerSchedule';
-  import { groupScheduled, restoreForComposer, hasUnsentDraft, NOTE_DRAFT_KEY } from '$lib/scheduledList';
+  import { publishQueue, sendingItems, unsentItems, type PendingPublish } from '$lib/publishQueue';
+  import { asScheduledItem, removeQuestion } from '$lib/unsentItems';
+  import { groupScheduled, restoreForComposer, hasUnsentDraft } from '$lib/scheduledList';
+  import { draftKey, NOTE_DRAFT, readNoteDraft } from '$lib/draftStorage';
+  import { draftOwner } from '$lib/draftOwner';
   import {
     SCHEDULED_VIEW_KEY,
     calendarEntries,
@@ -46,6 +50,7 @@
   import PanLoader from '../../../components/PanLoader.svelte';
   import PullToRefresh from '../../../components/PullToRefresh.svelte';
   import ScheduledPostCard from '../../../components/scheduled/ScheduledPostCard.svelte';
+  import UnsentItemCard from '../../../components/scheduled/UnsentItemCard.svelte';
   import ScheduledCalendar from '../../../components/scheduled/ScheduledCalendar.svelte';
   import MoveDialog from '../../../components/scheduled/MoveDialog.svelte';
   import PostingTimesDialog from '../../../components/scheduled/PostingTimesDialog.svelte';
@@ -158,6 +163,8 @@
     }
   }
 
+  let mounted = true;
+
   onMount(() => {
     try {
       view = parseScheduledView(localStorage.getItem(SCHEDULED_VIEW_KEY));
@@ -171,6 +178,7 @@
   });
 
   onDestroy(() => {
+    mounted = false;
     if (!browser) return;
     window.removeEventListener('focus', refreshOnFocus);
     document.removeEventListener('visibilitychange', refreshOnFocus);
@@ -221,7 +229,7 @@
   function reschedule(item: ScheduledItem) {
     const restored = restoreForComposer(item, Math.floor(Date.now() / 1000), { replace: true });
     const lines = [...restored.notRestored];
-    if (hasUnsentDraft(localStorage.getItem(NOTE_DRAFT_KEY))) {
+    if (hasUnsentDraft(readNoteDraft($draftOwner))) {
       lines.push('You have an unsent draft in the composer. It will be replaced by this post.');
     }
     if (lines.length > 0) {
@@ -264,11 +272,32 @@
     showToast('success', `Moved to ${formatScheduleTime(result.item.publishAt, now)}`);
   }
 
+  /** Unsent items wait in this device's publish queue (see $lib/publishQueue). */
+  async function removeUnsent(item: PendingPublish) {
+    if (!confirm(removeQuestion(item))) return;
+    if (!(await publishQueue.discard(item.id))) {
+      setNotice(item.id, "This is being sent right now, so it can't be removed.");
+    }
+  }
+
+  async function postUnsentAgain(item: PendingPublish) {
+    busy = { ...busy, [item.id]: true };
+    const sent = await publishQueue.wasSent(item);
+    busy = { ...busy, [item.id]: false };
+    // Signed out or left while the relays were being asked.
+    if (sent || item.pubkey !== $userPublickey || !mounted) return;
+    postAgain(asScheduledItem(item), item.id);
+  }
+
   /** A failed post is already final, so there is nothing to cancel first. */
-  function postAgain(item: ScheduledItem) {
+  function postAgain(item: ScheduledItem, replacesUnsent?: string) {
     const restored = restoreForComposer(item, Math.floor(Date.now() / 1000));
+    if (replacesUnsent) {
+      restored.restore.replacesUnsent = replacesUnsent;
+      restored.restore.openPicker = false;
+    }
     const lines = ['Open this post in the composer to send it again?', ...restored.notRestored];
-    if (hasUnsentDraft(localStorage.getItem(NOTE_DRAFT_KEY))) {
+    if (hasUnsentDraft(readNoteDraft($draftOwner))) {
       lines.push('You have an unsent draft in the composer. It will be replaced by this post.');
     }
     if (!confirm(lines.join('\n\n'))) return;
@@ -278,11 +307,17 @@
   function openInComposer(restored: ReturnType<typeof restoreForComposer>) {
     // The text and attachments go in as the composer's stored draft, so
     // they survive a reload: once the original is cancelled this is the
-    // only copy.
+    // only copy. An unsent post's row goes with it, unless it's a poll: the
+    // draft doesn't hold those, so posting it later mustn't remove the row.
+    const { poll, zapPoll, replacesUnsent } = restored.restore;
     try {
       localStorage.setItem(
-        NOTE_DRAFT_KEY,
-        JSON.stringify({ ...restored.draft, savedAt: Date.now() })
+        draftKey(NOTE_DRAFT, $draftOwner),
+        JSON.stringify({
+          ...restored.draft,
+          ...(poll || zapPoll ? {} : { replacesUnsent }),
+          savedAt: Date.now()
+        })
       );
     } catch (_) {
       /* storage unavailable: the composer still opens with the poll and time */
@@ -359,6 +394,26 @@
           <span class="flex-1">{scheduleErrorCopy(loadFailure)}</span>
           <button type="button" class="notice-action" on:click={() => load()} disabled={loading}>Try again</button>
         </div>
+      {/if}
+
+      {#if $unsentItems.length > 0}
+        <section class="flex flex-col gap-3" aria-labelledby="unsent">
+          <div>
+            <h2 id="unsent" class="section-title">Not sent</h2>
+            <p class="text-caption text-sm">On this device only</p>
+          </div>
+          {#each $unsentItems as item (item.id)}
+            <UnsentItemCard
+              {item}
+              {now}
+              sending={$sendingItems.has(item.id)}
+              busy={busy[item.id]}
+              notice={notices[item.id] ?? ''}
+              on:remove={(e) => removeUnsent(e.detail)}
+              on:postAgain={(e) => postUnsentAgain(e.detail)}
+            />
+          {/each}
+        </section>
       {/if}
 
       {#if !loaded}

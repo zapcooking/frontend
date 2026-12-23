@@ -1,9 +1,10 @@
 <script lang="ts">
-  import { onMount, onDestroy } from 'svelte';
+  import { afterUpdate, onMount, onDestroy } from 'svelte';
   import { goto } from '$app/navigation';
   import { mobileSearchOpen } from '$lib/stores/mobileSearch';
   import { recipeTags, type recipeTagSimple, RECIPE_TAGS } from '$lib/consts';
   import { ndk, userPublickey } from '$lib/nostr';
+  import { hiddenPosts } from '$lib/deletedPosts';
   import { nip19 } from 'nostr-tools';
   import { NDKRelaySet, type NDKEvent } from '@nostr-dev-kit/ndk';
   import { get } from 'svelte/store';
@@ -13,6 +14,7 @@
   import { eventIdPath } from '$lib/utils/eventUrl';
   import { feedCacheService } from '$lib/feedCache';
   import { isBlockedFromReads } from '$lib/reads/moderationClient';
+  import { cleanQuery, searchFor } from '$lib/nameSearch';
   import { recipeSearchFilters, recipeSearchResult } from '$lib/recipeSearch';
 
   export let placeholderString: string;
@@ -34,6 +36,7 @@
   let inputFocused = false;
 
   let inputEl: HTMLInputElement;
+  let rootEl: HTMLDivElement | undefined;
 
   // Auto-focus on mount for mobile overlays where HTML autofocus is unreliable
   $: if (autofocus && inputEl) {
@@ -43,10 +46,11 @@
   // Multi-type search state
   let searchResults: {
     tags: recipeTagSimple[];
-    recipes: { title: string; naddr: string; author: string }[];
+    recipes: { title: string; naddr: string; author: string; image?: string | null }[];
     users: { name: string; npub: string; picture?: string }[];
+    notes: { id: string; pubkey: string; snippet: string; createdAt: number }[];
     note: { id: string; preview?: string } | null;
-  } = { tags: [], recipes: [], users: [], note: null };
+  } = { tags: [], recipes: [], users: [], notes: [], note: null };
   let isSearching = false;
   let searchTimeout: ReturnType<typeof setTimeout>;
 
@@ -56,15 +60,21 @@
   // NIP-50 full-text search relays. Both index kind-1 posts; results are
   // fanned in from both and deduped, so one being slow or down doesn't
   // blank the Posts section (verified answering {kinds:[1], search} REQs).
-  const NIP50_SEARCH_RELAYS = ['wss://search.nos.today', 'wss://search.nostrarchives.com'];
-  let networkSearchSub: any = null;
+  const NIP50_SEARCH_RELAYS = ['wss://search.brainstorm.world'];
+  let networkSearchSubs: any[] = [];
   let networkSearchVersion = 0;
   let networkSearchTimeout: ReturnType<typeof setTimeout> | null = null;
-  // Subscriptions still open for the current query — keeps "No results
-  // found" from flashing while post results stream in.
+  // Keeps "No results found" from flashing while post results stream in.
+  let isNetworkSearching = false;
 
   // Recipe cache for fast client-side search
-  let recipeCache: Array<{ title: string; summary: string; naddr: string; author: string }> = [];
+  let recipeCache: Array<{
+    title: string;
+    summary: string;
+    naddr: string;
+    author: string;
+    image: string | null;
+  }> = [];
   let recipeCacheLoaded = false;
   let recipeCacheLoading = false;
   let recipeSubscription: any = null;
@@ -75,17 +85,20 @@
     runSearchFor(tagquery.trim());
   }
 
-  // The search pipeline, callable directly — the Nostr Archives consent
+  // The search pipeline, callable directly — the search-relay consent
   // ask re-runs it after a decision without a synthetic input event.
   function runSearchFor(rawQuery: string) {
     const normalizedQuery = rawQuery.toLowerCase();
 
-    // Clear previous timeout
+    // Clear previous timeout, and drop the previous query's notes: they
+    // stream in and merge, so stale ones would hold the slots.
     if (searchTimeout) clearTimeout(searchTimeout);
+    cancelNetworkSearch();
+    searchResults.notes = [];
 
     // If query is empty or only whitespace, reset state
     if (normalizedQuery.length === 0) {
-      searchResults = { tags: [], recipes: [], users: [], note: null };
+      searchResults = { tags: [], recipes: [], users: [], notes: [], note: null };
       showAutocomplete = false;
       cancelNetworkSearch();
       return;
@@ -94,7 +107,7 @@
     // A mis-pasted secret key must not become a relay query: NIP-50 sends
     // the term verbatim, so one keystroke of bad luck would publish it.
     if (isSecretKeyInput(rawQuery)) {
-      searchResults = { tags: [], recipes: [], users: [], note: null };
+      searchResults = { tags: [], recipes: [], users: [], notes: [], note: null };
       showAutocomplete = false;
       cancelNetworkSearch();
       return;
@@ -111,6 +124,7 @@
           .slice(0, 5),
         recipes: [],
         users: [],
+        notes: [],
         note: null
       };
       showAutocomplete = true;
@@ -277,7 +291,8 @@
     searchResults.recipes = filtered.map((recipe) => ({
       title: recipe.title,
       naddr: recipe.naddr,
-      author: recipe.author
+      author: recipe.author,
+      image: recipe.image
     }));
 
     searchResults = searchResults;
@@ -286,7 +301,7 @@
   async function searchUsers(query: string) {
     const thisVersion = ++userSearchVersion;
     try {
-      // Paint each index (Primal, Nostr Archives) as it answers, then the
+      // Paint each index (Primal, Brainstorm) as it answers, then the
       // final ranked merge; a newer search discards this one's results.
       const paintUsers = (profiles: SearchProfile[]) => {
         if (thisVersion !== userSearchVersion) return;
@@ -314,16 +329,41 @@
 
   function handleInputBlur() {
     inputFocused = false;
+  }
+
+  // Close once focus has left the widget, not just the input: the dropdown
+  // holds buttons that have to be reachable with Tab.
+  function handleFocusOut() {
     // Delay to allow click events to propagate
     setTimeout(() => {
+      if (rootEl?.contains(document.activeElement)) return;
       showAutocomplete = false;
     }, 200);
   }
 
+  // A newer note can push the focused row out of the list. The reader didn't
+  // leave, so hand focus back to the input instead of dropping it.
+  let lastFocused: HTMLElement | null = null;
+  afterUpdate(() => {
+    if (!showAutocomplete || !lastFocused || lastFocused.isConnected) return;
+    lastFocused = null;
+    if (document.activeElement === document.body) inputEl?.focus();
+  });
+
+  // A search bar's dropdown stays open for any text, since its footer always
+  // offers the advanced page. Two exceptions: a secret key, which must not be
+  // put in that link, and a profile or address, which submitting opens.
+  function offersDropdown(query: string): boolean {
+    if (!query || isSecretKeyInput(query)) return false;
+    const target = parseNip19Input(query);
+    return !target || target.kind === 'note';
+  }
+  $: dropdownAvailable = isTagPicker || offersDropdown(tagquery.trim());
+
   function selectTag(title: string) {
     action(title);
     tagquery = '';
-    searchResults = { tags: [], recipes: [], users: [], note: null };
+    searchResults = { tags: [], recipes: [], users: [], notes: [], note: null };
     showAutocomplete = false;
   }
 
@@ -342,7 +382,7 @@
     // Navigate to recipe
     navigate(`/recipe/${naddr}`);
     tagquery = '';
-    searchResults = { tags: [], recipes: [], users: [], note: null };
+    searchResults = { tags: [], recipes: [], users: [], notes: [], note: null };
     showAutocomplete = false;
   }
 
@@ -350,7 +390,7 @@
     // Navigate to user profile
     navigate(`/user/${npub}`);
     tagquery = '';
-    searchResults = { tags: [], recipes: [], users: [], note: null };
+    searchResults = { tags: [], recipes: [], users: [], notes: [], note: null };
     showAutocomplete = false;
   }
 
@@ -358,7 +398,7 @@
     // Navigate to note
     navigate(`/${noteId}`);
     tagquery = '';
-    searchResults = { tags: [], recipes: [], users: [], note: null };
+    searchResults = { tags: [], recipes: [], users: [], notes: [], note: null };
     showAutocomplete = false;
   }
 
@@ -370,16 +410,17 @@
       /* not an event id — nothing to navigate to */
     }
     tagquery = '';
-    searchResults = { tags: [], recipes: [], users: [], note: null };
+    searchResults = { tags: [], recipes: [], users: [], notes: [], note: null };
     showAutocomplete = false;
   }
 
   function cancelNetworkSearch() {
     networkSearchVersion++;
-    if (networkSearchSub) {
-      try { networkSearchSub.stop(); } catch { /* ignore */ }
-      networkSearchSub = null;
+    isNetworkSearching = false;
+    for (const s of networkSearchSubs) {
+      try { s.stop(); } catch { /* ignore */ }
     }
+    networkSearchSubs = [];
     if (networkSearchTimeout) {
       clearTimeout(networkSearchTimeout);
       networkSearchTimeout = null;
@@ -393,6 +434,12 @@
     const ndkInstance = get(ndk);
     if (!ndkInstance) return;
 
+    // Clean what the user typed first: key:value words and a leading dash
+    // are relay instructions too.
+    const cleaned = cleanQuery(query);
+    if (!cleaned) return;
+    isNetworkSearching = true;
+
     // Pre-connect so the first REQ doesn't miss the relays
     await Promise.all(
       NIP50_SEARCH_RELAYS.map(async (url) => {
@@ -405,46 +452,67 @@
 
     if (thisVersion !== networkSearchVersion) return;
 
-    const relaySet = NDKRelaySet.fromRelayUrls(NIP50_SEARCH_RELAYS, ndkInstance, false);
-    const sub = ndkInstance.subscribe(
-      // #t constrains the search to actual recipes at the source — a bare
-      // kinds:[30023] + search matches ANY longform article (fiction,
-      // spam) containing the query, which is what filled the section with
-      // non-recipes.
-      recipeSearchFilters(query, 50),
-      { closeOnEose: true },
-      relaySet
-    );
-    networkSearchSub = sub;
+    // Brainstorm's search filter carries the observer token; the loop
+    // stays per-relay so another NIP-50 relay can join the list without
+    // receiving the token, which it would match as literal words.
+    for (const url of NIP50_SEARCH_RELAYS) {
+      const relaySet = NDKRelaySet.fromRelayUrls([url], ndkInstance, false);
+      const search = searchFor(url, cleaned);
+      const recipeFilters = recipeSearchFilters(cleaned, 50).map((f) => ({ ...f, search }));
+      const noteFilter = { kinds: [1, 1111], search, limit: 6 };
+      const sub = ndkInstance.subscribe(
+        [...recipeFilters, noteFilter] as any,
+        { closeOnEose: true },
+        relaySet
+      );
+      networkSearchSubs.push(sub);
 
-    sub.on('event', (event: NDKEvent) => {
-      if (thisVersion !== networkSearchVersion) return;
-      if (isBlockedFromReads(event)) return;
-      const recipe = recipeSearchResult(event);
-      if (!recipe || searchResults.recipes.some((r) => r.naddr === recipe.naddr)) return;
-      searchResults.recipes = [...searchResults.recipes, recipe].slice(0, 8);
-      searchResults = searchResults;
-    });
+      sub.on('event', (event: NDKEvent) => {
+        if (thisVersion !== networkSearchVersion) return;
+        if (isBlockedFromReads(event)) return;
 
-    const cleanup = () => {
-      if (thisVersion !== networkSearchVersion) return;
-      networkSearchVersion++;
-      if (networkSearchTimeout) { clearTimeout(networkSearchTimeout); networkSearchTimeout = null; }
-      if (networkSearchSub === sub) networkSearchSub = null;
-    };
+        // Notes: kind-1 posts, newest-first, one snippet line each.
+        if (event.kind === 1 || event.kind === 1111) {
+          const snippet = (event.content || '').replace(/\s+/g, ' ').trim().slice(0, 90);
+          if (!snippet || get(hiddenPosts).has(event.id)) return;
+          const existing = searchResults.notes ?? [];
+          if (existing.some((n) => n.id === event.id)) return;
+          searchResults = {
+            ...searchResults,
+            notes: [...existing, { id: event.id, pubkey: event.pubkey, snippet, createdAt: event.created_at || 0 }]
+              .sort((a, b) => b.createdAt - a.createdAt)
+              .slice(0, 5)
+          };
+          return;
+        }
 
-    sub.on('eose', cleanup);
+        const recipe = recipeSearchResult(event);
+        if (!recipe || searchResults.recipes.some((r) => r.naddr === recipe.naddr)) return;
+        searchResults.recipes = [...searchResults.recipes, recipe].slice(0, 8);
+        searchResults = searchResults;
+      });
 
-    // Hard 5s timeout — matches Android app behaviour
-    networkSearchTimeout = setTimeout(() => {
-      cleanup();
-      try { sub.stop(); } catch { /* ignore */ }
-    }, 5000);
+      const cleanup = () => {
+        if (thisVersion !== networkSearchVersion) return;
+        networkSearchVersion++;
+        isNetworkSearching = false;
+        if (networkSearchTimeout) { clearTimeout(networkSearchTimeout); networkSearchTimeout = null; }
+        networkSearchSubs = networkSearchSubs.filter((s) => s !== sub);
+      };
+
+      sub.on('eose', cleanup);
+
+      // Hard 5s timeout — matches Android app behaviour
+      networkSearchTimeout = setTimeout(() => {
+        cleanup();
+        try { sub.stop(); } catch { /* ignore */ }
+      }, 5000);
+    }
   }
 
   onMount(() => {
     // Initialize empty search results
-    searchResults = { tags: [], recipes: [], users: [], note: null };
+    searchResults = { tags: [], recipes: [], users: [], notes: [], note: null };
 
     // Recipe cache preload (and its relay subscription) is only needed by
     // the search bars; tag pickers complete from the static tag list and
@@ -462,7 +530,12 @@
   });
 </script>
 
-<div class="relative flex-1 print:hidden">
+<div
+  class="relative flex-1 print:hidden"
+  bind:this={rootEl}
+  on:focusin={(e) => (lastFocused = e.target instanceof HTMLElement ? e.target : null)}
+  on:focusout={handleFocusOut}
+>
   <form
     class="flex"
     on:submit|preventDefault={() => {
@@ -486,7 +559,7 @@
         if (onSubmitQuery) {
           const q = tagquery.trim();
           tagquery = '';
-          searchResults = { tags: [], recipes: [], users: [], note: null };
+          searchResults = { tags: [], recipes: [], users: [], notes: [], note: null };
           showAutocomplete = false;
           onSubmitQuery(q);
           return;
@@ -511,7 +584,7 @@
         // Fallback: treat as tag search if no results
         action(tagquery.trim());
         tagquery = '';
-        searchResults = { tags: [], recipes: [], users: [], note: null };
+        searchResults = { tags: [], recipes: [], users: [], notes: [], note: null };
       }
     }}
   >
@@ -529,7 +602,7 @@
     <input type="submit" class="hidden" />
   </form>
 
-  {#if showAutocomplete && (isTagPicker || searchResults.note || searchResults.tags.length > 0 || searchResults.recipes.length > 0 || searchResults.users.length > 0 || isSearching)}
+  {#if showAutocomplete && dropdownAvailable}
     <!--
       Section order: Users and Tags first. Typing a name is a people
       lookup first; post full-text matches buried the user rows — and on
@@ -615,9 +688,42 @@
           <!-- svelte-ignore a11y-no-noninteractive-element-interactions -->
           <li
             on:click={() => selectRecipe(recipe.naddr)}
-            class="cursor-pointer px-3 py-2 hover:bg-accent-gray"
+            class="cursor-pointer px-3 py-2 hover:bg-accent-gray flex items-center gap-2"
           >
-            {recipe.title}
+            {#if recipe.image}
+              <img
+                src={recipe.image}
+                alt=""
+                class="w-9 h-9 rounded-lg object-cover flex-shrink-0"
+                loading="lazy"
+              />
+            {:else}
+              <span
+                class="w-9 h-9 rounded-lg flex items-center justify-center flex-shrink-0 text-base"
+                style="background-color: var(--color-input-bg);"
+                aria-hidden="true">🍳</span>
+            {/if}
+            <span class="truncate">{recipe.title}</span>
+          </li>
+        {/each}
+      {/if}
+
+      {#if (searchResults.notes?.length ?? 0) > 0}
+        <li
+          class="px-3 py-1.5 text-xs font-semibold text-caption bg-accent-gray border-b border-t"
+          style="border-color: var(--color-input-border)"
+        >
+          📝 Notes
+        </li>
+        {#each searchResults.notes.slice(0, 5) as note (note.id)}
+          <li>
+            <button
+              type="button"
+              on:click={() => selectNote(note.id)}
+              class="block w-full truncate text-left cursor-pointer px-3 py-2 hover:bg-accent-gray focus-visible:bg-accent-gray"
+            >
+              {note.snippet}
+            </button>
           </li>
         {/each}
       {/if}
@@ -626,19 +732,39 @@
         <li class="px-3 py-2 text-sm text-caption text-center">⏳ Loading recipes for search...</li>
       {/if}
 
-      {#if isSearching}
+      {#if isSearching || isNetworkSearching}
         <li class="px-3 py-2 text-sm text-caption text-center">Searching...</li>
       {/if}
 
-      {#if !recipeCacheLoading && !isSearching && !searchResults.note && searchResults.tags.length === 0 && searchResults.recipes.length === 0 && searchResults.users.length === 0 && tagquery.length > 0}
+      {#if !recipeCacheLoading && !isSearching && !isNetworkSearching && !searchResults.note && searchResults.tags.length === 0 && searchResults.recipes.length === 0 && searchResults.users.length === 0 && (searchResults.notes?.length ?? 0) === 0 && tagquery.length > 0}
         <li class="px-3 py-2 text-sm text-caption text-center">
           {#if isTagPicker}
             Press Enter to add "{tagquery}" as a tag
           {:else if !recipeCacheLoaded}
             ⏳ Loading recipes...
           {:else}
-            No results found
+            No results found — try advanced search
           {/if}
+        </li>
+      {/if}
+
+      {#if !isTagPicker && tagquery.trim().length > 0}
+        <!-- Sticky footer row: pinned to the visible bottom of the list,
+             so the hand-off to the advanced page stays reachable however
+             long the results are. -->
+        <li
+          class="sticky bottom-0 bg-input border-t px-3 py-1.5"
+          style="border-color: var(--color-input-border)"
+        >
+          <!-- svelte-ignore a11y-click-events-have-key-events -->
+          <!-- svelte-ignore a11y-no-noninteractive-element-interactions -->
+          <button
+            type="button"
+            class="w-full text-left text-sm text-caption hover:text-primary transition-colors cursor-pointer"
+            on:click={() => navigate(`/search/advanced?q=${encodeURIComponent(tagquery.trim())}`)}
+          >
+            ⚙️ Advanced search for “{tagquery.trim()}”
+          </button>
         </li>
       {/if}
     </ul>

@@ -15,7 +15,8 @@
   import { page } from '$app/stores';
   import { userPublickey } from '$lib/nostr';
   import { membershipStatusMap, queueMembershipLookup } from '$lib/stores/membershipStatus';
-  import { setBottomDockClaim } from '$lib/stores/bottomDock';
+  import { bottomDockHeldBy, setBottomDockClaim } from '$lib/stores/bottomDock';
+  import { INBOX_NOTICE_DOCK_OWNER } from '$lib/inboxNotice';
   import { postComposerOpen } from '$lib/postComposerStore';
   import { longformEditorOpen } from './reads/articleDraftStore';
   import { walletModalOpen } from '$lib/wallet/walletModalStore';
@@ -58,6 +59,9 @@
     storage: localStore(),
     session: sessionStore()
   });
+
+  // More urgent and in the same place, so it hides this bar like an overlay does.
+  const inboxNoticeVisible = bottomDockHeldBy(INBOX_NOTICE_DOCK_OWNER);
 
   let state: PromoBarState = { visible: false, surface: null };
 
@@ -123,7 +127,7 @@
       url: $page.url,
       signedIn,
       membership,
-      overlayOpen: storeOverlayOpen || domOverlay,
+      overlayOpen: storeOverlayOpen || domOverlay || $inboxNoticeVisible,
       now: Date.now()
     });
   }

@@ -15,7 +15,9 @@ export const LIVE_MIGRATIONS = [
   '0008_add_live_watching_counts.sql',
   '0009_live_terms_acceptance.sql',
   '0010_live_metrics.sql',
-  '0011_live_ended_event.sql'
+  '0011_live_ended_event.sql',
+  // Request counts, for the limit on reports.
+  '0014_create_rate_counts.sql'
 ] as const;
 
 /**

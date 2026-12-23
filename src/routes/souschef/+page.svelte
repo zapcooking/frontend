@@ -1,17 +1,19 @@
 <script lang="ts">
-  import { onMount } from 'svelte';
+  import { onDestroy, onMount } from 'svelte';
   import { browser } from '$app/environment';
   import { goto } from '$app/navigation';
   import { writable, type Writable } from 'svelte/store';
   import { ndk, userPublickey } from '$lib/nostr';
   import { NDKEvent } from '@nostr-dev-kit/ndk';
   import { Fetch } from 'hurdak';
+  import { stripImageExif } from '$lib/imageExif';
   import { saveDraft } from '$lib/draftStore';
   import { findSourceDuplicate } from '$lib/recipeSource';
   import { membershipStatusMap, queueMembershipLookup, type MembershipStatus } from '$lib/stores/membershipStatus';
   import { recipeTags, RECIPE_TAG_PREFIX_NEW, type recipeTagSimple } from '$lib/consts';
-  import { createMarkdown, validateMarkdownTemplate } from '$lib/parser';
+  import { createMarkdown, validateMarkdownTemplate } from '$lib/recipeValidator';
   import { addClientTagToEvent } from '$lib/nip89';
+  import { recipeAddress, recipeNameTag } from '$lib/recipeAddress';
   import { publishQueue } from '$lib/publishQueue';
   import { nip19 } from 'nostr-tools';
   import {
@@ -55,6 +57,8 @@
   // The recipe stays editable; saving or publishing requires sign-in.
   let isAnonPreview = false;
   let anonPreviewSourceUrl = '';
+  // Set at the first try to publish, so trying again doesn't make a second recipe.
+  let address: string | undefined;
   
   // Input mode — derived from the unified input via `detectMode`
   // (extracted to `$lib/souschefDetect` so it can be unit-tested).
@@ -70,6 +74,7 @@
   let fileInput: HTMLInputElement;
   let isDragging = false;
   let uploadedImageData: string | null = null;
+  let uploadedImageFile: File | null = null;
   let uploadedImagePreview: string | null = null;
 
   // Publishing state
@@ -141,6 +146,7 @@
 
     anonPreviewSourceUrl = sourceUrl(handoff.sourceUrl);
     additionalMarkdown = handoff.additionalMarkdown || '';
+    address = handoff.address;
     stagingActive = true;
     isAnonPreview = viewOnly;
     extractionSuccess = true;
@@ -156,7 +162,7 @@
       recipe: { title, summary, chefsnotes, preptime, cooktime, servings,
         ingredients: $ingredientsArray, directions: $directionsArray,
         tags: $selectedTags.map(t => t.title), imageUrls: $images },
-      sourceUrl: anonPreviewSourceUrl, additionalMarkdown, at: Date.now()
+      sourceUrl: anonPreviewSourceUrl, additionalMarkdown, address, at: Date.now()
     }); } catch { /* Browser storage can be disabled at the property level. */ }
     stageStorageError = saved ? '' : 'Your edits could not be kept in this tab. Allow browser storage before leaving this page.';
   }
@@ -214,6 +220,15 @@
       return;
     }
 
+    let photo: File;
+    try {
+      // The photo leaves the browser twice: to be read, and as the recipe's picture.
+      photo = await stripImageExif(file);
+    } catch (error) {
+      extractionError = (error as Error).message;
+      return;
+    }
+
     // Read as base64. Wrap FileReader's callback API in a Promise so
     // `await processImageFile(...)` actually waits for the read to
     // finish — otherwise the await resolves the instant we call
@@ -222,6 +237,7 @@
       const reader = new FileReader();
       reader.onload = () => {
         uploadedImageData = reader.result as string;
+        uploadedImageFile = photo;
         uploadedImagePreview = uploadedImageData;
         extractionError = '';
         resolve();
@@ -230,7 +246,7 @@
         extractionError = 'Failed to read image file';
         resolve();
       };
-      reader.readAsDataURL(file);
+      reader.readAsDataURL(photo);
     });
   }
 
@@ -254,6 +270,7 @@
 
   function removeImage() {
     uploadedImageData = null;
+    uploadedImageFile = null;
     uploadedImagePreview = null;
     // Clear the file input value so picking the same file again
     // re-fires `change`. Browsers don't fire `change` when the new
@@ -271,8 +288,9 @@
 
   // Upload image to nostr.build
   async function uploadToNostrBuild(file: File): Promise<string | null> {
+    const sanitized = await stripImageExif(file);
     const body = new FormData();
-    body.append('file[]', file);
+    body.append('file[]', sanitized);
     
     const url = 'https://nostr.build/api/v2/upload/files';
     const template = new NDKEvent($ndk);
@@ -312,19 +330,6 @@
       console.error('Upload failed:', error);
     }
     return null;
-  }
-  
-  // Convert base64 to File
-  function base64ToFile(base64: string, filename: string): File {
-    const arr = base64.split(',');
-    const mime = arr[0].match(/:(.*?);/)?.[1] || 'image/jpeg';
-    const bstr = atob(arr[1]);
-    let n = bstr.length;
-    const u8arr = new Uint8Array(n);
-    while (n--) {
-      u8arr[n] = bstr.charCodeAt(n);
-    }
-    return new File([u8arr], filename, { type: mime });
   }
   
   // Re-host an external image URL to nostr.build
@@ -467,11 +472,10 @@
       // Handle image upload/rehosting
       const uploadedUrls: string[] = [];
 
-      if (mode === 'image' && uploadedImageData) {
+      if (mode === 'image' && uploadedImageFile) {
         // Upload the user's image to nostr.build
         extractionProgress = 'Uploading image to nostr.build...';
-        const file = base64ToFile(uploadedImageData, 'recipe-image.jpg');
-        const uploadedUrl = await uploadToNostrBuild(file);
+        const uploadedUrl = await uploadToNostrBuild(uploadedImageFile);
         if (uploadedUrl) {
           uploadedUrls.push(uploadedUrl);
         }
@@ -495,6 +499,7 @@
       }
       
       anonPreviewSourceUrl = mode === 'url' ? sourceUrl(textInput.trim()) : '';
+      address = undefined;
       stagingActive = !!anonPreviewSourceUrl;
       extractionSuccess = true;
       extractionProgress = '';
@@ -525,7 +530,8 @@
       ingredients: $ingredientsArray,
       directions: $directionsArray,
       additionalMarkdown: withSourceAttribution(additionalMarkdown, anonPreviewSourceUrl),
-      sourceUrl: anonPreviewSourceUrl || undefined
+      sourceUrl: anonPreviewSourceUrl || undefined,
+      address
     };
     
     const saved = saveDraft(draftData);
@@ -555,7 +561,14 @@
     publishInfo = '';
 
     try {
-      duplicateRecipeHref = await findSourceDuplicate($ndk, $userPublickey, anonPreviewSourceUrl);
+      const place = recipeAddress(address, $userPublickey, title);
+      address = place.address;
+      duplicateRecipeHref = await findSourceDuplicate(
+        $ndk,
+        $userPublickey,
+        anonPreviewSourceUrl,
+        place.identifier
+      );
       if (duplicateRecipeHref) {
         publishError = 'You have already published a recipe from this link. Open it below; your edits here are still saved.';
         isPublishing = false;
@@ -592,14 +605,11 @@
       const event = new NDKEvent($ndk);
       event.kind = 30023;
       event.content = md;
-      event.tags.push(['d', title.toLowerCase().replaceAll(' ', '-')]);
+      event.tags.push(['d', place.identifier]);
       event.tags.push(['title', title]);
       if (anonPreviewSourceUrl) event.tags.push(['r', anonPreviewSourceUrl]);
       event.tags.push(['t', RECIPE_TAG_PREFIX_NEW]);
-      event.tags.push([
-        't',
-        `${RECIPE_TAG_PREFIX_NEW}-${title.toLowerCase().replaceAll(' ', '-')}`
-      ]);
+      event.tags.push(recipeNameTag(place.identifier));
       if (summary !== '') {
         event.tags.push(['summary', summary]);
       }
@@ -644,7 +654,7 @@
       }
 
       const naddr = nip19.naddrEncode({
-        identifier: title.toLowerCase().replaceAll(' ', '-'),
+        identifier: place.identifier,
         pubkey: recipePubkey,
         kind: 30023
       });
@@ -658,6 +668,13 @@
     }
   }
   
+  const stopWatching = publishQueue.onRecipeGaveUp((gaveUp) => {
+    if (!publishInfo || gaveUp !== address) return;
+    publishInfo = '';
+    publishError = "We couldn't confirm that your recipe was sent. Your edits are still here.";
+  });
+  onDestroy(stopWatching);
+
   // Cancel and go back
   function handleCancel() {
     goto('/');

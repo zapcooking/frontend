@@ -12,6 +12,7 @@ import { NDKEvent, NDKPrivateKeySigner } from '@nostr-dev-kit/ndk'
 import type { NDKRelay } from '@nostr-dev-kit/ndk'
 import { nip04, nip19, getPublicKey as nostrGetPublicKey } from 'nostr-tools'
 import { hexToBytes } from '@noble/hashes/utils.js'
+import { assertPayableAmount, invoiceFor } from '$lib/invoiceAmount'
 
 // Helper to get NDK instance from store
 function getNdk() {
@@ -570,7 +571,7 @@ async function fetchLnurlInvoice(callback: string, amountMsats: number, comment?
 	const data = await response.json()
 	if (data.status === 'ERROR') throw new Error(data.reason || 'Failed to get invoice from Lightning address')
 	if (!data.pr) throw new Error('No invoice returned from Lightning address')
-	return data.pr
+	return invoiceFor(amountMsats, data.pr)
 }
 
 export async function payNwcLightningAddress(
@@ -581,8 +582,9 @@ export async function payNwcLightningAddress(
 	if (!isNwcConnected()) throw new Error('NWC not connected')
 	if (!amountSats || amountSats <= 0) throw new Error('Amount is required for Lightning address payments')
 
-	const lnurlInfo = await resolveLightningAddress(address)
 	const amountMsats = amountSats * 1000
+	assertPayableAmount(amountMsats)
+	const lnurlInfo = await resolveLightningAddress(address)
 
 	if (amountMsats < lnurlInfo.minSendable) {
 		throw new Error(`Amount too small. Minimum: ${Math.ceil(lnurlInfo.minSendable / 1000)} sats`)

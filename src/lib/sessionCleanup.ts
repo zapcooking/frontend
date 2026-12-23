@@ -26,12 +26,18 @@
  * pubkey); restore failures and locked-vault browsing never produce
  * that state.
  *
+ * Unfinished posts, recipes and articles are not touched either: they are
+ * kept per account (see draftStorage.ts), for their author to come back to.
+ *
  * The passkey vault record is not touched — logout ends the session but
  * must leave the vault unlockable. Removing it is a separate,
  * unlock-gated settings action.
  */
 import { browser } from '$app/environment';
+import { deleteKept } from '$lib/keptChanges';
 import { START_SECTION_COOKIE } from '$lib/startSectionConstants';
+// Notes whose the old drafts are as it loads, before LAST_USER_KEY can change below.
+import '$lib/draftStorage';
 
 /**
  * Exact localStorage keys removed when an account's data is wiped
@@ -145,7 +151,18 @@ export function clearStartSectionCookie(): void {
  * cache (IndexedDB). Modules are imported dynamically to keep this off
  * AuthManager's static import graph.
  */
-async function clearAccountDatabases(): Promise<void> {
+async function clearAccountDatabases(newAccount?: string, signedOut?: string): Promise<void> {
+  // Unsent My Kitchen changes kept in this browser (zapcooking-kept-changes). Only
+  // the account signing out, which was asked first. After a change of account they
+  // wait, encrypted, for the cook who made them: there was no chance to send them.
+  if (signedOut) {
+    try {
+      await deleteKept(signedOut);
+    } catch (e) {
+      console.warn('[SessionCleanup] Failed to delete kept changes:', e);
+    }
+  }
+
   // Cached group messages (zapcooking-groups).
   try {
     const { groupCache } = await import('$lib/groupCacheStorage');
@@ -156,10 +173,21 @@ async function clearAccountDatabases(): Promise<void> {
 
   // Queued outgoing events (zapcooking-publish-queue). These are the
   // logged-out account's unsent posts — they cannot be published by a
-  // different session, so they go with the account.
+  // different session, so they go with the account. After a change of account
+  // the new one may already have posted, so theirs stay, and they are told:
+  // unlike signing out, there was no chance to warn anyone first.
   try {
     const { publishQueue } = await import('$lib/publishQueue');
-    await publishQueue.clearQueue();
+    if (newAccount) {
+      const lost = await publishQueue.clearOthers(newAccount);
+      if (lost > 0) {
+        const { showToast } = await import('$lib/toast');
+        const { accountChangedCopy } = await import('$lib/unsentItems');
+        showToast('info', accountChangedCopy(lost), 12000);
+      }
+    } else {
+      await publishQueue.clearQueue();
+    }
   } catch (e) {
     console.warn('[SessionCleanup] Failed to clear publish queue:', e);
   }
@@ -174,19 +202,20 @@ async function clearAccountDatabases(): Promise<void> {
 }
 
 /**
- * Clear all account-scoped data for a logout.
+ * Clear all account-scoped data for a logout. `pubkey`: the account signing out.
+ * Call it after the stored sign-in is gone, so no other tab can keep anything more.
  *
  * Every step is independent and best-effort: an IndexedDB failure (locked
  * database, private mode, quota) must never prevent logout from
  * completing.
  */
-export async function clearAccountData(): Promise<void> {
+export async function clearAccountData(pubkey?: string): Promise<void> {
   if (!browser) return;
 
   clearAccountLocalStorage();
   clearStartSectionCookie();
 
-  await clearAccountDatabases();
+  await clearAccountDatabases(undefined, pubkey);
 }
 
 function rememberLastUser(pubkey: string): void {
@@ -236,6 +265,6 @@ export function clearAccountDataForUserChange(pubkey: string): boolean {
   clearAccountLocalStorage();
   clearStartSectionCookie();
   rememberLastUser(pubkey);
-  void clearAccountDatabases();
+  void clearAccountDatabases(pubkey);
   return true;
 }

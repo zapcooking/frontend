@@ -72,12 +72,9 @@
   import { nip19 } from 'nostr-tools';
   import Modal from '../Modal.svelte';
   import AuthorProfile from '../AuthorProfile.svelte';
-  import {
-    recipeTags,
-    type recipeTagSimple,
-    RECIPE_TAGS,
-    RECIPE_TAG_PREFIX_NEW
-  } from '$lib/consts';
+  import { RECIPE_TAGS } from '$lib/consts';
+  import { formatCoordinate } from '$lib/coordinate';
+  import { recipeCategories, recipePublishedAt, recipeSourceUrl } from '$lib/recipeAddress';
   import { onMount, onDestroy } from 'svelte';
   import { resolveProfileByPubkey } from '$lib/profileResolver';
   import { buildCanonicalRecipeShareUrl } from '$lib/utils/share';
@@ -92,12 +89,26 @@
   import { resolveScore } from '$lib/nourish/scoreResolver';
   import { NOURISH_PROMPT_VERSION } from '$lib/nourish/types';
   import { membershipStatusMap, queueMembershipLookup, type MembershipStatus } from '$lib/stores/membershipStatus';
-  import { resolveVanityShareUrl } from '$lib/vanityUrl';
   import ReportArticleModal from '../reads/ReportArticleModal.svelte';
-  import { extractIngredientItems, withoutIngredientsSection } from '$lib/recipe/sections';
+  import MediaLightbox from '../MediaLightbox.svelte';
+  import { proseImageLightbox, proseImageUrls } from '$lib/proseImageLightbox';
+  import {
+    ingredientParts,
+    withoutIngredientsSection,
+    type IngredientPart
+  } from '$lib/recipe/sections';
   import BroadcastIcon from 'phosphor-svelte/lib/Broadcast';
   import { goLiveAccess, LIVE_MEMBERSHIP_PATH } from '$lib/live/config';
   import { requireAuth } from '$lib/auth/requireAuth';
+  import { sousChefCookFlag } from '$lib/souschef/cook/flag';
+  import { contextFromRecipePage } from '$lib/souschef/cook/context';
+  import { openSousChefCooking } from '$lib/souschef/cook/open';
+  import CookingPotIcon from 'phosphor-svelte/lib/CookingPot';
+  import { structuredContentMarkdown } from '$lib/structuredLongform';
+  import { responsiveImg } from '$lib/landing/responsiveImg';
+  import { retryOriginal } from '$lib/imageRetry';
+
+  let heroFallbackUrls = new Set<string>();
 
   export let event: NDKEvent;
   export let naddr: string = '';
@@ -193,6 +204,29 @@
 
   // Check if this is an actual recipe (has recipe-related tags) vs a general longform article
   // Only recipes should show "Add to Grocery List"
+  // Sous Chef cooking (flag off by default): public recipes with directions.
+  $: canCookWithSousChef =
+    $sousChefCookFlag && isActualRecipe && event.kind === 30023 && directionsPhases.length > 0;
+
+  function cookWithSousChef() {
+    // The multiplier picked on the ingredient list, as Ingredients.svelte stores it.
+    let scale = 1;
+    try {
+      const n = parseFloat(localStorage.getItem(`recipe_ingredients_scale:${event.id}`) || '1');
+      if (Number.isFinite(n) && n > 0) scale = n;
+    } catch {
+      scale = 1;
+    }
+    const ctx = contextFromRecipePage({
+      kind: event.kind,
+      pubkey: event.pubkey,
+      identifier: event.replaceableDTag(),
+      recipeServings: recipeDetails.servings,
+      scale
+    });
+    if (ctx) openSousChefCooking(ctx);
+  }
+
   $: isActualRecipe =
     event &&
     event.tags.some((tag) => tag[0] === 't' && RECIPE_TAGS.includes(tag[1]?.toLowerCase() || ''));
@@ -282,15 +316,6 @@
 
   // Construct the canonical recipe URL for sharing (uses short /r/ format)
   $: shareUrl = buildCanonicalRecipeShareUrl(computedNaddr);
-
-  // Premium vanity URL (zap.cooking/<handle>/<slug>) when the author has a
-  // verified handle — preferred by the share modal over the /r/ short URL.
-  let vanityShareUrl = '';
-  $: if (browser && event.pubkey && event.replaceableDTag()) {
-    resolveVanityShareUrl(event.pubkey, event.replaceableDTag()).then((url) => {
-      vanityShareUrl = url;
-    });
-  }
 
   // Get recipe title and image for sharing
   $: recipeTitle =
@@ -419,52 +444,22 @@
       const images = event.getMatchingTags('image').map((t) => t[1]) || [];
       const summary = event.tagValue('summary') || '';
 
-      // Extract tags using same approach as TagLinks component
-      const dTag = event.tags.find((a) => a[0] === 'd')?.[1];
-      const tags: Array<{ title: string; emoji?: string }> = [];
-      let nameTagFound = false;
-
-      event.tags.forEach((t) => {
-        if (t[0] === 't' && t[1]) {
-          const tagValue = t[1];
-          const isLegacyPrefix = tagValue.startsWith('nostrcooking-');
-          const isNewPrefix = tagValue.startsWith(`${RECIPE_TAG_PREFIX_NEW}-`);
-
-          if ((isLegacyPrefix || isNewPrefix) && !nameTagFound) {
-            // First prefixed tag is the name tag - skip it
-            const tagName = isNewPrefix
-              ? tagValue.slice(RECIPE_TAG_PREFIX_NEW.length + 1)
-              : tagValue.slice('nostrcooking-'.length);
-            if (tagName === dTag) {
-              nameTagFound = true;
-            }
-          } else if (isLegacyPrefix || isNewPrefix) {
-            // Extract actual category tags
-            const tagName = isNewPrefix
-              ? tagValue.slice(RECIPE_TAG_PREFIX_NEW.length + 1)
-              : tagValue.slice('nostrcooking-'.length);
-
-            const matchingTag = recipeTags.find(
-              (rt) => rt.title.toLowerCase().replaceAll(' ', '-') === tagName
-            );
-            if (matchingTag) {
-              tags.push(matchingTag);
-            } else {
-              tags.push({ title: tagName.replaceAll('-', ' ') });
-            }
-          }
-        }
-      });
+      const dTag = event.tagValue('d');
 
       // Parse markdown content to extract structured data (use lenient parser for editing)
-      const info = parseMarkdownForEditing(event.content);
+      const info = parseMarkdownForEditing(event.content, { keepEveryLine: true });
 
       const draftData = {
         title,
         images,
+        // Published again here, so the edit replaces this recipe whatever its title is now.
+        address:
+          dTag && event.kind === 30023
+            ? formatCoordinate({ kind: 30023, pubkey: event.pubkey, identifier: dTag })
+            : undefined,
         // Keep NIP-92 alt text so editing doesn't strip it on republish
         imageAlts: Object.fromEntries(imetaAltByUrl(event)),
-        tags,
+        tags: recipeCategories(event.tags),
         summary,
         chefsnotes: info.chefNotes || '',
         preptime: info.information?.prepTime || '',
@@ -472,7 +467,10 @@
         servings: info.information?.servings || '',
         ingredients: info.ingredients,
         directions: info.directions,
-        additionalMarkdown: info.additionalMarkdown || ''
+        additionalMarkdown: info.additionalMarkdown || '',
+        otherSections: info.otherSections,
+        sourceUrl: recipeSourceUrl(event.tags),
+        publishedAt: recipePublishedAt(event.tags)
       };
 
       // Save draft - returns the saved draft directly, no need to wait
@@ -543,82 +541,24 @@
     }
   }
 
-  // Image modal state
+  // Image lightbox: the same MediaLightbox posts use. Cover images and
+  // images in the body share one gallery, so swiping from a body image
+  // can reach the cover and back.
   let imageModalOpen = false;
-  let selectedImageUrl = '';
-  let selectedEventImages: string[] = [];
+  let lightboxImages: { url: string; alt: string }[] = [];
   let selectedImageIndex = 0;
+  let articleEl: HTMLElement;
 
-  // Touch handling for swipe
-  let touchStartX = 0;
-  let touchEndX = 0;
-
-  // Image modal functions
-  function openImageModal(imageUrl: string, allImages: string[], index: number) {
-    selectedImageUrl = imageUrl;
-    selectedEventImages = allImages;
-    selectedImageIndex = index;
+  function openImageModal(imageUrl: string) {
+    const body = articleEl ? proseImageUrls(articleEl) : [];
+    const urls = [...new Set([...uniqueImages.map((img) => img[1]), ...body, imageUrl])];
+    lightboxImages = urls.map((url) => ({ url, alt: imageAltByUrl.get(url) || '' }));
+    selectedImageIndex = Math.max(0, urls.indexOf(imageUrl));
     imageModalOpen = true;
   }
 
   function closeImageModal() {
     imageModalOpen = false;
-    selectedImageUrl = '';
-    selectedEventImages = [];
-    selectedImageIndex = 0;
-  }
-
-  function nextModalImage() {
-    if (selectedEventImages.length === 0) return;
-    selectedImageIndex = (selectedImageIndex + 1) % selectedEventImages.length;
-    selectedImageUrl = selectedEventImages[selectedImageIndex];
-  }
-
-  function prevModalImage() {
-    if (selectedEventImages.length === 0) return;
-    selectedImageIndex =
-      selectedImageIndex === 0 ? selectedEventImages.length - 1 : selectedImageIndex - 1;
-    selectedImageUrl = selectedEventImages[selectedImageIndex];
-  }
-
-  function handleImageModalKeydown(e: KeyboardEvent) {
-    if (!imageModalOpen) return;
-
-    if (e.key === 'Escape') {
-      e.preventDefault();
-      closeImageModal();
-    } else if (e.key === 'ArrowLeft') {
-      e.preventDefault();
-      prevModalImage();
-    } else if (e.key === 'ArrowRight') {
-      e.preventDefault();
-      nextModalImage();
-    }
-  }
-
-  // Touch swipe handling
-  function handleTouchStart(e: TouchEvent) {
-    touchStartX = e.changedTouches[0].screenX;
-  }
-
-  function handleTouchEnd(e: TouchEvent) {
-    touchEndX = e.changedTouches[0].screenX;
-    handleSwipe();
-  }
-
-  function handleSwipe() {
-    const swipeThreshold = 50; // Minimum distance for swipe
-    const diff = touchStartX - touchEndX;
-
-    if (Math.abs(diff) < swipeThreshold) return;
-
-    if (diff > 0) {
-      // Swiped left -> next image
-      nextModalImage();
-    } else {
-      // Swiped right -> previous image
-      prevModalImage();
-    }
   }
 
   /*const firstTag = recipeTags.find(
@@ -685,8 +625,15 @@
 
   // Split markdown into parts: before Directions and after Directions
   // Also remove the Details section since it's now shown in the OverviewCard
+  // JSON long-form content (venue listings) renders as markdown, not raw JSON
+  $: bodyContent =
+    structuredContentMarkdown(
+      event.content,
+      uniqueImages.map((tag) => tag[1])
+    ) ?? event.content;
+
   $: {
-    const content = event.content;
+    const content = bodyContent;
     const directionsIndex = content.indexOf('## Directions');
     let beforeDirections = '';
 
@@ -720,17 +667,17 @@
     // outside the prose markdown. Strip the section from the prose-rendered
     // chunk so we don't get a duplicate bullet list.
     // Shared with the Go live recipe panel ($lib/recipe/sections).
-    const items = extractIngredientItems(beforeDirections);
-    if (items.length > 0 || /## Ingredients\s*\n/i.test(beforeDirections)) {
-      ingredientItems = items;
+    const parts = ingredientParts(beforeDirections);
+    if (parts.length > 0 || /## Ingredients\s*\n/i.test(beforeDirections)) {
+      ingredients = parts;
       markdownBeforeDirections = withoutIngredientsSection(beforeDirections);
     } else {
-      ingredientItems = [];
+      ingredients = [];
       markdownBeforeDirections = beforeDirections;
     }
   }
 
-  let ingredientItems: string[] = [];
+  let ingredients: IngredientPart[] = [];
   let markdownBeforeDirections = '';
   let markdownAfterDirections = '';
 
@@ -748,38 +695,49 @@
     : '';
 </script>
 
-<svelte:window on:keydown={handleImageModalKeydown} />
+{#if zapModal}
+  <ZapModal bind:open={zapModal} {event} on:zap-complete={handleZapComplete} />
+{/if}
 
-<ZapModal bind:open={zapModal} {event} on:zap-complete={handleZapComplete} />
+{#if shareModal}
+  <ShareModal
+    bind:open={shareModal}
+    url={shareUrl}
+    post={{ pubkey: event.pubkey, identifier: event.replaceableDTag() }}
+    title={recipeTitle}
+    imageUrl={recipeImage}
+  />
+{/if}
 
-<ShareModal
-  bind:open={shareModal}
-  url={shareUrl}
-  vanityUrl={vanityShareUrl}
-  title={recipeTitle}
-  imageUrl={recipeImage}
-/>
-<ReportArticleModal
-  bind:open={reportOpen}
-  pubkey={event.pubkey}
-  eventId={event.id}
-  naddr={computedNaddr}
-/>
+{#if reportOpen}
+  <ReportArticleModal
+    bind:open={reportOpen}
+    pubkey={event.pubkey}
+    eventId={event.id}
+    naddr={computedNaddr}
+  />
+{/if}
 
 <!-- Add to Grocery List Modal -->
-<AddToListModal bind:open={groceryModal} recipeEvent={event} />
+{#if groceryModal}
+  <AddToListModal bind:open={groceryModal} recipeEvent={event} />
+{/if}
 
 <!-- Print Recipe Modal -->
-<PrintRecipeModal
-  bind:open={printModalOpen}
-  {event}
-  images={uniqueImages.map((img) => img[1])}
-  {recipeDetails}
-  {directionsPhases}
-/>
+{#if printModalOpen}
+  <PrintRecipeModal
+    bind:open={printModalOpen}
+    {event}
+    images={uniqueImages.map((img) => img[1])}
+    {recipeDetails}
+    {directionsPhases}
+  />
+{/if}
 
 <!-- Nourish Modal -->
-<NourishModal bind:open={nourishModalOpen} {event} {hasMembership} />
+{#if nourishModalOpen}
+  <NourishModal bind:open={nourishModalOpen} {event} {hasMembership} />
+{/if}
 
 <!-- Image description (NIP-92 alt text) -->
 {#if altDialogOpen}
@@ -795,29 +753,31 @@
 {/if}
 
 <!-- Delete Confirmation Modal -->
-<Modal bind:open={deleteConfirmOpen} noHeader>
-  <div class="flex flex-col gap-3">
-    <h2 class="text-xl font-semibold" style="color: var(--color-text-primary);">Delete Recipe?</h2>
-    <p class="text-sm" style="color: var(--color-text-secondary);">
-      Are you sure you want to delete this recipe? This action cannot be undone.
-    </p>
-    <div class="flex gap-3 justify-end">
-      <Button primary={false} on:click={() => (deleteConfirmOpen = false)}>Cancel</Button>
-      <button
-        class="text-white rounded-full whitespace-nowrap flex items-center justify-center gap-2 px-4 py-2.5 font-semibold transition duration-300 bg-red-600 hover:bg-red-700 disabled:bg-red-600/50"
-        on:click={handleDelete}
-        disabled={isDeleting}
-      >
-        {isDeleting ? 'Deleting...' : 'Delete'}
-      </button>
+{#if deleteConfirmOpen}
+  <Modal bind:open={deleteConfirmOpen} noHeader>
+    <div class="flex flex-col gap-3">
+      <h2 class="text-xl font-semibold" style="color: var(--color-text-primary);">Delete Recipe?</h2>
+      <p class="text-sm" style="color: var(--color-text-secondary);">
+        Are you sure you want to delete this recipe? This action cannot be undone.
+      </p>
+      <div class="flex gap-3 justify-end">
+        <Button primary={false} on:click={() => (deleteConfirmOpen = false)}>Cancel</Button>
+        <button
+          class="text-white rounded-full whitespace-nowrap flex items-center justify-center gap-2 px-4 py-2.5 font-semibold transition duration-300 bg-red-600 hover:bg-red-700 disabled:bg-red-600/50"
+          on:click={handleDelete}
+          disabled={isDeleting}
+        >
+          {isDeleting ? 'Deleting...' : 'Delete'}
+        </button>
+      </div>
     </div>
-  </div>
-</Modal>
+  </Modal>
+{/if}
 
 <!-- No mx-auto: the reading column is left-anchored at the same content
      margin as the feed on desktop (the layout's px-4/lg:pl-[26px]), which
      centering here used to break. -->
-<article class="max-w-[760px]">
+<article class="max-w-[760px]" bind:this={articleEl}>
   {#if event}
     <div class="flex flex-col gap-6">
       <div class="flex flex-col gap-4">
@@ -831,7 +791,7 @@
         <!-- Author + Action Buttons Row -->
         <div class="flex justify-between items-center gap-4">
           <!-- Left: Author Profile -->
-          <AuthorProfile pubkey={event.author.pubkey} timestamp={event.created_at} />
+          <AuthorProfile pubkey={event.author.pubkey} timestamp={event.created_at} toKitchenPage />
 
           <!-- Right: Go live and Save -->
           <div class="flex gap-2 items-center">
@@ -865,26 +825,36 @@
             aria-label="Recipe images"
           >
             {#each uniqueImages as image, i}
+              {@const heroImg = heroFallbackUrls.has(image[1])
+                ? { src: image[1], srcset: undefined, sizes: undefined }
+                : responsiveImg(image[1], [480, 800, 1200], '(max-width: 768px) 100vw, 768px')}
               <div
                 class="recipe-carousel-slide relative flex-shrink-0 w-full min-w-full snap-center flex items-center justify-center"
               >
                 <button
-                  on:click={() =>
-                    openImageModal(
-                      image[1],
-                      uniqueImages.map((img) => img[1]),
-                      i
-                    )}
+                  on:click={() => openImageModal(image[1])}
                   class="block w-full cursor-pointer rounded-3xl overflow-hidden focus:outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-offset-2"
                   type="button"
                   aria-label={imageAltByUrl.get(image[1]) || `View ${isActualRecipe ? 'recipe' : 'article'} image ${i + 1}`}
                 >
                   <img
                     class="rounded-3xl aspect-video object-cover w-full"
-                    src={image[1]}
+                    src={heroImg.src}
+                    srcset={heroImg.srcset}
+                    sizes={heroImg.sizes}
                     alt={imageAltByUrl.get(image[1]) || `${isActualRecipe ? 'Recipe' : 'Article'} image ${i + 1}`}
                     loading={i === 0 ? 'eager' : 'lazy'}
+                    fetchpriority={i === 0 ? 'high' : undefined}
                     decoding="async"
+                    on:error={(e) => {
+                      const img = e.currentTarget;
+                      if (
+                        img instanceof HTMLImageElement &&
+                        retryOriginal(heroFallbackUrls, img.currentSrc || img.src, image[1])
+                      ) {
+                        heroFallbackUrls = new Set(heroFallbackUrls);
+                      }
+                    }}
                   />
                 </button>
                 {#if imageAltByUrl.get(image[1])}
@@ -1272,7 +1242,7 @@
 
       <!-- Content before Directions -->
       {#if markdownBeforeDirections}
-        <div class="prose">
+        <div class="prose" use:proseImageLightbox={openImageModal}>
           {#if $translateOption.lang}
             {#await translate($translateOption, parsedBeforeDirections)}
               ...
@@ -1308,8 +1278,22 @@
 
       <!-- Ingredients with checkboxes — persisted per recipe so checks
            survive reloads while cooking -->
-      {#if ingredientItems.length > 0}
-        <Ingredients items={ingredientItems} recipeId={event.id} />
+      {#if canCookWithSousChef}
+        <div class="print:hidden">
+          <button
+            type="button"
+            class="inline-flex items-center gap-2 px-4 py-2 rounded-full text-sm font-semibold bg-action text-on-action hover:bg-action-hover transition-colors"
+            on:click={cookWithSousChef}
+            data-testid="cook-with-souschef"
+          >
+            <CookingPotIcon size={18} />
+            Cook with Sous Chef
+          </button>
+        </div>
+      {/if}
+
+      {#if ingredients.length > 0}
+        <Ingredients parts={ingredients} recipeId={event.id} />
       {/if}
 
       <!-- Directions with checkboxes -->
@@ -1319,7 +1303,7 @@
 
       <!-- Content after Directions -->
       {#if markdownAfterDirections}
-        <div class="prose">
+        <div class="prose" use:proseImageLightbox={openImageModal}>
           {#if $translateOption.lang}
             {#await translate($translateOption, parsedAfterDirections)}
               ...
@@ -1360,105 +1344,13 @@
       {/key}
     </div>
 
-    <!-- Image Lightbox Modal -->
     {#if imageModalOpen}
-      <div
-        class="fixed inset-0 z-50 flex items-center justify-center bg-black bg-opacity-90 p-4"
-        on:click={closeImageModal}
-        on:touchstart={handleTouchStart}
-        on:touchend={handleTouchEnd}
-        role="dialog"
-        aria-modal="true"
-      >
-        <!-- Modal Container -->
-        <div
-          class="relative bg-black rounded-lg max-w-6xl max-h-[95vh] w-full overflow-hidden"
-          on:click|stopPropagation
-        >
-          <!-- Close button -->
-          <button
-            class="absolute top-4 right-4 bg-white/90 hover:bg-white text-gray-800 rounded-full p-2 shadow-md transition z-20"
-            on:click={closeImageModal}
-            aria-label="Close image"
-          >
-            <svg class="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-              <path
-                stroke-linecap="round"
-                stroke-linejoin="round"
-                stroke-width="2"
-                d="M6 18L18 6M6 6l12 12"
-              />
-            </svg>
-          </button>
-
-          <!-- Image counter (if multiple images) -->
-          {#if selectedEventImages.length > 1}
-            <div
-              class="absolute top-4 left-4 bg-black/70 text-white text-sm px-4 py-2 rounded-full z-20"
-            >
-              {selectedImageIndex + 1} / {selectedEventImages.length}
-            </div>
-          {/if}
-
-          <!-- Navigation buttons (if multiple images) - Desktop -->
-          {#if selectedEventImages.length > 1}
-            <button
-              on:click|stopPropagation={prevModalImage}
-              class="hidden md:flex absolute left-4 top-1/2 -translate-y-1/2 bg-white/90 hover:bg-white text-gray-800 rounded-full p-3 shadow-md transition z-20 items-center justify-center"
-              aria-label="Previous image"
-            >
-              <svg class="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                <path
-                  stroke-linecap="round"
-                  stroke-linejoin="round"
-                  stroke-width="2"
-                  d="M15 19l-7-7 7-7"
-                />
-              </svg>
-            </button>
-
-            <button
-              on:click|stopPropagation={nextModalImage}
-              class="hidden md:flex absolute right-4 top-1/2 -translate-y-1/2 bg-white/90 hover:bg-white text-gray-800 rounded-full p-3 shadow-md transition z-20 items-center justify-center"
-              aria-label="Next image"
-            >
-              <svg class="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                <path
-                  stroke-linecap="round"
-                  stroke-linejoin="round"
-                  stroke-width="2"
-                  d="M9 5l7 7-7 7"
-                />
-              </svg>
-            </button>
-          {/if}
-
-          <!-- Swipe indicator for mobile -->
-          {#if selectedEventImages.length > 1}
-            <div
-              class="md:hidden absolute bottom-4 left-1/2 -translate-x-1/2 bg-black/70 text-white text-xs px-4 py-2 rounded-full z-20"
-            >
-              Swipe to navigate
-            </div>
-          {/if}
-
-          <!-- Image -->
-          <img
-            src={selectedImageUrl}
-            alt={imageAltByUrl.get(selectedImageUrl) || `${isActualRecipe ? 'Recipe' : 'Article'} image ${selectedImageIndex + 1}`}
-            class="w-full h-auto max-h-[95vh] object-contain"
-          />
-          {#if imageAltByUrl.get(selectedImageUrl)}
-            <!-- Visible alt text caption (matches the feed lightbox) -->
-            <p
-              role="note"
-              class="absolute bottom-4 left-1/2 -translate-x-1/2 z-20 max-h-[30%] overflow-y-auto w-[min(640px,calc(100%-2rem))] bg-black/70 text-white text-sm leading-snug text-center rounded-xl px-3.5 py-2 whitespace-pre-wrap break-words"
-            >
-              {imageAltByUrl.get(selectedImageUrl)}
-            </p>
-          {/if}
-        </div>
-      </div>
+      <MediaLightbox
+        images={lightboxImages}
+        bind:index={selectedImageIndex}
+        onClose={closeImageModal}
+        ariaLabel={isActualRecipe ? 'Recipe images' : 'Article images'}
+      />
     {/if}
   {:else}
     Loading...

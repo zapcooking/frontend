@@ -111,8 +111,13 @@ export async function getSponsorByReceiveRequestId(
 }
 
 /**
- * Activate a sponsor after payment is confirmed.
- * Sets status to 'active', records timestamps, and adds to the active list.
+ * Start a sponsor after its payment is confirmed. Safe to call again for the same payment.
+ *
+ * One payment starts a sponsor once: only a pending one gets a start and an end. For one that
+ * is still running, a repeat only puts it back on the active list if it is missing there (the
+ * record and the list are two separate saves). One that has ended or is hidden stays as it is.
+ *
+ * Throws when a save fails, so that the caller answers with an error and is asked again.
  */
 export async function activateSponsor(
   kv: SponsorKV,
@@ -120,30 +125,30 @@ export async function activateSponsor(
 ): Promise<SponsorRecord | null> {
   const sponsor = await getSponsor(kv, sponsorId);
   if (!sponsor) return null;
-  if (sponsor.status === 'active' || sponsor.status === 'hidden') return sponsor; // idempotent / don't override admin action
 
   const now = Date.now();
-  const duration = SPONSOR_PRICING[sponsor.tier][sponsor.durationKey].durationMs;
 
-  sponsor.status = 'active';
-  sponsor.activatedAt = now;
-  sponsor.expiresAt = now + duration;
+  if (sponsor.status === 'pending') {
+    sponsor.status = 'active';
+    sponsor.activatedAt = now;
+    sponsor.expiresAt = now + SPONSOR_PRICING[sponsor.tier][sponsor.durationKey].durationMs;
 
-  const opts = { expirationTtl: KV_TTL_SECONDS };
-
-  if (kv) {
-    await kv.put(sponsorKey(sponsorId), JSON.stringify(sponsor), opts);
-
-    // Update active list
-    const activeList = await getActiveSponsorIds(kv);
-    if (!activeList.includes(sponsorId)) {
-      activeList.push(sponsorId);
-      await kv.put(ACTIVE_LIST_KEY, JSON.stringify(activeList));
+    if (kv) {
+      await kv.put(sponsorKey(sponsorId), JSON.stringify(sponsor), { expirationTtl: KV_TTL_SECONDS });
+    } else {
+      memSponsors.set(sponsorId, sponsor);
     }
-  } else {
-    memSponsors.set(sponsorId, sponsor);
-    if (!memActiveList.includes(sponsorId)) {
-      memActiveList.push(sponsorId);
+  } else if (sponsor.status !== 'active' || (sponsor.expiresAt ?? 0) <= now) {
+    return sponsor;
+  }
+
+  const activeList = await getActiveSponsorIds(kv);
+  if (!activeList.includes(sponsorId)) {
+    activeList.push(sponsorId);
+    if (kv) {
+      await kv.put(ACTIVE_LIST_KEY, JSON.stringify(activeList));
+    } else {
+      memActiveList = activeList;
     }
   }
 

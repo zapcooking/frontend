@@ -8,7 +8,7 @@
   import { nip19 } from 'nostr-tools';
   import ZapModal from '../../../../components/ZapModal.svelte';
   import Feed from '../../../../components/Feed.svelte';
-  import { validateMarkdownTemplate } from '$lib/parser';
+  import { validateMarkdownTemplate } from '$lib/recipeValidator';
   import { buildPoolRelaySet } from '$lib/eventFetch';
   import { goto } from '$app/navigation';
   import { page } from '$app/stores';
@@ -29,6 +29,7 @@
   import PencilSimpleIcon from 'phosphor-svelte/lib/PencilSimple';
   import SpinnerIcon from 'phosphor-svelte/lib/SpinnerGap';
   import { muteListStore, mutedPubkeys } from '$lib/muteListStore';
+  import { hiddenPosts } from '$lib/deletedPosts';
   import { setPubkeyMuted } from '$lib/muteToggle';
   import { requestProvider } from 'webln';
   import { canOneTapZap, sendOneTapZap } from '$lib/oneTapZap';
@@ -54,6 +55,8 @@
   import MuteListEditor from '../../../../components/MuteListEditor.svelte';
   import ProfileSheet from '../../../../components/ProfileSheet.svelte';
   import { normalizeAltBreaks } from '$lib/feed/imeta';
+  import { readableLongformText } from '$lib/structuredLongform';
+  import { kitchenPagesFlag, kitchenPathOf } from '$lib/stores/kitchenPages';
 
   let hexpubkey: string | undefined = undefined;
   let events: NDKEvent[] = [];
@@ -129,6 +132,7 @@
     alt?: string;
   };
   let mediaItems: MediaItem[] = [];
+  $: shownMedia = mediaItems.filter((m) => !$hiddenPosts.has(m.event.id));
   let mediaLoaded = false;
   let loadingMoreMedia = false;
   let hasMoreMedia = true;
@@ -225,6 +229,17 @@
   $: if (browser && $page.params.slug && $page.params.slug !== currentSlug) {
     currentSlug = $page.params.slug;
     loadData();
+  }
+
+  /** The cook's public page (/kitchen/<name>), when they have one. */
+  let kitchenPath: string | null = null;
+  // Below loadData() on purpose: hexpubkey is set there, and a statement above it
+  // wouldn't run again.
+  $: void findKitchenPage($kitchenPagesFlag ? hexpubkey : undefined);
+  async function findKitchenPage(of: string | undefined) {
+    kitchenPath = null;
+    const path = of ? await kitchenPathOf(of) : null;
+    if (of === hexpubkey) kitchenPath = path;
   }
 
   // Handle /user/<npub>/<tab> deep links, plus the legacy ?tab= query form.
@@ -459,7 +474,7 @@
    * Is this profile muted? From the reader's merged mute list (the device's
    * local mutes plus the NIP-51 list, $lib/muteListStore). This used to
    * fetch kind 10000 itself and write its public p-tags over
-   * localStorage.mutedUsers on every profile visit — every local-only mute
+   * the device's list on every profile visit — every local-only mute
    * was lost, and private (encrypted) NIP-51 mutes were never seen.
    */
   async function checkMuteStatus() {
@@ -633,7 +648,8 @@
   }
 
   function cleanArticlePreview(content: string): string {
-    let cleaned = content;
+    // JSON long-form content (venue listings) previews its description, not the JSON
+    let cleaned = readableLongformText(content);
     cleaned = cleaned.replace(/https?:\/\/[^\s]+/g, '');
     cleaned = cleaned.replace(/!\[([^\]]*)\]\([^\)]+\)/g, '');
     cleaned = cleaned.replace(/\[([^\]]+)\]\([^\)]+\)/g, '$1');
@@ -1773,6 +1789,14 @@
     </div>
   </div>
 
+  {#if kitchenPath}
+    <a
+      href={kitchenPath}
+      class="mb-4 inline-flex min-h-11 items-center rounded-full bg-input px-5 font-semibold hover:bg-accent-gray transition-colors"
+      style="color: var(--color-text-primary)">Visit their kitchen page</a
+    >
+  {/if}
+
   <!-- Profile Stats -->
   {#if profileStats}
     <div class="flex flex-wrap items-center gap-x-5 gap-y-1.5 pb-3">
@@ -2100,9 +2124,9 @@
           <div class="media-tile-skeleton animate-pulse"></div>
         {/each}
       </div>
-    {:else if mediaItems.length > 0}
+    {:else if shownMedia.length > 0}
       <div class="media-grid">
-        {#each mediaItems as item}
+        {#each shownMedia as item}
           <a href={getMediaEventUrl(item.event)} class="media-tile">
             {#if item.type === 'video'}
               <video

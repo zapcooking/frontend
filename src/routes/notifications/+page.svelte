@@ -8,6 +8,11 @@
     type Notification
   } from '$lib/notificationStore';
   import { buildDisplayItems, type NotificationDisplayItem } from '$lib/groupedNotifications';
+  import {
+    activityHistory,
+    chartNotifications,
+    ensureActivityHistory7d
+  } from '$lib/notificationActivityHistory';
   import { isHellthread, stripMediaAndBech32 } from '$lib/notificationUtils';
   import { formatCompactTime } from '$lib/utils';
   import { goto } from '$app/navigation';
@@ -16,6 +21,7 @@
   import Avatar from '../../components/Avatar.svelte';
   import AvatarStack from '../../components/notifications/AvatarStack.svelte';
   import NotifText from '../../components/notifications/NotifText.svelte';
+  import ActivityChart from '../../components/notifications/ActivityChart.svelte';
   import CustomName from '../../components/CustomName.svelte';
   import { userPublickey, ndk } from '$lib/nostr';
   import { onMount } from 'svelte';
@@ -24,6 +30,7 @@
   import type { NDKEvent } from '@nostr-dev-kit/ndk';
   import { notificationsNavTick } from '$lib/notificationsNav';
   import { muteListStore } from '$lib/muteListStore';
+  import { hiddenPosts } from '$lib/deletedPosts';
   import { resolveProfileByPubkey, getDisplayName } from '$lib/profileResolver';
   import { resolveNote, resolveRecipe } from '$lib/utils/nostrRefs';
   import { eventPath, eventIdPath } from '$lib/utils/eventUrl';
@@ -58,7 +65,15 @@
   let noMoreNotifications = false;
   let oldestFetchedTimestamp: number | null = null;
 
-  type TabType = 'all' | 'zaps' | 'replies' | 'mentions';
+  // How far back it has looked is for one account.
+  let pagedFor = $userPublickey;
+  $: if ($userPublickey !== pagedFor) {
+    pagedFor = $userPublickey;
+    noMoreNotifications = false;
+    oldestFetchedTimestamp = null;
+  }
+
+  type TabType = 'all' | 'zaps' | 'replies' | 'mentions' | 'reactions';
   type ContextPreview = {
     kind: number;
     pubkey: string;
@@ -101,6 +116,8 @@
       const ndkInstance = get(ndk);
       if (ndkInstance) {
         subscribeToNotifications(ndkInstance, $userPublickey, true);
+        // The charts' own week is asked for afresh too, past its usual minute.
+        ensureActivityHistory7d(ndkInstance, $userPublickey, true).catch(() => {});
       }
     }
     await new Promise((resolve) => setTimeout(resolve, 2000));
@@ -143,8 +160,10 @@
     }
 
     loadingMore = true;
+    const account = $userPublickey;
     try {
-      const newCount = await fetchOlderNotifications(ndkInstance, $userPublickey, fetchBefore);
+      const newCount = await fetchOlderNotifications(ndkInstance, account, fetchBefore);
+      if ($userPublickey !== account) return;
       oldestFetchedTimestamp = fetchBefore - 7 * 24 * 60 * 60;
 
       if (newCount === 0) {
@@ -163,7 +182,8 @@
     { id: 'all', label: 'All', icon: BellIcon },
     { id: 'zaps', label: 'Zaps', icon: LightningIcon },
     { id: 'replies', label: 'Replies', icon: ChatCircleIcon },
-    { id: 'mentions', label: 'Mentions', icon: AtIcon }
+    { id: 'mentions', label: 'Mentions', icon: AtIcon },
+    { id: 'reactions', label: 'Reactions', icon: HeartIcon }
   ];
 
   // visibleNotifications already excludes muted users (handled in notificationStore)
@@ -175,7 +195,16 @@
     if (activeTab === 'zaps') return n.type === 'zap';
     if (activeTab === 'replies') return n.type === 'comment';
     if (activeTab === 'mentions') return n.type === 'mention' || n.type === 'comment';
+    // Reposts sit with reactions, as the activity chart files them.
+    if (activeTab === 'reactions') return n.type === 'reaction' || n.type === 'repost';
     return true;
+  });
+
+  // The charts above the tabs count what the tab's list shows, so a reply into a known
+  // hellthread is left out of them exactly as it is left out of the list.
+  $: chartItems = $chartNotifications.filter((n) => {
+    const refId = getReferencedEventId(n);
+    return !(refId && hellthreadEventIds.has(refId));
   });
 
   // Build display items (grouped reactions / small zaps) from filtered notifications
@@ -650,7 +679,7 @@
   }
 
   function getContext(eventId: string | undefined): ContextPreview | undefined {
-    if (!eventId) return undefined;
+    if (!eventId || $hiddenPosts.has(eventId)) return undefined;
     const ctx = contextById[eventId];
     if (ctx === undefined || ctx === null) return ctx as ContextPreview | undefined;
     return ctx;
@@ -737,7 +766,8 @@
 </svelte:head>
 
 <PullToRefresh bind:this={pullToRefreshEl} on:refresh={handleRefresh}>
-  <div class="max-w-2xl mx-auto px-4 py-8">
+  <!-- The list column, left-aligned like the Community feed. -->
+  <div class="max-w-2xl w-full min-w-0 px-4 py-8">
     <div class="flex items-center justify-between mb-6">
       <h1 class="text-2xl font-bold">Notifications</h1>
     </div>
@@ -793,6 +823,13 @@
           {/each}
         </div>
       </div>
+
+      <!-- Activity chart: one card, drawn for the tab you are on -->
+      <ActivityChart
+        notifications={chartItems}
+        mode={activeTab}
+        horizon={$activityHistory?.horizon ?? {}}
+      />
 
       {#if $visibleNotifications.length === 0 && $notificationsLoading}
       <div class="flex flex-col items-center text-center py-12 text-caption">

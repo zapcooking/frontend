@@ -25,6 +25,8 @@
   import MediaLightbox from './MediaLightbox.svelte';
   import LightningInvoiceCard from './LightningInvoiceCard.svelte';
   import QuotesIcon from 'phosphor-svelte/lib/Quotes';
+  import { optimizeImageUrl } from '$lib/imageOptimizer';
+  import { retryOriginal } from '$lib/imageRetry';
 
   export let content: string;
   export let className: string = '';
@@ -91,13 +93,21 @@
     }
   }
 
-  $: blurhashByUrl = event
-    ? new Map(
-        parseImeta(event)
-          .filter((m) => m.blurhash)
-          .map((m) => [m.url, m.blurhash as string])
-      )
-    : new Map();
+  $: parsedImeta = event ? parseImeta(event) : [];
+
+  $: blurhashByUrl = new Map(
+    parsedImeta.filter((m) => m.blurhash).map((m) => [m.url, m.blurhash as string])
+  );
+
+  $: dimByUrl = new Map(
+    parsedImeta.filter((m) => m.dim).map((m) => [m.url, m.dim as { w: number; h: number }])
+  );
+
+  let rawFallbackUrls = new Set<string>();
+
+  function optimizeCarouselUrl(url: string, kind: 'single' | 'tile'): string {
+    return optimizeImageUrl(url, { width: kind === 'single' ? 960 : 540 });
+  }
 
 
   function handleImageError(e: Event) {
@@ -431,8 +441,6 @@
     goto(isRecipe ? `/recipe/${clean}` : `/reads/${clean}`);
   }
 
-  $: parsedContent = parseContent(content);
-
   // Check if content should be collapsed
   $: shouldCollapse = collapsible && content.length > maxLength;
   // Truncation lives in $lib/noteTruncate so it's unit-testable and shares
@@ -546,7 +554,7 @@
      newlines while letting the container collapse template whitespace. -->
 <div class="break-words note-content {className} w-full">
   <div class="note-content-body" class:collapsed={shouldCollapse && !isExpanded}>
-  {#each renderParts as part, i}
+  {#each renderParts as part, i (part.key)}
     {#if part.type === 'text'}<span class="whitespace-pre-wrap break-words">{part.content}</span>
     {:else if part.type === 'media-gallery'}
       <!-- Single photos fill the column; consecutive media URLs render
@@ -558,6 +566,7 @@
               items={part.urls}
               {altByUrl}
               srcOf={srcOf}
+              optimizeUrl={optimizeCarouselUrl}
               onItemClick={(url) => {
                 const index = allImageUrls.indexOf(url);
                 openImageModal(url, index >= 0 ? index : 0);
@@ -569,6 +578,7 @@
             items={part.urls}
             {altByUrl}
             srcOf={srcOf}
+            optimizeUrl={optimizeCarouselUrl}
             onItemClick={(url) => {
               const index = allImageUrls.indexOf(url);
               openImageModal(url, index >= 0 ? index : 0);
@@ -599,6 +609,8 @@
         </a>
       {:else if part.url && isImageUrl(part.url)}
         {@const imageUrl = part.url || ''}
+        {@const resolvedImageUrl = srcOf(imageUrl)}
+        {@const imageDim = dimByUrl.get(imageUrl)}
         {@const imageIndex = allImageUrls.indexOf(imageUrl)}
         <div class="my-1">
           <button
@@ -606,11 +618,27 @@
             on:click={() => openImageModal(imageUrl, imageIndex >= 0 ? imageIndex : 0)}
           >
             <img
-              src={srcOf(part.url)}
-              alt={altByUrl.get(part.url) || ''}
+              src={rawFallbackUrls.has(resolvedImageUrl)
+                ? resolvedImageUrl
+                : optimizeImageUrl(resolvedImageUrl, { width: 960 })}
+              alt={altByUrl.get(imageUrl) || ''}
+              width={imageDim?.w}
+              height={imageDim?.h}
+              style={imageDim ? `aspect-ratio: ${imageDim.w} / ${imageDim.h};` : undefined}
               class="max-w-full rounded-lg max-h-96 object-contain hover:opacity-95 transition-opacity"
               loading="lazy"
-              on:error={handleImageError}
+              decoding="async"
+              on:error={(e) => {
+                const img = e.currentTarget;
+                if (
+                  img instanceof HTMLImageElement &&
+                  retryOriginal(rawFallbackUrls, img.currentSrc || img.src, resolvedImageUrl)
+                ) {
+                  rawFallbackUrls = new Set(rawFallbackUrls);
+                  return;
+                }
+                handleImageError(e);
+              }}
             />
           </button>
         </div>

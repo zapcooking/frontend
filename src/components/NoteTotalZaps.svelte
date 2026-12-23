@@ -18,6 +18,8 @@
   export let showPills: boolean = false; // Whether to show zapper pills (pill format with pfp + amount)
   export let maxPills: number = 3; // Maximum number of zapper pills to show
   export let onlyPills: boolean = false; // When true with showPills, render only the pills row (for layout above action icons)
+  /** Set to false when an ancestor feed drives engagement via batchFetchEngagement. */
+  export let autoFetch = true;
 
   // Zap-offer gate: a zap needs the recipient's lightning address (lud16).
   // While the author's profile hasn't resolved, or resolves without one,
@@ -85,6 +87,7 @@
   let lastTapTime = 0; // Debounce to prevent double-handling from touch + click
 
   onMount(() => {
+    if (!autoFetch) return;
     fetchEngagement($ndk, event, $userPublickey);
   });
 
@@ -489,11 +492,13 @@
   </div>
 {/if}
 
-<ZappersListModal
-  bind:open={showZappersModal}
-  zappers={$store.zaps.topZappers}
-  totalAmount={$store.zaps.totalAmount}
-/>
+{#if showZappersModal}
+  <ZappersListModal
+    bind:open={showZappersModal}
+    zappers={$store.zaps.topZappers}
+    totalAmount={$store.zaps.totalAmount}
+  />
+{/if}
 
 <style>
   .zap-pill {

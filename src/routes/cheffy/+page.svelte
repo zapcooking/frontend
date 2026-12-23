@@ -5,13 +5,43 @@
   import { ndk, userPublickey } from '$lib/nostr';
   import { CHEFFY_TRIAL_LIMIT, CHEFFY_TRIAL_PROMPT_CHARS } from '$lib/cheffyTrial';
   import { loadCheffyTrial } from '$lib/cheffyTrialClient';
+  import { lockedVaultPubkey } from '$lib/auth/lockedVault';
+  import ContinueAsChip from '../../components/ContinueAsChip.svelte';
+  import {
+    activeKitchenProfile,
+    cheffyProfileForRequest,
+    kitchenProfileFlag,
+    rememberFromCheffyMessage,
+    type AutoMemoryChange
+  } from '$lib/stores/kitchenProfile';
+  import { parseKetoDinnerRequest, type KetoDinnerAsk } from '$lib/mealplan/ketoDraft/request';
+  import KetoDraftHandoffCard from '../../components/kitchenProfile/KetoDraftHandoffCard.svelte';
+  import KeeperResults from '../../components/keepers/KeeperResults.svelte';
+  import { asksForKeepers, parseKeeperRequest, type KeeperRequest } from '$lib/keepers/request';
+  import { keepersFlag } from '$lib/stores/keepers';
+  import type { RecipeEvent } from '$lib/keepers/find';
+  import { groceryStore } from '$lib/stores/groceryStore';
+  import { tasteTestFlag } from '$lib/tasteTest/state';
+  import { cheffyRecipeItems, type TypedRecipe } from '$lib/tasteTest/cheffyRecipe';
+  import { ADD_TO_GROCERIES, FIND, messagesLeft, USED } from '$lib/tasteTest/copy';
+  import AddToListModal from '../../components/grocery/AddToListModal.svelte';
+  import RecipeFinder from '../../components/tasteTest/RecipeFinder.svelte';
+  import SavedList from '../../components/tasteTest/SavedList.svelte';
+  import CheffyProfileControl from '../../components/kitchenProfile/CheffyProfileControl.svelte';
+  import CheffyRememberCard from '../../components/kitchenProfile/CheffyRememberCard.svelte';
+  import CheffyMemoryNotice from '../../components/kitchenProfile/CheffyMemoryNotice.svelte';
   import { signNip98AuthHeader } from '$lib/nip98';
+  import { sessionReadyFor, type SessionCheck } from '$lib/auth/sessionReady';
+  import {
+    hasHeldCheffyMessage,
+    holdUnsentCheffyMessage,
+    takeHeldCheffyMessage
+  } from '$lib/cheffyHeldMessage';
   import {
     askAboutPhoto,
     fileToBase64,
-    identifyPhotoFile,
-    isPhotoAskRetryable,
-    PHOTO_MAX_BYTES
+    preparePhoto,
+    isPhotoAskRetryable
   } from '$lib/photoAsk';
   import { scanFridgePhoto } from '$lib/photoScan';
   import {
@@ -21,14 +51,13 @@
   } from '$lib/stores/membershipStatus';
   import { activeWallet, getWalletKindName } from '$lib/wallet';
   import { sendPayment } from '$lib/wallet/walletManager';
+  import { PENDING_MESSAGE } from '$lib/wallet/paymentOutcome';
   import { lightningService } from '$lib/lightningService';
+  import { fetchLightningAddressInvoice } from '$lib/lightningAddressInvoice';
   import Button from '../../components/Button.svelte';
   import Modal from '../../components/Modal.svelte';
   import CheffyIcon, { type CheffyExpression } from '../../components/icons/CheffyIcon.svelte';
   import CheffyAvatar from '../../components/CheffyAvatar.svelte';
-  import CheffyStarterPrompts, {
-    type StarterPrompt
-  } from '../../components/CheffyStarterPrompts.svelte';
   import { parseMarkdown, parseMarkdownForEditing } from '$lib/parser';
   import { saveDraft } from '$lib/draftStore';
   import {
@@ -40,7 +69,6 @@
     ZAP_TOAST_LINES,
     ERROR_LINES,
     SCAN_ERROR_LINE,
-    photoFormatLine,
     pickLine,
     looksLikeStructuredRecipe,
     consumeCheffyPrompt
@@ -49,12 +77,14 @@
   import FloppyDiskIcon from 'phosphor-svelte/lib/FloppyDisk';
   import LightningIcon from 'phosphor-svelte/lib/Lightning';
   import CheckIcon from 'phosphor-svelte/lib/Check';
+  import ShoppingCartIcon from 'phosphor-svelte/lib/ShoppingCart';
   import ArrowsClockwiseIcon from 'phosphor-svelte/lib/ArrowsClockwise';
   import WarningIcon from 'phosphor-svelte/lib/Warning';
   import HeartIcon from 'phosphor-svelte/lib/Heart';
   import Checkmark from 'phosphor-svelte/lib/CheckFat';
   import CameraIcon from 'phosphor-svelte/lib/Camera';
   import ImageIcon from 'phosphor-svelte/lib/Image';
+  import ForkKnifeIcon from 'phosphor-svelte/lib/ForkKnife';
   import ShuffleIcon from 'phosphor-svelte/lib/Shuffle';
   import PaperPlaneIcon from 'phosphor-svelte/lib/PaperPlaneTilt';
   import XIcon from 'phosphor-svelte/lib/X';
@@ -86,7 +116,7 @@
     trialAccount = account;
     trialError = '';
     try {
-      const remaining = await loadCheffyTrial($ndk);
+      const remaining = await loadCheffyTrial($ndk, account);
       if (account === normalizedPk) trialRemaining = remaining;
     } catch {
       if (account === normalizedPk)
@@ -100,7 +130,7 @@
 
   // ── Conversation state ───────────────────────────────────────
   type ChatRole = 'user' | 'cheffy';
-  type ChatKind = 'text' | 'recipe' | 'pending' | 'error';
+  type ChatKind = 'text' | 'recipe' | 'pending' | 'error' | 'plan-draft' | 'keepers' | 'finder';
   interface ChatMessage {
     id: string;
     role: ChatRole;
@@ -122,6 +152,20 @@
      * ChatMessage.retryable in stores/cheffyChat.ts.
      */
     retryable?: boolean;
+    /**
+     * Cooking preferences beta: a "keto-friendly dinners this week" ask
+     * handled on the device (kind 'plan-draft'). Both bubbles are
+     * `localOnly`, so buildHistory never sends them. Same contract as
+     * ChatMessage.ask / localOnly in stores/cheffyChat.ts.
+     */
+    ask?: KetoDinnerAsk;
+    localOnly?: boolean;
+    /** Find a dinner, or a typed question about past favorites (kind 'keepers'). Also `localOnly`. */
+    keeperRequest?: KeeperRequest;
+    /** Taste Test's Find a recipe (kind 'finder'): what the cook wrote, newest first. Also `localOnly`. */
+    findFor?: string[];
+    /** Everything the cook had written by then: an allergy counts wherever it was. */
+    alsoSaid?: string[];
   }
 
   let thread: ChatMessage[] = [];
@@ -145,7 +189,36 @@
   // ── Composer state ───────────────────────────────────────────
   let input = '';
   let conversationAccount = '';
+  // What automatic memory saved from the cook's latest message (notice + Undo).
+  let memoryChange: AutoMemoryChange | null = null;
+  // Bumped whenever the conversation is cleared (Start over, account
+  // change): work started for an earlier conversation must not land in it.
+  let conversationEpoch = 0;
+  // The message waiting for the session to settle (#1066), if any.
+  let waitingFor: { account: string; text: string } | null = null;
+
+  // #1066: the composer is usable while the stored session is still being
+  // restored. Nothing is signed, and nothing is remembered for the account,
+  // until the restore has settled on this same account.
+  function sessionProblem(check: SessionCheck): string | null {
+    if (check === 'ready') return null;
+    return check === 'signed-out'
+      ? 'Sign in to send this message.'
+      : 'You’re signed in as a different account now. Send it again from this one.';
+  }
+
+  async function rememberWhenSignedIn(text: string, account: string, epoch: number) {
+    if ((await sessionReadyFor(account)) !== 'ready') return;
+    if (account !== normalizedPk || epoch !== conversationEpoch) return;
+    memoryChange = rememberFromCheffyMessage(text, account);
+  }
   $: if (normalizedPk !== conversationAccount) {
+    // The restore signed this account out before its message was sent:
+    // hold the text instead of losing it with the thread.
+    if (waitingFor && waitingFor.account === conversationAccount) {
+      holdUnsentCheffyMessage(waitingFor.account, waitingFor.text, 'page');
+    }
+    waitingFor = null;
     conversationAccount = normalizedPk;
     thread = [];
     input = '';
@@ -153,6 +226,16 @@
     loading = false;
     trialRemaining = null;
     trialAccount = '';
+    memoryChange = null;
+    conversationEpoch++;
+    groceriesOpen = false;
+    groceries = null;
+    savedListId = '';
+    offering = false;
+    findInput = '';
+    // Back as the account that typed it: put the unsent message back.
+    const held = takeHeldCheffyMessage(normalizedPk, 'page');
+    if (held) input = held;
   }
   let promptEl: HTMLTextAreaElement;
 
@@ -187,6 +270,22 @@
   // showing an ingredient list and a held photo at the same time.
   let photoInput: HTMLInputElement;
   let attachedPhoto: File | null = null;
+  // The cook's own latest text message: the only input "Remember this" reads.
+  $: lastUserMessage =
+    [...thread].reverse().find((m) => m.role === 'user' && m.kind === 'text')?.content ?? '';
+  // The cook's earlier messages in this chat: a one-time request there keeps
+  // winning over saved preferences until Start over.
+  $: earlierUserMessages = thread
+    // A Find a dinner request never reaches Cheffy, so it doesn't override anything there.
+    .filter(
+      (m, i) =>
+        m.role === 'user' &&
+        m.kind === 'text' &&
+        m.content.trim() &&
+        thread[i + 1]?.kind !== 'keepers' &&
+        thread[i + 1]?.kind !== 'finder'
+    )
+    .map((m) => m.content);
   let attachedPhotoUrl = '';
   // Preview URLs handed to thread bubbles; released on Start over.
   let photoPreviewUrls: string[] = [];
@@ -200,7 +299,7 @@
   let zapModalOpen = false;
   let zapAmount = 21;
   let zapMessage = '';
-  type ZapStatus = 'idle' | 'paying' | 'success' | 'error';
+  type ZapStatus = 'idle' | 'paying' | 'success' | 'pending' | 'error';
   let zapStatus: ZapStatus = 'idle';
   let zapError = '';
   let showZapSuccess = false;
@@ -276,7 +375,7 @@
   // (used by retry, which re-sends that turn as the fresh prompt).
   function buildHistory(excludeTrailingUser = false) {
     const api = thread
-      .filter((m) => (m.kind === 'text' || m.kind === 'recipe') && m.content.trim())
+      .filter((m) => (m.kind === 'text' || m.kind === 'recipe') && !m.localOnly && m.content.trim())
       .map((m) => ({
         role: m.role === 'cheffy' ? ('assistant' as const) : ('user' as const),
         content: m.content
@@ -326,12 +425,27 @@
     await scrollAfterTurn();
 
     try {
+      if (promptForApi.trim()) waitingFor = { account, text: promptForApi };
+      const problem = sessionProblem(await sessionReadyFor(account));
+      if (account !== normalizedPk) return;
+      waitingFor = null;
+      if (problem) throw new Error(problem);
       // Account ownership is required for paid chat and the durable free sample.
+      // Cooking preferences beta: only applicable fields, only when the cook
+      // turned it on; the key is absent otherwise (flag off → unchanged body).
+      // A one-time request earlier in this chat ("for 6 tonight") keeps winning
+      // over the saved value until the chat is cleared.
+      const kitchenProfile = cheffyProfileForRequest(
+        promptForApi,
+        mode,
+        apiHistory.filter((m) => m.role === 'user').map((m) => m.content)
+      );
       const bodyString = JSON.stringify({
         prompt: promptForApi,
         mode,
         messages: apiHistory,
-        ...(!hasMembership ? { experience: true, trialRequestId } : {})
+        ...(!hasMembership ? { experience: true, trialRequestId } : {}),
+        ...(kitchenProfile ? { kitchenProfile } : {})
       });
       if (!$userPublickey) throw new Error('Sign in to use your free Cheffy messages.');
       const headers: Record<string, string> = {
@@ -354,7 +468,9 @@
       if (data?.code === 'CHEFFY_EXPERIENCE_USED') {
         trialRemaining = 0;
         thread = thread.filter((m) => m.id !== pending.id);
-        announce = 'Your free messages are used. Join Cook+ to keep cooking with Cheffy.';
+        announce = $tasteTestFlag
+          ? USED.text
+          : 'Your free messages are used. Join Cook+ to keep cooking with Cheffy.';
         return;
       }
       if (data?.code === 'TRIAL_REQUEST_COMPLETED') {
@@ -401,7 +517,11 @@
     }
   }
 
-  async function send(content: string, mode: 'chat' | 'hungry' = 'chat') {
+  async function send(
+    content: string,
+    mode: 'chat' | 'hungry' = 'chat',
+    opts: { skipPlanDraft?: boolean; skipKeepers?: boolean } = {}
+  ) {
     if (loading || !$userPublickey || (!hasMembership && (trialRemaining ?? 0) <= 0)) return;
     let text = content.trim();
     if (mode !== 'hungry' && !text && detectedIngredients.length > 0) {
@@ -410,8 +530,51 @@
     if (mode !== 'hungry' && !text) return;
     scanError = '';
 
+    // Keepers: "a quick dinner we liked" is answered on the device.
+    if (mode === 'chat' && !opts.skipKeepers && $keepersFlag && asksForKeepers(content)) {
+      await answerFromKeepers(content.trim(), {});
+      return;
+    }
+
+    // Automatic memory: only what the cook typed (not a scanned ingredient
+    // list), on this device, once the session is confirmed as this account.
+    // A plan-draft message re-sent as chat was already read the first time.
+    if (mode === 'chat' && !opts.skipPlanDraft) {
+      memoryChange = null;
+      void rememberWhenSignedIn(content.trim(), normalizedPk, conversationEpoch);
+    }
+
+    // Cooking preferences beta: "keto-friendly dinners this week" is
+    // answered on the device with a planner draft. No API call, no trial
+    // message used; "Ask Cheffy in chat instead" sends it normally.
+    const ask =
+      mode === 'chat' && !opts.skipPlanDraft && $kitchenProfileFlag
+        ? parseKetoDinnerRequest(text)
+        : null;
+    if (ask) {
+      thread = [
+        ...thread,
+        { id: nextId(), role: 'user', content: text, kind: 'text', localOnly: true },
+        {
+          id: nextId(),
+          role: 'cheffy',
+          content: '',
+          kind: 'plan-draft',
+          ask,
+          localOnly: true,
+          expression: 'happy'
+        }
+      ];
+      input = '';
+      detectedIngredients = [];
+      showIngredientInput = false;
+      announce = 'Cheffy offered a keto dinner draft for your Meal Planner.';
+      await scrollAfterTurn();
+      return;
+    }
+
     const apiHistory = buildHistory();
-    const display = mode === 'hungry' ? 'Surprise me 🎲' : text;
+    const display = mode === 'hungry' ? SURPRISE : text;
     thread = [...thread, { id: nextId(), role: 'user', content: display, kind: 'text' }];
     lastTurn = {
       kind: 'text',
@@ -433,6 +596,142 @@
       mode === 'hungry' || looksLikeRecipeRequest(text),
       lastTurn.trialRequestId
     );
+  }
+
+  /**
+   * Keepers: answered on the device. No API call, no trial message, and
+   * nothing in the request is remembered; both bubbles are `localOnly`.
+   */
+  async function answerFromKeepers(text: string, opts: { dinnerByDefault?: boolean }) {
+    thread = [
+      ...thread,
+      {
+        id: nextId(),
+        role: 'user',
+        content: text || 'Find a dinner',
+        kind: 'text',
+        localOnly: true
+      },
+      {
+        id: nextId(),
+        role: 'cheffy',
+        content: '',
+        kind: 'keepers',
+        keeperRequest: parseKeeperRequest(text, $activeKitchenProfile, opts),
+        localOnly: true,
+        expression: 'happy'
+      }
+    ];
+    input = '';
+    memoryChange = null;
+    announce = 'Cheffy is looking for recipes.';
+    await scrollAfterTurn();
+  }
+
+  async function findDinner() {
+    if (loading || !$userPublickey) return;
+    await answerFromKeepers(input.trim(), { dinnerByDefault: true });
+  }
+
+  async function chatInsteadOfKeepers(replyId: string) {
+    const i = thread.findIndex((m) => m.id === replyId && m.kind === 'keepers');
+    const userMsg = i > 0 && thread[i - 1].localOnly ? thread[i - 1] : null;
+    if (loading || !userMsg) return;
+    thread = thread.filter((m) => m.id !== replyId && m.id !== userMsg.id);
+    await send(userMsg.content, 'chat', { skipKeepers: true });
+  }
+
+  // ── Taste Test: a recipe, then a grocery list (docs/taste-test.md) ──
+  const SURPRISE = 'Surprise me 🎲';
+  let findInput = '';
+  let groceriesOpen = false;
+  let groceries: { event?: RecipeEvent; typed?: TypedRecipe } | null = null;
+  /** The list a recipe was added to last. */
+  let savedListId = '';
+  let offering = false;
+  // Under the latest answer only, so there's one button at a time.
+  $: lastReplyId =
+    [...thread]
+      .reverse()
+      .find((m) => m.role === 'cheffy' && (m.kind === 'text' || m.kind === 'recipe'))?.id ?? '';
+  // Only for an account we know isn't a member: "couldn't check" gets no offer.
+  $: notAMember = membershipMap[normalizedPk]?.state === 'inactive';
+
+  async function showFinder(findFor: string[], typed?: string) {
+    const answer: ChatMessage = {
+      id: nextId(),
+      role: 'cheffy',
+      content: '',
+      kind: 'finder',
+      findFor,
+      alsoSaid: thread
+        .filter((m) => m.role === 'user' && m.content !== SURPRISE)
+        .map((m) => m.content),
+      localOnly: true,
+      expression: 'happy'
+    };
+    thread = [
+      ...thread,
+      ...(typed
+        ? [
+            {
+              id: nextId(),
+              role: 'user' as const,
+              content: typed,
+              kind: 'text' as const,
+              localOnly: true
+            }
+          ]
+        : []),
+      answer
+    ];
+    announce = FIND.looking;
+    await scrollAfterTurn();
+  }
+
+  /** Under a reply: looks for what the cook had written by then. */
+  function findRecipeAfter(replyId: string) {
+    if (loading) return;
+    const before = thread.slice(
+      0,
+      thread.findIndex((m) => m.id === replyId)
+    );
+    const wrote = before
+      .filter((m) => m.role === 'user' && m.kind === 'text' && !m.localOnly)
+      .map((m) => m.content.trim())
+      .filter((text) => text && text !== SURPRISE);
+    void showFinder(wrote.reverse());
+  }
+
+  /** No free messages left: the cook types what they want here, and no AI is used. */
+  function findTyped() {
+    const text = findInput.trim();
+    if (!text) return;
+    findInput = '';
+    void showFinder([text], text);
+  }
+
+  function addToGroceries(recipe: { event?: RecipeEvent; typed?: TypedRecipe }) {
+    groceries = recipe;
+    groceriesOpen = true;
+  }
+
+  async function onGroceriesAdded(listId: string) {
+    savedListId = listId;
+    // Now, not after the usual pause: the cook is waiting to hear that it's saved.
+    void groceryStore.settle(listId);
+    await tick();
+    const heading = document.getElementById('saved-list-title');
+    heading?.focus({ preventScroll: true });
+    heading?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+  }
+
+  async function chatInsteadOfPlanDraft(draftId: string) {
+    const i = thread.findIndex((m) => m.id === draftId && m.kind === 'plan-draft');
+    const userMsg = i > 0 && thread[i - 1].localOnly ? thread[i - 1] : null;
+    if (!userMsg) return;
+    thread = thread.filter((m) => m.id !== draftId && m.id !== userMsg.id);
+    await send(userMsg.content, 'chat', { skipPlanDraft: true });
   }
 
   async function retryLast() {
@@ -467,6 +766,10 @@
     detectedIngredients = [];
     scanError = '';
     lastTurn = null;
+    memoryChange = null;
+    conversationEpoch++;
+    savedListId = '';
+    offering = false;
     announce = 'Conversation cleared.';
   }
 
@@ -481,11 +784,6 @@
       }
     }
     photoPreviewUrls = [];
-  }
-
-  function onStarter(e: CustomEvent<StarterPrompt>) {
-    const p = e.detail;
-    send(p.prompt, p.mode === 'hungry' ? 'hungry' : 'chat');
   }
 
   function onComposerKeydown(e: KeyboardEvent) {
@@ -598,6 +896,11 @@
           description: zapMessage || `Zap to Cheffy from ${$userPublickey?.substring(0, 8)}...`,
           comment: zapMessage
         });
+        // It may still go through: this window offers no other try.
+        if (result.status === 'pending') {
+          zapStatus = 'pending';
+          return;
+        }
         if (!result.success) throw new Error(result.error || 'Payment failed');
         zapStatus = 'success';
         triggerZapSuccess();
@@ -627,32 +930,6 @@
     }
   }
 
-  async function fetchLightningAddressInvoice(
-    address: string,
-    amountMsats: number,
-    comment?: string
-  ): Promise<string> {
-    const [username, domain] = address.split('@');
-    const lnurlEndpoint = `https://${domain}/.well-known/lnurlp/${username}`;
-    const lnurlResponse = await fetch(lnurlEndpoint);
-    if (!lnurlResponse.ok) throw new Error('Failed to resolve lightning address');
-    const lnurlData = await lnurlResponse.json();
-    if (lnurlData.status === 'ERROR')
-      throw new Error(lnurlData.reason || 'Lightning address error');
-    const callbackUrl = new URL(lnurlData.callback);
-    callbackUrl.searchParams.set('amount', amountMsats.toString());
-    if (comment && lnurlData.commentAllowed) {
-      callbackUrl.searchParams.set('comment', comment.substring(0, lnurlData.commentAllowed));
-    }
-    const invoiceResponse = await fetch(callbackUrl.toString());
-    if (!invoiceResponse.ok) throw new Error('Failed to get invoice');
-    const invoiceData = await invoiceResponse.json();
-    if (invoiceData.status === 'ERROR')
-      throw new Error(invoiceData.reason || 'Failed to get invoice');
-    if (!invoiceData.pr) throw new Error('No invoice returned');
-    return invoiceData.pr;
-  }
-
   function triggerZapSuccess() {
     // Fresh, non-repeating Cheffy lines each time.
     zapThanksTitle = pickLine(ZAP_THANKS_TITLES, zapThanksTitle);
@@ -679,14 +956,13 @@
 
   async function handleFileSelect(event: Event) {
     const inputEl = event.target as HTMLInputElement;
-    const file = inputEl.files?.[0];
-    if (!file) return;
-    if (!(await identifyPhotoFile(file))) {
-      scanError = photoFormatLine(file.type);
-      return;
-    }
-    if (file.size > PHOTO_MAX_BYTES) {
-      scanError = 'That image is a little big — try one under 10MB.';
+    const picked = inputEl.files?.[0];
+    if (!picked) return;
+    let file: File;
+    try {
+      file = await preparePhoto(picked);
+    } catch (err) {
+      scanError = (err as Error).message;
       return;
     }
     isScanning = true;
@@ -746,16 +1022,15 @@
 
   async function handlePhotoSelect(event: Event) {
     const inputEl = event.target as HTMLInputElement;
-    const file = inputEl.files?.[0];
+    const picked = inputEl.files?.[0];
     // Reset immediately so re-picking the same file still fires change.
     if (inputEl) inputEl.value = '';
-    if (!file) return;
-    if (!(await identifyPhotoFile(file))) {
-      scanError = photoFormatLine(file.type);
-      return;
-    }
-    if (file.size > PHOTO_MAX_BYTES) {
-      scanError = 'That image is a little big — try one under 10MB.';
+    if (!picked) return;
+    let file: File;
+    try {
+      file = await preparePhoto(picked);
+    } catch (err) {
+      scanError = (err as Error).message;
       return;
     }
     scanError = '';
@@ -842,7 +1117,14 @@
       announce = 'Cheffy hit a snag.';
     };
 
+    const account = normalizedPk;
     try {
+      const problem = sessionProblem(await sessionReadyFor(account));
+      if (account !== normalizedPk) return;
+      if (problem) {
+        settleError(problem, 'SIGN_IN');
+        return;
+      }
       const imageBase64 = await fileToBase64(file);
       const result = await askAboutPhoto({ ndk: $ndk, imageBase64, question: text });
 
@@ -942,6 +1224,16 @@
       <ArrowsClockwiseIcon size={40} class="animate-spin text-primary" />
       <p class="text-caption">Warming up the kitchen…</p>
     </div>
+  {:else if $lockedVaultPubkey && !hasMembership}
+    <!-- A cancelled unlock empties $userPublickey, so this comes before the sign-in card. -->
+    <div class="flex flex-col items-center justify-center py-12 gap-5 text-center">
+      <CheffyAvatar size={84} expression="happy" variant="character" />
+      <p>Unlock with your passkey to cook with Cheffy.</p>
+      {#if $hasHeldCheffyMessage}
+        <p class="text-sm" role="status">Your message wasn’t sent. Unlock to send it.</p>
+      {/if}
+      <ContinueAsChip pubkey={$lockedVaultPubkey} />
+    </div>
   {:else if !$userPublickey}
     <div class="flex flex-col items-center justify-center py-12 gap-5 text-center">
       <CheffyAvatar size={84} expression="happy" />
@@ -950,6 +1242,11 @@
         Ask a cooking question, use what you have, or get help with dinner. Your free messages stay
         with your account.
       </p>
+      {#if $hasHeldCheffyMessage}
+        <p class="text-sm" role="status" data-testid="cheffy-held-message">
+          Your message wasn’t sent. Sign in to send it.
+        </p>
+      {/if}
       <Button on:click={() => goto('/login?redirect=/cheffy')}>Sign in to try Cheffy</Button>
       <a href="/login?join=1&redirect=/cheffy" class="underline">Create a free account</a>
     </div>
@@ -962,22 +1259,11 @@
   {:else}
     <!-- Signed-in conversation; account sample is text-only. -->
     {#if !hasMembership}<p class="text-caption" role="status">
-        {trialRemaining} of {CHEFFY_TRIAL_LIMIT} free messages left. Cook+ keeps the conversation going.
+        {#if $tasteTestFlag}{messagesLeft(trialRemaining ?? 0)}{:else}{trialRemaining} of {CHEFFY_TRIAL_LIMIT}
+          free messages left. Cook+ keeps the conversation going.{/if}
       </p>{/if}
-    <p class="text-caption -mt-2">
-      Ask a question, bounce around an idea, or tell Cheffy what you have.
-    </p>
 
-    <!-- Conversation / empty intro -->
-    {#if thread.length === 0}
-      <div class="intro-block">
-        <p class="intro-line">New here? Tap a starter, or just tell me what you're working with.</p>
-        <CheffyStarterPrompts
-          on:select={onStarter}
-          disabled={loading || (!hasMembership && (trialRemaining ?? 0) <= 0)}
-        />
-      </div>
-    {:else}
+    {#if thread.length > 0}
       <div class="thread" bind:this={threadEl}>
         {#each thread as m (m.id)}
           {#if m.role === 'user'}
@@ -1029,6 +1315,34 @@
                       </button>
                     {/if}
                   </div>
+                {:else if m.kind === 'plan-draft' && m.ask}
+                  <div class="cheffy-text">
+                    <KetoDraftHandoffCard
+                      ask={m.ask}
+                      disabled={loading}
+                      on:chat={() => chatInsteadOfPlanDraft(m.id)}
+                    />
+                  </div>
+                {:else if m.kind === 'keepers' && m.keeperRequest}
+                  <div class="cheffy-text">
+                    <KeeperResults
+                      request={m.keeperRequest}
+                      disabled={loading}
+                      on:settled={(e) => (announce = e.detail)}
+                      on:chat={() => chatInsteadOfKeepers(m.id)}
+                      on:groceries={(e) => addToGroceries({ event: e.detail })}
+                    />
+                  </div>
+                {:else if m.kind === 'finder' && m.findFor}
+                  <div class="cheffy-text">
+                    <RecipeFinder
+                      messages={m.findFor}
+                      alsoSaid={m.alsoSaid}
+                      disabled={loading}
+                      on:settled={(e) => (announce = e.detail)}
+                      on:groceries={(e) => addToGroceries({ event: e.detail })}
+                    />
+                  </div>
                 {:else if m.kind === 'recipe'}
                   <article class="recipe-card">
                     <div class="recipe-card-body prose dark:prose-invert max-w-none">
@@ -1037,7 +1351,17 @@
                       <!-- eslint-disable-next-line svelte/no-at-html-tags -->
                       {@html parseMarkdown(m.content)}
                     </div>
-                    <footer class="recipe-card-actions">
+                    <footer class="recipe-card-actions" class:wraps={$tasteTestFlag}>
+                      {#if $tasteTestFlag}
+                        <Button
+                          variant="outline"
+                          class="flex-1 py-2 text-sm"
+                          on:click={() => addToGroceries({ typed: cheffyRecipeItems(m.content) })}
+                        >
+                          <ShoppingCartIcon size={16} weight="fill" />
+                          {ADD_TO_GROCERIES}
+                        </Button>
+                      {/if}
                       <Button
                         variant="primary"
                         class="flex-1 py-2 text-sm"
@@ -1079,11 +1403,33 @@
                     {@html parseMarkdown(m.content)}
                   </div>
                 {/if}
+                {#if $tasteTestFlag && m.id === lastReplyId}
+                  <div class="mt-2">
+                    <Button
+                      variant="outline"
+                      class="text-sm"
+                      disabled={loading}
+                      on:click={() => findRecipeAfter(m.id)}
+                    >
+                      <ForkKnifeIcon size={16} weight="fill" />
+                      {FIND.button}
+                    </Button>
+                  </div>
+                {/if}
               </div>
             </div>
           {/if}
         {/each}
       </div>
+    {/if}
+
+    {#if $tasteTestFlag && savedListId}
+      <SavedList
+        listId={savedListId}
+        mayOffer={notAMember}
+        bind:offering
+        on:offerClosed={() => document.getElementById('saved-list-title')?.focus()}
+      />
     {/if}
 
     <!-- Composer -->
@@ -1197,6 +1543,12 @@
           </div>
         {/if}
 
+        <!-- Cooking preferences beta (renders nothing while the flag is off). -->
+        <CheffyMemoryNotice change={memoryChange} />
+        <CheffyRememberCard
+          message={lastUserMessage}
+          skipFields={memoryChange?.entries.map((e) => e.field) ?? []}
+        />
         <!-- Input -->
         <div class="relative">
           <label for="cheffy-input" class="sr-only">Message Cheffy</label>
@@ -1249,7 +1601,7 @@
            ship, so it cannot gate anything: a narrow value greys out rows in
            someone else's file dialog and still admits whatever arrives by
            another route. The format check that does bind is
-           identifyPhotoFile() in the change handlers, which reads the file's
+           preparePhoto() in the change handlers, which reads the file's
            own bytes. Widening this costs nothing and avoids hiding a
            member's camera roll on a platform we have not tested. -->
         <input
@@ -1269,22 +1621,18 @@
         />
 
         <!-- Actions -->
-        <div class="flex flex-col-reverse sm:flex-row gap-3">
-          <Button
-            variant="outline"
-            class="w-full sm:flex-[2] py-3"
-            disabled={loading}
-            on:click={() => send('', 'hungry')}
-          >
+        <div class="flex flex-wrap items-center justify-end gap-2">
+          <Button variant="outline" disabled={loading} on:click={() => send('', 'hungry')}>
             <ShuffleIcon size={18} weight="fill" />
             Surprise me
           </Button>
-          <Button
-            variant="primary"
-            class="w-full sm:flex-[3] py-3"
-            disabled={!canSend}
-            on:click={submitComposer}
-          >
+          {#if $keepersFlag}
+            <Button variant="outline" disabled={loading} on:click={findDinner}>
+              <ForkKnifeIcon size={18} weight="fill" />
+              Find a dinner
+            </Button>
+          {/if}
+          <Button variant="primary" disabled={!canSend} on:click={submitComposer}>
             {#if loading}
               <ArrowsClockwiseIcon size={18} class="animate-spin" />
               Cooking…
@@ -1295,12 +1643,18 @@
           </Button>
         </div>
 
-        <div class="flex items-center justify-between gap-2 min-h-[1.25rem]">
-          {#if thread.length === 0 && !input.trim()}
-            <p class="text-xs text-caption">Ask anything, or try Surprise me.</p>
-          {:else}
-            <span></span>
-          {/if}
+        {#if !attachedPhoto}
+          <CheffyProfileControl
+            prompt={input.trim() ||
+              (detectedIngredients.length ? `I have: ${detectedIngredients.join(', ')}` : '')}
+            mode="chat"
+            surpriseMe
+            earlierMessages={earlierUserMessages}
+            answeredOnDevice={$keepersFlag && asksForKeepers(input)}
+          />
+        {/if}
+
+        <div class="flex items-center justify-end">
           {#if thread.length > 0}
             <button type="button" class="start-over-btn" on:click={startOver} disabled={loading}>
               <TrashIcon size={13} />
@@ -1309,6 +1663,33 @@
           {/if}
         </div>
       </div>
+    {:else if $tasteTestFlag}
+      <p data-testid="messages-used">{USED.text}</p>
+      <form class="flex flex-col gap-2" on:submit|preventDefault={findTyped}>
+        <label for="find-recipe-input" class="font-medium">{USED.ask}</label>
+        <input
+          id="find-recipe-input"
+          type="text"
+          class="input text-base w-full"
+          maxlength={CHEFFY_TRIAL_PROMPT_CHARS}
+          bind:value={findInput}
+        />
+        <div class="flex justify-end">
+          <Button type="submit" disabled={!findInput.trim()}>
+            <ForkKnifeIcon size={18} weight="fill" />
+            {FIND.button}
+          </Button>
+        </div>
+      </form>
+      {#if !offering}
+        <div
+          class="rounded-xl border border-input px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-sm"
+          data-testid="cook-plus-small"
+        >
+          <span class="text-caption">Cook+ includes Cheffy, Sous Chef, and Nourish.</span>
+          <a href="/membership" class="underline font-medium">See Cook+</a>
+        </div>
+      {/if}
     {:else}
       <div class="rounded-xl border border-input p-6 flex flex-col gap-3" role="status">
         <h2>Keep cooking with Cheffy</h2>
@@ -1321,6 +1702,16 @@
     {/if}
   {/if}
 </div>
+
+{#if $tasteTestFlag && groceries}
+  <AddToListModal
+    bind:open={groceriesOpen}
+    recipeEvent={groceries.event ?? null}
+    typedRecipe={groceries.typed ?? null}
+    closeWhenAdded
+    on:added={(e) => onGroceriesAdded(e.detail.listId)}
+  />
+{/if}
 
 <!-- Zap Cheffy Modal -->
 <Modal bind:open={zapModalOpen}>
@@ -1345,6 +1736,13 @@
           </p>
           <p class="text-caption mt-1">{zapThanksSubtitle}</p>
         </div>
+      </div>
+    {:else if zapStatus === 'pending'}
+      <div class="flex flex-col items-center justify-center py-4 gap-4" role="status">
+        <p class="text-lg font-semibold text-center" style="color: var(--color-text-primary)">
+          {PENDING_MESSAGE}
+        </p>
+        <Button on:click={() => (zapModalOpen = false)}>Close</Button>
       </div>
     {:else if zapStatus === 'error'}
       <div class="flex flex-col items-center justify-center py-4 gap-3">
@@ -1448,16 +1846,6 @@
     color: var(--color-caption);
     background-color: color-mix(in srgb, var(--color-primary) 8%, transparent);
     border: 1px solid color-mix(in srgb, var(--color-primary) 18%, transparent);
-  }
-
-  .intro-block {
-    display: flex;
-    flex-direction: column;
-    gap: 16px;
-  }
-  .intro-line {
-    font-size: 0.95rem;
-    color: var(--color-text-primary);
   }
 
   /* ── Conversation thread ─────────────────────────────────── */
@@ -1791,6 +2179,9 @@
     padding: 12px 16px;
     border-top: 1px solid var(--color-input-border);
     background-color: color-mix(in srgb, var(--color-primary) 4%, transparent);
+  }
+  .recipe-card-actions.wraps {
+    flex-wrap: wrap;
   }
   @media (max-width: 480px) {
     .recipe-card-actions {

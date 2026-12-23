@@ -29,16 +29,21 @@
   import { fetchMyAuthoredRecipeEvents } from '$lib/myRecipesPack';
   import { getImageOrPlaceholder } from '$lib/placeholderImages';
   import { portal } from './grocery/AddToListModal.svelte';
+  import { recipeTotalMinutes } from '$lib/kitchenProfile/recipeMinutes';
 
   export let open = false;
+  export let selectLabel = 'Add to slot';
+  /** Opened from inside a Modal, which sits above everything else. */
+  export let overModal = false;
 
   const dispatch = createEventDispatcher<{
     close: void;
-    select: { a: string; title: string };
+    /** `minutes`: total prep + cook time when known (null otherwise). Additive. */
+    select: { a: string; title: string; minutes: number | null };
   }>();
 
   type PickerTab = 'saved' | 'published';
-  type PickerRow = { a: string; title: string; image: string };
+  type PickerRow = { a: string; title: string; image: string; minutes: number | null };
 
   let tab: PickerTab = 'saved';
   let search = '';
@@ -95,7 +100,13 @@
       rows.set(c.id, {
         a: c.id,
         title: c.title,
-        image: getImageOrPlaceholder(c.image || '', c.id)
+        image: getImageOrPlaceholder(c.image || '', c.id),
+        minutes: recipeTotalMinutes({
+          tags: c.eventTags,
+          prepTime: c.prepTime,
+          cookTime: c.cookTime,
+          content: c.content
+        })
       });
     }
     const missing = aTags.filter((a) => !rows.has(a));
@@ -118,7 +129,8 @@
                 image: getImageOrPlaceholder(
                   e.tags?.find((t) => t[0] === 'image')?.[1] || '',
                   e.id || identifier
-                )
+                ),
+                minutes: recipeTotalMinutes({ tags: e.tags, content: e.content })
               });
               try {
                 await offlineStorage.saveRecipeFromEvent(e);
@@ -172,7 +184,8 @@
           image: getImageOrPlaceholder(
             e.tags.find((t) => t[0] === 'image')?.[1] || '',
             e.id || dTag
-          )
+          ),
+          minutes: recipeTotalMinutes({ tags: e.tags, content: e.content })
         };
       });
       for (const e of events) {
@@ -194,7 +207,7 @@
 
   function confirmSelection() {
     if (!selectedRow) return;
-    dispatch('select', { a: selectedRow.a, title: selectedRow.title });
+    dispatch('select', { a: selectedRow.a, title: selectedRow.title, minutes: selectedRow.minutes });
   }
 
   function setTab(t: PickerTab) {
@@ -210,7 +223,9 @@
       on:keydown={(e) => e.key === 'Escape' && close()}
       role="presentation"
       transition:blur={{ duration: 250 }}
-      class="fixed top-0 left-0 z-50 w-full h-full backdrop-brightness-50 backdrop-blur"
+      class="fixed top-0 left-0 {overModal
+        ? 'z-[10001]'
+        : 'z-50'} w-full h-full backdrop-brightness-50 backdrop-blur"
     >
       <dialog
         transition:scale={{ duration: 250 }}
@@ -360,7 +375,7 @@
               on:click={confirmSelection}
               class="px-4 py-2 rounded-full text-sm font-medium text-on-action bg-gradient-to-r from-action to-action hover:from-action-hover hover:to-action-hover transition-all disabled:opacity-50 disabled:cursor-not-allowed"
             >
-              Add to slot
+              {selectLabel}
             </button>
           </div>
         </div>

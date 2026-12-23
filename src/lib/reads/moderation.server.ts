@@ -5,6 +5,10 @@
  *   reads_mod_config              → ReadsModerationLists
  *   reads_mod:autoblock:<pubkey>  → per-author auto-block (merge-safe)
  *   reads_mod:log:<iso>:<id>      → review log row (keyword hits + user reports)
+ *   reads_mod:illegal:<iso>:<id>  → the same, for child safety and illegal
+ *                                   content reports, which don't expire
+ *   reads_mod:handled:<report>    → who handled a report and when
+ *                                   (reportQueue.server.ts)
  *
  * Empty KV falls back to DEFAULT_READS_MODERATION so the seed blocklist
  * works in local dev and on first deploy. Keyword auto-blocks are written
@@ -15,6 +19,7 @@
 
 import { verifyEvent, type Event as NostrEvent } from 'nostr-tools';
 import { DEFAULT_READS_MODERATION, type ReadsModerationLists } from './moderationConfig';
+import { isUrgentReason } from './reportReason';
 import {
 	cloneLists,
 	isHex64,
@@ -29,10 +34,10 @@ const MAX_HIT_EVENT_BYTES = 512 * 1024;
 export type ReadsModerationKV =
 	| {
 			get(key: string, type?: 'text' | 'json'): Promise<string | unknown | null>;
-			put(key: string, value: string, options?: { expirationTtl?: number }): Promise<void>;
+			put(key: string, value: string, options?: { expirationTtl?: number; metadata?: unknown }): Promise<void>;
 			delete(key: string): Promise<void>;
 			list?(options?: { prefix?: string; limit?: number; cursor?: string }): Promise<{
-				keys: { name: string }[];
+				keys: { name: string; metadata?: unknown }[];
 				list_complete?: boolean;
 				cursor?: string;
 			}>;
@@ -42,8 +47,10 @@ export type ReadsModerationKV =
 
 const CONFIG_KEY = 'reads_mod_config';
 const AUTOBLOCK_PREFIX = 'reads_mod:autoblock:';
-const LOG_PREFIX = 'reads_mod:log:';
-const LOG_TTL_SECONDS = 90 * 24 * 60 * 60;
+export const LOG_PREFIX = 'reads_mod:log:';
+/** Kept apart, so no number of other rows can push one out of the review page. */
+export const URGENT_PREFIX = 'reads_mod:illegal:';
+export const LOG_TTL_SECONDS = 90 * 24 * 60 * 60;
 const HIT_DEDUP_PREFIX = 'reads_mod:dedup:';
 const HIT_DEDUP_TTL_SECONDS = 7 * 24 * 60 * 60;
 
@@ -64,8 +71,23 @@ export interface ReadsReviewLog {
 
 let memConfig: ReadsModerationLists | null = null;
 const memAutoblocks = new Set<string>();
-const memLogs: ReadsReviewLog[] = [];
-const memDedup = new Set<string>();
+const devRows = new Map<string, { value: string; metadata?: unknown }>();
+
+/** Stands in for KV in local development, for review rows only. */
+export const devStore: NonNullable<ReadsModerationKV> = {
+	get: async (key) => devRows.get(key)?.value ?? null,
+	put: async (key, value, options) => {
+		devRows.set(key, { value, metadata: options?.metadata });
+	},
+	delete: async (key) => {
+		devRows.delete(key);
+	},
+	list: async ({ prefix = '' } = {}) => ({
+		keys: [...devRows]
+			.filter(([name]) => name.startsWith(prefix))
+			.map(([name, { metadata }]) => ({ name, metadata }))
+	})
+};
 
 function isListsShape(value: unknown): value is ReadsModerationLists {
 	if (!value || typeof value !== 'object') return false;
@@ -250,6 +272,29 @@ function sanitizeLog(input: Partial<ReadsReviewLog>, ipHash: string): ReadsRevie
 	};
 }
 
+/** What a row's key carries, so the queue can be put together without reading every row. */
+export type ReadsReviewSummary = Pick<
+	ReadsReviewLog,
+	'kind' | 'eventId' | 'pubkey' | 'naddr' | 'reason'
+> & { note: boolean };
+
+/** KV refuses more than this, and then the report would be lost. */
+const MAX_SUMMARY_BYTES = 1024;
+
+export function summarizeReview(log: ReadsReviewLog): ReadsReviewSummary {
+	const { kind, eventId, pubkey, naddr, reason } = log;
+	return { kind, eventId, pubkey, naddr, reason, note: !!log.details };
+}
+
+/**
+ * `recorded` only when the row is stored (or an earlier one for the same keyword hit is).
+ *
+ * Every report is its own row, so reports that arrive together can't overwrite each other
+ * and none is dropped as a repeat: reportQueue.server.ts counts them.
+ *
+ * An urgent report keeps only the post's id, its author, the reason, the note and the
+ * time. It has no expiry: how long to keep one is for Seth and a lawyer to decide.
+ */
 export async function recordReadsReview(
 	kv: ReadsModerationKV,
 	input: Partial<ReadsReviewLog>,
@@ -258,61 +303,46 @@ export async function recordReadsReview(
 	const log = sanitizeLog(input, ipHash);
 	if (!log) return { recorded: false };
 
-	const dedupKey = `${log.kind}:${log.eventId || log.naddr || log.pubkey}:${log.matchedTerm || log.reason || ''}`;
+	const urgent = log.kind === 'report' && isUrgentReason(log.reason);
+	if (urgent) {
+		log.naddr = '';
+		log.ipHash = '';
+		delete log.matchedTerm;
+		delete log.field;
+	}
 
-	if (kv) {
+	const store = kv ?? devStore;
+	const dedupKey =
+		log.kind === 'keyword'
+			? `${HIT_DEDUP_PREFIX}keyword:${log.eventId || log.naddr || log.pubkey}:${log.matchedTerm || log.reason || ''}`
+			: '';
+	try {
+		if (dedupKey && (await store.get(dedupKey, 'text'))) {
+			return { recorded: true, duplicate: true, log };
+		}
+		const summary = summarizeReview(log);
+		const fits = new TextEncoder().encode(JSON.stringify(summary)).length <= MAX_SUMMARY_BYTES;
+		await store.put(
+			`${urgent ? URGENT_PREFIX : LOG_PREFIX}${log.createdAt}:${crypto.randomUUID()}`,
+			JSON.stringify(log),
+			{
+				...(fits ? { metadata: summary } : {}),
+				...(urgent ? {} : { expirationTtl: LOG_TTL_SECONDS })
+			}
+		);
+	} catch (err) {
+		console.error('[reads-moderation] KV log write failed:', err);
+		return { recorded: false };
+	}
+	if (dedupKey) {
+		// After the row: marked first, a row that failed would never be tried again.
 		try {
-			const existing = (await kv.get(HIT_DEDUP_PREFIX + dedupKey, 'text')) as string | null;
-			if (existing) return { recorded: true, duplicate: true, log };
-			await kv.put(HIT_DEDUP_PREFIX + dedupKey, '1', {
-				expirationTtl: HIT_DEDUP_TTL_SECONDS
-			});
-			const logKey = `${LOG_PREFIX}${log.createdAt}:${crypto.randomUUID?.() || Math.random().toString(36).slice(2, 10)}`;
-			await kv.put(logKey, JSON.stringify(log), { expirationTtl: LOG_TTL_SECONDS });
-			return { recorded: true, log };
+			await store.put(dedupKey, '1', { expirationTtl: HIT_DEDUP_TTL_SECONDS });
 		} catch (err) {
-			console.error('[reads-moderation] KV log write failed:', err);
-			return { recorded: false };
+			console.warn('[reads-moderation] KV dedup write failed:', err);
 		}
 	}
-
-	if (memDedup.has(dedupKey)) return { recorded: true, duplicate: true, log };
-	memDedup.add(dedupKey);
-	memLogs.unshift(log);
-	if (memLogs.length > 500) memLogs.length = 500;
 	return { recorded: true, log };
-}
-
-export async function listReadsReviewLogs(
-	kv: ReadsModerationKV,
-	limit = 200
-): Promise<ReadsReviewLog[]> {
-	if (!kv?.list) {
-		return memLogs.slice(0, limit);
-	}
-
-	const logs: ReadsReviewLog[] = [];
-	try {
-		let cursor: string | undefined;
-		do {
-			const page = await kv.list({ prefix: LOG_PREFIX, limit: 1000, cursor });
-			for (const key of page.keys) {
-				const raw = (await kv.get(key.name, 'text')) as string | null;
-				if (!raw) continue;
-				try {
-					logs.push(JSON.parse(raw) as ReadsReviewLog);
-				} catch {
-					// skip malformed
-				}
-			}
-			cursor = page.list_complete === false ? page.cursor : undefined;
-		} while (cursor && logs.length < limit);
-	} catch (err) {
-		console.error('[reads-moderation] KV log list failed:', err);
-	}
-
-	logs.sort((a, b) => (a.createdAt < b.createdAt ? 1 : -1));
-	return logs.slice(0, limit);
 }
 
 export function termIsInDenylist(term: string, lists: ReadsModerationLists): boolean {

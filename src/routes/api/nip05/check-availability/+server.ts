@@ -15,17 +15,8 @@
 
 import { json, type RequestHandler } from '@sveltejs/kit';
 import { env } from '$env/dynamic/private';
-
-// Reserved usernames that cannot be claimed
-const RESERVED_USERNAMES = [
-  'admin', 'api', 'www', 'mail', 'ftp', 'localhost', 'root', 
-  'support', 'help', 'about', 'contact', 'info', 'team',
-  'zapcooking', 'zap', 'cooking', 'recipes', 'recipe',
-  'moderator', 'mod', 'staff', 'official', 'bot', 'system',
-  // 'live' and 'watch' are app routes (/live, /live/<id>): a handle with either
-  // name would have its vanity URLs (/<handle>/<slug>) shadowed by them.
-  'live', 'watch'
-];
+import { isReservedName } from '$lib/reservedNames';
+import { pantryUrl } from '$lib/pantry.server';
 
 export const GET: RequestHandler = async ({ url, platform }) => {
   // Membership feature flag guard
@@ -54,7 +45,7 @@ export const GET: RequestHandler = async ({ url, platform }) => {
     }
     
     // Check reserved usernames
-    if (RESERVED_USERNAMES.includes(username)) {
+    if (isReservedName(username)) {
       return json({
         available: false,
         username,
@@ -73,7 +64,7 @@ export const GET: RequestHandler = async ({ url, platform }) => {
     }
     
     // Check availability with members API
-    const checkRes = await fetch(`https://pantry.zap.cooking/api/nip05/check/${encodeURIComponent(username)}`, {
+    const checkRes = await fetch(pantryUrl(`/api/nip05/check/${encodeURIComponent(username)}`), {
       method: 'GET',
       headers: {
         'Authorization': `Bearer ${API_SECRET}`,

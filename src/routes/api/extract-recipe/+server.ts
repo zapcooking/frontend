@@ -36,7 +36,7 @@ import { json, type RequestHandler } from '@sveltejs/kit';
 import { env } from '$env/dynamic/private';
 import { parseRecipe, type ParseInput } from '$lib/parseRecipe.server';
 import { EXTRACT_ERROR_FALLBACK } from '$lib/extractErrors';
-import { checkPerIpRateLimit } from '$lib/ipRateLimit.server';
+import { countRequest } from '$lib/rateCounter.server';
 import { verifyNip98 } from '$lib/nip98.server';
 import { createAiClient, safeErrorSummary } from '$lib/server/ai';
 
@@ -171,16 +171,19 @@ export const POST: RequestHandler = async ({ request, getClientAddress, platform
       } catch {
         // Local dev / missing CF headers.
       }
-      const kv = platform?.env?.NOURISH_FLAGS;
-      const rl = await checkPerIpRateLimit(kv, {
+      const refused = await countRequest(platform?.env?.SCHEDULER_DB, {
         ip,
         scope: 'extract-url',
         perHour: URL_PER_HOUR,
         perDay: URL_PER_DAY
       });
-      if (rl.limited) {
-        return json(rl.body, { status: 429 });
+      if (refused === 'unavailable') {
+        return json(
+          { success: false, error: EXTRACT_ERROR_FALLBACK.AI_UNAVAILABLE, code: 'AI_UNAVAILABLE' },
+          { status: 503 }
+        );
       }
+      if (refused) return json(refused, { status: 429 });
 
       input = { type: 'url', url };
     } else {

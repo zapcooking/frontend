@@ -13,13 +13,14 @@
   import ZapMarkMono from '../../../components/ZapMarkMono.svelte';
   import ContentUnavailable from '../../../components/reads/ContentUnavailable.svelte';
   import { RECIPE_TAGS } from '$lib/consts';
-  import { validateMarkdownTemplate } from '$lib/parser';
+  import { validateMarkdownTemplate } from '$lib/recipeValidator';
+  import { readableLongformText } from '$lib/structuredLongform';
   import ArrowLeftIcon from 'phosphor-svelte/lib/ArrowLeft';
   import ShareFatIcon from 'phosphor-svelte/lib/ShareFat';
   import { stripTrackingParams } from '$lib/utils/stripTrackingParams';
   import { fetchAuthorContent } from '$lib/authorContent';
   import { fetchEventWithRelayHints } from '$lib/eventFetch';
-  import { resolveVanityShareUrl as resolveVanityShareUrlFor } from '$lib/vanityUrl';
+  import { openRecipe } from '$lib/openRecipe';
   import { isBlockedFromReads, isBlockedReadsPointerClient } from '$lib/reads/moderationClient';
 
   let event: NDKEvent | null = null;
@@ -108,7 +109,7 @@
         // set (pool + the naddr's bech32 relay hints) routes around the
         // cold-start race where NDK's outbox tracker returns an empty
         // relay set for an unknown author and the REQ is never sent.
-        const e = await fetchEventWithRelayHints(
+        const publicCopy = fetchEventWithRelayHints(
           $ndk,
           {
             '#d': [b.identifier],
@@ -117,30 +118,35 @@
           },
           { hintRelayUrls: b.relays, timeoutMs: 10_000 }
         );
-        // The user may have navigated away while we fetched.
-        if ($page.params.naddr !== slug) return;
-        if (e) {
+        // Also called later if our relay's copy turns out to be newer.
+        const show = (e: NDKEvent) => {
+          // The user may have navigated away while we fetched.
+          if ($page.params.naddr !== slug) return;
+          event = null;
+          error = null;
+          loading = false;
           // Reject recipe-shaped events; anything else is treated as an article
           const hasRecipeTag = e.tags.some(
             (t: string[]) => t[0] === 't' && RECIPE_TAGS.includes(t[1]?.toLowerCase() || '')
           );
           const isRecipeShaped = typeof validateMarkdownTemplate(e.content) !== 'string';
           if (hasRecipeTag || isRecipeShaped) {
-            throw new Error('This is a recipe, not an article');
-          }
-          if (isBlockedFromReads(e)) {
-            blocked = true;
-            loading = false;
-            event = null;
+            error = 'This is a recipe, not an article';
             return;
           }
+          blocked = isBlockedFromReads(e);
+          if (blocked) return;
           event = e;
-          loading = false;
-          // Premium share URL: zap.cooking/<handle>/<slug> when the author
-          // has a handle that verifies back to their pubkey. Background —
-          // the share modal falls back to a minted /s/ code until (or
-          // unless) this resolves.
-          void resolveVanityShareUrl(e);
+        };
+        const e = await openRecipe(
+          $ndk,
+          { kind: 30023, pubkey: b.pubkey, identifier: b.identifier },
+          publicCopy,
+          show
+        );
+        if ($page.params.naddr !== slug) return;
+        if (e) {
+          show(e);
         } else {
           loading = false;
           error = 'Article not found';
@@ -161,24 +167,6 @@
     }
   }
 
-  /**
-   * Resolve the author's @zap.cooking handle (premium NIP-05) from the
-   * site's verified directory and, when the author is in it, expose
-   * zap.cooking/<handle>/<d-tag> as the preferred share URL. The
-   * directory is the source of truth — an author's own profile nip05 may
-   * point elsewhere (e.g. a personal domain) while they still hold a
-   * zap.cooking handle, so the profile is not consulted at all.
-   */
-  let vanityShareUrl = '';
-
-  async function resolveVanityShareUrl(e: NDKEvent) {
-    vanityShareUrl = '';
-    if (!browser) return;
-    const dTag = e.tags.find((t) => t[0] === 'd')?.[1];
-    if (!dTag) return;
-    vanityShareUrl = await resolveVanityShareUrlFor(e.pubkey, dTag);
-  }
-
   // OG/meta derived entirely from the client-fetched NDK event, with static
   // defaults until it loads. No server load — see <svelte:head>.
   $: pageHeading = blocked
@@ -188,7 +176,8 @@
     : 'Article';
 
   $: metaTitleBase = event
-    ? event.tags.find((tag) => tag[0] === 'title')?.[1] || event.content.slice(0, 60) + '...'
+    ? event.tags.find((tag) => tag[0] === 'title')?.[1] ||
+      readableLongformText(event.content).slice(0, 60) + '...'
     : 'Article';
 
   $: fullPageTitle = `${pageHeading} - zap.cooking`;
@@ -211,7 +200,7 @@
         
         // Clean and extract from content
         if (event.content) {
-          let text = event.content
+          let text = readableLongformText(event.content)
             .replace(/^#+\s+/gm, '') // Remove markdown headers
             .replace(/\[([^\]]+)\]\([^\)]+\)/g, '$1') // Convert links to text
             .replace(/!\[([^\]]*)\]\([^\)]+\)/g, '') // Remove images
@@ -373,7 +362,10 @@
 <ShareModal
   bind:open={shareModalOpen}
   url={articleShareUrl}
-  vanityUrl={vanityShareUrl}
+  post={event && {
+    pubkey: event.pubkey,
+    identifier: event.tags.find((t) => t[0] === 'd')?.[1] ?? ''
+  }}
   title={fullPageTitle || og_title || 'Article'}
   imageUrl={og_image}
 />

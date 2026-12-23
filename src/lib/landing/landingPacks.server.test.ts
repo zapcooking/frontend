@@ -29,7 +29,9 @@ const makePack = (d: string, created_at = NOW) =>
       ['a', `30023:${pk('b')}:pasta`]
     ]
   });
-const deps = { now: () => NOW, verify: testVerify, fetchNip11: async () => null, timeoutMs: 40 };
+// The fake relays answer on real timers, so a busy machine can miss a short
+// limit and fail the test. They always answer, so a long one costs no time.
+const deps = { now: () => NOW, verify: testVerify, fetchNip11: async () => null, timeoutMs: 2000 };
 
 beforeEach(() => {
   relays.clear();

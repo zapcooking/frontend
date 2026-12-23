@@ -9,16 +9,19 @@
    */
   import { parseCoordinate } from '$lib/coordinate';
   import { goto } from '$app/navigation';
+  import { signInPath } from '$lib/auth/signInReturn';
   import { page } from '$app/stores';
   import { onMount, onDestroy, tick } from 'svelte';
   import { userPublickey, ndk } from '$lib/nostr';
+  import { isExtensionMissing } from '$lib/extensionRestore';
   import { isOnline } from '$lib/connectionMonitor';
   import { offlineStorage } from '$lib/offlineStorage';
   import {
     plannerStore,
     plannerCurrentWeekId,
     plannerCurrentWeek,
-    plannerSaving,
+    plannerCurrentWeekStale,
+    plannerLoading,
     plannerError
   } from '$lib/stores/plannerStore';
   import {
@@ -28,17 +31,34 @@
     type MealSlot,
     type MealSlotKey
   } from '$lib/mealplan/schema';
+  import { DAY_LABELS, SLOT_LABELS } from '$lib/mealplan/saveCopy';
   import { currentWeekId, mondayOfWeek, weekDisplayRange } from '$lib/mealplan/week';
   import { getImageOrPlaceholder } from '$lib/placeholderImages';
   import { lazyLoad } from '$lib/lazyLoad';
   import Modal from '../../../components/Modal.svelte';
+  import PlannerSaveNotice from '../../../components/planner/PlannerSaveNotice.svelte';
   import RecipePickerModal from '../../../components/RecipePickerModal.svelte';
   import CheffyPlanModal from '../../../components/planner/CheffyPlanModal.svelte';
-  import { groceryStore } from '$lib/stores/groceryStore';
+  import WeeknightLimitSuggestion from '../../../components/kitchenProfile/WeeknightLimitSuggestion.svelte';
+  import DinnerChangeModal from '../../../components/planner/DinnerChangeModal.svelte';
+  import { dinnerChangesFlag } from '$lib/mealplan/dinnerChange/flag';
+  import { isTodayOrLater } from '$lib/mealplan/dinnerChange/suggest';
+  import KetoDinnerDraftModal from '../../../components/planner/KetoDinnerDraftModal.svelte';
+  import { sousChefCookFlag } from '$lib/souschef/cook/flag';
+  import { contextFromPlannedSlot } from '$lib/souschef/cook/context';
+  import { openSousChefCooking } from '$lib/souschef/cook/open';
   import {
-    collectWeekRecipeOccurrences,
-    groceryListTitle
-  } from '$lib/mealplan/groceryGeneration';
+    activeKitchenProfile,
+    kitchenProfileFlag,
+    recordDeliberateDinnerPick,
+    withdrawDeliberateDinnerPick
+  } from '$lib/stores/kitchenProfile';
+  import { ketoDraftPending, takeKetoDraftHandoff } from '$lib/stores/ketoDraftHandoff';
+  import type { KetoDinnerAsk } from '$lib/mealplan/ketoDraft/request';
+  import { groceryStore, LockedListError } from '$lib/stores/groceryStore';
+  import { askAgain, type AskAgain } from '$lib/askAgain';
+  import GroceryLockedNotice from '../../../components/grocery/GroceryLockedNotice.svelte';
+  import { collectWeekRecipeOccurrences, groceryListTitle } from '$lib/mealplan/groceryGeneration';
   import { generateWeekGrocerySnapshot } from '$lib/grocery/weekGenerate';
   import ShoppingCartIcon from 'phosphor-svelte/lib/ShoppingCart';
   import Button from '../../../components/Button.svelte';
@@ -46,28 +66,13 @@
   import CaretLeftIcon from 'phosphor-svelte/lib/CaretLeft';
   import CaretRightIcon from 'phosphor-svelte/lib/CaretRight';
   import CalendarBlankIcon from 'phosphor-svelte/lib/CalendarBlank';
+  import CloudSlashIcon from 'phosphor-svelte/lib/CloudSlash';
   import LockIcon from 'phosphor-svelte/lib/Lock';
   import PlusIcon from 'phosphor-svelte/lib/Plus';
   import NotePencilIcon from 'phosphor-svelte/lib/NotePencil';
   import CheffyIcon from '../../../components/icons/CheffyIcon.svelte';
   import { occupiedSlotsFromPlan } from '$lib/mealplan/generation';
   import { addDays, format } from 'date-fns';
-
-  const DAY_LABELS: Record<MealPlanDayKey, string> = {
-    mon: 'Monday',
-    tue: 'Tuesday',
-    wed: 'Wednesday',
-    thu: 'Thursday',
-    fri: 'Friday',
-    sat: 'Saturday',
-    sun: 'Sunday'
-  };
-  const SLOT_LABELS: Record<MealSlotKey, string> = {
-    breakfast: 'Breakfast',
-    lunch: 'Lunch',
-    dinner: 'Dinner',
-    snack: 'Snack'
-  };
 
   let pullToRefreshEl: PullToRefresh;
 
@@ -110,10 +115,16 @@
     const weekId = $plannerCurrentWeekId;
     if (editorMode === 'slot') {
       const text = editorText.trim();
+      // A note in the slot, or clearing it, takes back any recipe pick that
+      // counted toward the weeknight-limit suggestion (no-op otherwise).
       if (text) {
-        plannerStore.setSlot(weekId, editorDay, editorSlot, { type: 'text', text });
+        if (plannerStore.setSlot(weekId, editorDay, editorSlot, { type: 'text', text })) {
+          withdrawDeliberateDinnerPick({ weekId, day: editorDay, slot: editorSlot });
+        }
       } else if (editorExisting) {
-        plannerStore.clearSlot(weekId, editorDay, editorSlot);
+        if (plannerStore.clearSlot(weekId, editorDay, editorSlot)) {
+          withdrawDeliberateDinnerPick({ weekId, day: editorDay, slot: editorSlot });
+        }
       }
     } else if (editorMode === 'day-notes') {
       plannerStore.setDayNotes(weekId, editorDay, editorText.trim());
@@ -124,8 +135,51 @@
   }
 
   function clearEditorSlot() {
-    plannerStore.clearSlot($plannerCurrentWeekId, editorDay, editorSlot);
+    const weekId = $plannerCurrentWeekId;
+    if (plannerStore.clearSlot(weekId, editorDay, editorSlot)) {
+      withdrawDeliberateDinnerPick({ weekId, day: editorDay, slot: editorSlot });
+    }
     editorOpen = false;
+  }
+
+  // ── Sous Chef cooking (flag off by default) ──
+  // Opens the planned recipe with the planned servings (household servings
+  // from cooking preferences, when set) and the swaps approved for it in the
+  // day's notes. Reads the plan only; nothing in it is changed.
+  $: editorCookContext =
+    $sousChefCookFlag && editorMode === 'slot' && editorExisting?.type === 'recipe' && weekPlan
+      ? contextFromPlannedSlot({
+          week: $plannerCurrentWeekId,
+          day: editorDay,
+          slot: editorSlot,
+          planDay: weekPlan.days[editorDay],
+          plannedServings: $activeKitchenProfile.householdServings ?? null
+        })
+      : null;
+
+  function cookPlannedMeal() {
+    if (!editorCookContext) return;
+    editorOpen = false;
+    openSousChefCooking(editorCookContext);
+  }
+
+  // ── Dinner changes (flag off by default) ──
+  // For a planned dinner today or later, "Change this dinner" takes the place
+  // of "Replace recipe". It saves nothing until the cook approves a review.
+  let dinnerChangeOpen = false;
+  let dinnerChangeWeek = '';
+  $: canChangeDinner =
+    $dinnerChangesFlag &&
+    editorMode === 'slot' &&
+    editorSlot === 'dinner' &&
+    editorExisting !== null &&
+    !isReadOnly &&
+    isTodayOrLater($plannerCurrentWeekId, editorDay);
+
+  function openDinnerChange() {
+    dinnerChangeWeek = $plannerCurrentWeekId;
+    editorOpen = false;
+    dinnerChangeOpen = true;
   }
 
   // ── Recipe picker (PR10) — fills the slot editor's seam ──
@@ -139,12 +193,26 @@
     pickerOpen = true;
   }
 
-  function handleRecipePicked(e: CustomEvent<{ a: string; title: string }>) {
-    plannerStore.setSlot($plannerCurrentWeekId, editorDay, editorSlot, {
+  function handleRecipePicked(
+    e: CustomEvent<{ a: string; title: string; minutes?: number | null }>
+  ) {
+    const placed = plannerStore.setSlot($plannerCurrentWeekId, editorDay, editorSlot, {
       type: 'recipe',
       a: e.detail.a,
       title: e.detail.title
     });
+    // Cooking preferences beta: the cook picked this recipe themselves, so it
+    // may count toward suggesting a weeknight time limit. Only the slot key
+    // and total minutes are kept, and only for Mon–Fri dinners (no-op when
+    // the flag is off). Plans Cheffy generated never reach this path.
+    if (placed) {
+      recordDeliberateDinnerPick({
+        weekId: $plannerCurrentWeekId,
+        day: editorDay,
+        slot: editorSlot,
+        minutes: e.detail.minutes
+      });
+    }
     pickerOpen = false;
   }
 
@@ -162,16 +230,23 @@
   $: cheffyOccupiedSlots =
     weekPlan && !isReadOnly ? occupiedSlotsFromPlan(weekPlan, [...DAY_KEYS], [...SLOT_KEYS]) : [];
 
+  let generateFailed = false;
+  /** Stopped because a list that couldn't be unlocked may be this week's. */
+  let generateLocked = false;
+
   function openGenerateConfirm() {
     generationSummary = null;
+    generateFailed = generateLocked = false;
     generateConfirmOpen = true;
   }
 
-  async function generateGroceryList() {
+  /** `again`: the cook tapped Try again about a locked list. */
+  async function generateGroceryList(again?: AskAgain) {
     if (!weekPlan || !weekRecipeSlots || generating) return;
     generating = true;
+    generateFailed = generateLocked = false;
     try {
-      const result = await generateWeekGrocerySnapshot($plannerCurrentWeekId);
+      const result = await generateWeekGrocerySnapshot($plannerCurrentWeekId, again);
       if (!result) {
         generationSummary = { itemCount: 0, recipeCount: 0, textSkipped: 0, unresolved: [] };
         return;
@@ -190,6 +265,11 @@
       goto(`/my-kitchen/grocery/${list.id}`);
     } catch (err) {
       console.error('[Planner generate] Generation failed', err);
+      if (err instanceof LockedListError || $groceryStore.lockedWhy === 'signer') {
+        generateLocked = true;
+      } else {
+        generateFailed = true;
+      }
       generationSummary = { itemCount: 0, recipeCount: 0, textSkipped: 0, unresolved: [] };
     } finally {
       generating = false;
@@ -256,9 +336,18 @@
 
   // ── Derived view state ──
   $: weekState = $plannerCurrentWeek;
-  $: weekPlan = weekState?.status === 'ok' ? weekState.plan : null;
-  $: isReadOnly = weekState?.status === 'ok' && weekState.readOnly;
+  $: fromNewerApp = weekState?.status === 'ok' && weekState.readOnly;
+  const { notices: saveNotices } = plannerStore;
+  $: saveNotice = $saveNotices[$plannerCurrentWeekId];
+  // Both sides changed something, and the cook is looking at the other version.
+  let showOther = false;
+  $: if (!saveNotice?.other) showOther = false;
+  $: weekPlan =
+    weekState?.status !== 'ok' ? null : (showOther && saveNotice?.other) || weekState.plan;
+  // Edits can't go on top of a newer app's version, so it takes none while the cook chooses.
+  $: isReadOnly = fromNewerApp || showOther || saveNotice?.why === 'newer-app';
   $: isDecryptFailed = weekState?.status === 'decrypt-failed';
+  $: isLoadFailed = weekState?.status === 'load-failed';
   $: isViewingCurrentWeek = $plannerCurrentWeekId === currentWeekId();
   $: monday = weekState ? mondayOfWeek($plannerCurrentWeekId) : null;
 
@@ -306,7 +395,7 @@
 
   onMount(async () => {
     if (!$userPublickey) {
-      goto('/login');
+      goto(signInPath());
       return;
     }
     await plannerStore.load();
@@ -323,6 +412,19 @@
   onDestroy(() => {
     plannerStore.saveNow();
   });
+
+  // Cooking preferences beta: a keto dinner draft handed off from Cheffy
+  // (in memory, never in the URL). Also works when the planner is already
+  // open and the floating messenger hands one off.
+  let ketoDraftOpen = false;
+  let ketoDraftAsk: KetoDinnerAsk | null = null;
+  $: if ($ketoDraftPending && $userPublickey) {
+    const ask = takeKetoDraftHandoff();
+    if (ask && $kitchenProfileFlag) {
+      ketoDraftAsk = ask;
+      ketoDraftOpen = true;
+    }
+  }
 </script>
 
 <svelte:head>
@@ -364,9 +466,6 @@
         </button>
       </div>
       <div class="flex items-center gap-2">
-        {#if $plannerSaving}
-          <span class="text-xs text-caption">Saving…</span>
-        {/if}
         {#if weekPlan && !isReadOnly && !isDecryptFailed}
           <button
             type="button"
@@ -407,11 +506,23 @@
       </div>
     </div>
 
+    <!-- Cooking preferences beta: renders nothing unless there's a suggestion. -->
+    <WeeknightLimitSuggestion />
+
     {#if $plannerError}
       <p class="text-sm text-red-500">{$plannerError}</p>
     {/if}
 
-    {#if !weekState}
+    {#if isExtensionMissing($userPublickey)}
+      <!-- The extension never arrived: the plan is still there -->
+      <div class="flex flex-col items-center justify-center py-16 px-4 text-center" role="alert">
+        <h2 class="text-xl font-semibold mb-2" style="color: var(--color-text-primary)">
+          Couldn't unlock this week's plan
+        </h2>
+        <p class="text-caption max-w-md mb-6">Check your signer and try again.</p>
+        <Button on:click={() => location.reload()}>Retry</Button>
+      </div>
+    {:else if !weekState}
       <!-- Loading -->
       <div class="grid gap-3 grid-cols-1 lg:grid-cols-7" aria-label="Loading meal plan">
         {#each Array(7) as _}
@@ -420,6 +531,22 @@
             style="background-color: var(--color-input-bg);"
           ></div>
         {/each}
+      </div>
+    {:else if isLoadFailed}
+      <!-- Didn't load: NEVER rendered as an empty week -->
+      <div class="flex flex-col items-center justify-center py-16 px-4 text-center" role="alert">
+        <div
+          class="w-20 h-20 rounded-full bg-gradient-to-br from-primary/10 to-primary/10 dark:from-primary/30 dark:to-primary/30 flex items-center justify-center mb-4"
+        >
+          <CloudSlashIcon size={40} weight="regular" class="text-primary" />
+        </div>
+        <h2 class="text-xl font-semibold mb-2" style="color: var(--color-text-primary)">
+          Couldn't load this week's plan
+        </h2>
+        <p class="text-caption max-w-md mb-6">Check your connection and try again.</p>
+        <Button on:click={() => plannerStore.retry()} disabled={$plannerLoading}>
+          {$plannerLoading ? 'Loading…' : 'Retry'}
+        </Button>
       </div>
     {:else if isDecryptFailed}
       <!-- Decrypt failed: NEVER rendered as an empty week -->
@@ -435,10 +562,28 @@
         <p class="text-caption max-w-md mb-6">
           The plan exists but couldn't be decrypted — your signer may have denied the request.
         </p>
-        <Button on:click={handleRefresh}>Retry</Button>
+        <Button on:click={() => plannerStore.retry()}>Retry</Button>
       </div>
     {:else}
-      {#if isReadOnly}
+      {#if $plannerCurrentWeekStale}
+        <div
+          role="alert"
+          class="flex flex-wrap items-center justify-between gap-3 px-4 py-3 rounded-xl bg-red-500/10 border border-red-500/30"
+        >
+          <p class="text-sm flex-1 min-w-[12rem]" style="color: var(--color-text-primary)">
+            This week couldn't be refreshed. It may be out of date.
+          </p>
+          <Button on:click={() => plannerStore.retry()} disabled={$plannerLoading}>
+            {$plannerLoading ? 'Loading…' : 'Retry'}
+          </Button>
+        </div>
+      {/if}
+
+      {#key $plannerCurrentWeekId}
+        <PlannerSaveNotice weekId={$plannerCurrentWeekId} bind:showOther />
+      {/key}
+
+      {#if fromNewerApp}
         <div
           class="flex items-center gap-2 px-4 py-3 rounded-xl text-sm"
           style="background-color: var(--color-input-bg); border: 1px solid var(--color-input-border); color: var(--color-text-primary);"
@@ -609,6 +754,16 @@
         <p class="text-sm" style="color: var(--color-text-primary);">
           {resolvedMeta.get(editorExisting.a)?.title || editorExisting.title || 'Recipe'}
         </p>
+        {#if editorCookContext}
+          <button
+            type="button"
+            on:click={cookPlannedMeal}
+            class="w-full flex items-center justify-center gap-2 px-4 py-2.5 rounded-full text-sm font-medium text-on-action bg-gradient-to-r from-action to-action hover:from-action-hover hover:to-action-hover transition-all"
+            data-testid="cook-planned-with-souschef"
+          >
+            Cook with Sous Chef
+          </button>
+        {/if}
         <div class="flex gap-2 justify-end flex-wrap">
           <button
             type="button"
@@ -618,15 +773,19 @@
             Remove from slot
           </button>
           <Button on:click={() => (editorOpen = false)}>Cancel</Button>
-          <Button primary on:click={openRecipePicker}>Replace recipe</Button>
+          {#if canChangeDinner}
+            <Button primary on:click={openDinnerChange}>Change this dinner</Button>
+          {:else}
+            <Button primary on:click={openRecipePicker}>Replace recipe</Button>
+          {/if}
         </div>
       {:else}
         <button
           type="button"
-          on:click={openRecipePicker}
+          on:click={canChangeDinner ? openDinnerChange : openRecipePicker}
           class="w-full flex items-center justify-center gap-2 px-4 py-2.5 rounded-full text-sm font-medium text-on-action bg-gradient-to-r from-action to-action hover:from-action-hover hover:to-action-hover transition-all"
         >
-          Add recipe
+          {canChangeDinner ? 'Change this dinner' : 'Add recipe'}
         </button>
         <div class="flex items-center gap-3 text-xs text-caption">
           <span class="flex-1 border-t" style="border-color: var(--color-input-border);"></span>
@@ -683,14 +842,31 @@
   on:select={handleRecipePicked}
 />
 
+{#if dinnerChangeOpen}
+  <DinnerChangeModal
+    weekId={dinnerChangeWeek}
+    day={editorDay}
+    on:close={() => (dinnerChangeOpen = false)}
+  />
+{/if}
+
 <CheffyPlanModal
-  bind:open={cheffyPlanOpen}
+  open={cheffyPlanOpen && !!weekPlan}
   weekId={$plannerCurrentWeekId}
   occupiedSlots={cheffyOccupiedSlots}
   readOnly={isReadOnly}
   {initialPrioritizePantry}
   on:close={() => {
+    cheffyPlanOpen = false;
     initialPrioritizePantry = false;
+  }}
+/>
+
+<KetoDinnerDraftModal
+  bind:open={ketoDraftOpen}
+  ask={ketoDraftAsk}
+  on:close={() => {
+    ketoDraftAsk = null;
   }}
 />
 
@@ -704,7 +880,7 @@
         {weekRecipeSlots.occurrences.length}
         {weekRecipeSlots.occurrences.length === 1 ? 'meal' : 'meals'}
         ({weekRecipeSlots.aTags.length}
-        {weekRecipeSlots.aTags.length === 1 ? 'recipe' : 'recipes'}){weekRecipeSlots.textCount > 0}
+        {weekRecipeSlots.aTags.length === 1 ? 'recipe' : 'recipes'}){weekRecipeSlots.textCount > 0
           ? ` · ${weekRecipeSlots.textCount} text ${
               weekRecipeSlots.textCount === 1 ? 'entry' : 'entries'
             } skipped`
@@ -714,6 +890,19 @@
         Duplicate ingredients are combined, pantry items stay off the list unless you add them back,
         and running this again updates the same list instead of doubling it.
       </p>
+      {#if generateLocked}
+        <GroceryLockedNotice
+          weekId={$plannerCurrentWeekId}
+          action="new-list"
+          disabled={generating}
+          on:continue={() => generateGroceryList()}
+        />
+      {/if}
+      {#if generateFailed}
+        <p class="text-sm text-red-500" role="alert">
+          This week couldn't be added to your groceries. Check your connection and try again.
+        </p>
+      {/if}
       {#if generationSummary && generationSummary.unresolved.length > 0}
         <p class="text-xs text-red-500">
           {generationSummary.unresolved.length}
@@ -726,10 +915,10 @@
         <button
           type="button"
           disabled={generating}
-          on:click={generateGroceryList}
+          on:click={() => generateGroceryList(generateLocked ? askAgain() : undefined)}
           class="px-4 py-2 rounded-full text-sm font-medium text-on-action bg-gradient-to-r from-action to-action hover:from-action-hover hover:to-action-hover transition-all disabled:opacity-50"
         >
-          {generating ? 'Adding…' : 'Add Week'}
+          {generating ? 'Adding…' : generateLocked ? 'Try again' : 'Add Week'}
         </button>
       </div>
     {/if}

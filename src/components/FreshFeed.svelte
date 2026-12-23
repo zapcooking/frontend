@@ -91,6 +91,7 @@
   import { SPECIALS } from '$lib/freshFeed/specialsConfig';
   import FreshPostCard from './FreshPostCard.svelte';
   import FreshReportModal from './FreshReportModal.svelte';
+  import { hiddenPosts } from '$lib/deletedPosts';
   import ZapModal from './ZapModal.svelte';
   import ShareModal from './ShareModal.svelte';
   import MediaLightbox from './MediaLightbox.svelte';
@@ -147,8 +148,9 @@
   let expanded = new Set<string>();
   const batched = new Set<string>();
   let batchTimer: ReturnType<typeof setTimeout> | null = null;
-  // Posts reported this session: hidden at once.
-  let hidden = new Set<string>();
+  // Posts reported this session, or deleted on this device: hidden at once.
+  let reported = new Set<string>();
+  $: hidden = new Set([...reported, ...$hiddenPosts]);
 
   // Special cards ($lib/freshFeed/specials): the recipe box (older recipes,
   // random from those this device hasn't shown), topic spotlights and
@@ -1993,14 +1995,14 @@
   isGeneratingImage={generatingShare}
   onGenerateImage={shareEvent ? generateShareImage : null}
   authorPubkey={shareEvent?.pubkey ?? ''}
+  note={shareEvent}
 />
 
 <FreshReportModal
   bind:open={reportOpen}
   post={reportPost}
   on:reported={(e) => {
-    hidden.add(e.detail.id);
-    hidden = hidden;
+    reported = reported.add(e.detail.id);
   }}
 />
 

@@ -60,6 +60,13 @@ export interface FeatureCase {
   isSuccess: (status: number, data: any) => boolean;
   /** Structured-output check on the route's success payload. */
   validate?: (data: any) => boolean;
+  /**
+   * What the route does today with a reply the provider cut off half way:
+   * `shown` = the partial text goes out as a normal answer, `none-found` =
+   * a normal answer with nothing in it, `refused` = an error response.
+   * For Cheffy chat it's `refused` with PUBLIC_TASTE_TEST_ENABLED on (`aiAccounting.test.ts`).
+   */
+  whenCutOff: 'shown' | 'none-found' | 'refused';
   /** Approximate image tokens per call (eval cost estimate only). */
   imageTokens?: number;
 }
@@ -127,6 +134,7 @@ export const FEATURE_CASES: FeatureCase[] = [
   {
     id: 'cheffy-chat',
     structured: false,
+    whenCutOff: 'shown',
     feature: 'cheffy-chat',
     load: () => import('../../../../routes/api/zappy/+server'),
     url: 'https://zap.cooking/api/zappy',
@@ -145,6 +153,7 @@ export const FEATURE_CASES: FeatureCase[] = [
   {
     id: 'meal-plan',
     structured: true,
+    whenCutOff: 'refused',
     feature: 'meal-plan',
     load: () => import('../../../../routes/api/zappy/meal-plan/+server'),
     url: 'https://zap.cooking/api/zappy/meal-plan',
@@ -167,6 +176,7 @@ export const FEATURE_CASES: FeatureCase[] = [
   {
     id: 'pantry-scan',
     structured: false,
+    whenCutOff: 'none-found',
     feature: 'pantry-scan',
     load: () => import('../../../../routes/api/zappy/scan/+server'),
     url: 'https://zap.cooking/api/zappy/scan',
@@ -180,6 +190,7 @@ export const FEATURE_CASES: FeatureCase[] = [
   {
     id: 'photo-ask',
     structured: false,
+    whenCutOff: 'shown',
     feature: 'photo-ask',
     load: () => import('../../../../routes/api/zappy/ask-photo/+server'),
     url: 'https://zap.cooking/api/zappy/ask-photo',
@@ -192,6 +203,7 @@ export const FEATURE_CASES: FeatureCase[] = [
   {
     id: 'note-review',
     structured: false,
+    whenCutOff: 'refused',
     feature: 'note-review',
     load: () => import('../../../../routes/api/zappy/note-review/+server'),
     url: 'https://zap.cooking/api/zappy/note-review',
@@ -209,6 +221,7 @@ export const FEATURE_CASES: FeatureCase[] = [
   {
     id: 'recipe-extract (text)',
     structured: true,
+    whenCutOff: 'refused',
     feature: 'recipe-extract',
     load: () => import('../../../../routes/api/extract-recipe/+server'),
     url: 'https://zap.cooking/api/extract-recipe',
@@ -221,6 +234,7 @@ export const FEATURE_CASES: FeatureCase[] = [
   {
     id: 'recipe-extract (url, public)',
     structured: true,
+    whenCutOff: 'refused',
     feature: 'recipe-extract',
     load: () => import('../../../../routes/api/extract-recipe/public/+server'),
     url: 'https://zap.cooking/api/extract-recipe/public',
@@ -233,6 +247,7 @@ export const FEATURE_CASES: FeatureCase[] = [
   {
     id: 'cookbook-intro',
     structured: false,
+    whenCutOff: 'shown',
     feature: 'cookbook-intro',
     load: () => import('../../../../routes/api/cookbook-intro/+server'),
     url: 'https://zap.cooking/api/cookbook-intro',
@@ -249,6 +264,7 @@ export const FEATURE_CASES: FeatureCase[] = [
   {
     id: 'nourish-score',
     structured: true,
+    whenCutOff: 'refused',
     feature: 'nourish-score',
     load: () => import('../../../../routes/api/nourish/+server'),
     url: 'https://zap.cooking/api/nourish',
@@ -267,6 +283,7 @@ export const FEATURE_CASES: FeatureCase[] = [
   {
     id: 'nourish-scan',
     structured: true,
+    whenCutOff: 'refused',
     feature: 'nourish-scan',
     load: () => import('../../../../routes/api/nourish/scan/+server'),
     url: 'https://zap.cooking/api/nourish/scan',
@@ -315,6 +332,7 @@ export type ProviderMode =
   | 'temperature-400'
   | 'rate-limit'
   | 'malformed'
+  | 'cut-off'
   | 'empty'
   | 'network'
   | 'hang';
@@ -338,6 +356,11 @@ function jsonResponse(status: number, payload: unknown) {
   });
 }
 
+/** The part of a reply that arrives when the provider stops half way. */
+export function cutInHalf(output: string): string {
+  return output.slice(0, Math.floor(output.length / 2)).trimEnd();
+}
+
 /**
  * A `fetch` stand-in. Provider calls get `mode`'s behavior (provider
  * error bodies and network errors carry markers, to prove they are not
@@ -358,7 +381,10 @@ export function providerFetch(
     });
     switch (mode) {
       case 'success':
-        return jsonResponse(200, { choices: [{ message: { content: goodOutput } }], usage });
+        return jsonResponse(200, {
+          choices: [{ message: { content: goodOutput }, finish_reason: 'stop' }],
+          usage
+        });
       case 'upstream-500':
         return jsonResponse(500, upstreamError(`failed on "${MARK.prompt}"`));
       case 'image-400':
@@ -392,6 +418,12 @@ export function providerFetch(
         return jsonResponse(429, upstreamError('Rate limit reached', 'rate_limit_exceeded'));
       case 'malformed':
         return jsonResponse(200, { choices: [{ message: { content: `not json ${MARK.output} {` } }] });
+      // Not in FAILURE_MODES: the call succeeds, and the partial text comes back.
+      case 'cut-off':
+        return jsonResponse(200, {
+          choices: [{ message: { content: cutInHalf(goodOutput) }, finish_reason: 'length' }],
+          usage
+        });
       case 'empty':
         return jsonResponse(200, { choices: [{ message: { content: '' } }] });
       case 'network':

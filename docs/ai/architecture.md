@@ -53,6 +53,33 @@ resolves configuration, makes at most one provider request, and reports how it w
 `invalid_output`. Each route maps categories onto the exact responses it returned
 before Phase 1 (see call-site table).
 
+### Replies that were cut off
+
+When the provider stops before a reply is finished, `result.meta.cutOff` is `length` (it
+reached `maxOutputTokens`) or `filter` (its content filter dropped part of the reply), and the
+`[ai]` line ends with `cut_off=…`. The call is still `ok: true` when some text arrived. The
+client only reports it. Two routes act on it: `note-review`, and Cheffy chat while
+[Taste Test](../taste-test.md) is on (`PUBLIC_TASTE_TEST_ENABLED`):
+
+| Feature | With a reply cut off part way |
+|---|---|
+| `cheffy-chat`, Taste Test on | An error, for members too. A free message isn't counted when our length limit caused it. When the content filter did, it's given back at most three times a day, sharing the limit for leaving early (`releaseAfterLeaving`), because a cook could set it off again and again. |
+| `cheffy-chat`, Taste Test off | The partial text is shown as a finished answer. A free message is counted. |
+| `photo-ask`, `cookbook-intro` | The partial text is shown as a finished answer. |
+| `note-review` | An error, for members too. A paid credit is given back. |
+| `pantry-scan` | The list never closes, so it answers "ok" with no ingredients. |
+| `meal-plan`, `recipe-extract`, `nourish-score`, `nourish-scan` | The JSON doesn't parse, so the route answers with its usual error. |
+
+A reply with no finish reason, or one we don't know, has no mark and counts as finished.
+
+`aiRoutes.privacy.test.ts` checks each row (`whenCutOff` in `eval/featureCases.ts`), and
+`aiAccounting.test.ts` checks Cheffy chat with Taste Test on. It and `noteReview.test.ts` check the
+photo review credit.
+
+To see how often it happens, count the `[ai]` lines for a feature with and without `cut_off`, by
+unique `id` (a JSON feature can log two lines for one call). `tokens_max` is the reply limit the
+route asked for, so it tells photo review comments (600) from recipes (1,200).
+
 ## Call sites (verified on this branch)
 
 All nine model call sites, plus the four routes that reach a model through a shared
@@ -60,7 +87,7 @@ pipeline. Every one now goes through `createAiClient`.
 
 | Feature id | Entry point(s) | Auth / access | Rate limit | Accounting | Model (default) | max tokens · temp | Output | Timeout |
 |---|---|---|---|---|---|---|---|---|
-| `cheffy-chat` | `POST /api/zappy` | NIP-98; tri-state membership, fails closed (503 on unknown); non-members get the 3-message text trial | — (trial quota) | Trial: reserve → finish on success; release in `finally` on any failure (D1 `SCHEDULER_DB`) | gpt-4.1-mini | 2048 (700 trial) · 0.8 (0.3 format) | text, multi-turn | 45s (unchanged) |
+| `cheffy-chat` | `POST /api/zappy` | NIP-98; tri-state membership, fails closed (503 on unknown); non-members get the 3-message text trial | — (trial quota) | Trial: reserve → finish on success; release in `finally` on any failure (D1 `SCHEDULER_DB`) | gpt-4.1-mini | 2048 (700 trial, 2048 with Taste Test on) · 0.8 (0.3 format) | text, multi-turn | 45s (unchanged) |
 | `meal-plan` | `POST /api/zappy/meal-plan` | NIP-98; membership fails open on outage | per-IP 10/h, 30/d | — | gpt-4.1-mini | 1800 · 0.4 | strict `json_schema`; `json_object` fallback on 400 | 60s |
 | `pantry-scan` | `POST /api/zappy/scan` | NIP-98; fails open (#512) | per-IP 8/h, 30/d | — | gpt-4o-mini | 500 · 0.3 | image (low) → JSON array, lenient parse | 60s |
 | `photo-ask` | `POST /api/zappy/ask-photo` | NIP-98; fails closed | per-pubkey 8/h, 30/d | — | gpt-4o-mini | 1200 · 0.7 (0.4 alt text) | image (high) → text | 60s |
@@ -110,15 +137,14 @@ Phase 1 body unchanged. `gpt-6-luna` gets `max_completion_tokens`, `reasoning_ef
 
 ## Known limitations
 
-- **Disconnect cancellation is wired but inert in production today.** Paid note review,
-  Cheffy chat (trials) and meal-plan pass `request.signal`; a cancelled call aborts the
-  provider request, and routes check the signal again before spending a credit or a
-  trial. Tests prove this locally with synthetic signals. But on Cloudflare Workers,
-  `request.signal` only fires on client disconnect with the `enable_request_signal`
-  compatibility flag or a compatibility date ≥ 2026-11-17; this project pins
-  `2025-01-01` with neither, so in production the signal never aborts and behavior is
-  unchanged from before. Enabling it is a production config change, out of scope for
-  this PR. (The SvelteKit node adapter likewise aborts it only before the body is read.)
+- **Leaving stops the AI call, on Cloudflare only.** Photo review, Cheffy chat and meal
+  plans pass `request.signal`, which fires when the visitor leaves because of the
+  `enable_request_signal` flag in `wrangler.jsonc`. The provider call is aborted, and a
+  photo credit or free message is given back. `finishAfterLeaving` keeps the request going
+  for that; if it's cut off anyway, the hold ends after five minutes. Only three free
+  messages a day are given back per account, since the stopped call still cost something.
+  Every attempt also counts toward the request limits. (The SvelteKit node adapter aborts
+  the signal only before the body is read.)
 - **No cross-isolate duplicate suppression.** Protection is structural (one call, no
   retries, trial request IDs). Coalescing identical in-flight prompts across users was
   rejected: sharing a response between users would itself be a privacy leak.

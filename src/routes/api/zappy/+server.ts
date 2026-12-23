@@ -16,7 +16,14 @@
  *   // Optional prior turns for session multi-turn conversation. Not
  *   // persisted server-side; the client passes the live thread each
  *   // request. Ignored for "format" (single-shot reformatting).
- *   messages?: { role: "user" | "assistant"; content: string }[]
+ *   messages?: { role: "user" | "assistant"; content: string }[],
+ *   // Optional, beta (PUBLIC_KITCHEN_PROFILE_ENABLED): the saved cooking
+ *   // preferences that apply to this message, chosen on the device. Only
+ *   // validated numbers / a boolean / a known goal id are used; ignored
+ *   // for "format" and whenever the flag is off. Never stored or logged.
+ *   // `dietaryGoal` is present only with the cook's separate opt-in.
+ *   kitchenProfile?: { householdServings?: number; weeknightMaxMinutes?: number; pantryFirst?: true;
+ *     dietaryGoal?: { id: "keto"; maxCarbsPerServing?: number } }
  * }
  *
  * Returns:
@@ -32,7 +39,10 @@
  */
 
 import { json, type RequestHandler } from '@sveltejs/kit';
+import { finishAfterLeaving } from '$lib/finishAfterLeaving.server';
 import { env } from '$env/dynamic/private';
+import { env as publicEnv } from '$env/dynamic/public';
+import { cheffyProfileSystemNote, parseCheffyProfilePayload } from '$lib/kitchenProfile/cheffy';
 import { createAiClient, safeErrorSummary, type AiMessage } from '$lib/server/ai';
 // Cheffy's personality and rules live in the shared prompt module (also
 // consumed by /api/zappy/note-review) — edit voice there, not here.
@@ -41,8 +51,10 @@ import { verifyNip98 } from '$lib/nip98.server';
 import { checkMembership } from '$lib/membershipApi.server';
 import { CHEFFY_TRIAL_LIMIT, CHEFFY_TRIAL_PROMPT_CHARS } from '$lib/cheffyTrial';
 import {
+  countFreeMessage,
   reserveTrial,
   finishTrial,
+  releaseAfterLeaving,
   releaseTrial,
   validTrialRequestId,
   type TrialDatabase
@@ -60,12 +72,22 @@ const MAX_HISTORY_MESSAGE_CHARS = 4000;
 
 // Free accounts can try three text replies. The signed account, not a
 // browser cookie, owns the atomic lifetime quota. Photos/formatting stay paid.
+// Free messages are also limited per address and across the site (countFreeMessage).
 const EXPERIENCE_MAX_HISTORY = 6;
 const EXPERIENCE_MAX_TOKENS = 700;
+const MAX_TOKENS = 2048;
 
-export const POST: RequestHandler = async ({ request, platform }) => {
+/**
+ * Taste Test (docs/taste-test.md). On only for exactly 'true'. While it's on, free replies
+ * may be as long as members', and a reply that was cut off is refused instead of shown.
+ */
+const tasteTestOn = () => publicEnv.PUBLIC_TASTE_TEST_ENABLED === 'true';
+
+const reply: RequestHandler = async ({ request, platform, getClientAddress }) => {
   let reservation: { db: TrialDatabase; pubkey: string; requestId: string } | null = null;
   let completed = false;
+  let askedAi = false;
+  let filtered = false;
   try {
     // AI configured and switched on? (Was: OPENAI_API_KEY present.)
     const ai = createAiClient(platform);
@@ -201,9 +223,20 @@ export const POST: RequestHandler = async ({ request, platform }) => {
         : prompt;
     const systemInstruction = isFormatMode ? FORMAT_SYSTEM_INSTRUCTION : SYSTEM_INSTRUCTION;
 
+    // Cooking preferences beta: a strictly validated, structured note the
+    // client attaches only when the cook turned it on. Off with the flag.
+    // Same flag the root layout reads (a plain var in wrangler.jsonc).
+    const kitchenProfile =
+      !isFormatMode && publicEnv.PUBLIC_KITCHEN_PROFILE_ENABLED === 'true'
+        ? parseCheffyProfilePayload(body.kitchenProfile)
+        : null;
+
     // Assemble messages: system + prior turns + this turn.
     const messages: AiMessage[] = [
       { role: 'system', content: systemInstruction },
+      ...(kitchenProfile
+        ? [{ role: 'system' as const, content: cheffyProfileSystemNote(kitchenProfile) }]
+        : []),
       ...history,
       { role: 'user', content: userPrompt }
     ];
@@ -250,6 +283,40 @@ export const POST: RequestHandler = async ({ request, platform }) => {
         );
       }
       reservation = { db, pubkey: authPubkey, requestId: body.trialRequestId };
+
+      // Counted after reserving, so a fourth message or a repeat doesn't use up the
+      // address's limit. A refusal gives the sample back (the finally block).
+      let ip = '127.0.0.1';
+      try {
+        ip = getClientAddress();
+      } catch {
+        // Local dev / missing CF headers.
+      }
+      const refused = await countFreeMessage(db, ip);
+      if (refused === 'unavailable') {
+        return json(
+          {
+            ok: false,
+            code: 'TRY_AGAIN',
+            error: "Cheffy can't take that on right now. Please try again shortly."
+          },
+          { status: 503 }
+        );
+      }
+      if (refused) {
+        return json(
+          {
+            ok: false,
+            code: 'RATE_LIMITED',
+            error:
+              refused.scope === 'per-hour'
+                ? 'Cheffy is getting a lot of free messages right now. Please try again in an hour.'
+                : "Cheffy's free messages are used up for today. Please try again tomorrow.",
+            retryAfter: refused.retryAfter
+          },
+          { status: 429 }
+        );
+      }
     }
 
     // One provider call (45s feature timeout, no retry). A failure here
@@ -257,18 +324,30 @@ export const POST: RequestHandler = async ({ request, platform }) => {
     // reservation — a failed or timed-out reply never spends a sample.
     // `request.signal`: if the client disconnects mid-inference the
     // provider call is aborted and the result is `cancelled`, so the
-    // trial reservation is released below. (Fires on Cloudflare only
-    // with request-signal support enabled; see docs/ai/architecture.md.)
+    // trial reservation is released below, a few times a day. (Fires on Cloudflare
+    // because of enable_request_signal; see docs/ai/architecture.md.)
+    askedAi = true;
     const result = await ai.generate({
       feature: 'cheffy-chat',
       signal: request.signal,
       messages,
       // Previews stay useful but intentionally lighter than full depth.
-      maxOutputTokens: experienceGranted ? EXPERIENCE_MAX_TOKENS : 2048,
+      // With Taste Test on they get the full length, so a whole recipe fits.
+      maxOutputTokens: experienceGranted && !tasteTestOn() ? EXPERIENCE_MAX_TOKENS : MAX_TOKENS,
       temperature: isFormatMode ? 0.3 : 0.8
     });
 
     if (!result.ok && result.error.category !== 'empty_response') {
+      return json(
+        { ok: false, error: 'Cheffy could not finish that one. Please try again.' },
+        { status: 500 }
+      );
+    }
+
+    // Half a recipe must not look finished. `completed` stays false, so a free message
+    // isn't counted. No mark (an unknown or missing finish reason) counts as finished.
+    if (result.meta.cutOff && tasteTestOn()) {
+      filtered = result.meta.cutOff === 'filter';
       return json(
         { ok: false, error: 'Cheffy could not finish that one. Please try again.' },
         { status: 500 }
@@ -313,10 +392,17 @@ export const POST: RequestHandler = async ({ request, platform }) => {
   } finally {
     if (reservation && !completed) {
       try {
-        await releaseTrial(reservation.db, reservation.pubkey, reservation.requestId);
+        const { db, pubkey, requestId } = reservation;
+        // Our length limit cuts a reply off through no fault of the cook, so that's always given
+        // back. What they asked for can set off the filter every time, so that has a daily limit.
+        if (askedAi && (request.signal.aborted || filtered))
+          await releaseAfterLeaving(db, pubkey, requestId);
+        else await releaseTrial(db, pubkey, requestId);
       } catch {
         console.error('[Cheffy] Could not release a failed trial reservation');
       }
     }
   }
 };
+
+export const POST = finishAfterLeaving(reply);

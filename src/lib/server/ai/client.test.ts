@@ -253,6 +253,38 @@ describe('provider failures', () => {
   });
 });
 
+describe('cut-off replies', () => {
+  for (const cutOff of ['length', 'filter'] as const) {
+    it(`${cutOff}: still ok with the partial text, marked in meta and the log line`, async () => {
+      const { adapter, send } = fakeAdapter(async () => ({ ...ok('Step 1. Chop'), cutOff }));
+      const result = await client({ OPENAI_API_KEY: 'k' }, adapter).generate(REQ);
+      expect(result).toMatchObject({ ok: true, text: 'Step 1. Chop', meta: { cutOff } });
+      expect(send).toHaveBeenCalledTimes(1); // never asked again
+      expect(logSpy).toHaveBeenCalledTimes(1);
+      expect(String(logSpy.mock.calls[0][0])).toMatch(new RegExp(`outcome=ok .*cut_off=${cutOff}$`));
+    });
+  }
+
+  it('cut off before any text: the failure is marked too', async () => {
+    const { adapter } = fakeAdapter(async () => ({
+      ok: false,
+      category: 'empty_response',
+      cutOff: 'length',
+      requestChars: 1
+    }));
+    const result = await client({ OPENAI_API_KEY: 'k' }, adapter).generate(REQ);
+    expect(result.ok).toBe(false);
+    expect(result.meta.cutOff).toBe('length');
+    expect(String(warnSpy.mock.calls[0][0])).toMatch(/outcome=empty_response .*cut_off=length$/);
+  });
+
+  it('a finished reply carries no mark', async () => {
+    const { adapter } = fakeAdapter(async () => ok());
+    const result = await client({ OPENAI_API_KEY: 'k' }, adapter).generate(REQ);
+    expect('cutOff' in result.meta).toBe(false);
+  });
+});
+
 describe('logging', () => {
   it('writes one allow-listed line per successful call', async () => {
     const { adapter } = fakeAdapter(async () => ok('MODEL-OUTPUT-MARKER'));
@@ -263,7 +295,7 @@ describe('logging', () => {
     expect(logSpy).toHaveBeenCalledTimes(1);
     const line = String(logSpy.mock.calls[0][0]);
     expect(line).toMatch(
-      /^\[ai\] id=\S+ feature=cheffy-chat provider=openai model=gpt-4\.1-mini outcome=ok http=200 ms=\d+ ttfb_ms=3 req_chars=100 tokens_in=10 tokens_out=5 tokens_total=15$/
+      /^\[ai\] id=\S+ feature=cheffy-chat provider=openai model=gpt-4\.1-mini outcome=ok http=200 ms=\d+ ttfb_ms=3 req_chars=100 tokens_max=100 tokens_in=10 tokens_out=5 tokens_total=15$/
     );
     const all = JSON.stringify([logSpy.mock.calls, warnSpy.mock.calls, errorSpy.mock.calls]);
     expect(all).not.toContain('MARKER');

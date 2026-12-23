@@ -61,6 +61,8 @@ import {
 import {
   walletBalance as sparkBalance,
   walletInitialized as sparkInitialized,
+  sparkSyncing,
+  onSparkEvent,
   lightningAddress as sparkLightningAddress,
   connectWallet as connectSparkWallet,
   disconnectWallet as disconnectSparkWallet,
@@ -89,6 +91,7 @@ export async function connectWallet(
    */
   origin: 'setup' | 'restore' = 'setup'
 ): Promise<{ success: boolean; wallet?: Wallet; error?: string }> {
+  const account = get(userPublickey);
   try {
     walletLoading.set(true);
 
@@ -145,6 +148,12 @@ export async function connectWallet(
 
       default:
         throw new Error(`Unknown wallet kind: ${kind}`);
+    }
+
+    // The wallet took a while to answer, and someone else signed in meanwhile.
+    if (get(userPublickey) !== account) {
+      if (kind === 3) await disconnectNwc();
+      throw new Error('The signed-in account changed');
     }
 
     // Add to wallet store
@@ -1221,12 +1230,23 @@ let isInitialized = false;
 let initializationPromise: Promise<void> | null = null;
 let sparkPaymentDebugLogged = false;
 
+export interface InitializeWalletOptions {
+  /**
+   * Skip eagerly downloading/initializing the Breez Spark WASM (~5 MB gz)
+   * on passive page boot. Cached balance stays visible via localStorage;
+   * Spark connects in the background once the page has loaded (see
+   * sparkBackgroundStart), or on demand when the user opens the wallet modal,
+   * refreshes balance, or initiates a zap/payment.
+   */
+  deferSpark?: boolean;
+}
+
 /**
  * Connect the active wallet and refresh its balance. Safe to re-run —
  * ensureWalletConnected-style checks inside each branch (or
  * sparkInitialized) prevent duplicate connections.
  */
-async function restoreActiveWallet(): Promise<void> {
+async function restoreActiveWallet(options: InitializeWalletOptions = {}): Promise<void> {
   const active = get(wallets).find((w) => w.active);
   if (!active) return;
 
@@ -1241,6 +1261,7 @@ async function restoreActiveWallet(): Promise<void> {
         await connectNwc(active.data);
         break;
       case 4:
+        if (options.deferSpark) return;
         if (get(sparkInitialized)) break;
         const apiKey = import.meta.env.VITE_BREEZ_API_KEY;
         const pubkey = get(userPublickey);
@@ -1258,18 +1279,83 @@ async function restoreActiveWallet(): Promise<void> {
 if (typeof window !== 'undefined') {
   walletsDecrypted.subscribe(() => {
     if (isInitialized) {
-      void restoreActiveWallet();
+      void restoreActiveWallet({ deferSpark: true });
     }
   });
 }
 
-export async function initializeWalletManager(): Promise<void> {
-  if (isInitialized) return;
-  if (initializationPromise) return initializationPromise;
+/** The active wallet is a Spark one that isn't connected: put off, or failed. */
+function sparkNotConnected(): boolean {
+  return getActiveWallet()?.kind === 4 && !get(sparkInitialized);
+}
+
+/** Show the connected Spark wallet's balance. Never blanks the one on screen. */
+async function showSparkBalance(): Promise<void> {
+  const wallet = getActiveWallet();
+  if (wallet?.kind !== 4) return;
+  const balance = await refreshSparkBalance();
+  // Logged out or switched wallets while waiting.
+  if (balance === null || getActiveWallet()?.id !== wallet.id) return;
+  walletBalance.set(Number(balance));
+  walletLastSync.set(Date.now());
+}
+
+let followingSparkBalance = false;
+
+/** Keep the balance on screen right after a sync or a payment. */
+function followSparkBalance(): void {
+  if (followingSparkBalance) return;
+  followingSparkBalance = true;
+  onSparkEvent((event) => {
+    if (event?.type === 'synced' || event?.type === 'paymentSucceeded') void showSparkBalance();
+  });
+}
+
+/**
+ * Connect the active Spark wallet without the user asking. Shares the
+ * connection opening the wallet or paying uses. If it can't connect, nothing
+ * on screen changes: no error, no loading state, and the saved balance stays.
+ */
+export async function startSparkQuietly(): Promise<void> {
+  const apiKey = import.meta.env.VITE_BREEZ_API_KEY;
+  const pubkey = get(userPublickey);
+  if (getActiveWallet()?.kind !== 4 || !apiKey || !pubkey || !hasStoredMnemonic(pubkey)) return;
+
+  followSparkBalance();
+  try {
+    if (!get(sparkInitialized) && !(await connectSparkWallet(pubkey, apiKey))) return;
+    // Until the first sync the SDK's balance can be older than the saved one
+    // (or 0, if the browser cleared its storage). The sync event shows it then.
+    if (get(walletBalance) === null || !get(sparkSyncing)) await showSparkBalance();
+  } catch (e) {
+    console.debug('[WalletManager] Background Spark start stopped:', e);
+  }
+}
+
+export async function initializeWalletManager(
+  options: InitializeWalletOptions = {}
+): Promise<void> {
+  const deferSpark = options.deferSpark ?? false;
+  if (isInitialized) {
+    // Spark was put off or couldn't connect, and the caller needs it now
+    // (e.g. user opened WalletModal).
+    if (!deferSpark && sparkNotConnected()) {
+      await restoreActiveWallet({ deferSpark: false });
+    }
+    return;
+  }
+  if (initializationPromise) {
+    await initializationPromise;
+    // Startup put Spark off, but this caller needs it now.
+    if (!deferSpark && sparkNotConnected()) {
+      await restoreActiveWallet({ deferSpark: false });
+    }
+    return;
+  }
 
   initializationPromise = (async () => {
     await ndkReady;
-    await restoreActiveWallet();
+    await restoreActiveWallet({ deferSpark });
     isInitialized = true;
   })();
 

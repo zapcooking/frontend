@@ -24,7 +24,15 @@ import {
   PUBLISH_HARD_CAP_MS,
   SWEEP_PUBLISH_OPTIONS
 } from './sweep';
-import { dispatchScheduled, runSweepTick, MINUTELY_CRON, DAILY_CRON } from './index';
+import {
+  cleanRateCounts,
+  dispatchScheduled,
+  runSweepTick,
+  MINUTELY_CRON,
+  DAILY_CRON
+} from './index';
+import { countRequest } from '../../src/lib/rateCounter.server';
+import { createRateDatabase } from '../../src/test/rateDatabase';
 import { publishEventRaw, PER_RELAY_TIMEOUT_MS, type WebSocketLike } from './publisher';
 import { importScheduleKey, encryptScheduledEvent } from '../../src/lib/scheduleCrypto.server';
 import { standardRelays } from '../../src/lib/consts';
@@ -624,20 +632,26 @@ describe('cron trigger routing', () => {
         liveSweep: async () => {
           calls.push('liveSweep');
         },
+        rateCounts: async () => {
+          calls.push('rateCounts');
+        },
         membership: async () => {
           calls.push('membership');
         },
         deletionDigest: async () => {
           calls.push('deletionDigest');
+        },
+        reportDigest: async () => {
+          calls.push('reportDigest');
         }
       }
     };
   }
 
-  it('the minutely trigger runs both sweeps and never the daily jobs', async () => {
+  it('the minutely trigger runs both sweeps and the count cleanup, never the daily jobs', async () => {
     const { calls, impl } = spies();
     await dispatchScheduled({ cron: MINUTELY_CRON }, {}, impl);
-    expect(calls).toEqual(['sweep', 'liveSweep']);
+    expect(calls).toEqual(['sweep', 'liveSweep', 'rateCounts']);
   });
 
   it('a failing scheduled-posts sweep does not stop the live sweep, and the reverse', async () => {
@@ -647,36 +661,76 @@ describe('cron trigger routing', () => {
       throw new Error('boom');
     };
     await expect(dispatchScheduled({ cron: MINUTELY_CRON }, {}, a.impl)).resolves.toBeUndefined();
-    expect(a.calls).toEqual(['liveSweep']);
+    expect(a.calls).toEqual(['liveSweep', 'rateCounts']);
 
     const b = spies();
     b.impl.liveSweep = async () => {
       throw new Error('boom');
     };
     await expect(dispatchScheduled({ cron: MINUTELY_CRON }, {}, b.impl)).resolves.toBeUndefined();
-    expect(b.calls).toEqual(['sweep']);
+    expect(b.calls).toEqual(['sweep', 'rateCounts']);
     expect(quiet).toHaveBeenCalledTimes(2);
     quiet.mockRestore();
   });
 
-  it('the daily trigger runs the membership check and the deletion digest, never a sweep', async () => {
+  it('the daily trigger runs the membership check and both digests, never a sweep', async () => {
     const { calls, impl } = spies();
     await dispatchScheduled({ cron: DAILY_CRON }, {}, impl);
-    expect(calls).toEqual(['membership', 'deletionDigest']);
+    expect(calls).toEqual(['membership', 'deletionDigest', 'reportDigest']);
   });
 
-  it('a failing membership check does not stop the deletion digest', async () => {
+  it('a failing membership check does not stop the digests', async () => {
     const { calls, impl } = spies();
     impl.membership = async () => {
       throw new Error('boom');
     };
     await dispatchScheduled({ cron: DAILY_CRON }, {}, impl);
-    expect(calls).toEqual(['deletionDigest']);
+    expect(calls).toEqual(['deletionDigest', 'reportDigest']);
+  });
+
+  it('a failing report digest is logged', async () => {
+    const quiet = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const { impl } = spies();
+    impl.reportDigest = async () => {
+      throw new Error('boom');
+    };
+    await dispatchScheduled({ cron: DAILY_CRON }, {}, impl);
+    expect(quiet).toHaveBeenCalledWith('[ReportDigest] failed:', 'boom');
+    quiet.mockRestore();
   });
 
   it('an unknown cron falls through to the daily jobs (pre-split behavior)', async () => {
     const { calls, impl } = spies();
     await dispatchScheduled({ cron: '30 12 * * *' }, {}, impl);
-    expect(calls).toEqual(['membership', 'deletionDigest']);
+    expect(calls).toEqual(['membership', 'deletionDigest', 'reportDigest']);
+  });
+});
+
+describe('old request counts', () => {
+  it("are deleted on the hour after their day, with their salt, and today's stay", async () => {
+    const db = createRateDatabase();
+    const env = { SCHEDULER_DB: db };
+    const at = (time: string) => {
+      vi.setSystemTime(Date.parse(time));
+      return { cron: MINUTELY_CRON, scheduledTime: Date.now() };
+    };
+    const rows = () => [db.rows('rate_counts').length, db.rows('rate_salts').length];
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      const last = at('2026-12-19T23:00:00Z');
+      await countRequest(db, { ip: '203.0.113.7', scope: 'x', perHour: 8, perDay: 30 });
+      await cleanRateCounts(last, env);
+      expect(rows()).toEqual([2, 1]);
+      await cleanRateCounts(at('2026-12-20T00:00:00Z'), env);
+      expect(rows()).toEqual([0, 0]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('leaves the database alone between hours, and fails loudly without one', async () => {
+    const at = (time: string) => ({ cron: MINUTELY_CRON, scheduledTime: Date.parse(time) });
+    await cleanRateCounts(at('2026-12-20T00:01:00Z'), {});
+    await expect(cleanRateCounts(at('2026-12-20T01:00:00Z'), {})).rejects.toThrow('SCHEDULER_DB');
   });
 });

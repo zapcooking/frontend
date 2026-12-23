@@ -5,8 +5,8 @@
  * so that webhooks and verification endpoints can match payments to users.
  *
  * KV key scheme:
- *   inv:{receiveRequestId}   → full InvoiceMetadata JSON  (TTL 2 hours)
- *   invhash:{paymentHash}    → receiveRequestId string    (TTL 2 hours)
+ *   inv:{receiveRequestId}   → full InvoiceMetadata JSON  (TTL 7 days)
+ *   invhash:{paymentHash}    → receiveRequestId string    (TTL 7 days)
  *
  * In dev (no KV binding), falls back to an in-memory Map with expiry-on-read.
  */
@@ -27,7 +27,7 @@ export interface InvoiceMetadata {
   period: 'annual' | 'monthly';
   /**
    * Optional only for entries written before the field existed; those
-   * age out within the 2h TTL. Genesis verification requires it to be
+   * age out with the TTL. Genesis verification requires it to be
    * exactly 'genesis'; membership paths treat a missing value as
    * 'membership' (legacy) but refuse 'genesis'.
    */
@@ -43,7 +43,19 @@ export type InvoiceKV = {
   delete(key: string): Promise<void>;
 } | null | undefined;
 
-const KV_TTL_SECONDS = 7200; // 2 hours
+/**
+ * Long enough for Strike's retries to outlast a Pantry outage: without these
+ * details a payment can't be matched to a member. Keeping them is safe because
+ * Pantry counts each payment once.
+ */
+const KV_TTL_SECONDS = 7 * 24 * 60 * 60;
+
+/**
+ * How long a membership or Founders Club invoice can be paid. It must end well
+ * before KV_TTL_SECONDS: an invoice paid after its metadata is gone takes the
+ * money and can't be matched to a member. (Strike's own default is 24 hours.)
+ */
+export const LIGHTNING_INVOICE_EXPIRY_SECONDS = 1800; // 30 minutes
 const ENTRY_TTL_MS = KV_TTL_SECONDS * 1000;
 
 // ── Dev-only in-memory fallback ──────────────────────────────────────

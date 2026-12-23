@@ -3,7 +3,7 @@
 declare global {
   namespace svelteHTML {
     interface HTMLAttributes<T> {
-      'on:click_outside'?: (event: CustomEvent<void>) => void;
+      'on:click_outside'?: (event: CustomEvent<MouseEvent>) => void;
     }
   }
 
@@ -40,9 +40,21 @@ declare global {
            */
           GATED_CONTENT?: {
             get(key: string, type?: 'text' | 'json'): Promise<string | unknown | null>;
-            put(key: string, value: string, options?: { expirationTtl?: number }): Promise<void>;
+            put(
+              key: string,
+              value: string,
+              options?: { expirationTtl?: number; metadata?: unknown }
+            ): Promise<void>;
             delete(key: string): Promise<void>;
-            list(options?: { prefix?: string; limit?: number }): Promise<{ keys: { name: string }[] }>;
+            list(options?: {
+              prefix?: string;
+              limit?: number;
+              cursor?: string;
+            }): Promise<{
+              keys: { name: string; metadata?: unknown }[];
+              list_complete?: boolean;
+              cursor?: string;
+            }>;
           };
           /** KV namespace for anon Nourish-score flag submissions, rate-limit buckets, and daily IP-hash salts. */
           NOURISH_FLAGS?: {

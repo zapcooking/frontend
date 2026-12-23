@@ -475,6 +475,8 @@ a.nostr-mention:hover {
     color: #222;
   }
 
+  /* Names of parts, such as "For the sauce": among the steps, and among the ingredients. */
+  #print-recipe .print-section h3,
   #print-recipe .print-phase-title {
     list-style: none;
     font-size: 12pt;

@@ -10,6 +10,8 @@
  * whatever arrived; nothing here throws.
  */
 
+import { isBlockedEvent } from '$lib/blockedAccounts';
+
 export interface NostrEvent {
 	id: string;
 	pubkey: string;
@@ -131,6 +133,7 @@ export function collect(
 			if (!key) return; // AUTH challenges, NOTICEs, stale subs
 			if (data[0] === 'EVENT' && isEventShape(data[2])) {
 				// A relay that ignores `limit` can't grow memory past the cap.
+				if (isBlockedEvent(data[2])) return;
 				if (result.events[key].length < caps[key]) result.events[key].push(data[2]);
 			} else if (data[0] === 'EOSE' || data[0] === 'CLOSED') {
 				if (data[0] === 'CLOSED') result.closed[key] = String(data[2] ?? '');

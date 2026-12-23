@@ -1,0 +1,61 @@
+/* ============================================================
+   Zap Cooking theme for the Sidecar composer core.
+   The palette stays Zap Cooking's: every value here resolves to
+   the app's own CSS variables (src/lib/themes/palettes.css), so
+   palette changes flow through without touching this file. The
+   VAR NAMES are Sidecar's — composer-core and sidecar-styles.css
+   read these.
+   ============================================================ */
+
+[data-theme='zapcooking'],
+:scope[data-theme='zapcooking'],
+:scope.meme-overlay {
+  --font-display: 'Albert Sans', ui-sans-serif, system-ui, sans-serif;
+  --font-ui: 'Albert Sans', ui-sans-serif, system-ui, sans-serif;
+  --display-ink-nudge: 0em;
+
+  /* surfaces — the app's own backgrounds and inputs */
+  --bg: var(--color-bg-primary, #111214);
+  --bg-2: var(--color-bg-secondary, #191a1c);
+  --border: var(--color-input-border, #33353a);
+  --border-strong: var(--color-input-border, #45474d);
+  --warn: var(--color-warning, #f59e0b);
+  --success: var(--color-success, #22c55e);
+
+  /* brand — the Zap Cooking orange */
+  --orange: var(--color-primary, #ec4700);
+  --amber: var(--color-primary, #ec4700);
+  --badge-ink: #1c0c00;
+
+  /* ink */
+  --text: var(--color-text-primary, #f4f4f5);
+  --text-2: var(--color-text-secondary, #c9c9cd);
+  --muted: var(--color-text-muted, #8a8c92);
+  --faint: var(--color-text-muted, #6b6d73);
+  /* Placeholders: this app's muted ink is near-white in the dark themes
+     (#d1d5db), which made an empty field read as filled. The page's own ink
+     at 40%, so it stays quiet on every theme, light or dark. */
+  --placeholder: color-mix(in srgb, var(--color-text-primary, #f4f4f5) 40%, transparent);
+
+  /* accents — Sidecar's lavender and gold are this app's orange. */
+  --lav: var(--color-primary, #ec4700);
+  --purple: var(--color-primary, #ec4700);
+  --gold: var(--color-primary, #ec4700);
+  --gold-soft: color-mix(in srgb, var(--color-primary, #ec4700) 50%, transparent);
+  --accent-rgb: 236, 71, 0;
+  --news: var(--color-primary, #ec4700);
+  --border-rgb: 128, 128, 128;
+  --hover-soft: color-mix(in srgb, var(--color-text-primary, #f4f4f5) 6%, transparent);
+  --hover-medium: color-mix(in srgb, var(--color-text-primary, #f4f4f5) 10%, transparent);
+  --hover-faint: color-mix(in srgb, var(--color-text-primary, #f4f4f5) 4%, transparent);
+  --mention-bg: color-mix(in srgb, var(--color-primary, #ec4700) 18%, transparent);
+  --velvet-1: var(--color-bg-secondary, #191a1c);
+  --velvet-1-rgb: 25, 26, 28;
+  --velvet-2: var(--color-input-bg, color-mix(in srgb, var(--color-text-primary, #f4f4f5) 8%, transparent));
+  --input-bg: var(--color-input-bg, color-mix(in srgb, var(--color-text-primary, #f4f4f5) 5%, transparent));
+  --av-from: var(--color-bg-secondary, #191a1c);
+  --av-to: var(--color-bg-primary, #111214);
+  --banner-accent: var(--color-bg-secondary, #191a1c);
+  --scroll-thumb: var(--color-input-border, #33353a);
+  --scroll-thumb-hover: var(--color-text-muted, #8a8c92);
+}

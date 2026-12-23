@@ -12,13 +12,26 @@ import {
   resolveProfileOgMeta,
   buildOgTagBlock,
   shouldHideOg,
-  createOgPageTransformer
+  createOgPageTransformer,
+  FALLBACK_ARTICLE_OG
 } from '$lib/recipeOgHtml.server';
-import type { RecipeOgMeta } from '$lib/recipeOgMeta';
+import { FALLBACK_RECIPE_OG, type RecipeOgMeta } from '$lib/recipeOgMeta';
+import { FALLBACK_NOTE_OG } from '$lib/noteOg.server';
+import { FALLBACK_PROFILE_OG } from '$lib/profileOg.server';
 import { loadReadsModerationLists } from '$lib/reads/moderation.server';
 import { isLandingPath } from '$lib/landing/route';
-import { matchLiveOgRoute, resolveLiveOgMeta } from '$lib/live/liveOg.server';
+import {
+  FALLBACK_LIVE_OG,
+  matchLiveOgRoute,
+  resolveLiveOgMeta
+} from '$lib/live/liveOg.server';
 import type { LiveDb } from '$lib/live/sessions.server';
+import {
+  DEFAULT_OG_TTL_SECONDS,
+  LIVE_OG_TTL_SECONDS,
+  getCachedOgTagBlock,
+  putCachedOgTagBlock
+} from '$lib/server/ogEdgeCache.server';
 
 /**
  * Log the real server-side error (with stack) instead of letting SvelteKit
@@ -103,6 +116,13 @@ function buildCorsHeaders(origin: string | null, useWildcard: boolean): Headers 
   return headers;
 }
 
+interface ResolvedOgResult {
+  meta: RecipeOgMeta;
+  canonicalUrl: string;
+  cacheable: boolean;
+  ttlSeconds: number;
+}
+
 /**
  * Resolve OG meta for routes that derive their tags from a client-fetched
  * Nostr event. During SSR that event is null, so the page's own head emits
@@ -117,9 +137,9 @@ function buildCorsHeaders(origin: string | null, useWildcard: boolean): Headers 
  * non-matching routes, non-GET requests, or ANY error — it must never throw
  * or 500.
  */
-async function resolveOgMeta(
+async function resolveOgTagBlock(
   event: Parameters<Handle>[0]['event']
-): Promise<{ meta: RecipeOgMeta; canonicalUrl: string } | null> {
+): Promise<string | null> {
   try {
     if (event.request.method !== 'GET') return null;
 
@@ -127,56 +147,96 @@ async function resolveOgMeta(
     const origin = event.url.origin;
 
     const recipe = matchRecipeOgRoute(path);
+    const note = recipe ? null : matchNoteOgRoute(path);
+    const reads = recipe || note ? null : matchReadsOgRoute(path);
+    const live = recipe || note || reads ? null : matchLiveOgRoute(path);
+    const profile = recipe || note || reads || live ? null : matchProfileOgRoute(path);
+
+    if (!recipe && !note && !reads && !live && !profile) {
+      return null;
+    }
+
+    // Fast path: serve cached rendered OG tag block (skips both relay WebSocket
+    // race and og:image dimension HTTP probe on repeat requests).
+    const cached = await getCachedOgTagBlock(origin, path);
+    if (cached) {
+      return cached;
+    }
+
+    let resolved: ResolvedOgResult;
     if (recipe) {
       const lists = await loadReadsModerationLists(event.platform?.env?.GATED_CONTENT ?? null);
-      return {
-        meta: await resolveRecipeOgMeta(recipe.slug, lists),
-        canonicalUrl: `${origin}/${recipe.prefix}/${recipe.slug}`
+      const meta = await resolveRecipeOgMeta(recipe.slug, lists);
+      resolved = {
+        meta,
+        canonicalUrl: `${origin}/${recipe.prefix}/${recipe.slug}`,
+        cacheable: meta !== FALLBACK_RECIPE_OG,
+        ttlSeconds: DEFAULT_OG_TTL_SECONDS
       };
-    }
-
-    const note = matchNoteOgRoute(path);
-    if (note) {
-      return {
-        meta: await resolveNoteOgMeta(note.slug),
-        canonicalUrl: `${origin}/${note.slug}`
+    } else if (note) {
+      const meta = await resolveNoteOgMeta(note.slug);
+      resolved = {
+        meta,
+        canonicalUrl: `${origin}/${note.slug}`,
+        cacheable: meta !== FALLBACK_NOTE_OG,
+        ttlSeconds: DEFAULT_OG_TTL_SECONDS
       };
-    }
-
-    const reads = matchReadsOgRoute(path);
-    if (reads) {
+    } else if (reads) {
       const lists = await loadReadsModerationLists(event.platform?.env?.GATED_CONTENT ?? null);
-      return {
-        meta: await resolveReadsOgMeta(reads.slug, lists),
-        canonicalUrl: `${origin}/reads/${reads.slug}`
+      const meta = await resolveReadsOgMeta(reads.slug, lists);
+      resolved = {
+        meta,
+        canonicalUrl: `${origin}/reads/${reads.slug}`,
+        cacheable: meta !== FALLBACK_ARTICLE_OG,
+        ttlSeconds: DEFAULT_OG_TTL_SECONDS
       };
-    }
-
-    const live = matchLiveOgRoute(path);
-    if (live) {
+    } else if (live) {
       const lists = await loadReadsModerationLists(event.platform?.env?.GATED_CONTENT ?? null);
-      return {
-        meta: await resolveLiveOgMeta(
-          event.platform?.env?.SCHEDULER_DB as LiveDb | undefined,
-          live.id,
-          {
-            hideRecipe: (naddr, ev) => shouldHideOg(naddr, ev, lists),
-            shareImage: `${origin}/live-share.png`
-          }
-        ),
-        canonicalUrl: `${origin}/live/s/${live.id}`
+      const meta = await resolveLiveOgMeta(
+        event.platform?.env?.SCHEDULER_DB as LiveDb | undefined,
+        live.id,
+        {
+          hideRecipe: (naddr, ev) => shouldHideOg(naddr, ev, lists),
+          shareImage: `${origin}/live-share.png`
+        }
+      );
+      resolved = {
+        meta,
+        canonicalUrl: `${origin}/live/s/${live.id}`,
+        cacheable: meta.pageTitle !== FALLBACK_LIVE_OG.pageTitle,
+        ttlSeconds: LIVE_OG_TTL_SECONDS
+      };
+    } else {
+      const meta = await resolveProfileOgMeta(profile!.slug);
+      resolved = {
+        meta,
+        canonicalUrl: `${origin}${path}`,
+        cacheable: meta !== FALLBACK_PROFILE_OG,
+        ttlSeconds: DEFAULT_OG_TTL_SECONDS
       };
     }
 
-    const profile = matchProfileOgRoute(path);
-    if (profile) {
-      return {
-        meta: await resolveProfileOgMeta(profile.slug),
-        canonicalUrl: `${origin}${path}`
-      };
+    // buildOgTagBlock probes the image over the network for width/height, so it
+    // can throw for reasons that have nothing to do with this page (host down,
+    // DNS, a runtime that blocks the fetch). Unguarded, that would take the
+    // whole request down with it — a 500 on a page that renders perfectly well
+    // without dimension tags. Degrade to the page's own tags instead.
+    let ogTagBlock: string | null = null;
+    try {
+      ogTagBlock = await buildOgTagBlock(resolved.meta, resolved.canonicalUrl);
+    } catch (e) {
+      console.error('[og] tag build failed, serving page tags', e);
+      return null;
     }
 
-    return null;
+    if (ogTagBlock && resolved.cacheable) {
+      const ctx = event.platform?.ctx;
+      putCachedOgTagBlock(origin, path, ogTagBlock, resolved.ttlSeconds, {
+        waitUntil: ctx ? (p) => ctx.waitUntil(p) : undefined
+      });
+    }
+
+    return ogTagBlock;
   } catch (e) {
     // Must never break page delivery — fall through to the page's own tags.
     console.error('[og] resolve failed, serving page tags', e);
@@ -202,21 +262,9 @@ export const handle: Handle = async ({ event, resolve }) => {
   //
   // This does NOT reintroduce #454: there is still no `+page.server.ts` and no
   // `__data.json` dependency. The resolution happens here in the hook exactly
-  // as it did before.
-  const og = await resolveOgMeta(event);
-  // buildOgTagBlock probes the image over the network for width/height, so it
-  // can throw for reasons that have nothing to do with this page (host down,
-  // DNS, a runtime that blocks the fetch). Unguarded, that would take the
-  // whole request down with it — a 500 on a page that renders perfectly well
-  // without dimension tags. Degrade to the page's own tags instead.
-  let ogTagBlock: string | null = null;
-  if (og) {
-    try {
-      ogTagBlock = await buildOgTagBlock(og.meta, og.canonicalUrl);
-    } catch (e) {
-      console.error('[og] tag build failed, serving page tags', e);
-    }
-  }
+  // as it did before, now fronted by `ogEdgeCache.server` so repeat requests
+  // skip the WebSocket + image-probe waterfall.
+  const ogTagBlock = await resolveOgTagBlock(event);
 
   const isApiRoute = event.url.pathname.startsWith('/api/');
   const origin = event.request.headers.get('origin');

@@ -81,7 +81,7 @@ function recipeEvent(pubkey: string, dTag: string, image: string) {
 	};
 }
 
-const STANDARD_RELAYS = ['wss://nos.lol', 'wss://purplepag.es', 'wss://relay.primal.net', 'wss://nostr.wine'];
+import { standardRelays as STANDARD_RELAYS } from './consts';
 
 beforeEach(() => {
 	vi.stubGlobal('WebSocket', FakeWebSocket);
@@ -112,12 +112,13 @@ describe('raceRelays', () => {
 		expect(requestedUrls).toContain('wss://nostr.wine');
 		expect(requestedUrls).toContain('wss://relay.primal.net');
 		expect(requestedUrls).toContain('wss://nos.lol');
+		expect(requestedUrls).toContain('wss://relay.nostr.net');
 	});
 
 	it('finds the recipe when the former primal+nos.lol pair misses but nostr.wine holds it', async () => {
 		relayScripts = {
 			'wss://relay.primal.net': eose,
-			'wss://purplepag.es': eose,
+			'wss://relay.nostr.net': eose,
 			'wss://nos.lol': silent, // hung — must not block or win
 			'wss://nostr.wine': eventRelay(recipeEvent(pubkey, dTag, 'https://i.nostr.build/KY5X.jpg'))
 		};

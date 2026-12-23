@@ -13,7 +13,8 @@ import { get } from 'svelte/store';
 vi.mock('$app/environment', () => ({ browser: true }));
 vi.mock('@nostr-dev-kit/ndk', () => ({
   default: class NDK {},
-  NDKRelaySet: { fromRelayUrls: () => ({}) }
+  NDKRelaySet: { fromRelayUrls: () => ({}) },
+  NDKRelayStatus: { DISCONNECTED: 1, CONNECTING: 4, CONNECTED: 5, AUTHENTICATED: 8 }
 }));
 const countQuery = vi.hoisted(() => ({
   pending: null as null | { resolve: (v: unknown) => void },
@@ -36,12 +37,14 @@ import {
   getEngagementStore,
   cleanupEngagement,
   clearAllEngagementCaches,
+  refreshEngagement,
   getEngagementStats,
   trackOptimisticReaction,
   trackOptimisticRepost,
   optimisticZapUpdate,
   type EngagementData
 } from './engagementCache';
+import { mutedAuthors } from './mutedAuthors';
 
 // ── localStorage stub whose entries are enumerable own properties, so
 // clearAllEngagementCaches' Object.keys(localStorage) scan works.
@@ -91,8 +94,10 @@ function makeSub() {
 }
 type FakeSub = ReturnType<typeof makeSub>;
 let subs: FakeSub[] = [];
+let mockRelayStatus = 5;
+const mockRelayConnect = vi.fn(async () => {});
 const ndk = {
-  pool: { getRelay: () => ({ connectivity: { status: 1 }, connect: async () => {} }) },
+  pool: { getRelay: () => ({ connectivity: { status: mockRelayStatus }, connect: mockRelayConnect }) },
   explicitRelayUrls: [] as string[],
   subscribe: vi.fn((filter: unknown, opts: unknown) => {
     const s = makeSub();
@@ -149,7 +154,12 @@ beforeEach(() => {
   writes.length = 0;
   subs = [];
   seq = 0;
+  mockRelayStatus = 5;
+  mockRelayConnect.mockClear();
   countQuery.pending = null;
+  countQuery.getEngagementCounts.mockClear();
+  countQuery.batchFetchFromServerAPI.mockReset();
+  countQuery.batchFetchFromServerAPI.mockResolvedValue(new Map());
   clearAllEngagementCaches();
   writes.length = 0;
   vi.spyOn(console, 'debug').mockImplementation(() => {});
@@ -588,5 +598,178 @@ describe('overlapping subscriptions and lifecycle', () => {
     vi.advanceTimersByTime(10_000);
     expect(getEngagementStats().storeCount).toBe(0);
     expect(writes).toHaveLength(0);
+  });
+});
+
+describe('Phase 1 correctness & resource hygiene', () => {
+  it('only pre-connects relays whose NDKRelayStatus is below CONNECTED (5)', async () => {
+    mockRelayStatus = 5; // NDKRelayStatus.CONNECTED
+    await fetchEngagement(ndk, 'connected-note', USER);
+    expect(mockRelayConnect).not.toHaveBeenCalled();
+
+    mockRelayStatus = 1; // NDKRelayStatus.DISCONNECTED
+    await fetchEngagement(ndk, 'disconnected-note', USER);
+    expect(mockRelayConnect).toHaveBeenCalled();
+  });
+
+  it('reusing an active persistent subscription skips redundant getEngagementCounts calls', async () => {
+    const id = 'reuse-sub-note';
+    await fetchEngagement(ndk, id, USER);
+    expect(countQuery.getEngagementCounts).toHaveBeenCalledTimes(1);
+
+    // Advance past 30s freshness window (but still < 60s subIsYoung window)
+    vi.advanceTimersByTime(35_000);
+    await fetchEngagement(ndk, id, USER);
+    expect(countQuery.getEngagementCounts).toHaveBeenCalledTimes(1);
+    expect(subs).toHaveLength(1);
+  });
+
+  it('batchFetchEngagement preserves server API counts as a floor and stops timed-out subscriptions', async () => {
+    const id = 'batch-floor-note';
+    const obs = observe(id);
+    countQuery.batchFetchFromServerAPI.mockResolvedValueOnce(
+      new Map([[id, { reactions: 12, comments: 4, reposts: 3, zaps: 2 }]])
+    );
+
+    await batchFetchEngagement(ndk, [id], USER);
+    const sub = subs[0];
+    // Relay only delivers 1 reaction before timing out (no EOSE)
+    emitAll(sub, [reaction(id, 'p1')]);
+    vi.advanceTimersByTime(10_000);
+
+    expect(sub.stop).toHaveBeenCalledTimes(1);
+    expect(obs.data.loading).toBe(false);
+    expect(obs.data.reactions.count).toBe(12);
+    expect(obs.data.comments.count).toBe(4);
+    expect(obs.data.reposts.count).toBe(3);
+    expect(obs.data.zaps.count).toBe(2);
+    obs.unsub();
+  });
+
+  it('caps engagement_* localStorage entries at 200 by pruning oldest timestamps', async () => {
+    // Seed 205 existing engagement_* cache entries with ascending timestamps
+    const baseTs = Date.now() - 100_000;
+    for (let i = 0; i < 205; i++) {
+      localStorage.setItem(
+        `engagement_seed-${i}`,
+        JSON.stringify({
+          reactions: { count: 1, groups: [] },
+          comments: 0,
+          reposts: 0,
+          zaps: { amount: 0, count: 0 },
+          timestamp: baseTs + i
+        })
+      );
+    }
+
+    // Trigger 25 cache writes via optimisticZapUpdate so periodic prune fires
+    for (let i = 0; i < 25; i++) {
+      vi.advanceTimersByTime(10);
+      optimisticZapUpdate(`fresh-${i}`, 1000, USER);
+    }
+
+    const remainingKeys = Object.keys(localStorage).filter((k) => k.startsWith('engagement_'));
+    expect(remainingKeys.length).toBeLessThanOrEqual(200);
+    // Oldest seeded keys should be evicted, newest fresh keys kept
+    expect(localStorage.getItem('engagement_seed-0')).toBeNull();
+    expect(localStorage.getItem('engagement_fresh-24')).not.toBeNull();
+  });
+});
+
+describe('people the reader muted', () => {
+  afterEach(() => mutedAuthors.set(new Set()));
+
+  const load = async (id: string, events: object[]) => {
+    await fetchEngagement(ndk, id, USER);
+    emitAll(subs[subs.length - 1], events);
+    subs[subs.length - 1].emit('eose');
+  };
+
+  it('do not count as reactions or reposts; their zaps do', async () => {
+    mutedAuthors.set(new Set(['troll']));
+    const id = 'muted-before';
+    const obs = observe(id);
+    await load(id, [
+      reaction(id, 'troll', '💩'),
+      reaction(id, 'friend', '🔥'),
+      repost(id, 'troll'),
+      repost(id, 'friend'),
+      zap(id, 'troll', 21)
+    ]);
+    expect(obs.data.reactions).toMatchObject({ count: 1, groups: [{ emoji: '🔥', count: 1 }] });
+    expect(obs.data.reposts.count).toBe(1);
+    expect(obs.data.zaps).toMatchObject({ count: 1, totalAmount: 21000 });
+    expect(persisted(id)?.reactions.groups.map((g) => g.emoji)).toEqual(['🔥']);
+    obs.unsub();
+  });
+
+  it('leave a note already on screen, and come back when unmuted', async () => {
+    const id = 'muted-later';
+    const obs = observe(id);
+    await load(id, [
+      reaction(id, 'troll', '🔥'),
+      reaction(id, 'troll', '💩'),
+      reaction(id, 'friend', '🔥'),
+      repost(id, 'troll')
+    ]);
+    expect(obs.data.reactions.count).toBe(3);
+
+    mutedAuthors.set(new Set(['troll']));
+    expect(obs.data.reactions).toMatchObject({ count: 1, groups: [{ emoji: '🔥', count: 1 }] });
+    expect(obs.data.reposts.count).toBe(0);
+    expect(persisted(id)?.reactions.count).toBe(1);
+    mutedAuthors.set(new Set(['troll', 'someone else']));
+    expect(obs.data.reactions.count).toBe(1);
+
+    mutedAuthors.set(new Set());
+    expect(obs.data.reactions.count).toBe(3);
+    expect(obs.data.reactions.groups.map((g) => [g.emoji, g.count])).toEqual([
+      ['🔥', 2],
+      ['💩', 1]
+    ]);
+    expect(obs.data.reposts.count).toBe(1);
+    obs.unsub();
+  });
+
+  it('are taken off once after a refresh counts the note again', async () => {
+    const id = 'muted-refresh';
+    const obs = observe(id);
+    const events = [reaction(id, 'troll'), reaction(id, 'friend')];
+    await load(id, events);
+    vi.advanceTimersByTime(61_000);
+    await refreshEngagement(ndk, id, USER);
+    emitAll(subs[subs.length - 1], events);
+    subs[subs.length - 1].emit('eose');
+    const before = obs.data.reactions.count;
+    mutedAuthors.set(new Set(['troll']));
+    expect(obs.data.reactions.count).toBe(before - 1);
+    obs.unsub();
+  });
+
+  it('are left out of totals that come without names', async () => {
+    mutedAuthors.set(new Set(['troll']));
+    const id = 'muted-floor';
+    const obs = observe(id);
+    countQuery.batchFetchFromServerAPI.mockResolvedValueOnce(
+      new Map([[id, { reactions: 2, comments: 0, reposts: 1, zaps: 0 }]])
+    );
+    await batchFetchEngagement(ndk, [id], USER);
+    emitAll(subs[subs.length - 1], [
+      reaction(id, 'troll'),
+      reaction(id, 'friend'),
+      repost(id, 'troll')
+    ]);
+    subs[subs.length - 1].emit('eose');
+    expect(obs.data.reactions.count).toBe(1);
+    expect(obs.data.reposts.count).toBe(0);
+
+    const one = 'muted-count';
+    const single = observe(one);
+    await load(one, [reaction(one, 'troll')]);
+    countQuery.pending!.resolve({ reactions: 1, comments: 0, reposts: 0, zaps: 0 });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(single.data.reactions.count).toBe(0);
+    obs.unsub();
+    single.unsub();
   });
 });

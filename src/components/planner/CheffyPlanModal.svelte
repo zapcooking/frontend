@@ -18,7 +18,6 @@
   import { DAY_KEYS, SLOT_KEYS, type MealPlanDayKey, type MealSlotKey } from '$lib/mealplan/schema';
   import {
     PREFERENCE_STYLES,
-    filterRecipeCandidates,
     occupiedSlotSet,
     parseExcludeIngredientsInput,
     resolveTargetSlots,
@@ -34,7 +33,6 @@
   import {
     PLANNING_MODES,
     familiarCoordinatesFromSources,
-    hasEnabledPlanningMode,
     loadPlanningModes,
     savePlanningModes,
     summarizePlanningModeFeedback,
@@ -55,9 +53,25 @@
     toWireCandidate,
     type DiscoveredRecipe
   } from '$lib/services/recipeDiscoveryService';
-  import { matchRecipeToPantry, weakPantryPlanNote } from '$lib/pantry/matching';
-  import { pantryStore, pantryItems, pantryInitialized } from '$lib/stores/pantryStore';
+  import { weakPantryPlanNote } from '$lib/pantry/matching';
+  import { assemblePlanRequest } from '$lib/mealplan/planRequest';
+  import {
+    pantryStore,
+    pantryItems,
+    pantryInitialized,
+    pantryLoadFailed
+  } from '$lib/stores/pantryStore';
   import { THINKING_LINES, pickLine } from '$lib/cheffy';
+  import { activeKitchenProfile } from '$lib/stores/kitchenProfile';
+  import { formatDietaryGoal } from '$lib/kitchenProfile/profile';
+  import {
+    maxMinutesForSelection,
+    plannerDefaultsFromProfile,
+    plannerFieldsFromProfile,
+    plannerProfileSummary,
+    type MaxMinutesSource,
+    type PlannerProfileDefaults
+  } from '$lib/kitchenProfile/planner';
   import Modal from '../Modal.svelte';
   import Button from '../Button.svelte';
   import CheffyAvatar from '../CheffyAvatar.svelte';
@@ -101,8 +115,11 @@
   let mealSlots: MealSlotKey[] = ['dinner'];
   let days: MealPlanDayKey[] = [...DAY_KEYS];
   let styles: PreferenceStyleId[] = [];
-  let maxMinutes = '';
-  let servings = '';
+  // Number inputs: Svelte's bind:value hands back a number (or null) once edited.
+  let maxMinutes: string | number | null = '';
+  // 'profile' until the cook edits Max time for this plan (typing or clearing).
+  let maxMinutesSource: MaxMinutesSource = 'profile';
+  let servings: string | number | null = '';
   let excludeText = '';
   let notes = '';
   let source: RecipeSource = 'all';
@@ -114,11 +131,18 @@
   let coverageNote: string | null = null;
   let pantryNote: string | null = null;
   let modeFeedback: PlanModeFeedback | null = null;
+  // "Planned for 4 · Weeknight dinners under 30 min." when saved
+  // preferences shaped this plan (taken when the plan is made).
+  let profileSummary: string | null = null;
   let discovered: DiscoveredRecipe[] = [];
   let swappingKey: string | null = null;
   let applying = false;
   let regenerating = false;
   let membershipMap: Record<string, MembershipStatus> = {};
+  // Cooking preferences beta: what the profile prefilled at open. Empty
+  // (all '' / false) when the flag is off or no preference is saved, so the
+  // form starts exactly as before.
+  let profileDefaults: PlannerProfileDefaults = plannerDefaultsFromProfile(null);
 
   const unsubMembership = membershipStatusMap.subscribe((v) => {
     membershipMap = v;
@@ -142,7 +166,6 @@
     strategy,
     occupiedSlots
   }).length;
-  $: prioritizePantry = planningPreferences.usePantry;
 
   let wasOpen = false;
   $: {
@@ -156,13 +179,49 @@
     wasOpen = open;
   }
 
+  // Declared after the open/reset block on purpose: resetForm() assigns
+  // through a function call, which Svelte doesn't use for ordering, so a
+  // statement above this point would keep the pre-reset value until the
+  // next change (the pantry chip could show on while the request is off).
+  $: prioritizePantry = planningPreferences.usePantry;
+  // The saved weeknight dinner limit fills Max time only while every
+  // selected slot is a Monday–Friday dinner, and follows slot changes until
+  // the cook edits the field. A cook-entered or cleared value is kept.
+  $: if (maxMinutesSource === 'profile') {
+    maxMinutes = maxMinutesForSelection(
+      profileDefaults,
+      { days, mealSlots },
+      { value: '', source: 'profile' }
+    );
+  }
+  $: profileHints = plannerFieldsFromProfile(profileDefaults, {
+    servings,
+    maxMinutes,
+    maxMinutesSource,
+    manualUsePantry: planningPreferences.usePantry
+  });
+
+  // One handler sets the owner and the value together. With bind:value plus a
+  // separate on:input, Svelte flushed the profile sync between the two and
+  // the cook's first keystroke was overwritten by the prefill.
+  function onMaxMinutesInput(e: Event) {
+    const raw = (e.currentTarget as HTMLInputElement).value;
+    maxMinutesSource = 'cook';
+    maxMinutes = raw === '' ? null : Number(raw);
+  }
+
   function resetForm() {
     step = 'form';
     mealSlots = ['dinner'];
     days = [...DAY_KEYS];
     styles = [];
+    // Saved cooking preferences prefill; anything the cook sets below wins
+    // for this plan and is never written back to the profile.
+    profileDefaults = plannerDefaultsFromProfile(get(activeKitchenProfile));
+    // Filled (or left empty) by the reactive statement below from the selection.
+    maxMinutesSource = 'profile';
     maxMinutes = '';
-    servings = '';
+    servings = profileDefaults.servings;
     excludeText = '';
     notes = '';
     source = 'all';
@@ -175,6 +234,7 @@
     coverageNote = null;
     pantryNote = null;
     modeFeedback = null;
+    profileSummary = null;
     preview = [];
     discovered = [];
     swappingKey = null;
@@ -215,6 +275,13 @@
     savePlanningModes(planningPreferences);
   }
 
+  function numberField(v: string | number | null): number | undefined {
+    const text = v == null ? '' : String(v).trim();
+    if (!text) return undefined;
+    const n = Number(text);
+    return Number.isFinite(n) && n > 0 ? n : undefined;
+  }
+
   function collectFamiliarCoordinates(): string[] {
     const saved: string[] = [];
     for (const list of get(cookbookLists)) {
@@ -235,22 +302,12 @@
     return familiarCoordinatesFromSources({ savedAs: saved, plannedAs: planned });
   }
 
+  /** Wire candidates before pantry matching (assemblePlanRequest owns that). */
   function wireCandidates() {
     const attachNourish = planningPreferences.healthy || planningPreferences.highProtein;
     return discovered.map((recipe) => {
-      let wire = toWireCandidate(recipe);
-      if (prioritizePantry && $pantryItems.length > 0) {
-        const match = matchRecipeToPantry(wire.ingredients, $pantryItems);
-        wire.pantry = {
-          matchedCount: match.matchedCount,
-          totalCount: match.totalIngredients,
-          matchRatio: match.matchRatio,
-          matchedIngredients: match.matchedIngredients,
-          missingIngredients: match.missingIngredients
-        };
-      }
-      if (attachNourish) wire = attachCachedNourish(wire);
-      return wire;
+      const wire = toWireCandidate(recipe);
+      return attachNourish ? attachCachedNourish(wire) : wire;
     });
   }
 
@@ -258,54 +315,62 @@
     overrides: Partial<MealPlanGenerationRequest> = {}
   ): MealPlanGenerationRequest | null {
     if (!$ndk || !$userPublickey) return null;
-    const max = maxMinutes.trim() ? Number(maxMinutes) : undefined;
-    const serv = servings.trim() ? Number(servings) : undefined;
+    const max = numberField(maxMinutes);
+    const serv = numberField(servings);
     const familiarCoordinates = planningPreferences.adventurous
       ? collectFamiliarCoordinates()
       : [];
-    const filtered = filterRecipeCandidates(wireCandidates(), {
-      maxMinutes: max && Number.isFinite(max) && max > 0 ? max : undefined,
-      excludeIngredients: parseExcludeIngredientsInput(excludeText),
-      styles,
-      mealSlots,
-      prioritizePantry,
-      planningPreferences,
-      familiarCoordinates: familiarCoordinates.length ? familiarCoordinates : undefined,
-      excludeCoordinates: overrides.excludeCoordinates
-    });
-    if (filtered.length === 0) return null;
-    return {
-      weekId,
-      days,
-      mealSlots,
-      preferences: {
-        styles,
-        maxMinutes: max && Number.isFinite(max) && max > 0 ? max : undefined,
-        servings: serv && Number.isFinite(serv) && serv > 0 ? serv : undefined,
-        excludeIngredients: parseExcludeIngredientsInput(excludeText),
-        notes: notes.trim() || undefined
+    // Pantry rules (manual Use My Pantry sends names; the saved preference
+    // only ranks on this device) live in assemblePlanRequest, unit-tested.
+    const request = assemblePlanRequest({
+      base: {
+        weekId,
+        days,
+        mealSlots,
+        preferences: {
+          styles,
+          maxMinutes: max && Number.isFinite(max) && max > 0 ? max : undefined,
+          servings: serv && Number.isFinite(serv) && serv > 0 ? serv : undefined,
+          excludeIngredients: parseExcludeIngredientsInput(excludeText),
+          notes: notes.trim() || undefined
+        },
+        strategy,
+        familiarCoordinates: familiarCoordinates.length ? familiarCoordinates : undefined,
+        occupiedSlots
       },
-      strategy,
-      planningPreferences: hasEnabledPlanningMode(planningPreferences)
-        ? planningPreferences
-        : undefined,
-      prioritizePantry: prioritizePantry || undefined,
-      pantryIngredients: prioritizePantry
-        ? $pantryItems.map((item) => item.name).slice(0, 80)
-        : undefined,
-      familiarCoordinates: familiarCoordinates.length ? familiarCoordinates : undefined,
-      candidates: filtered,
-      occupiedSlots,
-      ...overrides
-    };
+      candidates: wireCandidates(),
+      planningPreferences,
+      filter: {
+        maxMinutes: max && Number.isFinite(max) && max > 0 ? max : undefined,
+        excludeIngredients: parseExcludeIngredientsInput(excludeText),
+        styles,
+        mealSlots,
+        familiarCoordinates: familiarCoordinates.length ? familiarCoordinates : undefined,
+        excludeCoordinates: overrides.excludeCoordinates
+      },
+      savedPantryFirst: profileDefaults.pantryFirst,
+      pantryItems: $pantryItems
+    });
+    if (!request) return null;
+    return { ...request, ...overrides };
   }
 
   async function generate(opts: { swap?: GeneratedMeal; regenerate?: boolean } = {}) {
     if (readOnly) return;
     error = null;
+    // Saved "pantry first" ranks on this device, so it needs the pantry
+    // loaded; an empty pantry just means no pantry ranking (never an error).
+    if (profileDefaults.pantryFirst && !prioritizePantry && !$pantryInitialized) {
+      await pantryStore.load();
+    }
     if (prioritizePantry) {
       if (!$pantryInitialized) {
         await pantryStore.load();
+      }
+      if (!$pantryInitialized && $pantryLoadFailed) {
+        error = "Your pantry couldn't be loaded. Check your connection and try again.";
+        if (!opts.swap && !opts.regenerate) step = 'form';
+        return;
       }
       if ($pantryItems.length === 0) {
         error =
@@ -381,6 +446,7 @@
           requested: requestedSlots
         });
         pantryNote = prioritizePantry ? weakPantryPlanNote(preview.map((m) => m.pantry)) : null;
+        profileSummary = plannerProfileSummary(profileHints, { servings, maxMinutes });
         modeFeedback = summarizePlanningModeFeedback({
           preferences: planningPreferences,
           meals: preview,
@@ -518,6 +584,12 @@
     {#if pantryNote}
       <p class="text-sm text-caption">{pantryNote}</p>
     {/if}
+    {#if profileSummary && !modeFeedback}
+      <p class="text-sm text-caption" data-testid="planner-profile-summary">
+        {profileSummary}
+        <a href="/my-kitchen/preferences" class="underline" on:click={close}>Edit preferences</a>
+      </p>
+    {/if}
     {#if modeFeedback}
       <div class="flex flex-col gap-0.5">
         <p class="text-sm font-medium" style="color: var(--color-text-primary);">
@@ -525,6 +597,12 @@
         </p>
         {#if modeFeedback.summary}
           <p class="text-sm text-caption">{modeFeedback.summary}</p>
+        {/if}
+        {#if profileSummary}
+          <p class="text-sm text-caption" data-testid="planner-profile-summary">
+            {profileSummary}
+            <a href="/my-kitchen/preferences" class="underline" on:click={close}>Edit preferences</a>
+          </p>
         {/if}
       </div>
     {/if}
@@ -553,7 +631,7 @@
     <form class="flex flex-col gap-5" on:submit|preventDefault={handleGenerate}>
       {#if error}
         <p class="text-sm text-[var(--color-danger)]">{error}</p>
-        {#if prioritizePantry && $pantryItems.length === 0}
+        {#if prioritizePantry && $pantryInitialized && $pantryItems.length === 0}
           <a
             href="/my-kitchen/pantry"
             class="text-sm font-medium text-primary hover:underline"
@@ -562,6 +640,42 @@
             Add ingredients to your pantry
           </a>
         {/if}
+      {/if}
+
+      {#if profileHints.length > 0}
+        <div class="text-xs text-caption flex flex-col gap-1" data-testid="planner-profile-note">
+          {#if profileHints.length > 0}
+            <p>
+              From your cooking preferences:
+              {profileHints
+                .map((h) =>
+                  h === 'servings'
+                    ? `serves ${servings}`
+                    : h === 'maxMinutes'
+                      ? `up to ${maxMinutes} minutes (your weeknight dinner limit; this plan is weeknight dinners only)`
+                      : h === 'maxMinutesNotApplied'
+                        ? `your ${profileDefaults.maxMinutes}-minute weeknight dinner limit isn’t applied, because this plan includes weekend days or other meals (Max time is unset)`
+                        : 'recipes that use your pantry are ranked first on this device (your pantry list isn’t sent)'
+                )
+                .join(' · ')}. Change any of them for just this plan.
+              <a href="/my-kitchen/preferences" class="underline" on:click={close}>Edit preferences</a>
+            </p>
+          {/if}
+        </div>
+      {/if}
+
+      {#if $activeKitchenProfile.dietaryGoal && !styles.includes('keto')}
+        <!-- Cooking preferences beta: a saved dietary goal is never sent on
+             its own. The cook adds it to this plan with a tap, which turns
+             on the existing Keto chip (the carb limit itself isn't sent). -->
+        <div class="text-xs text-caption flex flex-wrap items-center gap-x-2" data-testid="planner-goal-ask">
+          <span>
+            Share your saved dietary goal ({formatDietaryGoal($activeKitchenProfile.dietaryGoal)}) for this plan?
+          </span>
+          <button type="button" class="underline font-medium" on:click={() => toggleStyle('keto')}>
+            Add it to this plan
+          </button>
+        </div>
       {/if}
 
       <fieldset class="flex flex-col gap-2">
@@ -586,6 +700,13 @@
             </button>
           {/each}
         </div>
+        {#if planningPreferences.usePantry}
+          <!-- True with or without the cooking-preferences beta: this chip is
+               the only planner path that sends pantry contents. -->
+          <p class="text-xs text-caption" data-testid="planner-pantry-disclosure">
+            Shares pantry ingredient names for this plan.
+          </p>
+        {/if}
       </fieldset>
 
       <fieldset class="flex flex-col gap-2">
@@ -666,8 +787,9 @@
             type="number"
             min="5"
             max="480"
-            step="5"
-            bind:value={maxMinutes}
+            step="1"
+            value={maxMinutes ?? ''}
+            on:input={onMaxMinutesInput}
             placeholder="Minutes (optional)"
             class="input w-full"
           />
@@ -685,17 +807,24 @@
         </label>
       </div>
 
-      <label class="flex flex-col gap-1 text-sm">
-        <span class="font-medium" style="color: var(--color-text-primary);"
-          >Ingredients to avoid</span
-        >
-        <input
-          type="text"
-          bind:value={excludeText}
-          placeholder="e.g. shellfish, peanuts"
-          class="input w-full"
-        />
-      </label>
+      <div class="flex flex-col gap-1 text-sm">
+        <label class="flex flex-col gap-1">
+          <span class="font-medium" style="color: var(--color-text-primary);"
+            >Ingredients to avoid</span
+          >
+          <input
+            type="text"
+            bind:value={excludeText}
+            placeholder="e.g. mushrooms, olives"
+            aria-describedby="cheffy-plan-allergy-warning"
+            class="input w-full"
+          />
+        </label>
+        <!-- The filter only matches the words typed, so this must stay visible. -->
+        <p id="cheffy-plan-allergy-warning" class="text-caption">
+          Cheffy can miss things. If you have an allergy, check every recipe yourself.
+        </p>
+      </div>
 
       <label class="flex flex-col gap-1 text-sm">
         <span class="font-medium" style="color: var(--color-text-primary);">Anything else?</span>

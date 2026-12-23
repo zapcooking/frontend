@@ -6,17 +6,18 @@
  * ordering run for real.
  */
 import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { CHEFFY_TRY_AGAIN_LINE } from '$lib/cheffy';
 import { POST } from './+server';
 
 const mocks = vi.hoisted(() => ({
   verifyNip98: vi.fn(),
   hasActiveMembership: vi.fn(),
-  checkPerIpRateLimit: vi.fn()
+  countRequest: vi.fn()
 }));
 
 vi.mock('$lib/nip98.server', () => ({ verifyNip98: mocks.verifyNip98 }));
 vi.mock('$lib/membershipApi.server', () => ({ hasActiveMembership: mocks.hasActiveMembership }));
-vi.mock('$lib/ipRateLimit.server', () => ({ checkPerIpRateLimit: mocks.checkPerIpRateLimit }));
+vi.mock('$lib/rateCounter.server', () => ({ countRequest: mocks.countRequest }));
 
 const PUBKEY = 'a'.repeat(64);
 const CLIENT_IP = '203.0.113.7';
@@ -32,9 +33,13 @@ function openaiPlan(meals: unknown[]) {
   };
 }
 
-function makeEvent(body: unknown, opts: { env?: Record<string, unknown> | null } = {}) {
+function makeEvent(
+  body: unknown,
+  opts: { env?: Record<string, unknown> | null; signal?: AbortSignal } = {}
+) {
   const request = new Request(new URL(ENDPOINT), {
     method: 'POST',
+    signal: opts.signal,
     headers: { Authorization: 'Nostr fake' },
     body: JSON.stringify(body)
   });
@@ -45,7 +50,7 @@ function makeEvent(body: unknown, opts: { env?: Record<string, unknown> | null }
           OPENAI_API_KEY: 'test-key',
           MEMBERSHIP_ENABLED: 'true',
           RELAY_API_SECRET: 'secret',
-          NOURISH_FLAGS: { kv: true }
+          SCHEDULER_DB: { db: true }
         });
   return {
     request,
@@ -101,7 +106,7 @@ beforeEach(() => {
   );
   mocks.verifyNip98.mockReset().mockResolvedValue({ ok: true, pubkey: PUBKEY });
   mocks.hasActiveMembership.mockReset().mockResolvedValue(true);
-  mocks.checkPerIpRateLimit.mockReset().mockResolvedValue({ limited: false, ipHash: 'x' });
+  mocks.countRequest.mockReset().mockResolvedValue(null);
 });
 
 describe('auth and membership', () => {
@@ -127,14 +132,19 @@ describe('auth and membership', () => {
   });
 
   it('rate-limits below the membership gate and above OpenAI', async () => {
-    mocks.checkPerIpRateLimit.mockResolvedValue({
-      limited: true,
-      ipHash: 'x',
-      body: { error: 'rate_limited', retryAfter: 60, scope: 'per-hour' }
-    });
+    mocks.countRequest.mockResolvedValue({ error: 'rate_limited', retryAfter: 60, scope: 'per-hour' });
     const { res, data } = await call(validBody());
     expect(res.status).toBe(429);
     expect(data.code).toBe('RATE_LIMITED');
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('503s without calling OpenAI when the request cannot be counted', async () => {
+    mocks.countRequest.mockResolvedValue('unavailable');
+    const { res, data } = await call(validBody());
+    expect(res.status).toBe(503);
+    expect(data).toEqual({ ok: false, code: 'TRY_AGAIN', error: CHEFFY_TRY_AGAIN_LINE });
+    expect(mocks.countRequest.mock.calls[0][0]).toEqual({ db: true });
     expect(fetchMock).not.toHaveBeenCalled();
   });
 });
@@ -342,5 +352,26 @@ describe('structured plan validation', () => {
     const enumAs =
       body.response_format?.json_schema?.schema?.properties?.meals?.items?.properties?.a?.enum;
     expect(enumAs).toEqual(['30023:pk:oats']);
+  });
+});
+
+describe('leaving before the plan is ready', () => {
+  it('stops the AI call', async () => {
+    const person = new AbortController();
+    let stopped = false;
+    fetchMock.mockImplementationOnce(
+      (_url: string, init: RequestInit) =>
+        new Promise((resolve, reject) => {
+          init.signal!.addEventListener('abort', () => {
+            stopped = true;
+            reject(new DOMException('', 'AbortError'));
+          });
+          person.abort();
+          setTimeout(() => resolve(openaiPlan([])), 50);
+        })
+    );
+    await POST(makeEvent(validBody(), { signal: person.signal }));
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(stopped).toBe(true);
   });
 });

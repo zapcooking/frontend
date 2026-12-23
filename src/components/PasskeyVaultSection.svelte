@@ -24,7 +24,10 @@
   import {
     PASSKEY_SYNC_ENABLED,
     isSyncEnabled,
-    syncableKeyEntry
+    isUploadPending,
+    SYNC_PENDING_KEY,
+    syncableKeyEntry,
+    uploadPending
   } from '$lib/passkeySync';
   import ShieldCheckIcon from 'phosphor-svelte/lib/ShieldCheck';
   import { nip19 } from 'nostr-tools';
@@ -67,6 +70,7 @@
     recordUnconfirmed = isVaultUnconfirmed(record);
     sessionKeyHex = am?.getSessionPrivateKeyHex() ?? null;
     syncOn = isSyncEnabled();
+    uploadPending.set(isUploadPending());
     recordSyncable = !!syncableKeyEntry(record);
     // A passkey enrolled or removed here changes which nudge applies.
     refreshNudge();
@@ -96,7 +100,7 @@
   // Cross-tab: the vault record lives in localStorage, so a removal or
   // enrollment in another tab must refresh this card (foreign / stale copy).
   function onStorage(e: StorageEvent) {
-    if (e.key === null || e.key === VAULT_STORAGE_KEY) refresh();
+    if (e.key === null || e.key === VAULT_STORAGE_KEY || e.key === SYNC_PENDING_KEY) refresh();
   }
 
   onMount(async () => {
@@ -360,7 +364,9 @@
               </p>
               <p class="text-xs text-caption mt-0.5">
                 {#if recordSyncable}
-                  {syncOn
+                  {syncOn && $uploadPending
+                    ? "The encrypted copy isn't saved on Zap Cooking servers yet, so signing in on other devices may not work. It'll try again the next time you unlock with your passkey."
+                    : syncOn
                     ? 'On — an encrypted copy of your key is stored on Zap Cooking servers. Only your passkey can unlock it. Turning this off requires a quick passkey confirmation.'
                     : 'Off — your key exists only on this device. Turning this on stores an encrypted copy on Zap Cooking servers and requires a quick passkey confirmation.'}
                 {:else}

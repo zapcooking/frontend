@@ -9,6 +9,9 @@ import { derived, writable } from 'svelte/store';
  * each other's claim. The root layout only reads the derived boolean and
  * hides the floating create button and scroll-to-top button while any
  * owner holds a claim. Owners must release on destroy.
+ *
+ * The Taste Test's Cook+ offer isn't a bar, but claims it too while it's on
+ * screen, so nothing floats over its buttons.
  */
 const owners = writable<ReadonlySet<string>>(new Set());
 
@@ -27,8 +30,16 @@ export function setBottomDockClaim(owner: string, occupied: boolean): void {
 
 /**
  * True while any bar other than `owner` holds a claim. For a bar that
- * gives way to the others instead of stacking with them.
+ * gives way to the others instead of stacking with them. `ignore` names
+ * bars that give way to this one instead.
  */
-export function bottomDockOccupiedByOther(owner: string) {
-  return derived(owners, (set) => [...set].some((name) => name !== owner));
+export function bottomDockOccupiedByOther(owner: string, ignore: readonly string[] = []) {
+  return derived(owners, (set) =>
+    [...set].some((name) => name !== owner && !ignore.includes(name))
+  );
+}
+
+/** True while `owner` holds a claim. */
+export function bottomDockHeldBy(owner: string) {
+  return derived(owners, (set) => set.has(owner));
 }

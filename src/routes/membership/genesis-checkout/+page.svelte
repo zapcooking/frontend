@@ -4,18 +4,29 @@
   import { goto } from '$app/navigation';
   import { userPublickey } from '$lib/nostr';
   import { page } from '$app/stores';
-  import { lightningService } from '$lib/lightningService';
+  import { activeWallet } from '$lib/wallet/walletStore';
+  import { appLightningCheckout, isInAppWallet } from '$lib/membership/appLightningCheckout';
+  import CheckoutNotice from '../../../components/membership/CheckoutNotice.svelte';
+  import LightningPaymentStatus from '../../../components/membership/LightningPaymentStatus.svelte';
 
   type PaymentMethod = 'stripe' | 'lightning';
 
   let paymentMethod: PaymentMethod = 'stripe';
-  let loading = false;
+  let cardLoading = false;
   let error: string | null = null;
-  let lightningInvoice: string | null = null;
-  let paymentHash: string | null = null;
-  let receiveRequestId: string | null = null;
-  let pollInterval: ReturnType<typeof setInterval> | null = null;
-  let paymentConfirmed = false;
+
+  // Lightning: pays from the member's own wallet when it can, and never makes
+  // a second invoice while the first might still be paid.
+  const lightning = appLightningCheckout('genesis', (invoice) => {
+    // The server decides the amount charged: show it in place of the estimate.
+    if (invoice.discountedUsdAmount !== null) discountedUsdAmount = invoice.discountedUsdAmount;
+    if (invoice.amountSats !== null) amountSats = invoice.amountSats;
+  });
+  $: loading = cardLoading || $lightning.busy;
+  // Paid, but with no seat yet: shown instead of the checkout.
+  $: stopped = $lightning.stopped?.pubkey === $userPublickey ? $lightning.stopped : null;
+  $: paysFromWallet = isInAppWallet($activeWallet);
+  $: lightning.optionsChanged(undefined, appliedPromo?.code);
 
   // Founders Club pricing
   const FOUNDERS_CLUB_PRICE_USD = 210;
@@ -108,6 +119,9 @@
     
     // Fetch Bitcoin price quote
     fetchBitcoinPriceQuote();
+
+    // A Lightning payment from before a reload may still be going through.
+    void lightning.resume();
   });
   
   async function fetchBitcoinPriceQuote() {
@@ -153,8 +167,10 @@
   }
 
   async function proceedWithStripe() {
-    loading = true;
     error = null;
+    // A Lightning payment that may still go through would be paid for twice.
+    if (!(await lightning.clearToPayAnotherWay())) return;
+    cardLoading = true;
 
     try {
       const baseUrl = window.location.origin;
@@ -189,220 +205,20 @@
     } catch (err) {
       console.error('Checkout error:', err);
       error = err instanceof Error ? err.message : 'Failed to start checkout';
-      loading = false;
+      cardLoading = false;
     }
   }
 
   async function proceedWithLightning() {
-    if (!$userPublickey) {
-      error = 'Please log in to continue';
-      return;
-    }
-
-    loading = true;
     error = null;
-    lightningInvoice = null;
-    paymentHash = null;
-    receiveRequestId = null;
-
-    try {
-      console.log('[Founders Club Checkout] Creating Lightning invoice...');
-      const response = await fetch('/api/genesis/create-lightning-invoice', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({
-          pubkey: $userPublickey,
-          promoCode: appliedPromo?.code,
-        }),
-      });
-
-      if (!response.ok) {
-        let errorMessage = 'Failed to create Lightning invoice';
-        try {
-          const data = await response.json();
-          errorMessage = data.error || errorMessage;
-        } catch (parseError) {
-          errorMessage = `Server error: ${response.status} ${response.statusText}`;
-        }
-        throw new Error(errorMessage);
-      }
-
-      const data = await response.json();
-      console.log('[Founders Club Checkout] Lightning invoice created');
-
-      lightningInvoice = data.invoice;
-      paymentHash = data.paymentHash;
-      receiveRequestId = data.receiveRequestId;
-      // The displayed price must equal what we're actually charging. Warn if the
-      // invoice's sats differ from what the card previewed before reconciling.
-      if (typeof data.amountSats === 'number' && amountSats !== null && data.amountSats !== amountSats) {
-        console.warn('[Founders Club Checkout] Displayed sats != invoice sats', {
-          displayed: amountSats,
-          invoice: data.amountSats,
-          promo: appliedPromo?.code ?? null
-        });
-      }
-      // Server is the source of truth for the charged amount — reflect any
-      // promo-adjusted figures it returned.
-      if (typeof data.discountedUsdAmount === 'number') discountedUsdAmount = data.discountedUsdAmount;
-      if (typeof data.amountSats === 'number') amountSats = data.amountSats;
-
-      const { setPaid } = await lightningService.launchPayment({
-        invoice: data.invoice,
-        verify: undefined,
-        onPaid: async (response) => {
-          stopPaymentPolling();
-          if (!paymentConfirmed) {
-            console.log('[Founders Club Checkout] Lightning payment completed, verifying...');
-            await verifyLightningPayment(response.preimage || '');
-          }
-        },
-        onCancelled: () => {
-          stopPaymentPolling();
-          console.log('[Founders Club Checkout] Lightning payment cancelled');
-          loading = false;
-          error = 'Payment cancelled';
-        }
-      });
-
-      // Start polling our verify endpoint to detect external wallet payments
-      startPaymentPolling(setPaid);
-
-    } catch (err) {
-      console.error('[Founders Club Checkout] Error:', err);
-      error = err instanceof Error ? err.message : 'Failed to create Lightning invoice. Please try again.';
-      loading = false;
-    }
+    await lightning.pay({
+      promoCode: appliedPromo?.code,
+      shownSats: amountSats,
+      description: 'Founders Club membership'
+    });
   }
 
-  async function verifyLightningPayment(_preimage: string) {
-    if (!receiveRequestId || !$userPublickey) {
-      error = 'Missing payment information';
-      loading = false;
-      return;
-    }
-
-    try {
-      console.log('[Founders Club Checkout] Verifying Lightning payment...');
-      const response = await fetch('/api/genesis/verify-lightning-payment', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({
-          receiveRequestId,
-          paymentHash,
-          pubkey: $userPublickey,
-        }),
-      });
-
-      if (!response.ok) {
-        let errorMessage = 'Failed to verify payment';
-        try {
-          const data = await response.json();
-          errorMessage = data.error || errorMessage;
-        } catch (parseError) {
-          errorMessage = `Server error: ${response.status} ${response.statusText}`;
-        }
-        throw new Error(errorMessage);
-      }
-
-      const data = await response.json();
-      
-      if (data.verified) {
-        // Build success URL with NIP-05 info if available
-        const params = new URLSearchParams({
-          tier: 'genesis',
-          payment_method: 'lightning',
-          founder_number: data.founderNumber?.toString() || ''
-        });
-        if (data.nip05) {
-          params.set('nip05', data.nip05);
-        }
-        if (data.nip05Username) {
-          params.set('nip05_username', data.nip05Username);
-        }
-        goto(`/membership/confirmation?${params.toString()}`);
-      } else {
-        throw new Error('Payment verification failed');
-      }
-
-    } catch (err) {
-      console.error('[Founders Club Checkout] Verification error:', err);
-      error = err instanceof Error ? err.message : 'Failed to verify payment. Please contact support.';
-      loading = false;
-    }
-  }
-
-  function startPaymentPolling(setPaid: (response: { preimage: string }) => void) {
-    pollInterval = setInterval(async () => {
-      if (paymentConfirmed || !receiveRequestId || !$userPublickey) return;
-
-      try {
-        const response = await fetch('/api/genesis/verify-lightning-payment', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            receiveRequestId,
-            paymentHash,
-            pubkey: $userPublickey,
-          }),
-        });
-
-        // 402 means payment required / not yet settled: keep polling
-        if (response.status === 402) {
-          return;
-        }
-
-        // Any other non-OK status is treated as terminal: stop polling
-        if (!response.ok) {
-          let errorBody: unknown = null;
-          try {
-            errorBody = await response.text();
-          } catch {
-            // ignore parse errors
-          }
-          console.error('Failed to verify lightning payment', {
-            status: response.status,
-            statusText: response.statusText,
-            body: errorBody,
-          });
-          stopPaymentPolling();
-          return;
-        }
-
-        const data = await response.json();
-        if (data.verified) {
-          paymentConfirmed = true;
-          stopPaymentPolling();
-          setPaid({ preimage: 'strike-confirmed' });
-          const params = new URLSearchParams({
-            tier: 'genesis',
-            payment_method: 'lightning',
-            founder_number: data.founderNumber?.toString() || ''
-          });
-          if (data.nip05) params.set('nip05', data.nip05);
-          if (data.nip05Username) params.set('nip05_username', data.nip05Username);
-          goto(`/membership/confirmation?${params.toString()}`);
-        }
-      } catch {
-        // Network error, keep polling
-      }
-    }, 3000);
-  }
-
-  function stopPaymentPolling() {
-    if (pollInterval) {
-      clearInterval(pollInterval);
-      pollInterval = null;
-    }
-  }
-
-  onDestroy(() => {
-    stopPaymentPolling();
-  });
+  onDestroy(() => lightning.destroy());
 </script>
 
 <svelte:head>
@@ -411,6 +227,13 @@
 
 <div class="checkout-page">
   <div class="checkout-container">
+    {#if stopped}
+      <CheckoutNotice
+        notice={stopped.notice}
+        onRetry={() => lightning.recheck()}
+        retrying={$lightning.busy}
+      />
+    {:else}
     <h1>Join Founders Club</h1>
     
     {#if error}
@@ -585,7 +408,7 @@
         disabled={loading || !isLoggedIn}
       >
         {#if loading}
-          {#if paymentMethod === 'lightning' && lightningInvoice}
+          {#if $lightning.waiting}
             Waiting for payment...
           {:else}
             Processing...
@@ -599,14 +422,19 @@
         {/if}
       </button>
 
+      <LightningPaymentStatus checkout={lightning} />
+
       <p class="checkout-note">
         {#if paymentMethod === 'stripe'}
           🔒 Secure payment via Stripe
+        {:else if paysFromWallet}
+          ⚡ Pays from your Zap Cooking wallet
         {:else}
           ⚡ Instant payment via Bitcoin Lightning Network
         {/if}
       </p>
     </div>
+    {/if}
   </div>
 </div>
 

@@ -12,6 +12,9 @@
  *   tier: 'cook' | 'pro',
  *   period: 'annual' | 'monthly',
  * }
+ *
+ * A NIP-98 `Authorization` header signed by `pubkey` is optional. Only with one
+ * does the answer say that the member's card already renews.
  * 
  * Returns:
  * {
@@ -29,8 +32,12 @@ import { json, type RequestHandler } from '@sveltejs/kit';
 import { env } from '$env/dynamic/private';
 import { getBitcoinPrice } from '$lib/bitcoinPrice.server';
 import { createInvoice as createStrikeInvoice } from '$lib/strikeService.server';
-import { storeInvoiceMetadata } from '$lib/invoiceMetadataStore.server';
+import { LIGHTNING_INVOICE_EXPIRY_SECONDS, storeInvoiceMetadata } from '$lib/invoiceMetadataStore.server';
 import { applyPromo } from '$lib/promoEngine.server';
+import { membershipCheckoutNotice } from '$lib/checkoutGuard.server';
+import { TRY_AGAIN } from '$lib/membership/checkoutNotice';
+import { normalizeMemberPubkey } from '$lib/membershipApi.server';
+import { verifyNip98 } from '$lib/nip98.server';
 
 // Pricing in USD
 const PRICING_USD = {
@@ -55,10 +62,12 @@ export const POST: RequestHandler = async ({ request, platform }) => {
   }
 
   try {
-    const body = await request.json();
-    const { pubkey, tier, period, promoCode } = body;
+    // Read once: the signature covers these exact bytes.
+    const bodyBytes = new Uint8Array(await request.arrayBuffer());
+    const body = JSON.parse(new TextDecoder().decode(bodyBytes));
+    const { tier, period, promoCode } = body;
 
-    if (!pubkey) {
+    if (!body.pubkey) {
       return json(
         { error: 'pubkey is required' },
         { status: 400 }
@@ -80,11 +89,21 @@ export const POST: RequestHandler = async ({ request, platform }) => {
     }
     
     // Validate pubkey format
-    if (!/^[0-9a-fA-F]{64}$/.test(pubkey)) {
+    const pubkey = normalizeMemberPubkey(body.pubkey);
+    if (!pubkey) {
       return json(
         { error: 'Invalid pubkey format' },
         { status: 400 }
       );
+    }
+
+    const isOwner =
+      !!request.headers.get('Authorization') &&
+      (await verifyNip98(request, { expectedPubkey: pubkey, bodyBytes })).ok;
+    const check = await membershipCheckoutNotice(pubkey, platform, { cards: isOwner });
+    if (check.state === 'unknown') return json({ error: TRY_AGAIN }, { status: 503 });
+    if (check.state === 'stop') {
+      return json({ error: 'No payment needed', notice: check.notice }, { status: 409 });
     }
     
     // Get USD price for the tier/period
@@ -105,7 +124,7 @@ export const POST: RequestHandler = async ({ request, platform }) => {
 
     // KV binding — promo validation and invoice metadata both need it.
     const kv = platform?.env?.GATED_CONTENT ?? null;
-    if (!kv && env.NODE_ENV === 'production') {
+    if (!kv && !import.meta.env.DEV) {
       console.error('[Membership Lightning] GATED_CONTENT KV binding is missing in production');
       return json({ error: 'Service temporarily unavailable' }, { status: 503 });
     }
@@ -159,7 +178,8 @@ export const POST: RequestHandler = async ({ request, platform }) => {
       btcAmount,
       'BTC',
       description,
-      platform
+      platform,
+      LIGHTNING_INVOICE_EXPIRY_SECONDS
     );
     
     // Strike returns invoice nested under bolt11 object
@@ -175,13 +195,13 @@ export const POST: RequestHandler = async ({ request, platform }) => {
     const paymentHash = bolt11Data?.paymentHash || strikeResponse.paymentHash || '';
     const receiveRequestId = strikeResponse.receiveRequestId;
     
-    // Parse expiration from Strike response (if available) or default to 1 hour
+    // Parse expiration from Strike response (if available) or default to what we asked for
     let expiresAt: number;
     const expiresString = bolt11Data?.expires || strikeResponse.expires;
     if (expiresString) {
       expiresAt = Math.floor(new Date(expiresString).getTime() / 1000);
     } else {
-      expiresAt = Math.floor(Date.now() / 1000) + 3600; // 1 hour default
+      expiresAt = Math.floor(Date.now() / 1000) + LIGHTNING_INVOICE_EXPIRY_SECONDS;
     }
     
     console.log('[Membership Lightning] Invoice created:', {
@@ -238,7 +258,7 @@ export const POST: RequestHandler = async ({ request, platform }) => {
     }
     
     // In development, include full error details for debugging
-    const isDev = env.NODE_ENV !== 'production';
+    const isDev = import.meta.env.DEV;
     
     return json(
       { 

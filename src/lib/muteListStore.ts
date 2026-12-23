@@ -1,6 +1,7 @@
 import { writable, derived, get } from 'svelte/store';
-import { browser } from '$app/environment';
 import { userPublickey } from '$lib/nostr';
+import { readDeviceMutes } from '$lib/deviceMutes';
+import { mutedAuthors } from '$lib/mutedAuthors';
 import {
   fetchMuteListWithStatus,
   parseMuteListEvent,
@@ -16,22 +17,9 @@ interface MuteListState {
 
 const CACHE_DURATION = 5 * 60 * 1000; // 5 minutes
 
-/**
- * Get muted users from localStorage (legacy system)
- */
-function getLocalStorageMutes(): string[] {
-  if (!browser) return [];
-  try {
-    const stored = localStorage.getItem('mutedUsers');
-    return stored ? JSON.parse(stored) : [];
-  } catch {
-    return [];
-  }
-}
-
 // Mutes applied on this device that a load's relay copy may not show yet:
 // the optimistic hide from a post's menu (pubkeys are also mirrored in the
-// legacy localStorage list, which can fail on its own), kept until the
+// device's list, which can fail on its own), kept until the
 // relay copy confirms them — or the member unmutes here. Without this, the
 // store's reload after publishing could briefly drop a just-made mute (or
 // one whose encrypted content can't be decrypted on this device) and flash
@@ -73,6 +61,17 @@ function createMuteListStore() {
   // fetch serves them all.
   let inflight: Promise<void> | null = null;
 
+  // Another account: its own mutes, not the last one's until the cache runs out.
+  let account = get(userPublickey) || '';
+  userPublickey.subscribe((pubkey) => {
+    if ((pubkey || '') === account) return;
+    account = pubkey || '';
+    inflight = null;
+    pendingPubkeys.clear();
+    pendingThreads.clear();
+    set({ muteList: null, loading: false, error: null, lastFetched: null });
+  });
+
   async function loadOnce(force: boolean): Promise<void> {
     const currentState = get({ subscribe });
     const pubkey = get(userPublickey);
@@ -95,8 +94,8 @@ function createMuteListStore() {
     update((state) => ({ ...state, loading: true, error: null }));
 
     try {
-      // Start with localStorage mutes (legacy system)
-      const localMutes = getLocalStorageMutes();
+      // Start with this account's mutes on this device
+      const localMutes = readDeviceMutes(pubkey);
       console.log('[MuteListStore] localStorage mutes:', localMutes);
       const baseMuteList: MuteList = {
         pubkeys: localMutes.map((pk) => ({
@@ -111,6 +110,7 @@ function createMuteListStore() {
 
       // Try to fetch NIP-51 mute list and merge
       const fetched = await fetchMuteListWithStatus(pubkey);
+      if (account !== pubkey) return;
       if (fetched.status === 'unavailable') {
         // The relays could not be asked (cold pool, timeout). Caching this
         // localStorage-only view would hide the member's mutes for the
@@ -129,6 +129,7 @@ function createMuteListStore() {
       }
       if (fetched.status === 'found') {
         const nip51MuteList = await parseMuteListEvent(fetched.event);
+        if (account !== pubkey) return;
         // Merge NIP-51 mutes with localStorage mutes (dedupe by pubkey)
         const existingPubkeys = new Set(baseMuteList.pubkeys.map((p) => p.value));
         for (const pk of nip51MuteList.pubkeys) {
@@ -154,8 +155,9 @@ function createMuteListStore() {
       });
     } catch (error) {
       console.error('Failed to load mute list:', error);
+      if (account !== pubkey) return;
       // Even on error, load localStorage mutes
-      const localMutes = getLocalStorageMutes();
+      const localMutes = readDeviceMutes(pubkey);
       set({
         muteList: withPendingOverlay({
           pubkeys: localMutes.map((pk) => ({
@@ -181,10 +183,11 @@ function createMuteListStore() {
 
     load(force: boolean = false): Promise<void> {
       if (inflight) return inflight;
-      inflight = loadOnce(force).finally(() => {
-        inflight = null;
+      const run = loadOnce(force).finally(() => {
+        if (inflight === run) inflight = null;
       });
-      return inflight;
+      inflight = run;
+      return run;
     },
 
     invalidate() {
@@ -232,3 +235,5 @@ export const mutedPubkeys = derived(muteListStore, ($store) => {
   if (!$store.muteList) return new Set<string>();
   return new Set($store.muteList.pubkeys.map((p) => p.value));
 });
+
+mutedPubkeys.subscribe((pubkeys) => mutedAuthors.set(pubkeys));

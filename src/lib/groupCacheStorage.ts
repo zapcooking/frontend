@@ -33,6 +33,7 @@ export interface CachedMetadata {
 	isPrivate: boolean;
 	isClosed: boolean;
 	isRestricted: boolean;
+	recordedAt?: number;
 	updatedAt: number;
 }
 

@@ -22,6 +22,8 @@
   import { stripTrackingParams } from '$lib/utils/stripTrackingParams';
   import { fetchAuthorContent } from '$lib/authorContent';
   import { fetchEventWithRelayHints } from '$lib/eventFetch';
+  import { openRecipe } from '$lib/openRecipe';
+  import { ownRelayAddressOf } from '$lib/ownRelayRecipe';
 
   let event: NDKEvent | null = null;
   let naddr: string = '';
@@ -107,7 +109,7 @@
         // Explicit relay set (pool + naddr hints) — plain fetchEvent on a
         // cold pool can compute an empty relay set for unknown authors
         // and never send the REQ (see eventFetch.ts).
-        const e = await fetchEventWithRelayHints(
+        const publicCopy = fetchEventWithRelayHints(
           $ndk,
           {
             '#d': [b.identifier],
@@ -116,8 +118,8 @@
           },
           { hintRelayUrls: b.relays, timeoutMs: 10_000 }
         );
-        if ($page.params.slug !== slug) return;
-        if (e) {
+        const show = (e: NDKEvent) => {
+          if ($page.params.slug !== slug) return;
           // Kind 30023 is a recipe or an article. An article opened here (a
           // pasted link, a search hit) moves to the reader page.
           const moved = routeForLoadedAddress(e);
@@ -127,6 +129,16 @@
           }
           event = e;
           loading = false;
+        };
+        const e = await openRecipe(
+          $ndk,
+          { kind: recipeKind, pubkey: b.pubkey, identifier: b.identifier },
+          publicCopy,
+          show
+        );
+        if ($page.params.slug !== slug) return;
+        if (e) {
+          show(e);
         } else {
           loading = false;
           error = 'Recipe not found';
@@ -163,6 +175,15 @@
           });
           loading = false;
           goto(`/recipe/${c}`);
+        } else {
+          const address = await ownRelayAddressOf(slug, [30023, GATED_RECIPE_KIND]);
+          if ($page.params.slug !== slug) return;
+          if (address) {
+            goto(`/recipe/${nip19.naddrEncode(address)}`, { replaceState: true });
+            return;
+          }
+          loading = false;
+          error = 'Recipe not found';
         }
       }
     } catch (err) {

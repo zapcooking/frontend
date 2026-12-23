@@ -83,6 +83,13 @@ export interface AiRequest {
   signal?: AbortSignal;
 }
 
+/**
+ * Why the provider stopped before the reply was finished:
+ *   - `length`: it reached `maxOutputTokens`.
+ *   - `filter`: the provider's content filter dropped part of it.
+ */
+export type AiCutOff = 'length' | 'filter';
+
 /** Aggregate token counts, when the provider reports them. */
 export interface AiUsage {
   inputTokens?: number;
@@ -106,7 +113,15 @@ export interface AiCallMeta {
   ttfbMs?: number;
   /** Size of the serialized provider request body, in characters. */
   requestChars?: number;
+  /** The `maxOutputTokens` the route asked for: a fixed number per kind of reply. */
+  maxOutputTokens?: number;
   httpStatus?: number;
+  /**
+   * Set only when the provider said it stopped early. The call can still
+   * be `ok: true`: `text` is then the part that arrived, so a caller that
+   * needs a whole reply must check this before showing or charging for it.
+   */
+  cutOff?: AiCutOff;
 }
 
 export type AiResult =
@@ -133,6 +148,8 @@ export type ProviderOutcome =
       ok: true;
       text: string;
       usage?: AiUsage;
+      /** Set when the provider stopped before the reply was finished. */
+      cutOff?: AiCutOff;
       httpStatus?: number;
       ttfbMs?: number;
       requestChars: number;
@@ -141,6 +158,8 @@ export type ProviderOutcome =
       ok: false;
       /** Normalized category; never a raw provider message. */
       category: AiErrorCategory;
+      /** Stopped early with nothing to show for it (`empty_response`). */
+      cutOff?: AiCutOff;
       httpStatus?: number;
       ttfbMs?: number;
       requestChars: number;

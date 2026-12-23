@@ -1,5 +1,11 @@
 import type { HandleClientError } from '@sveltejs/kit';
 
+// The files that start the app have loaded. From here the load recovery in
+// app.html listens only for Vite's own event.
+if (typeof window !== 'undefined') {
+  (window as Window & { __zcAppLoaded?: boolean }).__zcAppLoaded = true;
+}
+
 
 // Service Worker registration and dev cleanup.
 //

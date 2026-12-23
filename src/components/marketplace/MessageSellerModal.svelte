@@ -4,7 +4,8 @@
 	 *
 	 * Opened when the buyer clicks the 💬 icon on a product card, OR when
 	 * ProductViewModal dispatches `message` after a successful purchase. The
-	 * primary UI is a DM composer (NIP-04 by default, NIP-17 when supported);
+	 * primary UI is a DM composer (NIP-17 when the seller has an inbox for it and
+	 * the buyer's login supports it, otherwise NIP-04);
 	 * an instant-buy action is available as a secondary affordance and, when
 	 * used, pre-fills a post-purchase DM with shipping ask/thanks.
 	 */
@@ -29,6 +30,7 @@
 	import { formatPrice, formatSats } from '$lib/currencyConversion';
 	import { userPublickey } from '$lib/nostr';
 	import { sendDirectMessage, sendNip04DirectMessage, isNip17Supported } from '$lib/nip17';
+	import { createDmProtocol } from '$lib/dmProtocol';
 	import { createProductPaymentController } from '$lib/marketplace/productPayment';
 
 	// Dynamic imports for browser-only modules
@@ -83,16 +85,20 @@
 	let sendingDm = false;
 	let dmSent = false;
 	let dmError = '';
-	let sendProtocol: 'nip04' | 'nip17' = 'nip04';
+	const sendProtocol = createDmProtocol();
+	// Every product card mounts this modal, so only look the seller up once it opens.
+	$: if (open && product?.pubkey) sendProtocol.start(product.pubkey, $userPublickey);
 	let messageInput: HTMLTextAreaElement;
 
 	// Full details toggle
 	let showFullDetails = false;
 
-	$: nip17Available = isNip17Supported().supported;
+	// Checked again on open and on a format change: the login may not have been
+	// ready when the card mounted.
+	$: nip17Available = checkNip17Available(open, $sendProtocol);
 
-	function toggleProtocol() {
-		sendProtocol = sendProtocol === 'nip04' ? 'nip17' : 'nip04';
+	function checkNip17Available(..._recheckOn: unknown[]): boolean {
+		return isNip17Supported().supported;
 	}
 
 	$: npub = product?.pubkey ? nip19.npubEncode(product.pubkey) : '';
@@ -151,7 +157,7 @@
 
 		try {
 			const fullMessage = dmMessage.trim() + '\n\nDiscovered on zap.cooking \uD83C\uDF73\u26A1\uFE0F';
-			if (sendProtocol === 'nip17') {
+			if ($sendProtocol === 'nip17') {
 				await sendDirectMessage(product.pubkey, fullMessage);
 			} else {
 				await sendNip04DirectMessage(product.pubkey, fullMessage);
@@ -264,7 +270,7 @@
 				<!-- Protocol toggle (tucked away) -->
 				<div class="flex items-center justify-between px-1">
 					<div class="flex items-center gap-1.5">
-						{#if sendProtocol === 'nip17'}
+						{#if $sendProtocol === 'nip17'}
 							<LockSimpleIcon class="w-3 h-3" weight="bold" style="color: rgba(167, 139, 250, 0.8);" />
 							<span class="text-[10px]" style="color: rgba(167, 139, 250, 0.8);">Private</span>
 						{:else}
@@ -274,24 +280,24 @@
 					</div>
 					<button
 						type="button"
-						on:click|stopPropagation={toggleProtocol}
+						on:click|stopPropagation={sendProtocol.toggle}
 						class="relative flex items-center w-[60px] h-6 rounded-full cursor-pointer transition-colors duration-200"
-						style={sendProtocol === 'nip17'
+						style={$sendProtocol === 'nip17'
 							? 'background-color: rgba(124, 58, 237, 0.25);'
 							: 'background-color: rgba(249, 115, 22, 0.15);'}
-						disabled={!nip17Available && sendProtocol === 'nip04'}
+						disabled={!nip17Available && $sendProtocol === 'nip04'}
 					>
 						<span
 							class="absolute top-0.5 h-5 w-[28px] rounded-full transition-all duration-200 shadow-sm"
-							style="left: {sendProtocol === 'nip17' ? '30px' : '2px'};
-								background-color: {sendProtocol === 'nip17'
+							style="left: {$sendProtocol === 'nip17' ? '30px' : '2px'};
+								background-color: {$sendProtocol === 'nip17'
 								? 'rgba(124, 58, 237, 0.9)'
 								: 'rgba(249, 115, 22, 0.8)'};"
 						></span>
 						<span class="relative z-10 w-1/2 text-center text-[8px] font-semibold"
-							style="color: {sendProtocol === 'nip04' ? '#fff' : 'rgba(249, 115, 22, 0.5)'};">04</span>
+							style="color: {$sendProtocol === 'nip04' ? '#fff' : 'rgba(249, 115, 22, 0.5)'};">04</span>
 						<span class="relative z-10 w-1/2 text-center text-[8px] font-semibold"
-							style="color: {sendProtocol === 'nip17' ? '#fff' : 'rgba(167, 139, 250, 0.5)'};">17</span>
+							style="color: {$sendProtocol === 'nip17' ? '#fff' : 'rgba(167, 139, 250, 0.5)'};">17</span>
 					</button>
 				</div>
 			</div>

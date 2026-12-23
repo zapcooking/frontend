@@ -26,9 +26,19 @@
   import { showToast } from '$lib/toast';
   import { rebroadcastEvent } from '$lib/rebroadcast';
   import { eventRef } from '$lib/utils/eventUrl';
+  import { isPostToDelete } from '$lib/eventDeletion';
+  import type { RelayEvent } from '$lib/freshFeed/relay';
   import BroadcastIcon from 'phosphor-svelte/lib/Broadcast';
+  import FlagIcon from 'phosphor-svelte/lib/Flag';
+  import TrashIcon from 'phosphor-svelte/lib/Trash';
+  import DeletePostModal from './DeletePostModal.svelte';
+  import FreshReportModal from './FreshReportModal.svelte';
 
   export let event: NDKEvent;
+  /** Open above the button, for one near the bottom of the screen. */
+  export let up = false;
+  /** Off where the `extra` slot has its own Report (Fresh, Bites). */
+  export let canReport = true;
 
   // Engagement snapshot for the share-image flow, read from the engagement
   // store when the menu opens. Reading it at render time from the feed's
@@ -91,6 +101,15 @@
 
   function closeMenu() {
     menuOpen = false;
+  }
+
+  let trigger: HTMLElement;
+  function clickedOutside({ detail: click }: CustomEvent<MouseEvent>) {
+    // The button closes the menu itself; closing it here first would reopen it.
+    if (trigger.contains(click.target as Node)) return;
+    closeMenu();
+    // Over a video, a tap that puts the menu away doesn't pause it too.
+    if (up) click.preventDefault();
   }
 
   async function handleCopy() {
@@ -261,6 +280,20 @@
   // Labels flip Mute/Unmute from the store state.
 
   let muting = false;
+  let reporting: RelayEvent | null = null;
+  let reportOpen = false;
+  let deleteOpen = false;
+
+  function handleReport() {
+    closeMenu();
+    reporting = event.rawEvent() as RelayEvent;
+    reportOpen = true;
+  }
+
+  function handleDelete() {
+    closeMenu();
+    deleteOpen = true;
+  }
 
   $: authorPubkey = event?.author?.hexpubkey || event?.pubkey || '';
   $: isOwnNote = Boolean($userPublickey) && authorPubkey === $userPublickey;
@@ -340,6 +373,7 @@
 
 <div class="relative">
   <button
+    bind:this={trigger}
     on:click={toggleMenu}
     class="flex items-center justify-center w-8 h-8 rounded-full hover:bg-accent-gray transition-colors"
     title="More options"
@@ -350,10 +384,12 @@
 
   {#if menuOpen}
     <div
-      class="absolute top-full right-0 mt-2 bg-input rounded-lg shadow-lg py-1 z-50 min-w-[160px]"
+      class="absolute {up
+        ? 'bottom-full mb-2 max-h-[60dvh] overflow-y-auto overscroll-contain'
+        : 'top-full mt-2'} right-0 bg-input rounded-lg shadow-lg py-1 z-50 min-w-[160px]"
       style="border: 1px solid var(--color-input-border);"
       use:clickOutside
-      on:click_outside={() => closeMenu()}
+      on:click_outside={clickedOutside}
     >
       <button
         on:click={handleCopy}
@@ -500,10 +536,36 @@
       <!-- Extra items a feed adds for its own posts (Fresh: bookmark, follow,
            mute, report). Empty by default, so other feeds' menus are unchanged. -->
       <slot name="extra" close={closeMenu} />
+      {#if canReport && $userPublickey && !isOwnNote}
+        <button
+          on:click={handleReport}
+          class="w-full px-4 py-2 text-left text-sm hover:bg-accent-gray flex items-center gap-2"
+          style="color: var(--color-text-primary);"
+        >
+          <FlagIcon size={16} class="text-caption" />
+          <span>Report</span>
+        </button>
+      {/if}
+      {#if isOwnNote && isPostToDelete(event.kind)}
+        <button
+          on:click={handleDelete}
+          class="w-full px-4 py-2 text-left text-sm hover:bg-accent-gray flex items-center gap-2 text-red-500"
+        >
+          <TrashIcon size={16} />
+          <span>Delete</span>
+        </button>
+      {/if}
     </div>
   {/if}
 </div>
 
 {#if cheffyOpen}
   <CheffyNoteReview bind:open={cheffyOpen} {event} imageUrls={cheffyImageUrls} />
+{/if}
+
+{#if reporting}
+  <FreshReportModal bind:open={reportOpen} post={reporting} />
+{/if}
+{#if deleteOpen}
+  <DeletePostModal bind:open={deleteOpen} {event} />
 {/if}

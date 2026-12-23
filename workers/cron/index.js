@@ -3,9 +3,12 @@
  *
  *   "0 9 * * *"  daily membership-expiry check (pre-existing behavior)
  *                plus the account-deletion digest to the admin account
+ *                and the admins' message about reports still open
  *   "* * * * *"  scheduled-posts sweep/broadcast (spec §6)
  *                plus the Go live sweep (ends abandoned and over-long
  *                live sessions; see src/lib/live/sweep.server.ts)
+ *                and, on the hour, deleting old request counts, so
+ *                yesterday's are gone soon after midnight UTC
  *
  * Anything that isn't the minutely cron falls through to the daily
  * jobs, preserving the original worker's behavior for the daily
@@ -16,6 +19,7 @@ import { sweepDueEvents, SWEEP_PUBLISH_OPTIONS } from './sweep';
 import { publishEventRaw } from './publisher';
 import { runDeletionDigest } from './deletionDigest';
 import { ADMIN_PUBKEY } from '../../src/lib/adminAuth';
+import { deleteOldCounts } from '../../src/lib/rateCounter.server';
 
 export const MINUTELY_CRON = '* * * * *';
 export const DAILY_CRON = '0 9 * * *';
@@ -54,6 +58,21 @@ async function deletionDigest(env) {
   } catch (error) {
     console.error('[Deletion Digest] failed:', error?.message ?? error);
   }
+}
+
+/**
+ * Tells the admins how many reports are still open. The reports are in the Pages
+ * project's KV, so it does the work, as with the live sweep below.
+ */
+async function reportDigest(env) {
+  if (!env.CRON_SECRET) throw new Error('CRON_SECRET not configured');
+  const response = await fetch('https://zap.cooking/api/cron/report-digest', {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${env.CRON_SECRET.trim()}` },
+    signal: AbortSignal.timeout(60_000)
+  });
+  if (!response.ok) throw new Error(`endpoint answered ${response.status}`);
+  console.log('[ReportDigest]', JSON.stringify(await response.json()));
 }
 
 /**
@@ -120,6 +139,16 @@ async function runLiveSweepTick(env) {
 }
 
 /**
+ * Old request counts and their salt (src/lib/rateCounter.server.ts). New requests
+ * delete them too, but this doesn't wait for one.
+ */
+export async function cleanRateCounts(event, env) {
+  if (new Date(event.scheduledTime).getUTCMinutes() !== 0) return;
+  if (!env.SCHEDULER_DB) throw new Error('SCHEDULER_DB not configured');
+  await deleteOldCounts(env.SCHEDULER_DB, Date.now());
+}
+
+/**
  * Trigger router, exported for tests: the minutely cron must never
  * hit the membership endpoint or send the digest, and the daily cron
  * must never run either sweep. `impl` is injectable so tests can assert
@@ -130,18 +159,29 @@ export async function dispatchScheduled(event, env, impl) {
   if (event.cron === MINUTELY_CRON) {
     // Independent jobs: a failure or a slow run in one must not stop the
     // other. Failures are logged here because allSettled swallows them.
-    const results = await Promise.allSettled([impl.sweep(env), impl.liveSweep(env)]);
+    const results = await Promise.allSettled([
+      impl.sweep(env),
+      impl.liveSweep(env),
+      impl.rateCounts(event, env)
+    ]);
     for (const [i, result] of results.entries()) {
       if (result.status === 'rejected') {
         console.error(
-          `[${i === 0 ? 'Sweep' : 'LiveSweep'}] tick failed:`,
+          `[${['Sweep', 'LiveSweep', 'RateCounts'][i]}] tick failed:`,
           result.reason?.message ?? result.reason
         );
       }
     }
     return;
   }
-  await Promise.allSettled([impl.membership(env), impl.deletionDigest(env)]);
+  const [, , reports] = await Promise.allSettled([
+    impl.membership(env),
+    impl.deletionDigest(env),
+    impl.reportDigest(env)
+  ]);
+  if (reports.status === 'rejected') {
+    console.error('[ReportDigest] failed:', reports.reason?.message ?? reports.reason);
+  }
 }
 
 export default {
@@ -149,8 +189,10 @@ export default {
     await dispatchScheduled(event, env, {
       sweep: runSweepTick,
       liveSweep: runLiveSweepTick,
+      rateCounts: cleanRateCounts,
       membership: checkExpiringMemberships,
-      deletionDigest
+      deletionDigest,
+      reportDigest
     });
   }
 };

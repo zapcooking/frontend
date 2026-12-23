@@ -16,6 +16,8 @@
 
 import { json, type RequestHandler } from '@sveltejs/kit';
 import { env } from '$env/dynamic/private';
+import { registerFounder, type FounderRegistration } from '$lib/founderRegistration.server';
+import { endedAnswer, heldAnswer, registrationFailedAnswer } from '$lib/paymentAnswers.server';
 import { getReceiveRequestReceives } from '$lib/strikeService.server';
 // autoClaimNip05 not used — NIP-05 claiming is handled by the confirmation page
 import { getInvoiceMetadata, getInvoiceMetadataByPaymentHash } from '$lib/invoiceMetadataStore.server';
@@ -49,7 +51,7 @@ export const POST: RequestHandler = async ({ request, platform }) => {
 
     // Look up stored metadata to verify the request
     const kv = platform?.env?.GATED_CONTENT ?? null;
-    if (!kv && env.NODE_ENV === 'production') {
+    if (!kv && !import.meta.env.DEV) {
       console.error('[Genesis Lightning] GATED_CONTENT KV binding is missing in production environment');
       return json(
         {
@@ -71,7 +73,7 @@ export const POST: RequestHandler = async ({ request, platform }) => {
     }
 
     // Verify pubkey matches the one that created the invoice
-    if (metadata.pubkey !== pubkey) {
+    if (metadata.pubkey.toLowerCase() !== pubkey.toLowerCase()) {
       return json(
         { error: 'Pubkey does not match the invoice creator' },
         { status: 403 }
@@ -114,100 +116,34 @@ export const POST: RequestHandler = async ({ request, platform }) => {
     // Get API secret for members API
     const API_SECRET = platform?.env?.RELAY_API_SECRET || env.RELAY_API_SECRET;
     if (!API_SECRET) {
-      return json({ error: 'RELAY_API_SECRET not configured' }, { status: 500 });
+      return registrationFailedAnswer(new Error('RELAY_API_SECRET not configured'));
     }
 
-    // Get current founders count
-    const membersRes = await fetch('https://pantry.zap.cooking/api/members', {
-      headers: { 'Authorization': `Bearer ${API_SECRET}` }
-    });
-
-    if (!membersRes.ok) {
-      throw new Error(`Failed to fetch members: ${membersRes.status}`);
-    }
-
-    const membersData = await membersRes.json();
-
-    // Check if this pubkey is already an active founder (idempotency)
-    const existingFounder = membersData.members.find((m: any) => {
-      if (m.status === 'cancelled') return false;
-      const pid = m.payment_id?.toLowerCase() || '';
-      return m.pubkey === pubkey && (pid.startsWith('genesis_') || pid.startsWith('founder'));
-    });
-
-    if (existingFounder) {
-      const match = existingFounder.payment_id?.match(/(\d+)$/);
-      const existingNumber = match ? parseInt(match[1], 10) : null;
-      return json({
-        verified: true,
-        founderNumber: existingNumber,
-        message: 'Genesis Founder membership already active',
-        nip05: null,
-        nip05Username: null
-      });
-    }
-
-    // Count active Genesis Founders and assign next number (exclude cancelled)
-    const founders = membersData.members.filter((m: any) => {
-      if (m.status === 'cancelled') return false;
-      const pid = m.payment_id?.toLowerCase() || '';
-      return pid.startsWith('genesis_') || pid.startsWith('founder');
-    });
-
-    let maxFounderNumber = 0;
-    founders.forEach((m: any) => {
-      const pid = m.payment_id?.toLowerCase() || '';
-      const match = pid.match(/(\d+)$/);
-      if (match) {
-        const num = parseInt(match[1], 10);
-        if (num > maxFounderNumber) maxFounderNumber = num;
-      } else if (pid === 'founder') {
-        maxFounderNumber = Math.max(maxFounderNumber, 1);
-      }
-    });
-
-    const founderNumber = maxFounderNumber + 1;
-
-    if (founderNumber > 21) {
-      return json({ error: 'All Genesis Founder spots are taken' }, { status: 400 });
-    }
-
-    // Add member to relay API
-    const addMemberRes = await fetch('https://pantry.zap.cooking/api/members', {
-      method: 'POST',
-      headers: {
-        'Authorization': `Bearer ${API_SECRET}`,
-        'Content-Type': 'application/json'
-      },
-      body: JSON.stringify({
+    let registration: FounderRegistration;
+    try {
+      registration = await registerFounder({
         pubkey,
-        subscription_months: 0,
-        payment_id: `genesis_${founderNumber}`,
-        tier: 'standard',
-        subscription_end: '2099-12-31T23:59:59Z',
-        payment_method: 'lightning_strike'
-      })
-    });
-
-    if (!addMemberRes.ok) {
-      const responseText = await addMemberRes.text().catch(() => '');
-      let errorData: any = {};
-      try { errorData = JSON.parse(responseText); } catch {}
-      if (addMemberRes.status === 409 || errorData.error?.includes('already exists')) {
-        // Member already exists — continue
-      } else {
-        throw new Error(errorData.error || `Failed to add member: ${addMemberRes.status}`);
-      }
+        payment: { id: lookupId, paidAt: new Date(metadata.createdAt), method: 'lightning_strike' },
+        apiSecret: API_SECRET
+      });
+    } catch (error) {
+      return registrationFailedAnswer(error);
     }
+    if (registration.outcome === 'held') return heldAnswer();
+    if (registration.outcome === 'handled') return endedAnswer();
 
     // Don't auto-claim NIP-05 here — let the confirmation page
     // show the username chooser so the user can pick their own name or skip
     return json({
       verified: true,
-      founderNumber,
-      message: 'Genesis Founder membership activated via Lightning',
-      nip05: null,
-      nip05Username: null
+      founderNumber: registration.founderNumber,
+      message:
+        registration.outcome === 'already-founder'
+          ? 'Genesis Founder membership already active'
+          : 'Genesis Founder membership activated via Lightning',
+      nip05: registration.name && `${registration.name}@zap.cooking`,
+      nip05Username: registration.name,
+      canChooseName: registration.canChooseName
     });
 
   } catch (error: any) {

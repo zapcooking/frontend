@@ -1,7 +1,7 @@
 import { ndk, ndkConnected } from './nostr';
 import { get } from 'svelte/store';
 import type { NDKEvent, NDKFilter, NDKUser } from '@nostr-dev-kit/ndk';
-import { validateMarkdownTemplate } from './parser';
+import { validateMarkdownTemplate } from './recipeValidator';
 import { profileCacheManager } from './profileCache';
 import { logger } from './logger';
 import { markOnce } from './perf/explorePerf';

@@ -3,7 +3,7 @@
  * the ingredients and the directions. Shared by the recipe page and the
  * Go live recipe panel, so both read a recipe the same way.
  */
-import { extractAndGroupDirections, type DirectionPhase } from '$lib/parser';
+import { extractAndGroupDirections, partName, type DirectionPhase } from '$lib/recipeValidator';
 
 const INGREDIENTS_SECTION = /## Ingredients\s*\n([\s\S]*?)(?=\n## |$)/i;
 
@@ -16,23 +16,36 @@ export function markdownBeforeDirections(content: string): string {
   return at === -1 ? content : content.slice(0, at);
 }
 
+/** Ingredients the cook put under one name. Those before the first name have none. */
+export interface IngredientPart {
+  name?: string;
+  items: string[];
+}
+
 /**
- * The ingredient lines of a `## Ingredients` section, as the recipe page
- * shows them: list markers removed, blank lines and sub-headings skipped.
- * Empty when there is no such section.
+ * The ingredients of a `## Ingredients` section, as the recipe page shows them: list
+ * markers removed and blank lines skipped. Empty when there is no such section.
  */
-export function extractIngredientItems(markdown: string): string[] {
+export function ingredientParts(markdown: string): IngredientPart[] {
   const match = markdown.match(INGREDIENTS_SECTION);
   if (!match) return [];
-  const items: string[] = [];
+  const parts: IngredientPart[] = [{ items: [] }];
   for (const line of match[1].split('\n')) {
     const trimmed = line.trim();
+    const name = partName(trimmed);
+    const { items } = parts[parts.length - 1];
     if (trimmed.startsWith('- ')) items.push(trimmed.substring(2).trim());
     else if (trimmed.startsWith('* ')) items.push(trimmed.substring(2).trim());
-    else if (trimmed && !trimmed.startsWith('#')) items.push(trimmed);
+    else if (name) parts.push({ name, items: [] });
+    // "#10 can" is an ingredient, not a heading.
+    else if (trimmed && !/^#(?!\d)/.test(trimmed)) items.push(trimmed);
   }
-  return items;
+  return parts.filter((part) => part.name || part.items.length);
 }
+
+/** The ingredients without the names of parts. */
+export const extractIngredientItems = (markdown: string): string[] =>
+  ingredientParts(markdown).flatMap((part) => part.items);
 
 /** Remove the `## Ingredients` section from a chunk of markdown. */
 export function withoutIngredientsSection(markdown: string): string {
@@ -41,13 +54,17 @@ export function withoutIngredientsSection(markdown: string): string {
 
 export interface RecipeSections {
   ingredients: string[];
+  /** The same ones, under the names the cook gave. */
+  ingredientParts: IngredientPart[];
   directions: DirectionPhase[];
 }
 
 /** Ingredients and directions of a recipe's markdown. */
 export function recipeSections(content: string): RecipeSections {
+  const parts = ingredientParts(markdownBeforeDirections(content));
   return {
-    ingredients: extractIngredientItems(markdownBeforeDirections(content)),
+    ingredients: parts.flatMap((part) => part.items),
+    ingredientParts: parts,
     directions: extractAndGroupDirections(content).directions
   };
 }

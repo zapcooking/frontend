@@ -23,7 +23,10 @@
 <style>
   .pending-indicator {
     position: fixed;
-    bottom: calc(var(--bottom-nav-height, 0px) + env(safe-area-inset-bottom, 0px) + 0.75rem);
+    bottom: var(
+      --pill-bottom,
+      calc(var(--bottom-nav-height, 0px) + env(safe-area-inset-bottom, 0px) + 0.75rem)
+    );
     left: 50%;
     transform: translateX(-50%);
     /* Above Modal's z-[10000] backdrop — a pending publish outlives whatever

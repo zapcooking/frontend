@@ -1,11 +1,14 @@
 import { writable, type Writable, get } from 'svelte/store';
 import type { NDKEvent, NDKSubscription } from '@nostr-dev-kit/ndk';
-import NDK, { NDKRelaySet } from '@nostr-dev-kit/ndk';
+import NDK, { NDKRelaySet, NDKRelayStatus } from '@nostr-dev-kit/ndk';
 import { browser } from '$app/environment';
 import { getEngagementCounts, batchFetchFromServerAPI } from './countQuery';
+
+const RELAY_CONNECTED_STATUS = NDKRelayStatus?.CONNECTED ?? 5;
 import { extractZapAmountSats } from './zapAmount';
 import { getEngagementTargetId, engagementTargetsNote } from './engagementTarget';
 import { raiseCount } from './engagementCounts';
+import { mutedAuthors } from './mutedAuthors';
 
 // Aggregator relays that index zap receipts — LNURL providers publish kind:9735
 // to these relays, which may not overlap with the app's default relay set.
@@ -160,9 +163,19 @@ const optimisticReactions = new Map<string, { emoji: string; timestamp: number; 
 // Keyed by `${targetEventId}:${userPubkey}` — NIP-18 is one-per-user-per-target so no emoji
 // distinction is needed.
 const optimisticReposts = new Map<string, { timestamp: number }>();
+// Preserve server batch API counts as a floor until the batch subscription finalizes,
+// so resetting counts before subscription counting doesn't lose server counts on timeout
+// or incomplete relay delivery.
+const serverCountFloors = new Map<
+  string,
+  { reactions: number | null; comments: number | null; reposts: number | null; zaps: number | null }
+>();
 
 const CACHE_KEY_PREFIX = 'engagement_';
 const CACHE_TTL = 24 * 60 * 60 * 1000; // 24 hours - persist across page reloads
+const MAX_CACHED_ENGAGEMENT_ENTRIES = 200;
+const PRUNE_CHECK_INTERVAL_WRITES = 25;
+let cacheWritesSincePrune = 0;
 
 // ═══════════════════════════════════════════════════════════════
 // PERSISTENT SUBSCRIPTION MANAGER
@@ -277,36 +290,152 @@ function loadFromCache(eventId: string): CachedEngagement | null {
   }
 }
 
+function pruneEngagementLocalStorage(maxEntries = MAX_CACHED_ENGAGEMENT_ENTRIES): void {
+  if (!browser) return;
+  try {
+    const now = Date.now();
+    const entries: Array<{ key: string; timestamp: number }> = [];
+    for (const key of Object.keys(localStorage)) {
+      if (!key.startsWith(CACHE_KEY_PREFIX)) continue;
+      const raw = localStorage.getItem(key);
+      if (!raw) continue;
+      try {
+        const parsed = JSON.parse(raw) as { timestamp?: number };
+        const ts = typeof parsed.timestamp === 'number' ? parsed.timestamp : 0;
+        if (now - ts > CACHE_TTL) {
+          localStorage.removeItem(key);
+        } else {
+          entries.push({ key, timestamp: ts });
+        }
+      } catch {
+        localStorage.removeItem(key);
+      }
+    }
+    if (entries.length > maxEntries) {
+      entries.sort((a, b) => a.timestamp - b.timestamp);
+      const excess = entries.length - maxEntries;
+      for (let i = 0; i < excess; i++) {
+        localStorage.removeItem(entries[i].key);
+      }
+    }
+  } catch {
+    // Non-fatal
+  }
+}
+
 // Save to localStorage cache
 function saveToCache(eventId: string, engagement: EngagementData): void {
   if (!browser) return;
   
+  const data: CachedEngagement = {
+    reactions: {
+      count: engagement.reactions.count,
+      groups: engagement.reactions.groups.map(g => ({ 
+        emoji: g.emoji, 
+        count: g.count,
+        userReacted: g.userReacted 
+      })),
+      userReactions: Array.from(engagement.reactions.userReactions) // Store as array for JSON
+    },
+    comments: engagement.comments.count,
+    reposts: engagement.reposts.count,
+    zaps: { 
+      amount: engagement.zaps.totalAmount, 
+      count: engagement.zaps.count,
+      topZappers: engagement.zaps.topZappers // Include top zappers in cache
+    },
+    timestamp: Date.now()
+  };
+
+  const serialized = JSON.stringify(data);
   try {
-    const data: CachedEngagement = {
-      reactions: {
-        count: engagement.reactions.count,
-        groups: engagement.reactions.groups.map(g => ({ 
-          emoji: g.emoji, 
-          count: g.count,
-          userReacted: g.userReacted 
-        })),
-        userReactions: Array.from(engagement.reactions.userReactions) // Store as array for JSON
-      },
-      comments: engagement.comments.count,
-      reposts: engagement.reposts.count,
-      zaps: { 
-        amount: engagement.zaps.totalAmount, 
-        count: engagement.zaps.count,
-        topZappers: engagement.zaps.topZappers // Include top zappers in cache
-      },
-      timestamp: Date.now()
-    };
-    
-    localStorage.setItem(CACHE_KEY_PREFIX + eventId, JSON.stringify(data));
+    localStorage.setItem(CACHE_KEY_PREFIX + eventId, serialized);
+    cacheWritesSincePrune += 1;
+    if (cacheWritesSincePrune >= PRUNE_CHECK_INTERVAL_WRITES) {
+      cacheWritesSincePrune = 0;
+      pruneEngagementLocalStorage();
+    }
   } catch {
-    // Storage quota exceeded or other error - silently fail
+    // Storage quota exceeded: evict older engagement entries and retry once
+    cacheWritesSincePrune = 0;
+    pruneEngagementLocalStorage(Math.floor(MAX_CACHED_ENGAGEMENT_ENTRIES / 2));
+    try {
+      localStorage.setItem(CACHE_KEY_PREFIX + eventId, serialized);
+    } catch {
+      // Still full or unavailable - silently fail
+    }
   }
 }
+
+// ═══════════════════════════════════════════════════════════════
+// MUTED PEOPLE
+// Their reactions and reposts are not counted or shown; their zaps still
+// count. Who did what is kept per note, so that muting or unmuting someone
+// changes the notes on screen, and so that relay totals, which come without
+// names, can leave out the ones we know about.
+// ═══════════════════════════════════════════════════════════════
+
+interface Contribution {
+  emojis: string[];
+  reposts: number;
+}
+const contributions = new Map<string, Map<string, Contribution>>();
+let muted: ReadonlySet<string> = new Set();
+
+function contributionOf(targetEventId: string, pubkey: string): Contribution {
+  let people = contributions.get(targetEventId);
+  if (!people) contributions.set(targetEventId, (people = new Map()));
+  let one = people.get(pubkey);
+  if (!one) people.set(pubkey, (one = { emojis: [], reposts: 0 }));
+  return one;
+}
+
+/** A relay total without the muted people in it that we know of. */
+function withoutMutedPeople(
+  targetEventId: string,
+  kind: 'reactions' | 'reposts',
+  total: number | null
+): number | null {
+  if (total === null) return null;
+  let hidden = 0;
+  for (const [pubkey, one] of contributions.get(targetEventId) ?? []) {
+    if (muted.has(pubkey)) hidden += kind === 'reactions' ? one.emojis.length : one.reposts;
+  }
+  return Math.max(0, total - hidden);
+}
+
+mutedAuthors.subscribe((next) => {
+  const before = muted;
+  muted = next;
+  for (const [eventId, people] of contributions) {
+    const changed = [...people].filter(([pubkey]) => before.has(pubkey) !== next.has(pubkey));
+    const store = engagementStores.get(eventId);
+    if (changed.length === 0 || !store) continue;
+    store.update((s) => {
+      let groups = s.reactions.groups.map((g) => ({ ...g }));
+      let reactions = s.reactions.count;
+      let reposts = s.reposts.count;
+      for (const [pubkey, one] of changed) {
+        const by = next.has(pubkey) ? -1 : 1;
+        for (const emoji of one.emojis) {
+          const group = groups.find((g) => g.emoji === emoji);
+          if (group) group.count += by;
+          else if (by > 0) groups.push({ emoji, count: 1, userReacted: false });
+        }
+        reactions += by * one.emojis.length;
+        reposts += by * one.reposts;
+      }
+      groups = groups.filter((g) => g.count > 0).sort((a, b) => b.count - a.count);
+      const updated = {
+        ...s,
+        reactions: { ...s.reactions, groups, count: Math.max(0, reactions) },
+        reposts: { ...s.reposts, count: Math.max(0, reposts) }
+      };
+      saveToCache(eventId, updated);
+      return updated;
+    });
+  }
+});
 
 // ═══════════════════════════════════════════════════════════════
 // EVENT BATCHING
@@ -425,6 +554,23 @@ function flushEngagementEvents(targetEventId: string, mode: 'periodic' | 'comple
       if (sumOfGroups > 0 && sumOfGroups !== updated.reactions.count) {
         updated.reactions.count = sumOfGroups;
       }
+      // Preserve any server-confirmed count floor from batchFetchEngagement
+      // so incomplete relay delivery or a batch timeout cannot drop counts below
+      // what the server API already confirmed.
+      const floor = serverCountFloors.get(targetEventId);
+      if (floor) {
+        serverCountFloors.delete(targetEventId);
+        updated.reactions.count = raiseCount(
+          updated.reactions.count,
+          withoutMutedPeople(targetEventId, 'reactions', floor.reactions)
+        );
+        updated.comments.count = raiseCount(updated.comments.count, floor.comments);
+        updated.reposts.count = raiseCount(
+          updated.reposts.count,
+          withoutMutedPeople(targetEventId, 'reposts', floor.reposts)
+        );
+        updated.zaps.count = raiseCount(updated.zaps.count, floor.zaps);
+      }
       updated.loading = false;
       updated.lastFetched = Date.now();
     }
@@ -538,6 +684,22 @@ async function runFetchEngagement(
     return;
   }
   
+  // Reuse an active persistent subscription before kicking off any network work
+  // (including /api/counts fast-path requests).
+  const existingPersistent = persistentSubscriptions.get(eventId);
+  const hasAmountData = currentData.zaps.totalAmount > 0 || currentData.zaps.topZappers.length > 0;
+  const subIsYoung =
+    existingPersistent !== undefined && Date.now() - existingPersistent.createdAt < SUBSCRIPTION_REFRESH_INTERVAL;
+
+  if (existingPersistent && (hasAmountData || subIsYoung)) {
+    // Reuse: we already have amount data (a refresh would find nothing
+    // more), or the subscription is young enough that the zap aggregator
+    // relays have had a fair chance already.
+    existingPersistent.lastActivity = Date.now();
+    store.update(s => ({ ...s, loading: false }));
+    return;
+  }
+
   // Set loading state if not already set
   if (!currentData.loading) {
     store.update(s => ({ ...s, loading: true }));
@@ -568,9 +730,15 @@ async function runFetchEngagement(
           return raiseCount(current, counted);
         };
 
-        updated.reactions.count = fold(updated.reactions.count, counts.reactions);
+        updated.reactions.count = fold(
+          updated.reactions.count,
+          withoutMutedPeople(eventId, 'reactions', counts.reactions)
+        );
         updated.comments.count = fold(updated.comments.count, counts.comments);
-        updated.reposts.count = fold(updated.reposts.count, counts.reposts);
+        updated.reposts.count = fold(
+          updated.reposts.count,
+          withoutMutedPeople(eventId, 'reposts', counts.reposts)
+        );
         updated.zaps.count = fold(updated.zaps.count, counts.zaps);
         
         // Mark as loaded if we got counts (even if 0 - that's valid data)
@@ -587,23 +755,6 @@ async function runFetchEngagement(
     // NIP-45 failed - log for debugging but continue with subscription
     console.debug('[Engagement] NIP-45 COUNT failed for', eventId, err);
   });
-
-  // FULL PATH: Start persistent subscription for real-time engagement updates
-  // Check if we already have a persistent subscription
-  const existingPersistent = persistentSubscriptions.get(eventId);
-  const latestData = get(store);
-  const hasAmountData = latestData.zaps.totalAmount > 0 || latestData.zaps.topZappers.length > 0;
-  const subIsYoung =
-    existingPersistent !== undefined && Date.now() - existingPersistent.createdAt < SUBSCRIPTION_REFRESH_INTERVAL;
-
-  if (existingPersistent && (hasAmountData || subIsYoung)) {
-    // Reuse: we already have amount data (a refresh would find nothing
-    // more), or the subscription is young enough that the zap aggregator
-    // relays have had a fair chance already.
-    existingPersistent.lastActivity = Date.now();
-    store.update(s => ({ ...s, loading: false }));
-    return;
-  }
 
   // If we have a stale subscription but still no amount data, close it
   // and create a fresh one.
@@ -735,7 +886,7 @@ async function runFetchEngagement(
     [...ZAP_AGGREGATOR_RELAYS, ...hintRelays].map(async (url) => {
       try {
         const relay = ndk.pool.getRelay(url, true, true);
-        if (relay.connectivity?.status !== 1) {
+        if ((relay.connectivity?.status ?? 0) < RELAY_CONNECTED_STATUS) {
           await relay.connect();
         }
       } catch {
@@ -930,6 +1081,11 @@ function processReaction(data: EngagementData, event: NDKEvent, userPublickey: s
     pairs.add(pairKey);
   }
 
+  if (targetEventId && event.pubkey !== userPublickey) {
+    contributionOf(targetEventId, event.pubkey).emojis.push(emoji);
+    if (muted.has(event.pubkey)) return;
+  }
+
   data.reactions.count++;
   
   // Track user reactions
@@ -971,6 +1127,11 @@ function processRepost(data: EngagementData, event: NDKEvent, userPublickey: str
       optimisticReposts.delete(optimisticKey);
       return;
     }
+  }
+
+  if (targetEventId && event.pubkey !== userPublickey) {
+    contributionOf(targetEventId, event.pubkey).reposts++;
+    if (muted.has(event.pubkey)) return;
   }
 
   data.reposts.count++;
@@ -1170,9 +1331,11 @@ export function cleanupEngagement(eventId: string): void {
   // Clear processed events tracking
   processedEventIds.delete(eventId);
   processedReactionPairs.delete(eventId);
+  contributions.delete(eventId);
   
-  // Clear counting in progress flag
+  // Clear counting in progress flag and any pending server count floor
   subscriptionCountingInProgress.delete(eventId);
+  serverCountFloors.delete(eventId);
   
   // Clean up optimistic zaps for this event
   for (const [key] of optimisticZaps.entries()) {
@@ -1358,6 +1521,7 @@ export async function refreshEngagement(
   // Clear processed events to allow re-processing
   processedEventIds.delete(eventId);
   processedReactionPairs.delete(eventId);
+  contributions.delete(eventId);
   
   // Reset store to loading state but keep existing data
   const store = getEngagementStore(eventId);
@@ -1414,24 +1578,35 @@ export async function batchFetchEngagement(
     
     if (apiCounts.size > 0) {
       for (const [eventId, counts] of apiCounts) {
-        const store = getEngagementStore(eventId);
-        store.update(s => {
-          // Same rule as the single-note path: a partial answer may raise
-          // a count, never lower one the live subscription already found.
-          const updated = { ...s };
-          updated.reactions.count = raiseCount(updated.reactions.count, counts.reactions);
-          updated.comments.count = raiseCount(updated.comments.count, counts.comments);
-          updated.reposts.count = raiseCount(updated.reposts.count, counts.reposts);
-          updated.zaps.count = raiseCount(updated.zaps.count, counts.zaps);
-          updated.loading = false;
-          updated.lastFetched = Date.now();
-          saveToCache(eventId, updated);
-          return updated;
-        });
+        // Record server counts as a monotonic floor so that if the batch
+        // subscription resets counts for first-time counting and later times
+        // out or gets partial relay delivery, confirmed server counts are never lost.
+        serverCountFloors.set(eventId, counts);
+        if (processedEventIds.has(eventId)) {
+          const store = getEngagementStore(eventId);
+          store.update(s => {
+            // Same rule as the single-note path: a partial answer may raise
+            // a count, never lower one the live subscription already found.
+            const updated = { ...s };
+            updated.reactions.count = raiseCount(
+              updated.reactions.count,
+              withoutMutedPeople(eventId, 'reactions', counts.reactions)
+            );
+            updated.comments.count = raiseCount(updated.comments.count, counts.comments);
+            updated.reposts.count = raiseCount(
+              updated.reposts.count,
+              withoutMutedPeople(eventId, 'reposts', counts.reposts)
+            );
+            updated.zaps.count = raiseCount(updated.zaps.count, counts.zaps);
+            updated.loading = false;
+            updated.lastFetched = Date.now();
+            saveToCache(eventId, updated);
+            return updated;
+          });
+        }
       }
       
-      // If API returned all counts, we're done for the fast path
-      // Still run NDK subscription for user-specific data (userReacted, etc.)
+      // Still run NDK subscription for user-specific data (userReacted, topZappers, etc.)
     }
   } catch {
     // API failed, continue with NDK subscription
@@ -1530,20 +1705,18 @@ export async function batchFetchEngagement(
       toFetch.forEach(id => completeEngagementFetch(id, generations.get(id)!));
     });
     
-    // Timeout fallback
+    // Timeout fallback — also stop the subscription so timed-out batch subs don't leak
     timeoutHandle = setTimeout(() => {
       timeoutHandle = null;
       if (eoseReceived) return;
       eoseReceived = true;
+      sub.stop();
       toFetch.forEach(id => completeEngagementFetch(id, generations.get(id)!));
     }, 10000);
     
   } catch (error) {
     console.error('Error batch fetching engagement:', error);
-    toFetch.forEach(id => {
-      const store = getEngagementStore(id);
-      store.update(s => ({ ...s, loading: false }));
-    });
+    toFetch.forEach(id => completeEngagementFetch(id, generations.get(id)!));
   }
 }
 
@@ -1601,10 +1774,13 @@ export function clearAllEngagementCaches(): void {
   engagementStores.clear();
   processedEventIds.clear();
   processedReactionPairs.clear();
+  contributions.clear();
   subscriptionCountingInProgress.clear();
+  serverCountFloors.clear();
   optimisticZaps.clear();
   optimisticReactions.clear();
   optimisticReposts.clear();
+  cacheWritesSincePrune = 0;
   
   // Clear localStorage cache
   if (browser) {

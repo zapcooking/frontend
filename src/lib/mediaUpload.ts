@@ -1,5 +1,7 @@
 import { NDKEvent } from '@nostr-dev-kit/ndk';
 import type NDK from '@nostr-dev-kit/ndk';
+import { PhotoNotCleanError, stripFormDataImages, stripImageExif } from './imageExif';
+import { cleanMp4, looksLikeMp4 } from './video/cleanMp4';
 
 const NOSTR_BUILD_URL = 'https://nostr.build/api/v2/upload/files';
 const MAX_IMAGE_SIZE = 5 * 1024 * 1024; // 5MB
@@ -110,6 +112,9 @@ function parseUploadError(bodyText: string, status: number, statusText: string):
  * by the retry the signer auto-approves kind:27235, so the new timestamp
  * lands well inside the window.
  *
+ * Photos and videos lose their location first. Throws, sending nothing, if it
+ * can't be removed.
+ *
  * @param opts.url override endpoint (defaults to the general files endpoint;
  *   ProfileEditModal uses the profile endpoint for square-cropped avatars).
  */
@@ -119,12 +124,17 @@ export async function uploadToNostrBuild(ndk: NDK, body: FormData, opts: { url?:
   }
 
   const url = opts.url ?? NOSTR_BUILD_URL;
+  const sanitizedBody = await withCleanVideos(await stripFormDataImages(body));
 
   await warmSigner(ndk);
 
   const attempt = async () => {
     const authorization = await buildAuthHeader(ndk, url);
-    return fetch(url, { method: 'POST', body, headers: { Authorization: authorization } });
+    return fetch(url, {
+      method: 'POST',
+      body: sanitizedBody,
+      headers: { Authorization: authorization }
+    });
   };
 
   let response = await attempt();
@@ -149,13 +159,20 @@ export async function uploadToNostrBuild(ndk: NDK, body: FormData, opts: { url?:
 
 /**
  * Upload an image file, returning the URL on success.
- * Tries the user's Blossom servers (kind:10063) first; falls back to nostr.build.
- * Throws on validation failure or upload error.
+ * Strips EXIF/GPS metadata client-side, then tries the user's Blossom servers
+ * (kind:10063) first; falls back to nostr.build.
+ * Throws on validation failure or upload error, or if the photo can't be
+ * cleaned.
  */
 export async function uploadImage(ndk: NDK, file: File): Promise<string> {
   if (file.size > MAX_IMAGE_SIZE) {
     throw new Error('Image must be less than 5MB');
   }
+
+  // A photo picker can still be given a video.
+  const sanitizedFile = file.type.startsWith('video/')
+    ? await removeVideoLocation(file)
+    : await stripImageExif(file);
 
   if (ndk.signer) {
     try {
@@ -163,7 +180,7 @@ export async function uploadImage(ndk: NDK, file: File): Promise<string> {
       const user = await ndk.signer.user();
       const servers = await fetchBlossomServers(ndk, user.pubkey);
       if (servers.length > 0) {
-        return await uploadWithBlossom(ndk, file, servers);
+        return await uploadWithBlossom(ndk, sanitizedFile, servers);
       }
     } catch (e) {
       console.warn('[Upload] Blossom failed, falling back to nostr.build:', e);
@@ -171,7 +188,7 @@ export async function uploadImage(ndk: NDK, file: File): Promise<string> {
   }
 
   const body = new FormData();
-  body.append('file[]', file);
+  body.append('file[]', sanitizedFile);
   const result = await uploadToNostrBuild(ndk, body);
 
   if (result?.data?.[0]?.url) {
@@ -181,9 +198,78 @@ export async function uploadImage(ndk: NDK, file: File): Promise<string> {
 }
 
 /**
+ * Upload several photos, giving each URL to `onUploaded` as it's ready. One that
+ * can't be cleaned doesn't stop the rest: its message is thrown at the end.
+ */
+export async function uploadImages(
+  ndk: NDK,
+  files: Iterable<File>,
+  onUploaded: (url: string) => void,
+  onStart: () => void = () => {}
+): Promise<void> {
+  let refused: PhotoNotCleanError | null = null;
+  for (const file of files) {
+    onStart();
+    try {
+      onUploaded(await uploadImage(ndk, file));
+    } catch (error) {
+      if (!(error instanceof PhotoNotCleanError)) throw error;
+      refused = error;
+    }
+  }
+  if (refused) throw refused;
+}
+
+/** Files already cleaned, so one that passes through twice isn't cleaned twice. */
+const cleanedVideos = new WeakSet<File>();
+
+/**
+ * A copy of the video with its location removed, and without its original file
+ * name, which can say where or when it was filmed. Only MP4 and MOV can be
+ * cleaned; anything else is refused, because it can't be shown to be clean.
+ * Throws with a message for the person posting.
+ */
+export async function removeVideoLocation(file: File): Promise<File> {
+  if (cleanedVideos.has(file)) return file;
+  const source = await file.arrayBuffer().catch(() => {
+    throw new Error("We couldn't read this video, so it wasn't uploaded. Try choosing it again.");
+  });
+  const start = new Uint8Array(source, 0, Math.min(12, source.byteLength));
+  if (!looksLikeMp4(start)) throw new Error('Videos can be MP4 or MOV. Try another one.');
+
+  let bytes: Uint8Array<ArrayBuffer>;
+  try {
+    ({ bytes } = cleanMp4(source));
+  } catch (error) {
+    console.warn('[Upload] Video not cleaned:', error);
+    throw new Error(
+      "We couldn't remove location data from this video, so it wasn't uploaded. Try another video."
+    );
+  }
+  // An MP4 names its brand first. Older MOVs have none, newer ones say "qt".
+  const brand = String.fromCharCode(...start.subarray(4));
+  const isMp4 = brand.startsWith('ftyp') && brand !== 'ftypqt  ';
+  const clean = isMp4
+    ? new File([bytes], 'video.mp4', { type: 'video/mp4' })
+    : new File([bytes], 'video.mov', { type: 'video/quicktime' });
+  cleanedVideos.add(clean);
+  return clean;
+}
+
+async function withCleanVideos(body: FormData): Promise<FormData> {
+  const next = new FormData();
+  for (const [key, value] of body.entries()) {
+    const isVideo = value instanceof File && value.type.startsWith('video/');
+    next.append(key, isVideo ? await removeVideoLocation(value) : value);
+  }
+  return next;
+}
+
+/**
  * Upload a video file, returning the URL on success.
- * Validates size and duration. Tries Blossom first, falls back to nostr.build.
- * Throws on failure.
+ * Validates size and duration, and removes the location before anything is
+ * sent. Tries Blossom first, falls back to nostr.build.
+ * Throws on failure, or if the location can't be removed.
  */
 export async function uploadVideo(ndk: NDK, file: File): Promise<string> {
   if (file.size > MAX_VIDEO_SIZE) {
@@ -217,13 +303,16 @@ export async function uploadVideo(ndk: NDK, file: File): Promise<string> {
     console.warn('Could not read video metadata:', metaError);
   }
 
+  // Outside the Blossom try below: a refusal there would fall back to nostr.build.
+  const cleanFile = await removeVideoLocation(file);
+
   if (ndk.signer) {
     try {
       const { fetchBlossomServers, uploadWithBlossom } = await import('./blossomUpload');
       const user = await ndk.signer.user();
       const servers = await fetchBlossomServers(ndk, user.pubkey);
       if (servers.length > 0) {
-        return await uploadWithBlossom(ndk, file, servers);
+        return await uploadWithBlossom(ndk, cleanFile, servers);
       }
     } catch (e) {
       console.warn('[Upload] Blossom failed, falling back to nostr.build:', e);
@@ -231,7 +320,7 @@ export async function uploadVideo(ndk: NDK, file: File): Promise<string> {
   }
 
   const body = new FormData();
-  body.append('file[]', file);
+  body.append('file[]', cleanFile);
   const result = await uploadToNostrBuild(ndk, body);
 
   if (result?.data?.[0]?.url) {

@@ -94,6 +94,8 @@ export interface MutableEventLike {
   pubkey?: string;
   content?: string;
   tags?: string[][];
+  /** Who reposted it, when it is shown as a repost. */
+  repostedBy?: string | null;
 }
 
 /**
@@ -143,6 +145,7 @@ export function isEventMutedBy(
   if (!muteList) return false;
 
   if (event.pubkey && isPubkeyMuted(muteList, event.pubkey)) return true;
+  if (event.repostedBy && isPubkeyMuted(muteList, event.repostedBy)) return true;
   if (containsMutedWord(muteList, event.content ?? '')) return true;
   if (hasMutedTag(muteList, event.tags ?? [])) return true;
   if (isEventInMutedConversation(muteList, event)) return true;

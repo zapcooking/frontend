@@ -19,7 +19,9 @@ const COLON_SPLIT = /\.split\(\s*(?:(['"`]):\1|\/:\/)/;
 /** `file: trimmed line` → why it is not a coordinate. */
 const ALLOWED: Record<string, string> = {
   'routes/admin/nourish-flags/+page.svelte: const [direction, dimension] = labelValue.split(\':\');':
-    'a NIP-32 label value `direction:dimension`, not a coordinate'
+    'a NIP-32 label value `direction:dimension`, not a coordinate',
+  "lib/rateCounter.server.ts: const groups = (part = '') => part.split(':').filter(Boolean);":
+    'the groups of an IPv6 address'
 };
 
 function walk(dir: string, out: string[] = []): string[] {

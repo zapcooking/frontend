@@ -10,3 +10,15 @@
 # The shared appearance controller has a stable URL and must revalidate on deploy.
 /appearance.js
   Cache-Control: no-cache
+
+# Self-hosted font files are immutable across deploys.
+/fonts/*
+  Cache-Control: public, max-age=31536000, immutable
+
+# Spam filter model binary (~30 KB) — cache for 7 days, revalidate in background.
+/models/nspam.bin
+  Cache-Control: public, max-age=604800, stale-while-revalidate=86400
+
+# Service worker must revalidate on deploy so updated cache strategies activate immediately.
+/sw.js
+  Cache-Control: no-cache

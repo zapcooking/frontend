@@ -5,6 +5,7 @@
   import type { NDKEvent } from '@nostr-dev-kit/ndk';
   import { nip19 } from 'nostr-tools';
   import { onMount } from 'svelte';
+  import { openRecipe } from '$lib/openRecipe';
   import Recipe from '../../../components/Recipe/Recipe.svelte';
   import PanLoader from '../../../components/PanLoader.svelte';
   import ContentUnavailable from '../../../components/reads/ContentUnavailable.svelte';
@@ -87,16 +88,21 @@
           )
         );
 
-        const e = await Promise.race<NDKEvent | null>([fetchPromise, timeoutPromise]);
-        if (e) {
-          if (isBlockedFromReads(e)) {
-            blocked = true;
-            loading = false;
-            event = null;
-            return;
-          }
-          event = e;
+        const show = (e: NDKEvent) => {
+          if ($page.params.naddr !== slug) return;
+          blocked = isBlockedFromReads(e);
+          event = blocked ? null : e;
           loading = false;
+        };
+        const e = await openRecipe(
+          $ndk,
+          { kind: recipeKind, pubkey: b.pubkey, identifier: b.identifier },
+          Promise.race<NDKEvent | null>([fetchPromise, timeoutPromise]),
+          show
+        );
+        if ($page.params.naddr !== slug) return;
+        if (e) {
+          show(e);
         } else {
           loading = false;
           error = 'Recipe not found';

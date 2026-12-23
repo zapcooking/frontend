@@ -1,7 +1,7 @@
 import { nip19 } from 'nostr-tools';
 import { browser } from '$app/environment';
 import { getPrimalCache, type PrimalProfile } from '$lib/primalCache';
-import { naSuggest } from '$lib/nostrArchives';
+import { searchNames } from '$lib/nameSearch';
 
 export interface SearchProfile {
   pubkey: string;
@@ -166,17 +166,17 @@ export async function searchProfiles(
     return [];
   }
 
-  // Two independent indexes, run concurrently (sidecar's merge): the
+  // Two independent indexes, run concurrently (the merge): the
   // slower one must not delay the faster one, and either failing (or
   // being unavailable — Primal's cache can be null) just means fewer
   // results. Primal's rows go first within a tier when both answered.
   const primalRows: SearchProfile[] = [];
-  const naRows: SearchProfile[] = [];
+  const searchRows: SearchProfile[] = [];
   let settled = false;
   const merged = (): SearchProfile[] => {
     const seen = new Set<string>();
     const out: SearchProfile[] = [];
-    for (const p of [...primalRows, ...naRows]) {
+    for (const p of [...primalRows, ...searchRows]) {
       if (seen.has(p.pubkey)) continue;
       seen.add(p.pubkey);
       out.push(p);
@@ -212,9 +212,9 @@ export async function searchProfiles(
       },
       (error) => console.error('[ProfileSearch] Search error:', error)
     ),
-    naSuggest(query).then((results) => {
+    searchNames(query).then((results) => {
       for (const s of results) {
-        naRows.push(
+        searchRows.push(
           row(s.pubkey, { name: s.name, picture: s.picture || undefined, nip05: s.nip05 || undefined })
         );
       }

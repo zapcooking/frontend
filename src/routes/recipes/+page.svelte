@@ -1,17 +1,24 @@
 <script lang="ts">
   import { ndk, userPublickey, getCurrentRelayGeneration, ensureNdkConnected } from '$lib/nostr';
-  import type { NDKEvent, NDKFilter, NDKSubscription } from '@nostr-dev-kit/ndk';
+  import type { NDKEvent } from '@nostr-dev-kit/ndk';
   import { onMount, onDestroy } from 'svelte';
   import Feed from '../../components/Feed.svelte';
   import PullToRefresh from '../../components/PullToRefresh.svelte';
-  import { validateMarkdownTemplate } from '$lib/parser';
+  import { validateMarkdownTemplate } from '$lib/recipeValidator';
   import type { PageData } from './$types';
   import { RECIPE_TAGS, isHiddenRecipeCoordinate } from '$lib/consts';
   import { feedCacheService } from '$lib/feedCache';
   import { isBlockedFromReads } from '$lib/reads/moderationClient';
   import { hideImagelessRecipesSetting } from '$lib/recipeImageFilterSettings';
+  import { isDiscoveryExcluded } from '$lib/discovery/exclusion';
+  import { arrangeFeed } from '$lib/discovery/authorCap';
+  import { RECIPE_FEED_CAP_WINDOW } from '$lib/discovery/config';
+  import { RecipePager, type PageResult } from '$lib/recipePages';
 
   function isDisplayableRecipe(event: NDKEvent): boolean {
+    // Accounts held out of discovery ($lib/discovery/config) never enter the
+    // feed, from the network or from this device's cached first page.
+    if (isDiscoveryExcluded(event.pubkey)) return false;
     const dTag = event.tags.find((t) => t[0] === 'd')?.[1];
     if (isHiddenRecipeCoordinate(event.kind, event.pubkey, dTag)) return false;
     if (isBlockedFromReads(event)) return false;
@@ -22,12 +29,7 @@
 
   // Pull-to-refresh refs
   let pullToRefreshEl: PullToRefresh;
-  let subscription: NDKSubscription | null = null;
-  // Tracked so a new loadRecipes() (e.g. pull-to-refresh) or onDestroy can
-  // cancel a pending safety timeout. Without this, a stale timeout from the
-  // previous load fires during the next load while `loaded` is still false
-  // after the reset and forces `loaded=true` prematurely.
-  let loadTimeout: ReturnType<typeof setTimeout> | null = null;
+  let batchFlushTimer: ReturnType<typeof setTimeout> | null = null;
 
   type TabType = 'recent';
   let activeTab: TabType = 'recent';
@@ -130,23 +132,19 @@
   const cacheFilter = { kinds: [30023], '#t': RECIPE_TAGS };
 
   // ─── Pagination ──────────────────────────────────────────────────
-  // The first page (loadRecipes) fetches 100 most-recent recipes via
-  // the existing path. Once that lands, an IntersectionObserver on a
-  // sentinel just below the feed fires loadMoreRecipes() to walk
-  // backwards in time — `until: oldestCreatedAt - 1` — and append
-  // older recipes 50 at a time until the relays return EOSE with no
-  // new events.
+  // The first page (loadRecipes) asks each relay for its 100 newest recipes.
+  // Then an IntersectionObserver on a sentinel just below the feed fires
+  // loadMoreRecipes(), which asks for 50 older ones at a time until every
+  // relay says it has nothing older. RecipePager keeps each relay's place and
+  // says how far back the list is complete. Older recipes that are already
+  // here wait in `fetched`, so nothing is put in above a card on screen.
   //
   // Cache layer is unchanged: only the first page is persisted via
   // feedCacheService. Subsequent pages re-fetch on every visit. This
   // keeps the cache bounded at the cost of re-walking history when a
   // user re-opens the page mid-deep-scroll. Acceptable for v1.
+  const FIRST_PAGE_SIZE = 100;
   const FOLLOWUP_PAGE_SIZE = 50;
-  // Don't paginate until the first page has clearly landed. Without
-  // this, a sentinel that's already in-viewport on a tiny initial
-  // result set can fire a follow-up before EOSE on the first batch
-  // even reaches us.
-  const MIN_EVENTS_BEFORE_PAGINATION = 10;
   let loadingMore = false;
   let exhausted = false;
   // Bumped on every fresh load (mount / pull-to-refresh) so an
@@ -154,34 +152,134 @@
   // its results into the new state.
   let paginationGeneration = 0;
   let sentinelEl: HTMLDivElement | null = null;
+  let pager: RecipePager | null = null;
+  let pagerRelays = -1;
+  /** Every recipe received that this feed shows, ready or not. */
+  let fetched: NDKEvent[] = [];
+  // Pages in a row with nothing to show before one load-more call gives up
+  // (the next scroll tries again from where it stopped).
+  const MAX_HIDDEN_PAGES_PER_LOAD = 6;
   let intersectionObserver: IntersectionObserver | null = null;
+
+  /** Show the recipes the list has got to. */
+  function showReady() {
+    if (batchFlushTimer) {
+      clearTimeout(batchFlushTimer);
+      batchFlushTimer = null;
+    }
+    const from = pager?.readyFrom ?? -Infinity;
+    events = fetched.filter((e) => (e.created_at || 0) >= from);
+  }
+
+  function stopPaging() {
+    pager?.stop();
+    pager = null;
+    fetched = [];
+    if (batchFlushTimer) {
+      clearTimeout(batchFlushTimer);
+      batchFlushTimer = null;
+    }
+  }
 
   // Sort events by created_at descending (most recent first)
   $: sortedEvents = [...events].sort((a, b) => (b.created_at || 0) - (a.created_at || 0));
 
   $: displayEvents = sortedEvents;
 
+  // ─── Author spread ──────────────────────────────────────────────
+  // No author takes more than RECIPE_FEED_AUTHOR_CAP of any block of
+  // RECIPE_FEED_CAP_WINDOW cards, from the top of the feed down
+  // ($lib/discovery/config). Feed applies `arrange` to the cards it is about
+  // to render, so the cap counts what the reader sees (after mutes and
+  // "Images only"). Over-cap recipes move to the next block, not out of the
+  // feed: a prolific cook shows up all the way down, spread among others.
+  //
+  // Recipes over the cap for the block still being filled are held until
+  // more results arrive. While any are held and the end of the feed is on
+  // screen, older pages keep loading (the sentinel alone wouldn't fire again
+  // if a page added nothing visible). Held recipes are released, in ranking
+  // order, when the relays run out, or when the first block can't be filled
+  // (a fetch fails, or OPENING_FILL_MAX_PAGES is spent), so a small catalog
+  // shows a short opening and then everything else.
+  const OPENING_FILL_MAX_PAGES = 8;
+  let firstPageSettled = false;
+  let openingFillPages = 0;
+  // Latched: once the first block is given up on, or relays stop answering,
+  // held recipes stay released.
+  let openingGaveUp = false;
+  let heldCount = 0;
+  let shownCount = 0;
+  let sentinelInView = false;
+
+  $: sourceExhausted = exhausted || openingGaveUp;
+  $: openingShort = shownCount < RECIPE_FEED_CAP_WINDOW;
+
+  function makeArrange(release: boolean) {
+    return (visible: NDKEvent[]) => {
+      const arranged = arrangeFeed(visible, (e) => e.pubkey, { sourceExhausted: release });
+      heldCount = arranged.held;
+      shownCount = arranged.visible.length;
+      return arranged.visible;
+    };
+  }
+  $: arrangeFeedCards = makeArrange(sourceExhausted);
+
+  $: if (
+    ((heldCount > 0 && openingShort) || sentinelInView) &&
+    firstPageSettled &&
+    loaded &&
+    !loadingMore &&
+    !sourceExhausted
+  ) {
+    loadMoreRecipes(openingShort);
+  }
+
   async function loadRecipes(skipCache = false) {
     const perfStart = performance.now();
-
-    // Cancel any pending safety timeout from a prior load so it can't fire
-    // during this load's `loaded=false` reset window and flip the flag early.
-    if (loadTimeout) {
-      clearTimeout(loadTimeout);
-      loadTimeout = null;
-    }
 
     // Invalidate any in-flight pagination so its results don't bleed
     // into this fresh load. Reset exhaustion + spinner so the sentinel
     // can re-fire once the first page settles.
-    paginationGeneration++;
+    const localGen = ++paginationGeneration;
+    stopPaging();
     loadingMore = false;
     exhausted = false;
+    firstPageSettled = false;
+    openingFillPages = 0;
+    openingGaveUp = false;
 
     // Capture relay generation at start to detect stale data from relay switches
     const startGeneration = getCurrentRelayGeneration();
 
     try {
+      // Check cache FIRST — before awaiting NDK WebSocket connections — so
+      // returning visitors paint immediately from IndexedDB.
+      if (!skipCache) {
+        try {
+          const cached = await feedCacheService.getCachedFeed({
+            filter: cacheFilter,
+            backgroundRefresh: true // Will refresh in background if stale
+          });
+
+          if (cached && cached.length > 0) {
+            // Check generation hasn't changed during cache fetch
+            if (getCurrentRelayGeneration() !== startGeneration) {
+              console.log('🚫 Relay changed during cache fetch, ignoring cached data');
+            } else {
+              // Filter cached events for valid (non-hidden) recipes
+              fetched = cached.filter(isDisplayableRecipe);
+              events = fetched;
+              loaded = true;
+              firstPageSettled = true;
+              console.log(`⚡ Cache hit: ${events.length} recipes in ${(performance.now() - perfStart).toFixed(0)}ms`);
+              return;
+            }
+          }
+        } catch (cacheError) {
+          console.warn('Cache read failed, falling back to network:', cacheError);
+        }
+      }
+
       // Wait for NDK to connect before subscribing. Mirrors /polls' pattern.
       // On SvelteKit client-side nav from another tab, NDK may already be
       // connected — this is a near no-op in that case.
@@ -191,220 +289,135 @@
         console.warn('[Recent] NDK connection timed out, trying anyway');
       }
 
+      // A newer load took over while this one waited.
+      if (localGen !== paginationGeneration) return;
+
       if (!$ndk) {
         console.warn('NDK not available, skipping subscription');
         loaded = true;
+        firstPageSettled = true;
         return;
       }
-      
-      // Stop existing subscription if any
-      if (subscription) {
-        subscription.stop();
-        subscription = null;
-      }
-      
-      // Check cache first (unless skipping for refresh)
-      if (!skipCache) {
-        try {
-          const cached = await feedCacheService.getCachedFeed({
-            filter: cacheFilter,
-            backgroundRefresh: true // Will refresh in background if stale
-          });
-          
-          if (cached && cached.length > 0) {
-            // Check generation hasn't changed during cache fetch
-            if (getCurrentRelayGeneration() !== startGeneration) {
-              console.log('🚫 Relay changed during cache fetch, ignoring cached data');
-            } else {
-              // Filter cached events for valid (non-hidden) recipes
-              events = cached.filter(isDisplayableRecipe);
-              loaded = true;
-              console.log(`⚡ Cache hit: ${events.length} recipes in ${(performance.now() - perfStart).toFixed(0)}ms`);
-              return;
-            }
-          }
-        } catch (cacheError) {
-          console.warn('Cache read failed, falling back to network:', cacheError);
-        }
-      }
-      
+
       // Reset state for network fetch
       events = [];
       loaded = false;
-      
-      // Reduced limit from 256 to 100 for faster EOSE
-      let filter: NDKFilter = { limit: 100, kinds: [30023], '#t': RECIPE_TAGS };
-      subscription = $ndk.subscribe(filter);
-      
-      const fetchedEvents: NDKEvent[] = [];
 
-      subscription.on('event', (event: NDKEvent) => {
-        // Ignore events from old relay generation (prevents stale data on relay switch)
-        if (getCurrentRelayGeneration() !== startGeneration) {
-          console.log('🚫 Ignoring event from old relay generation');
-          return;
-        }
-        
-        if (isDisplayableRecipe(event)) {
-          fetchedEvents.push(event);
-          events = [...fetchedEvents];
+      const firstPage = new RecipePager($ndk, cacheFilter);
+      pager = firstPage;
+      pagerRelays = startGeneration;
 
-          // Progressive paint on FIRST valid event (was: >= 12). The old
-          // threshold left the page stuck on skeleton if fewer than 12
-          // recipes arrived before EOSE, or if EOSE fired during NDK's
-          // cache-replay window and was lost to the race with handler
-          // attach on SvelteKit client-side nav.
-          if (!loaded) {
-            loaded = true;
-            console.log(`🚀 First paint: ${fetchedEvents.length} recipes in ${(performance.now() - perfStart).toFixed(0)}ms`);
-          }
-        }
-      });
+      const stale = () => localGen !== paginationGeneration;
 
-      subscription.on('eose', async () => {
-        // Check generation before finalizing
-        if (getCurrentRelayGeneration() !== startGeneration) {
-          console.log('🚫 Relay changed during fetch, discarding results');
-          return;
-        }
-
-        loaded = true;
-        console.log(`📡 Network load complete: ${fetchedEvents.length} recipes in ${(performance.now() - perfStart).toFixed(0)}ms`);
-
-        // Cache the fetched events for next time
-        if (fetchedEvents.length > 0) {
-          try {
-            await feedCacheService.setCachedFeed(fetchedEvents, {
-              filter: cacheFilter
-            });
-            console.log(`💾 Cached ${fetchedEvents.length} recipes`);
-          } catch (cacheError) {
-            console.warn('Failed to cache feed:', cacheError);
-          }
-        }
-      });
-
-      // Safety timeout: flip loaded after 10s if neither an event nor EOSE
-      // reached us. Prevents a stuck skeleton when SvelteKit nav lands on
-      // /recipes and NDK's cache replay emits before handlers can attach,
-      // or when EOSE is otherwise delayed. Mirrors /polls' timeout pattern.
-      // Tracked in `loadTimeout` so a subsequent loadRecipes() call or
-      // onDestroy can cancel it.
-      loadTimeout = setTimeout(() => {
-        loadTimeout = null;
+      const result = await firstPage.next(FIRST_PAGE_SIZE, (event) => {
+        if (stale() || getCurrentRelayGeneration() !== startGeneration) return;
+        if (!isDisplayableRecipe(event)) return;
+        fetched.push(event);
+        // Paint the first recipe at once, then batch the rest every 100ms
+        // instead of re-sorting and re-rendering the grid on every one.
         if (!loaded) {
-          console.warn(`[Recent] Load timeout after 10s with ${fetchedEvents.length} events, forcing loaded=true`);
           loaded = true;
+          showReady();
+          console.log(`🚀 First paint: ${events.length} recipes in ${(performance.now() - perfStart).toFixed(0)}ms`);
+        } else if (!batchFlushTimer) {
+          batchFlushTimer = setTimeout(showReady, 100);
         }
-      }, 10000);
+      });
+      if (stale()) return;
 
+      showReady();
+      loaded = true;
+      firstPageSettled = true;
+      // Other relays were chosen meanwhile. loadMoreRecipes goes on with those.
+      if (getCurrentRelayGeneration() !== startGeneration) return;
+      settle(result);
+      console.log(`📡 Network load complete: ${events.length} recipes in ${(performance.now() - perfStart).toFixed(0)}ms`);
+
+      // Keep what's on screen for the next visit. The next page starts from
+      // the oldest one, so none that came early can be in there.
+      if (events.length > 0) {
+        try {
+          await feedCacheService.setCachedFeed(events, { filter: cacheFilter });
+          console.log(`💾 Cached ${events.length} recipes`);
+        } catch (cacheError) {
+          console.warn('Failed to cache feed:', cacheError);
+        }
+      }
     } catch (error) {
       console.error(error);
       loaded = true;
+      firstPageSettled = true;
+    }
+  }
+
+  /** After a page: is that the end, or have the relays stopped answering? */
+  function settle(result: PageResult) {
+    if (result === 'end') {
+      exhausted = true;
+      console.log('[Recipes] pagination exhausted: no relay has older recipes');
+    } else if (result === 'silent') {
+      // Not the end of the catalog, so the sentinel stays. Show what's held:
+      // otherwise it stays hidden, and the page keeps asking.
+      openingGaveUp = true;
+      console.warn('[Recipes] pagination: no answer from the relays left, will ask again on scroll');
     }
   }
 
   /**
-   * Fetch older recipes by walking the `created_at` cursor backwards.
-   * Single-flight (loadingMore guards re-entry), relay-generation +
-   * paginationGeneration guards drop stale results from prior sessions
-   * or relay swaps. EOSE with zero new events flips `exhausted` so the
-   * sentinel stops firing.
+   * Load older recipes. Single-flight (loadingMore guards re-entry), and the
+   * relay-generation + paginationGeneration guards drop stale results from
+   * prior sessions or relay swaps.
    */
-  async function loadMoreRecipes() {
-    if (!$ndk || loadingMore || exhausted) return;
-    if (!loaded) return;
-    if (events.length < MIN_EVENTS_BEFORE_PAGINATION) return;
-
-    // Find the oldest created_at currently displayed. `until` is
-    // exclusive in some relay implementations and inclusive in others,
-    // so we subtract 1 to be safe — we'd rather miss a duplicate event
-    // (deduped by id below anyway) than fetch the same recipe twice.
-    let oldest = Infinity;
-    for (const e of events) {
-      const ts = e.created_at || 0;
-      if (ts && ts < oldest) oldest = ts;
-    }
-    if (!isFinite(oldest)) return;
+  async function loadMoreRecipes(fillingOpening = false) {
+    if (!$ndk || loadingMore || exhausted || !firstPageSettled) return;
 
     const startGeneration = getCurrentRelayGeneration();
     const localGen = ++paginationGeneration;
     loadingMore = true;
-
-    const filter: NDKFilter = {
-      kinds: [30023],
-      '#t': RECIPE_TAGS,
-      limit: FOLLOWUP_PAGE_SIZE,
-      until: oldest - 1
-    };
-
-    let sub: NDKSubscription | null = null;
-    let safetyTimeout: ReturnType<typeof setTimeout> | null = null;
+    if (fillingOpening) openingFillPages++;
+    const stale = () =>
+      getCurrentRelayGeneration() !== startGeneration || localGen !== paginationGeneration;
 
     try {
-      // closeOnEose so this subscription self-cleans after EOSE — we
-      // don't need a long-lived sub for a one-off pagination fetch.
-      sub = $ndk.subscribe(filter, { closeOnEose: true });
-      const newEvents: NDKEvent[] = [];
-      const seen = new Set(events.map((e) => e.id));
-
-      sub.on('event', (event: NDKEvent) => {
-        if (
-          getCurrentRelayGeneration() !== startGeneration ||
-          localGen !== paginationGeneration
-        ) {
-          return;
-        }
-        if (seen.has(event.id)) return;
-        seen.add(event.id);
-        if (isDisplayableRecipe(event)) {
-          newEvents.push(event);
-        }
-      });
-
-      await new Promise<void>((resolve) => {
-        const finish = () => {
-          if (safetyTimeout) {
-            clearTimeout(safetyTimeout);
-            safetyTimeout = null;
-          }
-          resolve();
-        };
-        sub!.on('eose', finish);
-        // Safety: some relay sets never EOSE for a small window of
-        // time. Cap the wait so the spinner can't spin forever.
-        safetyTimeout = setTimeout(finish, 8000);
-      });
-
-      if (
-        getCurrentRelayGeneration() !== startGeneration ||
-        localGen !== paginationGeneration
-      ) {
-        return;
+      if (!pager || pagerRelays !== startGeneration) {
+        // A saved first page, or other relays now: go on from the last card.
+        pager?.stop();
+        fetched = events;
+        const from = Math.min(...events.map((e) => e.created_at || Infinity));
+        pager = new RecipePager($ndk, cacheFilter, isFinite(from) ? from : undefined);
+        pagerRelays = startGeneration;
       }
+      const have = new Set(fetched.map((e) => e.id));
+      const before = events.length;
+      // A page can come back with nothing to show yet. That is not the end of
+      // the catalog: keep walking, a bounded number of pages per call.
+      for (let page = 0; page < MAX_HIDDEN_PAGES_PER_LOAD; page++) {
+        const result = await pager.next(FOLLOWUP_PAGE_SIZE, (event) => {
+          if (stale() || have.has(event.id) || !isDisplayableRecipe(event)) return;
+          fetched.push(event);
+        });
+        if (stale()) return;
 
-      if (newEvents.length === 0) {
-        exhausted = true;
-        console.log('[Recipes] pagination exhausted — no older recipes returned');
-      } else {
-        events = [...events, ...newEvents];
-        // Log the exact `until` we asked the relays for (oldest - 1) so
-        // log lines line up with the actual subscription filter when
-        // debugging "why didn't this older recipe come back?"
-        console.log(
-          `[Recipes] pagination +${newEvents.length} (total ${events.length}, oldest=${oldest}, until=${oldest - 1})`
-        );
+        showReady();
+        settle(result);
+        if (result !== 'more' || events.length > before) break;
       }
+      console.log(`[Recipes] pagination +${events.length - before} (total ${events.length})`);
     } catch (err) {
       console.warn('[Recipes] pagination failed:', err);
+      // Don't keep asking when it can't work. The next scroll tries again.
+      if (localGen === paginationGeneration) openingGaveUp = true;
     } finally {
-      try {
-        sub?.stop();
-      } catch {
-        // Already stopped from closeOnEose — ignore.
+      // The first block still isn't full after OPENING_FILL_MAX_PAGES:
+      // release what's held rather than keep the feed short.
+      if (
+        fillingOpening &&
+        openingFillPages >= OPENING_FILL_MAX_PAGES &&
+        localGen === paginationGeneration
+      ) {
+        openingGaveUp = true;
       }
-      if (safetyTimeout) clearTimeout(safetyTimeout);
-      loadingMore = false;
+      if (localGen === paginationGeneration) loadingMore = false;
     }
   }
 
@@ -423,6 +436,7 @@
     intersectionObserver = new IntersectionObserver(
       (entries) => {
         for (const entry of entries) {
+          sentinelInView = entry.isIntersecting;
           if (entry.isIntersecting) {
             loadMoreRecipes();
           }
@@ -437,6 +451,7 @@
   }
 
   function teardownIntersectionObserver() {
+    sentinelInView = false;
     if (intersectionObserver) {
       intersectionObserver.disconnect();
       intersectionObserver = null;
@@ -453,7 +468,7 @@
   // reactive statement closes that gap and also handles the case where
   // the sentinel node is replaced (svelte unmount → remount produces
   // a new HTMLElement reference).
-  $: if (loaded && events.length >= MIN_EVENTS_BEFORE_PAGINATION && sentinelEl) {
+  $: if (loaded && sentinelEl) {
     if (observedSentinel !== sentinelEl) {
       setupIntersectionObserver();
     }
@@ -481,16 +496,7 @@
   });
 
   onDestroy(() => {
-    if (subscription) {
-      subscription.stop();
-      subscription = null;
-    }
-    // Cancel a pending safety timeout so it can't fire on a destroyed
-    // component and log a spurious warn.
-    if (loadTimeout) {
-      clearTimeout(loadTimeout);
-      loadTimeout = null;
-    }
+    stopPaging();
     // Detach the lazy-load observer so it doesn't fire callbacks
     // against a destroyed component on SPA back-nav.
     teardownIntersectionObserver();
@@ -626,7 +632,7 @@
       </button>
     </div>
 
-    <Feed events={displayEvents} hideHide={true} {loaded} />
+    <Feed events={displayEvents} hideHide={true} {loaded} arrange={arrangeFeedCards} />
 
     {#if loaded && !exhausted}
       <!-- Sentinel: when this scrolls into view (or within 400px of it)

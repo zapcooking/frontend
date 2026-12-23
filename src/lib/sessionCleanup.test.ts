@@ -7,16 +7,20 @@ import { describe, it, expect, beforeEach, vi } from 'vitest';
 
 vi.mock('$app/environment', () => ({ browser: true }));
 
-const { groupCache, publishQueue, offlineStorage } = vi.hoisted(() => ({
+const { groupCache, publishQueue, offlineStorage, deleteKept } = vi.hoisted(() => ({
+  deleteKept: vi.fn(),
   groupCache: { clearAll: vi.fn() },
-  publishQueue: { clearQueue: vi.fn() },
+  publishQueue: { clearQueue: vi.fn(), clearOthers: vi.fn() },
   offlineStorage: { clearAll: vi.fn() }
 }));
 
 vi.mock('$lib/groupCacheStorage', () => ({ groupCache }));
 vi.mock('$lib/publishQueue', () => ({ publishQueue }));
 vi.mock('$lib/offlineStorage', () => ({ offlineStorage }));
+vi.mock('$lib/keptChanges', () => ({ deleteKept }));
 
+import { get } from 'svelte/store';
+import { toasts } from './toast';
 import {
   clearAccountData,
   clearAccountDataForUserChange,
@@ -42,7 +46,10 @@ beforeEach(() => {
 
   groupCache.clearAll.mockReset().mockResolvedValue(undefined);
   publishQueue.clearQueue.mockReset().mockResolvedValue(undefined);
+  publishQueue.clearOthers.mockReset().mockResolvedValue(0);
+  toasts.set([]);
   offlineStorage.clearAll.mockReset().mockResolvedValue(undefined);
+  deleteKept.mockReset().mockResolvedValue(undefined);
 
   cookieWrites = [];
   vi.stubGlobal('document', {
@@ -210,8 +217,20 @@ describe('clearAccountDataForUserChange', () => {
     // The wipe is the same one logout runs — databases included.
     await flush();
     expect(groupCache.clearAll).toHaveBeenCalledTimes(1);
-    expect(publishQueue.clearQueue).toHaveBeenCalledTimes(1);
     expect(offlineStorage.clearAll).toHaveBeenCalledTimes(1);
+    // Only other people's unsent items: the new account may already have posted.
+    expect(publishQueue.clearOthers.mock.calls).toEqual([[NEW]]);
+    expect(publishQueue.clearQueue).not.toHaveBeenCalled();
+    expect(get(toasts)).toEqual([]);
+  });
+
+  it('says so when that deleted something unsent', async () => {
+    publishQueue.clearOthers.mockResolvedValue(1);
+    clearAccountDataForUserChange(NEW);
+    await vi.waitFor(() => expect(get(toasts)).toHaveLength(1));
+    expect(get(toasts)[0].message).toBe(
+      'The account changed, so 1 unsent item from the other account was deleted from this device.'
+    );
   });
 
   it('does nothing when the same pubkey re-authenticates', () => {
@@ -267,5 +286,25 @@ describe('clearAccountDataForUserChange', () => {
     expect(store.get('nostrcooking_lastUserPubkey')).toBe(OLD);
     expect(clearAccountDataForUserChange(OLD)).toBe(false);
     expect(clearAccountDataForUserChange(NEW)).toBe(true);
+  });
+});
+
+describe('unsent My Kitchen changes kept in this browser', () => {
+  it('signing out deletes the ones of the account that signs out', async () => {
+    await clearAccountData('anna');
+    expect(deleteKept.mock.calls).toEqual([['anna']]);
+  });
+
+  it('a change of account deletes nobody’s', async () => {
+    store.set('nostrcooking_lastUserPubkey', 'anna');
+    expect(clearAccountDataForUserChange('ben')).toBe(true);
+    await vi.waitFor(() => expect(offlineStorage.clearAll).toHaveBeenCalled());
+    expect(deleteKept).not.toHaveBeenCalled();
+  });
+
+  it('a failure does not stop the rest of the sign-out', async () => {
+    deleteKept.mockRejectedValue(new Error('locked'));
+    await clearAccountData('anna');
+    expect(publishQueue.clearQueue).toHaveBeenCalled();
   });
 });

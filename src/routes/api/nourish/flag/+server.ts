@@ -33,11 +33,7 @@
  */
 
 import { json, type RequestHandler } from '@sveltejs/kit';
-import {
-  checkAndIncrementRateLimit,
-  checkDedup,
-  markDedup
-} from '$lib/nourish/flagRateLimit.server';
+import { checkDedup, countFlag, markDedup } from '$lib/nourish/flagRateLimit.server';
 
 const ALLOWED_DIMENSIONS = new Set(['gut', 'protein', 'realFood', 'overall']);
 const ALLOWED_DIRECTIONS = new Set(['too-high', 'too-low']);
@@ -107,7 +103,7 @@ export const POST: RequestHandler = async ({ request, getClientAddress, platform
     return json({ ok: true, duplicate: true });
   }
 
-  const limited = await checkAndIncrementRateLimit(kv, ipHash);
+  const limited = await countFlag(platform?.env?.SCHEDULER_DB, ip);
   if (limited) {
     return json(limited, { status: 429 });
   }

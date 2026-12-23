@@ -48,7 +48,7 @@ class LightningService {
     verify?: string;
     onPaid: (response: { preimage: string }) => void;
     onCancelled: () => void;
-  }): Promise<{ setPaid: (response: { preimage: string }) => void }> {
+  }): Promise<{ setPaid: (response: { preimage: string }) => void; close: () => void }> {
     const { invoice, verify, onPaid, onCancelled } = params;
 
     await this.init();
@@ -81,7 +81,7 @@ class LightningService {
     }
 
     // Launch the unified payment modal
-    const { launchPaymentModal } = await import('@getalby/bitcoin-connect');
+    const { launchPaymentModal, closeModal } = await import('@getalby/bitcoin-connect');
     const result = launchPaymentModal({
       invoice,
       onPaid: (response) => {
@@ -98,7 +98,7 @@ class LightningService {
 
     setPaid = result.setPaid;
 
-    return { setPaid };
+    return { setPaid, close: closeModal };
   }
 
   /**

@@ -1,8 +1,9 @@
 <script lang="ts">
   import { createEventDispatcher } from 'svelte';
   import { blur, scale } from 'svelte/transition';
-  import { onMount } from 'svelte';
+  import { onMount, tick } from 'svelte';
   import type { NDKEvent } from '@nostr-dev-kit/ndk';
+  import type { TypedRecipe } from '$lib/tasteTest/cheffyRecipe';
   import { nip19 } from 'nostr-tools';
   import CloseIcon from 'phosphor-svelte/lib/XCircle';
   import PlusIcon from 'phosphor-svelte/lib/Plus';
@@ -11,15 +12,33 @@
   import ShoppingCartIcon from 'phosphor-svelte/lib/ShoppingCart';
   import CaretDownIcon from 'phosphor-svelte/lib/CaretDown';
   import CaretUpIcon from 'phosphor-svelte/lib/CaretUp';
-  import { groceryStore, groceryLists, groceryInitialized } from '$lib/stores/groceryStore';
-  import { pantryStore, pantryItems, pantryInitialized } from '$lib/stores/pantryStore';
+  import {
+    groceryStore,
+    groceryLists,
+    groceryInitialized,
+    groceryLoadFailed
+  } from '$lib/stores/groceryStore';
+  import GroceryLoadNotice from './GroceryLoadNotice.svelte';
+  import {
+    pantryStore,
+    pantryItems,
+    pantryInitialized,
+    pantryLoadFailed
+  } from '$lib/stores/pantryStore';
   import { parseIngredientsFromRecipe, type ParsedIngredient } from '$lib/utils/ingredientParser';
   import { userPublickey } from '$lib/nostr';
   import { buildGrocerySnapshot } from '$lib/mealplan/groceryGeneration';
   import { GROCERY_CATEGORY_LABELS, canonicalizeGroceryCategory } from '$lib/grocery/categories';
 
   export let open = false;
-  export let recipeEvent: NDKEvent | null = null;
+  export let recipeEvent: Pick<NDKEvent, 'pubkey' | 'content' | 'tags'> | null = null;
+  /**
+   * Instead of `recipeEvent`: a recipe that isn't published, so it has no address. All its
+   * items go on the list as if typed by hand, with no recipe link.
+   */
+  export let typedRecipe: TypedRecipe | null = null;
+  /** Close right after adding. The page then says when the list is saved. */
+  export let closeWhenAdded = false;
 
   const dispatch = createEventDispatcher<{
     close: void;
@@ -54,6 +73,13 @@
     includeFromPantry = new Set();
   }
 
+  $: if (typedRecipe && open) {
+    parsedIngredients = [];
+    selectedListId = null;
+    showNewListInput = false;
+    successMessage = '';
+  }
+
   $: if (open && $userPublickey && !$groceryInitialized) {
     groceryStore.load();
   }
@@ -62,7 +88,8 @@
     pantryStore.load();
   }
 
-  $: recipeTitle = recipeEvent?.tags.find((t) => t[0] === 'title')?.[1] || 
+  $: recipeTitle = typedRecipe?.title ||
+                   recipeEvent?.tags.find((t) => t[0] === 'title')?.[1] || 
                    recipeEvent?.tags.find((t) => t[0] === 'd')?.[1] ||
                    'Recipe';
 
@@ -93,8 +120,13 @@
       )
     : { toBuy: [], inPantry: [], stats: { totalIngredients: 0, pantryCoveredCount: 0, addedCount: 0 }, recipeLinks: [] };
 
-  $: toBuyCount = snapshot.toBuy.length;
-  $: pantryReady = !$userPublickey || $pantryInitialized;
+  $: toBuyCount = typedRecipe ? typedRecipe.items.length : snapshot.toBuy.length;
+  $: ingredientCount = typedRecipe ? typedRecipe.items.length : parsedIngredients.length;
+  $: needToBuy = typedRecipe
+    ? typedRecipe.items.map((item) => ({ ...item, category: undefined }))
+    : snapshot.toBuy.filter((row) => !row.pantryOverride);
+  // If the pantry couldn't be loaded, the list just has everything on it.
+  $: pantryReady = !!typedRecipe || !$userPublickey || $pantryInitialized || $pantryLoadFailed;
 
   function toggleIncludeFromPantry(normalizedName: string) {
     const next = new Set(includeFromPantry);
@@ -103,7 +135,7 @@
     includeFromPantry = next;
   }
 
-  function buildRecipeAddress(event: NDKEvent): string {
+  function buildRecipeAddress(event: Pick<NDKEvent, 'pubkey' | 'tags'>): string {
     const dTag = event.tags.find((t) => t[0] === 'd')?.[1] || '';
     return `30023:${event.pubkey}:${dTag}`;
   }
@@ -122,6 +154,9 @@
       selectedListId = newList.id;
       newListName = '';
       showNewListInput = false;
+      // The box being typed in is gone: keep the keyboard in the dialog.
+      await tick();
+      document.getElementById('modal-title')?.closest('dialog')?.focus({ preventScroll: true });
     } catch (error) {
       console.error('Failed to create list:', error);
     } finally {
@@ -139,13 +174,26 @@
   }
 
   async function addToSelectedList() {
-    if (!selectedListId || !recipeAddress || addingToList) return;
-    if (parsedIngredients.length === 0) return;
+    if (!selectedListId || !(recipeAddress || typedRecipe) || addingToList) return;
+    if (ingredientCount === 0) return;
 
     addingToList = true;
     try {
-      groceryStore.mergeRequirements(selectedListId, snapshot.toBuy, snapshot.inPantry);
-      groceryStore.addRecipeLink(selectedListId, recipeAddress);
+      if (typedRecipe) {
+        for (const { name, quantity } of typedRecipe.items) {
+          groceryStore.addItem(selectedListId, name, quantity);
+        }
+      } else if (recipeAddress) {
+        groceryStore.mergeRequirements(selectedListId, snapshot.toBuy, snapshot.inPantry);
+        groceryStore.addRecipeLink(selectedListId, recipeAddress);
+      }
+
+      if (closeWhenAdded) {
+        const added = { listId: selectedListId, count: toBuyCount };
+        close();
+        dispatch('added', added);
+        return;
+      }
 
       successMessage =
         toBuyCount === 0
@@ -181,6 +229,8 @@
         transition:scale={{ duration: 250 }}
         aria-labelledby="modal-title"
         aria-modal="true"
+        tabindex="-1"
+        use:holdFocus
         class="absolute m-0 top-1/2 left-1/2 px-4 md:px-6 pt-5 pb-6 rounded-3xl w-[calc(100%-1rem)] md:w-[calc(100vw-4em)] max-w-lg max-h-[90vh] overflow-y-auto -translate-x-1/2 -translate-y-1/2"
         style="background-color: var(--color-bg-secondary);"
         open
@@ -204,6 +254,7 @@
             <button 
               class="cursor-pointer p-1 hover:bg-input rounded-full transition-colors" 
               style="color: var(--color-text-primary)" 
+              aria-label="Close"
               on:click={close}
             >
               <CloseIcon size={24} />
@@ -212,7 +263,7 @@
 
           <!-- Success Message -->
           {#if successMessage}
-            <div class="flex items-center gap-2 px-4 py-3 rounded-xl bg-green-500/10 border border-green-500/30">
+            <div role="status" class="flex items-center gap-2 px-4 py-3 rounded-xl bg-green-500/10 border border-green-500/30">
               <CheckIcon size={20} class="text-green-500" weight="bold" />
               <p class="text-sm font-medium text-green-600 dark:text-green-400">{successMessage}</p>
             </div>
@@ -222,13 +273,14 @@
               <button 
                 class="flex items-center justify-between w-full text-sm font-medium"
                 style="color: var(--color-text-secondary)"
+                aria-expanded={showPreview}
                 on:click={() => showPreview = !showPreview}
               >
                 <span>
                   {#if pantryMatches.length > 0}
                     {toBuyCount} to buy · {pantryMatches.length} in My Kitchen
                   {:else}
-                    {snapshot.stats.totalIngredients || parsedIngredients.length} ingredients found
+                    {snapshot.stats.totalIngredients || ingredientCount} ingredients found
                   {/if}
                 </span>
                 {#if showPreview}
@@ -238,17 +290,17 @@
                 {/if}
               </button>
               
-              {#if showPreview && parsedIngredients.length > 0}
+              {#if showPreview && ingredientCount > 0}
                 <div 
                   class="max-h-48 overflow-y-auto rounded-xl p-3 space-y-3"
                   style="background-color: var(--color-input-bg); border: 1px solid var(--color-input-border);"
                 >
-                  {#if snapshot.toBuy.filter((row) => !row.pantryOverride).length > 0}
+                  {#if needToBuy.length > 0}
                     <div class="space-y-1">
                       {#if pantryMatches.length > 0}
                         <p class="text-xs font-semibold" style="color: var(--color-text-secondary)">Need to buy</p>
                       {/if}
-                      {#each snapshot.toBuy.filter((row) => !row.pantryOverride) as row}
+                      {#each needToBuy as row}
                         <div class="flex items-center gap-2 text-sm">
                           <span class="text-xs px-1.5 py-0.5 rounded text-caption">
                             {GROCERY_CATEGORY_LABELS[canonicalizeGroceryCategory(row.category, row.name)]}
@@ -290,7 +342,7 @@
                 </div>
               {/if}
               
-              {#if parsedIngredients.length === 0}
+              {#if ingredientCount === 0}
                 <p class="text-sm text-caption">No ingredients could be parsed from this recipe.</p>
               {/if}
             </div>
@@ -301,7 +353,10 @@
                 Choose a list:
               </p>
               
-              {#if !$groceryInitialized}
+              {#if $groceryLoadFailed}
+                <GroceryLoadNotice />
+              {/if}
+              {#if !$groceryInitialized && !$groceryLoadFailed}
                 <div class="flex items-center justify-center py-4">
                   <SpinnerIcon size={24} class="animate-spin text-caption" />
                 </div>
@@ -312,6 +367,7 @@
                     <button
                       class="flex items-center gap-3 px-4 py-3 rounded-xl text-left transition-all {selectedListId === list.id ? 'ring-2 ring-green-500' : 'hover:bg-input'}"
                       style="background-color: var(--color-input-bg); border: 1px solid var(--color-input-border);"
+                      aria-pressed={selectedListId === list.id}
                       on:click={() => selectList(list.id)}
                     >
                       <div class="flex-1 min-w-0">
@@ -336,6 +392,7 @@
                         bind:value={newListName}
                         on:keydown={handleKeydownNewList}
                         placeholder="List name..."
+                        aria-label="List name"
                         class="flex-1 bg-transparent text-sm outline-none"
                         style="color: var(--color-text-primary)"
                         autofocus
@@ -377,7 +434,7 @@
               </button>
               <button
                 on:click={addToSelectedList}
-                disabled={!selectedListId || parsedIngredients.length === 0 || addingToList || !pantryReady}
+                disabled={!selectedListId || ingredientCount === 0 || addingToList || !pantryReady}
                 class="flex-1 flex items-center justify-center gap-2 px-4 py-2.5 rounded-full text-sm font-medium text-on-action bg-gradient-to-r from-action to-action hover:from-action-hover hover:to-action-hover disabled:opacity-50 disabled:cursor-not-allowed transition-all"
               >
                 {#if addingToList}
@@ -401,6 +458,40 @@
 {/if}
 
 <script context="module" lang="ts">
+  /** Keeps the keyboard in the dialog while it's open, and gives the focus back after. */
+  function holdFocus(node: HTMLElement) {
+    const before = document.activeElement as HTMLElement | null;
+    // Once the window has been moved to the end of the page, which drops the focus.
+    let isOpen = true;
+    void tick().then(() => {
+      if (isOpen && !node.contains(document.activeElement)) node.focus({ preventScroll: true });
+    });
+    const onKeydown = (e: KeyboardEvent) => {
+      if (e.key !== 'Tab') return;
+      const all = [...node.querySelectorAll<HTMLElement>('a[href], button, input')].filter(
+        (el) => !(el as HTMLButtonElement).disabled && el.getClientRects().length > 0
+      );
+      if (!all.length) return e.preventDefault();
+      const now = document.activeElement as HTMLElement;
+      const at = all.indexOf(now);
+      // The focused button may have been replaced, which leaves the focus on the page.
+      if (!node.contains(now) || (e.shiftKey ? at <= 0 : at === all.length - 1)) {
+        e.preventDefault();
+        all[e.shiftKey ? all.length - 1 : 0].focus();
+      }
+    };
+    window.addEventListener('keydown', onKeydown);
+    return {
+      destroy() {
+        isOpen = false;
+        window.removeEventListener('keydown', onKeydown);
+        // Not if the page has moved it on already.
+        const now = document.activeElement;
+        if (!now || now === document.body || node.contains(now)) before?.focus?.();
+      }
+    };
+  }
+
   // Portal action to move element to target
   export function portal(node: HTMLElement, target: HTMLElement) {
     target.appendChild(node);

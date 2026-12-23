@@ -200,8 +200,9 @@ describe('POST /api/live/<id>/report', () => {
     const keys = [...kv.data.keys()];
     expect(keys).toContain(`live:preview:alert:${SESSION}`);
     expect(keys).not.toContain(`live:alert:${SESSION}`);
-    expect(keys.some((k) => k.startsWith('rl:live-preview-report:'))).toBe(true);
-    expect(keys.some((k) => k.startsWith('rl:live-report:'))).toBe(false);
+    const counts = db.raw.prepare('SELECT key FROM rate_counts').all();
+    expect(counts).toHaveLength(2);
+    for (const { key } of counts) expect(key).toMatch(/^live-preview-report:/);
     // A production throttle does not hold back a preview alert.
     env.LIVE_INPUT_PREFIX = undefined;
     kv.data.delete(`live:preview:alert:${SESSION}`);
@@ -387,6 +388,78 @@ describe('POST /api/live/<id>/report', () => {
       ).status;
     }
     expect(last).toBe(429);
+  });
+
+  for (const reason of ['nudity', 'spam', 'other']) {
+    it(`refuses a ${reason} report it cannot count, without messaging the admins`, async () => {
+      db.raw.exec('DROP TABLE rate_counts');
+      const res = await post({ reason });
+      expect(res.status).toBe(503);
+      expect(await res.json()).toEqual({ error: 'not_stored' });
+      expect(count('live_reports')).toBe(0);
+      expect(mocks.publish).not.toHaveBeenCalled();
+    });
+  }
+
+  for (const reason of ['child_safety', 'violence']) {
+    it(`still stores a ${reason} report it cannot count, and messages the admins`, async () => {
+      db.raw.exec('DROP TABLE rate_counts');
+      const res = await post({ reason });
+      expect(res.status).toBe(200);
+      expect(await res.json()).toEqual({ ok: true, duplicate: false });
+      expect(count('live_reports')).toBe(1);
+      expect(mocks.publish).toHaveBeenCalledTimes(DMS);
+    });
+  }
+
+  describe("when a report can't be saved", () => {
+    const broken: Record<string, () => void> = {
+      'the whole database is down': () =>
+        vi.spyOn(db, 'prepare').mockImplementation(() => {
+          throw new Error('D1_ERROR');
+        }),
+      'only saving fails': () => db.raw.exec('DROP TABLE live_reports'),
+      'there is no database': () => (env.SCHEDULER_DB = undefined)
+    };
+    for (const [name, breakIt] of Object.entries(broken)) {
+      for (const body of [
+        { reason: 'child_safety' },
+        { reason: 'violence' },
+        { reason: 'violence', comment: COMMENT }
+      ]) {
+        const what = `${body.reason} ${body.comment ? 'comment' : 'stream'} report`;
+        it(`${name}: a ${what} asks the reporter to email support`, async () => {
+          breakIt();
+          const res = await post(body);
+          expect(res.status).toBe(503);
+          expect(await res.json()).toEqual({ error: 'not_stored' });
+          expect(mocks.publish).not.toHaveBeenCalled();
+        });
+      }
+    }
+
+    it('without the secret too', async () => {
+      env.LIVE_REPORTER_HASH_SECRET = undefined;
+      broken['the whole database is down']();
+      const res = await post({ reason: 'child_safety' });
+      expect(res.status).toBe(503);
+      expect(await res.json()).toEqual({ error: 'not_stored' });
+    });
+
+    it('other reasons still get a 500', async () => {
+      broken['only saving fails']();
+      expect((await post({ reason: 'spam' })).status).toBe(500);
+      broken['there is no database']();
+      expect((await post({ reason: 'spam' })).status).toBe(500);
+    });
+  });
+
+  it('limits urgent reports while they can be counted', async () => {
+    const statuses: number[] = [];
+    for (let i = 0; i < 9; i++) {
+      statuses.push((await post({ reason: 'child_safety' }, { ip: '10.1.1.2' })).status);
+    }
+    expect(statuses).toEqual([...Array(8).fill(200), 429]);
   });
 
   it('never ends a stream by itself, however many report it', async () => {

@@ -16,21 +16,22 @@
   import Footer from '../components/Footer.svelte';
   import CreateMenuButton from '../components/CreateMenuButton.svelte';
   import ScrollToTopButton from '../components/ScrollToTopButton.svelte';
-  import PostModal from '../components/PostModal.svelte';
   import DraftDock from '../components/comments/DraftDock.svelte';
-  import WalletModal from '../components/wallet/WalletModal.svelte';
+  import SignOutWarning from '../components/SignOutWarning.svelte';
   import ToastContainer from '../components/ToastContainer.svelte';
-  import StreamDock from '../components/streams/StreamDock.svelte';
+  import OtherTabAccountNotice from '../components/OtherTabAccountNotice.svelte';
   import PendingIndicator from '../components/PendingIndicator.svelte';
   import MiningIndicator from '../components/MiningIndicator.svelte';
-  import LoginOverlay from '../components/LoginOverlay.svelte';
-  import ProfilePreviewModal from '../components/ProfilePreviewModal.svelte';
-  import { openProfilePreview } from '$lib/stores/profilePreview';
+  import {
+    openProfilePreview,
+    profilePreviewPubkey,
+    closeProfilePreview
+  } from '$lib/stores/profilePreview';
   import AccountNudgeController from '../components/AccountNudgeController.svelte';
   import VaultUnlockOutcomeDialog from '../components/VaultUnlockOutcomeDialog.svelte';
-  import CookPlusDiscoveryModal from '../components/CookPlusDiscoveryModal.svelte';
   import CookPlusPromoBar from '../components/CookPlusPromoBar.svelte';
   import AppBanner from '../components/AppBanner.svelte';
+  import InboxNotice from '../components/InboxNotice.svelte';
   import { loginOverlayOpen } from '$lib/stores/loginOverlay';
   import { syncSignedIn } from '$lib/auth/requireAuth';
   import { bottomDockOccupied } from '$lib/stores/bottomDock';
@@ -44,6 +45,7 @@
     shouldSignInPastUnconfirmedVault
   } from '$lib/auth/lockedVault';
   import { stopMessageSubscription, clearMessages } from '$lib/stores/messages';
+  import { resetInboxMove } from '$lib/inboxMove';
   import { clearDecryptCache } from '$lib/encryptionService';
   import { clearUnwrapCache } from '$lib/nip17';
   import { stopGroupSubscription, clearGroups } from '$lib/stores/groups';
@@ -54,12 +56,15 @@
   import { theme, exploreStyle } from '$lib/themeStore';
   import {
     initializeWalletManager,
+    watchForSparkBackgroundStart,
     clearAllWallets,
     activeWallet,
     rememberActiveWallet,
     autoRestoreWalletAtLogin,
     evaluateWalletSetupState,
-    walletSetupCheckPending
+    walletSetupCheckPending,
+    walletModalOpen,
+    closeWallet
   } from '$lib/wallet';
   import {
     disconnectWallet as disconnectSparkWallet,
@@ -73,19 +78,21 @@
     rememberStartSectionAtSignIn
   } from '$lib/startSectionSettings';
   import { postComposerOpen } from '$lib/postComposerStore';
+  import { biteComposerOpen, bitePosting } from '$lib/bites/composerStore';
+  import { monoComposerOpen, closeMonoComposer } from '$lib/monoComposerStore';
   import { longformEditorOpen, closeEditor } from '../components/reads/articleDraftStore';
   import LongformEditorLoadError from '../components/reads/LongformEditorLoadError.svelte';
   import LazyLoadErrorDialog from '../components/LazyLoadErrorDialog.svelte';
   import { createLazyLoader, bindLazyLoaderToOpenState } from '$lib/lazyComponentLoader';
   import { trackLoadingPendingOp } from '$lib/lazyLoadFeedback';
   import { isCheffyRoute, cheffyMessengerWanted } from '$lib/cheffyRoutes';
-  import CookingToolsWidget from '../components/CookingToolsWidget.svelte';
+  import { cookingToolsOpen, cookingToolsStore } from '$lib/stores/cookingToolsWidget';
+  import { loadTimers, timerNeedsRinging } from '$lib/timerStore';
+  import { streamPlayer, stopStream } from '$lib/stores/streamPlayer';
   import UserSidePanel from '../components/UserSidePanel.svelte';
   import MobileNavDrawer from '../components/MobileNavDrawer.svelte';
   import MobileSearchOverlay from '../components/MobileSearchOverlay.svelte';
   import { cheffyOpen, closeCheffy } from '$lib/stores/cheffyChat';
-  // Import sync service to initialize offline sync functionality
-  import '$lib/syncService';
   // Import platform detection to initialize early
   import { detectPlatform } from '$lib/platform';
   // Startup coordination — defer non-critical services until feed renders
@@ -95,6 +102,19 @@
   import { refreshActiveEngagement, clearAllEngagementCaches } from '$lib/engagementCache';
   import { scrollActiveSurfaceToTop } from '$lib/activeScrollSurface';
   import { loadThemeUnlocks } from '$lib/stores/themeUnlocks';
+  import {
+    cheffyAutoMemoryFlag,
+    kitchenProfileFlag,
+    nourishCarbLineFlag
+  } from '$lib/stores/kitchenProfile';
+  import { sousChefCookFlag } from '$lib/souschef/cook/flag';
+  import { keepersFlag } from '$lib/stores/keepers';
+  import { tasteTestFlag } from '$lib/tasteTest/state';
+  import { dinnerChangesFlag } from '$lib/mealplan/dinnerChange/flag';
+  import { kitchenPagesFlag } from '$lib/stores/kitchenPages';
+  import { blockedEventIds } from '$lib/blockedAccounts';
+  import { isBlockedLink } from '$lib/blockedLinks';
+  import ContentUnavailable from '../components/ContentUnavailable.svelte';
 
   // ── Lazy-loaded overlays ──────────────────────────────────────────
   // Heavy overlay components load on first open instead of shipping in
@@ -102,11 +122,12 @@
   // $lib/lazyComponentLoader): one import attempt in flight, no automatic
   // retries, and a failed import surfaces an error dialog with Retry/Close
   // instead of latching shut. A failed chunk import also dispatches
-  // vite:preloadError, which the recovery handler below turns into at most
-  // one reload per session; the dialogs are what users see once that
-  // reload has been used (or didn't help). Once loaded, a component stays
-  // mounted for the session (each renders nothing while closed) so later
-  // opens are instant and close transitions keep working.
+  // vite:preloadError, which the load recovery in app.html turns into at most
+  // one reload per session; the dialogs are what users see once that reload
+  // has been used, or when they have typed something it would have lost.
+  // Once loaded, a component stays mounted for the session (each renders
+  // nothing while closed) so later opens are instant and close transitions
+  // keep working.
 
   // Longform editor: the TipTap/ProseMirror stack. The selected draft lives
   // in articleDraftStore, so a retry only re-imports the chunk and never
@@ -114,6 +135,13 @@
   const longformEditorLoader = createLazyLoader(
     () => import('../components/reads/LongformEditorModal.svelte'),
     { enabled: browser, label: 'longform-editor' }
+  );
+
+  // Bite composer. What's being posted is saved per account ($lib/bites/draft),
+  // so a failed import loses nothing.
+  const biteComposerLoader = createLazyLoader(
+    () => import('../components/bites/BiteComposer.svelte'),
+    { enabled: browser, label: 'bite-composer' }
   );
 
   // Cheffy messenger: markdown-it. Wanted only while all three hold —
@@ -133,13 +161,104 @@
     cheffyOpen
   );
 
+  // Heavy modal/dock overlays deferred off the critical root layout chunk:
+  const walletModalLoader = createLazyLoader(
+    () => import('../components/wallet/WalletModal.svelte'),
+    { enabled: browser, label: 'wallet-modal' }
+  );
+
+  const postModalLoader = createLazyLoader(
+    () => import('../components/PostModal.svelte'),
+    { enabled: browser, label: 'post-modal' }
+  );
+
+  const monoComposerLoader = createLazyLoader(
+    () => import('../components/MonoComposerModal.svelte'),
+    { enabled: browser, label: 'mono-composer' }
+  );
+
+  const streamDockLoader = createLazyLoader(
+    () => import('../components/streams/StreamDock.svelte'),
+    { enabled: browser, label: 'stream-dock' }
+  );
+  const streamDockRequested = derived(streamPlayer, ($s) => Boolean($s.item));
+
+  const loginOverlayLoader = createLazyLoader(
+    () => import('../components/LoginOverlay.svelte'),
+    { enabled: browser, label: 'login-overlay' }
+  );
+
+  const profilePreviewLoader = createLazyLoader(
+    () => import('../components/ProfilePreviewModal.svelte'),
+    { enabled: browser, label: 'profile-preview' }
+  );
+  const profilePreviewRequested = derived(profilePreviewPubkey, ($pk) => Boolean($pk));
+
+  const cookingToolsLoader = createLazyLoader(
+    () => import('../components/CookingToolsWidget.svelte'),
+    { enabled: browser, label: 'cooking-tools' }
+  );
+  // The panel is also what rings timers: one saved before a reload has to ring
+  // without the panel being opened.
+  const cookingToolsRequested = derived(
+    [cookingToolsOpen, timerNeedsRinging],
+    ([$open, $ringing]) => $open || $ringing
+  );
+
+  const cookPlusDiscoveryLoader = createLazyLoader(
+    () => import('../components/CookPlusDiscoveryModal.svelte'),
+    { enabled: browser, label: 'cook-plus-discovery' }
+  );
+  const cookPlusDiscoveryRequested = derived(
+    [userPublickey, feedInitialLoadDone],
+    ([$pk, $done]) => Boolean($pk) && $done
+  );
+
   onMount(() => {
     const cleanups = [
       bindLazyLoaderToOpenState(longformEditorLoader, longformEditorOpen),
       trackLoadingPendingOp(longformEditorLoader, longformEditorOpen, 'Loading editor…'),
+      bindLazyLoaderToOpenState(biteComposerLoader, biteComposerOpen),
+      trackLoadingPendingOp(biteComposerLoader, biteComposerOpen, 'Loading editor…'),
       bindLazyLoaderToOpenState(cheffyMessengerLoader, cheffyMessengerRequested),
-      trackLoadingPendingOp(cheffyMessengerLoader, cheffyMessengerRequested, 'Loading Cheffy…')
+      trackLoadingPendingOp(cheffyMessengerLoader, cheffyMessengerRequested, 'Loading Cheffy…'),
+      bindLazyLoaderToOpenState(walletModalLoader, walletModalOpen),
+      trackLoadingPendingOp(walletModalLoader, walletModalOpen, 'Loading wallet…'),
+      bindLazyLoaderToOpenState(postModalLoader, postComposerOpen),
+      trackLoadingPendingOp(postModalLoader, postComposerOpen, 'Loading composer…'),
+      bindLazyLoaderToOpenState(monoComposerLoader, monoComposerOpen),
+      trackLoadingPendingOp(monoComposerLoader, monoComposerOpen, 'Loading composer…'),
+      bindLazyLoaderToOpenState(streamDockLoader, streamDockRequested),
+      bindLazyLoaderToOpenState(loginOverlayLoader, loginOverlayOpen),
+      trackLoadingPendingOp(loginOverlayLoader, loginOverlayOpen, 'Loading sign-in…'),
+      bindLazyLoaderToOpenState(profilePreviewLoader, profilePreviewRequested),
+      bindLazyLoaderToOpenState(cookingToolsLoader, cookingToolsRequested),
+      bindLazyLoaderToOpenState(cookPlusDiscoveryLoader, cookPlusDiscoveryRequested),
+      // Connect Spark WASM on demand the moment the user opens the wallet modal
+      walletModalOpen.subscribe((open) => {
+        if (open) void initializeWalletManager({ deferSpark: false });
+      }),
+      watchForSparkBackgroundStart()
     ];
+    void loadTimers();
+
+    // Defer offline sync service initialization until after initial paint
+    const scheduleIdle = (fn: () => void, fallbackMs: number) => {
+      if (typeof window !== 'undefined' && 'requestIdleCallback' in window) {
+        const id = (window as any).requestIdleCallback(fn, { timeout: fallbackMs });
+        return () => (window as any).cancelIdleCallback(id);
+      }
+      const id = setTimeout(fn, fallbackMs);
+      return () => clearTimeout(id);
+    };
+    cleanups.push(
+      scheduleIdle(() => {
+        import('$lib/syncService').catch((err) =>
+          console.warn('[layout] Deferred syncService load failed:', err)
+        );
+      }, 1500)
+    );
+
     return () => {
       for (const cleanup of cleanups) cleanup();
     };
@@ -163,25 +282,6 @@
       location.href = to.url.href;
     }
   });
-
-  // Recovery for chunk-load failures (stale deploy assets): reload AT MOST
-  // ONCE per browser session. The previous design re-armed after 10s of
-  // health, which produced a reload roughly every 10s on clients where the
-  // failure recurs indefinitely (e.g. iOS Safari with a content blocker or
-  // poisoned HTML cache). sessionStorage survives reloads in the same tab,
-  // so a recovery reload that didn't fix the problem can never repeat —
-  // further failures are only counted and logged.
-  const RECOVERY_RELOAD_KEY = 'zc:recovery-reload';
-
-  interface RecoveryReloadRecord {
-    /** Set when the one recovery reload of this session was triggered. */
-    reloadedAt?: number;
-    /** Total vite:preloadError events this session, including suppressed ones. */
-    errors: number;
-    /** Message of the most recent preload error (failing chunk URL when available). */
-    lastError?: string;
-    lastErrorAt?: number;
-  }
 
   onMount(() => {
     // Avatar clicks open the compact profile preview instead of
@@ -207,63 +307,7 @@
     };
     document.addEventListener('click', onAvatarClick, true);
 
-    const readRecord = (): RecoveryReloadRecord => {
-      try {
-        const parsed = JSON.parse(sessionStorage.getItem(RECOVERY_RELOAD_KEY) ?? '');
-        if (parsed && typeof parsed === 'object') {
-          const rec = parsed as Partial<RecoveryReloadRecord>;
-          return { ...rec, errors: typeof rec.errors === 'number' ? rec.errors : 0 };
-        }
-      } catch {
-        // Missing or corrupt record — start fresh.
-      }
-      return { errors: 0 };
-    };
-
-    const onPreloadError = (event: Event) => {
-      // Vite attaches the underlying error as `payload` on the event.
-      const payload = (event as Event & { payload?: unknown }).payload;
-      const message =
-        payload instanceof Error ? payload.message : String(payload ?? 'unknown preload error');
-
-      const record = readRecord();
-      record.errors += 1;
-      record.lastError = message;
-      record.lastErrorAt = Date.now();
-
-      if (record.reloadedAt) {
-        // Already used this session's one recovery reload — never reload
-        // again. Persist the counter for diagnostics and let the failure
-        // surface normally (SvelteKit error handling / console).
-        try {
-          sessionStorage.setItem(RECOVERY_RELOAD_KEY, JSON.stringify(record));
-        } catch {
-          // ignore storage errors
-        }
-        console.warn(
-          `[recovery] Chunk preload failed again after recovery reload (error #${record.errors}); suppressing further reloads.`,
-          message
-        );
-        return;
-      }
-
-      record.reloadedAt = Date.now();
-      try {
-        // sessionStorage writes are synchronous — the record is durably in
-        // place before reload() below, so the post-reload page always sees
-        // reloadedAt and cannot reload a second time.
-        sessionStorage.setItem(RECOVERY_RELOAD_KEY, JSON.stringify(record));
-      } catch {
-        // No storage means no loop protection — never reload in that case.
-        return;
-      }
-      event.preventDefault();
-      location.reload();
-    };
-    window.addEventListener('vite:preloadError', onPreloadError);
-
     return () => {
-      window.removeEventListener('vite:preloadError', onPreloadError);
       document.removeEventListener('click', onAvatarClick, true);
     };
   });
@@ -272,6 +316,23 @@
   export let data: LayoutData = {} as LayoutData;
   // Also reference it to satisfy svelte-check (it can be unused in markup)
   $: data;
+  // Cooking preferences beta: off unless PUBLIC_KITCHEN_PROFILE_ENABLED is 'true'.
+  $: kitchenProfileFlag.set(data?.kitchenProfileEnabled === 'true');
+  // Cheffy automatic memory: off unless PUBLIC_CHEFFY_AUTO_MEMORY_ENABLED is
+  // 'true' (any other or missing value is off), and only with the flag above.
+  $: cheffyAutoMemoryFlag.set(data?.cheffyAutoMemoryEnabled === 'true');
+  // Nourish carb line: off unless PUBLIC_NOURISH_CARB_LINE_ENABLED is 'true'.
+  $: nourishCarbLineFlag.set(data?.nourishCarbLineEnabled === 'true');
+  // Sous Chef cooking: off unless PUBLIC_SOUS_CHEF_COOK_ENABLED is 'true'.
+  $: sousChefCookFlag.set(data?.sousChefCookEnabled === 'true');
+  // Keepers: off unless PUBLIC_KEEPERS_ENABLED is 'true', and only with Sous Chef cooking.
+  $: keepersFlag.set(data?.keepersEnabled === 'true' && data?.sousChefCookEnabled === 'true');
+  // Dinner changes: off unless PUBLIC_DINNER_CHANGES_ENABLED is 'true'.
+  $: dinnerChangesFlag.set(data?.dinnerChangesEnabled === 'true');
+  // Taste Test: off unless PUBLIC_TASTE_TEST_ENABLED is 'true'.
+  $: tasteTestFlag.set(data?.tasteTestEnabled === 'true');
+  // Cooks' public pages: off unless KITCHEN_PAGES_ENABLED is 'true'.
+  $: kitchenPagesFlag.set(data?.kitchenPagesEnabled === true);
 
   // Site-wide meta tag defaults
   const siteUrl = 'https://zap.cooking';
@@ -314,6 +375,7 @@
     $page.url.pathname.startsWith('/recipe/') ||
     $page.url.pathname.startsWith('/r/') ||
     $page.url.pathname.startsWith('/pack/') ||
+    !!$page.data.kitchenPage ||
     pathSegment.startsWith('note1') ||
     pathSegment.startsWith('nevent1') ||
     /^[0-9a-f]{64}$/.test(pathSegment);
@@ -370,6 +432,16 @@
     if (scroller) scroller.scrollTop = 0;
   }
 
+  async function askAboutNotifications() {
+    try {
+      const { requestPermissionsOnAppLaunch } = await import('$lib/native/notifications');
+      // A route change can finish while the module is downloading.
+      if (!isLandingRoute($page.route.id)) await requestPermissionsOnAppLaunch();
+    } catch (error) {
+      console.error('[Layout] Error requesting notification permissions:', error);
+    }
+  }
+
   onMount(async () => {
     try {
       // Block accidental nsec pastes everywhere except the login/key-import
@@ -385,15 +457,9 @@
       // Public landing visits must not prompt for notification permission.
       // Other app routes keep their existing launch flow; timer notifications
       // still request permission from their own user-triggered controls.
-      if (browser && !isLandingRoute($page.route.id)) {
-        try {
-          const { requestPermissionsOnAppLaunch } = await import('$lib/native/notifications');
-          // A route change can finish while the module is downloading.
-          if (!isLandingRoute($page.route.id)) await requestPermissionsOnAppLaunch();
-        } catch (error) {
-          console.error('[Layout] Error requesting notification permissions:', error);
-        }
-      }
+      // Not awaited: the question can stay open for as long as the visitor likes,
+      // and sign-in below must not wait for the answer.
+      if (browser && !isLandingRoute($page.route.id)) void askAboutNotifications();
 
       // Initialize auth manager
       authManager = createAuthManager($ndk);
@@ -481,8 +547,13 @@
         } else {
           // A settled unauthenticated state must never keep a pubkey around
           // (locked vault, failed NIP-07 restore): clear it before the
-          // transition guard below.
-          userPublickey.set('');
+          // transition guard below. The isLoading ping while a NIP-07 or
+          // NIP-46 session restores is not settled: clearing there flipped
+          // the pubkey to '' and back, and every per-account screen reset as
+          // if the account had switched (issue #1066: Cheffy's first message
+          // vanished). A failed restore ends with isLoading false and still
+          // clears it.
+          if (!state.isLoading) userPublickey.set('');
           // Logout cleanup only on a genuine authenticated → logged-out
           // transition. Intermediate unauthenticated states (the isLoading
           // ping while a NIP-07/NIP-46 session restores on refresh) must
@@ -494,6 +565,7 @@
           }
           stopMessageSubscription();
           clearMessages();
+          resetInboxMove();
           clearDecryptCache();
           clearUnwrapCache();
           stopGroupSubscription();
@@ -535,8 +607,16 @@
         wasAuthenticated = isAuthenticatedNow;
       });
 
-      // Initialize wallet manager to restore saved wallets
-      initializeWalletManager();
+      // Initialize wallet manager on idle to restore lightweight wallets (NWC/WebLN)
+      // while leaving the ~5 MB gz Breez Spark WASM for watchForSparkBackgroundStart.
+      if (browser && 'requestIdleCallback' in window) {
+        (window as any).requestIdleCallback(
+          () => void initializeWalletManager({ deferSpark: true }),
+          { timeout: 2000 }
+        );
+      } else {
+        setTimeout(() => void initializeWalletManager({ deferSpark: true }), 1500);
+      }
 
       // Remember the active wallet whenever it changes so the next login
       // can auto-restore it from the Nostr backups (logout wipes the
@@ -667,6 +747,7 @@
              zero in app.css so no space is reserved. -->
         <div
           class="header-blur fixed top-0 left-0 right-0 lg:left-[calc(14rem_+_5px)] xl:left-[calc(20rem_+_5px)] z-30 py-3 px-4 xl:hidden"
+          class:phone-hidden={$page.url.pathname === '/bites'}
           on:click|self={scrollToTop}
         >
           <Header />
@@ -699,23 +780,43 @@
           <!-- Grow the page content so the footer is pushed to the bottom on
                short pages instead of floating mid-viewport. -->
           <div id="app-content" tabindex="-1" class="flex-1 min-w-0 max-w-full">
-            <slot />
+            {#if isBlockedLink($page.url.pathname, $blockedEventIds)}
+              <ContentUnavailable />
+            {:else}
+              <slot />
+            {/if}
           </div>
           {#if !kitchenMode && !$page.url.pathname.startsWith('/messages') && !$page.url.pathname.startsWith('/groups')}
-            <Footer />
+            <div class="contents" class:phone-hidden={$page.url.pathname === '/bites'}>
+              <Footer />
+            </div>
           {/if}
         </div>
       </div>
       <!-- Floating controls yield to a page-owned bottom bar (see
-           $lib/stores/bottomDock) so nothing overlaps it. -->
-      {#if !kitchenMode && !$page.url.pathname.startsWith('/messages') && !$page.url.pathname.startsWith('/groups') && !$postComposerOpen && !$bottomDockOccupied}
+           $lib/stores/bottomDock) so nothing overlaps it.
+           They also hide while the wallet is open: on phones they would cover
+           the wallet's own buttons. -->
+      {#if !kitchenMode && !$page.url.pathname.startsWith('/messages') && !$page.url.pathname.startsWith('/groups') && !$postComposerOpen && !$monoComposerOpen && !$bottomDockOccupied && !$walletModalOpen}
         <CreateMenuButton variant="floating" />
       {/if}
-      {#if !kitchenMode && !$page.url.pathname.startsWith('/messages') && !$page.url.pathname.startsWith('/groups') && !$bottomDockOccupied}
+      {#if !kitchenMode && !$page.url.pathname.startsWith('/messages') && !$page.url.pathname.startsWith('/groups') && !$bottomDockOccupied && !$walletModalOpen}
         <ScrollToTopButton />
       {/if}
-      {#if !kitchenMode}<BottomNav />
-        <CookingToolsWidget />{/if}
+      {#if !kitchenMode}
+        <BottomNav />
+        {#if $cookingToolsLoader.component}
+          <svelte:component this={$cookingToolsLoader.component} />
+        {:else if $cookingToolsOpen && $cookingToolsLoader.status === 'failed'}
+          <LazyLoadErrorDialog
+            title="Couldn't load cooking tools"
+            message="The cooking tools panel didn't download. Check your connection and try again."
+            error={$cookingToolsLoader.error}
+            onRetry={cookingToolsLoader.retry}
+            onClose={() => cookingToolsStore.close()}
+          />
+        {/if}
+      {/if}
       {#if showCheffy && $cheffyMessengerLoader.component}
         <!-- The floating launcher was retired (A2); Cheffy opens from the
              header Intelligence menu's "Ask Cheffy" item. The messenger
@@ -733,8 +834,39 @@
       <MobileNavDrawer />
       <UserSidePanel />
       <MobileSearchOverlay />
-      <ProfilePreviewModal />
-      <PostModal bind:open={$postComposerOpen} />
+      {#if $profilePreviewLoader.component}
+        <svelte:component this={$profilePreviewLoader.component} />
+      {:else if $profilePreviewRequested && $profilePreviewLoader.status === 'failed'}
+        <LazyLoadErrorDialog
+          title="Couldn't load profile"
+          message="The profile preview didn't download. Check your connection and try again."
+          error={$profilePreviewLoader.error}
+          onRetry={profilePreviewLoader.retry}
+          onClose={closeProfilePreview}
+        />
+      {/if}
+      {#if $postModalLoader.component}
+        <svelte:component this={$postModalLoader.component} bind:open={$postComposerOpen} />
+      {:else if $postComposerOpen && $postModalLoader.status === 'failed'}
+        <LazyLoadErrorDialog
+          title="Couldn't load post composer"
+          message="The post composer didn't download. Check your connection and try again."
+          error={$postModalLoader.error}
+          onRetry={postModalLoader.retry}
+          onClose={() => postComposerOpen.set(false)}
+        />
+      {/if}
+      {#if $monoComposerLoader.component}
+        <svelte:component this={$monoComposerLoader.component} />
+      {:else if $monoComposerOpen && $monoComposerLoader.status === 'failed'}
+        <LazyLoadErrorDialog
+          title="Couldn't load composer"
+          message="The composer didn't download. Check your connection and try again."
+          error={$monoComposerLoader.error}
+          onRetry={monoComposerLoader.retry}
+          onClose={closeMonoComposer}
+        />
+      {/if}
       <DraftDock />
       {#if $longformEditorLoader.component}
         <svelte:component this={$longformEditorLoader.component} />
@@ -745,9 +877,44 @@
           onClose={closeEditor}
         />
       {/if}
-      <WalletModal />
-      {#if $loginOverlayOpen}
-        <LoginOverlay />
+      {#if $biteComposerOpen && $biteComposerLoader.component}
+        <svelte:component this={$biteComposerLoader.component} />
+      {:else if $biteComposerOpen && $biteComposerLoader.status === 'failed'}
+        <LazyLoadErrorDialog
+          title="Couldn't load the editor"
+          message="The Bite editor didn't download. Check your connection and try again. If this keeps happening, reload the page."
+          error={$biteComposerLoader.error}
+          onRetry={biteComposerLoader.retry}
+          onClose={() => biteComposerOpen.set(false)}
+        />
+      {/if}
+      {#if $bitePosting}
+        <!-- Already here: the composer, which starts every one, imports it too. -->
+        {#await import('../components/bites/BitePostingStrip.svelte') then strip}
+          <svelte:component this={strip.default} />
+        {/await}
+      {/if}
+      {#if $walletModalLoader.component}
+        <svelte:component this={$walletModalLoader.component} />
+      {:else if $walletModalOpen && $walletModalLoader.status === 'failed'}
+        <LazyLoadErrorDialog
+          title="Couldn't load wallet"
+          message="The wallet interface didn't download. Check your connection and try again."
+          error={$walletModalLoader.error}
+          onRetry={walletModalLoader.retry}
+          onClose={closeWallet}
+        />
+      {/if}
+      {#if $loginOverlayOpen && $loginOverlayLoader.component}
+        <svelte:component this={$loginOverlayLoader.component} />
+      {:else if $loginOverlayOpen && $loginOverlayLoader.status === 'failed'}
+        <LazyLoadErrorDialog
+          title="Couldn't load sign-in"
+          message="The sign-in dialog didn't download. Check your connection and try again."
+          error={$loginOverlayLoader.error}
+          onRetry={loginOverlayLoader.retry}
+          onClose={() => loginOverlayOpen.set(false)}
+        />
       {/if}
       {#if authManager}
         <!-- The passkey/backup nudge shows only in Settings and Notifications
@@ -756,14 +923,32 @@
         <VaultUnlockOutcomeDialog />
       {/if}
       {#if !kitchenMode}
-        <CookPlusDiscoveryModal membershipEnabled={data.membershipEnabled === 'true'} />
+        {#if $cookPlusDiscoveryLoader.component}
+          <svelte:component
+            this={$cookPlusDiscoveryLoader.component}
+            membershipEnabled={data.membershipEnabled === 'true'}
+          />
+        {/if}
         <CookPlusPromoBar membershipEnabled={data.membershipEnabled === 'true'} />
         <AppBanner enabled={data.appBannerEnabled === 'true'} />
+        <InboxNotice />
       {/if}
+      <SignOutWarning />
+      <OtherTabAccountNotice />
       <ToastContainer />
       <PendingIndicator />
       <MiningIndicator />
-      <StreamDock />
+      {#if $streamDockLoader.component}
+        <svelte:component this={$streamDockLoader.component} />
+      {:else if $streamDockRequested && $streamDockLoader.status === 'failed'}
+        <LazyLoadErrorDialog
+          title="Couldn't load stream player"
+          message="The stream player didn't download. Check your connection and try again."
+          error={$streamDockLoader.error}
+          onRetry={streamDockLoader.retry}
+          onClose={stopStream}
+        />
+      {/if}
     </div>
   </div>
 </ErrorBoundary>
@@ -806,6 +991,13 @@
     display: none;
   }
   /* Safe area support for Android/iOS edge-to-edge displays */
+  /* /bites fills a phone's screen and brings its own menu button. */
+  @media (max-width: 1023px) {
+    .phone-hidden {
+      display: none;
+    }
+  }
+
   .safe-area-container {
     padding-left: env(safe-area-inset-left, 0px);
     padding-right: env(safe-area-inset-right, 0px);

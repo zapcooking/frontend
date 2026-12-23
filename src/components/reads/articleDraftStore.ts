@@ -1,6 +1,8 @@
 /**
  * Article Draft Store
- * Manages article drafts in localStorage with NIP-37 sync support
+ * Manages article drafts in localStorage with NIP-37 sync support. Only the
+ * signed-in account's drafts are ever loaded, changed or synced here (see
+ * $lib/draftStorage).
  */
 
 import { writable, derived, get } from 'svelte/store';
@@ -8,7 +10,6 @@ import { browser } from '$app/environment';
 import {
 	type ArticleDraft,
 	type DraftStatus,
-	ARTICLE_DRAFT_STORAGE_KEY,
 	createEmptyDraft
 } from '$lib/articleEditor';
 import {
@@ -16,13 +17,21 @@ import {
 	publishArticleDraft,
 	deleteDraftRemote,
 	isDraftSyncAvailable,
-	fetchRemoteDrafts,
+	resumeDraftUploads,
+	fetchRemoteDraftSet,
 	type RemoteDraft
 } from '$lib/nip37DraftService';
 import { hasArticleDraftContent } from '$lib/draftContent';
+import { ARTICLE_DRAFTS, loadDraftList, saveDraftList } from '$lib/draftStorage';
+import { draftOwner, onDraftOwnerChange } from '$lib/draftOwner';
+import { uploadDates } from '$lib/draftUploads';
+import { deleteFromRelays, keepDraft, withoutDeleted } from '$lib/draftDeletions';
 
 // Store for all drafts
 export const drafts = writable<ArticleDraft[]>([]);
+
+// Drafts this account has on relays, as of the last sync, and their dates there.
+let onRelays: ReadonlyMap<string, number> = new Map();
 
 // Store for the currently active draft ID
 export const currentDraftId = writable<string | null>(null);
@@ -67,23 +76,16 @@ function partitionEmptyDrafts(list: ArticleDraft[]): { kept: ArticleDraft[]; emp
 export function loadDrafts(): ArticleDraft[] {
 	if (!browser) return [];
 	
-	try {
-		const stored = localStorage.getItem(ARTICLE_DRAFT_STORAGE_KEY);
-		if (!stored) return [];
-		
-		const parsed = JSON.parse(stored) as ArticleDraft[];
-		// Sweep empties left behind by builds that persisted before content
-		const { kept, empties } = partitionEmptyDrafts(parsed);
-		if (empties.length > 0) {
-			console.log(`[ArticleDrafts] Swept ${empties.length} empty draft(s)`);
-			persistDrafts(kept);
-		}
-		drafts.set(kept);
-		return kept;
-	} catch (error) {
-		console.error('[ArticleDrafts] Error loading drafts:', error);
-		return [];
+	// Sweep empties left behind by builds that persisted before content
+	const { kept, empties } = partitionEmptyDrafts(
+		loadDraftList<ArticleDraft>(ARTICLE_DRAFTS, get(draftOwner))
+	);
+	if (empties.length > 0) {
+		console.log(`[ArticleDrafts] Swept ${empties.length} empty draft(s)`);
+		persistDrafts(kept);
 	}
+	drafts.set(kept);
+	return kept;
 }
 
 /**
@@ -91,14 +93,18 @@ export function loadDrafts(): ArticleDraft[] {
  */
 function persistDrafts(allDrafts: ArticleDraft[]): void {
 	if (!browser) return;
-	
-	try {
-		localStorage.setItem(ARTICLE_DRAFT_STORAGE_KEY, JSON.stringify(allDrafts));
-	} catch (error) {
-		console.error('[ArticleDrafts] Error persisting drafts:', error);
-		draftStatus.set('error');
-	}
+	if (!saveDraftList(ARTICLE_DRAFTS, get(draftOwner), allDrafts)) draftStatus.set('error');
 }
+
+/**
+ * Delete from relays a draft that's gone from here. One that was never uploaded
+ * may be someone else's, so its id only goes there if the draft is there.
+ */
+const forget = (draft: ArticleDraft) =>
+	deleteFromRelays(draft.id, 'article', {
+		uploaded: !draft.localOnly,
+		remoteAt: onRelays.get(draft.id)
+	});
 
 /**
  * Save or update a draft
@@ -106,12 +112,12 @@ function persistDrafts(allDrafts: ArticleDraft[]): void {
  */
 export function saveDraft(draft: ArticleDraft, syncToRelays: boolean = true): { draftId: string; syncPromise?: Promise<boolean> } {
 	const hasContent = hasArticleDraftContent(draft);
-	const isStored = get(drafts).some((d) => d.id === draft.id);
+	const storedDraft = get(drafts).find((d) => d.id === draft.id);
 
 	// No title, no body, no attachment, and nothing on disk yet: keep it
 	// pending. Don't persist, don't sync. The id stays stable so the editor
 	// keeps working on the same draft once the user does type something.
-	if (!hasContent && !isStored) {
+	if (!hasContent && !storedDraft) {
 		pendingDraft.update((p) => (p?.id === draft.id ? { ...draft } : p));
 		draftStatus.set('saved');
 		return { draftId: draft.id };
@@ -121,26 +127,27 @@ export function saveDraft(draft: ArticleDraft, syncToRelays: boolean = true): { 
 	// contentful relay copy would be resurrected by the next merge, so drop
 	// it from storage, tombstone it on relays, and return it to pending so
 	// the open editor keeps working on the same id.
-	if (!hasContent) {
+	if (!hasContent && storedDraft) {
 		drafts.update((allDrafts) => {
 			const newDrafts = allDrafts.filter((d) => d.id !== draft.id);
 			persistDrafts(newDrafts);
 			return newDrafts;
 		});
-		pendingDraft.set({ ...draft });
-		if (isDraftSyncAvailable()) {
-			deleteDraftRemote(draft.id, 'article').catch((e) => {
-				console.error(`[ArticleDrafts] Failed to tombstone emptied draft ${draft.id}:`, e);
-			});
-		}
+		pendingDraft.set({ ...draft, localOnly: storedDraft.localOnly });
+		void forget(storedDraft);
 		draftStatus.set('saved');
 		return { draftId: draft.id };
 	}
 
 	draftStatus.set('saving');
+	if (!storedDraft) keepDraft(draft.id);
+	const pending = get(pendingDraft);
+	const before = storedDraft ?? (pending?.id === draft.id ? pending : undefined);
 	
 	const updatedDraft = {
 		...draft,
+		// An autosave isn't the author choosing to save it.
+		localOnly: syncToRelays ? undefined : before?.localOnly,
 		updatedAt: Date.now()
 	};
 	
@@ -165,10 +172,11 @@ export function saveDraft(draft: ArticleDraft, syncToRelays: boolean = true): { 
 	// Sync to relays if available and requested
 	let syncPromise: Promise<boolean> | undefined;
 	if (syncToRelays && isDraftSyncAvailable()) {
+		resumeDraftUploads();
 		// Use debounced publish for auto-saves, immediate for manual saves
-		publishArticleDraftDebounced(updatedDraft);
+		publishArticleDraftDebounced(updatedDraft, get(draftOwner));
 		// For immediate sync (manual save), return a promise
-		syncPromise = publishArticleDraft(updatedDraft);
+		syncPromise = publishArticleDraft(updatedDraft, get(draftOwner));
 	}
 	
 	draftStatus.set('saved');
@@ -181,6 +189,7 @@ export function saveDraft(draft: ArticleDraft, syncToRelays: boolean = true): { 
  * Also deletes from remote relays if NIP-37 sync is available
  */
 export async function deleteDraft(draftId: string): Promise<void> {
+	const deleted = get(drafts).find((d) => d.id === draftId);
 	pendingDraft.update((p) => (p?.id === draftId ? null : p));
 	drafts.update((allDrafts) => {
 		const newDrafts = allDrafts.filter((d) => d.id !== draftId);
@@ -189,8 +198,8 @@ export async function deleteDraft(draftId: string): Promise<void> {
 	});
 	
 	// Delete from remote relays if available
-	if (isDraftSyncAvailable()) {
-		await deleteDraftRemote(draftId, 'article');
+	if (deleted) {
+		await forget(deleted);
 	}
 	
 	// Clear current draft if it was deleted
@@ -250,16 +259,32 @@ export async function syncDraftsFromRemote(): Promise<void> {
 	if (!browser || !isDraftSyncAvailable()) return;
 	
 	try {
-		const remoteDrafts = await fetchRemoteDrafts();
+		const owner = get(draftOwner);
+		const { drafts: fetched, foreignIds, complete } = await fetchRemoteDraftSet();
+		// Someone else is signed in by now: these aren't theirs.
+		if (get(draftOwner) !== owner) return;
+		// Not known what the relays have: nothing here counts as missing there.
+		if (!complete) return;
+		const remoteDrafts = withoutDeleted(fetched, owner);
 		
 		// Filter for article drafts only
 		const articleDrafts = remoteDrafts
 			.filter(rd => rd.draftType === 'article')
 			.map(rd => rd.draft as ArticleDraft);
-		const remoteIds = new Set(articleDrafts.map((d) => d.id));
+		onRelays = new Map(
+			remoteDrafts.filter((rd) => rd.draftType === 'article').map((rd) => [rd.id, rd.createdAt])
+		);
 		
-		// Merge with local drafts
-		const localDrafts = get(drafts);
+		// Exclude remote recipe IDs and foreign app draft IDs (notes/polls under
+		// the same kind 31234) so stale cached local copies are never republished
+		// over another draft type with the same d-tag.
+		const notOurs = new Set(foreignIds);
+		const recipeIds = new Set(
+			remoteDrafts.filter((rd) => rd.draftType === 'recipe').map((rd) => rd.id)
+		);
+		const localDrafts = get(drafts).filter(
+			(d) => !notOurs.has(d.id) && !recipeIds.has(d.id)
+		);
 		const mergedMap = new Map<string, ArticleDraft>();
 		
 		// Add remote drafts first
@@ -278,8 +303,9 @@ export async function syncDraftsFromRemote(): Promise<void> {
 		// Sweep content-less drafts on either side; tombstone the remote ones
 		const { kept, empties } = partitionEmptyDrafts(Array.from(mergedMap.values()));
 		for (const empty of empties) {
-			if (remoteIds.has(empty.id)) {
-				deleteDraftRemote(empty.id, 'article').catch((e) => {
+			const remoteAt = onRelays.get(empty.id);
+			if (remoteAt !== undefined) {
+				deleteDraftRemote(empty.id, 'article', owner, remoteAt).catch((e) => {
 					console.error(`[ArticleDrafts] Failed to remove empty draft ${empty.id} from remote:`, e);
 				});
 			}
@@ -293,21 +319,41 @@ export async function syncDraftsFromRemote(): Promise<void> {
 		drafts.set(merged);
 		persistDrafts(merged);
 		
-		// Nothing came back (no drafts, or the fetch failed and returned []):
+		// Nothing came back (no drafts, or only relays without them answered):
 		// don't treat every local draft as new and republish the lot.
 		if (articleDrafts.length === 0) return;
 		
 		// Sync any local-only or newer drafts back to remote
-		for (const draft of merged) {
-			const remote = remoteDrafts.find(rd => rd.draftType === 'article' && rd.id === draft.id);
-			if (!remote || draft.updatedAt > remote.createdAt) {
-				publishArticleDraftDebounced(draft);
-			}
+		const waiting = merged.filter((draft) => {
+			if (draft.localOnly || notOurs.has(draft.id) || recipeIds.has(draft.id)) return false;
+			const remoteAt = onRelays.get(draft.id);
+			return remoteAt === undefined || draft.updatedAt > remoteAt;
+		});
+		const dateFor = await uploadDates(owner, waiting, onRelays);
+		if (get(draftOwner) !== owner) return;
+		for (const { id } of waiting) {
+			// As it is now: it can have been changed or deleted meanwhile.
+			const draft = get(drafts).find((d) => d.id === id);
+			const changedAt = draft && dateFor(draft);
+			if (draft && changedAt) publishArticleDraftDebounced(draft, owner, changedAt);
 		}
 	} catch (error) {
 		console.error('[ArticleDrafts] Error syncing from remote:', error);
 	}
 }
+
+// Another account: its own drafts. Someone who has just signed in keeps the
+// article they were writing open.
+onDraftOwnerChange((from) => {
+	onRelays = new Map();
+	if (from) {
+		longformEditorOpen.set(false);
+		currentDraftId.set(null);
+		pendingDraft.set(null);
+		draftStatus.set('saved');
+	}
+	loadDrafts();
+});
 
 // Initialize drafts on module load (browser only)
 if (browser) {

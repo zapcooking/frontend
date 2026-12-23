@@ -1,14 +1,16 @@
 <script lang="ts">
   import { page } from '$app/stores';
   import { goto } from '$app/navigation';
+  import { signInPath } from '$lib/auth/signInReturn';
   import { onMount, onDestroy } from 'svelte';
   import { get } from 'svelte/store';
   import { userPublickey } from '$lib/nostr';
+  import { isExtensionMissing } from '$lib/extensionRestore';
   import { 
     groceryStore, 
     getGroceryList, 
     getGroceryItemsByCategory,
-    grocerySaving,
+    groceryLoadFailed,
     groceryInitialized
   } from '$lib/stores/groceryStore';
   import { plannerStore } from '$lib/stores/plannerStore';
@@ -23,11 +25,15 @@
   import CheckIcon from 'phosphor-svelte/lib/Check';
   import XIcon from 'phosphor-svelte/lib/X';
   import PencilSimpleIcon from 'phosphor-svelte/lib/PencilSimple';
-  import CircleNotchIcon from 'phosphor-svelte/lib/CircleNotch';
   import PanLoader from '../../../../components/PanLoader.svelte';
   import Modal from '../../../../components/Modal.svelte';
   import Button from '../../../../components/Button.svelte';
   import SortableGroceryCategory from '../../../../components/grocery/SortableGroceryCategory.svelte';
+  import { askAgain, type AskAgain } from '$lib/askAgain';
+  import type { DeleteResult } from '$lib/grocery/deleteStopped';
+  import GroceryDeleteNotice from '../../../../components/grocery/GroceryDeleteNotice.svelte';
+  import GrocerySaveNotices from '../../../../components/grocery/GrocerySaveNotices.svelte';
+  import GroceryLoadNotice from '../../../../components/grocery/GroceryLoadNotice.svelte';
   import AddItemForm from '../../../../components/grocery/AddItemForm.svelte';
   import CalendarBlankIcon from 'phosphor-svelte/lib/CalendarBlank';
   import WarningIcon from 'phosphor-svelte/lib/Warning';
@@ -100,15 +106,21 @@
   }
 
   // Delete the list
-  async function deleteList() {
-    if (!list) return;
-    
+  let stopped: Extract<DeleteResult, { deleted: false }> | null = null;
+
+  /** `again`: Try again was tapped, after a delete was stopped. */
+  async function deleteList(again?: AskAgain) {
+    if (!list || isDeleting) return;
+    if (!again) stopped = null;
+
     isDeleting = true;
     try {
-      const success = await groceryStore.deleteList(listId);
-      if (success) {
-        goto('/my-kitchen/grocery');
-      }
+      const result = await groceryStore.deleteLists(
+        [listId],
+        stopped && again ? { confirmed: stopped.confirmed, again } : undefined
+      );
+      if (result.deleted) goto('/my-kitchen/grocery');
+      else stopped = result;
     } catch (error) {
       console.error('Failed to delete list:', error);
     } finally {
@@ -127,10 +139,12 @@
   }
 
   let retryingUnresolved = false;
+  let retryUnresolvedFailed = false;
 
   async function retryUnresolvedRecipes() {
     if (!list?.sourceWeekId || !list.unresolvedRecipes?.length || retryingUnresolved) return;
     retryingUnresolved = true;
+    retryUnresolvedFailed = false;
     try {
       const result = await generateWeekGrocerySnapshot(list.sourceWeekId);
       if (result) {
@@ -139,6 +153,7 @@
       }
     } catch (error) {
       console.error('[Grocery] Failed to retry unresolved recipes', error);
+      retryUnresolvedFailed = true;
     } finally {
       retryingUnresolved = false;
     }
@@ -153,13 +168,17 @@
 
   onMount(async () => {
     if (!$userPublickey) {
-      goto('/login');
+      goto(signInPath());
       return;
     }
     
+    await openList();
+  });
+
+  async function openList(again?: AskAgain) {
     // Only load if not already initialized (to preserve locally created lists)
-    if (!$groceryInitialized) {
-      await groceryStore.load();
+    if (again || !$groceryInitialized) {
+      await groceryStore.load(again && { again, listId });
     }
 
     const currentList = get(groceryStore).lists.find((entry) => entry.id === listId);
@@ -170,7 +189,7 @@
         groceryStore.syncMealPlanSources(currentList.sourceWeekId, week.plan);
       }
     }
-  });
+  }
 
   onDestroy(() => {
     // Save any pending changes
@@ -182,12 +201,22 @@
   <title>{list?.title || 'Grocery List'} - zap.cooking</title>
 </svelte:head>
 
-{#if !list}
+{#if !list && ($groceryLoadFailed || isExtensionMissing($userPublickey))}
+  <GroceryLoadNotice retry={(again) => openList(again)} />
+{:else if !list}
   <div class="flex justify-center items-center py-16">
     <PanLoader size="md" />
   </div>
 {:else}
   <div class="flex flex-col gap-4 max-w-2xl">
+    <GrocerySaveNotices {listId} />
+    {#if stopped}
+      <GroceryDeleteNotice
+        stopped={stopped.stopped}
+        retrying={isDeleting}
+        retry={() => deleteList(askAgain())}
+      />
+    {/if}
     <!-- Header -->
     <div class="flex flex-col gap-4">
       <!-- Back link and actions -->
@@ -202,14 +231,6 @@
         </a>
 
         <div class="flex items-center gap-2">
-          <!-- Saving indicator -->
-          {#if $grocerySaving}
-            <div class="flex items-center gap-1.5 text-sm text-caption">
-              <CircleNotchIcon size={16} class="animate-spin" />
-              <span>Saving...</span>
-            </div>
-          {/if}
-
           <!-- Delete button -->
           <button
             on:click={() => deleteConfirmOpen = true}
@@ -330,6 +351,11 @@
             {list.unresolvedRecipes.length === 1 ? 'recipe' : 'recipes'}
             couldn't be loaded while building this grocery list.
           </p>
+          {#if retryUnresolvedFailed}
+            <p class="text-xs text-red-500 mt-1" role="alert">
+              That didn't work. Check your connection and try again.
+            </p>
+          {/if}
         </div>
         <button
           type="button"
@@ -452,7 +478,7 @@
         Cancel
       </Button>
       <button
-        on:click={deleteList}
+        on:click={() => deleteList()}
         disabled={isDeleting}
         class="px-4 py-2 bg-red-500 hover:bg-red-600 text-white rounded-full font-semibold transition-colors disabled:opacity-50"
       >

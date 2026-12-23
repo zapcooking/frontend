@@ -6,7 +6,7 @@
  *
  * Self-contained on purpose: the marketplace's LNURL helpers
  * (getInvoiceFromLightningAddress) live in a module that imports NDK, and
- * they don't check the returned amount — they hand back data.pr as-is.
+ * this page doesn't need the rest of it.
  */
 
 import { decodeInvoice } from '@getalby/lightning-tools';

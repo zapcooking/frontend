@@ -6,6 +6,7 @@
   import { ndk, userPublickey, ensureNdkConnected } from '$lib/nostr';
   import { nip19 } from 'nostr-tools';
   import { lightningService } from '$lib/lightningService';
+  import { askUntil, pollForPayment, type PaymentPolling } from '$lib/paymentPolling';
   import { BOOST_PRICING, BOOST_DURATION_KEYS, type BoostDurationKey } from '$lib/boostPricing';
   import BoostedRecipeCard from '../../components/BoostedRecipeCard.svelte';
 
@@ -27,9 +28,11 @@
   let loading = false;
   let error: string | null = null;
   let boostId: string | null = null;
-  let receiveRequestId: string | null = null;
   let paymentHash: string | null = null;
-  let pollInterval: ReturnType<typeof setInterval> | null = null;
+  let polling: PaymentPolling | null = null;
+  let paymentWindow: { close(): void } | null = null;
+  let placement = 0; // goes up when the form is cleared
+  let pageLeft = false;
   let paymentConfirmed = false;
 
   // Step tracking
@@ -37,7 +40,8 @@
   $: isLoggedIn = $userPublickey && $userPublickey.length > 0;
 
   onDestroy(() => {
-    stopPaymentPolling();
+    pageLeft = true;
+    polling?.stop();
   });
 
   // ── Auto-populate from ?recipe= query param ──────────────────────
@@ -121,7 +125,6 @@
   }
 
   function resetRecipe() {
-    stopPaymentPolling();
     recipeNaddr = '';
     recipeTitle = '';
     recipeImage = '';
@@ -131,8 +134,8 @@
     error = null;
     paymentConfirmed = false;
     boostId = null;
-    receiveRequestId = null;
     paymentHash = null;
+    placement++;
     loading = false;
   }
 
@@ -151,6 +154,9 @@
 
     loading = true;
     error = null;
+
+    // An earlier invoice may have been paid after its window was closed.
+    const askedAgain = polling?.askBeforeNewPayment();
 
     try {
       const response = await fetch('/api/boost/create-invoice', {
@@ -178,27 +184,17 @@
       }
 
       const data = await response.json();
+      await askedAgain;
+      if (pageLeft || paymentConfirmed) return;
       boostId = data.boostId;
-      receiveRequestId = data.receiveRequestId;
       paymentHash = data.paymentHash;
 
-      const { setPaid } = await lightningService.launchPayment({
-        invoice: data.invoice,
-        onPaid: async () => {
-          stopPaymentPolling();
-          if (!paymentConfirmed) {
-            await verifyPayment();
-          }
-        },
-        onCancelled: () => {
-          stopPaymentPolling();
-          loading = false;
-          error = 'Payment cancelled.';
-        },
-      });
-
-      // Start polling as backup
-      startPaymentPolling(setPaid);
+      await openPayment(
+        data.invoice,
+        data.boostId,
+        data.receiveRequestId,
+        askUntil(data.invoiceExpiresAt, response.headers.get('date'))
+      );
     } catch (err: any) {
       console.error('[Boost] Payment error:', err);
       error = err.message || 'Failed to create invoice. Please try again.';
@@ -206,61 +202,54 @@
     }
   }
 
-  async function verifyPayment() {
-    if (!boostId || !receiveRequestId) return;
+  async function openPayment(invoice: string, id: string, requestId: string, until: number) {
+    let setPaid: ((response: { preimage: string }) => void) | null = null;
 
-    try {
-      const response = await fetch('/api/boost/verify-payment', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ boostId, receiveRequestId }),
-      });
+    const mine = placement;
 
-      if (response.ok) {
-        const data = await response.json();
-        if (data.success) {
-          paymentConfirmed = true;
-          loading = false;
-          stopPaymentPolling();
-        }
-      }
-    } catch (err) {
-      console.error('[Boost] Verify error:', err);
-    }
-  }
-
-  function startPaymentPolling(setPaid: (response: { preimage: string }) => void) {
-    pollInterval = setInterval(async () => {
-      if (paymentConfirmed || !boostId || !receiveRequestId) return;
-
-      try {
-        const response = await fetch('/api/boost/verify-payment', {
+    // It keeps asking after the payment window or the form is closed: the invoice may have been
+    // paid. Only a new payment replaces it.
+    polling?.replaced();
+    const current = pollForPayment(
+      () =>
+        fetch('/api/boost/verify-payment', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ boostId, receiveRequestId }),
-        });
+          body: JSON.stringify({ boostId: id, receiveRequestId: requestId }),
+        }),
+      () => {
+        if (pageLeft) return;
+        setPaid?.({ preimage: 'strike-confirmed' });
+        if (placement !== mine) return; // the form was cleared meanwhile
+        paymentConfirmed = true;
+        loading = false;
+        error = null;
+        // This was the earlier invoice: nobody should pay the new one too.
+        if (boostId !== id) paymentWindow?.close();
+      },
+      until
+    );
+    polling = current;
 
-        if (response.ok) {
-          const data = await response.json();
-          if (data.success) {
-            paymentConfirmed = true;
-            stopPaymentPolling();
-            setPaid({ preimage: 'strike-confirmed' });
-            loading = false;
-          }
-        } else if (response.status !== 402) {
-          stopPaymentPolling();
-        }
-      } catch {
-        // Network error, keep polling
-      }
-    }, 3000);
-  }
-
-  function stopPaymentPolling() {
-    if (pollInterval) {
-      clearInterval(pollInterval);
-      pollInterval = null;
+    try {
+      const opened = await lightningService.launchPayment({
+        invoice,
+        onPaid: () => void current.askNow(),
+        onCancelled: () => {
+          setPaid = null;
+          current.windowClosed();
+          if (boostId !== id) return;
+          paymentWindow = null;
+          loading = false;
+          error = 'Payment cancelled.';
+        },
+      });
+      setPaid = opened.setPaid;
+      paymentWindow = opened;
+      if (pageLeft || paymentConfirmed) opened.close();
+    } catch (err) {
+      current.stop();
+      throw err;
     }
   }
 

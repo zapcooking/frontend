@@ -35,7 +35,7 @@
   }
 
   function save() {
-    if (!name.trim()) return;
+    if (disabled || !name.trim()) return;
     pantryStore.updateItem(item.id, {
       name: name.trim(),
       quantityText: quantity.trim()
@@ -87,8 +87,9 @@
     </button>
     <button
       type="button"
-      class="p-1.5 rounded-lg bg-action hover:bg-action-hover text-on-action"
+      class="p-1.5 rounded-lg bg-action hover:bg-action-hover text-on-action disabled:opacity-50"
       aria-label="Save ingredient"
+      {disabled}
       on:click={save}
     >
       <CheckIcon size={16} weight="bold" />
@@ -106,7 +107,9 @@
       type="button"
       class="p-1.5 rounded-lg hover:bg-amber-500/10 {item.isStaple ? 'text-amber-500' : ''}"
       style={item.isStaple ? '' : 'color: var(--color-text-secondary);'}
-      aria-label={item.isStaple ? `Unmark ${item.name} as a staple` : `Mark ${item.name} as a staple`}
+      aria-label={item.isStaple
+        ? `Unmark ${item.name} as a staple`
+        : `Mark ${item.name} as a staple`}
       aria-pressed={!!item.isStaple}
       title={item.isStaple ? 'Staple — kept until you remove it' : 'Mark as staple'}
       {disabled}

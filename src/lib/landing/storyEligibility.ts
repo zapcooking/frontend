@@ -79,7 +79,10 @@ export function isEligibleFoodStory(card: LongformCard): boolean {
 
 /** Existing author summary, otherwise a short literal excerpt with markup/URLs removed. */
 export function storySummary(card: LongformCard): string | undefined {
-  const source = card.summary?.trim() || card.moderationText?.trim();
+  // moderationText is clipped raw content; clipped JSON (venue listings) is
+  // never a readable excerpt.
+  const excerpt = card.moderationText?.trim();
+  const source = card.summary?.trim() || (excerpt?.startsWith('{') ? '' : excerpt);
   if (!source) return undefined;
   const text = source
     .replace(/!\[[^\]]*\]\([^)]*\)/g, '')

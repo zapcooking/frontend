@@ -1,11 +1,13 @@
-import { outboxRelaySet } from '$lib/outboxPublish';
+import { isUrgentReason, type UrgentReason } from '$lib/reads/reportReason';
 import { writable, get, type Readable } from 'svelte/store';
 import type NDK from '@nostr-dev-kit/ndk';
-import { NDKEvent, type NDKFilter } from '@nostr-dev-kit/ndk';
+import type { NDKEvent, NDKFilter } from '@nostr-dev-kit/ndk';
+import type { NostrEvent } from '$lib/relayCollect';
+import { signAndSend, type SendResult, type SendSteps } from '$lib/signedSend';
 
 /**
- * Fresh's follow, bookmark and report actions. Every write goes through the
- * app's `$ndk` (the reader's own relays), never the feed relay. Each edit
+ * Fresh's follow, bookmark and report actions. Every write goes to the
+ * reader's own relays, never the feed relay. Each edit
  * fetches the latest copy of the list first, so a change made from another
  * client isn't overwritten, and keeps every other entry as it was.
  *
@@ -92,6 +94,8 @@ export function nextBookmarkTags(tags: string[][], ref: string[], add: boolean):
   return add ? [...tags, ref] : tags.filter((t) => !sameRef(t, ref));
 }
 
+const BOOKMARKS = { kind: 10003, name: 'bookmarks' };
+
 const bookmarksStore = writable<string[][] | null>(null);
 /** The reader's public bookmark tags, once loaded. */
 export const bookmarks: Readable<string[][] | null> = { subscribe: bookmarksStore.subscribe };
@@ -104,30 +108,30 @@ export function isBookmarked(tags: string[][] | null, ref: string[]): boolean {
 export async function loadBookmarks(ndk: NDK, me: string): Promise<string[][]> {
   const cur = get(bookmarksStore);
   if (cur && bookmarksOwner === me) return cur;
-  const ev = await latest(ndk, me, 10003);
+  const ev = await latest(ndk, me, BOOKMARKS.kind);
+  const { rememberOwnList } = await import('$lib/ownListEdit');
+  rememberOwnList(me, BOOKMARKS, ev);
   bookmarksOwner = me;
   bookmarksStore.set(ev?.tags ?? []);
   return ev?.tags ?? [];
 }
 
+/** Throws OwnListError, with a message for the reader, when it wasn't saved. */
 export async function setBookmarked(ndk: NDK, me: string, ref: string[], add: boolean) {
-  const existing = await latest(ndk, me, 10003);
-  const tags = nextBookmarkTags(existing?.tags ?? [], ref, add);
-  if (tags) {
-    const ev = new NDKEvent(ndk);
-    ev.kind = 10003;
+  const { editOwnList } = await import('$lib/ownListEdit');
+  const { list } = await editOwnList(ndk, me, BOOKMARKS, (base) => {
+    const tags = nextBookmarkTags(base?.tags ?? [], ref, add);
     // Private bookmarks live encrypted in content: keep them as they are.
-    ev.content = existing?.content ?? '';
-    ev.tags = tags;
-    await ev.publish(await outboxRelaySet(ev, 'list'));
-  }
+    return tags && { tags, content: base?.content ?? '' };
+  });
   bookmarksOwner = me;
-  bookmarksStore.set(tags ?? existing?.tags ?? []);
+  bookmarksStore.set(list?.tags ?? []);
 }
 
 // --- Reports (NIP-56 kind 1984) ---
 
 export const REPORT_TYPES = [
+  { value: 'child_safety', label: 'Child safety' },
   { value: 'spam', label: 'Spam' },
   { value: 'nudity', label: 'Nudity or sexual content' },
   { value: 'profanity', label: 'Hateful or abusive' },
@@ -139,18 +143,24 @@ export const REPORT_TYPES = [
 
 export type ReportType = (typeof REPORT_TYPES)[number]['value'];
 
+/** Goes only to Zap Cooking: a public report would lead people to the post. */
+export type PrivateReportType = UrgentReason;
+export type PublicReportType = Exclude<ReportType, PrivateReportType>;
+export const isPrivateReport = (type: ReportType): type is PrivateReportType => isUrgentReason(type);
+
 /**
  * "Also mute this person" starts unticked: muting publishes the reader's
  * mute list, so it should be a choice, not a side effect of reporting.
  */
 export const REPORT_ALSO_MUTE_DEFAULT = false;
 
-/** A NIP-56 report of one post: the note and its author, same type. */
+/** A NIP-56 report of one post: the note and its author, same type. Never made for a private one. */
 export function reportTemplate(
   post: { id: string; pubkey: string },
-  type: ReportType,
+  type: PublicReportType,
   note: string
 ): { kind: number; content: string; tags: string[][] } {
+  if (isPrivateReport(type)) throw new Error('This report is never public');
   return {
     kind: 1984,
     content: note.trim(),
@@ -161,16 +171,17 @@ export function reportTemplate(
   };
 }
 
-export async function publishReport(
-  ndk: NDK,
+/** Counts once a relay has it. Reports are public, so never send one twice: retry with `signed`. */
+export function sendReport(
   post: { id: string; pubkey: string },
-  type: ReportType,
-  note: string
-) {
-  const t = reportTemplate(post, type, note);
-  const ev = new NDKEvent(ndk);
-  ev.kind = t.kind;
-  ev.content = t.content;
-  ev.tags = t.tags;
-  await ev.publish();
+  type: PublicReportType,
+  note: string,
+  steps: SendSteps,
+  signed?: NostrEvent
+): Promise<SendResult> {
+  return signAndSend(
+    () => ({ ...reportTemplate(post, type, note), created_at: Math.floor(Date.now() / 1000) }),
+    steps,
+    signed
+  );
 }

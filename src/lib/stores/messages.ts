@@ -9,10 +9,12 @@
 import { writable, derived, get } from 'svelte/store';
 import { browser } from '$app/environment';
 import type NDK from '@nostr-dev-kit/ndk';
+import { userPublickey } from '$lib/nostr';
 import type { DecryptedMessage } from '$lib/nip17';
 import {
 	subscribeToGiftWraps,
 	fetchHistoricalMessages,
+	watchOwnInboxes,
 	decryptNip04Event
 } from '$lib/nip17';
 import { hasEncryptionSupport, getBestEncryptionMethod } from '$lib/encryptionService';
@@ -99,6 +101,7 @@ export function getConversation(partnerPubkey: string) {
  * Handles deduplication and unread count management.
  */
 export function addMessage(message: DecryptedMessage, currentUserPubkey: string) {
+	if (currentUserPubkey !== account) return;
 	if (!trackSeenId(message.id)) return;
 
 	// Determine the conversation partner
@@ -157,6 +160,7 @@ export function addMessage(message: DecryptedMessage, currentUserPubkey: string)
  * Batches into a single store update to avoid N re-renders.
  */
 export function addMessages(messages: DecryptedMessage[], currentUserPubkey: string) {
+	if (currentUserPubkey !== account) return;
 	// Filter to only new messages first
 	const newMessages = messages.filter((msg) => trackSeenId(msg.id));
 
@@ -240,6 +244,7 @@ export function clearMessages() {
 
 let activeSub: { stop: () => void } | null = null;
 let activeNip04Sub: { stop: () => void } | null = null;
+let activeInboxWatch: ReturnType<typeof watchOwnInboxes> | null = null;
 
 /**
  * Initialize message subscription and load historical messages.
@@ -270,6 +275,9 @@ export async function initMessageSubscription(ndkInstance: NDK, userPubkey: stri
 				addMessage(message, userPubkey);
 			});
 		}
+
+		// The member's own inbox relays, which NDK above doesn't reach
+		if (bestMethod === 'nip44') watchInboxes(ndkInstance, userPubkey);
 
 		// 2. Start NIP-04 kind 4 subscription (received + sent)
 		const nip04SeenIds = new Set<string>();
@@ -332,11 +340,32 @@ export async function initMessageSubscription(ndkInstance: NDK, userPubkey: stri
 			.finally(() => {
 				// Apply anything still sitting in the batch window.
 				historyBatcher.flush();
-				messagesLoading.set(false);
+				if (account === userPubkey) messagesLoading.set(false);
 			});
 	} catch {
 		messagesLoading.set(false);
 	}
+}
+
+/** Read the member's own inbox relays. */
+export function watchInboxes(ndkInstance: NDK, userPubkey: string) {
+	activeInboxWatch?.stop();
+	const recent = Date.now() / 1000 - 3 * 24 * 60 * 60;
+	const older = createHistoryBatcher(userPubkey);
+	activeInboxWatch = watchOwnInboxes(ndkInstance, userPubkey, (message) => {
+		// Months of old messages shouldn't show up as unread.
+		if (message.created_at < recent) older.add(message);
+		else addMessage(message, userPubkey);
+	});
+}
+
+/**
+ * Also read `url`, which was just added to the member's list. The connections
+ * already open stay: opening them again would need another login, and an
+ * extension or remote signer is asked only once per relay (see inboxLogin).
+ */
+export function watchAnotherInbox(url: string) {
+	activeInboxWatch?.add(url);
 }
 
 /**
@@ -384,6 +413,8 @@ async function fetchHistoricalNip04Messages(
 	// Decrypt sequentially — browser signers can only handle one request at a time.
 	// The decrypt queue in encryptionService serializes signer calls.
 	for (const event of eventArray) {
+		// The next account's signer can't open these, and may ask about each.
+		if (account !== userPubkey) break;
 		try {
 			const message = await decryptNip04Event(event, userPubkey);
 			if (message) {
@@ -443,7 +474,28 @@ export function stopMessageSubscription() {
 		activeNip04Sub.stop();
 		activeNip04Sub = null;
 	}
+	activeInboxWatch?.stop();
+	activeInboxWatch = null;
 }
+
+// ═══════════════════════════════════════════════════════════════
+// ACCOUNT CHANGES
+// ═══════════════════════════════════════════════════════════════
+
+/**
+ * Whose messages these are. One account's never stay on screen for the next, and
+ * any still being decrypted for it are dropped as they arrive (see addMessage).
+ */
+let account = get(userPublickey) || '';
+userPublickey.subscribe((pubkey) => {
+	if ((pubkey || '') === account) return;
+	const from = account;
+	account = pubkey || '';
+	if (!from) return;
+	stopMessageSubscription();
+	clearMessages();
+	messagesLoading.set(false);
+});
 
 // ═══════════════════════════════════════════════════════════════
 // HELPERS

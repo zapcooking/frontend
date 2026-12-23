@@ -28,6 +28,7 @@ export type {
   AiFeature,
   AiMessage,
   AiContentPart,
+  AiCutOff,
   AiRequest,
   AiResult,
   AiUsage,

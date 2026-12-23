@@ -58,6 +58,31 @@ describe('getOrgModeration', () => {
 		expect(fetchLists).not.toHaveBeenCalled();
 	});
 
+	it('first load: works for the next visitor when the first one leaves', async () => {
+		// Cloudflare drops a visitor's work when they leave: it never finishes or fails.
+		void getOrgModeration({ fetchLists: () => new Promise(() => {}) });
+		const m = await getOrgModeration({ fetchLists: async () => ({ block: ev('feed-block', [['p', P1]], 10) }) });
+		expect(m.blockedPubkeys).toEqual([P1]);
+	});
+
+	it('first load: one that fails does not undo one that worked', async () => {
+		let fail = () => {};
+		const failing = getOrgModeration({ fetchLists: () => new Promise((_, no) => (fail = () => no(new Error('relays down')))) });
+		await getOrgModeration({ fetchLists: async () => ({ block: ev('feed-block', [['p', P1]], 10) }) });
+		fail();
+		expect((await failing).blockedPubkeys).toEqual([P1]);
+		expect((await getOrgModeration({ fetchLists: async () => ({}) })).blockedPubkeys).toEqual([P1]);
+	});
+
+	it('refreshes once in the background, however many visitors come', async () => {
+		let now = 1000;
+		await getOrgModeration({ fetchLists: async () => ({}), clock: () => now });
+		now += ORG_LISTS_FRESH_FOR_MS + 1;
+		const fetchLists = vi.fn(async () => ({}));
+		await Promise.all([1, 2, 3].map(() => getOrgModeration({ fetchLists, clock: () => now })));
+		expect(fetchLists).toHaveBeenCalledTimes(1);
+	});
+
 	it('serves stale while refreshing in the background', async () => {
 		let now = 1000;
 		await getOrgModeration({ fetchLists: async () => ({ block: ev('feed-block', [['p', P1]], 10) }), clock: () => now });

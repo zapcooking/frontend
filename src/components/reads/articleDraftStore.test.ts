@@ -21,15 +21,28 @@ vi.hoisted(() => {
 
 const nip37 = vi.hoisted(() => ({
   fetchRemoteDrafts: vi.fn(async (): Promise<any[]> => []),
+  fetchRemoteDraftSet: vi.fn(),
+  foreignIds: [] as string[],
+  // None of the drafts asked for by id is there.
+  findDraftCopies: vi.fn(async () => new Map()),
   publishArticleDraftDebounced: vi.fn(),
   publishArticleDraft: vi.fn(async () => true),
-  deleteDraftRemote: vi.fn(async () => true),
+  deleteDraftRemote: vi.fn(async (): Promise<number | false> => Date.now()),
+  cancelPendingPublish: vi.fn(),
+  findRemoteDrafts: vi.fn(async () => []),
+  resumeDraftUploads: () => {},
   isDraftSyncAvailable: vi.fn(() => true)
 }));
 vi.mock('$lib/nip37DraftService', () => nip37);
+vi.mock('$lib/nostr', async () => ({
+  userPublickey: (await import('svelte/store')).writable('a'.repeat(64))
+}));
 
 import * as store from './articleDraftStore';
-import { ARTICLE_DRAFT_STORAGE_KEY, type ArticleDraft } from '$lib/articleEditor';
+import type { ArticleDraft } from '$lib/articleEditor';
+
+const ME = 'a'.repeat(64);
+const ARTICLE_DRAFT_STORAGE_KEY = `zapcooking_article_drafts:${ME}`;
 
 function makeArticle(id: string, fields: Partial<ArticleDraft> = {}): ArticleDraft {
   const now = Date.now();
@@ -55,9 +68,15 @@ describe('articleDraftStore', () => {
     vi.spyOn(console, 'log').mockImplementation(() => {});
     vi.spyOn(console, 'error').mockImplementation(() => {});
     nip37.fetchRemoteDrafts.mockReset().mockResolvedValue([]);
+    nip37.foreignIds = [];
+    nip37.fetchRemoteDraftSet.mockReset().mockImplementation(async () => ({
+      drafts: await nip37.fetchRemoteDrafts(),
+      foreignIds: nip37.foreignIds,
+      complete: true
+    }));
     nip37.publishArticleDraft.mockReset().mockResolvedValue(true);
     nip37.publishArticleDraftDebounced.mockReset();
-    nip37.deleteDraftRemote.mockReset().mockResolvedValue(true);
+    nip37.deleteDraftRemote.mockReset().mockImplementation(async () => Date.now());
     nip37.isDraftSyncAvailable.mockReturnValue(true);
     store.drafts.set([]);
     store.pendingDraft.set(null);
@@ -140,7 +159,7 @@ describe('articleDraftStore', () => {
       expect(result.syncPromise).toBeUndefined();
       expect(get(store.drafts)).toHaveLength(0);
       expect(stored(storage)).toHaveLength(0);
-      expect(nip37.deleteDraftRemote).toHaveBeenCalledWith(draft.id, 'article');
+      expect(nip37.deleteDraftRemote).toHaveBeenCalledWith(draft.id, 'article', ME, 0);
       expect(nip37.publishArticleDraft).not.toHaveBeenCalled();
       expect(nip37.publishArticleDraftDebounced).not.toHaveBeenCalled();
       // The open editor still resolves the same draft
@@ -165,7 +184,7 @@ describe('articleDraftStore', () => {
       // The tombstone was sent at save time; until the relay reflects it the
       // stale copy can reappear in a fetch, but it is the relay's job to
       // replace it — we must not have republished the old content.
-      expect(nip37.deleteDraftRemote).toHaveBeenCalledWith(draft.id, 'article');
+      expect(nip37.deleteDraftRemote).toHaveBeenCalledWith(draft.id, 'article', ME, 0);
       expect(nip37.publishArticleDraftDebounced.mock.calls.map((c: { id: string }[]) => c[0].id)).not.toContain(draft.id);
     });
   });
@@ -222,7 +241,8 @@ describe('articleDraftStore', () => {
 
       const deleted = nip37.deleteDraftRemote.mock.calls.map((c: unknown[]) => c[0]).sort();
       expect(deleted).toEqual(['remote_empty_1', 'remote_empty_2']);
-      expect(nip37.deleteDraftRemote).toHaveBeenCalledWith('remote_empty_1', 'article');
+      const call = nip37.deleteDraftRemote.mock.calls.find((c: unknown[]) => c[0] === 'remote_empty_1');
+      expect(call?.slice(0, 3)).toEqual(['remote_empty_1', 'article', ME]);
 
       const republished = nip37.publishArticleDraftDebounced.mock.calls.map((c: { id: string }[]) => c[0].id);
       expect(republished).toEqual(['local_only']);
@@ -236,6 +256,23 @@ describe('articleDraftStore', () => {
 
       expect(nip37.publishArticleDraftDebounced).not.toHaveBeenCalled();
       expect(get(store.drafts)).toHaveLength(1);
+    });
+
+    it('excludes foreignIds (notes/polls) from article merge and upload', async () => {
+      const staleForeign = makeArticle('sidecar-note-1', { title: 'Stale', updatedAt: Date.now() + 5000 });
+      const mine = makeArticle('draft_100_mine', { title: 'Article' });
+      store.drafts.set([staleForeign, mine]);
+      nip37.fetchRemoteDrafts.mockResolvedValue([
+        remoteOf(makeArticle('remote_article', { title: 'Remote' }), Date.now() + 10_000)
+      ]);
+      nip37.foreignIds = ['sidecar-note-1'];
+
+      await store.syncDraftsFromRemote();
+
+      expect(get(store.drafts).map((d) => d.id).sort()).toEqual(['draft_100_mine', 'remote_article']);
+      expect(stored(storage).map((d) => d.id).sort()).toEqual(['draft_100_mine', 'remote_article']);
+      const uploaded = nip37.publishArticleDraftDebounced.mock.calls.map((c: { id: string }[]) => c[0].id);
+      expect(uploaded).toEqual(['draft_100_mine']);
     });
   });
 });

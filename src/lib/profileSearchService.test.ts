@@ -5,8 +5,8 @@ vi.mock('$app/environment', () => ({ browser: true }));
 const primal = { searchProfiles: vi.fn() };
 vi.mock('$lib/primalCache', () => ({ getPrimalCache: () => primal }));
 
-const naSuggest = vi.fn();
-vi.mock('$lib/nostrArchives', () => ({ naSuggest: (...a: unknown[]) => naSuggest(...a) }));
+const searchNames = vi.fn();
+vi.mock('$lib/nameSearch', () => ({ searchNames: (...a: unknown[]) => searchNames(...a) }));
 
 import { searchProfiles, rankProfiles, clearProfileCache } from './profileSearchService';
 
@@ -16,7 +16,7 @@ const later = <T>(ms: number, v: T) => new Promise<T>((r) => setTimeout(() => r(
 beforeEach(() => {
   clearProfileCache();
   primal.searchProfiles.mockReset();
-  naSuggest.mockReset();
+  searchNames.mockReset();
 });
 
 describe('rankProfiles', () => {
@@ -36,7 +36,7 @@ describe('searchProfiles', () => {
     primal.searchProfiles.mockResolvedValue(
       [1, 2, 3, 4, 5].map((n) => ({ pubkey: pk(n), name: `fan of oshi ${n}` }))
     );
-    naSuggest.mockResolvedValue([{ pubkey: pk(9), name: 'oshi', picture: null, nip05: null }]);
+    searchNames.mockResolvedValue([{ pubkey: pk(9), name: 'oshi', picture: null, nip05: null }]);
     const r = await searchProfiles('oshi', 5);
     expect(r).toHaveLength(5);
     expect(r[0].pubkey).toBe(pk(9));
@@ -44,7 +44,7 @@ describe('searchProfiles', () => {
 
   it('paints the fast index before the slow one finishes', async () => {
     primal.searchProfiles.mockReturnValue(later(50, [{ pubkey: pk(1), name: 'oshi primal' }]));
-    naSuggest.mockReturnValue(later(5, [{ pubkey: pk(2), name: 'oshi', picture: null, nip05: null }]));
+    searchNames.mockReturnValue(later(5, [{ pubkey: pk(2), name: 'oshi', picture: null, nip05: null }]));
     const partials: string[][] = [];
     const final = await searchProfiles('oshi', 5, {
       onPartial: (p) => partials.push(p.map((x) => x.pubkey))
@@ -55,7 +55,7 @@ describe('searchProfiles', () => {
 
   it('one index failing still returns the other', async () => {
     primal.searchProfiles.mockRejectedValue(new Error('down'));
-    naSuggest.mockResolvedValue([{ pubkey: pk(2), name: 'oshi', picture: null, nip05: null }]);
+    searchNames.mockResolvedValue([{ pubkey: pk(2), name: 'oshi', picture: null, nip05: null }]);
     vi.spyOn(console, 'error').mockImplementation(() => {});
     expect((await searchProfiles('oshi', 5)).map((p) => p.pubkey)).toEqual([pk(2)]);
   });

@@ -1,17 +1,23 @@
 <script lang="ts">
   import { sourceUrl as normalizeSourceUrl, withSourceAttribution } from '$lib/anonImport';
   import { findSourceDuplicate } from '$lib/recipeSource';
-  import { newRecipeIdentifier } from '$lib/coordinate';
+  import { recipeAddress, recipeNameTag } from '$lib/recipeAddress';
   import { writable, type Writable } from 'svelte/store';
   import TagsComboBox from '../../components/TagsComboBox.svelte';
   import StringComboBox from '../../components/StringComboBox.svelte';
   import { ndk, userPublickey } from '$lib/nostr';
-  import { createMarkdown, validateMarkdownTemplate } from '$lib/parser';
+  import {
+    createMarkdown,
+    validateMarkdownTemplate,
+    type OtherSection
+  } from '$lib/recipeValidator';
   import { NDKEvent } from '@nostr-dev-kit/ndk';
   import { buildImetaTagWithAlt } from '$lib/feed/imeta';
   import type { recipeTagSimple } from '$lib/consts';
   import { browser } from '$app/environment';
-  import { goto } from '$app/navigation';
+  import { beforeDraftOwnerChanges, onDraftOwnerChange } from '$lib/draftOwner';
+  import { afterNavigate, goto } from '$app/navigation';
+  import { signInPath } from '$lib/auth/signInReturn';
   import { page } from '$app/stores';
   import { nip19 } from 'nostr-tools';
   import MediaUploader from '../../components/MediaUploader.svelte';
@@ -25,8 +31,9 @@
   import {
     saveDraft,
     getDraft,
-    deleteDraft,
+    deletePublishedDraft,
     getDraftWithSyncState,
+    draftsStore,
     draftSyncState,
     initializeDraftStore
   } from '$lib/draftStore';
@@ -51,16 +58,31 @@
   let directionsArray: Writable<string[]> = writable([]);
   let directions = ``;
   let additionalMarkdown = '';
+  // Parts of the recipe being edited that this form has no field for. Published as they were.
+  let otherSections: OtherSection[] | undefined;
   let sourceUrl = '';
+  // When the recipe being edited first came out. Published as it was.
+  let publishedAt: number | undefined;
 
   let resultMessage = ' ';
   let duplicateRecipeHref: string | null = null;
   let disablePublishButton = false;
   let currentDraftId: string | null = null;
+  // Where this recipe is published: from its draft, or set at the first try to publish
+  // if that comes first. Kept, so trying again doesn't make a second recipe.
+  let address: string | undefined;
 
   // Post-publish state
   let publishedNaddr: string | null = null;
   let publishedTitle: string = '';
+  // Waiting to be sent in the background. The draft goes once it has been.
+  let queued: { draftId: string; naddr: string; title: string } | null = null;
+  $: if (queued && !$draftsStore.some((d) => d.id === queued?.draftId)) {
+    publishedNaddr = queued.naddr;
+    publishedTitle = queued.title;
+    queued = null;
+    currentDraftId = null;
+  }
   let draftSaveMessage = '';
   let currentDraftSyncStatus: 'local' | 'syncing' | 'synced' | 'error' | undefined = undefined;
   let isSavingDraft = false;
@@ -76,7 +98,10 @@
   const AUTO_SAVE_DEBOUNCE_MS = 2000;
 
   onMount(async () => {
-    if ($userPublickey == '') goto('/login');
+    if ($userPublickey == '') {
+      goto(signInPath());
+      return;
+    }
 
     // Initialize draft store
     initializeDraftStore();
@@ -104,7 +129,52 @@
     initialLoadComplete = true;
   });
 
+  const stopWatching = [
+    publishQueue.onRecipeGaveUp((gaveUp) => {
+      if (!queued || gaveUp !== address) return;
+      queued = null;
+      resultMessage = "We couldn't confirm that your recipe was sent. It's saved in your drafts.";
+    }),
+    beforeDraftOwnerChanges(() => {
+      if (initialLoadComplete && !publishedNaddr) runAutoSave();
+    }),
+    onDraftOwnerChange((from, to) => {
+      if (!initialLoadComplete || !from) return;
+      // Signed out: as when opening this page. The address has the draft's id,
+      // so its author comes back to it.
+      if (!to) goto(signInPath());
+      clearForm();
+      if (to) forgetCurrentDraft();
+      if (autoSaveTimer) clearTimeout(autoSaveTimer);
+      if (draftSignatureTimer) clearTimeout(draftSignatureTimer);
+      autoSaveTimer = draftSignatureTimer = null;
+      recomputeDraftSignature();
+      lastSavedSignature = draftSignature;
+    })
+  ];
+
+  function clearForm() {
+    title = summary = chefsnotes = preptime = cooktime = servings = '';
+    additionalMarkdown = sourceUrl = '';
+    otherSections = undefined;
+    publishedAt = undefined;
+    images.set([]);
+    imageAlts.set({});
+    selectedTags.set([]);
+    ingredientsArray.set([]);
+    directionsArray.set([]);
+    publishedNaddr = null;
+    publishedTitle = '';
+    duplicateRecipeHref = null;
+    resultMessage = ' ';
+    currentDraftId = null;
+    currentDraftSyncStatus = undefined;
+    address = undefined;
+    queued = null;
+  }
+
   onDestroy(() => {
+    stopWatching.forEach((stop) => stop());
     if (browser && cancelListenerAttached) {
       window.removeEventListener('create-cancel-requested', handleCancelRequest);
     }
@@ -118,9 +188,44 @@
     }
   });
 
+  // "Start fresh", or another draft: the page stays, so clear it. Otherwise the next
+  // recipe would keep this one's draft and address, and replace it.
+  afterNavigate(({ from, to }) => {
+    if (!initialLoadComplete || from?.route.id !== to?.route.id) return;
+    const draftId = to?.url.searchParams.get('draft') ?? null;
+    if (draftId && draftId === currentDraftId) return;
+    if (autoSaveTimer) clearTimeout(autoSaveTimer);
+    if (!publishedNaddr) runAutoSave();
+    clearForm();
+    if (draftId) loadDraftById(draftId);
+    recomputeDraftSignature();
+    lastSavedSignature = draftSignature;
+  });
+
   function scheduleAutoSave() {
     if (autoSaveTimer) clearTimeout(autoSaveTimer);
     autoSaveTimer = setTimeout(runAutoSave, AUTO_SAVE_DEBOUNCE_MS);
+  }
+
+  function draftFields() {
+    return {
+      title,
+      images: $images,
+      imageAlts: $imageAlts,
+      tags: $selectedTags,
+      summary,
+      chefsnotes,
+      preptime,
+      cooktime,
+      servings,
+      ingredients: $ingredientsArray,
+      directions: $directionsArray,
+      additionalMarkdown,
+      otherSections,
+      sourceUrl: sourceUrl || undefined,
+      publishedAt,
+      address
+    };
   }
 
   function runAutoSave() {
@@ -145,22 +250,7 @@
     if (draftSignature === lastSavedSignature) return;
 
     const signatureAtSave = draftSignature;
-    const draftData = {
-      title,
-      images: $images,
-      imageAlts: $imageAlts,
-      tags: $selectedTags,
-      summary,
-      chefsnotes,
-      preptime,
-      cooktime,
-      servings,
-      ingredients: $ingredientsArray,
-      directions: $directionsArray,
-      additionalMarkdown,
-      sourceUrl: sourceUrl || undefined
-    };
-    const saveResult = saveDraft(draftData, currentDraftId || undefined, false);
+    const saveResult = saveDraft(draftFields(), currentDraftId || undefined, false);
     const { draftId } = saveResult;
     if (!draftId) {
       // Content-less: nothing was created, or the emptied draft was deleted
@@ -177,6 +267,7 @@
       window.history.replaceState({}, '', url.toString());
     }
     currentDraftId = draftId;
+    address = saveResult.draft.address;
     lastSavedSignature = signatureAtSave;
     // No isSavingDraft toggle and no status message — keep auto-save silent
     // so it doesn't mutate UI that's in the user's field of view.
@@ -186,6 +277,8 @@
   // and the ?draft= param so a reload doesn't report "Draft not found".
   function forgetCurrentDraft() {
     currentDraftId = null;
+    // Deleted by the cook, so its absence doesn't mean the recipe was sent.
+    queued = null;
     currentDraftSyncStatus = undefined;
     if (browser) {
       const url = new URL(window.location.href);
@@ -211,7 +304,11 @@
       ingredientsArray.set(draft.ingredients);
       directionsArray.set(draft.directions);
       additionalMarkdown = draft.additionalMarkdown;
+      otherSections = draft.otherSections;
       sourceUrl = normalizeSourceUrl(draft.sourceUrl || '');
+      publishedAt = draft.publishedAt;
+      // One saved before drafts had addresses gets the same here as in any other tab.
+      address = recipeAddress(draft.address, $userPublickey, draft.title, draftId).address;
       draftSaveMessage = 'Draft loaded';
       setTimeout(() => {
         draftSaveMessage = '';
@@ -267,25 +364,9 @@
     isSavingDraft = true;
     draftSaveMessage = '';
 
-    const draftData = {
-      title,
-      images: $images,
-      imageAlts: $imageAlts,
-      tags: $selectedTags,
-      summary,
-      chefsnotes,
-      preptime,
-      cooktime,
-      servings,
-      ingredients: $ingredientsArray,
-      directions: $directionsArray,
-      additionalMarkdown,
-      sourceUrl: sourceUrl || undefined
-    };
-
     // Save with immediate sync when sync is available
     const syncAvailable = $draftSyncState.syncAvailable;
-    const saveResult = saveDraft(draftData, currentDraftId || undefined, syncAvailable);
+    const saveResult = saveDraft(draftFields(), currentDraftId || undefined, syncAvailable);
     const { draftId, syncPromise } = saveResult;
     if (!draftId) {
       // Content-less: nothing was created, or the emptied draft was deleted
@@ -303,6 +384,7 @@
       return;
     }
     currentDraftId = draftId;
+    address = saveResult.draft.address;
 
     // Update URL to include draft ID (without navigation)
     if (browser) {
@@ -342,6 +424,21 @@
     }, 3000);
   }
 
+  /** Store the draft as it is now, and say which version that was. */
+  function saveForPublishing(): { id: string; updatedAt: number } | undefined {
+    if (autoSaveTimer) clearTimeout(autoSaveTimer);
+    autoSaveTimer = null;
+    recomputeDraftSignature();
+    lastSavedSignature = draftSignature;
+    const { draft } = saveDraft(draftFields(), currentDraftId || undefined);
+    if (!draft) return undefined;
+    currentDraftId = draft.id;
+    const url = new URL(window.location.href);
+    url.searchParams.set('draft', draft.id);
+    window.history.replaceState({}, '', url.toString());
+    return { id: draft.id, updatedAt: draft.updatedAt };
+  }
+
   function formatStringArrays() {
     ingredients = '';
     $ingredientsArray.forEach((e) => {
@@ -369,8 +466,17 @@
   async function publishRecipe() {
     formatStringArrays();
     disablePublishButton = true;
+    const place = recipeAddress(address, $userPublickey, title);
+    address = place.address;
     try {
-      duplicateRecipeHref = await findSourceDuplicate($ndk, $userPublickey || '', sourceUrl);
+      duplicateRecipeHref = await findSourceDuplicate(
+        $ndk,
+        $userPublickey || '',
+        sourceUrl,
+        place.identifier
+      );
+      // "Start fresh", or another account, while that was looking: not this recipe any more.
+      if (address !== place.address) return;
       if (duplicateRecipeHref) {
         resultMessage = 'Error: You have already published a recipe from this link. Your draft is still saved.';
         return;
@@ -382,7 +488,8 @@
         servings,
         ingredients,
         directions,
-        withSourceAttribution(additionalMarkdown, sourceUrl)
+        withSourceAttribution(additionalMarkdown, sourceUrl),
+        otherSections
       );
       const va = validateMarkdownTemplate(md);
       if (typeof va == 'string') {
@@ -390,19 +497,15 @@
       } else if ($images.length == 0) {
         resultMessage = `Error: No Image Uploaded`;
       } else if (va) {
-        // A new recipe's d-tag, kept for the naddr below (#881: no colons).
-        const identifier = newRecipeIdentifier(title);
         const event = new NDKEvent($ndk);
         event.kind = 30023;
         event.content = md;
-        event.tags.push(['d', identifier]);
+        event.tags.push(['d', place.identifier]);
         event.tags.push(['title', title]);
         if (sourceUrl) event.tags.push(['r', sourceUrl]);
+        if (publishedAt) event.tags.push(['published_at', String(publishedAt)]);
         event.tags.push(['t', RECIPE_TAG_PREFIX_NEW]);
-        event.tags.push([
-          't',
-          `${RECIPE_TAG_PREFIX_NEW}-${title.toLowerCase().replaceAll(' ', '-')}`
-        ]);
+        event.tags.push(recipeNameTag(place.identifier));
         if (summary !== '') {
           event.tags.push(['summary', summary]);
         }
@@ -435,23 +538,16 @@
         // can skip the relays /r/<naddr> readers consult. publishQueue's
         // "all" mode explicitly fans out to every pool relay, and
         // persists a retry queue in IndexedDB if any of them flake.
-        const publishResult = await publishQueue.publishWithRetry(event, 'all');
+        // The draft is stored first, with its address, and kept until the recipe is sent.
+        const draft = saveForPublishing();
+        const publishResult = await publishQueue.publishWithRetry(event, 'all', draft);
         if (!publishResult.success && !publishResult.queued) {
           throw new Error(publishResult.error || 'Publish failed');
         }
 
-        // Distinguish "succeeded immediately" from "queued for retry".
-        // When the initial attempt fails (signer not ready, relay
-        // connectivity blip), publishWithRetry signs+queues the event
-        // for IndexedDB-backed retry — but the event might not have a
-        // valid pubkey/sig yet. We surface this honestly to the user
-        // so they don't think it's already on relays.
-        if (publishResult.queued) {
-          resultMessage =
-            'Publish queued. Your recipe will be published as soon as relays are reachable.';
-        } else {
-          resultMessage = 'Success!';
-        }
+        if (publishResult.success && draft) deletePublishedDraft(draft);
+        // The page has gone on to another recipe since: leave it alone.
+        if (address !== place.address) return;
 
         // Use the signed-in user's pubkey for the naddr — event.pubkey
         // can be undefined when the publish was queued before signing
@@ -463,16 +559,23 @@
         }
 
         const naddr = nip19.naddrEncode({
-          identifier,
+          identifier: place.identifier,
           pubkey: recipePubkey,
           kind: 30023
         });
 
-        // Delete the draft since it's now published
-        if (currentDraftId) {
-          deleteDraft(currentDraftId);
-          currentDraftId = null;
+        // Not on any relay yet, so don't say it's published: stay here until the
+        // background retry has sent it.
+        if (publishResult.queued) {
+          resultMessage =
+            'Publish queued. Your recipe will be published as soon as relays are reachable.';
+          if (draft) queued = { draftId: draft.id, naddr, title };
+          return;
         }
+        resultMessage = 'Success!';
+
+        // Delete the draft since it's now published
+        currentDraftId = null;
 
         // Show post-publish celebration screen
         publishedNaddr = naddr;
@@ -481,7 +584,8 @@
       }
     } catch (err) {
       console.error('error while publishing', err);
-      resultMessage = 'Error: Something went wrong, Error: ' + String(err);
+      if (address === place.address)
+        resultMessage = 'Error: Something went wrong, Error: ' + String(err);
     } finally {
       if (resultMessage == 'Processing...') {
         resultMessage = ' ';

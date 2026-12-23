@@ -4,7 +4,7 @@
   import type { NDKEvent, NDKFilter, NDKSubscription } from '@nostr-dev-kit/ndk';
   import Feed from '../../../components/Feed.svelte';
   import PanLoader from '../../../components/PanLoader.svelte';
-  import { validateMarkdownTemplate } from '$lib/parser';
+  import { validateMarkdownTemplate } from '$lib/recipeValidator';
   import { recipeTags, RECIPE_TAG_PREFIX_NEW, RECIPE_TAG_PREFIX_LEGACY } from '$lib/consts';
   import { goto } from '$app/navigation';
   import { onDestroy } from 'svelte';

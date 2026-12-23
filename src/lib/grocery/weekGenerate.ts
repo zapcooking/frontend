@@ -6,11 +6,12 @@
 
 import { parseCoordinate } from '../coordinate';
 import { get } from 'svelte/store';
+import type { AskAgain } from '$lib/askAgain';
 import { ndk } from '$lib/nostr';
 import { isOnline } from '$lib/connectionMonitor';
 import { offlineStorage } from '$lib/offlineStorage';
 import { parseIngredientsFromRecipe } from '$lib/utils/ingredientParser';
-import { groceryStore, groceryInitialized } from '$lib/stores/groceryStore';
+import { groceryStore } from '$lib/stores/groceryStore';
 import { plannerStore } from '$lib/stores/plannerStore';
 import { pantryStore, pantryItems, pantryInitialized } from '$lib/stores/pantryStore';
 import {
@@ -84,18 +85,20 @@ export async function loadRecipeLinesByATag(aTags: string[]): Promise<Map<string
 }
 
 export async function generateWeekGrocerySnapshot(
-  weekId: string
+  weekId: string,
+  again?: AskAgain
 ): Promise<WeekGroceryGeneration | null> {
-  if (!get(groceryInitialized)) {
-    await groceryStore.load();
-  }
+  // Without every list, this week's could be missed and made twice.
+  await groceryStore.readyForWeek(weekId, again);
   if (!get(pantryInitialized)) {
     await pantryStore.load();
   }
 
   await plannerStore.ensureWeek(weekId);
   const week = get(plannerStore).weeks[weekId];
-  if (!week || week.status !== 'ok') return null;
+  // Never build a list from a week that didn't load: it isn't an empty week.
+  if (!week || week.status === 'load-failed') throw new Error('Meal plan not loaded');
+  if (week.status !== 'ok') return null;
 
   const collected = collectWeekRecipeOccurrences(week.plan);
   const linesByATag = await loadRecipeLinesByATag(collected.aTags);

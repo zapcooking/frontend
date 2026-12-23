@@ -1,5 +1,6 @@
 /** Shared recipe-only rules for search results and header suggestions. */
 import { nip19 } from 'nostr-tools';
+import { parseImeta, isImageUrl } from './feed/imeta';
 import type { NDKFilter, NDKKind } from '@nostr-dev-kit/ndk';
 import { GATED_RECIPE_KIND, RECIPE_TAGS, isHiddenRecipeEvent } from './consts';
 
@@ -12,6 +13,7 @@ export interface RecipeSearchResult {
   title: string;
   naddr: string;
   author: string;
+  image: string | null;
 }
 
 /** Kind 30023 also holds articles; kind 35000 is the legacy dedicated recipe kind. */
@@ -31,11 +33,29 @@ export function recipeSearchResult(event: RecipeSearchEvent): RecipeSearchResult
   if (isHiddenRecipeEvent(event)) return null;
   const identifier = event.tags.find((tag) => tag[0] === 'd')?.[1];
   if (!identifier || !/^[a-f0-9]{64}$/i.test(event.pubkey)) return null;
+  // The picture: the first imeta url, else a legacy image tag. Recipes
+  // without either still render (a neutral placeholder keeps the row).
+  let image: string | null = null;
+  const media = parseImeta(event as any);
+  // A declared MIME type settles it; `image/*` is parseImeta's guess for an
+  // unknown URL, so that one still has to look like an image.
+  const candidate = media.find(
+    (m) =>
+      /^https?:\/\/\S+$/i.test(m.url) &&
+      ((/^image\//i.test(m.mime) && m.mime !== 'image/*') || isImageUrl(m.url))
+  )?.url;
+  if (candidate) {
+    image = candidate;
+  } else {
+    const legacy = event.tags.find((tag) => tag[0] === 'image')?.[1];
+    if (legacy && /^https?:\/\/\S+$/i.test(legacy)) image = legacy;
+  }
   try {
     return {
       title: event.tags.find((tag) => tag[0] === 'title')?.[1]?.trim() || identifier,
       naddr: nip19.naddrEncode({ kind: event.kind!, pubkey: event.pubkey, identifier }),
-      author: event.pubkey
+      author: event.pubkey,
+      image
     };
   } catch {
     return null;

@@ -9,10 +9,13 @@
 
   export let event: NDKEvent;
   export let targetType: TargetType;
+  /** Set to false when an ancestor feed drives engagement via batchFetchEngagement. */
+  export let autoFetch = true;
 
   const store = getEngagementStore(event.id);
 
   onMount(() => {
+    if (!autoFetch) return;
     // Only fetch if we don't have fresh data or it's not already loading
     // This allows feed components to batch fetch without duplication
     const data = $store;

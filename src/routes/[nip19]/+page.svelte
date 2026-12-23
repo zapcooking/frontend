@@ -15,6 +15,7 @@
   import { ndk, userPublickey } from '$lib/nostr';
   import { mutedPubkeys, muteListStore } from '$lib/muteListStore';
   import { isEventMutedBy } from '$lib/muteFilter';
+  import { hiddenPosts, reportedPosts } from '$lib/deletedPosts';
   import { judgeReplies, nspamHiddenAuthors } from '$lib/nspam/spamFilter';
   import {
     replyDraftsStore,
@@ -46,9 +47,21 @@
   import PersonRow from '../../components/PersonRow.svelte';
   import { requireAuth } from '$lib/auth/requireAuth';
 import { eventPath } from '$lib/utils/eventUrl';
-import { VIDEO_KINDS, isVideoKind, parseVideoEvent } from '$lib/nip71';
+import {
+  KIND_ADDRESSABLE_SHORT,
+  KIND_VIDEO_SHORT,
+  VIDEO_KINDS,
+  isVideoKind,
+  parseVideoEvent
+} from '$lib/nip71';
 import { fetchVideoByCoordinate } from '$lib/videoFetch';
 import VideoNoteBody from '../../components/VideoNoteBody.svelte';
+import { watchForDeletion } from '$lib/bites/remove';
+import { clipKey } from '$lib/bites/rules';
+import type { NostrEvent } from '$lib/relayCollect';
+import TrashIcon from 'phosphor-svelte/lib/Trash';
+import BiteDeleteModal from '../../components/bites/BiteDeleteModal.svelte';
+import BiteRecipeLink from '../../components/bites/BiteRecipeLink.svelte';
 
   let decoded: any = null;
   let event: NDKEvent | null = null;
@@ -381,6 +394,44 @@ import VideoNoteBody from '../../components/VideoNoteBody.svelte';
     }, 5000);
   }
 
+  // ── Bites (short videos) ─────────────────────────────────────────
+  // A relay that keeps a deleted clip would still show it here, so its
+  // creator's deletion is asked for first.
+  let bite: NostrEvent | null = null;
+  let biteRelays: string[] = [];
+  let checkingBite = false;
+  let deletedBite: '' | 'creator' | 'you' = '';
+  let biteDeleteOpen = false;
+  let biteCheck: AbortController | null = null;
+
+  $: isBite = event?.kind === KIND_VIDEO_SHORT || event?.kind === KIND_ADDRESSABLE_SHORT;
+  $: if (browser) void checkBite(isBite ? event : null);
+
+  async function checkBite(shown: NDKEvent | null) {
+    if (bite?.id === shown?.id) return;
+    biteCheck?.abort();
+    deletedBite = '';
+    biteDeleteOpen = false;
+    checkingBite = !!shown;
+    bite = (shown?.rawEvent() as NostrEvent | undefined) ?? null;
+    if (!bite) return;
+    const clip = bite;
+    const check = (biteCheck = new AbortController());
+    // The same three hints `loadEvent` uses, so a link can't open any others.
+    const hints = (decoded?.data?.relays ?? []).filter((r: string) => r.startsWith('wss://'));
+    biteRelays = [...(shown?.relay ? [shown.relay.url] : []), ...hints.slice(0, 3)];
+    await watchForDeletion(clip, biteRelays, () => (deletedBite ||= 'creator'), {
+      signal: check.signal
+    });
+    if (bite === clip) checkingBite = false;
+  }
+  onDestroy(() => biteCheck?.abort());
+
+  /** The page may be on another post by the time a deletion is confirmed. */
+  function biteDeleted(keys: string[]) {
+    if (bite && keys.includes(clipKey(bite))) deletedBite = 'you';
+  }
+
   async function loadEvent(nip19Id: string) {
     decoded = null;
     event = null;
@@ -665,6 +716,7 @@ import VideoNoteBody from '../../components/VideoNoteBody.svelte';
     (r) =>
       r.kind !== 5 &&
       !deletedReplyIds.has(r.id) &&
+      !$hiddenPosts.has(r.id) &&
       !isEventMutedBy($muteListStore.muteList, r) &&
       !(r.pubkey && $nspamHiddenAuthors.has(r.pubkey))
   );
@@ -862,7 +914,7 @@ import VideoNoteBody from '../../components/VideoNoteBody.svelte';
 <div class="note-page-layout">
   <div class="max-w-2xl px-4 w-full min-w-0">
   <!-- Back link -->
-  {#if !loading}
+  {#if !loading && !checkingBite}
     <div class="pt-4 pb-2">
       <button
         on:click={backToFeed}
@@ -882,7 +934,7 @@ import VideoNoteBody from '../../components/VideoNoteBody.svelte';
     </div>
   {/if}
 
-  {#if loading}
+  {#if loading || checkingBite}
     <div class="py-12 text-center">
       <div class="animate-spin rounded-full h-8 w-8 border-b-2 border-primary mx-auto"></div>
       <p class="mt-4" style="color: var(--color-caption)">Loading note...</p>
@@ -908,6 +960,22 @@ import VideoNoteBody from '../../components/VideoNoteBody.svelte';
           <p class="text-sm">The referenced note could not be loaded.</p>
         </div>
       </div>
+    </div>
+  {:else if deletedBite}
+    <div class="py-12 flex flex-col items-center gap-4 text-center" role="status">
+      <p class="text-lg font-medium" style="color: var(--color-text-primary)">
+        {deletedBite === 'you' ? 'This Bite was deleted.' : 'This Bite was deleted by its creator.'}
+      </p>
+      <a href="/bites" class="font-medium text-primary hover:underline">More Bites</a>
+    </div>
+  {:else if event && $hiddenPosts.has(event.id)}
+    <div class="py-12 flex flex-col items-center gap-4 text-center" role="status">
+      <p class="text-lg font-medium" style="color: var(--color-text-primary)">
+        {$reportedPosts.has(event.id) ? 'You reported this post.' : 'This post was deleted.'}
+      </p>
+      <button type="button" class="font-medium text-primary hover:underline" on:click={backToFeed}>
+        Back to Feed
+      </button>
     </div>
   {:else if event && $mutedPubkeys.has(event.author?.hexpubkey || event.pubkey)}
     <!-- Muted user content -->
@@ -980,7 +1048,13 @@ import VideoNoteBody from '../../components/VideoNoteBody.svelte';
       <div class="space-y-0">
         {#each contextRows as parentNote, index}
           <div>
-            {#if isEventMutedBy($muteListStore.muteList, parentNote) && !revealedMutedContext.has(parentNote.id)}
+            {#if $hiddenPosts.has(parentNote.id)}
+              <p class="py-3 text-sm italic" style="color: var(--color-caption)">
+                {$reportedPosts.has(parentNote.id)
+                  ? 'You reported this post.'
+                  : 'This post was deleted.'}
+              </p>
+            {:else if isEventMutedBy($muteListStore.muteList, parentNote) && !revealedMutedContext.has(parentNote.id)}
               <!-- Muted ancestor: one opaque line, reveal per row. -->
               <article class="py-3">
                 <button
@@ -1120,7 +1194,23 @@ import VideoNoteBody from '../../components/VideoNoteBody.svelte';
             </div>
           </div>
         </div>
-        <PostActionsMenu {event} />
+        <PostActionsMenu {event}>
+          <svelte:fragment slot="extra" let:close>
+            {#if isBite && $userPublickey === event.pubkey}
+              <button
+                type="button"
+                class="w-full px-4 py-2 text-left text-sm hover:bg-accent-gray flex items-center gap-2 text-red-500"
+                on:click={() => {
+                  close();
+                  biteDeleteOpen = true;
+                }}
+              >
+                <TrashIcon size={16} />
+                <span>Delete</span>
+              </button>
+            {/if}
+          </svelte:fragment>
+        </PostActionsMenu>
       </div>
       <div class="text-[17px] leading-normal mb-2" style="color: var(--color-text-primary)">
         {#if event.kind === 1068}
@@ -1129,6 +1219,12 @@ import VideoNoteBody from '../../components/VideoNoteBody.svelte';
           <!-- NIP-71 video: title, content, hashtag chips, player —
                the same order the reference client (Jumble) renders. -->
           <VideoNoteBody {event} />
+          <div class="mt-3 flex flex-wrap items-center gap-x-4 gap-y-2">
+            <BiteRecipeLink tags={event.tags} />
+            {#if isBite}
+              <a href="/bites" class="text-sm font-medium text-primary hover:underline">More Bites</a>
+            {/if}
+          </div>
         {:else}
           <NoteContent content={event.content} {event} />
         {/if}
@@ -1261,7 +1357,7 @@ import VideoNoteBody from '../../components/VideoNoteBody.svelte';
   {/if}
   </div>
 
-  {#if event && !error && participants.length > 0}
+  {#if event && !error && !checkingBite && !deletedBite && participants.length > 0}
     <RightRail>
       <RailCard title="People in this thread">
         {#each participants as pk (pk)}
@@ -1272,6 +1368,12 @@ import VideoNoteBody from '../../components/VideoNoteBody.svelte';
   {/if}
 </div>
 
+<BiteDeleteModal
+  bind:open={biteDeleteOpen}
+  clip={bite}
+  relays={biteRelays}
+  on:deleted={({ detail }) => biteDeleted(detail.keys)}
+/>
 
 <style>
  

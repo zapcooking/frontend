@@ -55,12 +55,13 @@
   } from '$lib/wallet/nwc';
   import {
     backupNwcToNostr,
-    restoreNwcFromNostr,
+    restoreNwcFromAnyApp,
     hasNwcBackupInNostr,
     isNwcConnectionBackedUp,
     hasEncryptionSupport as hasNwcEncryptionSupport,
     deleteBackupFromNostr as deleteNwcBackupFromNostr
   } from '$lib/wallet/nwcBackup';
+  import { askAgain } from '$lib/askAgain';
   import {
     createAndConnectWallet as createSparkWallet,
     restoreFromMnemonic,
@@ -98,7 +99,6 @@
     type SparkWalletBackup,
     type SparkBackupEntry,
     type SparkWalletInfo,
-    type OnchainFeeQuote,
     type UnclaimedDeposit,
     type ClaimDepositResult,
     type RefundDepositResult
@@ -176,8 +176,22 @@
   } from '$lib/wallet/webln';
   import { lightningService } from '$lib/lightningService';
   import { isNofferString, decodeNoffer } from '$lib/clink/noffer';
-  import { decode as decodeBolt11 } from '@gandlaf21/bolt11-decode';
-  import { requestInvoice } from '$lib/clink/nofferClient';
+  import {
+    createOnchainQuotes,
+    preparedFor,
+    type OnchainAsk,
+    type OnchainQuote
+  } from '$lib/wallet/onchainQuote';
+  import {
+    formatOfferSats,
+    offerAmountDiffers,
+    offerNeedsAmount,
+    payOffer,
+    payOfferInvoice,
+    type OfferInvoice
+  } from '$lib/clink/payOffer';
+  import OfferQuestion from '../clink/OfferQuestion.svelte';
+  import { PENDING_MESSAGE, type PaymentResult } from '$lib/wallet/paymentOutcome';
   import { NofferError, type NofferData } from '$lib/clink/types';
   import { displayCurrency } from '$lib/currencyStore';
   import CurrencySelector from '../CurrencySelector.svelte';
@@ -437,12 +451,12 @@
     try {
       nwcBackupExists = await Promise.race([
         hasNwcBackupInNostr(pubkey),
-        new Promise<boolean>((_, reject) =>
+        new Promise<never>((_, reject) =>
           setTimeout(() => reject(new Error('Backup check timed out')), BACKUP_CHECK_TIMEOUT_MS)
         )
       ]);
     } catch {
-      nwcBackupExists = false;
+      nwcBackupExists = null;
     } finally {
       nwcBackupChecking = false;
       lastNwcBackupCheckPubkey = pubkey;
@@ -722,6 +736,8 @@
   let sendError = '';
   let receiveError = '';
   let sendSuccess = '';
+  /** The payment may still go through: no other try until this screen is opened again. */
+  let sendPending = false;
 
   // On-chain Bitcoin state
   let receiveMode: 'lightning' | 'onchain' = 'lightning';
@@ -759,8 +775,14 @@
   }
 
   // On-chain send state
-  let onchainFeeQuote: OnchainFeeQuote | null = null;
-  let onchainPrepareResponse: any = null;
+  const onchainQuotes = createOnchainQuotes(prepareOnchainSend);
+  type PreparedOnchain = Awaited<ReturnType<typeof prepareOnchainSend>>['prepareResponse'];
+  let onchainQuote: OnchainQuote<PreparedOnchain> | null = null;
+  // Each prepared payment is sent once. A failed one may be tried again.
+  const usedOnchain = new WeakSet<PreparedOnchain>();
+  $: onchainTotalSats = onchainQuote
+    ? onchainQuote.recipientSats + onchainQuote.feeQuote.fast.feeSats
+    : 0;
   let selectedFeeSpeed: 'fast' | 'medium' | 'slow' = 'medium';
   let isPreparingOnchain = false;
   let isSendingOnchain = false;
@@ -830,7 +852,13 @@
   })();
   // Variable / Spontaneous offers need the user to enter an amount; Fixed
   // offers carry their price in the offer (TLV-4) so the amount is read-only.
-  $: nofferNeedsAmount = nofferData ? nofferData.pricingType !== 'fixed' : false;
+  $: nofferNeedsAmount = nofferData ? offerNeedsAmount(nofferData) : false;
+  /** An offer's invoice for another amount than the one shown or typed: paid only after a yes. */
+  let offerToConfirm: OfferInvoice | null = null;
+  $: forgetOffer(sendInput, sendAmountInput, showSendModal);
+  function forgetOffer(_input: string, _amount: string, _open: boolean) {
+    offerToConfirm = null;
+  }
 
   // Breez API key (should be in environment variable)
   const BREEZ_API_KEY = import.meta.env.VITE_BREEZ_API_KEY || '';
@@ -1464,6 +1492,7 @@
     sendComment = '';
     sendError = '';
     sendSuccess = '';
+    sendPending = false;
     isSending = false;
     qrScanError = '';
     stopQrCamera();
@@ -1494,6 +1523,10 @@
 
   function scanQrFrame() {
     if (!showQrCamera || !qrVideoElement || !jsQRModule) return;
+    if (isPreparingOnchain || isSendingOnchain) {
+      stopQrCamera();
+      return;
+    }
     if (qrVideoElement.readyState === qrVideoElement.HAVE_ENOUGH_DATA) {
       const w = qrVideoElement.videoWidth;
       const h = qrVideoElement.videoHeight;
@@ -1529,10 +1562,7 @@
         rawQrText = shouldAutoVerify ? raw : '';
         sendingMaxBalance = false;
         brantaVerifyTriggered = shouldAutoVerify;
-        if (onchainFeeQuote) {
-          onchainFeeQuote = null;
-          onchainPrepareResponse = null;
-        }
+        dropOnchainQuote();
         stopQrCamera();
         return;
       }
@@ -1554,14 +1584,35 @@
     qrCtx = null;
   }
 
+  /** What a fee is asked for now. A prepared payment is only sent for the same. */
+  const onchainAsk = (): OnchainAsk => ({
+    address: sendInput.trim(),
+    amountSats: satsFromInput(sendAmountInput),
+    sendAll: sendingMaxBalance,
+    walletId: $activeWallet?.id ?? null
+  });
+
+  /** Drop the prepared payment, and any fee still on its way. */
+  function dropOnchainQuote() {
+    onchainQuotes.forget();
+    onchainQuote = null;
+    isPreparingOnchain = false;
+    showOnchainConfirmation = false;
+  }
+  // It belongs to the wallet it was prepared with.
+  let onchainWalletId = $activeWallet?.id;
+  $: dropOnchainQuoteOnSwitch($activeWallet?.id);
+  function dropOnchainQuoteOnSwitch(walletId: number | undefined) {
+    if (walletId === onchainWalletId) return;
+    onchainWalletId = walletId;
+    dropOnchainQuote();
+  }
+
   // Reset on-chain send state (defined above resetSendModal call)
   function resetOnchainSendState() {
-    onchainFeeQuote = null;
-    onchainPrepareResponse = null;
+    dropOnchainQuote();
     selectedFeeSpeed = 'medium';
-    isPreparingOnchain = false;
     isSendingOnchain = false;
-    showOnchainConfirmation = false;
     sendingMaxBalance = false;
   }
 
@@ -1749,83 +1800,36 @@
 
   // Prepare on-chain send (get fee quotes)
   async function handlePrepareOnchainSend() {
+    // Not while one is being sent, or was just sent: the window is about to reset.
+    if (isSendingOnchain || sendSuccess) return;
     if (!sendInput.trim() || sendAmount <= 0) {
       sendError = 'Please enter a Bitcoin address and amount';
       return;
     }
 
+    stopQrCamera();
+    dropOnchainQuote();
     isPreparingOnchain = true;
     sendError = '';
-    onchainFeeQuote = null;
-    onchainPrepareResponse = null;
 
-    try {
-      if (sendingMaxBalance) {
-        if ($walletBalance === null) {
-          sendError = 'Wallet balance unavailable';
-          return;
-        }
-
-        const balanceSats = Number($walletBalance);
-        if (balanceSats <= 0) {
-          sendError = 'Balance is too low to cover the network fee';
-          return;
-        }
-
-        const address = sendInput.trim();
-        const probeAmount = Math.min(balanceSats, 1000);
-        let result = await prepareOnchainSend(address, probeAmount);
-        let feeSats = result.feeQuote.fast.feeSats;
-        let maxSendable = balanceSats - feeSats;
-
-        if (maxSendable <= 0) {
-          sendError = 'Balance is too low to cover the network fee';
-          return;
-        }
-
-        result = await prepareOnchainSend(address, maxSendable);
-        feeSats = result.feeQuote.fast.feeSats;
-        const adjustedAmount = balanceSats - feeSats;
-
-        if (adjustedAmount <= 0) {
-          sendError = 'Balance is too low to cover the network fee';
-          return;
-        }
-
-        if (adjustedAmount !== maxSendable) {
-          result = await prepareOnchainSend(address, adjustedAmount);
-          feeSats = result.feeQuote.fast.feeSats;
-          maxSendable = balanceSats - feeSats;
-          if (maxSendable <= 0) {
-            sendError = 'Balance is too low to cover the network fee';
-            return;
-          }
-        } else {
-          maxSendable = adjustedAmount;
-        }
-
-        onchainFeeQuote = result.feeQuote;
-        onchainPrepareResponse = result.prepareResponse;
-        // Don't modify sendAmount - keep it at full balance for display
-        // The prepareResponse already has the correct net amount for the transaction
-      } else {
-        const result = await prepareOnchainSend(sendInput.trim(), sendAmount);
-        onchainFeeQuote = result.feeQuote;
-        onchainPrepareResponse = result.prepareResponse;
-      }
-    } catch (e) {
-      sendError = e instanceof Error ? e.message : 'Failed to prepare on-chain payment';
-    } finally {
-      isPreparingOnchain = false;
-    }
+    const answer = await onchainQuotes.get(onchainAsk(), onchainAsk);
+    if (!answer) return;
+    isPreparingOnchain = false;
+    if (answer.kind === 'quote') onchainQuote = answer.quote;
+    if (answer.kind === 'error') sendError = answer.message;
   }
 
   // Send on-chain payment
   async function handleSendOnchain() {
-    if (!onchainPrepareResponse) {
+    if (isSendingOnchain) return;
+    const prepared = preparedFor(onchainQuote, onchainAsk());
+    if (!prepared) {
+      dropOnchainQuote();
       sendError = 'Please prepare the payment first';
       return;
     }
+    if (usedOnchain.has(prepared)) return;
+    usedOnchain.add(prepared);
 
     isSendingOnchain = true;
     sendError = '';
@@ -1843,7 +1847,8 @@
 
     try {
       // Always use 'fast' speed - Spark cooperative exits currently have fixed fees
-      const payment = await sendOnchain(onchainPrepareResponse, 'fast');
+      const payment = await sendOnchain(prepared, 'fast');
+      dropOnchainQuote();
       const txid =
         payment?.txid ||
         payment?.txId ||
@@ -1883,6 +1888,7 @@
         resetSendModal();
       }, 1500);
     } catch (e) {
+      usedOnchain.delete(prepared);
       sendError = e instanceof Error ? e.message : 'Failed to send on-chain payment';
       if (pendingId) {
         removePendingTransaction(pendingId);
@@ -1938,6 +1944,8 @@
           showSendModal = false;
           resetSendModal();
         }, 1500);
+      } else if (result.status === 'pending') {
+        sendPending = true;
       } else {
         sendError = result.error || 'Payment failed';
       }
@@ -1948,10 +1956,21 @@
     }
   }
 
+  // The question has its own buttons: "Pay Offer" never turns into the yes.
+  function payAskedOffer() {
+    if (offerToConfirm && !isSending) handleSendNoffer(offerToConfirm);
+  }
+
+  // It can open below the fold or behind the pinned button.
+  function showQuestion(node: HTMLElement) {
+    node.scrollIntoView?.({ block: 'center' });
+  }
+
   // Pay a CLINK noffer1… offer string pasted (or QR-scanned) into the
   // Send field. Decodes the offer, runs the kind-21001 RPC against the
   // offer's relay to obtain a bolt11, then pays it via the active wallet.
-  async function handleSendNoffer() {
+  // `agreed` is the invoice the member said yes to, when they were asked.
+  async function handleSendNoffer(agreed: OfferInvoice | null = null) {
     let data: NofferData;
     try {
       data = decodeNoffer(sendInput);
@@ -1960,8 +1979,7 @@
       return;
     }
 
-    const needsAmount = data.pricingType !== 'fixed';
-    if (needsAmount && sendAmount <= 0) {
+    if (offerNeedsAmount(data) && sendAmount <= 0) {
       sendError = 'Please enter an amount for this offer';
       return;
     }
@@ -1969,39 +1987,23 @@
     isSending = true;
     sendError = '';
     sendSuccess = '';
+    offerToConfirm = null;
 
     try {
-      const { bolt11 } = await requestInvoice(data, {
-        amountSats: needsAmount && sendAmount > 0 ? sendAmount : undefined,
-        description: `Offer: ${data.offerId}`
-      });
-
-      // The service's bolt11 is the source of truth for the amount —
-      // the offer's TLV-4 price can be stale for Fixed offers, and
-      // Spark treats metadata.amount as an explicit amount override
-      // when paying a bolt11, which must match the invoice. Fall back
-      // to the entered/TLV amount only when the invoice is amountless
-      // (Spark needs an explicit amount to pay those).
-      let invoiceAmountSats = 0;
-      try {
-        const decoded = decodeBolt11(bolt11);
-        const amountSection = decoded.sections.find(
-          (s: { name: string; value?: unknown }) => s.name === 'amount'
-        );
-        if (amountSection?.value) {
-          invoiceAmountSats = Math.floor(Number(amountSection.value) / 1000);
+      // Checks the invoice's amount before the wallet sees it. When the service
+      // sets the price and it isn't the one shown, it asks first.
+      let result: PaymentResult;
+      if (agreed) {
+        result = await payOfferInvoice(data, agreed);
+      } else {
+        const forInput = sendInput;
+        const step = await payOffer(data, sendAmount);
+        if (step.kind === 'ask') {
+          if (showSendModal && sendInput === forInput) offerToConfirm = step.invoice;
+          return;
         }
-      } catch {
-        // Undecodable amount section — fall back below.
+        result = step.result;
       }
-      const paidAmount =
-        invoiceAmountSats > 0 ? invoiceAmountSats : needsAmount ? sendAmount : (data.price ?? 0);
-
-      const result = await sendPayment(bolt11, {
-        amount: paidAmount,
-        description: `CLINK offer: ${data.offerId}`,
-        pubkey: data.pubkey
-      });
 
       if (result.success) {
         sendSuccess = 'Payment sent successfully!';
@@ -2011,6 +2013,8 @@
           showSendModal = false;
           resetSendModal();
         }, 1500);
+      } else if (result.status === 'pending') {
+        sendPending = true;
       } else {
         sendError = result.error || 'Payment failed';
       }
@@ -2536,11 +2540,10 @@
 
       sparkLoadingMessage = 'Connecting to Spark network...';
 
-      const success = await restoreFromBackup($userPublickey, backup, BREEZ_API_KEY, decryptFn);
-      if (success) {
+      const mnemonic = await restoreFromBackup($userPublickey, backup, BREEZ_API_KEY, decryptFn);
+      if (mnemonic) {
         // Register in wallet store with walletId so deletion can target the right relay backup
-        const restoredMnemonic = await loadMnemonic($userPublickey);
-        await connectWallet(4, restoredMnemonic ? getSparkWalletId(restoredMnemonic) : 'spark');
+        await connectWallet(4, getSparkWalletId(mnemonic));
 
         // Actively fetch balance and transaction history
         await refreshBalance();
@@ -2765,7 +2768,11 @@
       if (wallet.kind === 3) {
         // null (NIP-07 session with an existing backup — comparing would
         // prompt the extension) is treated as backed up; see nwcBackup.
-        activeWalletBackedUp = await isNwcConnectionBackedUp($userPublickey, wallet.data);
+        const checking = lastBackupCoverageKey;
+        const backedUp = await isNwcConnectionBackedUp($userPublickey, wallet.data);
+        // Another wallet by now, or this one was backed up while we looked.
+        if (checking !== lastBackupCoverageKey || activeWalletBackedUp !== null) return;
+        activeWalletBackedUp = backedUp;
         return;
       }
 
@@ -2854,35 +2861,25 @@
   async function handleRestoreNwcFromNostr() {
     isConnecting = true;
     errorMessage = '';
-    console.log('[Wallet Page] Starting NWC restore from Nostr...');
+    const pubkey = $userPublickey;
 
     try {
-      const connectionString = await restoreNwcFromNostr($userPublickey);
-      console.log(
-        '[Wallet Page] restoreNwcFromNostr returned:',
-        connectionString ? 'connection string (' + connectionString.length + ' chars)' : 'null'
-      );
-
-      if (connectionString) {
-        // Use the restored connection string to connect
-        nwcConnectionString = connectionString;
-        console.log('[Wallet Page] Calling connectWallet(3, connectionString)...');
-        const result = await connectWallet(3, connectionString);
-        console.log('[Wallet Page] connectWallet result:', result);
-
-        if (result.success) {
-          successMessage = 'NWC wallet restored from Nostr backup!';
-          showAddWallet = false;
-          selectedWalletType = null;
-          nwcConnectionString = '';
-          console.log('[Wallet Page] NWC restore complete, wallet connected');
-        } else {
-          errorMessage = result.error || 'Failed to connect restored NWC wallet';
-          console.error('[Wallet Page] connectWallet failed:', result.error);
-        }
-      } else {
+      const restored = await restoreNwcFromAnyApp(pubkey, askAgain());
+      // Someone else signed in meanwhile: this wallet isn't theirs.
+      if ($userPublickey !== pubkey) return;
+      if (!restored) {
         errorMessage = 'No NWC backup found on Nostr relays.';
-        console.log('[Wallet Page] No backup found');
+        return;
+      }
+
+      const result = await connectWallet(3, restored.connection);
+      if (result.success) {
+        successMessage = `NWC wallet restored from your ${restored.app} backup!`;
+        showAddWallet = false;
+        selectedWalletType = null;
+        nwcConnectionString = '';
+      } else {
+        errorMessage = result.error || 'Failed to connect restored NWC wallet';
       }
     } catch (e) {
       console.error('[Wallet Page] NWC restore error:', e);
@@ -6015,6 +6012,17 @@
         </div>
       {/if}
 
+      {#if sendPending}
+        <div
+          class="mb-4 p-4 rounded-lg flex items-center gap-2"
+          style="background-color: rgba(245, 158, 11, 0.12); color: var(--color-warning);"
+          role="status"
+        >
+          <WarningIcon size={20} />
+          <span>{PENDING_MESSAGE}</span>
+        </div>
+      {/if}
+
       {#if sendError}
         <div
           class="mb-4 p-4 rounded-lg flex items-center gap-2"
@@ -6042,16 +6050,13 @@
                 : 'lnbc..., user@example.com, or noffer1...'}
               class="w-full p-3 rounded-lg bg-input border border-input text-primary-color placeholder-caption resize-none focus:outline-none focus:ring-2 focus:ring-amber-500"
               rows="3"
-              disabled={isSending || isSendingOnchain}
+              disabled={isSending || isSendingOnchain || isPreparingOnchain || sendPending}
               on:input={() => {
                 // Reset on-chain state when input changes
                 sendingMaxBalance = false;
                 brantaVerifyTriggered = false;
                 rawQrText = '';
-                if (onchainFeeQuote) {
-                  onchainFeeQuote = null;
-                  onchainPrepareResponse = null;
-                }
+                dropOnchainQuote();
               }}
             />
             <button
@@ -6059,7 +6064,7 @@
               class="mt-2 w-full min-h-[44px] px-3 py-2 rounded-lg text-sm font-medium flex items-center justify-center gap-2 transition-colors disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
               style="background: var(--color-input-bg); color: var(--color-text-secondary); border: 1px solid var(--color-input-border);"
               on:click={startQrCamera}
-              disabled={isSending || isSendingOnchain || showQrCamera}
+              disabled={isSending || isSendingOnchain || isPreparingOnchain || sendPending || showQrCamera}
               title="Scan QR code"
               aria-label="Scan QR code"
             >
@@ -6114,16 +6119,14 @@
                 {#if isBtcAddress && $activeWallet?.kind === 4 && $walletBalance !== null && $walletBalance > 0}
                   <button
                     type="button"
-                    class="text-xs text-primary hover:text-primary font-medium"
+                    class="text-xs text-primary hover:text-primary font-medium disabled:opacity-50"
                     on:click={() => {
                       sendAmountInput = String(Number($walletBalance));
                       sendingMaxBalance = true;
                       // Reset fee quote when amount changes
-                      if (onchainFeeQuote) {
-                        onchainFeeQuote = null;
-                        onchainPrepareResponse = null;
-                      }
+                      dropOnchainQuote();
                     }}
+                    disabled={isSending || isSendingOnchain || isPreparingOnchain}
                   >
                     Use All ({formatBalance(Number($walletBalance))} sats)
                   </button>
@@ -6137,16 +6140,13 @@
                 bind:value={sendAmountInput}
                 placeholder="Enter amount in sats"
                 class="w-full p-3 rounded-lg bg-input border border-input text-primary-color placeholder-caption focus:outline-none focus:ring-2 focus:ring-amber-500"
-                disabled={isSending || isSendingOnchain}
+                disabled={isSending || isSendingOnchain || isPreparingOnchain || sendPending}
                 on:input={() => {
                   // Digits only: no wheel/spinner changes, no stray zero.
                   sendAmountInput = sanitizeSatsInput(sendAmountInput);
                   // Reset fee quote when amount changes
                   sendingMaxBalance = false;
-                  if (onchainFeeQuote) {
-                    onchainFeeQuote = null;
-                    onchainPrepareResponse = null;
-                  }
+                  dropOnchainQuote();
                 }}
               />
             </div>
@@ -6160,7 +6160,7 @@
                 bind:value={sendComment}
                 placeholder="Add a note to your payment"
                 class="w-full p-3 rounded-lg bg-input border border-input text-primary-color placeholder-caption focus:outline-none focus:ring-2 focus:ring-amber-500"
-                disabled={isSending}
+                disabled={isSending || sendPending}
                 maxlength="144"
               />
             </div>
@@ -6193,11 +6193,15 @@
 
         <!-- On-chain fee selection -->
         {#if isBtcAddress && $activeWallet?.kind === 4}
-          {#if !onchainFeeQuote}
+          {#if !onchainQuote}
             <button
               class="w-full py-3 px-4 rounded-xl bg-action hover:bg-action-hover disabled:opacity-50 disabled:cursor-not-allowed text-on-action font-medium transition-colors flex items-center justify-center gap-2"
               on:click={handlePrepareOnchainSend}
-              disabled={isPreparingOnchain || !sendInput.trim() || sendAmount <= 0}
+              disabled={isPreparingOnchain ||
+                isSendingOnchain ||
+                !!sendSuccess ||
+                !sendInput.trim() ||
+                sendAmount <= 0}
             >
               {#if isPreparingOnchain}
                 <span class="animate-spin"><ArrowClockwiseIcon size={20} weight="bold" /></span>
@@ -6216,31 +6220,13 @@
                 <div class="flex justify-between items-center">
                   <span class="text-caption">Recipient gets</span>
                   <span class="text-primary-color"
-                    >{formatBalance(sendAmount - onchainFeeQuote.fast.feeSats)} sats</span
+                    >{formatBalance(onchainQuote.recipientSats)} sats</span
                   >
                 </div>
                 <div class="flex justify-between items-center mt-1">
                   <span class="text-caption">Network Fee</span>
                   <span class="text-primary-color"
-                    >{formatBalance(onchainFeeQuote.fast.feeSats)} sats</span
-                  >
-                </div>
-                <div
-                  class="flex justify-between items-center mt-2 pt-2 border-t"
-                  style="border-color: var(--color-input-border);"
-                >
-                  <span class="font-medium text-primary-color">Total</span>
-                  <span class="font-medium text-amber-500">{formatBalance(sendAmount)} sats</span>
-                </div>
-              {:else}
-                <div class="flex justify-between items-center">
-                  <span class="text-caption">Amount</span>
-                  <span class="text-primary-color">{formatBalance(sendAmount)} sats</span>
-                </div>
-                <div class="flex justify-between items-center mt-1">
-                  <span class="text-caption">Network Fee</span>
-                  <span class="text-primary-color"
-                    >{formatBalance(onchainFeeQuote.fast.feeSats)} sats</span
+                    >{formatBalance(onchainQuote.feeQuote.fast.feeSats)} sats</span
                   >
                 </div>
                 <div
@@ -6249,7 +6235,29 @@
                 >
                   <span class="font-medium text-primary-color">Total</span>
                   <span class="font-medium text-amber-500"
-                    >{formatBalance(sendAmount + onchainFeeQuote.fast.feeSats)} sats</span
+                    >{formatBalance(onchainTotalSats)} sats</span
+                  >
+                </div>
+              {:else}
+                <div class="flex justify-between items-center">
+                  <span class="text-caption">Amount</span>
+                  <span class="text-primary-color"
+                    >{formatBalance(onchainQuote.recipientSats)} sats</span
+                  >
+                </div>
+                <div class="flex justify-between items-center mt-1">
+                  <span class="text-caption">Network Fee</span>
+                  <span class="text-primary-color"
+                    >{formatBalance(onchainQuote.feeQuote.fast.feeSats)} sats</span
+                  >
+                </div>
+                <div
+                  class="flex justify-between items-center mt-2 pt-2 border-t"
+                  style="border-color: var(--color-input-border);"
+                >
+                  <span class="font-medium text-primary-color">Total</span>
+                  <span class="font-medium text-amber-500"
+                    >{formatBalance(onchainTotalSats)} sats</span
                   >
                 </div>
               {/if}
@@ -6269,20 +6277,20 @@
               <div class="text-center">
                 {#if sendingMaxBalance}
                   <div class="text-3xl font-bold text-amber-500">
-                    {formatBalance(sendAmount - onchainFeeQuote.fast.feeSats)} sats
+                    {formatBalance(onchainQuote.recipientSats)} sats
                   </div>
                   <div class="text-xs text-caption mt-1">
-                    Recipient gets (from {formatBalance(sendAmount)} total)
+                    Recipient gets (from {formatBalance(onchainTotalSats)} total)
                   </div>
                   <div class="text-sm text-caption mt-1">
-                    {formatBalance(onchainFeeQuote.fast.feeSats)} sats fee deducted
+                    {formatBalance(onchainQuote.feeQuote.fast.feeSats)} sats fee deducted
                   </div>
                 {:else}
                   <div class="text-3xl font-bold text-amber-500">
-                    {formatBalance(sendAmount)} sats
+                    {formatBalance(onchainQuote.recipientSats)} sats
                   </div>
                   <div class="text-sm text-caption mt-1">
-                    + {formatBalance(onchainFeeQuote.fast.feeSats)} sats fee
+                    + {formatBalance(onchainQuote.feeQuote.fast.feeSats)} sats fee
                   </div>
                 {/if}
               </div>
@@ -6293,7 +6301,7 @@
                 <div
                   class="font-mono text-sm text-primary-color flex flex-wrap justify-center gap-x-2 gap-y-1"
                 >
-                  {#each formatAddressSegments(sendInput.trim()) as segment, i}
+                  {#each formatAddressSegments(onchainQuote.ask.address) as segment, i}
                     <span class={i % 2 === 0 ? 'text-primary-color' : 'text-amber-500'}
                       >{segment}</span
                     >
@@ -6338,6 +6346,24 @@
               This payment may convert USDB to Bitcoin. The final rate and conversion fee are determined by Spark before settlement.
             </div>
           {/if}
+          {#if offerToConfirm}
+            <div
+              class="p-3 rounded-lg text-sm"
+              style="background: var(--color-input-bg); color: var(--color-text-primary)"
+              role="alert"
+              use:showQuestion
+            >
+              {(nofferData && offerAmountDiffers(nofferData, offerToConfirm)) ??
+                `The offer didn't show a price. The invoice is for ${formatOfferSats(offerToConfirm.msats)} sats.`}
+              <div class="mt-3">
+                <OfferQuestion
+                  msats={offerToConfirm.msats}
+                  on:cancel={() => (offerToConfirm = null)}
+                  on:pay={payAskedOffer}
+                />
+              </div>
+            </div>
+          {/if}
           <!-- Pinned to the bottom of the scrolling panel, so it never sits
                below the fold (scrolling down to reach it is how a focused
                amount field used to lose sats). -->
@@ -6346,6 +6372,9 @@
             class="w-full py-3 px-4 rounded-xl bg-action hover:bg-action-hover disabled:opacity-50 disabled:cursor-not-allowed text-on-action font-medium transition-colors flex items-center justify-center gap-2"
             on:click={handleSend}
             disabled={isSending ||
+              sendPending ||
+              !!sendSuccess ||
+              !!offerToConfirm ||
               !sendInput.trim() ||
               (isLightningAddress && sendAmount <= 0) ||
               (isNoffer && !nofferData) ||

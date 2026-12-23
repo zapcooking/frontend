@@ -13,6 +13,7 @@
   } from '$lib/stores/messages';
   import ConversationList from '$lib/components/messages/ConversationList.svelte';
   import MessageThread from '$lib/components/messages/MessageThread.svelte';
+  import InboxMoveBanner from '$lib/components/messages/InboxMoveBanner.svelte';
   import NewMessageModal from '$lib/components/messages/NewMessageModal.svelte';
   import LockIcon from 'phosphor-svelte/lib/Lock';
 
@@ -34,16 +35,23 @@
     }
   }
 
-  onMount(async () => {
-    if (!browser) return;
-
-    if (!$userPublickey) return;
-
-    // Initialize messages if not already done
+  // Initialize messages if not already done
+  function loadMessages() {
+    if (!browser || !$userPublickey) return;
     if (!$messagesInitialized && !$messagesLoading) {
-      await initMessageSubscription($ndk, $userPublickey);
+      void initMessageSubscription($ndk, $userPublickey);
     }
-  });
+  }
+
+  onMount(loadMessages);
+
+  // Someone signed in while this page was open: their own messages.
+  let shownFor = $userPublickey;
+  $: if ($userPublickey !== shownFor) {
+    if (shownFor) selectedPubkey = null;
+    shownFor = $userPublickey;
+    loadMessages();
+  }
 
   onDestroy(() => {
     setActiveConversation(null);
@@ -103,6 +111,7 @@
     </p>
   </div>
 {:else}
+  <InboxMoveBanner />
   <!-- Messages UI -->
   <div
     class="mt-[13px] flex h-[calc(100vh-8rem)] lg:h-[calc(100vh-7rem)] rounded-xl overflow-hidden border"
