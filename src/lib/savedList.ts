@@ -88,14 +88,19 @@ export function createRelayQuery(
 
 export const queryRelayNewest: QueryList = createRelayQuery();
 
+/** Per account, the write relays that discoverOwnWriteRelays found by asking directly. */
+const askedDirectly = new Map<string, string[]>();
+
 /**
  * The member's own write relays, or 'unknown'. Unknown is not "none": the
  * cache answers null both for "no relay list" and for "couldn't fetch it",
  * and an edit that guessed "none" could miss the relays the list lives on.
- * A cached list (fresh or stale) is known; otherwise the relays that hold
- * relay lists (purplepag.es and the app's relays) are asked directly — a
- * list found is known, at least MIN_EMPTY_ANSWERS empty answers is a known
- * "none", anything less is unknown.
+ * A cached list with relays in it (fresh or stale) is known. An empty one is
+ * not: the cache also stores that when it asked before its relays were
+ * connected. Otherwise the relays that hold relay lists (purplepag.es and the
+ * app's relays) are asked directly, once per page load — a list found is
+ * known, at least MIN_EMPTY_ANSWERS empty answers is a known "none", anything
+ * less is unknown.
  */
 export type OwnWriteDiscovery = { status: 'known'; write: string[] } | { status: 'unknown' };
 
@@ -108,7 +113,11 @@ export async function discoverOwnWriteRelays(
     relayListCache.get(pubkey).catch(() => null),
     new Promise<null>((resolve) => setTimeout(() => resolve(null), SAVED_LIST_READ_TIMEOUT_MS))
   ]);
-  if (cached) return { status: 'known', write: cached.write };
+  if (cached && (cached.read.length || cached.write.length)) {
+    return { status: 'known', write: cached.write };
+  }
+  const before = askedDirectly.get(pubkey);
+  if (before) return { status: 'known', write: before };
 
   const { getCurrentRelays } = await import('$lib/nostr');
   const { PURPLEPAGES } = await import('$lib/followSafety');
@@ -130,11 +139,12 @@ export async function discoverOwnWriteRelays(
     const write = found.tags
       .filter((t) => t[0] === 'r' && t[1] && (!t[2] || t[2] === 'write'))
       .map((t) => t[1]);
+    askedDirectly.set(pubkey, write);
     return { status: 'known', write };
   }
-  return answers.filter((a) => a.ok).length >= MIN_EMPTY_ANSWERS
-    ? { status: 'known', write: [] }
-    : { status: 'unknown' };
+  if (answers.filter((a) => a.ok).length < MIN_EMPTY_ANSWERS) return { status: 'unknown' };
+  askedDirectly.set(pubkey, []);
+  return { status: 'known', write: [] };
 }
 
 /**
