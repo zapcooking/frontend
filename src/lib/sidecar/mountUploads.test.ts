@@ -118,6 +118,7 @@ vi.mock('./host', () => ({
     activePubkey: () => h.pubkey,
     NT: { nip19: { npubEncode: (pk: string) => `npub1${pk.slice(0, 8)}`, decode: vi.fn() } },
     getProfile: () => null,
+    cachedProfile: () => null,
     applyAvatar: vi.fn(),
     shortNpub: (npub: string) => npub,
     fetchPreviewProfile: async () => null
@@ -797,5 +798,73 @@ describe('a quote or shared text and the draft in progress', () => {
   it('still opens Post on the draft in progress', async () => {
     await mount({ tab: 'notes' });
     expect(text().textContent).toBe('Soup is good food.');
+  });
+});
+
+describe('suggested hashtags', () => {
+  const row = () => container.querySelector<HTMLElement>('.mono-tags')!;
+  const pill = (tag: string) =>
+    [...container.querySelectorAll<HTMLButtonElement>('.mono-tag')].find((b) => b.textContent === `#${tag}`)!;
+  const on = (tag: string) => pill(tag).getAttribute('aria-pressed') === 'true';
+  const editor = () => container.querySelector<HTMLElement>('.compose-editor')!;
+  const type = (value: string) => {
+    editor().textContent = value;
+    editor().dispatchEvent(new Event('input', { bubbles: true }));
+  };
+  const note = () => Object.values(loadNotes(h.pubkey))[0]?.text;
+  beforeEach(() => {
+    localStorage.clear();
+    userPublickey.set('');
+    userPublickey.set(h.pubkey);
+    container = document.createElement('div');
+    document.body.replaceChildren(container);
+  });
+
+  it('adds a tag to the note and takes it out again', async () => {
+    const handle = await mount({ tab: 'notes', initialText: 'Soup is good food.' });
+    expect(row().hidden).toBe(false);
+    expect(container.querySelector('.mono-tag')!.textContent).toBe('#foodstr');
+    pill('foodstr').click();
+    pill('coffee').click();
+    expect([on('foodstr'), on('coffee'), on('lunch')]).toEqual([true, true, false]);
+    expect(row().textContent).toContain('2/20 tags');
+    pill('coffee').click();
+    expect(on('coffee')).toBe(false);
+    handle.destroy();
+    expect(note()).toBe('Soup is good food.\n\n#foodstr');
+  });
+
+  it('counts a tag that was typed or came with the draft', async () => {
+    const handle = await mount({ tab: 'notes', initialText: 'Morning #Coffee' });
+    expect(on('coffee')).toBe(true);
+    type('Morning #dinner');
+    expect([on('coffee'), on('dinner')]).toEqual([false, true]);
+    handle.destroy();
+    // Typing sets the core's link check 700ms ahead; it must not outlive the page.
+    await new Promise<void>((r) => setTimeout(r, 750));
+  });
+
+  it('stops at the limit, where only a picked tag can be tapped', async () => {
+    const tags = Array.from({ length: 19 }, (_, i) => `#t${i}`).join(' ');
+    await mount({ tab: 'notes', initialText: `${tags} #food` });
+    expect(pill('foodstr').disabled).toBe(true);
+    expect(pill('food').disabled).toBe(false);
+    expect(row().textContent).toContain('At the 20-tag limit');
+    pill('food').click();
+    expect(pill('foodstr').disabled).toBe(false);
+  });
+
+  it('is for notes: not polls, recipes, reads or replies', async () => {
+    const handle = await mount({ tab: 'notes' });
+    for (const tab of ['polls', 'recipes', 'reads'] as const) {
+      handle.setTab(tab);
+      expect(row().hidden, tab).toBe(true);
+    }
+    handle.setTab('notes');
+    expect(row().hidden).toBe(false);
+    handle.destroy();
+    const parentEvent = { id: 'c'.repeat(64), pubkey: h.pubkey, kind: 1, content: 'Hi', tags: [] } as never;
+    await mount({ tab: 'notes', replyContext: { parentEvent } });
+    expect(row().hidden).toBe(true);
   });
 });

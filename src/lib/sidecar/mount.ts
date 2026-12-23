@@ -31,7 +31,15 @@ import { RELAY_SETS } from '$lib/relays/relaySets';
 import { getOutboxRelays, getOutboxRelaysMany, relayListCache } from '$lib/relayListCache';
 import { resolveAuthorRelayHint } from '$lib/nip65Routing';
 import { observedEventRelays } from '$lib/relayHints';
-import { buildHashtagTags } from '$lib/hashtags';
+import { buildHashtagTags, MAX_HASHTAGS } from '$lib/hashtags';
+import {
+  SUGGESTED_HASHTAGS,
+  atHashtagCap,
+  isHashtagSelected,
+  overHashtagCap,
+  suggestedTagCount,
+  toggleHashtag
+} from '$lib/hashtagPills';
 import { publishQueue } from '$lib/publishQueue';
 import { QUEUED_COPY } from '$lib/unsentItems';
 import { eventIdPath } from '$lib/utils/eventUrl';
@@ -584,6 +592,25 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
       border-radius: 9999px; background: var(--orange); pointer-events: none;
     }
     .mono-more-dot[hidden] { display: none; }
+    /* Suggested hashtags: one row that scrolls and never wraps; a pill cut by the
+       edge is what says there are more. */
+    .mono-tags { display: flex; flex-direction: column; gap: 6px; min-width: 0; margin: 4px 0 10px; }
+    .mono-tags[hidden] { display: none; }
+    .mono-tags-head { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; min-width: 0;
+      font-size: 12px; color: var(--muted); }
+    .mono-tags-hint { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .mono-tags-count { flex: none; font-variant-numeric: tabular-nums; }
+    .mono-tags-count.is-over { color: var(--red, #ef4444); }
+    .mono-tags-row { display: flex; gap: 6px; min-width: 0; overflow-x: auto; overflow-y: hidden; padding: 2px;
+      scrollbar-width: none; overscroll-behavior-x: contain; }
+    .mono-tags-row::-webkit-scrollbar { display: none; }
+    .mono-tag { appearance: none; flex: none; min-height: 32px; padding: 0 12px; border-radius: 9999px;
+      border: 1px solid var(--border); background: transparent; color: var(--muted); font: inherit; font-size: 13px;
+      white-space: nowrap; cursor: pointer; transition: background-color 0.14s, border-color 0.14s, color 0.14s; }
+    .mono-tag:hover:not(:disabled) { color: var(--text); border-color: var(--gold-soft); }
+    .mono-tag[aria-pressed="true"] { color: var(--orange); border-color: var(--orange);
+      background: color-mix(in srgb, var(--orange) 12%, transparent); }
+    .mono-tag:disabled { opacity: 0.4; cursor: default; }
     .mono-opt-chips {
       display: flex; flex-wrap: wrap; align-items: center; gap: 6px;
       margin: 2px 0 6px;
@@ -787,7 +814,8 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
     }
     .compose-thumb-alt { gap: 3px; }
     .compose-thumb-meme.is-loading, .compose-media-meme.is-loading { opacity: 0.65; cursor: progress; }
-    .compose-sheet.mono-previewing [data-mono="thumbs"] { display: none; }
+    .compose-sheet.mono-previewing [data-mono="thumbs"],
+    .compose-sheet.mono-previewing .mono-tags { display: none; }
     /* A note's Post button stays in reach however long the note grows: the
        footer sticks to the bottom of the dialog, which is what scrolls. It
        hangs down over the dialog's bottom padding (--mono-pad-b) and fills
@@ -2314,6 +2342,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
         <div class="mono-resched-banner" data-mono="resched-banner" role="status" hidden></div>
         <div data-mono="reply-slot"></div>
         <div data-mono="slot"></div>
+        <div class="mono-tags" data-mono="tags" hidden></div>
         <div class="compose-thumbs" data-mono="thumbs"></div>
 
         <div class="mono-opt-chips" data-mono="opt-chips" hidden></div>
@@ -9110,8 +9139,73 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
     });
   });
 
+  // ── suggested hashtags ───────────────────────────────────────
+  // The text is the only record of what is picked: a pill is on when its tag
+  // is in the note, typed or tapped, and the count is the food feed's own.
+  const tagsEl = el('tags');
+  const tagsHint = document.createElement('span');
+  tagsHint.className = 'mono-tags-hint';
+  const tagsCount = document.createElement('span');
+  tagsCount.className = 'mono-tags-count';
+  tagsCount.setAttribute('aria-live', 'polite');
+  const tagPills = SUGGESTED_HASHTAGS.map((tag) => {
+    const pill = document.createElement('button');
+    pill.type = 'button';
+    pill.className = 'mono-tag';
+    pill.textContent = `#${tag}`;
+    // The editor keeps the caret (and a phone its keyboard) through the tap.
+    pill.addEventListener('mousedown', (e) => e.preventDefault());
+    pill.addEventListener('click', () => {
+      const text = editorApi.getText();
+      const next = toggleHashtag(text, tag);
+      if (next === text) return;
+      editorApi.setText(next);
+      draftSaveSoon();
+      refreshPostState();
+      paintCount();
+      // Redrawing the text dropped the caret: back to the end, after the tags.
+      editorApi.focus();
+      const end = document.createRange();
+      end.selectNodeContents(editorApi.editor);
+      end.collapse(false);
+      const selection = window.getSelection();
+      selection?.removeAllRanges();
+      selection?.addRange(end);
+    });
+    return { tag, pill };
+  });
+  const tagsHead = document.createElement('div');
+  tagsHead.className = 'mono-tags-head';
+  tagsHead.append(tagsHint, tagsCount);
+  const tagsRow = document.createElement('div');
+  tagsRow.className = 'mono-tags-row';
+  tagsRow.setAttribute('role', 'group');
+  tagsRow.setAttribute('aria-label', 'Suggested hashtags');
+  tagsRow.append(...tagPills.map(({ pill }) => pill));
+  tagsEl.append(tagsHead, tagsRow);
+
+  function paintTags() {
+    tagsEl.hidden = currentTab !== 'notes' || isReplyMode;
+    if (tagsEl.hidden) return;
+    const text = editorApi.getText();
+    const full = atHashtagCap(text);
+    const over = overHashtagCap(text);
+    tagsHint.textContent = full
+      ? `At the ${MAX_HASHTAGS}-tag limit — remove one to add another.`
+      : 'Tap a tag so this shows up in OnlyFood.';
+    tagsCount.textContent = `${suggestedTagCount(text)}/${MAX_HASHTAGS} tags${over ? ' · over the food feed limit' : ''}`;
+    tagsCount.classList.toggle('is-over', over);
+    for (const { tag, pill } of tagPills) {
+      const on = isHashtagSelected(text, tag);
+      pill.setAttribute('aria-pressed', String(on));
+      pill.disabled = full && !on;
+      pill.title = on ? `Remove #${tag}` : full ? `${MAX_HASHTAGS} tags is the limit for the food feed` : `Add #${tag}`;
+    }
+  }
+
   // ── post button state ────────────────────────────────────────
   function refreshPostState() {
+    paintTags();
     cancelBtn.disabled = posting;
     if (currentTab === 'recipes') {
       postBtn.disabled =
