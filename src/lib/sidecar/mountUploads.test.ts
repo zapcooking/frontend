@@ -118,6 +118,8 @@ vi.mock('./host', () => ({
     activePubkey: () => h.pubkey,
     NT: { nip19: { npubEncode: (pk: string) => `npub1${pk.slice(0, 8)}`, decode: vi.fn() } },
     getProfile: () => null,
+    applyAvatar: vi.fn(),
+    shortNpub: (npub: string) => npub,
     fetchPreviewProfile: async () => null
   })
 }));
@@ -721,5 +723,79 @@ describe('closing the composer', () => {
     h.toastAction!.onClick();
     h.pubkey = me;
     expect(reopened).toHaveLength(1);
+  });
+});
+
+describe('a quote or shared text and the draft in progress', () => {
+  const picture = 'https://cdn.example/soup.jpg';
+  const quote = { nevent: 'nevent1quoted', event: { id: 'q', kind: 1, content: 'Quoted', tags: [] } } as never;
+  const ref = 'nostr:nevent1quoted';
+  const text = () => container.querySelector<HTMLElement>('.compose-editor')!;
+  const notes = () => Object.values(loadNotes(h.pubkey));
+  const save = (over: Record<string, unknown> = {}) => {
+    const note = { id: 'soup', kind: 'note', text: 'Soup is good food.', media: [{ url: picture }], poll: null, updatedAt: 5 };
+    storeNotes({ ...loadNotes(h.pubkey), [String(over.id ?? 'soup')]: { ...note, ...over } } as never, {}, h.pubkey);
+  };
+  const type = (value: string) => {
+    text().textContent = value;
+    text().dispatchEvent(new Event('input', { bubbles: true }));
+  };
+  beforeEach(() => {
+    localStorage.clear();
+    userPublickey.set('');
+    userPublickey.set(h.pubkey);
+    container = document.createElement('div');
+    document.body.replaceChildren(container);
+    save();
+  });
+
+  it('quotes in a new note and leaves the draft as it was', async () => {
+    const handle = await mount({ tab: 'notes', initialQuote: quote });
+    expect(text().textContent).toBe('');
+    expect(container.innerHTML).not.toContain(picture);
+    type('Try this one');
+    handle.destroy();
+    expect(notes()).toHaveLength(2);
+    expect(notes().find((d) => d.id === 'soup')).toMatchObject({ text: 'Soup is good food.', media: [{ url: picture }] });
+    const quoted = notes().find((d) => d.id !== 'soup')!;
+    expect(quoted.text).toBe('Try this one');
+    expect(quoted.media.map((m) => m.quote)).toEqual([ref]);
+  });
+
+  it('saves nothing for a quote closed untouched', async () => {
+    (await mount({ tab: 'notes', initialQuote: quote })).destroy();
+    expect(notes().map((d) => d.id)).toEqual(['soup']);
+  });
+
+  it('goes back to the draft that already quotes the note', async () => {
+    save({ id: 'quoting', text: 'Started this', media: [{ quote: ref }], updatedAt: 1 });
+    const handle = await mount({ tab: 'notes', initialQuote: quote });
+    expect(text().textContent).toBe('Started this');
+    type('Started this, and more');
+    handle.destroy();
+    expect(notes()).toHaveLength(2);
+    expect(notes().find((d) => d.id === 'quoting')!.media).toHaveLength(1);
+  });
+
+  it('keeps an untouched quote through a visit to Polls', async () => {
+    const handle = await mount({ tab: 'notes', initialQuote: quote });
+    handle.setTab('polls');
+    handle.setTab('notes');
+    expect(text().textContent).toBe('');
+    type('Still quoting');
+    handle.destroy();
+    expect(notes().find((d) => d.text === 'Still quoting')!.media.map((m) => m.quote)).toEqual([ref]);
+  });
+
+  it('shares text in a new note', async () => {
+    const handle = await mount({ tab: 'notes', initialText: 'Live now' });
+    expect(text().textContent).toBe('Live now');
+    handle.destroy();
+    expect(notes().map((d) => d.text).sort()).toEqual(['Live now', 'Soup is good food.']);
+  });
+
+  it('still opens Post on the draft in progress', async () => {
+    await mount({ tab: 'notes' });
+    expect(text().textContent).toBe('Soup is good food.');
   });
 });

@@ -36,7 +36,6 @@ import { publishQueue } from '$lib/publishQueue';
 import { QUEUED_COPY } from '$lib/unsentItems';
 import { eventIdPath } from '$lib/utils/eventUrl';
 import { uploadImage } from '$lib/mediaUpload';
-import { appendPrefill } from '$lib/live/share';
 import { stripAttachmentUrlLines, type MediaAttachment } from '$lib/composerMedia';
 import { draftKey, NOTE_DRAFT, readNoteDraft } from '$lib/draftStorage';
 import { beforeDraftOwnerChanges, draftOwner } from '$lib/draftOwner';
@@ -3018,6 +3017,21 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
   const latestOfKind = (kind: DraftKind) =>
     listDrafts(loadDrafts(mountOwner)).find((d) => d.kind === kind) || null;
 
+  /** The note a quote or shared text opens on: a draft that already has it,
+   *  else a blank one. The draft in progress is another note, and stays saved. */
+  function draftForHandoff(): ComposerDraft | null {
+    const quote = opts.initialQuote ? `nostr:${opts.initialQuote.nevent}` : null;
+    const text = opts.initialText || null;
+    return (
+      listDrafts(loadDrafts(mountOwner)).find(
+        (d) =>
+          d.kind === 'note' &&
+          (!quote || d.text.includes(quote) || d.media.some((m) => m.quote === quote)) &&
+          (!text || d.text.includes(text))
+      ) || null
+    );
+  }
+
   /** The editor over to a tab's own draft: the one it was on, else that
    *  kind's most recent, else a blank one. */
   function swapEditorTo(tab: EditorTab) {
@@ -3029,7 +3043,8 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
       saveEditor();
       return;
     }
-    if (tabDirty || draftTimer) {
+    // A quote nothing was typed with yet has no draft to come back to.
+    if (tabDirty || draftTimer || (!activeId && draftHasContent(noteFields()))) {
       const hadContent = draftHasContent(noteFields());
       const ok = saveEditor();
       if (tabDirty && hadContent) {
@@ -4038,7 +4053,8 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
       replacesUnsent = requestedDraft.replacesUnsent || null;
     } else {
       editorTab = currentTab === 'polls' ? 'polls' : 'notes';
-      const latest = latestOfKind(kindOfTab(editorTab));
+      const latest =
+        opts.initialQuote || opts.initialText ? draftForHandoff() : latestOfKind(kindOfTab(editorTab));
       activeId = latest ? latest.id : null;
       session = { id: activeId };
       activeLoadedRelayAt = latest?.relay?.at ?? 0;
@@ -9479,9 +9495,8 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
       renderThumbs();
       refreshPostState();
     }
-    if (opts.initialText) {
-      const nextText = appendPrefill(editorApi.getText(), opts.initialText);
-      editorApi.setText(nextText);
+    if (opts.initialText && !editorApi.getText().includes(opts.initialText)) {
+      editorApi.setText(opts.initialText);
       tabDirty = true;
       refreshPostState();
     }

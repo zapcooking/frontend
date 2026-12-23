@@ -29,12 +29,3 @@ export function liveShareText(title: string, url: string): string {
   const name = title.trim() || 'a live cook-along';
   return `🔴 Live on Zap Cooking: ${name}\n${url}`;
 }
-
-/**
- * Put share text into the composer without losing an unsent draft: a
- * draft keeps its text and gets the share text after a blank line.
- */
-export function appendPrefill(existing: string, prefill: string): string {
-  const draft = existing.replace(/\s+$/, '');
-  return draft ? `${draft}\n\n${prefill}` : prefill;
-}
