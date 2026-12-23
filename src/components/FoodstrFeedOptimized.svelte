@@ -39,6 +39,7 @@
   import { foodFilterSetting } from '$lib/foodFilterSettings';
   import MediaLightbox from './MediaLightbox.svelte';
   import { muteListStore, mutedPubkeys } from '$lib/muteListStore';
+  import { readDeviceMutes, setDeviceMute } from '$lib/deviceMutes';
   import { isEventMutedBy } from '$lib/muteFilter';
   import { hiddenPosts } from '$lib/deletedPosts';
   import Avatar from './Avatar.svelte';
@@ -1376,17 +1377,9 @@
       return cachedMutedUsers;
     }
 
-    try {
-      const storedMutes = localStorage.getItem('mutedUsers');
-      const parsed: string[] = storedMutes ? JSON.parse(storedMutes) : [];
-      cachedMutedUsers = parsed;
-      cachedMutedUsersKey = $userPublickey;
-      return parsed;
-    } catch {
-      cachedMutedUsers = [];
-      cachedMutedUsersKey = $userPublickey;
-      return [];
-    }
+    cachedMutedUsers = readDeviceMutes($userPublickey);
+    cachedMutedUsersKey = $userPublickey;
+    return cachedMutedUsers;
   }
 
   // Invalidate muted users cache when needed (call after mute/unmute actions)
@@ -1484,7 +1477,8 @@
   /**
    * Does the member's mute list hide this event? Covers pubkey, word, tag and
    * thread mutes — the full NIP-51 list merged with the legacy localStorage
-   * one (see muteListStore). A kind 6 repost is judged by the note it carries.
+   * one (see muteListStore). A kind 6 repost is judged by the note it carries
+   * and by who reposted it.
    */
   // The mute list arrives after the first posts are on screen (it is
   // fetched after NDK connects): drop what it hides from the list already
@@ -1521,7 +1515,8 @@
       id: event.id,
       pubkey: getAuthorKey(event),
       content: event.content,
-      tags: event.tags
+      tags: event.tags,
+      repostedBy: getRepostedBy(event)
     });
   }
 
@@ -1610,7 +1605,10 @@
     try {
       // Store in IndexedDB for better performance and capacity
       const eventStore = getEventStore();
-      await eventStore.storeEvents(events.slice(0, 100), 10 * 60 * 1000); // 10 min TTL
+      // Not reposts: only the note would be saved, without who reposted it, and
+      // it would come back past a mute of that person.
+      const own = events.filter((e) => !getRepostedBy(e));
+      await eventStore.storeEvents(own.slice(0, 100), 10 * 60 * 1000); // 10 min TTL
     } catch {
       // Cache write failed - non-critical
     }
@@ -1719,6 +1717,9 @@
         kind: e.kind,
         tags: e.tags,
         sig: e.sig,
+        _repostedBy: (e as any)._repostedBy,
+        _repostId: (e as any)._repostId,
+        _repostCreatedAt: (e as any)._repostCreatedAt,
         author: e.author
           ? {
               hexpubkey: e.author.hexpubkey,
@@ -3845,6 +3846,9 @@
           if (!inner || !inner.id || seenEventIds.has(inner.id) || expandedIds.has(inner.id)) {
             continue;
           }
+          // Before its id is taken: the note itself, or someone else's repost
+          // of it, may be next in this page.
+          if (isMuted(inner)) continue;
           expandedIds.add(inner.id);
           expandedOlderEvents.push(inner);
         } else {
@@ -3976,9 +3980,7 @@
   }
 
   function unmuteAuthor(pubkey: string): void {
-    const mutedUsers = JSON.parse(localStorage.getItem('mutedUsers') || '[]') as string[];
-    const updated = mutedUsers.filter((pk) => pk !== pubkey);
-    localStorage.setItem('mutedUsers', JSON.stringify(updated));
+    setDeviceMute($userPublickey, pubkey, false);
     invalidateMutedUsersCache();
     muteListStore.invalidate();
     muteListStore.load(true);
