@@ -117,14 +117,27 @@ for (const size of ['phone', 'computer'])
     const who = `${size}, signed ${signedIn ? 'in' : 'out'}`;
     await visit(`menu: ${who}`, { size, signedIn }, async (page) => {
       await goTo(page, `${BASE}/recipes`);
+      // Buttons are on screen before the app's code runs, so an early tap does nothing.
+      const tapUntil = async (done, button) => {
+        for (let i = 0; i < 20 && !(await done()); i++) {
+          await button.click();
+          await page.waitForTimeout(500);
+        }
+      };
       if (size === 'phone')
-        await page.getByRole('button', { name: 'Open navigation menu' }).click();
+        await tapUntil(
+          () => page.getByRole('dialog', { name: 'Navigation' }).isVisible(),
+          page.getByRole('button', { name: 'Open navigation menu' })
+        );
       const community = page
         .getByRole('button', { name: /^Community/ })
         .filter({ visible: true })
         .first();
       await community.waitFor();
-      if ((await community.getAttribute('aria-expanded')) !== 'true') await community.click();
+      await tapUntil(
+        async () => (await community.getAttribute('aria-expanded')) === 'true',
+        community
+      );
       await page.getByRole('link', { name: 'Polls' }).filter({ visible: true }).first().waitFor();
       check(`menu: ${who}: no Market`, (await page.locator('a[href^="/market"]').count()) === 0);
       await shot(page, `menu-${size}-signed-${signedIn ? 'in' : 'out'}`);
@@ -216,10 +229,9 @@ await visit('direct links', { events: [store] }, async (page) => {
       !/Create|Be the first|^List$/m.test(all),
       all
     );
-    check(
-      `${path} keeps the My Store tab`,
-      await page.getByRole('link', { name: 'My Store' }).isVisible()
-    );
+    // Drawn once the page knows who is signed in. Times out if it never is.
+    await page.getByRole('link', { name: 'My Store' }).waitFor();
+    check(`${path} keeps the My Store tab`, true);
     await shot(page, `direct${path.replace(/\//g, '-')}`);
   }
   await goTo(page, `${BASE}/market/kitchen/${nip19.npubEncode(me)}`);
