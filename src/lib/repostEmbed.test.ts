@@ -64,6 +64,15 @@ describe('fetchEventViaRepostEmbed', () => {
     expect(result?.id).toBe(EVENT_ID);
   });
 
+  it('says when the repost came only from the Pantry', async () => {
+    const from = async (url: string) => {
+      const repost = Object.assign(repostOf(embeddedEvent()), { relay: { url } });
+      return fetchEventViaRepostEmbed(ndkReturning([repost]), EVENT_ID, 1000);
+    };
+    expect(await from('wss://pantry.zap.cooking')).toHaveProperty('_pantryRepost', true);
+    expect(await from('wss://nos.lol')).not.toHaveProperty('_pantryRepost');
+  });
+
   it('returns null when no repost exists', async () => {
     const ndk = ndkReturning([]);
 
