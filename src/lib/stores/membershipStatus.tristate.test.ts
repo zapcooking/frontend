@@ -109,6 +109,14 @@ describe('unresolved answers', () => {
   });
 });
 
+it("keeps Pantry's own status, so a stopped membership can be told from one that ran out", async () => {
+  const stopped = { active: false, state: 'inactive', tier: 'member', status: 'cancelled' };
+  fetchMock.mockResolvedValueOnce(respond({ [PK]: stopped }));
+  queueMembershipLookup(PK);
+  await flush();
+  expect(get(membershipStatusMap)[PK]).toMatchObject({ state: 'inactive', status: 'cancelled' });
+});
+
 describe('TTLs', () => {
   it('re-asks a "not a member" after a minute (a payment or a hiccup may have passed)', async () => {
     fetchMock.mockResolvedValue(respond({ [PK]: { active: false, state: 'inactive', tier: 'member' } }));

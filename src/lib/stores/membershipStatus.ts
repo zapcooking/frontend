@@ -11,6 +11,8 @@ export interface MembershipStatus {
   active: boolean;
   tier: MembershipTier;
   expiresAt?: string;
+  /** Pantry's own word: active, grace, expired or cancelled. */
+  status?: string;
   /**
    * Tri-state answer. `unknown` means the server could not resolve this
    * pubkey (pantry outage, timeout, credential problem) — `active` is still
@@ -29,7 +31,7 @@ export interface MembershipStatus {
 
 type MembershipResponse = Record<
   string,
-  { active?: boolean; state?: string; tier?: string; expiresAt?: string }
+  { active?: boolean; state?: string; tier?: string; expiresAt?: string; status?: string }
 >;
 
 const BATCH_DEBOUNCE_MS = 75;
@@ -108,7 +110,7 @@ function markUnresolved(pubkey: string, now = Date.now()): void {
 }
 
 function normalizeStatus(
-  raw: { active?: boolean; state?: string; tier?: string; expiresAt?: string },
+  raw: MembershipResponse[string],
   now = Date.now()
 ): MembershipStatus {
   const active = raw?.active === true;
@@ -116,6 +118,7 @@ function normalizeStatus(
     active,
     tier: normalizeTier(raw?.tier),
     expiresAt: raw?.expiresAt,
+    status: raw?.status,
     state: active ? 'active' : 'inactive',
     checkedAt: now
   };
