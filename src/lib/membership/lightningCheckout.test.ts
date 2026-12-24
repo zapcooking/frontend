@@ -46,6 +46,8 @@ function world() {
     closed: 0,
     dismissed: 0,
     confirmed: [] as string[],
+    /** Whose payment was confirmed, for which plan, and until when. */
+    terms: [] as Array<[string, string, string | undefined, string | undefined]>,
     connect: vi.fn(async () => true),
     walletAnswer: (): Promise<PaymentResult> => Promise.resolve(completed('c'.repeat(64))),
     openWindow: null as null | (() => void),
@@ -80,7 +82,12 @@ function world() {
           if (w.verify === 'paid') {
             return url.includes('genesis')
               ? reply(200, { verified: true, founderNumber: 7 })
-              : reply(200, { success: true, nip05: 'me@zap.cooking', nip05Username: 'me' });
+              : reply(200, {
+                  success: true,
+                  subscriptionEnd: '2027-12-19T12:00:00.000Z',
+                  nip05: 'me@zap.cooking',
+                  nip05Username: 'me'
+                });
           }
           if (w.verify === 'ended') return reply(410, { notice: { kind: 'ended' } });
           if (w.verify === 'held') return reply(409, { notice: { kind: 'held' } });
@@ -102,7 +109,10 @@ function world() {
           w.windows.push(params);
           return { setPaid: () => void w.closed++, close: () => void w.dismissed++ };
         },
-        onConfirmed: (url) => void w.confirmed.push(url),
+        onConfirmed: (url, { pubkey, product, period }, end) => {
+          w.confirmed.push(url);
+          w.terms.push([pubkey, product, period, end]);
+        },
         storage: {
           getItem: (k) => saved.get(k) ?? null,
           setItem: (k, v) => void saved.set(k, v),
@@ -146,6 +156,7 @@ describe('membership Lightning checkout', () => {
         '/membership/confirmation?payment_method=lightning&tier=cook&nip05=me%40zap.cooking&nip05_username=me'
       ]);
       expect(w.saved.size).toBe(0);
+      expect(w.terms).toEqual([[ME, 'cook', 'annual', '2027-12-19T12:00:00.000Z']]);
     });
 
     it('asks our server from the start, even while the wallet is slow', async () => {

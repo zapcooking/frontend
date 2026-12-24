@@ -17,6 +17,7 @@
   import { membershipStatusMap, queueMembershipLookup } from '$lib/stores/membershipStatus';
   import { bottomDockHeldBy, setBottomDockClaim } from '$lib/stores/bottomDock';
   import { INBOX_NOTICE_DOCK_OWNER } from '$lib/inboxNotice';
+  import { RENEW_NOTICE_DOCK_OWNER } from '$lib/membership/renewNotice';
   import { postComposerOpen } from '$lib/postComposerStore';
   import { longformEditorOpen } from './reads/articleDraftStore';
   import { walletModalOpen } from '$lib/wallet/walletModalStore';
@@ -60,8 +61,9 @@
     session: sessionStore()
   });
 
-  // More urgent and in the same place, so it hides this bar like an overlay does.
+  // More urgent and in the same place, so they hide this bar like an overlay does.
   const inboxNoticeVisible = bottomDockHeldBy(INBOX_NOTICE_DOCK_OWNER);
+  const renewNoticeVisible = bottomDockHeldBy(RENEW_NOTICE_DOCK_OWNER);
 
   let state: PromoBarState = { visible: false, surface: null };
 
@@ -127,7 +129,7 @@
       url: $page.url,
       signedIn,
       membership,
-      overlayOpen: storeOverlayOpen || domOverlay || $inboxNoticeVisible,
+      overlayOpen: storeOverlayOpen || domOverlay || $inboxNoticeVisible || $renewNoticeVisible,
       now: Date.now()
     });
   }

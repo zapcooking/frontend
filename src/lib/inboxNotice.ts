@@ -12,14 +12,13 @@
 
 import { isCheffyRoute } from '$lib/cheffyRoutes';
 import { INBOX_SHUTDOWN, type InboxMove } from '$lib/inboxMove';
-import { APP_BANNER_DOCK_OWNER } from '$lib/appBanner';
-import { PROMO_BAR_DOCK_OWNER } from '$lib/cookPlusPromoBar';
+import { BARS_BELOW_RENEW, RENEW_NOTICE_DOCK_OWNER } from '$lib/membership/renewNotice';
 
 /** Name under which the notice claims the bottom dock (see $lib/stores/bottomDock). */
 export const INBOX_NOTICE_DOCK_OWNER = 'inbox-notice';
 
 /** Bars that give way to this one. It gives way to every other bar. */
-export const LESS_URGENT_BARS = [APP_BANNER_DOCK_OWNER, PROMO_BAR_DOCK_OWNER];
+export const LESS_URGENT_BARS = [...BARS_BELOW_RENEW, RENEW_NOTICE_DOCK_OWNER];
 
 export interface InboxNoticeCopy {
   title: string;

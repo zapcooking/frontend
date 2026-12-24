@@ -6,6 +6,7 @@
   import { userPublickey, ndk } from '$lib/nostr';
   import { claimNip05, checkUsernameAvailable, validateUsername, updateProfileWithNip05 } from '$lib/nip05Service';
   import { refreshMembership } from '$lib/stores/membershipStatus';
+  import { forgetTerm } from '$lib/membership/renewNotice';
   import { noticeFrom, type CheckoutNotice as Notice } from '$lib/membership/checkoutNotice';
   import CheckoutNotice from '../../../components/membership/CheckoutNotice.svelte';
 
@@ -243,6 +244,8 @@
       // membershipStatusMap and update when it lands, and the success screen
       // must not be able to hang behind a second round trip.
       void refreshMembership($userPublickey);
+      // They pay by card now, so nothing is left for them to renew.
+      forgetTerm($userPublickey);
 
       const data = JSON.parse(responseText);
       subscriptionEnd = data.subscriptionEnd || null;
