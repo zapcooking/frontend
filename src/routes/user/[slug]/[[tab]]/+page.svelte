@@ -48,7 +48,7 @@
   import { withoutMuted } from '$lib/muteFilter';
   import ArticleFeed from '../../../../components/ArticleFeed.svelte';
   import { isBlockedFromReads } from '$lib/reads/moderationClient';
-  import MembershipBeltBadge from '../../../../components/MembershipBeltBadge.svelte';
+  import MemberBadge from '../../../../components/MemberBadge.svelte';
   import { fetchUserStatsFromPrimal, getPrimalCache, type PrimalUserStats } from '$lib/primalCache';
   import LazarusRecoveryModal from '../../../../components/LazarusRecoveryModal.svelte';
   import ArrowCounterClockwiseIcon from 'phosphor-svelte/lib/ArrowCounterClockwise';
@@ -1651,7 +1651,7 @@
               <span class="truncate"
                 ><CustomName pubkey={hexpubkey || ''} interactive={false} /></span
               >
-              <MembershipBeltBadge pubkey={hexpubkey || ''} size={20} />
+              <MemberBadge pubkey={hexpubkey || ''} size={20} />
             </h1>
           </button>
           {#if hexpubkey}
