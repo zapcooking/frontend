@@ -312,7 +312,6 @@
       /* Some themes' two surfaces are nearly the same color. (They set
          box-shadow on surfaces themselves.) */
       outline: 1px solid var(--color-input-border);
-      outline-offset: -1px;
     }
   }
   @media (max-width: 767.98px) {
