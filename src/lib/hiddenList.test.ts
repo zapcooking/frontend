@@ -1,5 +1,5 @@
 /** The "hide everywhere" list: which posts it hides, and what stays. Made-up keys only. */
-import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { get } from 'svelte/store';
 import { nip19 } from 'nostr-tools';
 
@@ -22,8 +22,6 @@ import { hiddenPosts } from './deletedPosts';
 import { addressOf, hashOf, parseHiddenList, readTarget } from './hiddenList';
 import { isBlockedReadsPointer, naddrFromEvent } from './reads/moderation';
 import { whyNotABite } from './bites/rules';
-
-afterAll(() => vi.unstubAllGlobals());
 
 const BAD = 'b'.repeat(64);
 const COOK = 'a'.repeat(64);

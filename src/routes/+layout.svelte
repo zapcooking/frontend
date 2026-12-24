@@ -138,9 +138,6 @@
     { enabled: browser, label: 'longform-editor' }
   );
 
-  // What is hidden for everyone, before any page loads its posts.
-  startHiddenList();
-
   // Bite composer. What's being posted is saved per account ($lib/bites/draft),
   // so a failed import loses nothing.
   const biteComposerLoader = createLazyLoader(
@@ -208,6 +205,9 @@
     [cookingToolsOpen, timerNeedsRinging],
     ([$open, $ringing]) => $open || $ringing
   );
+
+  // What is hidden for everyone, before any page loads its posts.
+  startHiddenList();
 
   const cookPlusDiscoveryLoader = createLazyLoader(
     () => import('../components/CookPlusDiscoveryModal.svelte'),

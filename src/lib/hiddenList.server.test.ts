@@ -58,6 +58,8 @@ function fakeKv() {
 const get = (kv: unknown) =>
   GET({ platform: { env: { GATED_CONTENT: kv } } } as never) as Promise<Response>;
 
+const ISO_TIME = /^\d{4}-\d\d-\d\dT[\d:.]+Z$/;
+
 beforeEach(() => {
   env.dev = false;
   __resetHiddenList();
@@ -73,16 +75,16 @@ describe('adding and undoing', () => {
     expect((await readHiddenHashes(kv)).accounts).toEqual([hashOf(BAD)]);
     // A second admin pressing the same button doesn't replace the first.
     await hideEverywhere(kv, target, BACKUP_ADMIN_PUBKEY);
-    expect(await readHiddenItems(kv)).toEqual([
-      { ...target, by: ADMIN_PUBKEY, at: expect.any(String) }
-    ]);
+    const hidden = await readHiddenItems(kv);
+    expect(hidden[0].at).toMatch(ISO_TIME);
+    expect(hidden).toEqual([{ ...target, by: ADMIN_PUBKEY, at: hidden[0].at }]);
 
     await undoHide(kv, target, BACKUP_ADMIN_PUBKEY);
     expect(await readHiddenHashes(kv)).toEqual({ accounts: [], posts: [], addresses: [] });
-    expect((await readHiddenItems(kv))[0]).toMatchObject({
-      by: ADMIN_PUBKEY,
-      undone: { by: BACKUP_ADMIN_PUBKEY, at: expect.any(String) }
-    });
+    const [undone] = await readHiddenItems(kv);
+    expect(undone.by).toBe(ADMIN_PUBKEY);
+    expect(undone.undone?.by).toBe(BACKUP_ADMIN_PUBKEY);
+    expect(undone.undone?.at).toMatch(ISO_TIME);
 
     await hideEverywhere(kv, target, BACKUP_ADMIN_PUBKEY);
     expect((await readHiddenHashes(kv)).accounts).toEqual([hashOf(BAD)]);

@@ -210,10 +210,11 @@ function remember(event: BlockableEvent, shown: Shown[]): void {
   if (NOT_POSTS.has(kind) || (kind >= 10000 && kind < 30000)) return;
   // The feed shows the note a repost carries under the note's own id.
   const carried = kind === 6 || kind === 16 ? shown.slice(1).filter((s) => s.id) : [];
-  for (const [id, what] of [
-    [event.id, shown] as const,
-    ...carried.map((s) => [s.id, [s]] as const)
-  ]) {
+  const byId: [string | undefined, Shown[]][] = [
+    [event.id, shown],
+    ...carried.map((s): [string | undefined, Shown[]] => [s.id, [s]])
+  ];
+  for (const [id, what] of byId) {
     if (!id || typeof id !== 'string') continue;
     seen.delete(id.toLowerCase());
     seen.set(id.toLowerCase(), what);
