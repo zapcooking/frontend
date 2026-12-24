@@ -78,7 +78,7 @@ const chips = async () =>
 
 try {
   await goTo(page, `${BASE}/drafts`);
-  await page.getByText(draft.title).first().click();
+  await page.getByTitle('Edit draft').click();
   await input.waitFor();
   await note.scrollIntoViewIfNeeded();
   check(
@@ -110,9 +110,9 @@ try {
     [me, draft]
   );
   await goTo(page, `${BASE}/drafts`);
-  await page.getByText(draft.title).first().click();
+  await page.getByTitle('Edit draft').click();
   await input.waitFor();
-  await editor.getByRole('button', { name: 'Preview' }).click();
+  await editor.locator('.preview-btn').click();
   const shown = await editor.locator('.preview-tag').allInnerTexts();
   check('the preview leaves the recipe tag out', shown.join() === '#bread', shown);
   await editor.getByRole('button', { name: 'Publish' }).click();
