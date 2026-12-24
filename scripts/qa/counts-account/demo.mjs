@@ -119,13 +119,21 @@ async function setUp({ passkeys = false } = {}) {
   // Lets a step make saved numbers look older than they are.
   await context.addInitScript(() => {
     const now = Date.now.bind(Date);
-    window.__later = 0;
+    window.__later = Number(sessionStorage.getItem('qa-later'));
     Date.now = () => now() + window.__later;
   });
   const page = (t.page = await context.newPage());
   page.on('pageerror', (e) => t.errors.push(e.message));
   t.open = (path) => goTo(page, (passkeys ? SITE : BASE) + path);
   t.openPost = () => t.open(`/${nip19.noteEncode(post.id)}`);
+  /** The post again, with the saved numbers old enough to be counted again straight away. */
+  t.openLater = async () => {
+    await page.evaluate(() => sessionStorage.setItem('qa-later', '60000'));
+    const { asked } = t;
+    await t.openPost();
+    await until(() => t.asked > asked, true, 'counted again');
+    await page.waitForTimeout(1000);
+  };
   t.pill = (emoji) => page.locator('.focused-note .reaction-pill').filter({ hasText: emoji });
   /** The post's reactions must become this: [emoji, count, whether it says you reacted]. */
   t.shows = (wanted, when) =>
@@ -190,6 +198,18 @@ async function signUpLocked(t) {
   await page.waitForFunction(() => localStorage.getItem('nostrcooking_loggedInPublicKey'));
   const chip = page.getByRole('button', { name: /^Continue( |$)/ }).first();
   t.locked = () => chip.waitFor();
+  t.cancelUnlock = async () => {
+    await page.evaluate(() => {
+      const { credentials } = navigator;
+      const get = credentials.get.bind(credentials);
+      credentials.get = async () => {
+        credentials.get = get;
+        throw new DOMException('cancelled', 'NotAllowedError');
+      };
+    });
+    await chip.click();
+    await page.getByText("Passkey sign-in didn't finish").waitFor();
+  };
   t.unlock = async () => {
     await chip.click();
     await chip.waitFor({ state: 'detached' });
@@ -259,8 +279,10 @@ if (engine === 'chromium') {
       'after reacting'
     );
     await t.myReaction();
-    await t.openPost();
+    // A locked account still counts as the one signed in, until an unlock is cancelled.
+    await t.openLater();
     await t.locked();
+    await t.cancelUnlock();
     await t.shows(
       [
         ['🔥', 3, false],
@@ -285,12 +307,11 @@ if (engine === 'chromium') {
     await signUpLocked(t);
     await t.pill('🔥').click();
     await t.myReaction();
-    await t.openPost();
+    await t.openLater();
     await t.locked();
     await page.locator('.focused-note').getByTitle('Add reaction').click();
-    const more = page.getByRole('button', { name: 'More options' });
-    await more.waitFor();
-    if ((await more.getAttribute('aria-expanded')) !== 'true') await more.click();
+    // By class: the post's own menu is called "More options" too.
+    await page.locator('.signin-more-toggle').click();
     await page.getByRole('button', { name: 'Sign in by importing a private key' }).click();
     await page.locator('[data-nsec-field]').fill(nip19.nsecEncode(t.ben.secret));
     await page.getByRole('button', { name: 'Login', exact: true }).click();
