@@ -392,7 +392,18 @@ for (const [saved, app] of [
       const backup = { kind: 30078, created_at: seconds() - 1000, tags, content };
       t.events.push(finalizeEvent(backup, t.anna.secret));
       if (choice !== 'every relay answers') t.refuses = 'mine.test';
-      await t.open('/wallet');
+      // Any move to another page closes the wallet, and /wallet and / both move on to /explore.
+      await t.open('/explore');
+      // Until it opens: a tap before the page has started up does nothing.
+      const opened = t.page.locator('.wallet-modal-body');
+      await until(async () => {
+        await t.page.getByRole('button', { name: 'Wallet', exact: true }).click();
+        const shows = opened.waitFor({ timeout: 2000 });
+        return shows.then(
+          () => true,
+          () => false
+        );
+      }, 'the wallet opening');
       await t.page.getByRole('button', { name: /^NWC \(Nostr Wallet Connect\)/ }).click();
       // Left in the browser by an earlier sign-in. Stored only now, so it doesn't sign in itself.
       if (old)
