@@ -11,6 +11,7 @@ import { get } from 'svelte/store';
 const m = vi.hoisted(() => ({ goto: vi.fn(), arrived: [] as (() => void)[] }));
 
 // Tests get Svelte's server build, where onMount does nothing.
+// @ts-expect-error Svelte ships no types for this path.
 vi.mock('svelte', () => import('svelte/internal'));
 vi.mock('$app/environment', () => ({ browser: true, dev: false, building: false }));
 vi.mock('$app/navigation', () => ({
@@ -44,7 +45,7 @@ beforeEach(() => {
     () =>
       new Promise<void>((resolve) => {
         arrive = () => {
-          m.arrived.forEach((then) => then());
+          m.arrived.forEach((then: () => void) => then());
           resolve();
         };
       })
@@ -72,6 +73,6 @@ it('the next page change still closes it', async () => {
   arrive();
   await soon();
   expect(get(walletModalOpen)).toBe(true);
-  m.arrived.forEach((then) => then());
+  m.arrived.forEach((then: () => void) => then());
   expect(get(walletModalOpen)).toBe(false);
 });
