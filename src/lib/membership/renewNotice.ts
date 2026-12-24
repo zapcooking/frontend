@@ -27,6 +27,9 @@ export const LIGHTNING_TERM_PREFIX = 'zapcooking_lightning_term:';
 const DAY_MS = 24 * 60 * 60 * 1000;
 const SHOW_FROM_MS = 7 * DAY_MS;
 
+/** The account signed in to this browser, in any tab. Signing out removes it first. */
+const SIGNED_IN_KEY = 'nostrcooking_loggedInPublicKey';
+
 export type Phase = 'ending' | 'ended';
 
 /** A Cook+ membership paid by Lightning, as this browser last heard of it. */
@@ -69,7 +72,17 @@ function writeTerm(pubkey: string, term: LightningTerm): void {
   changed();
 }
 
+function isSignedIn(pubkey: string): boolean {
+  try {
+    return localStorage.getItem(SIGNED_IN_KEY)?.toLowerCase() === pubkey.toLowerCase();
+  } catch {
+    return false;
+  }
+}
+
 function saveTerm(pubkey: string, end: number, period: PlanPeriod): void {
+  // The server's answer can arrive after they signed out, here or in another tab.
+  if (!isSignedIn(pubkey)) return;
   const before = readTerm(pubkey);
   writeTerm(pubkey, { end, period, closed: before?.end === end ? before.closed : [] });
 }
@@ -84,9 +97,12 @@ export function forgetTerm(pubkey: string): void {
   changed();
 }
 
-export function closeNotice(pubkey: string, phase: Phase): void {
+/** `end` is the date on the notice they closed. */
+export function closeNotice(pubkey: string, phase: Phase, end: number): void {
   const term = readTerm(pubkey);
-  if (term && !term.closed.includes(phase)) {
+  // They renewed in another tab. Reading it again takes the old notice away.
+  if (term?.end !== end) return changed();
+  if (!term.closed.includes(phase)) {
     writeTerm(pubkey, { ...term, closed: [...term.closed, phase] });
   }
 }
@@ -108,12 +124,15 @@ export interface OwnRecord {
   isActive?: boolean;
   member?: {
     tier?: string;
+    status?: string;
     payment_method?: string | null;
     subscription_start?: string;
     subscription_end?: string;
   };
 }
 
+/** Pantry's word for one that was refunded or stopped. It keeps the old end date. */
+const CANCELLED = 'cancelled';
 const NOT_COOK_PLUS = ['founders', 'lifetime', 'pro_kitchen'];
 
 export function rememberOwnRecord(pubkey: string, record: OwnRecord, now = Date.now()): void {
@@ -122,8 +141,8 @@ export function rememberOwnRecord(pubkey: string, record: OwnRecord, now = Date.
   const { member } = record;
   const end = Date.parse(member?.subscription_end ?? '');
   const lightning = (member?.payment_method ?? '').toLowerCase().startsWith('lightning');
-  // Not active, with time left: refunded or cancelled, so there's no end to announce.
-  const calledOff = !record.isActive && end > now;
+  // Not active with time left counts too: there's no end to announce.
+  const calledOff = member?.status === CANCELLED || (!record.isActive && end > now);
   if (!lightning || Number.isNaN(end) || calledOff || NOT_COOK_PLUS.includes(member?.tier ?? '')) {
     return forgetTerm(pubkey);
   }
@@ -139,6 +158,8 @@ export function rememberOwnRecord(pubkey: string, record: OwnRecord, now = Date.
 
 export interface RenewNotice {
   phase: Phase;
+  /** ms */
+  end: number;
   text: string;
   href: string;
 }
@@ -159,10 +180,12 @@ export function renewNotice(
   const phase: Phase = now < term.end ? 'ending' : 'ended';
   if (term.end - now > SHOW_FROM_MS || term.closed.includes(phase)) return null;
   if (status.state !== (phase === 'ending' ? 'active' : 'inactive')) return null;
+  if (status.status === CANCELLED) return null;
   // A later end: renewed in another browser, and maybe by card.
   if (Date.parse(status.expiresAt ?? '') > term.end) return null;
   return {
     phase,
+    end: term.end,
     text:
       phase === 'ending'
         ? `Your Cook+ ends on ${dateOf(term.end)}. It won't renew by itself.`

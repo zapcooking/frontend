@@ -84,7 +84,7 @@
 </script>
 
 {#if notice}
-  {@const phase = notice.phase}
+  {@const { phase, end } = notice}
   <aside class="renew-notice" aria-label="Cook+ membership" data-testid="renew-notice">
     <p class="notice-text">{notice.text}</p>
     <a class="notice-cta" href={notice.href}>Renew</a>
@@ -92,7 +92,7 @@
       type="button"
       class="notice-dismiss"
       aria-label="Close"
-      on:click={() => closeNotice(pubkey, phase)}
+      on:click={() => closeNotice(pubkey, phase, end)}
     >
       <XIcon size={16} />
     </button>

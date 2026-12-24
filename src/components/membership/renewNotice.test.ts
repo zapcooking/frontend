@@ -46,7 +46,11 @@ vi.mock('$lib/stores/streamPlayer', async () => {
 import { APP_BANNER_DOCK_OWNER } from '$lib/appBanner';
 import { PROMO_BAR_DOCK_OWNER } from '$lib/cookPlusPromoBar';
 import { INBOX_NOTICE_DOCK_OWNER, LESS_URGENT_BARS } from '$lib/inboxNotice';
-import { RENEW_NOTICE_DOCK_OWNER, rememberPayment } from '$lib/membership/renewNotice';
+import {
+  LIGHTNING_TERM_PREFIX,
+  RENEW_NOTICE_DOCK_OWNER,
+  rememberPayment
+} from '$lib/membership/renewNotice';
 import {
   bottomDockHeldBy,
   bottomDockOccupiedByOther,
@@ -75,6 +79,7 @@ function mount() {
 beforeEach(() => {
   document.body.innerHTML = '';
   localStorage.clear();
+  localStorage.setItem('nostrcooking_loggedInPublicKey', ME);
   app.asked = [];
   app.pubkey.set(ME);
   app.statuses.set({});
@@ -100,6 +105,18 @@ it('shows near the end, with Renew opening their plan, and closes', async () => 
   await tick();
   expect(shown()).toBeNull();
   expect(get(held)).toBe(false);
+});
+
+it('in an old tab: closing it takes it away without closing the next one', async () => {
+  saveEnd(3 * DAY);
+  await mount();
+  const key = LIGHTNING_TERM_PREFIX + ME;
+  const next = { ...JSON.parse(localStorage.getItem(key)!), end: Date.now() + 33 * DAY };
+  localStorage.setItem(key, JSON.stringify(next));
+  shown()!.querySelector('button')!.click();
+  await tick();
+  expect(shown()).toBeNull();
+  expect(JSON.parse(localStorage.getItem(key)!)).toEqual(next);
 });
 
 it('says it ended, once it has', async () => {

@@ -24,6 +24,7 @@ const ME = 'a'.repeat(64);
 const OTHER = 'b'.repeat(64);
 const DAY = 24 * 60 * 60 * 1000;
 const END = new Date(2027, 0, 23, 12).getTime();
+const signIn = (pubkey: string) => localStorage.setItem('nostrcooking_loggedInPublicKey', pubkey);
 const iso = (ms: number) => new Date(ms).toISOString();
 
 beforeEach(() => {
@@ -37,6 +38,7 @@ beforeEach(() => {
       return saved.size;
     }
   });
+  signIn(ME);
 });
 
 const term = (over: Partial<LightningTerm> = {}): LightningTerm => ({
@@ -54,11 +56,13 @@ describe('what the notice says', () => {
   it('uses the approved words, with Renew opening the plan they had', () => {
     expect(renewNotice(term(), status('active'), END - DAY)).toEqual({
       phase: 'ending',
+      end: END,
       text: "Your Cook+ ends on January 23, 2027. It won't renew by itself.",
       href: '/membership/cook-plus-checkout?period=annual'
     });
     expect(renewNotice(term({ period: 'monthly' }), status('inactive'), END + DAY)).toEqual({
       phase: 'ended',
+      end: END,
       text: 'Your Cook+ ended on January 23, 2027.',
       href: '/membership/cook-plus-checkout?period=monthly'
     });
@@ -90,6 +94,15 @@ describe('when it shows', () => {
     expect(renewNotice(term(), status('inactive', iso(END + 30 * DAY)), END + 40 * DAY)).toBeNull();
   });
 
+  it('never shows for one that was stopped early, after its old end', () => {
+    expect(
+      renewNotice(term(), { ...status('inactive'), status: 'cancelled' }, END + DAY)
+    ).toBeNull();
+    expect(
+      renewNotice(term(), { ...status('inactive'), status: 'expired' }, END + DAY)?.phase
+    ).toBe('ended');
+  });
+
   it("doesn't need the public answer to have a date", () => {
     const { expiresAt: _, ...noDate } = status('active');
     expect(renewNotice(term(), noDate, END - DAY)?.phase).toBe('ending');
@@ -118,10 +131,10 @@ describe('when it shows', () => {
 describe('closing it', () => {
   it('hides that notice only, for that end date only', () => {
     rememberPayment({ pubkey: ME, product: 'cook', period: 'monthly' }, iso(END));
-    closeNotice(ME, 'ending');
+    closeNotice(ME, 'ending', END);
     expect(renewNotice(readTerm(ME), status('active'), END - DAY)).toBeNull();
     expect(renewNotice(readTerm(ME), status('inactive'), END + DAY)?.phase).toBe('ended');
-    closeNotice(ME, 'ended');
+    closeNotice(ME, 'ended', END);
     expect(renewNotice(readTerm(ME), status('inactive'), END + DAY)).toBeNull();
 
     // Opening Settings again doesn't bring it back. Renewing starts afresh.
@@ -129,6 +142,15 @@ describe('closing it', () => {
     expect(readTerm(ME)?.closed).toEqual(['ending', 'ended']);
     rememberPayment({ pubkey: ME, product: 'cook', period: 'monthly' }, iso(END + 30 * DAY));
     expect(readTerm(ME)?.closed).toEqual([]);
+  });
+
+  it("in an old tab after renewing in another leaves the next one's notices alone", () => {
+    rememberPayment({ pubkey: ME, product: 'cook', period: 'monthly' }, iso(END + 30 * DAY));
+    const before = get(termChanges);
+    closeNotice(ME, 'ending', END);
+    expect(readTerm(ME)?.closed).toEqual([]);
+    // The old tab reads the new date, so its notice goes.
+    expect(get(termChanges)).toBeGreaterThan(before);
   });
 });
 
@@ -171,6 +193,7 @@ describe('what this browser keeps', () => {
   it('what Settings hears, with the plan worked out from its length', () => {
     rememberOwnRecord(ME, own(), END - DAY);
     expect(readTerm(ME)).toEqual(term());
+    signIn(OTHER);
     rememberOwnRecord(OTHER, own({}, { subscription_start: iso(END - 31 * DAY) }), END - DAY);
     expect(readTerm(OTHER)?.period).toBe('monthly');
   });
@@ -184,6 +207,24 @@ describe('what this browser keeps', () => {
   it('a membership that has already ended', () => {
     rememberOwnRecord(ME, own({ isActive: false }), END + DAY);
     expect(readTerm(ME)?.end).toBe(END);
+  });
+
+  it('nothing for one stopped early, also when Settings is opened after its old end', () => {
+    rememberPayment({ pubkey: ME, product: 'cook' }, iso(END));
+    rememberOwnRecord(ME, own({ isActive: false }, { status: 'cancelled' }), END + DAY);
+    expect(readTerm(ME)).toBeNull();
+  });
+
+  it('nothing when the answer comes after they signed out or switched account', () => {
+    rememberPayment({ pubkey: ME, product: 'cook' }, iso(END));
+    localStorage.removeItem('nostrcooking_loggedInPublicKey');
+    clearAccountLocalStorage();
+    for (const current of [null, OTHER]) {
+      if (current) signIn(current);
+      rememberOwnRecord(ME, own(), END - DAY);
+      rememberPayment({ pubkey: ME, product: 'cook' }, iso(END));
+      expect(localStorage.getItem(LIGHTNING_TERM_PREFIX + ME), String(current)).toBeNull();
+    }
   });
 
   it('nothing for card members, Founders, Pro Kitchen, or one stopped early', () => {
