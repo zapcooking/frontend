@@ -33,6 +33,8 @@
   let claimedNip05 = '';
   /** A save got no answer, so we can't say which name they have. */
   let unsure = false;
+  /** The names in saves that got no answer. One may be theirs, so a check would say it's taken. */
+  const unanswered = new Set<string>();
   let doneHeading: HTMLElement;
 
   const PLANS: Record<NameTier, string> = {
@@ -77,6 +79,12 @@
       return;
     }
 
+    if (unanswered.has(username.trim().toLowerCase())) {
+      isAvailable = true;
+      error = NAME_NOT_SAVED;
+      return;
+    }
+
     await check();
   }
 
@@ -110,13 +118,21 @@
 
       if (!result.success) {
         error = saveProblem(result, unsure ? null : currentNip05);
-        if (error === NAME_TAKEN) isAvailable = false; // Taken after we checked.
-        if (result.refused === false) unsure = true;
+        const name = username.trim().toLowerCase();
+        if (error === NAME_TAKEN) {
+          isAvailable = false; // Taken after we checked.
+          unanswered.delete(name);
+        }
+        if (result.refused === false) {
+          unsure = true;
+          unanswered.add(name);
+        }
         return;
       }
 
       claimedNip05 = result.nip05 || '';
       success = true;
+      unanswered.clear();
       // The name is theirs now, whatever happens to the profile.
       dispatch('claimed', { nip05: claimedNip05 });
       await tick();

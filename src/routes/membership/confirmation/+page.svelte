@@ -9,7 +9,7 @@
   import { lookupOwnName } from '$lib/ownName';
   import { MEMBER_PERKS, perkHref } from '$lib/cookPlusCopy';
   import { claimNip05, checkUsername, suggestedName, validateUsername } from '$lib/nip05Service';
-  import { NAME_NOT_CHECKED, NAME_TAKEN, nameProblem } from '$lib/nameWindow';
+  import { NAME_NOT_CHECKED, NAME_NOT_SAVED, NAME_TAKEN, nameProblem } from '$lib/nameWindow';
   import { refreshMembership } from '$lib/stores/membershipStatus';
   import { noticeFrom, type CheckoutNotice as Notice } from '$lib/membership/checkoutNotice';
   import AddNameToProfile from '../../../components/AddNameToProfile.svelte';
@@ -75,6 +75,8 @@
   let touched = false;
   /** A suggestion we've just checked. */
   const knownFree = new Set<string>();
+  /** A save for it got no answer, so it may be theirs already. A check would only say it's taken. */
+  const unanswered = new Set<string>();
   let isFocused = false;
   let isAvailable: boolean | null = null;
   let isChecking = false;
@@ -106,6 +108,11 @@
       validationError = nameProblem(validation.error);
       isAvailable = null;
       isChecking = false;
+    } else if (unanswered.has(username)) {
+      validationError = null;
+      isChecking = false;
+      isAvailable = true;
+      saveError = NAME_NOT_SAVED;
     } else if (knownFree.has(username)) {
       validationError = null;
       isChecking = false;
@@ -396,6 +403,8 @@
       nameCard?.focus();
     } else {
       const problem = nameProblem(result.error);
+      if (result.refused === false) unanswered.add(name);
+      else if (problem === NAME_TAKEN) unanswered.delete(name);
       if (problem === NAME_TAKEN && name === username) {
         // Somebody took it after we checked, so pressing the button again can't help.
         knownFree.delete(name);
@@ -517,7 +526,7 @@
           <!-- Live preview pill -->
           <div class="preview-container">
             <div class="preview-pill" class:has-username={hasCustomName}>
-              {#if hasCustomName}
+              {#if isAvailable && !saveError}
                 <div class="preview-check active" aria-hidden="true">{'\u2713'}</div>
               {/if}
               <span class="preview-name" class:active={hasCustomName}>

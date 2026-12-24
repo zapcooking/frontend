@@ -65,6 +65,7 @@ const type = (value: string) => {
   box().dispatchEvent(new Event('input', { bubbles: true }));
 };
 const takenOnSave = () => Response.json({ success: false, error: 'Username is not available' });
+const noAnswer = () => Response.json({ success: false, error: 'pq: x' }, { status: 500 });
 const profile = (fields: object): ProfileState => ({
   status: 'found',
   profile: { pubkey: ME, ...fields } as never
@@ -200,6 +201,55 @@ describe('the page after payment', () => {
     button('Choose una_cooks@zap.cooking').click();
     await says("You're all set!");
     expect(app.claims).toEqual(['una', 'una_cooks']);
+  });
+
+  it('shows the tick only for a name that is available', async () => {
+    const tick = () => document.querySelector('.preview-check');
+    server.taken = ['una'];
+    visit();
+    await until(box);
+    type('una');
+    expect(tick()).toBeNull();
+    await says('That name is taken. Try another.');
+    expect(tick()).toBeNull();
+    type('broken');
+    await says('We couldn’t check that name. Try again.');
+    expect(tick()).toBeNull();
+    type('una_cooks');
+    await says('Available!');
+    expect(tick()).not.toBeNull();
+    server.claim = noAnswer;
+    button('Choose una_cooks@zap.cooking').click();
+    await says('We couldn’t save your name. Try again.');
+    expect(tick()).toBeNull();
+  });
+
+  it("doesn't call a name taken when it may be theirs from a save without an answer", async () => {
+    visit();
+    await until(box);
+    type('una');
+    await until(() => button('Choose una@zap.cooking'));
+    const works = server.claim;
+    server.claim = noAnswer;
+    button('Choose una@zap.cooking').click();
+    await says('We couldn’t save your name. Try again.');
+    server.taken = ['una'];
+    type('un');
+    type('una');
+    await settled(500);
+    expect(text()).toContain('We couldn’t save your name. Try again.');
+    expect(text()).not.toContain('That name is taken');
+    // It was somebody else after all.
+    server.claim = takenOnSave;
+    button('Choose una@zap.cooking').click();
+    await says('That name is taken. Try another.');
+    type('un');
+    type('una');
+    await settled(500);
+    expect(text()).toContain('That name is taken. Try another.');
+    server.claim = works;
+    type('una_cooks');
+    await until(() => button('Choose una_cooks@zap.cooking'));
   });
 
   it('keeps the button on after any other failed save', async () => {
@@ -353,6 +403,45 @@ describe('the Membership page', () => {
     await settled();
     expect(text()).toContain('We couldn’t save your name. Try again.');
     expect(text()).toContain('Your zap.cooking name: ana@zap.cooking');
+  });
+
+  it("doesn't call a name taken when it may be theirs from a save without an answer", async () => {
+    visit();
+    await until(() => button('Choose a name'));
+    button('Choose a name').click();
+    const works = server.claim;
+    server.claim = noAnswer;
+    await choose('una');
+    await says('We couldn’t save your name. Try again.');
+    server.taken = ['una'];
+    type('un');
+    type('una');
+    await settled(60);
+    expect(text()).toContain('We couldn’t save your name. Try again.');
+    server.claim = takenOnSave;
+    button('Choose this name').click();
+    await says('That name is taken. Try another.');
+    type('un');
+    type('una');
+    await settled(60);
+    expect(text()).toContain('That name is taken. Try another.');
+    server.taken = [];
+    type('una_b');
+    await says('Available!');
+    server.claim = noAnswer;
+    button('Choose this name').click();
+    await says('We couldn’t save your name. Try again.');
+    server.taken = ['una_b'];
+    server.claim = works;
+    await choose('una_c');
+    await says('Your name is set');
+    // Now we know which name they have.
+    button('Continue').click();
+    await until(() => button('Change name'));
+    button('Change name').click();
+    await until(box);
+    type('una_b');
+    await says('That name is taken. Try another.');
   });
 
   it('turns the button off when the name was taken before the save', async () => {
