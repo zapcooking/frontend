@@ -53,7 +53,6 @@ for (const [tier, label, fill, mark] of [
     expect(svg()!.getAttribute('aria-label')).toBe(label);
     expect(svg()!.parentElement!.title).toBe(label);
     expect(svg()!.getAttribute('width')).toBe('20');
-    expect(svg()!.querySelector('circle')!.getAttribute('fill')).toBe(fill);
     expect(svg()!.querySelector('g')!.getAttribute('stroke')).toBe(mark);
-    expect(svg()!.querySelector(':scope > path')!.getAttribute('fill')).toBe(mark);
+    expect(svg()!.querySelector(':scope > path')!.getAttribute('fill')).toBe(fill);
   });

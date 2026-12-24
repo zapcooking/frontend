@@ -1,5 +1,5 @@
 <script lang="ts">
-  /** The round badge after a member's name. Shows nothing for anyone else. */
+  /** The chef hat after a member's name. Shows nothing for anyone else. */
   import { onDestroy } from 'svelte';
   import {
     getMembershipLabel,
@@ -25,7 +25,7 @@
   $: tooltipLabel = getMembershipLabel(status?.tier || 'unknown');
   $: [fill, mark] = colors(status?.tier);
 
-  /** The badge, and the pan and check on it. */
+  /** The hat, and the check and band on it. */
   function colors(tier: string | undefined): [string, string] {
     if (tier === 'founders') return ['#F5B800', '#33201A'];
     if (tier === 'pro_kitchen') return ['#8B5CF6', '#FFFFFF'];
@@ -55,18 +55,21 @@
       aria-label={tooltipLabel}
       role="img"
     >
-      <circle cx="12" cy="12" r="11.4" {fill} />
-      <g stroke={mark} stroke-linecap="round" stroke-linejoin="round">
-        <!-- Check -->
-        <path d="M7.2 8.4 L9.6 10.8 L14.2 5.6" stroke-width="2.2" />
-        <!-- Pan: rim and handle -->
-        <path d="M4.6 13.6 H15 L20 12.6" stroke-width="1.9" />
-      </g>
-      <!-- Pan: bowl -->
       <path
-        d="M4.7 13.6 H14.9 C14.9 16.9 13.4 18.4 11.4 18.4 H8.2 C6.2 18.4 4.7 16.9 4.7 13.6Z"
-        fill={mark}
+        d="M5.6 20.6 V14.4 A5.2 5.2 0 0 1 6.6 4.9 A5.9 5.9 0 0 1 17.4 4.9 A5.2 5.2 0 0 1 18.4 14.4 V20.6 A1.2 1.2 0 0 1 17.2 21.8 H6.8 A1.2 1.2 0 0 1 5.6 20.6Z"
+        {fill}
       />
+      <g stroke={mark}>
+        <!-- Check -->
+        <path
+          d="M8 11 L10.9 13.9 L16.2 8"
+          stroke-width="2.5"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+        />
+        <!-- Hat band -->
+        <path d="M5.6 18.2 H18.4" stroke-width="1.3" />
+      </g>
     </svg>
   </span>
 {/if}
