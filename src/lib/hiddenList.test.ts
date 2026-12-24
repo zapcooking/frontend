@@ -124,6 +124,33 @@ it('never keeps someone from their own records', () => {
 });
 
 describe('posts already on screen', () => {
+  it('go when their author is hidden, though an empty repost came by later', () => {
+    const post = note({ pubkey: BAD });
+    const empty = (who: string) =>
+      note({
+        kind: 6,
+        pubkey: who,
+        content: '',
+        tags: [
+          ['e', post.id!],
+          ['p', BAD]
+        ]
+      });
+    isBlockedEvent(empty(COOK));
+    isBlockedEvent(post);
+    isBlockedEvent(empty(COOK));
+    hide({ accounts: [BAD] });
+    expect(get(hiddenPosts).has(post.id!)).toBe(true);
+
+    // Someone whose own post is hidden still sees it, whoever reposts it.
+    setOwnPubkey(BAD);
+    hide({ posts: [post.id!] });
+    isBlockedEvent(empty(COOK));
+    hide({ posts: [post.id!, 'f'.repeat(64)] });
+    expect(get(hiddenPosts).has(post.id!)).toBe(false);
+    setOwnPubkey('');
+  });
+
   it('go when the list arrives, and come back on an undo', () => {
     const carried = note({ pubkey: BAD });
     const theirs = note({ pubkey: BAD });

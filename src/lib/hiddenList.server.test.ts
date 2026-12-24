@@ -93,6 +93,30 @@ describe('adding and undoing', () => {
     expect(again.undone).toBeUndefined();
   });
 
+  // Cloudflare KV can answer a read with what was there a minute ago, or with nothing.
+  it('saves every press, whatever an old read says', async () => {
+    const kv = fakeKv();
+    const target = { type: 'account', value: BAD };
+    const hidden = async () => (await readHiddenHashes(kv)).accounts.length === 1;
+    await hideEverywhere(kv, target, ADMIN_PUBKEY);
+    const whenHidden = kv.rows.values().next().value!.value;
+
+    kv.get.mockResolvedValueOnce(null);
+    expect(await undoHide(kv, target, ADMIN_PUBKEY)).toMatchObject({
+      undone: { by: ADMIN_PUBKEY }
+    });
+    expect(await hidden()).toBe(false);
+    const whenUndone = kv.rows.values().next().value!.value;
+
+    kv.get.mockResolvedValueOnce(whenHidden);
+    await hideEverywhere(kv, target, ADMIN_PUBKEY);
+    expect(await hidden()).toBe(true);
+
+    kv.get.mockResolvedValueOnce(whenUndone);
+    await undoHide(kv, target, ADMIN_PUBKEY);
+    expect(await hidden()).toBe(false);
+  });
+
   it('keeps both when two are added at once, over more than one page', async () => {
     const kv = fakeKv();
     kv.pageSize = 1;
@@ -129,7 +153,8 @@ describe('adding and undoing', () => {
     ])
       expect(await hide(type, value)).toEqual({ error: 'invalid_target' });
     expect(kv.rows.size).toBe(0);
-    expect(await undoHide(kv, { type: 'post', value: POST_ID }, ADMIN_PUBKEY)).toBeNull();
+    expect(await undoHide(kv, { type: 'word', value: POST_ID }, ADMIN_PUBKEY)).toBeNull();
+    expect(kv.rows.size).toBe(0);
   });
 });
 

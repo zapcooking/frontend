@@ -141,6 +141,8 @@ async function readItems(store: Store, limit = MAX_UNLABELLED) {
       };
       items.set(id, item);
     }
+    // Not every report of a post says its address.
+    item.naddr ||= naddr;
     item.count += 1;
     item.reasons[reason] = (item.reasons[reason] ?? 0) + 1;
     item.first = row.at;

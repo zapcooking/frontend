@@ -9,7 +9,7 @@
  */
 import { derived, readonly, writable, type Readable } from 'svelte/store';
 import { browser } from '$app/environment';
-import { blockedEventIds } from './blockedAccounts';
+import { blockedEventIds, isBlockedEvent, type BlockableEvent } from './blockedAccounts';
 
 const MAX_KEPT = 2000;
 
@@ -54,3 +54,13 @@ export const hiddenPosts: Readable<ReadonlySet<string>> = derived(
   [deletedPosts, reportedPosts, blockedEventIds],
   ([deleted, reported, blocked]) => new Set([...deleted, ...reported, ...blocked])
 );
+
+/**
+ * For a list on screen: `withoutHidden(events, $hiddenPosts)`. A list that keeps
+ * its events has to ask again when `$hiddenPosts` changes, because what is hidden
+ * can arrive after them. Copies saved in the browser are judged too.
+ */
+export const withoutHidden = <T extends BlockableEvent>(
+  events: readonly T[],
+  hidden: ReadonlySet<string>
+): T[] => events.filter((e) => !(e.id && hidden.has(e.id)) && !isBlockedEvent(e));

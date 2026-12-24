@@ -81,6 +81,12 @@ export function isHiddenAddress(kind: number, pubkey: string, d: string): boolea
   );
 }
 
+/** The same for a recipe's or a list's `kind:pubkey:d`, by its author too. */
+export function isHiddenCoordinate(aTag: string): boolean {
+  const at = parseCoordinate(aTag);
+  return !!at && (isBlockedPubkey(at.pubkey) || isHiddenAddress(at.kind, at.pubkey, at.identifier));
+}
+
 /** Goes up when what is hidden changed, for lists that are already on screen. */
 export const hiddenListChanges = writable(0);
 
@@ -211,14 +217,12 @@ function remember(event: BlockableEvent, shown: Shown[]): void {
   if (NOT_POSTS.has(kind) || (kind >= 10000 && kind < 30000)) return;
   // The feed shows the note a repost carries under the note's own id.
   const carried = kind === 6 || kind === 16 ? shown.slice(1).filter((s) => s.id) : [];
-  const byId: [string | undefined, Shown[]][] = [
-    [event.id, shown],
-    ...carried.map((s): [string | undefined, Shown[]] => [s.id, [s]])
-  ];
-  for (const [id, what] of byId) {
-    if (!id || typeof id !== 'string') continue;
-    seen.delete(id.toLowerCase());
-    seen.set(id.toLowerCase(), what);
+  // A repost often says less than the note itself did, such as only its id.
+  for (const s of carried) if (!seen.get(lower(s.id))?.[0].pubkey) seen.set(lower(s.id), [s]);
+  const id = lower(event.id);
+  if (id) {
+    seen.delete(id);
+    seen.set(id, shown);
   }
   while (seen.size > MAX_SEEN) seen.delete(seen.keys().next().value!);
 }

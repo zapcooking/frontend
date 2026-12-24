@@ -100,12 +100,13 @@ export async function hideEverywhere(
   if (type === 'account' && ADMIN_PUBKEYS.includes(value)) return { error: 'is_admin' };
   const store = storeOf(kv);
   const now = await readItem(store, keyOf({ type, value }));
-  // Hidden already: keep who did it first.
-  if (now && !now.undone) return { item: now };
+  // Hidden already: keep who did it first. Saved again all the same, because KV can
+  // answer with what was there a minute ago, before it was undone.
+  if (now && !now.undone) return { item: await write(store, now) };
   return { item: await write(store, { type, value, by, at: new Date().toISOString() }) };
 }
 
-/** Null when it isn't on the list. */
+/** Null for anything that can't be on the list. */
 export async function undoHide(
   kv: ReadsModerationKV,
   target: { type: unknown; value: unknown },
@@ -113,9 +114,14 @@ export async function undoHide(
 ): Promise<HiddenItem | null> {
   if (!isHiddenTarget(target.type, target.value)) return null;
   const store = storeOf(kv);
-  const now = await readItem(store, keyOf(target as HiddenTarget));
-  if (!now || now.undone) return now;
-  return write(store, { ...now, undone: { by, at: new Date().toISOString() } });
+  const { type, value } = target as HiddenTarget;
+  const now = await readItem(store, keyOf({ type, value }));
+  // Undone already: saved again, for the same reason as above.
+  if (now?.undone) return write(store, now);
+  const at = new Date().toISOString();
+  // Nothing there is an old answer too, for something hidden within the last minute.
+  // Who hid it isn't known then, so the one undoing it stands in.
+  return write(store, { ...(now ?? { type, value, by, at }), undone: { by, at } });
 }
 
 // --- The copy this server filters with ---------------------------------------

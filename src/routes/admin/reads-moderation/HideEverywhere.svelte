@@ -157,6 +157,10 @@
             reposts of them. You can undo this.
           {:else}
             The post disappears from the site, and so do reposts of it. You can undo this.
+            {#if target.type === 'post'}
+              If it’s a Bite, a recipe or an article, an edited version still shows. To hide that
+              too, paste the ID that starts with naddr.
+            {/if}
           {/if}
         </p>
         <div class="actions">

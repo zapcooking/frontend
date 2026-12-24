@@ -13,6 +13,8 @@
   import { signNip98AuthHeader } from '$lib/nip98';
   import type { ReadsModerationLists } from '$lib/reads/moderationConfig';
   import type { ReportedItem, ReportQueue } from '$lib/reads/reportQueue';
+  import { parseCoordinate } from '$lib/coordinate';
+  import { readTarget } from '$lib/hiddenList';
   import HideEverywhere from './HideEverywhere.svelte';
   import ReportList from './ReportList.svelte';
 
@@ -186,7 +188,12 @@
     });
 
   /** Both only fill in the question under "Hide everywhere". Nothing is hidden until it's answered. */
-  const hidePost = ({ naddr, eventId }: ReportedItem) => hideEverywhere.ask(naddr || eventId, 'post');
+  const hidePost = ({ naddr, eventId, pubkey }: ReportedItem) => {
+    // Anyone can send a report, so its address counts only for the author it names.
+    const target = readTarget(naddr);
+    const theirs = 'type' in target && parseCoordinate(target.value)?.pubkey === pubkey;
+    hideEverywhere.ask(theirs || !eventId ? naddr : eventId, 'post');
+  };
   const hideAccount = ({ pubkey }: ReportedItem) => hideEverywhere.ask(pubkey, 'account');
 </script>
 

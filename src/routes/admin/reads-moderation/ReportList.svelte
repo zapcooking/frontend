@@ -66,8 +66,9 @@
         </div>
         <div class="mono">Author: {item.pubkey}</div>
         {#if item.eventId}<div class="mono">Post: {item.eventId}</div>
-        {:else if item.naddr}<div class="mono">Address: {item.naddr}</div>
-        {:else}<div>The person was reported, not a post.</div>{/if}
+        {/if}
+        {#if item.naddr}<div class="mono">Address: {item.naddr}</div>{/if}
+        {#if !item.eventId && !item.naddr}<div>The person was reported, not a post.</div>{/if}
         {#if notes > 0}
           <details>
             <summary>{notes === 1 ? 'Show the note' : `Show the notes (${notes})`}</summary>

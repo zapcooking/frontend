@@ -6,6 +6,7 @@
  * "Child safety" and "Illegal content" go to us alone. A public report would point everyone at
  * the post, so there is never one, not even when ours couldn't be saved.
  */
+import { nip19 } from 'nostr-tools';
 import type { ReportType, PublicReportType } from '$lib/freshFeed/social';
 import { isPrivateReport } from '$lib/freshFeed/social';
 import type { NostrEvent } from '$lib/relayCollect';
@@ -15,7 +16,7 @@ import { readsReportReason } from '$lib/reads/reportReason';
 
 export interface PostReport {
   account: string;
-  post: { id: string; pubkey: string };
+  post: { id: string; pubkey: string; kind?: number; tags?: string[][] };
   type: ReportType;
   note: string;
 }
@@ -23,6 +24,8 @@ export interface PostReport {
 export interface SiteReport {
   eventId: string;
   pubkey: string;
+  /** For a post that gets a new id when it's edited, such as a Bite. */
+  naddr?: string;
   reason: ReadsReportReason;
   details?: string;
 }
@@ -49,6 +52,16 @@ export interface ReportProgress {
 const aboutOf = ({ account, post, type, note }: PostReport) =>
   JSON.stringify([account, post.id, type, note.trim()]);
 
+function naddrOf({ pubkey, kind = 0, tags = [] }: PostReport['post']): string | undefined {
+  if (kind < 30000 || kind >= 40000) return undefined;
+  try {
+    const identifier = tags.find((t) => t[0] === 'd')?.[1] ?? '';
+    return nip19.naddrEncode({ kind, pubkey, identifier });
+  } catch {
+    return undefined; // Too long. The id still goes.
+  }
+}
+
 /** Sends what `before` didn't get through, if that was the same report. */
 export async function sendPostReport(
   report: PostReport,
@@ -62,11 +75,14 @@ export async function sendPostReport(
 
   const save = async (): Promise<ReportProgress['saved']> => {
     if (earlier?.saved === 'yes') return 'yes';
+    // An address can carry words from the title, so a private report goes without it.
+    const naddr = isPrivateReport(type) ? undefined : naddrOf(post);
     const details = isPrivateReport(type) || !ways.details ? note : ways.details(type, note);
     const result = await ways
       .save({
         eventId: post.id,
         pubkey: post.pubkey,
+        ...(naddr && { naddr }),
         reason: readsReportReason(type),
         details: details || undefined
       })

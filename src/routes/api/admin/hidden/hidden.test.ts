@@ -65,7 +65,7 @@ it('turns down what it cannot use', async () => {
     [body('empty'), 400],
     [body('hide', { value: 'npub' }), 400],
     [body('hide', { value: getPublicKey(backup) }), 400],
-    [body('undo', { value: 'c'.repeat(64) }), 404]
+    [body('undo', { value: 'soup' }), 400]
   ];
   for (const [text, status] of cases)
     expect([text, (await POST(signed(main, 'POST', text))).status]).toEqual([text, status]);

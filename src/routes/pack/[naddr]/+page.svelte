@@ -37,6 +37,8 @@
   import { getImageOrPlaceholder } from '$lib/placeholderImages';
   import { offlineStorage } from '$lib/offlineStorage';
   import { isHiddenRecipeATag } from '$lib/consts';
+  import { isHiddenCoordinate } from '$lib/blockedAccounts';
+  import { hiddenPosts, withoutHidden } from '$lib/deletedPosts';
   import { isOnline } from '$lib/connectionMonitor';
   import { cookbookStore, cookbookLists } from '$lib/stores/cookbookStore';
   import { buildPackUrl } from '$lib/recipePack';
@@ -60,7 +62,9 @@
   let loaded = false;
   let notFound = false;
   let packEvent: NDKEvent | null = null;
+  let foundRecipes: NDKEvent[] = [];
   let recipeEvents: NDKEvent[] = [];
+  $: recipeEvents = withoutHidden(foundRecipes, $hiddenPosts);
   let isImporting = false;
   let importProgress = { current: 0, total: 0 };
   let lastSlug: string | null = null;
@@ -70,7 +74,12 @@
   $: description = packEvent?.tags.find((t) => t[0] === 'description')?.[1] || '';
   $: image = packEvent?.tags.find((t) => t[0] === 'image')?.[1];
   $: creatorPubkey = packEvent?.pubkey || '';
-  $: aTags = packEvent?.tags.filter((t) => t[0] === 'a').map((t) => t[1]) || [];
+  // Counted without the hidden ones, or the page would wait for them for ever.
+  const shownATags = (event: NDKEvent | null, _hidden: ReadonlySet<string>) =>
+    (event?.tags ?? [])
+      .filter((t) => t[0] === 'a' && !isHiddenCoordinate(t[1]))
+      .map((t) => t[1]);
+  $: aTags = shownATags(packEvent, $hiddenPosts);
   $: recipeCount = aTags.length;
   $: viewUrl = $page.params.naddr ? buildPackUrl($page.params.naddr) : '';
 
@@ -98,7 +107,7 @@
     loaded = false;
     notFound = false;
     packEvent = null;
-    recipeEvents = [];
+    foundRecipes = [];
 
     const slug = $page.params.naddr;
     if (!slug?.startsWith('naddr1')) {
@@ -167,7 +176,7 @@
         fake.id = c.id;
         found.push(fake);
       }
-      recipeEvents = found;
+      foundRecipes = found;
     } catch {
       /* empty cache is fine */
     }
@@ -175,7 +184,7 @@
     if (!$isOnline) return;
 
     // Fetch any missing
-    const haveIds = new Set(recipeEvents.map((e) => e.id));
+    const haveIds = new Set(foundRecipes.map((e) => e.id));
     const missing = aTags.filter((a) => !haveIds.has(a));
     if (missing.length === 0) return;
 
@@ -191,7 +200,7 @@
             '#d': [identifier]
           });
           if (e) {
-            recipeEvents = [...recipeEvents, e];
+            foundRecipes = [...foundRecipes, e];
             try {
               await offlineStorage.saveRecipeFromEvent(e);
             } catch {}

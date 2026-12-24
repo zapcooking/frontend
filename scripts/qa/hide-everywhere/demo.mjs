@@ -64,6 +64,17 @@ const nice = make(friend, 1, 'That soup looks lovely', [
 ]);
 const clips = [clip(cook, 'Folding dumplings'), clip(spammer, 'Knife trick')];
 const recipe = recipeEvent(finalizeEvent, cook.secret, { d: 'qa-cake', title: 'Plum Cake' });
+const bread = recipeEvent(finalizeEvent, cook.secret, { d: 'qa-bread', title: 'Corn Bread' });
+const pack = (who, title) =>
+  make(who, 30004, '', [
+    ['d', title],
+    ['title', title],
+    ['t', 'zap-cooking'],
+    ['t', 'recipe-pack'],
+    ['a', `30023:${cook.pubkey}:qa-cake`],
+    ['a', `30023:${cook.pubkey}:qa-bread`]
+  ]);
+const packs = [pack(cook, 'Sunday baking'), pack(spammer, 'Knife club')];
 const events = [
   ...kept,
   bad,
@@ -74,6 +85,8 @@ const events = [
   nice,
   ...clips,
   recipe,
+  bread,
+  ...packs,
   make(cook, 0, JSON.stringify({ name: 'Cook Ana' }), []),
   make(spammer, 0, JSON.stringify({ name: 'Knife Deals' }), []),
   make(friend, 0, JSON.stringify({ name: 'Friend Ben' }), [])
@@ -81,7 +94,8 @@ const events = [
 const link = {
   account: nip19.npubEncode(spammer.pubkey),
   post: nip19.noteEncode(bad.id),
-  recipe: nip19.naddrEncode({ kind: 30023, pubkey: cook.pubkey, identifier: 'qa-cake' })
+  recipe: nip19.naddrEncode({ kind: 30023, pubkey: cook.pubkey, identifier: 'qa-cake' }),
+  pack: nip19.naddrEncode({ kind: 30004, pubkey: cook.pubkey, identifier: 'Sunday baking' })
 };
 // The site's own admin key: signing in as it only shows the page, and every answer is made up.
 const ADMIN = 'a723805cda67251191c8786f4da58f797e6977582301354ba8e91bcb0342dc9c';
@@ -173,6 +187,15 @@ async function device(step, { items = [], answer = 'ok', as } = {}) {
       for (const e of events)
         if (filters.some((f) => matches(f, e))) ws.send(JSON.stringify(['EVENT', id, e]));
       ws.send(JSON.stringify(['EOSE', id]));
+    })
+  );
+  // The feed skips drawing posts far below the screen, and WebKit leaves those out of innerText.
+  // Without this a post could look gone when it's only further down.
+  await context.addInitScript(() =>
+    document.addEventListener('DOMContentLoaded', () => {
+      const style = document.createElement('style');
+      style.textContent = '* { content-visibility: visible !important }';
+      document.head.append(style);
     })
   );
   const page = (d.page = await context.newPage());
@@ -316,6 +339,49 @@ const steps = {
     d.check('…and the post goes when the list comes', await d.gone('Awful stew', 12000));
     d.check('…and the account with it', await d.gone('Miracle knives'));
     d.check('…and the rest stays', (await d.text()).includes('Tomato soup'));
+  },
+
+  /** The recipe grid starts from its saved first page and may fetch nothing more. */
+  async recipes(d) {
+    await d.open('/recipes');
+    d.check('with nothing hidden, the grid has both recipes', await d.shows('Plum Cake'));
+    await d.shows('Corn Bread');
+    await d.page.waitForTimeout(1500);
+    d.items = [...EVERYTHING];
+    d.answer = 6000;
+    await d.page.evaluate(() => localStorage.removeItem('zc_hidden_list'));
+    await d.page.reload();
+    d.check('a slow list: the grid is shown without it', await d.shows('Plum Cake', 5500));
+    d.check('…and the recipe goes when the list comes', await d.gone('Plum Cake', 12000));
+    d.check('…and the other one stays', (await d.text()).includes('Corn Bread'));
+  },
+
+  async packs(d) {
+    d.items = [...EVERYTHING];
+    d.answer = 6000;
+    await d.open('/packs');
+    d.check('a slow list: the packs are shown without it', await d.shows('Knife club', 5500));
+    d.check("…and the hidden account's goes when it comes", await d.gone('Knife club', 12000));
+    d.check('…and the other one stays', (await d.text()).includes('Sunday baking'));
+  },
+
+  /** A pack reads recipes saved in the browser first, and fetches only the missing ones. */
+  async pack(d) {
+    await d.open(`/pack/${link.pack}`);
+    d.check('with nothing hidden, the pack has both recipes', await d.shows('Plum Cake'));
+    d.check('…and counts two', (await d.shows('Corn Bread')) && (await d.shows('2 recipes')));
+    await d.page.waitForTimeout(1500);
+    d.items = [...EVERYTHING];
+    await d.page.reload();
+    d.check('hidden: the pack has the other recipe', await d.shows('Corn Bread'));
+    d.check('…and not the saved one', await d.gone('Plum Cake'));
+    d.check('…and counts one', await d.shows('1 recipe included'));
+    d.check('…and waits for nothing', !/Loading \d+ more|still loading/.test(await d.text()));
+    d.items = [];
+    await d.page.reload();
+    await d.page.waitForTimeout(3000);
+    await d.page.reload();
+    d.check('undone: the recipe is back', await d.shows('Plum Cake'));
   },
 
   /** The list can't be loaded, with a saved copy and without one. */

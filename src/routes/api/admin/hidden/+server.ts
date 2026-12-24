@@ -53,7 +53,7 @@ export const POST: RequestHandler = async ({ request, platform }) => {
     }
     if (body.action === 'undo') {
       const item = await undoHide(kv, target, auth.pubkey);
-      if (!item) return json({ error: 'not_found' }, { status: 404, headers });
+      if (!item) return json({ error: 'invalid_target' }, { status: 400, headers });
       console.log(`[admin.hidden] undo ${body.type} by=${auth.pubkey}`);
       return json({ item }, { headers });
     }
