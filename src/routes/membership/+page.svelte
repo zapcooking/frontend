@@ -41,7 +41,6 @@
   import StarIcon from 'phosphor-svelte/lib/Star';
   import LightningIcon from 'phosphor-svelte/lib/Lightning';
   import RobotIcon from 'phosphor-svelte/lib/Robot';
-  import StorefrontIcon from 'phosphor-svelte/lib/Storefront';
   import CrownIcon from 'phosphor-svelte/lib/Crown';
   import MagicWandIcon from 'phosphor-svelte/lib/MagicWand';
   import LeafIcon from 'phosphor-svelte/lib/Leaf';
@@ -54,8 +53,6 @@
   import CalendarCheckIcon from 'phosphor-svelte/lib/CalendarCheck';
   import HourglassIcon from 'phosphor-svelte/lib/Hourglass';
   import PlugsConnectedIcon from 'phosphor-svelte/lib/PlugsConnected';
-  import RocketIcon from 'phosphor-svelte/lib/Rocket';
-  import ThumbsUpIcon from 'phosphor-svelte/lib/ThumbsUp';
   import UploadIcon from 'phosphor-svelte/lib/Upload';
   import PaperclipIcon from 'phosphor-svelte/lib/Paperclip';
   import PaperPlaneIcon from 'phosphor-svelte/lib/PaperPlane';
@@ -189,10 +186,7 @@
   const PERK_ICONS: Record<string, typeof CookingPotIcon> = {
     nip05: IdentificationBadgeIcon,
     relay: BroadcastIcon,
-    badge: SealCheckIcon,
-    market: StorefrontIcon,
-    early: RocketIcon,
-    vote: ThumbsUpIcon
+    badge: SealCheckIcon
   };
 
   const FRESH_ICONS: Record<string, typeof CookingPotIcon> = {
@@ -473,22 +467,19 @@
     cook_plus: [
       { icon: RobotIcon, label: 'Sous Chef & Nourish' },
       { icon: CookingPotIcon, label: 'Cheffy — Kitchen Companion' },
-      { icon: StorefrontIcon, label: 'Market Access' },
-      { icon: StarIcon, label: 'Member Badge & Collections' }
+      { icon: StarIcon, label: 'Member Badge' }
     ],
     pro_kitchen: [
       { icon: RobotIcon, label: 'Sous Chef & Nourish' },
       { icon: CookingPotIcon, label: 'Cheffy — Kitchen Companion' },
       { icon: LightningIcon, label: 'Lightning-Gated Recipes' },
-      { icon: StorefrontIcon, label: 'Market Access' },
-      { icon: StarIcon, label: 'Member Badge & Collections' }
+      { icon: StarIcon, label: 'Member Badge' }
     ],
     founders: [
       { icon: CrownIcon, label: 'Lifetime Access — All Features' },
       { icon: RobotIcon, label: 'Sous Chef & Nourish' },
       { icon: CookingPotIcon, label: 'Cheffy — Kitchen Companion' },
       { icon: LightningIcon, label: 'Lightning-Gated Recipes' },
-      { icon: StorefrontIcon, label: 'Market Access' },
       { icon: StarIcon, label: 'Founders Recognition' }
     ],
     // Lifetime: its own paid tier (backend-managed, passed through), every feature for good.
@@ -497,8 +488,7 @@
       { icon: RobotIcon, label: 'Sous Chef & Nourish' },
       { icon: CookingPotIcon, label: 'Cheffy — Kitchen Companion' },
       { icon: LightningIcon, label: 'Lightning-Gated Recipes' },
-      { icon: StorefrontIcon, label: 'Market Access' },
-      { icon: StarIcon, label: 'Member Badge & Collections' }
+      { icon: StarIcon, label: 'Member Badge' }
     ]
   };
 
@@ -1130,10 +1120,6 @@
                 <li>
                   <span class="checkmark">✓</span>
                   <span class="feature-text">Sous Chef, Nourish, and Cheffy</span>
-                </li>
-                <li>
-                  <span class="checkmark">✓</span>
-                  <a href="/market" class="feature-link">Buy and sell on the Market</a>
                 </li>
                 <li>
                   <span class="checkmark">✓</span>
@@ -2812,16 +2798,6 @@
   .feature-text {
     color: var(--color-text-primary);
     line-height: 1.5;
-  }
-
-  .feature-link {
-    color: var(--color-text-primary);
-    text-decoration: none;
-    line-height: 1.5;
-  }
-
-  .feature-link:hover {
-    text-decoration: underline;
   }
 
   /* ── Kept: legacy active-membership card + manage button ──── */
