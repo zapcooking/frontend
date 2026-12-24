@@ -116,6 +116,11 @@ export class BitesFeed {
     }));
   }
 
+  /** What is hidden for everyone changed. */
+  recheck(): void {
+    this.emit();
+  }
+
   stop(): void {
     this.abort.abort();
   }
@@ -184,7 +189,7 @@ export class BitesFeed {
     const { events, done, closed } = await this.ask(
       relay.url,
       { clips: filter },
-      { timeoutMs: PAGE_TIMEOUT_MS, signal: this.abort.signal }
+      { timeoutMs: PAGE_TIMEOUT_MS, signal: this.abort.signal, keepHidden: true }
     );
     const page = events.clips ?? [];
     const added = this.add(relay.url, page);
@@ -338,7 +343,8 @@ export class BitesFeed {
       this.relays.map(async ({ url }) => {
         const { events, done } = await this.ask(url, subs, {
           timeoutMs: CHECK_TIMEOUT_MS,
-          signal: this.abort.signal
+          signal: this.abort.signal,
+          keepHidden: true
         });
         this.add(url, Object.values(events).flat());
         if (Object.values(done).some(Boolean)) first();

@@ -15,6 +15,8 @@
     handle: ReportedItem;
     reopen: ReportedItem;
     block: ReportedItem;
+    hidePost: ReportedItem;
+    hideAccount: ReportedItem;
     notes: ReportedItem;
   }>();
 
@@ -93,6 +95,14 @@
             <button on:click={() => dispatch('reopen', item)} disabled={busy}>Reopen</button>
           {/if}
           <button on:click={() => dispatch('block', item)} disabled={busy}>Block pubkey</button>
+          {#if item.eventId || item.naddr}
+            <button on:click={() => dispatch('hidePost', item)} disabled={busy}>
+              Hide post everywhere
+            </button>
+          {/if}
+          <button on:click={() => dispatch('hideAccount', item)} disabled={busy}>
+            Hide account everywhere
+          </button>
         </div>
       </li>
     {/each}

@@ -10,7 +10,7 @@ import { nip19 } from 'nostr-tools';
 import type { ReadsModerationLists } from './moderationConfig';
 import { DEFAULT_READS_MODERATION } from './moderationConfig';
 import { isRecipeFormat } from '$lib/recipeValidator';
-import { isBlockedPubkey } from '$lib/blockedAccounts';
+import { isBlockedPubkey, isHiddenAddress, isHiddenPostId } from '$lib/blockedAccounts';
 
 export type { ReadsModerationLists };
 
@@ -279,7 +279,7 @@ function pointerBlocked(
 	}
 
 	const eventId = pointer.eventId?.trim().toLowerCase();
-	if (eventId && compiled.eventIds.has(eventId)) {
+	if (eventId && (compiled.eventIds.has(eventId) || isHiddenPostId(eventId, pubkey))) {
 		return { reason: 'event', eventId, pubkey };
 	}
 
@@ -291,6 +291,9 @@ function pointerBlocked(
 		const decoded = decodeNaddr(naddr);
 		if (decoded && (compiled.pubkeys.has(decoded.pubkey) || isBlockedPubkey(decoded.pubkey))) {
 			return { reason: 'pubkey', pubkey: decoded.pubkey, naddr };
+		}
+		if (decoded && isHiddenAddress(decoded.kind, decoded.pubkey, decoded.identifier)) {
+			return { reason: 'naddr', naddr, pubkey };
 		}
 	}
 
