@@ -56,6 +56,7 @@
   import {
     backupNwcToNostr,
     restoreNwcFromAnyApp,
+    type RestoredNwc,
     hasNwcBackupInNostr,
     isNwcConnectionBackedUp,
     hasEncryptionSupport as hasNwcEncryptionSupport,
@@ -339,7 +340,7 @@
   let showSyncConfirmModal = false;
   let showNwcSyncConfirmModal = false;
   /** A backup that was found, but may since have been deleted. Connected only if they say so. */
-  let uncertainNwcBackup: { connection: string; app: string; pubkey: string } | null = null;
+  let uncertainNwcBackup: (RestoredNwc & { pubkey: string }) | null = null;
   // It isn't the next account's.
   $: if (uncertainNwcBackup && uncertainNwcBackup.pubkey !== $userPublickey) uncertainNwcBackup = null;
   let showDeleteAddressConfirmModal = false;
@@ -2878,7 +2879,7 @@
       }
 
       if (!restored.complete) {
-        uncertainNwcBackup = { connection: restored.connection, app: restored.app, pubkey };
+        uncertainNwcBackup = { ...restored, pubkey };
         return;
       }
       await connectRestoredNwc(restored);
@@ -2890,9 +2891,11 @@
     }
   }
 
-  async function connectRestoredNwc(restored: { connection: string; app: string }) {
+  async function connectRestoredNwc(restored: RestoredNwc) {
     const result = await connectWallet(3, restored.connection);
     if (result.success) {
+      // Only now: after Cancel, a backup that was deleted has to stay deleted.
+      void restored.saveAgain?.();
       successMessage = `NWC wallet restored from your ${restored.app} backup!`;
       showAddWallet = false;
       selectedWalletType = null;

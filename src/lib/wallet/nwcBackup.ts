@@ -205,7 +205,9 @@ export async function restoreNwcFromNostr(pubkey: string): Promise<string | null
     return null;
   }
 
-  return openNwcBackup(pubkey, latestEvent, true);
+  const { connection, saveAgain } = await openNwcBackup(pubkey, latestEvent, true);
+  await saveAgain?.();
+  return connection;
 }
 
 function backupMethod(event: BackupEvent): EncryptionMethod {
@@ -220,16 +222,15 @@ const DECRYPT_TIMEOUT = 15000;
 
 /**
  * Open a backup and check that it holds a wallet connection. `ours`: saved by
- * this app, so it may be under a legacy key and is then saved again, unless it
- * is `maybeDeleted`: a new copy would undo the deletion.
+ * this app, so it may be under a legacy key (#897). Then `saveAgain` republishes
+ * it under the session key.
  */
 async function openNwcBackup(
   pubkey: string,
   event: BackupEvent,
   ours: boolean,
-  again?: AskAgain,
-  maybeDeleted = false
-): Promise<string> {
+  again?: AskAgain
+): Promise<{ connection: string; saveAgain?: () => Promise<void> }> {
   const method = backupMethod(event);
 
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -256,18 +257,25 @@ async function openNwcBackup(
     throw new Error('Decrypted data does not appear to be a valid NWC connection string.');
   }
 
-  // Encrypted under a legacy key (#897): republish under the session key
-  // through the normal guarded path. Best effort — the restore stands
+  if (source === 'session') return { connection: connectionString };
+  // Through the normal guarded path. Best effort — the restore stands
   // either way, and a blocked session (NIP-46) keeps the old backup.
-  if (source !== 'session' && !maybeDeleted) {
+  const saveAgain = async () => {
     try {
       await backupNwcToNostr(pubkey, connectionString);
       noteLegacyMigration('NWC backup', source);
     } catch (e) {
       console.warn('[NWC Restore] Legacy-encrypted backup not migrated:', (e as Error)?.message);
     }
-  }
-  return connectionString;
+  };
+  return { connection: connectionString, saveAgain };
+}
+
+export interface RestoredNwc {
+  connection: string;
+  app: string;
+  complete: boolean;
+  saveAgain?: () => Promise<void>;
 }
 
 /**
@@ -276,13 +284,15 @@ async function openNwcBackup(
  * decline, or no answer from the signer, ends it: nothing more is asked.
  * @returns The connection, the app that saved it, and whether every relay
  * answered, or null if there's none. When one didn't, this backup may since have
- * been deleted, so ask before connecting it.
+ * been deleted, so ask before connecting it. Nothing is published here: call
+ * `saveAgain`, if there is one, once the wallet is connected. Any sooner, and a
+ * new copy could undo a deletion the person then confirms with Cancel.
  * Throws if none was found and some relays couldn't be asked.
  */
 export async function restoreNwcFromAnyApp(
   pubkey: string,
   again: AskAgain
-): Promise<{ connection: string; app: string; complete: boolean } | null> {
+): Promise<RestoredNwc | null> {
   if (!browser) return null;
   if (!_hasEncryptionSupport()) {
     throw new Error(
@@ -294,8 +304,7 @@ export async function restoreNwcFromAnyApp(
   let failure: unknown;
   for (const { event, app, ours } of backups) {
     try {
-      const connection = await openNwcBackup(pubkey, event, ours, again, !complete);
-      return { connection, app, complete };
+      return { ...(await openNwcBackup(pubkey, event, ours, again)), app, complete };
     } catch (e) {
       if (isOver(again) || e instanceof DecryptTimeout) throw e;
       console.warn(`[NWC Restore] Couldn't read the ${app} backup:`, (e as Error)?.message);

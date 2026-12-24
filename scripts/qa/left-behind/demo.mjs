@@ -2,7 +2,8 @@
 //   - a message in either format isn't sent when the extension switches accounts, and stays typed
 //   - a message that arrives while the tab is stopped shows once it carries on
 //   - the planner, a grocery list and the pantry take no changes there
-//   - a wallet backup that may have been deleted is connected only if the person says so
+//   - a wallet backup that may have been deleted is connected only if the person says so, and
+//     one under an old key is saved again only once it's connected
 //
 //   pnpm build && pnpm preview --port 4173 --host 127.0.0.1
 //   PLAYWRIGHT_MODULE=/path/to/playwright-core/index.mjs node scripts/qa/left-behind/demo.mjs
@@ -370,42 +371,62 @@ for (const [width, height] of [
     ensure(box.height < height / 2, `covers ${Math.round(box.height)} of ${height} pixels`);
   });
 
-for (const choice of ['Cancel', 'Connect', 'every relay answers'])
-  step(`a wallet backup, and ${choice}`, { size: [390, 844] }, async (t, shot) => {
-    const relay = encodeURIComponent('wss://wallet.test');
-    const client = hex(generateSecretKey());
-    const url = `nostr+walletconnect://${t.wallet.pubkey}?relay=${relay}&secret=${client}`;
-    const key = nip44.getConversationKey(t.anna.secret, t.anna.pubkey);
-    const content = nip44.encrypt(url, key);
-    const tags = [
-      ['d', 'sidecar:nwc-backup'],
-      ['encryption', 'nip44']
-    ];
-    const backup = { kind: 30078, created_at: seconds() - 1000, tags, content };
-    t.events.push(finalizeEvent(backup, t.anna.secret));
-    if (choice !== 'every relay answers') t.refuses = 'mine.test';
-    await t.open('/wallet');
-    await t.page.getByRole('button', { name: 'Connect Your First Wallet' }).click();
-    await t.page.getByRole('button', { name: /^NWC \(Nostr Wallet Connect\)/ }).click();
-    await t.page.getByRole('button', { name: 'Restore from Nostr Backup' }).click();
-    const question = t.page.getByRole('dialog', { name: 'Connect this wallet?' });
-    const connected = t.page.getByText('NWC wallet restored from your Sidecar backup!');
-    if (choice === 'every relay answers') {
-      await connected.waitFor();
-      ensure(!(await question.count()), 'asked though every relay answered');
-      return;
-    }
-    await question.waitFor();
-    ensure(!t.walletAsked, 'the wallet was connected before the answer');
-    await shot(`backup question ${choice}`);
-    await question.getByRole('button', { name: choice, exact: true }).click();
-    if (choice === 'Connect') return connected.waitFor();
-    await question.waitFor({ state: 'detached' });
-    await t.page.waitForTimeout(1500);
-    ensure(!t.walletAsked, 'the wallet was connected anyway');
-    const stored = await t.page.evaluate(() => JSON.stringify({ ...localStorage }));
-    ensure(!stored.includes(client), 'the connection was stored');
-  });
+for (const [saved, app] of [
+  ['Sidecar', 'Sidecar'],
+  ['us under an old key', 'zap.cooking']
+])
+  for (const choice of ['Cancel', 'Connect', 'every relay answers'])
+    step(`a wallet backup from ${saved}, and ${choice}`, { size: [390, 844] }, async (t, shot) => {
+      const relay = encodeURIComponent('wss://wallet.test');
+      const client = hex(generateSecretKey());
+      const url = `nostr+walletconnect://${t.wallet.pubkey}?relay=${relay}&secret=${client}`;
+      const key = nip44.getConversationKey(t.anna.secret, t.anna.pubkey);
+      const oldSecret = generateSecretKey();
+      const old = app === 'zap.cooking';
+      const oldKey = nip44.getConversationKey(oldSecret, t.anna.pubkey);
+      const content = nip44.encrypt(url, old ? oldKey : key);
+      const tags = [
+        ['d', old ? 'zapcooking-nwc-backup' : 'sidecar:nwc-backup'],
+        ['encryption', 'nip44']
+      ];
+      const backup = { kind: 30078, created_at: seconds() - 1000, tags, content };
+      t.events.push(finalizeEvent(backup, t.anna.secret));
+      if (choice !== 'every relay answers') t.refuses = 'mine.test';
+      await t.open('/wallet');
+      await t.page.getByRole('button', { name: /^NWC \(Nostr Wallet Connect\)/ }).click();
+      // Left in the browser by an earlier sign-in. Stored only now, so it doesn't sign in itself.
+      if (old)
+        await t.page.evaluate(
+          (secret) => localStorage.setItem('nostrcooking_privateKey', secret),
+          hex(oldSecret)
+        );
+      await t.page.getByRole('button', { name: 'Restore from Nostr Backup' }).click();
+      const question = t.page.getByRole('dialog', { name: 'Connect this wallet?' });
+      const saves = () => t.sent.filter((e) => e.kind === 30078);
+      const isConnected = async () => {
+        await t.page.getByText(`NWC wallet restored from your ${app} backup!`).waitFor();
+        if (!old) return;
+        await until(() => saves().length, 'the backup being saved again');
+        ensure(nip44.decrypt(saves()[0].content, key) === url, 'saved something else');
+      };
+      if (choice === 'every relay answers') {
+        await isConnected();
+        ensure(!(await question.count()), 'asked though every relay answered');
+        return;
+      }
+      await question.waitFor();
+      ensure(!t.walletAsked, 'the wallet was connected before the answer');
+      ensure(!saves().length, 'the backup was saved again before the answer');
+      if (!old) await shot(`backup question ${choice}`);
+      await question.getByRole('button', { name: choice, exact: true }).click();
+      if (choice === 'Connect') return isConnected();
+      await question.waitFor({ state: 'detached' });
+      await t.page.waitForTimeout(1500);
+      ensure(!t.walletAsked, 'the wallet was connected anyway');
+      ensure(!saves().length, 'the backup was saved again anyway');
+      const stored = await t.page.evaluate(() => JSON.stringify({ ...localStorage }));
+      ensure(!stored.includes(client), 'the connection was stored');
+    });
 
 let failed = 0;
 const waiting = steps.filter(({ name }) => name.includes(process.env.ONLY || ''));

@@ -256,7 +256,7 @@ describe('when some relays do not answer', () => {
     expect(await restore()).toMatchObject({ app: 'Sidecar', complete: true });
   });
 
-  it("one under an old key isn't saved again then, which would undo the deletion", async () => {
+  it('one under an old key is saved again only when told to, so Cancel publishes nothing', async () => {
     const OLD = '55'.repeat(32);
     const oldKey = nip44.v2.utils.getConversationKey(bytes(OLD), ME);
     const stored = (name: string) => (name === 'nostrcooking_privateKey' ? OLD : null);
@@ -276,10 +276,16 @@ describe('when some relays do not answer', () => {
     h.own = { status: 'known', write: ['wss://mine.example'] };
     h.relays['wss://mine.example'] = 'refuses';
     expect(await restore()).toMatchObject({ connection: url('gone'), complete: false });
-    expect(publish).not.toHaveBeenCalled();
     h.relays['wss://mine.example'] = [];
-    expect(await restore()).toMatchObject({ connection: url('gone'), complete: true });
+    const restored = await restore();
+    expect(restored).toMatchObject({ connection: url('gone'), complete: true });
+    expect(publish).not.toHaveBeenCalled();
+    await restored?.saveAgain?.();
     expect(publish).toHaveBeenCalledTimes(1);
+    // The restore at sign-in has nobody to ask, and saves it at once.
+    h.ndk.fetchEvents = async () => new Set(h.relays['wss://app.example']);
+    expect(await restoreNwcFromNostr(ME)).toBe(url('gone'));
+    expect(publish).toHaveBeenCalledTimes(2);
   });
 
   it("an unreadable relay list isn't proof either", async () => {
