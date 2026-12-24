@@ -25,6 +25,7 @@
   import { getReplyParentId, getThreadRootId } from '$lib/thread/replyParent';
   import { showToast } from '$lib/toast';
   import { rebroadcastEvent } from '$lib/rebroadcast';
+  import { isPantryOnly } from '$lib/pantryPosts';
   import { eventRef } from '$lib/utils/eventUrl';
   import { isPostToDelete } from '$lib/eventDeletion';
   import type { RelayEvent } from '$lib/freshFeed/relay';
@@ -60,6 +61,8 @@
   }>();
 
   let menuOpen = false;
+  /** Read when the menu opens: another relay may have sent the post since. */
+  let pantryOnly = false;
   let copied = false;
 
   // "Ask Cheffy about this photo" — image-bearing notes only (same
@@ -96,7 +99,9 @@
 
   function toggleMenu() {
     menuOpen = !menuOpen;
-    if (menuOpen) refreshEngagementSnapshot();
+    if (!menuOpen) return;
+    refreshEngagementSnapshot();
+    pantryOnly = isPantryOnly(event);
   }
 
   function closeMenu() {
@@ -479,21 +484,23 @@
       {/if}
       {#if $userPublickey}
         <div class="my-1" style="border-top: 1px solid var(--color-input-border);"></div>
-        <button
-          on:click={handleRebroadcast}
-          disabled={rebroadcasting}
-          class="w-full px-4 py-2 text-left text-sm hover:bg-accent-gray flex items-center gap-2 disabled:opacity-50"
-          style="color: var(--color-text-primary);"
-          title="Send this note to more relays so more people can find it"
-        >
-          {#if rebroadcasting}
-            <span class="animate-spin inline-block">◌</span>
-            <span>Rebroadcasting…</span>
-          {:else}
-            <BroadcastIcon size={16} class="text-caption" />
-            <span>Rebroadcast</span>
-          {/if}
-        </button>
+        {#if !pantryOnly}
+          <button
+            on:click={handleRebroadcast}
+            disabled={rebroadcasting}
+            class="w-full px-4 py-2 text-left text-sm hover:bg-accent-gray flex items-center gap-2 disabled:opacity-50"
+            style="color: var(--color-text-primary);"
+            title="Send this note to more relays so more people can find it"
+          >
+            {#if rebroadcasting}
+              <span class="animate-spin inline-block">◌</span>
+              <span>Rebroadcasting…</span>
+            {:else}
+              <BroadcastIcon size={16} class="text-caption" />
+              <span>Rebroadcast</span>
+            {/if}
+          </button>
+        {/if}
         {#if !isOwnNote}
           <button
             on:click={handleMuteUser}
