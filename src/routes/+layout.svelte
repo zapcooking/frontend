@@ -117,9 +117,6 @@
   import { isBlockedLink } from '$lib/blockedLinks';
   import ContentUnavailable from '../components/ContentUnavailable.svelte';
 
-  // What is hidden for everyone, before any page loads its posts.
-  startHiddenList();
-
   // ── Lazy-loaded overlays ──────────────────────────────────────────
   // Heavy overlay components load on first open instead of shipping in
   // the layout chunk every page pays for. Each has its own loader (see
@@ -140,6 +137,9 @@
     () => import('../components/reads/LongformEditorModal.svelte'),
     { enabled: browser, label: 'longform-editor' }
   );
+
+  // What is hidden for everyone, before any page loads its posts.
+  startHiddenList();
 
   // Bite composer. What's being posted is saved per account ($lib/bites/draft),
   // so a failed import loses nothing.
