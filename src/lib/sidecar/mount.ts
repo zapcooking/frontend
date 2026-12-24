@@ -1027,14 +1027,21 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
     .mono-dock-strip { display: none; }
     .mono-foot.is-docked .mono-dock-strip:not(:empty) {
       display: flex; align-items: center; gap: 6px;
-      flex: 0 1 auto; min-width: 0; overflow-x: auto; scrollbar-width: none;
+      flex: 1 1 0; min-width: 0; overflow: hidden;
     }
     .mono-dock-tile {
-      position: relative; flex: 0 0 44px; width: 44px; height: 44px;
+      position: relative; flex: 0 1 44px; min-width: 0; height: 44px;
       display: grid; place-items: center; overflow: hidden; cursor: pointer;
       border-radius: min(8px, var(--mono-card-r, 8px));
       border: 1px solid var(--border);
       background: var(--velvet-2); color: var(--muted); box-sizing: border-box;
+    }
+    .mono-dock-tile[hidden] { display: none; }
+    /* The last one that fits counts the ones that don't. */
+    .mono-dock-tile[data-more]::after {
+      content: attr(data-more); position: absolute; inset: 0; display: grid; place-items: center;
+      background: rgba(0, 0, 0, 0.6); color: #fff;
+      font-family: inherit; font-size: 15px; font-weight: 600; line-height: 1;
     }
     .mono-dock-tile img { width: 100%; height: 100%; object-fit: cover; display: block; }
     .mono-dock-tile .compose-thumb-vid svg { width: 16px; height: 16px; }
@@ -4941,6 +4948,20 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
       });
       dockStripEl.append(tile);
     }
+    fitDockStrip();
+  }
+
+  /** Only whole thumbnails: the last that fits says how many more there are. */
+  function fitDockStrip() {
+    const room = dockStripEl.clientWidth;
+    if (!room) return; // not docked, so not laid out
+    const tiles = [...dockStripEl.children] as HTMLElement[];
+    const fits = Math.max(1, Math.floor((room + 6) / (44 + 6))); // 44px each, 6px between
+    tiles.forEach((tile, i) => {
+      tile.hidden = i >= fits;
+      if (i === fits - 1 && tiles.length > fits) tile.dataset.more = `+${tiles.length - fits}`;
+      else delete tile.dataset.more;
+    });
   }
 
   // The strip's placeholders while video files go up: one striped cell per
@@ -9813,6 +9834,10 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
         })
       : null;
   sheetObserver?.observe(sheetEl);
+  // Its room changes with the window, on docking, and as Cancel replaces the countdown.
+  const dockStripObserver =
+    typeof ResizeObserver !== 'undefined' ? new ResizeObserver(fitDockStrip) : null;
+  dockStripObserver?.observe(dockStripEl);
 
   // ── boot ───────────────────────────────────────────────────────
   restoreSavedDraft();
@@ -10162,6 +10187,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
       unsubArticleDrafts();
       unsubUploaded();
       sheetObserver?.disconnect();
+    dockStripObserver?.disconnect();
       scrollTarget.removeEventListener('scroll', onScroll);
       document.removeEventListener('selectionchange', onSelectionChange);
       document.removeEventListener('pointerdown', onRelayPointerDown, true);

@@ -978,6 +978,46 @@ describe('the bar at the bottom of a tall note', () => {
     handle.setTab('recipes');
     expect(foot().classList.contains('is-docked')).toBe(false);
   });
+
+  it('shows whole thumbnails only, with the number left over on the last', async () => {
+    localStorage.clear();
+    userPublickey.set('');
+    userPublickey.set(h.pubkey);
+    container = document.createElement('div');
+    document.body.replaceChildren(container);
+    let room = 51; // a 390px phone
+    vi.spyOn(Element.prototype, 'clientWidth', 'get').mockImplementation(function (this: Element) {
+      return this.classList.contains('mono-dock-strip') ? room : 0;
+    });
+    const resized = new Map<Element, () => void>();
+    vi.stubGlobal(
+      'ResizeObserver',
+      class {
+        constructor(private run: () => void) {}
+        observe(target: Element) {
+          resized.set(target, this.run);
+        }
+        disconnect() {}
+      }
+    );
+    const media = ['a', 'b', 'c', 'd'].map((n) => ({ url: `https://cdn.example/${n}.jpg` }));
+    storeNotes({ f: { id: 'f', kind: 'note', text: 'Fajitas', media, poll: null, updatedAt: 5 } } as never, {}, h.pubkey);
+    const handle = await mount({ tab: 'notes' });
+    const strip = container.querySelector<HTMLElement>('.mono-dock-strip')!;
+    const tiles = () =>
+      ([...strip.children] as HTMLElement[]).filter((t) => !t.hidden).map((t) => t.dataset.more ?? '');
+    expect(tiles()).toEqual(['+3']);
+    const at = (width: number) => {
+      room = width;
+      resized.get(strip)!();
+      return tiles();
+    };
+    expect(at(176)).toEqual(['', '', '+1']);
+    expect(at(194)).toEqual(['', '', '', '']);
+    expect(at(33)).toEqual(['+3']);
+    handle.destroy();
+    vi.unstubAllGlobals();
+  });
 });
 
 describe('one draft in the place of another', () => {
