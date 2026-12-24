@@ -333,4 +333,29 @@ describe('articleDraftStore', () => {
       expect(uploaded).toEqual(['draft_100_mine']);
     });
   });
+
+	describe('one draft and its relay copy', () => {
+		it('is sent by itself, and known to be there', async () => {
+			store.uploadedArticles.set(new Map());
+			store.drafts.set([
+				makeArticle('draft_1', { title: 'A', localOnly: true }),
+				makeArticle('draft_2', { title: 'B' })
+			]);
+			expect(await store.saveDraftToRelays('draft_1')).toBe(true);
+			expect(nip37.publishArticleDraft.mock.calls.map((c: unknown[]) => (c[0] as ArticleDraft).id)).toEqual(['draft_1']);
+			const [a, b] = get(store.drafts);
+			expect(a.localOnly).toBeUndefined();
+			expect(store.articleRelayState(a)).toBe('synced');
+			expect(store.articleRelayState(b)).not.toBe('synced');
+			expect(store.articleRelayState({ ...a, updatedAt: a.updatedAt + 1 })).toBe('stale');
+		});
+
+		it('is not said to be there when it is not', async () => {
+			store.uploadedArticles.set(new Map());
+			store.drafts.set([makeArticle('draft_1', { title: 'A' })]);
+			nip37.publishArticleDraft.mockResolvedValue(false);
+			expect(await store.saveDraftToRelays('draft_1')).toBe(false);
+			expect(store.articleRelayState(get(store.drafts)[0])).not.toBe('synced');
+		});
+	});
 });

@@ -27,6 +27,9 @@ const h = vi.hoisted(() => ({
   /** The recipe and article drafts on relays, and whether they could be read. */
   remote: [] as unknown[],
   readable: true,
+  /** Notes sent by their own button, and whether that works. */
+  savedNotes: [] as string[],
+  saves: true,
   sentArticles: [] as string[],
   /** What a sync of notes and polls does before it is done. */
   onSync: (async () => {}) as () => Promise<any>
@@ -85,7 +88,8 @@ vi.mock('$lib/composerDraftsIO', () => ({
     sync: async (opts?: { retry?: boolean }) => {
       h.synced.push(opts ?? {});
       return (await h.onSync()) ?? h.report;
-    }
+    },
+    save: async (id: string) => (h.savedNotes.push(id), { failed: 0, saved: h.saves })
   })
 }));
 vi.mock('$lib/toast', () => ({
@@ -428,6 +432,52 @@ describe('the composer', () => {
     );
     expect(posting).toEqual([true, false]);
     expect(article(id).title).toBe('Long');
+  });
+
+  it('saves one draft of the list to relays, and goes back to writing from the top', async () => {
+    h.syncs = true;
+    h.savedNotes.length = 0;
+    const [mine, other] = [saveRecipe(recipe('Mine'), undefined, false).draftId!, saveRecipe(recipe('Other'), undefined, false).draftId!];
+    h.remote = [{ id: other, draftType: 'recipe', createdAt: Date.now(), draft: { ...recipe('Other'), id: other, createdAt: 1, updatedAt: Date.now() } }];
+    const handle = await mount({ tab: 'notes', initialText: 'A thought' });
+    await syncRecipes();
+    // Edited since, and not sent yet: relays still have the last copy.
+    saveRecipe(recipe('Other, edited'), other, false);
+    handle.showDrafts();
+    const heading = (text: string) => {
+      const row = [...container.querySelectorAll('.mono-draft')].find((el) => el.textContent?.includes(text))!;
+      let at = row.previousElementSibling;
+      while (at && !at.classList.contains('mono-drafts-heading')) at = at.previousElementSibling;
+      return at?.textContent;
+    };
+    const button = (text: string) =>
+      [...container.querySelectorAll('.mono-draft')]
+        .find((el) => el.textContent?.includes(text))!
+        .querySelector<HTMLButtonElement>('.mono-draft-save');
+    expect(heading('Other, edited')).toBe('On your relays');
+    button('Other, edited')!.focus();
+    button('Other, edited')!.click();
+    expect(button('Other, edited')!.textContent).toBe('Saving…');
+    await vi.waitFor(() => expect(button('Other, edited')).toBeNull());
+    expect(document.activeElement?.textContent).toContain('Other, edited');
+    expect(mine).not.toBe(other);
+
+    button('A thought')!.click();
+    await vi.waitFor(() => expect(h.toasts.filter(([, m]: [string, string]) => m === 'Saved to your relays.')).toHaveLength(2));
+    expect(h.savedNotes).toHaveLength(1);
+    h.saves = false;
+    button('A thought')!.click();
+    await vi.waitFor(() => expect(h.toasts.at(-1)![0]).toBe('error'));
+
+    const back = container.querySelectorAll<HTMLButtonElement>('.mono-drafts-back');
+    expect(back).toHaveLength(1);
+    back[0].click();
+    expect(container.querySelector('.compose-drafts-pane')).toBeNull();
+    expect(container.querySelector<HTMLElement>('.compose-editor')!.textContent).toContain('A thought');
+    handle.destroy();
+    h.saves = true;
+    h.syncs = false;
+    h.remote = [];
   });
 
   it('does not write in an article while its deletion waits on the signer', async () => {

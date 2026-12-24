@@ -994,12 +994,12 @@ export async function fetchRemoteDraftSet(): Promise<RemoteDraftSet> {
 export async function findDraftCopies(
   pubkey: string,
   ids: string[]
-): Promise<Map<string, { createdAt: number; foreign: boolean }> | null> {
+): Promise<Map<string, { createdAt: number; foreign: boolean; deleted?: boolean }> | null> {
   try {
     await ndkReady;
     const ndkInstance = getNdkInstance();
     const relays = await getPrivateRelays(pubkey);
-    const copies = new Map<string, { createdAt: number; foreign: boolean }>();
+    const copies = new Map<string, { createdAt: number; foreign: boolean; deleted?: boolean }>();
     const ask = (url: string) =>
       new Promise<boolean>((resolve) => {
         const sub = ndkInstance.subscribe(
@@ -1022,7 +1022,11 @@ export async function findDraftCopies(
           const id = tag('d') ?? '';
           const createdAt = (event.created_at ?? 0) * 1000;
           if (createdAt <= (copies.get(id)?.createdAt ?? -1)) return;
-          copies.set(id, { createdAt, foreign: isForeignDraftKind(tag('k'), null) });
+          copies.set(id, {
+            createdAt,
+            foreign: isForeignDraftKind(tag('k'), null),
+            deleted: !event.content.trim()
+          });
         });
         sub.on('eose', () => finish(true));
       });
@@ -1115,8 +1119,13 @@ async function migrateLegacyDraftWraps(
 
 /**
  * Publish a draft to remote relays (with debouncing)
+ * @param onDone - Told how it went, once it has been tried.
  */
-export function publishDraftDebounced(draft: RecipeDraft, author: string): void {
+export function publishDraftDebounced(
+  draft: RecipeDraft,
+  author: string,
+  onDone: (success: boolean) => void = () => {}
+): void {
   if (!browser || !author || get(userPublickey) !== author || !hasEncryptionSupport()) return;
 
   // Clear existing timer for this draft
@@ -1128,9 +1137,12 @@ export function publishDraftDebounced(draft: RecipeDraft, author: string): void 
   // Set new debounce timer
   const timer = setTimeout(() => {
     publishDebounceTimers.delete(draft.id);
-    publishDraft(draft, author).catch(e => {
-      console.error('[NIP-37] Debounced publish failed:', e);
-    });
+    publishDraft(draft, author)
+      .catch((e) => {
+        console.error('[NIP-37] Debounced publish failed:', e);
+        return false;
+      })
+      .then(onDone);
   }, PUBLISH_DEBOUNCE_MS);
 
   publishDebounceTimers.set(draft.id, timer);
@@ -1218,11 +1230,13 @@ export async function publishDraft(
 /**
  * Publish an article draft to remote relays (with debouncing)
  * @param changedAt - As for publishDraft
+ * @param onDone - As for publishDraftDebounced
  */
 export function publishArticleDraftDebounced(
   draft: ArticleDraft,
   author: string,
-  changedAt?: number
+  changedAt?: number,
+  onDone: (success: boolean) => void = () => {}
 ): void {
   if (!browser || !author || get(userPublickey) !== author || !hasEncryptionSupport()) return;
 
@@ -1235,9 +1249,12 @@ export function publishArticleDraftDebounced(
   // Set new debounce timer
   const timer = setTimeout(() => {
     publishDebounceTimers.delete(draft.id);
-    publishArticleDraft(draft, author, changedAt).catch(e => {
-      console.error('[NIP-37] Debounced article publish failed:', e);
-    });
+    publishArticleDraft(draft, author, changedAt)
+      .catch((e) => {
+        console.error('[NIP-37] Debounced article publish failed:', e);
+        return false;
+      })
+      .then(onDone);
   }, PUBLISH_DEBOUNCE_MS);
 
   publishDebounceTimers.set(draft.id, timer);

@@ -55,6 +55,7 @@ import {
   getWordCount
 } from '$lib/articleEditor';
 import {
+  articleRelayState,
   articlesChecked,
   checkUploadedArticles,
   createNewDraft as createNewArticleDraft,
@@ -65,9 +66,10 @@ import {
   loadDrafts as loadArticleDrafts,
   saveDraft as saveArticleDraft,
   syncDraftsFromRemote as syncArticleDrafts,
+  saveDraftToRelays as saveArticleToRelays,
   uploadedArticles
 } from '../../components/reads/articleDraftStore';
-import { resumeDraftUploads } from '$lib/nip37DraftService';
+import { isDraftSyncAvailable, resumeDraftUploads } from '$lib/nip37DraftService';
 import { nip19 } from 'nostr-tools';
 import { get } from 'svelte/store';
 import { timerSettings, loadTimerSettings, saveTimerSettings } from '$lib/timerSettings';
@@ -159,7 +161,10 @@ import {
   deletePublishedDraft as deletePublishedRecipeDraft,
   draftsStore as recipeDraftsStore,
   draftSyncState as recipeDraftSyncState,
+  canSaveDraftToRelays,
+  draftRelayState,
   getDraftWithSyncState as getRecipeDraftWithSyncState,
+  saveDraftToRelays as saveRecipeToRelays,
   initializeDraftStore as initializeRecipeDraftStore,
   saveDraft as saveRecipeDraft,
   syncDrafts as syncRecipeDrafts,
@@ -200,7 +205,8 @@ import {
 import {
   contentSum,
   draftHasContent,
-  hasStagedMedia,
+  needsPush,
+  noteRelayState,
   listDrafts,
   loadAllScopedDrafts,
   loadBlanks,
@@ -213,6 +219,7 @@ import {
   writeDraft,
   type ComposerDraft,
   type CoreHelpers,
+  type SyncReport,
   type DraftFields,
   type DraftKind,
   type DraftMedia,
@@ -1109,10 +1116,10 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
     /* While the list is open it is the sheet: everything below the header that
        belongs to writing (including the post type selector) steps aside, untouched. */
     .compose-sheet.mono-drafts-open > :not(.compose-head):not(.compose-drafts-pane) { display: none !important; }
-    .mono-drafts-back { width: 100%; justify-content: center; margin-top: 4px; color: var(--text); }
     .mono-drafts-head { display: flex; align-items: center; gap: 8px; }
     .mono-drafts-title { flex: 1; font-weight: 600; font-size: 14px; }
-    .mono-drafts-head .tool-btn { padding: 6px 10px; font-size: 12.5px; }
+    .mono-drafts-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+    .mono-drafts-head .tool-btn, .mono-drafts-actions .tool-btn { padding: 6px 10px; font-size: 12.5px; }
     .mono-drafts-status { margin: 0; font-size: 12px; color: var(--muted); min-height: 0; }
     .mono-drafts-status:empty { display: none; }
     .mono-drafts-empty { margin: 4px 0; font-size: 13px; color: var(--muted); }
@@ -1166,6 +1173,12 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
     .mono-draft-snip { font-size: 13px; color: var(--text-2); line-height: 1.45;
       display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
     .mono-draft-del { border: none; background: none; flex-shrink: 0; padding: 0 12px; }
+    .mono-draft-save { display: inline-flex; align-items: center; gap: 5px; border: none; background: none; flex-shrink: 0;
+      padding: 0 10px; font-size: 12.5px; white-space: nowrap; color: var(--text-2); }
+    .mono-draft-save:hover { color: var(--text); }
+    .mono-draft-save[aria-disabled="true"] { opacity: 0.6; cursor: default; }
+    .mono-draft.confirming .mono-draft-save { display: none; }
+    @media (max-width: 520px) { .mono-draft-save .mono-draft-save-more { display: none; } }
     .mono-draft-meta[hidden] { display: none; }
     .mono-draft.confirming, .mono-draft.confirming:hover { border-color: var(--red); }
     .mono-draft.confirming .mono-draft-kind, .mono-draft.confirming .mono-draft-del { color: var(--red); }
@@ -3183,68 +3196,71 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
 
   /** Drafts pushed and pulled: blanks first, then what changed, then a read. */
   function syncDrafts(retry = false) {
-    return draftSync.sync({ retry }).then((report) => {
-      // Uploads outlive the composer.
-      for (const from of uploadSessions) {
-        if (from.id && report.forked?.[from.id]) from.id = report.forked[from.id];
+    return draftSync.sync({ retry }).then(afterSync);
+  }
+
+  /** The editor and the list, brought up to date with what a sync did. */
+  function afterSync<R extends SyncReport>(report: R): R {
+    // Uploads outlive the composer.
+    for (const from of uploadSessions) {
+      if (from.id && report.forked?.[from.id]) from.id = report.forked[from.id];
+    }
+    if (destroyed || !root.isConnected) return report;
+    if (report.unopened || (!report.failed && !('saved' in report))) unopenedDrafts = report.unopened ?? 0;
+    if (report.forked) {
+      if (activeId && report.forked[activeId]) {
+        activeId = report.forked[activeId];
+        session.id = activeId;
+        activeLoadedRelayAt = 0;
+        const forkedDraft = loadDrafts(mountOwner)[activeId];
+        activeLoadedSum = forkedDraft ? contentSum(forkedDraft) : '';
       }
-      if (destroyed || !root.isConnected) return report;
-      if (report.unopened || !report.failed) unopenedDrafts = report.unopened ?? 0;
-      if (report.forked) {
-        if (activeId && report.forked[activeId]) {
-          activeId = report.forked[activeId];
-          session.id = activeId;
+      for (const tab of ['notes', 'polls'] as const) {
+        const pid = parked[tab];
+        if (pid && report.forked[pid]) parked[tab] = report.forked[pid];
+      }
+    }
+    // Keep an unedited note/poll editor in sync with what the pull brought in
+    // (a remote edit, a remote deletion, or a newer draft when blank).
+    if (!isReplyMode && (currentTab === 'notes' || currentTab === 'polls')) {
+      const all = loadDrafts(mountOwner);
+      if (!tabDirty && !draftTimer && !posting) {
+        if (activeId) {
+          const remote = all[activeId] || null;
+          if (!remote) {
+            loadEditor(null);
+          } else if (contentSum(remote) !== contentSum(noteFields())) {
+            loadEditor(remote);
+          } else {
+            activeLoadedRelayAt = remote.relay?.at ?? activeLoadedRelayAt;
+            activeLoadedSum = contentSum(remote);
+          }
+        } else if (blankSinceOpen && !draftHasContent(noteFields())) {
+          const latest = latestOfKind(kindOfTab(editorTab));
+          if (latest) loadEditor(latest);
+        }
+      } else if (activeId) {
+        // User typed during the 600ms debounce before pull finished, and a
+        // newer remote copy landed under `activeId`: detach our unsaved edit
+        // onto a fresh draft id so the upcoming saveNow() never overwrites
+        // the newer remote copy.
+        const remote = all[activeId];
+        if (
+          remote?.relay &&
+          remote.relay.at > activeLoadedRelayAt &&
+          contentSum(remote) !== activeLoadedSum &&
+          contentSum(remote) !== contentSum(noteFields())
+        ) {
+          activeId = null;
+          session.id = null;
           activeLoadedRelayAt = 0;
-          const forkedDraft = loadDrafts(mountOwner)[activeId];
-          activeLoadedSum = forkedDraft ? contentSum(forkedDraft) : '';
-        }
-        for (const tab of ['notes', 'polls'] as const) {
-          const pid = parked[tab];
-          if (pid && report.forked[pid]) parked[tab] = report.forked[pid];
+          activeLoadedSum = '';
         }
       }
-      // Keep an unedited note/poll editor in sync with what the pull brought in
-      // (a remote edit, a remote deletion, or a newer draft when blank).
-      if (!isReplyMode && (currentTab === 'notes' || currentTab === 'polls')) {
-        const all = loadDrafts(mountOwner);
-        if (!tabDirty && !draftTimer && !posting) {
-          if (activeId) {
-            const remote = all[activeId] || null;
-            if (!remote) {
-              loadEditor(null);
-            } else if (contentSum(remote) !== contentSum(noteFields())) {
-              loadEditor(remote);
-            } else {
-              activeLoadedRelayAt = remote.relay?.at ?? activeLoadedRelayAt;
-              activeLoadedSum = contentSum(remote);
-            }
-          } else if (blankSinceOpen && !draftHasContent(noteFields())) {
-            const latest = latestOfKind(kindOfTab(editorTab));
-            if (latest) loadEditor(latest);
-          }
-        } else if (activeId) {
-          // User typed during the 600ms debounce before pull finished, and a
-          // newer remote copy landed under `activeId`: detach our unsaved edit
-          // onto a fresh draft id so the upcoming saveNow() never overwrites
-          // the newer remote copy.
-          const remote = all[activeId];
-          if (
-            remote?.relay &&
-            remote.relay.at > activeLoadedRelayAt &&
-            contentSum(remote) !== activeLoadedSum &&
-            contentSum(remote) !== contentSum(noteFields())
-          ) {
-            activeId = null;
-            session.id = null;
-            activeLoadedRelayAt = 0;
-            activeLoadedSum = '';
-          }
-        }
-      }
-      paintDraftsCount();
-      if (page.querySelector('.compose-drafts-pane')) paintDraftsPane();
-      return report;
-    });
+    }
+    paintDraftsCount();
+    if (page.querySelector('.compose-drafts-pane')) paintDraftsPane();
+    return report;
   }
 
   function recipeDraftsForMe(): RecipeDraft[] {
@@ -3361,6 +3377,39 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
   /** The kinds of draft the list can be narrowed to, as on /drafts. */
   type DraftsFilter = 'all' | 'notes' | 'recipes' | 'reads' | 'replies';
   let draftsFilter: DraftsFilter = 'all';
+
+  /** The rows whose draft is on its way to relays, because its button was pressed. */
+  const savingRows = new Set<string>();
+
+  /** Save the draft of one row to relays. Nothing is published. */
+  async function saveRowToRelays(key: string, save: () => Promise<boolean>) {
+    if (savingRows.has(key) || !mountOwner || me() !== mountOwner) return;
+    const repaint = () => {
+      if (!destroyed && page.querySelector('.compose-drafts-pane')) paintDraftsPane();
+    };
+    if (tabDirty || draftTimer) saveNow(); // what was just typed goes with it
+    savingRows.add(key);
+    repaint();
+    resumeDraftUploads();
+    const saved = await save().catch(() => false);
+    savingRows.delete(key);
+    repaint();
+    if (me() !== mountOwner) return;
+    if (saved) showToast('success', 'Saved to your relays.');
+    else showToast('error', 'Could not save it to your relays. It is still in this browser.');
+  }
+
+  /** What the list shows of where recipes and Reads are: it is drawn again when that changes. */
+  const relayStates = () =>
+    [
+      ...recipeDraftsForMe().map((r) => [r.id, draftRelayState(r.id), canSaveDraftToRelays(r.id)]),
+      ...articleDraftsForMe().map((a) => [a.id, articleRelayState(a)])
+    ].join();
+  let paintedStates = '';
+  function draftStatesChanged() {
+    if (destroyed || reviewingConverted || !page.querySelector('.compose-drafts-pane')) return;
+    if (relayStates() !== paintedStates) paintDraftsPane();
+  }
 
   /** Drafts on relays the signer didn't open, as of the last read. */
   let unopenedDrafts = 0;
@@ -3584,6 +3633,9 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
     page.querySelector('.compose-sheet')?.classList.add('mono-drafts-open');
     const focused = (document.activeElement as HTMLElement | null)?.closest<HTMLElement>('.mono-drafts-filter');
     const focusedFilter = focused && pane.contains(focused) ? focused.dataset.filter : undefined;
+    const focusedSave = (document.activeElement as HTMLElement | null)?.closest<HTMLElement>('.mono-draft-save');
+    const focusedRow = focusedSave && pane.contains(focusedSave) ? focusedSave.dataset.key : undefined;
+    paintedStates = relayStates();
     pane.replaceChildren();
 
     const converted = convertedNotes(mountOwner);
@@ -3646,12 +3698,15 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
       }
       syncBtn.disabled = false;
     });
-    head.append(title, newBtn, syncBtn);
+    head.append(title, backButton());
+    const actions = document.createElement('div');
+    actions.className = 'mono-drafts-actions';
+    actions.append(newBtn, syncBtn);
     const syncStatus = document.createElement('p');
     syncStatus.className = 'mono-drafts-status';
     syncStatus.setAttribute('role', 'status');
     syncStatus.textContent = unopenedText(unopenedDrafts);
-    pane.append(head, syncStatus);
+    pane.append(head, actions, syncStatus);
     if (converted.length) pane.append(convertedNotice(converted.length));
 
     let notes = listDrafts(loadDrafts(mountOwner));
@@ -3662,7 +3717,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
       const empty = document.createElement('p');
       empty.className = 'mono-drafts-empty';
       empty.textContent = 'No saved drafts yet. What you write is saved as you go.';
-      pane.append(empty, backButton());
+      pane.append(empty);
       return;
     }
 
@@ -3687,9 +3742,12 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
       h.textContent = text;
       list.appendChild(h);
     };
+    let refocus: HTMLElement | null = null;
     const row = (
-      label: string, snippet: string, at: number, state: 'synced' | 'stale' | 'pending' | 'device' | 'unknown',
-      key: string, onOpen: () => void, onDelete: () => void, current: boolean, onRelays = false
+      label: string, snippet: string, at: number,
+      state: 'synced' | 'stale' | 'pending' | 'sending' | 'device' | 'unknown',
+      key: string, onOpen: () => void, onDelete: () => void, current: boolean, onRelays = false,
+      save?: () => Promise<boolean>
     ) => {
       const item = document.createElement('div');
       item.className = 'mono-draft' + (current ? ' is-current' : '');
@@ -3708,7 +3766,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
         // too small to read at this size.
         state === 'synced'
           ? ph(CloudCheckIcon, 14, 'fill')
-          : state === 'stale' || state === 'pending'
+          : state === 'stale' || state === 'pending' || state === 'sending'
             ? ph(CloudArrowUpIcon, 14, 'fill')
             : ph(DeviceMobileIcon, 14);
       cloud.classList.add('mono-draft-cloud', `is-${state}`);
@@ -3719,9 +3777,11 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
             ? 'Changed since you saved it to your relays'
             : state === 'pending'
               ? 'Goes to your relays when the composer closes'
-              : state === 'unknown'
-                ? 'In this browser; not found on your relays yet'
-                : 'In this browser only';
+              : state === 'sending'
+                ? 'On its way to your relays'
+                : state === 'unknown'
+                  ? 'In this browser; not found on your relays yet'
+                  : 'In this browser only';
       cloud.setAttribute('aria-label', cloud.title);
       meta.append(document.createTextNode(relTime(at)), cloud);
       top.append(kind, meta);
@@ -3764,7 +3824,24 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
       });
       open.addEventListener('click', () => (confirming() ? remove() : onOpen()));
       if (armedDelete?.key === key && armedDelete.until > Date.now()) ask(armedDelete.until - Date.now());
-      item.append(open, del);
+      item.append(open);
+      if (save) {
+        const busy = savingRows.has(key);
+        const up = iconButton(CloudArrowUpIcon, busy ? 'Saving to your relays…' : 'Save to relays');
+        up.classList.add('mono-draft-save');
+        up.dataset.key = key;
+        up.setAttribute('aria-disabled', String(busy));
+        const more = document.createElement('span');
+        more.className = 'mono-draft-save-more';
+        more.textContent = ' to relays';
+        const text = document.createElement('span');
+        text.append(busy ? 'Saving…' : 'Save', ...(busy ? [] : [more]));
+        up.append(text);
+        up.addEventListener('click', () => void saveRowToRelays(key, save));
+        item.append(up);
+        if (focusedRow === key) refocus = up;
+      } else if (focusedRow === key) refocus = open;
+      item.append(del);
       list.appendChild(item);
     };
 
@@ -3773,15 +3850,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
     const relayNotes = signedIn ? notes.filter((d) => !!d.relay) : [];
 
     const addNoteRow = (d: ComposerDraft) => {
-      const state: 'synced' | 'stale' | 'pending' | 'device' = !signedIn
-        ? 'device'
-        : d.relay
-          ? d.relay.sum === contentSum(d)
-            ? 'synced'
-            : 'stale'
-          : hasStagedMedia(d.media)
-            ? 'device'
-            : 'pending';
+      const state = signedIn ? noteRelayState(d) : 'device';
       row(
         d.kind === 'poll' ? 'Poll' : 'Note',
         d.text || (d.poll ? d.poll.options.filter(Boolean).join(' / ') : ''),
@@ -3807,20 +3876,17 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
           if (mountOwner && me() === mountOwner) void syncDrafts(); // the relay copy goes now, not at close
         },
         d.id === activeId,
-        signedIn && !!d.relay
+        signedIn && !!d.relay,
+        signedIn && needsPush(d)
+          ? () => draftSync.save(d.id).then((report) => afterSync(report).saved)
+          : undefined
       );
     };
 
+    const recipeOnRelays = (r: RecipeDraft) =>
+      signedIn && ['synced', 'stale'].includes(draftRelayState(r.id));
     const addRecipeRow = (r: RecipeDraft) => {
-      const withSync = getRecipeDraftWithSyncState(r.id);
-      const synced = signedIn && withSync?.syncStatus === 'synced';
-      const state: 'synced' | 'pending' | 'device' = !signedIn
-        ? 'device'
-        : synced
-          ? 'synced'
-          : withSync?.syncStatus === 'syncing'
-            ? 'pending'
-            : 'device';
+      const state = signedIn ? draftRelayState(r.id) : 'device';
       const snippet =
         r.title.trim() ||
         r.summary.trim() ||
@@ -3854,16 +3920,12 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
           if (page.querySelector('.compose-drafts-pane')) paintDraftsPane();
         },
         currentTab === 'recipes' && recipeForm.draftId === r.id,
-        synced
+        recipeOnRelays(r),
+        signedIn && canSaveDraftToRelays(r.id) ? () => saveRecipeToRelays(r.id) : undefined
       );
     };
 
-    const articleState = (a: ArticleDraft): 'synced' | 'stale' | 'device' | 'unknown' => {
-      if (!signedIn) return 'device';
-      const sent = get(uploadedArticles).get(a.id);
-      if (sent !== undefined) return a.updatedAt > sent ? 'stale' : 'synced';
-      return a.localOnly || get(articlesChecked) ? 'device' : 'unknown';
-    };
+    const articleState = (a: ArticleDraft) => (signedIn ? articleRelayState(a) : 'device');
     const articleOnRelays = (a: ArticleDraft) => ['synced', 'stale'].includes(articleState(a));
 
     const addArticleRow = (a: ArticleDraft) => {
@@ -3909,16 +3971,22 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
           paintDraftsPane();
         },
         currentTab === 'reads' && articleForm.id === a.id,
-        state === 'synced' || state === 'stale'
+        state === 'synced' || state === 'stale',
+        signedIn && state !== 'synced' && isDraftSyncAvailable()
+          ? async () => {
+              // Sent now, it isn't sent once more as the composer closes.
+              const unsent = unsentArticles.delete(a.id);
+              const saved = await saveArticleToRelays(a.id);
+              if (!saved && unsent) unsentArticles.add(a.id);
+              if (saved && articleForm.id === a.id) articleForm.localOnly = undefined;
+              return saved;
+            }
+          : undefined
       );
     };
 
-    const browserRecipes = recipes.filter(
-      (r) => !signedIn || getRecipeDraftWithSyncState(r.id)?.syncStatus !== 'synced'
-    );
-    const relayRecipes = signedIn
-      ? recipes.filter((r) => getRecipeDraftWithSyncState(r.id)?.syncStatus === 'synced')
-      : [];
+    const browserRecipes = recipes.filter((r) => !recipeOnRelays(r));
+    const relayRecipes = recipes.filter(recipeOnRelays);
     const browserArticles = articles.filter((a) => !articleOnRelays(a));
     const relayArticles = articles.filter(articleOnRelays);
 
@@ -3971,7 +4039,8 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
             : 'No note or poll drafts.';
       list.append(none);
     }
-    pane.append(list, backButton());
+    pane.append(list);
+    (refocus as HTMLElement | null)?.focus();
     if (focusedFilter) {
       pane.querySelector<HTMLElement>(`.mono-drafts-filter[data-filter="${focusedFilter}"]`)?.focus();
     }
@@ -3980,8 +4049,9 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
   function backButton() {
     const back = document.createElement('button');
     back.type = 'button';
-    back.className = 'tool-btn mono-icon-btn mono-drafts-back';
-    back.append(ph(PencilSimpleIcon, 16), document.createTextNode('Back to writing'));
+    back.className = 'tool-btn mono-drafts-back';
+    back.textContent = 'Back';
+    back.setAttribute('aria-label', 'Back to writing');
     back.addEventListener('click', () => {
       closeDraftsPane();
       editorApi.focus();
@@ -9792,8 +9862,11 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
       articleDraftsInit = false;
       return;
     }
-    if (!destroyed && get(draftOwner) === mountOwner) articleChangedElsewhere(all);
+    if (destroyed || get(draftOwner) !== mountOwner) return;
+    articleChangedElsewhere(all);
+    draftStatesChanged();
   });
+  const unsubUploaded = uploadedArticles.subscribe(() => draftStatesChanged());
   let recipeDraftsInit = true;
   const unsubRecipeDrafts = recipeDraftsStore.subscribe((drafts) => {
     if (recipeDraftsInit) {
@@ -9803,6 +9876,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
     if (destroyed || get(draftOwner) !== mountOwner) return;
     paintDraftsCount();
     recipeChangedElsewhere();
+    draftStatesChanged();
     if (recipeQueued?.draftId && !drafts.some((d) => d.id === recipeQueued?.draftId)) {
       const done = recipeQueued;
       recipeQueued = null;
@@ -9955,6 +10029,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
       unsubMentions();
       unsubArticleDraftId();
       unsubArticleDrafts();
+      unsubUploaded();
       sheetObserver?.disconnect();
       scrollTarget.removeEventListener('scroll', onScroll);
       document.removeEventListener('selectionchange', onSelectionChange);

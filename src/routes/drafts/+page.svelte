@@ -2,18 +2,27 @@
 	import { onMount } from 'svelte';
 	import { goto } from '$app/navigation';
 	import { userPublickey } from '$lib/nostr';
-	import { resumeDraftUploads } from '$lib/nip37DraftService';
+	import { isDraftSyncAvailable, resumeDraftUploads } from '$lib/nip37DraftService';
+	import { showToast } from '$lib/toast';
 	import {
+		articleRelayState,
+		articlesChecked,
+		checkUploadedArticles,
 		drafts as articleDraftsStore,
 		loadDrafts as loadArticleDrafts,
 		deleteDraft as deleteArticleDraft,
-		syncDraftsFromRemote as syncArticleDrafts
+		saveDraftToRelays as saveArticleToRelays,
+		syncDraftsFromRemote as syncArticleDrafts,
+		uploadedArticles
 	} from '../../components/reads/articleDraftStore';
 	import {
+		canSaveDraftToRelays,
 		convertedNotesStore,
+		draftRelayState,
 		draftsStore as recipeDraftsStore,
 		initializeDraftStore,
 		deleteDraft as deleteRecipeDraft,
+		saveDraftToRelays as saveRecipeToRelays,
 		syncDrafts as syncRecipeDrafts,
 		type RecipeDraft
 	} from '$lib/draftStore';
@@ -22,6 +31,8 @@
 		listDrafts as listComposerDrafts,
 		loadDrafts as loadComposerDrafts,
 		loadBlanks as loadComposerBlanks,
+		needsPush,
+		noteRelayState,
 		removeDraft as removeComposerDraft,
 		storeDrafts as storeComposerDrafts,
 		unopenedText,
@@ -53,6 +64,7 @@
 	import PlusIcon from 'phosphor-svelte/lib/Plus';
 	import ClockIcon from 'phosphor-svelte/lib/Clock';
 	import FileTextIcon from 'phosphor-svelte/lib/FileText';
+	import CloudArrowUpIcon from 'phosphor-svelte/lib/CloudArrowUp';
 	import ArrowsClockwiseIcon from 'phosphor-svelte/lib/ArrowsClockwise';
 	import { format } from 'date-fns';
 
@@ -71,7 +83,20 @@
 		updatedAt: number;
 		meta: string[];
 		tags: string[];
+		/** Where it is, next to its copy on relays. */
+		place: string;
+		/** Has something relays don't, and may go there. */
+		canSave: boolean;
 	}
+
+	const PLACES = {
+		synced: 'On your relays',
+		stale: 'Latest changes not on your relays',
+		sending: 'On its way to your relays',
+		pending: 'In this browser',
+		device: 'In this browser',
+		unknown: 'In this browser'
+	};
 
 	let activeFilter: FilterTab = 'all';
 	let deleteConfirmTarget: { id: string; kind: UnifiedDraftKind; title: string } | null = null;
@@ -79,6 +104,10 @@
 	let isSyncing = false;
 	let syncStatusText = '';
 	let wasComposerOpen = false;
+	/** Drafts on their way to relays, because their button was pressed. */
+	let savingKeys = new Set<string>();
+	/** Relays are being asked which Reads they have. */
+	let askingReads = false;
 
 	$: isSignedIn = $userPublickey !== '';
 
@@ -100,6 +129,10 @@
 		initializeDraftStore();
 		loadArticleDrafts();
 		refreshComposerDrafts();
+		askingReads = true;
+		void checkUploadedArticles()
+			.catch(() => {})
+			.finally(() => (askingReads = false));
 	});
 
 	$: if (typeof window !== 'undefined' && $userPublickey) {
@@ -152,11 +185,17 @@
 			coverImage: draft.images[0] || undefined,
 			updatedAt: draft.updatedAt,
 			meta,
-			tags: draft.tags.map((t) => t.title).filter(Boolean)
+			tags: draft.tags.map((t) => t.title).filter(Boolean),
+			place: PLACES[draftRelayState(draft.id)],
+			canSave: canSaveDraftToRelays(draft.id)
 		};
 	}
 
-	function toReadItem(draft: ArticleDraft): UnifiedDraftItem {
+	function toReadItem(
+		draft: ArticleDraft,
+		state: ReturnType<typeof articleRelayState>,
+		asking: boolean
+	): UnifiedDraftItem {
 		const words = getWordCount(draft.content);
 		const readTime = getReadingTime(words);
 		return {
@@ -170,7 +209,9 @@
 			coverImage: draft.coverImage || undefined,
 			updatedAt: draft.updatedAt,
 			meta: [`${words} words`, `${readTime} min read`],
-			tags: draft.tags || []
+			tags: draft.tags || [],
+			place: PLACES[state],
+			canSave: isDraftSyncAvailable() && state !== 'synced' && !(state === 'unknown' && asking)
 		};
 	}
 
@@ -208,7 +249,9 @@
 			coverImage: firstImage,
 			updatedAt: draft.updatedAt,
 			meta,
-			tags: []
+			tags: [],
+			place: PLACES[noteRelayState(draft)],
+			canSave: isDraftSyncAvailable() && needsPush(draft)
 		};
 	}
 
@@ -230,7 +273,9 @@
 			coverImage: draft.media.find((m) => !m.isVideo && m.url)?.url,
 			updatedAt: draft.savedAt,
 			meta,
-			tags: []
+			tags: [],
+			place: 'In this browser',
+			canSave: false
 		};
 	}
 
@@ -239,7 +284,9 @@
 		$convertedNotesStore && composerDrafts ? convertedNotes($userPublickey).length : 0;
 
 	$: recipeItems = $recipeDraftsStore.map(toRecipeItem);
-	$: readItems = $articleDraftsStore.map(toReadItem);
+	$: readItems = $articleDraftsStore.map((d) =>
+		toReadItem(d, articleRelayState(d, $uploadedArticles, $articlesChecked), askingReads)
+	);
 	$: notePollItems = composerDrafts.map(toComposerItem);
 	$: replyItems = $replyDraftsStore
 		.filter((d) => $userPublickey && d.pubkey === $userPublickey)
@@ -305,16 +352,43 @@
 		deleteConfirmTarget = null;
 	}
 
-	async function syncComposerNoteDrafts(retry = false): Promise<{ failed: number; unopened?: number }> {
-		if (!$userPublickey) return { failed: 0 };
+	async function noteDraftSync() {
 		const { buildSidecarDeps } = await import('$lib/sidecar/host');
 		const deps = buildSidecarDeps(true);
 		await import('$lib/vendor/sidecar/composer-core.js');
 		const SidecarCore = (window as unknown as { SidecarCore?: CoreHelpers }).SidecarCore;
-		if (!SidecarCore) return { failed: 0 };
+		if (!SidecarCore) return null;
 		const { composerDraftSync } = await import('$lib/composerDraftsIO');
 		useDraftScope($userPublickey);
-		return composerDraftSync(SidecarCore, deps.NT).sync({ retry });
+		return composerDraftSync(SidecarCore, deps.NT);
+	}
+
+	async function syncComposerNoteDrafts(retry = false): Promise<{ failed: number; unopened?: number }> {
+		if (!$userPublickey) return { failed: 0 };
+		return (await noteDraftSync())?.sync({ retry }) ?? { failed: 0 };
+	}
+
+	/** Save one draft to relays. Nothing is published. */
+	async function handleSaveToRelays({ key, id, kind }: UnifiedDraftItem) {
+		if (savingKeys.has(key)) return;
+		const owner = $userPublickey;
+		savingKeys = new Set(savingKeys).add(key);
+		resumeDraftUploads();
+		let saved = false;
+		try {
+			if (kind === 'recipe') saved = await saveRecipeToRelays(id);
+			else if (kind === 'read') saved = await saveArticleToRelays(id);
+			else saved = (await (await noteDraftSync())?.save(id))?.saved ?? false;
+		} catch {
+			/* said below */
+		} finally {
+			savingKeys.delete(key);
+			savingKeys = new Set(savingKeys);
+		}
+		if ($userPublickey !== owner) return;
+		refreshComposerDrafts();
+		if (saved) showToast('success', 'Saved to your relays.');
+		else showToast('error', 'Could not save it to your relays. It is still in this browser.');
 	}
 
 	async function handleSyncAll() {
@@ -493,6 +567,8 @@
 								<span class="meta-divider">·</span>
 								<span class="meta-item">{m}</span>
 							{/each}
+							<span class="meta-divider">·</span>
+							<span class="meta-item">{item.place}</span>
 						</div>
 
 						{#if item.tags.length > 0}
@@ -516,6 +592,17 @@
 							<PencilSimpleLineIcon size={18} />
 							<span>{item.kind === 'reply' ? 'Resume' : 'Edit'}</span>
 						</button>
+						{#if item.canSave || savingKeys.has(item.key)}
+							<button
+								class="action-btn save"
+								on:click={() => handleSaveToRelays(item)}
+								aria-disabled={savingKeys.has(item.key)}
+								title="Save this draft to your relays, without publishing it"
+							>
+								<CloudArrowUpIcon size={18} />
+								<span>{savingKeys.has(item.key) ? 'Saving…' : 'Save to relays'}</span>
+							</button>
+						{/if}
 						<button
 							class="action-btn delete"
 							on:click={() => handleDeleteRequest(item)}
@@ -933,6 +1020,21 @@
 
 	.action-btn.edit:hover {
 		opacity: 0.9;
+	}
+
+	.action-btn.save {
+		border: 1px solid var(--color-input-border);
+		color: var(--color-text-primary);
+		white-space: nowrap;
+	}
+
+	.action-btn.save:hover {
+		border-color: var(--color-primary);
+	}
+
+	.action-btn.save[aria-disabled='true'] {
+		opacity: 0.6;
+		cursor: default;
 	}
 
 	.action-btn.delete {

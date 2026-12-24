@@ -197,6 +197,13 @@ export function needsPush(d: ComposerDraft): boolean {
   return draftHasContent(d) && !hasStagedMedia(d.media) && (!d.relay || d.relay.sum !== contentSum(d));
 }
 
+/** Where a draft is, next to its copy on relays. 'stale': they have an older one.
+ *  'pending': it goes there by itself. 'device': its pictures aren't uploaded yet. */
+export function noteRelayState(d: ComposerDraft | undefined): 'synced' | 'stale' | 'pending' | 'device' {
+  if (d?.relay) return d.relay.sum === contentSum(d) ? 'synced' : 'stale';
+  return !d || hasStagedMedia(d.media) ? 'device' : 'pending';
+}
+
 export function newDraftId(nowMs: number, random: () => number = Math.random): string {
   const tail = Math.floor(random() * 0xffffff)
     .toString(16)
@@ -918,6 +925,47 @@ export function createDraftSync(io: SyncIO) {
     return out;
   }
 
+  const keep = (all: DraftMap, blanks: BlankMap, who: string) =>
+    storeDrafts(all, pruneExpiredBlanks(blanks, Math.floor(io.now() / 1000)), who);
+
+  /** Send one draft, and note which version relays have. False once the account has changed. */
+  async function pushAndRecord(d: ComposerDraft, who: string, report: SyncReport): Promise<boolean> {
+    try {
+      const ptr = await pushOne(d, who);
+      if (io.selfPubkey() !== who) return false;
+      if (!ptr) return true; // dry-run: keep unsent state intact
+      const all = loadDrafts(who);
+      const blanks = loadBlanks(who);
+      // Record the version that was actually sent (`ptr.sum` is the sent
+      // snapshot's checksum), even if the user edited the draft while it was
+      // going up. `needsPush` checks `relay.sum !== contentSum(draft)`, so
+      // the newer edit still pushes next time, while the next pull recognizes
+      // our own wrap at `ptr.at` instead of forking a false second copy.
+      if (all[d.id]) {
+        if (!all[d.id].relay || all[d.id].relay!.at < ptr.at) {
+          all[d.id] = { ...all[d.id], relay: ptr };
+          keep(all, blanks, who);
+        }
+      } else {
+        // Deleted locally while its first publish was in flight: queue a
+        // blank covering the newly published version so the next pull cannot
+        // resurrect it.
+        const existing = blanks[d.id];
+        const nextAt = Math.max(ptr.at, existing ? blankCutoff(existing) : 0);
+        blanks[d.id] = {
+          k: ptr.k,
+          at: nextAt,
+          queuedAt: Math.max(Math.floor(io.now() / 1000), nextAt)
+        };
+        keep(all, blanks, who);
+      }
+      report.pushed++;
+    } catch {
+      report.failed++;
+    }
+    return true;
+  }
+
   // Deletions the signer turned down: not asked for again until someone asks for a sync.
   const declinedBlanks = new Set<string>();
 
@@ -931,8 +979,7 @@ export function createDraftSync(io: SyncIO) {
     const sameAccount = () => io.selfPubkey() === who;
     const loadDrafts_ = () => loadDrafts(who);
     const loadBlanks_ = () => loadBlanks(who);
-    const store_ = (all: DraftMap, blanks: BlankMap) =>
-      storeDrafts(all, pruneExpiredBlanks(blanks, Math.floor(io.now() / 1000)), who);
+    const store_ = (all: DraftMap, blanks: BlankMap) => keep(all, blanks, who);
 
     if (pull) {
       if (!sameAccount()) return report;
@@ -1016,39 +1063,7 @@ export function createDraftSync(io: SyncIO) {
     for (const d of listDrafts(loadDrafts_()).filter(needsPush)) {
       if (!sameAccount()) return report;
       if (hasUnopenedRemote(d, seenForPush)) continue;
-      try {
-        const ptr = await pushOne(d, who);
-        if (!sameAccount()) return report;
-        if (!ptr) continue; // dry-run: keep unsent state intact
-        const all = loadDrafts_();
-        const blanks = loadBlanks_();
-        // Record the version that was actually sent (`ptr.sum` is the sent
-        // snapshot's checksum), even if the user edited the draft while it was
-        // going up. `needsPush` checks `relay.sum !== contentSum(draft)`, so
-        // the newer edit still pushes next time, while the next pull recognizes
-        // our own wrap at `ptr.at` instead of forking a false second copy.
-        if (all[d.id]) {
-          if (!all[d.id].relay || all[d.id].relay!.at < ptr.at) {
-            all[d.id] = { ...all[d.id], relay: ptr };
-            store_(all, blanks);
-          }
-        } else {
-          // Deleted locally while its first publish was in flight: queue a
-          // blank covering the newly published version so the next pull cannot
-          // resurrect it.
-          const existing = blanks[d.id];
-          const nextAt = Math.max(ptr.at, existing ? blankCutoff(existing) : 0);
-          blanks[d.id] = {
-            k: ptr.k,
-            at: nextAt,
-            queuedAt: Math.max(Math.floor(io.now() / 1000), nextAt)
-          };
-          store_(all, blanks);
-        }
-        report.pushed++;
-      } catch {
-        report.failed++;
-      }
+      if (!(await pushAndRecord(d, who, report))) return report;
     }
 
     const seenForBlank = loadSeen(who);
@@ -1084,6 +1099,47 @@ export function createDraftSync(io: SyncIO) {
     return report;
   }
 
+  /** Has a relay got a later version of this draft than the one known here? Throws when none answers. */
+  async function newerOnRelays(d: ComposerDraft, who: string): Promise<boolean> {
+    const relays = await io.readRelays(who);
+    const filter = { kinds: [DRAFT_WRAP_KIND], authors: [who], '#d': [d.id] };
+    const answers = await Promise.allSettled(relays.map((url) => io.query([url], filter)));
+    if (!answers.some((a) => a.status === 'fulfilled')) throw new Error('no draft relay answered');
+    return answers.some(
+      (a) =>
+        a.status === 'fulfilled' &&
+        (a.value || []).some(
+          (ev) =>
+            ev.pubkey === who &&
+            ev.created_at > (d.relay?.at ?? 0) &&
+            ev.tags.some((t) => t[0] === 'd' && t[1] === d.id)
+        )
+    );
+  }
+
+  async function runOne(id: string): Promise<SyncReport> {
+    const report: SyncReport = { pushed: 0, blanked: 0, pulled: 0, removed: 0, failed: 0, decrypted: 0 };
+    const who = io.selfPubkey();
+    if (!who || who !== scope) return report;
+    const waiting = () => {
+      const d = loadDrafts(who)[id];
+      return d && needsPush(d) ? d : null;
+    };
+    const d = waiting();
+    if (!d) return report;
+    try {
+      // Another device changed it: that is merged first, as any sync does.
+      if (await newerOnRelays(d, who)) return await run(true, askAgain());
+    } catch {
+      report.failed++;
+      return report;
+    }
+    if (io.selfPubkey() !== who) return report;
+    const now = waiting();
+    if (now) await pushAndRecord(now, who, report);
+    return report;
+  }
+
   let queued: Promise<SyncReport> | null = null;
   let queuedPull = false;
   let queuedAgain: AskAgain | undefined;
@@ -1095,6 +1151,23 @@ export function createDraftSync(io: SyncIO) {
     return p;
   };
   return {
+    /**
+     * Send this one draft, and no other unless relays have a later version of it.
+     * `saved` says whether they have it.
+     */
+    async save(id: string): Promise<SyncReport & { saved: boolean }> {
+      const who = scope;
+      while (queued || running) await (queued ?? running)!.catch(() => {});
+      const p: Promise<SyncReport> = runOne(id).finally(() => {
+        if (running === p) running = null;
+      });
+      running = p;
+      const report = await p;
+      const d = loadDrafts(who)[report.forked?.[id] ?? id];
+      // Written in while it went out, it is changed again already.
+      const sent = report.pushed > 0 && !report.failed;
+      return { ...report, saved: sent || noteRelayState(d) === 'synced' };
+    },
     /**
      * `pull: false` sends what changed and reads nothing: closing the
      * composer, where the next open reads the relays anyway.

@@ -7,6 +7,7 @@ import {
   draftHasContent,
   hasStagedMedia,
   needsPush,
+  noteRelayState,
   needsDecrypt,
   contentSum,
   liveWraps,
@@ -288,6 +289,52 @@ describe('sync', () => {
     await sync.sync();
     expect(published).toHaveLength(1); // unchanged: never sent again
     expect(Object.keys(loadDrafts())).toEqual([r.id]); // and never duplicated by the read-back
+  });
+
+  it('sends one draft by itself when asked to', async () => {
+    const { io, published } = fakeRelays();
+    io.core = core;
+    const a = writeDraft({}, {}, null, note('Soup'), 1000, ids);
+    const b = writeDraft(a.all, a.blanks, null, note('Bread'), 2000, ids);
+    storeDrafts(b.all, b.blanks);
+    const sync = createDraftSync(io);
+    expect(await sync.save(a.id!)).toMatchObject({ pushed: 1, saved: true });
+    expect(published.map((e) => e.tags[0][1])).toEqual([a.id]);
+    expect(noteRelayState(loadDrafts()[a.id!])).toBe('synced');
+    expect(noteRelayState(loadDrafts()[b.id!])).toBe('pending');
+    // One asked for while another goes out waits its turn.
+    await Promise.all([sync.sync({ pull: false }), sync.save(b.id!)]);
+    expect(published).toHaveLength(2);
+  });
+
+  it('merges a later copy from another device before sending that one', async () => {
+    const { io, held, published } = fakeRelays();
+    io.core = core;
+    const r = writeDraft({}, {}, null, note('Soup'), 1000, ids);
+    storeDrafts(r.all, r.blanks);
+    const sync = createDraftSync(io);
+    await sync.save(r.id!);
+    const later = { ...published[0], id: 'phone', created_at: published[0].created_at + 1 };
+    later.content = 'enc:' + JSON.stringify({ kind: 1, content: 'Soup from the phone', tags: [], created_at: 1 });
+    held.push(later);
+    const e = writeDraft(loadDrafts(), {}, r.id, note('Soup, edited'), 3000, ids);
+    storeDrafts(e.all, e.blanks);
+    const report = await sync.save(r.id!);
+    expect(report.saved).toBe(true);
+    expect(Object.values(loadDrafts()).map((d) => d.text).sort()).toEqual(['Soup from the phone', 'Soup, edited']);
+    expect(loadDrafts()[r.id!].text).toBe('Soup from the phone');
+  });
+
+  it('says so when no relay takes it or answers', async () => {
+    const { io, published } = fakeRelays();
+    io.core = core;
+    const r = writeDraft({}, {}, null, note('Soup'), 1000, ids);
+    storeDrafts(r.all, r.blanks);
+    const sync = createDraftSync({ ...io, publish: async () => Promise.reject(new Error('no')) });
+    expect((await sync.save(r.id!)).saved).toBe(false);
+    const deaf = createDraftSync({ ...io, query: async () => Promise.reject(new Error('timeout')) });
+    expect((await deaf.save(r.id!)).saved).toBe(false);
+    expect(published).toHaveLength(0);
   });
 
   it('an edit pushes again under the same d, replacing the relay copy', async () => {
