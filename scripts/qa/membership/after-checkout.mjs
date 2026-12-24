@@ -58,6 +58,9 @@ async function visit(
   await context.route(/^https?:/, (r) =>
     r.request().url().startsWith(BASE) ? r.fallback() : r.abort()
   );
+  await context.route('**/api/membership/check-status', (r) =>
+    r.fulfill({ json: { isActive: true } })
+  );
   await context.route('**/api/nip05/name?**', (r) => r.fulfill({ json: { name: has } }));
   let asked = 0;
   await context.route('**/api/nip05/check-availability*', (r) => {
@@ -208,7 +211,8 @@ await visit(
 await visit('keyboard only', `${PAID}cook`, async (page, { claims }) => {
   await button(page, 'Choose una@zap.cooking').waitFor();
   await page.getByRole('textbox').focus();
-  await page.keyboard.press('Tab');
+  // Safari's Tab skips buttons unless Option is held.
+  await page.keyboard.press(BROWSER === 'webkit' ? 'Alt+Tab' : 'Tab');
   await page.keyboard.press('Enter');
   await says(page, ON_PROFILE);
   check('chosen by keyboard', claims.join() === 'una', claims);

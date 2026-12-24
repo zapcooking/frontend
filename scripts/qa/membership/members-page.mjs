@@ -184,7 +184,7 @@ for (const size of ['phone', 'computer']) {
       await shot(page, `members-${size}-${dark ? 'dark' : 'light'}`);
       if (!dark) {
         const focusable = await members(page).locator('a[href], button').count();
-        await members(page).locator('a[href]').first().focus();
+        await members(page).locator('a[href], button').first().focus();
         const names = [];
         for (let i = 0; i < focusable; i++) {
           names.push(await page.evaluate(() => document.activeElement?.textContent?.trim() ?? ''));
@@ -304,10 +304,20 @@ for (const [look, options] of [
     await page.keyboard.press('Enter');
     const dialog = page.getByRole('dialog', { name: 'Change your zap.cooking name' });
     await dialog.waitFor();
-    for (let i = 0; i < 6; i++) await page.keyboard.press('Tab');
+    const reached = [];
+    for (let i = 0; i < 6; i++) {
+      await page.keyboard.press('Tab');
+      reached.push(
+        await dialog.evaluate((el) => {
+          const at = document.activeElement;
+          return el.contains(at) ? at.getAttribute('aria-label') || at.textContent.trim() : null;
+        })
+      );
+    }
     check(
-      `${look}: Tab stays in the window`,
-      await dialog.evaluate((el) => el.contains(document.activeElement))
+      `${look}: Tab stays in the window, and reaches its buttons`,
+      !reached.includes(null) && reached.includes('Not now'),
+      reached
     );
     await page.keyboard.press('Escape');
     await dialog.waitFor({ state: 'detached' });
