@@ -10,6 +10,7 @@
    * its own card. Drafts save as you type, so closing loses nothing.
    */
   import Modal from './Modal.svelte';
+  import ArrowLeftIcon from 'phosphor-svelte/lib/ArrowLeft';
   import { onDestroy } from 'svelte';
   import { get } from 'svelte/store';
   import { page } from '$app/stores';
@@ -236,6 +237,20 @@
      head row, in the content column beside the drafts folder. Escape still
      closes through Modal; a click on the background does not. -->
 <Modal bind:open cleanup={handleClose} dismissOnBackdrop={false} suspended={modalSuspended} locked={posting} noHeader wide fullScreenMobile reachBottom expanded={$composerExpanded}>
+  <!-- Expanded, the way out is here, in place of the composer's own close button. -->
+  <svelte:fragment slot="bar">
+    <button
+      type="button"
+      class="composer-back"
+      title="Save draft and go back"
+      aria-label="Save draft and go back"
+      on:click={handleClose}
+    >
+      <ArrowLeftIcon size={22} />
+    </button>
+    <img src="/zapcooking-text-light.svg" class="h-4 w-auto dark:hidden" alt="zap.cooking" />
+    <img src="/zapcooking-text-dark.svg" class="h-4 w-auto hidden dark:block" alt="zap.cooking" />
+  </svelte:fragment>
   <h2 id="title" class="sr-only">Composer</h2>
   {#if mountError}
     <div class="mount-error-box" role="alert">
@@ -247,6 +262,21 @@
 </Modal>
 
 <style>
+  .composer-back {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 44px;
+    height: 44px;
+    margin-right: 4px;
+    border-radius: 9999px;
+    color: var(--color-text-primary);
+    cursor: pointer;
+    transition: background-color 0.15s ease-out;
+  }
+  .composer-back:hover {
+    background-color: color-mix(in srgb, var(--color-text-primary) 8%, transparent);
+  }
   .mono-modal-mount {
     min-height: 420px;
     /* Fills the dialog, so on a phone the composer can put Post at the

@@ -1274,6 +1274,11 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
     .mono-drafts + .mono-close, .mono-drafts + .mono-expand, .mono-expand + .mono-close { margin-inline-start: -6px; }
     /* A phone's composer is the whole screen already. */
     @media (max-width: 767.98px) { .mono-expand { display: none; } }
+    /* Expanded, the bar along the top has the way out. */
+    @media (min-width: 768px) {
+      :scope.mono-expanded .mono-close { display: none; }
+      :scope.mono-expanded .mono-expand { margin-inline-end: -10px; }
+    }
     /* Who is posting: a small avatar and name in the top strip, no caption
        (Sidecar's "Writing as this account" is for its account switcher). */
     .compose-head { gap: 10px; }
@@ -9856,10 +9861,10 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
   function syncDockState() {
     // As tall as it gets, the dialog runs to the window's bottom edge, and has no
     // corners there. (Its layout height: a rect is off while it is still zooming in.)
-    dialogEl?.classList.toggle(
-      'reaches-bottom',
-      dialogEl.offsetHeight > 0 && dialogEl.offsetHeight >= window.innerHeight * 0.95 - 1
-    );
+    if (dialogEl) {
+      const tallest = parseFloat(getComputedStyle(dialogEl).maxHeight) || Infinity;
+      dialogEl.classList.toggle('reaches-bottom', dialogEl.offsetHeight >= tallest - 1);
+    }
     const notesActive =
       currentTab === 'notes' && !page.querySelector('.compose-drafts-pane');
     if (!notesActive) {
