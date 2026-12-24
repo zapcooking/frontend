@@ -33,7 +33,10 @@ export const GET: RequestHandler = async ({ url, request, platform }) => {
   const now = Date.now();
   const end = new Date(now + 7 * 24 * 60 * 60 * 1000).toISOString();
   try {
-    await sendReminder(pubkey, end, { senderKey, publish: publishEventRaw, now });
+    await sendReminder(
+      { pubkey, subscription_end: end },
+      { senderKey, publish: publishEventRaw, now }
+    );
     return json({ success: true, testExpirationDate: end });
   } catch (error) {
     console.error('[Test Notification] not sent:', error);
