@@ -1,5 +1,6 @@
 <script lang="ts">
   import { pantryStore, pantryItems } from '$lib/stores/pantryStore';
+  import { otherTabAccount } from '$lib/otherTabAccount';
   import { suggestPantryIngredients } from '$lib/pantry/catalog';
   import PlusIcon from 'phosphor-svelte/lib/Plus';
 
@@ -23,6 +24,8 @@
 
   function add(value = name) {
     if (disabled || !value.trim()) return;
+    // It can't be added while another account is signed in, so what's typed stays.
+    if ($otherTabAccount) return;
     pantryStore.addItems(value, quantity.trim() || undefined);
     name = '';
     quantity = '';

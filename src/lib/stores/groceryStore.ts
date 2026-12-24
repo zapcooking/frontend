@@ -20,6 +20,7 @@ import { browser } from '$app/environment';
 import { NDKEvent, type NostrEvent } from '@nostr-dev-kit/ndk';
 import { createKeptTab, readKept, type Copy, type KeptTab } from '$lib/keptChanges';
 import { ndk, userPublickey } from '$lib/nostr';
+import { assertNotOutOfDate, isOutOfDate } from '$lib/otherTabAccount';
 import {
   fetchGroceryLists,
   checkBeforeDelete,
@@ -1190,6 +1191,7 @@ function createGroceryStore() {
      * Add a new grocery list
      */
     async addList(title: string = 'New List'): Promise<GroceryList> {
+      assertNotOutOfDate();
       const newList = createEmptyList(title);
 
       // Add to local state immediately
@@ -1213,6 +1215,7 @@ function createGroceryStore() {
       listId: string, 
       updates: Partial<Pick<GroceryList, 'title' | 'notes' | 'recipeLinks' | 'pantryCovered' | 'pantryOverrides' | 'sourceWeekId' | 'stats' | 'unresolvedRecipes'>>
     ): void {
+      if (isOutOfDate()) return;
       update(s => {
         const lists = s.lists.map(list => {
           if (list.id !== listId) return list;
@@ -1321,6 +1324,7 @@ function createGroceryStore() {
       category?: GroceryCategory,
       recipeId?: string
     ): GroceryItem {
+      assertNotOutOfDate();
       const inferredCategory = canonicalizeGroceryCategory(category, name);
       const newItem = createGroceryItem(name, quantity, inferredCategory, recipeId, {
         origin: recipeId ? 'recipe' : 'manual',
@@ -1354,6 +1358,7 @@ function createGroceryStore() {
      * The user decided they don't have enough of it.
      */
     addPantryCoveredToList(listId: string, index: number): GroceryItem | null {
+      if (isOutOfDate()) return null;
       let added: GroceryItem | null = null;
 
       update((s) => {
@@ -1377,6 +1382,7 @@ function createGroceryStore() {
      * and put it back under Already in My Kitchen.
      */
     returnPantryOverride(listId: string, itemId: string): void {
+      if (isOutOfDate()) return;
       update((s) => {
         const lists = s.lists.map((list) => {
           if (list.id !== listId) return list;
@@ -1393,6 +1399,7 @@ function createGroceryStore() {
      * the pantry. Existing pantryCovered rows are kept.
      */
     appendPantryCovered(listId: string, items: PantryCoveredItem[]): void {
+      if (isOutOfDate()) return;
       if (!items.length) return;
       update((s) => {
         const lists = s.lists.map((list) => {
@@ -1416,6 +1423,7 @@ function createGroceryStore() {
       itemId: string,
       updates: Partial<Omit<GroceryItem, 'id' | 'addedAt'>>
     ): void {
+      if (isOutOfDate()) return;
       update(s => {
         const lists = s.lists.map(list => {
           if (list.id !== listId) return list;
@@ -1445,6 +1453,7 @@ function createGroceryStore() {
      * Toggle an item's checked state
      */
     toggleItem(listId: string, itemId: string): void {
+      if (isOutOfDate()) return;
       update(s => {
         const lists = s.lists.map(list => {
           if (list.id !== listId) return list;
@@ -1474,6 +1483,7 @@ function createGroceryStore() {
      * Remove an item from a list
      */
     removeItem(listId: string, itemId: string): void {
+      if (isOutOfDate()) return;
       update(s => {
         const lists = s.lists.map(list => {
           if (list.id !== listId) return list;
@@ -1490,6 +1500,7 @@ function createGroceryStore() {
      * Reorder an item within a category
      */
     reorderItem(listId: string, category: GroceryCategory, oldIndex: number, newIndex: number): void {
+      if (isOutOfDate()) return;
       if (oldIndex === newIndex) return;
 
       const aisle = canonicalizeGroceryCategory(category);
@@ -1535,6 +1546,7 @@ function createGroceryStore() {
      * Clear all checked items from a list
      */
     clearCheckedItems(listId: string): void {
+      if (isOutOfDate()) return;
       update(s => {
         const lists = s.lists.map(list => {
           if (list.id !== listId) return list;
@@ -1559,6 +1571,7 @@ function createGroceryStore() {
      * Add a recipe link to a list
      */
     addRecipeLink(listId: string, recipeATag: string): void {
+      assertNotOutOfDate();
       update(s => {
         const lists = s.lists.map(list => {
           if (list.id !== listId) return list;
@@ -1588,6 +1601,7 @@ function createGroceryStore() {
      * Remove a recipe link from a list
      */
     removeRecipeLink(listId: string, recipeATag: string): void {
+      if (isOutOfDate()) return;
       update(s => {
         const lists = s.lists.map(list => {
           if (list.id !== listId) return list;
@@ -1614,6 +1628,7 @@ function createGroceryStore() {
      * updates the existing list instead of doubling quantities.
      */
     applySnapshot(listId: string, snapshot: GrocerySnapshot): void {
+      assertNotOutOfDate();
       update((s) => {
         const lists = s.lists.map((list) => {
           if (list.id !== listId) return list;
@@ -1640,6 +1655,7 @@ function createGroceryStore() {
      * Create or update the grocery list for a planned week.
      */
     async applyOrCreateWeekList(weekId: string, snapshot: GrocerySnapshot): Promise<GroceryList> {
+      assertNotOutOfDate();
       const existing = this.findListForWeek(weekId);
       if (existing) {
         this.applySnapshot(existing.id, { ...snapshot, sourceWeekId: weekId });
@@ -1672,6 +1688,7 @@ function createGroceryStore() {
       requirements: GroceryRequirement[],
       pantryCovered: GroceryRequirement[] = []
     ): void {
+      assertNotOutOfDate();
       update((s) => {
         const lists = s.lists.map((list) => {
           if (list.id !== listId) return list;
@@ -1693,6 +1710,7 @@ function createGroceryStore() {
      * list, with no edit behind it, removes nothing.
      */
     syncMealPlanSources(weekId: string, plan: MealPlan, before?: MealPlan): void {
+      if (isOutOfDate()) return;
       if (get(dinnerChangesFlag)) {
         const removed = before ? removedMealPlanSourceKeys(before, plan) : new Set<string>();
         const early = removedEarly.get(weekId);

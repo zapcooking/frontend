@@ -1,0 +1,134 @@
+// @vitest-environment jsdom
+/**
+ * A wallet backup that may have been deleted is connected only after a yes, and is
+ * saved again only once connected: a new copy would undo the deletion. This is the
+ * real wallet screen, with a made-up wallet; nothing here opens a connection.
+ */
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import type { SvelteComponent } from 'svelte';
+
+const m = vi.hoisted(() => ({ connect: vi.fn(), restore: vi.fn(), saveAgain: vi.fn() }));
+
+vi.mock('$app/environment', () => ({ browser: true, dev: false, building: false }));
+vi.mock('$lib/nostr', async () => {
+  const { writable } = await import('svelte/store');
+  return {
+    ndk: writable({}),
+    userPublickey: writable('a'.repeat(64)),
+    ndkReady: new Promise(() => {})
+  };
+});
+vi.mock('$lib/wallet/walletManager', async () => {
+  const { writable } = await import('svelte/store');
+  return {
+    sendPayment: vi.fn(),
+    refreshBalance: vi.fn(async () => {}),
+    getPaymentHistory: vi.fn(async () => ({ transactions: [], hasMore: false })),
+    ensurePendingTransactionsLoaded: vi.fn(),
+    connectWallet: m.connect,
+    disconnectWallet: vi.fn(),
+    createInvoice: vi.fn(),
+    lookupInvoice: vi.fn(),
+    isValidNwcUrl: () => false,
+    addPendingTransaction: vi.fn(),
+    updatePendingTransaction: vi.fn(),
+    removePendingTransaction: vi.fn(),
+    reconcilePendingWithHistory: () => ({ migrate: [] }),
+    pendingTransactions: writable([]),
+    transactionsNeedRefresh: writable(false)
+  };
+});
+vi.mock('$lib/wallet', async () => {
+  const { writable } = await import('svelte/store');
+  return {
+    wallets: writable([]),
+    activeWallet: writable(null),
+    walletBalance: writable(null),
+    walletConnected: writable(false),
+    walletLoading: writable(false),
+    balanceVisible: writable(true),
+    getWalletKindName: () => 'NWC',
+    setActiveWallet: vi.fn(),
+    toggleBalanceVisibility: vi.fn(),
+    removeWallet: vi.fn(),
+    fingerprintWalletData: () => 'x'
+  };
+});
+vi.mock('$lib/wallet/nwcBackup', () => ({
+  restoreNwcFromAnyApp: m.restore,
+  backupNwcToNostr: vi.fn(),
+  hasNwcBackupInNostr: vi.fn(async () => true),
+  isNwcConnectionBackedUp: vi.fn(async () => false),
+  hasEncryptionSupport: () => true,
+  deleteBackupFromNostr: vi.fn()
+}));
+
+import { walletModalOpen } from '$lib/wallet/walletModalStore';
+import WalletPanel from './WalletPanel.svelte';
+
+let panel: SvelteComponent;
+const text = () => document.body.textContent?.replace(/\s+/g, ' ') ?? '';
+const QUESTION = 'Connect this wallet?';
+async function press(name: string) {
+  const label = (b: Element) => b.textContent?.replace(/\s+/g, ' ').trim() ?? '';
+  const all = [...document.querySelectorAll('button')];
+  const b = all.find((b) => label(b) === name) ?? all.find((b) => label(b).startsWith(name));
+  expect(b, `the button ${name} in: ${text()}`).toBeTruthy();
+  b!.click();
+  for (let i = 0; i < 5; i++) await new Promise((r) => setTimeout(r));
+}
+async function restore(complete: boolean) {
+  const connection = 'nostr+walletconnect://made-up';
+  m.restore.mockResolvedValue({
+    connection,
+    app: 'zap.cooking',
+    complete,
+    saveAgain: m.saveAgain
+  });
+  panel = new WalletPanel({ target: document.body });
+  await press('NWC (Nostr Wallet Connect)');
+  await press('Restore from Nostr Backup');
+}
+
+beforeEach(() => {
+  walletModalOpen.set(true);
+  m.connect.mockReset().mockResolvedValue({ success: true });
+  m.saveAgain.mockReset().mockResolvedValue(undefined);
+});
+afterEach(() => {
+  panel.$destroy();
+  document.body.innerHTML = '';
+});
+
+it('Cancel: nothing is connected, and nothing is saved', async () => {
+  await restore(false);
+  expect(text()).toContain(QUESTION);
+  await press('Cancel');
+  expect(text()).not.toContain(QUESTION);
+  expect(m.connect).not.toHaveBeenCalled();
+  expect(m.saveAgain).not.toHaveBeenCalled();
+});
+
+it('Connect: it is connected, then saved again', async () => {
+  await restore(false);
+  expect(m.connect).not.toHaveBeenCalled();
+  expect(m.saveAgain).not.toHaveBeenCalled();
+  await press('Connect');
+  expect(m.connect).toHaveBeenCalledTimes(1);
+  expect(m.saveAgain).toHaveBeenCalledTimes(1);
+});
+
+it("a wallet that can't be connected isn't saved again", async () => {
+  m.connect.mockResolvedValue({ success: false, error: 'No answer' });
+  await restore(false);
+  await press('Connect');
+  expect(text()).toContain('No answer');
+  expect(m.saveAgain).not.toHaveBeenCalled();
+});
+
+it('every relay answered: it is connected and saved again without a question', async () => {
+  await restore(true);
+  expect(text()).not.toContain(QUESTION);
+  expect(m.connect).toHaveBeenCalledTimes(1);
+  expect(m.saveAgain).toHaveBeenCalledTimes(1);
+});
