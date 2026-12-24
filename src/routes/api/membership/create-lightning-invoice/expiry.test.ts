@@ -21,7 +21,7 @@ describe('membership Lightning invoices', () => {
   afterEach(() => vi.clearAllMocks());
 
   for (const [name, post, body] of [
-    ['Cook+ and Pro Kitchen', membership, { tier: 'cook', period: 'annual' }],
+    ['Cook+', membership, { tier: 'cook', period: 'annual' }],
     ['Founders Club', genesis, {}]
   ] as const) {
     it(`${name}: expires after 30 minutes`, async () => {

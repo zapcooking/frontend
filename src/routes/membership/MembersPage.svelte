@@ -6,6 +6,8 @@
   import { nip19 } from 'nostr-tools';
   import { ndk } from '$lib/nostr';
   import { signNip98AuthHeader } from '$lib/nip98';
+  import { sessionReadyFor } from '$lib/auth/sessionReady';
+  import { lockedVaultPubkey } from '$lib/auth/lockedVault';
   import type { NameTier } from '$lib/nip05Service';
   import { lookupOwnName, type OwnName } from '$lib/ownName';
   import { profileFor } from '$lib/profileStore';
@@ -16,6 +18,7 @@
   import Nip05ClaimModal from '../../components/Nip05ClaimModal.svelte';
   import CustomAvatar from '../../components/CustomAvatar.svelte';
   import CustomName from '../../components/CustomName.svelte';
+  import ContinueAsChip from '../../components/ContinueAsChip.svelte';
 
   export let pubkey: string;
   export let status: MembershipStatus;
@@ -55,26 +58,37 @@
   }
 
   let openingBilling = false;
-  let billingProblem: 'failed' | 'by-email' | null = null;
+  let billingProblem: 'failed' | 'by-email' | 'locked' | 'not-approved' | null = null;
+  // Unlocked since: nothing left to say, the button works.
+  $: if (billingProblem === 'locked' && !$lockedVaultPubkey) billingProblem = null;
+
+  $: cancelByEmail =
+    'mailto:support@zap.cooking?subject=Membership%20Cancellation%20Request&body=Hi%2C%20I%20would%20like%20to%20cancel%20my%20zap.cooking%20membership.%0A%0AMy%20pubkey%3A%20' +
+    encodeURIComponent(pubkey);
 
   /**
    * Card members go to the billing page. Everyone else (404), and anyone whose
-   * signature is missing or refused (403), gets an email to a person instead.
+   * signature is refused (403), gets an email to a person instead. Without a
+   * signature we can't tell which they are, so they're asked to unlock or approve.
    */
   async function manageMembership() {
     if (openingBilling) return;
     openingBilling = true;
     billingProblem = null;
     try {
-      const url = await billingPage();
-      if (url) {
-        window.location.href = url;
-        return;
+      const body = JSON.stringify({ pubkey, returnUrl: window.location.href });
+      const authorization = await signBillingRequest(body);
+      if (!authorization) {
+        billingProblem = $lockedVaultPubkey ? 'locked' : 'not-approved';
+      } else {
+        const url = await billingPage(body, authorization);
+        if (url) {
+          window.location.href = url;
+          return;
+        }
+        billingProblem = 'by-email';
+        window.location.href = cancelByEmail;
       }
-      billingProblem = 'by-email';
-      window.location.href =
-        'mailto:support@zap.cooking?subject=Membership%20Cancellation%20Request&body=Hi%2C%20I%20would%20like%20to%20cancel%20my%20zap.cooking%20membership.%0A%0AMy%20pubkey%3A%20' +
-        encodeURIComponent(pubkey);
     } catch (err) {
       console.error('[Membership] Billing page error:', err);
       billingProblem = 'failed';
@@ -82,20 +96,38 @@
     openingBilling = false;
   }
 
-  /** The billing page's address, or null when support has to do it. Throws when it should have opened. */
-  async function billingPage(): Promise<string | null> {
-    const body = JSON.stringify({ pubkey, returnUrl: window.location.href });
-    let authorization: string;
-    try {
-      authorization = await signNip98AuthHeader($ndk, {
+  /** A signer app can leave a request unanswered for good. */
+  const SIGN_WAIT_MS = 60_000;
+
+  /** Null when it wasn't signed: locked passkey, refused, or no answer. */
+  async function signBillingRequest(bodyString: string): Promise<string | null> {
+    const sign = async () => {
+      const session = await sessionReadyFor(pubkey);
+      if (session !== 'ready') throw new Error(`Session: ${session}`);
+      return signNip98AuthHeader($ndk, {
         method: 'POST',
         url: `${location.origin}/api/stripe/create-portal-session`,
-        bodyString: body
+        bodyString
       });
+    };
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      return await Promise.race([
+        sign(),
+        new Promise<never>((_, reject) => {
+          timer = setTimeout(() => reject(new Error('Signing timed out')), SIGN_WAIT_MS);
+        })
+      ]);
     } catch (err) {
-      console.error('[Membership] Signing unavailable, using email instead:', err);
+      console.error('[Membership] Billing request not signed:', err);
       return null;
+    } finally {
+      clearTimeout(timer);
     }
+  }
+
+  /** The billing page's address, or null when support has to do it. Throws when it should have opened. */
+  async function billingPage(body: string, authorization: string): Promise<string | null> {
     const response = await fetch('/api/stripe/create-portal-session', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Authorization: authorization },
@@ -219,6 +251,16 @@
             We couldn’t open your billing page. Try again, or email
             <a href="mailto:support@zap.cooking">support@zap.cooking</a>.
           </p>
+        {:else if billingProblem === 'locked'}
+          <p>
+            Unlock with your passkey, then try again, or email
+            <a href={cancelByEmail}>support@zap.cooking</a>.
+          </p>
+        {:else if billingProblem === 'not-approved'}
+          <p>
+            We didn’t get approval from your signer. Check your signer and try again, or email
+            <a href={cancelByEmail}>support@zap.cooking</a>.
+          </p>
         {:else if billingProblem === 'by-email'}
           <p>
             <a href="/support">Contact support</a> to cancel your membership. Your access continues until
@@ -226,6 +268,9 @@
           </p>
         {/if}
       </div>
+      {#if billingProblem === 'locked' && $lockedVaultPubkey}
+        <div class="manage-unlock"><ContinueAsChip pubkey={$lockedVaultPubkey} /></div>
+      {/if}
     {/if}
   </div>
 </div>
@@ -482,14 +527,14 @@
     margin: 0.25rem 0 0;
   }
 
-  .manage button,
+  .manage > button,
   .manage a {
     color: inherit;
     text-decoration: underline;
     text-underline-offset: 3px;
   }
 
-  .manage button {
+  .manage > button {
     min-height: 44px;
     padding: 0;
     border: 0;
@@ -497,9 +542,23 @@
     cursor: pointer;
   }
 
-  .manage button:disabled {
+  .manage > button:disabled {
     opacity: 0.6;
     cursor: default;
+  }
+
+  .manage-unlock {
+    margin-top: 0.75rem;
+  }
+
+  /* On phones the button is cut short to fit the header. Here there's room, and
+     it has to say what it does. */
+  .manage-unlock :global(.continue-chip) {
+    max-width: 100%;
+  }
+
+  .manage-unlock :global(.continue-chip-prefix) {
+    display: inline;
   }
 
   .manage-failed {

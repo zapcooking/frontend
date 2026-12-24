@@ -383,6 +383,34 @@ await visit('billing', {}, async (page, server) => {
   );
 });
 
+await visit('a signer that refuses', { signedIn: false }, async (page, server) => {
+  const context = page.context();
+  await context.exposeFunction('qaSign', (event) => finalizeEvent(event, sk));
+  await context.addInitScript((p) => {
+    localStorage.setItem('nostrcooking_loggedInPublicKey', p);
+    window.nostr = {
+      getPublicKey: async () => p,
+      signEvent: async (event) => {
+        if (window.refuse && event.kind === 27235) throw new Error('denied');
+        return window.qaSign({ ...event, tags: [...event.tags] });
+      }
+    };
+  }, pk);
+  const manage = page.getByRole('button', { name: 'Manage or cancel membership' });
+  await open(page);
+  await manage.waitFor();
+  await page.evaluate(() => (window.refuse = true));
+  await manage.click();
+  await says(page, 'We didn’t get approval from your signer.');
+  check('refused: billing was not asked', server.asked.length === 0, server.asked);
+  await shot(page, 'billing-not-approved');
+  await page.evaluate(() => (window.refuse = false));
+  server.billing = { json: { url: `${BASE}/billing-page` } };
+  await manage.click();
+  await page.waitForURL('**/billing-page');
+  check('approved on the second try: billing opens', server.asked.length === 1, server.asked);
+});
+
 await visit('after payment', {}, async (page, server) => {
   server.name = null;
   await goTo(page, `${BASE}/membership/confirmation?payment_method=lightning&tier=cook`);

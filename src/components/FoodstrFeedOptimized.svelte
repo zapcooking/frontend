@@ -39,8 +39,9 @@
   import { foodFilterSetting } from '$lib/foodFilterSettings';
   import MediaLightbox from './MediaLightbox.svelte';
   import { muteListStore, mutedPubkeys } from '$lib/muteListStore';
+  import { NoteCopies } from '$lib/feed/noteCopies';
   import { readDeviceMutes, setDeviceMute } from '$lib/deviceMutes';
-  import { isEventMutedBy } from '$lib/muteFilter';
+  import { isEventMutedBy, isPubkeyMuted } from '$lib/muteFilter';
   import { hiddenPosts } from '$lib/deletedPosts';
   import Avatar from './Avatar.svelte';
   import type { NDKSubscription } from '@nostr-dev-kit/ndk';
@@ -213,7 +214,7 @@
     isRefreshing = true;
     try {
       // Clear existing data for fresh load
-      seenEventIds.clear();
+      forgetSeen();
       paginationFloorTs = null;
       events = [];
       hasMore = true;
@@ -557,6 +558,18 @@
 
   // Deduplication
   const seenEventIds = new Set<string>();
+  // The other copies of those notes, for when the one on screen has to go.
+  const noteCopies = new NoteCopies<NDKEvent>();
+
+  function forgetSeen() {
+    seenEventIds.clear();
+    noteCopies.clear();
+  }
+
+  /** A copy of a note already here. Only after the view's own filters. */
+  function keepCopy(event: NDKEvent) {
+    noteCopies.keep(event, getRepostedBy(event));
+  }
 
   // UI state
   // Share modal state
@@ -1485,8 +1498,38 @@
   // rendered, and again whenever it changes (a mute from a profile sheet).
   // The same for a post deleted here, which relays can still return.
   $: if (($muteListStore.muteList || $hiddenPosts.size) && events.length) {
-    const kept = events.filter((e) => !isDeleted(e) && !isMuted(e));
-    if (kept.length !== events.length) events = kept;
+    const kept = withoutHidden(events);
+    if (kept !== events) events = kept;
+  }
+
+  /**
+   * The list without what is deleted or muted. A note shown as a muted
+   * person's repost stays if we have it another way: the note itself, or a
+   * repost by someone who isn't muted. If we don't yet, it is forgotten, so
+   * that a later copy can show it. Returns the same list when nothing goes.
+   */
+  function withoutHidden(list: NDKEvent[]): NDKEvent[] {
+    let changed = false;
+    let swapped = false;
+    const kept: NDKEvent[] = [];
+    for (const event of list) {
+      if (!isDeleted(event) && !isMuted(event)) {
+        kept.push(event);
+        continue;
+      }
+      changed = true;
+      if (isDeleted(event) || isNoteMuted(event)) continue;
+      const copy = noteCopies.find(event.id, (e) => !isDeleted(e) && !isMuted(e));
+      if (copy) {
+        kept.push(copy);
+        swapped = true;
+      } else {
+        seenEventIds.delete(event.id);
+      }
+    }
+    if (!changed) return list;
+    // A copy has its own time: the note's, or the other repost's.
+    return swapped ? kept.sort((a, b) => getEventSortTime(b) - getEventSortTime(a)) : kept;
   }
 
   /** Deleted on this device, or a repost of something that was. */
@@ -1511,12 +1554,17 @@
       return isMuted(inner);
     }
 
-    return isEventMutedBy(muteList, {
+    const repostedBy = getRepostedBy(event);
+    return isNoteMuted(event) || (!!repostedBy && isPubkeyMuted(muteList, repostedBy));
+  }
+
+  /** Muted for the note itself (author, words, tags, thread), whoever reposted it. */
+  function isNoteMuted(event: NDKEvent): boolean {
+    return isEventMutedBy($muteListStore.muteList, {
       id: event.id,
       pubkey: getAuthorKey(event),
       content: event.content,
-      tags: event.tags,
-      repostedBy: getRepostedBy(event)
+      tags: event.tags
     });
   }
 
@@ -1589,7 +1637,7 @@
   export function setFoodFilter(enabled: boolean) {
     foodFilterEnabled = enabled;
     foodFilterSetting.setEnabled(enabled);
-    seenEventIds.clear();
+    forgetSeen();
     paginationFloorTs = null;
     events = [];
     loadFoodstrFeed(false);
@@ -2077,6 +2125,21 @@
     return buildExpandedTaggedRepostEvent(event);
   }
 
+  /**
+   * Is this the first copy of its note? Then its id is taken; if not, the copy
+   * is kept aside. The last test in a filter, so that a copy this view doesn't
+   * show never takes the id. It covers copies in the same page too: the same id
+   * twice in `events` makes Svelte's keyed each throw, which stops the feed.
+   */
+  function isFirstCopy(event: NDKEvent): boolean {
+    if (seenEventIds.has(event.id)) {
+      if (event.kind !== 6) keepCopy(event);
+      return false;
+    }
+    seenEventIds.add(event.id);
+    return true;
+  }
+
   function dedupeAndSort(eventList: NDKEvent[]): NDKEvent[] {
     // Dedup *within the input* via a local set. The previous implementation
     // consulted module-level seenEventIds, which wiped the feed for callers
@@ -2090,7 +2153,11 @@
 
     for (const raw of eventList) {
       const event = raw.kind === 6 ? expandRepostEvent(raw) : raw;
-      if (!event || !event.id || seen.has(event.id)) continue;
+      if (!event || !event.id) continue;
+      // Every copy, the one returned too: some callers only save the result, and
+      // the copy on screen is another one.
+      keepCopy(event);
+      if (seen.has(event.id)) continue;
       seen.add(event.id);
       seenEventIds.add(event.id);
       unique.push(event);
@@ -2265,7 +2332,7 @@
       loading = true;
       error = false;
       events = [];
-      seenEventIds.clear();
+      forgetSeen();
       paginationFloorTs = null;
       hasMore = true;
       loadingMore = false;
@@ -3182,8 +3249,7 @@
       // Get followed users to exclude from Global feed
       const followedSet = new Set(followedPubkeysForRealtime);
 
-      const newEvents = contentEvents.filter((e) => {
-        if (seenEventIds.has(e.id)) return false;
+      const allowed = contentEvents.filter((e) => {
         if (isReply(e)) return false;
         if (!passesFeedFilters(e)) return false;
         if (followedSet.size > 0) {
@@ -3193,11 +3259,15 @@
         return true;
       });
 
-      if (newEvents.length > 0) {
-        for (const e of newEvents) {
-          seenEventIds.add(e.id);
-        }
+      // Open reposts first: the feed lists a repost under its note's id, so
+      // that is the id to check.
+      const newEvents: NDKEvent[] = [];
+      for (const raw of allowed) {
+        const event = expandRepostEvent(raw);
+        if (event?.id && isFirstCopy(event)) newEvents.push(event);
+      }
 
+      if (newEvents.length > 0) {
         if (isScrolledToTop) {
           events = dedupeAndSort([...newEvents, ...events]);
         } else {
@@ -3216,8 +3286,11 @@
   }
 
   function handleRealtimeEvent(event: NDKEvent) {
-    // Skip if already seen
-    if (seenEventIds.has(event.id)) return;
+    // Skip if already seen. The subscriptions apply the view's filters first.
+    if (seenEventIds.has(event.id)) {
+      if (event.kind !== 6) keepCopy(event);
+      return;
+    }
 
     // Mutes always; food test where it is active for this view (Global always,
     // Members never, Following/Replies/profile per the member's choice).
@@ -3234,7 +3307,10 @@
       const expanded = expandRepostEvent(event);
       if (!expanded || !expanded.id) return;
       // Skip if the underlying note is already in the feed
-      if (seenEventIds.has(expanded.id)) return;
+      if (seenEventIds.has(expanded.id)) {
+        keepCopy(expanded);
+        return;
+      }
       queued = expanded;
     }
 
@@ -3263,20 +3339,17 @@
     if (!rafScheduled) {
       rafScheduled = true;
       requestAnimationFrame(() => {
-        // Sort by repost time when present (so reposted notes surface alongside the repost),
-        // otherwise by the event's own created_at.
-        const sortedBatch = batch.sort((a, b) => getEventSortTime(b) - getEventSortTime(a));
-
         // Same gate as fetchFreshAndMerge / runContentRefresh: only mutate the
         // rendered list while the user is at the top. Prepending mid-scroll
         // shifts content under the user's finger on iOS Safari (no scroll
         // anchoring support) — divert to the "N new posts" pill instead.
         if (isScrolledToTop) {
-          events = [...sortedBatch, ...events].sort(
-            (a, b) => getEventSortTime(b) - getEventSortTime(a)
-          );
+          // A background refresh can have added one of these while it waited
+          // here. The same id twice in `events` stops the whole feed, so the
+          // copy already on screen stays and the other is dropped.
+          events = dedupeAndSort([...events, ...batch]);
         } else {
-          pendingNewEvents = [...pendingNewEvents, ...sortedBatch];
+          pendingNewEvents = [...pendingNewEvents, ...batch];
           showNewPostsButton = true;
         }
 
@@ -3357,13 +3430,9 @@
         const filterFn = mode === 'following' ? filterFollowingEvents : filterRepliesEvents;
         const filtered = filterFn(result.events);
 
-        const newEvents = filtered.filter((e) => !seenEventIds.has(e.id));
+        const newEvents = filtered.filter(isFirstCopy);
 
         if (newEvents.length > 0) {
-          for (const e of newEvents) {
-            seenEventIds.add(e.id);
-          }
-
           events = dedupeAndSort([...events, ...newEvents]);
 
           const maxTime = Math.max(...newEvents.map(getEventSortTime));
@@ -3641,8 +3710,6 @@
       const followedSet = new Set(followedPubkeysForRealtime);
 
       const validNew = expandedFreshEvents.filter((e) => {
-        if (seenEventIds.has(e.id)) return false;
-
         // Global feed: exclude replies
         if (!authorPubkey && isReply(e)) {
           return false;
@@ -3674,11 +3741,10 @@
           }
         }
 
-        return true;
+        return isFirstCopy(e);
       });
 
       if (validNew.length > 0) {
-        validNew.forEach((e) => seenEventIds.add(e.id));
         events = [...validNew, ...events].sort((a, b) => getEventSortTime(b) - getEventSortTime(a));
         lastEventTime = Math.max(lastEventTime, ...validNew.map(getEventSortTime));
         await cacheEvents();
@@ -3827,15 +3893,7 @@
       // Expand kind:6 wrappers into their inner kind:1/1068 notes before
       // the per-mode filter runs. Same reason as fetchFreshData: without
       // this, kind:6 wrappers leak into `events` and break rendering/dedup.
-      // The inner note's id must be checked against seenEventIds AND a
-      // page-local set: two reposts of the same note in one page, or a
-      // repost alongside the direct note, would otherwise both survive
-      // validOlder's seen-filter (it only knows cross-page ids) and append
-      // the same id twice — Svelte's keyed each then throws
-      // "duplicate keys", which kills the whole feed render (the frozen
-      // 2-3-notes-plus-loader state).
       const expandedOlderEvents: NDKEvent[] = [];
-      const expandedIds = new Set<string>();
       for (const raw of olderEvents) {
         if (raw.kind === 6) {
           // Mark the wrapper seen even when expansion fails — a malformed
@@ -3843,20 +3901,8 @@
           // the realtime handler).
           seenEventIds.add(raw.id);
           const inner = expandRepostEvent(raw);
-          if (!inner || !inner.id || seenEventIds.has(inner.id) || expandedIds.has(inner.id)) {
-            continue;
-          }
-          // Before its id is taken: the note itself, or someone else's repost
-          // of it, may be next in this page.
-          if (isMuted(inner)) continue;
-          expandedIds.add(inner.id);
-          expandedOlderEvents.push(inner);
-        } else {
-          // Same-page duplicates only here — the cross-page seen check is
-          // validOlder's job, and marking ids seen now would make that
-          // filter drop the whole page.
-          if (!raw.id || expandedIds.has(raw.id)) continue;
-          expandedIds.add(raw.id);
+          if (inner && inner.id) expandedOlderEvents.push(inner);
+        } else if (raw.id) {
           expandedOlderEvents.push(raw);
         }
       }
@@ -3865,8 +3911,6 @@
       const followedSet = new Set(followedPubkeysForRealtime);
 
       const validOlder = expandedOlderEvents.filter((e) => {
-        if (seenEventIds.has(e.id)) return false;
-
         // Check muted users
         if ($userPublickey) {
           const mutedUsers = getMutedUsers();
@@ -3906,11 +3950,10 @@
           }
         }
 
-        return true;
+        return isFirstCopy(e);
       });
 
       if (validOlder.length > 0) {
-        validOlder.forEach((e) => seenEventIds.add(e.id));
         // Pre-seed the first few new items so they render immediately (no skeleton flash)
         for (const e of validOlder.slice(0, 10)) {
           renderedNotes.add(e.id);
@@ -4013,8 +4056,10 @@
       batchTimeout = null;
     }
     if (pendingEvents.length > 0) {
+      // Not the ones a background refresh has put on screen since.
+      const onScreen = new Set(events.map((e) => e.id));
       for (const e of pendingEvents) {
-        seenEventIds.delete(e.id);
+        if (!onScreen.has(e.id)) seenEventIds.delete(e.id);
       }
       pendingEvents = [];
     }
@@ -4878,10 +4923,10 @@
             : [];
 
           if (hydratedEvents.length >= 5) {
-            seenEventIds.clear();
+            forgetSeen();
             paginationFloorTs = null;
-            hydratedEvents.forEach((e: any) => seenEventIds.add(e.id));
-            events = hydratedEvents;
+            // Also drops a note that an earlier visit saved twice.
+            events = dedupeAndSort(hydratedEvents);
             preseedRenderedNotes(20);
             loading = false;
             error = false;
@@ -4938,10 +4983,10 @@
             : [];
 
           if (hydratedEvents.length >= 5) {
-            seenEventIds.clear();
+            forgetSeen();
             paginationFloorTs = null;
-            hydratedEvents.forEach((e: any) => seenEventIds.add(e.id));
-            events = hydratedEvents;
+            // Also drops a note that an earlier visit saved twice.
+            events = dedupeAndSort(hydratedEvents);
             preseedRenderedNotes(20);
             loading = false;
             error = false;
@@ -4968,7 +5013,7 @@
           }
 
           // No cache for this tab - do full load
-          seenEventIds.clear();
+          forgetSeen();
           paginationFloorTs = null;
           events = [];
           try {
@@ -5029,7 +5074,7 @@
       stopSubscriptions();
       // Clear events to prevent showing stale data during switch
       events = [];
-      seenEventIds.clear();
+      forgetSeen();
       paginationFloorTs = null;
       clearRenderZoneState();
       loading = true;
@@ -5045,7 +5090,7 @@
       visibleNotes = new Set();
       renderedNotes = new Set();
       clearRenderZoneState();
-      seenEventIds.clear();
+      forgetSeen();
       paginationFloorTs = null;
       events = [];
       loading = true;
@@ -5078,10 +5123,8 @@
       : [];
 
     if (hydratedEvents.length >= 5) {
-      // Add to seen set
-      hydratedEvents.forEach((e: any) => seenEventIds.add(e.id));
-
-      events = hydratedEvents;
+      // Marks them as seen, and drops a note that an earlier visit saved twice.
+      events = dedupeAndSort(hydratedEvents);
       preseedRenderedNotes(20);
       loading = false; // No loading spinner - we have content!
       feedInitialLoadDone.set(true);

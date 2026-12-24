@@ -33,6 +33,7 @@ import { browser } from '$app/environment';
 import { askAgain, type AskAgain } from '$lib/askAgain';
 import { createKeptTab, readKept, type Copy, type KeptTab } from '$lib/keptChanges';
 import { ndk, userPublickey } from '$lib/nostr';
+import { isOutOfDate } from '$lib/otherTabAccount';
 import { NDKEvent, type NostrEvent } from '@nostr-dev-kit/ndk';
 import {
   checkMealPlan,
@@ -912,6 +913,10 @@ function createPlannerStore() {
    * decrypt-failed, or is read-only.
    */
   function mutatePlan(weekId: string, mutate: (plan: MealPlan) => MealPlan): boolean {
+    if (isOutOfDate()) {
+      console.warn('[PlannerStore] Mutation rejected — another account signed in, in another tab');
+      return false;
+    }
     const weekState = get({ subscribe }).weeks[weekId];
     if (!weekState || weekState.status === 'load-failed') {
       console.warn('[PlannerStore] Mutation rejected — week not loaded:', weekId);
@@ -1230,6 +1235,7 @@ function createPlannerStore() {
 
     /** The cook chose their own version of what both sides changed. The rest of both is kept. */
     async keepMine(weekId: string): Promise<void> {
+      if (isOutOfDate()) return;
       const newer = choices.get(weekId);
       const mine = planOf(weekId);
       if (!newer || !mine || newer.readOnly || pendingSaves.has(weekId)) return;
@@ -1244,6 +1250,7 @@ function createPlannerStore() {
      * is kept, except that nothing can go on top of a newer app's version.
      */
     async useOther(weekId: string): Promise<void> {
+      if (isOutOfDate()) return;
       const newer = choices.get(weekId);
       const mine = planOf(weekId);
       if (!newer || !mine || pendingSaves.has(weekId)) return;

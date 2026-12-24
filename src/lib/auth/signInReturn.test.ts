@@ -93,7 +93,11 @@ describe('pages that need an account', () => {
     it(`/${page} remembers where the visitor was going`, () => {
       const file = join(__dirname, '../../routes', page, '+page.svelte');
       const source = readFileSync(file, 'utf8');
-      expect(source).toContain('goto(signInPath())');
+      // The My Store pages share one gate, which sends visitors to sign in.
+      const gate = source.includes('<StoreGate')
+        ? readFileSync(join(__dirname, '../../components/marketplace/StoreGate.svelte'), 'utf8')
+        : '';
+      expect(source + gate).toContain('goto(signInPath())');
       expect(source).not.toMatch(/goto\(['"`]\/login['"`]\)/);
     });
   }

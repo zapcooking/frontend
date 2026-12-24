@@ -32,7 +32,7 @@ import { membershipCheckoutNotice } from '$lib/checkoutGuard.server';
 import { normalizeMemberPubkey } from '$lib/membershipApi.server';
 import { verifyNip98 } from '$lib/nip98.server';
 import { env } from '$env/dynamic/private';
-import { SIGN_AGAIN, TRY_AGAIN } from '$lib/membership/checkoutNotice';
+import { PRO_KITCHEN_CLOSED, SIGN_AGAIN, TRY_AGAIN } from '$lib/membership/checkoutNotice';
 
 export const POST: RequestHandler = async ({ request, platform }) => {
   // Membership feature flag guard - return 403 when disabled
@@ -49,9 +49,11 @@ export const POST: RequestHandler = async ({ request, platform }) => {
     // Validate required fields
     const { tier, period, successUrl, cancelUrl, customerEmail } = body;
     
-    if (!tier || !['cook', 'pro'].includes(tier)) {
+    // Pro Kitchen is no longer for sale. Payments already made still count.
+    if (tier === 'pro') return json({ error: PRO_KITCHEN_CLOSED }, { status: 410 });
+    if (tier !== 'cook') {
       return json(
-        { error: 'Invalid tier. Must be "cook" or "pro"' },
+        { error: 'Invalid tier. Must be "cook"' },
         { status: 400 }
       );
     }
