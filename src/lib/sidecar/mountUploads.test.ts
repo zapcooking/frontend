@@ -1408,6 +1408,46 @@ describe('one draft in the place of another', () => {
     }
   });
 
+  it('says beside Post how long it will wait, only where it will', async () => {
+    const before = get(timerSettings);
+    const wait = () => container.querySelector<HTMLButtonElement>('[data-mono="wait"]')!;
+    const on = { ...before, postCountdownEnabled: true, postCountdownSecs: 15, postCountdownIncludesReplies: false };
+    try {
+      const handle = await mount({ tab: 'notes', initialText: 'Soup' });
+      timerSettings.set(on);
+      expect([wait().hidden, wait().textContent]).toEqual([false, '15s']);
+      const cancel = container.querySelector<HTMLButtonElement>('[data-mono="cancel"]')!;
+      container.querySelector<HTMLButtonElement>('[data-mono="post"]')!.click();
+      await vi.waitFor(() => expect(cancel.hidden).toBe(false));
+      expect(wait().hidden).toBe(true);
+      cancel.click();
+      expect(wait().hidden).toBe(false);
+
+      const layer = container.querySelector<HTMLElement>('[data-mono="more-layer"]')!;
+      wait().click();
+      expect([layer.hidden, wait().getAttribute('aria-expanded')]).toEqual([false, 'true']);
+      container.querySelector<HTMLButtonElement>('[data-mono="more-countdown"]')!.click();
+      expect([layer.hidden, wait().hidden]).toEqual([false, true]);
+
+      timerSettings.set(on);
+      const tab = (name: string) => container.querySelector<HTMLButtonElement>(`.compose-mode[data-tab="${name}"]`)!.click();
+      tab('reads');
+      expect(wait().hidden).toBe(true);
+      tab('polls');
+      expect(wait().hidden).toBe(false);
+      handle.destroy();
+
+      const reply = await mount({ tab: 'notes', replyContext: { parentEvent } });
+      timerSettings.set(on);
+      expect(wait().hidden).toBe(true);
+      timerSettings.set({ ...on, postCountdownIncludesReplies: true });
+      expect(wait().hidden).toBe(false);
+      reply.destroy();
+    } finally {
+      timerSettings.set(before);
+    }
+  });
+
   it('refuses a recipe tag as an article topic and says why', async () => {
     const handle = await mount({ tab: 'reads' });
     const input = () => container.querySelector<HTMLInputElement>('.mono-topic-input')!;

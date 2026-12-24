@@ -1072,6 +1072,15 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
     .mono-cancel:hover { background: #d32f2f; border-color: #d32f2f; }
     .mono-cancel[hidden] { display: none; }
     .mono-cancel[hidden] + .mono-post { margin-inline-start: auto; }
+    /* How long Post will wait, before it is pressed; Cancel takes its place then.
+       A saved setting, so it is quiet beside the orange chips of this one post. */
+    .mono-wait { margin-inline-start: auto; flex: none; min-width: 44px; height: 44px; padding: 0 10px; border: none;
+      border-radius: 9999px; display: inline-flex; align-items: center; justify-content: center; gap: 5px;
+      background: none; color: var(--muted); font: inherit; font-size: 13px; font-weight: 500;
+      font-variant-numeric: tabular-nums; white-space: nowrap; cursor: pointer; transition: background-color 0.15s, color 0.15s; }
+    .mono-wait:hover, .mono-wait[aria-expanded="true"] { background-color: var(--hover-soft); color: var(--text); }
+    .mono-wait[hidden] { display: none; }
+    .mono-wait:not([hidden]) ~ .mono-post { margin-inline-start: 0; }
     .mono-post { flex: 0 0 clamp(120px, 44%, 184px); min-width: max-content; position: relative; overflow: hidden; border: none; border-radius: 9999px;
       display: inline-grid; place-items: center; min-height: 44px; padding: 0;
       font: inherit; font-size: 15px; font-weight: 600; color: var(--color-on-action, #fff); white-space: nowrap;
@@ -2397,6 +2406,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
           <div class="mono-action-row">
             <button type="button" class="mono-dock-tools" data-mono="dock-tools" aria-label="Jump to tools and bottom" title="Jump to tools"></button>
             <div class="mono-dock-strip" data-mono="dock-strip" aria-hidden="true"></div>
+            <button type="button" class="mono-wait" data-mono="wait" aria-haspopup="dialog" aria-expanded="false" hidden></button>
             <button type="button" class="mono-cancel" data-mono="cancel" aria-label="Cancel send" title="Cancel send" hidden></button>
             <button type="button" class="mono-post" data-mono="post" disabled>
               <span class="mono-post-fill" aria-hidden="true"></span>
@@ -2421,6 +2431,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
   const cancelBtn = el<HTMLButtonElement>('cancel');
   dockToolsBtn.appendChild(ph(CaretDownIcon, 18, 'bold'));
   cancelBtn.appendChild(ph(XIcon, 18, 'bold'));
+  const waitBtn = el<HTMLButtonElement>('wait');
   const postLabel = el('post-label');
   const postLabelFill = el('post-label-fill');
   const RECENT_POSTS_KEY = 'zapcooking_recent_posts';
@@ -6010,6 +6021,22 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
     return s.postCountdownEnabled && (!isReplyMode || s.postCountdownIncludesReplies);
   }
 
+  /** The wait Post will take, shown beside it wherever pressing it starts one. */
+  function paintWait() {
+    const s = get(timerSettings);
+    const waits =
+      (currentTab === 'notes' || currentTab === 'polls') &&
+      scheduledAt === null &&
+      !rescheduling &&
+      countdownRaf === null &&
+      countdownOn(s) &&
+      s.postCountdownSecs > 0;
+    waitBtn.hidden = !waits;
+    waitBtn.replaceChildren(ph(ClockIcon, 16), document.createTextNode(`${s.postCountdownSecs}s`));
+    waitBtn.title = `Waits ${s.postCountdownSecs} seconds after you press ${postLabelText()}, so you can cancel`;
+    waitBtn.setAttribute('aria-label', `Send countdown: ${s.postCountdownSecs} seconds. Change`);
+  }
+
   function startCountdown(secs: number) {
     if (destroyed) return;
     const started = performance.now();
@@ -6033,6 +6060,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
       countdownRaf = requestAnimationFrame(tick);
     };
     tick();
+    paintWait();
     refreshPostState();
   }
 
@@ -6046,6 +6074,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
     postBtn.style.removeProperty('--fill');
     postLabel.textContent = postLabelText();
     postLabelFill.textContent = '';
+    paintWait();
     refreshPostState();
     if (hadFocus) postBtn.focus();
   }
@@ -6908,6 +6937,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
   void loadTimerSettings();
 
   function paintOptionChips() {
+    paintWait();
     const activePow = scheduledAt === null && powBits !== null;
     const anyActive = isSensitive || activePow || scheduledAt !== null;
     moreDotEl.hidden = !anyActive;
@@ -7008,15 +7038,20 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
     optChipsEl.hidden = optChipsEl.childElementCount === 0;
   }
 
+  // What opened the menu, which it opens above: ⋯, or the wait beside Post.
+  let moreAnchor: HTMLElement = segs.more;
+
   function positionMorePopover() {
     if (moreLayer.hidden) return;
+    // Turned off from its own menu, the wait is gone: the menu stays where it is.
+    if (moreAnchor.hidden) return;
     if (window.matchMedia('(max-width: 640px)').matches) {
       moreSheet.style.removeProperty('bottom');
       moreSheet.style.removeProperty('left');
       return;
     }
     const sheetRect = sheetEl.getBoundingClientRect();
-    const btnRect = segs.more.getBoundingClientRect();
+    const btnRect = moreAnchor.getBoundingClientRect();
     const bottom = Math.max(12, sheetRect.bottom - btnRect.top + 10);
     const room = sheetRect.width - moreSheet.offsetWidth - 12;
     const left = Math.max(12, Math.min(btnRect.left - sheetRect.left, room));
@@ -7030,16 +7065,22 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
     moreView = 'main';
     schedulePickerInitialAt = null;
     segs.more.setAttribute('aria-expanded', 'false');
+    waitBtn.setAttribute('aria-expanded', 'false');
     paintOptionChips();
-    if (restoreFocus) segs.more.focus();
+    if (restoreFocus) (moreAnchor.hidden ? postBtn : moreAnchor).focus();
   }
 
-  function openMoreOptions(view: 'main' | 'schedule' = 'main', pickerAt: number | null = null) {
+  function openMoreOptions(
+    view: 'main' | 'schedule' = 'main',
+    pickerAt: number | null = null,
+    anchor: HTMLElement = segs.more
+  ) {
     closeRelayPopover();
+    moreAnchor = anchor;
     moreView = view;
     schedulePickerInitialAt = pickerAt;
     moreLayer.hidden = false;
-    segs.more.setAttribute('aria-expanded', 'true');
+    anchor.setAttribute('aria-expanded', 'true');
     renderMoreOptions();
     paintOptionChips();
     positionMorePopover();
@@ -9586,6 +9627,10 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
   postBtn.addEventListener('click', () => void onPost());
   // Only while a post counts down. The way out is the × in the header, which keeps the draft.
   cancelBtn.addEventListener('click', stopCountdown);
+  waitBtn.addEventListener('click', () => {
+    if (moreLayer.hidden) openMoreOptions('main', null, waitBtn);
+    else closeMoreOptions();
+  });
 
   // ── drafts button + pane ─────────────────────────────────────
   const draftsBtn = el<HTMLButtonElement>('drafts');
@@ -9614,7 +9659,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
     if (!relayPopover.hidden && (!target || (!relayPopover.contains(target) && !segs.relays.contains(target)))) {
       closeRelayPopover();
     }
-    if (!moreLayer.hidden && (!target || (!moreSheet.contains(target) && !segs.more.contains(target)))) {
+    if (!moreLayer.hidden && (!target || (!moreSheet.contains(target) && !segs.more.contains(target) && !waitBtn.contains(target)))) {
       closeMoreOptions();
     }
   };
@@ -9726,7 +9771,11 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
     positionRelayPopover();
     positionMorePopover();
   };
-  const onScroll = () => syncDockState();
+  const onScroll = () => {
+    syncDockState();
+    // The footer sticks while the page moves, and the menu opened from it goes along.
+    if (moreAnchor === waitBtn) positionMorePopover();
+  };
   const onSelectionChange = () => {
     if (caretTimer) clearTimeout(caretTimer);
     caretTimer = setTimeout(keepCaretClear, 0);
