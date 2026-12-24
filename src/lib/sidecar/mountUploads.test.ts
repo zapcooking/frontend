@@ -145,6 +145,7 @@ import {
   saveDraft as saveArticle,
   syncDraftsFromRemote as syncArticles
 } from '../../components/reads/articleDraftStore';
+import { timerSettings } from '$lib/timerSettings';
 import { currentDraftId } from '../../components/reads/articleDraftStore';
 import { createEmptyDraft } from '$lib/articleEditor';
 import { createEmptyRecipeState } from './recipeBridge';
@@ -1339,5 +1340,36 @@ describe('one draft in the place of another', () => {
     editor().focus();
     pill.click();
     expect(document.activeElement).toBe(editor());
+  });
+
+  it('shows the × beside Post only while a post counts down, and it cancels the send', async () => {
+    const before = get(timerSettings);
+    try {
+      const handle = await mount({ tab: 'notes', initialText: 'Soup' });
+      // Opening the composer loads the saved setting.
+      timerSettings.set({ ...before, postCountdownEnabled: true, postCountdownSecs: 10 });
+      const cancel = container.querySelector<HTMLButtonElement>('[data-mono="cancel"]')!;
+      const post = container.querySelector<HTMLButtonElement>('[data-mono="post"]')!;
+      expect(cancel.hidden).toBe(true);
+      post.click();
+      await vi.waitFor(() => expect(cancel.hidden).toBe(false));
+      expect(post.classList.contains('mono-post--counting')).toBe(true);
+      cancel.click();
+      expect(cancel.hidden).toBe(true);
+      expect(post.classList.contains('mono-post--counting')).toBe(false);
+      expect(editor().textContent).toBe('Soup');
+      handle.destroy();
+    } finally {
+      timerSettings.set(before);
+    }
+  });
+
+  it('keeps ⋯ with the tools and the chosen options at the end of the same row', async () => {
+    const handle = await mount({ tab: 'notes', initialText: 'Soup' });
+    const row = container.querySelector('[data-mono="actions"]')!;
+    const more = row.querySelector('.mono-more-btn')!;
+    const chips = row.querySelector('.mono-opt-chips')!;
+    expect(more.compareDocumentPosition(chips) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    handle.destroy();
   });
 });

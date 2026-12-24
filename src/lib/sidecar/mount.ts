@@ -263,7 +263,7 @@ import CaretDownIcon from 'phosphor-svelte/lib/CaretDown';
 import CaretRightIcon from 'phosphor-svelte/lib/CaretRight';
 import DotsThreeIcon from 'phosphor-svelte/lib/DotsThree';
 import EyeSlashIcon from 'phosphor-svelte/lib/EyeSlash';
-import ShieldIcon from 'phosphor-svelte/lib/Shield';
+import PickaxeIcon from '../../components/icons/PickaxeIcon.svelte';
 import PlusIcon from 'phosphor-svelte/lib/Plus';
 import TextBIcon from 'phosphor-svelte/lib/TextB';
 import TextItalicIcon from 'phosphor-svelte/lib/TextItalic';
@@ -592,9 +592,9 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
     .mono-ico { display: inline-flex; align-items: center; justify-content: center; line-height: 0; }
     .mono-icon-btn { display: inline-flex; align-items: center; justify-content: center; gap: 6px; color: var(--muted); }
     .mono-icon-btn:not(:disabled):hover, .mono-icon-btn.on { color: var(--orange); }
-    .compose-actions { display: flex; align-items: center; gap: 6px; }
+    .compose-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
     .mono-seg { flex: 0 0 42px; width: 42px; height: 38px; padding: 0; border-radius: 10px; }
-    .mono-more-btn { margin-inline-start: auto; position: relative; }
+    .mono-more-btn { position: relative; }
     .mono-more-dot {
       position: absolute; top: 6px; right: 6px; width: 6px; height: 6px;
       border-radius: 9999px; background: var(--orange); pointer-events: none;
@@ -619,9 +619,10 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
     .mono-tag[aria-pressed="true"] { color: var(--orange); border-color: var(--orange);
       background: color-mix(in srgb, var(--orange) 12%, transparent); }
     .mono-tag:disabled { opacity: 0.4; cursor: default; }
+    /* The options in use, at the far end of the tools' row, as in Sidecar. */
     .mono-opt-chips {
-      display: flex; flex-wrap: wrap; align-items: center; gap: 6px;
-      margin: 2px 0 6px;
+      display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 6px;
+      min-width: 0; margin-inline-start: auto;
     }
     .mono-opt-chips:empty, .mono-opt-chips[hidden] { display: none; }
     .mono-opt-chip {
@@ -651,7 +652,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
     }
     .mono-more-sheet {
       pointer-events: auto;
-      position: absolute; right: var(--mono-sheet-pad-x, 24px); bottom: 120px;
+      position: absolute; left: var(--mono-sheet-pad-x, 24px); bottom: 120px;
       width: min(352px, calc(100% - 24px));
       background: var(--bg-2, #191a1c);
       border: 1px solid var(--border-strong, var(--border, #333));
@@ -1051,29 +1052,18 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
       color: var(--text);
     }
     .mono-foot.is-docked .mono-dock-tools { display: inline-flex; }
-    /* Close and Post end the row, the same size docked or in place, so docking
+    /* Post ends the row (Cancel beside it while it counts down), the same size docked or in place, so docking
        only adds the tools button and the pictures at its start. */
     .mono-cancel {
       margin-inline-start: auto;
       flex: 0 0 44px; width: 44px; height: 44px; padding: 0; border-radius: 9999px;
       border: 1px solid var(--border);
       display: inline-flex; align-items: center; justify-content: center;
-      background: var(--velvet-2, rgba(255, 255, 255, 0.06));
-      color: var(--text); font: inherit;
+      background: #e53935; border-color: #e53935; color: #fff; font: inherit;
       cursor: pointer;
-      transition: background-color 0.15s, border-color 0.15s, color 0.15s, opacity 0.15s;
+      transition: background-color 0.15s, border-color 0.15s;
     }
-    .mono-cancel:hover:not(:disabled) {
-      border-color: var(--border-strong, var(--border));
-      opacity: 0.9;
-    }
-    .mono-cancel:disabled { opacity: 0.45; cursor: not-allowed; }
-    .mono-cancel.mono-cancel--countdown {
-      background: #e53935; border-color: #e53935; color: #fff;
-    }
-    .mono-cancel.mono-cancel--countdown:hover:not(:disabled) {
-      background: #d32f2f; border-color: #d32f2f; opacity: 1;
-    }
+    .mono-cancel:hover { background: #d32f2f; border-color: #d32f2f; }
     .mono-cancel[hidden] { display: none; }
     .mono-cancel[hidden] + .mono-post { margin-inline-start: auto; }
     .mono-post { flex: 0 0 clamp(120px, 44%, 184px); min-width: max-content; position: relative; overflow: hidden; border: none; border-radius: 9999px;
@@ -2367,8 +2357,9 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
         <div class="mono-tags" data-mono="tags" hidden></div>
         <div class="compose-thumbs" data-mono="thumbs"></div>
 
-        <div class="mono-opt-chips" data-mono="opt-chips" hidden></div>
-        <div class="compose-actions" data-mono="actions"></div>
+        <div class="compose-actions" data-mono="actions">
+          <div class="mono-opt-chips" data-mono="opt-chips" role="group" aria-label="Post options" hidden></div>
+        </div>
         <div class="mono-relay-pop" data-mono="relay-popover" role="dialog" aria-label="Post to relays" hidden></div>
         <div class="mono-more-layer" data-mono="more-layer" hidden>
           <div class="mono-more-sheet" data-mono="more-sheet" role="dialog" aria-label="More options"></div>
@@ -2380,7 +2371,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
           <div class="mono-action-row">
             <button type="button" class="mono-dock-tools" data-mono="dock-tools" aria-label="Jump to tools and bottom" title="Jump to tools"></button>
             <div class="mono-dock-strip" data-mono="dock-strip" aria-hidden="true"></div>
-            <button type="button" class="mono-cancel" data-mono="cancel" aria-label="Cancel" title="${opts.onClose ? 'Save draft and close' : 'Save draft and clear'}"></button>
+            <button type="button" class="mono-cancel" data-mono="cancel" aria-label="Cancel send" title="Cancel send" hidden></button>
             <button type="button" class="mono-post" data-mono="post" disabled>
               <span class="mono-post-fill" aria-hidden="true"></span>
               <span class="mono-post-label" data-mono="post-label">Post</span>
@@ -5981,9 +5972,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
   function startCountdown(secs: number) {
     if (destroyed) return;
     const started = performance.now();
-    cancelBtn.classList.add('mono-cancel--countdown');
-    cancelBtn.setAttribute('aria-label', 'Cancel send');
-    cancelBtn.title = 'Cancel send';
+    cancelBtn.hidden = false;
     postBtn.classList.add('mono-post--counting');
     const tick = () => {
       if (destroyed) {
@@ -6010,14 +5999,14 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
     if (countdownRaf !== null) cancelAnimationFrame(countdownRaf);
     countdownRaf = null;
     if (destroyed) return;
-    cancelBtn.classList.remove('mono-cancel--countdown');
-    cancelBtn.setAttribute('aria-label', 'Cancel');
-    cancelBtn.title = opts.onClose ? 'Save draft and close' : 'Save draft and clear';
+    const hadFocus = document.activeElement === cancelBtn;
+    cancelBtn.hidden = true;
     postBtn.classList.remove('mono-post--counting');
     postBtn.style.removeProperty('--fill');
     postLabel.textContent = postLabelText();
     postLabelFill.textContent = '';
     refreshPostState();
+    if (hadFocus) postBtn.focus();
   }
 
   function clearAfterPublish() {
@@ -6862,7 +6851,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
   moreDotEl.className = 'mono-more-dot';
   moreDotEl.hidden = true;
   moreDotEl.setAttribute('aria-hidden', 'true');
-  segs.more.append(moreDotEl);
+  segs.more.replaceChildren(ph(DotsThreeIcon, 22, 'bold'), moreDotEl);
 
   const SEGS_BY_TAB: Record<MonoTab, (keyof typeof segs)[]> = {
     notes: ['camera', 'gif', 'emoji', 'relays', 'more'],
@@ -6870,7 +6859,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
     recipes: [],
     reads: []
   };
-  actionsEl.append(fileInput, ...Object.values(segs));
+  actionsEl.prepend(fileInput, ...Object.values(segs));
 
   // Proof of work for THIS note: seeded from Settings and never written back.
   let powBits: number | null = null;
@@ -6912,7 +6901,9 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
       xBtn.append(ph(XIcon, 11, 'bold'));
       xBtn.addEventListener('click', (e) => {
         e.stopPropagation();
+        const hadFocus = document.activeElement === xBtn;
         onClear();
+        if (hadFocus) segs.more.focus(); // its chip is gone
       });
       chip.append(openBtn, xBtn);
       optChipsEl.appendChild(chip);
@@ -6946,7 +6937,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
     }
     if (activePow && powBits !== null) {
       addChip(
-        ShieldIcon,
+        PickaxeIcon,
         `PoW ${powBits}b`,
         () => openMoreOptions('main'),
         () => {
@@ -6980,15 +6971,16 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
     if (moreLayer.hidden) return;
     if (window.matchMedia('(max-width: 640px)').matches) {
       moreSheet.style.removeProperty('bottom');
-      moreSheet.style.removeProperty('right');
+      moreSheet.style.removeProperty('left');
       return;
     }
     const sheetRect = sheetEl.getBoundingClientRect();
     const btnRect = segs.more.getBoundingClientRect();
     const bottom = Math.max(12, sheetRect.bottom - btnRect.top + 10);
-    const right = Math.max(12, sheetRect.right - btnRect.right);
+    const room = sheetRect.width - moreSheet.offsetWidth - 12;
+    const left = Math.max(12, Math.min(btnRect.left - sheetRect.left, room));
     moreSheet.style.bottom = `${Math.round(bottom)}px`;
-    moreSheet.style.right = `${Math.round(right)}px`;
+    moreSheet.style.left = `${Math.round(left)}px`;
   }
 
   function closeMoreOptions(restoreFocus = false) {
@@ -7253,7 +7245,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
     const powDisabled = scheduledAt !== null;
     const powOn = !powDisabled && powBits !== null;
     const powRow = makeRow({
-      icon: ShieldIcon,
+      icon: PickaxeIcon,
       label: 'Proof of work',
       sub: powDisabled
         ? 'Off while a schedule time is set.'
@@ -9397,7 +9389,6 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
   // ── post button state ────────────────────────────────────────
   function refreshPostState() {
     paintTags();
-    cancelBtn.disabled = posting;
     if (currentTab === 'recipes') {
       postBtn.disabled =
         posting ||
@@ -9519,11 +9510,8 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
     sheetEl.scrollIntoView({ block: 'end', behavior });
   });
   postBtn.addEventListener('click', () => void onPost());
-  cancelBtn.addEventListener('click', () => {
-    if (countdownRaf !== null) stopCountdown();
-    else if (opts.onClose) opts.onClose();
-    else saveAndClearComposer();
-  });
+  // Only while a post counts down. The way out is the × in the header, which keeps the draft.
+  cancelBtn.addEventListener('click', stopCountdown);
 
   // ── drafts button + pane ─────────────────────────────────────
   const draftsBtn = el<HTMLButtonElement>('drafts');
