@@ -1760,7 +1760,9 @@
     try {
       const key = getInstantCacheKey(mode);
       // Store only essential event data (not full NDKEvent instances)
-      const rawEvents = eventsToCache.slice(0, INSTANT_CACHE_MAX_EVENTS).map((e) => ({
+      // Not Pantry posts: the copy wouldn't say so after a reload.
+      const own = eventsToCache.filter((e) => !isPantryOnly(e));
+      const rawEvents = own.slice(0, INSTANT_CACHE_MAX_EVENTS).map((e) => ({
         id: e.id,
         pubkey: e.pubkey,
         content: e.content,

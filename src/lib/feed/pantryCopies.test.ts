@@ -30,7 +30,9 @@ const code = ts.transpileModule(
     'buildExpandedEmbeddedRepostEvent',
     'buildExpandedTaggedRepostEvent',
     'expandRepostEvent',
-    'cacheEvents'
+    'cacheEvents',
+    'getInstantCacheKey',
+    'saveToInstantCache'
   ]
     .map(lift)
     .join('\n'),
@@ -42,12 +44,15 @@ const makeFeed = new Function(
   'isPantryOnly',
   'keepPantrySource',
   'getEventStore',
-  `let events = []; const window = {};
+  'localStorage',
+  `let events = []; const window = {}, $userPublickey = 'me';
+  const INSTANT_CACHE_PREFIX = 'instant_', INSTANT_CACHE_MAX_EVENTS = 100;
   ${code}
-  return { expand: expandRepostEvent, save: (list) => { events = list; return cacheEvents(); } };`
+  return { expand: expandRepostEvent, save: (list) => { events = list; return cacheEvents(); }, saveQuick: saveToInstantCache };`
 ) as (...deps: unknown[]) => {
   expand: (e: NDKEvent) => NDKEvent;
   save: (list: NDKEvent[]) => Promise<void>;
+  saveQuick: (tab: string, list: NDKEvent[]) => void;
 };
 
 const PANTRY = 'wss://pantry.zap.cooking';
@@ -66,6 +71,7 @@ const raw = (n: number, extra = {}) => ({
 
 let client: NDK;
 let saved: string[];
+let quick: Map<string, string>;
 let feed: ReturnType<typeof makeFeed>;
 function sent(event: object, ...relays: string[]) {
   const e = new NDKEvent(client, event as never);
@@ -76,10 +82,12 @@ beforeEach(() => {
   client = new NDK();
   (ndk as any).set(client);
   saved = [];
+  quick = new Map();
+  const storage = { setItem: (key: string, value: string) => void quick.set(key, value) };
   const store = {
     storeEvents: async (list: NDKEvent[]) => void saved.push(...list.map((e) => e.id))
   };
-  feed = makeFeed(NDKEvent, client, isPantryOnly, keepPantrySource, () => store);
+  feed = makeFeed(NDKEvent, client, isPantryOnly, keepPantrySource, () => store, storage);
 });
 
 describe('the store the feeds share', () => {
@@ -91,6 +99,21 @@ describe('the store the feeds share', () => {
       sent(raw(4))
     ]);
     expect(saved).toEqual([hex(2), hex(3), hex(4)]);
+  });
+});
+
+describe("a tab's quick first view after a reload", () => {
+  it('has no post that is only in the Pantry, and still has the others', () => {
+    const inner = feed.expand(sent(raw(5, { kind: 6, content: JSON.stringify(raw(6)) }), PANTRY));
+    feed.saveQuick('global', [
+      sent(raw(1), PANTRY),
+      sent(raw(2), PUBLIC),
+      sent(raw(3), PANTRY, PUBLIC),
+      sent(raw(4)),
+      inner
+    ]);
+    const { events } = JSON.parse(quick.get('instant_global_me')!);
+    expect(events.map((e: { id: string }) => e.id)).toEqual([hex(2), hex(3), hex(4)]);
   });
 });
 
