@@ -6,6 +6,7 @@
   import { onMount, tick } from 'svelte';
   import { nip19 } from 'nostr-tools';
   import { ADMIN_PUBKEY, ADMIN_PUBKEYS, BACKUP_ADMIN_PUBKEY } from '$lib/adminAuth';
+  import { parseCoordinate } from '$lib/coordinate';
   import {
     readTarget,
     type HiddenItem,
@@ -56,8 +57,8 @@
   function shownId({ type, value }: HiddenTarget): string {
     if (type === 'account') return nip19.npubEncode(value);
     if (type === 'post') return nip19.noteEncode(value);
-    const [kind, pubkey, ...d] = value.split(':');
-    return nip19.naddrEncode({ kind: Number(kind), pubkey, identifier: d.join(':') });
+    const at = parseCoordinate(value);
+    return at ? nip19.naddrEncode(at) : value;
   }
 
   async function load() {

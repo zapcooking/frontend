@@ -12,6 +12,7 @@
  * has to call `isBlockedEvent` itself.
  */
 import { get, writable } from 'svelte/store';
+import { parseCoordinate } from './coordinate';
 import { addressOf, hashOf, type HiddenHashes } from './hiddenList';
 
 /** Lowercase hex. */
@@ -160,8 +161,8 @@ function shownBy(event: BlockableEvent): Shown[] {
       if (name === 'p') shown.push({ pubkey: text(value) });
       if (name === 'e') shown.push({ id: text(value) });
       if (name === 'a') {
-        const [kind, pubkey, ...d] = (text(value) ?? '').split(':');
-        if (pubkey) shown.push({ address: [Number(kind), pubkey, d.join(':')] });
+        const at = parseCoordinate(value);
+        if (at) shown.push({ address: [at.kind, at.pubkey, at.identifier] });
       }
     }
   } else if (event.kind === 9735) {
