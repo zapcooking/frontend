@@ -4,7 +4,9 @@
 //     node scripts/qa/double-note/demo.mjs
 //   # Safari's engine: BROWSER=webkit   Screenshots: SHOTS=/some/folder
 //
-// The same note twice in the feed's list stops the whole feed. Signed out, with accounts made for
+// Without the fix, only the first case fails on a built site: the second copy shows, and stays.
+// The refresh case puts a note in the feed's list twice too, but the built site draws it once, and
+// only a development build stops with an error. Unit tests cover that one. Signed out, with accounts made for
 // the run; every relay, API and other website is faked, so nothing is published.
 import { join } from 'node:path';
 import { finalizeEvent, generateSecretKey } from 'nostr-tools';
@@ -89,16 +91,11 @@ async function visit(saved) {
       saved
     );
   const page = await context.newPage();
-  const errors = [];
-  page.on('pageerror', (e) => errors.push(e.message));
-  page.on('console', (m) => m.type() === 'error' && errors.push(m.text()));
   await goTo(page, `${BASE}/feed?tab=global`);
   const text = () => page.locator('#app-scroll').innerText();
   return {
     page,
     context,
-    /** Svelte's own error for the same key twice in a list. */
-    stopped: () => errors.filter((e) => /duplicate keys/i.test(e)),
     /** Sends a new note to every live subscription that asks for it. */
     send: (e) => {
       for (const { ws, id, filters } of open)
@@ -134,8 +131,11 @@ try {
     dishes.every((d) => count(all, d) === 1),
     dishes.map((d) => [d, count(all, d)])
   );
-  check('and the feed keeps running', feed.stopped().length === 0, feed.stopped());
   await feed.shot('saved');
+  await feed.page.waitForTimeout(4000); // the live connection starts late on purpose
+  feed.send(post(seconds(), 'Late supper for dinner'));
+  all = await feed.settled((t) => t.includes('Late supper'));
+  check('and a new note still arrives', count(all, 'Late supper') === 1, count(all, 'Late supper'));
   await feed.context.close();
 
   // 2. A live note, and the one-minute refresh with a repost of it at the same moment. The refresh
@@ -158,7 +158,6 @@ try {
     names.every((d) => count(all, d) === 1),
     names.map((d) => [d, count(all, d)])
   );
-  check('and the feed keeps running', feed.stopped().length === 0, feed.stopped());
   await feed.shot('live-and-refresh');
   await feed.context.close();
 } catch (e) {
