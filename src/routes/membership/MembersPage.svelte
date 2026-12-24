@@ -190,7 +190,7 @@
           </p>
         {:else if billingProblem === 'not-approved'}
           <p>
-            Your signer didn’t approve this. Check your signer and try again, or email
+            We didn’t get approval from your signer. Check your signer and try again, or email
             <a href={cancelByEmail}>support@zap.cooking</a>.
           </p>
         {:else if billingProblem === 'by-email'}

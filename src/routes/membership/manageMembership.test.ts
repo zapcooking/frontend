@@ -154,7 +154,9 @@ describe('a signer', () => {
   it('that refuses: says to check it, and trying again opens billing', async () => {
     m.sign.mockRejectedValueOnce(new Error('denied'));
     await pressManage();
-    expect(text()).toContain('Check your signer and try again');
+    expect(text()).toContain(
+      'We didn’t get approval from your signer. Check your signer and try again'
+    );
     expect(emailLink()?.href).toContain(ME);
     expect(m.portal).not.toHaveBeenCalled();
     await pressManage();
@@ -169,7 +171,9 @@ describe('a signer', () => {
     expect(manage()!.disabled).toBe(true);
     await vi.advanceTimersByTimeAsync(2_000);
     expect(manage()!.disabled).toBe(false);
-    expect(text()).toContain('Check your signer and try again');
+    expect(text()).toContain(
+      'We didn’t get approval from your signer. Check your signer and try again'
+    );
   });
 });
 

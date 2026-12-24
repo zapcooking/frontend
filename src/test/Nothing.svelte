@@ -1,1 +1,4 @@
-<!-- Stands in for a component a test does not look at. -->
+<script>
+  // Stands in for a component a test leaves out. Takes any props.
+  void $$restProps;
+</script>
