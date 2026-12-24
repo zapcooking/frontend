@@ -42,6 +42,24 @@ export function assertStillSignedInAs(pubkey: string): void {
   if (mine && mine !== pubkey) throw new Error('The signed-in account changed');
 }
 
+/**
+ * For work that can wait while this tab is stopped, like opening a message that
+ * arrived. True once it carries on as the same account (at once, if it isn't
+ * stopped), false if someone else signed in here instead.
+ */
+export function whenNotOutOfDate(): Promise<boolean> {
+  if (!taken) return Promise.resolve(true);
+  const waiting = mine;
+  return new Promise((resolve) => {
+    let stop = () => {};
+    stop = store.subscribe((other) => {
+      if (other) return;
+      stop();
+      resolve(mine === waiting);
+    });
+  });
+}
+
 /** Browsers send `storage` only to the other tabs, never to the one that changed it. */
 export function watchOtherTabs(target: Pick<Window, 'addEventListener'>): void {
   target.addEventListener?.('storage', (e) => {

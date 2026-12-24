@@ -118,7 +118,7 @@ describe('restoring a wallet backup', () => {
   ]) {
     it(`finds one saved by ${app}`, async () => {
       h.relays['wss://app.example'] = [saved(d, url('w'))];
-      expect(await restore()).toEqual({ connection: url('w'), app });
+      expect(await restore()).toEqual({ connection: url('w'), app, complete: true });
     });
   }
 
@@ -140,7 +140,7 @@ describe('restoring a wallet backup', () => {
     expect((await restore())?.connection).toBe(url('new'));
   });
 
-  it("a deleted backup stays deleted, whatever an older relay kept", async () => {
+  it('a deleted backup stays deleted, whatever an older relay kept', async () => {
     h.own = { status: 'known', write: ['wss://mine.example'] };
     h.relays['wss://app.example'] = [saved(SIDECAR, url('gone'), 1)];
     h.relays['wss://mine.example'] = [saved(SIDECAR, '', 2)];
@@ -196,7 +196,7 @@ describe('restoring a wallet backup', () => {
     expect(extension).toHaveBeenCalledTimes(1);
   });
 
-  it("the restore at sign-in asks for our own backup only", async () => {
+  it('the restore at sign-in asks for our own backup only', async () => {
     const fetchEvents = vi.fn(async (_: { '#d': string[] }) => new Set());
     h.ndk.fetchEvents = fetchEvents;
     expect(await restoreNwcFromNostr(ME)).toBeNull();
@@ -244,6 +244,15 @@ describe('when some relays do not answer', () => {
     await asked(2);
     await vi.advanceTimersByTimeAsync(6100);
     expect((await restored)?.app).toBe('Sidecar');
+  });
+
+  it('a deleted backup can come back then, so it says that not every relay answered', async () => {
+    h.own = { status: 'known', write: ['wss://mine.example'] };
+    h.relays['wss://app.example'] = [saved(SIDECAR, url('gone'), 1)];
+    h.relays['wss://mine.example'] = 'refuses';
+    expect(await restore()).toMatchObject({ app: 'Sidecar', complete: false });
+    h.relays['wss://mine.example'] = [];
+    expect(await restore()).toMatchObject({ app: 'Sidecar', complete: true });
   });
 
   it("an unreadable relay list isn't proof either", async () => {

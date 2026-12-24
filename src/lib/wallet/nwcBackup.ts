@@ -272,13 +272,15 @@ async function openNwcBackup(
  * Restore a wallet connection backed up by this app, Sidecar or Wisp, for a tap
  * on Restore. A backup that can't be read is skipped for the next one, but a
  * decline, or no answer from the signer, ends it: nothing more is asked.
- * @returns The connection and the app that saved it, or null if there's none.
+ * @returns The connection, the app that saved it, and whether every relay
+ * answered, or null if there's none. When one didn't, this backup may since have
+ * been deleted, so ask before connecting it.
  * Throws if none was found and some relays couldn't be asked.
  */
 export async function restoreNwcFromAnyApp(
   pubkey: string,
   again: AskAgain
-): Promise<{ connection: string; app: string } | null> {
+): Promise<{ connection: string; app: string; complete: boolean } | null> {
   if (!browser) return null;
   if (!_hasEncryptionSupport()) {
     throw new Error(
@@ -290,7 +292,7 @@ export async function restoreNwcFromAnyApp(
   let failure: unknown;
   for (const { event, app, ours } of backups) {
     try {
-      return { connection: await openNwcBackup(pubkey, event, ours, again), app };
+      return { connection: await openNwcBackup(pubkey, event, ours, again), app, complete };
     } catch (e) {
       if (isOver(again) || e instanceof DecryptTimeout) throw e;
       console.warn(`[NWC Restore] Couldn't read the ${app} backup:`, (e as Error)?.message);
