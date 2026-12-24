@@ -145,6 +145,17 @@ await visit('after checkout', `${PAID}cook`, async (page, { claims, refuseWith }
   await says(page, 'Your name must be at least 3 characters.');
   check('no check is left running', (await page.getByText('Checking availability').count()) === 0);
 
+  // Free when checked, but somebody else has it by the time it's saved.
+  await box.fill('una_raced');
+  await says(page, 'Available!');
+  refuseWith('Username is not available');
+  await button(page, 'Choose una_raced@zap.cooking').click();
+  await says(page, 'That name is taken. Try another.');
+  check('taken on save: not also "Available!"', (await page.getByText('Available!').count()) === 0);
+  check('taken on save: nothing to press', await button(page, 'Type a name above').isDisabled());
+  await shot(page, 'taken-on-save');
+  refuseWith('');
+
   await box.fill('una_cooks');
   refuseWith('Active membership required to claim NIP-05');
   await button(page, 'Choose una_cooks@zap.cooking').click();
@@ -157,7 +168,7 @@ await visit('after checkout', `${PAID}cook`, async (page, { claims, refuseWith }
   refuseWith('');
   await button(page, 'Choose una_cooks@zap.cooking').click();
   await says(page, "You're all set!");
-  check('a failed save can be tried again', claims.length === 3, claims);
+  check('a failed save can be tried again', claims.length === 4, claims);
 
   await says(page, ON_PROFILE);
   await shot(page, 'name-on-profile');

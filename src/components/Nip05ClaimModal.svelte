@@ -110,6 +110,7 @@
 
       if (!result.success) {
         error = saveProblem(result, unsure ? null : currentNip05);
+        if (error === NAME_TAKEN) isAvailable = false; // Taken after we checked.
         if (result.refused === false) unsure = true;
         return;
       }

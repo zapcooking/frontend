@@ -74,7 +74,7 @@
   /** They changed the box themselves, so a suggestion mustn't. */
   let touched = false;
   /** A suggestion we've just checked. */
-  let knownFree = '';
+  const knownFree = new Set<string>();
   let isFocused = false;
   let isAvailable: boolean | null = null;
   let isChecking = false;
@@ -106,7 +106,7 @@
       validationError = nameProblem(validation.error);
       isAvailable = null;
       isChecking = false;
-    } else if (username === knownFree) {
+    } else if (knownFree.has(username)) {
       validationError = null;
       isChecking = false;
       isAvailable = true;
@@ -288,7 +288,7 @@
     if (!name || !validateUsername(name).valid) return;
     if ((await checkUsername(name)) !== 'free') return;
     if (gone || touched || pubkey !== $userPublickey) return;
-    knownFree = name;
+    knownFree.add(name);
     username = name;
   }
 
@@ -395,7 +395,13 @@
       await tick();
       nameCard?.focus();
     } else {
-      saveError = nameProblem(result.error);
+      const problem = nameProblem(result.error);
+      if (problem === NAME_TAKEN && name === username) {
+        // Somebody took it after we checked, so pressing the button again can't help.
+        knownFree.delete(name);
+        isAvailable = false;
+        validationError = problem;
+      } else saveError = problem;
     }
     isClaiming = false;
   }

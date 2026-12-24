@@ -64,6 +64,7 @@ const type = (value: string) => {
   box().value = value;
   box().dispatchEvent(new Event('input', { bubbles: true }));
 };
+const takenOnSave = () => Response.json({ success: false, error: 'Username is not available' });
 const profile = (fields: object): ProfileState => ({
   status: 'found',
   profile: { pubkey: ME, ...fields } as never
@@ -175,6 +176,52 @@ describe('the page after payment', () => {
     ready();
     await settled();
     expect(box().value).toBe('');
+  });
+
+  it('treats a name that was taken before the save like any taken name', async () => {
+    app.profile.set(profile({ name: 'una' }));
+    visit();
+    await until(() => button('Choose una@zap.cooking'));
+    const works = server.claim;
+    server.claim = takenOnSave;
+    button('Choose una@zap.cooking').click();
+    await says('That name is taken. Try another.');
+    expect(text()).not.toContain('Available!');
+    expect(button('Type a name above').disabled).toBe(true);
+    // Typed again, it's checked again, though it was free when we suggested it.
+    server.taken = ['una'];
+    type('un');
+    type('una');
+    await settled(500);
+    await says('That name is taken. Try another.');
+    server.claim = works;
+    type('una_cooks');
+    await until(() => button('Choose una_cooks@zap.cooking'));
+    button('Choose una_cooks@zap.cooking').click();
+    await says("You're all set!");
+    expect(app.claims).toEqual(['una', 'una_cooks']);
+  });
+
+  it('keeps the button on after any other failed save', async () => {
+    visit();
+    await until(box);
+    type('una');
+    await until(() => button('Choose una@zap.cooking'));
+    server.claim = () => Response.json({ success: false, error: 'pq: x' }, { status: 500 });
+    button('Choose una@zap.cooking').click();
+    await says('We couldn’t save your name. Try again.');
+    expect(button('Choose una@zap.cooking').disabled).toBe(false);
+  });
+
+  it('says so when the short name is taken, and leaves the typed one alone', async () => {
+    visit();
+    await until(box);
+    type('una');
+    await until(() => button('Choose una@zap.cooking'));
+    server.claim = takenOnSave;
+    button(`Use ${SHORT} for now`).click();
+    await says('That name is taken. Try another.');
+    expect(button('Choose una@zap.cooking').disabled).toBe(false);
   });
 
   it('can use the short name for now', async () => {
@@ -306,6 +353,20 @@ describe('the Membership page', () => {
     await settled();
     expect(text()).toContain('We couldn’t save your name. Try again.');
     expect(text()).toContain('Your zap.cooking name: ana@zap.cooking');
+  });
+
+  it('turns the button off when the name was taken before the save', async () => {
+    visit();
+    await until(() => button('Choose a name'));
+    button('Choose a name').click();
+    server.claim = takenOnSave;
+    await choose('una');
+    await says('That name is taken. Try another.');
+    expect(text()).not.toContain('Available!');
+    expect(button('Choose this name').disabled).toBe(true);
+    type('una_cooks');
+    await says('Available!');
+    expect(button('Choose this name').disabled).toBe(false);
   });
 
   it("says it's already theirs, not that it's taken", async () => {
