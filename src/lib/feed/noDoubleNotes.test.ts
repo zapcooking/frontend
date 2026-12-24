@@ -3,6 +3,7 @@ import { NDKEvent } from '@nostr-dev-kit/ndk';
 import ts from 'typescript';
 import { describe, expect, it } from 'vitest';
 import { isEventMutedBy, isPubkeyMuted } from '../muteFilter';
+import { keepPantrySource } from '../relayHints';
 import { NoteCopies } from './noteCopies';
 
 /**
@@ -67,6 +68,7 @@ const makeFeed = new Function(
   'isEventMutedBy',
   'isPubkeyMuted',
   'NoteCopies',
+  'keepPantrySource',
   `const $ndk = {}, $userPublickey = 'me', $hiddenPosts = new Set();
   let $muteListStore = { muteList: null };
   let events = [], pendingEvents = [], pendingNewEvents = [], renderedNotes = new Set();
@@ -109,7 +111,8 @@ const makeFeed = new Function(
     }
   };`
 ) as (...deps: unknown[]) => Feed;
-const newFeed = () => makeFeed(NDKEvent, isEventMutedBy, isPubkeyMuted, NoteCopies);
+const newFeed = () =>
+  makeFeed(NDKEvent, isEventMutedBy, isPubkeyMuted, NoteCopies, keepPantrySource);
 
 const hex = (n: number) => n.toString(16).padStart(64, '0');
 const [FRIEND, OTHER, MUTED] = [hex(201), hex(202), hex(203)];

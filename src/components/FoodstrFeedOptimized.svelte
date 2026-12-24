@@ -50,6 +50,8 @@
   import { passesOnlyFoodStopgap } from '$lib/onlyFoodStopgap';
   import { isBlockedEvent } from '$lib/blockedAccounts';
   import { hiddenListReady } from '$lib/hiddenListClient';
+  import { isPantryOnly } from '$lib/pantryPosts';
+  import { keepPantrySource } from '$lib/relayHints';
   import NoteTotalLikes from './NoteTotalLikes.svelte';
   import NoteReactionPills from './NoteReactionPills.svelte';
   import NoteTotalComments from './NoteTotalComments.svelte';
@@ -1656,7 +1658,8 @@
       const eventStore = getEventStore();
       // Not reposts: only the note would be saved, without who reposted it, and
       // it would come back past a mute of that person.
-      const own = events.filter((e) => !getRepostedBy(e));
+      // Not Pantry posts: the copy wouldn't say so, and other tabs read this store.
+      const own = events.filter((e) => !getRepostedBy(e) && !isPantryOnly(e));
       await eventStore.storeEvents(own.slice(0, 100), 10 * 60 * 1000); // 10 min TTL
     } catch {
       // Cache write failed - non-critical
@@ -1758,7 +1761,9 @@
     try {
       const key = getInstantCacheKey(mode);
       // Store only essential event data (not full NDKEvent instances)
-      const rawEvents = eventsToCache.slice(0, INSTANT_CACHE_MAX_EVENTS).map((e) => ({
+      // Not Pantry posts: the copy wouldn't say so after a reload.
+      const own = eventsToCache.filter((e) => !isPantryOnly(e));
+      const rawEvents = own.slice(0, INSTANT_CACHE_MAX_EVENTS).map((e) => ({
         id: e.id,
         pubkey: e.pubkey,
         content: e.content,
@@ -2036,7 +2041,7 @@
     (expandedEvent as any)._repostedBy = sourceEvent.pubkey;
     (expandedEvent as any)._repostId = sourceEvent.id;
     (expandedEvent as any)._repostCreatedAt = sourceEvent.created_at;
-    return expandedEvent;
+    return keepPantrySource(sourceEvent, expandedEvent);
   }
 
   // Build an NDKEvent from the JSON blob embedded in a kind:6's content.

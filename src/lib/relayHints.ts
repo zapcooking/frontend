@@ -148,3 +148,16 @@ export function replyHintAuthors(
   inspect(parentEvent);
   return [...out];
 }
+
+/** True when the Pantry, the members' relay, is the only relay in `urls`. */
+export function onlyPantry(urls: string[]): boolean {
+  return urls.length > 0 && urls.every((url) => outboxKey(url) === PANTRY_KEY);
+}
+
+/** A post taken out of a repost that came only from the Pantry is a Pantry post too. */
+export function keepPantrySource<T>(repost: Parameters<typeof observedEventRelays>[0], inner: T): T {
+  if (onlyPantry(observedEventRelays(repost))) {
+    (inner as { _pantryRepost?: true })._pantryRepost = true;
+  }
+  return inner;
+}

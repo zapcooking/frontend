@@ -16,6 +16,7 @@
 import { NDKEvent, NDKRelaySet } from '@nostr-dev-kit/ndk';
 import type NDK from '@nostr-dev-kit/ndk';
 import { isBlockedEvent, rememberBlocked } from '$lib/blockedAccounts';
+import { keepPantrySource } from '$lib/relayHints';
 
 export const REPOST_EMBED_TIMEOUT_MS = 8000;
 
@@ -72,7 +73,7 @@ export async function fetchEventViaRepostEmbed(
           rememberBlocked(inner);
           return null;
         }
-        return new NDKEvent(ndk, inner);
+        return keepPantrySource(repost, new NDKEvent(ndk, inner));
       } catch {
         // Truncated or foreign embed — try the next repost.
         continue;
