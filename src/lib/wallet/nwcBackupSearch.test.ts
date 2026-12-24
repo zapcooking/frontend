@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { NDKEvent } from '@nostr-dev-kit/ndk';
 import { finalizeEvent, getPublicKey } from 'nostr-tools';
 import * as nip44 from 'nostr-tools/nip44';
 import { useWebSocketImplementation } from 'nostr-tools/relay';
@@ -253,6 +254,32 @@ describe('when some relays do not answer', () => {
     expect(await restore()).toMatchObject({ app: 'Sidecar', complete: false });
     h.relays['wss://mine.example'] = [];
     expect(await restore()).toMatchObject({ app: 'Sidecar', complete: true });
+  });
+
+  it("one under an old key isn't saved again then, which would undo the deletion", async () => {
+    const OLD = '55'.repeat(32);
+    const oldKey = nip44.v2.utils.getConversationKey(bytes(OLD), ME);
+    const stored = (name: string) => (name === 'nostrcooking_privateKey' ? OLD : null);
+    vi.stubGlobal('localStorage', { getItem: stored, setItem() {}, removeItem() {} });
+    const encrypt = async (_: string, text: string) => nip44.v2.encrypt(text, key);
+    vi.stubGlobal('window', { nostr: { nip44: { encrypt, decrypt: extension } } });
+    vi.spyOn(NDKEvent.prototype, 'sign').mockResolvedValue('signature');
+    const publish = vi.spyOn(NDKEvent.prototype, 'publish').mockResolvedValue(new Set());
+    const tags = [
+      ['d', OURS],
+      ['encryption', 'nip44']
+    ];
+    const content = nip44.v2.encrypt(url('gone'), oldKey);
+    h.relays['wss://app.example'] = [
+      finalizeEvent({ kind: 30078, created_at: 1, tags, content }, bytes(SK))
+    ];
+    h.own = { status: 'known', write: ['wss://mine.example'] };
+    h.relays['wss://mine.example'] = 'refuses';
+    expect(await restore()).toMatchObject({ connection: url('gone'), complete: false });
+    expect(publish).not.toHaveBeenCalled();
+    h.relays['wss://mine.example'] = [];
+    expect(await restore()).toMatchObject({ connection: url('gone'), complete: true });
+    expect(publish).toHaveBeenCalledTimes(1);
   });
 
   it("an unreadable relay list isn't proof either", async () => {

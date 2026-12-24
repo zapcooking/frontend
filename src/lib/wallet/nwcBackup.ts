@@ -220,13 +220,15 @@ const DECRYPT_TIMEOUT = 15000;
 
 /**
  * Open a backup and check that it holds a wallet connection. `ours`: saved by
- * this app, so it may be under a legacy key and is then saved again.
+ * this app, so it may be under a legacy key and is then saved again, unless it
+ * is `maybeDeleted`: a new copy would undo the deletion.
  */
 async function openNwcBackup(
   pubkey: string,
   event: BackupEvent,
   ours: boolean,
-  again?: AskAgain
+  again?: AskAgain,
+  maybeDeleted = false
 ): Promise<string> {
   const method = backupMethod(event);
 
@@ -257,7 +259,7 @@ async function openNwcBackup(
   // Encrypted under a legacy key (#897): republish under the session key
   // through the normal guarded path. Best effort — the restore stands
   // either way, and a blocked session (NIP-46) keeps the old backup.
-  if (source !== 'session') {
+  if (source !== 'session' && !maybeDeleted) {
     try {
       await backupNwcToNostr(pubkey, connectionString);
       noteLegacyMigration('NWC backup', source);
@@ -292,7 +294,8 @@ export async function restoreNwcFromAnyApp(
   let failure: unknown;
   for (const { event, app, ours } of backups) {
     try {
-      return { connection: await openNwcBackup(pubkey, event, ours, again), app, complete };
+      const connection = await openNwcBackup(pubkey, event, ours, again, !complete);
+      return { connection, app, complete };
     } catch (e) {
       if (isOver(again) || e instanceof DecryptTimeout) throw e;
       console.warn(`[NWC Restore] Couldn't read the ${app} backup:`, (e as Error)?.message);
