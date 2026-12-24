@@ -44,7 +44,7 @@
   /** Wider than a phone, a dialog with more in it than fits runs to the window's
    *  bottom edge instead of stopping short of it. */
   export let reachBottom = false;
-  /** Wider than a phone: a large dialog on the theme's plain background, with
+  /** Wider than a phone: a wider dialog on the theme's plain background, with
    *  nothing of the page showing through. Can change while the dialog is open. */
   export let expanded = false;
 
@@ -309,8 +309,6 @@
     }
     :global(dialog.dialog-expanded) {
       max-width: 60rem;
-      height: 95dvh;
-      max-height: 95dvh;
       /* Some themes' two surfaces are nearly the same color. (They set
          box-shadow on surfaces themselves.) */
       outline: 1px solid var(--color-input-border);

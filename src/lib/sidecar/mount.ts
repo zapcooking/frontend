@@ -359,26 +359,6 @@ export interface SavedDraft {
   reply?: MonoReplyContext;
 }
 
-/** A note stretched to the height of its dialog. `modal` selects the composer's root. */
-const fillsDialog = (modal: string) => `      ${modal}:has(.compose-sheet[data-tab="notes"]) { flex: 1 1 auto; display: flex; flex-direction: column; }
-      ${modal}:has(.compose-sheet[data-tab="notes"]) :is(.compose-page, .compose-body) {
-        flex: 1 1 auto; display: flex; flex-direction: column;
-      }
-      ${modal} .compose-sheet[data-tab="notes"] { flex: 1 1 auto; }
-      ${modal} .compose-sheet[data-tab="notes"] [data-mono="slot"]:has(> .compose-editor-wrap) {
-        flex: 1 0 160px; display: flex; flex-direction: column;
-      }
-      /* Grown from its least height, not from the text: a long note scrolls
-         inside the editor rather than stretching the dialog past the screen.
-         Never less than that, or its text would lie over the pictures. */
-      ${modal} .compose-sheet[data-tab="notes"] .compose-editor-wrap { flex: 1 1 0; min-height: 160px; display: flex; flex-direction: column; }
-      ${modal} .compose-sheet[data-tab="notes"] .compose-editor { flex: 1 1 0; min-height: 160px; max-height: none; }
-      /* Its preview takes the same room, so the footer is on the edge there too. */
-      ${modal} .compose-sheet[data-tab="notes"] [data-mono="slot"]:has(> .compose-preview) {
-        flex: 1 0 auto; display: flex; flex-direction: column;
-      }
-      ${modal} .compose-sheet[data-tab="notes"] .compose-preview { flex: 1 0 auto; }`;
-
 export interface MountOptions {
   tab?: MonoTab;
   live?: boolean;
@@ -863,15 +843,32 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
        the height there is: the chain from the dialog down to the editor
        stretches, the editor grows into the spare room, and the footer
        lands on the bottom edge instead of floating mid-screen. Phones
-       (Modal's full-screen breakpoint) and the expanded composer only:
-       otherwise the dialog sizes to its content and Sidecar's editor
-       height stands. */
+       only (Modal's full-screen breakpoint): wider, the dialog sizes to
+       its content and Sidecar's editor height stands. */
     @media (max-width: 767.98px) {
-${fillsDialog(':scope.mono-in-modal')}
+      :scope.mono-in-modal:has(.compose-sheet[data-tab="notes"]) { flex: 1 1 auto; display: flex; flex-direction: column; }
+      :scope.mono-in-modal:has(.compose-sheet[data-tab="notes"]) :is(.compose-page, .compose-body) {
+        flex: 1 1 auto; display: flex; flex-direction: column;
+      }
+      :scope.mono-in-modal .compose-sheet[data-tab="notes"] { flex: 1 1 auto; }
+      :scope.mono-in-modal .compose-sheet[data-tab="notes"] [data-mono="slot"]:has(> .compose-editor-wrap) {
+        flex: 1 0 160px; display: flex; flex-direction: column;
+      }
+      /* Grown from its least height, not from the text: a long note scrolls
+         inside the editor rather than stretching the dialog past the screen.
+         Never less than that, or its text would lie over the pictures. */
+      :scope.mono-in-modal .compose-sheet[data-tab="notes"] .compose-editor-wrap { flex: 1 1 0; min-height: 160px; display: flex; flex-direction: column; }
+      :scope.mono-in-modal .compose-sheet[data-tab="notes"] .compose-editor { flex: 1 1 0; min-height: 160px; max-height: none; }
+      /* Its preview takes the same room, so the footer is on the edge there too. */
+      :scope.mono-in-modal .compose-sheet[data-tab="notes"] [data-mono="slot"]:has(> .compose-preview) {
+        flex: 1 0 auto; display: flex; flex-direction: column;
+      }
+      :scope.mono-in-modal .compose-sheet[data-tab="notes"] .compose-preview { flex: 1 0 auto; }
     }
-    /* Expanded, the dialog has a set height too. */
+    /* Expanded, a note is as tall as its text: the dialog scrolls, not the
+       editor, with the footer docked below. */
     @media (min-width: 768px) {
-${fillsDialog(':scope.mono-in-modal.mono-expanded')}
+      :scope.mono-in-modal.mono-expanded .compose-sheet[data-tab="notes"] .compose-editor { max-height: none; }
     }
     /* The footer hangs this far below the sheet: scrolled to the sheet's end
        (the dock's arrow), the footer is in its own place. */
