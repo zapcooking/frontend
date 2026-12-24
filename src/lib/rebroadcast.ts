@@ -29,6 +29,7 @@ import { browser } from '$app/environment';
 import { ndk } from '$lib/nostr';
 import { standardRelays } from '$lib/consts';
 import { normalizeRelayUrl } from '$lib/relayListCache';
+import { isPantryOnly, PANTRY_POST_STAYS } from '$lib/pantryPosts';
 
 /** Hard cap so one tap can't open dozens of sockets on a phone. */
 export const MAX_REBROADCAST_RELAYS = 12;
@@ -200,7 +201,8 @@ export async function ensureSignedEvent(event: any): Promise<{ signed: any; sour
 }
 
 /**
- * Rebroadcast an already-signed event to expanded relays.
+ * Rebroadcast an already-signed event to expanded relays. Throws for a post
+ * that is only in the Pantry.
  *
  * @param event any signed NDKEvent (kind 1 short note, 30023 long form, …).
  * @param previouslyConfirmedUrls extra relay URLs known to already hold the
@@ -212,7 +214,11 @@ export async function rebroadcastEvent(
 ): Promise<RebroadcastResult> {
   if (!browser) throw new Error('Rebroadcast is browser-only');
 
+  if (isPantryOnly(event, previouslyConfirmedUrls)) throw new Error(PANTRY_POST_STAYS);
+
   const { signed, sourceUrls } = await ensureSignedEvent(event);
+  // Finding the signed copy can be what shows where the post is.
+  if (isPantryOnly(signed, sourceUrls)) throw new Error(PANTRY_POST_STAYS);
 
   const { NDKRelaySet } = await import('@nostr-dev-kit/ndk');
   const ndkInstance = get(ndk);
