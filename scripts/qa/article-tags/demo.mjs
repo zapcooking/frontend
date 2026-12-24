@@ -112,7 +112,7 @@ try {
   await goTo(page, `${BASE}/drafts`);
   await page.getByTitle('Edit draft').click();
   await input.waitFor();
-  await editor.getByRole('button', { name: 'Preview' }).click();
+  await editor.locator('[data-mono="subtab-preview"]').click();
   const shown = await editor.locator('.mono-read-preview-tag').allInnerTexts();
   check('the preview leaves the recipe tag out', shown.join() === '#bread', shown);
   await editor.locator('.mono-post').click();
