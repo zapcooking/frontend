@@ -83,7 +83,7 @@
 
     <p>Requests the mobile applications make to our servers also pass through Cloudflare, which processes IP addresses and request metadata in order to route traffic and protect against abuse. We do not use this information to determine or store your location, and the mobile applications do not request location access from your device.</p>
 
-    <p>To show who is a member, our website asks our servers about the people whose pictures, profiles or listings appear on the page, and the Android app asks about the person whose profile you open. If you're signed in, both may also ask about your own account. These requests include the public keys being checked but don't say who is asking. Like other requests to our servers, they pass through Cloudflare with your IP address, and they may appear in our hosting logs for a limited period. We don't use them to track which people or profiles you view.</p>
+    <p>To show who is a member, our website asks our servers about the people whose pictures, profiles or listings appear on the page, and the Android app asks about the person whose profile you open. If you're signed in, both may also ask about your own account, and some of those requests are signed with your key, which tells us they come from you. Requests about other people include their public keys but don't say who is asking. Like other requests to our servers, they pass through Cloudflare with your IP address, and they may appear in our hosting logs for a limited period. We don't use them to track which people or profiles you view.</p>
 
     <h3 class="text-xl font-semibold mt-6 mb-3" style="color: var(--color-text-primary)">1.5 On-Device Storage</h3>
 
