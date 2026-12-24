@@ -21,6 +21,8 @@ const h = vi.hoisted(() => {
     published: vi.fn(),
     onConnect: [] as Array<() => void>,
     onDisconnect: [] as Array<() => void>,
+    /** The inbox relays of the people a post mentions. */
+    inboxes: [] as string[],
     /** Asks the relays for an id. */
     findSent: vi.fn(),
     user: {
@@ -61,7 +63,7 @@ vi.mock('$lib/authManager', () => {
   return { getAuthManager: () => manager, whenAuthManagerCreated: async () => manager };
 });
 vi.mock('$lib/nip65Routing', () => ({
-  unionInboxRelayUrls: async (_event: unknown, urls: string[]) => urls
+  unionInboxRelayUrls: async (_event: unknown, urls: string[]) => [...urls, ...h.inboxes]
 }));
 vi.mock('$lib/relayListCache', () => ({ normalizeRelayUrl: (u: string) => u }));
 vi.mock('$lib/connectionMonitor', () => ({
@@ -1238,5 +1240,22 @@ describe('what signing out or changing account loses', () => {
     h.records.set('unowned', { ...unowned, id: 'unowned' });
     expect(await queue.publishQueue.clearOthers(BOB)).toBe(1);
     expect(stored()).toMatchObject([{ pubkey: BOB }]);
+  });
+});
+
+describe('a post for the Pantry only', () => {
+  afterEach(() => {
+    h.inboxes = [];
+  });
+  const relaysOf = async (mode: string) => {
+    const { publishQueue } = await import('./publishQueue');
+    const event = { kind: 1, tags: [['p', 'b'.repeat(64)]] };
+    const ndk = { pool: { relays: new Map([['wss://everyone.example', {}]]) } };
+    return (publishQueue as any).relayUrlsFor(event, mode, ndk);
+  };
+  it('does not go to the inboxes of the people it mentions', async () => {
+    h.inboxes = ['wss://their-inbox.example'];
+    expect(await relaysOf('pantry')).toEqual(['wss://pantry.example']);
+    expect(await relaysOf('all')).toEqual(['wss://everyone.example', 'wss://their-inbox.example']);
   });
 });
