@@ -7,6 +7,7 @@ import { createConnectionManager, getConnectionManager, resetConnectionManagerSi
 import { scheduleNdkCacheMaintenance } from './ndkCacheMaintenance';
 import { limitOutboxTracking } from './outboxTracking';
 import { dropBlockedEvents, hideBlockedProfiles, setOwnPubkey } from './blockedAccounts';
+import { countsAccount } from './countsAccount';
 
 // Storage keys
 const RELAYS_STORAGE_KEY = 'nostrcooking_relays';
@@ -631,6 +632,7 @@ export const ndk: Writable<NDK> = writable(currentNdk);
 export const userPublickey: Writable<string> = writable(
   (browser && localStorage.getItem('nostrcooking_loggedInPublicKey')) || ''
 );
+userPublickey.subscribe((pubkey) => countsAccount.set(pubkey));
 
 // People always get their own records, hidden or not. Not on the server, which many share.
 if (browser) userPublickey.subscribe(setOwnPubkey);
