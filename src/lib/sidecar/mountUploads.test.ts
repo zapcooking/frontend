@@ -23,6 +23,8 @@ const h = vi.hoisted(() => ({
   found: [] as Array<{ id: string; draftType: string; createdAt: number; expiresAt: number | null }>,
   /** What publishing a recipe comes to. */
   sent: { success: true } as Record<string, unknown>,
+  /** Notes and polls handed to the publish queue. */
+  posted: [] as Array<{ content: string; tags: string[][]; mode: string }>,
   gaveUp: (_address: string) => {},
   /** The recipe and article drafts on relays, and whether they could be read. */
   remote: [] as unknown[],
@@ -66,8 +68,9 @@ vi.mock('$lib/publishQueue', () => ({
       h.gaveUp = tell;
       return () => {};
     },
-    publishWithRetry: async (event: { pubkey: string }) => {
+    publishWithRetry: async (event: { pubkey: string; content: string; tags: string[][] }, mode: string) => {
       event.pubkey = h.pubkey;
+      h.posted.push({ content: event.content, tags: event.tags, mode });
       return h.sent;
     }
   }
@@ -1520,5 +1523,177 @@ describe('one draft in the place of another', () => {
     expect(chips()).toEqual(['#bread']);
     expect(note()).toBe('');
     handle.destroy();
+  });
+});
+
+describe('what Post sends', () => {
+  const editor = () => container.querySelector<HTMLElement>('.compose-editor')!;
+  const el = (name: string) => container.querySelector<HTMLButtonElement>(`[data-mono="${name}"]`)!;
+  const tool = (q: string) => container.querySelector<HTMLButtonElement>(q)!.click();
+  const chips = () => container.querySelector('[data-mono="opt-chips"]')!.textContent;
+  const type = (text: string) => {
+    editor().textContent = text;
+    editor().dispatchEvent(new Event('input', { bubbles: true }));
+  };
+  const stored = () => Object.values(loadNotes(h.pubkey));
+  const store = (...notes: Array<Partial<ComposerDraft> & { id: string }>) =>
+    storeNotes(
+      Object.fromEntries(
+        notes.map((n) => [n.id, { kind: 'note', text: '', media: [], poll: null, createdAt: 1, updatedAt: 1, ...n }])
+      ) as never,
+      {},
+      h.pubkey
+    );
+  const before = get(timerSettings);
+  const countdown = (on: boolean) => timerSettings.set({ ...before, postCountdownEnabled: on, postCountdownSecs: 30 });
+  /** Post, and wait until it counts. */
+  async function count() {
+    el('post').click();
+    await vi.waitFor(() => expect(el('cancel').hidden).toBe(false));
+  }
+  beforeEach(() => {
+    localStorage.clear();
+    sessionStorage.clear();
+    h.posted.length = 0;
+    userPublickey.set('');
+    userPublickey.set(h.pubkey);
+    container = document.createElement('div');
+    document.body.replaceChildren(container);
+    countdown(false);
+  });
+  afterEach(() => {
+    h.onSync = async () => {};
+    timerSettings.set(before);
+  });
+
+  it('is Pantry only and sensitive still, after closing and opening the draft again', async () => {
+    const first = await mount({ tab: 'notes', live: true });
+    type('For members');
+    tool('[title="Where this posts"]');
+    el('relay-mode-pantry').click();
+    tool('.mono-more-btn');
+    el('more-nsfw').click();
+    first.destroy();
+    const [draft] = stored();
+    expect(draft.send).toEqual({ pantryOnly: true, sensitive: true });
+
+    await mount({ tab: 'notes', live: true, initialComposerDraftId: draft.id });
+    expect(chips()).toContain('Pantry only');
+    expect(chips()).toContain('Sensitive');
+    countdown(false); // signing in loaded the account's own setting
+    el('post').click();
+    await vi.waitFor(() => expect(h.posted).toHaveLength(1));
+    expect(h.posted[0]).toMatchObject({ content: 'For members', mode: 'pantry' });
+    expect(h.posted[0].tags).toContainEqual(['content-warning', '']);
+  });
+
+  it('keeps the time and the relays picked, and gives a new note the usual ones', async () => {
+    const at = Math.floor(Date.now() / 1000) + 86_400;
+    store({ id: 'n1', text: 'Later', updatedAt: 9, send: { publishAt: at, relays: ['wss://two.example'] } });
+    await mount({ tab: 'notes' });
+    expect(el('post').textContent).toContain('Schedule');
+    tool('[title="Where this posts"]');
+    const boxes = () => [...container.querySelectorAll<HTMLInputElement>('.mono-relay-item input')].map((b) => b.checked);
+    expect(boxes()).toEqual([false, true]);
+    el('drafts').click();
+    container.querySelector<HTMLButtonElement>('.mono-drafts-new')!.click();
+    expect(el('post').textContent).not.toContain('Schedule');
+    tool('[title="Where this posts"]');
+    expect(boxes()).toEqual([true, true]);
+    expect(stored()[0].send).toEqual({ publishAt: at, relays: ['wss://two.example'] });
+  });
+
+  it('lets go of a time that has passed', async () => {
+    store({ id: 'n1', text: 'Late', send: { publishAt: 1000 } });
+    await mount({ tab: 'notes' });
+    expect(el('post').textContent).not.toContain('Schedule');
+  });
+
+  it('keeps a reply sensitive', async () => {
+    const parentEvent = { id: 'd'.repeat(64), pubkey: h.pubkey, kind: 1, content: 'Hi', tags: [] } as never;
+    const first = await mount({ tab: 'notes', replyContext: { parentEvent } });
+    type('Yum');
+    tool('.mono-more-btn');
+    el('more-nsfw').click();
+    first.destroy();
+    await mount({ tab: 'notes', replyContext: { parentEvent } });
+    expect(chips()).toContain('Sensitive');
+    deleteReplyDraft('d'.repeat(64));
+  });
+
+  it('stops counting when the note is changed, emptied, or sent another way', async () => {
+    countdown(true);
+    await mount({ tab: 'notes', live: true });
+    for (const change of [() => type('Soup and'), () => type(''), () => (tool('.mono-more-btn'), el('more-nsfw').click())]) {
+      type('Soup');
+      await count();
+      change();
+      expect(el('cancel').hidden).toBe(true);
+      expect(el('err').textContent).toContain('Not sent');
+    }
+    expect(h.posted).toEqual([]);
+  });
+
+  it('stops counting when the drafts list opens over it', async () => {
+    countdown(true);
+    await mount({ tab: 'notes', live: true });
+    type('Soup');
+    await count();
+    el('drafts').click();
+    expect(el('cancel').hidden).toBe(true);
+    expect(h.posted).toEqual([]);
+  });
+
+  it('sends the note Post was pressed on, whatever a sync brings while it counts', async () => {
+    for (const theirs of ['Another version', null]) {
+      countdown(true);
+      h.posted.length = 0;
+      store({ id: 'n1', text: 'Soup', relay: { d: 'n1', k: 1, at: 1, sum: 'x' } });
+      let end = () => {};
+      h.onSync = () => new Promise<void>((done) => (end = done));
+      const handle = await mount({ tab: 'notes', live: true });
+      await count();
+      if (theirs) store({ id: 'n1', text: theirs, relay: { d: 'n1', k: 1, at: 99, sum: 'y' } });
+      else storeNotes({}, {}, h.pubkey);
+      end();
+      await settle();
+      expect(editor().textContent).toBe('Soup');
+      el('post').click(); // Post now
+      await vi.waitFor(() => expect(h.posted).toHaveLength(1));
+      expect(h.posted[0].content).toBe('Soup');
+      handle.destroy();
+      localStorage.clear();
+      sessionStorage.clear();
+    }
+  });
+
+  it('never sends an empty note', async () => {
+    await mount({ tab: 'notes', live: true });
+    el('post').disabled = false;
+    el('post').click();
+    await settle();
+    expect(el('err').textContent).toBe('Write something first.');
+    expect(h.posted).toEqual([]);
+  });
+});
+
+describe('the expand button', () => {
+  it('is there when the host can resize, and says which way it goes', async () => {
+    container = document.createElement('div');
+    document.body.replaceChildren(container);
+    const asked: boolean[] = [];
+    const handle = await mount({ tab: 'notes', inModal: true, onExpandedChange: (on) => asked.push(on) });
+    const root = container.querySelector('.mono-root')!;
+    const button = container.querySelector<HTMLButtonElement>('[data-mono="expand"]')!;
+    expect(button.previousElementSibling).toBe(container.querySelector('[data-mono="drafts"]'));
+    expect(button.nextElementSibling).toBe(container.querySelector('[data-mono="close"]'));
+    expect([button.title, root.classList.contains('mono-expanded')]).toEqual(['Expand composer', false]);
+    button.click();
+    expect([button.title, root.classList.contains('mono-expanded')]).toEqual(['Shrink composer', true]);
+    button.click();
+    expect(asked).toEqual([true, false]);
+    handle.destroy();
+    await mount({ tab: 'notes' });
+    expect(container.querySelector('[data-mono="expand"]')).toBeNull();
   });
 });

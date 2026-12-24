@@ -1301,3 +1301,23 @@ describe('adoptAnonDrafts on sign-in', () => {
     expect(Object.values(loadDrafts('')).map((d) => d.text)).toEqual(['Do not lose me']);
   });
 });
+
+describe('how a draft is sent', () => {
+  const fields = { kind: 'note' as const, text: 'Soup', media: [], poll: null };
+  const send = { pantryOnly: true as const };
+
+  it('stays with it through a save that does not mention it, and another device\'s edit', () => {
+    const one = writeDraft({}, {}, 'n1', { ...fields, send }, 1000);
+    const two = writeDraft(one.all, {}, 'n1', { ...fields, text: 'Soup!' }, 2000);
+    expect(two.all.n1.send).toEqual(send);
+    const synced = { n1: { ...two.all.n1, relay: { d: 'n1', k: 1, at: 2, sum: contentSum(two.all.n1) } } };
+    const merged = mergeRemote(synced, {}, [{ d: 'n1', k: 1, at: 9, fields: { ...fields, text: 'Theirs' } }]);
+    expect(merged.all.n1).toMatchObject({ text: 'Theirs', send });
+  });
+
+  it('goes back to the usual way when told to, and is no reason to upload it again', () => {
+    const one = writeDraft({}, {}, 'n1', { ...fields, send }, 1000);
+    expect(contentSum(one.all.n1)).toBe(contentSum(fields));
+    expect(writeDraft(one.all, {}, 'n1', { ...fields, send: undefined }, 2000).all.n1.send).toBeUndefined();
+  });
+});

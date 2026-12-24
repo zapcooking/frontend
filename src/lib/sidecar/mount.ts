@@ -226,6 +226,7 @@ import {
   type DraftKind,
   type DraftMedia,
   type PollDraft,
+  type SendChoices,
   type UploadedMediaPatch,
   unopenedText
 } from '$lib/composerDrafts';
@@ -2886,7 +2887,8 @@ ${fillsDialog(':scope.mono-in-modal.mono-expanded')}
         media: toReplyMediaAttachments(draft.media),
         poll: pollConfigFromDraft(draft.poll, nowSecs),
         pollDraft: draft.poll,
-        tab: rec?.tab
+        tab: rec?.tab,
+        send: rec?.send
       });
       from.savedReply = replyIsSaved();
       return true;
@@ -2931,8 +2933,42 @@ ${fillsDialog(':scope.mono-in-modal.mono-expanded')}
       // A poll carries no attachments, and a note no poll.
       media: editorTab === 'polls' ? [] : (media.slice() as DraftMedia[]),
       poll: editorTab === 'polls' ? (pollDraft as PollDraft | null) || null : null,
-      ...(replacesUnsent ? { replacesUnsent } : {})
+      ...(replacesUnsent ? { replacesUnsent } : {}),
+      send: sendChoices()
     };
+  }
+
+  /** What was chosen for the post on screen, to be kept with its draft. */
+  function sendChoices(): SendChoices | undefined {
+    const send: SendChoices = {
+      ...(relayMode === 'pantry' ? { pantryOnly: true } : {}),
+      ...(chosenRelays.size < allRelays.length ? { relays: [...chosenRelays] } : {}),
+      ...(isSensitive ? { sensitive: true } : {}),
+      ...(scheduledAt !== null && !rescheduling ? { publishAt: scheduledAt } : {})
+    };
+    return Object.keys(send).length ? send : undefined;
+  }
+
+  /** A draft's own choices, with the draft. */
+  function applySend(send: SendChoices | undefined) {
+    relayMode = send?.pantryOnly ? 'pantry' : (opts.initialRelayMode ?? 'all');
+    const kept = allRelays.filter((url) => send?.relays?.includes(url));
+    chosenRelays.clear();
+    for (const url of kept.length ? kept : allRelays) chosenRelays.add(url);
+    isSensitive = !!send?.sensitive;
+    const at = send?.publishAt;
+    // A time that has passed would be refused: the post waits for a new one.
+    scheduledAt = at && submitTimeProblem(at, Math.floor(Date.now() / 1000)) === null ? at : null;
+    if (!relayPopover.hidden) closeRelayPopover();
+    paintOptionChips();
+    postLabel.textContent = postLabelText();
+  }
+
+  /** How the post is sent was changed: part of the draft, like its words. */
+  function sendChanged() {
+    stopSend('you changed how it is sent');
+    blankSinceOpen = false;
+    if (currentTab === editorTab && draftHasContent(noteFields())) draftSaveSoon();
   }
 
   const recipeHasContent = () => recipeStateHasContent(recipeForm);
@@ -3118,7 +3154,8 @@ ${fillsDialog(':scope.mono-in-modal.mono-expanded')}
         media: toReplyMediaAttachments(media),
         poll: pollConfigFromDraft(pollDraft as PollDraft | null, nowSecs),
         pollDraft: pollDraft as PollDraft | null,
-        tab: editorTab
+        tab: editorTab,
+        send: sendChoices()
       });
       session.savedReply = replyIsSaved();
       return true;
@@ -3166,8 +3203,11 @@ ${fillsDialog(':scope.mono-in-modal.mono-expanded')}
     return ok;
   }
 
-  /** Put a draft (or nothing) in the editor, as the one being written. */
-  function loadEditor(d: ComposerDraft | null, id: string | null = d ? d.id : null) {
+  /** Put a draft (or nothing) in the editor, as the one being written. `keepSend`
+   *  leaves what is chosen on screen standing where the draft says nothing. */
+  function loadEditor(d: ComposerDraft | null, id: string | null = d ? d.id : null, keepSend = false) {
+    stopSend('the note changed');
+    applySend(keepSend ? { ...sendChoices(), ...d?.send } : d?.send);
     closeAltEditor(false);
     blankSinceOpen = false;
     activeId = id;
@@ -3236,12 +3276,13 @@ ${fillsDialog(':scope.mono-in-modal.mono-expanded')}
     parked[editorTab] = activeId;
     editorTab = tab;
     const id = parked[tab];
-    loadEditor(id ? loadDrafts(mountOwner)[id] || null : latestOfKind(kindOfTab(tab)), id || undefined);
+    loadEditor(id ? loadDrafts(mountOwner)[id] || null : latestOfKind(kindOfTab(tab)), id || undefined, true);
     blankSinceOpen = !activeId;
   }
 
   function draftSaveSoon() {
     if (destroyed) return;
+    stopSend('you changed it');
     tabDirty = true;
     blankSinceOpen = false;
     if (currentTab === 'recipes') recipeEdited = true;
@@ -3282,7 +3323,9 @@ ${fillsDialog(':scope.mono-in-modal.mono-expanded')}
     // (a remote edit, a remote deletion, or a newer draft when blank).
     if (!isReplyMode && (currentTab === 'notes' || currentTab === 'polls')) {
       const all = loadDrafts(mountOwner);
-      if (!tabDirty && !draftTimer && !posting) {
+      // From Post on, the note is the one Post was pressed on.
+      const sending = posting || checkingPost || countdownRaf !== null;
+      if (!tabDirty && !draftTimer && !sending) {
         if (activeId) {
           const remote = all[activeId] || null;
           if (!remote) {
@@ -3295,7 +3338,7 @@ ${fillsDialog(':scope.mono-in-modal.mono-expanded')}
           }
         } else if (blankSinceOpen && !draftHasContent(noteFields())) {
           const latest = latestOfKind(kindOfTab(editorTab));
-          if (latest) loadEditor(latest);
+          if (latest) loadEditor(latest, latest.id, true);
         }
       } else if (activeId) {
         // User typed during the 600ms debounce before pull finished, and a
@@ -3419,6 +3462,7 @@ ${fillsDialog(':scope.mono-in-modal.mono-expanded')}
       closeDraftsPane();
       return;
     }
+    stopSend('you opened your drafts'); // the list covers its Cancel button
     draftsFilter = 'all'; // a filter left on would look like drafts gone missing
     reviewingConverted = false;
     pickedConverted.clear();
@@ -4189,6 +4233,7 @@ ${fillsDialog(':scope.mono-in-modal.mono-expanded')}
       if (replyDraftKey && me() && !get(replyPublishingStore).has(replyDraftKey)) {
         const rec = getReplyDraft(replyDraftKey, me());
         if (rec) {
+          applySend(rec.send);
           editorApi.setText(rec.text || '');
           const restoredMedia = fromReplyMediaAttachments(rec.media);
           media.push(...restoredMedia);
@@ -4328,6 +4373,7 @@ ${fillsDialog(':scope.mono-in-modal.mono-expanded')}
       session = { id: activeId };
       activeLoadedRelayAt = requestedDraft.relay?.at ?? 0;
       activeLoadedSum = contentSum(requestedDraft);
+      applySend(requestedDraft.send);
       editorApi.setText(requestedDraft.text);
       if (requestedDraft.kind === 'note') media.push(...requestedDraft.media.map((m) => ({ ...m })));
       pollDraft = requestedDraft.poll ? JSON.parse(JSON.stringify(requestedDraft.poll)) : null;
@@ -4342,6 +4388,7 @@ ${fillsDialog(':scope.mono-in-modal.mono-expanded')}
       activeLoadedSum = latest ? contentSum(latest) : '';
       blankSinceOpen = !latest;
       if (latest) {
+        applySend(latest.send);
         editorApi.setText(latest.text);
         if (latest.kind === 'note') media.push(...latest.media.map((m) => ({ ...m })));
         pollDraft = latest.poll ? JSON.parse(JSON.stringify(latest.poll)) : null;
@@ -5120,6 +5167,7 @@ ${fillsDialog(':scope.mono-in-modal.mono-expanded')}
     allBtn.append(ph(GlobeIcon, 14), document.createTextNode('All relays'));
     allBtn.addEventListener('click', () => {
       relayMode = 'all';
+      sendChanged();
       paintOptionChips();
       renderRelayPopover();
     });
@@ -5130,6 +5178,7 @@ ${fillsDialog(':scope.mono-in-modal.mono-expanded')}
     pantryBtn.append(ph(StorefrontIcon, 14), document.createTextNode('Pantry only'));
     pantryBtn.addEventListener('click', () => {
       relayMode = 'pantry';
+      sendChanged();
       paintOptionChips();
       renderRelayPopover();
     });
@@ -5167,6 +5216,7 @@ ${fillsDialog(':scope.mono-in-modal.mono-expanded')}
               box.checked = true;
               showToast('info', 'A post needs at least one relay.');
             }
+            sendChanged();
           };
           label.append(box, document.createTextNode(url));
           list.appendChild(label);
@@ -5557,6 +5607,7 @@ ${fillsDialog(':scope.mono-in-modal.mono-expanded')}
       if (getWordCount(articleForm.body) < 50) return 'Articles must be at least 50 words.';
       return null;
     }
+    if (currentTab === 'notes' && !editorApi.getText().trim() && !media.length) return 'Write something first.';
     if (isReplyMode && replyMissingImage())
       return replyContext?.requireImageMessage || 'Add a photo to post.';
     if (currentTab === 'polls' && (!editorApi.getText().trim() || !pollDraftIsValid(pollDraft as PollDraft | null)))
@@ -6107,6 +6158,13 @@ ${fillsDialog(':scope.mono-in-modal.mono-expanded')}
     refreshPostState();
   }
 
+  /** The countdown ends without sending, and says why. */
+  function stopSend(why: string) {
+    if (countdownRaf === null || destroyed) return;
+    stopCountdown();
+    errEl.textContent = `Not sent, because ${why}. Press Post when it is ready.`;
+  }
+
   function stopCountdown() {
     if (countdownRaf !== null) cancelAnimationFrame(countdownRaf);
     countdownRaf = null;
@@ -6223,6 +6281,12 @@ ${fillsDialog(':scope.mono-in-modal.mono-expanded')}
       errEl.textContent = 'Still mining your last post. One at a time.';
       return;
     }
+    // An upload above takes a while, and the note can be emptied meanwhile.
+    const changed = postValidation();
+    if (changed) {
+      errEl.textContent = changed;
+      return;
+    }
     setPosting(true);
     // The button says where the post is; nothing repeats it beside it.
     // Signing first, since a remote signer can keep it waiting there.
@@ -6334,7 +6398,8 @@ ${fillsDialog(':scope.mono-in-modal.mono-expanded')}
           media: toReplyMediaAttachments(media),
           poll: pollConfigFromDraft(pollDraft as PollDraft | null, nowSecs),
           pollDraft: pollDraft as PollDraft | null,
-          tab: editorTab
+          tab: editorTab,
+          send: sendChoices()
         };
         const bits = powBits;
         if (draftTimer) {
@@ -7030,6 +7095,7 @@ ${fillsDialog(':scope.mono-in-modal.mono-expanded')}
         () => renderRelayPopover(),
         () => {
           relayMode = 'all';
+          sendChanged();
           paintOptionChips();
           if (!relayPopover.hidden) renderRelayPopover();
         },
@@ -7043,6 +7109,7 @@ ${fillsDialog(':scope.mono-in-modal.mono-expanded')}
         () => openMoreOptions('main'),
         () => {
           isSensitive = false;
+          sendChanged();
           paintOptionChips();
           if (!moreLayer.hidden) renderMoreOptions();
         },
@@ -7070,6 +7137,7 @@ ${fillsDialog(':scope.mono-in-modal.mono-expanded')}
         () => openMoreOptions('schedule'),
         () => {
           scheduledAt = null;
+          sendChanged();
           postLabel.textContent = postLabelText();
           paintOptionChips();
           if (!moreLayer.hidden) renderMoreOptions();
@@ -7254,6 +7322,7 @@ ${fillsDialog(':scope.mono-in-modal.mono-expanded')}
           const picked = validate();
           if (picked !== null) {
             scheduledAt = picked;
+            sendChanged();
             postLabel.textContent = postLabelText();
             closeMoreOptions(true);
           }
@@ -7269,6 +7338,7 @@ ${fillsDialog(':scope.mono-in-modal.mono-expanded')}
         clearBtn.textContent = 'Clear';
         clearBtn.addEventListener('click', () => {
           scheduledAt = null;
+          sendChanged();
           postLabel.textContent = postLabelText();
           closeMoreOptions(true);
         });
@@ -7282,6 +7352,7 @@ ${fillsDialog(':scope.mono-in-modal.mono-expanded')}
         const picked = validate();
         if (picked === null) return;
         scheduledAt = picked;
+        sendChanged();
         postLabel.textContent = postLabelText();
         closeMoreOptions(true);
       });
@@ -7412,6 +7483,7 @@ ${fillsDialog(':scope.mono-in-modal.mono-expanded')}
         testId: 'more-nsfw',
         onClick: () => {
           isSensitive = !isSensitive;
+          sendChanged();
           paintOptionChips();
           renderMoreOptions();
         }
@@ -9900,6 +9972,7 @@ ${fillsDialog(':scope.mono-in-modal.mono-expanded')}
     blankSinceOpen = false;
     pollDraft = null;
     media.length = 0;
+    applySend(undefined); // not the choices of the draft restored above
     relayMode = restore.relayMode;
     const rawMedia = Array.isArray(restoredDraft?.media)
       ? (restoredDraft.media as MediaAttachment[])

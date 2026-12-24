@@ -95,6 +95,17 @@ export interface RelayPointer {
   sum: string;
 }
 
+/** How a draft will be sent, where that is not the usual way. It stays on this
+ *  device: other apps read the relay copy, and it has no place for this. */
+export interface SendChoices {
+  pantryOnly?: true;
+  /** The relays picked, when not all of them. */
+  relays?: string[];
+  sensitive?: true;
+  /** Unix seconds. */
+  publishAt?: number;
+}
+
 export interface ComposerDraft {
   id: string;
   kind: DraftKind;
@@ -103,6 +114,7 @@ export interface ComposerDraft {
   poll: PollDraft | null;
   /** Device-local publishQueue entry replaced when this draft is posted or scheduled. */
   replacesUnsent?: string;
+  send?: SendChoices;
   createdAt: number;
   updatedAt: number;
   relay?: RelayPointer;
@@ -219,6 +231,8 @@ export interface DraftFields {
   media: DraftMedia[];
   poll: PollDraft | null;
   replacesUnsent?: string;
+  /** Left out, the draft keeps what it has; undefined is the usual way. */
+  send?: SendChoices;
 }
 
 /**
@@ -257,6 +271,7 @@ export function writeDraft(
   const unchanged = !!prev && contentSum(prev) === contentSum(fields);
   nextAll[draftId] = {
     id: draftId,
+    ...(prev?.send ? { send: prev.send } : {}),
     ...fields,
     createdAt: prev ? prev.createdAt : nowMs,
     updatedAt: unchanged ? prev.updatedAt : nowMs,
@@ -509,6 +524,8 @@ export function mergeRemote(
     next[it.d] = {
       id: it.d,
       ...it.fields,
+      // Still this person's note: another device's edit does not make it public.
+      ...(local?.send ? { send: local.send } : {}),
       createdAt: local && !forked[it.d] ? local.createdAt : it.at * 1000,
       updatedAt:
         local && !forked[it.d] && local.updatedAt > it.at * 1000 ? local.updatedAt : it.at * 1000,

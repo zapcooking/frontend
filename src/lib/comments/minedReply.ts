@@ -35,7 +35,7 @@ import { addPendingOp, removePendingOp } from '$lib/stores/pendingOps';
 import { showToast } from '$lib/toast';
 import type { MediaAttachment } from '$lib/composerMedia';
 import type { PollConfig } from '$lib/polls';
-import type { PollDraft } from '$lib/composerDrafts';
+import type { PollDraft, SendChoices } from '$lib/composerDrafts';
 import { eventIdPath } from '$lib/utils/eventUrl';
 import { getAuthManager } from '$lib/authManager';
 
@@ -49,6 +49,7 @@ export interface ReplyDraft {
   media: MediaAttachment[];
   poll: PollConfig | null;
   pollDraft?: PollDraft | null;
+  send?: SendChoices;
 }
 
 export interface MinedReplyOptions {

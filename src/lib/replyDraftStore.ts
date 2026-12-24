@@ -1,7 +1,7 @@
 import { writable } from 'svelte/store';
 import type { MediaAttachment } from '$lib/composerMedia';
 import type { PollConfig } from '$lib/polls';
-import type { PollDraft } from '$lib/composerDrafts';
+import type { PollDraft, SendChoices } from '$lib/composerDrafts';
 
 /**
  * Reply drafts — auto-saved when a reply composer closes with unsent
@@ -35,6 +35,7 @@ export interface ReplyDraftRecord {
   pollDraft?: PollDraft | null;
   /** The tab it was being written on. Drafts from before this open on their poll. */
   tab?: 'notes' | 'polls';
+  send?: SendChoices;
   /** Short display snippet for the dock pill. */
   preview: string;
   savedAt: number;
@@ -139,6 +140,7 @@ export function saveReplyDraft(
     poll: PollConfig | null;
     pollDraft?: PollDraft | null;
     tab?: 'notes' | 'polls';
+    send?: SendChoices;
   }
 ): void {
   if (!targetId || !pubkey) return;
@@ -154,6 +156,7 @@ export function saveReplyDraft(
     poll: draft.poll,
     ...(draft.poll && draft.pollDraft ? { pollDraft: draft.pollDraft } : {}),
     ...(draft.tab ? { tab: draft.tab } : {}),
+    ...(draft.send ? { send: draft.send } : {}),
     preview: draftPreview(draft.text, draft.media, draft.poll),
     // Strictly increasing per target, so two saves inside one millisecond
     // still read as different revisions (see replyDraftRevision).
