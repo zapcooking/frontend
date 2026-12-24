@@ -3249,15 +3249,23 @@
       // Get followed users to exclude from Global feed
       const followedSet = new Set(followedPubkeysForRealtime);
 
-      const newEvents = contentEvents.filter((e) => {
+      const allowed = contentEvents.filter((e) => {
         if (isReply(e)) return false;
         if (!passesFeedFilters(e)) return false;
         if (followedSet.size > 0) {
           const authorKey = getAuthorKey(e);
           if (authorKey && followedSet.has(authorKey)) return false;
         }
-        return isFirstCopy(e);
+        return true;
       });
+
+      // Open reposts first: the feed lists a repost under its note's id, so
+      // that is the id to check.
+      const newEvents: NDKEvent[] = [];
+      for (const raw of allowed) {
+        const event = expandRepostEvent(raw);
+        if (event?.id && isFirstCopy(event)) newEvents.push(event);
+      }
 
       if (newEvents.length > 0) {
         if (isScrolledToTop) {
@@ -3331,20 +3339,17 @@
     if (!rafScheduled) {
       rafScheduled = true;
       requestAnimationFrame(() => {
-        // Sort by repost time when present (so reposted notes surface alongside the repost),
-        // otherwise by the event's own created_at.
-        const sortedBatch = batch.sort((a, b) => getEventSortTime(b) - getEventSortTime(a));
-
         // Same gate as fetchFreshAndMerge / runContentRefresh: only mutate the
         // rendered list while the user is at the top. Prepending mid-scroll
         // shifts content under the user's finger on iOS Safari (no scroll
         // anchoring support) — divert to the "N new posts" pill instead.
         if (isScrolledToTop) {
-          events = [...sortedBatch, ...events].sort(
-            (a, b) => getEventSortTime(b) - getEventSortTime(a)
-          );
+          // A background refresh can have added one of these while it waited
+          // here. The same id twice in `events` stops the whole feed, so the
+          // copy already on screen stays and the other is dropped.
+          events = dedupeAndSort([...events, ...batch]);
         } else {
-          pendingNewEvents = [...pendingNewEvents, ...sortedBatch];
+          pendingNewEvents = [...pendingNewEvents, ...batch];
           showNewPostsButton = true;
         }
 
@@ -4051,8 +4056,10 @@
       batchTimeout = null;
     }
     if (pendingEvents.length > 0) {
+      // Not the ones a background refresh has put on screen since.
+      const onScreen = new Set(events.map((e) => e.id));
       for (const e of pendingEvents) {
-        seenEventIds.delete(e.id);
+        if (!onScreen.has(e.id)) seenEventIds.delete(e.id);
       }
       pendingEvents = [];
     }
@@ -4918,8 +4925,8 @@
           if (hydratedEvents.length >= 5) {
             forgetSeen();
             paginationFloorTs = null;
-            hydratedEvents.forEach((e: any) => seenEventIds.add(e.id));
-            events = hydratedEvents;
+            // Also drops a note that an earlier visit saved twice.
+            events = dedupeAndSort(hydratedEvents);
             preseedRenderedNotes(20);
             loading = false;
             error = false;
@@ -4978,8 +4985,8 @@
           if (hydratedEvents.length >= 5) {
             forgetSeen();
             paginationFloorTs = null;
-            hydratedEvents.forEach((e: any) => seenEventIds.add(e.id));
-            events = hydratedEvents;
+            // Also drops a note that an earlier visit saved twice.
+            events = dedupeAndSort(hydratedEvents);
             preseedRenderedNotes(20);
             loading = false;
             error = false;
@@ -5116,10 +5123,8 @@
       : [];
 
     if (hydratedEvents.length >= 5) {
-      // Add to seen set
-      hydratedEvents.forEach((e: any) => seenEventIds.add(e.id));
-
-      events = hydratedEvents;
+      // Marks them as seen, and drops a note that an earlier visit saved twice.
+      events = dedupeAndSort(hydratedEvents);
       preseedRenderedNotes(20);
       loading = false; // No loading spinner - we have content!
       feedInitialLoadDone.set(true);
