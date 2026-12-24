@@ -14,6 +14,7 @@ import { isCheffyRoute } from '$lib/cheffyRoutes';
 import { PROMO_BAR_DOCK_OWNER } from '$lib/cookPlusPromoBar';
 import type { MembershipStatus } from '$lib/stores/membershipStatus';
 import type { CheckoutProduct } from './lightningCheckout';
+import { planPeriod, renewPath, type PlanPeriod } from './planPeriod';
 
 /** Name under which the notice claims the bottom dock (see $lib/stores/bottomDock). */
 export const RENEW_NOTICE_DOCK_OWNER = 'renew-notice';
@@ -25,17 +26,14 @@ export const LIGHTNING_TERM_PREFIX = 'zapcooking_lightning_term:';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 const SHOW_FROM_MS = 7 * DAY_MS;
-/** Longer than a month's membership, shorter than two. */
-const ONE_MONTH_MS = 32 * DAY_MS;
 
-export type Period = 'annual' | 'monthly';
 export type Phase = 'ending' | 'ended';
 
 /** A Cook+ membership paid by Lightning, as this browser last heard of it. */
 export interface LightningTerm {
   /** ms */
   end: number;
-  period: Period;
+  period: PlanPeriod;
   /** Notices they closed, for this end date. */
   closed: Phase[];
 }
@@ -71,7 +69,7 @@ function writeTerm(pubkey: string, term: LightningTerm): void {
   changed();
 }
 
-function saveTerm(pubkey: string, end: number, period: Period): void {
+function saveTerm(pubkey: string, end: number, period: PlanPeriod): void {
   const before = readTerm(pubkey);
   writeTerm(pubkey, { end, period, closed: before?.end === end ? before.closed : [] });
 }
@@ -95,7 +93,7 @@ export function closeNotice(pubkey: string, phase: Phase): void {
 
 /** The server confirmed a Lightning payment. */
 export function rememberPayment(
-  paid: { pubkey: string; product: CheckoutProduct; period?: Period },
+  paid: { pubkey: string; product: CheckoutProduct; period?: PlanPeriod },
   subscriptionEnd: unknown
 ): void {
   const end = Date.parse(String(subscriptionEnd));
@@ -129,14 +127,12 @@ export function rememberOwnRecord(pubkey: string, record: OwnRecord, now = Date.
   if (!lightning || Number.isNaN(end) || calledOff || NOT_COOK_PLUS.includes(member?.tier ?? '')) {
     return forgetTerm(pubkey);
   }
-  saveTerm(pubkey, end, periodOf(pubkey, end, member?.subscription_start));
-}
-
-/** The server doesn't say which plan it was. Several months in a row look like a year. */
-function periodOf(pubkey: string, end: number, start: string | undefined): Period {
   const known = readTerm(pubkey);
-  if (known?.end === end) return known.period;
-  return end - Date.parse(start ?? '') <= ONE_MONTH_MS ? 'monthly' : 'annual';
+  const period =
+    known?.end === end
+      ? known.period
+      : planPeriod(member?.subscription_start, member?.subscription_end ?? '');
+  saveTerm(pubkey, end, period);
 }
 
 // ── What to show ────────────────────────────────────────────────
@@ -171,7 +167,7 @@ export function renewNotice(
       phase === 'ending'
         ? `Your Cook+ ends on ${dateOf(term.end)}. It won't renew by itself.`
         : `Your Cook+ ended on ${dateOf(term.end)}.`,
-    href: `/membership/cook-plus-checkout?period=${term.period}`
+    href: renewPath(term.period)
   };
 }
 
