@@ -142,26 +142,42 @@ export async function saveDraftToRelays(id: string): Promise<boolean> {
 	const draft = here();
 	if (!draft) return false;
 	const date = await uploadDate(owner, draft);
-	if (date === null) return false;
-	if (date === 'newer') {
-		// From another device, or this very save: a sync tells, and merges it.
+	const before = here();
+	if (!date || !before) return false;
+	if (date.later !== undefined) {
+		// From another device, or an earlier save sent late: a sync tells, and merges it.
 		await syncDraftsFromRemote();
 		const merged = here();
-		return !!merged && articleRelayState(merged) === 'synced';
+		if (!merged) return false;
+		if (!sameArticle(merged, before)) return keepAsOwnDraft(before);
+		// Not sent, unless that copy was read and holds an older save.
+		if ((onRelays.get(id) ?? 0) < date.later) return false;
+		if (articleRelayState(merged) === 'synced') return true;
 	}
-	// As it is now: it can have been changed or deleted meanwhile.
-	const now = here();
-	if (!now) return false;
+	// As it is now: it can have been changed or deleted meanwhile, in another tab too.
+	const stored = loadDraftList<ArticleDraft>(ARTICLE_DRAFTS, owner);
+	const [mine, theirs] = [here(), stored.find((d) => d.id === id)];
+	if (!mine || !theirs) return false;
+	const latest = theirs.updatedAt > mine.updatedAt ? theirs : mine;
 	cancelPendingPublish(id);
-	const sent = { ...now, localOnly: undefined };
-	drafts.update((all) => {
-		const next = all.map((d) => (d.id === id ? sent : d));
-		persistDrafts(next);
-		return next;
-	});
-	const success = await publishArticleDraft(sent, owner, Math.max(date, sent.updatedAt)).catch(() => false);
+	const sent = { ...latest, localOnly: undefined };
+	// Only this one is written: another tab may have saved others since.
+	if (theirs.localOnly) persistDrafts(stored.map((d) => (d.id === id ? sent : d)));
+	drafts.update((all) => all.map((d) => (d.id === id ? sent : d)));
+	const success = await publishArticleDraft(sent, owner, Math.max(date.at, sent.updatedAt)).catch(() => false);
 	if (success) noteUploaded(sent, owner);
 	return success;
+}
+
+const articleText = (d: ArticleDraft) =>
+	JSON.stringify([d.title, d.subtitle, d.content, d.coverImage, d.tags || [], d.customSlug || '']);
+const sameArticle = (a: ArticleDraft, b: ArticleDraft) => articleText(a) === articleText(b);
+
+/** Another device's version took this one's place. This text stays, as a draft of its own, and is sent. */
+async function keepAsOwnDraft(text: ArticleDraft): Promise<boolean> {
+	await Promise.resolve(); // a composer it is open in may do so itself
+	const { id, createdAt } = get(drafts).find((d) => sameArticle(d, text)) ?? createEmptyDraft();
+	return (await saveDraft({ ...text, id, createdAt }, true).syncPromise) ?? false;
 }
 
 /**

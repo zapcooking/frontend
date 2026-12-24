@@ -606,24 +606,54 @@ export async function saveDraftToRelays(id: string): Promise<boolean> {
   const draft = here();
   if (get(draftOwner) !== owner || !draft || !canSaveDraftToRelays(id)) return false;
   const date = await uploadDate(owner, draft);
-  if (get(draftOwner) !== owner || date === null) return false;
+  if (get(draftOwner) !== owner || !date) return false;
   if (saved()) return true;
-  if (date === 'newer') {
-    // From another device, or this very save: a sync tells, and merges it.
+  const before = here();
+  if (!before) return false;
+  if (date.later !== undefined) {
+    // From another device, or an earlier save sent late: a sync tells, and merges it.
     await syncDrafts();
-    return saved();
+    const merged = here();
+    if (get(draftOwner) !== owner || !merged) return false;
+    if (!sameRecipe(merged, before)) return keepAsOwnDraft(before);
+    if (saved()) return true;
+    // Not sent, unless that copy was read and holds an older save.
+    if ((onRelays.get(id) ?? 0) < date.later) return false;
   }
-  // As it is now: it can have been changed or deleted meanwhile.
-  const now = here();
-  if (!now) return false;
+  // As it is now: it can have been changed or deleted meanwhile, in another tab too.
+  const stored = loadLocalDrafts();
+  const [mine, theirs] = [here(), stored.find((d) => d.id === id)];
+  if (!mine || !theirs) return false;
+  const latest = theirs.updatedAt > mine.updatedAt ? theirs : mine;
   cancelPendingPublish(id);
-  const sent: DraftWithSyncState = { ...now, localOnly: undefined, syncStatus: 'syncing' };
-  const drafts = get(stateStore).drafts.map((d) => (d.id === id ? sent : d));
-  saveLocalDrafts(drafts);
-  stateStore.update((s) => ({ ...s, drafts }));
-  const success = await publishDraft(sent, owner, Math.max(date, sent.updatedAt)).catch(() => false);
+  const sent: DraftWithSyncState = { ...latest, localOnly: undefined, syncStatus: 'syncing' };
+  // Only this one is written: another tab may have saved others since.
+  if (theirs.localOnly) saveLocalDrafts(stored.map((d) => (d.id === id ? sent : d)));
+  stateStore.update((s) => ({ ...s, drafts: s.drafts.map((d) => (d.id === id ? sent : d)) }));
+  const success = await publishDraft(sent, owner, Math.max(date.at, sent.updatedAt)).catch(() => false);
   if (get(draftOwner) === owner) markSynced(sent, success);
   return success;
+}
+
+type RecipeText = Omit<RecipeDraft, 'id' | 'createdAt' | 'updatedAt'>;
+const recipeText = (d: RecipeText) =>
+  JSON.stringify([
+    d.title, d.images, d.tags.map((t) => t.title), d.summary, d.chefsnotes, d.preptime, d.cooktime, d.servings,
+    d.ingredients.filter((i) => i.trim()), d.directions.filter((i) => i.trim()), d.additionalMarkdown
+  ]);
+const sameRecipe = (a: RecipeText, b: RecipeText) => recipeText(a) === recipeText(b);
+
+/** Another device's version took this one's place. This text stays, as a draft of its own, and is sent. */
+async function keepAsOwnDraft(draft: DraftWithSyncState): Promise<boolean> {
+  await Promise.resolve(); // a composer it is open in may do so itself
+  const own = get(stateStore).drafts.find((d) => sameRecipe(d, draft));
+  const { title, images, imageAlts, tags, summary, chefsnotes, preptime, cooktime, servings } = draft;
+  const { ingredients, directions, additionalMarkdown, otherSections, sourceUrl } = draft;
+  const text: RecipeText = {
+    title, images, imageAlts, tags, summary, chefsnotes, preptime, cooktime, servings,
+    ingredients, directions, additionalMarkdown, otherSections, sourceUrl
+  };
+  return (await saveDraft(text, own?.id, true).syncPromise) ?? false;
 }
 
 /**

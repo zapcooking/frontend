@@ -335,12 +335,39 @@ describe('articleDraftStore', () => {
   });
 
 	describe('one draft and its relay copy', () => {
-		it('is sent by itself, and known to be there', async () => {
+		function keep(...all: ArticleDraft[]) {
 			store.uploadedArticles.set(new Map());
-			store.drafts.set([
-				makeArticle('draft_1', { title: 'A', localOnly: true }),
-				makeArticle('draft_2', { title: 'B' })
+			storage.set(ARTICLE_DRAFT_STORAGE_KEY, JSON.stringify(all));
+			store.loadDrafts();
+		}
+		const there = (id: string, createdAt: number, title: string, updatedAt: number) => {
+			nip37.findDraftCopies.mockResolvedValue(new Map([[id, { createdAt, foreign: false }]]));
+			nip37.fetchRemoteDrafts.mockResolvedValue([
+				{ id, eventId: 'e', draftType: 'article', createdAt, expiresAt: null, draft: makeArticle(id, { title, updatedAt }) }
 			]);
+		};
+		const sent = () => nip37.publishArticleDraft.mock.calls as unknown as [ArticleDraft, string, number][];
+
+		it('keeps both when another device changed it later', async () => {
+			const at = Date.now();
+			keep(makeArticle('draft_1', { title: 'Mine', updatedAt: at - 60_000 }));
+			there('draft_1', at, 'From the phone', at);
+			expect(await store.saveDraftToRelays('draft_1')).toBe(true);
+			expect(stored(storage).map((d) => d.title).sort()).toEqual(['From the phone', 'Mine']);
+			expect(sent().map(([d]) => d.title)).toEqual(['Mine']);
+			expect(sent()[0][0].id).not.toBe('draft_1');
+		});
+
+		it('is sent after an older save the signer took its time over', async () => {
+			const at = Date.now();
+			keep(makeArticle('draft_1', { title: 'New', updatedAt: at - 20_000 }));
+			there('draft_1', at, 'Old', at - 30_000);
+			expect(await store.saveDraftToRelays('draft_1')).toBe(true);
+			expect(sent().map(([d, , date]) => [d.title, date])).toEqual([['New', at + 1000]]);
+		});
+
+		it('is sent by itself, and known to be there', async () => {
+			keep(makeArticle('draft_1', { title: 'A', localOnly: true }), makeArticle('draft_2', { title: 'B' }));
 			expect(await store.saveDraftToRelays('draft_1')).toBe(true);
 			expect(nip37.publishArticleDraft.mock.calls.map((c: unknown[]) => (c[0] as ArticleDraft).id)).toEqual(['draft_1']);
 			const [a, b] = get(store.drafts);
@@ -351,8 +378,7 @@ describe('articleDraftStore', () => {
 		});
 
 		it('is not said to be there when it is not', async () => {
-			store.uploadedArticles.set(new Map());
-			store.drafts.set([makeArticle('draft_1', { title: 'A' })]);
+			keep(makeArticle('draft_1', { title: 'A' }));
 			nip37.publishArticleDraft.mockResolvedValue(false);
 			expect(await store.saveDraftToRelays('draft_1')).toBe(false);
 			expect(store.articleRelayState(get(store.drafts)[0])).not.toBe('synced');

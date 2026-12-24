@@ -70,6 +70,7 @@ import {
   uploadedArticles
 } from '../../components/reads/articleDraftStore';
 import { resumeDraftUploads } from '$lib/nip37DraftService';
+import { inTime } from '$lib/draftUploads';
 import { nip19 } from 'nostr-tools';
 import { get } from 'svelte/store';
 import { timerSettings, loadTimerSettings, saveTimerSettings } from '$lib/timerSettings';
@@ -3391,10 +3392,13 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
     savingRows.add(key);
     repaint();
     resumeDraftUploads();
-    const saved = await save().catch(() => false);
+    const saved = await inTime(save()).catch(() => false);
     savingRows.delete(key);
     repaint();
-    if (me() !== mountOwner) return;
+    // Deleted meanwhile, there is nothing to say about it.
+    const [kind, id] = key.includes(':') ? key.split(':') : ['note', key];
+    const there = { recipe: () => getRecipeDraftWithSyncState(id), article: () => get(articleDraftsStore).find((d) => d.id === id), note: () => loadDrafts(mountOwner)[id] };
+    if (me() !== mountOwner || !there[kind as keyof typeof there]()) return;
     if (saved) showToast('success', 'Saved to your relays.');
     else showToast('error', 'Could not save it to your relays. It is still in this browser.');
   }

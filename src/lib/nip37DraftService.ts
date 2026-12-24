@@ -115,6 +115,8 @@ const lastDraftWriteAt = new Map<string, number>();
 // made meanwhile, or the other way around, and the last one must count as newest.
 const wanted = new Map<string, 'uploaded' | 'deleted'>();
 const lastDate = new Map<string, number>();
+// When the last version signed of each draft was changed (ms).
+const lastChange = new Map<string, number>();
 
 // In-memory cache of private relay list, scoped per account.
 let cachedPrivateRelays: PrivateRelayList | null = null;
@@ -175,12 +177,16 @@ async function signAs(
   if (signedIn !== pubkey || get(userPublickey) !== pubkey) throw new Error('Account changed');
   if (draft) {
     if (wanted.get(draft.id) !== draft.want) throw new Error(`No longer to be ${draft.want}`);
+    const changed = lastChange.get(draft.id) ?? 0;
+    // One that waited on the signer while a later save went out.
+    if (draft.changedAt !== undefined && draft.changedAt < changed) throw new Error('A later save was sent');
     const last = lastDate.get(draft.id) ?? 0;
     event.created_at =
       draft.changedAt === undefined
         ? Math.max(Math.floor(Date.now() / 1000), last + 1, (draft.after ?? 0) + 1)
-        : Math.max(Math.ceil(draft.changedAt / 1000), last);
+        : Math.max(Math.ceil(draft.changedAt / 1000), changed < draft.changedAt ? last + 1 : last);
     lastDate.set(draft.id, event.created_at);
+    if (draft.changedAt !== undefined) lastChange.set(draft.id, draft.changedAt);
   }
   // Passed in, so an account signing in now can't sign this.
   await event.sign(signer);
@@ -1150,13 +1156,13 @@ export function publishDraftDebounced(
 
 /**
  * Immediately publish a draft to remote relays
- * @param changedAt - When it was last changed (ms), for an upload that isn't a
- * change itself: dated then, an older copy can't replace a newer one there.
+ * @param changedAt - When it was last changed (ms). Dated then, and not when the
+ * signer got to it, an older copy can't replace a newer one there.
  */
 export async function publishDraft(
   draft: RecipeDraft,
   author: string,
-  changedAt?: number
+  changedAt: number = Math.min(draft.updatedAt, Date.now())
 ): Promise<boolean> {
   if (!browser) return false;
 
@@ -1267,7 +1273,7 @@ export function publishArticleDraftDebounced(
 export async function publishArticleDraft(
   draft: ArticleDraft,
   author: string,
-  changedAt?: number
+  changedAt: number = Math.min(draft.updatedAt, Date.now())
 ): Promise<boolean> {
   if (!browser) return false;
 

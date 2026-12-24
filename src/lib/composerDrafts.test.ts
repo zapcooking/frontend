@@ -325,6 +325,20 @@ describe('sync', () => {
     expect(loadDrafts()[r.id!].text).toBe('Soup from the phone');
   });
 
+  it('is not called saved when only another one went out', async () => {
+    const { io, held, published } = fakeRelays();
+    io.core = core;
+    const a = writeDraft({}, {}, null, note('Soup'), 1000, ids);
+    storeDrafts(a.all, a.blanks);
+    const sync = createDraftSync({ ...io, decrypt: async () => Promise.reject(new Error('declined')) });
+    await sync.save(a.id!);
+    held.push({ ...published[0], id: 'phone', created_at: published[0].created_at + 1 });
+    const e = writeDraft(loadDrafts(), {}, a.id, note('Soup, edited'), 3000, ids);
+    const b = writeDraft(e.all, e.blanks, null, note('Bread'), 4000, ids);
+    storeDrafts(b.all, b.blanks);
+    expect(await sync.save(a.id!)).toMatchObject({ pushed: 1, saved: false });
+  });
+
   it('says so when no relay takes it or answers', async () => {
     const { io, published } = fakeRelays();
     io.core = core;

@@ -1,8 +1,9 @@
 <script lang="ts">
-	import { onMount } from 'svelte';
+	import { onMount, tick } from 'svelte';
 	import { goto } from '$app/navigation';
 	import { userPublickey } from '$lib/nostr';
 	import { resumeDraftUploads } from '$lib/nip37DraftService';
+	import { inTime } from '$lib/draftUploads';
 	import { showToast } from '$lib/toast';
 	import {
 		articleRelayState,
@@ -376,9 +377,9 @@
 		resumeDraftUploads();
 		let saved = false;
 		try {
-			if (kind === 'recipe') saved = await saveRecipeToRelays(id);
-			else if (kind === 'read') saved = await saveArticleToRelays(id);
-			else saved = (await (await noteDraftSync())?.save(id))?.saved ?? false;
+			if (kind === 'recipe') saved = await inTime(saveRecipeToRelays(id));
+			else if (kind === 'read') saved = await inTime(saveArticleToRelays(id));
+			else saved = await inTime(noteDraftSync().then(async (sync) => (await sync?.save(id))?.saved ?? false));
 		} catch {
 			/* said below */
 		} finally {
@@ -387,6 +388,8 @@
 		}
 		if ($userPublickey !== owner) return;
 		refreshComposerDrafts();
+		await tick();
+		if (!allItems.some((item) => item.key === key)) return; // deleted meanwhile
 		if (saved) showToast('success', 'Saved to your relays.');
 		else showToast('error', 'Could not save it to your relays. It is still in this browser.');
 	}

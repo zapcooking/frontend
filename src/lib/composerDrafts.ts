@@ -1117,7 +1117,8 @@ export function createDraftSync(io: SyncIO) {
     );
   }
 
-  async function runOne(id: string): Promise<SyncReport> {
+  /** `pushed` counts only this draft, unless a whole sync was needed: `whole`. */
+  async function runOne(id: string): Promise<SyncReport & { whole?: boolean }> {
     const report: SyncReport = { pushed: 0, blanked: 0, pulled: 0, removed: 0, failed: 0, decrypted: 0 };
     const who = io.selfPubkey();
     if (!who || who !== scope) return report;
@@ -1129,7 +1130,7 @@ export function createDraftSync(io: SyncIO) {
     if (!d) return report;
     try {
       // Another device changed it: that is merged first, as any sync does.
-      if (await newerOnRelays(d, who)) return await run(true, askAgain());
+      if (await newerOnRelays(d, who)) return { ...(await run(true, askAgain())), whole: true };
     } catch {
       report.failed++;
       return report;
@@ -1158,14 +1159,14 @@ export function createDraftSync(io: SyncIO) {
     async save(id: string): Promise<SyncReport & { saved: boolean }> {
       const who = scope;
       while (queued || running) await (queued ?? running)!.catch(() => {});
-      const p: Promise<SyncReport> = runOne(id).finally(() => {
+      const p: ReturnType<typeof runOne> = runOne(id).finally(() => {
         if (running === p) running = null;
       });
       running = p;
       const report = await p;
       const d = loadDrafts(who)[report.forked?.[id] ?? id];
       // Written in while it went out, it is changed again already.
-      const sent = report.pushed > 0 && !report.failed;
+      const sent = report.pushed > 0 && !report.whole;
       return { ...report, saved: sent || noteRelayState(d) === 'synced' };
     },
     /**

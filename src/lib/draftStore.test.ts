@@ -182,14 +182,37 @@ describe('recipe draftStore', () => {
       expect(nip37.publishDraft).not.toHaveBeenCalled();
     });
 
-    it('never replaces a newer copy from another device', async () => {
+    const onThem = (id: string, createdAt: number) =>
+      nip37.findDraftCopies.mockResolvedValue(new Map([[id, { createdAt, foreign: false }]]));
+
+    it('keeps both when another device changed it later', async () => {
       const id = await here();
-      const newer = makeDraft(id, { title: 'Soup from the phone', updatedAt: Date.now() });
-      nip37.findDraftCopies.mockResolvedValue(new Map([[id, { createdAt: Date.now(), foreign: false }]]));
-      nip37.fetchRemoteDrafts.mockResolvedValue([remote(newer, 'recipe')]);
+      const at = Date.now();
+      onThem(id, at);
+      nip37.fetchRemoteDrafts.mockResolvedValue([
+        remote(makeDraft(id, { title: 'Soup from the phone', updatedAt: at }), 'recipe', at)
+      ]);
       expect(await saveDraftToRelays(id)).toBe(true);
-      expect(nip37.publishDraft).not.toHaveBeenCalled();
       expect(getDraft(id)!.title).toBe('Soup from the phone');
+      const sent = (nip37.publishDraft.mock.calls as unknown as [RecipeDraft][]).map(([d]) => d);
+      expect(sent.map((d) => d.title)).toEqual(['Soup']);
+      expect(sent[0].id).not.toBe(id);
+      expect(storedDrafts(storage).map((d) => d.title).sort()).toEqual(['Soup', 'Soup from the phone']);
+    });
+
+    it('is not sent over a later copy that could not be opened', async () => {
+      const id = await here();
+      onThem(id, Date.now());
+      expect(await saveDraftToRelays(id)).toBe(false);
+      expect(nip37.publishDraft).not.toHaveBeenCalled();
+      expect(getDraft(id)!.title).toBe('Soup');
+    });
+
+    it('leaves what another tab saved meanwhile', async () => {
+      const id = await here('draft_1_a', { localOnly: true });
+      storage.set(STORAGE_KEY, JSON.stringify([...storedDrafts(storage), makeDraft('draft_2_b', { title: 'From tab B' })]));
+      expect(await saveDraftToRelays(id)).toBe(true);
+      expect(storedDrafts(storage).map((d) => d.title).sort()).toEqual(['From tab B', 'Soup']);
     });
 
     it('goes back after it was deleted there, dated after the deletion', async () => {
