@@ -6,7 +6,6 @@
 	import KitchenCard from '../../components/marketplace/KitchenCard.svelte';
 	import MarketBuyerBanner from '../../components/marketplace/MarketBuyerBanner.svelte';
 	import StorefrontIcon from 'phosphor-svelte/lib/Storefront';
-	import PlusIcon from 'phosphor-svelte/lib/Plus';
 	import MagnifyingGlassIcon from 'phosphor-svelte/lib/MagnifyingGlass';
 	import PackageIcon from 'phosphor-svelte/lib/Package';
 
@@ -76,18 +75,6 @@
 			<div class="flex items-center gap-3">
 				<StorefrontIcon size={32} weight="duotone" class="text-primary" />
 				<h1 class="text-2xl font-bold" style="color: var(--color-text-primary)">The Market</h1>
-			</div>
-			<div class="flex items-center gap-2">
-				{#if $userPublickey}
-					<a
-						href="/my-store/kitchen"
-						class="flex items-center gap-2 px-4 py-2 rounded-lg font-medium transition-all hover:scale-105"
-						style="background: linear-gradient(135deg, var(--color-action), var(--color-action)); color: var(--color-on-action);"
-					>
-						<PlusIcon size={18} weight="bold" />
-						<span class="hidden sm:inline">Create Store</span>
-					</a>
-				{/if}
 			</div>
 		</div>
 		<p class="text-base" style="color: var(--color-text-secondary)">
@@ -177,22 +164,10 @@
 					No stores yet
 				{/if}
 			</h3>
-			<p class="text-base mb-8 max-w-md mx-auto" style="color: var(--color-text-secondary)">
-				{#if searchQuery}
+			{#if searchQuery}
+				<p class="text-base mb-8 max-w-md mx-auto" style="color: var(--color-text-secondary)">
 					Try a different search term or browse all stores.
-				{:else}
-					Be the first to set up your store!
-				{/if}
-			</p>
-			{#if $userPublickey && !searchQuery}
-				<a
-					href="/my-store/kitchen"
-					class="inline-flex items-center gap-2 px-6 py-3 rounded-xl font-semibold transition-transform hover:scale-105"
-					style="background: linear-gradient(135deg, var(--color-action), var(--color-action)); color: var(--color-on-action);"
-				>
-					<PlusIcon size={20} weight="bold" />
-					Create Your Store
-				</a>
+				</p>
 			{/if}
 		</div>
 	{:else}
