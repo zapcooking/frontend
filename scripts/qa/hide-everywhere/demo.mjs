@@ -63,8 +63,14 @@ const nice = make(friend, 1, 'That soup looks lovely', [
   ['p', cook.pubkey]
 ]);
 const clips = [clip(cook, 'Folding dumplings'), clip(spammer, 'Knife trick')];
-const recipe = recipeEvent(finalizeEvent, cook.secret, { d: 'qa-cake', title: 'Plum Cake' });
-const bread = recipeEvent(finalizeEvent, cook.secret, { d: 'qa-bread', title: 'Corn Bread' });
+// With a picture that loads: the grid leaves out recipes without one by default.
+const withPicture = (event, secret) =>
+  finalizeEvent(
+    { ...event, tags: [...event.tags, ['image', 'https://media.example/dish.svg']] },
+    secret
+  );
+const recipe = recipeEvent(withPicture, cook.secret, { d: 'qa-cake', title: 'Plum Cake' });
+const bread = recipeEvent(withPicture, cook.secret, { d: 'qa-bread', title: 'Corn Bread' });
 const pack = (who, title) =>
   make(who, 30004, '', [
     ['d', title],
@@ -100,6 +106,8 @@ const link = {
 // The site's own admin key: signing in as it only shows the page, and every answer is made up.
 const ADMIN = 'a723805cda67251191c8786f4da58f797e6977582301354ba8e91bcb0342dc9c';
 const CLIP = readFileSync(new URL('../../../src/lib/video/fixtures/plain.mp4', import.meta.url));
+const PICTURE =
+  '<svg xmlns="http://www.w3.org/2000/svg" width="400" height="300"><rect width="400" height="300" fill="#d9a441"/></svg>';
 const hash = (text) => createHash('sha256').update(text).digest('hex');
 const EVERYTHING = [
   { type: 'account', value: spammer.pubkey },
@@ -146,10 +154,13 @@ async function device(step, { items = [], answer = 'ok', as } = {}) {
     }, as);
   await context.route(
     (url) => url.origin !== new URL(BASE).origin,
-    (route) =>
-      route.request().url().startsWith('https://media.example/')
-        ? route.fulfill({ contentType: 'video/mp4', body: CLIP })
-        : route.abort()
+    (route) => {
+      const url = route.request().url();
+      if (!url.startsWith('https://media.example/')) return route.abort();
+      return url.endsWith('.svg')
+        ? route.fulfill({ contentType: 'image/svg+xml', body: PICTURE })
+        : route.fulfill({ contentType: 'video/mp4', body: CLIP });
+    }
   );
   await context.route('**/api/**', (route) => route.fulfill({ status: 503, json: {} }));
   await context.route('**/api/hidden', async (route) => {
@@ -375,7 +386,7 @@ const steps = {
     await d.page.reload();
     d.check('hidden: the pack has the other recipe', await d.shows('Corn Bread'));
     d.check('…and not the saved one', await d.gone('Plum Cake'));
-    d.check('…and counts one', await d.shows('1 recipe included'));
+    d.check('…and counts one', /\b1 recipe included/i.test(await d.text()));
     d.check('…and waits for nothing', !/Loading \d+ more|still loading/.test(await d.text()));
     d.items = [];
     await d.page.reload();
