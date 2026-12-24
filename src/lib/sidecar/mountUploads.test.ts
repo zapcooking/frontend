@@ -1391,7 +1391,7 @@ describe('one draft in the place of another', () => {
       type('Yum');
       const cancel = container.querySelector<HTMLButtonElement>('[data-mono="cancel"]')!;
       const post = container.querySelector<HTMLButtonElement>('[data-mono="post"]')!;
-      container.querySelector<HTMLButtonElement>('.mono-more-btn')!.click();
+      container.querySelector<HTMLButtonElement>('[data-mono="wait"]')!.click();
       container.querySelector<HTMLButtonElement>('[data-mono="more-countdown"]')!.click();
       expect(get(timerSettings)).toMatchObject({ postCountdownEnabled: true, postCountdownIncludesReplies: true });
       post.click();
@@ -1408,7 +1408,7 @@ describe('one draft in the place of another', () => {
     }
   });
 
-  it('says beside Post how long it will wait, only where it will', async () => {
+  it('has the send countdown beside Post, on its own, and not in ⋯', async () => {
     const before = get(timerSettings);
     const wait = () => container.querySelector<HTMLButtonElement>('[data-mono="wait"]')!;
     const on = { ...before, postCountdownEnabled: true, postCountdownSecs: 15, postCountdownIncludesReplies: false };
@@ -1424,12 +1424,27 @@ describe('one draft in the place of another', () => {
       expect(wait().hidden).toBe(false);
 
       const layer = container.querySelector<HTMLElement>('[data-mono="more-layer"]')!;
+      const more = container.querySelector<HTMLButtonElement>('.mono-more-btn')!;
+      const rows = () => [...layer.querySelectorAll('.mono-more-row-main')].map((b) => b.getAttribute('data-mono'));
+      const open = () => [layer.hidden, more.getAttribute('aria-expanded'), wait().getAttribute('aria-expanded')];
       wait().click();
-      expect([layer.hidden, wait().getAttribute('aria-expanded')]).toEqual([false, 'true']);
-      container.querySelector<HTMLButtonElement>('[data-mono="more-countdown"]')!.click();
-      expect([layer.hidden, wait().hidden]).toEqual([false, true]);
+      expect(rows()).toEqual(['more-countdown']);
+      expect(open()).toEqual([false, 'false', 'true']);
+      more.click();
+      expect(rows()).toContain('more-nsfw');
+      expect(rows()).not.toContain('more-countdown');
+      expect(open()).toEqual([false, 'true', 'false']);
 
-      timerSettings.set(on);
+      // Off, the clock stays: it is the only way to turn it on again.
+      wait().click();
+      const toggle = () => container.querySelector<HTMLButtonElement>('[data-mono="more-countdown"]')!.click();
+      toggle();
+      expect([wait().hidden, wait().textContent, wait().title]).toEqual([false, '', 'Send countdown: off']);
+      toggle();
+      expect(wait().textContent).toBe('15s');
+      wait().click();
+      expect(layer.hidden).toBe(true);
+
       const tab = (name: string) => container.querySelector<HTMLButtonElement>(`.compose-mode[data-tab="${name}"]`)!.click();
       tab('reads');
       expect(wait().hidden).toBe(true);
@@ -1439,9 +1454,9 @@ describe('one draft in the place of another', () => {
 
       const reply = await mount({ tab: 'notes', replyContext: { parentEvent } });
       timerSettings.set(on);
-      expect(wait().hidden).toBe(true);
+      expect([wait().hidden, wait().textContent]).toEqual([false, '']);
       timerSettings.set({ ...on, postCountdownIncludesReplies: true });
-      expect(wait().hidden).toBe(false);
+      expect(wait().textContent).toBe('15s');
       reply.destroy();
     } finally {
       timerSettings.set(before);

@@ -293,6 +293,7 @@ export const MONO_TABS = [
 ] as const;
 
 export type MonoTab = (typeof MONO_TABS)[number]['id'];
+type MoreView = 'main' | 'schedule' | 'countdown';
 
 type SidecarEvent = Record<string, unknown>;
 type PublishReport = { accepted: string[]; failed: { url: string }[]; total: number };
@@ -661,6 +662,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
       box-shadow: 0 16px 40px rgba(0, 0, 0, 0.45);
       color: var(--text); box-sizing: border-box; overflow: hidden;
     }
+    @media (min-width: 641px) { .mono-more-sheet.is-countdown { width: min(320px, calc(100% - 24px)); } }
     .mono-more-grabber { display: none; }
     .mono-more-head {
       display: flex; align-items: center; justify-content: space-between; gap: 8px;
@@ -1072,7 +1074,8 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
     .mono-cancel:hover { background: #d32f2f; border-color: #d32f2f; }
     .mono-cancel[hidden] { display: none; }
     .mono-cancel[hidden] + .mono-post { margin-inline-start: auto; }
-    /* How long Post will wait, before it is pressed; Cancel takes its place then.
+    /* The send countdown: how long Post will wait, and where that is set. Cancel
+       takes its place while it runs.
        A saved setting, so it is quiet beside the orange chips of this one post. */
     .mono-wait { margin-inline-start: auto; flex: none; min-width: 44px; height: 44px; padding: 0 10px; border: none;
       border-radius: 9999px; display: inline-flex; align-items: center; justify-content: center; gap: 5px;
@@ -2465,7 +2468,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
   let replacesUnsent: string | null = null;
   let pollConfiguredAt: number | undefined = undefined;
   let initialQuotedEvent: { nevent: string; event: NDKEvent } | null = opts.initialQuote ?? null;
-  let moreView: 'main' | 'schedule' = 'main';
+  let moreView: MoreView = 'main';
 
   function paintReschedBanner() {
     // The scheduled post is in the editor only, never in the drafts: what would
@@ -6021,20 +6024,20 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
     return s.postCountdownEnabled && (!isReplyMode || s.postCountdownIncludesReplies);
   }
 
-  /** The wait Post will take, shown beside it wherever pressing it starts one. */
+  /** The send countdown's own button, beside Post wherever Post can wait: the
+   *  seconds when it will, the clock alone when it is off. */
   function paintWait() {
     const s = get(timerSettings);
-    const waits =
-      (currentTab === 'notes' || currentTab === 'polls') &&
-      scheduledAt === null &&
-      !rescheduling &&
-      countdownRaf === null &&
-      countdownOn(s) &&
-      s.postCountdownSecs > 0;
-    waitBtn.hidden = !waits;
-    waitBtn.replaceChildren(ph(ClockIcon, 16), document.createTextNode(`${s.postCountdownSecs}s`));
-    waitBtn.title = `Waits ${s.postCountdownSecs} seconds after you press ${postLabelText()}, so you can cancel`;
-    waitBtn.setAttribute('aria-label', `Send countdown: ${s.postCountdownSecs} seconds. Change`);
+    const on = countdownOn(s) && s.postCountdownSecs > 0;
+    waitBtn.hidden =
+      (currentTab !== 'notes' && currentTab !== 'polls') ||
+      scheduledAt !== null ||
+      !!rescheduling ||
+      countdownRaf !== null;
+    waitBtn.replaceChildren(ph(ClockIcon, on ? 16 : 20));
+    if (on) waitBtn.append(document.createTextNode(`${s.postCountdownSecs}s`));
+    waitBtn.title = on ? `Send countdown: ${s.postCountdownSecs} seconds` : 'Send countdown: off';
+    waitBtn.setAttribute('aria-label', waitBtn.title);
   }
 
   function startCountdown(secs: number) {
@@ -6909,7 +6912,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
     }),
     relays: segment(GlobeIcon, 'Where this posts', toggleRelays),
     more: segment(DotsThreeIcon, 'More options', () => {
-      if (moreLayer.hidden) openMoreOptions('main');
+      if (moreLayer.hidden || moreAnchor !== segs.more) openMoreOptions('main');
       else closeMoreOptions();
     })
   };
@@ -7038,12 +7041,11 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
     optChipsEl.hidden = optChipsEl.childElementCount === 0;
   }
 
-  // What opened the menu, which it opens above: ⋯, or the wait beside Post.
+  // What opened the menu, which it opens above: ⋯, or the clock beside Post.
   let moreAnchor: HTMLElement = segs.more;
 
   function positionMorePopover() {
     if (moreLayer.hidden) return;
-    // Turned off from its own menu, the wait is gone: the menu stays where it is.
     if (moreAnchor.hidden) return;
     if (window.matchMedia('(max-width: 640px)').matches) {
       moreSheet.style.removeProperty('bottom');
@@ -7071,11 +7073,12 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
   }
 
   function openMoreOptions(
-    view: 'main' | 'schedule' = 'main',
+    view: MoreView = 'main',
     pickerAt: number | null = null,
     anchor: HTMLElement = segs.more
   ) {
     closeRelayPopover();
+    moreAnchor.setAttribute('aria-expanded', 'false');
     moreAnchor = anchor;
     moreView = view;
     schedulePickerInitialAt = pickerAt;
@@ -7089,6 +7092,10 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
 
   function renderMoreOptions() {
     moreSheet.replaceChildren();
+    const viewName =
+      moreView === 'schedule' ? 'Schedule post' : moreView === 'countdown' ? 'Send countdown' : 'More options';
+    moreSheet.setAttribute('aria-label', viewName);
+    moreSheet.classList.toggle('is-countdown', moreView === 'countdown');
 
     const grabber = document.createElement('div');
     grabber.className = 'mono-more-grabber';
@@ -7116,7 +7123,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
 
     const title = document.createElement('h3');
     title.className = 'mono-more-title';
-    title.textContent = moreView === 'schedule' ? 'Schedule post' : 'More options';
+    title.textContent = viewName;
     headLeft.appendChild(title);
 
     const closeBtnEl = document.createElement('button');
@@ -7305,6 +7312,54 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
       return row;
     };
 
+    // The clock beside Post opens this one setting, and ⋯ leaves it out.
+    if (moreView === 'countdown') {
+      const tSettings = get(timerSettings);
+      const timerRow = makeRow({
+        icon: ClockIcon,
+        label: isReplyMode ? 'Wait before replying' : 'Wait before posting',
+        sub: countdownOn(tSettings)
+          ? `You have ${tSettings.postCountdownSecs} seconds to cancel.`
+          : isReplyMode
+            ? 'Replies go out right away.'
+            : 'Posts go out right away.',
+        kind: 'switch',
+        checked: countdownOn(tSettings),
+        testId: 'more-countdown',
+        onClick: () => {
+          const cur = get(timerSettings);
+          const on = !countdownOn(cur);
+          // In a reply this is "Include replies": off leaves the countdown on for posts.
+          void saveTimerSettings(
+            isReplyMode
+              ? { ...cur, postCountdownEnabled: on || cur.postCountdownEnabled, postCountdownIncludesReplies: on }
+              : { ...cur, postCountdownEnabled: on }
+          );
+          renderMoreOptions();
+          positionMorePopover();
+        }
+      });
+      if (countdownOn(tSettings)) {
+        const subRow = document.createElement('div');
+        subRow.className = 'mono-more-subrow';
+        for (const secs of [5, 10, 15, 30]) {
+          const b = document.createElement('button');
+          b.type = 'button';
+          b.className = 'mono-more-pill' + (tSettings.postCountdownSecs === secs ? ' on' : '');
+          b.textContent = `${secs}s`;
+          b.addEventListener('click', () => {
+            void saveTimerSettings({ ...get(timerSettings), postCountdownSecs: secs });
+            renderMoreOptions();
+          });
+          subRow.appendChild(b);
+        }
+        timerRow.appendChild(subRow);
+      }
+      list.appendChild(timerRow);
+      moreSheet.appendChild(list);
+      return;
+    }
+
     // 1. Mark as sensitive (NSFW / NIP-36 content-warning)
     list.appendChild(
       makeRow({
@@ -7388,50 +7443,6 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
       );
     }
 
-    // 4. Send countdown (toggle + seconds pills)
-    const tSettings = get(timerSettings);
-    const timerRow = makeRow({
-      icon: ClockIcon,
-      label: 'Send countdown',
-      sub: countdownOn(tSettings)
-        ? `Wait ${tSettings.postCountdownSecs}s before sending`
-        : isReplyMode
-          ? 'Brief undo window before replying'
-          : 'Brief undo window before posting',
-      kind: 'switch',
-      checked: countdownOn(tSettings),
-      testId: 'more-countdown',
-      onClick: () => {
-        const cur = get(timerSettings);
-        const on = !countdownOn(cur);
-        // In a reply this is "Include replies": off leaves the countdown on for posts.
-        void saveTimerSettings(
-          isReplyMode
-            ? { ...cur, postCountdownEnabled: on || cur.postCountdownEnabled, postCountdownIncludesReplies: on }
-            : { ...cur, postCountdownEnabled: on }
-        );
-        renderMoreOptions();
-        positionMorePopover();
-      }
-    });
-    if (countdownOn(tSettings)) {
-      const subRow = document.createElement('div');
-      subRow.className = 'mono-more-subrow';
-      for (const secs of [5, 10, 15, 30]) {
-        const b = document.createElement('button');
-        b.type = 'button';
-        b.className = 'mono-more-pill' + (tSettings.postCountdownSecs === secs ? ' on' : '');
-        b.textContent = `${secs}s`;
-        b.addEventListener('click', () => {
-          void saveTimerSettings({ ...get(timerSettings), postCountdownSecs: secs });
-          renderMoreOptions();
-        });
-        subRow.appendChild(b);
-      }
-      timerRow.appendChild(subRow);
-    }
-    list.appendChild(timerRow);
-
     moreSheet.appendChild(list);
   }
 
@@ -7446,7 +7457,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
       powBits = fromSettings;
     }
     paintOptionChips();
-    if (!moreLayer.hidden && moreView === 'main') renderMoreOptions();
+    if (!moreLayer.hidden && moreView !== 'schedule') renderMoreOptions();
   });
 
   function paintSegments() {
@@ -9628,7 +9639,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
   // Only while a post counts down. The way out is the × in the header, which keeps the draft.
   cancelBtn.addEventListener('click', stopCountdown);
   waitBtn.addEventListener('click', () => {
-    if (moreLayer.hidden) openMoreOptions('main', null, waitBtn);
+    if (moreLayer.hidden || moreAnchor !== waitBtn) openMoreOptions('countdown', null, waitBtn);
     else closeMoreOptions();
   });
 
