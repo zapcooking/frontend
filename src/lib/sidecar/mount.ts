@@ -933,6 +933,11 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
     }
     .compose-editor.is-empty::before,
     input::placeholder, textarea::placeholder { color: var(--placeholder); opacity: 1; }
+    /* iOS zooms the page into a focused field whose text is under 16px, and leaves
+       it zoomed. Every field, Memeify's too; the title is already bigger. */
+    @media (pointer: coarse) {
+      input:not(.mono-lf-title), textarea, select, [contenteditable='true'] { font-size: 16px !important; }
+    }
     .compose-thumb-alt.is-open { outline: 2px solid var(--lav); outline-offset: 1px; }
     @media (prefers-reduced-motion: reduce) {
       .mono-seg.is-uploading::after,
