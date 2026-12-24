@@ -18,7 +18,7 @@ const open = (tags: string[] = []) => {
 const input = () => document.querySelector<HTMLInputElement>('.tag-input')!;
 const chips = () =>
   [...document.querySelectorAll('.tag')].map((tag) => tag.textContent!.trim().slice(1));
-const note = () => document.querySelector('#recipe-tag-note')!.textContent!.trim();
+const note = () => document.querySelector('#recipe-tag-note')!.textContent!.trim().replace(/\s+/g, ' ');
 const type = async (text: string) => {
   input().value = text;
   input().dispatchEvent(new Event('input'));
@@ -48,7 +48,9 @@ it('refuses both recipe tags and says why, also once the field is left', async (
     await press('Enter');
     expect(chips()).toEqual(['bread']);
     expect(input().value).toBe('');
-    expect(note()).toContain(`“${tag}” is only for recipes`);
+    expect(note()).toBe(
+      `“${tag}” marks a post as a recipe, so we left it off your article.`
+    );
     await leave();
     expect(note()).toContain(tag);
   }
@@ -84,4 +86,14 @@ it('says why for a draft saved with one, until it is removed', async () => {
   await tick();
   expect(chips()).toEqual(['bread', 'soup']);
   expect(note()).toBe('');
+});
+
+it('names both for a draft saved with both, each once', async () => {
+  open(['zapcooking', 'bread', 'nostrcooking']);
+  const both =
+    '“zapcooking” and “nostrcooking” mark a post as a recipe, so we left them off your article.';
+  expect(note()).toBe(both);
+  await type('zapcooking');
+  await press('Enter');
+  expect(note()).toBe(both);
 });

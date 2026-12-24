@@ -224,7 +224,9 @@
 	let refusedTag = '';
 	// A draft saved with one keeps it on screen until the writer removes it;
 	// publishing leaves it out either way.
-	$: recipeOnlyTag = refusedTag || tags.map(cleanArticleTag).find(isRecipeOnlyTag) || '';
+	$: recipeOnlyTags = [
+		...new Set([refusedTag, ...tags].map(cleanArticleTag).filter(isRecipeOnlyTag))
+	];
 
 	function addTag() {
 		const newTag = cleanArticleTag(tagInput);
@@ -380,9 +382,12 @@
 		</div>
 		<div>
 			<div id="recipe-tag-note" role="status">
-				{#if recipeOnlyTag}
+				{#if recipeOnlyTags.length}
 					<p class="tag-note">
-						“{recipeOnlyTag}” is only for recipes, so it won't be added to your article.
+						{recipeOnlyTags.map((tag) => `“${tag}”`).join(' and ')}
+						{recipeOnlyTags.length > 1
+							? 'mark a post as a recipe, so we left them off your article.'
+							: 'marks a post as a recipe, so we left it off your article.'}
 					</p>
 				{/if}
 			</div>
