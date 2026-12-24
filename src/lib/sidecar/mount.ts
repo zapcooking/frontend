@@ -1084,10 +1084,12 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
     .mono-wait:hover, .mono-wait[aria-expanded="true"] { background-color: var(--hover-soft); color: var(--text); }
     .mono-wait[hidden] { display: none; }
     .mono-wait:not([hidden]) ~ .mono-post { margin-inline-start: 0; }
-    .mono-post { flex: 0 0 clamp(120px, 44%, 184px); min-width: max-content; position: relative; overflow: hidden; border: none; border-radius: 9999px;
+    .mono-post { flex: 0 0 50%; min-width: max-content; position: relative; overflow: hidden; border: none; border-radius: 9999px;
       display: inline-grid; place-items: center; min-height: 44px; padding: 0;
       font: inherit; font-size: 15px; font-weight: 600; color: var(--color-on-action, #fff); white-space: nowrap;
       background: var(--color-action, var(--orange)); cursor: pointer; transition: opacity 0.15s; }
+    /* On the narrowest phones half would cut the docked thumbnail short. */
+    @media (max-width: 374px) { .mono-post { flex-basis: 44%; } }
     .mono-post:not(:disabled):not(.mono-post--counting):hover { background: var(--color-action-hover, var(--orange)); }
     .mono-post:disabled { opacity: 0.5; cursor: not-allowed; }
     .mono-post-fill { position: absolute; inset: 0; width: 0; border-radius: 0; pointer-events: none;
