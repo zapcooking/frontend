@@ -42,9 +42,15 @@ vi.mock('$lib/nip05Service', async (real: () => Promise<object>) => ({
   ...(await real()),
   addNameToProfile: app.add
 }));
+vi.mock(
+  '../../components/ContinueAsChip.svelte',
+  async () => import('../../test/ContinueStub.svelte')
+);
 vi.mock('../../components/CustomAvatar.svelte', async () => import('../../test/Nothing.svelte'));
 vi.mock('../../components/CustomName.svelte', async () => import('../../test/Nothing.svelte'));
 
+import { userPublickey } from '$lib/nostr';
+import { lockedVaultPubkey } from '$lib/auth/lockedVault';
 import Confirmation from './confirmation/+page.svelte';
 import MembersPage from './MembersPage.svelte';
 
@@ -65,6 +71,14 @@ const type = (value: string) => {
   box().dispatchEvent(new Event('input', { bubbles: true }));
 };
 const takenOnSave = () => Response.json({ success: false, error: 'Username is not available' });
+const LOCKED = 'Unlock with your passkey, then try again.';
+/** The member's passkey login is locked. Our pretend signer would still sign, so a send shows. */
+const lock = () => lockedVaultPubkey.set(ME);
+const cancelUnlock = () => userPublickey.set('');
+const unlock = () => {
+  lockedVaultPubkey.set(null);
+  userPublickey.set(ME);
+};
 const noAnswer = () => Response.json({ success: false, error: 'pq: x' }, { status: 500 });
 const profile = (fields: object): ProfileState => ({
   status: 'found',
@@ -74,6 +88,7 @@ const profile = (fields: object): ProfileState => ({
 beforeEach(() => {
   document.body.innerHTML = '';
   localStorage.clear();
+  unlock();
   server = { name: null, taken: [], claim: () => Response.json({}) };
   checking = undefined;
   app.goto.mockClear();
@@ -282,6 +297,50 @@ describe('the page after payment', () => {
     expect(app.claims).toEqual(['a1b2c3d4']);
   });
 
+  it('asks to unlock a locked passkey, keeps the typed name, and sends nothing by itself', async () => {
+    visit();
+    await until(box);
+    type('una');
+    await until(() => button('Choose una@zap.cooking'));
+    lock();
+    await settled();
+    for (const choice of ['Choose una@zap.cooking', `Use ${SHORT} for now`]) {
+      button(choice).click();
+      await says(LOCKED);
+      expect(button('Continue')).toBeDefined();
+      cancelUnlock();
+      await settled();
+      expect(text()).toContain(LOCKED);
+      expect(button(`Use ${SHORT} for now`)).toBeDefined();
+      unlock();
+      await until(() => !text().includes(LOCKED));
+      expect(button('Continue')).toBeUndefined();
+      expect(box().value).toBe('una');
+      expect(app.claims).toEqual([]);
+      lock();
+      await settled();
+    }
+    unlock();
+    await settled();
+    button('Choose una@zap.cooking').click();
+    await says("You're all set!");
+    expect(app.claims).toEqual(['una']);
+  });
+
+  it('keeps "Add to profile" there when an unlock is cancelled', async () => {
+    server.name = 'una';
+    visit();
+    await until(() => button('Add to profile'));
+    lock();
+    await settled();
+    button('Add to profile').click();
+    await says(LOCKED);
+    cancelUnlock();
+    await settled();
+    expect(text()).toContain(LOCKED);
+    expect(app.add).not.toHaveBeenCalled();
+  });
+
   it('can be left without choosing', async () => {
     visit();
     await until(() => button('Not now'));
@@ -466,6 +525,69 @@ describe('the Membership page', () => {
     await until(box);
     type('ana');
     await says('That’s already your name.');
+  });
+
+  it('asks to unlock a locked passkey, keeps the typed name, and sends nothing by itself', async () => {
+    server.name = 'ana';
+    lock();
+    visit();
+    await until(() => button('Change name'));
+    button('Change name').click();
+    await choose('una');
+    await says(LOCKED);
+    expect(text()).not.toContain('Your name is set');
+    button('Continue').focus();
+    unlock();
+    await until(() => !text().includes(LOCKED));
+    await settled();
+    expect(button('Continue')).toBeUndefined();
+    expect(box().value).toBe('una');
+    expect(document.activeElement).toBe(button('Choose this name'));
+    expect(app.claims).toEqual([]);
+    button('Choose this name').click();
+    await says('Your name is set');
+    expect(app.claims).toEqual(['una']);
+  });
+
+  it('asks to unlock before adding the name, then waits for another press', async () => {
+    server.name = 'una';
+    app.profile.set(profile({ nip05: SHORT }));
+    lock();
+    visit();
+    await until(() => button('Add to profile'));
+    button('Add to profile').click();
+    await says(LOCKED);
+    unlock();
+    await until(() => button('Add to profile'));
+    await settled();
+    expect(text()).not.toContain(LOCKED);
+    expect(app.add).not.toHaveBeenCalled();
+    app.add.mockResolvedValue({ status: 'ask', other: 'seth@example.com' });
+    button('Add to profile').click();
+    await until(() => button('Replace'));
+    // The same when it locks again later: they still have to agree to replace the other address.
+    lock();
+    await settled();
+    button('Replace').click();
+    await says(LOCKED);
+    unlock();
+    await until(() => button('Replace'));
+    expect(app.add).toHaveBeenCalledTimes(1);
+  });
+
+  it('asks to unlock when we only find out that it is locked while adding', async () => {
+    server.name = 'una';
+    app.profile.set(profile({ nip05: SHORT }));
+    visit();
+    await until(() => button('Add to profile'));
+    app.add.mockImplementation(async () => {
+      lock();
+      await settled();
+      return { status: 'failed' };
+    });
+    button('Add to profile').click();
+    await says(LOCKED);
+    expect(button('Continue')).toBeDefined();
   });
 
   it('offers a name to someone who has none', async () => {

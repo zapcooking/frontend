@@ -4,6 +4,7 @@
   import { goto } from '$app/navigation';
   import { page } from '$app/stores';
   import { userPublickey } from '$lib/nostr';
+  import { lockedVaultPubkey } from '$lib/auth/lockedVault';
   import AddNameToProfile from '../../../../components/AddNameToProfile.svelte';
   import Nip05ClaimModal from '../../../../components/Nip05ClaimModal.svelte';
   import { TIER_CONFIGS, type PaymentData } from '$lib/membership/tiers';
@@ -23,6 +24,11 @@
   };
 
   let showNip05Modal = false;
+
+  // Cancelling a passkey unlock empties $userPublickey. The member it was for keeps their page.
+  let lastPubkey = '';
+  $: if ($userPublickey) lastPubkey = $userPublickey;
+  $: member = $userPublickey || ($lockedVaultPubkey === lastPubkey ? lastPubkey : '');
 
   $: successReady =
     !loading && !error && (tier.successGuard === 'always' || tier.successGuard(paymentData));
@@ -179,10 +185,10 @@
                 <span class="badge-value">{paymentData.nip05}</span>
               </div>
             </div>
-            {#if $userPublickey}
+            {#if member}
               {#key paymentData.nip05}
                 <AddNameToProfile
-                  pubkey={$userPublickey}
+                  pubkey={member}
                   nip05={paymentData.nip05}
                   invitation="Add your name to your profile, so people can see it in other Nostr apps?"
                 />
@@ -211,10 +217,10 @@
       </div>
     {/if}
 
-    {#if $userPublickey}
+    {#if member}
       <Nip05ClaimModal
         bind:open={showNip05Modal}
-        pubkey={$userPublickey}
+        pubkey={member}
         tier={tier.internalId}
         currentNip05={paymentData.nip05}
         skipProfileUpdate={true}

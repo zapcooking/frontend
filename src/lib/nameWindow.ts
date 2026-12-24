@@ -2,6 +2,8 @@
 export const NAME_TAKEN = 'That name is taken. Try another.';
 export const NAME_NOT_CHECKED = 'We couldn’t check that name. Try again.';
 export const NAME_NOT_SAVED = 'We couldn’t save your name. Try again.';
+/** Their key is in a passkey login that's locked. It comes with a button that unlocks it. */
+export const NAME_LOCKED = 'Unlock with your passkey, then try again.';
 export const NAME_ALREADY_YOURS = 'That’s already your name.';
 
 /** Our server says the same when there's no membership and when it couldn't check. */

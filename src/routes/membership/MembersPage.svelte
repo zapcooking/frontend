@@ -18,7 +18,7 @@
   import Nip05ClaimModal from '../../components/Nip05ClaimModal.svelte';
   import CustomAvatar from '../../components/CustomAvatar.svelte';
   import CustomName from '../../components/CustomName.svelte';
-  import ContinueAsChip from '../../components/ContinueAsChip.svelte';
+  import UnlockHere from '../../components/UnlockHere.svelte';
 
   export let pubkey: string;
   export let status: MembershipStatus;
@@ -269,7 +269,7 @@
         {/if}
       </div>
       {#if billingProblem === 'locked' && $lockedVaultPubkey}
-        <div class="manage-unlock"><ContinueAsChip pubkey={$lockedVaultPubkey} /></div>
+        <UnlockHere pubkey={$lockedVaultPubkey} />
       {/if}
     {/if}
   </div>
@@ -545,20 +545,6 @@
   .manage > button:disabled {
     opacity: 0.6;
     cursor: default;
-  }
-
-  .manage-unlock {
-    margin-top: 0.75rem;
-  }
-
-  /* On phones the button is cut short to fit the header. Here there's room, and
-     it has to say what it does. */
-  .manage-unlock :global(.continue-chip) {
-    max-width: 100%;
-  }
-
-  .manage-unlock :global(.continue-chip-prefix) {
-    display: inline;
   }
 
   .manage-failed {

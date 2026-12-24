@@ -5,14 +5,22 @@
   import { page } from '$app/stores';
   import { nip19 } from 'nostr-tools';
   import { userPublickey } from '$lib/nostr';
+  import { lockedVaultPubkey } from '$lib/auth/lockedVault';
   import { profileFor, type ProfileState } from '$lib/profileStore';
   import { lookupOwnName } from '$lib/ownName';
   import { MEMBER_PERKS, perkHref } from '$lib/cookPlusCopy';
   import { claimNip05, checkUsername, suggestedName, validateUsername } from '$lib/nip05Service';
-  import { NAME_NOT_CHECKED, NAME_NOT_SAVED, NAME_TAKEN, nameProblem } from '$lib/nameWindow';
+  import {
+    NAME_LOCKED,
+    NAME_NOT_CHECKED,
+    NAME_NOT_SAVED,
+    NAME_TAKEN,
+    nameProblem
+  } from '$lib/nameWindow';
   import { refreshMembership } from '$lib/stores/membershipStatus';
   import { noticeFrom, type CheckoutNotice as Notice } from '$lib/membership/checkoutNotice';
   import AddNameToProfile from '../../../components/AddNameToProfile.svelte';
+  import UnlockHere from '../../../components/UnlockHere.svelte';
   import CheckoutNotice from '../../../components/membership/CheckoutNotice.svelte';
 
   // --- Tier Configuration ---
@@ -94,9 +102,16 @@
   let animFrame: number;
 
   $: config = TIERS[tierKey] || TIERS.cook;
-  $: pubkeyPrefix = $userPublickey ? $userPublickey.substring(0, 8) : '';
+  // Cancelling a passkey unlock empties $userPublickey. The member it was for keeps their page.
+  let lastPubkey = '';
+  $: if ($userPublickey) lastPubkey = $userPublickey;
+  $: member = $userPublickey || ($lockedVaultPubkey === lastPubkey ? lastPubkey : '');
+  $: locked = !!member && $lockedVaultPubkey === member;
+  // Unlocked: the name they typed is still there. Nothing is sent until they press a button again.
+  $: if (saveError === NAME_LOCKED && !locked) saveError = null;
+  $: pubkeyPrefix = member.substring(0, 8);
   $: hasCustomName = username.length > 0;
-  $: npub = $userPublickey ? nip19.npubEncode($userPublickey) : '';
+  $: npub = member ? nip19.npubEncode(member) : '';
 
   // Debounced availability check
   let checkTimeout: ReturnType<typeof setTimeout>;
@@ -276,7 +291,7 @@
     if (!pubkey) return;
     nameStep = 'asking';
     const own = await lookupOwnName(pubkey);
-    if (gone || pubkey !== $userPublickey) return;
+    if (gone || pubkey !== member) return;
     if (own.known && own.name) return showName(own.name);
     const choose = own.known && canChoose;
     nameStep = choose ? 'choose' : 'none';
@@ -294,7 +309,7 @@
     const name = profile ? suggestedName(profile) : '';
     if (!name || !validateUsername(name).valid) return;
     if ((await checkUsername(name)) !== 'free') return;
-    if (gone || touched || pubkey !== $userPublickey) return;
+    if (gone || touched || pubkey !== member) return;
     knownFree.add(name);
     username = name;
   }
@@ -389,12 +404,16 @@
   }
 
   async function claimUsername(name: string) {
-    if (!$userPublickey || isClaiming) return;
+    if (!member || isClaiming) return;
+    if (locked) {
+      saveError = NAME_LOCKED;
+      return;
+    }
     isClaiming = true;
     saveError = null;
 
     const claimTier: 'cook_plus' | 'pro_kitchen' | 'founders' = tierKey === 'genesis' ? 'founders' : tierKey === 'pro' ? 'pro_kitchen' : 'cook_plus';
-    const result = await claimNip05(name, $userPublickey, claimTier);
+    const result = await claimNip05(name, member, claimTier);
 
     if (result.success && result.nip05) {
       justChosen = true;
@@ -570,6 +589,9 @@
               <p class="validation-available">Available!</p>
             {/if}
           </div>
+          {#if saveError === NAME_LOCKED}
+            <UnlockHere pubkey={member} />
+          {/if}
           {#if validationError === NAME_NOT_CHECKED && username}
             <button class="check-again" on:click={() => checkName(username)}>Check again</button>
           {/if}
@@ -609,10 +631,10 @@
           <div class="success-check" aria-hidden="true">{'\u2713'}</div>
           <h3 class="success-heading">You're all set!</h3>
           <p class="success-nip05">{chosenName}@zap.cooking</p>
-          {#if $userPublickey}
+          {#if member}
             <div class="success-profile">
               <AddNameToProfile
-                pubkey={$userPublickey}
+                pubkey={member}
                 nip05={`${chosenName}@zap.cooking`}
                 start={justChosen}
                 invitation="Your name is set. Add it to your profile so people can see it in other Nostr apps."

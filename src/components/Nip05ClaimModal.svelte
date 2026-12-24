@@ -5,9 +5,11 @@
   import CheckCircleIcon from 'phosphor-svelte/lib/CheckCircle';
   import SealCheckIcon from 'phosphor-svelte/lib/SealCheck';
   import { dialogFocus } from '$lib/actions/dialogFocus';
+  import { lockedVaultPubkey } from '$lib/auth/lockedVault';
   import { checkUsername, claimNip05, validateUsername, type NameTier } from '$lib/nip05Service';
   import {
     NAME_ALREADY_YOURS,
+    NAME_LOCKED,
     NAME_NOT_CHECKED,
     NAME_NOT_SAVED,
     NAME_TAKEN,
@@ -15,6 +17,7 @@
     saveProblem
   } from '$lib/nameWindow';
   import AddNameToProfile from './AddNameToProfile.svelte';
+  import UnlockHere from './UnlockHere.svelte';
 
   export let open: boolean = false;
   export let pubkey: string;
@@ -36,6 +39,7 @@
   /** The names in saves that got no answer. One may be theirs, so a check would say it's taken. */
   const unanswered = new Set<string>();
   let doneHeading: HTMLElement;
+  let chooseButton: HTMLElement;
 
   const PLANS: Record<NameTier, string> = {
     cook_plus: 'Cook+ membership',
@@ -56,6 +60,17 @@
       claimedNip05 = '';
       unsure = false;
     }
+  }
+
+  $: locked = $lockedVaultPubkey === pubkey;
+  $: if (error === NAME_LOCKED && !locked) void unlocked();
+
+  /** The name they typed is still there. Nothing is sent until they press the button again. */
+  async function unlocked() {
+    error = '';
+    await tick();
+    // The unlock button had the keyboard's place, and it's gone.
+    if (document.activeElement === document.body) chooseButton?.focus();
   }
 
   async function handleUsernameInput() {
@@ -107,6 +122,11 @@
     const validation = validateUsername(username);
     if (!validation.valid) {
       error = nameProblem(validation.error);
+      return;
+    }
+
+    if (locked) {
+      error = NAME_LOCKED;
       return;
     }
 
@@ -254,6 +274,9 @@
                   </p>
                 {/if}
               </div>
+              {#if error === NAME_LOCKED}
+                <UnlockHere {pubkey} />
+              {/if}
               {#if error === NAME_NOT_CHECKED}
                 <button
                   type="button"
@@ -284,6 +307,7 @@
               </button>
               <button
                 type="button"
+                bind:this={chooseButton}
                 on:click={handleClaim}
                 disabled={!isAvailable || isClaiming || !username.trim()}
                 class="flex-1 px-4 py-3 rounded-xl font-semibold text-on-action bg-action hover:bg-action-hover disabled:bg-[var(--color-light-accent-gray,var(--color-gray-300))] disabled:text-[var(--color-caption)] disabled:cursor-not-allowed transition-colors"

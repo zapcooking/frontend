@@ -5,8 +5,11 @@
    */
   import { onMount, tick } from 'svelte';
   import { ndk } from '$lib/nostr';
+  import { lockedVaultPubkey } from '$lib/auth/lockedVault';
+  import { NAME_LOCKED } from '$lib/nameWindow';
   import { addNameToProfile } from '$lib/nip05Service';
   import { profileFor } from '$lib/profileStore';
+  import UnlockHere from './UnlockHere.svelte';
 
   export let pubkey: string;
   /** The whole address, as in seth@zap.cooking. */
@@ -15,10 +18,16 @@
   export let start = false;
   /** What to say while it waits for a press. */
   export let invitation = '';
-  export let step: 'idle' | 'adding' | 'ask' | 'kept' | 'failed' | 'added' = 'idle';
+  export let step: 'idle' | 'adding' | 'ask' | 'kept' | 'failed' | 'added' | 'locked' = 'idle';
 
   let other = '';
+  /** The step they pressed a button in while their passkey login was locked. */
+  let pressedIn: typeof step = 'idle';
   let box: HTMLElement;
+
+  $: locked = $lockedVaultPubkey === pubkey;
+  // Unlocked: back to the same buttons. Nothing is sent until they press one again.
+  $: if (step === 'locked' && !locked) void go(pressedIn);
 
   $: profile = profileFor(pubkey);
   $: alreadyThere =
@@ -34,10 +43,13 @@
   }
 
   async function add(agreedToReplace?: string) {
+    pressedIn = step;
+    if (locked) return void go('locked');
     void go('adding');
     const result = await addNameToProfile($ndk, pubkey, nip05, agreedToReplace);
     if (result.status === 'ask') other = result.other;
-    void go(result.status);
+    // Right after the page opens, we may not have known yet that it's locked.
+    void go(result.status === 'failed' && locked ? 'locked' : result.status);
   }
 
   onMount(() => {
@@ -51,6 +63,8 @@
       <p>Your name is on your profile. Other Nostr apps can show it too.</p>
     {:else if step === 'adding'}
       <p>Adding…</p>
+    {:else if step === 'locked'}
+      <p>{NAME_LOCKED}</p>
     {:else if step === 'ask'}
       <p>Your profile shows {other}. Replace it with {nip05}?</p>
     {:else if step === 'kept'}
@@ -65,6 +79,8 @@
     <!-- Nothing left to press. -->
   {:else if step === 'idle'}
     <button type="button" on:click={() => add()}>Add to profile</button>
+  {:else if step === 'locked'}
+    <UnlockHere {pubkey} />
   {:else if step === 'failed'}
     <button type="button" on:click={() => add(other || undefined)}>Try again</button>
   {:else if step === 'ask'}
