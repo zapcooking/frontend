@@ -259,8 +259,8 @@ import ArrowRightIcon from 'phosphor-svelte/lib/ArrowRight';
 import ArrowUpIcon from 'phosphor-svelte/lib/ArrowUp';
 import ArrowDownIcon from 'phosphor-svelte/lib/ArrowDown';
 import XCircleIcon from 'phosphor-svelte/lib/XCircle';
-import ArrowsInSimpleIcon from 'phosphor-svelte/lib/ArrowsInSimple';
-import ArrowsOutSimpleIcon from 'phosphor-svelte/lib/ArrowsOutSimple';
+import ArrowsInIcon from 'phosphor-svelte/lib/ArrowsIn';
+import ArrowsOutIcon from 'phosphor-svelte/lib/ArrowsOut';
 import CheckIcon from 'phosphor-svelte/lib/Check';
 import XIcon from 'phosphor-svelte/lib/X';
 import CaretDownIcon from 'phosphor-svelte/lib/CaretDown';
@@ -9771,7 +9771,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
       const label = expanded ? 'Shrink composer' : 'Expand composer';
       expandBtn.title = label;
       expandBtn.setAttribute('aria-label', label);
-      expandBtn.replaceChildren(ph(expanded ? ArrowsInSimpleIcon : ArrowsOutSimpleIcon, 22));
+      expandBtn.replaceChildren(ph(expanded ? ArrowsInIcon : ArrowsOutIcon, 22));
     };
     paintExpanded();
     expandBtn.addEventListener('click', () => {

@@ -1,6 +1,6 @@
 import { writable } from 'svelte/store';
 
-/** Whether the composer opens expanded (wide, on a plain background). The last
+/** Whether the composer opens expanded (wide, on the theme's background). The last
  *  choice made with its expand button, kept on this device. */
 const KEY = 'zapcooking_composer_expanded';
 

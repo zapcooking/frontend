@@ -44,7 +44,7 @@
   /** Wider than a phone, a dialog with more in it than fits runs to the window's
    *  bottom edge instead of stopping short of it. */
   export let reachBottom = false;
-  /** Wider than a phone: a wider dialog on the theme's plain background, with
+  /** Wider than a phone: a wider dialog on the theme's own background, with
    *  nothing of the page showing through. Can change while the dialog is open. */
   export let expanded = false;
 
@@ -304,13 +304,19 @@
     }
     :global(.modal-backdrop-solid) {
       background-color: var(--color-bg-primary);
+      /* The theme's pattern, as on the page's own canvas (themes/surfaces.css). */
+      background-image: var(--mood-texture);
+      background-size: var(--mood-texture-size);
+      background-position: var(--mood-texture-position);
       -webkit-backdrop-filter: none;
       backdrop-filter: none;
     }
     :global(dialog.dialog-expanded) {
       max-width: 60rem;
-      /* Some themes' two surfaces are nearly the same color. (They set
-         box-shadow on surfaces themselves.) */
+    }
+    /* The plain themes draw no edge on a card, and in light their two surfaces are
+       nearly the same color. The others have a surface shadow of their own. */
+    :global(html:is([data-explore-theme='original'], [data-explore-theme='cast-iron']) dialog.dialog-expanded) {
       outline: 1px solid var(--color-input-border);
     }
   }
