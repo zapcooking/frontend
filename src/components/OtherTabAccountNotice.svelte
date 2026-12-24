@@ -15,8 +15,9 @@
     <p>
       You're now signed in as
       <strong><CustomName pubkey={$otherTabAccount} interactive={false} /></strong>
-      in another tab. Reload to continue here. Unfinished writing stays with the account that wrote
-      it.
+      in another tab. Reload to continue here, but copy any unsent message first, because it won't be kept.
+      Drafts stay with the account that wrote them. Until you reload, you can't change your planner, groceries
+      or pantry.
     </p>
     <button type="button" on:click={reload}>Reload</button>
   </div>

@@ -88,6 +88,10 @@
   /** The saved style is kept even while locked, so it returns once unlocked. */
   const renderedStyle = () => (canUse(selectedStyle) ? selectedStyle : 'original');
 
+  // A saved account: the Membership page's server HTML is the sales page, and its
+  // CSS uses this to hold that back until the app knows whether they're a member.
+  if (read(loggedInKey)) root.setAttribute('data-has-account', '');
+
   let selectedStyle = normalizeStyle(read(styleKey));
   let selectedMode = normalizeMode(read(modeKey));
   /** @type {MediaQueryList | null} */

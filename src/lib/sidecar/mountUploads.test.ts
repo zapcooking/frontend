@@ -1372,4 +1372,48 @@ describe('one draft in the place of another', () => {
     expect(more.compareDocumentPosition(chips) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     handle.destroy();
   });
+
+  it('counts down a reply only when replies are included, and offers that in the reply', async () => {
+    const before = get(timerSettings);
+    try {
+      const handle = await mount({ tab: 'notes', replyContext: { parentEvent }, initialText: 'Yum' });
+      timerSettings.set({ ...before, postCountdownEnabled: true, postCountdownIncludesReplies: false });
+      type('Yum');
+      const cancel = container.querySelector<HTMLButtonElement>('[data-mono="cancel"]')!;
+      const post = container.querySelector<HTMLButtonElement>('[data-mono="post"]')!;
+      container.querySelector<HTMLButtonElement>('.mono-more-btn')!.click();
+      container.querySelector<HTMLButtonElement>('[data-mono="more-countdown"]')!.click();
+      expect(get(timerSettings)).toMatchObject({ postCountdownEnabled: true, postCountdownIncludesReplies: true });
+      post.click();
+      await vi.waitFor(() => expect(cancel.hidden).toBe(false));
+      cancel.click();
+      container.querySelector<HTMLButtonElement>('[data-mono="more-countdown"]')!.click();
+      expect(get(timerSettings)).toMatchObject({ postCountdownEnabled: true, postCountdownIncludesReplies: false });
+      post.click();
+      await new Promise((done) => setTimeout(done, 100));
+      expect(cancel.hidden).toBe(true);
+      handle.destroy();
+    } finally {
+      timerSettings.set(before);
+    }
+  });
+
+  it('refuses a recipe tag as an article topic and says why', async () => {
+    const handle = await mount({ tab: 'reads' });
+    const input = () => container.querySelector<HTMLInputElement>('.mono-topic-input')!;
+    const note = () => container.querySelector('.mono-topic-note')!.textContent;
+    const enter = (text: string) => {
+      input().value = text;
+      input().dispatchEvent(new Event('input'));
+      input().dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' }));
+    };
+    const chips = () => [...container.querySelectorAll('.mono-topic-chip')].map((c) => c.firstChild!.textContent);
+    enter('#ZapCooking');
+    expect(chips()).toEqual([]);
+    expect(note()).toBe('“zapcooking” marks a post as a recipe, so we left it off your article.');
+    enter('bread');
+    expect(chips()).toEqual(['#bread']);
+    expect(note()).toBe('');
+    handle.destroy();
+  });
 });

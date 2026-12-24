@@ -6,6 +6,7 @@
     GROCERY_CATEGORY_LABELS,
     type GroceryAisle
   } from '$lib/grocery/categories';
+  import { otherTabAccount } from '$lib/otherTabAccount';
   import PlusIcon from 'phosphor-svelte/lib/Plus';
 
   export let listId: string;
@@ -22,6 +23,8 @@
 
   function addItem() {
     if (!itemName.trim()) return;
+    // It can't be added while another account is signed in, so what's typed stays.
+    if ($otherTabAccount) return;
 
     groceryStore.addItem(
       listId,

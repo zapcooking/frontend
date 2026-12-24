@@ -3,6 +3,7 @@
  * NIP-23 (kind 30023) publishing, legacy Tiptap HTML → Markdown migration,
  * relay-hinted mentions, and slug collision checking.
  */
+import { cleanArticleTag, isRecipeOnlyTag } from '$lib/articleTags';
 import type NDK from '@nostr-dev-kit/ndk';
 import { nip19 } from 'nostr-tools';
 import TurndownService from 'turndown';
@@ -114,14 +115,7 @@ export function normalizeArticleContent(content: string, format?: 'markdown'): s
 /**
  * Sanitize a user topic tag for NIP-23 `t` tags (lowercase `[a-z0-9-]`, max 50).
  */
-export function sanitizeArticleTag(tag: string): string {
-  return tag
-    .trim()
-    .replace(/^#+/, '')
-    .toLowerCase()
-    .replace(/[^a-z0-9-]/g, '')
-    .substring(0, 50);
-}
+export const sanitizeArticleTag = cleanArticleTag;
 
 /**
  * Generate a URL-friendly NIP-23 `d` identifier from the article title.
@@ -274,7 +268,8 @@ export function buildArticleEventTags(input: BuildArticleTagsInput): string[][] 
   for (const raw of input.tags) {
     if (topicCount >= 20) break;
     const clean = sanitizeArticleTag(raw);
-    if (!clean || seenTopics.has(clean)) continue;
+    // A recipe tag would turn the article into a recipe.
+    if (!clean || seenTopics.has(clean) || isRecipeOnlyTag(clean)) continue;
     seenTopics.add(clean);
     tags.push(['t', clean]);
     topicCount++;

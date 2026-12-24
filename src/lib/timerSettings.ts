@@ -54,7 +54,8 @@ const DEFAULT_SETTINGS: TimerSettings = {
   soundEnabled: true,
   positionX: null,
   positionY: null,
-  postCountdownEnabled: false,
+  // On unless turned off, and not for replies, as in the mobile apps.
+  postCountdownEnabled: true,
   postCountdownSecs: 10,
   postCountdownIncludesReplies: false,
   powBits: null,

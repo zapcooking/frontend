@@ -73,7 +73,8 @@ import { resumeDraftUploads } from '$lib/nip37DraftService';
 import { inTime } from '$lib/draftUploads';
 import { nip19 } from 'nostr-tools';
 import { get } from 'svelte/store';
-import { timerSettings, loadTimerSettings, saveTimerSettings } from '$lib/timerSettings';
+import { articleTagsToPublish, isRecipeOnlyTag } from '$lib/articleTags';
+import { timerSettings, loadTimerSettings, saveTimerSettings, type TimerSettings } from '$lib/timerSettings';
 import {
   formatScheduleTime,
   fromLocalInputValue,
@@ -1690,6 +1691,8 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
       border: 1px solid var(--border, #333);
       border-radius: 10px;
     }
+    .mono-topic-note { margin: 6px 0 0; font-size: 14px; color: var(--text); }
+    .mono-topic-note:empty { display: none; }
     .mono-topic-bar:focus-within {
       border-color: var(--accent, var(--orange, #f97316));
     }
@@ -5967,11 +5970,16 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
     clearRepeatAsked();
     errEl.textContent = '';
     const settings = get(timerSettings);
-    if (!isReplyMode && scheduledAt === null && settings.postCountdownEnabled && settings.postCountdownSecs > 0) {
+    if (scheduledAt === null && countdownOn(settings) && settings.postCountdownSecs > 0) {
       startCountdown(settings.postCountdownSecs);
     } else {
       void publishNow(fp);
     }
+  }
+
+  /** Replies wait only when "Include replies" is on too. */
+  function countdownOn(s: TimerSettings): boolean {
+    return s.postCountdownEnabled && (!isReplyMode || s.postCountdownIncludesReplies);
   }
 
   function startCountdown(secs: number) {
@@ -7309,43 +7317,51 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
           }
         })
       );
-
-      // 4. Send countdown (toggle + seconds pills)
-      const tSettings = get(timerSettings);
-      const timerRow = makeRow({
-        icon: ClockIcon,
-        label: 'Send countdown',
-        sub: tSettings.postCountdownEnabled
-          ? `Wait ${tSettings.postCountdownSecs}s before sending`
-          : 'Brief undo window before posting',
-        kind: 'switch',
-        checked: tSettings.postCountdownEnabled,
-        testId: 'more-countdown',
-        onClick: () => {
-          const cur = get(timerSettings);
-          void saveTimerSettings({ ...cur, postCountdownEnabled: !cur.postCountdownEnabled });
-          renderMoreOptions();
-          positionMorePopover();
-        }
-      });
-      if (tSettings.postCountdownEnabled) {
-        const subRow = document.createElement('div');
-        subRow.className = 'mono-more-subrow';
-        for (const secs of [5, 10, 15, 30]) {
-          const b = document.createElement('button');
-          b.type = 'button';
-          b.className = 'mono-more-pill' + (tSettings.postCountdownSecs === secs ? ' on' : '');
-          b.textContent = `${secs}s`;
-          b.addEventListener('click', () => {
-            void saveTimerSettings({ ...get(timerSettings), postCountdownSecs: secs });
-            renderMoreOptions();
-          });
-          subRow.appendChild(b);
-        }
-        timerRow.appendChild(subRow);
-      }
-      list.appendChild(timerRow);
     }
+
+    // 4. Send countdown (toggle + seconds pills)
+    const tSettings = get(timerSettings);
+    const timerRow = makeRow({
+      icon: ClockIcon,
+      label: 'Send countdown',
+      sub: countdownOn(tSettings)
+        ? `Wait ${tSettings.postCountdownSecs}s before sending`
+        : isReplyMode
+          ? 'Brief undo window before replying'
+          : 'Brief undo window before posting',
+      kind: 'switch',
+      checked: countdownOn(tSettings),
+      testId: 'more-countdown',
+      onClick: () => {
+        const cur = get(timerSettings);
+        const on = !countdownOn(cur);
+        // In a reply this is "Include replies": off leaves the countdown on for posts.
+        void saveTimerSettings(
+          isReplyMode
+            ? { ...cur, postCountdownEnabled: on || cur.postCountdownEnabled, postCountdownIncludesReplies: on }
+            : { ...cur, postCountdownEnabled: on }
+        );
+        renderMoreOptions();
+        positionMorePopover();
+      }
+    });
+    if (countdownOn(tSettings)) {
+      const subRow = document.createElement('div');
+      subRow.className = 'mono-more-subrow';
+      for (const secs of [5, 10, 15, 30]) {
+        const b = document.createElement('button');
+        b.type = 'button';
+        b.className = 'mono-more-pill' + (tSettings.postCountdownSecs === secs ? ' on' : '');
+        b.textContent = `${secs}s`;
+        b.addEventListener('click', () => {
+          void saveTimerSettings({ ...get(timerSettings), postCountdownSecs: secs });
+          renderMoreOptions();
+        });
+        subRow.appendChild(b);
+      }
+      timerRow.appendChild(subRow);
+    }
+    list.appendChild(timerRow);
 
     moreSheet.appendChild(list);
   }
@@ -8757,7 +8773,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
     const rt = document.createElement('span');
     rt.textContent = `${words} ${words === 1 ? 'word' : 'words'} · ${getReadingTime(words)} min read`;
     meta.appendChild(rt);
-    for (const tag of articleForm.topics) {
+    for (const tag of articleTagsToPublish(articleForm.topics)) {
       const pill = document.createElement('span');
       pill.className = 'mono-read-preview-tag';
       pill.textContent = `#${tag}`;
@@ -8865,6 +8881,23 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
     topicInput.placeholder = 'Add a topic and press Enter';
     topicInput.setAttribute('aria-label', 'Article topics');
 
+    // A recipe tag typed and not added is named until something else is typed; one
+    // saved in a draft, until it is removed. Publishing leaves it out either way.
+    const recipeTagNote = document.createElement('p');
+    recipeTagNote.className = 'mono-topic-note';
+    recipeTagNote.setAttribute('role', 'status');
+    let refusedTopics: string[] = [];
+    const paintRecipeTagNote = () => {
+      const left = [...new Set([...refusedTopics, ...articleForm.topics])].filter(isRecipeOnlyTag);
+      recipeTagNote.textContent = left.length
+        ? `${left.map((tag) => `“${tag}”`).join(' and ')} ${
+            left.length > 1
+              ? 'mark a post as a recipe, so we left them off your article.'
+              : 'marks a post as a recipe, so we left it off your article.'
+          }`
+        : '';
+    };
+
     const paintTopics = () => {
       topicBar.replaceChildren();
       for (const tag of articleForm.topics) {
@@ -8892,10 +8925,14 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
             ? 'Add another…'
             : 'Add a topic and press Enter';
       topicBar.appendChild(topicInput);
+      paintRecipeTagNote();
     };
 
     const commitTopics = (raw: string) => {
-      const parts = raw.split(/[,\s]+/).map(sanitizeArticleTag).filter(Boolean);
+      const typed = raw.split(/[,\s]+/).map(sanitizeArticleTag).filter(Boolean);
+      const parts = typed.filter((tag) => !isRecipeOnlyTag(tag));
+      refusedTopics = typed.filter(isRecipeOnlyTag);
+      paintRecipeTagNote();
       if (!parts.length) return;
       let changed = false;
       for (const clean of parts) {
@@ -8924,6 +8961,10 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
         paintTopics();
       }
     });
+    topicInput.addEventListener('input', () => {
+      refusedTopics = [];
+      paintRecipeTagNote();
+    });
     topicInput.addEventListener('blur', () => {
       if (topicInput.value.trim()) {
         commitTopics(topicInput.value);
@@ -8934,7 +8975,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
       if (e.target === topicBar) topicInput.focus();
     });
     paintTopics();
-    pane.appendChild(field('Topics', topicBar));
+    pane.append(field('Topics', topicBar), recipeTagNote);
 
     // Custom URL slug row + collision warning
     const slugRow = document.createElement('div');

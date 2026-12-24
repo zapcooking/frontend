@@ -973,16 +973,6 @@
                 {portalLoading ? 'Opening...' : 'Manage Subscription'}
               </Button>
             {/if}
-            {#if member.tier === 'cook_plus' && membershipData.isActive}
-              <button
-                type="button"
-                class="w-full px-4 py-2 bg-secondary hover:bg-accent-gray rounded-lg text-sm font-medium transition-colors"
-                style="color: var(--color-text-primary)"
-                on:click={() => goto('/membership')}
-              >
-                Upgrade to Pro Kitchen
-              </button>
-            {/if}
           </div>
 
           {#if membershipData.isExpired}

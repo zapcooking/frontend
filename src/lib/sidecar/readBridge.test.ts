@@ -73,6 +73,15 @@ describe('readBridge', () => {
     expect(extractMentionPubkeys(input)).toEqual([pk]);
   });
 
+  it('leaves recipe tags out of an article, from old drafts too', () => {
+    const tags = buildArticleEventTags({
+      identifier: 'a', title: 'A', subtitle: '', coverImage: '', coverAlt: '',
+      tags: ['bread', 'zapcooking', '#NostrCooking'],
+      markdownContent: 'Text', nowSecs: 1_700_000_000, sensitive: false
+    });
+    expect(tags.filter((t) => t[0] === 't').map((t) => t[1])).toEqual(['zapreads', 'bread']);
+  });
+
   it('builds NIP-23 kind 30023 tags with zapreads, cover imeta alt, topic limit, and mentions', () => {
     const pk = 'c'.repeat(64);
     const npub = nip19.npubEncode(pk);
