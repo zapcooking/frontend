@@ -45,6 +45,7 @@ import {
   type EngagementData
 } from './engagementCache';
 import { mutedAuthors } from './mutedAuthors';
+import { countsAccount } from './countsAccount';
 
 // ── localStorage stub whose entries are enumerable own properties, so
 // clearAllEngagementCaches' Object.keys(localStorage) scan works.
@@ -771,5 +772,136 @@ describe('people the reader muted', () => {
     expect(single.data.reactions.count).toBe(0);
     obs.unsub();
     single.unsub();
+  });
+});
+
+describe('counts belong to one account and its mutes', () => {
+  afterEach(() => {
+    mutedAuthors.set(new Set());
+    countsAccount.set('');
+  });
+
+  const answer = (id: string) => {
+    emitAll(subs[subs.length - 1], [
+      reaction(id, USER, '🔥', 'mine'),
+      reaction(id, 'troll', '🔥', 'theirs'),
+      reaction(id, 'friend', '💩', 'friends'),
+      repost(id, 'troll', 'reposted')
+    ]);
+    subs[subs.length - 1].emit('eose');
+  };
+  /** The page loads again five seconds later: only what was saved is left. */
+  async function reload(account: string, mutes: string[] = []) {
+    vi.advanceTimersByTime(5000);
+    vi.resetModules();
+    const page = await import('./engagementCache');
+    const accounts = await import('./countsAccount');
+    const mutedNow = await import('./mutedAuthors');
+    accounts.countsAccount.set(account);
+    mutedNow.mutedAuthors.set(new Set(mutes));
+    return { ...page, mute: (people: string[]) => mutedNow.mutedAuthors.set(new Set(people)) };
+  }
+
+  it('shown again at once for the same account and mutes, without asking relays', async () => {
+    const id = 'same';
+    countsAccount.set(USER);
+    mutedAuthors.set(new Set(['troll', 'other']));
+    await fetchEngagement(ndk, id, USER);
+    answer(id);
+    const asked = subs.length;
+    const page = await reload(USER, ['other', 'troll']);
+    await page.fetchEngagement(ndk, id, USER);
+    expect(subs.length).toBe(asked);
+    const shown = get(page.getEngagementStore(id));
+    expect(shown.reactions).toMatchObject({ count: 2, userReacted: true });
+    expect(shown.reposts.count).toBe(0);
+    page.clearAllEngagementCaches();
+  });
+
+  it('never shown to another account, or once signed out', async () => {
+    const id = 'other-account';
+    countsAccount.set(USER);
+    mutedAuthors.set(new Set(['troll']));
+    await fetchEngagement(ndk, id, USER);
+    answer(id);
+    const out = await reload('');
+    expect(get(out.getEngagementStore(id)).reactions).toMatchObject({ count: 0, groups: [] });
+    const asked = subs.length;
+    const page = await reload('someone else');
+    await page.fetchEngagement(ndk, id, 'someone else');
+    expect(subs.length).toBe(asked + 1);
+    answer(id);
+    const shown = get(page.getEngagementStore(id));
+    expect(shown.reactions).toMatchObject({ count: 3, userReacted: false });
+    expect(shown.reposts.count).toBe(1);
+    page.clearAllEngagementCaches();
+  });
+
+  it('saved with other mutes: shown, but counted again straight away', async () => {
+    const id = 'other-mutes';
+    countsAccount.set(USER);
+    mutedAuthors.set(new Set(['troll']));
+    await fetchEngagement(ndk, id, USER);
+    answer(id);
+    const asked = subs.length;
+    // As on every page load: the mute list arrives after the first notes.
+    const page = await reload(USER);
+    expect(get(page.getEngagementStore(id)).reactions.count).toBe(2);
+    await page.fetchEngagement(ndk, id, USER);
+    expect(subs.length).toBe(asked + 1);
+    answer(id);
+    expect(get(page.getEngagementStore(id)).reactions.count).toBe(3);
+    page.mute(['troll']);
+    expect(get(page.getEngagementStore(id)).reactions.count).toBe(2);
+    expect(get(page.getEngagementStore(id)).reposts.count).toBe(0);
+    page.clearAllEngagementCaches();
+  });
+
+  it('someone is muted while the note is off screen: counted again when it is back', async () => {
+    const id = 'off-screen';
+    const obs = observe(id);
+    await fetchEngagement(ndk, id, USER);
+    answer(id);
+    cleanupEngagement(id);
+    // Nothing changed: its numbers are recent enough.
+    mutedAuthors.set(new Set());
+    const asked = subs.length;
+    await fetchEngagement(ndk, id, USER);
+    expect(subs.length).toBe(asked);
+    mutedAuthors.set(new Set(['troll']));
+    await batchFetchEngagement(ndk, [id], USER);
+    expect(subs.length).toBe(asked + 1);
+    answer(id);
+    expect(obs.data.reactions.count).toBe(2);
+    expect(obs.data.reposts.count).toBe(0);
+    // On screen its people are known: it is corrected, and relays aren't asked again.
+    mutedAuthors.set(new Set());
+    expect(obs.data.reactions.count).toBe(3);
+    await batchFetchEngagement(ndk, [id], USER);
+    expect(subs.length).toBe(asked + 1);
+    obs.unsub();
+  });
+
+  it('an open note loses "you reacted" when the account changes, and keeps its counts', async () => {
+    const id = 'open';
+    countsAccount.set(USER);
+    const obs = observe(id);
+    await fetchEngagement(ndk, id, USER);
+    emitAll(subs[subs.length - 1], [repost(id, USER), zap(id, USER, 21)]);
+    answer(id);
+    expect(obs.data.reactions.userReacted).toBe(true);
+    expect(obs.data.reposts.userReposted).toBe(true);
+    expect(obs.data.zaps.userZapped).toBe(true);
+    countsAccount.set('');
+    expect(obs.data.reactions).toMatchObject({ count: 3, userReacted: false });
+    expect(obs.data.reactions.userReactions.size).toBe(0);
+    expect(obs.data.reactions.groups.some((g) => g.userReacted)).toBe(false);
+    expect(obs.data.reposts).toEqual({ count: 2, userReposted: false });
+    expect(obs.data.zaps).toMatchObject({ count: 1, userZapped: false });
+    // And it is counted again at the next chance.
+    const asked = subs.length;
+    await batchFetchEngagement(ndk, [id], '');
+    expect(subs.length).toBe(asked + 1);
+    obs.unsub();
   });
 });

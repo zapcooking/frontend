@@ -9,6 +9,7 @@ import { extractZapAmountSats } from './zapAmount';
 import { getEngagementTargetId, engagementTargetsNote } from './engagementTarget';
 import { raiseCount } from './engagementCounts';
 import { mutedAuthors } from './mutedAuthors';
+import { countsAccount } from './countsAccount';
 
 // Aggregator relays that index zap receipts — LNURL providers publish kind:9735
 // to these relays, which may not overlap with the app's default relay set.
@@ -145,6 +146,9 @@ interface CachedEngagement {
     topZappers?: Zapper[]; // Top zappers
   };
   timestamp: number;
+  /** Whose copy this is, and who they had muted (see MUTED PEOPLE). */
+  account: string;
+  mutes: string;
 }
 
 // Store for engagement data per event
@@ -283,7 +287,10 @@ function loadFromCache(eventId: string): CachedEngagement | null {
       localStorage.removeItem(CACHE_KEY_PREFIX + eventId);
       return null;
     }
-    
+
+    // Another account's: it leaves out who they muted and marks what they reacted with.
+    if (data.account !== account) return null;
+
     return data;
   } catch {
     return null;
@@ -344,7 +351,9 @@ function saveToCache(eventId: string, engagement: EngagementData): void {
       count: engagement.zaps.count,
       topZappers: engagement.zaps.topZappers // Include top zappers in cache
     },
-    timestamp: Date.now()
+    timestamp: Date.now(),
+    account,
+    mutes: mutesKey
   };
 
   const serialized = JSON.stringify(data);
@@ -381,6 +390,17 @@ interface Contribution {
 }
 const contributions = new Map<string, Map<string, Contribution>>();
 let muted: ReadonlySet<string> = new Set();
+/** Tells two mute lists apart, short enough to keep with every saved copy. */
+let mutesKey = keyOf(muted);
+
+function keyOf(pubkeys: ReadonlySet<string>): string {
+  let hash = 0;
+  for (const c of [...pubkeys].sort().join()) hash = (hash * 31 + c.charCodeAt(0)) | 0;
+  return `${pubkeys.size}:${hash}`;
+}
+
+/** Count this note again at the next chance, however recent its numbers are. */
+const recount = (s: EngagementData): EngagementData => ({ ...s, lastFetched: 0 });
 
 function contributionOf(targetEventId: string, pubkey: string): Contribution {
   let people = contributions.get(targetEventId);
@@ -407,6 +427,12 @@ function withoutMutedPeople(
 mutedAuthors.subscribe((next) => {
   const before = muted;
   muted = next;
+  const key = keyOf(next);
+  if (key === mutesKey) return;
+  mutesKey = key;
+  // A saved copy, or a note that left the screen: its people aren't known, so it can't be corrected.
+  for (const [eventId, store] of engagementStores)
+    if (!processedEventIds.has(eventId)) store.update(recount);
   for (const [eventId, people] of contributions) {
     const changed = [...people].filter(([pubkey]) => before.has(pubkey) !== next.has(pubkey));
     const store = engagementStores.get(eventId);
@@ -435,6 +461,26 @@ mutedAuthors.subscribe((next) => {
       return updated;
     });
   }
+});
+
+// Signing out clears everything (clearAllEngagementCaches). This is for the other ways an account
+// changes on an open page: signing in, or a sign-in that couldn't be restored.
+let account = '';
+countsAccount.subscribe((next) => {
+  if (next === account) return;
+  account = next;
+  for (const store of engagementStores.values())
+    store.update((s) => ({
+      ...recount(s),
+      reactions: {
+        ...s.reactions,
+        userReacted: false,
+        userReactions: new Set(),
+        groups: s.reactions.groups.map((g) => ({ ...g, userReacted: false }))
+      },
+      reposts: { ...s.reposts, userReposted: false },
+      zaps: { ...s.zaps, userZapped: false }
+    }));
 });
 
 // ═══════════════════════════════════════════════════════════════
@@ -629,7 +675,8 @@ export function getEngagementStore(eventId: string): Writable<EngagementData> {
           topZappers: cached.zaps.topZappers || []
         },
         loading: false, // Show cached data immediately - no loading state
-        lastFetched: cached.timestamp
+        // Other mutes than now: show it, but count again.
+        lastFetched: cached.mutes === mutesKey ? cached.timestamp : 0
       }));
     }
   }
