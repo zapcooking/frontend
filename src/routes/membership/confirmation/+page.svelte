@@ -241,7 +241,7 @@
       // Membership is live on the server as of this response. The client store
       // still holds the {active:false} it read before checkout and has no TTL,
       // so without this the member is a non-member on every membership surface
-      // — avatar ring, belt, header, Cheffy — until they reload the tab.
+      // — avatar ring, member badge, header, Cheffy — until they reload the tab.
       // Placed on the shared success path so both complete-payment endpoints
       // (genesis and standard) are covered. Not awaited: consumers subscribe to
       // membershipStatusMap and update when it lands, and the success screen

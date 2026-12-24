@@ -30,7 +30,7 @@
   import LiveAvatar from './streams/LiveAvatar.svelte';
   import LiveBadge from './streams/LiveBadge.svelte';
   import CustomName from './CustomName.svelte';
-  import MembershipBeltBadge from './MembershipBeltBadge.svelte';
+  import MemberBadge from './MemberBadge.svelte';
   import MediaLightbox from './MediaLightbox.svelte';
   import ZapModal from './ZapModal.svelte';
   import NofferButton from './clink/NofferButton.svelte';
@@ -348,7 +348,7 @@
     <div class="flex flex-col gap-1 min-w-0">
       <h2 id="title" class="flex items-center gap-1.5 text-lg font-bold min-w-0">
         <span class="truncate"><CustomName pubkey={hex} interactive={false} /></span>
-        <MembershipBeltBadge pubkey={hex} size={18} />
+        <MemberBadge pubkey={hex} size={18} />
       </h2>
 
       {#if profile?.nip05}
