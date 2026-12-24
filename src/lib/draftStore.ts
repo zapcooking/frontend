@@ -580,11 +580,12 @@ export function draftRelayState(id: string): DraftRelayState {
   return relaysRead || draft.localOnly ? 'device' : 'unknown';
 }
 
-/** Is there something of this draft that relays don't have, and may it go there? */
+/** Is there something of this draft that relays don't have, and may it go there?
+ *  Whether the signer can encrypt it is asked when it is sent: one can connect late. */
 export function canSaveDraftToRelays(id: string): boolean {
-  const { drafts, syncAvailable, isSyncing } = get(stateStore);
+  const { drafts, isSyncing } = get(stateStore);
   const draft = drafts.find((d) => d.id === id);
-  if (!draft || !syncAvailable || isConvertedNote(draft) || !canTouchRemote(id)) return false;
+  if (!draft || isConvertedNote(draft) || !canTouchRemote(id)) return false;
   const state = draftRelayState(id);
   // Relays are being read: they may turn out to have it.
   return state !== 'synced' && !(state === 'unknown' && isSyncing);

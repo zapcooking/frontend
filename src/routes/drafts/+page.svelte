@@ -2,7 +2,7 @@
 	import { onMount } from 'svelte';
 	import { goto } from '$app/navigation';
 	import { userPublickey } from '$lib/nostr';
-	import { isDraftSyncAvailable, resumeDraftUploads } from '$lib/nip37DraftService';
+	import { resumeDraftUploads } from '$lib/nip37DraftService';
 	import { showToast } from '$lib/toast';
 	import {
 		articleRelayState,
@@ -211,7 +211,7 @@
 			meta: [`${words} words`, `${readTime} min read`],
 			tags: draft.tags || [],
 			place: PLACES[state],
-			canSave: isDraftSyncAvailable() && state !== 'synced' && !(state === 'unknown' && asking)
+			canSave: state !== 'synced' && !(state === 'unknown' && asking)
 		};
 	}
 
@@ -251,7 +251,7 @@
 			meta,
 			tags: [],
 			place: PLACES[noteRelayState(draft)],
-			canSave: isDraftSyncAvailable() && needsPush(draft)
+			canSave: needsPush(draft)
 		};
 	}
 

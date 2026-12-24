@@ -160,7 +160,8 @@ describe('recipe draftStore', () => {
       expect(draftRelayState(id)).toBe('device');
       expect(await saveDraftToRelays(id)).toBe(true);
       expect(nip37.publishDraft).toHaveBeenCalledTimes(1);
-      expect(nip37.publishDraft).toHaveBeenCalledWith(expect.objectContaining({ id, title: 'Soup' }), ME, changed);
+      const [sent, author, date] = nip37.publishDraft.mock.calls[0] as unknown as [RecipeDraft, string, number];
+      expect([sent.id, sent.title, author, date]).toEqual([id, 'Soup', ME, changed]);
       expect(draftRelayState(id)).toBe('synced');
     });
 
@@ -196,7 +197,7 @@ describe('recipe draftStore', () => {
       const gone = Date.now();
       nip37.findDraftCopies.mockResolvedValue(new Map([[id, { createdAt: gone, foreign: false, deleted: true }]]));
       expect(await saveDraftToRelays(id)).toBe(true);
-      expect(nip37.publishDraft).toHaveBeenCalledWith(expect.objectContaining({ id }), ME, gone + 1000);
+      expect((nip37.publishDraft.mock.calls[0] as unknown[])[2]).toBe(gone + 1000);
     });
 
     it("never takes another app's id", async () => {

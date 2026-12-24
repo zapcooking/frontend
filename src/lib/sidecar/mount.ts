@@ -69,7 +69,7 @@ import {
   saveDraftToRelays as saveArticleToRelays,
   uploadedArticles
 } from '../../components/reads/articleDraftStore';
-import { isDraftSyncAvailable, resumeDraftUploads } from '$lib/nip37DraftService';
+import { resumeDraftUploads } from '$lib/nip37DraftService';
 import { nip19 } from 'nostr-tools';
 import { get } from 'svelte/store';
 import { timerSettings, loadTimerSettings, saveTimerSettings } from '$lib/timerSettings';
@@ -3972,7 +3972,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
         },
         currentTab === 'reads' && articleForm.id === a.id,
         state === 'synced' || state === 'stale',
-        signedIn && state !== 'synced' && isDraftSyncAvailable()
+        signedIn && state !== 'synced'
           ? async () => {
               // Sent now, it isn't sent once more as the composer closes.
               const unsent = unsentArticles.delete(a.id);
