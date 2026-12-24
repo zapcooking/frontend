@@ -67,8 +67,8 @@ function saveEnd(fromNow: number, active = true) {
   const state = active ? 'active' : 'inactive';
   app.statuses.set({ [ME]: { active, state, tier: 'standard', expiresAt: end } });
 }
-function mount(membershipEnabled = true) {
-  bar = new RenewNotice({ target: document.body, props: { membershipEnabled } });
+function mount() {
+  bar = new RenewNotice({ target: document.body });
   return tick();
 }
 
@@ -139,7 +139,7 @@ it('goes when they renew, sign out or switch account', async () => {
   }
 });
 
-it('stays off checkout, waits for overlays, and needs memberships switched on', async () => {
+it('stays off checkout and waits for overlays', async () => {
   saveEnd(3 * DAY);
   await mount();
   goTo('/membership/cook-plus-checkout');
@@ -152,9 +152,8 @@ it('stays off checkout, waits for overlays, and needs memberships switched on', 
   await tick();
   expect(shown()).toBeNull();
   loginOverlayOpen.set(false as never);
-  bar!.$destroy();
-  await mount(false);
-  expect(shown()).toBeNull();
+  await tick();
+  expect(shown()).not.toBeNull();
 });
 
 it('gives way to a page bar and the inbox notice, but not to the Cook+ and app bars', async () => {

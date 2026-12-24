@@ -933,7 +933,7 @@
         <CookPlusPromoBar membershipEnabled={data.membershipEnabled === 'true'} />
         <AppBanner enabled={data.appBannerEnabled === 'true'} />
         <InboxNotice />
-        <RenewNotice membershipEnabled={data.membershipEnabled === 'true'} />
+        <RenewNotice />
       {/if}
       <SignOutWarning />
       <OtherTabAccountNotice />

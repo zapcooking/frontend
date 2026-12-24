@@ -48,6 +48,8 @@ async function visit(name, options, run) {
   await context.route(/^https?:/, (r) =>
     r.request().url().startsWith(BASE) ? r.fallback() : r.abort()
   );
+  // The browser reports our local relays as blocked connections.
+  await context.route('**/api/csp-report', (r) => r.fulfill({ status: 204 }));
   await context.route('**/api/membership?**', (r) =>
     r.fulfill({
       json: {

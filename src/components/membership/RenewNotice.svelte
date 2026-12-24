@@ -2,6 +2,9 @@
   /**
    * "Your Cook+ ends on …" with a Renew button, for members who pay by
    * Lightning. When it shows and what it says are in $lib/membership/renewNotice.
+   *
+   * It doesn't look at PUBLIC_MEMBERSHIP_ENABLED: that switch is for offers to
+   * people who haven't joined, and it is off on the live site.
    */
   import { onDestroy, onMount } from 'svelte';
   import { browser } from '$app/environment';
@@ -31,9 +34,6 @@
     termChanges,
     type LightningTerm
   } from '$lib/membership/renewNotice';
-
-  /** PUBLIC_MEMBERSHIP_ENABLED, resolved by the root layout. */
-  export let membershipEnabled = false;
 
   const CLOCK_MS = 10 * 60_000;
   const dockTaken = bottomDockOccupiedByOther(RENEW_NOTICE_DOCK_OWNER, BARS_BELOW_RENEW);
@@ -72,11 +72,7 @@
   $: streamDockVisible = Boolean($streamPlayer.item) && $streamPlayer.surface === 'dock';
 
   $: notice =
-    membershipEnabled &&
-    isRenewNoticeRoute($page.url.pathname) &&
-    !$dockTaken &&
-    !overlayOpen &&
-    !streamDockVisible
+    isRenewNoticeRoute($page.url.pathname) && !$dockTaken && !overlayOpen && !streamDockVisible
       ? renewNotice(term, $membershipStatusMap[pubkey], now)
       : null;
 
