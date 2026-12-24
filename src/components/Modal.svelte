@@ -311,8 +311,10 @@
       max-width: 60rem;
       height: 95dvh;
       max-height: 95dvh;
-      /* Some themes' two surfaces are nearly the same color. */
-      box-shadow: 0 0 0 1px var(--color-input-border);
+      /* Some themes' two surfaces are nearly the same color. (They set
+         box-shadow on surfaces themselves.) */
+      outline: 1px solid var(--color-input-border);
+      outline-offset: -1px;
     }
   }
   @media (max-width: 767.98px) {
