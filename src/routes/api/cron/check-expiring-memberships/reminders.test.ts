@@ -99,9 +99,32 @@ it('sends a private message from the notification account, with the end date', a
     .toBe(`⚡ Your Zap Cooking membership is due for renewal in 7 days
 (January 23, 2027)
 Renew to continue your Zap Cooking membership without interruption.
-🔗 Renew here: https://zap.cooking/membership
+🔗 Renew here: https://zap.cooking/membership/cook-plus-checkout?period=annual
 We're glad you're cooking with us 🍳`);
   expect(vi.mocked(publishEventRaw).mock.calls[0][1]).toEqual(ALERT_RELAYS);
+});
+
+it('links to checkout on the plan they had, or annual if we cannot tell', async () => {
+  const lasting = (days: number) => ({
+    subscription_start: new Date(NOW + (6.5 - days) * DAY).toISOString()
+  });
+  const cases: [Record<string, unknown>, string][] = [
+    [lasting(28), 'monthly'],
+    [lasting(31), 'monthly'],
+    [lasting(59), 'annual'],
+    [lasting(365), 'annual'],
+    [{}, 'annual'],
+    [{ subscription_start: null }, 'annual'],
+    [{ subscription_start: 'soon' }, 'annual']
+  ];
+  members = cases.map(([over], i) => member(i + 1, over));
+  expect((await run()).body).toMatchObject({ due: 7, sent: 7, failed: 0 });
+  const links = (relays.got as Event[]).map(
+    (e, i) => nip04.decrypt(secret(i + 1), e.pubkey, e.content).match(/Renew here: (.*)/)?.[1]
+  );
+  expect(links).toEqual(
+    cases.map(([, plan]) => `https://zap.cooking/membership/cook-plus-checkout?period=${plan}`)
+  );
 });
 
 describe('who gets it', () => {

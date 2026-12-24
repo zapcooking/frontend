@@ -10,6 +10,7 @@
 import type { ListedMember } from './founderRegistration.server';
 import { fixedFounderNumber } from './fixedFounders.server';
 import { ALERT_RELAYS, signDm } from './live/reportAlert.server';
+import { planPeriod, renewPath } from './membership/planPeriod';
 import type { PublishOptions } from './rawPublish';
 
 const HOUR_MS = 60 * 60 * 1000;
@@ -60,8 +61,11 @@ export function reminderFor(m: ListedMember, now: number): 'send' | 'skip' | 'un
   return method.startsWith('lightning') ? 'send' : 'unclear';
 }
 
-export function reminderText(subscriptionEnd: string, now: number): string {
-  const end = new Date(subscriptionEnd);
+type Term = Pick<ListedMember, 'pubkey' | 'subscription_start' | 'subscription_end'>;
+
+export function reminderText(term: Omit<Term, 'pubkey'>, now: number): string {
+  const end = new Date(term.subscription_end);
+  const link = renewPath(planPeriod(term.subscription_start, term.subscription_end));
   const days = Math.ceil((end.getTime() - now) / DAY_MS);
   const date = end.toLocaleDateString('en-US', {
     month: 'long',
@@ -72,12 +76,12 @@ export function reminderText(subscriptionEnd: string, now: number): string {
   return `⚡ Your Zap Cooking membership is due for renewal in ${days} day${days !== 1 ? 's' : ''}
 (${date})
 Renew to continue your Zap Cooking membership without interruption.
-🔗 Renew here: https://zap.cooking/membership
+🔗 Renew here: https://zap.cooking${link}
 We're glad you're cooking with us 🍳`;
 }
 
-const signReminder = (pubkey: string, subscriptionEnd: string, senderKey: string, now: number) =>
-  signDm(reminderText(subscriptionEnd, now), senderKey, pubkey, Math.floor(now / 1000));
+const signReminder = (term: Term, senderKey: string, now: number) =>
+  signDm(reminderText(term, now), senderKey, term.pubkey, Math.floor(now / 1000));
 
 /** A second try publishes the same message, so nobody can get two. */
 async function publishTwice(event: ReturnType<typeof signDm>, publish: Publish): Promise<void> {
@@ -90,11 +94,10 @@ async function publishTwice(event: ReturnType<typeof signDm>, publish: Publish):
 
 /** One reminder now, with nothing saved. For the test address. */
 export async function sendReminder(
-  pubkey: string,
-  subscriptionEnd: string,
+  term: Term,
   { senderKey, publish, now = Date.now() }: Pick<ReminderDeps, 'senderKey' | 'publish' | 'now'>
 ): Promise<void> {
-  await publishTwice(signReminder(pubkey, subscriptionEnd, senderKey, now), publish);
+  await publishTwice(signReminder(term, senderKey, now), publish);
 }
 
 async function reminderId(pubkey: string, end: number): Promise<string> {
@@ -124,7 +127,7 @@ export async function sendReminders(deps: ReminderDeps): Promise<ReminderSummary
       const pubkey = member.pubkey.toLowerCase();
       const end = Date.parse(member.subscription_end);
       // Signed first: a wrong key must not use up their reminder.
-      const event = signReminder(pubkey, member.subscription_end, senderKey, now);
+      const event = signReminder({ ...member, pubkey }, senderKey, now);
       const saved = await db
         .prepare(
           'INSERT INTO membership_reminders (id, tried_at, expires_at) VALUES (?, ?, ?) ON CONFLICT DO NOTHING'

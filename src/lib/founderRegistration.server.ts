@@ -23,6 +23,7 @@ const PAGE_SIZE = 1000;
 export interface ListedMember {
   pubkey: string;
   status: string;
+  subscription_start?: string | null;
   subscription_end: string;
   payment_id: string | null;
   payment_method?: string | null;
