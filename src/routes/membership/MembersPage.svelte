@@ -440,6 +440,16 @@
     margin-top: 0.75rem;
   }
 
+  /* On phones the button is cut short to fit the header. Here there's room, and
+     it has to say what it does. */
+  .manage-unlock :global(.continue-chip) {
+    max-width: 100%;
+  }
+
+  .manage-unlock :global(.continue-chip-prefix) {
+    display: inline;
+  }
+
   .manage-failed {
     color: var(--color-danger);
   }

@@ -31,11 +31,19 @@ const context = await browser.newContext({
 });
 context.setDefaultTimeout(20000);
 await context.grantPermissions(['notifications'], { origin: SITE });
+let profile; // the one signing up publishes: every relay has it from then on
 await context.routeWebSocket(/.*/, (ws) => {
   ws.onMessage((raw) => {
-    const [type, body] = JSON.parse(String(raw));
-    if (type === 'EVENT') ws.send(JSON.stringify(['OK', body.id, true, '']));
-    if (type === 'REQ') ws.send(JSON.stringify(['EOSE', body]));
+    const [type, body, ...filters] = JSON.parse(String(raw));
+    if (type === 'EVENT') {
+      if (body.kind === 0) profile = body;
+      ws.send(JSON.stringify(['OK', body.id, true, '']));
+    }
+    if (type === 'REQ') {
+      const wanted = (f) => f.kinds?.includes(0) && f.authors?.includes(profile?.pubkey);
+      if (filters.some(wanted)) ws.send(JSON.stringify(['EVENT', body, profile]));
+      ws.send(JSON.stringify(['EOSE', body]));
+    }
   });
 });
 const asked = [];
@@ -122,7 +130,15 @@ try {
   await manage.click();
   await says.waitFor();
   await chipIn(members).scrollIntoViewIfNeeded();
+  const label = chipIn(members).locator('.continue-chip-text');
+  await label.getByText('Alice').waitFor();
   await shot('locked');
+  check(
+    'locked: the whole button text can be read',
+    (await label.innerText()) === 'Continue as Alice' &&
+      (await label.evaluate((el) => el.scrollWidth <= el.clientWidth)),
+    await label.innerText()
+  );
   check('locked: asks to unlock, support by email is there', true);
   check('locked: billing was not asked', asked.length === 0, asked);
   check(
