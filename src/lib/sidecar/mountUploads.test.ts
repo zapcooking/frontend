@@ -473,12 +473,17 @@ describe('the composer', () => {
     const back = container.querySelectorAll<HTMLButtonElement>('.mono-drafts-back');
     expect(back).toHaveLength(1);
     expect(back[0].querySelector('svg')).not.toBeNull();
-    // Back on the left, Sync now on the right, New note on its own below.
-    const words = (sel: string) => [...container.querySelector(sel)!.children].map((e) => e.textContent);
-    expect(words('.mono-drafts-head')).toEqual(['Back', 'Saved drafts', 'Sync now']);
-    expect(words('.mono-drafts-actions')).toEqual(['New note']);
+    // One header: the list's own, in the composer's top row, gone with the list.
+    const head = container.querySelector('.compose-head > .mono-drafts-head')!;
+    expect([...head.children].map((e) => e.textContent || e.getAttribute('aria-label'))).toEqual([
+      'Back to writing',
+      'Saved drafts',
+      'Sync now'
+    ]);
+    expect(container.querySelector('.mono-drafts-new')!.textContent).toBe('New note');
     back[0].click();
     expect(container.querySelector('.compose-drafts-pane')).toBeNull();
+    expect(container.querySelector('.mono-drafts-head')).toBeNull();
     expect(container.querySelector<HTMLElement>('.compose-editor')!.textContent).toContain('A thought');
     handle.destroy();
     h.saves = true;

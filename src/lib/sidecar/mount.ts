@@ -1109,38 +1109,47 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
     .mono-saved-check { color: var(--success); }
     /* Saved drafts: Sidecar's list — a row is the draft (opens it), with a
        trash icon beside it; the time and the relay state on one line. */
-    .mono-drafts-pane { display: flex; flex-direction: column; gap: 8px; }
-    /* While the list is open it is the sheet: everything below the header that
-       belongs to writing (including the post type selector) steps aside, untouched. */
-    .compose-sheet.mono-drafts-open > :not(.compose-head):not(.compose-drafts-pane) { display: none !important; }
-    .mono-drafts-head { display: flex; align-items: center; gap: 8px; }
-    .mono-drafts-title { flex: 1; font-weight: 600; font-size: 14px; }
-    .mono-drafts-actions { display: flex; flex-wrap: wrap; gap: 8px; }
-    .mono-drafts-head .tool-btn, .mono-drafts-actions .tool-btn { padding: 6px 10px; font-size: 12.5px; }
-    .mono-drafts-head .tool-btn { flex: none; }
-    .mono-drafts-new, .mono-drafts-new:not(:disabled):hover { background: var(--color-action, var(--orange));
-      border-color: transparent; color: var(--color-on-action, #fff); font-weight: 600; }
+    .mono-drafts-pane { display: flex; flex-direction: column; gap: 16px; }
+    /* While the list is open it is the sheet: everything that belongs to
+       writing (including the post type selector) steps aside, untouched, and
+       the list's own header takes the top row, beside the close button. */
+    .compose-sheet.mono-drafts-open > :not(.compose-head):not(.compose-drafts-pane),
+    .mono-drafts-open > .compose-head > :not(.mono-drafts-head):not(.mono-close) { display: none !important; }
+    .mono-drafts-open > .compose-head { margin-bottom: 0; }
+    .mono-drafts-head { flex: 1; min-width: 0; display: flex; align-items: center; gap: 6px; }
+    .mono-drafts-title { flex: 1; min-width: 0; margin: 0; font: inherit; font-size: 18px; font-weight: 600; line-height: 1.3;
+      color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .mono-drafts-back, .mono-drafts-sync { flex: none; height: 44px; border: none; background: none; border-radius: 9999px; color: var(--text); }
+    .mono-drafts-back { width: 44px; padding: 0; margin-inline-start: -12px; }
+    .mono-drafts-back:focus-visible { outline-offset: -4px; }
+    .mono-drafts-sync { padding: 0 12px; gap: 8px; font-size: 13.5px; font-weight: 500; color: var(--text-2); white-space: nowrap; }
+    .mono-drafts-back:hover, .mono-drafts-sync:not(:disabled):hover { background-color: rgba(255, 255, 255, 0.06); color: var(--text); }
+    .mono-drafts-bar { display: flex; flex-direction: row-reverse; align-items: center; justify-content: space-between; gap: 12px; }
+    .mono-drafts-new, .mono-drafts-new:not(:disabled):hover { flex: none; min-height: 40px; padding: 0 16px; gap: 8px; border-radius: 9999px;
+      border-color: transparent; font-size: 14px; font-weight: 600; white-space: nowrap;
+      color: var(--color-on-action, #fff); background: var(--color-action, var(--orange)); }
     .mono-drafts-new:not(:disabled):hover { background: var(--color-action-hover, var(--orange)); }
     .mono-drafts-status { margin: 0; font-size: 12px; color: var(--muted); min-height: 0; }
     .mono-drafts-status:empty { display: none; }
-    .mono-drafts-empty { margin: 4px 0; font-size: 13px; color: var(--muted); }
-    .mono-drafts-filters { display: flex; flex-wrap: wrap; gap: 6px; }
-    .mono-drafts-filter { display: inline-flex; align-items: center; gap: 6px; min-height: 32px; padding: 0 12px;
+    .mono-drafts-empty { margin: 0; padding: 24px 0; font-size: 14px; line-height: 1.5; text-align: center; color: var(--muted); }
+    .mono-drafts-none { display: flex; flex-direction: column; align-items: center; padding: 24px 0 40px; }
+    .mono-drafts-filters { display: flex; flex-wrap: wrap; gap: 8px; }
+    .mono-drafts-filter { display: inline-flex; align-items: center; gap: 6px; min-height: 36px; padding: 0 14px;
       border-radius: 999px; border: 1px solid var(--border); background: none; color: var(--text-2);
-      font: inherit; font-size: 12.5px; font-weight: 500; cursor: pointer; }
+      font: inherit; font-size: 13px; font-weight: 500; cursor: pointer; }
     .mono-drafts-filter:hover { border-color: var(--gold-soft); color: var(--text); }
     .mono-drafts-filter[aria-pressed="true"] { border-color: var(--orange); color: var(--text);
       background: color-mix(in srgb, var(--orange) 14%, transparent); }
     .mono-drafts-filter-count { font-variant-numeric: tabular-nums; color: var(--muted); }
-    .mono-converted { display: flex; align-items: center; gap: 12px; padding: 10px 12px; font-size: 13px;
+    .mono-converted { display: flex; align-items: center; gap: 12px; padding-block: 10px; padding-inline: 16px 12px; font-size: 13px;
       line-height: 1.45; color: var(--text-2); border-radius: 10px; border: 1px solid var(--border);
       background: color-mix(in srgb, var(--orange) 8%, transparent); }
     .mono-converted > span { flex: 1; min-width: 0; }
     .mono-converted > .tool-btn { flex: none; }
     .mono-converted-about { margin: 0; font-size: 13px; line-height: 1.5; color: var(--text-2); }
     .mono-converted-all, .mono-converted-row { display: flex; gap: 10px; cursor: pointer; }
-    .mono-converted-all { align-items: center; min-height: 32px; padding: 0 13px; font-size: 13px; color: var(--text-2); }
-    .mono-converted-row { align-items: flex-start; padding: 10px 12px; }
+    .mono-converted-all { align-items: center; min-height: 32px; padding: 0 17px; font-size: 13px; color: var(--text-2); }
+    .mono-converted-row { align-items: flex-start; padding: 14px 16px; }
     .mono-converted-row > span { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 3px; }
     .mono-converted-row .mono-draft-meta { margin-inline-start: 0; }
     .mono-converted-row .mono-draft-snip { -webkit-line-clamp: 4; color: var(--text); white-space: pre-line; overflow-wrap: anywhere; }
@@ -1152,16 +1161,16 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
     @media (min-width: 1024px) { :scope:not(.mono-in-modal) .mono-converted-do { bottom: 0; } }
     .mono-converted-do .tool-btn { flex: 1 1 160px; justify-content: center; }
     .mono-converted-do .confirming { color: var(--red); border-color: var(--red); }
-    .mono-drafts-list { display: flex; flex-direction: column; gap: 8px; }
-    .mono-drafts-heading { margin: 6px 0 2px; font-size: 12px; font-weight: 600; color: var(--muted); }
+    .mono-drafts-list { display: flex; flex-direction: column; gap: 10px; }
+    .mono-drafts-heading { margin: 14px 0 0; font-size: 13px; font-weight: 600; color: var(--muted); }
     .mono-drafts-heading:first-child { margin-top: 0; }
     .mono-draft { display: flex; align-items: stretch; min-width: 0; border-radius: 10px;
       background: var(--hover-soft); border: 1px solid var(--border); }
     .mono-draft:hover, .mono-draft.is-current { border-color: var(--gold-soft); }
-    .mono-draft-open { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 3px; text-align: start;
-      padding: 10px 12px; background: none; border: none; cursor: pointer; color: var(--text); font: inherit; }
+    .mono-draft-open { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 6px; text-align: start;
+      padding: 14px 16px; background: none; border: none; cursor: pointer; color: var(--text); font: inherit; }
     .mono-draft-top { display: flex; align-items: center; gap: 10px; min-width: 0; }
-    .mono-draft-kind { font-size: 13px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .mono-draft-kind { font-size: 14px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
     .mono-draft-meta { margin-inline-start: auto; flex-shrink: 0; display: inline-flex; align-items: center; gap: 5px;
       font-size: 12px; color: var(--muted); }
     .mono-draft-cloud { position: relative; display: inline-flex; }
@@ -1171,9 +1180,9 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
       content: ''; position: absolute; top: -1px; right: -2px;
       width: 5px; height: 5px; border-radius: 50%; background: var(--warn, var(--orange));
     }
-    .mono-draft-snip { font-size: 13px; color: var(--text-2); line-height: 1.45;
+    .mono-draft-snip { font-size: 14px; color: var(--text-2); line-height: 1.45;
       display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
-    .mono-draft-del { border: none; background: none; flex-shrink: 0; padding: 0 12px; }
+    .mono-draft-del { border: none; background: none; flex-shrink: 0; min-width: 44px; padding: 0 14px; }
     .mono-draft-save { display: inline-flex; align-items: center; gap: 5px; border: none; background: none; flex-shrink: 0;
       padding: 0 10px; font-size: 12.5px; white-space: nowrap; color: var(--text-2); }
     .mono-draft-save:hover { color: var(--text); }
@@ -1183,6 +1192,11 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
     .mono-draft-meta[hidden] { display: none; }
     .mono-draft.confirming, .mono-draft.confirming:hover { border-color: var(--red); }
     .mono-draft.confirming .mono-draft-kind, .mono-draft.confirming .mono-draft-del { color: var(--red); }
+    @media (max-width: 639px) {
+      .mono-drafts-bar { flex-direction: column; align-items: stretch; gap: 16px; }
+      .mono-drafts-new, .mono-drafts-new:not(:disabled):hover { min-height: 44px; font-size: 15px; }
+      .mono-drafts-filter { min-height: 40px; }
+    }
     .mono-toolbar { display: flex; gap: 4px; border: 1px solid var(--border); border-radius: 10px; padding: 6px; margin-bottom: 6px; }
     .mono-toolbar .tool-btn { padding: 6px 9px; }
     /* Sidecar's compose page owns a whole browser tab and centers the
@@ -3355,6 +3369,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
   // to writing return to the editor.
   function closeDraftsPane() {
     page.querySelector('.compose-drafts-pane')?.remove();
+    page.querySelector('.mono-drafts-head')?.remove();
     page.querySelector('.compose-sheet')?.classList.remove('mono-drafts-open');
     syncDockState();
   }
@@ -3368,6 +3383,8 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
     reviewingConverted = false;
     pickedConverted.clear();
     paintDraftsPane();
+    // The folder that opened the list is hidden now; its way back is here.
+    page.querySelector<HTMLElement>('.mono-drafts-back')?.focus();
     // Which Reads are on relays is only asked, here: nothing is sent.
     const [known, checked] = [get(uploadedArticles), get(articlesChecked)];
     void checkUploadedArticles()
@@ -3489,16 +3506,11 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
     for (const id of [...pickedConverted]) {
       if (!notes.some((n) => n.id === id)) pickedConverted.delete(id);
     }
-    const head = document.createElement('div');
-    head.className = 'mono-drafts-head';
-    const title = document.createElement('span');
-    title.className = 'mono-drafts-title';
-    title.textContent = 'Notes saved as recipes';
     const back = backButton('Back to saved drafts', () => {
       reviewingConverted = false;
       paintDraftsPane();
     });
-    head.append(back, title);
+    draftsHead(back, 'Notes saved as recipes');
     const about = document.createElement('p');
     about.className = 'mono-converted-about';
     about.textContent =
@@ -3581,7 +3593,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
     refresh();
     actions.append(turn, del);
 
-    pane.append(head, about, status, all, list, actions);
+    pane.append(about, status, all, list, actions);
   }
 
   async function settleConverted(how: 'turn' | 'delete') {
@@ -3650,11 +3662,6 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
     }
     reviewingConverted = false;
 
-    const head = document.createElement('div');
-    head.className = 'mono-drafts-head';
-    const title = document.createElement('span');
-    title.className = 'mono-drafts-title';
-    title.textContent = 'Saved drafts';
     const newBtn = document.createElement('button');
     newBtn.type = 'button';
     newBtn.className = 'tool-btn mono-icon-btn mono-drafts-new';
@@ -3676,7 +3683,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
     });
     const syncBtn = document.createElement('button');
     syncBtn.type = 'button';
-    syncBtn.className = 'tool-btn mono-icon-btn';
+    syncBtn.className = 'tool-btn mono-icon-btn mono-drafts-sync';
     syncBtn.append(ph(ArrowsClockwiseIcon, 16), document.createTextNode('Sync now'));
     syncBtn.disabled = !mountOwner;
     syncBtn.title = mountOwner ? 'Send changed drafts to your relays and read theirs' : 'Sign in to sync drafts';
@@ -3707,15 +3714,15 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
       closeDraftsPane();
       editorApi.focus();
     });
-    head.append(back, title, syncBtn);
-    const actions = document.createElement('div');
-    actions.className = 'mono-drafts-actions';
-    actions.append(newBtn);
+    draftsHead(back, 'Saved drafts', syncBtn);
+    const bar = document.createElement('div');
+    bar.className = 'mono-drafts-bar';
+    bar.append(newBtn);
     const syncStatus = document.createElement('p');
     syncStatus.className = 'mono-drafts-status';
     syncStatus.setAttribute('role', 'status');
     syncStatus.textContent = unopenedText(unopenedDrafts);
-    pane.append(head, actions, syncStatus);
+    pane.append(syncStatus);
     if (converted.length) pane.append(convertedNotice(converted.length));
 
     let notes = listDrafts(loadDrafts(mountOwner));
@@ -3726,16 +3733,20 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
       const empty = document.createElement('p');
       empty.className = 'mono-drafts-empty';
       empty.textContent = 'No saved drafts yet. What you write is saved as you go.';
-      pane.append(empty);
+      const none = document.createElement('div');
+      none.className = 'mono-drafts-none';
+      none.append(empty, newBtn);
+      pane.append(none);
       return;
     }
 
-    pane.append(draftsFilterRow({
+    bar.append(draftsFilterRow({
       notes: notes.length,
       recipes: recipes.length,
       reads: articles.length,
       replies: replies.length
     }));
+    pane.append(bar);
     if (draftsFilter !== 'all') {
       if (draftsFilter !== 'notes') notes = [];
       if (draftsFilter !== 'recipes') recipes = [];
@@ -4059,10 +4070,27 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
     const back = document.createElement('button');
     back.type = 'button';
     back.className = 'tool-btn mono-icon-btn mono-drafts-back';
-    back.append(ph(ArrowLeftIcon, 16), document.createTextNode('Back'));
+    back.append(ph(ArrowLeftIcon, 20));
+    back.title = label;
     back.setAttribute('aria-label', label);
     back.addEventListener('click', go);
     return back;
+  }
+
+  /** The list's header, in the composer's own top row while the list is open. */
+  function draftsHead(back: HTMLElement, name: string, ...actions: HTMLElement[]) {
+    const row = page.querySelector<HTMLElement>('.compose-head')!;
+    const old = row.querySelector('.mono-drafts-head');
+    const hadBack = !!old?.querySelector('.mono-drafts-back')?.matches(':focus');
+    const head = document.createElement('div');
+    head.className = 'mono-drafts-head';
+    const title = document.createElement('h2');
+    title.className = 'mono-drafts-title';
+    title.textContent = name;
+    head.append(back, title, ...actions);
+    if (old) old.replaceWith(head);
+    else row.prepend(head);
+    if (hadBack) back.focus();
   }
 
   /** The note and poll draft from before drafts had ids, and unscoped recipe
