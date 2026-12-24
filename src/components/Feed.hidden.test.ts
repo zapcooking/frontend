@@ -9,8 +9,8 @@ vi.hoisted(() => {
 });
 vi.mock('./RecipeCard.svelte', async () => {
   // @ts-expect-error Svelte ships no types for this path.
-  const { SvelteComponent, init, safe_not_equal, insert, text, detach } =
-    await import('svelte/internal');
+  const svelte = await import('svelte/internal');
+  const { SvelteComponent, init, safe_not_equal, insert, text, detach } = svelte;
   const fragment = ([event]: { tags: string[][] }[]) => {
     const title = text(`[${event.tags[1][1]}]`);
     return {
