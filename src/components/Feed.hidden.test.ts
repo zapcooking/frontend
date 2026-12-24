@@ -7,6 +7,11 @@ vi.hoisted(() => {
   const none = { getItem: () => null, setItem: () => {}, removeItem: () => {} };
   vi.stubGlobal('localStorage', none);
 });
+// The real one connects to relays.
+vi.mock('$lib/nostr', async () => {
+  const { writable } = await import('svelte/store');
+  return { ndk: writable({}), userPublickey: writable('') };
+});
 vi.mock('./RecipeCard.svelte', async () => {
   // @ts-expect-error Svelte ships no types for this path.
   const svelte = await import('svelte/internal');
