@@ -99,6 +99,15 @@ check('frames are tapped', frames.some((f) => f.dir === 'sent' && f.msg[0] === '
 // The guards must fail a run: an HTTP write to a public host, and a socket
 // the route didn't take (a context routed only for HTTP, guarded by newPage).
 await page.evaluate(() => fetch('https://example.com/qa', { method: 'POST', body: 'x' }).catch(() => {}));
+// The browser's own content-security reports to our site are not such a write;
+// the same path on another host, and any other path on our site, are.
+for (const url of [
+  'https://a1b2c3d4.frontend-hvd.pages.dev/api/csp-report',
+  'https://zap.cooking/api/csp-report',
+  'https://example.com/api/csp-report',
+  'https://zap.cooking/api/csp-report/other'
+])
+  await page.evaluate((u) => fetch(u, { method: 'POST', body: 'x' }).catch(() => {}), url);
 const raw = await browser.newContext();
 const rawPage = await net.newPage(raw);
 await rawPage.goto('data:text/html,<p>raw</p>');
@@ -113,6 +122,11 @@ const verdicts = [];
 net.verify((name, ok, detail) => verdicts.push({ name, ok, detail }));
 check('verify fails on a real socket', verdicts.find((v) => v.name.includes('socket'))?.ok === false, verdicts[0]?.detail);
 check('verify fails on a public HTTP write', verdicts.find((v) => v.name.includes('HTTP'))?.ok === false, verdicts[1]?.detail);
+check(
+  'and names every one except our own content-security reports',
+  verdicts.find((v) => v.name.includes('HTTP'))?.detail ===
+    'POST https://example.com/qa | POST https://example.com/api/csp-report | POST https://zap.cooking/api/csp-report/other'
+);
 
 await browser.close();
 net.close();
