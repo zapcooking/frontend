@@ -92,6 +92,7 @@
   import FreshPostCard from './FreshPostCard.svelte';
   import FreshReportModal from './FreshReportModal.svelte';
   import { hiddenPosts } from '$lib/deletedPosts';
+  import { hiddenListReady } from '$lib/hiddenListClient';
   import ZapModal from './ZapModal.svelte';
   import ShareModal from './ShareModal.svelte';
   import MediaLightbox from './MediaLightbox.svelte';
@@ -1478,7 +1479,9 @@
       });
     };
     attachAuth();
-    loadFirst();
+    void hiddenListReady().then(() => {
+      if (!destroyed) loadFirst();
+    });
     // The chip catalog is a small HTTP GET (NIP-11), not on the socket.
     refreshCatalog();
     const onVisible = () => {

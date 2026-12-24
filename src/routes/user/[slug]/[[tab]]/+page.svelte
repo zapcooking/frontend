@@ -29,7 +29,7 @@
   import PencilSimpleIcon from 'phosphor-svelte/lib/PencilSimple';
   import SpinnerIcon from 'phosphor-svelte/lib/SpinnerGap';
   import { muteListStore, mutedPubkeys } from '$lib/muteListStore';
-  import { hiddenPosts } from '$lib/deletedPosts';
+  import { hiddenPosts, withoutHidden } from '$lib/deletedPosts';
   import { setPubkeyMuted } from '$lib/muteToggle';
   import { requestProvider } from 'webln';
   import { canOneTapZap, sendOneTapZap } from '$lib/oneTapZap';
@@ -191,7 +191,7 @@
   const readsEmptyEmoji = READS_EMPTY_EMOJIS[Math.floor(Math.random() * READS_EMPTY_EMOJIS.length)];
   $: previewRecipes = withoutMuted(
     $muteListStore.muteList,
-    events.filter((e) => !isHiddenRecipeEvent(e))
+    withoutHidden(events, $hiddenPosts).filter((e) => !isHiddenRecipeEvent(e))
   ).slice(0, RECIPE_PREVIEW_COUNT);
   // Reads for the preview reuse the Reads tab's loader — once fetched,
   // switching to the tab shows the same list with no refetch.

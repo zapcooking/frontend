@@ -10,6 +10,7 @@
  */
 
 import { json, type RequestHandler } from '@sveltejs/kit';
+import { isBlockedLink } from '$lib/blockedLinks';
 import { getActiveBoosts } from '$lib/boostStore.server';
 
 export const GET: RequestHandler = async ({ platform }) => {
@@ -21,7 +22,9 @@ export const GET: RequestHandler = async ({ platform }) => {
       return json({ boosts: [] }, { status: 503 });
     }
 
-    const boosts = await getActiveBoosts(kv);
+    const boosts = (await getActiveBoosts(kv)).filter(
+      (b) => !isBlockedLink(`/recipe/${b.naddr}`, new Set())
+    );
 
     return json(
       {

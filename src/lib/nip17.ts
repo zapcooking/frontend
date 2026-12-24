@@ -21,7 +21,7 @@ import { generateSecretKey, getPublicKey, finalizeEvent, getEventHash, verifyEve
 import * as nip44 from 'nostr-tools/nip44';
 import type NDK from '@nostr-dev-kit/ndk';
 import { NDKEvent, NDKRelaySet } from '@nostr-dev-kit/ndk';
-import { isBlockedPubkey } from '$lib/blockedAccounts';
+import { isSpamPubkey } from '$lib/blockedAccounts';
 import { assertStillSignedInAs, isOutOfDate, whenNotOutOfDate } from '$lib/otherTabAccount';
 
 const TWO_DAYS = 2 * 24 * 60 * 60;
@@ -415,7 +415,7 @@ async function openGiftWrap(event: NDKEvent): Promise<DecryptedMessage | null> {
 			return null;
 		}
 
-		if (isBlockedPubkey(rumor.pubkey)) return null;
+		if (isSpamPubkey(rumor.pubkey)) return null;
 
 		const message: DecryptedMessage = {
 			id: rumor.id || event.id,

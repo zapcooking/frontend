@@ -196,7 +196,8 @@ export async function raceRelays(filter: RelayFilter): Promise<any | null> {
 	const cacheKey = eventCacheKey(filter);
 	const cached = eventCache.get(cacheKey);
 	if (cached) {
-		if (cached.expiresAt > Date.now()) return cached.event;
+		// It may have been hidden since.
+		if (cached.expiresAt > Date.now()) return isBlockedEvent(cached.event) ? null : cached.event;
 		eventCache.delete(cacheKey);
 	}
 
