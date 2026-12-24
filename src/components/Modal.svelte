@@ -44,6 +44,9 @@
   /** Wider than a phone, a dialog with more in it than fits runs to the window's
    *  bottom edge instead of stopping short of it. */
   export let reachBottom = false;
+  /** Wider than a phone: a large dialog on the theme's plain background, with
+   *  nothing of the page showing through. Can change while the dialog is open. */
+  export let expanded = false;
 
   // Portal target - render at document body level. Initialized
   // synchronously when document is available so the dialog can mount
@@ -188,6 +191,7 @@
       role="presentation"
       transition:blur={{ duration: transitionMs }}
       class="fixed top-0 left-0 z-[10000] w-full h-full backdrop-brightness-50 backdrop-blur"
+      class:modal-backdrop-solid={expanded}
     >
       <dialog
         bind:this={dialogEl}
@@ -198,6 +202,7 @@
         class={`absolute m-0 px-4 md:px-8 pt-6 pb-8 flex flex-col md:top-1/2 md:left-1/2 md:-translate-x-1/2 md:-translate-y-1/2 md:rounded-3xl md:w-[calc(100vw-4em)] md:min-h-0 md:max-h-[90dvh] ${fullScreenMobile ? 'fullscreen-dialog-mobile' : 'top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 rounded-3xl w-[calc(100%-2rem)] min-h-[50vh] max-h-[85dvh]'}`}
         class:modal-auto-height={autoHeight}
         class:dialog-reach-bottom={reachBottom}
+        class:dialog-expanded={expanded}
         class:max-w-xl={!wide && !maxWidth}
         class:max-w-2xl={wide && !maxWidth}
         class:compact-padding={compact}
@@ -296,6 +301,18 @@
     :global(.dialog-reach-bottom.reaches-bottom) {
       border-bottom-left-radius: 0;
       border-bottom-right-radius: 0;
+    }
+    :global(.modal-backdrop-solid) {
+      background-color: var(--color-bg-primary);
+      -webkit-backdrop-filter: none;
+      backdrop-filter: none;
+    }
+    :global(dialog.dialog-expanded) {
+      max-width: 60rem;
+      height: 95dvh;
+      max-height: 95dvh;
+      /* Some themes' two surfaces are nearly the same color. */
+      box-shadow: 0 0 0 1px var(--color-input-border);
     }
   }
   @media (max-width: 767.98px) {

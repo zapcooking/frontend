@@ -34,6 +34,7 @@
     clearMonoQuotedNote,
     type MonoReplyContext
   } from '$lib/monoComposerStore';
+  import { composerExpanded } from '$lib/composerSize';
   import { showToast } from '$lib/toast';
   import { requireAuth } from '$lib/auth/requireAuth';
   import type { MonoTab, SavedDraft } from '$lib/sidecar/mount';
@@ -174,6 +175,8 @@
         replyContext,
         initialRecipeDraftId: initialRecipeDraftReq,
         initialComposerDraftId: initialComposerDraftReq,
+        expanded: get(composerExpanded),
+        onExpandedChange: (on) => composerExpanded.set(on),
         onClose: handleClose,
         onReopen: reopen,
         onRequestSignIn: () => void handleRequestSignIn(),
@@ -232,7 +235,7 @@
 <!-- No Modal close button: the composer draws its own at the end of its
      head row, in the content column beside the drafts folder. Escape still
      closes through Modal; a click on the background does not. -->
-<Modal bind:open cleanup={handleClose} dismissOnBackdrop={false} suspended={modalSuspended} locked={posting} noHeader wide fullScreenMobile reachBottom>
+<Modal bind:open cleanup={handleClose} dismissOnBackdrop={false} suspended={modalSuspended} locked={posting} noHeader wide fullScreenMobile reachBottom expanded={$composerExpanded}>
   <h2 id="title" class="sr-only">Composer</h2>
   {#if mountError}
     <div class="mount-error-box" role="alert">

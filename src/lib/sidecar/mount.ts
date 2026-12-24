@@ -258,6 +258,8 @@ import ArrowRightIcon from 'phosphor-svelte/lib/ArrowRight';
 import ArrowUpIcon from 'phosphor-svelte/lib/ArrowUp';
 import ArrowDownIcon from 'phosphor-svelte/lib/ArrowDown';
 import XCircleIcon from 'phosphor-svelte/lib/XCircle';
+import ArrowsInSimpleIcon from 'phosphor-svelte/lib/ArrowsInSimple';
+import ArrowsOutSimpleIcon from 'phosphor-svelte/lib/ArrowsOutSimple';
 import CheckIcon from 'phosphor-svelte/lib/Check';
 import XIcon from 'phosphor-svelte/lib/X';
 import CaretDownIcon from 'phosphor-svelte/lib/CaretDown';
@@ -356,6 +358,26 @@ export interface SavedDraft {
   reply?: MonoReplyContext;
 }
 
+/** A note stretched to the height of its dialog. `modal` selects the composer's root. */
+const fillsDialog = (modal: string) => `      ${modal}:has(.compose-sheet[data-tab="notes"]) { flex: 1 1 auto; display: flex; flex-direction: column; }
+      ${modal}:has(.compose-sheet[data-tab="notes"]) :is(.compose-page, .compose-body) {
+        flex: 1 1 auto; display: flex; flex-direction: column;
+      }
+      ${modal} .compose-sheet[data-tab="notes"] { flex: 1 1 auto; }
+      ${modal} .compose-sheet[data-tab="notes"] [data-mono="slot"]:has(> .compose-editor-wrap) {
+        flex: 1 0 160px; display: flex; flex-direction: column;
+      }
+      /* Grown from its least height, not from the text: a long note scrolls
+         inside the editor rather than stretching the dialog past the screen.
+         Never less than that, or its text would lie over the pictures. */
+      ${modal} .compose-sheet[data-tab="notes"] .compose-editor-wrap { flex: 1 1 0; min-height: 160px; display: flex; flex-direction: column; }
+      ${modal} .compose-sheet[data-tab="notes"] .compose-editor { flex: 1 1 0; min-height: 160px; max-height: none; }
+      /* Its preview takes the same room, so the footer is on the edge there too. */
+      ${modal} .compose-sheet[data-tab="notes"] [data-mono="slot"]:has(> .compose-preview) {
+        flex: 1 0 auto; display: flex; flex-direction: column;
+      }
+      ${modal} .compose-sheet[data-tab="notes"] .compose-preview { flex: 1 0 auto; }`;
+
 export interface MountOptions {
   tab?: MonoTab;
   live?: boolean;
@@ -366,6 +388,10 @@ export interface MountOptions {
   /** Draw a close button at the end of the head row (the modal's own X is
    * off, so there is one close button and it sits in the content column). */
   onClose?: () => void;
+  /** Whether it opens expanded. Only with onExpandedChange. */
+  expanded?: boolean;
+  /** Draw an expand button beside Close (wider than a phone); the host resizes its dialog. */
+  onExpandedChange?: (expanded: boolean) => void;
   /** A post is going out (true) or done (false): the host must not close meanwhile. */
   onPostingChange?: (posting: boolean) => void;
   /** Pause/resume the parent modal's Escape & Tab trap while a stacked overlay
@@ -836,27 +862,15 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
        the height there is: the chain from the dialog down to the editor
        stretches, the editor grows into the spare room, and the footer
        lands on the bottom edge instead of floating mid-screen. Phones
-       only (Modal's full-screen breakpoint): wider, the dialog sizes to
-       its content and Sidecar's editor height stands. */
+       (Modal's full-screen breakpoint) and the expanded composer only:
+       otherwise the dialog sizes to its content and Sidecar's editor
+       height stands. */
     @media (max-width: 767.98px) {
-      :scope.mono-in-modal:has(.compose-sheet[data-tab="notes"]) { flex: 1 1 auto; display: flex; flex-direction: column; }
-      :scope.mono-in-modal:has(.compose-sheet[data-tab="notes"]) :is(.compose-page, .compose-body) {
-        flex: 1 1 auto; display: flex; flex-direction: column;
-      }
-      :scope.mono-in-modal .compose-sheet[data-tab="notes"] { flex: 1 1 auto; }
-      :scope.mono-in-modal .compose-sheet[data-tab="notes"] [data-mono="slot"]:has(> .compose-editor-wrap) {
-        flex: 1 0 160px; display: flex; flex-direction: column;
-      }
-      /* Grown from its least height, not from the text: a long note scrolls
-         inside the editor rather than stretching the dialog past the screen.
-         Never less than that, or its text would lie over the pictures. */
-      :scope.mono-in-modal .compose-sheet[data-tab="notes"] .compose-editor-wrap { flex: 1 1 0; min-height: 160px; display: flex; flex-direction: column; }
-      :scope.mono-in-modal .compose-sheet[data-tab="notes"] .compose-editor { flex: 1 1 0; min-height: 160px; max-height: none; }
-      /* Its preview takes the same room, so the footer is on the edge there too. */
-      :scope.mono-in-modal .compose-sheet[data-tab="notes"] [data-mono="slot"]:has(> .compose-preview) {
-        flex: 1 0 auto; display: flex; flex-direction: column;
-      }
-      :scope.mono-in-modal .compose-sheet[data-tab="notes"] .compose-preview { flex: 1 0 auto; }
+${fillsDialog(':scope.mono-in-modal')}
+    }
+    /* Expanded, the dialog has a set height too. */
+    @media (min-width: 768px) {
+${fillsDialog(':scope.mono-in-modal.mono-expanded')}
     }
     /* The footer hangs this far below the sheet: scrolled to the sheet's end
        (the dock's arrow), the footer is in its own place. */
@@ -1135,7 +1149,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
        writing (including the post type selector) steps aside, untouched, and
        the list's own header takes the top row, beside the close button. */
     .compose-sheet.mono-drafts-open > :not(.compose-head):not(.compose-drafts-pane),
-    .mono-drafts-open > .compose-head > :not(.mono-drafts-head):not(.mono-close) { display: none !important; }
+    .mono-drafts-open > .compose-head > :not(.mono-drafts-head):not(.mono-expand):not(.mono-close) { display: none !important; }
     .mono-drafts-open > .compose-head { margin-bottom: 0; }
     .mono-drafts-head { flex: 1; min-width: 0; display: flex; align-items: center; gap: 6px; }
     .mono-drafts-title { flex: 1; min-width: 0; margin: 0; font: inherit; font-size: 18px; font-weight: 600; line-height: 1.3;
@@ -1233,11 +1247,11 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
        outline icon in the text color, the app modals' hover) — Sidecar's
        folder beside its close box — with the draft count in a capsule on
        the folder's corner. */
-    .mono-drafts, .mono-close { position: relative; flex: none; width: 44px; height: 44px; padding: 0;
+    .mono-drafts, .mono-expand, .mono-close { position: relative; flex: none; width: 44px; height: 44px; padding: 0;
       display: inline-flex; align-items: center; justify-content: center;
       background: transparent; border: none; border-radius: 9999px; color: var(--text); cursor: pointer;
       transition: background-color 0.15s ease-out; }
-    .mono-drafts:hover, .mono-close:hover { background-color: rgba(255, 255, 255, 0.06); }
+    .mono-drafts:hover, .mono-expand:hover, .mono-close:hover { background-color: rgba(255, 255, 255, 0.06); }
     .mono-drafts-count { position: absolute; top: 5px; inset-inline-end: 3px; min-width: 15px; height: 15px; padding: 0 4px;
       box-sizing: border-box; border-radius: 999px; font-size: 10px; font-weight: 700; line-height: 15px;
       text-align: center; color: #fff; background: var(--orange); }
@@ -1259,7 +1273,9 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
        targets overhang it above and below. */
     .compose-head { margin-block: -9px; }
     .compose-head > .mono-drafts:last-child, .compose-head > .mono-close { margin-inline-end: -10px; }
-    .mono-drafts + .mono-close { margin-inline-start: -6px; }
+    .mono-drafts + .mono-close, .mono-drafts + .mono-expand, .mono-expand + .mono-close { margin-inline-start: -6px; }
+    /* A phone's composer is the whole screen already. */
+    @media (max-width: 767.98px) { .mono-expand { display: none; } }
     /* Who is posting: a small avatar and name in the top strip, no caption
        (Sidecar's "Writing as this account" is for its account switcher). */
     .compose-head { gap: 10px; }
@@ -2385,6 +2401,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
           </div>
           <span class="mono-saved compose-saved" role="status" aria-live="polite"></span>
           <button type="button" class="mono-drafts" data-mono="drafts" title="Saved drafts" aria-label="Saved drafts"></button>
+          ${opts.onExpandedChange ? '<button type="button" class="mono-expand" data-mono="expand"></button>' : ''}
           <button type="button" class="mono-close" data-mono="close" title="${opts.onClose ? 'Close' : 'Save draft and clear'}" aria-label="${opts.onClose ? 'Close' : 'Save draft and clear'}"></button>
         </header>
 
@@ -9677,6 +9694,23 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
       renderDraftsPane();
     });
   }
+  const expandBtn = page.querySelector<HTMLButtonElement>('[data-mono="expand"]');
+  if (expandBtn) {
+    let expanded = !!opts.expanded;
+    const paintExpanded = () => {
+      root.classList.toggle('mono-expanded', expanded);
+      const label = expanded ? 'Shrink composer' : 'Expand composer';
+      expandBtn.title = label;
+      expandBtn.setAttribute('aria-label', label);
+      expandBtn.replaceChildren(ph(expanded ? ArrowsInSimpleIcon : ArrowsOutSimpleIcon, 22));
+    };
+    paintExpanded();
+    expandBtn.addEventListener('click', () => {
+      expanded = !expanded;
+      paintExpanded();
+      opts.onExpandedChange?.(expanded);
+    });
+  }
   const closeBtn = page.querySelector<HTMLButtonElement>('[data-mono="close"]');
   if (closeBtn) {
     closeBtn.appendChild(ph(XCircleIcon, 24));
@@ -10187,7 +10221,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
       unsubArticleDrafts();
       unsubUploaded();
       sheetObserver?.disconnect();
-    dockStripObserver?.disconnect();
+      dockStripObserver?.disconnect();
       scrollTarget.removeEventListener('scroll', onScroll);
       document.removeEventListener('selectionchange', onSelectionChange);
       document.removeEventListener('pointerdown', onRelayPointerDown, true);
