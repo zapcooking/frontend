@@ -73,21 +73,6 @@ export const COOK_PLUS_PERKS: readonly CookPlusPerk[] = [
     key: 'badge',
     label: 'Member badge',
     detail: 'Shown on your profile and posts.'
-  },
-  {
-    key: 'market',
-    label: 'Market access',
-    detail: 'Buy and sell on the Zap Cooking Market.'
-  },
-  {
-    key: 'early',
-    label: 'Early access',
-    detail: 'New features before everyone else.'
-  },
-  {
-    key: 'vote',
-    label: 'A vote on the roadmap',
-    detail: 'Help pick what gets built next.'
   }
 ];
 

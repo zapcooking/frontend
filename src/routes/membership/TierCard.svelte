@@ -52,7 +52,6 @@
         'Priority support',
         'Exclusive Cook+ badge',
         'Verified @zap.cooking NIP-05 identity',
-        'Early access to new features',
         'Support the platform directly',
         'Founding member recognition'
       ]

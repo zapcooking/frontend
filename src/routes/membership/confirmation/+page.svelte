@@ -4,7 +4,8 @@
   import { goto } from '$app/navigation';
   import { page } from '$app/stores';
   import { userPublickey, ndk } from '$lib/nostr';
-  import { claimNip05, checkUsernameAvailable, validateUsername, updateProfileWithNip05 } from '$lib/nip05Service';
+  import { claimNip05, checkUsername, validateUsername, updateProfileWithNip05 } from '$lib/nip05Service';
+  import { NAME_NOT_CHECKED, NAME_NOT_ON_PROFILE, NAME_TAKEN, nameProblem } from '$lib/nameWindow';
   import { refreshMembership } from '$lib/stores/membershipStatus';
   import { noticeFrom, type CheckoutNotice as Notice } from '$lib/membership/checkoutNotice';
   import CheckoutNotice from '../../../components/membership/CheckoutNotice.svelte';
@@ -29,7 +30,6 @@
         'Sous Chef & Nourish',
         'Cheffy \u2014 Kitchen Companion',
         'Lightning-Gated Recipes',
-        'Market Access',
         'Founders Recognition',
       ],
     },
@@ -42,8 +42,7 @@
       perks: [
         'Sous Chef & Nourish',
         'Cheffy \u2014 Kitchen Companion',
-        'Market Access',
-        'Member Badge & Collections',
+        'Member Badge',
       ],
     },
     pro: {
@@ -56,8 +55,7 @@
         'Sous Chef & Nourish',
         'Cheffy \u2014 Kitchen Companion',
         'Lightning-Gated Recipes',
-        'Market Access',
-        'Member Badge & Collections',
+        'Member Badge',
       ],
     },
   };
@@ -90,6 +88,8 @@
   let isAvailable: boolean | null = null;
   let isChecking = false;
   let validationError: string | null = null;
+  /** Why the last try at saving failed. They can press the button again. */
+  let saveError: string | null = null;
   let isClaiming = false;
   let confirmed = false;
   let chosenName = '';
@@ -113,29 +113,33 @@
     isAvailable = null;
     const validation = validateUsername(username);
     if (!validation.valid) {
-      validationError = validation.error || null;
+      validationError = nameProblem(validation.error);
       isAvailable = null;
       isChecking = false;
     } else {
       validationError = null;
       isChecking = true;
       const capturedUsername = username;
-      checkTimeout = setTimeout(async () => {
-        const available = await checkUsernameAvailable(capturedUsername);
-        // Only update if username hasn't changed during the async check
-        if (username === capturedUsername) {
-          isAvailable = available;
-          isChecking = false;
-          if (!available) {
-            validationError = 'Username is already taken';
-          }
-        }
-      }, 400);
+      checkTimeout = setTimeout(() => checkName(capturedUsername), 400);
     }
   } else if (browser && !username) {
     validationError = null;
     isAvailable = null;
     isChecking = false;
+  }
+
+  async function checkName(name: string) {
+    // The box was changed or cleared while this waited.
+    if (username !== name) return;
+    validationError = null;
+    isChecking = true;
+    const answer = await checkUsername(name);
+    // Only update if username hasn't changed during the async check
+    if (username !== name) return;
+    isChecking = false;
+    isAvailable = answer === 'unknown' ? null : answer === 'free';
+    if (answer === 'taken') validationError = NAME_TAKEN;
+    if (answer === 'unknown') validationError = NAME_NOT_CHECKED;
   }
 
   $: canClaim = hasCustomName && isAvailable === true && !validationError && !isChecking;
@@ -349,11 +353,13 @@
   function handleUsernameInput(e: Event) {
     const input = e.target as HTMLInputElement;
     username = input.value.toLowerCase().replace(/[^a-z0-9_]/g, '');
+    saveError = null;
   }
 
   async function claimUsername(name: string) {
     if (!$userPublickey || isClaiming) return;
     isClaiming = true;
+    saveError = null;
 
     const claimTier: 'cook_plus' | 'pro_kitchen' | 'founders' = tierKey === 'genesis' ? 'founders' : tierKey === 'pro' ? 'pro_kitchen' : 'cook_plus';
     const result = await claimNip05(name, $userPublickey, claimTier);
@@ -362,7 +368,7 @@
       chosenName = name;
       confirmed = true;
     } else {
-      validationError = result.error || 'Failed to claim username';
+      saveError = nameProblem(result.error);
     }
     isClaiming = false;
   }
@@ -385,11 +391,11 @@
       if (success) {
         profileUpdated = true;
       } else {
-        profileUpdateError = 'Failed to update profile. You can add it manually in settings.';
+        profileUpdateError = NAME_NOT_ON_PROFILE;
       }
     } catch (err) {
       console.error('Failed to update profile:', err);
-      profileUpdateError = 'Failed to update profile. You can add it manually in settings.';
+      profileUpdateError = NAME_NOT_ON_PROFILE;
     }
     isUpdatingProfile = false;
   }
@@ -523,10 +529,9 @@
             </div>
           </div>
 
-          <h3 class="claim-heading">Claim your identity</h3>
+          <h3 class="claim-heading">Choose your zap.cooking name</h3>
           <p class="claim-subtext">
-            Choose a username for your verified Nostr address.<br />
-            This is how other clients will verify you.
+            Your name comes with your {config.name} membership.
           </p>
 
           <!-- Input -->
@@ -548,11 +553,18 @@
           </div>
 
           {#if validationError && username}
-            <p class="validation-error">{validationError}</p>
+            <p class="validation-error" role="alert">{validationError}</p>
+            {#if validationError === NAME_NOT_CHECKED}
+              <button class="check-again" on:click={() => checkName(username)}>Check again</button>
+            {/if}
           {:else if isChecking && username}
             <p class="validation-checking">Checking availability...</p>
           {:else if isAvailable && username}
-            <p class="validation-available">Username is available!</p>
+            <p class="validation-available">Available!</p>
+          {/if}
+
+          {#if saveError}
+            <p class="validation-error" role="alert">{saveError}</p>
           {/if}
 
           <!-- Buttons -->
@@ -564,15 +576,15 @@
               on:click={handleClaim}
             >
               {#if isClaiming}
-                Claiming...
+                Saving…
               {:else if canClaim}
-                Claim {username}@zap.cooking
+                Choose {username}@zap.cooking
               {:else}
-                Type a username above
+                Type a name above
               {/if}
             </button>
             <button class="skip-button" on:click={handleSkip} disabled={isClaiming}>
-              Skip — use {pubkeyPrefix}@zap.cooking instead
+              Use {pubkeyPrefix}@zap.cooking instead
             </button>
           </div>
         </div>
@@ -584,17 +596,14 @@
           <p class="success-nip05">{chosenName}@zap.cooking</p>
           {#if profileUpdated}
             <p class="success-subtext">
-              Your verified identity has been added to your profile.<br />
-              Other Nostr clients can now verify you.
+              Your name is on your profile. Other Nostr apps can show it too.
             </p>
+          {:else if profileUpdateError}
+            <p class="profile-update-error" role="alert">{profileUpdateError}</p>
           {:else}
             <p class="success-subtext">
-              Your identity has been claimed.<br />
-              Update your Nostr profile to make it visible to other clients.
+              Your name is set. Add it to your profile so people can see it in other Nostr apps.
             </p>
-          {/if}
-          {#if profileUpdateError}
-            <p class="profile-update-error">{profileUpdateError}</p>
           {/if}
           <div class="success-buttons">
             {#if !profileUpdated}
@@ -604,9 +613,9 @@
                 disabled={isUpdatingProfile}
               >
                 {#if isUpdatingProfile}
-                  Updating Profile...
+                  Adding…
                 {:else}
-                  Update Profile
+                  Add to profile
                 {/if}
               </button>
             {/if}
@@ -1033,6 +1042,19 @@
     font-size: 12px;
     color: var(--color-danger);
     margin: 8px 0 0 4px;
+  }
+
+  .check-again {
+    min-height: 44px;
+    padding: 0 4px;
+    border: none;
+    background: none;
+    color: var(--color-text-primary);
+    font-family: 'DM Sans', sans-serif;
+    font-size: 14px;
+    font-weight: 600;
+    text-decoration: underline;
+    cursor: pointer;
   }
 
   .validation-checking {

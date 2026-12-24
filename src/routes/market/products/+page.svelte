@@ -8,7 +8,6 @@
 	import CategoryFilter from '../../../components/marketplace/CategoryFilter.svelte';
 	import MarketBuyerBanner from '../../../components/marketplace/MarketBuyerBanner.svelte';
 	import StorefrontIcon from 'phosphor-svelte/lib/Storefront';
-	import PlusIcon from 'phosphor-svelte/lib/Plus';
 	import MagnifyingGlassIcon from 'phosphor-svelte/lib/MagnifyingGlass';
 	import PackageIcon from 'phosphor-svelte/lib/Package';
 	import XIcon from 'phosphor-svelte/lib/X';
@@ -134,16 +133,6 @@
 			<StorefrontIcon size={28} weight="duotone" class="text-primary" />
 			<h1 class="text-xl font-bold" style="color: var(--color-text-primary)">The Market</h1>
 		</div>
-		{#if $userPublickey}
-			<a
-				href="/my-store/new"
-				class="flex items-center gap-1.5 px-3 py-2 rounded-lg text-sm font-medium transition-all hover:scale-105"
-				style="background: linear-gradient(135deg, var(--color-action), var(--color-action)); color: var(--color-on-action);"
-			>
-				<PlusIcon size={16} weight="bold" />
-				<span class="hidden sm:inline">List</span>
-			</a>
-		{/if}
 	</div>
 
 	<!-- ═══ Row 1: Navigation Tabs ═══ -->
@@ -280,20 +269,9 @@
 					{#if searchQuery}
 						No products match your search. Try a different term.
 					{:else}
-						The market shows listings from Zap Cooking members. Be the first to list! Sell
-						ingredients, tools, courses, and more.
+						The market shows listings from Zap Cooking members.
 					{/if}
 				</p>
-			{/if}
-			{#if $userPublickey}
-				<a
-					href="/my-store/new"
-					class="inline-flex items-center gap-2 px-6 py-3 rounded-xl font-semibold transition-transform hover:scale-105"
-					style="background: linear-gradient(135deg, var(--color-action), var(--color-action)); color: var(--color-on-action);"
-				>
-					<PlusIcon size={20} weight="bold" />
-					Create Your First Listing
-				</a>
 			{/if}
 		</div>
 	{:else}

@@ -22,6 +22,8 @@ export type HeroExtra =
 export type TierConfig = {
   slug: TierSlug;
   internalId: SuccessTierInternalId;
+  /** As in "Your name comes with your Cook+ membership." */
+  name: string;
 
   pageTitle: string;
   heading: (data: PaymentData) => string;
@@ -47,6 +49,7 @@ export type TierConfig = {
 const cookPlusConfig: TierConfig = {
   slug: 'cook-plus',
   internalId: 'cook_plus',
+  name: 'Cook+',
 
   pageTitle: 'Welcome to Cook+! - zap.cooking',
   heading: () => 'Welcome to Cook+!',
@@ -54,11 +57,9 @@ const cookPlusConfig: TierConfig = {
 
   features: [
     '✓ Custom Lightning address (you@zap.cooking)',
-    '✓ Verified NIP-05 identity',
+    '✓ Your own zap.cooking name',
     '✓ Access to pantry.zap.cooking relay',
-    '✓ Recipe collections',
-    '✓ Member badge',
-    '✓ Vote on features'
+    '✓ Member badge'
   ],
 
   heroExtra: { kind: 'subscription-date' },
@@ -88,6 +89,7 @@ const cookPlusConfig: TierConfig = {
 const genesisConfig: TierConfig = {
   slug: 'genesis',
   internalId: 'founders',
+  name: 'Founders Club',
 
   pageTitle: 'Welcome, Founders Club Member! - zap.cooking',
   heading: (data) => `Welcome, Founders Club #${data.founderNumber}!`,
@@ -96,7 +98,7 @@ const genesisConfig: TierConfig = {
 
   features: [
     '✓ Lifetime Pro Kitchen access',
-    '✓ Verified @zap.cooking NIP-05 identity',
+    '✓ Your own zap.cooking name',
     '✓ Founders Club badge',
     '✓ Access to pantry.zap.cooking relay',
     '✓ Your name permanently displayed as a Founder',
@@ -133,6 +135,7 @@ const genesisConfig: TierConfig = {
 const proKitchenConfig: TierConfig = {
   slug: 'pro-kitchen',
   internalId: 'pro_kitchen',
+  name: 'Pro Kitchen',
 
   pageTitle: 'Welcome to Pro Kitchen! - zap.cooking',
   heading: () => 'Welcome to Pro Kitchen!',
@@ -140,7 +143,7 @@ const proKitchenConfig: TierConfig = {
 
   features: [
     '✓ Everything in Cook+',
-    '✓ Verified @zap.cooking NIP-05 identity',
+    '✓ Your own zap.cooking name',
     '✓ Creator analytics',
     '✓ Gated recipes (coming soon)',
     '✓ AI recipe tools',

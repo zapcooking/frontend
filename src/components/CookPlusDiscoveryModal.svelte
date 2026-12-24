@@ -276,7 +276,7 @@
             {:else if tool.key === 'nourish'}
               <LeafIcon size={20} weight="fill" />
             {:else}
-              <CheffyAvatar size={36} variant="character" expression="happy" />
+              <CheffyAvatar size={36} expression="happy" />
             {/if}
           </span>
           <span class="discovery-text">
