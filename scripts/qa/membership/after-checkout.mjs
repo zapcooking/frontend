@@ -46,7 +46,8 @@ async function visit(
   run,
   { relays = true, has = null, profile = { name: 'Una' }, dark = false } = {}
 ) {
-  written = Math.max(written, Math.floor(Date.now() / 1000));
+  // The page may have dated its own profile a second after ours: with equal dates, a relay may keep either.
+  written = Math.max(written + 1, Math.floor(Date.now() / 1000));
   await setProfile(profile);
   const context = await browser.newContext({
     viewport: { width: 375, height: 740 },
