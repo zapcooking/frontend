@@ -6,6 +6,7 @@
 
 import { browser } from '$app/environment';
 import { get, writable } from 'svelte/store';
+import { hiddenListChanges } from '$lib/blockedAccounts';
 import type { ReadsReportReason } from './reportReason';
 import { DEFAULT_READS_MODERATION, type ReadsModerationLists } from './moderationConfig';
 import {
@@ -47,6 +48,15 @@ export const readsModerationLoaded = writable(false);
 
 function bumpVersion() {
 	readsModerationVersion.update((n) => n + 1);
+}
+
+// What an admin hides for everyone is judged here too ($lib/reads/moderation).
+if (browser) {
+	let first = true;
+	hiddenListChanges.subscribe(() => {
+		if (!first) bumpVersion();
+		first = false;
+	});
 }
 
 function mergedLists(): ReadsModerationLists {

@@ -13,6 +13,9 @@
   import { signNip98AuthHeader } from '$lib/nip98';
   import type { ReadsModerationLists } from '$lib/reads/moderationConfig';
   import type { ReportedItem, ReportQueue } from '$lib/reads/reportQueue';
+  import { parseCoordinate } from '$lib/coordinate';
+  import { readTarget } from '$lib/hiddenList';
+  import HideEverywhere from './HideEverywhere.svelte';
   import ReportList from './ReportList.svelte';
 
   let loading = false;
@@ -24,6 +27,8 @@
   let busy = false;
   let actionError = '';
   let savedHint = '';
+
+  let hideEverywhere: HideEverywhere;
 
   let pubkeysText = '';
   let eventIdsText = '';
@@ -181,6 +186,15 @@
     run(async () => {
       applyLists((await act({ action: 'block-pubkey', pubkey })).lists);
     });
+
+  /** Both only fill in the question under "Hide everywhere". Nothing is hidden until it's answered. */
+  const hidePost = ({ naddr, eventId, pubkey }: ReportedItem) => {
+    // Anyone can send a report, so its address counts only for the author it names.
+    const target = readTarget(naddr);
+    const theirs = 'type' in target && parseCoordinate(target.value)?.pubkey === pubkey;
+    hideEverywhere.ask(theirs || !eventId ? naddr : eventId, 'post');
+  };
+  const hideAccount = ({ pubkey }: ReportedItem) => hideEverywhere.ask(pubkey, 'account');
 </script>
 
 <svelte:head>
@@ -225,6 +239,8 @@
           on:handle={(e) => handle(e.detail)}
           on:notes={(e) => showNotes(e.detail)}
           on:block={(e) => blockFromReport(e.detail.pubkey)}
+          on:hidePost={(e) => hidePost(e.detail)}
+          on:hideAccount={(e) => hideAccount(e.detail)}
         />
       {/if}
     </section>
@@ -238,9 +254,12 @@
           on:reopen={(e) => reopen(e.detail)}
           on:notes={(e) => showNotes(e.detail)}
           on:block={(e) => blockFromReport(e.detail.pubkey)}
+          on:hidePost={(e) => hidePost(e.detail)}
+          on:hideAccount={(e) => hideAccount(e.detail)}
         />
       </section>
     {/if}
+    <HideEverywhere bind:this={hideEverywhere} {signedFetch} />
     <section>
       <h2>Blocked pubkeys</h2>
       <textarea bind:value={pubkeysText} rows="6" spellcheck="false"></textarea>

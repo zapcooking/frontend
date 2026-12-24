@@ -49,6 +49,7 @@
   import { MAX_HASHTAGS, hashtagCount as countHashtags } from '$lib/hashtags';
   import { passesOnlyFoodStopgap } from '$lib/onlyFoodStopgap';
   import { isBlockedEvent } from '$lib/blockedAccounts';
+  import { hiddenListReady } from '$lib/hiddenListClient';
   import { isPantryOnly } from '$lib/pantryPosts';
   import { keepPantrySource } from '$lib/relayHints';
   import NoteTotalLikes from './NoteTotalLikes.svelte';
@@ -5088,6 +5089,16 @@
       pendingNewEvents = [];
       showNewPostsButton = false;
     });
+
+    // Wait a moment for the list of what is hidden for everyone.
+    const startedWith = filterMode;
+    await hiddenListReady();
+    if (isDestroyed) return;
+    if (filterMode !== startedWith) {
+      // The tab was switched meanwhile, and that loads its own feed.
+      feedInitialLoadDone.set(true);
+      return;
+    }
 
     // For members mode OR profile view, load directly without cache
     // Profile view needs fresh data specific to that user, not cached global feed

@@ -16,6 +16,8 @@
   import { muteListStore } from '$lib/muteListStore';
   import { isEventMutedBy } from '$lib/muteFilter';
   import { setBottomDockClaim } from '$lib/stores/bottomDock';
+  import { hiddenListChanges } from '$lib/blockedAccounts';
+  import { hiddenListReady } from '$lib/hiddenListClient';
   import { BitesFeed, type Bite, type BitesState } from '$lib/bites/feed';
   import { biteHref } from '$lib/bites/links';
   import {
@@ -39,6 +41,7 @@
   const AHEAD = 5;
 
   let feed: BitesFeed | null = null;
+  let gone = false;
   let state: BitesState = { bites: [], loading: true, done: false, answered: false };
   /** Unplayable, reported or deleted: left out until the page is reloaded. */
   let dropped = new Set<string>();
@@ -165,13 +168,19 @@
     reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
     setBottomDockClaim('bites', true);
     if ($userPublickey) void muteListStore.load();
-    load();
+    void hiddenListReady().then(() => {
+      if (!gone && !feed) load();
+    });
     if ($page.url.searchParams.has('post')) {
       replaceState('/bites', {});
       void openBiteComposer();
     }
   });
+  // A clip hidden for everyone goes, and one brought back returns.
+  const unhook = hiddenListChanges.subscribe(() => feed?.recheck());
   onDestroy(() => {
+    gone = true;
+    unhook();
     feed?.stop();
     setBottomDockClaim('bites', false);
   });

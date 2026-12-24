@@ -113,6 +113,7 @@
   import { dinnerChangesFlag } from '$lib/mealplan/dinnerChange/flag';
   import { kitchenPagesFlag } from '$lib/stores/kitchenPages';
   import { blockedEventIds } from '$lib/blockedAccounts';
+  import { startHiddenList } from '$lib/hiddenListClient';
   import { isBlockedLink } from '$lib/blockedLinks';
   import ContentUnavailable from '../components/ContentUnavailable.svelte';
 
@@ -204,6 +205,9 @@
     [cookingToolsOpen, timerNeedsRinging],
     ([$open, $ringing]) => $open || $ringing
   );
+
+  // What is hidden for everyone, before any page loads its posts.
+  startHiddenList();
 
   const cookPlusDiscoveryLoader = createLazyLoader(
     () => import('../components/CookPlusDiscoveryModal.svelte'),
