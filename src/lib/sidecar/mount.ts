@@ -3396,9 +3396,12 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
     savingRows.delete(key);
     repaint();
     // Deleted meanwhile, there is nothing to say about it.
-    const [kind, id] = key.includes(':') ? key.split(':') : ['note', key];
-    const there = { recipe: () => getRecipeDraftWithSyncState(id), article: () => get(articleDraftsStore).find((d) => d.id === id), note: () => loadDrafts(mountOwner)[id] };
-    if (me() !== mountOwner || !there[kind as keyof typeof there]()) return;
+    const stillHere = key.startsWith('recipe:')
+      ? getRecipeDraftWithSyncState(key.slice('recipe:'.length))
+      : key.startsWith('article:')
+        ? get(articleDraftsStore).find((d) => `article:${d.id}` === key)
+        : loadDrafts(mountOwner)[key];
+    if (me() !== mountOwner || !stillHere) return;
     if (saved) showToast('success', 'Saved to your relays.');
     else showToast('error', 'Could not save it to your relays. It is still in this browser.');
   }

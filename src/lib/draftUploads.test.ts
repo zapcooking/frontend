@@ -414,6 +414,7 @@ describe('two saves of one draft', () => {
 
   it('are dated when they were made, and the older one never goes last', async () => {
     const { publishDraft } = await import('./nip37DraftService');
+    h.account.set(ME);
     const going = [publishDraft(save('One', NOW - 5000), ME)];
     await pass(0);
     // In the same second as the next one.
