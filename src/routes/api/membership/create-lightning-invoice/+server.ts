@@ -1,7 +1,7 @@
 /**
  * Create Lightning Invoice for Membership Payment
  * 
- * Creates a Lightning invoice for Cook+ or Pro Kitchen membership using Strike API.
+ * Creates a Lightning invoice for a Cook+ membership using Strike API.
  * Fetches current Bitcoin price and applies a 5% discount.
  * 
  * POST /api/membership/create-lightning-invoice
@@ -9,7 +9,7 @@
  * Body:
  * {
  *   pubkey: string,
- *   tier: 'cook' | 'pro',
+ *   tier: 'cook',
  *   period: 'annual' | 'monthly',
  * }
  *
@@ -35,7 +35,7 @@ import { createInvoice as createStrikeInvoice } from '$lib/strikeService.server'
 import { LIGHTNING_INVOICE_EXPIRY_SECONDS, storeInvoiceMetadata } from '$lib/invoiceMetadataStore.server';
 import { applyPromo } from '$lib/promoEngine.server';
 import { membershipCheckoutNotice } from '$lib/checkoutGuard.server';
-import { TRY_AGAIN } from '$lib/membership/checkoutNotice';
+import { PRO_KITCHEN_CLOSED, TRY_AGAIN } from '$lib/membership/checkoutNotice';
 import { normalizeMemberPubkey } from '$lib/membershipApi.server';
 import { verifyNip98 } from '$lib/nip98.server';
 
@@ -44,10 +44,6 @@ const PRICING_USD = {
   cook: {
     annual: 49, // $49/year
     monthly: 4.99, // $4.99/month
-  },
-  pro: {
-    annual: 89, // $89/year
-    monthly: 8.99, // $8.99/month
   },
 };
 
@@ -74,9 +70,11 @@ export const POST: RequestHandler = async ({ request, platform }) => {
       );
     }
     
-    if (!tier || !['cook', 'pro'].includes(tier)) {
+    // Pro Kitchen is no longer for sale. Payments already made still count.
+    if (tier === 'pro') return json({ error: PRO_KITCHEN_CLOSED }, { status: 410 });
+    if (tier !== 'cook') {
       return json(
-        { error: 'Invalid tier. Must be "cook" or "pro"' },
+        { error: 'Invalid tier. Must be "cook"' },
         { status: 400 }
       );
     }
@@ -167,10 +165,9 @@ export const POST: RequestHandler = async ({ request, platform }) => {
     
     // Create invoice description with USD price for display
     // Note: Full pubkey is passed separately for payment verification
-    const tierName = tier === 'cook' ? 'Cook+' : 'Pro Kitchen';
     const periodLabel = period === 'annual' ? '1 Year' : '1 Month';
     const usdDisplay = discountedUsdAmount.toFixed(2);
-    const description = `zap.cooking ${tierName} (${periodLabel}) - $${usdDisplay} USD`;
+    const description = `zap.cooking Cook+ (${periodLabel}) - $${usdDisplay} USD`;
     
     // Create invoice via Strike API
     console.log('[Membership Lightning] Creating invoice via Strike API...');
@@ -219,7 +216,7 @@ export const POST: RequestHandler = async ({ request, platform }) => {
       receiveRequestId,
       {
         pubkey,
-        tier: tier as 'cook' | 'pro',
+        tier,
         period: period as 'annual' | 'monthly',
         product: 'membership'
       },
