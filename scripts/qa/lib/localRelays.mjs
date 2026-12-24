@@ -49,15 +49,8 @@ export const DEFAULT_BEHAVIORS = {
   'wss://nostr.wine': { accepts: [] }
 };
 
-/**
- * POSTs that change nothing (aborted like any write, but not a failure): reads,
- * and the content-security reports the browser sends by itself to our own site,
- * which src/routes/api/csp-report never stores.
- */
-const HARMLESS_POSTS = [
-  /^https:\/\/feed\.zap\.cooking\/trust\b/,
-  /^https:\/\/(zap\.cooking|([a-z0-9-]+\.)?frontend-hvd\.pages\.dev)\/api\/csp-report$/
-];
+/** POSTs that only read (aborted like any write, but not a failure). */
+const READ_ONLY_POSTS = [/^https:\/\/feed\.zap\.cooking\/trust\b/];
 
 function freePort() {
   return new Promise((resolve, reject) => {
@@ -145,7 +138,7 @@ export async function startRelayNet({ behaviors = {} } = {}) {
     for (const fn of taps) fn({ dir, url, ctx, msg });
   };
   const publicWrites = [];
-  const blockedHarmless = [];
+  const blockedReads = [];
 
   /** Start a relay; returns its port. Something else may take a free port first: try another. */
   async function serve(tries = 3) {
@@ -235,7 +228,7 @@ export async function startRelayNet({ behaviors = {} } = {}) {
       if (isLocalHost(u.hostname) || ['GET', 'HEAD', 'OPTIONS'].includes(req.method()))
         return r.fallback();
       const line = `${req.method()} ${u.origin}${u.pathname}`;
-      (req.method() === 'POST' && HARMLESS_POSTS.some((re) => re.test(req.url())) ? blockedHarmless : publicWrites).push(line);
+      (req.method() === 'POST' && READ_ONLY_POSTS.some((re) => re.test(req.url())) ? blockedReads : publicWrites).push(line);
       return r.abort();
     });
     await Promise.all(ctx.pages().map(guard));
@@ -308,7 +301,7 @@ export async function startRelayNet({ behaviors = {} } = {}) {
   function verify(check) {
     check('no socket reached a public relay', unrouted.length === 0, [...new Set(unrouted)].join(' '));
     check('no HTTP write reached a public host', publicWrites.length === 0, publicWrites.join(' | '));
-    if (blockedHarmless.length) console.log(`      (harmless POSTs blocked: ${[...new Set(blockedHarmless)].join(', ')})`);
+    if (blockedReads.length) console.log(`      (read-only POSTs blocked: ${[...new Set(blockedReads)].join(', ')})`);
   }
 
   function close() {
