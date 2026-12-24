@@ -17,6 +17,7 @@
   import { blur, scale } from 'svelte/transition';
   import CloseIcon from 'phosphor-svelte/lib/XCircle';
   import { onMount, onDestroy, tick } from 'svelte';
+  import DialogScrollbar from './DialogScrollbar.svelte';
 
   export let open = false;
   export let locked = false;
@@ -211,6 +212,9 @@
         style="background-color: var(--color-bg-secondary); color: var(--color-text-primary); {maxWidth ? `max-width: ${maxWidth};` : ''}"
         open
       >
+        {#if reachBottom && dialogEl}
+          <DialogScrollbar dialog={dialogEl} />
+        {/if}
         <div class="flex flex-col flex-1 {compact ? 'gap-2' : 'gap-6'}">
           {#if !noHeader}
             <div class="flex justify-between">
@@ -297,6 +301,10 @@
     :global(.dialog-reach-bottom) {
       max-height: 95dvh;
       translate: -50% max(-45dvh, -50%);
+      scrollbar-width: none; /* DialogScrollbar */
+    }
+    :global(.dialog-reach-bottom::-webkit-scrollbar) {
+      display: none;
     }
     :global(.dialog-reach-bottom.reaches-bottom) {
       border-bottom-left-radius: 0;

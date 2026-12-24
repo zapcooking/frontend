@@ -9864,6 +9864,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
       currentTab === 'notes' && !page.querySelector('.compose-drafts-pane');
     if (!notesActive) {
       footEl.classList.remove('is-docked');
+      dialogEl?.style.removeProperty('--dialog-scroll-end');
       return;
     }
     const footRect = footEl.getBoundingClientRect();
@@ -9872,6 +9873,10 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
     const sheetEnd = sheetEl.getBoundingClientRect().bottom - (parseFloat(getComputedStyle(sheetEl).paddingBottom) || 0);
     const docked = footRect.height > 0 && sheetEnd - hang > footRect.bottom + 2;
     footEl.classList.toggle('is-docked', docked);
+    // The dialog's scrollbar ends above the docked footer, and stays that long
+    // where the footer is back in its place.
+    if (dialogEl && (docked || !dialogEl.style.getPropertyValue('--dialog-scroll-end')))
+      dialogEl.style.setProperty('--dialog-scroll-end', `${docked ? Math.round(footEl.offsetHeight) + 6 : 78}px`);
   }
 
   // Keep the line being typed above the sticky footer: browsers only scroll

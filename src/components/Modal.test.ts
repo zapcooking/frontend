@@ -51,3 +51,30 @@ describe('Modal', () => {
     expect(closed).toBe(1);
   });
 });
+
+describe('its scrollbar', () => {
+  it('stops short of the corners and of what is docked at the end, and can be dragged', async () => {
+    const sizes = { clientHeight: 800, scrollHeight: 1600 };
+    for (const [name, value] of Object.entries(sizes))
+      vi.spyOn(Element.prototype, name as 'clientHeight', 'get').mockReturnValue(value);
+    open({ reachBottom: true });
+    await vi.waitFor(() => expect(document.querySelector('.thumb')).not.toBeNull());
+    const thumb = () => document.querySelector<HTMLElement>('.thumb')!;
+    const span = () => {
+      const from = 20 + parseFloat(thumb().style.top);
+      return [from, from + parseFloat(thumb().style.height)];
+    };
+    dialog().style.paddingTop = '20px'; // where it sticks, 20px down
+    dialog().style.setProperty('--dialog-scroll-end', '80px');
+    dialog().dispatchEvent(new Event('scroll'));
+    await vi.waitFor(() => expect(span()).toEqual([24, 24 + 348])); // half of the 696 there are
+    const pointer = (type: string, clientY: number) =>
+      thumb().dispatchEvent(new MouseEvent(type, { bubbles: true, cancelable: true, clientY }));
+    pointer('pointerdown', 100);
+    pointer('pointermove', 100 + 348);
+    expect(dialog().scrollTop).toBe(800); // the end
+    dialog().dispatchEvent(new Event('scroll'));
+    await vi.waitFor(() => expect(span()).toEqual([24 + 348, 800 - 80]));
+    vi.restoreAllMocks();
+  });
+});
