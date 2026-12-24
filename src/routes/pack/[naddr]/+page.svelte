@@ -29,6 +29,7 @@
   import Avatar from '../../../components/Avatar.svelte';
   import CustomName from '../../../components/CustomName.svelte';
   import ShareModal from '../../../components/ShareModal.svelte';
+  import { COOKBOOK_EXPORT_SATS } from '$lib/cookbookPricing';
   import ExportCookbookModal from '../../../components/ExportCookbookModal.svelte';
   import DeletePackModal from '../../../components/DeletePackModal.svelte';
   import { showToast } from '$lib/toast';
@@ -315,9 +316,9 @@
   let shareModalOpen = false;
 
   // ===== Export-as-Cookbook =====
-  // Pro Kitchen / Founders → free unlimited exports.
-  // Non-members signed in → pay 2100 sats per export, handled inside
-  // the modal (paywall stage). Signed-out users get bounced to login.
+  // Everyone signed in pays per export, handled inside the modal (paywall
+  // stage). Pro Kitchen and Founders members also get the AI introduction.
+  // Signed-out users get bounced to login.
   let exportModalOpen = false;
 
   // ===== Delete pack (own-pack only) =====
@@ -370,8 +371,6 @@
       goto('/login?redirect=' + encodeURIComponent(window.location.pathname));
       return;
     }
-    // Whether the user is Pro or not, the modal handles the right path
-    // (Pro → straight to form; non-Pro → form with paywall CTA).
     exportModalOpen = true;
   }
 </script>
@@ -409,7 +408,7 @@
   authorPubkey={packEvent?.pubkey || ''}
 />
 
-<!-- Export as Cookbook (free for Pro / 2100 sats for everyone else) -->
+<!-- Export as Cookbook -->
 {#if packEvent}
   <ExportCookbookModal
     bind:open={exportModalOpen}
@@ -641,34 +640,22 @@
         </button>
       {/if}
 
-      <!-- Export as Cookbook — Pro feature. Visible to everyone (so the
-           value is discoverable) but locked for non-Pro members. -->
+      <!-- Export as Cookbook. Everyone pays, members too; only a promo code
+           (entered in the modal) makes it free. -->
       {#if recipeEvents.length > 0}
         <button
           on:click={handleExportClick}
           class="flex items-center gap-2 px-4 py-2 rounded-full text-sm font-medium transition-colors"
           style="background-color: var(--color-input-bg); color: var(--color-text-primary); border: 1px solid var(--color-input-border);"
-          title={isProMember
-            ? 'Export this pack as a printable cookbook PDF'
-            : 'Free with Pro Kitchen — or unlock once for 2100 sats'}
+          title="Export this pack as a printable cookbook PDF"
         >
           <BookOpenIcon size={16} />
           <span>Export as Cookbook</span>
-          {#if isProMember}
-            <span
-              class="text-[10px] uppercase tracking-wide font-bold px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-600 dark:text-amber-400"
-              title="Free for Pro Kitchen members"
-            >
-              Pro
-            </span>
-          {:else}
-            <span
-              class="text-[10px] uppercase tracking-wide font-bold px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-600 dark:text-amber-400"
-              title="Pay 2100 sats per export — or upgrade to Pro Kitchen for unlimited"
-            >
-              2100 sats ⚡
-            </span>
-          {/if}
+          <span
+            class="text-[10px] uppercase tracking-wide font-bold px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-600 dark:text-amber-400"
+          >
+            {COOKBOOK_EXPORT_SATS} sats ⚡
+          </span>
         </button>
       {/if}
     </div>
