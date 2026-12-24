@@ -4,7 +4,7 @@
 //     node scripts/qa/muted-repost/demo.mjs
 //   # Safari's engine: BROWSER=webkit   Screenshots: SHOTS=/some/folder
 //
-// Phone size. Accounts made for the run; every relay, API and other website is faked, so nothing
+// Phone width, but tall: the feed only draws posts near the screen. Accounts made for the run; every relay, API and other website is faked, so nothing
 // is published. The fake relays hold the mute list back until the posts are on screen.
 import { join } from 'node:path';
 import { finalizeEvent, generateSecretKey, getPublicKey } from 'nostr-tools';
@@ -29,7 +29,8 @@ const repost = (who, ago, e) =>
     ['t', 'foodstr']
   ]);
 
-const own = post(4000, 'Tomato soup with basil');
+// Following first asks for the last hour, so only this note is loaded as itself.
+const own = post(2000, 'Tomato soup with basil');
 const shared = post(4100, 'Sourdough bread for lunch');
 const late = post(4200, 'Roast chicken with lemon');
 const word = post(4300, 'Liver and onions');
@@ -78,7 +79,7 @@ const browser = await playwright[BROWSER].launch({
 });
 const context = await browser.newContext({
   serviceWorkers: 'block',
-  viewport: { width: 390, height: 844 }
+  viewport: { width: 390, height: 1500 }
 });
 context.setDefaultTimeout(20000);
 await context.route(/^https?:/, (r) =>
@@ -129,7 +130,11 @@ async function settled(ok, tries = 40) {
 
 try {
   await goTo(page, `${BASE}/feed?tab=following`);
-  let all = await settled((t) => t.includes('Tomato soup') && t.includes('Roast chicken'));
+  let all = await settled((t) =>
+    ['Loud Reposter', 'Tomato soup', 'Sourdough', 'Roast chicken', 'Liver'].every((w) =>
+      t.includes(w)
+    )
+  );
   check(
     'before the mute list: the muted person’s reposts are on screen',
     /Loud Reposter/.test(all)
@@ -139,7 +144,9 @@ try {
 
   released = true;
   waiting.splice(0).forEach((answer) => answer());
-  all = await settled((t) => !t.includes('Loud Reposter'));
+  all = await settled(
+    (t) => !t.includes('Loud Reposter') && t.includes('Tomato soup') && t.includes('Good Friend')
+  );
   check('the muted person’s reposts go', !all.includes('Loud Reposter'), all);
   check('a note we also have itself stays, once', count(all, 'Tomato soup') === 1, all);
   check('a note a friend reposted stays, once', count(all, 'Sourdough bread') === 1, all);
