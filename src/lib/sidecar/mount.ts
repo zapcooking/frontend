@@ -1117,6 +1117,10 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
     .mono-drafts-title { flex: 1; font-weight: 600; font-size: 14px; }
     .mono-drafts-actions { display: flex; flex-wrap: wrap; gap: 8px; }
     .mono-drafts-head .tool-btn, .mono-drafts-actions .tool-btn { padding: 6px 10px; font-size: 12.5px; }
+    .mono-drafts-head .tool-btn { flex: none; }
+    .mono-drafts-new, .mono-drafts-new:not(:disabled):hover { background: var(--color-action, var(--orange));
+      border-color: transparent; color: var(--color-on-action, #fff); font-weight: 600; }
+    .mono-drafts-new:not(:disabled):hover { background: var(--color-action-hover, var(--orange)); }
     .mono-drafts-status { margin: 0; font-size: 12px; color: var(--muted); min-height: 0; }
     .mono-drafts-status:empty { display: none; }
     .mono-drafts-empty { margin: 4px 0; font-size: 13px; color: var(--muted); }
@@ -3490,16 +3494,11 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
     const title = document.createElement('span');
     title.className = 'mono-drafts-title';
     title.textContent = 'Notes saved as recipes';
-    const back = document.createElement('button');
-    back.type = 'button';
-    back.className = 'tool-btn';
-    back.textContent = 'Back';
-    back.setAttribute('aria-label', 'Back to saved drafts');
-    back.addEventListener('click', () => {
+    const back = backButton('Back to saved drafts', () => {
       reviewingConverted = false;
       paintDraftsPane();
     });
-    head.append(title, back);
+    head.append(back, title);
     const about = document.createElement('p');
     about.className = 'mono-converted-about';
     about.textContent =
@@ -3658,7 +3657,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
     title.textContent = 'Saved drafts';
     const newBtn = document.createElement('button');
     newBtn.type = 'button';
-    newBtn.className = 'tool-btn mono-icon-btn';
+    newBtn.className = 'tool-btn mono-icon-btn mono-drafts-new';
     newBtn.append(
       ph(PlusIcon, 16),
       document.createTextNode(
@@ -3704,10 +3703,14 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
       }
       syncBtn.disabled = false;
     });
-    head.append(title, backButton());
+    const back = backButton('Back to writing', () => {
+      closeDraftsPane();
+      editorApi.focus();
+    });
+    head.append(back, title, syncBtn);
     const actions = document.createElement('div');
     actions.className = 'mono-drafts-actions';
-    actions.append(newBtn, syncBtn);
+    actions.append(newBtn);
     const syncStatus = document.createElement('p');
     syncStatus.className = 'mono-drafts-status';
     syncStatus.setAttribute('role', 'status');
@@ -4052,16 +4055,13 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
     }
   }
 
-  function backButton() {
+  function backButton(label: string, go: () => void) {
     const back = document.createElement('button');
     back.type = 'button';
-    back.className = 'tool-btn mono-drafts-back';
-    back.textContent = 'Back';
-    back.setAttribute('aria-label', 'Back to writing');
-    back.addEventListener('click', () => {
-      closeDraftsPane();
-      editorApi.focus();
-    });
+    back.className = 'tool-btn mono-icon-btn mono-drafts-back';
+    back.append(ph(ArrowLeftIcon, 16), document.createTextNode('Back'));
+    back.setAttribute('aria-label', label);
+    back.addEventListener('click', go);
     return back;
   }
 

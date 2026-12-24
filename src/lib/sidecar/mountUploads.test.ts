@@ -472,6 +472,11 @@ describe('the composer', () => {
 
     const back = container.querySelectorAll<HTMLButtonElement>('.mono-drafts-back');
     expect(back).toHaveLength(1);
+    expect(back[0].querySelector('svg')).not.toBeNull();
+    // Back on the left, Sync now on the right, New note on its own below.
+    const words = (sel: string) => [...container.querySelector(sel)!.children].map((e) => e.textContent);
+    expect(words('.mono-drafts-head')).toEqual(['Back', 'Saved drafts', 'Sync now']);
+    expect(words('.mono-drafts-actions')).toEqual(['New note']);
     back[0].click();
     expect(container.querySelector('.compose-drafts-pane')).toBeNull();
     expect(container.querySelector<HTMLElement>('.compose-editor')!.textContent).toContain('A thought');
