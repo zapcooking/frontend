@@ -76,7 +76,8 @@ refresh (`feed-relay internal/membership`). Both must keep working across deploy
 - A present entry always has `active: boolean`, `tier: string`, `state: "active" | "inactive"`,
   optionally `expiresAt` and `status` (raw pantry status: `active`, `grace`, `expired`, `cancelled`).
   `active` follows the pantry's own `is_member` verdict: status `active` or `grace` with a future
-  `subscription_end`; founders are forced active.
+  `subscription_end`. A pantry `founder: "current"` is tier `founders` and always active;
+  `founder: "cancelled"` never is. Without that field, `payment_id` decides, as before.
 - A pubkey the server could not resolve (pantry unreachable, timed out, rejected the credential,
   rate-limited, bad JSON, or the request budget ran out) is **omitted** from the map and listed in
   the `X-Membership-Unresolved` response header (comma-separated hex). It is never present with
