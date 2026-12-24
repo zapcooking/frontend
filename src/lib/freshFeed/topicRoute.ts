@@ -34,3 +34,23 @@ export function withFreshTopic(current: URL, slug: string | null): string {
   }
   return `${next.pathname}${next.search}${next.hash}`;
 }
+
+/** Fresh's other member views, each with its own address. */
+export const FRESH_VIEWS = ['topics', 'onthisday', 'timemachine'] as const;
+export type FreshView = (typeof FRESH_VIEWS)[number];
+
+/** Anything else just opens Fresh. */
+export function parseFreshView(raw: string | null | undefined): FreshView | null {
+  return FRESH_VIEWS.find((view) => view === raw) ?? null;
+}
+
+export function freshViewHref(view: FreshView): string {
+  return `/feed?tab=fresh&view=${view}`;
+}
+
+/** The address without `view`: it opens a view once, it doesn't describe the page. */
+export function withoutFreshView(current: URL): string {
+  const next = new URL(current);
+  next.searchParams.delete('view');
+  return `${next.pathname}${next.search}${next.hash}`;
+}
