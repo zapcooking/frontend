@@ -40,5 +40,8 @@ export class CheckoutStopped extends Error {
 
 /** We couldn't check the account. It says nothing about a payment: there wasn't one. */
 export const TRY_AGAIN = "Checkout isn't available right now. Please try again.";
+/** For a Pro Kitchen checkout that was already open when it closed. */
+export const PRO_KITCHEN_CLOSED =
+  'Pro Kitchen is no longer for sale. Reload this page to see our memberships.';
 export const SIGN_AGAIN =
   "We couldn't confirm this is your account. Sign in again or approve the request, then try again.";

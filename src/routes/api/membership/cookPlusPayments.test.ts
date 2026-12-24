@@ -10,6 +10,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { env } from '$env/dynamic/private';
 import { FIXED_FOUNDERS } from '$lib/fixedFounders.server';
 import { PAYMENTS_RECORDED_SINCE } from '$lib/membershipPayments.server';
+import { PRO_KITCHEN_CLOSED } from '$lib/membership/checkoutNotice';
 import { normalizeUrl, sha256Hex } from '$lib/nip98';
 import { FakePantry } from '../../../test/fakePantry';
 
@@ -208,7 +209,7 @@ function lightning(id: string, over: Record<string, unknown> = {}) {
   };
 }
 
-const renewalEvent = (id: string, subscription: string) =>
+const renewalEvent = (id: string, subscription: string, tier = 'cook') =>
   call(stripeWebhook, {
     id: 'evt',
     type: 'invoice.paid',
@@ -220,7 +221,7 @@ const renewalEvent = (id: string, subscription: string) =>
         parent: {
           subscription_details: {
             subscription,
-            metadata: { pubkey: ME, tier: 'cook', period: 'monthly' }
+            metadata: { pubkey: ME, tier, period: 'monthly' }
           }
         }
       }
@@ -458,6 +459,35 @@ describe('a card payment', () => {
   });
 });
 
+describe('Pro Kitchen, bought before it closed', () => {
+  const over = { tier: 'pro', metadata: { tier: 'pro' } };
+  for (const [name, pay] of [
+    ['card', card],
+    ['Lightning', lightning]
+  ] as const) {
+    for (const first of ['page', 'webhook'] as const) {
+      it(`by ${name} still counts, once (${first} first)`, async () => {
+        const payment = pay('p1', over);
+        const steps = [payment.page, payment.webhook];
+        if (first === 'webhook') steps.reverse();
+        for (const step of steps) expect((await step()).status).toBe(200);
+        expect(monthsLeft()).toBe(12);
+        expect(pantry.payments).toHaveLength(1);
+        const { body } = await payment.page();
+        expect(body.message).toContain('Pro Kitchen');
+      });
+    }
+  }
+
+  it('still renews by card', async () => {
+    await card('p1', { metadata: { tier: 'pro', period: 'monthly' } }).page();
+    for (let i = 0; i < 2; i++) {
+      expect((await renewalEvent('in_1', 'sub_p1', 'pro')).status).toBe(200);
+    }
+    expect(monthsLeft()).toBe(2);
+  });
+});
+
 describe('opening a checkout', () => {
   const checkout = {
     tier: 'cook',
@@ -555,6 +585,20 @@ describe('opening a checkout', () => {
       expect(strike.createInvoice).not.toHaveBeenCalled();
     });
   }
+
+  it('for Pro Kitchen is refused, by card and by Lightning', async () => {
+    const pro = { pubkey: ME, tier: 'pro', period: 'annual' };
+    for (const { status, body } of [
+      await openCard({ tier: 'pro' }),
+      await call(createInvoice, pro),
+      await call(createInvoice, pro, { signedBy: secretKey })
+    ]) {
+      expect(status).toBe(410);
+      expect(body).toEqual({ error: PRO_KITCHEN_CLOSED });
+    }
+    expect(stripe.created).toEqual([]);
+    expect(strike.createInvoice).not.toHaveBeenCalled();
+  });
 
   it('is refused for the first Founders, whatever Pantry has saved', async () => {
     const { status, body } = await call(createInvoice, {
