@@ -13,6 +13,7 @@ vi.mock('$app/environment', () => ({ dev: false, browser: false }));
 
 import { env } from '$env/dynamic/private';
 import { GET } from './+server';
+import { FIXED_FOUNDERS } from '$lib/fixedFounders.server';
 import { LOOKUP_CONCURRENCY, UNRESOLVED_HEADER } from '$lib/membership/contract';
 
 const A = 'a'.repeat(64); // active standard member
@@ -138,11 +139,11 @@ describe('GET /api/membership tri-state', () => {
 
 describe('GET /api/membership and Founders', () => {
   /** What the route says about one member, with these fields changed in Pantry's answer. */
-  async function ask(changes: Record<string, unknown>, end = future, status = 'active') {
+  async function ask(changes: Record<string, unknown>, end = future, status = 'active', who = A) {
     // Like Pantry today: no payment_id in this lookup.
-    const record = { ...member(A, end, status), payment_id: undefined, ...changes };
+    const record = { ...member(who, end, status), payment_id: undefined, ...changes };
     fetchMock.mockImplementation(async () => new Response(JSON.stringify(record)));
-    return (await (await GET(makeEvent([A]))).json())[A];
+    return (await (await GET(makeEvent([who]))).json())[who];
   }
   const inNineYears = new Date(Date.now() + 9 * 365 * 864e5).toISOString();
 
@@ -186,5 +187,30 @@ describe('GET /api/membership and Founders', () => {
       tier: 'founders'
     });
     expect(await ask({ tier: 'lifetime' })).toMatchObject({ active: true, tier: 'lifetime' });
+  });
+
+  describe('one of the first Founders, on the fixed list', () => {
+    const [first] = FIXED_FOUNDERS;
+
+    for (const founder of ['none', undefined]) {
+      it(`${founder ?? 'no field'} and active: a Founder`, async () => {
+        const got = await ask({ founder, tier: 'lifetime' }, future, 'active', first);
+        expect(got).toMatchObject({ active: true, tier: 'founders' });
+      });
+
+      it(`${founder ?? 'no field'} and ended: the list doesn't make them active`, async () => {
+        const got = await ask({ founder, tier: 'lifetime' }, past, 'expired', first);
+        expect(got).toMatchObject({ active: false, tier: 'lifetime', expiresAt: past });
+      });
+    }
+
+    it('cancelled wins over the list, even with an active answer', async () => {
+      const cancelled = { founder: 'cancelled', tier: 'lifetime' };
+      expect(await ask(cancelled, future, 'cancelled', first)).toMatchObject({
+        active: false,
+        tier: 'lifetime'
+      });
+      expect((await ask(cancelled, future, 'active', first)).tier).toBe('lifetime');
+    });
   });
 });
