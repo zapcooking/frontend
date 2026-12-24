@@ -360,6 +360,20 @@
     :global(html:is([data-explore-theme='original'], [data-explore-theme='cast-iron']) dialog.dialog-expanded) {
       outline: 1px solid var(--color-input-border);
     }
+    /* Theirs is sized for a card in a page. On the pattern this one lies over,
+       a deeper one lifts it clear. */
+    :global(html[data-explore-theme]:not([data-explore-theme='original'], [data-explore-theme='cast-iron']) dialog.dialog-expanded) {
+      box-shadow:
+        var(--mood-surface-shadow),
+        0 6px 20px rgba(0, 0, 0, 0.16),
+        0 24px 72px rgba(0, 0, 0, 0.32);
+    }
+    :global(html.dark[data-explore-theme]:not([data-explore-theme='original'], [data-explore-theme='cast-iron']) dialog.dialog-expanded) {
+      box-shadow:
+        var(--mood-surface-shadow),
+        0 6px 24px rgba(0, 0, 0, 0.45),
+        0 24px 80px 8px rgba(0, 0, 0, 0.65);
+    }
   }
   @media (max-width: 767.98px) {
     :global(.fullscreen-dialog-mobile) {
