@@ -11,6 +11,7 @@
     refreshMembership
   } from '$lib/stores/membershipStatus';
   import { membershipView } from '$lib/membership/memberPage';
+  import { lockedVaultPubkey } from '$lib/auth/lockedVault';
   import { setBottomDockClaim } from '$lib/stores/bottomDock';
   import {
     COOK_PLUS_ANNUAL_USD,
@@ -313,10 +314,14 @@
   let hydrated = false;
   onMount(() => (hydrated = true));
 
-  $: if ($userPublickey) queueMembershipLookup($userPublickey);
-  $: normalizedPubkey = String($userPublickey || '')
-    .trim()
-    .toLowerCase();
+  // Cancelling a passkey unlock empties $userPublickey. The member it was for
+  // keeps their page, and can try again.
+  let lastPubkey = '';
+  $: if ($userPublickey) lastPubkey = $userPublickey;
+  $: shownPubkey = $userPublickey || ($lockedVaultPubkey === lastPubkey ? lastPubkey : '');
+
+  $: if (shownPubkey) queueMembershipLookup(shownPubkey);
+  $: normalizedPubkey = String(shownPubkey).trim().toLowerCase();
   $: apiMembershipStatus = $membershipStatusMap[normalizedPubkey];
 
   // An answer that never comes is the same as no answer.
