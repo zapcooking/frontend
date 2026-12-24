@@ -6944,7 +6944,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
     const activePow = scheduledAt === null && powBits !== null;
     const anyActive = isSensitive || activePow || scheduledAt !== null;
     moreDotEl.hidden = !anyActive;
-    segs.more.classList.toggle('on', !moreLayer.hidden || anyActive);
+    segs.more.classList.toggle('on', (!moreLayer.hidden && moreAnchor === segs.more) || anyActive);
     segs.relays.classList.toggle('on', !relayPopover.hidden || relayMode === 'pantry');
 
     optChipsEl.replaceChildren();
