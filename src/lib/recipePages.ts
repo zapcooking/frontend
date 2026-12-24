@@ -96,6 +96,14 @@ export class RecipePager {
     return this.answering().length ? 'more' : 'silent';
   }
 
+  /**
+   * Has every relay answered, the last time it was asked? If not, the list can
+   * lack recipes that only a silent one has, however far back it goes.
+   */
+  get allAnswered() {
+    return this.relays.every((r) => !r.rests);
+  }
+
   stop() {
     for (const stop of [...this.stops]) stop();
   }
