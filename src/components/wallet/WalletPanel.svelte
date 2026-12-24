@@ -5989,7 +5989,9 @@
             and try again later.
           </p>
           <div class="flex gap-3">
-            <Button on:click={() => (uncertainNwcBackup = null)} class="flex-1">Cancel</Button>
+            <Button variant="outline" on:click={() => (uncertainNwcBackup = null)} class="flex-1">
+              Cancel
+            </Button>
             <button
               class="flex-1 px-4 py-2 rounded-full bg-action hover:bg-action-hover text-on-action font-medium transition-colors cursor-pointer"
               on:click={connectUncertainNwc}
