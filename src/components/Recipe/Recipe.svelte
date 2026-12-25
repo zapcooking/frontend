@@ -342,7 +342,7 @@
   }
 
   async function handleZapClick() {
-    if (!authorCanReceiveZaps) return;
+    if (!authorCanReceiveZaps || isOwner) return;
 
     if (canOneTapZap()) {
       isZapping = true;
@@ -962,11 +962,17 @@
             </div>
             <button
               class="post-action-btn {authorCanReceiveZaps
-                ? 'cursor-pointer'
+                ? isOwner
+                  ? 'cursor-default'
+                  : 'cursor-pointer'
                 : 'cursor-not-allowed opacity-50'} {isZapping ? 'cursor-wait' : ''}"
               on:click={handleZapClick}
-              disabled={!authorCanReceiveZaps || isZapping || zapSuccess}
-              title={authorCanReceiveZaps ? 'Zap this recipe' : 'Author has no lightning address'}
+              disabled={!authorCanReceiveZaps || isOwner || isZapping || zapSuccess}
+              title={isOwner
+                ? "You can't zap your own recipe"
+                : authorCanReceiveZaps
+                  ? 'Zap this recipe'
+                  : 'Author has no lightning address'}
             >
               {#if isZapping}
                 <div class="flex gap-1.5 items-center text-primary">
