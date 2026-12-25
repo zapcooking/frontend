@@ -46,10 +46,12 @@
         left = 8;
       }
 
+      // Room neither below nor above: as low as it still fits
+      const top = Math.max(8, Math.min(rect.bottom + 8, viewportHeight - pickerHeight - 8));
       if (showAbove) {
         pickerStyle = `left: ${left}px; bottom: ${viewportHeight - rect.top + 8}px; top: auto;`;
       } else {
-        pickerStyle = `left: ${left}px; top: ${rect.bottom + 8}px; bottom: auto;`;
+        pickerStyle = `left: ${left}px; top: ${top}px; bottom: auto;`;
       }
     }
   }
@@ -60,12 +62,12 @@
   }
 
   function handleEmojiClick(event: Event) {
-    const detail = (event as CustomEvent<{ unicode?: string; emoji?: { name?: string } }>).detail;
+    const detail = (event as CustomEvent<{ unicode?: string; name?: string }>).detail;
     if (detail?.unicode) {
       dispatch('select', { emoji: detail.unicode });
       return;
     }
-    const mine = $emojiPacks.flatMap((p) => p.emojis).find((e) => e.shortcode === detail?.emoji?.name);
+    const mine = $emojiPacks.flatMap((p) => p.emojis).find((e) => e.shortcode === detail?.name);
     if (mine) dispatch('select', { emoji: `:${mine.shortcode}:`, custom: { url: mine.url, set: mine.set } });
   }
 
@@ -144,6 +146,8 @@
     --background: var(--color-input-bg);
     --border-color: var(--color-input-border);
     --category-emoji-size: 1.25rem;
+    --category-emoji-padding: 0.25rem; /* room for a tab of their own packs */
+    max-width: calc(100vw - 16px);
     --emoji-size: 1.5rem;
     --input-border-color: var(--color-input-border);
     --input-font-color: var(--color-text-primary);

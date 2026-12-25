@@ -6,7 +6,7 @@
   import { goto } from '$app/navigation';
   import { eventPath } from '$lib/utils/eventUrl';
   import { formatAmount } from '$lib/utils';
-  import { getEngagementStore, fetchEngagement, loadOwnReactions } from '$lib/engagementCache';
+  import { reactionPicture, getEngagementStore, fetchEngagement, loadOwnReactions } from '$lib/engagementCache';
   import { publishReaction, canPublishReaction } from '$lib/reactions/publishReaction';
   import { requireAuth } from '$lib/auth/requireAuth';
   import EmojiReactionPicker from './Reactions/EmojiReactionPicker.svelte';
@@ -147,7 +147,8 @@
     {#if hasUserReacted && userEmoji}
       <span class="emoji"><EmojiGlyph
         emoji={userEmoji}
-        url={$store.reactions.groups.find((g) => g.emoji === userEmoji)?.url}
+        url={$store.reactions.groups.find((g) => g.emoji === userEmoji)?.url ??
+          reactionPicture(event.id, userEmoji)}
       /></span>
     {:else}
       <HeartIcon size={compact ? 16 : 18} weight="regular" class="icon" />

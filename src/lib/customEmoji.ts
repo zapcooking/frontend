@@ -74,7 +74,7 @@ export function emojiTagsFor(text: string, known: CustomEmoji[]): string[][] {
   return [...new Set(names)].map((n) => customEmojiTag(byName.get(n)!));
 }
 
-type ListEvent = { kind?: number; pubkey: string; created_at?: number; tags: string[][] };
+export type ListEvent = { kind?: number; pubkey: string; created_at?: number; tags: string[][] };
 
 /** The sets a kind 10030 list points to, with the relay it says to ask, if any. */
 export function setRefs(list: ListEvent | null): { address: string; pubkey: string; d: string; relay?: string }[] {

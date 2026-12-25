@@ -8,6 +8,7 @@
   import { requireAuth } from '$lib/auth/requireAuth';
   import {
     getEngagementStore,
+    reactionPicture,
     fetchEngagement,
     markEventAsProcessed,
     trackOptimisticReaction,
@@ -152,7 +153,8 @@
   {#if hasUserReacted && userEmoji}
     <span class={compact ? 'text-lg' : 'text-xl'}><EmojiGlyph
         emoji={userEmoji}
-        url={$store.reactions.groups.find((g) => g.emoji === userEmoji)?.url}
+        url={$store.reactions.groups.find((g) => g.emoji === userEmoji)?.url ??
+          reactionPicture(event.id, userEmoji)}
       /></span>
   {:else}
     <HeartIcon size={20} weight="regular" class="text-caption" />

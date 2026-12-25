@@ -26,7 +26,7 @@ vi.mock('$lib/nostr', () => ({
   })
 }));
 vi.mock('@nostr-dev-kit/ndk', () => ({
-  NDKRelaySet: { fromRelayUrls: () => ({}) },
+  NDKRelaySet: { fromRelayUrls: (urls: string[]) => urls.map((u) => new URL(u)) },
   NDKSubscriptionCacheUsage: { ONLY_RELAY: 'x' }
 }));
 
@@ -72,6 +72,21 @@ describe('the signed-in person\'s emoji', () => {
     (userPublickey as any).set('');
     (userPublickey as any).set(ME);
     h.answer = () => [];
+    await loadCustomEmoji();
+    expect(get(emojiPacks)).toHaveLength(1);
+    // The list again, changed, and its set missing from the answer.
+    (userPublickey as any).set('');
+    (userPublickey as any).set(ME);
+    const list = { ...events[0], created_at: 2, tags: [...events[0].tags, ['emoji', 'pie', 'https://i.example/p.png']] };
+    h.answer = (f: any) => (f.kinds[0] === 10030 ? [events[0], list] : []);
+    await loadCustomEmoji();
+    expect(get(emojiPacks).map((p) => p.emojis[0].shortcode)).toEqual(['pie', 'soup']);
+    expect(customEmojiTags(':soup:')).toHaveLength(1);
+  });
+
+  it('are read whatever the list says a relay is', async () => {
+    h.answer = (f: any) =>
+      f.kinds[0] === 10030 ? [{ ...events[0], tags: [['a', SET, 'wss://[bad'], ['a', SET + '2', 'wss://a b']] }] : [events[1]];
     await loadCustomEmoji();
     expect(get(emojiPacks)).toHaveLength(1);
   });

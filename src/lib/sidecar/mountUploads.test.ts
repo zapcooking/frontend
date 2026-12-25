@@ -1568,7 +1568,10 @@ describe('what Post sends', () => {
 
   it('names the pictures of the custom emoji in it, and shows them in the picker and the preview', async () => {
     const soup = { shortcode: 'soup', url: 'https://i.example/soup.png' };
-    localStorage.setItem(`zapcooking_custom_emoji:${h.pubkey}`, JSON.stringify([{ title: 'Food', emojis: [soup] }]));
+    localStorage.setItem(`zapcooking_custom_emoji:${h.pubkey}`, JSON.stringify({
+      list: { pubkey: h.pubkey, tags: [['a', `30030:${h.pubkey}:food`]] },
+      sets: [{ pubkey: h.pubkey, tags: [['d', 'food'], ['title', 'Food'], ['emoji', soup.shortcode, soup.url]] }]
+    }));
     userPublickey.set('');
     userPublickey.set(h.pubkey);
     await mount({ tab: 'notes', live: true });
@@ -1583,7 +1586,7 @@ describe('what Post sends', () => {
     [...container.querySelectorAll('button')].find((b) => b.textContent === 'Write')!.click();
     el('post').click();
     await vi.waitFor(() => expect(h.posted).toHaveLength(1), 5000);
-    expect(h.posted[0].tags).toContainEqual(['emoji', 'soup', soup.url]);
+    expect(h.posted[0].tags).toContainEqual(['emoji', 'soup', soup.url, `30030:${h.pubkey}:food`]);
   }, 10000);
 
   it('is Pantry only and sensitive still, after closing and opening the draft again', async () => {

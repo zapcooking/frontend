@@ -1109,7 +1109,9 @@ export async function loadOwnReactions(
     // is this note, not ones that merely mention it in thread context.
     if (!engagementTargetsNote(event.tags, event.kind, eventId)) continue;
     const emoji = reactionEmoji(event.content, event.tags);
-    if (emoji) mine.add(emoji);
+    if (!emoji) continue;
+    mine.add(emoji);
+    rememberPicture(eventId, emoji, reactionUrl(event.content, event.tags));
   }
   if (mine.size > 0 && account === askedFor) {
     getEngagementStore(eventId).update((s) => {
@@ -1126,14 +1128,17 @@ export async function loadOwnReactions(
   return mine;
 }
 
-/** Custom emoji reactions' pictures: `${note id}:${emoji}`. The first one seen has the name. */
-const pictures = new Map<string, string>();
+/** Custom emoji reactions' pictures, by note and `:shortcode:`. The first one seen has the name. */
+const pictures = new Map<string, Map<string, string>>();
+export const reactionPicture = (eventId: string, emoji: string) => pictures.get(eventId)?.get(emoji);
 function pictureOf(eventId: string, emoji: string): { url?: string } {
-  const url = pictures.get(`${eventId}:${emoji}`);
+  const url = reactionPicture(eventId, emoji);
   return url ? { url } : {};
 }
 function rememberPicture(eventId: string, emoji: string, url: string | undefined): void {
-  if (url && !pictures.has(`${eventId}:${emoji}`)) pictures.set(`${eventId}:${emoji}`, url);
+  if (!url || reactionPicture(eventId, emoji)) return;
+  if (!pictures.has(eventId)) pictures.set(eventId, new Map());
+  pictures.get(eventId)!.set(emoji, url);
 }
 
 function addReaction(data: EngagementData, eventId: string, emoji: string, mine: boolean): void {
@@ -1396,6 +1401,7 @@ export function cleanupEngagement(eventId: string): void {
   processedEventIds.delete(eventId);
   processedReactionPairs.delete(eventId);
   contributions.delete(eventId);
+  pictures.delete(eventId);
   
   // Clear counting in progress flag and any pending server count floor
   subscriptionCountingInProgress.delete(eventId);
@@ -1588,6 +1594,7 @@ export async function refreshEngagement(
   processedEventIds.delete(eventId);
   processedReactionPairs.delete(eventId);
   contributions.delete(eventId);
+  pictures.delete(eventId);
   
   // Reset store to loading state but keep existing data
   const store = getEngagementStore(eventId);
@@ -1840,6 +1847,7 @@ export function clearAllEngagementCaches(): void {
   processedEventIds.clear();
   processedReactionPairs.clear();
   contributions.clear();
+  pictures.clear();
   subscriptionCountingInProgress.clear();
   serverCountFloors.clear();
   optimisticZaps.clear();

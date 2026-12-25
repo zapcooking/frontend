@@ -41,10 +41,12 @@
         left = 8;
       }
       
+      // Room neither below nor above: as low as it still fits
+      const top = Math.max(8, Math.min(rect.bottom + 8, viewportHeight - pickerHeight - 8));
       if (showAbove) {
         pickerStyle = `left: ${left}px; bottom: ${viewportHeight - rect.top + 8}px; top: auto;`;
       } else {
-        pickerStyle = `left: ${left}px; top: ${rect.bottom + 8}px; bottom: auto;`;
+        pickerStyle = `left: ${left}px; top: ${top}px; bottom: auto;`;
       }
     }
     

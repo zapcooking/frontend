@@ -9,11 +9,14 @@ import { NDKRelaySet, NDKSubscriptionCacheUsage, type NDKEvent, type NDKFilter }
 import { ndk, userPublickey } from '$lib/nostr';
 import { getOutboxRelays, getOutboxRelaysMany } from '$lib/relayListCache';
 import {
-  buildPacks, emojiTagsFor, setRefs, EMOJI_SET, USER_EMOJI_LIST, type CustomEmoji, type EmojiPack
+  buildPacks, emojiTagsFor, setRefs, EMOJI_SET, USER_EMOJI_LIST,
+  type CustomEmoji, type EmojiPack, type ListEvent
 } from '$lib/customEmoji';
 
 const KEY = 'zapcooking_custom_emoji:';
 const FRESH_MS = 10 * 60 * 1000;
+/** Asked again sooner when something was missing: not every relay may have answered. */
+const RETRY_MS = 60 * 1000;
 const QUERY_MS = 6000;
 const MAX_SETS = 60;
 
@@ -24,14 +27,38 @@ let owner = '';
 let loadedAt = 0;
 let loading: Promise<void> | null = null;
 
-function stored(pubkey: string): EmojiPack[] {
-  try {
-    const kept = JSON.parse(localStorage.getItem(KEY + pubkey) || '[]');
-    return Array.isArray(kept) ? kept : [];
-  } catch {
-    return [];
-  }
+/** The list and sets as last read. An answer adds to them; it never empties them. */
+interface Kept {
+  list: ListEvent | null;
+  sets: ListEvent[];
 }
+let kept: Kept = { list: null, sets: [] };
+
+function stored(pubkey: string): Kept {
+  try {
+    const { list, sets } = JSON.parse(localStorage.getItem(KEY + pubkey) || '{}');
+    if (Array.isArray(list?.tags) && Array.isArray(sets)) return { list, sets };
+  } catch {
+    /* unreadable: read again */
+  }
+  return { list: null, sets: [] };
+}
+
+const USED = new Set(['d', 'title', 'name', 'a', 'emoji']);
+const slim = (e: NDKEvent): ListEvent => ({
+  pubkey: e.pubkey,
+  created_at: e.created_at,
+  tags: e.tags.filter((t) => USED.has(t[0]))
+});
+const addressOf = (s: ListEvent) => `${EMOJI_SET}:${s.pubkey}:${s.tags.find((t) => t[0] === 'd')?.[1] ?? ''}`;
+
+const isRelay = (url: string) => {
+  try {
+    return new URL(url).protocol === 'wss:';
+  } catch {
+    return false; // a list can say anything
+  }
+};
 
 if (browser) {
   userPublickey.subscribe((pubkey) => {
@@ -39,7 +66,8 @@ if (browser) {
     owner = pubkey || '';
     loadedAt = 0;
     loading = null;
-    packs.set(owner ? stored(owner) : []);
+    kept = stored(owner);
+    packs.set(buildPacks(kept.list, kept.sets));
   });
 }
 
@@ -47,7 +75,7 @@ if (browser) {
 async function query(filter: NDKFilter, relays: string[]): Promise<NDKEvent[] | null> {
   const $ndk = get(ndk);
   const pool = [...$ndk.pool.relays.values()].map((r) => r.url);
-  const urls = [...new Set([...relays, ...pool].map((u) => u.replace(/\/+$/, '')))].filter((u) => /^wss:\/\//i.test(u));
+  const urls = [...new Set([...relays, ...pool].map((u) => u.replace(/\/+$/, '')))].filter(isRelay);
   if (!urls.length) return null;
   return new Promise((resolve) => {
     const got: NDKEvent[] = [];
@@ -72,29 +100,33 @@ async function query(filter: NDKFilter, relays: string[]): Promise<NDKEvent[] | 
 async function load(pubkey: string): Promise<void> {
   const lists = await query({ kinds: [USER_EMOJI_LIST as number], authors: [pubkey] }, await getOutboxRelays(pubkey));
   if (!lists || owner !== pubkey) return;
-  const list = lists
-    .filter((e) => e.pubkey === pubkey)
-    .reduce<NDKEvent | null>((a, b) => (a && (a.created_at ?? 0) >= (b.created_at ?? 0) ? a : b), null);
-  // Nothing found is no reason to drop what is kept: a relay that had it may be down.
-  if (!list) return;
+  const list = [...(kept.list ? [kept.list] : []), ...lists.filter((e) => e.pubkey === pubkey).map(slim)].reduce<ListEvent | null>(
+    (a, b) => (a && (a.created_at ?? 0) >= (b.created_at ?? 0) ? a : b),
+    null
+  );
   const refs = setRefs(list).slice(0, MAX_SETS);
-  let sets: NDKEvent[] = [];
+  let found: ListEvent[] = [];
   if (refs.length) {
     const authors = [...new Set(refs.map((r) => r.pubkey))];
     const outbox = await getOutboxRelaysMany(authors).catch(() => new Map<string, string[]>());
     const relays = [...refs.flatMap((r) => r.relay ?? []), ...[...outbox.values()].flatMap((urls) => urls.slice(0, 2))];
-    const found = await query(
-      { kinds: [EMOJI_SET as number], authors, '#d': [...new Set(refs.map((r) => r.d))] },
-      relays
-    );
-    if (!found || owner !== pubkey) return;
-    sets = found;
+    const ds = [...new Set(refs.map((r) => r.d))];
+    found = ((await query({ kinds: [EMOJI_SET as number], authors, '#d': ds }, relays)) ?? []).map(slim);
+    if (owner !== pubkey) return;
   }
-  const next = buildPacks(list, sets);
-  packs.set(next);
-  loadedAt = Date.now();
+  const newest = new Map<string, ListEvent>();
+  for (const s of [...kept.sets, ...found]) {
+    const address = addressOf(s);
+    if (!refs.some((r) => r.address === address)) continue;
+    if ((s.created_at ?? 0) >= (newest.get(address)?.created_at ?? 0)) newest.set(address, s);
+  }
+  kept = { list, sets: [...newest.values()] };
+  packs.set(buildPacks(kept.list, kept.sets));
+  const all = !!list && refs.every((r) => found.some((s) => addressOf(s) === r.address));
+  loadedAt = Date.now() - (all ? 0 : FRESH_MS - RETRY_MS);
+  if (!list) return;
   try {
-    localStorage.setItem(KEY + pubkey, JSON.stringify(next));
+    localStorage.setItem(KEY + pubkey, JSON.stringify(kept));
   } catch {
     /* storage full: read again next time */
   }

@@ -6482,7 +6482,8 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
     const hashtagTags = buildHashtagTags(proseWithQuotes);
     // The person's own emoji (NIP-30), wherever a poll or a note can show one.
     const withEmoji = [text, ...(asPoll ? (pollDraft as PollDraft).options : [])].join('\n');
-    if (/:[\w-]+:/.test(withEmoji)) {
+    const known = new Set(allCustomEmoji().map((e) => e.shortcode));
+    if ([...withEmoji.matchAll(/:([\w-]+):/g)].some((m) => !known.has(m[1]))) {
       // Posted before they were read: a moment for them, not more.
       await Promise.race([loadCustomEmoji(), new Promise((res) => setTimeout(res, 3000))]);
       assertStillHere();
