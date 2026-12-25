@@ -2,7 +2,7 @@
 
 /** An open pack follows the "hide everywhere" list: what comes back is loaded. */
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import type { Writable } from 'svelte/store';
+import { get, type Writable } from 'svelte/store';
 
 type Recipe = ReturnType<typeof recipe>;
 const relay = vi.hoisted(() => ({ recipes: [] as unknown[], asked: [] as string[] }));
@@ -74,6 +74,10 @@ const text = () => document.body.textContent!.replace(/\s+/g, ' ');
 const cards = () => [...document.querySelectorAll('h3')].map((h) => h.textContent!.trim()).sort();
 const settled = () =>
   vi.waitFor(() => expect(text()).not.toMatch(/Loading \d+ more|still loading/));
+const open = (identifier: string) => {
+  const naddr = nip19.naddrEncode({ kind: 30004, pubkey: COOK, identifier });
+  (pageStore as unknown as Writable<unknown>).set({ params: { naddr } });
+};
 const has = (...names: string[]) => vi.waitFor(() => expect(cards()).toEqual(names));
 
 beforeEach(() => {
@@ -90,8 +94,7 @@ beforeEach(() => {
     return null;
   };
   (ndk as unknown as Writable<unknown>).set({ fetchEvent });
-  const naddr = nip19.naddrEncode({ kind: 30004, pubkey: COOK, identifier: 'baking' });
-  (pageStore as unknown as Writable<unknown>).set({ params: { naddr } });
+  open('baking');
   thePack = pack('Cake', 'Bread');
 });
 afterEach(() => {
@@ -142,4 +145,38 @@ it('stops waiting for a recipe that no relay has', async () => {
   shown = new Page({ target: document.body });
   await has('Bread');
   await settled();
+});
+
+it('loads the other recipes when a tag in the pack is not an address', async () => {
+  thePack.tags.splice(2, 0, ['a'], ['a', ''], ['a', 'not an address']);
+  shown = new Page({ target: document.body });
+  await has('Bread', 'Cake');
+  await settled();
+  expect(text()).toContain('2 recipes included');
+});
+
+it('keeps a recipe that arrives late out of the pack opened after it', async () => {
+  const { fetchEvent } = get(ndk) as unknown as {
+    fetchEvent: (f: { kinds: number[]; '#d': string[] }) => Promise<unknown>;
+  };
+  let arrive = () => {};
+  const late = new Promise<void>((resolve) => (arrive = resolve));
+  const slowCake = async (filter: { kinds: number[]; '#d': string[] }) => {
+    const found = await fetchEvent(filter);
+    if (filter['#d'][0] === 'Cake') await late;
+    return found;
+  };
+  (ndk as unknown as Writable<unknown>).set({ fetchEvent: slowCake });
+
+  thePack = pack('Cake');
+  shown = new Page({ target: document.body });
+  await vi.waitFor(() => expect(relay.asked).toEqual(['Cake']));
+
+  thePack = pack('Bread');
+  open('bread-only');
+  await has('Bread');
+  arrive();
+  await settled();
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  expect(cards()).toEqual(['Bread']);
 });
