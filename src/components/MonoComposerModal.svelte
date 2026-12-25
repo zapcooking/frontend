@@ -272,9 +272,17 @@
     border-radius: 9999px;
     color: var(--color-text-primary);
     cursor: pointer;
+    position: relative;
+  }
+  /* Smaller than the 44px target, so it sits clear of the bar's edges. */
+  .composer-back::before {
+    content: '';
+    position: absolute;
+    inset: 6px;
+    border-radius: 9999px;
     transition: background-color 0.15s ease-out;
   }
-  .composer-back:hover {
+  .composer-back:hover::before {
     background-color: color-mix(in srgb, var(--color-text-primary) 8%, transparent);
   }
   .mono-modal-mount {
