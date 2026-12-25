@@ -934,7 +934,7 @@
             <MembershipBadge tier={validTier} size="lg" showLabel />
             {#if membershipData.isActive}
               <span
-                class="text-xs px-2 py-0.5 rounded-full bg-green-500/20 text-green-600 dark:text-green-400"
+                class="text-xs px-2 py-0.5 rounded-full bg-green-500/20 text-[var(--color-success)]"
                 >Active</span
               >
             {:else if membershipData.isExpired}
@@ -1209,7 +1209,7 @@
               <p class="text-sm text-caption">WebLN</p>
             </div>
             <span
-              class="text-xs px-2 py-1 rounded-full bg-green-500/20 text-green-600 dark:text-green-400"
+              class="text-xs px-2 py-1 rounded-full bg-green-500/20 text-[var(--color-success)]"
               >Active</span
             >
           </div>
@@ -1250,7 +1250,7 @@
                 </div>
                 {#if wallet.active && !$weblnConnected}
                   <span
-                    class="text-xs px-2 py-1 rounded-full bg-green-500/20 text-green-600 dark:text-green-400"
+                    class="text-xs px-2 py-1 rounded-full bg-green-500/20 text-[var(--color-success)]"
                     >Active</span
                   >
                 {:else if $weblnConnected}
@@ -1274,7 +1274,7 @@
               <p class="text-sm text-caption">Bitcoin Connect</p>
             </div>
             <span
-              class="text-xs px-2 py-1 rounded-full bg-green-500/20 text-green-600 dark:text-green-400"
+              class="text-xs px-2 py-1 rounded-full bg-green-500/20 text-[var(--color-success)]"
               >Connected</span
             >
           </div>
@@ -1861,7 +1861,7 @@
             </p>
             <div class="flex items-center gap-2 text-sm mb-3">
               <CircleIcon size={10} weight="fill" class="text-green-500" />
-              <span class="text-green-600 dark:text-green-400">Connected to bunker</span>
+              <span class="text-[var(--color-success)]">Connected to bunker</span>
             </div>
 
             <div class="text-xs space-y-1.5 mb-4 bg-secondary p-3 rounded-lg">

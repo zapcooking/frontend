@@ -182,7 +182,6 @@
   }
   .nit-textarea::placeholder {
     color: var(--color-text-secondary);
-    opacity: 0.5;
   }
   .nit-textarea:focus {
     outline: none;

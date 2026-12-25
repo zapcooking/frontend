@@ -210,7 +210,7 @@
               <!-- Availability Indicator -->
               {#if username.trim() && !error && !isChecking}
                 {#if isAvailable}
-                  <p class="mt-2 text-sm text-green-600 dark:text-green-400 flex items-center gap-1">
+                  <p class="mt-2 text-sm text-[var(--color-success)] flex items-center gap-1">
                     <CheckCircleIcon size={16} weight="fill" />
                     Available!
                   </p>

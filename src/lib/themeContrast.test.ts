@@ -188,6 +188,17 @@ describe('theme palette contrast', () => {
             );
           }
         }
+        // These two are also words ("Offline Ready", "Zap Poll"), some on a faint tint of the same hue.
+        for (const [role, tint] of [['success', '#22c55e'], ['warning', '#facc15']]) {
+          for (const surface of ['bg-primary', 'bg-secondary']) {
+            const pill = over({ ...rgba(tint), a: 0.1 }, token(surface));
+            expect(contrast(token(role), pill), `${role} words on ${surface}`).toBeGreaterThanOrEqual(4.5);
+          }
+        }
+        // White icon on the compose button.
+        for (const end of ['create-start', 'create-end']) {
+          expect(contrast(token('on-action'), token(end)), `icon on ${end}`).toBeGreaterThanOrEqual(3);
+        }
         // accent-gray paints borders and subtle fills; hover-bg is the shared
         // hover/pill fill (the .bg-accent-gray utility maps there). Measure
         // both as painted, over the page, with the inks that sit on them.

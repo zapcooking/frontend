@@ -111,9 +111,9 @@ html:root[data-explore-theme='original'] {
      a warmer active navigation icon, and a purple profile halo. */
   --color-feed-tab-start: var(--color-orange-500);
   --color-feed-tab-end: var(--color-amber-500);
-  --color-nav-active: #f97316;
-  --color-create-start: #f97316;
-  --color-create-end: #f59e0b;
+  --color-nav-active: #ea580c;
+  --color-create-start: #d43f00;
+  --color-create-end: #ea580c;
   --color-profile-glow: #a855f7;
   --color-profile-highlight: #a855f7;
   --zap-orange: #ec4700;
@@ -665,7 +665,7 @@ html:root:not(.dark)[data-explore-theme='spice-route'] {
   --color-card-sunken: #efc170;
   --color-explore-peach: #f8d9a0;
   --color-explore-sage: #ece2b6;
-  --color-success: #4a6a1f;
+  --color-success: #38521a;
   --color-warning: #7a4400;
   --color-info: #2f5878;
   --color-danger: #a8341c;
@@ -861,7 +861,7 @@ html:root:not(.dark)[data-explore-theme='bbq'] {
   --explore-label-bg: #d9a406;
   --explore-label-ink: #3a2a12;
   --explore-masthead-ink: var(--explore-accent-text);
-  --color-success: #5f7030;
+  --color-success: #485524;
   --color-warning: #9a6a00;
   --color-info: #3e6382;
   --color-danger: #b03018;

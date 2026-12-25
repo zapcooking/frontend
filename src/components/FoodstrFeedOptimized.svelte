@@ -6221,7 +6221,6 @@
     font-size: 0.6875rem;
     font-weight: 500;
     color: var(--color-text-secondary);
-    opacity: 0.75;
   }
 
   .parent-quote-loading {

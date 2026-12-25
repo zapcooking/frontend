@@ -185,6 +185,12 @@ body {
   color: var(--color-text-primary);
 }
 
+/* The theme's own quiet text. Tailwind's half-strength gray is too faint. */
+::placeholder {
+  color: var(--color-caption);
+  opacity: 1;
+}
+
 .input:focus {
   --tw-ring-shadow: 0 0 0 0 transparent;
   --tw-ring-offset-shadow: 0 0 0 0 transparent;
