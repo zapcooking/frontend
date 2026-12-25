@@ -625,7 +625,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
       border: 1px solid var(--border); background: transparent; color: var(--muted); font: inherit; font-size: 13px;
       white-space: nowrap; cursor: pointer; transition: background-color 0.14s, border-color 0.14s, color 0.14s; }
     .mono-tag:hover:not(:disabled) { color: var(--text); border-color: var(--gold-soft); }
-    .mono-tag[aria-pressed="true"] { color: var(--orange); border-color: var(--orange);
+    .mono-tag[aria-pressed="true"] { color: var(--accent-ink); border-color: var(--orange);
       background: color-mix(in srgb, var(--orange) 12%, transparent); }
     .mono-tag:disabled { opacity: 0.4; cursor: default; }
     /* The options in use, at the far end of the tools' row, as in Sidecar. */
@@ -722,8 +722,8 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
       background: #fff; box-shadow: 0 1px 3px rgba(0, 0, 0, 0.3);
       transition: transform 0.18s ease;
     }
-    .mono-switch.is-on { background: var(--orange, #ec4700); }
-    .mono-switch.is-on::after { transform: translateX(20px); }
+    .mono-switch.is-on { background: var(--color-action, #d43f00); }
+    .mono-switch.is-on::after { transform: translateX(20px); background: var(--color-on-action, #fff); }
     .mono-more-subrow {
       display: flex; align-items: center; gap: 6px;
       padding: 0 16px 12px 51px;
@@ -737,7 +737,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
     }
     .mono-more-pill:hover { color: var(--text); border-color: var(--border-strong, var(--border)); }
     .mono-more-pill.on {
-      border-color: var(--orange); color: var(--orange);
+      border-color: var(--orange); color: var(--accent-ink);
       background: color-mix(in srgb, var(--orange) 12%, transparent);
     }
     /* Schedule sub-view inside the More options sheet */
@@ -764,7 +764,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
     }
     .mono-sched-clear:hover { color: var(--text); border-color: var(--border-strong, var(--border)); }
     .mono-sched-done {
-      appearance: none; border: none; background: var(--orange, #ec4700); color: #fff;
+      appearance: none; border: none; background: var(--color-action, #d43f00); color: var(--color-on-action, #fff);
       border-radius: 9999px; padding: 7px 18px;
       font: inherit; font-size: 13px; font-weight: 600; cursor: pointer;
     }
@@ -966,12 +966,12 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
     .mono-kinds .compose-mode { flex: 1 1 0; justify-content: center; }
     .compose-mode .mono-ico { color: inherit; }
     /* Which kind is being written, at a glance, in one color: the others
-       recede (the page's ink at 55%, since this app's muted ink is
+       recede (the page's ink at --quiet-ink, since this app's muted ink is
        near-white in the dark themes), and the chosen one is full-strength
        ink on a raised neutral fill. */
-    .mono-kinds .compose-mode { color: color-mix(in srgb, var(--text) 55%, transparent); transition: color 0.15s, background-color 0.15s; }
+    .mono-kinds .compose-mode { color: color-mix(in srgb, var(--text) var(--quiet-ink, 74%), transparent); transition: color 0.15s, background-color 0.15s; }
     .mono-kinds .compose-mode:hover:not(.active) { color: var(--text); background: rgba(255, 255, 255, 0.04); }
-    .mono-subrow .compose-tab:not(.active) { color: color-mix(in srgb, var(--text) 55%, transparent); }
+    .mono-subrow .compose-tab:not(.active) { color: color-mix(in srgb, var(--text) var(--quiet-ink, 74%), transparent); }
     .mono-subrow .compose-tab:not(.active):hover { color: var(--text); }
     /* Sidecar's own active tab (a raised fill sitting on a 1px ledge), in
        the page's ink rather than the accent. */
@@ -1174,6 +1174,8 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
     .mono-drafts-filter[aria-pressed="true"] { border-color: var(--orange); color: var(--text);
       background: color-mix(in srgb, var(--orange) 14%, transparent); }
     .mono-drafts-filter-count { font-variant-numeric: tabular-nums; color: var(--muted); }
+    .mono-drafts-filter[aria-pressed="true"] .mono-drafts-filter-count { color: inherit; }
+    .kind-warn:not(.kind-note) { color: var(--text); }
     .mono-converted { display: flex; align-items: center; gap: 12px; padding-block: 10px; padding-inline: 16px 12px; font-size: 13px;
       line-height: 1.45; color: var(--text-2); border-radius: 10px; border: 1px solid var(--border);
       background: color-mix(in srgb, var(--orange) 8%, transparent); }
@@ -1205,7 +1207,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
     .mono-draft-top { display: flex; align-items: center; gap: 10px; min-width: 0; }
     .mono-draft-kind { font-size: 14px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
     .mono-draft-meta { margin-inline-start: auto; flex-shrink: 0; display: inline-flex; align-items: center; gap: 5px;
-      font-size: 12px; color: var(--muted); }
+      font-size: 12px; color: var(--text-2); }
     .mono-draft-cloud { position: relative; display: inline-flex; }
     .mono-draft-cloud.is-synced { color: var(--success); }
     .mono-draft-cloud.is-stale { color: var(--warn, var(--orange)); }
@@ -1252,7 +1254,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
     .mono-drafts:hover, .mono-expand:hover, .mono-close:hover { background-color: rgba(255, 255, 255, 0.06); }
     .mono-drafts-count { position: absolute; top: 5px; inset-inline-end: 3px; min-width: 15px; height: 15px; padding: 0 4px;
       box-sizing: border-box; border-radius: 999px; font-size: 10px; font-weight: 700; line-height: 15px;
-      text-align: center; color: #fff; background: var(--orange); }
+      text-align: center; color: var(--badge-ink); background: var(--badge-bg); }
     .mono-drafts-count:empty { display: none; }
     .mono-kinds .compose-mode { min-width: 0; }
     @media (max-width: 520px) {
@@ -1320,6 +1322,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
       margin: 2px -20px -20px;
       padding: 10px 20px 20px;
     }
+    :scope.meme-overlay .meme-box-x:hover { background: #d32f2f; }
     /* Keep Memeify's output size readout crisp and neutral instead of red/orange
        (in zapcooking-theme.css --amber maps to brand orange-red, which is low
        contrast on dark surfaces when .is-larger is active). */
@@ -1622,7 +1625,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
       height: 38px;
       border-radius: 10px;
       background: color-mix(in srgb, var(--accent, #f97316) 14%, transparent);
-      color: var(--accent, var(--orange, #f97316));
+      color: var(--accent-ink);
       display: inline-flex;
       align-items: center;
       justify-content: center;
@@ -1810,7 +1813,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
     .mono-slug-warn {
       width: 100%;
       font-size: 12px;
-      color: #f59e0b;
+      color: var(--warn-ink);
       margin-top: 2px;
     }
     .mono-read-preview {
@@ -1974,7 +1977,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
       border-radius: 999px;
       border: 1px solid color-mix(in srgb, var(--accent, #ec4700) 45%, var(--border, #333));
       background: color-mix(in srgb, var(--accent, #ec4700) 12%, transparent);
-      color: var(--accent, #ec4700);
+      color: var(--accent-ink);
       font-size: 12px;
       font-weight: 600;
       cursor: pointer;
@@ -2014,7 +2017,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
     .mono-relay-mode.on {
       border-color: var(--accent, #ec4700);
       background: color-mix(in srgb, var(--accent, #ec4700) 14%, var(--bg-2, #191a1c));
-      color: var(--accent, #ec4700);
+      color: var(--accent-ink);
     }
     .mono-relay-hint {
       margin: 0 0 8px;
@@ -2181,8 +2184,8 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
       border-radius: 999px;
       font-size: 11px;
       font-weight: 700;
-      background: var(--accent, #ec4700);
-      color: #fff;
+      background: var(--color-action, #d43f00);
+      color: var(--color-on-action, #fff);
     }
     .mono-rcp-photo-bar {
       position: absolute;

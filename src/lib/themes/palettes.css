@@ -1,6 +1,9 @@
 @import './surfaces.css';
 /* Shared palettes reuse the original app neutrals and existing Explore colors. Display typography and decoration remain local to Explore. Brand accents, filled actions, and small sign-in text have separate color roles. */
 html:root {
+  /* How strong the text color is where it recedes (placeholders, tabs not chosen):
+     no lower than 4.5:1 allows. Cast Iron's ink is dim to begin with. */
+  --quiet-ink: 74%;
   --explore-action-bg: #bd3c0b;
   --explore-action-ink: #ffffff;
   --explore-accent-text: #a73108;
@@ -68,6 +71,7 @@ html:root {
   --color-danger: #b91c1c;
 }
 html:root.dark {
+  --quiet-ink: 62%;
   --explore-accent-text: #ffb18b;
   --explore-pattern: #d9ad8526;
   --color-text-primary: #f3f4f6;
@@ -744,6 +748,7 @@ html:root.dark[data-explore-theme='espresso-bar'] {
    under a glint and every accent is steel. Like its Sidecar origin it is a dark plate
    in either color mode, so both blocks carry the same forged values. */
 html:root[data-explore-theme='cast-iron'] {
+  --quiet-ink: 78%;
   --explore-accent-text: #b9b19f;
   --explore-pattern: #d8d1c410;
   --explore-action-bg: #b9b19f;
