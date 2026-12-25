@@ -1,27 +1,27 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import { fetchEventViaRepostEmbed, REPOST_EMBED_TIMEOUT_MS } from './repostEmbed';
 import { NDKEvent } from '@nostr-dev-kit/ndk';
+import { finalizeEvent, generateSecretKey, getPublicKey } from 'nostr-tools';
 import type NDK from '@nostr-dev-kit/ndk';
 
 vi.mock('$app/environment', () => ({ browser: true }));
 
-const EVENT_ID = 'a'.repeat(64);
+const AUTHOR_KEY = generateSecretKey();
+const AUTHOR = getPublicKey(AUTHOR_KEY);
+const photo = (content: string) =>
+  finalizeEvent(
+    { kind: 1, created_at: 1690000000, tags: [['e', 'c'.repeat(64), '', 'root']], content },
+    AUTHOR_KEY
+  );
+const NOTE = photo('A year-old recipe photo');
+const EVENT_ID = NOTE.id;
 
 function embeddedEvent(overrides: Record<string, unknown> = {}) {
-  return {
-    id: EVENT_ID,
-    pubkey: 'b'.repeat(64),
-    kind: 1,
-    created_at: 1690000000,
-    tags: [['e', 'c'.repeat(64), '', 'root']],
-    content: 'A year-old recipe photo',
-    sig: 'd'.repeat(128),
-    ...overrides
-  };
+  return { ...NOTE, ...overrides };
 }
 
 function repostOf(inner: unknown) {
-  return { content: JSON.stringify(inner), kind: 6 } as NDKEvent;
+  return { content: JSON.stringify(inner), kind: 6, tags: [['e', EVENT_ID]] } as NDKEvent;
 }
 
 function ndkReturning(reposts: NDKEvent[]): NDK {
@@ -40,17 +40,36 @@ describe('fetchEventViaRepostEmbed', () => {
 
     expect(result).toBeInstanceOf(NDKEvent);
     expect(result!.id).toBe(EVENT_ID);
-    expect(result!.pubkey).toBe('b'.repeat(64));
+    expect(result!.pubkey).toBe(AUTHOR);
     expect(result!.content).toBe('A year-old recipe photo');
   });
 
   it('skips embeds of a different event and finds the matching one later', async () => {
-    const other = embeddedEvent({ id: 'e'.repeat(64) });
+    const other = photo('Another photo');
     const ndk = ndkReturning([repostOf(other), repostOf(embeddedEvent())]);
 
     const result = await fetchEventViaRepostEmbed(ndk, EVENT_ID, 1000);
 
     expect(result?.id).toBe(EVENT_ID);
+  });
+
+  it('skips an embed without its author’s signature and uses the next one', async () => {
+    const changed = repostOf(embeddedEvent({ content: 'Something else' }));
+
+    const result = await fetchEventViaRepostEmbed(
+      ndkReturning([changed, repostOf(embeddedEvent())]),
+      EVENT_ID,
+      1000
+    );
+
+    expect(result?.content).toBe('A year-old recipe photo');
+    expect(await fetchEventViaRepostEmbed(ndkReturning([changed]), EVENT_ID, 1000)).toBeNull();
+  });
+
+  it('skips a signed event under another id', async () => {
+    const moved = repostOf({ ...photo('Another photo'), id: EVENT_ID });
+
+    expect(await fetchEventViaRepostEmbed(ndkReturning([moved]), EVENT_ID, 1000)).toBeNull();
   });
 
   it('skips reposts whose embed is not valid JSON', async () => {

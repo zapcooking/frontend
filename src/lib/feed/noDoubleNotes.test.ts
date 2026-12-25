@@ -31,7 +31,6 @@ const code = ts.transpileModule(
     'getAuthorKey',
     'applyRepostMetadata',
     'buildExpandedEmbeddedRepostEvent',
-    'buildExpandedTaggedRepostEvent',
     'expandRepostEvent',
     'isFirstCopy',
     'dedupeAndSort',
@@ -80,6 +79,9 @@ const makeFeed = new Function(
   const FOOD_HASHTAGS = [], RELAY_POOLS = { recipes: [], fallback: [] };
   const window = undefined, document = undefined, console = { log() {}, warn() {} };
   const seenEventIds = new Set(), noteCopies = new NoteCopies();
+  // Signatures and missing notes are repostedNote.test.ts; here every copy is good.
+  const signedCopy = (e) => (e.content ? JSON.parse(e.content) : null);
+  const repostOriginals = { get: () => null, clear() {} };
   let answer = [], frames = [];
   const fetchFromRelays = async () => answer;
   const fetchGlobalFromPrimal = async () => ({ events: answer });

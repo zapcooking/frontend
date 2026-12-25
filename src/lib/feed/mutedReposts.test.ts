@@ -30,7 +30,6 @@ const code = ts.transpileModule(
     'getAuthorKey',
     'applyRepostMetadata',
     'buildExpandedEmbeddedRepostEvent',
-    'buildExpandedTaggedRepostEvent',
     'expandRepostEvent',
     'isFirstCopy',
     'dedupeAndSort',
@@ -60,6 +59,9 @@ const makeFeed = new Function(
   `const $ndk = undefined, $userPublickey = 'me', $hiddenPosts = new Set();
   let $muteListStore = { muteList: null }, events = [], pendingEvents = [];
   const seenEventIds = new Set(), noteCopies = new NoteCopies();
+  // Signatures and missing notes are repostedNote.test.ts; here every copy is good.
+  const signedCopy = (e) => (e.content ? JSON.parse(e.content) : null);
+  const repostOriginals = { get: () => null, clear() {} };
   const debouncedBatchProcess = () => { events = [...pendingEvents, ...events]; pendingEvents = []; settle(); };
   const passesFeedFilters = (e) => !isMuted(e);
   const settle = () => { if ($muteListStore.muteList || $hiddenPosts.size) events = withoutHidden(events); };
