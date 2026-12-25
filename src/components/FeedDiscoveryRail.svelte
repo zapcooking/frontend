@@ -40,7 +40,7 @@
     type FreshDiscovery,
     type SuggestedRow
   } from '$lib/freshFeed/discovery';
-  import { isSensitive } from '$lib/contentWarning';
+  import { SENSITIVE_LABEL, isCovered, isSensitive, revealedPosts } from '$lib/contentWarning';
   import { contentWithoutMedia, formatTimeAgo, noteHref } from '$lib/freshFeed/posts';
   import { prefersReducedMotion } from '$lib/motion';
   import {
@@ -425,8 +425,11 @@
         <RailCard panel title="Fresh reads">
           <ul class="list reads">
             {#each readsShown as a (a.id)}
+              {@const covered = isCovered(a.event, $revealedPosts)}
               {@const cover =
-                a.imageUrl && !failed.has(a.imageUrl) ? src(a.imageUrl, 160, original) : ''}
+                !covered && a.imageUrl && !failed.has(a.imageUrl)
+                  ? src(a.imageUrl, 160, original)
+                  : ''}
               <li>
                 <a class="row read" href={a.articleUrl}>
                   <span class="read-cover" aria-hidden="true">
@@ -441,7 +444,7 @@
                     {/if}
                   </span>
                   <span class="row-text">
-                    <span class="read-title">{a.title}</span>
+                    <span class="read-title">{covered ? SENSITIVE_LABEL : a.title}</span>
                     <AuthorName event={a.event} className="read-author" interactive={false} />
                   </span>
                 </a>
