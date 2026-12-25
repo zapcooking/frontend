@@ -2,13 +2,12 @@
   import { createEventDispatcher, onMount } from 'svelte';
   import { browser } from '$app/environment';
   import { fade } from 'svelte/transition';
-  import { emojiPacks, loadCustomEmoji } from '$lib/customEmojiStore';
 
   export let open = false;
   export let anchorEl: HTMLElement | null = null;
 
   const dispatch = createEventDispatcher<{
-    select: { emoji: string; custom?: { url: string; set?: string } };
+    select: { emoji: string };
     close: void;
   }>();
 
@@ -18,7 +17,6 @@
 
   onMount(async () => {
     if (browser) {
-      void loadCustomEmoji();
       // Dynamically import emoji-picker-element only on client
       await import('emoji-picker-element');
       pickerLoaded = true;
@@ -46,12 +44,10 @@
         left = 8;
       }
 
-      // Room neither below nor above: as low as it still fits
-      const top = Math.max(8, Math.min(rect.bottom + 8, viewportHeight - pickerHeight - 8));
       if (showAbove) {
         pickerStyle = `left: ${left}px; bottom: ${viewportHeight - rect.top + 8}px; top: auto;`;
       } else {
-        pickerStyle = `left: ${left}px; top: ${top}px; bottom: auto;`;
+        pickerStyle = `left: ${left}px; top: ${rect.bottom + 8}px; bottom: auto;`;
       }
     }
   }
@@ -62,19 +58,11 @@
   }
 
   function handleEmojiClick(event: Event) {
-    const detail = (event as CustomEvent<{ unicode?: string; name?: string }>).detail;
-    if (detail?.unicode) {
-      dispatch('select', { emoji: detail.unicode });
-      return;
+    const emoji = (event as CustomEvent<{ unicode?: string }>).detail?.unicode;
+    if (emoji) {
+      dispatch('select', { emoji });
     }
-    const mine = $emojiPacks.flatMap((p) => p.emojis).find((e) => e.shortcode === detail?.name);
-    if (mine) dispatch('select', { emoji: `:${mine.shortcode}:`, custom: { url: mine.url, set: mine.set } });
   }
-
-  /** The person's own packs (NIP-30), each a category of the picker's. */
-  $: customEmoji = $emojiPacks.flatMap((p) =>
-    p.emojis.map((e) => ({ name: e.shortcode, shortcodes: [e.shortcode], url: e.url, category: p.title }))
-  );
 
   function bindEmojiClick(node: HTMLElement) {
     node.addEventListener('emoji-click', handleEmojiClick);
@@ -135,7 +123,7 @@
         class="fixed z-[1001] rounded-2xl shadow-xl overflow-hidden pointer-events-auto"
         style="{pickerStyle} border: 1px solid var(--color-input-border);"
       >
-        <emoji-picker use:bindEmojiClick {customEmoji}></emoji-picker>
+        <emoji-picker use:bindEmojiClick></emoji-picker>
       </div>
     {/if}
   </div>
@@ -146,8 +134,6 @@
     --background: var(--color-input-bg);
     --border-color: var(--color-input-border);
     --category-emoji-size: 1.25rem;
-    --category-emoji-padding: 0.25rem; /* room for a tab of their own packs */
-    max-width: calc(100vw - 16px);
     --emoji-size: 1.5rem;
     --input-border-color: var(--color-input-border);
     --input-font-color: var(--color-text-primary);

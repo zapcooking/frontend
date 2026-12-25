@@ -21,7 +21,6 @@
   import Avatar from '../../components/Avatar.svelte';
   import AvatarStack from '../../components/notifications/AvatarStack.svelte';
   import NotifText from '../../components/notifications/NotifText.svelte';
-  import CustomEmojiText from '../../components/CustomEmojiText.svelte';
   import ActivityChart from '../../components/notifications/ActivityChart.svelte';
   import CustomName from '../../components/CustomName.svelte';
   import { userPublickey, ndk } from '$lib/nostr';
@@ -915,7 +914,7 @@
                   {#if plate}
                   <p class="notif-action"><strong><CustomName pubkey={leadPubkey} /></strong>{' '}{PLATED_COPY.notificationPrefix} <span class="plated-object"><span class="plated-title" class:has-title={!!plateTitle}>{plateTitle || PLATED_COPY.notificationNoTitle}</span>.</span></p>
                   {:else}
-                  <p class="notif-action"><strong><CustomName pubkey={leadPubkey} /></strong>{#if isGrouped && count === 2}{' '}and <strong><CustomName pubkey={getSecondPubkey(item)} /></strong>{:else if isGrouped && count > 2}{' '}and {count - 1} others{/if}{#if type === 'reaction'}{' '}reacted<CustomEmojiText text={getEmoji(item)} tags={item.kind === 'single' ? item.notification.emojiTags : undefined} /> to your post{:else if type === 'zap'}{' '}zapped{#if !isGrouped} you{/if} <span class="zap-sats">{getZapAmount(item)} sats</span>{:else if type === 'comment'}{' '}replied to {#if ctx === undefined}…{:else if ctx && ctx.pubkey}<strong><CustomName pubkey={ctx.pubkey} /></strong>{:else}your post{/if}{:else if type === 'repost'}{' '}reposted your note{:else if type === 'mention'}{' '}mentioned you{:else}{' '}interacted with you{/if}</p>
+                  <p class="notif-action"><strong><CustomName pubkey={leadPubkey} /></strong>{#if isGrouped && count === 2}{' '}and <strong><CustomName pubkey={getSecondPubkey(item)} /></strong>{:else if isGrouped && count > 2}{' '}and {count - 1} others{/if}{#if type === 'reaction'}{' '}reacted{getEmoji(item)} to your post{:else if type === 'zap'}{' '}zapped{#if !isGrouped} you{/if} <span class="zap-sats">{getZapAmount(item)} sats</span>{:else if type === 'comment'}{' '}replied to {#if ctx === undefined}…{:else if ctx && ctx.pubkey}<strong><CustomName pubkey={ctx.pubkey} /></strong>{:else}your post{/if}{:else if type === 'repost'}{' '}reposted your note{:else if type === 'mention'}{' '}mentioned you{:else}{' '}interacted with you{/if}</p>
                   {/if}
                   <div class="notif-time-area">
                     <span class="notif-time">{formatCompactTime(timestamp)}</span>
@@ -930,7 +929,7 @@
                   {#if content || showPlateThumb}
                     <div class="plated-body">
                       {#if content}
-                        <p class="notif-content"><NotifText text={content} emojiTags={item.kind === 'single' ? item.notification.emojiTags : undefined} /></p>
+                        <p class="notif-content"><NotifText text={content} /></p>
                       {/if}
                       {#if showPlateThumb}
                         <img
@@ -947,7 +946,7 @@
                     </div>
                   {/if}
                 {:else if content}
-                  <p class="notif-content"><NotifText text={content} emojiTags={item.kind === 'single' ? item.notification.emojiTags : undefined} /></p>
+                  <p class="notif-content"><NotifText text={content} /></p>
                 {/if}
 
                 <!-- Context preview card (skip for replies — action line shows "replied to @Author") -->

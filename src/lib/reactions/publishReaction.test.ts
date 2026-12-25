@@ -124,22 +124,3 @@ describe('publishReaction', () => {
     }
   });
 });
-
-describe('a custom emoji', () => {
-  it('goes with its picture and its set (NIP-30)', async () => {
-    const sign = vi.spyOn(NDKEvent.prototype, 'sign').mockResolvedValue('' as never);
-    const publish = vi.spyOn(NDKEvent.prototype, 'publish').mockResolvedValue(new Set() as never);
-    const target = { id: NOTE_ID, kind: 1, pubkey: AUTHOR, tags: [] } as never;
-    const event = await publishReaction({
-      ndk: { signer: {} } as never,
-      targetEvent: target,
-      emoji: ':soup:',
-      custom: { url: 'https://i.example/s.png', set: `30030:${AUTHOR}:food` },
-      targetType: 'note'
-    });
-    expect(event?.content).toBe(':soup:');
-    expect(event?.tags).toContainEqual(['emoji', 'soup', 'https://i.example/s.png', `30030:${AUTHOR}:food`]);
-    sign.mockRestore();
-    publish.mockRestore();
-  });
-});

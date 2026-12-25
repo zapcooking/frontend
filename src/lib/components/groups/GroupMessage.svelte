@@ -16,7 +16,6 @@
 	export let id: string;
 	export let sender: string;
 	export let content: string;
-	export let emojiTags: string[][] | undefined = undefined;
 	export let created_at: number;
 	export let status: 'pending' | 'confirmed' | 'failed' | undefined = undefined;
 	export let tempId: string | undefined = undefined;
@@ -135,7 +134,7 @@
 			{/if}
 		</div>
 		<div class="text-sm mt-0.5" style="color: var(--color-text-primary);">
-			<NoteContent {content} {emojiTags} collapsible={false} showLinkPreviews={true} />
+			<NoteContent {content} collapsible={false} showLinkPreviews={true} />
 		</div>
 		{#if status === 'pending'}
 			<span class="text-[10px] mt-0.5 block" style="color: var(--color-caption);">

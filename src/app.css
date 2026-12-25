@@ -536,15 +536,3 @@ a.nostr-mention:hover {
   border-bottom: none;
   border-radius: 0.5rem 0.5rem 0 0;
 }
-
-/* A custom emoji (NIP-30) in a line of text: the size of a character, never of its file. */
-img.custom-emoji {
-  display: inline-block;
-  height: 1.35em;
-  width: auto;
-  max-width: 4em;
-  object-fit: contain;
-  vertical-align: -0.3em;
-  margin: 0;
-  border-radius: 0;
-}

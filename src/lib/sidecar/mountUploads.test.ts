@@ -1566,29 +1566,6 @@ describe('what Post sends', () => {
     timerSettings.set(before);
   });
 
-  it('names the pictures of the custom emoji in it, and shows them in the picker and the preview', async () => {
-    const soup = { shortcode: 'soup', url: 'https://i.example/soup.png' };
-    localStorage.setItem(`zapcooking_custom_emoji:${h.pubkey}`, JSON.stringify({
-      list: { pubkey: h.pubkey, tags: [['a', `30030:${h.pubkey}:food`]] },
-      sets: [{ pubkey: h.pubkey, tags: [['d', 'food'], ['title', 'Food'], ['emoji', soup.shortcode, soup.url]] }]
-    }));
-    userPublickey.set('');
-    userPublickey.set(h.pubkey);
-    await mount({ tab: 'notes', live: true });
-    countdown(false);
-    type('Dinner ');
-    tool('[title="Emoji"]');
-    tool('.emoji-tab[title="Food"]');
-    tool('.emoji-cell[title=":soup:"]');
-    expect(editor().textContent).toContain(':soup:');
-    [...container.querySelectorAll('button')].find((b) => b.textContent === 'Preview')!.click();
-    expect(container.querySelector<HTMLImageElement>('.preview-body img.custom-emoji')!.src).toBe(soup.url);
-    [...container.querySelectorAll('button')].find((b) => b.textContent === 'Write')!.click();
-    el('post').click();
-    await vi.waitFor(() => expect(h.posted).toHaveLength(1), 5000);
-    expect(h.posted[0].tags).toContainEqual(['emoji', 'soup', soup.url, `30030:${h.pubkey}:food`]);
-  }, 10000);
-
   it('is Pantry only and sensitive still, after closing and opening the draft again', async () => {
     const first = await mount({ tab: 'notes', live: true });
     type('For members');

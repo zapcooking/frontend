@@ -1,5 +1,4 @@
 import type { NDKEvent } from '@nostr-dev-kit/ndk';
-import { reactionUrl } from './customEmoji';
 import type { AggregatedReactions, ReactionGroup } from './types/reactions';
 
 /**
@@ -12,13 +11,14 @@ function isCustomEmojiShortcode(content: string): boolean {
 /**
  * Normalize reaction content to a display emoji
  * '+' and empty strings become ❤️ (legacy support)
- * A custom emoji's shortcode returns null when the event has no picture for it
+ * Custom emoji shortcodes return null (filtered out)
  * All other content passes through as-is
  */
-export function normalizeReactionContent(content: string, tags?: string[][]): string | null {
+export function normalizeReactionContent(content: string): string | null {
   const trimmed = content.trim();
   if (trimmed === '+' || trimmed === '') return '❤️';
-  if (isCustomEmojiShortcode(trimmed) && !reactionUrl(trimmed, tags)) return null;
+  // Filter out custom emoji shortcodes we can't render
+  if (isCustomEmojiShortcode(trimmed)) return null;
   return trimmed;
 }
 
@@ -34,7 +34,7 @@ export function aggregateReactions(
 ): AggregatedReactions {
   const processedIds = new Set<string>();
   const seenPubkeyEmoji = new Set<string>();
-  const emojiCounts = new Map<string, { count: number; userReacted: boolean; url?: string }>();
+  const emojiCounts = new Map<string, { count: number; userReacted: boolean }>();
   const userReactions = new Set<string>();
 
   for (const event of events) {
@@ -42,7 +42,7 @@ export function aggregateReactions(
     if (!event.id || processedIds.has(event.id)) continue;
     processedIds.add(event.id);
 
-    const emoji = normalizeReactionContent(event.content, event.tags);
+    const emoji = normalizeReactionContent(event.content);
 
     // Skip custom emojis we can't render
     if (emoji === null) continue;
@@ -53,11 +53,7 @@ export function aggregateReactions(
     seenPubkeyEmoji.add(pairKey);
 
     // Get or create the count entry
-    const entry = emojiCounts.get(emoji) || {
-      count: 0,
-      userReacted: false,
-      url: reactionUrl(event.content, event.tags)
-    };
+    const entry = emojiCounts.get(emoji) || { count: 0, userReacted: false };
     entry.count++;
 
     // Track if current user made this reaction
@@ -74,8 +70,7 @@ export function aggregateReactions(
     .map(([emoji, data]) => ({
       emoji,
       count: data.count,
-      userReacted: data.userReacted,
-      ...(data.url ? { url: data.url } : {})
+      userReacted: data.userReacted
     }))
     .sort((a, b) => b.count - a.count);
 

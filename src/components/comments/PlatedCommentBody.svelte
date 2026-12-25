@@ -14,7 +14,6 @@
 
   export let plate: PlatedCard;
   export let recipeTitle = '';
-  export let emojiTags: string[][] | undefined = undefined;
 
   const dispatch = createEventDispatcher<{ fail: void }>();
 
@@ -41,7 +40,7 @@
   </button>
   {#if plate.note}
     <div class="plated-note">
-      <NoteContent content={plate.note} {emojiTags} />
+      <NoteContent content={plate.note} />
     </div>
   {/if}
 </div>

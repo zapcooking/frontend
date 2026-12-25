@@ -1,5 +1,4 @@
 <script lang="ts">
-  import EmojiGlyph from '../EmojiGlyph.svelte';
   import { onMount } from 'svelte';
   import { ndk, userPublickey } from '$lib/nostr';
   import type { NDKEvent } from '@nostr-dev-kit/ndk';
@@ -27,8 +26,7 @@
     }
   });
 
-  async function handlePillClick(emoji: string, url?: string) {
-    const custom = url ? { url } : undefined;
+  async function handlePillClick(emoji: string) {
     if (!canPublishReaction($ndk, $userPublickey)) {
       if (!(await requireAuth({ kind: 'react', reason: 'Sign in to react' }))) return;
       // Wait for the new account's own reactions first: one it already
@@ -41,7 +39,7 @@
     if (!wasReacted) {
       // Track optimistic reaction BEFORE publishing to prevent double counting
       // This must happen before any async operations so the subscription can detect it
-      trackOptimisticReaction(event.id, emoji, $userPublickey, custom?.url);
+      trackOptimisticReaction(event.id, emoji, $userPublickey);
       
       // Optimistic update
       store.update(s => {
@@ -55,7 +53,7 @@
           existingGroup.count++;
           existingGroup.userReacted = true;
         } else {
-          updated.reactions.groups = [{ emoji, count: 1, userReacted: true, url: custom?.url }, ...updated.reactions.groups];
+          updated.reactions.groups = [{ emoji, count: 1, userReacted: true }, ...updated.reactions.groups];
         }
         
         return updated;
@@ -65,7 +63,6 @@
         ndk: $ndk,
         targetEvent: event,
         emoji,
-        custom,
         targetType
       });
 
@@ -123,10 +120,10 @@
       <button
         type="button"
         class="reaction-pill {group.userReacted ? 'is-active' : ''}"
-        on:click={() => handlePillClick(group.emoji, group.url)}
+        on:click={() => handlePillClick(group.emoji)}
         title={group.userReacted ? `You reacted with ${group.emoji}` : `React with ${group.emoji}`}
       >
-        <span class="reaction-emoji"><EmojiGlyph emoji={group.emoji} url={group.url} /></span>
+        <span class="reaction-emoji">{group.emoji}</span>
         <span class="reaction-count">{group.count}</span>
       </button>
     {/each}

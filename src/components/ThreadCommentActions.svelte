@@ -1,12 +1,11 @@
 <script lang="ts">
-  import EmojiGlyph from './EmojiGlyph.svelte';
   import { onMount, onDestroy, createEventDispatcher } from 'svelte';
   import { ndk, userPublickey } from '$lib/nostr';
   import type { NDKEvent } from '@nostr-dev-kit/ndk';
   import { goto } from '$app/navigation';
   import { eventPath } from '$lib/utils/eventUrl';
   import { formatAmount } from '$lib/utils';
-  import { reactionPicture, getEngagementStore, fetchEngagement, loadOwnReactions } from '$lib/engagementCache';
+  import { getEngagementStore, fetchEngagement, loadOwnReactions } from '$lib/engagementCache';
   import { publishReaction, canPublishReaction } from '$lib/reactions/publishReaction';
   import { requireAuth } from '$lib/auth/requireAuth';
   import EmojiReactionPicker from './Reactions/EmojiReactionPicker.svelte';
@@ -58,7 +57,7 @@
     showPicker = !showPicker;
   }
 
-  async function handleReaction(emoji: string, custom?: { url: string; set?: string }) {
+  async function handleReaction(emoji: string) {
     showPicker = false;
     showFullPicker = false;
 
@@ -85,7 +84,7 @@
           existingGroup.userReacted = true;
         } else {
           updated.reactions.groups = [
-            { emoji, count: 1, userReacted: true, url: custom?.url },
+            { emoji, count: 1, userReacted: true },
             ...updated.reactions.groups
           ];
         }
@@ -97,7 +96,6 @@
         ndk: $ndk,
         targetEvent: event,
         emoji,
-        custom,
         targetType: 'note'
       });
 
@@ -145,11 +143,7 @@
     title="Add reaction"
   >
     {#if hasUserReacted && userEmoji}
-      <span class="emoji"><EmojiGlyph
-        emoji={userEmoji}
-        url={$store.reactions.groups.find((g) => g.emoji === userEmoji)?.url ??
-          reactionPicture(event.id, userEmoji)}
-      /></span>
+      <span class="emoji">{userEmoji}</span>
     {:else}
       <HeartIcon size={compact ? 16 : 18} weight="regular" class="icon" />
     {/if}
@@ -190,7 +184,7 @@
   <EmojiReactionPicker
     anchorEl={reactionButtonEl}
     userReactions={$store.reactions.userReactions}
-    on:select={(e) => handleReaction(e.detail.emoji, e.detail.custom)}
+    on:select={(e) => handleReaction(e.detail.emoji)}
     on:openFullPicker={() => {
       showPicker = false;
       showFullPicker = true;
@@ -204,7 +198,7 @@
   <FullEmojiPicker
     open={showFullPicker}
     anchorEl={reactionButtonEl}
-    on:select={(e) => handleReaction(e.detail.emoji, e.detail.custom)}
+    on:select={(e) => handleReaction(e.detail.emoji)}
     on:close={() => (showFullPicker = false)}
   />
 {/if}

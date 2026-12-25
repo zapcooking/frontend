@@ -6,7 +6,6 @@
   import { publishQueue, unsentItems } from '$lib/publishQueue';
   import { isWaiting, voteOptions, votePollId } from '$lib/unsentItems';
   import NoteContent from './NoteContent.svelte';
-  import CustomEmojiText from './CustomEmojiText.svelte';
   import CustomAvatar from './CustomAvatar.svelte';
   import CustomName from './CustomName.svelte';
   import { formatDistanceToNow } from 'date-fns';
@@ -147,7 +146,7 @@
   <!-- Question -->
   {#if pollData.question}
     <div class="poll-question">
-      <NoteContent content={pollData.question} emojiTags={event.tags} />
+      <NoteContent content={pollData.question} />
     </div>
   {/if}
 
@@ -181,7 +180,7 @@
                 <div class="poll-card-overlay">
                   <span class="poll-card-pct">{pct}%</span>
                   {#if option.label}
-                    <span class="poll-card-label"><CustomEmojiText text={option.label} tags={event.tags} /></span>
+                    <span class="poll-card-label">{option.label}</span>
                   {/if}
                   <div class="poll-card-bar">
                     <div class="poll-card-bar-fill" style="width: {pct}%"></div>
@@ -223,7 +222,7 @@
               {/if}
               <div class="poll-card-overlay">
                 {#if option.label}
-                  <span class="poll-card-label"><CustomEmojiText text={option.label} tags={event.tags} /></span>
+                  <span class="poll-card-label">{option.label}</span>
                 {/if}
               </div>
               {#if isSelected}
@@ -261,7 +260,7 @@
             >
               <div class="poll-row-fill" style="width: {pct}%"></div>
               <span class="poll-row-label">
-                <CustomEmojiText text={option.label} tags={event.tags} />
+                {option.label}
                 {#if isUserChoice}
                   <svg class="poll-row-check" viewBox="0 0 12 12" fill="none">
                     <path d="M2.5 6L5 8.5L9.5 4" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
@@ -288,7 +287,7 @@
             on:click={() => toggleOption(option.id)}
             disabled={expired || voting}
           >
-            <span class="poll-row-label"><CustomEmojiText text={option.label} tags={event.tags} /></span>
+            <span class="poll-row-label">{option.label}</span>
             {#if isSelected}
               <svg class="poll-row-check" viewBox="0 0 12 12" fill="none">
                 <path d="M2.5 6L5 8.5L9.5 4" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>

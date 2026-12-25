@@ -46,8 +46,6 @@ export interface GroupMessage {
 	groupId: string;
 	sender: string;
 	content: string;
-	/** Its custom emoji (NIP-30). */
-	emojiTags?: string[][];
 	created_at: number;
 	status?: 'pending' | 'confirmed' | 'failed';
 	tempId?: string;
@@ -485,7 +483,6 @@ export async function fetchAllGroupData(
 					groupId: hTag[1],
 					sender: event.pubkey,
 					content: event.content,
-					emojiTags: event.tags.filter((t) => t[0] === 'emoji'),
 					created_at: event.created_at || 0
 				});
 			}
@@ -641,7 +638,6 @@ export async function fetchGroupMessages(
 					groupId,
 					sender: event.pubkey,
 					content: event.content,
-					emojiTags: event.tags.filter((t) => t[0] === 'emoji'),
 					created_at: event.created_at || 0
 				});
 			}
@@ -693,7 +689,6 @@ export async function fetchExtendedMessages(
 				groupId: hTag[1],
 				sender: event.pubkey,
 				content: event.content,
-				emojiTags: event.tags.filter((t) => t[0] === 'emoji'),
 				created_at: event.created_at || 0
 			});
 		});
@@ -763,7 +758,6 @@ export async function subscribeToGroupMessages(
 			groupId: hTag[1],
 			sender: event.pubkey,
 			content: event.content,
-			emojiTags: event.tags.filter((t) => t[0] === 'emoji'),
 			created_at: event.created_at || 0
 		});
 	});

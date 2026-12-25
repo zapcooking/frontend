@@ -237,8 +237,6 @@ import { composerDraftSync } from '$lib/composerDraftsIO';
 import { showToast } from '$lib/toast';
 import { CLIENT_TAG_IDENTIFIER } from '$lib/consts';
 import { addClientTagToEvent, ZAP_COOKING_HANDLER_ADDRESS } from '$lib/nip89';
-import { emojiImage, emojifyElement, type CustomEmoji } from '$lib/customEmoji';
-import { allCustomEmoji, customEmojiTags, emojiPacks, loadCustomEmoji } from '$lib/customEmojiStore';
 import type { ComponentType, SvelteComponent } from 'svelte';
 import PencilSimpleIcon from 'phosphor-svelte/lib/PencilSimple';
 import ChartBarHorizontalIcon from 'phosphor-svelte/lib/ChartBarHorizontal';
@@ -519,12 +517,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
       // as an argument rather than reading deps.
       publishToRelays(o: Record<string, unknown>): Promise<PublishReport>;
       buildPollEditor(o: Record<string, unknown>): { wrap: HTMLElement; addBtn: HTMLButtonElement; paint(): void };
-      buildEmojiPicker(o: Record<string, unknown>): {
-        wrap: HTMLElement;
-        addBtn: HTMLButtonElement;
-        close(): void;
-        isOpen(): boolean;
-      };
+      buildEmojiPicker(o: Record<string, unknown>): { wrap: HTMLElement; addBtn: HTMLButtonElement; close(): void };
       buildGifPicker(o: Record<string, unknown>): { wrap: HTMLElement; addBtn: HTMLButtonElement };
       newPollDraft(): unknown;
       pollDraftIsPostable(p: unknown): boolean;
@@ -803,13 +796,6 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
         to { transform: none; opacity: 1; }
       }
     }
-    /* The name of one whose picture is gone fits its place. */
-    .mono-own-emoji, .mono-own-tab { overflow: hidden; font-size: 10px; line-height: 1.1; overflow-wrap: anywhere; color: var(--muted, #999); }
-    .mono-own-emoji img { width: 26px; height: 26px; object-fit: contain; }
-    .emoji-tabs.mono-has-own { overflow-x: auto; }
-    .emoji-tabs.mono-has-own .emoji-tab { flex: 1 0 34px; }
-    .mono-own-tab { order: -1; opacity: 0.8; }
-    .mono-own-tab img { width: 20px; height: 20px; object-fit: contain; vertical-align: middle; pointer-events: none; }
     .gif-picker, .emoji-picker { scroll-margin-bottom: calc(96px + var(--mono-pad-b, 2rem)); }
     /* The poll's "some clients cannot show polls" line: a footnote, not a
        warning box. */
@@ -6481,15 +6467,6 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
       }
     }
     const hashtagTags = buildHashtagTags(proseWithQuotes);
-    // The person's own emoji (NIP-30), wherever a poll or a note can show one.
-    const withEmoji = [text, ...(asPoll ? (pollDraft as PollDraft).options : [])].join('\n');
-    const known = new Set(allCustomEmoji().map((e) => e.shortcode));
-    if ([...withEmoji.matchAll(/:([\w-]+):/g)].some((m) => !known.has(m[1]))) {
-      // Posted before they were read: a moment for them, not more.
-      await Promise.race([loadCustomEmoji(), new Promise((res) => setTimeout(res, 3000))]);
-      assertStillHere();
-    }
-    const emojiTags = customEmojiTags(withEmoji);
     const pollRelays =
       activeRelayMode === 'pantry'
         ? [PANTRY_RELAY_URL]
@@ -6514,7 +6491,6 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
         ...pTags,
         ...qTags,
         ...hashtagTags,
-        ...emojiTags,
         ...(pollData ? pollData.tags : SidecarCore.imetaTagsForMedia(media)),
         ...(replyContext.extraTags || [])
       ];
@@ -6665,7 +6641,6 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
         ...pTags,
         ...qTags,
         ...hashtagTags,
-        ...emojiTags,
         ...(pollData
           ? pollData.tags
           : // NIP-92: each described picture's words, and what the file says
@@ -7963,64 +7938,6 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
   const emojiPicker = SidecarCore.buildEmojiPicker({
     onPick: (ch: string) => editorApi.insertText(ch),
     onClose: () => editorApi.focus()
-  });
-  // The person's own packs (NIP-30): a tab each, before the standard ones, and in search.
-  const ownTabs: HTMLButtonElement[] = [];
-  const emojiTabsEl = emojiPicker.wrap.querySelector('.emoji-tabs') as HTMLElement | null;
-  const emojiGridEl = emojiPicker.wrap.querySelector('.emoji-grid') as HTMLElement | null;
-  const emojiSearchEl = emojiPicker.wrap.querySelector('.emoji-picker-search') as HTMLInputElement | null;
-  function ownEmojiCell(e: CustomEmoji): HTMLButtonElement {
-    const name = `:${e.shortcode}:`;
-    const cell = document.createElement('button');
-    cell.type = 'button';
-    cell.className = 'emoji-cell mono-own-emoji';
-    cell.title = name;
-    cell.setAttribute('aria-label', name);
-    cell.append(emojiImage(name, e.url));
-    cell.addEventListener('mousedown', (ev) => ev.preventDefault()); // keeps the caret
-    cell.addEventListener('click', () => {
-      editorApi.insertText(name);
-      emojiPicker.close();
-    });
-    return cell;
-  }
-  const unsubPacks = emojiPacks.subscribe((packs) => {
-    const open = ownTabs.findIndex((tab) => tab.classList.contains('active'));
-    for (const tab of ownTabs.splice(0)) tab.remove();
-    for (const pack of packs) {
-      const tab = document.createElement('button');
-      tab.type = 'button';
-      tab.className = 'emoji-tab mono-own-tab';
-      tab.title = pack.title;
-      tab.setAttribute('aria-label', pack.title);
-      tab.append(emojiImage(pack.title, pack.emojis[0].url));
-      tab.addEventListener('click', () => {
-        if (emojiSearchEl) emojiSearchEl.value = '';
-        for (const other of emojiTabsEl?.children ?? []) other.classList.toggle('active', other === tab);
-        emojiGridEl?.replaceChildren(...pack.emojis.map(ownEmojiCell));
-      });
-      ownTabs.push(tab);
-    }
-    // After the standard ones in the page (the picker counts its tabs), before them on screen.
-    emojiTabsEl?.append(...ownTabs);
-    emojiTabsEl?.classList.toggle('mono-has-own', packs.length > 0);
-    ownTabs[open]?.click();
-  });
-  let ownSearch: ReturnType<typeof setTimeout> | null = null;
-  emojiSearchEl?.addEventListener('input', () => {
-    if (ownSearch) clearTimeout(ownSearch);
-    // Just after the picker has shown its own answer (120 ms).
-    ownSearch = setTimeout(() => {
-      const q = emojiSearchEl.value.trim().toLowerCase().replace(/:/g, '');
-      if (!q || !emojiPicker.isOpen()) return;
-      const hits = allCustomEmoji().filter((e) => e.shortcode.toLowerCase().includes(q)).slice(0, 40);
-      if (!hits.length) return;
-      emojiGridEl?.querySelector('.emoji-none')?.remove();
-      emojiGridEl?.prepend(...hits.map(ownEmojiCell));
-    }, 140);
-  });
-  void loadCustomEmoji().then(() => {
-    if (!destroyed && showPreview && (currentTab === 'notes' || currentTab === 'polls')) setPreview('preview');
   });
   const gifPicker = SidecarCore.buildGifPicker({
     onPick: (gif: { url: string; title?: string }) => {
@@ -9660,7 +9577,6 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
         body.className = 'preview-body';
         preview.appendChild(body);
         composer.renderNotePreview(body, SidecarCore.previewNoteContent(editorApi.getText(), currentTab === 'polls' ? [] : media));
-        emojifyElement(body, new Map(allCustomEmoji().map((e) => [e.shortcode, e.url])));
       } else if (currentTab === 'reads') {
         renderArticlePreview(preview);
       } else {
@@ -10507,8 +10423,6 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
       unsubRecipeDrafts();
       unsubConverted();
       unsubMentions();
-      unsubPacks();
-      if (ownSearch) clearTimeout(ownSearch);
       unsubArticleDraftId();
       unsubArticleDrafts();
       unsubUploaded();
