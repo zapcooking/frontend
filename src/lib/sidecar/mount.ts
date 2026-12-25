@@ -1158,10 +1158,16 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
     .mono-drafts-title { flex: 1; min-width: 0; margin: 0; font: inherit; font-size: 18px; font-weight: 600; line-height: 1.3;
       color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .mono-drafts-back, .mono-drafts-sync { flex: none; height: 44px; border: none; background: none; border-radius: 9999px; color: var(--text); }
-    .mono-drafts-back { width: 44px; padding: 0; margin-inline-start: -12px; }
+    /* The circle and arrow match the expanded composer's back button
+       (MonoComposerModal): a 24px circle inside the 44px target. */
+    .mono-drafts-back { position: relative; width: 44px; padding: 0; margin-inline: -10px -6px; }
+    .mono-drafts-back::before { content: ''; position: absolute; inset: 10px; border-radius: 9999px; transition: background-color 0.15s ease-out; }
+    .mono-drafts-back:hover { background: none; }
+    .mono-drafts-back:hover::before { background-color: color-mix(in srgb, var(--text) 8%, transparent); }
+    .mono-drafts-back svg, .mono-drafts-back:hover svg { color: var(--text); }
     .mono-drafts-back:focus-visible { outline-offset: -4px; }
     .mono-drafts-sync { padding: 0 12px; gap: 8px; font-size: 13.5px; font-weight: 500; color: var(--text-2); white-space: nowrap; }
-    .mono-drafts-back:hover, .mono-drafts-sync:not(:disabled):hover { background-color: rgba(255, 255, 255, 0.06); color: var(--text); }
+    .mono-drafts-sync:not(:disabled):hover { background-color: rgba(255, 255, 255, 0.06); color: var(--text); }
     .mono-drafts-bar { display: flex; flex-direction: row-reverse; align-items: center; justify-content: space-between; gap: 12px; }
     .mono-drafts-new, .mono-drafts-new:not(:disabled):hover { flex: none; min-height: 40px; padding: 0 16px; gap: 8px; border-radius: 9999px;
       border-color: transparent; font-size: 14px; font-weight: 600; white-space: nowrap;
@@ -4267,7 +4273,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
     const back = document.createElement('button');
     back.type = 'button';
     back.className = 'tool-btn mono-icon-btn mono-drafts-back';
-    back.append(ph(ArrowLeftIcon, 20));
+    back.append(ph(ArrowLeftIcon, 16, 'bold'));
     back.title = label;
     back.setAttribute('aria-label', label);
     back.addEventListener('click', go);
