@@ -13,7 +13,7 @@ const h = vi.hoisted(() => ({
   /** A list of events, given at once or after `ms`, or how it fails. `unopened` never connects. */
   relays: {} as Record<string, unknown[] | { ms: number; has: unknown[] } | 'silent' | 'refuses' | 'unopened'>,
   closed: [] as string[],
-  own: { status: 'known', write: [] } as { status: string; write?: string[] },
+  own: { status: 'known', write: [] } as { status: string; write?: string[]; withoutPurplepages?: true },
   asked: [] as string[],
   method: 'nip07',
   bunker: (): Promise<string> => Promise.reject(new Error('unused')),
@@ -304,6 +304,8 @@ describe('when some relays do not answer', () => {
     const restored = await restore();
     expect(restored).toMatchObject({ connection: url('gone'), complete: true });
     expect(publish).not.toHaveBeenCalled();
+    await restored?.saveAgain?.(() => false); // the wallet was removed again
+    expect(publish).not.toHaveBeenCalled();
     await restored?.saveAgain?.();
     expect(publish).toHaveBeenCalledTimes(1);
     // The restore at sign-in has nobody to ask, and saves it at once.
@@ -313,6 +315,9 @@ describe('when some relays do not answer', () => {
 
   it("an unreadable relay list isn't proof either", async () => {
     h.own = { status: 'unknown' };
+    expect(await hasNwcBackupInNostr(ME)).toBeNull();
+    // "None", but not from the relay that would know.
+    h.own = { status: 'known', write: [], withoutPurplepages: true };
     expect(await hasNwcBackupInNostr(ME)).toBeNull();
     h.own = { status: 'known', write: [] };
     expect(await hasNwcBackupInNostr(ME)).toBe(false);
@@ -356,6 +361,17 @@ describe('slow relays', () => {
     const restored = (await after(1200, restore())) as RestoredNwc;
     expect(restored.complete).toBe(false);
     expect(await after(2000, restored.later!)).toBe('deleted');
+  });
+
+  it('a newer copy that comes later is not called a deletion, and is the one restored', async () => {
+    h.relays['wss://app.example'] = [saved(SIDECAR, url('old'), 1)];
+    slow(3000, saved(SIDECAR, url('new'), 2));
+    const restored = (await after(1200, restore())) as RestoredNwc;
+    expect(restored).toMatchObject({ connection: url('old'), complete: false });
+    expect(await after(2000, restored.later!)).toBe('replaced');
+    const newest = await after(0, restored.newest!());
+    expect(newest).toMatchObject({ connection: url('new'), complete: true });
+    expect((newest as RestoredNwc).later).toBeUndefined();
   });
 
   it('a deletion that comes while the signer is asked ends it', async () => {

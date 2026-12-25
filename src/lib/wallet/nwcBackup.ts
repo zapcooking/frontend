@@ -211,9 +211,14 @@ export interface RestoredNwc {
   app: string;
   /** Every relay has answered, so this backup hasn't been deleted. */
   complete: boolean;
-  /** The search goes on: what the other relays said, once they have answered or run out of time. */
-  later?: Promise<'there' | 'deleted' | 'unsure'>;
-  saveAgain?: () => Promise<void>;
+  /**
+   * The search goes on: what the other relays said, once they have answered or run out
+   * of time. `replaced`: one of them has a newer copy, which `newest` opens.
+   */
+  later?: Promise<'there' | 'deleted' | 'replaced' | 'unsure'>;
+  newest?: () => Promise<RestoredNwc | null>;
+  /** Not done if `wanted` says no by then: the wallet may be gone again. */
+  saveAgain?: (wanted?: () => boolean) => Promise<void>;
 }
 
 /** Once a backup is found, how long the other relays get before the person is asked. */
@@ -255,50 +260,65 @@ export async function restoreNwcFromAnyApp(
   let failure: unknown;
   const standing = (b: NwcBackup, events: BackupEvent[]) =>
     pickNwcBackups(events, pubkey).some((x) => x.event.content === b.event.content);
+  const replaced = (b: NwcBackup, events: BackupEvent[]) =>
+    pickNwcBackups(events, pubkey).some((x) => x.app === b.app);
 
-  for (;;) {
-    const { events } = search.soFar();
-    const next = pickNwcBackups(events, pubkey).find((b) => !unreadable.has(b.event));
-    if (!next) {
-      if (finished) break;
-      await done;
-      continue;
-    }
-    let opened: Awaited<ReturnType<typeof openNwcBackup>>;
-    try {
-      opened = await openNwcBackup(pubkey, next.event, next.ours, again);
-    } catch (e) {
-      if (isOver(again) || e instanceof DecryptTimeout) throw e;
-      console.warn(`[NWC Restore] Couldn't read the ${next.app} backup:`, (e as Error)?.message);
-      failure ??= e;
-      unreadable.add(next.event);
-      continue;
-    }
-    // Deleted or replaced while the signer was asked.
-    if (!standing(next, search.soFar().events)) continue;
+  const best = async (): Promise<RestoredNwc | null> => {
+    for (;;) {
+      const { events } = search.soFar();
+      const next = pickNwcBackups(events, pubkey).find((b) => !unreadable.has(b.event));
+      if (!next) {
+        if (finished) break;
+        await done;
+        continue;
+      }
+      let opened: Awaited<ReturnType<typeof openNwcBackup>>;
+      try {
+        opened = await openNwcBackup(pubkey, next.event, next.ours, again);
+      } catch (e) {
+        if (isOver(again) || e instanceof DecryptTimeout) throw e;
+        console.warn(`[NWC Restore] Couldn't read the ${next.app} backup:`, (e as Error)?.message);
+        failure ??= e;
+        unreadable.add(next.event);
+        continue;
+      }
+      // Deleted or replaced while the signer was asked.
+      if (!standing(next, search.soFar().events)) continue;
 
-    const { connection, saveAgain } = opened;
-    const found: RestoredNwc = { connection, app: next.app, complete: search.soFar().complete };
-    if (finished) return saveAgain ? { ...found, saveAgain } : found;
-    const later = done.then(
-      (all) => (!standing(next, all.events) ? 'deleted' : all.complete ? 'there' : 'unsure'),
-      () => 'unsure' as const
-    );
-    return {
-      ...found,
-      later,
-      ...(saveAgain && {
-        saveAgain: async () => {
-          if ((await later) !== 'deleted') await saveAgain();
-        }
-      })
-    };
-  }
-  if (failure) throw failure;
-  if (!search.soFar().complete) {
-    throw new Error("No backup found yet, but some relays didn't answer. Try again in a moment.");
-  }
-  return null;
+      const { connection, saveAgain } = opened;
+      const found: RestoredNwc = { connection, app: next.app, complete: search.soFar().complete };
+      const publishAgain =
+        saveAgain &&
+        (async (wanted: () => boolean = () => true) => {
+          if (wanted()) await saveAgain();
+        });
+      if (finished) return publishAgain ? { ...found, saveAgain: publishAgain } : found;
+      const later = done.then(
+        (all) => {
+          if (standing(next, all.events)) return all.complete ? 'there' : 'unsure';
+          return replaced(next, all.events) ? 'replaced' : 'deleted';
+        },
+        () => 'unsure' as const
+      );
+      return {
+        ...found,
+        later,
+        newest: best,
+        ...(publishAgain && {
+          saveAgain: async (wanted?: () => boolean) => {
+            const said = await later;
+            if (said === 'there' || said === 'unsure') await publishAgain(wanted);
+          }
+        })
+      };
+    }
+    if (failure) throw failure;
+    if (!search.soFar().complete) {
+      throw new Error("No backup found yet, but some relays didn't answer. Try again in a moment.");
+    }
+    return null;
+  };
+  return best();
 }
 
 /**

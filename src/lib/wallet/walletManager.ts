@@ -291,6 +291,14 @@ export async function refreshBalance(
     return null;
   }
 
+  // The answer can take half a minute. By then another wallet, or account, may be in its place.
+  const account = get(userPublickey);
+  const show = (balance: number | null) => {
+    if (getActiveWallet()?.id !== wallet.id || get(userPublickey) !== account) return false;
+    walletBalance.set(balance);
+    return true;
+  };
+
   try {
     walletLoading.set(true);
 
@@ -298,7 +306,7 @@ export async function refreshBalance(
     const connected = await ensureWalletConnected(wallet);
     if (!connected) {
       // Silently return - wallet not connected is expected during initialization
-      walletBalance.set(null);
+      show(null);
       return null;
     }
 
@@ -342,14 +350,14 @@ export async function refreshBalance(
         break;
     }
 
-    walletBalance.set(balance);
+    if (!show(balance)) return null;
     if (balance !== null) {
       walletLastSync.set(Date.now());
     }
     return balance;
   } catch (e) {
     console.error('[WalletManager] Failed to refresh balance:', e);
-    walletBalance.set(null);
+    show(null);
     return null;
   } finally {
     walletLoading.set(false);

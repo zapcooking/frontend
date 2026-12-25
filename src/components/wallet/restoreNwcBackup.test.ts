@@ -11,6 +11,7 @@ const m = vi.hoisted(() => ({
   connect: vi.fn(),
   restore: vi.fn(),
   saveAgain: vi.fn(),
+  newest: vi.fn(),
   deleteBackup: vi.fn(),
   disconnect: vi.fn(),
   saved: { list: [] as object[] }
@@ -172,19 +173,20 @@ it('says it is looking while the relays are asked', async () => {
 
 /** Restores while a slow relay hasn't answered. `say` is what it says in the end. */
 async function restoreEarly() {
-  let say: (v: 'there' | 'deleted' | 'unsure') => void = () => {};
+  let say: (v: 'there' | 'deleted' | 'replaced' | 'unsure') => void = () => {};
   m.restore.mockResolvedValue({
     connection: 'nostr+walletconnect://made-up',
     app: 'Sidecar',
     complete: false,
     later: new Promise((r) => (say = r)),
+    newest: m.newest,
     saveAgain: m.saveAgain
   });
   panel = new WalletPanel({ target: document.body });
   await press('NWC (Nostr Wallet Connect)');
   await press('Restore from Nostr Backup');
   expect(text()).toContain("We're still checking");
-  return async (v: 'there' | 'deleted' | 'unsure') => {
+  return async (v: 'there' | 'deleted' | 'replaced' | 'unsure') => {
     say(v);
     for (let i = 0; i < 5; i++) await new Promise((r) => setTimeout(r));
   };
@@ -225,5 +227,33 @@ it('after the wallet is closed, a late answer connects nothing', async () => {
   const say = await restoreEarly();
   panel.$destroy();
   await say('there');
+  expect(m.connect).not.toHaveBeenCalled();
+});
+
+it('the last relays have a newer copy: that one is connected', async () => {
+  m.newest.mockResolvedValue({ connection: 'nostr+walletconnect://newer', app: 'Sidecar', complete: true });
+  const say = await restoreEarly();
+  await say('replaced');
+  expect(text()).not.toContain('has been deleted');
+  expect(m.connect).toHaveBeenCalledTimes(1);
+  expect(m.connect).toHaveBeenCalledWith(3, 'nostr+walletconnect://newer');
+});
+
+it('closed while it is still looking: what is found then connects nothing', async () => {
+  for (const complete of [true, false]) {
+    let answer: (v: object) => void = () => {};
+    m.restore.mockReturnValue(new Promise((r) => (answer = r)));
+    panel = new WalletPanel({ target: document.body });
+    await press('NWC (Nostr Wallet Connect)');
+    await press('Restore from Nostr Backup');
+    panel.$destroy();
+    answer({
+      connection: 'nostr+walletconnect://made-up',
+      app: 'Sidecar',
+      complete,
+      ...(complete ? {} : { later: Promise.resolve('there') })
+    });
+    for (let i = 0; i < 5; i++) await new Promise((r) => setTimeout(r));
+  }
   expect(m.connect).not.toHaveBeenCalled();
 });

@@ -207,10 +207,12 @@ function startSearch(pubkey: string): BackupSearch {
   let allAnswered = true;
   let someAnswered = false;
   let listRead = false;
+  /** Read, or none seen where lists are kept: "none" from the others isn't proof. */
+  let listSure = false;
 
   const soFar = (): BackupsFound => ({
     events: [...events],
-    complete: finished && allAnswered && listRead,
+    complete: finished && allAnswered && listSure,
     answered: listRead && someAnswered
   });
 
@@ -241,6 +243,7 @@ function startSearch(pubkey: string): BackupSearch {
         .catch(() => ({ status: 'unknown' }) as const)
         .then((own) => {
           listRead = own.status === 'known';
+          listSure = own.status === 'known' && !own.withoutPurplepages;
           return own.status === 'known' ? askAll(own.write, []) : undefined;
         })
     ]);

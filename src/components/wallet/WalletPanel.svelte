@@ -1,6 +1,7 @@
 <script lang="ts">
   import { goto } from '$app/navigation';
   import { onDestroy, onMount, tick } from 'svelte';
+  import { get } from 'svelte/store';
   import { browser } from '$app/environment';
   import { userPublickey } from '$lib/nostr';
   import { recordNudgeMoment } from '$lib/accountNudge';
@@ -351,7 +352,11 @@
       })
     | null = null;
   // Closed: nothing is to be connected any more.
-  onDestroy(() => (uncertainNwcBackup = null));
+  let closed = false;
+  onDestroy(() => {
+    closed = true;
+    uncertainNwcBackup = null;
+  });
   // It isn't the next account's.
   $: if (uncertainNwcBackup && uncertainNwcBackup.pubkey !== $userPublickey) uncertainNwcBackup = null;
   let showDeleteAddressConfirmModal = false;
@@ -2908,26 +2913,28 @@
     }
   }
 
-  async function handleRestoreNwcFromNostr() {
+  function handleRestoreNwcFromNostr() {
+    const pubkey = $userPublickey;
+    return restoreNwc(pubkey, () => restoreNwcFromAnyApp(pubkey, askAgain()));
+  }
+
+  async function restoreNwc(pubkey: string, find: () => Promise<RestoredNwc | null>) {
     isConnecting = true;
     isFindingNwcBackup = true;
     errorMessage = '';
-    const pubkey = $userPublickey;
 
     try {
-      const restored = await restoreNwcFromAnyApp(pubkey, askAgain());
+      const restored = await find();
       isFindingNwcBackup = false;
       // Someone else signed in meanwhile: this wallet isn't theirs.
-      if ($userPublickey !== pubkey) return;
+      if (closed || $userPublickey !== pubkey) return;
       if (!restored) {
         errorMessage = 'No NWC backup found on Nostr relays.';
         return;
       }
 
       if (!restored.complete) {
-        const asking = { ...restored, pubkey, checking: !!restored.later };
-        uncertainNwcBackup = asking;
-        void restored.later?.then((said) => settleUncertainNwc(asking, said));
+        askAboutNwc(restored, pubkey);
         return;
       }
       await connectRestoredNwc(restored);
@@ -2940,11 +2947,17 @@
     }
   }
 
+  function askAboutNwc(restored: RestoredNwc, pubkey: string) {
+    const asking = { ...restored, pubkey, checking: !!restored.later };
+    uncertainNwcBackup = asking;
+    void restored.later?.then((said) => settleUncertainNwc(asking, said));
+  }
+
   async function connectRestoredNwc(restored: RestoredNwc) {
     const result = await connectWallet(3, restored.connection);
     if (result.success) {
       // Only now: after Cancel, a backup that was deleted has to stay deleted.
-      void restored.saveAgain?.();
+      void restored.saveAgain?.(() => get(wallets).some((w) => w.data === restored.connection));
       successMessage = `NWC wallet restored from your ${restored.app} backup!`;
       showAddWallet = false;
       selectedWalletType = null;
@@ -2957,7 +2970,7 @@
   /** The other relays have answered while the question was up: maybe it answers itself. */
   function settleUncertainNwc(
     asking: NonNullable<typeof uncertainNwcBackup>,
-    said: 'there' | 'deleted' | 'unsure'
+    said: 'there' | 'deleted' | 'replaced' | 'unsure'
   ) {
     if (uncertainNwcBackup !== asking) return;
     if (said === 'there') {
@@ -2965,6 +2978,9 @@
     } else if (said === 'deleted') {
       uncertainNwcBackup = null;
       errorMessage = `The backup saved by ${asking.app} has been deleted, so it wasn't restored.`;
+    } else if (said === 'replaced') {
+      uncertainNwcBackup = null;
+      void restoreNwc(asking.pubkey, async () => (await asking.newest?.()) ?? null);
     } else {
       asking.checking = false;
       uncertainNwcBackup = asking;
@@ -5893,20 +5909,22 @@
           class="flex-1 px-4 py-2.5 rounded-lg bg-red-500 hover:bg-red-600 text-white font-medium text-sm transition-colors cursor-pointer disabled:opacity-50"
           disabled={isDeletingWallet}
           on:click={async () => {
-            if (walletToDelete) {
+            // Kept: closing the wallet meanwhile clears walletToDelete.
+            const wallet = walletToDelete;
+            if (wallet) {
               isDeletingWallet = true;
               try {
                 let backupNote = '';
                 if (deleteRelayBackups && $userPublickey) {
                   try {
-                    backupNote = await deleteWalletBackup(walletToDelete);
+                    backupNote = await deleteWalletBackup(wallet);
                   } catch (e) {
                     // Not removed either: without the wallet here, there's no way back to this.
                     errorMessage = getSignerErrorMessage(e, "The backup couldn't be deleted.");
                     return;
                   }
                 }
-                await handleDisconnectWallet(walletToDelete.id);
+                await handleDisconnectWallet(wallet.id);
                 if (backupNote) {
                   successMessage = ''; // shown in the same place
                   errorMessage = backupNote;
