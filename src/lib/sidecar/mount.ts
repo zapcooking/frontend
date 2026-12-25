@@ -2357,8 +2357,8 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
       padding: 9px 18px;
       border-radius: 999px;
       border: 0;
-      background: var(--accent, #ec4700);
-      color: #fff;
+      background: var(--color-action, #d43f00);
+      color: var(--color-on-action, #fff);
       font: inherit;
       font-size: 14px;
       font-weight: 600;
@@ -2947,19 +2947,31 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
   function sendChoices(): SendChoices | undefined {
     const send: SendChoices = {
       ...(relayMode === 'pantry' ? { pantryOnly: true } : {}),
-      ...(chosenRelays.size < allRelays.length ? { relays: [...chosenRelays] } : {}),
+      ...(pickedRelays
+        ? { relays: pickedRelays }
+        : chosenRelays.size < allRelays.length
+          ? { relays: [...chosenRelays] }
+          : {}),
       ...(isSensitive ? { sensitive: true } : {}),
       ...(scheduledAt !== null && !rescheduling ? { publishAt: scheduledAt } : {})
     };
     return Object.keys(send).length ? send : undefined;
   }
 
+  /** The draft's relays as picked, maybe on another device with other relays in its
+   *  list. Kept whole until they are picked again here. */
+  let pickedRelays: string[] | null = null;
+  /** None of them is in the list here: there is nowhere to send it until one is chosen. */
+  const relaysMissing = () => relayMode === 'all' && !!pickedRelays && !chosenRelays.size;
+
   /** A draft's own choices, with the draft. */
   function applySend(send: SendChoices | undefined) {
     relayMode = send?.pantryOnly ? 'pantry' : (opts.initialRelayMode ?? 'all');
-    const kept = allRelays.filter((url) => send?.relays?.includes(url));
+    pickedRelays = send?.relays?.length ? send.relays : null;
+    const same = (url: string) => url.trim().toLowerCase().replace(/\/+$/, '');
+    const picked = pickedRelays?.map(same);
     chosenRelays.clear();
-    for (const url of kept.length ? kept : allRelays) chosenRelays.add(url);
+    for (const url of allRelays) if (!picked || picked.includes(same(url))) chosenRelays.add(url);
     isSensitive = !!send?.sensitive;
     const at = send?.publishAt;
     // A time that has passed would be refused: the post waits for a new one.
@@ -3335,7 +3347,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
           const remote = all[activeId] || null;
           if (!remote) {
             loadEditor(null);
-          } else if (contentSum(remote) !== contentSum(noteFields())) {
+          } else if (contentSum(remote) !== activeLoadedSum && contentSum(remote) !== contentSum(noteFields())) {
             loadEditor(remote);
           } else {
             activeLoadedRelayAt = remote.relay?.at ?? activeLoadedRelayAt;
@@ -5167,10 +5179,14 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
     modes.className = 'mono-relay-modes';
     const allBtn = document.createElement('button');
     allBtn.type = 'button';
-    allBtn.className = 'mono-relay-mode' + (relayMode === 'all' ? ' on' : '');
+    allBtn.className = 'mono-relay-mode' + (relayMode === 'all' && !relaysMissing() ? ' on' : '');
     allBtn.setAttribute('data-mono', 'relay-mode-all');
     allBtn.append(ph(GlobeIcon, 14), document.createTextNode('All relays'));
     allBtn.addEventListener('click', () => {
+      if (relaysMissing()) {
+        pickedRelays = null;
+        for (const url of allRelays) chosenRelays.add(url);
+      }
       relayMode = 'all';
       sendChanged();
       paintOptionChips();
@@ -5195,7 +5211,9 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
     hint.textContent =
       relayMode === 'pantry'
         ? "If you're seeing this, you're early. Posts only to the Zap Cooking Pantry relay."
-        : 'All connected relays, plus NIP-65 inbox routing for mentions.';
+        : relaysMissing()
+          ? RELAYS_MISSING
+          : 'All connected relays, plus NIP-65 inbox routing for mentions.';
     relayPopover.appendChild(hint);
 
     if (relayMode === 'all') {
@@ -5220,8 +5238,12 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
               // None chosen used to mean all of them, which is not what it said.
               box.checked = true;
               showToast('info', 'A post needs at least one relay.');
+              return;
             }
+            const first = relaysMissing();
+            pickedRelays = null;
             sendChanged();
+            if (first) renderRelayPopover();
           };
           label.append(box, document.createTextNode(url));
           list.appendChild(label);
@@ -5598,6 +5620,8 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
     });
   }
 
+  const RELAYS_MISSING = "The relays picked for this draft aren't in your list here. Choose where it goes.";
+
   function postValidation(): string | null {
     if (currentTab === 'recipes') {
       const missing = recipeMissingFields();
@@ -5619,6 +5643,10 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
       return 'A poll needs its question and two filled options.';
     if (!isReplyMode && currentTab === 'notes' && devReplyExpanded && devReplyInput && devReplyInput.isConnected && devReplyInput.value.trim() && !replyTo)
       return 'Load the reply-to note first (press Enter or click Load), or clear the field.';
+    if (relaysMissing()) {
+      if (relayPopover.hidden) renderRelayPopover();
+      return RELAYS_MISSING;
+    }
     return null;
   }
 
@@ -6628,7 +6656,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
     }
 
     const useCustomRelaySubset =
-      activeRelayMode === 'all' && chosenRelays.size > 0 && chosenRelays.size < allRelays.length;
+      activeRelayMode === 'all' && (!!pickedRelays || chosenRelays.size < allRelays.length);
 
     if (live && !dryRunRequested() && !useCustomRelaySubset) {
       const replaces = replacesUnsent ? [replacesUnsent] : [];

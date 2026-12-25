@@ -1603,6 +1603,35 @@ describe('what Post sends', () => {
     expect(stored()[0].send).toEqual({ publishAt: at, relays: ['wss://two.example'] });
   });
 
+  it('waits for a choice when the relays picked are not in the list here', async () => {
+    const gone = ['wss://elsewhere.example'];
+    store({ id: 'n1', text: 'For a few', send: { relays: gone } });
+    await mount({ tab: 'notes', live: true });
+    countdown(false);
+    type('For a few.');
+    el('post').click();
+    await settle();
+    expect(el('err').textContent).toContain('Choose where it goes');
+    expect(h.posted).toEqual([]);
+    const boxes = [...container.querySelectorAll<HTMLInputElement>('.mono-relay-item input')];
+    expect(boxes.map((b) => b.checked)).toEqual([false, false]);
+    expect(el('relay-mode-all').classList.contains('on')).toBe(false);
+    el('relay-mode-all').click();
+    el('post').click();
+    await vi.waitFor(() => expect(h.posted).toHaveLength(1));
+  });
+
+  it('keeps the relays picked elsewhere through an edit here', async () => {
+    const relays = ['wss://elsewhere.example', 'wss://two.example/'];
+    store({ id: 'n1', text: 'For a few', send: { relays } });
+    const handle = await mount({ tab: 'notes' });
+    tool('[title="Where this posts"]');
+    expect([...container.querySelectorAll<HTMLInputElement>('.mono-relay-item input')].map((b) => b.checked)).toEqual([false, true]);
+    type('For a few more');
+    handle.destroy();
+    expect(stored()[0]).toMatchObject({ text: 'For a few more', send: { relays } });
+  });
+
   it('lets go of a time that has passed', async () => {
     store({ id: 'n1', text: 'Late', send: { publishAt: 1000 } });
     await mount({ tab: 'notes' });

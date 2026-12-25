@@ -95,15 +95,56 @@ export interface RelayPointer {
   sum: string;
 }
 
-/** How a draft will be sent, where that is not the usual way. It stays on this
- *  device: other apps read the relay copy, and it has no place for this. */
+/** How a draft will be sent, where that is not the usual way. All but the time
+ *  goes with the relay copy (see `sendTags`). */
 export interface SendChoices {
   pantryOnly?: true;
   /** The relays picked, when not all of them. */
   relays?: string[];
   sensitive?: true;
-  /** Unix seconds. */
+  /** Put back to all relays after relays had another choice: said out loud, since
+   *  a copy that says nothing (another app's) leaves the choice standing. */
+  toAll?: true;
+  /** Unix seconds. This device only. */
   publishAt?: number;
+}
+
+/** In a draft's inner event: 'pantry', 'all', or 'relays' and their URLs. */
+const SEND_TAG = 'zapcooking-send';
+
+const narrowed = (send: SendChoices | undefined) => !!(send?.pantryOnly || send?.relays?.length);
+
+/** The choices as the relay copy carries them; none for the usual way. */
+function sendTags(send: SendChoices | undefined): string[][] {
+  if (!send || !(narrowed(send) || send.sensitive || send.toAll)) return [];
+  return [
+    send.pantryOnly
+      ? [SEND_TAG, 'pantry']
+      : send.relays?.length
+        ? [SEND_TAG, 'relays', ...[...send.relays].sort()]
+        : [SEND_TAG, 'all'],
+    ...(send.sensitive ? [['content-warning', '']] : [])
+  ];
+}
+
+function sendFromTags(tags: string[][]): SendChoices | undefined {
+  const [, to, ...urls] = tags.find((t) => t[0] === SEND_TAG) || [];
+  const relays = urls.filter((u) => /^wss?:\/\//i.test(u));
+  const send: SendChoices = {
+    ...(to === 'pantry' ? { pantryOnly: true } : {}),
+    ...(to === 'relays' && relays.length ? { relays } : {}),
+    ...(to === 'all' ? { toAll: true } : {}),
+    ...(tags.some((t) => t[0] === 'content-warning') ? { sensitive: true } : {})
+  };
+  return Object.keys(send).length ? send : undefined;
+}
+
+/** A relay copy's choices over this device's. One that doesn't say where it goes
+ *  (another app saved it) takes nothing away: the note could go public. */
+function mergeSend(local: SendChoices | undefined, remote: SendChoices | undefined): SendChoices | undefined {
+  if (!remote) return local;
+  if (!narrowed(remote) && !remote.toAll) return { ...local, ...remote };
+  return { ...remote, ...(local?.publishAt ? { publishAt: local.publishAt } : {}) };
 }
 
 export interface ComposerDraft {
@@ -169,8 +210,8 @@ export function draftHasContent(d: Pick<ComposerDraft, 'text' | 'media' | 'poll'
   );
 }
 
-/** A short fingerprint of what a person wrote; the push gate. */
-export function contentSum(d: Pick<ComposerDraft, 'kind' | 'text' | 'media' | 'poll'>): string {
+/** A short fingerprint of what a person wrote and how it is to be sent; the push gate. */
+export function contentSum(d: Pick<ComposerDraft, 'kind' | 'text' | 'media' | 'poll' | 'send'>): string {
   const pollPart = d.poll
     ? [
         d.poll.options.map(trimmed),
@@ -192,7 +233,8 @@ export function contentSum(d: Pick<ComposerDraft, 'kind' | 'text' | 'media' | 'p
         '';
       return `${ref}|${(m && m.alt) || ''}`;
     }),
-    pollPart
+    pollPart,
+    ...(narrowed(d.send) || d.send?.sensitive ? sendTags(d.send) : [])
   ]);
   let h = 0x811c9dc5;
   for (let i = 0; i < src.length; i++) {
@@ -268,11 +310,15 @@ export function writeDraft(
   // Saving what is already there (opening it, switching tabs, Sync now) is
   // not an edit: it keeps its time, so an untouched draft is not shown as
   // "just now" and does not jump to the top of the list.
-  const unchanged = !!prev && contentSum(prev) === contentSum(fields);
+  let send = 'send' in fields ? fields.send : prev?.send;
+  if (prev?.relay && !narrowed(send) && sendTags(prev.send).length) {
+    send = { ...send, toAll: true };
+  }
+  const unchanged = !!prev && contentSum(prev) === contentSum({ ...fields, send });
   nextAll[draftId] = {
     id: draftId,
-    ...(prev?.send ? { send: prev.send } : {}),
     ...fields,
+    send,
     createdAt: prev ? prev.createdAt : nowMs,
     updatedAt: unchanged ? prev.updatedAt : nowMs,
     ...(prev && prev.relay ? { relay: prev.relay } : {})
@@ -331,6 +377,7 @@ export function buildInner(
     tags.push(['polltype', d.poll.multiple ? 'multiplechoice' : 'singlechoice']);
     // The duration as chosen; resolved to endsAt only when it is posted.
     if (d.poll.ends) tags.push(['zc-ends', JSON.stringify(d.poll.ends)]);
+    tags.push(...sendTags(d.send));
     return { kind: POLL_KIND, created_at: o.nowSecs, tags, content: trimmed(d.text) };
   }
   const inner = o.core.draftToEvent(
@@ -338,7 +385,7 @@ export function buildInner(
     { selfPubkey: o.selfPubkey, NT: o.NT, now: o.nowSecs, clientTag: false }
   );
   if (!inner) return null;
-  return { ...inner, tags: [client, ...((inner.tags as string[][]) || [])] };
+  return { ...inner, tags: [client, ...((inner.tags as string[][]) || []), ...sendTags(d.send)] };
 }
 
 /** The inner event back into a draft's fields; null when it is not one
@@ -354,6 +401,8 @@ export function parseInner(
   const tags = (ev.tags as unknown[]).filter(
     (t): t is string[] => Array.isArray(t) && t.every((x) => typeof x === 'string')
   );
+  const sent = sendFromTags(tags);
+  const send = sent ? { send: sent } : {};
   if (k === POLL_KIND) {
     const options = tags.filter((t) => t[0] === 'option' && t[2]).map((t) => t[2]);
     while (options.length < 2) options.push('');
@@ -369,14 +418,15 @@ export function parseInner(
       kind: 'poll',
       text: ev.content,
       media: [],
-      poll: { options, multiple: type === 'multiplechoice', ...(ends ? { ends } : {}) }
+      poll: { options, multiple: type === 'multiplechoice', ...(ends ? { ends } : {}) },
+      ...send
     };
   }
   if (k !== NOTE_KIND) return null;
   const note = o.core.draftFromEvent(ev, o.selfPubkey);
   // A reply is continued from the note it answers, not from here.
   if (!note || note.replyTo) return null;
-  return { kind: 'note', text: note.text, media: note.media || [], poll: null };
+  return { kind: 'note', text: note.text, media: note.media || [], poll: null, ...send };
 }
 
 export function wrapTags(d: string, k: number, nowSecs: number): string[][] {
@@ -512,6 +562,19 @@ export function mergeRemote(
           next[it.d] = { ...local, relay: { d: it.d, k: it.k, at: it.at, sum } };
           continue;
         }
+        // The same note, sent another way: not two drafts. What is chosen here goes
+        // up, unless it would make public what the other copy keeps from that.
+        const words = (d: DraftFields) => contentSum({ ...d, send: undefined });
+        if (words(local) === words(it.fields) && !hasStagedMedia(local.media)) {
+          const theirs = narrowed(it.fields.send) && !narrowed(local.send);
+          const send = theirs ? mergeSend(local.send, it.fields.send) : local.send;
+          next[it.d] = {
+            ...local,
+            send: local.send?.sensitive || it.fields.send?.sensitive ? { ...send, sensitive: true } : send,
+            relay: { d: it.d, k: it.k, at: it.at, sum }
+          };
+          continue;
+        }
         // Concurrent edit on another device: keep the newer remote copy under
         // `it.d` and fork the unsynced local edit to a new draft id so the next
         // push never overwrites the remote version.
@@ -521,11 +584,11 @@ export function mergeRemote(
         forked[it.d] = forkId;
       }
     }
+    const send = mergeSend(local?.send, it.fields.send);
     next[it.d] = {
       id: it.d,
       ...it.fields,
-      // Still this person's note: another device's edit does not make it public.
-      ...(local?.send ? { send: local.send } : {}),
+      ...(send ? { send } : {}),
       createdAt: local && !forked[it.d] ? local.createdAt : it.at * 1000,
       updatedAt:
         local && !forked[it.d] && local.updatedAt > it.at * 1000 ? local.updatedAt : it.at * 1000,

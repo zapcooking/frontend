@@ -30,7 +30,9 @@ import {
   type CoreHelpers,
   type DraftFields,
   type DraftMap,
-  type SyncIO
+  type SyncIO,
+  type ComposerDraft,
+  type SendChoices,
 } from './composerDrafts';
 
 /**
@@ -1305,6 +1307,7 @@ describe('adoptAnonDrafts on sign-in', () => {
 describe('how a draft is sent', () => {
   const fields = { kind: 'note' as const, text: 'Soup', media: [], poll: null };
   const send = { pantryOnly: true as const };
+  const me = 'a'.repeat(64);
 
   it('stays with it through a save that does not mention it, and another device\'s edit', () => {
     const one = writeDraft({}, {}, 'n1', { ...fields, send }, 1000);
@@ -1315,9 +1318,74 @@ describe('how a draft is sent', () => {
     expect(merged.all.n1).toMatchObject({ text: 'Theirs', send });
   });
 
-  it('goes back to the usual way when told to, and is no reason to upload it again', () => {
+  it('goes back to the usual way when told to', () => {
     const one = writeDraft({}, {}, 'n1', { ...fields, send }, 1000);
-    expect(contentSum(one.all.n1)).toBe(contentSum(fields));
     expect(writeDraft(one.all, {}, 'n1', { ...fields, send: undefined }, 2000).all.n1.send).toBeUndefined();
+  });
+
+  const inner = (d: Partial<ComposerDraft>) =>
+    buildInner({ id: 'n1', createdAt: 1, updatedAt: 1, ...fields, ...d } as ComposerDraft, {
+      core,
+      selfPubkey: me,
+      NT: nostrTools,
+      nowSecs: 50
+    })!;
+  /** What another device reads from this one's copy. */
+  const read = (d: Partial<ComposerDraft>, k = 1) => parseInner(inner(d), k, { core, selfPubkey: me })!;
+  const onRelays = (d: Partial<ComposerDraft>, at = 2) =>
+    ({ id: 'n1', createdAt: 1, updatedAt: 1, ...fields, ...d, relay: { d: 'n1', k: 1, at, sum: contentSum({ ...fields, ...d }) } }) as ComposerDraft;
+
+  it('goes to a second device, all but the time', () => {
+    const relays = ['wss://b.example', 'wss://a.example/'];
+    for (const [has, gets] of [
+      [{ pantryOnly: true, sensitive: true, publishAt: 99 }, { pantryOnly: true, sensitive: true }],
+      [{ relays }, { relays: [...relays].sort() }],
+      [{ sensitive: true }, { sensitive: true, toAll: true }]
+    ] as [SendChoices, SendChoices][]) {
+      expect(read({ send: has }).send).toEqual(gets);
+      // The same draft there: nothing to upload back.
+      expect(contentSum({ ...fields, send: gets })).toBe(contentSum({ ...fields, send: has }));
+      const poll = { kind: 'poll' as const, poll: { options: ['a', 'b'], multiple: false }, send: has };
+      expect(read(poll, 1068).send).toEqual(gets);
+    }
+  });
+
+  it('adds nothing to a draft sent the usual way', () => {
+    const tags = JSON.stringify(inner({}).tags);
+    expect(JSON.stringify(inner({ send: { publishAt: 99 } }).tags)).toBe(tags);
+    expect(tags).not.toContain('zapcooking-send');
+    expect(contentSum({ ...fields, send: { publishAt: 99 } })).toBe(contentSum(fields));
+  });
+
+  it('is uploaded again when it changes', () => {
+    const one = writeDraft({ n1: onRelays({}) }, {}, 'n1', { ...fields, send }, 2000);
+    expect(needsPush(one.all.n1)).toBe(true);
+  });
+
+  it('is put back to all relays on the other device too', () => {
+    const { all } = writeDraft({ n1: onRelays({ send }) }, {}, 'n1', { ...fields, send: undefined }, 2000);
+    expect(needsPush(all.n1)).toBe(true);
+    const there = mergeRemote({ n1: onRelays({ send }) }, {}, [{ d: 'n1', k: 1, at: 9, fields: read(all.n1) }]);
+    expect(there.all.n1.send?.pantryOnly).toBeUndefined();
+    expect(needsPush(there.all.n1)).toBe(false);
+  });
+
+  it('survives a copy that says nothing about it, and goes back up', () => {
+    const there = mergeRemote({ n1: onRelays({ send }) }, {}, [
+      { d: 'n1', k: 1, at: 9, fields: { ...fields, text: 'From another app' } }
+    ]);
+    expect(there.all.n1).toMatchObject({ text: 'From another app', send });
+    expect(needsPush(there.all.n1)).toBe(true);
+  });
+
+  it('is not a reason for two drafts, and never widens a draft on its own', () => {
+    const at = (local: SendChoices | undefined, remote: SendChoices | undefined) => {
+      const all = writeDraft({ n1: onRelays({}) }, {}, 'n1', { ...fields, send: local }, 2000).all;
+      return mergeRemote(all, {}, [{ d: 'n1', k: 1, at: 9, fields: { ...fields, send: remote } }]);
+    };
+    const mine = at({ sensitive: true }, { pantryOnly: true });
+    expect(Object.keys(mine.all)).toEqual(['n1']);
+    expect(mine.all.n1.send).toMatchObject({ pantryOnly: true, sensitive: true });
+    expect(at({ pantryOnly: true }, { toAll: true }).all.n1.send).toMatchObject({ pantryOnly: true });
   });
 });
