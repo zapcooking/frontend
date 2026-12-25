@@ -23,6 +23,7 @@ import {
   type EncryptionMethod
 } from '$lib/encryptionService';
 import { isOver, type AskAgain } from '$lib/askAgain';
+import { fingerprintWalletData } from './fingerprint';
 import {
   NWC_BACKUP_D_TAG,
   NWC_BACKUP_EVENT_KIND,
@@ -115,6 +116,7 @@ export async function backupNwcToNostr(pubkey: string, nwcConnectionString: stri
   console.log('[NWC Backup] Publishing backup to Nostr relays...');
   await saveBackup(ndkEvent, pubkey, ndkInstance);
 
+  noteOurs(pubkey, ndkEvent, nwcConnectionString);
   console.log('[NWC Backup] NWC connection backed up to Nostr successfully');
   return ndkEvent.rawEvent();
 }
@@ -192,6 +194,7 @@ async function openNwcBackup(
     throw new Error('Decrypted data does not appear to be a valid NWC connection string.');
   }
 
+  if (ours) noteOurs(pubkey, event, connectionString);
   if (source === 'session') return { connection: connectionString };
   // Through the normal guarded path. Best effort — the restore stands
   // either way, and a blocked session (NIP-46) keeps the old backup.
@@ -350,6 +353,36 @@ export async function isNwcConnectionBackedUp(
     }
   }
   return unread ? null : false;
+}
+
+/** This app keeps one NWC backup per account. Which connection it held when last opened or saved
+ * here, by fingerprint, so an extension needn't be asked again. A session that holds its key can
+ * read the backup instead, and keeps nothing here. */
+const OURS_KEY = 'zapcooking_nwc_backup_of_';
+function noteOurs(pubkey: string, event: { created_at?: number }, connection: string): void {
+  if (canDecryptSilently()) return;
+  try {
+    const of = fingerprintWalletData(connection.trim());
+    localStorage.setItem(OURS_KEY + pubkey, `${event.created_at} ${of}`);
+  } catch {
+    /* storage full or blocked: it can't be told then */
+  }
+}
+
+/** Does this app's own backup hold THIS connection? Null when it can't tell without a prompt. */
+export async function isOurNwcBackupOf(pubkey: string, connection: string): Promise<boolean | null> {
+  const { events } = await searchWalletBackups(pubkey).done;
+  const [event] = pickOurs(events, pubkey);
+  if (!event) return false;
+  try {
+    const [at, of] = (localStorage.getItem(OURS_KEY + pubkey) ?? '').split(' ');
+    if (at === String(event.created_at)) return of === fingerprintWalletData(connection.trim());
+    if (!canDecryptSilently()) return null;
+    const saved = await decrypt(pubkey, event.content, backupMethod(event));
+    return saved ? saved.trim() === connection.trim() : null;
+  } catch {
+    return null;
+  }
 }
 
 /**

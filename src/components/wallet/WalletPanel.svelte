@@ -51,7 +51,7 @@
     parseNwcUrl,
     getNwcInfo,
     connectNwc,
-    isNwcConnected,
+    isNwcConnectedTo,
     getNwcLud16
   } from '$lib/wallet/nwc';
   import {
@@ -691,6 +691,12 @@
     settingsView = settingsView === 'settings' ? null : 'settings';
   }
 
+  /** Runs `done` once what it is on has been shown long enough to read. */
+  function after(_: HTMLElement, done: () => void) {
+    const timer = setTimeout(done, 5000);
+    return { destroy: () => clearTimeout(timer) };
+  }
+
   function backToActivity() {
     // Each screen is left as its own arrow would leave it.
     while (showSendModal || showReceiveModal || nwcWalletInfo || sparkWalletInfo || walletToDelete) {
@@ -700,7 +706,7 @@
   }
 
   function toggleSettings() {
-    if (isDeletingWallet) return;
+    if (isDeletingWallet || isSending || isSendingOnchain) return;
     const open = settingsView === null;
     backToActivity();
     if (open) settingsView = 'settings';
@@ -1259,8 +1265,15 @@
     }
   }
 
+  /** The wallet whose history is loading, and which load it is: a switch starts another. */
+  let historyOf: number | undefined;
+  let historyLoad = 0;
+
   async function loadTransactionHistory(reset = false) {
-    if (isLoadingHistory) return;
+    const of = $activeWallet?.id;
+    if (isLoadingHistory && historyOf === of) return;
+    historyOf = of;
+    const load = ++historyLoad;
     isLoadingHistory = true;
     try {
       // Build existing IDs set for deduplication
@@ -1283,6 +1296,7 @@
         toTimestamp,
         existingIds
       });
+      if (load !== historyLoad || $activeWallet?.id !== of) return;
 
       if (reset) {
         transactions = result.transactions;
@@ -1373,7 +1387,7 @@
     } catch (e) {
       console.error('Failed to load transaction history:', e);
     } finally {
-      isLoadingHistory = false;
+      if (load === historyLoad) isLoadingHistory = false;
     }
   }
 
@@ -1398,6 +1412,7 @@
       if (zapInfo?.isZap && zapInfo.pubkey) {
         // Try to get profile name
         const profileName = await getProfileName(zapInfo.pubkey);
+        if (transactions[i]?.id !== tx.id) return; // another list by now
         const displayName = profileName || formatPubkeyShort(zapInfo.pubkey);
 
         // Update transaction with zap description and comment
@@ -2544,13 +2559,15 @@
   /** Returns what the person should know about it, if anything. Throws if it wasn't deleted. */
   async function deleteWalletBackup(wallet: { kind: number; data: string }): Promise<string> {
     let result: { left: number; unanswered: number };
+    let olderNote = '';
     if (wallet.kind === 4) {
       // Legacy backups (d-tag 'spark-wallet-backup' with no walletId suffix)
       // predate the per-wallet d-tag scheme and can't be targeted by our delete
       // flow. Say so instead of silently no-op'ing.
       const backups = await listSparkBackups($userPublickey);
       if (backups.some((b) => b.isLegacy)) {
-        return "Legacy wallet backups can't be deleted by Zap Cooking.";
+        olderNote = "Legacy wallet backups can't be deleted by Zap Cooking.";
+        if (!backups.some((b) => b.walletId === wallet.data)) return olderNote;
       }
       result = await deleteSparkBackupFromNostr(
         $userPublickey,
@@ -2568,10 +2585,10 @@
     if (result.unanswered) {
       return `The backup was deleted, but ${relays(result.unanswered)} didn't answer and may still have a copy.`;
     }
-    return '';
+    return olderNote && `The backup was deleted. ${olderNote}`;
   }
 
-  let backupToDelete: { kind: number; data: string; name: string } | null = null;
+  let backupToDelete: { kind: number; data: string; name: string; certain: boolean } | null = null;
   let isDeletingBackup = false;
   /** Backups made or deleted here, so the screen that lists them looks again. */
   let backupChanges = 0;
@@ -2591,7 +2608,10 @@
       const note = await deleteWalletBackup(wallet);
       if (note) errorMessage = note;
       else successMessage = 'The backup was deleted.';
-      if ($activeWallet?.data === wallet.data) void checkActiveWalletBackup();
+      if ($activeWallet?.data === wallet.data) {
+        activeWalletBackedUp = null; // or the answer from before stands
+        void checkActiveWalletBackup();
+      }
     } catch (e) {
       errorMessage = getSignerErrorMessage(e, "The backup couldn't be deleted.");
     } finally {
@@ -2630,6 +2650,9 @@
 
   async function handleSetActive(walletId: number) {
     setActiveWallet(walletId);
+    transactions = [];
+    hasMoreTransactions = false;
+    void loadTransactionHistory(true);
     await refreshBalance();
   }
 
@@ -2834,7 +2857,7 @@
       // Paper backups never touch the relays — the completion flag the
       // write-down flow sets is the only record of them.
       const paperDone =
-        browser && !!localStorage.getItem(`${BACKUP_STATUS_KEY}_${$userPublickey}`);
+        browser && localStorage.getItem(`${BACKUP_STATUS_KEY}_${$userPublickey}`) === 'paper';
       activeWalletBackedUp = paperDone ? true : onRelay;
     } catch {
       activeWalletBackedUp = null;
@@ -3002,7 +3025,7 @@
       }
 
       // Ensure NWC is connected before fetching info
-      if (!isNwcConnected()) {
+      if (!isNwcConnectedTo(wallet.data)) {
         await connectNwc(wallet.data);
       }
 
@@ -3216,8 +3239,10 @@
   {/if}
 
   {#if successMessage && portalTarget}
+    {#key successMessage}
     <div use:portal={portalTarget}>
       <div
+        use:after={() => (successMessage = '')}
         class="wallet-toast fixed top-4 left-4 right-4 mx-auto p-4 rounded-lg flex items-center gap-3 shadow-xl border z-[10002]"
         style="background-color: var(--color-bg-primary); border-color: var(--color-success); color: var(--color-success);"
       >
@@ -3229,6 +3254,7 @@
         >
       </div>
     </div>
+    {/key}
   {/if}
 
   {#if !showPicker}
@@ -3280,6 +3306,7 @@
           : $walletLoading || isLoadingHistory}
       compact={isPanelScrolled}
       inSettings={settingsView !== null}
+      settingsLocked={isDeletingWallet || isSending || isSendingOnchain}
       needsAttention={kind === 'spark' && $sparkWalletInitialized && !$sparkLightningAddressStore}
       actions={dashboardView === 'home' && (kind === 'spark' || kind === 'nwc')}
       on:toggleVisible={toggleBalanceVisibility}
@@ -3528,8 +3555,13 @@
           </div>
         {/if}
 
+        {#if kind === 'webln' && $activeWallet}
+          <p class="wallet-hint">
+            Payments made with your browser wallet are listed in its extension. These are of {$activeWallet.name}.
+          </p>
+        {/if}
         <h2 class="wallet-caption">Activity</h2>
-        {#if kind === 'webln' || kind === 'bitcoin-connect'}
+        {#if (kind === 'webln' && !$activeWallet) || kind === 'bitcoin-connect'}
           <p class="wallet-empty">
             <ClockIcon size={32} class="mx-auto mb-3" />
             Your payments are listed in {kind === 'webln'
@@ -3665,7 +3697,7 @@
           </div>
         </section>
 
-        {#if kind === 'spark'}
+        {#if $activeWallet?.kind === 4}
           <section class="wallet-section">
             <h3 class="wallet-caption">Stable balance</h3>
             <div class="wallet-card">
@@ -3720,8 +3752,8 @@
           </section>
         {/if}
 
-        {#if kind === 'spark' || (kind === 'nwc' && nwcLud16)}
-          {@const address = kind === 'spark' ? $sparkLightningAddressStore : nwcLud16}
+        {#if $activeWallet?.kind === 4 || ($activeWallet?.kind === 3 && nwcLud16)}
+          {@const address = $activeWallet.kind === 4 ? $sparkLightningAddressStore : nwcLud16}
           <section class="wallet-section">
             <h3 class="wallet-caption">Lightning address</h3>
             <div class="wallet-row">
@@ -3762,7 +3794,7 @@
           <div class="wallet-row">
             <div class="flex-1 min-w-0">
               <div class="wallet-row-name">Currency</div>
-              <div class="wallet-row-about">Tap the balance to switch between it and sats</div>
+              <div class="wallet-row-about">Tap the balance to switch</div>
             </div>
             <CurrencySelector />
           </div>
@@ -3787,7 +3819,7 @@
           on:reveal={(e) =>
             e.detail.kind === 3 ? revealConnection(e.detail.data) : handleRevealMnemonic()}
           on:save={(e) => saveWalletBackup(e.detail)}
-          on:remove={(e) => (backupToDelete = e.detail)}
+          on:remove={(e) => (backupToDelete = { ...e.detail.wallet, certain: e.detail.certain })}
           on:check={(e) => {
             checkRelayBackupsWalletType = e.detail.kind === 3 ? 'nwc' : 'spark';
             showCheckRelayBackupsModal = true;
@@ -4711,7 +4743,8 @@
 
   <!-- This portal sits alongside the parent wallet modal at <body> level.
        It must clear Modal.svelte's z-[10000] backdrop. -->
-  {#if (revealedMnemonic || revealedConnection) && portalTarget}
+  <!-- The reminder on the first screen shows the phrase in place. -->
+  {#if (revealedMnemonic || revealedConnection) && !(showPaperBackupInline && dashboardView === 'home') && portalTarget}
     <div use:portal={portalTarget}>
       <div
         class="fixed inset-0 bg-black/50 flex z-[10001] p-4"
@@ -5264,8 +5297,14 @@
             Delete this backup?
           </h2>
           <p class="text-caption mb-4">
-            The backup of {backupToDelete.name} is deleted from Nostr. The wallet stays connected here. Without
-            a backup, keep its {backupToDelete.kind === 3 ? 'connection string' : 'recovery phrase'} somewhere safe.
+            {#if backupToDelete.certain || backupToDelete.kind !== 3}
+              The backup of {backupToDelete.name} is deleted from Nostr. The wallet stays connected here. Without
+              a backup, keep its {backupToDelete.kind === 3 ? 'connection string' : 'recovery phrase'} somewhere
+              safe.
+            {:else}
+              Zap Cooking keeps one NWC backup on Nostr, and it may be of a wallet that isn't connected here.
+              If it's deleted, that wallet can't be restored from it.
+            {/if}
           </p>
           <div class="flex gap-3">
             <Button variant="outline" on:click={() => (backupToDelete = null)} disabled={isDeletingBackup} class="flex-1">
@@ -5337,7 +5376,13 @@
   <!-- Send Modal -->
   {#if dashboardView === 'send'}
     <div class="wallet-scroll send-view">
-      <button type="button" class="wallet-back" on:click={closeOverlayView}>
+      <!-- Not while a payment is on its way: how it ends is said here. -->
+      <button
+        type="button"
+        class="wallet-back"
+        on:click={closeOverlayView}
+        disabled={isSending || isSendingOnchain}
+      >
         <ArrowLeftIcon size={16} weight="bold" /> Activity
       </button>
       <h2 class="wallet-title">Send</h2>
@@ -6619,6 +6664,10 @@
     font-weight: 600;
     color: var(--color-caption);
     cursor: pointer;
+  }
+  .wallet-back:disabled {
+    opacity: 0.5;
+    cursor: not-allowed;
   }
   .wallet-back:hover:not(:disabled) {
     color: var(--color-text-primary);

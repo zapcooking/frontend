@@ -1,6 +1,7 @@
 import { writable, derived, get } from 'svelte/store';
 import { browser } from '$app/environment';
 import { ndk, userPublickey } from '$lib/nostr';
+import { fingerprintWalletData } from './fingerprint';
 import { onAccountDataReset } from '$lib/sessionCleanup';
 import { isUnapproved } from '$lib/askAgain';
 import { isOutOfDate } from '$lib/otherTabAccount';
@@ -68,17 +69,7 @@ function isEncryptedData(value: unknown): value is EncryptedData {
   );
 }
 
-// FNV-1a fingerprint of wallet data (NWC connection string / Spark wallet
-// id). Safe for storage keys and records — unlike the raw NWC string,
-// which is a live payment authorization.
-export function fingerprintWalletData(data: string): string {
-  let h = 0x811c9dc5;
-  for (let i = 0; i < data.length; i++) {
-    h ^= data.charCodeAt(i);
-    h = Math.imul(h, 0x01000193);
-  }
-  return (h >>> 0).toString(16);
-}
+export { fingerprintWalletData };
 
 // Last envelope seen per wallet id — lets a save whose re-encrypt fails
 // (signer denied) keep the prior envelope instead of dropping to

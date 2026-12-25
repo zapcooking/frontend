@@ -3,6 +3,7 @@
   import { createEventDispatcher } from 'svelte';
   import type { Wallet } from '$lib/wallet';
   import { savedBackups, type SavedBackups } from '$lib/wallet/walletBackupSearch';
+  import { isOurNwcBackupOf } from '$lib/wallet/nwcBackup';
   import WalletKindIcon from './WalletKindIcon.svelte';
   import CheckCircleIcon from 'phosphor-svelte/lib/CheckCircle';
 
@@ -17,7 +18,8 @@
   const dispatch = createEventDispatcher<{
     reveal: Wallet;
     save: Wallet;
-    remove: Wallet;
+    /** `certain`: the backup is known to be of this wallet. */
+    remove: { wallet: Wallet; certain: boolean };
     check: Wallet;
     download: Wallet;
     help: void;
@@ -25,17 +27,25 @@
 
   let saved: SavedBackups | null = null;
   let looking = 0;
-  $: void look(pubkey, changes);
-  async function look(of: string, _changes: number) {
+  /** By wallet id: is the one NWC backup of this wallet? Null when only the signer could tell. */
+  let isOf: Record<number, boolean | null> = {};
+  $: void look(pubkey, wallets, changes);
+  async function look(of: string, among: Wallet[], _changes: number) {
     const mine = ++looking;
     saved = null;
-    const found = await savedBackups(of).catch(() => null);
-    if (mine === looking) saved = found ?? { complete: false, spark: {} };
+    const found = (await savedBackups(of).catch(() => null)) ?? { complete: false, spark: {} };
+    const whose: typeof isOf = {};
+    if (found.nwc)
+      for (const w of among)
+        if (w.kind === 3) whose[w.id] = await isOurNwcBackupOf(of, w.data).catch(() => null);
+    if (mine !== looking) return;
+    isOf = whose;
+    saved = found;
   }
 
-  // There is one backup for NWC, and which wallet it is of only the signer can tell.
-  $: severalNwc = wallets.filter((w) => w.kind === 3).length > 1;
-
+  const day = (at: number) => new Date(at * 1000).toLocaleDateString();
+  /** Entries from before a Spark wallet was saved with its id. */
+  const unnamed = (w: Wallet) => w.kind === 4 && !/^[0-9a-f]{16}$/.test(w.data);
   const madeAt = (wallet: Wallet, from: SavedBackups | null) =>
     wallet.kind === 3 ? from?.nwc : from?.spark[wallet.data];
 </script>
@@ -45,24 +55,27 @@
 {#each wallets as wallet (wallet.id)}
   {@const nwc = wallet.kind === 3}
   {@const at = madeAt(wallet, saved)}
+  {@const certain = !!at && (!nwc || isOf[wallet.id] === true)}
   <section class="wallet-section" data-testid="wallet-backups">
     <div class="who">
       <WalletKindIcon kind={nwc ? 'nwc' : 'spark'} size={20} />
       <h3>{wallet.name}</h3>
     </div>
 
-    <p class="state" class:good={at} role="status">
-      {#if at}
+    <p class="state" class:good={certain} role="status">
+      {#if at && certain}
         <CheckCircleIcon size={16} weight="fill" class="flex-shrink-0" />
-        {#if nwc && severalNwc}
-          One NWC wallet is backed up, on {new Date(at * 1000).toLocaleDateString()}
-        {:else}
-          Backed up to Nostr on {new Date(at * 1000).toLocaleDateString()}
-        {/if}
+        Backed up to Nostr on {day(at)}
+      {:else if at && isOf[wallet.id] === false}
+        Not backed up. The NWC backup from {day(at)} is of another wallet, and backing this one up replaces it.
+      {:else if at}
+        There is an NWC backup from {day(at)}, but it may be of another wallet.
       {:else if !saved}
         Looking for a backup...
       {:else if !nwc && saved.olderSpark}
-        An older backup, from {new Date(saved.olderSpark * 1000).toLocaleDateString()}, may be of this wallet
+        An older backup, from {day(saved.olderSpark)}, may be of this wallet
+      {:else if unnamed(wallet)}
+        Can't tell if this wallet is backed up
       {:else if saved.complete}
         Not backed up to Nostr
       {:else}
@@ -82,8 +95,8 @@
       <button
         type="button"
         class="wallet-btn danger"
-        disabled={busy || !saved || (saved.complete && !at)}
-        on:click={() => dispatch('remove', wallet)}
+        disabled={busy || !saved || (saved.complete && !at && !unnamed(wallet))}
+        on:click={() => dispatch('remove', { wallet, certain })}
       >
         Delete backup
       </button>

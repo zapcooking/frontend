@@ -250,6 +250,20 @@ describe("the wallet's Send screen while a payment is pending", () => {
   });
 });
 
+it('the Send screen stays until its payment has an answer', async () => {
+  let answer: (r: PaymentResult) => void = () => {};
+  m.sendPayment.mockReturnValueOnce(new Promise((r) => (answer = r)));
+  const screen = screens["the wallet's Send screen, a Lightning address"];
+  await screen.start();
+  await press(screen.pay);
+  expect(button('Activity')?.disabled).toBe(true);
+  expect(button('Wallet settings')?.disabled).toBe(true);
+  answer({ status: 'failed', success: false, error: 'No route' } as PaymentResult);
+  await settle();
+  expect(text()).toContain('No route');
+  expect(button('Activity')?.disabled).toBe(false);
+});
+
 describe("the wallet's Send screen after a payment went through", () => {
   for (const name of [
     "the wallet's Send screen, a Lightning address",

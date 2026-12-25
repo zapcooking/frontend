@@ -13,7 +13,9 @@ const m = vi.hoisted(() => ({
   disconnect: vi.fn(),
   setActive: vi.fn(),
   savedAt: undefined as number | undefined,
-  complete: true
+  complete: true,
+  isOf: true as boolean | null,
+  history: vi.fn()
 }));
 
 vi.mock('$app/navigation', () => ({ afterNavigate: () => {}, goto: vi.fn() }));
@@ -27,7 +29,7 @@ vi.mock('$lib/wallet/walletManager', async () => {
   return {
     sendPayment: vi.fn(),
     refreshBalance: vi.fn(async () => {}),
-    getPaymentHistory: vi.fn(async () => ({ transactions: [], hasMore: false })),
+    getPaymentHistory: m.history,
     ensurePendingTransactionsLoaded: vi.fn(),
     connectWallet: vi.fn(),
     disconnectWallet: m.disconnect,
@@ -68,6 +70,9 @@ vi.mock('$lib/wallet/nwcBackup', () => ({
   hasNwcBackupInNostr: vi.fn(async () => true),
   isNwcConnectionBackedUp: vi.fn(async () => true),
   hasEncryptionSupport: () => true,
+  isOurNwcBackupOf: vi.fn(async (_: string, connection: string) =>
+    m.isOf === null ? null : m.isOf === (connection === m.connection)
+  ),
   deleteBackupFromNostr: m.deleteBackup
 }));
 vi.mock('$lib/wallet/walletBackupSearch', async (original: () => Promise<object>) => ({
@@ -98,6 +103,8 @@ beforeEach(async () => {
   Object.assign(window, { nostr: { nip44: { encrypt: vi.fn(), decrypt: vi.fn() } } });
   m.savedAt = undefined;
   m.complete = true;
+  m.isOf = true;
+  m.history.mockReset().mockResolvedValue({ transactions: [], hasMore: false });
   m.deleteBackup.mockReset().mockResolvedValue({ left: 0, unanswered: 0 });
   m.save.mockReset().mockResolvedValue(undefined);
   m.setActive.mockReset();
@@ -150,7 +157,7 @@ it('says when the backup was made, and offers to delete it only then', async () 
   m.savedAt = new Date(2026, 11, 24, 12).getTime() / 1000;
   await press('Back up to Nostr');
   expect(m.save).toHaveBeenCalledTimes(1);
-  expect(text()).toContain(`One NWC wallet is backed up, on ${new Date(m.savedAt * 1000).toLocaleDateString()}`);
+  expect(text()).toContain(`Backed up to Nostr on ${new Date(m.savedAt * 1000).toLocaleDateString()}`);
   expect(named('Delete backup')[0].disabled).toBe(false);
 });
 
@@ -188,4 +195,37 @@ it('the connection string is shown blurred, with a warning', async () => {
   expect(shown()?.className).toContain('blur-sm');
   await press('Reveal');
   expect(shown()?.className).not.toContain('blur-sm');
+});
+
+it('a backup of another wallet is not taken for one of this', async () => {
+  m.savedAt = 1;
+  m.isOf = false; // Pantry's, not Kitchen's
+  await press('Wallet settings');
+  await press('Manage backups');
+  const [kitchen, pantry] = [...document.querySelectorAll('[data-testid="wallet-backups"]')].map((e) => e.textContent);
+  expect(kitchen).toContain('is of another wallet');
+  expect(kitchen).not.toContain('Backed up to Nostr on');
+  expect(pantry).toContain('Backed up to Nostr on');
+  await press('Delete backup');
+  expect(text()).toContain("may be of a wallet that isn't connected here");
+});
+
+it("says so when it can't tell whose backup it is", async () => {
+  m.savedAt = 1;
+  m.isOf = null;
+  await press('Wallet settings');
+  await press('Manage backups');
+  expect(text()).toContain('it may be of another wallet');
+  expect(text()).not.toContain('Backed up to Nostr on');
+});
+
+const paid = (id: string, description: string, pubkey?: string) => ({
+  id, description, pubkey, type: 'incoming', amount: 5, timestamp: 1, status: 'completed'
+});
+
+it("a payment whose sender's key is made up is listed without a sender", async () => {
+  m.history.mockResolvedValue({ transactions: [paid('one', 'Soup', 'zz'), paid('two', 'Bread')], hasMore: false });
+  await press('Refresh wallet');
+  expect(document.querySelectorAll('[data-testid="wallet-tx"]')).toHaveLength(2);
+  expect(text()).toContain('Soup');
 });

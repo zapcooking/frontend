@@ -4,7 +4,6 @@
   import { nip19 } from 'nostr-tools';
   import type { Transaction } from '$lib/wallet/walletManager';
   import { mutedAuthors } from '$lib/mutedAuthors';
-  import { profileFor } from '$lib/profileStore';
   import { activityMessage, activityTime, formatActivityAmount } from '$lib/wallet/activity';
   import CustomAvatar from '../CustomAvatar.svelte';
   import CustomName from '../CustomName.svelte';
@@ -28,10 +27,10 @@
   // Sats that became dollars, or the other way around, in the same wallet.
   $: swap = !!tx.conversionFrom && incoming;
   $: onchain = !!tx.txid || !!tx.isOnchain;
-  $: person = tx.pubkey ? profileFor(tx.pubkey) : null;
-  $: handle = person && $person?.status === 'found' ? $person.profile.nip05 : undefined;
+  // It comes from an invoice's description, which can say anything.
+  $: pubkey = /^[0-9a-f]{64}$/.test(tx.pubkey ?? '') ? tx.pubkey : undefined;
   // Their zap still counts, but what they wrote isn't shown.
-  $: message = tx.pubkey && $mutedAuthors.has(tx.pubkey) ? '' : activityMessage(tx);
+  $: message = pubkey && $mutedAuthors.has(pubkey) ? '' : activityMessage({ ...tx, pubkey });
   $: title = swap ? `Converted from ${tx.conversionFrom}` : incoming ? 'Received' : 'Sent';
   $: tone = state === 'pending' ? 'waiting' : swap ? 'swap' : incoming ? 'in' : 'out';
   $: amount = `${swap ? '' : incoming ? '+' : '-'}${
@@ -41,9 +40,9 @@
 
 <div class="item" class:expanded class:animate-pulse={state === 'pending'} data-testid="wallet-tx">
   <div class="main">
-    {#if tx.pubkey}
-      <a class="face" href="/user/{nip19.npubEncode(tx.pubkey)}" aria-label="View profile">
-        <CustomAvatar pubkey={tx.pubkey} size={40} interactive={false} />
+    {#if pubkey}
+      <a class="face" href="/user/{nip19.npubEncode(pubkey)}" aria-label="View profile">
+        <CustomAvatar {pubkey} size={40} interactive={false} />
         <span class="badge {tone}">
           {#if incoming}<ArrowDownLeftIcon size={10} weight="bold" />{:else}<ArrowUpRightIcon size={10} weight="bold" />{/if}
         </span>
@@ -56,16 +55,15 @@
 
     <div class="what">
       <div class="who">
-        {#if tx.pubkey}
-          <a class="person" href="/user/{nip19.npubEncode(tx.pubkey)}"><CustomName pubkey={tx.pubkey} interactive={false} /></a>
-          {#if handle}<span class="handle" title={handle}>{handle}</span>{/if}
+        {#if pubkey}
+          <a class="person" href="/user/{nip19.npubEncode(pubkey)}"><CustomName {pubkey} interactive={false} /></a>
         {:else}
           <span class="person">{title}</span>
         {/if}
       </div>
       {#if message}
         <div class="message" class:open={expanded}>{message}</div>
-      {:else if tx.pubkey}
+      {:else if pubkey}
         <div class="small">{incoming ? 'Zapped you' : 'You zapped'}</div>
       {/if}
       {#if state === 'pending'}
@@ -226,14 +224,6 @@
   }
   a.person:hover {
     text-decoration: underline;
-  }
-  .handle {
-    min-width: 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-    font-size: 0.75rem;
-    color: var(--color-caption);
   }
   .message {
     padding-left: 0.5rem;

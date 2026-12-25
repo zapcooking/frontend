@@ -43,6 +43,7 @@ vi.mock('./walletBackupPublish', () => ({ saveBackup: publish }));
 import {
   hasNwcBackupInNostr,
   isNwcConnectionBackedUp,
+  isOurNwcBackupOf,
   restoreNwcFromAnyApp,
   restoreNwcFromNostr,
   type RestoredNwc
@@ -520,4 +521,25 @@ describe('when our own backups were made', () => {
     h.relays['wss://dead.example'] = 'refuses';
     expect(await savedBackups(ME)).toEqual({ complete: false, spark: {} });
   });
+});
+
+it("whose our backup is: known once it was opened here, until it's replaced, without asking the signer", async () => {
+  const kept = new Map<string, string>();
+  vi.stubGlobal('localStorage', {
+    getItem: (k: string) => kept.get(k) ?? null,
+    setItem: (k: string, v: string) => kept.set(k, v),
+    removeItem() {}
+  });
+  h.relays['wss://app.example'] = [saved(OURS, url('mine'), 5), saved(SIDECAR, url('theirs'), 9)];
+  expect(await isOurNwcBackupOf(ME, url('mine'))).toBeNull();
+  expect(extension).not.toHaveBeenCalled();
+  await restore();
+  extension.mockClear();
+  expect(await isOurNwcBackupOf(ME, url('mine'))).toBe(true);
+  expect(await isOurNwcBackupOf(ME, url('theirs'))).toBe(false);
+  expect([...kept.values()].join()).not.toContain('secret');
+  forgetBackupSearch(ME);
+  h.relays['wss://app.example'] = [saved(OURS, url('newer'), 6)];
+  expect(await isOurNwcBackupOf(ME, url('mine'))).toBeNull();
+  expect(extension).not.toHaveBeenCalled();
 });

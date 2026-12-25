@@ -35,6 +35,8 @@
 
   export let compact = false;
   export let inSettings = false;
+  /** Something is under way that leaving its screen would lose track of. */
+  export let settingsLocked = false;
   export let needsAttention = false;
   /** Send and Receive are offered. */
   export let actions = false;
@@ -58,7 +60,7 @@
 </script>
 
 <header class="wallet-header" class:compact>
-  <div class="row">
+  <div class="row top" class:long={!!stable || (sats ?? 0) >= 100_000}>
     <button
       type="button"
       class="balance"
@@ -105,6 +107,7 @@
         class="tool"
         class:on={inSettings}
         on:click={() => dispatch('settings')}
+        disabled={settingsLocked}
         aria-pressed={inSettings}
         title={inSettings ? 'Back to activity' : 'Wallet settings'}
         aria-label={needsAttention && !inSettings ? 'Wallet settings, something to finish' : 'Wallet settings'}
@@ -159,7 +162,9 @@
     flex-shrink: 0;
     position: relative;
     z-index: 10;
-    padding: 1.125rem 1.25rem 1rem;
+    /* Out over the panel's own side padding, to the edges of the window. */
+    margin-inline: -1rem;
+    padding: 1.125rem 2.25rem 1rem;
     color: var(--color-text-primary);
     background:
       radial-gradient(
@@ -172,7 +177,7 @@
     border-bottom: 1px solid var(--color-input-border);
   }
   .wallet-header.compact {
-    padding: 0.625rem 1.25rem;
+    padding: 0.625rem 2.25rem;
   }
   .row {
     display: flex;
@@ -180,6 +185,13 @@
     justify-content: space-between;
     gap: 0.75rem;
     min-width: 0;
+  }
+  /* A balance too long to sit beside the buttons goes below them. */
+  .top {
+    flex-wrap: wrap-reverse;
+  }
+  .tools {
+    margin-left: auto;
   }
   .balance {
     display: flex;
@@ -203,6 +215,14 @@
   }
   .compact .amount {
     font-size: 1.5rem;
+  }
+  @media (max-width: 480px) {
+    .long .amount {
+      font-size: 1.5rem;
+    }
+    .long .unit {
+      margin-bottom: 0.25rem;
+    }
   }
   .unit {
     align-self: flex-end;
@@ -253,6 +273,10 @@
     transition:
       background-color 0.15s ease,
       color 0.15s ease;
+  }
+  .tool:disabled {
+    opacity: 0.5;
+    cursor: not-allowed;
   }
   .tool:hover:not(:disabled) {
     color: var(--color-text-primary);

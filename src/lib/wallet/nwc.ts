@@ -182,7 +182,10 @@ export async function connectNwc(connectionUrl: string): Promise<boolean> {
 	// This prevents "WebSocket is closed before connection established" on Safari iOS
 	if (connectionInProgress) {
 		console.log('[NWC] Connection already in progress, waiting...')
-		return connectionInProgress
+		if (currentConnectionUrl === connectionUrl) return connectionInProgress
+		// It is to another wallet: its answer says nothing about this one.
+		await connectionInProgress.catch(() => {})
+		return connectNwc(connectionUrl)
 	}
 
 	// Start the connection with mutex

@@ -108,8 +108,8 @@
     outline: 2px solid var(--color-text-primary);
     outline-offset: 2px;
   }
-  .wallet-modal-body:has(:global(.wallet-header)) .wallet-close-btn {
-    display: none;
+  :global(.wallet-modal-body:has(.wallet-header) .wallet-close-btn) {
+    display: none !important;
   }
   /* Neutralise the panel's original full-width container styling. */
   .wallet-modal-body :global(.max-w-2xl) {
@@ -268,7 +268,7 @@
     :global(div:has(> dialog .wallet-modal-body--elevated)) {
       z-index: 10001 !important;
     }
-    .wallet-modal-body--elevated:not(:has(:global(.wallet-header))) .wallet-close-btn {
+    .wallet-modal-body--elevated .wallet-close-btn {
       display: flex;
     }
 
