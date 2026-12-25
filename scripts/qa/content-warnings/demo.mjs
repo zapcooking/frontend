@@ -50,10 +50,24 @@ const reply = make(bob, 1, 'Here is how the knife slipped https://image.example/
   ['p', alice.pubkey],
   warned('Blood')
 ]);
+const answer = make(alice, 1, 'You did that very neatly #foodstr', [
+  food,
+  ['e', hunt.id, '', 'root'],
+  ['p', bob.pubkey]
+]);
+const article = make(bob, 30023, 'We start at dawn, with sharp knives. '.repeat(40), [
+  ['d', 'field-dressing'],
+  ['title', 'Field dressing, step by step'],
+  ['summary', 'We start at dawn'],
+  ['image', 'https://image.example/field.png'],
+  food,
+  warned('Graphic photos')
+]);
 const words = {
   hunt: 'Butchering day',
   fish: 'Cleaning fish',
-  cut: 'knife slipped'
+  cut: 'knife slipped',
+  field: 'Field dressing'
 };
 const PHOTO = readFileSync(new URL('../../../static/tags/beef.webp', import.meta.url));
 
@@ -89,6 +103,8 @@ async function device() {
     loaf,
     quote,
     reply,
+    answer,
+    article,
     make(alice, 0, JSON.stringify({ name: 'Alice Bakes' })),
     make(bob, 0, JSON.stringify({ name: 'Bob Farms' }))
   ];
@@ -174,6 +190,11 @@ const steps = {
     check("…with the author's reason", await visible(post, 'Butchering a deer'));
     check('…and not its words or photo', await hidden(d, words.hunt, 'hunt.png'));
     check('…nor those of one without a reason', await hidden(d, words.fish, 'fish.png'));
+    const quoting = card(d, 'my grandfather taught me');
+    check('a post quoting it only says so', await visible(quoting, 'Sensitive content'));
+    check('a marked article is covered too', await visible(page, 'Graphic photos'));
+    check('…title and picture', await hidden(d, words.field, 'field.png'));
+    await shot(d, 'feed-article', page.getByText('Graphic photos').first());
     await shot(d, 'feed-1-before', cover(post).first());
 
     const at = page.url();
@@ -223,6 +244,27 @@ const steps = {
     check('the Media tab covers their photos', (await tiles.count()) >= 2);
     check('…and loads none of them', d.photos.length === 0, d.photos.join(' '));
     await shot(d, 'media-tab', tiles.first());
+    await d.context.close();
+  },
+
+  /** The other feed, which has its own small previews of the post above or quoted. */
+  async previews() {
+    const d = await device();
+    const { page } = d;
+    const mine = `${BASE}/user/${nip19.npubEncode(alice.pubkey)}`;
+    for (const [tab, text, what] of [
+      ['replies', 'very neatly', 'a reply'],
+      ['posts', 'my grandfather taught me', 'a quoting post']
+    ]) {
+      await goTo(page, `${mine}/${tab}`);
+      check(`${what} is readable`, await visible(page, text));
+      check(
+        '…the post it is about only says Sensitive content',
+        await visible(page, 'Sensitive content')
+      );
+      check('…and not its words or photo', await hidden(d, words.hunt, 'hunt.png'));
+      await shot(d, `preview-${tab}`, page.getByText('Sensitive content').first());
+    }
     await d.context.close();
   },
 

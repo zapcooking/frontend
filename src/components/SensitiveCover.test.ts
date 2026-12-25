@@ -5,6 +5,7 @@ import { readFileSync, readdirSync } from 'node:fs';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { nip19 } from 'nostr-tools';
 import type { ComponentType } from 'svelte';
+import type { Writable } from 'svelte/store';
 
 vi.mock('$app/environment', () => ({ browser: true }));
 // Node gets Svelte's server build, where onMount does nothing.
@@ -43,6 +44,17 @@ vi.mock('$lib/zapPollCache', async () => {
   };
   return { getZapPollResults: () => ({ results: readable(none), cleanup() {} }) };
 });
+vi.mock('$lib/stores/groups', async () => {
+  const { readable, writable } = await import('svelte/store');
+  return {
+    sortedGroups: writable([]),
+    groupsLoading: readable(false),
+    groupsSyncing: readable(false),
+    setGroupMetadata() {},
+    changeGroupVisibility() {},
+    removeGroup() {}
+  };
+});
 vi.mock('$lib/stores/groupZapReceipts', async () => {
   const { readable } = await import('svelte/store');
   return { requestZapReceipts() {}, zapReceiptStore: readable(new Map()) };
@@ -55,8 +67,10 @@ vi.mock('./ZapModal.svelte', () => import('../test/Nothing.svelte'));
 vi.mock('./CheffyNoteReview.svelte', () => import('../test/Nothing.svelte'));
 vi.mock('./VideoPreview.svelte', () => import('../test/Nothing.svelte'));
 
+import { sortedGroups } from '$lib/stores/groups';
 import CheffyNoteReviewTrigger from './CheffyNoteReviewTrigger.svelte';
 import FreshMiniPost from './FreshMiniPost.svelte';
+import GroupList from '$lib/components/groups/GroupList.svelte';
 import GroupMessage from '$lib/components/groups/GroupMessage.svelte';
 import MemoryNoteCard from './MemoryNoteCard.svelte';
 import NoteContent from './NoteContent.svelte';
@@ -66,6 +80,7 @@ import VideoEmbedCard from './VideoEmbedCard.svelte';
 import VideoNoteBody from './VideoNoteBody.svelte';
 import ZapPollDisplay from './ZapPollDisplay.svelte';
 
+const chats = sortedGroups as unknown as Writable<object[]>;
 const COOK = 'b'.repeat(64);
 const PHOTO = 'https://image.nostr.build/secret.jpg';
 let made = 0;
@@ -231,6 +246,16 @@ describe('with one Show for all of it', () => {
 });
 
 describe('small tiles, where a tap opens the post', () => {
+  it('a chat in the list of chats', async () => {
+    for (const warning of [undefined, '', 'raw meat']) {
+      chats.set([{ id: 'g', name: 'Butchers', messages: [{ content: 'secret words', warning }] }]);
+      open(GroupList, {});
+      expect(page().includes('secret')).toBe(warning === undefined);
+      expect(page().includes('Sensitive content')).toBe(warning !== undefined);
+      document.body.innerHTML = '';
+    }
+  });
+
   it('a video in a post', () => {
     const video = (reason: string | null) =>
       post(
