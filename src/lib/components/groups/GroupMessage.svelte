@@ -125,7 +125,7 @@
 							: isOwn
 								? 'text-[var(--color-caption)]'
 								: 'text-[var(--color-caption)] hover:text-yellow-500 hover:bg-yellow-50'}"
-					class:opacity-50={isZapping}
+					class:opacity-50={isZapping || (isOwn && !hasZaps)}
 					class:cursor-wait={isZapping}
 					on:click={handleZapClick}
 					disabled={isZapping || isOwn}

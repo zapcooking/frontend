@@ -29,7 +29,8 @@
   $: profileState = event.pubkey ? profileFor(event.pubkey) : null;
   $: zapOffered = canOfferZapToProfile($profileState);
 
-  // On your own note the bolt only labels the total: it can't be pressed.
+  // On your own note the bolt only labels the total: it can't be pressed,
+  // and is dimmed until there is a zap for it to show.
   $: isOwn = isSelfZap(event.pubkey, $userPublickey);
   $: boltTitle = isOwn
     ? "You can't zap your own post"
@@ -38,6 +39,7 @@
       : 'Send a zap';
 
   const store = getEngagementStore(event.id);
+  $: dimBolt = isOwn && !($store.zaps.totalAmount > 0);
   let showZappersModal = false;
   let isZapping = false;
 
@@ -318,6 +320,7 @@
       on:contextmenu|preventDefault={() => {
         if (onZapClick) onZapClick();
       }}
+      class:opacity-50={dimBolt}
       disabled={isOwn}
       title={boltTitle}
     >
@@ -363,7 +366,7 @@
     <!-- Zap Button -->
     <button
       class="rounded p-1 transition-colors select-none touch-none flex-shrink-0"
-      class:opacity-50={isZapping}
+      class:opacity-50={isZapping || dimBolt}
       class:cursor-wait={isZapping}
       style="touch-action: manipulation; -webkit-tap-highlight-color: transparent;"
       on:mousedown={handlePressStart}
@@ -440,7 +443,7 @@
     <!-- Zap Icon Button -->
     <button
       class="inline-flex items-center select-none touch-none {isOwn ? 'cursor-default' : 'cursor-pointer'}"
-      class:opacity-50={isZapping}
+      class:opacity-50={isZapping || dimBolt}
       class:cursor-wait={isZapping}
       style="touch-action: manipulation; -webkit-tap-highlight-color: transparent;"
       on:mousedown={handlePressStart}

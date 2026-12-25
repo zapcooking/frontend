@@ -158,6 +158,7 @@
     <button
       type="button"
       class="action-btn"
+      class:opacity-50={isOwn && !($store.zaps.totalAmount > 0)}
       on:click={openZapModal}
       disabled={isOwn}
       title={isOwn ? "You can't zap your own comment" : 'Send zap'}

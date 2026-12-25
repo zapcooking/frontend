@@ -6,6 +6,7 @@ import NDK, { NDKEvent } from '@nostr-dev-kit/ndk';
 import { tick } from 'svelte';
 import type { Writable } from 'svelte/store';
 import { userPublickey } from '$lib/nostr';
+import { getEngagementStore } from '$lib/engagementCache';
 
 const ME = 'a'.repeat(64);
 const OTHER = 'b'.repeat(64);
@@ -38,14 +39,15 @@ vi.mock('$lib/profileStore', async () => {
     profileFor: () => readable({ status: 'found', profile: { lud16: 'chef@zap.cooking' } })
   };
 });
+const engagement = (sats: number) => ({
+  loading: false,
+  zaps: { totalAmount: sats * 1000, count: sats ? 1 : 0, topZappers: [], userZapped: false },
+  reactions: { count: 0, userReactions: new Set(), groups: [] },
+  comments: { count: 0 }
+});
 vi.mock('$lib/engagementCache', async () => {
   const { writable } = await import('svelte/store');
-  const store = writable({
-    loading: false,
-    zaps: { totalAmount: 21000, count: 1, topZappers: [], userZapped: false },
-    reactions: { count: 0, userReactions: new Set(), groups: [] },
-    comments: { count: 0 }
-  });
+  const store = writable({});
   return { getEngagementStore: () => store, fetchEngagement: vi.fn() };
 });
 vi.mock('$lib/oneTapZap', () => ({
@@ -101,6 +103,8 @@ vi.mock('./NoteContent.svelte', async () => ({
   default: (await import('./icons/CheffyIcon.svelte')).default
 }));
 
+const setZaps = (sats: number) =>
+  (getEngagementStore('') as unknown as Writable<unknown>).set(engagement(sats));
 const mounted: { $destroy(): void }[] = [];
 async function mount(load: Promise<{ default: any }>, props: Record<string, unknown>, me = ME) {
   (userPublickey as Writable<string>).set(me);
@@ -121,6 +125,7 @@ beforeEach(() => {
     this.open = false;
   };
   vi.clearAllMocks();
+  setZaps(21);
 });
 afterEach(() => {
   mounted.splice(0).forEach((c) => c.$destroy());
@@ -150,6 +155,25 @@ describe('zapping yourself', () => {
       expect(onZapClick).toHaveBeenCalledTimes(1);
       mounted.splice(0).forEach((c) => c.$destroy());
     }
+  });
+
+  it('dims the bolt on your own post only while no one has zapped it', async () => {
+    for (const [file, title] of [
+      [() => import('./NoteTotalZaps.svelte'), "You can't zap your own post"],
+      [() => import('./ThreadCommentActions.svelte'), "You can't zap your own comment"]
+    ] as const) {
+      setZaps(0);
+      await mount(file(), { event: note(ME) });
+      const dim = () => button(title)!.classList.contains('opacity-50');
+      expect(dim()).toBe(true);
+      setZaps(21);
+      await tick();
+      expect(dim()).toBe(false);
+      mounted.splice(0).forEach((c) => c.$destroy());
+    }
+    setZaps(0);
+    await mount(import('./NoteTotalZaps.svelte'), { event: note(OTHER) });
+    expect(button('Send a zap')!.classList.contains('opacity-50')).toBe(false);
   });
 
   it('is refused by the zap sheet, however it was opened', async () => {
