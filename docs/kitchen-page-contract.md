@@ -75,8 +75,6 @@ Even for a pilot:
 
 - Pantry must keep a name's end date in step with renewals (member-relay #20, with the step in its
   deploy notes that repairs names). Without it, a renewed cook can be asked for a new name.
-- `mayEditKitchenPage` must let in current founders whose end date has passed, once Pantry says who
-  they are (`founder` is `current`, from #1195), and nobody whose founder seat was cancelled.
 
 Before `KITCHEN_PAGES_ALL_MEMBERS`, also:
 
@@ -90,5 +88,7 @@ Before `KITCHEN_PAGES_ALL_MEMBERS`, also:
 - **Making or changing a page on the website needs an active membership,** for accounts on the list
   too. The server checks it when My page opens and again before each save. If it can't be checked,
   the website says to try again, never that the cook isn't a member.
+- **A current founder counts as a member,** even when the end date Pantry has for them has passed.
+  One whose seat was cancelled doesn't.
 - **Turning a page off never needs one,** and works when the membership can't be checked.
 - This covers the website only. The record is the cook's own, so another app can still change it.

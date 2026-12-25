@@ -20,7 +20,12 @@ import { browser } from '$app/environment';
 import { get } from 'svelte/store';
 import { sha256 } from '@noble/hashes/sha2.js';
 import { bytesToHex } from '@noble/hashes/utils.js';
-import { NDKEvent, NDKRelaySet, type NDKFilter } from '@nostr-dev-kit/ndk';
+import {
+  NDKEvent,
+  NDKRelaySet,
+  NDKSubscriptionCacheUsage,
+  type NDKFilter
+} from '@nostr-dev-kit/ndk';
 import { getNdkInstance, userPublickey, ndkReady } from '$lib/nostr';
 import {
   encrypt,
@@ -30,6 +35,7 @@ import {
   detectEncryptionMethod,
   type DecryptSource
 } from '$lib/encryptionService';
+import { isUnapproved } from '$lib/askAgain';
 import { getOutboxRelays } from '$lib/relayListCache';
 import type { RecipeDraft } from '$lib/draftStore';
 import type { OtherSection } from '$lib/parser';
@@ -114,6 +120,44 @@ const lastDate = new Map<string, number>();
 // In-memory cache of private relay list, scoped per account.
 let cachedPrivateRelays: PrivateRelayList | null = null;
 
+// The account that turned down an upload. Nothing more is uploaded for it until it
+// asks: drafts sync every few minutes, and each try would be another prompt.
+let uploadsDeclinedBy = '';
+
+// One question at a time: several drafts can be due at once, and a "no" to the first
+// has to reach the rest. A signer that never answers holds them up only so long.
+let lastAnswer: Promise<unknown> = Promise.resolve();
+const ANSWER_MS = 60_000;
+
+/** The cook asked to save or sync, so the signer can be asked again. */
+export function resumeDraftUploads(): void {
+  uploadsDeclinedBy = '';
+  lastAnswer = Promise.resolve();
+}
+
+/** Something the signer has to approve for an upload. A "no" stops the next ones. */
+async function askToUpload<T>(pubkey: string, ask: () => Promise<T>): Promise<T> {
+  const turn = lastAnswer.then(() => askNow(pubkey, ask));
+  let timer: ReturnType<typeof setTimeout>;
+  lastAnswer = Promise.race([
+    turn.catch(() => {}),
+    new Promise((resolve) => (timer = setTimeout(resolve, ANSWER_MS)))
+  ]).finally(() => clearTimeout(timer));
+  return turn;
+}
+
+async function askNow<T>(pubkey: string, ask: () => Promise<T>): Promise<T> {
+  // Getting here takes a while: the account may have changed.
+  if (get(userPublickey) !== pubkey) throw new Error('Account changed');
+  if (uploadsDeclinedBy === pubkey) throw new Error('Uploads were declined');
+  try {
+    return await ask();
+  } catch (e) {
+    if (isUnapproved(e)) uploadsDeclinedBy = pubkey;
+    throw e;
+  }
+}
+
 // Track in-flight fetches per pubkey.
 let fetchInProgress: { pubkey: string; drafts: Promise<RemoteDraftSet> } | null = null;
 
@@ -124,7 +168,7 @@ let fetchInProgress: { pubkey: string; drafts: Promise<RemoteDraftSet> } | null 
 async function signAs(
   event: NDKEvent,
   pubkey: string,
-  draft?: { id: string; want: 'uploaded' | 'deleted'; after?: number }
+  draft?: { id: string; want: 'uploaded' | 'deleted'; after?: number; changedAt?: number }
 ): Promise<void> {
   const signer = getNdkInstance().signer;
   if (!signer) throw new Error('No signer');
@@ -132,11 +176,11 @@ async function signAs(
   if (signedIn !== pubkey || get(userPublickey) !== pubkey) throw new Error('Account changed');
   if (draft) {
     if (wanted.get(draft.id) !== draft.want) throw new Error(`No longer to be ${draft.want}`);
-    event.created_at = Math.max(
-      Math.floor(Date.now() / 1000),
-      (lastDate.get(draft.id) ?? 0) + 1,
-      (draft.after ?? 0) + 1
-    );
+    const last = lastDate.get(draft.id) ?? 0;
+    event.created_at =
+      draft.changedAt === undefined
+        ? Math.max(Math.floor(Date.now() / 1000), last + 1, (draft.after ?? 0) + 1)
+        : Math.max(Math.ceil(draft.changedAt / 1000), last);
     lastDate.set(draft.id, event.created_at);
   }
   // Passed in, so an account signing in now can't sign this.
@@ -290,6 +334,8 @@ export async function setPrivateRelays(relays: string[]): Promise<boolean> {
     await ndkReady;
     const ndkInstance = getNdkInstance();
 
+    if (get(userPublickey) !== pubkey) throw new Error('Account changed');
+
     // Encrypt relay list to self
     const content = JSON.stringify({ relays });
     const { ciphertext } = await encrypt(pubkey, content);
@@ -385,7 +431,7 @@ async function encryptArticleDraftContent(draft: ArticleDraft, pubkey: string): 
   };
 
   const plaintext = JSON.stringify(unsignedEvent);
-  const { ciphertext } = await encrypt(pubkey, plaintext);
+  const { ciphertext } = await askToUpload(pubkey, () => encrypt(pubkey, plaintext));
 
   return ciphertext;
 }
@@ -792,6 +838,8 @@ export interface RemoteDraftSet {
   /** d-tags of other apps' drafts (see isForeignDraftKind). Never parse,
    * republish or tombstone these: they are not ours to touch. */
   foreignIds: string[];
+  /** False when the read failed or timed out: what's missing is then not known to be gone. */
+  complete: boolean;
 }
 
 export async function fetchRemoteDrafts(): Promise<RemoteDraft[]> {
@@ -799,7 +847,7 @@ export async function fetchRemoteDrafts(): Promise<RemoteDraft[]> {
 }
 
 export async function fetchRemoteDraftSet(): Promise<RemoteDraftSet> {
-  const none: RemoteDraftSet = { drafts: [], foreignIds: [] };
+  const none: RemoteDraftSet = { drafts: [], foreignIds: [], complete: false };
   if (!browser) return none;
 
   const pubkey = get(userPublickey);
@@ -941,7 +989,7 @@ export async function fetchRemoteDraftSet(): Promise<RemoteDraftSet> {
       }
       console.log(`[NIP-37] Processed ${drafts.length} unique drafts`);
 
-      return { drafts, foreignIds: [...foreignIds] };
+      return { drafts, foreignIds: [...foreignIds], complete: true };
     } catch (e) {
       console.error('[NIP-37] Failed to fetch drafts:', e);
       return none;
@@ -951,6 +999,55 @@ export async function fetchRemoteDraftSet(): Promise<RemoteDraftSet> {
   })();
 
   return mine.drafts;
+}
+
+/**
+ * The newest copy of each of these drafts on the author's draft relays, also a
+ * deleted one (its content is blank). Each relay is asked by itself, because a
+ * read of all of them can end before the slower ones have answered. Null when
+ * fewer than half of them answered: a draft that isn't here may still be there.
+ */
+export async function findDraftCopies(
+  pubkey: string,
+  ids: string[]
+): Promise<Map<string, { createdAt: number; foreign: boolean }> | null> {
+  try {
+    await ndkReady;
+    const ndkInstance = getNdkInstance();
+    const relays = await getPrivateRelays(pubkey);
+    const copies = new Map<string, { createdAt: number; foreign: boolean }>();
+    const ask = (url: string) =>
+      new Promise<boolean>((resolve) => {
+        const sub = ndkInstance.subscribe(
+          { kinds: [KIND_DRAFT_WRAP], authors: [pubkey], '#d': ids },
+          {
+            closeOnEose: true,
+            groupable: false,
+            cacheUsage: NDKSubscriptionCacheUsage.ONLY_RELAY
+          },
+          NDKRelaySet.fromRelayUrls([url], ndkInstance)
+        );
+        const finish = (answered: boolean) => {
+          clearTimeout(timer);
+          resolve(answered);
+          sub.stop();
+        };
+        const timer = setTimeout(() => finish(false), NETWORK_TIMEOUT_MS);
+        sub.on('event', (event: NDKEvent) => {
+          const tag = (name: string) => event.tags.find((t) => t[0] === name)?.[1];
+          const id = tag('d') ?? '';
+          const createdAt = (event.created_at ?? 0) * 1000;
+          if (createdAt <= (copies.get(id)?.createdAt ?? -1)) return;
+          copies.set(id, { createdAt, foreign: isForeignDraftKind(tag('k'), null) });
+        });
+        sub.on('eose', () => finish(true));
+      });
+    const answered = (await Promise.all(relays.map(ask))).filter(Boolean).length;
+    return answered > 0 && answered * 2 >= relays.length ? copies : null;
+  } catch (e) {
+    console.error('[NIP-37] Failed to look for drafts by id:', e);
+    return null;
+  }
 }
 
 /**
@@ -1011,13 +1108,13 @@ async function migrateLegacyDraftWraps(
         publishDebounceTimers.has(dTag) || (lastDraftWriteAt.get(dTag) ?? 0) >= fetchedAt;
       if (superseded()) continue;
 
-      const { ciphertext } = await encrypt(pubkey, plaintext);
+      const { ciphertext } = await askToUpload(pubkey, () => encrypt(pubkey, plaintext));
       const wrap = new NDKEvent(ndkInstance);
       wrap.kind = KIND_DRAFT_WRAP;
       wrap.content = ciphertext;
       wrap.tags = event.tags.map((t) => [...t]);
       wrap.created_at = (event.created_at ?? 0) + 1;
-      await signAs(wrap, pubkey);
+      await askToUpload(pubkey, () => signAs(wrap, pubkey));
       if (superseded()) continue;
       await wrap.publish(NDKRelaySet.fromRelayUrls(relays, ndkInstance));
       noteLegacyMigration('draft', source);
@@ -1056,8 +1153,14 @@ export function publishDraftDebounced(draft: RecipeDraft, author: string): void 
 
 /**
  * Immediately publish a draft to remote relays
+ * @param changedAt - When it was last changed (ms), for an upload that isn't a
+ * change itself: dated then, an older copy can't replace a newer one there.
  */
-export async function publishDraft(draft: RecipeDraft, author: string): Promise<boolean> {
+export async function publishDraft(
+  draft: RecipeDraft,
+  author: string,
+  changedAt?: number
+): Promise<boolean> {
   if (!browser) return false;
 
   const pubkey = author;
@@ -1084,7 +1187,7 @@ export async function publishDraft(draft: RecipeDraft, author: string): Promise<
     const ndkInstance = getNdkInstance();
 
     // Encrypt draft content
-    const encryptedContent = await encryptDraftContent(draft, pubkey);
+    const encryptedContent = await askToUpload(pubkey, () => encryptDraftContent(draft, pubkey));
 
     // Create kind 31234 event
     const event = new NDKEvent(ndkInstance);
@@ -1102,7 +1205,9 @@ export async function publishDraft(draft: RecipeDraft, author: string): Promise<
     ];
 
     // Sign the event
-    await signAs(event, pubkey, { id: draft.id, want: 'uploaded' });
+    await askToUpload(pubkey, () =>
+      signAs(event, pubkey, { id: draft.id, want: 'uploaded', changedAt })
+    );
 
     // Get private relays
     const relays = await getPrivateRelays(pubkey);
@@ -1127,8 +1232,13 @@ export async function publishDraft(draft: RecipeDraft, author: string): Promise<
 
 /**
  * Publish an article draft to remote relays (with debouncing)
+ * @param changedAt - As for publishDraft
  */
-export function publishArticleDraftDebounced(draft: ArticleDraft, author: string): void {
+export function publishArticleDraftDebounced(
+  draft: ArticleDraft,
+  author: string,
+  changedAt?: number
+): void {
   if (!browser || !author || get(userPublickey) !== author || !hasEncryptionSupport()) return;
 
   // Clear existing timer for this draft
@@ -1140,7 +1250,7 @@ export function publishArticleDraftDebounced(draft: ArticleDraft, author: string
   // Set new debounce timer
   const timer = setTimeout(() => {
     publishDebounceTimers.delete(draft.id);
-    publishArticleDraft(draft, author).catch(e => {
+    publishArticleDraft(draft, author, changedAt).catch(e => {
       console.error('[NIP-37] Debounced article publish failed:', e);
     });
   }, PUBLISH_DEBOUNCE_MS);
@@ -1150,8 +1260,13 @@ export function publishArticleDraftDebounced(draft: ArticleDraft, author: string
 
 /**
  * Immediately publish an article draft to remote relays
+ * @param changedAt - As for publishDraft
  */
-export async function publishArticleDraft(draft: ArticleDraft, author: string): Promise<boolean> {
+export async function publishArticleDraft(
+  draft: ArticleDraft,
+  author: string,
+  changedAt?: number
+): Promise<boolean> {
   if (!browser) return false;
 
   const pubkey = author;
@@ -1195,7 +1310,9 @@ export async function publishArticleDraft(draft: ArticleDraft, author: string): 
     ];
 
     // Sign the event
-    await signAs(event, pubkey, { id: draft.id, want: 'uploaded' });
+    await askToUpload(pubkey, () =>
+      signAs(event, pubkey, { id: draft.id, want: 'uploaded', changedAt })
+    );
 
     // Get private relays
     const relays = await getPrivateRelays(pubkey);

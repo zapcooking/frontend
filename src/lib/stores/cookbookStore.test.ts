@@ -31,7 +31,7 @@ vi.mock('$lib/nip65Routing', () => ({
 }));
 
 vi.mock('$lib/relayListCache', () => ({
-  relayListCache: { get: vi.fn(async () => ({ read: [], write: [] })) }
+  relayListCache: { get: vi.fn(async () => ({ read: ['wss://read-only.example'], write: [] })) }
 }));
 
 vi.mock('$lib/connectionMonitor', () => ({

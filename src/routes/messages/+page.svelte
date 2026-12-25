@@ -35,16 +35,23 @@
     }
   }
 
-  onMount(async () => {
-    if (!browser) return;
-
-    if (!$userPublickey) return;
-
-    // Initialize messages if not already done
+  // Initialize messages if not already done
+  function loadMessages() {
+    if (!browser || !$userPublickey) return;
     if (!$messagesInitialized && !$messagesLoading) {
-      await initMessageSubscription($ndk, $userPublickey);
+      void initMessageSubscription($ndk, $userPublickey);
     }
-  });
+  }
+
+  onMount(loadMessages);
+
+  // Someone signed in while this page was open: their own messages.
+  let shownFor = $userPublickey;
+  $: if ($userPublickey !== shownFor) {
+    if (shownFor) selectedPubkey = null;
+    shownFor = $userPublickey;
+    loadMessages();
+  }
 
   onDestroy(() => {
     setActiveConversation(null);

@@ -29,6 +29,7 @@
   import Avatar from '../../../components/Avatar.svelte';
   import CustomName from '../../../components/CustomName.svelte';
   import ShareModal from '../../../components/ShareModal.svelte';
+  import { COOKBOOK_EXPORT_SATS } from '$lib/cookbookPricing';
   import ExportCookbookModal from '../../../components/ExportCookbookModal.svelte';
   import DeletePackModal from '../../../components/DeletePackModal.svelte';
   import { showToast } from '$lib/toast';
@@ -36,6 +37,8 @@
   import { getImageOrPlaceholder } from '$lib/placeholderImages';
   import { offlineStorage } from '$lib/offlineStorage';
   import { isHiddenRecipeATag } from '$lib/consts';
+  import { isHiddenCoordinate } from '$lib/blockedAccounts';
+  import { hiddenPosts, withoutHidden } from '$lib/deletedPosts';
   import { isOnline } from '$lib/connectionMonitor';
   import { cookbookStore, cookbookLists } from '$lib/stores/cookbookStore';
   import { buildPackUrl } from '$lib/recipePack';
@@ -59,7 +62,9 @@
   let loaded = false;
   let notFound = false;
   let packEvent: NDKEvent | null = null;
+  let foundRecipes: NDKEvent[] = [];
   let recipeEvents: NDKEvent[] = [];
+  $: recipeEvents = withoutHidden(foundRecipes, $hiddenPosts);
   let isImporting = false;
   let importProgress = { current: 0, total: 0 };
   let lastSlug: string | null = null;
@@ -69,7 +74,12 @@
   $: description = packEvent?.tags.find((t) => t[0] === 'description')?.[1] || '';
   $: image = packEvent?.tags.find((t) => t[0] === 'image')?.[1];
   $: creatorPubkey = packEvent?.pubkey || '';
-  $: aTags = packEvent?.tags.filter((t) => t[0] === 'a').map((t) => t[1]) || [];
+  // Counted without the hidden ones, or the page would wait for them for ever.
+  const shownATags = (event: NDKEvent | null, _hidden: ReadonlySet<string>) =>
+    (event?.tags ?? [])
+      .filter((t) => t[0] === 'a' && !isHiddenCoordinate(t[1]))
+      .map((t) => t[1]);
+  $: aTags = shownATags(packEvent, $hiddenPosts);
   $: recipeCount = aTags.length;
   $: viewUrl = $page.params.naddr ? buildPackUrl($page.params.naddr) : '';
 
@@ -97,7 +107,7 @@
     loaded = false;
     notFound = false;
     packEvent = null;
-    recipeEvents = [];
+    foundRecipes = [];
 
     const slug = $page.params.naddr;
     if (!slug?.startsWith('naddr1')) {
@@ -166,7 +176,7 @@
         fake.id = c.id;
         found.push(fake);
       }
-      recipeEvents = found;
+      foundRecipes = found;
     } catch {
       /* empty cache is fine */
     }
@@ -174,7 +184,7 @@
     if (!$isOnline) return;
 
     // Fetch any missing
-    const haveIds = new Set(recipeEvents.map((e) => e.id));
+    const haveIds = new Set(foundRecipes.map((e) => e.id));
     const missing = aTags.filter((a) => !haveIds.has(a));
     if (missing.length === 0) return;
 
@@ -190,7 +200,7 @@
             '#d': [identifier]
           });
           if (e) {
-            recipeEvents = [...recipeEvents, e];
+            foundRecipes = [...foundRecipes, e];
             try {
               await offlineStorage.saveRecipeFromEvent(e);
             } catch {}
@@ -315,9 +325,9 @@
   let shareModalOpen = false;
 
   // ===== Export-as-Cookbook =====
-  // Pro Kitchen / Founders → free unlimited exports.
-  // Non-members signed in → pay 2100 sats per export, handled inside
-  // the modal (paywall stage). Signed-out users get bounced to login.
+  // Everyone signed in pays per export, handled inside the modal (paywall
+  // stage). Pro Kitchen and Founders members also get the AI introduction.
+  // Signed-out users get bounced to login.
   let exportModalOpen = false;
 
   // ===== Delete pack (own-pack only) =====
@@ -370,8 +380,6 @@
       goto('/login?redirect=' + encodeURIComponent(window.location.pathname));
       return;
     }
-    // Whether the user is Pro or not, the modal handles the right path
-    // (Pro → straight to form; non-Pro → form with paywall CTA).
     exportModalOpen = true;
   }
 </script>
@@ -409,7 +417,7 @@
   authorPubkey={packEvent?.pubkey || ''}
 />
 
-<!-- Export as Cookbook (free for Pro / 2100 sats for everyone else) -->
+<!-- Export as Cookbook -->
 {#if packEvent}
   <ExportCookbookModal
     bind:open={exportModalOpen}
@@ -641,34 +649,22 @@
         </button>
       {/if}
 
-      <!-- Export as Cookbook — Pro feature. Visible to everyone (so the
-           value is discoverable) but locked for non-Pro members. -->
+      <!-- Export as Cookbook. Everyone pays, members too; only a promo code
+           (entered in the modal) makes it free. -->
       {#if recipeEvents.length > 0}
         <button
           on:click={handleExportClick}
           class="flex items-center gap-2 px-4 py-2 rounded-full text-sm font-medium transition-colors"
           style="background-color: var(--color-input-bg); color: var(--color-text-primary); border: 1px solid var(--color-input-border);"
-          title={isProMember
-            ? 'Export this pack as a printable cookbook PDF'
-            : 'Free with Pro Kitchen — or unlock once for 2100 sats'}
+          title="Export this pack as a printable cookbook PDF"
         >
           <BookOpenIcon size={16} />
           <span>Export as Cookbook</span>
-          {#if isProMember}
-            <span
-              class="text-[10px] uppercase tracking-wide font-bold px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-600 dark:text-amber-400"
-              title="Free for Pro Kitchen members"
-            >
-              Pro
-            </span>
-          {:else}
-            <span
-              class="text-[10px] uppercase tracking-wide font-bold px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-600 dark:text-amber-400"
-              title="Pay 2100 sats per export — or upgrade to Pro Kitchen for unlimited"
-            >
-              2100 sats ⚡
-            </span>
-          {/if}
+          <span
+            class="text-[10px] uppercase tracking-wide font-bold px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-600 dark:text-amber-400"
+          >
+            {COOKBOOK_EXPORT_SATS} sats ⚡
+          </span>
         </button>
       {/if}
     </div>

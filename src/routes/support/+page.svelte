@@ -88,9 +88,8 @@
       <a href="/membership" class="text-primary hover:underline">membership page</a> it currently
       includes Sous Chef (pull a recipe from a link, photo, or pasted text), Nourish (how a recipe
       scores for things like gut health, protein, and real food), Cheffy (300 cooking-help
-      messages per month), buying and selling on the Market, featured recipe collections, a Cook+
-      member badge, a verified <code>you@zap.cooking</code> identity, access to the
-      pantry.zap.cooking member relay, early access to new features, and a vote on the roadmap.
+      messages per month), a Cook+ member badge, a verified <code>you@zap.cooking</code> identity,
+      and access to the pantry.zap.cooking member relay.
       Pricing shown there is $49/year or $4.99/month, paid with Bitcoin via Lightning or with a
       card.
     </p>

@@ -1,7 +1,7 @@
 {
   "name": "zap.cooking",
   "license": "MIT",
-  "version": "4.2.1245",
+  "version": "4.2.1259",
   "private": true,
   "scripts": {
     "dev": "vite dev",
@@ -12,7 +12,7 @@
     "ai:eval": "AI_EVAL_REPORT=tmp/ai-eval/report.json vitest run src/lib/server/ai/eval",
     "dev:cloudflare": "pnpm build && wrangler pages dev .svelte-kit/cloudflare --compatibility-date=2025-01-01 --compatibility-flags=nodejs_compat",
     "test:og": "pnpm build && wrangler pages dev .svelte-kit/cloudflare --compatibility-date=2025-01-01 --compatibility-flags=nodejs_compat",
-    "test:notification": "curl \"http://localhost:5174/api/cron/test-notification?npub=npub1aeh2zw4elewy5682lxc6xnlqzjnxksq303gwu2npfaxd49vmde6qcq4nwx\"",
+    "test:notification": "curl -H \"Authorization: Bearer $CRON_SECRET\" \"http://localhost:5174/api/cron/test-notification?npub=npub1aeh2zw4elewy5682lxc6xnlqzjnxksq303gwu2npfaxd49vmde6qcq4nwx\"",
     "test:notification:cloudflare": "curl -H \"Authorization: Bearer $CRON_SECRET\" \"https://zap.cooking/api/cron/test-notification?npub=npub15u3cqhx6vuj3rywg0ph5mfv009lxja6cyvqn2jagaydukq6zmjwqex05rq\"",
     "deploy": "wrangler pages deploy .svelte-kit/cloudflare --project-name=zapcooking-frontend",
     "check": "svelte-kit sync && svelte-check --tsconfig ./tsconfig.json",
@@ -53,7 +53,7 @@
     "d3-force": "^3.0.0",
     "date-fns": "^3.6.0",
     "dexie": "^4.4.6",
-    "dompurify": "^3.4.17",
+    "dompurify": "^3.5.2",
     "dotenv": "^17.4.2",
     "emoji-picker-element": "^1.29.1",
     "google-translate-api-browser": "^4.3.2",
@@ -66,7 +66,7 @@
     "markdown-it": "^14.3.3",
     "mediabunny": "1.66.8",
     "nostr-tools": "^2.25.2",
-    "parse5": "8.0.1",
+    "parse5": "8.1.1",
     "phosphor-svelte": "^1.5.0",
     "qrcode-generator": "^1.5.2",
     "stripe": "~20.1.0",
@@ -107,12 +107,12 @@
     "vite-plugin-node-polyfills": "^0.24.0",
     "vitest": "^3.2.7",
     "wrangler": "^4.151.2",
-    "ws": "^8.22.0"
+    "ws": "^8.23.0"
   },
   "packageManager": "pnpm@9.12.1+sha512.e5a7e52a4183a02d5931057f7a0dbff9d5e9ce3161e33fa68ae392125b79282a8a8a470a51dfc8a0ed86221442eb2fb57019b0990ed24fab519bf0e1bc5ccfc4",
   "pnpm": {
     "overrides": {
-      "tar": "^7.5.21",
+      "tar": "^7.5.24",
       "lodash": "^4.18.0",
       "js-yaml": "^4.2.0",
       "linkify-it": "^5.0.1",
@@ -125,12 +125,12 @@
       "handlebars": "^4.7.9",
       "rollup": "^4.60.2",
       "flatted": "^3.4.2",
-      "dompurify": "^3.4.12",
+      "dompurify": "^3.5.2",
       "postcss@<8.5.18": "^8.5.18",
       "sharp@<0.35.0": "^0.35.0",
       "tmp@<0.2.6": "^0.2.6",
       "qs@<6.15.2": "^6.15.2",
-      "ws@>=8.0.0 <8.20.1": "^8.20.1",
+      "ws@>=8.0.0 <8.23.0": "^8.23.0",
       "brace-expansion@>=3.0.0 <5.0.8": "^5.0.8",
       "bn.js@<4.12.3": "^4.12.3",
       "bn.js@>=5.0.0 <5.2.3": "^5.2.3",
@@ -145,7 +145,9 @@
       "diff@>=5.0.0 <5.2.2": "^5.2.2",
       "tinypool": ">=2.1.2",
       "glob@>=9.0.0 <14.0.2": "^14.0.2",
-      "postcss-selector-parser": ">=7.1.6"
+      "postcss-selector-parser": ">=7.1.6",
+      "semver@>=7.0.0 <7.8.6": "^7.8.6",
+      "cross-spawn@>=7.0.0 <7.1.1": "^7.1.2"
     },
     "patchedDependencies": {
       "@sveltejs/kit@2.70.4": "patches/@sveltejs__kit@2.70.4.patch"

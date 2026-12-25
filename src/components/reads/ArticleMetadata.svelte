@@ -4,6 +4,7 @@
 	import { Fetch } from 'hurdak';
 	import { isImageUrl } from '$lib/imageUrls';
 	import { stripImageExif } from '$lib/imageExif';
+	import { cleanArticleTag, isRecipeOnlyTag, MAX_ARTICLE_TAGS } from '$lib/articleTags';
 	import XIcon from 'phosphor-svelte/lib/X';
 	import ImageIcon from 'phosphor-svelte/lib/Image';
 	import UploadIcon from 'phosphor-svelte/lib/UploadSimple';
@@ -218,13 +219,21 @@
 	}
 
 	// Tag management
+	// A recipe tag that was typed and not added. It stays after the field is
+	// cleared or left, until something else is typed.
+	let refusedTag = '';
+	// A draft saved with one keeps it on screen until the writer removes it;
+	// publishing leaves it out either way.
+	$: recipeOnlyTags = [
+		...new Set([refusedTag, ...tags].map(cleanArticleTag).filter(isRecipeOnlyTag))
+	];
+
 	function addTag() {
-		const newTag = tagInput.trim().toLowerCase().replace(/[^a-z0-9-]/g, '').substring(0, 50);
-		if (newTag && newTag.length > 0 && !tags.includes(newTag)) {
-			// Limit to 20 tags
-			if (tags.length < 20) {
-				tags = [...tags, newTag];
-			}
+		const newTag = cleanArticleTag(tagInput);
+		if (isRecipeOnlyTag(newTag)) {
+			refusedTag = newTag;
+		} else if (newTag && !tags.includes(newTag) && tags.length < MAX_ARTICLE_TAGS) {
+			tags = [...tags, newTag];
 		}
 		tagInput = '';
 	}
@@ -364,12 +373,26 @@
 				type="text"
 				bind:value={tagInput}
 				on:keydown={handleTagKeydown}
+				on:input={() => (refusedTag = '')}
 				on:blur={addTag}
+				aria-describedby="recipe-tag-note"
 				placeholder={tags.length === 0 ? 'Add tags...' : ''}
 				class="tag-input"
 			/>
 		</div>
-		<p class="field-hint">Press Enter or comma to add tags</p>
+		<div>
+			<div id="recipe-tag-note" role="status">
+				{#if recipeOnlyTags.length}
+					<p class="tag-note">
+						{recipeOnlyTags.map((tag) => `“${tag}”`).join(' and ')}
+						{recipeOnlyTags.length > 1
+							? 'mark a post as a recipe, so we left them off your article.'
+							: 'marks a post as a recipe, so we left it off your article.'}
+					</p>
+				{/if}
+			</div>
+			<p class="field-hint">Press Enter or comma to add tags</p>
+		</div>
 	</div>
 </div>
 
@@ -520,6 +543,11 @@
 		font-size: 0.875rem;
 		color: #b45309;
 		margin-top: 0.5rem;
+	}
+
+	.tag-note {
+		font-size: 0.875rem;
+		color: var(--color-text-primary);
 	}
 
 	/* Cover image by URL */

@@ -6,7 +6,8 @@ import { standardRelays } from './consts';
 import { createConnectionManager, getConnectionManager, resetConnectionManagerSingleton } from './connectionManager';
 import { scheduleNdkCacheMaintenance } from './ndkCacheMaintenance';
 import { limitOutboxTracking } from './outboxTracking';
-import { dropBlockedEvents, hideBlockedProfiles } from './blockedAccounts';
+import { dropBlockedEvents, hideBlockedProfiles, setOwnPubkey } from './blockedAccounts';
+import { countsAccount } from './countsAccount';
 
 // Storage keys
 const RELAYS_STORAGE_KEY = 'nostrcooking_relays';
@@ -631,6 +632,10 @@ export const ndk: Writable<NDK> = writable(currentNdk);
 export const userPublickey: Writable<string> = writable(
   (browser && localStorage.getItem('nostrcooking_loggedInPublicKey')) || ''
 );
+userPublickey.subscribe((pubkey) => countsAccount.set(pubkey));
+
+// People always get their own records, hidden or not. Not on the server, which many share.
+if (browser) userPublickey.subscribe(setOwnPubkey);
 
 // Store for user's profile picture URL override (used after upload to immediately show new picture)
 export const userProfilePictureOverride: Writable<string | null> = writable(null);

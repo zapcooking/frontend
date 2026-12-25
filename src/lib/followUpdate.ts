@@ -1,4 +1,5 @@
 import type NDK from '@nostr-dev-kit/ndk';
+import type { QueryList } from '$lib/savedList';
 import {
   PURPLEPAGES,
   READ_TIMEOUT_MS,
@@ -82,13 +83,21 @@ export const queryRelayKind3: QueryRelay = async (url, pubkey, timeoutMs) => {
   });
 };
 
-/** Where the reader's follow list is read from: own write relays, purplepag.es, the app's relays. */
+/**
+ * Where the reader's follow list is read from: own write relays, purplepag.es,
+ * the app's relays. Throws when their own write relays aren't known: "not
+ * known" is not "none", and the newest list may be on them. A "none" that
+ * purplepag.es wasn't part of is not known either.
+ */
 export async function followReadRelays(
-  pubkey: string
+  pubkey: string,
+  queryRelayList?: QueryList
 ): Promise<{ urls: string[]; ownWrite: string[] }> {
-  const { getOwnWriteRelays } = await import('$lib/nip65Routing');
+  const { discoverOwnWriteRelays } = await import('$lib/savedList');
   const { getCurrentRelays } = await import('$lib/nostr');
-  const ownWrite = await getOwnWriteRelays(pubkey).catch(() => [] as string[]);
+  const own = await discoverOwnWriteRelays(pubkey, queryRelayList);
+  if (own.status === 'unknown' || own.withoutPurplepages) throw new FollowSafetyError('incomplete');
+  const ownWrite = own.write;
   const seen = new Set<string>();
   const urls: string[] = [];
   for (const u of [...ownWrite, PURPLEPAGES, ...getCurrentRelays()]) {
@@ -103,12 +112,13 @@ export async function followReadRelays(
 /** Read the reader's follow list from every relay, waiting for each (bounded). */
 export async function readFollowLists(
   pubkey: string,
-  query: QueryRelay = queryRelayKind3
-): Promise<{ answers: RelayAnswer[]; ownWrite: string[] }> {
-  const { urls, ownWrite } = await followReadRelays(pubkey);
+  query: QueryRelay = queryRelayKind3,
+  queryRelayList?: QueryList
+): Promise<{ answers: RelayAnswer[]; ownWrite: string[]; urls: string[] }> {
+  const { urls, ownWrite } = await followReadRelays(pubkey, queryRelayList);
   const answers = await Promise.all(urls.map((u) => query(u, pubkey, READ_TIMEOUT_MS)));
   noteSeen(pubkey, newestList(answers));
-  return { answers, ownWrite };
+  return { answers, ownWrite, urls };
 }
 
 /** Each account's follow edits run one at a time (see updateFollows). */
@@ -129,11 +139,14 @@ export function updateFollows(
   ndk: NDK,
   pubkey: string,
   change: { add?: string[]; remove?: string[] },
-  query: QueryRelay = queryRelayKind3
+  query: QueryRelay = queryRelayKind3,
+  queryRelayList?: QueryList
 ): Promise<Set<string>> {
   if (!pubkey) return Promise.reject(new Error('Not signed in'));
   const prev = queues.get(pubkey) ?? Promise.resolve();
-  const run = prev.catch(() => {}).then(() => applyFollowEdit(ndk, pubkey, change, query));
+  const run = prev
+    .catch(() => {})
+    .then(() => applyFollowEdit(ndk, pubkey, change, query, queryRelayList));
   const tail = run.catch(() => {});
   queues.set(pubkey, tail);
   tail.then(() => {
@@ -146,10 +159,11 @@ async function applyFollowEdit(
   ndk: NDK,
   pubkey: string,
   change: { add?: string[]; remove?: string[] },
-  query: QueryRelay
+  query: QueryRelay,
+  queryRelayList?: QueryList
 ): Promise<Set<string>> {
   const seenBefore = getSeen(pubkey);
-  const { answers: read, ownWrite } = await readFollowLists(pubkey, query);
+  const { answers: read, ownWrite, urls } = await readFollowLists(pubkey, query, queryRelayList);
   // Our own last publish counts as a list found, so the next edit builds on
   // it even when a relay hasn't stored it yet.
   const mine = publishedBy.get(pubkey);
@@ -160,7 +174,9 @@ async function applyFollowEdit(
   if (!decision.changed) return follows;
 
   const { NDKEvent } = await import('@nostr-dev-kit/ndk');
-  const { outboxRelaySet } = await import('$lib/outboxPublish');
+  const { relaySetForUrls } = await import('$lib/nip65Routing');
+  const { publishUntilAcked } = await import('$lib/savedList');
+  const { LIST_PUBLISH_OK_TIMEOUT_MS } = await import('$lib/savedListSafety');
   const ev = new NDKEvent(ndk);
   ev.kind = 3;
   ev.content = decision.content;
@@ -173,7 +189,10 @@ async function applyFollowEdit(
   // The signer can change during the relay wait (logout, account switch):
   // never publish this account's list under another account's key.
   if (ev.pubkey !== pubkey) throw new Error('Signed in account changed; follow not saved');
-  await ev.publish(await outboxRelaySet(ev, 'list'));
+  // Exactly the relays that were read, never a set looked up again.
+  const relaySet = await relaySetForUrls(ndk, urls);
+  if (!relaySet) throw new Error('No relay to publish to; follow not saved');
+  await publishUntilAcked(ev, relaySet, LIST_PUBLISH_OK_TIMEOUT_MS);
   const created_at = ev.created_at ?? Math.floor(Date.now() / 1000);
   notePublished(pubkey, { created_at, tags: ev.tags });
   publishedBy.set(pubkey, { id: ev.id ?? '', created_at, tags: ev.tags, content: ev.content });

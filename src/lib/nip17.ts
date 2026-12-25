@@ -21,7 +21,8 @@ import { generateSecretKey, getPublicKey, finalizeEvent, getEventHash, verifyEve
 import * as nip44 from 'nostr-tools/nip44';
 import type NDK from '@nostr-dev-kit/ndk';
 import { NDKEvent, NDKRelaySet } from '@nostr-dev-kit/ndk';
-import { isBlockedPubkey } from '$lib/blockedAccounts';
+import { isSpamPubkey } from '$lib/blockedAccounts';
+import { assertStillSignedInAs, isOutOfDate, whenNotOutOfDate } from '$lib/otherTabAccount';
 
 const TWO_DAYS = 2 * 24 * 60 * 60;
 
@@ -202,6 +203,36 @@ export const PRIVATE_FORMAT_FAILED =
 	"Your message wasn't sent because your login couldn't encrypt it in the private format. " +
 	'Try again, or switch to 04 to send it in the older, less private format.';
 
+/** Shown when the account changed while a message was being encrypted or signed. */
+export const ACCOUNT_CHANGED =
+	"Your message wasn't sent because the signed-in account changed. " +
+	'Copy your message, then reload the page.';
+
+/** Nothing goes out unless this tab is still signed in as the one who wrote it. */
+function assertSender(sender: string): void {
+	try {
+		assertStillSignedInAs(sender);
+		if (get(userPublickey) === sender) return;
+	} catch {
+		// Said below, in words for the person sending.
+	}
+	throw new Error(ACCOUNT_CHANGED);
+}
+
+/**
+ * Sign as `sender`. The account is checked before asking the signer. The result
+ * is checked too: an extension can switch accounts without this app knowing, and
+ * then its signature isn't the sender's.
+ */
+async function signAsSender(event: NDKEvent, sender: string): Promise<void> {
+	assertSender(sender);
+	await event.sign();
+	assertSender(sender);
+	// A plain copy: verifyEvent trusts an object that says it was checked before.
+	const signed = JSON.parse(JSON.stringify(event.rawEvent())) as Event;
+	if (signed.pubkey !== sender || !verifyEvent(signed)) throw new Error(ACCOUNT_CHANGED);
+}
+
 /**
  * Create a kind 13 seal: encrypts the rumor with NIP-44, signed by the sender.
  * Uses the NDK signer (works with NIP-07, NIP-46, nsec).
@@ -214,12 +245,15 @@ async function createSeal(
 	recipientPubkey: string
 ): Promise<NDKEvent> {
 	const ndkInstance = get(ndk);
+	const sender = rumor.pubkey as string;
+	assertSender(sender);
 
 	// Encrypt the rumor JSON to the recipient using the sender's key
 	const sealed = await encrypt(recipientPubkey, JSON.stringify(rumor), 'nip44').catch((e) => {
 		console.warn('[NIP-17] Could not encrypt the seal:', e);
 		return null;
 	});
+	assertSender(sender);
 	if (sealed?.method !== 'nip44') throw new Error(PRIVATE_FORMAT_FAILED);
 
 	const sealEvent = new NDKEvent(ndkInstance);
@@ -228,7 +262,7 @@ async function createSeal(
 	sealEvent.created_at = randomTimestamp();
 	sealEvent.tags = []; // Seal MUST have empty tags per NIP-59
 
-	await sealEvent.sign();
+	await signAsSender(sealEvent, sender);
 	return sealEvent;
 }
 
@@ -291,6 +325,7 @@ export async function sendDirectMessage(
 	const recipientRelays = await getRecipientRelays(ndkInstance, recipientPubkey);
 
 	// 4. Publish gift wrap to recipient's relays
+	assertSender(senderPubkey);
 	const ndkEvent = new NDKEvent(ndkInstance, giftWrap as any);
 	const relaySet = NDKRelaySet.fromRelayUrls(recipientRelays, ndkInstance, true);
 	await ndkEvent.publish(relaySet);
@@ -334,13 +369,30 @@ export function unwrapGiftWrap(event: NDKEvent): Promise<DecryptedMessage | null
 	// The same event can arrive from another relay while this one is being opened.
 	let opening = unwrapping.get(event.id);
 	if (!opening) {
-		opening = openGiftWrap(event).finally(() => unwrapping.delete(event.id));
+		opening = onceNotOutOfDate(() => openGiftWrap(event)).finally(() =>
+			unwrapping.delete(event.id)
+		);
 		unwrapping.set(event.id, opening);
 	}
 	return opening;
 }
 
 const unwrapping = new Map<string, Promise<DecryptedMessage | null>>();
+
+/**
+ * Open a message, or wait to while this tab is stopped: another tab signed in to
+ * a different account, so the signer can't open it. Relays don't send it again.
+ * Null if someone else signs in here, because it isn't theirs.
+ */
+async function onceNotOutOfDate(
+	open: () => Promise<DecryptedMessage | null>
+): Promise<DecryptedMessage | null> {
+	while (await whenNotOutOfDate()) {
+		const message = await open();
+		if (message || !isOutOfDate()) return message;
+	}
+	return null;
+}
 
 async function openGiftWrap(event: NDKEvent): Promise<DecryptedMessage | null> {
 	try {
@@ -363,7 +415,7 @@ async function openGiftWrap(event: NDKEvent): Promise<DecryptedMessage | null> {
 			return null;
 		}
 
-		if (isBlockedPubkey(rumor.pubkey)) return null;
+		if (isSpamPubkey(rumor.pubkey)) return null;
 
 		const message: DecryptedMessage = {
 			id: rumor.id || event.id,
@@ -383,7 +435,8 @@ async function openGiftWrap(event: NDKEvent): Promise<DecryptedMessage | null> {
 		return message;
 	} catch (e) {
 		console.error('[NIP-17] Failed to unwrap gift wrap:', (e as Error)?.message || e);
-		unwrapCache.set(event.id, null); // Cache failures too to avoid retrying
+		// Cache failures too to avoid retrying, but not one from being stopped.
+		if (!isOutOfDate()) unwrapCache.set(event.id, null);
 		return null;
 	}
 }
@@ -537,6 +590,8 @@ export async function fetchHistoricalMessages(
 	// encryptionService serializes signer calls, but processing one event at a time
 	// here keeps memory pressure low and gives the UI time to breathe.
 	for (const event of eventArray) {
+		// The next account's signer can't open these, and may ask about each.
+		if (get(userPublickey) !== userPubkey) break;
 		try {
 			const message = await unwrapGiftWrap(event);
 			if (message && !seenRumorIds.has(message.id)) {
@@ -572,6 +627,7 @@ export async function sendNip04DirectMessage(
 	if (!senderPubkey) throw new Error('Not logged in');
 	if (!content.trim()) throw new Error('Message cannot be empty');
 
+	assertSender(senderPubkey);
 	const { ciphertext } = await encrypt(recipientPubkey, content, 'nip04');
 
 	const event = new NDKEvent(ndkInstance);
@@ -579,7 +635,7 @@ export async function sendNip04DirectMessage(
 	event.content = ciphertext;
 	event.tags = [['p', recipientPubkey]];
 
-	await event.sign();
+	await signAsSender(event, senderPubkey);
 	await event.publish();
 
 	return {
@@ -595,7 +651,14 @@ export async function sendNip04DirectMessage(
 /**
  * Decrypt a received NIP-04 (kind 4) event.
  */
-export async function decryptNip04Event(
+export function decryptNip04Event(
+	event: NDKEvent,
+	currentUserPubkey: string
+): Promise<DecryptedMessage | null> {
+	return onceNotOutOfDate(() => openNip04Event(event, currentUserPubkey));
+}
+
+async function openNip04Event(
 	event: NDKEvent,
 	currentUserPubkey: string
 ): Promise<DecryptedMessage | null> {

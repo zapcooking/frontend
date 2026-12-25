@@ -10,19 +10,21 @@
  */
 
 import { json, type RequestHandler } from '@sveltejs/kit';
-import { env } from '$env/dynamic/private';
+import { isBlockedLink } from '$lib/blockedLinks';
 import { getActiveBoosts } from '$lib/boostStore.server';
 
 export const GET: RequestHandler = async ({ platform }) => {
   try {
     const kv = platform?.env?.GATED_CONTENT ?? null;
 
-    if (!kv && env.NODE_ENV === 'production') {
+    if (!kv && !import.meta.env.DEV) {
       console.error('[Boost Active] GATED_CONTENT KV binding is missing in production');
       return json({ boosts: [] }, { status: 503 });
     }
 
-    const boosts = await getActiveBoosts(kv);
+    const boosts = (await getActiveBoosts(kv)).filter(
+      (b) => !isBlockedLink(`/recipe/${b.naddr}`, new Set())
+    );
 
     return json(
       {

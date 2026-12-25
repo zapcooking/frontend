@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
+import { nip19 } from 'nostr-tools';
 import {
   reportDone,
   reportProblem,
@@ -51,6 +52,25 @@ describe('a report', () => {
           }
         ]
       ]);
+    }
+  });
+
+  it('about a Bite says its address, because an edit gives it a new id', async () => {
+    const bite = { ...post, kind: 34236, tags: [['d', 'My Clip']] };
+    const w = ways();
+    await sendPostReport(report({ post: bite }), w);
+    const { eventId, naddr } = w.save.mock.calls[0][0];
+    expect(eventId).toBe(post.id);
+    expect(nip19.decode(naddr!).data).toMatchObject({
+      kind: 34236,
+      pubkey: post.pubkey,
+      identifier: 'My Clip'
+    });
+    // An address can carry words from the title, so private reports go without it.
+    for (const { value: type } of REPORT_TYPES.filter(({ value }) => isPrivateReport(value))) {
+      const quiet = ways();
+      await sendPostReport(report({ post: bite, type }), quiet);
+      expect(quiet.save.mock.calls[0][0].naddr).toBeUndefined();
     }
   });
 

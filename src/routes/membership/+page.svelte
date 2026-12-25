@@ -3,14 +3,15 @@
   import { goto } from '$app/navigation';
   import { page } from '$app/stores';
   import { onDestroy, onMount } from 'svelte';
-  import { userPublickey, ndk } from '$lib/nostr';
-  import { signNip98AuthHeader } from '$lib/nip98';
+  import { userPublickey } from '$lib/nostr';
   import { membershipStore, formatMembershipExpiry } from '$lib/membershipStore';
   import {
     membershipStatusMap,
     queueMembershipLookup,
-    type MembershipStatus
+    refreshMembership
   } from '$lib/stores/membershipStatus';
+  import { membershipView } from '$lib/membership/memberPage';
+  import { lockedVaultPubkey } from '$lib/auth/lockedVault';
   import { setBottomDockClaim } from '$lib/stores/bottomDock';
   import {
     COOK_PLUS_ANNUAL_USD,
@@ -28,35 +29,30 @@
     COOK_PLUS_HEADLINE,
     COOK_PLUS_TOOLS,
     COOK_PLUS_PERKS,
+    NAME_PERK,
     FRESH_FEED_PERKS,
     FRESH_FEED_FREE,
     FRESH_FEED_PRIVACY,
     FRESH_FEED_RELAY
   } from '$lib/cookPlusCopy';
-  import CustomAvatar from '../../components/CustomAvatar.svelte';
-  import CustomName from '../../components/CustomName.svelte';
   import CheffyAvatar from '../../components/CheffyAvatar.svelte';
+  import MembersPage from './MembersPage.svelte';
   import PlanPicker from './PlanPicker.svelte';
-  import CookingPotIcon from 'phosphor-svelte/lib/CookingPot';
-  import StarIcon from 'phosphor-svelte/lib/Star';
-  import LightningIcon from 'phosphor-svelte/lib/Lightning';
-  import RobotIcon from 'phosphor-svelte/lib/Robot';
-  import StorefrontIcon from 'phosphor-svelte/lib/Storefront';
-  import CrownIcon from 'phosphor-svelte/lib/Crown';
   import MagicWandIcon from 'phosphor-svelte/lib/MagicWand';
   import LeafIcon from 'phosphor-svelte/lib/Leaf';
   import ArrowRightIcon from 'phosphor-svelte/lib/ArrowRight';
   import IdentificationBadgeIcon from 'phosphor-svelte/lib/IdentificationBadge';
   import BroadcastIcon from 'phosphor-svelte/lib/Broadcast';
+  import CalendarDotsIcon from 'phosphor-svelte/lib/CalendarDots';
+  import CameraIcon from 'phosphor-svelte/lib/Camera';
+  import ChatsCircleIcon from 'phosphor-svelte/lib/ChatsCircle';
+  import PaletteIcon from 'phosphor-svelte/lib/Palette';
   import SealCheckIcon from 'phosphor-svelte/lib/SealCheck';
-  import BookmarkSimpleIcon from 'phosphor-svelte/lib/BookmarkSimple';
   import ClockCounterClockwiseIcon from 'phosphor-svelte/lib/ClockCounterClockwise';
   import HashIcon from 'phosphor-svelte/lib/Hash';
   import CalendarCheckIcon from 'phosphor-svelte/lib/CalendarCheck';
   import HourglassIcon from 'phosphor-svelte/lib/Hourglass';
   import PlugsConnectedIcon from 'phosphor-svelte/lib/PlugsConnected';
-  import RocketIcon from 'phosphor-svelte/lib/Rocket';
-  import ThumbsUpIcon from 'phosphor-svelte/lib/ThumbsUp';
   import UploadIcon from 'phosphor-svelte/lib/Upload';
   import PaperclipIcon from 'phosphor-svelte/lib/Paperclip';
   import PaperPlaneIcon from 'phosphor-svelte/lib/PaperPlane';
@@ -187,17 +183,17 @@
     goto('/cheffy');
   }
 
-  const PERK_ICONS: Record<string, typeof CookingPotIcon> = {
-    nip05: IdentificationBadgeIcon,
-    relay: BroadcastIcon,
-    badge: SealCheckIcon,
-    market: StorefrontIcon,
-    collections: BookmarkSimpleIcon,
-    early: RocketIcon,
-    vote: ThumbsUpIcon
+  const PERK_ICONS: Record<string, typeof SealCheckIcon> = {
+    name: IdentificationBadgeIcon,
+    planner: CalendarDotsIcon,
+    photos: CameraIcon,
+    groups: ChatsCircleIcon,
+    themes: PaletteIcon,
+    pantry: BroadcastIcon,
+    badge: SealCheckIcon
   };
 
-  const FRESH_ICONS: Record<string, typeof CookingPotIcon> = {
+  const FRESH_ICONS: Record<string, typeof SealCheckIcon> = {
     history: ClockCounterClockwiseIcon,
     topics: HashIcon,
     onthisday: CalendarCheckIcon,
@@ -239,7 +235,7 @@
     return () => mq.removeEventListener('change', apply);
   });
 
-  $: salesVisible = !isActiveMemberApi || showUpgradeOptions;
+  $: salesVisible = view === 'sales';
   $: stickyCtaVisible = computeStickyCtaVisible({
     salesVisible,
     heroCtaInView,
@@ -312,212 +308,47 @@
     currentMembership.expiresAt > Date.now() &&
     currentMembership.invoiceId;
 
-  $: isFoundersMember = apiMembershipStatus?.tier === 'founders';
-  // Lifetime = founders or expiry 8+ years out (matches formatExpiresAt logic without coupling to its string)
-  $: isLifetimeMember =
-    isFoundersMember ||
-    (() => {
-      if (!apiMembershipStatus?.expiresAt) return false;
-      try {
-        const yearsAway =
-          (new Date(apiMembershipStatus.expiresAt).getTime() - Date.now()) /
-          (1000 * 60 * 60 * 24 * 365);
-        return yearsAway >= 8;
-      } catch {
-        return false;
-      }
-    })();
-
-  let cancellingMembership = false;
-  let cancelError: string | null = null;
-
-  async function handleCancelMembership() {
-    if (!browser) return;
-
-    cancellingMembership = true;
-    cancelError = null;
-
-    // Try Stripe portal first — works for any card member regardless of local state.
-    // Falls back to email if no Stripe subscription is found (404).
-    //
-    // The portal endpoint requires NIP-98 auth signed by this pubkey. A member
-    // without a signer (read-only session) cannot produce one, so skip straight
-    // to the email fallback rather than sending a request that can only 403 —
-    // that keeps the outcome for those members exactly what it was before the
-    // gate: a human they can write to.
-    const bodyString = JSON.stringify({
-      pubkey: $userPublickey,
-      returnUrl: window.location.href
-    });
-    let authorization: string | null = null;
-    try {
-      authorization = await signNip98AuthHeader($ndk, {
-        method: 'POST',
-        url: `${location.origin}/api/stripe/create-portal-session`,
-        bodyString
-      });
-    } catch (err) {
-      console.error('[Membership] NIP-98 signing unavailable, using email fallback:', err);
-    }
-
-    if (authorization) {
-      try {
-        const response = await fetch('/api/stripe/create-portal-session', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json', Authorization: authorization },
-          body: bodyString
-        });
-
-        if (response.ok) {
-          const { url } = await response.json();
-          if (url) {
-            window.location.href = url;
-            return;
-          }
-        }
-
-        // 404 = no Stripe subscription found → fall through to email.
-        // 403 = auth rejected. Also a fall-through: the response body is a
-        // greppable server string, not copy to show a member, and the email
-        // path reaches a person who can cancel it by hand.
-        if (response.status !== 404 && response.status !== 403) {
-          const errData = await response
-            .json()
-            .catch(() => ({ error: 'Failed to open cancellation portal' }));
-          throw new Error(errData.error || 'Failed to open cancellation portal');
-        }
-        if (response.status === 403) {
-          console.error('[Membership] Portal rejected NIP-98 auth, using email fallback');
-        }
-      } catch (err) {
-        // If we got a real error (not a 404/403 fallthrough), show it and stop
-        if (err instanceof Error) {
-          console.error('[Membership] Cancel error:', err);
-          cancelError = err.message;
-          cancellingMembership = false;
-          return;
-        }
-      }
-    }
-
-    // Fallback: Lightning / other members without Stripe subscription
-    cancellingMembership = false;
-    window.location.href =
-      'mailto:support@zap.cooking?subject=Membership%20Cancellation%20Request&body=Hi%2C%20I%20would%20like%20to%20cancel%20my%20zap.cooking%20membership.%0A%0AMy%20pubkey%3A%20' +
-      encodeURIComponent($userPublickey || '');
-  }
-
   // --- API-based membership status (membershipStatusMap) ---
-  let membershipMap: Record<string, MembershipStatus> = {};
-  const unsubscribe = membershipStatusMap.subscribe((value) => {
-    membershipMap = value;
+  // The server's HTML is the sales page; `hydrated` is false until the browser
+  // has read who is signed in, and CSS holds that HTML back for them till then.
+  let hydrated = false;
+  onMount(() => (hydrated = true));
+
+  // Cancelling a passkey unlock empties $userPublickey. The member it was for
+  // keeps their page, and can try again.
+  let lastPubkey = '';
+  $: if ($userPublickey) lastPubkey = $userPublickey;
+  $: shownPubkey = $userPublickey || ($lockedVaultPubkey === lastPubkey ? lastPubkey : '');
+
+  $: if (shownPubkey) queueMembershipLookup(shownPubkey);
+  $: normalizedPubkey = String(shownPubkey).trim().toLowerCase();
+  $: apiMembershipStatus = $membershipStatusMap[normalizedPubkey];
+
+  // An answer that never comes is the same as no answer.
+  const CHECK_WAIT_MS = 15_000;
+  let checkWaitedOut = false;
+  let checkTimer: ReturnType<typeof setTimeout> | undefined;
+  function restartCheckTimer(_pubkey: string) {
+    clearTimeout(checkTimer);
+    checkWaitedOut = false;
+    if (browser) checkTimer = setTimeout(() => (checkWaitedOut = true), CHECK_WAIT_MS);
+  }
+  $: restartCheckTimer(normalizedPubkey);
+  onDestroy(() => clearTimeout(checkTimer));
+
+  let retrying = false;
+  async function retryCheck() {
+    retrying = true;
+    restartCheckTimer(normalizedPubkey);
+    await refreshMembership(normalizedPubkey);
+    retrying = false;
+  }
+  $: view = membershipView({
+    pubkey: normalizedPubkey,
+    status: apiMembershipStatus,
+    retrying,
+    waitedOut: checkWaitedOut
   });
-  onDestroy(unsubscribe);
-
-  $: if ($userPublickey) queueMembershipLookup($userPublickey);
-
-  $: normalizedPubkey = String($userPublickey || '')
-    .trim()
-    .toLowerCase();
-  $: apiMembershipStatus = membershipMap[normalizedPubkey];
-  $: isActiveMemberApi = Boolean(apiMembershipStatus?.active);
-
-  function formatExpiresAt(expiresAt: string | undefined): string {
-    if (!expiresAt) return '—';
-    try {
-      const date = new Date(expiresAt);
-      // If expiry is 8+ years away, show "Lifetime" instead of a date
-      const yearsAway = (date.getTime() - Date.now()) / (1000 * 60 * 60 * 24 * 365);
-      if (yearsAway >= 8) return 'Lifetime';
-      return date.toLocaleDateString(undefined, {
-        year: 'numeric',
-        month: 'short',
-        day: 'numeric'
-      });
-    } catch {
-      return '—';
-    }
-  }
-
-  // --- Member stats ---
-  let recipeCount: number | null = null;
-  let memberSince: string | null = null;
-
-  // Compute member since date from founders data or API status
-  $: if (apiMembershipStatus && data.founders) {
-    const founderRecord = data.founders.find((f: any) => f.pubkey === normalizedPubkey);
-    if (founderRecord?.joined) {
-      memberSince = new Date(founderRecord.joined).toLocaleDateString(undefined, {
-        year: 'numeric',
-        month: 'long'
-      });
-    } else {
-      memberSince = null;
-    }
-  }
-
-  // Fetch recipe count for the user (kind 30023 = long-form recipes)
-  onMount(async () => {
-    if (!$userPublickey || !$ndk) return;
-    try {
-      const events = await $ndk.fetchEvents({
-        kinds: [30023],
-        authors: [$userPublickey]
-      });
-      recipeCount = events.size;
-    } catch (e) {
-      console.warn('[Membership] Failed to fetch recipe count:', e);
-    }
-  });
-
-  // Perks by tier
-  const TIER_PERKS: Record<string, { icon: typeof CookingPotIcon; label: string }[]> = {
-    cook_plus: [
-      { icon: RobotIcon, label: 'Sous Chef & Nourish' },
-      { icon: CookingPotIcon, label: 'Cheffy — Kitchen Companion' },
-      { icon: StorefrontIcon, label: 'Market Access' },
-      { icon: StarIcon, label: 'Member Badge & Collections' }
-    ],
-    pro_kitchen: [
-      { icon: RobotIcon, label: 'Sous Chef & Nourish' },
-      { icon: CookingPotIcon, label: 'Cheffy — Kitchen Companion' },
-      { icon: LightningIcon, label: 'Lightning-Gated Recipes' },
-      { icon: StorefrontIcon, label: 'Market Access' },
-      { icon: StarIcon, label: 'Member Badge & Collections' }
-    ],
-    founders: [
-      { icon: CrownIcon, label: 'Lifetime Access — All Features' },
-      { icon: RobotIcon, label: 'Sous Chef & Nourish' },
-      { icon: CookingPotIcon, label: 'Cheffy — Kitchen Companion' },
-      { icon: LightningIcon, label: 'Lightning-Gated Recipes' },
-      { icon: StorefrontIcon, label: 'Market Access' },
-      { icon: StarIcon, label: 'Founders Recognition' }
-    ],
-    // Lifetime: its own paid tier (backend-managed, passed through), every feature for good.
-    lifetime: [
-      { icon: CrownIcon, label: 'Lifetime Access — All Features' },
-      { icon: RobotIcon, label: 'Sous Chef & Nourish' },
-      { icon: CookingPotIcon, label: 'Cheffy — Kitchen Companion' },
-      { icon: LightningIcon, label: 'Lightning-Gated Recipes' },
-      { icon: StorefrontIcon, label: 'Market Access' },
-      { icon: StarIcon, label: 'Member Badge & Collections' }
-    ]
-  };
-
-  $: currentPerks = isFoundersMember
-    ? TIER_PERKS['founders']
-    : TIER_PERKS[apiMembershipStatus?.tier || ''] || TIER_PERKS['cook_plus'];
-
-  // Toggle for showing sales/pricing content when active member clicks "Upgrade"
-  let showUpgradeOptions = false;
-
-  function handleShowUpgrade() {
-    showUpgradeOptions = true;
-    // Scroll to pricing after DOM update
-    setTimeout(() => {
-      document.getElementById('pricing')?.scrollIntoView({ behavior: 'smooth' });
-    }, 50);
-  }
 
   let managingSubscription = false;
   let manageError: string | null = null;
@@ -598,128 +429,17 @@
 </svelte:head>
 
 <div class="membership-page" class:has-sticky-cta={stickyCtaVisible}>
-  {#if $userPublickey && isActiveMemberApi}
-    <section class="member-dashboard">
-      <!-- Header with identity and badge -->
-      <div class="member-dashboard-header">
-        <div class="member-dashboard-identity">
-          <div class="member-avatar-glow" class:founders-glow={isFoundersMember}>
-            <CustomAvatar pubkey={$userPublickey} size={56} interactive={false} />
-          </div>
-          <div class="member-dashboard-identity-text">
-            <CustomName pubkey={$userPublickey} className="member-dashboard-display-name" />
-            <span class="member-dashboard-tier">
-              {#if apiMembershipStatus?.tier === 'founders'}
-                Founders Club
-              {:else if apiMembershipStatus?.tier === 'pro_kitchen'}
-                Pro Kitchen
-              {:else if apiMembershipStatus?.tier === 'cook_plus'}
-                Cook+
-              {:else}
-                Member
-              {/if}
-            </span>
-          </div>
-        </div>
-        <span class="member-dashboard-active-badge">Active</span>
-      </div>
-
-      <!-- Stats row -->
-      <div class="member-dashboard-stats">
-        <div class="member-dashboard-stat">
-          <span class="member-dashboard-stat-label">Expires</span>
-          <span class="member-dashboard-stat-value"
-            >{formatExpiresAt(apiMembershipStatus?.expiresAt)}</span
-          >
-        </div>
-        {#if memberSince}
-          <div class="member-dashboard-stat">
-            <span class="member-dashboard-stat-label">Member Since</span>
-            <span class="member-dashboard-stat-value">{memberSince}</span>
-          </div>
-        {/if}
-        <div class="member-dashboard-stat">
-          <span class="member-dashboard-stat-label">Recipes Published</span>
-          <span class="member-dashboard-stat-value">
-            {#if recipeCount !== null}
-              {recipeCount}
-            {:else}
-              ...
-            {/if}
-          </span>
-        </div>
-      </div>
-
-      <!-- Perks -->
-      <div class="member-dashboard-perks">
-        <h4 class="member-dashboard-perks-title">Your Perks</h4>
-        <div class="member-dashboard-perks-grid">
-          {#each currentPerks as perk}
-            <div class="member-dashboard-perk">
-              <svelte:component this={perk.icon} size={16} weight="bold" />
-              <span>{perk.label}</span>
-            </div>
-          {/each}
-        </div>
-      </div>
-
-      <!-- Actions -->
-      <div class="member-dashboard-actions">
-        {#if hasActiveCardMembership}
-          {#if manageError}
-            <div class="manage-error">{manageError}</div>
-          {/if}
-          <button
-            class="manage-subscription-button"
-            on:click={handleManageSubscription}
-            disabled={managingSubscription}
-          >
-            {#if managingSubscription}
-              Opening portal...
-            {:else}
-              Manage Subscription
-            {/if}
-          </button>
-        {/if}
-        {#if !showUpgradeOptions && !isLifetimeMember}
-          <button class="member-dashboard-upgrade-button" on:click={handleShowUpgrade}>
-            Upgrade Plan
-          </button>
-        {/if}
-      </div>
-
-      <!-- Cancel Membership -->
-      <div class="member-dashboard-cancel">
-        {#if isLifetimeMember}
-          <p class="cancel-note">
-            Your Founders Club membership is lifetime — no renewal or cancellation needed.
-          </p>
-        {:else}
-          {#if cancelError}
-            <p class="cancel-error">{cancelError}</p>
-          {/if}
-          <button
-            class="cancel-membership-link"
-            on:click={handleCancelMembership}
-            disabled={cancellingMembership}
-          >
-            {#if cancellingMembership}
-              Opening cancellation portal...
-            {:else}
-              Cancel Membership
-            {/if}
-          </button>
-          <p class="cancel-note">
-            {#if hasActiveCardMembership}
-              You'll be redirected to our payment provider to complete cancellation.
-            {:else}
-              Contact support to cancel your membership. Your access continues until the expiration
-              date.
-            {/if}
-          </p>
-        {/if}
-      </div>
-    </section>
+  {#if view === 'member' && apiMembershipStatus}
+    <MembersPage pubkey={normalizedPubkey} status={apiMembershipStatus} />
+  {:else if view === 'unknown'}
+    <div class="membership-check" role="alert">
+      <p>We couldn’t check your membership right now.</p>
+      <button type="button" class="cta-primary" on:click={retryCheck}>Try again</button>
+    </div>
+  {:else if view === 'checking' || !hydrated}
+    <div class="membership-check" class:before-hydration={!hydrated} role="status">
+      <p>Checking your membership…</p>
+    </div>
   {/if}
 
   {#if salesVisible}
@@ -780,7 +500,7 @@
               {:else if tool.key === 'nourish'}
                 <LeafIcon size={18} weight="fill" />
               {:else}
-                <CheffyAvatar size={26} variant="compact" expression="happy" />
+                <CheffyAvatar size={26} expression="happy" />
               {/if}
             </span>
             <span class="tool-strip-text">
@@ -810,7 +530,7 @@
               {:else if tool.key === 'nourish'}
                 <LeafIcon size={14} weight="fill" />
               {:else}
-                <CheffyAvatar size={18} variant="compact" expression="happy" />
+                <CheffyAvatar size={18} expression="happy" />
               {/if}
               {tool.name}
             </p>
@@ -983,8 +703,8 @@
       <p class="fresh-note">{FRESH_FEED_PRIVACY}</p>
     </section>
 
-    <!-- Active Membership Management (legacy card, hidden when API dashboard shows) -->
-    {#if hasActiveCardMembership && currentMembership && !isActiveMemberApi}
+    <!-- Active Membership Management (legacy card, from this browser's own record) -->
+    {#if hasActiveCardMembership && currentMembership}
       <section class="active-membership">
         <div class="active-membership-card">
           <div class="active-membership-header">
@@ -1135,11 +855,7 @@
                 </li>
                 <li>
                   <span class="checkmark">✓</span>
-                  <a href="/market" class="feature-link">Buy and sell on the Market</a>
-                </li>
-                <li>
-                  <span class="checkmark">✓</span>
-                  <span class="feature-text">Verified @zap.cooking NIP-05 identity</span>
+                  <span class="feature-text">{NAME_PERK.name}</span>
                 </li>
                 <li>
                   <span class="checkmark">✓</span>
@@ -2156,231 +1872,30 @@
     box-shadow: none;
   }
 
-  /* ── Kept from the previous page: member dashboard ────────── */
-  /* Member Dashboard */
-  .member-dashboard {
-    background: var(--color-bg-secondary);
-    border: 1px solid var(--color-input-border);
-    border-radius: 16px;
-    padding: 1.75rem;
-    margin-bottom: 2rem;
-    background-image: linear-gradient(
-      135deg,
-      color-mix(in srgb, var(--color-primary) 5%, transparent) 0%,
-      transparent 60%
-    );
-  }
-
-  .member-dashboard-header {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    margin-bottom: 1.25rem;
-  }
-
-  .member-dashboard-identity {
-    display: flex;
-    align-items: center;
-    gap: 0.75rem;
-  }
-
-  .member-avatar-glow {
-    border-radius: 9999px;
-    box-shadow:
-      0 0 12px rgba(245, 158, 11, 0.4),
-      0 0 24px color-mix(in srgb, var(--color-primary) 15%, transparent);
-  }
-
-  .member-avatar-glow.founders-glow {
-    box-shadow:
-      0 0 14px rgba(245, 158, 11, 0.5),
-      0 0 28px color-mix(in srgb, var(--color-primary) 25%, transparent),
-      0 0 48px color-mix(in srgb, var(--color-primary) 10%, transparent);
-  }
-
-  .member-dashboard-identity-text {
-    display: flex;
-    flex-direction: column;
-    gap: 0.125rem;
-  }
-
-  .member-dashboard-tier {
-    font-size: 0.8rem;
-    color: var(--color-primary, var(--color-primary));
-    font-weight: 500;
-  }
-
-  .member-dashboard :global(.member-dashboard-display-name) {
-    font-weight: 600;
-    font-size: 1.05rem;
-    color: var(--color-text-primary);
-    cursor: default;
-  }
-
-  .member-dashboard :global(.member-dashboard-display-name:hover) {
-    color: var(--color-text-primary);
-  }
-
-  .member-dashboard-active-badge {
-    background: rgba(34, 197, 94, 0.15);
-    color: var(--color-success);
-    padding: 0.25rem 0.75rem;
-    border-radius: 9999px;
-    font-size: 0.8rem;
-    font-weight: 600;
-    flex-shrink: 0;
-  }
-
-  .member-dashboard-stats {
-    display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(120px, 1fr));
-    gap: 1rem;
-    margin-bottom: 1.5rem;
-    padding: 1rem 0;
-    border-top: 1px solid var(--color-input-border);
-    border-bottom: 1px solid var(--color-input-border);
-  }
-
-  .member-dashboard-stat {
+  /* ── Before we know whether they're a member ────────────── */
+  .membership-check {
+    min-height: 60vh;
     display: flex;
     flex-direction: column;
     align-items: center;
-    gap: 0.25rem;
-    text-align: center;
-  }
-
-  .member-dashboard-stat-value {
-    font-size: 1.1rem;
-    font-weight: 700;
-    color: var(--color-text-primary);
-  }
-
-  .member-dashboard-stat-label {
-    font-size: 0.7rem;
-    color: var(--color-text-secondary);
-    text-transform: uppercase;
-    letter-spacing: 0.5px;
-  }
-
-  .member-dashboard-perks {
-    margin-bottom: 1.5rem;
-  }
-
-  .member-dashboard-perks-title {
-    font-size: 0.7rem;
-    font-weight: 600;
-    text-transform: uppercase;
-    letter-spacing: 0.5px;
-    color: var(--color-text-secondary);
-    margin-bottom: 0.75rem;
-    text-align: center;
-  }
-
-  .member-dashboard-perks-grid {
-    display: flex;
-    flex-wrap: wrap;
     justify-content: center;
-    gap: 0.5rem;
-  }
-
-  .member-dashboard-perk {
-    display: flex;
-    align-items: center;
-    gap: 0.5rem;
-    font-size: 0.8rem;
-    color: var(--color-text-primary);
-    padding: 0.5rem 0.75rem;
-    border-radius: 8px;
-    background: color-mix(in srgb, var(--color-primary) 6%, transparent);
-    border: 1px solid color-mix(in srgb, var(--color-primary) 12%, transparent);
-  }
-
-  .member-dashboard-perk :global(svg) {
-    color: var(--color-warning);
-    flex-shrink: 0;
-  }
-
-  .member-dashboard-actions {
-    display: flex;
-    gap: 0.75rem;
-  }
-
-  .member-dashboard-actions .manage-subscription-button {
-    flex: 1;
-  }
-
-  .member-dashboard-upgrade-button {
-    flex: 1;
-    padding: 0.875rem 1.5rem;
-    background: var(--color-action);
-    border: 2px solid var(--color-primary);
-    border-radius: 10px;
-    color: var(--color-on-action);
-    font-size: 1rem;
-    font-weight: 600;
-    cursor: pointer;
-    transition: all 0.2s ease;
-  }
-
-  .member-dashboard-upgrade-button:hover {
-    background: var(--color-action-hover);
-    border-color: var(--color-primary);
-  }
-
-  .member-dashboard .manage-error {
-    margin-bottom: 0.75rem;
-  }
-
-  @media (max-width: 480px) {
-    .member-dashboard-header {
-      flex-wrap: wrap;
-      gap: 0.75rem;
-    }
-
-    .member-dashboard-actions {
-      flex-direction: column;
-    }
-  }
-
-  .member-dashboard-cancel {
-    margin-top: 1.5rem;
-    padding-top: 1.25rem;
-    border-top: 1px solid var(--color-input-border);
+    gap: 1.25rem;
     text-align: center;
-  }
-
-  .cancel-membership-link {
-    font-size: 0.8rem;
     color: var(--color-text-secondary);
-    text-decoration: underline;
-    cursor: pointer;
-    background: none;
-    border: none;
-    padding: 0;
-    transition: color 0.15s;
   }
 
-  .cancel-membership-link:hover:not(:disabled) {
-    color: var(--color-danger);
+  /* The server doesn't know who is signed in, so its HTML has both; the
+     attribute (static/appearance.js) says which one this browser shows. */
+  .membership-check.before-hydration {
+    display: none;
   }
 
-  .cancel-membership-link:disabled {
-    opacity: 0.5;
-    cursor: not-allowed;
-    text-decoration: none;
+  :global(html[data-has-account]) .membership-check.before-hydration {
+    display: flex;
   }
 
-  .cancel-note {
-    font-size: 0.75rem;
-    color: var(--color-text-secondary);
-    opacity: 0.7;
-    margin-top: 0.375rem;
-  }
-
-  .cancel-error {
-    font-size: 0.75rem;
-    color: var(--color-danger);
-    margin-bottom: 0.375rem;
+  :global(html[data-has-account]) .membership-check.before-hydration ~ :global(*) {
+    display: none;
   }
 
   /* ── Kept: Founders Club ────────────────────────────────── */
@@ -2814,16 +2329,6 @@
   .feature-text {
     color: var(--color-text-primary);
     line-height: 1.5;
-  }
-
-  .feature-link {
-    color: var(--color-text-primary);
-    text-decoration: none;
-    line-height: 1.5;
-  }
-
-  .feature-link:hover {
-    text-decoration: underline;
   }
 
   /* ── Kept: legacy active-membership card + manage button ──── */

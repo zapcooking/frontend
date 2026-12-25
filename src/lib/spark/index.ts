@@ -26,6 +26,7 @@ import {
 export { buildSendPaymentRequest } from './sdkRequests';
 import { waitForSparkPayment, type SparkPaymentLike } from './paymentWait';
 import { BREEZ_COMPLETION_TIMEOUT_SECS } from '$lib/wallet/paymentOutcome';
+import { assertStillSignedInAs } from '$lib/otherTabAccount';
 import { browser } from '$app/environment';
 import { writable, get } from 'svelte/store';
 import type { NDKEvent } from '@nostr-dev-kit/ndk';
@@ -1952,12 +1953,14 @@ export async function backupWalletToNostr(pubkey: string): Promise<any> {
   const ndkInstance = get(ndk);
 
   // Encrypt using the unified encryption service
+  assertStillSignedInAs(pubkey);
   logger.info('[Spark] Encrypting mnemonic...');
   const { ciphertext: encryptedMnemonic, method: encryptionMethod } = await encrypt(
     pubkey,
     mnemonic
   );
   logger.info(`[Spark] Encrypted with ${encryptionMethod ?? 'nip44'}`);
+  assertStillSignedInAs(pubkey);
 
   const walletId = getSparkWalletId(mnemonic);
 

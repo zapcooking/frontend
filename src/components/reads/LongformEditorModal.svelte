@@ -12,6 +12,7 @@
 	import { RELAY_SETS } from '$lib/relays/relaySets';
 	import { getOutboxRelays } from '$lib/relayListCache';
 	import { addClientTagToEvent } from '$lib/nip89';
+	import { articleTagsToPublish } from '$lib/articleTags';
 	import TurndownService from 'turndown';
 	import { parseMarkdown, mentionNamesVersion } from '$lib/parser';
 	import XIcon from 'phosphor-svelte/lib/X';
@@ -54,6 +55,7 @@
 	// replaced cover image.
 	$: coverAlt = (localDraft.coverImage && localDraft.coverAlts?.[localDraft.coverImage]) || '';
 	let coverAltModalOpen = false;
+	$: previewTags = articleTagsToPublish(localDraft.tags);
 
 	function setCoverAlt(text: string) {
 		const url = localDraft.coverImage;
@@ -437,14 +439,10 @@
 			// Add the zapreads tag to identify this as an article (not a recipe)
 			event.tags.push(['t', ARTICLE_TAG]);
 			
-			// Add user-defined tags (sanitize and limit)
-			const uniqueTags = [...new Set(localDraft.tags)]; // Remove duplicates
-			uniqueTags.slice(0, 20).forEach((tag) => { // Limit to 20 tags
-				const sanitizedTag = tag.trim().toLowerCase().replace(/[^a-z0-9-]/g, '').substring(0, 50);
-				if (sanitizedTag && sanitizedTag.length > 0) {
-					event.tags.push(['t', sanitizedTag]);
-				}
-			});
+			// The writer's own tags, without the ones that would make this a recipe
+			for (const tag of articleTagsToPublish(localDraft.tags)) {
+				event.tags.push(['t', tag]);
+			}
 			
 			// Add NIP-89 client tag
 			addClientTagToEvent(event);
@@ -731,9 +729,9 @@
 								<p class="preview-subtitle">{localDraft.subtitle}</p>
 							{/if}
 
-							{#if localDraft.tags.length > 0}
+							{#if previewTags.length > 0}
 								<div class="preview-tags">
-									{#each localDraft.tags as tag}
+									{#each previewTags as tag}
 										<span class="preview-tag">#{tag}</span>
 									{/each}
 								</div>

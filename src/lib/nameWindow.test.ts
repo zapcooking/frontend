@@ -6,8 +6,9 @@ vi.mock('./nostr', async () => ({ ndk: (await import('svelte/store')).writable({
 vi.mock('./ownKind0', () => ({ updateOwnKind0: vi.fn() }));
 vi.mock('./profileCache', () => ({ profileCacheManager: {} }));
 
-const { checkUsername, checkUsernameAvailable, validateUsername } = await import('./nip05Service');
-const { NAME_NOT_SAVED, NAME_TAKEN, nameProblem } = await import('./nameWindow');
+const { checkUsername, validateUsername } = await import('./nip05Service');
+const { NAME_NO_MEMBERSHIP, NAME_NOT_SAVED, NAME_TAKEN, nameProblem } =
+  await import('./nameWindow');
 
 const answer = vi.fn();
 beforeEach(() => {
@@ -33,8 +34,6 @@ describe('checking a name', () => {
     for (const [what, reply, expected] of cases) {
       answer.mockImplementation(reply);
       expect(await checkUsername('una_cooks'), what).toBe(expected);
-      // The membership confirmation page still gets yes or no.
-      expect(await checkUsernameAvailable('una_cooks'), what).toBe(expected === 'free');
     }
   });
 });
@@ -61,6 +60,10 @@ describe('what the window says', () => {
       expect(nameProblem(known)).not.toMatch(/signer|signature|username/i);
       expect(readFileSync('src/lib/nip05Service.ts', 'utf8')).toContain(known);
     }
+    // The same answer covers a check that failed, so it never says they aren't a member.
+    const noMembership = 'Active membership required to claim NIP-05';
+    expect(nameProblem(noMembership)).toBe(NAME_NO_MEMBERSHIP);
+    expect(readFileSync('src/routes/api/nip05/claim/+server.ts', 'utf8')).toContain(noMembership);
     for (const other of ['Failed to claim NIP-05', 'fetch failed', 'constructor', '', undefined])
       expect(nameProblem(other)).toBe(NAME_NOT_SAVED);
   });

@@ -10,19 +10,31 @@
  */
 
 import { writable, derived, get } from 'svelte/store';
-import { NDKEvent } from '@nostr-dev-kit/ndk';
+import type { NDKEvent } from '@nostr-dev-kit/ndk';
 import { ndk, userPublickey } from '$lib/nostr';
 import { addClientTagToEvent } from '$lib/nip89';
 import { RECIPE_PACK_KIND } from '$lib/recipePack';
+import { OwnListError, editOwnList, rememberOwnList, type OwnList } from '$lib/ownListEdit';
 
-const SAVED_PACKS_DTAG = 'zapcooking-saved-packs';
-const SAVED_PACKS_KIND = 30003;
+const LIST: OwnList = { kind: 30003, dTag: 'zapcooking-saved-packs', name: 'saved packs' };
+/** The tags of a brand-new list; an existing one keeps its own. */
+const NEW_LIST_TAGS = [
+	['d', LIST.dTag!],
+	['title', 'Saved Recipe Packs'],
+	['t', 'recipe-pack'],
+	['t', 'zap-cooking']
+];
+
+/** How a save or an unsave went. `message` is for the member. */
+export type PackSaveResult = { ok: true } | { ok: false; message?: string };
+
+const packsIn = (tags: string[][]) =>
+	tags.filter((t) => t[0] === 'a' && typeof t[1] === 'string').map((t) => t[1]);
 
 interface SavedPacksState {
 	loaded: boolean;
 	loading: boolean;
 	saved: string[]; // a-tags, e.g. "30004:pubkey:dTag"
-	event: NDKEvent | null; // the underlying NIP-51 event (for replace-on-publish)
 }
 
 function packATag(packEvent: NDKEvent): string | null {
@@ -35,17 +47,33 @@ function createSavedPacksStore() {
 	const { subscribe, set, update } = writable<SavedPacksState>({
 		loaded: false,
 		loading: false,
-		saved: [],
-		event: null
+		saved: []
 	});
 
 	let lastLoadedPubkey: string | null = null;
+	/** What the list held when last read or saved. */
+	let confirmed: string[] = [];
+	/** Taps still being saved: pack → what the tap asked for. */
+	let pending = new Map<string, { saved: boolean }>();
+
+	function forget() {
+		confirmed = [];
+		pending = new Map();
+	}
+
+	/** The list with the taps still being saved on top. */
+	function shown(): string[] {
+		const kept = confirmed.filter((a) => pending.get(a)?.saved !== false);
+		const added = [...pending].filter(([a, tap]) => tap.saved && !kept.includes(a));
+		return [...kept, ...added.map(([a]) => a)];
+	}
 
 	async function load(force: boolean = false): Promise<void> {
 		const pubkey = get(userPublickey);
 		const ndkInstance = get(ndk);
 		if (!pubkey || !ndkInstance) {
-			set({ loaded: true, loading: false, saved: [], event: null });
+			forget();
+			set({ loaded: true, loading: false, saved: [] });
 			lastLoadedPubkey = null;
 			return;
 		}
@@ -58,25 +86,25 @@ function createSavedPacksStore() {
 		// fails, the catch path would leave it in place permanently.
 		const isPubkeyChange = lastLoadedPubkey !== null && lastLoadedPubkey !== pubkey;
 		if (isPubkeyChange) {
-			set({ loaded: false, loading: true, saved: [], event: null });
+			forget();
+			set({ loaded: false, loading: true, saved: [] });
 		} else {
 			update((s) => ({ ...s, loading: true }));
 		}
 
 		try {
 			const evt = await ndkInstance.fetchEvent({
-				kinds: [SAVED_PACKS_KIND],
+				kinds: [LIST.kind],
 				authors: [pubkey],
-				'#d': [SAVED_PACKS_DTAG]
+				'#d': [LIST.dTag!]
 			});
 			// Re-check the active pubkey at resolution — a fast user switch
 			// could have happened during the await; if so, drop this result.
 			if (get(userPublickey) !== pubkey) return;
 
-			const aTags = evt
-				? evt.tags.filter((t) => t[0] === 'a' && typeof t[1] === 'string').map((t) => t[1])
-				: [];
-			set({ loaded: true, loading: false, saved: aTags, event: evt || null });
+			rememberOwnList(pubkey, LIST, evt);
+			confirmed = packsIn(evt?.tags ?? []);
+			set({ loaded: true, loading: false, saved: shown() });
 			lastLoadedPubkey = pubkey;
 		} catch (err) {
 			console.warn('[savedPacks] load failed', err);
@@ -88,89 +116,57 @@ function createSavedPacksStore() {
 		}
 	}
 
-	/** Build (and publish) the replaceable bookmark-set event with `nextSaved`. */
-	async function publish(nextSaved: string[], existing: NDKEvent | null): Promise<NDKEvent | null> {
-		const ndkInstance = get(ndk);
+	/**
+	 * Save or unsave one pack. The screen shows it at once; the change goes
+	 * onto the list as the relays have it ($lib/ownListEdit), and the screen
+	 * goes back when it wasn't saved.
+	 */
+	async function change(packEvent: NDKEvent, saved: boolean): Promise<PackSaveResult> {
+		const aTag = packATag(packEvent);
+		if (!aTag) return { ok: false };
 		const pubkey = get(userPublickey);
-		if (!ndkInstance || !pubkey) return null;
-
-		const event = new NDKEvent(ndkInstance);
-		event.kind = SAVED_PACKS_KIND;
-		const tags: string[][] = [
-			['d', SAVED_PACKS_DTAG],
-			['title', 'Saved Recipe Packs'],
-			['t', 'recipe-pack'],
-			['t', 'zap-cooking']
-		];
-		// Carry forward any non-a/non-control tags from the existing event so
-		// we don't accidentally strip future fields (e.g. an image tag a user
-		// added in another client). Cheap forward-compat.
-		if (existing?.tags) {
-			for (const t of existing.tags) {
-				if (!t[0]) continue;
-				if (['d', 'title', 't', 'a', 'client'].includes(t[0])) continue;
-				tags.push([...t]);
-			}
-		}
-		for (const aTag of nextSaved) tags.push(['a', aTag]);
-		event.tags = tags;
-
-		addClientTagToEvent(event);
-		await event.publish();
-		return event;
-	}
-
-	async function save(packEvent: NDKEvent): Promise<boolean> {
-		const aTag = packATag(packEvent);
-		if (!aTag) return false;
+		if (!pubkey) return { ok: false };
 		await load();
-		const state = get({ subscribe });
-		if (state.saved.includes(aTag)) return true;
-		const next = [...state.saved, aTag];
-		// Optimistic
-		update((s) => ({ ...s, saved: next }));
+		if (get(userPublickey) !== pubkey) return { ok: false };
+		if (get({ subscribe }).saved.includes(aTag) === saved) return { ok: true };
+
+		const tap = { saved };
+		pending.set(aTag, tap);
+		update((s) => ({ ...s, saved: shown() }));
+		const finish = (tags?: string[][]) => {
+			if (pending.get(aTag) === tap) pending.delete(aTag);
+			// Signed in as someone else meanwhile: their list is on screen.
+			if (get(userPublickey) !== pubkey) return;
+			if (tags) confirmed = packsIn(tags);
+			update((s) => ({ ...s, saved: shown() }));
+		};
 		try {
-			const evt = await publish(next, state.event);
-			// Treat a null result the same as a thrown error — publish
-			// silently failed (e.g. no signer / no NDK / user logged out
-			// mid-flight). Roll back the optimistic update so the UI
-			// doesn't show a saved state that wasn't persisted to Nostr.
-			if (!evt) {
-				update((s) => ({ ...s, saved: state.saved }));
-				return false;
-			}
-			update((s) => ({ ...s, event: evt }));
-			return true;
+			const { list } = await editOwnList(get(ndk), pubkey, LIST, (base) => {
+				const content = base?.content ?? '';
+				if (!base) {
+					if (!saved) return null;
+					const first = { tags: [...NEW_LIST_TAGS.map((t) => [...t]), ['a', aTag]] };
+					addClientTagToEvent(first as NDKEvent);
+					return { ...first, content };
+				}
+				const isPack = (t: string[]) => t[0] === 'a' && t[1] === aTag;
+				if (base.tags.some(isPack) === saved) return null;
+				return {
+					tags: saved ? [...base.tags, ['a', aTag]] : base.tags.filter((t) => !isPack(t)),
+					content
+				};
+			});
+			finish(list?.tags ?? []);
+			return { ok: true };
 		} catch (err) {
-			console.error('[savedPacks] save failed', err);
-			update((s) => ({ ...s, saved: state.saved }));
-			return false;
+			console.error('[savedPacks] not saved', err);
+			finish();
+			return { ok: false, message: err instanceof OwnListError ? err.message : undefined };
 		}
 	}
 
-	async function unsave(packEvent: NDKEvent): Promise<boolean> {
-		const aTag = packATag(packEvent);
-		if (!aTag) return false;
-		await load();
-		const state = get({ subscribe });
-		if (!state.saved.includes(aTag)) return true;
-		const next = state.saved.filter((a) => a !== aTag);
-		update((s) => ({ ...s, saved: next }));
-		try {
-			const evt = await publish(next, state.event);
-			// Same as save(): null publish = silent failure → roll back.
-			if (!evt) {
-				update((s) => ({ ...s, saved: state.saved }));
-				return false;
-			}
-			update((s) => ({ ...s, event: evt }));
-			return true;
-		} catch (err) {
-			console.error('[savedPacks] unsave failed', err);
-			update((s) => ({ ...s, saved: state.saved }));
-			return false;
-		}
-	}
+	const save = (packEvent: NDKEvent) => change(packEvent, true);
+	const unsave = (packEvent: NDKEvent) => change(packEvent, false);
 
 	function isSaved(packEvent: NDKEvent | null | undefined): boolean {
 		if (!packEvent) return false;
@@ -180,7 +176,8 @@ function createSavedPacksStore() {
 	}
 
 	function reset() {
-		set({ loaded: false, loading: false, saved: [], event: null });
+		forget();
+		set({ loaded: false, loading: false, saved: [] });
 		lastLoadedPubkey = null;
 	}
 

@@ -92,6 +92,7 @@
   import FreshPostCard from './FreshPostCard.svelte';
   import FreshReportModal from './FreshReportModal.svelte';
   import { hiddenPosts } from '$lib/deletedPosts';
+  import { hiddenListReady } from '$lib/hiddenListClient';
   import ZapModal from './ZapModal.svelte';
   import ShareModal from './ShareModal.svelte';
   import MediaLightbox from './MediaLightbox.svelte';
@@ -102,7 +103,13 @@
   import FreshTopicsSheet from './FreshTopicsSheet.svelte';
   import FreshTopicChips from './FreshTopicChips.svelte';
   import { loadTopics, type Topic, type TopicCatalog } from '$lib/freshFeed/topicList';
-  import { findTopic, parseTopicSlug, withFreshTopic } from '$lib/freshFeed/topicRoute';
+  import {
+    findTopic,
+    parseFreshView,
+    parseTopicSlug,
+    withFreshTopic,
+    withoutFreshView
+  } from '$lib/freshFeed/topicRoute';
   import { NO_DISCOVERY, specialPostIds, type FreshDiscovery } from '$lib/freshFeed/discovery';
   import { buildTopicChips, type TopicChip } from '$lib/freshFeed/topicChips';
   import {
@@ -1098,6 +1105,30 @@
     }
   }
 
+  // A link to one view (the members' page has three): taken off the address
+  // first, so a reload or closing the view doesn't open it again.
+  $: if (browser && mounted) openLinkedView($page.url.searchParams.get('view'));
+
+  let openingView = false;
+  async function openLinkedView(raw: string | null) {
+    if (raw === null || openingView) return;
+    openingView = true;
+    const view = parseFreshView(raw);
+    try {
+      await goto(withoutFreshView($page.url), {
+        replaceState: true,
+        noScroll: true,
+        keepFocus: true
+      });
+    } finally {
+      openingView = false;
+    }
+    if (destroyed) return;
+    if (view === 'topics') openTopics();
+    else if (view === 'onthisday') openOnThisDay();
+    else if (view === 'timemachine') openTimeMachine();
+  }
+
   async function openTopics() {
     topicsOpen = true;
     if (!catalog.groups.length) await refreshCatalog();
@@ -1448,7 +1479,9 @@
       });
     };
     attachAuth();
-    loadFirst();
+    void hiddenListReady().then(() => {
+      if (!destroyed) loadFirst();
+    });
     // The chip catalog is a small HTTP GET (NIP-11), not on the socket.
     refreshCatalog();
     const onVisible = () => {

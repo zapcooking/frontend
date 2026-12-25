@@ -23,11 +23,14 @@ const nip37 = vi.hoisted(() => ({
   fetchRemoteDrafts: vi.fn(async (): Promise<any[]> => []),
   fetchRemoteDraftSet: vi.fn(),
   foreignIds: [] as string[],
+  // None of the drafts asked for by id is there.
+  findDraftCopies: vi.fn(async () => new Map()),
   publishArticleDraftDebounced: vi.fn(),
   publishArticleDraft: vi.fn(async () => true),
   deleteDraftRemote: vi.fn(async (): Promise<number | false> => Date.now()),
   cancelPendingPublish: vi.fn(),
   findRemoteDrafts: vi.fn(async () => []),
+  resumeDraftUploads: () => {},
   isDraftSyncAvailable: vi.fn(() => true)
 }));
 vi.mock('$lib/nip37DraftService', () => nip37);
@@ -68,7 +71,8 @@ describe('articleDraftStore', () => {
     nip37.foreignIds = [];
     nip37.fetchRemoteDraftSet.mockReset().mockImplementation(async () => ({
       drafts: await nip37.fetchRemoteDrafts(),
-      foreignIds: nip37.foreignIds
+      foreignIds: nip37.foreignIds,
+      complete: true
     }));
     nip37.publishArticleDraft.mockReset().mockResolvedValue(true);
     nip37.publishArticleDraftDebounced.mockReset();

@@ -30,7 +30,8 @@
  *
  * Access (Phase 5): members draft free; non-members spend purchased
  * 21-sat credits (held for the draft, used up only on success — an
- * unreadable photo or API failure never consumes a paid credit).
+ * unreadable photo, a draft that was cut off, or an API failure never
+ * consumes a paid credit).
  * Zero credits → 403 NOT_MEMBER, which the client renders as the
  * membership-or-sats payment card.
  *
@@ -309,6 +310,17 @@ const draft: RequestHandler = async ({ request, platform }) => {
       );
     }
 
+    // The provider stopped before the draft was finished. Half a draft isn't
+    // shown or charged for: the held credit is given back below. Retries are
+    // bounded by the limit above. A reply with no known reason has no mark
+    // and counts as finished.
+    if (result.ok && result.meta.cutOff) {
+      return json(
+        { ok: false, error: 'Cheffy could not finish that one. Please try again.' },
+        { status: 500 }
+      );
+    }
+
     const output = result.ok ? result.text : '';
 
     // Both modes publish as a plain-text feed reply, so markdown the
@@ -347,7 +359,8 @@ const draft: RequestHandler = async ({ request, platform }) => {
     }
 
     // Use up the held credit only on a successful draft — NOT_FOOD,
-    // IMAGE_UNREADABLE, and API failures all return before this line.
+    // IMAGE_UNREADABLE, cut-off drafts and API failures all return before
+    // this line.
     // The member disconnected after the draft was generated: nobody will
     // see it, so nobody pays for it.
     if (request.signal.aborted) {

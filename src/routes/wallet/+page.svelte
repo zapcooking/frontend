@@ -4,10 +4,11 @@
   import { goto } from '$app/navigation';
   import { openWallet } from '$lib/wallet/walletModalStore';
 
-  onMount(() => {
+  onMount(async () => {
     if (!browser) return;
+    // Open it only once we've arrived: the wallet closes on every page change.
+    await goto('/', { replaceState: true });
     openWallet();
-    goto('/', { replaceState: true });
   });
 </script>
 

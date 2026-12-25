@@ -25,7 +25,7 @@
   <h1 class="text-3xl font-bold mb-8" style="color: var(--color-text-primary)">Privacy Policy</h1>
 
   <div class="flex flex-col gap-6 leading-relaxed" style="color: var(--color-text-primary)">
-    <p class="text-sm opacity-75">Last updated: December 22, 2026</p>
+    <p class="text-sm opacity-75">Last updated: December 24, 2026</p>
 
     <p>Zap Cooking LLC ("Zap Cooking," "we," "our," or "us") respects your privacy and is committed to transparency about how information is handled when you use our website, mobile applications, and related services (collectively, the "Service").</p>
 
@@ -82,6 +82,8 @@
     <p>Cloudflare's website analytics — including pages visited, referring URLs, and browser type — apply to browsing on zap.cooking and not to the mobile applications.</p>
 
     <p>Requests the mobile applications make to our servers also pass through Cloudflare, which processes IP addresses and request metadata in order to route traffic and protect against abuse. We do not use this information to determine or store your location, and the mobile applications do not request location access from your device.</p>
+
+    <p>To show who is a member, our website asks our servers about the people whose pictures, profiles or listings appear on the page, and the Android app asks about the person whose profile you open. Some website pages also ask about people you may not see. For example, The Market asks about sellers to decide whose listings to show. Our website and mobile apps may also ask about your own account, and some of those requests are signed with your key, which tells us they come from you. Requests about other people include their public keys but don't say who is asking. Like other requests to our servers, they pass through Cloudflare with your IP address, and they may appear in our hosting logs for a limited period. We don't use them to track which people or profiles you view.</p>
 
     <h3 class="text-xl font-semibold mt-6 mb-3" style="color: var(--color-text-primary)">1.5 On-Device Storage</h3>
 

@@ -10,6 +10,20 @@ export interface AskAgain {
   readonly asked: Set<string>;
 }
 
+/**
+ * Did the signer say the cook turned the request down? Signers word it in their
+ * own ways, so this matches the common ones.
+ */
+export function isDecline(error: unknown): boolean {
+  const msg = (error instanceof Error ? error.message : String(error)).toLowerCase();
+  return /reject|denied|cancel|refused|declined|abort|dismissed/.test(msg);
+}
+
+/** Turned down, or left until the signer gave up waiting. */
+export const isUnapproved = (error: unknown): boolean =>
+  isDecline(error) ||
+  /timed out waiting for approval/i.test(error instanceof Error ? error.message : String(error));
+
 /** Every time the cook has declined to unlock something. Only ever goes up. */
 let declines = 0;
 

@@ -266,12 +266,12 @@ describe('Note-review paid credits (non-member, 21-sat credit)', () => {
     expect((await res.json()).creditsRemaining).toBe(0);
   });
 
-  // Today's behavior, not a goal: the client now reports it, nothing acts on it yet.
-  it('cut-off draft: still spends the credit, as before', async () => {
+  it('cut-off draft: credit not spent, one provider call', async () => {
     const res = await review('cut-off');
-    expect(res.status).toBe(200);
-    expect(mocks.useCredit).toHaveBeenCalledTimes(1);
-    expect(mocks.releaseCredit).not.toHaveBeenCalled();
+    expect(res.status).toBe(500);
+    expect(mocks.useCredit).not.toHaveBeenCalled();
+    expect(mocks.releaseCredit).toHaveBeenCalledTimes(1);
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
   });
 
   it('zero balance: 403 before any provider call', async () => {

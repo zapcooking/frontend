@@ -385,7 +385,7 @@
   <div class="nr-body">
     {#if !signedIn}
       <div class="nr-gate">
-        <CheffyAvatar size={72} expression="neutral" variant="character" />
+        <CheffyAvatar size={72} expression="neutral" />
         <h2>Sign in to ask Cheffy</h2>
         <p>
           Cheffy can draft a thoughtful reply to any photo, or recreate a recipe when it shows food.
@@ -437,13 +437,13 @@
       </div>
     {:else if phase === 'signing'}
       <div class="nr-wait">
-        <CheffyAvatar size={64} expression="thinking" variant="character" animate />
+        <CheffyAvatar size={64} expression="thinking" animate />
         <p>Waiting for your signer to approve…</p>
         <p class="nr-sub">Using a remote signer? This can take a few seconds.</p>
       </div>
     {:else if phase === 'loading'}
       <div class="nr-wait">
-        <CheffyAvatar size={64} expression="cooking" variant="character" animate />
+        <CheffyAvatar size={64} expression="cooking" animate />
         <p>{loadingLine}</p>
       </div>
     {:else if phase === 'draft' || phase === 'posting'}
@@ -502,7 +502,7 @@
       </div>
     {:else if phase === 'post-timeout'}
       <div class="nr-wait">
-        <CheffyAvatar size={64} expression="thinking" variant="character" />
+        <CheffyAvatar size={64} expression="thinking" />
         <p>{message}</p>
         <div class="nr-actions">
           <button type="button" class="nr-primary" on:click={retryPost}>Give it another push</button
@@ -512,7 +512,7 @@
       </div>
     {:else if phase === 'posted'}
       <div class="nr-wait">
-        <CheffyAvatar size={64} expression="excited" variant="character" />
+        <CheffyAvatar size={64} expression="excited" />
         <p>Posted! Cheffy tips his toque to you.</p>
         <div class="nr-actions">
           <button type="button" class="nr-primary" on:click={viewReply}>View your reply</button>
@@ -521,7 +521,7 @@
       </div>
     {:else if phase === 'dead-end'}
       <div class="nr-wait">
-        <CheffyAvatar size={64} expression="concerned" variant="character" />
+        <CheffyAvatar size={64} expression="concerned" />
         <p>{message}</p>
         <button type="button" class="nr-ghost" on:click={reset}>Back</button>
       </div>
@@ -529,7 +529,7 @@
       <!-- Payment card: membership stays visually primary; sats is the
            impulse lane. -->
       <div class="nr-gate">
-        <CheffyAvatar size={72} expression="neutral" variant="character" />
+        <CheffyAvatar size={72} expression="neutral" />
         <h2>Cheffy photo review comes with Cook+</h2>
         <p>Get a drafted reply to any photo, plus recipe recreation for food photos.</p>
         <div class="nr-example">
@@ -545,7 +545,7 @@
       </div>
     {:else if phase === 'paying'}
       <div class="nr-wait">
-        <CheffyAvatar size={64} expression="excited" variant="character" animate />
+        <CheffyAvatar size={64} expression="excited" animate />
         <p>Waiting for your {CREDIT_PRICE_SATS} sats…</p>
         {#if inAppPayFailed}
           <p class="nr-sub">
@@ -574,7 +574,7 @@
       </div>
     {:else}
       <div class="nr-wait">
-        <CheffyAvatar size={64} expression="concerned" variant="character" />
+        <CheffyAvatar size={64} expression="concerned" />
         <p>{errorLine}</p>
         {#if message}<p class="nr-sub">{message}</p>{/if}
         <div class="nr-actions">

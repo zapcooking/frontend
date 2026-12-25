@@ -37,12 +37,18 @@ import {
   getEngagementStore,
   cleanupEngagement,
   clearAllEngagementCaches,
+  refreshEngagement,
   getEngagementStats,
   trackOptimisticReaction,
   trackOptimisticRepost,
+  clearOptimisticReaction,
+  clearOptimisticRepost,
+  loadOwnReactions,
   optimisticZapUpdate,
   type EngagementData
 } from './engagementCache';
+import { mutedAuthors } from './mutedAuthors';
+import { countsAccount } from './countsAccount';
 
 // ── localStorage stub whose entries are enumerable own properties, so
 // clearAllEngagementCaches' Object.keys(localStorage) scan works.
@@ -159,6 +165,7 @@ beforeEach(() => {
   countQuery.batchFetchFromServerAPI.mockReset();
   countQuery.batchFetchFromServerAPI.mockResolvedValue(new Map());
   clearAllEngagementCaches();
+  countsAccount.set(USER);
   writes.length = 0;
   vi.spyOn(console, 'debug').mockImplementation(() => {});
   vi.spyOn(console, 'log').mockImplementation(() => {});
@@ -671,5 +678,369 @@ describe('Phase 1 correctness & resource hygiene', () => {
     // Oldest seeded keys should be evicted, newest fresh keys kept
     expect(localStorage.getItem('engagement_seed-0')).toBeNull();
     expect(localStorage.getItem('engagement_fresh-24')).not.toBeNull();
+  });
+});
+
+describe('people the reader muted', () => {
+  afterEach(() => mutedAuthors.set(new Set()));
+
+  const load = async (id: string, events: object[]) => {
+    await fetchEngagement(ndk, id, USER);
+    emitAll(subs[subs.length - 1], events);
+    subs[subs.length - 1].emit('eose');
+  };
+
+  it('do not count as reactions or reposts; their zaps do', async () => {
+    mutedAuthors.set(new Set(['troll']));
+    const id = 'muted-before';
+    const obs = observe(id);
+    await load(id, [
+      reaction(id, 'troll', '💩'),
+      reaction(id, 'friend', '🔥'),
+      repost(id, 'troll'),
+      repost(id, 'friend'),
+      zap(id, 'troll', 21)
+    ]);
+    expect(obs.data.reactions).toMatchObject({ count: 1, groups: [{ emoji: '🔥', count: 1 }] });
+    expect(obs.data.reposts.count).toBe(1);
+    expect(obs.data.zaps).toMatchObject({ count: 1, totalAmount: 21000 });
+    expect(persisted(id)?.reactions.groups.map((g) => g.emoji)).toEqual(['🔥']);
+    obs.unsub();
+  });
+
+  it('leave a note already on screen, and come back when unmuted', async () => {
+    const id = 'muted-later';
+    const obs = observe(id);
+    await load(id, [
+      reaction(id, 'troll', '🔥'),
+      reaction(id, 'troll', '💩'),
+      reaction(id, 'friend', '🔥'),
+      repost(id, 'troll')
+    ]);
+    expect(obs.data.reactions.count).toBe(3);
+
+    mutedAuthors.set(new Set(['troll']));
+    expect(obs.data.reactions).toMatchObject({ count: 1, groups: [{ emoji: '🔥', count: 1 }] });
+    expect(obs.data.reposts.count).toBe(0);
+    expect(persisted(id)?.reactions.count).toBe(1);
+    mutedAuthors.set(new Set(['troll', 'someone else']));
+    expect(obs.data.reactions.count).toBe(1);
+
+    mutedAuthors.set(new Set());
+    expect(obs.data.reactions.count).toBe(3);
+    expect(obs.data.reactions.groups.map((g) => [g.emoji, g.count])).toEqual([
+      ['🔥', 2],
+      ['💩', 1]
+    ]);
+    expect(obs.data.reposts.count).toBe(1);
+    obs.unsub();
+  });
+
+  it('are taken off once after a refresh counts the note again', async () => {
+    const id = 'muted-refresh';
+    const obs = observe(id);
+    const events = [reaction(id, 'troll'), reaction(id, 'friend')];
+    await load(id, events);
+    vi.advanceTimersByTime(61_000);
+    await refreshEngagement(ndk, id, USER);
+    emitAll(subs[subs.length - 1], events);
+    subs[subs.length - 1].emit('eose');
+    const before = obs.data.reactions.count;
+    mutedAuthors.set(new Set(['troll']));
+    expect(obs.data.reactions.count).toBe(before - 1);
+    obs.unsub();
+  });
+
+  it('are left out of totals that come without names', async () => {
+    mutedAuthors.set(new Set(['troll']));
+    const id = 'muted-floor';
+    const obs = observe(id);
+    countQuery.batchFetchFromServerAPI.mockResolvedValueOnce(
+      new Map([[id, { reactions: 2, comments: 0, reposts: 1, zaps: 0 }]])
+    );
+    await batchFetchEngagement(ndk, [id], USER);
+    emitAll(subs[subs.length - 1], [
+      reaction(id, 'troll'),
+      reaction(id, 'friend'),
+      repost(id, 'troll')
+    ]);
+    subs[subs.length - 1].emit('eose');
+    expect(obs.data.reactions.count).toBe(1);
+    expect(obs.data.reposts.count).toBe(0);
+
+    const one = 'muted-count';
+    const single = observe(one);
+    await load(one, [reaction(one, 'troll')]);
+    countQuery.pending!.resolve({ reactions: 1, comments: 0, reposts: 0, zaps: 0 });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(single.data.reactions.count).toBe(0);
+    obs.unsub();
+    single.unsub();
+  });
+});
+
+describe('counts belong to one account and its mutes', () => {
+  afterEach(() => {
+    mutedAuthors.set(new Set());
+    countsAccount.set('');
+  });
+
+  const answer = (id: string) => {
+    emitAll(subs[subs.length - 1], [
+      reaction(id, USER, '🔥', 'mine'),
+      reaction(id, 'troll', '🔥', 'theirs'),
+      reaction(id, 'friend', '💩', 'friends'),
+      repost(id, 'troll', 'reposted')
+    ]);
+    subs[subs.length - 1].emit('eose');
+  };
+  /** The page loads again five seconds later: only what was saved is left. */
+  async function reload(account: string, mutes: string[] = []) {
+    vi.advanceTimersByTime(5000);
+    vi.resetModules();
+    const page = await import('./engagementCache');
+    const accounts = await import('./countsAccount');
+    const mutedNow = await import('./mutedAuthors');
+    accounts.countsAccount.set(account);
+    mutedNow.mutedAuthors.set(new Set(mutes));
+    return { ...page, mute: (people: string[]) => mutedNow.mutedAuthors.set(new Set(people)) };
+  }
+
+  it('shown again at once for the same account and mutes, without asking relays', async () => {
+    const id = 'same';
+    countsAccount.set(USER);
+    mutedAuthors.set(new Set(['troll', 'other']));
+    await fetchEngagement(ndk, id, USER);
+    answer(id);
+    const asked = subs.length;
+    const page = await reload(USER, ['other', 'troll']);
+    await page.fetchEngagement(ndk, id, USER);
+    expect(subs.length).toBe(asked);
+    const shown = get(page.getEngagementStore(id));
+    expect(shown.reactions).toMatchObject({ count: 2, userReacted: true });
+    expect(shown.reposts.count).toBe(0);
+    page.clearAllEngagementCaches();
+  });
+
+  it('never shown to another account, or once signed out', async () => {
+    const id = 'other-account';
+    countsAccount.set(USER);
+    mutedAuthors.set(new Set(['troll']));
+    await fetchEngagement(ndk, id, USER);
+    answer(id);
+    const out = await reload('');
+    expect(get(out.getEngagementStore(id)).reactions).toMatchObject({ count: 0, groups: [] });
+    const asked = subs.length;
+    const page = await reload('someone else');
+    await page.fetchEngagement(ndk, id, 'someone else');
+    expect(subs.length).toBe(asked + 1);
+    answer(id);
+    const shown = get(page.getEngagementStore(id));
+    expect(shown.reactions).toMatchObject({ count: 3, userReacted: false });
+    expect(shown.reposts.count).toBe(1);
+    page.clearAllEngagementCaches();
+  });
+
+  it('saved with other mutes: shown, but counted again straight away', async () => {
+    const id = 'other-mutes';
+    countsAccount.set(USER);
+    mutedAuthors.set(new Set(['troll']));
+    await fetchEngagement(ndk, id, USER);
+    answer(id);
+    const asked = subs.length;
+    // As on every page load: the mute list arrives after the first notes.
+    const page = await reload(USER);
+    expect(get(page.getEngagementStore(id)).reactions.count).toBe(2);
+    await page.fetchEngagement(ndk, id, USER);
+    expect(subs.length).toBe(asked + 1);
+    answer(id);
+    expect(get(page.getEngagementStore(id)).reactions.count).toBe(3);
+    page.mute(['troll']);
+    expect(get(page.getEngagementStore(id)).reactions.count).toBe(2);
+    expect(get(page.getEngagementStore(id)).reposts.count).toBe(0);
+    page.clearAllEngagementCaches();
+  });
+
+  it('someone is muted while the note is off screen: counted again when it is back', async () => {
+    const id = 'off-screen';
+    const obs = observe(id);
+    await fetchEngagement(ndk, id, USER);
+    answer(id);
+    cleanupEngagement(id);
+    // Nothing changed: its numbers are recent enough.
+    mutedAuthors.set(new Set());
+    const asked = subs.length;
+    await fetchEngagement(ndk, id, USER);
+    expect(subs.length).toBe(asked);
+    mutedAuthors.set(new Set(['troll']));
+    await batchFetchEngagement(ndk, [id], USER);
+    expect(subs.length).toBe(asked + 1);
+    answer(id);
+    expect(obs.data.reactions.count).toBe(2);
+    expect(obs.data.reposts.count).toBe(0);
+    // On screen its people are known: it is corrected, and relays aren't asked again.
+    mutedAuthors.set(new Set());
+    expect(obs.data.reactions.count).toBe(3);
+    await batchFetchEngagement(ndk, [id], USER);
+    expect(subs.length).toBe(asked + 1);
+    obs.unsub();
+  });
+
+  it('an open note loses "you reacted" when the account changes, and keeps its counts', async () => {
+    const id = 'open';
+    countsAccount.set(USER);
+    const obs = observe(id);
+    await fetchEngagement(ndk, id, USER);
+    emitAll(subs[subs.length - 1], [repost(id, USER), zap(id, USER, 21)]);
+    answer(id);
+    expect(obs.data.reactions.userReacted).toBe(true);
+    expect(obs.data.reposts.userReposted).toBe(true);
+    expect(obs.data.zaps.userZapped).toBe(true);
+    countsAccount.set('');
+    expect(obs.data.reactions).toMatchObject({ count: 3, userReacted: false });
+    expect(obs.data.reactions.userReactions.size).toBe(0);
+    expect(obs.data.reactions.groups.some((g) => g.userReacted)).toBe(false);
+    expect(obs.data.reposts).toEqual({ count: 2, userReposted: false });
+    expect(obs.data.zaps).toMatchObject({ count: 1, userZapped: false });
+    // And it is counted again at the next chance.
+    const asked = subs.length;
+    await batchFetchEngagement(ndk, [id], '');
+    expect(subs.length).toBe(asked + 1);
+    obs.unsub();
+  });
+
+  it('a reaction or repost on a saved copy does not count everyone else twice', async () => {
+    for (const recount of ['one note', 'a page of notes']) {
+      const id = `reacted-on-saved, ${recount}`;
+      countsAccount.set(USER);
+      await fetchEngagement(ndk, id, USER);
+      const others = [
+        reaction(id, 'troll', '🔥', 'theirs'),
+        reaction(id, 'friend', '🔥', 'friends'),
+        repost(id, 'troll', 'reposted')
+      ];
+      emitAll(subs[subs.length - 1], others);
+      subs[subs.length - 1].emit('eose');
+
+      const page = await reload(USER);
+      const store = page.getEngagementStore(id);
+      expect(get(store).reactions.count).toBe(2);
+      // What ReactionTrigger and NoteRepost do: note it, show it, publish it, mark it.
+      page.trackOptimisticReaction(id, '🔥', USER);
+      page.trackOptimisticRepost(id, USER);
+      store.update((s) => {
+        s.reactions.count++;
+        s.reactions.groups[0].count++;
+        s.reactions.userReactions.add('🔥');
+        return { ...s, reposts: { count: s.reposts.count + 1, userReposted: true } };
+      });
+      page.markEventAsProcessed(id, 'mine');
+      page.markEventAsProcessed(id, 'my-repost');
+      // Other reposts later on make the note of this one expire.
+      vi.advanceTimersByTime(6 * 60_000);
+      page.trackOptimisticRepost('elsewhere', USER);
+
+      const asked = subs.length;
+      if (recount === 'one note') await page.fetchEngagement(ndk, id, USER);
+      else await page.batchFetchEngagement(ndk, [id], USER);
+      expect(subs.length).toBe(asked + 1);
+      const mine = [reaction(id, USER, '🔥', 'mine'), repost(id, USER, 'my-repost')];
+      // Until the relays answer, one's own is there already.
+      expect(get(store).reactions).toMatchObject({ count: 1, userReacted: true });
+      expect(get(store).reposts).toEqual({ count: 1, userReposted: true });
+      emitAll(subs[subs.length - 1], [...others, ...mine]);
+      subs[subs.length - 1].emit('eose');
+      expect(get(store).reactions).toMatchObject({
+        count: 3,
+        userReacted: true,
+        groups: [{ emoji: '🔥', count: 3, userReacted: true }]
+      });
+      expect(get(store).reposts).toEqual({ count: 2, userReposted: true });
+      page.clearAllEngagementCaches();
+    }
+  });
+
+  it('a reaction or repost that could not be published is forgotten', async () => {
+    const id = 'failed';
+    trackOptimisticReaction(id, '🔥', USER);
+    trackOptimisticRepost(id, USER);
+    clearOptimisticReaction(id, '🔥', USER);
+    clearOptimisticRepost(id, USER);
+    await fetchEngagement(ndk, id, USER);
+    const data = get(getEngagementStore(id));
+    expect(data.reactions).toMatchObject({ count: 0, userReacted: false, groups: [] });
+    expect(data.reposts).toEqual({ count: 0, userReposted: false });
+    // Sent again from another app, it counts.
+    answer(id);
+    expect(get(getEngagementStore(id)).reactions).toMatchObject({ count: 3, userReacted: true });
+  });
+
+  it('"you reacted" comes back with the account on an open note, without asking relays', async () => {
+    const id = 'away-and-back';
+    countsAccount.set(USER);
+    const obs = observe(id);
+    await fetchEngagement(ndk, id, USER);
+    emitAll(subs[subs.length - 1], [repost(id, USER), zap(id, USER, 21)]);
+    answer(id);
+    const before = obs.data;
+    const asked = subs.length;
+    countsAccount.set('');
+    expect(obs.data.reactions.userReacted).toBe(false);
+    countsAccount.set(USER);
+    expect(obs.data.reactions).toEqual(before.reactions);
+    expect(obs.data.reposts).toEqual({ count: 2, userReposted: true });
+    expect(obs.data.zaps.userZapped).toBe(true);
+    // The other account's own are its own, also when they came in before it signed in.
+    countsAccount.set('friend');
+    expect([...obs.data.reactions.userReactions]).toEqual(['💩']);
+    expect(obs.data.reposts.userReposted).toBe(false);
+    expect(obs.data.zaps.userZapped).toBe(false);
+    expect(subs.length).toBe(asked);
+    obs.unsub();
+  });
+
+  it('answers to the previous account\'s request count, but not as "you"', async () => {
+    for (const ask of [
+      (id: string) => fetchEngagement(ndk, id, USER),
+      (id: string) => batchFetchEngagement(ndk, [id], USER)
+    ]) {
+      const id = nextId('late');
+      countsAccount.set(USER);
+      mutedAuthors.set(new Set(['next']));
+      const obs = observe(id);
+      await ask(id);
+      emitAll(subs[subs.length - 1], [reaction(id, 'next', '🔥')]);
+      vi.advanceTimersByTime(300);
+      expect(obs.data.reactions.count).toBe(0);
+      // Before their own mute list is in: nobody is left out of their own numbers.
+      countsAccount.set('next');
+      expect(obs.data.reactions).toMatchObject({
+        count: 1,
+        userReacted: true,
+        groups: [{ emoji: '🔥', count: 1, userReacted: true }]
+      });
+      emitAll(subs[subs.length - 1], [repost(id, USER), zap(id, USER, 21)]);
+      answer(id);
+      expect(obs.data.reactions).toMatchObject({ count: 4, userReacted: true });
+      expect([...obs.data.reactions.userReactions]).toEqual(['🔥']);
+      expect(obs.data.reposts).toEqual({ count: 2, userReposted: false });
+      expect(obs.data.zaps).toMatchObject({ count: 1, userZapped: false });
+      const saved = JSON.parse(localStorage.getItem(`engagement_${id}`)!);
+      expect(saved).toMatchObject({ account: 'next', reactions: { userReactions: ['🔥'] } });
+      obs.unsub();
+      clearAllEngagementCaches();
+    }
+  });
+
+  it("a slow look-up of the previous account's reactions marks nothing", async () => {
+    const id = 'slow-look-up';
+    countsAccount.set(USER);
+    let found!: (events: Set<object>) => void;
+    const slow = { fetchEvents: () => new Promise((resolve) => (found = resolve)) } as never;
+    const looking = loadOwnReactions(slow, id, USER);
+    countsAccount.set('next');
+    found(new Set([reaction(id, USER, '🔥')]));
+    await looking;
+    expect(get(getEngagementStore(id)).reactions.userReacted).toBe(false);
   });
 });
