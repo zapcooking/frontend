@@ -322,6 +322,13 @@ const steps = {
     check('…title and picture', await clean());
     if (listed) await shot(d, 'articles-2-reads', page.getByText('Sensitive content').first());
 
+    // The way most readers get there: its address is /r/, while a profile links to /reads/.
+    await page.locator('.article-card', { hasText: 'Sensitive content' }).first().click();
+    await page.waitForURL('**/r/naddr1*');
+    check('a tap there opens it covered', await visible(page, 'Graphic photos'));
+    check('…without title, text or picture', await clean());
+    check('…also not in the browser tab', (await page.title()).startsWith('Sensitive content'));
+
     await goTo(page, `${BASE}/reads/${naddr}`);
     check('the article page says why', await visible(page, 'Graphic photos'));
     check('…without title, text or picture', await clean());
