@@ -25,6 +25,8 @@ const h = vi.hoisted(() => ({
   sent: { success: true } as Record<string, unknown>,
   /** Notes and polls handed to the publish queue. */
   posted: [] as Array<{ content: string; tags: string[][]; mode: string }>,
+  /** How each post handed to the scheduler is to be sent. */
+  scheduled: [] as object[],
   gaveUp: (_address: string) => {},
   /** The recipe and article drafts on relays, and whether they could be read. */
   remote: [] as unknown[],
@@ -48,6 +50,11 @@ vi.mock('$lib/nostr', () => ({
   userPublickey: writable(''),
   getCurrentRelays: () => ['wss://one.example', 'wss://two.example'],
   PANTRY_RELAY_URL: 'wss://pantry.example'
+}));
+vi.mock('$lib/scheduleClient', async () => ({
+  ...((await vi.importActual('$lib/scheduleClient')) as object),
+  signForSchedule: async (event: object) => ({ ok: true, event }),
+  scheduleEvent: async (_event: object, how: object) => (h.scheduled.push(how), { ok: true })
 }));
 vi.mock('$lib/nip37DraftService', () => ({
   fetchRemoteDraftSet: async () => ({ drafts: h.remote, foreignIds: [], complete: h.readable }),
@@ -1555,6 +1562,7 @@ describe('what Post sends', () => {
     localStorage.clear();
     sessionStorage.clear();
     h.posted.length = 0;
+    h.scheduled.length = 0;
     userPublickey.set('');
     userPublickey.set(h.pubkey);
     container = document.createElement('div');
@@ -1601,6 +1609,42 @@ describe('what Post sends', () => {
     tool('[title="Where this posts"]');
     expect(boxes()).toEqual([true, true]);
     expect(stored()[0].send).toEqual({ publishAt: at, relays: ['wss://two.example'] });
+  });
+
+  it('does not schedule a post for only some relays, and says why', async () => {
+    const publishAt = Math.floor(Date.now() / 1000) + 86_400;
+    await mount({ tab: 'notes', live: true, initialSchedulePreset: { publishAt, pickerAt: null } });
+    countdown(false);
+    type('For a few');
+    tool('[title="Where this posts"]');
+    const boxes = () => [...container.querySelectorAll<HTMLInputElement>('.mono-relay-item input')];
+    boxes()[0].click();
+    expect(container.querySelector('.mono-relay-hint')!.textContent).toContain("can't go to only some relays");
+    el('post').click();
+    await settle();
+    expect(el('err').textContent).toContain("can't go to only some relays");
+    expect(h.scheduled).toEqual([]);
+    expect(editor().textContent).toBe('For a few');
+    // All relays is every one of them again, and it can be scheduled.
+    el('relay-mode-all').click();
+    expect(boxes().map((b) => b.checked)).toEqual([true, true]);
+    el('post').click();
+    await vi.waitFor(() => expect(h.scheduled).toEqual([{ relayMode: 'all' }]));
+  });
+
+  it('nor one from a reopened draft that has both, unless Pantry only is chosen', async () => {
+    const publishAt = Math.floor(Date.now() / 1000) + 86_400;
+    store({ id: 'n1', text: 'Later', send: { publishAt, relays: ['wss://two.example'] } });
+    await mount({ tab: 'notes', live: true });
+    countdown(false);
+    el('post').click();
+    await settle();
+    expect(el('err').textContent).toContain("can't go to only some relays");
+    expect(container.querySelector('.mono-relay-hint')).not.toBeNull();
+    expect(h.scheduled).toEqual([]);
+    el('relay-mode-pantry').click();
+    el('post').click();
+    await vi.waitFor(() => expect(h.scheduled).toEqual([{ relayMode: 'pantry' }]));
   });
 
   it('waits for a choice when the relays picked are not in the list here', async () => {

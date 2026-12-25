@@ -2975,6 +2975,12 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
   /** None of them is in the list here: there is nowhere to send it until one is chosen. */
   const relaysMissing = () => relayMode === 'all' && !!pickedRelays && !chosenRelays.size;
 
+  /** Only some relays. Never true for Pantry only. */
+  const relaysPicked = () =>
+    relayMode === 'all' && (!!pickedRelays || chosenRelays.size < allRelays.length);
+  /** The scheduler sends to the account's own relays and two of its own, so it can't keep to a pick. */
+  const pickCantBeScheduled = () => scheduledAt !== null && relaysPicked();
+
   /** When who sees it, and the sensitive flag, on screen were chosen (ms); 0 is never. */
   let audienceAt = 0;
   let sensitiveAt = 0;
@@ -5262,10 +5268,8 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
     allBtn.setAttribute('data-mono', 'relay-mode-all');
     allBtn.append(ph(GlobeIcon, 14), document.createTextNode('All relays'));
     allBtn.addEventListener('click', () => {
-      if (pickedRelays) {
-        pickedRelays = null;
-        for (const url of allRelays) chosenRelays.add(url);
-      }
+      pickedRelays = null;
+      for (const url of allRelays) chosenRelays.add(url);
       relayMode = 'all';
       sendChanged();
       paintOptionChips();
@@ -5287,12 +5291,17 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
 
     const hint = document.createElement('p');
     hint.className = 'mono-relay-hint';
-    hint.textContent =
-      relayMode === 'pantry'
-        ? "If you're seeing this, you're early. Posts only to the Zap Cooking Pantry relay."
-        : relaysMissing()
-          ? RELAYS_MISSING
-          : 'All connected relays, plus NIP-65 inbox routing for mentions.';
+    const paintHint = () => {
+      hint.textContent =
+        relayMode === 'pantry'
+          ? "If you're seeing this, you're early. Posts only to the Zap Cooking Pantry relay."
+          : relaysMissing()
+            ? RELAYS_MISSING
+            : pickCantBeScheduled()
+              ? PICK_NOT_SCHEDULED
+              : 'All connected relays, plus NIP-65 inbox routing for mentions.';
+    };
+    paintHint();
     relayPopover.appendChild(hint);
 
     if (relayMode === 'all') {
@@ -5324,6 +5333,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
             if (pickedRelays) pickedRelays = [...chosenRelays];
             sendChanged();
             if (first) renderRelayPopover();
+            else paintHint();
           };
           label.append(box, document.createTextNode(url));
           list.appendChild(label);
@@ -5699,6 +5709,8 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
   }
 
   const RELAYS_MISSING = "The relays picked for this draft aren't in your list here. Choose where it goes.";
+  const PICK_NOT_SCHEDULED =
+    "A scheduled post can't go to only some relays. Choose All relays or Pantry only, or clear the time to post now.";
 
   function postValidation(): string | null {
     if (currentTab === 'recipes') {
@@ -5724,6 +5736,10 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
     if (relaysMissing()) {
       if (relayPopover.hidden) renderRelayPopover();
       return RELAYS_MISSING;
+    }
+    if (pickCantBeScheduled()) {
+      if (relayPopover.hidden) renderRelayPopover();
+      return PICK_NOT_SCHEDULED;
     }
     return null;
   }
