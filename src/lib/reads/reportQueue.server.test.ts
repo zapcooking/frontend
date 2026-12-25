@@ -52,7 +52,7 @@ function storage() {
 }
 let kv: ReturnType<typeof storage>;
 
-const report = (reason: string, over: Record<string, string> = {}) =>
+const report = (reason: string, over: Record<string, string | true> = {}) =>
   recordReadsReview(kv, { kind: 'report', eventId: POST, pubkey: AUTHOR, reason, ...over }, 'x');
 const pass = (seconds = 1) => vi.setSystemTime(Date.now() + seconds * 1000);
 
@@ -309,4 +309,21 @@ it("a queue that can't be read isn't shown as an empty one", async () => {
   };
   await expect(readReportQueue(broken)).rejects.toThrow('KV is down');
   await expect(countOpenReports(broken)).rejects.toThrow('KV is down');
+});
+
+it('shows a checked address before any other, whichever came first', async () => {
+  const checked = { naddr: 'naddr1qqqqqqqqqqqq', addressChecked: true as const };
+  const orders = [
+    [{ naddr: 'naddr1pppppppppppp' }, checked],
+    [checked, { naddr: 'naddr1pppppppppppp' }],
+    [checked, {}]
+  ];
+  for (const reports of orders) {
+    kv = storage();
+    for (const over of reports) {
+      await report('spam', over);
+      pass();
+    }
+    expect((await readReportQueue(kv)).open).toMatchObject([{ ...checked, count: 2 }]);
+  }
 });

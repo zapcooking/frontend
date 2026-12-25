@@ -61,6 +61,8 @@ export interface ReadsReviewLog {
 	eventId: string;
 	pubkey: string;
 	naddr: string;
+	/** The address is known to be this post's ($lib/reads/reportedAddress). */
+	addressChecked?: boolean;
 	matchedTerm?: string;
 	field?: string;
 	reason?: string;
@@ -263,6 +265,7 @@ function sanitizeLog(input: Partial<ReadsReviewLog>, ipHash: string): ReadsRevie
 		eventId,
 		pubkey,
 		naddr,
+		...(naddr && input.addressChecked ? { addressChecked: true } : {}),
 		matchedTerm: typeof input.matchedTerm === 'string' ? input.matchedTerm.slice(0, 64) : undefined,
 		field: typeof input.field === 'string' ? input.field.slice(0, 32) : undefined,
 		reason: typeof input.reason === 'string' ? input.reason.slice(0, 32) : undefined,
@@ -275,15 +278,23 @@ function sanitizeLog(input: Partial<ReadsReviewLog>, ipHash: string): ReadsRevie
 /** What a row's key carries, so the queue can be put together without reading every row. */
 export type ReadsReviewSummary = Pick<
 	ReadsReviewLog,
-	'kind' | 'eventId' | 'pubkey' | 'naddr' | 'reason'
+	'kind' | 'eventId' | 'pubkey' | 'naddr' | 'addressChecked' | 'reason'
 > & { note: boolean };
 
 /** KV refuses more than this, and then the report would be lost. */
 const MAX_SUMMARY_BYTES = 1024;
 
 export function summarizeReview(log: ReadsReviewLog): ReadsReviewSummary {
-	const { kind, eventId, pubkey, naddr, reason } = log;
-	return { kind, eventId, pubkey, naddr, reason, note: !!log.details };
+	const { kind, eventId, pubkey, naddr, addressChecked, reason } = log;
+	return {
+		kind,
+		eventId,
+		pubkey,
+		naddr,
+		...(addressChecked && { addressChecked }),
+		reason,
+		note: !!log.details
+	};
 }
 
 /**
@@ -306,6 +317,7 @@ export async function recordReadsReview(
 	const urgent = log.kind === 'report' && isUrgentReason(log.reason);
 	if (urgent) {
 		log.naddr = '';
+		delete log.addressChecked;
 		log.ipHash = '';
 		delete log.matchedTerm;
 		delete log.field;

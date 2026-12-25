@@ -9,6 +9,8 @@ const profileCache = new Map<string, ProfileData | null>();
 
 // Cache for resolved recipes/events
 interface RecipeMetadata {
+  id: string;
+  pubkey: string;
   title: string;
   canonicalUrl: string;
   lastFetched: number;
@@ -135,6 +137,8 @@ export async function resolveRecipe(
     const canonicalUrl = buildCanonicalRecipeShareUrl(naddr);
 
     const metadata: RecipeMetadata = {
+      id: event.id,
+      pubkey: event.pubkey,
       title,
       canonicalUrl,
       lastFetched: Date.now()
@@ -154,7 +158,7 @@ export async function resolveRecipe(
 export async function resolveNote(
   noteId: string,
   ndkInstance: NDK
-): Promise<{ title: string; url: string } | null> {
+): Promise<{ id: string; pubkey: string; title: string; url: string } | null> {
   try {
     let eventId: string;
 
@@ -200,7 +204,7 @@ export async function resolveNote(
     // Build URL (use /nip19 route for notes)
     const url = `/${noteId}`;
 
-    return { title, url };
+    return { id: event.id, pubkey: event.pubkey, title, url };
   } catch (error) {
     console.warn('Failed to resolve note:', error);
     return null;

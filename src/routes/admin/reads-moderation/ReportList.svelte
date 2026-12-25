@@ -67,7 +67,11 @@
         <div class="mono">Author: {item.pubkey}</div>
         {#if item.eventId}<div class="mono">Post: {item.eventId}</div>
         {/if}
-        {#if item.naddr}<div class="mono">Address: {item.naddr}</div>{/if}
+        {#if item.naddr}
+          <div class="mono">
+            {item.addressChecked || !item.eventId ? 'Address' : 'Address, not checked'}: {item.naddr}
+          </div>
+        {/if}
         {#if !item.eventId && !item.naddr}<div>The person was reported, not a post.</div>{/if}
         {#if notes > 0}
           <details>

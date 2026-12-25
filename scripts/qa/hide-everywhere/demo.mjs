@@ -237,6 +237,15 @@ async function device(step, { items = [], answer = 'ok', as } = {}) {
   return d;
 }
 
+/** The page asks for the list again when it's looked at after five minutes. */
+const lookAgainLater = (page) =>
+  page.evaluate(() => {
+    const now = Date.now;
+    Date.now = () => now() + 6 * 60 * 1000;
+    document.dispatchEvent(new Event('visibilitychange'));
+    Date.now = now;
+  });
+
 const steps = {
   /** The review page: add and undo an account and a post. */
   async review(d) {
@@ -389,10 +398,26 @@ const steps = {
     d.check('…and counts one', /\b1 recipe included/i.test(await d.text()));
     d.check('…and waits for nothing', !/Loading \d+ more|still loading/.test(await d.text()));
     d.items = [];
-    await d.page.reload();
-    await d.page.waitForTimeout(3000);
-    await d.page.reload();
-    d.check('undone: the recipe is back', await d.shows('Plum Cake'));
+    await lookAgainLater(d.page);
+    d.check('undone while it is open: the recipe is back', await d.shows('Plum Cake', 15000));
+    // The heading is styled in capitals, and innerText returns it that way.
+    d.check('…and counts two', /\b2 recipes included/i.test(await d.text()));
+    d.check('…and waits for nothing', !/Loading \d+ more|still loading/.test(await d.text()));
+  },
+
+  /** Hidden since before the first visit, so there is no saved copy to bring back. */
+  async packFirstVisit(d) {
+    d.items = [...EVERYTHING];
+    await d.open(`/pack/${link.pack}`);
+    d.check('hidden: the pack has the other recipe', await d.shows('Corn Bread'));
+    d.check('…and not the hidden one', await d.gone('Plum Cake'));
+    await d.page.waitForTimeout(1500);
+    d.items = [];
+    await lookAgainLater(d.page);
+    d.check('undone while it is open: the recipe is loaded', await d.shows('Plum Cake', 10000));
+    d.check('…and counts two', /\b2 recipes included/i.test(await d.text()));
+    d.check('…and waits for nothing', !/Loading \d+ more|still loading/.test(await d.text()));
+    await d.shot('1-loaded');
   },
 
   /** The list can't be loaded, with a saved copy and without one. */

@@ -12,6 +12,8 @@ export interface ReportedItem {
   eventId: string;
   pubkey: string;
   naddr: string;
+  /** Known to be this post's ($lib/reads/reportedAddress). */
+  addressChecked: boolean;
   /** How many reports, in all and for each reason. */
   count: number;
   reasons: Record<string, number>;

@@ -572,7 +572,9 @@ const steps = {
     await openAs(d, alice, '/bites');
     await shows(page, 'Clip number');
     // Reported clips leave, so the next one comes up by itself.
-    const up = (await words(page, 'Clip number 1').isVisible()) ? bites : [...bites].reverse();
+    const y = async (n) => (await words(page, `Clip number ${n}`).boundingBox()).y;
+    // openMenu uses the last menu on the page, so report the lower clip first.
+    const up = (await y(1)) > (await y(2)) ? bites : [...bites].reverse();
     await twoInARow(d, 'bites', up, async (post) => {
       await shows(page, post.content);
       await openMenu(page);
@@ -688,18 +690,43 @@ const steps = {
       ['e', other.id, '', 'root'],
       ['p', alice.pubkey]
     ]);
-    d.events.push(bad, fine);
+    const link = nip19.neventEncode({ id: bad.id });
+    const quoting = make(alice, 1, `My answer to nostr:${link}`, [['q', bad.id]]);
+    const liked = make(cat, 7, '+', [
+      ['e', quoting.id],
+      ['p', alice.pubkey]
+    ]);
+    d.events.push(bad, fine, quoting, liked);
     await openAs(d, alice, '/notifications');
     check('both replies are listed', await shows(page, 'Some awful reply'));
-    await openAs(d, alice, note(bad));
-    await shows(page, 'Some awful reply');
-    await openMenu(page, focused(page));
-    await menuItem(page, 'Report').click();
-    await dialog(page).getByLabel('Illegal content').check();
-    await press(page, 'Report');
-    await shows(page, 'You reported this post.');
+    check('…and a post that quotes one', await shows(page, 'My answer to "Some awful reply"'));
+    // Reported in a second tab, so the notifications page stays open the whole time.
+    await page.evaluate(() => (window.qaSamePage = true));
+    const tab = await d.context.newPage();
+    await goTo(tab, `${BASE}${note(bad)}`);
+    await shows(tab, 'Some awful reply');
+    await openMenu(tab, focused(tab));
+    await menuItem(tab, 'Report').click();
+    await dialog(tab).getByLabel('Illegal content').check();
+    await press(tab, 'Report');
+    await shows(tab, 'You reported this post.');
+    check(
+      'reported while the page is open: the quote changes',
+      await shows(page, 'My answer to a post')
+    );
+    check(
+      '…its words are gone',
+      (await page.getByText('answer to "Some awful reply"').count()) === 0
+    );
+    check(
+      '…and the page was never reloaded',
+      await page.evaluate(() => window.qaSamePage === true)
+    );
+    await shot(d, 'notifications-still-open');
+    await tab.close();
     await goTo(page, `${BASE}/notifications`);
-    check('reported: the other reply is there', await shows(page, 'What a lovely loaf'));
+    check('after a reload: the other reply is there', await shows(page, 'What a lovely loaf'));
+    check('…and the quote has no words from the other', await shows(page, 'My answer to a post'));
     check('…and that one is not', !(await words(page, 'Some awful reply').isVisible()));
     await d.context.close();
   },

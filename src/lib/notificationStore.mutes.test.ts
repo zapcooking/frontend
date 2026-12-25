@@ -115,6 +115,9 @@ describe('posts deleted or reported on this device', () => {
     await vi.advanceTimersByTimeAsync(1000);
     expect(get(visibleNotifications).map((n) => n.id)).toEqual(['other']);
     expect(sendImmediateNotification).toHaveBeenCalledOnce();
+    expect(vi.mocked(sendImmediateNotification).mock.calls[0][2]).toMatchObject({
+      notificationId: 'other'
+    });
   });
 });
 

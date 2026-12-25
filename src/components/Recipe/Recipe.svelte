@@ -715,6 +715,7 @@
     pubkey={event.pubkey}
     eventId={event.id}
     naddr={computedNaddr}
+    event={event.rawEvent()}
   />
 {/if}
 
