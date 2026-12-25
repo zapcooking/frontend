@@ -162,7 +162,8 @@ export async function connectWallet(
     // Make it active
     setActiveWallet(wallet.id);
 
-    await refreshBalance();
+    // Not waited for: the wallet is connected, and its balance can take half a minute.
+    void refreshBalance().catch((e) => console.warn('[WalletManager] No balance yet:', e));
     if (origin === 'setup') {
       const pubkey = get(userPublickey);
       if (pubkey) recordNudgeMoment(pubkey, 'wallet');

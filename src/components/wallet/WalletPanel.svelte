@@ -1,6 +1,6 @@
 <script lang="ts">
   import { goto } from '$app/navigation';
-  import { onMount, tick } from 'svelte';
+  import { onDestroy, onMount, tick } from 'svelte';
   import { browser } from '$app/environment';
   import { userPublickey } from '$lib/nostr';
   import { recordNudgeMoment } from '$lib/accountNudge';
@@ -71,6 +71,7 @@
     createBackup,
     backupWalletToNostr,
     listSparkBackups,
+    findSparkBackups,
     hasSparkWalletBackupOnNostr,
     restoreSparkBackup,
     hasSparkBackupInNostr,
@@ -342,7 +343,15 @@
   let showSyncConfirmModal = false;
   let showNwcSyncConfirmModal = false;
   /** A backup that was found, but may since have been deleted. Connected only if they say so. */
-  let uncertainNwcBackup: (RestoredNwc & { pubkey: string }) | null = null;
+  let uncertainNwcBackup:
+    | (RestoredNwc & {
+        pubkey: string;
+        /** Some relays may still answer, and settle it. */
+        checking: boolean;
+      })
+    | null = null;
+  // Closed: nothing is to be connected any more.
+  onDestroy(() => (uncertainNwcBackup = null));
   // It isn't the next account's.
   $: if (uncertainNwcBackup && uncertainNwcBackup.pubkey !== $userPublickey) uncertainNwcBackup = null;
   let showDeleteAddressConfirmModal = false;
@@ -437,12 +446,13 @@
         )
       ]);
     } catch {
-      sparkBackupExists = false;
+      sparkBackupExists = null;
     } finally {
       sparkBackupChecking = false;
       lastSparkBackupCheckPubkey = pubkey;
       const nextDelay = BACKUP_RELAY_RETRY_DELAYS[retryIndex];
-      if (!sparkBackupExists && nextDelay !== undefined && !$walletConnected) {
+      // A clear "none" stands; only "couldn't tell" is worth asking again.
+      if (sparkBackupExists === null && nextDelay !== undefined && !$walletConnected) {
         setTimeout(() => {
           if (!$walletConnected && lastSparkBackupCheckPubkey === pubkey) {
             checkSparkBackupStatus(pubkey, retryIndex + 1);
@@ -469,7 +479,7 @@
       nwcBackupChecking = false;
       lastNwcBackupCheckPubkey = pubkey;
       const nextDelay = BACKUP_RELAY_RETRY_DELAYS[retryIndex];
-      if (!nwcBackupExists && nextDelay !== undefined && !$walletConnected) {
+      if (nwcBackupExists === null && nextDelay !== undefined && !$walletConnected) {
         setTimeout(() => {
           if (!$walletConnected && lastNwcBackupCheckPubkey === pubkey) {
             checkNwcBackupStatus(pubkey, retryIndex + 1);
@@ -2363,9 +2373,11 @@
     errorMessage = '';
 
     try {
-      const backups = await listSparkBackups($userPublickey);
+      const { backups, complete } = await findSparkBackups($userPublickey);
       if (!backups.length) {
-        errorMessage = 'No backup found on Nostr relays.';
+        errorMessage = complete
+          ? 'No backup found on Nostr relays.'
+          : "No backup found yet, but some relays didn't answer. Try again in a moment.";
         return;
       }
 
@@ -2573,6 +2585,36 @@
       // Reset file input
       if (input) input.value = '';
     }
+  }
+
+  /** Returns what the person should know about it, if anything. Throws if it wasn't deleted. */
+  async function deleteWalletBackup(wallet: { kind: number; data: string }): Promise<string> {
+    let result: { left: number; unanswered: number };
+    if (wallet.kind === 4) {
+      // Legacy backups (d-tag 'spark-wallet-backup' with no walletId suffix)
+      // predate the per-wallet d-tag scheme and can't be targeted by our delete
+      // flow. Say so instead of silently no-op'ing.
+      const backups = await listSparkBackups($userPublickey);
+      if (backups.some((b) => b.isLegacy)) {
+        return "Legacy wallet backups can't be deleted by Zap Cooking.";
+      }
+      result = await deleteSparkBackupFromNostr(
+        $userPublickey,
+        wallet.data !== 'spark' ? wallet.data : undefined
+      );
+    } else if (wallet.kind === 3) {
+      result = await deleteNwcBackupFromNostr($userPublickey);
+    } else {
+      return '';
+    }
+    const relays = (n: number) => (n === 1 ? '1 relay' : `${n} relays`);
+    if (result.left) {
+      return `The backup was deleted, but ${relays(result.left)} still ${result.left === 1 ? 'has' : 'have'} a copy.`;
+    }
+    if (result.unanswered) {
+      return `The backup was deleted, but ${relays(result.unanswered)} didn't answer and may still have a copy.`;
+    }
+    return '';
   }
 
   async function handleDisconnectWallet(walletId: number) {
@@ -2883,7 +2925,9 @@
       }
 
       if (!restored.complete) {
-        uncertainNwcBackup = { ...restored, pubkey };
+        const asking = { ...restored, pubkey, checking: !!restored.later };
+        uncertainNwcBackup = asking;
+        void restored.later?.then((said) => settleUncertainNwc(asking, said));
         return;
       }
       await connectRestoredNwc(restored);
@@ -2907,6 +2951,23 @@
       nwcConnectionString = '';
     } else {
       errorMessage = result.error || 'Failed to connect restored NWC wallet';
+    }
+  }
+
+  /** The other relays have answered while the question was up: maybe it answers itself. */
+  function settleUncertainNwc(
+    asking: NonNullable<typeof uncertainNwcBackup>,
+    said: 'there' | 'deleted' | 'unsure'
+  ) {
+    if (uncertainNwcBackup !== asking) return;
+    if (said === 'there') {
+      void connectUncertainNwc();
+    } else if (said === 'deleted') {
+      uncertainNwcBackup = null;
+      errorMessage = `The backup saved by ${asking.app} has been deleted, so it wasn't restored.`;
+    } else {
+      asking.checking = false;
+      uncertainNwcBackup = asking;
     }
   }
 
@@ -5835,31 +5896,21 @@
             if (walletToDelete) {
               isDeletingWallet = true;
               try {
-                // Delete relay backups if checkbox is checked
+                let backupNote = '';
                 if (deleteRelayBackups && $userPublickey) {
                   try {
-                    if (walletToDelete.kind === 4) {
-                      // Legacy backups (d-tag 'spark-wallet-backup' with no
-                      // walletId suffix) predate the per-wallet d-tag scheme
-                      // and can't be targeted by our delete flow. Surface a
-                      // toast instead of silently no-op'ing.
-                      const backups = await listSparkBackups($userPublickey);
-                      if (backups.some((b) => b.isLegacy)) {
-                        errorMessage = "Legacy wallet backups can't be deleted by Zap Cooking.";
-                      } else {
-                        const sparkWalletId =
-                          walletToDelete.data !== 'spark' ? walletToDelete.data : undefined;
-                        await deleteSparkBackupFromNostr($userPublickey, sparkWalletId);
-                      }
-                    } else if (walletToDelete.kind === 3) {
-                      await deleteNwcBackupFromNostr($userPublickey);
-                    }
+                    backupNote = await deleteWalletBackup(walletToDelete);
                   } catch (e) {
-                    console.error('Failed to delete relay backups:', e);
-                    // Continue with wallet removal even if backup deletion fails
+                    // Not removed either: without the wallet here, there's no way back to this.
+                    errorMessage = getSignerErrorMessage(e, "The backup couldn't be deleted.");
+                    return;
                   }
                 }
                 await handleDisconnectWallet(walletToDelete.id);
+                if (backupNote) {
+                  successMessage = ''; // shown in the same place
+                  errorMessage = backupNote;
+                }
                 walletToDelete = null;
                 deleteRelayBackups = false;
               } finally {
@@ -6002,9 +6053,14 @@
             Connect this wallet?
           </h2>
           <p class="text-caption mb-6">
-            We found a wallet backup saved by {uncertainNwcBackup.app}, but some relays didn't answer, so we
-            can't tell if you've since deleted it. If you did, choose Cancel. If you're not sure, cancel
-            and try again later.
+            {#if uncertainNwcBackup.checking}
+              We found a wallet backup saved by {uncertainNwcBackup.app}. We're still checking
+              whether you've deleted it since. If you haven't, it connects on its own.
+            {:else}
+              We found a wallet backup saved by {uncertainNwcBackup.app}, but some relays didn't answer, so
+              we can't tell if you've since deleted it. If you did, choose Cancel. If you're not sure,
+              cancel and try again later.
+            {/if}
           </p>
           <div class="flex gap-3">
             <Button variant="outline" on:click={() => (uncertainNwcBackup = null)} class="flex-1">

@@ -7,7 +7,14 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { SvelteComponent } from 'svelte';
 
-const m = vi.hoisted(() => ({ connect: vi.fn(), restore: vi.fn(), saveAgain: vi.fn() }));
+const m = vi.hoisted(() => ({
+  connect: vi.fn(),
+  restore: vi.fn(),
+  saveAgain: vi.fn(),
+  deleteBackup: vi.fn(),
+  disconnect: vi.fn(),
+  saved: { list: [] as object[] }
+}));
 
 vi.mock('$app/environment', () => ({ browser: true, dev: false, building: false }));
 vi.mock('$lib/nostr', async () => {
@@ -26,7 +33,7 @@ vi.mock('$lib/wallet/walletManager', async () => {
     getPaymentHistory: vi.fn(async () => ({ transactions: [], hasMore: false })),
     ensurePendingTransactionsLoaded: vi.fn(),
     connectWallet: m.connect,
-    disconnectWallet: vi.fn(),
+    disconnectWallet: m.disconnect,
     createInvoice: vi.fn(),
     lookupInvoice: vi.fn(),
     isValidNwcUrl: () => false,
@@ -41,7 +48,7 @@ vi.mock('$lib/wallet/walletManager', async () => {
 vi.mock('$lib/wallet', async () => {
   const { writable } = await import('svelte/store');
   return {
-    wallets: writable([]),
+    wallets: writable(m.saved.list),
     activeWallet: writable(null),
     walletBalance: writable(null),
     walletConnected: writable(false),
@@ -60,7 +67,7 @@ vi.mock('$lib/wallet/nwcBackup', () => ({
   hasNwcBackupInNostr: vi.fn(async () => true),
   isNwcConnectionBackedUp: vi.fn(async () => false),
   hasEncryptionSupport: () => true,
-  deleteBackupFromNostr: vi.fn()
+  deleteBackupFromNostr: m.deleteBackup
 }));
 
 import { get } from 'svelte/store';
@@ -161,4 +168,62 @@ it('says it is looking while the relays are asked', async () => {
   for (let i = 0; i < 5; i++) await new Promise((r) => setTimeout(r));
   expect(text()).not.toContain('Looking for your backup...');
   expect(text()).toContain('No NWC backup found');
+});
+
+/** Restores while a slow relay hasn't answered. `say` is what it says in the end. */
+async function restoreEarly() {
+  let say: (v: 'there' | 'deleted' | 'unsure') => void = () => {};
+  m.restore.mockResolvedValue({
+    connection: 'nostr+walletconnect://made-up',
+    app: 'Sidecar',
+    complete: false,
+    later: new Promise((r) => (say = r)),
+    saveAgain: m.saveAgain
+  });
+  panel = new WalletPanel({ target: document.body });
+  await press('NWC (Nostr Wallet Connect)');
+  await press('Restore from Nostr Backup');
+  expect(text()).toContain("We're still checking");
+  return async (v: 'there' | 'deleted' | 'unsure') => {
+    say(v);
+    for (let i = 0; i < 5; i++) await new Promise((r) => setTimeout(r));
+  };
+}
+
+it('the last relays answer and it was not deleted: it connects by itself', async () => {
+  const say = await restoreEarly();
+  expect(m.connect).not.toHaveBeenCalled();
+  await say('there');
+  expect(text()).not.toContain(QUESTION);
+  expect(m.connect).toHaveBeenCalledTimes(1);
+});
+
+it('the last relays say it was deleted: it is not connected', async () => {
+  const say = await restoreEarly();
+  await say('deleted');
+  expect(text()).not.toContain(QUESTION);
+  expect(text()).toContain('has been deleted');
+  expect(m.connect).not.toHaveBeenCalled();
+});
+
+it('the last relays never answer: the question stays, and says so', async () => {
+  const say = await restoreEarly();
+  await say('unsure');
+  expect(text()).toContain(QUESTION);
+  expect(text()).toContain("some relays didn't answer");
+  expect(m.connect).not.toHaveBeenCalled();
+});
+
+it('after Cancel, a late answer connects nothing', async () => {
+  const say = await restoreEarly();
+  await press('Cancel');
+  await say('there');
+  expect(m.connect).not.toHaveBeenCalled();
+});
+
+it('after the wallet is closed, a late answer connects nothing', async () => {
+  const say = await restoreEarly();
+  panel.$destroy();
+  await say('there');
+  expect(m.connect).not.toHaveBeenCalled();
 });
