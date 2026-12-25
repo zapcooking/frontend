@@ -63,6 +63,9 @@ adaptation table is rejected.
   that its amount was carried over, not checked. A step whose text mentions a swapped
   ingredient is marked "Needs your review" beside the unchanged step, because the app can't
   establish method or timing changes.
+- **Usual swaps** (own switch, off in production): "You usually use oat milk." beside an ingredient in
+  Prep whose whole name matches a swap saved in Preferences. A note only; see
+  [kitchen-profile.md](./kitchen-profile.md).
 - **Nutrition** is the original recipe's Nourish analysis (this device's cache, then the
   published analysis), read-only. With swaps it says the figures describe the original, not
   the adapted dish. Nothing calls `/api/nourish`, writes the cache, or publishes.

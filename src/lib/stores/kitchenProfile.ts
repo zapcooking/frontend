@@ -38,6 +38,7 @@ import {
   type KitchenProfileMeta,
   type ProfileStorage
 } from '$lib/kitchenProfile/profile';
+import { sameSwap, withSwap, type UsualSwap } from '$lib/kitchenProfile/swaps';
 import {
   emptySignals,
   readAndPruneKitchenSignals,
@@ -71,6 +72,13 @@ export const cheffyAutoMemoryFlag = writable(false);
  * default; the line also needs `kitchenProfileFlag`.
  */
 export const nourishCarbLineFlag = writable(false);
+
+/**
+ * Set by the root layout from PUBLIC_USUAL_SWAPS_ENABLED ("Swaps I always
+ * make"). Off by default; swaps also need `kitchenProfileFlag`. Off: saved
+ * swaps stay stored but no feature sees them, and forgetting still removes them.
+ */
+export const usualSwapsFlag = writable(false);
 
 /** Both flags on: the automatic-memory experience is available. */
 export const cheffyAutoMemoryAvailable: Readable<boolean> = derived(
@@ -124,13 +132,26 @@ function bindAccount(): void {
 bindAccount();
 
 /** The signed-in account's saved profile, regardless of the flag (editor use). */
-export const savedKitchenProfile: Readable<KitchenProfile> = derived(state, ($s) => $s.profile);
+export const savedKitchenProfile: Readable<KitchenProfile> = derived(
+  [state, usualSwapsFlag],
+  ([$s, $swaps]) =>
+    $swaps || !$s.profile.swaps ? $s.profile : clearKitchenProfileField($s.profile, 'swaps')
+);
 
 /** What features should use: empty when the flag is off or nobody is signed in. */
 export const activeKitchenProfile: Readable<KitchenProfile> = derived(
-  [state, kitchenProfileFlag],
-  ([$s, $flag]) => ($flag && $s.pubkey ? $s.profile : emptyKitchenProfile())
+  [state, savedKitchenProfile, kitchenProfileFlag],
+  ([$s, $saved, $flag]) => ($flag && $s.pubkey ? $saved : emptyKitchenProfile())
 );
+
+/** The swaps Sous Chef reminds the cook about. Empty when either flag is off. */
+export const usualSwaps: Readable<UsualSwap[]> = derived(
+  activeKitchenProfile,
+  ($profile) => $profile.swaps ?? []
+);
+
+/** Swaps are stored, even with their switch off, so the cook can still remove them. */
+export const hasStoredSwaps: Readable<boolean> = derived(state, ($s) => Boolean($s.profile.swaps));
 
 /** The saved goal, when it has a carb limit to compare a recipe with. Null when either flag is off. */
 export const nourishCarbGoal: Readable<DietaryGoal | null> = derived(
@@ -326,6 +347,25 @@ export function clearKitchenProfileFieldValue(field: KitchenProfileField): boole
   return ok;
 }
 
+const COULD_NOT_SAVE = "Couldn't save on this device. Check that site storage is allowed.";
+
+/** Add a swap, or change `replacing`. Starts from what is stored now. Returns why not, or null. */
+export function saveUsualSwap(
+  input: { from: string; to: string },
+  replacing: UsualSwap | null = null
+): string | null {
+  const next = withSwap(current().profile.swaps ?? [], input, replacing);
+  if ('error' in next) return next.error;
+  return saveKitchenProfileField('swaps', next.swaps) ? null : COULD_NOT_SAVE;
+}
+
+export function forgetUsualSwap(swap: UsualSwap): boolean {
+  const left = (current().profile.swaps ?? []).filter((s) => !sameSwap(s, swap));
+  return left.length
+    ? saveKitchenProfileField('swaps', left)
+    : clearKitchenProfileFieldValue('swaps');
+}
+
 /**
  * Clear all saved preferences (the editor's "Clear all"). Clearing the goal
  * also withdraws consent to share it, as forgetting the goal alone does.
@@ -509,13 +549,13 @@ export function cheffyProfileForRequest(
   refreshKitchenProfile();
   if (!get(cheffyUsesProfile)) return undefined;
   const profile = get(activeKitchenProfile);
-  const { applies } = cheffyProfileApplicability(profile, {
+  const { applies, swaps } = cheffyProfileApplicability(profile, {
     prompt,
     mode,
     earlierMessages,
     shareDietaryGoal: get(cheffySharesDietaryGoal)
   });
-  return buildCheffyProfilePayload(profile, applies);
+  return buildCheffyProfilePayload(profile, applies, swaps);
 }
 
 // ── Automatic memory (household size, weeknight dinner limit) ────────

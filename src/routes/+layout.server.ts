@@ -25,6 +25,9 @@ export const load: LayoutServerLoad = async () => {
     // Nourish carb line (docs/ai/kitchen-profile.md): needs the cooking preferences
     // flag too. Off unless PUBLIC_NOURISH_CARB_LINE_ENABLED is 'true'.
     nourishCarbLineEnabled: env.PUBLIC_NOURISH_CARB_LINE_ENABLED || 'false',
+    // "Swaps I always make" (docs/ai/kitchen-profile.md): needs the cooking preferences
+    // flag too. Off unless PUBLIC_USUAL_SWAPS_ENABLED is 'true'.
+    usualSwapsEnabled: env.PUBLIC_USUAL_SWAPS_ENABLED || 'false',
     // Keepers ("Make again" in Sous Chef, Find a dinner in Cheffy, My Kitchen →
     // Keepers). Needs the Sous Chef cooking flag too. Off unless
     // PUBLIC_KEEPERS_ENABLED is 'true'.

@@ -14,7 +14,9 @@ export const KITCHEN_PROFILE_SCOPES: Record<KitchenProfileField, string> = {
   pantryFirst:
     'Recipe ideas in Cheffy (when you turn on “Use my cooking preferences”) and meal-plan ranking on this device. Your pantry list is never sent with it.',
   dietaryGoal:
-    'Keto dinner drafts in the Meal Planner, matched on this device. Cheffy sends it only when you also turn on “Share my dietary goal”, and Plan with Cheffy asks first. Carb figures are Nourish estimates of total carbs, not net carbs.'
+    'Keto dinner drafts in the Meal Planner, matched on this device. Cheffy sends it only when you also turn on “Share my dietary goal”, and Plan with Cheffy asks first. Carb figures are Nourish estimates of total carbs, not net carbs.',
+  swaps:
+    'Recipe ideas in Cheffy (when “Use my cooking preferences” is on), and a reminder beside the ingredient in Sous Chef.'
 };
 
 /** Added to the dietary goal's scope while the Nourish carb line is on. */

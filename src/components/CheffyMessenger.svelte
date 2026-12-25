@@ -68,6 +68,7 @@
   import CheffyProfileControl from './kitchenProfile/CheffyProfileControl.svelte';
   import CheffyRememberCard from './kitchenProfile/CheffyRememberCard.svelte';
   import CheffyMemoryNotice from './kitchenProfile/CheffyMemoryNotice.svelte';
+  import { earlierRequests } from '$lib/kitchenProfile/cheffy';
   import { hasHeldCheffyMessage } from '$lib/cheffyHeldMessage';
   import { lockedVaultPubkey } from '$lib/auth/lockedVault';
   import ContinueAsChip from './ContinueAsChip.svelte';
@@ -220,13 +221,10 @@
   let attachedPhoto: File | null = null;
   // The cook's own latest text message: the only input "Remember this" reads.
   $: lastUserMessage =
-    [...$cheffyThread].reverse().find((m) => m.role === 'user' && m.kind === 'text')?.content ??
-    '';
+    [...$cheffyThread].reverse().find((m) => m.role === 'user' && m.kind === 'text')?.content ?? '';
   // The cook's earlier messages in this chat: a one-time request there keeps
   // winning over saved preferences until Start over.
-  $: earlierUserMessages = $cheffyThread
-    .filter((m) => m.role === 'user' && m.kind === 'text' && m.content.trim())
-    .map((m) => m.content);
+  $: earlierUserMessages = earlierRequests($cheffyThread);
   let attachedPhotoUrl = '';
 
   function clearAttachedPhoto() {

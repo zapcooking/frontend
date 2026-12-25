@@ -83,6 +83,9 @@
         const words = formatDietaryGoal(value as DietaryGoal);
         return words.charAt(0).toLowerCase() + words.slice(1);
       }
+      case 'swaps':
+        // Typed in Preferences only; never read from a message, so never offered here.
+        return '';
     }
   }
 

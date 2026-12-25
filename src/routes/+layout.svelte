@@ -105,7 +105,8 @@
   import {
     cheffyAutoMemoryFlag,
     kitchenProfileFlag,
-    nourishCarbLineFlag
+    nourishCarbLineFlag,
+    usualSwapsFlag
   } from '$lib/stores/kitchenProfile';
   import { sousChefCookFlag } from '$lib/souschef/cook/flag';
   import { keepersFlag } from '$lib/stores/keepers';
@@ -327,6 +328,8 @@
   $: cheffyAutoMemoryFlag.set(data?.cheffyAutoMemoryEnabled === 'true');
   // Nourish carb line: off unless PUBLIC_NOURISH_CARB_LINE_ENABLED is 'true'.
   $: nourishCarbLineFlag.set(data?.nourishCarbLineEnabled === 'true');
+  // "Swaps I always make": off unless PUBLIC_USUAL_SWAPS_ENABLED is 'true'.
+  $: usualSwapsFlag.set(data?.usualSwapsEnabled === 'true');
   // Sous Chef cooking: off unless PUBLIC_SOUS_CHEF_COOK_ENABLED is 'true'.
   $: sousChefCookFlag.set(data?.sousChefCookEnabled === 'true');
   // Keepers: off unless PUBLIC_KEEPERS_ENABLED is 'true', and only with Sous Chef cooking.

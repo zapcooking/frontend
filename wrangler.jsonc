@@ -119,6 +119,9 @@
     "PUBLIC_CHEFFY_AUTO_MEMORY_ENABLED": "false",
     // Nourish carb line (docs/ai/kitchen-profile.md). Off in production; on for previews.
     "PUBLIC_NOURISH_CARB_LINE_ENABLED": "false",
+    // "Swaps I always make" (docs/ai/kitchen-profile.md). Off in production; on for previews.
+    // Sends the cook's typed swaps to the AI provider with Cheffy messages: Seth approves turning it on.
+    "PUBLIC_USUAL_SWAPS_ENABLED": "false",
     // Keepers: "Make again" in Sous Chef, Find a dinner in Cheffy, My Kitchen →
     // Keepers. Needs PUBLIC_SOUS_CHEF_COOK_ENABLED. "false" turns it off.
     "PUBLIC_KEEPERS_ENABLED": "true",
@@ -163,6 +166,7 @@
         "PUBLIC_SOUS_CHEF_COOK_ENABLED": "true",
         "PUBLIC_CHEFFY_AUTO_MEMORY_ENABLED": "true",
         "PUBLIC_NOURISH_CARB_LINE_ENABLED": "true",
+        "PUBLIC_USUAL_SWAPS_ENABLED": "true",
         "PUBLIC_KEEPERS_ENABLED": "true",
         "PUBLIC_DINNER_CHANGES_ENABLED": "true",
         "PUBLIC_TASTE_TEST_ENABLED": "true",
