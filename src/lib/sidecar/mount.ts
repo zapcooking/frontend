@@ -3034,9 +3034,8 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
     sensitiveAt = send?.sensitiveAt || 0;
     const kept = sendChoices();
     shown = { audience: audienceKey(kept), sensitive: isSensitive };
-    const at = send?.publishAt;
-    // A time that has passed would be refused: the post waits for a new one.
-    scheduledAt = at && submitTimeProblem(at, Math.floor(Date.now() / 1000)) === null ? at : null;
+    // One that has passed stays too: Post then asks for a new time, never sends it now.
+    scheduledAt = send?.publishAt || null;
     if (!relayPopover.hidden) closeRelayPopover();
     paintOptionChips();
     postLabel.textContent = postLabelText();
@@ -6406,7 +6405,9 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
       if (problemNow) {
         errEl.textContent =
           problemNow === 'too_soon'
-            ? 'Pick a time at least 5 minutes from now.'
+            ? scheduleTime <= Date.now() / 1000
+              ? 'The time this was set for has passed. Pick a new one, or press Clear to post it now.'
+              : 'Pick a time at least 5 minutes from now, or press Clear to post it now.'
             : 'Pick a time within the next 90 days.';
         openMoreOptions('schedule');
         return;

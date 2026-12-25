@@ -244,6 +244,7 @@
       class="composer-back"
       title="Save draft and go back"
       aria-label="Save draft and go back"
+      disabled={posting}
       on:click={handleClose}
     >
       <ArrowLeftIcon size={22} />
@@ -282,7 +283,11 @@
     border-radius: 9999px;
     transition: background-color 0.15s ease-out;
   }
-  .composer-back:hover::before {
+  .composer-back:disabled {
+    opacity: 0.4;
+    cursor: default;
+  }
+  .composer-back:hover:not(:disabled)::before {
     background-color: color-mix(in srgb, var(--color-text-primary) 8%, transparent);
   }
   .mono-modal-mount {

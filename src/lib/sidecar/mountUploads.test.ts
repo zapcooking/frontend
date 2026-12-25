@@ -1880,10 +1880,16 @@ describe('what Post sends', () => {
     expect(stored()[0]).toMatchObject({ text: 'Soup more', send: { pantryOnly: true, audienceAt: 5 } });
   });
 
-  it('lets go of a time that has passed', async () => {
+  it('is not sent now because its time has passed, until that time is cleared', async () => {
     store({ id: 'n1', text: 'Late', send: { publishAt: 1000 } });
-    await mount({ tab: 'notes' });
-    expect(el('post').textContent).not.toContain('Schedule');
+    await mount({ tab: 'notes', live: true });
+    countdown(false);
+    el('post').click();
+    await vi.waitFor(() => expect(el('err').textContent).toContain('has passed'));
+    expect(h.posted).toEqual([]);
+    container.querySelector<HTMLButtonElement>('.mono-sched-clear')!.click();
+    el('post').click();
+    await vi.waitFor(() => expect(h.posted).toHaveLength(1));
   });
 
   it('keeps a reply sensitive', async () => {
