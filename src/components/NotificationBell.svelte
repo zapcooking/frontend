@@ -39,6 +39,7 @@
   import Avatar from './Avatar.svelte';
   import CustomName from './CustomName.svelte';
   import NotifText from './notifications/NotifText.svelte';
+  import CustomEmojiText from './CustomEmojiText.svelte';
   import AccountNudgeItem from './AccountNudgeItem.svelte';
   import {
     effectivePlated,
@@ -430,11 +431,17 @@
                     class:zap={row.notification.type === 'zap'}
                     class:plated={!!effectivePlated(row.notification, $platedRecipeLookups)}
                   >
-                    {actionText(row.notification, $platedRecipeLookups)}
+                    <CustomEmojiText
+                      text={actionText(row.notification, $platedRecipeLookups)}
+                      tags={row.notification.type === 'reaction' ? row.notification.emojiTags : undefined}
+                    />
                   </span>
                   {#if row.notification.content}
                     <span class="notif-row-preview"
-                      ><NotifText text={row.notification.content} /></span
+                      ><NotifText
+                        text={row.notification.content}
+                        emojiTags={row.notification.emojiTags}
+                      /></span
                     >
                   {/if}
                 </span>

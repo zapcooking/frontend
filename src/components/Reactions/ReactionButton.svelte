@@ -1,4 +1,5 @@
 <script lang="ts">
+  import EmojiGlyph from '../EmojiGlyph.svelte';
   import { onMount, onDestroy, beforeUpdate } from 'svelte';
   import { ndk, userPublickey } from '$lib/nostr';
   import type { NDKEvent, NDKSubscription } from '@nostr-dev-kit/ndk';
@@ -140,7 +141,7 @@
     }
   }
 
-  async function handleReaction(emoji: string) {
+  async function handleReaction(emoji: string, custom?: { url: string; set?: string }) {
     showPicker = false;
     showFullPicker = false;
 
@@ -158,7 +159,7 @@
         existingGroup.count++;
         existingGroup.userReacted = true;
       } else {
-        reactions.groups = [{ emoji, count: 1, userReacted: true }, ...reactions.groups];
+        reactions.groups = [{ emoji, count: 1, userReacted: true, url: custom?.url }, ...reactions.groups];
       }
       reactions.totalCount++;
       reactions = reactions;
@@ -168,6 +169,7 @@
       ndk: $ndk,
       targetEvent: event,
       emoji,
+      custom,
       targetType
     });
 
@@ -201,8 +203,8 @@
     showPicker = !showPicker;
   }
 
-  function handlePillClick(emoji: string) {
-    handleReaction(emoji);
+  function handlePillClick(emoji: string, url?: string) {
+    handleReaction(emoji, url ? { url } : undefined);
   }
 
   // Lifecycle: load once on mount, re-subscribe only when the `event`
@@ -252,10 +254,10 @@
         class="flex items-center gap-1 h-6 px-1.5 rounded-full border text-sm transition-colors cursor-pointer {group.userReacted
           ? 'border-primary bg-primary/20'
           : 'border-transparent bg-accent-gray hover:border-primary hover:bg-primary/20'}"
-        on:click={() => handlePillClick(group.emoji)}
+        on:click={() => handlePillClick(group.emoji, group.url)}
         title={group.userReacted ? `You reacted with ${group.emoji}` : `React with ${group.emoji}`}
       >
-        <span class="text-base">{group.emoji}</span>
+        <span class="text-base"><EmojiGlyph emoji={group.emoji} url={group.url} /></span>
         <span class="text-caption text-xs">{group.count}</span>
       </button>
     {/each}
@@ -286,7 +288,7 @@
   <EmojiReactionPicker
     anchorEl={buttonEl}
     userReactions={reactions.userReactions}
-    on:select={(e) => handleReaction(e.detail.emoji)}
+    on:select={(e) => handleReaction(e.detail.emoji, e.detail.custom)}
     on:openFullPicker={() => {
       showPicker = false;
       showFullPicker = true;
@@ -300,7 +302,7 @@
   <FullEmojiPicker
     open={showFullPicker}
     anchorEl={buttonEl}
-    on:select={(e) => handleReaction(e.detail.emoji)}
+    on:select={(e) => handleReaction(e.detail.emoji, e.detail.custom)}
     on:close={() => (showFullPicker = false)}
   />
 {/if}

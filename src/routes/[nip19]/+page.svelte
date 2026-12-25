@@ -1111,7 +1111,7 @@ import BiteRecipeLink from '../../components/bites/BiteRecipeLink.svelte';
                         class="block text-base leading-relaxed hover:opacity-80"
                         style="color: var(--color-text-secondary)"
                       >
-                        <NoteContent content={parentNote.content} showNostrEmbeds={false} />
+                        <NoteContent content={parentNote.content} emojiTags={parentNote.tags} showNostrEmbeds={false} />
                       </a>
                     {/if}
                     <!-- Parent note actions -->

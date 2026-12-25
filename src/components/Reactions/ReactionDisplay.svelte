@@ -1,4 +1,5 @@
 <script lang="ts">
+  import EmojiGlyph from '../EmojiGlyph.svelte';
   import { createEventDispatcher } from 'svelte';
   import type { ReactionGroup } from '$lib/types/reactions';
 
@@ -26,7 +27,7 @@
         on:click={() => handleClick(group)}
         title={group.userReacted ? `Remove ${group.emoji} reaction` : `React with ${group.emoji}`}
       >
-        <span class={compact ? 'text-base' : 'text-lg'}>{group.emoji}</span>
+        <span class={compact ? 'text-base' : 'text-lg'}><EmojiGlyph emoji={group.emoji} url={group.url} /></span>
         <span class="font-medium {compact ? 'text-xs' : 'text-sm'}">{group.count}</span>
       </button>
     {/each}

@@ -1,6 +1,7 @@
 import type NDK from '@nostr-dev-kit/ndk';
 import { NDKEvent } from '@nostr-dev-kit/ndk';
 import type { TargetType } from '$lib/types/reactions';
+import { customEmojiTag } from '$lib/customEmoji';
 import { addClientTagToEvent } from '$lib/nip89';
 import { getAuthManager } from '$lib/authManager';
 import { buildInboxAwareRelaySet, resolveAuthorRelayHint } from '$lib/nip65Routing';
@@ -10,6 +11,8 @@ export interface PublishReactionOptions {
   ndk: NDK;
   targetEvent: NDKEvent;
   emoji: string;
+  /** The picture and set of a custom emoji (NIP-30); `emoji` is its `:shortcode:`. */
+  custom?: { url: string; set?: string };
   targetType: TargetType;
 }
 
@@ -66,7 +69,7 @@ export function buildReactionTags(
 export async function publishReaction(
   options: PublishReactionOptions
 ): Promise<NDKEvent | null> {
-  const { ndk, targetEvent, emoji, targetType } = options;
+  const { ndk, targetEvent, emoji, custom, targetType } = options;
 
   if (!ndk.signer) {
     console.log('No signer available - cannot publish reaction');
@@ -87,6 +90,8 @@ export async function publishReaction(
     reactionEvent.kind = 7;
     reactionEvent.content = emoji;
     reactionEvent.tags = buildReactionTags(targetEvent, targetType, hint);
+
+    if (custom) reactionEvent.tags.push(customEmojiTag({ shortcode: emoji.slice(1, -1), ...custom }));
 
     // Add NIP-89 client tag
     addClientTagToEvent(reactionEvent);

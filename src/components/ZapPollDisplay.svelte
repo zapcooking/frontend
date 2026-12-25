@@ -3,6 +3,7 @@
   import { userPublickey } from '$lib/nostr';
   import { NDKEvent } from '@nostr-dev-kit/ndk';
   import NoteContent from './NoteContent.svelte';
+  import CustomEmojiText from './CustomEmojiText.svelte';
   import CustomAvatar from './CustomAvatar.svelte';
   import CustomName from './CustomName.svelte';
   import ZapModal from './ZapModal.svelte';
@@ -98,7 +99,7 @@
 {#if pollData}
   {#if pollData.question}
     <div class="zp-question">
-      <NoteContent content={pollData.question} />
+      <NoteContent content={pollData.question} emojiTags={event.tags} />
     </div>
   {/if}
 
@@ -123,7 +124,7 @@
           >
             <div class="zp-row-fill" style="width: {pct}%"></div>
             <span class="zp-row-label">
-              {option.label}
+              <CustomEmojiText text={option.label} tags={event.tags} />
               {#if isUserChoice}
                 <svg class="zp-row-check" viewBox="0 0 12 12" fill="none">
                   <path d="M2.5 6L5 8.5L9.5 4" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
@@ -150,7 +151,7 @@
           disabled={expired}
         >
           <span class="zp-row-label">
-            {option.label}
+            <CustomEmojiText text={option.label} tags={event.tags} />
             <LightningIcon size={14} weight="fill" class="zp-zap-icon" />
           </span>
         </button>

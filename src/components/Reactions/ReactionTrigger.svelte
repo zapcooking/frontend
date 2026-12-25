@@ -1,4 +1,5 @@
 <script lang="ts">
+  import EmojiGlyph from '../EmojiGlyph.svelte';
   import { onMount } from 'svelte';
   import { ndk, userPublickey } from '$lib/nostr';
   import type { NDKEvent } from '@nostr-dev-kit/ndk';
@@ -55,7 +56,7 @@
     showPicker = !showPicker;
   }
 
-  async function handleReaction(emoji: string) {
+  async function handleReaction(emoji: string, custom?: { url: string; set?: string }) {
     showPicker = false;
     showFullPicker = false;
 
@@ -77,7 +78,7 @@
       // leaving only the optimistic +1 that happens below. Without this
       // pre-registration the echo double-counts. Matches the pattern
       // already used by ReactionPills.svelte.
-      trackOptimisticReaction(event.id, emoji, $userPublickey);
+      trackOptimisticReaction(event.id, emoji, $userPublickey, custom?.url);
 
       // Optimistic update
       store.update((s) => {
@@ -92,7 +93,7 @@
           existingGroup.userReacted = true;
         } else {
           updated.reactions.groups = [
-            { emoji, count: 1, userReacted: true },
+            { emoji, count: 1, userReacted: true, url: custom?.url },
             ...updated.reactions.groups
           ];
         }
@@ -104,6 +105,7 @@
         ndk: $ndk,
         targetEvent: event,
         emoji,
+        custom,
         targetType
       });
 
@@ -148,7 +150,10 @@
   title="Add reaction"
 >
   {#if hasUserReacted && userEmoji}
-    <span class={compact ? 'text-lg' : 'text-xl'}>{userEmoji}</span>
+    <span class={compact ? 'text-lg' : 'text-xl'}><EmojiGlyph
+        emoji={userEmoji}
+        url={$store.reactions.groups.find((g) => g.emoji === userEmoji)?.url}
+      /></span>
   {:else}
     <HeartIcon size={20} weight="regular" class="text-caption" />
   {/if}
@@ -162,7 +167,7 @@
   <EmojiReactionPicker
     anchorEl={buttonEl}
     userReactions={$store.reactions.userReactions}
-    on:select={(e) => handleReaction(e.detail.emoji)}
+    on:select={(e) => handleReaction(e.detail.emoji, e.detail.custom)}
     on:openFullPicker={() => {
       showPicker = false;
       showFullPicker = true;
@@ -176,7 +181,7 @@
   <FullEmojiPicker
     open={showFullPicker}
     anchorEl={buttonEl}
-    on:select={(e) => handleReaction(e.detail.emoji)}
+    on:select={(e) => handleReaction(e.detail.emoji, e.detail.custom)}
     on:close={() => (showFullPicker = false)}
   />
 {/if}

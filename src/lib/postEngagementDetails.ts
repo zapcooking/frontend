@@ -5,6 +5,7 @@ import NDK, {
   type NDKRelay
 } from '@nostr-dev-kit/ndk';
 import { extractZapAmountSats } from './zapAmount';
+import { reactionUrl } from './customEmoji';
 import { engagementTargetsNote } from './engagementTarget';
 
 const DETAIL_CACHE_TTL = 2 * 60 * 1000;
@@ -13,6 +14,8 @@ const ZAP_AGGREGATOR_RELAYS = ['wss://nos.lol', 'wss://relay.primal.net'];
 
 export interface ReactionDetailGroup {
   emoji: string;
+  /** A custom emoji's picture. */
+  url?: string;
   pubkeys: string[];
 }
 
@@ -42,11 +45,11 @@ function normalizeRelayUrl(url: string): string {
   return url.trim().replace(/\/+$/, '');
 }
 
-function reactionEmoji(content: string): string | null {
+function reactionEmoji(content: string, tags: string[][]): string | null {
   const trimmed = content.trim();
   if (!trimmed || trimmed === '+') return '❤️';
   if (trimmed === '-') return '👎';
-  if (trimmed.startsWith(':') && trimmed.endsWith(':')) return null;
+  if (trimmed.startsWith(':') && trimmed.endsWith(':') && !reactionUrl(trimmed, tags)) return null;
   return trimmed;
 }
 
@@ -87,6 +90,7 @@ export function aggregatePostEngagementEvents(
   targetEventId?: string
 ): PostEngagementDetails {
   const reactions = new Map<string, Set<string>>();
+  const pictures = new Map<string, string>();
   const reposts = new Set<string>();
   const zaps = new Map<string, ZapDetail>();
 
@@ -99,8 +103,10 @@ export function aggregatePostEngagementEvents(
     if (targetEventId && !engagementTargetsNote(event.tags, event.kind, targetEventId)) continue;
 
     if (event.kind === 7) {
-      const emoji = reactionEmoji(event.content);
+      const emoji = reactionEmoji(event.content, event.tags);
       if (!emoji) continue;
+      const url = reactionUrl(event.content, event.tags);
+      if (url && !pictures.has(emoji)) pictures.set(emoji, url);
       const pubkeys = reactions.get(emoji) ?? new Set<string>();
       pubkeys.add(event.pubkey);
       reactions.set(emoji, pubkeys);
@@ -115,6 +121,7 @@ export function aggregatePostEngagementEvents(
   return {
     reactions: Array.from(reactions, ([emoji, pubkeys]) => ({
       emoji,
+      ...(pictures.has(emoji) ? { url: pictures.get(emoji) } : {}),
       pubkeys: Array.from(pubkeys)
     })).sort((a, b) => b.pubkeys.length - a.pubkeys.length || a.emoji.localeCompare(b.emoji)),
     zaps: Array.from(zaps.values()).sort(

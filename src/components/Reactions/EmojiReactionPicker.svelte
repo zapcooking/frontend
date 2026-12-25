@@ -2,6 +2,8 @@
   import { createEventDispatcher, onMount, onDestroy } from 'svelte';
   import { QUICK_EMOJIS } from '$lib/types/reactions';
   import { fade } from 'svelte/transition';
+  import { emojiPacks, loadCustomEmoji } from '$lib/customEmojiStore';
+  import EmojiGlyph from '../EmojiGlyph.svelte';
   import PlusIcon from 'phosphor-svelte/lib/Plus';
   import { browser } from '$app/environment';
 
@@ -9,7 +11,7 @@
   export let userReactions: Set<string> = new Set();
 
   const dispatch = createEventDispatcher<{
-    select: { emoji: string };
+    select: { emoji: string; custom?: { url: string; set?: string } };
     openFullPicker: void;
     close: void;
   }>();
@@ -52,6 +54,7 @@
 
   onMount(() => {
     if (browser) {
+      void loadCustomEmoji();
       // Start the RAF loop to continuously track the anchor position
       updatePosition();
     }
@@ -126,6 +129,24 @@
       {/each}
     </div>
 
+    {#if $emojiPacks.length}
+      <!-- The person's own packs (NIP-30) -->
+      <div class="own-emoji" aria-label="Your custom emoji">
+        {#each $emojiPacks.flatMap((p) => p.emojis) as e (e.shortcode)}
+          {@const name = `:${e.shortcode}:`}
+          <button
+            type="button"
+            class="flex items-center justify-center text-2xl rounded-lg cursor-pointer {userReactions.has(name) ? 'bg-action text-on-action' : 'hover:bg-accent-gray'}"
+            on:click={() => dispatch('select', { emoji: name, custom: { url: e.url, set: e.set } })}
+            title={name}
+            aria-label={'React with ' + name}
+          >
+            <EmojiGlyph emoji={name} url={e.url} />
+          </button>
+        {/each}
+      </div>
+    {/if}
+
     <!-- More emojis button -->
     <div class="border-t mt-3 pt-3" style="border-color: var(--color-input-border);">
       <button
@@ -139,3 +160,21 @@
     </div>
   </div>
 </div>
+
+<style>
+  .own-emoji {
+    display: grid;
+    grid-template-columns: repeat(6, 1fr);
+    gap: 0.25rem;
+    width: 256px;
+    max-height: 7.5rem;
+    margin-top: 0.75rem;
+    overflow-x: hidden;
+    overflow-y: auto;
+  }
+  .own-emoji button {
+    aspect-ratio: 1;
+    min-width: 0;
+    overflow: hidden;
+  }
+</style>

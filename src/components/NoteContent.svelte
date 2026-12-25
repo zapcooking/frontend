@@ -27,6 +27,8 @@
   import QuotesIcon from 'phosphor-svelte/lib/Quotes';
   import { optimizeImageUrl } from '$lib/imageOptimizer';
   import { retryOriginal } from '$lib/imageRetry';
+  import { emojiUrls, splitCustomEmoji } from '$lib/customEmoji';
+  import EmojiGlyph from './EmojiGlyph.svelte';
 
   export let content: string;
   export let className: string = '';
@@ -36,6 +38,8 @@
   export let collapsible: boolean = true; // Enable collapsible long content
   export let maxLength: number = 1000; // Character limit before collapse — was 500, then 1500; 1000 keeps long recipes expandable without dominating the feed
   export let event: NDKEvent | undefined = undefined;
+  /** Tags naming the text's custom emoji (NIP-30), where `event` isn't given. */
+  export let emojiTags: string[][] | undefined = undefined;
 
   let isExpanded: boolean = false;
 
@@ -446,7 +450,10 @@
   // Truncation lives in $lib/noteTruncate so it's unit-testable and shares
   // the scanner as its source of truth for what counts as a linkable token.
   $: displayContent = shouldCollapse && !isExpanded ? truncateAtUrlBoundary(content, maxLength) : content;
-  $: finalParsedContent = splitLightningInvoices(parseContent(displayContent, event?.tags));
+  $: finalParsedContent = splitEmoji(
+    splitLightningInvoices(parseContent(displayContent, event?.tags)),
+    emojiUrls(emojiTags ?? event?.tags)
+  );
   // Whitespace, including zero-width / BOM characters that String.trim() leaves
   // behind but that still occupy a line box under white-space: pre-wrap.
   const WHITESPACE_ONLY = /^[\s\u200B\u200C\u200D\u2060\uFEFF]*$/;
@@ -509,6 +516,20 @@
 
   const LIGHTNING_REGEX = /(?:(?:lightning|nostr):)?((lnbc|lntb|lnbcrt)[a-z0-9]{50,})/gi;
 
+  function splitEmoji(parts: any[], urls: Map<string, string>): any[] {
+    if (!urls.size) return parts;
+    return parts.flatMap((part) =>
+      part.type !== 'text'
+        ? [part]
+        : splitCustomEmoji(part.content, urls).map((piece, i) => ({
+            type: piece.url ? 'emoji' : 'text',
+            content: piece.text,
+            url: piece.url,
+            key: `${part.key}-${i}`
+          }))
+    );
+  }
+
   function splitLightningInvoices(parts: any[]): any[] {
     const out: any[] = [];
     let keyCounter = 0;
@@ -556,6 +577,7 @@
   <div class="note-content-body" class:collapsed={shouldCollapse && !isExpanded}>
   {#each renderParts as part, i (part.key)}
     {#if part.type === 'text'}<span class="whitespace-pre-wrap break-words">{part.content}</span>
+    {:else if part.type === 'emoji'}<EmojiGlyph emoji={part.content} url={part.url} />
     {:else if part.type === 'media-gallery'}
       <!-- Single photos fill the column; consecutive media URLs render
            as a swipeable carousel with peeking 4:5 tiles. -->

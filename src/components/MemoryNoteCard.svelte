@@ -91,7 +91,7 @@
     </div>
   </div>
 
-  <NoteContent content={event.content} className="text-sm" />
+  <NoteContent content={event.content} emojiTags={event.tags} className="text-sm" />
 
   <div class="flex items-center justify-between mt-3">
     <span class="text-xs" style="color: var(--color-text-secondary);">{timeLabel}</span>

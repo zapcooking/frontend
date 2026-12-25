@@ -366,6 +366,7 @@
 					id={msg.id}
 					sender={msg.sender}
 					content={msg.content}
+					emojiTags={msg.emojiTags}
 					created_at={msg.created_at}
 					status={msg.status}
 					tempId={msg.tempId}

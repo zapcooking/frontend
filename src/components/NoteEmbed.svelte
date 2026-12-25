@@ -584,7 +584,7 @@
     {:else if event.content.trim()}
       <!-- Full note content with truncation for long posts -->
       <div class="parent-quote-content" on:click|stopPropagation>
-        <NoteContent content={event.content} collapsible={true} embedDepth={depth + 1} showLinkPreviews={false} />
+        <NoteContent content={event.content} emojiTags={event.tags} collapsible={true} embedDepth={depth + 1} showLinkPreviews={false} />
       </div>
     {/if}
   </div>

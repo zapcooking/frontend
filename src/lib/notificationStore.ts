@@ -32,6 +32,7 @@ export interface Notification {
   content?: string;
   amount?: number; // For zaps, in sats
   emoji?: string; // For reactions
+  emojiTags?: string[][]; // Pictures of the custom emoji in `emoji` or `content` (NIP-30)
   plated?: PlatedNotificationData; // A plate of your recipe (still a 'comment')
   createdAt: number;
   read: boolean;
@@ -869,11 +870,13 @@ function threadIdsOf(event: NDKEvent): string[] | undefined {
  * history through the same parse so its counts agree with the list's.
  */
 export function parseNotification(event: NDKEvent, userPubkey: string): Notification | null {
+  const emojiTags = event.tags.filter((t) => t[0] === 'emoji').slice(0, 30);
   const baseNotification = {
     id: event.id,
     fromPubkey: event.pubkey,
     createdAt: event.created_at || Math.floor(Date.now() / 1000),
-    read: false
+    read: false,
+    ...(emojiTags.length ? { emojiTags } : {})
   };
 
   switch (event.kind) {
