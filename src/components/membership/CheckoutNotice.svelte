@@ -90,6 +90,15 @@
     <a class="button" href={supportLink('Membership payment to check', $userPublickey)}>
       Email {SUPPORT}
     </a>
+  {:else if notice.kind === 'unmatched'}
+    <h1>We couldn't match this payment to your account</h1>
+    <p>
+      Please don't pay again. If you paid with another account, sign in with that one and open this
+      page again. Otherwise, email us and we'll sort it out with you.
+    </p>
+    <a class="button" href={supportLink('Membership payment to match', $userPublickey)}>
+      Email {SUPPORT}
+    </a>
   {:else if notice.kind === 'unconfirmed'}
     <h1>We have your payment, but couldn't confirm your membership</h1>
     <p>Please try again here. It won't charge you. Don't start a new payment.</p>
