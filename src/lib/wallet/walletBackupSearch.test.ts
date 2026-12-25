@@ -36,7 +36,7 @@ vi.mock('$lib/nip46Rpc', () => ({
 }));
 
 import { clearDecryptCache, decrypt } from '$lib/encryptionService';
-import { forgetBackupSearch } from './walletBackupSearch';
+import { forgetBackupSearch, savedBackups } from './walletBackupSearch';
 const publish = vi.hoisted(() => vi.fn(async () => {}));
 vi.mock('./walletBackupPublish', () => ({ saveBackup: publish }));
 
@@ -498,5 +498,26 @@ describe('the "isn\'t in your backups" warning', () => {
     h.relays['wss://app.example'] = [];
     h.own = { status: 'unknown' };
     expect(await isNwcConnectionBackedUp(ME, url('w'))).toBeNull();
+  });
+});
+
+describe('when our own backups were made', () => {
+  const SPARK = 'spark-wallet-backup';
+  it('by wallet, without those of other apps or the deleted ones, and without the signer', async () => {
+    h.relays['wss://app.example'] = [
+      saved(SIDECAR, url('theirs'), 9),
+      saved(OURS, url('ours'), 5),
+      saved(`${SPARK}:one`, 'x', 6),
+      saved(`${SPARK}:two`, '', 7),
+      saved(SPARK, 'x', 3)
+    ];
+    expect(await savedBackups(ME)).toEqual({ complete: true, nwc: 5, spark: { one: 6 }, olderSpark: 3 });
+    expect(extension).not.toHaveBeenCalled();
+  });
+
+  it("a relay that didn't answer may have one", async () => {
+    h.own = { status: 'known', write: ['wss://dead.example'] };
+    h.relays['wss://dead.example'] = 'refuses';
+    expect(await savedBackups(ME)).toEqual({ complete: false, spark: {} });
   });
 });

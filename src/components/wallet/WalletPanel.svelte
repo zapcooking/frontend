@@ -120,23 +120,19 @@
   import { ndk, ndkReady } from '$lib/nostr';
   import { nip19 } from 'nostr-tools';
   import LightningIcon from 'phosphor-svelte/lib/Lightning';
-  import WalletIcon from 'phosphor-svelte/lib/Wallet';
   import PlusIcon from 'phosphor-svelte/lib/Plus';
   import TrashIcon from 'phosphor-svelte/lib/Trash';
   import CloudArrowUpIcon from 'phosphor-svelte/lib/CloudArrowUp';
   import ArrowUpIcon from 'phosphor-svelte/lib/ArrowUp';
   import ArrowDownIcon from 'phosphor-svelte/lib/ArrowDown';
-  import ArrowsLeftRightIcon from 'phosphor-svelte/lib/ArrowsLeftRight';
   import ClockIcon from 'phosphor-svelte/lib/Clock';
   import CloudArrowDownIcon from 'phosphor-svelte/lib/CloudArrowDown';
   import CheckCircleIcon from 'phosphor-svelte/lib/CheckCircle';
   import WarningIcon from 'phosphor-svelte/lib/Warning';
   import EyeIcon from 'phosphor-svelte/lib/Eye';
-  import EyeClosedIcon from 'phosphor-svelte/lib/EyeClosed';
   import EyeSlashIcon from 'phosphor-svelte/lib/EyeSlash';
   import ArrowClockwiseIcon from 'phosphor-svelte/lib/ArrowClockwise';
   import CaretDownIcon from 'phosphor-svelte/lib/CaretDown';
-  import GearIcon from 'phosphor-svelte/lib/Gear';
   import KeyIcon from 'phosphor-svelte/lib/Key';
   import DownloadSimpleIcon from 'phosphor-svelte/lib/DownloadSimple';
   import CopyIcon from 'phosphor-svelte/lib/Copy';
@@ -147,15 +143,18 @@
   import XIcon from 'phosphor-svelte/lib/X';
   import UserCirclePlusIcon from 'phosphor-svelte/lib/UserCirclePlus';
   import SparkLogo from '../icons/SparkLogo.svelte';
+  import ArrowLeftIcon from 'phosphor-svelte/lib/ArrowLeft';
+  import WalletHeader from './WalletHeader.svelte';
+  import WalletKindIcon from './WalletKindIcon.svelte';
+  import WalletActivityItem from './WalletActivityItem.svelte';
+  import WalletBackups from './WalletBackups.svelte';
   import BitcoinIcon from '../icons/BitcoinIcon.svelte';
   import NwcLogo from '../icons/NwcLogo.svelte';
   import BitcoinConnectLogo from '../icons/BitcoinConnectLogo.svelte';
   import CustomAvatar from '../CustomAvatar.svelte';
   import CustomName from '../CustomName.svelte';
-  import LifebuoyIcon from 'phosphor-svelte/lib/Lifebuoy';
   import ShieldCheckIcon from 'phosphor-svelte/lib/ShieldCheck';
   import PencilSimpleIcon from 'phosphor-svelte/lib/PencilSimple';
-  import CloudCheckIcon from 'phosphor-svelte/lib/CloudCheck';
   import WalletRecoveryHelpModal from '../WalletRecoveryHelpModal.svelte';
   import CheckRelayBackupsModal from '../CheckRelayBackupsModal.svelte';
   import BrantaBadge from '../BrantaBadge.svelte';
@@ -271,8 +270,9 @@
   let isDeletingWallet = false;
 
   // Wallet options (shared between Spark and NWC)
-  let expandedWalletId: number | null = null;
   let revealedMnemonic: string | null = null;
+  /** An NWC connection string, shown in the same window as a recovery phrase. */
+  let revealedConnection: string | null = null;
 
   // One-time "save your recovery phrase" notice for a Spark wallet whose
   // backup only opened through the legacy decrypt fallback (#897). Driven
@@ -308,8 +308,9 @@
   }
 
   async function copyRevealedMnemonic() {
-    if (revealedMnemonic && (await copyToClipboard(revealedMnemonic))) {
-      successMessage = 'Recovery phrase copied';
+    const secret = revealedConnection ?? revealedMnemonic;
+    if (secret && (await copyToClipboard(secret))) {
+      successMessage = revealedConnection ? 'Connection string copied' : 'Recovery phrase copied';
     } else {
       errorMessage = 'Failed to copy to clipboard';
     }
@@ -631,7 +632,10 @@
   // markup guards and the back-bar / button visibility logic.
   let showSendModal = false;
   let showReceiveModal = false;
-  type DashboardView = 'home' | 'send' | 'receive' | 'wallet-info' | 'remove-wallet';
+  type SettingsView = 'settings' | 'backups' | 'address';
+  /** The screen behind the gear, or null for activity. Kept while a wallet's info or removal is open. */
+  let settingsView: SettingsView | null = null;
+  type DashboardView = 'home' | 'send' | 'receive' | 'wallet-info' | 'remove-wallet' | SettingsView;
   // Order matters: more specific overlays win over the dashboard.
   $: dashboardView = (
     showSendModal
@@ -642,7 +646,7 @@
           ? 'remove-wallet'
           : nwcWalletInfo || sparkWalletInfo
             ? 'wallet-info'
-            : 'home'
+            : (settingsView ?? 'home')
   ) as DashboardView;
   $: hasOverlayView = dashboardView !== 'home';
 
@@ -684,18 +688,28 @@
       deleteRelayBackups = false;
       return;
     }
+    settingsView = settingsView === 'settings' ? null : 'settings';
   }
 
-  // Backwards-compat alias for legacy callsites that still call
-  // closeSendReceive (e.g. existing back-bars).
-  const closeSendReceive = closeOverlayView;
+  function backToActivity() {
+    // Each screen is left as its own arrow would leave it.
+    while (showSendModal || showReceiveModal || nwcWalletInfo || sparkWalletInfo || walletToDelete) {
+      closeOverlayView();
+    }
+    settingsView = null;
+  }
+
+  function toggleSettings() {
+    if (isDeletingWallet) return;
+    const open = settingsView === null;
+    backToActivity();
+    if (open) settingsView = 'settings';
+  }
 
   // When the wallet modal is closed entirely, reset whatever overlay
   // is active so re-opening lands on the dashboard rather than stale
   // wallet-info / remove-wallet / send / receive content.
-  $: if (!$walletModalOpen && hasOverlayView) {
-    closeOverlayView();
-  }
+  $: if (!$walletModalOpen && hasOverlayView) backToActivity();
   let sendInput = ''; // Invoice or Lightning address
   let brantaVerifyTriggered = false;
   let rawQrText = ''; // Raw QR text for QR-based branta verification
@@ -815,19 +829,6 @@
   let isUpdatingStableBalance = false;
   $: hasStableBalance = $stableBalance.balance > 0n;
   $: showStableBalanceAsPrimary = $stableBalance.active || hasStableBalance;
-
-  function formatTransactionAmount(tx: Transaction): string {
-    if (!tx.asset) return `${tx.amount.toLocaleString()} sats`;
-
-    const amount = BigInt(tx.asset.amount);
-    const divisor = 10n ** BigInt(tx.asset.decimals);
-    const whole = amount / divisor;
-    const fraction = tx.asset.decimals
-      ? `.${(amount % divisor).toString().padStart(tx.asset.decimals, '0').slice(0, 2)}`
-      : '';
-    const prefix = tx.asset.ticker === 'USDB' ? '$' : '';
-    return `${prefix}${whole.toLocaleString()}${fraction} ${tx.asset.ticker}`;
-  }
 
   async function updateStableBalance(enabled: boolean) {
     isUpdatingStableBalance = true;
@@ -1146,43 +1147,12 @@
 
   function handlePanelScroll() {
     if (!panelScrollEl) return;
-    isPanelScrolled = panelScrollEl.scrollTop > 4;
-  }
-
-  // Clicking the compact (sticky) balance card scrolls the wallet
-  // panel back to the top, restoring the full balance card with
-  // Send/Receive buttons. Clicks on inner controls (eye, refresh) are
-  // ignored so their own actions still fire normally.
-  function handleBalanceCardClick(e: MouseEvent | KeyboardEvent) {
-    if (!isPanelScrolled || !panelScrollEl) return;
-    const target = e.target as HTMLElement | null;
-    if (target?.closest('button')) return;
-    panelScrollEl.scrollTo({ top: 0, behavior: 'smooth' });
-  }
-
-  function handleBalanceCardKeydown(e: KeyboardEvent) {
-    if (e.key !== 'Enter' && e.key !== ' ') return;
-    const target = e.target as HTMLElement | null;
-    if (target?.closest('button')) return;
-    e.preventDefault();
-    handleBalanceCardClick(e);
-  }
-
-  // Tap the balance amount / fiat sub-line to cycle SATS ↔ preferred
-  // fiat. Mirrors the earlier header-pill behavior, kept here because
-  // the wallet modal centers the balance as the primary UI element.
-  // For the embedded card, the wrapper only carries these handlers
-  // when !isPanelScrolled — in compact mode the outer card already
-  // owns taps (scroll-to-top).
-  function handleBalanceAmountTap(e: MouseEvent) {
-    e.stopPropagation();
-    displayCurrency.cycleSatsFiat();
-  }
-  function handleBalanceAmountKeydown(e: KeyboardEvent) {
-    if (e.key !== 'Enter' && e.key !== ' ') return;
-    e.preventDefault();
-    e.stopPropagation();
-    displayCurrency.cycleSatsFiat();
+    const { scrollTop, scrollHeight, clientHeight } = panelScrollEl;
+    // The smaller header leaves more room to scroll in. With little to scroll that would end
+    // the scrolling, bring the big header back, and so on.
+    isPanelScrolled = isPanelScrolled
+      ? scrollTop > 4
+      : scrollTop > 20 && scrollHeight - clientHeight > 160;
   }
 
   // Attach/detach the scroll listener whenever .wallet-scroll mounts or
@@ -1452,29 +1422,6 @@
         });
       }
     }
-  }
-
-  function formatDetailDate(timestamp: number): string {
-    const date = new Date(timestamp * 1000);
-    const dateStr = date.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
-    const timeStr = date.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit', hour12: true });
-    return `${dateStr} · ${timeStr}`;
-  }
-
-  function formatTransactionDate(timestamp: number): string {
-    const date = new Date(timestamp * 1000);
-    const now = new Date();
-    const diffMs = now.getTime() - date.getTime();
-    const diffMins = Math.floor(diffMs / 60000);
-    const diffHours = Math.floor(diffMs / 3600000);
-    const diffDays = Math.floor(diffMs / 86400000);
-
-    if (diffMins < 1) return 'Just now';
-    if (diffMins < 60) return `${diffMins}m ago`;
-    if (diffHours < 24) return `${diffHours}h ago`;
-    if (diffDays < 7) return `${diffDays}d ago`;
-
-    return date.toLocaleDateString();
   }
 
   function formatBalance(balance: number | null): string {
@@ -2289,11 +2236,13 @@
   async function handleDisconnectWebln() {
     disableWebln();
     weblnBalance = null;
+    settingsView = null;
     successMessage = 'Browser wallet disconnected';
   }
 
   function handleDisableBitcoinConnect() {
     disableBitcoinConnect();
+    settingsView = null;
     successMessage = 'Bitcoin Connect disabled.';
   }
 
@@ -2622,6 +2571,45 @@
     return '';
   }
 
+  let backupToDelete: { kind: number; data: string; name: string } | null = null;
+  let isDeletingBackup = false;
+  /** Backups made or deleted here, so the screen that lists them looks again. */
+  let backupChanges = 0;
+
+  async function saveWalletBackup(wallet: { kind: number; data: string }) {
+    if (wallet.kind === 3) await handleNwcBackupToNostr(wallet);
+    else await handleBackupToNostr();
+    backupChanges += 1;
+  }
+
+  async function handleDeleteBackup() {
+    const wallet = backupToDelete;
+    if (!wallet) return;
+    isDeletingBackup = true;
+    errorMessage = '';
+    try {
+      const note = await deleteWalletBackup(wallet);
+      if (note) errorMessage = note;
+      else successMessage = 'The backup was deleted.';
+      if ($activeWallet?.data === wallet.data) void checkActiveWalletBackup();
+    } catch (e) {
+      errorMessage = getSignerErrorMessage(e, "The backup couldn't be deleted.");
+    } finally {
+      isDeletingBackup = false;
+      backupToDelete = null;
+      backupChanges += 1;
+    }
+  }
+
+  function revealConnection(connection: string) {
+    revealedConnection = connection;
+    mnemonicVisible = false;
+  }
+
+  async function copyAddress(address: string | null) {
+    if (address && (await copyToClipboard(address))) successMessage = 'Lightning address copied!';
+  }
+
   async function handleDisconnectWallet(walletId: number) {
     await disconnectWallet(walletId);
 
@@ -2633,6 +2621,8 @@
     if ($activeWallet) {
       await refreshBalance();
       await loadTransactionHistory(true);
+    } else {
+      settingsView = null; // the next wallet starts at its activity
     }
 
     successMessage = 'Wallet disconnected';
@@ -2649,10 +2639,6 @@
     mnemonicVisible = false;
     showAddWallet = false;
     selectedWalletType = null;
-  }
-
-  function toggleWalletOptions(walletId: number) {
-    expandedWalletId = expandedWalletId === walletId ? null : walletId;
   }
 
   async function handleRevealMnemonic() {
@@ -2672,6 +2658,7 @@
 
   function closeRevealMnemonicModal() {
     revealedMnemonic = null;
+    revealedConnection = null;
     mnemonicVisible = false;
   }
 
@@ -3061,15 +3048,6 @@
     sparkWalletInfo = null;
   }
 
-  async function handleCopyNwcConnection(wallet: { data: string }) {
-    try {
-      await navigator.clipboard.writeText(wallet.data);
-      successMessage = 'Connection string copied to clipboard!';
-    } catch (e) {
-      errorMessage = 'Failed to copy to clipboard';
-    }
-  }
-
   function handleDownloadNwcBackup(wallet: { data: string; name: string }) {
     try {
       const parsed = parseNwcUrl(wallet.data);
@@ -3254,391 +3232,75 @@
   {/if}
 
   {#if !showPicker}
-    <!-- WebLN Balance Overview — mx-4 keeps the card at the same 2rem
-         inset as the non-WebLN balance frame and the inner wallet-scroll
-         content below, so widths line up consistently. -->
-    {#if $weblnConnected}
-      <div class="mt-8 mb-8 mx-4 p-6 rounded-2xl bg-input border border-input">
-        <div class="flex items-start justify-between gap-3 mb-2 balance-row">
-          <div class="flex-1 min-w-0">
-            <div
-              class="inline-block max-w-full rounded-lg -mx-3 px-3 -my-1.5 py-1.5 cursor-pointer select-none hover:bg-white/5 transition-colors"
-              role="button"
-              tabindex="0"
-              aria-label="Toggle SATS / fiat display"
-              on:click={handleBalanceAmountTap}
-              on:keydown={handleBalanceAmountKeydown}
-            >
-              <div class="text-4xl font-bold text-primary-color flex items-center gap-3 min-w-0">
-                <LightningIcon size={32} weight="fill" class="text-amber-500 flex-shrink-0" />
-                {#if weblnBalance === null && weblnBalanceLoading}
-                  <span
-                    class="inline-block w-32 h-9 rounded-lg animate-pulse"
-                    style="background: var(--color-input-bg);"
-                  ></span>
-                {:else if weblnBalance === null}
-                  <span class="text-2xl text-caption">Balance not available</span>
-                {:else}
-                  <span class:balance-refreshing={weblnBalanceLoading}>
-                    <DenominatedBalance
-                      sats={weblnBalance}
-                      visible={$balanceVisible}
-                      compact={false}
-                    />
-                  </span>
-                {/if}
-              </div>
-              <!-- Sub-line: sats counterpart when fiat is primary, invisible
-                   placeholder when SATS is primary (preserves card height
-                   across toggles). -->
-              <div class="ml-11 text-sm text-caption">
-                {#if $displayCurrency === 'SATS' || weblnBalance === null}
-                  &nbsp;
-                {:else if !$balanceVisible}
-                  •••
-                {:else}
-                  {formatBalance(weblnBalance)} sats
-                {/if}
-              </div>
-            </div>
-          </div>
-          <div class="flex items-center gap-3 flex-shrink-0">
-            <CurrencySelector compact />
-            <button
-              class="flex items-center justify-center text-caption hover:text-primary transition-colors cursor-pointer min-w-[44px] min-h-[44px]"
-              on:click={toggleBalanceVisibility}
-              title={$balanceVisible ? 'Hide balance' : 'Show balance'}
-              aria-label={$balanceVisible ? 'Hide balance' : 'Show balance'}
-            >
-              {#if $balanceVisible}
-                <EyeClosedIcon size={18} weight="bold" />
-              {:else}
-                <EyeIcon size={18} weight="bold" />
-              {/if}
-            </button>
-            <button
-              class="flex items-center justify-center text-caption hover:text-primary transition-colors cursor-pointer disabled:opacity-50 min-w-[44px] min-h-[44px]"
-              on:click={refreshWeblnBalance}
-              disabled={weblnBalanceLoading}
-              title="Refresh balance"
-              aria-label="Refresh balance"
-            >
-              <span class:animate-spin={weblnBalanceLoading}>
-                <ArrowClockwiseIcon size={18} weight="bold" />
-              </span>
-            </button>
-          </div>
-        </div>
-      </div>
-    {/if}
+    {@const kind = $weblnConnected
+      ? 'webln'
+      : $activeWallet
+        ? $activeWallet.kind === 4
+          ? 'spark'
+          : 'nwc'
+        : 'bitcoin-connect'}
+    <WalletHeader
+      {kind}
+      label={{ webln: 'Browser wallet', spark: 'Breez Spark', nwc: 'NWC', 'bitcoin-connect': 'Bitcoin Connect' }[kind]}
+      name={kind === 'webln'
+        ? $weblnWalletName || ''
+        : kind === 'nwc'
+          ? $activeWallet?.name || ''
+          : kind === 'bitcoin-connect'
+            ? $bitcoinConnectWalletInfo.alias || ''
+            : ''}
+      address={kind === 'spark' ? $sparkLightningAddressStore : kind === 'nwc' ? nwcLud16 : null}
+      sats={kind === 'webln'
+        ? weblnBalance
+        : kind === 'bitcoin-connect'
+          ? $bitcoinConnectBalance
+          : $walletBalance}
+      unavailable={kind === 'webln'
+        ? !weblnBalanceLoading
+        : kind === 'bitcoin-connect'
+          ? !$bitcoinConnectBalanceLoading
+          : !$walletLoading && !isLoadingHistory}
+      stable={kind === 'spark' && showStableBalanceAsPrimary
+        ? `$${formatStableBalance($stableBalance.balance, $stableBalance.decimals)} ${$stableBalance.label}`
+        : null}
+      note={kind !== 'spark'
+        ? ''
+        : $sparkSyncing
+          ? 'Syncing wallet...'
+          : $stableBalance.active
+            ? 'Stable balance'
+            : hasStableBalance
+              ? 'USD balance found. Resume it in settings.'
+              : ''}
+      visible={$balanceVisible}
+      loading={kind === 'webln'
+        ? weblnBalanceLoading
+        : kind === 'bitcoin-connect'
+          ? $bitcoinConnectBalanceLoading
+          : $walletLoading || isLoadingHistory}
+      compact={isPanelScrolled}
+      inSettings={settingsView !== null}
+      needsAttention={kind === 'spark' && $sparkWalletInitialized && !$sparkLightningAddressStore}
+      actions={dashboardView === 'home' && (kind === 'spark' || kind === 'nwc')}
+      on:toggleVisible={toggleBalanceVisibility}
+      on:refresh={() =>
+        kind === 'webln'
+          ? refreshWeblnBalance()
+          : kind === 'bitcoin-connect'
+            ? refreshBitcoinConnectBalance()
+            : refreshAll()}
+      on:settings={toggleSettings}
+      on:close={closeWalletModal}
+      on:send={openSendView}
+      on:receive={openReceiveView}
+      on:copyAddress={() =>
+        copyAddress(kind === 'spark' ? $sparkLightningAddressStore : nwcLud16)}
+      on:expand={() => panelScrollEl?.scrollTo({ top: 0, behavior: 'smooth' })}
+    />
 
-    <!-- Bitcoin Connect Balance Overview — lifted outside the scroll
-         container so the balance stays pinned at the top of the modal
-         while the connection / disconnect card below it scrolls.
-         Mirrors the WebLN sticky-balance pattern above. -->
-    {#if $bitcoinConnectEnabled && $wallets.length === 0 && !$weblnConnected}
-      <div class="mt-8 mb-8 mx-4 p-6 rounded-2xl bg-input border border-input">
-        <div class="flex items-start justify-between gap-3 mb-2 balance-row">
-          <div class="flex-1 min-w-0">
-            <div
-              class="inline-block max-w-full rounded-lg -mx-3 px-3 -my-1.5 py-1.5 cursor-pointer select-none hover:bg-white/5 transition-colors"
-              role="button"
-              tabindex="0"
-              aria-label="Toggle SATS / fiat display"
-              on:click={handleBalanceAmountTap}
-              on:keydown={handleBalanceAmountKeydown}
-            >
-              <div
-                class="text-4xl font-bold flex items-center gap-3 min-w-0"
-                style="color: var(--color-text-primary)"
-              >
-                <LightningIcon size={32} weight="fill" class="text-amber-500 flex-shrink-0" />
-                {#if $bitcoinConnectBalance === null && $bitcoinConnectBalanceLoading}
-                  <span
-                    class="inline-block w-32 h-9 rounded-lg animate-pulse"
-                    style="background: var(--color-input-bg);"
-                  ></span>
-                {:else if $bitcoinConnectBalance !== null}
-                  <span class:balance-refreshing={$bitcoinConnectBalanceLoading}>
-                    <DenominatedBalance
-                      sats={$bitcoinConnectBalance}
-                      visible={$balanceVisible}
-                      compact={false}
-                    />
-                  </span>
-                {:else}
-                  <span class="text-2xl text-caption">Balance unavailable</span>
-                {/if}
-              </div>
-              <!-- Sub-line: sats counterpart when fiat is primary, invisible
-                   placeholder when SATS is primary (preserves card height
-                   across toggles). -->
-              <div class="ml-11 text-sm text-caption">
-                {#if $displayCurrency === 'SATS' || $bitcoinConnectBalance === null}
-                  &nbsp;
-                {:else if !$balanceVisible}
-                  •••
-                {:else}
-                  {formatBalance($bitcoinConnectBalance)} sats
-                {/if}
-              </div>
-            </div>
-          </div>
-          <div class="flex items-center gap-3 flex-shrink-0">
-            <CurrencySelector compact />
-            <button
-              class="flex items-center justify-center text-caption hover:text-primary transition-colors cursor-pointer min-w-[44px] min-h-[44px]"
-              on:click={toggleBalanceVisibility}
-              title={$balanceVisible ? 'Hide balance' : 'Show balance'}
-              aria-label={$balanceVisible ? 'Hide balance' : 'Show balance'}
-            >
-              {#if $balanceVisible}
-                <EyeClosedIcon size={18} weight="bold" />
-              {:else}
-                <EyeIcon size={18} weight="bold" />
-              {/if}
-            </button>
-            <button
-              class="flex items-center justify-center text-caption hover:text-primary transition-colors cursor-pointer disabled:opacity-50 min-w-[44px] min-h-[44px]"
-              on:click={refreshBitcoinConnectBalance}
-              disabled={$bitcoinConnectBalanceLoading}
-              title="Refresh balance"
-              aria-label="Refresh balance"
-            >
-              <span class:animate-spin={$bitcoinConnectBalanceLoading}>
-                <ArrowClockwiseIcon size={18} weight="bold" />
-              </span>
-            </button>
-          </div>
-        </div>
-      </div>
-    {/if}
-
-    <!-- Balance Overview -->
-    {#if $walletConnected && $activeWallet && !$weblnConnected}
-      <div class="balance-frame" class:balance-frame--compact={isPanelScrolled}>
-        <div
-          class="balance-card mb-8 rounded-2xl"
-          class:balance-card--compact={isPanelScrolled}
-          class:cursor-pointer={isPanelScrolled}
-          style="background-color: var(--color-input-bg);"
-          role={isPanelScrolled ? 'button' : 'presentation'}
-          tabindex={isPanelScrolled ? 0 : -1}
-          aria-label={isPanelScrolled ? 'Expand balance' : undefined}
-          on:click={handleBalanceCardClick}
-          on:keydown={handleBalanceCardKeydown}
-        >
-          <div
-            class="flex justify-between gap-3 balance-row"
-            class:items-start={!isPanelScrolled}
-            class:items-center={isPanelScrolled}
-          >
-            <div class="flex-1 min-w-0">
-              <div
-                class="inline-block max-w-full rounded-lg transition-colors {!isPanelScrolled && !showStableBalanceAsPrimary
-                  ? '-mx-3 px-3 -my-1.5 py-1.5 cursor-pointer select-none hover:bg-white/5'
-                  : ''}"
-                role={!isPanelScrolled && !showStableBalanceAsPrimary ? 'button' : undefined}
-                tabindex={!isPanelScrolled && !showStableBalanceAsPrimary ? 0 : -1}
-                aria-label={!isPanelScrolled && !showStableBalanceAsPrimary ? 'Toggle SATS / fiat display' : undefined}
-                on:click={!isPanelScrolled && !showStableBalanceAsPrimary ? handleBalanceAmountTap : undefined}
-                on:keydown={!isPanelScrolled && !showStableBalanceAsPrimary ? handleBalanceAmountKeydown : undefined}
-              >
-                <div
-                  class="balance-amount font-bold text-primary-color flex items-center gap-3 min-w-0"
-                  class:text-4xl={!isPanelScrolled}
-                  class:text-2xl={isPanelScrolled}
-                >
-                  <LightningIcon
-                    size={isPanelScrolled ? 22 : 32}
-                    weight="fill"
-                    class="text-amber-500 flex-shrink-0"
-                  />
-                  {#if showStableBalanceAsPrimary}
-                    <span class:balance-refreshing={$walletLoading}>
-                      {#if $balanceVisible}
-                        ${formatStableBalance($stableBalance.balance, $stableBalance.decimals)} {$stableBalance.label}
-                      {:else}
-                        $••• {$stableBalance.label}
-                      {/if}
-                    </span>
-                  {:else if $walletBalance === null}
-                    <span
-                      class="inline-block w-32 h-9 rounded-lg animate-pulse"
-                      style="background: var(--color-input-bg);"
-                    ></span>
-                  {:else}
-                    <span class:balance-refreshing={$walletLoading}>
-                      <DenominatedBalance
-                        sats={$walletBalance}
-                        visible={$balanceVisible}
-                        compact={false}
-                      />
-                    </span>
-                  {/if}
-                </div>
-                {#if !isPanelScrolled}
-                  <!-- Sub-line: sats counterpart when fiat is primary,
-                       invisible placeholder when SATS is primary (preserves
-                       card height across toggles). -->
-                  <div class="ml-11 text-sm text-caption">
-                    {#if hasStableBalance && !$stableBalance.active}
-                      USD balance detected
-                    {:else if $stableBalance.active}
-                      Stable balance
-                    {:else if $displayCurrency === 'SATS' || $walletBalance === null}
-                      &nbsp;
-                    {:else if !$balanceVisible}
-                      •••
-                    {:else}
-                      {formatBalance($walletBalance)} sats
-                    {/if}
-                  </div>
-                {/if}
-              </div>
-              <!-- Syncing indicator — shows whenever Spark is syncing,
-                   regardless of balance, so it's the single source of
-                   truth for the syncing state in the wallet UI. Kept
-                   outside the tap-to-cycle button so tapping it doesn't
-                   change currency. -->
-              {#if !isPanelScrolled && $activeWallet?.kind === 4 && $sparkSyncing}
-                <div class="text-xs text-caption flex items-center gap-1 mt-1 ml-11">
-                  <ArrowClockwiseIcon size={12} weight="bold" class="animate-spin" />
-                  Syncing wallet...
-                </div>
-              {/if}
-            </div>
-            <div class="flex items-center gap-3 flex-shrink-0">
-              {#if !isPanelScrolled && !showStableBalanceAsPrimary}
-                <CurrencySelector compact />
-              {/if}
-              <button
-                class="flex items-center justify-center text-caption hover:text-primary transition-colors cursor-pointer min-w-[44px] min-h-[44px]"
-                on:click={toggleBalanceVisibility}
-                title={$balanceVisible ? 'Hide balance' : 'Show balance'}
-                aria-label={$balanceVisible ? 'Hide balance' : 'Show balance'}
-              >
-                {#if $balanceVisible}
-                  <EyeClosedIcon size={18} weight="bold" />
-                {:else}
-                  <EyeIcon size={18} weight="bold" />
-                {/if}
-              </button>
-              <button
-                class="flex items-center justify-center text-caption hover:text-primary transition-colors cursor-pointer disabled:opacity-50 min-w-[44px] min-h-[44px]"
-                on:click={refreshAll}
-                disabled={$walletLoading || isLoadingHistory}
-                title="Refresh wallet"
-                aria-label="Refresh wallet"
-              >
-                <span class:animate-spin={$walletLoading || isLoadingHistory}>
-                  <ArrowClockwiseIcon size={18} weight="bold" />
-                </span>
-              </button>
-            </div>
-          </div>
-
-          {#if $activeWallet?.kind === 4 && !isPanelScrolled}
-            <div class="mt-4 p-3 rounded-lg border" style="border-color: var(--color-input-border); background: var(--color-input-bg);">
-              {#if $stableBalance.active}
-                <div class="flex items-center justify-between gap-3">
-                  <div>
-                    <div class="text-sm font-semibold text-primary-color">Stable balance active</div>
-                    <div class="text-xs text-caption mt-0.5">Your main balance is shown in {$stableBalance.label}.</div>
-                  </div>
-                  <button
-                    type="button"
-                    class="text-xs font-medium text-primary hover:text-primary disabled:opacity-50"
-                    on:click={() => updateStableBalance(false)}
-                    disabled={isUpdatingStableBalance}
-                  >
-                    {isUpdatingStableBalance ? 'Updating...' : 'Use Bitcoin'}
-                  </button>
-                </div>
-                <p class="mt-2 text-xs text-caption">Bitcoin payments automatically convert from your USD balance when needed.</p>
-              {:else if hasStableBalance}
-                <div class="flex items-center justify-between gap-3">
-                  <div>
-                    <div class="text-sm font-semibold text-primary-color">USD balance detected</div>
-                    <div class="text-xs text-caption mt-0.5">Your USDB funds are available. Resume USD mode to use this balance for payments.</div>
-                  </div>
-                  <button
-                    type="button"
-                    class="text-xs font-medium text-primary hover:text-primary disabled:opacity-50"
-                    on:click={() => updateStableBalance(true)}
-                    disabled={isUpdatingStableBalance}
-                  >
-                    {isUpdatingStableBalance ? 'Updating...' : 'Resume USD'}
-                  </button>
-                </div>
-              {:else if stableBalanceConfirmation}
-                <div class="text-sm font-semibold text-primary-color">Enable USD balance?</div>
-                <p class="mt-1 text-xs text-caption">Eligible incoming Bitcoin converts to USDB. Turning this off converts remaining USDB back to Bitcoin. Conversion rates and fees apply.</p>
-                <div class="mt-3 flex gap-2">
-                  <button type="button" class="flex-1 py-2 text-sm text-caption border border-input rounded-lg" on:click={() => (stableBalanceConfirmation = false)}>Not now</button>
-                  <button type="button" class="flex-1 py-2 text-sm font-medium bg-action text-on-action rounded-lg disabled:opacity-50" on:click={() => updateStableBalance(true)} disabled={isUpdatingStableBalance}>{isUpdatingStableBalance ? 'Enabling...' : 'Enable USD'}</button>
-                </div>
-              {:else}
-                <div class="flex items-center justify-between gap-3">
-                  <div>
-                    <div class="text-sm font-semibold text-primary-color">USD balance</div>
-                    <div class="text-xs text-caption mt-0.5">Protect future wallet value from Bitcoin price movement.</div>
-                  </div>
-                  <button type="button" class="text-xs font-medium text-primary hover:text-primary" on:click={() => (stableBalanceConfirmation = true)}>Enable</button>
-                </div>
-              {/if}
-            </div>
-          {/if}
-
-          <!-- Send/Receive buttons - only for NWC and Spark wallets, hidden
-               in compact mode and while a send/receive view is active. -->
-          {#if $activeWallet.kind !== 1 && !isPanelScrolled && dashboardView === 'home'}
-            <div class="flex gap-3 mt-6">
-              <button
-                class="flex-1 flex items-center justify-center gap-2 py-3 px-4 rounded-xl bg-action hover:bg-action-hover text-on-action font-medium transition-colors"
-                on:click={openSendView}
-              >
-                <ArrowUpIcon size={20} weight="bold" />
-                Send
-              </button>
-              <button
-                class="flex-1 flex items-center justify-center gap-2 py-3 px-4 rounded-xl bg-action hover:bg-action-hover text-on-action font-medium transition-colors"
-                on:click={openReceiveView}
-              >
-                <ArrowDownIcon size={20} weight="bold" />
-                Receive
-              </button>
-            </div>
-          {/if}
-        </div>
-      </div>
-    {/if}
-
-    <!-- Inner scroll container — bounce / rubber-band happens here, NOT
-           on the balance frame above, so the balance stays put when the
-           user hits the top or bottom of the transaction list. The
-           `dashboardView` swaps the home transactions for inline
-           send/receive forms without a stacked sub-modal. -->
+    <!-- What scrolls: activity, or whichever screen is open in its place. The header stays. -->
     {#if dashboardView === 'home'}
       <div class="wallet-scroll" bind:this={panelScrollEl}>
-        <!-- Pending deposits alert -->
-        {#if $activeWallet?.kind === 4 && unclaimedDeposits.length > 0}
-          <div
-            class="mb-4 p-3 rounded-xl flex items-center gap-2"
-            style="background: rgba(245, 158, 11, 0.1); border: 1px solid rgba(245, 158, 11, 0.3);"
-          >
-            <WarningIcon size={18} class="text-amber-500 flex-shrink-0" />
-            <span class="text-sm font-medium" style="color: var(--color-text-primary);"
-              >{unclaimedDeposits.length} pending deposit{unclaimedDeposits.length > 1 ? 's' : ''} to
-              claim</span
-            >
-            <a
-              href="#pending-deposits"
-              class="ml-auto text-xs font-medium text-amber-500 hover:text-amber-400">View</a
-            >
-          </div>
-        {/if}
-
         <!-- Unbacked wallet callout: active NWC/Spark wallet missing from
              the user's backups. Dismissable; dismissal persists per
              wallet (fingerprinted key, never the raw connection string). -->
@@ -3778,7 +3440,6 @@
         {/if}
 
         <!-- Pending On-Chain Deposits (Spark wallet only) -->
-        <div id="pending-deposits"></div>
         {#if $activeWallet?.kind === 4 && unclaimedDeposits.length > 0}
           <div
             class="mb-8 p-4 rounded-2xl"
@@ -3867,1097 +3528,602 @@
           </div>
         {/if}
 
-        <!-- Connected Wallets -->
-        <div class="mb-8">
-          <!-- WebLN External Wallet Display -->
-          {#if $weblnConnected}
-            <div
-              class="p-8 rounded-2xl text-center flex flex-col items-center mb-3"
-              style="background-color: var(--color-input-bg); border: 1px solid var(--color-input-border);"
+        <h2 class="wallet-caption">Activity</h2>
+        {#if kind === 'webln' || kind === 'bitcoin-connect'}
+          <p class="wallet-empty">
+            <ClockIcon size={32} class="mx-auto mb-3" />
+            Your payments are listed in {kind === 'webln'
+              ? 'your browser wallet extension'
+              : 'your connected wallet'}.
+          </p>
+        {:else if isLoadingHistory && transactions.length === 0 && filteredPendingTransactions.length === 0}
+          <p class="wallet-empty animate-pulse">Loading activity...</p>
+        {:else if transactions.length === 0 && filteredPendingTransactions.length === 0}
+          <p class="wallet-empty">
+            <ClockIcon size={32} class="mx-auto mb-3" />
+            No payments yet
+          </p>
+        {:else}
+          <div class="flex flex-col gap-2">
+            {#each filteredPendingTransactions as tx (tx.id)}
+              <WalletActivityItem
+                {tx}
+                state={tx.status === 'completed' ? 'sent' : 'pending'}
+                amountsVisible={$balanceVisible}
+              />
+            {/each}
+            {#each pendingTxsFromSDK as tx (tx.id)}
+              <WalletActivityItem {tx} state="pending" amountsVisible={$balanceVisible} />
+            {/each}
+            {#each completedTxs as tx (tx.id)}
+              <WalletActivityItem
+                {tx}
+                amountsVisible={$balanceVisible}
+                expanded={expandedTxIds.has(tx.id)}
+                copiedId={copiedTxId}
+                on:toggle={() => toggleTxDetails(tx.id)}
+                on:copy={(e) => copyTxId(e.detail)}
+              />
+            {/each}
+          </div>
+
+          {#if hasMoreTransactions}
+            <button
+              type="button"
+              class="wallet-btn w-full mt-3"
+              on:click={() => loadTransactionHistory(false)}
+              disabled={isLoadingHistory}
             >
-              <div
-                class="w-16 h-16 rounded-full bg-gradient-to-br from-orange-500 to-amber-500 flex items-center justify-center mb-4"
-              >
-                <LightningIcon size={32} weight="fill" class="text-white" />
+              {isLoadingHistory ? 'Loading...' : 'Load more'}
+            </button>
+          {:else if transactions.length > 0}
+            <p class="mt-4 text-center text-xs text-caption">End of activity</p>
+          {/if}
+        {/if}
+      </div>
+    {:else if dashboardView === 'settings'}
+      <div class="wallet-scroll">
+        <button type="button" class="wallet-back" on:click={closeOverlayView}>
+          <ArrowLeftIcon size={16} weight="bold" /> Activity
+        </button>
+        <h2 class="wallet-title">Wallet settings</h2>
+
+        <section class="wallet-section">
+          <h3 class="wallet-caption">Your wallets</h3>
+          <div class="flex flex-col gap-2">
+            {#if $weblnConnected}
+              <div class="wallet-row in-use">
+                <WalletKindIcon kind="webln" />
+                <div class="flex-1 min-w-0">
+                  <div class="wallet-row-name">{$weblnWalletName || 'Browser wallet'}</div>
+                  <div class="wallet-row-about">
+                    {$wallets.some((w) => w.kind !== 1)
+                      ? 'In use. The wallets below are paused.'
+                      : 'Connected through your browser (WebLN)'}
+                  </div>
+                </div>
+                <button type="button" class="wallet-btn danger" on:click={handleDisconnectWebln}>Disconnect</button>
               </div>
-              <p class="font-medium mb-1" style="color: var(--color-text-primary)">
-                {$weblnWalletName || 'Browser Wallet'}
-              </p>
-              <p class="text-sm text-caption mb-4">Browser wallet connected via WebLN</p>
+            {:else if $bitcoinConnectEnabled && $wallets.length === 0}
+              <div class="wallet-row in-use">
+                <WalletKindIcon kind="bitcoin-connect" />
+                <div class="flex-1 min-w-0">
+                  <div class="wallet-row-name">{$bitcoinConnectWalletInfo.alias || 'External wallet'}</div>
+                  <div class="wallet-row-about">
+                    Bitcoin Connect{#if $bitcoinConnectWalletInfo.pubkey}
+                      · {$bitcoinConnectWalletInfo.pubkey.slice(0, 8)}...{$bitcoinConnectWalletInfo.pubkey.slice(-8)}{/if}
+                  </div>
+                </div>
+                <button type="button" class="wallet-btn danger" on:click={handleDisableBitcoinConnect}>Disconnect</button>
+              </div>
+            {/if}
+            {#each $wallets.filter((w) => w.kind !== 1) as wallet (wallet.id)}
+              {@const isNwc = wallet.kind === 3}
+              {@const rowAddress = isNwc
+                ? getNwcLud16(wallet.data)
+                : wallet.active
+                  ? $sparkLightningAddressStore
+                  : null}
+              <div class="wallet-row" class:in-use={wallet.active && !$weblnConnected}>
+                <WalletKindIcon kind={isNwc ? 'nwc' : 'spark'} />
+                <div class="flex-1 min-w-0">
+                  <div class="wallet-row-name">{wallet.name}</div>
+                  <div class="wallet-row-about">
+                    {rowAddress ||
+                      (isNwc
+                        ? `NWC · ${parseNwcUrl(wallet.data)?.pubkey.slice(0, 8) ?? ''}`
+                        : getWalletKindName(wallet.kind))}
+                  </div>
+                </div>
+                {#if !wallet.active}
+                  <button type="button" class="wallet-btn" on:click={() => handleSetActive(wallet.id)}>Switch</button>
+                {:else}
+                  <button
+                    type="button"
+                    class="wallet-btn"
+                    on:click={() => (isNwc ? handleViewNwcInfo(wallet) : handleViewSparkInfo())}
+                    disabled={isLoadingNwcInfo || isLoadingSparkInfo}
+                  >
+                    {isLoadingNwcInfo || isLoadingSparkInfo ? 'Loading...' : 'Info'}
+                  </button>
+                {/if}
+                <button
+                  type="button"
+                  class="wallet-btn danger"
+                  on:click={() =>
+                    (walletToDelete = {
+                      id: wallet.id,
+                      name: wallet.name,
+                      kind: wallet.kind,
+                      data: wallet.data
+                    })}
+                >
+                  Remove
+                </button>
+              </div>
+            {/each}
+          </div>
+        </section>
+
+        {#if kind === 'spark'}
+          <section class="wallet-section">
+            <h3 class="wallet-caption">Stable balance</h3>
+            <div class="wallet-card">
+          {#if $stableBalance.active}
+            <div class="flex items-center justify-between gap-3">
+              <div>
+                <div class="text-sm font-semibold text-primary-color">Stable balance active</div>
+                <div class="text-xs text-caption mt-0.5">Your main balance is shown in {$stableBalance.label}.</div>
+              </div>
               <button
-                class="px-5 py-3 min-h-[44px] rounded-full font-semibold text-sm text-caption hover:text-[var(--color-danger)] transition-colors cursor-pointer"
-                style="border: 1px solid var(--color-input-border);"
-                on:click={handleDisconnectWebln}
+                type="button"
+                class="text-xs font-medium text-primary hover:text-primary disabled:opacity-50"
+                on:click={() => updateStableBalance(false)}
+                disabled={isUpdatingStableBalance}
               >
-                Disconnect Browser Wallet
+                {isUpdatingStableBalance ? 'Updating...' : 'Use Bitcoin'}
               </button>
             </div>
+            <p class="mt-2 text-xs text-caption">Bitcoin payments automatically convert from your USD balance when needed.</p>
+          {:else if hasStableBalance}
+            <div class="flex items-center justify-between gap-3">
+              <div>
+                <div class="text-sm font-semibold text-primary-color">USD balance detected</div>
+                <div class="text-xs text-caption mt-0.5">Your USDB funds are available. Resume USD mode to use this balance for payments.</div>
+              </div>
+              <button
+                type="button"
+                class="text-xs font-medium text-primary hover:text-primary disabled:opacity-50"
+                on:click={() => updateStableBalance(true)}
+                disabled={isUpdatingStableBalance}
+              >
+                {isUpdatingStableBalance ? 'Updating...' : 'Resume USD'}
+              </button>
+            </div>
+          {:else if stableBalanceConfirmation}
+            <div class="text-sm font-semibold text-primary-color">Enable USD balance?</div>
+            <p class="mt-1 text-xs text-caption">Eligible incoming Bitcoin converts to USDB. Turning this off converts remaining USDB back to Bitcoin. Conversion rates and fees apply.</p>
+            <div class="mt-3 flex gap-2">
+              <button type="button" class="flex-1 py-2 text-sm text-caption border border-input rounded-lg" on:click={() => (stableBalanceConfirmation = false)}>Not now</button>
+              <button type="button" class="flex-1 py-2 text-sm font-medium bg-action text-on-action rounded-lg disabled:opacity-50" on:click={() => updateStableBalance(true)} disabled={isUpdatingStableBalance}>{isUpdatingStableBalance ? 'Enabling...' : 'Enable USD'}</button>
+            </div>
+          {:else}
+            <div class="flex items-center justify-between gap-3">
+              <div>
+                <div class="text-sm font-semibold text-primary-color">USD balance</div>
+                <div class="text-xs text-caption mt-0.5">Protect future wallet value from Bitcoin price movement.</div>
+              </div>
+              <button type="button" class="text-xs font-medium text-primary hover:text-primary" on:click={() => (stableBalanceConfirmation = true)}>Enable</button>
+            </div>
           {/if}
+            </div>
+          </section>
+        {/if}
 
-          {#if $wallets.length === 0 && !$weblnConnected}
-            <div class="flex flex-col items-center">
-              {#if $bitcoinConnectEnabled}
-                <!-- Bitcoin Connect connection card — mirrors the
-                     WebLN connection card structure. The BC balance
-                     card itself is rendered outside the scroll above,
-                     mirroring the WebLN sticky-balance pattern. -->
-                <div
-                  class="w-full p-8 rounded-2xl text-center flex flex-col items-center mb-3"
-                  style="background-color: var(--color-input-bg); border: 1px solid var(--color-input-border);"
-                >
-                  <div
-                    class="w-16 h-16 rounded-full bg-gradient-to-br from-orange-500 to-amber-500 flex items-center justify-center mb-4"
-                  >
-                    <BitcoinConnectLogo size={32} className="text-white" />
-                  </div>
-                  <p class="font-medium mb-1" style="color: var(--color-text-primary)">
-                    {$bitcoinConnectWalletInfo.alias || 'External wallet'}
-                  </p>
-                  <p class="text-sm text-caption mb-1">
-                    External wallet connected via Bitcoin Connect
-                  </p>
-                  {#if $bitcoinConnectWalletInfo.pubkey}
-                    <p class="text-xs text-caption font-mono mb-4">
-                      {$bitcoinConnectWalletInfo.pubkey.slice(
-                        0,
-                        8
-                      )}...{$bitcoinConnectWalletInfo.pubkey.slice(-8)}
-                    </p>
+        {#if kind === 'spark' || (kind === 'nwc' && nwcLud16)}
+          {@const address = kind === 'spark' ? $sparkLightningAddressStore : nwcLud16}
+          <section class="wallet-section">
+            <h3 class="wallet-caption">Lightning address</h3>
+            <div class="wallet-row">
+              <div class="flex-1 min-w-0">
+                <div class="wallet-row-name">
+                  {address || ($sparkWalletInitialized ? 'Not set up yet' : 'Loading...')}
+                </div>
+                <div class="wallet-row-about">
+                  {#if !address}
+                    A short address people can pay you at
+                  {:else if isLoadingProfileLud16}
+                    Checking your profile...
+                  {:else if profileLud16?.toLowerCase().trim() === address.toLowerCase().trim()}
+                    On your Nostr profile
                   {:else}
-                    <div class="mb-4"></div>
+                    Not on your Nostr profile
+                  {/if}
+                </div>
+              </div>
+              <button type="button" class="wallet-btn" on:click={() => (settingsView = 'address')}>
+                {address ? 'Manage' : 'Set up'}
+              </button>
+            </div>
+          </section>
+        {/if}
+
+        {#if $wallets.some((w) => w.kind !== 1)}
+          <section class="wallet-section">
+            <h3 class="wallet-caption">Backup and restore</h3>
+            <button type="button" class="wallet-btn w-full" on:click={() => (settingsView = 'backups')}>
+              Manage backups
+            </button>
+          </section>
+        {/if}
+
+        <section class="wallet-section">
+          <h3 class="wallet-caption">Display</h3>
+          <div class="wallet-row">
+            <div class="flex-1 min-w-0">
+              <div class="wallet-row-name">Currency</div>
+              <div class="wallet-row-about">Tap the balance to switch between it and sats</div>
+            </div>
+            <CurrencySelector />
+          </div>
+        </section>
+
+        <p class="wallet-hint">
+          Zap Cooking never holds your funds. The wallet is yours, and so is keeping it safe.
+        </p>
+      </div>
+    {:else if dashboardView === 'backups'}
+      <div class="wallet-scroll">
+        <button type="button" class="wallet-back" on:click={closeOverlayView}>
+          <ArrowLeftIcon size={16} weight="bold" /> Settings
+        </button>
+        <h2 class="wallet-title">Manage backups</h2>
+        <WalletBackups
+          wallets={$wallets.filter((w) => w.kind === 3 || w.kind === 4)}
+          pubkey={$userPublickey}
+          canSave={encryptionSupported && !isNip46User}
+          busy={isBackingUp || isDeletingBackup}
+          changes={backupChanges}
+          on:reveal={(e) =>
+            e.detail.kind === 3 ? revealConnection(e.detail.data) : handleRevealMnemonic()}
+          on:save={(e) => saveWalletBackup(e.detail)}
+          on:remove={(e) => (backupToDelete = e.detail)}
+          on:check={(e) => {
+            checkRelayBackupsWalletType = e.detail.kind === 3 ? 'nwc' : 'spark';
+            showCheckRelayBackupsModal = true;
+          }}
+          on:download={(e) => handleDownloadNwcBackup(e.detail)}
+          on:help={() => (showRecoveryHelpModal = true)}
+        />
+      </div>
+    {:else if dashboardView === 'address' && $activeWallet}
+      {@const wallet = $activeWallet}
+      <div class="wallet-scroll">
+        <button type="button" class="wallet-back" on:click={closeOverlayView}>
+          <ArrowLeftIcon size={16} weight="bold" /> Settings
+        </button>
+        <h2 class="wallet-title">Lightning address</h2>
+        {#if wallet.kind === 4}
+          <div>
+    
+            {#if $sparkLightningAddressStore}
+              <!-- Has lightning address -->
+              <div class="mb-3">
+                <div class="text-sm text-caption mb-1">Your lightning address:</div>
+                <div class="font-medium text-primary-color flex items-center gap-2">
+                  {$sparkLightningAddressStore}
+                  <button
+                    class="text-caption hover:text-primary transition-colors cursor-pointer"
+                    title="Copy lightning address"
+                    on:click={async () => {
+                      const copied = await copyToClipboard(
+                        $sparkLightningAddressStore || ''
+                      );
+                      if (copied) successMessage = 'Lightning address copied!';
+                    }}
+                  >
+                    <CopyIcon size={16} />
+                  </button>
+                  {#if isLoadingProfileLud16}
+                    <div
+                      class="w-4 h-4 border-2 border-amber-500 border-t-transparent rounded-full animate-spin"
+                    ></div>
+                  {:else if isProfileSynced}
+                    <span class="text-[var(--color-success)]" title="Synced to your Nostr profile">
+                      <CheckCircleIcon size={18} weight="fill" />
+                    </span>
+                  {:else}
+                    <span
+                      class="text-amber-500"
+                      title="Not synced to your Nostr profile"
+                    >
+                      <WarningIcon size={18} weight="fill" />
+                    </span>
+                  {/if}
+                </div>
+              </div>
+    
+              <!-- Profile sync status -->
+              {#if !isLoadingProfileLud16}
+                {#if isProfileSynced}
+                  <div
+                    class="p-3 rounded-lg mb-3"
+                    style="background-color: rgba(34, 197, 94, 0.1); border: 1px solid rgba(34, 197, 94, 0.3);"
+                  >
+                    <div class="text-sm text-[var(--color-success)] flex items-center gap-2">
+                      <CheckCircleIcon size={16} weight="fill" />
+                      This address is set in your Nostr profile
+                    </div>
+                  </div>
+                {:else if profileLud16}
+                  <div
+                    class="p-3 rounded-lg mb-3"
+                    style="background-color: rgba(245, 158, 11, 0.1); border: 1px solid rgba(245, 158, 11, 0.3);"
+                  >
+                    <div class="text-sm" style="color: var(--color-text-primary);">
+                      <div class="flex items-center gap-2 mb-1">
+                        <WarningIcon size={16} class="text-amber-500" />
+                        <span class="font-medium"
+                          >Profile uses a different address:</span
+                        >
+                      </div>
+                      <div class="text-caption font-mono text-xs ml-6">
+                        {profileLud16}
+                      </div>
+                    </div>
+                  </div>
+                {:else}
+                  <div
+                    class="p-3 rounded-lg mb-3"
+                    style="background-color: rgba(245, 158, 11, 0.1); border: 1px solid rgba(245, 158, 11, 0.3);"
+                  >
+                    <div
+                      class="text-sm flex items-center gap-2"
+                      style="color: var(--color-text-primary);"
+                    >
+                      <WarningIcon size={16} class="text-amber-500" />
+                      No lightning address in your Nostr profile yet
+                    </div>
+                  </div>
+                {/if}
+              {/if}
+    
+              {#if wallet.active}
+                <div class="flex flex-wrap gap-2">
+                  {#if !isProfileSynced}
+                    <button
+                      class="flex items-center gap-2 px-3 py-2 rounded-lg text-sm transition-colors cursor-pointer bg-action hover:bg-action-hover text-on-action"
+                      on:click={() => (showSyncConfirmModal = true)}
+                    >
+                      <UserCirclePlusIcon size={16} />
+                      Sync to Profile
+                    </button>
+                  {:else}
+                    <button
+                      class="flex items-center gap-2 px-3 py-2 rounded-lg text-sm transition-colors cursor-pointer hover:bg-white/5"
+                      style="border: 1px solid var(--color-input-border); color: var(--color-text-primary);"
+                      on:click={() => (showSyncConfirmModal = true)}
+                    >
+                      <UserCirclePlusIcon size={16} />
+                      Sync to Profile
+                    </button>
                   {/if}
                   <button
-                    class="px-5 py-3 min-h-[44px] rounded-full font-semibold text-sm text-caption hover:text-[var(--color-danger)] transition-colors cursor-pointer"
+                    class="flex items-center gap-2 px-3 py-2 rounded-lg text-sm text-[var(--color-danger)] hover:bg-red-500/10 transition-colors cursor-pointer"
                     style="border: 1px solid var(--color-input-border);"
-                    on:click={handleDisableBitcoinConnect}
+                    on:click={() => (showDeleteAddressConfirmModal = true)}
                   >
-                    Disconnect Bitcoin Connect
+                    <TrashIcon size={16} />
+                    Delete
                   </button>
                 </div>
               {:else}
-                <div
-                  class="w-16 h-16 rounded-full bg-gradient-to-br from-amber-500/20 to-orange-500/20 flex items-center justify-center mb-4"
-                >
-                  <WalletIcon size={32} class="text-amber-500" />
-                </div>
-                <h3 class="font-semibold mb-1" style="color: var(--color-text-primary)">
-                  Zap Cooking is better with zaps!
-                </h3>
-                <p class="text-caption text-sm mb-4 max-w-xs">
-                  Connect a Lightning wallet to send zaps, receive payments, and support creators.
+                <p class="text-xs text-caption">
+                  Activate this wallet to manage the lightning address.
                 </p>
-                <Button
-                  on:click={() => {
-                    showAddWallet = true;
-                    selectedWalletType = null;
-                  }}
-                >
-                  Connect Your First Wallet
-                </Button>
               {/if}
-            </div>
-          {:else if $wallets.length > 0}
-            <!-- WebLN active indicator when embedded wallets exist -->
-            {#if $weblnConnected}
-              <div
-                class="p-3 rounded-xl mb-3 flex items-center gap-3"
-                style="background-color: rgba(249, 115, 22, 0.1); border: 1px solid rgba(249, 115, 22, 0.3);"
-              >
+            {:else}
+              <!-- No lightning address or still loading -->
+              {#if !$sparkWalletInitialized}
+                <!-- Wallet is still initializing -->
                 <div
-                  class="w-5 h-5 rounded-full bg-gradient-to-br from-orange-500 to-amber-500 flex items-center justify-center flex-shrink-0"
-                >
-                  <LightningIcon size={12} weight="fill" class="text-white" />
-                </div>
-                <div class="flex-1">
-                  <span class="text-sm font-medium" style="color: var(--color-text-primary)"
-                    >Browser wallet active</span
-                  >
-                  <span class="text-sm text-caption"> — embedded wallets below are paused</span>
-                </div>
-                <button
-                  class="text-xs px-2 py-1 rounded-full text-caption hover:text-[var(--color-danger)] transition-colors cursor-pointer"
+                  class="p-3 rounded-lg"
                   style="border: 1px solid var(--color-input-border);"
-                  on:click={handleDisconnectWebln}
                 >
-                  Disconnect
-                </button>
-              </div>
-            {/if}
-            <div class="space-y-3">
-              {#each $wallets.filter((w) => w.kind !== 1) as wallet}
-                {@const isEffectivelyActive = wallet.active && !$weblnConnected}
+                  <div class="flex items-center gap-2 text-sm text-caption">
+                    <div
+                      class="w-4 h-4 border-2 border-amber-500 border-t-transparent rounded-full animate-spin"
+                    ></div>
+                    Loading lightning address...
+                  </div>
+                </div>
+              {:else if wallet.active}
+                <!-- Show registration form only when wallet is active and initialized -->
                 <div
-                  class="rounded-lg overflow-hidden border"
-                  style="border-color: {isEffectivelyActive
-                    ? 'rgba(245, 158, 11, 0.5)'
-                    : 'var(--color-input-border)'};"
+                  class="p-3 rounded-lg mb-3"
+                  style="background-color: rgba(245, 158, 11, 0.1); border: 1px solid rgba(245, 158, 11, 0.3);"
                 >
-                  <div class="p-3 sm:p-4 flex items-center gap-2 sm:gap-4">
-                    <!-- Wallet type icon -->
-                    {#if wallet.kind === 4}
-                      <SparkLogo size={24} className="text-orange-500 flex-shrink-0" />
-                    {:else if wallet.kind === 3}
-                      <NwcLogo size={24} className="text-purple-500 flex-shrink-0" />
-                    {/if}
-                    <div class="flex-1 min-w-0">
-                      <div class="font-medium truncate" style="color: var(--color-text-primary)">
-                        {wallet.name}
-                      </div>
-                      <div class="text-sm text-caption hidden sm:block">
-                        {getWalletKindName(wallet.kind)}{#if wallet.kind === 3}{@const parsed =
-                            parseNwcUrl(wallet.data)}{#if parsed}
-                            · {parsed.pubkey.slice(0, 8)}...{/if}{/if}
-                      </div>
+                  <div class="text-sm" style="color: var(--color-text-primary);">
+                    Set up a lightning address to receive payments easily!
+                  </div>
+                </div>
+                <div class="flex items-center gap-2 mb-3">
+                  <div
+                    class="flex-1 flex items-center rounded-lg overflow-hidden focus-within:ring-2 focus-within:ring-amber-500"
+                    style="background-color: var(--color-input-bg); border: 1px solid var(--color-input-border);"
+                  >
+                    <input
+                      type="text"
+                      class="flex-1 min-w-0 p-2 bg-transparent text-sm focus:outline-none"
+                      style="color: var(--color-text-primary);"
+                      placeholder="username"
+                      value={newLightningUsername}
+                      on:input={handleUsernameInput}
+                      disabled={isRegisteringAddress}
+                    />
+                    <span class="pr-2 text-sm text-caption whitespace-nowrap"
+                      >@sats.zap.cooking</span
+                    >
+                  </div>
+                  {#if isCheckingAvailability}
+                    <div class="w-6 h-6 flex items-center justify-center flex-shrink-0">
+                      <div
+                        class="w-4 h-4 border-2 border-amber-500 border-t-transparent rounded-full animate-spin"
+                      ></div>
                     </div>
-                    {#if wallet.kind === 4 || wallet.kind === 3}
-                      <button
-                        class="relative flex items-center gap-0.5 sm:gap-1 p-1.5 sm:px-2 sm:py-1 rounded-lg text-caption hover:text-primary hover:bg-black/5 dark:hover:bg-white/5 cursor-pointer transition-all flex-shrink-0"
-                        on:click={() => toggleWalletOptions(wallet.id)}
-                        title="Wallet options"
+                  {:else if isUsernameAvailable === true}
+                    <div
+                      class="w-6 h-6 flex items-center justify-center text-[var(--color-success)] flex-shrink-0"
+                    >
+                      <CheckIcon size={20} weight="bold" />
+                    </div>
+                  {:else if isUsernameAvailable === false}
+                    <div
+                      class="w-6 h-6 flex items-center justify-center text-[var(--color-danger)] flex-shrink-0"
+                    >
+                      <XIcon size={20} weight="bold" />
+                    </div>
+                  {:else}
+                    <div class="w-6 h-6 flex-shrink-0"></div>
+                  {/if}
+                </div>
+                {#if isUsernameAvailable === false}
+                  <p class="text-xs text-[var(--color-danger)] mb-2">
+                    This username is already taken
+                  </p>
+                {/if}
+                <button
+                  class="flex items-center gap-2 px-3 py-2 rounded-lg text-sm font-medium transition-colors cursor-pointer bg-action hover:bg-action-hover text-on-action disabled:opacity-50 disabled:cursor-not-allowed"
+                  on:click={handleRegisterLightningAddress}
+                  disabled={!isUsernameAvailable ||
+                    isRegisteringAddress ||
+                    newLightningUsername.length < 3}
+                >
+                  <LightningIcon size={16} />
+                  {isRegisteringAddress ? 'Registering...' : 'Register Address'}
+                </button>
+              {:else}
+                <p class="text-sm text-caption">
+                  No lightning address registered. Activate this wallet to set one up.
+                </p>
+              {/if}
+            {/if}
+          </div>
+        {:else}
+          {#if wallet.data}
+            {@const walletNwcLud16 = getNwcLud16(wallet.data)}
+            {#if walletNwcLud16}
+              <div>
+    
+                <div
+                  class="p-3 rounded-lg mb-3"
+                  style="border: 1px solid var(--color-input-border);"
+                >
+                  <div class="text-sm text-caption mb-1">From NWC connection:</div>
+                  <div class="font-medium text-primary-color flex items-center gap-2">
+                    {walletNwcLud16}
+                    <button
+                      class="text-caption hover:text-primary transition-colors cursor-pointer"
+                      title="Copy lightning address"
+                      on:click={async () => {
+                        const copied = await copyToClipboard(walletNwcLud16);
+                        if (copied) successMessage = 'Lightning address copied!';
+                      }}
+                    >
+                      <CopyIcon size={16} />
+                    </button>
+                    {#if isLoadingProfileLud16}
+                      <div
+                        class="w-4 h-4 border-2 border-amber-500 border-t-transparent rounded-full animate-spin"
+                      ></div>
+                    {:else if profileLud16 && walletNwcLud16
+                        .toLowerCase()
+                        .trim() === profileLud16.toLowerCase().trim()}
+                      <span class="text-[var(--color-success)]" title="Synced to your Nostr profile">
+                        <CheckCircleIcon size={18} weight="fill" />
+                      </span>
+                    {:else}
+                      <span
+                        class="text-amber-500"
+                        title="Not synced to your Nostr profile"
                       >
-                        <GearIcon
-                          size={18}
-                          weight={expandedWalletId === wallet.id ? 'fill' : 'regular'}
-                        />
-                        <!-- Notification dot for Spark wallets without lightning address (only show after wallet is initialized) -->
-                        {#if wallet.kind === 4 && $sparkWalletInitialized && !$sparkLightningAddressStore && expandedWalletId !== wallet.id}
-                          <span
-                            class="absolute -top-0.5 -right-0.5 w-2.5 h-2.5 bg-action rounded-full border-2"
-                            style="border-color: var(--color-input-bg);"
-                          ></span>
-                        {/if}
-                        <CaretDownIcon
-                          size={14}
-                          weight="bold"
-                          class="transition-transform {expandedWalletId === wallet.id
-                            ? 'rotate-180'
-                            : ''}"
-                        />
-                      </button>
+                        <WarningIcon size={18} weight="fill" />
+                      </span>
                     {/if}
                   </div>
-
-                  <!-- Spark wallet backup options -->
-                  {#if wallet.kind === 4 && expandedWalletId === wallet.id}
-                    <div
-                      class="px-4 pb-4 pt-2 border-t"
-                      style="border-color: var(--color-input-border);"
-                    >
-                      <!-- Encryption not supported warning -->
-                      {#if !encryptionSupported}
-                        <!-- Encryption not supported warning (for other signer types) -->
-                        <div
-                          class="p-3 rounded-lg mb-3 text-sm"
-                          style="background-color: rgba(245, 158, 11, 0.1); border: 1px solid rgba(245, 158, 11, 0.3);"
-                        >
-                          <div class="flex items-start gap-2">
-                            <WarningIcon size={18} class="text-amber-500 flex-shrink-0 mt-0.5" />
-                            <div>
-                              <p class="text-caption">
-                                Backups require a signer with encryption support. You can still use
-                                "Recovery Phrase" to manually back up your wallet.
-                              </p>
-                            </div>
-                          </div>
-                        </div>
-                      {/if}
-
-                      <!-- Wallet Info -->
-                      <div class="text-xs text-caption mb-2 uppercase tracking-wide">
-                        Wallet Details
-                      </div>
-                      <div class="grid grid-cols-2 gap-2 mb-4">
-                        <button
-                          class="flex items-center justify-center gap-2 px-3 py-2 rounded-lg text-sm transition-colors cursor-pointer hover:bg-white/5 dark:hover:bg-white/5"
-                          style="color: var(--color-text-secondary); border: 1px solid var(--color-input-border);"
-                          on:click={handleViewSparkInfo}
-                          disabled={isLoadingSparkInfo}
-                        >
-                          <InfoIcon size={16} />
-                          <span class="truncate"
-                            >{isLoadingSparkInfo ? 'Loading...' : 'Wallet Info'}</span
-                          >
-                        </button>
-                      </div>
-
-                      <!-- Backup & Recovery -->
-                      <div class="text-xs text-caption mb-2 uppercase tracking-wide">
-                        Backup & Recovery
-                      </div>
-                      <div class="grid grid-cols-2 gap-2">
-                        <button
-                          class="flex items-center justify-center gap-2 px-3 py-2 rounded-lg text-sm transition-colors cursor-pointer hover:bg-white/5 dark:hover:bg-white/5"
-                          style="color: var(--color-text-secondary); border: 1px solid var(--color-input-border);"
-                          on:click={handleRevealMnemonic}
-                        >
-                          <KeyIcon size={16} />
-                          Recovery Phrase
-                        </button>
-                        {#if encryptionSupported && !isNip46User}
-                          <button
-                            class="flex items-center justify-center gap-2 px-3 py-2 rounded-lg text-sm transition-colors cursor-pointer hover:bg-white/5 dark:hover:bg-white/5"
-                            style="color: var(--color-text-secondary); border: 1px solid var(--color-input-border);"
-                            on:click={handleBackupToNostr}
-                            disabled={isBackingUp}
-                          >
-                            <CloudArrowUpIcon size={16} />
-                            {isBackingUp ? 'Backing up...' : 'Backup to Nostr'}
-                          </button>
-                        {/if}
-                        <button
-                          class="flex items-center justify-center gap-2 px-3 py-2 rounded-lg text-sm transition-colors cursor-pointer hover:bg-white/5 dark:hover:bg-white/5"
-                          style="color: var(--color-text-secondary); border: 1px solid var(--color-input-border);"
-                          on:click={() => {
-                            checkRelayBackupsWalletType = 'spark';
-                            showCheckRelayBackupsModal = true;
-                          }}
-                        >
-                          <CloudCheckIcon size={16} />
-                          Check Backups
-                        </button>
-                        <button
-                          class="flex items-center justify-center gap-2 px-3 py-2 rounded-lg text-sm transition-colors cursor-pointer hover:bg-white/5 dark:hover:bg-white/5"
-                          style="color: var(--color-text-secondary); border: 1px solid var(--color-input-border);"
-                          on:click={() => (showRecoveryHelpModal = true)}
-                        >
-                          <LifebuoyIcon size={16} />
-                          Recovery Help
-                        </button>
-                        <button
-                          class="flex items-center justify-center gap-2 px-3 py-2 rounded-lg text-sm transition-colors cursor-pointer text-[var(--color-danger)] hover:bg-red-500/10"
-                          style="border: 1px solid var(--color-input-border);"
-                          on:click={() =>
-                            (walletToDelete = {
-                              id: wallet.id,
-                              name: wallet.name,
-                              kind: wallet.kind,
-                              data: wallet.data
-                            })}
-                        >
-                          <TrashIcon size={16} />
-                          Remove Wallet
-                        </button>
-                      </div>
-
-                      <!-- Lightning Address Section -->
-                      <div
-                        class="mt-4 pt-4 border-t"
-                        style="border-color: var(--color-input-border);"
-                      >
-                        <div
-                          class="text-xs text-caption mb-3 uppercase tracking-wide flex items-center gap-2"
-                        >
-                          <LightningIcon size={14} />
-                          Lightning Address
-                        </div>
-
-                        {#if $sparkLightningAddressStore}
-                          <!-- Has lightning address -->
-                          <div class="mb-3">
-                            <div class="text-sm text-caption mb-1">Your lightning address:</div>
-                            <div class="font-medium text-primary-color flex items-center gap-2">
-                              {$sparkLightningAddressStore}
-                              <button
-                                class="text-caption hover:text-primary transition-colors cursor-pointer"
-                                title="Copy lightning address"
-                                on:click={async () => {
-                                  const copied = await copyToClipboard(
-                                    $sparkLightningAddressStore || ''
-                                  );
-                                  if (copied) successMessage = 'Lightning address copied!';
-                                }}
-                              >
-                                <CopyIcon size={16} />
-                              </button>
-                              {#if isLoadingProfileLud16}
-                                <div
-                                  class="w-4 h-4 border-2 border-amber-500 border-t-transparent rounded-full animate-spin"
-                                ></div>
-                              {:else if isProfileSynced}
-                                <span class="text-[var(--color-success)]" title="Synced to your Nostr profile">
-                                  <CheckCircleIcon size={18} weight="fill" />
-                                </span>
-                              {:else}
-                                <span
-                                  class="text-amber-500"
-                                  title="Not synced to your Nostr profile"
-                                >
-                                  <WarningIcon size={18} weight="fill" />
-                                </span>
-                              {/if}
-                            </div>
-                          </div>
-
-                          <!-- Profile sync status -->
-                          {#if !isLoadingProfileLud16}
-                            {#if isProfileSynced}
-                              <div
-                                class="p-3 rounded-lg mb-3"
-                                style="background-color: rgba(34, 197, 94, 0.1); border: 1px solid rgba(34, 197, 94, 0.3);"
-                              >
-                                <div class="text-sm text-[var(--color-success)] flex items-center gap-2">
-                                  <CheckCircleIcon size={16} weight="fill" />
-                                  This address is set in your Nostr profile
-                                </div>
-                              </div>
-                            {:else if profileLud16}
-                              <div
-                                class="p-3 rounded-lg mb-3"
-                                style="background-color: rgba(245, 158, 11, 0.1); border: 1px solid rgba(245, 158, 11, 0.3);"
-                              >
-                                <div class="text-sm" style="color: var(--color-text-primary);">
-                                  <div class="flex items-center gap-2 mb-1">
-                                    <WarningIcon size={16} class="text-amber-500" />
-                                    <span class="font-medium"
-                                      >Profile uses a different address:</span
-                                    >
-                                  </div>
-                                  <div class="text-caption font-mono text-xs ml-6">
-                                    {profileLud16}
-                                  </div>
-                                </div>
-                              </div>
-                            {:else}
-                              <div
-                                class="p-3 rounded-lg mb-3"
-                                style="background-color: rgba(245, 158, 11, 0.1); border: 1px solid rgba(245, 158, 11, 0.3);"
-                              >
-                                <div
-                                  class="text-sm flex items-center gap-2"
-                                  style="color: var(--color-text-primary);"
-                                >
-                                  <WarningIcon size={16} class="text-amber-500" />
-                                  No lightning address in your Nostr profile yet
-                                </div>
-                              </div>
-                            {/if}
-                          {/if}
-
-                          {#if wallet.active}
-                            <div class="flex flex-wrap gap-2">
-                              {#if !isProfileSynced}
-                                <button
-                                  class="flex items-center gap-2 px-3 py-2 rounded-lg text-sm transition-colors cursor-pointer bg-action hover:bg-action-hover text-on-action"
-                                  on:click={() => (showSyncConfirmModal = true)}
-                                >
-                                  <UserCirclePlusIcon size={16} />
-                                  Sync to Profile
-                                </button>
-                              {:else}
-                                <button
-                                  class="flex items-center gap-2 px-3 py-2 rounded-lg text-sm transition-colors cursor-pointer hover:bg-white/5"
-                                  style="border: 1px solid var(--color-input-border); color: var(--color-text-primary);"
-                                  on:click={() => (showSyncConfirmModal = true)}
-                                >
-                                  <UserCirclePlusIcon size={16} />
-                                  Sync to Profile
-                                </button>
-                              {/if}
-                              <button
-                                class="flex items-center gap-2 px-3 py-2 rounded-lg text-sm text-[var(--color-danger)] hover:bg-red-500/10 transition-colors cursor-pointer"
-                                style="border: 1px solid var(--color-input-border);"
-                                on:click={() => (showDeleteAddressConfirmModal = true)}
-                              >
-                                <TrashIcon size={16} />
-                                Delete
-                              </button>
-                            </div>
-                          {:else}
-                            <p class="text-xs text-caption">
-                              Activate this wallet to manage the lightning address.
-                            </p>
-                          {/if}
-                        {:else}
-                          <!-- No lightning address or still loading -->
-                          {#if !$sparkWalletInitialized}
-                            <!-- Wallet is still initializing -->
-                            <div
-                              class="p-3 rounded-lg"
-                              style="border: 1px solid var(--color-input-border);"
-                            >
-                              <div class="flex items-center gap-2 text-sm text-caption">
-                                <div
-                                  class="w-4 h-4 border-2 border-amber-500 border-t-transparent rounded-full animate-spin"
-                                ></div>
-                                Loading lightning address...
-                              </div>
-                            </div>
-                          {:else if wallet.active}
-                            <!-- Show registration form only when wallet is active and initialized -->
-                            <div
-                              class="p-3 rounded-lg mb-3"
-                              style="background-color: rgba(245, 158, 11, 0.1); border: 1px solid rgba(245, 158, 11, 0.3);"
-                            >
-                              <div class="text-sm" style="color: var(--color-text-primary);">
-                                Set up a lightning address to receive payments easily!
-                              </div>
-                            </div>
-                            <div class="flex items-center gap-2 mb-3">
-                              <div
-                                class="flex-1 flex items-center rounded-lg overflow-hidden focus-within:ring-2 focus-within:ring-amber-500"
-                                style="background-color: var(--color-input-bg); border: 1px solid var(--color-input-border);"
-                              >
-                                <input
-                                  type="text"
-                                  class="flex-1 min-w-0 p-2 bg-transparent text-sm focus:outline-none"
-                                  style="color: var(--color-text-primary);"
-                                  placeholder="username"
-                                  value={newLightningUsername}
-                                  on:input={handleUsernameInput}
-                                  disabled={isRegisteringAddress}
-                                />
-                                <span class="pr-2 text-sm text-caption whitespace-nowrap"
-                                  >@sats.zap.cooking</span
-                                >
-                              </div>
-                              {#if isCheckingAvailability}
-                                <div class="w-6 h-6 flex items-center justify-center flex-shrink-0">
-                                  <div
-                                    class="w-4 h-4 border-2 border-amber-500 border-t-transparent rounded-full animate-spin"
-                                  ></div>
-                                </div>
-                              {:else if isUsernameAvailable === true}
-                                <div
-                                  class="w-6 h-6 flex items-center justify-center text-[var(--color-success)] flex-shrink-0"
-                                >
-                                  <CheckIcon size={20} weight="bold" />
-                                </div>
-                              {:else if isUsernameAvailable === false}
-                                <div
-                                  class="w-6 h-6 flex items-center justify-center text-[var(--color-danger)] flex-shrink-0"
-                                >
-                                  <XIcon size={20} weight="bold" />
-                                </div>
-                              {:else}
-                                <div class="w-6 h-6 flex-shrink-0"></div>
-                              {/if}
-                            </div>
-                            {#if isUsernameAvailable === false}
-                              <p class="text-xs text-[var(--color-danger)] mb-2">
-                                This username is already taken
-                              </p>
-                            {/if}
-                            <button
-                              class="flex items-center gap-2 px-3 py-2 rounded-lg text-sm font-medium transition-colors cursor-pointer bg-action hover:bg-action-hover text-on-action disabled:opacity-50 disabled:cursor-not-allowed"
-                              on:click={handleRegisterLightningAddress}
-                              disabled={!isUsernameAvailable ||
-                                isRegisteringAddress ||
-                                newLightningUsername.length < 3}
-                            >
-                              <LightningIcon size={16} />
-                              {isRegisteringAddress ? 'Registering...' : 'Register Address'}
-                            </button>
-                          {:else}
-                            <p class="text-sm text-caption">
-                              No lightning address registered. Activate this wallet to set one up.
-                            </p>
-                          {/if}
-                        {/if}
-                      </div>
-                    </div>
-                  {/if}
-
-                  <!-- NWC wallet options -->
-                  {#if wallet.kind === 3 && expandedWalletId === wallet.id}
-                    <div
-                      class="px-4 pb-4 pt-2 border-t"
-                      style="border-color: var(--color-input-border);"
-                    >
-                      <!-- Connection -->
-                      <div class="text-xs text-caption mb-2 uppercase tracking-wide">
-                        Wallet Details
-                      </div>
-                      <div class="grid grid-cols-2 gap-2 mb-4">
-                        <button
-                          class="flex items-center justify-center gap-2 px-3 py-2 rounded-lg text-sm transition-colors cursor-pointer hover:bg-white/5 dark:hover:bg-white/5"
-                          style="color: var(--color-text-secondary); border: 1px solid var(--color-input-border);"
-                          on:click={() => handleViewNwcInfo(wallet)}
-                          disabled={isLoadingNwcInfo}
-                        >
-                          <InfoIcon size={16} />
-                          <span class="truncate"
-                            >{isLoadingNwcInfo ? 'Loading...' : 'Wallet Info'}</span
-                          >
-                        </button>
-                        <button
-                          class="flex items-center justify-center gap-2 px-3 py-2 rounded-lg text-sm transition-colors cursor-pointer hover:bg-white/5 dark:hover:bg-white/5"
-                          style="color: var(--color-text-secondary); border: 1px solid var(--color-input-border);"
-                          on:click={() => handleCopyNwcConnection(wallet)}
-                        >
-                          <CopyIcon size={16} />
-                          <span class="truncate">Copy Connection</span>
-                        </button>
-                      </div>
-
-                      <!-- Backup & Recovery -->
-                      <div class="text-xs text-caption mb-2 uppercase tracking-wide">
-                        Backup & Recovery
-                      </div>
-                      <div class="grid grid-cols-2 gap-2">
-                        {#if encryptionSupported && !isNip46User}
-                          <button
-                            class="flex items-center justify-center gap-2 px-3 py-2 rounded-lg text-sm transition-colors cursor-pointer hover:bg-white/5"
-                            style="background-color: transparent; color: var(--color-text-secondary); border: 1px solid var(--color-input-border);"
-                            on:click={() => handleNwcBackupToNostr(wallet)}
-                            disabled={isBackingUp}
-                          >
-                            <CloudArrowUpIcon size={16} />
-                            <span class="truncate"
-                              >{isBackingUp ? 'Backing up...' : 'Backup to Nostr'}</span
-                            >
-                          </button>
-                        {/if}
-                        <button
-                          class="flex items-center justify-center gap-2 px-3 py-2 rounded-lg text-sm transition-colors cursor-pointer hover:bg-white/5 dark:hover:bg-white/5"
-                          style="color: var(--color-text-secondary); border: 1px solid var(--color-input-border);"
-                          on:click={() => handleDownloadNwcBackup(wallet)}
-                        >
-                          <DownloadSimpleIcon size={16} />
-                          <span class="truncate">Download</span>
-                        </button>
-                        <button
-                          class="flex items-center justify-center gap-2 px-3 py-2 rounded-lg text-sm transition-colors cursor-pointer hover:bg-white/5 dark:hover:bg-white/5"
-                          style="color: var(--color-text-secondary); border: 1px solid var(--color-input-border);"
-                          on:click={() => {
-                            checkRelayBackupsWalletType = 'nwc';
-                            showCheckRelayBackupsModal = true;
-                          }}
-                        >
-                          <CloudCheckIcon size={16} />
-                          <span class="truncate">Check Backups</span>
-                        </button>
-                        <button
-                          class="flex items-center justify-center gap-2 px-3 py-2 rounded-lg text-sm transition-colors cursor-pointer text-[var(--color-danger)] hover:bg-red-500/10"
-                          style="background-color: transparent; border: 1px solid var(--color-input-border);"
-                          on:click={() =>
-                            (walletToDelete = {
-                              id: wallet.id,
-                              name: wallet.name,
-                              kind: wallet.kind,
-                              data: wallet.data
-                            })}
-                        >
-                          <TrashIcon size={16} />
-                          <span class="truncate">Remove Wallet</span>
-                        </button>
-                      </div>
-
-                      <!-- NWC Lightning Address Section -->
-                      {#if wallet.data}
-                        {@const walletNwcLud16 = getNwcLud16(wallet.data)}
-                        {#if walletNwcLud16}
-                          <div
-                            class="mt-4 pt-4 border-t"
-                            style="border-color: var(--color-input-border);"
-                          >
-                            <div
-                              class="text-xs text-caption mb-3 uppercase tracking-wide flex items-center gap-2"
-                            >
-                              <LightningIcon size={14} />
-                              Lightning Address
-                            </div>
-
-                            <div
-                              class="p-3 rounded-lg mb-3"
-                              style="border: 1px solid var(--color-input-border);"
-                            >
-                              <div class="text-sm text-caption mb-1">From NWC connection:</div>
-                              <div class="font-medium text-primary-color flex items-center gap-2">
-                                {walletNwcLud16}
-                                <button
-                                  class="text-caption hover:text-primary transition-colors cursor-pointer"
-                                  title="Copy lightning address"
-                                  on:click={async () => {
-                                    const copied = await copyToClipboard(walletNwcLud16);
-                                    if (copied) successMessage = 'Lightning address copied!';
-                                  }}
-                                >
-                                  <CopyIcon size={16} />
-                                </button>
-                                {#if isLoadingProfileLud16}
-                                  <div
-                                    class="w-4 h-4 border-2 border-amber-500 border-t-transparent rounded-full animate-spin"
-                                  ></div>
-                                {:else if profileLud16 && walletNwcLud16
-                                    .toLowerCase()
-                                    .trim() === profileLud16.toLowerCase().trim()}
-                                  <span class="text-[var(--color-success)]" title="Synced to your Nostr profile">
-                                    <CheckCircleIcon size={18} weight="fill" />
-                                  </span>
-                                {:else}
-                                  <span
-                                    class="text-amber-500"
-                                    title="Not synced to your Nostr profile"
-                                  >
-                                    <WarningIcon size={18} weight="fill" />
-                                  </span>
-                                {/if}
-                              </div>
-                            </div>
-
-                            <!-- Profile sync status -->
-                            {#if !isLoadingProfileLud16}
-                              {@const isNwcSynced =
-                                profileLud16 &&
-                                walletNwcLud16.toLowerCase().trim() ===
-                                  profileLud16.toLowerCase().trim()}
-                              {#if isNwcSynced}
-                                <div
-                                  class="p-3 rounded-lg mb-3"
-                                  style="background-color: rgba(34, 197, 94, 0.1); border: 1px solid rgba(34, 197, 94, 0.3);"
-                                >
-                                  <div class="text-sm text-[var(--color-success)] flex items-center gap-2">
-                                    <CheckCircleIcon size={16} weight="fill" />
-                                    This address is set in your Nostr profile
-                                  </div>
-                                </div>
-                              {:else if profileLud16}
-                                <div
-                                  class="p-3 rounded-lg mb-3"
-                                  style="background-color: rgba(245, 158, 11, 0.1); border: 1px solid rgba(245, 158, 11, 0.3);"
-                                >
-                                  <div class="text-sm" style="color: var(--color-text-primary);">
-                                    <div class="flex items-center gap-2 mb-1">
-                                      <WarningIcon size={16} class="text-amber-500" />
-                                      <span class="font-medium"
-                                        >Profile uses a different address:</span
-                                      >
-                                    </div>
-                                    <div class="text-caption font-mono text-xs ml-6">
-                                      {profileLud16}
-                                    </div>
-                                  </div>
-                                </div>
-                              {:else}
-                                <div
-                                  class="p-3 rounded-lg mb-3"
-                                  style="background-color: rgba(245, 158, 11, 0.1); border: 1px solid rgba(245, 158, 11, 0.3);"
-                                >
-                                  <div
-                                    class="text-sm flex items-center gap-2"
-                                    style="color: var(--color-text-primary);"
-                                  >
-                                    <WarningIcon size={16} class="text-amber-500" />
-                                    No lightning address in your Nostr profile yet
-                                  </div>
-                                </div>
-                              {/if}
-
-                              {#if !isNwcSynced && wallet.active}
-                                <button
-                                  class="flex items-center gap-2 px-3 py-2 rounded-lg text-sm transition-colors cursor-pointer bg-action hover:bg-action-hover text-on-action"
-                                  on:click={() => (showNwcSyncConfirmModal = true)}
-                                >
-                                  <UserCirclePlusIcon size={16} />
-                                  Sync to Profile
-                                </button>
-                              {:else if !isNwcSynced}
-                                <p class="text-xs text-caption">
-                                  Activate this wallet to sync the lightning address.
-                                </p>
-                              {/if}
-                            {/if}
-                          </div>
-                        {:else}
-                          <div
-                            class="mt-4 pt-4 border-t"
-                            style="border-color: var(--color-input-border);"
-                          >
-                            <div
-                              class="text-xs text-caption mb-3 uppercase tracking-wide flex items-center gap-2"
-                            >
-                              <LightningIcon size={14} />
-                              Lightning Address
-                            </div>
-                            <p class="text-sm text-caption">
-                              No lightning address found in the NWC connection string.
-                            </p>
-                          </div>
-                        {/if}
-                      {/if}
-                    </div>
-                  {/if}
                 </div>
-              {/each}
-            </div>
-          {/if}
-        </div>
-
-        <!-- Transaction History -->
-        {#if $walletConnected && $activeWallet}
-          <div class="mb-8">
-            {#if $activeWallet.kind === 1}
-              <!-- WebLN disclaimer -->
-              <div class="p-6 rounded-2xl text-center bg-input border border-input">
-                <ClockIcon size={32} class="mx-auto mb-3 text-caption" />
-                <p class="text-caption text-sm">
-                  Transaction history is available in your browser wallet extension.
-                </p>
-              </div>
-            {:else if isLoadingHistory && transactions.length === 0 && filteredPendingTransactions.length === 0}
-              <div class="py-8 text-center">
-                <div class="animate-pulse text-caption">Loading transactions...</div>
-              </div>
-            {:else if transactions.length === 0 && filteredPendingTransactions.length === 0}
-              <div class="py-8 text-center">
-                <ClockIcon size={48} class="mx-auto mb-4 text-caption" />
-                <p class="text-caption">No transactions yet</p>
-              </div>
-            {:else}
-              <div>
-                <!-- Pending transactions from store (shown first, filtered to active wallet) -->
-                {#each filteredPendingTransactions as tx (tx.id)}
-                  {#if tx.status === 'completed'}
-                    <!-- Completed but not yet in history (outgoing = orange) -->
+    
+                <!-- Profile sync status -->
+                {#if !isLoadingProfileLud16}
+                  {@const isNwcSynced =
+                    profileLud16 &&
+                    walletNwcLud16.toLowerCase().trim() ===
+                      profileLud16.toLowerCase().trim()}
+                  {#if isNwcSynced}
                     <div
-                      class="py-4 flex items-center gap-4 border-l-2 border-orange-500/50 pl-3"
-                      style="border-bottom-color: var(--color-input-border);"
+                      class="p-3 rounded-lg mb-3"
+                      style="background-color: rgba(34, 197, 94, 0.1); border: 1px solid rgba(34, 197, 94, 0.3);"
                     >
-                      {#if tx.pubkey}
-                        <a href="/user/{nip19.npubEncode(tx.pubkey)}" class="flex-shrink-0">
-                          <CustomAvatar pubkey={tx.pubkey} size={40} />
-                        </a>
-                      {:else}
-                        <div
-                          class="w-10 h-10 rounded-full flex items-center justify-center bg-primary/20"
-                        >
-                          <ArrowUpIcon size={20} class="text-orange-500" />
-                        </div>
-                      {/if}
-                      <div class="flex-1 min-w-0">
-                        <div class="font-medium truncate text-primary-color">
-                          {#if tx.pubkey}
-                            <span class="text-orange-500">⚡ to</span>
-                            <a href="/user/{nip19.npubEncode(tx.pubkey)}" class="hover:underline">
-                              <CustomName pubkey={tx.pubkey} />
-                            </a>
-                          {:else}
-                            {tx.description || 'Payment sent'}
-                          {/if}
-                        </div>
-                        {#if tx.comment}
-                          <div class="text-sm text-primary-color italic truncate">
-                            "{tx.comment}"
-                          </div>
-                        {/if}
-                        <div class="text-sm text-orange-500">✓ Payment sent</div>
-                        {#if tx.txid}
-                          <div class="mt-2 mb-1.5"></div>
-                          <a
-                            href="https://mempool.space/tx/{tx.txid}"
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            class="flex items-center gap-1.5 text-sm font-medium text-orange-500 hover:text-orange-400 transition-colors"
-                          ><LinkIcon size={14} />View on mempool.space</a>
-                        {/if}
+                      <div class="text-sm text-[var(--color-success)] flex items-center gap-2">
+                        <CheckCircleIcon size={16} weight="fill" />
+                        This address is set in your Nostr profile
                       </div>
-                      <div class="text-right">
-                        <div class="font-semibold text-orange-500">
-                          {#if $balanceVisible}
-                            -{tx.amount.toLocaleString()} sats
-                          {:else}
-                            -••• sats
-                          {/if}
+                    </div>
+                  {:else if profileLud16}
+                    <div
+                      class="p-3 rounded-lg mb-3"
+                      style="background-color: rgba(245, 158, 11, 0.1); border: 1px solid rgba(245, 158, 11, 0.3);"
+                    >
+                      <div class="text-sm" style="color: var(--color-text-primary);">
+                        <div class="flex items-center gap-2 mb-1">
+                          <WarningIcon size={16} class="text-amber-500" />
+                          <span class="font-medium"
+                            >Profile uses a different address:</span
+                          >
+                        </div>
+                        <div class="text-caption font-mono text-xs ml-6">
+                          {profileLud16}
                         </div>
                       </div>
                     </div>
                   {:else}
-                    <!-- Still pending -->
                     <div
-                      class="py-4 flex items-center gap-4 border-l-2 border-amber-500/50 pl-3 animate-pulse"
-                      style="border-bottom-color: var(--color-input-border);"
+                      class="p-3 rounded-lg mb-3"
+                      style="background-color: rgba(245, 158, 11, 0.1); border: 1px solid rgba(245, 158, 11, 0.3);"
                     >
-                      {#if tx.pubkey}
-                        <a href="/user/{nip19.npubEncode(tx.pubkey)}" class="flex-shrink-0">
-                          <CustomAvatar pubkey={tx.pubkey} size={40} />
-                        </a>
-                      {:else}
-                        <div
-                          class="w-10 h-10 rounded-full flex items-center justify-center bg-primary/20"
-                        >
-                          <ArrowUpIcon size={20} class="text-amber-500" />
-                        </div>
-                      {/if}
-                      <div class="flex-1 min-w-0">
-                        <div class="font-medium truncate text-primary-color">
-                          {#if tx.pubkey}
-                            <span class="text-amber-500">⚡ to</span>
-                            <a href="/user/{nip19.npubEncode(tx.pubkey)}" class="hover:underline">
-                              <CustomName pubkey={tx.pubkey} />
-                            </a>
-                          {:else}
-                            {tx.description || 'Sending...'}
-                          {/if}
-                        </div>
-                        {#if tx.comment}
-                          <div class="text-sm text-primary-color italic truncate">
-                            "{tx.comment}"
-                          </div>
-                        {/if}
-                        <div class="text-sm text-amber-500">Sending payment...</div>
-                      </div>
-                      <div class="text-right">
-                        <div class="font-semibold text-amber-500">
-                          {#if $balanceVisible}
-                            -{tx.amount.toLocaleString()} sats
-                          {:else}
-                            -••• sats
-                          {/if}
-                        </div>
+                      <div
+                        class="text-sm flex items-center gap-2"
+                        style="color: var(--color-text-primary);"
+                      >
+                        <WarningIcon size={16} class="text-amber-500" />
+                        No lightning address in your Nostr profile yet
                       </div>
                     </div>
                   {/if}
-                {/each}
-
-                <!-- Pending transactions from SDK -->
-                {#each pendingTxsFromSDK as tx (tx.id)}
-                  <div
-                    class="py-4 flex items-center gap-4 border-l-2 border-amber-500/50 pl-3 animate-pulse"
-                    style="border-bottom-color: var(--color-input-border);"
-                  >
-                    {#if tx.pubkey}
-                      <a href="/user/{nip19.npubEncode(tx.pubkey)}" class="flex-shrink-0">
-                        <CustomAvatar pubkey={tx.pubkey} size={40} />
-                      </a>
-                    {:else}
-                      <div
-                        class="w-10 h-10 rounded-full flex items-center justify-center bg-primary/20"
-                      >
-                        {#if tx.type === 'incoming'}
-                          <ArrowDownIcon size={20} class="text-amber-500" />
-                        {:else}
-                          <ArrowUpIcon size={20} class="text-amber-500" />
-                        {/if}
-                      </div>
-                    {/if}
-                    <div class="flex-1 min-w-0">
-                      <div class="font-medium truncate text-primary-color">
-                        {#if tx.pubkey}
-                          <span class="text-amber-500">
-                            {tx.type === 'incoming' ? '⚡ from' : '⚡ to'}
-                          </span>
-                          <a href="/user/{nip19.npubEncode(tx.pubkey)}" class="hover:underline">
-                            <CustomName pubkey={tx.pubkey} />
-                          </a>
-                        {:else}
-                          {tx.description || (tx.type === 'incoming' ? 'Receiving...' : 'Sending...')}
-                        {/if}
-                      </div>
-                      {#if tx.comment}
-                        <div class="text-sm text-primary-color italic truncate">
-                          "{tx.comment}"
-                        </div>
-                      {/if}
-                      <div class="text-sm text-amber-500">
-                        {tx.type === 'incoming' ? 'Receiving payment...' : 'Sending payment...'}
-                      </div>
-                      {#if tx.txid}
-                        <div class="mt-2 mb-1.5"></div>
-                        <a
-                          href="https://mempool.space/tx/{tx.txid}"
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          class="flex items-center gap-1.5 text-sm font-medium text-orange-500 hover:text-orange-400 transition-colors"
-                        ><LinkIcon size={14} />View on mempool.space</a>
-                      {/if}
-                    </div>
-                    <div class="text-right">
-                      <div class="font-semibold text-amber-500">
-                        {#if $balanceVisible}
-                          {tx.type === 'incoming' ? '+' : '-'}{formatTransactionAmount(tx)}
-                        {:else}
-                          {tx.type === 'incoming' ? '+' : '-'}••• {tx.asset?.ticker || 'sats'}
-                        {/if}
-                      </div>
-                    </div>
-                  </div>
-                {/each}
-
-                <!-- Separator + spacer below the pending block -->
-                {#if filteredPendingTransactions.length > 0 || pendingTxsFromSDK.length > 0}
-                  <div class="mt-5 mb-3" style="border-top: 1px solid var(--color-input-border);"></div>
-                {/if}
-
-                <!-- Unified transaction history -->
-                {#each completedTxs as tx (tx.id)}
-                  {@const isOnchainTx = !!tx.txid || !!tx.isOnchain}
-                  {@const isConversion = !!tx.conversionFrom}
-                  {@const isSendConversion = isConversion && tx.type === 'outgoing'}
-                  <div class="border-b" style="border-color: var(--color-input-border);">
+    
+                  {#if !isNwcSynced && wallet.active}
                     <button
-                      class="w-full py-4 flex items-center gap-4 text-left"
-                      on:click={() => toggleTxDetails(tx.id)}
+                      class="flex items-center gap-2 px-3 py-2 rounded-lg text-sm transition-colors cursor-pointer bg-action hover:bg-action-hover text-on-action"
+                      on:click={() => (showNwcSyncConfirmModal = true)}
                     >
-                      <div
-                        class="w-10 h-10 rounded-full flex items-center justify-center flex-shrink-0 {isConversion && !isSendConversion
-                          ? 'bg-sky-500/20'
-                          : tx.type === 'incoming'
-                            ? 'bg-green-500/20'
-                            : 'bg-primary/20'}"
-                      >
-                        {#if isConversion && !isSendConversion}
-                          <ArrowsLeftRightIcon size={20} class="text-sky-400" />
-                        {:else if tx.type === 'incoming'}
-                          <ArrowDownIcon size={20} class="text-[var(--color-success)]" />
-                        {:else}
-                          <ArrowUpIcon size={20} class="text-orange-500" />
-                        {/if}
-                      </div>
-                      <div class="flex-1 min-w-0">
-                        <div class="font-medium text-primary-color">
-                          {#if isSendConversion}
-                            Sent
-                          {:else if tx.conversionFrom}
-                            Converted from {tx.conversionFrom}
-                          {:else if tx.type === 'incoming'}
-                            Received
-                          {:else}
-                            Sent
-                          {/if}
-                        </div>
-                        {#if tx.comment}
-                          <div class="text-sm text-caption truncate">
-                            "{tx.comment}"
-                          </div>
-                        {/if}
-                        <div class="text-sm text-caption">
-                          {formatTransactionDate(tx.timestamp)}{#if tx.fees && $balanceVisible} · Fee: {tx.fees} sats{/if}
-                        </div>
-                      </div>
-                      <div class="flex items-center gap-2 flex-shrink-0">
-                        <div
-                          class="font-semibold text-right {isSendConversion
-                            ? 'text-orange-500'
-                            : isConversion
-                              ? 'text-sky-400'
-                              : tx.type === 'incoming'
-                                ? 'text-[var(--color-success)]'
-                                : 'text-orange-500'}"
-                        >
-                          {#if $balanceVisible}
-                            {isSendConversion ? '-' : isConversion ? '' : tx.type === 'incoming' ? '+' : '-'}{formatTransactionAmount(tx)}
-                          {:else}
-                            {isSendConversion ? '-' : isConversion ? '' : tx.type === 'incoming' ? '+' : '-'}••• {tx.asset?.ticker || 'sats'}
-                          {/if}
-                        </div>
-                        <CaretDownIcon
-                          size={14}
-                          class="text-caption transition-transform flex-shrink-0 {expandedTxIds.has(tx.id)
-                            ? 'rotate-180'
-                            : ''}"
-                        />
-                      </div>
+                      <UserCirclePlusIcon size={16} />
+                      Sync to Profile
                     </button>
-                    {#if expandedTxIds.has(tx.id)}
-                      <div
-                        class="mb-3 px-4 py-1 rounded-xl text-sm"
-                        style="background: var(--color-input-bg); border: 1px solid var(--color-input-border);"
-                      >
-                        <div
-                          class="flex justify-between py-2.5 border-b"
-                          style="border-color: var(--color-input-border);"
-                        >
-                          <span class="text-caption">Status</span>
-                          <span class="{tx.status === 'failed' ? 'text-[var(--color-danger)]' : 'text-primary-color'}">{tx.status === 'failed' ? 'Failed' : 'Completed'}</span>
-                        </div>
-                        <div
-                          class="flex justify-between py-2.5 border-b"
-                          style="border-color: var(--color-input-border);"
-                        >
-                          <span class="text-caption">Type</span>
-                          <span class="text-primary-color">{isOnchainTx ? 'On-chain' : tx.asset?.ticker || 'Lightning'}</span>
-                        </div>
-                        {#if $balanceVisible}
-                          <div
-                            class="flex justify-between py-2.5 border-b"
-                            style="border-color: var(--color-input-border);"
-                          >
-                            <span class="text-caption">Amount</span>
-                            <span class="text-primary-color">{formatTransactionAmount(tx)}</span>
-                          </div>
-                          {#if tx.fees}
-                            <div
-                              class="flex justify-between py-2.5 border-b"
-                              style="border-color: var(--color-input-border);"
-                            >
-                              <span class="text-caption">{isOnchainTx ? 'Network fee' : 'Fee'}</span>
-                              <span class="text-primary-color">{tx.fees} sats</span>
-                            </div>
-                          {/if}
-                        {/if}
-                        <div
-                          class="flex justify-between py-2.5 border-b"
-                          style="border-color: var(--color-input-border);"
-                        >
-                          <span class="text-caption">Date</span>
-                          <span class="text-primary-color text-right ml-4">{formatDetailDate(tx.timestamp)}</span>
-                        </div>
-                        {#if isOnchainTx && tx.txid}
-                          <div class="py-2.5 border-b" style="border-color: var(--color-input-border);">
-                            <div class="text-caption mb-1.5">Transaction ID</div>
-                            <div class="flex items-start gap-2">
-                              <span class="text-primary-color font-mono text-xs break-all flex-1 leading-relaxed">{tx.txid}</span>
-                              <button
-                                class="flex-shrink-0 p-1 rounded transition-colors text-caption hover:text-primary mt-0.5"
-                                on:click={() => copyTxId(tx.txid ?? '')}
-                                title="Copy transaction ID"
-                              >
-                                {#if copiedTxId === tx.txid}
-                                  <CheckIcon size={14} class="text-[var(--color-success)]" />
-                                {:else}
-                                  <CopyIcon size={14} />
-                                {/if}
-                              </button>
-                            </div>
-                          </div>
-                          <a
-                            href="https://mempool.space/tx/{tx.txid}"
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            class="flex items-center gap-2 py-2.5 text-orange-500 hover:text-orange-400 transition-colors text-sm font-medium"
-                          >
-                            <LinkIcon size={15} />
-                            View on mempool.space
-                          </a>
-                        {:else if !isOnchainTx}
-                          <div class="py-2.5">
-                            <div class="text-caption mb-1.5">Payment hash</div>
-                            <div class="flex items-start gap-2">
-                              <span class="text-primary-color font-mono text-xs break-all flex-1 leading-relaxed">{tx.id}</span>
-                              <button
-                                class="flex-shrink-0 p-1 rounded transition-colors text-caption hover:text-primary mt-0.5"
-                                on:click={() => copyTxId(tx.id)}
-                                title="Copy payment hash"
-                              >
-                                {#if copiedTxId === tx.id}
-                                  <CheckIcon size={14} class="text-[var(--color-success)]" />
-                                {:else}
-                                  <CopyIcon size={14} />
-                                {/if}
-                              </button>
-                            </div>
-                          </div>
-                        {/if}
-                      </div>
-                    {/if}
-                  </div>
-                {/each}
+                  {:else if !isNwcSynced}
+                    <p class="text-xs text-caption">
+                      Activate this wallet to sync the lightning address.
+                    </p>
+                  {/if}
+                {/if}
               </div>
-
-              {#if hasMoreTransactions}
-                <div class="mt-4 text-center">
-                  <Button
-                    on:click={() => loadTransactionHistory(false)}
-                    disabled={isLoadingHistory}
-                  >
-                    {isLoadingHistory ? 'Loading...' : 'Load More'}
-                  </Button>
-                </div>
-              {:else if transactions.length > 0}
-                <p class="mt-4 text-center text-xs text-caption">End of transaction history</p>
-              {/if}
+            {:else}
+              <div>
+                <p class="text-sm text-caption">
+                  No lightning address found in the NWC connection string.
+                </p>
+              </div>
             {/if}
-          </div>
+          {/if}
         {/if}
       </div>
     {/if}
@@ -5545,7 +4711,7 @@
 
   <!-- This portal sits alongside the parent wallet modal at <body> level.
        It must clear Modal.svelte's z-[10000] backdrop. -->
-  {#if revealedMnemonic && portalTarget}
+  {#if (revealedMnemonic || revealedConnection) && portalTarget}
     <div use:portal={portalTarget}>
       <div
         class="fixed inset-0 bg-black/50 flex z-[10001] p-4"
@@ -5564,29 +4730,32 @@
             class="text-xl font-bold mb-4"
             style="color: var(--color-text-primary)"
           >
-            Recovery Phrase
+            {revealedConnection ? 'Connection string' : 'Recovery Phrase'}
           </h2>
           <div
             class="mb-4 p-4 rounded-lg"
             style="background-color: rgba(239, 68, 68, 0.1); color: var(--color-danger);"
           >
             <WarningIcon size={20} class="inline mr-2" />
-            Never share this phrase with anyone. Anyone with these words can access your funds.
+            {revealedConnection
+              ? 'Never share this with anyone. Anyone who has it can spend from your wallet.'
+              : 'Never share this phrase with anyone. Anyone with these words can access your funds.'}
           </div>
           <div
             class="relative p-4 rounded-lg mb-4 font-mono text-sm"
             style="background-color: var(--color-input-bg); color: var(--color-text-primary);"
           >
             {#if mnemonicVisible}
-              <span class="select-all">{revealedMnemonic}</span>
+              <span class="select-all break-all">{revealedConnection ?? revealedMnemonic}</span>
             {:else}
-              <span class="blur-sm select-none" aria-hidden="true">{revealedMnemonic}</span>
+              <span class="blur-sm select-none break-all" aria-hidden="true">{revealedConnection ?? revealedMnemonic}</span>
             {/if}
             <button
               class="absolute top-3 right-3 p-1 rounded-lg opacity-70 hover:opacity-100 transition-opacity"
               style="color: var(--color-text-primary);"
               on:click={() => (mnemonicVisible = !mnemonicVisible)}
-              title={mnemonicVisible ? 'Hide recovery phrase' : 'Reveal recovery phrase'}
+              title={mnemonicVisible ? 'Hide' : 'Reveal'}
+              aria-label={mnemonicVisible ? 'Hide' : 'Reveal'}
             >
               {#if mnemonicVisible}
                 <EyeSlashIcon size={20} />
@@ -5658,17 +4827,10 @@
   <!-- NWC Wallet Info — inline view -->
   {#if dashboardView === 'wallet-info' && nwcWalletInfo}
     <div class="wallet-scroll wallet-info-view">
-      <div class="flex items-center gap-2 mb-6">
-        <button
-          type="button"
-          class="p-2 rounded-full hover:bg-input transition-colors cursor-pointer"
-          on:click={closeOverlayView}
-          aria-label="Back to wallet"
-        >
-          <CaretDownIcon size={22} class="rotate-90 text-caption" />
-        </button>
-        <h2 class="text-xl font-bold" style="color: var(--color-text-primary)">Wallet Info</h2>
-      </div>
+      <button type="button" class="wallet-back" on:click={closeOverlayView}>
+        <ArrowLeftIcon size={16} weight="bold" /> {settingsView ? 'Settings' : 'Activity'}
+      </button>
+      <h2 class="wallet-title">Wallet info</h2>
 
       <div class="space-y-4">
         {#if nwcWalletInfo.alias}
@@ -5714,19 +4876,10 @@
   <!-- Spark Wallet Info — inline view -->
   {#if dashboardView === 'wallet-info' && sparkWalletInfo}
     <div class="wallet-scroll wallet-info-view">
-      <div class="flex items-center gap-2 mb-6">
-        <button
-          type="button"
-          class="p-2 rounded-full hover:bg-input transition-colors cursor-pointer"
-          on:click={closeOverlayView}
-          aria-label="Back to wallet"
-        >
-          <CaretDownIcon size={22} class="rotate-90 text-caption" />
-        </button>
-        <h2 class="text-xl font-bold" style="color: var(--color-text-primary)">
-          Spark Wallet Info
-        </h2>
-      </div>
+      <button type="button" class="wallet-back" on:click={closeOverlayView}>
+        <ArrowLeftIcon size={16} weight="bold" /> {settingsView ? 'Settings' : 'Activity'}
+      </button>
+      <h2 class="wallet-title">Wallet info</h2>
 
       <div class="space-y-4">
         <div>
@@ -5813,18 +4966,10 @@
   <!-- Remove Wallet — inline view -->
   {#if dashboardView === 'remove-wallet' && walletToDelete}
     <div class="wallet-scroll remove-wallet-view">
-      <div class="flex items-center gap-2 mb-6">
-        <button
-          type="button"
-          class="p-2 rounded-full hover:bg-input transition-colors cursor-pointer"
-          on:click={closeOverlayView}
-          disabled={isDeletingWallet}
-          aria-label="Back to wallet"
-        >
-          <CaretDownIcon size={22} class="rotate-90 text-caption" />
-        </button>
-        <h2 class="text-xl font-bold" style="color: var(--color-text-primary)">Remove Wallet</h2>
-      </div>
+      <button type="button" class="wallet-back" on:click={closeOverlayView} disabled={isDeletingWallet}>
+        <ArrowLeftIcon size={16} weight="bold" /> {settingsView ? 'Settings' : 'Activity'}
+      </button>
+      <h2 class="wallet-title">Remove wallet</h2>
 
       <p class="text-caption mb-4">
         Are you sure you want to remove
@@ -6101,6 +5246,44 @@
        Connect disconnect now fires directly from the connection card
        (matches the WebLN disconnect flow). -->
 
+  {#if backupToDelete && portalTarget}
+    <div use:portal={portalTarget}>
+      <div
+        class="fixed inset-0 bg-black/50 flex z-[10001] p-4"
+        style="display: flex; align-items: center; justify-content: center;"
+      >
+        <div
+          class="rounded-2xl p-6 max-w-sm w-full max-h-[90vh] overflow-y-auto"
+          style="background-color: var(--color-bg-primary);"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="delete-backup-title"
+          use:stackedDialog={{ onEscape: () => !isDeletingBackup && (backupToDelete = null) }}
+        >
+          <h2 id="delete-backup-title" class="text-xl font-bold mb-2" style="color: var(--color-text-primary)">
+            Delete this backup?
+          </h2>
+          <p class="text-caption mb-4">
+            The backup of {backupToDelete.name} is deleted from Nostr. The wallet stays connected here. Without
+            a backup, keep its {backupToDelete.kind === 3 ? 'connection string' : 'recovery phrase'} somewhere safe.
+          </p>
+          <div class="flex gap-3">
+            <Button variant="outline" on:click={() => (backupToDelete = null)} disabled={isDeletingBackup} class="flex-1">
+              Cancel
+            </Button>
+            <button
+              class="flex-1 px-4 py-2 rounded-full bg-red-600 hover:bg-red-700 text-white font-medium transition-colors cursor-pointer disabled:opacity-50"
+              on:click={handleDeleteBackup}
+              disabled={isDeletingBackup}
+            >
+              {isDeletingBackup ? 'Deleting...' : 'Delete'}
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+  {/if}
+
   <!-- Delete Lightning Address Confirmation Modal -->
   {#if showDeleteAddressConfirmModal && portalTarget}
     <div use:portal={portalTarget}>
@@ -6154,23 +5337,10 @@
   <!-- Send Modal -->
   {#if dashboardView === 'send'}
     <div class="wallet-scroll send-view">
-      <div class="flex items-center gap-2 mb-6">
-        <button
-          type="button"
-          class="p-2 rounded-full hover:bg-input transition-colors cursor-pointer"
-          on:click={closeSendReceive}
-          aria-label="Back to wallet"
-        >
-          <CaretDownIcon size={22} class="rotate-90 text-caption" />
-        </button>
-        <h2
-          class="text-xl font-bold flex items-center gap-2"
-          style="color: var(--color-text-primary)"
-        >
-          <ArrowUpIcon size={22} weight="bold" class="text-amber-500" />
-          Send Payment
-        </h2>
-      </div>
+      <button type="button" class="wallet-back" on:click={closeOverlayView}>
+        <ArrowLeftIcon size={16} weight="bold" /> Activity
+      </button>
+      <h2 class="wallet-title">Send</h2>
 
       {#if sendSuccess}
         <div
@@ -6593,25 +5763,12 @@
   <!-- Receive Modal -->
   {#if dashboardView === 'receive'}
     <div class="wallet-scroll receive-view">
-      <div class="flex items-center gap-2 mb-6">
-        {#if !invoicePaid}
-          <button
-            type="button"
-            class="p-2 rounded-full hover:bg-input transition-colors cursor-pointer"
-            on:click={closeSendReceive}
-            aria-label="Back to wallet"
-          >
-            <CaretDownIcon size={22} class="rotate-90 text-caption" />
-          </button>
-        {/if}
-        <h2
-          class="text-xl font-bold flex items-center gap-2"
-          style="color: var(--color-text-primary)"
-        >
-          <ArrowDownIcon size={22} weight="bold" class="text-amber-500" />
-          Receive Payment
-        </h2>
-      </div>
+      {#if !invoicePaid}
+        <button type="button" class="wallet-back" on:click={closeOverlayView}>
+        <ArrowLeftIcon size={16} weight="bold" /> Activity
+      </button>
+      {/if}
+      <h2 class="wallet-title">Receive</h2>
 
       {#if receiveError}
         <div
@@ -6904,8 +6061,7 @@
             </button>
           </div>
 
-          <!-- Lightning Address Section -->
-          {#if $activeWallet?.kind === 3}
+              {#if $activeWallet?.kind === 3}
             <!-- NWC wallet -->
             {#if nwcLud16}
               <div class="mt-6">
@@ -7333,28 +6489,6 @@
 {/if}
 
 <style>
-  /* Static balance header. Lives ABOVE the inner scroll container
-     (.wallet-scroll), so it doesn't bounce with the rubber-band when
-     the user hits the top or bottom of the transaction list. */
-  .balance-frame {
-    flex-shrink: 0;
-    background-color: var(--color-bg-secondary);
-    /* 1rem horizontal padding gives a visible bg-secondary "border"
-       around the balance card on both sides, matching the inner
-       scroll container's padding so balance and history align. The
-       2rem top padding replaces the buffer we used to get from
-       wallet-modal-body's padding-top (now zeroed to avoid the
-       flex + padding overlap bug on the scroll child below). */
-    padding: 2rem 1rem 0;
-    transition: padding-bottom 0.18s ease-out;
-    /* Keep the frame above the scrolling content so its solid bg masks
-       transactions briefly visible at the card's rounded corners. */
-    position: relative;
-    z-index: 10;
-  }
-  /* The inner scrollable area — this is the only element that bounces.
-     Horizontal padding matches .balance-frame so transactions sit at
-     the same inset as the balance card. */
   /* The send view's primary button, pinned to the bottom of the scroll
      container (.wallet-scroll.send-view) with the panel's own background
      behind it; the negative bottom margin lets it sit over the view's
@@ -7365,22 +6499,14 @@
     z-index: 1;
     margin-bottom: -1.5rem;
     padding: 0.75rem 0 1.5rem;
-    background-color: var(--color-bg-secondary);
-  }
-  @media (min-width: 768px) {
-    /* Matches .wallet-scroll.send-view's 2rem bottom padding at md+. */
-    .send-action-bar {
-      bottom: -2rem;
-      margin-bottom: -2rem;
-      padding-bottom: 2rem;
-    }
+    background-color: var(--wallet-bg, var(--color-bg-secondary));
   }
   .wallet-scroll {
     flex: 1 1 0;
     min-height: 0;
     overflow-y: auto;
     overscroll-behavior: contain;
-    padding: 0 1rem;
+    padding: 1rem 1.25rem 1.5rem;
   }
   .wallet-scroll.spark-backup-select-active {
     display: flex;
@@ -7414,31 +6540,13 @@
     padding-top: 1rem;
     padding-bottom: 2rem;
   }
-  /* Inline send / receive / picker / wallet-info / remove-wallet views
-     reuse .wallet-scroll for sizing but want a bit of vertical
-     breathing room since they don't have a sticky balance bar
-     pinning the top. */
-  .wallet-scroll.send-view,
-  .wallet-scroll.receive-view,
-  .wallet-scroll.picker-view,
-  .wallet-scroll.wallet-info-view,
-  .wallet-scroll.remove-wallet-view {
-    /* Top buffer lives here (not on wallet-modal-body) because the
-       flex container's padding bleeds bg-secondary over the top of
-       the scrollable content. */
+  /* The picker has no header above it. */
+  .wallet-scroll.picker-view {
     padding-top: 2rem;
-    padding-bottom: 1.5rem;
   }
   @media (min-width: 768px) {
-    .wallet-scroll.send-view,
-    .wallet-scroll.receive-view,
-    .wallet-scroll.picker-view,
-    .wallet-scroll.wallet-info-view,
-    .wallet-scroll.remove-wallet-view {
-      padding-left: 1.5rem;
-      padding-right: 1.5rem;
-      padding-top: 2rem;
-      padding-bottom: 2rem;
+    .wallet-scroll.picker-view {
+      padding: 2rem 1.5rem;
     }
   }
   /* Receive-view QR: a Lightning invoice at error-correction H is a lot of
@@ -7481,42 +6589,104 @@
        max-w-2xl actually caps it instead of intrinsic sizing. */
     width: 100%;
   }
-  .balance-frame--compact {
-    /* Compact mode just adds the bottom buffer; horizontal "border" is
-       already on the base .balance-frame so balance and history align. */
-    padding-bottom: 20px;
+  /* Shared with WalletBackups */
+  .wallet-panel-root :global(.wallet-section) {
+    margin-bottom: 1.5rem;
   }
-  .balance-card {
-    padding: 1.25rem;
-    transition:
-      padding 0.18s ease-out,
-      margin-bottom 0.18s ease-out,
-      border-radius 0.18s ease-out,
-      box-shadow 0.18s ease-out;
+  .wallet-caption {
+    margin-bottom: 0.625rem;
+    font-size: 0.75rem;
+    font-weight: 600;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+    color: var(--color-caption);
   }
-  .balance-card--compact {
-    padding: 0.6rem 1rem;
-    margin-bottom: 0 !important;
-    border-radius: 1.5rem !important;
-    box-shadow: 0 4px 10px -6px rgba(0, 0, 0, 0.4);
+  .wallet-title {
+    margin-bottom: 1rem;
+    font-size: 1.25rem;
+    font-weight: 700;
+    color: var(--color-text-primary);
   }
-  .balance-card .balance-amount {
-    transition:
-      font-size 0.18s ease-out,
-      gap 0.18s ease-out;
+  .wallet-back {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.375rem;
+    min-height: 2.25rem;
+    margin: -0.25rem 0 0.25rem -0.5rem;
+    padding: 0.25rem 0.75rem 0.25rem 0.5rem;
+    border-radius: 999px;
+    font-size: 0.875rem;
+    font-weight: 600;
+    color: var(--color-caption);
+    cursor: pointer;
   }
-  /* On mobile, stack the controls row (currency selector + eye +
-     refresh) below the balance amount + fiat so they don't collide
-     with the balance text at narrow widths. The compact-scrolled
-     state (.items-center) keeps its single horizontal row since
-     the balance is small and the currency selector is hidden. */
-  @media (max-width: 767.98px) {
-    .balance-row.items-start {
-      flex-direction: column;
-    }
-    .balance-row.items-start > :last-child {
-      align-self: flex-end;
-    }
+  .wallet-back:hover:not(:disabled) {
+    color: var(--color-text-primary);
+    background-color: color-mix(in srgb, var(--color-text-primary) 9%, transparent);
+  }
+  .wallet-card,
+  .wallet-row {
+    padding: 0.75rem;
+    border: 1px solid var(--color-input-border);
+    border-radius: 0.875rem;
+    background-color: color-mix(in srgb, var(--color-text-primary) 3%, transparent);
+  }
+  .wallet-row {
+    display: flex;
+    align-items: center;
+    gap: 0.625rem;
+  }
+  .wallet-row.in-use {
+    border-color: color-mix(in srgb, var(--color-primary) 55%, transparent);
+  }
+  .wallet-row-name,
+  .wallet-row-about {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .wallet-row-name {
+    font-size: 0.9375rem;
+    font-weight: 600;
+    color: var(--color-text-primary);
+  }
+  .wallet-row-about {
+    font-size: 0.75rem;
+    color: var(--color-caption);
+  }
+  .wallet-empty {
+    padding: 2.5rem 1rem;
+    text-align: center;
+    font-size: 0.875rem;
+    color: var(--color-caption);
+  }
+  .wallet-panel-root :global(.wallet-hint) {
+    margin-bottom: 1rem;
+    font-size: 0.8125rem;
+    line-height: 1.45;
+    color: var(--color-caption);
+  }
+  .wallet-panel-root :global(.wallet-btn) {
+    flex-shrink: 0;
+    min-height: 2.25rem;
+    padding: 0.375rem 0.75rem;
+    border: 1px solid var(--color-input-border);
+    border-radius: 0.625rem;
+    font-size: 0.8125rem;
+    font-weight: 600;
+    color: var(--color-text-primary);
+    cursor: pointer;
+    transition: background-color 0.15s ease;
+  }
+  .wallet-panel-root :global(.wallet-btn:hover:not(:disabled)) {
+    background-color: color-mix(in srgb, var(--color-text-primary) 9%, transparent);
+  }
+  .wallet-panel-root :global(.wallet-btn.danger) {
+    color: var(--color-danger);
+  }
+  .wallet-panel-root :global(.wallet-btn:disabled) {
+    opacity: 0.5;
+    cursor: not-allowed;
   }
   /* Gentle pulse on the balance number itself when a refresh is in
      flight — keeps the value readable instead of replacing it with a

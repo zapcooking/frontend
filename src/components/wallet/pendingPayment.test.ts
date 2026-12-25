@@ -243,7 +243,7 @@ describe("the wallet's Send screen while a payment is pending", () => {
     expect(fields).toHaveLength(3);
     expect(fields.every((f) => f.disabled)).toBe(true);
     expect(button('Scan QR code')?.disabled).toBe(true);
-    await press('Back to wallet');
+    await press('Activity');
     await press('Send');
     expect(text()).not.toContain(PENDING_MESSAGE);
     expect(document.querySelector('textarea')?.disabled).toBe(false);

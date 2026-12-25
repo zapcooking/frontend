@@ -94,13 +94,9 @@ it('removes the wallet even if its window is closed while the backup is being de
   walletModalOpen.set(true);
   panel = new WalletModal({ target: document.body });
   await wait(100);
-  document.querySelectorAll('button').forEach((b) => {
-    if (/option/i.test(`${b.getAttribute('aria-label')} ${b.title}`)) b.click();
-  });
+  document.querySelector<HTMLElement>('[aria-label="Wallet settings"]')!.click();
   await wait();
-  const remove = [...document.querySelectorAll('button')].find((b) => /remove|delete/i.test(`${b.textContent} ${b.getAttribute('aria-label')}`));
-  remove!.click();
-  await wait();
+  await press('Remove');
   document.querySelector<HTMLInputElement>('input.accent-red-500')!.click();
   await press('Remove');
   expect(m.deleteBackup).toHaveBeenCalledTimes(1);
