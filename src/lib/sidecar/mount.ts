@@ -205,6 +205,8 @@ import {
   type ReplyDraftRecord
 } from '$lib/replyDraftStore';
 import {
+  audienceKey,
+  mergeSend,
   sendKey,
   wordsSum,
   draftHasContent,
@@ -2834,6 +2836,8 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
   // An upload started in the editor goes to the draft it was started in. This is
   // that draft, whatever is in the editor later; its id comes with its first save.
   interface EditorSession {
+    /** How it is to be sent, for a draft that an upload is the first to save. */
+    send?: SendChoices;
     id: string | null;
     /** A scheduled post's temporary copy: never saved as a draft. */
     temporary?: boolean;
@@ -2894,7 +2898,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
         poll: pollConfigFromDraft(draft.poll, nowSecs),
         pollDraft: draft.poll,
         tab: rec?.tab,
-        send: rec?.send
+        send: rec ? rec.send : from.send
       });
       from.savedReply = replyIsSaved();
       return true;
@@ -2916,6 +2920,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
         text: stored?.text || '',
         media: draft.media,
         poll: draft.poll,
+        ...(stored ? {} : { send: from.send }),
         ...(stored?.replacesUnsent ? { replacesUnsent: stored.replacesUnsent } : {})
       },
       Date.now()
@@ -2954,6 +2959,8 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
           ? { relays: [...chosenRelays] }
           : {}),
       ...(isSensitive ? { sensitive: true } : {}),
+      ...(audienceAt ? { audienceAt } : {}),
+      ...(sensitiveAt ? { sensitiveAt } : {}),
       ...(scheduledAt !== null && !rescheduling ? { publishAt: scheduledAt } : {})
     };
     return Object.keys(send).length ? send : undefined;
@@ -2965,21 +2972,33 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
   /** None of them is in the list here: there is nowhere to send it until one is chosen. */
   const relaysMissing = () => relayMode === 'all' && !!pickedRelays && !chosenRelays.size;
 
-  const hasAudience = (send: SendChoices | undefined) =>
-    !!(send?.pantryOnly || send?.relays?.length || send?.audienceAt);
+  /** When who sees it, and the sensitive flag, on screen were chosen (ms); 0 is never. */
+  let audienceAt = 0;
+  let sensitiveAt = 0;
+  /** What was on screen when those times were set. */
+  let shown = { audience: '', sensitive: false };
 
-  /** The stored draft's choices as last seen here, to tell a change made on another
-   *  device from one made on this screen. */
-  let seenSend = '';
+  /** Choices made for this note elsewhere while it was going out, for when it didn't. */
+  let heldSend: SendChoices | undefined;
 
-  /** The draft's stored choices changed under the editor: they show here too, unless
-   *  something else was chosen on screen meanwhile. The words are left alone. */
-  function takeSend(stored: ComposerDraft | null | undefined) {
-    const key = sendKey(stored?.send);
-    if (key === seenSend) return;
-    if (sendKey(sendChoices()) === seenSend)
-      applySend({ ...stored?.send, publishAt: scheduledAt ?? stored?.send?.publishAt });
-    seenSend = key;
+  /** Choices saved under the editor (another device's, another tab's) show here too
+   *  where they are the later ones. The words and the time to post are left alone.
+   *  True when something on screen changed. */
+  function takeSend(stored: SendChoices | undefined): boolean {
+    const now = sendChoices();
+    const send = mergeSend(mergeSend(now, stored), heldSend);
+    heldSend = undefined;
+    if (sendKey(send) === sendKey(now)) {
+      audienceAt = send?.audienceAt || 0;
+      sensitiveAt = send?.sensitiveAt || 0;
+      return false;
+    }
+    const at = scheduledAt;
+    applySend(send);
+    scheduledAt = at;
+    paintOptionChips();
+    postLabel.textContent = postLabelText();
+    return true;
   }
 
   /** From Post on, the note is the one Post was pressed on. */
@@ -2987,13 +3006,17 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
 
   /** A draft's own choices, with the draft. */
   function applySend(send: SendChoices | undefined) {
-    relayMode = send?.pantryOnly ? 'pantry' : hasAudience(send) ? 'all' : (opts.initialRelayMode ?? 'all');
+    relayMode = send?.pantryOnly ? 'pantry' : send?.relays?.length || send?.audienceAt ? 'all' : (opts.initialRelayMode ?? 'all');
     pickedRelays = send?.relays?.length ? send.relays : null;
     const same = (url: string) => url.trim().toLowerCase().replace(/\/+$/, '');
     const picked = pickedRelays?.map(same);
     chosenRelays.clear();
     for (const url of allRelays) if (!picked || picked.includes(same(url))) chosenRelays.add(url);
     isSensitive = !!send?.sensitive;
+    audienceAt = send?.audienceAt || 0;
+    sensitiveAt = send?.sensitiveAt || 0;
+    const kept = sendChoices();
+    shown = { audience: audienceKey(kept), sensitive: isSensitive };
     const at = send?.publishAt;
     // A time that has passed would be refused: the post waits for a new one.
     scheduledAt = at && submitTimeProblem(at, Math.floor(Date.now() / 1000)) === null ? at : null;
@@ -3006,6 +3029,12 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
   function sendChanged() {
     stopSend('you changed how it is sent');
     blankSinceOpen = false;
+    // Later than what it replaces, even one made where the clock runs ahead.
+    const audience = audienceKey(sendChoices());
+    if (audience !== shown.audience) audienceAt = Math.max(Date.now(), audienceAt + 1);
+    if (isSensitive !== shown.sensitive) sensitiveAt = Math.max(Date.now(), sensitiveAt + 1);
+    shown = { audience, sensitive: isSensitive };
+    session.send = sendChoices();
     if (currentTab === editorTab && draftHasContent(noteFields())) draftSaveSoon();
   }
 
@@ -3199,11 +3228,9 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
       return true;
     }
     const storedAll = loadDrafts(mountOwner);
-    if (activeId && storedAll[activeId] && !isSending()) takeSend(storedAll[activeId]);
+    if (!isSending()) takeSend(activeId ? storedAll[activeId]?.send : undefined);
     const fields = noteFields();
-    // Changed elsewhere while this one goes out: not undone by saving it.
-    if (activeId && storedAll[activeId] && sendKey(storedAll[activeId].send) !== seenSend)
-      fields.send = storedAll[activeId].send;
+    fields.send = mergeSend(fields.send, heldSend);
     if (activeId) {
       const stored = storedAll[activeId];
       if (!stored && loadBlanks(mountOwner)[activeId]) {
@@ -3229,7 +3256,6 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
     session.id = r.id;
     activeLoadedRelayAt = activeId ? r.all[activeId]?.relay?.at ?? 0 : 0;
     activeLoadedSum = activeId && r.all[activeId] ? wordsSum(r.all[activeId]) : '';
-    if (!isSending()) seenSend = activeId ? sendKey(r.all[activeId]?.send) : '';
     return storeDrafts(r.all, r.blanks, mountOwner);
   }
 
@@ -3246,17 +3272,36 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
     return ok;
   }
 
+  /** The choices on screen, where the draft being opened says nothing of its own. */
+  function carrySend(onScreen: SendChoices | undefined, own: SendChoices | undefined): SendChoices | undefined {
+    const from = { ...onScreen };
+    if (own?.pantryOnly || own?.relays?.length || own?.audienceAt) {
+      delete from.pantryOnly;
+      delete from.relays;
+      delete from.audienceAt;
+    }
+    if (own?.sensitive || own?.sensitiveAt) {
+      delete from.sensitive;
+      delete from.sensitiveAt;
+    }
+    return { ...from, ...own };
+  }
+
+  /** A stored draft's poll to edit; one another app saved may not say when it ends. */
+  function editorPoll(poll: PollDraft | null | undefined): PollDraft | null {
+    return poll ? { ends: { kind: 'none' }, ...JSON.parse(JSON.stringify(poll)) } : null;
+  }
+
   /** Put a draft (or nothing) in the editor, as the one being written. `keepSend`
    *  leaves what is chosen on screen standing where the draft says nothing. */
   function loadEditor(d: ComposerDraft | null, id: string | null = d ? d.id : null, keepSend = false) {
     stopSend('the note changed');
-    const { pantryOnly: _, relays: __, ...rest } = sendChoices() || {};
-    applySend(keepSend ? { ...(hasAudience(d?.send) ? rest : sendChoices()), ...d?.send } : d?.send);
-    seenSend = sendKey(d?.send);
+    heldSend = undefined;
+    applySend(keepSend ? carrySend(sendChoices(), d?.send) : d?.send);
     closeAltEditor(false);
     blankSinceOpen = false;
     activeId = id;
-    session = { id };
+    session = { id, send: sendChoices() };
     activeLoadedRelayAt = d?.relay?.at ?? 0;
     activeLoadedSum = d ? wordsSum(d) : '';
     editorApi.setText(d ? d.text : '');
@@ -3265,7 +3310,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
       media.push(...d.media.map((m) => ({ ...m })));
       for (const m of media) if (m) dockSeen.add(m);
     }
-    pollDraft = d && d.poll ? JSON.parse(JSON.stringify(d.poll)) : null;
+    pollDraft = editorPoll(d?.poll);
     replacesUnsent = d?.replacesUnsent || null;
     tabDirty = false;
     clearRepeatAsked();
@@ -3358,7 +3403,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
         activeLoadedRelayAt = 0;
         const forkedDraft = loadDrafts(mountOwner)[activeId];
         activeLoadedSum = forkedDraft ? wordsSum(forkedDraft) : '';
-        if (forkedDraft && !isSending()) takeSend(forkedDraft);
+        if (forkedDraft && !isSending()) takeSend(forkedDraft.send);
       }
       for (const tab of ['notes', 'polls'] as const) {
         const pid = parked[tab];
@@ -3380,7 +3425,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
           } else {
             activeLoadedRelayAt = remote.relay?.at ?? activeLoadedRelayAt;
             activeLoadedSum = wordsSum(remote);
-            takeSend(remote);
+            takeSend(remote.send);
           }
         } else if (blankSinceOpen && !draftHasContent(noteFields())) {
           const latest = latestOfKind(kindOfTab(editorTab));
@@ -3392,7 +3437,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
         // onto a fresh draft id so the upcoming saveNow() never overwrites
         // the newer remote copy.
         const remote = all[activeId];
-        if (remote && !sending) takeSend(remote);
+        if (remote && !sending) takeSend(remote.send);
         if (
           remote?.relay &&
           remote.relay.at > activeLoadedRelayAt &&
@@ -3403,7 +3448,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
           session.id = null;
           activeLoadedRelayAt = 0;
           activeLoadedSum = '';
-          if (!sending) seenSend = '';
+          if (sending) heldSend = mergeSend(heldSend, remote.send);
         }
       }
     }
@@ -4422,10 +4467,9 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
       activeLoadedRelayAt = requestedDraft.relay?.at ?? 0;
       activeLoadedSum = wordsSum(requestedDraft);
       applySend(requestedDraft.send);
-      seenSend = sendKey(requestedDraft.send);
       editorApi.setText(requestedDraft.text);
       if (requestedDraft.kind === 'note') media.push(...requestedDraft.media.map((m) => ({ ...m })));
-      pollDraft = requestedDraft.poll ? JSON.parse(JSON.stringify(requestedDraft.poll)) : null;
+      pollDraft = editorPoll(requestedDraft.poll);
       replacesUnsent = requestedDraft.replacesUnsent || null;
     } else {
       editorTab = currentTab === 'polls' ? 'polls' : 'notes';
@@ -4438,10 +4482,9 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
       blankSinceOpen = !latest;
       if (latest) {
         applySend(latest.send);
-        seenSend = sendKey(latest.send);
         editorApi.setText(latest.text);
         if (latest.kind === 'note') media.push(...latest.media.map((m) => ({ ...m })));
-        pollDraft = latest.poll ? JSON.parse(JSON.stringify(latest.poll)) : null;
+        pollDraft = editorPoll(latest.poll);
         replacesUnsent = latest.replacesUnsent || null;
       }
     }
@@ -6113,6 +6156,11 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
       refusePostNow();
       return;
     }
+    // Not to people the screen didn't show when Post was pressed.
+    if (!isReplyMode && !rescheduling && takeSend(activeId ? loadDrafts(mountOwner)[activeId]?.send : undefined)) {
+      errEl.textContent = 'How this is sent was changed on another device or tab. Check it, then press Post again.';
+      return;
+    }
     const problem = postValidation();
     if (problem) {
       errEl.textContent = problem;
@@ -6307,6 +6355,11 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
     }
     if (rescheduling && scheduledAt === null) {
       refusePostNow();
+      return;
+    }
+    // Not to people the screen didn't show when Post was pressed.
+    if (!isReplyMode && !rescheduling && takeSend(activeId ? loadDrafts(mountOwner)[activeId]?.send : undefined)) {
+      errEl.textContent = 'How this is sent was changed on another device or tab. Check it, then press Post again.';
       return;
     }
     const problem = postValidation();
@@ -10046,7 +10099,6 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
     pollDraft = null;
     media.length = 0;
     applySend(undefined); // not the choices of the draft restored above
-    seenSend = '';
     relayMode = restore.relayMode;
     const rawMedia = Array.isArray(restoredDraft?.media)
       ? (restoredDraft.media as MediaAttachment[])

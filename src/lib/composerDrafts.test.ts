@@ -11,6 +11,7 @@ import {
   needsDecrypt,
   contentSum,
   wordsSum,
+  mergeSend,
   liveWraps,
   blankedWraps,
   nip09Deletions,
@@ -1347,7 +1348,7 @@ describe('how a draft is sent', () => {
 
   it('goes to a second device, all but the time', () => {
     const relays = ['wss://b.example', 'wss://a.example/'];
-    for (const has of [{ ...pantry, sensitive: true }, { relays }, { sensitive: true }] as SendChoices[]) {
+    for (const has of [{ ...pantry, sensitive: true, sensitiveAt: 9 }, { relays }, { sensitive: true, sensitiveAt: 9 }] as SendChoices[]) {
       const a = both({ ...has, publishAt: 99 });
       const b = pull({});
       const { publishAt, ...rest } = a.n1.send!;
@@ -1357,6 +1358,16 @@ describe('how a draft is sent', () => {
       const poll = { kind: 'poll' as const, poll: { options: ['a', 'b'], multiple: false }, send: rest };
       expect(read(poll, 1068).send).toEqual(rest);
     }
+  });
+
+  it("has an end for another app's poll, or says there is none", () => {
+    const poll = (...tags: string[][]) =>
+      parseInner({ kind: 1068, content: 'Which?', tags: [['option', '1', 'a'], ...tags] }, 1068, { core, selfPubkey: me })!
+        .poll!.ends;
+    expect(poll()).toEqual({ kind: 'none' });
+    expect(poll(['endsAt', '99'])).toEqual({ kind: 'at', at: 99 });
+    expect(poll(['zc-ends', '{'])).toEqual({ kind: 'none' });
+    expect(poll(['zc-ends', '{"kind":"in","secs":60}'])).toEqual({ kind: 'in', secs: 60 });
   });
 
   it('adds nothing to a draft sent the usual way', () => {
@@ -1369,25 +1380,57 @@ describe('how a draft is sent', () => {
   it('is put back to all relays on the other device too, and only then', () => {
     let a = both(pantry);
     let b = pull({});
-    a = push(save(a, 2000, { send: undefined }));
+    a = push(save(a, 2000, { send: { audienceAt: 2000 } }));
     b = pull(b);
     expect(b.n1.send?.pantryOnly).toBeUndefined();
     expect(needsPush(b.n1)).toBe(false);
     // Pantry only again there; an edit here with the older choice does not undo it.
-    b = push(save(b, 3000, { send: pantry }));
+    b = push(save(b, 3000, { send: { ...pantry, audienceAt: 3000 } }));
     push(save(a, 4000, { text: 'Soup, edited' }));
     b = pull(b);
     expect(b.n1).toMatchObject({ text: 'Soup, edited', send: pantry });
   });
 
   it('is not made public by the sensitive flag changing elsewhere', () => {
-    for (const had of [undefined, { sensitive: true as const }]) {
+    for (const had of [undefined, { sensitive: true as const, sensitiveAt: 1000 }]) {
       const a = both(had);
-      let b = push(save(pull({}), 2000, { send: { ...had, ...pantry } }));
-      push(save(a, 3000, { send: had ? undefined : { sensitive: true } }));
+      let b = push(save(pull({}), 2000, { send: { ...had, ...pantry, audienceAt: 2000 } }));
+      push(save(a, 3000, { send: { ...(had ? {} : { sensitive: true }), sensitiveAt: 3000 } }));
       b = pull(b);
       expect(b.n1.send).toMatchObject(pantry);
       expect(!!b.n1.send!.sensitive).toBe(!had);
+    }
+  });
+
+  it("takes another app's warning, and it can be switched off again", () => {
+    let a = both();
+    relayAt++;
+    copy = { ...fields, send: { sensitive: true } };
+    a = pull(a);
+    expect(a.n1.send?.sensitive).toBe(true);
+    const at = relayAt * 1000 + 1;
+    a = save(a, at, { send: { sensitiveAt: at } });
+    expect(a.n1.send?.sensitive).toBeUndefined();
+    const b = pull(push(a));
+    expect(b.n1.send?.sensitive).toBeUndefined();
+  });
+
+  it('is not undone by a save that knows only an older choice', () => {
+    const a = both({ ...pantry, audienceAt: 5000, publishAt: 99 });
+    expect(save(a, 9000, { text: 'Soup!', send: { sensitive: true, sensitiveAt: 9000 } }).n1.send).toEqual({
+      ...pantry,
+      audienceAt: 5000,
+      sensitive: true,
+      sensitiveAt: 9000
+    });
+  });
+
+  it('settles on one of two choices with no time on them, the narrower', () => {
+    const relays = { relays: ['wss://a.example'] };
+    const others = { relays: ['wss://b.example'] };
+    for (const [x, y, wins] of [[relays, pantry, pantry], [{}, relays, relays], [others, relays, relays]] as SendChoices[][]) {
+      expect(mergeSend(x, y)).toEqual(wins);
+      expect(mergeSend(y, x)).toEqual(wins);
     }
   });
 

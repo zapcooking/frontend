@@ -118,7 +118,7 @@ const SEND_TAG = 'zapcooking-send';
 const SENSITIVE_TAG = 'zapcooking-sensitive';
 
 const narrowed = (send: SendChoices | undefined) => !!(send?.pantryOnly || send?.relays?.length);
-const audienceKey = (send: SendChoices | undefined) =>
+export const audienceKey = (send: SendChoices | undefined) =>
   send?.pantryOnly ? 'pantry' : send?.relays?.length ? [...send.relays].sort().join(' ') : '';
 /** What was chosen, without when; '' is the usual way. */
 export const sendKey = (send: SendChoices | undefined) =>
@@ -151,35 +151,37 @@ function sendFromTags(tags: string[][]): SendChoices | undefined {
   return Object.keys(send).length ? send : undefined;
 }
 
-/** Two devices' choices for one draft: the later of each. A copy that doesn't say
- *  (another app saved it) takes nothing away, or the note could go public. */
-function mergeSend(local: SendChoices | undefined, remote: SendChoices | undefined): SendChoices | undefined {
-  if (!remote) return local;
-  if (!local) return remote;
-  const [la, ra] = [local.audienceAt || 0, remote.audienceAt || 0];
-  const who = ra > la || (ra === la && !narrowed(local)) ? remote : local;
-  const [ls, rs] = [local.sensitiveAt || 0, remote.sensitiveAt || 0];
-  // A warning with no time on it is another app's.
-  const sensitive = rs === ls || (!rs && remote.sensitive) ? local.sensitive || remote.sensitive : (rs > ls ? remote : local).sensitive;
-  const [audienceAt, sensitiveAt] = [Math.max(la, ra), Math.max(ls, rs)];
-  return {
+/** When it was made decides between two choices for one draft: the later stands. With
+ *  no telling, the narrower one, the same on every device. */
+function laterAudience(a: SendChoices, b: SendChoices): SendChoices {
+  const by = (a.audienceAt || 0) - (b.audienceAt || 0);
+  if (by) return by > 0 ? a : b;
+  if (a.pantryOnly || b.pantryOnly) return a.pantryOnly ? a : b;
+  if (!narrowed(a) || !narrowed(b)) return narrowed(a) ? a : b;
+  return audienceKey(a) <= audienceKey(b) ? a : b;
+}
+
+/** Two sets of choices for one draft, on screen, stored or from relays. A copy that
+ *  doesn't say (another app saved it) takes nothing away, or the note could go public.
+ *  The time to post is the first one's. */
+export function mergeSend(mine: SendChoices | undefined, other: SendChoices | undefined): SendChoices | undefined {
+  const [a, b] = [mine || {}, other || {}];
+  const who = laterAudience(a, b);
+  const by = (a.sensitiveAt || 0) - (b.sensitiveAt || 0);
+  const sensitive = by ? (by > 0 ? a : b).sensitive : a.sensitive || b.sensitive;
+  const [audienceAt, sensitiveAt] = [
+    Math.max(a.audienceAt || 0, b.audienceAt || 0),
+    Math.max(a.sensitiveAt || 0, b.sensitiveAt || 0)
+  ];
+  const send: SendChoices = {
     ...(who.pantryOnly ? { pantryOnly: true } : {}),
-    ...(who.relays ? { relays: who.relays } : {}),
+    ...(who.relays?.length ? { relays: who.relays } : {}),
     ...(sensitive ? { sensitive: true } : {}),
     ...(audienceAt ? { audienceAt } : {}),
     ...(sensitiveAt ? { sensitiveAt } : {}),
-    ...(local.publishAt ? { publishAt: local.publishAt } : {})
+    ...(a.publishAt ? { publishAt: a.publishAt } : {})
   };
-}
-
-/** What is being saved, with the time on whatever is not as it was. */
-function stampSend(prev: SendChoices | undefined, next: SendChoices | undefined, nowMs: number): SendChoices | undefined {
-  // Later than what it replaces, even one made where the clock runs ahead.
-  const stamp = (changed: boolean, was = 0) => (changed ? Math.max(nowMs, was + 1) : was);
-  const audienceAt = stamp(audienceKey(prev) !== audienceKey(next), prev?.audienceAt);
-  const sensitiveAt = stamp(!!prev?.sensitive !== !!next?.sensitive, prev?.sensitiveAt);
-  if (!next && !audienceAt && !sensitiveAt) return undefined;
-  return { ...next, ...(audienceAt ? { audienceAt } : {}), ...(sensitiveAt ? { sensitiveAt } : {}) };
+  return Object.keys(send).length ? send : undefined;
 }
 
 export interface ComposerDraft {
@@ -353,7 +355,7 @@ export function writeDraft(
   // Saving what is already there (opening it, switching tabs, Sync now) is
   // not an edit: it keeps its time, so an untouched draft is not shown as
   // "just now" and does not jump to the top of the list.
-  const send = 'send' in fields ? stampSend(prev?.send, fields.send, nowMs) : prev?.send;
+  const send = 'send' in fields ? mergeSend(fields.send, prev?.send) : prev?.send;
   const unchanged = !!prev && contentSum(prev) === contentSum({ ...fields, send });
   nextAll[draftId] = {
     id: draftId,
@@ -447,18 +449,21 @@ export function parseInner(
     const options = tags.filter((t) => t[0] === 'option' && t[2]).map((t) => t[2]);
     while (options.length < 2) options.push('');
     const type = tags.find((t) => t[0] === 'polltype')?.[1];
-    let ends: PollDraft['ends'];
+    // Another app's draft may name a moment, or say nothing; the editor needs an answer.
+    const endsAt = Number(tags.find((t) => t[0] === 'endsAt')?.[1]);
+    let ends: PollDraft['ends'] = endsAt > 0 ? { kind: 'at', at: endsAt } : { kind: 'none' };
     try {
       const raw = tags.find((t) => t[0] === 'zc-ends')?.[1];
-      if (raw) ends = JSON.parse(raw);
+      const own = raw ? JSON.parse(raw) : null;
+      if (typeof own?.kind === 'string') ends = own;
     } catch {
-      ends = undefined;
+      /* unreadable: as if it said nothing */
     }
     return {
       kind: 'poll',
       text: ev.content,
       media: [],
-      poll: { options, multiple: type === 'multiplechoice', ...(ends ? { ends } : {}) },
+      poll: { options, multiple: type === 'multiplechoice', ends },
       ...send
     };
   }
@@ -596,7 +601,9 @@ export function mergeRemote(
     const local = next[it.d];
     const words = wordsSum(it.fields);
     const relay: RelayPointer = { d: it.d, k: it.k, at: it.at, sum: contentSum(it.fields), words };
-    const send = mergeSend(local?.send, it.fields.send);
+    // A warning with no time on it is another app's, as old as the copy it is in.
+    const flagged = it.fields.send?.sensitive && !it.fields.send.sensitiveAt;
+    const send = mergeSend(local?.send, flagged ? { ...it.fields.send, sensitiveAt: it.at * 1000 } : it.fields.send);
     if (local) {
       if (local.relay && local.relay.at >= it.at) continue;
       if (wordsPending(local)) {
