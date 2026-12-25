@@ -6,6 +6,7 @@
   import { publishQueue, unsentItems } from '$lib/publishQueue';
   import { isWaiting, voteOptions, votePollId } from '$lib/unsentItems';
   import NoteContent from './NoteContent.svelte';
+  import SensitiveCover from './SensitiveCover.svelte';
   import CustomAvatar from './CustomAvatar.svelte';
   import CustomName from './CustomName.svelte';
   import { formatDistanceToNow } from 'date-fns';
@@ -142,6 +143,7 @@
   }
 </script>
 
+<SensitiveCover {event}>
 {#if pollData}
   <!-- Question -->
   {#if pollData.question}
@@ -337,6 +339,7 @@
     </div>
   </div>
 {/if}
+</SensitiveCover>
 
 <style>
   /* ═══════════════════════════════════════════

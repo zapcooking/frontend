@@ -19,6 +19,7 @@ import {
   type OgEventLike,
   type RecipeOgMeta
 } from './recipeOgMeta';
+import { isSensitive, previewContent } from './contentWarning';
 import { extractImageUrls } from './imageUrls';
 import { fetchProfilesForOg } from './profileBatchOg.server';
 
@@ -192,8 +193,8 @@ export function cleanNoteText(content: string, mentions: Record<string, string> 
 
 export function getNoteOgMeta({ event, author, mentions }: NoteOgData): RecipeOgMeta {
   const name = author.name?.trim();
-  const text = cleanNoteText(event.content, mentions);
-  const imageInBody = findCardImage(event);
+  const text = cleanNoteText(previewContent(event), mentions);
+  const imageInBody = isSensitive(event) ? undefined : findCardImage(event);
 
   return {
     pageTitle: name ? `${name} on zap.cooking` : 'Note - zap.cooking',

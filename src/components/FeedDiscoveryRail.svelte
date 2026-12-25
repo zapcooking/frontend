@@ -40,6 +40,7 @@
     type FreshDiscovery,
     type SuggestedRow
   } from '$lib/freshFeed/discovery';
+  import { isSensitive } from '$lib/contentWarning';
   import { contentWithoutMedia, formatTimeAgo, noteHref } from '$lib/freshFeed/posts';
   import { prefersReducedMotion } from '$lib/motion';
   import {
@@ -135,13 +136,16 @@
     }
   }
 
-  $: candidates = discovery.posts.map((e) => ({
-    id: e.id,
-    kind: e.kind,
-    createdAt: e.created_at,
-    content: e.content,
-    replies: replies.get(e.id) ?? null
-  }));
+  // A post marked as sensitive isn't one to feature.
+  $: candidates = discovery.posts
+    .filter((e) => !isSensitive(e))
+    .map((e) => ({
+      id: e.id,
+      kind: e.kind,
+      createdAt: e.created_at,
+      content: e.content,
+      replies: replies.get(e.id) ?? null
+    }));
   $: if (active && !discovery.viewOpen) watch(conversationPool(candidates, now()));
 
   /** Posts whose feed row has been on screen while featured here: never featured again. */

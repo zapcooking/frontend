@@ -1,4 +1,6 @@
 <script lang="ts">
+  import { isSensitive, previewContent } from '$lib/contentWarning';
+  import SensitiveCover from '../../components/SensitiveCover.svelte';
   import { page } from '$app/stores';
   import { goto } from '$app/navigation';
   import { get } from 'svelte/store';
@@ -137,17 +139,17 @@ import BiteRecipeLink from '../../components/bites/BiteRecipeLink.svelte';
   $: videoMeta = event && isVideoKind(event.kind) ? parseVideoEvent(event) : null;
   $: ogTitle = authorName
     ? `${authorName} on zap.cooking`
-    : videoMeta?.title
+    : videoMeta?.title && !isSensitive(event)
       ? `${videoMeta.title} on zap.cooking`
       : 'Note on zap.cooking';
   $: ogDescription = event
-    ? cleanNoteContent(event.content)
+    ? cleanNoteContent(previewContent(event))
     : 'A note shared on zap.cooking - Food is Open Source';
   // A video's poster outranks a URL scraped from the (usually empty)
   // content — diVine events carry the whole story in imeta.
   $: ogImage =
-    videoMeta?.poster ||
-    (event && extractFirstImageUrl(event.content)) ||
+    (!isSensitive(event) &&
+      (videoMeta?.poster || (event && extractFirstImageUrl(event.content)))) ||
     'https://zap.cooking/social-share.png';
   $: ogCreatedAt = event?.created_at ?? null;
 
@@ -1120,7 +1122,9 @@ import BiteRecipeLink from '../../components/bites/BiteRecipeLink.svelte';
                         class="block text-base leading-relaxed hover:opacity-80"
                         style="color: var(--color-text-secondary)"
                       >
-                        <NoteContent content={parentNote.content} showNostrEmbeds={false} />
+                        <SensitiveCover event={parentNote}>
+                          <NoteContent content={parentNote.content} showNostrEmbeds={false} />
+                        </SensitiveCover>
                       </a>
                     {/if}
                     <!-- Parent note actions -->

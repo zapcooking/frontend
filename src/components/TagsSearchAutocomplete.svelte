@@ -4,6 +4,7 @@
   import { mobileSearchOpen } from '$lib/stores/mobileSearch';
   import { recipeTags, type recipeTagSimple, RECIPE_TAGS } from '$lib/consts';
   import { ndk, userPublickey } from '$lib/nostr';
+  import { previewContent } from '$lib/contentWarning';
   import { hiddenPosts } from '$lib/deletedPosts';
   import { nip19 } from 'nostr-tools';
   import { NDKRelaySet, type NDKEvent } from '@nostr-dev-kit/ndk';
@@ -473,7 +474,7 @@
 
         // Notes: kind-1 posts, newest-first, one snippet line each.
         if (event.kind === 1 || event.kind === 1111) {
-          const snippet = (event.content || '').replace(/\s+/g, ' ').trim().slice(0, 90);
+          const snippet = previewContent(event).replace(/\s+/g, ' ').trim().slice(0, 90);
           if (!snippet || get(hiddenPosts).has(event.id)) return;
           const existing = searchResults.notes ?? [];
           if (existing.some((n) => n.id === event.id)) return;

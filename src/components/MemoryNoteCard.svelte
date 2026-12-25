@@ -4,6 +4,7 @@
   import Avatar from './Avatar.svelte';
   import AuthorName from './AuthorName.svelte';
   import NoteContent from './NoteContent.svelte';
+  import SensitiveCover from './SensitiveCover.svelte';
   import { openComposerWithQuote } from '$lib/postComposerStore';
   import { formatDate } from '$lib/utils';
   import { eventIdPath, eventRef } from '$lib/utils/eventUrl';
@@ -91,7 +92,9 @@
     </div>
   </div>
 
-  <NoteContent content={event.content} className="text-sm" />
+  <SensitiveCover {event}>
+    <NoteContent content={event.content} className="text-sm" />
+  </SensitiveCover>
 
   <div class="flex items-center justify-between mt-3">
     <span class="text-xs" style="color: var(--color-text-secondary);">{timeLabel}</span>

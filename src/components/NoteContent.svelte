@@ -9,6 +9,7 @@
   import { VIDEO_KINDS } from '$lib/nip71';
   import ProfileLink from './ProfileLink.svelte';
   import NoteEmbed from './NoteEmbed.svelte';
+  import SensitiveCover from './SensitiveCover.svelte';
   import NofferButton from './clink/NofferButton.svelte';
   import LinkPreview from './LinkPreview.svelte';
   import VideoPreview from './VideoPreview.svelte';
@@ -35,6 +36,7 @@
   export let embedDepth: number = 0; // Track nesting depth to prevent infinite recursion
   export let collapsible: boolean = true; // Enable collapsible long content
   export let maxLength: number = 1000; // Character limit before collapse — was 500, then 1500; 1000 keeps long recipes expandable without dominating the feed
+  /** Without the post, a content warning can't be seen: wrap this in SensitiveCover then. */
   export let event: NDKEvent | undefined = undefined;
 
   let isExpanded: boolean = false;
@@ -552,6 +554,7 @@
      leaving a ~1-line dead gap after the last block element (e.g. below a
      trailing image) on every note. Per-span pre-wrap keeps the author's real
      newlines while letting the container collapse template whitespace. -->
+<SensitiveCover {event}>
 <div class="break-words note-content {className} w-full">
   <div class="note-content-body" class:collapsed={shouldCollapse && !isExpanded}>
   {#each renderParts as part, i (part.key)}
@@ -757,6 +760,7 @@
     onClose={closeImageModal}
   />
 {/if}
+</SensitiveCover>
 
 <style>
   /* Collapsed previews fade the last ~2 lines out under the "View more"
