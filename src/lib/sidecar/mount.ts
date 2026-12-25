@@ -636,6 +636,13 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
       display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 6px;
       min-width: 0; margin-inline-start: auto;
     }
+    .mono-opt-chip { white-space: nowrap; }
+    /* Where they don't fit beside the tools: icons, then icons without their ×. */
+    .mono-opt-chips[data-fold] { gap: 4px; }
+    .mono-opt-chips[data-fold] .mono-opt-chip-label { display: none; }
+    .mono-opt-chips[data-fold="2"] .mono-opt-chip { padding: 0; }
+    .mono-opt-chips[data-fold="2"] .mono-opt-chip-open { width: 28px; height: 28px; justify-content: center; }
+    .mono-opt-chips[data-fold="2"] .mono-opt-chip-x { display: none; }
     .mono-opt-chips:empty, .mono-opt-chips[hidden] { display: none; }
     .mono-opt-chip {
       display: inline-flex; align-items: center; gap: 5px;
@@ -7231,7 +7238,12 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
       const openBtn = document.createElement('button');
       openBtn.type = 'button';
       openBtn.className = 'mono-opt-chip-open';
-      openBtn.append(ph(Icon, 13, 'bold'), document.createTextNode(label));
+      const name = document.createElement('span');
+      name.className = 'mono-opt-chip-label';
+      name.textContent = label;
+      openBtn.append(ph(Icon, 13, 'bold'), name);
+      openBtn.title = label;
+      openBtn.setAttribute('aria-label', label); // it may be only its icon
       openBtn.addEventListener('click', onOpen);
       const xBtn = document.createElement('button');
       xBtn.type = 'button';
@@ -7306,6 +7318,18 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
     }
 
     optChipsEl.hidden = optChipsEl.childElementCount === 0;
+    fitOptionChips();
+  }
+
+  /** Chosen options stay in the tools' row: they give up their names, then their ×, not push the page down. */
+  function fitOptionChips() {
+    delete optChipsEl.dataset.fold;
+    if (optChipsEl.hidden) return;
+    const below = () => optChipsEl.getBoundingClientRect().top > segs.more.getBoundingClientRect().bottom;
+    for (const fold of ['1', '2']) {
+      if (!below()) return;
+      optChipsEl.dataset.fold = fold;
+    }
   }
 
   // What opened the menu, which it opens above: ⋯, or the clock beside Post.
@@ -10109,6 +10133,17 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
   const dockStripObserver =
     typeof ResizeObserver !== 'undefined' ? new ResizeObserver(fitDockStrip) : null;
   dockStripObserver?.observe(dockStripEl);
+  // Only its width matters: folding the options changes the row's height itself.
+  let actionsWidth = -1;
+  const actionsObserver =
+    typeof ResizeObserver !== 'undefined'
+      ? new ResizeObserver(() => {
+          if (actionsEl.clientWidth === actionsWidth) return;
+          actionsWidth = actionsEl.clientWidth;
+          fitOptionChips();
+        })
+      : null;
+  actionsObserver?.observe(actionsEl);
 
   // ── boot ───────────────────────────────────────────────────────
   restoreSavedDraft();
@@ -10462,6 +10497,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
       unsubUploaded();
       sheetObserver?.disconnect();
       dockStripObserver?.disconnect();
+      actionsObserver?.disconnect();
       scrollTarget.removeEventListener('scroll', onScroll);
       document.removeEventListener('selectionchange', onSelectionChange);
       document.removeEventListener('pointerdown', onRelayPointerDown, true);

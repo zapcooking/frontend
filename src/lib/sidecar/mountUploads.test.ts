@@ -1595,6 +1595,31 @@ describe('what Post sends', () => {
     timerSettings.set(before);
   });
 
+  it('options that no longer fit beside the tools become icons, and keep their names for a screen reader', async () => {
+    await mount({ tab: 'notes', live: true });
+    const row = el('opt-chips');
+    let fits = ''; // the first fold that fits the row; anything wider lands on the next one
+    vi.spyOn(row, 'getBoundingClientRect').mockImplementation(
+      () => ({ top: (row.dataset.fold ?? '0') >= fits ? 0 : 40 }) as DOMRect
+    );
+    const choose = () => {
+      tool('.mono-more-btn');
+      el('more-nsfw').click();
+    };
+    choose();
+    expect(row.dataset.fold).toBeUndefined();
+    for (fits of ['1', '2', '3']) {
+      choose();
+      choose();
+      expect(row.dataset.fold).toBe(fits === '1' ? '1' : '2');
+      expect(row.querySelector('.mono-opt-chip-open')!.getAttribute('aria-label')).toBe('Sensitive (NSFW)');
+    }
+    fits = '0';
+    choose();
+    choose();
+    expect(row.dataset.fold).toBeUndefined();
+  });
+
   it('is Pantry only and sensitive still, after closing and opening the draft again', async () => {
     const first = await mount({ tab: 'notes', live: true });
     type('For members');
