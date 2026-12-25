@@ -63,7 +63,8 @@ vi.mock('$lib/wallet/nwcBackup', () => ({
   deleteBackupFromNostr: vi.fn()
 }));
 
-import { walletModalOpen } from '$lib/wallet/walletModalStore';
+import { get } from 'svelte/store';
+import { walletModalOpen, walletModalSuspended } from '$lib/wallet/walletModalStore';
 import WalletPanel from './WalletPanel.svelte';
 
 let panel: SvelteComponent;
@@ -131,4 +132,33 @@ it('every relay answered: it is connected and saved again without a question', a
   expect(text()).not.toContain(QUESTION);
   expect(m.connect).toHaveBeenCalledTimes(1);
   expect(m.saveAgain).toHaveBeenCalledTimes(1);
+});
+
+it('the question opens above the wallet window, and Escape answers only the question', async () => {
+  await restore(false);
+  const question = document.querySelector<HTMLElement>('[aria-labelledby="uncertain-backup-title"]')!;
+  const layer = Number(/(?:^|\s)z-\[?(\d+)\]?/.exec(question.parentElement!.className)?.[1]);
+  // Modal.svelte's backdrop, which the wallet window sits in, is at 10000.
+  expect(layer).toBeGreaterThan(10000);
+  expect(get(walletModalSuspended)).toBe(true);
+
+  window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
+  await new Promise((r) => setTimeout(r));
+  expect(text()).not.toContain(QUESTION);
+  expect(get(walletModalOpen)).toBe(true);
+  expect(get(walletModalSuspended)).toBe(false);
+  expect(m.connect).not.toHaveBeenCalled();
+});
+
+it('says it is looking while the relays are asked', async () => {
+  let answer: (v: null) => void = () => {};
+  m.restore.mockReturnValue(new Promise((r) => (answer = r)));
+  panel = new WalletPanel({ target: document.body });
+  await press('NWC (Nostr Wallet Connect)');
+  await press('Restore from Nostr Backup');
+  expect(text()).toContain('Looking for your backup...');
+  answer(null);
+  for (let i = 0; i < 5; i++) await new Promise((r) => setTimeout(r));
+  expect(text()).not.toContain('Looking for your backup...');
+  expect(text()).toContain('No NWC backup found');
 });

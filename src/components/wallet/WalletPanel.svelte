@@ -205,6 +205,8 @@
   let selectedWalletType: WalletKind | null = null;
   let nwcConnectionString = '';
   let isConnecting = false;
+  /** Asking relays for the wallet backup, which can take several seconds. */
+  let isFindingNwcBackup = false;
   let errorMessage = '';
   let successMessage = '';
   let sparkMnemonic = '';
@@ -2866,11 +2868,13 @@
 
   async function handleRestoreNwcFromNostr() {
     isConnecting = true;
+    isFindingNwcBackup = true;
     errorMessage = '';
     const pubkey = $userPublickey;
 
     try {
       const restored = await restoreNwcFromAnyApp(pubkey, askAgain());
+      isFindingNwcBackup = false;
       // Someone else signed in meanwhile: this wallet isn't theirs.
       if ($userPublickey !== pubkey) return;
       if (!restored) {
@@ -2888,6 +2892,7 @@
       errorMessage = getSignerErrorMessage(e, 'Failed to restore from Nostr');
     } finally {
       isConnecting = false;
+      isFindingNwcBackup = false;
     }
   }
 
@@ -5159,7 +5164,7 @@
               class="w-full spark-glow"
             >
               <CloudArrowDownIcon size={18} />
-              Restore from Nostr Backup
+              {isFindingNwcBackup ? 'Looking for your backup...' : 'Restore from Nostr Backup'}
             </Button>
             <p class="text-xs text-caption text-center mt-2">
               Recommended — reconnects the wallet you already set up.
@@ -5215,7 +5220,7 @@
               disabled={isConnecting}
             >
               <CloudArrowDownIcon size={16} />
-              Restore from Nostr Backup
+              {isFindingNwcBackup ? 'Looking for your backup...' : 'Restore from Nostr Backup'}
             </button>
             {#if nwcBackupExists === false}
               <p class="mt-4 text-xs text-caption text-center">No backup found on relays.</p>
@@ -5686,14 +5691,18 @@
   {#if showSparkCreateConfirmModal && portalTarget}
     <div use:portal={portalTarget}>
       <div
-        class="fixed inset-0 bg-black/50 flex z-50 p-4"
+        class="fixed inset-0 bg-black/50 flex z-[10001] p-4"
         style="display: flex; align-items: center; justify-content: center;"
       >
         <div
           class="rounded-2xl p-6 max-w-sm w-full max-h-[90vh] overflow-y-auto"
           style="background-color: var(--color-bg-primary);"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="spark-create-title"
+          use:stackedDialog={{ onEscape: () => (showSparkCreateConfirmModal = false) }}
         >
-          <h2 class="text-xl font-bold mb-2" style="color: var(--color-text-primary)">
+          <h2 id="spark-create-title" class="text-xl font-bold mb-2" style="color: var(--color-text-primary)">
             Create new wallet?
           </h2>
           <p class="text-caption mb-4">
@@ -5869,14 +5878,18 @@
   {#if showSyncConfirmModal && portalTarget}
     <div use:portal={portalTarget}>
       <div
-        class="fixed inset-0 bg-black/50 flex z-50 p-4"
+        class="fixed inset-0 bg-black/50 flex z-[10001] p-4"
         style="display: flex; align-items: center; justify-content: center;"
       >
         <div
           class="rounded-2xl p-6 max-w-sm w-full max-h-[90vh] overflow-y-auto"
           style="background-color: var(--color-bg-primary);"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="spark-sync-title"
+          use:stackedDialog={{ onEscape: () => !isSyncingProfile && (showSyncConfirmModal = false) }}
         >
-          <h2 class="text-xl font-bold mb-2" style="color: var(--color-text-primary)">
+          <h2 id="spark-sync-title" class="text-xl font-bold mb-2" style="color: var(--color-text-primary)">
             Sync to Profile
           </h2>
           <p class="text-caption mb-4">
@@ -5917,14 +5930,18 @@
   {#if showNwcSyncConfirmModal && portalTarget}
     <div use:portal={portalTarget}>
       <div
-        class="fixed inset-0 bg-black/50 flex z-50 p-4"
+        class="fixed inset-0 bg-black/50 flex z-[10001] p-4"
         style="display: flex; align-items: center; justify-content: center;"
       >
         <div
           class="rounded-2xl p-6 max-w-sm w-full max-h-[90vh] overflow-y-auto"
           style="background-color: var(--color-bg-primary);"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="nwc-sync-title"
+          use:stackedDialog={{ onEscape: () => !isSyncingProfile && (showNwcSyncConfirmModal = false) }}
         >
-          <h2 class="text-xl font-bold mb-2" style="color: var(--color-text-primary)">
+          <h2 id="nwc-sync-title" class="text-xl font-bold mb-2" style="color: var(--color-text-primary)">
             Sync to Profile
           </h2>
           <p class="text-caption mb-4">
@@ -5966,7 +5983,7 @@
   {#if uncertainNwcBackup && portalTarget}
     <div use:portal={portalTarget}>
       <div
-        class="fixed inset-0 bg-black/50 flex z-50 p-4"
+        class="fixed inset-0 bg-black/50 flex z-[10001] p-4"
         style="display: flex; align-items: center; justify-content: center;"
       >
         <div
@@ -5975,6 +5992,7 @@
           role="dialog"
           aria-modal="true"
           aria-labelledby="uncertain-backup-title"
+          use:stackedDialog={{ onEscape: () => (uncertainNwcBackup = null) }}
         >
           <h2
             id="uncertain-backup-title"
@@ -6013,14 +6031,18 @@
   {#if showDeleteAddressConfirmModal && portalTarget}
     <div use:portal={portalTarget}>
       <div
-        class="fixed inset-0 bg-black/50 flex z-50 p-4"
+        class="fixed inset-0 bg-black/50 flex z-[10001] p-4"
         style="display: flex; align-items: center; justify-content: center;"
       >
         <div
           class="rounded-2xl p-6 max-w-sm w-full max-h-[90vh] overflow-y-auto"
           style="background-color: var(--color-bg-primary);"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="delete-address-title"
+          use:stackedDialog={{ onEscape: () => !isDeletingAddress && (showDeleteAddressConfirmModal = false) }}
         >
-          <h2 class="text-xl font-bold mb-2" style="color: var(--color-text-primary)">
+          <h2 id="delete-address-title" class="text-xl font-bold mb-2" style="color: var(--color-text-primary)">
             Delete Lightning Address
           </h2>
           <p class="text-caption mb-4">Are you sure you want to delete your lightning address?</p>
@@ -6473,7 +6495,7 @@
        `position: fixed` is relative to the viewport, not the dialog. -->
   {#if showQrCamera && portalTarget}
     <div use:portal={portalTarget}>
-      <div class="fixed inset-0 bg-black z-[60] flex flex-col">
+      <div class="fixed inset-0 bg-black z-[10001] flex flex-col">
         <div class="flex items-center justify-between p-4">
           <span class="text-white text-sm font-medium">Point camera at QR code</span>
           <button
