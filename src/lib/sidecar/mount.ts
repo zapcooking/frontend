@@ -10128,7 +10128,8 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
     blankSinceOpen = false;
     pollDraft = null;
     media.length = 0;
-    applySend(undefined); // not the choices of the draft restored above
+    // This post's choices, not those of the draft restored above.
+    applySend(restore.sensitive ? { sensitive: true } : undefined);
     relayMode = restore.relayMode;
     const rawMedia = Array.isArray(restoredDraft?.media)
       ? (restoredDraft.media as MediaAttachment[])

@@ -7571,11 +7571,11 @@ window.SidecarCore = (function () {
       if (d.poll().ends.kind === 'at' && d.poll().ends.at) {
         // datetime-local wants local wall time with no zone, which is what an author
         // picked in the first place; toISOString would shift it by the offset.
-        const d = new Date(d.poll().ends.at * 1000);
+        const when = new Date(d.poll().ends.at * 1000);
         const pad = (n) => String(n).padStart(2, '0');
         custom.value =
-          d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate()) +
-          'T' + pad(d.getHours()) + ':' + pad(d.getMinutes());
+          when.getFullYear() + '-' + pad(when.getMonth() + 1) + '-' + pad(when.getDate()) +
+          'T' + pad(when.getHours()) + ':' + pad(when.getMinutes());
       }
       custom.addEventListener('change', () => {
         const at = custom.value ? Math.floor(new Date(custom.value).getTime() / 1000) : 0;

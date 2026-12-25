@@ -27,6 +27,8 @@ const h = vi.hoisted(() => ({
   posted: [] as Array<{ content: string; tags: string[][]; mode: string }>,
   /** How each post handed to the scheduler is to be sent. */
   scheduled: [] as object[],
+  /** And the last one's tags. */
+  scheduledTags: [] as string[][],
   gaveUp: (_address: string) => {},
   /** The recipe and article drafts on relays, and whether they could be read. */
   remote: [] as unknown[],
@@ -54,7 +56,11 @@ vi.mock('$lib/nostr', () => ({
 vi.mock('$lib/scheduleClient', async () => ({
   ...((await vi.importActual('$lib/scheduleClient')) as object),
   signForSchedule: async (event: object) => ({ ok: true, event }),
-  scheduleEvent: async (_event: object, how: object) => (h.scheduled.push(how), { ok: true })
+  scheduleEvent: async (event: { tags: string[][] }, how: object) => {
+    h.scheduledTags = event.tags;
+    h.scheduled.push(how);
+    return { ok: true };
+  }
 }));
 vi.mock('$lib/nip37DraftService', () => ({
   fetchRemoteDraftSet: async () => ({ drafts: h.remote, foreignIds: [], complete: h.readable }),
@@ -161,6 +167,7 @@ import { createEmptyDraft } from '$lib/articleEditor';
 import { createEmptyRecipeState } from './recipeBridge';
 import { nip19 } from 'nostr-tools';
 import { NOTE_DRAFT, RECIPE_DRAFTS, draftKey } from '$lib/draftStorage';
+import { restoreForComposer } from '$lib/scheduledList';
 import { contentSum, loadDrafts as loadNotes, storeDrafts as storeNotes, type ComposerDraft } from '$lib/composerDrafts';
 import { deleteReplyDraft, getReplyDraft } from '$lib/replyDraftStore';
 
@@ -357,7 +364,7 @@ describe('an upload and a draft that was not saved yet', () => {
     first.destroy();
     localStorage.setItem(draftKey(NOTE_DRAFT, h.pubkey), JSON.stringify({ content: 'The unsent post', media: [] }));
     const restore = {
-      poll: null, zapPoll: null, relayMode: 'all' as const, publishAt: 0, openPicker: false, rescheduling: null
+      poll: null, zapPoll: null, relayMode: 'all' as const, sensitive: false, publishAt: 0, openPicker: false, rescheduling: null
     };
     const handle = await mount({ tab: 'notes', initialRestore: restore });
     choose(
@@ -1223,7 +1230,7 @@ describe('one draft in the place of another', () => {
       tab,
       onClose: () => {},
       initialRestore: {
-        poll: null, zapPoll: null, relayMode: 'all', publishAt, openPicker: false,
+        poll: null, zapPoll: null, relayMode: 'all', sensitive: false, publishAt, openPicker: false,
         rescheduling: { id: 'e'.repeat(64), publishAt }
       } as never
     });
@@ -1671,6 +1678,44 @@ describe('what Post sends', () => {
     expect(stored()[0]?.send?.relays).toBeUndefined();
   });
 
+  for (const kind of [1, 1068]) for (const again of ['posted again', 'rescheduled'])
+    it(`${kind === 1 ? 'a note' : 'a poll'} ${again} is still marked as sensitive`, async () => {
+      const now = Math.floor(Date.now() / 1000);
+      const replace = again === 'rescheduled';
+      const event = {
+        id: 'e'.repeat(64), pubkey: h.pubkey, sig: '', kind, content: 'Hog day', created_at: now + 86_400,
+        tags: [['content-warning', ''], ...(kind === 1 ? [] : [['option', 'a', 'Ham'], ['option', 'b', 'Lard']])]
+      };
+      const { draft, restore } = restoreForComposer(
+        { id: event.id, event, status: replace ? 'pending' : 'failed', publishAt: event.created_at, relayMode: 'all', relays: [] } as never,
+        now,
+        { replace }
+      );
+      localStorage.setItem(draftKey(NOTE_DRAFT, h.pubkey), JSON.stringify(draft));
+      await mount({
+        tab: 'notes', live: true,
+        initialRestore: { ...restore, openPicker: false, ...(replace ? {} : { publishAt: 0 }) }
+      });
+      countdown(false);
+      expect(chips()).toContain('Sensitive');
+      el('post').click();
+      await vi.waitFor(() => expect(h.posted.length + h.scheduled.length).toBe(1));
+      expect(replace ? h.scheduledTags : h.posted[0].tags).toContainEqual(['content-warning', '']);
+    });
+
+  it('opens a poll again that ends on a date picked by hand', async () => {
+    const at = Math.floor(new Date(2030, 0, 2, 3, 4).getTime() / 1000);
+    const poll = { options: ['Ham', 'Lard'], multiple: false, ends: { kind: 'at', at } };
+    store({ id: 'p1', kind: 'poll', text: 'Which?', poll });
+    const handle = await mount({ tab: 'polls' });
+    const ends = () => container.querySelector<HTMLInputElement>('.poll-ends-custom')!.value;
+    expect(ends()).toBe('2030-01-02T03:04');
+    handle.setTab('notes');
+    handle.setTab('polls');
+    expect(ends()).toBe('2030-01-02T03:04');
+    expect(container.querySelectorAll('.poll-option-input')).toHaveLength(2);
+  });
+
   it('does not offer to post a scheduled post now when it is being moved', async () => {
     localStorage.setItem(draftKey(NOTE_DRAFT, h.pubkey), JSON.stringify({ content: 'Moved', media: [] }));
     const publishAt = Math.floor(Date.now() / 1000) + 86_400;
@@ -1678,7 +1723,7 @@ describe('what Post sends', () => {
       tab: 'notes',
       live: true,
       initialRestore: {
-        poll: null, zapPoll: null, relayMode: 'all', publishAt, openPicker: false,
+        poll: null, zapPoll: null, relayMode: 'all', sensitive: false, publishAt, openPicker: false,
         rescheduling: { id: 'e'.repeat(64), publishAt, relayMode: 'all', relays: [] }
       }
     });
@@ -1911,7 +1956,7 @@ describe('what Post sends', () => {
     const handle = await mount({
       tab: 'notes',
       initialRestore: {
-        poll: null, zapPoll: null, relayMode: 'pantry', publishAt: 0, openPicker: false, rescheduling: null
+        poll: null, zapPoll: null, relayMode: 'pantry', sensitive: false, publishAt: 0, openPicker: false, rescheduling: null
       }
     });
     choose(

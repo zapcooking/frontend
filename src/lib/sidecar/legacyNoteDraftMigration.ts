@@ -1,5 +1,5 @@
 import { stripAttachmentUrlLines, type MediaAttachment } from '$lib/composerMedia';
-import { draftHasContent, type DraftFields, type DraftMedia } from '$lib/composerDrafts';
+import { draftHasContent, type DraftFields, type DraftMedia, type SendChoices } from '$lib/composerDrafts';
 import type { PollConfig, ZapPollConfig } from '$lib/polls';
 import { pollDraftFromRestore } from './pollBridge';
 
@@ -104,12 +104,21 @@ export function parseLegacyNoteDraft(
       ? parsed.replacesUnsent.trim()
       : undefined;
 
+  // How a scheduled or unsent post opened again was to go out.
+  const sent =
+    parsed.send && typeof parsed.send === 'object' ? (parsed.send as Record<string, unknown>) : {};
+  const send: SendChoices = {
+    ...(sent.pantryOnly === true ? { pantryOnly: true } : {}),
+    ...(sent.sensitive === true ? { sensitive: true } : {})
+  };
+
   const fields: DraftFields = {
     kind: poll ? 'poll' : 'note',
     text: cleanedText,
     media,
     poll,
-    ...(replacesUnsent ? { replacesUnsent } : {})
+    ...(replacesUnsent ? { replacesUnsent } : {}),
+    ...(Object.keys(send).length ? { send } : {})
   };
 
   if (!draftHasContent(fields)) return null;

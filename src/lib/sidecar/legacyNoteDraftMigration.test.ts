@@ -75,6 +75,13 @@ describe('parseLegacyNoteDraft', () => {
     expect(parsed!.fields.replacesUnsent).toBe('unsent-42');
   });
 
+  it('keeps Pantry only and Sensitive of a post opened again before a reload', () => {
+    const send = { pantryOnly: true, sensitive: true };
+    const parsed = parseLegacyNoteDraft(JSON.stringify({ content: 'For members', media: [], send }));
+    expect(parsed!.fields.send).toEqual(send);
+    expect(parseLegacyNoteDraft(JSON.stringify({ content: 'Soup' }))!.fields).not.toHaveProperty('send');
+  });
+
   it('migrates a media-only legacy draft that uses images/videos without text', () => {
     const raw = JSON.stringify({
       content: '',
