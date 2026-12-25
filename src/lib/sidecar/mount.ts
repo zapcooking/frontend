@@ -458,7 +458,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
     b.appendChild(ph(Icon));
     return b;
   }
-  let currentTab: MonoTab = opts.tab || 'notes';
+  let currentTab: MonoTab = opts.replyContext ? 'notes' : opts.tab || 'notes';
   let posting = false;
   /** While something is going out, the composer takes no input: no edits, no other
    *  draft or tab, no closing. What comes back is about what was sent. */
@@ -862,6 +862,8 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
          Never less than that, or its text would lie over the pictures. */
       :scope.mono-in-modal .compose-sheet[data-tab="notes"] .compose-editor-wrap { flex: 1 1 0; min-height: 160px; display: flex; flex-direction: column; }
       :scope.mono-in-modal .compose-sheet[data-tab="notes"] .compose-editor { flex: 1 1 0; min-height: 160px; max-height: none; }
+      :scope.mono-in-modal .compose-sheet.mono-reply[data-tab="notes"] :is(.compose-editor-wrap, .compose-editor) { min-height: 100px; }
+      :scope.mono-in-modal .compose-sheet.mono-reply[data-tab="notes"] [data-mono="slot"]:has(> .compose-editor-wrap) { flex-basis: 100px; }
       /* Its preview takes the same room, so the footer is on the edge there too. */
       :scope.mono-in-modal .compose-sheet[data-tab="notes"] [data-mono="slot"]:has(> .compose-preview) {
         flex: 1 0 auto; display: flex; flex-direction: column;
@@ -1290,7 +1292,9 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
     .compose-who { gap: 8px; }
     .compose-av { width: 26px; height: 26px; }
     .compose-name { font-size: 13.5px; }
-    .compose-editor { min-height: 260px; }
+    .compose-editor { min-height: 160px; }
+    /* A reply is short, and shares the dialog with the note it answers. */
+    .compose-sheet.mono-reply .compose-editor { min-height: 100px; }
     .compose-sheet:has(.poll-editor:not(.hidden)) .compose-editor { min-height: 120px; }
     .compose-sheet.mono-previewing .compose-media-note,
     .compose-sheet:not([data-tab="notes"]) .compose-media-note { display: none; }
@@ -1545,6 +1549,10 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
     .mono-reply-target {
       margin: 0 0 12px;
     }
+    /* A reminder of what is being answered, not the whole of it: the photo is
+       a strip (its button opens it in full) and long text scrolls. */
+    .mono-reply-target.is-open .reply-target-body { max-height: 170px; }
+    .compose-page .mono-reply-target .note-media-wrap .note-media { max-height: 110px; }
     .mono-reply-target .reply-target-label {
       display: flex;
       align-items: center;
@@ -2588,9 +2596,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
   const visibleTabs = lockedTab
     ? []
     : isReplyMode
-      ? replyContext?.allowPoll === false
-        ? []
-        : MONO_TABS.filter((t) => t.id === 'notes' || t.id === 'polls')
+      ? []
       : MONO_TABS;
   if (visibleTabs.length === 0) {
     kindsEl.hidden = true;
@@ -3231,14 +3237,10 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
     if (rescheduling) return true;
     if (isReplyMode) {
       if (!replyDraftKey || !mountOwner) return true;
-      const nowSecs = Math.floor(Date.now() / 1000);
       saveReplyDraft(replyDraftKey, mountOwner, {
         text: editorApi.getText(),
-        // The pictures and the poll are both kept, whichever tab is showing.
         media: toReplyMediaAttachments(media),
-        poll: pollConfigFromDraft(pollDraft as PollDraft | null, nowSecs),
-        pollDraft: pollDraft as PollDraft | null,
-        tab: editorTab,
+        poll: null,
         send: sendChoices()
       });
       session.savedReply = replyIsSaved();
@@ -4346,16 +4348,16 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
         if (rec) {
           applySend(rec.send);
           editorApi.setText(rec.text || '');
+          // Replies had polls once. What was written in one is kept, as text.
+          const pollLines = (replyPollDraft(rec, Math.floor(Date.now() / 1000))?.options || [])
+            .map((o) => o.trim())
+            .filter(Boolean);
+          if (pollLines.length) {
+            editorApi.setText([rec.text, pollLines.join('\n')].filter((t) => t?.trim()).join('\n\n'));
+          }
           const restoredMedia = fromReplyMediaAttachments(rec.media);
           media.push(...restoredMedia);
           for (const m of media) if (m) dockSeen.add(m);
-          if (rec.poll && replyContext?.allowPoll !== false) {
-            pollDraft = replyPollDraft(rec, Math.floor(Date.now() / 1000));
-            if (rec.tab !== 'notes') {
-              currentTab = 'polls';
-              editorTab = 'polls';
-            }
-          }
         }
       }
       renderThumbs();
@@ -6511,16 +6513,15 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
       : null;
 
     if (isReplyMode && replyContext) {
-      const replyContent = asPoll ? text : SidecarCore.composeNoteContent(text, media);
+      const replyContent = SidecarCore.composeNoteContent(text, media);
       const replyExtraTags: string[][] = [
         ...(isSensitive ? [['content-warning', '']] : []),
         ...pTags,
         ...qTags,
         ...hashtagTags,
-        ...(pollData ? pollData.tags : SidecarCore.imetaTagsForMedia(media)),
+        ...SidecarCore.imetaTagsForMedia(media),
         ...(replyContext.extraTags || [])
       ];
-      const contentKind = pollData ? pollData.kind : undefined;
 
       if (!live || dryRunRequested()) {
         console.info('[monocomposer dry-run reply]', {
@@ -6528,7 +6529,6 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
           replyTo: replyContext.replyTo?.id,
           content: replyContent,
           extraTags: replyExtraTags,
-          contentKind,
           powBits
         });
         showToast('success', 'Dry run: would publish reply');
@@ -6546,9 +6546,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
         const draftSnapshot = {
           text: editorApi.getText(),
           media: toReplyMediaAttachments(media),
-          poll: pollConfigFromDraft(pollDraft as PollDraft | null, nowSecs),
-          pollDraft: pollDraft as PollDraft | null,
-          tab: editorTab,
+          poll: null,
           send: sendChoices()
         };
         const bits = powBits;
@@ -6574,7 +6572,6 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
           replyTo: replyContext.replyTo,
           content: replyContent,
           extraTags: replyExtraTags,
-          contentKind,
           bits,
           draft: draftSnapshot,
           pubkey: mountOwner || me(),
@@ -6603,7 +6600,6 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
           replyTo: replyContext.replyTo,
           content: replyContent,
           extraTags: replyExtraTags,
-          contentKind,
           signingStrategy: 'explicit-with-timeout',
           beforeSign: async () => {
             await assertMountOwnerForSign();
@@ -7049,7 +7045,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
 
   // ── the editor (Notes and Polls share it) ────────────────────
   const editorApi = composer.createMentionEditor({
-    placeholder: replyContext?.placeholder || 'What are you eating, cooking, or loving?',
+    placeholder: replyContext?.placeholder || (isReplyMode ? 'Write a reply...' : 'What are you eating, cooking, or loving?'),
     onChange: () => {
       draftSaveSoon();
       refreshPostState();
@@ -9599,7 +9595,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
     if (showPreview) {
       const preview = document.createElement('div');
       preview.className = 'compose-preview compose-preview-lg';
-      preview.style.cssText = 'min-height:240px';
+      preview.style.cssText = `min-height:${currentTab === 'notes' ? (isReplyMode ? 100 : 160) : 240}px`;
       if (currentTab === 'notes' || currentTab === 'polls') {
         // Into a .preview-body, as Sidecar does: its preview rules (mentions in
         // the accent, bold) are written against that box.
@@ -9624,6 +9620,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
   // for the tab's kind.
   const SHEET_MODE: Record<MonoTab, string> = { notes: 'note', polls: 'note', recipes: 'recipe', reads: 'article' };
   const sheetEl = page.querySelector('.compose-sheet') as HTMLElement;
+  sheetEl.classList.toggle('mono-reply', isReplyMode);
 
   // The tab change is reported at the END, after the pane is built. A
   // listener may answer by calling setTab, and building a pane can run
@@ -10491,7 +10488,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
       closeDraftsPane();
       // Already there: nothing to rebuild (the modal echoes back the tab
       // the composer just reported).
-      if (tab === currentTab) return;
+      if (tab === currentTab || isReplyMode) return;
       setPane(tab);
     },
     /** Load a specific recipe draft by id (or blank when null/'__new__'). */
