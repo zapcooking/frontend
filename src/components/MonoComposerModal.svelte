@@ -247,10 +247,10 @@
       disabled={posting}
       on:click={handleClose}
     >
-      <ArrowLeftIcon size={22} />
+      <ArrowLeftIcon size={16} weight="bold" />
     </button>
-    <img src="/zapcooking-text-light.svg" class="h-4 w-auto dark:hidden" alt="zap.cooking" />
-    <img src="/zapcooking-text-dark.svg" class="h-4 w-auto hidden dark:block" alt="zap.cooking" />
+    <img src="/zapcooking-text-light.svg" class="h-[22px] w-auto dark:hidden" alt="zap.cooking" />
+    <img src="/zapcooking-text-dark.svg" class="h-[22px] w-auto hidden dark:block" alt="zap.cooking" />
   </svelte:fragment>
   <h2 id="title" class="sr-only">Composer</h2>
   {#if mountError}
@@ -269,17 +269,17 @@
     justify-content: center;
     width: 44px;
     height: 44px;
-    margin-right: 4px;
+    margin-right: 0;
     border-radius: 9999px;
     color: var(--color-text-primary);
     cursor: pointer;
     position: relative;
   }
-  /* Smaller than the 44px target, so it sits clear of the bar's edges. */
+  /* As tall as the logo beside it, inside the 44px target. */
   .composer-back::before {
     content: '';
     position: absolute;
-    inset: 6px;
+    inset: 10px;
     border-radius: 9999px;
     transition: background-color 0.15s ease-out;
   }
