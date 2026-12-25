@@ -229,7 +229,7 @@ const cleanedVideos = new WeakSet<File>();
  * cleaned; anything else is refused, because it can't be shown to be clean.
  * Throws with a message for the person posting.
  */
-async function removeVideoLocation(file: File): Promise<File> {
+export async function removeVideoLocation(file: File): Promise<File> {
   if (cleanedVideos.has(file)) return file;
   const source = await file.arrayBuffer().catch(() => {
     throw new Error("We couldn't read this video, so it wasn't uploaded. Try choosing it again.");

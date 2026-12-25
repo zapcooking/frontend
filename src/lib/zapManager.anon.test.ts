@@ -25,6 +25,7 @@ import { generateSecretKey, getPublicKey } from 'nostr-tools';
 import { ZapManager } from './zapManager';
 import * as routing from '$lib/nip65Routing';
 import { standardRelays } from './consts';
+import { RIGHT_INVOICE } from '../test/fixtures/invoices';
 
 const RECIPIENT = 'b'.repeat(64);
 const PAY_REQUEST = {
@@ -64,7 +65,7 @@ function manager(ndk: NDK): ZapManager {
 }
 
 beforeEach(() => {
-  fetchMock = vi.fn(async () => ({ ok: true, json: async () => ({ pr: 'lnbc1invoice' }) }));
+  fetchMock = vi.fn(async () => ({ ok: true, json: async () => ({ pr: RIGHT_INVOICE }) }));
   vi.stubGlobal('fetch', fetchMock);
   vi.mocked(routing.resolveAuthorPubkey).mockClear();
   vi.mocked(routing.zapReceiptRelayUrls).mockClear();
@@ -93,7 +94,7 @@ describe('createZap — anonymous', () => {
       anonymous: true
     });
 
-    expect(result.invoice).toBe('lnbc1invoice');
+    expect(result.invoice).toBe(RIGHT_INVOICE);
     const req = sentZapRequest();
     expect(req.tags).toContainEqual(['anon']);
     expect(req.tags).toContainEqual(['p', RECIPIENT, 'wss://recipient-read.example']);

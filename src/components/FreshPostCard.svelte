@@ -201,6 +201,7 @@
     <div class="flex-shrink-0 ml-2">
       <PostActionsMenu
         {event}
+        canReport={false}
         on:share={(e) => dispatch('share', { url: e.detail.url, event })}
         on:downloadImage={(e) => dispatch('downloadImage', e.detail)}
       >

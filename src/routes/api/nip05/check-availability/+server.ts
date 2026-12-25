@@ -16,6 +16,7 @@
 import { json, type RequestHandler } from '@sveltejs/kit';
 import { env } from '$env/dynamic/private';
 import { isReservedName } from '$lib/reservedNames';
+import { pantryUrl } from '$lib/pantry.server';
 
 export const GET: RequestHandler = async ({ url, platform }) => {
   // Membership feature flag guard
@@ -63,7 +64,7 @@ export const GET: RequestHandler = async ({ url, platform }) => {
     }
     
     // Check availability with members API
-    const checkRes = await fetch(`https://pantry.zap.cooking/api/nip05/check/${encodeURIComponent(username)}`, {
+    const checkRes = await fetch(pantryUrl(`/api/nip05/check/${encodeURIComponent(username)}`), {
       method: 'GET',
       headers: {
         'Authorization': `Bearer ${API_SECRET}`,

@@ -15,6 +15,7 @@
   import { ndk, userPublickey } from '$lib/nostr';
   import { mutedPubkeys, muteListStore } from '$lib/muteListStore';
   import { isEventMutedBy } from '$lib/muteFilter';
+  import { hiddenPosts, reportedPosts } from '$lib/deletedPosts';
   import { judgeReplies, nspamHiddenAuthors } from '$lib/nspam/spamFilter';
   import {
     replyDraftsStore,
@@ -715,6 +716,7 @@ import BiteRecipeLink from '../../components/bites/BiteRecipeLink.svelte';
     (r) =>
       r.kind !== 5 &&
       !deletedReplyIds.has(r.id) &&
+      !$hiddenPosts.has(r.id) &&
       !isEventMutedBy($muteListStore.muteList, r) &&
       !(r.pubkey && $nspamHiddenAuthors.has(r.pubkey))
   );
@@ -966,6 +968,15 @@ import BiteRecipeLink from '../../components/bites/BiteRecipeLink.svelte';
       </p>
       <a href="/bites" class="font-medium text-primary hover:underline">More Bites</a>
     </div>
+  {:else if event && $hiddenPosts.has(event.id)}
+    <div class="py-12 flex flex-col items-center gap-4 text-center" role="status">
+      <p class="text-lg font-medium" style="color: var(--color-text-primary)">
+        {$reportedPosts.has(event.id) ? 'You reported this post.' : 'This post was deleted.'}
+      </p>
+      <button type="button" class="font-medium text-primary hover:underline" on:click={backToFeed}>
+        Back to Feed
+      </button>
+    </div>
   {:else if event && $mutedPubkeys.has(event.author?.hexpubkey || event.pubkey)}
     <!-- Muted user content -->
     <div class="py-12 text-center">
@@ -1037,7 +1048,13 @@ import BiteRecipeLink from '../../components/bites/BiteRecipeLink.svelte';
       <div class="space-y-0">
         {#each contextRows as parentNote, index}
           <div>
-            {#if isEventMutedBy($muteListStore.muteList, parentNote) && !revealedMutedContext.has(parentNote.id)}
+            {#if $hiddenPosts.has(parentNote.id)}
+              <p class="py-3 text-sm italic" style="color: var(--color-caption)">
+                {$reportedPosts.has(parentNote.id)
+                  ? 'You reported this post.'
+                  : 'This post was deleted.'}
+              </p>
+            {:else if isEventMutedBy($muteListStore.muteList, parentNote) && !revealedMutedContext.has(parentNote.id)}
               <!-- Muted ancestor: one opaque line, reveal per row. -->
               <article class="py-3">
                 <button

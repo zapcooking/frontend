@@ -67,7 +67,7 @@ export const POST: RequestHandler = async ({ request, platform }) => {
 
     // KV binding — promo validation and invoice metadata both need it.
     const kv = platform?.env?.GATED_CONTENT ?? null;
-    const isProd = env.NODE_ENV === 'production';
+    const isProd = !import.meta.env.DEV;
     if (!kv && isProd) {
       console.error('[Founders Club Lightning] GATED_CONTENT KV binding missing in production');
       return json({ error: 'Service temporarily unavailable' }, { status: 503 });
@@ -190,7 +190,7 @@ export const POST: RequestHandler = async ({ request, platform }) => {
       errorMessage = error.message;
     }
     
-    const isDev = env.NODE_ENV !== 'production';
+    const isDev = import.meta.env.DEV;
     
     return json(
       { 

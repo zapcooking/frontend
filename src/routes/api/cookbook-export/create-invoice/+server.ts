@@ -33,7 +33,6 @@
  */
 
 import { json, type RequestHandler } from '@sveltejs/kit';
-import { env } from '$env/dynamic/private';
 import { createInvoice as createStrikeInvoice } from '$lib/strikeService.server';
 import {
 	storeExport,
@@ -92,7 +91,7 @@ export const POST: RequestHandler = async ({ request, platform }) => {
 				: 'Recipe Pack';
 
 		const exportId = crypto.randomUUID();
-		if (!kv && env.NODE_ENV === 'production') {
+		if (!kv && !import.meta.env.DEV) {
 			console.error('[cookbook-export] GATED_CONTENT KV binding missing in production');
 			return json({ error: 'Service temporarily unavailable' }, { status: 503 });
 		}

@@ -1,7 +1,7 @@
 <script lang="ts">
 	import Modal from '../../../components/Modal.svelte';
-	import { createGroup } from '$lib/nip29';
-	import { setGroupMetadata } from '$lib/stores/groups';
+	import { startGroup } from '$lib/stores/groups';
+	import { showToast } from '$lib/toast';
 	import { createEventDispatcher } from 'svelte';
 	import GlobeSimpleIcon from 'phosphor-svelte/lib/GlobeSimple';
 	import LockIcon from 'phosphor-svelte/lib/Lock';
@@ -33,18 +33,9 @@
 		error = '';
 
 		try {
-			const groupId = await createGroup(name.trim(), about.trim() || undefined, visibility);
-
-			// Add to local store immediately
-			setGroupMetadata({
-				id: groupId,
-				name: name.trim(),
-				picture: '',
-				about: about.trim(),
-				isPrivate: visibility === 'private',
-				isClosed: false,
-				isRestricted: visibility === 'private'
-			});
+			const { groupId, problem, notice } = await startGroup(name.trim(), about.trim(), visibility);
+			if (problem) showToast('error', problem, 10_000);
+			if (notice) showToast('info', notice);
 
 			dispatch('created', { groupId });
 			open = false;

@@ -29,6 +29,7 @@
   import PencilSimpleIcon from 'phosphor-svelte/lib/PencilSimple';
   import SpinnerIcon from 'phosphor-svelte/lib/SpinnerGap';
   import { muteListStore, mutedPubkeys } from '$lib/muteListStore';
+  import { hiddenPosts, withoutHidden } from '$lib/deletedPosts';
   import { setPubkeyMuted } from '$lib/muteToggle';
   import { requestProvider } from 'webln';
   import { canOneTapZap, sendOneTapZap } from '$lib/oneTapZap';
@@ -47,7 +48,7 @@
   import { withoutMuted } from '$lib/muteFilter';
   import ArticleFeed from '../../../../components/ArticleFeed.svelte';
   import { isBlockedFromReads } from '$lib/reads/moderationClient';
-  import MembershipBeltBadge from '../../../../components/MembershipBeltBadge.svelte';
+  import MemberBadge from '../../../../components/MemberBadge.svelte';
   import { fetchUserStatsFromPrimal, getPrimalCache, type PrimalUserStats } from '$lib/primalCache';
   import LazarusRecoveryModal from '../../../../components/LazarusRecoveryModal.svelte';
   import ArrowCounterClockwiseIcon from 'phosphor-svelte/lib/ArrowCounterClockwise';
@@ -131,6 +132,7 @@
     alt?: string;
   };
   let mediaItems: MediaItem[] = [];
+  $: shownMedia = mediaItems.filter((m) => !$hiddenPosts.has(m.event.id));
   let mediaLoaded = false;
   let loadingMoreMedia = false;
   let hasMoreMedia = true;
@@ -189,7 +191,7 @@
   const readsEmptyEmoji = READS_EMPTY_EMOJIS[Math.floor(Math.random() * READS_EMPTY_EMOJIS.length)];
   $: previewRecipes = withoutMuted(
     $muteListStore.muteList,
-    events.filter((e) => !isHiddenRecipeEvent(e))
+    withoutHidden(events, $hiddenPosts).filter((e) => !isHiddenRecipeEvent(e))
   ).slice(0, RECIPE_PREVIEW_COUNT);
   // Reads for the preview reuse the Reads tab's loader — once fetched,
   // switching to the tab shows the same list with no refetch.
@@ -472,7 +474,7 @@
    * Is this profile muted? From the reader's merged mute list (the device's
    * local mutes plus the NIP-51 list, $lib/muteListStore). This used to
    * fetch kind 10000 itself and write its public p-tags over
-   * localStorage.mutedUsers on every profile visit — every local-only mute
+   * the device's list on every profile visit — every local-only mute
    * was lost, and private (encrypted) NIP-51 mutes were never seen.
    */
   async function checkMuteStatus() {
@@ -1649,7 +1651,7 @@
               <span class="truncate"
                 ><CustomName pubkey={hexpubkey || ''} interactive={false} /></span
               >
-              <MembershipBeltBadge pubkey={hexpubkey || ''} size={20} />
+              <MemberBadge pubkey={hexpubkey || ''} size={20} />
             </h1>
           </button>
           {#if hexpubkey}
@@ -2122,9 +2124,9 @@
           <div class="media-tile-skeleton animate-pulse"></div>
         {/each}
       </div>
-    {:else if mediaItems.length > 0}
+    {:else if shownMedia.length > 0}
       <div class="media-grid">
-        {#each mediaItems as item}
+        {#each shownMedia as item}
           <a href={getMediaEventUrl(item.event)} class="media-tile">
             {#if item.type === 'video'}
               <video

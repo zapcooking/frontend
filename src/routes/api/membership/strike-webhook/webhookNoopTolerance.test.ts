@@ -12,7 +12,7 @@ import { POST } from './+server';
 const mocks = vi.hoisted(() => ({
   handleWebhook: vi.fn(),
   getReceiveRequestReceives: vi.fn(),
-  registerMember: vi.fn(),
+  registerCookPayment: vi.fn(),
   getInvoiceMetadata: vi.fn()
 }));
 
@@ -20,7 +20,7 @@ vi.mock('$lib/strikeService.server', () => ({
   handleWebhook: mocks.handleWebhook,
   getReceiveRequestReceives: mocks.getReceiveRequestReceives
 }));
-vi.mock('$lib/memberRegistration.server', () => ({ registerMember: mocks.registerMember }));
+vi.mock('$lib/membershipPayments.server', () => ({ registerCookPayment: mocks.registerCookPayment }));
 vi.mock('$lib/invoiceMetadataStore.server', () => ({
   getInvoiceMetadata: mocks.getInvoiceMetadata
 }));
@@ -31,13 +31,14 @@ function makeEvent(payload: unknown) {
     headers: { 'x-webhook-signature': 'sig' },
     body: JSON.stringify(payload)
   });
-  return { request, platform: { env: { MEMBERSHIP_ENABLED: 'true' } } } as never;
+  const env = { MEMBERSHIP_ENABLED: 'true', STRIKE_WEBHOOK_SECRET: 'w', STRIKE_API_KEY: 'k' };
+  return { request, platform: { env } } as never;
 }
 
 beforeEach(() => {
   mocks.handleWebhook.mockReset().mockResolvedValue({});
   mocks.getReceiveRequestReceives.mockReset().mockResolvedValue([]);
-  mocks.registerMember.mockReset();
+  mocks.registerCookPayment.mockReset();
   // A note-review credit invoice: its metadata lives under nrcredit:inv:,
   // so the membership store lookup finds nothing.
   mocks.getInvoiceMetadata.mockReset().mockResolvedValue(null);
@@ -54,7 +55,7 @@ describe('membership strike-webhook tolerance of foreign receive requests', () =
     expect(res.status).toBe(200);
     const data = await res.json();
     expect(data.received).toBe(true);
-    expect(mocks.registerMember).not.toHaveBeenCalled();
+    expect(mocks.registerCookPayment).not.toHaveBeenCalled();
     // It never even needs the Strike API for an unknown invoice.
     expect(mocks.getReceiveRequestReceives).not.toHaveBeenCalled();
   });
@@ -79,7 +80,7 @@ describe('membership strike-webhook tolerance of foreign receive requests', () =
     expect(res.status).toBe(200);
     expect((await res.json()).received).toBe(true);
     // Never a 12-month Pro registration that would shadow the genesis_N record.
-    expect(mocks.registerMember).not.toHaveBeenCalled();
+    expect(mocks.registerCookPayment).not.toHaveBeenCalled();
   });
 
   it('200-acknowledges receive-pending without side effects', async () => {
@@ -90,6 +91,6 @@ describe('membership strike-webhook tolerance of foreign receive requests', () =
       })
     );
     expect(res.status).toBe(200);
-    expect(mocks.registerMember).not.toHaveBeenCalled();
+    expect(mocks.registerCookPayment).not.toHaveBeenCalled();
   });
 });

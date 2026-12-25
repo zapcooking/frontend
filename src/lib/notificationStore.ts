@@ -3,7 +3,9 @@ import { browser } from '$app/environment';
 import type NDK from '@nostr-dev-kit/ndk';
 import { NDKKind, NDKRelaySet } from '@nostr-dev-kit/ndk';
 import type { NDKEvent, NDKFilter, NDKSubscription } from '@nostr-dev-kit/ndk';
+import { userPublickey } from '$lib/nostr';
 import { muteListStore, mutedPubkeys } from '$lib/muteListStore';
+import { hiddenPosts } from '$lib/deletedPosts';
 import { isBlockedReadsPointerClient, readsModerationVersion } from '$lib/reads/moderationClient';
 import {
   isPlatedNotificationHidden,
@@ -18,7 +20,7 @@ import { isHellthread } from '$lib/notificationUtils';
 import { judgeReplies, nspamHiddenAuthors, warmNspam } from '$lib/nspam/spamFilter';
 import { decode as decodeBolt11 } from '@gandlaf21/bolt11-decode';
 import { extractZapAmountSats } from '$lib/zapAmount';
-import { isBlockedPubkey } from '$lib/blockedAccounts';
+import { isBlockedPubkey, isHiddenPostId } from '$lib/blockedAccounts';
 
 export interface Notification {
   id: string;
@@ -37,14 +39,18 @@ export interface Notification {
 
 // v7: drop caches written before the cleanContentForPreview lookbehind fix —
 // they contain mentions already mangled to a dangling "nostr: ".
-const STORAGE_KEY = 'zc_notifications_v7';
+// v8: one list per account. Up to v7 every account on the browser shared one, with
+// nothing in it to say whose each entry was, so it can't be split and is dropped.
+const STORAGE_PREFIX = 'zc_notifications_v8_';
 const MAX_STORED_NOTIFICATIONS = 100; // Only store recent notifications for quick load
 
 // Load from localStorage
-function loadNotifications(): Notification[] {
+function loadNotifications(account: string): Notification[] {
   try {
-    localStorage.removeItem('zc_notifications_v6'); // orphaned pre-v7 cache
-    const stored = localStorage.getItem(STORAGE_KEY);
+    localStorage.removeItem('zc_notifications_v6');
+    localStorage.removeItem('zc_notifications_v7');
+    if (!account) return [];
+    const stored = localStorage.getItem(STORAGE_PREFIX + account);
     if (stored) {
       const parsed = JSON.parse(stored) as Notification[];
       // Sort by createdAt descending (most recent first)
@@ -55,10 +61,11 @@ function loadNotifications(): Notification[] {
 }
 
 // Save to localStorage (only recent ones for quick initial load)
-function saveNotifications(notifications: Notification[]) {
+function saveNotifications(account: string, notifications: Notification[]) {
+  if (!account) return;
   try {
     localStorage.setItem(
-      STORAGE_KEY,
+      STORAGE_PREFIX + account,
       JSON.stringify(notifications.slice(0, MAX_STORED_NOTIFICATIONS))
     );
   } catch {}
@@ -86,28 +93,41 @@ function withPlatedUpgrades(stored: Notification[], incoming: Notification[]): N
 
 // Create the store
 function createNotificationStore() {
-  const { subscribe, set, update } = writable<Notification[]>(loadNotifications());
+  // Whose list this is. It changes with the signed-in account.
+  let owner = get(userPublickey) || '';
+  const { subscribe, set, update } = writable<Notification[]>(loadNotifications(owner));
+  const save = (notifications: Notification[]) => saveNotifications(owner, notifications);
+
+  userPublickey.subscribe((pubkey) => {
+    if ((pubkey || '') === owner) return;
+    owner = pubkey || '';
+    set(loadNotifications(owner));
+  });
 
   return {
     subscribe,
 
-    add: (notification: Notification) => {
+    /** `account`: whose it is. Ignored once someone else is signed in. */
+    add: (notification: Notification, account: string) => {
+      if (account !== owner) return;
       update((notifications) => {
         // Don't add duplicates (a cached comment may gain its Plated data)
         if (notifications.some((n) => n.id === notification.id)) {
           const upgraded = withPlatedUpgrades(notifications, [notification]);
-          if (upgraded !== notifications) saveNotifications(upgraded);
+          if (upgraded !== notifications) save(upgraded);
           return upgraded;
         }
         // Add and re-sort by createdAt descending (most recent first)
         // No limit on in-memory, only localStorage is limited
         const updated = [notification, ...notifications].sort((a, b) => b.createdAt - a.createdAt);
-        saveNotifications(updated);
+        save(updated);
         return updated;
       });
     },
 
-    addBulk: (newNotifications: Notification[]): number => {
+    /** `account`: whose they are. Ignored once someone else is signed in. */
+    addBulk: (newNotifications: Notification[], account: string): number => {
+      if (account !== owner) return 0;
       let addedCount = 0;
       update((current) => {
         // Already-stored ids aren't re-added, but a cached comment may gain
@@ -121,13 +141,13 @@ function createNotificationStore() {
         });
         addedCount = toAdd.length;
         if (toAdd.length === 0) {
-          if (notifications !== current) saveNotifications(notifications);
+          if (notifications !== current) save(notifications);
           return notifications;
         }
 
         // No limit on in-memory, only localStorage is limited
         const updated = [...notifications, ...toAdd].sort((a, b) => b.createdAt - a.createdAt);
-        saveNotifications(updated);
+        save(updated);
         return updated;
       });
       return addedCount;
@@ -136,7 +156,7 @@ function createNotificationStore() {
     markAsRead: (id: string) => {
       update((notifications) => {
         const updated = notifications.map((n) => (n.id === id ? { ...n, read: true } : n));
-        saveNotifications(updated);
+        save(updated);
         return updated;
       });
     },
@@ -144,14 +164,14 @@ function createNotificationStore() {
     markAllAsRead: () => {
       update((notifications) => {
         const updated = notifications.map((n) => ({ ...n, read: true }));
-        saveNotifications(updated);
+        save(updated);
         return updated;
       });
     },
 
     clear: () => {
       set([]);
-      localStorage.removeItem(STORAGE_KEY);
+      if (owner) localStorage.removeItem(STORAGE_PREFIX + owner);
     },
 
     getLastTimestamp: (): number => {
@@ -193,11 +213,14 @@ export function visibleFrom(
   muted: ReadonlySet<string>,
   muteList: MuteList | null,
   lookups: ReadonlyMap<string, PlatedRecipeLookup>,
-  spamHidden: ReadonlySet<string>
+  spamHidden: ReadonlySet<string>,
+  hidden: ReadonlySet<string>
 ): Notification[] {
   const byAuthor = list.filter(
     (n) =>
+      !hidden.has(n.id) &&
       !isBlockedPubkey(n.fromPubkey) &&
+      !isHiddenPostId(n.id) &&
       (!n.fromPubkey || (!muted.has(n.fromPubkey) && !spamHidden.has(n.fromPubkey))) &&
       !isNotificationInMutedThread(muteList, n)
   );
@@ -206,7 +229,8 @@ export function visibleFrom(
 }
 
 /**
- * Notifications with muted users excluded, plates that the full mute list or site
+ * Notifications without posts deleted or reported on this device, and with muted users
+ * excluded, plates that the full mute list or site
  * moderation hides (plates only — $lib/plated/notification), and authors the nspam
  * judge has scored as known spammers (sidecar's method: an author whose bundle of
  * newest replies the model scores >= 0.9; anyone you follow is never hidden).
@@ -219,15 +243,25 @@ export const visibleNotifications = derived(
     muteListStore,
     readsModerationVersion,
     platedRecipeLookups,
-    nspamHiddenAuthors
+    nspamHiddenAuthors,
+    hiddenPosts
   ],
-  ([$notifications, $mutedPubkeys, $muteState, _moderationVersion, $lookups, $spamHidden]) =>
+  ([
+    $notifications,
+    $mutedPubkeys,
+    $muteState,
+    _moderationVersion,
+    $lookups,
+    $spamHidden,
+    $hiddenPosts
+  ]) =>
     visibleFrom(
       $notifications,
       $mutedPubkeys,
       $muteState.muteList,
       $lookups,
-      $spamHidden
+      $spamHidden,
+      $hiddenPosts
     )
 );
 
@@ -286,6 +320,9 @@ function recordZapToSparkSdk(event: NDKEvent): void {
 
 // Subscription manager
 let activeSubscription: NDKSubscription | null = null;
+// Which call to subscribeToNotifications is the latest. An earlier one still getting
+// ready must not subscribe for an account that has left.
+let subscribeRun = 0;
 
 // ── Own-note ids (sidecar's loadOwnNoteIds pattern) ─────────────────
 // The `#p` route only catches notifications that p-tag us. Replies to our
@@ -449,6 +486,7 @@ export async function subscribeToNotifications(
   userPubkey: string,
   forceFullRefresh = false
 ) {
+  const run = ++subscribeRun;
   if (activeSubscription) {
     activeSubscription.stop();
   }
@@ -483,6 +521,7 @@ export async function subscribeToNotifications(
 
   const filters = buildNotificationFilters(userPubkey, since);
   const relaySet = await buildSubscriptionRelaySet(ndk, userPubkey);
+  if (run !== subscribeRun) return null;
 
   // Subscribe to reactions, zaps, replies, mentions, and reposts —
   // routes shared with the older-pages fetch and the bell refetch via
@@ -517,7 +556,7 @@ export async function subscribeToNotifications(
     realtimeFlushTimer = null;
     if (realtimeBuffer.length === 0) return;
     const batch = realtimeBuffer.splice(0, realtimeBuffer.length);
-    notifications.addBulk(batch);
+    notifications.addBulk(batch, userPubkey);
   }
 
   function flushPreEoseBuffer() {
@@ -534,10 +573,12 @@ export async function subscribeToNotifications(
       }
     }
     preEoseBuffer.length = 0;
-    if (parsed.length > 0) notifications.addBulk(parsed);
+    if (parsed.length > 0) notifications.addBulk(parsed, userPubkey);
   }
 
   function handleEvent(event: NDKEvent, isRealtime: boolean) {
+    // Sent before the relay heard that this subscription was over.
+    if (run !== subscribeRun) return;
     // For zap receipts (9735), the pubkey is the zapper service, not the sender.
     // Self-zap filtering happens in parseNotification after extracting the real sender.
     if (event.kind !== 9735 && event.pubkey === userPubkey) return;
@@ -585,7 +626,7 @@ export async function subscribeToNotifications(
   const thisSubscription = activeSubscription;
 
   activeSubscription.on('eose', () => {
-    if (activeSubscription !== thisSubscription) return;
+    if (run !== subscribeRun || activeSubscription !== thisSubscription) return;
     clearTimeout(eoseTimer);
     eoseReceived = true;
     flushPreEoseBuffer();
@@ -597,7 +638,7 @@ export async function subscribeToNotifications(
   // to localStorage and shown in the UI — even if EOSE never arrives.
   // Guard against stale timers firing for a replaced subscription.
   const eoseTimer = setTimeout(() => {
-    if (activeSubscription !== thisSubscription) return;
+    if (run !== subscribeRun || activeSubscription !== thisSubscription) return;
     if (!eoseReceived) {
       eoseReceived = true;
       flushPreEoseBuffer();
@@ -609,6 +650,8 @@ export async function subscribeToNotifications(
 }
 
 export function unsubscribeFromNotifications() {
+  subscribeRun++;
+  notificationsLoading.set(false);
   if (activeSubscription) {
     activeSubscription.stop();
     activeSubscription = null;
@@ -623,10 +666,10 @@ export function unsubscribeFromNotifications() {
 // backfill (dedupe by id via addBulk), so the alert screen catches up
 // without a reload. Single-flight: overlapping opens share the run in
 // flight instead of resetting each other.
-let refetchRun: Promise<number> | null = null;
+let refetchRun: { pubkey: string; found: Promise<number> } | null = null;
 
 export function refetchNotifications(ndk: NDK, userPubkey: string): Promise<number> {
-  if (refetchRun) return refetchRun;
+  if (refetchRun?.pubkey === userPubkey) return refetchRun.found;
   const run = (async () => {
     const sevenDaysAgo = Math.floor(Date.now() / 1000) - 7 * 24 * 60 * 60;
     const since = Math.min(sevenDaysAgo, notifications.getLastTimestamp());
@@ -671,12 +714,12 @@ export function refetchNotifications(ndk: NDK, userPubkey: string): Promise<numb
         setTimeout(finish, 6000);
       });
     } finally {
-      if (storeEmpty) notificationsLoading.set(false);
+      if (storeEmpty && get(userPublickey) === userPubkey) notificationsLoading.set(false);
     }
   })();
-  refetchRun = run;
+  refetchRun = { pubkey: userPubkey, found: run };
   run.finally(() => {
-    if (refetchRun === run) refetchRun = null;
+    if (refetchRun?.found === run) refetchRun = null;
   });
   return run;
 }
@@ -784,7 +827,7 @@ function processCollectedEvents(events: NDKEvent[], userPubkey: string): number 
   }
 
   // Add all new notifications in bulk (returns actual count added)
-  return notifications.addBulk(newNotifications);
+  return notifications.addBulk(newNotifications, userPubkey);
 }
 
 // Clean up content for preview — preserve nostr: references for display-layer resolution
@@ -960,8 +1003,10 @@ export function parseNotification(event: NDKEvent, userPubkey: string): Notifica
   }
 }
 
+/** Muted, or a post deleted or reported on this device. */
 function isNotificationMuted(n: Notification): boolean {
   return (
+    get(hiddenPosts).has(n.id) ||
     get(mutedPubkeys).has(n.fromPubkey) ||
     isNotificationInMutedThread(get(muteListStore).muteList, n)
   );

@@ -170,7 +170,7 @@
         say(savedMessage(false, open), false);
       } else if (result.state === 'locked') state = 'locked';
       else if (result.state === 'unsigned')
-        say('Your page wasn’t turned off, because the change wasn’t signed.');
+        say('Your page wasn’t turned off, because the change wasn’t signed. Try again.');
       else {
         if (result.state === 'refused') {
           // Another device's newer choices may be in it, so trying again must start from those.
@@ -292,8 +292,13 @@
   {:else if mayBeSeen}
     <section class="card flex flex-col gap-3" aria-label="Turn off your page">
       <p>
-        {base?.settings.on ? 'Your page is on.' : 'Your page may be on.'} You can turn it off at any time.
-        Your choices are kept.
+        {#if nameless}
+          Nobody can open your page right now, because it needs a zap.cooking name. You can still
+          turn it off. Your choices are kept.
+        {:else}
+          {base?.settings.on ? 'Your page is on.' : 'Your page may be on.'} You can still turn it off
+          here. Your choices are kept.
+        {/if}
       </p>
       {#if live}
         <p class="break-all text-sm">{address.replace('https://', '')}</p>

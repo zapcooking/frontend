@@ -3,9 +3,14 @@
   import { browser } from '$app/environment';
   import { goto } from '$app/navigation';
   import { page } from '$app/stores';
+  import { nip19 } from 'nostr-tools';
   import { userPublickey, ndk } from '$lib/nostr';
-  import { claimNip05, checkUsernameAvailable, validateUsername, updateProfileWithNip05 } from '$lib/nip05Service';
+  import { MEMBER_PERKS, perkHref } from '$lib/cookPlusCopy';
+  import { claimNip05, checkUsername, validateUsername, updateProfileWithNip05 } from '$lib/nip05Service';
+  import { NAME_NOT_CHECKED, NAME_NOT_ON_PROFILE, NAME_TAKEN, nameProblem } from '$lib/nameWindow';
   import { refreshMembership } from '$lib/stores/membershipStatus';
+  import { noticeFrom, type CheckoutNotice as Notice } from '$lib/membership/checkoutNotice';
+  import CheckoutNotice from '../../../components/membership/CheckoutNotice.svelte';
 
   // --- Tier Configuration ---
   const TIERS: Record<string, {
@@ -14,7 +19,6 @@
     accent: string;
     accentGlow: string;
     badgeIcon: string;
-    perks: string[];
   }> = {
     genesis: {
       name: 'Founders Club',
@@ -22,14 +26,6 @@
       accent: '#F59E0B',
       accentGlow: 'rgba(245, 158, 11, 0.25)',
       badgeIcon: '\u26A1',
-      perks: [
-        'Lifetime Access \u2014 All Features',
-        'Sous Chef & Nourish',
-        'Cheffy \u2014 Kitchen Companion',
-        'Lightning-Gated Recipes',
-        'Market Access',
-        'Founders Recognition',
-      ],
     },
     cook: {
       name: 'Cook+',
@@ -37,12 +33,6 @@
       accent: '#10B981',
       accentGlow: 'rgba(16, 185, 129, 0.25)',
       badgeIcon: '\uD83C\uDF73',
-      perks: [
-        'Sous Chef & Nourish',
-        'Cheffy \u2014 Kitchen Companion',
-        'Market Access',
-        'Member Badge & Collections',
-      ],
     },
     pro: {
       name: 'Pro Kitchen',
@@ -50,13 +40,6 @@
       accent: '#8B5CF6',
       accentGlow: 'rgba(139, 92, 246, 0.25)',
       badgeIcon: '\uD83D\uDC68\u200D\uD83C\uDF73',
-      perks: [
-        'Sous Chef & Nourish',
-        'Cheffy \u2014 Kitchen Companion',
-        'Lightning-Gated Recipes',
-        'Market Access',
-        'Member Badge & Collections',
-      ],
     },
   };
 
@@ -69,6 +52,11 @@
   //   incomplete    — they paid; whether registration finished is unknowable here
   let errorKind: 'no-session' | 'not-signed-in' | 'incomplete' | null = null;
   let showContent = false;
+  /** Our server has the payment, but couldn't give a membership for it. */
+  let notice: Notice | null = null;
+  let retrying = false;
+  /** False when they have a name: claiming another would replace it. */
+  let canChooseName = true;
 
   let tierKey = 'cook';
   let paymentMethod = 'stripe';
@@ -83,6 +71,8 @@
   let isAvailable: boolean | null = null;
   let isChecking = false;
   let validationError: string | null = null;
+  /** Why the last try at saving failed. They can press the button again. */
+  let saveError: string | null = null;
   let isClaiming = false;
   let confirmed = false;
   let chosenName = '';
@@ -98,6 +88,7 @@
   $: pubkeyPrefix = $userPublickey ? $userPublickey.substring(0, 8) : '00000000';
   $: displayName = username || pubkeyPrefix;
   $: hasCustomName = username.length > 0;
+  $: npub = $userPublickey ? nip19.npubEncode($userPublickey) : '';
 
   // Debounced availability check
   let checkTimeout: ReturnType<typeof setTimeout>;
@@ -106,29 +97,33 @@
     isAvailable = null;
     const validation = validateUsername(username);
     if (!validation.valid) {
-      validationError = validation.error || null;
+      validationError = nameProblem(validation.error);
       isAvailable = null;
       isChecking = false;
     } else {
       validationError = null;
       isChecking = true;
       const capturedUsername = username;
-      checkTimeout = setTimeout(async () => {
-        const available = await checkUsernameAvailable(capturedUsername);
-        // Only update if username hasn't changed during the async check
-        if (username === capturedUsername) {
-          isAvailable = available;
-          isChecking = false;
-          if (!available) {
-            validationError = 'Username is already taken';
-          }
-        }
-      }, 400);
+      checkTimeout = setTimeout(() => checkName(capturedUsername), 400);
     }
   } else if (browser && !username) {
     validationError = null;
     isAvailable = null;
     isChecking = false;
+  }
+
+  async function checkName(name: string) {
+    // The box was changed or cleared while this waited.
+    if (username !== name) return;
+    validationError = null;
+    isChecking = true;
+    const answer = await checkUsername(name);
+    // Only update if username hasn't changed during the async check
+    if (username !== name) return;
+    isChecking = false;
+    isAvailable = answer === 'unknown' ? null : answer === 'free';
+    if (answer === 'taken') validationError = NAME_TAKEN;
+    if (answer === 'unknown') validationError = NAME_NOT_CHECKED;
   }
 
   $: canClaim = hasCustomName && isAvailable === true && !validationError && !isChecking;
@@ -159,6 +154,7 @@
     if (paymentMethod === 'lightning') {
       nip05 = nip05Param;
       nip05Username = nip05UsernameParam;
+      canChooseName = params.get('can_choose_name') !== 'false';
       // Lightning registers the member server-side before redirecting here, so
       // this branch never calls complete-payment — but the client cache is just
       // as stale as on the Stripe path, and for the same reason.
@@ -186,6 +182,10 @@
       return;
     }
 
+    await completeCardPayment(sessionId);
+  });
+
+  async function completeCardPayment(sessionId: string) {
     try {
       const endpoint = tierKey === 'genesis'
         ? '/api/genesis/complete-payment'
@@ -199,6 +199,20 @@
 
       const responseText = await response.text();
       if (!response.ok) {
+        try {
+          notice = noticeFrom(JSON.parse(responseText));
+        } catch {
+          notice = null;
+        }
+        if (notice) {
+          // An old link to a payment whose membership is over: not a new purchase.
+          if (notice.kind === 'ended') {
+            notice = null;
+            errorKind = 'no-session';
+          }
+          loading = false;
+          return;
+        }
         // Not "payment failed" — Stripe already charged; this is our registration call.
         let errorMessage = `Membership registration failed (${response.status})`;
         try {
@@ -211,7 +225,7 @@
       // Membership is live on the server as of this response. The client store
       // still holds the {active:false} it read before checkout and has no TTL,
       // so without this the member is a non-member on every membership surface
-      // — avatar ring, belt, header, Cheffy — until they reload the tab.
+      // — avatar ring, member badge, header, Cheffy — until they reload the tab.
       // Placed on the shared success path so both complete-payment endpoints
       // (genesis and standard) are covered. Not awaited: consumers subscribe to
       // membershipStatusMap and update when it lands, and the success screen
@@ -222,6 +236,7 @@
       subscriptionEnd = data.subscriptionEnd || null;
       nip05 = data.nip05 || null;
       nip05Username = data.nip05Username || null;
+      canChooseName = data.canChooseName !== false;
       if (data.founderNumber) founderNumber = data.founderNumber.toString();
       // If NIP-05 was already assigned during payment, show success state
       if (nip05Username) {
@@ -229,6 +244,7 @@
         confirmed = true;
       }
 
+      notice = null;
       loading = false;
       setTimeout(() => { showContent = true; }, 100);
       initConfetti();
@@ -237,10 +253,19 @@
       // nothing on this page can tell them apart — so the member-facing copy
       // states what already happened rather than guessing which side failed.
       console.error('Failed to complete membership registration:', err);
-      errorKind = 'incomplete';
+      // On a retry the notice on the page says more, so it stays.
+      if (!notice) errorKind = 'incomplete';
       loading = false;
     }
-  });
+  }
+
+  async function retry() {
+    const sessionId = $page.url.searchParams.get('session_id');
+    if (!sessionId || retrying) return;
+    retrying = true;
+    await completeCardPayment(sessionId);
+    retrying = false;
+  }
 
   onDestroy(() => {
     if (animFrame) cancelAnimationFrame(animFrame);
@@ -312,11 +337,13 @@
   function handleUsernameInput(e: Event) {
     const input = e.target as HTMLInputElement;
     username = input.value.toLowerCase().replace(/[^a-z0-9_]/g, '');
+    saveError = null;
   }
 
   async function claimUsername(name: string) {
     if (!$userPublickey || isClaiming) return;
     isClaiming = true;
+    saveError = null;
 
     const claimTier: 'cook_plus' | 'pro_kitchen' | 'founders' = tierKey === 'genesis' ? 'founders' : tierKey === 'pro' ? 'pro_kitchen' : 'cook_plus';
     const result = await claimNip05(name, $userPublickey, claimTier);
@@ -325,7 +352,7 @@
       chosenName = name;
       confirmed = true;
     } else {
-      validationError = result.error || 'Failed to claim username';
+      saveError = nameProblem(result.error);
     }
     isClaiming = false;
   }
@@ -348,11 +375,11 @@
       if (success) {
         profileUpdated = true;
       } else {
-        profileUpdateError = 'Failed to update profile. You can add it manually in settings.';
+        profileUpdateError = NAME_NOT_ON_PROFILE;
       }
     } catch (err) {
       console.error('Failed to update profile:', err);
-      profileUpdateError = 'Failed to update profile. You can add it manually in settings.';
+      profileUpdateError = NAME_NOT_ON_PROFILE;
     }
     isUpdatingProfile = false;
   }
@@ -385,6 +412,10 @@
     <div class="loading-state">
       <div class="spinner"></div>
       <p class="loading-text">Completing your membership...</p>
+    </div>
+  {:else if notice}
+    <div class="notice-state">
+      <CheckoutNotice {notice} onRetry={retry} {retrying} />
     </div>
   {:else if errorKind}
     <!--
@@ -448,25 +479,12 @@
         {/if}
       </div>
 
-      <!-- Perks card -->
-      <div class="perks-card">
-        <p class="perks-label">WHAT'S INCLUDED</p>
-        <div class="perks-list">
-          {#each config.perks as perk, i}
-            <div
-              class="perk-item"
-              class:visible={showContent}
-              style="transition-delay: {0.4 + i * 0.1}s"
-            >
-              <div class="perk-check">{'\u2713'}</div>
-              <span class="perk-text">{perk}</span>
-            </div>
-          {/each}
-        </div>
-      </div>
-
       <!-- Username claim or success -->
-      {#if !confirmed}
+      {#if !confirmed && !canChooseName}
+        <button class="start-cooking-button" on:click={() => goto('/explore')}>
+          Start Cooking →
+        </button>
+      {:else if !confirmed}
         <div class="claim-card" class:has-username={hasCustomName}>
           <!-- Live preview pill -->
           <div class="preview-container">
@@ -478,10 +496,9 @@
             </div>
           </div>
 
-          <h3 class="claim-heading">Claim your identity</h3>
+          <h3 class="claim-heading">Choose your zap.cooking name</h3>
           <p class="claim-subtext">
-            Choose a username for your verified Nostr address.<br />
-            This is how other clients will verify you.
+            Your name comes with your {config.name} membership.
           </p>
 
           <!-- Input -->
@@ -503,11 +520,18 @@
           </div>
 
           {#if validationError && username}
-            <p class="validation-error">{validationError}</p>
+            <p class="validation-error" role="alert">{validationError}</p>
+            {#if validationError === NAME_NOT_CHECKED}
+              <button class="check-again" on:click={() => checkName(username)}>Check again</button>
+            {/if}
           {:else if isChecking && username}
             <p class="validation-checking">Checking availability...</p>
           {:else if isAvailable && username}
-            <p class="validation-available">Username is available!</p>
+            <p class="validation-available">Available!</p>
+          {/if}
+
+          {#if saveError}
+            <p class="validation-error" role="alert">{saveError}</p>
           {/if}
 
           <!-- Buttons -->
@@ -519,15 +543,15 @@
               on:click={handleClaim}
             >
               {#if isClaiming}
-                Claiming...
+                Saving…
               {:else if canClaim}
-                Claim {username}@zap.cooking
+                Choose {username}@zap.cooking
               {:else}
-                Type a username above
+                Type a name above
               {/if}
             </button>
             <button class="skip-button" on:click={handleSkip} disabled={isClaiming}>
-              Skip — use {pubkeyPrefix}@zap.cooking instead
+              Use {pubkeyPrefix}@zap.cooking instead
             </button>
           </div>
         </div>
@@ -539,17 +563,14 @@
           <p class="success-nip05">{chosenName}@zap.cooking</p>
           {#if profileUpdated}
             <p class="success-subtext">
-              Your verified identity has been added to your profile.<br />
-              Other Nostr clients can now verify you.
+              Your name is on your profile. Other Nostr apps can show it too.
             </p>
+          {:else if profileUpdateError}
+            <p class="profile-update-error" role="alert">{profileUpdateError}</p>
           {:else}
             <p class="success-subtext">
-              Your identity has been claimed.<br />
-              Update your Nostr profile to make it visible to other clients.
+              Your name is set. Add it to your profile so people can see it in other Nostr apps.
             </p>
-          {/if}
-          {#if profileUpdateError}
-            <p class="profile-update-error">{profileUpdateError}</p>
           {/if}
           <div class="success-buttons">
             {#if !profileUpdated}
@@ -559,9 +580,9 @@
                 disabled={isUpdatingProfile}
               >
                 {#if isUpdatingProfile}
-                  Updating Profile...
+                  Adding…
                 {:else}
-                  Update Profile
+                  Add to profile
                 {/if}
               </button>
             {/if}
@@ -571,6 +592,27 @@
           </div>
         </div>
       {/if}
+
+      <!-- Below the name step: these links leave the page. -->
+      <section class="perks-card" aria-labelledby="perks-heading">
+        <h2 class="perks-label" id="perks-heading">What's yours now</h2>
+        <ul class="perks-list">
+          {#each MEMBER_PERKS as perk (perk.key)}
+            <li class="perk-item">
+              <span class="perk-emoji" aria-hidden="true">{perk.emoji}</span>
+              <div class="perk-body">
+                <p class="perk-name">{perk.name}</p>
+                <p class="perk-text">{perk.line}</p>
+                <p class="perk-links">
+                  {#each perk.links as link (link.href)}
+                    <a href={perkHref(link, npub)}>{link.text}</a>
+                  {/each}
+                </p>
+              </div>
+            </li>
+          {/each}
+        </ul>
+      </section>
     </div>
   {/if}
 </div>
@@ -624,6 +666,12 @@
     z-index: 1;
     text-align: center;
     padding: 3rem 1rem;
+  }
+
+  .notice-state {
+    position: relative;
+    z-index: 1;
+    width: 100%;
   }
 
   .spinner {
@@ -792,7 +840,7 @@
     border: 1px solid var(--color-input-border);
     border-radius: 16px;
     padding: 20px 24px;
-    margin-bottom: 24px;
+    margin-top: 24px;
   }
 
   .perks-label {
@@ -808,40 +856,55 @@
   .perks-list {
     display: flex;
     flex-direction: column;
-    gap: 10px;
+    gap: 16px;
+    list-style: none;
+    margin: 0;
+    padding: 0;
   }
 
   .perk-item {
     display: flex;
-    align-items: center;
-    gap: 10px;
-    opacity: 0;
-    transform: translateX(-10px);
-    transition: all 0.5s cubic-bezier(0.16, 1, 0.3, 1);
+    gap: 12px;
   }
 
-  .perk-item.visible {
-    opacity: 1;
-    transform: translateX(0);
-  }
-
-  .perk-check {
-    width: 20px;
-    height: 20px;
-    border-radius: 6px;
-    background: color-mix(in srgb, var(--tier-accent) 9%, transparent);
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    font-size: 11px;
-    color: var(--tier-accent);
+  .perk-emoji {
+    font-size: 20px;
+    line-height: 1.3;
     flex-shrink: 0;
   }
 
-  .perk-text {
+  .perk-body {
+    min-width: 0;
     font-family: 'DM Sans', sans-serif;
     font-size: 14px;
+    line-height: 1.45;
+  }
+
+  .perk-body p {
+    margin: 0;
+  }
+
+  .perk-name {
+    font-weight: 600;
+    color: var(--color-text-primary);
+  }
+
+  .perk-text {
     color: var(--color-text-secondary);
+  }
+
+  .perk-links {
+    display: flex;
+    flex-wrap: wrap;
+    column-gap: 16px;
+  }
+
+  .perk-links a {
+    padding: 4px 0;
+    font-weight: 600;
+    color: var(--color-action);
+    text-decoration: underline;
+    text-underline-offset: 3px;
   }
 
   /* ===== Username claim card ===== */
@@ -982,6 +1045,19 @@
     font-size: 12px;
     color: var(--color-danger);
     margin: 8px 0 0 4px;
+  }
+
+  .check-again {
+    min-height: 44px;
+    padding: 0 4px;
+    border: none;
+    background: none;
+    color: var(--color-text-primary);
+    font-family: 'DM Sans', sans-serif;
+    font-size: 14px;
+    font-weight: 600;
+    text-decoration: underline;
+    cursor: pointer;
   }
 
   .validation-checking {

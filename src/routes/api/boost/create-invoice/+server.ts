@@ -25,7 +25,6 @@
  */
 
 import { json, type RequestHandler } from '@sveltejs/kit';
-import { env } from '$env/dynamic/private';
 import { createInvoice as createStrikeInvoice } from '$lib/strikeService.server';
 import {
   storeBoost,
@@ -98,7 +97,7 @@ export const POST: RequestHandler = async ({ request, platform }) => {
     const boostId = crypto.randomUUID();
     const kv = platform?.env?.GATED_CONTENT ?? null;
 
-    if (!kv && env.NODE_ENV === 'production') {
+    if (!kv && !import.meta.env.DEV) {
       console.error('[Boost] GATED_CONTENT KV binding is missing in production');
       return json({ error: 'Service temporarily unavailable' }, { status: 503 });
     }

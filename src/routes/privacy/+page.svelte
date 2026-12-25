@@ -25,7 +25,7 @@
   <h1 class="text-3xl font-bold mb-8" style="color: var(--color-text-primary)">Privacy Policy</h1>
 
   <div class="flex flex-col gap-6 leading-relaxed" style="color: var(--color-text-primary)">
-    <p class="text-sm opacity-75">Last updated: December 20, 2026</p>
+    <p class="text-sm opacity-75">Last updated: December 25, 2026</p>
 
     <p>Zap Cooking LLC ("Zap Cooking," "we," "our," or "us") respects your privacy and is committed to transparency about how information is handled when you use our website, mobile applications, and related services (collectively, the "Service").</p>
 
@@ -83,9 +83,11 @@
 
     <p>Requests the mobile applications make to our servers also pass through Cloudflare, which processes IP addresses and request metadata in order to route traffic and protect against abuse. We do not use this information to determine or store your location, and the mobile applications do not request location access from your device.</p>
 
+    <p>To show who is a member, our website asks our servers about the people whose pictures, profiles or listings appear on the page, and the Android app asks about the person whose profile you open. Some website pages also ask about people you may not see. For example, The Market asks about sellers to decide whose listings to show. Our website and mobile apps may also ask about your own account, and some of those requests are signed with your key, which tells us they come from you. Requests about other people include their public keys but don't say who is asking. Like other requests to our servers, they pass through Cloudflare with your IP address, and they may appear in our hosting logs for a limited period. We don't use them to track which people or profiles you view.</p>
+
     <h3 class="text-xl font-semibold mt-6 mb-3" style="color: var(--color-text-primary)">1.5 On-Device Storage</h3>
 
-    <p>The Service stores information on your device — application preferences in the mobile apps, and browser local storage on the website — to keep settings such as your theme, session state, and wallet connection details. This information stays on your device and is not sent to us.</p>
+    <p>The Service stores information on your device — application preferences in the mobile apps, and browser local storage on the website — to keep settings such as your theme, session state, and wallet connection details. This information stays on your device and is not sent to us, except cooking preferences used with Cheffy, as described in "AI features".</p>
 
     <p>Some settings are not only local. Your relay list and your mute and block lists are published to Nostr as events signed with your own key, which means they are stored on relays, including ours. Your private key stays on your device unless an encrypted copy is saved in one of these places: on our servers, if you use passkey sign-in with “Sign in on other devices” turned on (section 8); in your own Google Drive, if you made a Google Drive backup (section 7); or in your iCloud Keychain, if you created your account with Continue with Apple (section 7).</p>
 
@@ -108,6 +110,8 @@
     <p>If you report a live stream, a comment, an article, or other content, or flag a Nourish score, we keep what you send (the link, the reason, and anything you write) for 90 days. Reports about a live stream can be kept longer while a review is open or when the law requires it (see "Live video" below).</p>
 
     <p>To limit abuse of reporting, we store a pseudonymous identifier derived from your IP address, not the address itself. It is made with a value that changes every day, and for live stream reports it is also computed with a secret key held only on our servers. This makes the identifier hard to link back to an IP address, but we still treat it as personal data. We use it only to recognize repeated or abusive reports, and it is deleted with the report.</p>
+
+    <p>Reports about child safety or illegal content outside live streams are different. We keep the ID of the post, if you reported one, the account you reported, the reason, anything you write, and the time, and we may keep them longer than 90 days. The report itself has no identifier for who sent it. To limit abuse, we count reports separately, using a pseudonymous identifier derived from your IP address, and delete that count within about a day.</p>
 
     <p>You do not need an account to report a live stream. Reporting a comment in a stream's chat requires you to be signed in: your browser signs the request, and we check the signature but do not store your public key with the report or include it in the alert. For each live stream report, our moderators receive an encrypted Nostr direct message with the reason and a link to the stream, and nothing about you. Child safety and violence reports alert them every time; other reports about the same stream are grouped, with at most one alert per stream every 10 minutes. A report does not end a stream on its own: a moderator reviews it and decides what to do, and can act right away, before a review is complete.</p>
 
@@ -191,7 +195,7 @@
 
     <p>Zap Cooking offers AI-assisted features including Cheffy, Sous Chef recipe extraction, note review, and Nourish scoring. They are optional. If you do not use them, none of your content is sent to OpenAI.</p>
 
-    <p><strong>What is sent.</strong> When you use one of these features, the content you submit — recipe text, a URL, an image, or your message to Cheffy — is transmitted to our servers and forwarded to OpenAI for processing. Your Nostr public key is associated with the request so we can apply your membership entitlement and credit balance.</p>
+    <p><strong>What is sent.</strong> When you use one of these features, the content you submit — recipe text, a URL, an image, or your message to Cheffy — is transmitted to our servers and forwarded to OpenAI for processing. If you turn on "Use my cooking preferences", the saved preferences that apply to your Cheffy chat request are sent too. Plan with Cheffy has its own form, which fills in your saved servings and, for plans with only weeknight dinners, your saved time limit. Those are sent with your plan even if "Use my cooking preferences" is off, but you can change or clear them first. When "Use My Pantry" is on for a plan, the names of your pantry ingredients are sent too. Your dietary goal is sent only if you choose to share it. Your Nostr public key is associated with the request so we can apply your membership entitlement and credit balance.</p>
 
     <p><strong>Nourish results are published publicly.</strong> When a recipe is scored, the resulting scores, suggested improvements, and ingredient signals are published to Nostr relays, including relays we do not operate. This is how Nourish scores appear across the network. Like anything published to Nostr, these results are public and permanent, and we cannot retract them from relays we do not control.</p>
 
@@ -314,7 +318,7 @@
 
     <p>Support communications are retained for as long as reasonably necessary to resolve the inquiry and for our records.</p>
 
-    <p>Live stream records are deleted 30 days after the stream ends. Monthly hosting summaries are kept for 24 months and deleted when the host deletes their account. Reports, including reports about streams, are deleted after 90 days. Hosting access requests are kept until decided and then for 90 days. The Go live moderation log is kept for 2 years. While a review of a reported stream is open, that stream's record, its reports, and the log entries about it are kept until the review is closed. Hidden-commenter and hosting-block records are kept until they are removed, and deleting the account does not remove a hosting block. The hosting agreement record is kept until the account is deleted, unless one of its streams is under review or the account is blocked from hosting. Any of these may be kept longer when the law requires us to preserve them (see "Legal preservation" under "Live video").</p>
+    <p>Live stream records are deleted 30 days after the stream ends. Monthly hosting summaries are kept for 24 months and deleted when the host deletes their account. Reports, including reports about streams, are deleted after 90 days, except reports about child safety or illegal content outside live streams, which we may keep longer. Hosting access requests are kept until decided and then for 90 days. The Go live moderation log is kept for 2 years. While a review of a reported stream is open, that stream's record, its reports, and the log entries about it are kept until the review is closed. Hidden-commenter and hosting-block records are kept until they are removed, and deleting the account does not remove a hosting block. The hosting agreement record is kept until the account is deleted, unless one of its streams is under review or the account is blocked from hosting. Any of these may be kept longer when the law requires us to preserve them (see "Legal preservation" under "Live video").</p>
 
     <!-- Section 13 -->
     <h2 class="text-2xl font-bold mt-8 mb-4" style="color: var(--color-text-primary)">13. Children's Privacy</h2>

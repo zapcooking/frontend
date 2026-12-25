@@ -52,7 +52,9 @@
   } from '$lib/stores/membershipStatus';
   import { activeWallet, getWalletKindName } from '$lib/wallet';
   import { sendPayment } from '$lib/wallet/walletManager';
+  import { PENDING_MESSAGE } from '$lib/wallet/paymentOutcome';
   import { lightningService } from '$lib/lightningService';
+  import { fetchLightningAddressInvoice } from '$lib/lightningAddressInvoice';
   import Button from '../../components/Button.svelte';
   import Modal from '../../components/Modal.svelte';
   import CheffyIcon, { type CheffyExpression } from '../../components/icons/CheffyIcon.svelte';
@@ -288,7 +290,7 @@
   let zapModalOpen = false;
   let zapAmount = 21;
   let zapMessage = '';
-  type ZapStatus = 'idle' | 'paying' | 'success' | 'error';
+  type ZapStatus = 'idle' | 'paying' | 'success' | 'pending' | 'error';
   let zapStatus: ZapStatus = 'idle';
   let zapError = '';
   let showZapSuccess = false;
@@ -886,6 +888,11 @@
           description: zapMessage || `Zap to Cheffy from ${$userPublickey?.substring(0, 8)}...`,
           comment: zapMessage
         });
+        // It may still go through: this window offers no other try.
+        if (result.status === 'pending') {
+          zapStatus = 'pending';
+          return;
+        }
         if (!result.success) throw new Error(result.error || 'Payment failed');
         zapStatus = 'success';
         triggerZapSuccess();
@@ -913,32 +920,6 @@
       zapError = err instanceof Error ? err.message : 'Payment failed';
       zapStatus = 'error';
     }
-  }
-
-  async function fetchLightningAddressInvoice(
-    address: string,
-    amountMsats: number,
-    comment?: string
-  ): Promise<string> {
-    const [username, domain] = address.split('@');
-    const lnurlEndpoint = `https://${domain}/.well-known/lnurlp/${username}`;
-    const lnurlResponse = await fetch(lnurlEndpoint);
-    if (!lnurlResponse.ok) throw new Error('Failed to resolve lightning address');
-    const lnurlData = await lnurlResponse.json();
-    if (lnurlData.status === 'ERROR')
-      throw new Error(lnurlData.reason || 'Lightning address error');
-    const callbackUrl = new URL(lnurlData.callback);
-    callbackUrl.searchParams.set('amount', amountMsats.toString());
-    if (comment && lnurlData.commentAllowed) {
-      callbackUrl.searchParams.set('comment', comment.substring(0, lnurlData.commentAllowed));
-    }
-    const invoiceResponse = await fetch(callbackUrl.toString());
-    if (!invoiceResponse.ok) throw new Error('Failed to get invoice');
-    const invoiceData = await invoiceResponse.json();
-    if (invoiceData.status === 'ERROR')
-      throw new Error(invoiceData.reason || 'Failed to get invoice');
-    if (!invoiceData.pr) throw new Error('No invoice returned');
-    return invoiceData.pr;
   }
 
   function triggerZapSuccess() {
@@ -1238,7 +1219,7 @@
   {:else if $lockedVaultPubkey && !hasMembership}
     <!-- A cancelled unlock empties $userPublickey, so this comes before the sign-in card. -->
     <div class="flex flex-col items-center justify-center py-12 gap-5 text-center">
-      <CheffyAvatar size={84} expression="happy" variant="character" />
+      <CheffyAvatar size={84} expression="happy" />
       <p>Unlock with your passkey to cook with Cheffy.</p>
       {#if $hasHeldCheffyMessage}
         <p class="text-sm" role="status">Your message wasn’t sent. Unlock to send it.</p>
@@ -1247,7 +1228,7 @@
     </div>
   {:else if !$userPublickey}
     <div class="flex flex-col items-center justify-center py-12 gap-5 text-center">
-      <CheffyAvatar size={84} expression="happy" variant="character" />
+      <CheffyAvatar size={84} expression="happy" />
       <h2>Try {CHEFFY_TRIAL_LIMIT} free messages with Cheffy</h2>
       <p class="text-caption">
         Ask a cooking question, use what you have, or get help with dinner. Your free messages stay
@@ -1735,7 +1716,7 @@
     {#if zapStatus === 'success'}
       <div class="flex flex-col items-center justify-center py-6 gap-4">
         <div class="relative">
-          <CheffyAvatar size={72} expression="excited" animate variant="character" />
+          <CheffyAvatar size={72} expression="excited" animate />
           <div class="absolute -top-2 -right-2 animate-bounce">
             <HeartIcon size={30} class="text-[var(--color-danger)]" weight="fill" />
           </div>
@@ -1747,6 +1728,13 @@
           </p>
           <p class="text-caption mt-1">{zapThanksSubtitle}</p>
         </div>
+      </div>
+    {:else if zapStatus === 'pending'}
+      <div class="flex flex-col items-center justify-center py-4 gap-4" role="status">
+        <p class="text-lg font-semibold text-center" style="color: var(--color-text-primary)">
+          {PENDING_MESSAGE}
+        </p>
+        <Button on:click={() => (zapModalOpen = false)}>Close</Button>
       </div>
     {:else if zapStatus === 'error'}
       <div class="flex flex-col items-center justify-center py-4 gap-3">

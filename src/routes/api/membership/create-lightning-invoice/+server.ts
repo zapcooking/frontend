@@ -1,7 +1,7 @@
 /**
  * Create Lightning Invoice for Membership Payment
  * 
- * Creates a Lightning invoice for Cook+ or Pro Kitchen membership using Strike API.
+ * Creates a Lightning invoice for a Cook+ membership using Strike API.
  * Fetches current Bitcoin price and applies a 5% discount.
  * 
  * POST /api/membership/create-lightning-invoice
@@ -9,9 +9,12 @@
  * Body:
  * {
  *   pubkey: string,
- *   tier: 'cook' | 'pro',
+ *   tier: 'cook',
  *   period: 'annual' | 'monthly',
  * }
+ *
+ * A NIP-98 `Authorization` header signed by `pubkey` is optional. Only with one
+ * does the answer say that the member's card already renews.
  * 
  * Returns:
  * {
@@ -31,16 +34,16 @@ import { getBitcoinPrice } from '$lib/bitcoinPrice.server';
 import { createInvoice as createStrikeInvoice } from '$lib/strikeService.server';
 import { LIGHTNING_INVOICE_EXPIRY_SECONDS, storeInvoiceMetadata } from '$lib/invoiceMetadataStore.server';
 import { applyPromo } from '$lib/promoEngine.server';
+import { membershipCheckoutNotice } from '$lib/checkoutGuard.server';
+import { PRO_KITCHEN_CLOSED, TRY_AGAIN } from '$lib/membership/checkoutNotice';
+import { normalizeMemberPubkey } from '$lib/membershipApi.server';
+import { verifyNip98 } from '$lib/nip98.server';
 
 // Pricing in USD
 const PRICING_USD = {
   cook: {
     annual: 49, // $49/year
     monthly: 4.99, // $4.99/month
-  },
-  pro: {
-    annual: 89, // $89/year
-    monthly: 8.99, // $8.99/month
   },
 };
 
@@ -55,19 +58,23 @@ export const POST: RequestHandler = async ({ request, platform }) => {
   }
 
   try {
-    const body = await request.json();
-    const { pubkey, tier, period, promoCode } = body;
+    // Read once: the signature covers these exact bytes.
+    const bodyBytes = new Uint8Array(await request.arrayBuffer());
+    const body = JSON.parse(new TextDecoder().decode(bodyBytes));
+    const { tier, period, promoCode } = body;
 
-    if (!pubkey) {
+    if (!body.pubkey) {
       return json(
         { error: 'pubkey is required' },
         { status: 400 }
       );
     }
     
-    if (!tier || !['cook', 'pro'].includes(tier)) {
+    // Pro Kitchen is no longer for sale. Payments already made still count.
+    if (tier === 'pro') return json({ error: PRO_KITCHEN_CLOSED }, { status: 410 });
+    if (tier !== 'cook') {
       return json(
-        { error: 'Invalid tier. Must be "cook" or "pro"' },
+        { error: 'Invalid tier. Must be "cook"' },
         { status: 400 }
       );
     }
@@ -80,11 +87,21 @@ export const POST: RequestHandler = async ({ request, platform }) => {
     }
     
     // Validate pubkey format
-    if (!/^[0-9a-fA-F]{64}$/.test(pubkey)) {
+    const pubkey = normalizeMemberPubkey(body.pubkey);
+    if (!pubkey) {
       return json(
         { error: 'Invalid pubkey format' },
         { status: 400 }
       );
+    }
+
+    const isOwner =
+      !!request.headers.get('Authorization') &&
+      (await verifyNip98(request, { expectedPubkey: pubkey, bodyBytes })).ok;
+    const check = await membershipCheckoutNotice(pubkey, platform, { cards: isOwner });
+    if (check.state === 'unknown') return json({ error: TRY_AGAIN }, { status: 503 });
+    if (check.state === 'stop') {
+      return json({ error: 'No payment needed', notice: check.notice }, { status: 409 });
     }
     
     // Get USD price for the tier/period
@@ -105,7 +122,7 @@ export const POST: RequestHandler = async ({ request, platform }) => {
 
     // KV binding — promo validation and invoice metadata both need it.
     const kv = platform?.env?.GATED_CONTENT ?? null;
-    if (!kv && env.NODE_ENV === 'production') {
+    if (!kv && !import.meta.env.DEV) {
       console.error('[Membership Lightning] GATED_CONTENT KV binding is missing in production');
       return json({ error: 'Service temporarily unavailable' }, { status: 503 });
     }
@@ -148,10 +165,9 @@ export const POST: RequestHandler = async ({ request, platform }) => {
     
     // Create invoice description with USD price for display
     // Note: Full pubkey is passed separately for payment verification
-    const tierName = tier === 'cook' ? 'Cook+' : 'Pro Kitchen';
     const periodLabel = period === 'annual' ? '1 Year' : '1 Month';
     const usdDisplay = discountedUsdAmount.toFixed(2);
-    const description = `zap.cooking ${tierName} (${periodLabel}) - $${usdDisplay} USD`;
+    const description = `zap.cooking Cook+ (${periodLabel}) - $${usdDisplay} USD`;
     
     // Create invoice via Strike API
     console.log('[Membership Lightning] Creating invoice via Strike API...');
@@ -200,7 +216,7 @@ export const POST: RequestHandler = async ({ request, platform }) => {
       receiveRequestId,
       {
         pubkey,
-        tier: tier as 'cook' | 'pro',
+        tier,
         period: period as 'annual' | 'monthly',
         product: 'membership'
       },
@@ -239,7 +255,7 @@ export const POST: RequestHandler = async ({ request, platform }) => {
     }
     
     // In development, include full error details for debugging
-    const isDev = env.NODE_ENV !== 'production';
+    const isDev = import.meta.env.DEV;
     
     return json(
       { 

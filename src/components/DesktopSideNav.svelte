@@ -32,7 +32,6 @@
   import CookbookIcon from 'phosphor-svelte/lib/BookOpen';
   import CrownSimpleIcon from 'phosphor-svelte/lib/CrownSimple';
   import HandshakeIcon from 'phosphor-svelte/lib/Handshake';
-  import StorefrontIcon from 'phosphor-svelte/lib/Storefront';
   import LeafIcon from 'phosphor-svelte/lib/Leaf';
   import ClockCounterClockwiseIcon from 'phosphor-svelte/lib/ClockCounterClockwise';
   import { totalUnreadCount } from '$lib/stores/messages';
@@ -97,12 +96,6 @@
       icon: EnvelopeSimpleIcon,
       match: (p) => p.startsWith('/messages'),
       badge: 'messagesDot'
-    },
-    {
-      href: '/market',
-      label: 'Market',
-      icon: StorefrontIcon,
-      match: (p) => p.startsWith('/market') || p.startsWith('/my-store')
     },
     {
       href: '/polls',

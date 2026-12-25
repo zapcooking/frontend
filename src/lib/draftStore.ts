@@ -14,11 +14,12 @@
 import { browser } from '$app/environment';
 import { writable, derived, get, type Readable } from 'svelte/store';
 import {
-  fetchRemoteDrafts,
+  fetchRemoteDraftSet,
   publishDraftDebounced,
   publishDraft,
   deleteDraftRemote,
   isDraftSyncAvailable,
+  resumeDraftUploads,
   cancelPendingPublish,
   type RemoteDraft
 } from '$lib/nip37DraftService';
@@ -27,6 +28,7 @@ import { draftKey, loadDraftList, saveDraftList, RECIPE_DRAFTS } from '$lib/draf
 import { draftOwner, onDraftOwnerChange } from '$lib/draftOwner';
 import { recipeAddress } from '$lib/recipeAddress';
 import type { OtherSection } from '$lib/parser';
+import { uploadDates } from '$lib/draftUploads';
 import { deleteFromRelays, withoutDeleted } from '$lib/draftDeletions';
 
 // ═══════════════════════════════════════════════════════════════
@@ -89,6 +91,9 @@ const MIGRATION_KEY = 'zapcooking_drafts_migrated_to_nip37';
 
 // Auto-sync interval (5 minutes)
 const AUTO_SYNC_INTERVAL_MS = 5 * 60 * 1000;
+
+// Shown after "Sync failed: "
+const RELAYS_NOT_READ = "your relays didn't answer";
 
 // ═══════════════════════════════════════════════════════════════
 // STATE
@@ -425,9 +430,11 @@ export async function syncDrafts(): Promise<void> {
   try {
     // Fetch remote drafts. Relays hold recipe AND article drafts under the
     // same kind; only recipe drafts belong in this store.
-    const fetched = await fetchRemoteDrafts();
+    const { drafts: fetched, foreignIds, complete } = await fetchRemoteDraftSet();
     // Someone else is signed in by now: these aren't theirs.
     if (get(draftOwner) !== owner) return;
+    // Not known what the relays have: nothing here counts as missing there.
+    if (!complete) throw new Error(RELAYS_NOT_READ);
     const allRemote = withoutDeleted(fetched, owner);
     const remoteDrafts = allRemote.filter((d) => d.draftType === 'recipe');
     onRelays = new Map(remoteDrafts.map((d) => [d.id, d.createdAt]));
@@ -437,7 +444,12 @@ export async function syncDrafts(): Promise<void> {
     // recipes (same d-tag would replace the article on the relay), so drop
     // them here instead of treating them as local-only.
     const articleIds = new Set(allRemote.filter((d) => d.draftType === 'article').map((d) => d.id));
-    const localDrafts = loadLocalDrafts().filter((d) => !articleIds.has(d.id));
+    // Likewise local copies of OTHER APPS' drafts (Sidecar's notes, under the
+    // same kind): an earlier build read them as untitled recipes. Republished
+    // as a recipe under the same d-tag, the copy would replace that app's
+    // draft on the relays, so it is dropped, and never tombstoned either.
+    const notOurs = new Set(foreignIds);
+    const localDrafts = loadLocalDrafts().filter((d) => !articleIds.has(d.id) && !notOurs.has(d.id));
 
     // Merge, then sweep anything content-less on either side
     const merged = sweepEmptyDrafts(mergeDrafts(localDrafts, remoteDrafts), onRelays);
@@ -447,11 +459,18 @@ export async function syncDrafts(): Promise<void> {
 
     stateStore.update((s) => ({ ...s, drafts: merged }));
 
-    // Publish any local-only drafts to remote
-    for (const { id } of merged) {
+    // Publish any local-only drafts to remote. Skip local copies the relays
+    // did not return whose id this app did not create (foreign app drafts).
+    const waiting = merged
+      .filter(({ id }) => canTouchRemote(id))
+      .flatMap(({ id }) => toUpload(id) ?? []);
+    const dateFor = await uploadDates(owner, waiting, onRelays);
+    if (get(draftOwner) !== owner) return;
+    for (const { id } of waiting) {
       const draft = toUpload(id);
-      if (!draft) continue;
-      const success = await publishDraft(draft, owner).catch(() => false);
+      const changedAt = draft && dateFor(draft);
+      if (!draft || !changedAt) continue;
+      const success = await publishDraft(draft, owner, changedAt).catch(() => false);
       if (get(draftOwner) !== owner) return;
       markSynced(draft, success);
     }
@@ -543,6 +562,23 @@ export function loadDrafts(): RecipeDraft[] {
 /**
  * Generate a unique ID for a draft
  */
+/**
+ * Every recipe draft this app creates starts with `draft_` (in production
+ * `draft_<ms>_<random>`). A copy named any other way came from a relay, written by another app.
+ */
+const OWN_DRAFT_ID = /^draft_[a-z0-9_]+$/i;
+export function isOwnDraftId(id: string): boolean {
+  return OWN_DRAFT_ID.test(id);
+}
+
+/** True when this app owns `id` for relay writes and deletes: either we
+ *  generated the id or the relays confirmed it is a recipe draft. Stale local
+ *  copies of another app's draft (e.g. a Sidecar note) must never be written
+ *  over or tombstoned on relays under the same d-tag. */
+function canTouchRemote(id: string): boolean {
+  return isOwnDraftId(id) || onRelays.has(id);
+}
+
 function generateDraftId(): string {
   return `draft_${Date.now()}_${Math.random().toString(36).substring(2, 9)}`;
 }
@@ -602,15 +638,16 @@ export function saveDraft(
     // Update existing draft
     const index = drafts.findIndex((d) => d.id === existingId);
     if (index !== -1) {
+      draftId = existingId;
+      const canSync = state.syncAvailable && canTouchRemote(draftId);
       savedDraft = {
         ...drafts[index],
         ...draft,
         localOnly: undefined,
         updatedAt: now,
-        syncStatus: state.syncAvailable ? 'syncing' : 'local'
+        syncStatus: canSync ? 'syncing' : 'local'
       };
       drafts[index] = savedDraft;
-      draftId = existingId;
     } else {
       // ID not found, create new
       draftId = generateDraftId();
@@ -663,12 +700,13 @@ export function saveDraft(
     drafts
   }));
 
-  // Handle remote sync
+  // Handle remote sync (never overwrite a foreign d-tag we don't own)
   let syncPromise: Promise<boolean> | undefined;
 
-  if (state.syncAvailable) {
+  if (state.syncAvailable && canTouchRemote(draftId)) {
     if (syncImmediately) {
       // Sync immediately and return promise
+      resumeDraftUploads();
       syncPromise = publishDraft(savedDraft, owner).then((success) => {
         if (get(draftOwner) === owner) markSynced(savedDraft, success);
         return success;
@@ -731,8 +769,10 @@ export function deleteDraft(id: string): boolean {
 /**
  * Delete from relays a draft that's gone from here. One that was never uploaded
  * may be someone else's, so its id only goes there if the draft is there.
+ * Never tombstone an unconfirmed foreign d-tag (e.g. a Sidecar note).
  */
 function forget(draft: DraftWithSyncState): void {
+  if (!canTouchRemote(draft.id)) return;
   void deleteFromRelays(draft.id, 'recipe', {
     uploaded: !draft.localOnly,
     remoteAt: onRelays.get(draft.id)
@@ -815,9 +855,10 @@ export async function migrateLocalDraftsToRemote(): Promise<{ migrated: number; 
   let failed = 0;
 
   for (const { id } of state.drafts) {
+    if (!canTouchRemote(id)) continue;
     const draft = toUpload(id);
     if (!draft || !hasRecipeDraftContent(draft)) continue;
-    const success = await publishDraft(draft, owner).catch(() => false);
+    const success = await publishDraft(draft, owner, draft.updatedAt).catch(() => false);
     if (get(draftOwner) !== owner) return { migrated, failed };
     markSynced(draft, success);
     if (success) migrated++;
@@ -878,7 +919,8 @@ export function getSyncStatusSummary(): {
 
 /**
  * Force refresh from remote: the synced copies replace the ones here. Drafts
- * that aren't on relays stay, since this may be their only copy.
+ * that aren't on relays stay, since this may be their only copy. Known foreign
+ * drafts (other apps' kind 31234 notes/polls) are dropped locally.
  */
 export async function forceRefreshFromRemote(): Promise<void> {
   if (!isDraftSyncAvailable()) return;
@@ -892,18 +934,20 @@ export async function forceRefreshFromRemote(): Promise<void> {
   }));
 
   try {
-    const fetched = await fetchRemoteDrafts();
+    const { drafts: fetched, foreignIds, complete } = await fetchRemoteDraftSet();
     if (get(draftOwner) !== owner) return;
+    if (!complete) throw new Error(RELAYS_NOT_READ);
     const allRemote = withoutDeleted(fetched, owner);
     const remoteDrafts = allRemote.filter((r) => r.draftType === 'recipe');
     onRelays = new Map(remoteDrafts.map((r) => [r.id, r.createdAt]));
 
     // Convert remote drafts to local format, sweeping content-less ones
     const known = new Set(allRemote.map((r) => r.id));
+    const notOurs = new Set(foreignIds);
     const drafts = sweepEmptyDrafts(
       [
         ...remoteDrafts.map((r) => normalizeRemoteDraft(r)),
-        ...loadLocalDrafts().filter((d) => !known.has(d.id))
+        ...loadLocalDrafts().filter((d) => !known.has(d.id) && !notOurs.has(d.id))
       ],
       onRelays
     );

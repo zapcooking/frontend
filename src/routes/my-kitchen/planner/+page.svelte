@@ -13,6 +13,7 @@
   import { page } from '$app/stores';
   import { onMount, onDestroy, tick } from 'svelte';
   import { userPublickey, ndk } from '$lib/nostr';
+  import { otherTabAccount } from '$lib/otherTabAccount';
   import { isExtensionMissing } from '$lib/extensionRestore';
   import { isOnline } from '$lib/connectionMonitor';
   import { offlineStorage } from '$lib/offlineStorage';
@@ -112,6 +113,8 @@
   }
 
   function saveEditor() {
+    // Left open, with what was typed: it can't be saved here.
+    if ($otherTabAccount) return;
     const weekId = $plannerCurrentWeekId;
     if (editorMode === 'slot') {
       const text = editorText.trim();
@@ -135,6 +138,7 @@
   }
 
   function clearEditorSlot() {
+    if ($otherTabAccount) return;
     const weekId = $plannerCurrentWeekId;
     if (plannerStore.clearSlot(weekId, editorDay, editorSlot)) {
       withdrawDeliberateDinnerPick({ weekId, day: editorDay, slot: editorSlot });

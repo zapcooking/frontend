@@ -13,12 +13,15 @@
   import { nip19 } from 'nostr-tools';
   import { goto } from '$app/navigation';
   import { eventPath } from '$lib/utils/eventUrl';
+  import { hiddenPosts } from '$lib/deletedPosts';
   import PostActionsMenu from '../../components/PostActionsMenu.svelte';
 
   let polls: NDKEvent[] = [];
   let loading = true;
   let subscription: NDKSubscription | null = null;
   let seenIds = new Set<string>();
+
+  $: shownPolls = polls.filter((p) => !$hiddenPosts.has(p.id));
 
   const BLACKLISTED_PUBKEYS = new Set<string>([
     '73d9e19ef07e0d098fc0fc5fb75db0f854824e8b4e43905acce638ddf6469960', // npub1w0v7r8hs0cxsnr7ql30mwhdslp2gyn5tfepeqkkvucudmajxn9sqgz5svp
@@ -154,7 +157,7 @@
     </p>
   </header>
 
-  {#if loading && polls.length === 0}
+  {#if loading && shownPolls.length === 0}
     <!-- Skeleton loader -->
     <div>
       {#each Array(4) as _, i}
@@ -175,7 +178,7 @@
         </div>
       {/each}
     </div>
-  {:else if polls.length === 0}
+  {:else if shownPolls.length === 0}
     <div class="text-center py-16">
       <div class="text-5xl mb-4">📊</div>
       <h2 class="text-lg font-semibold mb-2" style="color: var(--color-text-primary);">No polls found</h2>
@@ -183,7 +186,7 @@
     </div>
   {:else}
     <div>
-      {#each polls as poll, i (poll.id)}
+      {#each shownPolls as poll, i (poll.id)}
         {@const pubkey = poll.author?.hexpubkey || poll.pubkey}
         {@const isZapPoll = poll.kind === 6969}
         <article class="poll-item" class:poll-item-border={i > 0} class:poll-item-zap={isZapPoll}>

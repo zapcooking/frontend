@@ -144,8 +144,8 @@ function readElements(html: string) {
         return defaultTreeAdapter.createCommentNode(text);
       },
       // The usual ones search a whole list for each element, which is slow in a long one. We
-      // don't need the order. So the parser adds at the end, and takes from the end when it
-      // moves everything in an element (all it uses getFirstChild for).
+      // don't need the order. So the parser adds at the end, and we look from the end when it
+      // takes something out. It moves everything in an element starting with the last one.
       getFirstChild: (parent) => parent.childNodes[parent.childNodes.length - 1] ?? null,
       insertBefore: (parent, node) => defaultTreeAdapter.appendChild(parent, node),
       detachNode: (node) => {

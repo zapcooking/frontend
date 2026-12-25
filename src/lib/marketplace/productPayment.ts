@@ -6,7 +6,7 @@
  *  - Computing sats amount from product price/currency
  *  - Running the instant-buy flow (in-app wallet OR external lightning launcher)
  *  - Copy-to-clipboard for the lightning address
- *  - Payment lifecycle state (idle → loading → success | error)
+ *  - Payment lifecycle state (idle → loading → success | pending | error)
  *
  * One controller instance per modal. State is isolated; two modals that import
  * this service do not share anything at runtime.
@@ -36,10 +36,11 @@ import { activeWallet } from '$lib/wallet';
 import { sendPayment } from '$lib/wallet/walletManager';
 import { lightningService } from '$lib/lightningService';
 
-export type PaymentState = 'idle' | 'loading' | 'success' | 'error';
+/** 'pending': the payment may still go through, so it isn't paid and can't be tried again. */
+export type PaymentState = 'idle' | 'loading' | 'success' | 'pending' | 'error';
 
 export interface PaymentCallbacks {
-  /** Fired once the in-app wallet reports a successful payment. */
+  /** Fired once the in-app wallet reports a successful payment, never for a pending one. */
   onSuccess?: () => void;
   /** Fired just before the external-wallet launcher opens — modal should close. */
   onExternalLaunch?: () => void;
@@ -77,8 +78,9 @@ export interface ProductPaymentController {
    * Runs the instant-buy flow. Uses the in-app wallet if available, otherwise
    * hands off to `lightningService.launchPayment` (external wallet/modal).
    *
-   * Sets paymentState to 'loading' → 'success' | 'error'. Callers can hook
-   * into the transitions via `callbacks`.
+   * Sets paymentState to 'loading' → 'success' | 'pending' | 'error'. Callers
+   * can hook into the transitions via `callbacks`. Does nothing while a payment
+   * is on its way, pending or done: another one could pay twice.
    */
   handlePayment(product: Product, callbacks?: PaymentCallbacks): Promise<void>;
 
@@ -157,6 +159,8 @@ export function createProductPaymentController(): ProductPaymentController {
     product: Product,
     callbacks: PaymentCallbacks = {}
   ): Promise<void> {
+    if (['loading', 'pending', 'success'].includes(get(paymentState))) return;
+
     const lightningAddr = get(resolvedLightningAddress);
     if (!lightningAddr) {
       paymentError.set('No lightning address available for this seller');
@@ -198,6 +202,8 @@ export function createProductPaymentController(): ProductPaymentController {
         if (result.success) {
           paymentState.set('success');
           callbacks.onSuccess?.();
+        } else if (result.status === 'pending') {
+          paymentState.set('pending');
         } else {
           throw new Error(result.error || 'Payment failed');
         }

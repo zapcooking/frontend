@@ -19,6 +19,7 @@
   import DraftDock from '../components/comments/DraftDock.svelte';
   import SignOutWarning from '../components/SignOutWarning.svelte';
   import ToastContainer from '../components/ToastContainer.svelte';
+  import OtherTabAccountNotice from '../components/OtherTabAccountNotice.svelte';
   import PendingIndicator from '../components/PendingIndicator.svelte';
   import MiningIndicator from '../components/MiningIndicator.svelte';
   import {
@@ -78,6 +79,7 @@
   } from '$lib/startSectionSettings';
   import { postComposerOpen } from '$lib/postComposerStore';
   import { biteComposerOpen, bitePosting } from '$lib/bites/composerStore';
+  import { monoComposerOpen, closeMonoComposer } from '$lib/monoComposerStore';
   import { longformEditorOpen, closeEditor } from '../components/reads/articleDraftStore';
   import LongformEditorLoadError from '../components/reads/LongformEditorLoadError.svelte';
   import LazyLoadErrorDialog from '../components/LazyLoadErrorDialog.svelte';
@@ -112,6 +114,7 @@
   import { dinnerChangesFlag } from '$lib/mealplan/dinnerChange/flag';
   import { kitchenPagesFlag } from '$lib/stores/kitchenPages';
   import { blockedEventIds } from '$lib/blockedAccounts';
+  import { startHiddenList } from '$lib/hiddenListClient';
   import { isBlockedLink } from '$lib/blockedLinks';
   import ContentUnavailable from '../components/ContentUnavailable.svelte';
 
@@ -171,6 +174,11 @@
     { enabled: browser, label: 'post-modal' }
   );
 
+  const monoComposerLoader = createLazyLoader(
+    () => import('../components/MonoComposerModal.svelte'),
+    { enabled: browser, label: 'mono-composer' }
+  );
+
   const streamDockLoader = createLazyLoader(
     () => import('../components/streams/StreamDock.svelte'),
     { enabled: browser, label: 'stream-dock' }
@@ -199,6 +207,9 @@
     ([$open, $ringing]) => $open || $ringing
   );
 
+  // What is hidden for everyone, before any page loads its posts.
+  startHiddenList();
+
   const cookPlusDiscoveryLoader = createLazyLoader(
     () => import('../components/CookPlusDiscoveryModal.svelte'),
     { enabled: browser, label: 'cook-plus-discovery' }
@@ -220,6 +231,8 @@
       trackLoadingPendingOp(walletModalLoader, walletModalOpen, 'Loading wallet…'),
       bindLazyLoaderToOpenState(postModalLoader, postComposerOpen),
       trackLoadingPendingOp(postModalLoader, postComposerOpen, 'Loading composer…'),
+      bindLazyLoaderToOpenState(monoComposerLoader, monoComposerOpen),
+      trackLoadingPendingOp(monoComposerLoader, monoComposerOpen, 'Loading composer…'),
       bindLazyLoaderToOpenState(streamDockLoader, streamDockRequested),
       bindLazyLoaderToOpenState(loginOverlayLoader, loginOverlayOpen),
       trackLoadingPendingOp(loginOverlayLoader, loginOverlayOpen, 'Loading sign-in…'),
@@ -788,11 +801,13 @@
         </div>
       </div>
       <!-- Floating controls yield to a page-owned bottom bar (see
-           $lib/stores/bottomDock) so nothing overlaps it. -->
-      {#if !kitchenMode && !$page.url.pathname.startsWith('/messages') && !$page.url.pathname.startsWith('/groups') && !$postComposerOpen && !$bottomDockOccupied}
+           $lib/stores/bottomDock) so nothing overlaps it.
+           They also hide while the wallet is open: on phones they would cover
+           the wallet's own buttons. -->
+      {#if !kitchenMode && !$page.url.pathname.startsWith('/messages') && !$page.url.pathname.startsWith('/groups') && !$postComposerOpen && !$monoComposerOpen && !$bottomDockOccupied && !$walletModalOpen}
         <CreateMenuButton variant="floating" />
       {/if}
-      {#if !kitchenMode && !$page.url.pathname.startsWith('/messages') && !$page.url.pathname.startsWith('/groups') && !$bottomDockOccupied}
+      {#if !kitchenMode && !$page.url.pathname.startsWith('/messages') && !$page.url.pathname.startsWith('/groups') && !$bottomDockOccupied && !$walletModalOpen}
         <ScrollToTopButton />
       {/if}
       {#if !kitchenMode}
@@ -846,6 +861,17 @@
           error={$postModalLoader.error}
           onRetry={postModalLoader.retry}
           onClose={() => postComposerOpen.set(false)}
+        />
+      {/if}
+      {#if $monoComposerLoader.component}
+        <svelte:component this={$monoComposerLoader.component} />
+      {:else if $monoComposerOpen && $monoComposerLoader.status === 'failed'}
+        <LazyLoadErrorDialog
+          title="Couldn't load composer"
+          message="The composer didn't download. Check your connection and try again."
+          error={$monoComposerLoader.error}
+          onRetry={monoComposerLoader.retry}
+          onClose={closeMonoComposer}
         />
       {/if}
       <DraftDock />
@@ -915,6 +941,7 @@
         <InboxNotice />
       {/if}
       <SignOutWarning />
+      <OtherTabAccountNotice />
       <ToastContainer />
       <PendingIndicator />
       <MiningIndicator />

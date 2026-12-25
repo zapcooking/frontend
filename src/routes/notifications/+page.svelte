@@ -30,6 +30,7 @@
   import type { NDKEvent } from '@nostr-dev-kit/ndk';
   import { notificationsNavTick } from '$lib/notificationsNav';
   import { muteListStore } from '$lib/muteListStore';
+  import { hiddenPosts } from '$lib/deletedPosts';
   import { resolveProfileByPubkey, getDisplayName } from '$lib/profileResolver';
   import { resolveNote, resolveRecipe } from '$lib/utils/nostrRefs';
   import { eventPath, eventIdPath } from '$lib/utils/eventUrl';
@@ -63,6 +64,14 @@
   let loadingMore = false;
   let noMoreNotifications = false;
   let oldestFetchedTimestamp: number | null = null;
+
+  // How far back it has looked is for one account.
+  let pagedFor = $userPublickey;
+  $: if ($userPublickey !== pagedFor) {
+    pagedFor = $userPublickey;
+    noMoreNotifications = false;
+    oldestFetchedTimestamp = null;
+  }
 
   type TabType = 'all' | 'zaps' | 'replies' | 'mentions' | 'reactions';
   type ContextPreview = {
@@ -151,8 +160,10 @@
     }
 
     loadingMore = true;
+    const account = $userPublickey;
     try {
-      const newCount = await fetchOlderNotifications(ndkInstance, $userPublickey, fetchBefore);
+      const newCount = await fetchOlderNotifications(ndkInstance, account, fetchBefore);
+      if ($userPublickey !== account) return;
       oldestFetchedTimestamp = fetchBefore - 7 * 24 * 60 * 60;
 
       if (newCount === 0) {
@@ -668,7 +679,7 @@
   }
 
   function getContext(eventId: string | undefined): ContextPreview | undefined {
-    if (!eventId) return undefined;
+    if (!eventId || $hiddenPosts.has(eventId)) return undefined;
     const ctx = contextById[eventId];
     if (ctx === undefined || ctx === null) return ctx as ContextPreview | undefined;
     return ctx;

@@ -5,6 +5,8 @@
    */
   import { createEventDispatcher } from 'svelte';
   import { goto } from '$app/navigation';
+  import { onScreen } from '$lib/actions/onScreen';
+  import { setBottomDockClaim } from '$lib/stores/bottomDock';
   import { groceryStore } from '$lib/stores/groceryStore';
   import { closeOffer, offerClosed } from '$lib/tasteTest/state';
   import { LIST, OFFER } from '$lib/tasteTest/copy';
@@ -27,6 +29,10 @@
   $: status = savedState(!!list, isUnsaved(listId, $saveStatus), !!$notices[listId]?.why);
 
   $: offering = showOffer(status, mayOffer, $offerClosed);
+
+  /** The round "+" and "back to top" buttons would cover the offer's, so they step aside. */
+  const clearFloatingButtons = (isOnScreen: boolean) =>
+    setBottomDockClaim('taste-test-offer', isOnScreen);
 
   function notNow() {
     closeOffer();
@@ -62,7 +68,12 @@
     </div>
 
     {#if offering}
-      <section class="card" aria-label="Cook+" data-testid="cook-plus-offer">
+      <section
+        class="card"
+        aria-label="Cook+"
+        data-testid="cook-plus-offer"
+        use:onScreen={clearFloatingButtons}
+      >
         <p>{OFFER.text}</p>
         <div class="flex flex-wrap gap-2">
           <Button on:click={() => goto('/membership')}>{OFFER.see}</Button>

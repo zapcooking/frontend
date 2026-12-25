@@ -2,20 +2,24 @@
  * Deleting your own events: one signed request (kind 5) naming them all.
  *
  * It counts once a relay the caller trusts has it, so a page can leave the post
- * up until then. Not through publishQueue: a deletion waiting in a queue isn't
- * a deletion.
+ * up until then.
  */
-import { publishToRelay } from './rawPublish';
-import { collect, type NostrEvent } from './relayCollect';
-import { signAs, type EventTemplate } from './signAs';
+import type { NostrEvent } from './relayCollect';
+import type { EventTemplate } from './signAs';
+import { signAndSend, type SendRelays, type SendSteps } from './signedSend';
 
-const SEND_MS = 10_000;
-const FIND_MS = 5000;
 /** Relays refuse events dated much further ahead than this. */
 const MAX_AHEAD_SECONDS = 5 * 60;
 
 /** Kinds whose versions share an address: kind, author and `d`. */
 const isAddressable = (kind: number) => kind >= 30000 && kind < 40000;
+
+/**
+ * Whether a post's menu offers Delete. Recipes, articles and Bites have their
+ * own: several versions share an address, or other posts share the video.
+ */
+export const isPostToDelete = (kind: number | undefined) =>
+  kind !== undefined && kind !== 0 && kind !== 3 && kind !== 22 && kind < 10000;
 
 export function deletionTemplate(events: NostrEvent[], now: number): EventTemplate {
   const addresses = events
@@ -38,22 +42,9 @@ export function deletionTemplate(events: NostrEvent[], now: number): EventTempla
   };
 }
 
-export interface DeletionRelays {
-  /** One of these has to take it. */
-  confirm: string[];
-  /** Sent it too, but not waited for. */
-  also: string[];
-}
+export type DeletionRelays = SendRelays;
 
-export interface DeletionSteps {
-  /** Who asked. Signing by anyone else, or a change of account, stops it. */
-  account: string;
-  signer: Parameters<typeof signAs>[1];
-  currentAccount: () => string;
-  relays: DeletionRelays;
-  sign?: typeof signAs;
-  send?: typeof sendDeletion;
-  find?: typeof findEvent;
+export interface DeletionSteps extends SendSteps {
   now?: () => number;
 }
 
@@ -64,55 +55,17 @@ export type DeletionResult =
   /** Try again with `signed`, so it's the same request. */
   | { status: 'unconfirmed'; signed: NostrEvent };
 
-/** The `confirm` relays that took it. */
-export async function sendDeletion(
-  event: NostrEvent,
-  { confirm, also }: DeletionRelays
-): Promise<string[]> {
-  const send = (url: string) =>
-    publishToRelay(url, { ...event }, SEND_MS, (u) => new WebSocket(u)).then(
-      () => true,
-      () => false
-    );
-  for (const url of new Set(also)) if (!confirm.includes(url)) void send(url);
-  const answers = await Promise.all(confirm.map(send));
-  return confirm.filter((_, i) => answers[i]);
-}
-
-/** Which of these relays have this exact event. */
-export async function findEvent(id: string, relays: string[]): Promise<string[]> {
-  const found = await Promise.all(
-    relays.map(async (url) => {
-      const { events } = await collect(url, { it: { ids: [id] } }, { timeoutMs: FIND_MS });
-      return events.it.some((e) => e.id === id);
-    })
-  );
-  return relays.filter((_, i) => found[i]);
-}
-
 export async function deleteEvents(
   events: NostrEvent[],
   steps: DeletionSteps,
   signed?: NostrEvent
 ): Promise<DeletionResult> {
-  const { account, relays, sign = signAs, send = sendDeletion, find = findEvent } = steps;
   const now = steps.now ?? (() => Math.floor(Date.now() / 1000));
-  const stopped = () => steps.currentAccount() !== account;
-  if (stopped()) return { status: 'stopped' };
-  if (!events.length || events.some((e) => e.pubkey !== account)) return { status: 'not-signed' };
-  if (!signed) {
-    try {
-      signed = await sign(account, steps.signer, deletionTemplate(events, now()));
-    } catch (error) {
-      console.error('Deletion not signed:', error);
-      return { status: stopped() ? 'stopped' : 'not-signed' };
-    }
-  }
-  if (stopped()) return { status: 'stopped' };
-  let took = await send(signed, relays);
-  // One may have taken it without our hearing back.
-  if (!took.length) took = await find(signed.id, relays.confirm).catch(() => []);
-  return took.length
-    ? { status: 'deleted', everywhere: took.length === relays.confirm.length }
-    : { status: 'unconfirmed', signed };
+  if (steps.currentAccount() !== steps.account) return { status: 'stopped' };
+  if (!events.length || events.some((e) => e.pubkey !== steps.account))
+    return { status: 'not-signed' };
+  const result = await signAndSend(() => deletionTemplate(events, now()), steps, signed);
+  return result.status === 'sent'
+    ? { status: 'deleted', everywhere: result.took.length === steps.relays.confirm.length }
+    : result;
 }

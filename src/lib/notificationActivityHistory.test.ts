@@ -264,7 +264,7 @@ describe('the activity charts\u2019 week', () => {
       createdAt: NOW,
       read: false
     };
-    notifications.add(inList);
+    notifications.add(inList, ME);
     const done = await start();
     send(
       event('both', 1, SENDER, [

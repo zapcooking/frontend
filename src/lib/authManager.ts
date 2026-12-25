@@ -9,6 +9,7 @@ import {
   type NDKUser
 } from '@nostr-dev-kit/ndk';
 import { nip19, getPublicKey, generateSecretKey } from 'nostr-tools';
+import { checkStoredAccount, guardSigner, noteTabAccount, watchOtherTabs } from './otherTabAccount';
 import * as nip44 from 'nostr-tools/nip44';
 import * as nip04 from 'nostr-tools/nip04';
 import { fetchNip46UserPubkey, sendNip46Rpc } from './nip46Rpc';
@@ -210,6 +211,7 @@ export class AuthManager {
 
   constructor(ndk: any) {
     this.ndk = ndk;
+    if (browser && typeof window !== 'undefined') watchOtherTabs(window);
     this.restored = this.initializeFromStorage().catch(() => {});
   }
 
@@ -244,6 +246,13 @@ export class AuthManager {
     if (this.authState.isAuthenticated && this.authState.publicKey) {
       clearAccountDataForUserChange(this.authState.publicKey);
     }
+    // Before listeners too: they may start work for this account straight away.
+    if (updates.isAuthenticated && this.authState.publicKey) {
+      noteTabAccount(this.authState.publicKey);
+      guardSigner(this.signerSwap?.signer ?? this.ndk?.signer);
+    } else if (updates.publicKey === '') {
+      noteTabAccount('');
+    }
 
     this.listeners.forEach((listener) => listener(this.authState));
 
@@ -276,6 +285,7 @@ export class AuthManager {
         try {
           const nip46Info: NIP46ConnectionInfo = JSON.parse(storedNip46);
           await this.reconnectNIP46(nip46Info);
+          checkStoredAccount();
           return;
         } catch (error) {
           console.error('Failed to restore NIP-46 authentication:', error);

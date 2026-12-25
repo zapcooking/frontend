@@ -54,8 +54,8 @@ const ENDPOINT = 'https://zap.cooking/api/zappy/note-review';
 
 const fetchMock = vi.fn();
 
-function openaiOk(content: string) {
-  return { ok: true, json: async () => ({ choices: [{ message: { content } }] }) };
+function openaiOk(content: string, finish_reason?: string) {
+  return { ok: true, json: async () => ({ choices: [{ message: { content }, finish_reason }] }) };
 }
 
 function openaiError(status: number, error: Record<string, unknown>) {
@@ -281,6 +281,67 @@ describe('membership gate', () => {
     const { res } = await call(validBody());
     expect(res.status).toBe(500);
     expect(await getCreditBalance(db, undefined, PUBKEY)).toBe(1);
+  });
+
+  for (const mode of ['comment', 'recipe']) {
+    for (const reason of ['length', 'content_filter']) {
+      it(`${mode} cut off by ${reason}: an error, not half a draft, and the credit still pays for one`, async () => {
+        mocks.hasActiveMembership.mockResolvedValue(false);
+        await seedCredits(1);
+        fetchMock.mockResolvedValue(openaiOk('Beef Tacos. Step 1: chop the', reason));
+        const { res, data } = await call(validBody({ mode }));
+        expect(res.status).toBe(500);
+        expect(data).toEqual({
+          ok: false,
+          error: 'Cheffy could not finish that one. Please try again.'
+        });
+        expect(await getCreditBalance(db, undefined, PUBKEY)).toBe(1);
+
+        // Not left on hold: the same credit pays for the next draft, once.
+        fetchMock.mockResolvedValue(openaiOk('Beef Tacos. Step 1: chop the onion.', 'stop'));
+        const again = await call(validBody({ mode }));
+        expect(again.res.status).toBe(200);
+        expect(again.data.creditsRemaining).toBe(0);
+        expect(await getCreditBalance(db, undefined, PUBKEY)).toBe(0);
+      });
+    }
+  }
+
+  it('members get the same error for a cut-off draft', async () => {
+    fetchMock.mockResolvedValue(openaiOk('Those crispy', 'length'));
+    const { res, data } = await call(validBody());
+    expect(res.status).toBe(500);
+    expect(data).toEqual({
+      ok: false,
+      error: 'Cheffy could not finish that one. Please try again.'
+    });
+  });
+
+  // We can't say these were cut off, so they count as finished.
+  for (const reason of [undefined, 'stop', 'something_new']) {
+    it(`finish reason ${reason}: the draft is shown and uses exactly one credit`, async () => {
+      mocks.hasActiveMembership.mockResolvedValue(false);
+      await seedCredits(2);
+      fetchMock.mockResolvedValue(openaiOk('Those crispy edges are a feature.', reason));
+      const { res, data } = await call(validBody());
+      expect(res.status).toBe(200);
+      expect(data.output).toBe('Those crispy edges are a feature.');
+      expect(await getCreditBalance(db, undefined, PUBKEY)).toBe(1);
+    });
+  }
+
+  it('the log line tells a cut-off comment from a cut-off recipe', async () => {
+    const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+    fetchMock.mockResolvedValue(openaiOk('Half a', 'length'));
+    await call(validBody());
+    await call(validBody({ mode: 'recipe' }));
+    const lines = log.mock.calls
+      .map((c: unknown[]) => String(c[0]))
+      .filter((l: string) => l.startsWith('[ai] '));
+    log.mockRestore();
+    expect(lines.length).toBe(2);
+    expect(lines[0]).toMatch(/ tokens_max=600 .*cut_off=length$/);
+    expect(lines[1]).toMatch(/ tokens_max=1200 .*cut_off=length$/);
   });
 
   it('silently ignores a stale experience flag from pre-Phase-5 clients', async () => {

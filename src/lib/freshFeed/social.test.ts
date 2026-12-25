@@ -7,6 +7,7 @@ import {
   isBookmarked,
   reportTemplate,
   REPORT_TYPES,
+  isPrivateReport,
   REPORT_ALSO_MUTE_DEFAULT
 } from './social';
 
@@ -107,12 +108,17 @@ describe('reports (NIP-56)', () => {
       ]
     });
   });
+  it('never makes a public report of illegal content', () => {
+    for (const type of ['child_safety', 'illegal'])
+      expect(() => reportTemplate({ id: C, pubkey: A }, type as never, '')).toThrow();
+  });
   it('"Also mute this person" defaults to off', () => {
     expect(REPORT_ALSO_MUTE_DEFAULT).toBe(false);
   });
   it('offers only NIP-56 report types', () => {
-    const nip56 = ['nudity', 'malware', 'profanity', 'illegal', 'spam', 'impersonation', 'other'];
-    for (const t of REPORT_TYPES) expect(nip56).toContain(t.value);
+    const nip56 = ['nudity', 'malware', 'profanity', 'spam', 'impersonation', 'other'];
+    for (const { value } of REPORT_TYPES)
+      if (!isPrivateReport(value)) expect(nip56).toContain(value);
   });
 });
 

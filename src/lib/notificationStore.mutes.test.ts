@@ -32,6 +32,7 @@ vi.mock('$lib/native/notifications', () => ({
 }));
 
 import { muteListStore, mutedPubkeys as mutedPubkeysStore } from '$lib/muteListStore';
+import { markPostDeleted, markPostReported } from '$lib/deletedPosts';
 import { checkNotificationPermissions, sendImmediateNotification } from '$lib/native/notifications';
 import {
   notifications,
@@ -92,6 +93,29 @@ afterEach(() => {
   vi.clearAllTimers();
   vi.useRealTimers();
   vi.unstubAllGlobals();
+});
+
+describe('posts deleted or reported on this device', () => {
+  const as = (id: string) =>
+    ({ id, kind: 1, pubkey: SENDER, tags: [['p', ME]], content: 'hello', created_at: 1 }) as NDKEvent;
+
+  it('leaves out one that is already listed, and its unread count', async () => {
+    handlers.get('event')!(as('reported-later'));
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(get(unreadCount)).toBe(1);
+    markPostReported('reported-later');
+    expect(get(visibleNotifications)).toEqual([]);
+    expect(get(unreadCount)).toBe(0);
+  });
+
+  it('leaves out one that arrives again, without an alert', async () => {
+    markPostReported('reported');
+    markPostDeleted('deleted');
+    for (const id of ['reported', 'deleted', 'other']) handlers.get('event')!(as(id));
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(get(visibleNotifications).map((n) => n.id)).toEqual(['other']);
+    expect(sendImmediateNotification).toHaveBeenCalledOnce();
+  });
 });
 
 describe('muted threads', () => {

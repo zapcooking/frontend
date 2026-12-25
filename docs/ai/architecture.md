@@ -58,7 +58,7 @@ before Phase 1 (see call-site table).
 When the provider stops before a reply is finished, `result.meta.cutOff` is `length` (it
 reached `maxOutputTokens`) or `filter` (its content filter dropped part of the reply), and the
 `[ai]` line ends with `cut_off=…`. The call is still `ok: true` when some text arrived. The
-client only reports it. Only Cheffy chat acts on it, and only while
+client only reports it. Two routes act on it: `note-review`, and Cheffy chat while
 [Taste Test](../taste-test.md) is on (`PUBLIC_TASTE_TEST_ENABLED`):
 
 | Feature | With a reply cut off part way |
@@ -66,14 +66,19 @@ client only reports it. Only Cheffy chat acts on it, and only while
 | `cheffy-chat`, Taste Test on | An error, for members too. A free message isn't counted when our length limit caused it. When the content filter did, it's given back at most three times a day, sharing the limit for leaving early (`releaseAfterLeaving`), because a cook could set it off again and again. |
 | `cheffy-chat`, Taste Test off | The partial text is shown as a finished answer. A free message is counted. |
 | `photo-ask`, `cookbook-intro` | The partial text is shown as a finished answer. |
-| `note-review` | The partial draft is shown, and a paid credit is spent. |
+| `note-review` | An error, for members too. A paid credit is given back. |
 | `pantry-scan` | The list never closes, so it answers "ok" with no ingredients. |
 | `meal-plan`, `recipe-extract`, `nourish-score`, `nourish-scan` | The JSON doesn't parse, so the route answers with its usual error. |
 
 A reply with no finish reason, or one we don't know, has no mark and counts as finished.
 
 `aiRoutes.privacy.test.ts` checks each row (`whenCutOff` in `eval/featureCases.ts`), and
-`aiAccounting.test.ts` checks Cheffy chat with Taste Test on.
+`aiAccounting.test.ts` checks Cheffy chat with Taste Test on. It and `noteReview.test.ts` check the
+photo review credit.
+
+To see how often it happens, count the `[ai]` lines for a feature with and without `cut_off`, by
+unique `id` (a JSON feature can log two lines for one call). `tokens_max` is the reply limit the
+route asked for, so it tells photo review comments (600) from recipes (1,200).
 
 ## Call sites (verified on this branch)
 

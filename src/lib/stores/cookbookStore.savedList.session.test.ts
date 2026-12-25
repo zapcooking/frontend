@@ -5,8 +5,8 @@ import type NDK from '@nostr-dev-kit/ndk';
 
 /**
  * Session rules for Saved-list edits:
- * - a key generated in this browser (signup) has no list anywhere, so its
- *   first save skips the network read — signup → save stays fast;
+ * - a key generated in this browser (signup) can save without enough answers;
+ *   its lists are still read, because another app can have made one since;
  * - the app-wide store never builds an edit on another account's lists
  *   (an in-place sign-in can switch accounts under it).
  */
@@ -34,7 +34,7 @@ vi.mock('$lib/nip65Routing', () => ({
   outboxRelaySet: vi.fn(async () => undefined)
 }));
 vi.mock('$lib/relayListCache', () => ({
-  relayListCache: { get: vi.fn(async () => ({ read: [], write: [] })) }
+  relayListCache: { get: vi.fn(async () => ({ read: ['wss://read-only.example'], write: [] })) }
 }));
 vi.mock('$lib/connectionMonitor', () => ({
   isCurrentlyOnline: vi.fn(() => true),
@@ -52,8 +52,15 @@ vi.mock('$lib/offlineStorage', () => ({
 }));
 
 import { ndk, userPublickey } from '$lib/nostr';
+import { relaySetForUrls } from '$lib/nip65Routing';
+import { relayListCache } from '$lib/relayListCache';
 import { offlineStorage } from '$lib/offlineStorage';
-import { cookbookStore, DEFAULT_LIST_ID, SAVED_LIST_UNCONFIRMED_MESSAGE } from './cookbookStore';
+import {
+  cookbookStore,
+  DEFAULT_LIST_ID,
+  LIST_SAVE_UNCONFIRMED_MESSAGE,
+  SAVED_LIST_UNCONFIRMED_MESSAGE
+} from './cookbookStore';
 import { markFreshAccount, __resetSavedListSessionForTests } from '$lib/savedList';
 
 const recipe = (d: string) =>
@@ -91,14 +98,14 @@ afterEach(() => {
 });
 
 describe('fresh account (key generated this session)', () => {
-  it('first save skips the network read and publishes one event with the recipe', async () => {
+  it('first save needs no answers and publishes one event with the recipe', async () => {
     userPublickey.set(A);
     markFreshAccount(A);
+    query.mockImplementation(async (url: string) => ({ url, ok: false, list: null }));
 
     const result = await cookbookStore.saveToDefaultList(recipe('r1'));
 
     expect(result).toEqual({ ok: true, changed: true, added: 1 });
-    expect(query).not.toHaveBeenCalled();
     expect(published).toHaveLength(1);
     expect(published[0].tags).toContainEqual(['a', aTag('r1')]);
   });
@@ -107,12 +114,84 @@ describe('fresh account (key generated this session)', () => {
     userPublickey.set(A);
     markFreshAccount(A);
 
+    query.mockImplementation(async (url: string) => ({ url, ok: false, list: null }));
     await cookbookStore.saveToDefaultList(recipe('r1'));
     await cookbookStore.saveToDefaultList(recipe('r2'));
 
-    expect(query).not.toHaveBeenCalled();
     const last = published[published.length - 1].tags.filter((t) => t[0] === 'a').map((t) => t[1]);
     expect(last).toEqual([aTag('r1'), aTag('r2')]);
+  });
+
+  it("saves when its write relays can't be found either", async () => {
+    userPublickey.set(A);
+    markFreshAccount(A);
+    query.mockImplementation(async (url: string) => ({ url, ok: false, list: null }));
+    vi.mocked(relayListCache.get).mockResolvedValueOnce(null as never);
+    expect((await cookbookStore.saveToDefaultList(recipe('r1'))).ok).toBe(true);
+    expect(vi.mocked(relaySetForUrls).mock.lastCall?.[1]).toEqual([NOS, PRIMAL]);
+  });
+
+  for (const id of [DEFAULT_LIST_ID, 'weeknights']) {
+    const entries = () =>
+      published[published.length - 1].tags.filter((t) => t[0] === 'a').map((t) => t[1]);
+    const listOn = (recipes: string[]) => ({
+      id: 'phone',
+      pubkey: A,
+      kind: 30001,
+      created_at: 1000,
+      tags: [['d', id], ...recipes.map((r) => ['a', aTag(r)])],
+      content: ''
+    });
+
+    it(`keeps a list made in another app since: ${id}`, async () => {
+      userPublickey.set(A);
+      markFreshAccount(A);
+      // Too few answers for anyone else, but one has the list.
+      query.mockImplementation(async (url: string) => ({
+        url,
+        ok: url === NOS,
+        list: url === NOS ? listOn(['phone']) : null
+      }));
+      await cookbookStore.editList(id, { add: [aTag('r1')] });
+      expect(entries()).toEqual([aTag('phone'), aTag('r1')]);
+    });
+
+    it(`keeps a first change that couldn't be confirmed: ${id}`, async () => {
+      userPublickey.set(A);
+      markFreshAccount(A);
+      const silent = async (url: string) => ({ url, ok: false, list: null });
+      query.mockImplementation(silent);
+      vi.mocked(NDKEvent.prototype.publish).mockRejectedValueOnce(new Error('no OK'));
+      const first =
+        id === DEFAULT_LIST_ID
+          ? cookbookStore.editList(id, { add: [aTag('r1')] }).then((r) => r.ok || r.message)
+          : cookbookStore.createList('Weeknights').catch((e) => e.message);
+      expect(await first).toBe(LIST_SAVE_UNCONFIRMED_MESSAGE);
+      // It may be on a relay: nothing goes over it until they answer.
+      expect((await cookbookStore.editList(id, { add: [aTag('r2')] })).ok).toBe(false);
+      expect(published).toHaveLength(0);
+
+      query.mockImplementation(async (url: string) => ({ url, ok: true, list: listOn(['r1']) }));
+      await cookbookStore.editList(id, { add: [aTag('r2')] });
+      expect(entries()).toEqual([aTag('r1'), aTag('r2')]);
+      // Confirmed by now: later changes need no answers again.
+      query.mockImplementation(silent);
+      expect((await cookbookStore.editList(id, { add: [aTag('r3')] })).ok).toBe(true);
+      expect(entries()).toHaveLength(3);
+    });
+  }
+
+  it('a change found on a relay afterwards counts as confirmed', async () => {
+    userPublickey.set(A);
+    markFreshAccount(A);
+    const saved = { id: 'found', pubkey: A, created_at: 4e9, tags: [['a', aTag('r1')]], content: '' };
+    vi.mocked(NDKEvent.prototype.publish).mockImplementationOnce(async () => {
+      query.mockImplementation(async (url: string) => ({ url, ok: true, list: saved }));
+      throw new Error('no OK');
+    });
+    expect((await cookbookStore.saveToDefaultList(recipe('r1'))).ok).toBe(true);
+    query.mockImplementation(async (url: string) => ({ url, ok: false, list: null }));
+    expect((await cookbookStore.saveToDefaultList(recipe('r2'))).ok).toBe(true);
   });
 
   it('an account signed in with an existing key is not fresh: the read runs', async () => {

@@ -6,6 +6,8 @@
 
 import { browser } from '$app/environment';
 import { get, writable } from 'svelte/store';
+import { hiddenListChanges } from '$lib/blockedAccounts';
+import type { ReadsReportReason } from './reportReason';
 import { DEFAULT_READS_MODERATION, type ReadsModerationLists } from './moderationConfig';
 import {
 	compileModerationLists,
@@ -46,6 +48,15 @@ export const readsModerationLoaded = writable(false);
 
 function bumpVersion() {
 	readsModerationVersion.update((n) => n + 1);
+}
+
+// What an admin hides for everyone is judged here too ($lib/reads/moderation).
+if (browser) {
+	let first = true;
+	hiddenListChanges.subscribe(() => {
+		if (!first) bumpVersion();
+		first = false;
+	});
 }
 
 function mergedLists(): ReadsModerationLists {
@@ -192,23 +203,32 @@ export function isBlockedFromReads(event: ReadsEventLike): boolean {
 	return true;
 }
 
+const REPORT_TIMEOUT_MS = 20_000;
+
+/** `ok` only when the report was really stored. */
 export async function submitReadsReport(input: {
 	eventId?: string;
 	pubkey?: string;
 	naddr?: string;
-	reason: 'nsfw' | 'spam' | 'other';
+	reason: ReadsReportReason;
 	details?: string;
 }): Promise<{ ok: boolean; error?: string }> {
+	const slow = new AbortController();
+	const timer = setTimeout(() => slow.abort(), REPORT_TIMEOUT_MS);
 	try {
 		const res = await fetch('/api/reads/moderation/report', {
 			method: 'POST',
 			headers: { 'content-type': 'application/json' },
-			body: JSON.stringify(input)
+			body: JSON.stringify(input),
+			signal: slow.signal
 		});
 		if (res.status === 429) return { ok: false, error: 'rate_limited' };
 		if (!res.ok) return { ok: false, error: 'network' };
-		return { ok: true };
+		const saved = (await res.json()) as { ok?: unknown };
+		return saved?.ok === true ? { ok: true } : { ok: false, error: 'network' };
 	} catch {
 		return { ok: false, error: 'network' };
+	} finally {
+		clearTimeout(timer);
 	}
 }

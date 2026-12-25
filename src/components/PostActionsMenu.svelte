@@ -25,12 +25,21 @@
   import { getReplyParentId, getThreadRootId } from '$lib/thread/replyParent';
   import { showToast } from '$lib/toast';
   import { rebroadcastEvent } from '$lib/rebroadcast';
+  import { isPantryOnly } from '$lib/pantryPosts';
   import { eventRef } from '$lib/utils/eventUrl';
+  import { isPostToDelete } from '$lib/eventDeletion';
+  import type { RelayEvent } from '$lib/freshFeed/relay';
   import BroadcastIcon from 'phosphor-svelte/lib/Broadcast';
+  import FlagIcon from 'phosphor-svelte/lib/Flag';
+  import TrashIcon from 'phosphor-svelte/lib/Trash';
+  import DeletePostModal from './DeletePostModal.svelte';
+  import FreshReportModal from './FreshReportModal.svelte';
 
   export let event: NDKEvent;
   /** Open above the button, for one near the bottom of the screen. */
   export let up = false;
+  /** Off where the `extra` slot has its own Report (Fresh, Bites). */
+  export let canReport = true;
 
   // Engagement snapshot for the share-image flow, read from the engagement
   // store when the menu opens. Reading it at render time from the feed's
@@ -52,6 +61,8 @@
   }>();
 
   let menuOpen = false;
+  /** Read when the menu opens: another relay may have sent the post since. */
+  let pantryOnly = false;
   let copied = false;
 
   // "Ask Cheffy about this photo" — image-bearing notes only (same
@@ -88,7 +99,9 @@
 
   function toggleMenu() {
     menuOpen = !menuOpen;
-    if (menuOpen) refreshEngagementSnapshot();
+    if (!menuOpen) return;
+    refreshEngagementSnapshot();
+    pantryOnly = isPantryOnly(event);
   }
 
   function closeMenu() {
@@ -272,6 +285,20 @@
   // Labels flip Mute/Unmute from the store state.
 
   let muting = false;
+  let reporting: RelayEvent | null = null;
+  let reportOpen = false;
+  let deleteOpen = false;
+
+  function handleReport() {
+    closeMenu();
+    reporting = event.rawEvent() as RelayEvent;
+    reportOpen = true;
+  }
+
+  function handleDelete() {
+    closeMenu();
+    deleteOpen = true;
+  }
 
   $: authorPubkey = event?.author?.hexpubkey || event?.pubkey || '';
   $: isOwnNote = Boolean($userPublickey) && authorPubkey === $userPublickey;
@@ -457,21 +484,23 @@
       {/if}
       {#if $userPublickey}
         <div class="my-1" style="border-top: 1px solid var(--color-input-border);"></div>
-        <button
-          on:click={handleRebroadcast}
-          disabled={rebroadcasting}
-          class="w-full px-4 py-2 text-left text-sm hover:bg-accent-gray flex items-center gap-2 disabled:opacity-50"
-          style="color: var(--color-text-primary);"
-          title="Send this note to more relays so more people can find it"
-        >
-          {#if rebroadcasting}
-            <span class="animate-spin inline-block">◌</span>
-            <span>Rebroadcasting…</span>
-          {:else}
-            <BroadcastIcon size={16} class="text-caption" />
-            <span>Rebroadcast</span>
-          {/if}
-        </button>
+        {#if !pantryOnly}
+          <button
+            on:click={handleRebroadcast}
+            disabled={rebroadcasting}
+            class="w-full px-4 py-2 text-left text-sm hover:bg-accent-gray flex items-center gap-2 disabled:opacity-50"
+            style="color: var(--color-text-primary);"
+            title="Send this note to more relays so more people can find it"
+          >
+            {#if rebroadcasting}
+              <span class="animate-spin inline-block">◌</span>
+              <span>Rebroadcasting…</span>
+            {:else}
+              <BroadcastIcon size={16} class="text-caption" />
+              <span>Rebroadcast</span>
+            {/if}
+          </button>
+        {/if}
         {#if !isOwnNote}
           <button
             on:click={handleMuteUser}
@@ -514,10 +543,36 @@
       <!-- Extra items a feed adds for its own posts (Fresh: bookmark, follow,
            mute, report). Empty by default, so other feeds' menus are unchanged. -->
       <slot name="extra" close={closeMenu} />
+      {#if canReport && $userPublickey && !isOwnNote}
+        <button
+          on:click={handleReport}
+          class="w-full px-4 py-2 text-left text-sm hover:bg-accent-gray flex items-center gap-2"
+          style="color: var(--color-text-primary);"
+        >
+          <FlagIcon size={16} class="text-caption" />
+          <span>Report</span>
+        </button>
+      {/if}
+      {#if isOwnNote && isPostToDelete(event.kind)}
+        <button
+          on:click={handleDelete}
+          class="w-full px-4 py-2 text-left text-sm hover:bg-accent-gray flex items-center gap-2 text-red-500"
+        >
+          <TrashIcon size={16} />
+          <span>Delete</span>
+        </button>
+      {/if}
     </div>
   {/if}
 </div>
 
 {#if cheffyOpen}
   <CheffyNoteReview bind:open={cheffyOpen} {event} imageUrls={cheffyImageUrls} />
+{/if}
+
+{#if reporting}
+  <FreshReportModal bind:open={reportOpen} post={reporting} />
+{/if}
+{#if deleteOpen}
+  <DeletePostModal bind:open={deleteOpen} {event} />
 {/if}

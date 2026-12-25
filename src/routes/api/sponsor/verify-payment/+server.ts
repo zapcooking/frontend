@@ -15,7 +15,6 @@
  */
 
 import { json, type RequestHandler } from '@sveltejs/kit';
-import { env } from '$env/dynamic/private';
 import { getReceiveRequestReceives } from '$lib/strikeService.server';
 import { getSponsor, activateSponsor } from '$lib/sponsorStore.server';
 
@@ -33,7 +32,7 @@ export const POST: RequestHandler = async ({ request, platform }) => {
     }
 
     const kv = platform?.env?.GATED_CONTENT ?? null;
-    if (!kv && env.NODE_ENV === 'production') {
+    if (!kv && !import.meta.env.DEV) {
       console.error('[Sponsor Verify] GATED_CONTENT KV binding is missing in production');
       return json({ error: 'Service unavailable' }, { status: 503 });
     }
@@ -43,14 +42,15 @@ export const POST: RequestHandler = async ({ request, platform }) => {
       return json({ error: 'Sponsor not found or expired. Please create a new invoice.' }, { status: 404 });
     }
 
-    // Already activated — return success (idempotent)
-    if (sponsor.status === 'active') {
-      return json({ success: true, expiresAt: sponsor.expiresAt });
-    }
-
     // Verify receiveRequestId matches
     if (sponsor.receiveRequestId !== receiveRequestId) {
       return json({ error: 'receiveRequestId does not match' }, { status: 403 });
+    }
+
+    // Its payment was already used: no new start. If it is still running, this makes sure it is shown.
+    if (sponsor.status !== 'pending') {
+      const current = await activateSponsor(kv, sponsorId);
+      return json({ success: true, expiresAt: current?.expiresAt ?? null });
     }
 
     // Check payment status via Strike API

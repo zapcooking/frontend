@@ -203,7 +203,7 @@ export const FEATURE_CASES: FeatureCase[] = [
   {
     id: 'note-review',
     structured: false,
-    whenCutOff: 'shown',
+    whenCutOff: 'refused',
     feature: 'note-review',
     load: () => import('../../../../routes/api/zappy/note-review/+server'),
     url: 'https://zap.cooking/api/zappy/note-review',
