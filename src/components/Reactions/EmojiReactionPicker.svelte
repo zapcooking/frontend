@@ -136,7 +136,7 @@
           {@const name = `:${e.shortcode}:`}
           <button
             type="button"
-            class="flex items-center justify-center text-2xl rounded-lg cursor-pointer {userReactions.has(name) ? 'bg-action text-on-action' : 'hover:bg-accent-gray'}"
+            class="flex items-center justify-center rounded-lg cursor-pointer {userReactions.has(name) ? 'bg-action text-on-action' : 'hover:bg-accent-gray'}"
             on:click={() => dispatch('select', { emoji: name, custom: { url: e.url, set: e.set } })}
             title={name}
             aria-label={'React with ' + name}
@@ -176,5 +176,12 @@
     aspect-ratio: 1;
     min-width: 0;
     overflow: hidden;
+    font-size: 0.625rem; /* a name, where its picture is gone */
+    line-height: 1.1;
+    overflow-wrap: anywhere;
+  }
+  .own-emoji :global(img) {
+    width: 1.75rem;
+    height: 1.75rem;
   }
 </style>

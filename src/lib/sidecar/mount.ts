@@ -803,6 +803,8 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
         to { transform: none; opacity: 1; }
       }
     }
+    /* The name of one whose picture is gone fits its place. */
+    .mono-own-emoji, .mono-own-tab { overflow: hidden; font-size: 10px; line-height: 1.1; overflow-wrap: anywhere; color: var(--muted, #999); }
     .mono-own-emoji img { width: 26px; height: 26px; object-fit: contain; }
     .emoji-tabs.mono-has-own { overflow-x: auto; }
     .emoji-tabs.mono-has-own .emoji-tab { flex: 1 0 34px; }

@@ -43,7 +43,7 @@ describe('the signed-in person\'s emoji', () => {
   beforeEach(() => {
     localStorage.clear();
     h.asked = [];
-    h.answer = (f) => events.filter((e) => f.kinds.includes(e.kind) && f.authors.includes(e.pubkey));
+    h.answer = (f: any) => events.filter((e) => f.kinds.includes(e.kind) && f.authors.includes(e.pubkey));
     (userPublickey as any).set('');
     (userPublickey as any).set(ME);
   });
