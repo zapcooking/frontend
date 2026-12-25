@@ -49,8 +49,21 @@
     const sizes = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(update) : null;
     sizes?.observe(dialog);
     for (const child of dialog.children) if (child !== self) sizes?.observe(child);
+    // What floats over the page (a menu, a list of names) adds room to scroll, and
+    // takes it away again, with nothing in the dialog changing size.
+    let frame = 0;
+    const changes = new MutationObserver((records) => {
+      if (frame || records.every((r) => self.contains(r.target))) return;
+      frame = requestAnimationFrame(() => {
+        frame = 0;
+        update();
+      });
+    });
+    changes.observe(dialog, { childList: true, subtree: true, characterData: true, attributes: true, attributeFilter: ['class', 'style', 'hidden'] });
     return {
       destroy() {
+        changes.disconnect();
+        cancelAnimationFrame(frame);
         dialog.removeEventListener('scroll', update);
         sizes?.disconnect();
       }

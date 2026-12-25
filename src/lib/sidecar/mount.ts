@@ -7111,6 +7111,12 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
       return true;
     }
   });
+  // Text put in from here doesn't reach onChange: the count follows it all the same.
+  const putText = editorApi.setText;
+  editorApi.setText = (text: string) => {
+    putText(text);
+    paintCount();
+  };
 
   // ── the segment row (the kept icons) ─────────────────────────
   // Built once, before the poll editor: the core's poll editor paints at

@@ -1992,6 +1992,18 @@ describe('what Post sends', () => {
     expect(stored()[0]).toMatchObject({ text: 'Soup more', send: { pantryOnly: true, audienceAt: 5 } });
   });
 
+  it('counts no characters once the draft being written is deleted from the list', async () => {
+    store({ id: 'n1', text: 'Just setting up' });
+    const handle = await mount({ tab: 'notes' });
+    expect(el('count').textContent).toBe('15');
+    handle.showDrafts();
+    const trash = () => container.querySelector<HTMLButtonElement>('.mono-draft-del')!;
+    trash().click();
+    trash().click();
+    expect(stored()).toEqual([]);
+    expect(el('count').textContent).toBe('0');
+  });
+
   it('is not sent now because its time has passed, until that time is cleared', async () => {
     store({ id: 'n1', text: 'Late', send: { publishAt: 1000 } });
     await mount({ tab: 'notes', live: true });
