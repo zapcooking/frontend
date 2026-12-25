@@ -341,6 +341,48 @@ describe('sync', () => {
     for (const w of published.slice(1)) expect(w.content).toContain('pantry');
   });
 
+  it('sends only to the relays that said what they hold', async () => {
+    const { io, held, published } = fakeRelays();
+    io.core = core;
+    const r = writeDraft({}, {}, null, note('Soup'), 1000, ids);
+    storeDrafts(r.all, r.blanks);
+    const sync = createDraftSync(io);
+    await sync.sync();
+    held.push({ ...published[0], id: 'phone', created_at: published[0].created_at + 1 });
+    const e = writeDraft(loadDrafts(), {}, r.id, note('Soup, edited'), 3000, ids);
+    storeDrafts(e.all, e.blanks);
+    // The private relay, where drafts are kept, times out; the other has none of them.
+    const query = io.query;
+    io.query = async (urls) => {
+      if (urls.includes('wss://private.test')) throw new Error('timeout');
+      return [];
+    };
+    expect(await sync.sync()).toMatchObject({ pushed: 0, failed: 1 });
+    expect(await sync.sync({ pull: false })).toMatchObject({ pushed: 0, failed: 1 });
+    expect(published).toHaveLength(1);
+    // One of two private relays answers: it goes there.
+    io.writeRelays = async () => ['wss://private.test', 'wss://second.test'];
+    const to: string[][] = [];
+    const publish = io.publish;
+    io.publish = async (urls, ev, o) => (to.push(urls), publish(urls, ev, o));
+    await sync.sync({ pull: false });
+    expect(to).toEqual([['wss://second.test']]);
+    io.query = query;
+  });
+
+  it('still sends a draft written in after another app deleted it', async () => {
+    const { io, held, published } = fakeRelays();
+    io.core = core;
+    const r = writeDraft({}, {}, null, note('Soup'), 1000, ids);
+    storeDrafts(r.all, r.blanks);
+    const sync = createDraftSync(io);
+    await sync.sync();
+    held.push({ ...published[0], id: 'gone', content: '', created_at: published[0].created_at + 1 });
+    const e = writeDraft(loadDrafts(), {}, r.id, note('Soup, edited'), 3000, ids);
+    storeDrafts(e.all, e.blanks);
+    expect(await sync.sync()).toMatchObject({ pushed: 1 });
+  });
+
   it('merges a later copy from another device before sending that one', async () => {
     const { io, held, published } = fakeRelays();
     io.core = core;
@@ -643,7 +685,7 @@ describe('sync', () => {
       expect(published[0].tags).toContainEqual(['d', r.id]);
     });
 
-    it('closing sends what changed and reads nothing', async () => {
+    it('closing sends what changed and opens nothing', async () => {
       const { io, published } = fakeRelays();
       io.core = core;
       const r = writeDraft({}, {}, null, note('Soup'), 1000, ids);
@@ -651,7 +693,7 @@ describe('sync', () => {
       const asked = counting(io);
       expect(await createDraftSync(io).sync({ pull: false })).toMatchObject({ pushed: 1 });
       expect(published).toHaveLength(1);
-      expect(asked.query).toBe(0);
+      expect(asked.decrypt).toBe(0);
     });
   });
 

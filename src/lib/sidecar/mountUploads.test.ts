@@ -1745,6 +1745,38 @@ describe('what Post sends', () => {
     expect(chips()).toContain('Pantry only');
   });
 
+  it('stays with an emptied note, and with a tab left for a draft from the list', async () => {
+    store({ id: 'p1', kind: 'poll', text: 'Which?', poll: { options: ['a', 'b'], multiple: false } });
+    await mount({ tab: 'notes', live: true });
+    type('Soup');
+    tool('[title="Where this posts"]');
+    el('relay-mode-pantry').click();
+    await vi.waitFor(() => expect(stored()).toHaveLength(2), 3000);
+    type('');
+    await vi.waitFor(() => expect(stored()).toHaveLength(1), 3000);
+    toTab(/poll/i);
+    expect(chips()).not.toContain('Pantry only');
+    toTab(/note/i);
+    expect(chips()).toContain('Pantry only');
+    el('drafts').click();
+    await settle();
+    [...container.querySelectorAll<HTMLElement>('.compose-drafts-pane *')].find((n) => n.textContent === 'Which?')!.click();
+    expect(editor().textContent).toBe('Which?');
+    expect(chips()).not.toContain('Pantry only');
+    toTab(/note/i);
+    expect(chips()).toContain('Pantry only');
+  });
+
+  it('keeps the time picked in the calendar when a sync brings a draft in', async () => {
+    const publishAt = Math.floor(Date.now() / 1000) + 86_400;
+    h.onSync = async () => void store({ id: 'n9', text: 'From the phone' });
+    await mount({ tab: 'notes', live: true, initialSchedulePreset: { publishAt, pickerAt: null } });
+    await vi.waitFor(() => expect(stored()).toHaveLength(1));
+    await settle();
+    expect(el('post').textContent).toContain('Schedule');
+    expect(editor().textContent).toBe('');
+  });
+
   it('is each stored draft\'s own, in either tab', async () => {
     const poll = { options: ['a', 'b'], multiple: false };
     store(

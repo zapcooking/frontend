@@ -3332,6 +3332,13 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
     );
   }
 
+  /** What to come back to in this tab: its draft, or what was chosen with none
+   *  stored (nothing written, or emptied again). */
+  function leaveTab() {
+    parked[editorTab] = activeId;
+    parkedSend[editorTab] = activeId && loadDrafts(mountOwner)[activeId] ? undefined : sendChoices();
+  }
+
   /** The editor over to a tab's own draft: the one it was on, else that
    *  kind's most recent, else a blank one. */
   function swapEditorTo(tab: EditorTab) {
@@ -3353,9 +3360,8 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
       }
       tabDirty = false;
     }
-    parked[editorTab] = activeId;
     const chosen = sendChoices();
-    parkedSend[editorTab] = activeId ? undefined : chosen;
+    leaveTab();
     editorTab = tab;
     const id = parked[tab];
     // A tab with no draft yet has what was chosen for it, else what was on screen.
@@ -3492,7 +3498,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
     const tab: EditorTab = d.kind === 'poll' ? 'polls' : 'notes';
     if (tab !== editorTab) {
       saveEditor();
-      parked[editorTab] = activeId;
+      leaveTab();
       editorTab = tab;
     }
     leaveSchedule();
@@ -10170,6 +10176,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
   if (opts.initialSchedulePreset) {
     if (opts.initialSchedulePreset.publishAt !== null) {
       scheduledAt = opts.initialSchedulePreset.publishAt;
+      blankSinceOpen = false; // a sync's draft would take the time away
     }
     if (opts.initialSchedulePreset.pickerAt !== null) {
       openScheduleOnBoot = {
