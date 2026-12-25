@@ -1165,7 +1165,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
     .mono-drafts-back:hover { background: none; }
     .mono-drafts-back:hover::before { background-color: color-mix(in srgb, var(--text) 8%, transparent); }
     .mono-drafts-back svg, .mono-drafts-back:hover svg { color: var(--text); }
-    .mono-drafts-back:focus-visible { outline-offset: -4px; }
+    .mono-drafts-back:focus-visible { outline-offset: -9px; }
     .mono-drafts-sync { padding: 0 12px; gap: 8px; font-size: 13.5px; font-weight: 500; color: var(--text-2); white-space: nowrap; }
     .mono-drafts-sync:not(:disabled):hover { background-color: rgba(255, 255, 255, 0.06); color: var(--text); }
     .mono-drafts-bar { display: flex; flex-direction: row-reverse; align-items: center; justify-content: space-between; gap: 12px; }
