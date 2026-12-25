@@ -334,7 +334,7 @@ const steps = {
     check('…without title, text or picture', await clean());
     check('…with one Show', (await cover(page).count()) === 1);
     await shot(d, 'articles-3-page');
-    await pressShow(page);
+    await pressShow(page.locator('body'));
     check('Show brings the title', await visible(page.locator('h1'), words.field));
     check('…and the text', await visible(page.locator('article'), 'We start at dawn'));
     check('…with one press', (await cover(page).count()) === 0);
