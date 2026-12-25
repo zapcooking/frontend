@@ -5,6 +5,7 @@
   import { emojiPacks, loadCustomEmoji } from '$lib/customEmojiStore';
   import EmojiGlyph from '../EmojiGlyph.svelte';
   import PlusIcon from 'phosphor-svelte/lib/Plus';
+  import CaretDownIcon from 'phosphor-svelte/lib/CaretDown';
   import { browser } from '$app/environment';
 
   export let anchorEl: HTMLElement | null = null;
@@ -15,6 +16,13 @@
     openFullPicker: void;
     close: void;
   }>();
+
+  /** Custom emoji in a row. */
+  const ROW = 6;
+  let expanded = false;
+  $: own = $emojiPacks.flatMap((p) => p.emojis);
+  $: ownCount = own.length;
+  $: shownPacks = expanded ? $emojiPacks : [{ title: '', emojis: own.slice(0, ROW) }];
 
   let pickerStyle = '';
   let pickerEl: HTMLElement;
@@ -114,7 +122,7 @@
   <div
     bind:this={pickerEl}
     class="fixed bg-input border rounded-xl p-3 shadow-lg z-[1001] pointer-events-auto"
-    style="{pickerStyle} min-width: 280px; border-color: var(--color-input-border);"
+    style="{pickerStyle} min-width: 280px; max-height: calc(100dvh - 16px); overflow-y: auto; border-color: var(--color-input-border);"
   >
     <!-- 4-column grid -->
     <div class="grid grid-cols-4 gap-2">
@@ -131,21 +139,43 @@
       {/each}
     </div>
 
-    {#if $emojiPacks.length}
-      <!-- The person's own packs (NIP-30) -->
-      <div class="own-emoji" aria-label="Your custom emoji">
-        {#each $emojiPacks.flatMap((p) => p.emojis) as e (e.shortcode)}
-          {@const name = `:${e.shortcode}:`}
+    {#if ownCount}
+      <!-- The person's own packs (NIP-30): one row, and all of them when asked for -->
+      <div class="mt-3">
+        {#if ownCount > ROW}
           <button
             type="button"
-            class="flex items-center justify-center rounded-lg cursor-pointer {userReactions.has(name) ? 'bg-action text-on-action' : 'hover:bg-accent-gray'}"
-            on:click={() => dispatch('select', { emoji: name, custom: { url: e.url, set: e.set } })}
-            title={name}
-            aria-label={'React with ' + name}
+            class="own-title rounded-lg cursor-pointer text-caption transition-colors hover:bg-accent-gray"
+            aria-expanded={expanded}
+            on:click={() => (expanded = !expanded)}
           >
-            <EmojiGlyph emoji={name} url={e.url} />
+            Custom emoji
+            <span class="own-chevron" class:up={expanded}><CaretDownIcon size={14} weight="bold" /></span>
           </button>
-        {/each}
+        {:else}
+          <div class="own-title text-caption">Custom emoji</div>
+        {/if}
+        <div class="own-packs" class:expanded>
+          {#each shownPacks as pack}
+            {#if expanded && $emojiPacks.length > 1}
+              <div class="own-pack-name text-caption">{pack.title}</div>
+            {/if}
+            <div class="own-emoji">
+              {#each pack.emojis as e (e.shortcode)}
+                {@const name = `:${e.shortcode}:`}
+                <button
+                  type="button"
+                  class="flex items-center justify-center rounded-lg cursor-pointer {userReactions.has(name) ? 'bg-action text-on-action' : 'hover:bg-accent-gray'}"
+                  on:click={() => dispatch('select', { emoji: name, custom: { url: e.url, set: e.set } })}
+                  title={name}
+                  aria-label={'React with ' + name}
+                >
+                  <EmojiGlyph emoji={name} url={e.url} />
+                </button>
+              {/each}
+            </div>
+          {/each}
+        </div>
       </div>
     {/if}
 
@@ -168,11 +198,35 @@
     display: grid;
     grid-template-columns: repeat(6, 1fr);
     gap: 0.25rem;
+  }
+  .own-packs {
     width: 256px;
-    max-height: 7.5rem;
-    margin-top: 0.75rem;
+  }
+  .own-packs.expanded {
+    max-height: 11rem;
     overflow-x: hidden;
     overflow-y: auto;
+  }
+  .own-title {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    width: 100%;
+    padding: 0.375rem 0.25rem;
+    font-size: 0.8125rem;
+    font-weight: 600;
+  }
+  .own-chevron {
+    display: inline-flex;
+    transition: transform 0.15s ease-out;
+  }
+  .own-chevron.up {
+    transform: rotate(180deg);
+  }
+  .own-pack-name {
+    padding: 0.375rem 0.25rem 0.125rem;
+    font-size: 0.75rem;
+    overflow-wrap: anywhere;
   }
   .own-emoji button {
     aspect-ratio: 1;
