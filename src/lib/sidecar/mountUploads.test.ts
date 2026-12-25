@@ -1647,6 +1647,52 @@ describe('what Post sends', () => {
     await vi.waitFor(() => expect(h.scheduled).toEqual([{ relayMode: 'pantry' }]));
   });
 
+  it('says a post is for only some relays, and goes back to all of them from Pantry only', async () => {
+    await mount({ tab: 'notes', live: true });
+    countdown(false);
+    type('For a few');
+    tool('[title="Where this posts"]');
+    const boxes = () => [...container.querySelectorAll<HTMLInputElement>('.mono-relay-item input')];
+    const hint = () => container.querySelector('.mono-relay-hint')!.textContent;
+    const all = () => el('relay-mode-all').classList.contains('on');
+    expect(all()).toBe(true);
+    boxes()[0].click();
+    expect(all()).toBe(false);
+    expect(hint()).toBe('Only the relays ticked below.');
+    boxes()[0].click();
+    expect(all()).toBe(true);
+    expect(hint()).toContain('All connected relays');
+
+    boxes()[0].click();
+    el('relay-mode-pantry').click();
+    container.querySelector<HTMLButtonElement>('[aria-label="Switch back to all relays"]')!.click();
+    expect(boxes().map((b) => b.checked)).toEqual([true, true]);
+    expect(all()).toBe(true);
+    expect(stored()[0]?.send?.relays).toBeUndefined();
+  });
+
+  it('does not offer to post a scheduled post now when it is being moved', async () => {
+    localStorage.setItem(draftKey(NOTE_DRAFT, h.pubkey), JSON.stringify({ content: 'Moved', media: [] }));
+    const publishAt = Math.floor(Date.now() / 1000) + 86_400;
+    await mount({
+      tab: 'notes',
+      live: true,
+      initialRestore: {
+        poll: null, zapPoll: null, relayMode: 'all', publishAt, openPicker: false,
+        rescheduling: { id: 'e'.repeat(64), publishAt, relayMode: 'all', relays: [] }
+      }
+    });
+    countdown(false);
+    tool('[title="Where this posts"]');
+    container.querySelector<HTMLInputElement>('.mono-relay-item input')!.click();
+    el('post').click();
+    await settle();
+    expect(el('err').textContent).toBe(
+      "A scheduled post can't go to only some relays. Choose All relays or Pantry only."
+    );
+    expect(h.scheduled).toEqual([]);
+  });
+
   it('waits for a choice when the relays picked are not in the list here', async () => {
     const gone = ['wss://elsewhere.example'];
     store({ id: 'n1', text: 'For a few', send: { relays: gone } });
