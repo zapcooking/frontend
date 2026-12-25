@@ -13,10 +13,11 @@ import type { NostrEvent } from '$lib/relayCollect';
 import type { SendResult } from '$lib/signedSend';
 import type { ReadsReportReason } from '$lib/reads/reportReason';
 import { readsReportReason } from '$lib/reads/reportReason';
+import { eventForReport, type ReportedEvent } from '$lib/reads/reportedAddress';
 
 export interface PostReport {
   account: string;
-  post: { id: string; pubkey: string; kind?: number; tags?: string[][] };
+  post: { id: string; pubkey: string } & Partial<ReportedEvent>;
   type: ReportType;
   note: string;
 }
@@ -26,6 +27,8 @@ export interface SiteReport {
   pubkey: string;
   /** For a post that gets a new id when it's edited, such as a Bite. */
   naddr?: string;
+  /** The post, so the server can check that address. Not stored. */
+  event?: ReportedEvent;
   reason: ReadsReportReason;
   details?: string;
 }
@@ -77,12 +80,14 @@ export async function sendPostReport(
     if (earlier?.saved === 'yes') return 'yes';
     // An address can carry words from the title, so a private report goes without it.
     const naddr = isPrivateReport(type) ? undefined : naddrOf(post);
+    const event = naddr && eventForReport(post);
     const details = isPrivateReport(type) || !ways.details ? note : ways.details(type, note);
     const result = await ways
       .save({
         eventId: post.id,
         pubkey: post.pubkey,
         ...(naddr && { naddr }),
+        ...(event && { event }),
         reason: readsReportReason(type),
         details: details || undefined
       })

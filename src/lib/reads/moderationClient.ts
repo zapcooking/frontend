@@ -7,6 +7,7 @@
 import { browser } from '$app/environment';
 import { get, writable } from 'svelte/store';
 import { hiddenListChanges } from '$lib/blockedAccounts';
+import type { ReportedEvent } from './reportedAddress';
 import type { ReadsReportReason } from './reportReason';
 import { DEFAULT_READS_MODERATION, type ReadsModerationLists } from './moderationConfig';
 import {
@@ -210,6 +211,7 @@ export async function submitReadsReport(input: {
 	eventId?: string;
 	pubkey?: string;
 	naddr?: string;
+	event?: ReportedEvent;
 	reason: ReadsReportReason;
 	details?: string;
 }): Promise<{ ok: boolean; error?: string }> {

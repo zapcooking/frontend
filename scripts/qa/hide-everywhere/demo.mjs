@@ -388,11 +388,17 @@ const steps = {
     d.check('…and not the saved one', await d.gone('Plum Cake'));
     d.check('…and counts one', /\b1 recipe included/i.test(await d.text()));
     d.check('…and waits for nothing', !/Loading \d+ more|still loading/.test(await d.text()));
+    // The page asks for the list again when it's looked at after five minutes.
     d.items = [];
-    await d.page.reload();
-    await d.page.waitForTimeout(3000);
-    await d.page.reload();
-    d.check('undone: the recipe is back', await d.shows('Plum Cake'));
+    await d.page.evaluate(() => {
+      const now = Date.now;
+      Date.now = () => now() + 6 * 60 * 1000;
+      document.dispatchEvent(new Event('visibilitychange'));
+      Date.now = now;
+    });
+    d.check('undone while it is open: the recipe is back', await d.shows('Plum Cake', 15000));
+    d.check('…and counts two', await d.shows('2 recipes included'));
+    d.check('…and waits for nothing', !/Loading \d+ more|still loading/.test(await d.text()));
   },
 
   /** The list can't be loaded, with a saved copy and without one. */

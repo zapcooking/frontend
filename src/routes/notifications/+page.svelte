@@ -33,6 +33,12 @@
   import { hiddenPosts } from '$lib/deletedPosts';
   import { resolveProfileByPubkey, getDisplayName } from '$lib/profileResolver';
   import { resolveNote, resolveRecipe } from '$lib/utils/nostrRefs';
+  import {
+    nameLinks,
+    peopleLinkedIn,
+    postsLinkedIn,
+    type LinkedPost
+  } from '$lib/notificationRefs';
   import { eventPath, eventIdPath } from '$lib/utils/eventUrl';
   import HeartIcon from 'phosphor-svelte/lib/Heart';
   import ChatCircleIcon from 'phosphor-svelte/lib/ChatCircle';
@@ -96,13 +102,9 @@
   let resolvedNames: Record<string, string> = {};
   let namesInFlight = new Set<string>();
 
-  // Map of nostr ref -> resolved preview text for notes/events/addresses
-  let resolvedRefs: Record<string, string> = {};
+  // Map of nostr ref -> the note, event or address it links to
+  let resolvedRefs: Record<string, LinkedPost> = {};
   let refsInFlight = new Set<string>();
-
-  // Patterns to match nostr: mentions
-  const NPUB_MENTION_PATTERN = /nostr:((?:npub1|nprofile1)[a-z0-9]+)/gi;
-  const NOSTR_REF_PATTERN = /nostr:((nevent1|note1|naddr1)[a-z0-9]+)/gi;
 
   function scrollAppToTop() {
     if (!browser) return;
@@ -265,15 +267,9 @@
     const ndkInstance = get(ndk);
     if (!ndkInstance) return;
 
-    const matches = text.matchAll(NPUB_MENTION_PATTERN);
-    const npubs: string[] = [];
-
-    for (const match of matches) {
-      const npub = match[1];
-      if (npub && !resolvedNames[npub] && !namesInFlight.has(npub)) {
-        npubs.push(npub);
-      }
-    }
+    const npubs = peopleLinkedIn(text).filter(
+      (npub) => !resolvedNames[npub] && !namesInFlight.has(npub)
+    );
 
     if (npubs.length === 0) return;
 
@@ -309,37 +305,33 @@
     const ndkInstance = get(ndk);
     if (!ndkInstance) return;
 
-    const refs: string[] = [];
-    const matches = text.matchAll(NOSTR_REF_PATTERN);
-    for (const match of matches) {
-      const ref = match[1]; // e.g. nevent1abc... or naddr1abc...
-      if (ref && !resolvedRefs[ref] && !refsInFlight.has(ref)) {
-        refs.push(ref);
-      }
-    }
+    // e.g. nevent1abc... or naddr1abc...
+    const refs = postsLinkedIn(text).filter(
+      (ref) => !resolvedRefs[ref] && !refsInFlight.has(ref)
+    );
 
     if (refs.length === 0) return;
 
     refs.forEach((ref) => refsInFlight.add(ref));
 
-    const newResolved: Record<string, string> = {};
+    const newResolved: Record<string, LinkedPost> = {};
     await Promise.all(
       refs.map(async (ref) => {
         try {
           if (ref.startsWith('nevent1') || ref.startsWith('note1')) {
             const result = await resolveNote(ref, ndkInstance);
             if (result) {
-              newResolved[ref] = result.title;
+              newResolved[ref] = result;
               return;
             }
           } else if (ref.startsWith('naddr1')) {
             const result = await resolveRecipe(ref, ndkInstance);
             if (result) {
-              newResolved[ref] = result.title;
+              newResolved[ref] = result;
               return;
             }
           }
-          // Leave unresolved — display fallback in replaceNostrMentions handles it
+          // Leave unresolved — nameLinks has words for it
         } catch {
           // Leave unresolved — display fallback handles it
         } finally {
@@ -350,21 +342,6 @@
     if (Object.keys(newResolved).length > 0) {
       resolvedRefs = { ...resolvedRefs, ...newResolved };
     }
-  }
-
-  function replaceNostrMentions(text: string): string {
-    if (!text) return text;
-
-    return text
-      .replace(NPUB_MENTION_PATTERN, (_match, npub) => {
-        const name = resolvedNames[npub];
-        return name ? `@${name}` : '@someone';
-      })
-      .replace(NOSTR_REF_PATTERN, (_match, ref) => {
-        const preview = resolvedRefs[ref];
-        if (preview) return `"${preview}"`;
-        return ref.startsWith('naddr1') ? 'a recipe' : 'a post';
-      });
   }
 
   // cleanMediaUrls consolidated into notificationUtils.stripMediaAndBech32
@@ -685,9 +662,13 @@
     return ctx;
   }
 
-  function formatPreview(preview: string): string {
-    return replaceNostrMentions(stripMediaAndBech32(preview));
-  }
+  // Reactive, so a card on screen follows a name that arrives and a post that gets hidden.
+  $: formatPreview = (preview: string): string =>
+    nameLinks(stripMediaAndBech32(preview), {
+      people: resolvedNames,
+      posts: resolvedRefs,
+      hidden: $hiddenPosts
+    });
 
   // --- Unified display helpers for notification template ---
 

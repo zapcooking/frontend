@@ -3,10 +3,12 @@
  * from the website or the apps. No sign-in. It waits at /admin/reads-moderation for a
  * person to review; a report never blocks or hides anything by itself.
  *
- *   Body: { pubkey, eventId?, naddr?, reason, details? }
+ *   Body: { pubkey, eventId?, naddr?, event?, reason, details? }
  *     pubkey   the author, hex. With no eventId or naddr, the person is reported.
  *     eventId  the post, hex
  *     naddr    an article's or recipe's address
+ *     event    { kind, created_at, tags, content } of the post, to prove its address. Not stored.
+ *              Without it the report is kept, and its address is marked as not checked.
  *     reason   one of READS_REPORT_REASONS
  *     details  the reporter's note; the first 500 characters are kept
  *   200 { ok: true }          stored. Only this means "sent".
@@ -24,6 +26,7 @@ import { dailyIpHash } from '$lib/ipRateLimit.server';
 import { countRequest } from '$lib/rateCounter.server';
 import { recordReadsReview } from '$lib/reads/moderation.server';
 import { isHex64, isNaddr } from '$lib/reads/moderation';
+import { checkReportedAddress } from '$lib/reads/reportedAddress';
 import { READS_REPORT_REASONS, isUrgentReason } from '$lib/reads/reportReason';
 import { tellAdmins, urgentReportMessage } from '$lib/reads/reportMessages.server';
 
@@ -92,7 +95,8 @@ export const POST: RequestHandler = async ({ request, getClientAddress, platform
 			kind: 'report',
 			eventId,
 			pubkey,
-			naddr,
+			// Storage drops it again for an urgent report.
+			...checkReportedAddress({ eventId, pubkey, naddr, event: body.event }),
 			reason,
 			details
 		},

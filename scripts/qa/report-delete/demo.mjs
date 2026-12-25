@@ -572,7 +572,9 @@ const steps = {
     await openAs(d, alice, '/bites');
     await shows(page, 'Clip number');
     // Reported clips leave, so the next one comes up by itself.
-    const up = (await words(page, 'Clip number 1').isVisible()) ? bites : [...bites].reverse();
+    const y = async (n) => (await words(page, `Clip number ${n}`).boundingBox()).y;
+    // openMenu uses the last menu on the page, so report the lower clip first.
+    const up = (await y(1)) > (await y(2)) ? bites : [...bites].reverse();
     await twoInARow(d, 'bites', up, async (post) => {
       await shows(page, post.content);
       await openMenu(page);
@@ -688,9 +690,16 @@ const steps = {
       ['e', other.id, '', 'root'],
       ['p', alice.pubkey]
     ]);
-    d.events.push(bad, fine);
+    const link = nip19.neventEncode({ id: bad.id });
+    const quoting = make(alice, 1, `My answer to nostr:${link}`, [['q', bad.id]]);
+    const liked = make(cat, 7, '+', [
+      ['e', quoting.id],
+      ['p', alice.pubkey]
+    ]);
+    d.events.push(bad, fine, quoting, liked);
     await openAs(d, alice, '/notifications');
     check('both replies are listed', await shows(page, 'Some awful reply'));
+    check('…and a post that quotes one', await shows(page, 'My answer to "Some awful reply"'));
     await openAs(d, alice, note(bad));
     await shows(page, 'Some awful reply');
     await openMenu(page, focused(page));
@@ -700,6 +709,7 @@ const steps = {
     await shows(page, 'You reported this post.');
     await goTo(page, `${BASE}/notifications`);
     check('reported: the other reply is there', await shows(page, 'What a lovely loaf'));
+    check('…and the quote has no words from the other', await shows(page, 'My answer to a post'));
     check('…and that one is not', !(await words(page, 'Some awful reply').isVisible()));
     await d.context.close();
   },
