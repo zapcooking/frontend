@@ -76,9 +76,11 @@
   $: image = packEvent?.tags.find((t) => t[0] === 'image')?.[1];
   $: creatorPubkey = packEvent?.pubkey || '';
   // Counted without the hidden ones, or the page would wait for them for ever.
+  // The same goes for a tag that isn't an address, such as an empty one.
   const shownATags = (event: NDKEvent | null, _hidden: ReadonlySet<string>) =>
     (event?.tags ?? [])
-      .filter((t) => t[0] === 'a' && !isHiddenCoordinate(t[1]) && !isHiddenRecipeATag(t[1]))
+      .filter((t) => t[0] === 'a' && parseCoordinate(t[1]))
+      .filter((t) => !isHiddenCoordinate(t[1]) && !isHiddenRecipeATag(t[1]))
       .map((t) => t[1]);
   $: aTags = shownATags(packEvent, $hiddenPosts);
   // Again when the hidden list changes: a recipe that comes back was never loaded.
