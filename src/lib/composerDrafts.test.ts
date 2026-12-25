@@ -383,6 +383,84 @@ describe('sync', () => {
     expect(await sync.sync()).toMatchObject({ pushed: 1 });
   });
 
+  const phoneCopy = (of: any, at: number, content = 'Soup from the phone') => ({
+    ...of,
+    id: `phone${at}`,
+    created_at: at,
+    content: content && 'enc:' + JSON.stringify({ kind: 1, content, tags: [], created_at: 1 })
+  });
+
+  it('sends again once a version it could not open is deleted elsewhere', async () => {
+    const { io, held, published } = fakeRelays();
+    io.core = core;
+    const r = writeDraft({}, {}, null, note('Soup'), 1000, ids);
+    storeDrafts(r.all, r.blanks);
+    const sync = createDraftSync({
+      ...io,
+      decrypt: async (c) => (c.includes('phone') ? Promise.reject(new Error('declined')) : c.slice(4))
+    });
+    await sync.sync();
+    const at = published[0].created_at;
+    held.push(phoneCopy(published[0], at + 1));
+    await sync.sync();
+    const e = writeDraft(loadDrafts(), {}, r.id, note('Soup, edited'), 3000, ids);
+    storeDrafts(e.all, e.blanks);
+    expect((await sync.sync()).pushed).toBe(0);
+    held.splice(0, 9, phoneCopy(published[0], at + 2, ''));
+    expect((await sync.sync()).pushed).toBe(1);
+  });
+
+  it('is older than what another device saves while the signer is waited for', async () => {
+    const { io, published } = fakeRelays();
+    io.core = core;
+    const a = writeDraft({}, {}, null, note('Soup'), 1000, ids);
+    const b = writeDraft(a.all, a.blanks, null, note('Bread'), 2000, ids);
+    storeDrafts(b.all, b.blanks);
+    let saved = 0;
+    const encrypt = io.encrypt;
+    io.encrypt = async (p, o) => {
+      saved ||= Math.floor(io.now() / 1000);
+      for (let i = 0; i < 60; i++) io.now();
+      return encrypt(p, o);
+    };
+    await createDraftSync(io).sync({ pull: false });
+    expect(published).toHaveLength(2);
+    for (const w of published) expect(w.created_at).toBeLessThan(saved);
+  });
+
+  it('a deletion waiting to go out does not take a version saved elsewhere since', async () => {
+    const { io, held, published } = fakeRelays();
+    io.core = core;
+    const r = writeDraft({}, {}, null, note('Soup'), 1000, ids);
+    storeDrafts(r.all, r.blanks);
+    const sync = createDraftSync(io);
+    await sync.sync();
+    const at = published[0].created_at;
+    storeDrafts({}, { [r.id!]: { k: 1, at, queuedAt: at + 1 } });
+    held.push(phoneCopy(published[0], at + 5));
+    expect((await sync.sync({ pull: false })).blanked).toBe(0);
+    expect(published).toHaveLength(1);
+    await sync.sync();
+    expect(Object.values(loadDrafts()).map((d) => d.text)).toEqual(['Soup from the phone']);
+  });
+
+  it('is later than a deletion it was written after, whatever the clocks say', async () => {
+    const { io, held, published } = fakeRelays();
+    io.core = core;
+    const r = writeDraft({}, {}, null, note('Soup'), 1000, ids);
+    storeDrafts(r.all, r.blanks);
+    const sync = createDraftSync(io);
+    await sync.sync();
+    const gone = published[0].created_at + 600;
+    held.push(phoneCopy(published[0], gone, ''));
+    const e = writeDraft(loadDrafts(), {}, r.id, note('Soup, edited'), 3000, ids);
+    storeDrafts(e.all, e.blanks);
+    await sync.sync();
+    expect(published[1].created_at).toBeGreaterThan(gone);
+    await sync.sync();
+    expect(Object.values(loadDrafts()).map((d) => d.text)).toEqual(['Soup, edited']);
+  });
+
   it('merges a later copy from another device before sending that one', async () => {
     const { io, held, published } = fakeRelays();
     io.core = core;

@@ -918,6 +918,17 @@ export interface SyncReport {
   forked?: Record<string, string>;
 }
 
+/** What relays said right before something is sent. */
+interface Asked {
+  /** The write relays that answered. */
+  heard: string[];
+  /** Whether one holds a later version than the one known here. */
+  isNewer(id: string, known?: number): boolean;
+  /** The time to send it with: when they were asked, so what another device saves
+   *  while the signer is waited for stays the later one. After any version known. */
+  timeFor(id: string, known?: number): number;
+}
+
 /**
  * One sync: when pulling, read the relays and merge first (keeping both copies
  * if a newer remote draft conflicts with an unsynced local edit, and dropping
@@ -929,8 +940,8 @@ export interface SyncReport {
 export function createDraftSync(io: SyncIO) {
   let running: Promise<SyncReport> | null = null;
 
-  async function pushOne(d: ComposerDraft, owner: string, relays: string[]): Promise<RelayPointer | null> {
-    const nowSecs = Math.max(Math.floor(io.now() / 1000), d.relay ? d.relay.at + 1 : 0);
+  async function pushOne(d: ComposerDraft, owner: string, to: Asked): Promise<RelayPointer | null> {
+    const nowSecs = to.timeFor(d.id, d.relay?.at);
     const inner = buildInner(d, { core: io.core, selfPubkey: owner, NT: io.NT, nowSecs });
     if (!inner) throw new Error('nothing to save');
     const plaintext = JSON.stringify(inner);
@@ -939,7 +950,7 @@ export function createDraftSync(io: SyncIO) {
     const content = await io.encrypt(plaintext, owner);
     if (io.selfPubkey() !== owner) return null;
     const res = await io.publish(
-      relays,
+      to.heard,
       {
         kind: DRAFT_WRAP_KIND,
         created_at: nowSecs,
@@ -952,8 +963,8 @@ export function createDraftSync(io: SyncIO) {
     return { d: d.id, k, at: nowSecs, sum: contentSum(d), words: wordsSum(d) };
   }
 
-  async function blankOne(d: string, prior: BlankEntry, owner: string): Promise<number | null> {
-    const nowSecs = Math.max(Math.floor(io.now() / 1000), blankCutoff(prior) + 1);
+  async function blankOne(d: string, prior: BlankEntry, owner: string, to: Asked): Promise<number | null> {
+    const nowSecs = to.timeFor(d, blankCutoff(prior));
     // Blanked wherever drafts are read from: another client may hold it there.
     const relays = await io.readRelays(owner);
     if (io.selfPubkey() !== owner) return null;
@@ -1042,9 +1053,9 @@ export function createDraftSync(io: SyncIO) {
     storeDrafts(all, pruneExpiredBlanks(blanks, Math.floor(io.now() / 1000)), who);
 
   /** Send one draft, and note which version relays have. False once the account has changed. */
-  async function pushAndRecord(d: ComposerDraft, who: string, report: SyncReport, relays: string[]): Promise<boolean> {
+  async function pushAndRecord(d: ComposerDraft, who: string, report: SyncReport, to: Asked): Promise<boolean> {
     try {
-      const ptr = await pushOne(d, who, relays);
+      const ptr = await pushOne(d, who, to);
       if (io.selfPubkey() !== who) return false;
       if (!ptr) return true; // dry-run: keep unsent state intact
       const all = loadDrafts(who);
@@ -1150,6 +1161,8 @@ export function createDraftSync(io: SyncIO) {
           }
         }
         if (!sameAccount()) return report;
+        // One that wasn't opened, deleted since, holds nothing back anymore.
+        for (const g of gone) if (seen[g.d]?.retryAt && g.at >= seen[g.d].at) delete seen[g.d];
         storeSeen(seen, who);
         if (unopened) report.unopened = unopened;
         const blanks = loadBlanks_();
@@ -1180,24 +1193,30 @@ export function createDraftSync(io: SyncIO) {
 
     const seenForPush = loadSeen(who);
     const changed = listDrafts(loadDrafts_()).filter(needsPush);
-    const relaysNow = changed.length ? await askRelays(changed, who, readAt) : null;
-    if (relaysNow && !relaysNow.heard.length) report.failed++;
-    for (const d of relaysNow?.heard.length ? changed : []) {
+    const declinedKey = (d: string) => `${who}:${d}`;
+    if (retry) declinedBlanks.clear();
+    const toBlank = Object.entries(loadBlanks_())
+      .filter(([d, b]) => b && !b.sentAt && !declinedBlanks.has(declinedKey(d)))
+      .map(([d]) => d);
+    if (!changed.length && !toBlank.length) return report;
+    const asked = await askRelays([...changed.map((d) => d.id), ...toBlank], who, readAt);
+    if (changed.length && !asked.heard.length) report.failed++;
+    for (const d of asked.heard.length ? changed : []) {
       if (!sameAccount()) return report;
-      if (relaysNow!.isNewer(d) || hasUnopenedRemote(d, seenForPush)) continue;
-      if (!(await pushAndRecord(d, who, report, relaysNow!.heard))) return report;
+      if (asked.isNewer(d.id, d.relay?.at) || hasUnopenedRemote(d, seenForPush)) continue;
+      if (!(await pushAndRecord(d, who, report, asked))) return report;
     }
 
     const seenForBlank = loadSeen(who);
-    const declinedKey = (d: string) => `${who}:${d}`;
-    if (retry) declinedBlanks.clear();
     for (const [d, prior] of Object.entries(loadBlanks_())) {
       if (!prior || prior.sentAt) continue; // already acknowledged; retained only as a cutoff
       if (declinedBlanks.has(declinedKey(d))) continue;
       if (seenForBlank[d]?.retryAt && seenForBlank[d].at > blankCutoff(prior)) continue;
+      // Written in on another device since it was deleted here: the next read brings it back.
+      if (asked.isNewer(d, blankCutoff(prior))) continue;
       if (!sameAccount()) return report;
       try {
-        const sentAt = await blankOne(d, prior, who);
+        const sentAt = await blankOne(d, prior, who, asked);
         if (!sameAccount()) return report;
         if (sentAt === null) continue; // dry-run: leave blank pending
         const blanks = loadBlanks_();
@@ -1226,8 +1245,8 @@ export function createDraftSync(io: SyncIO) {
    * (versions merged by this run), is never written over unread: it may be Pantry only
    * by now. So drafts go only to `heard`, the relays that said what they hold.
    */
-  async function askRelays(drafts: ComposerDraft[], who: string, readAt = new Map<string, number>()) {
-    const ids = drafts.map((d) => d.id);
+  async function askRelays(ids: string[], who: string, readAt = new Map<string, number>()): Promise<Asked> {
+    const askedAt = Math.floor(io.now() / 1000);
     const filter = { kinds: [DRAFT_WRAP_KIND], authors: [who], '#d': ids };
     const writes = await io.writeRelays(who).catch(() => [] as string[]);
     const reads = await io.readRelays(who).catch(() => [] as string[]);
@@ -1244,9 +1263,11 @@ export function createDraftSync(io: SyncIO) {
         }
       })
     );
-    const isNewer = (d: ComposerDraft) =>
-      (latest.get(d.id) ?? 0) > Math.max(d.relay?.at ?? 0, readAt.get(d.id) ?? 0);
-    return { isNewer, heard: writes.filter((url) => answered.has(url)) };
+    return {
+      heard: writes.filter((url) => answered.has(url)),
+      isNewer: (id, known = 0) => (latest.get(id) ?? 0) > Math.max(known, readAt.get(id) ?? 0),
+      timeFor: (id, known = 0) => Math.max(askedAt, known + 1, (readAt.get(id) ?? 0) + 1)
+    };
   }
 
   /** `pushed` counts only this draft, unless a whole sync was needed: `whole`. */
@@ -1260,13 +1281,13 @@ export function createDraftSync(io: SyncIO) {
     };
     const d = waiting();
     if (!d) return report;
-    const relaysNow = await askRelays([d], who);
+    const asked = await askRelays([id], who);
     // Another device changed it: that is merged first, as any sync does.
-    if (relaysNow.isNewer(d)) return { ...(await run(true, askAgain())), whole: true };
+    if (asked.isNewer(id, d.relay?.at)) return { ...(await run(true, askAgain())), whole: true };
     if (io.selfPubkey() !== who) return report;
     const now = waiting();
-    if (now && !relaysNow.heard.length) report.failed++;
-    else if (now) await pushAndRecord(now, who, report, relaysNow.heard);
+    if (now && !asked.heard.length) report.failed++;
+    else if (now) await pushAndRecord(now, who, report, asked);
     return report;
   }
 
