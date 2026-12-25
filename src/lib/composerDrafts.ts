@@ -93,58 +93,93 @@ export interface RelayPointer {
   k: number;
   at: number;
   sum: string;
+  /** Of the words alone, without how it is sent. */
+  words?: string;
 }
 
-/** How a draft will be sent, where that is not the usual way. All but the time
- *  goes with the relay copy (see `sendTags`). */
+/** How a draft will be sent, where that is not the usual way. All but the time to
+ *  post goes with the relay copy (see `sendTags`). */
 export interface SendChoices {
   pantryOnly?: true;
   /** The relays picked, when not all of them. */
   relays?: string[];
   sensitive?: true;
-  /** Put back to all relays after relays had another choice: said out loud, since
-   *  a copy that says nothing (another app's) leaves the choice standing. */
-  toAll?: true;
+  /** When who sees it was last chosen, back to all relays included, and when the
+   *  sensitive flag was (ms). Of two devices' choices the later one stands. */
+  audienceAt?: number;
+  sensitiveAt?: number;
   /** Unix seconds. This device only. */
   publishAt?: number;
 }
 
-/** In a draft's inner event: 'pantry', 'all', or 'relays' and their URLs. */
+/** In a draft's inner event: 'pantry', 'all' or 'relays', when, and the relays' URLs. */
 const SEND_TAG = 'zapcooking-send';
+/** 'on' or 'off', and when. With content-warning, which other apps know. */
+const SENSITIVE_TAG = 'zapcooking-sensitive';
 
 const narrowed = (send: SendChoices | undefined) => !!(send?.pantryOnly || send?.relays?.length);
+const audienceKey = (send: SendChoices | undefined) =>
+  send?.pantryOnly ? 'pantry' : send?.relays?.length ? [...send.relays].sort().join(' ') : '';
+/** What was chosen, without when; '' is the usual way. */
+export const sendKey = (send: SendChoices | undefined) =>
+  audienceKey(send) || send?.sensitive ? `${audienceKey(send)}|${send?.sensitive ? 'sensitive' : ''}` : '';
 
-/** The choices as the relay copy carries them; none for the usual way. */
+/** The choices as the relay copy carries them; none where none was ever made. */
 function sendTags(send: SendChoices | undefined): string[][] {
-  if (!send || !(narrowed(send) || send.sensitive || send.toAll)) return [];
-  return [
-    send.pantryOnly
-      ? [SEND_TAG, 'pantry']
-      : send.relays?.length
-        ? [SEND_TAG, 'relays', ...[...send.relays].sort()]
-        : [SEND_TAG, 'all'],
-    ...(send.sensitive ? [['content-warning', '']] : [])
-  ];
+  if (!send) return [];
+  const tags: string[][] = [];
+  if (narrowed(send) || send.audienceAt) {
+    const to = send.pantryOnly ? 'pantry' : send.relays?.length ? 'relays' : 'all';
+    tags.push([SEND_TAG, to, String(send.audienceAt || 0), ...(to === 'relays' ? send.relays! : [])]);
+  }
+  if (send.sensitive) tags.push(['content-warning', '']);
+  if (send.sensitiveAt) tags.push([SENSITIVE_TAG, send.sensitive ? 'on' : 'off', String(send.sensitiveAt)]);
+  return tags;
 }
 
 function sendFromTags(tags: string[][]): SendChoices | undefined {
-  const [, to, ...urls] = tags.find((t) => t[0] === SEND_TAG) || [];
+  const [, to, at, ...urls] = tags.find((t) => t[0] === SEND_TAG) || [];
   const relays = urls.filter((u) => /^wss?:\/\//i.test(u));
+  const flagAt = Number(tags.find((t) => t[0] === SENSITIVE_TAG)?.[2]);
   const send: SendChoices = {
     ...(to === 'pantry' ? { pantryOnly: true } : {}),
     ...(to === 'relays' && relays.length ? { relays } : {}),
-    ...(to === 'all' ? { toAll: true } : {}),
-    ...(tags.some((t) => t[0] === 'content-warning') ? { sensitive: true } : {})
+    ...(Number(at) > 0 && (to !== 'relays' || relays.length) ? { audienceAt: Number(at) } : {}),
+    ...(tags.some((t) => t[0] === 'content-warning') ? { sensitive: true } : {}),
+    ...(flagAt > 0 ? { sensitiveAt: flagAt } : {})
   };
   return Object.keys(send).length ? send : undefined;
 }
 
-/** A relay copy's choices over this device's. One that doesn't say where it goes
- *  (another app saved it) takes nothing away: the note could go public. */
+/** Two devices' choices for one draft: the later of each. A copy that doesn't say
+ *  (another app saved it) takes nothing away, or the note could go public. */
 function mergeSend(local: SendChoices | undefined, remote: SendChoices | undefined): SendChoices | undefined {
   if (!remote) return local;
-  if (!narrowed(remote) && !remote.toAll) return { ...local, ...remote };
-  return { ...remote, ...(local?.publishAt ? { publishAt: local.publishAt } : {}) };
+  if (!local) return remote;
+  const [la, ra] = [local.audienceAt || 0, remote.audienceAt || 0];
+  const who = ra > la || (ra === la && !narrowed(local)) ? remote : local;
+  const [ls, rs] = [local.sensitiveAt || 0, remote.sensitiveAt || 0];
+  // A warning with no time on it is another app's.
+  const sensitive = rs === ls || (!rs && remote.sensitive) ? local.sensitive || remote.sensitive : (rs > ls ? remote : local).sensitive;
+  const [audienceAt, sensitiveAt] = [Math.max(la, ra), Math.max(ls, rs)];
+  return {
+    ...(who.pantryOnly ? { pantryOnly: true } : {}),
+    ...(who.relays ? { relays: who.relays } : {}),
+    ...(sensitive ? { sensitive: true } : {}),
+    ...(audienceAt ? { audienceAt } : {}),
+    ...(sensitiveAt ? { sensitiveAt } : {}),
+    ...(local.publishAt ? { publishAt: local.publishAt } : {})
+  };
+}
+
+/** What is being saved, with the time on whatever is not as it was. */
+function stampSend(prev: SendChoices | undefined, next: SendChoices | undefined, nowMs: number): SendChoices | undefined {
+  // Later than what it replaces, even one made where the clock runs ahead.
+  const stamp = (changed: boolean, was = 0) => (changed ? Math.max(nowMs, was + 1) : was);
+  const audienceAt = stamp(audienceKey(prev) !== audienceKey(next), prev?.audienceAt);
+  const sensitiveAt = stamp(!!prev?.sensitive !== !!next?.sensitive, prev?.sensitiveAt);
+  if (!next && !audienceAt && !sensitiveAt) return undefined;
+  return { ...next, ...(audienceAt ? { audienceAt } : {}), ...(sensitiveAt ? { sensitiveAt } : {}) };
 }
 
 export interface ComposerDraft {
@@ -234,7 +269,7 @@ export function contentSum(d: Pick<ComposerDraft, 'kind' | 'text' | 'media' | 'p
       return `${ref}|${(m && m.alt) || ''}`;
     }),
     pollPart,
-    ...(narrowed(d.send) || d.send?.sensitive ? sendTags(d.send) : [])
+    ...(sendKey(d.send) ? [sendKey(d.send)] : [])
   ]);
   let h = 0x811c9dc5;
   for (let i = 0; i < src.length; i++) {
@@ -243,6 +278,14 @@ export function contentSum(d: Pick<ComposerDraft, 'kind' | 'text' | 'media' | 'p
   }
   return h.toString(16);
 }
+
+/** The same of the words alone. */
+export const wordsSum = (d: Pick<ComposerDraft, 'kind' | 'text' | 'media' | 'poll'>): string =>
+  contentSum({ kind: d.kind, text: d.text, media: d.media, poll: d.poll });
+
+/** Written on here since its last push; how it is sent merges on its own. */
+const wordsPending = (d: ComposerDraft): boolean =>
+  !d.relay || hasStagedMedia(d.media) || (d.relay.words ?? d.relay.sum) !== wordsSum(d);
 
 /** Changed since its last push (or never pushed), and worth pushing.
  *  A draft holding staged local pictures stays in this browser until its
@@ -310,10 +353,7 @@ export function writeDraft(
   // Saving what is already there (opening it, switching tabs, Sync now) is
   // not an edit: it keeps its time, so an untouched draft is not shown as
   // "just now" and does not jump to the top of the list.
-  let send = 'send' in fields ? fields.send : prev?.send;
-  if (prev?.relay && !narrowed(send) && sendTags(prev.send).length) {
-    send = { ...send, toAll: true };
-  }
+  const send = 'send' in fields ? stampSend(prev?.send, fields.send, nowMs) : prev?.send;
   const unchanged = !!prev && contentSum(prev) === contentSum({ ...fields, send });
   nextAll[draftId] = {
     id: draftId,
@@ -554,25 +594,14 @@ export function mergeRemote(
       delete nextBlanks[it.d];
     }
     const local = next[it.d];
-    const sum = contentSum(it.fields);
+    const words = wordsSum(it.fields);
+    const relay: RelayPointer = { d: it.d, k: it.k, at: it.at, sum: contentSum(it.fields), words };
+    const send = mergeSend(local?.send, it.fields.send);
     if (local) {
       if (local.relay && local.relay.at >= it.at) continue;
-      if (needsPush(local) || hasStagedMedia(local.media)) {
-        if (contentSum(local) === sum && !hasStagedMedia(local.media)) {
-          next[it.d] = { ...local, relay: { d: it.d, k: it.k, at: it.at, sum } };
-          continue;
-        }
-        // The same note, sent another way: not two drafts. What is chosen here goes
-        // up, unless it would make public what the other copy keeps from that.
-        const words = (d: DraftFields) => contentSum({ ...d, send: undefined });
-        if (words(local) === words(it.fields) && !hasStagedMedia(local.media)) {
-          const theirs = narrowed(it.fields.send) && !narrowed(local.send);
-          const send = theirs ? mergeSend(local.send, it.fields.send) : local.send;
-          next[it.d] = {
-            ...local,
-            send: local.send?.sensitive || it.fields.send?.sensitive ? { ...send, sensitive: true } : send,
-            relay: { d: it.d, k: it.k, at: it.at, sum }
-          };
+      if (wordsPending(local)) {
+        if (words === wordsSum(local) && !hasStagedMedia(local.media)) {
+          next[it.d] = { ...local, send, relay };
           continue;
         }
         // Concurrent edit on another device: keep the newer remote copy under
@@ -580,11 +609,10 @@ export function mergeRemote(
         // push never overwrites the remote version.
         let forkId = allocId();
         while (next[forkId] || nextBlanks[forkId]) forkId = allocId();
-        next[forkId] = { ...local, id: forkId, relay: undefined };
+        next[forkId] = { ...local, id: forkId, send, relay: undefined };
         forked[it.d] = forkId;
       }
     }
-    const send = mergeSend(local?.send, it.fields.send);
     next[it.d] = {
       id: it.d,
       ...it.fields,
@@ -592,13 +620,13 @@ export function mergeRemote(
       createdAt: local && !forked[it.d] ? local.createdAt : it.at * 1000,
       updatedAt:
         local && !forked[it.d] && local.updatedAt > it.at * 1000 ? local.updatedAt : it.at * 1000,
-      relay: { d: it.d, k: it.k, at: it.at, sum }
+      relay
     };
   }
   for (const g of gone) {
     const local = next[g.d];
     if (!local || !local.relay) continue; // never on the relays: not the draft that was deleted
-    if (needsPush(local) || hasStagedMedia(local.media)) continue;
+    if (wordsPending(local)) continue;
     if (local.relay.at >= g.at) continue; // saved again after the delete
     delete next[g.d];
   }
@@ -916,7 +944,7 @@ export function createDraftSync(io: SyncIO) {
       { expectedPubkey: owner }
     );
     if (res && res.dryRun) return null;
-    return { d: d.id, k, at: nowSecs, sum: contentSum(d) };
+    return { d: d.id, k, at: nowSecs, sum: contentSum(d), words: wordsSum(d) };
   }
 
   async function blankOne(d: string, prior: BlankEntry, owner: string): Promise<number | null> {

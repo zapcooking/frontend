@@ -205,7 +205,8 @@ import {
   type ReplyDraftRecord
 } from '$lib/replyDraftStore';
 import {
-  contentSum,
+  sendKey,
+  wordsSum,
   draftHasContent,
   needsPush,
   noteRelayState,
@@ -2964,9 +2965,29 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
   /** None of them is in the list here: there is nowhere to send it until one is chosen. */
   const relaysMissing = () => relayMode === 'all' && !!pickedRelays && !chosenRelays.size;
 
+  const hasAudience = (send: SendChoices | undefined) =>
+    !!(send?.pantryOnly || send?.relays?.length || send?.audienceAt);
+
+  /** The stored draft's choices as last seen here, to tell a change made on another
+   *  device from one made on this screen. */
+  let seenSend = '';
+
+  /** The draft's stored choices changed under the editor: they show here too, unless
+   *  something else was chosen on screen meanwhile. The words are left alone. */
+  function takeSend(stored: ComposerDraft | null | undefined) {
+    const key = sendKey(stored?.send);
+    if (key === seenSend) return;
+    if (sendKey(sendChoices()) === seenSend)
+      applySend({ ...stored?.send, publishAt: scheduledAt ?? stored?.send?.publishAt });
+    seenSend = key;
+  }
+
+  /** From Post on, the note is the one Post was pressed on. */
+  const isSending = () => posting || checkingPost || countdownRaf !== null;
+
   /** A draft's own choices, with the draft. */
   function applySend(send: SendChoices | undefined) {
-    relayMode = send?.pantryOnly ? 'pantry' : (opts.initialRelayMode ?? 'all');
+    relayMode = send?.pantryOnly ? 'pantry' : hasAudience(send) ? 'all' : (opts.initialRelayMode ?? 'all');
     pickedRelays = send?.relays?.length ? send.relays : null;
     const same = (url: string) => url.trim().toLowerCase().replace(/\/+$/, '');
     const picked = pickedRelays?.map(same);
@@ -3178,7 +3199,11 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
       return true;
     }
     const storedAll = loadDrafts(mountOwner);
+    if (activeId && storedAll[activeId] && !isSending()) takeSend(storedAll[activeId]);
     const fields = noteFields();
+    // Changed elsewhere while this one goes out: not undone by saving it.
+    if (activeId && storedAll[activeId] && sendKey(storedAll[activeId].send) !== seenSend)
+      fields.send = storedAll[activeId].send;
     if (activeId) {
       const stored = storedAll[activeId];
       if (!stored && loadBlanks(mountOwner)[activeId]) {
@@ -3188,8 +3213,8 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
       } else if (
         stored?.relay &&
         stored.relay.at > activeLoadedRelayAt &&
-        contentSum(stored) !== activeLoadedSum &&
-        contentSum(stored) !== contentSum(fields)
+        wordsSum(stored) !== activeLoadedSum &&
+        wordsSum(stored) !== wordsSum(fields)
       ) {
         // A newer remote copy landed in storage while sync was still pushing
         // other drafts: detach our local edit onto a new draft id instead of
@@ -3203,7 +3228,8 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
     activeId = r.id;
     session.id = r.id;
     activeLoadedRelayAt = activeId ? r.all[activeId]?.relay?.at ?? 0 : 0;
-    activeLoadedSum = activeId && r.all[activeId] ? contentSum(r.all[activeId]) : '';
+    activeLoadedSum = activeId && r.all[activeId] ? wordsSum(r.all[activeId]) : '';
+    if (!isSending()) seenSend = activeId ? sendKey(r.all[activeId]?.send) : '';
     return storeDrafts(r.all, r.blanks, mountOwner);
   }
 
@@ -3224,13 +3250,15 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
    *  leaves what is chosen on screen standing where the draft says nothing. */
   function loadEditor(d: ComposerDraft | null, id: string | null = d ? d.id : null, keepSend = false) {
     stopSend('the note changed');
-    applySend(keepSend ? { ...sendChoices(), ...d?.send } : d?.send);
+    const { pantryOnly: _, relays: __, ...rest } = sendChoices() || {};
+    applySend(keepSend ? { ...(hasAudience(d?.send) ? rest : sendChoices()), ...d?.send } : d?.send);
+    seenSend = sendKey(d?.send);
     closeAltEditor(false);
     blankSinceOpen = false;
     activeId = id;
     session = { id };
     activeLoadedRelayAt = d?.relay?.at ?? 0;
-    activeLoadedSum = d ? contentSum(d) : '';
+    activeLoadedSum = d ? wordsSum(d) : '';
     editorApi.setText(d ? d.text : '');
     media.length = 0;
     if (d && d.kind === 'note') {
@@ -3329,7 +3357,8 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
         session.id = activeId;
         activeLoadedRelayAt = 0;
         const forkedDraft = loadDrafts(mountOwner)[activeId];
-        activeLoadedSum = forkedDraft ? contentSum(forkedDraft) : '';
+        activeLoadedSum = forkedDraft ? wordsSum(forkedDraft) : '';
+        if (forkedDraft && !isSending()) takeSend(forkedDraft);
       }
       for (const tab of ['notes', 'polls'] as const) {
         const pid = parked[tab];
@@ -3340,18 +3369,18 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
     // (a remote edit, a remote deletion, or a newer draft when blank).
     if (!isReplyMode && (currentTab === 'notes' || currentTab === 'polls')) {
       const all = loadDrafts(mountOwner);
-      // From Post on, the note is the one Post was pressed on.
-      const sending = posting || checkingPost || countdownRaf !== null;
+      const sending = isSending();
       if (!tabDirty && !draftTimer && !sending) {
         if (activeId) {
           const remote = all[activeId] || null;
           if (!remote) {
             loadEditor(null);
-          } else if (contentSum(remote) !== activeLoadedSum && contentSum(remote) !== contentSum(noteFields())) {
+          } else if (wordsSum(remote) !== activeLoadedSum && wordsSum(remote) !== wordsSum(noteFields())) {
             loadEditor(remote);
           } else {
             activeLoadedRelayAt = remote.relay?.at ?? activeLoadedRelayAt;
-            activeLoadedSum = contentSum(remote);
+            activeLoadedSum = wordsSum(remote);
+            takeSend(remote);
           }
         } else if (blankSinceOpen && !draftHasContent(noteFields())) {
           const latest = latestOfKind(kindOfTab(editorTab));
@@ -3363,16 +3392,18 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
         // onto a fresh draft id so the upcoming saveNow() never overwrites
         // the newer remote copy.
         const remote = all[activeId];
+        if (remote && !sending) takeSend(remote);
         if (
           remote?.relay &&
           remote.relay.at > activeLoadedRelayAt &&
-          contentSum(remote) !== activeLoadedSum &&
-          contentSum(remote) !== contentSum(noteFields())
+          wordsSum(remote) !== activeLoadedSum &&
+          wordsSum(remote) !== wordsSum(noteFields())
         ) {
           activeId = null;
           session.id = null;
           activeLoadedRelayAt = 0;
           activeLoadedSum = '';
+          if (!sending) seenSend = '';
         }
       }
     }
@@ -4389,8 +4420,9 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
       activeId = requestedDraft.id;
       session = { id: activeId };
       activeLoadedRelayAt = requestedDraft.relay?.at ?? 0;
-      activeLoadedSum = contentSum(requestedDraft);
+      activeLoadedSum = wordsSum(requestedDraft);
       applySend(requestedDraft.send);
+      seenSend = sendKey(requestedDraft.send);
       editorApi.setText(requestedDraft.text);
       if (requestedDraft.kind === 'note') media.push(...requestedDraft.media.map((m) => ({ ...m })));
       pollDraft = requestedDraft.poll ? JSON.parse(JSON.stringify(requestedDraft.poll)) : null;
@@ -4402,10 +4434,11 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
       activeId = latest ? latest.id : null;
       session = { id: activeId };
       activeLoadedRelayAt = latest?.relay?.at ?? 0;
-      activeLoadedSum = latest ? contentSum(latest) : '';
+      activeLoadedSum = latest ? wordsSum(latest) : '';
       blankSinceOpen = !latest;
       if (latest) {
         applySend(latest.send);
+        seenSend = sendKey(latest.send);
         editorApi.setText(latest.text);
         if (latest.kind === 'note') media.push(...latest.media.map((m) => ({ ...m })));
         pollDraft = latest.poll ? JSON.parse(JSON.stringify(latest.poll)) : null;
@@ -5183,7 +5216,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
     allBtn.setAttribute('data-mono', 'relay-mode-all');
     allBtn.append(ph(GlobeIcon, 14), document.createTextNode('All relays'));
     allBtn.addEventListener('click', () => {
-      if (relaysMissing()) {
+      if (pickedRelays) {
         pickedRelays = null;
         for (const url of allRelays) chosenRelays.add(url);
       }
@@ -5232,6 +5265,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
           box.type = 'checkbox';
           box.checked = chosenRelays.has(url);
           box.onchange = () => {
+            const first = relaysMissing();
             if (box.checked) chosenRelays.add(url);
             else if (chosenRelays.size > 1) chosenRelays.delete(url);
             else {
@@ -5240,8 +5274,8 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
               showToast('info', 'A post needs at least one relay.');
               return;
             }
-            const first = relaysMissing();
-            pickedRelays = null;
+            // Still a pick, even of every relay in this list: another device's may be longer.
+            if (pickedRelays) pickedRelays = [...chosenRelays];
             sendChanged();
             if (first) renderRelayPopover();
           };
@@ -5266,19 +5300,17 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
       expectedPubkey: expectedPubkey || deps.activePubkey()
     });
 
+  const relaysToSend = (mode: ScheduleRelayMode) => (mode === 'pantry' ? [PANTRY_RELAY_URL] : [...chosenRelays]);
+
   function doPublish(
     signed: SidecarEvent,
     mode: ScheduleRelayMode = relayMode,
     expectedPubkey = mountOwner,
-    dry = !live || dryRunRequested()
+    dry = !live || dryRunRequested(),
+    relays = relaysToSend(mode)
   ) {
     const NT = deps.NT as { utils: { normalizeURL: (u: string) => string } };
-    const relays =
-      mode === 'pantry'
-        ? [PANTRY_RELAY_URL]
-        : chosenRelays.size
-          ? [...chosenRelays]
-          : allRelays;
+    if (!relays.length) throw new Error('No relays to post to.');
     return SidecarCore.publishToRelays({
       pool: composerPool(!dry),
       relays,
@@ -6750,6 +6782,8 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
   ) {
     const postingOwner = mountOwner || me();
     const dry = !live || dryRunRequested();
+    // As chosen now: the composer can be on another note by the time it is mined.
+    const relays = relaysToSend(mode);
     if (draftTimer) {
       clearTimeout(draftTimer);
       draftTimer = null;
@@ -6781,7 +6815,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
     postLabel.textContent = postLabelText();
     refreshPostState();
     paintDraftsCount();
-    void mineAndPost(template, bits, draftId, wasPoll, fingerprint, mode, unsentId, postingOwner, dry);
+    void mineAndPost(template, bits, draftId, wasPoll, fingerprint, mode, unsentId, postingOwner, dry, relays);
     if (!dry && opts.onClose) {
       closedByPost = true;
       opts.onClose();
@@ -6797,7 +6831,8 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
     mode: ScheduleRelayMode,
     unsentId: string | null,
     postingOwner: string,
-    dry: boolean
+    dry: boolean,
+    relays: string[]
   ) {
     startMiningOp(bits, powCancel);
     let signed: SidecarEvent;
@@ -6841,7 +6876,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
     }
     const opId = addPendingOp('Posting...');
     try {
-      const report = await doPublish(signed, mode, postingOwner, dry);
+      const report = await doPublish(signed, mode, postingOwner, dry, relays);
       if (dry) {
         showToast(
           'info',
@@ -10011,6 +10046,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
     pollDraft = null;
     media.length = 0;
     applySend(undefined); // not the choices of the draft restored above
+    seenSend = '';
     relayMode = restore.relayMode;
     const rawMedia = Array.isArray(restoredDraft?.media)
       ? (restoredDraft.media as MediaAttachment[])

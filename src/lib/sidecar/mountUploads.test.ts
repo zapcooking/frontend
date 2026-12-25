@@ -1575,7 +1575,7 @@ describe('what Post sends', () => {
     el('more-nsfw').click();
     first.destroy();
     const [draft] = stored();
-    expect(draft.send).toEqual({ pantryOnly: true, sensitive: true });
+    expect(draft.send).toMatchObject({ pantryOnly: true, sensitive: true });
 
     await mount({ tab: 'notes', live: true, initialComposerDraftId: draft.id });
     expect(chips()).toContain('Pantry only');
@@ -1630,6 +1630,45 @@ describe('what Post sends', () => {
     type('For a few more');
     handle.destroy();
     expect(stored()[0]).toMatchObject({ text: 'For a few more', send: { relays } });
+  });
+
+  it('stays a pick when every relay in a shorter list is ticked', async () => {
+    store({ id: 'n1', text: 'For a few', send: { relays: ['wss://one.example', 'wss://elsewhere.example'] } });
+    await mount({ tab: 'notes', live: true });
+    countdown(false);
+    tool('[title="Where this posts"]');
+    container.querySelectorAll<HTMLInputElement>('.mono-relay-item input')[1].click();
+    await vi.waitFor(() => expect(stored()[0].send?.relays).toEqual(['wss://one.example', 'wss://two.example']));
+  });
+
+  it('takes on Pantry only from another device while someone types, words left alone', async () => {
+    for (const theirs of ['Soup', 'Soup, theirs']) {
+      store({ id: 'n1', text: 'Soup', relay: { d: 'n1', k: 1, at: 1, sum: 'x' } });
+      let end = () => {};
+      h.onSync = () => new Promise<void>((done) => (end = done));
+      const handle = await mount({ tab: 'notes', live: true });
+      type('Soup more');
+      store({ id: 'n1', text: theirs, send: { pantryOnly: true, audienceAt: 5 }, relay: { d: 'n1', k: 1, at: 99, sum: 'y' } });
+      end();
+      await settle();
+      expect(editor().textContent).toBe('Soup more');
+      expect(chips()).toContain('Pantry only');
+      handle.destroy();
+      expect(stored().map((d) => d.text).sort()).toEqual(theirs === 'Soup' ? ['Soup more'] : ['Soup more', theirs]);
+      for (const d of stored()) expect(d.send).toMatchObject({ pantryOnly: true });
+      localStorage.clear();
+      sessionStorage.clear();
+    }
+  });
+
+  it('takes on Pantry only that a save finds in the stored draft', async () => {
+    store({ id: 'n1', text: 'Soup' });
+    const handle = await mount({ tab: 'notes' });
+    type('Soup more');
+    store({ id: 'n1', text: 'Soup', send: { pantryOnly: true, audienceAt: 5 } });
+    handle.destroy();
+    expect(stored()).toHaveLength(1);
+    expect(stored()[0]).toMatchObject({ text: 'Soup more', send: { pantryOnly: true, audienceAt: 5 } });
   });
 
   it('lets go of a time that has passed', async () => {
