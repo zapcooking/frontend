@@ -131,7 +131,7 @@ export type ImageFormat = 'square' | 'landscape';
  * Generate a filename for the shared image
  */
 export function generateImageFilename(event: NDKEvent): string {
-  const content = event.content || '';
+  const content = previewContent(event);
   const words = content
     .split(/\s+/)
     .slice(0, 5)

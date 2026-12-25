@@ -34,7 +34,7 @@ import { getNoteOgMeta } from './noteOg.server';
 import { fetchRecipeEventForOg } from './recipeOg.server';
 import { resolveReadsOgMeta, resolveRecipeOgMeta } from './recipeOgHtml.server';
 import { fetchReplyContext, prefetchReplyContexts } from './replyContext';
-import { generateNoteImage } from './shareNoteImage';
+import { generateImageFilename, generateNoteImage } from './shareNoteImage';
 import { resolveNote, resolveRecipe } from './utils/nostrRefs';
 
 const ME = 'a'.repeat(64);
@@ -163,4 +163,9 @@ it('a picture made of a sensitive post is covered, even when the reader has it o
   const html = await draw(event);
   expect(html).toContain(SENSITIVE_LABEL);
   expect(html).not.toMatch(secret);
+});
+
+it('nor does the name of that file say what it is about', () => {
+  expect(generateImageFilename(post([]))).toMatch(secret);
+  expect(generateImageFilename(post())).toMatch(/^zap-cooking-sensitive-content-/);
 });
