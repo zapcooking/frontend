@@ -311,6 +311,36 @@ describe('sync', () => {
     expect(published).toHaveLength(2);
   });
 
+  it('closing does not write over a later copy, made Pantry only on another device', async () => {
+    const { io, held, published } = fakeRelays();
+    io.core = core;
+    const r = writeDraft({}, {}, null, note('Soup'), 1000, ids);
+    storeDrafts(r.all, r.blanks);
+    const sync = createDraftSync(io);
+    await sync.sync();
+    const phone = { ...published[0], id: 'phone', created_at: published[0].created_at + 1 };
+    phone.content = 'enc:' + JSON.stringify({
+      kind: 1, content: 'Soup', tags: [['zapcooking-send', 'pantry', '2000']], created_at: 1
+    });
+    held.push(phone);
+    const e = writeDraft(loadDrafts(), {}, r.id, note('Soup, edited'), 3000, ids);
+    storeDrafts(e.all, e.blanks);
+
+    expect(await sync.sync({ pull: false })).toMatchObject({ pushed: 0, failed: 0 });
+    // Nor when the relays can't be read.
+    const query = io.query;
+    io.query = async () => { throw new Error('offline'); };
+    expect((await sync.sync()).pushed).toBe(0);
+    expect((await sync.sync({ pull: false })).pushed).toBe(0);
+    io.query = query;
+    expect(published).toHaveLength(1);
+
+    await sync.sync();
+    expect(Object.values(loadDrafts()).map((d) => d.text)).toContain('Soup, edited');
+    expect(Object.values(loadDrafts()).every((d) => d.send?.pantryOnly)).toBe(true);
+    for (const w of published.slice(1)) expect(w.content).toContain('pantry');
+  });
+
   it('merges a later copy from another device before sending that one', async () => {
     const { io, held, published } = fakeRelays();
     io.core = core;

@@ -1096,6 +1096,7 @@ export function createDraftSync(io: SyncIO) {
     const loadBlanks_ = () => loadBlanks(who);
     const store_ = (all: DraftMap, blanks: BlankMap) => keep(all, blanks, who);
 
+    let isRead = false;
     if (pull) {
       if (!sameAccount()) return report;
       try {
@@ -1168,6 +1169,7 @@ export function createDraftSync(io: SyncIO) {
         ).length;
         report.removed = Object.keys(before).filter((id) => !merged.all[id]).length;
         store_(merged.all, merged.blanks);
+        isRead = true;
         io.onPullMerged?.({ forked: merged.forked });
       } catch {
         report.failed++;
@@ -1175,9 +1177,16 @@ export function createDraftSync(io: SyncIO) {
     }
 
     const seenForPush = loadSeen(who);
-    for (const d of listDrafts(loadDrafts_()).filter(needsPush)) {
+    const changed = listDrafts(loadDrafts_()).filter(needsPush);
+    // Another device's later version is merged by the next read, never written over
+    // unread: it may be Pantry only by now. Not known, a draft relays have waits too.
+    const synced = isRead ? [] : changed.filter((d) => d.relay);
+    const newer = synced.length
+      ? await newerOnRelays(synced, who).catch(() => new Set(synced.map((d) => d.id)))
+      : new Set<string>();
+    for (const d of changed) {
       if (!sameAccount()) return report;
-      if (hasUnopenedRemote(d, seenForPush)) continue;
+      if (newer.has(d.id) || hasUnopenedRemote(d, seenForPush)) continue;
       if (!(await pushAndRecord(d, who, report))) return report;
     }
 
@@ -1214,22 +1223,19 @@ export function createDraftSync(io: SyncIO) {
     return report;
   }
 
-  /** Has a relay got a later version of this draft than the one known here? Throws when none answers. */
-  async function newerOnRelays(d: ComposerDraft, who: string): Promise<boolean> {
+  /** Which of these drafts a relay has a later version of than the one known here. Throws when none answers. */
+  async function newerOnRelays(drafts: ComposerDraft[], who: string): Promise<Set<string>> {
     const relays = await io.readRelays(who);
-    const filter = { kinds: [DRAFT_WRAP_KIND], authors: [who], '#d': [d.id] };
+    const known = new Map(drafts.map((d) => [d.id, d.relay?.at ?? 0]));
+    const filter = { kinds: [DRAFT_WRAP_KIND], authors: [who], '#d': [...known.keys()] };
     const answers = await Promise.allSettled(relays.map((url) => io.query([url], filter)));
     if (!answers.some((a) => a.status === 'fulfilled')) throw new Error('no draft relay answered');
-    return answers.some(
-      (a) =>
-        a.status === 'fulfilled' &&
-        (a.value || []).some(
-          (ev) =>
-            ev.pubkey === who &&
-            ev.created_at > (d.relay?.at ?? 0) &&
-            ev.tags.some((t) => t[0] === 'd' && t[1] === d.id)
-        )
-    );
+    const newer = new Set<string>();
+    for (const ev of answers.flatMap((a) => (a.status === 'fulfilled' && a.value) || [])) {
+      const id = ev.tags.find((t) => t[0] === 'd')?.[1] ?? '';
+      if (ev.pubkey === who && known.has(id) && ev.created_at > known.get(id)!) newer.add(id);
+    }
+    return newer;
   }
 
   /** `pushed` counts only this draft, unless a whole sync was needed: `whole`. */
@@ -1245,7 +1251,7 @@ export function createDraftSync(io: SyncIO) {
     if (!d) return report;
     try {
       // Another device changed it: that is merged first, as any sync does.
-      if (await newerOnRelays(d, who)) return { ...(await run(true, askAgain())), whole: true };
+      if ((await newerOnRelays([d], who)).has(id)) return { ...(await run(true, askAgain())), whole: true };
     } catch {
       report.failed++;
       return report;
@@ -1285,8 +1291,9 @@ export function createDraftSync(io: SyncIO) {
       return { ...report, saved: sent || noteRelayState(d) === 'synced' };
     },
     /**
-     * `pull: false` sends what changed and reads nothing: closing the
-     * composer, where the next open reads the relays anyway.
+     * `pull: false` sends what changed and opens nothing: closing the
+     * composer, where the next open reads the relays anyway. A draft that
+     * another device changed meanwhile waits for that read.
      *
      * `retry` asks the signer again for drafts it didn't open in the last day:
      * for a sync someone asked for.

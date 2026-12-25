@@ -1730,17 +1730,77 @@ describe('what Post sends', () => {
     expect(stored()[0].send).toMatchObject({ pantryOnly: true });
   });
 
-  it('goes to the poll tab with what is chosen, but not over what the poll says itself', async () => {
+  const toTab = (name: RegExp) =>
+    [...container.querySelectorAll<HTMLButtonElement>('[role=tab]')].find((t) => name.test(t.textContent!))!.click();
+
+  it('goes to a tab with no draft yet, and is still there on the way back', async () => {
+    await mount({ tab: 'notes' });
+    tool('[title="Where this posts"]');
+    el('relay-mode-pantry').click();
+    toTab(/poll/i);
+    expect(chips()).toContain('Pantry only');
+    tool('[title="Where this posts"]');
+    el('relay-mode-all').click();
+    toTab(/note/i);
+    expect(chips()).toContain('Pantry only');
+  });
+
+  it('is each stored draft\'s own, in either tab', async () => {
     const poll = { options: ['a', 'b'], multiple: false };
     store(
-      { id: 'n1', text: 'Soup', updatedAt: 9, send: { pantryOnly: true, audienceAt: 5, sensitive: true, sensitiveAt: 5 } },
-      { id: 'p1', kind: 'poll', text: 'Which?', poll, send: { sensitiveAt: 3 } }
+      { id: 'n1', text: 'Soup', updatedAt: 9, send: { audienceAt: 5000, sensitive: true, sensitiveAt: 5 } },
+      { id: 'p1', kind: 'poll', text: 'Which?', poll }
     );
     await mount({ tab: 'notes' });
-    [...container.querySelectorAll<HTMLButtonElement>('[role=tab]')].find((t) => /poll/i.test(t.textContent!))!.click();
+    toTab(/poll/i);
     expect(editor().textContent).toBe('Which?');
-    expect(chips()).toContain('Pantry only');
     expect(chips()).not.toContain('Sensitive');
+    // Pantry only from another device, chosen before the note was put back to all relays.
+    const at = (id: string) => stored().find((d) => d.id === id)!;
+    store({ ...at('n1') }, { ...at('p1'), send: { pantryOnly: true, audienceAt: 3000 } });
+    toTab(/note/i);
+    expect(chips()).toContain('Sensitive');
+    toTab(/poll/i);
+    expect(chips()).toContain('Pantry only');
+    expect(at('n1').send).toMatchObject({ audienceAt: 5000 });
+  });
+
+  it('stops a note whose draft came back changed and Pantry only while it counts', async () => {
+    store({ id: 'n1', text: 'Soup' });
+    await mount({ tab: 'notes', live: true });
+    countdown(true);
+    type('Soup more'); // saved 600 ms from now, while it counts
+    await count();
+    store({
+      id: 'n1', text: 'Soup, from the phone', send: { pantryOnly: true, audienceAt: 5 },
+      relay: { d: 'n1', k: 1, at: 99, sum: 'x' }
+    });
+    await vi.waitFor(() => expect(stored()).toHaveLength(2), 3000);
+    expect(stored().every((d) => d.send?.pantryOnly)).toBe(true);
+    el('post').click();
+    await settle();
+    expect(h.posted).toEqual([]);
+    expect(chips()).toContain('Pantry only');
+  });
+
+  it('stays Pantry only when a video finishes for an unsent post that was closed', async () => {
+    h.uploads.length = 0;
+    localStorage.setItem(draftKey(NOTE_DRAFT, h.pubkey), JSON.stringify({ content: 'Unsent', media: [] }));
+    const handle = await mount({
+      tab: 'notes',
+      initialRestore: {
+        poll: null, zapPoll: null, relayMode: 'pantry', publishAt: 0, openPicker: false, rescheduling: null
+      }
+    });
+    choose(
+      container.querySelector<HTMLInputElement>('input[type=file]')!,
+      new File(['x'], 'clip.mp4', { type: 'video/mp4' })
+    );
+    await vi.waitFor(() => expect(h.uploads).toHaveLength(1));
+    handle.destroy();
+    h.uploads[0].done('https://cdn.example/clip.mp4');
+    await vi.waitFor(() => expect(stored().some((d) => d.media.length)).toBe(true));
+    expect(stored().every((d) => d.send?.pantryOnly)).toBe(true);
   });
 
   it('does not bring back a time to post that was cleared here', async () => {

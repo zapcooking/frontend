@@ -2828,6 +2828,8 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
   type EditorTab = 'notes' | 'polls';
   let editorTab: EditorTab = 'notes';
   const parked: Record<EditorTab, string | null> = { notes: null, polls: null };
+  /** What was chosen in a tab left with no draft. */
+  const parkedSend: Partial<Record<EditorTab, SendChoices>> = {};
   const kindOfTab = (tab: EditorTab): DraftKind => (tab === 'polls' ? 'poll' : 'note');
   useDraftScope(mountOwner);
   if (mountOwner) adoptAnonDrafts(mountOwner);
@@ -2850,6 +2852,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
   function startUploadHere(): EditorSession {
     if (rescheduling) session.temporary = true;
     if (isReplyMode) session.savedReply = replyIsSaved();
+    session.send = sendChoices();
     uploadSessions.add(session);
     return session;
   }
@@ -3246,6 +3249,8 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
         // A newer remote copy landed in storage while sync was still pushing
         // other drafts: detach our local edit onto a new draft id instead of
         // overwriting the newer remote draft.
+        fields.send = mergeSend(fields.send, stored.send);
+        if (isSending()) heldSend = mergeSend(heldSend, stored.send);
         activeId = null;
         activeLoadedRelayAt = 0;
         activeLoadedSum = '';
@@ -3272,32 +3277,17 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
     return ok;
   }
 
-  /** The choices on screen, where the draft being opened says nothing of its own. */
-  function carrySend(onScreen: SendChoices | undefined, own: SendChoices | undefined): SendChoices | undefined {
-    const from = { ...onScreen };
-    if (own?.pantryOnly || own?.relays?.length || own?.audienceAt) {
-      delete from.pantryOnly;
-      delete from.relays;
-      delete from.audienceAt;
-    }
-    if (own?.sensitive || own?.sensitiveAt) {
-      delete from.sensitive;
-      delete from.sensitiveAt;
-    }
-    return { ...from, ...own };
-  }
-
   /** A stored draft's poll to edit; one another app saved may not say when it ends. */
   function editorPoll(poll: PollDraft | null | undefined): PollDraft | null {
     return poll ? { ends: { kind: 'none' }, ...JSON.parse(JSON.stringify(poll)) } : null;
   }
 
-  /** Put a draft (or nothing) in the editor, as the one being written. `keepSend`
-   *  leaves what is chosen on screen standing where the draft says nothing. */
-  function loadEditor(d: ComposerDraft | null, id: string | null = d ? d.id : null, keepSend = false) {
+  /** Put a draft (or nothing) in the editor, as the one being written. How it
+   *  is sent is the draft's own; `blankSend` is for when there is no draft. */
+  function loadEditor(d: ComposerDraft | null, id: string | null = d ? d.id : null, blankSend?: SendChoices) {
     stopSend('the note changed');
     heldSend = undefined;
-    applySend(keepSend ? carrySend(sendChoices(), d?.send) : d?.send);
+    applySend(d ? d.send : blankSend);
     closeAltEditor(false);
     blankSinceOpen = false;
     activeId = id;
@@ -3364,10 +3354,18 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
       tabDirty = false;
     }
     parked[editorTab] = activeId;
+    const chosen = sendChoices();
+    parkedSend[editorTab] = activeId ? undefined : chosen;
     editorTab = tab;
     const id = parked[tab];
-    loadEditor(id ? loadDrafts(mountOwner)[id] || null : latestOfKind(kindOfTab(tab)), id || undefined, true);
-    blankSinceOpen = !activeId;
+    // A tab with no draft yet has what was chosen for it, else what was on screen.
+    loadEditor(
+      id ? loadDrafts(mountOwner)[id] || null : latestOfKind(kindOfTab(tab)),
+      id || undefined,
+      parkedSend[tab] ?? chosen
+    );
+    // With something chosen for it, it is no longer blank: a sync puts no draft here.
+    blankSinceOpen = !activeId && !audienceAt && !sensitiveAt && scheduledAt === null;
   }
 
   function draftSaveSoon() {
@@ -3429,7 +3427,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
           }
         } else if (blankSinceOpen && !draftHasContent(noteFields())) {
           const latest = latestOfKind(kindOfTab(editorTab));
-          if (latest) loadEditor(latest, latest.id, true);
+          if (latest) loadEditor(latest);
         }
       } else if (activeId) {
         // User typed during the 600ms debounce before pull finished, and a
@@ -6123,6 +6121,14 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
     }
   }
 
+  /** A note doesn't go to people the screen didn't show when Post was pressed. */
+  function sendChangedElsewhere(): boolean {
+    if (isReplyMode || rescheduling) return false;
+    if (!takeSend(activeId ? loadDrafts(mountOwner)[activeId]?.send : undefined)) return false;
+    errEl.textContent = 'How this is sent was changed on another device or tab. Check it, then press Post again.';
+    return true;
+  }
+
   async function checkAndPost() {
     if (uploadsInFlight > 0) {
       errEl.textContent = 'Wait for your upload to finish before posting.';
@@ -6156,11 +6162,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
       refusePostNow();
       return;
     }
-    // Not to people the screen didn't show when Post was pressed.
-    if (!isReplyMode && !rescheduling && takeSend(activeId ? loadDrafts(mountOwner)[activeId]?.send : undefined)) {
-      errEl.textContent = 'How this is sent was changed on another device or tab. Check it, then press Post again.';
-      return;
-    }
+    if (sendChangedElsewhere()) return;
     const problem = postValidation();
     if (problem) {
       errEl.textContent = problem;
@@ -6357,11 +6359,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
       refusePostNow();
       return;
     }
-    // Not to people the screen didn't show when Post was pressed.
-    if (!isReplyMode && !rescheduling && takeSend(activeId ? loadDrafts(mountOwner)[activeId]?.send : undefined)) {
-      errEl.textContent = 'How this is sent was changed on another device or tab. Check it, then press Post again.';
-      return;
-    }
+    if (sendChangedElsewhere()) return;
     const problem = postValidation();
     if (problem) {
       errEl.textContent = problem;
@@ -6376,6 +6374,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
         errEl.textContent = 'A picture in this post could not be uploaded. Try again.';
         return;
       }
+      if (sendChangedElsewhere()) return; // while they went up
     }
     if (uploadsInFlight > 0) {
       errEl.textContent = 'Wait for your upload to finish before posting.';
