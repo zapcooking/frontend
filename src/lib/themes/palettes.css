@@ -862,7 +862,7 @@ html:root:not(.dark)[data-explore-theme='bbq'] {
   --explore-label-ink: #3a2a12;
   --explore-masthead-ink: var(--explore-accent-text);
   --color-success: #485524;
-  --color-warning: #9a6a00;
+  --color-warning: #6b4900;
   --color-info: #3e6382;
   --color-danger: #b03018;
 }
