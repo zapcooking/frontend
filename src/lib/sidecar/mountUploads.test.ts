@@ -2286,7 +2286,7 @@ describe('a signing app that never answers', () => {
     await vi.waitFor(() => expect(h.toasts).toHaveLength(1));
     expect(editor().textContent).toBe('Two');
     el('post').click();
-    await vi.waitFor(() => expect(h.posted.map((p) => p.content)).toEqual(['One', 'Two']));
+    await vi.waitFor(() => expect(h.posted.map((p: { content: string }) => p.content)).toEqual(['One', 'Two']));
     second();
     await vi.waitFor(() => expect(h.toasts).toHaveLength(2));
     handle.destroy();
