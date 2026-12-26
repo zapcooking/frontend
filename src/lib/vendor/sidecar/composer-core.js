@@ -501,7 +501,7 @@ window.SidecarCore = (function () {
       // the unlock cooldown paints with paintCountdownNum, and the profile-picture
       // uploader tries Blossom first. Every one of them is a name that used to be in the
       // panel's scope for free.
-      renderNoteText, renderLinkCard, resolveMentions, embedRef, tryBlossomFirst,
+      renderNoteText, renderQuotedText, renderLinkCard, resolveMentions, embedRef, tryBlossomFirst,
       paintCountdownNum, buildQuoteBlock, checkPastedQuote,
       createAccountPicker, ownerSignMsg,
       // Pictures staged in this browser until the post goes out (see stageMedia).
@@ -7571,11 +7571,11 @@ window.SidecarCore = (function () {
       if (d.poll().ends.kind === 'at' && d.poll().ends.at) {
         // datetime-local wants local wall time with no zone, which is what an author
         // picked in the first place; toISOString would shift it by the offset.
-        const d = new Date(d.poll().ends.at * 1000);
+        const when = new Date(d.poll().ends.at * 1000);
         const pad = (n) => String(n).padStart(2, '0');
         custom.value =
-          d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate()) +
-          'T' + pad(d.getHours()) + ':' + pad(d.getMinutes());
+          when.getFullYear() + '-' + pad(when.getMonth() + 1) + '-' + pad(when.getDate()) +
+          'T' + pad(when.getHours()) + ':' + pad(when.getMinutes());
       }
       custom.addEventListener('change', () => {
         const at = custom.value ? Math.floor(new Date(custom.value).getTime() / 1000) : 0;
@@ -8600,8 +8600,8 @@ window.SidecarCore = (function () {
       const titleTag = (ev.tags || []).find((t) => t[0] === 'title');
       const text = (titleTag && titleTag[1]) || ev.content || '';
       const body = h('div', { className: 'embed-body' });
-      renderNoteText(body, text, 280);
       el.append(head, body);
+      renderQuotedText(body, text, 280);
     }
     deps.fetchPreviewProfile(ev.pubkey).then((p) => {
       if (!p) return;
@@ -8719,7 +8719,7 @@ window.SidecarCore = (function () {
     // A note's text, clipped at QUOTE_BLOCK_CAP with Show more.
     const paintText = (ev) => {
       const titleTag = (ev.tags || []).find((tg) => tg[0] === 'title');
-      const full = (titleTag && titleTag[1]) || ev.content || '';
+      let full = (titleTag && titleTag[1]) || ev.content || '';
       let open = quoteOpen.has(ref);
       let clipped = false;
       const toggle = h('button', { className: 'show-toggle', type: 'button' });
@@ -8740,11 +8740,24 @@ window.SidecarCore = (function () {
       paint();
       // The control and the fade only when something was cut, after layout, because
       // scrollHeight is 0 until it has one.
-      requestAnimationFrame(() => {
-        clipped = body.scrollHeight > body.clientHeight + 1 || full.length > QUOTE_BLOCK_CAP;
-        if (!clipped && !open) return;
+      const measure = () => {
+        // Measured closed: an open block scrolls at a taller height.
+        block.classList.remove('is-open');
+        // Links and mentions don't count toward the cap (see renderNoteText).
+        const words = full.replace(/https?:\/\/[^\s]+|(?:nostr:)?(?:npub|nprofile|note|nevent|naddr)1[0-9a-z]{50,}/gi, '');
+        clipped = body.scrollHeight > body.clientHeight + 1 || words.length > QUOTE_BLOCK_CAP;
+        block.classList.toggle('is-open', open);
         block.classList.toggle('is-clipped', !open && clipped);
-        block.append(toggle);
+        if (clipped) body.after(toggle);
+        else toggle.remove();
+      };
+      requestAnimationFrame(measure);
+      quotedLinkCard(full).then((found) => {
+        if (!found) return;
+        full = found.text;
+        paint();
+        block.append(found.card);
+        requestAnimationFrame(measure);
       });
     };
 
@@ -8758,16 +8771,53 @@ window.SidecarCore = (function () {
     return block;
   }
 
-  const ogCache = new Map(); // url → { title, description, image, site } | null
+  const ogCache = new Map(); // url → Promise<{ title, description, image, site } | null>
 
-  async function fetchOgMeta(url) {
-    if (ogCache.has(url)) return ogCache.get(url);
-    ogCache.set(url, null); // mark in-flight so parallel calls don't double-fetch
-    try {
-      const meta = await deps.call({ type: 'SIDECAR_FETCH_OG', url });
-      ogCache.set(url, meta);
-      return meta;
-    } catch (_) { return null; }
+  // The promise is what is kept, so a block redrawn while its link is still loading
+  // waits for the same answer instead of being told there is none.
+  function fetchOgMeta(url) {
+    if (!ogCache.has(url)) {
+      ogCache.set(url, new Promise((done) => done(deps.call({ type: 'SIDECAR_FETCH_OG', url }))).catch(() => null));
+    }
+    return ogCache.get(url);
+  }
+
+  // The card for the first web page a quoted note links to, and the note's text to show
+  // above it: a link that ends the note is dropped, since the card says the same.
+  // Null when there is no page or nothing is known about it.
+  async function quotedLinkCard(text) {
+    const prose = text.replace(/```[\s\S]*?```|`[^`\n]+`/g, ' ');
+    const link = (prose.match(/https:\/\/[^\s]+/g) || []).find((u) => !IMG_EXT.test(u) && !VID_EXT.test(u));
+    if (!link) return null;
+    // Punctuation after the link isn't part of it, nor is a bracket opened before it.
+    let url = link.replace(/[.,!?;:'"]+$/, '');
+    const extra = (close, open) => url.endsWith(close) && url.split(close).length > url.split(open).length;
+    let bracketed = false;
+    while (extra(')', '(') || extra(']', '[')) {
+      bracketed = true;
+      url = url.slice(0, -1).replace(/[.,!?;:'"]+$/, '');
+    }
+    const meta = await fetchOgMeta(url);
+    if (!meta) return null;
+    const card = h('a', { className: 'link-card' });
+    renderLinkCard(card, url, meta);
+    const whole = text.trimEnd();
+    return { card, text: !bracketed && whole.endsWith(link) ? whole.slice(0, -link.length).trimEnd() : text };
+  }
+
+  // A quoted note's text, with its link's card under it once that is known.
+  function renderQuotedText(body, text, maxLen, painted) {
+    const paint = (shown) => {
+      body.innerHTML = '';
+      renderNoteText(body, shown, maxLen);
+      if (painted) painted();
+    };
+    paint(text);
+    quotedLinkCard(text).then((found) => {
+      if (!found || !body.parentNode) return;
+      if (found.text !== text) paint(found.text);
+      body.after(found.card);
+    });
   }
 
   function decodeHtml(s) {

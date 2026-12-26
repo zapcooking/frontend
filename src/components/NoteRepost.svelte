@@ -7,6 +7,8 @@
   import { addClientTagToEvent } from '$lib/nip89';
   import { getOwnWriteRelays, resolveAuthorRelayHint } from '$lib/nip65Routing';
   import { firstValidRelayHint, observedEventRelays } from '$lib/relayHints';
+  import { isPantryOnly, PANTRY_POST_STAYS } from '$lib/pantryPosts';
+  import { showToast } from '$lib/toast';
   import RepeatIcon from 'phosphor-svelte/lib/Repeat';
   import ChatIcon from 'phosphor-svelte/lib/Chat';
   import { clickOutside } from '$lib/clickOutside';
@@ -17,7 +19,7 @@
     trackOptimisticRepost,
     clearOptimisticRepost
   } from '$lib/engagementCache';
-  import { openComposerWithQuote } from '$lib/postComposerStore';
+  import { openMonoWithQuote } from '$lib/monoComposerStore';
 
   export let event: NDKEvent;
   /** Set to false when an ancestor feed drives engagement via batchFetchEngagement. */
@@ -25,6 +27,13 @@
 
   const store = getEngagementStore(event.id);
   let showMenu = false;
+  /** Read when the menu opens: another relay may have sent the post since. */
+  let pantryOnly = false;
+
+  function toggleMenu() {
+    showMenu = !showMenu;
+    if (showMenu) pantryOnly = isPantryOnly(event);
+  }
 
   onMount(() => {
     if (!autoFetch) return;
@@ -43,6 +52,11 @@
 
     if (!$userPublickey || !$ndk.signer) {
       window.location.href = '/login?redirect=' + encodeURIComponent(window.location.pathname);
+      return;
+    }
+
+    if (isPantryOnly(event)) {
+      showToast('info', PANTRY_POST_STAYS);
       return;
     }
 
@@ -129,8 +143,8 @@
       author: event.pubkey
     });
 
-    // Open the post composer modal with the quoted note
-    openComposerWithQuote(nevent, event);
+    // Open Monocomposer with the quoted note
+    openMonoWithQuote(nevent, event);
 
     // Also dispatch event for inline composer compatibility
     window.dispatchEvent(
@@ -143,7 +157,7 @@
 
 <div class="relative">
   <button
-    on:click={() => (showMenu = !showMenu)}
+    on:click={toggleMenu}
     class="flex items-center gap-1.5 cursor-pointer"
     class:opacity-50={!$userPublickey}
     title={!$userPublickey
@@ -169,13 +183,15 @@
       use:clickOutside
       on:click_outside={() => (showMenu = false)}
     >
-      <button
-        on:click={repost}
-        class="w-full px-4 py-2 text-left text-sm hover:bg-accent-gray flex items-center gap-2"
-      >
-        <RepeatIcon size={16} class="text-caption" />
-        Repost
-      </button>
+      {#if !pantryOnly}
+        <button
+          on:click={repost}
+          class="w-full px-4 py-2 text-left text-sm hover:bg-accent-gray flex items-center gap-2"
+        >
+          <RepeatIcon size={16} class="text-caption" />
+          Repost
+        </button>
+      {/if}
       <button
         on:click={quote}
         class="w-full px-4 py-2 text-left text-sm hover:bg-accent-gray flex items-center gap-2"

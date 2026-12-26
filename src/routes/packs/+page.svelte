@@ -9,6 +9,8 @@
   import { NDKEvent, NDKRelaySet } from '@nostr-dev-kit/ndk';
   import { standardRelays, isHiddenRecipeATag } from '$lib/consts';
   import { RECIPE_PACK_KIND, RECIPE_PACK_TAG, ZAP_COOKING_TAG } from '$lib/recipePack';
+  import { isHiddenCoordinate } from '$lib/blockedAccounts';
+  import { hiddenPosts, withoutHidden } from '$lib/deletedPosts';
   import { sortAndDedupePacks } from '$lib/recipePackFilter';
   import { savedPacksStore, savedPackATags } from '$lib/savedPacksStore';
   import RecipePackCard from '../../components/RecipePackCard.svelte';
@@ -341,7 +343,12 @@
     const image = find('image') || undefined;
     const recipeCount =
       e.tags?.filter(
-        (t) => t[0] === 'a' && typeof t[1] === 'string' && t[1] !== '' && !isHiddenRecipeATag(t[1])
+        (t) =>
+          t[0] === 'a' &&
+          typeof t[1] === 'string' &&
+          t[1] !== '' &&
+          !isHiddenRecipeATag(t[1]) &&
+          !isHiddenCoordinate(t[1])
       ).length || 0;
     const dTag = find('d') || '';
     let viewUrl = '';
@@ -367,8 +374,10 @@
   let activeLoading = false;
   let activeLoaded = false;
   let activeError = '';
-  $: activeEvents =
-    tab === 'discover' ? discoverEvents : tab === 'mine' ? mineEvents : savedEvents;
+  $: activeEvents = withoutHidden(
+    tab === 'discover' ? discoverEvents : tab === 'mine' ? mineEvents : savedEvents,
+    $hiddenPosts
+  );
   $: activeLoading =
     tab === 'discover' ? discoverLoading : tab === 'mine' ? mineLoading : savedLoading;
   $: activeLoaded =

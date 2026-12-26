@@ -5,6 +5,7 @@
    */
   import { createEventDispatcher } from 'svelte';
   import { ADMIN_PUBKEY, BACKUP_ADMIN_PUBKEY } from '$lib/adminAuth';
+  import { REPORT_APPS, REPORT_APP_NAMES } from '$lib/reads/reportApp';
   import type { ReportedItem } from '$lib/reads/reportQueue';
 
   export let items: ReportedItem[];
@@ -15,6 +16,8 @@
     handle: ReportedItem;
     reopen: ReportedItem;
     block: ReportedItem;
+    hidePost: ReportedItem;
+    hideAccount: ReportedItem;
     notes: ReportedItem;
   }>();
 
@@ -34,6 +37,11 @@
     Object.entries(item.reasons)
       .map(([reason, count]) => (count > 1 ? `${label(reason)} (${count})` : label(reason)))
       .join(', ');
+  const appsOf = ({ apps }: ReportedItem) =>
+    REPORT_APPS.flatMap((app) => {
+      const count = apps[app] ?? 0;
+      return count > 1 ? `${REPORT_APP_NAMES[app]} (${count})` : count ? REPORT_APP_NAMES[app] : [];
+    }).join(', ');
   const when = (iso: string) => new Date(iso).toLocaleString();
   const who = (pubkey: string) =>
     pubkey === ADMIN_PUBKEY
@@ -62,10 +70,16 @@
               item.last
             )}{/if}
         </div>
+        {#if appsOf(item)}<div class="muted">Sent from: {appsOf(item)}</div>{/if}
         <div class="mono">Author: {item.pubkey}</div>
         {#if item.eventId}<div class="mono">Post: {item.eventId}</div>
-        {:else if item.naddr}<div class="mono">Address: {item.naddr}</div>
-        {:else}<div>The person was reported, not a post.</div>{/if}
+        {/if}
+        {#if item.naddr}
+          <div class="mono">
+            {item.addressChecked || !item.eventId ? 'Address' : 'Address, not checked'}: {item.naddr}
+          </div>
+        {/if}
+        {#if !item.eventId && !item.naddr}<div>The person was reported, not a post.</div>{/if}
         {#if notes > 0}
           <details>
             <summary>{notes === 1 ? 'Show the note' : `Show the notes (${notes})`}</summary>
@@ -93,6 +107,14 @@
             <button on:click={() => dispatch('reopen', item)} disabled={busy}>Reopen</button>
           {/if}
           <button on:click={() => dispatch('block', item)} disabled={busy}>Block pubkey</button>
+          {#if item.eventId || item.naddr}
+            <button on:click={() => dispatch('hidePost', item)} disabled={busy}>
+              Hide post everywhere
+            </button>
+          {/if}
+          <button on:click={() => dispatch('hideAccount', item)} disabled={busy}>
+            Hide account everywhere
+          </button>
         </div>
       </li>
     {/each}

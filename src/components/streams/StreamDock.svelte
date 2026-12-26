@@ -286,7 +286,7 @@
     class="fixed bottom-20 right-3 z-40 w-72 sm:bottom-6 sm:right-6 sm:w-80 xl:bottom-6 xl:left-6 xl:right-auto {$streamPlayer.item &&
     !slotted &&
     playing
-      ? 'block'
+      ? 'stream-dock-open block'
       : 'hidden'} {dragging ? 'cursor-grabbing select-none' : ''}"
     style="touch-action: none;{pos
       ? ` left:${pos.x}px; top:${pos.y}px; right:auto; bottom:auto;`

@@ -208,3 +208,73 @@ describe('prunePublishedReplyDrafts', () => {
     expect(stored).not.toHaveProperty('t1');
   });
 });
+
+describe('combineDraftsForMediaSweep', () => {
+  it('returns null when scoped drafts are unreadable so media cleanup is skipped', async () => {
+    const { combineDraftsForMediaSweep } = await loadModule();
+    expect(
+      combineDraftsForMediaSweep(null, [
+        {
+          targetId: 't1',
+          pubkey: PK,
+          text: 'reply',
+          media: [],
+          poll: null,
+          preview: 'reply',
+          savedAt: Date.now()
+        }
+      ])
+    ).toBeNull();
+  });
+
+  it('merges scoped note drafts with reply drafts when storage is readable', async () => {
+    const { combineDraftsForMediaSweep } = await loadModule();
+    const combined = combineDraftsForMediaSweep(
+      { 'k:d1': { id: 'd1', text: 'note' } },
+      [
+        {
+          targetId: 't1',
+          pubkey: PK,
+          text: 'reply',
+          media: [],
+          poll: null,
+          preview: 'reply',
+          savedAt: 1000
+        }
+      ]
+    );
+    expect(combined).not.toBeNull();
+    expect(combined).toHaveProperty('k:d1');
+    expect(combined).toHaveProperty(`reply:${PK}:t1`);
+  });
+});
+
+describe('patchReplyDraftUploadedMedia', () => {
+  it('patches finished upload URL by localId while keeping newer reply text and alt', async () => {
+    const { saveReplyDraft, getReplyDraft, patchReplyDraftUploadedMedia } = await loadModule();
+    saveReplyDraft('note1', PK, {
+      text: 'Updated reply after reopen',
+      media: [{ url: '', localId: 'loc-r1', alt: 'My alt', isVideo: false } as any],
+      poll: null
+    });
+
+    const changed = patchReplyDraftUploadedMedia('note1', PK, [
+      { localId: 'loc-r1', media: { url: 'https://cdn.example/reply.jpg', isVideo: false } }
+    ]);
+    expect(changed).toBe(true);
+    const updated = getReplyDraft('note1', PK);
+    expect(updated?.text).toBe('Updated reply after reopen');
+    expect(updated?.media).toEqual([
+      { url: 'https://cdn.example/reply.jpg', alt: 'My alt', isVideo: false }
+    ]);
+  });
+
+  it('does not resurrect a reply draft deleted during upload', async () => {
+    const { getReplyDraft, patchReplyDraftUploadedMedia } = await loadModule();
+    const changed = patchReplyDraftUploadedMedia('deleted', PK, [
+      { localId: 'loc-r1', media: { url: 'https://cdn.example/reply.jpg', isVideo: false } }
+    ]);
+    expect(changed).toBe(false);
+    expect(getReplyDraft('deleted', PK)).toBeNull();
+  });
+});

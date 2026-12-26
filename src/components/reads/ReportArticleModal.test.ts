@@ -11,6 +11,7 @@ import { submitReadsReport } from '$lib/reads/moderationClient';
 import ReportArticleModal from './ReportArticleModal.svelte';
 
 const article = { eventId: '1'.repeat(64), pubkey: 'a'.repeat(64), naddr: 'naddr1some-title' };
+const event = { kind: 30023, created_at: 1, tags: [['d', 'some-title']], content: 'Stir.' };
 let dialog: ReportArticleModal;
 const radios = () => [...document.querySelectorAll<HTMLInputElement>('input[type=radio]')];
 const said = () => document.body.textContent?.replace(/\s+/g, ' ') ?? '';
@@ -31,7 +32,10 @@ beforeEach(async () => {
   vi.stubGlobal('requestAnimationFrame', (run: (now: number) => void) =>
     setTimeout(() => run(performance.now()), 0)
   );
-  dialog = new ReportArticleModal({ target: document.body, props: { open: true, ...article } });
+  dialog = new ReportArticleModal({
+    target: document.body,
+    props: { open: true, ...article, event }
+  });
   await vi.waitFor(() => expect(radios().length).toBeGreaterThan(0));
 });
 afterEach(() => {
@@ -74,11 +78,12 @@ for (const reason of ['child_safety', 'illegal'])
     await vi.waitFor(() => expect(radios()).toHaveLength(0));
   });
 
-it('still sends the address with the other reasons', async () => {
+it('sends the address, and the article to check it with, for the other reasons', async () => {
   submit();
   await vi.waitFor(() => expect(submitReadsReport).toHaveBeenCalledOnce());
   expect(vi.mocked(submitReadsReport).mock.calls[0][0]).toMatchObject({
     ...article,
+    event,
     reason: 'nsfw'
   });
 });

@@ -147,7 +147,8 @@ const old = (id: string, title: string) => ({
   content: '',
   coverImage: '',
   createdAt: 1,
-  updatedAt: 1
+  // Recent enough to upload: relays let go of a draft after 90 days.
+  updatedAt: Date.now() - 24 * 60 * 60 * 1000
 });
 
 let storage: Map<string, string>;
@@ -727,6 +728,22 @@ describe('recipe drafts', () => {
     expect(JSON.parse(saved(RECIPES, A)!)).toHaveLength(2);
   });
 
+  it('one that is on relays is not uploaded again by each sync', async () => {
+    await openPage(A);
+    vi.setSystemTime(Math.floor(Date.now() / 1000) * 1000 + 400);
+    recipes.saveDraft(recipe('Soup'));
+    await later();
+    const sent = h.sent.length;
+    expect(sent).toBeGreaterThan(0);
+    await recipes.syncDrafts();
+    await later();
+    await recipes.syncDrafts();
+    await later();
+    expect(h.sent).toHaveLength(sent);
+    const [soup] = get(recipes.draftsStore);
+    expect(recipes.getDraftWithSyncState(soup.id)?.syncStatus).toBe('synced');
+  });
+
   it('the one-time move to synced drafts only moves your own', async () => {
     await openPage(A);
     recipes.saveDraft(recipe('Soup'));
@@ -996,14 +1013,12 @@ describe('the unfinished post', () => {
 
   it('leaves the screen with its author, and stays for someone signing in', async () => {
     await openPage('');
-    const composer = await import('./postComposerStore');
-    composer.postComposerOpen.set(true);
-    composer.noteDraftDocked.set({ preview: 'soup' });
+    const composer = await import('./monoComposerStore');
+    composer.openMonoComposer('notes');
     await change(A);
-    expect(get(composer.postComposerOpen)).toBe(true);
+    expect(get(composer.monoComposerOpen)).toBe(true);
     await change('');
-    expect(get(composer.postComposerOpen)).toBe(false);
-    expect(get(composer.noteDraftDocked)).toBeNull();
+    expect(get(composer.monoComposerOpen)).toBe(false);
   });
 });
 
@@ -1015,6 +1030,15 @@ it('an open editor saves for the account that wrote it', async () => {
   expect(saved(RECIPES, B) ?? '').not.toContain('Last words');
   await later();
   expect(sentAs(B)).toEqual([]);
+});
+
+it('Sync works when the page opened before the sign-in was restored', async () => {
+  h.locked = true;
+  await openPage(A);
+  h.locked = false;
+  kinds.recipe.write('Soup');
+  await kinds.recipe.sync();
+  expect(sentAs(A).length).toBeGreaterThan(0);
 });
 
 describe('what the signer is asked to encrypt', () => {

@@ -3,6 +3,8 @@ import { getPublicKey } from 'nostr-tools';
 import type { CollectResult, Filter, NostrEvent } from '$lib/relayCollect';
 import { deletionTemplate } from '$lib/eventDeletion';
 import { BitesFeed, BITE_SOURCES, PAGE_SIZE, type BitesState } from './feed';
+import { setHiddenList } from '$lib/blockedAccounts';
+import { hashOf } from '$lib/hiddenList';
 import { HIDDEN_BITES } from './hidden';
 import { NOW, ana, ben, clip, sign } from './testClip';
 
@@ -170,6 +172,22 @@ describe('the Bites feed', () => {
       } finally {
         hidden.pop();
       }
+    });
+    it('hides both when an admin hides the copy for everyone, and undoes it on screen', async () => {
+      const f = feed({ [A]: [old], [B]: [copy], [C]: [] });
+      await f.it.more(5);
+      expect(f.ids()).toEqual([copy.id]);
+      const address = hashOf(`34236:${getPublicKey(ana)}:copy`);
+      try {
+        setHiddenList({ accounts: [], posts: [], addresses: [address] });
+        f.it.recheck();
+        expect(f.ids()).toEqual([]);
+        expect(await shown([old], [copy])).toEqual([]);
+      } finally {
+        setHiddenList({ accounts: [], posts: [], addresses: [] });
+      }
+      f.it.recheck();
+      expect(f.ids()).toEqual([copy.id]);
     });
     it('finds a deleted copy that only the check before showing turns up', async () => {
       const quiet = clip({ d: 'copy', url, at: NOW - 200, t: ['holiday'] });

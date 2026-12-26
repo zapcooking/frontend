@@ -104,11 +104,11 @@ describe('PUBLIC_TASTE_TEST_ENABLED', () => {
     }
   });
 
-  it('wrangler.jsonc: off in production, on for previews', () => {
+  it('wrangler.jsonc: on in production and previews', () => {
     const src = readFileSync('wrangler.jsonc', 'utf8');
     const preview = src.indexOf('"preview"');
     const found = [...src.matchAll(/"PUBLIC_TASTE_TEST_ENABLED":\s*"(\w+)"/g)];
-    expect(found.map((m) => m[1])).toEqual(['false', 'true']);
+    expect(found.map((m) => m[1])).toEqual(['true', 'true']);
     expect(found[0].index).toBeLessThan(preview);
     expect(found[1].index).toBeGreaterThan(preview);
   });
@@ -134,6 +134,25 @@ describe('PUBLIC_NOURISH_CARB_LINE_ENABLED', () => {
     const src = readFileSync('wrangler.jsonc', 'utf8');
     const preview = src.indexOf('"preview"');
     const found = [...src.matchAll(/"PUBLIC_NOURISH_CARB_LINE_ENABLED":\s*"(\w+)"/g)];
+    expect(found.map((m) => m[1])).toEqual(['false', 'true']);
+    expect(found[0].index).toBeLessThan(preview);
+    expect(found[1].index).toBeGreaterThan(preview);
+  });
+});
+
+describe('PUBLIC_USUAL_SWAPS_ENABLED', () => {
+  it('on only for "true"', async () => {
+    for (const v of ['true', undefined, '', 'false', 'TRUE', '1', ' true']) {
+      env.PUBLIC_USUAL_SWAPS_ENABLED = v;
+      const data = await (load as unknown as () => Promise<Record<string, string>>)();
+      expect(data.usualSwapsEnabled === 'true', String(v)).toBe(v === 'true');
+    }
+  });
+
+  it('wrangler.jsonc: false in production, true for previews', () => {
+    const src = readFileSync('wrangler.jsonc', 'utf8');
+    const preview = src.indexOf('"preview"');
+    const found = [...src.matchAll(/"PUBLIC_USUAL_SWAPS_ENABLED":\s*"(\w+)"/g)];
     expect(found.map((m) => m[1])).toEqual(['false', 'true']);
     expect(found[0].index).toBeLessThan(preview);
     expect(found[1].index).toBeGreaterThan(preview);

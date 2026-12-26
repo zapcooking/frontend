@@ -3,6 +3,7 @@ import { NDKEvent } from '@nostr-dev-kit/ndk';
 import ts from 'typescript';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { isEventMutedBy, isPubkeyMuted, type MuteList } from '../muteFilter';
+import { keepPantrySource } from '../relayHints';
 import { NoteCopies } from './noteCopies';
 
 /**
@@ -29,7 +30,6 @@ const code = ts.transpileModule(
     'getAuthorKey',
     'applyRepostMetadata',
     'buildExpandedEmbeddedRepostEvent',
-    'buildExpandedTaggedRepostEvent',
     'expandRepostEvent',
     'isFirstCopy',
     'dedupeAndSort',
@@ -55,9 +55,15 @@ const makeFeed = new Function(
   'isEventMutedBy',
   'isPubkeyMuted',
   'NoteCopies',
+  'keepPantrySource',
   `const $ndk = undefined, $userPublickey = 'me', $hiddenPosts = new Set();
   let $muteListStore = { muteList: null }, events = [], pendingEvents = [];
   const seenEventIds = new Set(), noteCopies = new NoteCopies();
+  // Signatures and missing notes are repostedNote.test.ts; here every copy is good.
+  const signedCopy = (e) => (e.content ? JSON.parse(e.content) : null);
+  const repostOriginals = { get: () => null, clear() {} };
+  const olderReposts = new Set();
+  let listOpenedAt = 0;
   const debouncedBatchProcess = () => { events = [...pendingEvents, ...events]; pendingEvents = []; settle(); };
   const passesFeedFilters = (e) => !isMuted(e);
   const settle = () => { if ($muteListStore.muteList || $hiddenPosts.size) events = withoutHidden(events); };
@@ -109,7 +115,7 @@ const muting = (...pubkeys: string[]) => ({
 describe('a note first shown as a muted person’s repost, when the mute list arrives', () => {
   let feed: Feed;
   beforeEach(() => {
-    feed = makeFeed(NDKEvent, isEventMutedBy, isPubkeyMuted, NoteCopies);
+    feed = makeFeed(NDKEvent, isEventMutedBy, isPubkeyMuted, NoteCopies, keepPantrySource);
   });
   const asNote = [{ by: null, content: 'tomato soup', time: 100 }];
   const byFriend = [{ by: FRIEND, content: 'tomato soup', time: 200 }];

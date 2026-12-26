@@ -1,9 +1,9 @@
 <script lang="ts">
   /**
    * PlateItPrompt — "Made this? [Plate it]" near the end of a recipe, and
-   * the composer it opens: the shared ReplyComposer in a modal, publishing
-   * an ordinary top-level recipe comment plus the Plated marker tag, with
-   * a photo required.
+   * the composer it opens: the Monocomposer in reply mode, publishing an
+   * ordinary top-level recipe comment plus the Plated marker tag, with a
+   * photo required.
    *
    * Signed out, the tap goes through requireAuth: the login overlay opens
    * over the page and the composer opens once a session exists — the page
@@ -15,10 +15,9 @@
    */
   import type { NDKEvent } from '@nostr-dev-kit/ndk';
   import Button from '../Button.svelte';
-  import Modal from '../Modal.svelte';
-  import ReplyComposer from '../comments/ReplyComposer.svelte';
   import PlatedStamp from './PlatedStamp.svelte';
-  import { requireAuth, signedIn } from '$lib/auth/requireAuth';
+  import { requireAuth } from '$lib/auth/requireAuth';
+  import { openMonoReply } from '$lib/monoComposerStore';
   import { showToast } from '$lib/toast';
   import { PLATED_MARKER_TAG } from '$lib/plated/plated';
   import { PLATED_COPY } from '$lib/plated/copy';
@@ -33,10 +32,7 @@
   const markerTags = [[...PLATED_MARKER_TAG]];
   const promptId = `plate-prompt-${Math.random().toString(36).slice(2, 8)}`;
 
-  let open = false;
   let opening = false;
-  let posting = false;
-  let composer: ReplyComposer;
   // The stamp for the latest plate; keyed by its id so a second plate
   // restarts it.
   let stamp: { id: string; photo: string } | null = null;
@@ -48,7 +44,20 @@
     opening = true;
     try {
       if (!(await requireAuth({ kind: 'reply', reason: PLATED_COPY.signInReason }))) return;
-      open = true;
+      openMonoReply({
+        parentEvent: recipeEvent,
+        extraTags: markerTags,
+        requireImage: true,
+        requireImageMessage: PLATED_COPY.composerPhotoRequired,
+        allowGif: false,
+        allowPoll: false,
+        title: PLATED_COPY.composerTitle,
+        prompt: PLATED_COPY.composerPrompt,
+        placeholder: PLATED_COPY.composerPrompt,
+        submitLabel: PLATED_COPY.composerSubmit,
+        suppressSuccessToast: true,
+        onPosted: handlePosted
+      });
     } finally {
       opening = false;
     }
@@ -61,12 +70,6 @@
     const photo = platedStampPhoto(posted);
     stamp = photo ? { id: posted.id, photo } : null;
     onPosted?.(posted);
-  }
-
-  // Backdrop / Esc / close button: keep the draft for next time.
-  function handleCleanupClose() {
-    composer?.saveDraft?.();
-    open = false;
   }
 </script>
 
@@ -111,31 +114,6 @@
   {#key stamp.id}
     <PlatedStamp photo={stamp.photo} onDone={() => (stamp = null)} />
   {/key}
-{/if}
-
-{#if open && $signedIn}
-  <Modal bind:open compact maxWidth="40rem" autoHeight cleanup={handleCleanupClose} locked={posting}>
-    <span slot="title">{PLATED_COPY.composerTitle}</span>
-    <p class="plate-composer-prompt">{PLATED_COPY.composerPrompt}</p>
-    <ReplyComposer
-      bind:this={composer}
-      parentEvent={recipeEvent}
-      draftKey={recipeEvent.id}
-      placeholder={PLATED_COPY.composerPrompt}
-      submitLabel={PLATED_COPY.composerSubmit}
-      extraTags={markerTags}
-      requireImage={true}
-      requireImageMessage={PLATED_COPY.composerPhotoRequired}
-      allowGif={false}
-      allowPoll={false}
-      showCancel={true}
-      autoFocus={true}
-      bind:posting
-      on:cancel={() => (open = false)}
-      on:close={() => (open = false)}
-      onPosted={handlePosted}
-    />
-  </Modal>
 {/if}
 
 <style>
@@ -199,10 +177,5 @@
   .plate-prompt-helper {
     font-size: 0.875rem;
     color: var(--color-caption);
-  }
-
-  .plate-composer-prompt {
-    font-size: 0.9375rem;
-    color: var(--color-text-secondary);
   }
 </style>

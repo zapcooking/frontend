@@ -40,6 +40,7 @@
     type FreshDiscovery,
     type SuggestedRow
   } from '$lib/freshFeed/discovery';
+  import { SENSITIVE_LABEL, isCovered, isSensitive, revealedPosts } from '$lib/contentWarning';
   import { contentWithoutMedia, formatTimeAgo, noteHref } from '$lib/freshFeed/posts';
   import { prefersReducedMotion } from '$lib/motion';
   import {
@@ -135,13 +136,16 @@
     }
   }
 
-  $: candidates = discovery.posts.map((e) => ({
-    id: e.id,
-    kind: e.kind,
-    createdAt: e.created_at,
-    content: e.content,
-    replies: replies.get(e.id) ?? null
-  }));
+  // A post marked as sensitive isn't one to feature.
+  $: candidates = discovery.posts
+    .filter((e) => !isSensitive(e))
+    .map((e) => ({
+      id: e.id,
+      kind: e.kind,
+      createdAt: e.created_at,
+      content: e.content,
+      replies: replies.get(e.id) ?? null
+    }));
   $: if (active && !discovery.viewOpen) watch(conversationPool(candidates, now()));
 
   /** Posts whose feed row has been on screen while featured here: never featured again. */
@@ -421,8 +425,11 @@
         <RailCard panel title="Fresh reads">
           <ul class="list reads">
             {#each readsShown as a (a.id)}
+              {@const covered = isCovered(a.event, $revealedPosts)}
               {@const cover =
-                a.imageUrl && !failed.has(a.imageUrl) ? src(a.imageUrl, 160, original) : ''}
+                !covered && a.imageUrl && !failed.has(a.imageUrl)
+                  ? src(a.imageUrl, 160, original)
+                  : ''}
               <li>
                 <a class="row read" href={a.articleUrl}>
                   <span class="read-cover" aria-hidden="true">
@@ -437,7 +444,7 @@
                     {/if}
                   </span>
                   <span class="row-text">
-                    <span class="read-title">{a.title}</span>
+                    <span class="read-title">{covered ? SENSITIVE_LABEL : a.title}</span>
                     <AuthorName event={a.event} className="read-author" interactive={false} />
                   </span>
                 </a>

@@ -3,6 +3,7 @@ import { NDKEvent } from '@nostr-dev-kit/ndk';
 import ts from 'typescript';
 import { describe, expect, it } from 'vitest';
 import { isEventMutedBy, isPubkeyMuted } from '../muteFilter';
+import { keepPantrySource } from '../relayHints';
 import { NoteCopies } from './noteCopies';
 
 /**
@@ -30,11 +31,11 @@ const code = ts.transpileModule(
     'getAuthorKey',
     'applyRepostMetadata',
     'buildExpandedEmbeddedRepostEvent',
-    'buildExpandedTaggedRepostEvent',
     'expandRepostEvent',
     'isFirstCopy',
     'dedupeAndSort',
     'handleRealtimeEvent',
+    'isOlderRepost',
     'processBatch',
     'loadPendingPosts',
     'fetchFreshData',
@@ -67,6 +68,7 @@ const makeFeed = new Function(
   'isEventMutedBy',
   'isPubkeyMuted',
   'NoteCopies',
+  'keepPantrySource',
   `const $ndk = {}, $userPublickey = 'me', $hiddenPosts = new Set();
   let $muteListStore = { muteList: null };
   let events = [], pendingEvents = [], pendingNewEvents = [], renderedNotes = new Set();
@@ -78,6 +80,12 @@ const makeFeed = new Function(
   const FOOD_HASHTAGS = [], RELAY_POOLS = { recipes: [], fallback: [] };
   const window = undefined, document = undefined, console = { log() {}, warn() {} };
   const seenEventIds = new Set(), noteCopies = new NoteCopies();
+  // Signatures and missing notes are repostedNote.test.ts; here every copy is good.
+  const signedCopy = (e) => (e.content ? JSON.parse(e.content) : null);
+  const repostOriginals = { get: () => null, clear() {} };
+  // Older reposts are olderReposts.test.ts.
+  const olderReposts = new Set(), placeBelowScreen = (batch) => batch;
+  let listOpenedAt = 0;
   let answer = [], frames = [];
   const fetchFromRelays = async () => answer;
   const fetchGlobalFromPrimal = async () => ({ events: answer });
@@ -109,7 +117,8 @@ const makeFeed = new Function(
     }
   };`
 ) as (...deps: unknown[]) => Feed;
-const newFeed = () => makeFeed(NDKEvent, isEventMutedBy, isPubkeyMuted, NoteCopies);
+const newFeed = () =>
+  makeFeed(NDKEvent, isEventMutedBy, isPubkeyMuted, NoteCopies, keepPantrySource);
 
 const hex = (n: number) => n.toString(16).padStart(64, '0');
 const [FRIEND, OTHER, MUTED] = [hex(201), hex(202), hex(203)];
