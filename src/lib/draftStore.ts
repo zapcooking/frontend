@@ -642,6 +642,12 @@ const recipeText = (d: RecipeText) =>
     d.ingredients.filter((i) => i.trim()), d.directions.filter((i) => i.trim()), d.additionalMarkdown
   ]);
 const sameRecipe = (a: RecipeText, b: RecipeText) => recipeText(a) === recipeText(b);
+/** The same, with what isn't text: saving it would change nothing. */
+const unchanged = (a: RecipeText, b: RecipeText) => {
+  const rest = (d: RecipeText) =>
+    JSON.stringify([d.imageAlts ?? {}, d.sourceUrl || '', d.otherSections ?? null]);
+  return sameRecipe(a, b) && rest(a) === rest(b);
+};
 
 /** Another device's version took this one's place. This text stays, as a draft of its own, and is sent. */
 async function keepAsOwnDraft(draft: DraftWithSyncState): Promise<boolean> {
@@ -770,7 +776,8 @@ export function saveDraft(
         ...drafts[index],
         ...draft,
         localOnly: undefined,
-        updatedAt: now,
+        // Saved as it was: still the same draft to a queued recipe, which goes by this time.
+        updatedAt: unchanged(drafts[index], { ...drafts[index], ...draft }) ? drafts[index].updatedAt : now,
         syncStatus: canSync ? 'syncing' : 'local'
       };
       drafts[index] = savedDraft;
