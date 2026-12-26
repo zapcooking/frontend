@@ -9,6 +9,7 @@ import {
   type NDKUser
 } from '@nostr-dev-kit/ndk';
 import { nip19, getPublicKey, generateSecretKey } from 'nostr-tools';
+import { canSignIn } from './auth/extensionName';
 import { checkStoredAccount, guardSigner, noteTabAccount, watchOtherTabs } from './otherTabAccount';
 import * as nip44 from 'nostr-tools/nip44';
 import * as nip04 from 'nostr-tools/nip04';
@@ -389,7 +390,12 @@ export class AuthManager {
 
       if (!window.nostr) {
         throw new Error(
-          'Nostr extension not detected. Please install a compatible extension like Alby or nos2x.'
+          'Nostr extension not detected. Please install one, such as Sidecar, Coaster or Alby.'
+        );
+      }
+      if (!canSignIn(window.nostr)) {
+        throw new Error(
+          "Your Nostr extension doesn't have what Zap Cooking needs to sign you in. Update it, or try Sidecar, Coaster or Alby."
         );
       }
 
