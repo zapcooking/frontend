@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { NDKEvent } from '@nostr-dev-kit/ndk';
-import { createCommentFilter } from './commentFilters';
+import { createCommentFilter, createDeletionFilter } from './commentFilters';
 
 const asEvent = (e: { id: string; kind: number; tags?: string[][]; pubkey?: string }) =>
   ({ tags: [], pubkey: 'pk', ...e }) as unknown as NDKEvent;
@@ -13,7 +13,7 @@ describe('createCommentFilter', () => {
     // `#e` and `#E` into a single object would AND them and match nothing
     // beyond top-level comments — the exact bug this shape prevents.
     expect(filters).toHaveLength(2);
-    expect(filters[0]).toEqual({ kinds: [1, 5, 1111], '#e': ['n1'], limit: 500 });
+    expect(filters[0]).toEqual({ kinds: [1, 1111], '#e': ['n1'], limit: 500 });
     expect(filters[1]).toEqual({ kinds: [1111], '#E': ['n1'], limit: 500 });
     expect((filters[0] as Record<string, unknown>)['#E']).toBeUndefined();
     expect((filters[1] as Record<string, unknown>)['#e']).toBeUndefined();
@@ -36,7 +36,7 @@ describe('createCommentFilter', () => {
       })
     );
 
-    expect(filters[0]).toEqual({ kinds: [1, 5, 1111], '#e': ['root', 'c1'], limit: 500 });
+    expect(filters[0]).toEqual({ kinds: [1, 1111], '#e': ['root', 'c1'], limit: 500 });
     expect(filters[1]).toEqual({ kinds: [1111], '#E': ['root', 'c1'], limit: 500 });
   });
 
@@ -62,5 +62,18 @@ describe('createCommentFilter', () => {
   it('asks for NIP-22 comments by address for an addressable root', () => {
     const f = createCommentFilter(asEvent({ id: 'a1', kind: 30023, tags: [['d', 'slug']] }));
     expect(f).toEqual([{ kinds: [1111], '#A': ['30023:pk:slug'] }]);
+  });
+
+  it('asks for deletions in the same thread by their own filter', () => {
+    const comment = asEvent({
+      id: 'c1',
+      kind: 1111,
+      tags: [
+        ['E', 'root'],
+        ['e', 'c0']
+      ]
+    });
+    expect(createDeletionFilter(comment)).toEqual({ kinds: [5], '#e': ['root', 'c1'], limit: 500 });
+    expect(createDeletionFilter(asEvent({ id: 'a1', kind: 30023, tags: [['d', 's']] }))).toBeNull();
   });
 });

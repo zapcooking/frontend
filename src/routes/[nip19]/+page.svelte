@@ -33,6 +33,11 @@
   import SubReplyList from '../../components/comments/SubReplyList.svelte';
   import { buildReplyTree, getReplyParentId, getThreadRootId } from '$lib/thread/replyParent';
   import { splitThreadByFocus } from '$lib/thread/threadScope';
+  import {
+    isDeletedByAuthor,
+    watchDeletionRequests,
+    type DeletionSigners
+  } from '$lib/thread/deletedReplies';
   import PowBadge from '../../components/PowBadge.svelte';
   import { NDKRelaySet } from '@nostr-dev-kit/ndk';
   import type { NDKEvent, NDKSubscription } from '@nostr-dev-kit/ndk';
@@ -158,10 +163,10 @@ import BiteRecipeLink from '../../components/bites/BiteRecipeLink.svelte';
   let replies: NDKEvent[] = [];
   let loadingReplies = false;
   let processedReplies = new Set<string>();
-  // Ids named by kind-5 deletion events (NIP-09) arriving on the thread
-  // subscription. Applied reactively downstream so ordering never matters —
+  // The ids named by kind-5 deletion events (NIP-09) in this thread, with
+  // their signers. Applied reactively downstream so ordering never matters —
   // a deletion landing before its target still removes it.
-  let deletedReplyIds = new Set<string>();
+  let deletionSigners: DeletionSigners = new Map();
 
   // The replies subscription is closeOnEose:false (live for realtime
   // replies). It MUST be stopped when re-fetching for another note and
@@ -170,6 +175,7 @@ import BiteRecipeLink from '../../components/bites/BiteRecipeLink.svelte';
   // each re-sorting its (retained) replies array on every incoming
   // event forever. That leak is what froze deep-linking sessions.
   let replySub: NDKSubscription | null = null;
+  let deletionSub: NDKSubscription | null = null;
 
   // Batch reply arrivals: busy notes deliver dozens of replies in the
   // initial burst, and each one used to pay a full array copy + sort.
@@ -186,14 +192,15 @@ import BiteRecipeLink from '../../components/bites/BiteRecipeLink.svelte';
   }
 
   function stopReplySubscription() {
-    if (replySub) {
+    for (const sub of [replySub, deletionSub]) {
       try {
-        replySub.stop();
+        sub?.stop();
       } catch {
         // NDK subscriptions can throw on repeated stop; swallow.
       }
-      replySub = null;
     }
+    replySub = null;
+    deletionSub = null;
     if (replyFlushTimer) {
       clearTimeout(replyFlushTimer);
       replyFlushTimer = null;
@@ -316,14 +323,14 @@ import BiteRecipeLink from '../../components/bites/BiteRecipeLink.svelte';
     loadingReplies = true;
     replies = [];
     processedReplies.clear();
-    deletedReplyIds = new Set();
+    deletionSigners = new Map();
 
     if (!event) return;
 
     // Sibling filters in ONE REQ (relay-side OR): `#e` walks the NIP-10
-    // tree (plus kind-5 deletions), `#E` the NIP-22 comment tree rooted at
-    // the conversation root. Merged into a single filter object they would
-    // AND and match nothing beyond top-level comments.
+    // tree, `#E` the NIP-22 comment tree rooted at the conversation root.
+    // Merged into a single filter object they would AND and match nothing
+    // beyond top-level comments.
     const filters = createCommentFilter(event);
 
     // Build a wider relay set: NDK's default pool + the relay that served the
@@ -359,19 +366,16 @@ import BiteRecipeLink from '../../components/bites/BiteRecipeLink.svelte';
     } catch { /* non-fatal — fall back to the default pool */ }
 
     replySub = $ndk.subscribe(filters, { closeOnEose: false }, relaySet);
+    deletionSub = watchDeletionRequests(
+      $ndk,
+      event,
+      (signers) => (deletionSigners = signers),
+      relaySet
+    );
 
     replySub.on('event', (e: NDKEvent) => {
       if (processedReplies.has(e.id)) return;
       processedReplies.add(e.id);
-      if (e.kind === 5) {
-        // NIP-09 deletion of a thread event: its `e` tags name the ids to
-        // remove. Never rendered as a row itself.
-        const targets = e.tags.filter((t) => t[0] === 'e' && t[1]).map((t) => t[1] as string);
-        if (targets.length > 0) {
-          deletedReplyIds = new Set([...deletedReplyIds, ...targets]);
-        }
-        return;
-      }
       pendingReplies.push(e);
       if (replyFlushTimer === null) {
         replyFlushTimer = setTimeout(flushPendingReplies, REPLY_FLUSH_MS);
@@ -713,8 +717,7 @@ import BiteRecipeLink from '../../components/bites/BiteRecipeLink.svelte';
   $: judgeReplies(replies);
   $: visibleReplies = replies.filter(
     (r) =>
-      r.kind !== 5 &&
-      !deletedReplyIds.has(r.id) &&
+      !isDeletedByAuthor(deletionSigners, r) &&
       !$hiddenPosts.has(r.id) &&
       !isEventMutedBy($muteListStore.muteList, r) &&
       !(r.pubkey && $nspamHiddenAuthors.has(r.pubkey))
