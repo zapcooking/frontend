@@ -582,10 +582,17 @@
     showFoundRepost
   );
 
+  // When this list was opened, and the reposts from before that whose note came
+  // later: old posts, so they never count as new ones.
+  let listOpenedAt = Math.floor(Date.now() / 1000);
+  const olderReposts = new Set<string>();
+
   function forgetSeen() {
     seenEventIds.clear();
     noteCopies.clear();
     repostOriginals.clear();
+    listOpenedAt = Math.floor(Date.now() / 1000);
+    olderReposts.clear();
   }
 
   /** A copy of a note already here. Only after the view's own filters. */
@@ -696,6 +703,8 @@
   let pendingNewEvents: NDKEvent[] = [];
   let showNewPostsButton = false;
   let isScrolledToTop = true;
+  // Older reposts can wait in there too, until the reader is back at the top.
+  $: newPostCount = pendingNewEvents.filter((e) => !isOlderRepost(e)).length;
 
   // ═══════════════════════════════════════════════════════════════
   // SHARED FEED OBSERVERS
@@ -2120,7 +2129,27 @@
     // Both were decided while the note was missing.
     includeEventCache.delete(repost.id);
     seenEventIds.delete(repost.id);
+    if ((repost.created_at ?? 0) < listOpenedAt) olderReposts.add(repost.id);
     handleRealtimeEvent(repost);
+  }
+
+  function isOlderRepost(event: NDKEvent): boolean {
+    return olderReposts.has((event as any)._repostId);
+  }
+
+  /** The time of the lowest post on screen. A post older than that goes in below it. */
+  function lowestTimeOnScreen(): number {
+    const bottom =
+      scrollTarget instanceof HTMLElement
+        ? scrollTarget.getBoundingClientRect().bottom
+        : window.innerHeight;
+    const times = new Map(events.map((e) => [e.id, getEventSortTime(e)]));
+    let lowest = Infinity;
+    for (const { eventId, node } of renderEnterTargets.values()) {
+      if (node.getBoundingClientRect().top >= bottom) continue;
+      lowest = Math.min(lowest, times.get(eventId) ?? Infinity);
+    }
+    return lowest;
   }
 
   /**
@@ -3347,8 +3376,15 @@
           // copy already on screen stays and the other is dropped.
           events = dedupeAndSort([...events, ...batch]);
         } else {
-          pendingNewEvents = [...pendingNewEvents, ...batch];
-          showNewPostsButton = true;
+          // An older repost goes in at its date when that is below the screen.
+          // Higher up it would move the page, so it waits, without the pill,
+          // until the reader is back at the top.
+          const lowest = lowestTimeOnScreen();
+          const below = batch.filter((e) => isOlderRepost(e) && getEventSortTime(e) < lowest);
+          if (below.length > 0) events = dedupeAndSort([...events, ...below]);
+          const waiting = batch.filter((e) => !below.includes(e));
+          pendingNewEvents = [...pendingNewEvents, ...waiting];
+          if (waiting.some((e) => !isOlderRepost(e))) showNewPostsButton = true;
         }
 
         // Update last event time
@@ -5372,7 +5408,7 @@
     {/if}
 
     <!-- New posts button (shown when user is scrolled down and new posts arrive) -->
-    {#if showNewPostsButton && pendingNewEvents.length > 0}
+    {#if showNewPostsButton && newPostCount > 0}
       <div class="fixed top-4 left-1/2 -translate-x-1/2 z-50">
         <button
           on:click={loadPendingPosts}
@@ -5386,7 +5422,7 @@
               d="M5 10l7-7m0 0l7 7m-7-7v18"
             />
           </svg>
-          {pendingNewEvents.length} new {pendingNewEvents.length === 1 ? 'post' : 'posts'}
+          {newPostCount} new {newPostCount === 1 ? 'post' : 'posts'}
         </button>
       </div>
     {/if}
