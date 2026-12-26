@@ -1062,6 +1062,35 @@ describe('the bar at the bottom of a tall note', () => {
     expect(foot().classList.contains('is-docked')).toBe(false);
   });
 
+  it('is not there while the composer zooms open, unless there is more below once it has', async () => {
+    localStorage.clear();
+    userPublickey.set('');
+    userPublickey.set(h.pubkey);
+    const dialog = document.createElement('dialog');
+    container = document.createElement('div');
+    dialog.append(container);
+    document.body.replaceChildren(dialog);
+    let zoom = 0.5;
+    let below = 0;
+    vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockImplementation(function (this: HTMLElement) {
+      return this === foot() ? 100 : 0;
+    });
+    // The footer hangs 32px below the sheet, both drawn at the zoom.
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+      if (this === sheet()) return new DOMRect(0, 0, 600 * zoom, (500 + below) * zoom);
+      return this === foot() ? new DOMRect(0, 432 * zoom, 600 * zoom, 100 * zoom) : new DOMRect();
+    });
+    await mount({ tab: 'notes', inModal: true });
+    foot().style.marginBottom = '-32px';
+    window.dispatchEvent(new Event('resize'));
+    expect(foot().classList.contains('is-docked')).toBe(false);
+
+    zoom = 1;
+    below = 200;
+    dialog.dispatchEvent(new Event('animationend'));
+    expect(foot().classList.contains('is-docked')).toBe(true);
+  });
+
   it('shows whole thumbnails only, with the number left over on the last', async () => {
     localStorage.clear();
     userPublickey.set('');

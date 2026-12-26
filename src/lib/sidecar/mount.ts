@@ -10049,9 +10049,11 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
     }
     const footRect = footEl.getBoundingClientRect();
     // Its own place is the end of the sheet, hanging over the padding below.
-    const hang = parseFloat(getComputedStyle(footEl).marginBottom) || 0;
-    const sheetEnd = sheetEl.getBoundingClientRect().bottom - (parseFloat(getComputedStyle(sheetEl).paddingBottom) || 0);
-    const docked = footRect.height > 0 && sheetEnd - hang > footRect.bottom + 2;
+    // Rects are smaller while the dialog zooms in, and what CSS says is not.
+    const zoom = footEl.offsetHeight ? footRect.height / footEl.offsetHeight : 1;
+    const hang = (parseFloat(getComputedStyle(footEl).marginBottom) || 0) * zoom;
+    const sheetEnd = sheetEl.getBoundingClientRect().bottom - (parseFloat(getComputedStyle(sheetEl).paddingBottom) || 0) * zoom;
+    const docked = footRect.height > 0 && sheetEnd - hang > footRect.bottom + 2 * zoom;
     footEl.classList.toggle('is-docked', docked);
     // The dialog's scrollbar ends above the docked footer, and stays that long
     // where the footer is back in its place.
@@ -10107,6 +10109,11 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
   window.addEventListener('resize', onResize);
   scrollTarget.addEventListener('scroll', onScroll, { passive: true });
   document.addEventListener('selectionchange', onSelectionChange);
+  // Zoomed in: nothing changes size at the end of it, so nothing else would ask again.
+  const onZoomed = (e: AnimationEvent) => {
+    if (e.target === dialogEl) syncDockState();
+  };
+  dialogEl?.addEventListener('animationend', onZoomed);
 
   const sheetObserver =
     typeof ResizeObserver !== 'undefined'
@@ -10482,6 +10489,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
       dockStripObserver?.disconnect();
       scrollTarget.removeEventListener('scroll', onScroll);
       document.removeEventListener('selectionchange', onSelectionChange);
+      dialogEl?.removeEventListener('animationend', onZoomed);
       document.removeEventListener('pointerdown', onRelayPointerDown, true);
       document.removeEventListener('keydown', onRelayKeyDown, true);
       unsubPow();
