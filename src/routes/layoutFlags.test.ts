@@ -104,11 +104,11 @@ describe('PUBLIC_TASTE_TEST_ENABLED', () => {
     }
   });
 
-  it('wrangler.jsonc: off in production, on for previews', () => {
+  it('wrangler.jsonc: on in production and previews', () => {
     const src = readFileSync('wrangler.jsonc', 'utf8');
     const preview = src.indexOf('"preview"');
     const found = [...src.matchAll(/"PUBLIC_TASTE_TEST_ENABLED":\s*"(\w+)"/g)];
-    expect(found.map((m) => m[1])).toEqual(['false', 'true']);
+    expect(found.map((m) => m[1])).toEqual(['true', 'true']);
     expect(found[0].index).toBeLessThan(preview);
     expect(found[1].index).toBeGreaterThan(preview);
   });
