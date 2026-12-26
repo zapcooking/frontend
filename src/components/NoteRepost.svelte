@@ -19,7 +19,7 @@
     trackOptimisticRepost,
     clearOptimisticRepost
   } from '$lib/engagementCache';
-  import { openComposerWithQuote } from '$lib/postComposerStore';
+  import { openMonoWithQuote } from '$lib/monoComposerStore';
 
   export let event: NDKEvent;
   /** Set to false when an ancestor feed drives engagement via batchFetchEngagement. */
@@ -143,8 +143,8 @@
       author: event.pubkey
     });
 
-    // Open the post composer modal with the quoted note
-    openComposerWithQuote(nevent, event);
+    // Open Monocomposer with the quoted note
+    openMonoWithQuote(nevent, event);
 
     // Also dispatch event for inline composer compatibility
     window.dispatchEvent(

@@ -7,8 +7,11 @@ import {
   draftHasContent,
   hasStagedMedia,
   needsPush,
+  noteRelayState,
   needsDecrypt,
   contentSum,
+  wordsSum,
+  mergeSend,
   liveWraps,
   blankedWraps,
   nip09Deletions,
@@ -23,12 +26,15 @@ import {
   patchUploadedMediaInDraft,
   patchUploadedMediaInStoredDraft,
   storeDrafts,
+  adoptAnonDrafts,
   newDraftId,
   useDraftScope,
   type CoreHelpers,
   type DraftFields,
   type DraftMap,
-  type SyncIO
+  type SyncIO,
+  type ComposerDraft,
+  type SendChoices,
 } from './composerDrafts';
 
 /**
@@ -289,6 +295,216 @@ describe('sync', () => {
     expect(Object.keys(loadDrafts())).toEqual([r.id]); // and never duplicated by the read-back
   });
 
+  it('sends one draft by itself when asked to', async () => {
+    const { io, published } = fakeRelays();
+    io.core = core;
+    const a = writeDraft({}, {}, null, note('Soup'), 1000, ids);
+    const b = writeDraft(a.all, a.blanks, null, note('Bread'), 2000, ids);
+    storeDrafts(b.all, b.blanks);
+    const sync = createDraftSync(io);
+    expect(await sync.save(a.id!)).toMatchObject({ pushed: 1, saved: true });
+    expect(published.map((e) => e.tags[0][1])).toEqual([a.id]);
+    expect(noteRelayState(loadDrafts()[a.id!])).toBe('synced');
+    expect(noteRelayState(loadDrafts()[b.id!])).toBe('pending');
+    // One asked for while another goes out waits its turn.
+    await Promise.all([sync.sync({ pull: false }), sync.save(b.id!)]);
+    expect(published).toHaveLength(2);
+  });
+
+  it('closing does not write over a later copy, made Pantry only on another device', async () => {
+    const { io, held, published } = fakeRelays();
+    io.core = core;
+    const r = writeDraft({}, {}, null, note('Soup'), 1000, ids);
+    storeDrafts(r.all, r.blanks);
+    const sync = createDraftSync(io);
+    await sync.sync();
+    const phone = { ...published[0], id: 'phone', created_at: published[0].created_at + 1 };
+    phone.content = 'enc:' + JSON.stringify({
+      kind: 1, content: 'Soup', tags: [['zapcooking-send', 'pantry', '2000']], created_at: 1
+    });
+    held.push(phone);
+    const e = writeDraft(loadDrafts(), {}, r.id, note('Soup, edited'), 3000, ids);
+    storeDrafts(e.all, e.blanks);
+
+    expect(await sync.sync({ pull: false })).toMatchObject({ pushed: 0, failed: 0 });
+    // Nor when the relays can't be read.
+    const query = io.query;
+    io.query = async () => { throw new Error('offline'); };
+    expect((await sync.sync()).pushed).toBe(0);
+    expect((await sync.sync({ pull: false })).pushed).toBe(0);
+    io.query = query;
+    expect(published).toHaveLength(1);
+
+    await sync.sync();
+    expect(Object.values(loadDrafts()).map((d) => d.text)).toContain('Soup, edited');
+    expect(Object.values(loadDrafts()).every((d) => d.send?.pantryOnly)).toBe(true);
+    for (const w of published.slice(1)) expect(w.content).toContain('pantry');
+  });
+
+  it('sends only to the relays that said what they hold', async () => {
+    const { io, held, published } = fakeRelays();
+    io.core = core;
+    const r = writeDraft({}, {}, null, note('Soup'), 1000, ids);
+    storeDrafts(r.all, r.blanks);
+    const sync = createDraftSync(io);
+    await sync.sync();
+    held.push({ ...published[0], id: 'phone', created_at: published[0].created_at + 1 });
+    const e = writeDraft(loadDrafts(), {}, r.id, note('Soup, edited'), 3000, ids);
+    storeDrafts(e.all, e.blanks);
+    // The private relay, where drafts are kept, times out; the other has none of them.
+    const query = io.query;
+    io.query = async (urls) => {
+      if (urls.includes('wss://private.test')) throw new Error('timeout');
+      return [];
+    };
+    expect(await sync.sync()).toMatchObject({ pushed: 0, failed: 1 });
+    expect(await sync.sync({ pull: false })).toMatchObject({ pushed: 0, failed: 1 });
+    expect(published).toHaveLength(1);
+    // One of two private relays answers: it goes there.
+    io.writeRelays = async () => ['wss://private.test', 'wss://second.test'];
+    const to: string[][] = [];
+    const publish = io.publish;
+    io.publish = async (urls, ev, o) => (to.push(urls), publish(urls, ev, o));
+    await sync.sync({ pull: false });
+    expect(to).toEqual([['wss://second.test']]);
+    io.query = query;
+  });
+
+  it('still sends a draft written in after another app deleted it', async () => {
+    const { io, held, published } = fakeRelays();
+    io.core = core;
+    const r = writeDraft({}, {}, null, note('Soup'), 1000, ids);
+    storeDrafts(r.all, r.blanks);
+    const sync = createDraftSync(io);
+    await sync.sync();
+    held.push({ ...published[0], id: 'gone', content: '', created_at: published[0].created_at + 1 });
+    const e = writeDraft(loadDrafts(), {}, r.id, note('Soup, edited'), 3000, ids);
+    storeDrafts(e.all, e.blanks);
+    expect(await sync.sync()).toMatchObject({ pushed: 1 });
+  });
+
+  const phoneCopy = (of: any, at: number, content = 'Soup from the phone') => ({
+    ...of,
+    id: `phone${at}`,
+    created_at: at,
+    content: content && 'enc:' + JSON.stringify({ kind: 1, content, tags: [], created_at: 1 })
+  });
+
+  it('sends again once a version it could not open is deleted elsewhere', async () => {
+    const { io, held, published } = fakeRelays();
+    io.core = core;
+    const r = writeDraft({}, {}, null, note('Soup'), 1000, ids);
+    storeDrafts(r.all, r.blanks);
+    const sync = createDraftSync({
+      ...io,
+      decrypt: async (c) => (c.includes('phone') ? Promise.reject(new Error('declined')) : c.slice(4))
+    });
+    await sync.sync();
+    const at = published[0].created_at;
+    held.push(phoneCopy(published[0], at + 1));
+    await sync.sync();
+    const e = writeDraft(loadDrafts(), {}, r.id, note('Soup, edited'), 3000, ids);
+    storeDrafts(e.all, e.blanks);
+    expect((await sync.sync()).pushed).toBe(0);
+    held.splice(0, 9, phoneCopy(published[0], at + 2, ''));
+    expect((await sync.sync()).pushed).toBe(1);
+  });
+
+  it('is older than what another device saves while the signer is waited for', async () => {
+    const { io, published } = fakeRelays();
+    io.core = core;
+    const a = writeDraft({}, {}, null, note('Soup'), 1000, ids);
+    const b = writeDraft(a.all, a.blanks, null, note('Bread'), 2000, ids);
+    storeDrafts(b.all, b.blanks);
+    let saved = 0;
+    const encrypt = io.encrypt;
+    io.encrypt = async (p, o) => {
+      saved ||= Math.floor(io.now() / 1000);
+      for (let i = 0; i < 60; i++) io.now();
+      return encrypt(p, o);
+    };
+    await createDraftSync(io).sync({ pull: false });
+    expect(published).toHaveLength(2);
+    for (const w of published) expect(w.created_at).toBeLessThan(saved);
+  });
+
+  it('a deletion waiting to go out does not take a version saved elsewhere since', async () => {
+    const { io, held, published } = fakeRelays();
+    io.core = core;
+    const r = writeDraft({}, {}, null, note('Soup'), 1000, ids);
+    storeDrafts(r.all, r.blanks);
+    const sync = createDraftSync(io);
+    await sync.sync();
+    const at = published[0].created_at;
+    storeDrafts({}, { [r.id!]: { k: 1, at, queuedAt: at + 1 } });
+    held.push(phoneCopy(published[0], at + 5));
+    expect((await sync.sync({ pull: false })).blanked).toBe(0);
+    expect(published).toHaveLength(1);
+    await sync.sync();
+    expect(Object.values(loadDrafts()).map((d) => d.text)).toEqual(['Soup from the phone']);
+  });
+
+  it('is later than a deletion it was written after, whatever the clocks say', async () => {
+    const { io, held, published } = fakeRelays();
+    io.core = core;
+    const r = writeDraft({}, {}, null, note('Soup'), 1000, ids);
+    storeDrafts(r.all, r.blanks);
+    const sync = createDraftSync(io);
+    await sync.sync();
+    const gone = published[0].created_at + 600;
+    held.push(phoneCopy(published[0], gone, ''));
+    const e = writeDraft(loadDrafts(), {}, r.id, note('Soup, edited'), 3000, ids);
+    storeDrafts(e.all, e.blanks);
+    await sync.sync();
+    expect(published[1].created_at).toBeGreaterThan(gone);
+    await sync.sync();
+    expect(Object.values(loadDrafts()).map((d) => d.text)).toEqual(['Soup, edited']);
+  });
+
+  it('merges a later copy from another device before sending that one', async () => {
+    const { io, held, published } = fakeRelays();
+    io.core = core;
+    const r = writeDraft({}, {}, null, note('Soup'), 1000, ids);
+    storeDrafts(r.all, r.blanks);
+    const sync = createDraftSync(io);
+    await sync.save(r.id!);
+    const later = { ...published[0], id: 'phone', created_at: published[0].created_at + 1 };
+    later.content = 'enc:' + JSON.stringify({ kind: 1, content: 'Soup from the phone', tags: [], created_at: 1 });
+    held.push(later);
+    const e = writeDraft(loadDrafts(), {}, r.id, note('Soup, edited'), 3000, ids);
+    storeDrafts(e.all, e.blanks);
+    const report = await sync.save(r.id!);
+    expect(report.saved).toBe(true);
+    expect(Object.values(loadDrafts()).map((d) => d.text).sort()).toEqual(['Soup from the phone', 'Soup, edited']);
+    expect(loadDrafts()[r.id!].text).toBe('Soup from the phone');
+  });
+
+  it('is not called saved when only another one went out', async () => {
+    const { io, held, published } = fakeRelays();
+    io.core = core;
+    const a = writeDraft({}, {}, null, note('Soup'), 1000, ids);
+    storeDrafts(a.all, a.blanks);
+    const sync = createDraftSync({ ...io, decrypt: async () => Promise.reject(new Error('declined')) });
+    await sync.save(a.id!);
+    held.push({ ...published[0], id: 'phone', created_at: published[0].created_at + 1 });
+    const e = writeDraft(loadDrafts(), {}, a.id, note('Soup, edited'), 3000, ids);
+    const b = writeDraft(e.all, e.blanks, null, note('Bread'), 4000, ids);
+    storeDrafts(b.all, b.blanks);
+    expect(await sync.save(a.id!)).toMatchObject({ pushed: 1, saved: false });
+  });
+
+  it('says so when no relay takes it or answers', async () => {
+    const { io, published } = fakeRelays();
+    io.core = core;
+    const r = writeDraft({}, {}, null, note('Soup'), 1000, ids);
+    storeDrafts(r.all, r.blanks);
+    const sync = createDraftSync({ ...io, publish: async () => Promise.reject(new Error('no')) });
+    expect((await sync.save(r.id!)).saved).toBe(false);
+    const deaf = createDraftSync({ ...io, query: async () => Promise.reject(new Error('timeout')) });
+    expect((await deaf.save(r.id!)).saved).toBe(false);
+    expect(published).toHaveLength(0);
+  });
+
   it('an edit pushes again under the same d, replacing the relay copy', async () => {
     const { io, published } = fakeRelays();
     io.core = core;
@@ -303,6 +519,40 @@ describe('sync', () => {
 
     expect(published.map((e) => e.tags.find((t: string[]) => t[0] === 'd')[1])).toEqual([r.id, r.id]);
     expect(published[1].created_at).toBeGreaterThan(published[0].created_at);
+  });
+
+  it('asks once for deletions the signer turned down, until a sync is asked for', async () => {
+    const { io } = fakeRelays();
+    io.core = core;
+    const sync = createDraftSync(io);
+    for (const text of ['One', 'Two']) {
+      const r = writeDraft(loadDrafts(), loadBlanks(), null, note(text), 1000, ids);
+      storeDrafts(r.all, r.blanks);
+    }
+    await sync.sync();
+    for (const id of Object.keys(loadDrafts())) {
+      const gone = removeDraft(loadDrafts(), loadBlanks(), id);
+      storeDrafts(gone.all, gone.blanks);
+    }
+    const publish = vi.spyOn(io, 'publish').mockRejectedValue(new Error('User rejected'));
+    await sync.sync();
+    await sync.sync({ pull: false });
+    expect(publish).toHaveBeenCalledTimes(1);
+    await sync.sync({ retry: true });
+    expect(publish).toHaveBeenCalledTimes(2);
+  });
+
+  it('tells the signer someone asked, only when they did', async () => {
+    const { io, held } = fakeRelays();
+    io.core = core;
+    held.push({ id: 'x', pubkey: me, kind: 31234, created_at: 1_700_000_000, content: 'locked', tags: [['d', 'far'], ['k', '1']] });
+    const decrypt = vi.spyOn(io, 'decrypt').mockRejectedValue(new Error('denied'));
+    const sync = createDraftSync(io);
+    await sync.sync();
+    expect(decrypt.mock.calls[0][2]!.again).toBeUndefined();
+    expect(decrypt.mock.calls[0][2]!.alongside).toBeDefined();
+    await sync.sync({ retry: true });
+    expect(decrypt.mock.calls[1][2]!.again).toBeDefined();
   });
 
   it('a posted draft is blanked on the relays and does not come back', async () => {
@@ -456,6 +706,21 @@ describe('sync', () => {
       expect(asked.decrypt).toBe(0);
     });
 
+    it('a refused draft is reported, and asked about again when a sync is asked for', async () => {
+      const { io, held } = fakeRelays();
+      io.core = core;
+      held.push(sidecarWrap(1_790_000_000, 'From Sidecar'));
+      const asked = counting(io, true);
+      expect((await createDraftSync(io).sync()).unopened).toBe(1);
+      expect((await createDraftSync(io).sync()).unopened).toBe(1); // still so, without asking
+      expect(asked.decrypt).toBe(1);
+      expect((await createDraftSync(io).sync({ retry: true })).unopened).toBe(1);
+      expect(asked.decrypt).toBe(2);
+      io.decrypt = async (text) => text.slice('enc:'.length);
+      expect((await createDraftSync(io).sync({ retry: true })).unopened).toBeUndefined();
+      expect(Object.values(loadDrafts()).map((d) => d.text)).toEqual(['From Sidecar']);
+    });
+
     it('a refused draft is asked about again after a day, not on every open', async () => {
       const { io, held } = fakeRelays();
       io.core = core;
@@ -498,7 +763,7 @@ describe('sync', () => {
       expect(published[0].tags).toContainEqual(['d', r.id]);
     });
 
-    it('closing sends what changed and reads nothing', async () => {
+    it('closing sends what changed and opens nothing', async () => {
       const { io, published } = fakeRelays();
       io.core = core;
       const r = writeDraft({}, {}, null, note('Soup'), 1000, ids);
@@ -506,7 +771,7 @@ describe('sync', () => {
       const asked = counting(io);
       expect(await createDraftSync(io).sync({ pull: false })).toMatchObject({ pushed: 1 });
       expect(published).toHaveLength(1);
-      expect(asked.query).toBe(0);
+      expect(asked.decrypt).toBe(0);
     });
   });
 
@@ -1146,3 +1411,196 @@ describe('hasUnopenedRemote and post-close uploaded media patching', () => {
   });
 });
 
+describe('adoptAnonDrafts on sign-in', () => {
+  it('moves signed-out drafts into the signed-in account and clears the anon slot', () => {
+    const pk = 'f'.repeat(64);
+    useDraftScope('');
+    const anon = writeDraft({}, {}, null, note('Written while signed out'), 1000, ids);
+    storeDrafts(anon.all, anon.blanks, '');
+
+    // Signed-in account already holds a draft of its own
+    useDraftScope(pk);
+    const existing = writeDraft({}, {}, null, note('Already signed in'), 2000, ids);
+    storeDrafts(existing.all, existing.blanks, pk);
+
+    const moved = adoptAnonDrafts(pk, ids);
+    expect(moved).toBe(1);
+
+    const ownerDrafts = loadDrafts(pk);
+    expect(Object.values(ownerDrafts).map((d) => d.text).sort()).toEqual([
+      'Already signed in',
+      'Written while signed out'
+    ]);
+    // Anon slot is cleared so the next signed-out visitor does not see the draft
+    expect(loadDrafts('')).toEqual({});
+    // Second call is a no-op
+    expect(adoptAnonDrafts(pk, ids)).toBe(0);
+  });
+
+  it('keeps anon drafts untouched when writing to the signed-in account fails', () => {
+    const pk = 'e'.repeat(64);
+    useDraftScope('');
+    const anon = writeDraft({}, {}, null, note('Do not lose me'), 1000, ids);
+    storeDrafts(anon.all, anon.blanks, '');
+
+    const origSet = localStorage.setItem;
+    localStorage.setItem = () => {
+      throw new DOMException('quota', 'QuotaExceededError');
+    };
+    try {
+      expect(adoptAnonDrafts(pk, ids)).toBe(0);
+    } finally {
+      localStorage.setItem = origSet;
+    }
+    expect(Object.values(loadDrafts('')).map((d) => d.text)).toEqual(['Do not lose me']);
+  });
+});
+
+describe('how a draft is sent', () => {
+  const me = 'a'.repeat(64);
+  const fields = { kind: 'note' as const, text: 'Soup', media: [], poll: null };
+  const pantry = { pantryOnly: true as const };
+  /** What another device reads from this one's copy. */
+  const inner = (d: Partial<ComposerDraft>) =>
+    buildInner({ id: 'n1', createdAt: 1, updatedAt: 1, ...fields, ...d } as ComposerDraft, {
+      core,
+      selfPubkey: me,
+      NT: nostrTools,
+      nowSecs: 50
+    })!;
+  const read = (d: Partial<ComposerDraft>, k = 1) => parseInner(inner(d), k, { core, selfPubkey: me })!;
+
+  /** Two devices and the relay copy between them. */
+  let relayAt = 1;
+  const pointer = (d: ComposerDraft) => ({ d: 'n1', k: 1, at: relayAt, sum: contentSum(d), words: wordsSum(d) });
+  let copy: DraftFields;
+  const push = (all: DraftMap): DraftMap => {
+    relayAt++;
+    copy = read(all.n1);
+    return { ...all, n1: { ...all.n1, relay: pointer(all.n1) } };
+  };
+  const pull = (all: DraftMap) => mergeRemote(all, {}, [{ d: 'n1', k: 1, at: relayAt, fields: copy }]).all;
+  const save = (all: DraftMap, now: number, change: Partial<DraftFields>) =>
+    writeDraft(all, {}, 'n1', { ...fields, ...all.n1, ...change }, now).all;
+  const both = (send?: SendChoices) => push(save({}, 1000, { send }));
+
+  it('stays with it through a save that does not mention it, and another app\'s edit', () => {
+    let a = both(pantry);
+    a = writeDraft(a, {}, 'n1', { ...fields, text: 'Soup!' }, 2000).all;
+    expect(a.n1.send).toMatchObject(pantry);
+    a = push(a);
+    relayAt++;
+    copy = { ...fields, text: 'From another app' };
+    a = pull(a);
+    expect(a.n1).toMatchObject({ text: 'From another app', send: pantry });
+    expect(needsPush(a.n1)).toBe(true); // back up, for the other devices
+  });
+
+  it('goes to a second device, all but the time', () => {
+    const relays = ['wss://b.example', 'wss://a.example/'];
+    for (const has of [{ ...pantry, sensitive: true, sensitiveAt: 9 }, { relays }, { sensitive: true, sensitiveAt: 9 }] as SendChoices[]) {
+      const a = both({ ...has, publishAt: 99 });
+      const b = pull({});
+      const { publishAt, ...rest } = a.n1.send!;
+      expect(publishAt).toBe(99);
+      expect(b.n1.send).toEqual(rest);
+      expect(needsPush(b.n1)).toBe(false);
+      const poll = { kind: 'poll' as const, poll: { options: ['a', 'b'], multiple: false }, send: rest };
+      expect(read(poll, 1068).send).toEqual(rest);
+    }
+  });
+
+  it("has an end for another app's poll, or says there is none", () => {
+    const poll = (...tags: string[][]) =>
+      parseInner({ kind: 1068, content: 'Which?', tags: [['option', '1', 'a'], ...tags] }, 1068, { core, selfPubkey: me })!
+        .poll!.ends;
+    expect(poll()).toEqual({ kind: 'none' });
+    expect(poll(['endsAt', '99'])).toEqual({ kind: 'at', at: 99 });
+    expect(poll(['zc-ends', '{'])).toEqual({ kind: 'none' });
+    expect(poll(['zc-ends', '{"kind":"in","secs":60}'])).toEqual({ kind: 'in', secs: 60 });
+  });
+
+  it('adds nothing to a draft sent the usual way', () => {
+    const tags = JSON.stringify(inner({}).tags);
+    expect(JSON.stringify(inner({ send: { publishAt: 99 } }).tags)).toBe(tags);
+    expect(tags).not.toContain('zapcooking-');
+    expect(contentSum({ ...fields, send: { publishAt: 99 } })).toBe(contentSum(fields));
+  });
+
+  it('is put back to all relays on the other device too, and only then', () => {
+    let a = both(pantry);
+    let b = pull({});
+    a = push(save(a, 2000, { send: { audienceAt: 2000 } }));
+    b = pull(b);
+    expect(b.n1.send?.pantryOnly).toBeUndefined();
+    expect(needsPush(b.n1)).toBe(false);
+    // Pantry only again there; an edit here with the older choice does not undo it.
+    b = push(save(b, 3000, { send: { ...pantry, audienceAt: 3000 } }));
+    push(save(a, 4000, { text: 'Soup, edited' }));
+    b = pull(b);
+    expect(b.n1).toMatchObject({ text: 'Soup, edited', send: pantry });
+  });
+
+  it('is not made public by the sensitive flag changing elsewhere', () => {
+    for (const had of [undefined, { sensitive: true as const, sensitiveAt: 1000 }]) {
+      const a = both(had);
+      let b = push(save(pull({}), 2000, { send: { ...had, ...pantry, audienceAt: 2000 } }));
+      push(save(a, 3000, { send: { ...(had ? {} : { sensitive: true }), sensitiveAt: 3000 } }));
+      b = pull(b);
+      expect(b.n1.send).toMatchObject(pantry);
+      expect(!!b.n1.send!.sensitive).toBe(!had);
+    }
+  });
+
+  it("takes another app's warning, and it can be switched off again", () => {
+    let a = both();
+    relayAt++;
+    copy = { ...fields, send: { sensitive: true } };
+    a = pull(a);
+    expect(a.n1.send?.sensitive).toBe(true);
+    const at = relayAt * 1000 + 1;
+    a = save(a, at, { send: { sensitiveAt: at } });
+    expect(a.n1.send?.sensitive).toBeUndefined();
+    const b = pull(push(a));
+    expect(b.n1.send?.sensitive).toBeUndefined();
+  });
+
+  it('is not undone by a save that knows only an older choice', () => {
+    const a = both({ ...pantry, audienceAt: 5000, publishAt: 99 });
+    expect(save(a, 9000, { text: 'Soup!', send: { sensitive: true, sensitiveAt: 9000 } }).n1.send).toEqual({
+      ...pantry,
+      audienceAt: 5000,
+      sensitive: true,
+      sensitiveAt: 9000
+    });
+  });
+
+  it('settles on one of two choices with no time on them, the narrower', () => {
+    const relays = { relays: ['wss://a.example'] };
+    const others = { relays: ['wss://b.example'] };
+    for (const [x, y, wins] of [[relays, pantry, pantry], [{}, relays, relays], [others, relays, relays]] as SendChoices[][]) {
+      expect(mergeSend(x, y)).toEqual(wins);
+      expect(mergeSend(y, x)).toEqual(wins);
+    }
+  });
+
+  it('goes along when both devices wrote on it and it becomes two drafts', () => {
+    const a = both();
+    const b = save(pull({}), 3000, { text: 'Soup more' });
+    push(save(a, 2000, { text: 'Soup, theirs', send: pantry }));
+    const drafts = Object.values(pull(b));
+    expect(drafts.map((d) => d.text).sort()).toEqual(['Soup more', 'Soup, theirs']);
+    for (const d of drafts) expect(d.send).toMatchObject(pantry);
+  });
+
+  it('is no reason for two drafts by itself, nor to bring a deleted one back', () => {
+    const a = both();
+    const b = save(pull({}), 2000, { send: pantry });
+    expect(needsPush(b.n1)).toBe(true);
+    push(save(a, 3000, { text: 'Soup, edited' }));
+    const merged = pull(b);
+    expect(Object.keys(merged)).toEqual(['n1']);
+    expect(merged.n1).toMatchObject({ text: 'Soup, edited', send: pantry });
+    expect(mergeRemote(b, {}, [], [{ d: 'n1', at: relayAt + 5 }]).all).toEqual({});
+  });
+});

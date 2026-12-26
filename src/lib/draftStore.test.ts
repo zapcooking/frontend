@@ -17,7 +17,7 @@ const nip37 = vi.hoisted(() => ({
   complete: true,
   // The newest copy of each draft that a read by id finds; null: too few answers.
   findDraftCopies: vi.fn(
-    async (): Promise<Map<string, { createdAt: number; foreign: boolean }> | null> => new Map()
+    async (): Promise<Map<string, { createdAt: number; foreign: boolean; deleted?: boolean }> | null> => new Map()
   ),
   publishDraftDebounced: vi.fn(),
   publishDraft: vi.fn(async () => true),
@@ -38,6 +38,10 @@ import {
   initializeDraftStore,
   draftsStore,
   clearAllDrafts,
+  canSaveDraftToRelays,
+  draftRelayState,
+  getDraft,
+  saveDraftToRelays,
   type RecipeDraft
 } from './draftStore';
 
@@ -108,6 +112,128 @@ describe('recipe draftStore', () => {
     vi.useRealTimers();
   });
 
+  describe('one draft and its relay copy', () => {
+    const soup = { ...emptyFields, title: 'Soup' };
+    const MIN = 60_000;
+    const idle = () => syncDrafts(); // the one initializing began
+    beforeEach(() => void vi.useFakeTimers());
+    /** A recipe here, last changed a minute ago, that relays don't have. */
+    async function here(id = 'draft_1_a', fields: Partial<RecipeDraft> = {}) {
+      const at = Date.now() - MIN;
+      storage.set(STORAGE_KEY, JSON.stringify([makeDraft(id, { title: 'Soup', createdAt: at, updatedAt: at, ...fields })]));
+      nip37.findDraftCopies.mockResolvedValue(null); // so that the sync leaves it here
+      initializeDraftStore();
+      await idle();
+      nip37.findDraftCopies.mockResolvedValue(new Map());
+      nip37.publishDraft.mockClear();
+      return id;
+    }
+
+    it('stays with those on relays once edited, and is up to date when the upload is through', async () => {
+      const old = makeDraft('draft_1_a', { title: 'Soup', updatedAt: Date.now() - MIN });
+      nip37.fetchRemoteDrafts.mockResolvedValue([remote(old, 'recipe', old.updatedAt)]);
+      initializeDraftStore();
+      await idle();
+      expect(draftRelayState(old.id)).toBe('synced');
+      saveDraft({ ...soup, title: 'Better soup' }, old.id);
+      expect(draftRelayState(old.id)).toBe('stale');
+      const [, , done] = nip37.publishDraftDebounced.mock.calls[0];
+      done(false);
+      expect(draftRelayState(old.id)).toBe('stale');
+      done(true);
+      expect(draftRelayState(old.id)).toBe('synced');
+      expect(canSaveDraftToRelays(old.id)).toBe(false);
+    });
+
+    it('is not said to be here only before relays were read', async () => {
+      storage.set(STORAGE_KEY, JSON.stringify([makeDraft('draft_1_a', { title: 'Soup' })]));
+      nip37.complete = false;
+      initializeDraftStore();
+      await idle();
+      expect(draftRelayState('draft_1_a')).toBe('unknown');
+      expect(canSaveDraftToRelays('draft_1_a')).toBe(true);
+    });
+
+    it('is sent by itself, dated when it was changed', async () => {
+      const id = await here();
+      const changed = getDraft(id)!.updatedAt;
+      expect(draftRelayState(id)).toBe('device');
+      expect(await saveDraftToRelays(id)).toBe(true);
+      expect(nip37.publishDraft).toHaveBeenCalledTimes(1);
+      const [sent, author, date] = nip37.publishDraft.mock.calls[0] as unknown as [RecipeDraft, string, number];
+      expect([sent.id, sent.title, author, date]).toEqual([id, 'Soup', ME, changed]);
+      expect(draftRelayState(id)).toBe('synced');
+    });
+
+    it('is sent when it was kept here only, or relays let go of it', async () => {
+      const id = await here('draft_1_a', { localOnly: true, updatedAt: Date.now() - 100 * 24 * 60 * MIN });
+      expect(await saveDraftToRelays(id)).toBe(true);
+      expect(storedDrafts(storage)[0].localOnly).toBeUndefined();
+    });
+
+    it('says so when it did not get there', async () => {
+      const id = await here();
+      nip37.publishDraft.mockResolvedValueOnce(false);
+      expect(await saveDraftToRelays(id)).toBe(false);
+      expect(draftRelayState(id)).toBe('device');
+      nip37.findDraftCopies.mockResolvedValue(null); // too few relays answer
+      nip37.publishDraft.mockClear();
+      expect(await saveDraftToRelays(id)).toBe(false);
+      expect(nip37.publishDraft).not.toHaveBeenCalled();
+    });
+
+    const onThem = (id: string, createdAt: number) =>
+      nip37.findDraftCopies.mockResolvedValue(new Map([[id, { createdAt, foreign: false }]]));
+
+    it('keeps both when another device changed it later', async () => {
+      const id = await here();
+      const at = Date.now();
+      onThem(id, at);
+      nip37.fetchRemoteDrafts.mockResolvedValue([
+        remote(makeDraft(id, { title: 'Soup from the phone', updatedAt: at }), 'recipe', at)
+      ]);
+      expect(await saveDraftToRelays(id)).toBe(true);
+      expect(getDraft(id)!.title).toBe('Soup from the phone');
+      const sent = (nip37.publishDraft.mock.calls as unknown as [RecipeDraft][]).map(([d]) => d);
+      expect(sent.map((d) => d.title)).toEqual(['Soup']);
+      expect(sent[0].id).not.toBe(id);
+      expect(storedDrafts(storage).map((d) => d.title).sort()).toEqual(['Soup', 'Soup from the phone']);
+    });
+
+    it('is not sent over a later copy that could not be opened', async () => {
+      const id = await here();
+      onThem(id, Date.now());
+      expect(await saveDraftToRelays(id)).toBe(false);
+      expect(nip37.publishDraft).not.toHaveBeenCalled();
+      expect(getDraft(id)!.title).toBe('Soup');
+    });
+
+    it('leaves what another tab saved meanwhile', async () => {
+      const id = await here('draft_1_a', { localOnly: true });
+      storage.set(STORAGE_KEY, JSON.stringify([...storedDrafts(storage), makeDraft('draft_2_b', { title: 'From tab B' })]));
+      expect(await saveDraftToRelays(id)).toBe(true);
+      expect(storedDrafts(storage).map((d) => d.title).sort()).toEqual(['From tab B', 'Soup']);
+    });
+
+    it('goes back after it was deleted there, dated after the deletion', async () => {
+      const id = await here();
+      const gone = Date.now();
+      nip37.findDraftCopies.mockResolvedValue(new Map([[id, { createdAt: gone, foreign: false, deleted: true }]]));
+      expect(await saveDraftToRelays(id)).toBe(true);
+      expect((nip37.publishDraft.mock.calls[0] as unknown[])[2]).toBe(gone + 1000);
+    });
+
+    it("never takes another app's id", async () => {
+      const id = await here();
+      nip37.findDraftCopies.mockResolvedValue(new Map([[id, { createdAt: 1, foreign: true }]]));
+      expect(await saveDraftToRelays(id)).toBe(false);
+      const note = await here('sidecar-1');
+      expect(canSaveDraftToRelays(note)).toBe(false);
+      expect(await saveDraftToRelays(note)).toBe(false);
+      expect(nip37.publishDraft).not.toHaveBeenCalled();
+    });
+  });
+
   describe('saveDraft guard', () => {
     beforeEach(() => {
       vi.useFakeTimers(); // keep the auto-sync interval inert
@@ -145,6 +271,22 @@ describe('recipe draftStore', () => {
       expect(get(draftsStore)).toHaveLength(1);
       expect(storedDrafts(storage)[0].title).toBe('Soup');
       expect(nip37.publishDraftDebounced).toHaveBeenCalledTimes(1);
+    });
+
+    it('sends the draft once when it is closed: the older copy still waiting is dropped', () => {
+      const { draftId } = saveDraft({ ...emptyFields, title: 'Soup' });
+      nip37.cancelPendingPublish.mockClear();
+      saveDraft({ ...emptyFields, title: 'Stew' }, draftId!, true);
+      expect(nip37.cancelPendingPublish).toHaveBeenCalledWith(draftId);
+      expect(nip37.publishDraft).toHaveBeenCalledTimes(1);
+    });
+
+    it('is uploaded when the sign-in was restored after the store loaded', () => {
+      nip37.isDraftSyncAvailable.mockReturnValue(false);
+      initializeDraftStore();
+      nip37.isDraftSyncAvailable.mockReturnValue(true);
+      saveDraft({ ...emptyFields, title: 'Soup' }, undefined, true);
+      expect(nip37.publishDraft).toHaveBeenCalledTimes(1);
     });
 
     it('deletes an existing draft the user emptied and tombstones it on relays', () => {
@@ -220,6 +362,17 @@ describe('recipe draftStore', () => {
       await syncDrafts();
     }
 
+    it('is one sync however often it is asked for, and says whether relays were read', async () => {
+      let answer = (_: unknown) => {};
+      nip37.fetchRemoteDraftSet.mockImplementationOnce(() => new Promise((done) => (answer = done)));
+      const first = syncDrafts();
+      const second = syncDrafts();
+      answer({ drafts: [], foreignIds: [], complete: false });
+      expect(await Promise.all([first, second])).toEqual([false, false]);
+      expect(nip37.fetchRemoteDraftSet).toHaveBeenCalledTimes(1);
+      expect(await syncDrafts()).toBe(true);
+    });
+
     it('restores source attribution from a synced imported recipe draft', async () => {
       const sourceUrl = 'https://example.com/soup';
       nip37.fetchRemoteDrafts.mockResolvedValue([
@@ -265,7 +418,7 @@ describe('recipe draftStore', () => {
       nip37.fetchRemoteDrafts.mockResolvedValue([
         remote(makeDraft('remote_empty_1'), 'recipe'),
         remote(makeDraft('remote_empty_2'), 'recipe'),
-        remote(makeDraft('remote_ok', { summary: 'yum' }), 'recipe')
+        remote(makeDraft('remote_ok', { chefsnotes: 'yum' }), 'recipe')
       ]);
 
       await runSync();
@@ -317,6 +470,28 @@ describe('recipe draftStore', () => {
       const published = nip37.publishDraft.mock.calls.map((c: { id: string }[]) => c[0].id);
       expect(published).toEqual(['draft_4_new']);
       expect(nip37.deleteDraftRemote).not.toHaveBeenCalled();
+    });
+
+    it('leaves a draft relays have let go of where it is, until it is saved again', async () => {
+      const day = 24 * 60 * 60 * 1000;
+      const published = () => nip37.publishDraft.mock.calls.map((c: { id: string }[]) => c[0].id);
+      storage.set(
+        STORAGE_KEY,
+        JSON.stringify([
+          makeDraft('draft_5_old', { title: 'Old', updatedAt: Date.now() - 100 * day }),
+          makeDraft('draft_6_recent', { title: 'Recent', updatedAt: Date.now() - 10 * day })
+        ])
+      );
+      nip37.fetchRemoteDrafts.mockResolvedValue([]);
+
+      await runSync();
+      expect(published()).toEqual(['draft_6_recent']);
+      expect(storedDrafts(storage).map((d) => d.id)).toContain('draft_5_old');
+
+      nip37.publishDraft.mockClear();
+      saveDraft({ ...emptyFields, title: 'Old, edited' }, 'draft_5_old');
+      await runSync();
+      expect(published()).toContain('draft_5_old');
     });
 
     it("blocks manual saveDraft and deleteDraft from writing or tombstoning an unconfirmed foreign draft ID", async () => {

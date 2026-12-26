@@ -7,6 +7,7 @@
 
 import type { Event as NostrEvent } from 'nostr-tools';
 import type { MediaAttachment } from './composerMedia';
+import type { SendChoices } from './composerDrafts';
 import { isImageUrl, isVideoUrl } from './imageUrls';
 import type { PollConfig, ZapPollConfig, PollType } from './polls';
 import { POLL_ENDS_AT_TAG, ZAP_POLL_CLOSED_AT_TAG } from './polls';
@@ -189,6 +190,8 @@ export interface ComposerRestore {
   poll: PollConfig | null;
   zapPoll: ZapPollConfig | null;
   relayMode: ScheduleRelayMode;
+  /** Marked as sensitive (NIP-36). */
+  sensitive: boolean;
   /** The time it was scheduled for; the composer keeps it only if it is still far enough off. */
   publishAt: number;
   openPicker: boolean;
@@ -204,9 +207,15 @@ export interface RestoredPost {
    * stored text as a copy of a post that is still scheduled: if the
    * composer finds such a draft later without having just been handed
    * it (a reload, a crash), it discards it instead of offering a second
-   * copy of that post to publish.
+   * copy of that post to publish. `send` is how it goes out, so that
+   * survives a reload with the text.
    */
-  draft: { content: string; media: MediaAttachment[]; rescheduling?: ReschedulingTarget };
+  draft: {
+    content: string;
+    media: MediaAttachment[];
+    send?: Pick<SendChoices, 'pantryOnly' | 'sensitive'>;
+    rescheduling?: ReschedulingTarget;
+  };
   restore: ComposerRestore;
   /** Plain sentences about anything that does not come back as it was. Empty when it all does. */
   notRestored: string[];
@@ -295,12 +304,19 @@ export function restoreForComposer(
       ? { id: item.id, publishAt: item.publishAt, relayMode: item.relayMode, relays: [...item.relays] }
       : undefined;
 
+  const sensitive = event.tags.some((t) => t[0] === 'content-warning');
+  const send: RestoredPost['draft']['send'] = {
+    ...(item.relayMode === 'pantry' ? { pantryOnly: true } : {}),
+    ...(sensitive ? { sensitive: true } : {})
+  };
+
   return {
-    draft: { content, media, ...(rescheduling ? { rescheduling } : {}) },
+    draft: { content, media, ...(Object.keys(send).length ? { send } : {}), ...(rescheduling ? { rescheduling } : {}) },
     restore: {
       poll,
       zapPoll,
       relayMode: item.relayMode,
+      sensitive,
       publishAt: item.publishAt,
       openPicker: true,
       rescheduling: rescheduling ?? null

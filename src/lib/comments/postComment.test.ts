@@ -156,4 +156,17 @@ describe('postComment relay hints', () => {
       ['e', ROOT_ID, RELAY_ROOT, ROOT_AUTHOR]
     ]);
   });
+
+  it('aborts before signing when beforeSign rejects', async () => {
+    await expect(
+      postComment(fakeNdk() as never, {
+        parentEvent: { id: ROOT_ID, kind: 1, pubkey: ROOT_AUTHOR, tags: [] } as never,
+        content: 'should not send',
+        signingStrategy: 'explicit-with-timeout',
+        beforeSign: async () => {
+          throw new Error('Account changed before signing. Your draft is saved.');
+        }
+      })
+    ).rejects.toThrow(/Account changed before signing/);
+  });
 });

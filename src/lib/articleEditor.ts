@@ -19,12 +19,16 @@ export interface ArticleDraft {
 	id: string;
 	title: string;
 	subtitle: string;
-	content: string; // HTML from Tiptap editor
+	content: string; // Markdown (or legacy HTML from Tiptap, auto-migrated on open)
+	/** Set by the Markdown editor. Without it, `content` may be the old editor's HTML. */
+	format?: 'markdown';
 	coverImage: string;
 	/** Cover alt text keyed by cover URL (NIP-92 imeta). Keyed so swapping
 	 *  the cover never publishes the previous image's description. */
 	coverAlts?: Record<string, string>;
 	tags: string[];
+	/** Optional user-edited URL slug (NIP-23 `d` tag override). */
+	customSlug?: string;
 	/** Not uploaded until the author saves it. See StoredDraft in draftStorage.ts. */
 	localOnly?: boolean;
 	createdAt: number; // Unix timestamp
@@ -44,12 +48,20 @@ export function generateDraftId(): string {
 }
 
 /**
- * Calculate word count from HTML content
+ * Calculate word count from Markdown or legacy HTML content
  */
-export function getWordCount(htmlContent: string): number {
-	if (!htmlContent) return 0;
-	// Strip HTML tags and count words
-	const text = htmlContent.replace(/<[^>]*>/g, ' ').trim();
+export function getWordCount(content: string): number {
+	if (!content) return 0;
+	const text = content
+		// Strip HTML tags (legacy Tiptap drafts)
+		.replace(/<[^>]*>/g, ' ')
+		// Strip Markdown image URLs while keeping any alt text
+		.replace(/!\[([^\]]*)\]\([^)]*\)/g, ' $1 ')
+		// Strip Markdown link URLs while keeping link labels
+		.replace(/\[([^\]]+)\]\([^)]*\)/g, ' $1 ')
+		// Strip bare Markdown punctuation tokens
+		.replace(/(^|\s)[#>*_`~-]+(?=\s|$)/g, ' ')
+		.trim();
 	if (!text) return 0;
 	return text.split(/\s+/).filter((word) => word.length > 0).length;
 }
