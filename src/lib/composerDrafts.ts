@@ -430,6 +430,21 @@ export function buildInner(
   return { ...inner, tags: [client, ...((inner.tags as string[][]) || []), ...sendTags(d.send)] };
 }
 
+/**
+ * Files the tags describe that the text never mentions. The phone apps keep a
+ * draft's attachments only there, and add the links to the text when posting.
+ */
+function mediaOnlyInTags(ev: { content: string }, tags: string[][], core: CoreHelpers, selfPubkey: string): DraftMedia[] {
+  const urls = tags
+    .filter((t) => t[0] === 'imeta')
+    .map((t) => t.find((slot) => slot.startsWith('url '))?.slice(4).trim() ?? '')
+    .filter((url) => url && !ev.content.includes(url));
+  if (!urls.length) return [];
+  // Read as the text would be if it ended with them.
+  const only = { kind: NOTE_KIND, content: urls.join('\n'), tags: tags.filter((t) => t[0] === 'imeta') };
+  return core.draftFromEvent(only, selfPubkey)?.media ?? [];
+}
+
 /** The inner event back into a draft's fields; null when it is not one
  *  this composer can continue (a reply, or something else). */
 export function parseInner(
@@ -471,7 +486,8 @@ export function parseInner(
   const note = o.core.draftFromEvent(ev, o.selfPubkey);
   // A reply is continued from the note it answers, not from here.
   if (!note || note.replyTo) return null;
-  return { kind: 'note', text: note.text, media: note.media || [], poll: null, ...send };
+  const media = [...(note.media || []), ...mediaOnlyInTags({ content: ev.content }, tags, o.core, o.selfPubkey)];
+  return { kind: 'note', text: note.text, media, poll: null, ...send };
 }
 
 export function wrapTags(d: string, k: number, nowSecs: number): string[][] {
@@ -570,6 +586,15 @@ export function nip09Deletions(events: WrapEvent[], selfPubkey: string): GoneDra
   return [...byD].map(([d, at]) => ({ d, at }));
 }
 
+export interface PulledDraft {
+  d: string;
+  k: number;
+  at: number;
+  fields: DraftFields;
+  /** Opened before, by a version that left its pictures behind (readWithoutMedia). */
+  again?: boolean;
+}
+
 /**
  * Relay drafts into the local store, keyed by d — so a draft is never
  * here twice. A local copy edited since its last push keeps the local
@@ -585,7 +610,7 @@ export function nip09Deletions(events: WrapEvent[], selfPubkey: string): GoneDra
 export function mergeRemote(
   all: DraftMap,
   blanks: BlankMap,
-  items: { d: string; k: number; at: number; fields: DraftFields }[],
+  items: PulledDraft[],
   gone: GoneDraft[] = [],
   allocId: () => string = () => newDraftId(Date.now())
 ): { all: DraftMap; blanks: BlankMap; forked: Record<string, string> } {
@@ -605,7 +630,13 @@ export function mergeRemote(
     const flagged = it.fields.send?.sensitive && !it.fields.send.sensitiveAt;
     const send = mergeSend(local?.send, flagged ? { ...it.fields.send, sensitiveAt: it.at * 1000 } : it.fields.send);
     if (local) {
-      if (local.relay && local.relay.at >= it.at) continue;
+      if (local.relay && local.relay.at >= it.at) {
+        const have = new Set(local.media.map((m) => m?.url));
+        const missing = it.again && local.relay.at === it.at ? it.fields.media.filter((m) => !have.has(m.url)) : [];
+        // Edited here since or not, it was never shown with these.
+        if (missing.length) next[it.d] = { ...local, media: [...missing, ...local.media], relay };
+        continue;
+      }
       if (wordsPending(local)) {
         if (words === wordsSum(local) && !hasStagedMedia(local.media)) {
           next[it.d] = { ...local, send, relay };
@@ -663,8 +694,9 @@ const scoped = (key: string, who = scope) => `${key}:${who || 'anon'}`;
 export const loadDrafts = (who = scope): DraftMap => readJson<DraftMap>(scoped(COMPOSER_DRAFTS_KEY, who), {});
 export const loadBlanks = (who = scope): BlankMap => readJson<BlankMap>(scoped(COMPOSER_BLANKS_KEY, who), {});
 
-/** A wrap version already opened; `retryAt` set when opening it failed. */
-export type SeenMap = Record<string, { at: number; retryAt?: number }>;
+/** A wrap version already opened; `retryAt` set when opening it failed, `media`
+ *  when it was read with the pictures that only its tags name. */
+export type SeenMap = Record<string, { at: number; retryAt?: number; media?: true }>;
 export const loadSeen = (who = scope): SeenMap => readJson<SeenMap>(scoped(COMPOSER_SEEN_KEY, who), {});
 function storeSeen(seen: SeenMap, who = scope): void {
   try {
@@ -698,6 +730,28 @@ export function needsDecrypt(
   const was = seen[ev.d];
   if (was && was.at >= ev.at && (!was.retryAt || nowMs < was.retryAt)) return false;
   return true;
+}
+
+// The phone apps name a draft with a UUID; no other app here does.
+const PHONE_DRAFT = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
+
+/**
+ * A phone draft this device opened before it could read the pictures (see
+ * mediaOnlyInTags): kept here without them, or taken for a deleted one when it
+ * had no words. Opened once more, since the next save here would drop them for good.
+ */
+export function readWithoutMedia(
+  ev: { d: string; k: number; at: number },
+  all: DraftMap,
+  blanks: BlankMap,
+  seen: SeenMap,
+  nowMs: number
+): boolean {
+  if (ev.k !== NOTE_KIND || !PHONE_DRAFT.test(ev.d) || blanks[ev.d]) return false;
+  const was = seen[ev.d];
+  if (!was || was.media || was.at !== ev.at || (was.retryAt && nowMs < was.retryAt)) return false;
+  const local = all[ev.d];
+  return !local || local.relay?.at === ev.at;
 }
 
 /** True when a newer remote wrap for this draft failed to open (signer refused
@@ -1115,7 +1169,7 @@ export function createDraftSync(io: SyncIO) {
         if (!sameAccount()) return report;
         const events = await queryDraftWraps(relays, me);
         if (!sameAccount()) return report;
-        const items: { d: string; k: number; at: number; fields: DraftFields }[] = [];
+        const items: PulledDraft[] = [];
         const supersededBlanks = new Set<string>();
         const seen = loadSeen(who);
         const known = loadDrafts_();
@@ -1135,7 +1189,9 @@ export function createDraftSync(io: SyncIO) {
           if (queued && ev.created_at > blankCutoff(queued)) supersededBlanks.add(d);
           // Every decrypt is a signer request: a version this device has
           // already opened, or holds itself, is not asked for again.
-          if (!needsDecrypt({ d, at: ev.created_at }, known, knownBlanks, seen, retry ? Infinity : io.now())) {
+          const nowMs = retry ? Infinity : io.now();
+          const again = readWithoutMedia({ d, k, at: ev.created_at }, known, knownBlanks, seen, nowMs);
+          if (!again && !needsDecrypt({ d, at: ev.created_at }, known, knownBlanks, seen, nowMs)) {
             if (needsDecrypt({ d, at: ev.created_at }, known, knownBlanks, seen, Infinity)) unopened++;
             continue;
           }
@@ -1143,7 +1199,7 @@ export function createDraftSync(io: SyncIO) {
           try {
             const plain = await io.decrypt(ev.content, me, ask);
             if (!sameAccount()) return report;
-            seen[d] = { at: ev.created_at };
+            seen[d] = { at: ev.created_at, media: true };
             // Another client's way of deleting: nothing inside, or (iOS) an
             // inner note with nothing in it.
             if (!plain.trim()) {
@@ -1151,7 +1207,7 @@ export function createDraftSync(io: SyncIO) {
               continue;
             }
             const fields = parseInner(JSON.parse(plain), k, { core: io.core, selfPubkey: me });
-            if (fields && draftHasContent(fields)) items.push({ d, k, at: ev.created_at, fields });
+            if (fields && draftHasContent(fields)) items.push({ d, k, at: ev.created_at, fields, again });
             else if (fields) gone.push({ d, at: ev.created_at });
           } catch {
             // Unopenable (refused, timed out, not ours to read): left alone,

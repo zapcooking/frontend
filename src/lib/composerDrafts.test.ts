@@ -20,6 +20,7 @@ import {
   parseInner,
   createDraftSync,
   hasUnopenedRemote,
+  COMPOSER_SEEN_KEY,
   loadDrafts,
   loadAllScopedDrafts,
   loadBlanks,
@@ -293,6 +294,121 @@ describe('sync', () => {
     await sync.sync();
     expect(published).toHaveLength(1); // unchanged: never sent again
     expect(Object.keys(loadDrafts())).toEqual([r.id]); // and never duplicated by the read-back
+  });
+
+  describe('pictures in a draft from the phone apps', () => {
+    const d = '6F9619FF-8B86-4D01-B42D-00CF4FC964FF';
+    const url = 'https://image.nostr.build/abc.jpg';
+    const imeta = ['imeta', `url ${url}`, 'm image/jpeg', 'dim 100x80', 'alt Soup'];
+    const picture = { url, isVideo: false, mime: 'image/jpeg', dim: '100x80', alt: 'Soup' };
+    // As iOS and Android save it: the text without the link.
+    const wrap = (content: string, at = 1_790_000_000, tags = [imeta]) => ({
+      id: 'phone' + at, pubkey: me, kind: 31234, created_at: at,
+      content: 'enc:' + JSON.stringify({ kind: 1, content, tags, created_at: 1 }),
+      tags: [['d', d], ['k', '1']]
+    });
+    /** What the version before this one left behind after opening it. */
+    const openedBefore = (text: string, at = 1_790_000_000) => {
+      const old = note(text);
+      if (text) storeDrafts({ [d]: { id: d, ...old, createdAt: 1, updatedAt: 1, relay: { d, k: 1, at, sum: contentSum(old) } } }, {});
+      localStorage.setItem(`${COMPOSER_SEEN_KEY}:${me}`, JSON.stringify({ [d]: { at } }));
+    };
+    const start = (...wraps: unknown[]) => {
+      const f = fakeRelays();
+      f.io.core = core;
+      f.held.push(...wraps);
+      let opened = 0;
+      const decrypt = f.io.decrypt;
+      f.io.decrypt = async (...a) => (opened++, decrypt(...a));
+      return { ...f, sync: () => createDraftSync(f.io).sync(), opened: () => opened };
+    };
+
+    it('come with the words, and go back up with an edit', async () => {
+      const { sync, published } = start(wrap('Dinner'));
+      await sync();
+      expect(loadDrafts()[d]).toMatchObject({ text: 'Dinner', media: [picture] });
+      const e = writeDraft(loadDrafts(), {}, d, { ...note('Dinner!'), media: loadDrafts()[d].media }, 2e12, ids);
+      storeDrafts(e.all, e.blanks);
+      await sync();
+      expect(published).toHaveLength(1);
+      expect(JSON.parse(published[0].content.slice(4)).content).toBe(`Dinner!\n\n${url}`);
+    });
+
+    it('make a draft without words', async () => {
+      const { sync } = start(wrap(''));
+      await sync();
+      expect(loadDrafts()[d]).toMatchObject({ text: '', media: [picture] });
+    });
+
+    it('stay once when the text has the link too, at its end or in a sentence', async () => {
+      const read = (content: string) => parseInner({ kind: 1, content, tags: [imeta] }, 1, { core, selfPubkey: me })!;
+      expect(read(`Dinner\n\n${url}`)).toMatchObject({ text: 'Dinner', media: [picture] });
+      expect(read(`See ${url} for it`)).toMatchObject({ text: `See ${url} for it`, media: [] });
+    });
+
+    it('keep their order, and a link without a file ending', async () => {
+      const bare = 'https://cdn.example/f00d';
+      const tags = [['imeta', `url ${bare}`, 'm video/mp4'], imeta];
+      expect(parseInner({ kind: 1, content: 'Two', tags }, 1, { core, selfPubkey: me })!.media).toMatchObject([
+        { url: bare, isVideo: true },
+        { url }
+      ]);
+    });
+
+    it('are added to one already here without them, opening it once', async () => {
+      openedBefore('Dinner');
+      const { sync, opened, published } = start(wrap('Dinner'));
+      await sync();
+      expect(loadDrafts()[d]).toMatchObject({ text: 'Dinner', media: [picture] });
+      await sync();
+      expect(opened()).toBe(1);
+      expect(published).toHaveLength(0);
+    });
+
+    it('are added before an edit made here goes up', async () => {
+      openedBefore('Dinner');
+      const e = writeDraft(loadDrafts(), {}, d, note('Dinner, edited'), 2e12, ids);
+      storeDrafts(e.all, e.blanks);
+      const { sync, published } = start(wrap('Dinner'));
+      await sync();
+      expect(Object.keys(loadDrafts())).toEqual([d]);
+      expect(JSON.parse(published[0].content.slice(4)).content).toBe(`Dinner, edited\n\n${url}`);
+    });
+
+    it('bring back one that was taken for deleted', async () => {
+      openedBefore('');
+      const { sync } = start(wrap(''));
+      await sync();
+      expect(loadDrafts()[d]).toMatchObject({ media: [picture] });
+    });
+
+    it('stay removed when removed here, and when the draft was deleted here', async () => {
+      const { sync, opened } = start(wrap('Dinner'));
+      await sync();
+      const e = writeDraft(loadDrafts(), {}, d, note('Dinner'), 2e12, ids);
+      storeDrafts(e.all, e.blanks);
+      await sync();
+      expect(loadDrafts()[d].media).toEqual([]);
+      const gone = removeDraft(loadDrafts(), {}, d, 2e12);
+      storeDrafts(gone.all, gone.blanks);
+      await sync();
+      expect(loadDrafts()).toEqual({});
+      expect(opened()).toBeLessThanOrEqual(2);
+    });
+
+    it('are asked for again only the next day when the signer refuses', async () => {
+      openedBefore('Dinner');
+      const f = start(wrap('Dinner'));
+      let asked = 0;
+      f.io.decrypt = async () => {
+        asked++;
+        throw new Error('refused');
+      };
+      await f.sync();
+      await f.sync();
+      expect(asked).toBe(1);
+      expect(loadDrafts()[d].text).toBe('Dinner');
+    });
   });
 
   it('sends one draft by itself when asked to', async () => {
