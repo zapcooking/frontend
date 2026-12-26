@@ -169,7 +169,7 @@ const KINDS = {
     empty: 'No drafts saved yet',
     async write(d, text) {
       await visit(d.page, '/create');
-      const box = d.page.getByPlaceholder(/title/i).first();
+      const box = d.page.getByPlaceholder('Recipe name').first();
       // Typed again if it was typed before the app was running.
       await until(async () => {
         await box.fill('');
@@ -183,15 +183,15 @@ const KINDS = {
   },
   article: {
     path: () => '/drafts',
-    empty: 'No drafts yet',
+    empty: /No drafts yet/,
     async write(d, text) {
       await visit(d.page, '/drafts');
-      const box = d.page.getByPlaceholder('Article title...');
+      const box = d.page.getByPlaceholder('Article title');
       // The button is on the page before the app is running, so one press may do nothing.
       await until(async () => {
         const soon = { timeout: 2000 };
         await d.page
-          .getByRole('button', { name: 'New Article' })
+          .getByRole('button', { name: 'New Read' })
           .click(soon)
           .catch(() => {});
         return box.waitFor(soon).then(
@@ -363,7 +363,8 @@ const OLD = {
 for (const kind of ['post', 'recipe', 'article']) {
   const { key, draft } = OLD[kind];
   steps.push([
-    `${kind}: one saved before this goes to the last account, and isn't uploaded`,
+    // A note joins its account's drafts, which are kept on relays, encrypted to that account.
+    `${kind}: one saved before this goes to the last account${kind === 'post' ? '' : ", and isn't uploaded"}`,
     async (d) => {
       await openAs(d, bob, '/feed', {
         [key]: JSON.stringify(draft),
@@ -373,7 +374,7 @@ for (const kind of ['post', 'recipe', 'article']) {
       await openAs(d, alice, '/feed');
       await finds(d, kind, alice, 'Alice secret');
       await d.page.waitForTimeout(6000); // past the wait before an upload
-      notUploadedAs(d, alice, 'Alice secret');
+      if (kind !== 'post') notUploadedAs(d, alice, 'Alice secret');
       notUploadedAs(d, bob, 'Alice secret');
     }
   ]);
@@ -395,16 +396,16 @@ steps.push(
     }
   ],
   [
-    'reply: the tab at the bottom is only for its author',
+    'reply: listed on the drafts page only for its author',
     async (d) => {
       const reply = {
         ...{ targetId: 'e'.repeat(64), pubkey: alice.pubkey, text: 'Alice secret', media: [] },
         ...{ poll: null, preview: 'Alice secret', savedAt: Date.now() }
       };
       const replies = { zapcooking_reply_drafts: JSON.stringify({ [reply.targetId]: reply }) };
-      await openAs(d, alice, '/feed', replies);
-      await d.page.getByText('Alice secret').waitFor();
-      await openAs(d, bob, '/feed');
+      await openAs(d, alice, '/drafts', replies);
+      await d.page.getByText('Alice secret').first().waitFor();
+      await openAs(d, bob, '/drafts');
       await d.page.locator('button.create-trigger').waitFor();
       await d.page.waitForTimeout(3000);
       if (await d.page.getByText('Alice secret').count()) throw new Error('shown to Bob');
@@ -423,7 +424,7 @@ steps.push(
       await visit(d.page, url);
       await until(
         async () =>
-          (await d.page.getByPlaceholder(/title/i).first().inputValue()) === 'Alice secret',
+          (await d.page.getByPlaceholder('Recipe name').first().inputValue()) === 'Alice secret',
         'the recipe opening'
       );
     }
@@ -438,7 +439,7 @@ for (const [kind, path] of [
       `${kind}: signed out while writing, then ${next.name} signs in`,
       async (d) => {
         const { page } = d;
-        const box = kind === 'recipe' ? page.getByPlaceholder(/title/i).first() : composer(page);
+        const box = kind === 'recipe' ? page.getByPlaceholder('Recipe name').first() : composer(page);
         if (kind === 'recipe') {
           // The extension is still asking, and then says no: that signs Alice out.
           await openAs(d, alice, path, { qa_locked: '1' });
@@ -467,7 +468,7 @@ for (const [kind, path] of [
           const back = page.url();
           await openAs(d, next, '/feed');
           await visit(page, new URL(back).searchParams.get('redirect'));
-          const title = page.getByPlaceholder(/title/i).first();
+          const title = page.getByPlaceholder('Recipe name').first();
           await title.waitFor();
           await page.waitForTimeout(1000);
           const want = next === alice ? 'Alice secret' : '';
@@ -487,7 +488,7 @@ steps.push([
     await KINDS.recipe.write(d, 'Alice secret');
     await d.page.reload();
     await d.page.waitForTimeout(3000);
-    const title = d.page.getByPlaceholder(/title/i).first();
+    const title = d.page.getByPlaceholder('Recipe name').first();
     if ((await title.inputValue()) !== 'Alice secret') throw new Error(`at ${d.page.url()}`);
   }
 ]);
