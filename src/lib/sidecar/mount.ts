@@ -40,8 +40,8 @@ import {
   suggestedTagCount,
   toggleHashtag
 } from '$lib/hashtagPills';
-import { publishQueue } from '$lib/publishQueue';
-import { QUEUED_COPY } from '$lib/unsentItems';
+import { publishQueue, unsentItems } from '$lib/publishQueue';
+import { QUEUED_COPY, SCHEDULED_PATH } from '$lib/unsentItems';
 import { eventIdPath } from '$lib/utils/eventUrl';
 import { uploadImage } from '$lib/mediaUpload';
 import { stripAttachmentUrlLines, type MediaAttachment } from '$lib/composerMedia';
@@ -1143,6 +1143,8 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
       font-variant-numeric: tabular-nums; white-space: nowrap; }
     .mono-saved { display: inline-flex; align-items: center; gap: 4px; font-size: 12px; color: var(--muted); }
     .mono-saved-check { color: var(--success); }
+    .mono-unsent { flex: none; font-size: 12px; white-space: nowrap; color: var(--color-warning); text-decoration: none; }
+    .mono-unsent:hover { text-decoration: underline; }
     /* Saved drafts: Sidecar's list — a row is the draft (opens it), with a
        trash icon beside it; the time and the relay state on one line. */
     .mono-drafts-pane { display: flex; flex-direction: column; gap: 16px; }
@@ -1237,6 +1239,11 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
     }
     .mono-toolbar { display: flex; gap: 4px; border: 1px solid var(--border); border-radius: 10px; padding: 6px; margin-bottom: 6px; }
     .mono-toolbar .tool-btn { padding: 6px 9px; }
+    /* On a phone the buttons share the row, so the last one stays inside it. */
+    @media (max-width: 520px) {
+      .mono-toolbar { flex-wrap: wrap; }
+      .mono-toolbar .tool-btn { flex: 1 1 28px; min-width: 0; padding-inline: 0; justify-content: center; }
+    }
     /* Sidecar's compose page owns a whole browser tab and centers the
        card in the viewport; here it is a block in the app's column, so
        it flows from the top. */
@@ -1264,6 +1271,10 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
       .compose-sheet { padding: 14px; border-radius: 14px; }
       .mono-kinds .compose-mode { padding: 7px 4px; gap: 5px; font-size: 12.5px; }
     }
+    /* Sidecar's sheet asks for dark checkboxes, selects and date fields; here
+       they follow the app's light or dark mode. */
+    :scope { color-scheme: inherit; }
+    html:not(.dark) :scope { --select-caret: var(--select-caret-on-light); }
     /* In the modal, the modal is the sheet. */
     /* :scope — inside @scope a selector is matched among the root's
        descendants unless it names the root itself. */
@@ -2409,6 +2420,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
             </span>
           </div>
           <span class="mono-saved compose-saved" role="status" aria-live="polite"></span>
+          <a class="mono-unsent" data-mono="unsent" href="${SCHEDULED_PATH}" hidden></a>
           <button type="button" class="mono-drafts" data-mono="drafts" title="Saved drafts" aria-label="Saved drafts"></button>
           ${opts.onExpandedChange ? '<button type="button" class="mono-expand" data-mono="expand"></button>' : ''}
           <button type="button" class="mono-close" data-mono="close" title="${opts.onClose ? 'Close' : 'Save draft and clear'}" aria-label="${opts.onClose ? 'Close' : 'Save draft and clear'}"></button>
@@ -9942,6 +9954,20 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
       else saveAndClearComposer();
     });
   }
+  // Posts of this account that no relay has yet: the way to them, while writing.
+  const unsentLink = el<HTMLAnchorElement>('unsent');
+  const unsubUnsent = unsentItems.subscribe((items) => {
+    const count = me() === mountOwner ? items.length : 0;
+    unsentLink.hidden = !count;
+    unsentLink.textContent = count ? `${count} not sent` : '';
+  });
+  unsentLink.addEventListener('click', (e) => {
+    if (e.button || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return; // a new tab: nothing closes
+    e.preventDefault();
+    if (stillPosting() || !mayLeaveRecipe()) return;
+    opts.onClose?.();
+    void goto(SCHEDULED_PATH);
+  });
 
   segs.relays.setAttribute('aria-haspopup', 'dialog');
   segs.relays.setAttribute('aria-expanded', 'false');
@@ -10451,6 +10477,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
       unsubArticleDraftId();
       unsubArticleDrafts();
       unsubUploaded();
+      unsubUnsent();
       sheetObserver?.disconnect();
       dockStripObserver?.disconnect();
       scrollTarget.removeEventListener('scroll', onScroll);

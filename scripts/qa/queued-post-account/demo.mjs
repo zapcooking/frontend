@@ -190,8 +190,7 @@ async function postRefused(d, text, { offline = false } = {}) {
     const soon = { timeout: 1000 };
     const create = page.locator('button.create-trigger');
     try {
-      if ((await create.getAttribute('aria-expanded', soon)) !== 'true') await create.click(soon);
-      await page.getByRole('button', { name: 'New post' }).click(soon);
+      await create.click(soon);
       await box.waitFor(soon);
       return true;
     } catch {

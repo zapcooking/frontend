@@ -6,7 +6,7 @@
    * scrolls the #app-scroll container back to the top on tap. Watches the
    * same #app-scroll element the rest of the app scrolls in (the layout's
    * overflow-y-auto container), with a window-scroll fallback mirroring
-   * CreateMenuButton's pattern. Mounted once in the root layout so it's
+   * CreateButton's pattern. Mounted once in the root layout so it's
    * available on every scrollable surface (feeds, recipes, profile, …).
    */
   import { onMount, onDestroy } from 'svelte';
@@ -19,7 +19,7 @@
   // Show only after scrolling at least this many px down, so it never
   // competes with page chrome when the user is already near the top.
   const SHOW_THRESHOLD_PX = 600;
-  // Matches CreateMenuButton's fade-out window, so both floating controls
+  // Matches CreateButton's fade-out window, so both floating controls
   // dim and restore in step while the user is scrolling.
   const SCROLL_IDLE_MS = 160;
 
@@ -53,7 +53,7 @@
       scrollEl.addEventListener('scroll', onScroll, { passive: true });
     }
     // Fallback for any route that scrolls the window rather than the
-    // container (matches CreateMenuButton's dual-listener approach).
+    // container (matches CreateButton's dual-listener approach).
     window.addEventListener('scroll', onScroll, { passive: true });
     onScroll();
   });
@@ -114,7 +114,7 @@
   .scroll-to-top-btn:hover {
     background-color: var(--color-bg-hover, var(--color-input-bg));
   }
-  /* Dim out of the way while scrolling — mirrors .create-trigger.is-scrolling
+  /* Dim out of the way while scrolling — mirrors .create-button.is-scrolling
      on the compose FAB so both floating controls behave identically. */
   .scroll-to-top-btn.is-scrolling {
     opacity: 0.45;
