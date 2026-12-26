@@ -28,7 +28,6 @@ const code = ts.transpileModule(
     'getRepostedBy',
     'applyRepostMetadata',
     'buildExpandedEmbeddedRepostEvent',
-    'buildExpandedTaggedRepostEvent',
     'expandRepostEvent',
     'cacheEvents',
     'getInstantCacheKey',
@@ -47,6 +46,9 @@ const makeFeed = new Function(
   'localStorage',
   `let events = []; const window = {}, $userPublickey = 'me';
   const INSTANT_CACHE_PREFIX = 'instant_', INSTANT_CACHE_MAX_EVENTS = 100;
+  // Signatures and missing notes are repostedNote.test.ts; here every copy is good.
+  const signedCopy = (e) => (e.content ? JSON.parse(e.content) : null);
+  const repostOriginals = { get: () => null, clear() {} };
   ${code}
   return { expand: expandRepostEvent, save: (list) => { events = list; return cacheEvents(); }, saveQuick: saveToInstantCache };`
 ) as (...deps: unknown[]) => {

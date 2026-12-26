@@ -13,6 +13,8 @@ export type CheckoutNotice =
   | { kind: 'contact' }
   /** Paid, but nothing was added: a person has to check the payment. */
   | { kind: 'held' }
+  /** Paid, but the payment doesn't name this account: support has to match it. */
+  | { kind: 'unmatched' }
   /** Paid, but we couldn't save the membership. Asking again is safe. */
   | { kind: 'unconfirmed' }
   /**
@@ -21,7 +23,16 @@ export type CheckoutNotice =
    */
   | { kind: 'ended' };
 
-const KINDS = ['renews', 'renewal-failed', 'founder', 'contact', 'held', 'unconfirmed', 'ended'];
+const KINDS = [
+  'renews',
+  'renewal-failed',
+  'founder',
+  'contact',
+  'held',
+  'unmatched',
+  'unconfirmed',
+  'ended'
+];
 
 /** The notice in a server's answer, if it has one. */
 export function noticeFrom(body: unknown): CheckoutNotice | null {
