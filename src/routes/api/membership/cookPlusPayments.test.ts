@@ -272,10 +272,12 @@ for (const [name, pay] of [
         }
         expect(monthsLeft()).toBe(12);
         expect(pantry.payments).toHaveLength(1);
-        expect(pantry.claims).toHaveLength(1);
+        expect(pantry.claims).toEqual([]);
         const again = await payment.page();
         expect(again.status).toBe(200);
         expect(again.body.success).toBe(true);
+        // They choose their own name, on the page after payment.
+        expect(again.body).toMatchObject({ nip05Username: null, canChooseName: true });
       });
     }
 

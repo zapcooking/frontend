@@ -38,4 +38,10 @@ describe('GET /api/nip05/check-availability', () => {
       expect(fetchMock).not.toHaveBeenCalled();
     });
   }
+
+  it("reports a name that's built into the website as taken", async () => {
+    const { data } = await check('Seth');
+    expect(data).toMatchObject({ available: false, username: 'seth' });
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
 });

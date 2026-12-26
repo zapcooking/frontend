@@ -195,6 +195,11 @@ describe('GET /api/nip05/name', () => {
     expect(await (await askName(ALICE)).json()).toEqual({ name: 'alice' });
     expect(await (await askName(BOB)).json()).toEqual({ name: null });
     expect((await askName('alice')).status).toBe(400);
+    // Its owner can't change this one.
+    expect(await (await askName(STATIC_NAMES.seth)).json()).toEqual({
+      name: 'seth',
+      builtIn: true
+    });
   });
 
   it('is a 503 nobody caches when Pantry fails', async () => {

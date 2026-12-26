@@ -8,12 +8,17 @@
   import { signNip98AuthHeader } from '$lib/nip98';
   import { sessionReadyFor } from '$lib/auth/sessionReady';
   import { lockedVaultPubkey } from '$lib/auth/lockedVault';
+  import type { NameTier } from '$lib/nip05Service';
+  import { lookupOwnName, type OwnName } from '$lib/ownName';
+  import { profileFor } from '$lib/profileStore';
   import type { MembershipStatus } from '$lib/stores/membershipStatus';
-  import { memberPlan } from '$lib/membership/memberPage';
+  import { memberPlan, nameCanGoOnProfile } from '$lib/membership/memberPage';
   import { COOK_PERK_KEYS, MEMBER_PERKS, memberPerk, perkHref } from '$lib/cookPlusCopy';
+  import AddNameToProfile from '../../components/AddNameToProfile.svelte';
+  import Nip05ClaimModal from '../../components/Nip05ClaimModal.svelte';
   import CustomAvatar from '../../components/CustomAvatar.svelte';
   import CustomName from '../../components/CustomName.svelte';
-  import ContinueAsChip from '../../components/ContinueAsChip.svelte';
+  import UnlockHere from '../../components/UnlockHere.svelte';
 
   export let pubkey: string;
   export let status: MembershipStatus;
@@ -26,6 +31,31 @@
 
   $: plan = memberPlan(status);
   $: npub = nip19.npubEncode(pubkey);
+
+  let ownName: OwnName = { known: false };
+  let namingOpen = false;
+  let addStep: AddNameToProfile['$$prop_def']['step'] = 'idle';
+
+  $: void loadName(pubkey);
+  $: address = ownName.known && ownName.name ? `${ownName.name}@zap.cooking` : null;
+  $: profile = profileFor(pubkey);
+  // Its last message stays once the name is on the profile.
+  $: offerToAdd = addStep !== 'idle' || (!!address && nameCanGoOnProfile($profile, address));
+  $: nameTier = (
+    ['founders', 'lifetime', 'pro_kitchen'].includes(status.tier) ? status.tier : 'cook_plus'
+  ) as NameTier;
+
+  async function loadName(asked: string) {
+    ownName = { known: false };
+    const found = await lookupOwnName(asked);
+    // They may have saved one while this was on its way.
+    if (asked === pubkey && !ownName.known) ownName = found;
+  }
+
+  function nameSaved({ detail }: CustomEvent<{ nip05: string }>) {
+    addStep = 'idle';
+    ownName = { known: true, name: detail.nip05.split('@')[0], builtIn: false };
+  }
 
   let openingBilling = false;
   let billingProblem: 'failed' | 'by-email' | 'locked' | 'not-approved' | null = null;
@@ -127,6 +157,44 @@
   <h1>{plan.heading}</h1>
   <p class="lede">Everything here is yours. Pick something and start cooking.</p>
 
+  {#if ownName.known}
+    <section class="name-row" aria-label="Your zap.cooking name">
+      <div class="name-line">
+        <p>
+          {#if address}
+            Your zap.cooking name: <strong>{address}</strong>
+          {:else}
+            You haven’t chosen your zap.cooking name yet.
+          {/if}
+        </p>
+        {#if !ownName.builtIn}
+          <button type="button" class="name-button" on:click={() => (namingOpen = true)}>
+            {address ? 'Change name' : 'Choose a name'}
+          </button>
+        {/if}
+      </div>
+      {#if address && offerToAdd && !namingOpen}
+        {#key address}
+          <div class="name-add">
+            <AddNameToProfile
+              {pubkey}
+              nip05={address}
+              bind:step={addStep}
+              invitation="It isn’t on your profile yet."
+            />
+          </div>
+        {/key}
+      {/if}
+    </section>
+    <Nip05ClaimModal
+      bind:open={namingOpen}
+      {pubkey}
+      tier={nameTier}
+      currentNip05={address}
+      on:claimed={nameSaved}
+    />
+  {/if}
+
   <section aria-labelledby="cook-heading">
     <h2 id="cook-heading">Cook with it</h2>
     <ul class="cook-grid">
@@ -201,7 +269,7 @@
         {/if}
       </div>
       {#if billingProblem === 'locked' && $lockedVaultPubkey}
-        <div class="manage-unlock"><ContinueAsChip pubkey={$lockedVaultPubkey} /></div>
+        <UnlockHere pubkey={$lockedVaultPubkey} />
       {/if}
     {/if}
   </div>
@@ -257,6 +325,49 @@
   .lede {
     margin: 0.5rem 0 0;
     color: var(--color-text-secondary);
+  }
+
+  .name-row {
+    margin-top: 1.25rem;
+    padding: 0.75rem 1rem;
+    border: 1px solid var(--color-input-border);
+    border-radius: 0.875rem;
+  }
+
+  .name-line {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.25rem 1rem;
+  }
+
+  .name-line p {
+    margin: 0;
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+
+  .name-line strong {
+    color: var(--color-text-primary);
+  }
+
+  .name-button {
+    min-height: 44px;
+    padding: 0;
+    border: 0;
+    background: none;
+    color: var(--color-text-primary);
+    font-weight: 700;
+    font-size: 0.9375rem;
+    text-decoration: underline;
+    text-decoration-color: var(--color-primary);
+    text-underline-offset: 4px;
+    cursor: pointer;
+  }
+
+  .name-add {
+    margin: 0.5rem 0 0.25rem;
   }
 
   h2 {
@@ -434,20 +545,6 @@
   .manage > button:disabled {
     opacity: 0.6;
     cursor: default;
-  }
-
-  .manage-unlock {
-    margin-top: 0.75rem;
-  }
-
-  /* On phones the button is cut short to fit the header. Here there's room, and
-     it has to say what it does. */
-  .manage-unlock :global(.continue-chip) {
-    max-width: 100%;
-  }
-
-  .manage-unlock :global(.continue-chip-prefix) {
-    display: inline;
   }
 
   .manage-failed {

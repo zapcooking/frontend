@@ -4,26 +4,28 @@ import { get } from 'svelte/store';
 import { profileCacheManager } from './profileCache';
 import { ndk } from './nostr';
 import { signNip98AuthHeader } from './nip98';
-import { updateOwnKind0 } from './ownKind0';
+import { loadLatestKind0, publishKind0Changes, withPendingKind0 } from './ownKind0';
+import { rememberOwnName } from './ownName';
+import { ingestProfileEvent } from './profileResolver';
 import { isReservedName } from './reservedNames';
+import { clearVanityDirectoryCache } from './vanityUrl';
+import { isZapCookingAddress } from './zapCookingAddress';
 
 /**
  * NIP-05 Service
  * Handles claiming and managing zap.cooking NIP-05 identifiers for paid members
  */
 
-export interface Nip05Claim {
-  username: string;
-  pubkey: string;
-  tier: 'cook_plus' | 'pro_kitchen' | 'founders';
-  claimedAt: number;
-}
+/** The plans whose members choose a name. Our server goes by the membership record instead. */
+export type NameTier = 'cook_plus' | 'pro_kitchen' | 'founders' | 'lifetime';
 
 export interface Nip05ClaimResult {
   success: boolean;
   nip05?: string;
   username?: string;
   error?: string;
+  /** True: our server said no, so nothing changed. False: no clear answer, so we don't know. */
+  refused?: boolean;
 }
 
 /** `unknown`: it couldn't be checked, so don't say it's taken. */
@@ -60,7 +62,7 @@ export async function checkUsername(username: string): Promise<'free' | 'taken' 
 export async function claimNip05(
   username: string,
   pubkey: string,
-  tier: 'cook_plus' | 'pro_kitchen' | 'founders'
+  tier: NameTier
 ): Promise<Nip05ClaimResult> {
   if (!browser) {
     return { success: false, error: 'Browser environment required' };
@@ -106,10 +108,15 @@ export async function claimNip05(
     if (!response.ok || !data.success) {
       return {
         success: false,
-        error: data.error || 'Failed to claim NIP-05'
+        error: data.error || 'Failed to claim NIP-05',
+        // A 5xx can also mean that our server got no answer from Pantry.
+        refused: response.status < 500
       };
     }
-    
+
+    rememberOwnName(pubkey, data.username);
+    clearVanityDirectoryCache(); // Share links use the name.
+
     return {
       success: true,
       nip05: data.nip05,
@@ -119,56 +126,64 @@ export async function claimNip05(
     console.error('[NIP-05] Error claiming NIP-05:', error);
     return {
       success: false,
-      error: error.message || 'Failed to claim NIP-05'
+      error: error.message || 'Failed to claim NIP-05',
+      refused: false
     };
   }
 }
 
 /**
- * Generate a suggested username from a pubkey or profile name
+ * A name to offer, made from the one on their profile, or '' if nothing usable is left:
+ * "Zap Cooking" gives zap_cooking, "seth.sager" gives sethsager and "寿司" gives nothing.
  */
-export function generateSuggestedUsername(pubkey: string, displayName?: string): string {
-  // If display name exists, try to use it
-  if (displayName) {
-    // Clean the display name: remove spaces, special chars, make lowercase
-    const cleaned = displayName
-      .toLowerCase()
-      .replace(/[^a-z0-9_]/g, '')
-      .substring(0, 20);
-    
-    if (cleaned.length >= 3) {
-      return cleaned;
-    }
-  }
-  
-  // Fall back to using first 8 chars of pubkey
-  return pubkey.substring(0, 8).toLowerCase();
+export function suggestedName(profile: { name?: string; display_name?: string }): string {
+  const name = (profile.name?.trim() || profile.display_name || '')
+    .toLowerCase()
+    .replace(/\s+/g, '_')
+    .replace(/[^a-z0-9_]/g, '')
+    .replace(/_+/g, '_')
+    .replace(/^_/, '')
+    .slice(0, 20)
+    .replace(/_$/, '');
+  return name.length >= 3 ? name : '';
 }
 
+/** What happened to the profile. `ask`: it shows an address from another site, so ask first. */
+export type ProfileStep =
+  | { status: 'added' }
+  | { status: 'ask'; other: string }
+  | { status: 'failed' };
+
 /**
- * Update user's profile with NIP-05 identifier.
- * Changes only `nip05`; every other field of the latest kind:0 is kept
- * (see ownKind0). Returns false — publishing nothing — when the current
- * profile can't be loaded for certain; callers tell the user to retry
- * or add it in profile settings.
+ * Put a member's zap.cooking name on their profile. Only `nip05` changes. It's read from the
+ * same fresh profile that gets updated, and an address from another site is only replaced when
+ * it's the one they agreed to replace.
  */
-export async function updateProfileWithNip05(
+export async function addNameToProfile(
   ndk: NDK,
   pubkey: string,
-  nip05: string
-): Promise<boolean> {
+  nip05: string,
+  agreedToReplace?: string
+): Promise<ProfileStep> {
   try {
-    const { relayCount } = await updateOwnKind0(ndk, pubkey, { nip05 });
-    console.log('[NIP-05] Profile updated with NIP-05, published to', relayCount, 'relays');
-
+    const loaded = withPendingKind0(ndk, pubkey, await loadLatestKind0(ndk, pubkey));
+    const found = loaded.status === 'found' ? loaded.content.nip05 : '';
+    const now = typeof found === 'string' ? found.trim() : '';
+    if (loaded.status === 'found' && now.toLowerCase() === nip05) {
+      ingestProfileEvent(pubkey, loaded.event);
+      return { status: 'added' };
+    }
+    if (now && !isZapCookingAddress(now) && now !== agreedToReplace) {
+      return { status: 'ask', other: now };
+    }
+    await publishKind0Changes(ndk, pubkey, loaded, { nip05 });
     // CustomName/CustomAvatar still read profileCache until they move to
     // the profile store; the resolver cache is already updated.
     profileCacheManager.invalidateProfile(pubkey);
-
-    return true;
+    return { status: 'added' };
   } catch (error) {
-    console.error('Failed to update profile with NIP-05:', error);
-    return false;
+    console.error('[NIP-05] The name was not added to the profile:', error);
+    return { status: 'failed' };
   }
 }
 

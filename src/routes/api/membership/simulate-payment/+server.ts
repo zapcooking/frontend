@@ -135,37 +135,6 @@ export const POST: RequestHandler = async ({ request, platform }) => {
       throw new Error(errorData.error || `Failed to add member: ${addMemberRes.status}`);
     }
     
-    // Auto-claim NIP-05 for the new member
-    let nip05: string | null = null;
-    let nip05Username: string | null = null;
-    
-    try {
-      const suggestedUsername = pubkey.substring(0, 8).toLowerCase();
-      
-      console.log('[Simulate Payment] Auto-claiming NIP-05:', suggestedUsername);
-      
-      const nip05Res = await fetch(pantryUrl('/api/nip05/claim'), {
-        method: 'POST',
-        headers: {
-          'Authorization': `Bearer ${API_SECRET}`,
-          'Content-Type': 'application/json'
-        },
-        body: JSON.stringify({
-          username: suggestedUsername,
-          pubkey,
-          tier: tier as 'cook' | 'pro'
-        })
-      });
-      
-      if (nip05Res.ok) {
-        nip05Username = suggestedUsername;
-        nip05 = `${suggestedUsername}@zap.cooking`;
-        console.log('[Simulate Payment] NIP-05 claimed:', nip05);
-      }
-    } catch (nip05Error) {
-      console.warn('[Simulate Payment] NIP-05 auto-claim error:', nip05Error);
-    }
-    
     console.log('[Simulate Payment] Membership activated successfully');
     
     return json({
@@ -176,8 +145,9 @@ export const POST: RequestHandler = async ({ request, platform }) => {
       tier,
       period,
       subscriptionEnd: subscriptionEnd.toISOString(),
-      nip05,
-      nip05Username
+      // The page after payment asks for a name.
+      nip05: null,
+      nip05Username: null
     });
     
   } catch (error: any) {

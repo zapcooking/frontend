@@ -1,7 +1,9 @@
 /**
- * The zap.cooking name one account has, for its share links.
+ * The zap.cooking name one account has, for its share links and its Membership page.
  *
- * GET /api/nip05/name?pubkey=<hex> -> { name: string | null }
+ * GET /api/nip05/name?pubkey=<hex> -> { name: string | null, builtIn?: true }
+ *
+ * `builtIn`: the name is kept in our code, so its owner can't change it.
  *
  * 503, not cached, when Pantry can't say or the request can't be counted. 429 for a visitor who asks about many
  * accounts, so members' names can't be collected with a script. Only lookups that go
@@ -10,7 +12,7 @@
 
 import { json, type RequestHandler } from '@sveltejs/kit';
 import { env } from '$env/dynamic/private';
-import { knownName, lookupName } from '$lib/handleDirectory.server';
+import { isBuiltInName, knownName, lookupName } from '$lib/handleDirectory.server';
 import { countRequest } from '$lib/rateCounter.server';
 
 const unavailable = () =>
@@ -47,5 +49,9 @@ export const GET: RequestHandler = async ({ url, platform, getClientAddress }) =
   }
   const found = await lookupName(pubkey, platform?.env?.RELAY_API_SECRET || env.RELAY_API_SECRET);
   if (!found.ok) return unavailable();
-  return json({ name: found.value }, { headers: { 'Cache-Control': 'public, max-age=60' } });
+  const builtIn = found.value !== null && isBuiltInName(found.value);
+  return json(
+    { name: found.value, ...(builtIn && { builtIn }) },
+    { headers: { 'Cache-Control': 'public, max-age=60' } }
+  );
 };

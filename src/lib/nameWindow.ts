@@ -2,8 +2,9 @@
 export const NAME_TAKEN = 'That name is taken. Try another.';
 export const NAME_NOT_CHECKED = 'We couldn’t check that name. Try again.';
 export const NAME_NOT_SAVED = 'We couldn’t save your name. Try again.';
-export const NAME_NOT_ON_PROFILE =
-  'Your name is saved, but we couldn’t add it to your profile. You can add it yourself: edit your profile and put it in the NIP-05 field.';
+/** Their key is in a passkey login that's locked. It comes with a button that unlocks it. */
+export const NAME_LOCKED = 'Unlock with your passkey, then try again.';
+export const NAME_ALREADY_YOURS = 'That’s already your name.';
 
 /** Our server says the same when there's no membership and when it couldn't check. */
 export const NAME_NO_MEMBERSHIP =
@@ -32,3 +33,17 @@ const SAID: Record<string, string> = {
 /** Anything else, such as a server's own error text, isn't shown as it is. */
 export const nameProblem = (error: string | undefined): string =>
   (error && Object.hasOwn(SAID, error) && SAID[error]) || NAME_NOT_SAVED;
+
+/**
+ * Why a name wasn't saved. `current` is the name they had for certain when they pressed the
+ * button, if any: only a clear no from our server means they still have it.
+ */
+export function saveProblem(
+  result: { error?: string; refused?: boolean },
+  current: string | null = null
+): string {
+  const problem = nameProblem(result.error);
+  return problem === NAME_NOT_SAVED && result.refused && current
+    ? `We couldn’t change your name. You’re still ${current}. Try again.`
+    : problem;
+}
