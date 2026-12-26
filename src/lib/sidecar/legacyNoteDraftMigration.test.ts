@@ -20,7 +20,7 @@ describe('parseLegacyNoteDraft', () => {
     expect(parsed!.fields.poll).toBeNull();
   });
 
-  it('migrates a legacy poll draft including zap poll settings', () => {
+  it('migrates a legacy zap poll draft as an ordinary poll', () => {
     const raw = JSON.stringify({
       content: 'What should I bake tonight?',
       zapPoll: {
@@ -41,7 +41,8 @@ describe('parseLegacyNoteDraft', () => {
     expect(parsed!.fields.text).toBe('What should I bake tonight?');
     expect(parsed!.fields.media).toEqual([]);
     expect(parsed!.fields.poll?.options).toEqual(['Sourdough', 'Brioche']);
-    expect(parsed!.fields.poll?.zapPoll).toEqual({ enabled: true, minSats: 21, maxSats: 1000 });
+    expect(parsed!.fields.poll?.ends).toEqual({ kind: 'in', secs: 86400 });
+    expect(parsed!.fields.poll).not.toHaveProperty('zapPoll');
   });
 
   it('skips temporary rescheduling copies so scheduled posts are never duplicated as drafts', () => {

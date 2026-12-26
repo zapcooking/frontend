@@ -11,7 +11,7 @@
 import { describe, it, expect } from 'vitest';
 import type { Event } from 'nostr-tools';
 import { composeNoteContent, imetaTagsForMedia, type MediaAttachment } from './composerMedia';
-import { buildPollTags, buildZapPollTags, type PollConfig, type ZapPollConfig } from './polls';
+import { buildPollTags, type PollConfig } from './polls';
 import { pollCloseForSchedule } from './composerSchedule';
 import type { ScheduledItem, ScheduleStatus } from './scheduleClient';
 import {
@@ -210,7 +210,7 @@ describe('previewOf', () => {
     expect(previewOf(poll)).toMatchObject({ kind: 'Poll', text: 'Tonight?', pollOptions: ['Roast', 'Curry'] });
     const zap = composed('Tonight?', [], {
       kind: 6969,
-      tags: buildZapPollTags({ options: [{ id: '0', label: 'Roast' }, { id: '1', label: 'Curry' }], pollType: 'singlechoice' })
+      tags: [['poll_option', '0', 'Roast'], ['poll_option', '1', 'Curry'], ['polltype', 'singlechoice']]
     });
     expect(previewOf(zap)).toMatchObject({ kind: 'Zap poll', pollOptions: ['Roast', 'Curry'] });
   });
@@ -264,7 +264,6 @@ describe('restoreForComposer', () => {
     expect(restored.notRestored).toEqual([]);
     expect(restored.restore).toEqual({
       poll: null,
-      zapPoll: null,
       relayMode: 'pantry',
       sensitive: false,
       publishAt: original.created_at,
@@ -297,7 +296,6 @@ describe('restoreForComposer', () => {
 
     expect(notRestored).toEqual([]);
     expect(draft.content).toBe('Tonight?');
-    expect(restore.zapPoll).toBeNull();
     expect(restore.poll).toEqual({ ...config, endsAt: later + 86400 });
 
     // Scheduled again for a new time, it runs one day from THAT time.
@@ -305,18 +303,26 @@ describe('restoreForComposer', () => {
     expect(pollCloseForSchedule(restore.poll!.endsAt, later, newPublishAt)).toBe(newPublishAt + 86400);
   });
 
-  it('a zap poll: options, type, limits and duration come back', () => {
-    const config: ZapPollConfig = {
+  it('a zap poll scheduled before they were removed comes back as an ordinary poll, and says so', () => {
+    const original = composed('Tonight?', [], {
+      kind: 6969,
+      tags: [
+        ['p', 'a'.repeat(64)],
+        ['poll_option', '0', 'Roast'],
+        ['poll_option', '1', 'Curry'],
+        ['polltype', 'singlechoice'],
+        ['closed_at', String(NOW + 3600 + 7200)],
+        ['value_minimum', '21']
+      ]
+    });
+    const { restore, notRestored } = restoreForComposer(item({ event: original }), NOW);
+    expect(restore.poll).toEqual({
       options: [{ id: '0', label: 'Roast' }, { id: '1', label: 'Curry' }],
       pollType: 'singlechoice',
-      closedAt: NOW + 3600 + 7200,
-      valueMinimum: 21,
-      valueMaximum: 2100
-    };
-    const original = composed('Tonight?', [], { kind: 6969, tags: [['p', 'a'.repeat(64)], ...buildZapPollTags(config)] });
-    const { restore } = restoreForComposer(item({ event: original }), NOW);
-    expect(restore.poll).toBeNull();
-    expect(restore.zapPoll).toEqual({ ...config, closedAt: NOW + 7200 });
+      endsAt: NOW + 7200
+    });
+    expect(notRestored).toHaveLength(1);
+    expect(notRestored[0]).toContain('regular poll');
   });
 
   it('an open-ended poll stays open-ended', () => {

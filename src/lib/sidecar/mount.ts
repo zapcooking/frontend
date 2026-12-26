@@ -248,7 +248,6 @@ import SmileyIcon from 'phosphor-svelte/lib/Smiley';
 import GlobeIcon from 'phosphor-svelte/lib/Globe';
 import StorefrontIcon from 'phosphor-svelte/lib/Storefront';
 import SparkleIcon from 'phosphor-svelte/lib/Sparkle';
-import LightningIcon from 'phosphor-svelte/lib/Lightning';
 import ClockIcon from 'phosphor-svelte/lib/Clock';
 import CalendarBlankIcon from 'phosphor-svelte/lib/CalendarBlank';
 import FolderSimpleIcon from 'phosphor-svelte/lib/FolderSimple';
@@ -2039,67 +2038,6 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
       color: var(--muted, #999);
       line-height: 1.4;
     }
-    .mono-zap-poll-card {
-      margin: 0 0 10px;
-      padding: 10px 12px;
-      border-radius: 10px;
-      border: 1px solid var(--border, #333);
-      background: var(--bg-2, #191a1c);
-      display: flex;
-      flex-direction: column;
-      gap: 8px;
-    }
-    .mono-zap-poll-card.is-on {
-      border-color: color-mix(in srgb, #f59e0b 55%, var(--border, #333));
-      background: color-mix(in srgb, #f59e0b 8%, var(--bg-2, #191a1c));
-    }
-    .mono-zap-poll-head {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 10px;
-      cursor: pointer;
-      font-size: 13px;
-      font-weight: 600;
-      color: var(--text, #fff);
-    }
-    .mono-zap-poll-label {
-      display: inline-flex;
-      align-items: center;
-      gap: 6px;
-    }
-    .mono-zap-poll-label .mono-ico {
-      color: #f59e0b;
-    }
-    .mono-zap-poll-sub {
-      margin: 0;
-      font-size: 12px;
-      color: var(--muted, #999);
-    }
-    .mono-zap-poll-sats {
-      display: grid;
-      grid-template-columns: 1fr 1fr;
-      gap: 8px;
-    }
-    .mono-zap-poll-sats label {
-      display: flex;
-      flex-direction: column;
-      gap: 4px;
-      font-size: 11px;
-      font-weight: 600;
-      color: var(--muted, #999);
-    }
-    .mono-zap-poll-sats input {
-      width: 100%;
-      box-sizing: border-box;
-      padding: 6px 8px;
-      border-radius: 8px;
-      border: 1px solid var(--border, #333);
-      background: var(--bg, #111);
-      color: var(--text, #fff);
-      font: inherit;
-      font-size: 13px;
-    }
     .mono-poll-opt-img-btn {
       flex: 0 0 auto;
       display: inline-flex;
@@ -3224,11 +3162,11 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
       .map((m) => ({ ...(m as unknown as DraftMedia) }));
   }
 
-  /** The poll of a saved reply, as it was written: zap settings, "1 day" and all. */
+  /** The poll of a saved reply, as it was written, "1 day" and all. */
   const replyPollDraft = (rec: ReplyDraftRecord, nowSecs: number): PollDraft | null =>
     rec.pollDraft
       ? (JSON.parse(JSON.stringify(rec.pollDraft)) as PollDraft)
-      : pollDraftFromRestore(rec.poll, null, nowSecs);
+      : pollDraftFromRestore(rec.poll, nowSecs);
 
   function replyDraftsForMe() {
     const pk = me();
@@ -6516,7 +6454,6 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
           poll: pollDraft as PollDraft,
           nowSecs,
           scheduleTime,
-          pubkey: me(),
           relays: pollRelays,
           configuredAt: pollConfiguredAt
         })
@@ -7776,7 +7713,6 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
   function decoratePollOptions() {
     const p = pollDraft as PollDraft | null;
     if (!p) return;
-    const isZap = !!p.zapPoll?.enabled;
     const listEl = pollEditor.wrap.querySelector<HTMLElement>('.poll-options');
     if (!listEl) return;
     const rows = Array.from(listEl.querySelectorAll<HTMLElement>('.poll-option'));
@@ -7803,7 +7739,6 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
           true
         );
       }
-      if (isZap) return;
       const imgUrl = p.optionImages?.[idx];
       if (imgUrl) {
         const wrap = document.createElement('div');
@@ -7881,81 +7816,6 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
   function decoratePollEditor() {
     const p = pollDraft as PollDraft | null;
     if (!p) return;
-    pollEditor.wrap.querySelector('.mono-zap-poll-card')?.remove();
-    const isZap = !!p.zapPoll?.enabled;
-    const card = document.createElement('div');
-    card.className = 'mono-zap-poll-card' + (isZap ? ' is-on' : '');
-    const head = document.createElement('label');
-    head.className = 'mono-zap-poll-head';
-    const left = document.createElement('span');
-    left.className = 'mono-zap-poll-label';
-    left.append(ph(LightningIcon, 16, 'fill'), document.createTextNode('Zap Poll'));
-    const toggle = document.createElement('input');
-    toggle.type = 'checkbox';
-    toggle.checked = isZap;
-    toggle.setAttribute('data-mono', 'zap-poll-toggle');
-    toggle.addEventListener('change', () => {
-      if (toggle.checked) {
-        p.zapPoll = {
-          enabled: true,
-          minSats: p.zapPoll?.minSats ?? 21,
-          maxSats: p.zapPoll?.maxSats ?? 21000
-        };
-      } else {
-        delete p.zapPoll;
-      }
-      draftSaveSoon();
-      refreshPostState();
-      decoratePollEditor();
-    });
-    head.append(left, toggle);
-    card.appendChild(head);
-
-    const sub = document.createElement('p');
-    sub.className = 'mono-zap-poll-sub';
-    sub.textContent = isZap
-      ? 'Voters cast votes by zapping sats (kind 6969).'
-      : 'Turn on to let voters vote with Lightning zaps instead of a standard NIP-88 poll.';
-    card.appendChild(sub);
-
-    if (isZap && p.zapPoll) {
-      const satsRow = document.createElement('div');
-      satsRow.className = 'mono-zap-poll-sats';
-      const minLbl = document.createElement('label');
-      minLbl.textContent = 'Min sats';
-      const minInp = document.createElement('input');
-      minInp.type = 'number';
-      minInp.min = '1';
-      minInp.value = String(p.zapPoll.minSats ?? 21);
-      minInp.setAttribute('data-mono', 'zap-poll-min');
-      minInp.addEventListener('input', () => {
-        if (!p.zapPoll) return;
-        p.zapPoll.minSats = Math.max(1, parseInt(minInp.value, 10) || 1);
-        draftSaveSoon();
-      });
-      minLbl.appendChild(minInp);
-
-      const maxLbl = document.createElement('label');
-      maxLbl.textContent = 'Max sats (optional)';
-      const maxInp = document.createElement('input');
-      maxInp.type = 'number';
-      maxInp.min = '0';
-      maxInp.placeholder = 'No max';
-      maxInp.value = p.zapPoll.maxSats ? String(p.zapPoll.maxSats) : '';
-      maxInp.setAttribute('data-mono', 'zap-poll-max');
-      maxInp.addEventListener('input', () => {
-        if (!p.zapPoll) return;
-        const parsed = parseInt(maxInp.value, 10);
-        p.zapPoll.maxSats = Number.isFinite(parsed) && parsed > 0 ? parsed : undefined;
-        draftSaveSoon();
-      });
-      maxLbl.appendChild(maxInp);
-
-      satsRow.append(minLbl, maxLbl);
-      card.appendChild(satsRow);
-    }
-
-    pollEditor.wrap.prepend(card);
     const addOptBtn = pollEditor.wrap.querySelector<HTMLButtonElement>('.poll-add-option');
     if (addOptBtn && !addOptBtn.dataset.monoImgHooked) {
       addOptBtn.dataset.monoImgHooked = '1';
@@ -10167,7 +10027,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
           rawMedia.map((a) => a.url).filter(Boolean)
         )
       : restoredContent;
-    const restoredPoll = pollDraftFromRestore(restore.poll, restore.zapPoll, nowSecs);
+    const restoredPoll = pollDraftFromRestore(restore.poll, nowSecs);
     rescheduling = restore.rescheduling ?? parseReschedulingTarget(restoredDraft?.rescheduling);
     replacesUnsent =
       restore.replacesUnsent ||

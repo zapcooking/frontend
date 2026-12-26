@@ -222,7 +222,6 @@
 		if (isPoll && draft.poll) {
 			const filled = draft.poll.options.filter((o) => typeof o === 'string' && o.trim()).length;
 			meta.push(`${filled} option${filled === 1 ? '' : 's'}`);
-			if (draft.poll.zapPoll?.enabled) meta.push('Zap Poll');
 		} else if (draft.media.length) {
 			meta.push(`${draft.media.length} attachment${draft.media.length === 1 ? '' : 's'}`);
 		}

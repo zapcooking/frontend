@@ -309,13 +309,13 @@
     // they survive a reload: once the original is cancelled this is the
     // only copy. An unsent post's row goes with it, unless it's a poll: the
     // draft doesn't hold those, so posting it later mustn't remove the row.
-    const { poll, zapPoll, replacesUnsent } = restored.restore;
+    const { poll, replacesUnsent } = restored.restore;
     try {
       localStorage.setItem(
         draftKey(NOTE_DRAFT, $draftOwner),
         JSON.stringify({
           ...restored.draft,
-          ...(poll || zapPoll ? {} : { replacesUnsent }),
+          ...(poll ? {} : { replacesUnsent }),
           savedAt: Date.now()
         })
       );
