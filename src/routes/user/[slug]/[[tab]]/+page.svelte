@@ -40,6 +40,8 @@
   import FoodstrFeedOptimized from '../../../../components/FoodstrFeedOptimized.svelte';
   import ShareMyRecipesAction from '../../../../components/ShareMyRecipesAction.svelte';
   import FloppyDiskIcon from 'phosphor-svelte/lib/FloppyDisk';
+  import EyeSlashIcon from 'phosphor-svelte/lib/EyeSlash';
+  import { SENSITIVE_LABEL, isCovered, revealedPosts } from '$lib/contentWarning';
   import PlayIcon from 'phosphor-svelte/lib/Play';
   import { onMount, onDestroy } from 'svelte';
   import { RECIPE_TAGS, isHiddenRecipeEvent } from '$lib/consts';
@@ -2128,7 +2130,12 @@
       <div class="media-grid">
         {#each shownMedia as item}
           <a href={getMediaEventUrl(item.event)} class="media-tile">
-            {#if item.type === 'video'}
+            {#if isCovered(item.event, $revealedPosts)}
+              <div class="media-tile-covered">
+                <EyeSlashIcon size={24} aria-hidden="true" />
+                {SENSITIVE_LABEL}
+              </div>
+            {:else if item.type === 'video'}
               <video
                 src={item.url}
                 class="media-tile-img"
@@ -2461,6 +2468,21 @@
     display: flex;
     align-items: center;
     justify-content: center;
+  }
+
+  .media-tile-covered {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 0.25rem;
+    width: 100%;
+    height: 100%;
+    padding: 0.5rem;
+    font-size: 0.75rem;
+    text-align: center;
+    color: var(--color-text-secondary);
+    background: var(--color-bg-secondary);
   }
 
   .media-tile-skeleton {

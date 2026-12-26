@@ -11,6 +11,7 @@
   import CheffyIcon from './icons/CheffyIcon.svelte';
   import CheffyNoteReview from './CheffyNoteReview.svelte';
   import { extractImageUrls } from '$lib/imageUrls';
+  import { isCovered, revealedPosts } from '$lib/contentWarning';
 
   export let event: NDKEvent;
   /** Hover/padding wrapper class from the host action row. */
@@ -23,7 +24,8 @@
   let open = false;
   let imageUrls: string[] = [];
 
-  $: imageUrls = extractImageUrls(event?.content || '');
+  // Cheffy opens on the photos, so a covered post has to be shown first.
+  $: imageUrls = isCovered(event, $revealedPosts) ? [] : extractImageUrls(event?.content || '');
 </script>
 
 {#if imageUrls.length > 0}

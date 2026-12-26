@@ -17,6 +17,7 @@ import { sanitizeHTML } from '$lib/sanitize';
 // because only imageUrls[0] is ever rendered and stripImageUrls only
 // cares about a per-URL yes/no.
 import { isImageUrl, extractImageUrls } from '$lib/imageUrls';
+import { previewContent } from '$lib/contentWarning';
 
 // URL pattern for stripping — kept local: stripImageUrls replaces over
 // the whole content string, which is a different job than extraction.
@@ -130,7 +131,7 @@ export type ImageFormat = 'square' | 'landscape';
  * Generate a filename for the shared image
  */
 export function generateImageFilename(event: NDKEvent): string {
-  const content = event.content || '';
+  const content = previewContent(event);
   const words = content
     .split(/\s+/)
     .slice(0, 5)
@@ -623,11 +624,17 @@ export async function generateNoteImage(
     return null;
   }
 
+  // The picture leaves the site, where nothing covers it: a sensitive post keeps
+  // its words and photos out of it, also when the reader has it open.
+  const shown = Object.create(event, {
+    content: { value: previewContent(event) }
+  }) as NDKEvent;
+
   // Wrap entire generation with a 15-second timeout
   try {
     return await withTimeout(
       generateNoteImageInternal(
-        event,
+        shown,
         engagementData,
         format,
         showQR,

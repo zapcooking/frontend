@@ -31,6 +31,7 @@
   import { notificationsNavTick } from '$lib/notificationsNav';
   import { muteListStore } from '$lib/muteListStore';
   import { hiddenPosts } from '$lib/deletedPosts';
+  import { SENSITIVE_LABEL, isSensitive } from '$lib/contentWarning';
   import { resolveProfileByPubkey, getDisplayName } from '$lib/profileResolver';
   import { resolveNote, resolveRecipe } from '$lib/utils/nostrRefs';
   import {
@@ -365,6 +366,7 @@
   function buildContextPreview(event: NDKEvent): ContextPreview {
     const kind = event.kind || 1;
     const pubkey = event.pubkey;
+    if (isSensitive(event)) return { kind, pubkey, preview: SENSITIVE_LABEL };
 
     if (kind === 30023) {
       const title =

@@ -5,6 +5,7 @@ import { NDKKind, NDKRelaySet } from '@nostr-dev-kit/ndk';
 import type { NDKEvent, NDKFilter, NDKSubscription } from '@nostr-dev-kit/ndk';
 import { userPublickey } from '$lib/nostr';
 import { muteListStore, mutedPubkeys } from '$lib/muteListStore';
+import { previewContent } from '$lib/contentWarning';
 import { hiddenPosts } from '$lib/deletedPosts';
 import { isBlockedReadsPointerClient, readsModerationVersion } from '$lib/reads/moderationClient';
 import {
@@ -967,7 +968,7 @@ export function parseNotification(event: NDKEvent, userPubkey: string): Notifica
         eventId: event.id,
         targetEventId: replyToEvent,
         threadIds: threadIdsOf(event),
-        content: cleanContentForPreview(event.content || '')
+        content: cleanContentForPreview(previewContent(event))
       };
     }
 
@@ -983,7 +984,7 @@ export function parseNotification(event: NDKEvent, userPubkey: string): Notifica
         eventId: event.id,
         targetEventId: parentETag?.[1],
         threadIds: threadIdsOf(event),
-        content: cleanContentForPreview(event.content || ''),
+        content: cleanContentForPreview(previewContent(event)),
         ...(plated ? { plated } : {})
       };
     }

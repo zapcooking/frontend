@@ -222,6 +222,7 @@ export function addOptimisticMessage(
 		groupId,
 		sender,
 		content,
+		warning: undefined,
 		created_at: Math.floor(Date.now() / 1000),
 		status: 'pending',
 		tempId
@@ -612,6 +613,7 @@ export async function initGroupSubscription(ndkInstance: NDK, userPubkey?: strin
 							groupId: msg.groupId,
 							sender: msg.sender,
 							content: msg.content,
+							warning: msg.warning,
 							created_at: msg.created_at
 						});
 					}
@@ -665,6 +667,7 @@ export async function initGroupSubscription(ndkInstance: NDK, userPubkey?: strin
 							groupId: message.groupId,
 							sender: message.sender,
 							content: message.content,
+							warning: message.warning,
 							created_at: message.created_at,
 							cachedAt: Date.now()
 						});
@@ -691,6 +694,7 @@ export async function initGroupSubscription(ndkInstance: NDK, userPubkey?: strin
 						groupId: message.groupId,
 						sender: message.sender,
 						content: message.content,
+						warning: message.warning,
 						created_at: message.created_at,
 						cachedAt: Date.now()
 					});
@@ -739,6 +743,7 @@ export async function initGroupSubscription(ndkInstance: NDK, userPubkey?: strin
 							groupId: message.groupId,
 							sender: message.sender,
 							content: message.content,
+							warning: message.warning,
 							created_at: message.created_at,
 							cachedAt: Date.now()
 						});
@@ -798,6 +803,7 @@ async function restartLiveSubscription(ndkInstance: NDK) {
 					groupId: message.groupId,
 					sender: message.sender,
 					content: message.content,
+					warning: message.warning,
 					created_at: message.created_at,
 					cachedAt: Date.now()
 				});

@@ -42,6 +42,7 @@
   import FreshMenuItems from './FreshMenuItems.svelte';
   import NoteContent from './NoteContent.svelte';
   import MediaCarousel from './MediaCarousel.svelte';
+  import SensitiveCover from './SensitiveCover.svelte';
   import CheffyMediaReview from './CheffyMediaReview.svelte';
   import PollDisplay from './PollDisplay.svelte';
   import RecipeCard from './RecipeCard.svelte';
@@ -235,6 +236,7 @@
     </div>
   {:else if kind === 'article'}
     {#if article}
+      <SensitiveCover {event}>
       <div class="mb-3">
         <ArticleCard
           {event}
@@ -247,6 +249,7 @@
           showBookmark={false}
         />
       </div>
+      </SensitiveCover>
     {/if}
   {:else}
     {#if parentId}
@@ -294,6 +297,7 @@
       {/if}
     {/if}
 
+    <SensitiveCover {event}>
     {#if kind === 'poll'}
       <PollDisplay {event} />
     {:else if text}
@@ -369,6 +373,7 @@
         </CheffyMediaReview>
       </div>
     {/if}
+    </SensitiveCover>
   {/if}
 
   {#if visible}

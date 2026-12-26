@@ -70,6 +70,8 @@
   import NoteContent from './NoteContent.svelte';
   import PollDisplay from './PollDisplay.svelte';
   import MediaCarousel from './MediaCarousel.svelte';
+  import SensitiveCover from './SensitiveCover.svelte';
+  import { isSensitive, previewContent } from '$lib/contentWarning';
   import AuthorName from './AuthorName.svelte';
   import CustomName from './CustomName.svelte';
   import PowBadge from './PowBadge.svelte';
@@ -4332,7 +4334,7 @@
         // token), then the text itself is built by the shared $lib/notePreview
         // builder — the same stripping, paragraph-preserving and truncation
         // rules the Fresh feed's quote blocks use.
-        const noteContent = parentNote.content || '';
+        const noteContent = previewContent(parentNote);
         const mentionNames = new Map<string, string>();
         const mentionTokens = [
           ...new Set(
@@ -4370,7 +4372,9 @@
 
         // First image in the quoted note, so the embed can show a media
         // preview rather than only stripped text.
-        const previewImage = getImageUrls(parentNote).find((u) => isImageUrl(u));
+        const previewImage = isSensitive(parentNote)
+          ? undefined
+          : getImageUrls(parentNote).find((u) => isImageUrl(u));
 
         const result: ReplyContextResult = {
           authorName,
@@ -4478,7 +4482,7 @@
 
               referencedNote = {
                 id: refEvent.id,
-                content: refEvent.content,
+                content: previewContent(refEvent),
                 authorName: refAuthorName,
                 authorPicture: refAuthorPicture,
                 authorPubkey: getAuthorKey(refEvent),
@@ -4585,7 +4589,7 @@
 
               referencedNote = {
                 id: refEvent.id,
-                content: refEvent.content,
+                content: previewContent(refEvent),
                 authorName: refAuthorName,
                 authorPicture: refAuthorPicture,
                 authorPubkey: getAuthorKey(refEvent),
@@ -5822,6 +5826,7 @@
                   {/if}
 
                   <!-- Content - strip quoted note reference if present to avoid bubble embed -->
+                  <SensitiveCover {event}>
                   {#if event.kind === 1068}
                     <PollDisplay {event} />
                   {:else if hasQuotedNote(event)}
@@ -5967,6 +5972,7 @@
                       </CheffyMediaReview>
                     </div>
                   {/if}
+                  </SensitiveCover>
 
                   <!-- Reaction pills row -->
                   {#if visibleNotes.has(event.id)}
