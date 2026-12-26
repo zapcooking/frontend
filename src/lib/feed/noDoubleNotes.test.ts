@@ -84,7 +84,7 @@ const makeFeed = new Function(
   const signedCopy = (e) => (e.content ? JSON.parse(e.content) : null);
   const repostOriginals = { get: () => null, clear() {} };
   // Older reposts are olderReposts.test.ts.
-  const olderReposts = new Set(), lowestTimeOnScreen = () => Infinity;
+  const olderReposts = new Set(), placeBelowScreen = (batch) => batch;
   let listOpenedAt = 0;
   let answer = [], frames = [];
   const fetchFromRelays = async () => answer;

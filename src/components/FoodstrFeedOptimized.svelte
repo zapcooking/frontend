@@ -2137,19 +2137,40 @@
     return olderReposts.has((event as any)._repostId);
   }
 
-  /** The time of the lowest post on screen. A post older than that goes in below it. */
-  function lowestTimeOnScreen(): number {
+  /**
+   * Puts the older reposts that belong below the screen there, each above the
+   * first post older than itself, and gives back the others. The rest keeps its
+   * order: a page from `loadMore` can be out of order, and sorting the list
+   * would move what is on screen.
+   */
+  function placeBelowScreen(batch: NDKEvent[]): NDKEvent[] {
     const bottom =
       scrollTarget instanceof HTMLElement
         ? scrollTarget.getBoundingClientRect().bottom
         : window.innerHeight;
-    const times = new Map(events.map((e) => [e.id, getEventSortTime(e)]));
-    let lowest = Infinity;
+    const reached = new Set<string>();
     for (const { eventId, node } of renderEnterTargets.values()) {
-      if (node.getBoundingClientRect().top >= bottom) continue;
-      lowest = Math.min(lowest, times.get(eventId) ?? Infinity);
+      if (node.getBoundingClientRect().top < bottom) reached.add(eventId);
     }
-    return lowest;
+    const list = [...events];
+    // Older than every post down to the lowest one on screen, so it lands below.
+    const start = list.map((e) => reached.has(e.id)).lastIndexOf(true) + 1;
+    const lowest = Math.min(...list.slice(0, start).map(getEventSortTime));
+    const others: NDKEvent[] = [];
+    for (const event of batch) {
+      const time = getEventSortTime(event);
+      if (!isOlderRepost(event) || time >= lowest) {
+        others.push(event);
+        continue;
+      }
+      keepCopy(event);
+      // A refresh can have added it while it waited: the one in the list stays.
+      if (list.some((e) => e.id === event.id)) continue;
+      const next = list.findIndex((e) => getEventSortTime(e) < time);
+      list.splice(next < 0 ? list.length : next, 0, event);
+    }
+    if (list.length > events.length) events = list;
+    return others;
   }
 
   /**
@@ -3379,10 +3400,7 @@
           // An older repost goes in at its date when that is below the screen.
           // Higher up it would move the page, so it waits, without the pill,
           // until the reader is back at the top.
-          const lowest = lowestTimeOnScreen();
-          const below = batch.filter((e) => isOlderRepost(e) && getEventSortTime(e) < lowest);
-          if (below.length > 0) events = dedupeAndSort([...events, ...below]);
-          const waiting = batch.filter((e) => !below.includes(e));
+          const waiting = placeBelowScreen(batch);
           pendingNewEvents = [...pendingNewEvents, ...waiting];
           if (waiting.some((e) => !isOlderRepost(e))) showNewPostsButton = true;
         }

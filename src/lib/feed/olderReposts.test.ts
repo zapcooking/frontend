@@ -31,7 +31,7 @@ const code = ts.transpileModule(
     'expandRepostEvent',
     'showFoundRepost',
     'isOlderRepost',
-    'lowestTimeOnScreen',
+    'placeBelowScreen',
     'dedupeAndSort',
     'handleRealtimeEvent',
     'processBatch',
@@ -49,9 +49,11 @@ interface Feed {
   /** The number on the button, or null without one. */
   button: () => number | null;
   load: (list: NDKEvent[]) => void;
+  /** The next page, in the order the relays sent it. */
+  more: (list: NDKEvent[]) => void;
   live: (e: NDKEvent) => Promise<void>;
-  /** The original of a waiting repost is here. */
-  found: (repost: NDKEvent, note: object) => Promise<void>;
+  /** The original of a waiting repost is here. `meanwhile` runs before the list changes. */
+  found: (repost: NDKEvent, note: object, meanwhile?: () => void) => Promise<void>;
   scroll: (top: number) => void;
 }
 const makeFeed = new Function(
@@ -88,8 +90,11 @@ const makeFeed = new Function(
     shown: () => events.map((e) => Number(e.content)),
     button: () => { const newPostCount = ${counted}; return (${button}) ? newPostCount : null; },
     load: (list) => { forgetSeen(); events = dedupeAndSort(list); },
+    more: (list) => { events = [...events, ...list]; },
     live: async (e) => { handleRealtimeEvent(e); await draw(); },
-    found: async (repost, note) => { notes.set(repost.id, note); showFoundRepost(repost); await draw(); },
+    found: async (repost, note, meanwhile) => {
+      notes.set(repost.id, note); showFoundRepost(repost); meanwhile?.(); await draw();
+    },
     scroll: (top) => { scrollTarget.scrollTop = top; handleFeedScroll(); scrollThrottleTimer = null; }
   };`
 ) as (...deps: unknown[]) => Feed;
@@ -142,6 +147,25 @@ describe('an older repost whose note comes later', () => {
     await feed.found(repost(20, 75), original(20));
     expect(feed.shown()).toEqual([1, 2, 3, 4, 5, 6, 7, 20, 8, 9, 10]);
     expect(feed.button()).toBeNull();
+  });
+
+  it('leaves the other posts in their order, also in a page that came out of order', async () => {
+    feed.more([13, 11, 15, 12, 14, 17, 16].map((n) => note(n, n * 10)));
+    const before = feed.shown();
+    feed.scroll(900); // 10, 13 and 11 are on screen
+    await feed.found(repost(20, 155), original(20));
+    await feed.found(repost(21, 500), original(21));
+    await feed.found(repost(22, 125), original(22)); // newer than 13, so it waits
+    expect(feed.shown().slice(0, 12)).toEqual(before.slice(0, 12));
+    expect(feed.shown().filter((n) => ![20, 21].includes(n))).toEqual(before);
+    expect(feed.shown().slice(12)).toEqual([15, 12, 14, 20, 17, 16, 21]);
+    expect(feed.button()).toBeNull();
+  });
+
+  it('isn’t listed twice when a refresh brought the note first', async () => {
+    feed.scroll(200);
+    await feed.found(repost(20, 75), original(20), () => feed.more([note(20, 105)]));
+    expect(feed.shown()).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 20]);
   });
 
   it('never moves what is on screen, and is there back at the top', async () => {
