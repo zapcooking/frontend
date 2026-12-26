@@ -1,109 +1,48 @@
 /**
- * Cron Job: Check Expiring Memberships
- * 
- * This endpoint should be called periodically (e.g., daily) to check for
- * memberships expiring soon and send Nostr DMs to notify users.
- * 
- * For Cloudflare Workers, add this to wrangler.toml:
- * 
- * [[triggers.crons]]
- * cron = "0 10 * * *"  # Daily at 10:00 UTC
- * 
- * GET /api/cron/check-expiring-memberships
- * 
- * Headers:
+ * Sends the Cook+ reminders that are due. The zap-cooking-cron worker calls it every day
+ * at 09:00 UTC (workers/cron), and tells the admins when it fails.
+ *
+ * DON'T CALL IT TO TEST: it messages real members.
+ *
  * Authorization: Bearer <CRON_SECRET>. Refuses when the secret isn't set.
+ *
+ * Anything that went wrong is an error status with `success: false`. The answer has counts
+ * only, never a member's key.
  */
-
 import { json, type RequestHandler } from '@sveltejs/kit';
-import { env } from '$env/dynamic/private';
 import { refuseCronCall } from '$lib/cronAuth.server';
-import NDK from '@nostr-dev-kit/ndk';
-import { processExpiringMemberships } from '$lib/membershipNotificationService';
+import { listAllMembers } from '$lib/founderRegistration.server';
+import { readLiveEnv } from '$lib/live/env.server';
+import { sendReminders } from '$lib/membershipReminders.server';
+import { publishEventRaw } from '$lib/rawPublish';
 
-export const GET: RequestHandler = async ({ request, platform }) => {
+export const POST: RequestHandler = async ({ request, platform }) => {
   const refusal = refuseCronCall(request, platform);
   if (refusal) return refusal;
+  const answer = (body: object, status = 200) =>
+    json(body, { status, headers: { 'Cache-Control': 'no-store' } });
+
+  const apiSecret = readLiveEnv(platform, 'RELAY_API_SECRET');
+  const senderKey = readLiveEnv(platform, 'NOTIFICATION_PRIVATE_KEY');
+  const db = platform?.env?.SCHEDULER_DB;
+  if (!apiSecret || !senderKey || !db) {
+    console.error('[Reminders] a setting is missing:', {
+      RELAY_API_SECRET: !!apiSecret,
+      NOTIFICATION_PRIVATE_KEY: !!senderKey,
+      SCHEDULER_DB: !!db
+    });
+    return answer({ success: false, error: 'not_configured' }, 503);
+  }
 
   try {
-    // Get required environment variables
-    const API_SECRET = platform?.env?.RELAY_API_SECRET || env.RELAY_API_SECRET;
-    if (!API_SECRET) {
-      throw new Error('RELAY_API_SECRET not configured');
-    }
-
-    // Get the private key for sending DMs
-    // This should be a dedicated service account key for sending membership notifications
-    // Can be provided as:
-    // - Hex private key (64 characters): "abc123..."
-    // - nsec (bech32 encoded): "nsec1..."
-    let NOTIFICATION_PRIVATE_KEY = platform?.env?.NOTIFICATION_PRIVATE_KEY || env.NOTIFICATION_PRIVATE_KEY;
-    if (!NOTIFICATION_PRIVATE_KEY) {
-      throw new Error('NOTIFICATION_PRIVATE_KEY not configured');
-    }
-
-    // If provided as nsec, decode it to hex
-    if (NOTIFICATION_PRIVATE_KEY.startsWith('nsec1')) {
-      try {
-        const { nip19 } = await import('nostr-tools');
-        const decoded = nip19.decode(NOTIFICATION_PRIVATE_KEY);
-        // Convert Uint8Array to hex string
-        const dataArray = Array.from(decoded.data as Uint8Array);
-        NOTIFICATION_PRIVATE_KEY = dataArray.map(b => b.toString(16).padStart(2, '0')).join('');
-      } catch (error) {
-        throw new Error('Invalid nsec format: ' + (error as Error).message);
-      }
-    }
-
-    // Validate private key format (should be 64 character hex string)
-    if (!/^[0-9a-fA-F]{64}$/.test(NOTIFICATION_PRIVATE_KEY)) {
-      throw new Error('Invalid NOTIFICATION_PRIVATE_KEY format - must be 64 hex characters or nsec');
-    }
-
-    // Initialize NDK for sending DMs
-    // Use a minimal relay set for sending DMs
-    const ndk = new NDK({
-      explicitRelayUrls: [
-        'wss://nos.lol',
-        'wss://purplepag.es'
-      ]
-    });
-    
-    await ndk.connect();
-
-    // Process expiring memberships (default: 7 days ahead)
-    const daysAhead = 7;
-    const result = await processExpiringMemberships(
-      ndk,
-      API_SECRET,
-      NOTIFICATION_PRIVATE_KEY,
-      daysAhead
-    );
-
-    return json({
-      success: true,
-      timestamp: new Date().toISOString(),
-      daysAhead,
-      notificationsSent: result.sent,
-      notificationsFailed: result.failed,
-      totalExpiring: result.sent + result.failed,
-      errors: result.errors.length > 0 ? result.errors : undefined
-    });
-
-  } catch (error: any) {
-    console.error('[Cron] Error checking expiring memberships:', error);
-    
-    return json(
-      {
-        success: false,
-        error: error.message || 'Failed to check expiring memberships',
-        timestamp: new Date().toISOString()
-      },
-      { status: 500 }
-    );
+    const members = await listAllMembers(apiSecret);
+    const summary = await sendReminders({ members, db, senderKey, publish: publishEventRaw });
+    const success = summary.failed === 0;
+    return answer({ success, ...summary }, success ? 200 : 500);
+  } catch (error) {
+    console.error('[Reminders] failed:', error);
+    return answer({ success: false, error: 'internal' }, 500);
   }
 };
 
-// Also support POST for manual triggers
-export const POST = GET;
-
+export const GET = POST;

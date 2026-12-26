@@ -1,150 +1,45 @@
 /**
- * Test endpoint for sending membership expiration notifications to a specific npub
- * 
- * Can be used for testing on both local and production environments.
- * Requires CRON_SECRET, on a local server too.
- * 
- * GET /api/cron/test-notification?npub=<npub>
- * 
- * Local Example:
- * curl -H "Authorization: Bearer your_cron_secret" \
- *   "http://localhost:5174/api/cron/test-notification?npub=npub1..."
- * 
- * Production Example:
- * curl -H "Authorization: Bearer your_cron_secret" \
- *   "https://zap.cooking/api/cron/test-notification?npub=npub1..."
+ * Sends one made-up Cook+ reminder, ending in 7 days, to the account you name. It really is
+ * sent, so only name your own. Works locally too.
+ *
+ *   curl -H "Authorization: Bearer $CRON_SECRET" \
+ *     "http://localhost:5174/api/cron/test-notification?npub=npub1..."
  */
-
 import { json, type RequestHandler } from '@sveltejs/kit';
-import { env } from '$env/dynamic/private';
-import { refuseCronCall } from '$lib/cronAuth.server';
-import NDK from '@nostr-dev-kit/ndk';
 import { nip19 } from 'nostr-tools';
-import { sendMembershipExpirationDM } from '$lib/membershipNotificationService';
+import { refuseCronCall } from '$lib/cronAuth.server';
+import { readLiveEnv } from '$lib/live/env.server';
+import { sendReminder } from '$lib/membershipReminders.server';
+import { publishEventRaw } from '$lib/rawPublish';
 
 export const GET: RequestHandler = async ({ url, request, platform }) => {
   const refusal = refuseCronCall(request, platform);
   if (refusal) return refusal;
 
-  // Get npub from query parameter
-  const npub = url.searchParams.get('npub');
-  if (!npub) {
-    return json(
-      { error: 'Missing npub parameter. Usage: ?npub=npub1...' },
-      { status: 400 }
-    );
+  let pubkey: string;
+  try {
+    const decoded = nip19.decode(url.searchParams.get('npub') ?? '');
+    if (decoded.type !== 'npub') throw new Error('not an npub');
+    pubkey = decoded.data;
+  } catch {
+    return json({ error: 'Name an account: ?npub=npub1...' }, { status: 400 });
   }
 
-  // Decode npub to hex pubkey
-  let recipientPubkey: string;
+  const senderKey = readLiveEnv(platform, 'NOTIFICATION_PRIVATE_KEY');
+  if (!senderKey) {
+    return json({ error: 'NOTIFICATION_PRIVATE_KEY is not set' }, { status: 503 });
+  }
+
+  const now = Date.now();
+  const end = new Date(now + 7 * 24 * 60 * 60 * 1000).toISOString();
   try {
-    const decoded = nip19.decode(npub);
-    if (decoded.type !== 'npub') {
-      return json(
-        { error: 'Invalid npub format' },
-        { status: 400 }
-      );
-    }
-    recipientPubkey = decoded.data as string;
+    await sendReminder(
+      { pubkey, subscription_end: end },
+      { senderKey, publish: publishEventRaw, now }
+    );
+    return json({ success: true, testExpirationDate: end });
   } catch (error) {
-    return json(
-      { error: `Failed to decode npub: ${(error as Error).message}` },
-      { status: 400 }
-    );
-  }
-
-  // Get required environment variables
-  let NOTIFICATION_PRIVATE_KEY = platform?.env?.NOTIFICATION_PRIVATE_KEY || env.NOTIFICATION_PRIVATE_KEY;
-  if (!NOTIFICATION_PRIVATE_KEY) {
-    return json(
-      { error: 'NOTIFICATION_PRIVATE_KEY not configured. Add it to your .env file.' },
-      { status: 500 }
-    );
-  }
-
-  // If provided as nsec, decode it to hex
-  if (NOTIFICATION_PRIVATE_KEY.startsWith('nsec1')) {
-    try {
-      const decoded = nip19.decode(NOTIFICATION_PRIVATE_KEY);
-      const dataArray = Array.from(decoded.data as Uint8Array);
-      NOTIFICATION_PRIVATE_KEY = dataArray.map(b => b.toString(16).padStart(2, '0')).join('');
-    } catch (error) {
-      return json(
-        { error: 'Invalid nsec format: ' + (error as Error).message },
-        { status: 500 }
-      );
-    }
-  }
-
-  // Validate private key format
-  if (!/^[0-9a-fA-F]{64}$/.test(NOTIFICATION_PRIVATE_KEY)) {
-    return json(
-      { error: 'Invalid NOTIFICATION_PRIVATE_KEY format - must be 64 hex characters or nsec' },
-      { status: 500 }
-    );
-  }
-
-  try {
-    // Initialize NDK
-    const ndk = new NDK({
-      explicitRelayUrls: [
-        'wss://nos.lol',
-        'wss://purplepag.es'
-      ]
-    });
-    
-    await ndk.connect();
-
-    // Create a test expiration date (7 days from now)
-    const testExpirationDate = new Date();
-    testExpirationDate.setDate(testExpirationDate.getDate() + 7);
-    const testExpirationISO = testExpirationDate.toISOString();
-
-    // Send test notification
-    const success = await sendMembershipExpirationDM(
-      ndk,
-      recipientPubkey,
-      testExpirationISO,
-      'Cook+', // Test tier
-      NOTIFICATION_PRIVATE_KEY
-    );
-
-    if (success) {
-      return json({
-        success: true,
-        message: 'Test notification sent successfully',
-        recipient: {
-          npub: npub,
-          pubkey: recipientPubkey.substring(0, 16) + '...'
-        },
-        testExpirationDate: testExpirationISO,
-        timestamp: new Date().toISOString()
-      });
-    } else {
-      return json(
-        {
-          success: false,
-          error: 'Failed to send notification (check console for details)',
-          recipient: {
-            npub: npub,
-            pubkey: recipientPubkey.substring(0, 16) + '...'
-          }
-        },
-        { status: 500 }
-      );
-    }
-  } catch (error: any) {
-    console.error('[Test Notification] Error:', error);
-    return json(
-      {
-        success: false,
-        error: error.message || 'Failed to send test notification',
-        recipient: {
-          npub: npub,
-          pubkey: recipientPubkey.substring(0, 16) + '...'
-        }
-      },
-      { status: 500 }
-    );
+    console.error('[Test Notification] not sent:', error);
+    return json({ success: false, error: 'not sent, see the log' }, { status: 500 });
   }
 };

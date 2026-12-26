@@ -2,18 +2,14 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const sent = vi.hoisted(() => ({
-  all: vi.fn(async () => ({ sent: 0, failed: 0, errors: [] })),
-  one: vi.fn(async () => true)
+  all: vi.fn(async () => ({ due: 0, sent: 0, already: 0, failed: 0, unclear: 0 })),
+  one: vi.fn(async () => {})
 }));
-vi.mock('$lib/membershipNotificationService', () => ({
-  processExpiringMemberships: sent.all,
-  sendMembershipExpirationDM: sent.one
+vi.mock('$lib/membershipReminders.server', () => ({
+  sendReminders: sent.all,
+  sendReminder: sent.one
 }));
-vi.mock('@nostr-dev-kit/ndk', () => ({
-  default: class {
-    connect = async () => {};
-  }
-}));
+vi.mock('$lib/founderRegistration.server', () => ({ listAllMembers: async () => [] }));
 
 import { npubEncode } from 'nostr-tools/nip19';
 import { GET as checkGet, POST as checkPost } from './check-expiring-memberships/+server';
@@ -45,7 +41,8 @@ for (const [name, handler, method] of [
       const env = {
         CRON_SECRET: secret,
         RELAY_API_SECRET: 's',
-        NOTIFICATION_PRIVATE_KEY: '11'.repeat(32)
+        NOTIFICATION_PRIVATE_KEY: '11'.repeat(32),
+        SCHEDULER_DB: {}
       };
       const res = (await handler({ url, request, platform: { env } } as never)) as Response;
       return res.status;
