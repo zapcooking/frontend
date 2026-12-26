@@ -231,7 +231,11 @@ import {
   type PollDraft,
   type SendChoices,
   type UploadedMediaPatch,
-  unopenedText
+  unopenedText,
+  loadSeen,
+  restoredSince,
+  stillWithoutMedia,
+  withRestored
 } from '$lib/composerDrafts';
 import { composerDraftSync } from '$lib/composerDraftsIO';
 import { showToast } from '$lib/toast';
@@ -3236,6 +3240,31 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
     return get(replyDraftsStore).filter((d) => d.pubkey === pk);
   }
 
+  /**
+   * Pictures a sync put back into this draft while it was open here: into the editor
+   * too, or its next save would drop them for good. A countdown stops for them. A post
+   * already on its way isn't changed: what is returned then stays with the stored draft.
+   */
+  function takeRestored(stored: ComposerDraft | undefined, sending = isSending()): DraftMedia[] {
+    const back = restoredSince(stored, activeLoadedSum).filter((m) => !media.some((have) => have?.url === m.url));
+    if (!stored || !back.length) return [];
+    activeLoadedRelayAt = stored.relay?.at ?? activeLoadedRelayAt;
+    if (countdownRaf !== null && !posting) {
+      stopSend('pictures saved with this draft on your phone were just added');
+      sending = false;
+    }
+    if (sending) return back;
+    activeLoadedSum = wordsSum(stored);
+    const all = withRestored(media, back.map((m) => ({ ...m })));
+    // In the stored order, when it has the same ones.
+    const order = stored.media.map((m) => all.find((have) => have && (have.url || have.quote) === (m?.url || m?.quote)));
+    const same = order.length === all.length && order.every(Boolean) && new Set(order).size === all.length;
+    media.splice(0, media.length, ...(same ? (order as typeof all) : all));
+    renderThumbs();
+    refreshPostState();
+    return [];
+  }
+
   /** The editor's draft (a note, poll, or reply) to the device. */
   function saveEditor(): boolean {
     // Rescheduling works on a temporary copy of an existing scheduled post:
@@ -3258,7 +3287,9 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
     }
     const storedAll = loadDrafts(mountOwner);
     if (!isSending()) takeSend(activeId ? storedAll[activeId]?.send : undefined);
+    const waiting = activeId ? takeRestored(storedAll[activeId]) : [];
     const fields = noteFields();
+    fields.media = withRestored(fields.media, waiting);
     fields.send = mergeSend(fields.send, heldSend);
     if (activeId) {
       const stored = storedAll[activeId];
@@ -3282,11 +3313,15 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
         activeLoadedSum = '';
       }
     }
+    const emptied = activeId ? storedAll[activeId] : undefined;
     const r = writeDraft(storedAll, loadBlanks(mountOwner), activeId, fields, Date.now());
+    // Emptied before its pictures could be read: nobody chose to delete those.
+    if (emptied && !r.all[emptied.id] && stillWithoutMedia(emptied, loadSeen(mountOwner))) delete r.blanks[emptied.id];
     activeId = r.id;
     session.id = r.id;
     activeLoadedRelayAt = activeId ? r.all[activeId]?.relay?.at ?? 0 : 0;
-    activeLoadedSum = activeId && r.all[activeId] ? wordsSum(r.all[activeId]) : '';
+    const saved = activeId ? r.all[activeId] : undefined;
+    activeLoadedSum = saved ? wordsSum({ ...saved, media: saved.media.filter((m) => !waiting.includes(m)) }) : '';
     return storeDrafts(r.all, r.blanks, mountOwner);
   }
 
@@ -3448,6 +3483,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
       if (!tabDirty && !draftTimer && !sending) {
         if (activeId) {
           const remote = all[activeId] || null;
+          takeRestored(remote ?? undefined);
           if (!remote) {
             loadEditor(null);
           } else if (wordsSum(remote) !== activeLoadedSum && wordsSum(remote) !== wordsSum(noteFields())) {
@@ -3468,6 +3504,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
         // the newer remote copy.
         const remote = all[activeId];
         if (remote && !sending) takeSend(remote.send);
+        takeRestored(remote);
         if (
           remote?.relay &&
           remote.relay.at > activeLoadedRelayAt &&
@@ -6164,10 +6201,18 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
     }
   }
 
-  /** A note doesn't go to people the screen didn't show when Post was pressed. */
+  /** A note doesn't go to people, or without pictures, the screen didn't show when Post was pressed. */
   function sendChangedElsewhere(): boolean {
     if (isReplyMode || rescheduling) return false;
-    if (!takeSend(activeId ? loadDrafts(mountOwner)[activeId]?.send : undefined)) return false;
+    const stored = activeId ? loadDrafts(mountOwner)[activeId] : undefined;
+    const pictures = media.length;
+    takeRestored(stored, false);
+    if (media.length > pictures) {
+      takeSend(stored?.send);
+      errEl.textContent = 'Pictures saved with this draft on your phone were added. Check it, then press Post again.';
+      return true;
+    }
+    if (!takeSend(stored?.send)) return false;
     errEl.textContent = 'How this is sent was changed on another device or tab. Check it, then press Post again.';
     return true;
   }
