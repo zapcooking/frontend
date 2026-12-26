@@ -36,6 +36,8 @@ let enc: typeof import('./encryptionService');
 let tab: typeof import('./otherTabAccount');
 const sign = () => (h.ndk.signer as { sign(e: unknown): Promise<string> }).sign({});
 
+/** What every signing extension has; NDK's signer, which would call these, is a stand-in here. */
+const signs = { getPublicKey: vi.fn(), signEvent: vi.fn() };
 beforeEach(async () => {
   vi.resetModules();
   vi.clearAllMocks();
@@ -51,7 +53,7 @@ beforeEach(async () => {
   });
   const listeners: ((e: unknown) => void)[] = [];
   vi.stubGlobal('window', {
-    nostr: { nip44: { encrypt: h.nip44, decrypt: h.decrypt }, nip04: { encrypt: h.nip04 } },
+    nostr: { ...signs, nip44: { encrypt: h.nip44, decrypt: h.decrypt }, nip04: { encrypt: h.nip04 } },
     addEventListener: (type: string, f: (e: unknown) => void) => type === 'storage' && listeners.push(f)
   });
   otherTab = (key, newValue) => listeners.forEach((f) => f({ key, newValue }));
@@ -122,7 +124,7 @@ describe('a declined request to encrypt', () => {
   }
 
   it('is passed on as one when only the older format is there', async () => {
-    (window as unknown as { nostr: object }).nostr = { nip04: { encrypt: h.nip04 } };
+    (window as unknown as { nostr: object }).nostr = { ...signs, nip04: { encrypt: h.nip04 } };
     h.nip04.mockRejectedValueOnce(new Error('You rejected this request'));
     await expect(enc.encrypt(A, 'x')).rejects.toThrow('You rejected');
   });

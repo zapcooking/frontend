@@ -345,7 +345,7 @@ export class AuthManager {
           if (!injected) {
             throw new Error('Nostr extension not detected (waited for window.nostr)');
           }
-          await this.authenticateWithNIP07();
+          await this.authenticateWithNIP07({ restoring: true });
         } catch (error) {
           console.error('Failed to restore NIP-07 authentication:', error);
           this.updateState({
@@ -380,7 +380,7 @@ export class AuthManager {
   }
 
   // Authenticate with NIP-07 browser extension
-  async authenticateWithNIP07(): Promise<void> {
+  async authenticateWithNIP07({ restoring = false } = {}): Promise<void> {
     this.updateState({ isLoading: true, error: null });
 
     try {
@@ -393,7 +393,8 @@ export class AuthManager {
           'Nostr extension not detected. Please install one, such as Sidecar, Coaster or Alby.'
         );
       }
-      if (!canSignIn(window.nostr)) {
+      // Asked when signing in, not of a session that already worked.
+      if (!restoring && !canSignIn(window.nostr)) {
         throw new Error(
           "Your Nostr extension doesn't have what Zap Cooking needs to sign you in. Update it, or try Sidecar, Coaster or Alby."
         );
