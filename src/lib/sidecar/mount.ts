@@ -1065,7 +1065,11 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
     .mono-dock-tile img { width: 100%; height: 100%; object-fit: cover; display: block; }
     .mono-dock-tile .compose-thumb-vid svg { width: 16px; height: 16px; }
     .mono-dock-tile .compose-thumb-vid span { font-size: 8px; }
-    .mono-dock-tile.is-quote { font-size: 26px; line-height: 1; font-family: Georgia, serif; }
+    /* The quote mark large, and centered by its ink rather than its line. A quote mark sits
+       high: in Georgia its ink centers 0.263em above its line's middle. A zero-height line
+       never outgrows the tile, and padding twice that offset brings the ink to its center. */
+    .mono-dock-tile.is-quote { font-size: 64px; line-height: 0; font-family: Georgia, serif; padding-top: 0.526em; }
+    .mono-dock-tile.is-quote[data-more] { color: transparent; } /* the count alone, not over the mark */
     .mono-dock-tile.is-new { animation: mono-dock-tile-in 0.32s cubic-bezier(0.2, 0.9, 0.3, 1.2); }
     @keyframes mono-dock-tile-in {
       from { transform: scale(0.6); opacity: 0; }
