@@ -6824,16 +6824,34 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
       const wasPoll = asPoll;
       const opId = addPendingOp('Posting...');
       let closedEarly = false;
+      let released = false;
+      const release = () => {
+        if (released) return;
+        released = true;
+        setPosting(false);
+        if (!destroyed) {
+          postLabel.textContent = postLabelText();
+          refreshPostState();
+        }
+      };
       const closeOnce = () => {
         if (closedEarly) return;
         closedEarly = true;
         rememberPosted(fingerprint);
         clearAfterPublish();
-        if (!destroyed && opts.onClose) {
+        if (destroyed) return;
+        if (opts.onClose) {
           closedByPost = true;
           opts.onClose();
+        } else {
+          // On /create it stays open. The post is safe, so it's ready for the
+          // next one, however long the signer takes.
+          release();
         }
       };
+      // Once it's ready for the next post, that one's messages aren't written over.
+      const stillHere = () => !destroyed && !opts.onClose && !posting;
+      const fail = (msg: string) => (released ? showToast('error', msg) : failedToSend(msg));
       try {
         const { getAuthManager } = await import('$lib/authManager');
         const authManager = getAuthManager();
@@ -6865,23 +6883,19 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
             noteLink ? { label: 'View', href: noteLink } : undefined
           );
           closeOnce();
-          if (!destroyed && !opts.onClose) errEl.textContent = wasPoll ? 'Poll posted.' : 'Note published.';
+          if (stillHere()) errEl.textContent = wasPoll ? 'Poll posted.' : 'Note published.';
         } else if (result.queued) {
           showToast('info', QUEUED_COPY, 5000);
           closeOnce();
-          if (!destroyed && !opts.onClose) errEl.textContent = QUEUED_COPY;
+          if (stillHere()) errEl.textContent = QUEUED_COPY;
         } else {
-          failedToSend(result.error || 'Failed to publish.');
+          fail(result.error || 'Failed to publish.');
         }
       } catch (e) {
-        failedToSend(String((e as Error).message || e));
+        fail(String((e as Error).message || e));
       } finally {
         removePendingOp(opId);
-        setPosting(false);
-        if (!destroyed) {
-          postLabel.textContent = postLabelText();
-          refreshPostState();
-        }
+        release();
       }
       return;
     }

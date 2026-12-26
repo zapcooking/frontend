@@ -27,6 +27,8 @@ const h = vi.hoisted(() => ({
   sent: { success: true } as Record<string, unknown>,
   /** Notes and polls handed to the publish queue. */
   posted: [] as Array<{ content: string; tags: string[][]; mode: string }>,
+  /** Set: each post is saved at once, then waits for one of these before it's sent. */
+  queueWaits: [] as Promise<unknown>[],
   /** How each post handed to the scheduler is to be sent. */
   scheduled: [] as object[],
   /** And the last one's tags. */
@@ -88,10 +90,14 @@ vi.mock('$lib/publishQueue', () => ({
       h.gaveUp = tell;
       return () => {};
     },
-    publishWithRetry: async (event: { pubkey: string; content: string; tags: string[][] }, mode: string, draft?: { id: string; updatedAt: number }) => {
+    publishWithRetry: async (event: { pubkey: string; content: string; tags: string[][] }, mode: string, draft?: { id: string; updatedAt: number }, _replaces?: string[], onSaved?: () => void) => {
       event.pubkey = h.pubkey;
       h.queuedDraft = draft;
       h.posted.push({ content: event.content, tags: event.tags, mode });
+      if (h.queueWaits.length) {
+        onSaved?.();
+        await h.queueWaits.shift();
+      }
       return h.sent;
     }
   },
@@ -2254,6 +2260,35 @@ describe('a signing app that never answers', () => {
     await vi.advanceTimersByTimeAsync(5000);
     expect(sent).not.toHaveBeenCalled();
     expect(h.posted).toEqual([]);
+    handle.destroy();
+  });
+
+  it('leaves a page that stays open ready for the next note once the first is saved', async () => {
+    let first = () => {};
+    let second = () => {};
+    h.queueWaits.push(new Promise<void>((done) => (first = done)), new Promise<void>((done) => (second = done)));
+    const editor = () => container.querySelector<HTMLElement>('.compose-editor')!;
+    const page = () => container.querySelector<HTMLElement>('.compose-page')!;
+    const type = (value: string) => {
+      editor().textContent = value;
+      editor().dispatchEvent(new Event('input', { bubbles: true }));
+    };
+    const handle = await mount({ tab: 'notes', live: true });
+    timerSettings.set({ ...before, postCountdownEnabled: false });
+    type('One');
+    el('post').click();
+    await vi.waitFor(() => expect(h.posted).toHaveLength(1));
+    expect(page().inert).toBe(false);
+    expect(editor().textContent).toBe('');
+    type('Two');
+    expect(el('post').disabled).toBe(false);
+    first();
+    await vi.waitFor(() => expect(h.toasts).toHaveLength(1));
+    expect(editor().textContent).toBe('Two');
+    el('post').click();
+    await vi.waitFor(() => expect(h.posted.map((p) => p.content)).toEqual(['One', 'Two']));
+    second();
+    await vi.waitFor(() => expect(h.toasts).toHaveLength(2));
     handle.destroy();
   });
 
