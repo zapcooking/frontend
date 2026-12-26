@@ -21,7 +21,6 @@
  */
 import type NDK from '@nostr-dev-kit/ndk';
 import type { NDKEvent } from '@nostr-dev-kit/ndk';
-import { nip19 } from 'nostr-tools';
 import { postComment } from '$lib/comments/postComment';
 import { minePowIntoEvent, powCancel, isPowCanceled } from '$lib/powMiner';
 import {
@@ -36,6 +35,9 @@ import { addPendingOp, removePendingOp } from '$lib/stores/pendingOps';
 import { showToast } from '$lib/toast';
 import type { MediaAttachment } from '$lib/composerMedia';
 import type { PollConfig } from '$lib/polls';
+import type { PollDraft, SendChoices } from '$lib/composerDrafts';
+import { eventIdPath } from '$lib/utils/eventUrl';
+import { getAuthManager } from '$lib/authManager';
 
 /**
  * What the member typed, in the composer's own pre-processing shape — raw
@@ -46,6 +48,8 @@ export interface ReplyDraft {
   text: string;
   media: MediaAttachment[];
   poll: PollConfig | null;
+  pollDraft?: PollDraft | null;
+  send?: SendChoices;
 }
 
 export interface MinedReplyOptions {
@@ -67,6 +71,8 @@ export interface MinedReplyOptions {
    * typing something else — so it must never dismiss UI.
    */
   onPosted?: ((event: NDKEvent) => void) | null;
+  /** The caller says it was posted, in its own words. */
+  suppressSuccessToast?: boolean;
   /**
    * Offered the draft on a stop or a failure before it is written back, for
    * a composer that hands off without closing (a thread's permanent reply
@@ -88,6 +94,7 @@ export async function startMinedReply({
   draft,
   pubkey,
   onPosted,
+  suppressSuccessToast,
   restoreInPlace
 }: MinedReplyOptions): Promise<void> {
   // The draft's key is the note being answered — the same `draftKey` the
@@ -131,16 +138,28 @@ export async function startMinedReply({
           mineEnded = true;
         }
         opId = addPendingOp('Posting reply...');
-      }
+      },
+      beforeSign: pubkey
+        ? async () => {
+            await getAuthManager()?.ensureNip46SignerReady();
+            if (!ndk.signer) throw new Error('Not signed in');
+            const user = await ndk.signer.user();
+            if (user.pubkey !== pubkey) {
+              throw new Error('Account changed before signing. Your draft is saved.');
+            }
+          }
+        : undefined
     });
 
     if (draftIsOurs()) deleteReplyDraft(targetId);
-    showToast(
-      'success',
-      'Reply published',
-      12000,
-      event.id ? { label: 'View', href: `/${nip19.noteEncode(event.id)}` } : undefined
-    );
+    if (!suppressSuccessToast) {
+      showToast(
+        'success',
+        'Reply published',
+        12000,
+        event.id ? { label: 'View', href: eventIdPath(event.id) } : undefined
+      );
+    }
     try {
       onPosted?.(event);
     } catch (err) {

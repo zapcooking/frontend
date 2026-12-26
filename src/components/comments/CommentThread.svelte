@@ -14,8 +14,9 @@
   import { NDKEvent } from '@nostr-dev-kit/ndk';
   import { writable, type Readable } from 'svelte/store';
   import CommentCard from './CommentCard.svelte';
-  import ReplyComposer from './ReplyComposer.svelte';
   import CustomAvatar from '../CustomAvatar.svelte';
+  import { openMonoReply } from '$lib/monoComposerStore';
+  import { replyDraftsStore } from '$lib/replyDraftStore';
   import {
     createCommentSubscription,
     type CommentSubscription
@@ -34,13 +35,13 @@
    *
    *  - 'recipe': semantic <section> root with h2/h3 headings, eager
    *    subscription on mount, no mute filter, optimistic-add via
-   *    onPosted, custom <Button> in the submit slot. No collapse.
+   *    onPosted. No collapse.
    *
    *  - 'feed':   <div class="inline-comments" data-event-id> root
    *    (required by the NoteTotalComments DOM-event bridge),
    *    collapsed by default, lazy subscription opened when the bridge
    *    fires a `toggleComments` CustomEvent, mute filter applied, no
-   *    optimistic add, compact composer.
+   *    optimistic add.
    */
   export let variant: 'recipe' | 'feed';
 
@@ -107,11 +108,18 @@
     if (variant === 'recipe') (subscription ?? sub)?.addLocal(posted);
   }
 
-  let openReplyCount = 0;
-  $: anyReplyOpen = openReplyCount > 0;
+  $: draftPreview =
+    $replyDraftsStore.find((d) => d.targetId === event.id && d.pubkey === $userPublickey)?.preview ?? '';
 
-  // Sign in over the page; the composer below appears once a session exists.
-  const signInToComment = () => requireAuth({ kind: 'reply', reason: 'Sign in to comment' });
+  async function openCommentComposer() {
+    if (!(await requireAuth({ kind: 'reply', reason: variant === 'recipe' ? 'Sign in to comment' : 'Sign in to reply' }))) return;
+    openMonoReply({
+      parentEvent: event,
+      placeholder: variant === 'recipe' ? 'Write a comment...' : 'Write a reply...',
+      submitLabel: variant === 'recipe' ? 'Comment' : 'Reply',
+      onPosted: handlePosted
+    });
+  }
 </script>
 
 {#if variant === 'recipe'}
@@ -128,38 +136,32 @@
             event={comment}
             allComments={$events}
             rootEvent={event}
-            on:replyopen={() => openReplyCount++}
-            on:replyclose={() => openReplyCount = Math.max(0, openReplyCount - 1)}
+            onPosted={handlePosted}
           />
         {/each}
       {/if}
     </div>
 
-    {#if !anyReplyOpen}
-      <div class="space-y-3 pt-4 border-t">
-        <h3 class="text-lg font-semibold">Add a comment</h3>
-        {#if $signedIn}
-          <div class="p-3 rounded-lg" style="background-color: var(--color-bg-secondary)">
-            <div class="flex gap-3 items-start">
-              <div class="flex-shrink-0">
-                <CustomAvatar pubkey={$userPublickey} size={36} />
-              </div>
-              <div class="flex-1 min-w-0 -mt-3">
-                <ReplyComposer
-                  parentEvent={event}
-                  placeholder="Write a comment..."
-                  submitLabel="Comment"
-                  onPosted={handlePosted}
-                />
-              </div>
-            </div>
-          </div>
-        {:else}
-          <p class="text-sm text-caption">Sign in to comment.</p>
-          <button type="button" class="text-sm underline hover:opacity-80" on:click={signInToComment}>Sign in</button>
-        {/if}
-      </div>
-    {/if}
+    <div class="space-y-3 pt-4 border-t">
+      <h3 class="text-lg font-semibold">Add a comment</h3>
+      {#if $signedIn}
+        <button type="button" class="comment-trigger-bar" on:click={openCommentComposer}>
+          <span class="flex-shrink-0">
+            <CustomAvatar pubkey={$userPublickey} size={36} />
+          </span>
+          <span class="comment-trigger-placeholder">
+            {#if draftPreview}
+              Continue your comment — {draftPreview}
+            {:else}
+              Write a comment...
+            {/if}
+          </span>
+        </button>
+      {:else}
+        <p class="text-sm text-caption">Sign in to comment.</p>
+        <button type="button" class="text-sm underline hover:opacity-80" on:click={openCommentComposer}>Sign in</button>
+      {/if}
+    </div>
   </section>
 {:else}
   <div class="inline-comments" data-event-id={event.id}>
@@ -173,7 +175,7 @@
               <p class="text-sm text-caption">
                 No replies yet.
                 {#if !$signedIn}
-                  <button type="button" class="underline hover:opacity-80" on:click={signInToComment}>Sign in</button>
+                  <button type="button" class="underline hover:opacity-80" on:click={openCommentComposer}>Sign in</button>
                   to reply!
                 {:else}
                   Be the first to reply!
@@ -187,39 +189,31 @@
                 event={comment}
                 allComments={$events}
                 rootEvent={event}
-                on:replyopen={() => (anyReplyOpen = true)}
-                on:replyclose={() => (anyReplyOpen = false)}
               />
             {/each}
           {/if}
         </div>
 
-        {#if !anyReplyOpen}
-          {#if $signedIn}
-            <div>
-              <div class="p-3 rounded-lg" style="background-color: var(--color-bg-secondary)">
-                <div class="flex gap-3 items-start">
-                  <div class="flex-shrink-0">
-                    <CustomAvatar pubkey={$userPublickey} size={32} />
-                  </div>
-                  <div class="flex-1 min-w-0 -mt-3">
-                    <ReplyComposer
-                      parentEvent={event}
-                      placeholder="Write a reply..."
-                      submitLabel="Reply"
-                    />
-                  </div>
-                </div>
-              </div>
-            </div>
-          {:else}
-            <div
-              class="text-sm text-caption pt-2"
-              style="border-top: 1px solid var(--color-input-border)"
-            >
-              <button type="button" class="text-primary hover:underline" on:click={signInToComment}>Log in</button> to reply
-            </div>
-          {/if}
+        {#if $signedIn}
+          <button type="button" class="comment-trigger-bar comment-trigger-bar--compact" on:click={openCommentComposer}>
+            <span class="flex-shrink-0">
+              <CustomAvatar pubkey={$userPublickey} size={32} />
+            </span>
+            <span class="comment-trigger-placeholder">
+              {#if draftPreview}
+                Continue your reply — {draftPreview}
+              {:else}
+                Write a reply...
+              {/if}
+            </span>
+          </button>
+        {:else}
+          <div
+            class="text-sm text-caption pt-2"
+            style="border-top: 1px solid var(--color-input-border)"
+          >
+            <button type="button" class="text-primary hover:underline" on:click={openCommentComposer}>Log in</button> to reply
+          </div>
         {/if}
       </div>
     {/if}
@@ -236,5 +230,37 @@
   /* Recipe comments are sunken cards — space them out. */
   .comments-list--recipe {
     gap: 0.75rem;
+  }
+
+  .comment-trigger-bar {
+    display: flex;
+    align-items: center;
+    gap: 0.75rem;
+    width: 100%;
+    padding: 0.75rem 0.875rem;
+    border-radius: 0.75rem;
+    border: 1px solid var(--color-input-border);
+    background-color: var(--color-bg-secondary);
+    text-align: left;
+    cursor: pointer;
+    transition: border-color 0.15s ease;
+  }
+
+  .comment-trigger-bar--compact {
+    padding: 0.625rem 0.75rem;
+  }
+
+  .comment-trigger-bar:hover {
+    border-color: var(--color-primary);
+  }
+
+  .comment-trigger-placeholder {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-size: 0.875rem;
+    color: var(--color-caption);
   }
 </style>

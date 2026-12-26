@@ -405,3 +405,24 @@ it('a refresh that times out keeps the recipe drafts and says so', async () => {
   expect(page.problem()).toBe("your relays didn't answer");
   expect(h.sent).toEqual([]);
 });
+
+describe('two saves of one draft', () => {
+  const save = (title: string, updatedAt: number) => ({
+    id: ID, title, images: [], tags: [], summary: '', chefsnotes: '', preptime: '', cooktime: '', servings: '',
+    ingredients: [], directions: [], additionalMarkdown: '', createdAt: NOW, updatedAt
+  });
+
+  it('are dated when they were made, and the older one never goes last', async () => {
+    const { publishDraft } = await import('./nip37DraftService');
+    h.account.set(ME);
+    const going = [publishDraft(save('One', NOW - 5000), ME)];
+    await pass(0);
+    // In the same second as the next one.
+    going.push(publishDraft(save('Two', NOW - 900), ME), publishDraft(save('Three', NOW - 100), ME));
+    await pass(0);
+    going.push(publishDraft(save('Two', NOW - 900), ME));
+    await pass(0);
+    expect(await Promise.all(going)).toEqual([true, true, true, false]);
+    expect(h.sent.map((e) => e.created_at)).toEqual([sec(NOW - 5000), sec(NOW), sec(NOW) + 1]);
+  });
+});
