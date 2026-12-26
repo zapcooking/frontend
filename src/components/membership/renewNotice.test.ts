@@ -56,6 +56,7 @@ import {
   bottomDockOccupiedByOther,
   setBottomDockClaim
 } from '$lib/stores/bottomDock';
+import { closeMonoComposer, openMonoComposer } from '$lib/monoComposerStore';
 import { loginOverlayOpen } from '$lib/stores/loginOverlay';
 import RenewNotice from './RenewNotice.svelte';
 
@@ -169,6 +170,12 @@ it('stays off checkout and waits for overlays', async () => {
   await tick();
   expect(shown()).toBeNull();
   loginOverlayOpen.set(false as never);
+  await tick();
+  expect(shown()).not.toBeNull();
+  openMonoComposer('notes');
+  await tick();
+  expect(shown()).toBeNull();
+  closeMonoComposer();
   await tick();
   expect(shown()).not.toBeNull();
 });

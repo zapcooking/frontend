@@ -163,6 +163,18 @@ await visit('Membership page', {}, async (page) => {
   await shot(page, 'on-membership-page');
 });
 
+for (const size of ['phone', 'computer'])
+  await visit(`${size}: create button`, { size }, async (page) => {
+    const button = page.locator('.create-button');
+    await open(page);
+    await bar(page).waitFor();
+    check(`${size}: the create button makes room for it`, (await button.count()) === 0);
+    await bar(page).getByRole('button', { name: 'Close' }).click();
+    await button.waitFor();
+    check(`${size}: and is back once it's closed`, (await bar(page).count()) === 0);
+    await shot(page, `closed-${size}`);
+  });
+
 await visit('close', {}, async (page) => {
   await open(page);
   await bar(page).getByRole('button', { name: 'Close' }).click();
