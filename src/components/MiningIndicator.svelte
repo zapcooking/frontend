@@ -86,6 +86,26 @@
     max-width: calc(100vw - 2rem);
   }
 
+  /* Beside the create button while it's on screen and there is room, level
+     with its middle (56px tall, 1.25rem from both edges). */
+  @media (min-width: 1024px) {
+    :global(body:has(.create-button)) .mining-indicator {
+      left: auto;
+      right: calc(1.25rem + 56px + 12px);
+      bottom: calc(1.25rem + 28px + var(--timer-widget-offset, 0px));
+      transform: translateY(50%);
+    }
+  }
+  /* On a phone this is too long to be centered without covering the button. */
+  @media (max-width: 480px) {
+    :global(body:has(.create-button)) .mining-indicator {
+      left: auto;
+      right: calc(1.25rem + 56px + 8px);
+      max-width: calc(100vw - 1.25rem - 56px - 1rem);
+      transform: none;
+    }
+  }
+
   .label {
     color: var(--color-text-primary);
     font-variant-numeric: tabular-nums;
