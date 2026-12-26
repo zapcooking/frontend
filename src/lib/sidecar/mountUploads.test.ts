@@ -86,7 +86,8 @@ vi.mock('$lib/publishQueue', () => ({
       h.posted.push({ content: event.content, tags: event.tags, mode });
       return h.sent;
     }
-  }
+  },
+  unsentItems: writable([])
 }));
 vi.mock('$lib/relayListCache', () => ({
   getOutboxRelays: async () => [],
@@ -154,6 +155,7 @@ vi.mock('./host', () => ({
 
 import { mountMonoComposer, type MountOptions } from './mount';
 import { userPublickey } from '$lib/nostr';
+import { unsentItems } from '$lib/publishQueue';
 import { draftsStore as recipes, initializeDraftStore, saveDraft as saveRecipe, syncDrafts as syncRecipes } from '$lib/draftStore';
 import {
   deleteDraft as deleteArticle,
@@ -551,6 +553,59 @@ describe('the composer', () => {
     h.gaveUp(`30023:${h.pubkey}:${data.identifier}`);
     expect(handle.hasUnsavedFork()).toBe(true);
     expect(container.textContent).toContain('Your changes are still here');
+  });
+
+  it('leaves a queued recipe as it was sent, so the queue can delete its draft', async () => {
+    const change = async (leave: (handle: Awaited<ReturnType<typeof mount>>) => void) => {
+      h.signer = Promise.resolve();
+      h.sent = { success: false, queued: true };
+      let queued = false;
+      const id = saveRecipe({ ...recipe('Bread'), ...full }, undefined, false).draftId!;
+      const handle = await mount({
+        tab: 'recipes', live: true, initialRecipeDraftId: id, onRecipePublished: () => (queued = true)
+      });
+      await publishRecipe();
+      await vi.waitFor(() => expect(queued).toBe(true));
+      const saved = () => get(recipes).find((d) => d.id === id)!.updatedAt;
+      const sent = saved();
+      await new Promise((r) => setTimeout(r, 5));
+      leave(handle);
+      const changed = saved() !== sent;
+      handle.destroy();
+      return { changed };
+    };
+    const startNew = (handle: Awaited<ReturnType<typeof mount>>) => {
+      handle.showDrafts();
+      container.querySelector<HTMLButtonElement>('.mono-drafts-new')!.click();
+    };
+    expect(await change(startNew)).toEqual({ changed: false });
+    expect(await change((handle) => handle.saveRecipeDraftNow())).toEqual({ changed: false });
+    // An edit made since is kept.
+    expect(
+      await change((handle) => {
+        const title = container.querySelector<HTMLInputElement>('.mono-lf-title[aria-label="Recipe name"]')!;
+        title.value = 'Best bread';
+        title.dispatchEvent(new Event('input', { bubbles: true }));
+        startNew(handle);
+      })
+    ).toEqual({ changed: true });
+    h.sent = { success: true };
+  });
+
+  it('says how many posts are not sent, and leads to them', async () => {
+    const items = unsentItems as unknown as { set(items: object[]): void };
+    let closed = 0;
+    await mount({ tab: 'notes', onClose: () => closed++ });
+    const link = container.querySelector<HTMLAnchorElement>('[data-mono="unsent"]')!;
+    expect(link.hidden).toBe(true);
+    items.set([{}, {}]);
+    expect(link.hidden).toBe(false);
+    expect(link.textContent).toBe('2 not sent');
+    expect(link.getAttribute('href')).toBe('/my-kitchen/scheduled');
+    link.click();
+    expect(closed).toBe(1);
+    items.set([]);
+    expect(link.hidden).toBe(true);
   });
 
   it('lets go of the draft of a recipe it published', async () => {
