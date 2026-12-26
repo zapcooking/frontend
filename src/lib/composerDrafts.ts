@@ -96,6 +96,9 @@ export interface RelayPointer {
   sum: string;
   /** Of the words alone, without how it is sent. */
   words?: string;
+  /** Links of the pictures a repair put back (see `readWithoutMedia`). An editor
+   *  that was open meanwhile doesn't show them yet: see `restoredSince`. */
+  restored?: string[];
 }
 
 /** How a draft will be sent, where that is not the usual way. All but the time to
@@ -592,8 +595,9 @@ export interface PulledDraft {
   k: number;
   at: number;
   fields: DraftFields;
-  /** Opened before, by a version that left its pictures behind (readWithoutMedia). */
-  again?: boolean;
+  /** Opened before, by a version that left some pictures behind (readWithoutMedia):
+   *  the links of those. One the text names was shown, so it isn't among them. */
+  again?: string[];
 }
 
 /**
@@ -633,9 +637,13 @@ export function mergeRemote(
     if (local) {
       if (local.relay && local.relay.at >= it.at) {
         const have = new Set(local.media.map((m) => m?.url));
-        const missing = it.again && local.relay.at === it.at ? it.fields.media.filter((m) => !have.has(m.url)) : [];
+        const missing =
+          local.relay.at === it.at ? it.fields.media.filter((m) => m.url && it.again?.includes(m.url) && !have.has(m.url)) : [];
         // Edited here since or not, it was never shown with these.
-        if (missing.length) next[it.d] = { ...local, media: [...missing, ...local.media], relay };
+        if (missing.length) {
+          const restored = missing.map((m) => m.url!);
+          next[it.d] = { ...local, media: withRestored(local.media, missing), relay: { ...relay, restored } };
+        }
         continue;
       }
       if (wordsPending(local)) {
@@ -670,6 +678,25 @@ export function mergeRemote(
     delete next[g.d];
   }
   return { all: next, blanks: nextBlanks, forked };
+}
+
+/** Pictures put back before the others, and never in front of a quote that leads. */
+export function withRestored<T extends { quote?: string } | null>(media: T[], restored: T[]): T[] {
+  const at = media.findIndex((m) => !m?.quote);
+  const i = at < 0 ? media.length : at;
+  return [...media.slice(0, i), ...restored, ...media.slice(i)];
+}
+
+/**
+ * The pictures a repair added to a stored draft since an editor loaded or saved it
+ * (`loadedSum`, its words then). None when anything else about it changed too.
+ */
+export function restoredSince(stored: ComposerDraft | undefined, loadedSum: string): DraftMedia[] {
+  const urls = stored?.relay?.restored;
+  if (!stored || !urls?.length) return [];
+  const isRestored = (m: DraftMedia) => !!m?.url && urls.includes(m.url);
+  const before = { ...stored, media: stored.media.filter((m) => !isRestored(m)) };
+  return wordsSum(before) === loadedSum ? stored.media.filter(isRestored) : [];
 }
 
 // ── persistence ──────────────────────────────────────────────────
@@ -754,6 +781,11 @@ export function readWithoutMedia(
   const local = all[ev.d];
   return !local || local.relay?.at === ev.at;
 }
+
+/** A draft here that still has to be opened once more (`readWithoutMedia`).
+ *  Sent before that, it would replace the only copy with its pictures. */
+const stillWithoutMedia = (d: ComposerDraft, seen: SeenMap): boolean =>
+  !!d.relay && readWithoutMedia({ d: d.id, k: d.relay.k, at: d.relay.at }, { [d.id]: d }, {}, seen, Infinity);
 
 /** True when a newer remote wrap for this draft failed to open (signer refused
  *  or timed out). Local edits must wait until it is opened instead of
@@ -983,6 +1015,9 @@ interface Asked {
   heard: string[];
   /** Whether one holds a later version than the one known here. */
   isNewer(id: string, known?: number): boolean;
+  /** Whether the version of that time may be the latest on relays. Yes too when
+   *  none has the draft, but not all of them answered. */
+  mayHold(id: string, at: number): boolean;
   /** The time to send it with: when they were asked, so what another device saves
    *  while the signer is waited for stays the later one. After any version known. */
   timeFor(id: string, known?: number): number;
@@ -1089,12 +1124,13 @@ export function createDraftSync(io: SyncIO) {
     return events;
   }
 
-  /** NIP-09 deletions of the drafts this device holds a relay copy of.
+  /** NIP-09 deletions of the drafts this device holds a relay copy of, and of `also`.
    *  Best effort: a relay that does not answer leaves the drafts as they are. */
-  async function queryNip09Deletions(relays: string[], me: string, known: DraftMap): Promise<GoneDraft[]> {
-    const coords = Object.values(known)
+  async function queryNip09Deletions(relays: string[], me: string, known: DraftMap, also: string[]): Promise<GoneDraft[]> {
+    const held = Object.values(known)
       .filter((d) => d && d.relay)
-      .map((d) => `${DRAFT_WRAP_KIND}:${me}:${d.id}`);
+      .map((d) => d.id);
+    const coords = [...new Set([...held, ...also])].map((d) => `${DRAFT_WRAP_KIND}:${me}:${d}`);
     if (!coords.length || !relays.length) return [];
     const out: GoneDraft[] = [];
     for (let i = 0; i < coords.length; i += NIP09_CHUNK) {
@@ -1126,7 +1162,8 @@ export function createDraftSync(io: SyncIO) {
       // our own wrap at `ptr.at` instead of forking a false second copy.
       if (all[d.id]) {
         if (!all[d.id].relay || all[d.id].relay!.at < ptr.at) {
-          all[d.id] = { ...all[d.id], relay: ptr };
+          const restored = all[d.id].relay?.restored;
+          all[d.id] = { ...all[d.id], relay: restored ? { ...ptr, restored } : ptr };
           keep(all, blanks, who);
         }
       } else {
@@ -1179,15 +1216,23 @@ export function createDraftSync(io: SyncIO) {
         const seen = loadSeen(who);
         const known = loadDrafts_();
         const knownBlanks = loadBlanks_();
+        const live = liveWraps(events, me, Math.floor(io.now() / 1000)).map((ev) => ({
+          ev,
+          d: ev.tags.find((t) => t[0] === 'd')![1],
+          k: Number(ev.tags.find((t) => t[0] === 'k')![1])
+        }));
+        const withoutMedia = (w: (typeof live)[number], nowMs: number) =>
+          readWithoutMedia({ d: w.d, k: w.k, at: w.ev.created_at }, known, knownBlanks, seen, nowMs);
+        // Not here, so a repair would bring them back: were they deleted?
+        const comingBack = live.filter((w) => !known[w.d] && withoutMedia(w, Infinity)).map((w) => w.d);
         const gone: GoneDraft[] = [
           ...blankedWraps(events, me),
-          ...(await queryNip09Deletions(relays, me, known))
+          ...(await queryNip09Deletions(relays, me, known, comingBack))
         ];
         let unopened = 0;
-        for (const ev of liveWraps(events, me, Math.floor(io.now() / 1000))) {
+        for (const wrap of live) {
+          const { ev, d, k } = wrap;
           if (!sameAccount()) return report;
-          const d = ev.tags.find((t) => t[0] === 'd')![1];
-          const k = Number(ev.tags.find((t) => t[0] === 'k')![1]);
           // A live wrap saved after a blank was queued belongs to another
           // app's newer draft: strike the blank even if decryption is refused.
           const queued = knownBlanks[d];
@@ -1195,9 +1240,11 @@ export function createDraftSync(io: SyncIO) {
           // Every decrypt is a signer request: a version this device has
           // already opened, or holds itself, is not asked for again.
           const nowMs = retry ? Infinity : io.now();
-          const again = readWithoutMedia({ d, k, at: ev.created_at }, known, knownBlanks, seen, nowMs);
+          const again = withoutMedia(wrap, nowMs);
           if (!again && !needsDecrypt({ d, at: ev.created_at }, known, knownBlanks, seen, nowMs)) {
-            if (needsDecrypt({ d, at: ev.created_at }, known, knownBlanks, seen, Infinity)) unopened++;
+            if (withoutMedia(wrap, Infinity) || needsDecrypt({ d, at: ev.created_at }, known, knownBlanks, seen, Infinity)) {
+              unopened++;
+            }
             continue;
           }
           report.decrypted++;
@@ -1211,8 +1258,12 @@ export function createDraftSync(io: SyncIO) {
               gone.push({ d, at: ev.created_at });
               continue;
             }
-            const fields = parseInner(JSON.parse(plain), k, { core: io.core, selfPubkey: me });
-            if (fields && draftHasContent(fields)) items.push({ d, k, at: ev.created_at, fields, again });
+            const inner = JSON.parse(plain);
+            const fields = parseInner(inner, k, { core: io.core, selfPubkey: me });
+            const leftBehind = (fields?.media ?? []).flatMap((m) => (m.url && !inner.content.includes(m.url) ? [m.url] : []));
+            if (fields && draftHasContent(fields)) {
+              items.push({ d, k, at: ev.created_at, fields, ...(again ? { again: leftBehind } : {}) });
+            }
             else if (fields) gone.push({ d, at: ev.created_at });
           } catch {
             // Unopenable (refused, timed out, not ours to read): left alone,
@@ -1265,6 +1316,7 @@ export function createDraftSync(io: SyncIO) {
     for (const d of asked.heard.length ? changed : []) {
       if (!sameAccount()) return report;
       if (asked.isNewer(d.id, d.relay?.at) || hasUnopenedRemote(d, seenForPush)) continue;
+      if (stillWithoutMedia(d, seenForPush) && asked.mayHold(d.id, d.relay!.at)) continue;
       if (!(await pushAndRecord(d, who, report, asked))) return report;
     }
 
@@ -1313,8 +1365,9 @@ export function createDraftSync(io: SyncIO) {
     const reads = await io.readRelays(who).catch(() => [] as string[]);
     const answered = new Set<string>();
     const latest = new Map<string, number>();
+    const urls = [...new Set([...writes, ...reads])];
     await Promise.all(
-      [...new Set([...writes, ...reads])].map(async (url) => {
+      urls.map(async (url) => {
         const events = await io.query([url], filter).catch(() => null);
         if (!events) return;
         answered.add(url);
@@ -1327,6 +1380,7 @@ export function createDraftSync(io: SyncIO) {
     return {
       heard: writes.filter((url) => answered.has(url)),
       isNewer: (id, known = 0) => (latest.get(id) ?? 0) > Math.max(known, readAt.get(id) ?? 0),
+      mayHold: (id, at) => (latest.has(id) ? latest.get(id) === at : answered.size < urls.length),
       timeFor: (id, known = 0) => Math.max(askedAt, known + 1, (readAt.get(id) ?? 0) + 1)
     };
   }
@@ -1343,8 +1397,10 @@ export function createDraftSync(io: SyncIO) {
     const d = waiting();
     if (!d) return report;
     const asked = await askRelays([id], who);
-    // Another device changed it: that is merged first, as any sync does.
-    if (asked.isNewer(id, d.relay?.at)) return { ...(await run(true, askAgain())), whole: true };
+    // Another device changed it, or its pictures were left behind: that is merged
+    // first, as any sync does.
+    const unread = stillWithoutMedia(d, loadSeen(who)) && asked.mayHold(id, d.relay!.at);
+    if (unread || asked.isNewer(id, d.relay?.at)) return { ...(await run(true, askAgain())), whole: true };
     if (io.selfPubkey() !== who) return report;
     const now = waiting();
     if (now && !asked.heard.length) report.failed++;

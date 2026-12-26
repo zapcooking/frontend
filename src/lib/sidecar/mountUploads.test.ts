@@ -173,7 +173,17 @@ import { createEmptyRecipeState } from './recipeBridge';
 import { nip19 } from 'nostr-tools';
 import { NOTE_DRAFT, RECIPE_DRAFTS, draftKey } from '$lib/draftStorage';
 import { restoreForComposer } from '$lib/scheduledList';
-import { contentSum, loadDrafts as loadNotes, storeDrafts as storeNotes, type ComposerDraft } from '$lib/composerDrafts';
+import {
+  COMPOSER_SEEN_KEY,
+  contentSum,
+  createDraftSync,
+  loadDrafts as loadNotes,
+  restoredSince,
+  storeDrafts as storeNotes,
+  useDraftScope,
+  wordsSum,
+  type ComposerDraft
+} from '$lib/composerDrafts';
 import { deleteReplyDraft, getReplyDraft } from '$lib/replyDraftStore';
 
 (window as unknown as Record<string, unknown>).SidecarI18n = {
@@ -1146,6 +1156,79 @@ describe('one draft in the place of another', () => {
     id: draft.id, draftType, draft, createdAt: draft.updatedAt, expiresAt: null
   });
   const recipeTitles = () => get(recipes).map((d) => d.title).sort();
+
+  describe('pictures a sync puts back into a phone draft', () => {
+    const d = '6F9619FF-8B86-4D01-B42D-00CF4FC964FF';
+    const url = 'https://cdn.example/soup.jpg';
+    const at = 1_790_000_000;
+    const picturesHere = () => loadNotes(h.pubkey)[d].media.map((m) => m.url);
+    let published: string[];
+    let open: () => void;
+
+    /** The real sync, with a signer that answers when the test says so. */
+    beforeEach(() => {
+      published = [];
+      const old = saved(d, 'Dinner');
+      store({ ...old, relay: { d, k: 1, at, sum: contentSum(old) } });
+      localStorage.setItem(`${COMPOSER_SEEN_KEY}:${h.pubkey}`, JSON.stringify({ [d]: { at } }));
+      const opened = new Promise<void>((done) => (open = done));
+      const inner = { kind: 1, content: 'Dinner', tags: [['imeta', `url ${url}`, 'm image/jpeg']], created_at: 1 };
+      const held: any[] = [{
+        id: 'phone', pubkey: h.pubkey, kind: 31234, created_at: at, content: JSON.stringify(inner), tags: [['d', d], ['k', '1']]
+      }];
+      const engine = createDraftSync({
+        core: (window as any).SidecarCore, NT: { nip19 }, selfPubkey: () => h.pubkey, now: () => Date.now(),
+        encrypt: async (text) => text,
+        decrypt: async (text) => (await opened, text),
+        writeRelays: async () => ['wss://one.example'], readRelays: async () => ['wss://one.example'],
+        query: async (_urls, filter: any) => (filter.kinds[0] === 31234 ? held.slice() : []),
+        publish: async (_urls, event) => {
+          held.push({ ...event, id: `sent${published.length}`, pubkey: h.pubkey });
+          published.push(JSON.parse(event.content).content);
+        }
+      });
+      h.onSync = () => (useDraftScope(h.pubkey), engine.sync());
+    });
+
+    it('stay when someone is typing in it meanwhile', async () => {
+      const handle = await mount({ tab: 'notes', initialComposerDraftId: d });
+      type('Dinner for two');
+      open();
+      await vi.waitFor(() => expect(container.innerHTML).toContain(url));
+      expect(editor().textContent).toBe('Dinner for two');
+      handle.destroy();
+      expect(Object.keys(loadNotes(h.pubkey))).toEqual([d]);
+      expect(loadNotes(h.pubkey)[d].text).toBe('Dinner for two');
+      expect(picturesHere()).toEqual([url]);
+    });
+
+    it('stay, in one draft, when what was typed is saved first and typing goes on', async () => {
+      const handle = await mount({ tab: 'notes', initialComposerDraftId: d });
+      type('Dinner for two');
+      await vi.waitFor(() => expect(loadNotes(h.pubkey)[d].text).toBe('Dinner for two'), 2000);
+      type('Dinner for three');
+      open();
+      await vi.waitFor(() => expect(published).toContain(`Dinner for two\n\n${url}`));
+      await vi.waitFor(() => expect(container.innerHTML).toContain(url));
+      handle.destroy();
+      expect(Object.values(loadNotes(h.pubkey)).map((n) => n.text)).toEqual(['Dinner for three']);
+      expect(picturesHere()).toEqual([url]);
+    });
+
+    it('can be removed again', async () => {
+      const handle = await mount({ tab: 'notes', initialComposerDraftId: d });
+      type('Dinner for two');
+      open();
+      await vi.waitFor(() => expect(container.innerHTML).toContain(url));
+      const stored = loadNotes(h.pubkey)[d];
+      expect(restoredSince(stored, wordsSum(stored))).toEqual([]);
+      handle.destroy();
+      const again = await mount({ tab: 'notes', initialComposerDraftId: d });
+      container.querySelector<HTMLButtonElement>('.compose-media-x, .thumb-x, [aria-label^="Remove"]')!.click();
+      again.destroy();
+      expect(picturesHere()).toEqual([]);
+    });
+  });
 
   it('shows the recipe another device changed, instead of saving the old one over it', async () => {
     h.syncs = true;

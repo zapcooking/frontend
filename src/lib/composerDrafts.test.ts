@@ -409,6 +409,85 @@ describe('sync', () => {
       expect(asked).toBe(1);
       expect(loadDrafts()[d].text).toBe('Dinner');
     });
+
+    describe('when the draft was edited here and not sent', () => {
+      const edited = (...wraps: unknown[]) => {
+        openedBefore('Dinner');
+        const e = writeDraft(loadDrafts(), {}, d, note('Dinner, edited'), 2e12, ids);
+        storeDrafts(e.all, e.blanks);
+        const f = start(...wraps);
+        const signer = { refuses: false };
+        const decrypt = f.io.decrypt;
+        f.io.decrypt = async (...a) => (signer.refuses ? Promise.reject(new Error('refused')) : decrypt(...a));
+        return { ...f, signer, engine: createDraftSync(f.io) };
+      };
+      const sent = (published: any[]) => published.map((e) => JSON.parse(e.content.slice(4)).content);
+
+      it('a refusal keeps the edit here until they can be read', async () => {
+        const { engine, published, signer } = edited(wrap('Dinner'));
+        signer.refuses = true;
+        expect(await engine.sync()).toMatchObject({ pushed: 0, unopened: 1 });
+        // Not asked again today, and still said.
+        expect(await engine.sync()).toMatchObject({ pushed: 0, unopened: 1 });
+        expect(published).toEqual([]);
+        expect(loadDrafts()[d].text).toBe('Dinner, edited');
+        signer.refuses = false;
+        await engine.sync({ retry: true });
+        expect(sent(published)).toEqual([`Dinner, edited\n\n${url}`]);
+      });
+
+      it('saving that draft alone reads them first', async () => {
+        const { engine, published } = edited(wrap('Dinner'));
+        expect(await engine.save(d)).toMatchObject({ saved: true });
+        expect(sent(published)).toEqual([`Dinner, edited\n\n${url}`]);
+      });
+
+      it('saving it alone sends nothing when the signer refuses', async () => {
+        const { engine, published, signer } = edited(wrap('Dinner'));
+        signer.refuses = true;
+        expect(await engine.save(d)).toMatchObject({ saved: false });
+        expect(published).toEqual([]);
+      });
+
+      it('closing the composer leaves it for the next read', async () => {
+        const { engine, published } = edited(wrap('Dinner'));
+        await engine.sync({ pull: false });
+        expect(published).toEqual([]);
+        await engine.sync();
+        expect(sent(published)).toEqual([`Dinner, edited\n\n${url}`]);
+      });
+
+      it('goes up as it is once no relay has the old copy', async () => {
+        const { engine, published } = edited();
+        await engine.sync();
+        expect(sent(published)).toEqual(['Dinner, edited']);
+      });
+
+      it('waits when a relay that may have the old copy does not answer', async () => {
+        const { io, engine, published } = edited();
+        const query = io.query;
+        io.query = async (urls, filter) => (urls[0].includes('write') ? Promise.reject(new Error('down')) : query(urls, filter));
+        await engine.sync();
+        expect(published).toEqual([]);
+      });
+
+      it('one its text named, and removed here, stays removed', async () => {
+        const { engine, published } = edited(wrap(`Dinner\n\n${url}`));
+        await engine.sync();
+        expect(sent(published)).toEqual(['Dinner, edited']);
+      });
+    });
+
+    it('do not bring back a draft deleted with a kind 5 that a relay still has', async () => {
+      openedBefore('');
+      const deletion = { id: 'gone', pubkey: me, kind: 5, created_at: 1_790_000_100, content: '', tags: [['a', `31234:${me}:${d}`]] };
+      const f = start(wrap(''));
+      const query = f.io.query;
+      f.io.query = async (urls, filter: any) =>
+        filter.kinds[0] !== 5 ? query(urls, filter) : filter['#a'].includes(`31234:${me}:${d}`) ? ([deletion] as any) : [];
+      await f.sync();
+      expect(loadDrafts()).toEqual({});
+    });
   });
 
   it('sends one draft by itself when asked to', async () => {

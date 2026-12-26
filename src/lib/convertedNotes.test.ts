@@ -150,7 +150,8 @@ describe('deleting them', () => {
   });
 
   it('stops at the first one the signer turns down, and keeps the rest', async () => {
-    const all = ['x-1', 'x-2', 'x-3'].map((id) => draft(id, { summary: id }));
+    // Newest first, so x-1 is the first one asked about.
+    const all = ['x-1', 'x-2', 'x-3'].map((id, i) => draft(id, { summary: id, updatedAt: Date.now() - (i + 1) * day }));
     h.relays = all.map(remote);
     await open(...all);
     h.declines = true;

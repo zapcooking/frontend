@@ -231,7 +231,9 @@ import {
   type PollDraft,
   type SendChoices,
   type UploadedMediaPatch,
-  unopenedText
+  unopenedText,
+  restoredSince,
+  withRestored
 } from '$lib/composerDrafts';
 import { composerDraftSync } from '$lib/composerDraftsIO';
 import { showToast } from '$lib/toast';
@@ -3236,6 +3238,23 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
     return get(replyDraftsStore).filter((d) => d.pubkey === pk);
   }
 
+  /**
+   * Pictures a sync put back into this draft while it was open here: into the editor
+   * too, or its next save would drop them for good. A post on its way out isn't
+   * changed: what is returned then still has to be kept with the stored draft.
+   */
+  function takeRestored(stored: ComposerDraft | undefined): DraftMedia[] {
+    const back = restoredSince(stored, activeLoadedSum).filter((m) => !media.some((have) => have?.url === m.url));
+    if (!stored || !back.length) return [];
+    activeLoadedRelayAt = stored.relay?.at ?? activeLoadedRelayAt;
+    if (isSending()) return back;
+    activeLoadedSum = wordsSum(stored);
+    media.splice(0, media.length, ...withRestored(media, back.map((m) => ({ ...m }))));
+    renderThumbs();
+    refreshPostState();
+    return [];
+  }
+
   /** The editor's draft (a note, poll, or reply) to the device. */
   function saveEditor(): boolean {
     // Rescheduling works on a temporary copy of an existing scheduled post:
@@ -3258,7 +3277,9 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
     }
     const storedAll = loadDrafts(mountOwner);
     if (!isSending()) takeSend(activeId ? storedAll[activeId]?.send : undefined);
+    const waiting = activeId ? takeRestored(storedAll[activeId]) : [];
     const fields = noteFields();
+    fields.media = withRestored(fields.media, waiting);
     fields.send = mergeSend(fields.send, heldSend);
     if (activeId) {
       const stored = storedAll[activeId];
@@ -3286,7 +3307,8 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
     activeId = r.id;
     session.id = r.id;
     activeLoadedRelayAt = activeId ? r.all[activeId]?.relay?.at ?? 0 : 0;
-    activeLoadedSum = activeId && r.all[activeId] ? wordsSum(r.all[activeId]) : '';
+    const saved = activeId ? r.all[activeId] : undefined;
+    activeLoadedSum = saved ? wordsSum({ ...saved, media: saved.media.filter((m) => !waiting.includes(m)) }) : '';
     return storeDrafts(r.all, r.blanks, mountOwner);
   }
 
@@ -3448,6 +3470,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
       if (!tabDirty && !draftTimer && !sending) {
         if (activeId) {
           const remote = all[activeId] || null;
+          takeRestored(remote ?? undefined);
           if (!remote) {
             loadEditor(null);
           } else if (wordsSum(remote) !== activeLoadedSum && wordsSum(remote) !== wordsSum(noteFields())) {
@@ -3468,6 +3491,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
         // the newer remote copy.
         const remote = all[activeId];
         if (remote && !sending) takeSend(remote.send);
+        takeRestored(remote);
         if (
           remote?.relay &&
           remote.relay.at > activeLoadedRelayAt &&
