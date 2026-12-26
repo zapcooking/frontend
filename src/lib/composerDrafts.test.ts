@@ -471,6 +471,22 @@ describe('sync', () => {
         expect(published).toEqual([]);
       });
 
+      it('waits too when only an older copy answers', async () => {
+        const { io, engine, published } = edited(wrap('Older', 1_789_000_000));
+        const query = io.query;
+        io.query = async (urls, filter) => (urls[0].includes('write') ? Promise.reject(new Error('down')) : query(urls, filter));
+        await engine.sync();
+        expect(published).toEqual([]);
+      });
+
+      it('goes up when the copy has expired, and can no longer be read', async () => {
+        const old = wrap('Dinner');
+        old.tags.push(['expiration', '1790000001']);
+        const { engine, published } = edited(old);
+        await engine.sync();
+        expect(sent(published)).toEqual(['Dinner, edited']);
+      });
+
       it('one its text named, and removed here, stays removed', async () => {
         const { engine, published } = edited(wrap(`Dinner\n\n${url}`));
         await engine.sync();
@@ -485,8 +501,43 @@ describe('sync', () => {
       const query = f.io.query;
       f.io.query = async (urls, filter: any) =>
         filter.kinds[0] !== 5 ? query(urls, filter) : filter['#a'].includes(`31234:${me}:${d}`) ? ([deletion] as any) : [];
-      await f.sync();
+      let asked = 0;
+      f.io.decrypt = async () => (asked++, Promise.reject(new Error('refused')));
+      const engine = createDraftSync(f.io);
+      await engine.sync();
+      await engine.sync({ retry: true });
+      f.io.decrypt = async (c) => (asked++, c.slice(4));
+      await engine.sync({ retry: true });
       expect(loadDrafts()).toEqual({});
+      expect(asked).toBe(0);
+    });
+
+    it('do not send a draft nobody touched, whatever their order', async () => {
+      const other = { url: 'https://image.nostr.build/first.jpg' };
+      const old = { ...note('Dinner'), media: [other] };
+      storeDrafts({ [d]: { id: d, ...old, createdAt: 1, updatedAt: 1, relay: { d, k: 1, at: 1_790_000_000, sum: contentSum(old) } } }, {});
+      localStorage.setItem(`${COMPOSER_SEEN_KEY}:${me}`, JSON.stringify({ [d]: { at: 1_790_000_000 } }));
+      const { sync, published } = start(wrap(`Dinner\n\n${other.url}`));
+      await sync();
+      expect(loadDrafts()[d].media.map((m) => m.url)).toEqual([other.url, url]);
+      expect(published).toEqual([]);
+    });
+
+    it('one removed in another tab while the signer is asked stays removed', async () => {
+      openedBefore('Dinner');
+      const f = start(wrap('Dinner'));
+      const decrypt = f.io.decrypt;
+      let answer = () => {};
+      f.io.decrypt = async (...a) => (await new Promise<void>((done) => (answer = done)), decrypt(...a));
+      const slow = createDraftSync(f.io).sync();
+      await new Promise((done) => setTimeout(done, 20));
+      await createDraftSync({ ...f.io, decrypt }).sync();
+      expect(loadDrafts()[d].media).toHaveLength(1);
+      const e = writeDraft(loadDrafts(), {}, d, note('Dinner'), 2e12, ids);
+      storeDrafts(e.all, e.blanks);
+      answer();
+      await slow;
+      expect(loadDrafts()[d].media).toEqual([]);
     });
   });
 

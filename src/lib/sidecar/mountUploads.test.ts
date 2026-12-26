@@ -1167,6 +1167,7 @@ describe('one draft in the place of another', () => {
 
     /** The real sync, with a signer that answers when the test says so. */
     beforeEach(() => {
+      sessionStorage.clear();
       published = [];
       const old = saved(d, 'Dinner');
       store({ ...old, relay: { d, k: 1, at, sum: contentSum(old) } });
@@ -1177,7 +1178,7 @@ describe('one draft in the place of another', () => {
         id: 'phone', pubkey: h.pubkey, kind: 31234, created_at: at, content: JSON.stringify(inner), tags: [['d', d], ['k', '1']]
       }];
       const engine = createDraftSync({
-        core: (window as any).SidecarCore, NT: { nip19 }, selfPubkey: () => h.pubkey, now: () => Date.now(),
+        get core() { return (window as any).SidecarCore; }, NT: { nip19 }, selfPubkey: () => h.pubkey, now: () => Date.now(),
         encrypt: async (text) => text,
         decrypt: async (text) => (await opened, text),
         writeRelays: async () => ['wss://one.example'], readRelays: async () => ['wss://one.example'],
@@ -1213,6 +1214,55 @@ describe('one draft in the place of another', () => {
       handle.destroy();
       expect(Object.values(loadNotes(h.pubkey)).map((n) => n.text)).toEqual(['Dinner for three']);
       expect(picturesHere()).toEqual([url]);
+    });
+
+    it('stop a countdown, and go out with the next press', async () => {
+      const before = get(timerSettings);
+      const post = () => container.querySelector<HTMLButtonElement>('[data-mono="post"]')!;
+      const err = () => container.querySelector('[data-mono="err"]')!.textContent;
+      const handle = await mount({ tab: 'notes', initialComposerDraftId: d, live: true });
+      timerSettings.set({ ...before, postCountdownEnabled: true, postCountdownSecs: 60 });
+      h.posted.length = 0;
+      post().click();
+      await vi.waitFor(() => expect(post().textContent).toContain('Post now'));
+      open();
+      await vi.waitFor(() => expect(err()).toContain('Not sent, because pictures'));
+      expect(container.innerHTML).toContain(url);
+      timerSettings.set({ ...before, postCountdownEnabled: false });
+      post().click();
+      await vi.waitFor(() => expect(h.posted).toHaveLength(1));
+      expect(h.posted[0].content).toContain(url);
+      timerSettings.set(before);
+      handle.destroy();
+    });
+
+    it('hold the first press of Post when another tab put them back', async () => {
+      const before = get(timerSettings);
+      const handle = await mount({ tab: 'notes', initialComposerDraftId: d, live: true });
+      timerSettings.set({ ...before, postCountdownEnabled: false });
+      h.posted.length = 0;
+      const now = loadNotes(h.pubkey)[d];
+      store({ ...now, media: [{ url }], relay: { ...now.relay!, restored: [url] } });
+      const post = container.querySelector<HTMLButtonElement>('[data-mono="post"]')!;
+      post.click();
+      await vi.waitFor(() => expect(container.querySelector('[data-mono="err"]')!.textContent).toContain('press Post again'));
+      expect(h.posted).toEqual([]);
+      post.click();
+      await vi.waitFor(() => expect(h.posted).toHaveLength(1));
+      expect(h.posted[0].content).toContain(url);
+      timerSettings.set(before);
+      handle.destroy();
+    });
+
+    it('stay when the words are cleared before they are read', async () => {
+      const handle = await mount({ tab: 'notes', initialComposerDraftId: d });
+      type('');
+      await vi.waitFor(() => expect(loadNotes(h.pubkey)[d]).toBeUndefined(), 2000);
+      type('Something new');
+      open();
+      handle.destroy();
+      await vi.waitFor(() => expect(loadNotes(h.pubkey)[d]?.media.map((m) => m.url)).toEqual([url]));
+      expect(texts()).toEqual(['Dinner', 'Something new']);
     });
 
     it('can be removed again', async () => {

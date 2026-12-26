@@ -642,7 +642,9 @@ export function mergeRemote(
         // Edited here since or not, it was never shown with these.
         if (missing.length) {
           const restored = missing.map((m) => m.url!);
-          next[it.d] = { ...local, media: withRestored(local.media, missing), relay: { ...relay, restored } };
+          // Untouched here: as the relays have it, or their order alone would send it again.
+          const media = wordsPending(local) ? withRestored(local.media, missing) : it.fields.media;
+          next[it.d] = { ...local, media, relay: { ...relay, restored } };
         }
         continue;
       }
@@ -784,7 +786,7 @@ export function readWithoutMedia(
 
 /** A draft here that still has to be opened once more (`readWithoutMedia`).
  *  Sent before that, it would replace the only copy with its pictures. */
-const stillWithoutMedia = (d: ComposerDraft, seen: SeenMap): boolean =>
+export const stillWithoutMedia = (d: ComposerDraft, seen: SeenMap): boolean =>
   !!d.relay && readWithoutMedia({ d: d.id, k: d.relay.k, at: d.relay.at }, { [d.id]: d }, {}, seen, Infinity);
 
 /** True when a newer remote wrap for this draft failed to open (signer refused
@@ -1015,8 +1017,8 @@ interface Asked {
   heard: string[];
   /** Whether one holds a later version than the one known here. */
   isNewer(id: string, known?: number): boolean;
-  /** Whether the version of that time may be the latest on relays. Yes too when
-   *  none has the draft, but not all of them answered. */
+  /** Whether the version of that time may be the latest on relays, and one that can
+   *  be read: not expired. Yes too when it wasn't found, but not all relays answered. */
   mayHold(id: string, at: number): boolean;
   /** The time to send it with: when they were asked, so what another device saves
    *  while the signer is waited for stays the later one. After any version known. */
@@ -1241,6 +1243,11 @@ export function createDraftSync(io: SyncIO) {
           // already opened, or holds itself, is not asked for again.
           const nowMs = retry ? Infinity : io.now();
           const again = withoutMedia(wrap, nowMs);
+          if (again && gone.some((g) => g.d === d && g.at >= ev.created_at)) {
+            // Deleted, though a relay still has it: nothing to ask the signer.
+            seen[d] = { at: ev.created_at, media: true };
+            continue;
+          }
           if (!again && !needsDecrypt({ d, at: ev.created_at }, known, knownBlanks, seen, nowMs)) {
             if (withoutMedia(wrap, Infinity) || needsDecrypt({ d, at: ev.created_at }, known, knownBlanks, seen, Infinity)) {
               unopened++;
@@ -1274,7 +1281,11 @@ export function createDraftSync(io: SyncIO) {
         }
         if (!sameAccount()) return report;
         // One that wasn't opened, deleted since, holds nothing back anymore.
-        for (const g of gone) if (seen[g.d]?.retryAt && g.at >= seen[g.d].at) delete seen[g.d];
+        // Kept as read, since a relay may go on serving it after a kind 5.
+        for (const g of gone) if (seen[g.d]?.retryAt && g.at >= seen[g.d].at) seen[g.d] = { at: seen[g.d].at, media: true };
+        // Repaired in another tab while the signer was asked: a picture missing now was removed there.
+        const elsewhere = loadSeen(who);
+        for (const it of items) if (it.again && elsewhere[it.d]?.media && elsewhere[it.d].at === it.at) it.again = [];
         storeSeen(seen, who);
         if (unopened) report.unopened = unopened;
         const blanks = loadBlanks_();
@@ -1365,6 +1376,7 @@ export function createDraftSync(io: SyncIO) {
     const reads = await io.readRelays(who).catch(() => [] as string[]);
     const answered = new Set<string>();
     const latest = new Map<string, number>();
+    const expired = new Set<string>();
     const urls = [...new Set([...writes, ...reads])];
     await Promise.all(
       urls.map(async (url) => {
@@ -1373,14 +1385,20 @@ export function createDraftSync(io: SyncIO) {
         answered.add(url);
         for (const ev of events) {
           const id = ev.tags.find((t) => t[0] === 'd')?.[1] ?? '';
-          if (ev.pubkey === who && ev.created_at > (latest.get(id) ?? 0)) latest.set(id, ev.created_at);
+          if (ev.pubkey !== who) continue;
+          if (ev.created_at > (latest.get(id) ?? 0)) latest.set(id, ev.created_at);
+          const until = Number(ev.tags.find((t) => t[0] === 'expiration')?.[1]);
+          if (until && until <= askedAt) expired.add(`${id}:${ev.created_at}`);
         }
       })
     );
     return {
       heard: writes.filter((url) => answered.has(url)),
       isNewer: (id, known = 0) => (latest.get(id) ?? 0) > Math.max(known, readAt.get(id) ?? 0),
-      mayHold: (id, at) => (latest.has(id) ? latest.get(id) === at : answered.size < urls.length),
+      mayHold: (id, at) => {
+        const found = latest.get(id) ?? 0;
+        return found === at ? !expired.has(`${id}:${at}`) : found < at && answered.size < urls.length;
+      },
       timeFor: (id, known = 0) => Math.max(askedAt, known + 1, (readAt.get(id) ?? 0) + 1)
     };
   }
