@@ -32,8 +32,6 @@ export interface MonoReplyContext {
   requireImageMessage?: string;
   /** Allow the GIF picker (default true; false for Plate It). */
   allowGif?: boolean;
-  /** Allow attaching a poll (default true; false for Plate It). */
-  allowPoll?: boolean;
   /** Optional header label (e.g. "Plate this recipe"). */
   title?: string;
   /** Optional prompt text shown above the editor (e.g. Plate It prompt). */

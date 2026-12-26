@@ -13,7 +13,7 @@
    * chance all the time, and a note that never claimed to be mined is not
    * making a claim to display.
    */
-  import HammerIcon from 'phosphor-svelte/lib/Hammer';
+  import PickaxeIcon from './icons/PickaxeIcon.svelte';
   import { leadingZeroBits } from '$lib/pow';
 
   export let id: string | undefined = undefined;
@@ -34,7 +34,7 @@
       ? ''
       : `, mined for ${committed}`} (NIP-13)"
   >
-    <HammerIcon size={11} weight="fill" />
+    <PickaxeIcon size={12} weight="bold" />
     <span>{achieved}</span>
   </span>
 {/if}

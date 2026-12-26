@@ -73,7 +73,7 @@
   } from '$lib/marketplace/kitchens';
   import LightningIcon from 'phosphor-svelte/lib/Lightning';
   import ClockIcon from 'phosphor-svelte/lib/Clock';
-  import HammerIcon from 'phosphor-svelte/lib/Hammer';
+  import PickaxeIcon from '../../components/icons/PickaxeIcon.svelte';
   import { getConnectionManager } from '$lib/connectionManager';
   import SparkLogo from '../../components/icons/SparkLogo.svelte';
   import NwcLogo from '../../components/icons/NwcLogo.svelte';
@@ -851,7 +851,7 @@
           <div class="flex items-center justify-between">
             <div class="flex-1">
               <div class="flex items-center gap-2">
-                <HammerIcon size={18} class="text-primary" />
+                <PickaxeIcon size={18} class="text-primary" />
                 <span class="font-medium" style="color: var(--color-text-primary)"
                   >Proof of work</span
                 >

@@ -247,10 +247,10 @@
       disabled={posting}
       on:click={handleClose}
     >
-      <ArrowLeftIcon size={22} />
+      <span class="composer-back-arrow"><ArrowLeftIcon size={16} weight="bold" /></span>
+      <img src="/zapcooking-text-light.svg" class="h-[22px] w-auto dark:hidden" alt="" />
+      <img src="/zapcooking-text-dark.svg" class="h-[22px] w-auto hidden dark:block" alt="" />
     </button>
-    <img src="/zapcooking-text-light.svg" class="h-4 w-auto dark:hidden" alt="zap.cooking" />
-    <img src="/zapcooking-text-dark.svg" class="h-4 w-auto hidden dark:block" alt="zap.cooking" />
   </svelte:fragment>
   <h2 id="title" class="sr-only">Composer</h2>
   {#if mountError}
@@ -263,35 +263,43 @@
 </Modal>
 
 <style>
+  /* The arrow and the logo are one button: both save the draft and go back. */
   .composer-back {
+    display: inline-flex;
+    align-items: center;
+    height: 44px;
+    padding: 0;
+    border-radius: 9999px;
+    color: var(--color-text-primary);
+    cursor: pointer;
+  }
+  .composer-back-arrow {
     display: inline-flex;
     align-items: center;
     justify-content: center;
     width: 44px;
     height: 44px;
-    margin-right: 4px;
-    border-radius: 9999px;
-    color: var(--color-text-primary);
-    cursor: pointer;
     position: relative;
   }
-  /* Smaller than the 44px target, so it sits clear of the bar's edges. */
-  .composer-back::before {
+  /* As tall as the logo beside it, inside the 44px target. */
+  .composer-back-arrow::before {
     content: '';
     position: absolute;
-    inset: 6px;
+    inset: 10px;
     border-radius: 9999px;
     transition: background-color 0.15s ease-out;
   }
   .composer-back:disabled {
-    opacity: 0.4;
     cursor: default;
   }
-  .composer-back:hover:not(:disabled)::before {
+  .composer-back:disabled .composer-back-arrow {
+    opacity: 0.4;
+  }
+  .composer-back:hover:not(:disabled) .composer-back-arrow::before {
     background-color: color-mix(in srgb, var(--color-text-primary) 8%, transparent);
   }
   .mono-modal-mount {
-    min-height: 420px;
+    min-height: 300px;
     /* Fills the dialog, so on a phone the composer can put Post at the
        bottom of the screen. */
     flex: 1 1 auto;

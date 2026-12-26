@@ -169,7 +169,7 @@ import { nip19 } from 'nostr-tools';
 import { NOTE_DRAFT, RECIPE_DRAFTS, draftKey } from '$lib/draftStorage';
 import { restoreForComposer } from '$lib/scheduledList';
 import { contentSum, loadDrafts as loadNotes, storeDrafts as storeNotes, type ComposerDraft } from '$lib/composerDrafts';
-import { deleteReplyDraft, getReplyDraft } from '$lib/replyDraftStore';
+import { deleteReplyDraft, getReplyDraft, saveReplyDraft } from '$lib/replyDraftStore';
 
 (window as unknown as Record<string, unknown>).SidecarI18n = {
   t: (k: string) => k, tn: (k: string) => k, fill: (s: string) => [s]
@@ -1266,34 +1266,64 @@ describe('one draft in the place of another', () => {
   const reply = () => getReplyDraft('c'.repeat(64), h.pubkey);
   const thumbs = () => container.querySelectorAll('.compose-thumb').length;
 
-  it("keeps a reply's pictures when it is closed on Polls, and its poll when closed on Notes", async () => {
+  it('offers no polls in a reply, and keeps its pictures when it is closed', async () => {
     deleteReplyDraft('c'.repeat(64));
-    const first = await mount({ tab: 'notes', replyContext: { parentEvent } });
+    const first = await mount({ tab: 'polls', replyContext: { parentEvent } });
+    expect(container.querySelectorAll('.compose-mode')).toHaveLength(0);
+    first.setTab('polls');
+    expect(container.querySelector('.poll-option-input')).toBeNull();
+    expect(editor().dataset.placeholder ?? editor().getAttribute('data-placeholder')).toBe('Write a reply...');
     type('Yum');
     choose(container.querySelector<HTMLInputElement>('input[type=file]')!, new File(['x'], 'c.mp4', { type: 'video/mp4' }));
     await vi.waitFor(() => expect(h.uploads).toHaveLength(1));
     h.uploads[0].done('https://cdn.example/c.mp4');
     await vi.waitFor(() => expect(reply()?.media[0]?.url).toBe('https://cdn.example/c.mp4'), 8000);
-    first.setTab('polls');
-    const option = container.querySelector<HTMLInputElement>('.poll-option-input')!;
-    option.value = 'yes';
-    option.dispatchEvent(new Event('input', { bubbles: true }));
     first.destroy();
-    expect(reply()!.media.map((m) => m.url)).toEqual(['https://cdn.example/c.mp4']);
-
-    const second = await mount({ tab: 'notes', replyContext: { parentEvent } });
-    expect(container.querySelector<HTMLInputElement>('.poll-option-input')!.value).toBe('yes');
-    second.setTab('notes');
-    type('Yum!');
-    second.destroy();
-    expect(reply()!.poll!.options.map((o) => o.label)).toEqual(['yes']);
 
     await mount({ tab: 'notes', replyContext: { parentEvent } });
-    expect(container.querySelector('.poll-option-input')).toBeNull();
+    expect(editor().textContent).toBe('Yum');
     expect(thumbs()).toBe(1);
     mounted.splice(0).forEach((m) => m.destroy());
     deleteReplyDraft('c'.repeat(64));
   }, 10000);
+
+  it('opens a saved reply that had a poll with its question and options as text', async () => {
+    saveReplyDraft('c'.repeat(64), h.pubkey, {
+      text: 'Which one?',
+      media: [],
+      poll: { options: [{ id: '0', label: 'Soup' }, { id: '1', label: 'Stew' }], pollType: 'singlechoice' } as never,
+      pollDraft: { options: ['Soup', '', 'Stew'], multiple: false },
+      tab: 'polls'
+    });
+    const handle = await mount({ tab: 'notes', replyContext: { parentEvent } });
+    expect(container.querySelector('.poll-option-input')).toBeNull();
+    for (const words of ['Which one?', 'Soup', 'Stew']) expect(editor().textContent).toContain(words);
+    // Only looked at, it is as it was; changed, it is a plain reply.
+    handle.destroy();
+    expect(reply()!.poll).not.toBeNull();
+    const again = await mount({ tab: 'notes', replyContext: { parentEvent } });
+    type('Soup or stew?');
+    again.destroy();
+    expect(reply()!.text).toBe('Soup or stew?');
+    expect(reply()!.poll).toBeNull();
+    deleteReplyDraft('c'.repeat(64));
+  });
+
+  it("keeps the pictures of a saved reply's poll options, as the reply's own", async () => {
+    const [soup, stew] = ['https://cdn.example/soup.jpg', 'https://cdn.example/stew.jpg'];
+    saveReplyDraft('c'.repeat(64), h.pubkey, {
+      text: '',
+      media: [{ url: soup }],
+      poll: { options: [{ id: '0', label: '', image: soup }, { id: '1', label: '', image: stew }], pollType: 'singlechoice' } as never,
+      pollDraft: { options: ['', ''], optionImages: [soup, stew], multiple: false } as never,
+      tab: 'polls'
+    });
+    const handle = await mount({ tab: 'notes', replyContext: { parentEvent } });
+    type('These two');
+    handle.destroy();
+    expect(reply()!.media.map((m) => m.url)).toEqual([soup, stew]);
+    deleteReplyDraft('c'.repeat(64));
+  });
 
   it('does not bring back a reply deleted while its video went up', async () => {
     const handle = await mount({ tab: 'notes', replyContext: { parentEvent } });
@@ -1579,6 +1609,31 @@ describe('what Post sends', () => {
   afterEach(() => {
     h.onSync = async () => {};
     timerSettings.set(before);
+  });
+
+  it('options that no longer fit beside the tools become icons, and keep their names for a screen reader', async () => {
+    await mount({ tab: 'notes', live: true });
+    const row = el('opt-chips');
+    let fits = ''; // the first fold that fits the row; anything wider lands on the next one
+    vi.spyOn(row, 'getBoundingClientRect').mockImplementation(
+      () => ({ top: (row.dataset.fold ?? '0') >= fits ? 0 : 40 }) as DOMRect
+    );
+    const choose = () => {
+      tool('.mono-more-btn');
+      el('more-nsfw').click();
+    };
+    choose();
+    expect(row.dataset.fold).toBeUndefined();
+    for (fits of ['1', '2', '3']) {
+      choose();
+      choose();
+      expect(row.dataset.fold).toBe(fits === '1' ? '1' : '2');
+      expect(row.querySelector('.mono-opt-chip-open')!.getAttribute('aria-label')).toBe('Sensitive (NSFW)');
+    }
+    fits = '0';
+    choose();
+    choose();
+    expect(row.dataset.fold).toBeUndefined();
   });
 
   it('is Pantry only and sensitive still, after closing and opening the draft again', async () => {
@@ -1990,6 +2045,18 @@ describe('what Post sends', () => {
     handle.destroy();
     expect(stored()).toHaveLength(1);
     expect(stored()[0]).toMatchObject({ text: 'Soup more', send: { pantryOnly: true, audienceAt: 5 } });
+  });
+
+  it('counts no characters once the draft being written is deleted from the list', async () => {
+    store({ id: 'n1', text: 'Just setting up' });
+    const handle = await mount({ tab: 'notes' });
+    expect(el('count').textContent).toBe('15');
+    handle.showDrafts();
+    const trash = () => container.querySelector<HTMLButtonElement>('.mono-draft-del')!;
+    trash().click();
+    trash().click();
+    expect(stored()).toEqual([]);
+    expect(el('count').textContent).toBe('0');
   });
 
   it('is not sent now because its time has passed, until that time is cleared', async () => {
