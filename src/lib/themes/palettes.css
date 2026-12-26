@@ -48,7 +48,8 @@ html:root {
   --color-hashtag-hover-bg: var(--color-action);
   --color-hashtag-hover-text: var(--color-on-action);
   --color-selected-bg: color-mix(in srgb, var(--color-primary) 12%, var(--color-bg-primary));
-  --color-hover-bg: color-mix(in srgb, var(--color-primary) 6%, var(--color-bg-primary));
+  /* A shade of the page itself. The accent color can clash with it: teal on brown turns green. */
+  --color-hover-bg: color-mix(in srgb, var(--color-text-primary) 6%, var(--color-bg-primary));
   --color-skeleton-base: var(--color-card-sunken);
   --color-skeleton-highlight: var(--color-bg-secondary);
   --color-light-accent-gray: var(--color-accent-gray);
