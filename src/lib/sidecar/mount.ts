@@ -3123,14 +3123,6 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
     if (recipeForm.isFork || recipePublished) return true;
     if (!recipeHasContent() && !recipeForm.draftId) return true;
     if (get(draftOwner) !== mountOwner) return false;
-    // The queue deletes this draft once the recipe is sent, unless it was saved
-    // since: leaving it as it was sent isn't a change.
-    if (recipeQueued?.draftId && recipeQueued.draftId === recipeForm.draftId) {
-      const stored = getRecipeDraftWithSyncState(recipeForm.draftId);
-      const now = recipeDraftInputFromState(recipeForm);
-      const all = (d: RecipeDraft) => recipeSum(d) + JSON.stringify(d.imageAlts ?? {});
-      if (stored && all(stored) === all({ ...stored, ...now })) return true;
-    }
     savingForm = true;
     try {
       const syncAvailable =

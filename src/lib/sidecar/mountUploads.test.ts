@@ -30,6 +30,8 @@ const h = vi.hoisted(() => ({
   /** And the last one's tags. */
   scheduledTags: [] as string[][],
   gaveUp: (_address: string) => {},
+  /** The draft the queue deletes once the recipe is sent, if it is still as it was. */
+  queuedDraft: undefined as { id: string; updatedAt: number } | undefined,
   /** The recipe and article drafts on relays, and whether they could be read. */
   remote: [] as unknown[],
   readable: true,
@@ -81,8 +83,9 @@ vi.mock('$lib/publishQueue', () => ({
       h.gaveUp = tell;
       return () => {};
     },
-    publishWithRetry: async (event: { pubkey: string; content: string; tags: string[][] }, mode: string) => {
+    publishWithRetry: async (event: { pubkey: string; content: string; tags: string[][] }, mode: string, draft?: { id: string; updatedAt: number }) => {
       event.pubkey = h.pubkey;
+      h.queuedDraft = draft;
       h.posted.push({ content: event.content, tags: event.tags, mode });
       return h.sent;
     }
@@ -556,7 +559,7 @@ describe('the composer', () => {
   });
 
   it('leaves a queued recipe as it was sent, so the queue can delete its draft', async () => {
-    const change = async (leave: (handle: Awaited<ReturnType<typeof mount>>) => void) => {
+    const change = async (leave: (handle: Awaited<ReturnType<typeof mount>>, id: string) => unknown) => {
       h.signer = Promise.resolve();
       h.sent = { success: false, queued: true };
       let queued = false;
@@ -566,11 +569,9 @@ describe('the composer', () => {
       });
       await publishRecipe();
       await vi.waitFor(() => expect(queued).toBe(true));
-      const saved = () => get(recipes).find((d) => d.id === id)!.updatedAt;
-      const sent = saved();
       await new Promise((r) => setTimeout(r, 5));
-      leave(handle);
-      const changed = saved() !== sent;
+      await leave(handle, id);
+      const changed = get(recipes).find((d) => d.id === id)!.updatedAt !== h.queuedDraft!.updatedAt;
       handle.destroy();
       return { changed };
     };
@@ -580,6 +581,16 @@ describe('the composer', () => {
     };
     expect(await change(startNew)).toEqual({ changed: false });
     expect(await change((handle) => handle.saveRecipeDraftNow())).toEqual({ changed: false });
+    // The autosave of the last edit, landing after Publish.
+    expect(await change(() => new Promise((r) => setTimeout(r, 900)))).toEqual({ changed: false });
+    // Opened again before it was sent.
+    expect(
+      await change((handle, id) => {
+        handle.openRecipeDraft(null);
+        handle.openRecipeDraft(id);
+        startNew(handle);
+      })
+    ).toEqual({ changed: false });
     // An edit made since is kept.
     expect(
       await change((handle) => {
