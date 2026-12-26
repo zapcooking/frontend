@@ -170,8 +170,13 @@ for (const size of ['phone', 'computer'])
     await bar(page).waitFor();
     check(`${size}: the create button makes room for it`, (await button.count()) === 0);
     await bar(page).getByRole('button', { name: 'Close' }).click();
+    // The app bar was waiting for the notice, and holds the button back too.
+    const appBar = page.locator('.app-banner');
+    await appBar.waitFor();
+    check(`${size}: the app bar comes only after it`, (await bar(page).count()) === 0);
+    await appBar.getByRole('button').click();
     await button.waitFor();
-    check(`${size}: and is back once it's closed`, (await bar(page).count()) === 0);
+    check(`${size}: the create button is back once both are closed`, true);
     await shot(page, `closed-${size}`);
   });
 
