@@ -12,7 +12,7 @@ import { get } from 'svelte/store';
 import { NDKEvent, NDKRelaySet, type NDKFilter } from '@nostr-dev-kit/ndk';
 import { ndk, userPublickey } from '$lib/nostr';
 import { encrypt, decryptWithSource, detectEncryptionMethod } from '$lib/encryptionService';
-import { getPrivateRelays } from '$lib/nip37DraftService';
+import { askToUpload, getPrivateRelays } from '$lib/nip37DraftService';
 import { getOutboxRelays } from '$lib/relayListCache';
 import { dryRunRequested } from '$lib/sidecar/host';
 import { createDraftSync, type CoreHelpers, type SyncIO } from '$lib/composerDrafts';
@@ -44,13 +44,13 @@ export function browserDraftIO(core: CoreHelpers, NT: unknown): SyncIO {
     selfPubkey: me,
     encrypt: async (plaintext, owner) => {
       const target = assertOwner(owner);
-      const res = await encrypt(target, plaintext, 'nip44');
+      const res = await askToUpload(target, () => encrypt(target, plaintext, 'nip44'));
       assertOwner(target);
       return res.ciphertext;
     },
-    decrypt: async (ciphertext, owner) => {
+    decrypt: async (ciphertext, owner, ask) => {
       const target = assertOwner(owner);
-      const res = await decryptWithSource(target, ciphertext, detectEncryptionMethod(ciphertext));
+      const res = await decryptWithSource(target, ciphertext, detectEncryptionMethod(ciphertext), ask);
       assertOwner(target);
       return res.plaintext;
     },
@@ -82,7 +82,9 @@ export function browserDraftIO(core: CoreHelpers, NT: unknown): SyncIO {
         throw new Error('Account changed before signing');
       }
       const event = new NDKEvent($ndk, template as never);
-      await event.sign();
+      // A deletion has nothing in it, and isn't an upload.
+      if (template.content) await askToUpload(expected, () => event.sign());
+      else await event.sign();
       if (event.pubkey !== expected || me() !== expected) {
         throw new Error('Account changed before publishing');
       }

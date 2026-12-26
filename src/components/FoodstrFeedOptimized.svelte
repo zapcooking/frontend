@@ -59,7 +59,7 @@
   import NoteTotalZaps from './NoteTotalZaps.svelte';
   import NoteRepost from './NoteRepost.svelte';
   import NoteBookmark from './NoteBookmark.svelte';
-  import ReplyModal from './comments/ReplyModal.svelte';
+  import { openMonoReply } from '$lib/monoComposerStore';
   import CheffyMediaReview from './CheffyMediaReview.svelte';
   import PostEngagementDrawer from './PostEngagementDrawer.svelte';
   import PostEngagementToggle from './PostEngagementToggle.svelte';
@@ -4855,19 +4855,11 @@
     }, 0);
   }
 
-  // Reply modal — the card's comment button opens the composer over the
+  // Reply modal — the card's comment button opens the Monocomposer over the
   // feed (iOS parity) instead of navigating to the thread page.
-  let replyModalOpen = false;
-  let replyModalTarget: NDKEvent | null = null;
   async function openReplyModal(event: NDKEvent) {
-    // ReplyComposer relies on caller-level auth gating: a signed-out
-    // visitor would compose a reply only to fail at signing. Sign-in opens
-    // in place; the composer follows it.
     if (!(await requireAuth({ kind: 'reply', reason: 'Sign in to reply' }))) return;
-    replyModalTarget = event;
-    setTimeout(() => {
-      replyModalOpen = true;
-    }, 0);
+    openMonoReply({ parentEvent: event });
   }
 
   // Image modal — navigation, keyboard, and swipe live inside
@@ -6082,13 +6074,6 @@
     event={selectedEvent}
     on:zap-complete={(e) => selectedEvent && handleZapComplete(selectedEvent.id, e.detail?.amount)}
   />
-{/if}
-
-{#if replyModalTarget}
-  <!-- The target outlives a close: the modal hides itself, and a reply
-       finishing in the background miner must not be what unmounts a
-       composer the reader has since opened on another note. -->
-  <ReplyModal bind:open={replyModalOpen} parentEvent={replyModalTarget} />
 {/if}
 
 <ShareModal

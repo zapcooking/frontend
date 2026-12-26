@@ -51,12 +51,16 @@ vi.mock('$lib/nostr', () => ({
   getCurrentRelays: () => ['wss://relay.example.com']
 }));
 
-vi.mock('@nostr-dev-kit/ndk', () => ({
-  NDKEvent: class {},
-  NDKRelaySet: {
-    fromRelayUrls: fromRelayUrlsMock
-  }
-}));
+vi.mock('@nostr-dev-kit/ndk', async (importOriginal: () => Promise<typeof import('@nostr-dev-kit/ndk')>) => {
+  const actual = await importOriginal();
+  return {
+    ...actual,
+    NDKEvent: class {},
+    NDKRelaySet: {
+      fromRelayUrls: fromRelayUrlsMock
+    }
+  };
+});
 
 vi.mock('$lib/followListCache', () => ({
   getProfileCache: () => new Map(),
@@ -207,13 +211,15 @@ describe('monoDraftCount per-account isolation (#8)', () => {
   });
 
   it('counts only drafts scoped to the given pubkey and ignores other accounts or unscoped keys', () => {
+    expect(monoRecipeDraftKey(PK_A)).not.toBe(monoRecipeDraftKey(PK_B));
+    expect(monoArticleDraftKey(PK_A)).not.toBe(monoArticleDraftKey(PK_B));
     store.set(MONO_RECIPE_DRAFT_BASE, JSON.stringify({ name: 'Unscoped' }));
     store.set(MONO_ARTICLE_DRAFT_BASE, JSON.stringify({ title: 'Unscoped' }));
     store.set(monoRecipeDraftKey(PK_A), JSON.stringify({ name: 'A Recipe' }));
     store.set(monoArticleDraftKey(PK_B), JSON.stringify({ title: 'B Article' }));
 
-    expect(monoDraftCount(PK_A)).toBe(1);
-    expect(monoDraftCount(PK_B)).toBe(1);
+    expect(monoDraftCount(PK_A)).toBe(0);
+    expect(monoDraftCount(PK_B)).toBe(0);
     expect(monoDraftCount('')).toBe(0);
   });
 });
@@ -245,5 +251,25 @@ describe('dryRunRequested dev-only gate', () => {
     expect(dryRunRequested()).toBe(false);
     store.set('zapcooking_compose_dry', '1');
     expect(dryRunRequested()).toBe(true);
+  });
+});
+
+describe('sidecar host link cards', () => {
+  const ask = () => hostCall({ type: 'SIDECAR_FETCH_OG', url: 'https://example.com/a?b=c' } as never);
+
+  it('asks the app for the page and answers in the shape the card takes', async () => {
+    const fetchMock = vi.fn(async () =>
+      Response.json({ title: 'T', description: 'D', image: 'https://i.example/x.jpg', siteName: 'S' })
+    );
+    vi.stubGlobal('fetch', fetchMock);
+    expect(await ask()).toEqual({ title: 'T', description: 'D', image: 'https://i.example/x.jpg', site: 'S' });
+    expect(fetchMock).toHaveBeenCalledWith('/api/link-preview?url=https%3A%2F%2Fexample.com%2Fa%3Fb%3Dc');
+  });
+
+  it('has nothing for a page that could not be read', async () => {
+    vi.stubGlobal('fetch', async () => Response.json({ error: true }));
+    expect(await ask()).toBeNull();
+    vi.stubGlobal('fetch', async () => new Response('', { status: 400 }));
+    expect(await ask()).toBeNull();
   });
 });

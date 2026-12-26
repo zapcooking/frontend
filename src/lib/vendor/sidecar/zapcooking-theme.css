@@ -25,7 +25,18 @@
   /* brand — the Zap Cooking orange */
   --orange: var(--color-primary, #ec4700);
   --amber: var(--color-primary, #ec4700);
-  --badge-ink: #1c0c00;
+  /* A count on a filled badge: the pair the filled buttons use, legible in every
+     theme. The accent itself is pale in the dark ones. */
+  --badge-bg: var(--color-action, #d43f00);
+  --badge-ink: var(--color-on-action, #ffffff);
+  --accent: var(--color-primary, #ec4700);
+  /* Accent text on a light tint of the accent. */
+  --accent-ink: color-mix(in srgb, var(--color-primary, #ec4700) 88%, var(--color-text-primary, #f4f4f5));
+  /* Warning and error text. */
+  --warn-ink: color-mix(in srgb, var(--color-warning, #f59e0b) 75%, var(--color-text-primary, #f4f4f5));
+  --red: color-mix(in srgb, var(--color-danger, #ef4444) 85%, var(--color-text-primary, #f4f4f5));
+  /* Set again here: where it's defined, at the root, it is Sidecar's gold. */
+  --focus: var(--color-primary, #ec4700);
 
   /* ink */
   --text: var(--color-text-primary, #f4f4f5);
@@ -33,9 +44,9 @@
   --muted: var(--color-text-muted, #8a8c92);
   --faint: var(--color-text-muted, #6b6d73);
   /* Placeholders: this app's muted ink is near-white in the dark themes
-     (#d1d5db), which made an empty field read as filled. The page's own ink
-     at 40%, so it stays quiet on every theme, light or dark. */
-  --placeholder: color-mix(in srgb, var(--color-text-primary, #f4f4f5) 40%, transparent);
+     (#d1d5db), which made an empty field read as filled. The page's own ink,
+     as quiet as each theme can have it at 4.5:1 (--quiet-ink, palettes.css). */
+  --placeholder: color-mix(in srgb, var(--color-text-primary, #f4f4f5) var(--quiet-ink, 74%), transparent);
 
   /* accents — Sidecar's lavender and gold are this app's orange. */
   --lav: var(--color-primary, #ec4700);

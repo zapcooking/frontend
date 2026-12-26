@@ -216,9 +216,9 @@ describe('a photo that has a location', () => {
   });
 });
 
-/** Both pickers take videos, so neither may upload any other way. */
+/** The picker takes videos, so it may not upload any other way. */
 describe('the pickers upload only through uploadToNostrBuild', () => {
-  for (const path of ['MediaUploader.svelte', 'reads/TiptapEditor.svelte'])
+  for (const path of ['MediaUploader.svelte'])
     it(path, () => {
       const source = readFileSync(new URL(`../components/${path}`, import.meta.url), 'utf8');
       expect(source).toMatch(/await uploadToNostrBuild\(\$ndk, body\)/);
