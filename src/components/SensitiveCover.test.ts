@@ -326,12 +326,8 @@ it('every place that shows the words of a post can cover them', () => {
     }
   }
   expect([...new Set(bare)].sort()).toEqual([
-    // The writer's own words, and the post being answered (the new composer replaces both).
-    'components/PostComposer.svelte',
     'components/ShareNoteImageCard.svelte', // not used anywhere
     // Only for a plate without a warning; with one, CommentCard shows a covered comment.
-    'components/comments/PlatedCommentBody.svelte',
-    'components/comments/ReplyComposer.svelte',
-    'components/comments/ReplyModal.svelte'
+    'components/comments/PlatedCommentBody.svelte'
   ]);
 });
