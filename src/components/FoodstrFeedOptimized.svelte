@@ -40,6 +40,7 @@
   import MediaLightbox from './MediaLightbox.svelte';
   import { muteListStore, mutedPubkeys } from '$lib/muteListStore';
   import { NoteCopies } from '$lib/feed/noteCopies';
+  import { RepostOriginals, signedCopy } from '$lib/feed/repostedNote';
   import { readDeviceMutes, setDeviceMute } from '$lib/deviceMutes';
   import { isEventMutedBy, isPubkeyMuted } from '$lib/muteFilter';
   import { hiddenPosts } from '$lib/deletedPosts';
@@ -90,7 +91,7 @@
   import FeedErrorBoundary from './FeedErrorBoundary.svelte';
   import FeedPostSkeleton from './FeedPostSkeleton.svelte';
   import LoadingState from './LoadingState.svelte';
-  import { nip19 } from 'nostr-tools';
+  import { nip19, type Event as SignedEvent } from 'nostr-tools';
   import { eventPath, eventIdPath, parseEventRef } from '$lib/utils/eventUrl';
   import ClientAttribution from './ClientAttribution.svelte';
 
@@ -564,9 +565,27 @@
   // The other copies of those notes, for when the one on screen has to go.
   const noteCopies = new NoteCopies<NDKEvent>();
 
+  // Reposts without a usable copy of their note wait here for the original.
+  const repostOriginals = new RepostOriginals<NDKEvent>(
+    async (ids) => {
+      const members = filterMode === 'members';
+      const notes = await fetchFromRelays(
+        { ids, kinds: [1, 1068] },
+        members ? RELAY_POOLS.members : [...RELAY_POOLS.recipes, ...RELAY_POOLS.fallback],
+        members ? PRIVATE_RELAY_TIMEOUT_MS : SUBSCRIPTION_TIMEOUT_MS,
+        true,
+        members
+      );
+      return notes.filter((n) => !isBlockedEvent(n)).map((n) => n.rawEvent() as SignedEvent);
+    },
+    () => [filterMode, authorPubkey, authorScope].join(' '),
+    showFoundRepost
+  );
+
   function forgetSeen() {
     seenEventIds.clear();
     noteCopies.clear();
+    repostOriginals.clear();
   }
 
   /** A copy of a note already here. Only after the view's own filters. */
@@ -1673,9 +1692,10 @@
 
   // Cache format/behavior version. v2: tab-switch race fix — pre-v2 entries
   // could contain another tab's events (wrong-tab writes), so all clients
-  // must discard them on first load after deploy. Bump again whenever cached
-  // entries from a previous release can no longer be trusted.
-  const INSTANT_CACHE_VERSION = 2;
+  // must discard them on first load after deploy. v3: reposts are opened in a
+  // new way. Bump again whenever cached entries from a previous release can no
+  // longer be trusted.
+  const INSTANT_CACHE_VERSION = 3;
   const INSTANT_CACHE_PREFIX = `foodstr_instant_v${INSTANT_CACHE_VERSION}_`;
   // Matches every instant-cache key ever written (the unversioned pre-v2 era
   // used 'foodstr_instant_<mode>_<user>'; versioned eras nest under it too).
@@ -2044,8 +2064,8 @@
     return keepPantrySource(sourceEvent, expandedEvent);
   }
 
-  // Build an NDKEvent from the JSON blob embedded in a kind:6's content.
-  // Returns null if the JSON isn't a usable kind:1/1068 inner event.
+  // Build an NDKEvent from the note a kind:6 is about.
+  // Returns null if it isn't a usable kind:1/1068 event.
   function buildExpandedEmbeddedRepostEvent(event: NDKEvent, inner: any): NDKEvent | null {
     if (!inner || typeof inner !== 'object' || !inner.id) return null;
     if (inner.kind !== 1 && inner.kind !== 1068) return null;
@@ -2067,68 +2087,40 @@
     return applyRepostMetadata(event, innerEvent);
   }
 
-  // Build a placeholder NDKEvent for a tag-only NIP-18 repost (empty
-  // content, inner referenced by `e`/`k`/`p` tags). The synthetic event
-  // has just enough identity for dedup + the "Reposted by" header to
-  // work; downstream content filters will still drop it for missing
-  // body text, but it's tracked properly instead of silently lost.
-  function buildExpandedTaggedRepostEvent(event: NDKEvent): NDKEvent | null {
-    const tags = Array.isArray(event.tags) ? event.tags : [];
-    const eventTag = tags.find(
-      (t) => Array.isArray(t) && t[0] === 'e' && typeof t[1] === 'string' && t[1]
-    );
-    const kindTag = tags.find(
-      (t) => Array.isArray(t) && t[0] === 'k' && typeof t[1] === 'string' && t[1]
-    );
-    const pubkeyTag = tags.find(
-      (t) => Array.isArray(t) && t[0] === 'p' && typeof t[1] === 'string' && t[1]
-    );
-
-    const id = eventTag?.[1];
-    if (!id) return null;
-    // Same rule as the embedded path: a synthetic event without a real
-    // author pubkey detonates on .author?.hexpubkey reads ("npub not
-    // set") and takes the whole feed load down with it.
-    const innerPubkey = pubkeyTag?.[1];
-    if (!innerPubkey) return null;
-    const parsedKind = kindTag ? Number.parseInt(kindTag[1], 10) : NaN;
-    // If the wrapper doesn't tell us the inner kind, default to 1 — kind:6
-    // is by NIP-18 a "kind:1 repost", and a wrong guess only causes the
-    // synthetic event to be filtered out later, not surface incorrectly.
-    const kind = Number.isFinite(parsedKind) ? parsedKind : 1;
-    if (kind !== 1 && kind !== 1068) return null;
-
-    const innerEvent = new NDKEvent($ndk);
-    innerEvent.id = id;
-    innerEvent.pubkey = innerPubkey;
-    innerEvent.kind = kind;
-    innerEvent.content = '';
-    innerEvent.tags = [];
-
-    return applyRepostMetadata(event, innerEvent);
-  }
-
   // Expand a NIP-18 kind 6 repost into its underlying kind 1/1068 event,
   // carrying repost metadata so the feed can render a "Reposted by" header.
-  // Tries the embedded-JSON path first (most clients) and falls back to
-  // tag-only parsing (some clients publish content-empty reposts that
-  // reference the inner via tags). Returns null only when neither path
-  // identifies a supported inner event.
+  // Uses the signed copy inside it. Some clients publish reposts without one,
+  // so then the original is asked for by its id: null for now, and
+  // showFoundRepost lets the repost in once the note is here. Also null for
+  // kinds the feed doesn't show.
   function expandRepostEvent(event: NDKEvent): NDKEvent | null {
     if (event.kind !== 6) return event;
+    const note = signedCopy(event) ?? repostOriginals.get(event);
+    return note && buildExpandedEmbeddedRepostEvent(event, note);
+  }
 
-    const rawContent = typeof event.content === 'string' ? event.content.trim() : '';
-    if (rawContent) {
-      try {
-        const inner = JSON.parse(rawContent);
-        const expanded = buildExpandedEmbeddedRepostEvent(event, inner);
-        if (expanded) return expanded;
-      } catch {
-        // fall through to tag-based expansion
-      }
+  /**
+   * The note of a repost that had to wait is here: let the repost in as if it
+   * had just come live. The view's own rules first; the live handler does the
+   * mutes and the food test.
+   */
+  function showFoundRepost(repost: NDKEvent) {
+    const note = expandRepostEvent(repost);
+    if (isDestroyed || !note) return;
+    if (authorPubkey ? authorScope === 'replies' : filterMode === 'global' && isReply(note)) return;
+    const people = [repost.pubkey, note.pubkey];
+    if (people.some((p) => getMutedUsers().includes(p))) return;
+    if (
+      !authorPubkey &&
+      filterMode === 'global' &&
+      people.some((p) => followedPubkeysForRealtime.includes(p))
+    ) {
+      return;
     }
-
-    return buildExpandedTaggedRepostEvent(event);
+    // Both were decided while the note was missing.
+    includeEventCache.delete(repost.id);
+    seenEventIds.delete(repost.id);
+    handleRealtimeEvent(repost);
   }
 
   /**
