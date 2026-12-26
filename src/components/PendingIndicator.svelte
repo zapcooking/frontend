@@ -49,9 +49,10 @@
   }
 
   /* Beside the create button while it's on screen and there is room, level
-     with its middle (56px tall, 1.25rem from both edges). */
+     with its middle (56px tall, 1.25rem from both edges). Not over a docked
+     stream, which can have that corner, or the Bite composer's Post. */
   @media (min-width: 1024px) {
-    :global(body:has(.create-button)) .pending-indicator {
+    :global(html:not(.bite-composer-open) body:has(.create-button):not(:has(.stream-dock-open))) .pending-indicator {
       left: auto;
       right: calc(1.25rem + 56px + 12px);
       bottom: calc(1.25rem + 28px + var(--timer-widget-offset, 0px));

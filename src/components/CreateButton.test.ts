@@ -38,6 +38,7 @@ import { page } from '$app/stores';
 import { monoComposerOpen } from '$lib/monoComposerStore';
 import { membershipStatusMap } from '$lib/stores/membershipStatus';
 import { miningOp, startMiningOp } from '$lib/stores/miningOp';
+import { storeDrafts } from '$lib/composerDrafts';
 import { addPendingOp, removePendingOp } from '$lib/stores/pendingOps';
 const { draftsStore } = await import('$lib/draftStore');
 const { default: CreateButton } = await import('./CreateButton.svelte');
@@ -81,9 +82,14 @@ it('opens nothing when sign-in is declined', async () => {
 it('counts the saved drafts, again when they change', async () => {
   expect(document.querySelector('.create-drafts')).toBeNull();
   h.drafts = 1;
-  (draftsStore as unknown as Writable<unknown[]>).set([{}]);
+  // A note or poll draft, saved or synced in: only storage has it.
+  storeDrafts({}, {});
   await tick();
   expect(pencil().getAttribute('aria-label')).toBe('New post, 1 saved draft');
+  h.drafts = 2;
+  (draftsStore as unknown as Writable<unknown[]>).set([{}]);
+  await tick();
+  expect(pencil().getAttribute('aria-label')).toBe('New post, 2 saved drafts');
   h.drafts = 120;
   (draftsStore as unknown as Writable<unknown[]>).set([{}, {}]);
   await tick();
@@ -112,6 +118,14 @@ it('Go live makes room for the posting and mining status', async () => {
   await tick();
   expect(goLive()).toBeNull();
   expect(pencil().disabled).toBe(true);
+});
+
+it('Escape on Go live gives the focus back to the button', async () => {
+  goLive()!.focus();
+  goLive()!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+  await tick();
+  expect(document.activeElement).toBe(pencil());
+  expect(document.querySelector('.create-live')!.classList).toContain('dismissed');
 });
 
 it('is Cancel on the create pages', async () => {

@@ -26,6 +26,7 @@
  * closing the composer sends nothing.
  */
 
+import { writable } from 'svelte/store';
 import { CLIENT_TAG_IDENTIFIER } from './consts';
 import { ZAP_COOKING_HANDLER_ADDRESS } from './nip89';
 import { askAgain, isUnapproved, type AskAgain } from './askAgain';
@@ -711,10 +712,14 @@ export function hasUnopenedRemote(
   return !!s && !!s.retryAt && s.at > (d.relay?.at ?? 0);
 }
 
+/** Goes up whenever drafts are stored: they live in localStorage, which tells its own tab nothing. */
+export const composerDraftsStored = writable(0);
+
 export function storeDrafts(all: DraftMap, blanks: BlankMap, who = scope): boolean {
   try {
     localStorage.setItem(scoped(COMPOSER_DRAFTS_KEY, who), JSON.stringify(all));
     localStorage.setItem(scoped(COMPOSER_BLANKS_KEY, who), JSON.stringify(blanks));
+    composerDraftsStored.update((n) => n + 1);
     return true;
   } catch {
     /* storage blocked or full: the draft is still in the editor */

@@ -14,6 +14,7 @@
   import { openMonoComposer, monoDraftCount, monoComposerOpen } from '$lib/monoComposerStore';
   import { miningOp } from '$lib/stores/miningOp';
   import { hasPendingOps } from '$lib/stores/pendingOps';
+  import { composerDraftsStored } from '$lib/composerDrafts';
   import { replyDraftsStore } from '$lib/replyDraftStore';
   import { draftsStore as recipeDraftsStore } from '$lib/draftStore';
   import { drafts as articleDraftsStore } from './reads/articleDraftStore';
@@ -25,6 +26,15 @@
   let scrollTimeout: ReturnType<typeof setTimeout> | null = null;
   // Escape puts Go live away until the button is pointed at or focused again.
   let dismissed = false;
+  let trigger: HTMLButtonElement;
+  let live: HTMLDivElement | undefined;
+
+  function handleKeydown(e: KeyboardEvent) {
+    if (e.key !== 'Escape') return;
+    // Hiding what has the focus would drop it to the top of the page.
+    if (live?.contains(document.activeElement)) trigger.focus();
+    dismissed = true;
+  }
 
   $: isCancelMode =
     $page.url.pathname.startsWith('/create') || $page.url.pathname.startsWith('/list/create');
@@ -40,6 +50,7 @@
   $: draftCount = countDrafts(
     $userPublickey,
     $monoComposerOpen,
+    $composerDraftsStored,
     $replyDraftsStore,
     $recipeDraftsStore,
     $articleDraftsStore
@@ -84,7 +95,7 @@
   });
 </script>
 
-<svelte:window on:keydown={(e) => e.key === 'Escape' && (dismissed = true)} />
+<svelte:window on:keydown={handleKeydown} />
 
 <!-- The pencil comes first in the DOM, so Tab moves from it to Go live. -->
 <div
@@ -95,6 +106,7 @@
   on:focusin={() => (dismissed = false)}
 >
   <button
+    bind:this={trigger}
     type="button"
     class="create-trigger"
     class:create-trigger-cancel={isCancelMode}
@@ -127,7 +139,7 @@
   </button>
 
   {#if offerGoLive}
-    <div class="create-live" class:dismissed>
+    <div class="create-live" class:dismissed bind:this={live}>
       <GoLiveButton variant="quiet" />
     </div>
   {/if}

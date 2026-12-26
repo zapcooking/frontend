@@ -228,8 +228,7 @@
   <!-- On a phone the four tabs fill a row, so Go live sits above them, with the title. -->
   <div class="mb-4 flex flex-wrap items-center gap-x-2 gap-y-3">
     <h1 class="text-xl font-bold sm:sr-only">Live</h1>
-    <div class="ml-auto sm:order-last"><GoLiveButton /></div>
-    <div class="flex w-full flex-wrap items-center gap-2 sm:w-auto">
+    <div class="order-last flex w-full flex-wrap items-center gap-2 sm:order-none sm:w-auto">
       {#each TABS as t (t.id)}
         <button
           type="button"
@@ -244,6 +243,7 @@
         </button>
       {/each}
     </div>
+    <div class="ml-auto"><GoLiveButton /></div>
   </div>
 
   {#if tab === 'saved'}
