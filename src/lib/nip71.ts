@@ -94,7 +94,6 @@ export interface VideoMeta {
   /** Top-level `published_at`, else the event's `created_at`. */
   publishedAt?: number;
   hashtags: string[];
-  contentWarning?: string;
   isShort: boolean;
 }
 
@@ -199,7 +198,6 @@ export function parseVideoEvent(event: ParsedVideoEvent): VideoMeta | null {
     hashtags: tags
       .filter((t) => Array.isArray(t) && t[0] === 't' && t[1])
       .map((t) => t[1] as string),
-    contentWarning: firstTag(tags, 'content-warning'),
     isShort
   };
 }

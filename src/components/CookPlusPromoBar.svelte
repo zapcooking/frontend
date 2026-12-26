@@ -18,8 +18,7 @@
   import { bottomDockHeldBy, setBottomDockClaim } from '$lib/stores/bottomDock';
   import { INBOX_NOTICE_DOCK_OWNER } from '$lib/inboxNotice';
   import { RENEW_NOTICE_DOCK_OWNER } from '$lib/membership/renewNotice';
-  import { postComposerOpen } from '$lib/postComposerStore';
-  import { longformEditorOpen } from './reads/articleDraftStore';
+  import { monoComposerOpen } from '$lib/monoComposerStore';
   import { walletModalOpen } from '$lib/wallet/walletModalStore';
   import { loginOverlayOpen } from '$lib/stores/loginOverlay';
   import { cheffyOpen } from '$lib/stores/cheffyChat';
@@ -76,8 +75,7 @@
   // surface (header, discovery modal) has already asked.
   $: if (browser && signedIn) queueMembershipLookup($userPublickey);
   $: storeOverlayOpen =
-    $postComposerOpen ||
-    $longformEditorOpen ||
+    $monoComposerOpen ||
     $walletModalOpen ||
     $loginOverlayOpen ||
     $cheffyOpen ||

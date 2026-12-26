@@ -15,6 +15,8 @@
  * thing any feature reads or sends; the note is for "What Cheffy remembers".
  */
 
+import { formatSwap, sanitizeUsualSwaps, type UsualSwap } from './swaps';
+
 export const KITCHEN_PROFILE_SCHEMA_VERSION = 1;
 
 /** Same bounds as the planner's `MealPlanPreferences.servings` parser. */
@@ -79,7 +81,8 @@ export const KITCHEN_PROFILE_FIELDS = [
   'householdServings',
   'weeknightMaxMinutes',
   'pantryFirst',
-  'dietaryGoal'
+  'dietaryGoal',
+  'swaps'
 ] as const;
 export type KitchenProfileField = (typeof KITCHEN_PROFILE_FIELDS)[number];
 
@@ -96,13 +99,19 @@ export interface KitchenProfile {
    * only behind its own opt-in, and the planner asks before sending it.
    */
   dietaryGoal?: DietaryGoal;
+  /**
+   * "Swaps I always make", typed by hand in Preferences (never learned from
+   * chat). The only free text here; see `swaps.ts` for what is accepted.
+   */
+  swaps?: UsualSwap[];
 }
 
 export const KITCHEN_PROFILE_LABELS: Record<KitchenProfileField, string> = {
   householdServings: 'Household servings',
   weeknightMaxMinutes: 'Weeknight dinners',
   pantryFirst: 'Pantry first',
-  dietaryGoal: 'Dietary goal'
+  dietaryGoal: 'Dietary goal',
+  swaps: 'Swaps I always make'
 };
 
 export function emptyKitchenProfile(): KitchenProfile {
@@ -150,7 +159,7 @@ export function sameKitchenProfileValue(a: unknown, b: unknown): boolean {
 
 /**
  * Keep only known fields with valid values. Anything else (unknown keys,
- * out-of-range numbers, strings, `pantryFirst: false`) is dropped, so a
+ * out-of-range numbers, stray text, `pantryFirst: false`) is dropped, so a
  * corrupt or hand-edited entry can never widen what the app reads or sends.
  */
 export function sanitizeKitchenProfile(raw: unknown): KitchenProfile {
@@ -164,6 +173,8 @@ export function sanitizeKitchenProfile(raw: unknown): KitchenProfile {
   if (src.pantryFirst === true) out.pantryFirst = true;
   const goal = sanitizeDietaryGoal(src.dietaryGoal);
   if (goal) out.dietaryGoal = goal;
+  const swaps = sanitizeUsualSwaps(src.swaps);
+  if (swaps) out.swaps = swaps;
   return out;
 }
 
@@ -203,6 +214,8 @@ export function formatKitchenProfileValue(
       return 'Use what I already have';
     case 'dietaryGoal':
       return formatDietaryGoal(value as DietaryGoal);
+    case 'swaps':
+      return (value as UsualSwap[]).map(formatSwap).join(', ');
   }
 }
 

@@ -3,6 +3,7 @@
 	import CustomAvatar from '../../../components/CustomAvatar.svelte';
 	import CustomName from '../../../components/CustomName.svelte';
 	import NoteContent from '../../../components/NoteContent.svelte';
+	import SensitiveCover from '../../../components/SensitiveCover.svelte';
 	import ZapModal from '../../../components/ZapModal.svelte';
 	import LightningIcon from 'phosphor-svelte/lib/Lightning';
 	import { NDKEvent } from '@nostr-dev-kit/ndk';
@@ -16,6 +17,8 @@
 	export let id: string;
 	export let sender: string;
 	export let content: string;
+	/** The sender's content warning, '' without a reason. */
+	export let warning: string | undefined = undefined;
 	export let created_at: number;
 	export let status: 'pending' | 'confirmed' | 'failed' | undefined = undefined;
 	export let tempId: string | undefined = undefined;
@@ -31,6 +34,8 @@
 		ev.created_at = created_at;
 		return ev;
 	})();
+
+	$: warned = { id, tags: warning === undefined ? [] : [['content-warning', warning]] };
 
 	$: timeString = formatTime(created_at);
 
@@ -134,7 +139,9 @@
 			{/if}
 		</div>
 		<div class="text-sm mt-0.5" style="color: var(--color-text-primary);">
-			<NoteContent {content} collapsible={false} showLinkPreviews={true} />
+			<SensitiveCover event={warned}>
+				<NoteContent {content} collapsible={false} showLinkPreviews={true} />
+			</SensitiveCover>
 		</div>
 		{#if status === 'pending'}
 			<span class="text-[10px] mt-0.5 block" style="color: var(--color-caption);">

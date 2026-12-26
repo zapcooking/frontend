@@ -1,3 +1,4 @@
+import { isBlockedPubkey } from './blockedAccounts';
 import { ndk, ndkConnected } from './nostr';
 import { get } from 'svelte/store';
 import type { NDKEvent, NDKFilter, NDKUser } from '@nostr-dev-kit/ndk';
@@ -79,7 +80,7 @@ function getCachedPopularCooks(): PopularCook[] | null {
     if (cached) {
       const data: PopularCooksCache = JSON.parse(cached);
       if (Date.now() - data.timestamp < POPULAR_COOKS_CACHE_TTL) {
-        return data.cooks;
+        return data.cooks.filter((cook) => !isBlockedPubkey(cook.pubkey));
       }
     }
   } catch {}

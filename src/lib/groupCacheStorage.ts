@@ -20,6 +20,7 @@ export interface CachedMessage {
 	groupId: string;
 	sender: string;
 	content: string;
+	warning: string | undefined;
 	created_at: number;
 	status?: 'pending' | 'confirmed' | 'failed';
 	cachedAt: number;

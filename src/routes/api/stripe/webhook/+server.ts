@@ -166,9 +166,10 @@ async function handleCheckoutCompleted(session: any, platform: any, stripe: Stri
     return;
   }
 
-  // Sessions without pubkey (created before this change) can't be auto-registered
+  // ZC-SEC-009: a payment must name the account it's for. This one doesn't, so nothing
+  // registers it, here or on the confirmation page. Support matches it by hand.
   if (!pubkey) {
-    console.warn('[Stripe Webhook] No pubkey in session metadata — skipping. Client-side flow will handle registration.');
+    console.warn('[Stripe Webhook] No pubkey in session metadata — not registered. Support has to match this payment to an account:', session.id);
     return;
   }
 

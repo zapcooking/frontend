@@ -2,7 +2,8 @@ import { normalizeTier as normalizeBackendTier } from '$lib/membership/tier';
 import { json, type RequestHandler } from '@sveltejs/kit';
 import { dev } from '$app/environment';
 import { env } from '$env/dynamic/private';
-import { checkMembership } from '$lib/membershipApi.server';
+import { fixedFounderNumber } from '$lib/fixedFounders.server';
+import { checkMembership, type MemberRecord } from '$lib/membershipApi.server';
 import { UNRESOLVED_HEADER, LOOKUP_CONCURRENCY, REQUEST_BUDGET_MS } from '$lib/membership/contract';
 
 /**
@@ -31,8 +32,19 @@ type ApiMembershipStatus = {
 
 // Tiers are backend-managed: known spellings normalised, lifetime its own
 // tier, anything else passed through unchanged ($lib/membership/tier).
-function normalizeTier(tier: string | null | undefined, paymentId?: string | null): string {
-  return normalizeBackendTier(tier, paymentId, 'member');
+// Pantry's `founder` says who has a Founder seat; it leaves `payment_id` out of
+// this lookup. Only a Pantry too old to send `founder` is judged by the payment id.
+// The first Founders have fixed numbers and may have no seat saved in Pantry: they
+// count while their membership is active. The list never makes anyone active.
+function memberTier(pubkey: string, member: MemberRecord, active: boolean): string {
+  if (member.founder === 'current') return 'founders';
+  if (member.founder !== 'cancelled' && active && fixedFounderNumber(pubkey)) return 'founders';
+  if (member.founder === undefined) {
+    return normalizeBackendTier(member.tier, member.payment_id, 'member');
+  }
+  const tier = normalizeBackendTier(member.tier, null, 'member');
+  // A seat that was taken back is not a Founder, whatever the tier is called.
+  return member.founder === 'cancelled' && tier === 'founders' ? 'member' : tier;
 }
 
 function parsePubkeys(url: URL): string[] {
@@ -104,7 +116,7 @@ export const GET: RequestHandler = async ({ url, platform }) => {
       return;
     }
 
-    const tier = normalizeTier(check.member.tier, check.member.payment_id);
+    const tier = memberTier(pubkey, check.member, check.state === 'active');
 
     // Founders get lifetime access — ensure expiry is at least 10 years out
     let expiresAt = check.member.subscription_end || undefined;

@@ -29,6 +29,7 @@
   import Avatar from '../../../components/Avatar.svelte';
   import CustomName from '../../../components/CustomName.svelte';
   import ShareModal from '../../../components/ShareModal.svelte';
+  import { COOKBOOK_EXPORT_SATS } from '$lib/cookbookPricing';
   import ExportCookbookModal from '../../../components/ExportCookbookModal.svelte';
   import DeletePackModal from '../../../components/DeletePackModal.svelte';
   import { showToast } from '$lib/toast';
@@ -36,6 +37,8 @@
   import { getImageOrPlaceholder } from '$lib/placeholderImages';
   import { offlineStorage } from '$lib/offlineStorage';
   import { isHiddenRecipeATag } from '$lib/consts';
+  import { hiddenListChanges, isHiddenCoordinate } from '$lib/blockedAccounts';
+  import { hiddenPosts, withoutHidden } from '$lib/deletedPosts';
   import { isOnline } from '$lib/connectionMonitor';
   import { cookbookStore, cookbookLists } from '$lib/stores/cookbookStore';
   import { buildPackUrl } from '$lib/recipePack';
@@ -59,7 +62,10 @@
   let loaded = false;
   let notFound = false;
   let packEvent: NDKEvent | null = null;
+  let foundRecipes: NDKEvent[] = [];
   let recipeEvents: NDKEvent[] = [];
+  $: recipeEvents = withoutHidden(foundRecipes, $hiddenPosts);
+  let loads = 0;
   let isImporting = false;
   let importProgress = { current: 0, total: 0 };
   let lastSlug: string | null = null;
@@ -69,7 +75,16 @@
   $: description = packEvent?.tags.find((t) => t[0] === 'description')?.[1] || '';
   $: image = packEvent?.tags.find((t) => t[0] === 'image')?.[1];
   $: creatorPubkey = packEvent?.pubkey || '';
-  $: aTags = packEvent?.tags.filter((t) => t[0] === 'a').map((t) => t[1]) || [];
+  // Counted without the hidden ones, or the page would wait for them for ever.
+  // The same goes for a tag that isn't an address, such as an empty one.
+  const shownATags = (event: NDKEvent | null, _hidden: ReadonlySet<string>) =>
+    (event?.tags ?? [])
+      .filter((t) => t[0] === 'a' && parseCoordinate(t[1]))
+      .filter((t) => !isHiddenCoordinate(t[1]) && !isHiddenRecipeATag(t[1]))
+      .map((t) => t[1]);
+  $: aTags = shownATags(packEvent, $hiddenPosts);
+  // Again when the hidden list changes: a recipe that comes back was never loaded.
+  $: if (browser && packEvent) loadRecipes(packEvent, $hiddenListChanges);
   $: recipeCount = aTags.length;
   $: viewUrl = $page.params.naddr ? buildPackUrl($page.params.naddr) : '';
 
@@ -97,7 +112,7 @@
     loaded = false;
     notFound = false;
     packEvent = null;
-    recipeEvents = [];
+    foundRecipes = [];
 
     const slug = $page.params.naddr;
     if (!slug?.startsWith('naddr1')) {
@@ -134,12 +149,7 @@
         return;
       }
       packEvent = found;
-      const tags = found.tags
-        .filter((t) => t[0] === 'a')
-        .map((t) => t[1])
-        .filter((a) => !isHiddenRecipeATag(a));
       loaded = true; // header can render now
-      await resolveRecipes(tags);
     } catch (err) {
       console.error('[pack] load failed', err);
       notFound = true;
@@ -147,59 +157,72 @@
     }
   }
 
-  async function resolveRecipes(aTags: string[]) {
-    if (aTags.length === 0) return;
-    // Cache-first
+  // One spelling for a pack's tag, a saved copy and an event from a relay.
+  const sameSpelling = (aTag: string) => aTag.replace(/^\d+:[^:]*/, (s) => s.toLowerCase());
+  const coordinateOf = (e: NDKEvent) =>
+    sameSpelling(`${e.kind}:${e.pubkey}:${e.tags.find((t) => t[0] === 'd')?.[1] ?? ''}`);
+
+  async function loadRecipes(pack: NDKEvent, _hiddenListChanges: number) {
+    const missing = () => {
+      const have = new Set(foundRecipes.map(coordinateOf));
+      const wanted = new Set(shownATags(pack, $hiddenPosts));
+      return [...wanted].filter((aTag) => !have.has(sameSpelling(aTag)));
+    };
+    // Two loads can bring the same recipe, and one can end after another pack was opened.
+    const add = (recipes: NDKEvent[]) => {
+      if (packEvent !== pack) return;
+      const have = new Set(foundRecipes.map(coordinateOf));
+      foundRecipes = [...foundRecipes, ...recipes.filter((e) => !have.has(coordinateOf(e)))];
+    };
+
+    loads += 1;
     try {
-      const cached = await offlineStorage.getRecipes(aTags);
-      const cachedById = new Map(cached.map((c) => [c.id, c]));
-      const found: NDKEvent[] = [];
-      for (const aTag of aTags) {
-        const c = cachedById.get(aTag);
-        if (!c) continue;
-        const fake = new NDKEvent($ndk);
-        fake.kind = c.eventKind;
-        fake.pubkey = c.authorPubkey;
-        fake.created_at = c.createdAt;
-        fake.content = c.content;
-        fake.tags = c.eventTags;
-        fake.id = c.id;
-        found.push(fake);
+      // Cache-first
+      try {
+        const cached = await offlineStorage.getRecipes(missing());
+        add(
+          cached.map((c) => {
+            const fake = new NDKEvent($ndk);
+            fake.kind = c.eventKind;
+            fake.pubkey = c.authorPubkey;
+            fake.created_at = c.createdAt;
+            fake.content = c.content;
+            fake.tags = c.eventTags;
+            fake.id = c.id;
+            return fake;
+          })
+        );
+      } catch {
+        /* empty cache is fine */
       }
-      recipeEvents = found;
-    } catch {
-      /* empty cache is fine */
-    }
 
-    if (!$isOnline) return;
+      if (!$isOnline || packEvent !== pack) return;
 
-    // Fetch any missing
-    const haveIds = new Set(recipeEvents.map((e) => e.id));
-    const missing = aTags.filter((a) => !haveIds.has(a));
-    if (missing.length === 0) return;
-
-    await Promise.all(
-      missing.map(async (aTag) => {
-        const parsed = parseCoordinate(aTag);
-        if (!parsed) return;
-        const { kind, pubkey, identifier } = parsed;
-        try {
-          const e = await $ndk.fetchEvent({
-            kinds: [Number(kind)],
-            authors: [pubkey],
-            '#d': [identifier]
-          });
-          if (e) {
-            recipeEvents = [...recipeEvents, e];
-            try {
-              await offlineStorage.saveRecipeFromEvent(e);
-            } catch {}
+      await Promise.all(
+        missing().map(async (aTag) => {
+          const parsed = parseCoordinate(aTag);
+          if (!parsed) return;
+          const { kind, pubkey, identifier } = parsed;
+          try {
+            const e = await $ndk.fetchEvent({
+              kinds: [Number(kind)],
+              authors: [pubkey],
+              '#d': [identifier]
+            });
+            if (e) {
+              add([e]);
+              try {
+                await offlineStorage.saveRecipeFromEvent(e);
+              } catch {}
+            }
+          } catch (err) {
+            console.warn('[pack] failed to fetch recipe', aTag, err);
           }
-        } catch (err) {
-          console.warn('[pack] failed to fetch recipe', aTag, err);
-        }
-      })
-    );
+        })
+      );
+    } finally {
+      loads -= 1;
+    }
   }
 
   function feedCardData(e: NDKEvent) {
@@ -315,9 +338,9 @@
   let shareModalOpen = false;
 
   // ===== Export-as-Cookbook =====
-  // Pro Kitchen / Founders → free unlimited exports.
-  // Non-members signed in → pay 2100 sats per export, handled inside
-  // the modal (paywall stage). Signed-out users get bounced to login.
+  // Everyone signed in pays per export, handled inside the modal (paywall
+  // stage). Pro Kitchen and Founders members also get the AI introduction.
+  // Signed-out users get bounced to login.
   let exportModalOpen = false;
 
   // ===== Delete pack (own-pack only) =====
@@ -370,8 +393,6 @@
       goto('/login?redirect=' + encodeURIComponent(window.location.pathname));
       return;
     }
-    // Whether the user is Pro or not, the modal handles the right path
-    // (Pro → straight to form; non-Pro → form with paywall CTA).
     exportModalOpen = true;
   }
 </script>
@@ -409,7 +430,7 @@
   authorPubkey={packEvent?.pubkey || ''}
 />
 
-<!-- Export as Cookbook (free for Pro / 2100 sats for everyone else) -->
+<!-- Export as Cookbook -->
 {#if packEvent}
   <ExportCookbookModal
     bind:open={exportModalOpen}
@@ -472,7 +493,8 @@
   </div>
 {:else}
   {@const naviewUrl = `/${$page.params.naddr}`}
-  {@const stillLoadingRecipes = recipeEvents.length < recipeCount}
+  {@const stillLoadingRecipes =
+    recipeEvents.length < recipeCount && (loads > 0 || recipeEvents.length === 0)}
   <div class="flex flex-col gap-4">
     <!-- Back link -->
     <div>
@@ -641,34 +663,22 @@
         </button>
       {/if}
 
-      <!-- Export as Cookbook — Pro feature. Visible to everyone (so the
-           value is discoverable) but locked for non-Pro members. -->
+      <!-- Export as Cookbook. Everyone pays, members too; only a promo code
+           (entered in the modal) makes it free. -->
       {#if recipeEvents.length > 0}
         <button
           on:click={handleExportClick}
           class="flex items-center gap-2 px-4 py-2 rounded-full text-sm font-medium transition-colors"
           style="background-color: var(--color-input-bg); color: var(--color-text-primary); border: 1px solid var(--color-input-border);"
-          title={isProMember
-            ? 'Export this pack as a printable cookbook PDF'
-            : 'Free with Pro Kitchen — or unlock once for 2100 sats'}
+          title="Export this pack as a printable cookbook PDF"
         >
           <BookOpenIcon size={16} />
           <span>Export as Cookbook</span>
-          {#if isProMember}
-            <span
-              class="text-[10px] uppercase tracking-wide font-bold px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-600 dark:text-amber-400"
-              title="Free for Pro Kitchen members"
-            >
-              Pro
-            </span>
-          {:else}
-            <span
-              class="text-[10px] uppercase tracking-wide font-bold px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-600 dark:text-amber-400"
-              title="Pay 2100 sats per export — or upgrade to Pro Kitchen for unlimited"
-            >
-              2100 sats ⚡
-            </span>
-          {/if}
+          <span
+            class="text-[10px] uppercase tracking-wide font-bold px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-600 dark:text-amber-400"
+          >
+            {COOKBOOK_EXPORT_SATS} sats ⚡
+          </span>
         </button>
       {/if}
     </div>
@@ -681,7 +691,7 @@
         <h2 class="text-sm font-semibold uppercase tracking-wide text-caption">
           {recipeCount} {recipeCount === 1 ? 'recipe' : 'recipes'} included
         </h2>
-        {#if recipeEvents.length > 0 && recipeEvents.length < recipeCount}
+        {#if recipeEvents.length > 0 && stillLoadingRecipes}
           <span class="text-xs text-caption">
             Showing {recipeEvents.length} so far — some recipes are still loading from relays.
           </span>
@@ -718,7 +728,7 @@
         {/each}
 
         <!-- Skeletons for unresolved recipes -->
-        {#if recipeEvents.length < recipeCount}
+        {#if stillLoadingRecipes}
           {#each Array(Math.min(3, recipeCount - recipeEvents.length)) as _}
             <div
               class="rounded-2xl overflow-hidden animate-pulse"

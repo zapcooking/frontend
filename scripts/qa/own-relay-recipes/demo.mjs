@@ -177,7 +177,7 @@ const steps = [
     async (page) => {
       await page.goto(`${BASE}/fork/${naddr}`);
       await page.waitForFunction(
-        () => document.querySelector('input[placeholder="Title"]')?.value === 'Ours Only Cake'
+        () => document.querySelector('input[placeholder="Recipe name"]')?.value === 'Ours Only Cake'
       );
     }
   ],

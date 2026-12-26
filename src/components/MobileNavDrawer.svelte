@@ -13,7 +13,6 @@
   import FilmStripIcon from 'phosphor-svelte/lib/FilmStrip';
   import BroadcastIcon from 'phosphor-svelte/lib/Broadcast';
   import ChartBarHorizontalIcon from 'phosphor-svelte/lib/ChartBarHorizontal';
-  import StorefrontIcon from 'phosphor-svelte/lib/Storefront';
   import EnvelopeSimpleIcon from 'phosphor-svelte/lib/EnvelopeSimple';
   import ClockCounterClockwiseIcon from 'phosphor-svelte/lib/ClockCounterClockwise';
   import CookbookIcon from 'phosphor-svelte/lib/BookOpen';
@@ -53,7 +52,6 @@
 
   const communityItems: NavItem[] = [
     { href: '/messages', label: 'Messages', icon: EnvelopeSimpleIcon, match: (p) => p.startsWith('/messages'), badge: 'messages' },
-    { href: '/market', label: 'Market', icon: StorefrontIcon, match: (p) => p.startsWith('/market') || p.startsWith('/my-store') },
     { href: '/polls', label: 'Polls', icon: ChartBarHorizontalIcon, match: (p) => p.startsWith('/polls') },
     { href: '/memories', label: 'Memories', icon: ClockCounterClockwiseIcon, match: (p) => p.startsWith('/memories') },
   ];

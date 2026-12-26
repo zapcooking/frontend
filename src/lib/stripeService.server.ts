@@ -49,7 +49,7 @@ export const getStripeInstance = async () => {
  * @returns Stripe checkout session with URL
  */
 export async function createCheckoutSession(params: {
-  tier: 'cook' | 'pro';
+  tier: 'cook';
   period: 'annual' | 'monthly';
   successUrl: string;
   cancelUrl: string;
@@ -64,14 +64,9 @@ export async function createCheckoutSession(params: {
       annual: 4900, // $49.00
       monthly: 499,  // $4.99
     },
-    pro: {
-      annual: 8900, // $89.00
-      monthly: 899,  // $8.99
-    },
   };
   
   const amount = pricing[params.tier][params.period];
-  const tierName = params.tier === 'cook' ? 'Cook+' : 'Pro Kitchen';
   const periodLabel = params.period === 'annual' ? '1 year' : '1 month';
   
   // Create checkout session
@@ -82,7 +77,7 @@ export async function createCheckoutSession(params: {
         price_data: {
           currency: 'usd',
           product_data: {
-            name: `Zap Cooking ${tierName} - ${periodLabel}`,
+            name: `Zap Cooking Cook+ - ${periodLabel}`,
             description: `Membership subscription for ${periodLabel}`,
           },
           unit_amount: amount,

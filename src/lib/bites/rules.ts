@@ -6,6 +6,7 @@ import { formatCoordinate } from '$lib/coordinate';
 import { KIND_ADDRESSABLE_SHORT, KIND_VIDEO_SHORT, dTagOf, parseVideoEvent } from '$lib/nip71';
 import type { VideoVariant } from '$lib/nip71';
 import type { NostrEvent } from '$lib/relayCollect';
+import { isBlockedEvent } from '$lib/blockedAccounts';
 import { HIDDEN_BITES } from './hidden';
 
 const list = (words: string) => words.split(' ');
@@ -75,7 +76,8 @@ export const hasWarning = (event: ClipEvent) => event.tags.some((t) => t[0] === 
 export const isHidden = (event: ClipEvent, hidden: typeof HIDDEN_BITES = HIDDEN_BITES) =>
   hidden.pubkeys.includes(event.pubkey) ||
   hidden.ids.includes(event.id) ||
-  hidden.addresses.includes(clipKey(event));
+  hidden.addresses.includes(clipKey(event)) ||
+  isBlockedEvent(event);
 
 /** Why a clip is left out of /bites, or null if it belongs. */
 export function whyNotABite(

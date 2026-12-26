@@ -14,6 +14,8 @@
     type CookbookList
   } from '$lib/stores/cookbookStore';
   import { parseCoordinate } from '$lib/coordinate';
+  import { isHiddenCoordinate } from '$lib/blockedAccounts';
+  import { hiddenPosts } from '$lib/deletedPosts';
   import { ndk } from '$lib/nostr';
   import { NDKEvent } from '@nostr-dev-kit/ndk';
   import { isOnline } from '$lib/connectionMonitor';
@@ -676,11 +678,16 @@
   $: totalUniqueSaved = aggregatedRecipes.length;
 
   // Filtered + ordered a-tag list to load
-  $: filteredATags = (
-    collectionFilter === 'all'
-      ? aggregatedRecipes
-      : aggregatedRecipes.filter((r) => r.collections.includes(collectionFilter))
-  ).map((r) => r.aTag);
+  const shownATags = (aTags: string[], _hidden: ReadonlySet<string>) =>
+    aTags.filter((aTag) => !isHiddenCoordinate(aTag));
+  $: filteredATags = shownATags(
+    (
+      collectionFilter === 'all'
+        ? aggregatedRecipes
+        : aggregatedRecipes.filter((r) => r.collections.includes(collectionFilter))
+    ).map((r) => r.aTag),
+    $hiddenPosts
+  );
 
   // Cached map of NDKEvent by a-tag for the feed view
   let feedEventByATag: Map<string, NDKEvent> = new Map();

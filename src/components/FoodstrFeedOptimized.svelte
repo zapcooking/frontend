@@ -39,8 +39,10 @@
   import { foodFilterSetting } from '$lib/foodFilterSettings';
   import MediaLightbox from './MediaLightbox.svelte';
   import { muteListStore, mutedPubkeys } from '$lib/muteListStore';
+  import { NoteCopies } from '$lib/feed/noteCopies';
+  import { RepostOriginals, signedCopy } from '$lib/feed/repostedNote';
   import { readDeviceMutes, setDeviceMute } from '$lib/deviceMutes';
-  import { isEventMutedBy } from '$lib/muteFilter';
+  import { isEventMutedBy, isPubkeyMuted } from '$lib/muteFilter';
   import { hiddenPosts } from '$lib/deletedPosts';
   import Avatar from './Avatar.svelte';
   import type { NDKSubscription } from '@nostr-dev-kit/ndk';
@@ -48,13 +50,16 @@
   import { MAX_HASHTAGS, hashtagCount as countHashtags } from '$lib/hashtags';
   import { passesOnlyFoodStopgap } from '$lib/onlyFoodStopgap';
   import { isBlockedEvent } from '$lib/blockedAccounts';
+  import { hiddenListReady } from '$lib/hiddenListClient';
+  import { isPantryOnly } from '$lib/pantryPosts';
+  import { keepPantrySource } from '$lib/relayHints';
   import NoteTotalLikes from './NoteTotalLikes.svelte';
   import NoteReactionPills from './NoteReactionPills.svelte';
   import NoteTotalComments from './NoteTotalComments.svelte';
   import NoteTotalZaps from './NoteTotalZaps.svelte';
   import NoteRepost from './NoteRepost.svelte';
   import NoteBookmark from './NoteBookmark.svelte';
-  import ReplyModal from './comments/ReplyModal.svelte';
+  import { openMonoReply } from '$lib/monoComposerStore';
   import CheffyMediaReview from './CheffyMediaReview.svelte';
   import PostEngagementDrawer from './PostEngagementDrawer.svelte';
   import PostEngagementToggle from './PostEngagementToggle.svelte';
@@ -65,6 +70,8 @@
   import NoteContent from './NoteContent.svelte';
   import PollDisplay from './PollDisplay.svelte';
   import MediaCarousel from './MediaCarousel.svelte';
+  import SensitiveCover from './SensitiveCover.svelte';
+  import { isSensitive, previewContent } from '$lib/contentWarning';
   import AuthorName from './AuthorName.svelte';
   import CustomName from './CustomName.svelte';
   import PowBadge from './PowBadge.svelte';
@@ -86,7 +93,7 @@
   import FeedErrorBoundary from './FeedErrorBoundary.svelte';
   import FeedPostSkeleton from './FeedPostSkeleton.svelte';
   import LoadingState from './LoadingState.svelte';
-  import { nip19 } from 'nostr-tools';
+  import { nip19, type Event as SignedEvent } from 'nostr-tools';
   import { eventPath, eventIdPath, parseEventRef } from '$lib/utils/eventUrl';
   import ClientAttribution from './ClientAttribution.svelte';
 
@@ -213,7 +220,7 @@
     isRefreshing = true;
     try {
       // Clear existing data for fresh load
-      seenEventIds.clear();
+      forgetSeen();
       paginationFloorTs = null;
       events = [];
       hasMore = true;
@@ -557,6 +564,43 @@
 
   // Deduplication
   const seenEventIds = new Set<string>();
+  // The other copies of those notes, for when the one on screen has to go.
+  const noteCopies = new NoteCopies<NDKEvent>();
+
+  // Reposts without a usable copy of their note wait here for the original.
+  const repostOriginals = new RepostOriginals<NDKEvent>(
+    async (ids) => {
+      const members = filterMode === 'members';
+      const notes = await fetchFromRelays(
+        { ids, kinds: [1, 1068] },
+        members ? RELAY_POOLS.members : [...RELAY_POOLS.recipes, ...RELAY_POOLS.fallback],
+        members ? PRIVATE_RELAY_TIMEOUT_MS : SUBSCRIPTION_TIMEOUT_MS,
+        true,
+        members
+      );
+      return notes.filter((n) => !isBlockedEvent(n)).map((n) => n.rawEvent() as SignedEvent);
+    },
+    () => [filterMode, authorPubkey, authorScope].join(' '),
+    showFoundRepost
+  );
+
+  // When this list was opened, and the reposts from before that whose note came
+  // later: old posts, so they never count as new ones.
+  let listOpenedAt = Math.floor(Date.now() / 1000);
+  const olderReposts = new Set<string>();
+
+  function forgetSeen() {
+    seenEventIds.clear();
+    noteCopies.clear();
+    repostOriginals.clear();
+    listOpenedAt = Math.floor(Date.now() / 1000);
+    olderReposts.clear();
+  }
+
+  /** A copy of a note already here. Only after the view's own filters. */
+  function keepCopy(event: NDKEvent) {
+    noteCopies.keep(event, getRepostedBy(event));
+  }
 
   // UI state
   // Share modal state
@@ -661,6 +705,8 @@
   let pendingNewEvents: NDKEvent[] = [];
   let showNewPostsButton = false;
   let isScrolledToTop = true;
+  // Older reposts can wait in there too, until the reader is back at the top.
+  $: newPostCount = pendingNewEvents.filter((e) => !isOlderRepost(e)).length;
 
   // ═══════════════════════════════════════════════════════════════
   // SHARED FEED OBSERVERS
@@ -1485,8 +1531,38 @@
   // rendered, and again whenever it changes (a mute from a profile sheet).
   // The same for a post deleted here, which relays can still return.
   $: if (($muteListStore.muteList || $hiddenPosts.size) && events.length) {
-    const kept = events.filter((e) => !isDeleted(e) && !isMuted(e));
-    if (kept.length !== events.length) events = kept;
+    const kept = withoutHidden(events);
+    if (kept !== events) events = kept;
+  }
+
+  /**
+   * The list without what is deleted or muted. A note shown as a muted
+   * person's repost stays if we have it another way: the note itself, or a
+   * repost by someone who isn't muted. If we don't yet, it is forgotten, so
+   * that a later copy can show it. Returns the same list when nothing goes.
+   */
+  function withoutHidden(list: NDKEvent[]): NDKEvent[] {
+    let changed = false;
+    let swapped = false;
+    const kept: NDKEvent[] = [];
+    for (const event of list) {
+      if (!isDeleted(event) && !isMuted(event)) {
+        kept.push(event);
+        continue;
+      }
+      changed = true;
+      if (isDeleted(event) || isNoteMuted(event)) continue;
+      const copy = noteCopies.find(event.id, (e) => !isDeleted(e) && !isMuted(e));
+      if (copy) {
+        kept.push(copy);
+        swapped = true;
+      } else {
+        seenEventIds.delete(event.id);
+      }
+    }
+    if (!changed) return list;
+    // A copy has its own time: the note's, or the other repost's.
+    return swapped ? kept.sort((a, b) => getEventSortTime(b) - getEventSortTime(a)) : kept;
   }
 
   /** Deleted on this device, or a repost of something that was. */
@@ -1511,12 +1587,17 @@
       return isMuted(inner);
     }
 
-    return isEventMutedBy(muteList, {
+    const repostedBy = getRepostedBy(event);
+    return isNoteMuted(event) || (!!repostedBy && isPubkeyMuted(muteList, repostedBy));
+  }
+
+  /** Muted for the note itself (author, words, tags, thread), whoever reposted it. */
+  function isNoteMuted(event: NDKEvent): boolean {
+    return isEventMutedBy($muteListStore.muteList, {
       id: event.id,
       pubkey: getAuthorKey(event),
       content: event.content,
-      tags: event.tags,
-      repostedBy: getRepostedBy(event)
+      tags: event.tags
     });
   }
 
@@ -1589,7 +1670,7 @@
   export function setFoodFilter(enabled: boolean) {
     foodFilterEnabled = enabled;
     foodFilterSetting.setEnabled(enabled);
-    seenEventIds.clear();
+    forgetSeen();
     paginationFloorTs = null;
     events = [];
     loadFoodstrFeed(false);
@@ -1607,7 +1688,8 @@
       const eventStore = getEventStore();
       // Not reposts: only the note would be saved, without who reposted it, and
       // it would come back past a mute of that person.
-      const own = events.filter((e) => !getRepostedBy(e));
+      // Not Pantry posts: the copy wouldn't say so, and other tabs read this store.
+      const own = events.filter((e) => !getRepostedBy(e) && !isPantryOnly(e));
       await eventStore.storeEvents(own.slice(0, 100), 10 * 60 * 1000); // 10 min TTL
     } catch {
       // Cache write failed - non-critical
@@ -1621,9 +1703,10 @@
 
   // Cache format/behavior version. v2: tab-switch race fix — pre-v2 entries
   // could contain another tab's events (wrong-tab writes), so all clients
-  // must discard them on first load after deploy. Bump again whenever cached
-  // entries from a previous release can no longer be trusted.
-  const INSTANT_CACHE_VERSION = 2;
+  // must discard them on first load after deploy. v3: reposts are opened in a
+  // new way. Bump again whenever cached entries from a previous release can no
+  // longer be trusted.
+  const INSTANT_CACHE_VERSION = 3;
   const INSTANT_CACHE_PREFIX = `foodstr_instant_v${INSTANT_CACHE_VERSION}_`;
   // Matches every instant-cache key ever written (the unversioned pre-v2 era
   // used 'foodstr_instant_<mode>_<user>'; versioned eras nest under it too).
@@ -1709,7 +1792,9 @@
     try {
       const key = getInstantCacheKey(mode);
       // Store only essential event data (not full NDKEvent instances)
-      const rawEvents = eventsToCache.slice(0, INSTANT_CACHE_MAX_EVENTS).map((e) => ({
+      // Not Pantry posts: the copy wouldn't say so after a reload.
+      const own = eventsToCache.filter((e) => !isPantryOnly(e));
+      const rawEvents = own.slice(0, INSTANT_CACHE_MAX_EVENTS).map((e) => ({
         id: e.id,
         pubkey: e.pubkey,
         content: e.content,
@@ -1987,11 +2072,11 @@
     (expandedEvent as any)._repostedBy = sourceEvent.pubkey;
     (expandedEvent as any)._repostId = sourceEvent.id;
     (expandedEvent as any)._repostCreatedAt = sourceEvent.created_at;
-    return expandedEvent;
+    return keepPantrySource(sourceEvent, expandedEvent);
   }
 
-  // Build an NDKEvent from the JSON blob embedded in a kind:6's content.
-  // Returns null if the JSON isn't a usable kind:1/1068 inner event.
+  // Build an NDKEvent from the note a kind:6 is about.
+  // Returns null if it isn't a usable kind:1/1068 event.
   function buildExpandedEmbeddedRepostEvent(event: NDKEvent, inner: any): NDKEvent | null {
     if (!inner || typeof inner !== 'object' || !inner.id) return null;
     if (inner.kind !== 1 && inner.kind !== 1068) return null;
@@ -2013,68 +2098,96 @@
     return applyRepostMetadata(event, innerEvent);
   }
 
-  // Build a placeholder NDKEvent for a tag-only NIP-18 repost (empty
-  // content, inner referenced by `e`/`k`/`p` tags). The synthetic event
-  // has just enough identity for dedup + the "Reposted by" header to
-  // work; downstream content filters will still drop it for missing
-  // body text, but it's tracked properly instead of silently lost.
-  function buildExpandedTaggedRepostEvent(event: NDKEvent): NDKEvent | null {
-    const tags = Array.isArray(event.tags) ? event.tags : [];
-    const eventTag = tags.find(
-      (t) => Array.isArray(t) && t[0] === 'e' && typeof t[1] === 'string' && t[1]
-    );
-    const kindTag = tags.find(
-      (t) => Array.isArray(t) && t[0] === 'k' && typeof t[1] === 'string' && t[1]
-    );
-    const pubkeyTag = tags.find(
-      (t) => Array.isArray(t) && t[0] === 'p' && typeof t[1] === 'string' && t[1]
-    );
-
-    const id = eventTag?.[1];
-    if (!id) return null;
-    // Same rule as the embedded path: a synthetic event without a real
-    // author pubkey detonates on .author?.hexpubkey reads ("npub not
-    // set") and takes the whole feed load down with it.
-    const innerPubkey = pubkeyTag?.[1];
-    if (!innerPubkey) return null;
-    const parsedKind = kindTag ? Number.parseInt(kindTag[1], 10) : NaN;
-    // If the wrapper doesn't tell us the inner kind, default to 1 — kind:6
-    // is by NIP-18 a "kind:1 repost", and a wrong guess only causes the
-    // synthetic event to be filtered out later, not surface incorrectly.
-    const kind = Number.isFinite(parsedKind) ? parsedKind : 1;
-    if (kind !== 1 && kind !== 1068) return null;
-
-    const innerEvent = new NDKEvent($ndk);
-    innerEvent.id = id;
-    innerEvent.pubkey = innerPubkey;
-    innerEvent.kind = kind;
-    innerEvent.content = '';
-    innerEvent.tags = [];
-
-    return applyRepostMetadata(event, innerEvent);
-  }
-
   // Expand a NIP-18 kind 6 repost into its underlying kind 1/1068 event,
   // carrying repost metadata so the feed can render a "Reposted by" header.
-  // Tries the embedded-JSON path first (most clients) and falls back to
-  // tag-only parsing (some clients publish content-empty reposts that
-  // reference the inner via tags). Returns null only when neither path
-  // identifies a supported inner event.
+  // Uses the signed copy inside it. Some clients publish reposts without one,
+  // so then the original is asked for by its id: null for now, and
+  // showFoundRepost lets the repost in once the note is here. Also null for
+  // kinds the feed doesn't show.
   function expandRepostEvent(event: NDKEvent): NDKEvent | null {
     if (event.kind !== 6) return event;
+    const note = signedCopy(event) ?? repostOriginals.get(event);
+    return note && buildExpandedEmbeddedRepostEvent(event, note);
+  }
 
-    const rawContent = typeof event.content === 'string' ? event.content.trim() : '';
-    if (rawContent) {
-      try {
-        const inner = JSON.parse(rawContent);
-        const expanded = buildExpandedEmbeddedRepostEvent(event, inner);
-        if (expanded) return expanded;
-      } catch {
-        // fall through to tag-based expansion
-      }
+  /**
+   * The note of a repost that had to wait is here: let the repost in as if it
+   * had just come live. The view's own rules first; the live handler does the
+   * mutes and the food test.
+   */
+  function showFoundRepost(repost: NDKEvent) {
+    const note = expandRepostEvent(repost);
+    if (isDestroyed || !note) return;
+    if (authorPubkey ? authorScope === 'replies' : filterMode === 'global' && isReply(note)) return;
+    const people = [repost.pubkey, note.pubkey];
+    if (people.some((p) => getMutedUsers().includes(p))) return;
+    if (
+      !authorPubkey &&
+      filterMode === 'global' &&
+      people.some((p) => followedPubkeysForRealtime.includes(p))
+    ) {
+      return;
     }
+    // Both were decided while the note was missing.
+    includeEventCache.delete(repost.id);
+    seenEventIds.delete(repost.id);
+    if ((repost.created_at ?? 0) < listOpenedAt) olderReposts.add(repost.id);
+    handleRealtimeEvent(repost);
+  }
 
-    return buildExpandedTaggedRepostEvent(event);
+  function isOlderRepost(event: NDKEvent): boolean {
+    return olderReposts.has((event as any)._repostId);
+  }
+
+  /**
+   * Puts the older reposts that belong below the screen there, each above the
+   * first post older than itself, and gives back the others. The rest keeps its
+   * order: a page from `loadMore` can be out of order, and sorting the list
+   * would move what is on screen.
+   */
+  function placeBelowScreen(batch: NDKEvent[]): NDKEvent[] {
+    const bottom =
+      scrollTarget instanceof HTMLElement
+        ? scrollTarget.getBoundingClientRect().bottom
+        : window.innerHeight;
+    const reached = new Set<string>();
+    for (const { eventId, node } of renderEnterTargets.values()) {
+      if (node.getBoundingClientRect().top < bottom) reached.add(eventId);
+    }
+    const list = [...events];
+    // Older than every post down to the lowest one on screen, so it lands below.
+    const start = list.map((e) => reached.has(e.id)).lastIndexOf(true) + 1;
+    const lowest = Math.min(...list.slice(0, start).map(getEventSortTime));
+    const others: NDKEvent[] = [];
+    for (const event of batch) {
+      const time = getEventSortTime(event);
+      if (!isOlderRepost(event) || time >= lowest) {
+        others.push(event);
+        continue;
+      }
+      keepCopy(event);
+      // A refresh can have added it while it waited: the one in the list stays.
+      if (list.some((e) => e.id === event.id)) continue;
+      const next = list.findIndex((e) => getEventSortTime(e) < time);
+      list.splice(next < 0 ? list.length : next, 0, event);
+    }
+    if (list.length > events.length) events = list;
+    return others;
+  }
+
+  /**
+   * Is this the first copy of its note? Then its id is taken; if not, the copy
+   * is kept aside. The last test in a filter, so that a copy this view doesn't
+   * show never takes the id. It covers copies in the same page too: the same id
+   * twice in `events` makes Svelte's keyed each throw, which stops the feed.
+   */
+  function isFirstCopy(event: NDKEvent): boolean {
+    if (seenEventIds.has(event.id)) {
+      if (event.kind !== 6) keepCopy(event);
+      return false;
+    }
+    seenEventIds.add(event.id);
+    return true;
   }
 
   function dedupeAndSort(eventList: NDKEvent[]): NDKEvent[] {
@@ -2090,7 +2203,11 @@
 
     for (const raw of eventList) {
       const event = raw.kind === 6 ? expandRepostEvent(raw) : raw;
-      if (!event || !event.id || seen.has(event.id)) continue;
+      if (!event || !event.id) continue;
+      // Every copy, the one returned too: some callers only save the result, and
+      // the copy on screen is another one.
+      keepCopy(event);
+      if (seen.has(event.id)) continue;
       seen.add(event.id);
       seenEventIds.add(event.id);
       unique.push(event);
@@ -2265,7 +2382,7 @@
       loading = true;
       error = false;
       events = [];
-      seenEventIds.clear();
+      forgetSeen();
       paginationFloorTs = null;
       hasMore = true;
       loadingMore = false;
@@ -3182,8 +3299,7 @@
       // Get followed users to exclude from Global feed
       const followedSet = new Set(followedPubkeysForRealtime);
 
-      const newEvents = contentEvents.filter((e) => {
-        if (seenEventIds.has(e.id)) return false;
+      const allowed = contentEvents.filter((e) => {
         if (isReply(e)) return false;
         if (!passesFeedFilters(e)) return false;
         if (followedSet.size > 0) {
@@ -3193,11 +3309,15 @@
         return true;
       });
 
-      if (newEvents.length > 0) {
-        for (const e of newEvents) {
-          seenEventIds.add(e.id);
-        }
+      // Open reposts first: the feed lists a repost under its note's id, so
+      // that is the id to check.
+      const newEvents: NDKEvent[] = [];
+      for (const raw of allowed) {
+        const event = expandRepostEvent(raw);
+        if (event?.id && isFirstCopy(event)) newEvents.push(event);
+      }
 
+      if (newEvents.length > 0) {
         if (isScrolledToTop) {
           events = dedupeAndSort([...newEvents, ...events]);
         } else {
@@ -3216,8 +3336,11 @@
   }
 
   function handleRealtimeEvent(event: NDKEvent) {
-    // Skip if already seen
-    if (seenEventIds.has(event.id)) return;
+    // Skip if already seen. The subscriptions apply the view's filters first.
+    if (seenEventIds.has(event.id)) {
+      if (event.kind !== 6) keepCopy(event);
+      return;
+    }
 
     // Mutes always; food test where it is active for this view (Global always,
     // Members never, Following/Replies/profile per the member's choice).
@@ -3234,7 +3357,10 @@
       const expanded = expandRepostEvent(event);
       if (!expanded || !expanded.id) return;
       // Skip if the underlying note is already in the feed
-      if (seenEventIds.has(expanded.id)) return;
+      if (seenEventIds.has(expanded.id)) {
+        keepCopy(expanded);
+        return;
+      }
       queued = expanded;
     }
 
@@ -3263,21 +3389,22 @@
     if (!rafScheduled) {
       rafScheduled = true;
       requestAnimationFrame(() => {
-        // Sort by repost time when present (so reposted notes surface alongside the repost),
-        // otherwise by the event's own created_at.
-        const sortedBatch = batch.sort((a, b) => getEventSortTime(b) - getEventSortTime(a));
-
         // Same gate as fetchFreshAndMerge / runContentRefresh: only mutate the
         // rendered list while the user is at the top. Prepending mid-scroll
         // shifts content under the user's finger on iOS Safari (no scroll
         // anchoring support) — divert to the "N new posts" pill instead.
         if (isScrolledToTop) {
-          events = [...sortedBatch, ...events].sort(
-            (a, b) => getEventSortTime(b) - getEventSortTime(a)
-          );
+          // A background refresh can have added one of these while it waited
+          // here. The same id twice in `events` stops the whole feed, so the
+          // copy already on screen stays and the other is dropped.
+          events = dedupeAndSort([...events, ...batch]);
         } else {
-          pendingNewEvents = [...pendingNewEvents, ...sortedBatch];
-          showNewPostsButton = true;
+          // An older repost goes in at its date when that is below the screen.
+          // Higher up it would move the page, so it waits, without the pill,
+          // until the reader is back at the top.
+          const waiting = placeBelowScreen(batch);
+          pendingNewEvents = [...pendingNewEvents, ...waiting];
+          if (waiting.some((e) => !isOlderRepost(e))) showNewPostsButton = true;
         }
 
         // Update last event time
@@ -3357,13 +3484,9 @@
         const filterFn = mode === 'following' ? filterFollowingEvents : filterRepliesEvents;
         const filtered = filterFn(result.events);
 
-        const newEvents = filtered.filter((e) => !seenEventIds.has(e.id));
+        const newEvents = filtered.filter(isFirstCopy);
 
         if (newEvents.length > 0) {
-          for (const e of newEvents) {
-            seenEventIds.add(e.id);
-          }
-
           events = dedupeAndSort([...events, ...newEvents]);
 
           const maxTime = Math.max(...newEvents.map(getEventSortTime));
@@ -3641,8 +3764,6 @@
       const followedSet = new Set(followedPubkeysForRealtime);
 
       const validNew = expandedFreshEvents.filter((e) => {
-        if (seenEventIds.has(e.id)) return false;
-
         // Global feed: exclude replies
         if (!authorPubkey && isReply(e)) {
           return false;
@@ -3674,11 +3795,10 @@
           }
         }
 
-        return true;
+        return isFirstCopy(e);
       });
 
       if (validNew.length > 0) {
-        validNew.forEach((e) => seenEventIds.add(e.id));
         events = [...validNew, ...events].sort((a, b) => getEventSortTime(b) - getEventSortTime(a));
         lastEventTime = Math.max(lastEventTime, ...validNew.map(getEventSortTime));
         await cacheEvents();
@@ -3827,15 +3947,7 @@
       // Expand kind:6 wrappers into their inner kind:1/1068 notes before
       // the per-mode filter runs. Same reason as fetchFreshData: without
       // this, kind:6 wrappers leak into `events` and break rendering/dedup.
-      // The inner note's id must be checked against seenEventIds AND a
-      // page-local set: two reposts of the same note in one page, or a
-      // repost alongside the direct note, would otherwise both survive
-      // validOlder's seen-filter (it only knows cross-page ids) and append
-      // the same id twice — Svelte's keyed each then throws
-      // "duplicate keys", which kills the whole feed render (the frozen
-      // 2-3-notes-plus-loader state).
       const expandedOlderEvents: NDKEvent[] = [];
-      const expandedIds = new Set<string>();
       for (const raw of olderEvents) {
         if (raw.kind === 6) {
           // Mark the wrapper seen even when expansion fails — a malformed
@@ -3843,20 +3955,8 @@
           // the realtime handler).
           seenEventIds.add(raw.id);
           const inner = expandRepostEvent(raw);
-          if (!inner || !inner.id || seenEventIds.has(inner.id) || expandedIds.has(inner.id)) {
-            continue;
-          }
-          // Before its id is taken: the note itself, or someone else's repost
-          // of it, may be next in this page.
-          if (isMuted(inner)) continue;
-          expandedIds.add(inner.id);
-          expandedOlderEvents.push(inner);
-        } else {
-          // Same-page duplicates only here — the cross-page seen check is
-          // validOlder's job, and marking ids seen now would make that
-          // filter drop the whole page.
-          if (!raw.id || expandedIds.has(raw.id)) continue;
-          expandedIds.add(raw.id);
+          if (inner && inner.id) expandedOlderEvents.push(inner);
+        } else if (raw.id) {
           expandedOlderEvents.push(raw);
         }
       }
@@ -3865,8 +3965,6 @@
       const followedSet = new Set(followedPubkeysForRealtime);
 
       const validOlder = expandedOlderEvents.filter((e) => {
-        if (seenEventIds.has(e.id)) return false;
-
         // Check muted users
         if ($userPublickey) {
           const mutedUsers = getMutedUsers();
@@ -3906,11 +4004,10 @@
           }
         }
 
-        return true;
+        return isFirstCopy(e);
       });
 
       if (validOlder.length > 0) {
-        validOlder.forEach((e) => seenEventIds.add(e.id));
         // Pre-seed the first few new items so they render immediately (no skeleton flash)
         for (const e of validOlder.slice(0, 10)) {
           renderedNotes.add(e.id);
@@ -4013,8 +4110,10 @@
       batchTimeout = null;
     }
     if (pendingEvents.length > 0) {
+      // Not the ones a background refresh has put on screen since.
+      const onScreen = new Set(events.map((e) => e.id));
       for (const e of pendingEvents) {
-        seenEventIds.delete(e.id);
+        if (!onScreen.has(e.id)) seenEventIds.delete(e.id);
       }
       pendingEvents = [];
     }
@@ -4235,7 +4334,7 @@
         // token), then the text itself is built by the shared $lib/notePreview
         // builder — the same stripping, paragraph-preserving and truncation
         // rules the Fresh feed's quote blocks use.
-        const noteContent = parentNote.content || '';
+        const noteContent = previewContent(parentNote);
         const mentionNames = new Map<string, string>();
         const mentionTokens = [
           ...new Set(
@@ -4273,7 +4372,9 @@
 
         // First image in the quoted note, so the embed can show a media
         // preview rather than only stripped text.
-        const previewImage = getImageUrls(parentNote).find((u) => isImageUrl(u));
+        const previewImage = isSensitive(parentNote)
+          ? undefined
+          : getImageUrls(parentNote).find((u) => isImageUrl(u));
 
         const result: ReplyContextResult = {
           authorName,
@@ -4381,7 +4482,7 @@
 
               referencedNote = {
                 id: refEvent.id,
-                content: refEvent.content,
+                content: previewContent(refEvent),
                 authorName: refAuthorName,
                 authorPicture: refAuthorPicture,
                 authorPubkey: getAuthorKey(refEvent),
@@ -4488,7 +4589,7 @@
 
               referencedNote = {
                 id: refEvent.id,
-                content: refEvent.content,
+                content: previewContent(refEvent),
                 authorName: refAuthorName,
                 authorPicture: refAuthorPicture,
                 authorPubkey: getAuthorKey(refEvent),
@@ -4776,19 +4877,11 @@
     }, 0);
   }
 
-  // Reply modal — the card's comment button opens the composer over the
+  // Reply modal — the card's comment button opens the Monocomposer over the
   // feed (iOS parity) instead of navigating to the thread page.
-  let replyModalOpen = false;
-  let replyModalTarget: NDKEvent | null = null;
   async function openReplyModal(event: NDKEvent) {
-    // ReplyComposer relies on caller-level auth gating: a signed-out
-    // visitor would compose a reply only to fail at signing. Sign-in opens
-    // in place; the composer follows it.
     if (!(await requireAuth({ kind: 'reply', reason: 'Sign in to reply' }))) return;
-    replyModalTarget = event;
-    setTimeout(() => {
-      replyModalOpen = true;
-    }, 0);
+    openMonoReply({ parentEvent: event });
   }
 
   // Image modal — navigation, keyboard, and swipe live inside
@@ -4878,10 +4971,10 @@
             : [];
 
           if (hydratedEvents.length >= 5) {
-            seenEventIds.clear();
+            forgetSeen();
             paginationFloorTs = null;
-            hydratedEvents.forEach((e: any) => seenEventIds.add(e.id));
-            events = hydratedEvents;
+            // Also drops a note that an earlier visit saved twice.
+            events = dedupeAndSort(hydratedEvents);
             preseedRenderedNotes(20);
             loading = false;
             error = false;
@@ -4938,10 +5031,10 @@
             : [];
 
           if (hydratedEvents.length >= 5) {
-            seenEventIds.clear();
+            forgetSeen();
             paginationFloorTs = null;
-            hydratedEvents.forEach((e: any) => seenEventIds.add(e.id));
-            events = hydratedEvents;
+            // Also drops a note that an earlier visit saved twice.
+            events = dedupeAndSort(hydratedEvents);
             preseedRenderedNotes(20);
             loading = false;
             error = false;
@@ -4968,7 +5061,7 @@
           }
 
           // No cache for this tab - do full load
-          seenEventIds.clear();
+          forgetSeen();
           paginationFloorTs = null;
           events = [];
           try {
@@ -5029,7 +5122,7 @@
       stopSubscriptions();
       // Clear events to prevent showing stale data during switch
       events = [];
-      seenEventIds.clear();
+      forgetSeen();
       paginationFloorTs = null;
       clearRenderZoneState();
       loading = true;
@@ -5039,13 +5132,23 @@
       showNewPostsButton = false;
     });
 
+    // Wait a moment for the list of what is hidden for everyone.
+    const startedWith = filterMode;
+    await hiddenListReady();
+    if (isDestroyed) return;
+    if (filterMode !== startedWith) {
+      // The tab was switched meanwhile, and that loads its own feed.
+      feedInitialLoadDone.set(true);
+      return;
+    }
+
     // For members mode OR profile view, load directly without cache
     // Profile view needs fresh data specific to that user, not cached global feed
     if (filterMode === 'members' || authorPubkey) {
       visibleNotes = new Set();
       renderedNotes = new Set();
       clearRenderZoneState();
-      seenEventIds.clear();
+      forgetSeen();
       paginationFloorTs = null;
       events = [];
       loading = true;
@@ -5078,10 +5181,8 @@
       : [];
 
     if (hydratedEvents.length >= 5) {
-      // Add to seen set
-      hydratedEvents.forEach((e: any) => seenEventIds.add(e.id));
-
-      events = hydratedEvents;
+      // Marks them as seen, and drops a note that an earlier visit saved twice.
+      events = dedupeAndSort(hydratedEvents);
       preseedRenderedNotes(20);
       loading = false; // No loading spinner - we have content!
       feedInitialLoadDone.set(true);
@@ -5321,7 +5422,7 @@
     {/if}
 
     <!-- New posts button (shown when user is scrolled down and new posts arrive) -->
-    {#if showNewPostsButton && pendingNewEvents.length > 0}
+    {#if showNewPostsButton && newPostCount > 0}
       <div class="fixed top-4 left-1/2 -translate-x-1/2 z-50">
         <button
           on:click={loadPendingPosts}
@@ -5335,7 +5436,7 @@
               d="M5 10l7-7m0 0l7 7m-7-7v18"
             />
           </svg>
-          {pendingNewEvents.length} new {pendingNewEvents.length === 1 ? 'post' : 'posts'}
+          {newPostCount} new {newPostCount === 1 ? 'post' : 'posts'}
         </button>
       </div>
     {/if}
@@ -5725,6 +5826,7 @@
                   {/if}
 
                   <!-- Content - strip quoted note reference if present to avoid bubble embed -->
+                  <SensitiveCover {event}>
                   {#if event.kind === 1068}
                     <PollDisplay {event} />
                   {:else if hasQuotedNote(event)}
@@ -5870,6 +5972,7 @@
                       </CheffyMediaReview>
                     </div>
                   {/if}
+                  </SensitiveCover>
 
                   <!-- Reaction pills row -->
                   {#if visibleNotes.has(event.id)}
@@ -5995,13 +6098,6 @@
     event={selectedEvent}
     on:zap-complete={(e) => selectedEvent && handleZapComplete(selectedEvent.id, e.detail?.amount)}
   />
-{/if}
-
-{#if replyModalTarget}
-  <!-- The target outlives a close: the modal hides itself, and a reply
-       finishing in the background miner must not be what unmounts a
-       composer the reader has since opened on another note. -->
-  <ReplyModal bind:open={replyModalOpen} parentEvent={replyModalTarget} />
 {/if}
 
 <ShareModal

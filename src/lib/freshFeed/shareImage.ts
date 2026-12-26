@@ -9,6 +9,7 @@ import {
   type EngagementData as ShareEngagementData,
   type ReferencedNote
 } from '$lib/shareNoteImage';
+import { previewContent } from '$lib/contentWarning';
 import { getEngagementStore } from '$lib/engagementCache';
 
 /**
@@ -41,7 +42,7 @@ async function referencedNoteOf(ndk: NDK, event: NDKEvent): Promise<ReferencedNo
     const author = await authorOf(ndk, ref.pubkey);
     return {
       id: ref.id,
-      content: ref.content,
+      content: previewContent(ref),
       authorName: author.name,
       authorPicture: author.picture,
       authorPubkey: ref.pubkey,

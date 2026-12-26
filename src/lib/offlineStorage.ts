@@ -7,6 +7,7 @@
 
 import { browser } from '$app/environment';
 import { isHiddenRecipeATag } from '$lib/consts';
+import { isHiddenCoordinate } from '$lib/blockedAccounts';
 
 // Database configuration
 const DB_NAME = 'zapcooking-offline';
@@ -606,7 +607,8 @@ class OfflineStorageManager {
    * Get a cached recipe by its a-tag
    */
   async getRecipe(aTag: string): Promise<CachedRecipe | null> {
-    if (isHiddenRecipeATag(aTag)) return null;
+    // The copy stays, so a recipe that is no longer hidden comes back.
+    if (isHiddenRecipeATag(aTag) || isHiddenCoordinate(aTag)) return null;
     await this.ready();
     if (!this.db) {
       console.warn('[OfflineStorage] getRecipe: DB not ready');
@@ -665,7 +667,9 @@ class OfflineStorageManager {
 
       request.onsuccess = () =>
         resolve(
-          ((request.result || []) as CachedRecipe[]).filter((r) => !isHiddenRecipeATag(r.id))
+          ((request.result || []) as CachedRecipe[]).filter(
+            (r) => !isHiddenRecipeATag(r.id) && !isHiddenCoordinate(r.id)
+          )
         );
       request.onerror = () => reject(request.error);
     });

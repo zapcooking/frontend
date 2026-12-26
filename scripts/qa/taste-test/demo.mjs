@@ -234,7 +234,7 @@ const noOffer = async (c, when) =>
   check(!(await c.page.getByText(OFFER).count()), `offer shown ${when}`);
 /** Nothing floats over the offer's buttons, wherever they are on the screen. */
 async function offerIsClear(c) {
-  const floating = c.page.locator('.scroll-to-top-btn, .create-trigger-floating');
+  const floating = c.page.locator('.scroll-to-top-btn, .create-trigger');
   for (const block of ['end', 'center', 'start']) {
     await t(c.page, 'cook-plus-offer').evaluate((el, b) => el.scrollIntoView({ block: b }), block);
     await c.page.waitForTimeout(500);
@@ -349,7 +349,7 @@ const steps = [
         (await c.page.evaluate(() => document.activeElement?.id)) === 'saved-list-title',
         'focus lost after Not now'
       );
-      await c.page.locator('.create-trigger-floating').waitFor();
+      await c.page.locator('.create-trigger').waitFor();
       await start(c);
       await ask(c, 'A 30-minute chicken dinner');
       await button(c.page, 'Find a recipe').click();

@@ -68,6 +68,7 @@
   import CheffyProfileControl from './kitchenProfile/CheffyProfileControl.svelte';
   import CheffyRememberCard from './kitchenProfile/CheffyRememberCard.svelte';
   import CheffyMemoryNotice from './kitchenProfile/CheffyMemoryNotice.svelte';
+  import { earlierRequests } from '$lib/kitchenProfile/cheffy';
   import { hasHeldCheffyMessage } from '$lib/cheffyHeldMessage';
   import { lockedVaultPubkey } from '$lib/auth/lockedVault';
   import ContinueAsChip from './ContinueAsChip.svelte';
@@ -220,13 +221,10 @@
   let attachedPhoto: File | null = null;
   // The cook's own latest text message: the only input "Remember this" reads.
   $: lastUserMessage =
-    [...$cheffyThread].reverse().find((m) => m.role === 'user' && m.kind === 'text')?.content ??
-    '';
+    [...$cheffyThread].reverse().find((m) => m.role === 'user' && m.kind === 'text')?.content ?? '';
   // The cook's earlier messages in this chat: a one-time request there keeps
   // winning over saved preferences until Start over.
-  $: earlierUserMessages = $cheffyThread
-    .filter((m) => m.role === 'user' && m.kind === 'text' && m.content.trim())
-    .map((m) => m.content);
+  $: earlierUserMessages = earlierRequests($cheffyThread);
   let attachedPhotoUrl = '';
 
   function clearAttachedPhoto() {
@@ -546,7 +544,7 @@
     {#if $lockedVaultPubkey && !hasMembership}
       <!-- A cancelled unlock empties $userPublickey, so this comes before the sign-in gate. -->
       <div class="cheffy-gate">
-        <CheffyAvatar size={72} expression="neutral" variant="character" />
+        <CheffyAvatar size={72} expression="neutral" />
         <p>Unlock with your passkey to cook with Cheffy.</p>
         {#if $hasHeldCheffyMessage}
           <p role="status">Your message wasn’t sent. Unlock to send it.</p>
@@ -556,7 +554,7 @@
     {:else if showSignInGate}
       <!-- Sign-in gate -->
       <div class="cheffy-gate">
-        <CheffyAvatar size={72} expression="neutral" variant="character" />
+        <CheffyAvatar size={72} expression="neutral" />
         <h2>Sign in to cook with Cheffy</h2>
         <p>
           Try {CHEFFY_TRIAL_LIMIT} free messages with your free account. Sign in to get started.
@@ -579,7 +577,7 @@
       </div>
     {:else if showTrialLoading}
       <div class="cheffy-gate" role="status">
-        <CheffyAvatar size={72} expression="neutral" variant="character" />
+        <CheffyAvatar size={72} expression="neutral" />
         {#if $cheffyTrialStatus === 'error'}
           <h2>Your free messages could not be checked</h2>
           <p>Please try again. Your message allowance is kept with your account.</p>
@@ -593,7 +591,7 @@
           <!-- Minimal welcome — the starter chips live above the
                composer, not here, so users can also just start typing. -->
           <div class="welcome">
-            <CheffyAvatar size={64} expression="happy" variant="character" />
+            <CheffyAvatar size={64} expression="happy" />
             <p class="welcome-q">What are we cooking?</p>
             <p class="welcome-sub">Ask anything, or pick a place to start.</p>
           </div>
@@ -694,7 +692,7 @@
         {#if inExperience && $cheffyConversion}
           <!-- Keep the conversation visible after the three free replies. -->
           <div class="conversion" role="group" aria-label="Keep cooking with Cheffy">
-            <CheffyAvatar size={44} expression="happy" variant="character" />
+            <CheffyAvatar size={44} expression="happy" />
             {#if $cheffyConversion === 'used'}
               <h3 class="conv-title">Cheffy already helped you get started</h3>
               <p class="conv-body">

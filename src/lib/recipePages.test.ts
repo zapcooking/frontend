@@ -313,6 +313,86 @@ describe('relays that do not answer', () => {
   });
 });
 
+describe('a relay that did not answer on the first visit', () => {
+  /** Two relays with 150 different recipes each. */
+  const halves = () => ({
+    'ws://a.test': { has: every(2) },
+    'ws://b.test': { has: every(2, 1) }
+  });
+  /** The first page, and what /recipes saves of it: nothing unless every relay answered. */
+  async function firstVisit(mode?: Relay['mode']) {
+    const got: NDKEvent[] = [];
+    relays['ws://b.test/'].mode = mode;
+    const pager = new RecipePager(ndk, recipeFilter);
+    await timed(pager.next(100, (e) => got.push(e)));
+    delete relays['ws://b.test/'].mode;
+    return pager.allAnswered ? got.filter((e) => e.created_at! >= pager.readyFrom) : undefined;
+  }
+  /**
+   * The next visit, by a reader who goes down faster than the pages come: they
+   * see whatever is in the list, and never go back up.
+   */
+  async function reader(saved: NDKEvent[] = []) {
+    const from = saved.length ? Math.min(...saved.map((e) => e.created_at!)) : undefined;
+    const pager = new RecipePager(ndk, recipeFilter, from);
+    const have = new Set(saved.map((e) => e.id));
+    const got = [...saved];
+    const seen: number[] = [];
+    const goDown = () => {
+      const list = got.filter((e) => e.created_at! >= pager.readyFrom).map(dish);
+      const last = seen.at(-1) ?? -1;
+      seen.push(...list.sort((x, y) => x - y).filter((i) => i > last));
+    };
+    if (saved.length) goDown();
+    let result: PageResult = 'more';
+    for (let page = 0; page < 60 && result === 'more'; page++) {
+      const limit = page || saved.length ? 50 : 100;
+      result = (await timed(pager.next(limit, (e) => !have.has(e.id) && got.push(e)))).value;
+      goDown();
+    }
+    return { result, seen };
+  }
+
+  for (const mode of ['silent', 'refuses', 'stalls'] as const) {
+    it(`(${mode}): nothing is saved, and the next visit shows every recipe`, async () => {
+      await connect(halves());
+      fakeTimers();
+      const saved = await firstVisit(mode);
+      expect(saved).toBeUndefined();
+      for (const relay of Object.values(relays)) relay.delay = 700;
+      const { result, seen } = await reader(saved);
+      expect(result).toBe('end');
+      expect(seen).toEqual(allDishes);
+    });
+  }
+
+  it('the list is still saved, and used, when every relay answers', async () => {
+    await connect(halves());
+    fakeTimers();
+    const saved = await firstVisit();
+    expect(saved!.length).toBeGreaterThan(100);
+    const asked = Object.values(relays).map((r) => r.asked!.length);
+    const { result, seen } = await reader(saved);
+    expect(result).toBe('end');
+    expect(seen).toEqual(allDishes);
+    // It went on from the saved cards, not from the newest recipe.
+    Object.values(relays).forEach((r, i) => expect(r.asked![asked[i]].until).toBeDefined());
+  });
+
+  it('counts as answering again once it does', async () => {
+    await connect(halves());
+    fakeTimers();
+    relays['ws://b.test/'].mode = 'refuses';
+    const pager = new RecipePager(ndk, recipeFilter);
+    await timed(pager.next(100, () => {}));
+    expect(pager.allAnswered).toBe(false);
+    delete relays['ws://b.test/'].mode;
+    vi.setSystemTime(Date.now() + RELAY_REST_MS);
+    await timed(pager.next(50, () => {}));
+    expect(pager.allAnswered).toBe(true);
+  });
+});
+
 it('a relay that ignores where to start counts as finished', async () => {
   await connect({ 'ws://a.test': { has: recipes, mode: 'ignores until' } });
   const { result, shown } = await scroll();
@@ -349,6 +429,9 @@ describe('/recipes', () => {
   });
 
   it('saves only recipes it has got to, so the next visit skips none', () => {
-    expect(page).toContain('setCachedFeed(events,');
+    expect(page.match(/setCachedFeed\(/g)).toHaveLength(1);
+    expect(page).toMatch(
+      /if \(events\.length > 0 && firstPage\.allAnswered\) \{\s*try \{\s*await feedCacheService\.setCachedFeed\(events,/
+    );
   });
 });

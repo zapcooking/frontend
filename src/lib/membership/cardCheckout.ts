@@ -20,7 +20,7 @@ async function signedPost(ndk: NDK, path: string, body: unknown): Promise<Respon
 export async function startCardCheckout(
   ndk: NDK,
   request: {
-    tier: 'cook' | 'pro';
+    tier: 'cook';
     period: 'annual' | 'monthly';
     successUrl: string;
     cancelUrl: string;

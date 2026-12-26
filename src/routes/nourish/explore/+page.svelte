@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { hiddenPosts, withoutHidden } from '$lib/deletedPosts';
   import { onMount } from 'svelte';
   import { ndk, ensureNdkConnected } from '$lib/nostr';
   import { browser } from '$app/environment';
@@ -40,7 +41,8 @@
   ];
 
   // Re-sort client-side when dimension changes (no refetch)
-  $: recipes = [...allRecipes].sort((a, b) => {
+  $: shown = new Set(withoutHidden(allRecipes.map((r) => r.recipe), $hiddenPosts));
+  $: recipes = allRecipes.filter((r) => shown.has(r.recipe)).sort((a, b) => {
     const scoreA = getDimensionScore(a.nourish, sortBy);
     const scoreB = getDimensionScore(b.nourish, sortBy);
     if (scoreB !== scoreA) return scoreB - scoreA;

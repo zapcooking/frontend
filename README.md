@@ -75,7 +75,7 @@ If you believe food connects people and culture matters more than clicks, you're
 ### Membership
 
 - **Tiered Membership** — Cook, Cook+, Pro Kitchen, and Genesis Founders tiers.
-- **Member Benefits** — Access to gated recipes, group chat, marketplace, AI assistant, and community features.
+- **Member Benefits** — Access to gated recipes, group chat, AI assistant, and community features.
 - **Invite Tree** — Visual referral and membership tree.
 
 ### Marketplace

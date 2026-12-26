@@ -67,6 +67,7 @@ const A = getPublicKey(alice);
 interface Tab {
   load(): Promise<unknown>;
   add(name: string): void;
+  takeOff(name: string): void;
   save(): Promise<unknown>;
   retry(): Promise<unknown>;
   shown(): string[];
@@ -74,6 +75,8 @@ interface Tab {
   state(): string | undefined;
   /** The whole list or week. */
   remove?(): Promise<unknown>;
+  /** Another tab signs in as this account. */
+  signedInElsewhere(pubkey: string): void;
   close(): void;
 }
 
@@ -161,8 +164,15 @@ function twoTabs(name: keyof typeof KINDS) {
     (nostr.ndk as any).set(client);
     setPubkey(A);
     const { store, why, unsaved, ...tab } = await kind.open();
+    const account = await import('$lib/otherTabAccount');
+    account.noteTabAccount(A);
+    let hears = (_: unknown) => {};
+    account.watchOtherTabs({
+      addEventListener: (_: string, listener: (e: unknown) => void) => void (hears = listener)
+    } as never);
     const made: Tab = {
       ...tab,
+      signedInElsewhere: (newValue) => hears({ key: 'nostrcooking_loggedInPublicKey', newValue }),
       state: () => why() ?? (unsaved() ? 'saving' : undefined),
       close() {
         store.destroy();
@@ -196,6 +206,23 @@ function twoTabs(name: keyof typeof KINDS) {
     await Promise.all([one.save(), two.save()]);
     expect(held(relay)).toEqual(['Milk', 'Oil', 'Tea']);
     expect([one.state(), two.state()]).toEqual([undefined, undefined]);
+  });
+
+  it('stopped, as another tab signed in as someone else: takes no changes until it carries on', async () => {
+    const relay = start();
+    const tab = await newTab();
+    tab.signedInElsewhere('b'.repeat(64));
+    // Adding groceries throws instead, so nothing says they were added.
+    const add = () => tab.add('Tea');
+    if (name === 'groceries') expect(add).toThrow('Another account signed in');
+    else add();
+    tab.takeOff('Milk');
+    await tab.save();
+    expect([tab.shown(), tab.state(), held(relay)]).toEqual([['Milk'], undefined, ['Milk']]);
+    tab.signedInElsewhere(A);
+    tab.add('Tea');
+    await tab.save();
+    expect([tab.state(), held(relay)]).toEqual([undefined, ['Milk', 'Tea']]);
   });
 
   it('offline first, then both send again what was already signed', async () => {

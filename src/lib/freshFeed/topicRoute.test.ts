@@ -1,5 +1,14 @@
 import { describe, expect, it } from 'vitest';
-import { findTopic, freshTopicHref, parseTopicSlug, withFreshTopic } from './topicRoute';
+import {
+  FRESH_VIEWS,
+  findTopic,
+  freshTopicHref,
+  freshViewHref,
+  parseFreshView,
+  parseTopicSlug,
+  withFreshTopic,
+  withoutFreshView
+} from './topicRoute';
 import type { TopicGroup } from './topicList';
 
 const groups: TopicGroup[] = [
@@ -75,5 +84,22 @@ describe('Fresh topic deep links', () => {
     const current = new URL('https://zap.cooking/feed?tab=fresh&topic=japanese&view=compact');
     expect(withFreshTopic(current, null)).toBe('/feed?tab=fresh&view=compact');
     expect(() => withFreshTopic(current, 'topic:cheese')).toThrow();
+  });
+});
+
+describe('Fresh view links', () => {
+  it('reads back every view it links to, and nothing else', () => {
+    for (const view of FRESH_VIEWS) {
+      const url = new URL(freshViewHref(view), 'https://zap.cooking');
+      expect(url.searchParams.get('tab')).toBe('fresh');
+      expect(parseFreshView(url.searchParams.get('view'))).toBe(view);
+    }
+    for (const raw of [null, undefined, '', 'archive', 'Topics']) {
+      expect(parseFreshView(raw)).toBeNull();
+    }
+  });
+  it('takes only the view off the address', () => {
+    const url = new URL('https://zap.cooking/feed?tab=fresh&view=topics&x=1#top');
+    expect(withoutFreshView(url)).toBe('/feed?tab=fresh&x=1#top');
   });
 });

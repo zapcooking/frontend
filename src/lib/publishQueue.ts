@@ -658,7 +658,7 @@ class PublishQueueManager {
    *   1. Base URLs from `relayMode` (pantry / all)
    *   1b. For kind:30023 on `'all'` mode, union pantry.zap.cooking so the
    *       live recipe-count dashboard stays current (see PANTRY_MIRROR_KINDS)
-   *   2. NIP-65 augmentation: for every non-self pubkey in the event's `p`
+   *   2. NIP-65 augmentation (never for `'pantry'`): for every non-self pubkey in the event's `p`
    *      tags, add their published *read* (inbox) relays. This is what
    *      makes replies / mentions / reactions / zaps reach the recipient.
    *      Lookups go through `relayListCache` (SWR + IndexedDB), so they're
@@ -672,6 +672,9 @@ class PublishQueueManager {
     relayMode: PendingPublish['relayMode'],
     ndkInstance: any
   ): Promise<string[]> {
+    // "Pantry only" means only there: not the inboxes of the people it mentions.
+    if (relayMode === 'pantry') return [PANTRY_RELAY_URL];
+
     // 1. Base URLs from relay mode (user's intent takes precedence).
     let baseUrls = this.getBaseRelayUrls(relayMode, ndkInstance);
 

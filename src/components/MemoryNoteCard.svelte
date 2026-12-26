@@ -4,7 +4,8 @@
   import Avatar from './Avatar.svelte';
   import AuthorName from './AuthorName.svelte';
   import NoteContent from './NoteContent.svelte';
-  import { openComposerWithQuote } from '$lib/postComposerStore';
+  import SensitiveCover from './SensitiveCover.svelte';
+  import { openMonoWithQuote } from '$lib/monoComposerStore';
   import { formatDate } from '$lib/utils';
   import { eventIdPath, eventRef } from '$lib/utils/eventUrl';
   import QuotesIcon from 'phosphor-svelte/lib/Quotes';
@@ -48,7 +49,7 @@
 
   function share() {
     try {
-      openComposerWithQuote(eventRef(event), event);
+      openMonoWithQuote(eventRef(event), event);
     } catch (error) {
       console.warn('[memories] Failed to open composer with quote:', error);
     }
@@ -91,7 +92,9 @@
     </div>
   </div>
 
-  <NoteContent content={event.content} className="text-sm" />
+  <SensitiveCover {event}>
+    <NoteContent content={event.content} className="text-sm" />
+  </SensitiveCover>
 
   <div class="flex items-center justify-between mt-3">
     <span class="text-xs" style="color: var(--color-text-secondary);">{timeLabel}</span>

@@ -30,6 +30,7 @@
   import CheffyProfileControl from '../../components/kitchenProfile/CheffyProfileControl.svelte';
   import CheffyRememberCard from '../../components/kitchenProfile/CheffyRememberCard.svelte';
   import CheffyMemoryNotice from '../../components/kitchenProfile/CheffyMemoryNotice.svelte';
+  import { earlierRequests } from '$lib/kitchenProfile/cheffy';
   import { signNip98AuthHeader } from '$lib/nip98';
   import { sessionReadyFor, type SessionCheck } from '$lib/auth/sessionReady';
   import {
@@ -275,17 +276,7 @@
     [...thread].reverse().find((m) => m.role === 'user' && m.kind === 'text')?.content ?? '';
   // The cook's earlier messages in this chat: a one-time request there keeps
   // winning over saved preferences until Start over.
-  $: earlierUserMessages = thread
-    // A Find a dinner request never reaches Cheffy, so it doesn't override anything there.
-    .filter(
-      (m, i) =>
-        m.role === 'user' &&
-        m.kind === 'text' &&
-        m.content.trim() &&
-        thread[i + 1]?.kind !== 'keepers' &&
-        thread[i + 1]?.kind !== 'finder'
-    )
-    .map((m) => m.content);
+  $: earlierUserMessages = earlierRequests(thread);
   let attachedPhotoUrl = '';
   // Preview URLs handed to thread bubbles; released on Start over.
   let photoPreviewUrls: string[] = [];
@@ -405,6 +396,7 @@
     promptForApi: string,
     mode: 'chat' | 'hungry',
     apiHistory: { role: 'user' | 'assistant'; content: string }[],
+    earlier: string[],
     expectRecipe: boolean,
     trialRequestId: string
   ) {
@@ -435,11 +427,7 @@
       // turned it on; the key is absent otherwise (flag off → unchanged body).
       // A one-time request earlier in this chat ("for 6 tonight") keeps winning
       // over the saved value until the chat is cleared.
-      const kitchenProfile = cheffyProfileForRequest(
-        promptForApi,
-        mode,
-        apiHistory.filter((m) => m.role === 'user').map((m) => m.content)
-      );
+      const kitchenProfile = cheffyProfileForRequest(promptForApi, mode, earlier);
       const bodyString = JSON.stringify({
         prompt: promptForApi,
         mode,
@@ -574,6 +562,7 @@
     }
 
     const apiHistory = buildHistory();
+    const earlier = earlierRequests(thread);
     const display = mode === 'hungry' ? SURPRISE : text;
     thread = [...thread, { id: nextId(), role: 'user', content: display, kind: 'text' }];
     lastTurn = {
@@ -593,6 +582,7 @@
       mode === 'hungry' ? '' : text,
       mode,
       apiHistory,
+      earlier,
       mode === 'hungry' || looksLikeRecipeRequest(text),
       lastTurn.trialRequestId
     );
@@ -748,10 +738,12 @@
     }
 
     const apiHistory = buildHistory(true);
+    const earlier = earlierRequests(thread, true);
     await dispatchTurn(
       turn.prompt,
       turn.mode,
       apiHistory,
+      earlier,
       turn.mode === 'hungry' || looksLikeRecipeRequest(turn.prompt),
       turn.trialRequestId
     );
@@ -1227,7 +1219,7 @@
   {:else if $lockedVaultPubkey && !hasMembership}
     <!-- A cancelled unlock empties $userPublickey, so this comes before the sign-in card. -->
     <div class="flex flex-col items-center justify-center py-12 gap-5 text-center">
-      <CheffyAvatar size={84} expression="happy" variant="character" />
+      <CheffyAvatar size={84} expression="happy" />
       <p>Unlock with your passkey to cook with Cheffy.</p>
       {#if $hasHeldCheffyMessage}
         <p class="text-sm" role="status">Your message wasn’t sent. Unlock to send it.</p>
@@ -1236,7 +1228,7 @@
     </div>
   {:else if !$userPublickey}
     <div class="flex flex-col items-center justify-center py-12 gap-5 text-center">
-      <CheffyAvatar size={84} expression="happy" variant="character" />
+      <CheffyAvatar size={84} expression="happy" />
       <h2>Try {CHEFFY_TRIAL_LIMIT} free messages with Cheffy</h2>
       <p class="text-caption">
         Ask a cooking question, use what you have, or get help with dinner. Your free messages stay
@@ -1724,7 +1716,7 @@
     {#if zapStatus === 'success'}
       <div class="flex flex-col items-center justify-center py-6 gap-4">
         <div class="relative">
-          <CheffyAvatar size={72} expression="excited" animate variant="character" />
+          <CheffyAvatar size={72} expression="excited" animate />
           <div class="absolute -top-2 -right-2 animate-bounce">
             <HeartIcon size={30} class="text-[var(--color-danger)]" weight="fill" />
           </div>

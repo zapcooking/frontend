@@ -97,6 +97,11 @@ device only. Cheffy sends at most three structured values (household servings, w
 time limit, pantry-first boolean), plus the dietary goal under its own opt-in (below), and only those that apply to the message, when the cook
 turns the toggle on. Pantry contents are never part of it.
 
+Behind `PUBLIC_USUAL_SWAPS_ENABLED` (off in production) it can also send up to 10 ingredient swaps
+the cook typed, such as "milk → oat milk", under the same toggle and only with recipe requests. This
+is the only free text in the preferences. See "Swaps I always make" in
+[kitchen-profile.md](./kitchen-profile.md).
+
 Organic memory (same flag) keeps, on the device only, how each saved preference was learned
 (source and day) and, for the weeknight-limit suggestion, the slot key and total minutes of
 recent weeknight dinners the cook picked in the planner. No recipe names, message text or

@@ -56,11 +56,13 @@
   import {
     backupNwcToNostr,
     restoreNwcFromAnyApp,
+    type RestoredNwc,
     hasNwcBackupInNostr,
     isNwcConnectionBackedUp,
     hasEncryptionSupport as hasNwcEncryptionSupport,
     deleteBackupFromNostr as deleteNwcBackupFromNostr
   } from '$lib/wallet/nwcBackup';
+  import { assertStillSignedInAs } from '$lib/otherTabAccount';
   import { askAgain } from '$lib/askAgain';
   import {
     createAndConnectWallet as createSparkWallet,
@@ -337,6 +339,10 @@
   let isSyncingProfile = false;
   let showSyncConfirmModal = false;
   let showNwcSyncConfirmModal = false;
+  /** A backup that was found, but may since have been deleted. Connected only if they say so. */
+  let uncertainNwcBackup: (RestoredNwc & { pubkey: string }) | null = null;
+  // It isn't the next account's.
+  $: if (uncertainNwcBackup && uncertainNwcBackup.pubkey !== $userPublickey) uncertainNwcBackup = null;
   let showDeleteAddressConfirmModal = false;
   let showRecoveryHelpModal = false;
   let showCheckRelayBackupsModal = false;
@@ -2872,17 +2878,43 @@
         return;
       }
 
-      const result = await connectWallet(3, restored.connection);
-      if (result.success) {
-        successMessage = `NWC wallet restored from your ${restored.app} backup!`;
-        showAddWallet = false;
-        selectedWalletType = null;
-        nwcConnectionString = '';
-      } else {
-        errorMessage = result.error || 'Failed to connect restored NWC wallet';
+      if (!restored.complete) {
+        uncertainNwcBackup = { ...restored, pubkey };
+        return;
       }
+      await connectRestoredNwc(restored);
     } catch (e) {
       console.error('[Wallet Page] NWC restore error:', e);
+      errorMessage = getSignerErrorMessage(e, 'Failed to restore from Nostr');
+    } finally {
+      isConnecting = false;
+    }
+  }
+
+  async function connectRestoredNwc(restored: RestoredNwc) {
+    const result = await connectWallet(3, restored.connection);
+    if (result.success) {
+      // Only now: after Cancel, a backup that was deleted has to stay deleted.
+      void restored.saveAgain?.();
+      successMessage = `NWC wallet restored from your ${restored.app} backup!`;
+      showAddWallet = false;
+      selectedWalletType = null;
+      nwcConnectionString = '';
+    } else {
+      errorMessage = result.error || 'Failed to connect restored NWC wallet';
+    }
+  }
+
+  async function connectUncertainNwc() {
+    const backup = uncertainNwcBackup;
+    if (!backup || isConnecting) return;
+    uncertainNwcBackup = null;
+    isConnecting = true;
+    errorMessage = '';
+    try {
+      assertStillSignedInAs(backup.pubkey);
+      await connectRestoredNwc(backup);
+    } catch (e) {
       errorMessage = getSignerErrorMessage(e, 'Failed to restore from Nostr');
     } finally {
       isConnecting = false;
@@ -5923,6 +5955,48 @@
               disabled={isSyncingProfile}
             >
               {isSyncingProfile ? 'Syncing...' : 'Sync'}
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+  {/if}
+
+  <!-- Restore a backup though some relays didn't answer -->
+  {#if uncertainNwcBackup && portalTarget}
+    <div use:portal={portalTarget}>
+      <div
+        class="fixed inset-0 bg-black/50 flex z-50 p-4"
+        style="display: flex; align-items: center; justify-content: center;"
+      >
+        <div
+          class="rounded-2xl p-6 max-w-sm w-full max-h-[90vh] overflow-y-auto"
+          style="background-color: var(--color-bg-primary);"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="uncertain-backup-title"
+        >
+          <h2
+            id="uncertain-backup-title"
+            class="text-xl font-bold mb-2"
+            style="color: var(--color-text-primary)"
+          >
+            Connect this wallet?
+          </h2>
+          <p class="text-caption mb-6">
+            We found a wallet backup saved by {uncertainNwcBackup.app}, but some relays didn't answer, so we
+            can't tell if you've since deleted it. If you did, choose Cancel. If you're not sure, cancel
+            and try again later.
+          </p>
+          <div class="flex gap-3">
+            <Button variant="outline" on:click={() => (uncertainNwcBackup = null)} class="flex-1">
+              Cancel
+            </Button>
+            <button
+              class="flex-1 px-4 py-2 rounded-full bg-action hover:bg-action-hover text-on-action font-medium transition-colors cursor-pointer"
+              on:click={connectUncertainNwc}
+            >
+              Connect
             </button>
           </div>
         </div>
