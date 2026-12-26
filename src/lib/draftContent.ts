@@ -23,7 +23,7 @@ const anyNonBlank = (list: readonly string[] | undefined | null): boolean =>
   Array.isArray(list) && list.some(nonBlank);
 
 /** Embedded media counts as content even when the body has no words. */
-const EMBEDDED_MEDIA = /<(img|video|audio|iframe)\b/i;
+const EMBEDDED_MEDIA = /<(img|video|audio|iframe)\b|!\[[^\]]*\]\([^)]+\)/i;
 
 export function hasRecipeDraftContent(draft: Partial<RecipeDraftFields>): boolean {
   return (
@@ -50,5 +50,29 @@ export function hasArticleDraftContent(draft: Partial<ArticleDraftFields>): bool
     anyNonBlank(draft.tags) ||
     getWordCount(content) > 0 ||
     EMBEDDED_MEDIA.test(content)
+  );
+}
+
+/**
+ * Every recipe draft this app creates starts with `draft_` (in production
+ * `draft_<ms>_<random>`). A copy named any other way came from a relay, written by another app.
+ */
+const OWN_DRAFT_ID = /^draft_[a-z0-9_]+$/i;
+export function isOwnDraftId(id: string): boolean {
+  return OWN_DRAFT_ID.test(id);
+}
+
+/**
+ * Is this "recipe" a note? An earlier build read every draft of kind 31234 as a
+ * recipe, other apps' notes too, and uploaded some of them again as recipes. The
+ * note's text became the summary, and nothing else was filled in. One with
+ * anything else in it was worked on as a recipe, or is one.
+ */
+export function isConvertedNote(draft: RecipeDraft): boolean {
+  return (
+    !isOwnDraftId(draft.id) &&
+    nonBlank(draft.summary) &&
+    !draft.sourceUrl &&
+    !hasRecipeDraftContent({ ...draft, summary: '' })
   );
 }

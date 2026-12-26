@@ -266,13 +266,23 @@ describe('restoreForComposer', () => {
       poll: null,
       zapPoll: null,
       relayMode: 'pantry',
+      sensitive: false,
       publishAt: original.created_at,
       openPicker: true,
       rescheduling: null
     });
+    expect(restored.draft.send).toEqual({ pantryOnly: true });
     // What the composer would send from this draft is what was scheduled.
     expect(composeNoteContent(restored.draft.content, restored.draft.media)).toBe(original.content);
     expect(imetaTagsForMedia(restored.draft.media)).toEqual(imetaTagsForMedia(media));
+  });
+
+  it('marked as sensitive: so is the one that comes back, in the stored copy too', () => {
+    const flagged = event({ content: 'Butchering a hog', tags: [['content-warning', 'blood']] });
+    const { draft, restore } = restoreForComposer(item({ event: flagged }), NOW);
+    expect(restore.sensitive).toBe(true);
+    expect(draft.send).toEqual({ sensitive: true });
+    expect(restoreForComposer(item({ event: event({ content: 'Soup' }) }), NOW).draft).not.toHaveProperty('send');
   });
 
   it('a poll: options (ids, labels, images), type and duration all come back', () => {

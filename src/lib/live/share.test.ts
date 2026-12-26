@@ -1,6 +1,6 @@
 /** Live stream sharing: which path a device gets, and the composer text. */
 import { describe, it, expect } from 'vitest';
-import { appendPrefill, liveShareText, prefersNativeShare } from './share';
+import { liveShareText, prefersNativeShare } from './share';
 
 describe('prefersNativeShare', () => {
   it('uses the native sheet only on touch-first devices that have one', () => {
@@ -24,16 +24,5 @@ describe('liveShareText', () => {
     expect(liveShareText('  ', 'https://x/live/s/1')).toBe(
       '🔴 Live on Zap Cooking: a live cook-along\nhttps://x/live/s/1'
     );
-  });
-});
-
-describe('appendPrefill', () => {
-  it('starts an empty composer with the share text', () => {
-    expect(appendPrefill('', 'share')).toBe('share');
-    expect(appendPrefill('  \n', 'share')).toBe('share');
-  });
-
-  it('keeps an unsent draft and adds the share text after a blank line', () => {
-    expect(appendPrefill('my draft\n', 'share')).toBe('my draft\n\nshare');
   });
 });

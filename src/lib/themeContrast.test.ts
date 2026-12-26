@@ -116,6 +116,41 @@ function contrast(fg: Rgba, bg: Rgba): number {
   return (hi + 0.05) / (lo + 0.05);
 }
 
+/** The composer's own names for these colors (scoped under data-theme="zapcooking"). */
+const composerTheme: Record<string, string> = {};
+postcss
+  .parse(readFileSync(fileURLToPath(new URL('./vendor/sidecar/zapcooking-theme.css', import.meta.url)), 'utf8'))
+  .walkDecls((decl) => {
+    // Without the fallbacks, for resolve(): every color here has to be the palette's.
+    let value = decl.value;
+    for (let was = ''; was !== value; ) {
+      was = value;
+      value = value.replace(/(var\(--[\w-]+), ?(?:[^()]|\((?:[^()]|\([^()]*\))*\))*\)/g, '$1)');
+    }
+    if (decl.prop.startsWith('--')) composerTheme[decl.prop] = value;
+  });
+
+describe('composer contrast', () => {
+  for (const style of EXPLORE_STYLES)
+    for (const mode of style.modes)
+      it(`${style.value} ${mode}`, () => {
+        const values = { ...palette(style.value, mode === 'dark'), ...composerTheme };
+        const token = (name: string) => rgba(resolve(`var(--${name})`, values));
+        const card = token('bg-2');
+        const tint = (name: string, weight: number) => over({ ...token(name), a: weight }, card);
+        const check = (what: string, ink: Rgba, on: Rgba, least = 4.5) =>
+          expect(contrast(over(ink, on), on), what).toBeGreaterThanOrEqual(least);
+        check('a count on its badge', token('badge-ink'), token('badge-bg'));
+        // Fields, and the tabs not chosen, which are as quiet as a placeholder.
+        for (const field of ['bg', 'bg-2', 'input-bg']) check(`placeholder on ${field}`, token('placeholder'), token(field));
+        check('accent text on its own tint', token('accent-ink'), tint('accent', 0.14));
+        check('text on a warning', token('text'), tint('warn', 0.1));
+        check('warning text', token('warn-ink'), card);
+        check('error text', token('red'), card);
+        for (const around of ['bg', 'bg-2']) check(`focus outline on ${around}`, token('focus'), token(around), 3);
+      });
+});
+
 describe('theme palette contrast', () => {
   // Every theme rule in palettes.css must be covered by the selector shapes
   // palette() matches — a rule written with quotes or :is() would otherwise

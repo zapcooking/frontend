@@ -70,33 +70,33 @@ const page = await context.newPage();
 const shot = async (name) => {
   if (SHOTS) await page.screenshot({ path: join(SHOTS, `${name}.png`) });
 };
-const editor = page.getByRole('dialog', { name: 'Article Editor' });
-const input = editor.locator('.tag-input');
-const note = editor.locator('#recipe-tag-note');
+const editor = page.locator('.mono-root');
+const input = editor.locator('.mono-topic-input');
+const note = editor.locator('.mono-topic-note');
 const chips = async () =>
-  (await editor.locator('.tag').allInnerTexts()).map((t) => t.trim().replace(/^#/, ''));
+  (await editor.locator('.mono-topic-chip').allInnerTexts()).map((t) => t.replace(/[#×\s]/g, ''));
 
 try {
   await goTo(page, `${BASE}/drafts`);
   await page.getByTitle('Edit draft').click();
   await input.waitFor();
-  await note.scrollIntoViewIfNeeded();
+  await input.scrollIntoViewIfNeeded();
   check(
     'a saved draft with the tag says why it won’t be added',
     (await note.innerText()).includes('zapcooking'),
     await note.innerText()
   );
   await shot('draft');
-  await editor.locator('.tag', { hasText: 'zapcooking' }).locator('.tag-remove').click();
+  await editor.getByRole('button', { name: 'Remove topic zapcooking' }).click();
   check('and stops once it is removed', (await note.innerText()).trim() === '');
 
-  await input.fill('#Nostr Cooking');
+  await input.fill('#NostrCooking');
   await input.press('Enter');
   check('typed: it is not added', (await chips()).join() === 'bread', await chips());
   check('and it says why', (await note.innerText()).includes('nostrcooking'));
-  await editor.locator('.title-input').click();
+  await editor.getByLabel('Article title').click();
   check('also once the field is left', (await note.innerText()).includes('nostrcooking'));
-  await note.scrollIntoViewIfNeeded();
+  await input.scrollIntoViewIfNeeded();
   await shot('typed');
   await input.fill('sourdough');
   await input.press('Enter');
@@ -112,11 +112,11 @@ try {
   await goTo(page, `${BASE}/drafts`);
   await page.getByTitle('Edit draft').click();
   await input.waitFor();
-  await editor.locator('.preview-btn').click();
-  const shown = await editor.locator('.preview-tag').allInnerTexts();
+  await editor.locator('[data-mono="subtab-preview"]').click();
+  const shown = await editor.locator('.mono-read-preview-tag').allInnerTexts();
   check('the preview leaves the recipe tag out', shown.join() === '#bread', shown);
-  await editor.getByRole('button', { name: 'Publish' }).click();
-  await page.waitForURL(/\/reads\/naddr1/);
+  await editor.locator('.mono-post').click();
+  for (let i = 0; i < 100 && !sent.some((e) => e.kind === 30023); i++) await page.waitForTimeout(200);
   const article = sent.find((e) => e.kind === 30023);
   const tags = article?.tags.filter((t) => t[0] === 't').map((t) => t[1]);
   check('the article is sent without it, with the others', tags?.join() === 'zapreads,bread', tags);

@@ -50,7 +50,7 @@ vi.mock('$lib/engagementCache', async () => {
     clearOptimisticRepost: vi.fn()
   };
 });
-vi.mock('$lib/postComposerStore', () => ({ openComposerWithQuote: vi.fn() }));
+vi.mock('$lib/monoComposerStore', () => ({ openMonoWithQuote: vi.fn() }));
 vi.mock('$lib/muteListStore', async () => {
   const { writable } = await import('svelte/store');
   return { muteListStore: writable({ muteList: null }) };

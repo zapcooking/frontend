@@ -20,7 +20,12 @@ import {
   sessionWasRefunded,
   type Registration
 } from '$lib/membershipPayments.server';
-import { endedAnswer, heldAnswer, registrationFailedAnswer } from '$lib/paymentAnswers.server';
+import {
+  endedAnswer,
+  heldAnswer,
+  registrationFailedAnswer,
+  unmatchedAnswer
+} from '$lib/paymentAnswers.server';
 
 export const POST: RequestHandler = async ({ request, platform }) => {
   // Membership feature flag guard
@@ -74,9 +79,9 @@ export const POST: RequestHandler = async ({ request, platform }) => {
       return json({ error: 'Payment not completed' }, { status: 400 });
     }
 
-    // Verify pubkey matches session metadata (prevents claiming another user's payment)
-    if (session.metadata?.pubkey && session.metadata.pubkey.toLowerCase() !== pubkey.toLowerCase()) {
-      return json({ error: 'Pubkey does not match payment session' }, { status: 403 });
+    // ZC-SEC-009: a payment must name the account it's for.
+    if (session.metadata?.pubkey?.toLowerCase() !== pubkey.toLowerCase()) {
+      return unmatchedAnswer();
     }
 
     const read = cookPaymentFromSession(session);

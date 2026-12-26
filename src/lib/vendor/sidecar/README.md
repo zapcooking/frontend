@@ -1,6 +1,7 @@
 // Vendored from upstream composer core at d8bae890 (sync from upstream):
 // sidecar-styles.css (verbatim), composer-core.js (verbatim except NB_PLANS_URL points
-// directly to https://nostr.build/plans/ instead of Sidecar's referral link).
+// directly to https://nostr.build/plans/ instead of Sidecar's referral link, and quoted
+// notes draw a card for their link: quotedLinkCard, renderQuotedText, fetchOgMeta).
 //
 // memeify.js: synced from upstream cc68e1b6 (before Sidecar's sepia Colorizer #837),
 // tailored for Zap Cooking with a curated 11-font set and a photo Adjust tab

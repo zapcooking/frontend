@@ -35,6 +35,11 @@
   import SubReplyList from '../../components/comments/SubReplyList.svelte';
   import { buildReplyTree, getReplyParentId, getThreadRootId } from '$lib/thread/replyParent';
   import { splitThreadByFocus } from '$lib/thread/threadScope';
+  import {
+    isDeletedByAuthor,
+    watchDeletionRequests,
+    type DeletionSigners
+  } from '$lib/thread/deletedReplies';
   import PowBadge from '../../components/PowBadge.svelte';
   import { NDKRelaySet } from '@nostr-dev-kit/ndk';
   import type { NDKEvent, NDKSubscription } from '@nostr-dev-kit/ndk';
@@ -42,8 +47,7 @@
   import { createCommentFilter } from '$lib/commentFilters';
   import { stripTrackingParams } from '$lib/utils/stripTrackingParams';
   import PostActionsMenu from '../../components/PostActionsMenu.svelte';
-  import ReplyModal from '../../components/comments/ReplyModal.svelte';
-  import ReplyComposer from '../../components/comments/ReplyComposer.svelte';
+  import { openMonoReply } from '$lib/monoComposerStore';
   import RightRail from '../../components/RightRail.svelte';
   import RailCard from '../../components/RailCard.svelte';
   import PersonRow from '../../components/PersonRow.svelte';
@@ -161,10 +165,10 @@ import BiteRecipeLink from '../../components/bites/BiteRecipeLink.svelte';
   let replies: NDKEvent[] = [];
   let loadingReplies = false;
   let processedReplies = new Set<string>();
-  // Ids named by kind-5 deletion events (NIP-09) arriving on the thread
-  // subscription. Applied reactively downstream so ordering never matters —
+  // The ids named by kind-5 deletion events (NIP-09) in this thread, with
+  // their signers. Applied reactively downstream so ordering never matters —
   // a deletion landing before its target still removes it.
-  let deletedReplyIds = new Set<string>();
+  let deletionSigners: DeletionSigners = new Map();
 
   // The replies subscription is closeOnEose:false (live for realtime
   // replies). It MUST be stopped when re-fetching for another note and
@@ -173,6 +177,7 @@ import BiteRecipeLink from '../../components/bites/BiteRecipeLink.svelte';
   // each re-sorting its (retained) replies array on every incoming
   // event forever. That leak is what froze deep-linking sessions.
   let replySub: NDKSubscription | null = null;
+  let deletionSub: NDKSubscription | null = null;
 
   // Batch reply arrivals: busy notes deliver dozens of replies in the
   // initial burst, and each one used to pay a full array copy + sort.
@@ -189,14 +194,15 @@ import BiteRecipeLink from '../../components/bites/BiteRecipeLink.svelte';
   }
 
   function stopReplySubscription() {
-    if (replySub) {
+    for (const sub of [replySub, deletionSub]) {
       try {
-        replySub.stop();
+        sub?.stop();
       } catch {
         // NDK subscriptions can throw on repeated stop; swallow.
       }
-      replySub = null;
     }
+    replySub = null;
+    deletionSub = null;
     if (replyFlushTimer) {
       clearTimeout(replyFlushTimer);
       replyFlushTimer = null;
@@ -319,14 +325,14 @@ import BiteRecipeLink from '../../components/bites/BiteRecipeLink.svelte';
     loadingReplies = true;
     replies = [];
     processedReplies.clear();
-    deletedReplyIds = new Set();
+    deletionSigners = new Map();
 
     if (!event) return;
 
     // Sibling filters in ONE REQ (relay-side OR): `#e` walks the NIP-10
-    // tree (plus kind-5 deletions), `#E` the NIP-22 comment tree rooted at
-    // the conversation root. Merged into a single filter object they would
-    // AND and match nothing beyond top-level comments.
+    // tree, `#E` the NIP-22 comment tree rooted at the conversation root.
+    // Merged into a single filter object they would AND and match nothing
+    // beyond top-level comments.
     const filters = createCommentFilter(event);
 
     // Build a wider relay set: NDK's default pool + the relay that served the
@@ -362,19 +368,16 @@ import BiteRecipeLink from '../../components/bites/BiteRecipeLink.svelte';
     } catch { /* non-fatal — fall back to the default pool */ }
 
     replySub = $ndk.subscribe(filters, { closeOnEose: false }, relaySet);
+    deletionSub = watchDeletionRequests(
+      $ndk,
+      event,
+      (signers) => (deletionSigners = signers),
+      relaySet
+    );
 
     replySub.on('event', (e: NDKEvent) => {
       if (processedReplies.has(e.id)) return;
       processedReplies.add(e.id);
-      if (e.kind === 5) {
-        // NIP-09 deletion of a thread event: its `e` tags name the ids to
-        // remove. Never rendered as a row itself.
-        const targets = e.tags.filter((t) => t[0] === 'e' && t[1]).map((t) => t[1] as string);
-        if (targets.length > 0) {
-          deletedReplyIds = new Set([...deletedReplyIds, ...targets]);
-        }
-        return;
-      }
       pendingReplies.push(e);
       if (replyFlushTimer === null) {
         replyFlushTimer = setTimeout(flushPendingReplies, REPLY_FLUSH_MS);
@@ -716,8 +719,7 @@ import BiteRecipeLink from '../../components/bites/BiteRecipeLink.svelte';
   $: judgeReplies(replies);
   $: visibleReplies = replies.filter(
     (r) =>
-      r.kind !== 5 &&
-      !deletedReplyIds.has(r.id) &&
+      !isDeletedByAuthor(deletionSigners, r) &&
       !$hiddenPosts.has(r.id) &&
       !isEventMutedBy($muteListStore.muteList, r) &&
       !(r.pubkey && $nspamHiddenAuthors.has(r.pubkey))
@@ -816,48 +818,40 @@ import BiteRecipeLink from '../../components/bites/BiteRecipeLink.svelte';
     return contextRows.find((r) => r.id === rootId) ?? event;
   })();
 
-  // Reply modal state. `replyModalTarget` is the specific note being
-  // answered, undefined = the focused note itself. Replying to the thread
-  // root is a top-level reply — no replyTo, so no reply tag is written.
-  let replyModalOpen = false;
-  let replyModalTarget: NDKEvent | undefined = undefined;
-
   async function openReplyModal(target?: NDKEvent) {
+    const base = target ?? event;
+    if (!base) return;
     if (!(await requireAuth({ kind: 'reply', reason: 'Sign in to reply' }))) return;
-    replyModalTarget = target;
-    replyModalOpen = true;
+    const replyTo =
+      threadRootEvent && base.id !== threadRootEvent.id ? base : undefined;
+    openMonoReply({
+      parentEvent: threadRootEvent ?? base,
+      replyTo,
+      placeholder: 'Post your reply...',
+      submitLabel: 'Reply',
+      onPosted: handleReplyPosted
+    });
   }
 
-  $: replyModalBase = replyModalTarget ?? event;
-  $: replyModalReplyTo =
-    replyModalBase && threadRootEvent && replyModalBase.id !== threadRootEvent.id
-      ? replyModalBase
-      : undefined;
-
-  // Top-level notes (thread roots) get the composer inline, directly below
-  // the note like the iOS detail view. Reply-focused views keep the
-  // modal-first flow — a composer stranded under a nested thread was
-  // exactly what read confusingly.
+  // Top-level notes (thread roots) place the reply trigger directly below
+  // the note; reply-focused views place it beneath the reply list.
   $: isTopLevelFocus = event ? getReplyParentId(event) === null : false;
 
-  // A tap on a reply-draft pill routed here to continue the draft. The
-  // inline box (top-level notes) restores on its own; a mid-thread note
-  // needs its modal opened.
+  // A tap on a reply draft in Monocomposer's Saved Drafts pane routed here
+  // to continue the draft — open Monocomposer in reply mode immediately.
   $: if (event && $replyDraftResumeTarget === event.id) {
     replyDraftResumeTarget.set(null);
-    if (!isTopLevelFocus) {
-      openReplyModal();
-    }
+    void openReplyModal();
   }
 
-  // The focused note has a saved draft → the pseudo-input says so. Read
+  // The focused note has a saved draft → the reply trigger says so. Read
   // from the store (not a plain get) so saves/deletes re-run this.
   $: focusedDraftPreview = (() => {
     $replyDraftsStore.length; // reactive dependency on draft changes
     // Narrowing doesn't survive into the find() callback for the mutable
     // `event` binding — read it into a const first.
     const current = event;
-    if (!current || isTopLevelFocus) return '';
+    if (!current) return '';
     return (
       $replyDraftsStore.find(
         (d) => d.targetId === current.id && d.pubkey === $userPublickey
@@ -1241,34 +1235,29 @@ import BiteRecipeLink from '../../components/bites/BiteRecipeLink.svelte';
     </article>
     {/if}
 
-    <!-- Inline reply box directly below a top-level note (iOS detail-view
-         parity); reply-focused views use the modal instead. -->
+    <!-- Click-to-reply trigger directly below a top-level note; opens
+         Monocomposer in reply mode (and shows any saved draft preview). -->
     {#if isTopLevelFocus && $userPublickey}
-      <div
-        class="mt-1 px-4 py-3.5 rounded-lg"
-        style="background-color: var(--color-card-sunken)"
+      <button
+        type="button"
+        class="reply-pseudo-input mt-1"
+        on:click={() => openReplyModal()}
       >
-        <div class="flex space-x-3 items-start">
-          <div class="flex-shrink-0">
-            <Avatar pubkey={$userPublickey} size={32} />
-          </div>
-          <div class="flex-1 min-w-0 -mt-3">
-            <ReplyComposer
-              parentEvent={event}
-              draftKey={event.id}
-              placeholder="Post your reply..."
-              submitLabel="Reply"
-              onPosted={handleReplyPosted}
-            />
-          </div>
-        </div>
-      </div>
+        <Avatar pubkey={$userPublickey} size={32} />
+        <span class="reply-pseudo-placeholder">
+          {#if focusedDraftPreview}
+            Continue your reply — {focusedDraftPreview}
+          {:else}
+            Post your reply...
+          {/if}
+        </span>
+      </button>
     {:else if isTopLevelFocus}
       <div
         class="mt-1 px-4 py-3.5 rounded-lg text-sm"
         style="background-color: var(--color-card-sunken); color: var(--color-caption)"
       >
-        <button type="button" class="text-primary hover:underline font-medium" on:click={() => requireAuth({ kind: 'reply', reason: 'Sign in to reply' })}>Log in</button> to reply
+        <button type="button" class="text-primary hover:underline font-medium" on:click={() => openReplyModal()}>Log in</button> to reply
       </div>
     {/if}
 
@@ -1293,7 +1282,7 @@ import BiteRecipeLink from '../../components/bites/BiteRecipeLink.svelte';
                When the focused note is itself a reply, an empty reply list
                is normal — stay quiet instead of nudging. -->
           <p class="text-sm py-4 text-center" style="color: var(--color-caption)">
-            No replies yet. {#if !$userPublickey}<button type="button" class="underline hover:opacity-80" style="color: var(--color-primary)" on:click={() => (isTopLevelFocus ? requireAuth({ kind: 'reply', reason: 'Sign in to reply' }) : openReplyModal())}>Sign in</button> to reply!{:else}Be the first to reply!{/if}
+            No replies yet. {#if !$userPublickey}<button type="button" class="underline hover:opacity-80" style="color: var(--color-primary)" on:click={() => openReplyModal()}>Sign in</button> to reply!{:else}Be the first to reply!{/if}
           </p>
         {/if}
       {:else}
@@ -1325,7 +1314,7 @@ import BiteRecipeLink from '../../components/bites/BiteRecipeLink.svelte';
       {/if}
 
       <!-- Reply affordance for reply-focused views (top-level notes have
-           the inline box above): opens the composer in a modal. -->
+           the trigger above): opens Monocomposer in reply mode. -->
       {#if !isTopLevelFocus && $userPublickey}
         <button
           type="button"
@@ -1349,13 +1338,6 @@ import BiteRecipeLink from '../../components/bites/BiteRecipeLink.svelte';
           <button type="button" class="text-primary hover:underline font-medium" on:click={() => openReplyModal()}>Log in</button> to reply
         </div>
       {/if}
-
-      <ReplyModal
-        bind:open={replyModalOpen}
-        parentEvent={threadRootEvent ?? event}
-        replyTo={replyModalReplyTo}
-        onPosted={handleReplyPosted}
-      />
     </div>
     </div>
   {/if}
