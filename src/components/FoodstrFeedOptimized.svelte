@@ -582,10 +582,17 @@
     showFoundRepost
   );
 
+  // When this list was opened, and the reposts from before that whose note came
+  // later: old posts, so they never count as new ones.
+  let listOpenedAt = Math.floor(Date.now() / 1000);
+  const olderReposts = new Set<string>();
+
   function forgetSeen() {
     seenEventIds.clear();
     noteCopies.clear();
     repostOriginals.clear();
+    listOpenedAt = Math.floor(Date.now() / 1000);
+    olderReposts.clear();
   }
 
   /** A copy of a note already here. Only after the view's own filters. */
@@ -696,6 +703,8 @@
   let pendingNewEvents: NDKEvent[] = [];
   let showNewPostsButton = false;
   let isScrolledToTop = true;
+  // Older reposts can wait in there too, until the reader is back at the top.
+  $: newPostCount = pendingNewEvents.filter((e) => !isOlderRepost(e)).length;
 
   // ═══════════════════════════════════════════════════════════════
   // SHARED FEED OBSERVERS
@@ -2120,7 +2129,48 @@
     // Both were decided while the note was missing.
     includeEventCache.delete(repost.id);
     seenEventIds.delete(repost.id);
+    if ((repost.created_at ?? 0) < listOpenedAt) olderReposts.add(repost.id);
     handleRealtimeEvent(repost);
+  }
+
+  function isOlderRepost(event: NDKEvent): boolean {
+    return olderReposts.has((event as any)._repostId);
+  }
+
+  /**
+   * Puts the older reposts that belong below the screen there, each above the
+   * first post older than itself, and gives back the others. The rest keeps its
+   * order: a page from `loadMore` can be out of order, and sorting the list
+   * would move what is on screen.
+   */
+  function placeBelowScreen(batch: NDKEvent[]): NDKEvent[] {
+    const bottom =
+      scrollTarget instanceof HTMLElement
+        ? scrollTarget.getBoundingClientRect().bottom
+        : window.innerHeight;
+    const reached = new Set<string>();
+    for (const { eventId, node } of renderEnterTargets.values()) {
+      if (node.getBoundingClientRect().top < bottom) reached.add(eventId);
+    }
+    const list = [...events];
+    // Older than every post down to the lowest one on screen, so it lands below.
+    const start = list.map((e) => reached.has(e.id)).lastIndexOf(true) + 1;
+    const lowest = Math.min(...list.slice(0, start).map(getEventSortTime));
+    const others: NDKEvent[] = [];
+    for (const event of batch) {
+      const time = getEventSortTime(event);
+      if (!isOlderRepost(event) || time >= lowest) {
+        others.push(event);
+        continue;
+      }
+      keepCopy(event);
+      // A refresh can have added it while it waited: the one in the list stays.
+      if (list.some((e) => e.id === event.id)) continue;
+      const next = list.findIndex((e) => getEventSortTime(e) < time);
+      list.splice(next < 0 ? list.length : next, 0, event);
+    }
+    if (list.length > events.length) events = list;
+    return others;
   }
 
   /**
@@ -3347,8 +3397,12 @@
           // copy already on screen stays and the other is dropped.
           events = dedupeAndSort([...events, ...batch]);
         } else {
-          pendingNewEvents = [...pendingNewEvents, ...batch];
-          showNewPostsButton = true;
+          // An older repost goes in at its date when that is below the screen.
+          // Higher up it would move the page, so it waits, without the pill,
+          // until the reader is back at the top.
+          const waiting = placeBelowScreen(batch);
+          pendingNewEvents = [...pendingNewEvents, ...waiting];
+          if (waiting.some((e) => !isOlderRepost(e))) showNewPostsButton = true;
         }
 
         // Update last event time
@@ -5364,7 +5418,7 @@
     {/if}
 
     <!-- New posts button (shown when user is scrolled down and new posts arrive) -->
-    {#if showNewPostsButton && pendingNewEvents.length > 0}
+    {#if showNewPostsButton && newPostCount > 0}
       <div class="fixed top-4 left-1/2 -translate-x-1/2 z-50">
         <button
           on:click={loadPendingPosts}
@@ -5378,7 +5432,7 @@
               d="M5 10l7-7m0 0l7 7m-7-7v18"
             />
           </svg>
-          {pendingNewEvents.length} new {pendingNewEvents.length === 1 ? 'post' : 'posts'}
+          {newPostCount} new {newPostCount === 1 ? 'post' : 'posts'}
         </button>
       </div>
     {/if}

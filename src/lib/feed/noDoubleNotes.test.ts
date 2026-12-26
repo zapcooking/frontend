@@ -35,6 +35,7 @@ const code = ts.transpileModule(
     'isFirstCopy',
     'dedupeAndSort',
     'handleRealtimeEvent',
+    'isOlderRepost',
     'processBatch',
     'loadPendingPosts',
     'fetchFreshData',
@@ -82,6 +83,9 @@ const makeFeed = new Function(
   // Signatures and missing notes are repostedNote.test.ts; here every copy is good.
   const signedCopy = (e) => (e.content ? JSON.parse(e.content) : null);
   const repostOriginals = { get: () => null, clear() {} };
+  // Older reposts are olderReposts.test.ts.
+  const olderReposts = new Set(), placeBelowScreen = (batch) => batch;
+  let listOpenedAt = 0;
   let answer = [], frames = [];
   const fetchFromRelays = async () => answer;
   const fetchGlobalFromPrimal = async () => ({ events: answer });
