@@ -1309,6 +1309,22 @@ describe('one draft in the place of another', () => {
     deleteReplyDraft('c'.repeat(64));
   });
 
+  it("keeps the pictures of a saved reply's poll options, as the reply's own", async () => {
+    const [soup, stew] = ['https://cdn.example/soup.jpg', 'https://cdn.example/stew.jpg'];
+    saveReplyDraft('c'.repeat(64), h.pubkey, {
+      text: '',
+      media: [{ url: soup }],
+      poll: { options: [{ id: '0', label: '', image: soup }, { id: '1', label: '', image: stew }], pollType: 'singlechoice' } as never,
+      pollDraft: { options: ['', ''], optionImages: [soup, stew], multiple: false } as never,
+      tab: 'polls'
+    });
+    const handle = await mount({ tab: 'notes', replyContext: { parentEvent } });
+    type('These two');
+    handle.destroy();
+    expect(reply()!.media.map((m) => m.url)).toEqual([soup, stew]);
+    deleteReplyDraft('c'.repeat(64));
+  });
+
   it('does not bring back a reply deleted while its video went up', async () => {
     const handle = await mount({ tab: 'notes', replyContext: { parentEvent } });
     type('Yum');

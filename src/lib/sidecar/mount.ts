@@ -4362,13 +4362,18 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
           applySend(rec.send);
           editorApi.setText(rec.text || '');
           // Replies had polls once. What was written in one is kept, as text.
-          const pollLines = (replyPollDraft(rec, Math.floor(Date.now() / 1000))?.options || [])
+          const oldPoll = replyPollDraft(rec, Math.floor(Date.now() / 1000));
+          const pollLines = (oldPoll?.options || [])
             .map((o) => o.trim())
             .filter(Boolean);
           if (pollLines.length) {
             editorApi.setText([rec.text, pollLines.join('\n')].filter((t) => t?.trim()).join('\n\n'));
           }
           const restoredMedia = fromReplyMediaAttachments(rec.media);
+          // And its options' pictures, as the reply's own.
+          for (const url of new Set((oldPoll as { optionImages?: string[] } | null)?.optionImages ?? [])) {
+            if (url && !restoredMedia.some((m) => m.url === url)) restoredMedia.push({ url } as DraftMedia);
+          }
           media.push(...restoredMedia);
           for (const m of media) if (m) dockSeen.add(m);
         }
