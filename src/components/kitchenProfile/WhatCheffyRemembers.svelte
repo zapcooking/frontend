@@ -7,7 +7,7 @@
    * to forget one preference or everything. The editor below stays the
    * place to change values.
    */
-  import { tick } from 'svelte';
+  import { createEventDispatcher, tick } from 'svelte';
   import { userPublickey } from '$lib/nostr';
   import {
     autoMemorySetting,
@@ -15,6 +15,8 @@
     setAutoMemory,
     clearKitchenProfileFieldValue,
     forgetKitchenMemory,
+    forgetUsualSwap,
+    hasStoredSwaps,
     kitchenProfileMeta,
     kitchenSignals,
     nourishCarbGoal,
@@ -26,9 +28,12 @@
     formatKitchenProfileValue,
     type KitchenProfileField
   } from '$lib/kitchenProfile/profile';
+  import { formatSwap, type UsualSwap } from '$lib/kitchenProfile/swaps';
   import { keepers, keepersFlag, removeAllKeepers } from '$lib/stores/keepers';
   import { CARB_LINE_SCOPE, KITCHEN_PROFILE_SCOPES, learnedFrom } from '$lib/kitchenProfile/memory';
   import WeeknightLimitSuggestion from './WeeknightLimitSuggestion.svelte';
+
+  const dispatch = createEventDispatcher<{ editswap: UsualSwap }>();
 
   let status: string | null = null;
   let confirming = false;
@@ -40,6 +45,7 @@
   $: keeperCount = $keepersFlag ? $keepers.length : 0;
   $: hasAnything =
     remembered.length > 0 ||
+    $hasStoredSwaps ||
     picks > 0 ||
     Boolean($kitchenSignals.dismissedWeeknightLimit) ||
     keeperCount > 0;
@@ -47,6 +53,12 @@
   function forget(field: KitchenProfileField) {
     status = clearKitchenProfileFieldValue(field)
       ? `Cheffy forgot ${KITCHEN_PROFILE_LABELS[field]}.`
+      : "Couldn't update this device.";
+  }
+
+  function forgetSwap(swap: UsualSwap) {
+    status = forgetUsualSwap(swap)
+      ? `Cheffy forgot ${formatSwap(swap)}.`
       : "Couldn't update this device.";
   }
 
@@ -136,23 +148,58 @@
           style="border: 1px solid var(--color-input-border); background-color: var(--color-input-bg);"
           data-testid="memory-{field}"
         >
-          <div class="flex items-center justify-between gap-3">
-            <span class="text-sm" style="color: var(--color-text-primary)">
-              <span class="font-medium">{KITCHEN_PROFILE_LABELS[field]}:</span>
-              {formatKitchenProfileValue(field, $savedKitchenProfile[field])}
-            </span>
-            <span class="flex items-center gap-3 text-sm font-medium text-caption">
-              <a href="#kitchen-profile-form" class="hover:underline">Edit</a>
-              <button
-                type="button"
-                class="hover:underline"
-                aria-label={`Forget ${KITCHEN_PROFILE_LABELS[field]}`}
-                on:click={() => forget(field)}
-              >
-                Forget
-              </button>
-            </span>
-          </div>
+          {#if field === 'swaps'}
+            <span class="text-sm font-medium" style="color: var(--color-text-primary)"
+              >{KITCHEN_PROFILE_LABELS.swaps}:</span
+            >
+            <ul class="flex flex-col gap-1">
+              {#each $savedKitchenProfile.swaps ?? [] as swap (swap.from)}
+                <li class="flex items-start justify-between gap-3" data-testid="memory-swap">
+                  <span class="text-sm min-w-0 break-words" style="color: var(--color-text-primary)"
+                    >{formatSwap(swap)}</span
+                  >
+                  <span
+                    class="flex flex-shrink-0 items-center gap-3 text-sm font-medium text-caption"
+                  >
+                    <button
+                      type="button"
+                      class="hover:underline"
+                      aria-label={`Edit ${formatSwap(swap)}`}
+                      on:click={() => dispatch('editswap', swap)}
+                    >
+                      Edit
+                    </button>
+                    <button
+                      type="button"
+                      class="hover:underline"
+                      aria-label={`Forget ${formatSwap(swap)}`}
+                      on:click={() => forgetSwap(swap)}
+                    >
+                      Forget
+                    </button>
+                  </span>
+                </li>
+              {/each}
+            </ul>
+          {:else}
+            <div class="flex items-center justify-between gap-3">
+              <span class="text-sm" style="color: var(--color-text-primary)">
+                <span class="font-medium">{KITCHEN_PROFILE_LABELS[field]}:</span>
+                {formatKitchenProfileValue(field, $savedKitchenProfile[field])}
+              </span>
+              <span class="flex items-center gap-3 text-sm font-medium text-caption">
+                <a href="#kitchen-profile-form" class="hover:underline">Edit</a>
+                <button
+                  type="button"
+                  class="hover:underline"
+                  aria-label={`Forget ${KITCHEN_PROFILE_LABELS[field]}`}
+                  on:click={() => forget(field)}
+                >
+                  Forget
+                </button>
+              </span>
+            </div>
+          {/if}
           <p class="text-xs text-caption" data-testid="memory-{field}-scope">
             <span class="font-medium">Used for:</span>
             {KITCHEN_PROFILE_SCOPES[field]}

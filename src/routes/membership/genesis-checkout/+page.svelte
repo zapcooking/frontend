@@ -300,7 +300,7 @@
           <ul class="benefit-list">
             <li>
               <span class="checkmark">✓</span>
-              <span class="feature-text">Verified @zap.cooking NIP-05 identity</span>
+              <span class="feature-text">Your own zap.cooking name</span>
             </li>
             <li>
               <span class="checkmark">✓</span>

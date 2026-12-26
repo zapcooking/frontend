@@ -1,4 +1,5 @@
 import type { MembershipTier } from '$lib/stores/membershipStatus';
+import { MEMBER_PERKS, NAME_PERK } from '$lib/cookPlusCopy';
 
 export type TierSlug = 'cook-plus' | 'genesis' | 'pro-kitchen';
 
@@ -22,6 +23,8 @@ export type HeroExtra =
 export type TierConfig = {
   slug: TierSlug;
   internalId: SuccessTierInternalId;
+  /** As in "Your name comes with your Cook+ membership." */
+  name: string;
 
   pageTitle: string;
   heading: (data: PaymentData) => string;
@@ -44,22 +47,19 @@ export type TierConfig = {
   logPrefix: string;
 };
 
+/** The shared perk list, as this page's check marks. Every plan gets all of it. */
+const SHARED_FEATURES = [NAME_PERK, ...MEMBER_PERKS].map((perk) => `✓ ${perk.name}`);
+
 const cookPlusConfig: TierConfig = {
   slug: 'cook-plus',
   internalId: 'cook_plus',
+  name: 'Cook+',
 
   pageTitle: 'Welcome to Cook+! - zap.cooking',
   heading: () => 'Welcome to Cook+!',
   successMessage: 'Your Cook+ membership is now active.',
 
-  features: [
-    '✓ Custom Lightning address (you@zap.cooking)',
-    '✓ Verified NIP-05 identity',
-    '✓ Access to pantry.zap.cooking relay',
-    '✓ Recipe collections',
-    '✓ Member badge',
-    '✓ Vote on features'
-  ],
+  features: SHARED_FEATURES,
 
   heroExtra: { kind: 'subscription-date' },
   successGuard: 'always',
@@ -88,6 +88,7 @@ const cookPlusConfig: TierConfig = {
 const genesisConfig: TierConfig = {
   slug: 'genesis',
   internalId: 'founders',
+  name: 'Founders Club',
 
   pageTitle: 'Welcome, Founders Club Member! - zap.cooking',
   heading: (data) => `Welcome, Founders Club #${data.founderNumber}!`,
@@ -95,12 +96,10 @@ const genesisConfig: TierConfig = {
     'Your lifetime membership is now active. Thank you for being one of our founding members!',
 
   features: [
-    '✓ Lifetime Pro Kitchen access',
-    '✓ Verified @zap.cooking NIP-05 identity',
+    '✓ Lifetime membership (never expires)',
     '✓ Founders Club badge',
-    '✓ Access to pantry.zap.cooking relay',
     '✓ Your name permanently displayed as a Founder',
-    '✓ All future Pro Kitchen features'
+    ...SHARED_FEATURES
   ],
 
   heroExtra: { kind: 'founder-badge' },
@@ -133,19 +132,13 @@ const genesisConfig: TierConfig = {
 const proKitchenConfig: TierConfig = {
   slug: 'pro-kitchen',
   internalId: 'pro_kitchen',
+  name: 'Pro Kitchen',
 
   pageTitle: 'Welcome to Pro Kitchen! - zap.cooking',
   heading: () => 'Welcome to Pro Kitchen!',
   successMessage: 'Your Pro Kitchen membership is now active.',
 
-  features: [
-    '✓ Everything in Cook+',
-    '✓ Verified @zap.cooking NIP-05 identity',
-    '✓ Creator analytics',
-    '✓ Gated recipes (coming soon)',
-    '✓ AI recipe tools',
-    '✓ Priority support'
-  ],
+  features: SHARED_FEATURES,
 
   heroExtra: { kind: 'subscription-date' },
   successGuard: 'always',

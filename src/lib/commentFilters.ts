@@ -42,7 +42,7 @@ const THREAD_FILTER_LIMIT = 500;
  * so merging `#e` and `#E` would match nothing beyond top-level comments:
  *
  * - `#e` targets: NIP-10 tree — kind-1 descendants carry the root in a
- *   lowercase `e` — plus kind-5 deletions of thread events.
+ *   lowercase `e`.
  * - `#E` targets: NIP-22 tree — a nested comment carries only its
  *   immediate parent in lowercase `e` and the ROOT in uppercase `E`, so
  *   the comment-to-comment branches below the first reply are invisible
@@ -72,10 +72,23 @@ export function createCommentFilter(event: NDKEvent): ThreadFilter[] {
     ];
   }
 
-  const rootId = getThreadRootId(event) ?? event.id;
-  const targets = rootId !== event.id ? [rootId, event.id] : [event.id];
+  const targets = threadTargets(event);
   return [
-    { kinds: [1, 5, 1111], '#e': targets, limit: THREAD_FILTER_LIMIT },
+    { kinds: [1, 1111], '#e': targets, limit: THREAD_FILTER_LIMIT },
     { kinds: [1111], '#E': targets, limit: THREAD_FILTER_LIMIT }
   ];
+}
+
+/**
+ * The filter for kind-5 deletions of events in the same thread, or null for an
+ * addressable root, whose comments are fetched by address.
+ */
+export function createDeletionFilter(event: NDKEvent): ThreadFilter | null {
+  if (isAddressableRoot(event)) return null;
+  return { kinds: [5], '#e': threadTargets(event), limit: THREAD_FILTER_LIMIT };
+}
+
+function threadTargets(event: NDKEvent): string[] {
+  const rootId = getThreadRootId(event) ?? event.id;
+  return rootId !== event.id ? [rootId, event.id] : [event.id];
 }

@@ -138,8 +138,11 @@
     <div>
       <h1>Theme Gallery</h1>
       <p class="lede">
-        Give your kitchen a new look. The first five themes are free; the rest unlock
-        permanently with a zap to Zap Cooking, on every device you sign in to.
+        Give your kitchen a new look.
+        {#if !status.all}
+          The first five themes are free; the rest unlock permanently with a zap to Zap Cooking,
+          on every device you sign in to.
+        {/if}
       </p>
       {#if status.all}
         <p class="perk">

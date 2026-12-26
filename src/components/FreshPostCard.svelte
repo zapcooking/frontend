@@ -42,6 +42,7 @@
   import FreshMenuItems from './FreshMenuItems.svelte';
   import NoteContent from './NoteContent.svelte';
   import MediaCarousel from './MediaCarousel.svelte';
+  import SensitiveCover from './SensitiveCover.svelte';
   import CheffyMediaReview from './CheffyMediaReview.svelte';
   import PollDisplay from './PollDisplay.svelte';
   import RecipeCard from './RecipeCard.svelte';
@@ -51,7 +52,7 @@
   import ArticleCard from './ArticleCard.svelte';
   import SaveButton from './SaveButton.svelte';
   import NoteBookmark from './NoteBookmark.svelte';
-  import ReplyModal from './comments/ReplyModal.svelte';
+  import { openMonoReply } from '$lib/monoComposerStore';
   import NoteReactionPills from './NoteReactionPills.svelte';
   import NoteTotalZaps from './NoteTotalZaps.svelte';
   import NoteTotalLikes from './NoteTotalLikes.svelte';
@@ -91,10 +92,6 @@
     fewer: 'recipe';
     replied: NDKEvent;
   }>();
-
-  // The card's comment button opens the reply modal (iOS parity); the
-  // inline CommentThread below the card remains for expanded reads.
-  let replyModalOpen = false;
 
   // Skip the zap slot (and its hover wrapper) when the note author has no
   // lightning address — the zap would fail at send. NoteTotalZaps applies
@@ -239,6 +236,7 @@
     </div>
   {:else if kind === 'article'}
     {#if article}
+      <SensitiveCover {event}>
       <div class="mb-3">
         <ArticleCard
           {event}
@@ -251,6 +249,7 @@
           showBookmark={false}
         />
       </div>
+      </SensitiveCover>
     {/if}
   {:else}
     {#if parentId}
@@ -298,6 +297,7 @@
       {/if}
     {/if}
 
+    <SensitiveCover {event}>
     {#if kind === 'poll'}
       <PollDisplay {event} />
     {:else if text}
@@ -373,6 +373,7 @@
         </CheffyMediaReview>
       </div>
     {/if}
+    </SensitiveCover>
   {/if}
 
   {#if visible}
@@ -396,11 +397,11 @@
           <NoteTotalComments
             {event}
             onComment={async () => {
-              // Same caller-level gate the Foodstr feed uses: ReplyComposer
-              // doesn't disable submission for signed-out visitors. Signing
-              // in here keeps the feed in place and opens the composer after.
               if (!(await requireAuth({ kind: 'reply', reason: 'Sign in to reply' }))) return;
-              replyModalOpen = true;
+              openMonoReply({
+                parentEvent: event,
+                onPosted: () => dispatch('replied', event)
+              });
             }}
           />
         </div>
@@ -442,12 +443,6 @@
     <PostEngagementDrawer {event} open={expanded} />
     <CommentThread variant="feed" {event} />
   {/if}
-
-  <ReplyModal
-    bind:open={replyModalOpen}
-    parentEvent={event}
-    onPosted={() => dispatch('replied', event)}
-  />
 </article>
 
 <style>

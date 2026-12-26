@@ -14,6 +14,8 @@
   import { nip19 } from 'nostr-tools';
   import { ndk, userPublickey } from '$lib/nostr';
   import { keepersFlag } from '$lib/stores/keepers';
+  import { usualSwaps } from '$lib/stores/kitchenProfile';
+  import { usualSwapFor, usualSwapNote } from '$lib/souschef/cook/usualSwap';
   import { mealTotal } from '$lib/keepers/mealNutrition';
   import KeeperEndCard from '../../../components/keepers/KeeperEndCard.svelte';
   import { sousChefCookFlag } from '$lib/souschef/cook/flag';
@@ -470,6 +472,7 @@
         <h2 class="font-semibold">Ingredients</h2>
         <ul class="flex flex-col gap-2 text-sm">
           {#each session.ingredients as ing}
+            {@const usual = ing.swap ? null : usualSwapFor(ing.original, $usualSwaps)}
             <li data-amount={ing.amount}>
               <span class:line-through={ing.leftOut}
                 >{ing.leftOut ? ing.original : ing.display}</span
@@ -483,6 +486,10 @@
                 >
               {:else if ing.leftOut}
                 <span class="block text-xs text-caption">Left out (approved swap).</span>
+              {:else if usual}
+                <span class="block text-xs text-caption" data-testid="cook-usual-swap"
+                  >{usualSwapNote(usual)}</span
+                >
               {/if}
             </li>
           {/each}

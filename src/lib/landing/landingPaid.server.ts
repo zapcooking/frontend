@@ -6,6 +6,7 @@
  * KV state.
  */
 
+import { isBlockedLink } from '$lib/blockedLinks';
 import { getActiveBoosts, type BoostKV } from '$lib/boostStore.server';
 import { getActiveSponsors, type SponsorKV } from '$lib/sponsorStore.server';
 
@@ -55,6 +56,7 @@ export async function getLandingPaid(kv: (BoostKV & SponsorKV) | null): Promise<
 	return {
 		boosts: boosts
 			.filter((b) => typeof b.naddr === 'string' && b.naddr.startsWith('naddr1'))
+			.filter((b) => !isBlockedLink(`/recipe/${b.naddr}`, new Set()))
 			.map((b) => ({
 				id: b.id,
 				href: `/recipe/${b.naddr}`,

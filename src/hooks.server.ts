@@ -1,4 +1,5 @@
 import type { Handle, HandleServerError } from '@sveltejs/kit';
+import { building } from '$app/environment';
 import { env } from '$env/dynamic/private';
 import { trimLinkHeader } from '$lib/linkHeader';
 import {
@@ -19,6 +20,8 @@ import { FALLBACK_RECIPE_OG, type RecipeOgMeta } from '$lib/recipeOgMeta';
 import { FALLBACK_NOTE_OG } from '$lib/noteOg.server';
 import { FALLBACK_PROFILE_OG } from '$lib/profileOg.server';
 import { loadReadsModerationLists } from '$lib/reads/moderation.server';
+import { hiddenListVersion } from '$lib/blockedAccounts';
+import { ensureHiddenList } from '$lib/hiddenList.server';
 import { isLandingPath } from '$lib/landing/route';
 import {
   FALLBACK_LIVE_OG,
@@ -158,7 +161,11 @@ async function resolveOgTagBlock(
 
     // Fast path: serve cached rendered OG tag block (skips both relay WebSocket
     // race and og:image dimension HTTP probe on repeat requests).
-    const cached = await getCachedOgTagBlock(origin, path);
+    // The hidden list is part of the key, so hiding a post or bringing it back
+    // changes its preview at once.
+    const hidden = hiddenListVersion();
+    const cacheKey = hidden ? `${path}#${hidden}` : path;
+    const cached = await getCachedOgTagBlock(origin, cacheKey);
     if (cached) {
       return cached;
     }
@@ -231,7 +238,7 @@ async function resolveOgTagBlock(
 
     if (ogTagBlock && resolved.cacheable) {
       const ctx = event.platform?.ctx;
-      putCachedOgTagBlock(origin, path, ogTagBlock, resolved.ttlSeconds, {
+      putCachedOgTagBlock(origin, cacheKey, ogTagBlock, resolved.ttlSeconds, {
         waitUntil: ctx ? (p) => ctx.waitUntil(p) : undefined
       });
     }
@@ -264,6 +271,13 @@ export const handle: Handle = async ({ event, resolve }) => {
   // `__data.json` dependency. The resolution happens here in the hook exactly
   // as it did before, now fronted by `ogEdgeCache.server` so repeat requests
   // skip the WebSocket + image-probe waterfall.
+  if (event.request.method === 'GET' && !building) {
+    const ctx = event.platform?.ctx;
+    await ensureHiddenList(
+      event.platform?.env?.GATED_CONTENT ?? null,
+      ctx ? (work) => ctx.waitUntil(work) : undefined
+    );
+  }
   const ogTagBlock = await resolveOgTagBlock(event);
 
   const isApiRoute = event.url.pathname.startsWith('/api/');

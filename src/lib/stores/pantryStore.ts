@@ -19,6 +19,7 @@ import { NDKEvent, type NostrEvent } from '@nostr-dev-kit/ndk';
 import { writable, derived, get } from 'svelte/store';
 import { browser } from '$app/environment';
 import { ndk, userPublickey } from '$lib/nostr';
+import { isOutOfDate } from '$lib/otherTabAccount';
 import {
   fetchPantry,
   publishPantry,
@@ -649,6 +650,8 @@ function createPantryStore() {
   function mutate(mutator: (pantry: Pantry) => Pantry): boolean {
     const state = get({ subscribe });
     if (!isEditable(state) || !owner || owner !== get(userPublickey)) return false;
+    // Another tab signed in as someone else: an edit here might not be kept.
+    if (isOutOfDate()) return false;
     const pantry = mutator(state.pantry);
     if (pantry === state.pantry) return true;
     edits += 1;
@@ -1041,6 +1044,7 @@ function createPantryStore() {
 
     /** Use the pantry from a newer app. The cook's unsaved changes are dropped. */
     useNewer(): void {
+      if (isOutOfDate()) return;
       const newer = held.loaded;
       if (!newer || get({ subscribe }).notSaved !== 'newer-app') return;
       cancelSaveTimer();

@@ -75,11 +75,11 @@
 
 <svelte:head>
   <title>The Pantry 🏪 - zap.cooking</title>
-  <meta name="description" content="The Pantry is a members-only corner of Zap Cooking for deeper conversations, early access, and shaping what's next." />
+  <meta name="description" content="The Pantry is a members-only corner of Zap Cooking for conversations about food, cooking and community." />
   <meta property="og:url" content="https://zap.cooking/pantry" />
   <meta property="og:type" content="website" />
   <meta property="og:title" content="The Pantry 🏪 - zap.cooking" />
-  <meta property="og:description" content="The Pantry is a members-only corner of Zap Cooking for deeper conversations, early access, and shaping what's next." />
+  <meta property="og:description" content="The Pantry is a members-only corner of Zap Cooking for conversations about food, cooking and community." />
   <!-- og:image / twitter:image / twitter:card come from the `{#if !hasCustomOgTags}`
        block in +layout.svelte's <svelte:head>. This route is not in `hasCustomOgTags`,
        so the layout's set is emitted here and a page-level copy would be a second,
@@ -88,7 +88,7 @@
   <meta property="twitter:domain" content="zap.cooking" />
   <meta property="twitter:url" content="https://zap.cooking/pantry" />
   <meta name="twitter:title" content="The Pantry 🏪 - zap.cooking" />
-  <meta name="twitter:description" content="The Pantry is a members-only corner of Zap Cooking for deeper conversations, early access, and shaping what's next." />
+  <meta name="twitter:description" content="The Pantry is a members-only corner of Zap Cooking for conversations about food, cooking and community." />
 </svelte:head>
 
 <div class="flex flex-col gap-8">
@@ -102,7 +102,7 @@
         A members-only corner of Zap Cooking
       </p>
       <p class="text-base md:text-lg max-w-2xl mx-auto" style="color: var(--color-text-secondary)">
-        The Pantry is a members-only corner of Zap Cooking for deeper conversations, early access, and shaping what's next. It's a place for people who care about food, community, and building in the open — together.
+        The Pantry is a members-only corner of Zap Cooking for conversations about food, cooking and community. It's a place for people who care about food, community, and building in the open — together.
       </p>
     </div>
   </section>
@@ -152,7 +152,7 @@
           Members Only
         </h2>
         <p class="mb-6" style="color: var(--color-text-secondary)">
-          The Pantry is exclusive to Zap Cooking members. Become a member to access deeper conversations, early access features, and help shape what's next.
+          The Pantry is for Zap Cooking members. Become a member to join conversations about food, cooking and community.
         </p>
         <button
           on:click={() => goto('/membership')}
@@ -177,7 +177,7 @@
           </code>
         </div>
         <p class="text-sm" style="color: var(--color-text-secondary)">
-          Add this relay to your client to access The Pantry. This is a members-only relay for deeper conversations and exclusive content.
+          Add this relay to your client to access The Pantry. This is a members-only relay for deeper conversations.
         </p>
       </div>
     </section>
@@ -193,9 +193,6 @@
           <h3 class="font-semibold text-base" style="color: var(--color-text-primary)">As a member, you get:</h3>
           <ul class="list-disc list-inside space-y-2 ml-2">
             <li>Deeper conversations about food, cooking, and community</li>
-            <li>Early access to new features and updates</li>
-            <li>Opportunity to shape what's next for Zap Cooking</li>
-            <li>Exclusive content from the Zap Cooking team</li>
             <li>A space to build in the open — together</li>
           </ul>
         </div>

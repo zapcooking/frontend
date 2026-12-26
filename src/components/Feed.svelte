@@ -22,6 +22,7 @@
   import { isHiddenRecipeEvent } from '$lib/consts';
   import { muteListStore } from '$lib/muteListStore';
   import { withoutMuted } from '$lib/muteFilter';
+  import { hiddenPosts, withoutHidden } from '$lib/deletedPosts';
   import { hideImagelessRecipesSetting, hasRecipeImage } from '$lib/recipeImageFilterSettings';
 
   export let events: NDKEvent[];
@@ -89,7 +90,7 @@
   // and fall back to a placeholder by design.
   $: filteredEvents = withoutMuted(
     $muteListStore.muteList,
-    events
+    withoutHidden(events, $hiddenPosts)
       .filter(isValidEvent)
       .filter((e) => lists || !$hideImagelessRecipesSetting || hasRecipeImage(e))
   );

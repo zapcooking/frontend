@@ -21,6 +21,7 @@ vi.mock('nostr-tools', async (original: () => Promise<object>) => ({
   nip04: { encrypt: (_key: unknown, _to: string, text: string) => text }
 }));
 
+import { finalizeEvent, generateSecretKey, nip19 } from 'nostr-tools';
 import { POST } from './+server';
 import { ADMIN_PUBKEYS } from '$lib/adminAuth';
 import { readReportQueue } from '$lib/reads/reportQueue.server';
@@ -254,6 +255,73 @@ it('urgent reports have no expiry, and every other one is kept for 90 days', asy
       ['child_safety', 'illegal'].includes(reason) ? undefined : 90 * 24 * 60 * 60
     );
   }
+});
+
+describe('which app it came from', () => {
+  it('is kept with every reason', async () => {
+    for (const app of ['web', 'android', 'ios'])
+      for (const reason of READS_REPORT_REASONS) {
+        kv = storage();
+        await send({ reason, app });
+        expect(JSON.parse(rowsOf(kv)[0][1]).app, reason).toBe(app);
+        expect((await readReportQueue(kv)).open[0].apps).toEqual({ [app]: 1 });
+      }
+  });
+
+  it('is left out when it is missing or anything else, and the report is kept', async () => {
+    for (const app of [undefined, null, '', 'windows', 'WEB', 7, ['web'], { web: 1 }]) {
+      kv = storage();
+      expect((await send({ reason: 'spam', app })).status).toBe(200);
+      expect(JSON.parse(rowsOf(kv)[0][1])).not.toHaveProperty('app');
+      expect((await readReportQueue(kv)).open).toMatchObject([{ count: 1, apps: {} }]);
+    }
+  });
+
+  it('is the website for a report from the website', async () => {
+    const request = vi.fn(async (..._: [string, RequestInit]) => Response.json({ ok: true }));
+    vi.stubGlobal('fetch', request);
+    await submitReadsReport({ eventId: ID, pubkey: AUTHOR, reason: 'spam' });
+    expect(JSON.parse(String(request.mock.calls[0][1].body)).app).toBe('web');
+  });
+});
+
+describe('the address', () => {
+  const secret = generateSecretKey();
+  const { id, pubkey, sig, ...event } = finalizeEvent(
+    { kind: 30023, created_at: 1_700_000_000, content: 'the words', tags: [['d', 'pie']] },
+    secret
+  );
+  const address = (identifier: string) => nip19.naddrEncode({ kind: 30023, pubkey, identifier });
+  const about = { eventId: id, pubkey, reason: 'spam' };
+
+  it("is the post's own when the post came with the report, which isn't kept", async () => {
+    expect((await send({ ...about, naddr: address('cake'), event })).status).toBe(200);
+    expect((await readReportQueue(kv)).open).toMatchObject([
+      { eventId: id, naddr: address('pie'), addressChecked: true }
+    ]);
+    expect(JSON.stringify(rowsOf(kv))).not.toContain('the words');
+  });
+
+  it('is marked as not checked without it, or with something that isn’t the post', async () => {
+    for (const sent of [undefined, 'soup', { ...event, content: 'changed' }]) {
+      kv = storage();
+      expect((await send({ ...about, naddr: address('cake'), event: sent })).status).toBe(200);
+      expect((await readReportQueue(kv)).open).toMatchObject([
+        { eventId: id, naddr: address('cake'), addressChecked: false }
+      ]);
+    }
+  });
+
+  it("is left out when it's by someone else, and the report is kept", async () => {
+    expect((await send({ ...about, pubkey: AUTHOR, naddr: address('pie') })).status).toBe(200);
+    expect((await readReportQueue(kv)).open).toMatchObject([{ eventId: id, naddr: '' }]);
+  });
+
+  it('is never kept with an urgent report', async () => {
+    for (const reason of URGENT_REASONS) await send({ ...about, reason, event });
+    expect(rowsOf(kv)).toHaveLength(2);
+    expect(JSON.stringify(rowsOf(kv))).not.toMatch(/naddr1|the words|addressChecked/);
+  });
 });
 
 it('keeps an article with a very long address', async () => {

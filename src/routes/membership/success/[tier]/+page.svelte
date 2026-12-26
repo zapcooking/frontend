@@ -5,6 +5,7 @@
   import { page } from '$app/stores';
   import { userPublickey, ndk } from '$lib/nostr';
   import { updateProfileWithNip05 } from '$lib/nip05Service';
+  import { NAME_NOT_ON_PROFILE } from '$lib/nameWindow';
   import Nip05ClaimModal from '../../../../components/Nip05ClaimModal.svelte';
   import { TIER_CONFIGS, type PaymentData } from '$lib/membership/tiers';
 
@@ -105,12 +106,12 @@
         console.log(`${tier.logPrefix} Profile updated with NIP-05:`, nip05Address);
       } else {
         nip05UpdateStatus = 'error';
-        nip05Error = 'Could not update profile automatically. You can add it manually in settings.';
+        nip05Error = NAME_NOT_ON_PROFILE;
       }
     } catch (err) {
       console.error(`${tier.logPrefix} Failed to update profile with NIP-05:`, err);
       nip05UpdateStatus = 'error';
-      nip05Error = 'Could not update profile automatically. You can add it manually in settings.';
+      nip05Error = NAME_NOT_ON_PROFILE;
     }
   }
 
@@ -181,16 +182,16 @@
         <!-- NIP-05 Identity Section -->
         {#if !paymentData.nip05}
           <div class="nip05-claim-section">
-            <p class="nip05-claim-title">Claim your verified identity</p>
+            <p class="nip05-claim-title">Choose your zap.cooking name</p>
             <p class="nip05-claim-text">
-              Each member gets a unique <strong>@zap.cooking</strong> address
+              Your name comes with your {tier.name} membership.
             </p>
             <button
               type="button"
               class="claim-nip05-button"
               on:click={() => (showNip05Modal = true)}
             >
-              Choose Username
+              Choose your name
             </button>
           </div>
         {:else}
@@ -198,51 +199,53 @@
             <div class="nip05-badge">
               <div class="badge-icon">✓</div>
               <div class="badge-content">
-                <span class="badge-label">Verified Identity</span>
+                <span class="badge-label">Your name</span>
                 <span class="badge-value">{paymentData.nip05}</span>
               </div>
             </div>
             {#if nip05UpdateStatus === 'pending'}
-              <p class="nip05-prompt">Add this verified identity to your Nostr profile?</p>
+              <p class="nip05-prompt">
+                Add your name to your profile, so people can see it in other Nostr apps?
+              </p>
               <div class="nip05-actions">
                 <button
                   type="button"
                   class="add-to-profile-button"
                   on:click={() => paymentData.nip05 && autoUpdateProfileNip05(paymentData.nip05)}
                 >
-                  Add to Profile
+                  Add to profile
                 </button>
                 <button
                   type="button"
                   class="change-username-button"
                   on:click={() => (showNip05Modal = true)}
                 >
-                  Change Username
+                  Change name
                 </button>
                 <button
                   type="button"
                   class="skip-button"
                   on:click={() => (nip05UpdateStatus = 'skipped')}
                 >
-                  Skip for now
+                  Not now
                 </button>
               </div>
             {:else if nip05UpdateStatus === 'updating'}
-              <p class="nip05-status updating">Updating your profile...</p>
+              <p class="nip05-status updating">Adding…</p>
             {:else if nip05UpdateStatus === 'success'}
               <p class="nip05-status success">
-                ✓ Your profile has been updated with your verified identity
+                Your name is on your profile. Other Nostr apps can show it too.
               </p>
               <button
                 type="button"
                 class="change-username-button"
                 on:click={() => (showNip05Modal = true)}
               >
-                Change Username
+                Change name
               </button>
             {:else if nip05UpdateStatus === 'skipped'}
               <p class="nip05-status skipped">
-                You can add this to your profile later in settings.
+                You can add it later: edit your profile and put it in the NIP-05 field.
               </p>
             {:else if nip05UpdateStatus === 'error'}
               <p class="nip05-status error">{nip05Error}</p>

@@ -29,7 +29,7 @@
   import PencilSimpleIcon from 'phosphor-svelte/lib/PencilSimple';
   import SpinnerIcon from 'phosphor-svelte/lib/SpinnerGap';
   import { muteListStore, mutedPubkeys } from '$lib/muteListStore';
-  import { hiddenPosts } from '$lib/deletedPosts';
+  import { hiddenPosts, withoutHidden } from '$lib/deletedPosts';
   import { setPubkeyMuted } from '$lib/muteToggle';
   import { requestProvider } from 'webln';
   import { canOneTapZap, sendOneTapZap } from '$lib/oneTapZap';
@@ -40,6 +40,8 @@
   import FoodstrFeedOptimized from '../../../../components/FoodstrFeedOptimized.svelte';
   import ShareMyRecipesAction from '../../../../components/ShareMyRecipesAction.svelte';
   import FloppyDiskIcon from 'phosphor-svelte/lib/FloppyDisk';
+  import EyeSlashIcon from 'phosphor-svelte/lib/EyeSlash';
+  import { SENSITIVE_LABEL, isCovered, revealedPosts } from '$lib/contentWarning';
   import PlayIcon from 'phosphor-svelte/lib/Play';
   import { onMount, onDestroy } from 'svelte';
   import { RECIPE_TAGS, isHiddenRecipeEvent } from '$lib/consts';
@@ -48,7 +50,7 @@
   import { withoutMuted } from '$lib/muteFilter';
   import ArticleFeed from '../../../../components/ArticleFeed.svelte';
   import { isBlockedFromReads } from '$lib/reads/moderationClient';
-  import MembershipBeltBadge from '../../../../components/MembershipBeltBadge.svelte';
+  import MemberBadge from '../../../../components/MemberBadge.svelte';
   import { fetchUserStatsFromPrimal, getPrimalCache, type PrimalUserStats } from '$lib/primalCache';
   import LazarusRecoveryModal from '../../../../components/LazarusRecoveryModal.svelte';
   import ArrowCounterClockwiseIcon from 'phosphor-svelte/lib/ArrowCounterClockwise';
@@ -191,7 +193,7 @@
   const readsEmptyEmoji = READS_EMPTY_EMOJIS[Math.floor(Math.random() * READS_EMPTY_EMOJIS.length)];
   $: previewRecipes = withoutMuted(
     $muteListStore.muteList,
-    events.filter((e) => !isHiddenRecipeEvent(e))
+    withoutHidden(events, $hiddenPosts).filter((e) => !isHiddenRecipeEvent(e))
   ).slice(0, RECIPE_PREVIEW_COUNT);
   // Reads for the preview reuse the Reads tab's loader — once fetched,
   // switching to the tab shows the same list with no refetch.
@@ -1651,7 +1653,7 @@
               <span class="truncate"
                 ><CustomName pubkey={hexpubkey || ''} interactive={false} /></span
               >
-              <MembershipBeltBadge pubkey={hexpubkey || ''} size={20} />
+              <MemberBadge pubkey={hexpubkey || ''} size={20} />
             </h1>
           </button>
           {#if hexpubkey}
@@ -2128,7 +2130,12 @@
       <div class="media-grid">
         {#each shownMedia as item}
           <a href={getMediaEventUrl(item.event)} class="media-tile">
-            {#if item.type === 'video'}
+            {#if isCovered(item.event, $revealedPosts)}
+              <div class="media-tile-covered">
+                <EyeSlashIcon size={24} aria-hidden="true" />
+                {SENSITIVE_LABEL}
+              </div>
+            {:else if item.type === 'video'}
               <video
                 src={item.url}
                 class="media-tile-img"
@@ -2461,6 +2468,21 @@
     display: flex;
     align-items: center;
     justify-content: center;
+  }
+
+  .media-tile-covered {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 0.25rem;
+    width: 100%;
+    height: 100%;
+    padding: 0.5rem;
+    font-size: 0.75rem;
+    text-align: center;
+    color: var(--color-text-secondary);
+    background: var(--color-bg-secondary);
   }
 
   .media-tile-skeleton {

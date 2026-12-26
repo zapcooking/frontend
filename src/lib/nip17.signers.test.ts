@@ -62,9 +62,9 @@ vi.mock('@nostr-dev-kit/ndk', async () => {
       const { kind, content, tags, created_at } = this;
       this.raw = h.sign({ kind, content, tags, created_at });
     }
-    async publish(relaySet: { urls: string[] }) {
+    async publish(relaySet?: { urls: string[] }) {
       h.published.push(this.raw as Raw);
-      h.sentTo.push(relaySet.urls);
+      h.sentTo.push(relaySet?.urls ?? []);
     }
     rawEvent() {
       return this.raw;
@@ -78,12 +78,24 @@ vi.mock('@nostr-dev-kit/ndk', async () => {
 });
 
 import { createDmProtocol } from './dmProtocol';
-import { isNip17Supported, PRIVATE_FORMAT_FAILED, sendDirectMessage } from './nip17';
+import {
+  ACCOUNT_CHANGED,
+  clearUnwrapCache,
+  decryptNip04Event,
+  isNip17Supported,
+  PRIVATE_FORMAT_FAILED,
+  sendDirectMessage,
+  sendNip04DirectMessage,
+  unwrapGiftWrap
+} from './nip17';
+import { noteTabAccount, watchOtherTabs } from './otherTabAccount';
 
 const meKey = generateSecretKey();
 const ME = getPublicKey(meKey);
 const aliceKey = generateSecretKey();
 const ALICE = getPublicKey(aliceKey);
+const bobKey = generateSecretKey();
+const BOB = getPublicKey(bobKey);
 
 const encrypt44 = async (to: string, text: string) =>
   nip44.v2.encrypt(text, nip44.v2.utils.getConversationKey(meKey, to));
@@ -128,6 +140,7 @@ async function defaultFormat() {
 
 beforeEach(() => {
   h.user = ME;
+  noteTabAccount(ME);
   h.published = [];
   h.sentTo = [];
   h.sign = (event) => finalizeEvent(event, meKey);
@@ -219,6 +232,203 @@ describe('when auth.nostr1.com is the only inbox', () => {
       expect(h.sentTo).toEqual([['wss://alice.example'], ['wss://me.example']]);
     } finally {
       vi.useRealTimers();
+    }
+  });
+});
+
+/** What this tab hears when another tab signs in as `pubkey`. */
+let anotherTabSignsInAs: (pubkey: string) => void;
+watchOtherTabs({
+  addEventListener: (_: string, listener: (e: unknown) => void) => {
+    anotherTabSignsInAs = (newValue) =>
+      listener({ key: 'nostrcooking_loggedInPublicKey', newValue });
+  }
+} as never);
+
+describe('when the account changes while a message is being sent', () => {
+  /** When this app knows, there's no reason to ask the signer for more. */
+  const appKnows = (name: string) => !name.startsWith('the extension');
+  const formats = [
+    ['nip17', sendDirectMessage],
+    ['nip04', sendNip04DirectMessage]
+  ] as const;
+  const changes: Record<string, () => void> = {
+    'the extension switched, and this app does not know': () => {
+      h.sign = (event) => ({ ...finalizeEvent(event, bobKey) });
+    },
+    'the extension switched, and the message still names the sender': () => {
+      h.sign = (event) => ({ ...finalizeEvent(event, bobKey), pubkey: ME });
+    },
+    'another tab signed in as someone else': () => anotherTabSignsInAs(BOB),
+    'someone else signed in here': () => noteTabAccount(BOB),
+    'this account signed out here': () => {
+      noteTabAccount('');
+      h.user = '';
+    }
+  };
+  for (const [format, send] of formats) {
+    for (const [name, change] of Object.entries(changes)) {
+      for (const moment of ['encrypting', 'signing']) {
+        it(`${format}: sends nothing and says why, when ${name}, while ${moment}`, async () => {
+          const then = (f: typeof encrypt44) => async (to: string, text: string) => {
+            const sealed = await f(to, text);
+            if (moment === 'encrypting') change();
+            return sealed;
+          };
+          if (moment === 'signing') {
+            h.sign = (event) => {
+              h.sign = (e) => finalizeEvent(e, meKey);
+              change();
+              return h.sign(event);
+            };
+          }
+          useExtension({
+            nip44: { encrypt: then(encrypt44) },
+            nip04: { encrypt: then(encrypt04) }
+          });
+          const signs = vi.fn();
+          const sign = h.sign;
+          if (moment === 'encrypting' && appKnows(name)) {
+            h.sign = (event) => (signs(), sign(event));
+          }
+          await expect(send(ALICE, 'hello')).rejects.toThrow(ACCOUNT_CHANGED);
+          expect(h.published).toEqual([]);
+          expect(signs).not.toHaveBeenCalled();
+        });
+      }
+    }
+
+    it(`${format}: asks the signer for nothing once this tab is stopped`, async () => {
+      const encrypt = vi.fn(encrypt44);
+      h.sign = vi.fn(h.sign);
+      useExtension({ nip44: { encrypt }, nip04: { encrypt } });
+      anotherTabSignsInAs(BOB);
+      await expect(send(ALICE, 'hello')).rejects.toThrow(ACCOUNT_CHANGED);
+      expect(encrypt).not.toHaveBeenCalled();
+      expect(h.sign).not.toHaveBeenCalled();
+    });
+  }
+
+  it('says so too when the signer then fails', async () => {
+    const fails = async () => {
+      anotherTabSignsInAs(BOB);
+      return refuse();
+    };
+    useExtension({ nip44: { encrypt: fails }, nip04: { encrypt: encrypt04 } });
+    await expect(sendDirectMessage(ALICE, 'hello')).rejects.toThrow(ACCOUNT_CHANGED);
+  });
+
+  it("doesn't ask the next account's signer for the sender's own copy", async () => {
+    const encrypt = vi.fn(encrypt44);
+    useExtension({ nip44: { encrypt }, nip04: { encrypt: encrypt04 } });
+    const { push } = h.published;
+    h.published.push = (...events) => {
+      noteTabAccount(BOB);
+      return push.apply(h.published, events);
+    };
+    await sendDirectMessage(ALICE, 'hello');
+    expect(aliceReads()).toEqual(['hello']);
+    expect(encrypt).toHaveBeenCalledTimes(1);
+  });
+
+  it('sends nothing when it changes while looking up where to send it', async () => {
+    useExtension({ nip44: { encrypt: encrypt44 }, nip04: { encrypt: encrypt04 } });
+    h.ndk.fetchEvents = async () => {
+      anotherTabSignsInAs(BOB);
+      return new Set([{ tags: [['relay', 'wss://inbox.example']] }]);
+    };
+    await expect(sendDirectMessage(ALICE, 'hello')).rejects.toThrow(ACCOUNT_CHANGED);
+    expect(h.published).toEqual([]);
+  });
+});
+
+describe('a message that arrives while this tab is stopped', () => {
+  /** One sent to me in each format, and how this app opens it. */
+  async function arrived(): Promise<[string, () => Promise<{ content: string } | null>][]> {
+    useExtension({
+      nip44: {
+        encrypt: encrypt44,
+        decrypt: async (from: string, text: string) =>
+          nip44.v2.decrypt(text, nip44.v2.utils.getConversationKey(meKey, from))
+      },
+      nip04: { decrypt: (from: string, text: string) => nip04.decrypt(meKey, from, text) }
+    });
+    await sendDirectMessage(ALICE, 'hello');
+    const wrap = h.published.find((e) => e.tags[0][1] === ME) as never;
+    const old = finalizeEvent(
+      {
+        kind: 4,
+        created_at: 1,
+        tags: [['p', ME]],
+        content: await nip04.encrypt(aliceKey, ME, 'hello')
+      },
+      aliceKey
+    ) as never;
+    clearUnwrapCache();
+    return [
+      ['nip17', () => unwrapGiftWrap(wrap)],
+      ['nip04', () => decryptNip04Event(old, ME)]
+    ];
+  }
+  const later = () => new Promise((r) => setTimeout(r, 0));
+
+  it('opens when the tab carries on', async () => {
+    for (const [format, open] of await arrived()) {
+      anotherTabSignsInAs(BOB);
+      let opened: unknown = 'waiting';
+      const opening = open().then((m) => (opened = m?.content));
+      await later();
+      expect(opened, format).toBe('waiting');
+      anotherTabSignsInAs(ME);
+      await opening;
+      expect(opened, format).toBe('hello');
+    }
+  });
+
+  it('opens then too, when the tab was stopped while opening it', async () => {
+    for (const [format, open] of await arrived()) {
+      const { nostr } = window as unknown as { nostr: Record<string, { decrypt: unknown }> };
+      const real = Object.fromEntries(
+        Object.entries(nostr).map(([name, { decrypt }]) => [name, decrypt])
+      );
+      for (const part of Object.values(nostr)) {
+        part.decrypt = async () => {
+          anotherTabSignsInAs(BOB);
+          throw new Error('wrong account');
+        };
+      }
+      const opening = open();
+      await later();
+      for (const [name, decrypt] of Object.entries(real)) nostr[name].decrypt = decrypt;
+      anotherTabSignsInAs(ME);
+      expect((await opening)?.content, format).toBe('hello');
+    }
+  });
+
+  it('opens on the next sign-in, if someone else signed in while it was being opened', async () => {
+    const [[, open]] = await arrived();
+    const { nip44: part } = (window as unknown as { nostr: { nip44: { decrypt: unknown } } }).nostr;
+    const real = part.decrypt;
+    part.decrypt = async () => {
+      anotherTabSignsInAs(BOB);
+      throw new Error('wrong account');
+    };
+    const opening = open();
+    await later();
+    noteTabAccount(BOB);
+    expect(await opening).toBeNull();
+    part.decrypt = real;
+    noteTabAccount(ME);
+    expect((await open())?.content).toBe('hello');
+  });
+
+  it("isn't opened if someone else signs in here", async () => {
+    for (const [format, open] of await arrived()) {
+      anotherTabSignsInAs(BOB);
+      const opening = open();
+      noteTabAccount(BOB);
+      expect(await opening, format).toBeNull();
+      noteTabAccount(ME);
     }
   });
 });

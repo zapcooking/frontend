@@ -334,8 +334,9 @@
       console.log(`📡 Network load complete: ${events.length} recipes in ${(performance.now() - perfStart).toFixed(0)}ms`);
 
       // Keep what's on screen for the next visit. The next page starts from
-      // the oldest one, so none that came early can be in there.
-      if (events.length > 0) {
+      // the oldest one, so none that came early can be in there. If a relay
+      // didn't answer, don't: that visit would skip the recipes only it has.
+      if (events.length > 0 && firstPage.allAnswered) {
         try {
           await feedCacheService.setCachedFeed(events, { filter: cacheFilter });
           console.log(`💾 Cached ${events.length} recipes`);

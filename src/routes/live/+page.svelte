@@ -19,6 +19,7 @@
   import StreamCardSkeleton from '../../components/streams/StreamCardSkeleton.svelte';
   import LiveFallbackArt from '../../components/streams/LiveFallbackArt.svelte';
   import LiveShareButton from '../../components/streams/LiveShareButton.svelte';
+  import GoLiveButton from '../../components/GoLiveButton.svelte';
   import { getSiteOrigin } from '$lib/utils/share';
   import { StreamDirectory } from '$lib/streams/directory';
   import { pseudonym, runtime, streamAddress, naddrEncode } from '$lib/streams/parse';
@@ -224,20 +225,25 @@
 </svelte:head>
 
 <div class="mx-auto w-full max-w-5xl px-4 py-6">
-  <div class="mb-4 flex flex-wrap items-center gap-2">
-    {#each TABS as t (t.id)}
-      <button
-        type="button"
-        class="rounded-full px-3 py-1.5 text-sm font-semibold transition-colors cursor-pointer
-          {tab === t.id
-          ? 'bg-zinc-900 text-white dark:bg-white dark:text-zinc-900'
-          : 'border border-zinc-200 text-zinc-600 hover:bg-zinc-100 dark:border-zinc-700 dark:text-zinc-300 dark:hover:bg-zinc-800'}"
-        aria-pressed={tab === t.id}
-        on:click={() => setTab(t.id)}
-      >
-        {t.label}
-      </button>
-    {/each}
+  <!-- On a phone the four tabs fill a row, so Go live sits above them, with the title. -->
+  <div class="mb-4 flex flex-wrap items-center gap-x-2 gap-y-3">
+    <h1 class="text-xl font-bold sm:sr-only">Live</h1>
+    <div class="order-last flex w-full flex-wrap items-center gap-2 sm:order-none sm:w-auto">
+      {#each TABS as t (t.id)}
+        <button
+          type="button"
+          class="rounded-full px-3 py-1.5 text-sm font-semibold transition-colors cursor-pointer
+            {tab === t.id
+            ? 'bg-zinc-900 text-white dark:bg-white dark:text-zinc-900'
+            : 'border border-zinc-200 text-zinc-600 hover:bg-zinc-100 dark:border-zinc-700 dark:text-zinc-300 dark:hover:bg-zinc-800'}"
+          aria-pressed={tab === t.id}
+          on:click={() => setTab(t.id)}
+        >
+          {t.label}
+        </button>
+      {/each}
+    </div>
+    <div class="ml-auto"><GoLiveButton /></div>
   </div>
 
   {#if tab === 'saved'}

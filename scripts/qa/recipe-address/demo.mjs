@@ -155,15 +155,19 @@ async function openDraft(d, ...list) {
   await goTo(d.page, `${BASE}/create?draft=${list[0].id}`);
   await titled(d, list[0].title);
 }
-const titleBox = (d) => d.page.getByPlaceholder('Title', { exact: true });
+const titleBox = (d) => d.page.getByPlaceholder('Recipe name', { exact: true });
 const titled = (d, title) =>
   until(
     async () => (await titleBox(d).count()) && (await titleBox(d).inputValue()) === title,
     `the editor showing "${title}"`
   );
-const publish = (d) => d.page.getByRole('button', { name: 'Publish Recipe' }).click();
-const done = (d) => d.page.getByText('Recipe Published!').waitFor();
-const waiting = (d) => d.page.getByText('Publish queued.').first().waitFor();
+const startFresh = async (d) => {
+  await d.page.locator('.mono-root [data-mono="drafts"]').click();
+  await d.page.locator('.mono-drafts-new').click();
+};
+const publish = (d) => d.page.locator('.mono-post').click();
+const done = (d) => d.page.getByText('Recipe published!').first().waitFor();
+const waiting = (d) => d.page.getByText(/^(Recipe queued for background publishing|Publish queued\.)/).first().waitFor();
 /** Follow a link inside the running app. */
 const visit = (d, path) =>
   d.page.evaluate((href) => {
@@ -292,6 +296,7 @@ const steps = [
       await waiting(d);
       await d.page
         .getByText("We couldn't confirm that your recipe was sent. It's saved in your drafts.")
+        .first()
         .waitFor({ timeout: 60000 });
       equal((await drafts(d)).length, 1, 'drafts');
       d.refusing = false;
@@ -560,7 +565,7 @@ const steps = [
     async (d) => {
       await openDraft(d, draft('draft_1', 'Plum Cake Again', { sourceUrl: ORIGIN[0][1] }));
       await publish(d);
-      await d.page.getByText('You have already published a recipe from this link').waitFor();
+      await d.page.getByText('You already published a recipe from this source URL').first().waitFor();
       equal(titles(d), ['Plum Cake'], 'recipes');
       equal((await drafts(d)).length, 1, 'drafts');
     }
@@ -581,7 +586,7 @@ const steps = [
     async (d) => {
       const from = { sourceUrl: ORIGIN[0][1], publishedAt: Number(ORIGIN[1][1]) };
       await openDraft(d, draft('draft_1', 'Plum Cake', from), draft('draft_2', 'Stew'));
-      await d.page.getByRole('button', { name: 'Start fresh' }).click();
+      await startFresh(d);
       await titled(d, '');
       await visit(d, '/create?draft=draft_2');
       await titled(d, 'Stew');
@@ -682,13 +687,6 @@ const steps = [
     async (d) => {
       const before = d.recipes[0];
       await edit(d, before);
-      const rows = d.page.locator('li[draggable=true]');
-      await until(
-        async () =>
-          (await rows.count()) === 8 &&
-          (await rows.evaluateAll((all) => all.every((row) => row.offsetHeight > 40))),
-        'every ingredient and step open'
-      );
       await pictures(d, 'named-edit');
       await publish(d);
       await done(d);
@@ -729,7 +727,7 @@ const steps = [
       await publish(d);
       await waiting(d);
       equal((await drafts(d)).length, 1, 'drafts while waiting');
-      if (await d.page.getByText('Recipe Published!').count())
+      if (await d.page.getByText('Recipe published!').count())
         throw new Error('said it was published');
       if (process.env.SHOTS) await d.page.screenshot({ path: `${process.env.SHOTS}/waiting.png` });
       d.refusing = false;
@@ -773,7 +771,7 @@ const steps = [
         [['Leek Soup', `30023:${alice.pubkey}:${tag(d.recipes[0], 'd')}`]],
         'drafts'
       );
-      if (await d.page.getByText('Recipe Published!').count())
+      if (await d.page.getByText('Recipe published!').count())
         throw new Error('the changes left the screen');
       await publish(d);
       await done(d);
@@ -788,7 +786,7 @@ const steps = [
       await openDraft(d, draft('draft_1', 'Soup'), draft('draft_2', 'Stew'));
       await publish(d);
       await waiting(d);
-      await d.page.getByRole('button', { name: 'Start fresh' }).click();
+      await startFresh(d);
       await titled(d, '');
       await visit(d, '/create?draft=draft_2');
       await titled(d, 'Stew');
@@ -856,7 +854,7 @@ const steps = [
   ]
 ];
 async function publishFork(d) {
-  await d.page.locator('form button[type=submit]').last().click();
+  await d.page.locator('.mono-post').click();
   await d.page.waitForURL('**/recipe/naddr1*');
 }
 

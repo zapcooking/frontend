@@ -6,6 +6,7 @@
  */
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { get } from 'svelte/store';
+import { readFileSync } from 'node:fs';
 
 vi.mock('$app/environment', () => ({ browser: true }));
 vi.mock('$lib/nostr', async () => {
@@ -42,6 +43,9 @@ const { userPublickey } = await import('$lib/nostr');
 const ks = await import('./kitchenProfile');
 const chat = await import('./cheffyChat');
 const { plannerDefaultsFromProfile } = await import('$lib/kitchenProfile/planner');
+const { buildCheffyProfilePayload, cheffyProfileApplicability, earlierRequests } = await import(
+  '$lib/kitchenProfile/cheffy'
+);
 const { householdMacrosView } = await import('$lib/kitchenProfile/nourish');
 
 const ALICE = 'a1'.repeat(32);
@@ -198,6 +202,100 @@ describe('cooking preferences across Cheffy, planner and Nourish', () => {
     ks.setCheffyUsesProfile(true);
     const body = await sendAndCapture('', 'hungry');
     expect(body.kitchenProfile).toEqual({ householdServings: 2, pantryFirst: true });
+  });
+});
+
+describe('the line under the message box and the request', () => {
+  const MILK = { from: 'milk', to: 'oat milk' };
+  const SAVED = { householdServings: 4 };
+  const PANCAKES = 'Give me a pancake recipe';
+  /** What CheffyProfileControl lists for the next message. */
+  const line = (prompt: string) => {
+    const a = cheffyProfileApplicability(get(ks.activeKitchenProfile), {
+      prompt,
+      mode: 'chat',
+      earlierMessages: earlierRequests(get(chat.cheffyThread))
+    });
+    return buildCheffyProfilePayload(get(ks.activeKitchenProfile), a.applies, a.swaps);
+  };
+  const lastBody = () =>
+    JSON.parse((fetchMock.mock.calls.at(-1)![1] as RequestInit).body as string);
+
+  beforeEach(() => {
+    ks.usualSwapsFlag.set(true);
+    userPublickey.set(ALICE);
+    ks.saveKitchenProfileField('householdServings', SAVED.householdServings);
+    ks.saveUsualSwap(MILK);
+    ks.setCheffyUsesProfile(true);
+    chat.cheffyThread.set([]);
+    chat.cheffyLoading.set(false);
+  });
+
+  it('agree after each message, including one answered on the device', async () => {
+    const expected = line(PANCAKES);
+    expect(expected).toEqual({ ...SAVED, swaps: [MILK] });
+    await chat.sendCheffy(PANCAKES);
+    expect(lastBody().kitchenProfile).toEqual(expected);
+
+    // Answered with a plan draft: never sent, but the cook still said it.
+    const calls = fetchMock.mock.calls.length;
+    await chat.sendCheffy('Keto dinners this week for 6, no swaps');
+    expect(fetchMock.mock.calls.length).toBe(calls);
+    expect(line(PANCAKES)).toBeUndefined();
+    await chat.sendCheffy(PANCAKES);
+    expect(lastBody()).not.toHaveProperty('kitchenProfile');
+    expect(JSON.stringify(lastBody().messages)).not.toContain('Keto');
+  });
+
+  it('a retry sends what the first try did', async () => {
+    await chat.sendCheffy('A waffle recipe, no swaps');
+    fetchMock.mockResolvedValueOnce({ ok: false, status: 500, json: async () => ({ ok: false }) });
+    await chat.sendCheffy(PANCAKES);
+    const first = lastBody().kitchenProfile;
+    expect(first).toEqual(SAVED);
+    await chat.retryCheffy();
+    expect(lastBody().kitchenProfile).toEqual(first);
+  });
+
+  it('the /cheffy page takes both from the same list', () => {
+    const page = readFileSync('src/routes/cheffy/+page.svelte', 'utf8');
+    expect(page).toContain('$: earlierUserMessages = earlierRequests(thread);');
+    expect(page).toContain('const earlier = earlierRequests(thread);');
+    expect(page).toContain('cheffyProfileForRequest(promptForApi, mode, earlier)');
+  });
+});
+
+describe('earlierRequests', () => {
+  const user = (content: string, localOnly = false) => ({
+    role: 'user',
+    kind: 'text',
+    content,
+    localOnly
+  });
+  const reply = (kind: string) => ({ role: 'cheffy', kind, content: 'x' });
+
+  it('skips replies, Find a dinner and Find a recipe; a retry skips only the message being retried', () => {
+    const thread = [
+      user('one'),
+      reply('text'),
+      user('find', true),
+      reply('keepers'),
+      user('typed into Find a recipe', true),
+      reply('finder'),
+      user('two'),
+      reply('text'),
+      reply('finder'),
+      user('draft', true),
+      reply('plan-draft')
+    ];
+    expect(earlierRequests(thread)).toEqual(['one', 'two', 'draft']);
+    expect(earlierRequests(thread, true)).toEqual(['one', 'draft']);
+  });
+
+  it('a failed message still counts when a tapped Find a recipe answer follows it', () => {
+    const thread = [user('no swaps'), reply('text'), user('failed'), reply('finder')];
+    expect(earlierRequests(thread)).toEqual(['no swaps', 'failed']);
+    expect(earlierRequests(thread, true)).toEqual(['no swaps']);
   });
 });
 

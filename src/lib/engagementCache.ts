@@ -9,6 +9,7 @@ import { extractZapAmountSats } from './zapAmount';
 import { getEngagementTargetId, engagementTargetsNote } from './engagementTarget';
 import { raiseCount } from './engagementCounts';
 import { mutedAuthors } from './mutedAuthors';
+import { countsAccount } from './countsAccount';
 
 // Aggregator relays that index zap receipts — LNURL providers publish kind:9735
 // to these relays, which may not overlap with the app's default relay set.
@@ -145,6 +146,9 @@ interface CachedEngagement {
     topZappers?: Zapper[]; // Top zappers
   };
   timestamp: number;
+  /** Whose copy this is, and who they had muted (see MUTED PEOPLE). */
+  account: string;
+  mutes: string;
 }
 
 // Store for engagement data per event
@@ -283,7 +287,10 @@ function loadFromCache(eventId: string): CachedEngagement | null {
       localStorage.removeItem(CACHE_KEY_PREFIX + eventId);
       return null;
     }
-    
+
+    // Another account's: it leaves out who they muted and marks what they reacted with.
+    if (data.account !== account) return null;
+
     return data;
   } catch {
     return null;
@@ -344,7 +351,9 @@ function saveToCache(eventId: string, engagement: EngagementData): void {
       count: engagement.zaps.count,
       topZappers: engagement.zaps.topZappers // Include top zappers in cache
     },
-    timestamp: Date.now()
+    timestamp: Date.now(),
+    account,
+    mutes: mutesKey
   };
 
   const serialized = JSON.stringify(data);
@@ -370,23 +379,41 @@ function saveToCache(eventId: string, engagement: EngagementData): void {
 // ═══════════════════════════════════════════════════════════════
 // MUTED PEOPLE
 // Their reactions and reposts are not counted or shown; their zaps still
-// count. Who did what is kept per note, so that muting or unmuting someone
-// changes the notes on screen, and so that relay totals, which come without
-// names, can leave out the ones we know about.
+// count. Who did what is kept per note, the reader included, so that muting
+// or unmuting someone, or another account signing in, changes the notes on
+// screen, and so that relay totals, which come without names, can leave out
+// the ones we know about.
 // ═══════════════════════════════════════════════════════════════
 
 interface Contribution {
   emojis: string[];
   reposts: number;
+  zapped: boolean;
+  /** Left out of the numbers on screen: muted, and not the reader. */
+  hidden: boolean;
 }
 const contributions = new Map<string, Map<string, Contribution>>();
 let muted: ReadonlySet<string> = new Set();
+/** Tells two mute lists apart, short enough to keep with every saved copy. */
+let mutesKey = keyOf(muted);
+/** Who is reading now. Requests outlive an account, so what comes in is always judged by this. */
+let account = '';
+const isHidden = (pubkey: string) => pubkey !== account && muted.has(pubkey);
+
+function keyOf(pubkeys: ReadonlySet<string>): string {
+  let hash = 0;
+  for (const c of [...pubkeys].sort().join()) hash = (hash * 31 + c.charCodeAt(0)) | 0;
+  return `${pubkeys.size}:${hash}`;
+}
+
+/** Count this note again at the next chance, however recent its numbers are. */
+const recount = (s: EngagementData): EngagementData => ({ ...s, lastFetched: 0 });
 
 function contributionOf(targetEventId: string, pubkey: string): Contribution {
   let people = contributions.get(targetEventId);
   if (!people) contributions.set(targetEventId, (people = new Map()));
   let one = people.get(pubkey);
-  if (!one) people.set(pubkey, (one = { emojis: [], reposts: 0 }));
+  if (!one) people.set(pubkey, (one = { emojis: [], reposts: 0, zapped: false, hidden: isHidden(pubkey) }));
   return one;
 }
 
@@ -398,17 +425,29 @@ function withoutMutedPeople(
 ): number | null {
   if (total === null) return null;
   let hidden = 0;
-  for (const [pubkey, one] of contributions.get(targetEventId) ?? []) {
-    if (muted.has(pubkey)) hidden += kind === 'reactions' ? one.emojis.length : one.reposts;
+  for (const one of contributions.get(targetEventId)?.values() ?? []) {
+    if (one.hidden) hidden += kind === 'reactions' ? one.emojis.length : one.reposts;
   }
   return Math.max(0, total - hidden);
 }
 
-mutedAuthors.subscribe((next) => {
-  const before = muted;
-  muted = next;
+/** Reactions and reposts of the people we know of, for a note whose count starts over. */
+function knownSoFar(targetEventId: string): Pick<EngagementData, 'reactions' | 'reposts'> {
+  const known = getDefaultEngagement();
+  for (const [pubkey, one] of contributions.get(targetEventId) ?? []) {
+    if (one.hidden) continue;
+    for (const emoji of one.emojis) addReaction(known, emoji, pubkey === account);
+    known.reposts.count += one.reposts;
+    if (pubkey === account && one.reposts > 0) known.reposts.userReposted = true;
+  }
+  return known;
+}
+
+/** Take people off the numbers, or put them back, after the mutes or the account changed. */
+function applyHidden(): void {
   for (const [eventId, people] of contributions) {
-    const changed = [...people].filter(([pubkey]) => before.has(pubkey) !== next.has(pubkey));
+    const changed = [...people].filter(([pubkey, one]) => one.hidden !== isHidden(pubkey));
+    for (const [, one] of changed) one.hidden = !one.hidden;
     const store = engagementStores.get(eventId);
     if (changed.length === 0 || !store) continue;
     store.update((s) => {
@@ -416,11 +455,11 @@ mutedAuthors.subscribe((next) => {
       let reactions = s.reactions.count;
       let reposts = s.reposts.count;
       for (const [pubkey, one] of changed) {
-        const by = next.has(pubkey) ? -1 : 1;
+        const by = one.hidden ? -1 : 1;
         for (const emoji of one.emojis) {
           const group = groups.find((g) => g.emoji === emoji);
           if (group) group.count += by;
-          else if (by > 0) groups.push({ emoji, count: 1, userReacted: false });
+          else if (by > 0) groups.push({ emoji, count: 1, userReacted: pubkey === account });
         }
         reactions += by * one.emojis.length;
         reposts += by * one.reposts;
@@ -435,6 +474,42 @@ mutedAuthors.subscribe((next) => {
       return updated;
     });
   }
+}
+
+mutedAuthors.subscribe((next) => {
+  muted = next;
+  const key = keyOf(next);
+  if (key === mutesKey) return;
+  mutesKey = key;
+  // A saved copy, or a note that left the screen: its people aren't known, so it can't be corrected.
+  for (const [eventId, store] of engagementStores)
+    if (!processedEventIds.has(eventId)) store.update(recount);
+  applyHidden();
+});
+
+// Signing out clears everything (clearAllEngagementCaches). This is for the other ways an account
+// changes on an open page: signing in, or a sign-in that couldn't be restored. Open notes keep
+// their counts and their subscriptions; only what "you" did changes hands.
+countsAccount.subscribe((next) => {
+  if (next === account) return;
+  account = next;
+  for (const [eventId, store] of engagementStores) {
+    // Zaps sent while signed out are kept under '': they are nobody's.
+    const mine = account ? contributions.get(eventId)?.get(account) : undefined;
+    const userReactions = new Set(mine?.emojis);
+    store.update((s) => ({
+      ...recount(s),
+      reactions: {
+        ...s.reactions,
+        userReacted: userReactions.size > 0,
+        userReactions,
+        groups: s.reactions.groups.map((g) => ({ ...g, userReacted: userReactions.has(g.emoji) }))
+      },
+      reposts: { ...s.reposts, userReposted: (mine?.reposts ?? 0) > 0 },
+      zaps: { ...s.zaps, userZapped: mine?.zapped ?? false }
+    }));
+  }
+  applyHidden();
 });
 
 // ═══════════════════════════════════════════════════════════════
@@ -461,7 +536,7 @@ mutedAuthors.subscribe((next) => {
 // ═══════════════════════════════════════════════════════════════
 
 const ENGAGEMENT_FLUSH_MS = 250;
-const pendingEngagementEvents = new Map<string, { userPubkey: string; events: NDKEvent[] }>();
+const pendingEngagementEvents = new Map<string, NDKEvent[]>();
 let engagementFlushTimer: ReturnType<typeof setTimeout> | null = null;
 
 // Fetch generations: every subscription started for a note gets a token;
@@ -482,18 +557,17 @@ function beginFetchGeneration(targetEventId: string): number {
 function applyEngagementEvent(
   data: EngagementData,
   event: NDKEvent,
-  userPubkey: string,
   targetEventId: string
 ): void {
   switch (event.kind) {
     case 7: // Reaction
-      processReaction(data, event, userPubkey, targetEventId);
+      processReaction(data, event, targetEventId);
       break;
     case 6: // Repost
-      processRepost(data, event, userPubkey, targetEventId);
+      processRepost(data, event, targetEventId);
       break;
     case 9735: // Zap
-      processZap(data, event, userPubkey, targetEventId);
+      processZap(data, event, targetEventId);
       break;
     case 1: // Comment
       // Only count as comment when this note is the reply's effective
@@ -506,13 +580,10 @@ function applyEngagementEvent(
   }
 }
 
-function queueEngagementEvent(targetEventId: string, event: NDKEvent, userPubkey: string): void {
-  let entry = pendingEngagementEvents.get(targetEventId);
-  if (!entry) {
-    entry = { userPubkey, events: [] };
-    pendingEngagementEvents.set(targetEventId, entry);
-  }
-  entry.events.push(event);
+function queueEngagementEvent(targetEventId: string, event: NDKEvent): void {
+  const queued = pendingEngagementEvents.get(targetEventId);
+  if (queued) queued.push(event);
+  else pendingEngagementEvents.set(targetEventId, [event]);
   if (engagementFlushTimer === null) {
     engagementFlushTimer = setTimeout(flushAllEngagementEvents, ENGAGEMENT_FLUSH_MS);
   }
@@ -526,9 +597,9 @@ function queueEngagementEvent(targetEventId: string, event: NDKEvent, userPubkey
  * is a no-op.
  */
 function flushEngagementEvents(targetEventId: string, mode: 'periodic' | 'complete' = 'periodic'): void {
-  const entry = pendingEngagementEvents.get(targetEventId);
-  if (entry) pendingEngagementEvents.delete(targetEventId);
-  if (mode === 'periodic' && !entry) return;
+  const queued = pendingEngagementEvents.get(targetEventId);
+  if (queued) pendingEngagementEvents.delete(targetEventId);
+  if (mode === 'periodic' && !queued) return;
 
   if (mode === 'complete') {
     // Initial count is complete: NIP-45 counts may apply again.
@@ -543,11 +614,7 @@ function flushEngagementEvents(targetEventId: string, mode: 'periodic' | 'comple
 
   store.update(s => {
     const updated = { ...s };
-    if (entry) {
-      for (const event of entry.events) {
-        applyEngagementEvent(updated, event, entry.userPubkey, targetEventId);
-      }
-    }
+    for (const event of queued ?? []) applyEngagementEvent(updated, event, targetEventId);
     if (mode === 'complete') {
       // Recalculate reaction count from groups to ensure accuracy
       const sumOfGroups = updated.reactions.groups.reduce((sum, g) => sum + g.count, 0);
@@ -629,7 +696,8 @@ export function getEngagementStore(eventId: string): Writable<EngagementData> {
           topZappers: cached.zaps.topZappers || []
         },
         loading: false, // Show cached data immediately - no loading state
-        lastFetched: cached.timestamp
+        // Other mutes than now: show it, but count again.
+        lastFetched: cached.mutes === mutesKey ? cached.timestamp : 0
       }));
     }
   }
@@ -639,6 +707,8 @@ export function getEngagementStore(eventId: string): Writable<EngagementData> {
 
 // Fetch engagement data from network
 // Uses NIP-45 COUNT queries first for speed, then falls back to full event fetch
+// `userPublickey` plays no part in what counts as "you": that is always `account`,
+// because the answers may come in after another account took over.
 export async function fetchEngagement(
   ndk: NDK,
   target: NDKEvent | string,
@@ -832,15 +902,14 @@ async function runFetchEngagement(
   if (isFirstInit) {
     store.update(s => ({
       ...s,
-      reactions: { count: 0, userReacted: false, groups: [], userReactions: new Set() },
+      ...knownSoFar(eventId),
       comments: { count: 0 },
-      reposts: { count: 0, userReposted: false },
       zaps: {
         ...s.zaps,
         count: pendingOptimisticCount,
         totalAmount: pendingOptimisticAmount,
         topZappers: pendingOptimisticZappers,
-        userZapped: s.zaps.userZapped || pendingOptimisticCount > 0
+        userZapped: s.zaps.userZapped || pendingOptimisticZappers.some(z => z.pubkey === account)
       },
       loading: true
     }));
@@ -855,7 +924,7 @@ async function runFetchEngagement(
         count: Math.max(s.zaps.count, pendingOptimisticCount),
         totalAmount: Math.max(s.zaps.totalAmount, pendingOptimisticAmount),
         topZappers: pendingOptimisticZappers.length > 0 ? pendingOptimisticZappers : s.zaps.topZappers,
-        userZapped: s.zaps.userZapped || pendingOptimisticCount > 0
+        userZapped: s.zaps.userZapped || pendingOptimisticZappers.some(z => z.pubkey === account)
       },
       loading: true
     }));
@@ -949,7 +1018,7 @@ async function runFetchEngagement(
       // effective NIP-10 target is this note.
       if (!engagementTargetsNote(event.tags, event.kind, eventId)) return;
 
-      queueEngagementEvent(eventId, event, userPublickey);
+      queueEngagementEvent(eventId, event);
     });
 
     // EOSE and the timeout fallback finalize through the same path
@@ -1018,6 +1087,7 @@ export async function loadOwnReactions(
 ): Promise<Set<string>> {
   const mine = new Set<string>();
   if (!ndk || !eventId || !pubkey) return mine;
+  const askedFor = account;
   let events: Set<NDKEvent>;
   try {
     events = await Promise.race([
@@ -1037,7 +1107,7 @@ export async function loadOwnReactions(
     const emoji = reactionEmoji(event.content);
     if (emoji) mine.add(emoji);
   }
-  if (mine.size > 0) {
+  if (mine.size > 0 && account === askedFor) {
     getEngagementStore(eventId).update((s) => {
       const updated = { ...s };
       updated.reactions.userReacted = true;
@@ -1052,95 +1122,70 @@ export async function loadOwnReactions(
   return mine;
 }
 
-function processReaction(data: EngagementData, event: NDKEvent, userPublickey: string, targetEventId?: string): void {
-  // Normalize reaction content
-  const emoji = reactionEmoji(event.content);
-  if (emoji === null) return; // custom emoji shortcode we can't render
-  
-  // Check if this matches an optimistic reaction we already added
-  // This prevents double counting when the published reaction comes back through subscription
-  if (targetEventId && event.pubkey === userPublickey) {
-    const optimisticKey = `${targetEventId}:${userPublickey}:${emoji}`;
-    if (optimisticReactions.has(optimisticKey)) {
-      // This matches our optimistic reaction - don't count it again
-      console.debug('[Engagement] Skipping optimistic reaction:', emoji);
-      optimisticReactions.delete(optimisticKey); // Clean up
-      return;
-    }
-  }
-
-  // Only count one reaction per user per emoji
-  if (targetEventId) {
-    const pairKey = `${event.pubkey}:${emoji}`;
-    let pairs = processedReactionPairs.get(targetEventId);
-    if (!pairs) {
-      pairs = new Set();
-      processedReactionPairs.set(targetEventId, pairs);
-    }
-    if (pairs.has(pairKey)) return;
-    pairs.add(pairKey);
-  }
-
-  if (targetEventId && event.pubkey !== userPublickey) {
-    contributionOf(targetEventId, event.pubkey).emojis.push(emoji);
-    if (muted.has(event.pubkey)) return;
-  }
-
+function addReaction(data: EngagementData, emoji: string, mine: boolean): void {
   data.reactions.count++;
-  
-  // Track user reactions
-  if (event.pubkey === userPublickey) {
+
+  if (mine) {
     data.reactions.userReacted = true;
     data.reactions.userReactions.add(emoji);
   }
-  
+
   // Update or add to groups
   const existingGroup = data.reactions.groups.find(g => g.emoji === emoji);
   if (existingGroup) {
     existingGroup.count++;
-    if (event.pubkey === userPublickey) {
-      existingGroup.userReacted = true;
-    }
+    if (mine) existingGroup.userReacted = true;
   } else {
-    data.reactions.groups.push({
-      emoji,
-      count: 1,
-      userReacted: event.pubkey === userPublickey
-    });
+    data.reactions.groups.push({ emoji, count: 1, userReacted: mine });
   }
-  
+
   // Sort groups by count
   data.reactions.groups.sort((a, b) => b.count - a.count);
 }
 
-function processRepost(data: EngagementData, event: NDKEvent, userPublickey: string, targetEventId?: string): void {
-  // Check if this matches an optimistic repost we already added. Prevents
-  // double counting when the relay echoes our just-published kind-6 back
-  // through the subscription. Mirrors the reaction/zap optimistic-match
-  // pattern. The subscription handler's processedEventIds dedup is a second
-  // line of defense (markEventAsProcessed call in NoteRepost.svelte), but
-  // that can race if the echo arrives before publish() resolves, so this
-  // content-level check runs first.
-  if (targetEventId && event.pubkey === userPublickey) {
-    const optimisticKey = `${targetEventId}:${userPublickey}`;
-    if (optimisticReposts.has(optimisticKey)) {
-      optimisticReposts.delete(optimisticKey);
-      return;
-    }
-  }
-
-  if (targetEventId && event.pubkey !== userPublickey) {
-    contributionOf(targetEventId, event.pubkey).reposts++;
-    if (muted.has(event.pubkey)) return;
-  }
-
-  data.reposts.count++;
-  if (event.pubkey === userPublickey) {
-    data.reposts.userReposted = true;
-  }
+/** Only count one reaction per user per emoji. False if this one is already in. */
+function isNewReaction(targetEventId: string, pubkey: string, emoji: string): boolean {
+  const pairKey = `${pubkey}:${emoji}`;
+  let pairs = processedReactionPairs.get(targetEventId);
+  if (!pairs) processedReactionPairs.set(targetEventId, (pairs = new Set()));
+  if (pairs.has(pairKey)) return false;
+  pairs.add(pairKey);
+  return true;
 }
 
-function processZap(data: EngagementData, event: NDKEvent, userPublickey: string, eventId?: string): void {
+function processReaction(data: EngagementData, event: NDKEvent, targetEventId: string): void {
+  // Normalize reaction content
+  const emoji = reactionEmoji(event.content);
+  if (emoji === null) return; // custom emoji shortcode we can't render
+
+  // One we published ourselves is already in (trackOptimisticReaction): this is its echo.
+  optimisticReactions.delete(`${targetEventId}:${event.pubkey}:${emoji}`);
+  if (!isNewReaction(targetEventId, event.pubkey, emoji)) return;
+
+  const one = contributionOf(targetEventId, event.pubkey);
+  one.emojis.push(emoji);
+  if (!one.hidden) addReaction(data, emoji, event.pubkey === account);
+}
+
+function processRepost(data: EngagementData, event: NDKEvent, targetEventId: string): void {
+  const one = contributionOf(targetEventId, event.pubkey);
+  // Check if this matches an optimistic repost we already added. Prevents
+  // double counting when the relay echoes our just-published kind-6 back
+  // through the subscription. The subscription handler's processedEventIds
+  // dedup is a second line of defense (markEventAsProcessed call in
+  // NoteRepost.svelte), but that can race if the echo arrives before
+  // publish() resolves, so this content-level check runs first. The entry
+  // expires; the reader's own repost still counts once.
+  if (optimisticReposts.delete(`${targetEventId}:${event.pubkey}`)) return;
+  if (event.pubkey === account && one.reposts > 0) return;
+
+  one.reposts++;
+  if (one.hidden) return;
+  data.reposts.count++;
+  if (event.pubkey === account) data.reposts.userReposted = true;
+}
+
+function processZap(data: EngagementData, event: NDKEvent, eventId: string): void {
   const { sats: amountSats } = extractZapAmountSats(event);
   if (amountSats <= 0) return;
   // Keep data.zaps.totalAmount in millisats for backward compatibility with
@@ -1172,22 +1217,20 @@ function processZap(data: EngagementData, event: NDKEvent, userPublickey: string
   // Check if this matches an optimistic zap we already added
   let matchedOptimistic = false;
   let matchedOptimisticMillisats = 0;
-  if (eventId && zapperPubkey === userPublickey) {
-    const now = Date.now();
-    const fiveMinutesAgo = now - 5 * 60 * 1000;
+  const now = Date.now();
+  const fiveMinutesAgo = now - 5 * 60 * 1000;
 
-    for (const [key, optimistic] of optimisticZaps.entries()) {
-      const amountDiff = Math.abs(optimistic.amountMillisats - amountMillisats);
-      // Within 10% or 1 sat (1000 msat) to account for rounding
-      const amountMatch = amountDiff < optimistic.amountMillisats * 0.1 || amountDiff < 1000;
-      const timeMatch = optimistic.timestamp > fiveMinutesAgo;
+  for (const [key, optimistic] of optimisticZaps.entries()) {
+    const amountDiff = Math.abs(optimistic.amountMillisats - amountMillisats);
+    // Within 10% or 1 sat (1000 msat) to account for rounding
+    const amountMatch = amountDiff < optimistic.amountMillisats * 0.1 || amountDiff < 1000;
+    const timeMatch = optimistic.timestamp > fiveMinutesAgo;
 
-      if (key.startsWith(`${eventId}:${zapperPubkey}:`) && amountMatch && timeMatch) {
-        matchedOptimistic = true;
-        matchedOptimisticMillisats = optimistic.amountMillisats;
-        optimisticZaps.delete(key);
-        break;
-      }
+    if (key.startsWith(`${eventId}:${zapperPubkey}:`) && amountMatch && timeMatch) {
+      matchedOptimistic = true;
+      matchedOptimisticMillisats = optimistic.amountMillisats;
+      optimisticZaps.delete(key);
+      break;
     }
   }
 
@@ -1199,7 +1242,8 @@ function processZap(data: EngagementData, event: NDKEvent, userPublickey: string
     data.zaps.totalAmount = data.zaps.totalAmount - matchedOptimisticMillisats + amountMillisats;
   }
 
-  if (zapperPubkey === userPublickey) {
+  contributionOf(eventId, zapperPubkey).zapped = true;
+  if (zapperPubkey === account) {
     data.zaps.userZapped = true;
   }
 
@@ -1234,23 +1278,18 @@ function processZap(data: EngagementData, event: NDKEvent, userPublickey: string
 }
 
 // Mark a reaction/engagement event as already processed to prevent double counting
-// Call this after optimistic updates + successful publish. Init-if-absent so a
-// fast click that beats the non-awaited onMount fetchEngagement to populate
-// the Set still takes effect. A later fetchEngagement will see the Set exists
-// and take the re-entry branch (which preserves counts and starts the
-// subscription normally).
+// Call this after optimistic updates + successful publish. A note that shows a saved copy
+// has no Set yet, and must not get one here: the next fetch would take the copy for a count
+// and add every reaction to it again. That fetch starts from what trackOptimistic* put in.
 export function markEventAsProcessed(targetEventId: string, processedEventId: string): void {
-  let processed = processedEventIds.get(targetEventId);
-  if (!processed) {
-    processed = new Set();
-    processedEventIds.set(targetEventId, processed);
-  }
-  processed.add(processedEventId);
+  processedEventIds.get(targetEventId)?.add(processedEventId);
 }
 
 // Track an optimistic reaction BEFORE publishing to prevent double counting
 // Call this before publishReaction to mark that we're expecting this reaction
 export function trackOptimisticReaction(targetEventId: string, emoji: string, userPubkey: string): void {
+  if (!isNewReaction(targetEventId, userPubkey, emoji)) return;
+  contributionOf(targetEventId, userPubkey).emojis.push(emoji);
   const now = Date.now();
   const key = `${targetEventId}:${userPubkey}:${emoji}`;
   
@@ -1272,7 +1311,10 @@ export function trackOptimisticReaction(targetEventId: string, emoji: string, us
 // Clear an optimistic reaction (call on publish failure to allow retry)
 export function clearOptimisticReaction(targetEventId: string, emoji: string, userPubkey: string): void {
   const key = `${targetEventId}:${userPubkey}:${emoji}`;
-  optimisticReactions.delete(key);
+  if (!optimisticReactions.delete(key)) return;
+  processedReactionPairs.get(targetEventId)?.delete(`${userPubkey}:${emoji}`);
+  const one = contributionOf(targetEventId, userPubkey);
+  one.emojis = one.emojis.filter((e) => e !== emoji);
 }
 
 // Track an optimistic repost BEFORE publishing to prevent double counting when
@@ -1283,6 +1325,7 @@ export function trackOptimisticRepost(targetEventId: string, userPubkey: string)
   const key = `${targetEventId}:${userPubkey}`;
 
   optimisticReposts.set(key, { timestamp: now });
+  contributionOf(targetEventId, userPubkey).reposts++;
 
   // Clean up old optimistic reposts (older than 2 minutes) to bound growth
   // if a publish silently never echoed.
@@ -1297,7 +1340,7 @@ export function trackOptimisticRepost(targetEventId: string, userPubkey: string)
 // Clear an optimistic repost (call on publish failure to allow retry)
 export function clearOptimisticRepost(targetEventId: string, userPubkey: string): void {
   const key = `${targetEventId}:${userPubkey}`;
-  optimisticReposts.delete(key);
+  if (optimisticReposts.delete(key)) contributionOf(targetEventId, userPubkey).reposts--;
 }
 
 // Cleanup function for when a note is removed from view
@@ -1388,6 +1431,7 @@ export function optimisticZapUpdate(
     }
   }
 
+  contributionOf(eventId, userPublickey).zapped = true;
   store.update(s => {
     const updated = { ...s };
 
@@ -1500,6 +1544,7 @@ export function revertOptimisticZap(
         const stillHasZap = updated.zaps.topZappers.some(z => z.pubkey === userPublickey);
         if (!stillHasZap) {
           updated.zaps.userZapped = false;
+          contributionOf(eventId, userPublickey).zapped = false;
         }
       } else {
         zapper.amount = newAmount;
@@ -1646,9 +1691,8 @@ export async function batchFetchEngagement(
       const store = getEngagementStore(id);
       store.update(s => ({
         ...s,
-        reactions: { count: 0, userReacted: false, groups: [], userReactions: new Set() },
+        ...knownSoFar(id),
         comments: { count: 0 },
-        reposts: { count: 0, userReposted: false },
         zaps: { ...s.zaps, count: 0, totalAmount: 0, topZappers: [] },
         loading: true
       }));
@@ -1688,7 +1732,7 @@ export async function batchFetchEngagement(
       if (!processed || !event.id || processed.has(event.id)) return;
       processed.add(event.id);
 
-      queueEngagementEvent(targetEventId, event, userPublickey);
+      queueEngagementEvent(targetEventId, event);
     });
 
     // EOSE and the timeout fallback finalize every note in the batch

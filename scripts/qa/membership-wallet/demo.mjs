@@ -171,7 +171,6 @@ const offer = (page) => page.getByRole('button', { name: 'Open payment window' }
 
 for (const [plan, tier] of [
   ['cook-plus', 'cook'],
-  ['pro-kitchen', 'pro'],
   ['genesis', 'genesis']
 ])
   await step(`${plan}: one press pays from the wallet`, {}, async (page, s) => {
@@ -227,11 +226,9 @@ await step(
     await page.reload();
     await pendingNotice(page).waitFor();
     ensure(await page.locator('.checkout-button').isDisabled(), 'on after a reload');
-    for (const plan of ['pro-kitchen', 'genesis']) {
-      await go(page, `/membership/${plan}-checkout`);
-      await pendingNotice(page).waitFor();
-      ensure(await page.locator('.checkout-button').isDisabled(), `on for ${plan}`);
-    }
+    await go(page, '/membership/genesis-checkout');
+    await pendingNotice(page).waitFor();
+    ensure(await page.locator('.checkout-button').isDisabled(), 'on for genesis');
     ensure(s.payRequests === 1 && s.minted.length === 1 && s.stripe === 0, 'paid again');
     s.paid = true;
     await page.waitForURL(/\/membership\/confirmation\?.*tier=cook/);
@@ -274,7 +271,7 @@ const movedOn = (page) =>
   page.getByText('Another payment was started in a different tab.').waitFor();
 for (const [what, plan, query] of [
   ['the other period', 'cook-plus', '?period=monthly'],
-  ['the other plan', 'pro-kitchen', '?period=annual']
+  ['the other plan', 'genesis', '']
 ])
   await step(`two tabs, ${what}: only one is paid`, { slowFirst: true }, async (page, s) => {
     const two = await secondTab(page, plan, 'Bitcoin Lightning', query);

@@ -3,6 +3,7 @@
 	import { userPublickey } from '$lib/nostr';
 	import { editGroupMetadata, deleteGroup, uploadGroupPicture } from '$lib/nip29';
 	import { clickOutside } from '$lib/clickOutside';
+	import { SENSITIVE_LABEL } from '$lib/contentWarning';
 	import Modal from '../../../components/Modal.svelte';
 	import PlusIcon from 'phosphor-svelte/lib/Plus';
 	import DotsThreeIcon from 'phosphor-svelte/lib/DotsThree';
@@ -61,10 +62,10 @@
 		return text.length > maxLen ? text.slice(0, maxLen) + '...' : text;
 	}
 
-
-	function getLastMessagePreview(messages: { content: string }[]): string {
+	function getLastMessagePreview(messages: { content: string; warning?: string }[]): string {
 		if (messages.length === 0) return '';
-		return truncate(messages[messages.length - 1].content, 40);
+		const last = messages[messages.length - 1];
+		return last.warning === undefined ? truncate(last.content, 40) : SENSITIVE_LABEL;
 	}
 
 	function toggleMenu(e: MouseEvent, groupId: string) {

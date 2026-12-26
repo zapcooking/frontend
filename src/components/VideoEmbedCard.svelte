@@ -18,6 +18,7 @@
     isAddressableVideoKind,
     coordinateOf
   } from '$lib/nip71';
+  import { SENSITIVE_LABEL, isCovered, revealedPosts } from '$lib/contentWarning';
   import { fetchVideoByCoordinate } from '$lib/videoFetch';
   import { eventPath } from '$lib/utils/eventUrl';
   import CustomAvatar from './CustomAvatar.svelte';
@@ -43,6 +44,7 @@
 
   $: video = event ?? fetched;
   $: meta = video ? parseVideoEvent(video) : null;
+  $: covered = isCovered(video, $revealedPosts);
   $: pubkey = video?.author?.hexpubkey || video?.pubkey || coordinate?.pubkey || '';
 
   onMount(() => {
@@ -132,7 +134,7 @@
     on:keydown={handleKey}
   >
     <div class="video-poster" style="aspect-ratio: {aspect};">
-      {#if meta?.poster}
+      {#if meta?.poster && !covered}
         <img
           src={posterFallback.has(meta.poster)
             ? meta.poster
@@ -165,7 +167,7 @@
       <div class="flex items-center gap-2 min-w-0">
         <span class="video-kind-badge">{meta?.isShort ? 'SHORT' : 'VIDEO'}</span>
         <span class="video-title truncate">
-          {meta?.title || meta?.alt || 'Video'}
+          {covered ? SENSITIVE_LABEL : meta?.title || meta?.alt || 'Video'}
         </span>
       </div>
       <div class="flex items-center gap-1.5 mt-1.5 min-w-0">

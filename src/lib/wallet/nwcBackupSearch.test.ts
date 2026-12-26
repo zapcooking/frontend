@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { NDKEvent } from '@nostr-dev-kit/ndk';
 import { finalizeEvent, getPublicKey } from 'nostr-tools';
 import * as nip44 from 'nostr-tools/nip44';
 import { useWebSocketImplementation } from 'nostr-tools/relay';
@@ -118,7 +119,7 @@ describe('restoring a wallet backup', () => {
   ]) {
     it(`finds one saved by ${app}`, async () => {
       h.relays['wss://app.example'] = [saved(d, url('w'))];
-      expect(await restore()).toEqual({ connection: url('w'), app });
+      expect(await restore()).toEqual({ connection: url('w'), app, complete: true });
     });
   }
 
@@ -140,7 +141,7 @@ describe('restoring a wallet backup', () => {
     expect((await restore())?.connection).toBe(url('new'));
   });
 
-  it("a deleted backup stays deleted, whatever an older relay kept", async () => {
+  it('a deleted backup stays deleted, whatever an older relay kept', async () => {
     h.own = { status: 'known', write: ['wss://mine.example'] };
     h.relays['wss://app.example'] = [saved(SIDECAR, url('gone'), 1)];
     h.relays['wss://mine.example'] = [saved(SIDECAR, '', 2)];
@@ -196,7 +197,7 @@ describe('restoring a wallet backup', () => {
     expect(extension).toHaveBeenCalledTimes(1);
   });
 
-  it("the restore at sign-in asks for our own backup only", async () => {
+  it('the restore at sign-in asks for our own backup only', async () => {
     const fetchEvents = vi.fn(async (_: { '#d': string[] }) => new Set());
     h.ndk.fetchEvents = fetchEvents;
     expect(await restoreNwcFromNostr(ME)).toBeNull();
@@ -244,6 +245,47 @@ describe('when some relays do not answer', () => {
     await asked(2);
     await vi.advanceTimersByTimeAsync(6100);
     expect((await restored)?.app).toBe('Sidecar');
+  });
+
+  it('a deleted backup can come back then, so it says that not every relay answered', async () => {
+    h.own = { status: 'known', write: ['wss://mine.example'] };
+    h.relays['wss://app.example'] = [saved(SIDECAR, url('gone'), 1)];
+    h.relays['wss://mine.example'] = 'refuses';
+    expect(await restore()).toMatchObject({ app: 'Sidecar', complete: false });
+    h.relays['wss://mine.example'] = [];
+    expect(await restore()).toMatchObject({ app: 'Sidecar', complete: true });
+  });
+
+  it('one under an old key is saved again only when told to, so Cancel publishes nothing', async () => {
+    const OLD = '55'.repeat(32);
+    const oldKey = nip44.v2.utils.getConversationKey(bytes(OLD), ME);
+    const stored = (name: string) => (name === 'nostrcooking_privateKey' ? OLD : null);
+    vi.stubGlobal('localStorage', { getItem: stored, setItem() {}, removeItem() {} });
+    const encrypt = async (_: string, text: string) => nip44.v2.encrypt(text, key);
+    vi.stubGlobal('window', { nostr: { nip44: { encrypt, decrypt: extension } } });
+    vi.spyOn(NDKEvent.prototype, 'sign').mockResolvedValue('signature');
+    const publish = vi.spyOn(NDKEvent.prototype, 'publish').mockResolvedValue(new Set());
+    const tags = [
+      ['d', OURS],
+      ['encryption', 'nip44']
+    ];
+    const content = nip44.v2.encrypt(url('gone'), oldKey);
+    h.relays['wss://app.example'] = [
+      finalizeEvent({ kind: 30078, created_at: 1, tags, content }, bytes(SK))
+    ];
+    h.own = { status: 'known', write: ['wss://mine.example'] };
+    h.relays['wss://mine.example'] = 'refuses';
+    expect(await restore()).toMatchObject({ connection: url('gone'), complete: false });
+    h.relays['wss://mine.example'] = [];
+    const restored = await restore();
+    expect(restored).toMatchObject({ connection: url('gone'), complete: true });
+    expect(publish).not.toHaveBeenCalled();
+    await restored?.saveAgain?.();
+    expect(publish).toHaveBeenCalledTimes(1);
+    // The restore at sign-in has nobody to ask, and saves it at once.
+    h.ndk.fetchEvents = async () => new Set(h.relays['wss://app.example']);
+    expect(await restoreNwcFromNostr(ME)).toBe(url('gone'));
+    expect(publish).toHaveBeenCalledTimes(2);
   });
 
   it("an unreadable relay list isn't proof either", async () => {

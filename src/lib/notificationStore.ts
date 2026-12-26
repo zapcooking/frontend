@@ -5,6 +5,7 @@ import { NDKKind, NDKRelaySet } from '@nostr-dev-kit/ndk';
 import type { NDKEvent, NDKFilter, NDKSubscription } from '@nostr-dev-kit/ndk';
 import { userPublickey } from '$lib/nostr';
 import { muteListStore, mutedPubkeys } from '$lib/muteListStore';
+import { previewContent } from '$lib/contentWarning';
 import { hiddenPosts } from '$lib/deletedPosts';
 import { isBlockedReadsPointerClient, readsModerationVersion } from '$lib/reads/moderationClient';
 import {
@@ -20,7 +21,7 @@ import { isHellthread } from '$lib/notificationUtils';
 import { judgeReplies, nspamHiddenAuthors, warmNspam } from '$lib/nspam/spamFilter';
 import { decode as decodeBolt11 } from '@gandlaf21/bolt11-decode';
 import { extractZapAmountSats } from '$lib/zapAmount';
-import { isBlockedPubkey } from '$lib/blockedAccounts';
+import { isBlockedPubkey, isHiddenPostId } from '$lib/blockedAccounts';
 
 export interface Notification {
   id: string;
@@ -220,6 +221,7 @@ export function visibleFrom(
     (n) =>
       !hidden.has(n.id) &&
       !isBlockedPubkey(n.fromPubkey) &&
+      !isHiddenPostId(n.id) &&
       (!n.fromPubkey || (!muted.has(n.fromPubkey) && !spamHidden.has(n.fromPubkey))) &&
       !isNotificationInMutedThread(muteList, n)
   );
@@ -966,7 +968,7 @@ export function parseNotification(event: NDKEvent, userPubkey: string): Notifica
         eventId: event.id,
         targetEventId: replyToEvent,
         threadIds: threadIdsOf(event),
-        content: cleanContentForPreview(event.content || '')
+        content: cleanContentForPreview(previewContent(event))
       };
     }
 
@@ -982,7 +984,7 @@ export function parseNotification(event: NDKEvent, userPubkey: string): Notifica
         eventId: event.id,
         targetEventId: parentETag?.[1],
         threadIds: threadIdsOf(event),
-        content: cleanContentForPreview(event.content || ''),
+        content: cleanContentForPreview(previewContent(event)),
         ...(plated ? { plated } : {})
       };
     }

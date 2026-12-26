@@ -19,7 +19,9 @@
   import { keepersFlag } from '$lib/stores/keepers';
   import { kitchenEditorOf, kitchenPagesFlag } from '$lib/stores/kitchenPages';
   import { browser } from '$app/environment';
+  import { page } from '$app/stores';
   import { userPublickey } from '$lib/nostr';
+  import { otherTabAccount } from '$lib/otherTabAccount';
   import { groceryStore } from '$lib/stores/groceryStore';
   import { pantryStore } from '$lib/stores/pantryStore';
   import { plannerStore } from '$lib/stores/plannerStore';
@@ -31,6 +33,10 @@
     void groceryStore.putBackKept();
     void pantryStore.putBackKept();
   }
+
+  $: isStopped =
+    $otherTabAccount !== '' &&
+    /^\/my-kitchen\/(planner|grocery|pantry)(\/|$)/.test($page.url.pathname);
 
   const baseSections = [
     {
@@ -113,6 +119,9 @@
 
 <div class="flex flex-col gap-4">
   <SectionNav items={sections} />
-  <slot />
+  <!-- Stopped, because another tab signed in as someone else: what's typed stays, and can't be saved. -->
+  <div inert={isStopped ? true : undefined}>
+    <slot />
+  </div>
 </div>
 <KitchenSaveStatus />

@@ -19,6 +19,7 @@ import { DEFAULT_FRESH_TOPICS, FRESH_TOPIC_CANDIDATES, JUST_SERVED_MAX_AGE_SECON
 import { verifyEvent } from 'nostr-tools/pure';
 import type { ReadsModerationLists } from '$lib/reads/moderationConfig';
 import { DISCOVERY_EXCLUDED_PUBKEYS } from '$lib/discovery/exclusion';
+import { isBlockedPubkey } from '$lib/blockedAccounts';
 import { evaluateReadsContent } from '$lib/reads/moderation';
 import {
 	collect,
@@ -705,7 +706,8 @@ export function withoutExcludedAuthors(data: LandingData, excluded: ReadonlySet<
 
 /** Recheck cached candidates so last-good data cannot revive a newly blocked recipe. */
 export function moderateLandingData(input: LandingData, lists: ReadsModerationLists | null, nowSeconds = Math.floor(Date.now() / 1000), excluded: ReadonlySet<string> = DISCOVERY_EXCLUDED_PUBKEYS): LandingData {
-	const data = withoutExcludedAuthors(input, excluded);
+	const shown = withoutExcludedAuthors(input, excluded);
+	const data = { ...shown, cooks: shown.cooks.filter((cook) => !isBlockedPubkey(cook.pubkey)) };
 	const packs = (data.packs ?? []).map((card) => moderatePackCard(card, lists)).filter((card): card is PackCard => !!card);
 	const freshPool = (data.freshPool?.length ? data.freshPool : data.fresh).filter((card) => freshCardAllowed(card, nowSeconds, lists));
 	const fresh = data.fresh.filter((card) => freshCardAllowed(card, nowSeconds, lists, JUST_SERVED_MAX_AGE_SECONDS));

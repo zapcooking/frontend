@@ -15,8 +15,7 @@
   import { goto } from '$app/navigation';
   import { userPublickey } from '$lib/nostr';
   import { membershipStatusMap, queueMembershipLookup } from '$lib/stores/membershipStatus';
-  import { postComposerOpen } from '$lib/postComposerStore';
-  import { longformEditorOpen } from './reads/articleDraftStore';
+  import { monoComposerOpen } from '$lib/monoComposerStore';
   import { walletModalOpen } from '$lib/wallet/walletModalStore';
   import { loginOverlayOpen } from '$lib/stores/loginOverlay';
   import { cheffyOpen } from '$lib/stores/cheffyChat';
@@ -82,8 +81,7 @@
   // nothing when another surface (header, explore) has already asked.
   $: if (browser && signedIn) queueMembershipLookup($userPublickey);
   $: storeOverlayOpen =
-    $postComposerOpen ||
-    $longformEditorOpen ||
+    $monoComposerOpen ||
     $walletModalOpen ||
     $loginOverlayOpen ||
     $cheffyOpen ||
@@ -278,7 +276,7 @@
             {:else if tool.key === 'nourish'}
               <LeafIcon size={20} weight="fill" />
             {:else}
-              <CheffyAvatar size={36} variant="character" expression="happy" />
+              <CheffyAvatar size={36} expression="happy" />
             {/if}
           </span>
           <span class="discovery-text">
