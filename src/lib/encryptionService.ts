@@ -514,7 +514,7 @@ export async function encrypt(
       hasNip04Encrypt: !!nostr?.nip04?.encrypt
     });
     throw new Error(
-      'Your browser extension does not support encryption. Please use an extension like Alby or nos2x that supports NIP-04 or NIP-44 encryption.'
+      'Your browser extension does not support encryption. Please use one that does, such as Sidecar, Coaster or Alby.'
     );
   }
 
