@@ -299,6 +299,52 @@ const steps = {
     await d.context.close();
   },
 
+  async articles() {
+    const d = await device();
+    const { page } = d;
+    const naddr = nip19.naddrEncode({
+      kind: 30023,
+      pubkey: bob.pubkey,
+      identifier: 'field-dressing'
+    });
+    const clean = () => hidden(d, words.field, 'field.png');
+    await goTo(page, `${BASE}/user/${nip19.npubEncode(bob.pubkey)}/reads`);
+    check("a profile's article list covers it", await visible(page, 'Sensitive content'));
+    check(
+      '…title, summary and picture',
+      (await clean()) && (await hidden(d, 'start at dawn', 'field.png'))
+    );
+    await shot(d, 'articles-1-profile', page.locator('.article-card').first());
+
+    await goTo(page, `${BASE}/reads`);
+    const listed = await visible(page, 'Sensitive content');
+    check('so does the Reads page', listed);
+    check('…title and picture', await clean());
+    if (listed) await shot(d, 'articles-2-reads', page.getByText('Sensitive content').first());
+
+    // The way most readers get there: its address is /r/, while a profile links to /reads/.
+    await page.locator('.article-card', { hasText: 'Sensitive content' }).first().click();
+    await page.waitForURL('**/r/naddr1*');
+    check('a tap there opens it covered', await visible(page, 'Graphic photos'));
+    check('…without title, text or picture', await clean());
+    check('…also not in the browser tab', (await page.title()).startsWith('Sensitive content'));
+
+    await goTo(page, `${BASE}/reads/${naddr}`);
+    check('the article page says why', await visible(page, 'Graphic photos'));
+    check('…without title, text or picture', await clean());
+    check('…with one Show', (await cover(page).count()) === 1);
+    await shot(d, 'articles-3-page');
+    await pressShow(page.locator('body'));
+    check('Show brings the title', await visible(page.locator('h1'), words.field));
+    check('…and the text', await visible(page.locator('article'), 'We start at dawn'));
+    check('…with one press', (await cover(page).count()) === 0);
+    check('the browser tab keeps the title out', !(await page.title()).includes(words.field));
+    await shot(d, 'articles-4-shown');
+    await page.reload();
+    check('after a reload it is covered again', await visible(page, 'Graphic photos'));
+    await d.context.close();
+  },
+
   async notification() {
     const d = await device();
     const { page } = d;

@@ -31,6 +31,7 @@ import {
 } from './contentWarning';
 import { parseNotification } from './notificationStore';
 import { getNoteOgMeta } from './noteOg.server';
+import { getRecipeOgMeta } from './recipeOgMeta';
 import { fetchRecipeEventForOg } from './recipeOg.server';
 import { resolveReadsOgMeta, resolveRecipeOgMeta } from './recipeOgHtml.server';
 import { fetchReplyContext, prefetchReplyContexts } from './replyContext';
@@ -141,6 +142,19 @@ describe('a shared link to a sensitive post', () => {
       expect(await card([WARNING])).not.toMatch(secret);
       expect(await card([WARNING])).toContain(SENSITIVE_LABEL);
     }
+  });
+
+  it('nor in the browser tab and head of the page itself', () => {
+    // /r/ (where the Reads page and Fresh open an article) and /recipe/ both use this.
+    const head = (tags: string[][]) =>
+      JSON.stringify(
+        getRecipeOgMeta(
+          post([['d', 'secret-pie'], ['title', 'secret title'], ['image', PHOTO], ...tags])
+        )
+      );
+    expect(head([])).toMatch(secret);
+    expect(head([WARNING])).not.toMatch(secret);
+    expect(getRecipeOgMeta(post()).pageTitle).toBe(`${SENSITIVE_LABEL} - zap.cooking`);
   });
 });
 

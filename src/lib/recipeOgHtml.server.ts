@@ -24,7 +24,6 @@ import { getRecipeOgMeta, FALLBACK_RECIPE_OG, type RecipeOgMeta } from './recipe
 import { fetchRecipeEventForOg } from './recipeOg.server';
 import { fetchNoteForOg, getNoteOgMeta, FALLBACK_NOTE_OG } from './noteOg.server';
 import { fetchProfileOgMeta, FALLBACK_PROFILE_OG } from './profileOg.server';
-import { SENSITIVE_LABEL, isSensitive } from './contentWarning';
 import { probeImageDimensions } from './imageDimensions.server';
 import {
   decodeNaddr,
@@ -226,10 +225,7 @@ export async function resolveRecipeOgMeta(
   try {
     if (shouldHideOg(slug, null, lists)) return meta;
     const event = await fetchRecipeEventForOg(slug);
-    if (event && !shouldHideOg(slug, event, lists))
-      meta = isSensitive(event)
-        ? { ...meta, description: SENSITIVE_LABEL }
-        : getRecipeOgMeta(event);
+    if (event && !shouldHideOg(slug, event, lists)) meta = getRecipeOgMeta(event);
   } catch {
     /* keep fallback meta */
   }
@@ -265,10 +261,7 @@ export async function resolveReadsOgMeta(
   try {
     if (shouldHideOg(slug, null, lists)) return meta;
     const event = await fetchRecipeEventForOg(slug);
-    if (event && !shouldHideOg(slug, event, lists))
-      meta = isSensitive(event)
-        ? { ...meta, description: SENSITIVE_LABEL }
-        : getRecipeOgMeta(event);
+    if (event && !shouldHideOg(slug, event, lists)) meta = getRecipeOgMeta(event);
   } catch {
     /* keep fallback meta */
   }
