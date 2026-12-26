@@ -32,6 +32,7 @@ vi.mock('$lib/nip89', () => ({
 }));
 
 import { NDKEvent } from '@nostr-dev-kit/ndk';
+import { SIGNER_WAIT_MS, signerAnswer } from '$lib/signerWait';
 import { postComment } from './postComment';
 
 function fakeNdk() {
@@ -168,5 +169,27 @@ describe('postComment relay hints', () => {
         }
       })
     ).rejects.toThrow(/Account changed before signing/);
+  });
+
+  it('gives up on a signer that never answers, and publishes nothing if it answers later', async () => {
+    vi.useFakeTimers();
+    try {
+      const ndk = { ...fakeNdk(), assertSigner: () => {} };
+      let answer: (sig: string) => void = () => {};
+      ndk.signer.sign = vi.fn(() => new Promise<string>((done) => (answer = done)));
+      const posting = postComment(ndk as never, {
+        parentEvent: { id: ROOT_ID, kind: 1, pubkey: ROOT_AUTHOR, tags: [] } as never,
+        content: 'should not send',
+        askSigner: signerAnswer
+      }).catch((e) => e);
+      await vi.advanceTimersByTimeAsync(SIGNER_WAIT_MS + 1000);
+      expect(await posting).toMatchObject({ code: 'sign-failed', cause: { name: 'SignerSilentError' } });
+      expect(ndk.signer.sign).toHaveBeenCalledTimes(1);
+      answer('f'.repeat(128));
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(NDKEvent.prototype.publish).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

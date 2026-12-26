@@ -40,6 +40,7 @@ import {
   suggestedTagCount,
   toggleHashtag
 } from '$lib/hashtagPills';
+import { SENSITIVE_LABEL, eventForCard, isCovered, revealedPosts } from '$lib/contentWarning';
 import { publishQueue, unsentItems } from '$lib/publishQueue';
 import { QUEUED_COPY, SCHEDULED_PATH } from '$lib/unsentItems';
 import { eventIdPath } from '$lib/utils/eventUrl';
@@ -190,7 +191,8 @@ import {
   type MonoSchedulePreset
 } from '$lib/monoComposerStore';
 import { isOldDraftsOwner } from '$lib/draftStorage';
-import { postComment } from '$lib/comments/postComment';
+import { postComment, PostCommentError } from '$lib/comments/postComment';
+import { signerAnswer, SignerSilentError } from '$lib/signerWait';
 import { startMinedReply } from '$lib/comments/minedReply';
 import {
   beginReplyPublish,
@@ -5532,6 +5534,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
       }
 
       let quotedText = '';
+      const covered = isCovered(target, get(revealedPosts));
       const body = document.createElement('div');
       body.className = 'reply-target-body';
       const titleTag = Array.isArray(target.tags)
@@ -5539,7 +5542,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
         : undefined;
       if (target.kind === 30023 && titleTag) {
         const strong = document.createElement('strong');
-        strong.textContent = titleTag;
+        strong.textContent = covered ? SENSITIVE_LABEL : titleTag;
         body.append(strong);
         if (replyContext?.prompt) {
           const p = document.createElement('p');
@@ -5548,7 +5551,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
           body.append(p);
         }
       } else {
-        quotedText = target.content || '';
+        quotedText = covered ? SENSITIVE_LABEL : target.content || '';
       }
 
       card.append(labelRow, who, body);
@@ -5623,7 +5626,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
       body.className = 'reply-target-body';
 
       card.append(labelRow, who, body);
-      composer.renderQuotedText(body, target.content || '', Infinity, () => SidecarCore.makeMediaExpandable(card, body));
+      composer.renderQuotedText(body, eventForCard(target, get(revealedPosts)).content, Infinity, () => SidecarCore.makeMediaExpandable(card, body));
       replySlot.appendChild(card);
       return;
     }
@@ -5766,6 +5769,24 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
     return null;
   }
 
+  /** Wait for the signer, but not forever. The button says so if it takes a while. */
+  async function askSigner<T>(asked: Promise<T>): Promise<T> {
+    const label = postLabel.textContent;
+    const waiting = 'Waiting for signer\u2026';
+    const slow = setTimeout(() => {
+      if (posting && !destroyed) postLabel.textContent = waiting;
+    }, 5000);
+    try {
+      return await signerAnswer(asked);
+    } catch (e) {
+      assertStillHere();
+      throw e;
+    } finally {
+      clearTimeout(slow);
+      if (!destroyed && postLabel.textContent === waiting) postLabel.textContent = label;
+    }
+  }
+
   /** Verify that both the active pubkey store and NDK signer still match mountOwner before signing. */
   async function assertMountOwnerForSign(): Promise<void> {
     if (!mountOwner) return;
@@ -5774,12 +5795,13 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
     }
     // A remote signer may have dropped its connection since.
     const { getAuthManager } = await import('$lib/authManager');
-    await getAuthManager()?.ensureNip46SignerReady();
+    const authManager = getAuthManager();
+    if (authManager) await askSigner(authManager.ensureNip46SignerReady());
     const $ndk = get(ndk);
     if (!$ndk?.signer) {
       throw new Error('Not signed in');
     }
-    const user = await $ndk.signer.user();
+    const user = await askSigner($ndk.signer.user());
     if (user.pubkey !== mountOwner || me() !== mountOwner) {
       throw new Error('Account changed before signing. Your draft is saved.');
     }
@@ -5921,7 +5943,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
 
       const { getAuthManager } = await import('$lib/authManager');
       const authManager = getAuthManager();
-      if (authManager) await authManager.ensureNip46SignerReady();
+      if (authManager) await askSigner(authManager.ensureNip46SignerReady());
       await assertMountOwnerForSign();
       assertStillHere();
 
@@ -5942,7 +5964,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
 
       await assertMountOwnerForSign();
       assertStillHere();
-      await event.sign();
+      await askSigner(event.sign());
       assertStillHere();
 
       const publishRelaySet = NDKRelaySet.fromRelayUrls([...articleRelayUrls], ndkInstance!, true);
@@ -6064,7 +6086,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
 
       const { getAuthManager } = await import('$lib/authManager');
       const authManager = getAuthManager();
-      if (authManager) await authManager.ensureNip46SignerReady();
+      if (authManager) await askSigner(authManager.ensureNip46SignerReady());
       await assertMountOwnerForSign();
       assertStillHere();
 
@@ -6089,6 +6111,13 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
           opts.onRecipeDraftChange?.(saved.draftId);
         }
       }
+
+      // Signed here, not in the queue: one the signer never answered isn't
+      // queued, so it can't go out later on its own.
+      await assertMountOwnerForSign();
+      assertStillHere();
+      await askSigner(event.sign());
+      assertStillHere();
 
       const publishResult = await publishQueue.publishWithRetry(event, 'all', draftRef);
       const naddr = nip19.naddrEncode({
@@ -6605,7 +6634,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
       try {
         const { getAuthManager } = await import('$lib/authManager');
         const authManager = getAuthManager();
-        if (authManager) await authManager.ensureNip46SignerReady();
+        if (authManager) await askSigner(authManager.ensureNip46SignerReady());
         await assertMountOwnerForSign();
         assertStillHere();
 
@@ -6617,6 +6646,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
           extraTags: replyExtraTags,
           contentKind,
           signingStrategy: 'explicit-with-timeout',
+          askSigner,
           beforeSign: async () => {
             await assertMountOwnerForSign();
             assertStillHere();
@@ -6646,9 +6676,11 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
         }
       } catch (e) {
         console.error('[monocomposer] reply post failed:', e);
+        const why = e instanceof PostCommentError && e.code === 'sign-failed' ? e.cause : e;
         const msg =
-          e instanceof Error && /Account changed|^Not published/i.test(e.message)
-            ? e.message
+          why instanceof SignerSilentError ||
+          (why instanceof Error && /Account changed|^Not published/i.test(why.message))
+            ? why.message
             : "Couldn't post reply — please try again.";
         if (!destroyed) errEl.textContent = msg;
         showToast('error', msg);
@@ -6701,7 +6733,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
       try {
         const { getAuthManager } = await import('$lib/authManager');
         const authManager = getAuthManager();
-        if (authManager) await authManager.ensureNip46SignerReady();
+        if (authManager) await askSigner(authManager.ensureNip46SignerReady());
         await assertMountOwnerForSign();
         assertStillHere();
 
@@ -6719,7 +6751,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
           {
             signForSchedule: async (eventToSign, at) => {
               await assertMountOwnerForSign();
-              return signForSchedule(eventToSign, at);
+              return askSigner(signForSchedule(eventToSign, at));
             },
             scheduleEvent: async (signedEv, schedOpts) => {
               await assertMountOwnerForSign();
@@ -6805,7 +6837,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
       try {
         const { getAuthManager } = await import('$lib/authManager');
         const authManager = getAuthManager();
-        if (authManager) await authManager.ensureNip46SignerReady();
+        if (authManager) await askSigner(authManager.ensureNip46SignerReady());
         await assertMountOwnerForSign();
         assertStillHere();
 
@@ -6856,7 +6888,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
 
     await assertMountOwnerForSign();
     assertStillHere();
-    const signed = (await signAuth(template, mountOwner)) as SidecarEvent;
+    const signed = await askSigner(signAuth(template, mountOwner) as Promise<SidecarEvent>);
     assertStillHere();
     await actuallyPublish(signed, fingerprint, activeRelayMode);
   }

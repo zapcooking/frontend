@@ -34,6 +34,12 @@ export function revealPost(id: string): void {
 export const isCovered = (event: Tagged, shown: ReadonlySet<string>): boolean =>
   isSensitive(event) && !(event?.id && shown.has(event.id));
 
+/** What the composer's reply and quote cards draw: a covered post's label, with no title or pictures. */
+export const eventForCard = <T extends { kind?: number; content?: string } & NonNullable<Tagged>>(
+  event: T,
+  shown: ReadonlySet<string>
+): T => (isCovered(event, shown) ? { ...event, kind: 1, content: SENSITIVE_LABEL, tags: [] } : event);
+
 /** The post's words for a preview or anything that leaves the site. */
 export const previewContent = (event: { content?: string } & NonNullable<Tagged>): string =>
   isSensitive(event) ? SENSITIVE_LABEL : event.content || '';

@@ -13,6 +13,8 @@ const h = vi.hoisted(() => ({
   /** Held until the test lets the signer answer. */
   signer: Promise.resolve() as Promise<unknown>,
   asked: 0,
+  /** The signature itself, for each event asked about. */
+  sign: (async () => 'f'.repeat(128)) as () => Promise<string>,
   /** The relay copy's deletion, held until the test lets it finish. */
   blank: Promise.resolve(1) as Promise<number>,
   syncs: false,
@@ -47,7 +49,10 @@ vi.mock('$lib/nostr', () => ({
   ndk: writable({
     fetchEvent: async () => null,
     fetchEvents: async () => new Set(),
-    signer: { user: async () => ({ pubkey: h.pubkey }) },
+    signer: { user: async () => ({ pubkey: h.pubkey }), sign: () => h.sign() },
+    assertSigner: () => {},
+    getUser: (who: { pubkey: string }) => ({ ...who, fetchProfile: async () => null }),
+    debug: { extend: () => () => {} },
     pool: { relays: new Map() }
   }),
   ndkReady: Promise.resolve(),
@@ -97,8 +102,12 @@ vi.mock('$lib/relayListCache', () => ({
   getOutboxRelaysMany: async () => new Map(),
   relayListCache: { get: async () => null }
 }));
-vi.mock('$lib/nip65Routing', () => ({ resolveAuthorRelayHint: async () => null }));
-vi.mock('$lib/relayHints', () => ({ observedEventRelays: new Map() }));
+vi.mock('$lib/nip65Routing', () => ({
+  resolveAuthorRelayHint: async () => null,
+  resolveAuthorRelayHints: async () => new Map(),
+  buildInboxAwareRelaySet: async () => null
+}));
+vi.mock('$lib/relayHints', () => ({ observedEventRelays: () => [], replyHintAuthors: () => [], lookupRelayHint: () => '' }));
 vi.mock('$lib/mediaUpload', () => ({
   uploadImage: (_ndk: unknown, file: File) =>
     new Promise((done, fail) => h.uploads.push({ name: file.name, done, fail }))
@@ -152,7 +161,8 @@ vi.mock('./host', () => ({
     cachedProfile: () => null,
     applyAvatar: vi.fn(),
     shortNpub: (npub: string) => npub,
-    fetchPreviewProfile: async () => null
+    fetchPreviewProfile: async () => null,
+    call: async (msg: { event: object }) => ({ ...msg.event, id: 'c'.repeat(64), sig: await h.sign() })
   })
 }));
 
@@ -171,10 +181,13 @@ import { currentDraftId } from '../../components/reads/articleDraftStore';
 import { createEmptyDraft } from '$lib/articleEditor';
 import { createEmptyRecipeState } from './recipeBridge';
 import { nip19 } from 'nostr-tools';
+import { NDKEvent } from '@nostr-dev-kit/ndk';
+import { SIGNER_WAIT_MS } from '$lib/signerWait';
 import { NOTE_DRAFT, RECIPE_DRAFTS, draftKey } from '$lib/draftStorage';
 import { restoreForComposer } from '$lib/scheduledList';
 import { contentSum, loadDrafts as loadNotes, storeDrafts as storeNotes, type ComposerDraft } from '$lib/composerDrafts';
 import { deleteReplyDraft, getReplyDraft } from '$lib/replyDraftStore';
+import { revealPost } from '$lib/contentWarning';
 
 (window as unknown as Record<string, unknown>).SidecarI18n = {
   t: (k: string) => k, tn: (k: string) => k, fill: (s: string) => [s]
@@ -2156,5 +2169,144 @@ describe('the expand button', () => {
     handle.destroy();
     await mount({ tab: 'notes' });
     expect(container.querySelector('[data-mono="expand"]')).toBeNull();
+  });
+});
+
+describe('a signing app that never answers', () => {
+  const el = (name: string) => container.querySelector<HTMLButtonElement>(`[data-mono="${name}"]`)!;
+  const parentEvent = {
+    id: 'd'.repeat(64), kind: 1, pubkey: 'b'.repeat(64), content: 'Soup?', tags: [],
+    author: { pubkey: 'b'.repeat(64) }
+  } as unknown as NDKEvent;
+  const before = get(timerSettings);
+  let answer: (sig: string) => void;
+  let asked = 0;
+  let sent: ReturnType<typeof vi.spyOn>;
+  beforeEach(() => {
+    localStorage.clear();
+    sessionStorage.clear();
+    h.toasts.length = 0;
+    h.posted.length = 0;
+    h.scheduled.length = 0;
+    h.signer = Promise.resolve();
+    asked = 0;
+    h.sign = () => (asked++, new Promise((done) => (answer = done)));
+    sent = vi.spyOn(NDKEvent.prototype, 'publish').mockResolvedValue(new Set());
+    userPublickey.set('');
+    userPublickey.set(h.pubkey);
+    container = document.createElement('div');
+    document.body.replaceChildren(container);
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+    h.sign = async () => 'f'.repeat(128);
+    sent.mockRestore();
+    timerSettings.set(before);
+  });
+
+  const ways: Array<[string, () => Promise<{ opts: MountOptions; text: () => string | null; kept: string }>]> = [
+    ['a Read', async () => {
+      const id = 'draft_silent';
+      saveArticle({ ...createEmptyDraft(), id, title: 'Long', content: 'word '.repeat(60) }, false);
+      currentDraftId.set(id);
+      return { opts: { tab: 'reads' }, text: () => body().value.slice(0, 9), kept: 'word word' };
+    }],
+    ['a recipe', async () => {
+      const id = saveRecipe({ ...recipe('Bread'), ...full }, undefined, false).draftId!;
+      return {
+        opts: { tab: 'recipes', initialRecipeDraftId: id },
+        text: () => container.querySelector<HTMLInputElement>('.mono-lf-title')!.value, kept: 'Bread'
+      };
+    }],
+    ['a reply', async () => ({
+      opts: { tab: 'notes', replyContext: { parentEvent }, initialText: 'Yum' },
+      text: () => container.querySelector('.compose-editor')!.textContent, kept: 'Yum'
+    })],
+    ['a note for only some relays', async () => {
+      const draft = { id: 'n1', kind: 'note', text: 'For a few', media: [], poll: null, createdAt: 1, updatedAt: 9,
+        send: { relays: ['wss://two.example'] } };
+      storeNotes({ n1: draft as unknown as ComposerDraft }, {}, h.pubkey);
+      return {
+        opts: { tab: 'notes', initialComposerDraftId: 'n1' },
+        text: () => container.querySelector('.compose-editor')!.textContent, kept: 'For a few'
+      };
+    }]
+  ];
+  for (const [what, prepare] of ways) it(`lets go of ${what} after a while, and sends nothing if it answers later`, async () => {
+    const { opts, text, kept } = await prepare();
+    const posting: boolean[] = [];
+    const handle = await mount({ ...opts, live: true, onPostingChange: (on) => posting.push(on) });
+    timerSettings.set({ ...before, postCountdownEnabled: false });
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    el('post').click();
+    for (let i = 0; i < 200 && !asked; i++) await vi.advanceTimersByTimeAsync(10);
+    expect(asked).toBe(1);
+    expect(posting.at(-1)).toBe(true);
+    await vi.advanceTimersByTimeAsync(6000);
+    expect(el('post').textContent).toContain('Waiting for signer');
+    await vi.advanceTimersByTimeAsync(SIGNER_WAIT_MS);
+    expect(posting.at(-1)).toBe(false);
+    expect(container.textContent).toContain("Your signing app didn't answer");
+    expect(el('post').disabled).toBe(false);
+    expect(el('post').textContent).not.toContain('Waiting');
+    expect(text()).toBe(kept);
+    answer('f'.repeat(128));
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(sent).not.toHaveBeenCalled();
+    expect(h.posted).toEqual([]);
+    handle.destroy();
+  });
+
+  it('sends one that is answered in time, once', async () => {
+    const { opts } = await ways[1][1]();
+    await mount({ ...opts, live: true });
+    el('post').click();
+    await vi.waitFor(() => expect(asked).toBe(1));
+    answer('f'.repeat(128));
+    await vi.waitFor(() => expect(h.posted).toHaveLength(1));
+    expect(asked).toBe(1);
+  });
+});
+
+describe('a reply to a post its author marked sensitive', () => {
+  const post = (id: string, over: object = {}) =>
+    ({
+      id: id.repeat(64),
+      pubkey: h.pubkey,
+      kind: 1,
+      content: 'Secret words https://cdn.example/covered.jpg',
+      tags: [['content-warning', '']],
+      ...over
+    }) as never;
+  const card = () => container.querySelector<HTMLElement>('.mono-reply-target')!;
+
+  beforeEach(() => {
+    localStorage.clear();
+    userPublickey.set('');
+    userPublickey.set(h.pubkey);
+    container = document.createElement('div');
+    document.body.replaceChildren(container);
+  });
+
+  it('shows a label instead of its words and pictures', async () => {
+    const handle = await mount({ tab: 'notes', replyContext: { parentEvent: post('1') } });
+    expect(card().textContent).toContain('Sensitive content');
+    expect(card().innerHTML).not.toMatch(/Secret|covered\.jpg/);
+    handle.destroy();
+  });
+
+  it("shows a label instead of an article's title", async () => {
+    const tags = [['content-warning', ''], ['title', 'Secret title']];
+    const handle = await mount({ tab: 'notes', replyContext: { parentEvent: post('2', { kind: 30023, tags }) } });
+    expect(card().textContent).toContain('Sensitive content');
+    expect(card().innerHTML).not.toContain('Secret');
+    handle.destroy();
+  });
+
+  it('shows the post once the reader has opened it', async () => {
+    revealPost('3'.repeat(64));
+    const handle = await mount({ tab: 'notes', replyContext: { parentEvent: post('3') } });
+    expect(card().textContent).toContain('Secret words');
+    handle.destroy();
   });
 });
