@@ -257,6 +257,34 @@ it('urgent reports have no expiry, and every other one is kept for 90 days', asy
   }
 });
 
+describe('which app it came from', () => {
+  it('is kept with every reason', async () => {
+    for (const app of ['web', 'android', 'ios'])
+      for (const reason of READS_REPORT_REASONS) {
+        kv = storage();
+        await send({ reason, app });
+        expect(JSON.parse(rowsOf(kv)[0][1]).app, reason).toBe(app);
+        expect((await readReportQueue(kv)).open[0].apps).toEqual({ [app]: 1 });
+      }
+  });
+
+  it('is left out when it is missing or anything else, and the report is kept', async () => {
+    for (const app of [undefined, null, '', 'windows', 'WEB', 7, ['web'], { web: 1 }]) {
+      kv = storage();
+      expect((await send({ reason: 'spam', app })).status).toBe(200);
+      expect(JSON.parse(rowsOf(kv)[0][1])).not.toHaveProperty('app');
+      expect((await readReportQueue(kv)).open).toMatchObject([{ count: 1, apps: {} }]);
+    }
+  });
+
+  it('is the website for a report from the website', async () => {
+    const request = vi.fn(async (..._: [string, RequestInit]) => Response.json({ ok: true }));
+    vi.stubGlobal('fetch', request);
+    await submitReadsReport({ eventId: ID, pubkey: AUTHOR, reason: 'spam' });
+    expect(JSON.parse(String(request.mock.calls[0][1].body)).app).toBe('web');
+  });
+});
+
 describe('the address', () => {
   const secret = generateSecretKey();
   const { id, pubkey, sig, ...event } = finalizeEvent(
