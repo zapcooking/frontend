@@ -968,21 +968,22 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
     .compose-modes.mono-kinds { display: flex; align-self: stretch; }
     .mono-kinds .compose-mode { flex: 1 1 0; justify-content: center; }
     .compose-mode .mono-ico { color: inherit; }
-    /* Which kind is being written, at a glance, in one color: the others
-       recede (the page's ink at --quiet-ink, since this app's muted ink is
-       near-white in the dark themes), and the chosen one is full-strength
-       ink on a raised neutral fill. */
-    .mono-kinds .compose-mode { color: color-mix(in srgb, var(--text) var(--quiet-ink, 74%), transparent); transition: color 0.15s, background-color 0.15s; }
+    /* Which kind is being written, at a glance: the others in the theme's
+       secondary ink, the chosen one tinted with the theme's accent. */
+    .mono-kinds .compose-mode { color: var(--text-2); transition: color 0.15s, background-color 0.15s; }
     .mono-kinds .compose-mode:hover:not(.active) { color: var(--text); background: rgba(255, 255, 255, 0.04); }
     .mono-subrow .compose-tab:not(.active) { color: color-mix(in srgb, var(--text) var(--quiet-ink, 74%), transparent); }
     .mono-subrow .compose-tab:not(.active):hover { color: var(--text); }
-    /* Sidecar's own active tab (a raised fill sitting on a 1px ledge), in
-       the page's ink rather than the accent. */
+    /* The tint is mixed into the sheet's own color, so the label keeps its
+       contrast in every theme. The line under it is a background, so it
+       takes no room and the tabs keep their height. */
     .mono-kinds .compose-mode.active {
       color: var(--text);
-      background: color-mix(in srgb, var(--text) 12%, transparent);
-      box-shadow: 0 1px 0 var(--border-strong);
+      background: linear-gradient(var(--lav), var(--lav)) center bottom 3px / calc(100% - 24px) 2px no-repeat
+        color-mix(in srgb, var(--lav) 20%, var(--bg-2));
+      box-shadow: none;
     }
+    .mono-kinds .compose-mode.active .mono-ico { color: var(--accent-ink); }
     /* Write / Preview: underline tabs, Sidecar's own .compose-tabs. */
     .mono-subrow { display: flex; align-items: flex-end; gap: 10px; border-bottom: 1px solid var(--border); }
     .mono-subrow .compose-tabs { border-bottom: none; margin: 0 0 -1px; }
