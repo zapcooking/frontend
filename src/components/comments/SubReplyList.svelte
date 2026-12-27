@@ -15,6 +15,7 @@
   import CaretDownIcon from 'phosphor-svelte/lib/CaretDown';
   import CaretRightIcon from 'phosphor-svelte/lib/CaretRight';
   import ThreadRow from './ThreadRow.svelte';
+  import SendingPosts from '../SendingPosts.svelte';
 
   export let parentEvent: NDKEvent;
   export let parentToChildren: Map<string, NDKEvent[]>;
@@ -94,6 +95,13 @@
     {/each}
   </div>
 {/if}
+<div class="sub-replies">
+  <SendingPosts
+    targets={[parentEvent.id, ...rows.map((r) => r.event.id)]}
+    arrived={rows.map((r) => r.event)}
+    nested
+  />
+</div>
 
 <style>
   .sub-replies-toggle {

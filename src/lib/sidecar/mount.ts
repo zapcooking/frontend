@@ -294,6 +294,7 @@ import {
   endMiningOp
 } from '$lib/stores/miningOp';
 import { addPendingOp, removePendingOp } from '$lib/stores/pendingOps';
+import { addSendingPost, endSendingPost, markSendingPost } from '$lib/stores/sendingPosts';
 
 export const MONO_TABS = [
   { id: 'notes', label: 'Notes', icon: PencilSimpleIcon },
@@ -6836,6 +6837,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
       const replaces = replacesUnsent ? [replacesUnsent] : [];
       const wasPoll = asPoll;
       const opId = addPendingOp('Posting...');
+      let sendingId: string | null = null;
       let closedEarly = false;
       const closeOnce = () => {
         if (closedEarly) return;
@@ -6862,6 +6864,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
         ev.created_at = template.created_at;
 
         postLabel.textContent = 'Posting…';
+        sendingId = showSending(template, mountOwner || me(), 'sending');
         const result = await publishQueue.publishWithRetry(
           ev,
           activeRelayMode,
@@ -6870,6 +6873,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
           closeOnce
         );
         if (result.success) {
+          if (sendingId) markSendingPost(sendingId, 'sent');
           const noteLink = ev.id ? eventIdPath(ev.id) : null;
           showToast(
             'success',
@@ -6889,6 +6893,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
       } catch (e) {
         failedToSend(String((e as Error).message || e));
       } finally {
+        if (sendingId) endSendingPost(sendingId);
         removePendingOp(opId);
         setPosting(false);
         if (!destroyed) {
@@ -6914,6 +6919,20 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
   // signature covers the id; signed exactly as mined (the host signs the
   // event as built). The draft goes only once the relays have the note: a
   // stopped mine or a failed publish leaves it to open again.
+  /** The post, dimmed, in the feed behind the composer. A reply written as a note isn't one. */
+  function showSending(template: Record<string, unknown>, pubkey: string, state: 'mining' | 'sending') {
+    const tags = template.tags as string[][];
+    if (tags.some((t) => t[0] === 'e')) return null;
+    return addSendingPost({
+      pubkey,
+      targetId: null,
+      kind: template.kind as number,
+      content: template.content as string,
+      tags,
+      state
+    });
+  }
+
   function handOffToMiner(
     template: Record<string, unknown>,
     bits: number,
@@ -6957,7 +6976,12 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
     postLabel.textContent = postLabelText();
     refreshPostState();
     paintDraftsCount();
-    void mineAndPost(template, bits, draftId, wasPoll, fingerprint, mode, unsentId, postingOwner, dry, relays);
+    const sendingId = dry ? null : showSending(template, postingOwner, 'mining');
+    void mineAndPost(
+      template, bits, draftId, wasPoll, fingerprint, mode, unsentId, postingOwner, dry, relays, sendingId
+    ).finally(() => {
+      if (sendingId) endSendingPost(sendingId);
+    });
     if (!dry && opts.onClose) {
       closedByPost = true;
       opts.onClose();
@@ -6974,7 +6998,8 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
     unsentId: string | null,
     postingOwner: string,
     dry: boolean,
-    relays: string[]
+    relays: string[],
+    sendingId: string | null
   ) {
     startMiningOp(bits, powCancel);
     let signed: SidecarEvent;
@@ -7017,6 +7042,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
       return;
     }
     const opId = addPendingOp('Posting...');
+    if (sendingId) markSendingPost(sendingId, 'sending');
     try {
       const report = await doPublish(signed, mode, postingOwner, dry, relays);
       if (dry) {
@@ -7031,6 +7057,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
         showToast('error', 'No relay accepted it. Your draft is saved.');
         return;
       }
+      if (sendingId) markSendingPost(sendingId, 'sent');
       rememberPosted(fingerprint);
       if (unsentId) await publishQueue.discard(unsentId);
       if (draftId) {

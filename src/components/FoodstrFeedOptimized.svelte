@@ -68,6 +68,7 @@
   import ShareModal from './ShareModal.svelte';
   import PostActionsMenu from './PostActionsMenu.svelte';
   import NoteContent from './NoteContent.svelte';
+  import SendingPosts from './SendingPosts.svelte';
   import PollDisplay from './PollDisplay.svelte';
   import MediaCarousel from './MediaCarousel.svelte';
   import SensitiveCover from './SensitiveCover.svelte';
@@ -5480,6 +5481,10 @@
             : 'replies from people you follow'}.
         </p>
       </div>
+    {/if}
+
+    {#if !authorPubkey && filterMode !== 'replies'}
+      <SendingPosts arrived={events} />
     {/if}
 
     {#if loading}

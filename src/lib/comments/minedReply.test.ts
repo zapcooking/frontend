@@ -24,6 +24,7 @@ import { minePowIntoEvent } from '$lib/powMiner';
 import { saveReplyDraft, deleteReplyDraft, replyDraftRevision } from '$lib/replyDraftStore';
 import { miningOp, startMiningOp, endMiningOp } from '$lib/stores/miningOp';
 import { pendingOps } from '$lib/stores/pendingOps';
+import { forgetSent, sendingPosts } from '$lib/stores/sendingPosts';
 import { toasts } from '$lib/toast';
 import { startMinedReply, type ReplyDraft } from './minedReply';
 
@@ -77,11 +78,35 @@ beforeEach(() => {
   vi.spyOn(console, 'error').mockImplementation(() => {});
   toasts.set([]);
   endMiningOp();
+  forgetSent(() => true);
   // No draft on disk at hand-off unless a test says otherwise.
   mockedRevision.mockReturnValue(null);
 });
 
 describe('startMinedReply', () => {
+  it('shows the reply under the note it answers from the first moment, and leaves it once sent', async () => {
+    const seen: string[] = [];
+    const look = () => void seen.push(...get(sendingPosts).map((p) => `${p.targetId === replyTo.id} ${p.state}`));
+    mockedMine.mockImplementation(async () => look());
+    postCommentThat(async () => look());
+    await startMinedReply(options());
+    look();
+    expect(seen).toEqual(['true mining', 'true sending', 'true sent']);
+  });
+
+  it('takes it away when the mine is stopped, or no relay takes it', async () => {
+    mockedMine.mockRejectedValueOnce(new Error('pow-canceled'));
+    postCommentThat(async () => {});
+    await startMinedReply(options());
+    expect(get(sendingPosts)).toEqual([]);
+    mockedMine.mockResolvedValue(undefined);
+    postCommentThat(async () => {
+      throw new Error('relay said no');
+    });
+    await startMinedReply(options());
+    expect(get(sendingPosts)).toEqual([]);
+  });
+
   it('mines under the indicator, publishes under the pending pill, then reports success', async () => {
     const order: string[] = [];
     let bitsWhileMining: number | undefined;

@@ -32,6 +32,7 @@ import {
 } from '$lib/replyDraftStore';
 import { startMiningOp, reportMiningBest, endMiningOp } from '$lib/stores/miningOp';
 import { addPendingOp, removePendingOp } from '$lib/stores/pendingOps';
+import { addSendingPost, endSendingPost, markSendingPost } from '$lib/stores/sendingPosts';
 import { showToast } from '$lib/toast';
 import type { MediaAttachment } from '$lib/composerMedia';
 import type { PollConfig } from '$lib/polls';
@@ -116,6 +117,15 @@ export async function startMinedReply({
   // indicator may belong to the NEXT mine, which this job must not clear.
   let mineEnded = false as boolean;
 
+  const sendingId = addSendingPost({
+    pubkey,
+    targetId,
+    kind: contentKind ?? 1,
+    content,
+    tags: extraTags,
+    state: 'mining'
+  });
+
   startMiningOp(bits, powCancel);
   try {
     const { event } = await postComment(ndk, {
@@ -138,6 +148,7 @@ export async function startMinedReply({
           mineEnded = true;
         }
         opId = addPendingOp('Posting reply...');
+        markSendingPost(sendingId, 'sending');
       },
       beforeSign: pubkey
         ? async () => {
@@ -151,6 +162,7 @@ export async function startMinedReply({
         : undefined
     });
 
+    markSendingPost(sendingId, 'sent');
     if (draftIsOurs()) deleteReplyDraft(targetId);
     if (!suppressSuccessToast) {
       showToast(
@@ -205,6 +217,7 @@ export async function startMinedReply({
           : "Couldn't post reply — your draft is saved"
     );
   } finally {
+    endSendingPost(sendingId);
     if (opId) removePendingOp(opId);
     // Flight over either way — success deleted the draft, a stop or
     // failure handed the words back. From here a fresh composer mount
