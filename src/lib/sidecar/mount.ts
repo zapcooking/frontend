@@ -40,7 +40,7 @@ import {
   suggestedTagCount,
   toggleHashtag
 } from '$lib/hashtagPills';
-import { SENSITIVE_LABEL, eventForCard, isCovered, revealedPosts } from '$lib/contentWarning';
+import { SENSITIVE_LABEL, eventForCard, isCardCovered, revealedPosts } from '$lib/contentWarning';
 import { publishQueue, unsentItems } from '$lib/publishQueue';
 import { QUEUED_COPY, SCHEDULED_PATH } from '$lib/unsentItems';
 import { eventIdPath } from '$lib/utils/eventUrl';
@@ -466,10 +466,12 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
   }
   let currentTab: MonoTab = opts.tab || 'notes';
   let posting = false;
+  let sendCount = 0;
   /** While something is going out, the composer takes no input: no edits, no other
    *  draft or tab, no closing. What comes back is about what was sent. */
   function setPosting(on: boolean) {
     posting = on;
+    if (on) sendCount++;
     page.inert = on;
     opts.onPostingChange?.(on);
   }
@@ -5575,7 +5577,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
       }
 
       let quotedText = '';
-      const covered = isCovered(target, get(revealedPosts));
+      const covered = isCardCovered(target, get(revealedPosts));
       const body = document.createElement('div');
       body.className = 'reply-target-body';
       const titleTag = Array.isArray(target.tags)
@@ -6456,12 +6458,14 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
   /** Whatever goes wrong on the way, it is said and the composer is let go. */
   async function publishNow(fingerprint = '') {
     if (destroyed || posting) return;
+    const mine = sendCount + 1;
     try {
       await buildAndPublish(fingerprint);
     } catch (e) {
       failedToSend(String((e as Error)?.message || e));
     } finally {
-      if (posting) {
+      // On /create the next post can be on its way by now: that one isn't ours to let go.
+      if (posting && sendCount === mine) {
         setPosting(false);
         if (!destroyed) {
           postLabel.textContent = postLabelText();
@@ -7047,17 +7051,20 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
       }
       markMiningFound();
       // A long mine re-stamps created_at; the mined tags carry the nonce.
-      signed = (await signAuth(
-        {
-          ...template,
-          tags: mined.event.tags,
-          created_at: mined.event.created_at
-        },
-        postingOwner
-      )) as SidecarEvent;
+      signed = await signerAnswer(
+        signAuth(
+          {
+            ...template,
+            tags: mined.event.tags,
+            created_at: mined.event.created_at
+          },
+          postingOwner
+        ) as Promise<SidecarEvent>
+      );
     } catch (e) {
       endMiningOp();
       if (isPowCanceled(e)) showToast('info', 'Mining stopped. Your draft is saved.', 5000);
+      else if (e instanceof SignerSilentError) showToast('error', "Your signing app didn't answer, so nothing was sent. Your draft is saved.");
       else showToast('error', `${String((e as Error).message || e)}. Your draft is saved.`);
       return;
     }

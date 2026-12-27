@@ -179,6 +179,12 @@ describe('a quoted post its author marked sensitive', () => {
     expect(opened.innerHTML).toContain(PHOTO);
   });
 
+  it('is a label when a repost of it is quoted', async () => {
+    const inner = { id: 'e'.repeat(64), kind: 1, content: `Secret words ${PHOTO}`, tags: [warning] };
+    const { composer, ref } = setup(JSON.stringify(inner), { kind: 6, tags: [['e', inner.id]] });
+    expectCovered(await show((pane) => pane.append(composer.buildQuoteBlock(ref, {}))));
+  });
+
   it('is a label in Preview', async () => {
     const { composer, ref } = note();
     const pane = await show((el) => composer.renderNotePreview(el, `Mine\n${ref}`));

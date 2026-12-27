@@ -2444,10 +2444,17 @@ describe('a signing app that never answers', () => {
     expect(editor().textContent).toBe('');
     type('Two');
     expect(el('post').disabled).toBe(false);
+    let ready = () => {};
+    h.signer = new Promise<void>((done) => (ready = done));
+    el('post').click();
+    await vi.waitFor(() => expect(page().inert).toBe(true));
     first();
     await vi.waitFor(() => expect(h.toasts).toHaveLength(1));
+    await new Promise((done) => setTimeout(done, 20));
+    // The first one finishing doesn't unlock the second.
+    expect(page().inert).toBe(true);
     expect(editor().textContent).toBe('Two');
-    el('post').click();
+    ready();
     await vi.waitFor(() => expect(h.posted.map((p: { content: string }) => p.content)).toEqual(['One', 'Two']));
     second();
     await vi.waitFor(() => expect(h.toasts).toHaveLength(2));
