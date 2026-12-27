@@ -1,6 +1,6 @@
 <script lang="ts">
   /**
-   * Look someone up, add them, and read the picked and blocked lists.
+   * Look someone up, add them, and browse everyone in Fresh.
    *
    * Never load a name or picture for someone who is blocked, and never before the
    * blocked list has been read. Add needs that list too: on the relay it lifts a block.
@@ -19,8 +19,8 @@
     type PersonProfile,
     type SignRequest
   } from '$lib/freshAdmin';
-  import PeopleList from './PeopleList.svelte';
   import PersonRow from './PersonRow.svelte';
+  import TierLists from './TierLists.svelte';
   import { sourceText } from './words';
 
   export let sign: SignRequest;
@@ -48,6 +48,8 @@
   /** Set when an add may or may not have been saved, until they are looked up again. */
   let mustCheck = false;
 
+  let tiers: TierLists;
+
   let gone = false;
   onDestroy(() => (gone = true));
   onMount(loadLists);
@@ -66,7 +68,6 @@
 
   async function loadLists() {
     loading = true;
-    // One at a time: some signers drop a second request while the first is open.
     try {
       blocked = await askBlocked(sign);
       picked = await askPicked(sign);
@@ -76,18 +77,15 @@
       picked = null;
     }
     loading = false;
-    if (picked) void loadProfiles([...picked.map((p) => p.pubkey), ...(person ? [person] : [])]);
+    if (person) void loadProfile(person);
   }
 
-  async function loadProfiles(pubkeys: string[]) {
-    if (gone || !blocked) return;
-    const ask = pubkeys.filter((pubkey) => !blockedKeysNow().has(pubkey) && !profiles.has(pubkey));
-    if (!ask.length) return;
-    const found = await askProfiles([...new Set(ask)]);
+  async function loadProfile(pubkey: string) {
+    if (gone || !blocked || blocked.some((p) => p.pubkey === pubkey) || profiles.has(pubkey))
+      return;
+    const found = await askProfiles([pubkey]);
     profiles = new Map([...profiles, ...found]);
   }
-  // `blockedKeys` updates a tick later than `blocked`.
-  const blockedKeysNow = () => new Set((blocked ?? []).map((p) => p.pubkey));
 
   async function check(pubkey: string) {
     inFresh = 'checking';
@@ -118,7 +116,7 @@
     // After an unclear add the picked list may have changed, so it is read again.
     if (!loading && (mustCheck || !picked)) await loadLists();
     if (picked) mustCheck = false;
-    void loadProfiles([target.pubkey]);
+    void loadProfile(target.pubkey);
   }
 
   async function add() {
@@ -133,6 +131,7 @@
         : 'Added. Their posts from the last 30 days can take a while to show up.';
       note = '';
       inFresh = true;
+      void tiers?.refresh();
       try {
         picked = await askPicked(sign);
       } catch {
@@ -194,7 +193,7 @@
         {/each}
       {:else if picked && !blockedEntry && inFresh === true}
         <p class="text-sm text-caption">
-          Not a picked cook, so they’re in for another reason. This page can’t show which one yet.
+          Not a picked cook, so they’re in for another reason. Search the lists below to see why.
         </p>
       {/if}
       {#if added}<p class="mt-2" style="color: var(--color-success)">{added}</p>{/if}
@@ -223,7 +222,7 @@
         <p class="mt-2 text-sm text-caption">
           Adding can’t be undone on this page yet.
           {#if !loading && !picked}
-            Add is off until the lists below have loaded.
+            Add is off until the picked and blocked lists have loaded.
           {/if}
         </p>
       </form>
@@ -232,21 +231,14 @@
   </section>
 {/if}
 
-{#if loading}
-  <p role="status">Loading the lists…</p>
-{:else if picked && blocked}
-  <PeopleList
-    id="fresh-picked"
-    title="Picked cooks"
-    people={picked}
-    profiles={visible}
-    blocked={blockedKeys}
-  />
-  <PeopleList id="fresh-blocked" title="Blocked" people={blocked} />
-{:else}
-  <p class="text-danger" role="alert">{NO_ANSWER} The lists couldn’t be loaded.</p>
-  <button class="pill mt-2" type="button" on:click={loadLists}>Try again</button>
+{#if !loading && !picked}
+  <p class="text-danger" role="alert">
+    {NO_ANSWER} The picked and blocked lists couldn’t be loaded.
+  </p>
+  <button class="pill mb-6 mt-2" type="button" on:click={loadLists}>Try again</button>
 {/if}
+
+<TierLists bind:this={tiers} {sign} />
 
 <style>
   .pill {

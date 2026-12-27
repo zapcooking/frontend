@@ -59,18 +59,25 @@ export function addRecord(wasIn: boolean, note: string): string {
   return `[already in Fresh: ${wasIn ? 'yes' : 'no'}] ${clean}`;
 }
 
+/** One source as the relay names it (`seed:cooks`, `nip51:<key>`, `nip86:<key>`), with its note. */
+export function readSource(source: string, note: string): ListSource {
+  const [, kind, rest] = /^(seed|nip51|nip86):(\S*)$/.exec(source) ?? [];
+  if (kind === 'seed') return { from: 'built-in', note: '' };
+  if (kind === 'nip51') return { from: 'signed-list', by: rest, note: '' };
+  if (kind === 'nip86') {
+    const saved = /^\[already in Fresh: (yes|no)\] ?(.*)$/s.exec(note);
+    if (saved) return { from: 'button', by: rest, note: saved[2], wasIn: saved[1] === 'yes' };
+    return { from: 'button', by: rest, note };
+  }
+  return { from: 'other', note: note ? `${source} (${note})` : source };
+}
+
 /** The relay joins every source of one person: `seed:cooks (seed file); nip86:<key> (note)`. */
 export function readSources(reason: string): ListSource[] {
   return reason.split(/; (?=(?:seed|nip51|nip86):)/).map((part) => {
-    const [, kind, rest, note = ''] = /^(seed|nip51|nip86):(\S*)(?: \((.*)\))?$/s.exec(part) ?? [];
-    if (kind === 'seed') return { from: 'built-in', note: '' };
-    if (kind === 'nip51') return { from: 'signed-list', by: rest, note: '' };
-    if (kind === 'nip86') {
-      const saved = /^\[already in Fresh: (yes|no)\] ?(.*)$/s.exec(note);
-      if (saved) return { from: 'button', by: rest, note: saved[2], wasIn: saved[1] === 'yes' };
-      return { from: 'button', by: rest, note };
-    }
-    return { from: 'other', note: part };
+    const [, source = part, note = ''] =
+      /^((?:seed|nip51|nip86):\S*)(?: \((.*)\))?$/s.exec(part) ?? [];
+    return readSource(source, note);
   });
 }
 
@@ -95,22 +102,30 @@ async function fetchJson(url: string, init: RequestInit): Promise<{ ok: boolean;
   }
 }
 
-async function askRelay(sign: SignRequest, method: string, params: string[]): Promise<unknown> {
+/** Never passes on the relay's text or the signer's: neither belongs on screen or in a log. */
+async function signedPost(
+  sign: SignRequest,
+  url: string,
+  contentType: string,
+  body: string
+): Promise<unknown> {
   try {
-    const body = JSON.stringify({ method, params });
-    const Authorization = await sign({ method: 'POST', url: FRESH_ADMIN_URL, bodyString: body });
-    const answer = await fetchJson(FRESH_ADMIN_URL, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/nostr+json+rpc', Authorization },
-      body
-    });
-    const { result, error } = (answer.body ?? {}) as { result?: unknown; error?: unknown };
-    if (!answer.ok || error || result === undefined || result === null) throw new Error();
-    return result;
+    const Authorization = await sign({ method: 'POST', url, bodyString: body });
+    const headers = { 'Content-Type': contentType, Authorization };
+    const answer = await fetchJson(url, { method: 'POST', headers, body });
+    if (answer.ok) return answer.body;
   } catch {
-    // Never pass on the relay's text or the signer's: neither belongs on screen or in a log.
-    throw new FreshRelayError();
+    // Said below, like every other failure.
   }
+  throw new FreshRelayError();
+}
+
+async function askRelay(sign: SignRequest, method: string, params: string[]): Promise<unknown> {
+  const body = JSON.stringify({ method, params });
+  const answer = await signedPost(sign, FRESH_ADMIN_URL, 'application/nostr+json+rpc', body);
+  const { result, error } = (answer ?? {}) as { result?: unknown; error?: unknown };
+  if (error || result === undefined || result === null) throw new FreshRelayError();
+  return result;
 }
 
 async function askList(sign: SignRequest, method: string): Promise<ListedPerson[]> {
@@ -143,6 +158,87 @@ export async function askInFresh(pubkey: string): Promise<boolean> {
   } catch {
     throw new FreshRelayError();
   }
+}
+
+export const FRESH_PEOPLE_URL = 'https://feed.zap.cooking/admin/people';
+export const PEOPLE_PAGE = 50;
+export const TIER_LISTS = ['t1', 't3', 't2', 'blocked'] as const;
+export type TierList = (typeof TIER_LISTS)[number];
+
+export interface TierReason {
+  /** admin, member, recipe-author, client+recipe, client+curator, picked, followed or blocked. */
+  type: string;
+  source?: string;
+  note?: string;
+  /** Seconds, only when the relay knows it. */
+  added_at?: number;
+  /** Who follows them: at most 12, out of `count`. */
+  by?: { pubkey: string; name?: string }[];
+  count?: number;
+}
+
+export interface TierPerson {
+  pubkey: string;
+  list: TierList;
+  name?: string;
+  picture?: string;
+  reasons: TierReason[];
+}
+
+export interface TierPage {
+  /** How many people each whole list has. */
+  totals: Record<TierList, number>;
+  /** How many match the search, over all pages. */
+  found: number;
+  people: TierPerson[];
+}
+
+const isCount = (v: unknown): v is number => Number.isInteger(v) && (v as number) >= 0;
+const isKey = (v: unknown): v is string => typeof v === 'string' && HEX64.test(v);
+const isText = (v: unknown) => v === undefined || typeof v === 'string';
+
+function isReason(value: unknown): value is TierReason {
+  const r = value as TierReason | null;
+  return (
+    typeof r?.type === 'string' &&
+    isText(r.source) &&
+    isText(r.note) &&
+    (r.added_at === undefined || isCount(r.added_at)) &&
+    (r.count === undefined || isCount(r.count)) &&
+    (r.by === undefined ||
+      (Array.isArray(r.by) && r.by.every((f) => isKey(f?.pubkey) && isText(f.name))))
+  );
+}
+
+/**
+ * One page of a list, with every reason (feed relay, POST /admin/people).
+ * T1 shows who is a member: never keep, log or send on what this returns.
+ */
+export async function askTier(
+  sign: SignRequest,
+  list: TierList,
+  { search = '', offset = 0, limit = PEOPLE_PAGE } = {}
+): Promise<TierPage> {
+  const body = JSON.stringify({ list, search, offset, limit });
+  const answer = await signedPost(sign, FRESH_PEOPLE_URL, 'application/json', body);
+  const { totals, found, people } = (answer ?? {}) as Partial<TierPage>;
+  const whole =
+    !!totals &&
+    TIER_LISTS.every((name) => isCount(totals[name])) &&
+    isCount(found) &&
+    Array.isArray(people) &&
+    people.every(
+      (p) =>
+        isKey(p?.pubkey) &&
+        p.list === list &&
+        isText(p.name) &&
+        isText(p.picture) &&
+        Array.isArray(p.reasons) &&
+        p.reasons.every(isReason)
+    );
+  // Part of an answer isn't shown as a whole one.
+  if (!whole) throw new FreshRelayError();
+  return { totals, found, people };
 }
 
 export type AddResult =
