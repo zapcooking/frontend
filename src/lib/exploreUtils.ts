@@ -66,7 +66,7 @@ export type PopularCook = {
 };
 
 // Cache for popular cooks
-const POPULAR_COOKS_CACHE_KEY = 'zc_popular_cooks_v1';
+const POPULAR_COOKS_CACHE_KEY = 'zc_popular_cooks_v2';
 const POPULAR_COOKS_CACHE_TTL = 10 * 60 * 1000; // 10 minutes
 
 interface PopularCooksCache {
