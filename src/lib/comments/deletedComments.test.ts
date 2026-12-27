@@ -68,7 +68,9 @@ function relay(stored: NostrEvent[]) {
       }, 10);
       return {
         on: (name: string, handler: Handler) => s.on.set(name, handler),
-        stop: () => open.delete(s)
+        stop: () => open.delete(s),
+        eosesSeen: new Set(),
+        relayFilters: new Map()
       };
     }
   };
@@ -120,11 +122,13 @@ describe("a recipe's deleted comments", () => {
     // A relay gives Ann's comment as Ben's, and Ben's own request to delete it.
     const wrong = { ...first, pubkey: answer.pubkey };
     await visit(relay([wrong, request(ben, first)]));
-    expect(kept.get('zc_deleted_posts')).toBeUndefined();
+    expect(kept.size).toBe(0);
   });
 
   it('stay away on the next visit, when no relay sends the request again', async () => {
     await visit(relay([first, answer, request(ann, first)]));
+    // Not on the list of posts deleted here.
+    expect([...kept.keys()]).toEqual(['zc_deleted_comments']);
     const { texts } = await visit(relay([first, answer]));
     expect(texts()).toEqual(['answer']);
   });

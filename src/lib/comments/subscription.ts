@@ -33,7 +33,7 @@ import type NDK from '@nostr-dev-kit/ndk';
 import type { NDKEvent, NDKSubscription } from '@nostr-dev-kit/ndk';
 import { writable, derived, type Readable, type Writable } from 'svelte/store';
 import { mutedPubkeys } from '$lib/muteListStore';
-import { hiddenPosts, markPostDeleted } from '$lib/deletedPosts';
+import { hiddenPosts, markCommentDeleted } from '$lib/deletedPosts';
 import { createCommentFilter, isAddressableRoot } from '$lib/commentFilters';
 import { watchDeletedComments } from './deletedComments';
 import { judgeReplies, nspamHiddenAuthors } from '$lib/nspam/spamFilter';
@@ -105,8 +105,8 @@ export function createCommentSubscription(
 
   const filter = createCommentFilter(root);
   const subscription: NDKSubscription = ndk.subscribe(filter, { closeOnEose });
-  // Kept with the posts deleted here, so they stay away on the next visit too.
-  const deletions = isAddressableRoot(root) ? watchDeletedComments(ndk, markPostDeleted) : null;
+  // Kept in the browser, so they stay away on the next visit too.
+  const deletions = isAddressableRoot(root) ? watchDeletedComments(ndk, markCommentDeleted) : null;
 
   // Buffer arrivals so a busy thread's initial EOSE burst (or a burst of
   // realtime replies) applies as ONE store update + sort instead of a

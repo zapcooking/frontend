@@ -17,6 +17,8 @@ import type { NostrEvent } from '$lib/relayCollect';
 const CHUNK = 100;
 /** Comments come in from several relays, moments apart. */
 const WAIT_MS = 300;
+/** How long relays get to answer before a request is stopped anyway, in half seconds. */
+const PATIENCE = 20;
 
 export interface DeletedCommentsWatch {
   add(comments: readonly NDKEvent[]): void;
@@ -30,6 +32,15 @@ function isIntact(comment: NostrEvent): boolean {
   } catch {
     return false;
   }
+}
+
+/**
+ * NDK never closes a request on a relay that was still answering when it was
+ * stopped, so this waits for the answers.
+ */
+function stopOnceAnswered(sub: NDKSubscription, tries = PATIENCE): void {
+  if (tries === 0 || sub.eosesSeen.size >= (sub.relayFilters?.size ?? 0)) sub.stop();
+  else setTimeout(() => stopOnceAnswered(sub, tries - 1), 500);
 }
 
 /** Calls `onDeleted` with the id of each comment its own author asked to delete. */
@@ -65,13 +76,16 @@ export function watchDeletedComments(
       filters.push({ kinds: [5], '#e': ids.slice(i, i + CHUNK) });
     }
     const previous = sub;
-    // Only relays: NDK's cache keeps requests without their signatures.
+    // Only relays: NDK's cache keeps requests without their signatures. Not
+    // grouped: NDK would add it to the previous one, and not ask a relay that is
+    // still answering that.
     sub = ndk.subscribe(filters, {
       closeOnEose: false,
+      groupable: false,
       cacheUsage: NDKSubscriptionCacheUsage.ONLY_RELAY
     });
     sub.on('event', onRequest);
-    previous?.stop();
+    if (previous) stopOnceAnswered(previous);
   }
 
   return {
@@ -85,7 +99,7 @@ export function watchDeletedComments(
       stopped = true;
       if (timer !== null) clearTimeout(timer);
       timer = null;
-      sub?.stop();
+      if (sub) stopOnceAnswered(sub);
       sub = null;
     }
   };

@@ -49,11 +49,14 @@ function keptIds(key: string): [Readable<ReadonlySet<string>>, (id: string) => v
 }
 
 export const [deletedPosts, markPostDeleted] = keptIds('zc_deleted_posts');
+/** By other people, so on a list of its own: theirs can't push out what was deleted here. */
+export const [deletedComments, markCommentDeleted] = keptIds('zc_deleted_comments');
 export const [reportedPosts, markPostReported] = keptIds('zc_reported_posts');
 
 export const hiddenPosts: Readable<ReadonlySet<string>> = derived(
-  [deletedPosts, reportedPosts, blockedEventIds],
-  ([deleted, reported, blocked]) => new Set([...deleted, ...reported, ...blocked])
+  [deletedPosts, deletedComments, reportedPosts, blockedEventIds],
+  ([deleted, comments, reported, blocked]) =>
+    new Set([...deleted, ...comments, ...reported, ...blocked])
 );
 
 /**
