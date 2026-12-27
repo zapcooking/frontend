@@ -239,6 +239,10 @@ export const PROFILE_FIELD_ALIASES: Record<string, string[]> = {
  * Every key not named in `changes` passes through untouched, except
  * `aliases` of a changed key that the content already has: those get the
  * same change (never added when absent).
+ *
+ * Any change also corrects a `displayName` that disagrees with
+ * `display_name`: some clients read the deprecated key first and would
+ * keep showing an old name. The iOS and Android apps do the same.
  */
 export function applyKind0Changes(
   content: Record<string, unknown>,
@@ -253,6 +257,8 @@ export function applyKind0Changes(
       else next[k] = value;
     }
   }
+  const name = next.display_name;
+  if ('displayName' in next && typeof name === 'string' && name.trim()) next.displayName = name;
   return next;
 }
 

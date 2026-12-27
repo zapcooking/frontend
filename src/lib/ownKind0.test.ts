@@ -408,6 +408,25 @@ describe('applyKind0Changes / changedFormFields', () => {
     expect(RICH.website).toBe('https://cook.test'); // input not mutated
   });
 
+  it('any change corrects a displayName that disagrees with display_name', () => {
+    const stale = { ...RICH, displayName: 'Old Name' };
+    expect(applyKind0Changes(stale, { lud16: 'cook@zap.test' })).toEqual({
+      ...RICH,
+      displayName: 'The Cook',
+      lud16: 'cook@zap.test'
+    });
+    expect(stale.displayName).toBe('Old Name'); // input not mutated
+  });
+
+  it('a displayName is kept when display_name is missing or blank, and never added', () => {
+    const { display_name: _d, ...noName } = RICH;
+    const only = { ...noName, displayName: 'Only Name' };
+    expect(applyKind0Changes(only, { about: 'x' })).toEqual({ ...only, about: 'x' });
+    const blank = { ...only, display_name: ' ' };
+    expect(applyKind0Changes(blank, { about: 'x' })).toEqual({ ...blank, about: 'x' });
+    expect(applyKind0Changes(RICH, { about: 'x' })).not.toHaveProperty('displayName');
+  });
+
   it('a form applies only the fields the user changed (trimmed)', () => {
     const initial = { name: 'cook', about: 'old bio', picture: 'stale.png', website: 'w' };
     const current = { name: 'cook ', about: 'new bio', picture: 'stale.png', website: '' };
