@@ -20,6 +20,9 @@ export const MONO_LEGACY_RECIPE_DRAFT = 'zapcooking_mono_recipe_draft';
 export const MONO_LEGACY_ARTICLE_DRAFT = 'zapcooking_mono_article_draft';
 const OLD_DRAFTS_OWNER = 'zapcooking_old_drafts_owner';
 
+/** How long relays keep an uploaded draft (DEFAULT_EXPIRATION_DAYS in nip37DraftService). */
+export const RELAYS_KEEP_MS = 90 * 24 * 60 * 60 * 1000;
+
 /** Where `owner`'s drafts are; '' is nobody signed in. */
 export const draftKey = (base: string, owner: string) => `${base}:${owner || 'signed-out'}`;
 

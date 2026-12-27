@@ -114,7 +114,7 @@ async function readItems(store: Store, limit = MAX_UNLABELLED) {
   const items = new Map<string, Item>();
   const closed = new Map<string, number>();
   for (const row of rows) {
-    const { kind, eventId, pubkey, naddr, addressChecked = false, note } = row.summary;
+    const { kind, eventId, pubkey, naddr, addressChecked = false, app, note } = row.summary;
     if (kind !== 'report') continue;
     const urgent = row.key.startsWith(URGENT_PREFIX);
     const reason = row.summary.reason ?? 'other';
@@ -132,6 +132,7 @@ async function readItems(store: Store, limit = MAX_UNLABELLED) {
         addressChecked,
         count: 0,
         reasons: {},
+        apps: {},
         first: row.at,
         last: row.at,
         notes: [],
@@ -147,6 +148,7 @@ async function readItems(store: Store, limit = MAX_UNLABELLED) {
     item.naddr ||= naddr;
     item.count += 1;
     item.reasons[reason] = (item.reasons[reason] ?? 0) + 1;
+    if (app) item.apps[app] = (item.apps[app] ?? 0) + 1;
     item.first = row.at;
     if (note) item.withNotes.push(row);
 

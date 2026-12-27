@@ -112,7 +112,7 @@ describe('startMinedReply', () => {
     expect(get(pendingOps)).toEqual([]);
     expect(get(miningOp)).toBeNull();
     expect(get(toasts)[0]).toMatchObject({ variant: 'success', message: 'Reply published' });
-    expect(get(toasts)[0].link?.href).toMatch(/^\/note1/);
+    expect(get(toasts)[0].link?.href).toMatch(/^\/nevent1/);
     // The draft the composer handed over is spent.
     expect(mockedDelete).toHaveBeenCalledWith(replyTo.id);
     expect(mockedSave).not.toHaveBeenCalled();

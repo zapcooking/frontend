@@ -405,13 +405,47 @@ describe('a card payment', () => {
     expect(pantry.payments).toEqual([]);
   });
 
-  it("can't be claimed by another account", async () => {
-    const payment = card('p1');
-    expect((await payment.page(OTHER)).status).toBe(403);
-    const nobody = card('p2', { metadata: { pubkey: undefined } });
-    expect((await nobody.page(OTHER)).status).toBe(200);
-    expect((await nobody.page(ME)).body.notice).toEqual({ kind: 'held' });
-    expect(pantry.find(ME)).toBeUndefined();
+  // ZC-SEC-009
+  describe("must name the account it's for", () => {
+    for (const [what, pubkey] of [
+      ['no account', undefined],
+      ['an empty account', ''],
+      ['another account', OTHER]
+    ] as const) {
+      it(`${what}: refused, and nothing reaches Pantry`, async () => {
+        const send = vi.spyOn(pantry, 'fetch');
+        vi.stubGlobal('fetch', send);
+        const { status, body } = await card('p1', { metadata: { pubkey } }).page();
+        expect(status).toBe(403);
+        expect(body.notice).toEqual({ kind: 'unmatched' });
+        expect(send).not.toHaveBeenCalled();
+      });
+    }
+
+    it('no details at all: refused', async () => {
+      const payment = card('p1');
+      stripe.sessions.get('p1').metadata = null;
+      expect((await payment.page()).status).toBe(403);
+      expect(pantry.payments).toEqual([]);
+    });
+
+    it('the webhook registers nothing for one with no account', async () => {
+      const { status } = await card('p1', { metadata: { pubkey: undefined } }).webhook();
+      expect(status).toBe(200);
+      expect(pantry.payments).toEqual([]);
+    });
+
+    it('the right account counts, also with capital letters in the key', async () => {
+      expect((await card('p1').page()).status).toBe(200);
+      expect((await card('p1').page(ME.toUpperCase())).status).toBe(200);
+      const capitals = card('p2', {
+        subscription: undefined,
+        metadata: { pubkey: ME.toUpperCase() }
+      });
+      expect((await capitals.page()).status).toBe(200);
+      expect(pantry.payments).toHaveLength(2);
+      expect(monthsLeft()).toBe(24);
+    });
   });
 
   it('of one of the first Founders is held, though Pantry has no seat for them', async () => {

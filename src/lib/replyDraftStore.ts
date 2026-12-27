@@ -1,6 +1,7 @@
 import { writable } from 'svelte/store';
 import type { MediaAttachment } from '$lib/composerMedia';
 import type { PollConfig } from '$lib/polls';
+import type { PollDraft, SendChoices } from '$lib/composerDrafts';
 
 /**
  * Reply drafts — auto-saved when a reply composer closes with unsent
@@ -30,6 +31,11 @@ export interface ReplyDraftRecord {
   text: string;
   media: MediaAttachment[];
   poll: PollConfig | null;
+  /** The same poll as the composer holds it, with what `poll` has no place for. */
+  pollDraft?: PollDraft | null;
+  /** The tab it was being written on. Drafts from before this open on their poll. */
+  tab?: 'notes' | 'polls';
+  send?: SendChoices;
   /** Short display snippet for the dock pill. */
   preview: string;
   savedAt: number;
@@ -89,15 +95,8 @@ function persist(map: Map<string, ReplyDraftRecord>): void {
   }
 }
 
-/** Live list of the member's reply drafts, newest first (dock reads this). */
+/** Live list of the member's reply drafts, newest first. */
 export const replyDraftsStore = writable<ReplyDraftRecord[]>([]);
-
-/**
- * True while the DraftDock tabs are docked along the bottom edge. The
- * back-to-top button shares that bottom zone; it lifts above the tabs
- * instead of fighting them for the same spot.
- */
-export const draftDockVisible = writable(false);
 
 /**
  * Set by the reply dock when the member taps a draft pill: the target
@@ -135,7 +134,14 @@ export function hasReplyDraftContent(
 export function saveReplyDraft(
   targetId: string,
   pubkey: string,
-  draft: { text: string; media: MediaAttachment[]; poll: PollConfig | null }
+  draft: {
+    text: string;
+    media: MediaAttachment[];
+    poll: PollConfig | null;
+    pollDraft?: PollDraft | null;
+    tab?: 'notes' | 'polls';
+    send?: SendChoices;
+  }
 ): void {
   if (!targetId || !pubkey) return;
   if (!hasReplyDraftContent(draft.text, draft.media, draft.poll)) {
@@ -148,6 +154,9 @@ export function saveReplyDraft(
     text: draft.text,
     media: draft.media,
     poll: draft.poll,
+    ...(draft.poll && draft.pollDraft ? { pollDraft: draft.pollDraft } : {}),
+    ...(draft.tab ? { tab: draft.tab } : {}),
+    ...(draft.send ? { send: draft.send } : {}),
     preview: draftPreview(draft.text, draft.media, draft.poll),
     // Strictly increasing per target, so two saves inside one millisecond
     // still read as different revisions (see replyDraftRevision).
@@ -243,4 +252,62 @@ export function endReplyPublish(targetId: string): void {
     next.delete(targetId);
     return next;
   });
+}
+
+/**
+ * Patch finished upload URLs onto an existing stored reply draft matched by
+ * `localId`, leaving its text, poll, and alt edits untouched and never
+ * resurrecting a reply draft deleted while the upload was in flight.
+ */
+export function patchReplyDraftUploadedMedia(
+  targetId: string,
+  pubkey: string,
+  updates: Array<{ localId: string; media: { url?: string; isVideo?: boolean } }>
+): boolean {
+  if (!targetId || !pubkey || !updates.length) return false;
+  const rec = getReplyDraft(targetId, pubkey);
+  if (!rec || !rec.media.length) return false;
+  const byLocalId = new Map<string, { url: string; isVideo?: boolean }>();
+  for (const u of updates) {
+    if (u?.localId && u.media?.url) {
+      byLocalId.set(u.localId, { url: u.media.url, isVideo: u.media.isVideo });
+    }
+  }
+  if (!byLocalId.size) return false;
+
+  let changed = false;
+  const nextMedia = rec.media.map((m) => {
+    const localId = (m as unknown as { localId?: string })?.localId;
+    if (!localId) return m;
+    const uploaded = byLocalId.get(localId);
+    if (!uploaded) return m;
+    changed = true;
+    return {
+      url: uploaded.url,
+      ...(m.alt ? { alt: m.alt } : {}),
+      ...(uploaded.isVideo ? { isVideo: true } : { isVideo: false })
+    } as MediaAttachment;
+  });
+
+  if (!changed) return false;
+  records.set(targetId, { ...rec, media: nextMedia });
+  persist(records);
+  return true;
+}
+
+/**
+ * Combine account-scoped note/poll drafts with reply drafts for Sidecar's
+ * staged-media orphan sweep. Returns `null` when `scopedDrafts` is `null`
+ * (storage unreadable) so the sweep skips deletion instead of treating
+ * unreadable drafts as empty.
+ */
+export function combineDraftsForMediaSweep<T extends Record<string, unknown>>(
+  scopedDrafts: T | null,
+  replyDrafts: ReplyDraftRecord[]
+): Record<string, unknown> | null {
+  if (!scopedDrafts) return null;
+  return {
+    ...scopedDrafts,
+    ...Object.fromEntries(replyDrafts.map((r) => [`reply:${r.pubkey}:${r.targetId}`, r]))
+  };
 }
