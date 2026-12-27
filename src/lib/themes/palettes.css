@@ -141,6 +141,8 @@ html:root.dark[data-explore-theme='original'] {
   --color-profile-highlight: #c084fc;
   /* A small lift within the original gray palette, with notes on a raised surface. */
   --color-bg-primary: color-mix(in srgb, #111827 70%, #1f2937);
+  /* Stronger here: at 6% it all but matches the cards. */
+  --color-hover-bg: color-mix(in srgb, var(--color-text-primary) 12%, var(--color-bg-primary));
   --color-card-sunken: var(--color-bg-secondary);
   --color-auth-link: #f9a03f;
   --color-hashtag-bg: #37302d;
