@@ -88,7 +88,7 @@
 <section aria-labelledby="fresh-tiers">
   <h2 id="fresh-tiers" class="mb-3 text-lg font-semibold">Everyone in Fresh</h2>
 
-  <div class="mb-4 grid gap-2 sm:grid-cols-2">
+  <div class="mb-2 grid gap-2 sm:grid-cols-2">
     {#each TIER_LISTS as list}
       {@const { name, tier } = TIER_NAMES[list]}
       <button
@@ -105,6 +105,9 @@
       </button>
     {/each}
   </div>
+  <p class="mb-4 text-sm text-caption">
+    A picked cook who is also a member, or who has posted from Zap Cooking, is listed under T1.
+  </p>
 
   {#if open}
     <form class="mb-3" on:submit|preventDefault={() => open && show(open, search.trim())}>

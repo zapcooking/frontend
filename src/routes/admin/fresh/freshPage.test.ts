@@ -271,6 +271,41 @@ it('never says "Added" after a refusal, and wants a new look before another try'
   await vi.waitFor(() => expect(button('Add to Fresh')!.disabled).toBe(false));
 });
 
+it('keeps Add off until the lists are read again, however often "Look up" is pressed', async () => {
+  auth.ready();
+  await says('Picked cooks (T3) 1');
+  await lookUp(NEW);
+  await says('Not in Fresh');
+  await writeNote();
+  // This add is saved, but its answer never arrives. After that, the lists wait for `release`.
+  const answer = vi.mocked(fetch).getMockImplementation()!;
+  let release = () => {};
+  const held = new Promise<void>((done) => (release = done));
+  let lost = false;
+  vi.mocked(fetch).mockImplementation(async (...args: Parameters<typeof fetch>) => {
+    const { method } = JSON.parse(args[1]!.body as string);
+    if (lost && method) await held;
+    const res = await answer(...args);
+    if (method !== 'allowpubkey') return res;
+    lost = true;
+    throw new TypeError('Failed to fetch');
+  });
+  button('Add to Fresh')!.click();
+  await says('It may not have been saved.');
+  const before = sign.mock.calls.length;
+  for (let press = 0; press < 3; press++) {
+    await lookUp(NEW);
+    await writeNote();
+    expect(button('Add to Fresh')!.disabled).toBe(true);
+  }
+  // The presses share one read.
+  expect(sign.mock.calls.length).toBe(before + 1);
+  release();
+  await says('Wasn’t in Fresh before. Note: Great bread');
+  expect(button('Add to Fresh')).toBeUndefined();
+  expect(adds()).toHaveLength(1);
+});
+
 it('ignores a slow answer about someone looked up before', async () => {
   auth.ready();
   await ready();
@@ -296,6 +331,9 @@ it('opens a list from its total, with every reason', async () => {
     { type: 'followed', count: 14, by: [{ pubkey: PICKED, name: 'Pia' }, { pubkey: NEW }] }
   ];
   auth.ready();
+  await says(
+    'A picked cook who is also a member, or who has posted from Zap Cooking, is listed under T1.'
+  );
   await openList('Admins, members');
   await says('Mona');
   const npub = nip19.npubEncode(NEW).slice(0, 12);
