@@ -1318,7 +1318,7 @@ import BiteRecipeLink from '../../components/bites/BiteRecipeLink.svelte';
       {/if}
 
       {#if event}
-        <SendingPosts targets={[event.id]} arrived={directReplies} />
+        <SendingPosts targets={[event.id]} arrived={replies} />
       {/if}
 
       <!-- Reply affordance for reply-focused views (top-level notes have

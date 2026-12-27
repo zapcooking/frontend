@@ -16,6 +16,7 @@
   import CaretRightIcon from 'phosphor-svelte/lib/CaretRight';
   import ThreadRow from './ThreadRow.svelte';
   import SendingPosts from '../SendingPosts.svelte';
+  import { sendingPosts } from '$lib/stores/sendingPosts';
 
   export let parentEvent: NDKEvent;
   export let parentToChildren: Map<string, NDKEvent[]>;
@@ -53,6 +54,9 @@
   // never buried under this one's conversation; a lone sub-reply always
   // shows (also when a folded branch shrinks to one row).
   let expanded = false;
+  $: targets = [parentEvent.id, ...rows.map((r) => r.event.id)];
+  // Your own reply doesn't fold away as it lands.
+  $: if ($sendingPosts.some((p) => !!p.targetId && targets.includes(p.targetId))) expanded = true;
   $: open = rows.length <= 1 || expanded;
 
   function rowReplyingTo(row: Row): string | undefined {
@@ -97,7 +101,7 @@
 {/if}
 <div class="sub-replies">
   <SendingPosts
-    targets={[parentEvent.id, ...rows.map((r) => r.event.id)]}
+    {targets}
     arrived={rows.map((r) => r.event)}
     nested
   />

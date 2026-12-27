@@ -5,7 +5,8 @@ import { get, writable } from 'svelte/store';
  *
  * A post is here from the moment the composer lets go of it. Once sent it stays, at full
  * strength, until the page has the real one (`settleSent`), so it doesn't blink out in
- * between. One that is stopped or fails is taken away: its words are back in the drafts.
+ * between. Not for long, though: a feed may never list it (Following without yourself).
+ * One that is stopped or fails is taken away: its words are back in the drafts.
  */
 export interface SendingPost {
   id: string;
@@ -19,6 +20,9 @@ export interface SendingPost {
   state: 'mining' | 'sending' | 'sent';
 }
 
+/** As long as the toast that says it was posted, and links to it. */
+export const SENT_SHOWN_MS = 12_000;
+
 type Arrived = { pubkey: string; content: string; created_at?: number };
 
 const store = writable<SendingPost[]>([]);
@@ -26,14 +30,18 @@ let counter = 0;
 
 export const sendingPosts = { subscribe: store.subscribe };
 
-export function addSendingPost(post: Omit<SendingPost, 'id' | 'createdAt'>): string {
+/** @param post.createdAt the event's own time, when it has one already. */
+export function addSendingPost(
+  post: Omit<SendingPost, 'id' | 'createdAt'> & { createdAt?: number }
+): string {
   const id = `sending-${++counter}`;
-  store.update((all) => [...all, { ...post, id, createdAt: Math.floor(Date.now() / 1000) }]);
+  store.update((all) => [...all, { createdAt: Math.floor(Date.now() / 1000), ...post, id }]);
   return id;
 }
 
 export function markSendingPost(id: string, state: 'sending' | 'sent'): void {
   store.update((all) => all.map((p) => (p.id === id ? { ...p, state } : p)));
+  if (state === 'sent') setTimeout(() => forgetSent((p) => p.id === id), SENT_SHOWN_MS);
 }
 
 /** The attempt is over. Nothing to do for one that was sent: `settleSent` takes it. */

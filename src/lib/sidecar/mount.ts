@@ -6929,6 +6929,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
       kind: template.kind as number,
       content: template.content as string,
       tags,
+      createdAt: template.created_at as number,
       state
     });
   }

@@ -1,6 +1,7 @@
-import { beforeEach, expect, it } from 'vitest';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { get } from 'svelte/store';
 import {
+  SENT_SHOWN_MS,
   addSendingPost,
   endSendingPost,
   forgetSent,
@@ -14,6 +15,7 @@ const add = (over = {}) =>
   addSendingPost({ pubkey: 'me', targetId: 'note', kind: 1, content: 'hello', tags: [], state: 'mining', ...over });
 const all = () => get(sendingPosts);
 
+afterEach(() => void vi.useRealTimers());
 beforeEach(() => {
   for (const p of all()) markSendingPost(p.id, 'sent');
   forgetSent(() => true);
@@ -55,4 +57,18 @@ it('leaving the page forgets what was sent, and keeps what is on its way', () =>
   const id = add();
   forgetSent((p) => p.targetId === 'note');
   expect(all().map((p) => p.id)).toEqual([id]);
+});
+
+it('is gone after a while on a page that never lists it', () => {
+  vi.useFakeTimers();
+  markSendingPost(add(), 'sent');
+  const id = add();
+  vi.advanceTimersByTime(SENT_SHOWN_MS);
+  expect(all().map((p) => p.id)).toEqual([id]);
+});
+
+it('knows the real one by the time the event was given, however late it was shown', () => {
+  add({ createdAt: now - 60 });
+  settleSent(all(), [{ pubkey: 'me', content: 'hello', created_at: now - 60 }]);
+  expect(all()).toEqual([]);
 });
