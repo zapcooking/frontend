@@ -91,6 +91,8 @@
   import { membershipStatusMap, queueMembershipLookup, type MembershipStatus } from '$lib/stores/membershipStatus';
   import ReportArticleModal from '../reads/ReportArticleModal.svelte';
   import MediaLightbox from '../MediaLightbox.svelte';
+  import SensitiveCover from '../SensitiveCover.svelte';
+  import { SENSITIVE_LABEL, isCovered, isSensitive, revealedPosts } from '$lib/contentWarning';
   import { proseImageLightbox, proseImageUrls } from '$lib/proseImageLightbox';
   import {
     ingredientParts,
@@ -615,6 +617,10 @@
     return images;
   })();
 
+  // An article marked as sensitive: the cover takes the picture's place, and
+  // its Show button opens the title and text with it. Recipes aren't covered.
+  $: covered = !isActualRecipe && isCovered(event, $revealedPosts);
+
   // Extract and group directions
   $: directionsData = extractAndGroupDirections(event.content);
   $: directionsPhases = directionsData.directions;
@@ -704,8 +710,8 @@
     bind:open={shareModal}
     url={shareUrl}
     post={{ pubkey: event.pubkey, identifier: event.replaceableDTag() }}
-    title={recipeTitle}
-    imageUrl={recipeImage}
+    title={!isActualRecipe && isSensitive(event) ? SENSITIVE_LABEL : recipeTitle}
+    imageUrl={!isActualRecipe && isSensitive(event) ? '' : recipeImage}
   />
 {/if}
 
@@ -783,7 +789,9 @@
     <div class="flex flex-col gap-6">
       <div class="flex flex-col gap-4">
         <h1>
-          {event.tags.find((e) => e[0] === 'title')?.[1]
+          {covered
+            ? SENSITIVE_LABEL
+            : event.tags.find((e) => e[0] === 'title')?.[1]
             ? event.tags.find((e) => e[0] === 'title')?.[1]
             : event.tags.find((e) => e[0] === 'd')?.[1]}
         </h1>
@@ -814,6 +822,7 @@
           </div>
         </div>
       </div>
+      <SensitiveCover event={isActualRecipe ? null : event}>
       <!-- Image carousel: same style as community feed for consistency -->
       {#if uniqueImages.length > 0}
         <div class="recipe-carousel-wrapper relative rounded-3xl overflow-hidden">
@@ -946,6 +955,7 @@
           {/if}
         </div>
       {/if}
+      </SensitiveCover>
       <!-- Reactions and actions -->
       <div class="flex flex-col gap-1 print:hidden -mt-2">
         <RecipeReactionPills {event} />
@@ -1181,6 +1191,7 @@
         />
       {/if}
 
+      {#if !covered}
       <!-- Quick Overview Card -->
       <OverviewCard
         prepTime={recipeDetails.prepTime}
@@ -1336,6 +1347,7 @@
             {@html parsedAfterDirections}
           {/if}
         </div>
+      {/if}
       {/if}
       {#if plateable}
         <PlateItPrompt recipeEvent={event} onPosted={handlePlated} />

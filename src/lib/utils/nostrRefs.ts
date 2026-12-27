@@ -3,6 +3,7 @@ import type NDK from '@nostr-dev-kit/ndk';
 import type { NDKEvent } from '@nostr-dev-kit/ndk';
 import { resolveProfileByPubkey, formatDisplayName, type ProfileData } from '$lib/profileResolver';
 import { buildCanonicalRecipeShareUrl } from './share';
+import { SENSITIVE_LABEL, isSensitive } from '$lib/contentWarning';
 
 // Cache for resolved profiles
 const profileCache = new Map<string, ProfileData | null>();
@@ -129,7 +130,8 @@ export async function resolveRecipe(
     }
 
     // Extract title
-    const title = event.tags.find((t) => t[0] === 'title')?.[1] || 
+    const title = (isSensitive(event) && SENSITIVE_LABEL) ||
+                  event.tags.find((t) => t[0] === 'title')?.[1] || 
                   event.tags.find((t) => t[0] === 'd')?.[1] || 
                   'Recipe';
 
@@ -192,7 +194,9 @@ export async function resolveNote(
     }
 
     // Extract title or content preview
-    let title = event.tags.find((t) => t[0] === 'title')?.[1];
+    let title = isSensitive(event)
+      ? SENSITIVE_LABEL
+      : event.tags.find((t) => t[0] === 'title')?.[1];
     if (!title) {
       if (event.content) {
         title = event.content.slice(0, 50) + (event.content.length > 50 ? '...' : '');

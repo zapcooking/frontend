@@ -36,7 +36,8 @@ vi.mock('$lib/publishQueue', () => ({
   publishQueue: {
     onRecipeGaveUp: vi.fn(() => () => {}),
     enqueueRecipe: vi.fn()
-  }
+  },
+  unsentItems: writable([])
 }));
 
 vi.mock('$lib/relayListCache', () => ({

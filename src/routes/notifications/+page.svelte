@@ -31,6 +31,7 @@
   import { notificationsNavTick } from '$lib/notificationsNav';
   import { muteListStore } from '$lib/muteListStore';
   import { hiddenPosts } from '$lib/deletedPosts';
+  import { SENSITIVE_LABEL, isSensitive } from '$lib/contentWarning';
   import { resolveProfileByPubkey, getDisplayName } from '$lib/profileResolver';
   import { resolveNote, resolveRecipe } from '$lib/utils/nostrRefs';
   import {
@@ -39,7 +40,8 @@
     postsLinkedIn,
     type LinkedPost
   } from '$lib/notificationRefs';
-  import { eventPath, eventIdPath } from '$lib/utils/eventUrl';
+  import { eventIdPath } from '$lib/utils/eventUrl';
+  import { openNote } from '$lib/shownNotes';
   import HeartIcon from 'phosphor-svelte/lib/Heart';
   import ChatCircleIcon from 'phosphor-svelte/lib/ChatCircle';
   import ArrowsClockwiseIcon from 'phosphor-svelte/lib/ArrowsClockwise';
@@ -365,6 +367,7 @@
   function buildContextPreview(event: NDKEvent): ContextPreview {
     const kind = event.kind || 1;
     const pubkey = event.pubkey;
+    if (isSensitive(event)) return { kind, pubkey, preview: SENSITIVE_LABEL };
 
     if (kind === 30023) {
       const title =
@@ -649,7 +652,7 @@
     const raw = String(eventId).trim();
     if (!raw) return;
     try {
-      goto(evt ? eventPath(evt) : eventIdPath(raw));
+      void (evt ? openNote(evt) : goto(eventIdPath(raw)));
     } catch (e) {
       console.warn('[Notifications] Invalid eventId for note view:', raw, e);
     }

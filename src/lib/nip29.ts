@@ -12,6 +12,7 @@
  */
 
 import { get } from 'svelte/store';
+import { contentWarning } from '$lib/contentWarning';
 import { ndk, userPublickey, getCurrentRelays } from '$lib/nostr';
 import { uploadToNostrBuild } from '$lib/mediaUpload';
 import { shouldAutoAuth, ownRelayLists, takeAuthPrompt } from '$lib/relayAuthScope';
@@ -49,6 +50,8 @@ export interface GroupMessage {
 	created_at: number;
 	status?: 'pending' | 'confirmed' | 'failed';
 	tempId?: string;
+	/** The sender's content warning: their reason, or '' without one. Not optional, so no copy drops it. */
+	warning: string | undefined;
 }
 
 // ═══════════════════════════════════════════════════════════════
@@ -483,6 +486,7 @@ export async function fetchAllGroupData(
 					groupId: hTag[1],
 					sender: event.pubkey,
 					content: event.content,
+					warning: contentWarning(event) ?? undefined,
 					created_at: event.created_at || 0
 				});
 			}
@@ -599,6 +603,7 @@ export async function sendGroupMessage(groupId: string, content: string): Promis
 		groupId,
 		sender: senderPubkey,
 		content,
+		warning: undefined,
 		created_at: event.created_at || Math.round(Date.now() / 1000)
 	};
 }
@@ -638,6 +643,7 @@ export async function fetchGroupMessages(
 					groupId,
 					sender: event.pubkey,
 					content: event.content,
+					warning: contentWarning(event) ?? undefined,
 					created_at: event.created_at || 0
 				});
 			}
@@ -689,6 +695,7 @@ export async function fetchExtendedMessages(
 				groupId: hTag[1],
 				sender: event.pubkey,
 				content: event.content,
+				warning: contentWarning(event) ?? undefined,
 				created_at: event.created_at || 0
 			});
 		});
@@ -758,6 +765,7 @@ export async function subscribeToGroupMessages(
 			groupId: hTag[1],
 			sender: event.pubkey,
 			content: event.content,
+			warning: contentWarning(event) ?? undefined,
 			created_at: event.created_at || 0
 		});
 	});

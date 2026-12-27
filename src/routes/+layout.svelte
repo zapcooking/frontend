@@ -14,7 +14,7 @@
   import DesktopSideNav from '../components/DesktopSideNav.svelte';
   import NotificationSubscriber from '../components/NotificationSubscriber.svelte';
   import Footer from '../components/Footer.svelte';
-  import CreateMenuButton from '../components/CreateMenuButton.svelte';
+  import CreateButton from '../components/CreateButton.svelte';
   import ScrollToTopButton from '../components/ScrollToTopButton.svelte';
   import SignOutWarning from '../components/SignOutWarning.svelte';
   import ToastContainer from '../components/ToastContainer.svelte';
@@ -783,7 +783,7 @@
            They also hide while the wallet is open: on phones they would cover
            the wallet's own buttons. -->
       {#if !kitchenMode && !$page.url.pathname.startsWith('/messages') && !$page.url.pathname.startsWith('/groups') && !$monoComposerOpen && !$bottomDockOccupied && !$walletModalOpen}
-        <CreateMenuButton variant="floating" />
+        <CreateButton />
       {/if}
       {#if !kitchenMode && !$page.url.pathname.startsWith('/messages') && !$page.url.pathname.startsWith('/groups') && !$bottomDockOccupied && !$walletModalOpen}
         <ScrollToTopButton />

@@ -3,7 +3,7 @@
 A cook with free Cheffy messages can go from a question, to a recipe, to a saved grocery list.
 One Cook+ offer follows the saved list. Members get the same buttons and no offer.
 
-**Off in production, on for previews.** The switch is `PUBLIC_TASTE_TEST_ENABLED` in
+**On in production and previews.** The switch is `PUBLIC_TASTE_TEST_ENABLED` in
 `wrangler.jsonc`; only exactly `true` turns it on. It covers the server changes too.
 
 ## What it changes

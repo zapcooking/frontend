@@ -3,6 +3,7 @@
   import AuthorName from '../AuthorName.svelte';
   import { formatDistanceToNow } from 'date-fns';
   import type { ArticleData } from '$lib/articleUtils';
+  import { SENSITIVE_LABEL, isCovered, revealedPosts } from '$lib/contentWarning';
   import { getPlaceholderImage } from '$lib/placeholderImages';
   import { readsImage } from '$lib/reads/readsImage';
 
@@ -19,7 +20,11 @@
     imageLoaded = false;
   }
 
-  $: img = readsImage(article.imageUrl, size, attempt, getPlaceholderImage(article.id));
+  // Marked as sensitive: a tap opens the article, which has the Show button.
+  $: covered = isCovered(article.event, $revealedPosts);
+  $: title = covered ? SENSITIVE_LABEL : article.title;
+
+  $: img = readsImage(covered ? null : article.imageUrl, size, attempt, getPlaceholderImage(article.id));
 
   function handleImageError() {
     if (attempt < 2) {
@@ -105,7 +110,7 @@
         src={img.src}
         srcset={img.srcset}
         sizes={img.srcset ? img.sizes : undefined}
-        alt={article.title}
+        alt={title}
         class="{classes.img[size]} {imageLoaded ? 'opacity-100' : 'opacity-0'}"
         loading={imgLoading}
         fetchpriority={imgPriority}
@@ -134,7 +139,7 @@
       src={img.src}
       srcset={img.srcset}
       sizes={img.srcset ? img.sizes : undefined}
-      alt={article.title}
+      alt={title}
       class="{classes.img[size]} {imageLoaded ? 'opacity-100' : 'opacity-0'}"
       loading={imgLoading}
       decoding="async"
@@ -155,7 +160,7 @@
     class={classes.heading[size]}
     style="color: var(--color-text-primary);"
   >
-    {article.title}
+    {title}
   </svelte:element>
 
   <!-- Author Row -->
@@ -187,7 +192,7 @@
 
   <!-- Preview Text -->
   <p class={classes.preview[size]} style="color: var(--color-text-secondary);">
-    {article.preview}
+    {covered ? '' : article.preview}
   </p>
 
   <!-- Tags + Read Time Footer -->

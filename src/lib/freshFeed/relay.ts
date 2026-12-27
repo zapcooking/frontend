@@ -214,10 +214,16 @@ export class FreshClient {
   async connection(): Promise<RelayLike> {
     if (this.relay && this.relay.connected !== false) return this.relay;
     if (!this.connecting) {
-      this.connecting = withTimeout(this.connectFn(this.url), this.timeoutMs, 'connect timeout')
+      const opening = this.connectFn(this.url);
+      this.connecting = withTimeout(opening, this.timeoutMs, 'connect timeout')
         .then((r) => {
           this.relay = r;
           return r;
+        })
+        .catch((err) => {
+          // One that opens after we gave up has no owner to close it.
+          opening.then((late) => late.close()).catch(() => {});
+          throw err;
         })
         .finally(() => {
           this.connecting = null;
@@ -576,6 +582,12 @@ export class FreshClient {
       labels.push(...l.events);
     }
     return labels;
+  }
+
+  /** One post by id, if the relay has it and serves it to this reader. */
+  async note(id: string): Promise<RelayEvent | null> {
+    const r = await this.query({ ids: [id] });
+    return r.events.find((e) => e.id === id) ?? null;
   }
 
   private async query(filter: Filter, onEvent?: (e: RelayEvent) => void): Promise<PageResult> {

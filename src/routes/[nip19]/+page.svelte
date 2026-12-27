@@ -1,4 +1,6 @@
 <script lang="ts">
+  import { isSensitive, previewContent } from '$lib/contentWarning';
+  import SensitiveCover from '../../components/SensitiveCover.svelte';
   import { page } from '$app/stores';
   import { goto } from '$app/navigation';
   import { get } from 'svelte/store';
@@ -33,10 +35,16 @@
   import SubReplyList from '../../components/comments/SubReplyList.svelte';
   import { buildReplyTree, getReplyParentId, getThreadRootId } from '$lib/thread/replyParent';
   import { splitThreadByFocus } from '$lib/thread/threadScope';
+  import {
+    isDeletedByAuthor,
+    watchDeletionRequests,
+    type DeletionSigners
+  } from '$lib/thread/deletedReplies';
   import PowBadge from '../../components/PowBadge.svelte';
   import { NDKRelaySet } from '@nostr-dev-kit/ndk';
   import type { NDKEvent, NDKSubscription } from '@nostr-dev-kit/ndk';
-  import { fetchEventViaRepostEmbed, repostLookupRelayUrls } from '$lib/repostEmbed';
+  import { findNote } from '$lib/noteLookup';
+  import { openNote } from '$lib/shownNotes';
   import { createCommentFilter } from '$lib/commentFilters';
   import { stripTrackingParams } from '$lib/utils/stripTrackingParams';
   import PostActionsMenu from '../../components/PostActionsMenu.svelte';
@@ -136,17 +144,17 @@ import BiteRecipeLink from '../../components/bites/BiteRecipeLink.svelte';
   $: videoMeta = event && isVideoKind(event.kind) ? parseVideoEvent(event) : null;
   $: ogTitle = authorName
     ? `${authorName} on zap.cooking`
-    : videoMeta?.title
+    : videoMeta?.title && !isSensitive(event)
       ? `${videoMeta.title} on zap.cooking`
       : 'Note on zap.cooking';
   $: ogDescription = event
-    ? cleanNoteContent(event.content)
+    ? cleanNoteContent(previewContent(event))
     : 'A note shared on zap.cooking - Food is Open Source';
   // A video's poster outranks a URL scraped from the (usually empty)
   // content — diVine events carry the whole story in imeta.
   $: ogImage =
-    videoMeta?.poster ||
-    (event && extractFirstImageUrl(event.content)) ||
+    (!isSensitive(event) &&
+      (videoMeta?.poster || (event && extractFirstImageUrl(event.content)))) ||
     'https://zap.cooking/social-share.png';
   $: ogCreatedAt = event?.created_at ?? null;
 
@@ -158,10 +166,10 @@ import BiteRecipeLink from '../../components/bites/BiteRecipeLink.svelte';
   let replies: NDKEvent[] = [];
   let loadingReplies = false;
   let processedReplies = new Set<string>();
-  // Ids named by kind-5 deletion events (NIP-09) arriving on the thread
-  // subscription. Applied reactively downstream so ordering never matters —
+  // The ids named by kind-5 deletion events (NIP-09) in this thread, with
+  // their signers. Applied reactively downstream so ordering never matters —
   // a deletion landing before its target still removes it.
-  let deletedReplyIds = new Set<string>();
+  let deletionSigners: DeletionSigners = new Map();
 
   // The replies subscription is closeOnEose:false (live for realtime
   // replies). It MUST be stopped when re-fetching for another note and
@@ -170,6 +178,7 @@ import BiteRecipeLink from '../../components/bites/BiteRecipeLink.svelte';
   // each re-sorting its (retained) replies array on every incoming
   // event forever. That leak is what froze deep-linking sessions.
   let replySub: NDKSubscription | null = null;
+  let deletionSub: NDKSubscription | null = null;
 
   // Batch reply arrivals: busy notes deliver dozens of replies in the
   // initial burst, and each one used to pay a full array copy + sort.
@@ -186,14 +195,15 @@ import BiteRecipeLink from '../../components/bites/BiteRecipeLink.svelte';
   }
 
   function stopReplySubscription() {
-    if (replySub) {
+    for (const sub of [replySub, deletionSub]) {
       try {
-        replySub.stop();
+        sub?.stop();
       } catch {
         // NDK subscriptions can throw on repeated stop; swallow.
       }
-      replySub = null;
     }
+    replySub = null;
+    deletionSub = null;
     if (replyFlushTimer) {
       clearTimeout(replyFlushTimer);
       replyFlushTimer = null;
@@ -307,7 +317,7 @@ import BiteRecipeLink from '../../components/bites/BiteRecipeLink.svelte';
 
   function gotoNoteUnlessInteractive(e: MouseEvent, evt: NDKEvent) {
     if (e.target instanceof Element && e.target.closest('a, button')) return;
-    goto(eventPath(evt));
+    void openNote(evt);
   }
 
   // Fetch replies to this note
@@ -316,14 +326,14 @@ import BiteRecipeLink from '../../components/bites/BiteRecipeLink.svelte';
     loadingReplies = true;
     replies = [];
     processedReplies.clear();
-    deletedReplyIds = new Set();
+    deletionSigners = new Map();
 
     if (!event) return;
 
     // Sibling filters in ONE REQ (relay-side OR): `#e` walks the NIP-10
-    // tree (plus kind-5 deletions), `#E` the NIP-22 comment tree rooted at
-    // the conversation root. Merged into a single filter object they would
-    // AND and match nothing beyond top-level comments.
+    // tree, `#E` the NIP-22 comment tree rooted at the conversation root.
+    // Merged into a single filter object they would AND and match nothing
+    // beyond top-level comments.
     const filters = createCommentFilter(event);
 
     // Build a wider relay set: NDK's default pool + the relay that served the
@@ -359,19 +369,16 @@ import BiteRecipeLink from '../../components/bites/BiteRecipeLink.svelte';
     } catch { /* non-fatal — fall back to the default pool */ }
 
     replySub = $ndk.subscribe(filters, { closeOnEose: false }, relaySet);
+    deletionSub = watchDeletionRequests(
+      $ndk,
+      event,
+      (signers) => (deletionSigners = signers),
+      relaySet
+    );
 
     replySub.on('event', (e: NDKEvent) => {
       if (processedReplies.has(e.id)) return;
       processedReplies.add(e.id);
-      if (e.kind === 5) {
-        // NIP-09 deletion of a thread event: its `e` tags name the ids to
-        // remove. Never rendered as a row itself.
-        const targets = e.tags.filter((t) => t[0] === 'e' && t[1]).map((t) => t[1] as string);
-        if (targets.length > 0) {
-          deletedReplyIds = new Set([...deletedReplyIds, ...targets]);
-        }
-        return;
-      }
       pendingReplies.push(e);
       if (replyFlushTimer === null) {
         replyFlushTimer = setTimeout(flushPendingReplies, REPLY_FLUSH_MS);
@@ -431,7 +438,17 @@ import BiteRecipeLink from '../../components/bites/BiteRecipeLink.svelte';
     if (bite && keys.includes(clipKey(bite))) deletedBite = 'you';
   }
 
+  // Keeps listening after "not found", so a late relay can still bring the note.
+  let stopLookup = () => {};
+  onDestroy(() => stopLookup());
+  let notFound = true;
+  let canRetry = false;
+
   async function loadEvent(nip19Id: string) {
+    stopLookup();
+    stopLookup = () => {};
+    notFound = true;
+    canRetry = false;
     decoded = null;
     event = null;
     parentThread = [];
@@ -540,88 +557,25 @@ import BiteRecipeLink from '../../components/bites/BiteRecipeLink.svelte';
               break;
           }
         }
-        const filter = {
-          ids: [eventId]
-        };
-
-        // Include relay hints from nevent1 when fetching the main event — but
-        // ADDITIVELY, on top of the default pool. NDK queries a passed relaySet
-        // exclusively, so building it from the hints alone means a note whose
-        // hints are dead or paywalled (e.g. 503/403) never loads even though it
-        // lives on the default relays. Merge the current pool with the hints so
-        // both are queried; if the pool is empty or can't be read, fall back
-        // to no set (default pool) rather than a hints-only set.
-        let eventRelaySet: NDKRelaySet | undefined;
-        if (neventRelays.length > 0 && $ndk) {
-          try {
-            const poolUrls = Array.from($ndk.pool?.relays?.keys?.() ?? []);
-            if (poolUrls.length > 0) {
-              const merged = [...new Set([...poolUrls, ...neventRelays])];
-              eventRelaySet = NDKRelaySet.fromRelayUrls(merged, $ndk, true);
+        stopLookup = findNote(
+          $ndk,
+          { id: eventId, hints: neventRelays, author: decoded?.data?.author },
+          {
+            found: (found) => {
+              event = found;
+              error = false;
+              loading = false;
+              fetchParentThread(found);
+              fetchReplies(found.id);
+            },
+            missing: (answered) => {
+              notFound = answered;
+              canRetry = true;
+              error = true;
+              loading = false;
             }
-          } catch { /* non-fatal — fall back to the default pool */ }
-        }
-
-        const subscription = $ndk.subscribe(filter, { closeOnEose: false }, eventRelaySet);
-        let resolved = false;
-
-        function finishWithEvent(receivedEvent: NDKEvent) {
-          if (event) return;
-          event = receivedEvent;
-          // Fetch parent thread and replies
-          fetchParentThread(receivedEvent);
-          fetchReplies(receivedEvent.id);
-          loading = false;
-        }
-
-        subscription.on('event', (receivedEvent: NDKEvent) => {
-          if (!event) finishWithEvent(receivedEvent);
-        });
-
-        async function settle() {
-          if (resolved) return;
-          resolved = true;
-          try {
-            subscription.stop();
-          } catch {
-            // NDK subscriptions can throw on repeated stop; swallow.
           }
-          if (event) {
-            loading = false;
-            return;
-          }
-
-          // Year-old or thinly-relayed events are often gone from every pool
-          // relay even though a REPOST of them is easy to find — kind-6/16
-          // wrappers embed the full original event JSON. Before declaring the
-          // note missing, reconstruct it from a repost's embedded copy; the
-          // reconstructed event carries the original id/tags, so the parent
-          // walk, replies, and commenting all work off it. The lookup fans
-          // out past the (often 1-2 relay) pool to the big aggregators where
-          // those reposts survive.
-          const poolUrls = Array.from($ndk.pool?.relays?.keys?.() ?? []);
-          const viaRepost = await fetchEventViaRepostEmbed(
-            $ndk,
-            eventId,
-            undefined,
-            repostLookupRelayUrls(poolUrls)
-          );
-          if (event) {
-            loading = false;
-            return;
-          }
-          if (viaRepost) {
-            finishWithEvent(viaRepost);
-          } else {
-            error = true;
-            loading = false;
-          }
-        }
-
-        subscription.on('eose', () => void settle());
-
-        // Handle timeout - resolve with whatever we have
-        setTimeout(() => void settle(), 5000);
+        );
       } else {
         error = true;
         loading = false;
@@ -713,8 +667,7 @@ import BiteRecipeLink from '../../components/bites/BiteRecipeLink.svelte';
   $: judgeReplies(replies);
   $: visibleReplies = replies.filter(
     (r) =>
-      r.kind !== 5 &&
-      !deletedReplyIds.has(r.id) &&
+      !isDeletedByAuthor(deletionSigners, r) &&
       !$hiddenPosts.has(r.id) &&
       !isEventMutedBy($muteListStore.muteList, r) &&
       !(r.pubkey && $nspamHiddenAuthors.has(r.pubkey))
@@ -947,9 +900,22 @@ import BiteRecipeLink from '../../components/bites/BiteRecipeLink.svelte';
               d="M12 8v4m0 4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z"
             ></path>
           </svg>
-          <p class="text-lg font-medium">Note not found</p>
-          <p class="text-sm">The referenced note could not be loaded.</p>
+          <p class="text-lg font-medium">{notFound ? 'Note not found' : "Couldn't load this note"}</p>
+          <p class="text-sm">
+            {notFound
+              ? 'None of the relays we asked have it.'
+              : "Some relays didn't answer. It may still appear here."}
+          </p>
         </div>
+        {#if canRetry}
+          <button
+            type="button"
+            class="font-medium text-primary hover:underline"
+            on:click={() => loadEvent($page.params.nip19 ?? '')}
+          >
+            Try again
+          </button>
+        {/if}
       </div>
     </div>
   {:else if deletedBite}
@@ -1111,7 +1077,9 @@ import BiteRecipeLink from '../../components/bites/BiteRecipeLink.svelte';
                         class="block text-base leading-relaxed hover:opacity-80"
                         style="color: var(--color-text-secondary)"
                       >
-                        <NoteContent content={parentNote.content} showNostrEmbeds={false} />
+                        <SensitiveCover event={parentNote}>
+                          <NoteContent content={parentNote.content} showNostrEmbeds={false} />
+                        </SensitiveCover>
                       </a>
                     {/if}
                     <!-- Parent note actions -->

@@ -7,6 +7,7 @@
 import { browser } from '$app/environment';
 import { get, writable } from 'svelte/store';
 import { hiddenListChanges } from '$lib/blockedAccounts';
+import type { ReportApp } from './reportApp';
 import type { ReportedEvent } from './reportedAddress';
 import type { ReadsReportReason } from './reportReason';
 import { DEFAULT_READS_MODERATION, type ReadsModerationLists } from './moderationConfig';
@@ -221,7 +222,7 @@ export async function submitReadsReport(input: {
 		const res = await fetch('/api/reads/moderation/report', {
 			method: 'POST',
 			headers: { 'content-type': 'application/json' },
-			body: JSON.stringify(input),
+			body: JSON.stringify({ ...input, app: 'web' satisfies ReportApp }),
 			signal: slow.signal
 		});
 		if (res.status === 429) return { ok: false, error: 'rate_limited' };

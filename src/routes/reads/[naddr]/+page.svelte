@@ -13,6 +13,7 @@
   import ZapMarkMono from '../../../components/ZapMarkMono.svelte';
   import ContentUnavailable from '../../../components/reads/ContentUnavailable.svelte';
   import { RECIPE_TAGS } from '$lib/consts';
+  import { SENSITIVE_LABEL, isSensitive } from '$lib/contentWarning';
   import { validateMarkdownTemplate } from '$lib/recipeValidator';
   import { readableLongformText } from '$lib/structuredLongform';
   import ArrowLeftIcon from 'phosphor-svelte/lib/ArrowLeft';
@@ -171,11 +172,16 @@
   // defaults until it loads. No server load — see <svelte:head>.
   $: pageHeading = blocked
     ? 'Content unavailable'
+    : isSensitive(event)
+    ? SENSITIVE_LABEL
     : event
     ? event.tags.find((e) => e[0] == 'title')?.[1] || event.tags.find((e) => e[0] == 'd')?.[1] || '...'
     : 'Article';
 
-  $: metaTitleBase = event
+  // The browser tab, link previews and the share window have no Show button.
+  $: metaTitleBase = isSensitive(event)
+    ? SENSITIVE_LABEL
+    : event
     ? event.tags.find((tag) => tag[0] === 'title')?.[1] ||
       readableLongformText(event.content).slice(0, 60) + '...'
     : 'Article';
@@ -192,6 +198,8 @@
   // Better description extraction from event content
   $: og_description = blocked
     ? 'This article is not available on zap.cooking'
+    : isSensitive(event)
+    ? SENSITIVE_LABEL
     : event
     ? (() => {
         // Try summary tag first
@@ -223,7 +231,7 @@
       })()
     : 'An article shared on zap.cooking';
   
-  $: og_image = event
+  $: og_image = event && !isSensitive(event)
     ? (event.tags?.find((tag) => tag[0] === 'image')?.[1] || 'https://zap.cooking/social-share.png')
     : 'https://zap.cooking/social-share.png';
 

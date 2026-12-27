@@ -41,7 +41,7 @@ If you believe food connects people and culture matters more than clicks, you're
 - **Gated Recipes** — Publish premium recipes available only to members.
 - **Recipe Extraction** — Import recipes from URLs or paste raw content.
 - **Longform Articles** — Write and read food articles and stories (NIP-23 kind 30023) with a full editor and draft system.
-- **Food Culture Feed** — Post updates, thoughts, and food stories to a social feed with global, following, and community tabs.
+- **Food Culture Feed** — Post updates, thoughts, and food stories to a social feed with Fresh, Following, Replies, and Groups tabs.
 
 ### Discovery
 
