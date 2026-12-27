@@ -23,8 +23,8 @@ describe('initialFeedTab', () => {
     expect(initialFeedTab(null, null, false)).toBe('fresh');
   });
   it('an explicit ?tab= link wins over the remembered tab', () => {
-    expect(initialFeedTab('global', 'replies', true)).toBe('global');
-    expect(initialFeedTab('fresh', 'global', true)).toBe('fresh');
+    expect(initialFeedTab('members', 'replies', true)).toBe('members');
+    expect(initialFeedTab('fresh', 'replies', true)).toBe('fresh');
   });
   it('otherwise the remembered tab', () => {
     expect(initialFeedTab(null, 'replies', true)).toBe('replies');
@@ -32,15 +32,25 @@ describe('initialFeedTab', () => {
   });
   it('ignores unknown values', () => {
     expect(initialFeedTab('bogus', 'nope', true)).toBe('fresh');
-    expect(initialFeedTab('bogus', 'global', true)).toBe('global');
+    expect(initialFeedTab('bogus', 'replies', true)).toBe('replies');
+  });
+  it('the old Global tab, linked or remembered, opens Fresh', () => {
+    for (const signedIn of [true, false]) {
+      expect(initialFeedTab('global', null, signedIn)).toBe('fresh');
+      expect(initialFeedTab(null, 'global', signedIn)).toBe('fresh');
+      expect(initialFeedTab('global', 'global', signedIn)).toBe('fresh');
+    }
+    // A Global link on a device that remembers another tab opens that one.
+    expect(initialFeedTab('global', 'replies', true)).toBe('replies');
+    expect(initialFeedTab('global', 'following', false)).toBe('fresh');
   });
   it('Following needs a signed-in reader: Fresh otherwise', () => {
     expect(initialFeedTab('following', null, false)).toBe('fresh');
     expect(initialFeedTab(null, 'following', false)).toBe('fresh');
     expect(initialFeedTab(null, 'following', true)).toBe('following');
   });
-  it('tab order: Fresh first, then OnlyFood (Global)', () => {
-    expect(FEED_TABS).toEqual(['fresh', 'global', 'following', 'replies', 'members']);
+  it('tab order: Fresh first, and no Global', () => {
+    expect(FEED_TABS).toEqual(['fresh', 'following', 'replies', 'members']);
   });
 });
 
@@ -50,6 +60,11 @@ describe('the remembered tab', () => {
     storeFeedTab('replies', s);
     expect(s.getItem(FEED_TAB_KEY)).toBe('replies');
     expect(readStoredFeedTab(s)).toBe('replies');
+  });
+  it('a remembered Global counts as nothing remembered', () => {
+    const s = new Store();
+    s.setItem(FEED_TAB_KEY, 'global');
+    expect(readStoredFeedTab(s)).toBeNull();
   });
   it('treats junk and broken storage as nothing remembered', () => {
     const s = new Store();
@@ -65,6 +80,6 @@ describe('the remembered tab', () => {
       }
     };
     expect(readStoredFeedTab(broken)).toBeNull();
-    expect(() => storeFeedTab('global', broken)).not.toThrow();
+    expect(() => storeFeedTab('replies', broken)).not.toThrow();
   });
 });

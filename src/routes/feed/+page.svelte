@@ -321,21 +321,6 @@
           </button>
 
           <button
-            on:click={() => setTab('global')}
-            class="flex-1 py-2 text-sm font-medium transition-colors relative text-center"
-            style="color: {activeTab === 'global'
-              ? 'var(--color-text-primary)'
-              : 'var(--color-text-secondary)'}"
-          >
-            Global
-            {#if activeTab === 'global'}
-              <span
-                class="absolute bottom-0 left-0 right-0 h-0.5 bg-gradient-to-r from-[var(--color-feed-tab-start)] to-[var(--color-feed-tab-end)]"
-              ></span>
-            {/if}
-          </button>
-
-          <button
             on:click={() => setTab('following')}
             class="flex-1 py-2 text-sm font-medium transition-colors relative text-center"
             style="color: {activeTab === 'following'
