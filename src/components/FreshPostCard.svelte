@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { openNote } from '$lib/shownNotes';
   /**
    * One Fresh post with OnlyFood's card chrome (parity table rows 1–22):
    * header, "…" menu, reply/quote context, content, media + lightbox, the
@@ -12,7 +13,6 @@
    * $ndk — the reader's own relays — not the feed relay.
    */
   import { createEventDispatcher } from 'svelte';
-  import { goto } from '$app/navigation';
   import type { NDKEvent } from '@nostr-dev-kit/ndk';
   import { nip19 } from 'nostr-tools';
   import { ndk } from '$lib/nostr';
@@ -149,8 +149,7 @@
       return;
     }
     if (window.getSelection()?.toString()) return;
-    const href = noteHref(raw.id);
-    if (href) goto(href);
+    void openNote(event);
   }
 
   function displayName(name: string): string {
@@ -168,8 +167,7 @@
   tabindex={kind === 'note' || kind === 'poll' ? 0 : undefined}
   on:keydown|self={(e) => {
     if (e.key === 'Enter' && (kind === 'note' || kind === 'poll')) {
-      const href = noteHref(raw.id);
-      if (href) goto(href);
+      void openNote(event);
     }
   }}
 >

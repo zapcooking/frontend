@@ -564,3 +564,30 @@ describe('topic(): authedOnly never asks the signer', () => {
     expect(c.authedNow()).toBe(false);
   });
 });
+
+describe('one post by id', () => {
+  const client = (relay: RelayLike) => new FreshClient({ connect: async () => relay });
+
+  it('returns the post asked for', async () => {
+    const relay = new FakeRelay([], () => ({ events: [ev('other', NOW), ev('soup', NOW)] }));
+    expect((await client(relay).note('soup'))?.id).toBe('soup');
+    expect(relay.filters).toEqual([{ ids: ['soup'] }]);
+  });
+
+  it('closes a connection that opens after it gave up', async () => {
+    const late = new FakeRelay();
+    const close = vi.spyOn(late, 'close');
+    let open: (r: RelayLike) => void = () => {};
+    const connect = () => new Promise<RelayLike>((r) => (open = r));
+    expect(await new FreshClient({ connect, timeoutMs: 5 }).note('soup')).toBeNull();
+    expect(close).not.toHaveBeenCalled();
+    open(late);
+    await vi.waitFor(() => expect(close).toHaveBeenCalled());
+  });
+
+  it("is null when the relay doesn't have it or wants a login", async () => {
+    expect(await client(new FakeRelay([], () => ({ events: [] }))).note('soup')).toBeNull();
+    const closed = new FakeRelay([], () => ({ close: 'auth-required: members only' }));
+    expect(await client(closed).note('soup')).toBeNull();
+  });
+});
