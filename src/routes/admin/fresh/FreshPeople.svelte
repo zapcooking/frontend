@@ -50,7 +50,7 @@
 
   let gone = false;
   onDestroy(() => (gone = true));
-  onMount(loadLists);
+  onMount(() => void loadLists());
 
   $: blockedKeys = new Set((blocked ?? []).map((p) => p.pubkey));
   $: pickedEntry = picked?.find((p) => p.pubkey === person);
@@ -64,7 +64,11 @@
     !mustCheck;
   $: visible = new Map([...profiles].filter(([pubkey]) => !blockedKeys.has(pubkey)));
 
-  async function loadLists() {
+  let reading: Promise<void> | null = null;
+  /** Asking again while the lists are being read waits for that same read. */
+  const loadLists = () => (reading ??= readLists().finally(() => (reading = null)));
+
+  async function readLists() {
     loading = true;
     // One at a time: some signers drop a second request while the first is open.
     try {
@@ -115,10 +119,13 @@
     }
     person = target.pubkey;
     void check(target.pubkey);
-    // After an unclear add the picked list may have changed, so it is read again.
-    if (!loading && (mustCheck || !picked)) await loadLists();
-    if (picked) mustCheck = false;
-    void loadProfiles([target.pubkey]);
+    if (mustCheck || !picked) {
+      // After an unclear add the picked list may have changed. Add stays off until it's read again.
+      await loadLists();
+      if (picked) mustCheck = false;
+    } else {
+      void loadProfiles([target.pubkey]);
+    }
   }
 
   async function add() {
