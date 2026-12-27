@@ -14,7 +14,6 @@
    * directly above, so it doesn't appear to start in mid-air.
    */
   import { onMount } from 'svelte';
-  import { goto } from '$app/navigation';
   import { nip19 } from 'nostr-tools';
   import type { NDKEvent } from '@nostr-dev-kit/ndk';
   import CaretDownIcon from 'phosphor-svelte/lib/CaretDown';
@@ -30,6 +29,7 @@
   import { threadIndentPx } from '$lib/thread/threadFlatten';
   import { muteListStore, mutedPubkeys } from '$lib/muteListStore';
   import { eventPath } from '$lib/utils/eventUrl';
+  import { openNote } from '$lib/shownNotes';
 
   export let event: NDKEvent;
   export let depth: number = 0;
@@ -98,7 +98,7 @@
 
   function gotoUnlessInteractive(e: MouseEvent) {
     if (e.target instanceof Element && e.target.closest('a, button')) return;
-    goto(eventPath(event));
+    void openNote(event);
   }
 </script>
 

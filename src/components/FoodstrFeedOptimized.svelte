@@ -94,7 +94,8 @@
   import FeedPostSkeleton from './FeedPostSkeleton.svelte';
   import LoadingState from './LoadingState.svelte';
   import { nip19, type Event as SignedEvent } from 'nostr-tools';
-  import { eventPath, eventIdPath, parseEventRef } from '$lib/utils/eventUrl';
+  import { eventIdPath, parseEventRef } from '$lib/utils/eventUrl';
+  import { openNote } from '$lib/shownNotes';
   import ClientAttribution from './ClientAttribution.svelte';
 
   let portalTarget: HTMLElement | null = null;
@@ -1261,7 +1262,7 @@
       return;
     }
     if (typeof window !== 'undefined' && window.getSelection()?.toString()) return;
-    goto(eventPath(ev));
+    void openNote(ev);
   }
 
   // Extract the first quoted note ID from content (for quote reposts)
@@ -5657,7 +5658,7 @@
                 tabindex="0"
                 on:keydown|self={(e) => {
                   if (e.key === 'Enter') {
-                    goto(eventPath(event));
+                    void openNote(event);
                   }
                 }}
               >

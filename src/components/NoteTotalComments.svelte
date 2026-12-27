@@ -7,8 +7,7 @@
   // (ChatCircle reads as a tailless round bubble).
   import CommentIcon from 'phosphor-svelte/lib/Chat';
   import { getEngagementStore, fetchEngagement } from '$lib/engagementCache';
-  import { goto } from '$app/navigation';
-  import { eventPath } from '$lib/utils/eventUrl';
+  import { openNote } from '$lib/shownNotes';
 
   export let event: NDKEvent;
   /** When set, the comment button invokes this (opens the reply modal)
@@ -41,7 +40,7 @@
       return;
     }
     // Anywhere else (thread page, profile page), navigate to the note thread.
-    goto(eventPath(event));
+    void openNote(event);
   }
 </script>
 
