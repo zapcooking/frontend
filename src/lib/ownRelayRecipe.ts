@@ -66,7 +66,7 @@ const tagOf = (e: NostrEvent, name: string) => e.tags.find((t) => t[0] === name)
 const keyOf = (url: string) => url.trim().toLowerCase().replace(/\/+$/, '');
 
 /** An author's "deleted" replacement: newer than the recipe, and empty. */
-const isTombstone = (e: NostrEvent) => e.tags.some((t) => t[0] === 'deleted') || !e.content.trim();
+export const isTombstone = (e: Pick<NostrEvent, 'tags' | 'content'>) => e.tags.some((t) => t[0] === 'deleted') || !e.content.trim();
 
 function unique(urls: string[]): string[] {
   const seen = new Set<string>();
