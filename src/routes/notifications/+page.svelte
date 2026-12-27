@@ -788,13 +788,14 @@
           {#each tabs as tab}
             <button
               on:click={() => (activeTab = tab.id)}
-              class="flex-1 py-2 text-sm font-medium transition-colors relative cursor-pointer whitespace-nowrap text-center flex items-center justify-center gap-1.5"
+              class="flex-1 py-2.5 sm:py-2 text-sm font-medium transition-colors relative cursor-pointer whitespace-nowrap text-center flex items-center justify-center gap-1.5"
               style="color: {activeTab === tab.id
                 ? 'var(--color-text-primary)'
                 : 'var(--color-text-secondary)'}"
             >
-              <svelte:component this={tab.icon} size={16} />
-              {tab.label}
+              <!-- Five labels don't fit a phone: icons only there, with the name kept for screen readers -->
+              <svelte:component this={tab.icon} size={16} class="h-6 w-6 sm:h-4 sm:w-4" />
+              <span class="sr-only sm:not-sr-only">{tab.label}</span>
               {#if activeTab === tab.id}
                 <span
                   class="absolute bottom-0 left-0 right-0 h-0.5 bg-gradient-to-r from-primary to-primary"
