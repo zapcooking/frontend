@@ -20,6 +20,7 @@ import {
   parseInner,
   createDraftSync,
   hasUnopenedRemote,
+  COMPOSER_SEEN_KEY,
   loadDrafts,
   loadAllScopedDrafts,
   loadBlanks,
@@ -293,6 +294,251 @@ describe('sync', () => {
     await sync.sync();
     expect(published).toHaveLength(1); // unchanged: never sent again
     expect(Object.keys(loadDrafts())).toEqual([r.id]); // and never duplicated by the read-back
+  });
+
+  describe('pictures in a draft from the phone apps', () => {
+    const d = '6F9619FF-8B86-4D01-B42D-00CF4FC964FF';
+    const url = 'https://image.nostr.build/abc.jpg';
+    const imeta = ['imeta', `url ${url}`, 'm image/jpeg', 'dim 100x80', 'alt Soup'];
+    const picture = { url, isVideo: false, mime: 'image/jpeg', dim: '100x80', alt: 'Soup' };
+    // As iOS and Android save it: the text without the link.
+    const wrap = (content: string, at = 1_790_000_000, tags = [imeta]) => ({
+      id: 'phone' + at, pubkey: me, kind: 31234, created_at: at,
+      content: 'enc:' + JSON.stringify({ kind: 1, content, tags, created_at: 1 }),
+      tags: [['d', d], ['k', '1']]
+    });
+    /** What the version before this one left behind after opening it. */
+    const openedBefore = (text: string, at = 1_790_000_000) => {
+      const old = note(text);
+      if (text) storeDrafts({ [d]: { id: d, ...old, createdAt: 1, updatedAt: 1, relay: { d, k: 1, at, sum: contentSum(old) } } }, {});
+      localStorage.setItem(`${COMPOSER_SEEN_KEY}:${me}`, JSON.stringify({ [d]: { at } }));
+    };
+    const start = (...wraps: unknown[]) => {
+      const f = fakeRelays();
+      f.io.core = core;
+      f.held.push(...wraps);
+      let opened = 0;
+      const decrypt = f.io.decrypt;
+      f.io.decrypt = async (...a) => (opened++, decrypt(...a));
+      return { ...f, sync: () => createDraftSync(f.io).sync(), opened: () => opened };
+    };
+
+    it('come with the words, and go back up with an edit', async () => {
+      const { sync, published } = start(wrap('Dinner'));
+      await sync();
+      expect(loadDrafts()[d]).toMatchObject({ text: 'Dinner', media: [picture] });
+      const e = writeDraft(loadDrafts(), {}, d, { ...note('Dinner!'), media: loadDrafts()[d].media }, 2e12, ids);
+      storeDrafts(e.all, e.blanks);
+      await sync();
+      expect(published).toHaveLength(1);
+      expect(JSON.parse(published[0].content.slice(4)).content).toBe(`Dinner!\n\n${url}`);
+    });
+
+    it('make a draft without words', async () => {
+      const { sync } = start(wrap(''));
+      await sync();
+      expect(loadDrafts()[d]).toMatchObject({ text: '', media: [picture] });
+    });
+
+    it('stay once when the text has the link too, at its end or in a sentence', async () => {
+      const read = (content: string) => parseInner({ kind: 1, content, tags: [imeta] }, 1, { core, selfPubkey: me })!;
+      expect(read(`Dinner\n\n${url}`)).toMatchObject({ text: 'Dinner', media: [picture] });
+      expect(read(`See ${url} for it`)).toMatchObject({ text: `See ${url} for it`, media: [] });
+    });
+
+    it('keep their order, and a link without a file ending', async () => {
+      const bare = 'https://cdn.example/f00d';
+      const tags = [['imeta', `url ${bare}`, 'm video/mp4'], imeta];
+      expect(parseInner({ kind: 1, content: 'Two', tags }, 1, { core, selfPubkey: me })!.media).toMatchObject([
+        { url: bare, isVideo: true },
+        { url }
+      ]);
+    });
+
+    it('are added to one already here without them, opening it once', async () => {
+      openedBefore('Dinner');
+      const { sync, opened, published } = start(wrap('Dinner'));
+      await sync();
+      expect(loadDrafts()[d]).toMatchObject({ text: 'Dinner', media: [picture] });
+      await sync();
+      expect(opened()).toBe(1);
+      expect(published).toHaveLength(0);
+    });
+
+    it('are added before an edit made here goes up', async () => {
+      openedBefore('Dinner');
+      const e = writeDraft(loadDrafts(), {}, d, note('Dinner, edited'), 2e12, ids);
+      storeDrafts(e.all, e.blanks);
+      const { sync, published } = start(wrap('Dinner'));
+      await sync();
+      expect(Object.keys(loadDrafts())).toEqual([d]);
+      expect(JSON.parse(published[0].content.slice(4)).content).toBe(`Dinner, edited\n\n${url}`);
+    });
+
+    it('bring back one that was taken for deleted', async () => {
+      openedBefore('');
+      const { sync } = start(wrap(''));
+      await sync();
+      expect(loadDrafts()[d]).toMatchObject({ media: [picture] });
+    });
+
+    it('stay removed when removed here, and when the draft was deleted here', async () => {
+      const { sync, opened } = start(wrap('Dinner'));
+      await sync();
+      const e = writeDraft(loadDrafts(), {}, d, note('Dinner'), 2e12, ids);
+      storeDrafts(e.all, e.blanks);
+      await sync();
+      expect(loadDrafts()[d].media).toEqual([]);
+      const gone = removeDraft(loadDrafts(), {}, d, 2e12);
+      storeDrafts(gone.all, gone.blanks);
+      await sync();
+      expect(loadDrafts()).toEqual({});
+      expect(opened()).toBeLessThanOrEqual(2);
+    });
+
+    it('are asked for again only the next day when the signer refuses', async () => {
+      openedBefore('Dinner');
+      const f = start(wrap('Dinner'));
+      let asked = 0;
+      f.io.decrypt = async () => {
+        asked++;
+        throw new Error('refused');
+      };
+      await f.sync();
+      await f.sync();
+      expect(asked).toBe(1);
+      expect(loadDrafts()[d].text).toBe('Dinner');
+    });
+
+    describe('when the draft was edited here and not sent', () => {
+      const edited = (...wraps: unknown[]) => {
+        openedBefore('Dinner');
+        const e = writeDraft(loadDrafts(), {}, d, note('Dinner, edited'), 2e12, ids);
+        storeDrafts(e.all, e.blanks);
+        const f = start(...wraps);
+        const signer = { refuses: false };
+        const decrypt = f.io.decrypt;
+        f.io.decrypt = async (...a) => (signer.refuses ? Promise.reject(new Error('refused')) : decrypt(...a));
+        return { ...f, signer, engine: createDraftSync(f.io) };
+      };
+      const sent = (published: any[]) => published.map((e) => JSON.parse(e.content.slice(4)).content);
+
+      it('a refusal keeps the edit here until they can be read', async () => {
+        const { engine, published, signer } = edited(wrap('Dinner'));
+        signer.refuses = true;
+        expect(await engine.sync()).toMatchObject({ pushed: 0, unopened: 1 });
+        // Not asked again today, and still said.
+        expect(await engine.sync()).toMatchObject({ pushed: 0, unopened: 1 });
+        expect(published).toEqual([]);
+        expect(loadDrafts()[d].text).toBe('Dinner, edited');
+        signer.refuses = false;
+        await engine.sync({ retry: true });
+        expect(sent(published)).toEqual([`Dinner, edited\n\n${url}`]);
+      });
+
+      it('saving that draft alone reads them first', async () => {
+        const { engine, published } = edited(wrap('Dinner'));
+        expect(await engine.save(d)).toMatchObject({ saved: true });
+        expect(sent(published)).toEqual([`Dinner, edited\n\n${url}`]);
+      });
+
+      it('saving it alone sends nothing when the signer refuses', async () => {
+        const { engine, published, signer } = edited(wrap('Dinner'));
+        signer.refuses = true;
+        expect(await engine.save(d)).toMatchObject({ saved: false });
+        expect(published).toEqual([]);
+      });
+
+      it('closing the composer leaves it for the next read', async () => {
+        const { engine, published } = edited(wrap('Dinner'));
+        await engine.sync({ pull: false });
+        expect(published).toEqual([]);
+        await engine.sync();
+        expect(sent(published)).toEqual([`Dinner, edited\n\n${url}`]);
+      });
+
+      it('goes up as it is once no relay has the old copy', async () => {
+        const { engine, published } = edited();
+        await engine.sync();
+        expect(sent(published)).toEqual(['Dinner, edited']);
+      });
+
+      it('waits when a relay that may have the old copy does not answer', async () => {
+        const { io, engine, published } = edited();
+        const query = io.query;
+        io.query = async (urls, filter) => (urls[0].includes('write') ? Promise.reject(new Error('down')) : query(urls, filter));
+        await engine.sync();
+        expect(published).toEqual([]);
+      });
+
+      it('waits too when only an older copy answers', async () => {
+        const { io, engine, published } = edited(wrap('Older', 1_789_000_000));
+        const query = io.query;
+        io.query = async (urls, filter) => (urls[0].includes('write') ? Promise.reject(new Error('down')) : query(urls, filter));
+        await engine.sync();
+        expect(published).toEqual([]);
+      });
+
+      it('goes up when the copy has expired, and can no longer be read', async () => {
+        const old = wrap('Dinner');
+        old.tags.push(['expiration', '1790000001']);
+        const { engine, published } = edited(old);
+        await engine.sync();
+        expect(sent(published)).toEqual(['Dinner, edited']);
+      });
+
+      it('one its text named, and removed here, stays removed', async () => {
+        const { engine, published } = edited(wrap(`Dinner\n\n${url}`));
+        await engine.sync();
+        expect(sent(published)).toEqual(['Dinner, edited']);
+      });
+    });
+
+    it('do not bring back a draft deleted with a kind 5 that a relay still has', async () => {
+      openedBefore('');
+      const deletion = { id: 'gone', pubkey: me, kind: 5, created_at: 1_790_000_100, content: '', tags: [['a', `31234:${me}:${d}`]] };
+      const f = start(wrap(''));
+      const query = f.io.query;
+      f.io.query = async (urls, filter: any) =>
+        filter.kinds[0] !== 5 ? query(urls, filter) : filter['#a'].includes(`31234:${me}:${d}`) ? ([deletion] as any) : [];
+      let asked = 0;
+      f.io.decrypt = async () => (asked++, Promise.reject(new Error('refused')));
+      const engine = createDraftSync(f.io);
+      await engine.sync();
+      await engine.sync({ retry: true });
+      f.io.decrypt = async (c) => (asked++, c.slice(4));
+      await engine.sync({ retry: true });
+      expect(loadDrafts()).toEqual({});
+      expect(asked).toBe(0);
+    });
+
+    it('do not send a draft nobody touched, whatever their order', async () => {
+      const other = { url: 'https://image.nostr.build/first.jpg' };
+      const old = { ...note('Dinner'), media: [other] };
+      storeDrafts({ [d]: { id: d, ...old, createdAt: 1, updatedAt: 1, relay: { d, k: 1, at: 1_790_000_000, sum: contentSum(old) } } }, {});
+      localStorage.setItem(`${COMPOSER_SEEN_KEY}:${me}`, JSON.stringify({ [d]: { at: 1_790_000_000 } }));
+      const { sync, published } = start(wrap(`Dinner\n\n${other.url}`));
+      await sync();
+      expect(loadDrafts()[d].media.map((m) => m.url)).toEqual([other.url, url]);
+      expect(published).toEqual([]);
+    });
+
+    it('one removed in another tab while the signer is asked stays removed', async () => {
+      openedBefore('Dinner');
+      const f = start(wrap('Dinner'));
+      const decrypt = f.io.decrypt;
+      let answer = () => {};
+      f.io.decrypt = async (...a) => (await new Promise<void>((done) => (answer = done)), decrypt(...a));
+      const slow = createDraftSync(f.io).sync();
+      await new Promise((done) => setTimeout(done, 20));
+      await createDraftSync({ ...f.io, decrypt }).sync();
+      expect(loadDrafts()[d].media).toHaveLength(1);
+      const e = writeDraft(loadDrafts(), {}, d, note('Dinner'), 2e12, ids);
+      storeDrafts(e.all, e.blanks);
+      answer();
+      await slow;
+      expect(loadDrafts()[d].media).toEqual([]);
+    });
   });
 
   it('sends one draft by itself when asked to', async () => {
