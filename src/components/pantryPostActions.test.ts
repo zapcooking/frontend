@@ -98,6 +98,12 @@ async function openMenu(Menu: any, event: unknown, title: string) {
   await Promise.resolve();
 }
 const openRepost = (event: unknown) => openMenu(NoteRepost, event, 'Repost');
+/** The menu of the post already on screen. */
+async function openMenuAgain(title: string) {
+  document.querySelector<HTMLButtonElement>(`button[title="${title}"]`)!.click();
+  await Promise.resolve();
+}
+const openRepostAgain = () => openMenuAgain('You reposted this');
 const openMore = (event: unknown) => openMenu(PostActionsMenu, event, 'More options');
 
 beforeEach(() => {
@@ -232,3 +238,41 @@ for (const [name, relays] of [
     });
   });
 }
+
+describe('the toast after a repost', () => {
+  it('waits for a relay to accept it', async () => {
+    let accept = () => {};
+    vi.mocked(NDKEvent.prototype.publish).mockImplementation(
+      () => new Promise((done) => (accept = () => done(new Set() as never)))
+    );
+    const event = await post(PUBLIC);
+    await openRepost(event);
+    button('Repost')!.click();
+    await vi.waitFor(() => expect(NDKEvent.prototype.publish).toHaveBeenCalled());
+    // Again while it is on its way: nothing to say yet.
+    await openRepostAgain();
+    button('Repost')!.click();
+    expect(showToast).not.toHaveBeenCalled();
+    accept();
+    await vi.waitFor(() => expect(showToast).toHaveBeenCalledWith('success', 'Reposted'));
+    expect(showToast).toHaveBeenCalledTimes(1);
+
+    await openRepostAgain();
+    button('Repost')!.click();
+    expect(showToast).toHaveBeenLastCalledWith('info', 'You already reposted this.');
+    expect(NDKEvent.prototype.publish).toHaveBeenCalledTimes(1);
+  });
+
+  it('says so when no relay accepted it, and lets it be tried again', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    vi.mocked(NDKEvent.prototype.publish).mockRejectedValueOnce(new Error('Not enough relays'));
+    await openRepost(await post(PUBLIC));
+    button('Repost')!.click();
+    await vi.waitFor(() =>
+      expect(showToast).toHaveBeenCalledWith('error', "Couldn't repost. Please try again.")
+    );
+    await openMenuAgain('Repost');
+    button('Repost')!.click();
+    await vi.waitFor(() => expect(showToast).toHaveBeenLastCalledWith('success', 'Reposted'));
+  });
+});
