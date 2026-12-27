@@ -50,7 +50,6 @@
         requireImage: true,
         requireImageMessage: PLATED_COPY.composerPhotoRequired,
         allowGif: false,
-        allowPoll: false,
         title: PLATED_COPY.composerTitle,
         prompt: PLATED_COPY.composerPrompt,
         placeholder: PLATED_COPY.composerPrompt,
