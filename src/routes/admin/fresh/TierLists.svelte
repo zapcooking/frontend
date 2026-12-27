@@ -151,7 +151,8 @@
   </div>
   {#if failed}
     <p class="text-danger" role="alert">
-      Couldn’t reach the relay, or this account isn’t allowed. The list couldn’t be loaded.
+      Couldn’t reach the relay, or this account isn’t allowed.
+      {totals ? 'The list couldn’t be loaded.' : 'The lists by tier aren’t available right now.'}
     </p>
     <button class="pill mt-2" type="button" on:click={() => retry()}>Load again</button>
   {:else if !loading && people.length < found}

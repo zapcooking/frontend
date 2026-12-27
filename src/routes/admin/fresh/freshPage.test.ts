@@ -358,6 +358,23 @@ it('never shows a failed list as an empty one, and can load it again', async () 
   await says('Mona');
 });
 
+it('says so when the relay has no tier lists, and the rest still works', async () => {
+  tiersDown = true;
+  auth.ready();
+  await says('The lists by tier aren’t available right now.');
+  expect(total('Picked cooks').textContent).toContain('–');
+  expect(total('Picked cooks').disabled).toBe(true);
+  expect(text()).not.toContain('Nobody.');
+  await lookUp(NEW);
+  await says('Not in Fresh');
+  await writeNote();
+  button('Add to Fresh')!.click();
+  await says('Added.');
+  tiersDown = false;
+  button('Load again')!.click();
+  await vi.waitFor(() => expect(total('Picked cooks').disabled).toBe(false));
+});
+
 it('shows only the list opened last, whichever answer comes last', async () => {
   auth.ready();
   await ready();
