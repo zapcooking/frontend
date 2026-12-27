@@ -42,8 +42,12 @@ const text = () => document.body.textContent!.replace(/\s+/g, ' ');
 const says = (words: string) => vi.waitFor(() => expect(text()).toContain(words));
 const button = (name: string) =>
   [...document.querySelectorAll('button')].find((b) => b.textContent!.trim() === name);
-/** The picked and blocked lists have been read, and the totals are there. */
-const ready = () => vi.waitFor(() => expect(total('Picked cooks').textContent).toContain('1'));
+/** The totals are there, and the last of the three first requests has been sent. */
+const ready = () =>
+  vi.waitFor(() => {
+    expect(total('Picked cooks').textContent).toContain('1');
+    expect(calls.map((c) => c.method)).toContain('listallowedpubkeys');
+  });
 const settle = () => new Promise((done) => setTimeout(done, 20));
 function type(id: string, value: string) {
   const input = document.querySelector<HTMLInputElement>(`#${id}`)!;
@@ -83,6 +87,11 @@ async function openList(name: string) {
   total(name).click();
 }
 
+/** Add is off until the picked and blocked lists have been read. */
+async function pressAdd() {
+  await vi.waitFor(() => expect(button('Add to Fresh')!.disabled).toBe(false));
+  button('Add to Fresh')!.click();
+}
 const adds = () => calls.filter((c) => c.method === 'allowpubkey');
 const askedProfiles = () =>
   vi
@@ -141,8 +150,19 @@ beforeEach(() => {
   account.set(ADMIN_PUBKEY);
   page = new Page({ target: document.body });
 });
-afterEach(() => {
+/** Waits until the page has stopped asking, so nothing of it reaches the next test. */
+async function quiet() {
+  const all = () => [...sign.mock.results, ...vi.mocked(fetch).mock.results];
+  let seen = -1;
+  while (seen !== all().length) {
+    seen = all().length;
+    await Promise.allSettled(all().map((r) => r.value));
+    await settle();
+  }
+}
+afterEach(async () => {
   page.$destroy();
+  await quiet();
   vi.unstubAllGlobals();
 });
 
@@ -187,7 +207,7 @@ it('adds, and saves that they weren’t in Fresh before', async () => {
   await says('Not in Fresh');
   expect(button('Add to Fresh')!.disabled).toBe(true);
   await writeNote();
-  button('Add to Fresh')!.click();
+  await pressAdd();
   await says('Added.');
   expect(adds()).toEqual([
     { method: 'allowpubkey', params: [NEW, '[already in Fresh: no] Great bread'] }
@@ -228,8 +248,7 @@ it('doesn’t add someone who was blocked after the page opened', async () => {
   await lookUp(NEW);
   await writeNote();
   blocked = [...blocked, { pubkey: NEW, reason: 'nip86:x' }];
-  await vi.waitFor(() => expect(button('Add to Fresh')!.disabled).toBe(false));
-  button('Add to Fresh')!.click();
+  await pressAdd();
   await says('Not added: this person was blocked since you opened this page.');
   expect(adds()).toEqual([]);
   expect(button('Add to Fresh')).toBeUndefined();
@@ -253,7 +272,7 @@ it('never says "Added" after a refusal, and wants a new look before another try'
   await says('Not in Fresh');
   await writeNote();
   down.add('allowpubkey');
-  button('Add to Fresh')!.click();
+  await pressAdd();
   await says(
     'Couldn’t reach the relay, or this account isn’t allowed. It may not have been saved.'
   );
@@ -273,7 +292,7 @@ it('never says "Added" after a refusal, and wants a new look before another try'
 
 it('keeps Add off until the lists are read again, however often "Look up" is pressed', async () => {
   auth.ready();
-  await says('Picked cooks (T3) 1');
+  await ready();
   await lookUp(NEW);
   await says('Not in Fresh');
   await writeNote();
@@ -290,7 +309,7 @@ it('keeps Add off until the lists are read again, however often "Look up" is pre
     lost = true;
     throw new TypeError('Failed to fetch');
   });
-  button('Add to Fresh')!.click();
+  await pressAdd();
   await says('It may not have been saved.');
   const before = sign.mock.calls.length;
   for (let press = 0; press < 3; press++) {
@@ -372,7 +391,11 @@ it('searches the whole list on the relay, and loads it in pages', async () => {
   await vi.waitFor(() => expect(document.querySelectorAll('li')).toHaveLength(70));
   // The last page has only people who are shown already, so there's nothing more to load.
   button('Show more (1 left)')!.click();
-  await vi.waitFor(() => expect(text()).not.toContain('Show more'));
+  await vi.waitFor(() => {
+    // While a page loads, this button is hidden and Search is off.
+    expect(button('Search')!.disabled).toBe(false);
+    expect(text()).not.toContain('Show more');
+  });
   type('fresh-tier-search', ' cook 69 ');
   await settle();
   button('Search')!.click();
@@ -406,8 +429,13 @@ it('says so when the relay has no tier lists, and the rest still works', async (
   await lookUp(NEW);
   await says('Not in Fresh');
   await writeNote();
-  button('Add to Fresh')!.click();
+  await pressAdd();
   await says('Added.');
+  // The totals are asked for again after an add, and fail again.
+  await vi.waitFor(() => {
+    expect(asked).toHaveLength(2);
+    expect(button('Load again')).toBeDefined();
+  });
   tiersDown = false;
   button('Load again')!.click();
   await vi.waitFor(() => expect(total('Picked cooks').disabled).toBe(false));
@@ -443,7 +471,7 @@ it('reads the open list again after an add', async () => {
     ...tiers,
     { pubkey: NEW, list: 't3', name: 'Nia', reasons: [{ type: 'picked', source: 'nip86:x' }] }
   ];
-  button('Add to Fresh')!.click();
+  await pressAdd();
   await says('Nia');
 });
 
