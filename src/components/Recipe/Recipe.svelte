@@ -966,7 +966,9 @@
               <TotalLikes {event} />
             </div>
             <div class="post-action-btn">
-              <TotalComments {event} />
+              {#key commentSub}
+                <TotalComments {event} comments={shownComments} />
+              {/key}
             </div>
             <div class="post-action-btn">
               <NoteRepost {event} />

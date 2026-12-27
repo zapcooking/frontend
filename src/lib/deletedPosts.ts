@@ -1,6 +1,7 @@
 /**
  * Posts left out on this device: ones deleted here, once a relay had confirmed
- * it, and ones reported to us as illegal, once that report was saved. Also what
+ * it, recipe comments their own authors deleted elsewhere, and ones reported to
+ * us as illegal, once that report was saved. Also what
  * the site hides for everyone, once it has gone by ($lib/blockedAccounts). Relays
  * keep returning them, so every place that lists posts leaves out
  * `hiddenPosts`, after a reload too.
