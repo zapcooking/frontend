@@ -71,7 +71,7 @@
     clearTrustProvider,
     type TrustProvider
   } from '$lib/marketplace/kitchens';
-  import LightningIcon from 'phosphor-svelte/lib/Lightning';
+  import ZapIcon from '../../components/icons/ZapIcon.svelte';
   import ClockIcon from 'phosphor-svelte/lib/Clock';
   import HammerIcon from 'phosphor-svelte/lib/Hammer';
   import { getConnectionManager } from '$lib/connectionManager';
@@ -1336,7 +1336,7 @@
           <div class="flex items-center justify-between">
             <div class="flex-1">
               <div class="flex items-center gap-2">
-                <LightningIcon size={18} weight="fill" class="text-amber-500" />
+                <ZapIcon size={18} weight="fill" class="text-amber-500" />
                 <span class="font-medium" style="color: var(--color-text-primary)"
                   >One-Tap Zaps</span
                 >

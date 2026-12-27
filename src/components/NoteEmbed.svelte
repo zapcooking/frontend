@@ -12,7 +12,7 @@
   import { goto } from '$app/navigation';
   import type { NDKEvent } from '@nostr-dev-kit/ndk';
   import ClientAttribution from './ClientAttribution.svelte';
-  import LightningIcon from 'phosphor-svelte/lib/Lightning';
+  import ZapIcon from './icons/ZapIcon.svelte';
   import { decode } from '@gandlaf21/bolt11-decode';
   import { extractZapAmountSats } from '$lib/zapAmount';
   import { formatAmount } from '$lib/utils';
@@ -543,7 +543,7 @@
     <!-- Boost amount -->
     {#if displayBoostAmount > 0}
       <div class="flex items-center gap-1 text-yellow-500 font-semibold text-xs mt-1">
-        <LightningIcon size={12} weight="fill" />
+        <ZapIcon size={12} weight="fill" />
         <span>{formatAmount(displayBoostAmount)} sats boost</span>
       </div>
     {/if}

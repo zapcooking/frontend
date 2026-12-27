@@ -10,9 +10,9 @@
   import { requireAuth } from '$lib/auth/requireAuth';
   import EmojiReactionPicker from './Reactions/EmojiReactionPicker.svelte';
   import FullEmojiPicker from './Reactions/FullEmojiPicker.svelte';
-  import HeartIcon from 'phosphor-svelte/lib/Heart';
-  import LightningIcon from 'phosphor-svelte/lib/Lightning';
-  import ChatCircleIcon from 'phosphor-svelte/lib/ChatCircle';
+  import HeartIcon from './icons/HeartIcon.svelte';
+  import ZapIcon from './icons/ZapIcon.svelte';
+  import CommentIcon from './icons/CommentIcon.svelte';
   import ZapModal from './ZapModal.svelte';
   import { profileFor } from '$lib/profileStore';
   import { canOfferZapToProfile } from '$lib/zapOffer';
@@ -155,7 +155,7 @@
   <!-- Zap Button -->
   {#if zapOffered}
     <button type="button" class="action-btn" on:click={openZapModal} title="Send zap">
-      <LightningIcon
+      <ZapIcon
         size={compact ? 16 : 18}
         weight={$store.zaps.userZapped ? 'fill' : 'regular'}
         class="icon {$store.zaps.totalAmount > 0 ? 'text-yellow-500' : ''}"
@@ -171,7 +171,7 @@
   <!-- Reply Button -->
   {#if showReplyButton}
     <button type="button" class="action-btn" on:click={handleReplyClick} title="Reply to this note">
-      <ChatCircleIcon size={compact ? 16 : 18} weight="regular" class="icon" />
+      <CommentIcon size={compact ? 16 : 18} weight="regular" class="icon" />
       <span class="count">
         {#if $store.loading}<span class="opacity-0">0</span>{:else}{$store.comments.count}{/if}
       </span>

@@ -4,7 +4,7 @@
   import XCircleIcon from 'phosphor-svelte/lib/XCircle';
   import WarningIcon from 'phosphor-svelte/lib/Warning';
   import CloudCheckIcon from 'phosphor-svelte/lib/CloudCheck';
-  import ArrowClockwiseIcon from 'phosphor-svelte/lib/ArrowClockwise';
+  import RefreshIcon from './icons/RefreshIcon.svelte';
   import { checkRelayBackups as checkSparkRelayBackups, type RelayBackupStatus } from '$lib/spark';
   import { checkRelayBackups as checkNwcRelayBackups } from '$lib/wallet/nwcBackup';
 
@@ -139,7 +139,7 @@
         on:click={checkBackups}
         disabled={isLoading}
       >
-        <ArrowClockwiseIcon size={16} class={isLoading ? 'animate-spin' : ''} />
+        <RefreshIcon size={16} class={isLoading ? 'animate-spin' : ''} />
         Refresh
       </button>
 

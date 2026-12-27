@@ -22,7 +22,7 @@
     isBookmarked
   } from '$lib/freshFeed/social';
   import type { RelayEvent } from '$lib/freshFeed/relay';
-  import BookmarkIcon from 'phosphor-svelte/lib/BookmarkSimple';
+  import BookmarkIcon from './icons/BookmarkIcon.svelte';
   import UserPlusIcon from 'phosphor-svelte/lib/UserPlus';
   import UserMinusIcon from 'phosphor-svelte/lib/UserMinus';
   import SpeakerSlashIcon from 'phosphor-svelte/lib/SpeakerSlash';

@@ -7,7 +7,7 @@
 	 * - Fiat-priced products: convert to sats (primary), show original fiat (secondary)
 	 * - SATS-priced products: show sats (primary), convert to USD (secondary)
 	 */
-	import LightningIcon from 'phosphor-svelte/lib/Lightning';
+	import ZapIcon from '../icons/ZapIcon.svelte';
 	import type { CurrencyCode } from '$lib/currencyStore';
 	import { formatPrice, formatSats, convertToSats, convertSatsToFiat } from '$lib/currencyConversion';
 
@@ -70,11 +70,11 @@
 				<span class="{primaryClass} font-bold text-orange-500">
 					{formatSats(satsAmount)}
 				</span>
-				<LightningIcon size={iconSize} weight="fill" class="text-orange-400" />
+				<ZapIcon size={iconSize} weight="fill" class="text-orange-400" />
 			{:else}
 				<!-- Rate unavailable — show placeholder, not fiat as primary -->
 				<span class="{primaryClass} font-bold text-orange-500">--</span>
-				<LightningIcon size={iconSize} weight="fill" class="text-orange-400 opacity-40" />
+				<ZapIcon size={iconSize} weight="fill" class="text-orange-400 opacity-40" />
 			{/if}
 		</div>
 

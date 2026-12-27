@@ -3,7 +3,7 @@
   import { ndk, userPublickey } from '$lib/nostr';
   import type { NDKEvent } from '@nostr-dev-kit/ndk';
   import { formatAmount } from '$lib/utils';
-  import LightningIcon from 'phosphor-svelte/lib/Lightning';
+  import ZapIcon from './icons/ZapIcon.svelte';
   import { getEngagementStore, fetchEngagement } from '$lib/engagementCache';
   import ZappersListModal from './ZappersListModal.svelte';
   import { canOneTapZap, sendOneTapZap, getOneTapAmount } from '$lib/oneTapZap';
@@ -314,7 +314,7 @@
         ? `Zap ${getOneTapAmount()} sats (hold for custom amount)`
         : 'Send a zap'}
     >
-      <LightningIcon size={20} class="text-caption" weight="regular" />
+      <ZapIcon size={20} class="text-caption" weight="regular" />
     </button>
     <span class="text-caption opacity-0">0</span>
   </div>
@@ -333,7 +333,7 @@
         title="{zapper.amount} sats"
       >
         <CustomAvatar pubkey={zapper.pubkey} size={18} className="rounded-full flex-shrink-0" />
-        <LightningIcon size={12} class="text-[var(--color-warning)] flex-shrink-0" weight="fill" />
+        <ZapIcon size={12} class="text-[var(--color-warning)] flex-shrink-0" weight="fill" />
         <span class="text-xs text-caption font-semibold">{formatAmount(zapper.amount)}</span>
       </button>
     {/each}
@@ -343,7 +343,7 @@
         class="zap-pill flex items-center gap-1 h-6 pl-1.5 pr-2 rounded-full text-caption text-xs font-semibold cursor-pointer transition-colors flex-shrink-0"
         title="{hiddenCount} more zappers ({formatAmount(totalSats)} sats total)"
       >
-        <LightningIcon size={12} class="text-[var(--color-warning)] flex-shrink-0" weight="fill" />
+        <ZapIcon size={12} class="text-[var(--color-warning)] flex-shrink-0" weight="fill" />
         +{hiddenCount}
       </button>
     {/if}
@@ -381,7 +381,7 @@
            the LNURL. Falls back to the persisted userZapped / totalSats
            state afterwards. -->
       <span class="bolt-sparkle-wrap">
-        <LightningIcon
+        <ZapIcon
           size={18}
           class="{isZapping || totalSats > 0 ? 'text-[var(--color-warning)]' : 'text-caption'} {isZapping
             ? 'animate-pulse'
@@ -412,7 +412,7 @@
         title="{zapper.amount} sats"
       >
         <CustomAvatar pubkey={zapper.pubkey} size={18} className="rounded-full flex-shrink-0" />
-        <LightningIcon size={12} class="text-[var(--color-warning)] flex-shrink-0" weight="fill" />
+        <ZapIcon size={12} class="text-[var(--color-warning)] flex-shrink-0" weight="fill" />
         <span class="text-xs text-caption font-semibold">{formatAmount(zapper.amount)}</span>
       </button>
     {/each}
@@ -424,7 +424,7 @@
         class="zap-pill flex items-center gap-1 h-6 pl-1.5 pr-2 rounded-full text-caption text-xs font-semibold cursor-pointer transition-colors flex-shrink-0"
         title="{hiddenCount} more zappers ({formatAmount(totalSats)} sats total)"
       >
-        <LightningIcon size={12} class="text-[var(--color-warning)] flex-shrink-0" weight="fill" />
+        <ZapIcon size={12} class="text-[var(--color-warning)] flex-shrink-0" weight="fill" />
         +{hiddenCount}
       </button>
     {/if}
@@ -456,7 +456,7 @@
     >
       <!-- Instant feedback on tap (see comment in the pill variant above). -->
       <span class="bolt-sparkle-wrap">
-        <LightningIcon
+        <ZapIcon
           size={20}
           class="{isZapping || $store.zaps.totalAmount > 0
             ? 'text-[var(--color-warning)]'

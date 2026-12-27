@@ -17,7 +17,7 @@
   import { get } from 'svelte/store';
   import { NDKEvent, NDKUser } from '@nostr-dev-kit/ndk';
   import { ndk } from '$lib/nostr';
-  import LightningIcon from 'phosphor-svelte/lib/Lightning';
+  import ZapIcon from '../icons/ZapIcon.svelte';
   import ZapModal from '../ZapModal.svelte';
 
   export let address: string | null;
@@ -91,7 +91,7 @@
       aria-label="Zap this stream"
       title="Zap this stream"
     >
-      <LightningIcon class="h-4 w-4" weight="fill" />
+      <ZapIcon class="h-4 w-4" weight="fill" />
       Zap
     </button>
   {/if}

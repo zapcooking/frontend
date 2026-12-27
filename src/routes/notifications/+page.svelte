@@ -41,12 +41,14 @@
     type LinkedPost
   } from '$lib/notificationRefs';
   import { eventPath, eventIdPath } from '$lib/utils/eventUrl';
-  import HeartIcon from 'phosphor-svelte/lib/Heart';
-  import ChatCircleIcon from 'phosphor-svelte/lib/ChatCircle';
-  import ArrowsClockwiseIcon from 'phosphor-svelte/lib/ArrowsClockwise';
-  import LightningIcon from 'phosphor-svelte/lib/Lightning';
+  import HeartIcon from '../../components/icons/HeartIcon.svelte';
+  import CommentIcon from '../../components/icons/CommentIcon.svelte';
+  import RepostIcon from '../../components/icons/RepostIcon.svelte';
+  import RefreshIcon from '../../components/icons/RefreshIcon.svelte';
+  import ZapIcon from '../../components/icons/ZapIcon.svelte';
   import AtIcon from 'phosphor-svelte/lib/At';
-  import BellIcon from 'phosphor-svelte/lib/Bell';
+  import MentionIcon from '../../components/icons/MentionIcon.svelte';
+  import BellIcon from '../../components/icons/BellIcon.svelte';
   import VideoIcon from 'phosphor-svelte/lib/Video';
   import CookingPotIcon from 'phosphor-svelte/lib/CookingPot';
   import AccountNudgeItem from '../../components/AccountNudgeItem.svelte';
@@ -183,9 +185,9 @@
 
   const tabs: { id: TabType; label: string; icon: typeof BellIcon }[] = [
     { id: 'all', label: 'All', icon: BellIcon },
-    { id: 'zaps', label: 'Zaps', icon: LightningIcon },
-    { id: 'replies', label: 'Replies', icon: ChatCircleIcon },
-    { id: 'mentions', label: 'Mentions', icon: AtIcon },
+    { id: 'zaps', label: 'Zaps', icon: ZapIcon },
+    { id: 'replies', label: 'Replies', icon: CommentIcon },
+    { id: 'mentions', label: 'Mentions', icon: MentionIcon },
     { id: 'reactions', label: 'Reactions', icon: HeartIcon }
   ];
 
@@ -874,11 +876,11 @@
                   {:else if type === 'reaction'}
                     <HeartIcon size={16} weight="fill" color="#ef4444" />
                   {:else if type === 'comment'}
-                    <ChatCircleIcon size={16} weight="fill" color="#3b82f6" />
+                    <CommentIcon size={16} weight="fill" color="#3b82f6" />
                   {:else if type === 'repost'}
-                    <ArrowsClockwiseIcon size={16} weight="bold" color="#22c55e" />
+                    <RepostIcon size={16} weight="bold" color="#22c55e" />
                   {:else if type === 'zap'}
-                    <LightningIcon size={16} weight="fill" color="#f59e0b" />
+                    <ZapIcon size={16} weight="fill" color="#f59e0b" />
                   {:else if type === 'mention'}
                     <AtIcon size={16} weight="bold" color="#a855f7" />
                   {/if}

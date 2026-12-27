@@ -11,7 +11,7 @@
   import NoteTotalZaps from './NoteTotalZaps.svelte';
   import ZapModal from './ZapModal.svelte';
   import ShareModal from './ShareModal.svelte';
-  import BookmarkSimpleIcon from 'phosphor-svelte/lib/BookmarkSimple';
+  import BookmarkIcon from './icons/BookmarkIcon.svelte';
   import ShareIcon from 'phosphor-svelte/lib/Share';
   import ChatTeardropTextIcon from 'phosphor-svelte/lib/ChatTeardropText';
   import { lazyLoad } from '$lib/lazyLoad';
@@ -161,7 +161,7 @@
     <div
       class="absolute top-3 left-3 flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-black/55 text-white text-xs font-medium backdrop-blur-sm pointer-events-none"
     >
-      <BookmarkSimpleIcon size={12} weight="fill" />
+      <BookmarkIcon size={12} weight="fill" />
       <span>Recipe Pack</span>
     </div>
 
@@ -186,7 +186,7 @@
         aria-label={isBookmarked ? 'Remove from saved' : 'Save pack'}
         aria-pressed={isBookmarked}
       >
-        <BookmarkSimpleIcon size={18} weight={isBookmarked ? 'fill' : 'regular'} />
+        <BookmarkIcon size={18} weight={isBookmarked ? 'fill' : 'regular'} />
       </button>
     {/if}
   </div>

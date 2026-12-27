@@ -5,7 +5,7 @@
   import { formatAmount } from '$lib/utils';
   import { extractZapAmountSats } from '$lib/zapAmount';
   import { fetchZapTally } from '$lib/recipeZaps';
-  import LightningIcon from 'phosphor-svelte/lib/Lightning';
+  import ZapIcon from '../icons/ZapIcon.svelte';
   import { browser } from '$app/environment';
 
   export let event: NDKEvent;
@@ -104,6 +104,6 @@
 </script>
 
 <div class="flex items-center gap-1.5">
-  <LightningIcon size={24} class={totalZapAmount > 0 ? 'text-yellow-500' : 'text-caption'} weight={hasUserZapped ? "fill" : "regular"} />
+  <ZapIcon size={24} class={totalZapAmount > 0 ? 'text-yellow-500' : 'text-caption'} weight={hasUserZapped ? "fill" : "regular"} />
   <span class="text-caption">{#if loading}...{:else}{formatAmount(totalZapAmount)}{/if}</span>
 </div>

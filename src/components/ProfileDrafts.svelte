@@ -24,7 +24,7 @@
   import CloudArrowUpIcon from 'phosphor-svelte/lib/CloudArrowUp';
   import CloudCheckIcon from 'phosphor-svelte/lib/CloudCheck';
   import CloudSlashIcon from 'phosphor-svelte/lib/CloudSlash';
-  import ArrowsClockwiseIcon from 'phosphor-svelte/lib/ArrowsClockwise';
+  import RefreshIcon from './icons/RefreshIcon.svelte';
   import WarningIcon from 'phosphor-svelte/lib/Warning';
 
   // Pull-to-refresh ref
@@ -87,7 +87,7 @@
       case 'synced':
         return CloudCheckIcon;
       case 'syncing':
-        return ArrowsClockwiseIcon;
+        return RefreshIcon;
       case 'error':
         return WarningIcon;
       case 'local':
@@ -121,7 +121,7 @@
     >
       <div class="flex items-center gap-2">
         {#if $draftSyncState.isSyncing}
-          <ArrowsClockwiseIcon size={16} class="animate-spin text-primary" />
+          <RefreshIcon size={16} class="animate-spin text-primary" />
           <span class="text-caption">Syncing drafts...</span>
         {:else if $draftSyncState.syncError}
           <WarningIcon size={16} class="text-red-500" />
@@ -142,7 +142,7 @@
         class="p-1.5 rounded hover:bg-input transition-colors disabled:opacity-50 cursor-pointer"
         title="Refresh from cloud"
       >
-        <ArrowsClockwiseIcon size={16} class={$draftSyncState.isSyncing ? 'animate-spin' : ''} />
+        <RefreshIcon size={16} class={$draftSyncState.isSyncing ? 'animate-spin' : ''} />
       </button>
     </div>
   {:else if $userPublickey}

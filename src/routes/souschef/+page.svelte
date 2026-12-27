@@ -34,7 +34,7 @@
   import MarkdownEditor from '../../components/MarkdownEditor.svelte';
   import UploadIcon from 'phosphor-svelte/lib/UploadSimple';
   import SparkleIcon from 'phosphor-svelte/lib/Sparkle';
-  import ArrowsClockwiseIcon from 'phosphor-svelte/lib/ArrowsClockwise';
+  import RefreshIcon from '../../components/icons/RefreshIcon.svelte';
   import WarningIcon from 'phosphor-svelte/lib/Warning';
   import CheckCircleIcon from 'phosphor-svelte/lib/CheckCircle';
   import PencilIcon from 'phosphor-svelte/lib/PencilSimple';
@@ -707,7 +707,7 @@
   {#if isLoading}
     <!-- Loading state -->
     <div class="flex flex-col items-center justify-center py-16 gap-4">
-      <ArrowsClockwiseIcon size={48} class="animate-spin text-primary" />
+      <RefreshIcon size={48} class="animate-spin text-primary" />
       <p class="text-caption">Checking membership status...</p>
     </div>
   {:else}
@@ -826,7 +826,7 @@
           on:click={extractRecipe}
         >
           {#if isExtracting}
-            <ArrowsClockwiseIcon size={18} class="animate-spin" />
+            <RefreshIcon size={18} class="animate-spin" />
             {extractionProgress}
           {:else if $userPublickey}
             🤖 Get Recipe
@@ -999,7 +999,7 @@
             class:hover:shadow-lg={!isPublishing && title && $images.length > 0 && $selectedTags.length > 0 && $ingredientsArray.length > 0 && $directionsArray.length > 0}
           >
             {#if isPublishing}
-              <ArrowsClockwiseIcon size={18} class="animate-spin" />
+              <RefreshIcon size={18} class="animate-spin" />
               Publishing...
             {:else}
               <PencilIcon size={18} weight="bold" />
