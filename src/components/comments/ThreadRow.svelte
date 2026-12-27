@@ -283,7 +283,9 @@
   }
 
   .row-body:hover {
-    background-color: var(--color-bg-hover, rgba(255, 255, 255, 0.03));
+    background-color: var(--color-hover-bg);
+    /* Room around the words, without moving them. */
+    box-shadow: 0 0 0 8px var(--color-hover-bg);
   }
 
   .op-badge {
