@@ -1065,7 +1065,11 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
     .mono-dock-tile img { width: 100%; height: 100%; object-fit: cover; display: block; }
     .mono-dock-tile .compose-thumb-vid svg { width: 16px; height: 16px; }
     .mono-dock-tile .compose-thumb-vid span { font-size: 8px; }
-    .mono-dock-tile.is-quote { font-size: 26px; line-height: 1; font-family: Georgia, serif; }
+    /* The quote mark large, and centered by its ink rather than its line. A quote mark sits
+       high: in Georgia its ink centers 0.263em above its line's middle. A zero-height line
+       never outgrows the tile, and padding twice that offset brings the ink to its center. */
+    .mono-dock-tile.is-quote { font-size: 64px; line-height: 0; font-family: Georgia, serif; padding-top: 0.526em; }
+    .mono-dock-tile.is-quote[data-more] { color: transparent; } /* the count alone, not over the mark */
     .mono-dock-tile.is-new { animation: mono-dock-tile-in 0.32s cubic-bezier(0.2, 0.9, 0.3, 1.2); }
     @keyframes mono-dock-tile-in {
       from { transform: scale(0.6); opacity: 0; }
@@ -10094,9 +10098,11 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
     }
     const footRect = footEl.getBoundingClientRect();
     // Its own place is the end of the sheet, hanging over the padding below.
-    const hang = parseFloat(getComputedStyle(footEl).marginBottom) || 0;
-    const sheetEnd = sheetEl.getBoundingClientRect().bottom - (parseFloat(getComputedStyle(sheetEl).paddingBottom) || 0);
-    const docked = footRect.height > 0 && sheetEnd - hang > footRect.bottom + 2;
+    // Rects are smaller while the dialog zooms in, and what CSS says is not.
+    const zoom = footEl.offsetHeight ? footRect.height / footEl.offsetHeight : 1;
+    const hang = (parseFloat(getComputedStyle(footEl).marginBottom) || 0) * zoom;
+    const sheetEnd = sheetEl.getBoundingClientRect().bottom - (parseFloat(getComputedStyle(sheetEl).paddingBottom) || 0) * zoom;
+    const docked = footRect.height > 0 && sheetEnd - hang > footRect.bottom + 2 * zoom;
     footEl.classList.toggle('is-docked', docked);
     // The dialog's scrollbar ends above the docked footer, and stays that long
     // where the footer is back in its place.
@@ -10152,6 +10158,11 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
   window.addEventListener('resize', onResize);
   scrollTarget.addEventListener('scroll', onScroll, { passive: true });
   document.addEventListener('selectionchange', onSelectionChange);
+  // Zoomed in: nothing changes size at the end of it, so nothing else would ask again.
+  const onZoomed = (e: AnimationEvent) => {
+    if (e.target === dialogEl) syncDockState();
+  };
+  dialogEl?.addEventListener('animationend', onZoomed);
 
   const sheetObserver =
     typeof ResizeObserver !== 'undefined'
@@ -10527,6 +10538,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
       dockStripObserver?.disconnect();
       scrollTarget.removeEventListener('scroll', onScroll);
       document.removeEventListener('selectionchange', onSelectionChange);
+      dialogEl?.removeEventListener('animationend', onZoomed);
       document.removeEventListener('pointerdown', onRelayPointerDown, true);
       document.removeEventListener('keydown', onRelayKeyDown, true);
       unsubPow();
