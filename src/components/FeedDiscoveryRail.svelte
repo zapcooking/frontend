@@ -23,6 +23,7 @@
    * column scrolls with the feed and stays pinned once its bottom reaches
    * the bottom of the window (RightRail `wide`).
    */
+  import { rememberNote } from '$lib/shownNotes';
   import { createEventDispatcher, onDestroy, onMount } from 'svelte';
   import { fade } from 'svelte/transition';
   import { NDKEvent } from '@nostr-dev-kit/ndk';
@@ -357,7 +358,12 @@
           <!-- Keyed: AuthorName and Avatar load their profile once, on mount,
              so a new pick needs fresh ones. -->
           {#key picked.id}
-            <a class="talk" href={noteHref(picked.id)} in:fade={fadeIn}>
+            <a
+              class="talk"
+              href={noteHref(picked.id)}
+              on:click={() => rememberNote(pickedEvent)}
+              in:fade={fadeIn}
+            >
               {#if pickedPhoto}
                 <span class="talk-photo">
                   <img

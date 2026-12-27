@@ -2,8 +2,7 @@
   import { onMount, onDestroy, createEventDispatcher } from 'svelte';
   import { ndk, userPublickey } from '$lib/nostr';
   import type { NDKEvent } from '@nostr-dev-kit/ndk';
-  import { goto } from '$app/navigation';
-  import { eventPath } from '$lib/utils/eventUrl';
+  import { openNote } from '$lib/shownNotes';
   import { formatAmount } from '$lib/utils';
   import { getEngagementStore, fetchEngagement, loadOwnReactions } from '$lib/engagementCache';
   import { publishReaction, canPublishReaction } from '$lib/reactions/publishReaction';
@@ -129,7 +128,7 @@
 
   function handleReplyClick() {
     // Navigate to the note's thread page
-    goto(eventPath(event));
+    void openNote(event);
   }
 </script>
 

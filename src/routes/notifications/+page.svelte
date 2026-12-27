@@ -40,7 +40,8 @@
     postsLinkedIn,
     type LinkedPost
   } from '$lib/notificationRefs';
-  import { eventPath, eventIdPath } from '$lib/utils/eventUrl';
+  import { eventIdPath } from '$lib/utils/eventUrl';
+  import { openNote } from '$lib/shownNotes';
   import HeartIcon from '../../components/icons/HeartIcon.svelte';
   import CommentIcon from '../../components/icons/CommentIcon.svelte';
   import RepostIcon from '../../components/icons/RepostIcon.svelte';
@@ -651,7 +652,7 @@
     const raw = String(eventId).trim();
     if (!raw) return;
     try {
-      goto(evt ? eventPath(evt) : eventIdPath(raw));
+      void (evt ? openNote(evt) : goto(eventIdPath(raw)));
     } catch (e) {
       console.warn('[Notifications] Invalid eventId for note view:', raw, e);
     }

@@ -22,6 +22,7 @@
   import { parseClientTag } from '$lib/clientTag';
   import { CLIENT_TAG_IDENTIFIER, RECIPE_TAGS } from '$lib/consts';
   import { eventPath } from '$lib/utils/eventUrl';
+  import { rememberNote } from '$lib/shownNotes';
   import { isVideoKind, isAddressableVideoKind } from '$lib/nip71';
   import { fetchVideoByCoordinate } from '$lib/videoFetch';
   import VideoEmbedCard from './VideoEmbedCard.svelte';
@@ -406,6 +407,7 @@
   function handleCardClick() {
     const url = getNoteUrl();
     if (url) {
+      rememberNote(event);
       goto(url);
     }
   }
