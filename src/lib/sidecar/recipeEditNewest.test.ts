@@ -387,6 +387,37 @@ for (const [way, open] of ways) {
       await stopped(NOT_CHECKED);
     });
 
+    it('asks about a deletion when a relay has only the blank replacement', async () => {
+      own[0].events.push(deletion(10)[0]);
+      post().click();
+      await stopped(DELETED);
+    });
+
+    it("asks about a newer version on an app relay that isn't in the cook's list", async () => {
+      h.listed = [own[0].url, own[1].url];
+      own[2].events.push(recipe('From my laptop', 10));
+      post().click();
+      await stopped(NEWER);
+    });
+
+    it('sends nothing if the account changes while a key kept here signs', async () => {
+      const sign = client.signer!.sign.bind(client.signer);
+      let signed = false;
+      vi.spyOn(client.signer!, 'sign').mockImplementation(
+        async (event: Parameters<typeof sign>[0]) => {
+          const signature = await sign(event);
+          h.pubkey = 'b'.repeat(64);
+          (userPublickey as Writable<string>).set(h.pubkey);
+          signed = true;
+          return signature;
+        }
+      );
+      post().click();
+      await vi.waitFor(() => expect(signed).toBe(true), { timeout: 5000, interval: 10 });
+      await new Promise((r) => realTimeout(r, 200));
+      expect(h.posted).toEqual([]);
+    });
+
     it('asks about a deletion when a relay has only the request', async () => {
       shared.events.push(deletion(10)[1]);
       post().click();
