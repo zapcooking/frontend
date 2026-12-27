@@ -7,6 +7,7 @@ vi.mock('$lib/relayCollect', () => ({ unionKeyed: vi.fn() }));
 import { unionKeyed } from '$lib/relayCollect';
 import {
   FRESH_ADMIN_URL,
+  FRESH_PEOPLE_URL,
   FreshRelayError,
   addRecord,
   addToFresh,
@@ -14,6 +15,7 @@ import {
   askInFresh,
   askPicked,
   askProfiles,
+  askTier,
   readPerson,
   readSources
 } from './freshAdmin';
@@ -41,6 +43,7 @@ beforeEach(() => {
     vi.fn(async (url: string, init: RequestInit) => {
       const body = JSON.parse(init.body as string);
       if (url.endsWith('/trust')) return answers.trust();
+      if (url.endsWith('/admin/people')) return answers.people();
       sent.push(body);
       return answers[body.method]();
     })
@@ -132,6 +135,44 @@ describe('asking the relay', () => {
       answers.trust = answer;
       await expect(askInFresh(COOK)).rejects.toBeInstanceOf(FreshRelayError);
     }
+  });
+});
+
+describe('askTier', () => {
+  const totals = { t1: 1, t2: 0, t3: 0, blocked: 0 };
+  const person = { pubkey: COOK, list: 't1', reasons: [{ type: 'member' }] };
+
+  it('signs the exact request, for the address it goes to', async () => {
+    answers.people = () => json({ totals, found: 1, people: [person] });
+    expect(await askTier(sign, 't1')).toEqual({ totals, found: 1, people: [person] });
+    const [url, init] = vi.mocked(fetch).mock.calls[0];
+    expect(url).toBe(FRESH_PEOPLE_URL);
+    expect(sign).toHaveBeenCalledWith({ method: 'POST', url, bodyString: init!.body });
+    expect(init!.cache).toBe('no-store');
+  });
+
+  it('takes nothing but a whole answer', async () => {
+    const bad: unknown[] = [
+      null,
+      { error: 'admin keys only' },
+      { found: 1, people: [person] },
+      { totals: { ...totals, t2: undefined }, found: 1, people: [person] },
+      { totals, people: [person] },
+      { totals, found: 1 },
+      { totals, found: 1, people: [{ ...person, pubkey: 'x' }] },
+      { totals, found: 1, people: [{ ...person, list: 't2' }] },
+      { totals, found: 1, people: [{ ...person, name: {} }] },
+      { totals, found: 1, people: [{ ...person, reasons: undefined }] },
+      { totals, found: 1, people: [{ ...person, reasons: [{ type: 'followed', by: [{}] }] }] }
+    ];
+    for (const body of bad) {
+      answers.people = () => json(body);
+      await expect(askTier(sign, 't1'), JSON.stringify(body)).rejects.toBeInstanceOf(
+        FreshRelayError
+      );
+    }
+    answers.people = () => json({ totals, found: 1, people: [person] }, 401);
+    await expect(askTier(sign, 't1')).rejects.toBeInstanceOf(FreshRelayError);
   });
 });
 

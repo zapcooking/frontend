@@ -19,7 +19,13 @@
     restored = true;
   });
 
-  const sign: SignRequest = (opts) => signNip98AuthHeader($ndk, opts);
+  // One at a time: some signers drop a second request while the first is open.
+  let last: Promise<unknown> = Promise.resolve();
+  const sign: SignRequest = (opts) => {
+    const next = last.then(() => signNip98AuthHeader($ndk, opts));
+    last = next.catch(() => {});
+    return next;
+  };
 </script>
 
 <svelte:head>
