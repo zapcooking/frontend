@@ -174,6 +174,8 @@
   export let authorPubkey: string | undefined = undefined;
   export let hideAvatar: boolean = false;
   export let hideAuthorName: boolean = false;
+  // 'global' is what a profile runs in, together with `authorPubkey`. Without an
+  // author it would be posts from anyone: see isAnyoneFeed.
   export let filterMode: 'global' | 'following' | 'replies' | 'members' = 'global';
   // When `authorPubkey` is set, restrict to top-level notes or replies only.
   // 'all' (default) preserves the prior behavior for any other call sites.
@@ -1642,8 +1644,18 @@
   $: foodToggleVisible =
     filterMode === 'following' || filterMode === 'replies' || Boolean(authorPubkey);
 
+  /**
+   * 'global' without an author: posts from anyone. No page shows that any more,
+   * so it asks for nothing and shows nothing. Every path that loads posts checks
+   * this first.
+   */
+  function isAnyoneFeed(): boolean {
+    return filterMode === 'global' && !authorPubkey;
+  }
+
   /** The one question every feed path asks before showing an event. */
   function passesFeedFilters(event: NDKEvent): boolean {
+    if (isAnyoneFeed()) return false;
     // Every tab and profile. New events are dropped before they get here; this
     // catches the ones an earlier visit saved in the browser.
     if (isBlockedEvent(event)) return false;
@@ -1704,9 +1716,10 @@
   // Cache format/behavior version. v2: tab-switch race fix — pre-v2 entries
   // could contain another tab's events (wrong-tab writes), so all clients
   // must discard them on first load after deploy. v3: reposts are opened in a
-  // new way. Bump again whenever cached entries from a previous release can no
+  // new way. v4: Following and Replies could hold posts from people the reader
+  // doesn't follow. Bump again whenever cached entries from a previous release can no
   // longer be trusted.
-  const INSTANT_CACHE_VERSION = 3;
+  const INSTANT_CACHE_VERSION = 4;
   const INSTANT_CACHE_PREFIX = `foodstr_instant_v${INSTANT_CACHE_VERSION}_`;
   // Matches every instant-cache key ever written (the unversioned pre-v2 era
   // used 'foodstr_instant_<mode>_<user>'; versioned eras nest under it too).
@@ -2274,7 +2287,33 @@
     return isStaleResult(capturedGeneration);
   }
 
+  /**
+   * Whose saved posts this view may show before the relays answer. The store is
+   * shared by every tab and profile, so without a name to look for there is
+   * nothing to show from it.
+   */
+  function savedPostAuthors(): string[] {
+    if (authorPubkey) return [authorPubkey];
+    const follows = filterMode === 'following' || filterMode === 'replies';
+    return follows && $userPublickey ? followedPubkeysForRealtime : [];
+  }
+
   async function loadFoodstrFeed(useCache = true) {
+    if (isAnyoneFeed()) {
+      // Also ends a load that is still running for another tab.
+      currentLoadId++;
+      loadInProgress = false;
+      loadingMode = null;
+      stopSubscriptions();
+      events = [];
+      pendingNewEvents = [];
+      showNewPostsButton = false;
+      hasMore = false;
+      loading = false;
+      error = false;
+      return;
+    }
+
     // Same-feed duplicate calls still skip (original purpose of the guard:
     // onMount + reactive statement both firing for the same feed). A call for
     // a DIFFERENT feed supersedes the in-flight load instead — bumping
@@ -2306,7 +2345,8 @@
       }
 
       // Step 1: Try IndexedDB cache rehydration for instant paint
-      if (useCache) {
+      const savedAuthors = savedPostAuthors();
+      if (useCache && savedAuthors.length > 0) {
         const eventStore = getEventStore();
         const timeWindow = calculateTimeWindow('initial');
 
@@ -2315,16 +2355,9 @@
         const cacheFilter: any = {
           kinds: authorPubkey ? [1, 6, 1068, 1111] : [1, 6, 1068],
           since: timeWindow.since,
+          authors: savedAuthors,
           limit: 50
         };
-
-        // Add mode-specific filters
-        if (filterMode !== 'global' && followedPubkeysForRealtime.length > 0) {
-          cacheFilter.authors = followedPubkeysForRealtime;
-        }
-        if (filterMode === 'global' || followedPubkeysForRealtime.length === 0) {
-          cacheFilter.hashtags = FOOD_HASHTAGS;
-        }
 
         const cachedEvents = await eventStore.loadEvents(cacheFilter);
 
@@ -3104,6 +3137,9 @@
     // Clean up any existing subscriptions
     stopSubscriptions();
 
+    // The view can have changed during the wait above.
+    if (isAnyoneFeed()) return;
+
     const timeWindow = calculateTimeWindow('realtime');
     const since = timeWindow.since;
 
@@ -3273,7 +3309,7 @@
   }
 
   async function runContentRefresh() {
-    if (isDestroyed || filterMode !== 'global' || !$ndk) return;
+    if (isDestroyed || filterMode !== 'global' || isAnyoneFeed() || !$ndk) return;
     // Skip ticks while the tab is hidden; the visibilitychange handler
     // above runs one refresh when the user comes back, and `since` is
     // anchored on lastEventTime so that single fetch covers the gap.
@@ -3515,7 +3551,7 @@
    */
   async function fetchFreshAndMerge(): Promise<'ok' | 'switched' | 'failed'> {
     // Don't run for members (private relay not in Primal)
-    if (filterMode === 'members') {
+    if (filterMode === 'members' || isAnyoneFeed()) {
       return 'switched';
     }
 
@@ -3720,7 +3756,7 @@
   async function fetchFreshData() {
     try {
       // Only refresh for global mode (Following/Replies use real-time subscriptions)
-      if (filterMode !== 'global') return;
+      if (filterMode !== 'global' || isAnyoneFeed()) return;
 
       const timeWindow = calculateTimeWindow('initial');
       const filter: any = {
@@ -3813,6 +3849,11 @@
   // ═══════════════════════════════════════════════════════════════
 
   async function loadMore() {
+    if (isAnyoneFeed()) {
+      hasMore = false;
+      return;
+    }
+
     // `loading` too: the cooldown-retry timer in the intersection
     // callback fires on a delay and must not run against a feed that a
     // tab switch or reload has begun resetting (empty events, fresh
@@ -5131,6 +5172,12 @@
       pendingNewEvents = [];
       showNewPostsButton = false;
     });
+
+    if (isAnyoneFeed()) {
+      await loadFoodstrFeed(false);
+      feedInitialLoadDone.set(true);
+      return;
+    }
 
     // Wait a moment for the list of what is hidden for everyone.
     const startedWith = filterMode;
