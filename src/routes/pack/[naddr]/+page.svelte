@@ -54,7 +54,7 @@
   import BookOpenIcon from 'phosphor-svelte/lib/BookOpen';
   import CheckCircleIcon from 'phosphor-svelte/lib/CheckCircle';
   import CircleNotchIcon from 'phosphor-svelte/lib/CircleNotch';
-  import ChatTeardropTextIcon from 'phosphor-svelte/lib/ChatTeardropText';
+  import CommentIcon from '../../../components/icons/CommentIcon.svelte';
   import LinkIcon from 'phosphor-svelte/lib/LinkSimple';
   import WarningIcon from 'phosphor-svelte/lib/Warning';
 
@@ -597,7 +597,7 @@
               title="Open comments"
               aria-label="Open comments"
             >
-              <ChatTeardropTextIcon size={20} />
+              <CommentIcon size={20} />
             </a>
             <!-- Share (short link, social, QR) -->
             <button

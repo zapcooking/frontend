@@ -1,7 +1,7 @@
 <script lang="ts">
   import { ndk, userPublickey } from '$lib/nostr';
   import type { NDKEvent } from '@nostr-dev-kit/ndk';
-  import CommentIcon from 'phosphor-svelte/lib/ChatTeardropText';
+  import CommentIcon from '../icons/CommentIcon.svelte';
   import { onMount, onDestroy } from 'svelte';
   import { createCommentFilter } from '$lib/commentFilters';
   import { getAddressableCommentCount, fetchCount } from '$lib/countQuery';

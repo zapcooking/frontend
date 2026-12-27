@@ -44,9 +44,7 @@
   import HeartIcon from '../../components/icons/HeartIcon.svelte';
   import CommentIcon from '../../components/icons/CommentIcon.svelte';
   import RepostIcon from '../../components/icons/RepostIcon.svelte';
-  import RefreshIcon from '../../components/icons/RefreshIcon.svelte';
   import ZapIcon from '../../components/icons/ZapIcon.svelte';
-  import AtIcon from 'phosphor-svelte/lib/At';
   import MentionIcon from '../../components/icons/MentionIcon.svelte';
   import BellIcon from '../../components/icons/BellIcon.svelte';
   import VideoIcon from 'phosphor-svelte/lib/Video';
@@ -882,7 +880,7 @@
                   {:else if type === 'zap'}
                     <ZapIcon size={16} weight="fill" color="#f59e0b" />
                   {:else if type === 'mention'}
-                    <AtIcon size={16} weight="bold" color="#a855f7" />
+                    <MentionIcon size={16} weight="bold" color="#a855f7" />
                   {/if}
                 </div>
                 {#if isGrouped}

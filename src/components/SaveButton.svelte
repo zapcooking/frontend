@@ -230,7 +230,7 @@
       {:else if isSaved}
         <CheckIcon size={iconSize} weight="bold" />
       {:else}
-        <BookmarkIcon size={iconSize} weight="fill" />
+        <BookmarkIcon size={iconSize} />
       {/if}
       {#if showText}
         <span class="text-sm font-medium whitespace-nowrap">{isSaved ? savedText : text}</span>

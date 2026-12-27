@@ -13,7 +13,7 @@
   import ShareModal from './ShareModal.svelte';
   import BookmarkIcon from './icons/BookmarkIcon.svelte';
   import ShareIcon from 'phosphor-svelte/lib/Share';
-  import ChatTeardropTextIcon from 'phosphor-svelte/lib/ChatTeardropText';
+  import CommentIcon from './icons/CommentIcon.svelte';
   import { lazyLoad } from '$lib/lazyLoad';
   import { getImageOrPlaceholder } from '$lib/placeholderImages';
   import { savedPacksStore } from '$lib/savedPacksStore';
@@ -255,7 +255,7 @@
               title="View comments"
               aria-label="View comments"
             >
-              <ChatTeardropTextIcon size={20} class="text-caption" />
+              <CommentIcon size={20} class="text-caption" />
               {#if engagement}
                 <span class="text-caption">
                   {#if engagement.loading}<span class="opacity-0">0</span

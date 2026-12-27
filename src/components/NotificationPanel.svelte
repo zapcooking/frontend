@@ -13,7 +13,7 @@
   import CommentIcon from './icons/CommentIcon.svelte';
   import RepostIcon from './icons/RepostIcon.svelte';
   import ZapIcon from './icons/ZapIcon.svelte';
-  import AtIcon from 'phosphor-svelte/lib/At';
+  import MentionIcon from './icons/MentionIcon.svelte';
 
   export let onClose: () => void;
 
@@ -161,7 +161,7 @@
             {:else if type === 'zap'}
               <ZapIcon size={16} weight="fill" color="#f59e0b" />
             {:else if type === 'mention'}
-              <AtIcon size={16} weight="bold" color="#a855f7" />
+              <MentionIcon size={16} weight="bold" color="#a855f7" />
             {/if}
           </div>
 
