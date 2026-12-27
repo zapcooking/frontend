@@ -190,35 +190,38 @@ beforeEach(() => {
 });
 afterEach(() => vi.useRealTimers());
 
-describe.each(['following', 'replies'])('%s', (filterMode) => {
-  it.each([
-    ['signed out', { me: '' }],
-    ['signed out, with a follow list left over', { me: '', known: [FRIEND] }],
-    ['signed in, following nobody', { me: ME }]
-  ])('shows no saved post: %s', async (_, view) => {
-    const feed = open({ filterMode, ...view });
-    await settle(feed.load());
-    expect(feed.shown()).toEqual([]);
-    expect(lookedUp).toEqual([]);
-    expect(asked).toEqual([]);
-    expect(feed.state()).toMatchObject({ loading: false, error: false });
-  });
+for (const filterMode of ['following', 'replies'])
+  describe(filterMode, () => {
+    const views: [string, View][] = [
+      ['signed out', { me: '' }],
+      ['signed out, with a follow list left over', { me: '', known: [FRIEND] }],
+      ['signed in, following nobody', { me: ME }]
+    ];
+    for (const [name, view] of views)
+      it(`shows no saved post: ${name}`, async () => {
+        const feed = open({ filterMode, ...view });
+        await settle(feed.load());
+        expect(feed.shown()).toEqual([]);
+        expect(lookedUp).toEqual([]);
+        expect(asked).toEqual([]);
+        expect(feed.state()).toMatchObject({ loading: false, error: false });
+      });
 
-  it('goes on to the normal load while the follow list isn’t there yet', async () => {
-    const feed = open({ filterMode, me: ME, follows: [FRIEND] });
-    await settle(feed.load());
-    expect(lookedUp).toEqual([]);
-    expect(new Set(feed.shown())).toEqual(new Set([FRIEND]));
-    for (const { authors } of asked) expect(authors).toEqual([FRIEND]);
-  });
+    it('goes on to the normal load while the follow list isn’t there yet', async () => {
+      const feed = open({ filterMode, me: ME, follows: [FRIEND] });
+      await settle(feed.load());
+      expect(lookedUp).toEqual([]);
+      expect(new Set(feed.shown())).toEqual(new Set([FRIEND]));
+      for (const { authors } of asked) expect(authors).toEqual([FRIEND]);
+    });
 
-  it('still shows saved posts of the people the reader follows', async () => {
-    const feed = open({ filterMode, me: ME, follows: [FRIEND], known: [FRIEND] });
-    await settle(feed.load());
-    expect(lookedUp).toMatchObject([{ authors: [FRIEND] }]);
-    expect(new Set(feed.shown())).toEqual(new Set([FRIEND]));
+    it('still shows saved posts of the people the reader follows', async () => {
+      const feed = open({ filterMode, me: ME, follows: [FRIEND], known: [FRIEND] });
+      await settle(feed.load());
+      expect(lookedUp).toMatchObject([{ authors: [FRIEND] }]);
+      expect(new Set(feed.shown())).toEqual(new Set([FRIEND]));
+    });
   });
-});
 
 describe('without an author or a tab', () => {
   const steps: [string, (f: Feed) => unknown][] = [
@@ -233,16 +236,17 @@ describe('without an author or a tab', () => {
     ['older posts', (f) => f.older()]
   ];
   for (const me of ['', ME]) {
-    it.each(steps)(`${me ? 'signed in' : 'signed out'}, %s asks for nothing`, async (_, step) => {
-      const feed = open({ me, follows: [FRIEND], events: [post(FRIEND)] });
-      const done = Promise.resolve(step(feed));
-      await vi.advanceTimersByTimeAsync(130_000);
-      await done;
-      expect(asked).toEqual([]);
-      expect(lookedUp).toEqual([]);
-      expect(feed.shown()).not.toContain(STRANGER);
-      expect(feed.state().queued).toBe(0);
-    });
+    for (const [name, step] of steps)
+      it(`${me ? 'signed in' : 'signed out'}, ${name} asks for nothing`, async () => {
+        const feed = open({ me, follows: [FRIEND], events: [post(FRIEND)] });
+        const done = Promise.resolve(step(feed));
+        await vi.advanceTimersByTimeAsync(130_000);
+        await done;
+        expect(asked).toEqual([]);
+        expect(lookedUp).toEqual([]);
+        expect(feed.shown()).not.toContain(STRANGER);
+        expect(feed.state().queued).toBe(0);
+      });
   }
 
   it('is empty, not loading and not an error', async () => {
@@ -260,26 +264,29 @@ describe('without an author or a tab', () => {
   });
 });
 
-describe.each(['top-level', 'replies'])('a profile, %s', (authorScope) => {
-  const profile = { authorPubkey: FRIEND, authorScope };
-  it.each([
-    ['opening it', (f: Feed) => f.load(false)],
-    ['live updates', (f: Feed) => f.live()],
-    ['the refresh behind saved posts', (f: Feed) => f.fresh()],
-    ['older posts', (f: Feed) => f.older()]
-  ])('%s asks for that cook only, and shows the posts', async (_, step) => {
-    const feed = open({ ...profile, events: [post(FRIEND)] });
-    await settle(step(feed));
-    expect(asked.length).toBeGreaterThan(0);
-    for (const { authors } of asked) expect(authors).toEqual([FRIEND]);
-    expect(feed.shown().length).toBeGreaterThan(1);
-    expect(new Set(feed.shown())).toEqual(new Set([FRIEND]));
-  });
+for (const authorScope of ['top-level', 'replies'])
+  describe(`a profile, ${authorScope}`, () => {
+    const profile = { authorPubkey: FRIEND, authorScope };
+    const steps: [string, (f: Feed) => Promise<void>][] = [
+      ['opening it', (f) => f.load(false)],
+      ['live updates', (f) => f.live()],
+      ['the refresh behind saved posts', (f) => f.fresh()],
+      ['older posts', (f) => f.older()]
+    ];
+    for (const [name, step] of steps)
+      it(`${name} asks for that cook only, and shows the posts`, async () => {
+        const feed = open({ ...profile, events: [post(FRIEND)] });
+        await settle(step(feed));
+        expect(asked.length).toBeGreaterThan(0);
+        for (const { authors } of asked) expect(authors).toEqual([FRIEND]);
+        expect(feed.shown().length).toBeGreaterThan(1);
+        expect(new Set(feed.shown())).toEqual(new Set([FRIEND]));
+      });
 
-  it('Retry shows that cook’s saved posts, never someone else’s', async () => {
-    const feed = open(profile);
-    await settle(feed.retry());
-    expect(lookedUp).toMatchObject([{ authors: [FRIEND] }]);
-    expect(new Set(feed.shown())).toEqual(new Set([FRIEND]));
+    it('Retry shows that cook’s saved posts, never someone else’s', async () => {
+      const feed = open(profile);
+      await settle(feed.retry());
+      expect(lookedUp).toMatchObject([{ authors: [FRIEND] }]);
+      expect(new Set(feed.shown())).toEqual(new Set([FRIEND]));
+    });
   });
-});
