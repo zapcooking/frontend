@@ -3,6 +3,7 @@
  * choose from it. It can't be read back here: only the cook can open a list.
  *
  * POST { pubkey, recipes } -> { saved, elsewhere }
+ *      Only titles, photo and page addresses, dates and reasons are kept, never recipe text.
  *      `elsewhere` counts pages that aren't on the cook's connected blog, which aren't saved.
  *      409 `disconnected` without a connected blog, or when none of them are on it.
  *
@@ -16,8 +17,8 @@ import { mayShowKitchenPage } from '$lib/kitchenPage/access.server';
 import { provenBlog } from '$lib/kitchenPage/blogs.server';
 import { verifyNip98 } from '$lib/nip98.server';
 
-/** The database takes 2 MB at a time. 200 long recipes are about half of this. */
-const MAX_BYTES = 1_900_000;
+/** Far more than 200 recipes need. The database takes 2 MB at a time. */
+const MAX_BYTES = 1_000_000;
 
 export const POST: RequestHandler = async ({ request, platform }) => {
   const bodyBytes = new Uint8Array(await request.arrayBuffer());

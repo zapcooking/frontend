@@ -746,11 +746,10 @@ describe('blog recipe lists', () => {
     title: 'Soup',
     image: '',
     publishedAt: null,
-    reasons: [],
-    recipe: null
+    reasons: []
   };
 
-  it('go 30 days after they were last opened, with their recipes, and others stay', async () => {
+  it('go 30 days after they were last shown, with their recipes, and others stay', async () => {
     const db = createRateDatabase();
     const env = { SCHEDULER_DB: db };
     const at = (time: string) => {
@@ -778,7 +777,7 @@ describe('blog recipe lists', () => {
       for (const cook of ['opened', 'unopened'])
         await saveList(db, cook, 'made-up.blog', [recipe, recipe]);
       at('2027-01-11T10:00:00Z');
-      await openList(db, 'opened');
+      await openList(db, 'opened', 'www.made-up.blog');
       await run(at('2027-01-31T09:00:00Z'));
       expect(left()).toEqual([
         ['opened', 'unopened'],

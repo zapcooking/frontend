@@ -6,7 +6,7 @@
  */
 import { siteOf } from '$lib/kitchenPage/blogAddress';
 import { isOnBlog } from '$lib/kitchenPage/links';
-import type { BlogRecipe, Reason } from './blogRecipe';
+import type { Reason } from './blogRecipe';
 import { MAX_LISTED, type ListedRecipe } from './list';
 
 export type ListDb = Pick<
@@ -43,32 +43,35 @@ export async function saveList(
     db
       .prepare(
         `INSERT INTO blog_list_recipes
-           (pubkey, position, url, title, image, published_at, reasons, recipe)
+           (pubkey, position, url, title, image, published_at, reasons)
          SELECT ?, key, value ->> 'url', value ->> 'title', value ->> 'image',
-           value ->> 'publishedAt', value -> 'reasons', nullif(value -> 'recipe', 'null')
+           value ->> 'publishedAt', value -> 'reasons'
          FROM json_each(?)`
       )
       .bind(pubkey, JSON.stringify(recipes))
   ]);
 }
 
-/** The account's list, or null. Opening it starts the 30 days again. */
-export async function openList(db: ListDb, pubkey: string): Promise<BlogList | null> {
+/**
+ * The account's list, for the blog that's connected to it now. Only a list that's really shown
+ * starts its 30 days again.
+ */
+export async function openList(
+  db: ListDb,
+  pubkey: string,
+  host: string | null
+): Promise<BlogList | 'none' | 'disconnected'> {
   const now = seconds();
   // One that's due to be deleted is gone, even if the job hasn't run yet.
-  const { meta } = await db
-    .prepare('UPDATE blog_lists SET used_at = ? WHERE pubkey = ? AND used_at > ?')
-    .bind(now, pubkey, now - KEEP_SECONDS)
-    .run();
-  if (!meta.changes) return null;
   const list = await db
-    .prepare('SELECT site, loaded_at FROM blog_lists WHERE pubkey = ?')
-    .bind(pubkey)
+    .prepare('SELECT site, loaded_at FROM blog_lists WHERE pubkey = ? AND used_at > ?')
+    .bind(pubkey, now - KEEP_SECONDS)
     .first<{ site: string; loaded_at: number }>();
-  if (!list) return null;
+  if (!list) return 'none';
+  if (!host || siteOf(host) !== list.site) return 'disconnected';
   const { results } = await db
     .prepare(
-      `SELECT url, title, image, published_at, reasons, recipe FROM blog_list_recipes
+      `SELECT url, title, image, published_at, reasons FROM blog_list_recipes
        WHERE pubkey = ? ORDER BY position`
     )
     .bind(pubkey)
@@ -78,16 +81,15 @@ export async function openList(db: ListDb, pubkey: string): Promise<BlogList | n
       image: string;
       published_at: number | null;
       reasons: string;
-      recipe: string | null;
     }>();
+  await db.prepare('UPDATE blog_lists SET used_at = ? WHERE pubkey = ?').bind(now, pubkey).run();
   return {
     site: list.site,
     loadedAt: list.loaded_at,
-    recipes: results.map(({ published_at, reasons, recipe, ...rest }) => ({
+    recipes: results.map(({ published_at, reasons, ...rest }) => ({
       ...rest,
       publishedAt: published_at,
-      reasons: JSON.parse(reasons) as Reason[],
-      recipe: recipe ? (JSON.parse(recipe) as BlogRecipe) : null
+      reasons: JSON.parse(reasons) as Reason[]
     }))
   };
 }
@@ -120,12 +122,12 @@ const isEntry = (e: ListedRecipe | null): e is ListedRecipe =>
   text(e.image, 2000) &&
   (e.publishedAt === null || Number.isInteger(e.publishedAt)) &&
   Array.isArray(e.reasons) &&
-  e.reasons.every((r) => text(r, 40)) &&
-  (e.recipe === null || (typeof e.recipe === 'object' && !Array.isArray(e.recipe)));
+  e.reasons.length <= 20 &&
+  e.reasons.every((r) => text(r, 40));
 
 /**
  * What staff sent, or null when it isn't a list. Pages that aren't on the cook's connected
- * blog are left out and counted.
+ * blog are left out and counted. Anything a list doesn't need, such as recipe text, is dropped.
  */
 export function checkedList(
   value: unknown,
@@ -133,6 +135,14 @@ export function checkedList(
 ): { recipes: ListedRecipe[]; elsewhere: number } | null {
   if (!Array.isArray(value) || !value.length || value.length > MAX_LISTED * 2) return null;
   if (!value.every(isEntry)) return null;
-  const recipes = value.filter((e) => isOnBlog(e.url, host));
+  const recipes = value
+    .filter((e) => isOnBlog(e.url, host))
+    .map(({ url, title, image, publishedAt, reasons }) => ({
+      url,
+      title,
+      image,
+      publishedAt,
+      reasons
+    }));
   return { recipes, elsewhere: value.length - recipes.length };
 }

@@ -4,9 +4,9 @@
  */
 import { siteOf } from '$lib/kitchenPage/blogAddress';
 import { linkOf, type KitchenLink } from '$lib/kitchenPage/links';
-import type { BlogRecipe, Imported, Reason } from './blogRecipe';
+import type { Imported, Reason } from './blogRecipe';
 
-/** What the reader stops at. */
+/** What the reader stops at, in pages. */
 export const MAX_LISTED = 200;
 
 export interface ListedRecipe {
@@ -18,7 +18,6 @@ export interface ListedRecipe {
   publishedAt: number | null;
   /** Empty when it's ready. */
   reasons: Reason[];
-  recipe: BlogRecipe | null;
 }
 
 /** The part of the reader's result (scripts/blog-reader) that we use. */
@@ -27,7 +26,10 @@ export interface ReaderResult {
   pages: { url: string; state: string; recipes?: Pick<Imported, 'recipe' | 'reasons'>[] }[];
 }
 
-/** One entry for each recipe and each page we couldn't read, newest first. */
+/**
+ * One entry for each recipe and each page we couldn't read, newest first. The ingredients and
+ * steps are left out: we only keep what choosing a link needs.
+ */
 export function listedRecipes(result: ReaderResult): ListedRecipe[] {
   return result.pages
     .flatMap(({ url, state, recipes }): ListedRecipe[] =>
@@ -37,11 +39,10 @@ export function listedRecipes(result: ReaderResult): ListedRecipe[] {
             title: recipe.title,
             image: recipe.image,
             publishedAt: recipe.publishedAt,
-            reasons,
-            recipe
+            reasons
           }))
         : state === "couldn't read"
-          ? [{ url, title: '', image: '', publishedAt: null, reasons: [], recipe: null }]
+          ? [{ url, title: '', image: '', publishedAt: null, reasons: [] }]
           : []
     )
     .sort((a, b) => (b.publishedAt ?? 0) - (a.publishedAt ?? 0));

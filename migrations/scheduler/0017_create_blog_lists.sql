@@ -1,11 +1,12 @@
--- The recipes we read from a cook's own blog, waiting for them to choose what to share
--- (src/lib/blogImport/list.server.ts). Private: the website shows a list only to its account.
--- Deleted when the cook says so, with their account, or 30 days after they last opened it.
+-- The recipes we found on a cook's own blog, waiting for them to choose what to share: titles,
+-- photos and addresses, not the recipe text (src/lib/blogImport/list.server.ts). Private: the
+-- website shows a list only to its account. Deleted when the cook says so, with their account,
+-- or 30 days after they last saw it.
 CREATE TABLE blog_lists (
   pubkey TEXT PRIMARY KEY,
   site TEXT NOT NULL,            -- the blog's hostname without www
   loaded_at INTEGER NOT NULL,    -- unix seconds
-  used_at INTEGER NOT NULL       -- unix seconds, when it was loaded or last opened
+  used_at INTEGER NOT NULL       -- unix seconds, when it was loaded or last shown
 );
 CREATE INDEX idx_blog_lists_used ON blog_lists (used_at);
 
@@ -18,6 +19,5 @@ CREATE TABLE blog_list_recipes (
   image TEXT NOT NULL,           -- the photo's address on the web, or empty. We don't copy it
   published_at INTEGER,          -- unix seconds, or NULL when the blog doesn't say
   reasons TEXT NOT NULL,         -- JSON list of what needs a look; [] when it's ready
-  recipe TEXT,                   -- JSON: ingredients, steps, times, servings, summary; NULL when unread
   PRIMARY KEY (pubkey, position)
 );

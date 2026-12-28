@@ -9,25 +9,14 @@
  */
 import { json, type RequestHandler } from '@sveltejs/kit';
 import { env } from '$env/dynamic/private';
-import type { ListedRecipe } from '$lib/blogImport/list';
 import { deleteList, openList, type ListDb } from '$lib/blogImport/list.server';
 import { mayShowKitchenPage } from '$lib/kitchenPage/access.server';
-import { siteOf } from '$lib/kitchenPage/blogAddress';
 import { provenBlog } from '$lib/kitchenPage/blogs.server';
 import { verifyNip98 } from '$lib/nip98.server';
 import { authFailedResponse } from '$lib/scheduleApi.server';
 
 const headers = { 'Cache-Control': 'no-store' };
 const answer = (body: object, status = 200) => json(body, { status, headers });
-
-/** What choosing links needs. The ingredients and steps stay on the server. */
-const forChoosing = ({ url, title, image, publishedAt, reasons }: ListedRecipe) => ({
-  url,
-  title,
-  image,
-  publishedAt,
-  reasons
-});
 
 const signedByCook =
   (handle: (db: ListDb, pubkey: string) => Promise<Response>): RequestHandler =>
@@ -50,10 +39,10 @@ const signedByCook =
   };
 
 export const GET = signedByCook(async (db, pubkey) => {
-  const [blog, list] = await Promise.all([provenBlog(db, pubkey), openList(db, pubkey)]);
-  if (!list) return answer({ state: 'none' });
-  if (!blog || siteOf(blog.host) !== list.site) return answer({ state: 'disconnected' });
-  return answer({ state: 'ready', host: blog.host, recipes: list.recipes.map(forChoosing) });
+  const host = (await provenBlog(db, pubkey))?.host ?? null;
+  const list = await openList(db, pubkey, host);
+  if (typeof list === 'string') return answer({ state: list });
+  return answer({ state: 'ready', host, recipes: list.recipes });
 });
 
 export const DELETE = signedByCook(async (db, pubkey) => {

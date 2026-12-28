@@ -81,7 +81,6 @@ const entry = (n: number, more: Partial<ListedRecipe> = {}): ListedRecipe => ({
   image: `https://made-up.blog/${n}.jpg`,
   publishedAt: 1_700_000_000 - n,
   reasons: [],
-  recipe: null,
   ...more
 });
 
@@ -101,12 +100,11 @@ afterEach(() => {
 describe('opening a list', () => {
   beforeEach(() => saveList(db, cook.pubkey, 'made-up.blog', [entry(1), entry(2)]));
 
-  it('gives the cook their recipes, without ingredients or steps, and never cached', async () => {
+  it('gives the cook their recipes, never cached', async () => {
     const answer = await ask(GET, cook);
     expect(answer).toMatchObject({ status: 200, state: 'ready', host: 'www.made-up.blog' });
     expect(answer.cache).toBe('no-store');
     expect(answer.recipes.map((r: ListedRecipe) => r.title)).toEqual(['Recipe 1', 'Recipe 2']);
-    expect(Object.keys(answer.recipes[0])).not.toContain('recipe');
   });
 
   it('refuses everyone else, staff too', async () => {
@@ -151,6 +149,22 @@ describe('opening a list', () => {
     expect(await ask(GET, cook)).toMatchObject({ state: 'ready' });
     vi.setSystemTime(Date.now() + 30 * day);
     expect(await ask(GET, cook)).toMatchObject({ state: 'none' });
+  });
+
+  it('doesn’t start the 30 days again when nothing was shown', async () => {
+    const usedAt = () => db.rows('blog_lists')[0].used_at;
+    const loaded = usedAt();
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(Date.now() + 5 * 86400_000);
+    await connect(cook, 'made-up.blog', 0);
+    await ask(GET, cook);
+    await connect(cook, 'another.blog');
+    await ask(GET, cook);
+    await ask(GET, cook, other);
+    expect(usedAt()).toBe(loaded);
+    await connect(cook, 'made-up.blog');
+    await ask(GET, cook);
+    expect(usedAt()).toBe(Math.floor(Date.now() / 1000));
   });
 
   it('says when it can’t', async () => {
@@ -202,21 +216,31 @@ describe('loading a list', () => {
       saved: 3,
       elsewhere: 0
     });
-    expect((await openList(db, cook.pubkey))?.recipes).toEqual(found);
-    expect(found[0].recipe?.ingredients).toEqual(['1 cup “flour”', "2 cook's eggs"]);
+    expect(await openList(db, cook.pubkey, 'made-up.blog')).toMatchObject({ recipes: found });
+    expect(JSON.stringify([found, db.rows('blog_list_recipes')])).not.toMatch(/flour|bake it/);
+  });
+
+  it('drops recipe text it’s sent', async () => {
+    const recipe = { ingredients: ['1 cup flour'], directions: ['Bake it.'] };
+    const recipes = [{ ...entry(1), recipe, content: 'Bake it.' }];
+    expect(await load({ pubkey: cook.pubkey, recipes })).toMatchObject({ saved: 1 });
+    expect(await openList(db, cook.pubkey, 'made-up.blog')).toMatchObject({ recipes: [entry(1)] });
+    expect(JSON.stringify(db.rows('blog_list_recipes'))).not.toMatch(/flour|Bake/);
   });
 
   it('replaces the one before', async () => {
     await load({ pubkey: cook.pubkey, recipes: [entry(1), entry(2), entry(3)] });
     await load({ pubkey: cook.pubkey, recipes: [entry(4)] });
-    expect((await openList(db, cook.pubkey))?.recipes).toEqual([entry(4)]);
+    expect(await openList(db, cook.pubkey, 'made-up.blog')).toMatchObject({ recipes: [entry(4)] });
   });
 
   it('leaves the old one alone when saving fails', async () => {
     await load({ pubkey: cook.pubkey, recipes: [entry(1)] });
     const broken = [{ ...entry(2), title: null }] as never;
     await expect(saveList(db, cook.pubkey, 'made-up.blog', broken)).rejects.toThrow();
-    expect((await openList(db, cook.pubkey))?.recipes).toEqual([entry(1)]);
+    expect(await openList(db, cook.pubkey, 'made-up.blog')).toMatchObject({
+      recipes: [entry(1)]
+    });
   });
 
   it('leaves out pages that aren’t on the connected blog', async () => {
@@ -251,7 +275,7 @@ describe('loading a list', () => {
     ])
       expect((await load({ ...good, recipes })).status).toBe(400);
     expect(
-      (await load({ ...good, recipes: [entry(1, { title: 'x'.repeat(1_900_000) })] })).status
+      (await load({ ...good, recipes: [entry(1, { title: 'x'.repeat(1_000_000) })] })).status
     ).toBe(413);
     expect(db.rows('blog_lists')).toEqual([]);
   });

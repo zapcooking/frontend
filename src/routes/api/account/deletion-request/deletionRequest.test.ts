@@ -233,7 +233,7 @@ describe('POST /api/account/deletion-request', () => {
     db.sqlite.exec(readFileSync('migrations/scheduler/0017_create_blog_lists.sql', 'utf8'));
     const list = db.sqlite.prepare("INSERT INTO blog_lists VALUES (?, 'x', 1, 1)");
     const recipe = db.sqlite.prepare(
-      "INSERT INTO blog_list_recipes VALUES (?, 0, 'x', 'x', '', NULL, '[]', NULL)"
+      "INSERT INTO blog_list_recipes VALUES (?, 0, 'x', 'x', '', NULL, '[]')"
     );
     for (const who of [PUBKEY, OTHER_PUBKEY]) for (const add of [list, recipe]) add.run(who);
     expect((await request(db, '{}')).res.status).toBe(202);
