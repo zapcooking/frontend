@@ -30,6 +30,7 @@
   import CheffyProfileControl from '../../components/kitchenProfile/CheffyProfileControl.svelte';
   import CheffyRememberCard from '../../components/kitchenProfile/CheffyRememberCard.svelte';
   import CheffyMemoryNotice from '../../components/kitchenProfile/CheffyMemoryNotice.svelte';
+  import { earlierRequests } from '$lib/kitchenProfile/cheffy';
   import { signNip98AuthHeader } from '$lib/nip98';
   import { sessionReadyFor, type SessionCheck } from '$lib/auth/sessionReady';
   import {
@@ -275,17 +276,7 @@
     [...thread].reverse().find((m) => m.role === 'user' && m.kind === 'text')?.content ?? '';
   // The cook's earlier messages in this chat: a one-time request there keeps
   // winning over saved preferences until Start over.
-  $: earlierUserMessages = thread
-    // A Find a dinner request never reaches Cheffy, so it doesn't override anything there.
-    .filter(
-      (m, i) =>
-        m.role === 'user' &&
-        m.kind === 'text' &&
-        m.content.trim() &&
-        thread[i + 1]?.kind !== 'keepers' &&
-        thread[i + 1]?.kind !== 'finder'
-    )
-    .map((m) => m.content);
+  $: earlierUserMessages = earlierRequests(thread);
   let attachedPhotoUrl = '';
   // Preview URLs handed to thread bubbles; released on Start over.
   let photoPreviewUrls: string[] = [];
@@ -405,6 +396,7 @@
     promptForApi: string,
     mode: 'chat' | 'hungry',
     apiHistory: { role: 'user' | 'assistant'; content: string }[],
+    earlier: string[],
     expectRecipe: boolean,
     trialRequestId: string
   ) {
@@ -435,11 +427,7 @@
       // turned it on; the key is absent otherwise (flag off → unchanged body).
       // A one-time request earlier in this chat ("for 6 tonight") keeps winning
       // over the saved value until the chat is cleared.
-      const kitchenProfile = cheffyProfileForRequest(
-        promptForApi,
-        mode,
-        apiHistory.filter((m) => m.role === 'user').map((m) => m.content)
-      );
+      const kitchenProfile = cheffyProfileForRequest(promptForApi, mode, earlier);
       const bodyString = JSON.stringify({
         prompt: promptForApi,
         mode,
@@ -574,6 +562,7 @@
     }
 
     const apiHistory = buildHistory();
+    const earlier = earlierRequests(thread);
     const display = mode === 'hungry' ? SURPRISE : text;
     thread = [...thread, { id: nextId(), role: 'user', content: display, kind: 'text' }];
     lastTurn = {
@@ -593,6 +582,7 @@
       mode === 'hungry' ? '' : text,
       mode,
       apiHistory,
+      earlier,
       mode === 'hungry' || looksLikeRecipeRequest(text),
       lastTurn.trialRequestId
     );
@@ -748,10 +738,12 @@
     }
 
     const apiHistory = buildHistory(true);
+    const earlier = earlierRequests(thread, true);
     await dispatchTurn(
       turn.prompt,
       turn.mode,
       apiHistory,
+      earlier,
       turn.mode === 'hungry' || looksLikeRecipeRequest(turn.prompt),
       turn.trialRequestId
     );

@@ -17,10 +17,12 @@
   import { extractZapAmountSats } from '$lib/zapAmount';
   import { formatAmount } from '$lib/utils';
   import NoteContent from './NoteContent.svelte';
+  import SensitiveCover from './SensitiveCover.svelte';
   import { getImageOrPlaceholder } from '$lib/placeholderImages';
   import { parseClientTag } from '$lib/clientTag';
   import { CLIENT_TAG_IDENTIFIER, RECIPE_TAGS } from '$lib/consts';
   import { eventPath } from '$lib/utils/eventUrl';
+  import { rememberNote } from '$lib/shownNotes';
   import { isVideoKind, isAddressableVideoKind } from '$lib/nip71';
   import { fetchVideoByCoordinate } from '$lib/videoFetch';
   import VideoEmbedCard from './VideoEmbedCard.svelte';
@@ -405,6 +407,7 @@
   function handleCardClick() {
     const url = getNoteUrl();
     if (url) {
+      rememberNote(event);
       goto(url);
     }
   }
@@ -548,6 +551,7 @@
     {/if}
 
     {#if isLongform}
+      <SensitiveCover {event}>
       <!-- Long-form card: metadata tags, not the markdown body -->
       <div class="article-embed">
         <div class="article-embed-media">
@@ -581,10 +585,13 @@
           {/if}
         </div>
       </div>
+      </SensitiveCover>
     {:else if event.content.trim()}
       <!-- Full note content with truncation for long posts -->
       <div class="parent-quote-content" on:click|stopPropagation>
-        <NoteContent content={event.content} collapsible={true} embedDepth={depth + 1} showLinkPreviews={false} />
+        <SensitiveCover {event}>
+          <NoteContent content={event.content} collapsible={true} embedDepth={depth + 1} showLinkPreviews={false} />
+        </SensitiveCover>
       </div>
     {/if}
   </div>

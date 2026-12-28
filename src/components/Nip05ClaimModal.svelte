@@ -1,16 +1,27 @@
 <script lang="ts">
-  import { createEventDispatcher } from 'svelte';
+  import { createEventDispatcher, tick } from 'svelte';
   import { fade, fly } from 'svelte/transition';
   import XIcon from 'phosphor-svelte/lib/X';
   import CheckCircleIcon from 'phosphor-svelte/lib/CheckCircle';
   import SealCheckIcon from 'phosphor-svelte/lib/SealCheck';
-  import { checkUsername, claimNip05, updateProfileWithNip05, validateUsername } from '$lib/nip05Service';
-  import { NAME_NOT_CHECKED, NAME_NOT_ON_PROFILE, NAME_NOT_SAVED, NAME_TAKEN, nameProblem } from '$lib/nameWindow';
-  import { ndk } from '$lib/nostr';
+  import { dialogFocus } from '$lib/actions/dialogFocus';
+  import { lockedVaultPubkey } from '$lib/auth/lockedVault';
+  import { checkUsername, claimNip05, validateUsername, type NameTier } from '$lib/nip05Service';
+  import {
+    NAME_ALREADY_YOURS,
+    NAME_LOCKED,
+    NAME_NOT_CHECKED,
+    NAME_NOT_SAVED,
+    NAME_TAKEN,
+    nameProblem,
+    saveProblem
+  } from '$lib/nameWindow';
+  import AddNameToProfile from './AddNameToProfile.svelte';
+  import UnlockHere from './UnlockHere.svelte';
 
   export let open: boolean = false;
   export let pubkey: string;
-  export let tier: 'cook_plus' | 'pro_kitchen' | 'founders';
+  export let tier: NameTier;
   export let currentNip05: string | null = null; // If user already has a NIP-05
   export let skipProfileUpdate: boolean = false; // If true, only claim without updating Nostr profile
 
@@ -23,6 +34,19 @@
   let error = '';
   let success = false;
   let claimedNip05 = '';
+  /** A save got no answer, so we can't say which name they have. */
+  let unsure = false;
+  /** The names in saves that got no answer. One may be theirs, so a check would say it's taken. */
+  const unanswered = new Set<string>();
+  let doneHeading: HTMLElement;
+  let chooseButton: HTMLElement;
+
+  const PLANS: Record<NameTier, string> = {
+    cook_plus: 'Cook+ membership',
+    pro_kitchen: 'Pro Kitchen membership',
+    founders: 'Founders Club membership',
+    lifetime: 'membership'
+  };
 
   $: {
     if (open) {
@@ -34,7 +58,19 @@
       error = '';
       success = false;
       claimedNip05 = '';
+      unsure = false;
     }
+  }
+
+  $: locked = $lockedVaultPubkey === pubkey;
+  $: if (error === NAME_LOCKED && !locked) void unlocked();
+
+  /** The name they typed is still there. Nothing is sent until they press the button again. */
+  async function unlocked() {
+    error = '';
+    await tick();
+    // The unlock button had the keyboard's place, and it's gone.
+    if (document.activeElement === document.body) chooseButton?.focus();
   }
 
   async function handleUsernameInput() {
@@ -50,6 +86,17 @@
     const validation = validateUsername(username);
     if (!validation.valid) {
       error = nameProblem(validation.error);
+      return;
+    }
+
+    if (`${username.trim().toLowerCase()}@zap.cooking` === currentNip05 && !unsure) {
+      error = NAME_ALREADY_YOURS;
+      return;
+    }
+
+    if (unanswered.has(username.trim().toLowerCase())) {
+      isAvailable = true;
+      error = NAME_NOT_SAVED;
       return;
     }
 
@@ -78,38 +125,38 @@
       return;
     }
 
+    if (locked) {
+      error = NAME_LOCKED;
+      return;
+    }
+
     isClaiming = true;
     error = '';
 
     try {
-      // Claim NIP-05
       const result = await claimNip05(username.trim().toLowerCase(), pubkey, tier);
-      
+
       if (!result.success) {
-        error = nameProblem(result.error);
-        isClaiming = false;
+        error = saveProblem(result, unsure ? null : currentNip05);
+        const name = username.trim().toLowerCase();
+        if (error === NAME_TAKEN) {
+          isAvailable = false; // Taken after we checked.
+          unanswered.delete(name);
+        }
+        if (result.refused === false) {
+          unsure = true;
+          unanswered.add(name);
+        }
         return;
       }
 
       claimedNip05 = result.nip05 || '';
-
-      if (skipProfileUpdate) {
-        // Only claim, let the parent handle profile update
-        success = true;
-        dispatch('claimed', { nip05: claimedNip05 });
-      } else {
-        // Update user's profile with NIP-05
-        const updated = await updateProfileWithNip05($ndk, pubkey, claimedNip05);
-
-        if (!updated) {
-          error = NAME_NOT_ON_PROFILE;
-          // Still show success since it was claimed
-          success = true;
-        } else {
-          success = true;
-          dispatch('claimed', { nip05: claimedNip05 });
-        }
-      }
+      success = true;
+      unanswered.clear();
+      // The name is theirs now, whatever happens to the profile.
+      dispatch('claimed', { nip05: claimedNip05 });
+      await tick();
+      doneHeading?.focus();
     } catch (err) {
       error = NAME_NOT_SAVED;
       console.error(err);
@@ -124,16 +171,12 @@
   }
 
   function handleClose() {
-    if (success) {
-      dispatch('claimed', { nip05: claimedNip05 });
-    } else {
-      dispatch('skipped');
-    }
+    if (!success) dispatch('skipped');
     open = false;
   }
 
   function handleKeydown(e: KeyboardEvent) {
-    if (e.key === 'Escape') {
+    if (open && e.key === 'Escape') {
       handleClose();
     }
   }
@@ -147,12 +190,16 @@
     class="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-sm"
     transition:fade={{ duration: 200 }}
     on:click|self={handleClose}
-    role="dialog"
-    aria-modal="true"
+    role="presentation"
   >
     <!-- Modal -->
     <div
-      class="relative w-full max-w-md bg-[var(--color-bg-primary)] dark:bg-[var(--color-bg-primary)] rounded-2xl shadow-2xl overflow-hidden"
+      use:dialogFocus
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="name-window-heading"
+      tabindex="-1"
+      class="relative w-full max-w-md max-h-full overflow-y-auto focus:outline-none bg-[var(--color-bg-primary)] dark:bg-[var(--color-bg-primary)] rounded-2xl shadow-2xl"
       transition:fly={{ y: 20, duration: 300 }}
     >
       <!-- Close Button -->
@@ -174,14 +221,17 @@
             <div class="w-16 h-16 rounded-full bg-primary/10 dark:bg-primary/10 flex items-center justify-center mx-auto mb-4">
               <SealCheckIcon size={32} weight="fill" class="text-primary" />
             </div>
-            <h2 class="text-2xl font-bold !text-[var(--color-text-primary)] mb-2">
-              Choose your zap.cooking name
+            <h2
+              id="name-window-heading"
+              class="text-2xl font-bold !text-[var(--color-text-primary)] mb-2"
+            >
+              {currentNip05 ? 'Change your zap.cooking name' : 'Choose your zap.cooking name'}
             </h2>
             <p class="text-[var(--color-text-secondary)] dark:text-[var(--color-caption)]">
               {#if currentNip05}
-                Current: <strong class="text-primary">{currentNip05}</strong>
+                {currentNip05} will stop working, and so will links that use it. Nobody else can take it.
               {:else}
-                Your name comes with your {tier === 'cook_plus' ? 'Cook+' : tier === 'founders' ? 'Founders Club' : 'Pro Kitchen'} membership.
+                Your name comes with your {PLANS[tier]}.
               {/if}
             </p>
           </div>
@@ -199,6 +249,11 @@
                   bind:value={username}
                   on:input={handleUsernameInput}
                   placeholder="yourname"
+                  autocapitalize="none"
+                  autocorrect="off"
+                  autocomplete="off"
+                  spellcheck="false"
+                  aria-describedby="nip05-username-rules"
                   class="w-full px-4 py-3 pr-24 bg-[var(--color-input-bg)] dark:bg-[var(--color-input-bg)] border-2 rounded-xl focus:outline-none focus:ring-2 focus:ring-primary {error && !isChecking ? 'border-red-300 dark:border-red-700' : isAvailable ? 'border-green-300 dark:border-green-700' : 'border-[var(--color-input-border)] dark:border-[var(--color-input-border)]'} text-[var(--color-text-primary)] dark:text-[var(--color-text-primary)]"
                   disabled={isClaiming}
                 />
@@ -207,22 +262,20 @@
                 </span>
               </div>
               
-              <!-- Availability Indicator -->
-              {#if username.trim() && !error && !isChecking}
-                {#if isAvailable}
+              <div role="status">
+                {#if isChecking}
+                  <p class="mt-2 text-sm text-[var(--color-caption)]">Checking availability...</p>
+                {:else if error}
+                  <p class="mt-2 text-sm text-red-600 dark:text-red-400">{error}</p>
+                {:else if username.trim() && isAvailable}
                   <p class="mt-2 text-sm text-green-600 dark:text-green-400 flex items-center gap-1">
                     <CheckCircleIcon size={16} weight="fill" />
                     Available!
                   </p>
                 {/if}
-              {/if}
-              
-              {#if isChecking}
-                <p class="mt-2 text-sm text-[var(--color-caption)]">Checking availability...</p>
-              {/if}
-              
-              {#if error}
-                <p class="mt-2 text-sm text-red-600 dark:text-red-400">{error}</p>
+              </div>
+              {#if error === NAME_LOCKED}
+                <UnlockHere {pubkey} />
               {/if}
               {#if error === NAME_NOT_CHECKED}
                 <button
@@ -234,7 +287,10 @@
                 </button>
               {/if}
               
-              <p class="mt-2 text-xs text-[var(--color-caption)] dark:text-[var(--color-caption)]">
+              <p
+                id="nip05-username-rules"
+                class="mt-2 text-xs text-[var(--color-caption)] dark:text-[var(--color-caption)]"
+              >
                 3-20 characters, letters, numbers, and underscores only
               </p>
             </div>
@@ -251,6 +307,7 @@
               </button>
               <button
                 type="button"
+                bind:this={chooseButton}
                 on:click={handleClaim}
                 disabled={!isAvailable || isClaiming || !username.trim()}
                 class="flex-1 px-4 py-3 rounded-xl font-semibold text-on-action bg-action hover:bg-action-hover disabled:bg-[var(--color-light-accent-gray,var(--color-gray-300))] disabled:text-[var(--color-caption)] disabled:cursor-not-allowed transition-colors"
@@ -275,14 +332,21 @@
             <div class="w-16 h-16 rounded-full bg-green-100 dark:bg-green-900/50 flex items-center justify-center mx-auto mb-4">
               <CheckCircleIcon size={32} weight="fill" class="text-green-500" />
             </div>
-            <h2 class="text-2xl font-bold !text-[var(--color-text-primary)] mb-2">
+            <h2
+              id="name-window-heading"
+              bind:this={doneHeading}
+              tabindex="-1"
+              class="text-2xl font-bold !text-[var(--color-text-primary)] mb-2 focus:outline-none"
+            >
               Your name is set
             </h2>
             <p class="text-lg text-[var(--color-text-secondary)] dark:text-[var(--color-caption)] mb-6">
               You’re <strong class="text-primary">{claimedNip05}</strong>.
             </p>
-            {#if error}
-              <p class="text-sm text-[var(--color-text-secondary)] mb-6" role="alert">{error}</p>
+            {#if !skipProfileUpdate}
+              <div class="mb-6">
+                <AddNameToProfile {pubkey} nip05={claimedNip05} start />
+              </div>
             {/if}
             <button
               type="button"

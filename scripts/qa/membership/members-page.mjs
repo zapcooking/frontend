@@ -55,7 +55,14 @@ async function visit(name, { size = 'phone', dark = false, answer = COOK, signed
     colorScheme: dark ? 'dark' : 'light',
     serviceWorkers: 'block'
   });
-  const server = { answer, delay: 0, billing: { status: 404, json: { error: 'none' } }, asked: [] };
+  const server = {
+    answer,
+    name: 'ana',
+    claims: [],
+    delay: 0,
+    billing: { status: 404, json: { error: 'none' } },
+    asked: []
+  };
   await net.route(context);
   await context.route(/^https?:/, (r) =>
     r.request().url().startsWith(BASE) ? r.fallback() : r.abort()
@@ -64,6 +71,19 @@ async function visit(name, { size = 'phone', dark = false, answer = COOK, signed
     if (server.delay) await new Promise((done) => setTimeout(done, server.delay));
     if (!server.answer) return r.fulfill({ status: 503, json: {} });
     r.fulfill({ json: { [pk]: server.answer } });
+  });
+  await context.route('**/api/nip05/name?**', (r) =>
+    server.name === undefined
+      ? r.fulfill({ status: 503, json: {} })
+      : r.fulfill({ json: { name: server.name } })
+  );
+  await context.route('**/api/nip05/check-availability*', (r) =>
+    r.fulfill({ json: { available: true } })
+  );
+  await context.route('**/api/nip05/claim', (r) => {
+    const { username } = r.request().postDataJSON();
+    server.claims.push(username);
+    r.fulfill({ json: { success: true, username, nip05: `${username}@zap.cooking` } });
   });
   await context.route('**/api/membership/check-status', (r) =>
     r.fulfill({ json: { isActive: server.answer?.active === true } })
@@ -164,7 +184,7 @@ for (const size of ['phone', 'computer']) {
       await shot(page, `members-${size}-${dark ? 'dark' : 'light'}`);
       if (!dark) {
         const focusable = await members(page).locator('a[href], button').count();
-        await members(page).locator('a[href]').first().focus();
+        await members(page).locator('a[href], button').first().focus();
         const names = [];
         for (let i = 0; i < focusable; i++) {
           names.push(await page.evaluate(() => document.activeElement?.textContent?.trim() ?? ''));
@@ -266,6 +286,80 @@ for (const [who, options] of [
     await shot(page, `sales-${who.replace(' ', '-')}`);
   });
 
+const NAME = 'Your zap.cooking name: ';
+for (const [look, options] of [
+  ['phone', {}],
+  ['phone-dark', { dark: true }],
+  ['computer', { size: 'computer' }]
+])
+  await visit(`changing a name, ${look}`, options, async (page, server) => {
+    // A name of their own on the profile would be there from the last round.
+    server.name = 'a1b2c3d4';
+    const next = `ana_${look.replace('-', '_')}`;
+    await open(page);
+    await says(page, `${NAME}a1b2c3d4@zap.cooking`);
+    await shot(page, `name-row-${look}`);
+    const change = page.getByRole('button', { name: 'Change name', exact: true });
+    await change.focus();
+    await page.keyboard.press('Enter');
+    const dialog = page.getByRole('dialog', { name: 'Change your zap.cooking name' });
+    await dialog.waitFor();
+    const reached = [];
+    for (let i = 0; i < 6; i++) {
+      await page.keyboard.press('Tab');
+      reached.push(
+        await dialog.evaluate((el) => {
+          const at = document.activeElement;
+          return el.contains(at) ? at.getAttribute('aria-label') || at.textContent.trim() : null;
+        })
+      );
+    }
+    check(
+      `${look}: Tab stays in the window, and reaches its buttons`,
+      !reached.includes(null) && reached.includes('Not now'),
+      reached
+    );
+    await page.keyboard.press('Escape');
+    await dialog.waitFor({ state: 'detached' });
+    check(
+      `${look}: focus goes back to the button`,
+      await change.evaluate((el) => el === document.activeElement)
+    );
+    await change.click();
+    await page.getByLabel('Your name').fill(next);
+    await says(page, 'Available!');
+    await shot(page, `name-change-${look}`);
+    await page.getByRole('button', { name: 'Choose this name' }).click();
+    await says(page, 'Your name is on your profile.');
+    await shot(page, `name-changed-${look}`);
+    await page.getByRole('button', { name: 'Continue' }).click();
+    await says(page, `${NAME}${next}@zap.cooking`);
+    // Our server can still say the old one for a few minutes.
+    await page.reload();
+    await says(page, `${NAME}${next}@zap.cooking`);
+    check(`${look}: the new name shows at once`, server.claims.join() === next, server.claims);
+  });
+
+await visit('no name yet', {}, async (page, server) => {
+  server.name = null;
+  await open(page);
+  await says(page, 'You haven’t chosen your zap.cooking name yet.');
+  await page.getByRole('button', { name: 'Choose a name' }).waitFor();
+  check('no name yet: offered', true);
+  await shot(page, 'name-row-none');
+});
+
+await visit('name lookup down', {}, async (page, server) => {
+  server.name = undefined;
+  await open(page);
+  await heading(page, 'Welcome to your Cook+ kitchen');
+  await page.waitForTimeout(1500);
+  check(
+    'name lookup down: nothing about names',
+    !/Choose a name|Change name/.test(await members(page).innerText())
+  );
+});
+
 await visit('billing', {}, async (page, server) => {
   const manage = page.getByRole('button', { name: 'Manage or cancel membership' });
   await open(page);
@@ -317,9 +411,11 @@ await visit('a signer that refuses', { signedIn: false }, async (page, server) =
   check('approved on the second try: billing opens', server.asked.length === 1, server.asked);
 });
 
-await visit('after payment', {}, async (page) => {
+await visit('after payment', {}, async (page, server) => {
+  server.name = null;
   await goTo(page, `${BASE}/membership/confirmation?payment_method=lightning&tier=cook`);
   await heading(page, "What's yours now");
+  await says(page, 'Choose your zap.cooking name');
   const [name, perks] = await Promise.all([
     page.getByText('Choose your zap.cooking name').boundingBox(),
     page.getByText("What's yours now").boundingBox()

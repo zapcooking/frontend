@@ -66,11 +66,22 @@ describe('a report', () => {
       pubkey: post.pubkey,
       identifier: 'My Clip'
     });
+    // The post goes along once it's all there, so the server can check that address.
+    expect(w.save.mock.calls[0][0].event).toBeUndefined();
+    const whole = { ...bite, created_at: 1_700_000_000, content: 'Chop.' };
+    await sendPostReport(report({ post: whole }), w);
+    expect(w.save.mock.calls[1][0].event).toEqual({
+      kind: 34236,
+      created_at: 1_700_000_000,
+      tags: bite.tags,
+      content: 'Chop.'
+    });
     // An address can carry words from the title, so private reports go without it.
     for (const { value: type } of REPORT_TYPES.filter(({ value }) => isPrivateReport(value))) {
       const quiet = ways();
-      await sendPostReport(report({ post: bite, type }), quiet);
+      await sendPostReport(report({ post: whole, type }), quiet);
       expect(quiet.save.mock.calls[0][0].naddr).toBeUndefined();
+      expect(quiet.save.mock.calls[0][0].event).toBeUndefined();
     }
   });
 

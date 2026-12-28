@@ -79,6 +79,14 @@ describe('POST /api/nip05/claim', () => {
     expect(JSON.parse(pantryClaim![1].body as string)).toMatchObject({ username: 'chefanna', pubkey: PUBKEY });
   });
 
+  it("refuses a name that's built into the website", async () => {
+    for (const name of ['seth', 'Jack', 'daniel', 'mishroom']) {
+      const { data } = await claim(claimBody(PUBKEY, name));
+      expect(data).toEqual({ success: false, error: 'Username is not available' });
+    }
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
   it('rejects a claim for another pubkey, and never reaches Pantry', async () => {
     const { res, data } = await claim(claimBody(OTHER_PUBKEY));
     expect(res.status).toBe(403);

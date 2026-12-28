@@ -1,6 +1,9 @@
 @import './surfaces.css';
 /* Shared palettes reuse the original app neutrals and existing Explore colors. Display typography and decoration remain local to Explore. Brand accents, filled actions, and small sign-in text have separate color roles. */
 html:root {
+  /* How strong the text color is where it recedes (placeholders, tabs not chosen):
+     no lower than 4.5:1 allows. Cast Iron's ink is dim to begin with. */
+  --quiet-ink: 74%;
   --explore-action-bg: #bd3c0b;
   --explore-action-ink: #ffffff;
   --explore-accent-text: #a73108;
@@ -45,7 +48,8 @@ html:root {
   --color-hashtag-hover-bg: var(--color-action);
   --color-hashtag-hover-text: var(--color-on-action);
   --color-selected-bg: color-mix(in srgb, var(--color-primary) 12%, var(--color-bg-primary));
-  --color-hover-bg: color-mix(in srgb, var(--color-primary) 6%, var(--color-bg-primary));
+  /* A shade of the page itself. The accent color can clash with it: teal on brown turns green. */
+  --color-hover-bg: color-mix(in srgb, var(--color-text-primary) 6%, var(--color-bg-primary));
   --color-skeleton-base: var(--color-card-sunken);
   --color-skeleton-highlight: var(--color-bg-secondary);
   --color-light-accent-gray: var(--color-accent-gray);
@@ -68,6 +72,7 @@ html:root {
   --color-danger: #b91c1c;
 }
 html:root.dark {
+  --quiet-ink: 62%;
   --explore-accent-text: #ffb18b;
   --explore-pattern: #d9ad8526;
   --color-text-primary: #f3f4f6;
@@ -136,6 +141,8 @@ html:root.dark[data-explore-theme='original'] {
   --color-profile-highlight: #c084fc;
   /* A small lift within the original gray palette, with notes on a raised surface. */
   --color-bg-primary: color-mix(in srgb, #111827 70%, #1f2937);
+  /* Stronger here: at 6% it all but matches the cards. */
+  --color-hover-bg: color-mix(in srgb, var(--color-text-primary) 12%, var(--color-bg-primary));
   --color-card-sunken: var(--color-bg-secondary);
   --color-auth-link: #f9a03f;
   --color-hashtag-bg: #37302d;
@@ -744,6 +751,7 @@ html:root.dark[data-explore-theme='espresso-bar'] {
    under a glint and every accent is steel. Like its Sidecar origin it is a dark plate
    in either color mode, so both blocks carry the same forged values. */
 html:root[data-explore-theme='cast-iron'] {
+  --quiet-ink: 78%;
   --explore-accent-text: #b9b19f;
   --explore-pattern: #d8d1c410;
   --explore-action-bg: #b9b19f;

@@ -2130,9 +2130,7 @@ const steps = {
         const soon = { timeout: 1000 };
         try {
           const create = page.locator('button.create-trigger:visible').first();
-          if ((await create.getAttribute('aria-expanded', soon)) !== 'true')
-            await create.click(soon);
-          await page.getByRole('button', { name: 'New post' }).click(soon);
+          await create.click(soon);
           await box.waitFor(soon);
           return true;
         } catch {

@@ -248,7 +248,7 @@ try {
         barRight: bar.right,
         innerWidth: window.innerWidth,
         btnH: btn.height,
-        fab: document.querySelectorAll('.create-menu-floating').length,
+        fab: document.querySelectorAll('.create-button').length,
         scrollTop: document.querySelectorAll('.scroll-to-top-btn').length
       };
     });

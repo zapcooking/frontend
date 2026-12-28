@@ -4,11 +4,14 @@
   import { showToast } from '$lib/toast';
   import { submitReadsReport } from '$lib/reads/moderationClient';
   import { CHILD_SAFETY_ADVICE, isUrgentReason } from '$lib/reads/reportReason';
+  import { eventForReport, type ReportedEvent } from '$lib/reads/reportedAddress';
 
   export let open = false;
   export let pubkey = '';
   export let eventId = '';
   export let naddr = '';
+  /** The article, so the server can check that address. */
+  export let event: Partial<ReportedEvent> | undefined = undefined;
 
   type ReportReason = 'child_safety' | 'illegal' | 'nsfw' | 'spam' | 'other';
 
@@ -25,11 +28,13 @@
   async function submit() {
     if (submitting) return;
     submitting = true;
+    const proof = event && !isUrgentReason(reason) ? eventForReport(event) : undefined;
     const result = await submitReadsReport({
       pubkey,
       eventId,
       // An address can carry words from the title, and we don't keep it for these.
       naddr: isUrgentReason(reason) ? '' : naddr,
+      ...(proof && { event: proof }),
       reason,
       details: details.trim() || undefined
     });
