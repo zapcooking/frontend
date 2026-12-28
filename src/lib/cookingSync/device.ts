@@ -383,6 +383,46 @@ export function replaceUnreadable(
   return built && { state: s, ...built };
 }
 
+/**
+ * The same on a device where sync is off or was never on (`prev`: null): what's here becomes
+ * the record, and sync goes on. Automatic memory counts as off, because the old setting can't
+ * be read (rule 26). Store it once a relay has the record, not before.
+ */
+export function turnOnReplacing(
+  prev: SyncState | null,
+  read: RecordRead,
+  local: LocalItems,
+  clock: Clock,
+  id: string
+): { state: SyncState; save: Save; leftOut: string[] } | null {
+  if (read.status !== 'unreadable' || prev?.mode === 'on' || !clock.right) return null;
+  if (prev && read.createdAt < prev.seen) return null;
+  const s = copy(prev ?? newState());
+  dropItems(s);
+  s.unsent = {};
+  for (const field of SYNCED_FIELDS) {
+    const mine = local.fields[field];
+    if (mine) s.fields[field] = fieldValue(mine, clock.now);
+  }
+  s.favorites = dict(
+    Object.entries(local.favorites).map(
+      ([address, mine]) => [address, favoriteValue(mine, clock.now)] as const
+    )
+  );
+  s.autoMemory = { value: 'off', at: after(clock.now, read.createdAt) };
+  s.stops = joinIds(s.stops, [id]);
+  s.unsentIds = joinIds(s.unsentIds, [id]);
+  s.mode = 'on';
+  s.seen = Math.max(s.seen, read.createdAt);
+  s.merged = read.createdAt;
+  s.markersSince = 0;
+  const built = buildSave(s, null, 0, clock);
+  if (!built) return null;
+  // Those that don't fit are still to be sent.
+  for (const address of built.leftOut) s.unsent[favoriteKey(address)] = 0;
+  return { state: s, ...built };
+}
+
 /** A relay took it. `merged` doesn't change: that's only for a record that was read (rule 14). */
 export function saveAccepted(prev: SyncState, { record, createdAt }: Save): SyncState {
   const s = copy(prev);
@@ -607,14 +647,13 @@ export function prepareTurnOn(
   newId: () => string
 ): TurnOn {
   if (!clock.right) return { status: 'notNow', why: 'clock' };
-  if (read.status === 'newer' || read.status === 'unreadable') {
-    return { status: 'notNow', why: read.status };
-  }
+  if (read.status === 'newer') return { status: 'notNow', why: 'newer' };
   const createdAt = read.status === 'none' ? 0 : read.createdAt;
   // None at all isn't an old one: the cook's relays may have changed or dropped it.
   if (prev && read.status !== 'none' && createdAt < prev.seen) {
     return { status: 'notNow', why: 'old' };
   }
+  if (read.status === 'unreadable') return { status: 'notNow', why: 'unreadable' };
   const opened = openRecord(prev ?? newState(), read, clock, newId);
   const base = opened.state;
   const here: LocalItems = opened.forgotten ? { ...local, fields: {}, favorites: {} } : local;

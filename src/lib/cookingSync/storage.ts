@@ -18,6 +18,8 @@ export interface LastOpened {
    * on from this: the record's favorites and preferences would seem to be gone.
    */
   listsOnly?: true;
+  /** With no text: the signer said no. What's in it isn't known to be broken. */
+  locked?: true;
 }
 export interface StoredSync {
   state: SyncState;

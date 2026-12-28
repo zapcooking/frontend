@@ -117,6 +117,10 @@ set).
 26. Forgetting and stopping also work when the record can't be opened or a newer app made it. If its
     automatic memory setting can't be read, "off" is saved.
 27. Replacing a record that can't be opened adds an id to `stops`: other devices keep theirs and ask.
+    Only one that was decrypted and makes no sense may be replaced, never one the signer didn't
+    unlock, and only if it's still the newest when saving. Where sync is off, the cook is first told to
+    do it on a device that syncs. Otherwise this device's items get new dates, automatic memory counts
+    as off, and sync goes on.
 28. A record with a higher `schemaVersion` is otherwise read-only.
 
 ## Shared examples

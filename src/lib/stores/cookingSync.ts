@@ -14,6 +14,7 @@ import { cookingSyncStorageKey, readSync, type SyncStorage } from '$lib/cookingS
 import { userPublickey } from '$lib/nostr';
 import {
   answerFavorites,
+  confirmReplace,
   confirmTurnOn,
   forgetCooking,
   forgetCookingHere,
@@ -23,6 +24,7 @@ import {
   stopCookingEverywhere,
   stopCookingHere,
   syncCooking,
+  type Confirmed,
   type CookingItems,
   type SyncResult,
   type TurnOnStart
@@ -183,9 +185,20 @@ export async function confirmSync(
   pubkey: string,
   start: Extract<TurnOnStart, { status: 'ready' }>,
   choices: TurnOnChoices
-): ReturnType<typeof confirmTurnOn> {
+): Promise<Confirmed> {
   if (pubkey !== account()) return { status: 'stopped', problem: 'account' };
   const done = await confirmTurnOn(cookingItems, pubkey, start, choices);
+  refresh(pubkey, done.status === 'on' ? { result: done.result } : {});
+  return done;
+}
+
+/** The record makes no sense, sync is off here, and the cook said to replace it. */
+export async function confirmReplaceSync(
+  pubkey: string,
+  start: Extract<TurnOnStart, { status: 'replace' }>
+): Promise<Confirmed> {
+  if (pubkey !== account()) return { status: 'stopped', problem: 'account' };
+  const done = await confirmReplace(cookingItems, pubkey, start);
   refresh(pubkey, done.status === 'on' ? { result: done.result } : {});
   return done;
 }

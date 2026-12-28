@@ -26,6 +26,7 @@ import {
   stopEverywhere,
   turnOffHere,
   turnOn,
+  turnOnReplacing,
   type Clock,
   type LocalItems,
   type Opened,
@@ -216,7 +217,7 @@ async function open(
   const [id, createdAt] = [event.id, event.created_at ?? 0];
   const unreadable: RecordRead = { status: 'unreadable', createdAt };
   if (last?.id === id && last.text === null && !again) {
-    return { read: unreadable, last, id, problem: 'unreadable' };
+    return { read: unreadable, last, id, problem: last.locked ? 'locked' : 'unreadable' };
   }
   const enough = last?.id === id && !(whole && last.listsOnly);
   let text = enough ? last.text : null;
@@ -232,7 +233,7 @@ async function open(
       checkAccount(pubkey);
       // A signer that's away may answer next time. One that said no isn't asked again by itself.
       const refused = isUnapproved(error);
-      const kept = refused ? { id, createdAt, text: null } : last;
+      const kept: LastOpened | null = refused ? { id, createdAt, text: null, locked: true } : last;
       return { read: unreadable, last: kept, id, problem: 'locked' };
     }
     checkAccount(pubkey);
@@ -555,6 +556,8 @@ export function answerFavorites(
 
 export type TurnOnStart =
   | { status: 'ready'; found: Found; plan: Extract<TurnOn, { status: 'ready' }>; clock: Clock }
+  /** The record was unlocked and makes no sense. `items`: what would replace it. */
+  | { status: 'replace'; found: Found; items: LocalItems }
   | { status: 'stopped'; problem: SyncProblem };
 
 const WHY = { old: 'unreachable', newer: 'newer', unreadable: 'unreadable' } as const;
@@ -590,6 +593,9 @@ const prepare = (
         clock,
         newId
       );
+      if (plan.status === 'notNow' && plan.why === 'unreadable' && fresh?.state.mode !== 'on') {
+        return { status: 'replace', found, items: local(items, pubkey) };
+      }
       if (plan.status === 'notNow') {
         const problem = plan.why === 'clock' ? clockProblem(clock) : WHY[plan.why];
         return { status: 'stopped', problem };
@@ -599,6 +605,11 @@ const prepare = (
       return { status: 'stopped', problem: error instanceof Stop ? error.why : 'unreachable' };
     }
   });
+
+export type Confirmed =
+  | { status: 'changed' }
+  | { status: 'stopped'; problem: SyncProblem }
+  | { status: 'on'; result: SyncResult };
 
 /**
  * The cook looked and confirmed. `changed`: something is different by now, here
@@ -610,13 +621,10 @@ export async function confirmTurnOn(
   pubkey: string,
   started: Extract<TurnOnStart, { status: 'ready' }>,
   choices: TurnOnChoices
-): Promise<
-  | { status: 'changed' }
-  | { status: 'stopped'; problem: SyncProblem }
-  | { status: 'on'; result: SyncResult }
-> {
+): Promise<Confirmed> {
   const next = await prepare(items, pubkey, started.found.last);
   if (next.status === 'stopped') return next;
+  if (next.status === 'replace') return { status: 'changed' };
   const seen = ({ found, plan }: typeof started) =>
     JSON.stringify([found.id, plan.preview, plan.forgotten]);
   if (seen(next) !== seen(started)) return { status: 'changed' };
@@ -639,28 +647,88 @@ function modeNow(items: CookingItems, pubkey: string): SyncResult['mode'] {
 /** Rule 27, when the record can't be opened. Other devices keep theirs, and ask. */
 export const replaceCookingRecord = (items: CookingItems, pubkey: string): Promise<SyncResult> =>
   oneAtATime(async () => {
-    const result = nothing(modeNow(items, pubkey));
-    try {
-      checkAccount(pubkey);
-      noteNow(items, pubkey);
-      const clock = await checkClock();
-      const event = await look(pubkey, { tapped: true, ids: false });
-      if (!event) throw new Stop('busy');
-      const found = await open(event, pubkey, load(items, pubkey)?.last ?? null);
-      if (!clock.right) throw new Stop(clockProblem(clock));
-      // Loaded after the signer: the cook may have forgotten or changed something meanwhile.
-      noteNow(items, pubkey);
-      const stored = load(items, pubkey);
-      if (!stored) throw new Stop('busy');
-      const replaced = replaceUnreadable(stored.state, found.read, clock, newId());
-      if (!replaced) throw new Stop('busy');
-      store(items, pubkey, { state: replaced.state, last: found.last });
-      const signed = await signOrStop(replaced.save, pubkey);
-      const options = { tapped: true, ids: false };
-      const sent = await send(items, pubkey, replaced.save, signed, found.id, options, clock);
-      if (sent === 'changed') throw new Stop('busy');
-      return { ...result, synced: true, leftOut: replaced.leftOut };
-    } catch (error) {
-      return { ...result, problem: error instanceof Stop ? error.why : 'unreachable' };
-    }
+    const done = await replace(items, pubkey, null);
+    if (done.status === 'on') return done.result;
+    // Something else is there by now: take that in instead.
+    if (done.status === 'changed') return run(items, pubkey);
+    return { ...nothing(modeNow(items, pubkey)), problem: done.problem };
   });
+
+/**
+ * The same where sync is off, after the cook was asked: it turns sync on here. `changed`:
+ * another version is there by now, or something changed here, so they have to look again.
+ */
+export const confirmReplace = (
+  items: CookingItems,
+  pubkey: string,
+  started: Extract<TurnOnStart, { status: 'replace' }>
+): Promise<Confirmed> => oneAtATime(() => replace(items, pubkey, started.found));
+
+/** Nothing is stored or changed here until a relay has it. `lookedAt`: null when sync is on. */
+async function replace(
+  items: CookingItems,
+  pubkey: string,
+  lookedAt: Found | null
+): Promise<Confirmed> {
+  try {
+    checkAccount(pubkey);
+    const clock = await checkClock();
+    const event = await look(pubkey, { tapped: true, ids: false });
+    if (!event || (lookedAt && event.id !== lookedAt.id)) return { status: 'changed' };
+    const found = lookedAt ?? (await open(event, pubkey, load(items, pubkey)?.last ?? null));
+    if (found.problem === 'locked') throw new Stop('locked');
+    if (found.read.status !== 'unreadable') return { status: 'changed' };
+    if (!clock.right) throw new Stop(clockProblem(clock));
+
+    // Loaded after the signer: the cook may have forgotten or changed something meanwhile.
+    checkAccount(pubkey);
+    noteNow(items, pubkey);
+    const here = () => JSON.stringify([load(items, pubkey)?.state ?? null, local(items, pubkey)]);
+    const before = here();
+    const prev = load(items, pubkey)?.state ?? null;
+    if ((prev?.mode === 'on') === !!lookedAt) return { status: 'changed' };
+    const replaced =
+      prev?.mode === 'on'
+        ? replaceUnreadable(prev, found.read, clock, newId())
+        : turnOnReplacing(prev, found.read, local(items, pubkey), clock, newId());
+    if (!replaced) throw new Stop('busy');
+    const signed = await signOrStop(replaced.save, pubkey);
+
+    return await inTurn(pubkey, COOKING_SYNC_D_TAG, async (asked): Promise<Confirmed> => {
+      const latest = await look(pubkey, { tapped: true, ids: false, asked });
+      if (latest?.id !== found.id || here() !== before) return { status: 'changed' };
+      try {
+        await publish(signed.event, pubkey);
+      } catch (error) {
+        if (error instanceof Stop) throw error;
+        throw new Stop(
+          replaced.save.createdAt > clock.now + MAX_AHEAD_SECONDS ? 'recordAhead' : 'notSaved'
+        );
+      }
+      tellTabs(signed.event);
+      checkAccount(pubkey);
+      let state = saveAccepted(replaced.state, replaced.save);
+      // Forgotten or stopped while it was on its way: that still has to go out.
+      const now = load(items, pubkey)?.state;
+      for (const id of now?.forgets ?? []) {
+        if (!state.forgets.includes(id)) state = forgetEverything(state, id);
+      }
+      for (const id of now?.stops ?? []) {
+        if (!state.stops.includes(id)) state = stopEverywhere(state, id);
+      }
+      if (prev?.mode === 'on' && now?.mode === 'off') state = turnOffHere(state);
+      const auto = state.autoMemory?.value;
+      if (auto && !items.setAutoMemory(pubkey, auto)) throw new Stop('storage');
+      const { id } = signed.event;
+      const { createdAt } = replaced.save;
+      store(items, pubkey, {
+        state,
+        last: forgetText(state, { id, createdAt, text: signed.text })
+      });
+      const result = { ...nothing(state.mode), leftOut: replaced.leftOut };
+      return { status: 'on', result: { ...result, synced: state.mode === 'on' } };
+    });
+  } catch (error) {
+    return { status: 'stopped', problem: error instanceof Stop ? error.why : 'unreachable' };
+  }
+}

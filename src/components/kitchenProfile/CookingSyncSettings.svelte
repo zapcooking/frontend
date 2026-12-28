@@ -13,6 +13,7 @@
   import type { SyncProblem, TurnOnStart } from '$lib/services/cookingSyncService';
   import {
     answerSync,
+    confirmReplaceSync,
     confirmSync,
     cookingSync,
     prepareSync,
@@ -23,10 +24,11 @@
   import { savedKitchenProfile } from '$lib/stores/kitchenProfile';
 
   type Ready = Extract<TurnOnStart, { status: 'ready' }>;
+  type Replacing = Extract<TurnOnStart, { status: 'replace' }>;
 
   const PROBLEMS: Record<SyncProblem, string> = {
     unreachable: 'Couldn’t reach enough relays. Everything is still on this device.',
-    locked: 'Your signer didn’t approve it. Everything is still on this device.',
+    locked: 'Your signer didn’t unlock or approve it. Everything is still on this device.',
     unreadable: 'Your synced copy can’t be opened.',
     newer: 'A newer version of Zap Cooking saved your synced copy. Update or reload to change it.',
     clock: 'This device’s clock is ahead. Correct it, then try again. Your changes are kept here.',
@@ -40,7 +42,9 @@
   };
 
   let ready: Ready | null = null;
-  /** The account that looked at `ready`. */
+  /** The synced copy makes no sense, and sync is off here: ask before replacing it. */
+  let replacing: Replacing | null = null;
+  /** The account that looked at `ready` or `replacing`. */
   let readyFor = '';
   let left: Record<string, boolean> = {};
   let use: Partial<Record<SyncedField, 'device' | 'synced'>> = {};
@@ -59,7 +63,7 @@
   // Questions are about the account that was asked.
   $: reset($userPublickey);
   function reset(_account: string) {
-    [ready, readyFor, asking, problem, note] = [null, '', null, null, null];
+    [ready, replacing, readyFor, asking, problem, note] = [null, null, '', null, null, null];
     [left, use] = [{}, {}];
     stoppedAll = false;
   }
@@ -69,6 +73,7 @@
     ...(ready ? [...ready.plan.preview.addsHere, ...ready.plan.preview.addsThere] : [])
       .filter((key) => key.startsWith('favorites.'))
       .map((key) => key.slice('favorites.'.length)),
+    ...(replacing ? Object.keys(replacing.items.favorites) : []),
     ...ask
   ]);
   async function loadTitles(addresses: string[]) {
@@ -104,13 +109,18 @@
     const start = await prepareSync();
     working = false;
     if (account !== $userPublickey) return;
+    [ready, replacing] = [null, null];
     if (start.status === 'stopped') {
-      [ready, problem] = [null, start.problem];
+      problem = start.problem;
       return;
     }
     [left, use] = [{}, {}];
-    for (const field of start.plan.preview.differ) use[field] = 'synced';
-    [ready, readyFor, note] = [start, account, message];
+    if (start.status === 'replace') replacing = start;
+    else {
+      for (const field of start.plan.preview.differ) use[field] = 'synced';
+      ready = start;
+    }
+    [readyFor, note] = [account, message];
     await tick();
     heading?.focus();
   }
@@ -129,6 +139,19 @@
     if (done.status === 'changed') return begin('Something changed since. Please look again.');
     ready = null;
     if (done.status === 'stopped') problem = done.problem;
+  }
+
+  async function confirmReplacing() {
+    if (!replacing) return;
+    const account = $userPublickey;
+    working = true;
+    const done = await confirmReplaceSync(readyFor, replacing);
+    working = false;
+    if (account !== $userPublickey) return;
+    if (done.status === 'changed') return begin('Something changed since. Please look again.');
+    replacing = null;
+    if (done.status === 'stopped') problem = done.problem;
+    else note = 'Automatic memory is off. You can turn it back on in What Cheffy remembers.';
   }
 
   function turnOff(where: 'device' | 'all') {
@@ -227,6 +250,51 @@
       <div class="flex flex-wrap gap-3">
         <button type="button" class="sync-action" disabled={working} on:click={confirm}>
           {working ? 'Turning on…' : 'Turn on sync'}
+        </button>
+        <button type="button" class="sync-action" disabled={working} on:click={() => reset('')}
+          >Cancel</button
+        >
+      </div>
+    </div>
+  {:else if replacing}
+    {@const { fields, favorites } = replacing.items}
+    {@const mine = [
+      ...SYNCED_FIELDS.filter((field) => fields[field]).map((field) =>
+        say(field, fields[field]?.value)
+      ),
+      ...Object.keys(favorites).map((a) => title(a, titles))
+    ]}
+    <div class="flex flex-col gap-3" data-testid="sync-replace">
+      {#if note}<p class="text-sm" role="status">{note}</p>{/if}
+      <p class="text-sm">
+        Your synced copy can’t be read. If another device already syncs, open Zap Cooking there and
+        choose “Replace it” instead. It may have things this device doesn’t.
+      </p>
+      <p class="text-sm font-medium">No other device? Replace it with what’s on this one?</p>
+      {#if mine.length}
+        <p class="text-sm">Your new synced copy will have ({mine.length}):</p>
+        <ul
+          class="max-h-64 overflow-y-auto list-disc pl-5 text-sm"
+          data-testid="sync-replace-items"
+        >
+          {#each mine as item}<li class="break-words">{item}</li>{/each}
+        </ul>
+      {:else}
+        <p class="text-sm">
+          This device has nothing to add, so your new synced copy will be empty.
+        </p>
+      {/if}
+      <p class="text-sm">
+        Anything that’s only in the old copy will be lost. Your other devices keep what they have
+        and ask before syncing again.
+      </p>
+      <p class="text-sm">
+        Your automatic memory setting can’t be read either, so it will be off. You can turn it back
+        on afterwards.
+      </p>
+      <div class="flex flex-wrap gap-3">
+        <button type="button" class="sync-action" disabled={working} on:click={confirmReplacing}>
+          {working ? 'Replacing…' : 'Replace it'}
         </button>
         <button type="button" class="sync-action" disabled={working} on:click={() => reset('')}
           >Cancel</button
@@ -341,12 +409,12 @@
       </p>
     </div>
     <button type="button" class="sync-action" disabled={working} on:click={() => begin()}>
-      {working ? 'Checking…' : 'Set up sync'}
+      {working ? 'Checking…' : problem ? 'Try again' : 'Set up sync'}
     </button>
   {/if}
 
-  {#if problem && !ready}<p class="text-sm" role="alert">{PROBLEMS[problem]}</p>{/if}
-  {#if note && !ready}<p class="text-sm text-caption" role="status">{note}</p>{/if}
+  {#if problem && !ready && !replacing}<p class="text-sm" role="alert">{PROBLEMS[problem]}</p>{/if}
+  {#if note && !ready && !replacing}<p class="text-sm text-caption" role="status">{note}</p>{/if}
   {#if stoppedAll && mode === 'stopped' && !$cookingSync.busy && !$cookingSync.idsWaiting}
     <p class="text-sm text-caption" data-testid="sync-emptied">
       We’ve asked relays to delete your synced copy. Some may keep an encrypted copy.

@@ -487,3 +487,79 @@ it('test 21: a question for one account is closed when another signs in', async 
   expect(part('sync-preview')).toBeNull();
   expect([get(cookingSync).pubkey, get(cookingSync).mode, sent]).toEqual([B, 'never', []]);
 });
+
+describe('the synced copy makes no sense, on a device where sync is off', () => {
+  const other = (content: string) => {
+    const { kind, tags } = newest();
+    onRelays.push(finalizeEvent({ kind, tags, content, created_at: clock }, alice));
+  };
+  const nothingChanged = () =>
+    expect([sent.length, get(cookingSync).mode, get(autoMemorySetting), has().favorites]).toEqual([
+      1,
+      'never',
+      true,
+      [STEW]
+    ]);
+  let good: string;
+  beforeEach(async () => {
+    await openOn('one');
+    save(SOUP);
+    await turnOn();
+    good = newest().content;
+    later();
+    other(nip44.v2.encrypt('junk', key));
+    await openOn('two');
+    save(STEW);
+  });
+  const look = async () => {
+    await tap('Set up sync');
+    await vi.waitFor(() => expect(part('sync-replace')).not.toBeNull());
+  };
+
+  it('test 28: says what is lost, replaces it, and turns automatic memory off', async () => {
+    await look();
+    expect(part('sync-replace')!.textContent).toMatch(
+      /another device already syncs.*only in the old copy will be lost.*automatic memory/s
+    );
+    expect(part('sync-replace-items')!.textContent).toContain('stew');
+    await tap('Replace it');
+    await vi.waitFor(() => expect(part('sync-replace')).toBeNull());
+    await idle();
+    expect(Object.keys(inRecord().favorites)).toEqual([STEW]);
+    expect([get(cookingSync).mode, get(autoMemorySetting)]).toEqual(['on', false]);
+    expect(text()).toContain('Automatic memory is off');
+    later();
+    await openOn('one');
+    expect(get(cookingSync).mode).toBe('stopped');
+    expect(has().favorites).toEqual([SOUP]);
+  });
+
+  it('test 29: Cancel sends and changes nothing', async () => {
+    await look();
+    await tap('Cancel');
+    await idle();
+    expect(part('sync-replace')).toBeNull();
+    nothingChanged();
+  });
+
+  it('test 30: offers "Try again" when it was not unlocked', async () => {
+    vi.mocked(decrypt).mockRejectedValueOnce(new Error('invalid MAC'));
+    await tap('Set up sync');
+    await vi.waitFor(() => expect(button('Try again')).toBeDefined());
+    expect(button('Replace it')).toBeUndefined();
+    nothingChanged();
+    await tap('Try again');
+    await vi.waitFor(() => expect(part('sync-replace')).not.toBeNull());
+  });
+
+  it('test 31: a readable version that arrived since is shown instead', async () => {
+    await look();
+    later();
+    other(good);
+    await tap('Replace it');
+    await vi.waitFor(() => expect(part('sync-preview')).not.toBeNull());
+    expect(text()).toContain('Something changed since');
+    expect(part('sync-adds-here')!.textContent).toContain('soup');
+    nothingChanged();
+  });
+});

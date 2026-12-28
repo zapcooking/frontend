@@ -41,6 +41,7 @@ import { kitchenProfileStorageKey, writeKitchenProfile } from '$lib/kitchenProfi
 import { ndk, userPublickey } from '$lib/nostr';
 import {
   answerFavorites,
+  confirmReplace,
   confirmTurnOn,
   forgetCooking,
   forgetCookingHere,
@@ -792,4 +793,154 @@ it('the preview has to be looked at again when something changed since', async (
   expect(await confirmTurnOn(one.items, A, start, choices)).toEqual({ status: 'changed' });
   expect([one.mode(), sent.length]).toEqual(['never', 0]);
   expect(answerFavorites(one.items, A, [])).toBe(false);
+});
+
+describe('turning sync on when the record makes no sense (design, section 9D)', () => {
+  /** The newest version on relays, saved by something else. */
+  const other = (text: string) => {
+    const tags = sent.filter(isRecord)[0].tags;
+    const content = nip44.v2.encrypt(text, key);
+    relays[0].events.push(
+      finalizeEvent({ kind: COOKING_SYNC_KIND, created_at: clock, tags, content }, alice)
+    );
+  };
+  const ask = async (device: Device) => {
+    const start = await startTurnOn(device.use().items, A, askAgain());
+    if (start.status !== 'replace') throw new Error(start.status);
+    return start;
+  };
+  const kept = (device: Device) => {
+    const found = readSync(device.storage, A);
+    if (found.status !== 'ok') throw new Error(found.status);
+    return found.stored.state;
+  };
+  beforeEach(async () => {
+    two.set(2, [STEW]);
+    await two.turnOn();
+    later();
+    one.set(4, [SOUP]);
+  });
+
+  it('test 28: this device’s items replace it, and a syncing device keeps its own and asks', async () => {
+    other('junk');
+    const start = await ask(one);
+    expect(Object.keys(start.items.favorites)).toEqual([SOUP]);
+    expect(await confirmReplace(one.items, A, start)).toMatchObject({
+      status: 'on',
+      result: { synced: true }
+    });
+    // Looking and confirming ask the signer once.
+    expect(decrypt).toHaveBeenCalledTimes(1);
+    const record = opened();
+    expect(record.fields.householdServings).toMatchObject({ value: 4, at: clock });
+    expect(Object.keys(record.favorites)).toEqual([SOUP]);
+    expect([record.autoMemory.value, one.auto]).toEqual(['off', 'off']);
+    expect(await two.sync()).toMatchObject({ stopped: true, mode: 'stopped' });
+    expect(two.has()).toMatchObject({ servings: 2, favorites: [STEW] });
+    // Not stopped by its own stop, and nothing is left to send.
+    const before = sent.length;
+    expect(await one.sync()).toMatchObject({ mode: 'on', synced: true });
+    expect(sent).toHaveLength(before);
+  });
+
+  it('test 29: looking sends and changes nothing', async () => {
+    other('junk');
+    const before = [...one.storage.map];
+    await ask(one);
+    expect([sent.length, [...one.storage.map], one.auto]).toEqual([1, before, 'on']);
+  });
+
+  it('test 30: not offered when it was not unlocked, cannot be found or is a newer app’s', async () => {
+    other('junk');
+    vi.mocked(decrypt).mockRejectedValueOnce(new Error('invalid MAC'));
+    const start = () => startTurnOn(one.use().items, A, askAgain());
+    expect(await start()).toEqual({ status: 'stopped', problem: 'locked' });
+    reachable = false;
+    expect(await start()).toEqual({ status: 'stopped', problem: 'unreachable' });
+    reachable = true;
+    later();
+    other(serializeRecord(emptyRecord()).replace('"schemaVersion":1', '"schemaVersion":2'));
+    expect(await start()).toEqual({ status: 'stopped', problem: 'newer' });
+  });
+
+  it('a syncing device whose signer said no may not replace it either', async () => {
+    other('junk');
+    vi.mocked(decrypt).mockRejectedValue(new Error('User rejected'));
+    expect(await two.sync()).toMatchObject({ problem: 'locked' });
+    expect(await two.sync()).toMatchObject({ problem: 'locked' });
+    expect(await replaceCookingRecord(two.items, A)).toMatchObject({ problem: 'locked' });
+    expect(sent).toHaveLength(1);
+  });
+
+  for (const when of ['before', 'during']) {
+    it(`test 31: a version that arrives ${when} the save is not replaced`, async () => {
+      const good = nip44.v2.decrypt(newest().content, key);
+      other('junk');
+      const start = await ask(one);
+      const arrives = () => {
+        later();
+        other(good);
+      };
+      if (when === 'before') arrives();
+      else whileSigning = arrives;
+      expect(await confirmReplace(one.items, A, start)).toEqual({ status: 'changed' });
+      expect([sent.length, one.mode(), one.auto]).toEqual([1, 'never', 'on']);
+      expect(await startTurnOn(one.use().items, A)).toMatchObject({ status: 'ready' });
+    });
+  }
+
+  for (const mode of ['off', 'stopped']) {
+    it(`test 32: the same where sync is ${mode}`, async () => {
+      await one.turnOn();
+      forgetCooking(one.items, A);
+      await one.sync();
+      if (mode === 'off') stopCookingHere(one.use().items, A);
+      else {
+        stopCookingEverywhere(one.use().items, A);
+        await one.sync();
+      }
+      const { forgets, stops } = kept(one);
+      expect(forgets).toHaveLength(1);
+      one.set(5, [SOUP]);
+      later();
+      other('junk');
+      expect(await confirmReplace(one.items, A, await ask(one))).toMatchObject({ status: 'on' });
+      expect(opened()).toMatchObject({ forgets, fields: { householdServings: { value: 5 } } });
+      expect(opened().stops).toHaveLength(stops.length + 1);
+      for (const id of stops) expect(opened().stops).toContain(id);
+      expect(kept(one)).toMatchObject({ mode: 'on', unsentIds: [], unsent: {} });
+    });
+  }
+
+  it('nothing changes here when no relay takes it', async () => {
+    other('junk');
+    const start = await ask(one);
+    for (const relay of relays) relay.refuse = 'blocked';
+    expect(await confirmReplace(one.items, A, start)).toEqual({
+      status: 'stopped',
+      problem: 'notSaved'
+    });
+    expect([one.mode(), one.auto]).toEqual(['never', 'on']);
+  });
+
+  it('a change here while the signer is asking has to be looked at again', async () => {
+    other('junk');
+    const start = await ask(one);
+    whileSigning = () => writeKeepers(one.storage, A, []);
+    expect(await confirmReplace(one.items, A, start)).toEqual({ status: 'changed' });
+    expect([sent.length, one.mode()]).toEqual([1, 'never']);
+  });
+
+  it('a syncing device that is turned off while it replaces the record stays off', async () => {
+    other('junk');
+    await two.sync();
+    const send = NDKEvent.prototype.publish;
+    vi.spyOn(NDKEvent.prototype, 'publish').mockImplementationOnce(async function (this: NDKEvent) {
+      const took = await send.call(this);
+      stopCookingHere(two.items, A);
+      return took;
+    });
+    await replaceCookingRecord(two.items, A);
+    expect(two.mode()).toBe('off');
+  });
 });
