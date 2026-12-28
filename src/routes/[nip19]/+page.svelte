@@ -1078,7 +1078,7 @@ import BiteRecipeLink from '../../components/bites/BiteRecipeLink.svelte';
                         style="color: var(--color-text-secondary)"
                       >
                         <SensitiveCover event={parentNote}>
-                          <NoteContent content={parentNote.content} showNostrEmbeds={false} />
+                          <NoteContent content={parentNote.content} emojiTags={parentNote.tags} showNostrEmbeds={false} />
                         </SensitiveCover>
                       </a>
                     {/if}

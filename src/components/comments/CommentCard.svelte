@@ -307,6 +307,7 @@
         <div class="comment-body">
           {#if showPlated && plate}
             <PlatedCommentBody
+              emojiTags={event.tags}
               {plate}
               recipeTitle={plateRecipeTitle}
               on:fail={() => (plateImageFailed = true)}

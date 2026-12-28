@@ -19,6 +19,7 @@
 	export let content: string;
 	/** The sender's content warning, '' without a reason. */
 	export let warning: string | undefined = undefined;
+	export let emojiTags: string[][] | undefined = undefined;
 	export let created_at: number;
 	export let status: 'pending' | 'confirmed' | 'failed' | undefined = undefined;
 	export let tempId: string | undefined = undefined;
@@ -140,7 +141,7 @@
 		</div>
 		<div class="text-sm mt-0.5" style="color: var(--color-text-primary);">
 			<SensitiveCover event={warned}>
-				<NoteContent {content} collapsible={false} showLinkPreviews={true} />
+				<NoteContent {content} {emojiTags} collapsible={false} showLinkPreviews={true} />
 			</SensitiveCover>
 		</div>
 		{#if status === 'pending'}

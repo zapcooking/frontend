@@ -28,6 +28,7 @@
   import { verifyEvent } from 'nostr-tools/pure';
   import LightningIcon from 'phosphor-svelte/lib/Lightning';
   import Avatar from '../Avatar.svelte';
+  import CustomEmojiText from '../CustomEmojiText.svelte';
   import PaperPlaneTiltIcon from 'phosphor-svelte/lib/PaperPlaneTilt';
   import { ndk } from '$lib/nostr';
   import { firstValidRelayHint } from '$lib/relayHints';
@@ -987,7 +988,7 @@
                       rel="noopener noreferrer nofollow ugc">{segment.text}</a
                     >{:else if segment.type === 'ref'}<a class="chat-link" href={segment.href}
                       >{segment.text}</a
-                    >{:else}{segment.text}{/if}{/each}
+                    >{:else}<CustomEmojiText text={segment.text} tags={event.tags} />{/if}{/each}
               </p>
             </div>
             <button
