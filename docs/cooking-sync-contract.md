@@ -1,8 +1,8 @@
 # Cooking preferences sync format (draft)
 
 **Draft: the format can still change.** It becomes final once every relay the website uses has
-stored, returned and replaced a full-size record. `nos.lol` hasn't been tested yet. Sync is off, and
-nothing in the app calls this code.
+stored, returned and replaced a full-size record. `nos.lol` hasn't been tested yet, and
+`relay.nostr.net` not through the website's own code. Sync is off (`PUBLIC_COOKING_SYNC_ENABLED`).
 
 Shared by web (`src/lib/cookingSync/`, `src/lib/services/cookingSyncService.ts`), Android and
 iPhone. Change it in all three, together with the shared examples.
@@ -64,14 +64,17 @@ set).
 
 5. Each device keeps both lists. Its items belong to the lists it had when they were saved.
 6. On every read, even of an older record or a newer app's, ids the device doesn't have are added. A
-   new id in `forgets` drops all its items, whatever their dates. A new id in `stops` turns sync off
+   new id in `forgets` drops all its items, whatever their dates, and clears everything "Forget
+   everything" clears on that device, also what doesn't sync. A new id in `stops` turns sync off
    and keeps them.
 7. A record's items are merged only if its lists now match the device's.
 8. A device that has ever synced does this each time it opens, even with sync off. It then saves only
    if the record misses an id, with no items. If the cook turned sync off on that device, a forget
    elsewhere doesn't clear it. The same record is never decrypted twice.
 9. Forgetting clears the device and adds an id. Stopping adds an id. Both are stored at once and sent
-   when possible. A deletion request names the replaced version by id, never by address.
+   when possible. A deletion request names the replaced version by id, never by address. Where sync is
+   off, the cook can also forget on that device only: no id is added, and nothing is sent. The app asks
+   first on any device that has ever synced.
 10. Turning sync on takes the record's lists. A device that was stopped applies rule 6 first.
 11. Automatic memory survives a forget and a stop. "Off" wins when dates are equal, and on either side
     when a device joins.

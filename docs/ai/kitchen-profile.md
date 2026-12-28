@@ -48,6 +48,19 @@ Every field is optional. Code: `src/lib/kitchenProfile/` (pure, unit-tested) and
   ranking and display math). They send nothing new. In particular, the saved pantry-first
   preference never sends pantry names.
 
+## Syncing between the cook's devices (off)
+
+Behind `PUBLIC_COOKING_SYNC_ENABLED`, `"false"` in production and previews, and only with
+`PUBLIC_KITCHEN_PROFILE_ENABLED`. While it's off, everything above holds. With it on, a cook can
+choose to sync household servings, the weeknight limit, pantry first, Keepers and the automatic
+memory setting, as one encrypted record on relays. The dietary goal, swaps, picks and sharing
+opt-ins never sync. Format and rules: `docs/cooking-sync-contract.md`. Code: `$lib/cookingSync`,
+`$lib/services/cookingSyncService`, `$lib/stores/cookingSync`; the page is
+`CookingSyncSettings.svelte`.
+
+Before switching it on: Seth's yes to the wording, the privacy page text, and `nos.lol` and
+`relay.nostr.net` tested at full size.
+
 ## What Cheffy sends to the current provider
 
 Cheffy chat (`POST /api/zappy`) runs on OpenAI's standard API (see [privacy.md](./privacy.md)).
