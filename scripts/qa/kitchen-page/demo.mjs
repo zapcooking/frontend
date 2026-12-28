@@ -1150,7 +1150,9 @@ await visit('Links to a blog', { before: signedInAs(blogger) }, async (page) => 
   );
   const wide = await page.evaluate(() => document.documentElement.scrollWidth);
   check('My page with links is no wider than a phone', wide <= 375, wide);
-  await part.scrollIntoViewIfNeeded();
+  const promise = page.getByText('Nothing is public until you save.');
+  await part.evaluate((e) => e.scrollIntoView({ block: 'start' }));
+  check('“Nothing is public” is on the first screen', (await promise.boundingBox()).y < 600);
   await shot(page, 'links-choose');
 
   await page.getByRole('switch', { name: 'Page on' }).click();

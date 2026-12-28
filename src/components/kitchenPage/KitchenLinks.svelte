@@ -152,22 +152,21 @@
   }
 </script>
 
-<div class="flex flex-col gap-3">
-  <KitchenChooser
-    id="links"
-    heading="Recipes on your blog"
-    hint="Up to {MAX_LINKS}. Your page shows the photo and title, and a tap opens the recipe on your blog."
-    addLabel="Choose recipes"
-    searchLabel="Search your blog’s recipes"
-    noneLabel="There’s nothing to choose from."
-    missingLabel="A recipe on your blog"
-    {options}
-    optionsState="ready"
-    most={MAX_LINKS}
-    canAdd={list === 'open'}
-    bind:picking
-    bind:chosen={linked}
-  />
+<KitchenChooser
+  id="links"
+  heading="Recipes on your blog"
+  hint="Up to {MAX_LINKS}. Your page shows the photo and title, and a tap opens the recipe on your blog."
+  addLabel="Choose recipes"
+  searchLabel="Search your blog’s recipes"
+  noneLabel="There’s nothing to choose from."
+  missingLabel="A recipe on your blog"
+  {options}
+  optionsState="ready"
+  most={MAX_LINKS}
+  canAdd={list === 'open'}
+  bind:picking
+  bind:chosen={linked}
+>
   {#if hidden}
     <p class="text-sm">
       {#if blog}
@@ -202,7 +201,7 @@
   <div role="status">
     {#if message}<p class="text-sm" class:text-danger={problem}>{message}</p>{/if}
   </div>
-</div>
+</KitchenChooser>
 
 <style>
   .pill {

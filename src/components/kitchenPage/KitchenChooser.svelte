@@ -105,6 +105,8 @@
     <h2 id="{id}-heading" class="text-lg font-bold">{heading}</h2>
     <p class="text-sm text-caption">{hint}</p>
   </div>
+  <!-- For anything to know before choosing: the chosen ones can be a long list. -->
+  <slot />
 
   {#if picked.length}
     <ol bind:this={list} class="flex flex-col gap-2" aria-labelledby="{id}-heading">

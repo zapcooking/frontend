@@ -103,6 +103,8 @@ it('starts with the newest 50 that are ready, and says nothing is public yet', a
     Array.from({ length: 50 }, (_, i) => `https://made-up.blog/${i + 4}/`)
   );
   expect(text()).toContain('Nothing is public until you save.');
+  // Before the long list, where a cook sees it.
+  expect(text().indexOf('Nothing is public')).toBeLessThan(text().indexOf('Recipe 4'));
   expect(text()).toContain('Already on Zap Cooking');
   expect(text()).toContain('You have a recipe with this name on Zap Cooking');
   expect(text()).toContain('We couldn’t read 1 page of your blog.');
