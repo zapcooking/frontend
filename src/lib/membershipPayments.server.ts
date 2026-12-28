@@ -11,7 +11,6 @@ import type { InvoiceMetadata } from './invoiceMetadataStore.server';
 import { fixedFounderNumber } from './fixedFounders.server';
 import { lookupMember } from './membershipApi.server';
 import type { CheckoutNotice } from './membership/checkoutNotice';
-import { autoClaimNip05 } from './memberRegistration.server';
 import { pantryUrl } from './pantry.server';
 import { monthsForPeriod } from './stripeRenewal';
 import { invoiceWasRefunded, subscriptionRenews } from './stripeSubscriptions.server';
@@ -144,18 +143,6 @@ export async function registerCookPayment(
   if (!member) throw new Error('Pantry registered the payment without a member');
   if (!isActive(member)) return { status: 'ended' };
 
-  // Only the call that added the time may claim a name. Claiming replaces the
-  // name a member has, and the page and the webhook arrive together.
-  const first = result.outcome === 'applied' && !result.repeated && !payment.renewal;
-  if (first && !result.ever_had_name) {
-    const { nip05Username } = await autoClaimNip05({ pubkey, tier: payment.tier, apiSecret });
-    return {
-      status: 'active',
-      subscriptionEnd: member.subscription_end,
-      name: nip05Username,
-      canChooseName: !nip05Username
-    };
-  }
   return {
     status: 'active',
     subscriptionEnd: member.subscription_end,

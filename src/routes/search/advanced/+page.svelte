@@ -16,6 +16,7 @@
   import { hiddenPosts } from '$lib/deletedPosts';
   import { isBlockedFromReads } from '$lib/reads/moderationClient';
   import { eventPath } from '$lib/utils/eventUrl';
+  import { rememberNote } from '$lib/shownNotes';
   import {
     searchProfiles,
     getDisplayName,
@@ -531,6 +532,7 @@
                       </a>
                       <a
                         href={eventPath(note)}
+                        on:click={() => rememberNote(note)}
                         class="text-xs whitespace-nowrap hover:underline"
                         style="color: var(--color-caption);"
                         aria-label="Open note"

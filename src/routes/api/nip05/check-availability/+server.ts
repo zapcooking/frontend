@@ -15,6 +15,7 @@
 
 import { json, type RequestHandler } from '@sveltejs/kit';
 import { env } from '$env/dynamic/private';
+import { isBuiltInName } from '$lib/handleDirectory.server';
 import { isReservedName } from '$lib/reservedNames';
 import { pantryUrl } from '$lib/pantry.server';
 
@@ -51,6 +52,10 @@ export const GET: RequestHandler = async ({ url, platform }) => {
         username,
         error: 'This username is reserved'
       });
+    }
+    
+    if (isBuiltInName(username)) {
+      return json({ available: false, username, error: 'Username is not available' });
     }
     
     // Get API secret for members API
