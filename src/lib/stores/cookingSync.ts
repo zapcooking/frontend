@@ -16,6 +16,7 @@ import {
   answerFavorites,
   confirmTurnOn,
   forgetCooking,
+  forgetCookingHere,
   noteNow,
   replaceCookingRecord,
   startTurnOn,
@@ -203,11 +204,8 @@ export function stopSync(where: 'device' | 'all'): boolean {
  */
 export function forgetEverywhere(where: 'device' | 'all'): boolean {
   const pubkey = account();
-  if (where === 'device') {
-    // Turned on in another tab since the question: then this would reach the other devices.
-    if (!pubkey || look(pubkey).mode === 'on') return false;
-    return cookingItems.clear(pubkey);
-  }
+  // Refused if sync was turned on in another tab since the question.
+  if (where === 'device') return forgetCookingHere(cookingItems, pubkey);
   const ok = forgetCooking(cookingItems, pubkey);
   refresh(pubkey);
   if (ok) void syncNow({ tapped: true });
@@ -216,8 +214,10 @@ export function forgetEverywhere(where: 'device' | 'all'): boolean {
 
 /** Favorites this device has and the record doesn't: those left out are removed. */
 export function answerSync(leaveOut: readonly string[]): boolean {
-  const ok = answerFavorites(cookingItems, account(), leaveOut);
-  refreshKeepers();
+  const pubkey = account();
+  const ok = answerFavorites(cookingItems, pubkey, leaveOut);
+  // Not on any more: the question goes away.
+  if (!ok) refresh(pubkey, look(pubkey).mode === 'on' ? {} : { result: null });
   if (ok) void syncNow({ tapped: true });
   return ok;
 }

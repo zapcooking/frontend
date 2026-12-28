@@ -146,7 +146,9 @@
 
   let keep: Record<string, boolean> = {};
   function answer() {
-    if (!answerSync(ask.filter((a) => !keep[a]))) note = PROBLEMS.storage;
+    if (!answerSync(ask.filter((a) => !keep[a])) && $cookingSync.mode === 'on') {
+      note = PROBLEMS.storage;
+    }
     keep = {};
   }
 

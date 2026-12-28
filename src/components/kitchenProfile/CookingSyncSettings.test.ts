@@ -443,6 +443,8 @@ describe('Forget everything', () => {
     await openOn('two');
     expect(get(savedKitchenProfile)).toEqual({});
     expect([sent.length, newest().id]).toEqual([before, copy]);
+    // For a computer that's given away: nothing of it is left to read here.
+    expect(localStorage.getItem(`zc.cookingSync.v1:${A}`)).not.toMatch(/household/);
     await openOn('one');
     expect([has().servings, inRecord().fields.householdServings.value]).toEqual([4, 4]);
   });
