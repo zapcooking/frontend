@@ -82,6 +82,10 @@ const maker = person();
 const unlucky = person();
 /** Has links in the bio. */
 const linker = person();
+/** Has a connected blog and a private list of its recipes. */
+const blogger = person();
+const BLOG = `ben-${blogger.pk.slice(0, 12)}.blog`;
+const onBlog = (path) => `https://${BLOG}/${path}`;
 /** 31 lines, the fourth of them blank, with links at the top, at the cut and at the end. */
 const LONG_BIO = [
   'I test pages. https://top.example',
@@ -146,6 +150,11 @@ const seeds = [
   linker.profile({ name: 'Liv Linker', about: LINK_BIO }),
   linker.settings({}),
   linker.recipe(0, undefined, [photo(0)]),
+  blogger.profile({
+    name: 'Ben Blogger',
+    about: `My blog: ${onBlog('')} and https://else.example`
+  }),
+  blogger.recipe(1, 'Already here', [photo(1), ['r', onBlog('recipe-1/')]]),
   other.profile({ name: 'Oli Other' }),
   other.settings({}),
   other.recipe(0, 'Other dish', [photo(0)])
@@ -163,6 +172,7 @@ const names = {
   mia: maker.pk,
   una: unlucky.pk,
   liv: linker.pk,
+  ben: blogger.pk,
   oli: other.pk
 };
 /** Made-up blogs, by address. */
@@ -179,9 +189,14 @@ const sql = (...args) =>
     encoding: 'utf8'
   });
 const tablesReady = () =>
-  sql('--command', 'SELECT 1 FROM kitchen_blogs, rate_counts LIMIT 1').status === 0;
+  sql('--command', 'SELECT 1 FROM kitchen_blogs, rate_counts, blog_list_recipes LIMIT 1').status ===
+  0;
 if (!tablesReady()) {
-  for (const file of ['0014_create_rate_counts', '0016_create_kitchen_blogs'])
+  for (const file of [
+    '0014_create_rate_counts',
+    '0016_create_kitchen_blogs',
+    '0018_create_blog_lists'
+  ])
     sql('--file', `migrations/scheduler/${file}.sql`);
   // If another check was adding them at the same moment, it may need a little longer.
   let ready = tablesReady();
@@ -190,6 +205,22 @@ if (!tablesReady()) {
     ready = tablesReady();
   }
   if (!ready) throw new Error('could not prepare the local database');
+}
+{
+  // 60 made-up recipes, as staff would have loaded them.
+  const rows = Array.from({ length: 60 }, (_, i) => {
+    const title =
+      i === 0 ? '' : i === 2 ? 'A dish with a very long name '.repeat(5) : `Blog dish ${i}`;
+    const url = onBlog(`recipe-${i}/`);
+    return `('${blogger.pk}', ${i}, '${url}', '${title}', 'https://image.example/b${i}.png', ${now - i}, '[]')`;
+  });
+  const { status, stderr } = sql(
+    '--command',
+    `INSERT INTO kitchen_blogs VALUES ('${blogger.pk}', '${BLOG}', '${onBlog('')}', 'link', 1, ${now});
+     INSERT INTO blog_lists VALUES ('${blogger.pk}', '${BLOG}', ${now}, ${now});
+     INSERT INTO blog_list_recipes VALUES ${rows.join()};`
+  );
+  if (status !== 0) throw new Error(`could not add the made-up list: ${stderr}`);
 }
 
 // ── The website, with pages on and off ───────────────────────────
@@ -217,7 +248,18 @@ async function serve(on) {
         QA_RELAY: relay,
         RELAY_API_SECRET: 'made-up',
         KITCHEN_PAGES_ENABLED: on ? 'true' : 'false',
-        KITCHEN_PAGES_ACCOUNTS: [big, small, bare, closed, wordy, prose, maker, unlucky, linker]
+        KITCHEN_PAGES_ACCOUNTS: [
+          big,
+          small,
+          bare,
+          closed,
+          wordy,
+          prose,
+          maker,
+          unlucky,
+          linker,
+          blogger
+        ]
           .map((c) => nip19.npubEncode(c.pk))
           .join()
       }
@@ -1088,6 +1130,119 @@ await visit('Your blog', { before: signedInAs(maker) }, async (page) => {
     check('a second account is stopped', true);
   });
 });
+
+// ── Links to recipes on the blog ─────────────────────────────────
+await visit('Links to a blog', { before: signedInAs(blogger) }, async (page) => {
+  await goTo(page, `${ON}/my-kitchen/page`);
+  const part = group(page, 'Recipes on your blog');
+  await page.getByRole('button', { name: 'Open my list' }).click();
+  await page.getByText('We’ve chosen your newest 50 to start with.').waitFor();
+  const chosen = await chosenIn(page, 'Recipes on your blog');
+  check(
+    'starts with the newest 50, without the one that’s already here',
+    chosen.length === 50 && !chosen.includes('Blog dish 1') && chosen.includes('Blog dish 3'),
+    chosen.length
+  );
+  check(
+    'says what’s already here, and what couldn’t be read',
+    (await part.getByText('Already on Zap Cooking').count()) === 1 &&
+      (await page.getByText('We couldn’t read 1 page of your blog.').count()) === 1
+  );
+  const wide = await page.evaluate(() => document.documentElement.scrollWidth);
+  check('My page with links is no wider than a phone', wide <= 375, wide);
+  await part.scrollIntoViewIfNeeded();
+  await shot(page, 'links-choose');
+
+  await page.getByRole('switch', { name: 'Page on' }).click();
+  const more = group(page, 'More links');
+  await more.getByRole('button', { name: 'Add a link' }).click();
+  await more.getByLabel('Title').fill('My newsletter');
+  await saveButton(page).click();
+  await page.getByText('Each of your links needs a title').waitFor();
+  check('an unfinished link isn’t saved', recordsBy(blogger).length === 0);
+  await more.getByLabel('Address').fill('news.example/join');
+  await shot(page, 'links-more');
+  await saveButton(page).click();
+  await page.getByText('Saved. Your page is on.').waitFor();
+  const saved = recordsBy(blogger);
+  const body = JSON.parse(saved[0].event.content);
+  check(
+    'one signature saves all 50 links and the newsletter',
+    new Set(saved.map((r) => r.event.id)).size === 1 &&
+      body.links.length === 50 &&
+      body.more[0].url === 'https://news.example/join',
+    body.more
+  );
+  check(
+    'a link has a title, a photo and an address, and nothing else',
+    body.links.every((l) => Object.keys(l).join() === 'title,image,url')
+  );
+
+  await page.getByRole('button', { name: 'Delete my list' }).waitFor();
+  page.on('dialog', (d) => d.accept());
+  await page.getByRole('button', { name: 'Delete my list' }).click();
+  await page.getByText('Your list is deleted.').waitFor();
+  await page.reload();
+  await part.locator('ol .name').first().waitFor();
+  check(
+    'saved links stay after the list is deleted',
+    (await chosenIn(page, 'Recipes on your blog')).length === 50
+  );
+  await page.getByRole('button', { name: 'Open my list' }).click();
+  await page.getByText('There’s no list of your recipes right now.').waitFor();
+  check('and the list is gone', true);
+});
+const linkCards = (page) => page.locator('section[aria-labelledby=links] li');
+for (const [size, viewport] of [
+  ['phone', PHONE],
+  ['computer', { width: 1280, height: 900 }]
+])
+  await visit(`A page with links, ${size}`, { viewport }, async (page, { context }) => {
+    await goTo(page, `${ON}/kitchen/ben?fresh`);
+    await linkCards(page).first().waitFor();
+    await shot(page, `links-page-${size}`);
+    const wide = await page.evaluate(() => document.documentElement.scrollWidth);
+    check(`${size}: nothing is too wide`, wide <= viewport.width, wide);
+    check(`${size}: 12 links first`, (await linkCards(page).count()) === 12);
+    await page.getByRole('button', { name: 'Show all 50' }).click();
+    check(`${size}: then all of them`, (await linkCards(page).count()) === 50);
+    check(
+      `${size}: each says where it goes`,
+      (await linkCards(page).getByText(`On ${BLOG}`).count()) === 50
+    );
+    if (size === 'computer') return;
+
+    await search(page).fill('blog dish 17');
+    check('search finds a link by its title', (await linkCards(page).count()) === 1);
+    /** What the other website is told about where the visit came from. */
+    const cameFrom = async (link) => {
+      const asked = context.waitForEvent('request', (r) => r.isNavigationRequest());
+      await link.click();
+      return (await asked).allHeaders().then((h) => h.referer ?? '');
+    };
+    const site = `${new URL(ON).origin}/`;
+    let from = await cameFrom(linkCards(page).getByRole('link'));
+    check('the blog sees the website, and not which page', from === site, from);
+    from = await cameFrom(page.getByRole('link', { name: `Visit ${BLOG}` }));
+    check('so does the Visit button', from === site, from);
+    from = await cameFrom(page.getByRole('link', { name: BLOG, exact: true }));
+    check('and a link to it in the bio', from === site, from);
+    from = await cameFrom(page.getByRole('link', { name: 'else.example' }));
+    check('another website in the bio sees nothing', from === '', from);
+    from = await cameFrom(page.getByRole('link', { name: 'My newsletter' }));
+    check('nor does the newsletter', from === '', from);
+
+    sql('--command', `UPDATE kitchen_blogs SET current = 0 WHERE pubkey = '${blogger.pk}'`);
+    await goTo(page, `${ON}/kitchen/ben?fresh`);
+    await page.getByRole('link', { name: 'My newsletter' }).waitFor();
+    check(
+      'once the blog isn’t connected, its links and the Visit button are gone',
+      (await linkCards(page).count()) === 0 &&
+        (await page.getByRole('link', { name: /^Visit/ }).count()) === 0
+    );
+    await shot(page, 'links-disconnected');
+  });
+
 /** Signed in with a browser extension that says no to everything. */
 const refusing = (c) =>
   c.addInitScript((pk) => {

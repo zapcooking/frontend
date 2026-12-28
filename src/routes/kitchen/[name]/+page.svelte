@@ -15,9 +15,11 @@
   import KitchenRecipeCard from '../../../components/kitchenPage/KitchenRecipeCard.svelte';
   import { avatarUrl } from '$lib/imageOptimizer';
   import { RECIPES_AT_A_TIME, isRecipeMuted, searchRecipes } from '$lib/kitchenPage/kitchenPage';
+  import { isOnBlog } from '$lib/kitchenPage/links';
+  import { siteOf } from '$lib/kitchenPage/site';
   import { userHref } from '$lib/landing/content';
   import { responsiveImg } from '$lib/landing/responsiveImg';
-  import { isPubkeyMuted } from '$lib/muteFilter';
+  import { isEventMutedBy, isPubkeyMuted } from '$lib/muteFilter';
   import { muteListStore } from '$lib/muteListStore';
   import { userPublickey } from '$lib/nostr';
   import { isValidImageUrl } from '$lib/placeholderImages';
@@ -39,6 +41,9 @@
     ? ((document.getElementById(SEARCH_ID) as HTMLInputElement | null)?.value ?? '')
     : '';
   let bioOpen = false;
+  /** Links to the cook's blog shown before "Show all". */
+  const FIRST_LINKS = 12;
+  let allLinks = false;
   let request: AbortController | null = null;
 
   let recipesTop: HTMLElement;
@@ -54,6 +59,7 @@
     if (cook) {
       query = '';
       bioOpen = false;
+      allLinks = false;
     }
     cook = next.pubkey;
     const known = loadedLists.get(cook);
@@ -144,20 +150,26 @@
   }
 
   // The app scrolls this element, not the window, so the page keeps its own place.
-  export const snapshot: Snapshot<{ top: number; shown: number; query: string; bioOpen: boolean }> =
-    {
-      capture: () => ({ top: scroller()?.scrollTop ?? 0, shown, query, bioOpen }),
-      restore: async (saved) => {
-        query = saved.query;
-        shown = saved.shown;
-        bioOpen = saved.bioOpen;
-        await tick();
-        const el = scroller();
-        if (!el) return;
-        el.scrollTo({ top: saved.top, behavior: 'instant' });
-        if (!complete && el.scrollTop < saved.top - 1) returnTo = saved.top;
-      }
-    };
+  export const snapshot: Snapshot<{
+    top: number;
+    shown: number;
+    query: string;
+    bioOpen: boolean;
+    allLinks?: boolean;
+  }> = {
+    capture: () => ({ top: scroller()?.scrollTop ?? 0, shown, query, bioOpen, allLinks }),
+    restore: async (saved) => {
+      query = saved.query;
+      shown = saved.shown;
+      bioOpen = saved.bioOpen;
+      allLinks = saved.allLinks ?? false;
+      await tick();
+      const el = scroller();
+      if (!el) return;
+      el.scrollTo({ top: saved.top, behavior: 'instant' });
+      if (!complete && el.scrollTop < saved.top - 1) returnTo = saved.top;
+    }
+  };
   afterNavigate(({ type, to }) => {
     if (type === 'enter' || type === 'popstate' || to?.url.hash) return;
     const el = scroller();
@@ -177,6 +189,17 @@
   $: searching = query.trim() !== '';
   $: results = searchRecipes(visible, query);
   $: onScreen = results.slice(0, shown);
+  $: links = searchRecipes(
+    page.links.filter(
+      (l) =>
+        !isEventMutedBy(muteList, { pubkey: page.pubkey, content: l.title }) &&
+        (!$hideImagelessRecipesSetting || isValidImageUrl(l.image))
+    ),
+    query
+  );
+  $: linksOnScreen = searching || allLinks ? links : links.slice(0, FIRST_LINKS);
+  /** Someone whose recipes are all on their blog hasn't got an empty kitchen. */
+  $: onlyLinks = status === 'done' && !recipes.length && page.links.length > 0;
 
   $: name = page.displayName || page.name;
   $: address = `https://zap.cooking/kitchen/${page.name}`;
@@ -186,7 +209,8 @@
   $: shareImage =
     page.banner ||
     page.picture ||
-    [...page.featured, ...page.recipes].find((r) => /^https:/.test(r.image))?.image ||
+    [...page.featured, ...page.recipes, ...page.links].find((r) => /^https:/.test(r.image))
+      ?.image ||
     'https://zap.cooking/social-share.png';
   $: banner = page.banner
     ? responsiveImg(page.banner, [640, 960, 1600], '(min-width: 1024px) 56rem, 100vw')
@@ -235,7 +259,38 @@
     <div class="mt-3 sm:px-4">
       <h1 class="text-2xl font-bold break-words">{name}</h1>
       {#if page.about}
-        <div class="mt-2"><KitchenBio text={page.about} bind:open={bioOpen} /></div>
+        <div class="mt-2">
+          <KitchenBio text={page.about} blog={page.blog?.host} bind:open={bioOpen} />
+        </div>
+      {/if}
+      {#if !cookMuted && (page.blog || page.more.length)}
+        <ul class="places">
+          {#if page.blog}
+            <li>
+              <a
+                class="more visit"
+                href={page.blog.url}
+                target="_blank"
+                rel="noopener"
+                referrerpolicy="strict-origin">Visit {siteOf(page.blog.host)}</a
+              >
+            </li>
+          {/if}
+          {#each page.more as place (place.url)}
+            <li>
+              <a
+                class="place"
+                href={place.url}
+                target="_blank"
+                rel={isOnBlog(place.url, page.blog?.host)
+                  ? 'noopener'
+                  : 'noopener noreferrer nofollow'}
+                referrerpolicy={isOnBlog(place.url, page.blog?.host) ? 'strict-origin' : undefined}
+                >{place.title}</a
+              >
+            </li>
+          {/each}
+        </ul>
       {/if}
     </div>
   </header>
@@ -294,53 +349,85 @@
       </section>
     {/if}
 
-    <section class="mt-8" aria-labelledby="recipes">
-      <h2 id="recipes" bind:this={recipesTop} class="mb-1 text-xl font-bold">
-        {searching ? 'Search results' : 'All recipes'}
-      </h2>
-      <p class="text-caption mb-4 text-sm" role="status">
-        {#if status === 'loading'}
-          {searching ? `${count} so far. Still loading the rest…` : 'Loading all recipes…'}
-        {:else if status === 'failed'}
-          {#if results.length}Some recipes may be missing.{:else}Recipes couldn’t be loaded.{/if}
-        {:else if results.length}
-          {count}
-        {:else if searching}
-          No recipes match “{query.trim()}”.
-        {:else if !withoutPhoto}
-          No recipes yet.
+    {#if links.length}
+      <section class="mt-8" aria-labelledby="links">
+        <h2 id="links" class="mb-4 text-xl font-bold">On the blog</h2>
+        <ul class="grid-cards">
+          {#each linksOnScreen as link (link.url)}
+            <li>
+              <KitchenRecipeCard
+                href={link.url}
+                title={link.title}
+                image={link.image}
+                seed={link.url}
+                note="On {siteOf(new URL(link.url).hostname)}"
+                away
+                ownBlog={isOnBlog(link.url, page.blog?.host)}
+              />
+            </li>
+          {/each}
+        </ul>
+        {#if links.length > linksOnScreen.length}
+          <div class="mt-6 text-center">
+            <button type="button" class="more" on:click={() => (allLinks = true)}
+              >Show all {links.length}</button
+            >
+          </div>
         {/if}
-      </p>
-      {#if status === 'failed'}
-        <button type="button" class="more mb-4" on:click={loadAll}>Try again</button>
-      {/if}
+      </section>
+    {/if}
 
-      <ul class="grid-cards">
-        {#each onScreen as recipe (recipe.coordinate)}
-          <li>
-            <KitchenRecipeCard
-              href={recipe.href}
-              title={recipe.title}
-              image={recipe.image}
-              seed={recipe.coordinate}
-            />
-          </li>
-        {/each}
-      </ul>
-      {#if results.length > shown}
-        <div bind:this={end} class="mt-6 text-center">
-          <button type="button" class="more" on:click={showMore}>Show more</button>
-        </div>
-      {/if}
-      {#if withoutPhoto && status === 'done' && !searching}
-        <p class="text-caption mt-6 text-sm">
-          {withoutPhoto === 1
-            ? '1 recipe without a photo is hidden.'
-            : `${withoutPhoto} recipes without photos are hidden.`}
-          <a href="/settings" class="underline">Change this in Settings</a>
+    {#if !onlyLinks || (searching && !links.length)}
+      <section class="mt-8" aria-labelledby="recipes">
+        <h2 id="recipes" bind:this={recipesTop} class="mb-1 text-xl font-bold">
+          {searching ? 'Search results' : page.links.length ? 'On Zap Cooking' : 'All recipes'}
+        </h2>
+        <p class="text-caption mb-4 text-sm" role="status">
+          {#if status === 'loading'}
+            {searching ? `${count} so far. Still loading the rest…` : 'Loading all recipes…'}
+          {:else if status === 'failed'}
+            {#if results.length}Some recipes may be missing.{:else}Recipes couldn’t be loaded.{/if}
+          {:else if results.length}
+            {count}
+          {:else if searching && links.length}
+            Nothing else matches.
+          {:else if searching}
+            No recipes match “{query.trim()}”.
+          {:else if !withoutPhoto}
+            No recipes yet.
+          {/if}
         </p>
-      {/if}
-    </section>
+        {#if status === 'failed'}
+          <button type="button" class="more mb-4" on:click={loadAll}>Try again</button>
+        {/if}
+
+        <ul class="grid-cards">
+          {#each onScreen as recipe (recipe.coordinate)}
+            <li>
+              <KitchenRecipeCard
+                href={recipe.href}
+                title={recipe.title}
+                image={recipe.image}
+                seed={recipe.coordinate}
+              />
+            </li>
+          {/each}
+        </ul>
+        {#if results.length > shown}
+          <div bind:this={end} class="mt-6 text-center">
+            <button type="button" class="more" on:click={showMore}>Show more</button>
+          </div>
+        {/if}
+        {#if withoutPhoto && status === 'done' && !searching}
+          <p class="text-caption mt-6 text-sm">
+            {withoutPhoto === 1
+              ? '1 recipe without a photo is hidden.'
+              : `${withoutPhoto} recipes without photos are hidden.`}
+            <a href="/settings" class="underline">Change this in Settings</a>
+          </p>
+        {/if}
+      </section>
+    {/if}
   {/if}
 </div>
 
@@ -367,6 +454,32 @@
     width: 100%;
     height: 100%;
     object-fit: cover;
+  }
+  .places {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.25rem 1.25rem;
+    margin: 0.75rem 0 0;
+    padding: 0;
+    list-style: none;
+  }
+  .places li {
+    min-width: 0;
+  }
+  .visit,
+  .place {
+    display: inline-flex;
+    align-items: center;
+    overflow-wrap: anywhere;
+  }
+  .visit {
+    padding: 0.5rem 1.25rem;
+  }
+  .place {
+    min-height: 2.75rem;
+    font-weight: 600;
+    text-decoration: underline;
   }
   .grid-cards {
     display: grid;
