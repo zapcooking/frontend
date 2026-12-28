@@ -116,7 +116,10 @@ describe('a wrong clock (rule 21)', () => {
         clock.now
       );
       const one = openRecord(forgot, read(first.save!), clock, newId);
-      expect(one.save).toMatchObject({ idsOnly: true, createdAt: clock.now });
+      expect(one.save).toMatchObject({
+        idsOnly: true,
+        createdAt: Math.max(clock.now, first.save!.createdAt + 1)
+      });
       expect(one.save!.record).toMatchObject({ forgets: ['f1'], fields: {}, favorites: {} });
       expect(one.waiting).toBe(true);
       const two = openRecord(stopEverywhere(forgot, 's1'), read(one.save!), clock, newId);
@@ -139,6 +142,26 @@ describe('a wrong clock (rule 21)', () => {
         why: 'clock'
       });
     }
+  });
+});
+
+it('turned off here, then forgotten elsewhere: it is kept, and shown before it is added again', () => {
+  const here = local({ favorites: { [SOUP]: day } });
+  const first = on(here);
+  const off = turnOffHere(saveAccepted(first.state, first.save!));
+  const elsewhere = openRecord(
+    forgetEverything(first.state, 'f1'),
+    read(first.save!),
+    right,
+    newId
+  );
+  const after = openRecord(off, read(elsewhere.save!), right, newId);
+  expect([after.forgotten, after.items, after.state.forgets]).toEqual([false, null, ['f1']]);
+  const again = prepareTurnOn(after.state, read(elsewhere.save!), here, right, newId);
+  expect(again).toMatchObject({
+    status: 'ready',
+    forgotten: false,
+    preview: { addsHere: [], addsThere: [`favorites.${SOUP}`], differ: [] }
   });
 });
 
@@ -166,10 +189,15 @@ describe('a record that cannot be opened (rules 26 and 27)', () => {
     expect(replaced.state.mode).toBe('on');
     expect(replaced.save.record.stops).toEqual(['s1']);
     expect(replaced.save.record.favorites[SOUP]).toMatchObject(day);
-    const other = openRecord(on(local({ favorites: { [STEW]: day } })).state, read(replaced.save), {
-      ...right,
-      now: NOW + 40
-    }, newId);
+    const other = openRecord(
+      on(local({ favorites: { [STEW]: day } })).state,
+      read(replaced.save),
+      {
+        ...right,
+        now: NOW + 40
+      },
+      newId
+    );
     expect([other.state.mode, other.stopped, other.forgotten, other.save]).toEqual([
       'stopped',
       true,

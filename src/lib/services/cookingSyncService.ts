@@ -141,8 +141,7 @@ function keep(items: CookingItems, pubkey: string, opened: Opened, last: LastOpe
   if (opened.forgotten && !items.clear(pubkey)) throw new Stop('storage');
   if (opened.items) {
     const auto = opened.state.autoMemory?.value;
-    const kept =
-      items.write(pubkey, opened.items) && (!auto || items.setAutoMemory(pubkey, auto));
+    const kept = items.write(pubkey, opened.items) && (!auto || items.setAutoMemory(pubkey, auto));
     if (!kept) throw new Stop('storage');
   }
   store(items, pubkey, { state: opened.state, last: forgetText(opened.state, last) });
@@ -594,10 +593,7 @@ function modeNow(items: CookingItems, pubkey: string): SyncResult['mode'] {
 }
 
 /** Rule 27, when the record can't be opened. Other devices keep theirs, and ask. */
-export const replaceCookingRecord = (
-  items: CookingItems,
-  pubkey: string
-): Promise<SyncResult> =>
+export const replaceCookingRecord = (items: CookingItems, pubkey: string): Promise<SyncResult> =>
   oneAtATime(async () => {
     const result = nothing(modeNow(items, pubkey));
     try {

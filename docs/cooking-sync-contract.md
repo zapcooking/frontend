@@ -9,12 +9,12 @@ iPhone. Change it in all three, together with the shared examples.
 
 ## Event
 
-| Field | Value |
-|---|---|
-| kind | `30078` |
-| tags | `["d", "zapcooking-cooking-profile"]` and `["client", "Zap Cooking"]`, nothing else |
-| content | JSON, NIP-44, encrypted to the author. Never NIP-04 |
-| relays | the cook's write relays, or the app's when they have none, as for meal plans |
+| Field   | Value                                                                               |
+| ------- | ----------------------------------------------------------------------------------- |
+| kind    | `30078`                                                                             |
+| tags    | `["d", "zapcooking-cooking-profile"]` and `["client", "Zap Cooking"]`, nothing else |
+| content | JSON, NIP-44, encrypted to the author. Never NIP-04                                 |
+| relays  | the cook's write relays, or the app's when they have none, as for meal plans        |
 
 ```json
 {

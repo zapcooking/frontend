@@ -80,7 +80,8 @@ export const emptyRecord = (): CookingRecord => ({
 export const dict = <T>(entries: Iterable<readonly [string, T]> = []): Record<string, T> =>
   Object.fromEntries(entries) as Record<string, T>;
 
-export const has = (o: object, key: string): boolean => Object.prototype.hasOwnProperty.call(o, key);
+export const has = (o: object, key: string): boolean =>
+  Object.prototype.hasOwnProperty.call(o, key);
 
 // ── Comparing ───────────────────────────────────────────────────
 
@@ -113,7 +114,10 @@ export const sameItem = (a: unknown, b: unknown): boolean =>
   a === b || (a !== undefined && b !== undefined && canonical(a) === canonical(b));
 
 /** Which of two versions of one item wins (rules 1 to 3). `theirs` is the record's. */
-export function newerItem<T extends Item>(mine: T | undefined, theirs: T | undefined): T | undefined {
+export function newerItem<T extends Item>(
+  mine: T | undefined,
+  theirs: T | undefined
+): T | undefined {
   if (!mine || !theirs) return mine ?? theirs;
   if (mine.at !== theirs.at) return mine.at > theirs.at ? mine : theirs;
   // The same removal: the record knows when it was saved.
@@ -146,7 +150,9 @@ const isDate = (v: unknown): v is number => Number.isSafeInteger(v) && (v as num
 export function isFieldValue(field: SyncedField, value: unknown): value is number | true {
   if (field === 'pantryFirst') return value === true;
   const clean =
-    field === 'householdServings' ? sanitizeHouseholdServings(value) : sanitizeWeeknightMinutes(value);
+    field === 'householdServings'
+      ? sanitizeHouseholdServings(value)
+      : sanitizeWeeknightMinutes(value);
   return clean !== undefined && clean === value;
 }
 

@@ -36,7 +36,13 @@ import {
   type RecordRead,
   type SyncState
 } from './device';
-import { byteLength, canonical, serializeRecord, SYNCED_FIELDS, type CookingRecord } from './record';
+import {
+  byteLength,
+  canonical,
+  serializeRecord,
+  SYNCED_FIELDS,
+  type CookingRecord
+} from './record';
 
 const RUNS = Number(process.env.COOKING_SYNC_RUNS ?? 300);
 const FAVORITES = Array.from({ length: 7 }, (_, i) => `30023:${'ab'.repeat(32)}:recipe-${i}`);
@@ -210,9 +216,25 @@ class World {
     d.state = saveAccepted(d.state, opened.save);
   }
 
+  /**
+   * A cook who turned sync off here keeps what's here through a forget elsewhere (rule 8),
+   * and adds it again by turning sync on. So it counts as made now, under new numbers:
+   * another device with the same old items must still lose them.
+   */
+  private madeAgain(d: Device): void {
+    for (const item of [...Object.values(d.local.fields), ...Object.values(d.local.favorites)]) {
+      const n = ++this.n;
+      this.made.set(n, this.t);
+      if ('hash' in item) item.hash = n.toString(16).padStart(64, '0');
+      else item.source = `${n}`;
+    }
+  }
+
   restart(d: Device, outOfDate = false): void {
     if (d.state.mode === 'on') return;
+    const wasOff = d.state.mode === 'off';
     this.open(d, outOfDate);
+    if (wasOff) this.madeAgain(d);
     const latest = this.newest();
     const read: RecordRead = latest ? this.read(latest) : { status: 'none' };
     const ready = prepareTurnOn(d.state, read, d.local, this.clock(d), this.id);
@@ -254,7 +276,8 @@ class World {
           const mine = state.favorites[a];
           // One left out here, with the record's marker for it, is newer than that marker.
           const waiting = mine && !mine.removed && item.removed && mine.at > item.at;
-          if (!waiting && canonical(mine ?? null) !== canonical(item)) found.add('devices disagree');
+          if (!waiting && canonical(mine ?? null) !== canonical(item))
+            found.add('devices disagree');
         }
       }
       if (state.mode === 'off') continue;
@@ -335,7 +358,8 @@ function markers(seed: number, outOfDate: boolean): string[] {
       // The cook added it again since.
       if (changes.some((c) => !c.removed && c.t > made && c.t >= lastRemoval)) continue;
       const top = changes.reduce((a, b) => (b.at > a.at || (b.at === a.at && b.removed) ? b : a));
-      if (top.removed && top.at > item.at && top.t >= made) found.push('removed favorite came back');
+      if (top.removed && top.at > item.at && top.t >= made)
+        found.push('removed favorite came back');
     }
   }
   return found;

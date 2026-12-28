@@ -110,9 +110,7 @@ describe('limit', () => {
       expect(byteLength(serializeRecord(opened.save!.record))).toBe(bytes);
       expect(bytes).toBeLessThanOrEqual(COOKING_SYNC_MAX_BYTES);
       expect(Object.keys(saves).filter((a) => saves[a].removed)).toHaveLength(markers);
-      expect(Object.keys(saves).filter((a) => !saves[a].removed)).toEqual(
-        expect.objectContaining({ length: fit })
-      );
+      expect(Object.keys(saves).filter((a) => !saves[a].removed)).toHaveLength(fit);
       // None disappears from the device that has it.
       expect(opened.leftOut).toHaveLength(favorites - fit);
       expect(Object.values(opened.items!.favorites).filter((f) => !f.removed)).toHaveLength(

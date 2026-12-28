@@ -168,7 +168,10 @@ let two: Device;
 beforeEach(() => {
   vi.useFakeTimers({ toFake: ['Date'] });
   later();
-  relays = [{ name: 'a', events: [] }, { name: 'b', events: [] }];
+  relays = [
+    { name: 'a', events: [] },
+    { name: 'b', events: [] }
+  ];
   [sent, reachable, serverAhead, whileSigning] = [[], true, 0, null];
   setNdk({ signer: {} });
   vi.stubGlobal('navigator', {});
@@ -189,20 +192,25 @@ beforeEach(() => {
   });
   vi.mocked(encrypt)
     .mockReset()
-    .mockImplementation(async (_pk, text) => ({
+    .mockImplementation(async (_pk: string, text: string) => ({
       ciphertext: nip44.v2.encrypt(text, key),
       method: 'nip44'
     }));
   vi.mocked(decrypt)
     .mockReset()
-    .mockImplementation(async (_pk, text) => nip44.v2.decrypt(text, key));
+    .mockImplementation(async (_pk: string, text: string) => nip44.v2.decrypt(text, key));
   vi.spyOn(NDKEvent.prototype, 'sign').mockImplementation(async function (this: NDKEvent) {
     const { kind, content, tags, created_at } = this;
     const event = finalizeEvent(
       { kind: kind!, content, tags, created_at: created_at ?? clock },
       alice
     );
-    Object.assign(this, { pubkey: event.pubkey, id: event.id, sig: event.sig, created_at: event.created_at });
+    Object.assign(this, {
+      pubkey: event.pubkey,
+      id: event.id,
+      sig: event.sig,
+      created_at: event.created_at
+    });
     whileSigning?.();
     whileSigning = null;
     return event.sig;
