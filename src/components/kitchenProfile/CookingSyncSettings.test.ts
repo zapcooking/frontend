@@ -244,6 +244,11 @@ describe('turning it on', () => {
     await vi.waitFor(() => expect(text()).toContain('Something changed since'));
     expect([sent, get(cookingSync).mode]).toEqual([[], 'never']);
     expect(part('sync-adds-there')!.textContent).toContain('stew');
+    await tap('Turn on sync');
+    await vi.waitFor(() => expect(part('sync-preview')).toBeNull());
+    await idle();
+    expect(text()).toContain('On. Synced with your other devices.');
+    expect(text()).not.toContain('Something changed since');
   });
 });
 

@@ -137,7 +137,7 @@
     working = false;
     if (account !== $userPublickey) return;
     if (done.status === 'changed') return begin('Something changed since. Please look again.');
-    ready = null;
+    [ready, note] = [null, null];
     if (done.status === 'stopped') problem = done.problem;
   }
 
@@ -149,7 +149,7 @@
     working = false;
     if (account !== $userPublickey) return;
     if (done.status === 'changed') return begin('Something changed since. Please look again.');
-    replacing = null;
+    [replacing, note] = [null, null];
     if (done.status === 'stopped') problem = done.problem;
     else note = 'Automatic memory is off. You can turn it back on in What Cheffy remembers.';
   }
