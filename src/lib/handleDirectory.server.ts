@@ -19,6 +19,9 @@ export const STATIC_NAMES: Record<string, string> = {
   mishroom: 'f6f30bb15f46869271c245e352921fffc1eef5776d286e3e4894e0ae905a1ad5'
 };
 
+/** Pantry doesn't know these names, so it would let a member take one that never works for them. */
+export const isBuiltInName = (name: string) => Object.hasOwn(STATIC_NAMES, name);
+
 const PANTRY = 'https://pantry.zap.cooking';
 const PANTRY_TIMEOUT_MS = 4000;
 const FOUND_TTL_MS = 5 * 60 * 1000;
@@ -61,7 +64,7 @@ async function cached(key: string, ask: () => Promise<string | null>): Promise<L
 export async function lookupPubkey(handle: string): Promise<Lookup> {
   const name = handle.trim().toLowerCase();
   if (!NAME_RE.test(name)) return { ok: true, value: null };
-  if (Object.hasOwn(STATIC_NAMES, name)) return { ok: true, value: STATIC_NAMES[name] };
+  if (isBuiltInName(name)) return { ok: true, value: STATIC_NAMES[name] };
 
   return cached(`name:${name}`, async () => {
     const res = await fetch(`${PANTRY}/.well-known/nostr.json?name=${encodeURIComponent(name)}`, {
@@ -102,7 +105,7 @@ export async function lookupName(pubkey: string, apiSecret: string | undefined):
     const name = (await res.json())?.username;
     if (typeof name !== 'string' || !NAME_RE.test(name)) throw new Error('no name in the answer');
     // A built-in name belongs to its own account, whatever Pantry has.
-    return Object.hasOwn(STATIC_NAMES, name) ? null : name;
+    return isBuiltInName(name) ? null : name;
   });
 }
 

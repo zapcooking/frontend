@@ -116,6 +116,52 @@ function contrast(fg: Rgba, bg: Rgba): number {
   return (hi + 0.05) / (lo + 0.05);
 }
 
+/** The composer's own names for these colors (scoped under data-theme="zapcooking"). */
+const composerTheme: Record<string, string> = {};
+postcss
+  .parse(readFileSync(fileURLToPath(new URL('./vendor/sidecar/zapcooking-theme.css', import.meta.url)), 'utf8'))
+  .walkDecls((decl) => {
+    // Without the fallbacks, for resolve(): every color here has to be the palette's.
+    let value = decl.value;
+    for (let was = ''; was !== value; ) {
+      was = value;
+      value = value.replace(/(var\(--[\w-]+), ?(?:[^()]|\((?:[^()]|\([^()]*\))*\))*\)/g, '$1)');
+    }
+    if (decl.prop.startsWith('--')) composerTheme[decl.prop] = value;
+  });
+
+/** One rule's colors, as the component paints them. */
+function ruleColors(file: string, selector: string): Record<string, string> {
+  const source = readFileSync(fileURLToPath(new URL(file, import.meta.url)), 'utf8');
+  const colors: Record<string, string> = {};
+  postcss.parse(source.match(/<style>([^]*)<\/style>/)![1]).walkRules(selector, (rule) => {
+    rule.walkDecls((decl) => void (colors[decl.prop] = decl.value));
+  });
+  return colors;
+}
+const opBadge = ruleColors('../components/comments/ThreadRow.svelte', '.op-badge');
+
+describe('composer contrast', () => {
+  for (const style of EXPLORE_STYLES)
+    for (const mode of style.modes)
+      it(`${style.value} ${mode}`, () => {
+        const values = { ...palette(style.value, mode === 'dark'), ...composerTheme };
+        const token = (name: string) => rgba(resolve(`var(--${name})`, values));
+        const card = token('bg-2');
+        const tint = (name: string, weight: number) => over({ ...token(name), a: weight }, card);
+        const check = (what: string, ink: Rgba, on: Rgba, least = 4.5) =>
+          expect(contrast(over(ink, on), on), what).toBeGreaterThanOrEqual(least);
+        check('a count on its badge', token('badge-ink'), token('badge-bg'));
+        // Fields, and the tabs not chosen, which are as quiet as a placeholder.
+        for (const field of ['bg', 'bg-2', 'input-bg']) check(`placeholder on ${field}`, token('placeholder'), token(field));
+        check('accent text on its own tint', token('accent-ink'), tint('accent', 0.14));
+        check('text on a warning', token('text'), tint('warn', 0.1));
+        check('warning text', token('warn-ink'), card);
+        check('error text', token('red'), card);
+        for (const around of ['bg', 'bg-2']) check(`focus outline on ${around}`, token('focus'), token(around), 3);
+      });
+});
+
 describe('theme palette contrast', () => {
   // Every theme rule in palettes.css must be covered by the selector shapes
   // palette() matches — a rule written with quotes or :is() would otherwise
@@ -194,6 +240,12 @@ describe('theme palette contrast', () => {
             const pill = over({ ...rgba(tint), a: 0.1 }, token(surface));
             expect(contrast(token(role), pill), `${role} words on ${surface}`).toBeGreaterThanOrEqual(4.5);
           }
+        }
+        // The "OP" badge, on a reply at rest and one under the pointer.
+        const painted = (prop: string) => rgba(resolve(opBadge[prop], values));
+        for (const surface of ['bg-primary', 'bg-secondary', 'hover-bg']) {
+          const badge = over(painted('background-color'), over(token(surface), token('bg-primary')));
+          expect(contrast(painted('color'), badge), `OP badge on ${surface}`).toBeGreaterThanOrEqual(4.5);
         }
         // White icon on the compose button.
         for (const end of ['create-start', 'create-end']) {

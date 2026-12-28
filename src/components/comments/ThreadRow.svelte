@@ -14,7 +14,6 @@
    * directly above, so it doesn't appear to start in mid-air.
    */
   import { onMount } from 'svelte';
-  import { goto } from '$app/navigation';
   import { nip19 } from 'nostr-tools';
   import type { NDKEvent } from '@nostr-dev-kit/ndk';
   import CaretDownIcon from 'phosphor-svelte/lib/CaretDown';
@@ -30,6 +29,7 @@
   import { threadIndentPx } from '$lib/thread/threadFlatten';
   import { muteListStore, mutedPubkeys } from '$lib/muteListStore';
   import { eventPath } from '$lib/utils/eventUrl';
+  import { openNote } from '$lib/shownNotes';
 
   export let event: NDKEvent;
   export let depth: number = 0;
@@ -98,7 +98,7 @@
 
   function gotoUnlessInteractive(e: MouseEvent) {
     if (e.target instanceof Element && e.target.closest('a, button')) return;
-    goto(eventPath(event));
+    void openNote(event);
   }
 </script>
 
@@ -283,7 +283,9 @@
   }
 
   .row-body:hover {
-    background-color: var(--color-bg-hover, rgba(255, 255, 255, 0.03));
+    background-color: var(--color-hover-bg);
+    /* Room around the words, without moving them. */
+    box-shadow: 0 0 0 8px var(--color-hover-bg);
   }
 
   .op-badge {
@@ -293,7 +295,7 @@
     line-height: 1;
     padding: 0.1875rem 0.3125rem;
     border-radius: 0.25rem;
-    color: var(--color-primary);
+    color: var(--color-text-primary);
     background-color: color-mix(in srgb, var(--color-primary) 15%, transparent);
   }
 

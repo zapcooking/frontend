@@ -411,7 +411,7 @@
                     </div>
                   {:else}
                     <button
-                      class="flex items-center justify-center gap-2 px-4 py-3 rounded-xl text-sm font-medium text-green-600 hover:bg-green-50 dark:hover:bg-green-950/30 transition-colors"
+                      class="flex items-center justify-center gap-2 px-4 py-3 rounded-xl text-sm font-medium text-[var(--color-success)] hover:bg-green-500/10 transition-colors"
                       style="border: 1px dashed var(--color-input-border);"
                       on:click={() => showNewListInput = true}
                     >

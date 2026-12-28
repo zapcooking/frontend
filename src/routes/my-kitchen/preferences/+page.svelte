@@ -2,10 +2,13 @@
   import { goto } from '$app/navigation';
   import { onMount } from 'svelte';
   import { userPublickey } from '$lib/nostr';
-  import { kitchenProfileFlag } from '$lib/stores/kitchenProfile';
+  import { kitchenProfileFlag, usualSwapsFlag } from '$lib/stores/kitchenProfile';
   import KitchenProfileEditor from '../../../components/kitchenProfile/KitchenProfileEditor.svelte';
+  import UsualSwapsEditor from '../../../components/kitchenProfile/UsualSwapsEditor.svelte';
   import WhatCheffyRemembers from '../../../components/kitchenProfile/WhatCheffyRemembers.svelte';
   import SlidersIcon from 'phosphor-svelte/lib/SlidersHorizontal';
+
+  let swapsEditor: UsualSwapsEditor;
 
   onMount(() => {
     if (!$userPublickey) {
@@ -39,7 +42,8 @@
   {#if !$kitchenProfileFlag}
     <p class="text-sm text-caption">Cooking preferences aren't available yet.</p>
   {:else if $userPublickey}
-    <WhatCheffyRemembers />
+    <WhatCheffyRemembers on:editswap={(e) => swapsEditor?.edit(e.detail)} />
     <KitchenProfileEditor />
+    {#if $usualSwapsFlag}<UsualSwapsEditor bind:this={swapsEditor} />{/if}
   {/if}
 </div>

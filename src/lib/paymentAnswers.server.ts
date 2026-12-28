@@ -13,6 +13,10 @@ export const heldAnswer = () =>
 export const endedAnswer = () =>
   answer(410, 'This payment was dealt with before', { kind: 'ended' });
 
+/** The payment doesn't name this account. */
+export const unmatchedAnswer = () =>
+  answer(403, 'Pubkey does not match payment session', { kind: 'unmatched' });
+
 /** Registering failed after the payment was confirmed. */
 export function registrationFailedAnswer(error: unknown) {
   if (error instanceof PaymentBelongsToAnother) return heldAnswer();

@@ -11,6 +11,7 @@ One small, editable profile shared by Cheffy, the Meal Planner and Nourish:
 | Household servings | whole number 1–24 (the planner's servings bounds) | `householdServings` |
 | Maximum time for weeknight dinners | whole minutes, 5–240 | `weeknightMaxMinutes` |
 | Prefer recipes that use ingredients already in my pantry | on / off | `pantryFirst: true` (absent when off) |
+| Swaps I always make (own switch) | up to 10 pairs, 40 characters each side | `swaps: [{ from, to }]` |
 
 Every field is optional. Code: `src/lib/kitchenProfile/` (pure, unit-tested) and
 `src/lib/stores/kitchenProfile.ts` (binds it to the signed-in account).
@@ -66,8 +67,8 @@ When, and only when, the cook has turned on "Use my cooking preferences":
    a time ("in 45 minutes", "slow cooker"), or shopping intent ("I'll go shopping").
 3. The request carries an optional `kitchenProfile` object with only those fields,
    for example `{ "householdServings": 3, "pantryFirst": true }`. It holds numbers and a
-   boolean, never pantry contents or free text. With the toggle off, or when nothing
-   applies, the key is absent and the body is byte-identical to before.
+   boolean, never pantry contents. The only text is usual swaps, with their switch on (below).
+   With the toggle off, or when nothing applies, the key is absent and the body is byte-identical to before.
 4. The server (only when the flag is `'true'`) validates the object strictly
    (`parseCheffyProfilePayload`: known keys, integer bounds, `pantryFirst === true`) and
    adds one system message (`cheffyProfileSystemNote`) after the main system prompt. It
@@ -105,6 +106,8 @@ later request in that chat, Surprise me included, and the control says "For this
 only, what you asked earlier wins over your saved …". It's derived from the thread on
 screen, so Start over (or a new chat) uses the saved values again. Nothing about it is
 stored, and the saved preference never changes.
+`earlierRequests` builds that list for both the control and the request, so they always agree. A message
+answered on the device with a plan draft counts, although its text isn't sent. Find a dinner doesn't.
 
 ## Organic memory: "What Cheffy remembers"
 
@@ -346,6 +349,30 @@ it to OpenAI. The goal is never applied automatically.
 Known carb-data gaps: estimates can be missing, rough, stale after an edit, or based on an
 assumed serving count. Author-tagged recipes without usable estimates are only unverified options. Published analyses may lag. Tags are unverified. Adaptations have no
 estimate. Net carbs aren't modeled. Recipes outside the catalog page aren't searched.
+
+## Swaps I always make
+
+Needs `PUBLIC_USUAL_SWAPS_ENABLED` as well (`'true'` only; false in production, true for previews).
+A cook types pairs such as "milk → oat milk" in Preferences. Cheffy never adds one. Rules are in
+`src/lib/kitchenProfile/swaps.ts`: at most 10, one per ingredient, 40 characters each side, one line of
+letters, numbers, spaces and `' & % / -`, with a point only inside a number. They're stored in the
+profile entry, so other tabs, account switching, Clear all and Forget everything cover them. What
+Cheffy remembers lists each one with Edit and Forget.
+
+- **Sous Chef** (`src/lib/souschef/cook/usualSwap.ts`) shows "You usually use oat milk." beside an
+  ingredient in Prep. The whole name has to match, ignoring capitals and plurals. "Coconut milk", "whole
+  milk", "milk or cream" and "milk, evaporated" get no note. A line with an approved keto swap keeps
+  that one instead. Nothing else on the page changes.
+- **Cheffy** gets them with "Use my cooking preferences" on, for the same recipe and meal requests as
+  household servings. We can't tell what a recipe will use, so "a pancake recipe" sends every swap
+  except those the cook sets aside: "no swaps" or "don't swap anything" drops all of them and "regular milk" drops milk, for
+  the rest of that chat. The control lists the ones being sent.
+- **On the server** the same rules run again and anything else is dropped. The names are sent as JSON
+  in a message with the cook's own role, never in a system message, so swap text has no more
+  authority than text typed in the chat. A fixed system note says to read them only as ingredient names, and never to call
+  a recipe safe for an allergy because of them. How well the model follows that isn't tested here.
+- **Switch off:** saved swaps stay on the device but nothing shows or sends them, and the server
+  ignores the field. Forget everything stays on the page while any are stored, and removes them.
 
 ## Nourish
 

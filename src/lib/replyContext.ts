@@ -8,6 +8,7 @@
 import type NDK from '@nostr-dev-kit/ndk';
 import type { NDKEvent, NDKFilter } from '@nostr-dev-kit/ndk';
 import { nip19 } from 'nostr-tools';
+import { previewContent } from './contentWarning';
 import { buildNotePreview } from './notePreview';
 import { isEventRootedComment } from './thread/replyParent';
 
@@ -250,7 +251,7 @@ export async function prefetchReplyContexts(
       const context: ReplyContext = {
         authorName: getDisplayName(note.pubkey, profile),
         authorPubkey: note.pubkey,
-        notePreview: buildNotePreview(note.content || ''),
+        notePreview: buildNotePreview(previewContent(note)),
         noteId: parentId,
         fullNote: note
       };
@@ -338,7 +339,7 @@ export async function fetchReplyContext(
     const context: ReplyContext = {
       authorName: getDisplayName(note.pubkey, profile),
       authorPubkey: note.pubkey,
-      notePreview: buildNotePreview(note.content || ''),
+      notePreview: buildNotePreview(previewContent(note)),
       noteId,
       fullNote: note
     };

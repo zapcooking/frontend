@@ -5,9 +5,8 @@
  * Year-old or thinly-relayed events are often gone from every pool relay
  * even though a repost of them is easy to find. The reconstructed event
  * carries the original id/kind/pubkey/tags, so thread walks, replies,
- * and commenting all work from it. Only an embed whose id matches the
- * requested one exactly is accepted — that's the same serialized JSON
- * the author signed.
+ * and commenting all work from it. Only an embed with the requested id
+ * and its author's signature is used; otherwise the next repost is tried.
  *
  * Bounded: on dead relays fetchEvents can sit silent past EOSE forever,
  * so the lookup returns null after `timeoutMs` rather than hanging the
@@ -16,6 +15,7 @@
 import { NDKEvent, NDKRelaySet } from '@nostr-dev-kit/ndk';
 import type NDK from '@nostr-dev-kit/ndk';
 import { isBlockedEvent, rememberBlocked } from '$lib/blockedAccounts';
+import { signedCopy } from '$lib/feed/repostedNote';
 import { keepPantrySource } from '$lib/relayHints';
 
 export const REPOST_EMBED_TIMEOUT_MS = 8000;
@@ -67,7 +67,7 @@ export async function fetchEventViaRepostEmbed(
     ]);
     for (const repost of reposts ?? []) {
       try {
-        const inner = JSON.parse(repost.content);
+        const inner = signedCopy(repost);
         if (inner?.id !== eventId) continue;
         if (isBlockedEvent(inner)) {
           rememberBlocked(inner);

@@ -16,6 +16,7 @@
   import CheffyIcon from './icons/CheffyIcon.svelte';
   import CheffyNoteReview from './CheffyNoteReview.svelte';
   import { extractImageUrls } from '$lib/imageUrls';
+  import { isCovered, revealedPosts } from '$lib/contentWarning';
   import { get } from 'svelte/store';
   import { getEngagementStore } from '$lib/engagementCache';
   import EyeSlashIcon from 'phosphor-svelte/lib/EyeSlash';
@@ -69,7 +70,8 @@
   // gate the card-face trigger uses).
   let cheffyOpen = false;
   let cheffyImageUrls: string[] = [];
-  $: cheffyImageUrls = extractImageUrls(event?.content || '');
+  // Cheffy opens on the photos, so a covered post has to be shown first.
+  $: cheffyImageUrls = isCovered(event, $revealedPosts) ? [] : extractImageUrls(event?.content || '');
 
   function handleAskCheffy() {
     closeMenu();

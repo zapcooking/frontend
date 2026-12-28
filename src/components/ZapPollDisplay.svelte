@@ -3,6 +3,7 @@
   import { userPublickey } from '$lib/nostr';
   import { NDKEvent } from '@nostr-dev-kit/ndk';
   import NoteContent from './NoteContent.svelte';
+  import SensitiveCover from './SensitiveCover.svelte';
   import CustomAvatar from './CustomAvatar.svelte';
   import CustomName from './CustomName.svelte';
   import ZapModal from './ZapModal.svelte';
@@ -95,6 +96,7 @@
   }
 </script>
 
+<SensitiveCover {event}>
 {#if pollData}
   {#if pollData.question}
     <div class="zp-question">
@@ -191,6 +193,7 @@
     />
   {/if}
 {/if}
+</SensitiveCover>
 
 <style>
   .zp-question {

@@ -19,11 +19,12 @@
  *   messages?: { role: "user" | "assistant"; content: string }[],
  *   // Optional, beta (PUBLIC_KITCHEN_PROFILE_ENABLED): the saved cooking
  *   // preferences that apply to this message, chosen on the device. Only
- *   // validated numbers / a boolean / a known goal id are used; ignored
+ *   // validated numbers / a boolean / a known goal id, and short ingredient
+ *   // names in `swaps` (PUBLIC_USUAL_SWAPS_ENABLED) are used; ignored
  *   // for "format" and whenever the flag is off. Never stored or logged.
  *   // `dietaryGoal` is present only with the cook's separate opt-in.
  *   kitchenProfile?: { householdServings?: number; weeknightMaxMinutes?: number; pantryFirst?: true;
- *     dietaryGoal?: { id: "keto"; maxCarbsPerServing?: number } }
+ *     dietaryGoal?: { id: "keto"; maxCarbsPerServing?: number }; swaps?: { from: string; to: string }[] }
  * }
  *
  * Returns:
@@ -42,7 +43,11 @@ import { json, type RequestHandler } from '@sveltejs/kit';
 import { finishAfterLeaving } from '$lib/finishAfterLeaving.server';
 import { env } from '$env/dynamic/private';
 import { env as publicEnv } from '$env/dynamic/public';
-import { cheffyProfileSystemNote, parseCheffyProfilePayload } from '$lib/kitchenProfile/cheffy';
+import {
+  cheffyProfileSystemNote,
+  cheffySwapsMessage,
+  parseCheffyProfilePayload
+} from '$lib/kitchenProfile/cheffy';
 import { createAiClient, safeErrorSummary, type AiMessage } from '$lib/server/ai';
 // Cheffy's personality and rules live in the shared prompt module (also
 // consumed by /api/zappy/note-review) — edit voice there, not here.
@@ -228,8 +233,12 @@ const reply: RequestHandler = async ({ request, platform, getClientAddress }) =>
     // Same flag the root layout reads (a plain var in wrangler.jsonc).
     const kitchenProfile =
       !isFormatMode && publicEnv.PUBLIC_KITCHEN_PROFILE_ENABLED === 'true'
-        ? parseCheffyProfilePayload(body.kitchenProfile)
+        ? parseCheffyProfilePayload(body.kitchenProfile, {
+            swaps: publicEnv.PUBLIC_USUAL_SWAPS_ENABLED === 'true'
+          })
         : null;
+    // The cook's own typed text: passed as data in their role, never as a system message.
+    const swapsMessage = kitchenProfile ? cheffySwapsMessage(kitchenProfile) : null;
 
     // Assemble messages: system + prior turns + this turn.
     const messages: AiMessage[] = [
@@ -237,6 +246,7 @@ const reply: RequestHandler = async ({ request, platform, getClientAddress }) =>
       ...(kitchenProfile
         ? [{ role: 'system' as const, content: cheffyProfileSystemNote(kitchenProfile) }]
         : []),
+      ...(swapsMessage ? [{ role: 'user' as const, content: swapsMessage }] : []),
       ...history,
       { role: 'user', content: userPrompt }
     ];

@@ -26,6 +26,7 @@ import {
 import { searchProfiles, getCachedProfile } from '$lib/profileSearchService';
 import { resolveProfileByPubkey } from '$lib/profileResolver';
 import { showToast } from '$lib/toast';
+import { getAuthManager } from '$lib/authManager';
 import './sidecar-globals.js';
 
 type SignedEvent = Record<string, unknown>;
@@ -45,6 +46,8 @@ function composerSettings(): Record<string, unknown> {
  * answer. Returns the full signed event (id/pubkey/sig/tags/content), which
  * is what NIP-98 auth headers and publishToRelays both carry. */
 async function ownerSign(msg: { event: Record<string, unknown>; expectedPubkey?: string }): Promise<SignedEvent> {
+  // A remote signer (Amber, Primal) may have dropped its connection since.
+  await getAuthManager()?.ensureNip46SignerReady();
   const $ndk = get(ndk);
   if (!$ndk?.signer) throw new Error('Not signed in');
   if (msg.expectedPubkey) {
@@ -85,6 +88,15 @@ async function ownerSign(msg: { event: Record<string, unknown>; expectedPubkey?:
   return { ...unsigned, id, sig } as SignedEvent;
 }
 
+/** What a link card shows, from the app's own unfurler; null when it has nothing. */
+async function linkMeta(url: string) {
+  const res = await fetch(`/api/link-preview?url=${encodeURIComponent(url)}`);
+  if (!res.ok) return null;
+  const meta = await res.json();
+  if (!meta || meta.error || !(meta.title || meta.description || meta.image)) return null;
+  return { title: meta.title, description: meta.description, image: meta.image, site: meta.siteName };
+}
+
 /** The SIDECAR_* messages the core sends, answered from the app. */
 export async function hostCall(msg: CallMsg): Promise<unknown> {
   switch (msg.type) {
@@ -96,7 +108,7 @@ export async function hostCall(msg: CallMsg): Promise<unknown> {
     case 'SIDECAR_GET_ACCOUNT_RELAYS':
       return Object.fromEntries(getCurrentRelays().map((url) => [url, { read: true, write: true }]));
     case 'SIDECAR_FETCH_OG':
-      return null; // link cards are off in the spike
+      return linkMeta(String(msg.url || ''));
     case 'SIDECAR_SECRET_GET':
     case 'SIDECAR_SECRET_SET':
     case 'SIDECAR_OWNER_ENCRYPT':

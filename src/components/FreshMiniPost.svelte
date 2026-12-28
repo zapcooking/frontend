@@ -17,6 +17,8 @@
     noteHref,
     postKind
   } from '$lib/freshFeed/posts';
+  import { SENSITIVE_LABEL, isCovered, revealedPosts } from '$lib/contentWarning';
+  import { rememberNote } from '$lib/shownNotes';
   import { sharedAgo } from '$lib/freshFeed/recipeBoxCard';
   import Avatar from './Avatar.svelte';
   import AuthorName from './AuthorName.svelte';
@@ -28,9 +30,12 @@
 
   $: kind = postKind(raw);
   $: tag = (k: string) => raw.tags.find((t) => t[0] === k)?.[1]?.trim() || '';
-  $: image = tag('image') || mediaUrls(raw.content || '').find((u) => isImageUrl(u)) || '';
-  $: title = kind === 'recipe' || kind === 'article' ? tag('title') : '';
-  $: text = title ? tag('summary') : snippet(raw.content || '');
+  $: covered = isCovered(raw, $revealedPosts);
+  $: image = covered
+    ? ''
+    : tag('image') || mediaUrls(raw.content || '').find((u) => isImageUrl(u)) || '';
+  $: title = !covered && (kind === 'recipe' || kind === 'article') ? tag('title') : '';
+  $: text = covered ? SENSITIVE_LABEL : title ? tag('summary') : snippet(raw.content || '');
   $: href = link(raw, kind);
   let imageFailed = false;
   /** One fallback to the original URL (as state, so re-renders keep it), then the photo is dropped. */
@@ -71,7 +76,7 @@
   }
 </script>
 
-<a href={href ?? undefined} class="mini" class:wide>
+<a href={href ?? undefined} class="mini" class:wide on:click={() => rememberNote(event)}>
   {#if image && !imageFailed}
     <span class="mini-photo">
       <img

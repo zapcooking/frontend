@@ -281,7 +281,7 @@ describe('lasting preferences vs one-time requests', () => {
       mode: 'format',
       earlierMessages: ['dinner for 6']
     });
-    expect(r).toEqual({ applies: [], overridden: [], chatOnly: [], withheld: [] });
+    expect(r).toEqual({ applies: [], overridden: [], chatOnly: [], withheld: [], swaps: [] });
   });
 });
 

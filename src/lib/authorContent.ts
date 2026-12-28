@@ -9,6 +9,7 @@ import type NDK from '@nostr-dev-kit/ndk';
 import type { NDKEvent } from '@nostr-dev-kit/ndk';
 import { nip19 } from 'nostr-tools';
 import { RECIPE_TAGS, isHiddenRecipeEvent } from '$lib/consts';
+import { SENSITIVE_LABEL, isSensitive } from '$lib/contentWarning';
 import { buildPoolRelaySet } from '$lib/eventFetch';
 import { isDiscoveryExcluded } from '$lib/discovery/exclusion';
 
@@ -81,10 +82,11 @@ export async function fetchAuthorContent(
         continue;
       }
 
+      const covered = !isRecipe && isSensitive(ev);
       bucket.push({
         naddr: naddrEnc,
-        title: ev.tags.find((t) => t[0] === 'title')?.[1] || dTag,
-        image: ev.tags.find((t) => t[0] === 'image')?.[1] || '',
+        title: covered ? SENSITIVE_LABEL : ev.tags.find((t) => t[0] === 'title')?.[1] || dTag,
+        image: (!covered && ev.tags.find((t) => t[0] === 'image')?.[1]) || '',
         href: isRecipe ? `/recipe/${naddrEnc}` : `/reads/${naddrEnc}`
       });
     }

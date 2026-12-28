@@ -5,6 +5,7 @@
   import BookmarkIcon from 'phosphor-svelte/lib/BookmarkSimple';
   import type { NDKEvent } from '@nostr-dev-kit/ndk';
   import { formatDistanceToNow } from 'date-fns';
+  import { SENSITIVE_LABEL, isCovered, revealedPosts } from '$lib/contentWarning';
   import { getPlaceholderImage } from '$lib/placeholderImages';
   import { readsImage } from '$lib/reads/readsImage';
 
@@ -28,10 +29,15 @@
   let attempt = 0;
   let imageLoaded = false;
 
+  // Marked as sensitive: a tap opens the article, which has the Show button.
+  $: covered = isCovered(event, $revealedPosts);
+  $: shownTitle = covered ? SENSITIVE_LABEL : title;
+  $: shownImage = covered ? null : imageUrl;
+
   $: placeholder = getPlaceholderImage(event?.id);
   $: img = routeImage
-    ? readsImage(imageUrl, 'card', attempt, placeholder)
-    : { src: attempt === 0 && imageUrl ? imageUrl : placeholder, srcset: undefined, sizes: undefined };
+    ? readsImage(shownImage, 'card', attempt, placeholder)
+    : { src: attempt === 0 && shownImage ? shownImage : placeholder, srcset: undefined, sizes: undefined };
 
   function handleImageError() {
     // Unrouted: straight to the placeholder, as before.
@@ -84,7 +90,7 @@
       srcset={img.srcset}
       sizes={img.srcset ? img.sizes : undefined}
       decoding="async"
-      alt={title}
+      alt={shownTitle}
       class="w-full h-full object-cover transition-opacity duration-200 {imageLoaded
         ? 'opacity-100'
         : 'opacity-0'}"
@@ -115,7 +121,7 @@
       class="text-lg font-semibold mb-3 line-clamp-2 leading-tight flex-shrink-0"
       style="color: var(--color-text-primary);"
     >
-      {title}
+      {shownTitle}
     </h2>
 
     <!-- Author Row -->
@@ -132,7 +138,7 @@
     </div>
 
     <!-- Preview Text -->
-    {#if preview}
+    {#if preview && !covered}
       <p
         class="text-sm mb-3 line-clamp-3 leading-relaxed flex-grow"
         style="color: var(--color-text-secondary);"
