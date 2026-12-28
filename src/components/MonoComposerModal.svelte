@@ -291,7 +291,7 @@
     background-color: color-mix(in srgb, var(--color-text-primary) 8%, transparent);
   }
   .mono-modal-mount {
-    min-height: 420px;
+    min-height: 300px;
     /* Fills the dialog, so on a phone the composer can put Post at the
        bottom of the screen. */
     flex: 1 1 auto;

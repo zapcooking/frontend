@@ -173,8 +173,18 @@ import { createEmptyRecipeState } from './recipeBridge';
 import { nip19 } from 'nostr-tools';
 import { NOTE_DRAFT, RECIPE_DRAFTS, draftKey } from '$lib/draftStorage';
 import { restoreForComposer } from '$lib/scheduledList';
-import { contentSum, loadDrafts as loadNotes, storeDrafts as storeNotes, type ComposerDraft } from '$lib/composerDrafts';
-import { deleteReplyDraft, getReplyDraft } from '$lib/replyDraftStore';
+import {
+  COMPOSER_SEEN_KEY,
+  contentSum,
+  createDraftSync,
+  loadDrafts as loadNotes,
+  restoredSince,
+  storeDrafts as storeNotes,
+  useDraftScope,
+  wordsSum,
+  type ComposerDraft
+} from '$lib/composerDrafts';
+import { deleteReplyDraft, getReplyDraft, saveReplyDraft } from '$lib/replyDraftStore';
 
 (window as unknown as Record<string, unknown>).SidecarI18n = {
   t: (k: string) => k, tn: (k: string) => k, fill: (s: string) => [s]
@@ -1062,6 +1072,35 @@ describe('the bar at the bottom of a tall note', () => {
     expect(foot().classList.contains('is-docked')).toBe(false);
   });
 
+  it('is not there while the composer zooms open, unless there is more below once it has', async () => {
+    localStorage.clear();
+    userPublickey.set('');
+    userPublickey.set(h.pubkey);
+    const dialog = document.createElement('dialog');
+    container = document.createElement('div');
+    dialog.append(container);
+    document.body.replaceChildren(dialog);
+    let zoom = 0.5;
+    let below = 0;
+    vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockImplementation(function (this: HTMLElement) {
+      return this === foot() ? 100 : 0;
+    });
+    // The footer hangs 32px below the sheet, both drawn at the zoom.
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+      if (this === sheet()) return new DOMRect(0, 0, 600 * zoom, (500 + below) * zoom);
+      return this === foot() ? new DOMRect(0, 432 * zoom, 600 * zoom, 100 * zoom) : new DOMRect();
+    });
+    await mount({ tab: 'notes', inModal: true });
+    foot().style.marginBottom = '-32px';
+    window.dispatchEvent(new Event('resize'));
+    expect(foot().classList.contains('is-docked')).toBe(false);
+
+    zoom = 1;
+    below = 200;
+    dialog.dispatchEvent(new Event('animationend'));
+    expect(foot().classList.contains('is-docked')).toBe(true);
+  });
+
   it('shows whole thumbnails only, with the number left over on the last', async () => {
     localStorage.clear();
     userPublickey.set('');
@@ -1146,6 +1185,129 @@ describe('one draft in the place of another', () => {
     id: draft.id, draftType, draft, createdAt: draft.updatedAt, expiresAt: null
   });
   const recipeTitles = () => get(recipes).map((d) => d.title).sort();
+
+  describe('pictures a sync puts back into a phone draft', () => {
+    const d = '6F9619FF-8B86-4D01-B42D-00CF4FC964FF';
+    const url = 'https://cdn.example/soup.jpg';
+    const at = 1_790_000_000;
+    const picturesHere = () => loadNotes(h.pubkey)[d].media.map((m) => m.url);
+    let published: string[];
+    let open: () => void;
+
+    /** The real sync, with a signer that answers when the test says so. */
+    beforeEach(() => {
+      sessionStorage.clear();
+      published = [];
+      const old = saved(d, 'Dinner');
+      store({ ...old, relay: { d, k: 1, at, sum: contentSum(old) } });
+      localStorage.setItem(`${COMPOSER_SEEN_KEY}:${h.pubkey}`, JSON.stringify({ [d]: { at } }));
+      const opened = new Promise<void>((done) => (open = done));
+      const inner = { kind: 1, content: 'Dinner', tags: [['imeta', `url ${url}`, 'm image/jpeg']], created_at: 1 };
+      const held: any[] = [{
+        id: 'phone', pubkey: h.pubkey, kind: 31234, created_at: at, content: JSON.stringify(inner), tags: [['d', d], ['k', '1']]
+      }];
+      const engine = createDraftSync({
+        get core() { return (window as any).SidecarCore; }, NT: { nip19 }, selfPubkey: () => h.pubkey, now: () => Date.now(),
+        encrypt: async (text) => text,
+        decrypt: async (text) => (await opened, text),
+        writeRelays: async () => ['wss://one.example'], readRelays: async () => ['wss://one.example'],
+        query: async (_urls, filter: any) => (filter.kinds[0] === 31234 ? held.slice() : []),
+        publish: async (_urls, event) => {
+          held.push({ ...event, id: `sent${published.length}`, pubkey: h.pubkey });
+          published.push(JSON.parse(event.content).content);
+        }
+      });
+      h.onSync = () => (useDraftScope(h.pubkey), engine.sync());
+    });
+
+    it('stay when someone is typing in it meanwhile', async () => {
+      const handle = await mount({ tab: 'notes', initialComposerDraftId: d });
+      type('Dinner for two');
+      open();
+      await vi.waitFor(() => expect(container.innerHTML).toContain(url));
+      expect(editor().textContent).toBe('Dinner for two');
+      handle.destroy();
+      expect(Object.keys(loadNotes(h.pubkey))).toEqual([d]);
+      expect(loadNotes(h.pubkey)[d].text).toBe('Dinner for two');
+      expect(picturesHere()).toEqual([url]);
+    });
+
+    it('stay, in one draft, when what was typed is saved first and typing goes on', async () => {
+      const handle = await mount({ tab: 'notes', initialComposerDraftId: d });
+      type('Dinner for two');
+      await vi.waitFor(() => expect(loadNotes(h.pubkey)[d].text).toBe('Dinner for two'), 2000);
+      type('Dinner for three');
+      open();
+      await vi.waitFor(() => expect(published).toContain(`Dinner for two\n\n${url}`));
+      await vi.waitFor(() => expect(container.innerHTML).toContain(url));
+      handle.destroy();
+      expect(Object.values(loadNotes(h.pubkey)).map((n) => n.text)).toEqual(['Dinner for three']);
+      expect(picturesHere()).toEqual([url]);
+    });
+
+    it('stop a countdown, and go out with the next press', async () => {
+      const before = get(timerSettings);
+      const post = () => container.querySelector<HTMLButtonElement>('[data-mono="post"]')!;
+      const err = () => container.querySelector('[data-mono="err"]')!.textContent;
+      const handle = await mount({ tab: 'notes', initialComposerDraftId: d, live: true });
+      timerSettings.set({ ...before, postCountdownEnabled: true, postCountdownSecs: 60 });
+      h.posted.length = 0;
+      post().click();
+      await vi.waitFor(() => expect(post().textContent).toContain('Post now'));
+      open();
+      await vi.waitFor(() => expect(err()).toContain('Not sent, because pictures'));
+      expect(container.innerHTML).toContain(url);
+      timerSettings.set({ ...before, postCountdownEnabled: false });
+      post().click();
+      await vi.waitFor(() => expect(h.posted).toHaveLength(1));
+      expect(h.posted[0].content).toContain(url);
+      timerSettings.set(before);
+      handle.destroy();
+    });
+
+    it('hold the first press of Post when another tab put them back', async () => {
+      const before = get(timerSettings);
+      const handle = await mount({ tab: 'notes', initialComposerDraftId: d, live: true });
+      timerSettings.set({ ...before, postCountdownEnabled: false });
+      h.posted.length = 0;
+      const now = loadNotes(h.pubkey)[d];
+      store({ ...now, media: [{ url }], relay: { ...now.relay!, restored: [url] } });
+      const post = container.querySelector<HTMLButtonElement>('[data-mono="post"]')!;
+      post.click();
+      await vi.waitFor(() => expect(container.querySelector('[data-mono="err"]')!.textContent).toContain('press Post again'));
+      expect(h.posted).toEqual([]);
+      post.click();
+      await vi.waitFor(() => expect(h.posted).toHaveLength(1));
+      expect(h.posted[0].content).toContain(url);
+      timerSettings.set(before);
+      handle.destroy();
+    });
+
+    it('stay when the words are cleared before they are read', async () => {
+      const handle = await mount({ tab: 'notes', initialComposerDraftId: d });
+      type('');
+      await vi.waitFor(() => expect(loadNotes(h.pubkey)[d]).toBeUndefined(), 2000);
+      type('Something new');
+      open();
+      handle.destroy();
+      await vi.waitFor(() => expect(loadNotes(h.pubkey)[d]?.media.map((m) => m.url)).toEqual([url]));
+      expect(texts()).toEqual(['Dinner', 'Something new']);
+    });
+
+    it('can be removed again', async () => {
+      const handle = await mount({ tab: 'notes', initialComposerDraftId: d });
+      type('Dinner for two');
+      open();
+      await vi.waitFor(() => expect(container.innerHTML).toContain(url));
+      const stored = loadNotes(h.pubkey)[d];
+      expect(restoredSince(stored, wordsSum(stored))).toEqual([]);
+      handle.destroy();
+      const again = await mount({ tab: 'notes', initialComposerDraftId: d });
+      container.querySelector<HTMLButtonElement>('.compose-media-x, .thumb-x, [aria-label^="Remove"]')!.click();
+      again.destroy();
+      expect(picturesHere()).toEqual([]);
+    });
+  });
 
   it('shows the recipe another device changed, instead of saving the old one over it', async () => {
     h.syncs = true;
@@ -1332,34 +1494,64 @@ describe('one draft in the place of another', () => {
   const reply = () => getReplyDraft('c'.repeat(64), h.pubkey);
   const thumbs = () => container.querySelectorAll('.compose-thumb').length;
 
-  it("keeps a reply's pictures when it is closed on Polls, and its poll when closed on Notes", async () => {
+  it('offers no polls in a reply, and keeps its pictures when it is closed', async () => {
     deleteReplyDraft('c'.repeat(64));
-    const first = await mount({ tab: 'notes', replyContext: { parentEvent } });
+    const first = await mount({ tab: 'polls', replyContext: { parentEvent } });
+    expect(container.querySelectorAll('.compose-mode')).toHaveLength(0);
+    first.setTab('polls');
+    expect(container.querySelector('.poll-option-input')).toBeNull();
+    expect(editor().dataset.placeholder ?? editor().getAttribute('data-placeholder')).toBe('Write a reply...');
     type('Yum');
     choose(container.querySelector<HTMLInputElement>('input[type=file]')!, new File(['x'], 'c.mp4', { type: 'video/mp4' }));
     await vi.waitFor(() => expect(h.uploads).toHaveLength(1));
     h.uploads[0].done('https://cdn.example/c.mp4');
     await vi.waitFor(() => expect(reply()?.media[0]?.url).toBe('https://cdn.example/c.mp4'), 8000);
-    first.setTab('polls');
-    const option = container.querySelector<HTMLInputElement>('.poll-option-input')!;
-    option.value = 'yes';
-    option.dispatchEvent(new Event('input', { bubbles: true }));
     first.destroy();
-    expect(reply()!.media.map((m) => m.url)).toEqual(['https://cdn.example/c.mp4']);
-
-    const second = await mount({ tab: 'notes', replyContext: { parentEvent } });
-    expect(container.querySelector<HTMLInputElement>('.poll-option-input')!.value).toBe('yes');
-    second.setTab('notes');
-    type('Yum!');
-    second.destroy();
-    expect(reply()!.poll!.options.map((o) => o.label)).toEqual(['yes']);
 
     await mount({ tab: 'notes', replyContext: { parentEvent } });
-    expect(container.querySelector('.poll-option-input')).toBeNull();
+    expect(editor().textContent).toBe('Yum');
     expect(thumbs()).toBe(1);
     mounted.splice(0).forEach((m) => m.destroy());
     deleteReplyDraft('c'.repeat(64));
   }, 10000);
+
+  it('opens a saved reply that had a poll with its question and options as text', async () => {
+    saveReplyDraft('c'.repeat(64), h.pubkey, {
+      text: 'Which one?',
+      media: [],
+      poll: { options: [{ id: '0', label: 'Soup' }, { id: '1', label: 'Stew' }], pollType: 'singlechoice' } as never,
+      pollDraft: { options: ['Soup', '', 'Stew'], multiple: false },
+      tab: 'polls'
+    });
+    const handle = await mount({ tab: 'notes', replyContext: { parentEvent } });
+    expect(container.querySelector('.poll-option-input')).toBeNull();
+    for (const words of ['Which one?', 'Soup', 'Stew']) expect(editor().textContent).toContain(words);
+    // Only looked at, it is as it was; changed, it is a plain reply.
+    handle.destroy();
+    expect(reply()!.poll).not.toBeNull();
+    const again = await mount({ tab: 'notes', replyContext: { parentEvent } });
+    type('Soup or stew?');
+    again.destroy();
+    expect(reply()!.text).toBe('Soup or stew?');
+    expect(reply()!.poll).toBeNull();
+    deleteReplyDraft('c'.repeat(64));
+  });
+
+  it("keeps the pictures of a saved reply's poll options, as the reply's own", async () => {
+    const [soup, stew] = ['https://cdn.example/soup.jpg', 'https://cdn.example/stew.jpg'];
+    saveReplyDraft('c'.repeat(64), h.pubkey, {
+      text: '',
+      media: [{ url: soup }],
+      poll: { options: [{ id: '0', label: '', image: soup }, { id: '1', label: '', image: stew }], pollType: 'singlechoice' } as never,
+      pollDraft: { options: ['', ''], optionImages: [soup, stew], multiple: false } as never,
+      tab: 'polls'
+    });
+    const handle = await mount({ tab: 'notes', replyContext: { parentEvent } });
+    type('These two');
+    handle.destroy();
+    expect(reply()!.media.map((m) => m.url)).toEqual([soup, stew]);
+    deleteReplyDraft('c'.repeat(64));
+  });
 
   it('does not bring back a reply deleted while its video went up', async () => {
     const handle = await mount({ tab: 'notes', replyContext: { parentEvent } });

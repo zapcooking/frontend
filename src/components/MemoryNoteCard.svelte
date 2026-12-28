@@ -8,6 +8,7 @@
   import { openMonoWithQuote } from '$lib/monoComposerStore';
   import { formatDate } from '$lib/utils';
   import { eventIdPath, eventRef } from '$lib/utils/eventUrl';
+  import { rememberNote } from '$lib/shownNotes';
   import QuotesIcon from 'phosphor-svelte/lib/Quotes';
 
   export let event: NDKEvent;
@@ -62,6 +63,7 @@
   // Same guard NoteEmbed uses: let inner links and buttons (content links,
   // View, Share) keep their own behavior instead of double-navigating.
   function handleCardClickEvent(e: MouseEvent) {
+    rememberNote(event);
     if (e.target instanceof Element && e.target.closest('a, button')) return;
     handleCardClick();
   }
