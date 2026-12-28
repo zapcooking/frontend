@@ -13,6 +13,7 @@
     clearKitchenProfileFieldValue,
     clearKitchenProfile
   } from '$lib/stores/kitchenProfile';
+  import { cookingSyncOn } from '$lib/cookingSync/flag';
   import {
     CARB_LIMIT_MAX,
     CARB_LIMIT_MIN,
@@ -268,8 +269,13 @@
 
   <section class="flex flex-col gap-1 text-xs text-caption">
     <p>
-      Saved on this device for this account only. They aren't synced or published, and Zap
-      Cooking's servers don't keep a copy.
+      {#if $cookingSyncOn}
+        Synced with your other devices, encrypted so only you can read them. Your dietary goal and
+        swaps stay on this device. Zap Cooking's servers don't keep a copy.
+      {:else}
+        Saved on this device for this account only. They aren't synced or published, and Zap
+        Cooking's servers don't keep a copy.
+      {/if}
     </p>
     <p>
       You can choose what to share with Cheffy in chat.

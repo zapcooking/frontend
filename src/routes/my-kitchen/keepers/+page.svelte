@@ -11,6 +11,7 @@
     loadKeeperList,
     type FoundRecipe
   } from '$lib/keepers/find';
+  import { cookingSyncOn } from '$lib/cookingSync/flag';
   import { minutesText } from '$lib/keepers/time';
   import type { Keeper } from '$lib/keepers/keepers';
   import { keepers, keepersFlag, removeAllKeepers, removeKeeper } from '$lib/stores/keepers';
@@ -79,8 +80,10 @@
   <div>
     <h1 class="text-2xl font-bold" style="color: var(--color-text-primary)">Keepers</h1>
     <p class="text-sm text-caption">
-      Saved in this browser for this account. Separate from your bookmarks. If the author edits or
-      deletes a recipe, your Keeper changes too.
+      {$cookingSyncOn
+        ? 'Synced with your other devices, encrypted.'
+        : 'Saved in this browser for this account.'} Separate from your bookmarks. If the author edits
+      or deletes a recipe, your Keeper changes too.
     </p>
   </div>
 

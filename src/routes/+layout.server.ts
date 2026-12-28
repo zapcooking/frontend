@@ -32,6 +32,9 @@ export const load: LayoutServerLoad = async () => {
     // Keepers). Needs the Sous Chef cooking flag too. Off unless
     // PUBLIC_KEEPERS_ENABLED is 'true'.
     keepersEnabled: env.PUBLIC_KEEPERS_ENABLED || 'false',
+    // Syncing cooking preferences and favorites (docs/cooking-sync-contract.md): needs the
+    // cooking preferences flag too. Off unless PUBLIC_COOKING_SYNC_ENABLED is 'true'.
+    cookingSyncEnabled: env.PUBLIC_COOKING_SYNC_ENABLED || 'false',
     // Dinner changes (Meal Planner → a planned dinner → Change this dinner).
     // Off unless PUBLIC_DINNER_CHANGES_ENABLED is 'true'.
     dinnerChangesEnabled: env.PUBLIC_DINNER_CHANGES_ENABLED || 'false',

@@ -31,12 +31,15 @@
   import { formatSwap, type UsualSwap } from '$lib/kitchenProfile/swaps';
   import { keepers, keepersFlag, removeAllKeepers } from '$lib/stores/keepers';
   import { CARB_LINE_SCOPE, KITCHEN_PROFILE_SCOPES, learnedFrom } from '$lib/kitchenProfile/memory';
+  import { cookingSyncFlag, cookingSyncOn } from '$lib/cookingSync/flag';
+  import { cookingSync, everSynced, forgetEverywhere } from '$lib/stores/cookingSync';
   import WeeknightLimitSuggestion from './WeeknightLimitSuggestion.svelte';
 
   const dispatch = createEventDispatcher<{ editswap: UsualSwap }>();
 
   let status: string | null = null;
   let confirming = false;
+  let forgotEverywhere = false;
   let forgetButton: HTMLButtonElement;
   let cancelButton: HTMLButtonElement;
 
@@ -49,6 +52,9 @@
     picks > 0 ||
     Boolean($kitchenSignals.dismissedWeeknightLimit) ||
     keeperCount > 0;
+  /** Forgetting may reach the cook's other devices, even with nothing on this one. */
+  $: synced = $cookingSyncFlag && $cookingSync.mode !== 'never';
+  $: syncing = $cookingSync.mode === 'on';
 
   function forget(field: KitchenProfileField) {
     status = clearKitchenProfileFieldValue(field)
@@ -63,14 +69,15 @@
   }
 
   // The question is about the Keepers of the account that asked it.
-  $: if (keeperCount === 0) confirming = false;
+  $: if (keeperCount === 0 && !synced) confirming = false;
   $: closeConfirm($userPublickey);
   function closeConfirm(_account: string) {
     confirming = false;
   }
 
   async function askOrForget() {
-    if (keeperCount === 0) return forgetAll();
+    // Always asked when other devices could be cleared too (cooking sync, section 9C).
+    if (keeperCount === 0 && !everSynced()) return forgetAll();
     status = null;
     confirming = true;
     await tick();
@@ -81,6 +88,20 @@
     confirming = false;
     await tick();
     forgetButton?.focus();
+  }
+
+  /** On a device that has ever synced. */
+  function forgetOn(where: 'device' | 'all') {
+    confirming = false;
+    forgotEverywhere = false;
+    if (!forgetEverywhere(where)) status = "Couldn't update this device.";
+    else if (where === 'device') {
+      status = 'Cheffy forgot everything on this device. Your synced copy stays.';
+    } else {
+      forgotEverywhere = true;
+      status =
+        'Cheffy forgot everything on this device. Your other devices that sync will clear when they next open.';
+    }
   }
 
   function forgetAll() {
@@ -105,7 +126,10 @@
       What Cheffy remembers
     </h2>
     <p class="text-xs text-caption">
-      {#if $cheffyAutoMemoryAvailable}
+      {#if $cookingSyncOn}
+        Kept for this account and synced with your other devices. Your dietary goal and swaps stay
+        on this device. One-time requests (“for 6 tonight”) are never remembered.
+      {:else if $cheffyAutoMemoryAvailable}
         Kept on this device for this account. One-time requests (“for 6 tonight”) are never
         remembered.
       {:else}
@@ -222,9 +246,49 @@
     </p>
   {/if}
 
-  {#if hasAnything}
+  {#if hasAnything || synced}
     <div>
-      {#if confirming}
+      {#if confirming && synced}
+        <div role="group" aria-labelledby="forget-question" data-testid="forget-confirm-synced">
+          <p id="forget-question" class="text-sm" style="color: var(--color-text-primary)">
+            {#if syncing}
+              Forget everything? This clears this device now, and your other devices that sync when
+              they next open, Keepers included. This can’t be undone.
+            {:else}
+              Forget everything where? “On all my devices” also clears your other devices that sync
+              when they next open, Keepers included. This can’t be undone.
+            {/if}
+            A device where you turned sync off keeps what it has.
+          </p>
+          <div class="flex flex-wrap gap-4">
+            {#if syncing}
+              <button
+                type="button"
+                class="min-h-11 text-sm font-medium text-caption hover:underline"
+                on:click={() => forgetOn('all')}>Yes, forget everything</button
+              >
+            {:else}
+              <button
+                type="button"
+                class="min-h-11 text-sm font-medium text-caption hover:underline"
+                on:click={() => forgetOn('device')}>On this device</button
+              >
+              <button
+                type="button"
+                class="min-h-11 text-sm font-medium text-caption hover:underline"
+                on:click={() => forgetOn('all')}>On all my devices</button
+              >
+            {/if}
+            <button
+              type="button"
+              class="min-h-11 text-sm font-medium text-caption hover:underline"
+              aria-describedby="forget-question"
+              bind:this={cancelButton}
+              on:click={cancelForget}>Cancel</button
+            >
+          </div>
+        </div>
+      {:else if confirming}
         <div role="group" aria-labelledby="forget-question" data-testid="forget-confirm">
           <p id="forget-question" class="text-sm" style="color: var(--color-text-primary)">
             Forget everything, including your {keeperCount}
@@ -263,6 +327,11 @@
     </div>
   {/if}
   {#if status}
-    <p class="text-sm text-caption" role="status">{status}</p>
+    <p class="text-sm text-caption" role="status">
+      {status}
+      {#if forgotEverywhere && synced && !$cookingSync.busy && !$cookingSync.idsWaiting}
+        We’ve asked relays to delete the old copy. Some may keep an encrypted copy.
+      {/if}
+    </p>
   {/if}
 </section>
