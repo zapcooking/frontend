@@ -230,7 +230,7 @@ describe('POST /api/account/deletion-request', () => {
 
   it('deletes the recipes we read from the signer’s blog', async () => {
     const db = d1();
-    db.sqlite.exec(readFileSync('migrations/scheduler/0017_create_blog_lists.sql', 'utf8'));
+    db.sqlite.exec(readFileSync('migrations/scheduler/0018_create_blog_lists.sql', 'utf8'));
     const list = db.sqlite.prepare("INSERT INTO blog_lists VALUES (?, 'x', 1, 1)");
     const recipe = db.sqlite.prepare(
       "INSERT INTO blog_list_recipes VALUES (?, 0, 'x', 'x', '', NULL, '[]')"

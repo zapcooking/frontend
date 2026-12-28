@@ -6,7 +6,7 @@ const MIGRATIONS = [
   '0014_create_rate_counts.sql',
   '0015_create_note_review_credits.sql',
   '0016_create_kitchen_blogs.sql',
-  '0017_create_blog_lists.sql'
+  '0018_create_blog_lists.sql'
 ];
 
 /**

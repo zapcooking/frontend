@@ -1,5 +1,5 @@
 /**
- * The private list of recipes found on a cook's blog (D1, migration 0017). Staff load it after
+ * The private list of recipes found on a cook's blog (D1, migration 0018). Staff load it after
  * running the reader by hand, and only its cook can open it, until it hasn't been opened for
  * 30 days. The cron worker then deletes it (workers/cron/index.js). What a cook has already
  * shared doesn't depend on it.

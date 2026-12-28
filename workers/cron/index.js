@@ -152,7 +152,7 @@ export async function cleanRateCounts(event, env) {
 
 /**
  * Blog recipe lists that their cooks haven't opened for 30 days
- * (src/lib/blogImport/list.server.ts). Needs migration 0017.
+ * (src/lib/blogImport/list.server.ts). Needs migration 0018.
  */
 export async function cleanBlogLists(event, env) {
   if (new Date(event.scheduledTime).getUTCMinutes() !== 0) return;

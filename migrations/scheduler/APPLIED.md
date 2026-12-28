@@ -24,7 +24,7 @@ again.
 | `0014_create_rate_counts.sql` | 2026-12-19 (28 objects) | 2026-12-20 00:09 UTC (#1146), before merge; 28 objects |
 | `0015_create_note_review_credits.sql` | 2026-12-19 (#1153; 30 objects) | 2026-12-20 00:09 UTC (#1153), before merge; 30 objects |
 | `0016_create_kitchen_blogs.sql` | not yet | not yet; needed before kitchen pages are switched on |
-| `0017_create_blog_lists.sql` | not yet | not yet; before the cron worker is next deployed, and before kitchen pages are switched on |
+| `0018_create_blog_lists.sql` | not yet | not yet; before the cron worker is next deployed, and before kitchen pages are switched on |
 
 ## Applying a new migration
 
