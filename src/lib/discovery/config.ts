@@ -29,16 +29,18 @@ export interface DiscoveryExclusion {
 
 /**
  * Accounts held out of web discovery: the /explore homepage (featured slots,
- * every author-attributed card), the /recipes feed, and recipe
- * recommendations (the Fresh feed's recipe-box cards, Cheffy's meal-plan
- * catalog, the "More from this chef" rail).
+ * every author-attributed card), the /recipes feed, recipe tag pages, the
+ * recipe mesh, Nourish's ranked recipes, recipe posts in the Fresh feed, and
+ * recipe recommendations (the Fresh feed's recipe-box cards, Cheffy's
+ * meal-plan catalog, Keepers suggestions, the "More from this chef" rail).
  *
  * Paid boosts are exempt: a paid placement keeps showing in its disclosed
  * section on /explore.
  *
- * Not a takedown. Direct recipe URLs, search, profile and tag pages, relay
- * storage and the native apps are untouched; for those, the Reads blocklist
- * (`$lib/reads/moderationConfig`, /admin/reads-moderation) is the tool.
+ * Not a takedown. Direct recipe URLs, search, the author's profile, recipes
+ * people saved or planned, relay storage and the native apps are untouched;
+ * for those, the Reads blocklist (`$lib/reads/moderationConfig`,
+ * /admin/reads-moderation) is the tool.
  *
  * Reversible: delete the entry and deploy. Nothing is stored anywhere else,
  * and cached homepage data is re-checked against this list on every read
@@ -48,7 +50,14 @@ export interface DiscoveryExclusion {
  * Entries are matched by pubkey only. An entry that is not 64 hex characters
  * is ignored (and fails `exclusion.test.ts`).
  */
-// Empty: no account is held out. A prolific author is spread through the
-// feed by RECIPE_FEED_AUTHOR_CAP instead. Add an entry only to remove an
-// account from discovery entirely.
-export const DISCOVERY_EXCLUSIONS: readonly DiscoveryExclusion[] = [];
+// A prolific author is normally spread through the feed by
+// RECIPE_FEED_AUTHOR_CAP. Add an entry only to remove an account from
+// discovery entirely.
+export const DISCOVERY_EXCLUSIONS: readonly DiscoveryExclusion[] = [
+  {
+    // NYT Cooking Archiver
+    pubkey: 'e27610e47414e81cdfc112e19eadb4e6304fc0cb0dfb6b4bee0061ced16969f5',
+    reason: 'Held out of recipe discovery: most of the newest recipes were from this one account.',
+    since: '2026-12-28'
+  }
+];
