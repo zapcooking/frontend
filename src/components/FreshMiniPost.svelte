@@ -18,6 +18,7 @@
     postKind
   } from '$lib/freshFeed/posts';
   import { SENSITIVE_LABEL, isCovered, revealedPosts } from '$lib/contentWarning';
+  import { rememberNote } from '$lib/shownNotes';
   import { sharedAgo } from '$lib/freshFeed/recipeBoxCard';
   import Avatar from './Avatar.svelte';
   import AuthorName from './AuthorName.svelte';
@@ -75,7 +76,7 @@
   }
 </script>
 
-<a href={href ?? undefined} class="mini" class:wide>
+<a href={href ?? undefined} class="mini" class:wide on:click={() => rememberNote(event)}>
   {#if image && !imageFailed}
     <span class="mini-photo">
       <img

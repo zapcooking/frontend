@@ -29,6 +29,8 @@
   let showMenu = false;
   /** Read when the menu opens: another relay may have sent the post since. */
   let pantryOnly = false;
+  /** Sent, and no relay has answered yet. */
+  let reposting = false;
 
   function toggleMenu() {
     showMenu = !showMenu;
@@ -46,7 +48,7 @@
     showMenu = false;
 
     if ($store.reposts.userReposted) {
-      console.log('Already reposted');
+      if (!reposting) showToast('info', 'You already reposted this.');
       return;
     }
 
@@ -61,6 +63,7 @@
     }
 
     let repostEvent: NDKEvent | null = null;
+    reposting = true;
 
     try {
       console.log('Creating repost for:', event.id);
@@ -117,6 +120,8 @@
       if (repostEvent.id) {
         markEventAsProcessed(event.id, repostEvent.id);
       }
+      // publish() throws unless a relay accepted it.
+      showToast('success', 'Reposted');
     } catch (error) {
       console.error('Error reposting:', error);
       // Revert optimistic update + clear the optimistic-repost tracking so
@@ -126,6 +131,9 @@
         ...s,
         reposts: { count: s.reposts.count - 1, userReposted: false }
       }));
+      showToast('error', "Couldn't repost. Please try again.");
+    } finally {
+      reposting = false;
     }
   }
 
