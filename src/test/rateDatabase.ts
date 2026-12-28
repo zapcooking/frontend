@@ -45,23 +45,26 @@ export function createRateDatabase(): ListDb & {
     },
     rows: (table) => sqlite.prepare(`SELECT * FROM ${table}`).all(),
     prepare: (sql) => ({
-      bind: (...values) => ({
-        async first<T>() {
-          await turn();
-          return (sqlite.prepare(sql).get(...values) ?? null) as T | null;
-        },
-        async all<T>() {
-          await turn();
-          return { results: sqlite.prepare(sql).all(...values) as T[] };
-        },
-        async run() {
-          await turn();
-          return this.runNow();
-        },
-        runNow: () => ({
+      bind: (...values) => {
+        const runNow = () => ({
           meta: { changes: Number(sqlite.prepare(sql).run(...values).changes) }
-        })
-      })
+        });
+        return {
+          async first<T>() {
+            await turn();
+            return (sqlite.prepare(sql).get(...values) ?? null) as T | null;
+          },
+          async all<T>() {
+            await turn();
+            return { results: sqlite.prepare(sql).all(...values) as T[] };
+          },
+          async run() {
+            await turn();
+            return runNow();
+          },
+          runNow
+        };
+      }
     })
   };
 }

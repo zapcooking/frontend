@@ -240,7 +240,7 @@ describe('GET /api/nip05/name', () => {
       const broken = () => {
         throw new Error('down');
       };
-      counts = { prepare: broken, rows: broken };
+      counts = { prepare: broken, batch: broken, rows: broken };
       const res = await askName(ALICE);
       expect(res.status).toBe(503);
       expect(res.headers.get('Cache-Control')).toBe('no-store');
