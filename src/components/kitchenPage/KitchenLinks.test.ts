@@ -69,10 +69,13 @@ async function open(props: object = {}) {
 beforeEach(() => {
   asked = [];
   answer = { state: 'ready', recipes: [recipe(1), recipe(2), recipe(3)] };
-  vi.stubGlobal('fetch', async (_url: string, init: { method: string; headers: any }) => {
-    asked.push({ method: init.method, auth: init.headers.Authorization });
-    return Response.json(answer);
-  });
+  vi.stubGlobal(
+    'fetch',
+    async (_url: string, init: { method: string; headers: { Authorization: string } }) => {
+      asked.push({ method: init.method, auth: init.headers.Authorization });
+      return Response.json(answer);
+    }
+  );
   vi.stubGlobal('confirm', () => true);
 });
 afterEach(() => {
