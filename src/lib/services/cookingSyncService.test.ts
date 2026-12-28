@@ -1,0 +1,634 @@
+/** Two devices of one cook, with real encryption and signatures, and relays in memory. */
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { finalizeEvent, generateSecretKey, getPublicKey, nip44, type Event } from 'nostr-tools';
+
+const alice = generateSecretKey();
+const A = getPublicKey(alice);
+const B = getPublicKey(generateSecretKey());
+const key = nip44.v2.utils.getConversationKey(alice, A);
+
+vi.mock('$app/environment', () => ({ browser: true }));
+vi.mock('$lib/nostr', async () => {
+  const { writable } = await import('svelte/store');
+  return {
+    ndk: writable({ signer: {} }),
+    userPublickey: writable(''),
+    ndkReady: Promise.resolve()
+  };
+});
+vi.mock('$lib/relayListCache', () => ({ getOutboxRelays: async () => [] }));
+vi.mock('$lib/extensionRestore', () => ({ whenExtensionRestored: async () => {} }));
+vi.mock('./ownRecords', () => ({ readOwnRecords: vi.fn() }));
+vi.mock('$lib/encryptionService', () => ({
+  encrypt: vi.fn(),
+  decrypt: vi.fn(),
+  detectEncryptionMethod: () => 'nip44'
+}));
+
+import { NDKEvent } from '@nostr-dev-kit/ndk';
+import { askAgain } from '$lib/askAgain';
+import { readLocalItems, writeLocalItems } from '$lib/cookingSync/local';
+import {
+  COOKING_SYNC_D_TAG,
+  COOKING_SYNC_KIND,
+  emptyRecord,
+  serializeRecord
+} from '$lib/cookingSync/record';
+import { cookingSyncStorageKey, readSync } from '$lib/cookingSync/storage';
+import { decrypt, encrypt } from '$lib/encryptionService';
+import { keepersStorageKey, writeKeepers } from '$lib/keepers/keepers';
+import { kitchenProfileStorageKey, writeKitchenProfile } from '$lib/kitchenProfile/profile';
+import { ndk, userPublickey } from '$lib/nostr';
+import {
+  answerFavorites,
+  confirmTurnOn,
+  forgetCooking,
+  noteNow,
+  replaceCookingRecord,
+  startTurnOn,
+  stopCookingEverywhere,
+  stopCookingHere,
+  syncCooking,
+  type CookingItems
+} from './cookingSyncService';
+import { readOwnRecords } from './ownRecords';
+
+const setPubkey = (userPublickey as unknown as { set(v: string): void }).set;
+const setNdk = (ndk as unknown as { set(v: unknown): void }).set;
+
+interface Relay {
+  name: string;
+  events: Event[];
+  refuse?: string;
+}
+let relays: Relay[];
+let sent: Event[];
+let reachable: boolean;
+/** Our server's time. The device's own is `Date.now()`. */
+let serverAhead: number | null;
+/** Runs once, right after the next signature. */
+let whileSigning: (() => void) | null;
+
+const isRecord = (e: Event) => e.kind === COOKING_SYNC_KIND;
+const newest = () =>
+  relays
+    .flatMap((r) => r.events)
+    .filter(isRecord)
+    .sort((x, y) => y.created_at - x.created_at || (x.id < y.id ? -1 : 1))[0];
+const opened = (event = newest()) => JSON.parse(nip44.v2.decrypt(event.content, key));
+const records = () => sent.filter(isRecord);
+
+function fakeStorage() {
+  const map = new Map<string, string>();
+  const state = { full: false };
+  return {
+    state,
+    map,
+    getItem: (k: string) => map.get(k) ?? null,
+    setItem: (k: string, v: string) => {
+      if (state.full) throw new DOMException('full', 'QuotaExceededError');
+      map.set(k, String(v));
+    },
+    removeItem: (k: string) => void map.delete(k)
+  };
+}
+
+const address = (d: string) => `30023:${'ab'.repeat(32)}:${d}`;
+const [SOUP, STEW] = [address('secret-soup'), address('stew')];
+const keeper = (a: string) => ({ a, hash: '1'.repeat(64), on: '2026-12-21' });
+
+class Device {
+  storage = fakeStorage();
+  items: CookingItems = {
+    storage: () => this.storage,
+    read: (pk) => {
+      const found = readLocalItems(this.storage, pk);
+      return found && { ...found, autoMemory: this.auto };
+    },
+    write: (pk, items) => writeLocalItems(this.storage, pk, items),
+    setAutoMemory: (_, value) => {
+      this.auto = value;
+      return true;
+    },
+    clear: (pk) => {
+      this.storage.removeItem(kitchenProfileStorageKey(pk)!);
+      this.storage.removeItem(keepersStorageKey(pk)!);
+      return true;
+    }
+  };
+  auto: 'on' | 'off' = 'on';
+
+  /** Another browser: it doesn't hear what this one's tabs tell each other. */
+  use() {
+    setPubkey('');
+    setPubkey(A);
+    return this;
+  }
+  set(servings: number | undefined, favorites: string[], minutes?: number) {
+    writeKitchenProfile(this.storage, A, {
+      householdServings: servings,
+      weeknightMaxMinutes: minutes
+    });
+    writeKeepers(this.storage, A, favorites.map(keeper));
+    this.use();
+    noteNow(this.items, A);
+    return this;
+  }
+  has() {
+    const { fields, favorites } = readLocalItems(this.storage, A)!;
+    return {
+      servings: fields.householdServings?.value,
+      minutes: fields.weeknightMaxMinutes?.value,
+      favorites: Object.keys(favorites).sort()
+    };
+  }
+  sync = (again?: ReturnType<typeof askAgain>) => syncCooking(this.use().items, A, { again });
+  mode() {
+    const found = readSync(this.storage, A);
+    return found.status === 'ok' ? found.stored.state.mode : 'never';
+  }
+  async turnOn(use: 'device' | 'synced' = 'device') {
+    const start = await startTurnOn(this.use().items, A);
+    if (start.status !== 'ready') throw new Error(start.problem);
+    const { differ } = start.plan.preview;
+    return confirmTurnOn(this.items, A, start, {
+      leaveOut: [],
+      use: Object.fromEntries(differ.map((f) => [f, use]))
+    });
+  }
+}
+
+let clock = 1_800_000_000;
+/** Time passes. */
+const later = (seconds = 10) => vi.setSystemTime((clock += seconds) * 1000);
+
+let one: Device;
+let two: Device;
+
+beforeEach(() => {
+  vi.useFakeTimers({ toFake: ['Date'] });
+  later();
+  relays = [{ name: 'a', events: [] }, { name: 'b', events: [] }];
+  [sent, reachable, serverAhead, whileSigning] = [[], true, 0, null];
+  setNdk({ signer: {} });
+  vi.stubGlobal('navigator', {});
+  vi.stubGlobal('BroadcastChannel', undefined);
+  vi.stubGlobal('fetch', async () => {
+    if (serverAhead === null) throw new TypeError('offline');
+    return new Response(JSON.stringify({ now: clock + serverAhead }));
+  });
+  vi.mocked(readOwnRecords).mockImplementation(async () => {
+    const event = reachable ? newest() : undefined;
+    return {
+      events: event ? [new NDKEvent(undefined, structuredClone(event))] : [],
+      complete: reachable,
+      enough: reachable,
+      silent: [],
+      deletedAt: new Map()
+    };
+  });
+  vi.mocked(encrypt)
+    .mockReset()
+    .mockImplementation(async (_pk, text) => ({
+      ciphertext: nip44.v2.encrypt(text, key),
+      method: 'nip44'
+    }));
+  vi.mocked(decrypt)
+    .mockReset()
+    .mockImplementation(async (_pk, text) => nip44.v2.decrypt(text, key));
+  vi.spyOn(NDKEvent.prototype, 'sign').mockImplementation(async function (this: NDKEvent) {
+    const { kind, content, tags, created_at } = this;
+    const event = finalizeEvent(
+      { kind: kind!, content, tags, created_at: created_at ?? clock },
+      alice
+    );
+    Object.assign(this, { pubkey: event.pubkey, id: event.id, sig: event.sig, created_at: event.created_at });
+    whileSigning?.();
+    whileSigning = null;
+    return event.sig;
+  });
+  vi.spyOn(NDKEvent.prototype, 'publish').mockImplementation(async function (this: NDKEvent) {
+    const event = this.rawEvent() as Event;
+    sent.push(event);
+    const took = relays.filter((r) => reachable && !r.refuse);
+    for (const relay of took) relay.events.push(event);
+    if (!took.length) throw new Error('Not enough relays received the event');
+    return new Set() as never;
+  });
+  [one, two] = [new Device(), new Device()];
+});
+afterEach(() => {
+  vi.useRealTimers();
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+});
+
+describe('syncing', () => {
+  it('test 22: nothing is read or sent when sync was never turned on', async () => {
+    one.set(4, [SOUP]);
+    expect(await one.sync()).toMatchObject({ mode: 'never', synced: false });
+    expect(readOwnRecords).not.toHaveBeenCalled();
+    expect(sent).toEqual([]);
+    forgetCooking(one.items, A);
+    await one.sync();
+    expect(sent).toEqual([]);
+  });
+
+  it('test 1: a second device ends up with the same', async () => {
+    one.set(4, [SOUP]);
+    expect(await one.turnOn()).toMatchObject({ status: 'on', result: { synced: true } });
+    later();
+    two.set(2, [STEW]);
+    await two.turnOn('synced');
+    later();
+    await one.sync();
+    const both = { servings: 4, favorites: [SOUP, STEW] };
+    expect(one.has()).toMatchObject(both);
+    expect(two.has()).toMatchObject(both);
+  });
+
+  it('test 19: only two tags, and nothing readable', async () => {
+    one.set(4, [SOUP]);
+    await one.turnOn();
+    expect(sent).toHaveLength(1);
+    expect(sent[0].tags).toEqual([
+      ['d', COOKING_SYNC_D_TAG],
+      ['client', 'Zap Cooking']
+    ]);
+    expect(JSON.stringify(sent[0])).not.toMatch(/soup|household|30023/);
+  });
+
+  it('tests 2 and 8: both devices’ changes are kept, also when one save hid the other', async () => {
+    one.set(4, []);
+    await one.turnOn();
+    later();
+    await two.turnOn();
+    later();
+    two.set(4, [STEW], 30);
+    one.set(6, [SOUP]);
+    await one.sync();
+    const hidden = newest();
+    for (const r of relays) r.events = r.events.filter((e) => e !== hidden);
+    await two.sync();
+    later();
+    await one.sync();
+    await two.sync();
+    for (const d of [one, two]) {
+      expect(d.has()).toEqual({ servings: 6, minutes: 30, favorites: [SOUP, STEW] });
+    }
+  });
+
+  it('tests 5 and 9: a removal reaches the other, and an old version does not undo it', async () => {
+    one.set(4, [SOUP]);
+    await one.turnOn();
+    const old = newest();
+    await two.turnOn();
+    later();
+    one.set(4, []);
+    await one.sync();
+    await two.sync();
+    expect(two.has().favorites).toEqual([]);
+    for (const r of relays) r.events = [old];
+    await two.sync();
+    expect(two.has().favorites).toEqual([]);
+    await one.sync();
+    expect(one.has().favorites).toEqual([]);
+  });
+
+  it('saves again only when something changed', async () => {
+    one.set(4, [SOUP]);
+    await one.turnOn();
+    for (let i = 0; i < 5; i++) {
+      later();
+      expect(await one.sync()).toMatchObject({ synced: true });
+    }
+    expect(sent).toHaveLength(1);
+  });
+
+  it('test 7d: asks the signer once for the same record, also with sync off', async () => {
+    one.set(4, [SOUP]);
+    await one.turnOn();
+    await two.turnOn();
+    stopCookingHere(two.items, A);
+    later();
+    one.set(5, [SOUP]);
+    await one.sync();
+    vi.mocked(decrypt).mockClear();
+    for (let i = 0; i < 5; i++) await two.sync();
+    expect(decrypt).toHaveBeenCalledTimes(1);
+  });
+
+  it('a record another device saved meanwhile is taken in before this one goes out', async () => {
+    one.set(4, []);
+    await one.turnOn();
+    await two.turnOn();
+    later();
+    two.set(4, [STEW]);
+    await two.sync();
+    const theirs = newest();
+    for (const r of relays) r.events = r.events.filter((e) => e !== theirs);
+    one.set(4, [SOUP]);
+    whileSigning = () => relays[0].events.push(theirs);
+    expect(await one.sync()).toMatchObject({ synced: true });
+    expect(Object.keys(opened().favorites).sort()).toEqual([SOUP, STEW]);
+  });
+});
+
+describe('relays', () => {
+  it('one refuses because the account does not pay, another saves: synced, no problem', async () => {
+    relays[0].refuse = 'restricted: sign up to write events to this relay';
+    one.set(4, [SOUP]);
+    const { result } = (await one.turnOn()) as Extract<
+      Awaited<ReturnType<Device['turnOn']>>,
+      { status: 'on' }
+    >;
+    expect(result.synced).toBe(true);
+    expect(result.problem).toBeUndefined();
+    later();
+    await two.turnOn();
+    expect(two.has()).toMatchObject({ servings: 4, favorites: [SOUP] });
+  });
+
+  it('every relay refuses: nothing is lost, it says so, and it goes out later', async () => {
+    one.set(4, []);
+    await one.turnOn();
+    later();
+    for (const r of relays) r.refuse = 'restricted';
+    one.set(4, [SOUP]);
+    expect(await one.sync()).toMatchObject({ synced: false, problem: 'notSaved' });
+    expect(one.has()).toMatchObject({ servings: 4, favorites: [SOUP] });
+    for (const r of relays) delete r.refuse;
+    later();
+    expect(await one.sync()).toMatchObject({ synced: true });
+    expect(Object.keys(opened().favorites)).toEqual([SOUP]);
+  });
+
+  it('test 10: relays that do not answer are not an empty record', async () => {
+    one.set(4, [SOUP]);
+    await one.turnOn();
+    later();
+    reachable = false;
+    one.set(5, [SOUP]);
+    expect(await one.sync()).toMatchObject({ synced: false, problem: 'unreachable' });
+    expect(one.has()).toMatchObject({ servings: 5, favorites: [SOUP] });
+    expect(sent).toHaveLength(1);
+    expect(await startTurnOn(two.use().items, A)).toEqual({
+      status: 'stopped',
+      problem: 'unreachable'
+    });
+  });
+
+  it('ignores a record whose signature is wrong', async () => {
+    one.set(4, [SOUP]);
+    await one.turnOn();
+    later();
+    const forged = { ...newest(), created_at: clock, content: newest().content.slice(0, -4) };
+    relays[0].events.push(forged);
+    expect(await one.sync()).toMatchObject({ synced: false, problem: 'unreachable' });
+    expect(one.has()).toMatchObject({ servings: 4, favorites: [SOUP] });
+  });
+
+  it('test 14b: a record dated a day ahead is not blamed on this clock', async () => {
+    one.set(4, []);
+    await one.turnOn();
+    const ahead = finalizeEvent(
+      {
+        kind: COOKING_SYNC_KIND,
+        created_at: clock + 86400,
+        tags: sent[0].tags,
+        content: sent[0].content
+      },
+      alice
+    );
+    relays[0].events.push(ahead);
+    for (const r of relays) r.refuse = 'invalid: created_at too far in the future';
+    one.set(5, []);
+    expect(await one.sync()).toMatchObject({ synced: false, problem: 'recordAhead' });
+    expect(one.has().servings).toBe(5);
+  });
+});
+
+describe('forgetting and stopping', () => {
+  const both = async () => {
+    one.set(4, [SOUP]);
+    await one.turnOn();
+    await two.turnOn();
+    later();
+    sent.length = 0;
+  };
+
+  it('test 6: a forget clears the other device, whatever its clock said', async () => {
+    await both();
+    vi.setSystemTime((clock + 86400) * 1000);
+    two.set(8, [SOUP, STEW]);
+    vi.setSystemTime(clock * 1000);
+    expect(forgetCooking(one.use().items, A)).toBe(true);
+    expect(one.has()).toMatchObject({ servings: undefined, favorites: [] });
+    await one.sync();
+    expect(await two.sync()).toMatchObject({ forgotten: true, mode: 'on' });
+    await one.sync();
+    for (const d of [one, two]) {
+      expect(d.has()).toEqual({ servings: undefined, minutes: undefined, favorites: [] });
+    }
+    expect(opened()).toMatchObject({ fields: {}, favorites: {} });
+  });
+
+  it('asks for the old version to be deleted, by id and never by address', async () => {
+    await both();
+    const old = newest().id;
+    forgetCooking(one.use().items, A);
+    await one.sync();
+    const [deletion, ...more] = sent.filter((e) => e.kind === 5);
+    expect(more).toEqual([]);
+    expect(deletion.tags).toEqual([
+      ['e', old],
+      ['k', '30078']
+    ]);
+  });
+
+  it('nothing of what was forgotten stays in what this device remembers', async () => {
+    await both();
+    forgetCooking(one.use().items, A);
+    expect(one.storage.map.get(cookingSyncStorageKey(A)!)).not.toMatch(/soup|household/);
+    await one.sync();
+    await two.sync();
+    expect(two.storage.map.get(cookingSyncStorageKey(A)!)).not.toMatch(/soup|household/);
+  });
+
+  it('a forget made offline goes out later, and test 18: automatic memory stays off', async () => {
+    await both();
+    one.auto = 'off';
+    noteNow(one.use().items, A);
+    reachable = false;
+    forgetCooking(one.items, A);
+    expect(await one.sync()).toMatchObject({ problem: 'unreachable' });
+    reachable = true;
+    await one.sync();
+    expect(opened()).toMatchObject({ favorites: {}, autoMemory: { value: 'off' } });
+    expect(await two.sync()).toMatchObject({ forgotten: true });
+    expect(two.auto).toBe('off');
+  });
+
+  it('test 7: a stop leaves every device with what it has', async () => {
+    await both();
+    two.set(4, [SOUP, STEW]);
+    stopCookingEverywhere(one.use().items, A);
+    await one.sync();
+    expect(opened()).toMatchObject({ fields: {}, favorites: {} });
+    expect(await two.sync()).toMatchObject({ stopped: true, mode: 'stopped' });
+    expect(one.has().favorites).toEqual([SOUP]);
+    expect(two.has().favorites).toEqual([SOUP, STEW]);
+    const count = sent.length;
+    await two.sync();
+    expect(sent).toHaveLength(count);
+  });
+
+  it('a forget while a save is being signed keeps that save from going out', async () => {
+    await both();
+    one.set(4, [SOUP, STEW]);
+    whileSigning = () => void forgetCooking(one.items, A);
+    await one.sync();
+    expect(records().every((e) => Object.keys(opened(e).favorites).length === 0)).toBe(true);
+    expect(opened().forgets).toHaveLength(1);
+  });
+
+  it('goes out while the clock is wrong, and other changes do not', async () => {
+    await both();
+    serverAhead = -600;
+    one.set(9, [SOUP]);
+    expect(await one.sync()).toMatchObject({ problem: 'clock', synced: false });
+    expect(sent).toEqual([]);
+    forgetCooking(one.items, A);
+    one.set(7, []);
+    expect(await one.sync()).toMatchObject({ problem: 'clock' });
+    expect(opened()).toMatchObject({ fields: {}, favorites: {} });
+    expect(opened().forgets).toHaveLength(1);
+    serverAhead = null;
+    stopCookingEverywhere(one.items, A);
+    expect(await one.sync()).toMatchObject({ mode: 'stopped' });
+    expect(opened().stops).toHaveLength(1);
+  });
+});
+
+describe('the signer and the account', () => {
+  it('one that says no is not asked again until the cook taps', async () => {
+    one.set(4, []);
+    await one.turnOn();
+    await two.turnOn();
+    later();
+    one.set(5, []);
+    await one.sync();
+    vi.mocked(decrypt).mockClear().mockRejectedValueOnce(new Error('User rejected the request'));
+    expect(await two.sync()).toMatchObject({ synced: false, problem: 'locked' });
+    expect(await two.sync()).toMatchObject({ synced: false });
+    expect(decrypt).toHaveBeenCalledTimes(1);
+    expect(two.has().servings).toBe(4);
+    expect(await two.sync(askAgain())).toMatchObject({ synced: true });
+    expect(two.has().servings).toBe(5);
+  });
+
+  it('test 11: a record that cannot be opened: replace it', async () => {
+    one.set(4, [SOUP]);
+    await one.turnOn();
+    await two.turnOn();
+    later();
+    const junk = nip44.v2.encrypt('not a record', key);
+    const tags = sent[0].tags;
+    relays[0].events.push(
+      finalizeEvent({ kind: COOKING_SYNC_KIND, created_at: clock, tags, content: junk }, alice)
+    );
+    expect(await one.sync()).toMatchObject({ synced: false, problem: 'unreadable' });
+    expect(await replaceCookingRecord(one.items, A)).toMatchObject({ synced: true });
+    expect(Object.keys(opened().favorites)).toEqual([SOUP]);
+    expect(await two.sync()).toMatchObject({ stopped: true });
+    expect(two.has().favorites).toEqual([SOUP]);
+    expect(await one.sync()).toMatchObject({ mode: 'on', synced: true });
+  });
+
+  it('test 12: a newer app’s record is not changed', async () => {
+    one.set(4, []);
+    await one.turnOn();
+    later();
+    const text = serializeRecord(emptyRecord()).replace('"schemaVersion":1', '"schemaVersion":2');
+    const content = nip44.v2.encrypt(text, key);
+    const tags = sent[0].tags;
+    relays[0].events.push(
+      finalizeEvent({ kind: COOKING_SYNC_KIND, created_at: clock, tags, content }, alice)
+    );
+    one.set(5, []);
+    expect(await one.sync()).toMatchObject({ synced: false, problem: 'newer' });
+    expect(sent).toHaveLength(1);
+    expect(one.has().servings).toBe(5);
+  });
+
+  it('test 21: nothing is sent after switching accounts', async () => {
+    one.set(4, []);
+    await one.turnOn();
+    one.set(5, []);
+    whileSigning = () => setPubkey(B);
+    expect(await one.sync()).toMatchObject({ synced: false, problem: 'account' });
+    expect(sent).toHaveLength(1);
+    expect(forgetCooking(one.items, A)).toBe(false);
+  });
+
+  it('an account that cannot sign does not sync', async () => {
+    setNdk({});
+    one.set(4, []);
+    expect(await startTurnOn(one.items, A)).toEqual({ status: 'stopped', problem: 'account' });
+    expect(readOwnRecords).not.toHaveBeenCalled();
+  });
+
+  it('only sends NIP-44', async () => {
+    one.set(4, []);
+    vi.mocked(encrypt).mockResolvedValue({ ciphertext: 'x', method: 'nip04' });
+    expect(await one.turnOn()).toMatchObject({ result: { synced: false, problem: 'locked' } });
+    expect(sent).toEqual([]);
+  });
+});
+
+describe('this device’s storage', () => {
+  it('full: a value that could not be stored is not taken for one the cook removed', async () => {
+    one.set(4, [SOUP]);
+    await one.turnOn();
+    await two.turnOn();
+    later();
+    one.set(4, [SOUP, STEW]);
+    await one.sync();
+    two.storage.state.full = true;
+    expect(await two.sync()).toMatchObject({ synced: false, problem: 'storage' });
+    two.storage.state.full = false;
+    later();
+    expect(await two.sync()).toMatchObject({ synced: true });
+    expect(two.has().favorites).toEqual([SOUP, STEW]);
+    expect(Object.keys(opened().favorites).sort()).toEqual([SOUP, STEW]);
+  });
+
+  it('preferences saved by a newer app are not taken for removed ones', async () => {
+    one.set(4, [SOUP]);
+    await one.turnOn();
+    one.storage.setItem(keepersStorageKey(A)!, JSON.stringify({ v: 9, items: [] }));
+    later();
+    expect(await one.sync()).toMatchObject({ synced: false, problem: 'storage' });
+    expect(sent).toHaveLength(1);
+  });
+
+  it('the goal and the swaps stay on the device, through a sync', async () => {
+    writeKitchenProfile(one.storage, A, { householdServings: 4, dietaryGoal: { id: 'keto' } });
+    await one.turnOn();
+    await one.sync();
+    expect(one.storage.getItem(kitchenProfileStorageKey(A)!)).toMatch(/keto/);
+    expect(JSON.stringify(opened())).not.toMatch(/keto/);
+    expect(one.storage.getItem(cookingSyncStorageKey(A)!)).not.toMatch(/keto/);
+  });
+});
+
+it('the preview has to be looked at again when something changed since', async () => {
+  one.set(4, [SOUP]);
+  const start = await startTurnOn(one.use().items, A);
+  if (start.status !== 'ready') throw new Error();
+  one.set(4, [SOUP, STEW]);
+  const choices = { leaveOut: [], use: {} };
+  expect(await confirmTurnOn(one.items, A, start, choices)).toEqual({ status: 'changed' });
+  expect([one.mode(), sent.length]).toEqual(['never', 0]);
+  expect(answerFavorites(one.items, A, [])).toBe(false);
+});

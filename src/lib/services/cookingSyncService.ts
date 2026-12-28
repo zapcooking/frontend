@@ -1,0 +1,623 @@
+/**
+ * Reads, combines and saves the encrypted record of cooking preferences and
+ * favorites (kind 30078). What to take and what to save is decided in
+ * `$lib/cookingSync/device`; this does the relays, the signer and the storage.
+ * Format and rules: docs/cooking-sync-contract.md.
+ *
+ * Nothing calls this unless the cook's switch and the app's are both on. Nothing
+ * from the record is logged.
+ */
+import { get } from 'svelte/store';
+import { NDKEvent, NDKRelaySet } from '@nostr-dev-kit/ndk';
+import { verifyEvent, type Event as SignedEvent } from 'nostr-tools';
+import type { AskAgain } from '$lib/askAgain';
+import { isUnapproved } from '$lib/askAgain';
+import { CLIENT_TAG_IDENTIFIER } from '$lib/consts';
+import { checkClock, MAX_AHEAD_SECONDS } from '$lib/cookingSync/clock';
+import {
+  answerHeld,
+  forgetEverything,
+  newId,
+  noteChanges,
+  openRecord,
+  prepareTurnOn,
+  replaceUnreadable,
+  saveAccepted,
+  stopEverywhere,
+  turnOffHere,
+  turnOn,
+  type Clock,
+  type LocalItems,
+  type Opened,
+  type RecordRead,
+  type Save,
+  type SyncState,
+  type TurnOn,
+  type TurnOnChoices
+} from '$lib/cookingSync/device';
+import {
+  COOKING_SYNC_D_TAG,
+  COOKING_SYNC_KIND,
+  emptyRecord,
+  parseRecord,
+  sameIds,
+  serializeRecord,
+  type CookingRecord
+} from '$lib/cookingSync/record';
+import {
+  readSync,
+  writeSync,
+  type LastOpened,
+  type StoredSync,
+  type SyncStorage
+} from '$lib/cookingSync/storage';
+import { decrypt, detectEncryptionMethod, encrypt } from '$lib/encryptionService';
+import { whenExtensionRestored } from '$lib/extensionRestore';
+import { ndk, ndkReady, userPublickey } from '$lib/nostr';
+import { getOutboxRelays } from '$lib/relayListCache';
+import { inTurn, readBeforeSave, tellTabs } from '$lib/services/saveTurn';
+import { createSilentRelays } from '$lib/services/silentRelays';
+
+/** Where this device's own preferences and favorites are. Only for the signed-in account. */
+export interface CookingItems {
+  storage: () => SyncStorage | null;
+  /** Null when they can't be read. That isn't the same as empty. */
+  read: (pubkey: string) => LocalItems | null;
+  /** False when they couldn't all be stored. */
+  write: (pubkey: string, items: Pick<SyncState, 'fields' | 'favorites'>) => boolean;
+  setAutoMemory: (pubkey: string, value: 'on' | 'off') => boolean;
+  /** Everything the cook can forget on this device. */
+  clear: (pubkey: string) => boolean;
+}
+
+export type SyncProblem =
+  /** Too few relays answered. */
+  | 'unreachable'
+  /** The signer said no, or couldn't be reached. */
+  | 'locked'
+  /** The record can't be opened. */
+  | 'unreadable'
+  /** A newer version of the app made it. */
+  | 'newer'
+  /** This device's clock is ahead, or couldn't be checked. */
+  | 'clock'
+  | 'clockUnknown'
+  /** The record itself is dated in the future: not this clock's fault (rule 22). */
+  | 'recordAhead'
+  /** Sent, and no relay took it. */
+  | 'notSaved'
+  /** This browser won't store it. */
+  | 'storage'
+  /** Signed out, switched account, or an account that can't sign. */
+  | 'account'
+  /** It kept changing somewhere else. */
+  | 'busy';
+
+export interface SyncResult {
+  /** What this device has is in the record. */
+  synced: boolean;
+  problem?: SyncProblem;
+  mode: SyncState['mode'] | 'never';
+  forgotten: boolean;
+  stopped: boolean;
+  full: boolean;
+  ask: string[];
+  leftOut: string[];
+}
+
+const silentRelays = createSilentRelays();
+userPublickey.subscribe(() => silentRelays.clear());
+
+class Stop extends Error {
+  constructor(readonly why: SyncProblem) {
+    super(why);
+  }
+}
+
+const signedIn = (pubkey: string): boolean => get(userPublickey) === pubkey;
+function checkAccount(pubkey: string): void {
+  if (!pubkey || !signedIn(pubkey) || !get(ndk)?.signer) throw new Stop('account');
+}
+
+function load(items: CookingItems, pubkey: string): StoredSync | null {
+  const found = readSync(items.storage(), pubkey);
+  if (found.status === 'failed') throw new Stop('storage');
+  return found.status === 'ok' ? found.stored : null;
+}
+function store(items: CookingItems, pubkey: string, stored: StoredSync): void {
+  if (!writeSync(items.storage(), pubkey, stored)) throw new Stop('storage');
+}
+function local(items: CookingItems, pubkey: string): LocalItems {
+  const found = items.read(pubkey);
+  if (!found) throw new Stop('storage');
+  return found;
+}
+
+/**
+ * This device first, then what it remembers of it. The other way round, a value
+ * that couldn't be stored would look like one the cook had removed.
+ */
+function keep(items: CookingItems, pubkey: string, opened: Opened, last: LastOpened | null): void {
+  if (opened.forgotten && !items.clear(pubkey)) throw new Stop('storage');
+  if (opened.items) {
+    const auto = opened.state.autoMemory?.value;
+    const kept =
+      items.write(pubkey, opened.items) && (!auto || items.setAutoMemory(pubkey, auto));
+    if (!kept) throw new Stop('storage');
+  }
+  store(items, pubkey, { state: opened.state, last: forgetText(opened.state, last) });
+}
+
+/** Once its items no longer count, only the lists of an opened record are kept here. */
+function forgetText(state: SyncState, last: LastOpened | null): LastOpened | null {
+  if (!last?.text) return last;
+  const parsed = parseRecord(last.text, last.createdAt);
+  if (parsed.status !== 'ok') return last;
+  const { forgets, stops, markersSince, autoMemory } = parsed.record;
+  if (sameIds(forgets, state.forgets) && sameIds(stops, state.stops)) return last;
+  const bare: CookingRecord = { ...emptyRecord(), forgets, stops, markersSince, autoMemory };
+  return { ...last, text: serializeRecord(bare) };
+}
+
+// ── Reading ─────────────────────────────────────────────────────
+
+interface Found {
+  read: RecordRead;
+  last: LastOpened | null;
+  id: string;
+  problem?: SyncProblem;
+}
+
+/** The newest version on relays, before anything is unlocked. */
+async function look(
+  pubkey: string,
+  { tapped, ids, asked }: { tapped: boolean; ids: boolean; asked?: Promise<void> }
+): Promise<NDKEvent | null> {
+  await ndkReady;
+  const { read, event } = await readBeforeSave(
+    get(ndk),
+    pubkey,
+    COOKING_SYNC_KIND,
+    COOKING_SYNC_D_TAG,
+    { asked }
+  );
+  checkAccount(pubkey);
+  // A forget or a stop doesn't wait for a relay that never answers: whatever that one
+  // holds, the lists are only added to.
+  const goOn = silentRelays.goOn(read, tapped) || (ids && read.enough);
+  if (!goOn) throw new Stop('unreachable');
+  if (!event) return null;
+  const raw = event.rawEvent() as SignedEvent;
+  let valid = false;
+  try {
+    // A copy, so that an earlier answer kept on the object doesn't count.
+    valid = raw.pubkey === pubkey && verifyEvent({ ...raw, tags: raw.tags.map((t) => [...t]) });
+  } catch {
+    // Not an event.
+  }
+  if (!valid) throw new Stop('unreachable');
+  return event;
+}
+
+/** Unlocks it, unless it's the one opened last time. */
+async function open(
+  event: NDKEvent | null,
+  pubkey: string,
+  last: LastOpened | null,
+  again?: AskAgain
+): Promise<Found> {
+  if (!event) return { read: { status: 'none' }, last: null, id: '' };
+  const [id, createdAt] = [event.id, event.created_at ?? 0];
+  const unreadable: RecordRead = { status: 'unreadable', createdAt };
+  if (last?.id === id && last.text === null && !again) {
+    return { read: unreadable, last, id, problem: 'unreadable' };
+  }
+  let text = last?.id === id ? last.text : null;
+  if (text === null) {
+    try {
+      await whenExtensionRestored();
+      checkAccount(pubkey);
+      text = await decrypt(pubkey, event.content, detectEncryptionMethod(event.content), { again });
+    } catch (error) {
+      if (error instanceof Stop) throw error;
+      checkAccount(pubkey);
+      // A signer that's away may answer next time. One that said no isn't asked again by itself.
+      const refused = isUnapproved(error);
+      const kept = refused ? { id, createdAt, text: null } : last;
+      return { read: unreadable, last: kept, id, problem: 'locked' };
+    }
+    checkAccount(pubkey);
+  }
+  const parsed = parseRecord(text, createdAt);
+  if (parsed.status === 'unreadable') {
+    return {
+      read: unreadable,
+      last: { id, createdAt, text: null },
+      id,
+      problem: 'unreadable'
+    };
+  }
+  return {
+    read: { status: parsed.status, createdAt, record: parsed.record },
+    last: { id, createdAt, text },
+    id,
+    problem: parsed.status === 'newer' ? 'newer' : undefined
+  };
+}
+
+// ── Saving ──────────────────────────────────────────────────────
+
+async function sign(save: Save, pubkey: string): Promise<{ event: NDKEvent; text: string }> {
+  checkAccount(pubkey);
+  const text = serializeRecord(save.record);
+  const { ciphertext, method } = await encrypt(pubkey, text, 'nip44');
+  checkAccount(pubkey);
+  if (method !== 'nip44') throw new Stop('locked');
+  const event = new NDKEvent(get(ndk));
+  event.kind = COOKING_SYNC_KIND;
+  event.content = ciphertext;
+  // Nothing else: no recipe address may be readable on a relay.
+  event.tags = [
+    ['d', COOKING_SYNC_D_TAG],
+    ['client', CLIENT_TAG_IDENTIFIER]
+  ];
+  event.created_at = save.createdAt;
+  await event.sign();
+  if (event.pubkey !== pubkey) throw new Stop('account');
+  checkAccount(pubkey);
+  return { event, text };
+}
+
+/** Throws when no relay takes it. One is enough: some only take paying members' records. */
+async function publish(event: NDKEvent, pubkey: string): Promise<void> {
+  const relays = await getOutboxRelays(pubkey);
+  checkAccount(pubkey);
+  if (relays.length) await event.publish(NDKRelaySet.fromRelayUrls(relays, get(ndk)));
+  else await event.publish();
+}
+
+/**
+ * Asks relays to delete the version that was replaced. By id, never by address:
+ * that would delete the lists too (rule 9). Best effort.
+ */
+async function deleteOld(id: string, pubkey: string): Promise<void> {
+  try {
+    checkAccount(pubkey);
+    const event = new NDKEvent(get(ndk));
+    event.kind = 5;
+    event.content = '';
+    event.tags = [
+      ['e', id],
+      ['k', String(COOKING_SYNC_KIND)]
+    ];
+    await event.sign();
+    if (event.pubkey === pubkey) await publish(event, pubkey);
+  } catch {
+    // The record that replaced it holds nothing of it.
+  }
+}
+
+type Sent = 'sent' | 'changed';
+
+/** Checks once more and sends, while no other tab does. */
+function send(
+  items: CookingItems,
+  pubkey: string,
+  save: Save,
+  signed: { event: NDKEvent; text: string },
+  replaces: string,
+  options: { tapped: boolean; ids: boolean },
+  clock: Clock
+): Promise<Sent> {
+  return inTurn(pubkey, COOKING_SYNC_D_TAG, async (asked): Promise<Sent> => {
+    const event = await look(pubkey, { ...options, asked });
+    if ((event?.id ?? '') !== replaces) return 'changed';
+    // The cook forgot or stopped something while the signer was asking.
+    const now = load(items, pubkey)?.state;
+    const { forgets, stops } = save.record;
+    if (!now || !sameIds(now.forgets, forgets) || !sameIds(now.stops, stops)) return 'changed';
+    if (!save.idsOnly && now.mode !== 'on') return 'changed';
+    try {
+      await publish(signed.event, pubkey);
+    } catch (error) {
+      if (error instanceof Stop) throw error;
+      const ahead = clock.known && save.createdAt > clock.now + MAX_AHEAD_SECONDS;
+      throw new Stop(ahead ? 'recordAhead' : 'notSaved');
+    }
+    tellTabs(signed.event);
+    checkAccount(pubkey);
+    const stored = load(items, pubkey);
+    if (stored) {
+      const { id } = signed.event;
+      store(items, pubkey, {
+        state: saveAccepted(stored.state, save),
+        last: { id, createdAt: save.createdAt, text: signed.text }
+      });
+    }
+    return 'sent';
+  });
+}
+
+// ── One at a time ───────────────────────────────────────────────
+
+let running: Promise<unknown> = Promise.resolve();
+function oneAtATime<T>(work: () => Promise<T>): Promise<T> {
+  const result = running.then(work, work);
+  running = result.catch(() => {});
+  return result;
+}
+
+const nothing = (mode: SyncResult['mode']): SyncResult => ({
+  synced: false,
+  mode,
+  forgotten: false,
+  stopped: false,
+  full: false,
+  ask: [],
+  leftOut: []
+});
+
+/** Someone else saved first: take that in, and try again. */
+const TRIES = 4;
+
+/**
+ * Takes in what other devices saved, and saves what this one has. Runs when the
+ * app opens and after a change. `again`: the cook tapped Try again.
+ */
+export const syncCooking = (
+  items: CookingItems,
+  pubkey: string,
+  { again }: { again?: AskAgain } = {}
+): Promise<SyncResult> => oneAtATime(() => run(items, pubkey, again));
+
+async function run(items: CookingItems, pubkey: string, again?: AskAgain): Promise<SyncResult> {
+  const result = nothing('never');
+  try {
+    checkAccount(pubkey);
+    // Never turned on here: nothing is read, and nothing is sent.
+    if (!load(items, pubkey)) return result;
+    result.mode = load(items, pubkey)!.state.mode;
+    noteNow(items, pubkey);
+    for (let i = 0; i < TRIES; i++) {
+      const clock = await checkClock();
+      const ids = load(items, pubkey)!.state.unsentIds.length > 0;
+      const event = await look(pubkey, { tapped: !!again, ids });
+      const found = await open(event, pubkey, load(items, pubkey)!.last, i ? undefined : again);
+      const opened = take(items, pubkey, found, clock);
+      report(result, opened);
+      result.problem = opened.waiting ? clockProblem(clock) : found.problem;
+      if (!opened.save) {
+        result.synced = !result.problem && opened.state.mode === 'on' && !opened.ask.length;
+        return result;
+      }
+      const signed = await signOrStop(opened.save, pubkey);
+      const options = { tapped: !!again, ids };
+      if (
+        (await send(items, pubkey, opened.save, signed, found.id, options, clock)) === 'changed'
+      ) {
+        continue;
+      }
+      if (ids && found.id) await deleteOld(found.id, pubkey);
+      result.synced = !result.problem && opened.state.mode === 'on' && !opened.ask.length;
+      // The lists went first. This device's own items follow.
+      if (opened.save.idsOnly && opened.state.mode === 'on' && clock.right) continue;
+      return result;
+    }
+    result.synced = false;
+    result.problem = 'busy';
+  } catch (error) {
+    result.synced = false;
+    result.problem = error instanceof Stop ? error.why : 'unreachable';
+  }
+  return result;
+}
+
+const clockProblem = (clock: Clock): SyncProblem => (clock.known ? 'clock' : 'clockUnknown');
+
+async function signOrStop(save: Save, pubkey: string) {
+  try {
+    return await sign(save, pubkey);
+  } catch (error) {
+    if (error instanceof Stop) throw error;
+    checkAccount(pubkey);
+    throw new Stop('locked');
+  }
+}
+
+function report(result: SyncResult, opened: Opened): void {
+  result.mode = opened.state.mode;
+  result.forgotten ||= opened.forgotten;
+  result.stopped ||= opened.stopped;
+  result.full ||= opened.full;
+  result.ask = opened.ask;
+  result.leftOut = opened.leftOut;
+}
+
+/** All at once, with what's stored now: another tab may have changed it while this one waited. */
+function take(items: CookingItems, pubkey: string, found: Found, clock: Clock): Opened {
+  checkAccount(pubkey);
+  const { state } = load(items, pubkey)!;
+  const now = Math.floor(Date.now() / 1000);
+  const noted = noteChanges(state, local(items, pubkey), now);
+  const opened = openRecord(noted, found.read, clock, newId);
+  keep(items, pubkey, opened, found.last);
+  return opened;
+}
+
+/** Dates what the cook changed, when it changes. Call it after every change. */
+export function noteNow(items: CookingItems, pubkey: string): void {
+  if (!signedIn(pubkey)) return;
+  const stored = load(items, pubkey);
+  if (!stored || stored.state.mode !== 'on') return;
+  const state = noteChanges(stored.state, local(items, pubkey), Math.floor(Date.now() / 1000));
+  if (state !== stored.state) store(items, pubkey, { ...stored, state });
+}
+
+// ── What the cook can do ────────────────────────────────────────
+
+/**
+ * Clears this device now, and the others when they next open. The id is stored
+ * at once, so it goes out later if it can't now. False: this device wasn't cleared.
+ */
+export function forgetCooking(items: CookingItems, pubkey: string): boolean {
+  if (!signedIn(pubkey)) return false;
+  // This device first: if the rest fails, what's gone here is at least gone here.
+  const cleared = items.clear(pubkey);
+  try {
+    const stored = load(items, pubkey);
+    if (stored && cleared) {
+      const state = forgetEverything(stored.state, newId());
+      store(items, pubkey, { state, last: forgetText(state, stored.last) });
+    }
+    return cleared;
+  } catch {
+    return false;
+  }
+}
+
+/** Every device keeps what it has and stops syncing. Send it with `syncCooking`. */
+export function stopCookingEverywhere(items: CookingItems, pubkey: string): boolean {
+  return change(items, pubkey, (state) => stopEverywhere(state, newId()));
+}
+
+export const stopCookingHere = (items: CookingItems, pubkey: string): boolean =>
+  change(items, pubkey, turnOffHere);
+
+function change(
+  items: CookingItems,
+  pubkey: string,
+  how: (state: SyncState) => SyncState
+): boolean {
+  if (!signedIn(pubkey)) return false;
+  try {
+    const stored = load(items, pubkey);
+    if (!stored) return false;
+    const state = how(stored.state);
+    store(items, pubkey, { state, last: forgetText(state, stored.last) });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** The answer to `ask`. Those left out are removed here too. */
+export function answerFavorites(
+  items: CookingItems,
+  pubkey: string,
+  leaveOut: readonly string[]
+): boolean {
+  if (!signedIn(pubkey)) return false;
+  try {
+    const stored = load(items, pubkey);
+    if (!stored) return false;
+    const state = answerHeld(stored.state, leaveOut, Math.floor(Date.now() / 1000));
+    if (!items.write(pubkey, state)) return false;
+    store(items, pubkey, { ...stored, state });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export type TurnOnStart =
+  | { status: 'ready'; found: Found; plan: Extract<TurnOn, { status: 'ready' }>; clock: Clock }
+  | { status: 'stopped'; problem: SyncProblem };
+
+const WHY = { old: 'unreachable', newer: 'newer', unreadable: 'unreadable' } as const;
+
+/** What turning sync on would do, for the cook to look at. Sends nothing. */
+export const startTurnOn = (
+  items: CookingItems,
+  pubkey: string,
+  again?: AskAgain
+): Promise<TurnOnStart> =>
+  oneAtATime(async (): Promise<TurnOnStart> => {
+    try {
+      checkAccount(pubkey);
+      const clock = await checkClock();
+      const event = await look(pubkey, { tapped: !!again, ids: false });
+      const stored = load(items, pubkey);
+      const found = await open(event, pubkey, stored?.last ?? null, again);
+      if (found.problem === 'locked') return { status: 'stopped', problem: 'locked' };
+      const fresh = load(items, pubkey);
+      const plan = prepareTurnOn(
+        fresh?.state ?? null,
+        found.read,
+        local(items, pubkey),
+        clock,
+        newId
+      );
+      if (plan.status === 'notNow') {
+        const problem = plan.why === 'clock' ? clockProblem(clock) : WHY[plan.why];
+        return { status: 'stopped', problem };
+      }
+      return { status: 'ready', found, plan, clock };
+    } catch (error) {
+      return { status: 'stopped', problem: error instanceof Stop ? error.why : 'unreachable' };
+    }
+  });
+
+/**
+ * The cook looked and confirmed. `changed`: something is different by now, here
+ * or in the record, so they have to look again. `on`: it's on, even if the save
+ * hasn't gone out yet.
+ */
+export async function confirmTurnOn(
+  items: CookingItems,
+  pubkey: string,
+  started: Extract<TurnOnStart, { status: 'ready' }>,
+  choices: TurnOnChoices
+): Promise<
+  | { status: 'changed' }
+  | { status: 'stopped'; problem: SyncProblem }
+  | { status: 'on'; result: SyncResult }
+> {
+  const next = await startTurnOn(items, pubkey);
+  if (next.status === 'stopped') return next;
+  const seen = ({ found, plan }: typeof started) =>
+    JSON.stringify([found.id, plan.preview, plan.forgotten]);
+  if (seen(next) !== seen(started)) return { status: 'changed' };
+  try {
+    checkAccount(pubkey);
+    const { plan, found, clock } = next;
+    const opened = turnOn(plan, found.read, local(items, pubkey), choices, clock, newId);
+    keep(items, pubkey, { ...opened, forgotten: plan.forgotten }, found.last);
+  } catch (error) {
+    return { status: 'stopped', problem: error instanceof Stop ? error.why : 'storage' };
+  }
+  return { status: 'on', result: await syncCooking(items, pubkey) };
+}
+
+function modeNow(items: CookingItems, pubkey: string): SyncResult['mode'] {
+  const found = readSync(items.storage(), pubkey);
+  return found.status === 'ok' ? found.stored.state.mode : 'never';
+}
+
+/** Rule 27, when the record can't be opened. Other devices keep theirs, and ask. */
+export const replaceCookingRecord = (
+  items: CookingItems,
+  pubkey: string
+): Promise<SyncResult> =>
+  oneAtATime(async () => {
+    const result = nothing(modeNow(items, pubkey));
+    try {
+      checkAccount(pubkey);
+      noteNow(items, pubkey);
+      const clock = await checkClock();
+      const event = await look(pubkey, { tapped: true, ids: false });
+      const stored = load(items, pubkey);
+      if (!stored || !event) throw new Stop('busy');
+      const found = await open(event, pubkey, stored.last);
+      if (!clock.right) throw new Stop(clockProblem(clock));
+      const replaced = replaceUnreadable(stored.state, found.read, clock, newId());
+      if (!replaced) throw new Stop('busy');
+      store(items, pubkey, { state: replaced.state, last: found.last });
+      const signed = await signOrStop(replaced.save, pubkey);
+      const options = { tapped: true, ids: false };
+      const sent = await send(items, pubkey, replaced.save, signed, found.id, options, clock);
+      if (sent === 'changed') throw new Stop('busy');
+      return { ...result, synced: true, leftOut: replaced.leftOut };
+    } catch (error) {
+      return { ...result, problem: error instanceof Stop ? error.why : 'unreachable' };
+    }
+  });
