@@ -151,7 +151,7 @@ class Device {
   }
   async turnOn(use: 'device' | 'synced' = 'device') {
     const start = await startTurnOn(this.use().items, A);
-    if (start.status !== 'ready') throw new Error(start.problem);
+    if (start.status !== 'ready') throw new Error(start.status);
     const { differ } = start.plan.preview;
     return confirmTurnOn(this.items, A, start, {
       leaveOut: [],
@@ -701,7 +701,7 @@ describe('what stays readable in this browser', () => {
     await one.sync();
     vi.mocked(decrypt).mockClear();
     const start = await startTurnOn(one.use().items, A);
-    if (start.status !== 'ready') throw new Error(start.problem);
+    if (start.status !== 'ready') throw new Error(start.status);
     expect(start.plan.preview.addsHere).toEqual(['fields.householdServings', `favorites.${SOUP}`]);
     await confirmTurnOn(one.items, A, start, { leaveOut: [], use: {} });
     expect(one.has()).toMatchObject({ servings: 4, favorites: [SOUP] });

@@ -252,7 +252,7 @@ describe('after a change', () => {
     await openOn('one');
     await turnOn();
     const [before, timeouts] = [sent.length, vi.spyOn(globalThis, 'setTimeout')];
-    const due = () => timeouts.mock.calls.filter(([, ms]) => ms === 4000);
+    const due = () => timeouts.mock.calls.filter((call) => call[1] === 4000);
     later();
     save(SOUP);
     expect([sent.length, due().length]).toEqual([before, 1]);
@@ -302,7 +302,7 @@ describe('after a change', () => {
     saveKitchenProfileField('householdServings', 6, 'cheffy');
     await openOn('two');
     await openOn('one', { settle: false });
-    const change = rememberFromCheffyMessage('There are 4 of us in my household.', A);
+    const change = rememberFromCheffyMessage('I usually cook for four', A);
     expect(change).not.toBeNull();
     expect(canUndoAutoMemory(change)).toBe(true);
     // The same value again, but saved on the other device.
@@ -367,7 +367,7 @@ describe('turning it off', () => {
 describe('Forget everything', () => {
   /** What the button clears here that doesn't sync (design, section 9A). */
   const fill = () => {
-    saveKitchenProfileField('dietaryGoal', { type: 'keto', maxCarbsPerServing: 12 });
+    saveKitchenProfileField('dietaryGoal', { id: 'keto', maxCarbsPerServing: 12 });
     setCheffyUsesProfile(true);
     setCheffySharesDietaryGoal(true);
     expect(saveUsualSwap({ from: 'butter', to: 'olive oil' })).toBeNull();
@@ -414,7 +414,7 @@ describe('Forget everything', () => {
     await openOn('two');
     expect(get(savedKitchenProfile)).toMatchObject({
       householdServings: 4,
-      dietaryGoal: { type: 'keto' },
+      dietaryGoal: { id: 'keto' },
       swaps: [{ from: 'butter' }]
     });
     expect(get(cheffySharesDietaryGoal)).toBe(true);
