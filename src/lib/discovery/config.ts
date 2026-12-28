@@ -33,6 +33,7 @@ export interface DiscoveryExclusion {
  * recipe mesh, Nourish's ranked recipes, recipe posts in the Fresh feed, and
  * recipe recommendations (the Fresh feed's recipe-box cards, Cheffy's
  * meal-plan catalog, Keepers suggestions, the "More from this chef" rail).
+ * They aren't suggested as a cook to follow at sign-up either.
  *
  * Paid boosts are exempt: a paid placement keeps showing in its disclosed
  * section on /explore.

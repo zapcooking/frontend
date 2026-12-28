@@ -3,7 +3,8 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 /**
  * The recommendation surfaces, each with a configured entry and without:
  * the Fresh feed and its recipe box, Cheffy's meal-plan catalog, the recipe
- * mesh, Nourish's ranked recipes, and the "More from this chef" rail.
+ * mesh, Nourish's ranked recipes, the "More from this chef" rail, and the
+ * cooks suggested at sign-up.
  * The /recipes and tag pages are in src/routes/heldOutRecipes.test.ts.
  */
 
@@ -103,29 +104,56 @@ describe('the Fresh feed', () => {
   });
 });
 
+/** A connected relay whose newest 200 recipes are the held-out author's, then one by a cook. */
+async function connectMostlyHeldOut() {
+  const { writable } = await import('svelte/store');
+  const events = [
+    ...Array.from({ length: 200 }, (_, i) => recipeEvent(`archived-${i}`, HELD_OUT, 1000 - i)),
+    recipeEvent('pie', COOK, 1)
+  ].map((e) => ({ ...e, author: { pubkey: e.pubkey } }));
+  vi.doMock('$lib/nostr', () => ({
+    ndkConnected: writable(true),
+    ndk: writable({
+      subscribe: () => {
+        const handlers: Record<string, (e?: unknown) => void> = {};
+        queueMicrotask(() => {
+          events.forEach((e) => handlers.event?.(e));
+          handlers.eose?.();
+        });
+        return {
+          on: (name: string, fn: (e?: unknown) => void) => (handlers[name] = fn),
+          stop: () => {}
+        };
+      }
+    })
+  }));
+}
+
+describe('cooks to follow at sign-up', () => {
+  const suggested = async () => {
+    await connectMostlyHeldOut();
+    vi.doMock('$lib/profileCache', () => ({
+      profileCacheManager: {
+        getProfile: async () => ({ profile: { image: 'https://image.nostr.build/cook.jpg' } })
+      }
+    }));
+    const { fetchPopularCooks } = await import('$lib/exploreUtils');
+    return (await fetchPopularCooks(30)).map((c) => c.pubkey);
+  };
+
+  it('never suggests a held-out author', async () => {
+    configure(ENTRY);
+    expect(await suggested()).toEqual([COOK]);
+  });
+
+  it('suggests them again once the entry is removed', async () => {
+    expect(await suggested()).toEqual([HELD_OUT, COOK]);
+  });
+});
+
 describe('the recipe mesh', () => {
   const fetchMesh = async () => {
-    const { writable } = await import('svelte/store');
-    const events = [
-      ...Array.from({ length: 200 }, (_, i) => recipeEvent(`archived-${i}`, HELD_OUT, 1000 - i)),
-      recipeEvent('pie', COOK, 1)
-    ].map((e) => ({ ...e, author: { pubkey: e.pubkey } }));
-    vi.doMock('$lib/nostr', () => ({
-      ndkConnected: writable(true),
-      ndk: writable({
-        subscribe: () => {
-          const handlers: Record<string, (e?: unknown) => void> = {};
-          queueMicrotask(() => {
-            events.forEach((e) => handlers.event?.(e));
-            handlers.eose?.();
-          });
-          return {
-            on: (name: string, fn: (e?: unknown) => void) => (handlers[name] = fn),
-            stop: () => {}
-          };
-        }
-      })
-    }));
+    await connectMostlyHeldOut();
     const { fetchMeshRecipes } = await import('$lib/mesh/meshData');
     return (await fetchMeshRecipes()).map((e) => e.pubkey);
   };
