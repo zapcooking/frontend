@@ -2,7 +2,7 @@
  * The two lists of links in a cook's page settings (docs/kitchen-page-contract.md): `links`
  * to recipes on their own blog, and `more`, such as a newsletter.
  */
-import { siteOf } from './blogAddress';
+import { siteOf } from './site';
 
 export const MAX_LINKS = 50;
 export const MAX_MORE = 4;

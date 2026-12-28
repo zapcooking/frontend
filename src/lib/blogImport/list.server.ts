@@ -4,7 +4,7 @@
  * 30 days. The cron worker then deletes it (workers/cron/index.js). What a cook has already
  * shared doesn't depend on it.
  */
-import { siteOf } from '$lib/kitchenPage/blogAddress';
+import { siteOf } from '$lib/kitchenPage/site';
 import { isOnBlog } from '$lib/kitchenPage/links';
 import type { Reason } from './blogRecipe';
 import { MAX_LISTED, type ListedRecipe } from './list';

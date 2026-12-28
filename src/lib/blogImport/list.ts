@@ -2,7 +2,7 @@
  * The recipes found on a cook's blog, waiting for the cook to choose what to share. The
  * browser and the server both use these; the list itself is private (list.server.ts).
  */
-import { siteOf } from '$lib/kitchenPage/blogAddress';
+import { siteOf } from '$lib/kitchenPage/site';
 import { linkOf, type KitchenLink } from '$lib/kitchenPage/links';
 import type { Imported, Reason } from './blogRecipe';
 
