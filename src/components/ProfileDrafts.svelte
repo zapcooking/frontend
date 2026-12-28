@@ -12,6 +12,7 @@
     forceRefreshFromRemote,
     type RecipeDraft
   } from '$lib/draftStore';
+  import { draftPreviewPath } from '$lib/recipeDraftPreview';
   import { openMonoRecipe } from '$lib/monoComposerStore';
   import { resumeDraftUploads } from '$lib/nip37DraftService';
   import { userPublickey } from '$lib/nostr';
@@ -20,6 +21,7 @@
   import PullToRefresh from './PullToRefresh.svelte';
   import TrashIcon from 'phosphor-svelte/lib/Trash';
   import PencilSimpleIcon from 'phosphor-svelte/lib/PencilSimple';
+  import EyeIcon from 'phosphor-svelte/lib/Eye';
   import PlusIcon from 'phosphor-svelte/lib/Plus';
   import CloudArrowUpIcon from 'phosphor-svelte/lib/CloudArrowUp';
   import CloudCheckIcon from 'phosphor-svelte/lib/CloudCheck';
@@ -262,6 +264,14 @@
               <PencilSimpleIcon size={16} />
               Continue Editing
             </button>
+            <a
+              href={draftPreviewPath(draft.id)}
+              class="p-2 rounded-lg hover:bg-input transition-colors"
+              title="See it as it will look once published"
+              aria-label={`Preview draft ${draft.title || 'Untitled Draft'}`}
+            >
+              <EyeIcon size={20} />
+            </a>
             <button
               on:click={() => handleDeleteDraft(draft.id, draft.title)}
               class="p-2 rounded-lg hover:bg-red-500/10 text-red-500 transition-colors cursor-pointer"

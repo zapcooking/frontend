@@ -114,6 +114,16 @@
 
   export let event: NDKEvent;
   export let naddr: string = '';
+  /**
+   * `event` is an unpublished draft: the recipe itself looks and works as it will
+   * once published, without what needs it on relays (likes, comments, zaps, saving).
+   */
+  export let preview = false;
+
+  /** Open the print options. */
+  export function openPrint() {
+    printModalOpen = true;
+  }
 
   // Compute naddr if not provided
   $: computedNaddr =
@@ -151,7 +161,7 @@
   // Load Nourish score preview (non-blocking, client-only)
   let lastNourishEventId: string | null = null;
 
-  $: if (browser && event && isActualRecipe) {
+  $: if (browser && event && isActualRecipe && !preview) {
     loadNourishPreview();
   }
 
@@ -208,7 +218,7 @@
   // Only recipes should show "Add to Grocery List"
   // Sous Chef cooking (flag off by default): public recipes with directions.
   $: canCookWithSousChef =
-    $sousChefCookFlag && isActualRecipe && event.kind === 30023 && directionsPhases.length > 0;
+    !preview && $sousChefCookFlag && isActualRecipe && event.kind === 30023 && directionsPhases.length > 0;
 
   function cookWithSousChef() {
     // The multiplier picked on the ingredient list, as Ingredients.svelte stores it.
@@ -242,7 +252,7 @@
   $: platedRecipe = platedRecipeOf(event as { kind?: number; pubkey?: string; tags?: string[][] });
   // Only recipes can be plated: an article gets no prompt and no row (its
   // plated posts stay normal comments — CommentCard's platedCard checks too).
-  $: plateable = PLATED_ENABLED && !!plateableRecipe(event);
+  $: plateable = !preview && PLATED_ENABLED && !!plateableRecipe(event);
 
   // Go live with this recipe attached. Shown to everyone: a confirmed
   // non-member sees a Cook+ label and is taken to the membership page;
@@ -259,7 +269,7 @@
     const params = new URLSearchParams({ a: platedRecipe.address, title: recipeTitle });
     goto(`/live/new?${params.toString()}`);
   }
-  $: if ($ndk) {
+  $: if ($ndk && !preview) {
     const root = event;
     commentSub = commentSlot.retarget(platedRecipe?.address ?? root.id, () =>
       createCommentSubscription($ndk, root, { closeOnEose: false, applyMuteFilter: false })
@@ -327,6 +337,7 @@
   $: recipeImage = event.tags.find((t) => t[0] === 'image')?.[1] || getPlaceholderImage(event.id);
 
   onMount(async () => {
+    if (preview) return;
     // Check if author has a lightning address
     try {
       const profile = await resolveProfileByPubkey(event.author.pubkey, $ndk);
@@ -803,6 +814,7 @@
           <AuthorProfile pubkey={event.author.pubkey} timestamp={event.created_at} toKitchenPage />
 
           <!-- Right: Go live and Save -->
+          {#if !preview}
           <div class="flex gap-2 items-center">
             {#if isActualRecipe && platedRecipe}
               <button
@@ -820,6 +832,7 @@
             {/if}
             <SaveButton {event} size="md" variant="primary" />
           </div>
+          {/if}
         </div>
       </div>
       <SensitiveCover event={isActualRecipe ? null : event}>
@@ -957,6 +970,7 @@
       {/if}
       </SensitiveCover>
       <!-- Reactions and actions -->
+      {#if !preview}
       <div class="flex flex-col gap-1 print:hidden -mt-2">
         <RecipeReactionPills {event} />
         <TopZappers {event} refreshKey={zapRefreshKey} />
@@ -1180,6 +1194,7 @@
           </div>
         </div>
       </div>
+      {/if}
 
       {#if plateable && platedRecipe && shownComments}
         <PlatedBy
@@ -1230,7 +1245,7 @@
       {/if}
 
       <!-- Nourish Section — recipe intelligence, part of the recipe body -->
-      {#if isActualRecipe}
+      {#if isActualRecipe && !preview}
         <div class="nourish-section print:hidden">
           {#if nourishPreviewScore !== null}
             <NourishPill
@@ -1305,12 +1320,12 @@
       {/if}
 
       {#if ingredients.length > 0}
-        <Ingredients parts={ingredients} recipeId={event.id} />
+        <Ingredients parts={ingredients} recipeId={preview ? '' : event.id} />
       {/if}
 
       <!-- Directions with checkboxes -->
       {#if directionsPhases.length > 0}
-        <DirectionsPhases phases={directionsPhases} recipeId={event.id} />
+        <DirectionsPhases phases={directionsPhases} recipeId={preview ? '' : event.id} />
       {/if}
 
       <!-- Content after Directions -->
@@ -1352,9 +1367,11 @@
       {#if plateable}
         <PlateItPrompt recipeEvent={event} onPosted={handlePlated} />
       {/if}
-      {#key commentSub}
-        <CommentThread variant="recipe" {event} subscription={shownComments} />
-      {/key}
+      {#if !preview}
+        {#key commentSub}
+          <CommentThread variant="recipe" {event} subscription={shownComments} />
+        {/key}
+      {/if}
     </div>
 
     {#if imageModalOpen}
