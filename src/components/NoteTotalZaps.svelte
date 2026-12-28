@@ -129,6 +129,8 @@
   // Start tracking press for long-press detection
   function handlePressStart(e: MouseEvent | TouchEvent) {
     e.stopPropagation();
+    // Some browsers still send touches to a disabled button.
+    if (isOwn) return;
     isLongPress = false;
     pressStartTime = Date.now();
 
@@ -202,6 +204,7 @@
   async function handleZapIconClick(e: MouseEvent | TouchEvent) {
     e.stopPropagation(); // Prevent parent click handlers
     e.preventDefault(); // Prevent default on Safari mobile
+    if (isOwn) return;
 
     // Debounce: prevent double-handling from touch + click events firing together
     const now = Date.now();
@@ -318,7 +321,7 @@
       on:touchcancel={handleTouchCancel}
       on:click|preventDefault={handleZapIconClick}
       on:contextmenu|preventDefault={() => {
-        if (onZapClick) onZapClick();
+        if (onZapClick && !isOwn) onZapClick();
       }}
       class:opacity-50={dimBolt}
       disabled={isOwn}
@@ -378,7 +381,7 @@
       on:touchcancel={handleTouchCancel}
       on:click|preventDefault={handleZapIconClick}
       on:contextmenu|preventDefault={() => {
-        if (onZapClick) onZapClick();
+        if (onZapClick && !isOwn) onZapClick();
       }}
       disabled={isZapping || isOwn}
       title={boltTitle}
@@ -455,7 +458,7 @@
       on:touchcancel={handleTouchCancel}
       on:click|preventDefault={handleZapIconClick}
       on:contextmenu|preventDefault={() => {
-        if (onZapClick) onZapClick();
+        if (onZapClick && !isOwn) onZapClick();
       }}
       disabled={isZapping || isOwn}
       title={boltTitle}

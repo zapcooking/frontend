@@ -8,6 +8,9 @@ import type { Writable } from 'svelte/store';
 import { userPublickey } from '$lib/nostr';
 import { getEngagementStore } from '$lib/engagementCache';
 
+// The first test to load a component waits for it to compile.
+vi.setConfig({ testTimeout: 30000 });
+
 const ME = 'a'.repeat(64);
 const OTHER = 'b'.repeat(64);
 const h = vi.hoisted(() => {
@@ -142,6 +145,30 @@ describe('zapping yourself', () => {
     bolt.click();
     expect(onZapClick).not.toHaveBeenCalled();
     expect(button('View 1 zap')!.disabled).toBe(false);
+  });
+
+  it('ignores a right-click or a touch on your own bolt', async () => {
+    for (const [author, opens] of [
+      [ME, 0],
+      [OTHER, 1]
+    ] as const) {
+      for (const types of [['contextmenu'], ['touchstart', 'touchend']]) {
+        const onZapClick = vi.fn();
+        await mount(import('./NoteTotalZaps.svelte'), { event: note(author), onZapClick });
+        const bolt = button(author === ME ? "You can't zap your own post" : 'Send a zap')!;
+        for (const type of types) {
+          const e = new Event(type, { bubbles: true, cancelable: true });
+          if (type !== 'contextmenu') {
+            const touches = type === 'touchstart' ? [{ clientX: 5, clientY: 5 }] : [];
+            Object.assign(e, { touches });
+          }
+          bolt.dispatchEvent(e);
+        }
+        await tick();
+        expect(onZapClick, `${types[0]} on ${author[0]}`).toHaveBeenCalledTimes(opens);
+        mounted.splice(0).forEach((c) => c.$destroy());
+      }
+    }
   });
 
   it("is still offered on someone else's note, and signed out", async () => {
