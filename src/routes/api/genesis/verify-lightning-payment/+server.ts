@@ -19,7 +19,6 @@ import { env } from '$env/dynamic/private';
 import { registerFounder, type FounderRegistration } from '$lib/founderRegistration.server';
 import { endedAnswer, heldAnswer, registrationFailedAnswer } from '$lib/paymentAnswers.server';
 import { getReceiveRequestReceives } from '$lib/strikeService.server';
-// autoClaimNip05 not used — NIP-05 claiming is handled by the confirmation page
 import { getInvoiceMetadata, getInvoiceMetadataByPaymentHash } from '$lib/invoiceMetadataStore.server';
 
 export const POST: RequestHandler = async ({ request, platform }) => {

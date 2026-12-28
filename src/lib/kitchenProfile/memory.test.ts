@@ -77,6 +77,7 @@ describe('"What Cheffy remembers" copy', () => {
       'dietaryGoal',
       'householdServings',
       'pantryFirst',
+      'swaps',
       'weeknightMaxMinutes'
     ]);
     expect(KITCHEN_PROFILE_SCOPES.pantryFirst).toMatch(/pantry list is never sent/);

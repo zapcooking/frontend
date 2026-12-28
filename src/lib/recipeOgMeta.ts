@@ -14,6 +14,7 @@
  * bundle (bundle OOM was the original disease behind the #454 500s).
  */
 
+import { SENSITIVE_LABEL, isSensitive } from './contentWarning';
 import { structuredContentText } from './structuredLongform';
 
 export interface OgEventLike {
@@ -167,6 +168,16 @@ function deriveLongDescription(event: OgEventLike): string {
  */
 export function getRecipeOgMeta(event: OgEventLike | null): RecipeOgMeta {
   if (!event) return FALLBACK_RECIPE_OG;
+
+  // Neither a browser tab nor a link preview has a Show button.
+  if (isSensitive(event)) {
+    return {
+      ...FALLBACK_RECIPE_OG,
+      pageTitle: `${SENSITIVE_LABEL} - zap.cooking`,
+      ogTitle: SENSITIVE_LABEL,
+      description: SENSITIVE_LABEL
+    };
+  }
 
   const titleTag = findTag(event, 'title');
   const dTag = findTag(event, 'd');

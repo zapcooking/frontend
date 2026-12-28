@@ -17,7 +17,7 @@
   import NotePencilIcon from 'phosphor-svelte/lib/NotePencil';
   import { clickOutside } from '$lib/clickOutside';
   import { requireAuth } from '$lib/auth/requireAuth';
-  import { openComposerWithText } from '$lib/postComposerStore';
+  import { openMonoWithText } from '$lib/monoComposerStore';
   import { showToast } from '$lib/toast';
   import { canUseNativeShare, copyToClipboard, nativeShare } from '$lib/utils/share';
   import { liveShareText, prefersNativeShare } from '$lib/live/share';
@@ -66,7 +66,7 @@
   async function shareOnNostr() {
     open = false;
     if (!(await requireAuth({ kind: 'post', reason: 'Sign in to share on Nostr' }))) return;
-    openComposerWithText(liveShareText(title, url));
+    openMonoWithText(liveShareText(title, url));
   }
 </script>
 

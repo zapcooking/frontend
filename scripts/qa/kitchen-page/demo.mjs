@@ -331,16 +331,12 @@ const search = (page) => page.getByRole('searchbox', { name: 'Search these recip
     got = await answer(`/kitchen/${n}`);
     check(`/kitchen/${n} is a real 404`, got[0] === 404, got);
   }
-  for (const path of [
-    '/kitchen/pat',
-    '/kitchen/PAT',
-    '/kitchen/cam',
-    '/kitchen/nobody',
-    '/kitchen'
-  ]) {
+  for (const path of ['/kitchen/pat', '/kitchen/PAT', '/kitchen/cam', '/kitchen/nobody']) {
     got = await answer(path, OFF);
-    check(`switched off: ${path} is as before`, got[0] === (path === '/kitchen' ? 200 : 404), got);
+    check(`switched off: ${path} is as before`, got[0] === 404, got);
   }
+  got = await answer('/kitchen', OFF);
+  check('/kitchen goes to the feed', got[0] === 302 && got[1] === '/feed', got);
   got = await answer('/market/kitchen/' + nip19.npubEncode(big.pk));
   check('/market/kitchen/… still opens', got[0] === 200, got);
 }
