@@ -252,7 +252,7 @@ describe('after a change', () => {
     await openOn('one');
     await turnOn();
     const [before, timeouts] = [sent.length, vi.spyOn(globalThis, 'setTimeout')];
-    const due = () => timeouts.mock.calls.filter((call) => call[1] === 4000);
+    const due = () => timeouts.mock.calls.filter((call: unknown[]) => call[1] === 4000);
     later();
     save(SOUP);
     expect([sent.length, due().length]).toEqual([before, 1]);
