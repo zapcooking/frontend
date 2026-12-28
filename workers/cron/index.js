@@ -8,7 +8,8 @@
  *                plus the Go live sweep (ends abandoned and over-long
  *                live sessions; see src/lib/live/sweep.server.ts)
  *                and, on the hour, deleting old request counts, so
- *                yesterday's are gone soon after midnight UTC
+ *                yesterday's are gone soon after midnight UTC, and
+ *                blog recipe lists nobody has opened for 30 days
  *
  * Anything that isn't the minutely cron falls through to the daily
  * jobs, preserving the original worker's behavior for the daily
@@ -20,6 +21,7 @@ import { publishEventRaw } from './publisher';
 import { runDeletionDigest } from './deletionDigest';
 import { ADMIN_PUBKEY } from '../../src/lib/adminAuth';
 import { deleteOldCounts } from '../../src/lib/rateCounter.server';
+import { deleteUnusedLists } from '../../src/lib/blogImport/list.server';
 
 export const MINUTELY_CRON = '* * * * *';
 export const DAILY_CRON = '0 9 * * *';
@@ -149,6 +151,20 @@ export async function cleanRateCounts(event, env) {
 }
 
 /**
+ * Blog recipe lists that their cooks haven't opened for 30 days
+ * (src/lib/blogImport/list.server.ts). Needs migration 0017.
+ */
+export async function cleanBlogLists(event, env) {
+  if (new Date(event.scheduledTime).getUTCMinutes() !== 0) return;
+  if (!env.SCHEDULER_DB) throw new Error('SCHEDULER_DB not configured');
+  const deleted = await deleteUnusedLists(
+    env.SCHEDULER_DB,
+    Math.floor(event.scheduledTime / 1000)
+  );
+  if (deleted > 0) console.log(`[BlogLists] deleted ${deleted} unused`);
+}
+
+/**
  * Trigger router, exported for tests: the minutely cron must never
  * hit the membership endpoint or send the digest, and the daily cron
  * must never run either sweep. `impl` is injectable so tests can assert
@@ -162,12 +178,13 @@ export async function dispatchScheduled(event, env, impl) {
     const results = await Promise.allSettled([
       impl.sweep(env),
       impl.liveSweep(env),
-      impl.rateCounts(event, env)
+      impl.rateCounts(event, env),
+      impl.blogLists(event, env)
     ]);
     for (const [i, result] of results.entries()) {
       if (result.status === 'rejected') {
         console.error(
-          `[${['Sweep', 'LiveSweep', 'RateCounts'][i]}] tick failed:`,
+          `[${['Sweep', 'LiveSweep', 'RateCounts', 'BlogLists'][i]}] tick failed:`,
           result.reason?.message ?? result.reason
         );
       }
@@ -190,6 +207,7 @@ export default {
       sweep: runSweepTick,
       liveSweep: runLiveSweepTick,
       rateCounts: cleanRateCounts,
+      blogLists: cleanBlogLists,
       membership: checkExpiringMemberships,
       deletionDigest,
       reportDigest

@@ -60,6 +60,11 @@ function d1() {
   }
   const db = {
     sqlite,
+    batch: async (statements: { run(): Promise<{ meta: { changes: number } }> }[]) => {
+      const results = [];
+      for (const statement of statements) results.push(await statement.run());
+      return results;
+    },
     prepare(query: string) {
       const stmt = sqlite.prepare(query);
       return {
@@ -221,6 +226,21 @@ describe('POST /api/account/deletion-request', () => {
     expect(db.sqlite.prepare('SELECT site FROM kitchen_blogs').all()).toEqual([
       { site: 'two.blog' }
     ]);
+  });
+
+  it('deletes the recipes we read from the signer’s blog', async () => {
+    const db = d1();
+    db.sqlite.exec(readFileSync('migrations/scheduler/0017_create_blog_lists.sql', 'utf8'));
+    const list = db.sqlite.prepare("INSERT INTO blog_lists VALUES (?, 'x', 1, 1)");
+    const recipe = db.sqlite.prepare(
+      "INSERT INTO blog_list_recipes VALUES (?, 0, 'x', 'x', '', NULL, '[]', NULL)"
+    );
+    for (const who of [PUBKEY, OTHER_PUBKEY]) for (const add of [list, recipe]) add.run(who);
+    expect((await request(db, '{}')).res.status).toBe(202);
+    for (const table of ['blog_lists', 'blog_list_recipes'])
+      expect(db.sqlite.prepare(`SELECT pubkey FROM ${table}`).all()).toEqual([
+        { pubkey: OTHER_PUBKEY }
+      ]);
   });
 
   it('stops renewal on renewing subscriptions only', async () => {
