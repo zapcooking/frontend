@@ -63,7 +63,7 @@ const sameTitle = (title: string) =>
 
 export interface Linkable extends KitchenLink {
   /** Something the cook should know before choosing it. */
-  about: '' | 'already-here' | 'same-title' | 'no-photo';
+  about: '' | 'already-here' | 'same-title' | 'no-photo' | 'no-recipe';
 }
 
 /**
@@ -85,9 +85,11 @@ export function linkable(
       ? 'already-here'
       : titles.has(sameTitle(link.title))
         ? 'same-title'
-        : link.image
-          ? ''
-          : 'no-photo';
+        : !link.image
+          ? 'no-photo'
+          : entry.reasons.includes('no-ingredients') && entry.reasons.includes('no-steps')
+            ? 'no-recipe'
+            : '';
     return [{ ...link, about }];
   });
 }

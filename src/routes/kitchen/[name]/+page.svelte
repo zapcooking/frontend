@@ -189,14 +189,14 @@
   $: searching = query.trim() !== '';
   $: results = searchRecipes(visible, query);
   $: onScreen = results.slice(0, shown);
-  $: links = searchRecipes(
-    page.links.filter(
-      (l) =>
-        !isEventMutedBy(muteList, { pubkey: page.pubkey, content: l.title }) &&
-        (!$hideImagelessRecipesSetting || isValidImageUrl(l.image))
-    ),
-    query
+  $: unmutedLinks = page.links.filter(
+    (l) => !isEventMutedBy(muteList, { pubkey: page.pubkey, content: l.title })
   );
+  $: visibleLinks = $hideImagelessRecipesSetting
+    ? unmutedLinks.filter((l) => isValidImageUrl(l.image))
+    : unmutedLinks;
+  $: linksWithoutPhoto = unmutedLinks.length - visibleLinks.length;
+  $: links = searchRecipes(visibleLinks, query);
   $: linksOnScreen = searching || allLinks ? links : links.slice(0, FIRST_LINKS);
   /** Someone whose recipes are all on their blog hasn't got an empty kitchen. */
   $: onlyLinks = status === 'done' && !recipes.length && page.links.length > 0;
@@ -215,6 +215,8 @@
   $: banner = page.banner
     ? responsiveImg(page.banner, [640, 960, 1600], '(min-width: 1024px) 56rem, 100vw')
     : null;
+  const hiddenText = (n: number) =>
+    n === 1 ? '1 recipe without a photo is hidden.' : `${n} recipes without photos are hidden.`;
   $: count = `${results.length} ${results.length === 1 ? 'recipe' : 'recipes'}`;
 </script>
 
@@ -349,7 +351,7 @@
       </section>
     {/if}
 
-    {#if links.length}
+    {#if links.length || (linksWithoutPhoto && !searching)}
       <section class="mt-8" aria-labelledby="links">
         <h2 id="links" class="mb-4 text-xl font-bold">On the blog</h2>
         <ul class="grid-cards">
@@ -373,6 +375,12 @@
               >Show all {links.length}</button
             >
           </div>
+        {/if}
+        {#if linksWithoutPhoto && !searching}
+          <p class="text-caption mt-6 text-sm">
+            {hiddenText(linksWithoutPhoto)}
+            <a href="/settings" class="underline">Change this in Settings</a>
+          </p>
         {/if}
       </section>
     {/if}
@@ -420,9 +428,7 @@
         {/if}
         {#if withoutPhoto && status === 'done' && !searching}
           <p class="text-caption mt-6 text-sm">
-            {withoutPhoto === 1
-              ? '1 recipe without a photo is hidden.'
-              : `${withoutPhoto} recipes without photos are hidden.`}
+            {hiddenText(withoutPhoto)}
             <a href="/settings" class="underline">Change this in Settings</a>
           </p>
         {/if}

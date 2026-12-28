@@ -113,21 +113,19 @@ export async function deleteUnusedLists(db: ListDb, now: number): Promise<number
   return lists.meta.changes;
 }
 
-const text = (value: unknown, most: number): value is string =>
-  typeof value === 'string' && value.length <= most;
+const MAX_ADDRESS = 2000;
+const MAX_TITLE = 1000;
 const isEntry = (e: ListedRecipe | null): e is ListedRecipe =>
   !!e &&
-  text(e.url, 2000) &&
-  text(e.title, 1000) &&
-  text(e.image, 2000) &&
+  [e.url, e.title, e.image].every((value) => typeof value === 'string') &&
   (e.publishedAt === null || Number.isInteger(e.publishedAt)) &&
   Array.isArray(e.reasons) &&
   e.reasons.length <= 20 &&
-  e.reasons.every((r) => text(r, 40));
+  e.reasons.every((r) => typeof r === 'string' && r.length <= 40);
 
 /**
  * What staff sent, or null when it isn't a list. Pages that aren't on the cook's connected
- * blog are left out and counted. Anything a list doesn't need, such as recipe text, is dropped.
+ * blog, or have a very long address, are left out and counted. Anything a list doesn't need, such as recipe text, is dropped.
  */
 export function checkedList(
   value: unknown,
@@ -136,11 +134,11 @@ export function checkedList(
   if (!Array.isArray(value) || !value.length || value.length > MAX_LISTED * 2) return null;
   if (!value.every(isEntry)) return null;
   const recipes = value
-    .filter((e) => isOnBlog(e.url, host))
+    .filter((e) => e.url.length <= MAX_ADDRESS && isOnBlog(e.url, host))
     .map(({ url, title, image, publishedAt, reasons }) => ({
       url,
-      title,
-      image,
+      title: title.slice(0, MAX_TITLE),
+      image: image.length <= MAX_ADDRESS ? image : '',
       publishedAt,
       reasons
     }));

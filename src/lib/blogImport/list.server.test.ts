@@ -259,6 +259,20 @@ describe('loading a list', () => {
     });
   });
 
+  it('leaves out only the very long address, not the whole file', async () => {
+    const long = `https://made-up.blog/${'x'.repeat(2000)}`;
+    const recipes = [
+      entry(1),
+      entry(2, { url: long }),
+      entry(3, { image: long }),
+      entry(4, { title: 'x'.repeat(1500) })
+    ];
+    expect(await load({ pubkey: cook.pubkey, recipes })).toMatchObject({ saved: 3, elsewhere: 1 });
+    expect(await openList(db, cook.pubkey, 'made-up.blog')).toMatchObject({
+      recipes: [entry(1), entry(3, { image: '' }), entry(4, { title: 'x'.repeat(1000) })]
+    });
+  });
+
   it('is for staff, allowed accounts, connected blogs and real lists only', async () => {
     const good = { pubkey: cook.pubkey, recipes: [entry(1)] };
     expect((await load(good, cook.sk)).status).toBe(403);
@@ -270,7 +284,6 @@ describe('loading a list', () => {
       [null],
       [{ ...entry(1), title: 5 }],
       [{ ...entry(1), reasons: 'no' }],
-      [{ ...entry(1), url: 'x'.repeat(2001) }],
       [{ ...entry(1), publishedAt: 1.5 }]
     ])
       expect((await load({ ...good, recipes })).status).toBe(400);

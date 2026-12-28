@@ -4,7 +4,8 @@
  *
  * POST { pubkey, recipes } -> { saved, elsewhere }
  *      Only titles, photo and page addresses, dates and reasons are kept, never recipe text.
- *      `elsewhere` counts pages that aren't on the cook's connected blog, which aren't saved.
+ *      `elsewhere` counts pages that aren't saved, because they aren't on the cook's connected
+ *      blog or their address is very long.
  *      409 `disconnected` without a connected blog, or when none of them are on it.
  *
  * NIP-98 gated to ADMIN_PUBKEYS.

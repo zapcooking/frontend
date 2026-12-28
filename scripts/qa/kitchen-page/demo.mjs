@@ -1166,6 +1166,7 @@ await visit('Links to a blog', { before: signedInAs(blogger) }, async (page) => 
   await shot(page, 'links-more');
   await saveButton(page).click();
   await page.getByText('Saved. Your page is on.').waitFor();
+  check('“Nothing is public” is gone once it’s saved', (await promise.count()) === 0);
   const saved = recordsBy(blogger);
   const body = JSON.parse(saved[0].event.content);
   check(
@@ -1244,6 +1245,15 @@ for (const [size, viewport] of [
     );
     await shot(page, 'links-disconnected');
   });
+await visit('My page, blog not connected', { before: signedInAs(blogger) }, async (page) => {
+  await goTo(page, `${ON}/my-kitchen/page`);
+  await page.getByText('because your blog isn’t connected. Connect it below.').waitFor();
+  page.on('dialog', (d) => d.accept());
+  await shot(page, 'links-my-page-disconnected');
+  await page.getByRole('button', { name: 'Delete my list' }).click();
+  await page.getByText('We don’t have a list of your recipes now.').waitFor();
+  check('a list can be deleted without a connected blog', true);
+});
 
 /** Signed in with a browser extension that says no to everything. */
 const refusing = (c) =>

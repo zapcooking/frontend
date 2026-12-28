@@ -95,7 +95,10 @@
     if (options !== 'ready') void loadOptions();
   }
 
+  let linksPart: KitchenLinks | undefined;
+
   function fill(settings: PageSettings) {
+    linksPart?.saving();
     ({ on, featured, collections } = settings);
     known = [
       ...settings.links,
@@ -225,6 +228,7 @@
         'Not saved. Each of your links needs a title and its own address that starts with https.'
       );
     saving = true;
+    linksPart?.saving();
     say('', false);
     const open = wasOpen();
     const sent: PageSettings = {
@@ -271,7 +275,7 @@
         );
       else if (result.state === 'too-big')
         say(
-          'Not saved, because there’s too much on your page for the network to take. Remove a few recipes from your blog, then try again.'
+          'Not saved, because there’s too much on your page for the network to take. Choose fewer recipes under “Recipes on your blog”, then try again.'
         );
       else if (result.state === 'locked') state = 'locked';
     } catch (error) {
@@ -437,8 +441,16 @@
       most={MAX_COLLECTIONS}
       bind:chosen={collections}
     />
-    {#if blog || linked.length}
-      <KitchenLinks {pubkey} {blog} own={recipes} ownState={options} bind:linked bind:known />
+    {#if blog !== undefined || linked.length}
+      <KitchenLinks
+        bind:this={linksPart}
+        {pubkey}
+        {blog}
+        own={recipes}
+        ownState={options}
+        bind:linked
+        bind:known
+      />
     {/if}
     <KitchenMoreLinks bind:rows={places} />
   </fieldset>

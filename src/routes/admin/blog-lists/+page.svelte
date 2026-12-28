@@ -63,7 +63,7 @@
       const answer = await res.json();
       if (!res.ok) return say(`Not saved. ${PROBLEMS[answer.error] ?? `HTTP ${res.status}`}`);
       say(
-        `Saved ${answer.saved} for the cook to choose from.${answer.elsewhere ? ` Left out ${answer.elsewhere} that aren’t on their blog.` : ''} Now delete ${file.name} from your computer, because it has full recipes in it.`,
+        `Saved ${answer.saved} for the cook to choose from.${answer.elsewhere ? ` Left out ${answer.elsewhere} that aren’t on their blog, or have a very long address.` : ''} Now delete ${file.name} from your computer, because it has full recipes in it.`,
         false
       );
     } catch (error) {
