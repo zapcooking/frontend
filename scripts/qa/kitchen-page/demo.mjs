@@ -823,6 +823,12 @@ net.onFrame((f) => {
 });
 const recordsBy = (cook) => records.filter((r) => r.event.pubkey === cook.pk);
 const group = (page, name) => page.getByRole('region', { name });
+/** Below the header, which stays at the top. */
+const toTop = (part) =>
+  part.evaluate((e) => {
+    e.style.scrollMarginTop = '5rem';
+    e.scrollIntoView({ block: 'start' });
+  });
 const chosenIn = (page, name) => group(page, name).locator('ol .name').allTextContents();
 const focusedLabel = (page) =>
   page.evaluate(() => document.activeElement?.getAttribute('aria-label') ?? '');
@@ -1036,7 +1042,7 @@ await visit('My page, refused', { before: signedInAs(unlucky) }, async (page) =>
 });
 
 // ── Your blog ────────────────────────────────────────────────────
-const blogPart = (page) => page.getByRole('region', { name: 'Your blog' });
+const blogPart = (page) => page.getByRole('region', { name: 'Your blog', exact: true });
 await visit('Your blog', { before: signedInAs(maker) }, async (page) => {
   // Different each time, because a blog stays with the account that proved it.
   const host = `mia-${maker.pk.slice(0, 12)}.blog`;
@@ -1051,6 +1057,8 @@ await visit('Your blog', { before: signedInAs(maker) }, async (page) => {
   const says = (text) => part.getByRole('status').getByText(text).waitFor();
   const check_ = part.getByRole('button', { name: 'Check' });
 
+  await toTop(group(page, 'Recipes on your blog'));
+  await shot(page, 'links-no-blog');
   await address.fill('site.com/@mia');
   await check_.click();
   await says(/Blogs inside another website/);
@@ -1151,7 +1159,7 @@ await visit('Links to a blog', { before: signedInAs(blogger) }, async (page) => 
   const wide = await page.evaluate(() => document.documentElement.scrollWidth);
   check('My page with links is no wider than a phone', wide <= 375, wide);
   const promise = page.getByText('Nothing is public until you save.');
-  await part.evaluate((e) => e.scrollIntoView({ block: 'start' }));
+  await toTop(part);
   check('“Nothing is public” is on the first screen', (await promise.boundingBox()).y < 600);
   await shot(page, 'links-choose');
 
@@ -1167,6 +1175,7 @@ await visit('Links to a blog', { before: signedInAs(blogger) }, async (page) => 
   await saveButton(page).click();
   await page.getByText('Saved. Your page is on.').waitFor();
   check('“Nothing is public” is gone once it’s saved', (await promise.count()) === 0);
+  await shot(page, 'links-saved');
   const saved = recordsBy(blogger);
   const body = JSON.parse(saved[0].event.content);
   check(
@@ -1197,8 +1206,9 @@ await visit('Links to a blog', { before: signedInAs(blogger) }, async (page) => 
 });
 const linkCards = (page) => page.locator('section[aria-labelledby=links] li');
 for (const [size, viewport] of [
-  ['phone', PHONE],
-  ['computer', { width: 1280, height: 900 }]
+  ['computer', { width: 1280, height: 900 }],
+  // Last, because it ends by disconnecting the blog.
+  ['phone', PHONE]
 ])
   await visit(`A page with links, ${size}`, { viewport }, async (page, { context }) => {
     await goTo(page, `${ON}/kitchen/ben?fresh`);
@@ -1243,12 +1253,14 @@ for (const [size, viewport] of [
       (await linkCards(page).count()) === 0 &&
         (await page.getByRole('link', { name: /^Visit/ }).count()) === 0
     );
+    if (await search(page).inputValue()) await search(page).fill('');
     await shot(page, 'links-disconnected');
   });
 await visit('My page, blog not connected', { before: signedInAs(blogger) }, async (page) => {
   await goTo(page, `${ON}/my-kitchen/page`);
   await page.getByText('because your blog isn’t connected. Connect it below.').waitFor();
   page.on('dialog', (d) => d.accept());
+  await toTop(group(page, 'Recipes on your blog'));
   await shot(page, 'links-my-page-disconnected');
   await page.getByRole('button', { name: 'Delete my list' }).click();
   await page.getByText('We don’t have a list of your recipes now.').waitFor();
