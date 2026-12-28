@@ -243,6 +243,7 @@ export function turnOffHere(prev: SyncState): SyncState {
 
 /** The answer to `ask`: those left out count as removed (rule 14). */
 export function answerHeld(prev: SyncState, leaveOut: readonly string[], now: number): SyncState {
+  if (prev.mode !== 'on') return prev;
   const s = copy(prev);
   for (const address of s.held) {
     const have = s.favorites[address];
@@ -610,7 +611,10 @@ export function prepareTurnOn(
     return { status: 'notNow', why: read.status };
   }
   const createdAt = read.status === 'none' ? 0 : read.createdAt;
-  if (prev && createdAt < prev.seen) return { status: 'notNow', why: 'old' };
+  // None at all isn't an old one: the cook's relays may have changed or dropped it.
+  if (prev && read.status !== 'none' && createdAt < prev.seen) {
+    return { status: 'notNow', why: 'old' };
+  }
   const opened = openRecord(prev ?? newState(), read, clock, newId);
   const base = opened.state;
   const here: LocalItems = opened.forgotten ? { ...local, fields: {}, favorites: {} } : local;

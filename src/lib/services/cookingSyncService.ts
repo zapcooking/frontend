@@ -147,15 +147,22 @@ function keep(items: CookingItems, pubkey: string, opened: Opened, last: LastOpe
   store(items, pubkey, { state: opened.state, last: forgetText(opened.state, last) });
 }
 
-/** Once its items no longer count, only the lists of an opened record are kept here. */
+/**
+ * Once its items don't count here, only the lists of an opened record are kept: after a
+ * forget or a stop, and whenever sync is off. Otherwise what the cook forgot could still
+ * be read in this browser. A newer app's record stays marked as one.
+ */
 function forgetText(state: SyncState, last: LastOpened | null): LastOpened | null {
-  if (!last?.text) return last;
+  if (!last?.text || last.listsOnly) return last;
   const parsed = parseRecord(last.text, last.createdAt);
-  if (parsed.status !== 'ok') return last;
+  if (parsed.status === 'unreadable') return { ...last, text: null };
   const { forgets, stops, markersSince, autoMemory } = parsed.record;
-  if (sameIds(forgets, state.forgets) && sameIds(stops, state.stops)) return last;
+  const counts = sameIds(forgets, state.forgets) && sameIds(stops, state.stops);
+  if (state.mode === 'on' && counts) return last;
   const bare: CookingRecord = { ...emptyRecord(), forgets, stops, markersSince, autoMemory };
-  return { ...last, text: serializeRecord(bare) };
+  const { schemaVersion } = JSON.parse(last.text);
+  const text = JSON.stringify({ ...JSON.parse(serializeRecord(bare)), schemaVersion });
+  return { ...last, text, listsOnly: true };
 }
 
 // ── Reading ─────────────────────────────────────────────────────
@@ -198,12 +205,12 @@ async function look(
   return event;
 }
 
-/** Unlocks it, unless it's the one opened last time. */
+/** Unlocks it, unless it's the one opened last time. `whole`: its items are needed, not just the lists. */
 async function open(
   event: NDKEvent | null,
   pubkey: string,
   last: LastOpened | null,
-  again?: AskAgain
+  { again, whole = false }: { again?: AskAgain; whole?: boolean } = {}
 ): Promise<Found> {
   if (!event) return { read: { status: 'none' }, last: null, id: '' };
   const [id, createdAt] = [event.id, event.created_at ?? 0];
@@ -211,8 +218,11 @@ async function open(
   if (last?.id === id && last.text === null && !again) {
     return { read: unreadable, last, id, problem: 'unreadable' };
   }
-  let text = last?.id === id ? last.text : null;
+  const enough = last?.id === id && !(whole && last.listsOnly);
+  let text = enough ? last.text : null;
+  let listsOnly = enough && last.listsOnly;
   if (text === null) {
+    listsOnly = undefined;
     try {
       await whenExtensionRestored();
       checkAccount(pubkey);
@@ -238,7 +248,7 @@ async function open(
   }
   return {
     read: { status: parsed.status, createdAt, record: parsed.record },
-    last: { id, createdAt, text },
+    last: { id, createdAt, text, ...(listsOnly ? { listsOnly } : {}) },
     id,
     problem: parsed.status === 'newer' ? 'newer' : undefined
   };
@@ -328,10 +338,10 @@ function send(
     const stored = load(items, pubkey);
     if (stored) {
       const { id } = signed.event;
-      store(items, pubkey, {
-        state: saveAccepted(stored.state, save),
-        last: { id, createdAt: save.createdAt, text: signed.text }
-      });
+      const state = saveAccepted(stored.state, save);
+      // The cook may have forgotten everything while it was on its way.
+      const last = forgetText(state, { id, createdAt: save.createdAt, text: signed.text });
+      store(items, pubkey, { state, last });
     }
     return 'sent';
   });
@@ -381,7 +391,9 @@ async function run(items: CookingItems, pubkey: string, again?: AskAgain): Promi
       const clock = await checkClock();
       const ids = load(items, pubkey)!.state.unsentIds.length > 0;
       const event = await look(pubkey, { tapped: !!again, ids });
-      const found = await open(event, pubkey, load(items, pubkey)!.last, i ? undefined : again);
+      const found = await open(event, pubkey, load(items, pubkey)!.last, {
+        again: i ? undefined : again
+      });
       const opened = take(items, pubkey, found, clock);
       report(result, opened);
       result.problem = opened.waiting ? clockProblem(clock) : found.problem;
@@ -455,6 +467,23 @@ export function noteNow(items: CookingItems, pubkey: string): void {
 // ── What the cook can do ────────────────────────────────────────
 
 /**
+ * Clears this device only, while sync is off here. Nothing is sent, and the synced copy
+ * stays. False, and nothing changes, when sync is on: clearing would reach the others.
+ */
+export function forgetCookingHere(items: CookingItems, pubkey: string): boolean {
+  if (!signedIn(pubkey)) return false;
+  try {
+    const stored = load(items, pubkey);
+    if (stored?.state.mode === 'on') return false;
+    if (!items.clear(pubkey)) return false;
+    if (stored) store(items, pubkey, { ...stored, last: forgetText(stored.state, stored.last) });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
  * Clears this device now, and the others when they next open. The id is stored
  * at once, so it goes out later if it can't now. False: this device wasn't cleared.
  */
@@ -499,7 +528,10 @@ function change(
   }
 }
 
-/** The answer to `ask`. Those left out are removed here too. */
+/**
+ * The answer to `ask`. Those left out are removed here too. False, and nothing changes,
+ * when sync is no longer on: it may have stopped while the question was open.
+ */
 export function answerFavorites(
   items: CookingItems,
   pubkey: string,
@@ -508,8 +540,11 @@ export function answerFavorites(
   if (!signedIn(pubkey)) return false;
   try {
     const stored = load(items, pubkey);
-    if (!stored) return false;
-    const state = answerHeld(stored.state, leaveOut, Math.floor(Date.now() / 1000));
+    if (stored?.state.mode !== 'on') return false;
+    const now = Math.floor(Date.now() / 1000);
+    // Whatever else the cook changed here isn't written over.
+    const noted = noteChanges(stored.state, local(items, pubkey), now);
+    const state = answerHeld(noted, leaveOut, now);
     if (!items.write(pubkey, state)) return false;
     store(items, pubkey, { ...stored, state });
     return true;
@@ -529,6 +564,14 @@ export const startTurnOn = (
   items: CookingItems,
   pubkey: string,
   again?: AskAgain
+): Promise<TurnOnStart> => prepare(items, pubkey, null, again);
+
+/** `opened`: what the cook looked at, so that the signer isn't asked again to confirm. */
+const prepare = (
+  items: CookingItems,
+  pubkey: string,
+  opened: LastOpened | null,
+  again?: AskAgain
 ): Promise<TurnOnStart> =>
   oneAtATime(async (): Promise<TurnOnStart> => {
     try {
@@ -536,7 +579,8 @@ export const startTurnOn = (
       const clock = await checkClock();
       const event = await look(pubkey, { tapped: !!again, ids: false });
       const stored = load(items, pubkey);
-      const found = await open(event, pubkey, stored?.last ?? null, again);
+      const last = opened?.id === event?.id ? opened : (stored?.last ?? null);
+      const found = await open(event, pubkey, last, { again, whole: true });
       if (found.problem === 'locked') return { status: 'stopped', problem: 'locked' };
       const fresh = load(items, pubkey);
       const plan = prepareTurnOn(
@@ -571,7 +615,7 @@ export async function confirmTurnOn(
   | { status: 'stopped'; problem: SyncProblem }
   | { status: 'on'; result: SyncResult }
 > {
-  const next = await startTurnOn(items, pubkey);
+  const next = await prepare(items, pubkey, started.found.last);
   if (next.status === 'stopped') return next;
   const seen = ({ found, plan }: typeof started) =>
     JSON.stringify([found.id, plan.preview, plan.forgotten]);
@@ -601,10 +645,13 @@ export const replaceCookingRecord = (items: CookingItems, pubkey: string): Promi
       noteNow(items, pubkey);
       const clock = await checkClock();
       const event = await look(pubkey, { tapped: true, ids: false });
-      const stored = load(items, pubkey);
-      if (!stored || !event) throw new Stop('busy');
-      const found = await open(event, pubkey, stored.last);
+      if (!event) throw new Stop('busy');
+      const found = await open(event, pubkey, load(items, pubkey)?.last ?? null);
       if (!clock.right) throw new Stop(clockProblem(clock));
+      // Loaded after the signer: the cook may have forgotten or changed something meanwhile.
+      noteNow(items, pubkey);
+      const stored = load(items, pubkey);
+      if (!stored) throw new Stop('busy');
       const replaced = replaceUnreadable(stored.state, found.read, clock, newId());
       if (!replaced) throw new Stop('busy');
       store(items, pubkey, { state: replaced.state, last: found.last });

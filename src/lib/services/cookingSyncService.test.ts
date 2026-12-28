@@ -43,6 +43,7 @@ import {
   answerFavorites,
   confirmTurnOn,
   forgetCooking,
+  forgetCookingHere,
   noteNow,
   replaceCookingRecord,
   startTurnOn,
@@ -591,6 +592,158 @@ describe('the signer and the account', () => {
     vi.mocked(encrypt).mockResolvedValue({ ciphertext: 'x', method: 'nip04' });
     expect(await one.turnOn()).toMatchObject({ result: { synced: false, problem: 'locked' } });
     expect(sent).toEqual([]);
+  });
+});
+
+describe('something changes while the cook or the signer is busy', () => {
+  const both = async () => {
+    one.set(4, [SOUP, STEW]);
+    await one.turnOn();
+    await two.turnOn();
+    later();
+  };
+
+  it('answering the favorites question changes nothing once sync has stopped', async () => {
+    await both();
+    const before = one.has();
+    stopCookingEverywhere(two.use().items, A);
+    await two.sync();
+    later();
+    await one.sync();
+    expect(one.mode()).toBe('stopped');
+    expect(answerFavorites(one.use().items, A, [SOUP])).toBe(false);
+    expect(one.has()).toEqual(before);
+    // Turned off in another tab.
+    const here = two.has();
+    await two.turnOn();
+    stopCookingHere(two.items, A);
+    expect(answerFavorites(two.items, A, [])).toBe(false);
+    expect(two.has()).toEqual(here);
+  });
+
+  it('answering it does not write over a change that was not noted yet', async () => {
+    await both();
+    writeKeepers(one.use().storage, A, [keeper(SOUP)]);
+    expect(answerFavorites(one.items, A, [])).toBe(true);
+    expect(one.has().favorites).toEqual([SOUP]);
+  });
+
+  const unreadable = () => {
+    const content = nip44.v2.encrypt('junk', key);
+    const tags = sent[0].tags;
+    relays[0].events.push(
+      finalizeEvent({ kind: COOKING_SYNC_KIND, created_at: clock, tags, content }, alice)
+    );
+  };
+
+  it('a forget while "Replace it" waits for the signer is kept', async () => {
+    await both();
+    unreadable();
+    vi.mocked(decrypt).mockRejectedValueOnce(new Error('signer offline'));
+    expect(await one.sync()).toMatchObject({ problem: 'locked' });
+    vi.mocked(decrypt).mockImplementationOnce(async () => {
+      forgetCooking(one.items, A);
+      return 'junk';
+    });
+    expect(await replaceCookingRecord(one.items, A)).toMatchObject({ synced: true });
+    expect(opened()).toMatchObject({ fields: {}, favorites: {} });
+    expect(opened().forgets).toHaveLength(1);
+    expect(one.has().favorites).toEqual([]);
+  });
+});
+
+describe('sync turned off here, and relays no longer have the record', () => {
+  it('can be turned on again, and tells the others what they missed', async () => {
+    one.set(4, [SOUP]);
+    await one.turnOn();
+    forgetCooking(one.items, A);
+    await one.sync();
+    stopCookingHere(one.items, A);
+    for (const r of relays) r.events = [];
+    later(400 * 86400);
+    one.set(5, [STEW]);
+    expect(await one.turnOn()).toMatchObject({ status: 'on', result: { synced: true } });
+    expect(Object.keys(opened().favorites)).toEqual([STEW]);
+    expect(opened().forgets).toHaveLength(1);
+  });
+});
+
+describe('what stays readable in this browser', () => {
+  const stored = () => one.storage.getItem(cookingSyncStorageKey(A)!)!;
+  beforeEach(async () => {
+    one.set(4, [SOUP]);
+    await one.turnOn();
+    await two.turnOn();
+    later();
+    expect(stored()).toMatch(/soup/);
+  });
+
+  it('nothing the cook forgot, after "On this device" with sync off', async () => {
+    expect(forgetCookingHere(one.items, A)).toBe(false);
+    expect(one.has().favorites).toEqual([SOUP]);
+    stopCookingHere(one.use().items, A);
+    expect(forgetCookingHere(one.items, A)).toBe(true);
+    expect(stored()).not.toMatch(/soup|household/);
+    const before = sent.length;
+    await one.sync();
+    // Another device saves a new version. It's opened here, for its lists only.
+    two.set(6, [SOUP, STEW]);
+    await two.sync();
+    await one.sync();
+    expect(stored()).not.toMatch(/soup|stew|household/);
+    expect([one.has().favorites, sent.length]).toEqual([[], before + 1]);
+  });
+
+  it('turning sync on again still shows and keeps everything in the record', async () => {
+    stopCookingHere(one.use().items, A);
+    forgetCookingHere(one.items, A);
+    await one.sync();
+    vi.mocked(decrypt).mockClear();
+    const start = await startTurnOn(one.use().items, A);
+    if (start.status !== 'ready') throw new Error(start.problem);
+    expect(start.plan.preview.addsHere).toEqual(['fields.householdServings', `favorites.${SOUP}`]);
+    await confirmTurnOn(one.items, A, start, { leaveOut: [], use: {} });
+    expect(one.has()).toMatchObject({ servings: 4, favorites: [SOUP] });
+    expect(Object.keys(opened().favorites)).toEqual([SOUP]);
+    // Looking and confirming ask the signer once.
+    expect(decrypt).toHaveBeenCalledTimes(1);
+  });
+
+  it('nothing the cook forgot, while a newer app’s record is the last one opened', async () => {
+    const text = nip44.v2
+      .decrypt(newest().content, key)
+      .replace('"schemaVersion":1', '"schemaVersion":2');
+    const content = nip44.v2.encrypt(text, key);
+    const tags = sent[0].tags;
+    relays[0].events.push(
+      finalizeEvent({ kind: COOKING_SYNC_KIND, created_at: clock, tags, content }, alice)
+    );
+    expect(await one.sync()).toMatchObject({ problem: 'newer' });
+    vi.mocked(decrypt).mockClear();
+    reachable = false;
+    forgetCooking(one.items, A);
+    await one.sync();
+    expect(stored()).not.toMatch(/soup|household/);
+    reachable = true;
+    later();
+    // Still taken for a newer app's: only the lists replace it.
+    expect(await one.sync()).toMatchObject({ mode: 'on' });
+    expect(records().at(-1)!.id).toBe(newest().id);
+    expect(opened()).toMatchObject({ fields: {}, favorites: {} });
+    expect(opened().forgets).toHaveLength(1);
+    expect(decrypt).not.toHaveBeenCalled();
+  });
+
+  it('nothing the cook forgot while a save was on its way', async () => {
+    one.set(5, [SOUP, STEW]);
+    const send = NDKEvent.prototype.publish;
+    vi.spyOn(NDKEvent.prototype, 'publish').mockImplementationOnce(async function (this: NDKEvent) {
+      const took = await send.call(this);
+      forgetCooking(one.items, A);
+      return took;
+    });
+    await one.sync();
+    expect(stored()).not.toMatch(/soup|stew|household/);
   });
 });
 

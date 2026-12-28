@@ -13,6 +13,11 @@ export interface LastOpened {
   createdAt: number;
   /** Null: it couldn't be opened. It isn't tried again until the cook asks. */
   text: string | null;
+  /**
+   * Only the lists and the automatic memory setting are kept in `text`. Never turn sync
+   * on from this: the record's favorites and preferences would seem to be gone.
+   */
+  listsOnly?: true;
 }
 export interface StoredSync {
   state: SyncState;

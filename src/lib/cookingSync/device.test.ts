@@ -165,6 +165,46 @@ it('turned off here, then forgotten elsewhere: it is kept, and shown before it i
   });
 });
 
+describe('an older record than one already seen (rule 17)', () => {
+  const first = on(local({ favorites: { [SOUP]: day } }));
+  const old = first.save!;
+  const saved = saveAccepted(first.state, old);
+  const removed = openRecord(noteChanges(saved, local(), NOW + 5), read(old), at(NOW + 5), newId);
+  const state = saveAccepted(removed.state, removed.save!);
+
+  it('its items are not taken in, whatever their dates', () => {
+    const wrong = structuredClone(old);
+    // Later than anything here, so only the record's age keeps them out.
+    wrong.record.favorites[STEW] = { ...day, at: NOW + 500 };
+    wrong.record.fields.householdServings = { value: 9, at: NOW + 500 };
+    const { items, save } = openRecord(state, read(wrong), at(NOW + 600), newId);
+    expect(items!.fields).toEqual({});
+    expect(Object.keys(items!.favorites).filter((k) => !items!.favorites[k].removed)).toEqual([]);
+    expect(save!.record.favorites[STEW]).toBeUndefined();
+  });
+
+  it('its ids still count', () => {
+    const with1 = structuredClone(old);
+    with1.record.forgets = ['f1'];
+    const { forgotten, state: next } = openRecord(state, read(with1), at(NOW + 600), newId);
+    expect([forgotten, next.forgets]).toEqual([true, ['f1']]);
+  });
+});
+
+it('no record at all is not an older one: sync can be turned on again', () => {
+  const off = turnOffHere({ ...on().state, forgets: ['f1'], seen: NOW + 50 });
+  const items = local({ favorites: { [SOUP]: day } });
+  const ready = prepareTurnOn(off, NONE, items, at(NOW + 90), newId);
+  if (ready.status !== 'ready') throw new Error(ready.why);
+  const { save } = turnOn(ready, NONE, items, { leaveOut: [], use: {} }, at(NOW + 90), newId);
+  expect(save!.record).toMatchObject({ forgets: ['f1'], favorites: { [SOUP]: day } });
+});
+
+it('the favorites question changes nothing once sync is off', () => {
+  const state = { ...turnOffHere(on().state), held: [SOUP] };
+  expect(answerHeld(state, [SOUP], NOW)).toBe(state);
+});
+
 describe('a record that cannot be opened (rules 26 and 27)', () => {
   const locked: RecordRead = { status: 'unreadable', createdAt: NOW + 20 };
   const mine = () => on(local({ favorites: { [SOUP]: day }, autoMemory: 'on' })).state;
