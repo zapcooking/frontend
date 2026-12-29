@@ -69,8 +69,9 @@ export function withoutBlockedComments<T extends CommentLike>(events: T[], isBlo
 }
 
 /**
- * The same subscription with moderation applied to `events`, re-filtered
- * whenever `version` changes (the admin overlay arriving). `addLocal` and
+ * The same subscription with moderation applied to `events`. It goes by `all`,
+ * so replies under a blocked comment stay away when its author deletes it.
+ * Re-filtered whenever `version` changes (the admin overlay arriving). `addLocal` and
  * `eosed` pass through; `stop` stays the owner's to call on the original.
  */
 export function moderatedSubscription(
@@ -79,7 +80,13 @@ export function moderatedSubscription(
   isBlocked: IsBlocked
 ): CommentSubscription {
   return {
-    events: derived([sub.events, version], ([$events]) => withoutBlockedComments($events, isBlocked)),
+    events: derived([sub.events, sub.all, version], ([$events, $all]) => {
+      const allowed = withoutBlockedComments($all, isBlocked);
+      if (allowed === $all) return $events;
+      const kept = new Set(allowed);
+      return $events.filter((e) => kept.has(e));
+    }),
+    all: sub.all,
     eosed: sub.eosed,
     addLocal: (ev) => sub.addLocal(ev),
     stop: () => sub.stop()
