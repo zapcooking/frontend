@@ -97,7 +97,11 @@ it('keeps the figure during a refresh', async () => {
   m.loading.set(true);
   await shown();
   expect(line()).toContain('210');
+  expect(document.querySelector('.balance-line.pulse')).not.toBeNull();
   expect(spinner()).toBeNull();
+  m.loading.set(false);
+  await shown();
+  expect(document.querySelector('.balance-line.pulse')).toBeNull();
 });
 
 it('stops turning when no balance came', async () => {

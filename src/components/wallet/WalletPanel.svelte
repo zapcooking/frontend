@@ -759,6 +759,8 @@
   let isUpdatingStableBalance = false;
   $: hasStableBalance = $stableBalance.balance > 0n;
   $: showStableBalanceAsPrimary = $stableBalance.active || hasStableBalance;
+  /** Held in dollars, but not synced: neither that 0 nor the sats are the balance. */
+  $: unsureDollars = $payer === 'spark' && showStableBalanceAsPrimary && !!$stableBalance.unsure;
 
   async function updateStableBalance(enabled: boolean) {
     isUpdatingStableBalance = true;
@@ -2912,14 +2914,16 @@
           ? $weblnBalance
           : kind === 'bitcoin-connect'
             ? $bitcoinConnectBalance
-            : $walletBalance}
+            : unsureDollars
+              ? null
+              : $walletBalance}
         askable={kind === 'webln' && $weblnConnected}
         unavailable={kind === 'webln'
           ? !$weblnBalanceLoading
           : kind === 'bitcoin-connect'
             ? !$bitcoinConnectBalanceLoading
-            : !$walletLoading && !isLoadingHistory}
-        stable={kind === 'spark' && showStableBalanceAsPrimary
+            : !$walletLoading && !isLoadingHistory && !$sparkSyncing}
+        stable={kind === 'spark' && showStableBalanceAsPrimary && !unsureDollars
           ? `$${formatStableBalance($stableBalance.balance, $stableBalance.decimals)} ${$stableBalance.label}`
           : null}
         note={kind !== 'spark'
@@ -2936,7 +2940,7 @@
           ? $weblnBalanceLoading
           : kind === 'bitcoin-connect'
             ? $bitcoinConnectBalanceLoading
-            : $walletLoading || isLoadingHistory}
+            : $walletLoading || isLoadingHistory || (kind === 'spark' && $sparkSyncing)}
         compact={isPanelScrolled || dashboardView !== 'home'}
         locked={isDeletingWallet || isSending || isSendingOnchain}
         needsAttention={kind === 'spark' && $sparkWalletInitialized && !$sparkLightningAddressStore}
@@ -5868,20 +5872,21 @@
      flight — keeps the value readable instead of replacing it with a
      skeleton. */
   :global(.balance-refreshing) {
-    animation: balance-refresh-pulse 1.4s ease-in-out infinite;
+    animation: balance-refresh-pulse 1.1s ease-in-out infinite;
   }
   @keyframes balance-refresh-pulse {
     0%,
     100% {
-      opacity: 1;
+      opacity: 0.35;
     }
     50% {
-      opacity: 0.5;
+      opacity: 1;
     }
   }
   @media (prefers-reduced-motion: reduce) {
     :global(.balance-refreshing) {
       animation: none;
+      opacity: 0.55;
     }
   }
 

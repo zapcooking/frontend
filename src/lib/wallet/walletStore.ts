@@ -438,7 +438,8 @@ if (browser) {
     const active = get(wallets).find((w) => w.active);
     if (active) {
       const cached = getCachedBalance(active.id);
-      if (cached !== null) {
+      // A saved 0 may only mean the wallet hadn't synced: wait for its answer.
+      if (cached) {
         walletBalance.set(cached);
       }
     }

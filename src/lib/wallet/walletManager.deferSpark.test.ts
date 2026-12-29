@@ -149,6 +149,15 @@ describe('initializeWalletManager deferSpark option', () => {
     expect(get(walletBalance)).toBe(12345);
   });
 
+  it('keeps the balance on screen while Spark has not synced', async () => {
+    m.refreshSparkBalance.mockResolvedValueOnce(null as never);
+    const { initializeWalletManager } = await import('./walletManager');
+    const { walletBalance } = await import('./walletStore');
+    walletBalance.set(500);
+    await initializeWalletManager({ deferSpark: false });
+    expect(get(walletBalance)).toBe(500);
+  });
+
   it('leaves Spark off when both startup calls defer it', async () => {
     const { initializeWalletManager } = await import('./walletManager');
     await Promise.all([

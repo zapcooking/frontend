@@ -16,6 +16,10 @@ const h = vi.hoisted(() => ({
   holdClose: null as null | Promise<void>,
   holdBalance: null as null | Promise<void>,
   holdPhrase: null as null | Promise<void>,
+  holdSync: null as null | Promise<void>,
+  /** Set for a wallet that reports this instead. */
+  sats: null as null | number,
+  dollars: 0,
   connectError: null as null | Error,
   phraseReads: 0,
   phrases: new Map<string, string>()
@@ -58,7 +62,7 @@ vi.mock('@breeztech/breez-sdk-spark/web', () => ({
       seed: seed.mnemonic,
       open: true,
       closes: 0,
-      balance: async () => seed.mnemonic.length
+      balance: async () => h.sats ?? seed.mnemonic.length
     };
     h.sdks.push(sdk);
     await h.holdConnect;
@@ -72,15 +76,18 @@ vi.mock('@breeztech/breez-sdk-spark/web', () => ({
       },
       getInfo: async () => {
         await h.holdBalance;
-        return { balanceSats: await sdk.balance(), tokenBalances: new Map() };
+        return { balanceSats: await sdk.balance(), tokenBalances: h.dollars
+            ? new Map([['usdb', { balance: h.dollars, tokenMetadata: { identifier: USDB, decimals: 6 } }]])
+            : new Map() };
       },
       getUserSettings: async () => ({}),
-      syncWallet: async () => ({}),
+      syncWallet: async () => (await h.holdSync, {}),
       getLightningAddress: async () => null
     };
   }
 }));
 
+const USDB = 'btkn1xgrvjwey5ngcagvap2dzzvsy4uk8ua9x69k82dwvt5e7ef9drm9qztux87';
 const ALICE = 'a'.repeat(64);
 const BOB = 'b'.repeat(64);
 
@@ -103,6 +110,9 @@ beforeEach(async () => {
     holdClose: null,
     holdBalance: null,
     holdPhrase: null,
+    holdSync: null,
+    sats: null,
+    dollars: 0,
     connectError: null,
     phraseReads: 0
   });
@@ -355,5 +365,35 @@ describe('connecting the Spark wallet', () => {
     await vi.advanceTimersByTimeAsync(10000);
     expect(await bob).toBe(true);
     expect(get(spark.walletInitialized)).toBe(true);
+  });
+});
+
+describe('the balance before the first sync', () => {
+  it("isn't 0: that is only known once it has synced", async () => {
+    const sync = hold();
+    Object.assign(h, { sats: 0, holdSync: sync.promise });
+    await spark.initializeSdk(ALICE, 'alice seed', 'key');
+    expect(get(spark.walletBalance)).toBeNull();
+    expect(await spark.refreshBalance()).toBeNull();
+    expect(get(spark.stableBalance).unsure).toBe(true);
+    sync.release();
+    await vi.waitFor(() => expect(get(spark.walletBalance)).toBe(0n));
+    await vi.waitFor(() => expect(get(spark.stableBalance).unsure).toBe(false));
+  });
+
+  it('is shown when there is something in it, sats or dollars', async () => {
+    Object.assign(h, { sats: 21, dollars: 5_000_000, holdSync: hold().promise });
+    await spark.initializeSdk(ALICE, 'alice seed', 'key');
+    expect(get(spark.walletBalance)).toBe(21n);
+    expect(get(spark.stableBalance)).toMatchObject({ balance: 5_000_000n, unsure: false });
+  });
+
+  it('starts over with the next wallet', async () => {
+    await spark.initializeSdk(ALICE, 'alice seed', 'key');
+    await settle();
+    await spark.disconnectWallet();
+    Object.assign(h, { sats: 0, holdSync: hold().promise });
+    await spark.initializeSdk(BOB, 'bob seed', 'key');
+    expect(get(spark.walletBalance)).toBeNull();
   });
 });

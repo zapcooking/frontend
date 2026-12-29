@@ -72,7 +72,7 @@
   // A balance that never came. Between reads there are short gaps, so it takes a while to say so.
   let gaveUp = false;
   let giveUp: ReturnType<typeof setTimeout> | undefined;
-  $: waitFor(balanceSats === null && !balanceLoading && !$sparkSyncing && !checkPending);
+  $: waitFor(unknown && !checking && !checkPending);
   function waitFor(idle: boolean) {
     clearTimeout(giveUp);
     gaveUp = false;
@@ -88,6 +88,10 @@
   $: showStableBalance =
     $payer === 'spark' &&
     ($stableBalance.active || $stableBalance.balance > 0n);
+
+  $: unknown = showStableBalance ? !!$stableBalance.unsure : balanceSats === null;
+  $: checking = balanceLoading || ($payer === 'spark' && $sparkSyncing);
+  $: waiting = unknown && $balanceVisible && !gaveUp;
 
   $: unitLabel = $displayCurrency === 'SATS' ? 'sats' : $displayCurrency;
 
@@ -147,19 +151,21 @@
           <div class="min-w-0 leading-tight">
             {#if nameOnly}
               <div class="balance-line"><span class="truncate">{$weblnWalletName}</span></div>
+            {:else if waiting}
+              <div class="flex"><Spinner size="16px" label="Loading balance" /></div>
             {:else if showStableBalance}
-              <div class="balance-line">
-                {#if $balanceVisible}
+              <div class="balance-line" class:pulse={checking}>
+                {#if $balanceVisible && unknown}
+                  --
+                {:else if $balanceVisible}
                   ${formatStableBalance($stableBalance.balance, $stableBalance.decimals)}
                   {$stableBalance.label}
                 {:else}
                   $••• {$stableBalance.label}
                 {/if}
               </div>
-            {:else if balanceSats === null && $balanceVisible && !gaveUp}
-              <div class="flex"><Spinner size="16px" label="Loading balance" /></div>
             {:else}
-              <div class="balance-line">
+              <div class="balance-line" class:pulse={checking}>
                 <DenominatedBalance
                   sats={balanceSats}
                   visible={$balanceVisible}
@@ -291,6 +297,25 @@
     line-height: 1.1;
     white-space: nowrap;
     overflow: hidden;
+  }
+  /* Known, and being checked again. */
+  .pulse {
+    animation: balance-pulse 1.1s ease-in-out infinite;
+  }
+  @keyframes balance-pulse {
+    0%,
+    100% {
+      opacity: 0.35;
+    }
+    50% {
+      opacity: 1;
+    }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .pulse {
+      animation: none;
+      opacity: 0.55;
+    }
   }
   .unit-label {
     font-size: 10px;

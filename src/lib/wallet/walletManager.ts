@@ -316,7 +316,9 @@ export async function refreshBalance(
         // Pass sync flag - only sync when needed (payment detection)
         try {
           const sparkBal = await refreshSparkBalance(sync);
-          balance = sparkBal !== null ? Number(sparkBal) : null;
+          // Not synced yet. The one on screen stays.
+          if (sparkBal === null) return null;
+          balance = Number(sparkBal);
         } catch (e) {
           console.warn('[WalletManager] Spark balance refresh failed:', e);
           // Fall back to current store value
