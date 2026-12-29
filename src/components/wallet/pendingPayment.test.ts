@@ -47,6 +47,10 @@ vi.mock('$lib/wallet/walletManager', async () => {
     transactionsNeedRefresh: writable(false)
   };
 });
+vi.mock('$lib/wallet/payer', async () => {
+  const { writable } = await import('svelte/store');
+  return { payer: writable('nwc'), paysInApp: writable(true), payWithWallet: vi.fn(), payWithOutside: vi.fn(), settlePayer: vi.fn() };
+});
 vi.mock('$lib/wallet', async () => {
   const { writable } = await import('svelte/store');
   const wallet = { id: 'w', kind: 3, name: 'Made up', active: true, data: '' };
@@ -57,11 +61,8 @@ vi.mock('$lib/wallet', async () => {
     walletConnected: writable(true),
     walletLoading: writable(false),
     balanceVisible: writable(true),
-    getWalletKindName: () => 'NWC',
-    setActiveWallet: vi.fn(),
     toggleBalanceVisibility: vi.fn(),
-    removeWallet: vi.fn(),
-    fingerprintWalletData: () => 'x'
+    removeWallet: vi.fn()
   };
 });
 vi.mock('$lib/clink/nofferClient', () => ({ requestInvoice: m.requestInvoice }));

@@ -1,32 +1,30 @@
 <script lang="ts">
   /**
-   * The top of the wallet, the same for every kind: what's in it, which one it is,
-   * and what can be done with it. It stays put while the activity scrolls, and gets
-   * smaller then. Everything else about the wallet is behind the gear.
+   * The top of the wallet, the same for every kind: which one pays, what's in it, and
+   * what can be done with it. It stays put while the activity scrolls, and gets smaller
+   * then. Pressing the name picks another wallet.
    */
   import { createEventDispatcher } from 'svelte';
   import { displayCurrency } from '$lib/currencyStore';
   import DenominatedBalance from '../DenominatedBalance.svelte';
   import WalletKindIcon from './WalletKindIcon.svelte';
-  import LightningIcon from 'phosphor-svelte/lib/Lightning';
+  import CaretDownIcon from 'phosphor-svelte/lib/CaretDown';
   import EyeIcon from 'phosphor-svelte/lib/Eye';
   import EyeSlashIcon from 'phosphor-svelte/lib/EyeSlash';
   import ArrowClockwiseIcon from 'phosphor-svelte/lib/ArrowClockwise';
   import GearIcon from 'phosphor-svelte/lib/Gear';
   import XIcon from 'phosphor-svelte/lib/X';
-  import CopyIcon from 'phosphor-svelte/lib/Copy';
   import ArrowDownLeftIcon from 'phosphor-svelte/lib/ArrowDownLeft';
   import ArrowUpRightIcon from 'phosphor-svelte/lib/ArrowUpRight';
 
   export let kind: 'spark' | 'nwc' | 'webln' | 'bitcoin-connect';
-  /** The kind in words, then this wallet's own name, if it has one. */
-  export let label: string;
-  export let name = '';
-  export let address: string | null = null;
+  export let name: string;
 
   export let sats: number | null = null;
   /** The wallet didn't say what's in it, so there is nothing to wait for. */
   export let unavailable = false;
+  /** It would say, if asked: pressing the balance does. */
+  export let askable = false;
   /** A balance held in dollars, already formatted. Shown instead of the sats. */
   export let stable: string | null = null;
   export let note = '';
@@ -34,9 +32,8 @@
   export let loading = false;
 
   export let compact = false;
-  export let inSettings = false;
-  /** Something is under way that leaving its screen would lose track of. */
-  export let settingsLocked = false;
+  /** A payment is under way: leaving its screen would lose track of it. */
+  export let locked = false;
   export let needsAttention = false;
   /** Send and Receive are offered. */
   export let actions = false;
@@ -48,100 +45,132 @@
     close: void;
     send: void;
     receive: void;
-    copyAddress: void;
+    switch: void;
+    ask: void;
     /** Pressed while small: back to the top. */
     expand: void;
   }>();
 
   function pressBalance() {
     if (compact) dispatch('expand');
+    else if (sats === null && askable) dispatch('ask');
     else if (!stable) displayCurrency.cycleSatsFiat();
   }
 </script>
 
 <header class="wallet-header" class:compact>
-  <div class="row top" class:long={!!stable || (sats ?? 0) >= 100_000}>
-    <button
-      type="button"
-      class="balance"
-      on:click={pressBalance}
-      title={compact ? 'Back to the top' : stable ? undefined : 'Switch between sats and your currency'}
-    >
-      <LightningIcon size={compact ? 20 : 28} weight="fill" class="text-amber-500 flex-shrink-0" />
-      {#if stable}
-        <span class="amount" class:balance-refreshing={loading}>{visible ? stable : '$•••'}</span>
-      {:else if sats === null && unavailable}
-        <span class="unknown">Balance not available</span>
-      {:else if sats === null}
-        <span class="waiting" aria-label="Loading balance"></span>
-      {:else}
-        <span class="amount" class:balance-refreshing={loading}>
-          <DenominatedBalance {sats} {visible} compact={false} />
-        </span>
-        {#if $displayCurrency === 'SATS'}<span class="unit">sats</span>{/if}
-      {/if}
-    </button>
+  <div class="row top">
+    {#if compact}
+      <button type="button" class="balance" on:click={pressBalance} title="Back to the top">
+        <WalletKindIcon {kind} size={20} />
+        {#if stable}
+          <span class="amount" class:balance-refreshing={loading}>{visible ? stable : '$•••'}</span>
+        {:else if sats === null}
+          <span class="wallet-name">{name}</span>
+        {:else}
+          <span class="amount" class:balance-refreshing={loading}>
+            <DenominatedBalance {sats} {visible} compact={false} />
+          </span>
+          {#if $displayCurrency === 'SATS'}<span class="unit">sats</span>{/if}
+        {/if}
+      </button>
+    {:else}
+      <button
+        type="button"
+        class="switch"
+        on:click={() => dispatch('switch')}
+        disabled={locked}
+        aria-label={`${name}, change wallet`}
+        title="Change wallet"
+      >
+        <WalletKindIcon {kind} size={20} />
+        <span class="wallet-name">{name}</span>
+        <CaretDownIcon size={14} weight="bold" class="flex-shrink-0" />
+      </button>
+    {/if}
 
     <div class="tools">
       <button
         type="button"
         class="tool"
-        on:click={() => dispatch('toggleVisible')}
-        title={visible ? 'Hide balance' : 'Show balance'}
-        aria-label={visible ? 'Hide balance' : 'Show balance'}
-      >
-        {#if visible}<EyeIcon size={19} />{:else}<EyeSlashIcon size={19} />{/if}
-      </button>
-      <button
-        type="button"
-        class="tool"
-        on:click={() => dispatch('refresh')}
-        disabled={loading}
-        title="Refresh wallet"
-        aria-label="Refresh wallet"
-      >
-        <span class="flex" class:animate-spin={loading}><ArrowClockwiseIcon size={19} /></span>
-      </button>
-      <button
-        type="button"
-        class="tool"
-        class:on={inSettings}
         on:click={() => dispatch('settings')}
-        disabled={settingsLocked}
-        aria-pressed={inSettings}
-        title={inSettings ? 'Back to activity' : 'Wallet settings'}
-        aria-label={needsAttention && !inSettings ? 'Wallet settings, something to finish' : 'Wallet settings'}
+        disabled={locked}
+        title="Wallet settings"
+        aria-label={needsAttention ? 'Wallet settings, something to finish' : 'Wallet settings'}
       >
-        <GearIcon size={19} weight={inSettings ? 'fill' : 'regular'} />
-        {#if needsAttention && !inSettings}<span class="dot"></span>{/if}
+        <GearIcon size={21} />
+        {#if needsAttention}<span class="dot"></span>{/if}
       </button>
       <button type="button" class="tool" on:click={() => dispatch('close')} title="Close" aria-label="Close">
-        <XIcon size={19} />
+        <XIcon size={21} />
       </button>
     </div>
   </div>
 
-  {#if note && !compact}<div class="note">{note}</div>{/if}
-
-  <div class="row who">
-    <span class="wallet-name" title={name ? `${label} · ${name}` : label}>
-      <WalletKindIcon {kind} size={16} />
-      <span class="label">{label}</span>
-      {#if name}<span class="own-name">· {name}</span>{/if}
-    </span>
-    {#if address}
+  {#if !compact}
+    <div class="row sum" class:long={!!stable || (sats ?? 0) >= 1_000_000}>
       <button
         type="button"
-        class="address"
-        on:click={() => dispatch('copyAddress')}
-        title={`Copy ${address}`}
-        aria-label={`Copy lightning address ${address}`}
+        class="balance"
+        on:click={pressBalance}
+        title={stable ? undefined : sats === null && askable ? 'Show balance' : 'Switch between sats and your currency'}
       >
-        <span class="address-text">{address}</span>
-        <CopyIcon size={14} class="flex-shrink-0" />
+        {#if stable}
+          <span class="amount" class:balance-refreshing={loading}>{visible ? stable : '$•••'}</span>
+        {:else if sats === null && loading}
+          <span class="waiting" aria-label="Loading balance"></span>
+        {:else if sats === null && askable}
+          <span class="unknown ask">Show balance</span>
+        {:else if sats === null && unavailable}
+          <span class="unknown">Balance not available</span>
+        {:else if sats === null}
+          <span class="waiting" aria-label="Loading balance"></span>
+        {:else}
+          <span class="amount" class:balance-refreshing={loading}>
+            <DenominatedBalance {sats} {visible} compact={false} />
+          </span>
+          {#if $displayCurrency === 'SATS'}<span class="unit">sats</span>{/if}
+        {/if}
       </button>
-    {/if}
-  </div>
+      {#if sats !== null || stable}
+        <div class="tools">
+          <button
+            type="button"
+            class="tool"
+            on:click={() => dispatch('toggleVisible')}
+            title={visible ? 'Hide balance' : 'Show balance'}
+            aria-label={visible ? 'Hide balance' : 'Show balance'}
+          >
+            {#if visible}<EyeIcon size={19} />{:else}<EyeSlashIcon size={19} />{/if}
+          </button>
+          <button
+            type="button"
+            class="tool"
+            on:click={() => dispatch('refresh')}
+            disabled={loading}
+            title="Refresh wallet"
+            aria-label="Refresh wallet"
+          >
+            <span class="flex" class:animate-spin={loading}><ArrowClockwiseIcon size={19} /></span>
+          </button>
+        </div>
+      {:else if !askable}
+        <div class="tools">
+          <button
+            type="button"
+            class="tool"
+            on:click={() => dispatch('refresh')}
+            disabled={loading}
+            title="Refresh wallet"
+            aria-label="Refresh wallet"
+          >
+            <span class="flex" class:animate-spin={loading}><ArrowClockwiseIcon size={19} /></span>
+          </button>
+        </div>
+      {/if}
+    </div>
+    {#if note}<div class="note">{note}</div>{/if}
+  {/if}
 
   {#if actions && !compact}
     <div class="actions">
@@ -186,9 +215,23 @@
     gap: 0.75rem;
     min-width: 0;
   }
-  /* A balance too long to sit beside the buttons goes below them. */
-  .top {
-    flex-wrap: wrap-reverse;
+  .sum {
+    margin-top: 0.5rem;
+  }
+  .switch {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    min-width: 0;
+    min-height: 2.75rem;
+    padding: 0 0.875rem 0 0.75rem;
+    border: 1px solid var(--color-input-border);
+    border-radius: 999px;
+    background-color: color-mix(in srgb, var(--color-text-primary) 4%, transparent);
+    cursor: pointer;
+  }
+  .switch:hover:not(:disabled) {
+    background-color: color-mix(in srgb, var(--color-text-primary) 10%, transparent);
   }
   .tools {
     margin-left: auto;
@@ -199,7 +242,6 @@
     gap: 0.375rem;
     min-width: 0;
     min-height: 2.75rem;
-    margin-left: -0.25rem;
     cursor: pointer;
   }
   .compact .balance {
@@ -223,6 +265,16 @@
     .long .unit {
       margin-bottom: 0.25rem;
     }
+    .wallet-header,
+    .wallet-header.compact {
+      padding-inline: 2rem 1.75rem;
+    }
+  }
+  @media (max-width: 400px) {
+    .wallet-header,
+    .wallet-header.compact {
+      padding-inline: 1.5rem 1rem;
+    }
   }
   .unit {
     align-self: flex-end;
@@ -237,6 +289,12 @@
   .unknown {
     font-size: 1.125rem;
     color: var(--color-caption);
+  }
+  .ask {
+    font-weight: 600;
+    color: var(--color-text-primary);
+    text-decoration: underline;
+    text-underline-offset: 0.25rem;
   }
   .waiting {
     width: 8rem;
@@ -265,8 +323,8 @@
     display: flex;
     align-items: center;
     justify-content: center;
-    width: 2.25rem;
-    height: 2.25rem;
+    width: 2.5rem;
+    height: 2.75rem;
     border-radius: 0.625rem;
     color: var(--color-caption);
     cursor: pointer;
@@ -281,10 +339,6 @@
   .tool:hover:not(:disabled) {
     color: var(--color-text-primary);
     background-color: color-mix(in srgb, var(--color-text-primary) 9%, transparent);
-  }
-  .tool.on {
-    color: var(--color-primary);
-    background-color: color-mix(in srgb, var(--color-primary) 14%, transparent);
   }
   .dot {
     position: absolute;
@@ -301,45 +355,14 @@
     font-size: 0.8125rem;
     color: var(--color-caption);
   }
-  .who {
-    margin-top: 0.25rem;
-    font-size: 0.8125rem;
-  }
   .wallet-name {
-    display: flex;
-    align-items: center;
-    gap: 0.375rem;
-    min-width: 0;
-    flex: 0 1 auto;
-    color: var(--color-caption);
-    white-space: nowrap;
-  }
-  .label {
-    font-weight: 600;
-    color: var(--color-text-primary);
-  }
-  .own-name,
-  .address-text {
     min-width: 0;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
-  }
-  .address {
-    display: flex;
-    align-items: center;
-    gap: 0.375rem;
-    min-width: 0;
-    flex: 0 1 auto;
-    padding: 0.25rem 0.5rem;
-    margin-right: -0.5rem;
-    border-radius: 999px;
-    color: var(--color-caption);
-    cursor: pointer;
-  }
-  .address:hover {
+    font-size: 0.9375rem;
+    font-weight: 600;
     color: var(--color-text-primary);
-    background-color: color-mix(in srgb, var(--color-text-primary) 9%, transparent);
   }
   .actions {
     display: flex;

@@ -1,0 +1,218 @@
+// @vitest-environment jsdom
+/**
+ * Which wallet pays, and how a browser wallet is found and paid with. The real stores and
+ * the real payment path, with a made-up extension in window.webln; no signer and no relays.
+ */
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { get, writable } from 'svelte/store';
+
+const ME = 'a'.repeat(64);
+const YOU = 'b'.repeat(64);
+const PRE = 'cd'.repeat(32);
+
+vi.mock('$app/environment', () => ({ browser: true, dev: false, building: false }));
+vi.mock('$lib/nostr', () => ({
+  ndk: writable({}),
+  userPublickey: writable(''),
+  ndkReady: Promise.resolve()
+}));
+
+type Extension = NonNullable<Window['webln']>;
+const extension = (over: Partial<Extension> = {}): Extension => ({
+  enable: vi.fn(async () => ({ enabled: true })),
+  getInfo: vi.fn(async () => ({ node: { alias: 'My Alby' } })),
+  sendPayment: vi.fn(async () => ({ preimage: PRE })),
+  getBalance: vi.fn(async () => ({ balance: 2100 })),
+  ...over
+});
+
+async function load(webln?: Extension, me = ME) {
+  vi.resetModules();
+  if (webln) window.webln = webln;
+  else delete window.webln;
+  const nostr = await import('$lib/nostr');
+  const user = nostr.userPublickey as unknown as ReturnType<typeof writable<string>>;
+  user.set(me);
+  const store = await import('./walletStore');
+  const browserWallet = await import('./webln');
+  const payer = await import('./payer');
+  const bitcoinConnect = await import('./bitcoinConnect');
+  await vi.advanceTimersByTimeAsync(10);
+  payer.startPayer();
+  await vi.advanceTimersByTimeAsync(10);
+  return { user, store, browserWallet, bitcoinConnect, ...payer, pays: () => get(payer.payer) };
+}
+/** The page is loaded again, with what was kept in the browser. */
+const reload = load;
+
+beforeEach(() => {
+  vi.useFakeTimers();
+  localStorage.clear();
+  sessionStorage.clear();
+  vi.spyOn(console, 'warn').mockImplementation(() => {});
+  vi.spyOn(console, 'error').mockImplementation(() => {});
+});
+afterEach(() => {
+  vi.useRealTimers();
+  vi.restoreAllMocks();
+});
+
+describe('finding a browser wallet', () => {
+  for (const name of ['Sidecar', 'Coaster']) {
+    it(`${name} is used without being connected, and its balance is not asked for`, async () => {
+      const webln = extension({ [`is${name}`]: true });
+      const app = await load(webln);
+      expect(app.pays()).toBe('webln');
+      expect(get(app.browserWallet.weblnWalletName)).toBe(name);
+      expect(webln.getBalance).not.toHaveBeenCalled();
+    });
+  }
+
+  it('one that arrives after the page has loaded is found', async () => {
+    const app = await load();
+    expect(app.pays()).toBe(null);
+    window.webln = extension({ isSidecar: true });
+    window.dispatchEvent(new Event('webln:ready'));
+    await vi.advanceTimersByTimeAsync(10);
+    expect(app.pays()).toBe('webln');
+  });
+
+  it('one without a wallet in it is not offered', async () => {
+    const app = await load(extension({ isSidecar: true, enable: vi.fn(async () => ({ enabled: false })) }));
+    expect(app.pays()).toBe(null);
+  });
+
+  it('nothing is asked of any extension while signed out', async () => {
+    const webln = extension({ isSidecar: true });
+    const app = await load(webln, '');
+    expect(app.pays()).toBe(null);
+    expect(webln.enable).not.toHaveBeenCalled();
+  });
+
+  it('another extension is connected by hand once, and is not touched on the next load', async () => {
+    const webln = extension();
+    let app = await load(webln);
+    expect(app.pays()).toBe(null);
+    expect(webln.enable).not.toHaveBeenCalled();
+    await app.browserWallet.enableWebln();
+    expect(app.pays()).toBe('webln');
+    const again = extension();
+    app = await reload(again);
+    expect(app.pays()).toBe('webln');
+    expect(get(app.browserWallet.weblnWalletName)).toBe('My Alby');
+    expect(again.enable).not.toHaveBeenCalled();
+  });
+
+  it("the next account doesn't see the last one's balance", async () => {
+    const app = await load(extension({ isSidecar: true }));
+    await app.browserWallet.readWeblnBalance('open');
+    expect(get(app.browserWallet.weblnBalance)).toBe(2100);
+    app.user.set(YOU);
+    expect(get(app.browserWallet.weblnBalance)).toBe(null);
+  });
+
+  it('after a no, the balance is asked for only when they press for it', async () => {
+    const getBalance = vi.fn(async () => {
+      throw new Error('User rejected');
+    });
+    let app = await load(extension({ isSidecar: true, getBalance }));
+    await app.browserWallet.readWeblnBalance('open');
+    expect(getBalance).toHaveBeenCalledTimes(1);
+    app = await reload(extension({ isSidecar: true, getBalance }));
+    await app.browserWallet.readWeblnBalance('open');
+    expect(getBalance).toHaveBeenCalledTimes(1);
+    await app.browserWallet.readWeblnBalance('press');
+    expect(getBalance).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe('which one pays', () => {
+  it('their own wallet here comes first', async () => {
+    const app = await load(extension({ isSidecar: true }));
+    const { id } = app.store.addWallet(4, 'Spark', 'spark');
+    app.payWithWallet(id);
+    expect(app.pays()).toBe('spark');
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(app.pays()).toBe('spark');
+  });
+
+  it('what they pick is kept after a reload, and the other stays connected', async () => {
+    let app = await load(extension({ isSidecar: true }));
+    app.payWithWallet(app.store.addWallet(4, 'Spark', 'spark').id);
+    app.payWithOutside('webln');
+    expect(app.pays()).toBe('webln');
+    app = await reload(extension({ isSidecar: true }));
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(app.pays()).toBe('webln');
+    expect(get(app.store.wallets)).toHaveLength(1);
+  });
+
+  it('the extension is gone: the wallet that paid before pays again', async () => {
+    let app = await load(extension({ isSidecar: true }));
+    app.store.addWallet(3, 'First', 'nostr+walletconnect://x');
+    vi.advanceTimersByTime(5); // ids are times
+    app.payWithWallet(app.store.addWallet(4, 'Spark', 'spark').id);
+    app.payWithOutside('webln');
+    app = await reload();
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(app.pays()).toBe('spark');
+  });
+
+  it('a wallet put back at sign-in does not take over from the pick', async () => {
+    const app = await load(extension({ isSidecar: true }));
+    app.payWithOutside('webln');
+    const { id } = app.store.addWallet(4, 'Spark', 'spark');
+    app.store.setActiveWallet(id);
+    app.keepPick(id);
+    expect(app.pays()).toBe('webln');
+  });
+
+  it('removing a wallet that does not pay leaves the pick alone', async () => {
+    const app = await load(extension({ isSidecar: true }));
+    const { id } = app.store.addWallet(4, 'Spark', 'spark');
+    vi.advanceTimersByTime(5); // ids are times
+    app.store.addWallet(3, 'NWC', 'nostr+walletconnect://x');
+    app.payWithOutside('webln');
+    app.store.removeWallet(id);
+    app.settlePayer();
+    expect(app.pays()).toBe('webln');
+  });
+
+  it("the pick is this account's, not the next one's", async () => {
+    const app = await load(extension({ isSidecar: true }));
+    app.bitcoinConnect.bitcoinConnectEnabled.set(true);
+    app.payWithOutside('webln');
+    app.user.set(YOU);
+    expect(app.pays()).toBe('bitcoin-connect');
+    app.user.set(ME);
+    expect(app.pays()).toBe('webln');
+  });
+});
+
+describe('paying with it', () => {
+  const pay = async (webln: Extension) => {
+    await load(webln);
+    const { sendPayment } = await import('./walletManager');
+    const paying = sendPayment('lnbc1', { amount: 21 });
+    await vi.advanceTimersByTimeAsync(210_000);
+    return paying;
+  };
+
+  it('a preimage: sent', async () => {
+    expect(await pay(extension({ isSidecar: true }))).toMatchObject({ success: true, preimage: PRE });
+  });
+  it('a no: failed, and it can be tried again', async () => {
+    const sendPayment = vi.fn(async () => Promise.reject(new Error('User rejected')));
+    expect((await pay(extension({ isSidecar: true, sendPayment }))).status).toBe('failed');
+  });
+  for (const said of ['Extension did not respond in time', 'Message port closed before a response']) {
+    it(`"${said}": it may have been paid, so it is not offered again`, async () => {
+      const sendPayment = vi.fn(async () => Promise.reject(new Error(said)));
+      expect((await pay(extension({ isSidecar: true, sendPayment }))).status).toBe('pending');
+    });
+  }
+  it('no answer at all: pending', async () => {
+    const sendPayment = vi.fn(() => new Promise<never>(() => {}));
+    expect((await pay(extension({ isSidecar: true, sendPayment }))).status).toBe('pending');
+  });
+});

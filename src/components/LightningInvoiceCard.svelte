@@ -7,8 +7,8 @@
   import { qr } from '@svelte-put/qr/svg';
   import { onDestroy } from 'svelte';
   import type { Readable } from 'svelte/store';
-  import { sendPayment, walletConnected } from '$lib/wallet';
-  import { weblnConnected } from '$lib/wallet/webln';
+  import { sendPayment } from '$lib/wallet';
+  import { paysInApp } from '$lib/wallet/payer';
   import { bitcoinConnectEnabled, bitcoinConnectWalletInfo } from '$lib/wallet/bitcoinConnect';
   import { fromError, type PaymentResult } from '$lib/wallet/paymentOutcome';
   import { showToast } from '$lib/toast';
@@ -68,8 +68,7 @@
 
   // --- wallet ---
   $: hasWallet =
-    $walletConnected ||
-    $weblnConnected ||
+    $paysInApp ||
     ($bitcoinConnectEnabled && $bitcoinConnectWalletInfo.connected);
 
   // --- pay state ---
@@ -100,7 +99,7 @@
     note: event,
     viewerPubkey: $userPublickey,
     // The zap pays in place through the zap path: an in-app wallet or WebLN.
-    canPay: $walletConnected || $weblnConnected,
+    canPay: $paysInApp,
     authorZappable: canOfferZapToProfile($authorProfile)
   });
   $: zapNeedsConfirm = zapInsteadNeedsConfirm(amountSats ?? 0, MAX_ONE_TAP_ZAP_AMOUNT);

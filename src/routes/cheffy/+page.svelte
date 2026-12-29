@@ -51,6 +51,8 @@
     type MembershipStatus
   } from '$lib/stores/membershipStatus';
   import { activeWallet, getWalletKindName } from '$lib/wallet';
+  import { payer, paysInApp } from '$lib/wallet/payer';
+  import { weblnWalletName } from '$lib/wallet/webln';
   import { sendPayment } from '$lib/wallet/walletManager';
   import { PENDING_MESSAGE } from '$lib/wallet/paymentOutcome';
   import { lightningService } from '$lib/lightningService';
@@ -308,7 +310,7 @@
     { amount: 10000, emoji: '🚀', label: '10K' }
   ];
 
-  $: hasInAppWallet = $activeWallet && ($activeWallet.kind === 3 || $activeWallet.kind === 4);
+  $: hasInAppWallet = $paysInApp;
 
   $: canSend =
     (input.trim().length > 0 || detectedIngredients.length > 0 || attachedPhoto !== null) &&
@@ -883,7 +885,16 @@
     zapError = '';
     try {
       if (hasInAppWallet) {
-        const result = await sendPayment(CHEFFY_LIGHTNING_ADDRESS, {
+        // A browser wallet pays invoices, not addresses.
+        const to =
+          $payer === 'webln'
+            ? await fetchLightningAddressInvoice(
+                CHEFFY_LIGHTNING_ADDRESS,
+                zapAmount * 1000,
+                zapMessage
+              )
+            : CHEFFY_LIGHTNING_ADDRESS;
+        const result = await sendPayment(to, {
           amount: zapAmount,
           description: zapMessage || `Zap to Cheffy from ${$userPublickey?.substring(0, 8)}...`,
           comment: zapMessage
@@ -1778,13 +1789,13 @@
           maxlength="140"
         />
         <div class="p-3 bg-input rounded-xl">
-          {#if hasInAppWallet && $activeWallet}
+          {#if hasInAppWallet}
             <div class="flex items-center gap-2">
               <span class="text-sm text-caption">Paying with:</span>
               <span class="font-semibold" style="color: var(--color-text-primary)"
-                >{$activeWallet.name}</span
+                >{$activeWallet?.name ?? $weblnWalletName}</span
               >
-              <span class="text-xs text-caption">({getWalletKindName($activeWallet.kind)})</span>
+              <span class="text-xs text-caption">({$activeWallet ? getWalletKindName($activeWallet.kind) : 'Browser wallet'})</span>
             </div>
           {:else}
             <div class="flex items-center gap-2">

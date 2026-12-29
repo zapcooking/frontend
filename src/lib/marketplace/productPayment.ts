@@ -28,11 +28,11 @@
  *   on:click={() => payment.reset()}   // after error, to return to idle
  */
 
-import { writable, derived, get, type Readable } from 'svelte/store';
+import { writable, get, type Readable } from 'svelte/store';
 import type { Product } from './types';
 import { convertToSats } from '$lib/currencyConversion';
 import { getInvoiceFromLightningAddress } from './products';
-import { activeWallet } from '$lib/wallet';
+import { paysInApp } from '$lib/wallet/payer';
 import { sendPayment } from '$lib/wallet/walletManager';
 import { lightningService } from '$lib/lightningService';
 
@@ -99,10 +99,7 @@ export function createProductPaymentController(): ProductPaymentController {
   const paymentError = writable<string>('');
   const copiedLightning = writable<boolean>(false);
 
-  const hasInAppWallet = derived(
-    activeWallet,
-    ($activeWallet) => !!$activeWallet && ($activeWallet.kind === 3 || $activeWallet.kind === 4)
-  );
+  const hasInAppWallet = paysInApp;
 
   let lastOpen = false;
 

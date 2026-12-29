@@ -34,6 +34,13 @@ vi.mock('$lib/wallet', async () => {
     activeWallet: readable(null, (set) => set((m.inApp ? { kind: 3 } : null) as never))
   };
 });
+vi.mock('$lib/wallet/payer', async () => {
+  const { readable } = await import('svelte/store');
+  return {
+    payer: readable(null, (set) => set((m.inApp ? 'nwc' : null) as never)),
+    paysInApp: readable(false, (set) => set(m.inApp))
+  };
+});
 vi.mock('$lib/wallet/walletManager', () => ({ sendPayment: m.sendPayment }));
 vi.mock('$lib/lightningService', () => ({
   lightningService: { launchPayment: m.launchPayment }

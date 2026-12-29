@@ -1,16 +1,20 @@
 <script lang="ts">
-  /** Each wallet's backups: what there is, and how to make, check or delete one. */
+  /** One wallet's backup: whether there is one, how to make it, and the phrase to write down. */
   import { createEventDispatcher } from 'svelte';
   import type { Wallet } from '$lib/wallet';
   import { savedBackups, type SavedBackups } from '$lib/wallet/walletBackupSearch';
+  import { backupDay } from '$lib/wallet/backupDay';
   import { isOurNwcBackupOf } from '$lib/wallet/nwcBackup';
-  import WalletKindIcon from './WalletKindIcon.svelte';
   import CheckCircleIcon from 'phosphor-svelte/lib/CheckCircle';
+  import WarningCircleIcon from 'phosphor-svelte/lib/WarningCircle';
+  import CaretDownIcon from 'phosphor-svelte/lib/CaretDown';
 
-  export let wallets: Wallet[];
+  export let wallet: Wallet;
   export let pubkey: string;
   /** The signer can encrypt a backup that will open again later. */
   export let canSave: boolean;
+  /** They wrote the phrase down. */
+  export let written = false;
   export let busy = false;
   /** Goes up when a backup was made or deleted, to look again. */
   export let changes = 0;
@@ -27,131 +31,170 @@
 
   let saved: SavedBackups | null = null;
   let looking = 0;
-  /** By wallet id: is the one NWC backup of this wallet? Null when only the signer could tell. */
-  let isOf: Record<number, boolean | null> = {};
-  $: void look(pubkey, wallets, changes);
-  async function look(of: string, among: Wallet[], _changes: number) {
+  /** Is the one NWC backup of this wallet? Null when only the signer could tell. */
+  let isOf: boolean | null = null;
+  $: ({ kind, data } = wallet);
+  $: void look(pubkey, kind, data, changes);
+  async function look(of: string, kind: number, data: string, _changes: number) {
     const mine = ++looking;
     saved = null;
     const found = (await savedBackups(of).catch(() => null)) ?? { complete: false, spark: {} };
-    const whose: typeof isOf = {};
-    if (found.nwc)
-      for (const w of among)
-        if (w.kind === 3) whose[w.id] = await isOurNwcBackupOf(of, w.data).catch(() => null);
+    const whose = found.nwc && kind === 3 ? await isOurNwcBackupOf(of, data).catch(() => null) : null;
     if (mine !== looking) return;
     isOf = whose;
     saved = found;
   }
 
-  const day = (at: number) => new Date(at * 1000).toLocaleDateString();
+  const day = backupDay;
+  $: nwc = kind === 3;
   /** Entries from before a Spark wallet was saved with its id. */
-  const unnamed = (w: Wallet) => w.kind === 4 && !/^[0-9a-f]{16}$/.test(w.data);
-  const madeAt = (wallet: Wallet, from: SavedBackups | null) =>
-    wallet.kind === 3 ? from?.nwc : from?.spark[wallet.data];
+  $: unnamed = kind === 4 && !/^[0-9a-f]{16}$/.test(data);
+  $: at = nwc ? saved?.nwc : saved?.spark[data];
+  $: certain = !!at && (!nwc || isOf === true);
 </script>
 
-<p class="wallet-hint">Backups are encrypted with your Nostr key and stored on relays.</p>
-
-{#each wallets as wallet (wallet.id)}
-  {@const nwc = wallet.kind === 3}
-  {@const at = madeAt(wallet, saved)}
-  {@const certain = !!at && (!nwc || isOf[wallet.id] === true)}
-  <section class="wallet-section" data-testid="wallet-backups">
-    <div class="who">
-      <WalletKindIcon kind={nwc ? 'nwc' : 'spark'} size={20} />
-      <h3>{wallet.name}</h3>
-    </div>
-
-    <p class="state" class:good={certain} role="status">
-      {#if at && certain}
-        <CheckCircleIcon size={16} weight="fill" class="flex-shrink-0" />
-        Backed up to Nostr on {day(at)}
-      {:else if at && isOf[wallet.id] === false}
-        Not backed up. The NWC backup from {day(at)} is of another wallet, and backing this one up replaces it.
-      {:else if at}
-        There is an NWC backup from {day(at)}, but it may be of another wallet.
-      {:else if !saved}
-        Looking for a backup...
-      {:else if !nwc && saved.olderSpark}
-        An older backup, from {day(saved.olderSpark)}, may be of this wallet
-      {:else if unnamed(wallet)}
-        Can't tell if this wallet is backed up
-      {:else if saved.complete}
-        Not backed up to Nostr
-      {:else}
-        No backup found yet, but some relays didn't answer
-      {/if}
-    </p>
-
-    <div class="buttons">
-      <button type="button" class="wallet-btn wide" on:click={() => dispatch('reveal', wallet)}>
-        {nwc ? 'View connection string' : 'View recovery phrase'}
-      </button>
-      {#if canSave}
-        <button type="button" class="wallet-btn" disabled={busy} on:click={() => dispatch('save', wallet)}>
-          {busy ? 'Backing up...' : 'Back up to Nostr'}
-        </button>
-      {/if}
-      <button
-        type="button"
-        class="wallet-btn danger"
-        disabled={busy || !saved || (saved.complete && !at && !unnamed(wallet))}
-        on:click={() => dispatch('remove', { wallet, certain })}
-      >
-        Delete backup
-      </button>
-      <button type="button" class="wallet-btn" on:click={() => dispatch('check', wallet)}>Check relays</button>
-      {#if nwc}
-        <button type="button" class="wallet-btn" on:click={() => dispatch('download', wallet)}>Download</button>
-      {:else}
-        <button type="button" class="wallet-btn" on:click={() => dispatch('help')}>Recovery help</button>
-      {/if}
-    </div>
-
-    {#if !canSave}
-      <p class="wallet-hint">
-        Backing up to Nostr isn't available with your signer. Keep the {nwc
-          ? 'connection string'
-          : 'recovery phrase'} somewhere safe instead.
-      </p>
-    {:else if nwc}
-      <p class="wallet-hint">Kept apart from backups made by other apps, so it never replaces theirs.</p>
+<section class="card" data-testid="wallet-backups">
+  <div class="state" class:good={certain} role="status">
+    {#if certain}
+      <CheckCircleIcon size={24} weight="fill" class="flex-shrink-0" />
+    {:else if saved}
+      <WarningCircleIcon size={24} weight="fill" class="flex-shrink-0" />
     {/if}
-  </section>
-{/each}
+    <div>
+      <h3>
+        {#if certain}Saved to Nostr
+        {:else if !saved}Looking for a backup...
+        {:else if at && isOf === false}Not backed up
+        {:else if at || (!nwc && saved.olderSpark) || unnamed}May not be backed up
+        {:else if saved.complete}Not backed up
+        {:else}No backup found yet{/if}
+      </h3>
+      <p>
+        {#if at && certain}
+          {day(at)}, encrypted so only you can open it
+        {:else if at && isOf === false}
+          The NWC backup from {day(at)} is of another wallet. Backing this one up replaces it.
+        {:else if at}
+          There is an NWC backup from {day(at)}, but it may be of another wallet.
+        {:else if !saved}
+          Asking your relays
+        {:else if !nwc && saved.olderSpark}
+          An older backup, from {day(saved.olderSpark)}, may be of this wallet.
+        {:else if unnamed}
+          Can't tell if a backup is of this wallet.
+        {:else if !saved.complete}
+          Some relays didn't answer.
+        {:else if canSave}
+          If you lose this device, you could lose this wallet.
+        {:else}
+          Your signer can't save it to Nostr. Keep the {nwc ? 'connection string' : 'phrase'} below instead.
+        {/if}
+      </p>
+    </div>
+  </div>
+  {#if canSave}
+    <button
+      type="button"
+      class="wallet-big-btn"
+      class:main={!certain}
+      disabled={busy}
+      on:click={() => dispatch('save', wallet)}
+    >
+      {busy ? 'Backing up...' : certain ? 'Back up again' : 'Back up to Nostr'}
+    </button>
+  {/if}
+</section>
+
+<section class="card">
+  <h3>{nwc ? 'Connection string' : 'Recovery phrase'}</h3>
+  <p>
+    {#if nwc}
+      Keep a copy to connect this wallet again.
+    {:else if written}
+      You wrote it down. It works even without your Nostr account.
+    {:else}
+      Write it down. It works even without your Nostr account.
+    {/if}
+  </p>
+  <button
+    type="button"
+    class="wallet-big-btn"
+    class:main={!canSave && !written}
+    on:click={() => dispatch('reveal', wallet)}
+  >
+    {nwc ? 'Show connection string' : 'Show phrase'}
+  </button>
+</section>
+
+<details>
+  <summary>More options <CaretDownIcon size={16} weight="bold" /></summary>
+  <div class="more">
+    <button type="button" class="wallet-big-btn" on:click={() => dispatch('check', wallet)}>Check each relay</button>
+    {#if nwc}
+      <button type="button" class="wallet-big-btn" on:click={() => dispatch('download', wallet)}>Download as a file</button>
+    {:else}
+      <button type="button" class="wallet-big-btn" on:click={() => dispatch('help')}>Recovery help</button>
+    {/if}
+    <button
+      type="button"
+      class="wallet-big-btn danger"
+      disabled={busy || !saved || (saved.complete && !at && !unnamed)}
+      on:click={() => dispatch('remove', { wallet, certain })}
+    >
+      Delete backup
+    </button>
+  </div>
+</details>
 
 <style>
-  .who {
-    display: flex;
-    align-items: center;
-    gap: 0.5rem;
-    min-width: 0;
+  .card {
+    margin-bottom: 0.75rem;
+    padding: 1rem;
+    border: 1px solid var(--color-input-border);
+    border-radius: 0.875rem;
   }
   h3 {
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
     font-weight: 600;
     color: var(--color-text-primary);
   }
+  p {
+    margin: 0.125rem 0 0.875rem;
+    font-size: 0.875rem;
+    line-height: 1.4;
+    color: var(--color-caption);
+  }
   .state {
     display: flex;
-    align-items: center;
-    gap: 0.375rem;
-    margin: 0.375rem 0 0.75rem;
-    font-size: 0.8125rem;
-    color: var(--color-caption);
+    gap: 0.625rem;
+    color: var(--color-primary);
   }
   .state.good {
     color: var(--color-success);
   }
-  .buttons {
-    display: grid;
-    grid-template-columns: 1fr 1fr;
-    gap: 0.5rem;
-    margin-bottom: 0.625rem;
+  summary {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    min-height: 2.75rem;
+    padding: 0 0.25rem;
+    font-size: 0.9375rem;
+    font-weight: 600;
+    color: var(--color-text-primary);
+    cursor: pointer;
+    list-style: none;
   }
-  .wide {
-    grid-column: 1 / -1;
+  summary::-webkit-details-marker {
+    display: none;
+  }
+  summary :global(svg) {
+    transition: transform 0.15s ease;
+  }
+  details[open] summary :global(svg) {
+    transform: rotate(180deg);
+  }
+  .more {
+    display: grid;
+    gap: 0.5rem;
+    padding: 0.25rem 0 0.5rem;
   }
 </style>

@@ -44,6 +44,7 @@
   import { wallets, navBalanceVisible, setNavBalanceVisible } from '$lib/wallet/walletStore';
   import { openWallet } from '$lib/wallet/walletModalStore';
   import { bitcoinConnectEnabled, bitcoinConnectWalletInfo } from '$lib/wallet/bitcoinConnect';
+  import { payer } from '$lib/wallet/payer';
   import { weblnConnected, weblnWalletName } from '$lib/wallet/webln';
   import {
     oneTapZapEnabled,
@@ -1191,7 +1192,7 @@
       <div class="flex flex-col gap-4">
         <p class="text-xs text-caption">Manage your Lightning wallet for zaps.</p>
 
-        <!-- WebLN External Wallet (takes priority) -->
+        <!-- The browser wallet -->
         {#if $weblnConnected}
           <div
             class="flex items-center gap-4 p-4 rounded-xl"
@@ -1208,10 +1209,12 @@
               </p>
               <p class="text-sm text-caption">WebLN</p>
             </div>
-            <span
-              class="text-xs px-2 py-1 rounded-full bg-green-500/20 text-green-600 dark:text-green-400"
-              >Active</span
-            >
+            {#if $payer === 'webln'}
+              <span
+                class="text-xs px-2 py-1 rounded-full bg-green-500/20 text-green-600 dark:text-green-400"
+                >Active</span
+              >
+            {/if}
           </div>
         {/if}
 
@@ -1248,20 +1251,17 @@
                   </p>
                   <p class="text-sm text-caption">{getWalletTypeName(wallet.kind)}</p>
                 </div>
-                {#if wallet.active && !$weblnConnected}
+                {#if wallet.active}
                   <span
                     class="text-xs px-2 py-1 rounded-full bg-green-500/20 text-green-600 dark:text-green-400"
                     >Active</span
-                  >
-                {:else if $weblnConnected}
-                  <span class="text-xs px-2 py-1 rounded-full bg-input text-caption"
-                    >Paused</span
                   >
                 {/if}
               </div>
             {/each}
           </div>
-        {:else if $bitcoinConnectEnabled && !$weblnConnected}
+        {/if}
+        {#if $bitcoinConnectEnabled}
           <div
             class="flex items-center gap-4 p-4 rounded-xl"
             style="border: 1px solid var(--color-input-border);"
@@ -1275,10 +1275,10 @@
             </div>
             <span
               class="text-xs px-2 py-1 rounded-full bg-green-500/20 text-green-600 dark:text-green-400"
-              >Connected</span
+              >{$payer === 'bitcoin-connect' ? 'Active' : 'Connected'}</span
             >
           </div>
-        {:else if !$weblnConnected}
+        {:else if !$weblnConnected && connectedWallets.length === 0}
           <div
             class="p-4 rounded-xl text-center"
             style="border: 1px solid var(--color-input-border);"

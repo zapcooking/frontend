@@ -11,7 +11,7 @@ const m = vi.hoisted(() => ({
   save: vi.fn(),
   deleteBackup: vi.fn(),
   disconnect: vi.fn(),
-  setActive: vi.fn(),
+  payWith: vi.fn(),
   savedAt: undefined as number | undefined,
   complete: true,
   isOf: true as boolean | null,
@@ -44,6 +44,10 @@ vi.mock('$lib/wallet/walletManager', async () => {
     transactionsNeedRefresh: writable(false)
   };
 });
+vi.mock('$lib/wallet/payer', async () => {
+  const { writable } = await import('svelte/store');
+  return { payer: writable('nwc'), payWithWallet: m.payWith, payWithOutside: vi.fn(), settlePayer: vi.fn() };
+});
 vi.mock('$lib/wallet', async () => {
   const { writable } = await import('svelte/store');
   const list = [
@@ -57,11 +61,8 @@ vi.mock('$lib/wallet', async () => {
     walletConnected: writable(true),
     walletLoading: writable(false),
     balanceVisible: writable(true),
-    getWalletKindName: () => 'NWC',
-    setActiveWallet: m.setActive,
     toggleBalanceVisibility: vi.fn(),
-    removeWallet: vi.fn(),
-    fingerprintWalletData: () => 'x'
+    removeWallet: vi.fn()
   };
 });
 vi.mock('$lib/wallet/nwcBackup', () => ({
@@ -80,17 +81,19 @@ vi.mock('$lib/wallet/walletBackupSearch', async (original: () => Promise<object>
   savedBackups: vi.fn(async () => ({ complete: m.complete, nwc: m.savedAt, spark: {} }))
 }));
 
+import { backupDay } from '$lib/wallet/backupDay';
 import { walletModalOpen } from '$lib/wallet/walletModalStore';
 import WalletModal from './WalletModal.svelte';
 
 let modal: SvelteComponent;
 const wait = (ms = 20) => new Promise((r) => setTimeout(r, ms));
 const text = () => document.body.textContent?.replace(/\s+/g, ' ') ?? '';
-const named = (name: string) =>
-  [...document.querySelectorAll<HTMLButtonElement>('button')].filter(
-    (b) => (b.getAttribute('aria-label') ?? b.textContent ?? '').replace(/\s+/g, ' ').trim() === name
-  );
-async function press(name: string, which = 0) {
+const named = (name: string | RegExp) =>
+  [...document.querySelectorAll<HTMLButtonElement>('button')].filter((b) => {
+    const label = (b.getAttribute('aria-label') ?? b.textContent ?? '').replace(/\s+/g, ' ').trim();
+    return typeof name === 'string' ? label === name || (b.matches('.wallet-row') && label.startsWith(name)) : name.test(label);
+  });
+async function press(name: string | RegExp, which = 0) {
   expect(named(name)[which], `the button ${name} in: ${text()}`).toBeTruthy();
   named(name)[which].click();
   await wait();
@@ -107,7 +110,7 @@ beforeEach(async () => {
   m.history.mockReset().mockResolvedValue({ transactions: [], hasMore: false });
   m.deleteBackup.mockReset().mockResolvedValue({ left: 0, unanswered: 0 });
   m.save.mockReset().mockResolvedValue(undefined);
-  m.setActive.mockReset();
+  m.payWith.mockReset();
   walletModalOpen.set(true);
   modal = new WalletModal({ target: document.body });
   await wait(60);
@@ -121,59 +124,71 @@ afterEach(() => {
 it('settings take the place of the activity, and each arrow goes one step back', async () => {
   expect(named('Send')).toHaveLength(1);
   await press('Wallet settings');
-  expect(text()).toContain('Your wallets');
+  expect(text()).toContain('NWC wallet settings');
   expect(text()).not.toContain('No payments yet');
   expect(named('Send')).toHaveLength(0);
-  await press('Manage backups');
-  await press('Settings');
-  expect(text()).toContain('Your wallets');
-  await press('Activity');
+  await press('Backup');
+  expect(text()).toContain('Back up NWC wallet');
+  await press('Back to settings');
+  expect(text()).toContain('NWC wallet settings');
+  await press('Remove wallet');
+  expect(text()).toContain('Are you sure you want to remove Kitchen');
+  await press('Back to settings');
+  await press('Back to wallet');
   expect(text()).toContain('No payments yet');
   expect(named('Send')).toHaveLength(1);
 });
 
-it('the gear leads back to the activity from any screen', async () => {
-  await press('Wallet settings');
-  await press('Remove');
-  expect(text()).toContain('Are you sure you want to remove');
-  await press('Wallet settings');
+it('the backup is one press away, and its arrow leads back to the wallet', async () => {
+  await press(/Manage$|Back up$/);
+  expect(text()).toContain('Back up NWC wallet');
+  await press('Back to wallet');
   expect(text()).toContain('No payments yet');
-  expect(text()).not.toContain('Are you sure');
 });
 
-it('another wallet is switched to from settings', async () => {
-  await press('Wallet settings');
-  expect(named('Switch')).toHaveLength(1);
-  await press('Switch');
-  expect(m.setActive).toHaveBeenCalledWith(8);
+it('pressing the name lists every wallet, and picks the one that pays', async () => {
+  await press('Kitchen, change wallet');
+  const picks = [...document.querySelectorAll<HTMLButtonElement>('.pick')];
+  expect(picks.map((b) => b.getAttribute('aria-pressed'))).toEqual(['true', 'false']);
+  picks[1].click();
+  await wait();
+  expect(m.payWith).toHaveBeenCalledWith(8);
+  expect(text()).toContain('No payments yet');
 });
+
+it('another wallet can be added without removing this one', async () => {
+  await press('Kitchen, change wallet');
+  await press('Add a wallet');
+  expect(text()).toContain('Create a new wallet');
+  await press('Back to wallet');
+  expect(text()).toContain('No payments yet');
+});
+
+const toBackup = () => press(/Manage$|Back up$/);
 
 it('says when the backup was made, and offers to delete it only then', async () => {
-  await press('Wallet settings');
-  await press('Manage backups');
-  expect(text()).toContain('Not backed up to Nostr');
+  await toBackup();
+  expect(text()).toContain('Not backed up');
   expect(named('Delete backup')[0].disabled).toBe(true);
 
   m.savedAt = new Date(2026, 11, 24, 12).getTime() / 1000;
   await press('Back up to Nostr');
   expect(m.save).toHaveBeenCalledTimes(1);
-  expect(text()).toContain(`Backed up to Nostr on ${new Date(m.savedAt * 1000).toLocaleDateString()}`);
+  expect(text()).toContain(`Saved to Nostr ${backupDay(m.savedAt)}`);
   expect(named('Delete backup')[0].disabled).toBe(false);
 });
 
 it("doesn't say there is no backup while a relay hasn't answered", async () => {
   m.complete = false;
-  await press('Wallet settings');
-  await press('Manage backups');
-  expect(text()).not.toContain('Not backed up to Nostr');
-  expect(text()).toContain("some relays didn't answer");
+  await toBackup();
+  expect(text()).not.toContain('Not backed up');
+  expect(text()).toContain("Some relays didn't answer");
   expect(named('Delete backup')[0].disabled).toBe(false);
 });
 
 it('a backup is deleted only after a yes, and the wallet stays', async () => {
   m.savedAt = 1;
-  await press('Wallet settings');
-  await press('Manage backups');
+  await toBackup();
   await press('Delete backup');
   expect(text()).toContain('Delete this backup?');
   await press('Cancel');
@@ -183,13 +198,12 @@ it('a backup is deleted only after a yes, and the wallet stays', async () => {
   await press('Delete');
   expect(m.deleteBackup).toHaveBeenCalledTimes(1);
   expect(m.disconnect).not.toHaveBeenCalled();
-  expect(text()).toContain('Not backed up to Nostr');
+  expect(text()).toContain('Not backed up');
 });
 
 it('the connection string is shown blurred, with a warning', async () => {
-  await press('Wallet settings');
-  await press('Manage backups');
-  await press('View connection string');
+  await toBackup();
+  await press('Show connection string');
   expect(text()).toContain('Anyone who has it can spend from your wallet');
   const shown = () => [...document.querySelectorAll('span')].find((s) => s.textContent === m.connection);
   expect(shown()?.className).toContain('blur-sm');
@@ -200,12 +214,9 @@ it('the connection string is shown blurred, with a warning', async () => {
 it('a backup of another wallet is not taken for one of this', async () => {
   m.savedAt = 1;
   m.isOf = false; // Pantry's, not Kitchen's
-  await press('Wallet settings');
-  await press('Manage backups');
-  const [kitchen, pantry] = [...document.querySelectorAll('[data-testid="wallet-backups"]')].map((e) => e.textContent);
-  expect(kitchen).toContain('is of another wallet');
-  expect(kitchen).not.toContain('Backed up to Nostr on');
-  expect(pantry).toContain('Backed up to Nostr on');
+  await toBackup();
+  expect(text()).toContain('is of another wallet');
+  expect(text()).not.toContain('Saved to Nostr');
   await press('Delete backup');
   expect(text()).toContain("may be of a wallet that isn't connected here");
 });
@@ -213,10 +224,9 @@ it('a backup of another wallet is not taken for one of this', async () => {
 it("says so when it can't tell whose backup it is", async () => {
   m.savedAt = 1;
   m.isOf = null;
-  await press('Wallet settings');
-  await press('Manage backups');
+  await toBackup();
   expect(text()).toContain('it may be of another wallet');
-  expect(text()).not.toContain('Backed up to Nostr on');
+  expect(text()).not.toContain('Saved to Nostr');
 });
 
 const paid = (id: string, description: string, pubkey?: string) => ({

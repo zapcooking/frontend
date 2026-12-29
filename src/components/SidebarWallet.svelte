@@ -5,7 +5,6 @@
   import EyeClosedIcon from 'phosphor-svelte/lib/EyeClosed';
   import DenominatedBalance from './DenominatedBalance.svelte';
   import {
-    activeWallet,
     balanceVisible,
     openWallet,
     refreshBalance,
@@ -17,7 +16,14 @@
     wallets,
     walletSetupCheckPending
   } from '$lib/wallet';
-  import { weblnConnected, getWeblnBalance } from '$lib/wallet/webln';
+  import { payer } from '$lib/wallet/payer';
+  import {
+    readWeblnBalance,
+    weblnBalance,
+    weblnBalanceLoading,
+    weblnConnected,
+    weblnWalletName
+  } from '$lib/wallet/webln';
   import {
     bitcoinConnectEnabled,
     bitcoinConnectWalletInfo,
@@ -48,57 +54,27 @@
   // actual restore is in flight.
   $: checkPending = $walletRestoring || $walletSetupCheckPending;
 
-  // WebLN balance state (mirrors WalletBalance.svelte)
-  let weblnBalance: number | null = null;
-  let weblnBalanceLoading = false;
-  // One auto-attempt per connection, ever: a rejected request must NOT
-  // re-arm the reactive trigger below (null + not-loading = fire again),
-  // or a failing provider gets an unbounded retry loop (once per card
-  // instance, and the card mounts in both the sidebar and the drawer).
-  // Re-entry only via the explicit refresh button or a fresh connection.
-  let weblnAttemptedForConnected = false;
-
-  async function refreshWeblnBalance() {
-    if (!$weblnConnected) return;
-    weblnBalanceLoading = true;
-    try {
-      weblnBalance = await getWeblnBalance();
-    } catch {
-      weblnBalance = null;
-    } finally {
-      weblnBalanceLoading = false;
-    }
-  }
-
-  $: if ($weblnConnected && !weblnAttemptedForConnected) {
-    weblnAttemptedForConnected = true;
-    refreshWeblnBalance();
-  }
-  // Re-arm when the connection drops so a reconnect gets a fresh attempt.
-  $: if (!$weblnConnected && weblnAttemptedForConnected) {
-    weblnAttemptedForConnected = false;
-  }
-
-  // Balance source follows the header pill's precedence: browser WebLN,
-  // then Bitcoin Connect, then the embedded wallet.
-  $: balanceSats = $weblnConnected
-    ? weblnBalance
-    : bcConnected
-      ? $bitcoinConnectBalance
-      : $walletBalance;
-  $: balanceLoading = $weblnConnected
-    ? weblnBalanceLoading
-    : bcConnected
-      ? $bitcoinConnectBalanceLoading
-      : $walletLoading;
+  // The balance is of the wallet that pays (see $lib/wallet/payer).
+  $: balanceSats =
+    $payer === 'webln'
+      ? $weblnBalance
+      : $payer === 'bitcoin-connect'
+        ? $bitcoinConnectBalance
+        : $walletBalance;
+  $: balanceLoading =
+    $payer === 'webln'
+      ? $weblnBalanceLoading
+      : $payer === 'bitcoin-connect'
+        ? $bitcoinConnectBalanceLoading
+        : $walletLoading;
+  // A browser wallet asks before sharing its balance. Until then, say which it is.
+  $: nameOnly = $payer === 'webln' && $weblnBalance === null && !$weblnBalanceLoading;
 
   // Mirror WalletPanel's showStableBalanceAsPrimary: USDB is the primary
   // balance when the user has enabled it (even at $0.00) or when any
   // USDB is held. Embedded (Spark) wallets only.
   $: showStableBalance =
-    !$weblnConnected &&
-    !bcConnected &&
-    $activeWallet?.kind === 4 &&
+    $payer === 'spark' &&
     ($stableBalance.active || $stableBalance.balance > 0n);
 
   $: unitLabel = $displayCurrency === 'SATS' ? 'sats' : $displayCurrency;
@@ -109,11 +85,11 @@
   }
 
   async function handleRefresh() {
-    if ($weblnConnected) {
-      await refreshWeblnBalance();
+    if ($payer === 'webln') {
+      await readWeblnBalance('press');
       return;
     }
-    if (bcConnected) {
+    if ($payer === 'bitcoin-connect') {
       await refreshBitcoinConnectBalance();
       return;
     }
@@ -159,7 +135,9 @@
             <LightningIcon size={13} weight="fill" class="text-white" />
           </div>
           <div class="min-w-0 leading-tight">
-            {#if showStableBalance}
+            {#if nameOnly}
+              <div class="balance-line"><span class="truncate">{$weblnWalletName}</span></div>
+            {:else if showStableBalance}
               <div class="balance-line">
                 {#if $balanceVisible}
                   ${formatStableBalance($stableBalance.balance, $stableBalance.decimals)}

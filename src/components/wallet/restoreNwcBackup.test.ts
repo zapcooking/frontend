@@ -46,6 +46,10 @@ vi.mock('$lib/wallet/walletManager', async () => {
     transactionsNeedRefresh: writable(false)
   };
 });
+vi.mock('$lib/wallet/payer', async () => {
+  const { writable } = await import('svelte/store');
+  return { payer: writable(null), payWithWallet: vi.fn(), payWithOutside: vi.fn(), settlePayer: vi.fn() };
+});
 vi.mock('$lib/wallet', async () => {
   const { writable } = await import('svelte/store');
   return {
@@ -55,11 +59,8 @@ vi.mock('$lib/wallet', async () => {
     walletConnected: writable(false),
     walletLoading: writable(false),
     balanceVisible: writable(true),
-    getWalletKindName: () => 'NWC',
-    setActiveWallet: vi.fn(),
     toggleBalanceVisibility: vi.fn(),
-    removeWallet: vi.fn(),
-    fingerprintWalletData: () => 'x'
+    removeWallet: vi.fn()
   };
 });
 vi.mock('$lib/wallet/nwcBackup', () => ({
@@ -95,11 +96,13 @@ async function restore(complete: boolean) {
     saveAgain: m.saveAgain
   });
   panel = new WalletPanel({ target: document.body });
-  await press('NWC (Nostr Wallet Connect)');
-  await press('Restore from Nostr Backup');
+  await new Promise((r) => setTimeout(r, 20)); // the backup is found
+  await press('Restore');
 }
 
 beforeEach(() => {
+  // A signer that can open a backup, or none is looked for.
+  Object.assign(window, { nostr: { nip44: { encrypt: vi.fn(), decrypt: vi.fn() } } });
   walletModalOpen.set(true);
   m.connect.mockReset().mockResolvedValue({ success: true });
   m.saveAgain.mockReset().mockResolvedValue(undefined);
@@ -162,8 +165,8 @@ it('says it is looking while the relays are asked', async () => {
   let answer: (v: null) => void = () => {};
   m.restore.mockReturnValue(new Promise((r) => (answer = r)));
   panel = new WalletPanel({ target: document.body });
-  await press('NWC (Nostr Wallet Connect)');
-  await press('Restore from Nostr Backup');
+  await new Promise((r) => setTimeout(r, 20)); // the backup is found
+  await press('Restore');
   expect(text()).toContain('Looking for your backup...');
   answer(null);
   for (let i = 0; i < 5; i++) await new Promise((r) => setTimeout(r));
@@ -183,8 +186,8 @@ async function restoreEarly() {
     saveAgain: m.saveAgain
   });
   panel = new WalletPanel({ target: document.body });
-  await press('NWC (Nostr Wallet Connect)');
-  await press('Restore from Nostr Backup');
+  await new Promise((r) => setTimeout(r, 20)); // the backup is found
+  await press('Restore');
   expect(text()).toContain("We're still checking");
   return async (v: 'there' | 'deleted' | 'replaced' | 'unsure') => {
     say(v);
@@ -244,8 +247,8 @@ it('closed while it is still looking: what is found then connects nothing', asyn
     let answer: (v: object) => void = () => {};
     m.restore.mockReturnValue(new Promise((r) => (answer = r)));
     panel = new WalletPanel({ target: document.body });
-    await press('NWC (Nostr Wallet Connect)');
-    await press('Restore from Nostr Backup');
+  await new Promise((r) => setTimeout(r, 20)); // the backup is found
+    await press('Restore');
     panel.$destroy();
     answer({
       connection: 'nostr+walletconnect://made-up',

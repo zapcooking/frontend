@@ -227,6 +227,8 @@ function loadWallets(): Wallet[] {
       const ready: Wallet[] = [];
       const envelopes: PendingEncryptedWallet[] = [];
       for (const w of parsed) {
+        // The browser wallet used to be listed here. It has a place of its own: ./webln.
+        if (w.kind === 1) continue;
         if (isEncryptedData(w.data)) {
           lastEnvelopeById.set(w.id, w.data);
           envelopes.push({ ...w, data: w.data });
@@ -325,9 +327,14 @@ async function decryptPendingEnvelopes(pubkey: string): Promise<void> {
   if (merged) walletsDecrypted.update((n) => n + 1);
 }
 
+/** A saved wallet is still encrypted, waiting for the signer. */
+export const hasUnopenedWallets = (): boolean => pendingEncrypted.length > 0;
+
 function mergeDecryptedWallet(wallet: Wallet): void {
   wallets.update((current) => {
     const idx = current.findIndex((w) => w.id === wallet.id);
+    // Only one is active: a choice made while this one was locked stands.
+    if (current.some((w) => w.active && w.id !== wallet.id)) wallet = { ...wallet, active: false };
     if (idx === -1) return [...current, wallet];
     const next = [...current];
     next[idx] = wallet;
@@ -383,7 +390,8 @@ export const activeWallet = derived(wallets, ($wallets) => $wallets.find((w) => 
 // Cached balance storage key
 const CACHED_BALANCE_KEY = 'zapcooking_cached_balance';
 
-function getCachedBalance(walletId: number): number | null {
+/** The balance last seen in it, if any. */
+export function getCachedBalance(walletId: number): number | null {
   if (!browser) return null;
   try {
     const stored = localStorage.getItem(`${CACHED_BALANCE_KEY}_${walletId}`);
@@ -558,10 +566,10 @@ export function addWallet(kind: WalletKind, name: string, data: string): Wallet 
  */
 export function removeWallet(id: number): void {
   wallets.update((current) => {
+    const wasActive = current.some((w) => w.id === id && w.active);
     const filtered = current.filter((w) => w.id !== id);
-    if (!filtered.some((w) => w.active) && filtered.length > 0) {
-      filtered[0].active = true;
-    }
+    // Not when none was active: a wallet outside the app is paying (see ./payer).
+    if (wasActive && filtered.length > 0) filtered[0] = { ...filtered[0], active: true };
     return filtered;
   });
   walletBalance.set(null);
@@ -571,11 +579,16 @@ export function removeWallet(id: number): void {
 /**
  * Set the active wallet
  */
-export function setActiveWallet(id: number): void {
+export function setActiveWallet(id: number | null): void {
+  // The ones still encrypted are saved with their own flag.
+  pendingEncrypted = pendingEncrypted.map((w) => ({ ...w, active: w.id === id }));
   wallets.update((current) => current.map((w) => ({ ...w, active: w.id === id })));
   walletBalance.set(null);
   walletLastSync.set(null);
 }
+
+/** None of the wallets here pays: one outside the app does. */
+export const clearActiveWallet = (): void => setActiveWallet(null);
 
 /**
  * Update wallet name

@@ -45,6 +45,10 @@ vi.mock('$lib/wallet/walletManager', async () => {
     transactionsNeedRefresh: writable(false)
   };
 });
+vi.mock('$lib/wallet/payer', async () => {
+  const { writable } = await import('svelte/store');
+  return { payer: writable('nwc'), payWithWallet: vi.fn(), payWithOutside: vi.fn(), settlePayer: vi.fn() };
+});
 vi.mock('$lib/wallet', async () => {
   const { writable } = await import('svelte/store');
   return {
@@ -54,11 +58,8 @@ vi.mock('$lib/wallet', async () => {
     walletConnected: writable(true),
     walletLoading: writable(false),
     balanceVisible: writable(true),
-    getWalletKindName: () => 'NWC',
-    setActiveWallet: vi.fn(),
     toggleBalanceVisibility: vi.fn(),
-    removeWallet: vi.fn(),
-    fingerprintWalletData: () => 'x'
+    removeWallet: vi.fn()
   };
 });
 vi.mock('$lib/wallet/nwcBackup', () => ({
@@ -96,7 +97,7 @@ it('removes the wallet even if its window is closed while the backup is being de
   await wait(100);
   document.querySelector<HTMLElement>('[aria-label="Wallet settings"]')!.click();
   await wait();
-  await press('Remove');
+  await press('Remove wallet');
   document.querySelector<HTMLInputElement>('input.accent-red-500')!.click();
   await press('Remove');
   expect(m.deleteBackup).toHaveBeenCalledTimes(1);

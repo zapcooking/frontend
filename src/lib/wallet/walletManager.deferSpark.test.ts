@@ -68,13 +68,18 @@ vi.mock('./nwc', () => ({
 }));
 
 vi.mock('./webln', () => ({
+  canUseWebln: () => false,
   connectWebln: vi.fn(),
-  disconnectWebln: vi.fn(),
-  getWeblnBalance: vi.fn(async () => 0),
   payWeblnInvoice: vi.fn(),
-  isWeblnAvailable: () => false,
   isWeblnConnected: () => false,
-  getWeblnDisplayName: () => 'webln'
+  readWeblnBalance: vi.fn()
+}));
+vi.mock('./payer', () => ({
+  payer: { subscribe: (f: (v: string | null) => void) => (f(null), () => {}) },
+  payWithWallet: vi.fn(),
+  keepPick: vi.fn(),
+  settlePayer: vi.fn(),
+  startPayer: vi.fn()
 }));
 
 vi.mock('$lib/spark', async () => {

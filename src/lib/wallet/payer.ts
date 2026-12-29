@@ -1,0 +1,120 @@
+/**
+ * Which wallet pays.
+ *
+ * Several can be connected at once: a Spark and an NWC wallet kept here, a browser
+ * wallet, and one behind Bitcoin Connect. The person's own wallet here pays unless
+ * they pick another, and that choice is remembered for the account in this browser.
+ *
+ * When something outside pays, no wallet here is active: `activeWallet` is null, as it
+ * is for someone who only has an outside wallet. Everything that pays already knows
+ * that case.
+ */
+import { derived, get, writable } from 'svelte/store';
+import { browser } from '$app/environment';
+import { userPublickey } from '$lib/nostr';
+import {
+  activeWallet,
+  clearActiveWallet,
+  hasUnopenedWallets,
+  setActiveWallet,
+  wallets,
+  walletsDecrypted
+} from './walletStore';
+import { canUseWebln, startWebln, weblnConnected } from './webln';
+import { bitcoinConnectEnabled } from './bitcoinConnect';
+
+export type OutsideWallet = 'webln' | 'bitcoin-connect';
+export type Payer = 'spark' | 'nwc' | OutsideWallet;
+
+interface Pick {
+  kind: OutsideWallet;
+  /** The wallet here that paid before, to go back to. */
+  before?: number;
+}
+
+const key = (pubkey: string) => `zapcooking_pays_with_${pubkey}`;
+
+function load(pubkey: string): Pick | null {
+  if (!browser || !pubkey) return null;
+  try {
+    const saved = JSON.parse(localStorage.getItem(key(pubkey)) ?? 'null') as Pick | null;
+    return saved?.kind === 'webln' || saved?.kind === 'bitcoin-connect' ? saved : null;
+  } catch {
+    return null;
+  }
+}
+
+const picked = writable<Pick | null>(null);
+userPublickey.subscribe((pubkey) => picked.set(load(pubkey)));
+
+function remember(pick: Pick | null): void {
+  picked.set(pick);
+  const pubkey = get(userPublickey);
+  if (!browser || !pubkey) return;
+  try {
+    if (pick) localStorage.setItem(key(pubkey), JSON.stringify(pick));
+    else localStorage.removeItem(key(pubkey));
+  } catch {
+    // Storage blocked: remembered until the page closes.
+  }
+}
+
+export const payer = derived(
+  [activeWallet, picked, weblnConnected, bitcoinConnectEnabled],
+  ([$active, $picked, $webln, $bitcoinConnect]): Payer | null => {
+    if ($active) return $active.kind === 4 ? 'spark' : $active.kind === 3 ? 'nwc' : 'webln';
+    if ($picked) return $picked.kind;
+    return $bitcoinConnect ? 'bitcoin-connect' : $webln ? 'webln' : null;
+  }
+);
+
+/** Pays from within the app, without the payment window. */
+export const paysInApp = derived(payer, ($payer) => $payer !== null && $payer !== 'bitcoin-connect');
+
+/** Pay with this wallet here from now on. */
+export function payWithWallet(id: number): void {
+  remember(null);
+  setActiveWallet(id);
+}
+
+/** Pay with a wallet outside the app from now on. The ones here stay connected. */
+export function payWithOutside(kind: OutsideWallet): void {
+  remember({ kind, before: get(activeWallet)?.id ?? get(picked)?.before });
+  clearActiveWallet();
+}
+
+const here = (kind: OutsideWallet) =>
+  kind === 'webln' ? canUseWebln() : get(bitcoinConnectEnabled);
+
+/** A wallet was put back at sign-in: it doesn't take over from what they had picked. */
+export function keepPick(restoredId: number): void {
+  const pick = get(picked);
+  if (!pick || !here(pick.kind)) return;
+  remember({ ...pick, before: restoredId });
+  clearActiveWallet();
+}
+
+/** The picked outside wallet is gone, or nothing was picked: a wallet here pays again. */
+export function settlePayer(): void {
+  const pick = get(picked);
+  if (pick && here(pick.kind)) return;
+  if (pick) remember(null);
+  // One still encrypted may be the active one.
+  if (get(activeWallet) || hasUnopenedWallets()) return;
+  const own = get(wallets);
+  const next = own.find((w) => w.id === pick?.before) ?? own[0];
+  if (next) setActiveWallet(next.id);
+}
+
+/** Extensions are there within moments of the page loading. */
+const SETTLE_MS = 3000;
+let started = false;
+export function startPayer(): void {
+  if (started || !browser) return;
+  started = true;
+  startWebln();
+  setTimeout(() => {
+    settlePayer();
+    walletsDecrypted.subscribe(settlePayer);
+  }, SETTLE_MS);
+}

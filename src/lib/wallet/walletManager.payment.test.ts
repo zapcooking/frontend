@@ -60,13 +60,18 @@ vi.mock('./nwc', () => ({
   listNwcTransactions: vi.fn(async () => [])
 }));
 vi.mock('./webln', () => ({
+  canUseWebln: () => m.weblnConnected,
   connectWebln: vi.fn(),
-  disconnectWebln: vi.fn(),
-  getWeblnBalance: vi.fn(async () => 0),
   payWeblnInvoice: m.payWeblnInvoice,
-  isWeblnAvailable: () => false,
   isWeblnConnected: () => m.weblnConnected,
-  getWeblnDisplayName: () => 'webln'
+  readWeblnBalance: vi.fn()
+}));
+vi.mock('./payer', () => ({
+  payer: { subscribe: (f: (v: string | null) => void) => (f(m.weblnConnected ? 'webln' : null), () => {}) },
+  payWithWallet: vi.fn(),
+  keepPick: vi.fn(),
+  settlePayer: vi.fn(),
+  startPayer: vi.fn()
 }));
 vi.mock('$lib/spark', async () => {
   const { writable } = await import('svelte/store');

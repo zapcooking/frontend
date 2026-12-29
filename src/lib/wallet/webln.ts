@@ -1,68 +1,35 @@
 /**
- * WebLN Integration
+ * The browser wallet: whatever a Lightning extension puts in window.webln.
  *
- * WebLN is a browser API for interacting with Lightning wallets.
- * Common providers: Alby, Zeus, BlueWallet, etc.
+ * Sidecar and Coaster are used without being asked for. Their `enable()` answers
+ * without a popup, and says no when the account has no wallet. Any other extension
+ * (Alby and so on) may prompt, so it has to be connected by hand once, and isn't
+ * touched on load: only when it's needed.
  *
- * WebLN is treated as an "external" wallet like Bitcoin Connect.
- * When connected, it takes precedence over embedded wallets (NWC, Spark).
+ * Which wallet pays, when there are several, is decided in ./payer.
  */
 
 import { browser } from '$app/environment';
 import { writable, get } from 'svelte/store';
+import { userPublickey } from '$lib/nostr';
 
-// Storage keys
 const WEBLN_CONNECTED_KEY = 'zapcooking_webln_connected';
 const WEBLN_WALLET_NAME_KEY = 'zapcooking_webln_wallet_name';
+/** They said no to sharing the balance: not asked again until they press for it. */
+const BALANCE_DECLINED_KEY = 'zapcooking_webln_balance_declined';
+/** Shared in this tab already, so reading it again asks nothing. */
+const BALANCE_SHARED_KEY = 'zapcooking_webln_balance_shared';
 
-// WebLN provider instance
-let weblnProvider: WebLNProvider | null = null;
+/** Longer than the three minutes Sidecar and Coaster allow themselves to answer. */
+export const WEBLN_PAYMENT_MS = 200_000;
 
-// --- Stores ---
-
-/** Whether WebLN is connected as the active external wallet */
-export const weblnConnected = writable<boolean>(false);
-
-/** Display name of the connected WebLN wallet */
-export const weblnWalletName = writable<string>('');
-
-// Track if we've loaded from storage
-let hasLoadedWebln = false;
-
-// Load from localStorage on client
-if (browser) {
-  setTimeout(() => {
-    hasLoadedWebln = true;
-    const connected = localStorage.getItem(WEBLN_CONNECTED_KEY) === 'true';
-    const walletName = localStorage.getItem(WEBLN_WALLET_NAME_KEY) || '';
-    weblnConnected.set(connected);
-    weblnWalletName.set(walletName);
-  }, 0);
-}
-
-// Persist changes
-weblnConnected.subscribe((connected) => {
-  if (browser && hasLoadedWebln) {
-    localStorage.setItem(WEBLN_CONNECTED_KEY, String(connected));
-  }
-});
-
-weblnWalletName.subscribe((name) => {
-  if (browser && hasLoadedWebln) {
-    localStorage.setItem(WEBLN_WALLET_NAME_KEY, name);
-  }
-});
-
-// WebLN types (from webln package)
 interface WebLNProvider {
-  enable(): Promise<void>;
-  getInfo(): Promise<{ node: { alias?: string; pubkey?: string } }>;
+  enable(): Promise<{ enabled?: boolean } | void>;
+  getInfo(): Promise<{ node?: { alias?: string; pubkey?: string } }>;
   sendPayment(paymentRequest: string): Promise<{ preimage: string }>;
-  makeInvoice(args: { amount?: number; defaultAmount?: number; defaultMemo?: string }): Promise<{
-    paymentRequest: string;
-    paymentHash: string;
-  }>;
-  getBalance?(): Promise<{ balance: number; currency?: string }>;
+  getBalance?(): Promise<{ balance?: number; currency?: string } | void>;
+  isSidecar?: boolean;
+  isCoaster?: boolean;
 }
 
 declare global {
@@ -71,174 +38,231 @@ declare global {
   }
 }
 
-/**
- * Check if WebLN is available in the browser
- */
-export function isWeblnAvailable(): boolean {
-  return browser && typeof window !== 'undefined' && !!window.webln;
+// --- Stores ---
+
+/** A browser wallet can be paid with: found by itself, or connected by hand. */
+export const weblnConnected = writable<boolean>(false);
+export const weblnWalletName = writable<string>('');
+/** In sats. Null when it isn't known, or wasn't shared. */
+export const weblnBalance = writable<number | null>(null);
+export const weblnBalanceLoading = writable<boolean>(false);
+
+/** The provider that said yes to `enable()`. */
+let enabled: WebLNProvider | null = null;
+
+function stored(area: 'localStorage' | 'sessionStorage', key: string): string | null {
+  try {
+    return browser ? window[area].getItem(key) : null;
+  } catch {
+    return null;
+  }
+}
+function store(area: 'localStorage' | 'sessionStorage', key: string, value: string | null): void {
+  try {
+    if (!browser) return;
+    if (value === null) window[area].removeItem(key);
+    else window[area].setItem(key, value);
+  } catch {
+    // Storage blocked: only remembered for this page.
+  }
 }
 
-/**
- * Connect to WebLN provider
- */
-export async function connectWebln(): Promise<boolean> {
-  if (!browser) return false;
+const provider = (): WebLNProvider | undefined => (browser ? window.webln : undefined);
 
-  if (!window.webln) {
-    throw new Error('No WebLN provider found. Please install a Lightning wallet extension.');
-  }
+/** Sidecar or Coaster, when that's the browser wallet. */
+export function knownExtension(): 'Sidecar' | 'Coaster' | null {
+  const webln = provider();
+  return webln?.isSidecar ? 'Sidecar' : webln?.isCoaster ? 'Coaster' : null;
+}
 
-  try {
-    await window.webln.enable();
-    weblnProvider = window.webln;
-    return true;
-  } catch (e) {
-    weblnProvider = null;
-    throw e;
+export function isWeblnAvailable(): boolean {
+  return !!provider();
+}
+
+const connectedByHand = () => stored('localStorage', WEBLN_CONNECTED_KEY) === 'true';
+
+/** It may pay for this person: it's here, and either known or connected by hand. */
+export function canUseWebln(): boolean {
+  return isWeblnAvailable() && (connectedByHand() || (!!knownExtension() && !!get(userPublickey)));
+}
+
+function show(name: string | null): void {
+  weblnWalletName.set(name ?? '');
+  weblnConnected.set(name !== null);
+  if (name === null) weblnBalance.set(null);
+}
+
+/** Connected and able to pay without asking again. */
+export function isWeblnConnected(): boolean {
+  return enabled !== null && enabled === provider();
+}
+
+/** Connect to it. Throws when there is none, or it says no. */
+export async function connectWebln(): Promise<void> {
+  const webln = provider();
+  if (!webln) throw new Error('No browser wallet found.');
+  const answer = await webln.enable();
+  if (answer && answer.enabled === false) {
+    throw new Error(`${knownExtension() ?? 'Your browser wallet'} has no wallet to pay with.`);
   }
+  enabled = webln;
 }
 
 export function disconnectWebln(): void {
-  weblnProvider = null;
+  enabled = null;
 }
 
-/**
- * Check if WebLN is connected
- */
-export function isWeblnConnected(): boolean {
-  return weblnProvider !== null;
-}
-
-/**
- * Get WebLN wallet balance
- * Note: Not all providers support getBalance()
- */
-export async function getWeblnBalance(): Promise<number | null> {
-  if (!weblnProvider) throw new Error('WebLN not connected');
-  try {
-    if (typeof weblnProvider.getBalance === 'function') {
-      const response = await weblnProvider.getBalance();
-      return response.balance;
-    }
-    return null;
-  } catch {
-    return null;
+let checks = 0;
+/** See what's there. Asks only Sidecar and Coaster, which answer without a popup. */
+export async function checkWebln(): Promise<void> {
+  const check = ++checks;
+  const pubkey = get(userPublickey);
+  const known = knownExtension();
+  if (!canUseWebln()) {
+    enabled = null;
+    show(null);
+    return;
   }
+  if (!known) {
+    show(stored('localStorage', WEBLN_WALLET_NAME_KEY) || 'Browser wallet');
+    return;
+  }
+  let name: string | null = null;
+  try {
+    await connectWebln();
+    name = known;
+  } catch {
+    // No wallet in it, or this site is blocked there.
+  }
+  if (check !== checks || get(userPublickey) !== pubkey) return;
+  if (name === null) enabled = null;
+  show(name);
+  if (name) void readWeblnBalance('again');
 }
 
-/**
- * Pay a Lightning invoice via WebLN
- */
-export async function payWeblnInvoice(invoice: string): Promise<{ preimage: string }> {
-  if (!weblnProvider) throw new Error('WebLN not connected');
-  const response = await weblnProvider.sendPayment(invoice);
-  return { preimage: response.preimage };
-}
-
-/**
- * Create a Lightning invoice via WebLN
- */
-export async function createWeblnInvoice(
-  amountSats: number,
-  description?: string
-): Promise<{ invoice: string; paymentHash: string }> {
-  if (!weblnProvider) throw new Error('WebLN not connected');
-  const response = await weblnProvider.makeInvoice({
-    amount: amountSats,
-    defaultMemo: description || 'zap.cooking payment'
+let started = false;
+/** Keep up with the extension: it may arrive late, or get a wallet while this is open. */
+export function startWebln(): void {
+  if (started || !browser) return;
+  started = true;
+  const check = () => void checkWebln();
+  window.addEventListener('webln:ready', check);
+  window.addEventListener('focus', check);
+  let account = get(userPublickey);
+  userPublickey.subscribe((pubkey) => {
+    if (pubkey === account) return;
+    account = pubkey;
+    // Never the previous account's.
+    enabled = null;
+    asked = false;
+    store('sessionStorage', BALANCE_SHARED_KEY, null);
+    show(null);
+    check();
   });
-  return { invoice: response.paymentRequest, paymentHash: response.paymentHash };
+  check();
 }
+
+// --- Balance ---
+
+let asked = false;
+let reading: Promise<void> | null = null;
 
 /**
- * Get WebLN wallet info
+ * Sidecar and Coaster ask before sharing the balance, so when it's read matters:
+ * - `again`: only if it was shared before in this tab
+ * - `open`: the wallet was opened. Asks once, and not after a no
+ * - `press`: they pressed for it
  */
-export async function getWeblnInfo(): Promise<{ alias?: string; pubkey?: string }> {
-  if (!weblnProvider) throw new Error('WebLN not connected');
-  const info = await weblnProvider.getInfo();
-  return { alias: info.node?.alias, pubkey: info.node?.pubkey };
+export async function readWeblnBalance(why: 'again' | 'open' | 'press'): Promise<void> {
+  const webln = provider();
+  if (!webln?.getBalance || !get(weblnConnected)) return;
+  const shared = stored('sessionStorage', BALANCE_SHARED_KEY) === '1';
+  if (!shared) {
+    if (why === 'again') return;
+    if (why === 'open' && (asked || stored('localStorage', BALANCE_DECLINED_KEY) === '1')) return;
+  }
+  if (reading) return reading;
+  asked = true;
+  const pubkey = get(userPublickey);
+  weblnBalanceLoading.set(true);
+  reading = (async () => {
+    try {
+      if (!isWeblnConnected()) await connectWebln();
+      const sats = (await webln.getBalance!())?.balance;
+      if (get(userPublickey) !== pubkey || typeof sats !== 'number' || !Number.isFinite(sats)) return;
+      weblnBalance.set(sats);
+      store('sessionStorage', BALANCE_SHARED_KEY, '1');
+      store('localStorage', BALANCE_DECLINED_KEY, null);
+    } catch (e) {
+      // Anything but a no (locked, slow) may work next time.
+      const said = e instanceof Error ? e.message : String(e);
+      if (/reject|denied|declin/i.test(said)) store('localStorage', BALANCE_DECLINED_KEY, '1');
+    } finally {
+      reading = null;
+      weblnBalanceLoading.set(false);
+    }
+  })();
+  return reading;
 }
 
-export async function getWeblnDisplayName(): Promise<string> {
+// --- Paying ---
+
+/** After these the payment may still go through. Anything else means nothing was sent. */
+const MAY_HAVE_PAID =
+  /timed? ?out|respond in time|lost the connection|could not read wallet response|connection was closed|(port|channel) closed|status unknown|may (still )?have gone|whether it went|can't reach your wallet's relay/i;
+
+/** Throws an error that says "timeout" when the payment may still go through. */
+export async function payWeblnInvoice(invoice: string): Promise<{ preimage: string }> {
+  const webln = enabled;
+  if (!webln || webln !== provider()) throw new Error('Browser wallet not connected');
+  let timer: ReturnType<typeof setTimeout> | undefined;
   try {
-    const info = await getWeblnInfo();
-    return info.alias || 'WebLN Wallet';
-  } catch {
-    return 'WebLN Wallet';
+    const result = await Promise.race([
+      webln.sendPayment(invoice),
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error('Payment timeout')), WEBLN_PAYMENT_MS);
+      })
+    ]);
+    return { preimage: result?.preimage };
+  } catch (e) {
+    const said = e instanceof Error ? e.message : String(e);
+    if (MAY_HAVE_PAID.test(said)) throw new Error('Payment timeout');
+    throw e;
+  } finally {
+    clearTimeout(timer);
   }
 }
 
-/**
- * Enable WebLN as the active external wallet
- * This connects to the browser's WebLN provider and stores the connection state
- */
+// --- Connecting by hand ---
+
 export async function enableWebln(): Promise<{
   success: boolean;
   walletName: string;
   error?: string;
 }> {
-  if (!browser) {
-    return { success: false, walletName: '', error: 'Not in browser' };
-  }
-
-  if (!isWeblnAvailable()) {
-    return { success: false, walletName: '', error: 'No WebLN provider found' };
-  }
-
   try {
     await connectWebln();
-    const walletName = await getWeblnDisplayName();
-    weblnConnected.set(true);
-    weblnWalletName.set(walletName);
+    let walletName = knownExtension() ?? '';
+    if (!walletName) {
+      const info = await provider()?.getInfo().catch(() => null);
+      walletName = info?.node?.alias || 'Browser wallet';
+    }
+    store('localStorage', WEBLN_CONNECTED_KEY, 'true');
+    store('localStorage', WEBLN_WALLET_NAME_KEY, walletName);
+    show(walletName);
     return { success: true, walletName };
   } catch (e) {
-    const error = e instanceof Error ? e.message : 'Failed to connect WebLN';
+    const error = e instanceof Error ? e.message : "Couldn't connect your browser wallet";
     return { success: false, walletName: '', error };
   }
 }
 
-/**
- * Disable WebLN and clear the connection state
- */
+/** Forget one connected by hand. Sidecar and Coaster are managed in the extension. */
 export function disableWebln(): void {
-  disconnectWebln();
-  weblnConnected.set(false);
-  weblnWalletName.set('');
-  if (browser) {
-    localStorage.removeItem(WEBLN_CONNECTED_KEY);
-    localStorage.removeItem(WEBLN_WALLET_NAME_KEY);
-  }
-}
-
-/**
- * Check if WebLN is enabled as external wallet
- */
-export function isWeblnEnabled(): boolean {
-  return get(weblnConnected);
-}
-
-/**
- * Reconnect to WebLN if it was previously enabled
- * Called on page load to restore the connection
- */
-export async function reconnectWeblnIfEnabled(): Promise<boolean> {
-  if (!browser) return false;
-
-  const wasConnected = localStorage.getItem(WEBLN_CONNECTED_KEY) === 'true';
-  if (!wasConnected) return false;
-
-  if (!isWeblnAvailable()) {
-    // WebLN no longer available, clear the stored state
-    disableWebln();
-    return false;
-  }
-
-  try {
-    await connectWebln();
-    return true;
-  } catch {
-    // Failed to reconnect, clear the stored state
-    disableWebln();
-    return false;
-  }
+  store('localStorage', WEBLN_CONNECTED_KEY, null);
+  store('localStorage', WEBLN_WALLET_NAME_KEY, null);
+  store('sessionStorage', BALANCE_SHARED_KEY, null);
+  enabled = null;
+  show(null);
+  if (knownExtension()) void checkWebln();
 }

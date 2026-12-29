@@ -39,6 +39,10 @@ vi.mock('$lib/nostr', async () => {
   };
 });
 vi.mock('$lib/wallet/walletManager', () => ({ sendPayment: m.sendPayment }));
+vi.mock('$lib/wallet/payer', async () => {
+  const { writable } = await import('svelte/store');
+  return { payer: writable('nwc'), paysInApp: writable(true) };
+});
 vi.mock('$lib/wallet', async () => {
   const { writable } = await import('svelte/store');
   return {

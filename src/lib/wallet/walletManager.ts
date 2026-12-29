@@ -48,14 +48,13 @@ import {
   type NwcTransaction
 } from './nwc';
 import {
+  canUseWebln,
   connectWebln,
-  disconnectWebln,
-  getWeblnBalance,
   payWeblnInvoice,
-  isWeblnAvailable,
   isWeblnConnected,
-  getWeblnDisplayName
+  readWeblnBalance
 } from './webln';
+import { keepPick, payer, payWithWallet, settlePayer, startPayer } from './payer';
 
 // Import Spark functions
 import {
@@ -98,14 +97,6 @@ export async function connectWallet(
     let name: string;
 
     switch (kind) {
-      case 1: // WebLN
-        if (!isWeblnAvailable()) {
-          throw new Error('No WebLN provider found');
-        }
-        await connectWebln();
-        name = await getWeblnDisplayName();
-        break;
-
       case 3: // NWC
         if (!data) {
           throw new Error('NWC connection URL required');
@@ -160,7 +151,11 @@ export async function connectWallet(
     const wallet = addWallet(kind, name, data || kind.toString());
 
     // Make it active
-    setActiveWallet(wallet.id);
+    if (origin === 'setup') payWithWallet(wallet.id);
+    else {
+      setActiveWallet(wallet.id);
+      keepPick(wallet.id);
+    }
 
     // Not waited for: the wallet is connected, and its balance can take half a minute.
     void refreshBalance().catch((e) => console.warn('[WalletManager] No balance yet:', e));
@@ -191,10 +186,6 @@ export async function disconnectWallet(walletId?: number): Promise<void> {
 
   try {
     switch (wallet.kind) {
-      case 1: // WebLN
-        disconnectWebln();
-        break;
-
       case 3: // NWC
         await disconnectNwc();
         break;
@@ -210,6 +201,7 @@ export async function disconnectWallet(walletId?: number): Promise<void> {
     // Still remove from store even if disconnect fails
     removeWallet(wallet.id);
   }
+  settlePayer();
 }
 
 /**
@@ -218,16 +210,6 @@ export async function disconnectWallet(walletId?: number): Promise<void> {
 async function ensureWalletConnected(wallet: Wallet): Promise<boolean> {
   try {
     switch (wallet.kind) {
-      case 1: // WebLN
-        if (!isWeblnConnected()) {
-          if (isWeblnAvailable()) {
-            await connectWebln();
-            return true;
-          }
-          return false;
-        }
-        return true;
-
       case 3: // NWC
         // Check if already connected to the correct wallet to avoid reconnection attempts
         if (wallet.data) {
@@ -313,15 +295,6 @@ export async function refreshBalance(
     let balance: number | null = null;
 
     switch (wallet.kind) {
-      case 1: // WebLN
-        try {
-          balance = await getWeblnBalance();
-        } catch (e) {
-          console.warn('[WalletManager] WebLN balance fetch failed:', e);
-          balance = null;
-        }
-        break;
-
       case 3: // NWC
         try {
           // Interactive refreshes fail fast (one attempt) so a dead
@@ -376,10 +349,11 @@ export type { PaymentResult, PaymentStatus } from './paymentOutcome';
  */
 export function walletAvailability(): 'ready' | 'connectable' | 'none' {
   const wallet = getActiveWallet();
-  if (!wallet) return isWeblnConnected() ? 'ready' : 'none';
+  if (!wallet) {
+    if (get(payer) !== 'webln' || !canUseWebln()) return 'none';
+    return isWeblnConnected() ? 'ready' : 'connectable';
+  }
   switch (wallet.kind) {
-    case 1:
-      return isWeblnConnected() ? 'ready' : isWeblnAvailable() ? 'connectable' : 'none';
     case 3:
       if (!wallet.data) return 'none';
       return isNwcConnectedTo(wallet.data) ? 'ready' : 'connectable';
@@ -404,7 +378,14 @@ export async function ensurePaymentWalletReady(): Promise<boolean> {
   if (availability === 'ready') return true;
   if (availability === 'none') return false;
   const wallet = getActiveWallet();
-  return wallet ? ensureWalletConnected(wallet) : false;
+  if (wallet) return ensureWalletConnected(wallet);
+  return connectWebln().then(
+    () => true,
+    (e) => {
+      console.warn('[WalletManager] The browser wallet is not ready:', e);
+      return false;
+    }
+  );
 }
 
 /**
@@ -421,24 +402,27 @@ export async function sendPayment(
 ): Promise<PaymentResult> {
   const wallet = getActiveWallet();
 
-  // WebLN-only state: WebLN wallets aren't stored in $wallets (kind=1 entries
-  // are stripped on mount in WalletPanel), so getActiveWallet() returns null
-  // even though window.webln is connected and ready to pay. Route through
-  // WebLN before bailing on "No wallet connected".
+  // The browser wallet pays (see ./payer). It keeps its own history.
   if (!wallet) {
-    if (isWeblnConnected()) {
-      walletLoading.set(true);
-      try {
-        const { preimage } = await payWeblnInvoice(invoice);
-        return fromPreimage(preimage);
-      } catch (e) {
-        console.error('[WalletManager] WebLN payment failed:', e);
-        return fromError(e);
-      } finally {
-        walletLoading.set(false);
+    if (walletAvailability() === 'none') return unavailable();
+    walletLoading.set(true);
+    try {
+      if (!isWeblnConnected()) {
+        try {
+          await connectWebln();
+        } catch (e) {
+          return unavailable(e instanceof Error ? e.message : undefined);
+        }
       }
+      const result = fromPreimage((await payWeblnInvoice(invoice)).preimage);
+      void readWeblnBalance('again');
+      return result;
+    } catch (e) {
+      console.error('[WalletManager] Browser wallet payment failed:', e);
+      return fromError(e);
+    } finally {
+      walletLoading.set(false);
     }
-    return unavailable();
   }
 
   // Nothing usable on this site (e.g. a preview domain): say so at once.
@@ -475,10 +459,6 @@ export async function sendPayment(
       result = unavailable('Wallet not connected. Please try again.');
     } else {
       switch (wallet.kind) {
-        case 1: // WebLN
-          result = fromPreimage((await payWeblnInvoice(invoice)).preimage);
-          break;
-
         case 3: // NWC
           // Check if it's a Lightning address
           if (isLightningAddress(invoice)) {
@@ -545,11 +525,9 @@ export async function sendPayment(
  */
 export function isWalletReady(): boolean {
   const wallet = getActiveWallet();
-  if (!wallet) return false;
+  if (!wallet) return walletAvailability() === 'ready';
 
   switch (wallet.kind) {
-    case 1:
-      return isWeblnConnected();
     case 3:
       return isNwcConnected();
     case 4:
@@ -1261,10 +1239,6 @@ async function restoreActiveWallet(options: InitializeWalletOptions = {}): Promi
 
   try {
     switch (active.kind) {
-      case 1:
-        if (isWeblnConnected()) break;
-        if (isWeblnAvailable()) await connectWebln();
-        break;
       case 3:
         if (active.data && isNwcConnectedTo(active.data)) break;
         await connectNwc(active.data);
@@ -1345,6 +1319,7 @@ export async function initializeWalletManager(
   options: InitializeWalletOptions = {}
 ): Promise<void> {
   const deferSpark = options.deferSpark ?? false;
+  startPayer();
   if (isInitialized) {
     // Spark was put off or couldn't connect, and the caller needs it now
     // (e.g. user opened WalletModal).

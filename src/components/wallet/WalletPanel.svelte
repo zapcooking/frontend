@@ -20,12 +20,8 @@
     walletConnected,
     walletLoading,
     balanceVisible,
-    getWalletKindName,
-    setActiveWallet,
     toggleBalanceVisibility,
-    removeWallet,
-    fingerprintWalletData,
-    type WalletKind
+    type Wallet
   } from '$lib/wallet';
   import {
     connectWallet,
@@ -60,7 +56,6 @@
     type RestoredNwc,
     hasNwcBackupInNostr,
     isNwcConnectionBackedUp,
-    hasEncryptionSupport as hasNwcEncryptionSupport,
     deleteBackupFromNostr as deleteNwcBackupFromNostr
   } from '$lib/wallet/nwcBackup';
   import { assertStillSignedInAs } from '$lib/otherTabAccount';
@@ -68,14 +63,10 @@
   import {
     createAndConnectWallet as createSparkWallet,
     restoreFromMnemonic,
-    restoreFromBackup,
-    createBackup,
     backupWalletToNostr,
     listSparkBackups,
     findSparkBackups,
-    hasSparkWalletBackupOnNostr,
     restoreSparkBackup,
-    hasSparkBackupInNostr,
     loadMnemonic,
     lightningAddress as sparkLightningAddressStore,
     walletInitialized as sparkWalletInitialized,
@@ -85,7 +76,6 @@
     deleteLightningAddress,
     onSparkEvent,
     recentSparkPayments,
-    getBestEncryptionMethod,
     deleteBackupFromNostr as deleteSparkBackupFromNostr,
     getSparkWalletId,
     getSparkWalletInfo,
@@ -100,7 +90,6 @@
     stableBalance,
     setStableBalanceEnabled,
     isBitcoinAddress,
-    type SparkWalletBackup,
     type SparkBackupEntry,
     type SparkWalletInfo,
     type UnclaimedDeposit,
@@ -108,13 +97,7 @@
     type RefundDepositResult
   } from '$lib/spark';
   import { formatStableBalance } from '$lib/spark/format';
-  import {
-    hasEncryptionSupport,
-    encrypt as encryptionServiceEncrypt,
-    decrypt as encryptionServiceDecrypt,
-    detectEncryptionMethod,
-    type EncryptionMethod
-  } from '$lib/encryptionService';
+  import { hasEncryptionSupport } from '$lib/encryptionService';
   import { syncLightningAddressToProfile } from '$lib/spark/profileSync';
   import { qr } from '@svelte-put/qr/svg';
   import { ndk, ndkReady } from '$lib/nostr';
@@ -126,13 +109,11 @@
   import ArrowUpIcon from 'phosphor-svelte/lib/ArrowUp';
   import ArrowDownIcon from 'phosphor-svelte/lib/ArrowDown';
   import ClockIcon from 'phosphor-svelte/lib/Clock';
-  import CloudArrowDownIcon from 'phosphor-svelte/lib/CloudArrowDown';
   import CheckCircleIcon from 'phosphor-svelte/lib/CheckCircle';
   import WarningIcon from 'phosphor-svelte/lib/Warning';
   import EyeIcon from 'phosphor-svelte/lib/Eye';
   import EyeSlashIcon from 'phosphor-svelte/lib/EyeSlash';
   import ArrowClockwiseIcon from 'phosphor-svelte/lib/ArrowClockwise';
-  import CaretDownIcon from 'phosphor-svelte/lib/CaretDown';
   import KeyIcon from 'phosphor-svelte/lib/Key';
   import DownloadSimpleIcon from 'phosphor-svelte/lib/DownloadSimple';
   import CopyIcon from 'phosphor-svelte/lib/Copy';
@@ -145,7 +126,9 @@
   import SparkLogo from '../icons/SparkLogo.svelte';
   import ArrowLeftIcon from 'phosphor-svelte/lib/ArrowLeft';
   import WalletHeader from './WalletHeader.svelte';
-  import WalletKindIcon from './WalletKindIcon.svelte';
+  import WalletBar from './WalletBar.svelte';
+  import WalletAdd from './WalletAdd.svelte';
+  import WalletSwitcher from './WalletSwitcher.svelte';
   import WalletActivityItem from './WalletActivityItem.svelte';
   import WalletBackups from './WalletBackups.svelte';
   import BitcoinIcon from '../icons/BitcoinIcon.svelte';
@@ -154,7 +137,6 @@
   import CustomAvatar from '../CustomAvatar.svelte';
   import CustomName from '../CustomName.svelte';
   import ShieldCheckIcon from 'phosphor-svelte/lib/ShieldCheck';
-  import PencilSimpleIcon from 'phosphor-svelte/lib/PencilSimple';
   import WalletRecoveryHelpModal from '../WalletRecoveryHelpModal.svelte';
   import CheckRelayBackupsModal from '../CheckRelayBackupsModal.svelte';
   import BrantaBadge from '../BrantaBadge.svelte';
@@ -171,12 +153,23 @@
   import {
     weblnConnected,
     weblnWalletName,
+    weblnBalance,
+    weblnBalanceLoading,
     isWeblnAvailable,
+    knownExtension,
     enableWebln,
     disableWebln,
-    reconnectWeblnIfEnabled,
-    getWeblnBalance
+    readWeblnBalance
   } from '$lib/wallet/webln';
+  import {
+    payer,
+    payWithOutside,
+    payWithWallet,
+    settlePayer,
+    type OutsideWallet
+  } from '$lib/wallet/payer';
+  import { backupDay } from '$lib/wallet/backupDay';
+  import { savedBackups } from '$lib/wallet/walletBackupSearch';
   import { lightningService } from '$lib/lightningService';
   import { isNofferString, decodeNoffer } from '$lib/clink/noffer';
   import {
@@ -203,66 +196,18 @@
   // Pull-to-refresh refs
 
   let showAddWallet = false;
-  let selectedWalletType: WalletKind | null = null;
+  /** A step of adding one: null is where they pick how. */
+  let addStep: 'phrase' | 'nwc' | null = null;
   let nwcConnectionString = '';
   let isConnecting = false;
   /** Asking relays for the wallet backup, which can take several seconds. */
   let isFindingNwcBackup = false;
   let errorMessage = '';
   let successMessage = '';
-  let sparkMnemonic = '';
-  let showMnemonic = false;
   let mnemonicVisible = false;
 
-  // Backup reminder state
-  let showBackupReminder = false;
-  let backupReminderDismissed = false;
-  let showPaperBackupInline = false;
-
-  // Spark restore options
-  let sparkRestoreMode: 'options' | 'mnemonic' | 'file' | 'nostr-select' = 'options';
   let restoreMnemonicInput = '';
-  let fileInput: HTMLInputElement;
   let sparkLoadingMessage = ''; // Status message during Spark operations
-  let sparkBackupExists: boolean | null = null;
-  let nwcBackupExists: boolean | null = null;
-  let sparkBackupChecking = false;
-  let nwcBackupChecking = false;
-  let sparkBackupOptions: SparkBackupEntry[] = [];
-  let selectedSparkBackupId = '';
-  // Per-type cache so the two reactives below (Spark + NWC) don't keep
-  // invalidating each other when the picker fires both simultaneously.
-  let lastSparkBackupCheckPubkey: string | null = null;
-  let lastNwcBackupCheckPubkey: string | null = null;
-  const BACKUP_CHECK_TIMEOUT_MS = 8000;
-  $: canCheckSparkBackup = browser && hasEncryptionSupport();
-
-  /**
-   * A backup was actually found on relays, so restoring it — not creating a
-   * new wallet — is the right next step.
-   *
-   * This flips the layout below. Creating a new wallet while a backup exists
-   * leaves the user with an empty wallet and their balance stranded in the
-   * old one, so "Create New Wallet" must not be the visually dominant choice
-   * in that state. `sparkBackupExists` is null while unknown/checking, and
-   * we only reorder on an explicit true.
-   */
-  $: recommendSparkRestore = canCheckSparkBackup && sparkBackupExists === true;
-
-  /**
-   * Same idea for NWC: a backup exists, so reconnecting it beats making the
-   * user go dig the connection string out of their wallet app again. Lower
-   * stakes than Spark (an NWC backup restores a connection, not a balance),
-   * but it's still the obviously better path when we have one.
-   */
-  $: recommendNwcRestore = canCheckNwcBackup && nwcBackupExists === true;
-
-  /** Shared styling for the non-primary wallet actions on the setup screens. */
-  const WALLET_SECONDARY_ACTION_CLASS =
-    'flex items-center justify-center gap-2 w-full px-3 py-3.5 rounded-lg text-sm font-medium transition-colors cursor-pointer disabled:opacity-50 hover:bg-white/5';
-  const WALLET_SECONDARY_ACTION_STYLE =
-    'border: 1px solid var(--color-input-border); background-color: transparent; color: var(--color-text-primary);';
-  $: canCheckNwcBackup = browser && hasNwcEncryptionSupport();
 
   // Delete confirmation state
   let walletToDelete: { id: number; name: string; kind: number; data: string } | null = null;
@@ -316,8 +261,6 @@
     }
   }
   let isBackingUp = false;
-  // Picker-home altcoin-curious prompt toggle
-  let showAltcoinReply = false;
 
   // NWC wallet info
   let nwcWalletInfo: { alias?: string; methods: string[]; relay: string; pubkey: string } | null =
@@ -327,10 +270,6 @@
   // Spark wallet info state
   let sparkWalletInfo: SparkWalletInfo | null = null;
   let isLoadingSparkInfo = false;
-
-  // WebLN balance state
-  let weblnBalance: number | null = null;
-  let weblnBalanceLoading = false;
 
   // Portal target for modals (renders at body level to fix positioning)
   $: portalTarget = browser ? document.body : null;
@@ -394,12 +333,7 @@
   // Check if an NWC wallet already exists (only one allowed at a time)
   $: hasExistingNwcWallet = $wallets.some((w) => w.kind === 3);
 
-  // Check if user has maximum wallets (1)
-  $: hasMaxWallets = $wallets.length >= 1;
-
-  // True when any wallet is configured. Drives the unified empty-state-
-  // as-picker experience inside the wallet modal.
-  $: hasAnyWallet = $wallets.length > 0 || $weblnConnected || $bitcoinConnectEnabled;
+  $: hasAnyWallet = $wallets.length > 0 || $payer !== null;
   $: showPicker = showAddWallet || !hasAnyWallet;
 
   // Tracks whether the wallet modal body has been scrolled. Drives the
@@ -408,124 +342,80 @@
   let isPanelScrolled = false;
   let panelScrollEl: HTMLElement | null = null;
 
-  function dismissPicker() {
+  function backFromPicker() {
+    if (isConnecting) return;
+    if (addStep) {
+      addStep = null;
+      restoreMnemonicInput = '';
+      nwcConnectionString = '';
+      errorMessage = '';
+    } else {
+      closePicker();
+    }
+  }
+
+  function closePicker() {
     showAddWallet = false;
-    selectedWalletType = null;
+    addStep = null;
     nwcConnectionString = '';
-    errorMessage = '';
-    sparkRestoreMode = 'options';
     restoreMnemonicInput = '';
-    sparkBackupOptions = [];
-    selectedSparkBackupId = '';
-    if (!hasAnyWallet) closeWalletModal();
   }
 
-  // Step back from a wallet-type sub-screen (Spark options / NWC
-  // connect) to the wallet picker home, clearing the type-specific
-  // state so the user can pick a different wallet type cleanly.
-  function backToPickerHome() {
-    selectedWalletType = null;
-    sparkRestoreMode = 'options';
-    restoreMnemonicInput = '';
-    sparkBackupOptions = [];
-    selectedSparkBackupId = '';
-    nwcConnectionString = '';
-    errorMessage = '';
+  // Backups found on the relays, for the screen that adds a wallet. Relays are still
+  // connecting when the page has just loaded, so an unsure answer is asked for again.
+  const LOOK_AGAIN_MS = [3000, 8000, 14000];
+  const LOOK_LIMIT_MS = 8000;
+  let foundSpark: SparkBackupEntry[] | null = null;
+  let foundNwc = false;
+  let isLooking = false;
+  let lookedUnsure = false;
+  let lookedFor = '';
+  let looks = 0;
+
+  const inTime = <T,>(asked: Promise<T>): Promise<T | null> =>
+    Promise.race([
+      asked.catch(() => null),
+      new Promise<null>((resolve) => setTimeout(() => resolve(null), LOOK_LIMIT_MS))
+    ]);
+
+  async function lookForBackups(pubkey: string, turn = 0) {
+    const look = ++looks;
+    const stale = () => closed || look !== looks || $userPublickey !== pubkey;
+    isLooking = true;
+    let unsure = false;
+    await Promise.all([
+      inTime(findSparkBackups(pubkey)).then((found) => {
+        if (stale()) return;
+        if (found?.backups.length) foundSpark = found.backups;
+        else if (found?.complete) foundSpark = [];
+        else unsure = true;
+      }),
+      inTime(hasNwcBackupInNostr(pubkey)).then((there) => {
+        if (stale()) return;
+        if (there !== null) foundNwc = there;
+        else unsure = true;
+      })
+    ]);
+    if (stale()) return;
+    isLooking = false;
+    lookedUnsure = unsure;
+    const wait = LOOK_AGAIN_MS[turn];
+    if (!unsure || wait === undefined) return;
+    setTimeout(() => {
+      if (!stale() && showPicker) void lookForBackups(pubkey, turn + 1);
+    }, wait);
   }
 
-  // ndkReady fires on the FIRST relay WebSocket open. The rest of the pool
-  // connects incrementally, so an immediate scan may only hit 1-2 relays.
-  // We retry up to 3 times at increasing delays so slower relays have time
-  // to join before we give up. Retries stop as soon as a backup is found or
-  // the user connects a wallet.
-  const BACKUP_RELAY_RETRY_DELAYS = [3000, 8000, 14000];
-
-  async function checkSparkBackupStatus(pubkey: string, retryIndex = 0) {
-    if (sparkBackupChecking) return;
-    sparkBackupChecking = true;
-    if (retryIndex === 0) sparkBackupExists = null;
-    try {
-      sparkBackupExists = await Promise.race([
-        hasSparkBackupInNostr(pubkey),
-        new Promise<boolean>((_, reject) =>
-          setTimeout(() => reject(new Error('Backup check timed out')), BACKUP_CHECK_TIMEOUT_MS)
-        )
-      ]);
-    } catch {
-      sparkBackupExists = null;
-    } finally {
-      sparkBackupChecking = false;
-      lastSparkBackupCheckPubkey = pubkey;
-      const nextDelay = BACKUP_RELAY_RETRY_DELAYS[retryIndex];
-      // A clear "none" stands; only "couldn't tell" is worth asking again.
-      if (sparkBackupExists === null && nextDelay !== undefined && !$walletConnected) {
-        setTimeout(() => {
-          if (!$walletConnected && lastSparkBackupCheckPubkey === pubkey) {
-            checkSparkBackupStatus(pubkey, retryIndex + 1);
-          }
-        }, nextDelay);
-      }
-    }
-  }
-
-  async function checkNwcBackupStatus(pubkey: string, retryIndex = 0) {
-    if (nwcBackupChecking) return;
-    nwcBackupChecking = true;
-    if (retryIndex === 0) nwcBackupExists = null;
-    try {
-      nwcBackupExists = await Promise.race([
-        hasNwcBackupInNostr(pubkey),
-        new Promise<never>((_, reject) =>
-          setTimeout(() => reject(new Error('Backup check timed out')), BACKUP_CHECK_TIMEOUT_MS)
-        )
-      ]);
-    } catch {
-      nwcBackupExists = null;
-    } finally {
-      nwcBackupChecking = false;
-      lastNwcBackupCheckPubkey = pubkey;
-      const nextDelay = BACKUP_RELAY_RETRY_DELAYS[retryIndex];
-      if (nwcBackupExists === null && nextDelay !== undefined && !$walletConnected) {
-        setTimeout(() => {
-          if (!$walletConnected && lastNwcBackupCheckPubkey === pubkey) {
-            checkNwcBackupStatus(pubkey, retryIndex + 1);
-          }
-        }, nextDelay);
-      }
-    }
-  }
-
-  // Kick off backup-status checks as soon as the wallet picker is
-  // visible (whether the user clicked "Add Wallet" or has no wallet
-  // yet) so that by the time they reach the Spark or NWC option, the
-  // "Backup found" hint is already populated. Also re-fires when the
-  // user lands on the type-specific screen, in case canCheck* flipped
-  // true after the initial picker render (e.g. NDK signer warming up).
-  $: if (
-    (showPicker || selectedWalletType === 4) &&
-    $userPublickey &&
-    canCheckSparkBackup &&
-    lastSparkBackupCheckPubkey !== $userPublickey
-  ) {
-    checkSparkBackupStatus($userPublickey);
-  }
-
-  $: if (
-    (showPicker || selectedWalletType === 3) &&
-    $userPublickey &&
-    canCheckNwcBackup &&
-    lastNwcBackupCheckPubkey !== $userPublickey
-  ) {
-    checkNwcBackupStatus($userPublickey);
-  }
+  // A browser wallet's own balance. Sidecar and Coaster ask before sharing it.
+  $: if ($walletModalOpen && $payer === 'webln' && $weblnConnected) void readWeblnBalance('open');
 
   // Auto-fetch the Bitcoin Connect balance when the wallet modal opens
-  // and BC is the only wallet — otherwise the user lands on a sparse
+  // and it's the one that pays — otherwise the user lands on a sparse
   // "Balance unavailable" screen and has to click Refresh manually.
   let bcBalanceFetched = false;
   $: if (
     $walletModalOpen &&
-    $bitcoinConnectEnabled &&
+    $payer === 'bitcoin-connect' &&
     $bitcoinConnectWalletInfo.connected &&
     $bitcoinConnectBalance === null &&
     !$bitcoinConnectBalanceLoading &&
@@ -535,16 +425,6 @@
     refreshBitcoinConnectBalance();
   }
   $: if (!$walletModalOpen) bcBalanceFetched = false;
-
-  $: if (!canCheckSparkBackup) {
-    sparkBackupExists = null;
-    sparkBackupChecking = false;
-  }
-
-  $: if (!canCheckNwcBackup) {
-    nwcBackupExists = null;
-    nwcBackupChecking = false;
-  }
 
   // Check if signer extension supports encryption (NIP-44 or NIP-04)
   // Required for wallet backup functionality
@@ -596,6 +476,15 @@
     checkEncryptionSupport();
   }
 
+  // After the checks above: what those change isn't seen by blocks before them.
+  $: if (!showPicker) lookedFor = '';
+  $: if (showPicker && $userPublickey && encryptionSupported && lookedFor !== $userPublickey) {
+    lookedFor = $userPublickey;
+    foundSpark = null;
+    foundNwc = false;
+    void lookForBackups($userPublickey);
+  }
+
   // Filter pending transactions to only show those for the active wallet
   $: filteredPendingTransactions = $pendingTransactions.filter(
     (tx) => !tx.walletId || tx.walletId === $activeWallet?.id
@@ -632,9 +521,11 @@
   // markup guards and the back-bar / button visibility logic.
   let showSendModal = false;
   let showReceiveModal = false;
-  type SettingsView = 'settings' | 'backups' | 'address';
-  /** The screen behind the gear, or null for activity. Kept while a wallet's info or removal is open. */
+  type SettingsView = 'settings' | 'backups' | 'address' | 'switch';
+  /** Any other screen, or null for activity. Kept while a wallet's info or removal is open. */
   let settingsView: SettingsView | null = null;
+  /** Where the arrow of that screen leads. */
+  let backTo: 'settings' | null = null;
   type DashboardView = 'home' | 'send' | 'receive' | 'wallet-info' | 'remove-wallet' | SettingsView;
   // Order matters: more specific overlays win over the dashboard.
   $: dashboardView = (
@@ -688,7 +579,14 @@
       deleteRelayBackups = false;
       return;
     }
-    settingsView = settingsView === 'settings' ? null : 'settings';
+    if (isDeletingBackup) return;
+    settingsView = backTo;
+    backTo = null;
+  }
+
+  function show(view: SettingsView) {
+    backTo = settingsView === 'settings' ? 'settings' : null;
+    settingsView = view;
   }
 
   /** Runs `done` once what it is on has been shown long enough to read. */
@@ -703,13 +601,13 @@
       closeOverlayView();
     }
     settingsView = null;
+    backTo = null;
   }
 
-  function toggleSettings() {
+  function openView(view: SettingsView) {
     if (isDeletingWallet || isSending || isSendingOnchain) return;
-    const open = settingsView === null;
     backToActivity();
-    if (open) settingsView = 'settings';
+    settingsView = view;
   }
 
   // When the wallet modal is closed entirely, reset whatever overlay
@@ -1048,23 +946,6 @@
     // Ensure pending transactions are loaded from localStorage
     ensurePendingTransactionsLoaded();
 
-    // Migrate existing WebLN wallets (kind 1) to the new external wallet system
-    // Remove any kind 1 wallets from the wallets array - they're now handled separately
-    const existingWeblnWallets = $wallets.filter((w) => w.kind === 1);
-    if (existingWeblnWallets.length > 0) {
-      for (const weblnWallet of existingWeblnWallets) {
-        removeWallet(weblnWallet.id);
-      }
-    }
-
-    // Reconnect WebLN if it was previously connected (state is in localStorage)
-    reconnectWeblnIfEnabled().then((weblnReconnected) => {
-      if (weblnReconnected) {
-        // Fetch WebLN balance after reconnection
-        refreshWeblnBalance();
-      }
-    });
-
     // Fetch user's profile lud16
     fetchProfileLud16();
 
@@ -1075,11 +956,10 @@
     });
 
     // Load backup status
-    loadBackupStatus();
-    loadBackupCalloutDismissed();
+    loadWrittenDown();
 
-    // Load transaction history if wallet is already connected (not for WebLN)
-    if ($walletConnected && $activeWallet && $activeWallet.kind !== 1) {
+    // Load transaction history if wallet is already connected
+    if ($walletConnected && $activeWallet) {
       loadTransactionHistory(true);
     }
 
@@ -1087,8 +967,7 @@
       if (
         event.key === 'zapcooking_tx_refresh' &&
         $walletConnected &&
-        $activeWallet &&
-        $activeWallet.kind !== 1
+        $activeWallet
       ) {
         setTimeout(async () => {
           await refreshBalance();
@@ -1225,8 +1104,8 @@
     }
   }
 
-  // Load transaction history when wallet connects or changes (not for WebLN)
-  $: if ($walletConnected && $activeWallet && $activeWallet.kind !== 1) {
+  // Load transaction history when wallet connects or changes
+  $: if ($walletConnected && $activeWallet) {
     loadTransactionHistory(true);
   }
 
@@ -1239,8 +1118,7 @@
   $: if (
     $transactionsNeedRefresh > 0 &&
     $walletConnected &&
-    $activeWallet &&
-    $activeWallet.kind !== 1
+    $activeWallet
   ) {
     // Small delay to allow the payment to be indexed
     setTimeout(async () => {
@@ -1257,9 +1135,7 @@
       // User-triggered: fail fast on a dead NWC wallet (single attempt)
       // instead of holding the spinner through the retry backoff.
       await refreshBalance(false, { fastFailNwc: true });
-      if ($activeWallet.kind !== 1) {
-        await loadTransactionHistory(true);
-      }
+      await loadTransactionHistory(true);
     } catch (error) {
       console.error('[Wallet] Refresh error:', error);
     }
@@ -2180,9 +2056,7 @@
       const result = await connectWallet(3, nwcConnectionString); // Kind 3 = NWC
       if (result.success) {
         successMessage = 'NWC wallet connected successfully!';
-        showAddWallet = false;
-        selectedWalletType = null;
-        nwcConnectionString = '';
+        closePicker();
       } else {
         errorMessage = result.error || 'Failed to connect NWC wallet';
       }
@@ -2202,26 +2076,14 @@
       const provider = await requestProvider();
       if (provider) {
         enableBitcoinConnect();
+        payWithOutside('bitcoin-connect');
         if ($userPublickey) recordNudgeMoment($userPublickey, 'wallet');
-        showAddWallet = false;
-        successMessage = 'External wallet connected via Bitcoin Connect!';
+        closePicker();
+        successMessage = 'Connected through Bitcoin Connect!';
       }
     } catch (e) {
       // User cancelled or connection failed
       console.warn('[Wallet] Bitcoin Connect cancelled or failed:', e);
-    }
-  }
-
-  async function refreshWeblnBalance() {
-    if (!$weblnConnected) return;
-    weblnBalanceLoading = true;
-    try {
-      const balance = await getWeblnBalance();
-      weblnBalance = balance;
-    } catch {
-      weblnBalance = null;
-    } finally {
-      weblnBalanceLoading = false;
     }
   }
 
@@ -2232,11 +2094,10 @@
     try {
       const result = await enableWebln();
       if (result.success) {
+        payWithOutside('webln');
         if ($userPublickey) recordNudgeMoment($userPublickey, 'wallet');
-        showAddWallet = false;
+        closePicker();
         successMessage = `Connected to ${result.walletName}!`;
-        // Refresh balance from WebLN
-        await refreshWeblnBalance();
       } else {
         errorMessage = result.error || 'Failed to connect WebLN wallet';
       }
@@ -2248,17 +2109,12 @@
     }
   }
 
-  async function handleDisconnectWebln() {
-    disableWebln();
-    weblnBalance = null;
-    settingsView = null;
-    successMessage = 'Browser wallet disconnected';
-  }
-
-  function handleDisableBitcoinConnect() {
-    disableBitcoinConnect();
-    settingsView = null;
-    successMessage = 'Bitcoin Connect disabled.';
+  function disconnectOutside(kind: OutsideWallet) {
+    if (kind === 'webln') disableWebln();
+    else disableBitcoinConnect();
+    settlePayer();
+    backToActivity();
+    successMessage = 'Wallet disconnected';
   }
 
   async function handleCreateSparkWallet() {
@@ -2273,13 +2129,14 @@
 
     try {
       const newMnemonic = await createSparkWallet($userPublickey, BREEZ_API_KEY);
-      successMessage = 'Spark wallet created!';
-      showBackupReminder = true;
-      showAddWallet = false;
-      selectedWalletType = null;
+      // What was written down was another wallet's phrase.
+      setWrittenDown(false);
 
       // Register in wallet store with walletId so deletion can target the right relay backup
       await connectWallet(4, getSparkWalletId(newMnemonic));
+      closePicker();
+      successMessage = 'Your wallet is ready. Back it up now.';
+      openView('backups');
 
       // Fetch initial balance (will be 0 for new wallet)
       await refreshBalance();
@@ -2292,7 +2149,7 @@
   }
 
   function handleSparkCreateRequest() {
-    if (sparkBackupExists) {
+    if (foundSpark?.length) {
       showSparkCreateConfirmModal = true;
       return;
     }
@@ -2300,89 +2157,31 @@
     handleCreateSparkWallet();
   }
 
-  function formatSparkBackupLabel(backup: SparkBackupEntry): string {
-    if (!backup.createdAt) return 'Backup (unknown date)';
-    return new Date(backup.createdAt * 1000).toLocaleString();
-  }
+  async function handleRestoreSpark(backup: SparkBackupEntry) {
+    if (isConnecting) return;
+    if (!BREEZ_API_KEY) {
+      errorMessage = 'Breez API key not configured. Please contact support.';
+      return;
+    }
 
-  function getSelectedSparkBackup(): SparkBackupEntry | null {
-    return sparkBackupOptions.find((backup) => backup.id === selectedSparkBackupId) || null;
-  }
+    isConnecting = true;
+    sparkLoadingMessage = 'Restoring your wallet...';
+    errorMessage = '';
 
-  async function restoreSelectedSparkBackup(backup: SparkBackupEntry) {
-    const mnemonic = await restoreSparkBackup($userPublickey, BREEZ_API_KEY, backup);
-    if (mnemonic) {
+    try {
+      const mnemonic = await restoreSparkBackup($userPublickey, BREEZ_API_KEY, backup);
+      if (!mnemonic) {
+        errorMessage = 'No backup found on Nostr relays.';
+        return;
+      }
       // Register in wallet store with walletId so deletion can target the right relay backup
       await connectWallet(4, getSparkWalletId(mnemonic));
+      closePicker();
+      successMessage = 'Spark wallet restored!';
 
       // Actively fetch balance and transaction history
       await refreshBalance();
       loadTransactionHistory(true);
-
-      // Close modal after successful registration
-      successMessage = 'Breez Spark wallet restored from Nostr backup!';
-      showAddWallet = false;
-      selectedWalletType = null;
-      sparkRestoreMode = 'options';
-      sparkBackupOptions = [];
-      selectedSparkBackupId = '';
-    } else {
-      errorMessage = 'No backup found on Nostr relays.';
-    }
-  }
-
-  async function handleRestoreFromNostr() {
-    if (!BREEZ_API_KEY) {
-      errorMessage = 'Breez API key not configured. Please contact support.';
-      return;
-    }
-
-    isConnecting = true;
-    sparkLoadingMessage = 'Checking for Nostr backups...';
-    errorMessage = '';
-
-    try {
-      const { backups, complete } = await findSparkBackups($userPublickey);
-      if (!backups.length) {
-        errorMessage = complete
-          ? 'No backup found on Nostr relays.'
-          : "No backup found yet, but some relays didn't answer. Try again in a moment.";
-        return;
-      }
-
-      if (backups.length === 1) {
-        await restoreSelectedSparkBackup(backups[0]);
-      } else {
-        sparkBackupOptions = backups;
-        selectedSparkBackupId = backups[0].id;
-        sparkRestoreMode = 'nostr-select';
-      }
-    } catch (e) {
-      errorMessage = getSignerErrorMessage(e, 'Failed to restore from Nostr');
-    } finally {
-      isConnecting = false;
-      sparkLoadingMessage = '';
-    }
-  }
-
-  async function handleRestoreSelectedSparkBackup() {
-    if (!BREEZ_API_KEY) {
-      errorMessage = 'Breez API key not configured. Please contact support.';
-      return;
-    }
-
-    const backup = getSelectedSparkBackup();
-    if (!backup) {
-      errorMessage = 'Please select a backup to restore.';
-      return;
-    }
-
-    isConnecting = true;
-    sparkLoadingMessage = 'Restoring from Nostr backup...';
-    errorMessage = '';
-
-    try {
-      await restoreSelectedSparkBackup(backup);
     } catch (e) {
       errorMessage = getSignerErrorMessage(e, 'Failed to restore from Nostr');
     } finally {
@@ -2459,11 +2258,8 @@
         loadTransactionHistory(true);
 
         // Close modal after successful registration
-        successMessage = 'Breez Spark wallet restored from recovery phrase!';
-        showAddWallet = false;
-        selectedWalletType = null;
-        sparkRestoreMode = 'options';
-        restoreMnemonicInput = '';
+        successMessage = 'Spark wallet restored!';
+        closePicker();
       } else {
         errorMessage = 'Failed to restore wallet from recovery phrase';
       }
@@ -2472,87 +2268,6 @@
     } finally {
       isConnecting = false;
       sparkLoadingMessage = '';
-    }
-  }
-
-  async function handleFileSelect(event: Event) {
-    const input = event.target as HTMLInputElement;
-    const file = input.files?.[0];
-    if (!file) return;
-
-    if (!BREEZ_API_KEY) {
-      errorMessage = 'Breez API key not configured. Please contact support.';
-      return;
-    }
-
-    isConnecting = true;
-    sparkLoadingMessage = 'Restoring from backup file...';
-    errorMessage = '';
-
-    try {
-      const text = await file.text();
-      const backup = JSON.parse(text) as SparkWalletBackup;
-
-      sparkLoadingMessage = 'Decrypting wallet backup...';
-
-      // Decrypt using the unified encryption service
-      const decryptFn = async (ciphertext: string, senderPubkey: string): Promise<string> => {
-        // Check encryption support
-        if (!hasEncryptionSupport()) {
-          throw new Error(
-            'No decryption method available. Please ensure you are logged in with a signer.'
-          );
-        }
-
-        // Determine encryption method (compatible with Yakihonne/Primal/Jumble backups)
-        // Priority: 1) explicit encryption field, 2) detect from format, 3) assume based on version
-        let method: EncryptionMethod;
-        if (backup.encryption === 'nip44' || backup.encryption === 'nip04') {
-          // Explicit encryption field (v2 backups from zap.cooking, Primal)
-          method = backup.encryption;
-        } else {
-          // Detect from ciphertext format or default based on version
-          method = detectEncryptionMethod(ciphertext);
-          // Override for v1 backups that don't have explicit field
-          if (backup.version === 1 && !ciphertext.includes('?iv=')) {
-            method = 'nip04';
-          }
-        }
-
-        const decrypted = await encryptionServiceDecrypt(senderPubkey, ciphertext, method);
-        if (decrypted) return decrypted;
-
-        throw new Error(
-          'Decryption failed. Make sure you are using the same Nostr key that created this backup.'
-        );
-      };
-
-      sparkLoadingMessage = 'Connecting to Spark network...';
-
-      const mnemonic = await restoreFromBackup($userPublickey, backup, BREEZ_API_KEY, decryptFn);
-      if (mnemonic) {
-        // Register in wallet store with walletId so deletion can target the right relay backup
-        await connectWallet(4, getSparkWalletId(mnemonic));
-
-        // Actively fetch balance and transaction history
-        await refreshBalance();
-        loadTransactionHistory(true);
-
-        // Close modal after successful registration
-        successMessage = 'Breez Spark wallet restored from backup file!';
-        showAddWallet = false;
-        selectedWalletType = null;
-        sparkRestoreMode = 'options';
-      } else {
-        errorMessage = 'Failed to restore wallet from backup file';
-      }
-    } catch (e) {
-      errorMessage = getSignerErrorMessage(e, 'Failed to restore from backup file');
-    } finally {
-      isConnecting = false;
-      sparkLoadingMessage = '';
-      // Reset file input
-      if (input) input.value = '';
     }
   }
 
@@ -2608,10 +2323,7 @@
       const note = await deleteWalletBackup(wallet);
       if (note) errorMessage = note;
       else successMessage = 'The backup was deleted.';
-      if ($activeWallet?.data === wallet.data) {
-        activeWalletBackedUp = null; // or the answer from before stands
-        void checkActiveWalletBackup();
-      }
+      if ($activeWallet?.data === wallet.data) void checkActiveBackup($activeWallet);
     } catch (e) {
       errorMessage = getSignerErrorMessage(e, "The backup couldn't be deleted.");
     } finally {
@@ -2626,10 +2338,6 @@
     mnemonicVisible = false;
   }
 
-  async function copyAddress(address: string | null) {
-    if (address && (await copyToClipboard(address))) successMessage = 'Lightning address copied!';
-  }
-
   async function handleDisconnectWallet(walletId: number) {
     await disconnectWallet(walletId);
 
@@ -2637,31 +2345,34 @@
     transactions = [];
     hasMoreTransactions = false;
 
+    // The settings were the removed wallet's
+    settingsView = null;
+    backTo = null;
+
     // If there's a remaining wallet that's now active, refresh its data
     if ($activeWallet) {
       await refreshBalance();
       await loadTransactionHistory(true);
-    } else {
-      settingsView = null; // the next wallet starts at its activity
     }
 
-    successMessage = 'Wallet disconnected';
+    successMessage = 'Wallet removed';
   }
 
-  async function handleSetActive(walletId: number) {
-    setActiveWallet(walletId);
-    transactions = [];
-    hasMoreTransactions = false;
-    void loadTransactionHistory(true);
-    await refreshBalance();
-  }
-
-  function closeMnemonicModal() {
-    showMnemonic = false;
-    sparkMnemonic = '';
-    mnemonicVisible = false;
-    showAddWallet = false;
-    selectedWalletType = null;
+  /** Pay with another of the connected wallets, and show that one. */
+  async function pickWallet(pick: number | OutsideWallet) {
+    backToActivity();
+    if (typeof pick === 'number') {
+      if (pick === $activeWallet?.id) return;
+      payWithWallet(pick);
+      transactions = [];
+      hasMoreTransactions = false;
+      void loadTransactionHistory(true);
+      await refreshBalance();
+    } else {
+      payWithOutside(pick);
+      transactions = [];
+      hasMoreTransactions = false;
+    }
   }
 
   async function handleRevealMnemonic() {
@@ -2685,54 +2396,6 @@
     mnemonicVisible = false;
   }
 
-  async function handleDownloadBackup() {
-    isBackingUp = true;
-    errorMessage = '';
-
-    try {
-      // Check encryption support
-      if (!hasEncryptionSupport()) {
-        throw new Error(
-          'No encryption method available. Encryption is supported when logged in with a private key (nsec), NIP-07 extension, or NIP-46 remote signer with encryption permissions.'
-        );
-      }
-
-      // Use the encryption service - it will pick the best method
-      let usedMethod: EncryptionMethod = null;
-      const encryptFn = async (plaintext: string, recipientPubkey: string): Promise<string> => {
-        const result = await encryptionServiceEncrypt(recipientPubkey, plaintext);
-        usedMethod = result.method;
-        return result.ciphertext;
-      };
-
-      const backup = await createBackup(
-        $userPublickey,
-        encryptFn,
-        getBestEncryptionMethod() || 'nip44'
-      );
-
-      // Download as JSON file
-      const blob = new Blob([JSON.stringify(backup, null, 2)], { type: 'application/json' });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = `spark-wallet-backup-${new Date().toISOString().split('T')[0]}.json`;
-      document.body.appendChild(a);
-      a.click();
-      document.body.removeChild(a);
-      URL.revokeObjectURL(url);
-
-      successMessage =
-        usedMethod === 'nip04'
-          ? 'Backup file downloaded! (encrypted with NIP-04)'
-          : 'Backup file downloaded!';
-    } catch (e) {
-      errorMessage = getSignerErrorMessage(e, 'Failed to create backup');
-    } finally {
-      isBackingUp = false;
-    }
-  }
-
   async function handleBackupToNostr() {
     isBackingUp = true;
     errorMessage = '';
@@ -2740,9 +2403,7 @@
     try {
       await backupWalletToNostr($userPublickey);
       successMessage = 'Wallet backed up to Nostr relays!';
-      saveBackupStatus('nostr');
-      showBackupReminder = false;
-      if ($activeWallet?.kind === 4) activeWalletBackedUp = true;
+      if ($activeWallet?.kind === 4) activeBackup = { is: 'saved', at: Date.now() / 1000 };
     } catch (e) {
       errorMessage = getSignerErrorMessage(e, 'Failed to backup to Nostr');
     } finally {
@@ -2750,162 +2411,74 @@
     }
   }
 
-  // Backup reminder helpers
-  const BACKUP_STATUS_KEY = 'spark_backup_status';
+  // Whether the wallet that pays is backed up, for the line under its balance.
+  /** The Spark phrase was written down here, which no relay knows about. */
+  let writtenDown = false;
+  const writtenKey = () => `spark_backup_status_${$userPublickey}`;
 
-  function getBackupStatusKey(): string {
-    return `${BACKUP_STATUS_KEY}_${$userPublickey}`;
-  }
-
-  function loadBackupStatus() {
-    if (!browser || !$userPublickey) return;
-    const status = localStorage.getItem(getBackupStatusKey());
-    if (status) {
-      backupReminderDismissed = true;
-    }
-  }
-
-  function saveBackupStatus(method: string) {
-    if (!browser || !$userPublickey) return;
-    localStorage.setItem(getBackupStatusKey(), method);
-    backupReminderDismissed = true;
-  }
-
-  function dismissBackupReminder() {
-    showBackupReminder = false;
-    backupReminderDismissed = true;
-    // Dismissing the post-create banner also covers the lean callout for
-    // this wallet — the user has said "not now" once already.
-    if ($activeWallet && ($activeWallet.kind === 3 || $activeWallet.kind === 4)) {
-      dismissWalletBackupCallout();
-    }
-  }
-
-  // ── Unbacked-wallet callout ──────────────────────────────────────────
-  // Nags when the active NWC / Spark wallet's connection isn't in the
-  // user's backups. `null` means "unknown / can't check silently" and
-  // never shows the callout — we only nag on a definite miss.
-  let activeWalletBackedUp: boolean | null = null;
-  let lastBackupCoverageKey = '';
-  const backupCalloutDismissed = new Set<string>();
-  const BACKUP_CALLOUT_KEY = 'wallet_backup_callout_dismissed';
-
-  function walletBackupKey(wallet: { kind: number; data: string }): string {
-    // Fingerprinted via the shared helper — the raw NWC connection string
-    // must never end up in a localStorage key.
-    return `${wallet.kind}:${fingerprintWalletData(wallet.data)}`;
-  }
-
-  function loadBackupCalloutDismissed() {
-    if (!browser || !$userPublickey) return;
+  function loadWrittenDown() {
     try {
-      const raw = localStorage.getItem(`${BACKUP_CALLOUT_KEY}_${$userPublickey}`);
-      backupCalloutDismissed.clear();
-      const parsed = raw ? JSON.parse(raw) : null;
-      if (parsed && typeof parsed === 'object') {
-        for (const key of Object.keys(parsed)) backupCalloutDismissed.add(key);
-      }
+      writtenDown = localStorage.getItem(writtenKey()) === 'paper';
     } catch {
-      backupCalloutDismissed.clear();
+      writtenDown = false;
     }
   }
 
-  function dismissWalletBackupCallout() {
-    if (!$activeWallet) return;
-    backupCalloutDismissed.add(walletBackupKey($activeWallet));
-    if (!browser || !$userPublickey) return;
+  function setWrittenDown(yes: boolean) {
+    writtenDown = yes;
     try {
-      const entries = Object.fromEntries([...backupCalloutDismissed].map((k) => [k, true]));
-      localStorage.setItem(`${BACKUP_CALLOUT_KEY}_${$userPublickey}`, JSON.stringify(entries));
+      if (yes) localStorage.setItem(writtenKey(), 'paper');
+      else localStorage.removeItem(writtenKey());
     } catch {
-      /* storage full/blocked — dismissal just won't persist */
+      // Storage blocked: remembered until the wallet closes.
     }
   }
 
-  async function checkActiveWalletBackup() {
-    const wallet = $activeWallet;
-    if (!wallet || !$userPublickey || (wallet.kind !== 3 && wallet.kind !== 4)) {
-      activeWalletBackedUp = null;
-      return;
-    }
+  function phraseWrittenDown() {
+    closeRevealMnemonicModal();
+    setWrittenDown(true);
+    successMessage = 'Good. Keep it somewhere safe.';
+  }
 
+  /** `unknown`: a relay didn't answer, or only the signer could tell. */
+  let activeBackup: { is: 'looking' | 'saved' | 'missing' | 'unknown'; at?: number } = {
+    is: 'looking'
+  };
+  let backupCheck = 0;
+  async function checkActiveBackup(wallet: Wallet) {
+    const check = ++backupCheck;
+    activeBackup = { is: 'looking' };
+    let found: typeof activeBackup = { is: 'unknown' };
     try {
+      const saved = await savedBackups($userPublickey);
       if (wallet.kind === 3) {
-        // null (NIP-07 session with an existing backup — comparing would
-        // prompt the extension) is treated as backed up; see nwcBackup.
-        const checking = lastBackupCoverageKey;
-        const backedUp = await isNwcConnectionBackedUp($userPublickey, wallet.data);
-        // Another wallet by now, or this one was backed up while we looked.
-        if (checking !== lastBackupCoverageKey || activeWalletBackedUp !== null) return;
-        activeWalletBackedUp = backedUp;
-        return;
+        const ours = saved.nwc
+          ? await isNwcConnectionBackedUp($userPublickey, wallet.data)
+          : saved.complete
+            ? false
+            : null;
+        if (ours) found = { is: 'saved', at: saved.nwc };
+        else if (ours === false) found = { is: 'missing' };
+      } else if (saved.spark[wallet.data]) {
+        found = { is: 'saved', at: saved.spark[wallet.data] };
+      } else if (saved.complete && !saved.olderSpark && /^[0-9a-f]{16}$/.test(wallet.data)) {
+        found = { is: 'missing' };
       }
-
-      // Spark: wallet.data holds the wallet id. Legacy entries may store a
-      // placeholder instead — those can't be matched to a per-wallet
-      // backup, so leave the state unknown rather than nag blindly.
-      if (!/^[0-9a-f]{16}$/.test(wallet.data)) {
-        activeWalletBackedUp = null;
-        return;
-      }
-
-      const onRelay = await hasSparkWalletBackupOnNostr($userPublickey, wallet.data);
-      if (onRelay === true) {
-        activeWalletBackedUp = true;
-        return;
-      }
-      // Paper backups never touch the relays — the completion flag the
-      // write-down flow sets is the only record of them.
-      const paperDone =
-        browser && localStorage.getItem(`${BACKUP_STATUS_KEY}_${$userPublickey}`) === 'paper';
-      activeWalletBackedUp = paperDone ? true : onRelay;
     } catch {
-      activeWalletBackedUp = null;
+      // Can't tell.
     }
+    // Another wallet by now, or this one was backed up while we looked.
+    if (check !== backupCheck || activeBackup.is !== 'looking') return;
+    activeBackup = found;
   }
 
-  // Re-check whenever the active wallet (or user) changes — this also
-  // fires right after a wallet is added, since connecting makes it active.
+  let lastBackupCoverageKey = '';
   $: if ($userPublickey && $activeWallet) {
     const coverageKey = `${$userPublickey}:${$activeWallet.kind}:${$activeWallet.data}`;
     if (coverageKey !== lastBackupCoverageKey) {
       lastBackupCoverageKey = coverageKey;
-      activeWalletBackedUp = null; // stays hidden while the check runs
-      void checkActiveWalletBackup();
+      void checkActiveBackup($activeWallet);
     }
-  }
-
-  // The rich post-create banner owns the moment while it's up; the lean
-  // callout takes over only after it's dismissed and the wallet is still
-  // unbacked.
-  $: showUnbackedWalletCallout =
-    $activeWallet !== null &&
-    ($activeWallet?.kind === 3 || $activeWallet?.kind === 4) &&
-    activeWalletBackedUp === false &&
-    !(showBackupReminder && !backupReminderDismissed) &&
-    !backupCalloutDismissed.has(walletBackupKey($activeWallet!));
-
-  async function handleBackupActiveWalletNow() {
-    if (!$activeWallet) return;
-    if ($activeWallet.kind === 3) {
-      await handleNwcBackupToNostr($activeWallet);
-    } else if ($activeWallet.kind === 4) {
-      await handleBackupToNostr();
-    }
-  }
-
-  function handleShowPaperBackup() {
-    showPaperBackupInline = true;
-    handleRevealMnemonic();
-  }
-
-  function handlePaperBackupDone() {
-    showPaperBackupInline = false;
-    revealedMnemonic = null;
-    mnemonicVisible = false;
-    saveBackupStatus('paper');
-    showBackupReminder = false;
-    successMessage = 'Recovery phrase backed up!';
   }
 
   async function handleNwcBackupToNostr(wallet: { data: string }) {
@@ -2915,7 +2488,7 @@
     try {
       await backupNwcToNostr($userPublickey, wallet.data);
       successMessage = 'NWC connection backed up to Nostr relays!';
-      if ($activeWallet && $activeWallet.data === wallet.data) activeWalletBackedUp = true;
+      if ($activeWallet && $activeWallet.data === wallet.data) activeBackup = { is: 'saved', at: Date.now() / 1000 };
     } catch (e) {
       errorMessage = getSignerErrorMessage(e, 'Failed to backup to Nostr');
     } finally {
@@ -2969,9 +2542,7 @@
       // Only now: after Cancel, a backup that was deleted has to stay deleted.
       void restored.saveAgain?.(() => get(wallets).some((w) => w.data === restored.connection));
       successMessage = `NWC wallet restored from your ${restored.app} backup!`;
-      showAddWallet = false;
-      selectedWalletType = null;
-      nwcConnectionString = '';
+      closePicker();
     } else {
       errorMessage = result.error || 'Failed to connect restored NWC wallet';
     }
@@ -3043,10 +2614,6 @@
     }
   }
 
-  function closeNwcInfoModal() {
-    nwcWalletInfo = null;
-  }
-
   async function handleViewSparkInfo() {
     if (!$userPublickey) return;
 
@@ -3065,10 +2632,6 @@
     } finally {
       isLoadingSparkInfo = false;
     }
-  }
-
-  function closeSparkInfoModal() {
-    sparkWalletInfo = null;
   }
 
   function handleDownloadNwcBackup(wallet: { data: string; name: string }) {
@@ -3258,212 +2821,140 @@
   {/if}
 
   {#if !showPicker}
-    {@const kind = $weblnConnected
-      ? 'webln'
-      : $activeWallet
-        ? $activeWallet.kind === 4
-          ? 'spark'
-          : 'nwc'
-        : 'bitcoin-connect'}
-    <WalletHeader
-      {kind}
-      label={{ webln: 'Browser wallet', spark: 'Breez Spark', nwc: 'NWC', 'bitcoin-connect': 'Bitcoin Connect' }[kind]}
-      name={kind === 'webln'
-        ? $weblnWalletName || ''
+    {@const kind = $payer ?? ($wallets[0]?.kind === 3 ? 'nwc' : 'spark')}
+    {@const outside = kind === 'webln' || kind === 'bitcoin-connect' ? kind : null}
+    {@const found = kind === 'webln' ? knownExtension() : null}
+    {@const name =
+      kind === 'spark'
+        ? 'Spark wallet'
         : kind === 'nwc'
-          ? $activeWallet?.name || ''
+          ? ($activeWallet?.name ?? 'NWC wallet')
+          : kind === 'webln'
+            ? $weblnWalletName || 'Browser wallet'
+            : $bitcoinConnectWalletInfo.alias || 'Bitcoin Connect'}
+    {@const titled = found ?? { spark: 'Spark wallet', nwc: 'NWC wallet', webln: 'Wallet', 'bitcoin-connect': 'Wallet' }[kind]}
+    {#if dashboardView === 'home' || dashboardView === 'send' || dashboardView === 'receive'}
+      <WalletHeader
+        {kind}
+        {name}
+        sats={kind === 'webln'
+          ? $weblnBalance
           : kind === 'bitcoin-connect'
-            ? $bitcoinConnectWalletInfo.alias || ''
-            : ''}
-      address={kind === 'spark' ? $sparkLightningAddressStore : kind === 'nwc' ? nwcLud16 : null}
-      sats={kind === 'webln'
-        ? weblnBalance
-        : kind === 'bitcoin-connect'
-          ? $bitcoinConnectBalance
-          : $walletBalance}
-      unavailable={kind === 'webln'
-        ? !weblnBalanceLoading
-        : kind === 'bitcoin-connect'
-          ? !$bitcoinConnectBalanceLoading
-          : !$walletLoading && !isLoadingHistory}
-      stable={kind === 'spark' && showStableBalanceAsPrimary
-        ? `$${formatStableBalance($stableBalance.balance, $stableBalance.decimals)} ${$stableBalance.label}`
-        : null}
-      note={kind !== 'spark'
-        ? ''
-        : $sparkSyncing
-          ? 'Syncing wallet...'
-          : $stableBalance.active
-            ? 'Stable balance'
-            : hasStableBalance
-              ? 'USD balance found. Resume it in settings.'
-              : ''}
-      visible={$balanceVisible}
-      loading={kind === 'webln'
-        ? weblnBalanceLoading
-        : kind === 'bitcoin-connect'
-          ? $bitcoinConnectBalanceLoading
-          : $walletLoading || isLoadingHistory}
-      compact={isPanelScrolled}
-      inSettings={settingsView !== null}
-      settingsLocked={isDeletingWallet || isSending || isSendingOnchain}
-      needsAttention={kind === 'spark' && $sparkWalletInitialized && !$sparkLightningAddressStore}
-      actions={dashboardView === 'home' && (kind === 'spark' || kind === 'nwc')}
-      on:toggleVisible={toggleBalanceVisibility}
-      on:refresh={() =>
-        kind === 'webln'
-          ? refreshWeblnBalance()
+            ? $bitcoinConnectBalance
+            : $walletBalance}
+        askable={kind === 'webln' && $weblnConnected}
+        unavailable={kind === 'webln'
+          ? !$weblnBalanceLoading
           : kind === 'bitcoin-connect'
-            ? refreshBitcoinConnectBalance()
-            : refreshAll()}
-      on:settings={toggleSettings}
-      on:close={closeWalletModal}
-      on:send={openSendView}
-      on:receive={openReceiveView}
-      on:copyAddress={() =>
-        copyAddress(kind === 'spark' ? $sparkLightningAddressStore : nwcLud16)}
-      on:expand={() => panelScrollEl?.scrollTo({ top: 0, behavior: 'smooth' })}
-    />
+            ? !$bitcoinConnectBalanceLoading
+            : !$walletLoading && !isLoadingHistory}
+        stable={kind === 'spark' && showStableBalanceAsPrimary
+          ? `$${formatStableBalance($stableBalance.balance, $stableBalance.decimals)} ${$stableBalance.label}`
+          : null}
+        note={kind !== 'spark'
+          ? ''
+          : $sparkSyncing
+            ? 'Syncing wallet...'
+            : $stableBalance.active
+              ? 'Held in dollars'
+              : hasStableBalance
+                ? 'Dollar balance found. Turn it on again in settings.'
+                : ''}
+        visible={$balanceVisible}
+        loading={kind === 'webln'
+          ? $weblnBalanceLoading
+          : kind === 'bitcoin-connect'
+            ? $bitcoinConnectBalanceLoading
+            : $walletLoading || isLoadingHistory}
+        compact={isPanelScrolled || dashboardView !== 'home'}
+        locked={isDeletingWallet || isSending || isSendingOnchain}
+        needsAttention={kind === 'spark' && $sparkWalletInitialized && !$sparkLightningAddressStore}
+        actions={dashboardView === 'home' && !outside}
+        on:toggleVisible={toggleBalanceVisibility}
+        on:ask={() => readWeblnBalance('press')}
+        on:refresh={() =>
+          kind === 'webln'
+            ? readWeblnBalance('press')
+            : kind === 'bitcoin-connect'
+              ? refreshBitcoinConnectBalance()
+              : refreshAll()}
+        on:switch={() => openView('switch')}
+        on:settings={() => openView('settings')}
+        on:close={closeWalletModal}
+        on:send={openSendView}
+        on:receive={openReceiveView}
+        on:expand={() => panelScrollEl?.scrollTo({ top: 0, behavior: 'smooth' })}
+      />
+    {:else}
+      <WalletBar
+        title={{
+          settings: `${titled} settings`,
+          backups: `Back up ${titled}`,
+          address: 'Lightning address',
+          switch: 'Pay with',
+          'wallet-info': 'Wallet info',
+          'remove-wallet': 'Remove wallet'
+        }[dashboardView]}
+        back={(dashboardView === 'wallet-info' || dashboardView === 'remove-wallet' ? settingsView : backTo)
+          ? 'settings'
+          : 'wallet'}
+        locked={isDeletingWallet}
+        on:back={closeOverlayView}
+        on:close={closeWalletModal}
+      />
+    {/if}
 
     <!-- What scrolls: activity, or whichever screen is open in its place. The header stays. -->
     {#if dashboardView === 'home'}
       <div class="wallet-scroll" bind:this={panelScrollEl}>
-        <!-- Unbacked wallet callout: active NWC/Spark wallet missing from
-             the user's backups. Dismissable; dismissal persists per
-             wallet (fingerprinted key, never the raw connection string). -->
-        {#if showUnbackedWalletCallout && $activeWallet}
-          <div
-            class="mb-4 p-4 rounded-2xl"
-            style="background-color: rgba(245, 158, 11, 0.08); border: 1px solid rgba(245, 158, 11, 0.3);"
-          >
-            <div class="flex items-start gap-3">
-              <WarningIcon size={22} class="text-amber-500 flex-shrink-0 mt-0.5" />
-              <div class="flex-1">
-                <p class="font-medium text-primary-color mb-1">Back up your wallet</p>
-                <p class="text-sm text-caption mb-3">
-                  {#if $activeWallet.kind === 3}
-                    {$activeWallet.name} isn't in your backups — without the saved connection
-                    string your funds may become inaccessible.
-                  {:else}
-                    {$activeWallet.name} isn't in your backups — if you lose this device, its
-                    funds are gone.
-                  {/if}
-                </p>
-                <div class="flex items-center gap-4">
-                  {#if encryptionSupported && !isNip46User}
-                    <button
-                      class="flex items-center gap-2 px-3 py-1.5 rounded-lg text-xs font-medium bg-action hover:bg-action-hover text-on-action transition-colors disabled:opacity-50"
-                      on:click={handleBackupActiveWalletNow}
-                      disabled={isBackingUp}
-                    >
-                      <CloudArrowUpIcon size={14} />
-                      {isBackingUp ? 'Backing up…' : 'Back up to Nostr'}
-                    </button>
-                  {:else}
-                    <span class="text-xs text-caption">
-                      {#if $activeWallet.kind === 3}
-                        Cloud backup is unavailable with your signer — save the NWC connection
-                        string somewhere safe.
-                      {:else}
-                        Cloud backup is unavailable with your signer — write down your recovery
-                        phrase.
-                      {/if}
-                    </span>
-                  {/if}
-                  <button
-                    class="text-xs text-caption hover:text-primary-color transition-colors cursor-pointer"
-                    on:click={dismissWalletBackupCallout}
-                  >
-                    Dismiss
-                  </button>
-                </div>
-              </div>
-            </div>
+        {#if outside}
+          <div class="wallet-outside">
+            {#if found}
+              <p class="connected"><CheckCircleIcon size={20} weight="fill" /> Connected automatically</p>
+            {/if}
+            <p>
+              {#if found}
+                Zap right away. {found} asks you to approve payments and keeps your history and backup.
+              {:else if kind === 'webln'}
+                Zap right away. Your payments are listed in the extension, and it keeps your backup.
+              {:else}
+                Zaps open a payment window. Your payments are listed in the connected wallet.
+              {/if}
+            </p>
           </div>
-        {/if}
-
-        <!-- Backup Reminder Banner (Spark wallet only, after creation) -->
-        {#if showBackupReminder && !backupReminderDismissed && $activeWallet?.kind === 4}
-          <div
-            class="mb-4 p-4 rounded-2xl"
-            style="background-color: rgba(245, 158, 11, 0.08); border: 1px solid rgba(245, 158, 11, 0.3);"
+        {:else if $activeWallet}
+          {@const safe = activeBackup.is === 'saved' || ($activeWallet.kind === 4 && writtenDown)}
+          <button
+            type="button"
+            class="wallet-row backup"
+            class:safe
+            class:missing={activeBackup.is === 'missing' && !safe}
+            on:click={() => show('backups')}
           >
-            <div class="flex items-start gap-3">
-              <ShieldCheckIcon size={22} class="text-amber-500 flex-shrink-0 mt-0.5" />
-              <div class="flex-1">
-                <p class="font-medium text-primary-color mb-1">Protect your wallet</p>
-                <p class="text-sm text-caption mb-3">
-                  Choose a backup method to secure your funds.
-                </p>
-
-                {#if showPaperBackupInline && revealedMnemonic}
-                  <div class="mb-3">
-                    <div
-                      class="relative p-4 rounded-lg mb-3 font-mono text-sm"
-                      style="background-color: var(--color-input-bg); color: var(--color-text-primary);"
-                    >
-                      {#if mnemonicVisible}
-                        <span class="select-all">{revealedMnemonic}</span>
-                      {:else}
-                        <span class="blur-sm select-none" aria-hidden="true"
-                          >{revealedMnemonic}</span
-                        >
-                      {/if}
-                      <button
-                        class="absolute top-3 right-3 p-1 rounded-lg opacity-70 hover:opacity-100 transition-opacity"
-                        style="color: var(--color-text-primary);"
-                        on:click={() => (mnemonicVisible = !mnemonicVisible)}
-                        title={mnemonicVisible ? 'Hide' : 'Reveal'}
-                      >
-                        {#if mnemonicVisible}
-                          <EyeSlashIcon size={18} />
-                        {:else}
-                          <EyeIcon size={18} />
-                        {/if}
-                      </button>
-                    </div>
-                    <button
-                      class="w-full py-2 px-4 rounded-xl text-sm font-medium bg-action hover:bg-action-hover text-on-action transition-colors"
-                      on:click={handlePaperBackupDone}
-                    >
-                      I've written it down
-                    </button>
-                  </div>
-                {:else}
-                  <div class="flex flex-col gap-2">
-                    <button
-                      class="flex items-center gap-3 w-full py-2.5 px-4 rounded-xl text-sm font-medium text-left transition-colors hover:bg-white/5"
-                      style="border: 1px solid var(--color-input-border);"
-                      on:click={handleShowPaperBackup}
-                    >
-                      <PencilSimpleIcon size={18} class="text-amber-500 flex-shrink-0" />
-                      <span class="text-primary-color">Write down recovery phrase</span>
-                    </button>
-                    {#if encryptionSupported && !isNip46User}
-                      <button
-                        class="flex items-center gap-3 w-full py-2.5 px-4 rounded-xl text-sm font-medium text-left transition-colors hover:bg-white/5 disabled:opacity-40"
-                        style="border: 1px solid var(--color-input-border);"
-                        on:click={handleBackupToNostr}
-                        disabled={isBackingUp}
-                      >
-                        <CloudArrowUpIcon size={18} class="text-amber-500 flex-shrink-0" />
-                        <span class="text-primary-color">
-                          {isBackingUp ? 'Backing up...' : 'Backup to Nostr'}
-                        </span>
-                      </button>
-                    {/if}
-                  </div>
-                {/if}
-
-                <button
-                  class="mt-3 text-xs text-caption hover:text-primary-color transition-colors cursor-pointer"
-                  on:click={dismissBackupReminder}
-                >
-                  Dismiss
-                </button>
-              </div>
-            </div>
-          </div>
+            {#if safe}
+              <CheckCircleIcon size={22} weight="fill" class="flex-shrink-0" />
+            {:else if activeBackup.is === 'missing'}
+              <WarningIcon size={22} weight="fill" class="flex-shrink-0" />
+            {:else}
+              <ShieldCheckIcon size={22} class="flex-shrink-0" />
+            {/if}
+            <span class="wallet-row-name flex-1 min-w-0">
+              {#if activeBackup.is === 'saved'}
+                Backed up{activeBackup.at ? ` ${backupDay(activeBackup.at)}` : ''}
+              {:else if safe}
+                Phrase written down
+              {:else if activeBackup.is === 'missing'}
+                Not backed up
+              {:else if activeBackup.is === 'looking'}
+                Checking your backup...
+              {:else}
+                Backup
+              {/if}
+            </span>
+            <span class="wallet-row-action">
+              {activeBackup.is === 'missing' && !safe ? 'Back up' : 'Manage'}
+            </span>
+          </button>
         {/if}
 
         <!-- Pending On-Chain Deposits (Spark wallet only) -->
@@ -3555,20 +3046,9 @@
           </div>
         {/if}
 
-        {#if kind === 'webln' && $activeWallet}
-          <p class="wallet-hint">
-            Payments made with your browser wallet are listed in its extension. These are of {$activeWallet.name}.
-          </p>
-        {/if}
+        {#if !outside}
         <h2 class="wallet-caption">Activity</h2>
-        {#if (kind === 'webln' && !$activeWallet) || kind === 'bitcoin-connect'}
-          <p class="wallet-empty">
-            <ClockIcon size={32} class="mx-auto mb-3" />
-            Your payments are listed in {kind === 'webln'
-              ? 'your browser wallet extension'
-              : 'your connected wallet'}.
-          </p>
-        {:else if isLoadingHistory && transactions.length === 0 && filteredPendingTransactions.length === 0}
+        {#if isLoadingHistory && transactions.length === 0 && filteredPendingTransactions.length === 0}
           <p class="wallet-empty animate-pulse">Loading activity...</p>
         {:else if transactions.length === 0 && filteredPendingTransactions.length === 0}
           <p class="wallet-empty">
@@ -3612,206 +3092,163 @@
             <p class="mt-4 text-center text-xs text-caption">End of activity</p>
           {/if}
         {/if}
+        {/if}
       </div>
     {:else if dashboardView === 'settings'}
       <div class="wallet-scroll">
-        <button type="button" class="wallet-back" on:click={closeOverlayView}>
-          <ArrowLeftIcon size={16} weight="bold" /> Activity
-        </button>
-        <h2 class="wallet-title">Wallet settings</h2>
-
-        <section class="wallet-section">
-          <h3 class="wallet-caption">Your wallets</h3>
-          <div class="flex flex-col gap-2">
-            {#if $weblnConnected}
-              <div class="wallet-row in-use">
-                <WalletKindIcon kind="webln" />
-                <div class="flex-1 min-w-0">
-                  <div class="wallet-row-name">{$weblnWalletName || 'Browser wallet'}</div>
-                  <div class="wallet-row-about">
-                    {$wallets.some((w) => w.kind !== 1)
-                      ? 'In use. The wallets below are paused.'
-                      : 'Connected through your browser (WebLN)'}
-                  </div>
-                </div>
-                <button type="button" class="wallet-btn danger" on:click={handleDisconnectWebln}>Disconnect</button>
-              </div>
-            {:else if $bitcoinConnectEnabled && $wallets.length === 0}
-              <div class="wallet-row in-use">
-                <WalletKindIcon kind="bitcoin-connect" />
-                <div class="flex-1 min-w-0">
-                  <div class="wallet-row-name">{$bitcoinConnectWalletInfo.alias || 'External wallet'}</div>
-                  <div class="wallet-row-about">
-                    Bitcoin Connect{#if $bitcoinConnectWalletInfo.pubkey}
-                      · {$bitcoinConnectWalletInfo.pubkey.slice(0, 8)}...{$bitcoinConnectWalletInfo.pubkey.slice(-8)}{/if}
-                  </div>
-                </div>
-                <button type="button" class="wallet-btn danger" on:click={handleDisableBitcoinConnect}>Disconnect</button>
-              </div>
+        <div class="wallet-rows">
+          {#if $activeWallet && !outside}
+            {@const wallet = $activeWallet}
+            {@const address = wallet.kind === 4 ? $sparkLightningAddressStore : nwcLud16}
+            <button type="button" class="wallet-row" on:click={() => show('backups')}>
+              <span class="flex-1 min-w-0">
+                <span class="wallet-row-name">Backup</span>
+                <span class="wallet-row-about">
+                  {activeBackup.is === 'saved'
+                    ? 'Saved to Nostr'
+                    : wallet.kind === 4 && writtenDown
+                      ? 'Phrase written down'
+                      : activeBackup.is === 'missing'
+                        ? 'Not backed up'
+                        : wallet.kind === 4
+                          ? 'Nostr or a recovery phrase'
+                          : 'Nostr or a file'}
+                </span>
+              </span>
+              <span class="wallet-row-action">Manage</span>
+            </button>
+            {#if wallet.kind === 4 || nwcLud16}
+              <button type="button" class="wallet-row" on:click={() => show('address')}>
+                <span class="flex-1 min-w-0">
+                  <span class="wallet-row-name">Lightning address</span>
+                  <span class="wallet-row-about">
+                    {address || ($sparkWalletInitialized ? 'Get one, so people can pay you' : 'Loading...')}
+                  </span>
+                </span>
+                <span class="wallet-row-action">{wallet.kind === 3 ? 'Show' : address ? 'Change' : 'Set up'}</span>
+              </button>
             {/if}
-            {#each $wallets.filter((w) => w.kind !== 1) as wallet (wallet.id)}
-              {@const isNwc = wallet.kind === 3}
-              {@const rowAddress = isNwc
-                ? getNwcLud16(wallet.data)
-                : wallet.active
-                  ? $sparkLightningAddressStore
-                  : null}
-              <div class="wallet-row" class:in-use={wallet.active && !$weblnConnected}>
-                <WalletKindIcon kind={isNwc ? 'nwc' : 'spark'} />
-                <div class="flex-1 min-w-0">
-                  <div class="wallet-row-name">{wallet.name}</div>
-                  <div class="wallet-row-about">
-                    {rowAddress ||
-                      (isNwc
-                        ? `NWC · ${parseNwcUrl(wallet.data)?.pubkey.slice(0, 8) ?? ''}`
-                        : getWalletKindName(wallet.kind))}
+            {#if wallet.kind === 4}
+              {#if stableBalanceConfirmation && !$stableBalance.active && !hasStableBalance}
+                <div class="wallet-row block">
+                  <div class="wallet-row-name">Hold your balance in dollars?</div>
+                  <p class="mt-1 mb-3 text-sm text-caption">
+                    Bitcoin you receive becomes USDB, a digital dollar. Turning this off changes it back.
+                    Conversion rates and fees apply.
+                  </p>
+                  <div class="flex gap-2">
+                    <button
+                      type="button"
+                      class="wallet-big-btn"
+                      on:click={() => (stableBalanceConfirmation = false)}>Not now</button
+                    >
+                    <button
+                      type="button"
+                      class="wallet-big-btn main"
+                      on:click={() => updateStableBalance(true)}
+                      disabled={isUpdatingStableBalance}
+                    >
+                      {isUpdatingStableBalance ? 'Turning on...' : 'Turn on'}
+                    </button>
                   </div>
                 </div>
-                {#if !wallet.active}
-                  <button type="button" class="wallet-btn" on:click={() => handleSetActive(wallet.id)}>Switch</button>
-                {:else}
-                  <button
-                    type="button"
-                    class="wallet-btn"
-                    on:click={() => (isNwc ? handleViewNwcInfo(wallet) : handleViewSparkInfo())}
-                    disabled={isLoadingNwcInfo || isLoadingSparkInfo}
-                  >
-                    {isLoadingNwcInfo || isLoadingSparkInfo ? 'Loading...' : 'Info'}
-                  </button>
-                {/if}
+              {:else}
                 <button
                   type="button"
-                  class="wallet-btn danger"
+                  class="wallet-row"
+                  disabled={isUpdatingStableBalance}
                   on:click={() =>
-                    (walletToDelete = {
-                      id: wallet.id,
-                      name: wallet.name,
-                      kind: wallet.kind,
-                      data: wallet.data
-                    })}
+                    $stableBalance.active
+                      ? updateStableBalance(false)
+                      : hasStableBalance
+                        ? updateStableBalance(true)
+                        : (stableBalanceConfirmation = true)}
                 >
-                  Remove
+                  <span class="flex-1 min-w-0">
+                    <span class="wallet-row-name">Hold balance in dollars</span>
+                    <span class="wallet-row-about">
+                      {$stableBalance.active
+                        ? 'On. Changes to bitcoin when you pay.'
+                        : hasStableBalance
+                          ? 'Off, but there are dollars in it'
+                          : "Bitcoin's price won't move it"}
+                    </span>
+                  </span>
+                  <span class="wallet-row-action">
+                    {isUpdatingStableBalance ? 'Wait...' : $stableBalance.active ? 'Turn off' : 'Turn on'}
+                  </span>
                 </button>
-              </div>
-            {/each}
-          </div>
-        </section>
-
-        {#if $activeWallet?.kind === 4}
-          <section class="wallet-section">
-            <h3 class="wallet-caption">Stable balance</h3>
-            <div class="wallet-card">
-          {#if $stableBalance.active}
-            <div class="flex items-center justify-between gap-3">
-              <div>
-                <div class="text-sm font-semibold text-primary-color">Stable balance active</div>
-                <div class="text-xs text-caption mt-0.5">Your main balance is shown in {$stableBalance.label}.</div>
-              </div>
-              <button
-                type="button"
-                class="text-xs font-medium text-primary hover:text-primary disabled:opacity-50"
-                on:click={() => updateStableBalance(false)}
-                disabled={isUpdatingStableBalance}
-              >
-                {isUpdatingStableBalance ? 'Updating...' : 'Use Bitcoin'}
-              </button>
-            </div>
-            <p class="mt-2 text-xs text-caption">Bitcoin payments automatically convert from your USD balance when needed.</p>
-          {:else if hasStableBalance}
-            <div class="flex items-center justify-between gap-3">
-              <div>
-                <div class="text-sm font-semibold text-primary-color">USD balance detected</div>
-                <div class="text-xs text-caption mt-0.5">Your USDB funds are available. Resume USD mode to use this balance for payments.</div>
-              </div>
-              <button
-                type="button"
-                class="text-xs font-medium text-primary hover:text-primary disabled:opacity-50"
-                on:click={() => updateStableBalance(true)}
-                disabled={isUpdatingStableBalance}
-              >
-                {isUpdatingStableBalance ? 'Updating...' : 'Resume USD'}
-              </button>
-            </div>
-          {:else if stableBalanceConfirmation}
-            <div class="text-sm font-semibold text-primary-color">Enable USD balance?</div>
-            <p class="mt-1 text-xs text-caption">Eligible incoming Bitcoin converts to USDB. Turning this off converts remaining USDB back to Bitcoin. Conversion rates and fees apply.</p>
-            <div class="mt-3 flex gap-2">
-              <button type="button" class="flex-1 py-2 text-sm text-caption border border-input rounded-lg" on:click={() => (stableBalanceConfirmation = false)}>Not now</button>
-              <button type="button" class="flex-1 py-2 text-sm font-medium bg-action text-on-action rounded-lg disabled:opacity-50" on:click={() => updateStableBalance(true)} disabled={isUpdatingStableBalance}>{isUpdatingStableBalance ? 'Enabling...' : 'Enable USD'}</button>
-            </div>
-          {:else}
-            <div class="flex items-center justify-between gap-3">
-              <div>
-                <div class="text-sm font-semibold text-primary-color">USD balance</div>
-                <div class="text-xs text-caption mt-0.5">Protect future wallet value from Bitcoin price movement.</div>
-              </div>
-              <button type="button" class="text-xs font-medium text-primary hover:text-primary" on:click={() => (stableBalanceConfirmation = true)}>Enable</button>
-            </div>
+              {/if}
+            {/if}
+          {:else if found}
+            <p class="wallet-hint">
+              Connected automatically. To disconnect it or change its wallet, open {found}.
+            </p>
           {/if}
-            </div>
-          </section>
-        {/if}
-
-        {#if $activeWallet?.kind === 4 || ($activeWallet?.kind === 3 && nwcLud16)}
-          {@const address = $activeWallet.kind === 4 ? $sparkLightningAddressStore : nwcLud16}
-          <section class="wallet-section">
-            <h3 class="wallet-caption">Lightning address</h3>
-            <div class="wallet-row">
-              <div class="flex-1 min-w-0">
-                <div class="wallet-row-name">
-                  {address || ($sparkWalletInitialized ? 'Not set up yet' : 'Loading...')}
-                </div>
-                <div class="wallet-row-about">
-                  {#if !address}
-                    A short address people can pay you at
-                  {:else if isLoadingProfileLud16}
-                    Checking your profile...
-                  {:else if profileLud16?.toLowerCase().trim() === address.toLowerCase().trim()}
-                    On your Nostr profile
-                  {:else}
-                    Not on your Nostr profile
-                  {/if}
-                </div>
-              </div>
-              <button type="button" class="wallet-btn" on:click={() => (settingsView = 'address')}>
-                {address ? 'Manage' : 'Set up'}
-              </button>
-            </div>
-          </section>
-        {/if}
-
-        {#if $wallets.some((w) => w.kind !== 1)}
-          <section class="wallet-section">
-            <h3 class="wallet-caption">Backup and restore</h3>
-            <button type="button" class="wallet-btn w-full" on:click={() => (settingsView = 'backups')}>
-              Manage backups
-            </button>
-          </section>
-        {/if}
-
-        <section class="wallet-section">
-          <h3 class="wallet-caption">Display</h3>
           <div class="wallet-row">
-            <div class="flex-1 min-w-0">
-              <div class="wallet-row-name">Currency</div>
-              <div class="wallet-row-about">Tap the balance to switch</div>
-            </div>
+            <span class="flex-1 min-w-0">
+              <span class="wallet-row-name">Show amounts in</span>
+              <span class="wallet-row-about">Or press the balance</span>
+            </span>
             <CurrencySelector />
           </div>
-        </section>
-
-        <p class="wallet-hint">
-          Zap Cooking never holds your funds. The wallet is yours, and so is keeping it safe.
-        </p>
+          {#if $activeWallet && !outside}
+            {@const wallet = $activeWallet}
+            <button
+              type="button"
+              class="wallet-row"
+              on:click={() => (wallet.kind === 3 ? handleViewNwcInfo(wallet) : handleViewSparkInfo())}
+              disabled={isLoadingNwcInfo || isLoadingSparkInfo}
+            >
+              <span class="wallet-row-name flex-1 min-w-0">Wallet info</span>
+              <span class="wallet-row-action">
+                {isLoadingNwcInfo || isLoadingSparkInfo ? 'Loading...' : 'Show'}
+              </span>
+            </button>
+            <button
+              type="button"
+              class="wallet-row danger"
+              on:click={() =>
+                (walletToDelete = { id: wallet.id, name, kind: wallet.kind, data: wallet.data })}
+            >
+              <span class="wallet-row-name">Remove wallet</span>
+            </button>
+          {:else if outside && !found}
+            <button type="button" class="wallet-row danger" on:click={() => disconnectOutside(outside)}>
+              <span class="wallet-row-name">Disconnect</span>
+            </button>
+          {/if}
+        </div>
+        {#if !outside}
+          <p class="wallet-hint mt-4">
+            Zap Cooking never holds your funds. The wallet is yours, and so is keeping it safe.
+          </p>
+        {/if}
       </div>
-    {:else if dashboardView === 'backups'}
+    {:else if dashboardView === 'switch'}
       <div class="wallet-scroll">
-        <button type="button" class="wallet-back" on:click={closeOverlayView}>
-          <ArrowLeftIcon size={16} weight="bold" /> Settings
-        </button>
-        <h2 class="wallet-title">Manage backups</h2>
+        <WalletSwitcher
+          wallets={$wallets}
+          payer={$payer}
+          browser={$weblnConnected || kind === 'webln' ? $weblnWalletName || 'Browser wallet' : ''}
+          found={!!knownExtension()}
+          bitcoinConnect={$bitcoinConnectEnabled
+            ? $bitcoinConnectWalletInfo.alias || 'Bitcoin Connect'
+            : ''}
+          balancesVisible={$balanceVisible}
+          on:here={(e) => pickWallet(e.detail)}
+          on:outside={(e) => pickWallet(e.detail)}
+          on:add={() => {
+            backToActivity();
+            showAddWallet = true;
+          }}
+        />
+      </div>
+    {:else if dashboardView === 'backups' && $activeWallet}
+      <div class="wallet-scroll">
         <WalletBackups
-          wallets={$wallets.filter((w) => w.kind === 3 || w.kind === 4)}
+          wallet={$activeWallet}
+          written={writtenDown}
           pubkey={$userPublickey}
           canSave={encryptionSupported && !isNip46User}
           busy={isBackingUp || isDeletingBackup}
@@ -3819,7 +3256,7 @@
           on:reveal={(e) =>
             e.detail.kind === 3 ? revealConnection(e.detail.data) : handleRevealMnemonic()}
           on:save={(e) => saveWalletBackup(e.detail)}
-          on:remove={(e) => (backupToDelete = { ...e.detail.wallet, certain: e.detail.certain })}
+          on:remove={(e) => (backupToDelete = { ...e.detail.wallet, name, certain: e.detail.certain })}
           on:check={(e) => {
             checkRelayBackupsWalletType = e.detail.kind === 3 ? 'nwc' : 'spark';
             showCheckRelayBackupsModal = true;
@@ -3831,10 +3268,6 @@
     {:else if dashboardView === 'address' && $activeWallet}
       {@const wallet = $activeWallet}
       <div class="wallet-scroll">
-        <button type="button" class="wallet-back" on:click={closeOverlayView}>
-          <ArrowLeftIcon size={16} weight="bold" /> Settings
-        </button>
-        <h2 class="wallet-title">Lightning address</h2>
         {#if wallet.kind === 4}
           <div>
     
@@ -3843,7 +3276,7 @@
               <div class="mb-3">
                 <div class="text-sm text-caption mb-1">Your lightning address:</div>
                 <div class="font-medium text-primary-color flex items-center gap-2">
-                  {$sparkLightningAddressStore}
+                  <span class="min-w-0 break-words">{$sparkLightningAddressStore}</span>
                   <button
                     class="text-caption hover:text-primary transition-colors cursor-pointer"
                     title="Copy lightning address"
@@ -4053,7 +3486,7 @@
                 >
                   <div class="text-sm text-caption mb-1">From NWC connection:</div>
                   <div class="font-medium text-primary-color flex items-center gap-2">
-                    {walletNwcLud16}
+                    <span class="min-w-0 break-words">{walletNwcLud16}</span>
                     <button
                       class="text-caption hover:text-primary transition-colors cursor-pointer"
                       title="Copy lightning address"
@@ -4161,590 +3594,105 @@
     {/if}
   {/if}
 
-  <!-- Wallet picker (inline; combines empty-state and add-wallet flow) -->
+  <!-- Adding a wallet, which is also what someone without one sees -->
   {#if showPicker}
-    <div
-      class="wallet-scroll picker-view"
-      class:picker-view--connect-step={selectedWalletType !== null}
-      class:spark-backup-select-active={
-        selectedWalletType === 4 && sparkRestoreMode === 'nostr-select'
-      }
-    >
-      {#if selectedWalletType !== null}
-        <!-- Sub-screen back-bar — returns to picker home (wallet type
-             selection) rather than dismissing the picker entirely. -->
-        <div class="picker-back-bar flex items-center gap-2 mb-6">
-          <button
-            type="button"
-            class="p-2 rounded-full hover:bg-input transition-colors cursor-pointer flex items-center justify-center min-w-[44px] min-h-[44px]"
-            on:click={backToPickerHome}
-            aria-label="Back to wallet selection"
-          >
-            <CaretDownIcon size={22} class="rotate-90 text-caption" />
-          </button>
-          <h2 class="text-xl font-bold" style="color: var(--color-text-primary)">
-            {#if selectedWalletType === 4}
-              Breez Spark
-            {:else if selectedWalletType === 3}
-              NWC Wallet
-            {:else}
-              Add Wallet
-            {/if}
-          </h2>
-        </div>
-      {:else if !hasAnyWallet}
-        <div class="text-center mb-6">
-          <div
-            class="welcome-bolt w-16 h-16 mx-auto rounded-full bg-gradient-to-br from-amber-500/20 to-orange-500/20 flex items-center justify-center mb-6"
-          >
-            <LightningIcon size={32} weight="fill" class="text-amber-500" />
-          </div>
-          <h2 class="text-2xl font-bold mb-4" style="color: var(--color-text-primary)">
-            Zap Cooking is better with zaps!
-          </h2>
-          <div class="text-sm text-caption max-w-md mx-auto leading-relaxed space-y-2 text-left">
-            <p>
-              Connect a Lightning wallet to send value directly to creators and help
-              <span class="font-semibold text-orange-500">#Nostrichefs</span>
-              keep publishing great recipes, tips, and stories.
-            </p>
-            <p>If you don't have a wallet yet, you can create your first one right now.</p>
-          </div>
-        </div>
-      {:else}
-        <div class="flex items-center gap-2 mb-6">
-          <button
-            type="button"
-            class="p-2 rounded-full hover:bg-input transition-colors cursor-pointer"
-            on:click={dismissPicker}
-            aria-label="Back to wallet"
-          >
-            <CaretDownIcon size={22} class="rotate-90 text-caption" />
-          </button>
-          <h2 class="text-xl font-bold" style="color: var(--color-text-primary)">Add Wallet</h2>
-        </div>
-      {/if}
-
-      {#if !selectedWalletType}
-        <!-- Wallet type selection -->
-        <div class="space-y-4">
-          <!-- Embedded wallet options - disabled when external wallet (WebLN) is connected -->
-          <div class="flex items-center gap-3 my-6">
-            <div class="flex-1 border-t" style="border-color: var(--color-input-border);"></div>
-            <span class="text-xs text-caption uppercase tracking-wide">Embedded Wallets</span>
-            <div class="flex-1 border-t" style="border-color: var(--color-input-border);"></div>
-          </div>
-
-          {#if $weblnConnected}
-            <div
-              class="p-4 rounded-xl text-center"
-              style="border: 1px solid var(--color-input-border);"
-            >
-              <p class="text-sm text-caption">
-                Disconnect your browser wallet to add embedded wallets
-              </p>
-            </div>
-          {:else}
-            <button
-              class="w-full p-4 rounded-xl text-left flex items-center gap-4 transition-colors"
-              class:spark-glow={!hasExistingSparkWallet}
-              class:cursor-pointer={!hasExistingSparkWallet}
-              class:cursor-not-allowed={hasExistingSparkWallet}
-              class:opacity-50={hasExistingSparkWallet}
-              style="border: 1px solid var(--color-input-border);"
-              on:click={() => !hasExistingSparkWallet && (selectedWalletType = 4)}
-              disabled={hasExistingSparkWallet}
-            >
-              <div
-                class="w-10 h-10 flex-shrink-0 rounded-full bg-primary/20 flex items-center justify-center"
-              >
-                <SparkLogo size={24} className="text-orange-500" />
-              </div>
-              <div class="flex-1 min-w-0">
-                <div class="font-medium" style="color: var(--color-text-primary)">
-                  Breez Spark (Self-Custodial)
-                </div>
-                {#if hasExistingSparkWallet}
-                  <div class="text-sm text-amber-500">
-                    You already have a Spark wallet connected
-                  </div>
-                {:else}
-                  <div class="text-sm text-caption">Built-in wallet – simplest for new users</div>
-                {/if}
-              </div>
-            </button>
-
-            <button
-              class="w-full p-4 rounded-xl text-left flex items-center gap-4 transition-colors"
-              class:cursor-pointer={!hasExistingNwcWallet}
-              class:cursor-not-allowed={hasExistingNwcWallet}
-              class:opacity-50={hasExistingNwcWallet}
-              style="border: 1px solid var(--color-input-border);"
-              on:click={() => !hasExistingNwcWallet && (selectedWalletType = 3)}
-              disabled={hasExistingNwcWallet}
-            >
-              <div
-                class="w-10 h-10 flex-shrink-0 rounded-full bg-primary/20 flex items-center justify-center"
-              >
-                <NwcLogo size={28} />
-              </div>
-              <div class="flex-1 min-w-0">
-                <div class="font-medium" style="color: var(--color-text-primary)">
-                  NWC (Nostr Wallet Connect)
-                </div>
-                {#if hasExistingNwcWallet}
-                  <div class="text-sm text-amber-500">You already have an NWC wallet connected</div>
-                {:else}
-                  <div class="text-sm text-caption">Connect any NWC-compatible wallet</div>
-                {/if}
-              </div>
-            </button>
-          {/if}
-
-          <!-- External wallet options (WebLN, Bitcoin Connect) - only when no embedded wallets -->
-          <div class="flex items-center gap-3 my-6">
-            <div class="flex-1 border-t" style="border-color: var(--color-input-border);"></div>
-            <span class="text-xs text-caption uppercase tracking-wide"
-              >External / Browser Wallets</span
-            >
-            <div class="flex-1 border-t" style="border-color: var(--color-input-border);"></div>
-          </div>
-
-          {#if $wallets.length > 0}
-            <div
-              class="p-4 rounded-xl text-center"
-              style="border: 1px solid var(--color-input-border);"
-            >
-              <p class="text-sm text-caption">
-                Backup and remove all embedded wallets if you want to connect a browser/external
-                wallet
-              </p>
-            </div>
-          {:else}
-            <!-- Bitcoin Connect option -->
-            <button
-              class="w-full p-4 rounded-xl text-left flex items-center gap-4 transition-colors"
-              class:cursor-pointer={!$bitcoinConnectEnabled && !$weblnConnected}
-              class:cursor-not-allowed={$bitcoinConnectEnabled || $weblnConnected}
-              class:opacity-50={$bitcoinConnectEnabled || $weblnConnected}
-              style="border: 1px solid var(--color-input-border);"
-              on:click={handleConnectBitcoinConnect}
-              disabled={$bitcoinConnectEnabled || $weblnConnected}
-            >
-              <div
-                class="w-10 h-10 flex-shrink-0 rounded-full bg-action flex items-center justify-center"
-              >
-                <BitcoinConnectLogo size={20} className="text-white" />
-              </div>
-              <div class="flex-1 min-w-0">
-                <div class="font-medium" style="color: var(--color-text-primary)">
-                  Bitcoin Connect
-                </div>
-                {#if $bitcoinConnectEnabled}
-                  <div class="text-sm text-amber-500">External wallet connected</div>
-                {:else if $weblnConnected}
-                  <div class="text-sm text-caption">Disconnect WebLN to use Bitcoin Connect</div>
-                {:else}
-                  <div class="text-sm text-caption">Connect any Bitcoin Connect wallet</div>
-                {/if}
-              </div>
-            </button>
-
-            <!-- WebLN option - only show if browser has WebLN provider -->
-            {#if isWeblnAvailable()}
-              <button
-                class="w-full p-4 rounded-xl text-left flex items-center gap-4 transition-colors"
-                class:cursor-pointer={!$weblnConnected}
-                class:cursor-not-allowed={$weblnConnected}
-                class:opacity-50={$weblnConnected}
-                style="border: 1px solid var(--color-input-border);"
-                on:click={handleConnectWebln}
-                disabled={$weblnConnected}
-              >
-                <div
-                  class="w-10 h-10 flex-shrink-0 rounded-full bg-gradient-to-br from-orange-500 to-amber-500 flex items-center justify-center"
-                >
-                  <LightningIcon size={24} weight="fill" class="text-white" />
-                </div>
-                <div class="flex-1 min-w-0">
-                  <div class="font-medium" style="color: var(--color-text-primary)">
-                    Browser Wallet (WebLN)
-                  </div>
-                  {#if $weblnConnected}
-                    <div class="text-sm text-amber-500">
-                      Already connected: {$weblnWalletName}
-                    </div>
-                  {:else}
-                    <div class="text-sm text-caption">Use your Lightning wallet extension</div>
-                  {/if}
-                </div>
-              </button>
-            {/if}
-          {/if}
-
-          <!-- Picker-home prompt for users curious about non-bitcoin chains. -->
-          <div class="mt-4 text-center">
-            <button
-              type="button"
-              class="text-xs text-caption hover:text-primary transition-colors cursor-pointer underline decoration-dotted underline-offset-4 bg-transparent border-0 p-0"
-              on:click={() => (showAltcoinReply = !showAltcoinReply)}
-            >
-              Looking for Ethereum, Solana, XRP, Cardano or other coins?
-            </button>
-            {#if showAltcoinReply}
-              <p
-                class="mt-3 text-sm font-medium"
-                style="color: var(--color-text-primary)"
-              >
-                Just kidding, Zap Cooking is bitcoin only!
-              </p>
-              <!-- svelte-ignore a11y-media-has-caption -->
-              <video
-                class="mt-3 mx-auto rounded-lg w-full max-w-sm"
-                src="https://video.nostr.build/ab7659486ab83bf66fe446251687ede7a3b5779cc16afbadbdb21be60bc596bb.mp4"
-                autoplay
-                loop
-                muted
-                playsinline
-                controls
-              ></video>
-            {/if}
-          </div>
-        </div>
-      {:else if selectedWalletType === 3}
-        <!-- NWC connection -->
-        <div>
-          {#if canCheckNwcBackup && nwcBackupChecking}
-            <div
-              class="mb-4 p-3 rounded-lg border text-sm"
-              style="border-color: var(--color-input-border); color: var(--color-text-primary);"
-            >
-              Checking for Nostr backup...
-            </div>
-          {:else if canCheckNwcBackup && nwcBackupExists}
-            <div
-              class="mb-4 p-3 rounded-lg border text-sm"
-              style="border-color: var(--color-primary); color: var(--color-text-primary);"
-            >
-              <span class="font-semibold">You've connected a wallet before.</span> We found a backup
-              on Nostr.
-            </div>
-          {/if}
-          <!-- When a backup exists, restoring leads. Otherwise the paste-a-
-               connection-string flow leads, exactly as before. -->
-          {#if recommendNwcRestore}
-            <Button
-              on:click={handleRestoreNwcFromNostr}
-              disabled={isConnecting}
-              class="w-full spark-glow"
-            >
-              <CloudArrowDownIcon size={18} />
-              {isFindingNwcBackup ? 'Looking for your backup...' : 'Restore from Nostr Backup'}
-            </Button>
-            <p class="text-xs text-caption text-center mt-2">
-              Recommended — reconnects the wallet you already set up.
-            </p>
-
-            <div class="flex items-center gap-3 my-8" aria-hidden="true">
-              <div class="flex-1 border-t" style="border-color: var(--color-input-border);"></div>
-              <span class="text-xs text-caption uppercase tracking-wide"
-                >Or connect a different wallet</span
-              >
-              <div class="flex-1 border-t" style="border-color: var(--color-input-border);"></div>
-            </div>
-          {/if}
-
-          <p class="text-caption mb-4">
-            NWC lets you connect any Nostr Wallet Connect–compatible wallet to zap.cooking.
-          </p>
-          <div class="mb-4">
-            <input
-              type="text"
-              class="w-full p-3 rounded-lg input"
-              placeholder="nostr+walletconnect://..."
-              bind:value={nwcConnectionString}
-              on:paste={() => {
-                // Clean pasted content immediately
-                setTimeout(() => {
-                  nwcConnectionString = nwcConnectionString.trim().replace(/[\r\n\t]/g, '');
-                }, 0);
-              }}
-            />
-          </div>
-          <Button
-            on:click={handleConnectNWC}
-            disabled={isConnecting || !nwcConnectionString}
-            variant={recommendNwcRestore ? 'outline' : 'primary'}
-            class="w-full"
-          >
-            {isConnecting ? 'Connecting...' : 'Connect NWC'}
-          </Button>
-
-          {#if canCheckNwcBackup && !recommendNwcRestore}
-            <div class="flex items-center gap-3 my-8" aria-hidden="true">
-              <div class="flex-1 border-t" style="border-color: var(--color-input-border);"></div>
-              <span class="text-xs text-caption uppercase tracking-wide"
-                >Restore Existing Wallet</span
-              >
-              <div class="flex-1 border-t" style="border-color: var(--color-input-border);"></div>
-            </div>
-            <button
-              class={WALLET_SECONDARY_ACTION_CLASS}
-              style={WALLET_SECONDARY_ACTION_STYLE}
-              on:click={handleRestoreNwcFromNostr}
-              disabled={isConnecting}
-            >
-              <CloudArrowDownIcon size={16} />
-              {isFindingNwcBackup ? 'Looking for your backup...' : 'Restore from Nostr Backup'}
-            </button>
-            {#if nwcBackupExists === false}
-              <p class="mt-4 text-xs text-caption text-center">No backup found on relays.</p>
-            {/if}
-          {/if}
-        </div>
-      {:else if selectedWalletType === 4}
-        <!-- Spark wallet options -->
-        <div class="spark-wallet-pane">
-          {#if canCheckSparkBackup && sparkBackupChecking}
-            <div
-              class="mb-4 p-3 rounded-lg border text-sm"
-              style="border-color: var(--color-input-border); color: var(--color-text-primary);"
-            >
-              Checking for Nostr backup...
-            </div>
-          {:else if canCheckSparkBackup && sparkBackupExists}
-            <!-- Directive, not passive: the old copy ("you can restore it
-                 below") pointed past a primary "Create New Wallet" button,
-                 which is the one action that would strand their balance. -->
-            <div
-              class="mb-4 p-3 rounded-lg border text-sm"
-              style="border-color: var(--color-primary); color: var(--color-text-primary);"
-            >
-              <span class="font-semibold">You already have a wallet.</span> We found a backup on
-              Nostr.
-            </div>
-          {/if}
-          {#if sparkRestoreMode === 'options'}
-            <p class="text-caption mb-4">
-              Breez Spark is a self-custodial Lightning wallet built into zap.cooking.
-            </p>
-
-            {#if isConnecting && sparkLoadingMessage}
-              <!-- Show loading state -->
-              <div
-                class="p-8 rounded-xl text-center"
-                style="border: 1px solid var(--color-input-border);"
-              >
-                <div
-                  class="animate-spin w-8 h-8 border-2 border-amber-500 border-t-transparent rounded-full mx-auto mb-4"
-                ></div>
-                <p class="text-primary-color font-medium">{sparkLoadingMessage}</p>
-                <p class="text-caption text-sm mt-2">This may take a moment...</p>
-              </div>
-            {:else if recommendSparkRestore}
-              <!-- A backup exists: restoring is the recommended next step, so
-                   it takes the primary button and the top slot. Creating a new
-                   wallet here would leave the balance stranded in the old one,
-                   so it drops below the divider as the deliberate choice. -->
-              <div class="mb-4">
-                <Button
-                  on:click={handleRestoreFromNostr}
-                  disabled={isConnecting}
-                  class="w-full spark-glow"
-                >
-                  <CloudArrowDownIcon size={18} />
-                  Restore from Nostr Backup
-                </Button>
-                <p class="text-xs text-caption text-center mt-2">
-                  Recommended — a new wallet won't have your balance.
-                </p>
-
-                <div class="flex items-center gap-3 my-8" aria-hidden="true">
-                  <div
-                    class="flex-1 border-t"
-                    style="border-color: var(--color-input-border);"
-                  ></div>
-                  <span class="text-xs text-caption uppercase tracking-wide">Other options</span>
-                  <div
-                    class="flex-1 border-t"
-                    style="border-color: var(--color-input-border);"
-                  ></div>
-                </div>
-
-                <div class="space-y-4">
-                  <button
-                    class={WALLET_SECONDARY_ACTION_CLASS}
-                    style={WALLET_SECONDARY_ACTION_STYLE}
-                    on:click={() => (sparkRestoreMode = 'mnemonic')}
-                    disabled={isConnecting}
-                  >
-                    <KeyIcon size={16} />
-                    Restore from Recovery Phrase
-                  </button>
-                  <button
-                    class={WALLET_SECONDARY_ACTION_CLASS}
-                    style={WALLET_SECONDARY_ACTION_STYLE}
-                    on:click={handleSparkCreateRequest}
-                    disabled={isConnecting}
-                  >
-                    Create New Wallet
-                  </button>
-                </div>
-              </div>
-            {:else}
-              <!-- No backup found (or we can't check): creating is the right
-                   default, so this keeps the original ordering. -->
-              <div class="mb-4">
-                <Button on:click={handleSparkCreateRequest} disabled={isConnecting} class="w-full">
-                  Create New Wallet
-                </Button>
-                <div class="flex items-center gap-3 my-8" aria-hidden="true">
-                  <div
-                    class="flex-1 border-t"
-                    style="border-color: var(--color-input-border);"
-                  ></div>
-                  <span class="text-xs text-caption uppercase tracking-wide"
-                    >Restore Existing Wallet</span
-                  >
-                  <div
-                    class="flex-1 border-t"
-                    style="border-color: var(--color-input-border);"
-                  ></div>
-                </div>
-                <div class="space-y-4">
-                  {#if canCheckSparkBackup}
-                    <button
-                      class={WALLET_SECONDARY_ACTION_CLASS}
-                      style={WALLET_SECONDARY_ACTION_STYLE}
-                      on:click={handleRestoreFromNostr}
-                      disabled={isConnecting}
-                    >
-                      <CloudArrowDownIcon size={16} />
-                      Restore from Nostr Backup
-                    </button>
-                  {/if}
-                  <button
-                    class={WALLET_SECONDARY_ACTION_CLASS}
-                    style={WALLET_SECONDARY_ACTION_STYLE}
-                    on:click={() => (sparkRestoreMode = 'mnemonic')}
-                    disabled={isConnecting}
-                  >
-                    <KeyIcon size={16} />
-                    Restore from Recovery Phrase
-                  </button>
-                </div>
-                {#if canCheckSparkBackup && sparkBackupExists === false}
-                  <p class="text-xs text-caption text-center mt-4">No backup found on relays.</p>
-                {/if}
-              </div>
-            {/if}
-          {:else if sparkRestoreMode === 'nostr-select'}
-            <div class="spark-backup-select-content">
-              <p class="text-caption mb-4">Choose a backup to restore:</p>
-              <div class="spark-backup-list space-y-2">
-                {#each sparkBackupOptions as backup}
-                  <button
-                    class={`w-full p-3 rounded-lg text-left transition-colors hover:bg-accent-gray ${
-                      selectedSparkBackupId === backup.id ? 'border-amber-500 bg-primary/10' : ''
-                    }`}
-                    style="border: 1px solid var(--color-input-border);"
-                    on:click={() => (selectedSparkBackupId = backup.id)}
-                  >
-                    <div class="flex items-center justify-between gap-3">
-                      <div class="text-sm font-medium" style="color: var(--color-text-primary)">
-                        {formatSparkBackupLabel(backup)}
-                      </div>
-                    </div>
-                    <div class="text-xs text-caption mt-1">
-                      {#if backup.walletId}
-                        Wallet ID:
-                        <span class="font-mono">{backup.walletId}</span>
-                      {:else if backup.isLegacy}
-                        Legacy Spark wallet
-                      {:else}
-                        Spark wallet backup
-                      {/if}
-                    </div>
-                  </button>
-                {/each}
-              </div>
-              <div class="spark-backup-actions">
-                <Button
-                  on:click={handleRestoreSelectedSparkBackup}
-                  disabled={isConnecting}
-                  class="w-full"
-                >
-                  Restore selected backup
-                </Button>
-              </div>
-            </div>
-          {:else if sparkRestoreMode === 'mnemonic'}
-            <p class="text-caption mb-4">
-              Enter your 12 or 24 word recovery phrase to restore your wallet.
-            </p>
-            <textarea
-              class="w-full p-3 rounded-lg mb-4 input"
-              rows="3"
-              placeholder="Enter your recovery phrase..."
-              bind:value={restoreMnemonicInput}
-            ></textarea>
-            <div class="flex gap-2">
-              <Button
-                on:click={() => {
-                  sparkRestoreMode = 'options';
-                  restoreMnemonicInput = '';
-                }}
-                disabled={isConnecting}>Back</Button
-              >
-              <Button on:click={handleRestoreFromMnemonic} disabled={isConnecting}>
-                {isConnecting ? 'Restoring...' : 'Restore Wallet'}
-              </Button>
-            </div>
-          {/if}
-        </div>
-      {/if}
-
-      <!-- Welcome card / soft exit for first-time users who land here
-           with no wallet yet. Frames the wallet as optional and gives a
-           clear "explore the rest of the app" CTA. Hidden when a
-           wallet type has been selected (sub-screens have their own
-           back-bar) or when the user is just adding another wallet. -->
-      {#if !hasAnyWallet && !selectedWalletType}
-        <div
-          class="mt-6 p-3 rounded-2xl text-center"
-          style="background-color: rgba(245, 158, 11, 0.05); border: 1px solid rgba(245, 158, 11, 0.2);"
+    <WalletBar
+      title={addStep === 'phrase'
+        ? 'Recovery phrase'
+        : addStep === 'nwc'
+          ? 'Connect with NWC'
+          : hasAnyWallet
+            ? 'Add a wallet'
+            : 'Set up a wallet'}
+      back={addStep ? 'adding a wallet' : hasAnyWallet ? 'wallet' : ''}
+      locked={isConnecting}
+      on:back={backFromPicker}
+      on:close={closeWalletModal}
+    />
+    <div class="wallet-scroll picker-view">
+      {#if addStep === 'phrase'}
+        <p class="wallet-hint">The 12 or 24 words you wrote down for your Spark wallet.</p>
+        <textarea
+          class="w-full p-3 rounded-lg mb-3 input"
+          rows="4"
+          placeholder="Your recovery phrase"
+          aria-label="Recovery phrase"
+          autocapitalize="none"
+          autocomplete="off"
+          spellcheck="false"
+          bind:value={restoreMnemonicInput}
+        ></textarea>
+        <button
+          type="button"
+          class="wallet-big-btn main"
+          on:click={handleRestoreFromMnemonic}
+          disabled={isConnecting || !restoreMnemonicInput.trim()}
         >
-          <p class="text-sm text-caption mb-2 leading-snug">
-            Not ready for a wallet? You can explore Zap Cooking and come back anytime.
-          </p>
+          {isConnecting ? 'Restoring...' : 'Restore wallet'}
+        </button>
+      {:else if addStep === 'nwc'}
+        <p class="wallet-hint">Copy the connection string from your wallet app and paste it here.</p>
+        <input
+          type="text"
+          class="w-full p-3 rounded-lg input mb-3"
+          placeholder="nostr+walletconnect://..."
+          aria-label="Connection string"
+          autocomplete="off"
+          bind:value={nwcConnectionString}
+          on:paste={() => {
+            // Clean pasted content immediately
+            setTimeout(() => {
+              nwcConnectionString = nwcConnectionString.trim().replace(/[\r\n\t]/g, '');
+            }, 0);
+          }}
+        />
+        <button
+          type="button"
+          class="wallet-big-btn main"
+          on:click={handleConnectNWC}
+          disabled={isConnecting || !nwcConnectionString}
+        >
+          {isConnecting && !isFindingNwcBackup ? 'Connecting...' : 'Connect'}
+        </button>
+        {#if encryptionSupported && !foundNwc}
           <button
             type="button"
-            class="explore-prompt-cta inline-flex items-center gap-1 px-5 py-2 rounded-full text-sm font-semibold cursor-pointer transition-colors"
-            style="background-color: var(--color-input-bg); border: 1px solid var(--color-input-border); color: var(--color-text-primary);"
-            on:click={dismissPicker}
+            class="wallet-big-btn mt-2"
+            on:click={handleRestoreNwcFromNostr}
+            disabled={isConnecting}
           >
-            Explore Zap Cooking →
+            {isFindingNwcBackup ? 'Looking for your backup...' : 'Look for a backup'}
           </button>
-        </div>
+        {/if}
+      {:else}
+        <WalletAdd
+          first={!hasAnyWallet}
+          spark={foundSpark}
+          nwc={foundNwc}
+          looking={isLooking}
+          unsure={lookedUnsure}
+          hasSpark={hasExistingSparkWallet}
+          hasNwc={hasExistingNwcWallet}
+          hasBitcoinConnect={$bitcoinConnectEnabled}
+          browserWallet={isWeblnAvailable() && !$weblnConnected}
+          busy={sparkLoadingMessage ||
+            (isFindingNwcBackup ? 'Looking for your backup...' : isConnecting ? 'Connecting...' : '')}
+          on:restoreSpark={(e) => handleRestoreSpark(e.detail)}
+          on:restoreNwc={handleRestoreNwcFromNostr}
+          on:again={() => lookForBackups($userPublickey)}
+          on:create={handleSparkCreateRequest}
+          on:phrase={() => (addStep = 'phrase')}
+          on:nwc={() => (addStep = 'nwc')}
+          on:bitcoinConnect={handleConnectBitcoinConnect}
+          on:browser={handleConnectWebln}
+        />
       {/if}
-      <!-- Real DOM spacer so the picker can scroll flush to the bottom.
-           A scoped CSS ::after on .wallet-scroll.picker-view got pruned
-           by Svelte's CSS scoping; a real element is reliably included
-           in scrollHeight. -->
-      <div
-        class="picker-bottom-spacer"
-        aria-hidden="true"
-        style="height: 3rem; flex-shrink: 0;"
-      ></div>
     </div>
   {/if}
 
-  <!-- Mnemonic Display Modal removed - replaced by backup reminder banner -->
-
   <!-- This portal sits alongside the parent wallet modal at <body> level.
        It must clear Modal.svelte's z-[10000] backdrop. -->
-  <!-- The reminder on the first screen shows the phrase in place. -->
-  {#if (revealedMnemonic || revealedConnection) && !(showPaperBackupInline && dashboardView === 'home') && portalTarget}
+  {#if (revealedMnemonic || revealedConnection) && portalTarget}
     <div use:portal={portalTarget}>
       <div
         class="fixed inset-0 bg-black/50 flex z-[10001] p-4"
@@ -4806,8 +3754,17 @@
               <CopyIcon size={16} />
               Copy
             </button>
-            <Button on:click={closeRevealMnemonicModal} class="flex-1">Close</Button>
+            <button
+              class="flex-1 px-4 py-2.5 rounded-lg font-medium text-sm transition-colors cursor-pointer hover:bg-white/5"
+              style="border: 1px solid var(--color-input-border); color: var(--color-text-primary);"
+              on:click={closeRevealMnemonicModal}
+            >
+              Close
+            </button>
           </div>
+          {#if revealedMnemonic && mnemonicVisible}
+            <Button on:click={phraseWrittenDown} class="w-full mt-3">I wrote it down</Button>
+          {/if}
         </div>
       </div>
     </div>
@@ -4860,11 +3817,6 @@
   <!-- NWC Wallet Info — inline view -->
   {#if dashboardView === 'wallet-info' && nwcWalletInfo}
     <div class="wallet-scroll wallet-info-view">
-      <button type="button" class="wallet-back" on:click={closeOverlayView}>
-        <ArrowLeftIcon size={16} weight="bold" /> {settingsView ? 'Settings' : 'Activity'}
-      </button>
-      <h2 class="wallet-title">Wallet info</h2>
-
       <div class="space-y-4">
         {#if nwcWalletInfo.alias}
           <div>
@@ -4909,11 +3861,6 @@
   <!-- Spark Wallet Info — inline view -->
   {#if dashboardView === 'wallet-info' && sparkWalletInfo}
     <div class="wallet-scroll wallet-info-view">
-      <button type="button" class="wallet-back" on:click={closeOverlayView}>
-        <ArrowLeftIcon size={16} weight="bold" /> {settingsView ? 'Settings' : 'Activity'}
-      </button>
-      <h2 class="wallet-title">Wallet info</h2>
-
       <div class="space-y-4">
         <div>
           <div class="text-xs text-caption uppercase tracking-wide mb-1">Wallet ID</div>
@@ -4999,11 +3946,6 @@
   <!-- Remove Wallet — inline view -->
   {#if dashboardView === 'remove-wallet' && walletToDelete}
     <div class="wallet-scroll remove-wallet-view">
-      <button type="button" class="wallet-back" on:click={closeOverlayView} disabled={isDeletingWallet}>
-        <ArrowLeftIcon size={16} weight="bold" /> {settingsView ? 'Settings' : 'Activity'}
-      </button>
-      <h2 class="wallet-title">Remove wallet</h2>
-
       <p class="text-caption mb-4">
         Are you sure you want to remove
         <strong class="text-primary-color">{walletToDelete.name}</strong>?
@@ -5019,11 +3961,7 @@
           <span class="text-sm text-amber-500">Back up your wallet before removing</span>
         </div>
 
-        <div
-          class="grid gap-2 mb-4"
-          class:grid-cols-2={encryptionSupported && !isNip46User}
-          class:grid-cols-1={!(encryptionSupported && !isNip46User)}
-        >
+        <div class="grid gap-2 mb-4">
           {#if walletToDelete.kind === 4}
             <button
               class="flex items-center justify-center gap-2 px-3 py-2.5 rounded-lg text-sm font-medium transition-colors cursor-pointer hover:bg-white/5"
@@ -6553,45 +5491,12 @@
     overscroll-behavior: contain;
     padding: 1rem 1.25rem 1.5rem;
   }
-  .wallet-scroll.spark-backup-select-active {
-    display: flex;
-    flex-direction: column;
-  }
-  .spark-backup-select-active .picker-back-bar {
-    flex: 0 0 auto;
-  }
-  .spark-backup-select-active .spark-wallet-pane,
-  .spark-backup-select-active .spark-backup-select-content {
-    display: flex;
-    flex: 1 1 0;
-    min-height: 0;
-    flex-direction: column;
-  }
-  .spark-backup-select-active .picker-bottom-spacer {
-    display: none;
-  }
-  /* Only the backup rows scroll. The status, label, and restore action keep
-     their space inside the visible modal even when dozens of backups exist. */
-  .spark-backup-list {
-    flex: 1 1 0;
-    min-height: 0;
-    overflow-y: auto;
-    overscroll-behavior: contain;
-    /* Room so the scrollbar doesn't crowd the last item's border. */
-    padding-right: 0.25rem;
-  }
-  .spark-backup-actions {
-    flex: 0 0 auto;
-    padding-top: 1rem;
-    padding-bottom: 2rem;
-  }
-  /* The picker has no header above it. */
   .wallet-scroll.picker-view {
-    padding-top: 2rem;
+    padding-top: 0.5rem;
   }
-  @media (min-width: 768px) {
-    .wallet-scroll.picker-view {
-      padding: 2rem 1.5rem;
+  @media (max-width: 400px) {
+    .wallet-scroll {
+      padding-inline: 0.5rem;
     }
   }
   /* Receive-view QR: a Lightning invoice at error-correction H is a lot of
@@ -6634,10 +5539,6 @@
        max-w-2xl actually caps it instead of intrinsic sizing. */
     width: 100%;
   }
-  /* Shared with WalletBackups */
-  .wallet-panel-root :global(.wallet-section) {
-    margin-bottom: 1.5rem;
-  }
   .wallet-caption {
     margin-bottom: 0.625rem;
     font-size: 0.75rem;
@@ -6673,23 +5574,79 @@
     color: var(--color-text-primary);
     background-color: color-mix(in srgb, var(--color-text-primary) 9%, transparent);
   }
-  .wallet-card,
-  .wallet-row {
-    padding: 0.75rem;
-    border: 1px solid var(--color-input-border);
-    border-radius: 0.875rem;
-    background-color: color-mix(in srgb, var(--color-text-primary) 3%, transparent);
+  .wallet-rows {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 0.5rem;
   }
   .wallet-row {
     display: flex;
     align-items: center;
-    gap: 0.625rem;
+    gap: 0.75rem;
+    width: 100%;
+    min-height: 3.75rem;
+    padding: 0.625rem 0.875rem;
+    border: 1px solid var(--color-input-border);
+    border-radius: 0.875rem;
+    text-align: left;
   }
-  .wallet-row.in-use {
-    border-color: color-mix(in srgb, var(--color-primary) 55%, transparent);
+  .wallet-row.block {
+    display: block;
+  }
+  button.wallet-row {
+    cursor: pointer;
+  }
+  button.wallet-row:disabled {
+    opacity: 0.6;
+    cursor: not-allowed;
+  }
+  button.wallet-row:hover:not(:disabled) {
+    background-color: color-mix(in srgb, var(--color-text-primary) 6%, transparent);
+  }
+  button.wallet-row:focus-visible {
+    outline: 2px solid var(--color-primary);
+    outline-offset: 1px;
+  }
+  .wallet-row.backup {
+    min-height: 3.25rem;
+    margin-bottom: 1.25rem;
+    color: var(--color-caption);
+  }
+  .wallet-row.backup.safe {
+    color: var(--color-success);
+  }
+  .wallet-row.backup.missing {
+    border-color: var(--color-primary);
+    color: var(--color-primary);
+  }
+  .wallet-row.danger .wallet-row-name {
+    color: var(--color-danger);
+  }
+  .wallet-row-action {
+    flex-shrink: 0;
+    font-size: 0.875rem;
+    font-weight: 600;
+    color: var(--color-text-primary);
+    text-decoration: underline;
+    text-underline-offset: 0.2rem;
+  }
+  .wallet-outside {
+    padding: 0.25rem 0.25rem 1rem;
+    font-size: 0.9375rem;
+    line-height: 1.5;
+    color: var(--color-caption);
+  }
+  .wallet-outside .connected {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    margin-bottom: 0.5rem;
+    font-weight: 600;
+    color: var(--color-success);
   }
   .wallet-row-name,
   .wallet-row-about {
+    display: block;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
@@ -6700,7 +5657,7 @@
     color: var(--color-text-primary);
   }
   .wallet-row-about {
-    font-size: 0.75rem;
+    font-size: 0.8125rem;
     color: var(--color-caption);
   }
   .wallet-empty {
@@ -6730,8 +5687,42 @@
   .wallet-panel-root :global(.wallet-btn:hover:not(:disabled)) {
     background-color: color-mix(in srgb, var(--color-text-primary) 9%, transparent);
   }
-  .wallet-panel-root :global(.wallet-btn.danger) {
+  .wallet-panel-root :global(.wallet-big-btn) {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 100%;
+    min-height: 3rem;
+    padding: 0.5rem 1rem;
+    border: 1px solid var(--color-input-border);
+    border-radius: 0.75rem;
+    font-size: 0.9375rem;
+    font-weight: 600;
+    color: var(--color-text-primary);
+    cursor: pointer;
+    transition: background-color 0.15s ease;
+  }
+  .wallet-panel-root :global(.wallet-big-btn:hover:not(:disabled)) {
+    background-color: color-mix(in srgb, var(--color-text-primary) 9%, transparent);
+  }
+  .wallet-panel-root :global(.wallet-big-btn:focus-visible) {
+    outline: 2px solid var(--color-primary);
+    outline-offset: 1px;
+  }
+  .wallet-panel-root :global(.wallet-big-btn.main) {
+    border-color: transparent;
+    background-color: var(--color-action);
+    color: var(--color-on-action);
+  }
+  .wallet-panel-root :global(.wallet-big-btn.main:hover:not(:disabled)) {
+    background-color: var(--color-action-hover);
+  }
+  .wallet-panel-root :global(.wallet-big-btn.danger) {
     color: var(--color-danger);
+  }
+  .wallet-panel-root :global(.wallet-big-btn:disabled) {
+    opacity: 0.5;
+    cursor: not-allowed;
   }
   .wallet-panel-root :global(.wallet-btn:disabled) {
     opacity: 0.5;
@@ -6758,83 +5749,4 @@
     }
   }
 
-  /* Welcome bolt — single diagonal shine sweep across the icon. Kept
-     deliberately simple to avoid layered animations in the same area. */
-  .welcome-bolt {
-    position: relative;
-    overflow: hidden;
-    isolation: isolate;
-  }
-  .welcome-bolt::after {
-    content: '';
-    position: absolute;
-    inset: -25%;
-    background: linear-gradient(
-      120deg,
-      transparent 0%,
-      transparent 40%,
-      var(--color-bg-secondary) 50%,
-      transparent 60%,
-      transparent 100%
-    );
-    transform: translateX(-110%);
-    animation: bolt-shine 2.8s ease-in-out infinite;
-    pointer-events: none;
-    will-change: transform;
-  }
-  @keyframes bolt-shine {
-    0% {
-      transform: translateX(-110%);
-    }
-    55%,
-    100% {
-      transform: translateX(110%);
-    }
-  }
-  @media (prefers-reduced-motion: reduce) {
-    .welcome-bolt::after {
-      animation: none;
-    }
-  }
-
-  /* Hover state for the "Explore Zap Cooking" exit card CTA. Layout,
-     colors, and base chrome live as inline styles on the markup to
-     stay above the wallet-modal-body :global() rules that strip
-     button backgrounds otherwise. */
-  .explore-prompt-cta:hover {
-    background-color: var(--color-input-bg) !important;
-    border-color: rgba(245, 158, 11, 0.5) !important;
-  }
-
-  /* :global() so the rule reaches buttons rendered by child components
-     (e.g. <Button>) too — Svelte's scoped CSS hash isn't applied to
-     children's elements, so without :global() the glow only attached
-     to elements rendered directly inside WalletPanel. */
-  :global(.spark-glow) {
-    box-shadow:
-      0 0 15px rgba(251, 191, 36, 0.25),
-      0 0 30px rgba(251, 191, 36, 0.12);
-    border: 1px solid rgba(251, 191, 36, 0.3) !important;
-    animation: spark-pulse 4s ease-in-out infinite;
-  }
-
-  @keyframes spark-pulse {
-    0%,
-    100% {
-      box-shadow:
-        0 0 15px rgba(251, 191, 36, 0.25),
-        0 0 30px rgba(251, 191, 36, 0.12);
-    }
-    50% {
-      box-shadow:
-        0 0 20px rgba(251, 191, 36, 0.35),
-        0 0 40px rgba(251, 191, 36, 0.18);
-    }
-  }
-
-  @media (prefers-reduced-motion: reduce) {
-    :global(.spark-glow) {
-      animation: none;
-    }
-  }
 </style>

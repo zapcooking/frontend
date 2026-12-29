@@ -7,15 +7,12 @@
     walletModalSuspended,
     closeWallet
   } from '$lib/wallet/walletModalStore';
-  import { weblnConnected } from '$lib/wallet/webln';
-  import { bitcoinConnectEnabled } from '$lib/wallet/bitcoinConnect';
-  import CloseIcon from 'phosphor-svelte/lib/XCircle';
+  import { payer } from '$lib/wallet/payer';
   import { afterNavigate } from '$app/navigation';
   import { get } from 'svelte/store';
 
-  // WebLN and Bitcoin Connect views have less content (no transaction
-  // list, no Send/Receive flow) — shrink the modal accordingly.
-  $: externalWallet = $weblnConnected || $bitcoinConnectEnabled;
+  // A wallet outside the app has less to show (no list of payments, no Send or Receive).
+  $: externalWallet = $payer === 'webln' || $payer === 'bitcoin-connect';
 
   // On mobile the wallet is framed by the nav strips rather than a
   // full-screen sheet, so tapping another nav destination is the natural
@@ -37,13 +34,6 @@
     class:wallet-modal-body--external={externalWallet}
     class:wallet-modal-body--elevated={$walletModalElevated}
   >
-    <!-- Only while there is no wallet: with one, the panel's header closes it.
-         Floating close button (desktop only). On mobile the panel is
-         framed between the header and bottom-nav strips and is dismissed
-         by tapping outside it, so the close button is hidden there. -->
-    <button type="button" class="wallet-close-btn" aria-label="Close" on:click={closeWallet}>
-      <CloseIcon size={24} />
-    </button>
     {#if $walletModalOpen}
       <WalletPanel />
     {/if}
@@ -54,13 +44,7 @@
   .wallet-modal-body {
     /* The body itself doesn't scroll — it just provides a flex column
        for WalletPanel which has its own static balance header and an
-       inner .wallet-scroll that handles the bouncy scroll. On desktop
-       we keep only a tiny dialog-edge inset and let the floating X
-       overlay the top-right corner of the balance card (acceptable
-       since the X sits over the card's rounded corner / empty inner
-       padding rather than interactive content underneath). Mobile
-       reserves more room in the @media block below for the logo + X
-       + iOS safe-area inset. */
+       inner .wallet-scroll that handles the bouncy scroll. */
     position: relative;
     flex: 1 1 0;
     min-height: 0;
@@ -77,39 +61,6 @@
        instead. */
     padding-top: 0;
     padding-bottom: 0;
-  }
-  /* Floating close button — sits on top of content in the top-right
-     corner of the modal. No opaque banner — it hovers over scroll
-     content with a subtle hover tint, so the wallet content can start
-     at the very top of the dialog. */
-  .wallet-close-btn {
-    position: absolute;
-    top: 0.5rem;
-    right: 0.5rem;
-    width: 44px;
-    height: 44px;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    /* Must sit above .balance-frame (z-index: 10) which otherwise
-       paints over the button due to source-order tie-breaking. */
-    z-index: 100;
-    color: var(--color-text-primary);
-    background-color: transparent;
-    border: none;
-    border-radius: 9999px;
-    cursor: pointer;
-    transition: background-color 0.15s ease-out;
-  }
-  .wallet-close-btn:hover {
-    background-color: var(--color-input-bg);
-  }
-  .wallet-close-btn:focus-visible {
-    outline: 2px solid var(--color-text-primary);
-    outline-offset: 2px;
-  }
-  :global(.wallet-modal-body:has(.wallet-header) .wallet-close-btn) {
-    display: none !important;
   }
   /* Neutralise the panel's original full-width container styling. */
   .wallet-modal-body :global(.max-w-2xl) {
@@ -161,39 +112,11 @@
       max-height: min(840px, 86vh) !important;
     }
   }
-  /* Picker home (welcome state + 4 wallet options + Maybe later) is
-     taller than the regular wallet / transaction-list view, so the
-     default 720 / 780 px dialog clips "Maybe later" at the bottom.
-     Give the picker home its own larger desktop heights. Excludes
-     --connect-step which has its own (smaller) auto-sized rules. */
-  @media (min-width: 1024px) {
-    :global(dialog:has(.wallet-scroll.picker-view:not(.picker-view--connect-step))) {
-      height: 1000px !important;
-      max-height: min(1040px, 92vh) !important;
-    }
-  }
   /* External-wallet mode (WebLN, Bitcoin Connect): no list of payments, so less height. */
   @media (min-width: 1024px) {
     :global(dialog:has(.wallet-modal-body--external)) {
       height: 520px !important;
       max-height: 86vh !important;
-    }
-  }
-  /* The connect step has short, fixed content: no scrollbar, no rubber-banding. */
-  :global(.wallet-scroll.picker-view--connect-step) {
-    overflow-y: hidden !important;
-  }
-
-  /* Connect-step sub-screens inside the picker (NWC connect, Spark
-     create / restore options). Slightly taller than external since
-     they have an input + primary button + restore section. */
-  :global(dialog:has(.picker-view--connect-step)) {
-    height: 480px !important;
-  }
-  @media (min-width: 1024px) {
-    :global(dialog:has(.picker-view--connect-step)) {
-      height: 560px !important;
-      max-height: min(620px, 86vh) !important;
     }
   }
   /* Body fills the now-padding-free wrapper edge-to-edge. No negative
@@ -244,36 +167,22 @@
       background-color: var(--color-bg-primary) !important;
     }
 
-    /* Short-content modes (BC/WebLN connected, NWC connect step,
-       Spark options) fill the same inset region on mobile. */
-    :global(dialog:has(.wallet-modal-body--external)),
-    :global(dialog:has(.picker-view--connect-step)) {
+    /* The shorter window fills the same region on mobile. */
+    :global(dialog:has(.wallet-modal-body--external)) {
       top: var(--header-h) !important;
       bottom: auto !important;
       height: calc(100dvh - var(--header-h) - var(--bottom-nav-height, 0px)) !important;
       max-height: calc(100dvh - var(--header-h) - var(--bottom-nav-height, 0px)) !important;
     }
 
-    /* No logo, and the close button is redundant now that the panel is
-       framed by the nav strips (tap outside to dismiss) — hide it. */
-    .wallet-close-btn {
-      display: none;
-    }
-
     /* Opened from the zap sheet, which may sit inside another dialog
        (z-index 10000, e.g. SharePackModal): stack above it rather than at
-       z-index 20, where the picker would be hidden. The nav strips are
-       then under the backdrop, so bring the close button back as the
-       dismiss control (tapping the backdrop above or below also closes). */
+       z-index 20, where the picker would be hidden. */
     :global(div:has(> dialog .wallet-modal-body--elevated)) {
       z-index: 10001 !important;
     }
-    .wallet-modal-body--elevated .wallet-close-btn {
-      display: flex;
-    }
 
-    /* Content fills the inset panel edge-to-edge — no reserved header
-       band since the floating logo/close are gone. Darker bg-primary
+    /* Content fills the inset panel edge-to-edge. Darker bg-primary
        matches the page background behind the nav strips. */
     .wallet-modal-body {
       padding-top: 0;
