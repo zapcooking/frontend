@@ -44,6 +44,7 @@ import {
 	capPerAuthor,
 	chooseCover,
 	eventImage,
+	isBackdated,
 	longformCard,
 	newestByCoordinate,
 	newestProfiles,
@@ -82,9 +83,16 @@ export const SINCE_PAD_SECONDS = 60;
 export const FRESH_KINDS = [1];
 export const RECIPE_T_TAGS = ['zapcooking', 'nostrcooking'];
 
-/** Newest recipes asked of the feed relay per build; more while authors are held out of discovery. */
-export const RECIPE_FETCH_LIMIT = 30;
-export const RECIPE_FETCH_LIMIT_WITH_EXCLUSIONS = 120;
+/**
+ * Newest recipes asked of the feed relay per build. The relay can only sort by
+ * posting date, so this has to reach past a few cooks' whole imports (50 each)
+ * and authors held out of discovery. It is also the most `collect` keeps.
+ */
+export const RECIPE_FETCH_LIMIT = 500;
+/** Recipe cards kept from those. They're cached and sent with the page, so this stays small. */
+export const RECIPE_POOL = 30;
+/** Most of them by one cook: enough for a cover, both picks and the section. */
+export const RECIPE_POOL_PER_COOK = 4;
 
 /** Fresh enough to serve without a refresh. */
 export const FRESH_FOR_MS = 120_000;
@@ -261,13 +269,11 @@ export async function buildLandingData(deps: BuildDeps = {}): Promise<LandingDat
 			FEED_RELAY,
 			{
 				fresh: { kinds: FRESH_KINDS, since, limit: 120 },
-				// The relay can't filter authors out, so its `limit` slices before
-				// the exclusion does: ask for more when authors are held out, or a
-				// prolific held-out author would leave the recipe sections short.
-				recipes: { kinds: [30023, 35000], '#t': RECIPE_T_TAGS, limit: excluded.size ? RECIPE_FETCH_LIMIT_WITH_EXCLUSIONS : RECIPE_FETCH_LIMIT },
 				// 30023 only can't reach past the window (recipes are public at any
 				// age), so `since` here is just the 90-day reads window, by created_at.
-				articles: { kinds: [30023], since: t - LIMITS.readsWindowDays * 86400, limit: 300 }
+				articles: { kinds: [30023], since: t - LIMITS.readsWindowDays * 86400, limit: 300 },
+				// Last, because it's the largest answer.
+				recipes: { kinds: [30023, 35000], '#t': RECIPE_T_TAGS, limit: RECIPE_FETCH_LIMIT }
 			},
 			{ timeoutMs }
 		),
@@ -298,12 +304,14 @@ export async function buildLandingData(deps: BuildDeps = {}): Promise<LandingDat
 		.sort((a, b) => b.publishedAt - a.publishedAt || a.coordinate.localeCompare(b.coordinate))
 		.slice(0, LIMITS.packs);
 
-	const newRecipesAll = newestByCoordinate(feed.events.recipes)
+	const newRecipeCards = newestByCoordinate(feed.events.recipes)
 		.filter(discoverable)
+		.filter((e) => !isBackdated(e))
 		.filter((e) => !lists || !evaluateReadsContent(e, lists).blocked)
 		.map(longformCard)
 		.filter((c): c is LongformCard => c?.type === 'recipe')
 		.sort((a, b) => b.publishedAt - a.publishedAt);
+	const newRecipesAll = capPerAuthor(newRecipeCards, RECIPE_POOL_PER_COOK).slice(0, RECIPE_POOL);
 	const articleEvents = newestByCoordinate(feed.events.articles).filter(discoverable);
 	const fallbackArticles = articleEvents
 		.map((e) => [longformCard(e), e] as const)

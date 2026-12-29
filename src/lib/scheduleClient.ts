@@ -28,6 +28,7 @@ import { NDKEvent } from '@nostr-dev-kit/ndk';
 import { isPublicRelayUrl, ENDED_HOST_RELAYS_NEVER } from './live/endedEvent';
 import { POLL_ENDS_AT_TAG, ZAP_POLL_CLOSED_AT_TAG } from './polls';
 import { pickedTimeProblem } from './composerSchedule';
+import { signerAnswer, SignerSilentError } from './signerWait';
 import {
   MAX_SCHEDULE_RELAYS,
   MAX_SCHEDULE_RELAY_URL_LENGTH,
@@ -134,7 +135,7 @@ export interface ScheduleFailure<C extends ScheduleErrorCode = ScheduleErrorCode
   limit?: 'moves';
 }
 
-type CommonFailure = 'auth_failed' | 'not_configured' | 'internal' | 'not_signed_in' | 'network' | 'unknown';
+type CommonFailure = 'auth_failed' | 'not_configured' | 'internal' | 'not_signed_in' | 'sign_failed' | 'network' | 'unknown';
 
 export type SignForScheduleResult =
   | { ok: true; event: NostrEvent }
@@ -226,11 +227,12 @@ async function defaultDeps(): Promise<ScheduleClientDeps> {
   return {
     fetch: (input, init) => fetch(input, init),
     origin: () => window.location.origin,
-    signAuthHeader: (opts) => signNip98AuthHeader(get(nostr.ndk), opts),
+    signAuthHeader: (opts) => signerAnswer(signNip98AuthHeader(get(nostr.ndk), opts)),
     getWriteRelays: getOwnWriteRelays,
     prepareSigner: async () => {
       const { getAuthManager } = await import('./authManager');
-      await getAuthManager()?.ensureNip46SignerReady();
+      const authManager = getAuthManager();
+      if (authManager) await signerAnswer(authManager.ensureNip46SignerReady());
     },
     rawSigner: async () => {
       const signer = get(nostr.ndk)?.signer;
@@ -343,7 +345,7 @@ export async function signForSchedule(
     copy.content = event.content;
     copy.tags = event.tags.map((tag) => [...tag]);
     copy.created_at = publishAt;
-    await copy.sign();
+    await signerAnswer(copy.sign());
     raw = copy.rawEvent() as NostrEvent;
   } catch (err) {
     console.warn('[Schedule] signing failed:', err);
@@ -615,7 +617,7 @@ export async function moveScheduled(
 
 type Sent =
   | { kind: 'response'; status: number; data: Record<string, unknown> }
-  | { kind: 'failure'; failure: ScheduleFailure<'not_signed_in' | 'network'> };
+  | { kind: 'failure'; failure: ScheduleFailure<'not_signed_in' | 'sign_failed' | 'network'> };
 
 /**
  * One authenticated request. The auth event signs the bare URL (the
@@ -637,7 +639,8 @@ async function send(
       authorization = await deps.signAuthHeader({ method, url, bodyString });
     } catch (err) {
       console.warn('[Schedule] NIP-98 signing unavailable:', err);
-      return { kind: 'failure', failure: { ok: false, code: 'not_signed_in' } };
+      const code = err instanceof SignerSilentError ? 'sign_failed' : 'not_signed_in';
+      return { kind: 'failure', failure: { ok: false, code } };
     }
     let res: Response;
     try {
@@ -966,7 +969,7 @@ const COPY: Record<ScheduleErrorCode, string> = {
   not_configured: 'Scheduling is unavailable right now.',
   internal: 'Something went wrong. Please try again.',
   not_signed_in: 'Sign in to schedule posts.',
-  sign_failed: "Your signer didn't sign the post. Check your signer and try again.",
+  sign_failed: "Your signer didn't sign this. Check your signer and try again.",
   signer_changed_event:
     "Your signer changed this post's time, so it can't be scheduled. Try a different signer, or post it now instead.",
   expires_before_publish:

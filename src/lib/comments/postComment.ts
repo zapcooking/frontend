@@ -113,6 +113,9 @@ export interface PostCommentOptions {
    */
   beforeSign?: () => Promise<void> | void;
 
+  /** Wraps the wait for the signature, to give up on it. Default: wait as long as it takes. */
+  askSigner?: <T>(asked: Promise<T>) => Promise<T>;
+
   /**
    * Publish timeout in ms. Applies only to 'explicit-with-timeout'.
    * Default: 30_000.
@@ -286,7 +289,7 @@ export async function postComment(
     if (options.beforeSign) await options.beforeSign();
 
     try {
-      await ev.sign();
+      await (options.askSigner ? options.askSigner(ev.sign()) : ev.sign());
     } catch (e) {
       throw new PostCommentError('sign-failed', 'Failed to sign comment event', {
         cause: e

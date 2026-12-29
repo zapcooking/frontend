@@ -3,11 +3,11 @@
  * code in the header. The browser shows both, and the server looks for them.
  */
 import { sha256Hex } from '$lib/nip98';
+import { siteOf } from './site';
 
 export const BLOG_CODE_NAME = 'zapcooking-blog';
 
-/** The plain and www versions of a hostname are the same blog. */
-export const siteOf = (host: string) => (/^www\..+\./.test(host) ? host.slice(4) : host);
+export { siteOf };
 
 export type BlogAddress =
   | { ok: true; url: string; host: string; site: string }

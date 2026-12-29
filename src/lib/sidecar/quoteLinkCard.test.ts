@@ -1,6 +1,8 @@
 // @vitest-environment jsdom
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { get } from 'svelte/store';
 import { nip19 } from 'nostr-tools';
+import { SENSITIVE_LABEL, eventForCard, revealPost, revealedPosts } from '../contentWarning';
 
 // The page a quoted note links to is drawn as a card under the note.
 
@@ -26,14 +28,15 @@ let meta: (url: string) => Promise<unknown>;
 const asked: string[] = [];
 let n = 0;
 
-function setup(content: string) {
+function setup(content: string, over: Record<string, unknown> = {}) {
   const id = (++n).toString(16).padStart(64, '0');
-  const note = { id, kind: 1, pubkey: 'ab'.repeat(32), content, tags: [], created_at: 1 };
+  const note = { id, kind: 1, pubkey: 'ab'.repeat(32), content, tags: [], created_at: 1, ...over };
   const composer = core.installComposer({
     NT: { nip19 },
     applyAvatar: () => {},
     shortNpub: (s: string) => s,
     cachedProfile: () => null,
+    eventForCard: (event: Parameters<typeof eventForCard>[0]) => eventForCard(event, get(revealedPosts)),
     fetchPreviewProfile: async () => null,
     relayUrls: async () => ['wss://relay.example'],
     poolGet: async () => note,
@@ -43,7 +46,7 @@ function setup(content: string) {
       return meta(msg.url);
     }
   });
-  return { composer, ref: `nostr:${nip19.noteEncode(id)}` };
+  return { id, composer, ref: `nostr:${nip19.noteEncode(id)}` };
 }
 function quote(content: string) {
   const { composer, ref } = setup(content);
@@ -147,5 +150,53 @@ describe('the link in a quoted note', () => {
     composer.renderNotePreview(pane, `Mine\n${ref}`);
     await vi.waitFor(() => expect(pane.querySelector('.note-embed .link-card')).not.toBeNull());
     expect(pane.querySelector('.embed-body')!.textContent).toBe('Look');
+  });
+});
+
+describe('a quoted post its author marked sensitive', () => {
+  const PHOTO = 'https://cdn.example/covered.jpg';
+  const warning = ['content-warning', 'raw meat'];
+  const note = () => setup(`Secret words ${PHOTO}`, { tags: [warning] });
+  const show = async (make: (pane: HTMLElement) => void) => {
+    const pane = document.createElement('div');
+    document.body.replaceChildren(pane);
+    make(pane);
+    await vi.waitFor(() => expect(pane.textContent).not.toMatch(/Loading the|quoted note…/));
+    await settle();
+    return pane;
+  };
+  const expectCovered = (pane: HTMLElement) => {
+    expect(pane.textContent).toContain(SENSITIVE_LABEL);
+    expect(pane.innerHTML).not.toMatch(/Secret|covered\.jpg/);
+  };
+
+  it('is a label in the quote card, until the reader has opened the post', async () => {
+    const { composer, ref, id } = note();
+    expectCovered(await show((pane) => pane.append(composer.buildQuoteBlock(ref, {}))));
+    revealPost(id);
+    const opened = await show((pane) => pane.append(composer.buildQuoteBlock(ref, {})));
+    expect(opened.textContent).toContain('Secret words');
+    expect(opened.innerHTML).toContain(PHOTO);
+  });
+
+  it('is a label when a repost of it is quoted', async () => {
+    const inner = { id: 'e'.repeat(64), kind: 1, content: `Secret words ${PHOTO}`, tags: [warning] };
+    const { composer, ref } = setup(JSON.stringify(inner), { kind: 6, tags: [['e', inner.id]] });
+    expectCovered(await show((pane) => pane.append(composer.buildQuoteBlock(ref, {}))));
+  });
+
+  it('is a label in Preview', async () => {
+    const { composer, ref } = note();
+    const pane = await show((el) => composer.renderNotePreview(el, `Mine\n${ref}`));
+    expect(pane.textContent).toContain('Mine');
+    expectCovered(pane);
+  });
+
+  it("hides an article's title, summary and cover, and still names its kind", async () => {
+    const tags = [warning, ['title', 'Secret title'], ['summary', 'Secret summary'], ['image', PHOTO]];
+    const { composer, ref } = setup('Secret body', { kind: 30023, tags });
+    const pane = await show((el) => el.append(composer.buildQuoteBlock(ref, {})));
+    expectCovered(pane);
+    expect(pane.textContent).toContain('kind 30023');
   });
 });

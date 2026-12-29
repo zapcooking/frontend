@@ -14,7 +14,7 @@
   import CommentIcon from './icons/CommentIcon.svelte';
   import ZapModal from './ZapModal.svelte';
   import { profileFor } from '$lib/profileStore';
-  import { canOfferZapToProfile } from '$lib/zapOffer';
+  import { canOfferZapToProfile, isSelfZap } from '$lib/zapOffer';
 
   export let event: NDKEvent;
   export let compact: boolean = false;
@@ -36,6 +36,7 @@
   // address — the zap would fail at send (same gate as note cards).
   $: authorProfileState = event.pubkey ? profileFor(event.pubkey) : null;
   $: zapOffered = canOfferZapToProfile($authorProfileState);
+  $: isOwn = isSelfZap(event.pubkey, $userPublickey);
 
   onMount(() => {
     fetchEngagement($ndk, event, $userPublickey);
@@ -153,7 +154,14 @@
 
   <!-- Zap Button -->
   {#if zapOffered}
-    <button type="button" class="action-btn" on:click={openZapModal} title="Send zap">
+    <button
+      type="button"
+      class="action-btn"
+      class:opacity-50={isOwn && !($store.zaps.totalAmount > 0)}
+      on:click={openZapModal}
+      disabled={isOwn}
+      title={isOwn ? "You can't zap your own comment" : 'Send zap'}
+    >
       <ZapIcon
         size={compact ? 16 : 18}
         weight={$store.zaps.userZapped ? 'fill' : 'regular'}
@@ -231,7 +239,7 @@
     color: var(--color-caption);
   }
 
-  .action-btn:hover {
+  .action-btn:hover:not(:disabled) {
     background-color: color-mix(in srgb, var(--color-text-primary) 9%, transparent);
     color: var(--color-text-primary);
   }
@@ -244,7 +252,11 @@
     color: var(--color-text-secondary);
   }
 
-  .action-btn:hover :global(.icon) {
+  .action-btn:disabled {
+    cursor: default;
+  }
+
+  .action-btn:hover:not(:disabled) :global(.icon) {
     color: var(--color-text-primary);
   }
 

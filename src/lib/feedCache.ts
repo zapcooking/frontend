@@ -1,4 +1,4 @@
-import { cacheManager, FEED_CACHE_CONFIG, createCacheKey } from './cache';
+import { cacheManager, CACHE_PREFIX, FEED_CACHE_CONFIG, createCacheKey } from './cache';
 import { NDKEvent, type NostrEvent } from '@nostr-dev-kit/ndk';
 import { get } from 'svelte/store';
 import { ndk } from './nostr';
@@ -157,11 +157,11 @@ export class FeedCacheService {
     // Clear all cache entries that start with 'feed_events'
     if (typeof window !== 'undefined') {
       const keys = Object.keys(localStorage).filter(key => 
-        key.startsWith('cache_feed_events')
+        key.startsWith(`${CACHE_PREFIX}feed_events`)
       );
       
       for (const key of keys) {
-        await cacheManager.delete(key.replace('cache_', ''));
+        await cacheManager.delete(key.replace(CACHE_PREFIX, ''));
       }
     }
   }
@@ -182,7 +182,7 @@ export class FeedCacheService {
 
     if (typeof window !== 'undefined') {
       const keys = Object.keys(localStorage).filter(key => 
-        key.startsWith('cache_feed_events')
+        key.startsWith(`${CACHE_PREFIX}feed_events`)
       );
       
       feedItems = keys.length;

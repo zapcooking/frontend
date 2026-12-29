@@ -174,6 +174,8 @@ const T0 = 1_760_000_000;
 function record(d: string, createdAt: number, content: string): StoredEvent {
   return finalizeEvent({ kind: 30078, created_at: createdAt, tags: [['d', d]], content }, secret);
 }
+/** Lowest id first. Ids are random, so sign a few and sort them: never wait for a lucky one. */
+const byId = (events: StoredEvent[]) => events.sort((a, b) => (a.id < b.id ? -1 : 1));
 const listEvent = (id: string, createdAt: number, title = id) =>
   record(
     `grocery-${id}`,
@@ -837,9 +839,9 @@ describe('deleting lists', () => {
   const shop = (at: number, title = 'Weekly shop') => listEvent('shop', at, title);
   const lockedParty = (at: number) => record('grocery-party', at, 'LOCKED');
   /** Both lists are on screen. */
-  async function signInWithLists(count = 1) {
+  async function signInWithLists(count = 1, first = party(T0)) {
     const all = await signIn(count);
-    for (const relay of all) relay.events = [party(T0), shop(T0 + 50)];
+    for (const relay of all) relay.events = [first, shop(T0 + 50)];
     await groceryStore.load();
     expect(ids()).toEqual(['party', 'shop']);
     return all;
@@ -882,12 +884,10 @@ describe('deleting lists', () => {
   });
 
   it('with the same date, the lowest id is newer', async () => {
-    const [relay] = await signInWithLists();
-    const here = relay.events[0];
-    let other = party(T0, 'Other 0');
-    for (let i = 1; other.id >= here.id; i++) other = party(T0, `Other ${i}`);
-    relay.events = [relay.events[1], other];
-    expect(await stopped(['party'])).toMatchObject({ newer: [JSON.parse(other.content).title] });
+    const [newer, here] = byId([party(T0, 'One'), party(T0, 'Two')]);
+    const [relay] = await signInWithLists(1, here);
+    relay.events = [relay.events[1], newer];
+    expect(await stopped(['party'])).toMatchObject({ newer: [JSON.parse(newer.content).title] });
   });
 
   it('an older version on a slow relay changes nothing', async () => {
@@ -1247,9 +1247,9 @@ describe('saving looks for a newer version first', () => {
       ?.items.map((i: { name: string }) => i.name);
   const retry = () => groceryStore.retrySave('shop', askAgain());
 
-  async function start(count = 1) {
+  async function start(count = 1, first = withFood(T0, [food('Milk'), food('Rice')])) {
     const all = await signIn(count);
-    for (const relay of all) elsewhere(relay, withFood(T0, [food('Milk'), food('Rice')]));
+    for (const relay of all) elsewhere(relay, first);
     await groceryStore.load();
     return all;
   }
@@ -1323,10 +1323,12 @@ describe('saving looks for a newer version first', () => {
   });
 
   it('a locked version with the same date counts as newer when its id is lower', async () => {
-    const [relay] = await start();
-    const here = relay.events[0].id;
-    let locked = LOCKED(T0);
-    for (let i = 0; locked.id > here; i++) locked = record('grocery-shop', T0, `LOCKED ${i}`);
+    // The lowest of 20 against the highest of 20: the wrong way round once in 100 billion runs.
+    const twenty = [...Array(20).keys()];
+    const [locked] = byId(twenty.map((i) => record('grocery-shop', T0, `LOCKED ${i}`)));
+    const here = byId(twenty.map((i) => withFood(T0, [food('Milk'), food(`Rice ${i}`)]))).at(-1)!;
+    expect(locked.id < here.id).toBe(true);
+    const [relay] = await start(1, here);
     relay.events = [];
     elsewhere(relay, locked);
     tickMilk();

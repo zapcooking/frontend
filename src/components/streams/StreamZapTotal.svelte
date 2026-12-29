@@ -16,7 +16,8 @@
   import { createEventDispatcher } from 'svelte';
   import { get } from 'svelte/store';
   import { NDKEvent, NDKUser } from '@nostr-dev-kit/ndk';
-  import { ndk } from '$lib/nostr';
+  import { ndk, userPublickey } from '$lib/nostr';
+  import { isSelfZap } from '$lib/zapOffer';
   import ZapIcon from '../icons/ZapIcon.svelte';
   import ZapModal from '../ZapModal.svelte';
 
@@ -35,6 +36,9 @@
   const dispatch = createEventDispatcher<{ zapComplete: { amount: number } }>();
 
   let zapOpen = false;
+
+  // The host sees the total, with nothing to press.
+  $: isHost = isSelfZap(hostPubkey, $userPublickey);
 
   $: hostUser = hostPubkey ? new NDKUser({ pubkey: hostPubkey }) : null;
   // The note as an event the zap modal can target (id + author is enough).
@@ -73,6 +77,7 @@
           ? 'opacity-60'
           : ''}"
         on:click={() => (zapOpen = true)}
+        disabled={isHost}
         title={'⚡ ' +
           sats.toLocaleString() +
           ' sats across ' +
@@ -84,16 +89,18 @@
       </button>
     {/if}
 
-    <button
-      type="button"
-      class="flex items-center gap-1 rounded-full bg-amber-500/15 px-3 py-1.5 text-sm font-semibold text-amber-500 hover:bg-amber-500/25"
-      on:click={() => (zapOpen = true)}
-      aria-label="Zap this stream"
-      title="Zap this stream"
-    >
-      <ZapIcon class="h-4 w-4" weight="fill" />
-      Zap
-    </button>
+    {#if !isHost}
+      <button
+        type="button"
+        class="flex items-center gap-1 rounded-full bg-amber-500/15 px-3 py-1.5 text-sm font-semibold text-amber-500 hover:bg-amber-500/25"
+        on:click={() => (zapOpen = true)}
+        aria-label="Zap this stream"
+        title="Zap this stream"
+      >
+        <ZapIcon class="h-4 w-4" weight="fill" />
+        Zap
+      </button>
+    {/if}
   {/if}
 </div>
 

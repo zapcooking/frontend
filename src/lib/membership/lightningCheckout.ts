@@ -92,7 +92,7 @@ export interface CheckoutDeps {
     onCancelled: () => void;
   }) => Promise<{ setPaid: (response: { preimage: string }) => void; close: () => void }>;
   /** The server confirmed it: go to the confirmation page. */
-  onConfirmed: (url: string) => void;
+  onConfirmed: (url: string, attempt: PaymentAttempt, subscriptionEnd?: string) => void;
   /** The invoice's real price, to show in place of the estimate. */
   onInvoice?: (attempt: PaymentAttempt) => void;
   storage?: Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>;
@@ -157,8 +157,9 @@ export function clearlyNotPaid(result: PaymentResult): boolean {
   return /insufficient|no sats were sent/i.test(result.error ?? '');
 }
 
+type Paid = { kind: 'paid'; url: string; subscriptionEnd?: string };
 type Check =
-  | { kind: 'paid'; url: string }
+  | Paid
   | { kind: 'unpaid' }
   /** The server said no for good, e.g. every founder spot is taken. */
   | { kind: 'refused'; message: string }
@@ -299,7 +300,11 @@ export function createLightningCheckout(
       if (response.ok) {
         const data = await response.json();
         if (!data.success && !data.verified) return { kind: 'unknown' };
-        return { kind: 'paid', url: confirmationUrl(attempt.product, data) };
+        return {
+          kind: 'paid',
+          url: confirmationUrl(attempt.product, data),
+          subscriptionEnd: data.subscriptionEnd
+        };
       }
       const notice = noticeFrom(
         await response
@@ -391,14 +396,14 @@ export function createLightningCheckout(
     timer = null;
   }
 
-  function confirm(attempt: PaymentAttempt, url: string) {
+  function confirm(attempt: PaymentAttempt, { url, subscriptionEnd }: Paid) {
     if (confirmed || destroyed) return;
     if (deps.currentPubkey() !== attempt.pubkey) return update(IDLE);
     confirmed = true;
     stopPolling();
     forget(attempt);
     paymentWindow?.setPaid({ preimage: 'strike-confirmed' });
-    deps.onConfirmed(url);
+    deps.onConfirmed(url, attempt, subscriptionEnd);
   }
 
   /** Paid, but with no membership yet: no more asking by itself, and no way to pay again. */
@@ -440,7 +445,7 @@ export function createLightningCheckout(
     checking = null;
     if (attempt !== current || confirmed || destroyed) return;
     if (answer.kind === 'paid') {
-      confirm(attempt, answer.url);
+      confirm(attempt, answer);
     } else if (answer.kind === 'stopped') {
       stop(attempt, answer.notice);
     } else if (answer.kind === 'ended') {
@@ -486,7 +491,7 @@ export function createLightningCheckout(
     const answer = await check(attempt);
     if (destroyed) return { kind: 'handled' };
     if (answer.kind === 'paid') {
-      confirm(attempt, answer.url);
+      confirm(attempt, answer);
       return { kind: 'handled' };
     }
     if (answer.kind === 'stopped') {
@@ -742,7 +747,7 @@ export function createLightningCheckout(
     }
     const answer = await check(attempt);
     if (mine !== press || destroyed || deps.currentPubkey() !== pubkey) return;
-    if (answer.kind === 'paid') confirm(attempt, answer.url);
+    if (answer.kind === 'paid') confirm(attempt, answer);
     else if (answer.kind === 'stopped') stop(attempt, answer.notice);
     else if (answer.kind === 'ended' || (answer.kind === 'unpaid' && isOver(attempt))) {
       forget(attempt);
@@ -756,7 +761,7 @@ export function createLightningCheckout(
     update({ busy: true });
     const answer = await check(attempt);
     if (attempt !== current || destroyed) return;
-    if (answer.kind === 'paid') confirm(attempt, answer.url);
+    if (answer.kind === 'paid') confirm(attempt, answer);
     else if (answer.kind === 'stopped') stop(attempt, answer.notice);
     else if (answer.kind === 'ended') reopen(attempt);
     // No better answer. What we know, that it was paid, stays on the page.

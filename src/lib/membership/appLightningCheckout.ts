@@ -15,6 +15,7 @@ import {
   type LightningCheckout,
   type PaymentAttempt
 } from './lightningCheckout';
+import { rememberPayment } from './renewNotice';
 import { signAsMember } from './signAsMember';
 
 /**
@@ -46,7 +47,10 @@ export function appLightningCheckout(
       pay: sendPayment
     },
     openPaymentWindow: (params) => lightningService.launchPayment(params),
-    onConfirmed: (url) => void goto(url),
+    onConfirmed: (url, attempt, subscriptionEnd) => {
+      rememberPayment(attempt, subscriptionEnd);
+      void goto(url);
+    },
     onInvoice,
     storage,
     locks: browser ? navigator.locks : undefined
