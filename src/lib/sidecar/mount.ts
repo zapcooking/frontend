@@ -294,6 +294,7 @@ import {
   endMiningOp
 } from '$lib/stores/miningOp';
 import { addPendingOp, removePendingOp } from '$lib/stores/pendingOps';
+import { setBottomDockClaim } from '$lib/stores/bottomDock';
 
 export const MONO_TABS = [
   { id: 'notes', label: 'Notes', icon: PencilSimpleIcon },
@@ -881,8 +882,8 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
     }
     /* The footer hangs this far below the sheet: scrolled to the sheet's end
        (the dock's arrow), the footer is in its own place. */
-    :scope.mono-in-modal .compose-sheet[data-tab="notes"] { scroll-margin-bottom: var(--mono-pad-b, 2rem); }
-    :scope.mono-in-modal .compose-sheet[data-tab="notes"] .mono-foot {
+    :scope.mono-in-modal .compose-sheet:is([data-tab="notes"], .mono-reviewing) { scroll-margin-bottom: var(--mono-pad-b, 2rem); }
+    :scope.mono-in-modal .compose-sheet:is([data-tab="notes"], .mono-reviewing) .mono-foot {
       position: sticky; bottom: calc(-1 * var(--mono-pad-b, 2rem)); z-index: 5;
       margin-bottom: calc(-1 * var(--mono-pad-b, 2rem));
       padding: 12px 0 var(--mono-pad-b, 2rem);
@@ -891,7 +892,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
     /* On /compose the page scrolls inside #app-scroll: keep the notes footer
        pinned along the bottom edge of the card too, clearing the mobile
        BottomNav below lg. */
-    :scope:not(.mono-in-modal) .compose-sheet[data-tab="notes"] .mono-foot {
+    :scope:not(.mono-in-modal) .compose-sheet:is([data-tab="notes"], .mono-reviewing) .mono-foot {
       position: sticky; bottom: var(--bottom-nav-height, 0px); z-index: 5;
       margin: 0 calc(-1 * var(--mono-sheet-pad-x, 24px)) calc(-1 * var(--mono-sheet-pad-b, 24px));
       padding: 12px var(--mono-sheet-pad-x, 24px) var(--mono-sheet-pad-b, 24px);
@@ -899,14 +900,14 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
       border-radius: 0 0 var(--mono-card-r, 18px) var(--mono-card-r, 18px);
     }
     @media (min-width: 1024px) {
-      :scope:not(.mono-in-modal) .compose-sheet[data-tab="notes"] .mono-foot { bottom: 0; }
+      :scope:not(.mono-in-modal) .compose-sheet:is([data-tab="notes"], .mono-reviewing) .mono-foot { bottom: 0; }
     }
     /* While its own place is below the fold, the footer is the card's bottom
        edge, as Sidecar's dock: edge to edge, with the card's top corners, and
        frosted, so the note reads as passing under it. It takes the same height
        as in place (what the padding loses, the margin gains): a footer that
        changed the length of what scrolls would flicker at the end of it. */
-    :scope .compose-sheet[data-tab="notes"] .mono-foot.is-docked {
+    :scope .compose-sheet:is([data-tab="notes"], .mono-reviewing) .mono-foot.is-docked {
       --dock-x: var(--mono-sheet-pad-x, 24px);
       --dock-pad-b: var(--mono-sheet-pad-b, 24px);
       --dock-b: max(14px, env(safe-area-inset-bottom, 0px));
@@ -921,7 +922,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
       -webkit-backdrop-filter: blur(14px) saturate(1.3);
       backdrop-filter: blur(14px) saturate(1.3);
     }
-    :scope.mono-in-modal .compose-sheet[data-tab="notes"] .mono-foot.is-docked {
+    :scope.mono-in-modal .compose-sheet:is([data-tab="notes"], .mono-reviewing) .mono-foot.is-docked {
       --dock-x: var(--mono-pad-x, 2rem);
       --dock-pad-b: var(--mono-pad-b, 2rem);
       --dock-bg: var(--color-bg-secondary, #1f2937);
@@ -935,7 +936,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
       .mono-foot.is-docked::before { opacity: 1; }
     }
     @media (prefers-reduced-transparency: reduce) {
-      :scope .compose-sheet[data-tab="notes"] .mono-foot.is-docked { -webkit-backdrop-filter: none; backdrop-filter: none; }
+      :scope .compose-sheet:is([data-tab="notes"], .mono-reviewing) .mono-foot.is-docked { -webkit-backdrop-filter: none; backdrop-filter: none; }
       .mono-foot.is-docked::before { opacity: 1; }
     }
     /* The offer to attach a pasted media URL sticks to the top of the scroll
@@ -1105,7 +1106,19 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
     }
     .mono-cancel:hover { background: #d32f2f; border-color: #d32f2f; }
     .mono-cancel[hidden] { display: none; }
-    .mono-cancel[hidden] + .mono-post { margin-inline-start: auto; }
+    .mono-cancel[hidden] ~ .mono-post { margin-inline-start: auto; }
+    /* A recipe or a Read is read through before it goes out: nothing here but the
+       finished piece, Back and Publish. */
+    .mono-review-head[hidden], .mono-review-back[hidden] { display: none; }
+    .mono-review-title { margin: 0; font: inherit; font-size: 18px; font-weight: 600; line-height: 1.3; outline: none; }
+    .mono-review-hint { margin: 2px 0 0; font-size: 13px; line-height: 1.4; color: var(--muted); }
+    .mono-reviewing > .mono-kinds, .mono-reviewing > .mono-subrow, .mono-reviewing > [data-mono="need"],
+    .mono-reviewing > [data-mono="actions"], .mono-reviewing > .compose-head > .mono-drafts,
+    .mono-reviewing .mono-foot :is(.mono-dock-tools, .mono-dock-strip) { display: none !important; }
+    .mono-review-back { flex: 0 1 auto; min-height: 44px; padding: 0 14px; border: none; border-radius: 9999px;
+      background: none; color: var(--text); font: inherit; font-size: 15px; font-weight: 500; white-space: nowrap;
+      cursor: pointer; transition: background-color 0.15s; }
+    .mono-review-back:hover { background-color: var(--hover-soft); }
     /* The send countdown: how long Post will wait, and where that is set. Cancel
        takes its place while it runs.
        A saved setting, so it is quiet beside the orange chips of this one post. */
@@ -2442,6 +2455,11 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
           <button type="button" class="mono-close" data-mono="close" title="${opts.onClose ? 'Close' : 'Save draft and clear'}" aria-label="${opts.onClose ? 'Close' : 'Save draft and clear'}"></button>
         </header>
 
+        <div class="mono-review-head" data-mono="review-head" hidden>
+          <h2 class="mono-review-title" data-mono="review-title" tabindex="-1"></h2>
+          <p class="mono-review-hint">This is how it will read once published.</p>
+        </div>
+
         <div class="compose-modes mono-kinds" role="tablist" data-mono="kinds"></div>
 
         <div class="mono-subrow">
@@ -2474,6 +2492,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
             <div class="mono-dock-strip" data-mono="dock-strip" aria-hidden="true"></div>
             <button type="button" class="mono-wait" data-mono="wait" aria-haspopup="dialog" aria-expanded="false" hidden></button>
             <button type="button" class="mono-cancel" data-mono="cancel" aria-label="Cancel send" title="Cancel send" hidden></button>
+            <button type="button" class="mono-review-back" data-mono="review-back" hidden>Back to editor</button>
             <button type="button" class="mono-post" data-mono="post" disabled>
               <span class="mono-post-fill" aria-hidden="true"></span>
               <span class="mono-post-label" data-mono="post-label">Post</span>
@@ -2495,6 +2514,9 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
   const postBtn = el<HTMLButtonElement>('post');
   const savedEl = page.querySelector('.compose-saved') as HTMLElement;
   const cancelBtn = el<HTMLButtonElement>('cancel');
+  const reviewHead = el<HTMLElement>('review-head');
+  const reviewTitle = el<HTMLElement>('review-title');
+  const reviewBack = el<HTMLButtonElement>('review-back');
   dockToolsBtn.appendChild(ph(CaretDownIcon, 18, 'bold'));
   cancelBtn.appendChild(ph(XIcon, 18, 'bold'));
   const waitBtn = el<HTMLButtonElement>('wait');
@@ -2557,19 +2579,17 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
       ? 'Post it again?'
       : isReplyMode
         ? replyContext?.submitLabel || 'Reply'
-        : currentTab === 'reads'
-          ? 'Publish'
-          : currentTab === 'recipes'
-            ? recipeForm.isFork
-              ? 'Publish recipe'
-              : 'Publish'
-            : scheduledAt !== null
-              ? rescheduling
-                ? 'Reschedule'
-                : 'Schedule'
-              : currentTab === 'notes' && replyTo
-                ? 'Reply'
-                : 'Post';
+        : currentTab === 'reads' || currentTab === 'recipes'
+          ? reviewing
+            ? 'Publish'
+            : 'Review'
+          : scheduledAt !== null
+            ? rescheduling
+              ? 'Reschedule'
+              : 'Schedule'
+            : currentTab === 'notes' && replyTo
+              ? 'Reply'
+              : 'Post';
   function clearRepeatAsked() {
     if (repeatAsked === null && !repeatHoldUntil) return;
     repeatAsked = null;
@@ -2640,6 +2660,14 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
   // ── state ────────────────────────────────────────────────────
   let pollDraft: unknown = null;
   let showPreview = false;
+  /** A recipe or a Read, shown as it will be published. Only from here does Post send it. */
+  let reviewing = false;
+  /** The second half of a double-click on Review isn't Publish. */
+  let reviewedAt = 0;
+  const REVIEW_HOLD_MS = 600;
+  let editorScroll = 0;
+  /** While it's up, the page's floating buttons would cover Publish. */
+  const reviewDock = `composer-review-${Math.random()}`;
   let draftTimer: ReturnType<typeof setTimeout> | null = null;
   // The attachments, in the order they are appended to the note. Shared with
   // the drafts and the strip; the core's movers return copies, so it is
@@ -6096,7 +6124,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
         if (dup) {
           recipeDuplicateHref = dup;
           errEl.textContent = 'You already published a recipe from this source URL.';
-          if (!showPreview) paintPane('recipes', false);
+          setPreview('write'); // where the other one is linked
           return;
         }
       }
@@ -6249,12 +6277,11 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
       }
       return;
     }
-    if (currentTab === 'recipes') {
-      void publishRecipeNow();
-      return;
-    }
-    if (currentTab === 'reads') {
-      void publishArticleNow();
+    if (currentTab === 'recipes' || currentTab === 'reads') {
+      if (!reviewing) startReview();
+      else if (Date.now() - reviewedAt < REVIEW_HOLD_MS) return;
+      else if (currentTab === 'recipes') void publishRecipeNow();
+      else void publishArticleNow();
       return;
     }
     if (rescheduling && scheduledAt === null) {
@@ -9642,7 +9669,48 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
 
   // ── tabs and panes ───────────────────────────────────────────
 
+  function startReview() {
+    const problem = postValidation();
+    if (problem) {
+      errEl.textContent = problem;
+      return;
+    }
+    editorScroll = scrollRoot ? scrollRoot.scrollTop : window.scrollY;
+    setPreview('preview');
+    reviewing = true;
+    reviewedAt = Date.now();
+    errEl.textContent = '';
+    reviewTitle.textContent = currentTab === 'recipes' ? 'Review your recipe' : 'Review your article';
+    paintReview();
+    (scrollRoot ?? window).scrollTo(0, 0);
+    reviewTitle.focus({ preventScroll: true });
+  }
+
+  /** Back to writing, or on to something else: publishing takes another look. */
+  function endReview() {
+    if (!reviewing) return;
+    reviewing = false;
+    paintReview();
+  }
+
+  function paintReview() {
+    sheetEl.classList.toggle('mono-reviewing', reviewing);
+    reviewHead.hidden = !reviewing;
+    reviewBack.hidden = !reviewing;
+    setBottomDockClaim(reviewDock, reviewing);
+    postLabel.textContent = postLabelText();
+    refreshPostState();
+    syncDockState();
+  }
+
+  reviewBack.addEventListener('click', () => {
+    setPreview('write');
+    (scrollRoot ?? window).scrollTo(0, editorScroll);
+    postBtn.focus({ preventScroll: true });
+  });
+
   function setPreview(which: 'write' | 'preview') {
+    endReview();
     showPreview = which === 'preview';
     // The preview draws the attachments full size, so the strip of small
     // ones (and a description being written) steps aside until Write.
@@ -9700,6 +9768,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
   }
 
   function paintPane(tab: MonoTab, keepPreview: boolean) {
+    endReview();
     // Notes and Polls each bring back their own draft.
     if (tab === 'notes' || tab === 'polls') swapEditorTo(tab);
     currentTab = tab;
@@ -10091,9 +10160,10 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
       const tallest = parseFloat(getComputedStyle(dialogEl).maxHeight) || Infinity;
       dialogEl.classList.toggle('reaches-bottom', dialogEl.offsetHeight >= tallest - 1);
     }
-    const notesActive =
-      currentTab === 'notes' && !page.querySelector('.compose-drafts-pane');
-    if (!notesActive) {
+    // A note's footer, and a review's: Publish and Back stay on screen however long the piece is.
+    const docks =
+      (currentTab === 'notes' || reviewing) && !page.querySelector('.compose-drafts-pane');
+    if (!docks) {
       footEl.classList.remove('is-docked');
       dialogEl?.style.removeProperty('--dialog-scroll-end');
       return;
@@ -10513,6 +10583,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
         }
       }
       destroyed = true;
+      setBottomDockClaim(reviewDock, false);
       unregisterForms();
       openEditors.delete(openEditor);
       if (draftTimer) {
