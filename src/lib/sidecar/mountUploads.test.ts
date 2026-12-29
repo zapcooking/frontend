@@ -2448,6 +2448,7 @@ describe('the expand button', () => {
 });
 
 describe('a signing app that never answers', () => {
+  const realTimeout = globalThis.setTimeout;
   const el = (name: string) => container.querySelector<HTMLButtonElement>(`[data-mono="${name}"]`)!;
   const parentEvent = {
     id: 'd'.repeat(64), kind: 1, pubkey: 'b'.repeat(64), content: 'Soup?', tags: [],
@@ -2514,7 +2515,11 @@ describe('a signing app that never answers', () => {
     timerSettings.set({ ...before, postCountdownEnabled: false });
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     el('post').click();
-    for (let i = 0; i < 200 && !asked; i++) await vi.advanceTimersByTimeAsync(10);
+    // The composer loads a module first, which takes real time.
+    for (let i = 0; i < 200 && !asked; i++) {
+      await vi.advanceTimersByTimeAsync(10);
+      await new Promise((done) => realTimeout(done, 5));
+    }
     expect(asked).toBe(1);
     expect(posting.at(-1)).toBe(true);
     await vi.advanceTimersByTimeAsync(6000);
