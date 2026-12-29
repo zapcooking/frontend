@@ -53,7 +53,7 @@ import {
   type SyncStorage
 } from '$lib/cookingSync/storage';
 import { decrypt, detectEncryptionMethod, encrypt } from '$lib/encryptionService';
-import { whenExtensionRestored } from '$lib/extensionRestore';
+import { whenExtensionRestored, whenSignInRestored } from '$lib/extensionRestore';
 import { ndk, ndkReady, userPublickey } from '$lib/nostr';
 import { getOutboxRelays } from '$lib/relayListCache';
 import { inTurn, readBeforeSave, tellTabs } from '$lib/services/saveTurn';
@@ -383,6 +383,8 @@ export const syncCooking = (
 async function run(items: CookingItems, pubkey: string, again?: AskAgain): Promise<SyncResult> {
   const result = nothing('never');
   try {
+    // The account is known from the first moment of a page load, its signer only later.
+    await whenSignInRestored();
     checkAccount(pubkey);
     // Never turned on here: nothing is read, and nothing is sent.
     if (!load(items, pubkey)) return result;
@@ -578,6 +580,7 @@ const prepare = (
 ): Promise<TurnOnStart> =>
   oneAtATime(async (): Promise<TurnOnStart> => {
     try {
+      await whenSignInRestored();
       checkAccount(pubkey);
       const clock = await checkClock();
       const event = await look(pubkey, { tapped: !!again, ids: false });

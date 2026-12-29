@@ -24,7 +24,19 @@ vi.mock('$lib/nostr', async () => {
   };
 });
 vi.mock('$lib/relayListCache', () => ({ getOutboxRelays: async () => [] }));
-vi.mock('$lib/extensionRestore', () => ({ whenExtensionRestored: async () => {} }));
+vi.mock('$lib/extensionRestore', () => ({
+  whenExtensionRestored: async () => {},
+  whenSignInRestored: async () => {}
+}));
+const signIn = vi.hoisted(() => ({ tell: new Set<(state: unknown) => void>() }));
+vi.mock('$lib/authManager', () => ({
+  whenAuthManagerCreated: async () => ({
+    subscribe: (listener: (state: unknown) => void) => {
+      signIn.tell.add(listener);
+      return () => signIn.tell.delete(listener);
+    }
+  })
+}));
 vi.mock('$lib/services/ownRecords', () => ({ readOwnRecords: vi.fn() }));
 vi.mock('$lib/encryptionService', () => ({
   encrypt: vi.fn(),
@@ -41,7 +53,7 @@ import { NDKEvent } from '@nostr-dev-kit/ndk';
 import { cookingSyncFlag, cookingSyncOn } from '$lib/cookingSync/flag';
 import { COOKING_SYNC_KIND } from '$lib/cookingSync/record';
 import { decrypt, encrypt } from '$lib/encryptionService';
-import { userPublickey } from '$lib/nostr';
+import { ndk, userPublickey } from '$lib/nostr';
 import { readOwnRecords } from '$lib/services/ownRecords';
 import { cookingSync, forgetEverywhere, startCookingSync } from '$lib/stores/cookingSync';
 import { keepers, keepersFlag, refreshKeepers, saveKeeper } from '$lib/stores/keepers';
@@ -321,6 +333,28 @@ describe('after a change', () => {
     expect(has().servings).toBe(5);
     expect(canUndoAutoMemory(change)).toBe(false);
   });
+});
+
+it('a login that was locked syncs by itself once it is unlocked', async () => {
+  const setNdk = (ndk as unknown as Writable<unknown>).set;
+  await openOn('one');
+  save(SOUP);
+  await turnOn();
+  setNdk({});
+  await openOn('one');
+  expect(get(cookingSync).result?.problem).toBe('account');
+  await vi.waitFor(() => expect(signIn.tell.size).toBe(1));
+  setNdk({ signer: {} });
+  for (const tell of signIn.tell) tell({ isAuthenticated: true, publicKey: A });
+  await idle();
+  expect(get(cookingSync).result).toMatchObject({ synced: true });
+  // Only for that: other news about the login doesn't sync again.
+  const reads = vi.mocked(readOwnRecords).mock.calls.length;
+  for (const tell of signIn.tell) tell({ isAuthenticated: true, publicKey: A });
+  await idle();
+  expect(vi.mocked(readOwnRecords).mock.calls.length).toBe(reads);
+  leave();
+  expect(signIn.tell.size).toBe(0);
 });
 
 describe('turning it off', () => {

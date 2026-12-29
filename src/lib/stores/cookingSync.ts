@@ -296,10 +296,23 @@ export function startCookingSync(page: Page): () => void {
     autoMemorySetting.subscribe(changed)
   ];
   started = true;
+  // A login that was locked with a passkey is unlocked: the account stays the same.
+  let stopped = false;
+  void import('$lib/authManager').then(async ({ whenAuthManagerCreated }) => {
+    const manager = await whenAuthManagerCreated();
+    if (stopped) return;
+    stops.push(
+      manager.subscribe(({ isAuthenticated, publicKey }) => {
+        const { result } = get(view);
+        if (isAuthenticated && publicKey === account() && result?.problem === 'account') sync();
+      })
+    );
+  });
   page.addEventListener('online', sync);
   page.addEventListener('storage', otherTab);
   page.document?.addEventListener('visibilitychange', back);
   return () => {
+    stopped = true;
     clearTimeout(timer);
     for (const stop of stops) stop();
     page.removeEventListener('online', sync);

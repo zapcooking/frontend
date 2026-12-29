@@ -17,7 +17,10 @@ vi.mock('$lib/nostr', async () => {
   };
 });
 vi.mock('$lib/relayListCache', () => ({ getOutboxRelays: async () => [] }));
-vi.mock('$lib/extensionRestore', () => ({ whenExtensionRestored: async () => {} }));
+vi.mock('$lib/extensionRestore', () => ({
+  whenExtensionRestored: async () => {},
+  whenSignInRestored: vi.fn(async () => {})
+}));
 vi.mock('./ownRecords', () => ({ readOwnRecords: vi.fn() }));
 vi.mock('$lib/encryptionService', () => ({
   encrypt: vi.fn(),
@@ -37,6 +40,7 @@ import {
 import { cookingSyncStorageKey, readSync } from '$lib/cookingSync/storage';
 import { decrypt, encrypt } from '$lib/encryptionService';
 import { keepersStorageKey, writeKeepers } from '$lib/keepers/keepers';
+import { whenSignInRestored } from '$lib/extensionRestore';
 import { kitchenProfileStorageKey, writeKitchenProfile } from '$lib/kitchenProfile/profile';
 import { ndk, userPublickey } from '$lib/nostr';
 import {
@@ -603,6 +607,31 @@ describe('the signer and the account', () => {
     one.set(4, []);
     expect(await startTurnOn(one.items, A)).toEqual({ status: 'stopped', problem: 'account' });
     expect(readOwnRecords).not.toHaveBeenCalled();
+  });
+
+  it('after a reload, waits for the signer instead of saying the account cannot sign', async () => {
+    one.set(4, [SOUP]);
+    await one.turnOn();
+    await two.turnOn();
+    later();
+    two.set(6, [SOUP]);
+    await two.sync();
+    setNdk({});
+    let arrive = () => {};
+    vi.mocked(whenSignInRestored).mockReturnValueOnce(new Promise<void>((done) => (arrive = done)));
+    const syncing = one.sync();
+    await new Promise((r) => setTimeout(r, 0));
+    setNdk({ signer: {} });
+    arrive();
+    expect(await syncing).toMatchObject({ synced: true });
+    expect(one.has().servings).toBe(6);
+  });
+
+  it('turning it on waits for the signer too', async () => {
+    one.set(4, []);
+    setNdk({});
+    vi.mocked(whenSignInRestored).mockImplementationOnce(async () => setNdk({ signer: {} }));
+    expect((await startTurnOn(one.items, A)).status).toBe('ready');
   });
 
   it('only sends NIP-44', async () => {
