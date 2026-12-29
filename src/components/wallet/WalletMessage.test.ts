@@ -24,7 +24,10 @@ async function show(message: string, from: string | null) {
   await settle();
 }
 
+const page = (more: object) => vi.fn(async () => new Response(JSON.stringify(more)));
+
 beforeEach(() => {
+  vi.stubGlobal('fetch', page({ error: true }));
   m.follows.mockReset().mockResolvedValue(new Set(['friend']));
   Element.prototype.animate ??= (() => ({ cancel() {}, finished: Promise.resolve() })) as never;
   Element.prototype.scrollTo ??= (() => {}) as never;
@@ -33,11 +36,14 @@ afterEach(() => {
   shown.$destroy();
   document.body.innerHTML = '';
   vi.restoreAllMocks();
+  vi.unstubAllGlobals();
 });
 
 it('opens a link only once they agreed, and shows where it goes', async () => {
   const open = vi.spyOn(window, 'open').mockReturnValue(null);
   await show('Look: https://www.example.com/soup', 'friend');
+  const button = (name: string) =>
+    [...document.querySelectorAll('button')].find((b) => (b.querySelector('.title') ?? b).textContent!.trim() === name)!;
   button('example.com/soup').click();
   await settle();
   expect(document.querySelector('[role=dialog]')!.textContent).toContain('https://www.example.com/soup');
@@ -91,4 +97,44 @@ it('does not take the word of a payment for who sent it', async () => {
   shown = new WalletActivityItem({ target: document.body, props: { tx: { ...tx, signed } as never } });
   await settle();
   expect(img().classList).not.toContain('blurred');
+});
+
+const card = () => document.querySelector('.card')!;
+const GAME = { title: 'Words With Zaps', description: 'A word game', image: 'https://game.example/a.png' };
+
+it('a link at the end is a card with what the page says, and opens only after a yes', async () => {
+  const ask = page(GAME);
+  vi.stubGlobal('fetch', ask);
+  await show('Your turn! https://game.example/?id=1', 'friend');
+  expect(document.querySelector('.message')!.textContent).toBe('Your turn!');
+  expect(card().textContent!.replace(/\s+/g, ' ')).toContain('Words With Zaps game.example · A word game');
+  expect(card().querySelector('img')!.src).toBe(GAME.image);
+  expect(ask.mock.calls).toEqual([['/api/link-preview?url=https%3A%2F%2Fgame.example%2F%3Fid%3D1']]);
+  (card() as HTMLElement).click();
+  await settle();
+  expect(document.querySelector('[role=dialog]')!.textContent).toContain('https://game.example/?id=1');
+});
+
+it("doesn't load the page's picture for someone they don't follow", async () => {
+  vi.stubGlobal('fetch', page(GAME));
+  await show('https://game.example/?id=2', 'stranger');
+  expect(card().textContent).toContain('Words With Zaps');
+  expect(card().querySelector('img')).toBeNull();
+});
+
+it('shows the address when there is no preview', async () => {
+  await show('https://plain.example/a/b', 'friend');
+  expect(card().querySelector('.title')!.textContent).toBe('plain.example/a/b');
+});
+
+it('a link inside a sentence stays there, with its card below', async () => {
+  await show('See https://plain.example/c before noon', 'friend');
+  expect(document.querySelector('.message')!.textContent).toBe('See plain.example/c before noon');
+  expect(document.querySelectorAll('.card')).toHaveLength(1);
+});
+
+it('no more than two cards, and the rest stay links', async () => {
+  await show('https://a.example/1 https://a.example/2 https://a.example/1 https://a.example/3', 'friend');
+  expect(document.querySelectorAll('.card')).toHaveLength(2);
+  expect(document.querySelector('.message')!.textContent).toContain('a.example/3');
 });

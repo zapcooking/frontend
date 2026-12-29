@@ -6,11 +6,13 @@
   import { onDestroy } from 'svelte';
   import { ndk, userPublickey } from '$lib/nostr';
   import { followsOf } from '$lib/wallet/follows';
+  import { withCards } from '$lib/wallet/linkCard';
   import { messageParts } from '$lib/wallet/messageParts';
   import { stackedDialog, suspendWallet } from '$lib/wallet/stackedDialog';
   import { portal } from '../Modal.svelte';
   import MediaLightbox from '../MediaLightbox.svelte';
   import Button from '../Button.svelte';
+  import WalletLink from './WalletLink.svelte';
   import EyeSlashIcon from 'phosphor-svelte/lib/EyeSlash';
 
   export let message: string;
@@ -22,6 +24,7 @@
   let broken = new Set<string>();
   let shown = new Set<string>();
   $: ({ parts, pictures } = messageParts(message, broken));
+  $: ({ words, links } = withCards(parts));
 
   let follows: Set<string> | null = null;
   $: if (from && parts.length + pictures.length && message.includes('http')) void whoTheyFollow($userPublickey);
@@ -57,9 +60,9 @@
   onDestroy(() => resume?.());
 </script>
 
-{#if parts.length}
+{#if words.length}
   <div class="message" class:open>
-    {#each parts as part}{#if 'text' in part}{part.text}{:else}<button
+    {#each words as part}{#if 'text' in part}{part.text}{:else}<button
           type="button"
           class="link"
           title={part.url}
@@ -67,6 +70,10 @@
         >{/if}{/each}
   </div>
 {/if}
+
+{#each links as link (link.url)}
+  <WalletLink {link} picture={known} on:click={() => (asking = link)} />
+{/each}
 
 {#if pictures.length}
   <div class="pictures">
