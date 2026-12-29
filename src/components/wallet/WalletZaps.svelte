@@ -3,6 +3,7 @@
   import { onDestroy } from 'svelte';
   import { ndk, ndkReady } from '$lib/nostr';
   import { watchZaps, type ZapList } from '$lib/wallet/zapList';
+  import Spinner from '../Spinner.svelte';
   import WalletActivityItem from './WalletActivityItem.svelte';
   import LightningIcon from 'phosphor-svelte/lib/Lightning';
 
@@ -38,7 +39,7 @@
 
 <h2>Zaps</h2>
 {#if list.zaps.length}
-  <div class="flex flex-col gap-2" data-testid="wallet-zaps">
+  <div data-testid="wallet-zaps">
     {#each list.zaps as tx (tx.id)}
       <WalletActivityItem
         {tx}
@@ -49,7 +50,7 @@
     {/each}
   </div>
 {:else if list.loading}
-  <p class="empty animate-pulse">Loading your zaps...</p>
+  <p class="empty flex items-center justify-center gap-2" role="status"><Spinner /> Loading your zaps</p>
 {:else if !list.failed}
   <p class="empty">
     <LightningIcon size={32} class="mx-auto mb-3" />
@@ -73,7 +74,7 @@
 
 <style>
   h2 {
-    margin-bottom: 0.625rem;
+    margin-bottom: 0.25rem;
     font-size: 0.75rem;
     font-weight: 600;
     letter-spacing: 0.06em;

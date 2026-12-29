@@ -15,6 +15,7 @@ import {
   unavailable,
   type PaymentResult
 } from './paymentOutcome';
+import { signedWords, type SignedWords } from './messageParts';
 import { hasStoredMnemonic } from '$lib/spark/storage';
 import { ndkReady } from '$lib/nostr';
 import { recordNudgeMoment } from '$lib/accountNudge';
@@ -701,7 +702,8 @@ export interface Transaction {
   timestamp: number; // unix timestamp
   fees?: number; // in sats
   status?: 'pending' | 'completed' | 'failed';
-  pubkey?: string; // Nostr pubkey for zap sender/recipient
+  pubkey?: string; // Nostr pubkey for zap sender/recipient. Not proven: see `signed`
+  signed?: SignedWords; // What the sender's signature proves they wrote
   walletId?: number; // ID of wallet this transaction belongs to
   sdkPaymentId?: string; // Spark: the SDK payment this local pending row stands for
   zap?: { post?: string; anonymous?: boolean }; // Read from a public zap receipt: `id` is the receipt's
@@ -1029,6 +1031,7 @@ function mapSparkPayment(p: any): Transaction {
   // Extract NIP-57 zap data from LnurlReceiveMetadata or LnurlPayInfo
   let comment: string | undefined;
   let pubkey: string | undefined;
+  let signed: SignedWords | undefined;
   const details = p.details;
 
   if (details) {
@@ -1043,6 +1046,7 @@ function mapSparkPayment(p: any): Transaction {
           const zapReq = JSON.parse(meta.nostrZapRequest);
           if (zapReq.pubkey) pubkey = zapReq.pubkey;
           if (!comment && zapReq.content) comment = zapReq.content;
+          signed = signedWords(zapReq);
         } catch {
           // Invalid zap request JSON
         }
@@ -1071,7 +1075,8 @@ function mapSparkPayment(p: any): Transaction {
     timestamp: timestamp || Math.floor(Date.now() / 1000),
     fees: asset || conversionFrom ? undefined : feesSat,
     status,
-    pubkey
+    pubkey,
+    signed
   };
 }
 

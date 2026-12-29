@@ -103,6 +103,7 @@
   import { qr } from '@svelte-put/qr/svg';
   import { ndk, ndkReady } from '$lib/nostr';
   import { nip19 } from 'nostr-tools';
+  import { signedWords, type SignedWords } from '$lib/wallet/messageParts';
   import LightningIcon from 'phosphor-svelte/lib/Lightning';
   import PlusIcon from 'phosphor-svelte/lib/Plus';
   import TrashIcon from 'phosphor-svelte/lib/Trash';
@@ -874,7 +875,7 @@
   function parseZapFromDescription(
     description: string,
     isIncoming: boolean
-  ): { pubkey: string; isZap: boolean; comment?: string } | null {
+  ): { pubkey: string; isZap: boolean; comment?: string; signed?: SignedWords } | null {
     if (!description) return null;
 
     try {
@@ -886,12 +887,12 @@
         const comment = parsed.content || undefined; // Zap comment is in content field
         if (isIncoming) {
           // For incoming zaps, the sender is the event author
-          return { pubkey: parsed.pubkey, isZap: true, comment };
+          return { pubkey: parsed.pubkey, isZap: true, comment, signed: signedWords(parsed) };
         } else {
           // For outgoing zaps, the recipient is in the 'p' tag
           const pTag = parsed.tags?.find((t: string[]) => t[0] === 'p');
           if (pTag && pTag[1]) {
-            return { pubkey: pTag[1], isZap: true, comment };
+            return { pubkey: pTag[1], isZap: true, comment, signed: signedWords(parsed) };
           }
         }
       }
@@ -1328,7 +1329,8 @@
           ...tx,
           description: needsEnrichment ? zapDescription : tx.description,
           comment: zapInfo.comment,
-          pubkey: zapInfo.pubkey
+          pubkey: zapInfo.pubkey,
+          signed: zapInfo.signed
         };
         // Trigger Svelte reactivity
         transactions = transactions;
@@ -3148,7 +3150,7 @@
             No payments yet
           </p>
         {:else}
-          <div class="flex flex-col gap-2">
+          <div>
             {#each filteredPendingTransactions as tx (tx.id)}
               <WalletActivityItem
                 {tx}

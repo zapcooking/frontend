@@ -7,6 +7,7 @@
   import { activityMessage, activityTime, formatActivityAmount } from '$lib/wallet/activity';
   import CustomAvatar from '../CustomAvatar.svelte';
   import CustomName from '../CustomName.svelte';
+  import WalletMessage from './WalletMessage.svelte';
   import ArrowDownLeftIcon from 'phosphor-svelte/lib/ArrowDownLeft';
   import ArrowUpRightIcon from 'phosphor-svelte/lib/ArrowUpRight';
   import ArrowsLeftRightIcon from 'phosphor-svelte/lib/ArrowsLeftRight';
@@ -31,6 +32,8 @@
   $: pubkey = /^[0-9a-f]{64}$/.test(tx.pubkey ?? '') ? tx.pubkey : undefined;
   // Their zap still counts, but what they wrote isn't shown.
   $: message = pubkey && $mutedAuthors.has(pubkey) ? '' : activityMessage({ ...tx, pubkey });
+  // Named in the payment isn't enough: anyone can write that.
+  $: from = tx.signed && tx.signed.said.trim() === message ? tx.signed.by : null;
   $: title = tx.zap?.anonymous ? 'Anonymous' : swap ? `Converted from ${tx.conversionFrom}` : incoming ? 'Received' : 'Sent';
   $: tone = state === 'pending' ? 'waiting' : swap ? 'swap' : incoming ? 'in' : 'out';
   $: amount = `${swap ? '' : incoming ? '+' : '-'}${
@@ -60,9 +63,10 @@
         {:else}
           <span class="person">{title}</span>
         {/if}
+        <span class="amount {tone}">{amount}</span>
       </div>
       {#if message}
-        <div class="message" class:open={expanded}>{message}</div>
+        <WalletMessage {message} open={expanded} {from} />
       {:else if pubkey || tx.zap}
         <div class="small">{incoming ? 'Zapped you' : 'You zapped'}</div>
       {/if}
@@ -73,13 +77,10 @@
       {:else if tx.status === 'failed'}
         <div class="small failed">Failed · {activityTime(tx.timestamp)}</div>
       {:else}
-        <div class="small">{activityTime(tx.timestamp)}</div>
+        <div class="small">
+          {activityTime(tx.timestamp)}{#if tx.fees && amountsVisible}{' · '}Fee: {tx.fees.toLocaleString()} sats{/if}
+        </div>
       {/if}
-    </div>
-
-    <div class="how-much">
-      <span class="amount {tone}">{amount}</span>
-      {#if tx.fees && amountsVisible}<span class="small">Fee: {tx.fees.toLocaleString()} sats</span>{/if}
     </div>
 
     {#if state === 'done'}
@@ -132,16 +133,23 @@
 </div>
 
 <style>
+  /* A row of a list. Its color reaches past the text on both sides, and so does what can be pressed. */
   .item {
-    padding: 0.75rem;
-    border: 1px solid var(--color-input-border);
-    border-radius: 0.875rem;
-    background-color: color-mix(in srgb, var(--color-text-primary) 3%, transparent);
+    position: relative;
+    margin-inline: -0.75rem;
+    padding: 0.875rem 0.75rem;
+    border-radius: 0.75rem;
     transition: background-color 0.15s ease;
+  }
+  .item:not(:last-child)::after {
+    content: '';
+    position: absolute;
+    inset: auto 0.75rem 0 4rem;
+    border-bottom: 1px solid var(--color-input-border);
   }
   .item:hover,
   .item.expanded {
-    background-color: color-mix(in srgb, var(--color-text-primary) 6%, transparent);
+    background-color: color-mix(in srgb, var(--color-text-primary) 5%, transparent);
   }
   .main {
     position: relative;
@@ -151,8 +159,8 @@
   }
   .opener {
     position: absolute;
-    inset: -0.75rem;
-    border-radius: 0.875rem;
+    inset: -0.875rem -0.75rem;
+    border-radius: 0.75rem;
     cursor: pointer;
   }
   .opener:focus-visible,
@@ -211,11 +219,12 @@
   .who {
     display: flex;
     align-items: baseline;
-    gap: 0.375rem;
+    justify-content: space-between;
+    gap: 0.75rem;
     min-width: 0;
   }
   .person {
-    max-width: 100%;
+    min-width: 0;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
@@ -226,27 +235,9 @@
   a.person {
     position: relative;
     z-index: 1;
-    flex-shrink: 0;
   }
   a.person:hover {
     text-decoration: underline;
-  }
-  .message {
-    padding-left: 0.5rem;
-    border-left: 2px solid color-mix(in srgb, var(--color-primary) 55%, transparent);
-    font-size: 0.875rem;
-    line-height: 1.35;
-    color: var(--color-text-primary);
-    overflow-wrap: anywhere;
-    display: -webkit-box;
-    -webkit-box-orient: vertical;
-    -webkit-line-clamp: 2;
-    line-clamp: 2;
-    overflow: hidden;
-  }
-  .message.open {
-    display: block;
-    white-space: pre-line;
   }
   .small {
     font-size: 0.75rem;
@@ -258,15 +249,8 @@
   .failed {
     color: var(--color-danger);
   }
-  .how-much {
-    flex-shrink: 0;
-    display: flex;
-    flex-direction: column;
-    align-items: flex-end;
-    gap: 0.1875rem;
-    text-align: right;
-  }
   .amount {
+    flex-shrink: 0;
     font-size: 0.9375rem;
     font-weight: 600;
     font-variant-numeric: tabular-nums;
@@ -274,9 +258,7 @@
   }
   .details {
     position: relative;
-    margin: 0.75rem 0 0;
-    padding-top: 0.5rem;
-    border-top: 1px solid var(--color-input-border);
+    margin: 0.5rem 0 0 3.25rem;
     font-size: 0.8125rem;
   }
   .details > div {
@@ -320,7 +302,7 @@
     display: inline-flex;
     align-items: center;
     gap: 0.375rem;
-    margin-top: 0.5rem;
+    margin: 0.5rem 0 0 3.25rem;
     font-size: 0.8125rem;
     font-weight: 500;
     color: var(--color-primary);

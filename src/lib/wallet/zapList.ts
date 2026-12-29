@@ -61,6 +61,7 @@ export function zapFrom(receipt: Receipt, me: string, now = Date.now() / 1000): 
     type: incoming ? 'incoming' : 'outgoing',
     amount: Math.floor(msats / 1000),
     comment: request.content || undefined,
+    signed: { by: request.pubkey, said: request.content },
     timestamp: receipt.created_at,
     status: 'completed',
     pubkey: anonymous ? undefined : incoming ? request.pubkey : to,
