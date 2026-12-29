@@ -22,6 +22,8 @@
   export let linked: string[];
   /** Everything known about each address. */
   export let known: KitchenLink[];
+  /** The cook asked to delete the list here, so its answer belongs here too. */
+  export let deleteAsked = false;
 
   const ASK_MS = 20_000;
   const ABOUT: Record<Linkable['about'], string> = {
@@ -75,7 +77,8 @@
   async function ask(method: 'GET' | 'DELETE') {
     const path = `/api/kitchen-page/${pubkey}/blog-list`;
     const Authorization = await signRequest(method, path);
-    if (gone || get(userPublickey) !== pubkey) return null;
+    // A delete the cook asked for still goes ahead when this part is no longer on the page.
+    if ((gone && method === 'GET') || get(userPublickey) !== pubkey) return null;
     if (!Authorization) {
       say('Nothing happened, because the request wasn’t signed.');
       return null;
@@ -157,6 +160,7 @@
     )
       return;
     const wasOpen = list === 'open';
+    deleteAsked = true;
     busy = 'deleting';
     say('', false);
     try {

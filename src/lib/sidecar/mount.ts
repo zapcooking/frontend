@@ -43,6 +43,7 @@ import {
   suggestedTagCount,
   toggleHashtag
 } from '$lib/hashtagPills';
+import { SENSITIVE_LABEL, eventForCard, isCardCovered, revealedPosts } from '$lib/contentWarning';
 import { publishQueue, unsentItems } from '$lib/publishQueue';
 import { QUEUED_COPY, SCHEDULED_PATH } from '$lib/unsentItems';
 import { eventIdPath } from '$lib/utils/eventUrl';
@@ -193,7 +194,8 @@ import {
   type MonoSchedulePreset
 } from '$lib/monoComposerStore';
 import { isOldDraftsOwner } from '$lib/draftStorage';
-import { postComment } from '$lib/comments/postComment';
+import { postComment, PostCommentError } from '$lib/comments/postComment';
+import { signerAnswer, SignerSilentError } from '$lib/signerWait';
 import { startMinedReply } from '$lib/comments/minedReply';
 import {
   beginReplyPublish,
@@ -468,10 +470,12 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
   }
   let currentTab: MonoTab = opts.replyContext ? 'notes' : opts.tab || 'notes';
   let posting = false;
+  let sendCount = 0;
   /** While something is going out, the composer takes no input: no edits, no other
    *  draft or tab, no closing. What comes back is about what was sent. */
   function setPosting(on: boolean) {
     posting = on;
+    if (on) sendCount++;
     page.inert = on;
     opts.onPostingChange?.(on);
   }
@@ -5588,6 +5592,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
       }
 
       let quotedText = '';
+      const covered = isCardCovered(target, get(revealedPosts));
       const body = document.createElement('div');
       body.className = 'reply-target-body';
       const titleTag = Array.isArray(target.tags)
@@ -5595,7 +5600,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
         : undefined;
       if (target.kind === 30023 && titleTag) {
         const strong = document.createElement('strong');
-        strong.textContent = titleTag;
+        strong.textContent = covered ? SENSITIVE_LABEL : titleTag;
         body.append(strong);
         if (replyContext?.prompt) {
           const p = document.createElement('p');
@@ -5604,7 +5609,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
           body.append(p);
         }
       } else {
-        quotedText = target.content || '';
+        quotedText = covered ? SENSITIVE_LABEL : target.content || '';
       }
 
       card.append(labelRow, who, body);
@@ -5679,7 +5684,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
       body.className = 'reply-target-body';
 
       card.append(labelRow, who, body);
-      composer.renderQuotedText(body, target.content || '', Infinity, () => SidecarCore.makeMediaExpandable(card, body));
+      composer.renderQuotedText(body, eventForCard(target, get(revealedPosts)).content, Infinity, () => SidecarCore.makeMediaExpandable(card, body));
       replySlot.appendChild(card);
       return;
     }
@@ -5822,6 +5827,24 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
     return null;
   }
 
+  /** Wait for the signer, but not forever. The button says so if it takes a while. */
+  async function askSigner<T>(asked: Promise<T>): Promise<T> {
+    const label = postLabel.textContent;
+    const waiting = 'Waiting for signer\u2026';
+    const slow = setTimeout(() => {
+      if (posting && !destroyed) postLabel.textContent = waiting;
+    }, 5000);
+    try {
+      return await signerAnswer(asked);
+    } catch (e) {
+      assertStillHere();
+      throw e;
+    } finally {
+      clearTimeout(slow);
+      if (!destroyed && postLabel.textContent === waiting) postLabel.textContent = label;
+    }
+  }
+
   /** Verify that both the active pubkey store and NDK signer still match mountOwner before signing. */
   async function assertMountOwnerForSign(): Promise<void> {
     if (!mountOwner) return;
@@ -5830,12 +5853,13 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
     }
     // A remote signer may have dropped its connection since.
     const { getAuthManager } = await import('$lib/authManager');
-    await getAuthManager()?.ensureNip46SignerReady();
+    const authManager = getAuthManager();
+    if (authManager) await askSigner(authManager.ensureNip46SignerReady());
     const $ndk = get(ndk);
     if (!$ndk?.signer) {
       throw new Error('Not signed in');
     }
-    const user = await $ndk.signer.user();
+    const user = await askSigner($ndk.signer.user());
     if (user.pubkey !== mountOwner || me() !== mountOwner) {
       throw new Error('Account changed before signing. Your draft is saved.');
     }
@@ -5977,7 +6001,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
 
       const { getAuthManager } = await import('$lib/authManager');
       const authManager = getAuthManager();
-      if (authManager) await authManager.ensureNip46SignerReady();
+      if (authManager) await askSigner(authManager.ensureNip46SignerReady());
       await assertMountOwnerForSign();
       assertStillHere();
 
@@ -5998,7 +6022,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
 
       await assertMountOwnerForSign();
       assertStillHere();
-      await event.sign();
+      await askSigner(event.sign());
       assertStillHere();
 
       const publishRelaySet = NDKRelaySet.fromRelayUrls([...articleRelayUrls], ndkInstance!, true);
@@ -6171,7 +6195,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
 
       const { getAuthManager } = await import('$lib/authManager');
       const authManager = getAuthManager();
-      if (authManager) await authManager.ensureNip46SignerReady();
+      if (authManager) await askSigner(authManager.ensureNip46SignerReady());
       await assertMountOwnerForSign();
       assertStillHere();
 
@@ -6202,7 +6226,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
         event.created_at = Math.max(Math.floor(Date.now() / 1000), newestDate(recipeForm.basis) + 1);
         // An anonymous post puts a throwaway key on ndk.signer for a moment.
         const swap = authManager?.getSignerSwap();
-        await event.sign(swap ? (swap.signer as NDKSigner) : ndkInstance!.signer);
+        await askSigner(event.sign(swap ? (swap.signer as NDKSigner) : ndkInstance!.signer));
         // A signer can take minutes, and a newer version may have been saved since.
         assertStillHere();
         if (signerAsks() && !(await maySend())) return;
@@ -6226,6 +6250,15 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
           draftRef = { id: saved.draftId, updatedAt: saved.draft.updatedAt };
           opts.onRecipeDraftChange?.(saved.draftId);
         }
+      }
+
+      // An edit is signed already. Signed here, not in the queue: one the signer never answered isn't
+      // queued, so it can't go out later on its own.
+      if (!mayReplace) {
+        await assertMountOwnerForSign();
+        assertStillHere();
+        await askSigner(event.sign());
+        assertStillHere();
       }
 
       const publishResult = await publishQueue.publishWithRetry(event, 'all', draftRef);
@@ -6529,12 +6562,14 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
   /** Whatever goes wrong on the way, it is said and the composer is let go. */
   async function publishNow(fingerprint = '') {
     if (destroyed || posting) return;
+    const mine = sendCount + 1;
     try {
       await buildAndPublish(fingerprint);
     } catch (e) {
       failedToSend(String((e as Error)?.message || e));
     } finally {
-      if (posting) {
+      // On /create the next post can be on its way by now: that one isn't ours to let go.
+      if (posting && sendCount === mine) {
         setPosting(false);
         if (!destroyed) {
           postLabel.textContent = postLabelText();
@@ -6751,7 +6786,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
       try {
         const { getAuthManager } = await import('$lib/authManager');
         const authManager = getAuthManager();
-        if (authManager) await authManager.ensureNip46SignerReady();
+        if (authManager) await askSigner(authManager.ensureNip46SignerReady());
         await assertMountOwnerForSign();
         assertStillHere();
 
@@ -6762,6 +6797,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
           content: replyContent,
           extraTags: replyExtraTags,
           signingStrategy: 'explicit-with-timeout',
+          askSigner,
           beforeSign: async () => {
             await assertMountOwnerForSign();
             assertStillHere();
@@ -6791,9 +6827,11 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
         }
       } catch (e) {
         console.error('[monocomposer] reply post failed:', e);
+        const why = e instanceof PostCommentError && e.code === 'sign-failed' ? e.cause : e;
         const msg =
-          e instanceof Error && /Account changed|^Not published/i.test(e.message)
-            ? e.message
+          why instanceof SignerSilentError ||
+          (why instanceof Error && /Account changed|^Not published/i.test(why.message))
+            ? why.message
             : "Couldn't post reply — please try again.";
         if (!destroyed) errEl.textContent = msg;
         showToast('error', msg);
@@ -6846,7 +6884,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
       try {
         const { getAuthManager } = await import('$lib/authManager');
         const authManager = getAuthManager();
-        if (authManager) await authManager.ensureNip46SignerReady();
+        if (authManager) await askSigner(authManager.ensureNip46SignerReady());
         await assertMountOwnerForSign();
         assertStillHere();
 
@@ -6864,7 +6902,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
           {
             signForSchedule: async (eventToSign, at) => {
               await assertMountOwnerForSign();
-              return signForSchedule(eventToSign, at);
+              return askSigner(signForSchedule(eventToSign, at));
             },
             scheduleEvent: async (signedEv, schedOpts) => {
               await assertMountOwnerForSign();
@@ -6937,20 +6975,38 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
       const wasPoll = asPoll;
       const opId = addPendingOp('Posting...');
       let closedEarly = false;
+      let released = false;
+      const release = () => {
+        if (released) return;
+        released = true;
+        setPosting(false);
+        if (!destroyed) {
+          postLabel.textContent = postLabelText();
+          refreshPostState();
+        }
+      };
       const closeOnce = () => {
         if (closedEarly) return;
         closedEarly = true;
         rememberPosted(fingerprint);
         clearAfterPublish();
-        if (!destroyed && opts.onClose) {
+        if (destroyed) return;
+        if (opts.onClose) {
           closedByPost = true;
           opts.onClose();
+        } else {
+          // On /create it stays open. The post is safe, so it's ready for the
+          // next one, however long the signer takes.
+          release();
         }
       };
+      // Once it's ready for the next post, that one's messages aren't written over.
+      const stillHere = () => !destroyed && !opts.onClose && !posting;
+      const fail = (msg: string) => (released ? showToast('error', msg) : failedToSend(msg));
       try {
         const { getAuthManager } = await import('$lib/authManager');
         const authManager = getAuthManager();
-        if (authManager) await authManager.ensureNip46SignerReady();
+        if (authManager) await askSigner(authManager.ensureNip46SignerReady());
         await assertMountOwnerForSign();
         assertStillHere();
 
@@ -6978,30 +7034,26 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
             noteLink ? { label: 'View', href: noteLink } : undefined
           );
           closeOnce();
-          if (!destroyed && !opts.onClose) errEl.textContent = wasPoll ? 'Poll posted.' : 'Note published.';
+          if (stillHere()) errEl.textContent = wasPoll ? 'Poll posted.' : 'Note published.';
         } else if (result.queued) {
           showToast('info', QUEUED_COPY, 5000);
           closeOnce();
-          if (!destroyed && !opts.onClose) errEl.textContent = QUEUED_COPY;
+          if (stillHere()) errEl.textContent = QUEUED_COPY;
         } else {
-          failedToSend(result.error || 'Failed to publish.');
+          fail(result.error || 'Failed to publish.');
         }
       } catch (e) {
-        failedToSend(String((e as Error).message || e));
+        fail(String((e as Error).message || e));
       } finally {
         removePendingOp(opId);
-        setPosting(false);
-        if (!destroyed) {
-          postLabel.textContent = postLabelText();
-          refreshPostState();
-        }
+        release();
       }
       return;
     }
 
     await assertMountOwnerForSign();
     assertStillHere();
-    const signed = (await signAuth(template, mountOwner)) as SidecarEvent;
+    const signed = await askSigner(signAuth(template, mountOwner) as Promise<SidecarEvent>);
     assertStillHere();
     await actuallyPublish(signed, fingerprint, activeRelayMode);
   }
@@ -7097,17 +7149,20 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
       }
       markMiningFound();
       // A long mine re-stamps created_at; the mined tags carry the nonce.
-      signed = (await signAuth(
-        {
-          ...template,
-          tags: mined.event.tags,
-          created_at: mined.event.created_at
-        },
-        postingOwner
-      )) as SidecarEvent;
+      signed = await signerAnswer(
+        signAuth(
+          {
+            ...template,
+            tags: mined.event.tags,
+            created_at: mined.event.created_at
+          },
+          postingOwner
+        ) as Promise<SidecarEvent>
+      );
     } catch (e) {
       endMiningOp();
       if (isPowCanceled(e)) showToast('info', 'Mining stopped. Your draft is saved.', 5000);
+      else if (e instanceof SignerSilentError) showToast('error', "Your signing app didn't answer, so nothing was sent. Your draft is saved.");
       else showToast('error', `${String((e as Error).message || e)}. Your draft is saved.`);
       return;
     }

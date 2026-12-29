@@ -675,3 +675,34 @@ describe('a new recipe', () => {
     await sent(2);
   });
 });
+
+describe('the signing app', () => {
+  it('is asked once for an edit, and once for a new recipe', async () => {
+    everywhere(old);
+    const sign = vi.spyOn(client.signer!, 'sign');
+    await openFork(old);
+    type('My pasta');
+    post().click();
+    await sent();
+    expect(sign).toHaveBeenCalledTimes(1);
+    await openDraft(draftOf(undefined, { isNew: true }));
+    await idle();
+    post().click();
+    await sent(2);
+    expect(sign).toHaveBeenCalledTimes(2);
+  });
+
+  it('that never answers sends no edit, and an answer that comes late changes nothing', async () => {
+    everywhere(old);
+    let answer = (_: string) => {};
+    vi.spyOn(client.signer!, 'sign').mockReturnValue(new Promise((r) => (answer = r)));
+    await openFork(old);
+    type('My pasta');
+    post().click();
+    await stopped("Your signing app didn't answer");
+    await idle();
+    answer('0'.repeat(128));
+    await new Promise((r) => realTimeout(r, 50));
+    expect(h.posted).toEqual([]);
+  });
+});
