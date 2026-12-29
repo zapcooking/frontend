@@ -37,7 +37,8 @@
     gap: 0.25rem;
     flex-shrink: 0;
     min-height: 4rem;
-    padding: 0.625rem 0.25rem 0.375rem;
+    /* Close sits exactly where it does on the wallet's own header (WalletHeader). */
+    padding: 0.875rem 0.625rem 0.375rem 0.25rem;
   }
   h2 {
     flex: 1;
@@ -53,10 +54,15 @@
   h2:first-child {
     padding-left: 1.25rem;
   }
+  @media (max-width: 480px) {
+    .wallet-bar {
+      padding-right: 0.125rem;
+    }
+  }
   @media (max-width: 400px) {
     .wallet-bar {
       padding-inline: 0;
-      margin-inline: -0.25rem;
+      margin-inline: -0.25rem -0.625rem;
     }
     h2:first-child {
       padding-left: 0.75rem;

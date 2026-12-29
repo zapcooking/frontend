@@ -194,7 +194,8 @@
     z-index: 10;
     /* Out over the panel's own side padding, to the edges of the window. */
     margin-inline: -1rem;
-    padding: 1.125rem 2.25rem 1rem;
+    /* The top stays the same when it gets smaller, so Close and Settings stay put. */
+    padding: 0.875rem 2.25rem 1rem;
     color: var(--color-text-primary);
     background:
       radial-gradient(
@@ -207,7 +208,7 @@
     border-bottom: 1px solid var(--color-input-border);
   }
   .wallet-header.compact {
-    padding: 0.625rem 2.25rem;
+    padding-bottom: 0.875rem;
   }
   .row {
     display: flex;
