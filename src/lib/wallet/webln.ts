@@ -22,6 +22,8 @@ const BALANCE_SHARED_KEY = 'zapcooking_webln_balance_shared';
 
 /** Longer than the three minutes Sidecar and Coaster allow themselves to answer. */
 export const WEBLN_PAYMENT_MS = 200_000;
+/** Time to approve the connection. Nothing has been paid by then. */
+const ENABLE_MS = 120_000;
 
 interface WebLNProvider {
   enable(): Promise<{ enabled?: boolean } | void>;
@@ -46,6 +48,8 @@ export const weblnWalletName = writable<string>('');
 /** In sats. Null when it isn't known, or wasn't shared. */
 export const weblnBalance = writable<number | null>(null);
 export const weblnBalanceLoading = writable<boolean>(false);
+/** Not known yet if there is one. */
+export const weblnChecking = writable<boolean>(true);
 
 /** The provider that said yes to `enable()`. */
 let enabled: WebLNProvider | null = null;
@@ -101,7 +105,13 @@ export function isWeblnConnected(): boolean {
 export async function connectWebln(): Promise<void> {
   const webln = provider();
   if (!webln) throw new Error('No browser wallet found.');
-  const answer = await webln.enable();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const answer = await Promise.race([
+    webln.enable(),
+    new Promise<never>((_, reject) => {
+      timer = setTimeout(() => reject(new Error("Your browser wallet didn't answer.")), ENABLE_MS);
+    })
+  ]).finally(() => clearTimeout(timer));
   if (answer && answer.enabled === false) {
     throw new Error(`${knownExtension() ?? 'Your browser wallet'} has no wallet to pay with.`);
   }
@@ -121,10 +131,12 @@ export async function checkWebln(): Promise<void> {
   if (!canUseWebln()) {
     enabled = null;
     show(null);
+    weblnChecking.set(false);
     return;
   }
   if (!known) {
     show(stored('localStorage', WEBLN_WALLET_NAME_KEY) || 'Browser wallet');
+    weblnChecking.set(false);
     return;
   }
   let name: string | null = null;
@@ -137,6 +149,7 @@ export async function checkWebln(): Promise<void> {
   if (check !== checks || get(userPublickey) !== pubkey) return;
   if (name === null) enabled = null;
   show(name);
+  weblnChecking.set(false);
   if (name) void readWeblnBalance('again');
 }
 
@@ -155,6 +168,7 @@ export function startWebln(): void {
     // Never the previous account's.
     enabled = null;
     asked = false;
+    weblnChecking.set(true);
     store('sessionStorage', BALANCE_SHARED_KEY, null);
     show(null);
     check();
@@ -209,7 +223,7 @@ export async function readWeblnBalance(why: 'again' | 'open' | 'press'): Promise
 
 /** After these the payment may still go through. Anything else means nothing was sent. */
 const MAY_HAVE_PAID =
-  /timed? ?out|respond in time|lost the connection|could not read wallet response|connection was closed|(port|channel) closed|status unknown|may (still )?have gone|whether it went|can't reach your wallet's relay/i;
+  /timed? ?out|respond in time|lost the connection|could not read wallet response|connection was closed|(port|channel) closed|status unknown|may (still )?have gone|whether it went|can't reach your wallet's relay|failed to fetch|load failed|network ?error|internal error/i;
 
 /** Throws an error that says "timeout" when the payment may still go through. */
 export async function payWeblnInvoice(invoice: string): Promise<{ preimage: string }> {

@@ -14,6 +14,7 @@ const m = vi.hoisted(() => ({
   newest: vi.fn(),
   deleteBackup: vi.fn(),
   disconnect: vi.fn(),
+  findSpark: vi.fn(),
   saved: { list: [] as object[] }
 }));
 
@@ -71,6 +72,10 @@ vi.mock('$lib/wallet/nwcBackup', () => ({
   hasEncryptionSupport: () => true,
   deleteBackupFromNostr: m.deleteBackup
 }));
+vi.mock('$lib/spark', async (original: () => Promise<object>) => ({
+  ...(await original()),
+  findSparkBackups: m.findSpark
+}));
 
 import { get } from 'svelte/store';
 import { walletModalOpen, walletModalSuspended } from '$lib/wallet/walletModalStore';
@@ -106,6 +111,7 @@ beforeEach(() => {
   walletModalOpen.set(true);
   m.connect.mockReset().mockResolvedValue({ success: true });
   m.saveAgain.mockReset().mockResolvedValue(undefined);
+  m.findSpark.mockReset().mockRejectedValue(new Error('No answer'));
 });
 afterEach(() => {
   panel.$destroy();
@@ -259,4 +265,35 @@ it('closed while it is still looking: what is found then connects nothing', asyn
     for (let i = 0; i < 5; i++) await new Promise((r) => setTimeout(r));
   }
   expect(m.connect).not.toHaveBeenCalled();
+});
+
+const NEW_WALLET = 'Create new wallet?';
+async function create() {
+  panel = new WalletPanel({ target: document.body });
+  await new Promise((r) => setTimeout(r, 20));
+  await press('Create a new wallet');
+}
+
+it('a new wallet is made without a question only when there is no backup', async () => {
+  m.findSpark.mockResolvedValue({ backups: [], complete: true });
+  await create();
+  expect(text()).not.toContain(NEW_WALLET);
+});
+
+it("it asks first when some relays didn't say if there is one", async () => {
+  m.findSpark.mockResolvedValue({ backups: [], complete: false });
+  await create();
+  expect(text()).toContain(NEW_WALLET);
+  expect(text()).toContain("Some relays didn't answer");
+});
+
+it('pressed while it is still looking, it waits for the answer', async () => {
+  let answer!: (v: object) => void;
+  m.findSpark.mockReturnValue(new Promise((r) => (answer = r)));
+  await create();
+  expect(text()).toContain('Looking for a wallet you backed up...');
+  expect(text()).not.toContain(NEW_WALLET);
+  answer({ backups: [{ walletId: '0123456789abcdef', createdAt: 1 }], complete: true });
+  await new Promise((r) => setTimeout(r, 250));
+  expect(text()).toContain('You have a wallet in your backups');
 });

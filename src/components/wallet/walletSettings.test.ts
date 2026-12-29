@@ -14,6 +14,7 @@ const m = vi.hoisted(() => ({
   payWith: vi.fn(),
   savedAt: undefined as number | undefined,
   complete: true,
+  elsewhere: false,
   isOf: true as boolean | null,
   history: vi.fn()
 }));
@@ -69,7 +70,7 @@ vi.mock('$lib/wallet/nwcBackup', () => ({
   restoreNwcFromAnyApp: vi.fn(),
   backupNwcToNostr: m.save,
   hasNwcBackupInNostr: vi.fn(async () => true),
-  isNwcConnectionBackedUp: vi.fn(async () => true),
+  isNwcConnectionBackedUp: vi.fn(async () => (m.elsewhere ? true : m.savedAt ? m.isOf : m.complete ? false : null)),
   hasEncryptionSupport: () => true,
   isOurNwcBackupOf: vi.fn(async (_: string, connection: string) =>
     m.isOf === null ? null : m.isOf === (connection === m.connection)
@@ -106,6 +107,7 @@ beforeEach(async () => {
   Object.assign(window, { nostr: { nip44: { encrypt: vi.fn(), decrypt: vi.fn() } } });
   m.savedAt = undefined;
   m.complete = true;
+  m.elsewhere = false;
   m.isOf = true;
   m.history.mockReset().mockResolvedValue({ transactions: [], hasMore: false });
   m.deleteBackup.mockReset().mockResolvedValue({ left: 0, unanswered: 0 });
@@ -227,6 +229,25 @@ it("says so when it can't tell whose backup it is", async () => {
   await toBackup();
   expect(text()).toContain('it may be of another wallet');
   expect(text()).not.toContain('Saved to Nostr');
+});
+
+it("another app's backup counts, and it says whose it is", async () => {
+  m.elsewhere = true;
+  modal.$destroy();
+  modal = new WalletModal({ target: document.body });
+  await wait(60);
+  await toBackup();
+  expect(text()).toContain('Backed up by another app');
+  expect(text()).not.toContain('Not backed up');
+});
+
+it("removing a wallet doesn't offer to delete another wallet's backup", async () => {
+  m.savedAt = 1;
+  m.isOf = false; // Pantry's, not Kitchen's
+  await press('Wallet settings');
+  await press('Remove wallet');
+  expect(text()).toContain('There is a backup of another NWC wallet');
+  expect(document.querySelector('input[type=checkbox]')).toBeNull();
 });
 
 const paid = (id: string, description: string, pubkey?: string) => ({

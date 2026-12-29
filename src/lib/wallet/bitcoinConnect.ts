@@ -12,6 +12,7 @@
 
 import { writable, get } from 'svelte/store';
 import { browser } from '$app/environment';
+import { onAccountDataReset } from '$lib/sessionCleanup';
 
 const STORAGE_KEY = 'zapcooking_bitcoin_connect_enabled';
 
@@ -207,6 +208,20 @@ export function disableBitcoinConnect(): void {
       });
   }
 }
+
+/** The library keeps the connection itself, under this key. */
+const LIBRARY_KEY = 'bc:config';
+
+// The next account can't pay from, or see, the last one's wallet.
+onAccountDataReset(() => {
+  let kept = false;
+  try {
+    kept = localStorage.getItem(LIBRARY_KEY) !== null;
+  } catch {
+    // Storage blocked: nothing was kept.
+  }
+  if (kept || bcProvider || get(bitcoinConnectEnabled)) disableBitcoinConnect();
+});
 
 /**
  * Check if Bitcoin Connect is enabled

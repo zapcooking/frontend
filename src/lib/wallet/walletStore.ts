@@ -236,13 +236,13 @@ function loadWallets(): Wallet[] {
           ready.push({ ...w, data: w.data as string });
         }
       }
-      pendingEncrypted = envelopes;
+      setPending(envelopes);
       return ready;
     }
   } catch (e) {
     console.error('[WalletStore] Failed to load wallets:', e);
   }
-  pendingEncrypted = [];
+  setPending([]);
   return [];
 }
 
@@ -255,7 +255,8 @@ export function hasPersistedWallets(): boolean {
   try {
     const stored = localStorage.getItem(STORAGE_KEY);
     if (!stored) return false;
-    return (JSON.parse(stored) as StoredWallet[]).length > 0;
+    // Not the browser wallet an older version listed (see loadWallets).
+    return (JSON.parse(stored) as StoredWallet[]).some((w) => w.kind !== 1);
   } catch {
     return false;
   }
@@ -288,7 +289,7 @@ function scheduleEnvelopeDecrypt(): void {
 
 async function decryptPendingEnvelopes(pubkey: string): Promise<void> {
   const generation = accountGeneration;
-  const stillPending: PendingEncryptedWallet[] = [];
+  const opened = new Set<number>();
   let merged = false;
   for (const pending of pendingEncrypted) {
     if (generation !== accountGeneration) return;
@@ -311,11 +312,13 @@ async function decryptPendingEnvelopes(pubkey: string): Promise<void> {
         // This session can open it, so it needn't be encrypted again.
         sealedDataById.set(pending.id, plaintext);
       }
-      mergeDecryptedWallet({ ...pending, data: plaintext });
+      // Another may have been picked to pay while the signer was asked.
+      const active = pendingEncrypted.find((w) => w.id === pending.id)?.active ?? false;
+      mergeDecryptedWallet({ ...pending, active, data: plaintext });
+      opened.add(pending.id);
       merged = true;
     } catch (e) {
       // Signer denied or not ready — keep the envelope for a later retry.
-      stillPending.push(pending);
       console.warn(
         '[WalletStore] Wallet decryption unavailable, will retry:',
         e instanceof Error ? e.message : e
@@ -323,12 +326,16 @@ async function decryptPendingEnvelopes(pubkey: string): Promise<void> {
     }
   }
   if (generation !== accountGeneration) return;
-  pendingEncrypted = stillPending;
+  setPending(pendingEncrypted.filter((w) => !opened.has(w.id)));
   if (merged) walletsDecrypted.update((n) => n + 1);
 }
 
 /** A saved wallet is still encrypted, waiting for the signer. */
-export const hasUnopenedWallets = (): boolean => pendingEncrypted.length > 0;
+export const hasUnopenedWallets = writable(false);
+function setPending(list: PendingEncryptedWallet[]): void {
+  pendingEncrypted = list;
+  hasUnopenedWallets.set(list.length > 0);
+}
 
 function mergeDecryptedWallet(wallet: Wallet): void {
   wallets.update((current) => {
@@ -718,7 +725,7 @@ function resetWalletsForUserChange(): void {
   // One still waiting on the signer writes nothing now, and mustn't hold up
   // the new account's saves.
   persistChain = Promise.resolve();
-  pendingEncrypted = [];
+  setPending([]);
   lastEnvelopeById.clear();
   sealedDataById.clear();
   declinedDataById.clear();

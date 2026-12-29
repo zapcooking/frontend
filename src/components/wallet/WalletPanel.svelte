@@ -56,6 +56,7 @@
     type RestoredNwc,
     hasNwcBackupInNostr,
     isNwcConnectionBackedUp,
+    isOurNwcBackupOf,
     deleteBackupFromNostr as deleteNwcBackupFromNostr
   } from '$lib/wallet/nwcBackup';
   import { assertStillSignedInAs } from '$lib/otherTabAccount';
@@ -213,6 +214,21 @@
   let walletToDelete: { id: number; name: string; kind: number; data: string } | null = null;
   let deleteRelayBackups = false; // Checkbox state for also deleting relay backups
   let isDeletingWallet = false;
+  /** There is one NWC backup: is it of the wallet being removed, or of another? */
+  let removalBackup: 'this' | 'other' | 'unsure' = 'unsure';
+  let removalLook = 0;
+  $: void lookAtRemoval(walletToDelete);
+  async function lookAtRemoval(wallet: typeof walletToDelete) {
+    const look = ++removalLook;
+    removalBackup = 'unsure';
+    if (wallet?.kind !== 3) return;
+    const pubkey = $userPublickey;
+    const ours = await isOurNwcBackupOf(pubkey, wallet.data).catch(() => null);
+    const there = ours ? undefined : (await savedBackups(pubkey).catch(() => null))?.nwc;
+    if (look !== removalLook) return;
+    if (ours) removalBackup = 'this';
+    else if (ours === false && there) removalBackup = 'other';
+  }
 
   // Wallet options (shared between Spark and NWC)
   let revealedMnemonic: string | null = null;
@@ -333,7 +349,7 @@
   // Check if an NWC wallet already exists (only one allowed at a time)
   $: hasExistingNwcWallet = $wallets.some((w) => w.kind === 3);
 
-  $: hasAnyWallet = $wallets.length > 0 || $payer !== null;
+  $: hasAnyWallet = $wallets.length > 0 || $weblnConnected || $bitcoinConnectEnabled;
   $: showPicker = showAddWallet || !hasAnyWallet;
 
   // Tracks whether the wallet modal body has been scrolled. Drives the
@@ -2129,9 +2145,6 @@
 
     try {
       const newMnemonic = await createSparkWallet($userPublickey, BREEZ_API_KEY);
-      // What was written down was another wallet's phrase.
-      setWrittenDown(false);
-
       // Register in wallet store with walletId so deletion can target the right relay backup
       await connectWallet(4, getSparkWalletId(newMnemonic));
       closePicker();
@@ -2148,13 +2161,24 @@
     }
   }
 
-  function handleSparkCreateRequest() {
-    if (foundSpark?.length) {
+  async function handleSparkCreateRequest() {
+    if (isConnecting) return;
+    if (isLooking) {
+      // Theirs may turn up in a moment.
+      isConnecting = true;
+      sparkLoadingMessage = 'Looking for a wallet you backed up...';
+      while (isLooking && !closed) await new Promise((r) => setTimeout(r, 100));
+      isConnecting = false;
+      sparkLoadingMessage = '';
+      if (closed) return;
+    }
+    // Null: the relays couldn't say.
+    if (encryptionSupported && (foundSpark === null || foundSpark.length)) {
       showSparkCreateConfirmModal = true;
       return;
     }
 
-    handleCreateSparkWallet();
+    void handleCreateSparkWallet();
   }
 
   async function handleRestoreSpark(backup: SparkBackupEntry) {
@@ -2412,36 +2436,31 @@
   }
 
   // Whether the wallet that pays is backed up, for the line under its balance.
-  /** The Spark phrase was written down here, which no relay knows about. */
-  let writtenDown = false;
-  const writtenKey = () => `spark_backup_status_${$userPublickey}`;
+  /** The Spark wallet whose phrase was written down here, which no relay knows about. */
+  let writtenFor = '';
+  const writtenKey = () => `spark_phrase_written_${$userPublickey}`;
 
   function loadWrittenDown() {
     try {
-      writtenDown = localStorage.getItem(writtenKey()) === 'paper';
+      writtenFor = localStorage.getItem(writtenKey()) ?? '';
     } catch {
-      writtenDown = false;
-    }
-  }
-
-  function setWrittenDown(yes: boolean) {
-    writtenDown = yes;
-    try {
-      if (yes) localStorage.setItem(writtenKey(), 'paper');
-      else localStorage.removeItem(writtenKey());
-    } catch {
-      // Storage blocked: remembered until the wallet closes.
+      // Storage blocked.
     }
   }
 
   function phraseWrittenDown() {
+    if (revealedMnemonic) writtenFor = getSparkWalletId(revealedMnemonic);
     closeRevealMnemonicModal();
-    setWrittenDown(true);
+    try {
+      localStorage.setItem(writtenKey(), writtenFor);
+    } catch {
+      // Storage blocked: remembered until the wallet closes.
+    }
     successMessage = 'Good. Keep it somewhere safe.';
   }
 
-  /** `unknown`: a relay didn't answer, or only the signer could tell. */
-  let activeBackup: { is: 'looking' | 'saved' | 'missing' | 'unknown'; at?: number } = {
+  /** `elsewhere`: another app saved it. `unknown`: a relay didn't answer, or only the signer could tell. */
+  let activeBackup: { is: 'looking' | 'saved' | 'elsewhere' | 'missing' | 'unknown'; at?: number } = {
     is: 'looking'
   };
   let backupCheck = 0;
@@ -2452,13 +2471,13 @@
     try {
       const saved = await savedBackups($userPublickey);
       if (wallet.kind === 3) {
-        const ours = saved.nwc
-          ? await isNwcConnectionBackedUp($userPublickey, wallet.data)
-          : saved.complete
-            ? false
-            : null;
-        if (ours) found = { is: 'saved', at: saved.nwc };
-        else if (ours === false) found = { is: 'missing' };
+        if (saved.nwc && (await isOurNwcBackupOf($userPublickey, wallet.data))) {
+          found = { is: 'saved', at: saved.nwc };
+        } else {
+          const somewhere = await isNwcConnectionBackedUp($userPublickey, wallet.data);
+          if (somewhere) found = { is: 'elsewhere' };
+          else if (somewhere === false && saved.complete) found = { is: 'missing' };
+        }
       } else if (saved.spark[wallet.data]) {
         found = { is: 'saved', at: saved.spark[wallet.data] };
       } else if (saved.complete && !saved.olderSpark && /^[0-9a-f]{16}$/.test(wallet.data)) {
@@ -2821,7 +2840,15 @@
   {/if}
 
   {#if !showPicker}
-    {@const kind = $payer ?? ($wallets[0]?.kind === 3 ? 'nwc' : 'spark')}
+    {@const kind =
+      $payer ??
+      ($wallets.length
+        ? $wallets[0].kind === 3
+          ? 'nwc'
+          : 'spark'
+        : $weblnConnected
+          ? 'webln'
+          : 'bitcoin-connect')}
     {@const outside = kind === 'webln' || kind === 'bitcoin-connect' ? kind : null}
     {@const found = kind === 'webln' ? knownExtension() : null}
     {@const name =
@@ -2913,7 +2940,10 @@
               <p class="connected"><CheckCircleIcon size={20} weight="fill" /> Connected automatically</p>
             {/if}
             <p>
-              {#if found}
+              {#if $payer === null}
+                Waiting for your signer to open the wallet you keep here. To pay with this one now, press its name
+                and pick it.
+              {:else if found}
                 Zap right away. {found} asks you to approve payments and keeps your history and backup.
               {:else if kind === 'webln'}
                 Zap right away. Your payments are listed in the extension, and it keeps your backup.
@@ -2923,7 +2953,10 @@
             </p>
           </div>
         {:else if $activeWallet}
-          {@const safe = activeBackup.is === 'saved' || ($activeWallet.kind === 4 && writtenDown)}
+          {@const safe =
+            activeBackup.is === 'saved' ||
+            activeBackup.is === 'elsewhere' ||
+            ($activeWallet.kind === 4 && writtenFor === $activeWallet.data)}
           <button
             type="button"
             class="wallet-row backup"
@@ -2941,6 +2974,8 @@
             <span class="wallet-row-name flex-1 min-w-0">
               {#if activeBackup.is === 'saved'}
                 Backed up{activeBackup.at ? ` ${backupDay(activeBackup.at)}` : ''}
+              {:else if activeBackup.is === 'elsewhere'}
+                Backed up by another app
               {:else if safe}
                 Phrase written down
               {:else if activeBackup.is === 'missing'}
@@ -3106,7 +3141,9 @@
                 <span class="wallet-row-about">
                   {activeBackup.is === 'saved'
                     ? 'Saved to Nostr'
-                    : wallet.kind === 4 && writtenDown
+                    : activeBackup.is === 'elsewhere'
+                      ? 'Saved by another app'
+                    : wallet.kind === 4 && writtenFor === wallet.data
                       ? 'Phrase written down'
                       : activeBackup.is === 'missing'
                         ? 'Not backed up'
@@ -3248,7 +3285,8 @@
       <div class="wallet-scroll">
         <WalletBackups
           wallet={$activeWallet}
-          written={writtenDown}
+          written={$activeWallet.kind === 4 && writtenFor === $activeWallet.data}
+          elsewhere={activeBackup.is === 'elsewhere'}
           pubkey={$userPublickey}
           canSave={encryptionSupported && !isNip46User}
           busy={isBackingUp || isDeletingBackup}
@@ -3916,8 +3954,13 @@
             Create new wallet?
           </h2>
           <p class="text-caption mb-4">
-            A wallet backup already exists on Nostr. Creating a new wallet won't delete it—each
-            wallet is backed up separately and can be restored individually.
+            {#if foundSpark?.length}
+              You have a wallet in your backups. A new one starts empty, and the one you backed up stays there to
+              restore later.
+            {:else}
+              Some relays didn't answer, so we can't tell if you backed up a wallet before. If you did, look for it
+              first: a new one starts empty.
+            {/if}
           </p>
           <div class="flex flex-col gap-3">
             <Button
@@ -4000,14 +4043,21 @@
           {/if}
         </div>
 
-        <!-- Delete relay backup toggle -->
-        <label
-          class="flex items-center gap-2 mb-6 cursor-pointer text-sm"
-          style="color: var(--color-text-secondary);"
-        >
-          <input type="checkbox" bind:checked={deleteRelayBackups} class="accent-red-500" />
-          Also delete relay backup
-        </label>
+        {#if walletToDelete.kind === 3 && removalBackup === 'other'}
+          <p class="text-sm text-caption mb-6">
+            There is a backup of another NWC wallet on Nostr. Backing this one up replaces it.
+          </p>
+        {/if}
+        <!-- Only when the backup is known to be of this wallet -->
+        {#if walletToDelete.kind === 4 || removalBackup === 'this'}
+          <label
+            class="flex items-center gap-2 mb-6 cursor-pointer text-sm"
+            style="color: var(--color-text-secondary);"
+          >
+            <input type="checkbox" bind:checked={deleteRelayBackups} class="accent-red-500" />
+            Also delete relay backup
+          </label>
+        {/if}
       {:else}
         <p class="text-caption text-sm mb-6">You can reconnect it later.</p>
       {/if}

@@ -310,6 +310,31 @@ describe('deferred envelope decryption', () => {
     expect(get(mod.walletsDecrypted)).toBeGreaterThan(0);
   });
 
+  it('another wallet picked while the signer is asked is not undone by its answer', async () => {
+    store.set(
+      'zapcooking_wallets',
+      JSON.stringify([
+        { id: 1, kind: 3, name: 'Alby', active: true, data: { enc: 'CIPHER', method: 'nip44v2' } }
+      ])
+    );
+    let answer!: (v: unknown) => void;
+    encryption.decrypt.mockReturnValue(new Promise((r) => (answer = r)));
+    await vi.advanceTimersByTimeAsync(10);
+    userPubkeyStore.set(fakePubkey);
+    fakeNdk.signer = {};
+    await vi.advanceTimersByTimeAsync(5100);
+    mod.setActiveWallet(null); // one outside the app pays
+    answer(NWC_URL);
+    await vi.advanceTimersByTimeAsync(10);
+    expect(get(mod.wallets)).toHaveLength(1);
+    expect(get(mod.activeWallet)).toBe(null);
+  });
+
+  it('an old browser wallet entry does not count as a saved wallet', () => {
+    store.set('zapcooking_wallets', JSON.stringify([{ id: 2, kind: 1, name: 'WebLN', data: 'webln' }]));
+    expect(mod.hasPersistedWallets()).toBe(false);
+  });
+
   it('keeps failed envelopes pending instead of dropping them', async () => {
     store.set(
       'zapcooking_wallets',

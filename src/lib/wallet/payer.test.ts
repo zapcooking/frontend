@@ -185,7 +185,55 @@ describe('which one pays', () => {
     app.user.set(YOU);
     expect(app.pays()).toBe('bitcoin-connect');
     app.user.set(ME);
+    await vi.advanceTimersByTimeAsync(10);
     expect(app.pays()).toBe('webln');
+  });
+});
+
+describe('when something is missing', () => {
+  const locked = [
+    { id: 1, kind: 3, name: 'Alby', active: true, data: { enc: 'CIPHER', method: 'nip44v2' } }
+  ];
+
+  it('another wallet does not pay while their own is still locked, unless they pick it', async () => {
+    localStorage.setItem('zapcooking_wallets', JSON.stringify(locked));
+    const app = await load(extension({ isSidecar: true }));
+    expect(get(app.browserWallet.weblnConnected)).toBe(true);
+    expect(app.pays()).toBe(null);
+    await vi.advanceTimersByTimeAsync(4000);
+    expect(app.pays()).toBe(null);
+    app.payWithOutside('webln');
+    expect(app.pays()).toBe('webln');
+  });
+
+  it('Sidecar was picked but has no wallet now: their own pays, until it has one again', async () => {
+    const enable = vi.fn(async () => ({ enabled: true }));
+    const app = await load(extension({ isSidecar: true, enable }));
+    app.payWithWallet(app.store.addWallet(4, 'Spark', 'spark').id);
+    await vi.advanceTimersByTimeAsync(5000);
+    app.payWithOutside('webln');
+    enable.mockResolvedValue({ enabled: false });
+    window.dispatchEvent(new Event('focus'));
+    await vi.advanceTimersByTimeAsync(10);
+    expect(app.pays()).toBe('spark');
+    enable.mockResolvedValue({ enabled: true });
+    window.dispatchEvent(new Event('focus'));
+    await vi.advanceTimersByTimeAsync(10);
+    expect(app.pays()).toBe('webln');
+  });
+
+  it('signing out forgets every connection', async () => {
+    const app = await load(extension());
+    await app.browserWallet.enableWebln();
+    app.bitcoinConnect.bitcoinConnectEnabled.set(true);
+    app.bitcoinConnect.bitcoinConnectBalance.set(500);
+    const { clearAccountLocalStorage } = await import('$lib/sessionCleanup');
+    clearAccountLocalStorage();
+    app.user.set(YOU);
+    await vi.advanceTimersByTimeAsync(10);
+    expect(app.pays()).toBe(null);
+    expect(get(app.browserWallet.weblnConnected)).toBe(false);
+    expect(get(app.bitcoinConnect.bitcoinConnectBalance)).toBe(null);
   });
 });
 

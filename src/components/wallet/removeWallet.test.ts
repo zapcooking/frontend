@@ -68,6 +68,7 @@ vi.mock('$lib/wallet/nwcBackup', () => ({
   hasNwcBackupInNostr: vi.fn(async () => true),
   isNwcConnectionBackedUp: vi.fn(async () => false),
   hasEncryptionSupport: () => true,
+  isOurNwcBackupOf: vi.fn(async () => true),
   deleteBackupFromNostr: m.deleteBackup
 }));
 

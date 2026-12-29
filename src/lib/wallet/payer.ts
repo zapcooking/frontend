@@ -17,10 +17,12 @@ import {
   clearActiveWallet,
   hasUnopenedWallets,
   setActiveWallet,
+  walletRestoring,
   wallets,
-  walletsDecrypted
+  walletsDecrypted,
+  walletSetupCheckPending
 } from './walletStore';
-import { canUseWebln, startWebln, weblnConnected } from './webln';
+import { canUseWebln, startWebln, weblnChecking, weblnConnected } from './webln';
 import { bitcoinConnectEnabled } from './bitcoinConnect';
 
 export type OutsideWallet = 'webln' | 'bitcoin-connect';
@@ -59,11 +61,23 @@ function remember(pick: Pick | null): void {
   }
 }
 
+/** Their own wallet is on its way: waiting for the signer, or being restored. */
+const ownOnItsWay = derived(
+  [hasUnopenedWallets, walletRestoring, walletSetupCheckPending],
+  (waiting) => waiting.some(Boolean)
+);
+
+/** Null when nothing can pay by itself, or it isn't known yet: another wallet never steps in. */
 export const payer = derived(
-  [activeWallet, picked, weblnConnected, bitcoinConnectEnabled],
-  ([$active, $picked, $webln, $bitcoinConnect]): Payer | null => {
-    if ($active) return $active.kind === 4 ? 'spark' : $active.kind === 3 ? 'nwc' : 'webln';
-    if ($picked) return $picked.kind;
+  [activeWallet, picked, weblnConnected, bitcoinConnectEnabled, weblnChecking, ownOnItsWay],
+  ([$active, $picked, $webln, $bitcoinConnect, $checking, $own]): Payer | null => {
+    if ($active) return $active.kind === 4 ? 'spark' : 'nwc';
+    if ($picked?.kind === 'webln') {
+      if ($webln) return 'webln';
+      if ($checking) return null;
+    }
+    if ($picked?.kind === 'bitcoin-connect' && $bitcoinConnect) return 'bitcoin-connect';
+    if ($own) return null;
     return $bitcoinConnect ? 'bitcoin-connect' : $webln ? 'webln' : null;
   }
 );
@@ -84,7 +98,9 @@ export function payWithOutside(kind: OutsideWallet): void {
 }
 
 const here = (kind: OutsideWallet) =>
-  kind === 'webln' ? canUseWebln() : get(bitcoinConnectEnabled);
+  kind === 'webln'
+    ? get(weblnConnected) || (get(weblnChecking) && canUseWebln())
+    : get(bitcoinConnectEnabled);
 
 /** A wallet was put back at sign-in: it doesn't take over from what they had picked. */
 export function keepPick(restoredId: number): void {
@@ -94,13 +110,20 @@ export function keepPick(restoredId: number): void {
   clearActiveWallet();
 }
 
-/** The picked outside wallet is gone, or nothing was picked: a wallet here pays again. */
+/**
+ * The pick pays while it's there. When it isn't (the extension is gone, or has no wallet
+ * now) a wallet here pays instead, until it's back.
+ */
 export function settlePayer(): void {
+  if (!get(userPublickey)) return;
   const pick = get(picked);
-  if (pick && here(pick.kind)) return;
-  if (pick) remember(null);
+  const active = get(activeWallet);
+  if (pick && here(pick.kind)) {
+    if (active) payWithOutside(pick.kind);
+    return;
+  }
   // One still encrypted may be the active one.
-  if (get(activeWallet) || hasUnopenedWallets()) return;
+  if (active || get(hasUnopenedWallets)) return;
   const own = get(wallets);
   const next = own.find((w) => w.id === pick?.before) ?? own[0];
   if (next) setActiveWallet(next.id);
@@ -114,7 +137,9 @@ export function startPayer(): void {
   started = true;
   startWebln();
   setTimeout(() => {
-    settlePayer();
-    walletsDecrypted.subscribe(settlePayer);
+    // Each runs it once now, too.
+    for (const change of [walletsDecrypted, weblnChecking, weblnConnected, userPublickey]) {
+      change.subscribe(() => settlePayer());
+    }
   }, SETTLE_MS);
 }

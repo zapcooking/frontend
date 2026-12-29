@@ -15,6 +15,8 @@
   export let canSave: boolean;
   /** They wrote the phrase down. */
   export let written = false;
+  /** Another app has a backup of it. */
+  export let elsewhere = false;
   export let busy = false;
   /** Goes up when a backup was made or deleted, to look again. */
   export let changes = 0;
@@ -64,6 +66,7 @@
       <h3>
         {#if certain}Saved to Nostr
         {:else if !saved}Looking for a backup...
+        {:else if elsewhere}Backed up by another app
         {:else if at && isOf === false}Not backed up
         {:else if at || (!nwc && saved.olderSpark) || unnamed}May not be backed up
         {:else if saved.complete}Not backed up
@@ -72,6 +75,9 @@
       <p>
         {#if at && certain}
           {day(at)}, encrypted so only you can open it
+        {:else if saved && elsewhere}
+          Sidecar or another app saved it to Nostr.
+          {#if at && isOf === false}Your Zap Cooking backup is of another wallet, and saving here replaces that one.{/if}
         {:else if at && isOf === false}
           The NWC backup from {day(at)} is of another wallet. Backing this one up replaces it.
         {:else if at}
