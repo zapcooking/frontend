@@ -31,6 +31,7 @@
   import { displayCurrency, SUPPORTED_CURRENCIES, type CurrencyCode } from '$lib/currencyStore';
   import { getAuthManager, type NIP46ConnectionInfo } from '$lib/authManager';
   import { okToSignOut } from '$lib/signOutWarning';
+  import { rememberOwnRecord } from '$lib/membership/renewNotice';
   import { signNip98AuthHeader } from '$lib/nip98';
   import {
     userPublickey,
@@ -444,6 +445,7 @@
   let membershipUnavailable = false;
   let membershipData: {
     found: boolean;
+    owner?: boolean;
     isActive?: boolean;
     isExpired?: boolean;
     member?: {
@@ -477,12 +479,13 @@
   // Membership functions
   async function fetchMembershipStatus() {
     if (!pk) return;
+    const pubkey = pk;
     membershipLoading = true;
     try {
       // NIP-98 auth proves we own this pubkey, unlocking the full
       // record (expiry, payment method). Without a signer we fall back
       // to the public shape — tier badge only.
-      const bodyString = JSON.stringify({ pubkey: pk });
+      const bodyString = JSON.stringify({ pubkey });
       const headers: Record<string, string> = { 'Content-Type': 'application/json' };
       try {
         headers.Authorization = await signNip98AuthHeader($ndk, {
@@ -500,6 +503,7 @@
       });
       if (res.ok) {
         membershipData = await res.json();
+        if (membershipData) rememberOwnRecord(pubkey, membershipData);
         membershipUnavailable = false;
       } else {
         membershipUnavailable = true;
@@ -935,7 +939,7 @@
             <MembershipBadge tier={validTier} size="lg" showLabel />
             {#if membershipData.isActive}
               <span
-                class="text-xs px-2 py-0.5 rounded-full bg-green-500/20 text-green-600 dark:text-green-400"
+                class="text-xs px-2 py-0.5 rounded-full bg-green-500/10 text-[var(--color-success)]"
                 >Active</span
               >
             {:else if membershipData.isExpired}
@@ -1211,7 +1215,7 @@
             </div>
             {#if $payer === 'webln'}
               <span
-                class="text-xs px-2 py-1 rounded-full bg-green-500/20 text-green-600 dark:text-green-400"
+                class="text-xs px-2 py-1 rounded-full bg-green-500/10 text-[var(--color-success)]"
                 >Active</span
               >
             {/if}
@@ -1253,7 +1257,7 @@
                 </div>
                 {#if wallet.active}
                   <span
-                    class="text-xs px-2 py-1 rounded-full bg-green-500/20 text-green-600 dark:text-green-400"
+                    class="text-xs px-2 py-1 rounded-full bg-green-500/10 text-[var(--color-success)]"
                     >Active</span
                   >
                 {/if}
@@ -1274,7 +1278,7 @@
               <p class="text-sm text-caption">Bitcoin Connect</p>
             </div>
             <span
-              class="text-xs px-2 py-1 rounded-full bg-green-500/20 text-green-600 dark:text-green-400"
+              class="text-xs px-2 py-1 rounded-full bg-green-500/10 text-[var(--color-success)]"
               >{$payer === 'bitcoin-connect' ? 'Active' : 'Connected'}</span
             >
           </div>
@@ -1861,7 +1865,7 @@
             </p>
             <div class="flex items-center gap-2 text-sm mb-3">
               <CircleIcon size={10} weight="fill" class="text-green-500" />
-              <span class="text-green-600 dark:text-green-400">Connected to bunker</span>
+              <span class="text-[var(--color-success)]">Connected to bunker</span>
             </div>
 
             <div class="text-xs space-y-1.5 mb-4 bg-secondary p-3 rounded-lg">

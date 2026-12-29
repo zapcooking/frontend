@@ -325,7 +325,7 @@
               aria-checked={syncOn}
               aria-label="Sign in on other devices: {syncOn ? 'On' : 'Off'}"
               class="flex-shrink-0 px-3 py-1.5 rounded-lg text-xs font-medium transition-colors {syncOn
-                ? 'bg-green-500/15 text-green-600'
+                ? 'bg-green-500/10 text-[var(--color-success)]'
                 : 'bg-secondary text-caption'}"
               on:click={toggleUnconfirmedSync}
               disabled={busy}
@@ -381,7 +381,7 @@
                 aria-checked={syncOn}
                 aria-label="Sign in on other devices: {syncOn ? 'On' : 'Off'}"
                 class="flex-shrink-0 px-3 py-1.5 rounded-lg text-xs font-medium transition-colors {syncOn
-                  ? 'bg-green-500/15 text-green-600'
+                  ? 'bg-green-500/10 text-[var(--color-success)]'
                   : 'bg-secondary text-caption'}"
                 on:click={toggleSync}
                 disabled={busy}

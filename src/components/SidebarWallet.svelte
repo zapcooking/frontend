@@ -276,7 +276,7 @@
     width: 26px;
     height: 26px;
     border-radius: 999px;
-    background: linear-gradient(135deg, #ec4700, #f59e0b);
+    background: linear-gradient(135deg, #d43f00, #ea580c);
     flex-shrink: 0;
   }
 

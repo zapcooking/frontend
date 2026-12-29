@@ -17,6 +17,9 @@
 import { browser } from '$app/environment';
 import Dexie from 'dexie';
 
+/** NDK's saved events and profiles. */
+export const NDK_CACHE_DB = 'zapcooking-ndk-cache-db-v2';
+
 const MAINTENANCE_KEY = 'zc_ndk_cache_maintenance_v1';
 const DAY_MS = 24 * 60 * 60 * 1000;
 const MAX_CACHED_EVENTS = 50_000;
@@ -30,7 +33,7 @@ class NdkCacheDb extends Dexie {
   eventTags!: Dexie.Table<{ tagValue: string; eventId: string }, string>;
 
   constructor() {
-    super('zapcooking-ndk-cache-db');
+    super(NDK_CACHE_DB);
     this.version(15).stores({
       events: '&id, kind',
       eventTags: '&tagValue'

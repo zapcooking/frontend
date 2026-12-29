@@ -44,6 +44,16 @@ export interface OwnRecords {
   silent: string[];
   /** With `deletions`: date (seconds) of the cook's newest deletion of each record, by d-tag. */
   deletedAt: Map<string, number>;
+  /** How far each of the cook's relays was read. */
+  reads?: RelayRead[];
+  /** With a single one of `dTags`: what each relay had of it, by address. */
+  copies?: Map<string, RelayCopy>;
+}
+
+/** One relay's newest version of a record, and the date of its newest deletion there. */
+export interface RelayCopy {
+  event?: NDKEvent;
+  deletedAt: number;
 }
 
 /** How far one write relay has been read. */
@@ -136,6 +146,7 @@ function readPage(
  * `everyRelay`: for checking before a save. Waits for every connected relay,
  * and isn't complete if one goes quiet: it may hold something the others don't.
  * `dTags`: read only these records. `deletions`: and the cook's deletions of them.
+ * `also`: more relays the cook saves to. `accept`: false for an event to leave out.
  */
 export async function readOwnRecords(
   ndk: NDK,
@@ -144,14 +155,25 @@ export async function readOwnRecords(
   {
     everyRelay = false,
     dTags,
-    deletions = false
-  }: { everyRelay?: boolean; dTags?: string[]; deletions?: boolean } = {}
+    deletions = false,
+    also = [],
+    accept = () => true
+  }: {
+    everyRelay?: boolean;
+    dTags?: string[];
+    deletions?: boolean;
+    also?: readonly string[];
+    accept?: (event: NDKEvent) => boolean;
+  } = {}
 ): Promise<OwnRecords> {
   const newest = new Map<string, NDKEvent>();
   const deletedAt = new Map<string, number>();
   const addresses = new Map(dTags?.map((d) => [`${kind}:${pubkey}:${d}`, d]));
   const outbox = await getOutboxRelays(pubkey);
-  const urls = outbox.length ? outbox : (ndk.explicitRelayUrls ?? []);
+  const urls = [...(outbox.length ? outbox : (ndk.explicitRelayUrls ?? []))];
+  for (const url of also) {
+    if (!urls.some((u) => outboxKey(u) === outboxKey(url))) urls.push(url);
+  }
   const offline = typeof navigator !== 'undefined' && navigator.onLine === false;
   if (offline || !urls.length) {
     return { events: [], complete: false, enough: false, silent: [], deletedAt };
@@ -161,6 +183,12 @@ export async function readOwnRecords(
   const stopped = new AbortController();
   const { signal } = stopped;
   const silent = new Set<string>();
+  const copies = new Map<string, RelayCopy>();
+  const copyOn = (relay: NDKRelay) => {
+    const copy = copies.get(relay.url) ?? { deletedAt: 0 };
+    copies.set(relay.url, copy);
+    return copy;
+  };
   const isConnected = (relay: NDKRelay) => relay.status >= NDKRelayStatus.CONNECTED;
 
   async function connected(relay: NDKRelay): Promise<boolean> {
@@ -178,17 +206,24 @@ export async function readOwnRecords(
     const seen = new Set<string>();
     // As each one arrives, so a page that never finishes still counts.
     const keep = (event: NDKEvent) => {
-      if (event.pubkey !== pubkey) return;
+      if (event.pubkey !== pubkey || !accept(event)) return;
       read.found = true;
       if (event.kind === DELETION) {
         for (const [name, value] of event.tags) {
           const d = name === 'a' ? addresses.get(value) : undefined;
-          if (d) deletedAt.set(d, Math.max(event.created_at ?? 0, deletedAt.get(d) ?? 0));
+          if (!d) continue;
+          const at = event.created_at ?? 0;
+          deletedAt.set(d, Math.max(at, deletedAt.get(d) ?? 0));
+          const copy = copyOn(relay);
+          copy.deletedAt = Math.max(at, copy.deletedAt);
         }
         return;
       }
       const d = event.tags.find((t) => t[0] === 'd')?.[1];
       if (d && isNewer(event, newest.get(d))) newest.set(d, event);
+      if (d !== dTags?.[0]) return;
+      const copy = copyOn(relay);
+      if (isNewer(event, copy.event)) copy.event = event;
     };
     let largest = 0;
     let until: number | undefined;
@@ -257,7 +292,9 @@ export async function readOwnRecords(
     complete: enough && !(everyRelay && silent.size > 0),
     enough,
     silent: [...silent],
-    deletedAt
+    deletedAt,
+    reads,
+    copies: dTags?.length === 1 ? copies : undefined
   };
   stopped.abort();
   return result;

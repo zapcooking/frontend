@@ -2,22 +2,20 @@
   /** My page → Your blog: shows how to connect a blog, and asks our server to look. */
   import { onDestroy, onMount, tick } from 'svelte';
   import { get } from 'svelte/store';
-  import { getAuthManager } from '$lib/authManager';
   import { blogAddress, blogCode, codeHtml, linkHtml, siteOf } from '$lib/kitchenPage/blogAddress';
-  import { signNip98AuthHeader } from '$lib/nip98';
-  import { ndk, userPublickey } from '$lib/nostr';
+  import { signRequest } from '$lib/kitchenPage/signedRequest';
+  import { userPublickey } from '$lib/nostr';
   import { copyToClipboard } from '$lib/utils/share';
 
   export let pubkey: string;
   /** The zap.cooking name, if there is one and we could look it up. */
   export let name: string | null;
+  /** The blog that's connected to their account, or null. Undefined until we know. */
+  export let proven: string | null | undefined = undefined;
 
-  const SIGN_MS = 60_000;
   const CHECK_MS = 40_000;
 
   let typed = '';
-  /** The blog that's connected to their account. */
-  let proven: string | null = null;
   let checking = false;
   let message = '';
   let problem = false;
@@ -53,26 +51,6 @@
     if (text) void tick().then(() => messageEl?.scrollIntoView({ block: 'nearest' }));
   }
 
-  async function sign(bodyString: string): Promise<string | null> {
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    try {
-      await getAuthManager()?.ensureNip46SignerReady();
-      return await Promise.race([
-        signNip98AuthHeader(get(ndk), {
-          method: 'POST',
-          url: new URL(url, window.location.origin).toString(),
-          bodyString
-        }),
-        new Promise<null>((done) => (timer = setTimeout(() => done(null), SIGN_MS)))
-      ]);
-    } catch (error) {
-      console.warn('[my page] The check was not signed:', error);
-      return null;
-    } finally {
-      clearTimeout(timer);
-    }
-  }
-
   async function check() {
     if (checking) return;
     if (!address.ok) {
@@ -88,7 +66,7 @@
     say('', false);
     try {
       const body = JSON.stringify({ blog: typed });
-      const Authorization = await sign(body);
+      const Authorization = await signRequest('POST', url, body);
       if (gone || get(userPublickey) !== pubkey) return;
       if (!Authorization) return say('We didn’t check, because the request wasn’t signed.');
       const res = await fetch(url, {

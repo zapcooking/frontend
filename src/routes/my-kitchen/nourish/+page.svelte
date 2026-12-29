@@ -58,12 +58,12 @@
     margin: 0;
   }
   .teaser-card :global(.nourish-leaf) {
-    color: #22c55e;
+    color: var(--color-success);
   }
   .explore-link {
     font-size: 0.75rem;
     font-weight: 500;
-    color: #22c55e;
+    color: var(--color-success);
     text-decoration: none;
     margin-top: 0.25rem;
     padding: 0.25rem 0.625rem;

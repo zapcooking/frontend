@@ -4,6 +4,11 @@
 //   node scripts/blog-reader/read.mjs https://blog.example --owner-agreed --out ~/blogs/example.json
 //
 // This repository is public, so the result can't be saved inside it.
+//
+// Then, once the blog is connected to the cook's account:
+//   1. Load the file at zap.cooking/admin/blog-lists. Only titles, photo and page addresses and
+//      dates are sent.
+//   2. Delete the file as soon as that page says the list is saved. It has the full recipes in it.
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { dirname, join, relative, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
@@ -51,7 +56,8 @@ try {
   const ready = recipes.filter((r) => !r.reasons.length).length;
   console.log(
     `\n${result.pages.length} of ${result.found} pages. ${ready} recipes ready, ${recipes.length - ready} need a look.` +
-      (result.stopped ? ` Stopped early: ${result.stopped}.` : '')
+      (result.stopped ? ` Stopped early: ${result.stopped}.` : '') +
+      `\nThis file has full recipes in it. Delete it once the list is loaded: ${out}`
   );
 } finally {
   await vite.close();
