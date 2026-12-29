@@ -4,6 +4,7 @@
  */
 
 import { setBitcoinConnectProvider } from '$lib/wallet/bitcoinConnect';
+import { holdInputZoom } from '$lib/inputZoom';
 
 class LightningService {
   private static instance: LightningService;
@@ -22,11 +23,14 @@ class LightningService {
     if (this.initialized) return;
 
     // Dynamic import to avoid SSR issues
-    const { init, onConnected, onDisconnected } = await import('@getalby/bitcoin-connect');
+    const { init, onConnected, onDisconnected, onModalOpened, onModalClosed } =
+      await import('@getalby/bitcoin-connect');
     init({
       appName: 'zap.cooking',
       showBalance: true
     });
+    onModalOpened(() => holdInputZoom(true));
+    onModalClosed(() => holdInputZoom(false));
 
     // Subscribe to connection events to capture WebLN provider
     this.unsubscribeConnected = onConnected((provider) => {
