@@ -25,6 +25,7 @@ again.
 | `0015_create_note_review_credits.sql` | 2026-12-19 (#1153; 30 objects) | 2026-12-20 00:09 UTC (#1153), before merge; 30 objects |
 | `0016_create_kitchen_blogs.sql` | 2026-12-27 (35 objects) | 2026-12-27 21:27 UTC, before kitchen pages are switched on; 35 objects |
 | `0017_create_membership_reminders.sql` | 2026-12-29 (36 objects) | 2026-12-29 15:03 UTC; 36 objects; **Cook+ reminders are on** since then: without the table the daily check refuses to send |
+| `0018_create_blog_lists.sql` | not yet | not yet; before the cron worker is next deployed, and before kitchen pages are switched on |
 
 ## Applying a new migration
 

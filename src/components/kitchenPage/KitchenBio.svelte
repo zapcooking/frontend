@@ -4,6 +4,8 @@
 
   export let text: string;
   export let open = false;
+  /** The cook's connected blog, if there is one. */
+  export let blog: string | null | undefined = null;
 
   /** Lines shown while it's closed. The sizes in the styles below go with this. */
   const LINES = 4;
@@ -49,7 +51,7 @@
 
 <div class="bio" class:open class:long>
   <div id="kitchen-bio" class="max-w-2xl break-words" bind:this={words}>
-    <ParsedBio {text} early />
+    <ParsedBio {text} {blog} early />
   </div>
   {#if !measured || long}
     <div class="row">
