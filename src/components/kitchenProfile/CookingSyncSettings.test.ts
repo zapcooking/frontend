@@ -527,6 +527,30 @@ it('test 21: a question for one account is closed when another signs in', async 
   expect([get(cookingSync).pubkey, get(cookingSync).mode, sent]).toEqual([B, 'never', []]);
 });
 
+describe('the synced copy makes no sense, on a device where sync is on', () => {
+  for (const auto of [true, false]) {
+    it(`says what is lost, and leaves automatic memory ${auto ? 'on' : 'off'}`, async () => {
+      await openOn('one');
+      setAutoMemory(auto);
+      save(SOUP);
+      await turnOn();
+      later();
+      const { kind, tags } = newest();
+      const content = nip44.v2.encrypt('junk', key);
+      onRelays.push(finalizeEvent({ kind, tags, content, created_at: clock }, alice));
+      await openOn('one');
+      await tap('Replace it');
+      expect(text()).toContain('only in the old copy will be lost');
+      await tap('Yes, replace it');
+      await idle();
+      expect(Object.keys(inRecord().favorites)).toEqual([SOUP]);
+      expect(inRecord().autoMemory.value).toBe(auto ? 'on' : 'off');
+      expect([get(cookingSync).mode, get(autoMemorySetting)]).toEqual(['on', auto]);
+      expect(text()).not.toContain('Automatic memory is off');
+    });
+  }
+});
+
 describe('the synced copy makes no sense, on a device where sync is off', () => {
   const other = (content: string) => {
     const { kind, tags } = newest();

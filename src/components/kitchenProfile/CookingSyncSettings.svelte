@@ -364,8 +364,8 @@
     {:else if asking === 'replace'}
       <div role="group" aria-labelledby="sync-replace-question" class="flex flex-col gap-2">
         <p id="sync-replace-question" class="text-sm">
-          Replace your synced copy with what’s on this device? Your other devices keep what they
-          have and ask before syncing again.
+          Replace your synced copy with what’s on this device? Anything that’s only in the old copy
+          will be lost. Your other devices keep what they have and ask before syncing again.
         </p>
         <div class="flex flex-wrap gap-3">
           <button type="button" class="sync-action" on:click={replace}>Yes, replace it</button>

@@ -555,6 +555,23 @@ describe('the signer and the account', () => {
     expect(await one.sync()).toMatchObject({ mode: 'on', synced: true });
   });
 
+  for (const auto of ['on', 'off'] as const) {
+    it(`replacing it while syncing leaves automatic memory ${auto}`, async () => {
+      one.auto = auto;
+      one.set(4, [SOUP]);
+      await one.turnOn();
+      later();
+      const content = nip44.v2.encrypt('not a record', key);
+      const tags = sent[0].tags;
+      relays[0].events.push(
+        finalizeEvent({ kind: COOKING_SYNC_KIND, created_at: clock, tags, content }, alice)
+      );
+      expect(await one.sync()).toMatchObject({ synced: false, problem: 'unreadable' });
+      expect(await replaceCookingRecord(one.items, A)).toMatchObject({ synced: true });
+      expect([opened().autoMemory.value, one.auto]).toEqual([auto, auto]);
+    });
+  }
+
   it('test 12: a newer app’s record is not changed', async () => {
     one.set(4, []);
     await one.turnOn();

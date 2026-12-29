@@ -271,7 +271,7 @@
     <p>
       {#if $cookingSyncOn}
         Synced with your other devices, encrypted so only you can read them. Your dietary goal and
-        swaps stay on this device. Zap Cooking's servers don't keep a copy.
+        swaps stay on this device.
       {:else}
         Saved on this device for this account only. They aren't synced or published, and Zap
         Cooking's servers don't keep a copy.

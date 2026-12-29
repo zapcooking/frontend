@@ -259,6 +259,7 @@ async function walk(browser, name, options, theme) {
       await one.says('can’t be opened');
       await shot(one.sync, 'unreadable-sync-on');
       await one.tap('Replace it');
+      await one.says('only in the old copy will be lost');
       await shot(one.sync, 'replace-sync-on');
       await one.tap('Cancel');
     });
@@ -298,6 +299,8 @@ async function walk(browser, name, options, theme) {
       await two.ctx.unroute('**/api/time');
     });
     await step('lines that change while syncing', async () => {
+      await two.page.getByText('encrypted so only you can read them. Your dietary').waitFor();
+      if (await two.page.getByText('servers don').count()) throw new Error('says no server copy');
       await shot(two.page, 'page-syncing');
       await two.page.goto(BASE + '/my-kitchen/keepers', { waitUntil: 'domcontentloaded' });
       await two.page.getByText('Synced with your other devices, encrypted.').waitFor();
