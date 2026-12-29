@@ -567,24 +567,96 @@ describe('the composer', () => {
     expect(get(articles).map((d) => [d.id === id, d.content])).toEqual([[false, 'New words']]);
   });
 
-  it('lets you leave once a change to a published recipe is queued, and hears if it fails', async () => {
+  /** What a reload finds: storage as it is now, with nothing on the page saving on its way out. */
+  const storedRecipes = () =>
+    JSON.parse(localStorage.getItem(draftKey(RECIPE_DRAFTS, h.pubkey)) ?? '[]') as Array<{
+      id: string; title: string; address?: string; publishedAt?: number; images: string[];
+    }>;
+  const ownRecipe = () => ({
+    ...full, isFork: true, publishedAt: 1700000000, address: `30023:${h.pubkey}:bread-1`
+  });
+
+  it('keeps changes to a published recipe while a signing app is asked', async () => {
+    h.signer = Promise.resolve();
+    let answer!: (sig: string) => void;
+    h.sign = () => new Promise((done) => (answer = done));
+    try {
+      let draft: string | null = null;
+      await mount({
+        tab: 'recipes', lockedTab: 'recipes', live: true,
+        initialRecipeState: ownRecipe(), onRecipeDraftChange: (id) => (draft = id)
+      });
+      await publishRecipe();
+      await vi.waitFor(() => expect(answer).toBeTypeOf('function'));
+      // The browser unloads the page here. It's opened again as the same recipe, not a new one.
+      const [stored] = storedRecipes();
+      expect(stored).toMatchObject({
+        id: draft, title: 'Better bread', address: `30023:${h.pubkey}:bread-1`, publishedAt: 1700000000
+      });
+      h.posted.length = 0;
+      h.sent = { success: true };
+      answer('f'.repeat(128));
+      await vi.waitFor(() => expect(h.posted).toHaveLength(1));
+      expect(h.posted[0].tags).toContainEqual(['d', 'bread-1']);
+      await vi.waitFor(() => expect(storedRecipes()).toEqual([]));
+    } finally {
+      h.sign = async () => 'f'.repeat(128);
+    }
+  });
+
+  it("keeps changes to someone else's recipe at an address of your own", async () => {
+    h.signer = Promise.resolve();
+    h.sent = { success: true };
+    h.posted.length = 0;
+    const theirs = `30023:${'b'.repeat(64)}:bread-1`;
+    await mount({
+      tab: 'recipes', lockedTab: 'recipes', live: true, initialRecipeState: { ...ownRecipe(), address: theirs }
+    });
+    const title = container.querySelector<HTMLInputElement>('.mono-lf-title')!;
+    title.value = 'My bread';
+    title.dispatchEvent(new Event('input', { bubbles: true }));
+    title.dispatchEvent(new KeyboardEvent('keydown', { key: 's', metaKey: true, bubbles: true }));
+    const { address } = storedRecipes()[0];
+    expect(address).toMatch(new RegExp(`^30023:${h.pubkey}:`));
+    container.querySelector<HTMLButtonElement>('[data-mono="post"]')!.click();
+    await vi.waitFor(() => expect(h.posted).toHaveLength(1));
+    expect(h.posted[0].tags).toContainEqual(['d', address!.split(':')[2]]);
+  });
+
+  it('keeps the draft of a change to a published recipe that is queued, and hears if it fails', async () => {
     h.signer = Promise.resolve();
     h.sent = { success: false, queued: true };
     let naddr = '';
-    const handle = await mount({
+    await mount({
       tab: 'recipes', lockedTab: 'recipes', live: true,
-      initialRecipeState: { ...full, isFork: true },
+      initialRecipeState: ownRecipe(),
       onRecipePublished: (done) => (naddr = done.naddr)
     });
-    const publishing = publishRecipe();
-    expect(handle.hasUnsavedFork()).toBe(true);
-    await publishing;
+    await publishRecipe();
     await vi.waitFor(() => expect(naddr).not.toBe(''));
-    expect(handle.hasUnsavedFork()).toBe(false);
-    const { data } = nip19.decode(naddr) as { data: { identifier: string } };
-    h.gaveUp(`30023:${h.pubkey}:${data.identifier}`);
-    expect(handle.hasUnsavedFork()).toBe(true);
-    expect(container.textContent).toContain('Your changes are still here');
+    expect(h.queuedDraft?.id).toBe(storedRecipes()[0].id);
+    h.gaveUp(`30023:${h.pubkey}:bread-1`);
+    expect(container.textContent).toContain("It's saved in your drafts");
+    h.sent = { success: true };
+  });
+
+  it('makes no draft of a published recipe that was only looked at', async () => {
+    const handle = await mount({ tab: 'recipes', lockedTab: 'recipes', initialRecipeState: ownRecipe() });
+    container.querySelector<HTMLButtonElement>('[data-mono="subtab-preview"]')!.click();
+    handle.showDrafts();
+    container.querySelector<HTMLButtonElement>('.mono-drafts-new')!.click();
+    handle.destroy();
+    expect(storedRecipes()).toEqual([]);
+  });
+
+  it('keeps a picture that arrives after a published recipe was left', async () => {
+    const handle = await mount({ tab: 'recipes', lockedTab: 'recipes', initialRecipeState: ownRecipe() });
+    choose(recipePicker(), picture('late.jpg'));
+    handle.destroy();
+    h.uploads.find((u) => u.name === 'late.jpg')!.done('https://cdn.example/new.jpg');
+    await vi.waitFor(() =>
+      expect(storedRecipes()[0]?.images).toEqual(['https://cdn.example/b.jpg', 'https://cdn.example/new.jpg'])
+    );
   });
 
   it('leaves a queued recipe as it was sent, so the queue can delete its draft', async () => {
@@ -660,25 +732,6 @@ describe('the composer', () => {
     await vi.waitFor(() => expect(container.textContent).toContain('Recipe published!'));
     expect(drafts.at(-1)).toBeNull();
     expect(get(recipes)).toEqual([]);
-  });
-
-  it('does not say a change to a published recipe is saved', async () => {
-    const handle = await mount({
-      tab: 'recipes',
-      lockedTab: 'recipes',
-      initialRecipeState: { ...createEmptyRecipeState(), isFork: true, title: 'Live recipe' }
-    });
-    expect(handle.hasUnsavedFork()).toBe(false);
-    const title = container.querySelector<HTMLInputElement>('.mono-lf-title')!;
-    title.value = 'Changed';
-    title.dispatchEvent(new Event('input', { bubbles: true }));
-    title.dispatchEvent(new KeyboardEvent('keydown', { key: 's', metaKey: true, bubbles: true }));
-    expect(h.toasts.map(([, m]: [string, string]) => m).join()).not.toMatch(/Draft saved/);
-    expect(container.textContent).toContain('Not saved until you publish');
-    expect(handle.hasUnsavedFork()).toBe(true);
-    expect(handle.saveRecipeDraftNow()).toBe(false);
-    expect(get(recipes)).toEqual([]);
-    handle.destroy();
   });
 
   it('says so when a recipe draft in the address is gone', async () => {
