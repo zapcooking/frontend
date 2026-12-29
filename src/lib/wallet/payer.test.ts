@@ -223,6 +223,37 @@ describe('when something is missing', () => {
     expect(app.pays()).toBe('webln');
   });
 
+  it('a wallet here that takes over is told to connect', async () => {
+    let app = await load(extension({ isSidecar: true }));
+    app.store.addWallet(3, 'First', 'nostr+walletconnect://x');
+    app.payWithOutside('webln');
+    app = await reload();
+    const before = get(app.payerFellBack);
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(app.pays()).toBe('nwc');
+    expect(get(app.payerFellBack)).toBe(before + 1);
+  });
+
+  it("Bitcoin Connect's own copy of the connection is gone at once, before a reload can come", async () => {
+    await load();
+    localStorage.setItem('bc:config', '{"nwcUrl":"made up"}');
+    const { clearAccountLocalStorage } = await import('$lib/sessionCleanup');
+    clearAccountLocalStorage();
+    expect(localStorage.getItem('bc:config')).toBeNull();
+  });
+
+  it("an extension that never answers doesn't hold up the next account's balance", async () => {
+    const getBalance = vi.fn((): Promise<{ balance: number }> => new Promise(() => {}));
+    const app = await load(extension({ isSidecar: true, getBalance }));
+    void app.browserWallet.readWeblnBalance('press');
+    await vi.advanceTimersByTimeAsync(10);
+    app.user.set(YOU);
+    await vi.advanceTimersByTimeAsync(10);
+    expect(get(app.browserWallet.weblnBalanceLoading)).toBe(false);
+    getBalance.mockResolvedValue({ balance: 77 });
+    expect(await app.browserWallet.readWeblnBalance('press')).toBe(77);
+  });
+
   it('signing out forgets every connection', async () => {
     const app = await load(extension());
     await app.browserWallet.enableWebln();

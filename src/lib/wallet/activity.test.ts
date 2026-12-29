@@ -6,6 +6,8 @@ describe('what was written with a payment', () => {
     it(`shows ${comment}`, () => expect(activityMessage({ comment })).toBe(comment));
   for (const comment of ['Sent', 'Payment received', '⚡ zap from alice', 'lnbc10u1p3abc', 'LNURL1DP68', '{"kind":9734}', '[["p","x"]]', '  '])
     it(`leaves out ${comment}`, () => expect(activityMessage({ comment })).toBe(''));
+  it('leaves out what is not text', () =>
+    expect(activityMessage({ comment: { a: 1 } as never, description: 'Soup' })).toBe('Soup'));
   it("shows the wallet's description, but not next to a person", () => {
     expect(activityMessage({ description: 'Coffee' })).toBe('Coffee');
     expect(activityMessage({ description: 'Coffee', pubkey: 'a' })).toBe('');

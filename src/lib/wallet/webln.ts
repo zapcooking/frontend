@@ -170,6 +170,8 @@ export function startWebln(): void {
     // Never the previous account's.
     enabled = null;
     asked = false;
+    reading = null;
+    weblnBalanceLoading.set(false);
     weblnChecking.set(true);
     store('sessionStorage', BALANCE_SHARED_KEY, null);
     show(null);
@@ -180,6 +182,8 @@ export function startWebln(): void {
 
 // --- Balance ---
 
+/** Long enough to read and answer the extension's question. */
+const BALANCE_MS = 120_000;
 let asked = false;
 let reading: Promise<number | null> | null = null;
 
@@ -209,10 +213,15 @@ export async function readWeblnBalance(
   asked = true;
   const pubkey = get(userPublickey);
   if (why !== 'watch') weblnBalanceLoading.set(true);
-  reading = (async () => {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const mine = (async () => {
     try {
       if (!isWeblnConnected()) await connectWebln();
-      const sats = (await webln.getBalance!())?.balance;
+      const answer = await Promise.race([
+        webln.getBalance!(),
+        new Promise<null>((resolve) => (timer = setTimeout(() => resolve(null), BALANCE_MS)))
+      ]);
+      const sats = answer?.balance;
       if (get(userPublickey) !== pubkey || typeof sats !== 'number' || !Number.isFinite(sats)) return null;
       weblnBalance.set(sats);
       store('sessionStorage', BALANCE_SHARED_KEY, '1');
@@ -221,17 +230,22 @@ export async function readWeblnBalance(
     } catch (e) {
       // Anything but a no (locked, slow) may work next time.
       const said = e instanceof Error ? e.message : String(e);
-      if (/reject|denied|declin/i.test(said)) {
+      if (get(userPublickey) === pubkey && /reject|denied|declin/i.test(said)) {
         store('localStorage', BALANCE_DECLINED_KEY, '1');
         store('sessionStorage', BALANCE_SHARED_KEY, null);
       }
       return null;
     } finally {
-      reading = null;
-      weblnBalanceLoading.set(false);
+      clearTimeout(timer);
     }
   })();
-  return reading;
+  reading = mine;
+  void mine.finally(() => {
+    if (reading !== mine) return;
+    reading = null;
+    weblnBalanceLoading.set(false);
+  });
+  return mine;
 }
 
 // --- Receiving ---

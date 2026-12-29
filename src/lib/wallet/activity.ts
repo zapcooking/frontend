@@ -7,7 +7,8 @@ const NOT_A_MESSAGE =
 /** What was written with a payment, or nothing if all there is was made up by an app. */
 export function activityMessage(tx: Pick<Transaction, 'comment' | 'description' | 'pubkey'>): string {
   for (const text of [tx.comment, tx.pubkey ? undefined : tx.description]) {
-    const said = text?.trim();
+    // Kept from a payment's description, which can hold anything.
+    const said = typeof text === 'string' ? text.trim() : '';
     if (said && !NOT_A_MESSAGE.test(said)) return said;
   }
   return '';

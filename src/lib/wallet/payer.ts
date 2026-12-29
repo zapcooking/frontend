@@ -110,6 +110,9 @@ export function keepPick(restoredId: number): void {
   clearActiveWallet();
 }
 
+/** Goes up when a wallet here took over by itself, so that it gets connected. */
+export const payerFellBack = writable(0);
+
 /**
  * The pick pays while it's there. When it isn't (the extension is gone, or has no wallet
  * now) a wallet here pays instead, until it's back.
@@ -126,7 +129,10 @@ export function settlePayer(): void {
   if (active || get(hasUnopenedWallets)) return;
   const own = get(wallets);
   const next = own.find((w) => w.id === pick?.before) ?? own[0];
-  if (next) setActiveWallet(next.id);
+  if (next) {
+    setActiveWallet(next.id);
+    payerFellBack.update((n) => n + 1);
+  }
 }
 
 /** Extensions are there within moments of the page loading. */

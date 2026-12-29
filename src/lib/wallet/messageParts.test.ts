@@ -39,4 +39,5 @@ it('believes a sender only by their signature', () => {
   expect(signedWords(JSON.parse(JSON.stringify(zap)))).toEqual({ by: getPublicKey(key), said: PIC });
   expect(signedWords(JSON.parse(JSON.stringify({ ...zap, content: PIC + '?' })))).toBeUndefined();
   expect(signedWords({ kind: 9734, content: PIC, pubkey: getPublicKey(key) })).toBeUndefined();
+  expect(signedWords({ kind: 9734, content: 'Great soup', pubkey: getPublicKey(key) })).toBeUndefined();
 });

@@ -54,6 +54,17 @@
   $: unnamed = kind === 4 && !/^[0-9a-f]{16}$/.test(data);
   $: at = nwc ? saved?.nwc : saved?.spark[data];
   $: certain = !!at && (!nwc || isOf === true);
+  /** There is one NWC backup per account, so saving may take another wallet's place. */
+  $: replaces = nwc && !!at && !certain;
+  let asking = false;
+  $: if (!replaces) asking = false;
+  function save() {
+    if (replaces && !asking) asking = true;
+    else {
+      asking = false;
+      dispatch('save', wallet);
+    }
+  }
 </script>
 
 <section class="card" data-testid="wallet-backups">
@@ -102,15 +113,24 @@
     </div>
   </div>
   {#if canSave}
+    {#if asking && at}
+      <p role="alert">
+        Replace the backup from {day(at)}? If it's of another wallet, you need that wallet's connection string to get it
+        back.
+      </p>
+    {/if}
     <button
       type="button"
       class="wallet-big-btn"
       class:main={!certain}
-      disabled={busy}
-      on:click={() => dispatch('save', wallet)}
+      disabled={busy || !saved}
+      on:click={save}
     >
-      {busy ? 'Backing up...' : certain ? 'Back up again' : 'Back up to Nostr'}
+      {busy ? 'Backing up...' : asking ? 'Replace it' : certain ? 'Back up again' : 'Back up to Nostr'}
     </button>
+    {#if asking}
+      <button type="button" class="wallet-big-btn keep" on:click={() => (asking = false)}>Keep it</button>
+    {/if}
   {/if}
 </section>
 
@@ -176,6 +196,9 @@
     display: flex;
     gap: 0.625rem;
     color: var(--color-primary);
+  }
+  .keep {
+    margin-top: 0.5rem;
   }
   .state.good {
     color: var(--color-success);

@@ -11,7 +11,7 @@
     legacyBackupNoticePending,
     claimLegacyBackupNotice
   } from '$lib/wallet/legacyBackupNotice';
-  import { stackedDialog } from '$lib/wallet/stackedDialog';
+  import { stackedDialog, suspendWallet } from '$lib/wallet/stackedDialog';
   import Button from '../Button.svelte';
   import {
     wallets,
@@ -104,6 +104,7 @@
   import { ndk, ndkReady } from '$lib/nostr';
   import { nip19 } from 'nostr-tools';
   import { signedWords, type SignedWords } from '$lib/wallet/messageParts';
+  import { extensionPayment, trackExtensionPayment } from '$lib/wallet/extensionPayment';
   import LightningIcon from 'phosphor-svelte/lib/Lightning';
   import PlusIcon from 'phosphor-svelte/lib/Plus';
   import TrashIcon from 'phosphor-svelte/lib/Trash';
@@ -217,8 +218,15 @@
   let walletToDelete: { id: number; name: string; kind: number; data: string } | null = null;
   let deleteRelayBackups = false; // Checkbox state for also deleting relay backups
   let isDeletingWallet = false;
+  /** Removing it leaves nothing but the phrase, which they haven't said they wrote down. */
+  $: phraseIsAll =
+    walletToDelete?.kind === 4 &&
+    writtenFor !== walletToDelete.data &&
+    (activeBackup.is === 'missing' || deleteRelayBackups);
+  let phraseKept = false;
+  $: if (!phraseIsAll) phraseKept = false;
   /** There is one NWC backup: is it of the wallet being removed, or of another? */
-  let removalBackup: 'this' | 'other' | 'unsure' = 'unsure';
+  let removalBackup: 'this' | 'other' | 'maybe' | 'unsure' = 'unsure';
   let removalLook = 0;
   $: void lookAtRemoval(walletToDelete);
   async function lookAtRemoval(wallet: typeof walletToDelete) {
@@ -230,7 +238,7 @@
     const there = ours ? undefined : (await savedBackups(pubkey).catch(() => null))?.nwc;
     if (look !== removalLook) return;
     if (ours) removalBackup = 'this';
-    else if (ours === false && there) removalBackup = 'other';
+    else if (there) removalBackup = ours === false ? 'other' : 'maybe';
   }
 
   // Wallet options (shared between Spark and NWC)
@@ -315,13 +323,23 @@
   onDestroy(() => {
     closed = true;
     uncertainNwcBackup = null;
+    resumeWallet?.();
   });
   // It isn't the next account's.
   $: if (uncertainNwcBackup && uncertainNwcBackup.pubkey !== $userPublickey) uncertainNwcBackup = null;
+  let secretsOf = $userPublickey;
+  $: if ($userPublickey !== secretsOf) {
+    secretsOf = $userPublickey;
+    closeRevealMnemonicModal();
+  }
   let showDeleteAddressConfirmModal = false;
   let showRecoveryHelpModal = false;
   let showCheckRelayBackupsModal = false;
   let checkRelayBackupsWalletType: 'spark' | 'nwc' = 'spark';
+  // They look after their own keys, and focus.
+  let resumeWallet: (() => void) | null = null;
+  $: if (showRecoveryHelpModal || showCheckRelayBackupsModal) resumeWallet ??= suspendWallet();
+  else resumeWallet = (resumeWallet?.(), null);
   let availabilityCheckTimeout: ReturnType<typeof setTimeout> | null = null;
   let showSparkCreateConfirmModal = false;
 
@@ -567,6 +585,8 @@
   }
 
   function openSendView() {
+    // Closed while the extension was asked: its answer first.
+    if ($extensionPayment?.state === 'waiting' && $payer === 'webln') return;
     openedWith = $payer;
     resetSendModal();
     showReceiveModal = false;
@@ -872,6 +892,13 @@
    * Parse zap request from invoice description
    * Returns the relevant pubkey (recipient for outgoing, sender for incoming) and comment
    */
+  /** Who a zap request is from or to. Only when it's signed: a description can name anyone. */
+  function zapOf(request: { tags?: string[][] }, isIncoming: boolean) {
+    const signed = signedWords(request);
+    const pubkey = isIncoming ? signed?.by : request.tags?.find((t) => t[0] === 'p')?.[1];
+    return signed && pubkey ? { pubkey, isZap: true, comment: signed.said || undefined, signed } : null;
+  }
+
   function parseZapFromDescription(
     description: string,
     isIncoming: boolean
@@ -882,20 +909,7 @@
       // Try to parse as JSON (zap request event)
       const parsed = JSON.parse(description);
 
-      // Check if it's a kind 9734 zap request event
-      if (parsed.kind === 9734) {
-        const comment = parsed.content || undefined; // Zap comment is in content field
-        if (isIncoming) {
-          // For incoming zaps, the sender is the event author
-          return { pubkey: parsed.pubkey, isZap: true, comment, signed: signedWords(parsed) };
-        } else {
-          // For outgoing zaps, the recipient is in the 'p' tag
-          const pTag = parsed.tags?.find((t: string[]) => t[0] === 'p');
-          if (pTag && pTag[1]) {
-            return { pubkey: pTag[1], isZap: true, comment, signed: signedWords(parsed) };
-          }
-        }
-      }
+      return zapOf(parsed, isIncoming);
     } catch {
       // Not JSON, might be a plain description with embedded JSON
       // Try to find JSON object in the string (more permissive regex for nested objects)
@@ -903,15 +917,7 @@
       if (jsonMatch) {
         try {
           const parsed = JSON.parse(jsonMatch[0]);
-          const comment = parsed.content || undefined;
-          if (isIncoming) {
-            return { pubkey: parsed.pubkey, isZap: true, comment };
-          } else {
-            const pTag = parsed.tags?.find((t: string[]) => t[0] === 'p');
-            if (pTag && pTag[1]) {
-              return { pubkey: pTag[1], isZap: true, comment };
-            }
-          }
+          return zapOf(parsed, isIncoming);
         } catch {
           // Ignore nested parse errors
         }
@@ -1020,7 +1026,9 @@
           const payment = event.payment;
           const isReceived =
             payment?.paymentType === 'receive' || payment?.paymentType === 'received';
-          if (isReceived) {
+          const paid = payment?.details?.invoice;
+          // A zap can come in meanwhile.
+          if (isReceived && (!paid || paid.toLowerCase() === generatedInvoice.toLowerCase())) {
             invoicePaid = true;
             stopInvoicePolling();
             successMessage = `Payment received: ${receiveAmount.toLocaleString()} sats!`;
@@ -1789,6 +1797,12 @@
     }
   }
 
+  function trackSend() {
+    if ($payer !== 'webln') return null;
+    const amount = sendAmount > 0 ? `${sendAmount.toLocaleString()} sats` : 'a payment';
+    return trackExtensionPayment(isLightningAddress ? `${amount} to ${sendInput.trim()}` : amount);
+  }
+
   // Handle sending payment
   async function handleSend() {
     if (!sendInput.trim()) {
@@ -1813,6 +1827,8 @@
     isSending = true;
     sendError = '';
     sendSuccess = '';
+    const settled = trackSend();
+    let unclear = false;
 
     try {
       // For Lightning addresses, we need to pass the amount
@@ -1836,13 +1852,14 @@
           resetSendModal();
         }, 1500);
       } else if (result.status === 'pending') {
-        sendPending = true;
+        unclear = sendPending = true;
       } else {
         sendError = result.error || 'Payment failed';
       }
     } catch (e) {
       sendError = e instanceof Error ? e.message : 'Payment failed';
     } finally {
+      settled?.(unclear);
       isSending = false;
     }
   }
@@ -1878,6 +1895,8 @@
     isSending = true;
     sendError = '';
     sendSuccess = '';
+    const settled = trackSend();
+    let unclear = false;
     offerToConfirm = null;
 
     try {
@@ -1905,7 +1924,7 @@
           resetSendModal();
         }, 1500);
       } else if (result.status === 'pending') {
-        sendPending = true;
+        unclear = sendPending = true;
       } else {
         sendError = result.error || 'Payment failed';
       }
@@ -1947,6 +1966,7 @@
         }
       }
     } finally {
+      settled?.(unclear);
       isSending = false;
     }
   }
@@ -3000,6 +3020,30 @@
               {/if}
             </p>
           </div>
+          {#if $extensionPayment}
+            <div class="extension-payment" role="status">
+              {#if $extensionPayment.state === 'waiting'}
+                <Spinner size="20px" />
+                <p>Waiting for {found ?? 'your browser wallet'} to send {$extensionPayment.what}.</p>
+              {:else}
+                <WarningIcon size={20} weight="fill" class="flex-shrink-0" />
+                <div>
+                  <p>
+                    {found ?? 'Your browser wallet'} didn't say whether it sent {$extensionPayment.what}. Check there
+                    before you send it again.
+                  </p>
+                  <button type="button" on:click={() => extensionPayment.set(null)}>I checked</button>
+                </div>
+              {/if}
+            </div>
+          {/if}
+          {#if unclaimedDeposits.length > 0}
+            <button type="button" class="wallet-row backup missing" on:click={() => openView('switch')}>
+              <WarningIcon size={22} weight="fill" class="flex-shrink-0" />
+              <span class="wallet-row-name flex-1 min-w-0">Your Spark wallet has a deposit to claim</span>
+              <span class="wallet-row-action">Open</span>
+            </button>
+          {/if}
           {#if $payer && $userPublickey}
             <WalletZaps
               pubkey={$userPublickey}
@@ -4117,9 +4161,11 @@
           {/if}
         </div>
 
-        {#if walletToDelete.kind === 3 && removalBackup === 'other'}
+        {#if walletToDelete.kind === 3 && (removalBackup === 'other' || removalBackup === 'maybe')}
           <p class="text-sm text-caption mb-6">
-            There is a backup of another NWC wallet on Nostr. Backing this one up replaces it.
+            {removalBackup === 'other'
+              ? 'There is a backup of another NWC wallet on Nostr.'
+              : 'There is an NWC backup on Nostr that may be of another wallet.'} Backing this one up replaces it.
           </p>
         {/if}
         <!-- Only when the backup is known to be of this wallet -->
@@ -4130,6 +4176,16 @@
           >
             <input type="checkbox" bind:checked={deleteRelayBackups} class="accent-red-500" />
             Also delete relay backup
+          </label>
+        {/if}
+        <!-- The phrase would be the only way back -->
+        {#if phraseIsAll}
+          <label
+            class="flex items-center gap-2 mb-6 cursor-pointer text-sm"
+            style="color: var(--color-text-primary);"
+          >
+            <input type="checkbox" bind:checked={phraseKept} />
+            I saved the recovery phrase. Without it, the money in this wallet is lost.
           </label>
         {/if}
       {:else}
@@ -4147,7 +4203,7 @@
         </button>
         <button
           class="flex-1 px-4 py-2.5 rounded-lg bg-red-500 hover:bg-red-600 text-white font-medium text-sm transition-colors cursor-pointer disabled:opacity-50"
-          disabled={isDeletingWallet}
+          disabled={isDeletingWallet || (phraseIsAll && !phraseKept)}
           on:click={async () => {
             // Kept: closing the wallet meanwhile clears walletToDelete.
             const wallet = walletToDelete;
@@ -5457,25 +5513,22 @@
 />
 
 <!-- Refund Deposit Modal -->
-{#if showRefundModal && refundDeposit_}
+{#if showRefundModal && refundDeposit_ && portalTarget}
+  <div use:portal={portalTarget}>
   <div
-    class="fixed inset-0 bg-black/50 flex items-center justify-center z-50 p-4"
-    on:click|self={() => (showRefundModal = false)}
-    on:keydown={(e) => {
-      if (e.key === 'Escape') {
-        e.preventDefault();
-        e.stopPropagation();
-        showRefundModal = false;
-      }
-    }}
-    role="dialog"
-    aria-modal="true"
+    class="fixed inset-0 bg-black/50 flex items-center justify-center z-[10001] p-4"
+    on:click|self={() => !isRefunding && (showRefundModal = false)}
+    role="presentation"
   >
     <div
-      class="rounded-2xl p-6 max-w-md w-full"
+      class="rounded-2xl p-6 max-w-md w-full max-h-[90vh] overflow-y-auto"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="refund-title"
+      use:stackedDialog={{ onEscape: () => !isRefunding && (showRefundModal = false) }}
       style="background-color: var(--color-light-bg-secondary, var(--color-bg)); border: 1px solid var(--color-input-border);"
     >
-      <h3 class="text-lg font-semibold text-primary-color mb-4">Refund Deposit</h3>
+      <h3 id="refund-title" class="text-lg font-semibold text-primary-color mb-4">Refund Deposit</h3>
 
       <div class="space-y-4">
         <div class="p-3 rounded-lg bg-input">
@@ -5600,6 +5653,7 @@
         </div>
       </div>
     </div>
+  </div>
   </div>
 {/if}
 
@@ -5767,6 +5821,22 @@
     font-size: 0.9375rem;
     line-height: 1.5;
     color: var(--color-caption);
+  }
+  .extension-payment {
+    display: flex;
+    gap: 0.625rem;
+    margin-bottom: 1rem;
+    padding: 0.875rem 1rem;
+    border: 1px solid var(--color-input-border);
+    border-radius: 0.875rem;
+    font-size: 0.9375rem;
+    overflow-wrap: anywhere;
+    color: var(--color-text-primary);
+  }
+  .extension-payment button {
+    min-height: 2.75rem;
+    font-weight: 600;
+    color: var(--color-primary);
   }
   .wallet-outside .connected {
     display: inline-block;

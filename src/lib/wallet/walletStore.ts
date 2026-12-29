@@ -312,9 +312,12 @@ async function decryptPendingEnvelopes(pubkey: string): Promise<void> {
         // This session can open it, so it needn't be encrypted again.
         sealedDataById.set(pending.id, plaintext);
       }
+      // A slow signer is asked again meanwhile: an earlier answer opened it already, or it
+      // was removed.
+      const waiting = pendingEncrypted.find((w) => w.id === pending.id);
+      if (!waiting) continue;
       // Another may have been picked to pay while the signer was asked.
-      const active = pendingEncrypted.find((w) => w.id === pending.id)?.active ?? false;
-      mergeDecryptedWallet({ ...pending, active, data: plaintext });
+      mergeDecryptedWallet({ ...pending, active: waiting.active, data: plaintext });
       opened.add(pending.id);
       merged = true;
     } catch (e) {

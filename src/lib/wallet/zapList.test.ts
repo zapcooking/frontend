@@ -119,6 +119,17 @@ describe('the list', () => {
     expect(last).toMatchObject({ loading: false, more: false, failed: false });
   });
 
+  it("someone's zap wrapped again with another invoice is not another zap", async () => {
+    const real = nth(theirs, ME, 1, now - 50);
+    const request = real.tags.find((t) => t[0] === 'description')!;
+    const again = receipt(theirs, ME, { amount: '20n', asked: '2000', at: now - 40 });
+    again.tags = [...again.tags.filter((t) => t[0] !== 'description'), request];
+    relays = [again, real];
+    start();
+    await vi.advanceTimersByTimeAsync(200);
+    expect(last.zaps.map((z) => [z.id, z.amount])).toEqual([[real.id, 2]]);
+  });
+
   it('nothing in between is missing: older ones wait until both directions reach that far', async () => {
     // 60 received in the last minutes, and one sent long ago.
     relays = Array.from({ length: 60 }, (_, i) => nth(theirs, ME, i, now - 100 - i));

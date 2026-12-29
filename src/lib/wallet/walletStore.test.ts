@@ -90,6 +90,27 @@ beforeEach(async () => {
 });
 
 describe('at-rest encryption of NWC connection strings', () => {
+  it('a signer that takes its time does not change which wallet is active', async () => {
+    store.set(
+      'zapcooking_wallets',
+      JSON.stringify([
+        { id: 1, kind: 3, name: 'Alby', active: true, data: { enc: 'CIPHER', method: 'nip44v2' } },
+        { id: 2, kind: 4, name: 'Spark', active: false, data: 'spark' }
+      ])
+    );
+    const answers: ((v: string) => void)[] = [];
+    encryption.decrypt.mockImplementation(() => new Promise((r) => answers.push(r)));
+    fakeNdk.signer = {};
+    userPubkeyStore.set(fakePubkey);
+    await vi.advanceTimersByTimeAsync(11_000);
+    expect(answers.length).toBeGreaterThan(1);
+    for (const answer of answers) {
+      answer(NWC_URL);
+      await vi.advanceTimersByTimeAsync(1);
+    }
+    expect(get(mod.wallets).filter((w) => w.active).map((w) => w.name)).toEqual(['Alby']);
+  });
+
   it('persists kind-3 NWC data as an envelope and leaves other kinds plaintext', async () => {
     // Legacy plaintext seed: one NWC wallet, one Spark marker
     store.set(

@@ -58,7 +58,7 @@ import {
   isWeblnConnected,
   readWeblnBalance
 } from './webln';
-import { keepPick, payer, payWithWallet, settlePayer, startPayer } from './payer';
+import { keepPick, payer, payWithWallet, settlePayer, startPayer, payerFellBack } from './payer';
 
 // Import Spark functions
 import {
@@ -487,11 +487,12 @@ export async function sendPayment(
             const lnAddrResult = await payNwcLightningAddress(
               invoice,
               metadata.amount,
-              metadata?.comment
+              metadata?.comment,
+              wallet.data
             );
             result = fromPreimage(lnAddrResult.preimage);
           } else {
-            result = fromPreimage((await payNwcInvoice(invoice)).preimage);
+            result = fromPreimage((await payNwcInvoice(invoice, wallet.data)).preimage);
           }
           break;
 
@@ -706,7 +707,7 @@ export interface Transaction {
   signed?: SignedWords; // What the sender's signature proves they wrote
   walletId?: number; // ID of wallet this transaction belongs to
   sdkPaymentId?: string; // Spark: the SDK payment this local pending row stands for
-  zap?: { post?: string; anonymous?: boolean }; // Read from a public zap receipt: `id` is the receipt's
+  zap?: { request: string; post?: string; anonymous?: boolean }; // Read from a public zap receipt: `id` is the receipt's
 }
 
 /**
@@ -1044,9 +1045,9 @@ function mapSparkPayment(p: any): Transaction {
       if (meta.nostrZapRequest) {
         try {
           const zapReq = JSON.parse(meta.nostrZapRequest);
-          if (zapReq.pubkey) pubkey = zapReq.pubkey;
-          if (!comment && zapReq.content) comment = zapReq.content;
           signed = signedWords(zapReq);
+          if (signed) pubkey = signed.by;
+          if (!comment && signed?.said) comment = signed.said;
         } catch {
           // Invalid zap request JSON
         }
@@ -1287,11 +1288,14 @@ async function restoreActiveWallet(options: InitializeWalletOptions = {}): Promi
 // Encrypted NWC wallets may decrypt after init (vault unlock, NIP-07
 // extension ready late) — restore connectivity as soon as they appear.
 if (typeof window !== 'undefined') {
-  walletsDecrypted.subscribe(() => {
-    if (isInitialized) {
-      void restoreActiveWallet({ deferSpark: true });
-    }
-  });
+  // Or one here starts to pay because the browser wallet is gone.
+  for (const change of [walletsDecrypted, payerFellBack]) {
+    change.subscribe(() => {
+      if (isInitialized) {
+        void restoreActiveWallet({ deferSpark: true });
+      }
+    });
+  }
 }
 
 /** The active wallet is a Spark one that isn't connected: put off, or failed. */

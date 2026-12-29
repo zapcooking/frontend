@@ -260,3 +260,65 @@ it("a payment whose sender's key is made up is listed without a sender", async (
   expect(document.querySelectorAll('[data-testid="wallet-tx"]')).toHaveLength(2);
   expect(text()).toContain('Soup');
 });
+
+it("saving over a backup that may be another wallet's asks first", async () => {
+  m.savedAt = 1;
+  m.isOf = null;
+  await toBackup();
+  await press('Back up to Nostr');
+  expect(text()).toContain('Replace the backup from');
+  expect(m.save).not.toHaveBeenCalled();
+  await press('Keep it');
+  expect(text()).not.toContain('Replace the backup from');
+  await press('Back up to Nostr');
+  await press('Replace it');
+  expect(m.save).toHaveBeenCalledTimes(1);
+});
+
+it('a Spark wallet with nothing but its phrase is removed only once they say they have it', async () => {
+  const { activeWallet } = await import('$lib/wallet');
+  const store = activeWallet as unknown as { set: (w: object) => void };
+  store.set({ id: 9, kind: 4, name: 'Spark', active: true, data: 'a1b2c3d4e5f60718' });
+  await wait(60);
+  await press('Wallet settings');
+  await press('Remove wallet');
+  const remove = () => named('Remove')[0];
+  const box = () => [...document.querySelectorAll('label')].find((l) => /saved the recovery phrase/.test(l.textContent!));
+  const others = [...document.querySelectorAll<HTMLInputElement>('input.accent-red-500')];
+  if (!box()) others[0].click();
+  await wait();
+  expect(remove().disabled).toBe(true);
+  box()!.querySelector('input')!.click();
+  await wait();
+  expect(remove().disabled).toBe(false);
+  store.set({ id: 7, kind: 3, name: 'Kitchen', active: true, data: m.connection });
+});
+
+it('a payment the extension was asked for is still there after closing the wallet', async () => {
+  const { activeWallet } = await import('$lib/wallet');
+  const { payer } = await import('$lib/wallet/payer');
+  const { trackExtensionPayment } = await import('$lib/wallet/extensionPayment');
+  const own = { id: 7, kind: 3, name: 'Kitchen', active: true, data: m.connection };
+  const set = (store: unknown, value: unknown) => (store as { set: (v: unknown) => void }).set(value);
+  modal.$destroy();
+  set(activeWallet, null);
+  set(payer, 'webln');
+  try {
+    const settled = trackExtensionPayment('1,000 sats to cook@example.com');
+    modal = new WalletModal({ target: document.body });
+    await wait(60);
+    expect(text()).toContain('to send 1,000 sats to cook@example.com');
+    await press('Send');
+    expect(document.querySelector('.send-view')).toBeNull();
+    settled(true);
+    await wait();
+    expect(text()).toContain("didn't say whether it sent 1,000 sats");
+    await press('I checked');
+    expect(text()).not.toContain('1,000 sats');
+    await press('Send');
+    expect(document.querySelector('.send-view')).toBeTruthy();
+  } finally {
+    set(payer, 'nwc');
+    set(activeWallet, own);
+  }
+});

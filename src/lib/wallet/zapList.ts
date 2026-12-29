@@ -65,7 +65,7 @@ export function zapFrom(receipt: Receipt, me: string, now = Date.now() / 1000): 
     timestamp: receipt.created_at,
     status: 'completed',
     pubkey: anonymous ? undefined : incoming ? request.pubkey : to,
-    zap: { post: postOf(request.tags), anonymous }
+    zap: { request: request.id, post: postOf(request.tags), anonymous }
   };
 }
 
@@ -85,8 +85,13 @@ export function watchZaps(
   show: (list: ZapList) => void
 ): { more: () => void; stop: () => void } {
   const relays = buildPoolRelaySet(ndk, ZAP_AGGREGATOR_RELAYS);
-  /** One payment is one row, whichever way its receipts came. */
-  const byInvoice = new Map<string, Transaction>();
+  /**
+   * One zap request is one row, whichever way its receipts came. Requests are public, so
+   * anyone can wrap one in a new receipt: the first is kept.
+   */
+  const rows = new Map<string, Transaction>();
+  /** And an invoice belongs to one request. */
+  const requestOf = new Map<string, string>();
   const directions = [{ '#p': [me] }, { '#P': [me] }].map((by: NDKFilter) => ({
     by,
     seen: new Set<string>(),
@@ -106,7 +111,7 @@ export function watchZaps(
     // One direction can reach further back than the other: up to there, nothing is missing.
     const from = loading ? 0 : Math.max(0, ...directions.map((d) => (d.done ? 0 : (d.until ?? 0))));
     show({
-      zaps: [...byInvoice.values()]
+      zaps: [...rows.values()]
         .filter((z) => z.timestamp >= from)
         .sort((a, b) => b.timestamp - a.timestamp),
       loading,
@@ -119,8 +124,12 @@ export function watchZaps(
     const zap = zapFrom(receipt, me);
     if (!zap) return;
     const invoice = tag(receipt.tags, 'bolt11')!.toLowerCase();
-    if (byInvoice.has(invoice)) return;
-    byInvoice.set(invoice, zap);
+    const request = zap.zap!.request;
+    if ((requestOf.get(invoice) ?? request) !== request) return;
+    const shown = rows.get(request);
+    if (shown && shown.timestamp <= zap.timestamp) return;
+    requestOf.set(invoice, request);
+    rows.set(request, zap);
     drawing ??= setTimeout(draw, 100);
   }
 

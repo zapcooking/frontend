@@ -16,12 +16,11 @@ export interface SignedWords {
 
 /**
  * A payment's description can name anyone as the sender. This is only what they signed
- * themselves, or nothing. Asked for words with a link in them: the rest needs no proof.
+ * themselves, or nothing.
  */
 export function signedWords(zapRequest: unknown): SignedWords | undefined {
   const request = zapRequest as Event | null;
   if (request?.kind !== 9734 || typeof request.content !== 'string') return undefined;
-  if (!/https?:/i.test(request.content)) return undefined;
   try {
     return verifyEvent(request) ? { by: request.pubkey, said: request.content } : undefined;
   } catch {

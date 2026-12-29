@@ -217,6 +217,8 @@ onAccountDataReset(() => {
   let kept = false;
   try {
     kept = localStorage.getItem(LIBRARY_KEY) !== null;
+    // Now: the page may reload before the library is there to do it.
+    localStorage.removeItem(LIBRARY_KEY);
   } catch {
     // Storage blocked: nothing was kept.
   }
