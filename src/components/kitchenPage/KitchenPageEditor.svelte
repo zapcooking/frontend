@@ -96,6 +96,8 @@
   }
 
   let linksPart: KitchenLinks | undefined;
+  /** Then that part stays where it is, even without a blog and links. */
+  let deleteAsked = false;
 
   function fill(settings: PageSettings) {
     linksPart?.saving();
@@ -441,7 +443,7 @@
       most={MAX_COLLECTIONS}
       bind:chosen={collections}
     />
-    {#if blog || linked.length}
+    {#if blog || linked.length || deleteAsked}
       <KitchenLinks
         bind:this={linksPart}
         {pubkey}
@@ -450,6 +452,7 @@
         ownState={options}
         bind:linked
         bind:known
+        bind:deleteAsked
       />
     {/if}
     <KitchenMoreLinks bind:rows={places} />
@@ -481,7 +484,7 @@
     >
   {/if}
   <KitchenBlog {pubkey} name={editor?.name ?? null} bind:proven={blog} />
-  {#if blog === null && !linked.length}
+  {#if blog === null && !linked.length && !deleteAsked}
     <!-- Only offers to delete a list from an earlier blog, so connecting one comes first. -->
     <KitchenLinks {pubkey} {blog} own={recipes} ownState={options} bind:linked bind:known />
   {/if}
