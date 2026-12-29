@@ -77,9 +77,11 @@ import {
 import { userPublickey } from '$lib/nostr';
 import {
   conversionDestinedForBitcoin,
+  extractSparkConversion,
   extractSparkPaymentAsset,
-  extractSparkPaymentConversionFrom,
-  extractSparkPaymentSats
+  extractSparkPaymentSats,
+  isTokenPayment,
+  type SparkConversion
 } from './sparkPayment';
 
 /**
@@ -697,7 +699,10 @@ export interface Transaction {
     amount: string; // base units; preserve precision beyond JavaScript's safe integer range
     decimals: number;
   };
-  conversionFrom?: string;
+  /** Spark: it was converted on the way, or was only a conversion. */
+  conversion?: SparkConversion;
+  via?: 'lightning' | 'spark' | 'token'; // Spark: how it traveled
+  paymentHash?: string; // Spark, whose `id` is its own
   description?: string;
   comment?: string; // Zap comment from kind 9734 content field
   timestamp: number; // unix timestamp
@@ -938,7 +943,7 @@ export function clearPendingTransactions(): void {
 /**
  * Map a Spark payment object to our Transaction type
  */
-function mapSparkPayment(p: any): Transaction {
+export function mapSparkPayment(p: any): Transaction {
   const paymentType = p.paymentType || p.payment_type || p.type || '';
   const isIncoming =
     paymentType === 'received' ||
@@ -950,9 +955,16 @@ function mapSparkPayment(p: any): Transaction {
   // USDB that was spent. Denominating both legs in the token made a
   // USD-mode round-trip read as two identical "$12.61 USDB" credits.
   const toBitcoin = conversionDestinedForBitcoin(p);
-  const asset = toBitcoin ? undefined : extractSparkPaymentAsset(p);
-  const conversionFrom = extractSparkPaymentConversionFrom(p);
+  let asset = toBitcoin ? undefined : extractSparkPaymentAsset(p);
+  const conversion = extractSparkConversion(p, isIncoming);
   const amountSat = extractSparkPaymentSats(p, !!asset || toBitcoin);
+  let amount = Number(amountSat);
+  // Until it's converted, or if it couldn't be, what they have is what went in.
+  if (conversion?.from && conversion.status !== 'completed' && (isIncoming || conversion.own)) {
+    const sats = conversion.from.ticker === 'BTC';
+    asset = sats ? undefined : conversion.from;
+    if (sats) amount = Number(conversion.from.amount);
+  }
   let timestamp = p.createdAt || p.created_at || p.timestamp || p.time || 0;
   if (timestamp > 4102444800) timestamp = Math.floor(timestamp / 1000);
   const feesMsat = p.feesMsat || p.fees_msat || p.feesMSat || 0;
@@ -1068,13 +1080,15 @@ function mapSparkPayment(p: any): Transaction {
     txid,
     isOnchain: isOnchain || undefined,
     type: isIncoming ? 'incoming' : ('outgoing' as 'incoming' | 'outgoing'),
-    amount: Number(amountSat),
+    amount,
     asset,
-    conversionFrom,
+    conversion,
+    via: isTokenPayment(p) ? 'token' : p.method === 'spark' ? 'spark' : 'lightning',
+    paymentHash: p.details?.htlcDetails?.paymentHash || p.paymentHash || p.payment_hash,
     description: p.description || p.memo || p.bolt11?.substring(0, 20),
     comment,
     timestamp: timestamp || Math.floor(Date.now() / 1000),
-    fees: asset || conversionFrom ? undefined : feesSat,
+    fees: asset || conversion ? undefined : feesSat,
     status,
     pubkey,
     signed

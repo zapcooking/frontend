@@ -4,7 +4,15 @@
   import { nip19 } from 'nostr-tools';
   import type { Transaction } from '$lib/wallet/walletManager';
   import { mutedAuthors } from '$lib/mutedAuthors';
-  import { activityMessage, activityTime, formatActivityAmount } from '$lib/wallet/activity';
+  import {
+    activityMessage,
+    activityStatus,
+    activityTime,
+    conversionNote,
+    formatActivityAmount,
+    formatAsset,
+    swapTitle
+  } from '$lib/wallet/activity';
   import CustomAvatar from '../CustomAvatar.svelte';
   import CustomName from '../CustomName.svelte';
   import WalletMessage from './WalletMessage.svelte';
@@ -25,8 +33,10 @@
   const dispatch = createEventDispatcher<{ toggle: void; copy: string }>();
 
   $: incoming = tx.type === 'incoming';
-  // Sats that became dollars, or the other way around, in the same wallet.
-  $: swap = !!tx.conversionFrom && incoming;
+  // Sats that became dollars, or the other way around, with nobody else in it.
+  $: swap = tx.conversion?.own ? tx.conversion : null;
+  $: note = conversionNote(tx, amountsVisible);
+  $: standing = activityStatus(tx);
   $: onchain = !!tx.txid || !!tx.isOnchain;
   // It comes from an invoice's description, which can say anything.
   $: pubkey = /^[0-9a-f]{64}$/.test(tx.pubkey ?? '') ? tx.pubkey : undefined;
@@ -34,7 +44,7 @@
   $: message = pubkey && $mutedAuthors.has(pubkey) ? '' : activityMessage({ ...tx, pubkey });
   // Named in the payment isn't enough: anyone can write that.
   $: from = tx.signed && tx.signed.said.trim() === message ? tx.signed.by : null;
-  $: title = tx.zap?.anonymous ? 'Anonymous' : swap ? `Converted from ${tx.conversionFrom}` : incoming ? 'Received' : 'Sent';
+  $: title = tx.zap?.anonymous ? 'Anonymous' : swap ? swapTitle(swap) : incoming ? 'Received' : 'Sent';
   $: tone = state === 'pending' ? 'waiting' : swap ? 'swap' : incoming ? 'in' : 'out';
   $: amount = `${swap ? '' : incoming ? '+' : '-'}${
     amountsVisible ? formatActivityAmount(tx) : `••• ${tx.asset?.ticker || 'sats'}`
@@ -70,12 +80,17 @@
       {:else if pubkey || tx.zap}
         <div class="small">{incoming ? 'Zapped you' : 'You zapped'}</div>
       {/if}
+      {#if note}<div class="small">{note}</div>{/if}
       {#if state === 'pending'}
-        <div class="small waiting-text">{incoming ? 'Receiving payment...' : 'Sending payment...'}</div>
+        <div class="small waiting-text">
+          {standing?.waiting ? standing.text : incoming ? 'Receiving payment...' : 'Sending payment...'}
+        </div>
       {:else if state === 'sent'}
         <div class="small">Payment sent</div>
-      {:else if tx.status === 'failed'}
-        <div class="small failed">Failed · {activityTime(tx.timestamp)}</div>
+      {:else if standing}
+        <div class="small" class:failed={standing.bad} class:waiting-text={standing.waiting}>
+          {standing.text.replace(/\.+$/, '')} · {activityTime(tx.timestamp)}
+        </div>
       {:else}
         <div class="small">
           {activityTime(tx.timestamp)}{#if tx.fees && amountsVisible}{' · '}Fee: {tx.fees.toLocaleString()} sats{/if}
@@ -97,17 +112,38 @@
 
   {#if expanded}
     <dl class="details">
-      <div><dt>Status</dt><dd class:failed={tx.status === 'failed'}>{tx.status === 'failed' ? 'Failed' : 'Completed'}</dd></div>
-      <div><dt>Type</dt><dd>{tx.zap ? 'Zap' : onchain ? 'On-chain' : tx.asset?.ticker || 'Lightning'}</dd></div>
+      <div>
+        <dt>Status</dt>
+        <dd class:failed={standing?.bad}>{standing ? standing.text.replace(/\.+$/, '') : 'Completed'}</dd>
+      </div>
+      <div>
+        <dt>Type</dt>
+        <dd>
+          {tx.zap
+            ? 'Zap'
+            : swap
+              ? 'Swap'
+              : onchain
+                ? 'On-chain'
+                : tx.via === 'spark'
+                  ? 'Spark'
+                  : tx.via === 'lightning'
+                    ? 'Lightning'
+                    : tx.asset?.ticker || 'Lightning'}
+        </dd>
+      </div>
+      {#if amountsVisible && tx.conversion?.fees.length}
+        <div><dt>Conversion fee</dt><dd>{tx.conversion.fees.map(formatAsset).join(' + ')}</dd></div>
+      {/if}
       {#if tx.fees && amountsVisible}
         <div><dt>{onchain ? 'Network fee' : 'Fee'}</dt><dd>{tx.fees.toLocaleString()} sats</dd></div>
       {/if}
       <div><dt>Date</dt><dd>{new Date(tx.timestamp * 1000).toLocaleString()}</dd></div>
       {#if !tx.zap && (tx.txid || !onchain)}
-        {@const id = tx.txid ?? tx.id}
-        {@const what = tx.txid ? 'transaction ID' : 'payment hash'}
+        {@const id = tx.txid ?? tx.paymentHash ?? tx.id}
+        {@const what = tx.txid ? 'transaction ID' : tx.via && !tx.paymentHash ? 'payment ID' : 'payment hash'}
         <div class="long">
-          <dt>{tx.txid ? 'Transaction ID' : 'Payment hash'}</dt>
+          <dt>{what[0].toUpperCase() + what.slice(1)}</dt>
           <dd>
             <code>{id}</code>
             <button type="button" class="copy" on:click={() => dispatch('copy', id)} title="Copy {what}" aria-label="Copy {what}">

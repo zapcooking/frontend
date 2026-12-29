@@ -151,10 +151,15 @@
     z-index: 1;
     cursor: pointer;
   }
+  /* One line, cut short: all of it is shown before it opens. */
   .link {
-    display: inline;
+    display: inline-block;
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    vertical-align: bottom;
     text-align: start;
-    overflow-wrap: anywhere;
     color: var(--color-primary);
     text-decoration: underline;
     text-underline-offset: 0.15em;
