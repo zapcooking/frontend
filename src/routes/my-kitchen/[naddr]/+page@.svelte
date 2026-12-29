@@ -19,7 +19,7 @@
   import DotsThreeIcon from 'phosphor-svelte/lib/DotsThree';
   import SharePackModal from '../../../components/SharePackModal.svelte';
   import type { RecipePackSource } from '$lib/recipePack';
-  import BookmarkIcon from 'phosphor-svelte/lib/BookmarkSimple';
+  import BookmarkIcon from '../../../components/icons/BookmarkIcon.svelte';
   import PinIcon from 'phosphor-svelte/lib/PushPin';
   import CloudSlashIcon from 'phosphor-svelte/lib/CloudSlash';
   import { DEFAULT_LIST_ID, cookbookStore, getCookbookCoverImage, type CookbookList, type SavedListView } from '$lib/stores/cookbookStore';

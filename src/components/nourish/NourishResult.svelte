@@ -22,7 +22,7 @@
   import LeafIcon from 'phosphor-svelte/lib/Leaf';
   import ArrowUpIcon from 'phosphor-svelte/lib/ArrowUp';
   import SparkleIcon from 'phosphor-svelte/lib/Sparkle';
-  import ArrowClockwiseIcon from 'phosphor-svelte/lib/ArrowClockwise';
+  import RefreshIcon from '../icons/RefreshIcon.svelte';
   import type { NourishScores, NourishMacros, IngredientSignal } from '$lib/nourish/types';
   import { macrosRowView } from '$lib/nourish/macrosDisplay';
   import type { FlagTarget, NourishDimension } from '$lib/nourish/flagSubmit';
@@ -303,7 +303,7 @@
         disabled={isRescoring}
       >
         {#if isRescoring}
-          <ArrowClockwiseIcon size={12} class="nr-spin" />
+          <RefreshIcon size={12} class="nr-spin" />
           Updating…
         {:else}
           Upgrade
@@ -434,10 +434,10 @@
           title="Compute a fresh Nourish profile for this recipe"
         >
           {#if isRescoring}
-            <ArrowClockwiseIcon size={12} class="nr-spin" />
+            <RefreshIcon size={12} class="nr-spin" />
             Rescoring…
           {:else}
-            <ArrowClockwiseIcon size={12} />
+            <RefreshIcon size={12} />
             Rescore
           {/if}
         </button>

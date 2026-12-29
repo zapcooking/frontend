@@ -257,14 +257,14 @@ import SmileyIcon from 'phosphor-svelte/lib/Smiley';
 import GlobeIcon from 'phosphor-svelte/lib/Globe';
 import StorefrontIcon from 'phosphor-svelte/lib/Storefront';
 import SparkleIcon from 'phosphor-svelte/lib/Sparkle';
-import LightningIcon from 'phosphor-svelte/lib/Lightning';
+import ZapIcon from '../../components/icons/ZapIcon.svelte';
 import ClockIcon from 'phosphor-svelte/lib/Clock';
 import CalendarBlankIcon from 'phosphor-svelte/lib/CalendarBlank';
 import FolderSimpleIcon from 'phosphor-svelte/lib/FolderSimple';
 import CloudCheckIcon from 'phosphor-svelte/lib/CloudCheck';
 import CloudArrowUpIcon from 'phosphor-svelte/lib/CloudArrowUp';
 import DeviceMobileIcon from 'phosphor-svelte/lib/DeviceMobile';
-import ArrowsClockwiseIcon from 'phosphor-svelte/lib/ArrowsClockwise';
+import RefreshIcon from '../../components/icons/RefreshIcon.svelte';
 import TrashIcon from 'phosphor-svelte/lib/Trash';
 import ArrowLeftIcon from 'phosphor-svelte/lib/ArrowLeft';
 import ArrowRightIcon from 'phosphor-svelte/lib/ArrowRight';
@@ -3941,7 +3941,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
     const syncBtn = document.createElement('button');
     syncBtn.type = 'button';
     syncBtn.className = 'tool-btn mono-icon-btn mono-drafts-sync';
-    syncBtn.append(ph(ArrowsClockwiseIcon, 16), document.createTextNode('Sync now'));
+    syncBtn.append(ph(RefreshIcon, 16), document.createTextNode('Sync now'));
     syncBtn.disabled = !mountOwner;
     syncBtn.title = mountOwner ? 'Send changed drafts to your relays and read theirs' : 'Sign in to sync drafts';
     syncBtn.addEventListener('click', async () => {
@@ -8081,7 +8081,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
     head.className = 'mono-zap-poll-head';
     const left = document.createElement('span');
     left.className = 'mono-zap-poll-label';
-    left.append(ph(LightningIcon, 16, 'fill'), document.createTextNode('Zap Poll'));
+    left.append(ph(ZapIcon, 16, 'fill'), document.createTextNode('Zap Poll'));
     const toggle = document.createElement('input');
     toggle.type = 'checkbox';
     toggle.checked = isZap;

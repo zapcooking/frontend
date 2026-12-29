@@ -6,7 +6,7 @@
    * the same list the iOS client reads.
    */
   import type { NDKEvent } from '@nostr-dev-kit/ndk';
-  import BookmarkIcon from 'phosphor-svelte/lib/Bookmark';
+  import BookmarkIcon from './icons/BookmarkIcon.svelte';
   import { noteBookmarksStore } from '$lib/noteBookmarksStore';
   import { userPublickey } from '$lib/nostr';
   import { requireAuth, isSignedIn } from '$lib/auth/requireAuth';

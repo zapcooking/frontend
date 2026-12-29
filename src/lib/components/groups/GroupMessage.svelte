@@ -5,7 +5,7 @@
 	import NoteContent from '../../../components/NoteContent.svelte';
 	import SensitiveCover from '../../../components/SensitiveCover.svelte';
 	import ZapModal from '../../../components/ZapModal.svelte';
-	import LightningIcon from 'phosphor-svelte/lib/Lightning';
+	import ZapIcon from '../../../components/icons/ZapIcon.svelte';
 	import { NDKEvent } from '@nostr-dev-kit/ndk';
 	import { ndk, userPublickey } from '$lib/nostr';
 	import { formatAmount } from '$lib/utils';
@@ -13,7 +13,7 @@
 	import { canOneTapZap, sendOneTapZap, getOneTapAmount } from '$lib/oneTapZap';
 	import { requestZapReceipts, zapReceiptStore } from '$lib/stores/groupZapReceipts';
 
-	import ArrowClockwiseIcon from 'phosphor-svelte/lib/ArrowClockwise';
+	import RefreshIcon from '../../../components/icons/RefreshIcon.svelte';
 
 	export let id: string;
 	export let sender: string;
@@ -136,7 +136,7 @@
 					disabled={isZapping || isOwn}
 					title={isOwn ? "You can't zap your own message" : canOneTapZap() ? `Zap ${getOneTapAmount()} sats` : 'Send Lightning zap'}
 				>
-					<LightningIcon class="w-3 h-3 {isZapping ? 'animate-pulse' : ''}" weight={hasZaps ? 'fill' : 'regular'} />
+					<ZapIcon class="w-3 h-3 {isZapping ? 'animate-pulse' : ''}" weight={hasZaps ? 'fill' : 'regular'} />
 					{#if hasZaps}
 						<span class="text-[10px] font-medium">{formatAmount(totalAmount)}</span>
 					{/if}
@@ -163,7 +163,7 @@
 						style="color: var(--color-primary);"
 						on:click={() => onRetry?.(tempId ?? '', content)}
 					>
-						<ArrowClockwiseIcon size={10} />
+						<RefreshIcon size={10} />
 						Retry
 					</button>
 				{/if}

@@ -1,5 +1,5 @@
 <script lang="ts">
-  import LightningIcon from 'phosphor-svelte/lib/Lightning';
+  import ZapIcon from '../../components/icons/ZapIcon.svelte';
   import CreditCardIcon from 'phosphor-svelte/lib/CreditCard';
   import CheckCircleIcon from 'phosphor-svelte/lib/CheckCircle';
   import { paymentStore, currentPricing, formatSats, formatUSD, type PaymentMethod, type Tier, type PricingPeriod } from './paymentStore';
@@ -74,7 +74,7 @@
 
       <div class="flex items-start gap-4">
         <div class="w-12 h-12 rounded-full bg-orange-100 dark:bg-orange-900/50 flex items-center justify-center flex-shrink-0">
-          <LightningIcon size={24} weight="fill" class="text-orange-500" />
+          <ZapIcon size={24} weight="fill" class="text-orange-500" />
         </div>
         <div class="flex-1">
           <div class="flex items-center gap-2 mb-1">

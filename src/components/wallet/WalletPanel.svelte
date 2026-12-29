@@ -119,7 +119,7 @@
   import { qr } from '@svelte-put/qr/svg';
   import { ndk, ndkReady } from '$lib/nostr';
   import { nip19 } from 'nostr-tools';
-  import LightningIcon from 'phosphor-svelte/lib/Lightning';
+  import ZapIcon from '../icons/ZapIcon.svelte';
   import WalletIcon from 'phosphor-svelte/lib/Wallet';
   import PlusIcon from 'phosphor-svelte/lib/Plus';
   import TrashIcon from 'phosphor-svelte/lib/Trash';
@@ -134,7 +134,7 @@
   import EyeIcon from 'phosphor-svelte/lib/Eye';
   import EyeClosedIcon from 'phosphor-svelte/lib/EyeClosed';
   import EyeSlashIcon from 'phosphor-svelte/lib/EyeSlash';
-  import ArrowClockwiseIcon from 'phosphor-svelte/lib/ArrowClockwise';
+  import RefreshIcon from '../icons/RefreshIcon.svelte';
   import CaretDownIcon from 'phosphor-svelte/lib/CaretDown';
   import GearIcon from 'phosphor-svelte/lib/Gear';
   import KeyIcon from 'phosphor-svelte/lib/Key';
@@ -3270,7 +3270,7 @@
               on:keydown={handleBalanceAmountKeydown}
             >
               <div class="text-4xl font-bold text-primary-color flex items-center gap-3 min-w-0">
-                <LightningIcon size={32} weight="fill" class="text-amber-500 flex-shrink-0" />
+                <ZapIcon size={32} weight="fill" class="text-amber-500 flex-shrink-0" />
                 {#if weblnBalance === null && weblnBalanceLoading}
                   <span
                     class="inline-block w-32 h-9 rounded-lg animate-pulse"
@@ -3324,7 +3324,7 @@
               aria-label="Refresh balance"
             >
               <span class:animate-spin={weblnBalanceLoading}>
-                <ArrowClockwiseIcon size={18} weight="bold" />
+                <RefreshIcon size={18} weight="bold" />
               </span>
             </button>
           </div>
@@ -3352,7 +3352,7 @@
                 class="text-4xl font-bold flex items-center gap-3 min-w-0"
                 style="color: var(--color-text-primary)"
               >
-                <LightningIcon size={32} weight="fill" class="text-amber-500 flex-shrink-0" />
+                <ZapIcon size={32} weight="fill" class="text-amber-500 flex-shrink-0" />
                 {#if $bitcoinConnectBalance === null && $bitcoinConnectBalanceLoading}
                   <span
                     class="inline-block w-32 h-9 rounded-lg animate-pulse"
@@ -3406,7 +3406,7 @@
               aria-label="Refresh balance"
             >
               <span class:animate-spin={$bitcoinConnectBalanceLoading}>
-                <ArrowClockwiseIcon size={18} weight="bold" />
+                <RefreshIcon size={18} weight="bold" />
               </span>
             </button>
           </div>
@@ -3449,7 +3449,7 @@
                   class:text-4xl={!isPanelScrolled}
                   class:text-2xl={isPanelScrolled}
                 >
-                  <LightningIcon
+                  <ZapIcon
                     size={isPanelScrolled ? 22 : 32}
                     weight="fill"
                     class="text-amber-500 flex-shrink-0"
@@ -3503,7 +3503,7 @@
                    change currency. -->
               {#if !isPanelScrolled && $activeWallet?.kind === 4 && $sparkSyncing}
                 <div class="text-xs text-caption flex items-center gap-1 mt-1 ml-11">
-                  <ArrowClockwiseIcon size={12} weight="bold" class="animate-spin" />
+                  <RefreshIcon size={12} weight="bold" class="animate-spin" />
                   Syncing wallet...
                 </div>
               {/if}
@@ -3532,7 +3532,7 @@
                 aria-label="Refresh wallet"
               >
                 <span class:animate-spin={$walletLoading || isLoadingHistory}>
-                  <ArrowClockwiseIcon size={18} weight="bold" />
+                  <RefreshIcon size={18} weight="bold" />
                 </span>
               </button>
             </div>
@@ -3792,7 +3792,7 @@
                 disabled={isLoadingDeposits}
                 title="Refresh deposits"
               >
-                <ArrowClockwiseIcon
+                <RefreshIcon
                   size={16}
                   weight="bold"
                   class="text-amber-500 {isLoadingDeposits ? 'animate-spin' : ''}"
@@ -3845,7 +3845,7 @@
                       disabled={isClaimingDeposit}
                     >
                       {#if isClaimingDeposit && claimingTxid === deposit.txid}
-                        <ArrowClockwiseIcon size={16} weight="bold" class="animate-spin" />
+                        <RefreshIcon size={16} weight="bold" class="animate-spin" />
                         Claiming...
                       {:else}
                         <ArrowDownIcon size={16} />
@@ -3878,7 +3878,7 @@
               <div
                 class="w-16 h-16 rounded-full bg-gradient-to-br from-[#d43f00] to-[#ea580c] flex items-center justify-center mb-4"
               >
-                <LightningIcon size={32} weight="fill" class="text-white" />
+                <ZapIcon size={32} weight="fill" class="text-white" />
               </div>
               <p class="font-medium mb-1" style="color: var(--color-text-primary)">
                 {$weblnWalletName || 'Browser Wallet'}
@@ -3966,7 +3966,7 @@
                 <div
                   class="w-5 h-5 rounded-full bg-gradient-to-br from-[#d43f00] to-[#ea580c] flex items-center justify-center flex-shrink-0"
                 >
-                  <LightningIcon size={12} weight="fill" class="text-white" />
+                  <ZapIcon size={12} weight="fill" class="text-white" />
                 </div>
                 <div class="flex-1">
                   <span class="text-sm font-medium" style="color: var(--color-text-primary)"
@@ -4147,7 +4147,7 @@
                         <div
                           class="text-xs text-caption mb-3 uppercase tracking-wide flex items-center gap-2"
                         >
-                          <LightningIcon size={14} />
+                          <ZapIcon size={14} />
                           Lightning Address
                         </div>
 
@@ -4344,7 +4344,7 @@
                                 isRegisteringAddress ||
                                 newLightningUsername.length < 3}
                             >
-                              <LightningIcon size={16} />
+                              <ZapIcon size={16} />
                               {isRegisteringAddress ? 'Registering...' : 'Register Address'}
                             </button>
                           {:else}
@@ -4453,7 +4453,7 @@
                             <div
                               class="text-xs text-caption mb-3 uppercase tracking-wide flex items-center gap-2"
                             >
-                              <LightningIcon size={14} />
+                              <ZapIcon size={14} />
                               Lightning Address
                             </div>
 
@@ -4566,7 +4566,7 @@
                             <div
                               class="text-xs text-caption mb-3 uppercase tracking-wide flex items-center gap-2"
                             >
-                              <LightningIcon size={14} />
+                              <ZapIcon size={14} />
                               Lightning Address
                             </div>
                             <p class="text-sm text-caption">
@@ -4999,7 +4999,7 @@
           <div
             class="welcome-bolt w-16 h-16 mx-auto rounded-full bg-gradient-to-br from-amber-500/20 to-orange-500/20 flex items-center justify-center mb-6"
           >
-            <LightningIcon size={32} weight="fill" class="text-amber-500" />
+            <ZapIcon size={32} weight="fill" class="text-amber-500" />
           </div>
           <h2 class="text-2xl font-bold mb-4" style="color: var(--color-text-primary)">
             Zap Cooking is better with zaps!
@@ -5166,7 +5166,7 @@
                 <div
                   class="w-10 h-10 flex-shrink-0 rounded-full bg-gradient-to-br from-[#d43f00] to-[#ea580c] flex items-center justify-center"
                 >
-                  <LightningIcon size={24} weight="fill" class="text-white" />
+                  <ZapIcon size={24} weight="fill" class="text-white" />
                 </div>
                 <div class="flex-1 min-w-0">
                   <div class="font-medium" style="color: var(--color-text-primary)">
@@ -6247,7 +6247,7 @@
               </div>
             {:else if isNoffer}
               <div class="mt-1 text-xs text-amber-500 flex items-center gap-1">
-                <LightningIcon size={12} weight="fill" />
+                <ZapIcon size={12} weight="fill" />
                 {#if nofferData}
                   CLINK offer detected{nofferData.pricingType === 'fixed' &&
                   nofferData.price != null
@@ -6374,7 +6374,7 @@
                 sendAmount <= 0}
             >
               {#if isPreparingOnchain}
-                <span class="animate-spin"><ArrowClockwiseIcon size={20} weight="bold" /></span>
+                <span class="animate-spin"><RefreshIcon size={20} weight="bold" /></span>
                 Getting fees...
               {:else}
                 Get Fee Quote
@@ -6500,7 +6500,7 @@
                   disabled={isSendingOnchain}
                 >
                   {#if isSendingOnchain}
-                    <span class="animate-spin"><ArrowClockwiseIcon size={20} weight="bold" /></span>
+                    <span class="animate-spin"><RefreshIcon size={20} weight="bold" /></span>
                     Sending...
                   {:else}
                     Confirm Send
@@ -6551,7 +6551,7 @@
               (isNoffer && nofferNeedsAmount && sendAmount <= 0)}
           >
             {#if isSending}
-              <span class="animate-spin"><ArrowClockwiseIcon size={20} weight="bold" /></span>
+              <span class="animate-spin"><RefreshIcon size={20} weight="bold" /></span>
               {isNoffer ? 'Paying offer...' : 'Sending...'}
             {:else}
               <ArrowUpIcon size={20} weight="bold" />
@@ -6724,7 +6724,7 @@
               class="w-full"
             >
               {#if isGeneratingOnchainAddress}
-                <span class="animate-spin mr-2"><ArrowClockwiseIcon size={16} weight="bold" /></span
+                <span class="animate-spin mr-2"><RefreshIcon size={16} weight="bold" /></span
                 >
                 Generating...
               {:else}
@@ -6897,7 +6897,7 @@
                 parseInt(customReceiveAmount) <= 0}
             >
               {#if isGeneratingInvoice}
-                <span class="animate-spin"><ArrowClockwiseIcon size={20} weight="bold" /></span>
+                <span class="animate-spin"><RefreshIcon size={20} weight="bold" /></span>
               {:else}
                 Generate
               {/if}
@@ -6917,7 +6917,7 @@
 
                 <div class="p-4 rounded-lg bg-input flex items-center justify-between gap-3">
                   <div class="flex items-center gap-2 min-w-0">
-                    <LightningIcon size={20} class="text-amber-500 flex-shrink-0" />
+                    <ZapIcon size={20} class="text-amber-500 flex-shrink-0" />
                     <span class="text-primary-color font-mono text-sm truncate">{nwcLud16}</span>
                   </div>
                   <div class="flex items-center gap-1">
@@ -7012,7 +7012,7 @@
 
                 <div class="p-4 rounded-lg bg-input flex items-center justify-between gap-3">
                   <div class="flex items-center gap-2 min-w-0">
-                    <LightningIcon size={20} class="text-amber-500 flex-shrink-0" />
+                    <ZapIcon size={20} class="text-amber-500 flex-shrink-0" />
                     <span class="text-primary-color font-mono text-sm truncate"
                       >{$sparkLightningAddressStore}</span
                     >
