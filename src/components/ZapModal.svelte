@@ -1,6 +1,7 @@
 <script lang="ts">
   import { NDKEvent, NDKUser } from '@nostr-dev-kit/ndk';
-  import { ndk } from '$lib/nostr';
+  import { ndk, userPublickey } from '$lib/nostr';
+  import { SELF_ZAP_MESSAGE, isSelfZap } from '$lib/zapOffer';
   import Modal from './Modal.svelte';
   import Button from './Button.svelte';
   import LightningIcon from 'phosphor-svelte/lib/LightningSlash';
@@ -138,7 +139,11 @@
   $: {
     const msg = error?.message || String(error || '');
     const lower = msg.toLowerCase();
-    if (
+    if (msg === SELF_ZAP_MESSAGE) {
+      errorTitle = SELF_ZAP_MESSAGE;
+      errorBody = 'This would go to the account you are signed in with.';
+      errorRetryable = false;
+    } else if (
       lower.includes('no lightning address') ||
       lower.includes('lud16') ||
       lower.includes('lud06') ||
@@ -204,6 +209,7 @@
 
   $: if (
     open &&
+    !selfZap &&
     state === 'pre' &&
     !isCreatingInvoice &&
     !isSendingInApp &&
@@ -225,6 +231,14 @@
     awaitingWallet = true;
     await offerWalletSetup();
     awaitingWallet = false;
+  }
+
+  // Every zap this sheet can send goes through here. It also covers signing
+  // in from the sheet as the account that was about to be zapped.
+  $: selfZap = isSelfZap(event?.pubkey, $userPublickey);
+  $: if (open && selfZap && state === 'pre') {
+    error = new Error(SELF_ZAP_MESSAGE);
+    state = 'error';
   }
 
   let zapManager: ZapManager;
@@ -281,7 +295,7 @@
   // the profile fetch + LNURL round-trips then overlap with the user
   // choosing an amount, so submit only has to fetch the invoice.
   // Idempotent: createZap and any other ZapManager share the cache.
-  $: if (open && zapManager && event) {
+  $: if (open && zapManager && event && !selfZap) {
     zapManager.prefetchZap(event);
   }
 
@@ -296,6 +310,7 @@
   }
 
   async function submitZap() {
+    if (selfZap) return;
     // If user has an in-app wallet, use it directly
     if (hasInAppWallet) {
       await submitWithInAppWallet();

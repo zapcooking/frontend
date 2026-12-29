@@ -55,7 +55,9 @@ const FRESH_MS = 2_000;
 const MAX_KEPT = 50;
 
 export type Loaded =
-  { state: 'page'; page: Omit<KitchenPage, 'name'> } | { state: 'none' } | { state: 'unknown' };
+  | { state: 'page'; page: Omit<KitchenPage, 'name' | 'blog'> }
+  | { state: 'none' }
+  | { state: 'unknown' };
 export interface AllRecipes {
   recipes: KitchenRecipe[];
   complete: boolean;
@@ -301,6 +303,9 @@ export function loadKitchenPage(
         // With their text, so a reader's muted words work here too.
         featured: settings.featured.flatMap((a) => byAddress.get(a) ?? []),
         collections: settings.collections.flatMap((a) => packs.get(a) ?? []),
+        // As saved. Whether the blog is still connected is checked for every reader.
+        links: settings.links,
+        more: settings.more,
         // The full list brings the text. When this already is the full list, nothing else will.
         recipes: complete ? first : first.map(withoutText),
         complete

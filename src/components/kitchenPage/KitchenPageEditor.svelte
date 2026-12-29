@@ -4,6 +4,7 @@
   import { NDKEvent } from '@nostr-dev-kit/ndk';
   import { getAuthManager } from '$lib/authManager';
   import { MAX_COLLECTIONS, MAX_FEATURED, type PageSettings } from '$lib/kitchenPage/kitchenPage';
+  import { readMore, type KitchenLink, type MoreLink } from '$lib/kitchenPage/links';
   import {
     loadPageSettings,
     onlyTurnsOff,
@@ -21,6 +22,8 @@
   import Nip05ClaimModal from '../Nip05ClaimModal.svelte';
   import KitchenBlog from './KitchenBlog.svelte';
   import KitchenChooser, { type Choice } from './KitchenChooser.svelte';
+  import KitchenLinks from './KitchenLinks.svelte';
+  import KitchenMoreLinks from './KitchenMoreLinks.svelte';
 
   /** The signed-in account. This component is made again for another one. */
   export let pubkey: string;
@@ -40,8 +43,15 @@
   let on = false;
   let featured: string[] = [];
   let collections: string[] = [];
+  /** Addresses of recipes on the cook's blog, in order, and what we know about each. */
+  let linked: string[] = [];
+  let known: KitchenLink[] = [];
+  /** More links, as typed. */
+  let places: MoreLink[] = [];
+  /** The connected blog. Undefined until we know. */
+  let blog: string | null | undefined;
 
-  let recipes: Choice[] = [];
+  let recipes: (Choice & { original?: string })[] = [];
   let packs: Choice[] = [];
   let options: 'loading' | 'ready' | 'failed' = 'loading';
 
@@ -53,9 +63,20 @@
   onDestroy(() => (gone = true));
   const stillHere = () => !gone && get(userPublickey) === pubkey;
 
-  $: choices = { on, featured, collections } as PageSettings;
-  const key = (s: PageSettings) => JSON.stringify([s.on, s.featured, s.collections]);
-  $: changed = !!base && key(choices) !== key(base.settings);
+  $: links = linked.flatMap((url) => known.find((l) => l.url === url) ?? []);
+  $: typed = places.filter((p) => p.title.trim() || p.url.trim());
+  // Without the start, a browser would take it for an address on our own site.
+  $: more = readMore(
+    typed.map(({ title, url }) => ({
+      title,
+      url: /^[a-z][a-z0-9+.-]*:/i.test(url.trim()) ? url : `https://${url.trim()}`
+    }))
+  );
+  $: unfinished = more.length < typed.length;
+  $: choices = { on, featured, collections, links, more } satisfies PageSettings;
+  const key = (s: PageSettings) =>
+    JSON.stringify([s.on, s.featured, s.collections, s.links, s.more]);
+  $: changed = !!base && (unfinished || key(choices) !== key(base.settings));
   // Something changed after the last save: its result no longer describes what's on screen.
   $: if (changed && !problem && !saving) message = '';
   $: address = editor?.name ? `https://zap.cooking/kitchen/${editor.name}` : '';
@@ -74,12 +95,25 @@
     if (options !== 'ready') void loadOptions();
   }
 
+  let linksPart: KitchenLinks | undefined;
+
+  function fill(settings: PageSettings) {
+    linksPart?.saving();
+    ({ on, featured, collections } = settings);
+    known = [
+      ...settings.links,
+      ...known.filter((l) => !settings.links.some((s) => s.url === l.url))
+    ];
+    linked = settings.links.map((l) => l.url);
+    places = settings.more.map((p) => ({ ...p }));
+  }
+
   function show(current: CurrentSettings) {
     base = current;
     newer = null;
     signed = null;
     mayBeOn = false;
-    ({ on, featured, collections } = current.settings);
+    fill(current.settings);
   }
 
   async function load() {
@@ -175,7 +209,7 @@
         if (result.state === 'refused') {
           // Another device's newer choices may be in it, so trying again must start from those.
           ({ signed, base } = result);
-          ({ on, featured, collections } = base.settings);
+          fill(base.settings);
         }
         say('We couldn’t confirm that your page is off. Try again.');
       }
@@ -189,10 +223,21 @@
 
   async function save() {
     if (saving || !base) return;
+    if (unfinished)
+      return say(
+        'Not saved. Each of your links needs a title and its own address that starts with https.'
+      );
     saving = true;
+    linksPart?.saving();
     say('', false);
     const open = wasOpen();
-    const sent: PageSettings = { on, featured: [...featured], collections: [...collections] };
+    const sent: PageSettings = {
+      on,
+      featured: [...featured],
+      collections: [...collections],
+      links: [...links],
+      more: [...more]
+    };
     try {
       if (!onlyTurnsOff(sent, base.settings) && !(await stillMember())) return;
       const result = await savePageSettings({
@@ -227,6 +272,10 @@
       else if (result.state === 'unknown')
         say(
           'Not saved. We couldn’t check for changes from your other devices. Your choices are still here, so try again.'
+        );
+      else if (result.state === 'too-big')
+        say(
+          'Not saved, because there’s too much on your page for the network to take. Choose fewer recipes under “Recipes on your blog”, then try again.'
         );
       else if (result.state === 'locked') state = 'locked';
     } catch (error) {
@@ -392,6 +441,18 @@
       most={MAX_COLLECTIONS}
       bind:chosen={collections}
     />
+    {#if blog || linked.length}
+      <KitchenLinks
+        bind:this={linksPart}
+        {pubkey}
+        {blog}
+        own={recipes}
+        ownState={options}
+        bind:linked
+        bind:known
+      />
+    {/if}
+    <KitchenMoreLinks bind:rows={places} />
   </fieldset>
 
   <div class="flex flex-col gap-3" role="status">
@@ -419,7 +480,11 @@
       on:click={() => (changed || signed) && save()}>{saving ? 'Saving…' : 'Save'}</button
     >
   {/if}
-  <KitchenBlog {pubkey} name={editor?.name ?? null} />
+  <KitchenBlog {pubkey} name={editor?.name ?? null} bind:proven={blog} />
+  {#if blog === null && !linked.length}
+    <!-- Only offers to delete a list from an earlier blog, so connecting one comes first. -->
+    <KitchenLinks {pubkey} {blog} own={recipes} ownState={options} bind:linked bind:known />
+  {/if}
 {/if}
 
 <!-- Only the name is claimed. The cook's profile stays as it is. -->

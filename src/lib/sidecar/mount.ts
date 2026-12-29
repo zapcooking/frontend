@@ -25,9 +25,12 @@
 import styles from '$lib/vendor/sidecar/sidecar-styles.css?raw';
 import theme from '$lib/vendor/sidecar/zapcooking-theme.css?raw';
 import memeFonts from '$lib/vendor/sidecar/meme-fonts.css?raw';
-import { NDKEvent, NDKRelaySet } from '@nostr-dev-kit/ndk';
+import { NDKEvent, NDKRelaySet, type NDKSigner } from '@nostr-dev-kit/ndk';
 import { getCurrentRelays, ndk, PANTRY_RELAY_URL } from '$lib/nostr';
 import { RELAY_SETS } from '$lib/relays/relaySets';
+import { isRecipeEdit, newestDate, withSent, type RecipeBasis } from '$lib/recipeBasis';
+import { beforePublishing, type FoundVersion } from '$lib/recipeVersions';
+import { signerAsks } from '$lib/services/pantryService';
 import { getOutboxRelays, getOutboxRelaysMany, relayListCache } from '$lib/relayListCache';
 import { resolveAuthorRelayHint } from '$lib/nip65Routing';
 import { observedEventRelays } from '$lib/relayHints';
@@ -276,6 +279,7 @@ import CaretDownIcon from 'phosphor-svelte/lib/CaretDown';
 import CaretRightIcon from 'phosphor-svelte/lib/CaretRight';
 import DotsThreeIcon from 'phosphor-svelte/lib/DotsThree';
 import EyeSlashIcon from 'phosphor-svelte/lib/EyeSlash';
+import RecipeEditDialog from '../../components/RecipeEditDialog.svelte';
 import PickaxeIcon from '../../components/icons/PickaxeIcon.svelte';
 import PlusIcon from 'phosphor-svelte/lib/Plus';
 import TextBIcon from 'phosphor-svelte/lib/TextB';
@@ -1991,6 +1995,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
       font-size: 13px;
       line-height: 1.4;
     }
+    .mono-resched-banner[hidden] { display: none; }
     .mono-resched-banner .mono-ico {
       color: var(--accent, #ec4700);
       margin-top: 1px;
@@ -2457,6 +2462,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
         </div>
 
         <div class="mono-resched-banner" data-mono="resched-banner" role="status" hidden></div>
+        <div class="mono-resched-banner" data-mono="recipe-unchecked" role="status" hidden>Couldn't check for a newer version of this recipe. You can still edit this copy. We'll check again before publishing.</div>
         <div data-mono="reply-slot"></div>
         <div data-mono="slot"></div>
         <div class="mono-tags" data-mono="tags" hidden></div>
@@ -2491,6 +2497,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
   const el = <T extends Element = HTMLElement>(name: string) =>
     page.querySelector(`[data-mono="${name}"]`) as T;
   const reschedBannerEl = el<HTMLElement>('resched-banner');
+  const uncheckedEl = el<HTMLElement>('recipe-unchecked');
   const slotEl = el('slot');
   const errEl = el<HTMLParagraphElement>('err');
   const footEl = el<HTMLElement>('foot');
@@ -2538,6 +2545,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
   let moreView: MoreView = 'main';
 
   function paintReschedBanner() {
+    uncheckedEl.hidden = currentTab !== 'recipes' || !recipeForm.unchecked || !!recipePublished;
     // The scheduled post is in the editor only, never in the drafts: what would
     // put another draft there steps aside until this is done or closed.
     if (!isReplyMode) draftsBtn.hidden = !!rescheduling;
@@ -6063,7 +6071,57 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
     }
   }
 
-  async function publishRecipeNow() {
+  /** Remembered with the draft too, so that publishing it later knows its own copy. */
+  function setRecipeBasis(basis: RecipeBasis) {
+    recipeForm.basis = basis;
+    const stored = recipeForm.draftId ? getRecipeDraftWithSyncState(recipeForm.draftId) : undefined;
+    if (!stored || !mountOwner || get(draftOwner) !== mountOwner) return;
+    savingForm = true;
+    try {
+      saveRecipeDraft({ ...stored, basis }, stored.id, false);
+    } finally {
+      savingForm = false;
+    }
+  }
+
+  let editDialog: RecipeEditDialog | null = null;
+  function closeEditDialog() {
+    if (!editDialog) return;
+    editDialog.$destroy();
+    editDialog = null;
+    opts.onModalSuspend?.(false);
+  }
+
+  /** The edit wasn't published: the cook decides, or tries again. */
+  function askAboutEdit(found: Exclude<FoundVersion, { status: 'newest' }>) {
+    closeEditDialog();
+    const { address } = recipeForm;
+    opts.onModalSuspend?.(true);
+    editDialog = new RecipeEditDialog({
+      target: document.body,
+      props: {
+        found,
+        // Once the dialog has given the focus back.
+        onClose: () => setTimeout(closeEditDialog),
+        onGoOn: () => {
+          closeEditDialog();
+          // Something else is on screen by now.
+          if (destroyed || recipeForm.address !== address) return;
+          // Only what they were asked about. For anything newer still, they're asked again.
+          if (found.status === 'newer') {
+            const { id, created_at: at } = found.event;
+            setRecipeBasis({ ...recipeForm.basis, version: { id, at } });
+          } else if (found.status === 'deleted') {
+            setRecipeBasis({ ...recipeForm.basis, deletedAt: found.at });
+          }
+          void publishRecipeNow(found.status === 'not-checked' ? found.silent : []);
+        }
+      }
+    });
+  }
+
+  /** `silentBefore`: after Try again, the relays that didn't answer the first time. */
+  async function publishRecipeNow(silentBefore: readonly string[] = []) {
     if (destroyed || posting) return;
     if (uploadsInFlight > 0) {
       errEl.textContent = 'Wait for your upload to finish before publishing.';
@@ -6088,6 +6146,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
     errEl.textContent = '';
 
     const opId = addPendingOp('Publishing recipe\u2026');
+    const stopped: Exclude<FoundVersion, { status: 'newest' }>[] = [];
     try {
       const md = buildRecipeMarkdown(recipeForm);
       const valid = validateMarkdownTemplate(md);
@@ -6131,11 +6190,42 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
       await assertMountOwnerForSign();
       assertStillHere();
 
+      const isEdit = isRecipeEdit(recipeForm, pubkey);
+      // A new recipe that was sent before may be out, and changed since.
+      const mayReplace = isEdit || !!recipeForm.basis?.sent?.length;
+      const maySend = async () => {
+        const found = await beforePublishing(ndkInstance!, place.address, recipeForm.basis ?? {}, silentBefore);
+        assertStillHere();
+        // A new recipe isn't held back by relays that don't answer.
+        if (found.status === 'newest' || (!isEdit && found.status === 'not-checked')) return true;
+        stopped.push(found);
+        return false;
+      };
+      if (mayReplace) {
+        if (!(await maySend())) return;
+        await assertMountOwnerForSign();
+        assertStillHere();
+      }
+
       const event = new NDKEvent(ndkInstance!);
       event.kind = 30023;
       event.content = md;
       event.tags = tags;
       addClientTagToEvent(event);
+
+      if (mayReplace) {
+        event.created_at = Math.max(Math.floor(Date.now() / 1000), newestDate(recipeForm.basis) + 1);
+        // An anonymous post puts a throwaway key on ndk.signer for a moment.
+        const swap = authManager?.getSignerSwap();
+        await askSigner(event.sign(swap ? (swap.signer as NDKSigner) : ndkInstance!.signer));
+        // A signer can take minutes, and a newer version may have been saved since.
+        assertStillHere();
+        if (signerAsks() && !(await maySend())) return;
+        if (event.pubkey !== pubkey || me() !== pubkey) {
+          throw new Error('Account changed before it was sent. Your draft is saved.');
+        }
+        recipeForm.basis = withSent(recipeForm.basis, { id: event.id, at: event.created_at });
+      }
 
       // Persist draft right before publishing (for non-fork) so publishQueue can clean it up on retry success.
       let draftRef: { id: string; updatedAt: number } | undefined;
@@ -6153,14 +6243,20 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
         }
       }
 
-      // Signed here, not in the queue: one the signer never answered isn't
+      // An edit is signed already. Signed here, not in the queue: one the signer never answered isn't
       // queued, so it can't go out later on its own.
-      await assertMountOwnerForSign();
-      assertStillHere();
-      await askSigner(event.sign());
-      assertStillHere();
+      if (!mayReplace) {
+        await assertMountOwnerForSign();
+        assertStillHere();
+        await askSigner(event.sign());
+        assertStillHere();
+      }
 
       const publishResult = await publishQueue.publishWithRetry(event, 'all', draftRef);
+      // It may have reached a relay all the same.
+      if (!publishResult.success && !mayReplace && event.sig && event.created_at) {
+        setRecipeBasis(withSent(recipeForm.basis, { id: event.id, at: event.created_at }));
+      }
       const naddr = nip19.naddrEncode({
         identifier: place.identifier,
         pubkey: event.pubkey || pubkey,
@@ -6216,6 +6312,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
         postLabel.textContent = postLabelText();
         refreshPostState();
         paintDraftsCount();
+        if (stopped[0]) askAboutEdit(stopped[0]);
       }
     }
   }
@@ -10368,6 +10465,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
     else if (recipeEdited) {
       recipeForm.draftId = null;
       recipeForm.address = undefined;
+      recipeForm.basis = { isNew: true };
       recipeBase = '';
       // Once the sync has stored what it brought.
       queueMicrotask(() => saveRecipeNow(false));
@@ -10566,6 +10664,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
       if (articleSlugCheckTimer) clearTimeout(articleSlugCheckTimer);
       stopBeforeOwner();
       stopRecipeGaveUp();
+      closeEditDialog();
       unsubRecipeDrafts();
       unsubConverted();
       unsubMentions();

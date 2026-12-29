@@ -37,6 +37,7 @@ import {
   type OtherSection
 } from '$lib/recipeValidator';
 import type { RecipeDraft } from '$lib/draftStore';
+import { openedUnchecked, type RecipeBasis } from '$lib/recipeBasis';
 
 export const MAX_RECIPE_IMAGES = 10;
 
@@ -64,6 +65,10 @@ export interface RecipeEditorState {
   sourceUrl: string;
   /** When the edited recipe first came out, in Unix seconds; preserved on own-recipe edits. */
   publishedAt?: number;
+  /** What it's based on: see recipeBasis.ts. */
+  basis?: RecipeBasis;
+  /** Opened without being able to look for a newer version. */
+  unchecked?: boolean;
 }
 
 export function createEmptyRecipeState(): RecipeEditorState {
@@ -86,7 +91,8 @@ export function createEmptyRecipeState(): RecipeEditorState {
     additionalMarkdown: '',
     otherSections: undefined,
     sourceUrl: '',
-    publishedAt: undefined
+    publishedAt: undefined,
+    basis: { isNew: true }
   };
 }
 
@@ -263,7 +269,10 @@ export function recipeStateFromDraft(draft: RecipeDraft, pubkey: string): Recipe
     additionalMarkdown: draft.additionalMarkdown || '',
     otherSections: draft.otherSections ? [...draft.otherSections] : undefined,
     sourceUrl: normalizeSourceUrl(draft.sourceUrl || ''),
-    publishedAt: draft.publishedAt
+    publishedAt: draft.publishedAt,
+    // Another account's recipe gets an address of its own, so it's a new one here.
+    basis: draft.address && addr !== draft.address ? { isNew: true } : draft.basis,
+    unchecked: openedUnchecked.has(draft.id)
   };
 }
 
@@ -286,7 +295,8 @@ export function recipeDraftInputFromState(
     otherSections: state.otherSections,
     sourceUrl: normalizeSourceUrl(state.sourceUrl || '') || undefined,
     publishedAt: state.publishedAt,
-    address: state.address
+    address: state.address,
+    basis: state.basis
   };
 }
 
@@ -331,6 +341,7 @@ export function recipeStateFromEvent(
     additionalMarkdown: parsed.additionalMarkdown || '',
     otherSections: own ? parsed.otherSections : undefined,
     sourceUrl: own ? (recipeSourceUrl(event.tags) ?? '') : '',
-    publishedAt: own ? recipePublishedAt(event.tags) : undefined
+    publishedAt: own ? recipePublishedAt(event.tags) : undefined,
+    basis: own ? { version: { id: event.id, at: event.created_at ?? 0 } } : { isNew: true }
   };
 }

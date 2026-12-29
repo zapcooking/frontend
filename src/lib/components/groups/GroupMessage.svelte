@@ -7,8 +7,9 @@
 	import ZapModal from '../../../components/ZapModal.svelte';
 	import LightningIcon from 'phosphor-svelte/lib/Lightning';
 	import { NDKEvent } from '@nostr-dev-kit/ndk';
-	import { ndk } from '$lib/nostr';
+	import { ndk, userPublickey } from '$lib/nostr';
 	import { formatAmount } from '$lib/utils';
+	import { isSelfZap } from '$lib/zapOffer';
 	import { canOneTapZap, sendOneTapZap, getOneTapAmount } from '$lib/oneTapZap';
 	import { requestZapReceipts, zapReceiptStore } from '$lib/stores/groupZapReceipts';
 
@@ -38,6 +39,8 @@
 	$: warned = { id, tags: warning === undefined ? [] : [['content-warning', warning]] };
 
 	$: timeString = formatTime(created_at);
+
+	$: isOwn = isSelfZap(sender, $userPublickey);
 
 	let zapped = false;
 	let zappedAmount = 0;
@@ -124,12 +127,14 @@
 					class="inline-flex items-center gap-0.5 rounded-full px-1 py-0.5 transition-colors
 						{hasZaps
 							? 'text-yellow-500'
-							: 'text-[var(--color-caption)] hover:text-yellow-500 hover:bg-yellow-50'}"
-					class:opacity-50={isZapping}
+							: isOwn
+								? 'text-[var(--color-caption)]'
+								: 'text-[var(--color-caption)] hover:text-yellow-500 hover:bg-yellow-50'}"
+					class:opacity-50={isZapping || (isOwn && !hasZaps)}
 					class:cursor-wait={isZapping}
 					on:click={handleZapClick}
-					disabled={isZapping}
-					title={canOneTapZap() ? `Zap ${getOneTapAmount()} sats` : 'Send Lightning zap'}
+					disabled={isZapping || isOwn}
+					title={isOwn ? "You can't zap your own message" : canOneTapZap() ? `Zap ${getOneTapAmount()} sats` : 'Send Lightning zap'}
 				>
 					<LightningIcon class="w-3 h-3 {isZapping ? 'animate-pulse' : ''}" weight={hasZaps ? 'fill' : 'regular'} />
 					{#if hasZaps}

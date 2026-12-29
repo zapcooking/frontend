@@ -48,7 +48,7 @@ export function recipeAddress(
   title: string,
   draftId = ''
 ): { address: string; identifier: string } {
-  const own = ownIdentifier(existing, pubkey);
+  const own = recipeIdentifierOf(existing, pubkey);
   const identifier =
     own ??
     [newRecipeIdentifier(title.trim()), draftSuffix(draftId) || randomSuffix()]
@@ -57,7 +57,15 @@ export function recipeAddress(
   return { identifier, address: formatCoordinate({ kind: KIND, pubkey, identifier }) };
 }
 
-function ownIdentifier(address: string | undefined, pubkey: string): string | null {
+/** Was this address made for this draft, rather than kept from a recipe that was out already? */
+export function isDraftsOwnAddress(address: string | undefined, draftId: string): boolean {
+  const suffix = draftSuffix(draftId);
+  const identifier = parseCoordinate(address)?.identifier ?? '';
+  return !!suffix && (identifier === suffix || identifier.endsWith(`-${suffix}`));
+}
+
+/** The `d` of a recipe address, if it's this account's. */
+export function recipeIdentifierOf(address: string | undefined, pubkey: string): string | null {
   const c = parseCoordinate(address);
   if (!c || c.kind !== KIND || !c.identifier) return null;
   return c.pubkey.toLowerCase() === pubkey.toLowerCase() ? c.identifier : null;

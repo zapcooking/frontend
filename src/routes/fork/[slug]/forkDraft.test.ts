@@ -5,6 +5,7 @@ import { afterEach, expect, it, vi } from 'vitest';
 const ME = 'a'.repeat(64);
 const h = vi.hoisted(() => ({
   slug: '',
+  newest: 'newest',
   changed: (_draftId: string | null) => {},
   onDestroy: () => {},
   switched: (_from: string, _to: string) => {}
@@ -40,6 +41,7 @@ vi.mock('$lib/openRecipe', () => ({
     tagValue: (name: string) => (name === 'd' ? 'pasta' : undefined)
   })
 }));
+vi.mock('$lib/recipeVersions', () => ({ beforeEditing: async () => ({ status: h.newest }) }));
 vi.mock('$lib/consts', async () => ({
   ...((await vi.importActual('$lib/consts')) as object),
   isHiddenRecipeEvent: () => false
@@ -52,6 +54,7 @@ vi.mock('$lib/sidecar/mount', () => ({
 }));
 
 import { nip19 } from 'nostr-tools';
+import { openedUnchecked } from '$lib/recipeBasis';
 import Page from './+page.svelte';
 
 const naddr = nip19.naddrEncode({ kind: 30023, pubkey: ME, identifier: 'pasta' });
@@ -70,6 +73,8 @@ afterEach(() => {
   page?.$destroy();
   page = undefined;
   document.body.innerHTML = '';
+  h.newest = 'newest';
+  openedUnchecked.clear();
 });
 
 it('leads to the draft once there is one, and back when it is gone', async () => {
@@ -99,4 +104,15 @@ it("does not keep one account's draft in the address for the next", async () => 
   h.changed('draft_1');
   h.switched(ME, 'b'.repeat(64));
   expect(address()).toBe(`/fork/${naddr}`);
+});
+
+it('remembers that a newer version could not be looked for', async () => {
+  await open();
+  h.changed('draft_1');
+  expect(openedUnchecked.has('draft_1')).toBe(false);
+  page!.$destroy();
+  h.newest = 'not-checked';
+  await open();
+  h.changed('draft_2');
+  expect(openedUnchecked.has('draft_2')).toBe(true);
 });

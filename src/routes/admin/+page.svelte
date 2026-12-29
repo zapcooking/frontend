@@ -45,6 +45,12 @@
         </a>
       </li>
       <li>
+        <a href="/admin/blog-lists">
+          <span class="title">Load a blog’s recipes</span>
+          <span class="desc">Give a cook the list we read from their blog, to choose from.</span>
+        </a>
+      </li>
+      <li>
         <a href="/admin/promos">
           <span class="title">Cookbook promos</span>
           <span class="desc">Toggle promos on/off, create and disable codes.</span>

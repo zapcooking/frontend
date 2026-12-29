@@ -3794,7 +3794,7 @@
               style="background-color: var(--color-input-bg); border: 1px solid var(--color-input-border);"
             >
               <div
-                class="w-16 h-16 rounded-full bg-gradient-to-br from-orange-500 to-amber-500 flex items-center justify-center mb-4"
+                class="w-16 h-16 rounded-full bg-gradient-to-br from-[#d43f00] to-[#ea580c] flex items-center justify-center mb-4"
               >
                 <LightningIcon size={32} weight="fill" class="text-white" />
               </div>
@@ -3824,7 +3824,7 @@
                   style="background-color: var(--color-input-bg); border: 1px solid var(--color-input-border);"
                 >
                   <div
-                    class="w-16 h-16 rounded-full bg-gradient-to-br from-orange-500 to-amber-500 flex items-center justify-center mb-4"
+                    class="w-16 h-16 rounded-full bg-gradient-to-br from-[#d43f00] to-[#ea580c] flex items-center justify-center mb-4"
                   >
                     <BitcoinConnectLogo size={32} className="text-white" />
                   </div>
@@ -3882,7 +3882,7 @@
                 style="background-color: rgba(249, 115, 22, 0.1); border: 1px solid rgba(249, 115, 22, 0.3);"
               >
                 <div
-                  class="w-5 h-5 rounded-full bg-gradient-to-br from-orange-500 to-amber-500 flex items-center justify-center flex-shrink-0"
+                  class="w-5 h-5 rounded-full bg-gradient-to-br from-[#d43f00] to-[#ea580c] flex items-center justify-center flex-shrink-0"
                 >
                   <LightningIcon size={12} weight="fill" class="text-white" />
                 </div>
@@ -5054,7 +5054,7 @@
               <div
                 class="w-10 h-10 flex-shrink-0 rounded-full bg-action flex items-center justify-center"
               >
-                <BitcoinConnectLogo size={20} className="text-white" />
+                <BitcoinConnectLogo size={20} className="text-on-action" />
               </div>
               <div class="flex-1 min-w-0">
                 <div class="font-medium" style="color: var(--color-text-primary)">
@@ -5082,7 +5082,7 @@
                 disabled={$weblnConnected}
               >
                 <div
-                  class="w-10 h-10 flex-shrink-0 rounded-full bg-gradient-to-br from-orange-500 to-amber-500 flex items-center justify-center"
+                  class="w-10 h-10 flex-shrink-0 rounded-full bg-gradient-to-br from-[#d43f00] to-[#ea580c] flex items-center justify-center"
                 >
                   <LightningIcon size={24} weight="fill" class="text-white" />
                 </div>
