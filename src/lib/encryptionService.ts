@@ -68,6 +68,8 @@ export interface DecryptOptions {
   again?: AskAgain;
   /** Loaded by that tap, but not what it was about: usual limits, and it stops when the tap does. */
   alongside?: AskAgain;
+  /** Called when the signer is asked, which can be long after decrypt() was: it takes one request at a time. */
+  onAsk?: () => void;
 }
 
 /** Sentinel stored in cache when the signer denied a decrypt request. */
@@ -662,7 +664,7 @@ export async function decryptWithSource(
   senderPubkey: string,
   ciphertext: string,
   method: EncryptionMethod,
-  { legacy = 'silent', again, alongside }: DecryptOptions = {}
+  { legacy = 'silent', again, alongside, onAsk }: DecryptOptions = {}
 ): Promise<{ plaintext: string; source: DecryptSource }> {
   if (!browser) {
     throw new Error('Decryption not available on server');
@@ -675,13 +677,20 @@ export async function decryptWithSource(
 
   const cacheKey = getDecryptCacheKey(method, senderPubkey, ciphertext);
   try {
-    const plaintext = await decryptFromSession(senderPubkey, ciphertext, method, again, alongside);
+    const plaintext = await decryptFromSession(
+      senderPubkey,
+      ciphertext,
+      method,
+      again,
+      alongside,
+      onAsk
+    );
     return { plaintext, source: legacySourceByKey.get(cacheKey) ?? 'session' };
   } catch (e) {
     // Declined just now: that's the answer, whoever else could be asked.
     if (legacy === 'off' || (again && isOver(again))) throw e;
     const opened = await enqueueDecrypt(() =>
-      decryptViaLegacy(senderPubkey, ciphertext, method, legacy === 'prompt')
+      decryptViaLegacy(senderPubkey, ciphertext, method, legacy === 'prompt', onAsk)
     );
     if (!opened) throw e;
     setCachedDecrypt(method, senderPubkey, ciphertext, opened.plaintext);
@@ -706,7 +715,8 @@ async function decryptViaLegacy(
   senderPubkey: string,
   ciphertext: string,
   method: 'nip44' | 'nip04',
-  allowPrompt: boolean
+  allowPrompt: boolean,
+  onAsk?: () => void
 ): Promise<{ plaintext: string; source: DecryptSource } | null> {
   const kind = getSignerKind();
   if (kind !== 'nip07' && kind !== 'nip46') return null;
@@ -739,6 +749,7 @@ async function decryptViaLegacy(
   ) {
     legacyExtensionTried = true;
     try {
+      onAsk?.();
       const raw = await ext.decrypt(senderPubkey, ciphertext);
       return { plaintext: coerceDecryptResult(raw, method), source: 'legacy-extension' };
     } catch (e) {
@@ -764,7 +775,8 @@ async function decryptFromSession(
   ciphertext: string,
   method: 'nip44' | 'nip04',
   again?: AskAgain,
-  alongside?: AskAgain
+  alongside?: AskAgain,
+  onAsk?: () => void
 ): Promise<string> {
   /** The plaintext if it's known. Throws if the signer mustn't be asked for it. */
   const known = (): string | undefined => {
@@ -816,6 +828,7 @@ async function decryptFromSession(
     }
 
     try {
+      onAsk?.();
       const result = await decryptViaSigner(senderPubkey, ciphertext, method);
       // Success resets the denial counter
       signerDenialCount = 0;

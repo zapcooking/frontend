@@ -47,7 +47,6 @@ import {
   getBestEncryptionMethod as _getBestEncryptionMethod,
   encrypt,
   decrypt,
-  decryptWithSource,
   detectEncryptionMethod,
   canCreateNostrBackup,
   getNostrBackupBlocker,
@@ -56,7 +55,16 @@ import {
 } from '$lib/encryptionService';
 import { sha256 } from '@noble/hashes/sha2.js';
 import { bytesToHex } from '@noble/hashes/utils.js';
-import { fetchSparkBackupEvents } from './backupEventFetch';
+import {
+  SPARK_BACKUP_D_TAG,
+  SPARK_BACKUP_D_TAG_PREFIX,
+  isSparkBackupTag,
+  newestBackups,
+  searchWalletBackups,
+  type BackupEvent
+} from '$lib/wallet/walletBackupSearch';
+import { deleteBackup, saveBackup, type BackupDeletion } from '$lib/wallet/walletBackupPublish';
+import { decryptBackup } from '$lib/wallet/backupDecrypt';
 import { settleLegacySparkBackup } from '$lib/wallet/legacyBackupNotice';
 import { onAccountDataReset } from '$lib/sessionCleanup';
 
@@ -1852,8 +1860,8 @@ export async function createBackup(
 
 // Nostr backup constants
 const BACKUP_EVENT_KIND = 30078; // NIP-78 application-specific data
-const BACKUP_D_TAG = 'spark-wallet-backup';
-const BACKUP_D_TAG_PREFIX = `${BACKUP_D_TAG}:`;
+const BACKUP_D_TAG = SPARK_BACKUP_D_TAG;
+const BACKUP_D_TAG_PREFIX = SPARK_BACKUP_D_TAG_PREFIX;
 
 export interface SparkBackupEntry {
   id: string;
@@ -1978,7 +1986,7 @@ export async function backupWalletToNostr(pubkey: string): Promise<any> {
   await ndkEvent.sign();
 
   logger.info('[Spark] Publishing backup to Nostr relays...');
-  await ndkEvent.publish();
+  await saveBackup(ndkEvent, pubkey, ndkInstance);
 
   logger.info('[Spark] Wallet backed up to Nostr successfully');
   return ndkEvent.rawEvent();
@@ -2041,71 +2049,45 @@ export async function hasSparkWalletBackupOnNostr(
   }
 }
 
-export async function listSparkBackups(pubkey: string): Promise<SparkBackupEntry[]> {
-  if (!browser) return [];
+const pickSparkBackups = (events: BackupEvent[], pubkey: string) =>
+  newestBackups(events, pubkey, isSparkBackupTag);
 
-  try {
-    const { ndk, ndkReady, getCurrentRelays } = await import('$lib/nostr');
-    const { NDKRelaySet } = await import('@nostr-dev-kit/ndk');
-    const { get } = await import('svelte/store');
+/**
+ * Once a Spark backup is found, how long the other relays get: they may have more
+ * wallets, or know that this one was deleted.
+ */
+const SPARK_BACKUP_GRACE_MS = 2000;
 
-    await ndkReady;
-    const ndkInstance = get(ndk);
+/** This account's Spark backups, newest first. `complete`: every relay answered, so there are no others. */
+export async function findSparkBackups(
+  pubkey: string
+): Promise<{ backups: SparkBackupEntry[]; complete: boolean }> {
+  if (!browser) return { backups: [], complete: false };
 
-    const filter = {
-      kinds: [BACKUP_EVENT_KIND],
-      authors: [pubkey]
+  const { events, complete } = await searchWalletBackups(pubkey).soon(
+    (found) => pickSparkBackups(found, pubkey).map((b) => b.event),
+    SPARK_BACKUP_GRACE_MS
+  );
+  const backups = pickSparkBackups(events, pubkey).map(({ dTag, event }): SparkBackupEntry => {
+    const tagged = event.tags.find((t) => t[0] === 'encryption')?.[1];
+    const { isLegacy, walletId } = parseBackupTag(dTag)!;
+    return {
+      id: event.id || `${dTag}:${event.created_at}`,
+      dTag,
+      content: event.content,
+      createdAt: event.created_at,
+      encryptionMethod:
+        tagged === 'nip04' || tagged === 'nip44' ? tagged : detectEncryptionMethod(event.content),
+      isLegacy,
+      walletId
     };
+  });
+  return { backups: backups.sort((a, b) => b.createdAt - a.createdAt), complete };
+}
 
-    // Query the configured relays directly: these are the relays the wallet
-    // backup was published to, while NDK's author routing can select a
-    // different outbox set. A live subscription also follows relays that are
-    // still connecting, and fetchSparkBackupEvents guarantees a hard deadline
-    // so a missing EOSE cannot leave the restore screen spinning forever.
-    const relaySet = NDKRelaySet.fromRelayUrls(getCurrentRelays(), ndkInstance, true);
-    const events = await fetchSparkBackupEvents(ndkInstance, filter, relaySet);
-
-    if (!events || events.size === 0) {
-      return [];
-    }
-
-    const latestByTag = new Map<string, SparkBackupEntry>();
-
-    for (const event of events) {
-      const dTag = event.tags?.find((tag: string[]) => tag[0] === 'd')?.[1];
-      if (!dTag) continue;
-
-      const parsed = parseBackupTag(dTag);
-      if (!parsed) continue;
-
-      if (!event.content || isDeletedBackupEvent(event)) continue;
-
-      const createdAt = event.created_at || 0;
-      const encryptionTag = event.tags?.find((tag: string[]) => tag[0] === 'encryption');
-      let encryptionMethod: EncryptionMethod;
-      if (encryptionTag?.[1] === 'nip04' || encryptionTag?.[1] === 'nip44') {
-        encryptionMethod = encryptionTag[1] as EncryptionMethod;
-      } else {
-        encryptionMethod = detectEncryptionMethod(event.content);
-      }
-
-      const entry: SparkBackupEntry = {
-        id: event.id || `${dTag}:${createdAt}`,
-        dTag,
-        content: event.content,
-        createdAt,
-        encryptionMethod,
-        isLegacy: parsed.isLegacy,
-        walletId: parsed.walletId
-      };
-
-      const existing = latestByTag.get(dTag);
-      if (!existing || createdAt > existing.createdAt) {
-        latestByTag.set(dTag, entry);
-      }
-    }
-
-    return Array.from(latestByTag.values()).sort((a, b) => b.createdAt - a.createdAt);
+export async function listSparkBackups(pubkey: string): Promise<SparkBackupEntry[]> {
+  try {
+    return (await findSparkBackups(pubkey)).backups;
   } catch (error) {
     logger.warn('[Spark] Failed to list backups from Nostr:', String(error));
     return [];
@@ -2133,21 +2115,12 @@ export async function restoreSparkBackup(
 
   logger.info('[Spark] Restoring wallet from backup:', backup.dTag);
 
-  // Helper to add timeout to decrypt operations
-  const withTimeout = <T>(promise: Promise<T>, ms: number, message: string): Promise<T> => {
-    return Promise.race([
-      promise,
-      new Promise<T>((_, reject) => setTimeout(() => reject(new Error(message)), ms))
-    ]);
-  };
-
   const encryptionMethod = backup.encryptionMethod || detectEncryptionMethod(backup.content);
-  const DECRYPT_TIMEOUT = 15000;
-
-  const { plaintext: mnemonic, source } = await withTimeout(
-    decryptWithSource(pubkey, backup.content, encryptionMethod, { legacy: 'prompt' }),
-    DECRYPT_TIMEOUT,
-    'Decryption timed out. Please approve the request in your signer app.'
+  const { plaintext: mnemonic, source } = await decryptBackup(
+    pubkey,
+    backup.content,
+    encryptionMethod,
+    { legacy: 'prompt' }
   );
 
   if (!mnemonic) {
@@ -2218,39 +2191,20 @@ export async function restoreWalletFromNostr(
   return restoreSparkBackup(pubkey, apiKey, backups[0]);
 }
 
-export async function hasSparkBackupInNostr(pubkey: string): Promise<boolean> {
+/**
+ * Is there a Spark backup to restore? Null when none was found but some relays
+ * couldn't be asked. Reads only what's public, so the signer isn't asked.
+ */
+export async function hasSparkBackupInNostr(pubkey: string): Promise<boolean | null> {
   if (!browser) return false;
 
   try {
-    const { ndk, ndkReady } = await import('$lib/nostr');
-    const { get } = await import('svelte/store');
-
-    await ndkReady;
-    const ndkInstance = get(ndk);
-
-    // Live subscription so NDK forwards it to relays that connect after this
-    // call — resolves true on the first non-deleted Spark backup event found,
-    // false after 7 s. listSparkBackups uses fetchEvents which only hits
-    // relays already connected at call time and is too slow for UI detection.
-    return await new Promise<boolean>((resolve) => {
-      const sub = ndkInstance.subscribe(
-        { kinds: [BACKUP_EVENT_KIND], authors: [pubkey] },
-        { closeOnEose: false }
-      );
-      const timer = setTimeout(() => { sub.stop(); resolve(false); }, 7000);
-
-      sub.on('event', (event: any) => {
-        const dTag = event.tags?.find((t: string[]) => t[0] === 'd')?.[1];
-        if (!dTag || !parseBackupTag(dTag)) return;
-        if (isDeletedBackupEvent(event) || !event.content) return;
-        clearTimeout(timer);
-        sub.stop();
-        resolve(true);
-      });
-    });
+    const pick = (found: BackupEvent[]) => pickSparkBackups(found, pubkey).map((b) => b.event);
+    const { events, complete } = await searchWalletBackups(pubkey).soon(pick, 1000);
+    return pick(events).length > 0 || (complete ? false : null);
   } catch (error) {
     logger.warn('[Spark] Failed to check backup status:', String(error));
-    return false;
+    return null;
   }
 }
 
@@ -2363,7 +2317,10 @@ export async function checkRelayBackups(pubkey: string): Promise<RelayBackupStat
  * Publishes an empty replaceable event to overwrite the backup (more reliable than NIP-09).
  * @param pubkey The user's Nostr public key (hex string).
  */
-export async function deleteBackupFromNostr(pubkey: string, walletId?: string): Promise<void> {
+export async function deleteBackupFromNostr(
+  pubkey: string,
+  walletId?: string
+): Promise<BackupDeletion> {
   if (!browser) throw new Error('Backup deletion can only be performed in browser');
 
   const { ndk, ndkReady } = await import('$lib/nostr');
@@ -2394,9 +2351,7 @@ export async function deleteBackupFromNostr(pubkey: string, walletId?: string): 
   await ndkEvent.sign();
 
   logger.info('[Spark] Publishing empty backup to overwrite existing...');
-  await ndkEvent.publish();
-
-  logger.info('[Spark] Backup deleted (replaced with empty event)');
+  return deleteBackup(ndkEvent, pubkey, ndkInstance, backupTag);
 }
 
 /**
