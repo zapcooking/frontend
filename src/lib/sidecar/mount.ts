@@ -2689,6 +2689,13 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
   const articleSum = (d: ArticleDraft) =>
     sumOf([d.title, d.subtitle, d.content, d.coverImage, d.tags || [], d.customSlug || '']);
 
+  /** The draft the page was told about, so that a reload opens it: only one that is stored. */
+  let toldDraft: string | null = null;
+  function tellRecipeDraft(id: string | null) {
+    toldDraft = id;
+    opts.onRecipeDraftChange?.(id);
+  }
+
   function loadRecipeState(next: RecipeEditorState) {
     recipeForm = {
       ...next,
@@ -2705,7 +2712,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
     const stored = recipeForm.draftId ? getRecipeDraftWithSyncState(recipeForm.draftId) : undefined;
     recipeBase = stored ? recipeSum(stored) : '';
     recipeEdited = false;
-    opts.onRecipeDraftChange?.(recipeForm.draftId);
+    tellRecipeDraft(recipeForm.draftId);
   }
 
   function loadRecipeDraftById(draftId: string | null): boolean {
@@ -3155,7 +3162,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
         if (result.deletedId) {
           recipeForm.draftId = null;
           recipeQueued = null;
-          opts.onRecipeDraftChange?.(null);
+          tellRecipeDraft(null);
         }
         return true;
       }
@@ -3163,10 +3170,9 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
       recipeForm.draftId = result.draftId;
       recipeBase = recipeSum(result.draft);
       recipeForm.address = result.draft.address;
-      if (changedId) {
-        if (recipeForm.unchecked) openedUnchecked.add(result.draftId);
-        opts.onRecipeDraftChange?.(result.draftId);
-      }
+      if (changedId && recipeForm.unchecked) openedUnchecked.add(result.draftId);
+      if (!result.stored) return false;
+      if (toldDraft !== result.draftId) tellRecipeDraft(result.draftId);
       return true;
     } catch {
       return false;
@@ -6166,8 +6172,8 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
       );
       recipeForm.address = place.address;
 
-      // Exact-source duplicate check for non-fork recipes with a source URL
-      if (!recipeForm.isFork && recipeForm.sourceUrl.trim() && ndkInstance && pubkey && live && !dryRunRequested()) {
+      // Exact-source duplicate check for new recipes with a source URL
+      if (!recipeForm.isFork && !isRecipeEdit(recipeForm, pubkey) && recipeForm.sourceUrl.trim() && ndkInstance && pubkey && live && !dryRunRequested()) {
         const dup = await findSourceDuplicate(ndkInstance, pubkey, recipeForm.sourceUrl, place.identifier);
         assertStillHere();
         if (dup) {
@@ -6242,7 +6248,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
           recipeForm.draftId = saved.draftId;
           recipeForm.address = saved.draft.address;
           draftRef = { id: saved.draftId, updatedAt: saved.draft.updatedAt };
-          opts.onRecipeDraftChange?.(saved.draftId);
+          if (saved.stored) tellRecipeDraft(saved.draftId);
         }
       }
 
@@ -6273,7 +6279,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
         recipePublished = { naddr, title: recipeForm.title.trim() || 'Untitled recipe' };
         recipeQueued = null;
         recipeForm.draftId = null;
-        opts.onRecipeDraftChange?.(null);
+        tellRecipeDraft(null);
         tabDirty = false;
         closedByPost = true;
         showToast('success', 'Recipe published!');
@@ -10526,7 +10532,7 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
       recipePublished = { naddr: done.naddr, title: done.title };
       recipeForm.draftId = null;
       if (currentTab === 'recipes') closedByPost = true;
-      opts.onRecipeDraftChange?.(null);
+      tellRecipeDraft(null);
       if (currentTab === 'recipes') {
         if (showPreview) showPreview = false;
         paintPane('recipes', false);

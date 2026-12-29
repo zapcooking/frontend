@@ -664,6 +664,34 @@ describe('the composer', () => {
     expect(openedUnchecked.has(other.id)).toBe(false);
   });
 
+  it("says so when the browser can't store a recipe, and leaves the address until it can", async () => {
+    const told: (string | null)[] = [];
+    await mount({
+      tab: 'recipes', lockedTab: 'recipes', initialRecipeState: ownRecipe(), onRecipeDraftChange: (id) => told.push(id)
+    });
+    told.length = 0;
+    const type = (value: string) => {
+      const title = container.querySelector<HTMLInputElement>('.mono-lf-title')!;
+      title.value = value;
+      title.dispatchEvent(new Event('input', { bubbles: true }));
+      title.dispatchEvent(new KeyboardEvent('keydown', { key: 's', metaKey: true, bubbles: true }));
+    };
+    const full = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
+      throw new DOMException('full', 'QuotaExceededError');
+    });
+    try {
+      type('Better bread');
+      expect(container.textContent).toContain('Could not save');
+      expect(h.toasts.map(String).join()).not.toContain('Draft saved');
+      expect(told).toEqual([]);
+    } finally {
+      full.mockRestore();
+    }
+    type('Best bread');
+    expect(container.textContent).not.toContain('Could not save');
+    expect(told).toEqual([storedRecipes()[0].id]);
+  });
+
   it('makes no draft of a published recipe that was only looked at', async () => {
     const handle = await mount({ tab: 'recipes', lockedTab: 'recipes', initialRecipeState: ownRecipe() });
     container.querySelector<HTMLButtonElement>('[data-mono="subtab-preview"]')!.click();
@@ -2514,7 +2542,12 @@ describe('a signing app that never answers', () => {
     timerSettings.set({ ...before, postCountdownEnabled: false });
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     el('post').click();
-    for (let i = 0; i < 200 && !asked; i++) await vi.advanceTimersByTimeAsync(10);
+    // What it waits for loads in real time.
+    const until = Date.now() + 4000;
+    for (let i = 0; !asked && Date.now() < until; i++) {
+      await vi.advanceTimersByTimeAsync(i < 200 ? 10 : 0);
+      await new Promise((done) => setImmediate(done));
+    }
     expect(asked).toBe(1);
     expect(posting.at(-1)).toBe(true);
     await vi.advanceTimersByTimeAsync(6000);
