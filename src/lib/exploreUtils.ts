@@ -1,4 +1,5 @@
 import { isBlockedPubkey } from './blockedAccounts';
+import { isDiscoveryExcluded } from './discovery/exclusion';
 import { ndk, ndkConnected } from './nostr';
 import { get } from 'svelte/store';
 import type { NDKEvent, NDKFilter, NDKUser } from '@nostr-dev-kit/ndk';
@@ -66,7 +67,7 @@ export type PopularCook = {
 };
 
 // Cache for popular cooks
-const POPULAR_COOKS_CACHE_KEY = 'zc_popular_cooks_v1';
+const POPULAR_COOKS_CACHE_KEY = 'zc_popular_cooks_v2';
 const POPULAR_COOKS_CACHE_TTL = 10 * 60 * 1000; // 10 minutes
 
 interface PopularCooksCache {
@@ -236,6 +237,7 @@ async function fetchPopularCooksFresh(limit: number): Promise<PopularCook[]> {
         if (
           typeof validateMarkdownTemplate(event.content) !== 'string' &&
           event.author?.pubkey &&
+          !isDiscoveryExcluded(event.author.pubkey) &&
           !isHiddenRecipeEvent(event)
         ) {
           const count = authorCounts.get(event.author.pubkey) || 0;
