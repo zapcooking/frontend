@@ -7,12 +7,8 @@
     walletModalSuspended,
     closeWallet
   } from '$lib/wallet/walletModalStore';
-  import { payer } from '$lib/wallet/payer';
   import { afterNavigate } from '$app/navigation';
   import { get } from 'svelte/store';
-
-  // A wallet outside the app has less to show (no list of payments, no Send or Receive).
-  $: externalWallet = $payer === 'webln' || $payer === 'bitcoin-connect';
 
   // On mobile the wallet is framed by the nav strips rather than a
   // full-screen sheet, so tapping another nav destination is the natural
@@ -31,7 +27,6 @@
 >
   <div
     class="wallet-modal-body"
-    class:wallet-modal-body--external={externalWallet}
     class:wallet-modal-body--elevated={$walletModalElevated}
   >
     {#if $walletModalOpen}
@@ -112,13 +107,6 @@
       max-height: min(840px, 86vh) !important;
     }
   }
-  /* External-wallet mode (WebLN, Bitcoin Connect): no list of payments, so less height. */
-  @media (min-width: 1024px) {
-    :global(dialog:has(.wallet-modal-body--external)) {
-      height: 520px !important;
-      max-height: 86vh !important;
-    }
-  }
   /* Body fills the now-padding-free wrapper edge-to-edge. No negative
      margins needed since the wrapper has zero padding. */
 
@@ -165,14 +153,6 @@
       /* Darker panel on mobile — match the page background (bg-primary)
          so cards pop against it. Overrides Modal's inline bg-secondary. */
       background-color: var(--color-bg-primary) !important;
-    }
-
-    /* The shorter window fills the same region on mobile. */
-    :global(dialog:has(.wallet-modal-body--external)) {
-      top: var(--header-h) !important;
-      bottom: auto !important;
-      height: calc(100dvh - var(--header-h) - var(--bottom-nav-height, 0px)) !important;
-      max-height: calc(100dvh - var(--header-h) - var(--bottom-nav-height, 0px)) !important;
     }
 
     /* Opened from the zap sheet, which may sit inside another dialog
