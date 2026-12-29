@@ -3,6 +3,7 @@
   import { createEventDispatcher } from 'svelte';
   import type { SparkBackupEntry } from '$lib/spark';
   import { backupDay } from '$lib/wallet/backupDay';
+  import Spinner from '../Spinner.svelte';
   import WalletKindIcon from './WalletKindIcon.svelte';
   import CaretDownIcon from 'phosphor-svelte/lib/CaretDown';
   import CaretRightIcon from 'phosphor-svelte/lib/CaretRight';
@@ -51,7 +52,7 @@
 
 {#if busy}
   <div class="busy" role="status">
-    <span class="spinner"></span>
+    <Spinner size="2rem" />
     <p>{busy}</p>
   </div>
 {:else}
@@ -100,7 +101,9 @@
       </div>
     {/if}
   {:else if looking}
-    <p class="note" role="status">Looking for a wallet you backed up...</p>
+    <p class="note flex items-center gap-2" role="status">
+      <Spinner /> Looking for a wallet you backed up
+    </p>
   {:else if unsure}
     <p class="note" role="status">
       No backup found yet, but some relays didn't answer.
@@ -301,24 +304,13 @@
     transform: rotate(180deg);
   }
   .busy {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 1rem;
     padding: 3rem 1rem;
     text-align: center;
     color: var(--color-text-primary);
-  }
-  .spinner {
-    display: block;
-    width: 2rem;
-    height: 2rem;
-    margin: 0 auto 1rem;
-    border: 2px solid var(--color-primary);
-    border-top-color: transparent;
-    border-radius: 50%;
-    animation: turn 0.9s linear infinite;
-  }
-  @keyframes turn {
-    to {
-      transform: rotate(360deg);
-    }
   }
   button:focus-visible {
     outline: 2px solid var(--color-primary);

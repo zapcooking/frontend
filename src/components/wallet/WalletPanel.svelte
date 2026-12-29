@@ -194,6 +194,7 @@
   import { displayCurrency } from '$lib/currencyStore';
   import CurrencySelector from '../CurrencySelector.svelte';
   import DenominatedBalance from '../DenominatedBalance.svelte';
+  import Spinner from '../Spinner.svelte';
 
   // Pull-to-refresh refs
 
@@ -3016,6 +3017,8 @@
               <CheckCircleIcon size={22} weight="fill" class="flex-shrink-0" />
             {:else if activeBackup.is === 'missing'}
               <WarningIcon size={22} weight="fill" class="flex-shrink-0" />
+            {:else if activeBackup.is === 'looking'}
+              <Spinner size="22px" />
             {:else}
               <ShieldCheckIcon size={22} class="flex-shrink-0" />
             {/if}
@@ -3029,7 +3032,7 @@
               {:else if activeBackup.is === 'missing'}
                 Not backed up
               {:else if activeBackup.is === 'looking'}
-                Checking your backup...
+                Checking your backup
               {:else}
                 Backup
               {/if}
@@ -3132,7 +3135,9 @@
         {#if !outside}
         <h2 class="wallet-caption">Activity</h2>
         {#if isLoadingHistory && transactions.length === 0 && filteredPendingTransactions.length === 0}
-          <p class="wallet-empty animate-pulse">Loading activity...</p>
+          <p class="wallet-empty flex items-center justify-center gap-2" role="status">
+            <Spinner /> Loading activity
+          </p>
         {:else if transactions.length === 0 && filteredPendingTransactions.length === 0}
           <p class="wallet-empty">
             <ClockIcon size={32} class="mx-auto mb-3" />
@@ -3187,7 +3192,10 @@
               <span class="flex-1 min-w-0">
                 <span class="wallet-row-name">Backup</span>
                 <span class="wallet-row-about">
-                  {activeBackup.is === 'saved'
+                  {#if activeBackup.is === 'looking'}<Spinner size="12px" />{/if}
+                  {activeBackup.is === 'looking'
+                    ? 'Checking your backup'
+                    : activeBackup.is === 'saved'
                     ? 'Saved to Nostr'
                     : activeBackup.is === 'elsewhere'
                       ? 'Saved by another app'
@@ -3759,7 +3767,7 @@
             on:click={handleRestoreNwcFromNostr}
             disabled={isConnecting}
           >
-            {isFindingNwcBackup ? 'Looking for your backup...' : 'Look for a backup'}
+            {#if isFindingNwcBackup}<Spinner size="16px" /> Looking for your backup{:else}Look for a backup{/if}
           </button>
         {/if}
       {:else}
@@ -3774,7 +3782,7 @@
           hasBitcoinConnect={$bitcoinConnectEnabled}
           browserWallet={isWeblnAvailable() && !$weblnConnected}
           busy={sparkLoadingMessage ||
-            (isFindingNwcBackup ? 'Looking for your backup...' : isConnecting ? 'Connecting...' : '')}
+            (isFindingNwcBackup ? 'Looking for your backup' : isConnecting ? 'Connecting...' : '')}
           on:restoreSpark={(e) => handleRestoreSpark(e.detail)}
           on:restoreNwc={handleRestoreNwcFromNostr}
           on:again={() => lookForBackups($userPublickey)}
@@ -5816,6 +5824,7 @@
   }
   .wallet-panel-root :global(.wallet-big-btn) {
     display: flex;
+    gap: 0.5rem;
     align-items: center;
     justify-content: center;
     width: 100%;

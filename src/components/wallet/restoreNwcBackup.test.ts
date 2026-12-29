@@ -173,10 +173,10 @@ it('says it is looking while the relays are asked', async () => {
   panel = new WalletPanel({ target: document.body });
   await new Promise((r) => setTimeout(r, 20)); // the backup is found
   await press('Restore');
-  expect(text()).toContain('Looking for your backup...');
+  expect(text()).toContain('Looking for your backup');
   answer(null);
   for (let i = 0; i < 5; i++) await new Promise((r) => setTimeout(r));
-  expect(text()).not.toContain('Looking for your backup...');
+  expect(text()).not.toContain('Looking for your backup');
   expect(text()).toContain('No NWC backup found');
 });
 
@@ -291,7 +291,7 @@ it('pressed while it is still looking, it waits for the answer', async () => {
   let answer!: (v: object) => void;
   m.findSpark.mockReturnValue(new Promise((r) => (answer = r)));
   await create();
-  expect(text()).toContain('Looking for a wallet you backed up...');
+  expect(text()).toContain('Looking for a wallet you backed up');
   expect(text()).not.toContain(NEW_WALLET);
   answer({ backups: [{ walletId: '0123456789abcdef', createdAt: 1 }], complete: true });
   await new Promise((r) => setTimeout(r, 250));

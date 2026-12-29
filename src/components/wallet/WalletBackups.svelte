@@ -2,6 +2,7 @@
   /** One wallet's backup: whether there is one, how to make it, and the phrase to write down. */
   import { createEventDispatcher } from 'svelte';
   import type { Wallet } from '$lib/wallet';
+  import Spinner from '../Spinner.svelte';
   import { savedBackups, type SavedBackups } from '$lib/wallet/walletBackupSearch';
   import { backupDay } from '$lib/wallet/backupDay';
   import { isOurNwcBackupOf } from '$lib/wallet/nwcBackup';
@@ -61,11 +62,13 @@
       <CheckCircleIcon size={24} weight="fill" class="flex-shrink-0" />
     {:else if saved}
       <WarningCircleIcon size={24} weight="fill" class="flex-shrink-0" />
+    {:else}
+      <Spinner size="24px" />
     {/if}
     <div>
       <h3>
         {#if certain}Saved to Nostr
-        {:else if !saved}Looking for a backup...
+        {:else if !saved}Looking for a backup
         {:else if elsewhere}Backed up by another app
         {:else if at && isOf === false}Not backed up
         {:else if at || (!nwc && saved.olderSpark) || unnamed}May not be backed up

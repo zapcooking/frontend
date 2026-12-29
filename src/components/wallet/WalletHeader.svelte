@@ -7,6 +7,7 @@
   import { createEventDispatcher } from 'svelte';
   import { displayCurrency } from '$lib/currencyStore';
   import DenominatedBalance from '../DenominatedBalance.svelte';
+  import Spinner from '../Spinner.svelte';
   import WalletKindIcon from './WalletKindIcon.svelte';
   import CaretDownIcon from 'phosphor-svelte/lib/CaretDown';
   import EyeIcon from 'phosphor-svelte/lib/Eye';
@@ -118,13 +119,13 @@
         {#if stable}
           <span class="amount" class:balance-refreshing={loading}>{visible ? stable : '$•••'}</span>
         {:else if sats === null && loading}
-          <span class="waiting" aria-label="Loading balance"></span>
+          <Spinner size="1.75rem" label="Loading balance" />
         {:else if sats === null && askable}
           <span class="unknown ask">Show balance</span>
         {:else if sats === null && unavailable}
           <span class="unknown">Balance not available</span>
         {:else if sats === null}
-          <span class="waiting" aria-label="Loading balance"></span>
+          <Spinner size="1.75rem" label="Loading balance" />
         {:else}
           <span class="amount" class:balance-refreshing={loading}>
             <DenominatedBalance {sats} {visible} compact={false} />
@@ -295,23 +296,6 @@
     color: var(--color-text-primary);
     text-decoration: underline;
     text-underline-offset: 0.25rem;
-  }
-  .waiting {
-    width: 8rem;
-    height: 2rem;
-    border-radius: 0.5rem;
-    background: var(--color-input-bg);
-    animation: wait 1.6s ease-in-out infinite;
-  }
-  @keyframes wait {
-    50% {
-      opacity: 0.5;
-    }
-  }
-  @media (prefers-reduced-motion: reduce) {
-    .waiting {
-      animation: none;
-    }
   }
   .tools {
     display: flex;
