@@ -22,6 +22,7 @@
     isKitchenProfileEmpty,
     type KitchenProfileField
   } from '$lib/kitchenProfile/profile';
+  import type { UsualSwap } from '$lib/kitchenProfile/swaps';
   import { cheffyProfileApplicability, type CheffyProfileMode } from '$lib/kitchenProfile/cheffy';
 
   /** The draft message, live. */
@@ -48,18 +49,20 @@
     earlierMessages,
     shareDietaryGoal: $cheffySharesDietaryGoal
   });
-  $: surpriseApplies = surpriseMe
+  $: surprise = surpriseMe
     ? cheffyProfileApplicability($activeKitchenProfile, {
         prompt: '',
         mode: 'hungry',
         earlierMessages,
         shareDietaryGoal: $cheffySharesDietaryGoal
-      }).applies
-    : [];
+      })
+    : null;
   $: nowOverridden = applicability.overridden.filter((f) => !applicability.chatOnly.includes(f));
 
-  function describe(field: KitchenProfileField): string {
-    return `${KITCHEN_PROFILE_LABELS[field]}: ${formatKitchenProfileValue(field, $activeKitchenProfile[field])}`;
+  /** Only the swaps being sent, not every saved one. */
+  function describe(field: KitchenProfileField, swaps: UsualSwap[]): string {
+    const value = field === 'swaps' ? swaps : $activeKitchenProfile[field];
+    return `${KITCHEN_PROFILE_LABELS[field]}: ${formatKitchenProfileValue(field, value)}`;
   }
 </script>
 
@@ -102,7 +105,7 @@
         {:else if applicability.applies.length > 0}
           <p data-testid="cheffy-profile-applies">
             Shared with this message:
-            {applicability.applies.map(describe).join(' · ')}
+            {applicability.applies.map((f) => describe(f, applicability.swaps)).join(' · ')}
           </p>
         {/if}
         {#if !localDraft && applicability.withheld.length > 0}
@@ -120,9 +123,11 @@
               .join(', ')}.
           </p>
         {/if}
-        {#if surpriseMe && surpriseApplies.length > 0}
+        {#if surprise && surprise.applies.length > 0}
           <p data-testid="cheffy-profile-surprise">
-            Shared with Surprise me: {surpriseApplies.map(describe).join(' · ')}
+            Shared with Surprise me: {surprise.applies
+              .map((f) => describe(f, surprise?.swaps ?? []))
+              .join(' · ')}
           </p>
         {/if}
       {/if}

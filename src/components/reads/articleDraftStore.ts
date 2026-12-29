@@ -13,18 +13,20 @@ import {
 	createEmptyDraft
 } from '$lib/articleEditor';
 import {
+	cancelPendingPublish,
 	publishArticleDraftDebounced,
 	publishArticleDraft,
 	deleteDraftRemote,
 	isDraftSyncAvailable,
 	resumeDraftUploads,
 	fetchRemoteDraftSet,
+	findRemoteDrafts,
 	type RemoteDraft
 } from '$lib/nip37DraftService';
 import { hasArticleDraftContent } from '$lib/draftContent';
-import { ARTICLE_DRAFTS, loadDraftList, saveDraftList } from '$lib/draftStorage';
+import { ARTICLE_DRAFTS, RELAYS_KEEP_MS, loadDraftList, saveDraftList } from '$lib/draftStorage';
 import { draftOwner, onDraftOwnerChange } from '$lib/draftOwner';
-import { uploadDates } from '$lib/draftUploads';
+import { uploadDate, uploadDates } from '$lib/draftUploads';
 import { deleteFromRelays, keepDraft, withoutDeleted } from '$lib/draftDeletions';
 
 // Store for all drafts
@@ -32,6 +34,12 @@ export const drafts = writable<ArticleDraft[]>([]);
 
 // Drafts this account has on relays, as of the last sync, and their dates there.
 let onRelays: ReadonlyMap<string, number> = new Map();
+
+// The drafts known to be on relays, and which save of each (its `updatedAt`).
+export const uploadedArticles = writable<ReadonlyMap<string, number>>(new Map());
+
+// Whether relays have said which drafts they have, since this account signed in.
+export const articlesChecked = writable<boolean>(false);
 
 // Store for the currently active draft ID
 export const currentDraftId = writable<string | null>(null);
@@ -106,6 +114,72 @@ const forget = (draft: ArticleDraft) =>
 		remoteAt: onRelays.get(draft.id)
 	});
 
+/** Relays have this save of a draft now. */
+function noteUploaded({ id, updatedAt }: ArticleDraft, owner: string): void {
+	if (get(draftOwner) !== owner) return;
+	uploadedArticles.update((known) =>
+		(known.get(id) ?? 0) >= updatedAt ? known : new Map(known).set(id, updatedAt)
+	);
+}
+
+/** Where a draft is, next to its copy on relays: as draftRelayState in $lib/draftStore. */
+export function articleRelayState(
+	draft: ArticleDraft,
+	uploaded: ReadonlyMap<string, number> = get(uploadedArticles),
+	checked: boolean = get(articlesChecked)
+): 'synced' | 'stale' | 'device' | 'unknown' {
+	const sent = uploaded.get(draft.id);
+	if (sent !== undefined) return draft.updatedAt > sent ? 'stale' : 'synced';
+	return draft.localOnly || checked ? 'device' : 'unknown';
+}
+
+/** Save this one draft to relays, now. Nothing is published. Says whether they have it. */
+export async function saveDraftToRelays(id: string): Promise<boolean> {
+	if (!isDraftSyncAvailable()) return false;
+	const owner = get(draftOwner);
+	const here = () => (get(draftOwner) === owner ? get(drafts).find((d) => d.id === id) : undefined);
+	resumeDraftUploads();
+	const draft = here();
+	if (!draft) return false;
+	const date = await uploadDate(owner, draft);
+	const before = here();
+	if (!date || !before) return false;
+	if (date.later !== undefined) {
+		// From another device, or an earlier save sent late: a sync tells, and merges it.
+		await syncDraftsFromRemote();
+		const merged = here();
+		if (!merged) return false;
+		if (!sameArticle(merged, before)) return keepAsOwnDraft(before);
+		// Not sent, unless that copy was read and holds an older save.
+		if ((onRelays.get(id) ?? 0) < date.later) return false;
+		if (articleRelayState(merged) === 'synced') return true;
+	}
+	// As it is now: it can have been changed or deleted meanwhile, in another tab too.
+	const stored = loadDraftList<ArticleDraft>(ARTICLE_DRAFTS, owner);
+	const [mine, theirs] = [here(), stored.find((d) => d.id === id)];
+	if (!mine || !theirs) return false;
+	const latest = theirs.updatedAt > mine.updatedAt ? theirs : mine;
+	cancelPendingPublish(id);
+	const sent = { ...latest, localOnly: undefined };
+	// Only this one is written: another tab may have saved others since.
+	if (theirs.localOnly) persistDrafts(stored.map((d) => (d.id === id ? sent : d)));
+	drafts.update((all) => all.map((d) => (d.id === id ? sent : d)));
+	const success = await publishArticleDraft(sent, owner, Math.max(date.at, sent.updatedAt)).catch(() => false);
+	if (success) noteUploaded(sent, owner);
+	return success;
+}
+
+const articleText = (d: ArticleDraft) =>
+	JSON.stringify([d.title, d.subtitle, d.content, d.coverImage, d.tags || [], d.customSlug || '']);
+const sameArticle = (a: ArticleDraft, b: ArticleDraft) => articleText(a) === articleText(b);
+
+/** Another device's version took this one's place. This text stays, as a draft of its own, and is sent. */
+async function keepAsOwnDraft(text: ArticleDraft): Promise<boolean> {
+	await Promise.resolve(); // a composer it is open in may do so itself
+	const { id, createdAt } = get(drafts).find((d) => sameArticle(d, text)) ?? createEmptyDraft();
+	return (await saveDraft({ ...text, id, createdAt }, true).syncPromise) ?? false;
+}
+
 /**
  * Save or update a draft
  * Optionally sync to NIP-37 relays if available
@@ -173,10 +247,16 @@ export function saveDraft(draft: ArticleDraft, syncToRelays: boolean = true): { 
 	let syncPromise: Promise<boolean> | undefined;
 	if (syncToRelays && isDraftSyncAvailable()) {
 		resumeDraftUploads();
-		// Use debounced publish for auto-saves, immediate for manual saves
-		publishArticleDraftDebounced(updatedDraft, get(draftOwner));
-		// For immediate sync (manual save), return a promise
-		syncPromise = publishArticleDraft(updatedDraft, get(draftOwner));
+		// It goes now: one waiting to go would send older text, and ask the signer again.
+		cancelPendingPublish(updatedDraft.id);
+		const owner = get(draftOwner);
+		syncPromise = publishArticleDraft(updatedDraft, owner);
+		void syncPromise.then(
+			(sent) => {
+				if (sent) noteUploaded(updatedDraft, owner);
+			},
+			() => {}
+		);
 	}
 	
 	draftStatus.set('saved');
@@ -252,6 +332,31 @@ export function getDraftCount(): number {
 }
 
 /**
+ * Ask relays which of these drafts they have. Nothing is uploaded, and no draft
+ * is decrypted or changed.
+ */
+export async function checkUploadedArticles(): Promise<void> {
+	if (!browser || !isDraftSyncAvailable()) return;
+	const owner = get(draftOwner);
+	const found = await findRemoteDrafts(owner);
+	// None at all may be a read that failed.
+	if (get(draftOwner) !== owner || !found.length) return;
+	const here = new Map(get(drafts).map((d) => [d.id, d.updatedAt]));
+	uploadedArticles.update((known) => {
+		const next = new Map(known);
+		for (const { id, draftType, createdAt, expiresAt } of found) {
+			const saved = here.get(id);
+			if (draftType !== 'article' || saved === undefined || known.has(id)) continue;
+			if (expiresAt && expiresAt <= Date.now()) continue;
+			// A relay's copy is dated in whole seconds, when it was sent: after the save it holds.
+			next.set(id, Math.floor(saved / 1000) * 1000 <= createdAt ? saved : createdAt);
+		}
+		return next;
+	});
+	articlesChecked.set(true);
+}
+
+/**
  * Sync drafts from remote relays
  * Merges remote drafts with local ones, keeping the newest version
  */
@@ -275,6 +380,20 @@ export async function syncDraftsFromRemote(): Promise<void> {
 			remoteDrafts.filter((rd) => rd.draftType === 'article').map((rd) => [rd.id, rd.createdAt])
 		);
 		
+		if (fetched.length || foreignIds.length) articlesChecked.set(true);
+		// A relay's copy is dated in whole seconds: the same save, if it is that second.
+		const seconds = (ms: number) => Math.floor(ms / 1000);
+		// None at all may be a fetch that failed: what is known stays.
+		if (articleDrafts.length) uploadedArticles.set(
+			new Map(
+				articleDrafts.map((remote) => {
+					const here = get(drafts).find((d) => d.id === remote.id)?.updatedAt ?? 0;
+					const same = seconds(here) === seconds(remote.updatedAt);
+					return [remote.id, same ? here : remote.updatedAt];
+				})
+			)
+		);
+
 		// Exclude remote recipe IDs and foreign app draft IDs (notes/polls under
 		// the same kind 31234) so stale cached local copies are never republished
 		// over another draft type with the same d-tag.
@@ -327,7 +446,9 @@ export async function syncDraftsFromRemote(): Promise<void> {
 		const waiting = merged.filter((draft) => {
 			if (draft.localOnly || notOurs.has(draft.id) || recipeIds.has(draft.id)) return false;
 			const remoteAt = onRelays.get(draft.id);
-			return remoteAt === undefined || draft.updatedAt > remoteAt;
+			// Relays let go of it at its age: it goes there again once it's edited or saved.
+			if (remoteAt === undefined && draft.updatedAt < Date.now() - RELAYS_KEEP_MS) return false;
+			return remoteAt === undefined || seconds(draft.updatedAt) > seconds(remoteAt);
 		});
 		const dateFor = await uploadDates(owner, waiting, onRelays);
 		if (get(draftOwner) !== owner) return;
@@ -335,7 +456,10 @@ export async function syncDraftsFromRemote(): Promise<void> {
 			// As it is now: it can have been changed or deleted meanwhile.
 			const draft = get(drafts).find((d) => d.id === id);
 			const changedAt = draft && dateFor(draft);
-			if (draft && changedAt) publishArticleDraftDebounced(draft, owner, changedAt);
+			if (!draft || !changedAt) continue;
+			publishArticleDraftDebounced(draft, owner, changedAt, (sent) => {
+				if (sent) noteUploaded(draft, owner);
+			});
 		}
 	} catch (error) {
 		console.error('[ArticleDrafts] Error syncing from remote:', error);
@@ -346,6 +470,8 @@ export async function syncDraftsFromRemote(): Promise<void> {
 // article they were writing open.
 onDraftOwnerChange((from) => {
 	onRelays = new Map();
+	uploadedArticles.set(new Map());
+	articlesChecked.set(false);
 	if (from) {
 		longformEditorOpen.set(false);
 		currentDraftId.set(null);

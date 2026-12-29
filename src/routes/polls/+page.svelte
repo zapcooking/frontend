@@ -11,8 +11,7 @@
   import CommentThread from '../../components/comments/CommentThread.svelte';
   import { formatDistanceToNow } from 'date-fns';
   import { nip19 } from 'nostr-tools';
-  import { goto } from '$app/navigation';
-  import { eventPath } from '$lib/utils/eventUrl';
+  import { openNote } from '$lib/shownNotes';
   import { hiddenPosts } from '$lib/deletedPosts';
   import PostActionsMenu from '../../components/PostActionsMenu.svelte';
 
@@ -53,7 +52,7 @@
 
   function navigateToNote(event: NDKEvent) {
     try {
-      goto(eventPath(event));
+      void openNote(event);
     } catch {}
   }
 

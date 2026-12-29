@@ -3,12 +3,15 @@ import type NDK from '@nostr-dev-kit/ndk';
 import type { NDKEvent } from '@nostr-dev-kit/ndk';
 import { resolveProfileByPubkey, formatDisplayName, type ProfileData } from '$lib/profileResolver';
 import { buildCanonicalRecipeShareUrl } from './share';
+import { SENSITIVE_LABEL, isSensitive } from '$lib/contentWarning';
 
 // Cache for resolved profiles
 const profileCache = new Map<string, ProfileData | null>();
 
 // Cache for resolved recipes/events
 interface RecipeMetadata {
+  id: string;
+  pubkey: string;
   title: string;
   canonicalUrl: string;
   lastFetched: number;
@@ -127,7 +130,8 @@ export async function resolveRecipe(
     }
 
     // Extract title
-    const title = event.tags.find((t) => t[0] === 'title')?.[1] || 
+    const title = (isSensitive(event) && SENSITIVE_LABEL) ||
+                  event.tags.find((t) => t[0] === 'title')?.[1] || 
                   event.tags.find((t) => t[0] === 'd')?.[1] || 
                   'Recipe';
 
@@ -135,6 +139,8 @@ export async function resolveRecipe(
     const canonicalUrl = buildCanonicalRecipeShareUrl(naddr);
 
     const metadata: RecipeMetadata = {
+      id: event.id,
+      pubkey: event.pubkey,
       title,
       canonicalUrl,
       lastFetched: Date.now()
@@ -154,7 +160,7 @@ export async function resolveRecipe(
 export async function resolveNote(
   noteId: string,
   ndkInstance: NDK
-): Promise<{ title: string; url: string } | null> {
+): Promise<{ id: string; pubkey: string; title: string; url: string } | null> {
   try {
     let eventId: string;
 
@@ -188,7 +194,9 @@ export async function resolveNote(
     }
 
     // Extract title or content preview
-    let title = event.tags.find((t) => t[0] === 'title')?.[1];
+    let title = isSensitive(event)
+      ? SENSITIVE_LABEL
+      : event.tags.find((t) => t[0] === 'title')?.[1];
     if (!title) {
       if (event.content) {
         title = event.content.slice(0, 50) + (event.content.length > 50 ? '...' : '');
@@ -200,7 +208,7 @@ export async function resolveNote(
     // Build URL (use /nip19 route for notes)
     const url = `/${noteId}`;
 
-    return { title, url };
+    return { id: event.id, pubkey: event.pubkey, title, url };
   } catch (error) {
     console.warn('Failed to resolve note:', error);
     return null;

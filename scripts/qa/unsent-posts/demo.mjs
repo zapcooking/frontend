@@ -227,8 +227,7 @@ async function openComposer(page) {
     const soon = { timeout: 1000 };
     const create = page.locator('button.create-trigger');
     try {
-      if ((await create.getAttribute('aria-expanded', soon)) !== 'true') await create.click(soon);
-      await page.getByRole('button', { name: 'New post' }).click(soon);
+      await create.click(soon);
       await composer(page).waitFor(soon);
       return true;
     } catch {
@@ -381,12 +380,14 @@ const steps = [
       await openComposer(d.page);
       await composer(d.page).click();
       await d.page.keyboard.type('soup');
+      const told = async () =>
+        (await d.page.locator('.toast-container, .mono-foot').allInnerTexts()).join(' ');
       await pressPost(d.page);
       await until(
-        async () => (await d.page.locator('.toast-container').innerText()) !== '',
+        async () => /not enough relays/i.test(await told()),
         'being told'
       );
-      const said = await d.page.locator('.toast-container').innerText();
+      const said = await told();
       expect(!said.includes('try again while'), `promised a retry: ${said}`);
       expect((await composer(d.page).innerText()).trim() === 'soup', 'the text is gone');
       await shot(d, '13-could-not-save');

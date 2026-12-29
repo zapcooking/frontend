@@ -35,7 +35,8 @@
   import { browser } from '$app/environment';
   import { formatCompactTime } from '$lib/utils';
   import type { NDKEvent } from '@nostr-dev-kit/ndk';
-  import { eventPath, eventIdPath } from '$lib/utils/eventUrl';
+  import { eventIdPath } from '$lib/utils/eventUrl';
+  import { openNote } from '$lib/shownNotes';
   import Avatar from './Avatar.svelte';
   import CustomName from './CustomName.svelte';
   import NotifText from './notifications/NotifText.svelte';
@@ -290,7 +291,7 @@
     // event); a note1/nevent1 payload is normalized — never a bare note1.
     const raw = String(eventIdToView).trim();
     try {
-      goto(fetched ? eventPath(fetched) : eventIdPath(raw));
+      void (fetched ? openNote(fetched) : goto(eventIdPath(raw)));
     } catch (e) {
       console.warn('[NotificationBell] Invalid eventId for note view:', raw, e);
     }

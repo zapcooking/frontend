@@ -41,10 +41,9 @@ import type { RecipeDraft } from '$lib/draftStore';
 import type { OtherSection } from '$lib/parser';
 import type { ArticleDraft } from '$lib/articleEditor';
 import { hasRecipeDraftContent, hasArticleDraftContent } from '$lib/draftContent';
-// NOTE: turndown and $lib/parser (markdown-it) are imported lazily inside
-// encryptArticleDraftContent and parseArticleToDraft respectively — this
-// module sits on the layout's static graph via articleDraftStore, and a
-// static import of either would ship it to every page.
+// NOTE: $lib/sidecar/readBridge (which pulls in turndown) is imported lazily
+// inside encryptArticleDraftContent — this module sits on the layout's static
+// graph via articleDraftStore, and a static import would ship it to every page.
 
 // ═══════════════════════════════════════════════════════════════
 // CONSTANTS
@@ -116,6 +115,8 @@ const lastDraftWriteAt = new Map<string, number>();
 // made meanwhile, or the other way around, and the last one must count as newest.
 const wanted = new Map<string, 'uploaded' | 'deleted'>();
 const lastDate = new Map<string, number>();
+// When the last version signed of each draft was changed (ms).
+const lastChange = new Map<string, number>();
 
 // In-memory cache of private relay list, scoped per account.
 let cachedPrivateRelays: PrivateRelayList | null = null;
@@ -136,7 +137,7 @@ export function resumeDraftUploads(): void {
 }
 
 /** Something the signer has to approve for an upload. A "no" stops the next ones. */
-async function askToUpload<T>(pubkey: string, ask: () => Promise<T>): Promise<T> {
+export async function askToUpload<T>(pubkey: string, ask: () => Promise<T>): Promise<T> {
   const turn = lastAnswer.then(() => askNow(pubkey, ask));
   let timer: ReturnType<typeof setTimeout>;
   lastAnswer = Promise.race([
@@ -176,12 +177,16 @@ async function signAs(
   if (signedIn !== pubkey || get(userPublickey) !== pubkey) throw new Error('Account changed');
   if (draft) {
     if (wanted.get(draft.id) !== draft.want) throw new Error(`No longer to be ${draft.want}`);
+    const changed = lastChange.get(draft.id) ?? 0;
+    // One that waited on the signer while a later save went out.
+    if (draft.changedAt !== undefined && draft.changedAt < changed) throw new Error('A later save was sent');
     const last = lastDate.get(draft.id) ?? 0;
     event.created_at =
       draft.changedAt === undefined
         ? Math.max(Math.floor(Date.now() / 1000), last + 1, (draft.after ?? 0) + 1)
-        : Math.max(Math.ceil(draft.changedAt / 1000), last);
+        : Math.max(Math.ceil(draft.changedAt / 1000), changed < draft.changedAt ? last + 1 : last);
     lastDate.set(draft.id, event.created_at);
+    if (draft.changedAt !== undefined) lastChange.set(draft.id, draft.changedAt);
   }
   // Passed in, so an account signing in now can't sign this.
   await event.sign(signer);
@@ -400,33 +405,15 @@ export async function encryptDraftContent(draft: RecipeDraft, pubkey: string): P
  * Contains the unsigned article event data
  */
 async function encryptArticleDraftContent(draft: ArticleDraft, pubkey: string): Promise<string> {
-  const { default: TurndownService } = await import('turndown');
-
-  // Initialize turndown for HTML to Markdown conversion
-  const turndownService = new TurndownService({
-    headingStyle: 'atx',
-    hr: '---',
-    bulletListMarker: '-',
-    codeBlockStyle: 'fenced'
-  });
-
-  // Custom rule: convert mention spans to nostr:npub1... format
-  turndownService.addRule('mention', {
-    filter: (node: HTMLElement) => {
-      return node.nodeName === 'SPAN' && node.getAttribute('data-type') === 'mention';
-    },
-    replacement: (_content: string, node: Node) => {
-      const el = node as HTMLElement;
-      const id = el.getAttribute('data-id') || '';
-      return `nostr:${id}`;
-    }
-  });
+  const { normalizeArticleContent } = await import('$lib/sidecar/readBridge');
 
   // Create the unsigned event content that would be published as kind 30023
   const unsignedEvent = {
     kind: 30023, // Same kind as recipes, but distinguished by tags
-    content: turndownService.turndown(draft.content || ''),
-    tags: buildArticleTags(draft),
+    // Already Markdown, sent as it is. Only a draft from the old HTML editor
+    // that hasn't been opened since is converted.
+    content: normalizeArticleContent(draft.content || '', draft.format),
+    tags: [...buildArticleTags(draft), [FORMAT_TAG, 'markdown']],
     created_at: Math.floor(draft.updatedAt / 1000)
   };
 
@@ -470,6 +457,8 @@ async function decryptDraftContent(
 }
 
 const EXACT_TAG = 'zapcooking-exact';
+/** Inside an article draft: its text is Markdown, even if it starts with an HTML tag. */
+const FORMAT_TAG = 'zapcooking-format';
 const ADDITIONAL_HEADING = '## Additional Resources';
 
 /**
@@ -611,6 +600,11 @@ function buildRecipeTags(draft: RecipeDraft, content: string): string[][] {
 function buildArticleTags(draft: ArticleDraft): string[][] {
   const tags: string[][] = [];
 
+  // Custom URL slug (NIP-23 d-tag)
+  if (draft.customSlug?.trim()) {
+    tags.push(['d', draft.customSlug.trim()]);
+  }
+
   // Title
   if (draft.title) {
     tags.push(['title', draft.title]);
@@ -643,11 +637,11 @@ function buildArticleTags(draft: ArticleDraft): string[][] {
  * Parse article event data back to draft format
  */
 async function parseArticleToDraft(eventData: { kind: number; content: string; tags: string[][]; created_at?: number }, draftId?: string): Promise<ArticleDraft> {
-  const { parseMarkdownToEditorHtml } = await import('$lib/parser');
   const tags = eventData.tags || [];
   const content = eventData.content || '';
 
   // Extract from tags
+  const customSlug = tags.find(t => t[0] === 'd')?.[1]?.trim() || '';
   const title = tags.find(t => t[0] === 'title')?.[1] || '';
   const subtitle = tags.find(t => t[0] === 'summary')?.[1] || '';
   const coverImage = tags.find(t => t[0] === 'image')?.[1] || '';
@@ -657,21 +651,17 @@ async function parseArticleToDraft(eventData: { kind: number; content: string; t
     .filter(t => t[0] === 't' && t[1] !== 'zapreads')
     .map(t => t[1] || '');
 
-  // Convert markdown back to HTML for Tiptap. Drafts store HTML, so the
-  // markdown from NIP-37 has to be rendered back - via the editor
-  // variant, which restores mention spans instead of reader-facing
-  // anchors and leaves hashtags and video links as text.
-  const htmlContent = parseMarkdownToEditorHtml(content);
-
   const timestamp = (eventData.created_at || Math.floor(Date.now() / 1000)) * 1000;
 
   return {
     id: draftId || `draft_${Date.now()}_${Math.random().toString(36).substring(2, 9)}`,
     title,
     subtitle,
-    content: htmlContent,
+    content,
     coverImage,
     tags: userTags,
+    ...(customSlug ? { customSlug } : {}),
+    ...(tags.some(t => t[0] === FORMAT_TAG && t[1] === 'markdown') ? { format: 'markdown' as const } : {}),
     createdAt: timestamp,
     updatedAt: timestamp
   };
@@ -1010,12 +1000,12 @@ export async function fetchRemoteDraftSet(): Promise<RemoteDraftSet> {
 export async function findDraftCopies(
   pubkey: string,
   ids: string[]
-): Promise<Map<string, { createdAt: number; foreign: boolean }> | null> {
+): Promise<Map<string, { createdAt: number; foreign: boolean; deleted?: boolean }> | null> {
   try {
     await ndkReady;
     const ndkInstance = getNdkInstance();
     const relays = await getPrivateRelays(pubkey);
-    const copies = new Map<string, { createdAt: number; foreign: boolean }>();
+    const copies = new Map<string, { createdAt: number; foreign: boolean; deleted?: boolean }>();
     const ask = (url: string) =>
       new Promise<boolean>((resolve) => {
         const sub = ndkInstance.subscribe(
@@ -1038,7 +1028,11 @@ export async function findDraftCopies(
           const id = tag('d') ?? '';
           const createdAt = (event.created_at ?? 0) * 1000;
           if (createdAt <= (copies.get(id)?.createdAt ?? -1)) return;
-          copies.set(id, { createdAt, foreign: isForeignDraftKind(tag('k'), null) });
+          copies.set(id, {
+            createdAt,
+            foreign: isForeignDraftKind(tag('k'), null),
+            deleted: !event.content.trim()
+          });
         });
         sub.on('eose', () => finish(true));
       });
@@ -1056,7 +1050,7 @@ export async function findDraftCopies(
  */
 export async function findRemoteDrafts(
   pubkey: string
-): Promise<Pick<RemoteDraft, 'id' | 'draftType' | 'createdAt'>[]> {
+): Promise<Pick<RemoteDraft, 'id' | 'draftType' | 'createdAt' | 'expiresAt'>[]> {
   try {
     await ndkReady;
     const ndkInstance = getNdkInstance();
@@ -1073,7 +1067,8 @@ export async function findRemoteDrafts(
       .map((event) => ({
         id: tag(event, 'd') ?? '',
         draftType: tag(event, 'draft-type') === 'article' ? 'article' : 'recipe',
-        createdAt: (event.created_at ?? 0) * 1000
+        createdAt: (event.created_at ?? 0) * 1000,
+        expiresAt: Number(tag(event, 'expiration')) * 1000 || null
       }));
   } catch (e) {
     console.error('[NIP-37] Failed to look for drafts:', e);
@@ -1130,8 +1125,13 @@ async function migrateLegacyDraftWraps(
 
 /**
  * Publish a draft to remote relays (with debouncing)
+ * @param onDone - Told how it went, once it has been tried.
  */
-export function publishDraftDebounced(draft: RecipeDraft, author: string): void {
+export function publishDraftDebounced(
+  draft: RecipeDraft,
+  author: string,
+  onDone: (success: boolean) => void = () => {}
+): void {
   if (!browser || !author || get(userPublickey) !== author || !hasEncryptionSupport()) return;
 
   // Clear existing timer for this draft
@@ -1143,9 +1143,12 @@ export function publishDraftDebounced(draft: RecipeDraft, author: string): void 
   // Set new debounce timer
   const timer = setTimeout(() => {
     publishDebounceTimers.delete(draft.id);
-    publishDraft(draft, author).catch(e => {
-      console.error('[NIP-37] Debounced publish failed:', e);
-    });
+    publishDraft(draft, author)
+      .catch((e) => {
+        console.error('[NIP-37] Debounced publish failed:', e);
+        return false;
+      })
+      .then(onDone);
   }, PUBLISH_DEBOUNCE_MS);
 
   publishDebounceTimers.set(draft.id, timer);
@@ -1153,13 +1156,13 @@ export function publishDraftDebounced(draft: RecipeDraft, author: string): void 
 
 /**
  * Immediately publish a draft to remote relays
- * @param changedAt - When it was last changed (ms), for an upload that isn't a
- * change itself: dated then, an older copy can't replace a newer one there.
+ * @param changedAt - When it was last changed (ms). Dated then, and not when the
+ * signer got to it, an older copy can't replace a newer one there.
  */
 export async function publishDraft(
   draft: RecipeDraft,
   author: string,
-  changedAt?: number
+  changedAt: number = Math.min(draft.updatedAt, Date.now())
 ): Promise<boolean> {
   if (!browser) return false;
 
@@ -1233,11 +1236,13 @@ export async function publishDraft(
 /**
  * Publish an article draft to remote relays (with debouncing)
  * @param changedAt - As for publishDraft
+ * @param onDone - As for publishDraftDebounced
  */
 export function publishArticleDraftDebounced(
   draft: ArticleDraft,
   author: string,
-  changedAt?: number
+  changedAt?: number,
+  onDone: (success: boolean) => void = () => {}
 ): void {
   if (!browser || !author || get(userPublickey) !== author || !hasEncryptionSupport()) return;
 
@@ -1250,9 +1255,12 @@ export function publishArticleDraftDebounced(
   // Set new debounce timer
   const timer = setTimeout(() => {
     publishDebounceTimers.delete(draft.id);
-    publishArticleDraft(draft, author, changedAt).catch(e => {
-      console.error('[NIP-37] Debounced article publish failed:', e);
-    });
+    publishArticleDraft(draft, author, changedAt)
+      .catch((e) => {
+        console.error('[NIP-37] Debounced article publish failed:', e);
+        return false;
+      })
+      .then(onDone);
   }, PUBLISH_DEBOUNCE_MS);
 
   publishDebounceTimers.set(draft.id, timer);
@@ -1265,7 +1273,7 @@ export function publishArticleDraftDebounced(
 export async function publishArticleDraft(
   draft: ArticleDraft,
   author: string,
-  changedAt?: number
+  changedAt: number = Math.min(draft.updatedAt, Date.now())
 ): Promise<boolean> {
   if (!browser) return false;
 
