@@ -263,7 +263,7 @@ const FIRST_PAINT_MIN = Math.min(6, limit); // Resolve earlier for faster first 
 # Refresh page - should be instant
 
 # Check IndexedDB
-# Application tab -> IndexedDB -> ZapCookingCache -> cache
+# Application tab -> IndexedDB -> ZapCookingCache-v2 -> cache
 # Should see entries with feed_events keys
 ```
 
@@ -362,7 +362,7 @@ let cacheMisses = 0;
   - A: No, it's additive. Cache miss = network fetch (current behavior).
 
 - **Q: How do I clear cache for testing?**
-  - A: DevTools -> Application -> IndexedDB -> Delete ZapCookingCache
+  - A: DevTools -> Application -> IndexedDB -> Delete ZapCookingCache-v2
 
 ---
 

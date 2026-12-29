@@ -1088,7 +1088,7 @@
     padding: 0.5rem 0.875rem;
     border-radius: 9999px;
     background: linear-gradient(135deg, var(--color-action), var(--color-action));
-    color: white;
+    color: var(--color-on-action);
     font-size: 0.875rem;
     font-weight: 600;
     transition: all 0.15s ease;

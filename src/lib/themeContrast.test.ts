@@ -130,6 +130,17 @@ postcss
     if (decl.prop.startsWith('--')) composerTheme[decl.prop] = value;
   });
 
+/** One rule's colors, as the component paints them. */
+function ruleColors(file: string, selector: string): Record<string, string> {
+  const source = readFileSync(fileURLToPath(new URL(file, import.meta.url)), 'utf8');
+  const colors: Record<string, string> = {};
+  postcss.parse(source.match(/<style>([^]*)<\/style>/)![1]).walkRules(selector, (rule) => {
+    rule.walkDecls((decl) => void (colors[decl.prop] = decl.value));
+  });
+  return colors;
+}
+const opBadge = ruleColors('../components/comments/ThreadRow.svelte', '.op-badge');
+
 describe('composer contrast', () => {
   for (const style of EXPLORE_STYLES)
     for (const mode of style.modes)
@@ -222,6 +233,23 @@ describe('theme palette contrast', () => {
               3
             );
           }
+        }
+        // These two are also words ("Offline Ready", "Zap Poll"), some on a faint tint of the same hue.
+        for (const [role, tint] of [['success', '#22c55e'], ['warning', '#facc15']]) {
+          for (const surface of ['bg-primary', 'bg-secondary']) {
+            const pill = over({ ...rgba(tint), a: 0.1 }, token(surface));
+            expect(contrast(token(role), pill), `${role} words on ${surface}`).toBeGreaterThanOrEqual(4.5);
+          }
+        }
+        // The "OP" badge, on a reply at rest and one under the pointer.
+        const painted = (prop: string) => rgba(resolve(opBadge[prop], values));
+        for (const surface of ['bg-primary', 'bg-secondary', 'hover-bg']) {
+          const badge = over(painted('background-color'), over(token(surface), token('bg-primary')));
+          expect(contrast(painted('color'), badge), `OP badge on ${surface}`).toBeGreaterThanOrEqual(4.5);
+        }
+        // White icon on the compose button.
+        for (const end of ['create-start', 'create-end']) {
+          expect(contrast(token('on-action'), token(end)), `icon on ${end}`).toBeGreaterThanOrEqual(3);
         }
         // accent-gray paints borders and subtle fills; hover-bg is the shared
         // hover/pill fill (the .bg-accent-gray utility maps there). Measure

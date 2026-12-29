@@ -4,7 +4,9 @@ import NDKCacheAdapterDexie from '@nostr-dev-kit/ndk-cache-dexie';
 import { writable, get, type Writable } from 'svelte/store';
 import { standardRelays } from './consts';
 import { createConnectionManager, getConnectionManager, resetConnectionManagerSingleton } from './connectionManager';
-import { scheduleNdkCacheMaintenance } from './ndkCacheMaintenance';
+import { NDK_CACHE_DB, scheduleNdkCacheMaintenance } from './ndkCacheMaintenance';
+import { scheduleOldSavedCopies } from './oldSavedCopies';
+import { checkRelayEvents } from './relayEventCheck';
 import { limitOutboxTracking } from './outboxTracking';
 import { dropBlockedEvents, hideBlockedProfiles, setOwnPubkey } from './blockedAccounts';
 import { countsAccount } from './countsAccount';
@@ -15,7 +17,7 @@ const RELAY_SET_STORAGE_KEY = 'zap_active_relay_set';
 
 // Only create Dexie adapter in browser (IndexedDB not available in SSR)
 const dexieAdapter = browser ? new NDKCacheAdapterDexie({
-  dbName: 'zapcooking-ndk-cache-db',
+  dbName: NDK_CACHE_DB,
   // Bound the in-memory LRUs — and with them the startup warm-up, which
   // reads up to each maxSize rows from IndexedDB before the first NDK
   // query can run. Library defaults are 50k events / 100k profiles /
@@ -27,12 +29,16 @@ const dexieAdapter = browser ? new NDKCacheAdapterDexie({
   eventTagsCacheSize: 15_000
 }) : undefined;
 
+// Before the first NDK is made: every event a relay sends is checked.
+checkRelayEvents();
+
 // Blocked accounts never come out of a subscription or the saved profiles.
 dropBlockedEvents(NDKSubscription);
 if (dexieAdapter) hideBlockedProfiles(dexieAdapter);
 
 // Cap the on-disk tables (the adapter never prunes them) — once a day.
 if (browser) scheduleNdkCacheMaintenance();
+scheduleOldSavedCopies();
 
 // Default outbox relays (used in standard/default mode)
 const DEFAULT_OUTBOX_RELAY_URLS = ["wss://purplepag.es", "wss://nos.lol"];

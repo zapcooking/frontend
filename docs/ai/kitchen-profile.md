@@ -2,7 +2,7 @@
 
 Status: **on in production and previews** (`PUBLIC_KITCHEN_PROFILE_ENABLED` is `"true"` in
 `wrangler.jsonc`). Where the variable is missing or has any other value, it is off.
-Automatic memory has its own flag and is off in production (see "Automatic memory").
+Automatic memory has its own flag, also on in both (see "Automatic memory").
 
 One small, editable profile shared by Cheffy, the Meal Planner and Nourish:
 
@@ -135,9 +135,15 @@ re-saving the editor unchanged keeps "learned from Cheffy". No message text is s
 
 **Flags.** Needs both `PUBLIC_KITCHEN_PROFILE_ENABLED` and
 `PUBLIC_CHEFFY_AUTO_MEMORY_ENABLED` (`'true'` only; missing or any other value is off).
-`wrangler.jsonc`: false in production, true in `env.preview.vars`. With the new flag off,
-Cheffy behaves exactly as before automatic memory: no note, no automatic saves, the
-original "Remember this" card, and dietary goals only on an explicit "remember … keto".
+`wrangler.jsonc`: true in production (`vars`) and in `env.preview.vars`.
+
+**Turning it off again.** Set `PUBLIC_CHEFFY_AUTO_MEMORY_ENABLED` to `"false"` in the
+top-level `vars` of `wrangler.jsonc`, change the expected value in
+`src/routes/layoutFlags.test.ts`, and deploy. Pages opened or reloaded after that behave as
+before automatic memory: no note, no automatic saves, the original "Remember this" card, and
+dietary goals only on an explicit "remember … keto". A tab that was already open keeps
+automatic memory until it reloads. Preferences already saved stay in the cook's browser,
+marked as learned from Cheffy, and can still be edited or forgotten.
 
 **Setting.** On by default while both flags are on; **Automatically remember cooking
 preferences** under What Cheffy remembers turns it off (per account, this device). Off

@@ -14,11 +14,14 @@ export interface CacheConfig {
   useIndexedDB?: boolean; // Use IndexedDB for large data
 }
 
+/** Starts every localStorage key written here. */
+export const CACHE_PREFIX = 'cache2_';
+
 export class CacheManager {
   private static instance: CacheManager;
   private db: IDBDatabase | null = null;
   private dbReady: Promise<IDBDatabase | null>;
-  private dbName = 'ZapCookingCache';
+  private dbName = 'ZapCookingCache-v2';
   private dbVersion = 1;
 
   private constructor() {
@@ -228,7 +231,7 @@ export class CacheManager {
     if (typeof window === 'undefined') return;
     
     try {
-      localStorage.setItem(`cache_${key}`, JSON.stringify(item));
+      localStorage.setItem(`${CACHE_PREFIX}${key}`, JSON.stringify(item));
     } catch (error) {
       console.warn('Failed to set localStorage cache:', error);
     }
@@ -238,7 +241,7 @@ export class CacheManager {
     if (typeof window === 'undefined') return null;
 
     try {
-      const item = localStorage.getItem(`cache_${key}`);
+      const item = localStorage.getItem(`${CACHE_PREFIX}${key}`);
       return item ? JSON.parse(item) : null;
     } catch (error) {
       console.warn('Failed to get localStorage cache:', error);
@@ -250,7 +253,7 @@ export class CacheManager {
     if (typeof window === 'undefined') return;
     
     try {
-      localStorage.removeItem(`cache_${key}`);
+      localStorage.removeItem(`${CACHE_PREFIX}${key}`);
     } catch (error) {
       console.warn('Failed to delete localStorage cache:', error);
     }
@@ -260,7 +263,7 @@ export class CacheManager {
     if (typeof window === 'undefined') return;
 
     try {
-      const keys = Object.keys(localStorage).filter(key => key.startsWith('cache_'));
+      const keys = Object.keys(localStorage).filter(key => key.startsWith(CACHE_PREFIX));
       keys.forEach(key => localStorage.removeItem(key));
     } catch (error) {
       console.warn('Failed to clear localStorage cache:', error);
@@ -271,7 +274,7 @@ export class CacheManager {
     if (typeof window === 'undefined') return { size: 0, items: 0 };
 
     try {
-      const keys = Object.keys(localStorage).filter(key => key.startsWith('cache_'));
+      const keys = Object.keys(localStorage).filter(key => key.startsWith(CACHE_PREFIX));
       let size = 0;
       
       keys.forEach(key => {

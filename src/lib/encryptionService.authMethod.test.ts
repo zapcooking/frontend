@@ -65,6 +65,21 @@ vi.mock('@nostr-dev-kit/ndk', async () => {
   return { ...actual, NDKEvent: FakeEvent };
 });
 
+// The relays, for both: what was published is what's found.
+vi.mock('./wallet/walletBackupPublish', () => ({
+  saveBackup: (event: { publish(): Promise<void> }) => event.publish()
+}));
+vi.mock('./wallet/walletBackupSearch', async () => ({
+  ...((await vi.importActual('./wallet/walletBackupSearch')) as object),
+  searchWalletBackups: (pubkey: string) => ({
+    soon: async () => ({
+      events: published.map((e: object) => ({ ...e, pubkey })),
+      complete: true,
+      answered: true
+    })
+  })
+}));
+
 import {
   canCreateNostrBackup,
   getNostrBackupBlocker,
@@ -334,7 +349,6 @@ describe('passkey session wallet backup', () => {
 
     // And the app's restore path reads it back.
     clearDecryptCache();
-    fakeNdk.fetchEvents = vi.fn(async () => new Set([event]));
     await expect(restoreNwcFromNostr(selfPubkey)).resolves.toBe(nwc);
   });
 });

@@ -261,7 +261,7 @@
 		{/if}
 
 		{#if success}
-			<p class="text-xs flex items-center gap-1 text-green-600">
+			<p class="text-xs flex items-center gap-1 text-[var(--color-success)]">
 				<CheckIcon size={14} weight="bold" />
 				{success}
 			</p>

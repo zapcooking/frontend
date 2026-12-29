@@ -2,6 +2,8 @@
  * What the Membership page shows, and what it calls a member's plan.
  * Kept out of the components so it can be tested.
  */
+import { isZapCookingAddress } from '$lib/zapCookingAddress';
+import type { ProfileState } from '$lib/profileStore';
 import type { MembershipStatus } from '$lib/stores/membershipStatus';
 
 export type MembershipView = 'sales' | 'checking' | 'unknown' | 'member';
@@ -71,4 +73,15 @@ export function memberPlan(
     default:
       return { name: 'Cook+', heading: 'Welcome to your Cook+ kitchen', length, lifetime };
   }
+}
+
+/**
+ * Whether to offer to put their name on their profile. Not when it shows an address from another
+ * site, which they chose, or when we don't know what it shows.
+ */
+export function nameCanGoOnProfile(state: ProfileState, address: string): boolean {
+  if (state.status === 'missing') return true;
+  if (state.status !== 'found') return false;
+  const shown = (state.profile.nip05 ?? '').trim().toLowerCase();
+  return !shown || (isZapCookingAddress(shown) && shown !== address);
 }

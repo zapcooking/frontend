@@ -6,6 +6,7 @@ import { nip19 } from 'nostr-tools';
 import { parseCoordinate } from '$lib/coordinate';
 import { isEventMutedBy, type MuteList } from '$lib/muteFilter';
 import type { NostrEvent } from '$lib/relayCollect';
+import { readLinks, readMore, type KitchenLink, type MoreLink } from './links';
 
 export const PAGE_SETTINGS_KIND = 30078;
 export const PAGE_SETTINGS_D = 'zapcooking-kitchen-page';
@@ -24,6 +25,10 @@ export interface PageSettings {
   featured: string[];
   /** Recipe Pack coordinates, in the cook's order. */
   collections: string[];
+  /** Recipes on the cook's own blog. Show them only while it's connected to their account. */
+  links: KitchenLink[];
+  /** Other places of theirs, such as a newsletter. */
+  more: MoreLink[];
 }
 
 export interface KitchenRecipe {
@@ -37,6 +42,8 @@ export interface KitchenRecipe {
   tags: string[];
   /** Left out of the first response when the full list follows, to keep it small. */
   content?: string;
+  /** Where it was first published, when it says so. */
+  original?: string;
 }
 
 export interface KitchenPack {
@@ -57,6 +64,10 @@ export interface KitchenPage {
   banner: string;
   featured: KitchenRecipe[];
   collections: KitchenPack[];
+  /** The blog that's connected to this cook now, or null. */
+  blog: { host: string; url: string } | null;
+  links: KitchenLink[];
+  more: MoreLink[];
   recipes: KitchenRecipe[];
   /** These are all of the cook's recipes, and enough relays answered to say so. */
   complete: boolean;
@@ -84,7 +95,9 @@ export function readPageSettings(event: NostrEvent): PageSettings | null {
     return {
       on: body.page === 'on',
       featured: ownCoordinates(body.featured, RECIPE_KIND, event.pubkey, MAX_FEATURED),
-      collections: ownCoordinates(body.collections, PACK_KIND, event.pubkey, MAX_COLLECTIONS)
+      collections: ownCoordinates(body.collections, PACK_KIND, event.pubkey, MAX_COLLECTIONS),
+      links: readLinks(body.links),
+      more: readMore(body.more)
     };
   } catch {
     return null;
@@ -119,7 +132,8 @@ export function kitchenRecipe(event: NostrEvent): KitchenRecipe | null {
     image: tagValue(event, 'image'),
     publishedAt: publishedAt(event),
     tags: event.tags.filter((t) => t[0] === 't' && t[1]).map((t) => t[1]),
-    content: event.content
+    content: event.content,
+    ...(tagValue(event, 'r') ? { original: tagValue(event, 'r') } : {})
   };
 }
 
@@ -149,18 +163,21 @@ const plain = (text: string) =>
     .toLowerCase();
 
 /** Recipes with every word of `query` in their title, tags or text. Title matches come first. */
-export function searchRecipes(recipes: KitchenRecipe[], query: string): KitchenRecipe[] {
+export function searchRecipes<T extends { title: string; tags?: string[]; content?: string }>(
+  recipes: T[],
+  query: string
+): T[] {
   const words = plain(query).split(/\s+/).filter(Boolean);
   if (!words.length) return recipes;
-  const inTitle: KitchenRecipe[] = [];
-  const elsewhere: KitchenRecipe[] = [];
+  const inTitle: T[] = [];
+  const elsewhere: T[] = [];
   for (const recipe of recipes) {
     const title = plain(recipe.title);
     if (words.every((w) => title.includes(w))) {
       inTitle.push(recipe);
       continue;
     }
-    const all = plain([recipe.title, ...recipe.tags, recipe.content ?? ''].join('\n'));
+    const all = plain([recipe.title, ...(recipe.tags ?? []), recipe.content ?? ''].join('\n'));
     if (words.every((w) => all.includes(w))) elsewhere.push(recipe);
   }
   return [...inTitle, ...elsewhere];

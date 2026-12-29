@@ -3,6 +3,7 @@
   import { nip19 } from 'nostr-tools';
   import { onMount } from 'svelte';
   import { browser } from '$app/environment';
+  import { isOnBlog } from '$lib/kitchenPage/links';
   import NofferButton from './clink/NofferButton.svelte';
 
   export let text: string = '';
@@ -12,6 +13,11 @@
    * doesn't change length when the page's code loads.
    */
   export let early = false;
+  /**
+   * A blog that's connected to this person's account. Links to it say the visit came from
+   * zap.cooking, and nothing else. Every other link says nothing.
+   */
+  export let blog: string | null | undefined = null;
 
   interface BioSegment {
     type: 'text' | 'url' | 'nostr' | 'noffer';
@@ -216,7 +222,8 @@
         <a
           href={segment.href}
           target="_blank"
-          rel="noopener noreferrer"
+          rel={isOnBlog(segment.href ?? '', blog) ? 'noopener' : 'noopener noreferrer'}
+          referrerpolicy={isOnBlog(segment.href ?? '', blog) ? 'strict-origin' : undefined}
           class="text-primary hover:underline"
         >{segment.content.replace(/^https?:\/\//, '').replace(/\/$/, '')}</a>
       {:else if segment.type === 'nostr'}

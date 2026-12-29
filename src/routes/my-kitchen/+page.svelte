@@ -1204,10 +1204,10 @@
           <div
             class="flex items-center gap-1.5 px-3 py-1.5 rounded-full text-sm bg-green-500/10 border border-green-500/30"
           >
-            <CheckCircleIcon size={16} weight="fill" class="text-green-500" />
-            <span class="text-green-600 dark:text-green-400 font-medium">Offline Ready</span>
-            <span class="text-green-400 dark:text-green-500">•</span>
-            <span class="text-green-600 dark:text-green-400">{cachedRecipeCount} recipes</span>
+            <CheckCircleIcon size={16} weight="fill" class="text-[var(--color-success)]" />
+            <span class="text-[var(--color-success)] font-medium">Offline Ready</span>
+            <span class="text-[var(--color-success)]">•</span>
+            <span class="text-[var(--color-success)]">{cachedRecipeCount} recipes</span>
           </div>
         {:else if syncState === 'syncing'}
           <div

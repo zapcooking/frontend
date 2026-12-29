@@ -7,7 +7,7 @@
  * inside reposts. It keeps listening after `missing`, so a late answer still
  * counts, until the caller stops it.
  */
-import { NDKEvent, NDKRelaySet } from '@nostr-dev-kit/ndk';
+import { NDKEvent, NDKRelaySet, NDKRelayStatus } from '@nostr-dev-kit/ndk';
 import type NDK from '@nostr-dev-kit/ndk';
 import type { NDKSubscription } from '@nostr-dev-kit/ndk';
 import { isBlockedEvent } from '$lib/blockedAccounts';
@@ -30,10 +30,17 @@ export interface NoteRef {
   author?: string;
 }
 
+/**
+ * `nowhere`: every relay replied, and none has it. `unsure`: some never
+ * replied. `unreached`: no relay could be connected to at all, so the trouble
+ * is on this side (offline, blocked, or the browser is out of connections; it
+ * doesn't tell a page which).
+ */
+export type WhyMissing = 'nowhere' | 'unsure' | 'unreached';
+
 export interface NoteLookupHandlers {
   found: (event: NDKEvent) => void;
-  /** `answered`: every relay replied, and none has it. */
-  missing: (answered: boolean) => void;
+  missing: (why: WhyMissing) => void;
 }
 
 /** Starts the lookup; returns what stops it. `found` is called at most once. */
@@ -54,6 +61,7 @@ export function findNote(ndk: NDK, ref: NoteRef, on: NoteLookupHandlers): () => 
   let widened = false;
   let looking = 0;
   let saidMissing = false;
+  let freshReached = false;
   const fresh = new FreshClient();
 
   const stop = () => {
@@ -89,6 +97,17 @@ export function findNote(ndk: NDK, ref: NoteRef, on: NoteLookupHandlers): () => 
     }
   };
 
+  const poolRelays = () => {
+    try {
+      return Array.from(ndk.pool?.relays?.values?.() ?? []);
+    } catch {
+      return [];
+    }
+  };
+  const connected = () => poolRelays().some((relay) => relay.status >= NDKRelayStatus.CONNECTED);
+  const reachedAny = () =>
+    freshReached || connected() || subs.some((sub) => sub.eosesSeen.size > 0);
+
   const listen = (urls?: string[]) => {
     let set: NDKRelaySet | undefined;
     try {
@@ -109,12 +128,12 @@ export function findNote(ndk: NDK, ref: NoteRef, on: NoteLookupHandlers): () => 
       return asked > 0 && sub.eosesSeen.size >= asked;
     });
 
-  const giveUp = (answered: boolean) => {
+  const giveUp = (why: WhyMissing) => {
     if (over || saidMissing) return;
     saidMissing = true;
     clearInterval(checkTimer);
     clearTimeout(giveUpTimer);
-    on.missing(answered);
+    on.missing(why);
   };
 
   const look = async (job: () => Promise<void>) => {
@@ -136,6 +155,8 @@ export function findNote(ndk: NDK, ref: NoteRef, on: NoteLookupHandlers): () => 
     listen(more);
     void look(async () => {
       try {
+        await fresh.connection();
+        freshReached = true;
         const raw = await fresh.note(ref.id);
         if (raw && !isBlockedEvent(raw)) take(new NDKEvent(ndk, raw));
       } finally {
@@ -155,18 +176,22 @@ export function findNote(ndk: NDK, ref: NoteRef, on: NoteLookupHandlers): () => 
   };
 
   const widenTimer = setTimeout(widen, WIDEN_AFTER_MS);
-  const giveUpTimer = setTimeout(() => giveUp(false), GIVE_UP_MS);
+  const giveUpTimer = setTimeout(() => giveUp(reachedAny() ? 'unsure' : 'unreached'), GIVE_UP_MS);
   const checkTimer = setInterval(() => {
     if (!allAnswered()) return;
     if (!widened) widen();
-    else if (looking === 0) giveUp(true);
+    else if (looking === 0) giveUp('nowhere');
   }, CHECK_MS);
 
   // A relay set is asked on its own, so hints go on top of the app's relays.
   // With no relays to read yet, NDK's default beats the hints alone.
+  // With none connected (a cold start, or Try again), NDK's default asks no
+  // one, so they're named: that reopens the failed ones, and each is asked as
+  // it connects.
   const pool = poolUrls();
   const hints = ref.hints ?? [];
-  listen(hints.length && pool.length ? [...new Set([...pool, ...hints])] : undefined);
+  const named = pool.length > 0 && (hints.length > 0 || !connected());
+  listen(named ? [...new Set([...pool, ...hints])] : undefined);
 
   return stop;
 }

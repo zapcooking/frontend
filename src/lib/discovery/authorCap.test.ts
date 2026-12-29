@@ -248,3 +248,19 @@ describe('the cap across page boundaries', () => {
     expect(ids(arrangeFeed(loaded, authorOf, { cap: 3 }).visible)).toEqual(ids(one));
   });
 });
+
+describe('five cooks who each bring 50 recipes from their blogs', () => {
+  // Newest first: 250 imports, then 40 recipes by ten other cooks.
+  const feed = catalog('ABCDE'.repeat(50) + 'abcdefghij'.repeat(4));
+
+  it('gives none of them more than four of the first twenty', () => {
+    const { visible } = arrangeFeed(feed, authorOf);
+    for (const cook of 'ABCDE') expect(count(visible.slice(0, 20), cook)).toBeLessThanOrEqual(4);
+  });
+
+  it('still shows every recipe, once, by the end', () => {
+    const { visible, held } = arrangeFeed(feed, authorOf, { sourceExhausted: true });
+    expect(held).toBe(0);
+    expect(ids(visible).sort()).toEqual(ids(feed).sort());
+  });
+});

@@ -85,13 +85,17 @@ function validateDay(raw: unknown): MealPlanDay | null {
 /**
  * Validate a decrypted payload against schemaVersion 1.
  *
- * Returns null only when the payload is structurally unusable (not an
- * object). Unknown top-level fields are preserved; `weekId` (from the
+ * Returns null only when the payload is structurally unusable: it isn't an
+ * object, or its `days` is something else than one. Reading that as an empty
+ * week would let the next save erase it. Unknown top-level fields are preserved; `weekId` (from the
  * d-tag, which wins per contract rule 2) backfills a missing/mismatched
  * `week`.
  */
 export function validateMealPlanPayload(raw: unknown, weekId: string): ValidatedMealPlan | null {
   if (!isRecord(raw)) return null;
+  // Missing or null: nothing planned.
+  const rawDays = raw.days ?? {};
+  if (!isRecord(rawDays)) return null;
 
   const schemaVersion = typeof raw.schemaVersion === 'number' ? raw.schemaVersion : 1;
   const readOnly = schemaVersion > MEALPLAN_SCHEMA_VERSION;
@@ -110,11 +114,9 @@ export function validateMealPlanPayload(raw: unknown, weekId: string): Validated
     delete plan.notes;
   }
 
-  if (isRecord(raw.days)) {
-    for (const key of DAY_KEYS) {
-      const day = validateDay(raw.days[key]);
-      if (day) plan.days[key] = day;
-    }
+  for (const key of DAY_KEYS) {
+    const day = validateDay(rawDays[key]);
+    if (day) plan.days[key] = day;
   }
 
   return { plan, readOnly };
