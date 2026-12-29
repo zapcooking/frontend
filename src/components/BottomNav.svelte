@@ -122,7 +122,7 @@
     justify-content: center;
     height: 100%;
     gap: 3px;
-    opacity: 0.45;
+    opacity: 0.7;
     transition: opacity 0.15s ease;
     color: var(--color-text-primary);
   }

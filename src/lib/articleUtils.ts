@@ -724,7 +724,7 @@ export function eventToArticleData(event: NDKEvent, skipFoodValidation: boolean 
 // COVER CURATION ALGORITHM
 // ═══════════════════════════════════════════════════════════════
 
-const COVER_CACHE_KEY = 'zapcooking_reads_cover';
+const COVER_CACHE_KEY = 'zapcooking_reads_cover_v2';
 const COVER_CACHE_DURATION = 24 * 60 * 60 * 1000; // 24 hours
 
 interface CoverCache {

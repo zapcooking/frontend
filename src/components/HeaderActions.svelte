@@ -80,10 +80,12 @@
     </button>
   </div>
 
-  <!-- Cooking Tools toggle (timer + converter) — kept but lighter -->
+  <!-- Cooking Tools toggle (timer + converter) — kept but lighter. Signed out on a
+       small phone, Sign in and Join free need its space: it's in the menu, as Gadgets. -->
   <button
     on:click={toggleCookingTools}
     data-cooking-tools-button
+    class:zh-signed-out={!$userPublickey}
     class="zh-iconbtn relative {$cookingToolsOpen
       ? 'bg-amber-100 dark:bg-amber-900/30 text-amber-600 dark:text-amber-400'
       : ''}"
@@ -156,6 +158,12 @@
       background-color 140ms ease,
       color 140ms ease,
       box-shadow 140ms ease;
+  }
+  /* With it, Join free ends 384px from the left, and the header needs 16px after that. */
+  @media (max-width: 399px) {
+    .zh-signed-out {
+      display: none;
+    }
   }
   .zh-iconbtn:hover {
     background-color: var(--color-input-bg);

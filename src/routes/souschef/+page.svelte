@@ -857,13 +857,13 @@
           <div class="flex items-center gap-3 p-4 rounded-xl bg-green-500/10 border border-green-500/20">
             <CheckCircleIcon size={24} class="text-green-500" weight="fill" />
             <div class="flex-1">
-              <p class="font-semibold text-green-600 dark:text-green-400">Recipe Extracted Successfully!</p>
+              <p class="font-semibold text-[var(--color-success)]">Recipe Extracted Successfully!</p>
               <p class="text-sm text-caption">
                 Review and edit the details below, then choose an action.
                 {#if $images.length > 0}
                   <span class="inline-flex items-center gap-1 ml-1">
                     <ImageIcon size={14} class="text-green-500" />
-                    <span class="text-green-600 dark:text-green-400">Image ready!</span>
+                    <span class="text-[var(--color-success)]">Image ready!</span>
                   </span>
                 {/if}
               </p>
@@ -969,7 +969,7 @@
           {#if publishInfo}
             <div class="flex items-start gap-3 p-4 rounded-xl bg-green-500/10 border border-green-500/20">
               <CheckCircleIcon size={20} class="text-green-500 flex-shrink-0 mt-0.5" />
-              <p class="text-sm text-green-600 dark:text-green-400">{publishInfo}</p>
+              <p class="text-sm text-[var(--color-success)]">{publishInfo}</p>
             </div>
           {/if}
 

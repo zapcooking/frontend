@@ -65,9 +65,9 @@
             ? 'active'
             : ''}"
           style="
-            background-color: {selectedCategory === category ? 'var(--color-primary)' : 'var(--color-input-bg)'};
-            color: {selectedCategory === category ? 'white' : 'var(--color-text-secondary)'};
-            border: 1px solid {selectedCategory === category ? 'var(--color-primary)' : 'var(--color-input-border)'};
+            background-color: {selectedCategory === category ? 'var(--color-action)' : 'var(--color-input-bg)'};
+            color: {selectedCategory === category ? 'var(--color-on-action)' : 'var(--color-text-secondary)'};
+            border: 1px solid {selectedCategory === category ? 'var(--color-action)' : 'var(--color-input-border)'};
           "
           on:click={() => handleCategoryClick(category)}
         >

@@ -50,7 +50,7 @@ export interface CacheStats {
 // ═══════════════════════════════════════════════════════════════
 
 const CONFIG = {
-  DB_NAME: 'zapcooking-event-store',
+  DB_NAME: 'zapcooking-event-store-v2',
   DB_VERSION: 1,
   STORE_NAME: 'events',
   

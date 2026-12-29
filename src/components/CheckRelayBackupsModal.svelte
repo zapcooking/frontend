@@ -89,7 +89,7 @@
         <div class="flex items-center gap-2">
           {#if backupCount === totalCount}
             <CheckCircleIcon size={20} class="text-green-500" weight="fill" />
-            <span class="font-medium text-green-600">Backup found on all {totalCount} relays</span>
+            <span class="font-medium text-[var(--color-success)]">Backup found on all {totalCount} relays</span>
           {:else if backupCount > 0}
             <WarningIcon size={20} class="text-amber-500" weight="fill" />
             <span class="font-medium" style="color: var(--color-text-primary);">

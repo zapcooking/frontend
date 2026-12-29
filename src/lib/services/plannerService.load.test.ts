@@ -92,6 +92,18 @@ describe('fetchMealPlans', () => {
     expect(await statuses()).toEqual(['none', 'ok', 'none']);
   });
 
+  it('a week whose days have the wrong shape did not open, and its neighbors did', async () => {
+    const events = WEEKS.map(saved);
+    const plan = createEmptyMealPlan(WEEKS[1]);
+    for (const days of [[{ slots: {} }], 'monday', 7]) {
+      events[1].content = JSON.stringify({ ...plan, days });
+      read.mockResolvedValue({ events, complete: true });
+      expect(await statuses()).toEqual(['ok', 'decrypt-failed', 'ok']);
+    }
+    events[1].content = JSON.stringify({ ...plan, days: null });
+    expect(await statuses()).toEqual(['ok', 'ok', 'ok']);
+  });
+
   it('never says there is no plan when nobody is signed in', async () => {
     account.set('');
     expect(await statuses()).toEqual(['unavailable', 'unavailable', 'unavailable']);

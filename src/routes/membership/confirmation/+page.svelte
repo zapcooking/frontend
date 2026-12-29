@@ -18,6 +18,7 @@
     nameProblem
   } from '$lib/nameWindow';
   import { refreshMembership } from '$lib/stores/membershipStatus';
+  import { forgetTerm } from '$lib/membership/renewNotice';
   import { noticeFrom, type CheckoutNotice as Notice } from '$lib/membership/checkoutNotice';
   import AddNameToProfile from '../../../components/AddNameToProfile.svelte';
   import UnlockHere from '../../../components/UnlockHere.svelte';
@@ -255,6 +256,8 @@
       // membershipStatusMap and update when it lands, and the success screen
       // must not be able to hang behind a second round trip.
       void refreshMembership($userPublickey);
+      // They pay by card now, so nothing is left for them to renew.
+      forgetTerm($userPublickey);
 
       const data = JSON.parse(responseText);
       subscriptionEnd = data.subscriptionEnd || null;

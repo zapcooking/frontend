@@ -441,7 +441,7 @@
       most={MAX_COLLECTIONS}
       bind:chosen={collections}
     />
-    {#if blog !== undefined || linked.length}
+    {#if blog || linked.length}
       <KitchenLinks
         bind:this={linksPart}
         {pubkey}
@@ -481,6 +481,10 @@
     >
   {/if}
   <KitchenBlog {pubkey} name={editor?.name ?? null} bind:proven={blog} />
+  {#if blog === null && !linked.length}
+    <!-- Only offers to delete a list from an earlier blog, so connecting one comes first. -->
+    <KitchenLinks {pubkey} {blog} own={recipes} ownState={options} bind:linked bind:known />
+  {/if}
 {/if}
 
 <!-- Only the name is claimed. The cook's profile stays as it is. -->

@@ -3,14 +3,17 @@
   import { beforeNavigate, goto } from '$app/navigation';
   import { page } from '$app/stores';
   import { onDestroy, onMount, tick } from 'svelte';
-  import type { NDKEvent } from '@nostr-dev-kit/ndk';
+  import { NDKEvent } from '@nostr-dev-kit/ndk';
   import { nip19 } from 'nostr-tools';
   import { signInPath } from '$lib/auth/signInReturn';
   import { isHiddenRecipeEvent } from '$lib/consts';
   import { onDraftOwnerChange } from '$lib/draftOwner';
   import { ndk, userPublickey } from '$lib/nostr';
   import { openRecipe } from '$lib/openRecipe';
-  import { ownRelayAddressOf } from '$lib/ownRelayRecipe';
+  import { isTombstone, ownRelayAddressOf } from '$lib/ownRelayRecipe';
+  import { formatCoordinate } from '$lib/coordinate';
+  import { beforeEditing } from '$lib/recipeVersions';
+  import RecipeEditDialog from '../../../components/RecipeEditDialog.svelte';
   import { recipeStateFromEvent, type RecipeEditorState } from '$lib/sidecar/recipeBridge';
   import type { MonoTab } from '$lib/sidecar/mount';
 
@@ -24,6 +27,8 @@
   let currentSlug = '';
   let loading = true;
   let errorMessage = '';
+  /** Deleted somewhere else, so the editor doesn't open. */
+  let deleted = false;
   let container: HTMLDivElement | null = null;
   let handle: Handle | null = null;
   let destroyed = false;
@@ -75,10 +80,12 @@
     const seq = ++loadSeq;
     loading = true;
     errorMessage = '';
+    deleted = false;
     teardown();
 
     try {
       let event: NDKEvent | undefined;
+      let unchecked = false;
       if (slug.startsWith('naddr1')) {
         const decoded = nip19.decode(slug);
         if (decoded.type !== 'naddr') {
@@ -99,6 +106,20 @@
         );
         if (seq !== loadSeq || destroyed) return;
         if (e) event = e;
+        // The cook's own: publishing replaces it, so start from the newest version.
+        if (b.pubkey === $userPublickey && !(event && isHiddenRecipeEvent(event))) {
+          const shown = event && !isTombstone(event) ? event : null;
+          const address = formatCoordinate({ kind: 30023, pubkey: b.pubkey, identifier: b.identifier });
+          const found = await beforeEditing($ndk, address, shown);
+          if (seq !== loadSeq || destroyed) return;
+          if (found.status === 'deleted' || (event && !shown && found.status !== 'newer')) {
+            deleted = true;
+            loading = false;
+            return;
+          }
+          if (found.status === 'newer') event = new NDKEvent($ndk, found.event);
+          unchecked = found.status === 'not-checked';
+        }
       } else {
         const e = await $ndk.fetchEvent(slug);
         if (seq !== loadSeq || destroyed) return;
@@ -138,7 +159,7 @@
       }
 
       loading = false;
-      await mountEditor(parsed, seq);
+      await mountEditor({ ...parsed, unchecked }, seq);
     } catch (e) {
       if (seq !== loadSeq || destroyed) return;
       errorMessage = e instanceof Error ? e.message : 'Failed to load recipe.';
@@ -189,6 +210,12 @@
 <div class="fork-mono-page">
   {#if loading}
     <p class="fork-mono-status" role="status">Loading recipe…</p>
+  {:else if deleted}
+    <RecipeEditDialog
+      found={{ status: 'deleted', at: 0 }}
+      opening
+      onClose={() => void goto('/recent')}
+    />
   {:else if errorMessage}
     <div class="fork-mono-error" role="alert">
       <p>{errorMessage}</p>

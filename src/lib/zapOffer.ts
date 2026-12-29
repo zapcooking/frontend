@@ -20,3 +20,13 @@ export function canOfferZap(lud16: string | null | undefined): boolean {
 export function canOfferZapToProfile(state: ProfileState | null | undefined): boolean {
 	return state?.status === 'found' && canOfferZap(state.profile.lud16);
 }
+
+export const SELF_ZAP_MESSAGE = "You can't zap yourself";
+
+/** Whether a zap to `recipient` would go to the signed-in account itself. */
+export function isSelfZap(
+	recipient: string | null | undefined,
+	viewer: string | null | undefined
+): boolean {
+	return !!recipient && recipient === viewer;
+}

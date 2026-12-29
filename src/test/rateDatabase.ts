@@ -6,6 +6,7 @@ const MIGRATIONS = [
   '0014_create_rate_counts.sql',
   '0015_create_note_review_credits.sql',
   '0016_create_kitchen_blogs.sql',
+  '0017_create_membership_reminders.sql',
   '0018_create_blog_lists.sql'
 ];
 
@@ -21,6 +22,7 @@ export function createRateDatabase(): ListDb & {
       | 'note_review_credits'
       | 'kitchen_blogs'
       | 'kitchen_blog_reviews'
+      | 'membership_reminders'
       | 'blog_lists'
       | 'blog_list_recipes'
   ): Record<string, unknown>[];

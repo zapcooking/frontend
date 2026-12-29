@@ -1057,7 +1057,14 @@ await visit('Your blog', { before: signedInAs(maker) }, async (page) => {
   const says = (text) => part.getByRole('status').getByText(text).waitFor();
   const check_ = part.getByRole('button', { name: 'Check' });
 
-  await toTop(group(page, 'Recipes on your blog'));
+  const oldList = group(page, 'Recipes on your blog');
+  await oldList.getByRole('button', { name: 'Delete my list' }).waitFor();
+  const topOf = (e) => e.evaluate((el) => el.getBoundingClientRect().top);
+  check(
+    'without a blog, deleting an old list comes after connecting one, and only once',
+    (await oldList.count()) === 1 && (await topOf(oldList)) > (await topOf(check_))
+  );
+  await toTop(part);
   await shot(page, 'links-no-blog');
   await address.fill('site.com/@mia');
   await check_.click();
@@ -1158,6 +1165,22 @@ await visit('Links to a blog', { before: signedInAs(blogger) }, async (page) => 
   );
   const wide = await page.evaluate(() => document.documentElement.scrollWidth);
   check('My page with links is no wider than a phone', wide <= 375, wide);
+  const tooTall = await part.locator('.name > span:first-child').evaluateAll(
+    (names) =>
+      names.filter((e) => {
+        const line = parseFloat(getComputedStyle(e).lineHeight);
+        return e.getBoundingClientRect().height > line * 2 + 1;
+      }).length
+  );
+  // The long one is chosen, so it's in both lists. Without the limit it needs more lines.
+  const cut = await part
+    .locator('.name > span:first-child', { hasText: 'A dish with a very long name' })
+    .evaluateAll((names) => names.map((e) => e.scrollHeight > e.clientHeight));
+  check(
+    'a long name stops at two lines, in both lists',
+    tooTall === 0 && cut.length === 2 && cut.every(Boolean),
+    [tooTall, cut]
+  );
   const promise = page.getByText('Nothing is public until you save.');
   await toTop(part);
   check('“Nothing is public” is on the first screen', (await promise.boundingBox()).y < 600);

@@ -309,7 +309,7 @@
     font-size: 14px;
   }
   .mode-toggle button.on {
-    background: var(--color-primary);
+    background: var(--color-action);
     color: var(--color-on-action, #fff);
   }
   .banner-stop {

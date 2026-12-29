@@ -113,7 +113,7 @@
       {#each picked as { coordinate, option }, i (coordinate)}
         <li class="row" data-a={coordinate}>
           {#if option}<img src={thumb(option)} alt="" width="48" height="48" loading="lazy" />{/if}
-          <span class="name">{nameOf(option)}</span>
+          <span class="name"><span class="line-clamp-2">{nameOf(option)}</span></span>
           <span class="buttons">
             <button
               type="button"
@@ -186,8 +186,8 @@
                 />
                 <img src={thumb(option)} alt="" width="48" height="48" loading="lazy" />
                 <span class="name"
-                  >{option.title}{#if option.note}<span class="text-sm text-caption"
-                      >{option.note}</span
+                  ><span class="line-clamp-2">{option.title}</span>{#if option.note}<span
+                      class="text-sm text-caption">{option.note}</span
                     >{/if}</span
                 >
               </label>

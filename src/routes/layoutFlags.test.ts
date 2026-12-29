@@ -1,8 +1,8 @@
 /**
  * These flags reach the page as strings; the root layout turns each on only
  * for exactly 'true'. Missing or any other value: off. wrangler.jsonc keeps
- * automatic memory off in production and on for previews, and Keepers and Dinner
- * changes on in both. Taste Test is off in production and on for previews.
+ * automatic memory, Keepers, Dinner changes and Taste Test on in production and
+ * previews, and the Nourish carb line and usual swaps on for previews only.
  */
 import { describe, it, expect, vi } from 'vitest';
 import { readFileSync } from 'node:fs';
@@ -34,15 +34,18 @@ describe('PUBLIC_CHEFFY_AUTO_MEMORY_ENABLED', () => {
     expect(data.cheffyAutoMemoryEnabled).toBe('false');
   });
 
-  it('wrangler.jsonc: false in production, true for previews', () => {
+  it('wrangler.jsonc: on in production and previews, with the cooking preferences flag it needs', () => {
     const src = readFileSync('wrangler.jsonc', 'utf8');
-    const values = [...src.matchAll(/"PUBLIC_CHEFFY_AUTO_MEMORY_ENABLED":\s*"(\w+)"/g)].map(
-      (m) => m[1]
-    );
-    expect(values).toEqual(['false', 'true']);
-    expect(src.indexOf('"PUBLIC_CHEFFY_AUTO_MEMORY_ENABLED": "true"')).toBeGreaterThan(
-      src.indexOf('"preview"')
-    );
+    const preview = src.indexOf('"preview"');
+    for (const name of ['PUBLIC_CHEFFY_AUTO_MEMORY_ENABLED', 'PUBLIC_KITCHEN_PROFILE_ENABLED']) {
+      const found = [...src.matchAll(new RegExp(`"${name}":\\s*"(\\w+)"`, 'g'))];
+      expect(
+        found.map((m) => m[1]),
+        name
+      ).toEqual(['true', 'true']);
+      expect(found[0].index, name).toBeLessThan(preview);
+      expect(found[1].index, name).toBeGreaterThan(preview);
+    }
   });
 });
 

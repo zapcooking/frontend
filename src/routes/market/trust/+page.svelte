@@ -619,7 +619,6 @@
 
 	.field-input::placeholder {
 		color: var(--color-text-secondary);
-		opacity: 0.5;
 		font-family: inherit;
 	}
 
