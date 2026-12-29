@@ -172,6 +172,7 @@ vi.mock('./host', () => ({
   })
 }));
 
+import { openedUnchecked } from '$lib/recipeBasis';
 import { mountMonoComposer, type MountOptions } from './mount';
 import { userPublickey } from '$lib/nostr';
 import { unsentItems } from '$lib/publishQueue';
@@ -638,6 +639,29 @@ describe('the composer', () => {
     h.gaveUp(`30023:${h.pubkey}:bread-1`);
     expect(container.textContent).toContain("It's saved in your drafts");
     h.sent = { success: true };
+  });
+
+  it('keeps which version a change is based on, and whether a newer one was looked for', async () => {
+    const basis = { version: { id: 'v1', at: 1700000000 } };
+    const handle = await mount({
+      tab: 'recipes', lockedTab: 'recipes', initialRecipeState: { ...ownRecipe(), basis, unchecked: true }
+    });
+    const change = () => {
+      const title = container.querySelector<HTMLInputElement>('.mono-lf-title')!;
+      title.value = 'Better bread';
+      title.dispatchEvent(new Event('input', { bubbles: true }));
+      title.dispatchEvent(new KeyboardEvent('keydown', { key: 's', metaKey: true, bubbles: true }));
+    };
+    change();
+    const [stored] = storedRecipes();
+    expect(stored).toMatchObject({ basis });
+    expect(openedUnchecked.has(stored.id)).toBe(true);
+    // Another recipe started in the same editor has nothing to look for.
+    handle.showDrafts();
+    container.querySelector<HTMLButtonElement>('.mono-drafts-new')!.click();
+    change();
+    const other = storedRecipes().find((d) => d.id !== stored.id)!;
+    expect(openedUnchecked.has(other.id)).toBe(false);
   });
 
   it('makes no draft of a published recipe that was only looked at', async () => {

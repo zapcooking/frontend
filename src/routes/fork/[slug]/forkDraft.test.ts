@@ -5,7 +5,8 @@ import { afterEach, expect, it, vi } from 'vitest';
 const ME = 'a'.repeat(64);
 const h = vi.hoisted(() => ({
   slug: '',
-  newest: 'newest',
+  went: [] as string[],
+  published: (_: { naddr: string; queued: boolean }) => {},
   changed: (_draftId: string | null) => {},
   onDestroy: () => {},
   switched: (_from: string, _to: string) => {}
@@ -18,7 +19,7 @@ vi.mock('$app/stores', async () => {
     )
   };
 });
-vi.mock('$app/navigation', () => ({ beforeNavigate: () => {}, goto: async () => {} }));
+vi.mock('$app/navigation', () => ({ goto: async (to: string) => void h.went.push(to) }));
 vi.mock('$lib/draftOwner', () => ({
   onDraftOwnerChange: (tell: typeof h.switched) => {
     h.switched = tell;
@@ -41,20 +42,20 @@ vi.mock('$lib/openRecipe', () => ({
     tagValue: (name: string) => (name === 'd' ? 'pasta' : undefined)
   })
 }));
-vi.mock('$lib/recipeVersions', () => ({ beforeEditing: async () => ({ status: h.newest }) }));
+vi.mock('$lib/recipeVersions', () => ({ beforeEditing: async () => ({ status: 'newest' }) }));
 vi.mock('$lib/consts', async () => ({
   ...((await vi.importActual('$lib/consts')) as object),
   isHiddenRecipeEvent: () => false
 }));
 vi.mock('$lib/sidecar/mount', () => ({
-  mountMonoComposer: async (_: unknown, o: { onRecipeDraftChange?: typeof h.changed }) => {
+  mountMonoComposer: async (_: unknown, o: { onRecipeDraftChange?: typeof h.changed; onRecipePublished?: typeof h.published }) => {
+    h.published = (done: { naddr: string; queued: boolean }) => o.onRecipePublished?.(done);
     h.changed = (id: string | null) => o.onRecipeDraftChange?.(id);
     return { destroy: () => h.onDestroy() };
   }
 }));
 
 import { nip19 } from 'nostr-tools';
-import { openedUnchecked } from '$lib/recipeBasis';
 import Page from './+page.svelte';
 
 const naddr = nip19.naddrEncode({ kind: 30023, pubkey: ME, identifier: 'pasta' });
@@ -73,8 +74,6 @@ afterEach(() => {
   page?.$destroy();
   page = undefined;
   document.body.innerHTML = '';
-  h.newest = 'newest';
-  openedUnchecked.clear();
 });
 
 it('leads to the draft once there is one, and back when it is gone', async () => {
@@ -106,13 +105,20 @@ it("does not keep one account's draft in the address for the next", async () => 
   expect(address()).toBe(`/fork/${naddr}`);
 });
 
-it('remembers that a newer version could not be looked for', async () => {
+it('leaves the address alone after going back, before this page is gone', async () => {
   await open();
+  window.history.replaceState(null, '', '/recent');
   h.changed('draft_1');
-  expect(openedUnchecked.has('draft_1')).toBe(false);
-  page!.$destroy();
-  h.newest = 'not-checked';
+  expect(address()).toBe('/recent');
+});
+
+it('opens the published recipe, unless you left first', async () => {
   await open();
-  h.changed('draft_2');
-  expect(openedUnchecked.has('draft_2')).toBe(true);
+  h.went.length = 0;
+  h.published({ naddr, queued: false });
+  expect(h.went).toEqual([`/recipe/${naddr}`]);
+  page!.$destroy();
+  page = undefined;
+  h.published({ naddr, queued: false });
+  expect(h.went).toHaveLength(1);
 });

@@ -28,7 +28,7 @@ import memeFonts from '$lib/vendor/sidecar/meme-fonts.css?raw';
 import { NDKEvent, NDKRelaySet, type NDKSigner } from '@nostr-dev-kit/ndk';
 import { getCurrentRelays, ndk, PANTRY_RELAY_URL } from '$lib/nostr';
 import { RELAY_SETS } from '$lib/relays/relaySets';
-import { isRecipeEdit, newestDate, withSent, type RecipeBasis } from '$lib/recipeBasis';
+import { isRecipeEdit, newestDate, openedUnchecked, withSent, type RecipeBasis } from '$lib/recipeBasis';
 import { beforePublishing, type FoundVersion } from '$lib/recipeVersions';
 import { signerAsks } from '$lib/services/pantryService';
 import { getOutboxRelays, getOutboxRelaysMany, relayListCache } from '$lib/relayListCache';
@@ -3163,7 +3163,10 @@ export async function mountMonoComposer(container: HTMLElement, opts: MountOptio
       recipeForm.draftId = result.draftId;
       recipeBase = recipeSum(result.draft);
       recipeForm.address = result.draft.address;
-      if (changedId) opts.onRecipeDraftChange?.(result.draftId);
+      if (changedId) {
+        if (recipeForm.unchecked) openedUnchecked.add(result.draftId);
+        opts.onRecipeDraftChange?.(result.draftId);
+      }
       return true;
     } catch {
       return false;

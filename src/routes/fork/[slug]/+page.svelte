@@ -12,7 +12,6 @@
   import { openRecipe } from '$lib/openRecipe';
   import { isTombstone, ownRelayAddressOf } from '$lib/ownRelayRecipe';
   import { formatCoordinate } from '$lib/coordinate';
-  import { openedUnchecked } from '$lib/recipeBasis';
   import { beforeEditing } from '$lib/recipeVersions';
   import RecipeEditDialog from '../../../components/RecipeEditDialog.svelte';
   import { recipeStateFromEvent, type RecipeEditorState } from '$lib/sidecar/recipeBridge';
@@ -54,9 +53,14 @@
   });
 
   /** Once there are changes they are a draft, so a reload has to open that instead. */
+  let atDraft = false;
   function syncDraftUrl(draftId: string | null) {
+    const path = (draft: boolean) => (draft ? '/create' : `/fork/${currentSlug}`);
     const url = new URL(window.location.href);
-    url.pathname = draftId ? '/create' : `/fork/${currentSlug}`;
+    // Going back changes the address before this page is gone.
+    if (url.pathname !== path(atDraft)) return;
+    atDraft = !!draftId;
+    url.pathname = path(atDraft);
     if (draftId) url.searchParams.set('draft', draftId);
     else if (url.searchParams.has('draft')) url.searchParams.delete('draft');
     if (url.href !== window.location.href) {
@@ -76,12 +80,11 @@
       live,
       initialRecipeState,
       onRecipeDraftChange: (draftId) => {
-        if (draftId && initialRecipeState.unchecked) openedUnchecked.add(draftId);
         // Leaving saves the draft, and by then the address is the next page's.
         if (!destroyed && seq === loadSeq) syncDraftUrl(draftId);
       },
       onRecipePublished: ({ naddr, queued }) => {
-        if (!queued) {
+        if (!queued && !destroyed && seq === loadSeq) {
           void goto(`/recipe/${naddr}`);
         }
       }
@@ -99,6 +102,7 @@
     errorMessage = '';
     deleted = false;
     teardown();
+    atDraft = false;
 
     try {
       let event: NDKEvent | undefined;

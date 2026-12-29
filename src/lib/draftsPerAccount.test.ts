@@ -784,15 +784,17 @@ describe('where a recipe draft is published', () => {
     });
   }
 
-  it('comes along with the version it replaces', async () => {
+  it('comes along with the version it replaces and its first date', async () => {
     await openPage(A);
     const basis = { version: { id: 'v1', at: 100 }, sent: [{ id: 's1', at: 200 }] };
-    recipes.saveDraft({ ...recipe('Soup'), address: `30023:${A}:soup`, basis });
+    recipes.saveDraft({ ...recipe('Soup'), address: `30023:${A}:soup`, basis, publishedAt: 1700000000 });
     await later();
     storage.clear();
     await openPage(A);
     await later();
-    expect(get(recipes.draftsStore)).toMatchObject([{ title: 'Soup', basis }]);
+    expect(get(recipes.draftsStore)).toMatchObject([
+      { title: 'Soup', basis, publishedAt: 1700000000 }
+    ]);
   });
 
   it('is chosen at the first save, so a copy on another device has it too', async () => {
