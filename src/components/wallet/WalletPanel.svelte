@@ -1,6 +1,7 @@
 <script lang="ts">
   import { goto } from '$app/navigation';
-  import { onMount, tick } from 'svelte';
+  import { onDestroy, onMount, tick } from 'svelte';
+  import { get } from 'svelte/store';
   import { browser } from '$app/environment';
   import { userPublickey } from '$lib/nostr';
   import { recordNudgeMoment } from '$lib/accountNudge';
@@ -71,6 +72,7 @@
     createBackup,
     backupWalletToNostr,
     listSparkBackups,
+    findSparkBackups,
     hasSparkWalletBackupOnNostr,
     restoreSparkBackup,
     hasSparkBackupInNostr,
@@ -205,6 +207,8 @@
   let selectedWalletType: WalletKind | null = null;
   let nwcConnectionString = '';
   let isConnecting = false;
+  /** Asking relays for the wallet backup, which can take several seconds. */
+  let isFindingNwcBackup = false;
   let errorMessage = '';
   let successMessage = '';
   let sparkMnemonic = '';
@@ -340,7 +344,19 @@
   let showSyncConfirmModal = false;
   let showNwcSyncConfirmModal = false;
   /** A backup that was found, but may since have been deleted. Connected only if they say so. */
-  let uncertainNwcBackup: (RestoredNwc & { pubkey: string }) | null = null;
+  let uncertainNwcBackup:
+    | (RestoredNwc & {
+        pubkey: string;
+        /** Some relays may still answer, and settle it. */
+        checking: boolean;
+      })
+    | null = null;
+  // Closed: nothing is to be connected any more.
+  let closed = false;
+  onDestroy(() => {
+    closed = true;
+    uncertainNwcBackup = null;
+  });
   // It isn't the next account's.
   $: if (uncertainNwcBackup && uncertainNwcBackup.pubkey !== $userPublickey) uncertainNwcBackup = null;
   let showDeleteAddressConfirmModal = false;
@@ -435,12 +451,13 @@
         )
       ]);
     } catch {
-      sparkBackupExists = false;
+      sparkBackupExists = null;
     } finally {
       sparkBackupChecking = false;
       lastSparkBackupCheckPubkey = pubkey;
       const nextDelay = BACKUP_RELAY_RETRY_DELAYS[retryIndex];
-      if (!sparkBackupExists && nextDelay !== undefined && !$walletConnected) {
+      // A clear "none" stands; only "couldn't tell" is worth asking again.
+      if (sparkBackupExists === null && nextDelay !== undefined && !$walletConnected) {
         setTimeout(() => {
           if (!$walletConnected && lastSparkBackupCheckPubkey === pubkey) {
             checkSparkBackupStatus(pubkey, retryIndex + 1);
@@ -467,7 +484,7 @@
       nwcBackupChecking = false;
       lastNwcBackupCheckPubkey = pubkey;
       const nextDelay = BACKUP_RELAY_RETRY_DELAYS[retryIndex];
-      if (!nwcBackupExists && nextDelay !== undefined && !$walletConnected) {
+      if (nwcBackupExists === null && nextDelay !== undefined && !$walletConnected) {
         setTimeout(() => {
           if (!$walletConnected && lastNwcBackupCheckPubkey === pubkey) {
             checkNwcBackupStatus(pubkey, retryIndex + 1);
@@ -2361,9 +2378,11 @@
     errorMessage = '';
 
     try {
-      const backups = await listSparkBackups($userPublickey);
+      const { backups, complete } = await findSparkBackups($userPublickey);
       if (!backups.length) {
-        errorMessage = 'No backup found on Nostr relays.';
+        errorMessage = complete
+          ? 'No backup found on Nostr relays.'
+          : "No backup found yet, but some relays didn't answer. Try again in a moment.";
         return;
       }
 
@@ -2571,6 +2590,36 @@
       // Reset file input
       if (input) input.value = '';
     }
+  }
+
+  /** Returns what the person should know about it, if anything. Throws if it wasn't deleted. */
+  async function deleteWalletBackup(wallet: { kind: number; data: string }): Promise<string> {
+    let result: { left: number; unanswered: number };
+    if (wallet.kind === 4) {
+      // Legacy backups (d-tag 'spark-wallet-backup' with no walletId suffix)
+      // predate the per-wallet d-tag scheme and can't be targeted by our delete
+      // flow. Say so instead of silently no-op'ing.
+      const backups = await listSparkBackups($userPublickey);
+      if (backups.some((b) => b.isLegacy)) {
+        return "Legacy wallet backups can't be deleted by Zap Cooking.";
+      }
+      result = await deleteSparkBackupFromNostr(
+        $userPublickey,
+        wallet.data !== 'spark' ? wallet.data : undefined
+      );
+    } else if (wallet.kind === 3) {
+      result = await deleteNwcBackupFromNostr($userPublickey);
+    } else {
+      return '';
+    }
+    const relays = (n: number) => (n === 1 ? '1 relay' : `${n} relays`);
+    if (result.left) {
+      return `The backup was deleted, but ${relays(result.left)} still ${result.left === 1 ? 'has' : 'have'} a copy.`;
+    }
+    if (result.unanswered) {
+      return `The backup was deleted, but ${relays(result.unanswered)} didn't answer and may still have a copy.`;
+    }
+    return '';
   }
 
   async function handleDisconnectWallet(walletId: number) {
@@ -2864,22 +2913,28 @@
     }
   }
 
-  async function handleRestoreNwcFromNostr() {
-    isConnecting = true;
-    errorMessage = '';
+  function handleRestoreNwcFromNostr() {
     const pubkey = $userPublickey;
+    return restoreNwc(pubkey, () => restoreNwcFromAnyApp(pubkey, askAgain()));
+  }
+
+  async function restoreNwc(pubkey: string, find: () => Promise<RestoredNwc | null>) {
+    isConnecting = true;
+    isFindingNwcBackup = true;
+    errorMessage = '';
 
     try {
-      const restored = await restoreNwcFromAnyApp(pubkey, askAgain());
+      const restored = await find();
+      isFindingNwcBackup = false;
       // Someone else signed in meanwhile: this wallet isn't theirs.
-      if ($userPublickey !== pubkey) return;
+      if (closed || $userPublickey !== pubkey) return;
       if (!restored) {
         errorMessage = 'No NWC backup found on Nostr relays.';
         return;
       }
 
       if (!restored.complete) {
-        uncertainNwcBackup = { ...restored, pubkey };
+        askAboutNwc(restored, pubkey);
         return;
       }
       await connectRestoredNwc(restored);
@@ -2888,20 +2943,47 @@
       errorMessage = getSignerErrorMessage(e, 'Failed to restore from Nostr');
     } finally {
       isConnecting = false;
+      isFindingNwcBackup = false;
     }
+  }
+
+  function askAboutNwc(restored: RestoredNwc, pubkey: string) {
+    const asking = { ...restored, pubkey, checking: !!restored.later };
+    uncertainNwcBackup = asking;
+    void restored.later?.then((said) => settleUncertainNwc(asking, said));
   }
 
   async function connectRestoredNwc(restored: RestoredNwc) {
     const result = await connectWallet(3, restored.connection);
     if (result.success) {
       // Only now: after Cancel, a backup that was deleted has to stay deleted.
-      void restored.saveAgain?.();
+      void restored.saveAgain?.(() => get(wallets).some((w) => w.data === restored.connection));
       successMessage = `NWC wallet restored from your ${restored.app} backup!`;
       showAddWallet = false;
       selectedWalletType = null;
       nwcConnectionString = '';
     } else {
       errorMessage = result.error || 'Failed to connect restored NWC wallet';
+    }
+  }
+
+  /** The other relays have answered while the question was up: maybe it answers itself. */
+  function settleUncertainNwc(
+    asking: NonNullable<typeof uncertainNwcBackup>,
+    said: 'there' | 'deleted' | 'replaced' | 'unsure'
+  ) {
+    if (uncertainNwcBackup !== asking) return;
+    if (said === 'there') {
+      void connectUncertainNwc();
+    } else if (said === 'deleted') {
+      uncertainNwcBackup = null;
+      errorMessage = `The backup saved by ${asking.app} has been deleted, so it wasn't restored.`;
+    } else if (said === 'replaced') {
+      uncertainNwcBackup = null;
+      void restoreNwc(asking.pubkey, async () => (await asking.newest?.()) ?? null);
+    } else {
+      asking.checking = false;
+      uncertainNwcBackup = asking;
     }
   }
 
@@ -5159,7 +5241,7 @@
               class="w-full spark-glow"
             >
               <CloudArrowDownIcon size={18} />
-              Restore from Nostr Backup
+              {isFindingNwcBackup ? 'Looking for your backup...' : 'Restore from Nostr Backup'}
             </Button>
             <p class="text-xs text-caption text-center mt-2">
               Recommended — reconnects the wallet you already set up.
@@ -5215,7 +5297,7 @@
               disabled={isConnecting}
             >
               <CloudArrowDownIcon size={16} />
-              Restore from Nostr Backup
+              {isFindingNwcBackup ? 'Looking for your backup...' : 'Restore from Nostr Backup'}
             </button>
             {#if nwcBackupExists === false}
               <p class="mt-4 text-xs text-caption text-center">No backup found on relays.</p>
@@ -5686,14 +5768,18 @@
   {#if showSparkCreateConfirmModal && portalTarget}
     <div use:portal={portalTarget}>
       <div
-        class="fixed inset-0 bg-black/50 flex z-50 p-4"
+        class="fixed inset-0 bg-black/50 flex z-[10001] p-4"
         style="display: flex; align-items: center; justify-content: center;"
       >
         <div
           class="rounded-2xl p-6 max-w-sm w-full max-h-[90vh] overflow-y-auto"
           style="background-color: var(--color-bg-primary);"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="spark-create-title"
+          use:stackedDialog={{ onEscape: () => (showSparkCreateConfirmModal = false) }}
         >
-          <h2 class="text-xl font-bold mb-2" style="color: var(--color-text-primary)">
+          <h2 id="spark-create-title" class="text-xl font-bold mb-2" style="color: var(--color-text-primary)">
             Create new wallet?
           </h2>
           <p class="text-caption mb-4">
@@ -5823,34 +5909,26 @@
           class="flex-1 px-4 py-2.5 rounded-lg bg-red-500 hover:bg-red-600 text-white font-medium text-sm transition-colors cursor-pointer disabled:opacity-50"
           disabled={isDeletingWallet}
           on:click={async () => {
-            if (walletToDelete) {
+            // Kept: closing the wallet meanwhile clears walletToDelete.
+            const wallet = walletToDelete;
+            if (wallet) {
               isDeletingWallet = true;
               try {
-                // Delete relay backups if checkbox is checked
+                let backupNote = '';
                 if (deleteRelayBackups && $userPublickey) {
                   try {
-                    if (walletToDelete.kind === 4) {
-                      // Legacy backups (d-tag 'spark-wallet-backup' with no
-                      // walletId suffix) predate the per-wallet d-tag scheme
-                      // and can't be targeted by our delete flow. Surface a
-                      // toast instead of silently no-op'ing.
-                      const backups = await listSparkBackups($userPublickey);
-                      if (backups.some((b) => b.isLegacy)) {
-                        errorMessage = "Legacy wallet backups can't be deleted by Zap Cooking.";
-                      } else {
-                        const sparkWalletId =
-                          walletToDelete.data !== 'spark' ? walletToDelete.data : undefined;
-                        await deleteSparkBackupFromNostr($userPublickey, sparkWalletId);
-                      }
-                    } else if (walletToDelete.kind === 3) {
-                      await deleteNwcBackupFromNostr($userPublickey);
-                    }
+                    backupNote = await deleteWalletBackup(wallet);
                   } catch (e) {
-                    console.error('Failed to delete relay backups:', e);
-                    // Continue with wallet removal even if backup deletion fails
+                    // Not removed either: without the wallet here, there's no way back to this.
+                    errorMessage = getSignerErrorMessage(e, "The backup couldn't be deleted.");
+                    return;
                   }
                 }
-                await handleDisconnectWallet(walletToDelete.id);
+                await handleDisconnectWallet(wallet.id);
+                if (backupNote) {
+                  successMessage = ''; // shown in the same place
+                  errorMessage = backupNote;
+                }
                 walletToDelete = null;
                 deleteRelayBackups = false;
               } finally {
@@ -5869,14 +5947,18 @@
   {#if showSyncConfirmModal && portalTarget}
     <div use:portal={portalTarget}>
       <div
-        class="fixed inset-0 bg-black/50 flex z-50 p-4"
+        class="fixed inset-0 bg-black/50 flex z-[10001] p-4"
         style="display: flex; align-items: center; justify-content: center;"
       >
         <div
           class="rounded-2xl p-6 max-w-sm w-full max-h-[90vh] overflow-y-auto"
           style="background-color: var(--color-bg-primary);"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="spark-sync-title"
+          use:stackedDialog={{ onEscape: () => !isSyncingProfile && (showSyncConfirmModal = false) }}
         >
-          <h2 class="text-xl font-bold mb-2" style="color: var(--color-text-primary)">
+          <h2 id="spark-sync-title" class="text-xl font-bold mb-2" style="color: var(--color-text-primary)">
             Sync to Profile
           </h2>
           <p class="text-caption mb-4">
@@ -5917,14 +5999,18 @@
   {#if showNwcSyncConfirmModal && portalTarget}
     <div use:portal={portalTarget}>
       <div
-        class="fixed inset-0 bg-black/50 flex z-50 p-4"
+        class="fixed inset-0 bg-black/50 flex z-[10001] p-4"
         style="display: flex; align-items: center; justify-content: center;"
       >
         <div
           class="rounded-2xl p-6 max-w-sm w-full max-h-[90vh] overflow-y-auto"
           style="background-color: var(--color-bg-primary);"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="nwc-sync-title"
+          use:stackedDialog={{ onEscape: () => !isSyncingProfile && (showNwcSyncConfirmModal = false) }}
         >
-          <h2 class="text-xl font-bold mb-2" style="color: var(--color-text-primary)">
+          <h2 id="nwc-sync-title" class="text-xl font-bold mb-2" style="color: var(--color-text-primary)">
             Sync to Profile
           </h2>
           <p class="text-caption mb-4">
@@ -5966,7 +6052,7 @@
   {#if uncertainNwcBackup && portalTarget}
     <div use:portal={portalTarget}>
       <div
-        class="fixed inset-0 bg-black/50 flex z-50 p-4"
+        class="fixed inset-0 bg-black/50 flex z-[10001] p-4"
         style="display: flex; align-items: center; justify-content: center;"
       >
         <div
@@ -5975,6 +6061,7 @@
           role="dialog"
           aria-modal="true"
           aria-labelledby="uncertain-backup-title"
+          use:stackedDialog={{ onEscape: () => (uncertainNwcBackup = null) }}
         >
           <h2
             id="uncertain-backup-title"
@@ -5984,9 +6071,14 @@
             Connect this wallet?
           </h2>
           <p class="text-caption mb-6">
-            We found a wallet backup saved by {uncertainNwcBackup.app}, but some relays didn't answer, so we
-            can't tell if you've since deleted it. If you did, choose Cancel. If you're not sure, cancel
-            and try again later.
+            {#if uncertainNwcBackup.checking}
+              We found a wallet backup saved by {uncertainNwcBackup.app}. We're still checking
+              whether you've deleted it since. If you haven't, it connects on its own.
+            {:else}
+              We found a wallet backup saved by {uncertainNwcBackup.app}, but some relays didn't answer, so
+              we can't tell if you've since deleted it. If you did, choose Cancel. If you're not sure,
+              cancel and try again later.
+            {/if}
           </p>
           <div class="flex gap-3">
             <Button variant="outline" on:click={() => (uncertainNwcBackup = null)} class="flex-1">
@@ -6013,14 +6105,18 @@
   {#if showDeleteAddressConfirmModal && portalTarget}
     <div use:portal={portalTarget}>
       <div
-        class="fixed inset-0 bg-black/50 flex z-50 p-4"
+        class="fixed inset-0 bg-black/50 flex z-[10001] p-4"
         style="display: flex; align-items: center; justify-content: center;"
       >
         <div
           class="rounded-2xl p-6 max-w-sm w-full max-h-[90vh] overflow-y-auto"
           style="background-color: var(--color-bg-primary);"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="delete-address-title"
+          use:stackedDialog={{ onEscape: () => !isDeletingAddress && (showDeleteAddressConfirmModal = false) }}
         >
-          <h2 class="text-xl font-bold mb-2" style="color: var(--color-text-primary)">
+          <h2 id="delete-address-title" class="text-xl font-bold mb-2" style="color: var(--color-text-primary)">
             Delete Lightning Address
           </h2>
           <p class="text-caption mb-4">Are you sure you want to delete your lightning address?</p>
@@ -6473,7 +6569,7 @@
        `position: fixed` is relative to the viewport, not the dialog. -->
   {#if showQrCamera && portalTarget}
     <div use:portal={portalTarget}>
-      <div class="fixed inset-0 bg-black z-[60] flex flex-col">
+      <div class="fixed inset-0 bg-black z-[10001] flex flex-col">
         <div class="flex items-center justify-between p-4">
           <span class="text-white text-sm font-medium">Point camera at QR code</span>
           <button

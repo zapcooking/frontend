@@ -25,7 +25,7 @@ again.
 | `0015_create_note_review_credits.sql` | 2026-12-19 (#1153; 30 objects) | 2026-12-20 00:09 UTC (#1153), before merge; 30 objects |
 | `0016_create_kitchen_blogs.sql` | 2026-12-27 (35 objects) | 2026-12-27 21:27 UTC, before kitchen pages are switched on; 35 objects |
 | `0017_create_membership_reminders.sql` | 2026-12-29 (36 objects) | 2026-12-29 15:03 UTC; 36 objects; **Cook+ reminders are on** since then: without the table the daily check refuses to send |
-| `0018_create_blog_lists.sql` | not yet | not yet; before the cron worker is next deployed, and before kitchen pages are switched on |
+| `0018_create_blog_lists.sql` | 2026-12-29 (#1359; 39 objects) | 2026-12-29 18:02 UTC (#1359), before merge; 39 objects |
 
 ## Applying a new migration
 
@@ -68,7 +68,8 @@ with `pragma_table_info`; the full schema diff was not run). After 0014,
 0015 and then 0003 reached both (2026-12-20): no drift (31 objects in each;
 schemas identical). After 0016 reached both (2026-12-27): no drift
 (35 objects in each; schemas identical). After 0017 reached both (2026-12-29):
-no drift (36 objects in each; schemas identical).
+no drift (36 objects in each; schemas identical). After 0018 reached both
+(2026-12-29): no drift (39 objects in each; schemas identical).
 
 Trap: `wrangler d1 execute --file` combined with `--json` returned without
 applying anything (2026-11-15, 0008 on production). Apply without `--json`,
