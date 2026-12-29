@@ -3217,10 +3217,25 @@
               {#if stableBalanceConfirmation && !$stableBalance.active && !hasStableBalance}
                 <div class="wallet-row block">
                   <div class="wallet-row-name">Hold your balance in dollars?</div>
-                  <p class="mt-1 mb-3 text-sm text-caption">
-                    Bitcoin you receive becomes USDB, a digital dollar. Turning this off changes it back.
-                    Conversion rates and fees apply.
-                  </p>
+                  <div class="mt-1 mb-3 flex flex-col gap-2 text-sm text-caption">
+                    <p>
+                      USDB is a digital dollar, also called a stablecoin. Each one is meant to stay worth $1. Its
+                      issuer, Brale, backs it with US Treasury bills and cash.
+                    </p>
+                    <p>
+                      Turning this on changes the bitcoin in this wallet to USDB, and what you receive later too.
+                      Very small amounts may stay in bitcoin. It changes back when you pay, or when you turn this off.
+                    </p>
+                    <p>
+                      Conversion rates and fees apply. USDB isn't a bank deposit, and you rely on Brale for its value.
+                      <a
+                        class="underline"
+                        href="https://www.spark.money/glossary/usdb-stablecoin"
+                        target="_blank"
+                        rel="noopener noreferrer">More about USDB</a
+                      >
+                    </p>
+                  </div>
                   <div class="flex gap-2">
                     <button
                       type="button"
@@ -3240,7 +3255,7 @@
               {:else}
                 <button
                   type="button"
-                  class="wallet-row"
+                  class="wallet-row explained"
                   disabled={isUpdatingStableBalance}
                   on:click={() =>
                     $stableBalance.active
@@ -3249,18 +3264,16 @@
                         ? updateStableBalance(true)
                         : (stableBalanceConfirmation = true)}
                 >
-                  <span class="flex-1 min-w-0">
-                    <span class="wallet-row-name">Hold balance in dollars</span>
-                    <span class="wallet-row-about">
-                      {$stableBalance.active
-                        ? 'On. Changes to bitcoin when you pay.'
-                        : hasStableBalance
-                          ? 'Off, but there are dollars in it'
-                          : "Bitcoin's price won't move it"}
-                    </span>
-                  </span>
+                  <span class="wallet-row-name flex-1 min-w-0">Hold balance in dollars</span>
                   <span class="wallet-row-action">
                     {isUpdatingStableBalance ? 'Wait...' : $stableBalance.active ? 'Turn off' : 'Turn on'}
+                  </span>
+                  <span class="wallet-row-caption">
+                    {$stableBalance.active
+                      ? 'On. Your balance is kept in USDB, a digital dollar. It changes to bitcoin when you pay.'
+                      : hasStableBalance
+                        ? 'Off, but this wallet still has USDB, a digital dollar.'
+                        : "Keeps it in USDB, a digital dollar, so bitcoin's price doesn't change what it's worth."}
                   </span>
                 </button>
               {/if}
@@ -5762,6 +5775,17 @@
   }
   .wallet-row-about {
     font-size: 0.8125rem;
+    color: var(--color-caption);
+  }
+  /* The caption gets the whole width, under the name and the action. */
+  .wallet-row.explained {
+    flex-wrap: wrap;
+    row-gap: 0.25rem;
+  }
+  .wallet-row-caption {
+    flex-basis: 100%;
+    font-size: 0.8125rem;
+    line-height: 1.45;
     color: var(--color-caption);
   }
   .wallet-empty {
