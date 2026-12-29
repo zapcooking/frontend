@@ -41,8 +41,41 @@
 
   $: sparkFound = hasSpark ? [] : (spark ?? []);
   $: nwcFound = nwc && !hasNwc;
-  $: found = sparkFound.length > 0 || nwcFound;
-  $: shown = all ? sparkFound : sparkFound.slice(0, SHOWN);
+
+  // Backups turn up one after another. What is on screen stays where it is, and what
+  // comes later goes below it, so that no button moves away under a finger.
+  type Found = { key: string; backup?: SparkBackupEntry };
+  let order: string[] = [];
+  function inPlace(now: Found[]): Found[] {
+    const at = (f: Found) => (order.includes(f.key) ? order.indexOf(f.key) : order.length);
+    const placed = [...now].sort((a, b) => at(a) - at(b));
+    order = placed.map((f) => f.key);
+    return placed;
+  }
+  $: list = inPlace([
+    ...sparkFound.map((backup) => ({ key: backup.dTag, backup })),
+    ...(nwcFound ? [{ key: 'nwc' }] : [])
+  ]);
+  $: found = list.length > 0;
+  $: extra = new Set(list.filter((f) => f.backup).slice(SHOWN));
+  $: shown = [...list.filter((f) => !extra.has(f)), ...(all ? extra : [])];
+
+  /** The rest still moves when a backup is found: a tap right then was meant for something else. */
+  const MOVED_MS = 500;
+  let shape = '';
+  let movedAt = 0;
+  function moved(next: string) {
+    if (shape && shape !== next) movedAt = Date.now();
+    shape = next;
+  }
+  $: moved([...list.map((f) => f.key), looking, unsure].join());
+  function tapped(e: MouseEvent) {
+    // A key press goes to what has the focus, wherever that is.
+    if (!e.detail || Date.now() - movedAt > MOVED_MS) return;
+    e.stopPropagation();
+    e.preventDefault();
+  }
+
   const day = (at: number) => (at ? backupDay(at) : 'an unknown date');
 </script>
 
@@ -56,55 +89,47 @@
     <p>{busy}</p>
   </div>
 {:else}
+  <!-- svelte-ignore a11y-click-events-have-key-events a11y-no-static-element-interactions -->
+  <div on:click|capture={tapped}>
   {#if found}
     <h3>Found in your backups</h3>
-    {#each shown as backup, i (backup.id)}
+    {#each shown as { key, backup }, i (key)}
       <div class="card found">
         <div class="who">
-          <WalletKindIcon kind="spark" size={28} />
+          <WalletKindIcon kind={backup ? 'spark' : 'nwc'} size={28} />
           <div class="words">
-            <div class="name">
-              Spark wallet{#if sparkFound.length > 1 && backup.walletId}
-                <span class="id">{backup.walletId.slice(0, 6)}</span>{/if}
-            </div>
-            <div class="about">Backed up {day(backup.createdAt)}</div>
+            {#if backup}
+              <div class="name">
+                Spark wallet{#if sparkFound.length > 1 && backup.walletId}
+                  <span class="id">{backup.walletId.slice(0, 6)}</span>{/if}
+              </div>
+              <div class="about">Backed up {day(backup.createdAt)}</div>
+            {:else}
+              <div class="name">NWC wallet</div>
+              <div class="about">A saved connection</div>
+            {/if}
           </div>
         </div>
         <button
           type="button"
           class="wallet-big-btn"
           class:main={i === 0}
-          on:click={() => dispatch('restoreSpark', backup)}>Restore</button
+          on:click={() => (backup ? dispatch('restoreSpark', backup) : dispatch('restoreNwc'))}>Restore</button
         >
       </div>
     {/each}
-    {#if sparkFound.length > shown.length}
+    {#if extra.size && !all}
       <button type="button" class="link" on:click={() => (all = true)}>
-        Show {sparkFound.length - shown.length} more
+        Show {extra.size} more
       </button>
     {/if}
-    {#if nwcFound}
-      <div class="card found">
-        <div class="who">
-          <WalletKindIcon kind="nwc" size={28} />
-          <div class="words">
-            <div class="name">NWC wallet</div>
-            <div class="about">A saved connection</div>
-          </div>
-        </div>
-        <button
-          type="button"
-          class="wallet-big-btn"
-          class:main={!sparkFound.length}
-          on:click={() => dispatch('restoreNwc')}>Restore</button
-        >
-      </div>
-    {/if}
-  {:else if looking}
-    <p class="note flex items-center gap-2" role="status">
-      <Spinner /> Looking for a wallet you backed up
+  {/if}
+  {#if looking}
+    <!-- As tall as the card that may take its place. -->
+    <p class="card looking" role="status">
+      <Spinner /> {found ? 'Looking for more' : 'Looking for a wallet you backed up'}
     </p>
-  {:else if unsure}
+  {:else if !found && unsure}
     <p class="note" role="status">
       No backup found yet, but some relays didn't answer.
       <button type="button" class="link" on:click={() => dispatch('again')}>Check again</button>
@@ -196,6 +221,7 @@
       ></video>
     {/if}
   {/if}
+  </div>
 {/if}
 
 <style>
@@ -214,6 +240,16 @@
     padding: 0.875rem;
     border: 1px solid var(--color-input-border);
     border-radius: 0.875rem;
+  }
+  .looking {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 0.5rem;
+    min-height: 8.25rem;
+    border-style: dashed;
+    font-size: 0.875rem;
+    color: var(--color-caption);
   }
   .who {
     display: flex;

@@ -397,9 +397,13 @@
   // connecting when the page has just loaded, so an unsure answer is asked for again.
   const LOOK_AGAIN_MS = [3000, 8000, 14000];
   const LOOK_LIMIT_MS = 8000;
+  /** Once one kind has answered, how long the other gets, so that both show up together. */
+  const TOGETHER_MS = 1200;
   let foundSpark: SparkBackupEntry[] | null = null;
   let foundNwc = false;
   let isLooking = false;
+  /** Asked again by itself, which the screen doesn't show. */
+  let isLookingAgain = false;
   let lookedUnsure = false;
   let lookedFor = '';
   let looks = 0;
@@ -414,21 +418,30 @@
     const look = ++looks;
     const stale = () => closed || look !== looks || $userPublickey !== pubkey;
     isLooking = true;
-    let unsure = false;
+    isLookingAgain = turn > 0;
+    const got: { spark?: Awaited<ReturnType<typeof findSparkBackups>> | null; nwc?: boolean | null } = {};
+    const show = () => {
+      if (stale()) return;
+      if (got.spark?.backups.length) foundSpark = got.spark.backups;
+      else if (got.spark?.complete) foundSpark = [];
+      if (typeof got.nwc === 'boolean') foundNwc = got.nwc;
+    };
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const soon = () => (timer ??= setTimeout(show, TOGETHER_MS));
     await Promise.all([
       inTime(findSparkBackups(pubkey)).then((found) => {
-        if (stale()) return;
-        if (found?.backups.length) foundSpark = found.backups;
-        else if (found?.complete) foundSpark = [];
-        else unsure = true;
+        got.spark = found;
+        soon();
       }),
       inTime(hasNwcBackupInNostr(pubkey)).then((there) => {
-        if (stale()) return;
-        if (there !== null) foundNwc = there;
-        else unsure = true;
+        got.nwc = there;
+        soon();
       })
     ]);
+    clearTimeout(timer);
     if (stale()) return;
+    show();
+    const unsure = typeof got.nwc !== 'boolean' || !(got.spark?.backups.length || got.spark?.complete);
     isLooking = false;
     lookedUnsure = unsure;
     const wait = LOOK_AGAIN_MS[turn];
@@ -3825,7 +3838,7 @@
           first={!hasAnyWallet}
           spark={foundSpark}
           nwc={foundNwc}
-          looking={isLooking}
+          looking={isLooking && !isLookingAgain}
           unsure={lookedUnsure}
           hasSpark={hasExistingSparkWallet}
           hasNwc={hasExistingNwcWallet}
