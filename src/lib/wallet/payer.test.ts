@@ -5,6 +5,7 @@
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { get, writable } from 'svelte/store';
+import { ASKED_MSATS, RIGHT_INVOICE } from '../../test/fixtures/invoices';
 
 const ME = 'a'.repeat(64);
 const YOU = 'b'.repeat(64);
@@ -234,6 +235,64 @@ describe('when something is missing', () => {
     expect(app.pays()).toBe(null);
     expect(get(app.browserWallet.weblnConnected)).toBe(false);
     expect(get(app.bitcoinConnect.bitcoinConnectBalance)).toBe(null);
+  });
+});
+
+describe('receiving with it', () => {
+  it('Sidecar makes the invoice, and only one for the right amount is used', async () => {
+    const makeInvoice = vi.fn(async () => ({ paymentRequest: RIGHT_INVOICE }));
+    await load(extension({ isSidecar: true, makeInvoice }));
+    const { createInvoice } = await import('./walletManager');
+    expect(await createInvoice(ASKED_MSATS / 1000, 'Soup')).toEqual({ invoice: RIGHT_INVOICE });
+    expect(makeInvoice).toHaveBeenCalledWith({ amount: ASKED_MSATS / 1000, defaultMemo: 'Soup' });
+    await expect(createInvoice(ASKED_MSATS / 1000 + 1)).rejects.toThrow("didn't match");
+  });
+
+  it('the balance is watched without asking, until they say no', async () => {
+    const getBalance = vi.fn(async () => ({ balance: 2100 }));
+    const app = await load(extension({ isSidecar: true, getBalance }));
+    expect(await app.browserWallet.readWeblnBalance('watch')).toBe(2100);
+    getBalance.mockRejectedValue(new Error('User rejected the request'));
+    expect(await app.browserWallet.readWeblnBalance('watch')).toBe(null);
+    expect(await app.browserWallet.readWeblnBalance('watch')).toBe(null);
+    expect(getBalance).toHaveBeenCalledTimes(2);
+  });
+
+  it('another extension is not asked for the balance just to watch', async () => {
+    const webln = extension();
+    const app = await load(webln);
+    await app.browserWallet.enableWebln();
+    expect(await app.browserWallet.readWeblnBalance('watch')).toBe(null);
+    expect(webln.getBalance).not.toHaveBeenCalled();
+  });
+});
+
+describe('paying a Lightning address with it', () => {
+  const answers = (pr: string) =>
+    vi.stubGlobal('fetch', vi.fn(async (url: string) => ({
+      ok: true,
+      json: async () => (String(url).includes('lnurlp') ? { callback: 'https://soup.example/cb' } : { pr })
+    })));
+  afterEach(() => vi.unstubAllGlobals());
+
+  it('the invoice from the address is what Sidecar pays', async () => {
+    const webln = extension({ isSidecar: true });
+    await load(webln);
+    answers(RIGHT_INVOICE);
+    const { sendPayment } = await import('./walletManager');
+    expect((await sendPayment('cook@soup.example', { amount: ASKED_MSATS / 1000 })).status).toBe('completed');
+    expect(webln.sendPayment).toHaveBeenCalledWith(RIGHT_INVOICE);
+  });
+
+  it('an invoice for another amount, or no answer, is a failure and nothing is paid', async () => {
+    const webln = extension({ isSidecar: true });
+    await load(webln);
+    const { sendPayment } = await import('./walletManager');
+    answers(RIGHT_INVOICE);
+    expect((await sendPayment('cook@soup.example', { amount: 1 })).status).toBe('failed');
+    vi.stubGlobal('fetch', vi.fn(async () => { throw new TypeError('Failed to fetch'); }));
+    expect((await sendPayment('cook@soup.example', { amount: 1 })).status).toBe('failed');
+    expect(webln.sendPayment).not.toHaveBeenCalled();
   });
 });
 

@@ -6,7 +6,9 @@
  */
 
 import { get, writable } from 'svelte/store';
+import { fetchLightningAddressInvoice } from '$lib/lightningAddressInvoice';
 import {
+  failed,
   fromBreez,
   fromError,
   fromPreimage,
@@ -51,6 +53,7 @@ import {
   canUseWebln,
   connectWebln,
   payWeblnInvoice,
+  makeWeblnInvoice,
   isWeblnConnected,
   readWeblnBalance
 } from './webln';
@@ -414,7 +417,20 @@ export async function sendPayment(
           return unavailable(e instanceof Error ? e.message : undefined);
         }
       }
-      const result = fromPreimage((await payWeblnInvoice(invoice)).preimage);
+      let bolt11 = invoice;
+      if (isLightningAddress(invoice)) {
+        try {
+          bolt11 = await fetchLightningAddressInvoice(
+            invoice.trim().toLowerCase(),
+            (metadata?.amount ?? 0) * 1000,
+            metadata?.comment
+          );
+        } catch (e) {
+          // The wallet wasn't asked yet, so nothing can have been paid.
+          return failed(e instanceof Error ? e.message : "Couldn't get an invoice from this address");
+        }
+      }
+      const result = fromPreimage((await payWeblnInvoice(bolt11)).preimage);
       void readWeblnBalance('again');
       return result;
     } catch (e) {
@@ -565,6 +581,9 @@ export async function createInvoice(
 ): Promise<{ invoice: string; paymentHash?: string }> {
   const wallet = getActiveWallet();
 
+  if (!wallet && get(payer) === 'webln' && amountSats > 0) {
+    return { invoice: await makeWeblnInvoice(amountSats, description) };
+  }
   if (!wallet) {
     throw new Error('No wallet connected');
   }
@@ -683,6 +702,7 @@ export interface Transaction {
   pubkey?: string; // Nostr pubkey for zap sender/recipient
   walletId?: number; // ID of wallet this transaction belongs to
   sdkPaymentId?: string; // Spark: the SDK payment this local pending row stands for
+  zap?: { post?: string; anonymous?: boolean }; // Read from a public zap receipt: `id` is the receipt's
 }
 
 /**

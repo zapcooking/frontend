@@ -12,6 +12,7 @@
 import { browser } from '$app/environment';
 import { writable, get } from 'svelte/store';
 import { userPublickey } from '$lib/nostr';
+import { invoiceFor } from '$lib/invoiceAmount';
 
 const WEBLN_CONNECTED_KEY = 'zapcooking_webln_connected';
 const WEBLN_WALLET_NAME_KEY = 'zapcooking_webln_wallet_name';
@@ -29,6 +30,7 @@ interface WebLNProvider {
   enable(): Promise<{ enabled?: boolean } | void>;
   getInfo(): Promise<{ node?: { alias?: string; pubkey?: string } }>;
   sendPayment(paymentRequest: string): Promise<{ preimage: string }>;
+  makeInvoice?(args: { amount: number; defaultMemo?: string }): Promise<{ paymentRequest: string }>;
   getBalance?(): Promise<{ balance?: number; currency?: string } | void>;
   isSidecar?: boolean;
   isCoaster?: boolean;
@@ -179,44 +181,74 @@ export function startWebln(): void {
 // --- Balance ---
 
 let asked = false;
-let reading: Promise<void> | null = null;
+let reading: Promise<number | null> | null = null;
 
 /**
  * Sidecar and Coaster ask before sharing the balance, so when it's read matters:
  * - `again`: only if it was shared before in this tab
  * - `open`: the wallet was opened. Asks once, and not after a no
  * - `press`: they pressed for it
+ * - `watch`: an invoice is waiting to be paid. Sidecar and Coaster take a yes to the
+ *   invoice as a yes to this too, so it asks nothing. Never after a no
+ *
+ * Returns what was read just now, or null.
  */
-export async function readWeblnBalance(why: 'again' | 'open' | 'press'): Promise<void> {
+export async function readWeblnBalance(
+  why: 'again' | 'open' | 'press' | 'watch'
+): Promise<number | null> {
   const webln = provider();
-  if (!webln?.getBalance || !get(weblnConnected)) return;
+  if (!webln?.getBalance || !get(weblnConnected)) return null;
   const shared = stored('sessionStorage', BALANCE_SHARED_KEY) === '1';
   if (!shared) {
-    if (why === 'again') return;
-    if (why === 'open' && (asked || stored('localStorage', BALANCE_DECLINED_KEY) === '1')) return;
+    const declined = stored('localStorage', BALANCE_DECLINED_KEY) === '1';
+    if (why === 'again') return null;
+    if (why === 'open' && (asked || declined)) return null;
+    if (why === 'watch' && (!knownExtension() || declined)) return null;
   }
   if (reading) return reading;
   asked = true;
   const pubkey = get(userPublickey);
-  weblnBalanceLoading.set(true);
+  if (why !== 'watch') weblnBalanceLoading.set(true);
   reading = (async () => {
     try {
       if (!isWeblnConnected()) await connectWebln();
       const sats = (await webln.getBalance!())?.balance;
-      if (get(userPublickey) !== pubkey || typeof sats !== 'number' || !Number.isFinite(sats)) return;
+      if (get(userPublickey) !== pubkey || typeof sats !== 'number' || !Number.isFinite(sats)) return null;
       weblnBalance.set(sats);
       store('sessionStorage', BALANCE_SHARED_KEY, '1');
       store('localStorage', BALANCE_DECLINED_KEY, null);
+      return sats;
     } catch (e) {
       // Anything but a no (locked, slow) may work next time.
       const said = e instanceof Error ? e.message : String(e);
-      if (/reject|denied|declin/i.test(said)) store('localStorage', BALANCE_DECLINED_KEY, '1');
+      if (/reject|denied|declin/i.test(said)) {
+        store('localStorage', BALANCE_DECLINED_KEY, '1');
+        store('sessionStorage', BALANCE_SHARED_KEY, null);
+      }
+      return null;
     } finally {
       reading = null;
       weblnBalanceLoading.set(false);
     }
   })();
   return reading;
+}
+
+// --- Receiving ---
+
+/** An invoice for exactly this much, made by the browser wallet. */
+export async function makeWeblnInvoice(sats: number, memo = ''): Promise<string> {
+  if (!isWeblnConnected()) await connectWebln();
+  const webln = provider();
+  if (!webln?.makeInvoice) throw new Error("This browser wallet can't make invoices.");
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const made = await Promise.race([
+    webln.makeInvoice({ amount: sats, defaultMemo: memo }),
+    new Promise<never>((_, reject) => {
+      timer = setTimeout(() => reject(new Error("Your browser wallet didn't answer.")), ENABLE_MS);
+    })
+  ]).finally(() => clearTimeout(timer));
+  return invoiceFor(sats * 1000, made?.paymentRequest);
 }
 
 // --- Paying ---

@@ -31,7 +31,7 @@
   $: pubkey = /^[0-9a-f]{64}$/.test(tx.pubkey ?? '') ? tx.pubkey : undefined;
   // Their zap still counts, but what they wrote isn't shown.
   $: message = pubkey && $mutedAuthors.has(pubkey) ? '' : activityMessage({ ...tx, pubkey });
-  $: title = swap ? `Converted from ${tx.conversionFrom}` : incoming ? 'Received' : 'Sent';
+  $: title = tx.zap?.anonymous ? 'Anonymous' : swap ? `Converted from ${tx.conversionFrom}` : incoming ? 'Received' : 'Sent';
   $: tone = state === 'pending' ? 'waiting' : swap ? 'swap' : incoming ? 'in' : 'out';
   $: amount = `${swap ? '' : incoming ? '+' : '-'}${
     amountsVisible ? formatActivityAmount(tx) : `••• ${tx.asset?.ticker || 'sats'}`
@@ -63,7 +63,7 @@
       </div>
       {#if message}
         <div class="message" class:open={expanded}>{message}</div>
-      {:else if pubkey}
+      {:else if pubkey || tx.zap}
         <div class="small">{incoming ? 'Zapped you' : 'You zapped'}</div>
       {/if}
       {#if state === 'pending'}
@@ -97,12 +97,12 @@
   {#if expanded}
     <dl class="details">
       <div><dt>Status</dt><dd class:failed={tx.status === 'failed'}>{tx.status === 'failed' ? 'Failed' : 'Completed'}</dd></div>
-      <div><dt>Type</dt><dd>{onchain ? 'On-chain' : tx.asset?.ticker || 'Lightning'}</dd></div>
+      <div><dt>Type</dt><dd>{tx.zap ? 'Zap' : onchain ? 'On-chain' : tx.asset?.ticker || 'Lightning'}</dd></div>
       {#if tx.fees && amountsVisible}
         <div><dt>{onchain ? 'Network fee' : 'Fee'}</dt><dd>{tx.fees.toLocaleString()} sats</dd></div>
       {/if}
       <div><dt>Date</dt><dd>{new Date(tx.timestamp * 1000).toLocaleString()}</dd></div>
-      {#if tx.txid || !onchain}
+      {#if !tx.zap && (tx.txid || !onchain)}
         {@const id = tx.txid ?? tx.id}
         {@const what = tx.txid ? 'transaction ID' : 'payment hash'}
         <div class="long">
@@ -116,6 +116,12 @@
         </div>
       {/if}
     </dl>
+  {/if}
+  {#if tx.zap?.post && expanded}
+    <a class="explorer" href={tx.zap.post}>
+      <LinkIcon size={15} />
+      View post
+    </a>
   {/if}
   {#if tx.txid && (expanded || state !== 'done')}
     <a class="explorer" href="https://mempool.space/tx/{tx.txid}" target="_blank" rel="noopener noreferrer">

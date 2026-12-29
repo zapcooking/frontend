@@ -131,6 +131,7 @@
   import WalletAdd from './WalletAdd.svelte';
   import WalletSwitcher from './WalletSwitcher.svelte';
   import WalletActivityItem from './WalletActivityItem.svelte';
+  import WalletZaps from './WalletZaps.svelte';
   import WalletBackups from './WalletBackups.svelte';
   import BitcoinIcon from '../icons/BitcoinIcon.svelte';
   import NwcLogo from '../icons/NwcLogo.svelte';
@@ -557,13 +558,21 @@
   ) as DashboardView;
   $: hasOverlayView = dashboardView !== 'home';
 
+  /** Send and Receive are for the wallet they were opened with. */
+  let openedWith: typeof $payer = null;
+  $: if ($payer && openedWith && $payer !== openedWith && (showSendModal || showReceiveModal) && !isSending) {
+    closeOverlayView();
+  }
+
   function openSendView() {
+    openedWith = $payer;
     resetSendModal();
     showReceiveModal = false;
     showSendModal = true;
   }
 
   function openReceiveView() {
+    openedWith = $payer;
     resetReceiveModal();
     showSendModal = false;
     showReceiveModal = true;
@@ -1972,6 +1981,10 @@
       generatedInvoiceBrantaEncryptedDestination = brantaInvoiceResult.encryptedDestination ?? '';
       generatedInvoice = result.invoice;
 
+      if (openedWith === 'webln') {
+        void watchWeblnInvoice(result.invoice);
+        return;
+      }
       setTimeout(() => {
         if (generatedInvoice && !invoicePaid) startInvoicePolling();
       }, 2000);
@@ -1980,6 +1993,36 @@
     } finally {
       isGeneratingInvoice = false;
     }
+  }
+
+  /** The balance is being watched for this invoice. */
+  let watchingInvoice = false;
+  /** A browser wallet doesn't say when an invoice is paid: its balance goes up by exactly that much. */
+  async function watchWeblnInvoice(invoice: string) {
+    const waiting = () => !closed && showReceiveModal && generatedInvoice === invoice;
+    const until = Date.now() + 10 * 60_000;
+    let before = await readWeblnBalance('watch');
+    watchingInvoice = before !== null;
+    while (before !== null && waiting() && Date.now() < until) {
+      await new Promise((r) => setTimeout(r, 4000));
+      if (!waiting()) return;
+      if (document.hidden) continue;
+      const now = await readWeblnBalance('watch');
+      if (!waiting()) return;
+      if (now === null) continue;
+      if (now - before === receiveAmount) {
+        invoicePaid = true;
+        successMessage = `Payment received: ${receiveAmount.toLocaleString()} sats!`;
+        setTimeout(() => {
+          if (!waiting()) return;
+          showReceiveModal = false;
+          resetReceiveModal();
+        }, 2000);
+        return;
+      }
+      before = now;
+    }
+    if (waiting()) watchingInvoice = false;
   }
 
   function startInvoicePolling() {
@@ -2896,7 +2939,7 @@
         compact={isPanelScrolled || dashboardView !== 'home'}
         locked={isDeletingWallet || isSending || isSendingOnchain}
         needsAttention={kind === 'spark' && $sparkWalletInitialized && !$sparkLightningAddressStore}
-        actions={dashboardView === 'home' && !outside}
+        actions={dashboardView === 'home' && (!outside || $payer === 'webln')}
         on:toggleVisible={toggleBalanceVisibility}
         on:ask={() => readWeblnBalance('press')}
         on:refresh={() =>
@@ -2936,22 +2979,27 @@
       <div class="wallet-scroll" bind:this={panelScrollEl}>
         {#if outside}
           <div class="wallet-outside">
-            {#if found}
-              <p class="connected"><CheckCircleIcon size={20} weight="fill" /> Connected automatically</p>
-            {/if}
             <p>
               {#if $payer === null}
                 Waiting for your signer to open the wallet you keep here. To pay with this one now, press its name
                 and pick it.
               {:else if found}
-                Zap right away. {found} asks you to approve payments and keeps your history and backup.
+                <span class="connected"><CheckCircleIcon size={18} weight="fill" /></span>
+                Connected. {found} approves payments and keeps your backup.
               {:else if kind === 'webln'}
-                Zap right away. Your payments are listed in the extension, and it keeps your backup.
+                Connected. The extension approves payments and keeps your backup.
               {:else}
-                Zaps open a payment window. Your payments are listed in the connected wallet.
+                Zaps open a payment window.
               {/if}
             </p>
           </div>
+          {#if $payer && $userPublickey}
+            <WalletZaps
+              pubkey={$userPublickey}
+              wallet={found ?? 'Your wallet'}
+              amountsVisible={$balanceVisible}
+            />
+          {/if}
         {:else if $activeWallet}
           {@const safe =
             activeBackup.is === 'saved' ||
@@ -5326,6 +5374,14 @@
               </div>
             {/if}
 
+            {#if openedWith === 'webln'}
+              <p class="text-sm text-caption" role="status">
+                {watchingInvoice
+                  ? 'Waiting for the payment...'
+                  : `Check ${$weblnWalletName || 'your wallet'} to see when it's paid.`}
+              </p>
+            {/if}
+
             <div class="p-3 rounded-lg bg-input">
               <div class="text-xs text-caption mb-2">Invoice</div>
               <div class="font-mono text-xs text-primary-color break-all max-h-24 overflow-y-auto">
@@ -5687,11 +5743,9 @@
     color: var(--color-caption);
   }
   .wallet-outside .connected {
-    display: flex;
-    align-items: center;
-    gap: 0.5rem;
-    margin-bottom: 0.5rem;
-    font-weight: 600;
+    display: inline-block;
+    vertical-align: -0.2rem;
+    margin-right: 0.25rem;
     color: var(--color-success);
   }
   .wallet-row-name,
