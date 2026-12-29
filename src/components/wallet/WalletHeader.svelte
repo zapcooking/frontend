@@ -197,15 +197,21 @@
     /* The top stays the same when it gets smaller, so Close and Settings stay put. */
     padding: 0.875rem 2.25rem 1rem;
     color: var(--color-text-primary);
-    background:
-      radial-gradient(
-        95% 130% at 0% 0%,
-        color-mix(in srgb, var(--color-primary) 13%, transparent) 0%,
-        color-mix(in srgb, var(--color-primary) 3%, transparent) 55%,
-        transparent 100%
-      ),
-      var(--wallet-bg, var(--color-bg-secondary));
+    background: var(--wallet-bg, var(--color-bg-secondary));
     border-bottom: 1px solid var(--color-input-border);
+  }
+  /* A glow from the corner, only where the wallet is a floating window (see WalletModal). */
+  @media (min-width: 1024px) {
+    .wallet-header {
+      background:
+        radial-gradient(
+          95% 130% at 0% 0%,
+          color-mix(in srgb, var(--color-primary) 13%, transparent) 0%,
+          color-mix(in srgb, var(--color-primary) 3%, transparent) 55%,
+          transparent 100%
+        ),
+        var(--wallet-bg, var(--color-bg-secondary));
+    }
   }
   .wallet-header.compact {
     padding-bottom: 0.875rem;
