@@ -46,8 +46,8 @@ vi.mock('$lib/consts', async () => ({
 }));
 vi.mock('$lib/sidecar/mount', () => ({
   mountMonoComposer: async (_: unknown, o: { onRecipeDraftChange?: typeof h.changed }) => {
-    h.changed = (id) => o.onRecipeDraftChange?.(id);
-    return { destroy: () => h.onDestroy(), hasUnsavedFork: () => false };
+    h.changed = (id: string | null) => o.onRecipeDraftChange?.(id);
+    return { destroy: () => h.onDestroy() };
   }
 }));
 

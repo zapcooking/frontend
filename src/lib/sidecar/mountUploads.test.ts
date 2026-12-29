@@ -653,7 +653,7 @@ describe('the composer', () => {
     const handle = await mount({ tab: 'recipes', lockedTab: 'recipes', initialRecipeState: ownRecipe() });
     choose(recipePicker(), picture('late.jpg'));
     handle.destroy();
-    h.uploads.find((u) => u.name === 'late.jpg')!.done('https://cdn.example/new.jpg');
+    h.uploads.find((u: { name: string }) => u.name === 'late.jpg')!.done('https://cdn.example/new.jpg');
     await vi.waitFor(() =>
       expect(storedRecipes()[0]?.images).toEqual(['https://cdn.example/b.jpg', 'https://cdn.example/new.jpg'])
     );
