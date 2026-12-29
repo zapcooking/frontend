@@ -657,7 +657,7 @@
             <CircleNotchIcon size={16} class="animate-spin" />
             <span>Saving {importProgress.current}/{importProgress.total}…</span>
           {:else}
-            <BookmarkIcon size={16} weight="fill" />
+            <BookmarkIcon size={16} />
             <span>Save Pack to My Kitchen</span>
           {/if}
         </button>
