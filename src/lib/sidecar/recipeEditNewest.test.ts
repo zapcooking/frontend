@@ -105,6 +105,11 @@ vi.mock('$lib/composerDraftsIO', () => ({
   })
 }));
 vi.mock('$lib/toast', () => ({ showToast: vi.fn() }));
+const source = vi.hoisted(() => ({ look: vi.fn(async () => null as string | null) }));
+vi.mock('$lib/recipeSource', async (original: () => Promise<object>) => ({
+  ...(await original()),
+  findSourceDuplicate: source.look
+}));
 vi.mock('./host', () => ({
   applyAvatar: vi.fn(),
   dryRunRequested: () => false,
@@ -705,4 +710,19 @@ describe('the signing app', () => {
     await new Promise((r) => realTimeout(r, 50));
     expect(h.posted).toEqual([]);
   });
+});
+
+it('another recipe from the same link stops a new recipe, not an edit', async () => {
+  everywhere(old);
+  source.look.mockResolvedValue('/recipe/another');
+  const sourceUrl = 'https://example.com/pasta';
+  await openDraft(draftOf(ADDRESS, { version: { id: old.id, at: old.created_at } }, { sourceUrl }));
+  post().click();
+  await vi.waitFor(() => expect(h.posted).toHaveLength(1));
+  expect(source.look).not.toHaveBeenCalled();
+  await openDraft(draftOf(undefined, { isNew: true }, { sourceUrl }));
+  post().click();
+  await vi.waitFor(() => expect(container.textContent).toContain('already published a recipe from this source'));
+  expect(h.posted).toHaveLength(1);
+  source.look.mockResolvedValue(null);
 });

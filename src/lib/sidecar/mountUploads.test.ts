@@ -664,6 +664,34 @@ describe('the composer', () => {
     expect(openedUnchecked.has(other.id)).toBe(false);
   });
 
+  it("says so when the browser can't store a recipe, and leaves the address until it can", async () => {
+    const told: (string | null)[] = [];
+    await mount({
+      tab: 'recipes', lockedTab: 'recipes', initialRecipeState: ownRecipe(), onRecipeDraftChange: (id) => told.push(id)
+    });
+    told.length = 0;
+    const type = (value: string) => {
+      const title = container.querySelector<HTMLInputElement>('.mono-lf-title')!;
+      title.value = value;
+      title.dispatchEvent(new Event('input', { bubbles: true }));
+      title.dispatchEvent(new KeyboardEvent('keydown', { key: 's', metaKey: true, bubbles: true }));
+    };
+    const full = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
+      throw new DOMException('full', 'QuotaExceededError');
+    });
+    try {
+      type('Better bread');
+      expect(container.textContent).toContain('Could not save');
+      expect(h.toasts.map(String).join()).not.toContain('Draft saved');
+      expect(told).toEqual([]);
+    } finally {
+      full.mockRestore();
+    }
+    type('Best bread');
+    expect(container.textContent).not.toContain('Could not save');
+    expect(told).toEqual([storedRecipes()[0].id]);
+  });
+
   it('makes no draft of a published recipe that was only looked at', async () => {
     const handle = await mount({ tab: 'recipes', lockedTab: 'recipes', initialRecipeState: ownRecipe() });
     container.querySelector<HTMLButtonElement>('[data-mono="subtab-preview"]')!.click();
@@ -2532,6 +2560,7 @@ describe('a signing app that never answers', () => {
     expect(text()).toBe(kept);
     answer('f'.repeat(128));
     await vi.advanceTimersByTimeAsync(5000);
+    expect(asked).toBe(1);
     expect(sent).not.toHaveBeenCalled();
     expect(h.posted).toEqual([]);
     handle.destroy();
