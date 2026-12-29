@@ -3329,7 +3329,6 @@
           wallets={$wallets}
           payer={$payer}
           browser={$weblnConnected || kind === 'webln' ? $weblnWalletName || 'Browser wallet' : ''}
-          found={!!knownExtension()}
           bitcoinConnect={$bitcoinConnectEnabled
             ? $bitcoinConnectWalletInfo.alias || 'Bitcoin Connect'
             : ''}

@@ -12,8 +12,6 @@
   export let payer: Payer | null;
   /** The browser wallet's name, when there is one. */
   export let browser = '';
-  /** Sidecar or Coaster: nobody connected it, it was found. */
-  export let found = false;
   export let bitcoinConnect = '';
   export let balancesVisible = true;
 
@@ -45,7 +43,7 @@
           {
             icon: 'webln',
             name: browser,
-            about: found ? 'Found in your browser' : 'In your browser',
+            about: 'Your browser extension',
             pays: payer === 'webln',
             pick: () => dispatch('outside', 'webln')
           } satisfies Row
