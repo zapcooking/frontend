@@ -213,7 +213,8 @@ export function stopSync(where: 'device' | 'all'): boolean {
 
 /**
  * "Forget everything". `device`: only while sync is off here. Nothing is sent, and
- * the synced copy stays. `all`: the devices that sync clear when they next open.
+ * the synced copy stays. `all`: every other device that has synced clears when it next
+ * opens, except where sync was turned off with "On this device".
  */
 export function forgetEverywhere(where: 'device' | 'all'): boolean {
   const pubkey = account();
