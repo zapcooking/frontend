@@ -44,7 +44,7 @@ export const MAX_RECIPE_IMAGES = 10;
 export interface RecipeEditorState {
   draftId: string | null;
   address?: string;
-  /** True when loaded from `/fork/[slug]` — edits/forks publish without auto-saving a create draft unless requested. */
+  /** Opened from `/fork/[slug]` and not changed yet. The first change makes it a draft. */
   isFork?: boolean;
   title: string;
   images: string[];

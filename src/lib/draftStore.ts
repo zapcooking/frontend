@@ -298,6 +298,7 @@ function normalizeRemoteDraft(remote: RemoteDraft): DraftWithSyncState {
     sourceUrl: draft.sourceUrl,
     address: draft.address,
     basis: draft.basis,
+    publishedAt: draft.publishedAt,
     createdAt: draft.createdAt ?? remote.createdAt ?? now,
     updatedAt: draft.updatedAt ?? remote.createdAt ?? now,
     syncStatus: 'synced',

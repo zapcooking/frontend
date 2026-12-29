@@ -21,7 +21,6 @@ vi.mock('$app/stores', async () => {
   };
 });
 vi.mock('$app/navigation', () => ({
-  beforeNavigate: () => {},
   goto: async (to: string) => void h.went.push(to)
 }));
 vi.mock('$lib/nostr', async () => {
@@ -38,7 +37,7 @@ vi.mock('$lib/recipeVersions', () => ({
 vi.mock('$lib/sidecar/mount', () => ({
   mountMonoComposer: async (_: unknown, o: { initialRecipeState: (typeof h.opened)[number] }) => {
     h.opened.push(o.initialRecipeState);
-    return { destroy() {}, hasUnsavedFork: () => false };
+    return { destroy() {} };
   }
 }));
 
