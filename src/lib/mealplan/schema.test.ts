@@ -127,3 +127,21 @@ describe('validateMealPlanPayload (fixture-driven)', () => {
     });
   }
 });
+
+// Not in the shared vectors yet: Android still reads these as an empty week.
+describe('days of the wrong shape', () => {
+  for (const days of [[], [{ slots: {} }], 'monday', '', 7, 0, true, false]) {
+    it(`${JSON.stringify(days)} is unreadable, not an empty week`, () => {
+      expect(validateMealPlanPayload({ ...fixtures.validPayload, days }, WEEK)).toBeNull();
+    });
+  }
+
+  for (const days of [undefined, null, {}]) {
+    it(`${JSON.stringify(days)} is an empty week`, () => {
+      const result = validateMealPlanPayload({ ...fixtures.validPayload, days }, WEEK);
+      expect(result?.readOnly).toBe(false);
+      expect(result?.plan.days).toEqual({});
+      expect(result?.plan.notes).toBe(fixtures.validPayload.notes);
+    });
+  }
+});
